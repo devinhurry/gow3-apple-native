@@ -1,0 +1,11 @@
+# nxnative reuse
+
+The upstream source is [seedds/nxnative at 0c679a982d70d043a5d824ca625557f18e237d4c](https://github.com/seedds/nxnative/tree/0c679a982d70d043a5d824ca625557f18e237d4c).
+See LICENSE for the MIT terms and authorship.
+
+The headers and their tests are byte-for-byte imports. The two slices in
+`vrange.inc` are lines 1743–1752 and 1760–1846 of `dm/gfx/nvn/nvn_mtl.m`
+(blob `f19bfd6843d5bbd4a2c655b294b784edf5336772`). They contain the range
+types and the cell, insertion and removal routines. The omitted lines
+instantiate Switch-specific global pools. PS4 adaptation lives outside
+this directory.
