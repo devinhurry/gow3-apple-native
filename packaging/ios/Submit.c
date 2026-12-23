@@ -11,6 +11,7 @@
 #include "SubmitValidation.h"
 #include "GnmLabels.h"
 #include "FirstBattleReplay.h"
+#include "GnmProvenance.h"
 #include "runtime.h"
 #include <stdio.h>
 #include <pthread.h>
@@ -22,6 +23,11 @@
 #if defined(__APPLE__) && TARGET_OS_OSX
 #include <pthread/qos.h>
 #include "third_party/ps4-native-mac/submit_qos.inc"
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+#include <pthread/qos.h>
+#include <mach/mach.h>
+#include <mach/thread_info.h>
 #endif
 #include "third_party/nxnative/dm/gfx/nvn/dynamic.inc"
 
@@ -524,6 +530,9 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
  * the preceding flip. A synchronous implementation deadlocks there. */
 typedef struct {
     uint32_t total;
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+    uint64_t enqueued;
+#endif
     uint32_t words[];
 } Submission;
 
@@ -535,6 +544,31 @@ static atomic_int boundary;
 static int trace,profile;
 static _Atomic uint64_t submitted;
 static uint64_t finished;
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+static bool provenance,initiatedQueue;
+static G3GnmProvenance gnmBatch;
+static unsigned provenanceJobs;
+static void gnmReportProvenance(void) {
+    if (++provenanceJobs%60) return;
+    int rel=0,queueRel=0;
+    qos_class_t qos=QOS_CLASS_UNSPECIFIED;
+    int qosError=pthread_get_qos_class_np(pthread_self(), &qos, &rel);
+    unsigned queueQos=(unsigned)dispatch_queue_get_qos_class(ring,&queueRel);
+    thread_extended_info_data_t extended;
+    mach_msg_type_number_t count=THREAD_EXTENDED_INFO_COUNT;
+    thread_t thread=mach_thread_self();
+    kern_return_t info=thread_info(thread,THREAD_EXTENDED_INFO,(thread_info_t)&extended,&count);
+    mach_port_deallocate(mach_task_self(),thread);
+    g3_mobile_log("first-battle-gnm-worker arm=%s jobs=%u valid=%u dropped=%u queue_qos=%u queue_rel=%d worker_qos=%u worker_rel=%d current_pri=%d base_pri=%d policy=%d dcb_bytes=%llu enqueue_ns=%llu wall_ns=%llu cpu_ns=%llu non_cpu_ns=%llu max_enqueue_ns=%llu max_wall_ns=%llu",
+        initiatedQueue ? "user-initiated" : "default", provenanceJobs, gnmBatch.count,gnmBatch.clockDropped,
+        queueQos,queueRel,qosError ? 0u : (unsigned)qos,qosError ? 0 : rel,info==KERN_SUCCESS ? extended.pth_curpri : -1,
+        info==KERN_SUCCESS ? extended.pth_priority : -1,info==KERN_SUCCESS ? extended.pth_policy : -1,
+        (unsigned long long)gnmBatch.bytes,(unsigned long long)gnmBatch.queued,(unsigned long long)gnmBatch.wall,
+        (unsigned long long)gnmBatch.cpu,(unsigned long long)gnmBatch.nonCPU,
+        (unsigned long long)gnmBatch.maxQueued,(unsigned long long)gnmBatch.maxWall);
+    gnmBatch=(G3GnmProvenance){0};
+}
+#endif
 static void make_ring(void) {
     trace=getenv("G3_GNM_TRACE")!=NULL;
 #if TARGET_OS_IOS
@@ -551,22 +585,42 @@ static void make_ring(void) {
     const char *qos=getenv("PS4_GNM_CP_QOS");
     if (!qos || *qos!='0') attr=dispatch_queue_attr_make_with_qos_class(attr,QOS_CLASS_USER_INTERACTIVE,0);
 #endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+    provenance=g3_mobile_env_flag("G3_GNM_CPU_PROVENANCE");
+    initiatedQueue=provenance && g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED");
+    if (initiatedQueue) attr=dispatch_queue_attr_make_with_qos_class(attr,QOS_CLASS_USER_INITIATED,0);
+#endif
     ring=dispatch_queue_create("org.gow3pc.ios.gnm",attr);
 }
 
 static void process(void *opaque) {
     Submission *job=opaque;
     if (!atomic_load(&failed) && !gow3_ios_stopping()) {
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        uint64_t started=provenance ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+        uint64_t start=(profile || provenance) ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
+#else
         uint64_t start=profile ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
+#endif
         Replay state={.registers.instances=1};
         const char *err=g3_walk(&state,job->words,job->total,execute);
         if (!err && state.registers.query) err="GNM unfinished visibility query";
         if (!err && !gow3_ios_flush(state.queries && strictWaits ? G3_QUERY : G3_SEAL))
             err="Metal 4 submission completion";
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        uint64_t cpuElapsed=(profile || provenance) ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-start : 0;
+        if (provenance) {
+            g3GnmSample(&gnmBatch,(uint64_t)job->total*4,job->enqueued,started,
+                        clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),cpuElapsed);
+            gnmReportProvenance();
+        }
+#else
+        uint64_t cpuElapsed=profile ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-start : 0;
+#endif
         if (profile) {
             static unsigned jobs;
             static uint64_t cpu;
-            cpu+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-start;
+            cpu+=cpuElapsed;
             if (++jobs%60==0) {
 #if TARGET_OS_IOS
                 g3_mobile_log("GNM worker CPU %.2f ms/job over last 60 submissions",cpu/6e7);
@@ -628,6 +682,9 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
     if (trace) fprintf(stderr,"GNM submit %llu dcb=%u bytes=%zu\n",++submitted,count,bytes);
 #ifdef G3_IOS_FIRST_BATTLE
     g3FirstBattleDidSubmit(bytes);
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+    job->enqueued=provenance ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
 #endif
     dispatch_async_f(ring,job,process);
     return 0;
