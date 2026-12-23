@@ -126,7 +126,8 @@
         [plane replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:bytes.bytes bytesPerRow:pitch*channels];
         return plane;
     }
-    if (tile!=13 || (num!=0 && num!=9)) return nil;
+    BOOL tiled2D=(tile==10 || tile==14) && (t[3]>>28)==9 && fmt==10 && !(t[3]&0xff000);
+    if ((!tiled2D && tile!=13) || (num!=0 && num!=9)) return nil;
     NSData *key=[NSData dataWithBytes:t length:32];
     id<MTLTexture> image=[_materialImages objectForKey:key];
     if (image && [_replay valid:key]) return image;
@@ -166,7 +167,18 @@
                                               channels[(t[3]>>6)&7],channels[(t[3]>>9)&7]);
     image=[_device newTextureWithDescriptor:desc];
     if (!image) return nil;
-    for (unsigned level=0;level<mips;level++) {
+    if (tiled2D) {
+        // A transfer can cover just the visible part of the last row.
+        // The subsequent shader sees the whole padded allocation.
+        unsigned row,size;
+        if (!g3_tile_layout(tile,w,h,pitch,32,&row,&size) || size>64u*1024*1024) return nil;
+        NSMutableData *tiled=[NSMutableData dataWithLength:size];
+        NSMutableData *linear=[NSMutableData dataWithLength:size];
+        if (!g3Read(address,tiled.mutableBytes,size) ||
+            !g3_tile_copy(tile,w,h,pitch,32,linear.mutableBytes,tiled.mutableBytes,size,0)) return nil;
+        [image replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:linear.bytes bytesPerRow:row];
+        address+=size;
+    } else for (unsigned level=0;level<mips;level++) {
         unsigned cols=(w+block-1)/block,rows=(h+block-1)/block;
         unsigned tileColumns=(pitch+8*block-1)/(8*block);
         size_t size=(size_t)tileColumns*((rows+7)/8)*64*bytes;
