@@ -6,6 +6,9 @@
 #include <time.h>
 
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+// Do not let asynchronous feedback need this mutex. UIKit transitions and
+// actual queue enqueue share it; both acquire the state mutex second.
+static pthread_mutex_t enqueue=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed=PTHREAD_COND_INITIALIZER;
 static G3MobileState state={.generation=1};
 static uint64_t activeSince, elapsed;
@@ -13,6 +16,7 @@ static uint64_t activeSince, elapsed;
 // Critical sections only read/update clock and state. No GPU/AudioQueue or
 // file I/O while holding the lock, especially on a UIKit scene callback.
 bool g3_mobile_set_active(bool active) {
+    pthread_mutex_lock(&enqueue);
     pthread_mutex_lock(&lock);
     bool didChange=state.active!=active;
     if (didChange) {
@@ -27,6 +31,7 @@ bool g3_mobile_set_active(bool active) {
         if (active) pthread_cond_broadcast(&changed);
     }
     pthread_mutex_unlock(&lock);
+    pthread_mutex_unlock(&enqueue);
     return didChange;
 }
 
@@ -51,16 +56,29 @@ void g3_mobile_wait_active(void) {
     pthread_mutex_unlock(&lock);
 }
 
-bool g3_mobile_begin_gpu(bool wait,uint64_t *generation) {
-    pthread_mutex_lock(&lock);
-    while (wait && !state.active) pthread_cond_wait(&changed,&lock);
-    bool admitted=state.active;
-    if (admitted) {
-        ++state.gpuPending;
-        if (generation) *generation=state.generation;
+bool g3_mobile_lock_gpu_commit(bool wait,uint64_t *generation) {
+    for (;;) {
+        pthread_mutex_lock(&enqueue);
+        pthread_mutex_lock(&lock);
+        if (state.active) {
+            ++state.gpuPending;
+            if (generation) *generation=state.generation;
+            pthread_mutex_unlock(&lock);
+            return true; // caller owns enqueue, not lock
+        }
+        pthread_mutex_unlock(&enqueue);
+        if (!wait) {
+            pthread_mutex_unlock(&lock);
+            return false;
+        }
+        while (!state.active) pthread_cond_wait(&changed,&lock);
+        pthread_mutex_unlock(&lock);
+        // A pause between wake and admission can still reject this epoch.
     }
-    pthread_mutex_unlock(&lock);
-    return admitted;
+}
+
+void g3_mobile_unlock_gpu_commit(void) {
+    pthread_mutex_unlock(&enqueue);
 }
 
 void g3_mobile_end_gpu(void) {

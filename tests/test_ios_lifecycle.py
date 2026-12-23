@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 from pathlib import Path
+import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -36,3 +38,21 @@ class MobileLifecycle(unittest.TestCase):
             files = [rollover / n for n in ("log.txt", "log.prev.txt")]
             self.assertTrue(all(0 < p.stat().st_size <= 256 * 1024 for p in files))
             self.assertIn("last-entry", files[0].read_text())
+
+    @unittest.skipUnless(platform.machine() == "arm64", "native Apple Silicon required")
+    def test_one_physical_metal4_batch_and_pause(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            executable = Path(tmp) / "gpu"
+            ios = TESTS.parent / "packaging/ios"
+            subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64",
+                            "-mmacosx-version-min=26.0", "-fobjc-arc", "-fblocks",
+                            "-DG3_MOBILE_TEST", "-Wall", "-Wextra", "-Werror",
+                            TESTS / "metal4_commit_gate.m", ios / "MobileLifecycle.c",
+                            ios / "MobileLog.c", "-framework", "Foundation", "-framework", "Metal",
+                            "-o", executable], check=True, timeout=45)
+            result = subprocess.run([executable], text=True, capture_output=True, timeout=15,
+                                    env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+            if result.returncode == 77:
+                self.skipTest("requires a Metal 4 device")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("two real Metal 4 commands / one physical ticket", result.stdout)

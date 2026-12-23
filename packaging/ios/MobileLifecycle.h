@@ -19,7 +19,10 @@ uint64_t g3_mobile_active_ns(void);
 // Only background workers may wait. A ticket admits one batch and stays
 // outstanding until actual GPU feedback (including failed feedback).
 void g3_mobile_wait_active(void);
-bool g3_mobile_begin_gpu(bool wait, uint64_t *generation);
+// The commit adapter keeps this gate only across enqueue, never while
+// waiting on Metal feedback. Stopping the scene takes the same gate.
+bool g3_mobile_lock_gpu_commit(bool wait, uint64_t *generation);
+void g3_mobile_unlock_gpu_commit(void);
 void g3_mobile_end_gpu(void);
 void g3_mobile_presented(uint64_t generation);
 #endif

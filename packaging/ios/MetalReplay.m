@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#import "MetalSubmit.h"
 #import "QueueOrder.h"
 #import "MetalReplay.h"
 #include "FirstBattleReplay.h"
@@ -545,8 +546,14 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         g3RecordSegment(_record,opt,forceCopy,next,f.allocator,f.residency,_arena.resident);
     } else {
         id<MTL4CommandBuffer> batch[]={f.commands};
-        [_queue commit:batch count:1 options:opt];
-        [_queue signalEvent:_progress value:++_committed];
+        if (!g3CommitMetal4(_queue,batch,1,opt,YES,NULL,nil,^{
+                [_queue signalEvent:_progress value:++_committed];
+            })) {
+            NSError *failure=[NSError errorWithDomain:@"G3Submit" code:1 userInfo:nil];
+            [_timeline fail:failure];
+            if (_onFailure) _onFailure(failure);
+            return NO;
+        }
         [next beginCommandBufferWithAllocator:f.allocator];
         [next useResidencySet:f.residency];
         [next useResidencySet:_arena.resident];
@@ -636,7 +643,6 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
             if (!feedback.error) g3FirstBattleCalibrationMetal(calibration,sequence,true);
 #endif
 #if TARGET_OS_IOS
-            g3_mobile_end_gpu();
             if (feedback.error) g3_mobile_log("metal-guest-feedback-error code=%ld",(long)feedback.error.code);
 #endif
             if (feedback.error) {
@@ -653,22 +659,31 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
                 if (error) *error=failure;
                 return NO;
             }
+            // The existing recorder waits for a real terminal enqueue
+            // before returning to this producer. Its iPhone enable gate is
+            // still closed until VideoOut producer/consumer proof.
+            [_queue signalEvent:timeline.signal value:sequence];
         } else
 #endif
         {
             [f.commands endCommandBuffer];
             id<MTL4CommandBuffer> batch[]={f.commands};
-#if TARGET_OS_IOS
-            g3_mobile_begin_gpu(true,NULL);
+            if (!g3CommitMetal4(_queue,batch,1,options,YES,NULL,nil,^{
+                    [_queue signalEvent:timeline.signal value:sequence];
+#if TARGET_OS_OSX
+                    [_queue signalEvent:_progress value:++_committed];
 #endif
-            [_queue commit:batch count:1 options:options];
+                })) {
+                NSError *failure=[NSError errorWithDomain:@"G3Submit" code:2 userInfo:nil];
+                [timeline fail:failure];
+                if (error) *error=failure;
+                return NO;
+            }
 #ifdef G3_IOS_FIRST_BATTLE
             g3FirstBattleCalibrationMetal(calibration,sequence,false);
 #endif
         }
-        [_queue signalEvent:timeline.signal value:sequence];
 #if TARGET_OS_OSX
-        if (!_recording) [_queue signalEvent:_progress value:++_committed];
         if (g3ProfileDevice) ++g_seg;
 #endif
         ++_issued;

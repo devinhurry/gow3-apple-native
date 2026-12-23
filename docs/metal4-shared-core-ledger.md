@@ -10,9 +10,9 @@ offline Metal 4 only.
 
 | Stage | Production link / live branch | Evidence and outstanding gates |
 |---|---|---|
-| 0 Baseline | Started from plan-only main 4639d1b. Physically used newer iPhone lineage must be integrated from its audited source before claiming equality. | iPhone B15 A1/A3 and diagnostic B16/B17 are independent; do not mix their sources, shaders or timings. |
+| 0 Baseline | Plan-only main 4639d1b and exact audited Air source d3a9619 were merged as 0afdf8e. Original build artifacts are unchanged. | iPhone B15 A1/A3 and diagnostic B16/B17 are independent; B17 has no device execution evidence. Do not combine their timings. |
 | 1 Ordered tiled writeback | Screen transfer waits for the producing GPU, keeps ordered contiguous runs, sends an accepted prefix from shared runtime_memory.c to MetalReplay's physical index. Same source in both SDKs. | 10 native/host tests, prior iPhone missing-selector check now passes; real CPU partial write, protect-page and Metal alias/gap/remap proof. Production SDK Screen checks and native symbol check on both. Whole-game invocation counters and signed iPhone device test remain separate. |
-| 1 Admission and retirement | Existing direct and recorded families; join actual commit admission and audit signals before enabling iPhone recorder. | Pending the dedicated stage. |
+| 1 Admission and retirement | Physical Metal 4 commits converge in MetalSubmit.h: direct game segments, recorder batches, copy/readback and drawable. UIKit closes the same admission gate as actual enqueue; device feedback works separately. | Real M2 two-buffer/one-batch proof plus software pause race; iPhone SDK source passes. Recorder remains unavailable to iPhone pending real VideoOut and resource proof; lifecycle is not yet a device acceptance. |
 | 2 Resources, geometry, PSO | Baseline files listed in the plan; CPU/GPU draw-to-draw legality requires real parity and device capability checks. | Pending; no accuracy or timing inferred. |
 | 3 Recorder/Replay and VideoOut | Preserve separate B16 diagnostic branch, keep synchronous control until old/new source-slot dependency is verified. | Pending. |
 | 4 Pacing and frame evidence | Game new draws, changed pixels and presented drawable feedback remain separate. | Pending; Mini physical 30 Hz does not validate 60 Hz. |
@@ -38,3 +38,22 @@ offline Metal 4 only.
   python3.12 -B -m unittest -v test_mac_transfer_runs test_mac_window test_ios_timeline
   from tests/. The predecessor was plan-only 4639d1b. Whole-game timing and
   signed binary linking are later gates, not included in these host tests.
+
+## Actual queue admission
+
+MetalSubmit.h admits only at the physical queue call and installs one
+lifecycle feedback action for the whole submission, even when there are
+multiple logical command buffers. Foreground waits release both the admission
+and lifecycle state locks, and cannot hold the recorder residency lock.
+Signals and drawable enqueue steps adjacent to an admitted direct commit are
+inside the same short gate. No scene callback waits for GPU completion; late
+feedback updates just its own physical invocation. The existing recorded Mac
+terminal still awaits its recorder enqueue and then signals on the original
+queue. Do not enable the mobile recorder until that terminal VideoOut edge is
+shared and verified, or infer physical presentation from this test.
+
+Metal 4 exposes no equivalent of the legacy per-buffer waitUntilScheduled
+method in the checked SDK. This implementation stops future enqueue at
+deactivation and preserves callbacks; an actual iPhone background/reactivation
+test remains necessary to verify driver scheduling and no drawable starvation.
+Reference: [Apple: background Metal GPU access](https://developer.apple.com/documentation/metal/preparing-your-metal-app-to-run-in-the-background).

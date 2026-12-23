@@ -98,11 +98,13 @@ static const uint64_t hold=0;
 #include "third_party/nxnative/dm/gfx/nvn/rx_seal.inc"
     if (ubc) MDIE("unexpected asynchronous GNM upload");
     if (!g3RecFailed) {
-        os_unfair_lock_lock(&g_res_commit_mu);
-        [g_q4 commit:buffers count:(NSUInteger)cnt options:options];
-        rx_mark_locked();
-        if (g3RecStats) { g3Buffers+=cnt; ++g3Commits; g3Held+=n; }
-        os_unfair_lock_unlock(&g_res_commit_mu);
+        if (!g3CommitMetal4(g_q4,buffers,(NSUInteger)cnt,options,YES,NULL,^{
+                os_unfair_lock_lock(&g_res_commit_mu);
+            },^{
+                rx_mark_locked();
+                if (g3RecStats) { g3Buffers+=cnt; ++g3Commits; g3Held+=n; }
+                os_unfair_lock_unlock(&g_res_commit_mu);
+            })) g3RecFailed=true;
     }
 #include "third_party/nxnative/dm/gfx/nvn/rx_retire.inc"
 

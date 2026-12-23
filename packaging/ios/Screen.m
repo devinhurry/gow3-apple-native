@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#import "MetalSubmit.h"
 #import "Screen.h"
 #include "FirstBattleReplay.h"
 #include "BattleD2Variant.h"
@@ -440,19 +441,15 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 #endif
 #if TARGET_OS_IOS
         if (failed) g3_mobile_log("metal-scanout-feedback-error code=%ld",(long)failed.code);
-        g3_mobile_end_gpu();
 #endif
         dispatch_semaphore_signal(ready);
     }];
 #if TARGET_OS_OSX
     double before=profile ? CACurrentMediaTime() : 0;
 #endif
+    if (!g3CommitMetal4(_queue,batch,count,options,YES,NULL,nil,nil)) return NO;
 #if TARGET_OS_IOS
-    g3_mobile_begin_gpu(true,NULL);
     uint64_t deadline=g3_mobile_active_ns()+10*NSEC_PER_SEC;
-#endif
-    [_queue commit:batch count:count options:options];
-#if TARGET_OS_IOS
     while (dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC))) {
         g3_mobile_wait_active();
         if (g3_mobile_active_ns()>=deadline) {
@@ -1866,16 +1863,14 @@ static int dmaGuest(void *context,G3Dma transfer) {
 
     MTL4CommitOptions *options = [MTL4CommitOptions new];
     NSArray *inFlight = @[allocator, commands, table, resources, uv, source, target, _pipeline];
+    __block uint64_t generation=0;
 #if TARGET_OS_IOS
-    uint64_t generation;
     BOOL presenting=drawable!=nil;
     BOOL gamePresent=presenting && self.showVideo;
-    if (!g3_mobile_begin_gpu(!presenting,&generation)) return YES; // scene inactive: leave drawable untouched
 #endif
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         (void)inFlight;
 #if TARGET_OS_IOS
-        g3_mobile_end_gpu();
         // A rejected *presentation-only* blit can be discarded across a
         // confirmed scene transition. Never pardon a guest draw/fence failure.
         NSError *failure=feedback.error;
@@ -1893,45 +1888,49 @@ static int dmaGuest(void *context,G3Dma transfer) {
     }];
     id<MTL4CommandQueue> queue=_queue;
 #if TARGET_OS_OSX
-    if (_displayRing && self.showVideo) {
-        queue=_displayRing->g_pq4;
-        [_displayRing beginRead];
-    }
+    if (_displayRing && self.showVideo) queue=_displayRing->g_pq4;
 #endif
-    if (drawable) [queue waitForDrawable:drawable];
+    if (!queue || !options) return NO;
     const id<MTL4CommandBuffer> batch[]={commands};
-    [queue commit:batch count:1 options:options];
+    const BOOL committed=g3CommitMetal4(queue,batch,1,options,!drawable,&generation,^{
 #if TARGET_OS_OSX
-    if (queue!=_queue) [_displayRing finishRead];
+        if (queue!=_queue) [_displayRing beginRead];
 #endif
-    if (drawable) {
-        [queue signalDrawable:drawable];
+        if (drawable) [queue waitForDrawable:drawable];
+    },^{
+#if TARGET_OS_OSX
+        if (queue!=_queue) [_displayRing finishRead];
+#endif
+        if (drawable) {
+            [queue signalDrawable:drawable];
 #if TARGET_OS_IOS
-        BOOL report=g3_mobile_env_flag("G3_METAL_STATS");
+            BOOL report=g3_mobile_env_flag("G3_METAL_STATS");
 #else
-        BOOL report=getenv("G3_METAL_STATS")!=NULL;
+            BOOL report=getenv("G3_METAL_STATS")!=NULL;
 #endif
 #if TARGET_OS_OSX
-        report=report || _displayRing!=nil;
+            report=report || _displayRing!=nil;
 #endif
 #if TARGET_OS_IOS
-        // Stop attaching confirmations after the first real display timestamp.
-        BOOL first=self.showVideo && g3_mobile_state().firstFrame!=generation;
+            // Stop attaching confirmations after the first real display timestamp.
+            BOOL first=self.showVideo && g3_mobile_state().firstFrame!=generation;
 #else
-        BOOL first=NO;
+            BOOL first=NO;
 #endif
-        if (self.showVideo && (report || first)) {
-            __weak G3Screen *weakSelf = self;
-            [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+            if (self.showVideo && (report || first)) {
+                __weak G3Screen *weakSelf = self;
+                [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
 #if TARGET_OS_IOS
-                if (first && shown.presentedTime>0) g3_mobile_presented(generation);
+                    if (first && shown.presentedTime>0) g3_mobile_presented(generation);
 #endif
-                if (report) [weakSelf recordPresentedTime:shown.presentedTime];
-            }];
+                    if (report) [weakSelf recordPresentedTime:shown.presentedTime];
+                }];
+            }
+            [drawable present];
         }
-        [drawable present];
-    }
-    return YES;
+    });
+    // Scene inactive: drop this UIKit drawable without waiting or signaling.
+    return committed || drawable!=nil;
 }
 
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {
