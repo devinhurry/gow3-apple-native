@@ -438,6 +438,36 @@ static BOOL exposurePost(id<MTLDevice> device) {
         CHECK(*(uint32_t *)dest==value);
     }
     puts("GPU exposure: delayed writeback, alias, remap, notification and reuse verified");
+    // Query starts in one command buffer and ends in another. No later
+    // submission is required to publish the result to the other alias.
+    uint64_t *counters=(uint64_t *)(viewA+131072);
+    uintptr_t query=(uintptr_t)viewB+131072;
+    memset(counters,0,128);
+    const uint64_t samples[]={3,7,11,13};
+    id<MTLBuffer> slots=[device newBufferWithBytes:samples length:sizeof(samples) options:MTLResourceStorageModeShared];
+    CHECK(slots && [r begin:&error]);
+    [queue waitForEvent:gate value:2];
+    CHECK(![r visibility:slots from:2 count:3 event:query]);
+    CHECK(![r visibility:nil from:0 count:0 event:query+1]);
+    CHECK([r visibility:slots from:0 count:1 event:query]);
+    CHECK([r visibility:slots from:1 count:2 event:0]);
+    CHECK([r submit:NO error:&error]);
+    CHECK([r begin:&error] && [r visibility:slots from:3 count:1 event:query+8]);
+    slots=nil;
+    CHECK([r pendingVisibility:(uintptr_t)counters]);
+    CHECK(![r pendingVisibility:(uintptr_t)counters+128]);
+    dispatch_semaphore_t published=dispatch_semaphore_create(0);
+    [r onCompletion:^BOOL{
+        if (counters[1]-counters[0]!=31) return NO;
+        dispatch_semaphore_signal(published);
+        return YES;
+    }];
+    CHECK([r submit:NO error:&error] && counters[0]==0 && counters[1]==0);
+    gate.signaledValue=2;
+    CHECK(!dispatch_semaphore_wait(published,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)));
+    CHECK([r submit:YES error:&error] && ![r pendingVisibility:query]);
+    for (unsigned i=0;i<16;i++) CHECK(counters[i]==((1ull<<63)|(i==0 ? 3 : i==1 ? 34 : 0)));
+    puts("GPU visibility: split passes, delayed query alias and ordered EOP verified");
     return YES;
 }
 #endif

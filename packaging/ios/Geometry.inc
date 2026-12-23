@@ -338,10 +338,11 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     if (batch.depth) g3EndDepth(batch.encoder,batch.stencil || batch->cleared,!batch->cleared,batch->discardDepth);
     [batch.encoder endEncoding];
 
-    if (batch.visibility) {
-        if (!_queries) _queries=[NSMutableArray array];
-        [_queries addObject:batch];
-    }
+    // A query can span multiple passes or submissions. Add only the tail
+    // not already attached to a ZPASS event in this encoder.
+    if (batch.visibility && batch.draws>batch->counted &&
+        ![_replay visibility:batch.visibility from:batch->counted
+            count:batch.draws-batch->counted event:0]) return NO;
     [_replay encoded:batch.objects];
     return YES;
 }
@@ -664,7 +665,6 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     id<MTL4RenderCommandEncoder> encoder=batch.encoder;
     g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric);
     if (draw->samples_passed) {
-        batch->counters[batch.draws]=draw->samples_passed;
         enc_r_visibility(encoder,MTLVisibilityResultModeCounting,batch.draws*8);
     }
     MTLPrimitiveType primitive=draw->strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;

@@ -216,6 +216,10 @@ unsigned gow3_ios_slot(uintptr_t address) {
     return 16;
 }
 
+int gow3_ios_query(uintptr_t address,int predicate) {
+    return display.query && display.query(display.context,address,predicate);
+}
+
 int gow3_ios_dma(G3Dma transfer) {
     return display.dma && display.dma(display.context,transfer);
 }

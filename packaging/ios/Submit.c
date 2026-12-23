@@ -36,7 +36,6 @@ typedef struct {
     uint32_t context[0x400], sh[0x400], uconfig[0x400];
     uint32_t instances, index_type;
     uintptr_t query;
-    uint64_t *samples_passed;
     int culled;
 } Registers;
 
@@ -87,7 +86,7 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices) {
                 d.vs!=0x4add57aa8b1a1fbcULL && c[0x1e0]!=0x40000504);
     if (indices || (r->uconfig[0x242]==4 && (vertices>3 || !c[0x8e] || (c[0x8e]&15)==7 || filter)) ||
         (r->uconfig[0x242]==6 && d.vs!=0x6d2dc8a4d84593a1ULL)) {
-        if (r->query) d.samples_passed=r->samples_passed;
+        d.samples_passed=r->query!=0;
         d.strip=r->uconfig[0x242]==6;
         d.context=c;
         d.dirty=r->dirty;
@@ -377,41 +376,19 @@ static int finish_event(const uint32_t *p) {
     return gow3_ios_release(event);
 }
 
-// ZPASS snapshots use eight pairs of 64-bit counters. Accumulate the
-// unified GPU count in the first pair and mark all completed results valid.
-typedef struct {
-    uintptr_t address;
-    uint64_t samples;
-} Visibility;
-
-static int publish(Visibility *completed,unsigned *count) {
-    for (unsigned j=0;j<*count;j++) {
-        uint64_t values[16];
-        for (unsigned i=0;i<16;i++) values[i]=1ull<<63;
-        values[1]|=completed[j].samples;
-        if (!runtime_memory_write_backing(completed[j].address,values,sizeof(values))) return 0;
-    }
-    *count=0;
-    return 1;
-}
-
-// The serial submit worker owns these counters until GPU completion. Group
-// independent queries and publish before a predicate or CPU-visible event.
-static int zpass(Registers *r,uintptr_t address,Visibility *completed,unsigned *count) {
+// PS4 Native ZpassDoneImpl: begin and end each snapshot the running
+// count. Only the queue owns the sample slots. No pointer into this job
+// can escape into a later GPU completion.
+static int zpass(Registers *r,uintptr_t address) {
     if (!address || address%8) return 0;
     if (!r->query) {
         if (!runtime_memory_is_mapped(address,128)) return 0;
-        if (*count==2048 && (!gow3_ios_flush(G3_QUERY) || !publish(completed,count))) return 0;
         r->query=address;
-        completed[*count]=(Visibility){.address=address};
-        r->samples_passed=&completed[*count].samples;
     } else {
         if (address!=r->query+8) return 0;
         r->query=0;
-        r->samples_passed=NULL;
-        (*count)++;
     }
-    return 1;
+    return gow3_ios_query(address,0);
 }
 
 static int predicate(Registers *r,const uint32_t *p) {
@@ -419,7 +396,7 @@ static int predicate(Registers *r,const uint32_t *p) {
     if ((p[1]&~0xffu)!=0x10100) return 0;
     uintptr_t address=p[0]|((uintptr_t)(p[1]&255)<<32);
     uint64_t counters[16],visible=0;
-    if (!runtime_memory_is_mapped(address,sizeof(counters))) return 0;
+    if (!runtime_memory_is_mapped(address,sizeof(counters)) || !gow3_ios_query(address,1)) return 0;
     runtime_memory_read_backing(address,counters,sizeof(counters));
     for (unsigned i=0;i<16;i+=2) {
         if (!(counters[i]&counters[i+1]&(1ull<<63))) return 0;
@@ -431,8 +408,7 @@ static int predicate(Registers *r,const uint32_t *p) {
 
 typedef struct {
     Registers registers;
-    Visibility completed[2048];
-    unsigned count;
+    int queries;
 } Replay;
 
 extern const char *g3_walk(void *,const uint32_t *,uint32_t,
@@ -442,8 +418,6 @@ static int strictBarriers,strictWaits;
 static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
     Replay *state=opaque;
     Registers *r=&state->registers;
-    Visibility *completed=state->completed;
-    unsigned count=state->count;
     for (uint32_t at=0;at<total;) {
         uint32_t header=words[at];
         if (header>>30==2) { ++at; continue; }
@@ -451,16 +425,12 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         if (header>>30!=3 || length>total-at) return "GNM malformed packet";
         unsigned op=(header>>8)&255;
         const uint32_t *p=words+at+1;
-        // Complete pending render passes before a guest-observable fence,
-        // visibility result, predicate or cache operation.
-        // A same-queue EOP is ordered before later encoders. The CPU
-        // still waits at IB fetch, DMA and any outstanding query results.
-        int ready=op==0x3c && !strictWaits && !r->query && !count && g3_queue_wait_ready(p,length-1);
-        int wait=(op==0x3c && !ready) || op==0x50 || ((op==0x47 || op==0x48) && (count || r->query)) ||
-                 // A completed query from a previous DCB was published before
-                 // that job returned. Only outstanding counters require a wait.
-                 (op==0x20 && p[0] && count);
-        int mode=!wait ? G3_END_PASS : op==0x20 ? G3_PREDICATE : op==0x3c ? G3_WAIT_LABEL :
+        // Immediate labels can satisfy later work on the same queue.
+        // CPU predicates independently check all in-flight query ranges.
+        int ready=op==0x3c && !strictWaits && g3_queue_wait_ready(p,length-1);
+        int wait=(op==0x3c && !ready) || op==0x50 ||
+                 (strictWaits && (op==0x47 || op==0x48) && state->queries);
+        int mode=!wait ? G3_END_PASS : op==0x3c ? G3_WAIT_LABEL :
                  op==0x50 ? G3_DMA_WAIT : G3_QUERY;
         // PS4 Native ComputeBarrierImpl only targets an open compute
         // encoder. Here each dispatch already closes its own encoder.
@@ -468,7 +438,6 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         int boundary=op==0x58 || (op==0x46 && p[0]!=0x139);
         if ((wait || (strictBarriers && boundary)) && !gow3_ios_flush(mode))
             return "Metal 4 render pass completion";
-        if (wait && count && !r->query && !publish(completed,&count)) return "GNM visibility writeback";
         switch (op) {
             case 0x10: case 0x28: case 0x58: break; /* NOP, context, acquire */
             case 0x12: memset(r,0,sizeof(*r)); r->instances=1; r->dirty=ED_ALL_DYN; break;
@@ -501,7 +470,8 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
             case 0x46: /* Cache boundary or ZPASS completion. */
                 if (length==4 && p[0]==0x138 && p[1]==0x7fc00 && !p[2]) break;
                 if (length==4 && p[0]==0x139) {
-                    if (!zpass(r,pointer(p+1),completed,&count)) return "GNM ZPASS_DONE";
+                    if (!zpass(r,pointer(p+1))) return "GNM ZPASS_DONE";
+                    state->queries=1;
                     break;
                 }
                 if (length!=2 || (p[0]!=0x716 && p[0]!=0x72a && p[0]!=0x72c)) return "GNM EVENT_WRITE";
@@ -535,7 +505,6 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         }
         at+=length;
     }
-    state->count=count;
     return NULL;
 }
 
@@ -570,10 +539,8 @@ static void process(void *opaque) {
         Replay state={.registers.instances=1};
         const char *err=g3_walk(&state,job->words,job->total,execute);
         if (!err && state.registers.query) err="GNM unfinished visibility query";
-        // Query counters point into this job and are consumed before return.
-        // Other submissions can outlive their DCB. Completion owns value copies.
-        if (!err && !gow3_ios_flush(state.count ? G3_QUERY : G3_SEAL)) err="Metal 4 submission completion";
-        if (!err && state.count && !publish(state.completed,&state.count)) err="GNM visibility writeback";
+        if (!err && !gow3_ios_flush(state.queries && strictWaits ? G3_QUERY : G3_SEAL))
+            err="Metal 4 submission completion";
         if (profile) {
             static unsigned jobs;
             static uint64_t cpu;

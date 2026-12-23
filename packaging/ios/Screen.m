@@ -51,7 +51,7 @@ static void requestDraw(MTKView *view) {
 // a PM4 synchronization point. Retain everything referenced by GPU address.
 @interface G3Pass : NSObject {
 @public
-    uint64_t *counters[192];
+    unsigned counted;
     BOOL cleared, discardDepth;
 }
 @property(nonatomic,strong) id<MTLBuffer> visibility;
@@ -88,7 +88,6 @@ typedef struct {
     G3MetalReplay *_replay;
     G3MetalPipelines *_pipelineCache;
     NSMapTable *_bindingPlans;
-    NSMutableArray<G3Pass *> *_queries;
     NSMutableDictionary<NSData *,id<MTLDepthStencilState>> *_depthStates;
     id<MTL4CommandQueue> _queue;
     id<MTLTexture> _texture;
@@ -290,17 +289,10 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     return YES;
 }
 
-// Only the PM4 worker may seal work, read query counters or recycle slots.
-// Feedback notifications can progress without a second call on this thread.
+// Completion consumes visibility slots before publishing its sequence.
 - (BOOL)drain:(NSError **)error { return [self drainFor:G3Readback error:error]; }
 - (BOOL)drainFor:(G3Reason)reason error:(NSError **)error {
-    if (![_replay submit:YES reason:reason error:error]) return NO;
-    for (G3Pass *pass in _queries) {
-        const uint64_t *samples=pass.visibility.contents;
-        for (unsigned i=0;i<pass.draws;i++) *pass->counters[i]+=samples[i];
-    }
-    [_queries removeAllObjects];
-    return YES;
+    return [_replay submit:YES reason:reason error:error];
 }
 
 // Metal 4 queue barriers preserve PM4 object dependencies between passes.
@@ -1138,6 +1130,25 @@ static int finishGeometry(void *context,int wait) {
     }
 }
 
+static int queryGuest(void *context,uintptr_t address,int predicate) {
+    @autoreleasepool {
+        G3Screen *screen=(__bridge G3Screen *)context;
+        G3MetalReplay *replay=screen->_replay;
+        if (predicate) {
+            if (![replay pendingVisibility:address]) return 1;
+            return finishGeometry(context,G3_PREDICATE);
+        }
+        NSError *error=nil;
+        if (![replay begin:&error]) return 0;
+        G3Pass *pass=screen->_pass;
+        unsigned first=pass.visibility ? pass->counted : 0;
+        unsigned end=pass.visibility ? pass.draws : 0;
+        if (![replay visibility:pass.visibility from:first count:end-first event:address]) return 0;
+        if (pass.visibility) pass->counted=end;
+        return 1;
+    }
+}
+
 static int releaseGuest(void *context,G3Release event) {
     @autoreleasepool {
         G3Screen *screen=(__bridge G3Screen *)context;
@@ -1183,7 +1194,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
 }
 
 - (G3Display)display {
-    G3Display result = {(__bridge void *)self, 1280, 720, resizeOutput, registerTargets, drawGuest, flip, 0, finishGeometry, releaseGuest, dmaGuest};
+    G3Display result = {(__bridge void *)self, 1280, 720, resizeOutput, registerTargets, drawGuest, flip, 0, finishGeometry, releaseGuest, dmaGuest, queryGuest};
     return result;
 }
 

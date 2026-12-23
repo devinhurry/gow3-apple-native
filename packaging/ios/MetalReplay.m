@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "MetalReplay.h"
 #import "Timeline.h"
+#include "Visibility.h"
 #include <stdatomic.h>
 #import <sys/mman.h>
 #import <time.h>
@@ -39,7 +40,7 @@ enum { FlightCount = 3, EncodersPerSegment = 48, PageBytes = 2<<20, WindowBytes 
 @property(nonatomic,strong) NSMutableArray *objects;
 @property(nonatomic,strong) NSMutableArray<G3PostAction> *post;
 @property(nonatomic,strong) NSMutableArray<id<MTLBuffer>> *pages;
-@property(nonatomic) uint64_t fence;
+@property(nonatomic) uint64_t fence, queryLo, queryHi;
 @property(nonatomic) NSUInteger page, offset, encoders;
 @end
 @implementation G3Flight
@@ -68,7 +69,23 @@ extern uint64_t runtime_memory_metal_generation(void);
 @implementation G3Window
 @end
 
+@interface G3Occlusion : NSObject {
+@public
+    G3Visibility counter;
+}
+@end
+@implementation G3Occlusion
+@end
+
+// dst resolves into the flight's own mapping, not a borrowed guest VA.
+static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
+    if (length!=8 || (dst&7)) return 0;
+    __atomic_store_n((uint64_t *)dst,*(const uint64_t *)word,__ATOMIC_RELEASE);
+    return 1;
+}
+
 @implementation G3MetalReplay {
+    G3Occlusion *_occlusion;
     id<MTLDevice> _device;
     id<MTL4CommandQueue> _queue;
     G3Timeline *_timeline;
@@ -98,6 +115,7 @@ extern uint64_t runtime_memory_metal_generation(void);
 - (instancetype)initWithDevice:(id<MTLDevice>)device queue:(id<MTL4CommandQueue>)queue error:(NSError **)error {
     if (!(self=[super init])) return nil;
     _device=device;
+    _occlusion=[G3Occlusion new];
     _queue=queue;
     _timeline=[[G3Timeline alloc] initWithDevice:device];
     if (!_timeline) return nil;
@@ -166,6 +184,8 @@ extern uint64_t runtime_memory_metal_generation(void);
     _useTime=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #endif
     _active.page=_active.offset=_active.encoders=0;
+    _active.queryLo=UINT64_MAX;
+    _active.queryHi=0;
     [_active.commands beginCommandBufferWithAllocator:_active.allocator];
     [_active.commands useResidencySet:_active.residency];
     return YES;
@@ -429,6 +449,42 @@ extern uint64_t runtime_memory_metal_generation(void);
     if (resolved) *resolved=physical;
     if (_profile) _shared+=bytes;
     return (G3Range){window.buffer.gpuAddress+offset,(uint8_t *)window.buffer.contents+offset,bytes};
+}
+
+// PS4 Native OcclEventDone. Track the physical extent conservatively for
+// the three generations. A predicate must see both words on every backend,
+// including writes through an alias from a preceding command buffer.
+- (BOOL)pendingVisibility:(uintptr_t)address {
+    uint64_t done=_timeline.done,lo=0,capacity;
+    BOOL resolved=NO;
+    for (unsigned i=0;i<FlightCount;++i) {
+        G3Flight *f=_slots[i];
+        if (!f.queryHi || f.fence<=done) continue;
+        if (!resolved && runtime_memory_metal_window(address,128,&lo,&capacity)<0) return YES;
+        resolved=YES;
+        if (lo<f.queryHi && lo+128>f.queryLo) return YES;
+    }
+    return NO;
+}
+
+- (BOOL)visibility:(id<MTLBuffer>)slots from:(unsigned)first count:(unsigned)count event:(uintptr_t)address {
+    if (!_active || (count && ((uint64_t)first+count>slots.length/8 || !slots.contents))) return NO;
+    uintptr_t dst=0;
+    if (address) {
+        if (!g3VisibilityEventValid(address,8)) return NO;
+        uint64_t lo;
+        G3Range range=[self sharedWindow:address bytes:120 physical:&lo];
+        if (!range.contents || ((uintptr_t)range.contents&7)) return NO;
+        dst=(uintptr_t)range.contents;
+        _active.queryLo=MIN(_active.queryLo,lo);
+        _active.queryHi=MAX(_active.queryHi,lo+120);
+    }
+    G3Occlusion *owner=_occlusion;
+    [self onCompletion:^BOOL{
+        if (count && !g3VisibilityAdd(&owner->counter,(const uint64_t *)slots.contents+first,count)) return NO;
+        return !dst || g3VisibilityEvent(&owner->counter,dst,8,publishCounter);
+    }];
+    return YES;
 }
 
 #if TARGET_OS_OSX

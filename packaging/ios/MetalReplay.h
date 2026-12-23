@@ -44,5 +44,7 @@ typedef NS_ENUM(unsigned,G3Reason) {
 - (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes;
+- (BOOL)visibility:(id<MTLBuffer>)slots from:(unsigned)first count:(unsigned)count event:(uintptr_t)address;
+- (BOOL)pendingVisibility:(uintptr_t)address;
 - (void)profileFrame;
 @end
