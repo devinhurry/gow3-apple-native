@@ -1,5 +1,10 @@
 # Experimental native ARM64 loader and renderer
 
+For the separate **direct GNM to Metal 4** Mac test application, see the
+[Mac build and first-battle notes](../../../docs/ios-metal4-migration.md#mac-local-test).
+It uses the ARM64 play profile, offline shader libraries and an AppKit window.
+The desktop host and its dependencies described below have a separate build.
+
 A local macOS application launcher is now available. See [desktop launcher build and validation](../launcher/README.md) for the UI, relocatable runtime bundle, persistent dump selection and private AOT profiles.
 
 ## Native presentation and material allocations — 2026-10-18

@@ -1,0 +1,232 @@
+# Mac M2 原生 Metal 4 迁移台账
+
+当前目标是 Mac M2 上将 GNM/PM4 直接翻译为原生 Metal 4，游戏绘制和显示使用 Metal 4 队列、编码器、参数表及驻留管理。着色器离线转换，运行时创建原生管线对象。不引入 Vulkan、MoltenVK 或 Metal 3 回退。遇到未支持的命令或绑定应停止并报告。部分路径记录 opcode 和当前解码段内的偏移，尚不能保证都保留完整客体命令地址。
+
+`packaging/ios` 等名称沿用原工程目录，Mac 回放与 iOS 有共用代码，也有仅在 Mac 编译的等待、纹理缓存和写回分支，不能把它们当作同一实现。iOS 任务暂停，以下 Mac 证据不代表 iOS 验收。桌面原版亦有独立构建目标。
+
+## 参考版本
+
+以下为六份相邻参考检出及另一份公开 nxnative 克隆的精确版本。用途说明区分直接复用与语义参考，不代表参考项目或本项目已经过整游戏验收。
+
+| 参考 | 精确提交 | 用途 |
+| --- | --- | --- |
+| `../nxnative` | `ae275e9e054fa90258295a70fed732c6f54fddca` | 直接复用原版回读缓冲池和上传 arena。参考 Metal 命令和镜像生命周期，不移植 Switch 内存布局或格式转换。 |
+| `nxnative-public` | `0c679a982d70d043a5d824ca625557f18e237d4c` | 直接复用节奏、区间索引、编码状态、pass、完成领取、分段策略、GPU 诊断与纹理到缓冲区复制片段。以 GNM 值和生命周期适配，未移植完整 NVN 路径。 |
+| `../ps4-native-mac` | `40062a1a9fb4dfa06d14e2a4447f8800ec963181` | 直接复用部分 PM4、等待、DMA、纹理布局及缓存预算源码和测试。适配客体物理映射及 Metal 4，未覆盖完整 PS4 队列和命令。 |
+| `../bloodborne-runtime` | `d415d51840712db578094e8bf5fc85af60c3775b` | 仅参考异步 CPU 拷贝顺序与诊断事件。不移植 Vulkan 后端。 |
+| `../bloodborne_mac_port` | `eba4632834823a5b344fba633f08a428386ac2b2` | 仅参考客体区间统计和上传环生命周期。 |
+| `../OlympusPort` | `e172f799ac63163af442ec03f430dc88ade1d879062053bb6f10552e824b9dbc` | 仅参考本游戏的目标与纹理语义，不移植其图形后端。 |
+| `../god-of-war-3-ios` | `74c2a4b1abd0449b9b316290623d8413d361f419` | 仅参考本游戏的稀疏内存拷贝与写回语义，不移植其图形后端。 |
+
+公开克隆位于 `/Volumes/Example/Builds/GOW3-CUSA01740/native-ref/nxnative-public`，无工作树文件。从 `0c679a9` 的 Git 对象读取 `dm/gfx/nvn/nvn_mtl.m`，blob 为 `f19bfd6843d5bbd4a2c655b294b784edf5336772`。相邻检出的同名文件 blob 为 `d4362a9fb78cae16dff89f7b99f9c7df9dfa6d87`。其中 `texture_buffer.inc`、`cut_policy.inc`、`cut_impl.inc`、`gpuprof.inc` 来自公开版，`mirror_buffers.inc`、`arena_types.inc`、`arena.inc` 来自相邻检出，不能混淆来源。公开版包含分区索引 `vrange_tab`、命令关联驻留集 `res_name` 和可选显示队列 `g_pq4`。这不表示本项目照搬了后者。
+
+Apple 的 [Metal 4 核心 API](https://developer.apple.com/documentation/metal/understanding-the-metal-4-core-api)、[资源同步](https://developer.apple.com/documentation/metal/resource-synchronization) 和 [驻留集](https://developer.apple.com/documentation/Metal/simplifying-gpu-resource-management-with-residency-sets) 说明了资源可见性和生命周期。GPU 有访问冲突时需要同步。使用中的 allocator 不能提前 reset。资源须对相应命令可见。[ResourceAlias 可见性选项](https://developer.apple.com/documentation/metal/mtl4visibilityoptions/resourcealias)专门处理别名虚拟地址的一致性。是否能缩小屏障范围需靠目标设备的正确性与性能证据决定。
+
+## 本项目的接入状态
+
+以 `399f86b` 保留原生首战的历史基线。以下按提交核对至 `52a38bd`。提交号用于定位源码和测试，实测证据另列。
+
+| 模块 | 上游原文 | 接入与测试源码 |
+| --- | --- | --- |
+| 帧节奏、哈希表和区间索引 | `0945a08` | `1c0b0e2`、`c92ac07` |
+| 间接指令和链跳转 | `a9d3482` | `1c0b0e2`、`c92ac07` |
+| 绘制状态和参数表 | `9c3a4b3` | `bb446d2` |
+| 深度清除与存储 | `c4dbeb8` | `33ae285` |
+| PS4 纹理布局 | `4bd4824` | `09028c0`、`e2ef9fc` |
+| 提交校验、DMA、完成任务领取 | `4fc8cf3`、`dd0de7b` | `e5d9f4f`、`9387cff` |
+| PS4 纹理预算与 Mac 缓存 | `c62fe95` | `c6b258c` |
+| PS4 待完成标签与同队列等待 | `1647c28` | `885bfab`、`75e18a9` |
+| Mac 映射缓存及管线反射缓存 | — | `885bfab`、`2098aeb`、`a3b75e0` |
+| nxnative 回读池与 Mac exposure | `e425576` | `5e87ad9` |
+| PS4 遮挡查询与 GNM 异步适配 | `ba4e6b3` | `8e9f704` |
+| nxnative 分段策略与上传 arena | `7e25a19`、`9a86323` | `0a1c287` |
+| Mac 材质键与采样器缓存 | nxnative `nvn_hmap.h` | `ce9482d`、`dc60280` |
+| nxnative GPU 编码器诊断 | `b63c382` | `dc60280` |
+| 已提交 fence 追加完成动作 | 参考 PS4 Native `FenceNeeds` | `54a156b` |
+| 长 pass 分段与绑定复用 | nxnative `cut_impl.inc::pass_split_enough_left`、`nvn_mtl.m::dss_get`、`nvn_hmap.h` | `0b41879`、`8bda8ff` |
+| 可选的单采样 | 本仓库 `gpu/shadps4/video_core/amdgpu/gow3_msaa.h` | `9ca4395` |
+| Mac 命令分配器池 | nxnative `nvn_mtl.m` 第 174–177、3470–3479、3487–3490、6053 行 | `3a0a5ee`、`82bbda5` |
+| 顶点起点、索引与输入分量 | PS4 Native `ps4_gnm_draw.mm::GetDrawOffsets`、`ps4_gnm_backend_metal4.mm` 第 933–941 行，shadPS4 的 `specialization.h` 和 `amdgpu/pixel_format.h` | `af972c2`、`65182d9` |
+| 查询等待范围 | PS4 Native `OcclEventDone`、nxnative `rc_commit` 与 `rc_find` 对挂起写回的处理 | `44ebf2b`、`dc3582e` |
+| Mac 显示和输入 | nxnative `nvn_mtl.m` 第 1466–1467、1469–1478 行，第 39313–39368 行作拷贝对照。AppKit 窗口与输入为本地适配 | `91d0732`、`3b1e294`、`a7a1178`、`6b31e72` |
+| 查询缓冲与物理写回 | nxnative `vis_take`，`rp_begin_ex`，`nvn_mtl.m` 第 3128–3140、3498、5519–5531、6006、12661–12663 行 | `986b5f7`、`d96b9db` |
+| 起始屏障 | PS4 Native `ps4_gnm_backend_metal4.mm` 第 24–31、47–48、731–732、758–759、778–779 行 | `8104dde`、`e2ed34b` |
+| 长 pass 调度与诊断 | nxnative `pass_split_try`、`pass_split_draws`、`gpuprof.py::parse` | `80265f9`、`59b24c5`、`00c887d`、`52a38bd` |
+| 零顶点和重复绑定 | nxnative `zero_buf` 第 8636–8644 行，`res_add` 的驻留去重语义 | `074ac8a`、`7d22456` |
+
+原样导入的文件、上游行号和许可证见下方两个 third_party 目录。以下列出各模块如何使用它们。
+
+| 模块 | 参考与取舍 | 本项目落点及边界 |
+| --- | --- | --- |
+| 间接 PM4 | **直接复用**  `../ps4-native-mac/pkg/runtime/modules/libSceGnmDriver/ps4_gnm_ib.h` 及其 chain 测试。**语义适配**  `packaging/ios/CommandStream.cpp::g3_walk` 调用原版 `Walk`，接入 `Submit.c::process`。 | 当前支持图形 DCB 的 `INDIRECT_BUFFER`（`0x3f`）调用和链式替换。子块在进入前先 `gow3_ios_flush(1)`，再检查映射并复制。无效范围、深度或包返回错误。链式循环靠每次 `g3_walk` 最多进入 65,536 个子块的上限阻断，并非识别重复地址，超过上限的合法长链也会报错。原版测试覆盖链、嵌套及深度。`tests/ios_reference_commandstream.cpp` 是本项目适配器用例。其他间接包尚未全部覆盖。 |
+| 等待和事件 | **直接复用** `pending_label.inc` 中 PS4 Native 的 `PendingLabel`、`WaitSatisfied`、`WaitMetBy`、`WaitRegMemReady` 等片段。**语义适配** `CommandStream.cpp::g3_queue_wait_ready` 和 `Submit.c::execute`。 | 同一图形队列上的受支持 `WAIT_REG_MEM` 可用待完成标签证明后续 PM4 有序，无须为此先排空 GPU。`8e9f704` 后是否有查询不再一概阻挡该判断，CPU predicate 另行检查重叠的未完成查询。客体 CPU 的标签写入和中断仍经 `Screen.m::releaseGuest` 有序发布。Mac 默认可将非中断标签留在当前提交代，时间戳单独处理。`G3_STRICT_WAITS=1` 可复测严格等待策略。未解决的等待、间接块读取、DMA 和有依赖的查询仍按需要等待或提交，`wait_memory` 有限轮询并报告超时。**未移植** PS4 可暂停/恢复队列、完整计算队列与 watchdog 跳过策略。不能视为完整 PM4。 |
+| 异步 ZPASS 与 predicate | **参考并语义适配** PS4 Native `ps4_gnm_draw.mm::OcclEventDone` 等遮挡查询流程。`ba4e6b3` 原样保存的 `occlusion.inc` 是上游对照，`8e9f704` 的 `Visibility.h`、`MetalReplay.m::visibility` 和 `Screen.m::queryGuest` 是本项目适配。 | `Submit.c::zpass` 处理受支持的成对开始/结束地址。Metal 按绘制使用独立计数槽，队列完成动作按顺序累加并写入客体快照和有效位，槽及目标物理窗口由提交生命周期持有，不把任务栈指针留给异步回调。Mac 结束带可见性查询的 pass 后可先提交查询。在 `waitPredicate` 中用 128 字节物理范围检查待写回的查询和标签，别名会命中相同物理页。等待最近一次重叠写入，未提交或无法证明安全时保守提交并等待。严格等待模式保留更保守的提交方式。写回失败停止后续动作，已经写出的部分不能撤销。并非完整 PS4 查询实现。 |
+| ZPASS 测试边界 | **本项目测试源码** `tests/mac_visibility.m`、`tests/test_mac_visibility.py`，以及 `tests/ios_timeline.m` 的查询用例。 | 前者以真实 Metal 4 分别绘制可见与不可见三角形，结合门控事件检查计数和有序快照。另覆盖重复/乱序反馈、边界、失败及持有期。后者在真实队列上用测试计数检查跨 Metal 提交、别名和后续事件顺序。这些是有范围的原生测试设计，不等于 `Submit.c` 全 PM4 路径或整游戏已经验收。 |
+| DMA、写入及别名 | **直接复用** `ps4_gnm_metal.mm::HandleDmaData` 的解码、填充和复制分支，见 `Dma.h`。**语义适配** 参考 `ps4_gnm_draw.mm::NotifyGuestWriteImpl` 及 `ps4_gnm_resources.mm::NoteBufferWrite`。 | `Submit.c` 处理受支持的 `DMA_DATA`，在复制前等待已有 GPU 工作，`runtime_memory_dma` 锁定映射并快照源数据，避免通过别名覆盖尚未读取的字节。写入通知共享区间索引。内存复制和 32 位填充要求相关范围能解析为连续物理区间，且 backing 未被未同步的私有目标覆盖。不满足时停止。`tests/ios_timeline.m` 手动制作快照并调用适配函数，尚不能代替 `Submit.c` 到 `runtime_memory_dma` 的完整路径测试。GDS、寄存器、私有附件转换、GPU 异步 DMA 和完整的写入版本队列仍待迁移。 |
+| 物理区间和缓存 | **直接复用** 公开 nxnative 的 `nvn_hmap.h` 和 `vrange.inc` 所含类型、分桶、插入和删除。**语义适配** `PhysicalIndex.h::G3PhysicalIndex`、`g3IndexVisit` 将索引改用于 PS4 物理偏移并枚举所有重叠项。`885bfab` 另参考 nxnative `pc_get`/`pc_put` 适配地址翻译缓存。 | `runtime_memory.c::runtime_memory_metal_window` 解析连续客体范围。映射代数及 `metal_cache_get` 使 Mac 可复用有效地址翻译并在映射变化后重新解析，缓存不持有可变映射表指针。`MetalReplay.m::track`、`valid`、`wrote`、`guestRange` 用于注册、重映射检查、失效和共享窗口。`tests/ios_timeline.m::replayAliases`、`tests/ios_reference_index.c` 和 `tests/test_mac_window.c`、`tests/test_mac_window.py` 提供别名、边界、映射变化等测试源码。它们不能证明真实游戏中所有 CPU/GPU 写入、部分别名、格式视图及逐出均被处理。 |
+| Mac exposure 延迟写回 | **直接复用** `e425576` 从公开 nxnative 导入 `enc_b_copy_texture_buffer`，从相邻 nxnative 导入 `mrbuf_get`/`mrbuf_put`。**语义适配** `5e87ad9` 的 `MetalReplay.m::mirrorExposure` 和 `Screen.m::drawGuest`。 | 限 Mac、默认等待策略下，三顶点绘制产生的单采样 `1×1 RG16Float` 目标可在当前 Metal 4 命令中带 Device/ResourceAlias 屏障复制到池化临时缓冲。四字节目标须满足映射和对齐条件。提交槽保留原物理页窗口，并标记重叠索引的写入版本。GPU 完成后按 timeline 动作顺序原子写回原物理页，再归还缓冲，后续有序的 CPU 事件发布排在写回之后。地址后来重映射不会将此次完成写入导向新页。严格等待模式或条件、设备、驻留集、缓冲及编码器不满足时使用原有排空后同步回读路径。池只绑定首次使用的设备。这条路径只覆盖上述写回，无法防止任意 CPU 提前覆写，客体仍须遵守同步边界。 |
+| Mac exposure 测试边界 | **本项目测试** `tests/ios_timeline.m::exposurePost` 使用真实 Metal 4 命令和 shared event 控制完成时序。 | 用例设计覆盖别名、未对齐拒绝、提交前后重映射、原物理页写入和缓存失效，并多次调用池化路径。下一完成动作模拟事件读取。它测试回调模型，不能代替 `Submit.c` 中真实 EOP 到整游戏的端到端验证。测试源码存在不等于运行通过。 |
+| 命令与资源生命周期 | **直接复用并适配** nxnative `post_claim` 领取规则。参考 `post_rec`、`post_complete`、`post_early` 及 PS4 `ps4_gnm_backend_metal4.mm::Submit`、`OnFeedback`、`Recycle`。 | Mac 在一条回放队列中复用命令分配器，初始 3 个，最多 8 个。每个分配器在一个 PM4 job 内最多服务 64 次提交。在途记录按需创建，上限 512。每份 `G3Flight` 持有命令、驻留集、上传页、引用和完成动作。分配器复用前检查覆盖的最后一个 fence。`begin`、`submit`、`retire` 已接入 `Screen.m`。`Timeline.m::G3Timeline` 在锁内领取顺序动作，锁外执行可能阻塞的写入，再在锁内发布完成或失败。GPU shared event 与 CPU 完成发布、反馈是不同推进路径。`tests/ios_timeline.m` 包含完成顺序、竞态、别名和 slot 生命周期用例。Mac 的 replay 和 scanout 使用游戏队列，`Screen.m::commit` 仍在独立的 VideoOut CPU 队列等待拷贝反馈，之后才发布客体翻页。窗口显示使用另一条 Metal 4 队列。 |
+| 已提交 fence 的追加动作 | **语义适配** PS4 Native `AfterGpuImpl`/`FenceNeeds`。`54a156b` 的 `MetalReplay.m::afterGPU` 调用 `Timeline.m::appendAction`。 | Mac 无活动 command buffer 时，最新已登记 fence 尚未被领取则锁内追加动作。若所有先前动作已经发布，串行 CP 可直接执行。若列表已被领取且尚未完成，则新建一代排在后面，避免并行写客体。写入失败会使 timeline 失败。`tests/ios_timeline.m::timelineReordering` 有追加、顺序及重复反馈用例。它不单独证明所有并发竞态或整游戏正确性。 |
+| 分段提交与上传 arena | **直接复用** 公开版 `cut_policy.inc`，并保留 `cut_impl.inc` 作参考。相邻版 `arena_types.inc`、`arena.inc` 原样导入。**语义适配** `SegmentPolicy.h`、`UploadArena.h` 和 `MetalReplay.m::cutAfterEncoder`、`allocate`。 | `0a1c287` 在 Mac 已结束的 pass 边界按 draw 阈值和 GPU 进度/忙碌上限提交中间 segment。各段共享本代 allocator、驻留集和资源，独立 progress event 跟踪中间段，最后一段才推进客体 fence、执行完成动作并允许回收。中间段失败也令 timeline 失败。arena 按队列绑定设备与驻留集，只复用已完成 fence 的缓冲。`0b41879` 将 `splitThreshold` 接入长 pass。`PassLookahead.h` 代替 NVN 的 op_cursor，仅在 GPU 进度允许且有足够后续绘制时切分，按 2048 次逻辑操作和 8192 个原始包双重限制前瞻。可跨合法的条件状态切换估计潜在绘制次数，前瞻不读取查询地址。实际执行仍在原位置等待和判断。遇到未知命令、间接跳转、DMA 或附件变更即停止前瞻。 |
+| pass、状态与参数表 | **直接复用**  公开 nxnative 的 `encoder.inc`、`dynamic.inc`、`argument.inc`、`apply.inc` 源码片段，以及 `c4dbeb8` 导入的 `nvn_depth_clear.h`、`pass_clear.inc`、`store_state.inc`、`pass_load.inc`、`pass_store.inc`、`pass_record.inc`。**语义适配**  `bb446d2` 的 `DrawState.h` 将 PS4 寄存器翻译成这些比较需要的值，`Submit.c` 标记 dirty 位，`Geometry.inc` 在新 encoder 等边界清理影子状态。 | `G3Pass` 按附件、格式、查询等条件复用或结束 pass。`Screen.m::ordered` 使用设备及资源别名可见性屏障。`33ae285` 的 `PassPlanner.h` 接入深度清除、载入及结束存储决策，完整清除可合入后续兼容绘制，否则单独落地。**未移植**  nxnative 完整 pass 合并/推迟回放、NVN mesh 批次和 Switch 特定深度处理。状态变化、反馈及清除后的画面一致性仍需验证。 |
+| 管线缓存与预热 | **语义适配**  参考 nxnative 的 `pso_key_fill`、后台管线准备和 `hybrid_get`。本项目 `557adeb` 的 `MetalPipelines.m::G3MetalPipelines` 保存受支持的描述，按设备和离线库身份预热，`Screen.m::pipeline` 和 `Geometry.inc` 已调用。 | 相同管线需求可等待正在进行的编译。`2098aeb` 的 `Geometry.inc` 按管线缓存顶点和片元反射绑定方案。不能序列化的描述由 Metal 4 compiler 按需处理。`tests/ios_pipelines.m`、`tests/test_ios_pipelines.py` 包含缓存、并发、失效和错误用例。`a3b75e0` 的 `tests/mac_binding.m`、`tests/test_mac_binding.py` 用 Mac Metal 4 着色器反射检查绑定方案。**未移植** nxnative 的 pulling hybrid 管线、pipeline archive 和其余预测策略。这里的预热是从已有离线库创建 Metal pipeline。游戏着色器仍离线转换。 |
+| Mac 纹理预算和缓存 | **直接复用** PS4 Native 的 `ps4_gnm_membudget.h/.c` 和原版 `tex_evict_policy_test.inc`。**语义适配** `MetalReplay.m::sampled`、`cacheSampled`、`evictSampled` 及 `Material.inc`。 | Mac 按物理版本、映射代数及完成情况管理可重建的采样纹理缓存。`tests/test_mac_membudget.py` 提供原版策略测试驱动。策略只选可重建的采样纹理，不能把可能持有唯一内容的渲染目标、深度或存储图像当作普通候选逐出。缓存与所有纹理格式、客体写入或实际压力场景的完整一致性仍须验证。 |
+| Mac 材质描述符与采样器 | **直接复用** nxnative 固定字节键 `nvn_hmap.h`。**语义适配** `ce9482d` 的 `MaterialCache.h`、`Material.inc` 和 `Screen.m`。 | 以完整 32 字节纹理描述符复用键，以完整 16 字节采样器描述符复用 Metal sampler。键缓存有数量上限，清除时释放持有引用。纹理命中仍须检查物理版本和映射代数，视频等动态数据仍需新快照。`tests/mac_material.m`、`tests/test_mac_material.py` 使用合成客体数据和真实 Metal 资源检查命中、失效、描述符变化及所有权。`dc60280` 的逐出持有期用例通过测试数组模拟在途引用，不等于实际 GPU 在途逐出场景已验收。 |
+| CPU 拷贝与区间观测 | **参考语义，未直接移植**  `../bloodborne-runtime/gpu/shim/bbport_copy.cpp::Pool::AfterCopies`、`Complete` 按 epoch 依序运行等待的动作。`bbport_timeline.h` 用于诊断事件记录。`../bloodborne_mac_port/gpu/shim/bbport_upload_reservation.h::Reserve` 在 GPU tick 退休前不覆盖上传环，`bbport_arena_runs.h::BbArenaRuns` 为映射区间统计。 | 本项目使用 `G3Flight`、上传页和共享窗口管理生命周期。不能把这些参考项目的测试或其 Vulkan 后端当成本项目证据。 |
+| PS4 纹理平铺 | **直接复用** `ps4_gnm_resources.mm` 的 `ComputeSurfaceLayout`、`TiledElementOffset`、`DetileSurface`、`TileSurface`。 | `TileLayout.mm` 支持单层单采样模式 10 和 14。`Screen.m::transfer` 在源为 mode 10 的有效 VideoOut 槽位且格式、范围符合条件时从 Metal 目标复制原始字节。其他受支持的源从 backing 读取。传输程序只写回指定矩形。`Material.inc` 对符合格式和布局条件的单层图像读取整块填充区域再解平铺。这不代表所有纹理都走此路径。多层和多采样的任意平铺转换仍有限制。 |
+| 游戏纹理与显示 | **参考语义，未移植后端**  `../OlympusPort/switch/gpulib/shim/gow3_render.cpp::GetTarget`、`CachedRangeFor` 和 `gow3_texture.cpp::GetGuestTexture`。`../god-of-war-3-ios/native/runtime/gpu/shim/gow3gpu.cpp::MemoryManager::CopySparseMemory`、`TryWriteBacking`。 | 目标是保留纹理内容、格式、部分别名和 CPU 回读。具体覆盖范围以上述实现及测试为限。其 OpenGL、Vulkan 及运行时着色器转换不进入本 Mac Metal 4 路径。`packaging/ios/shaders.py`、`supplement.py` 是离线构建路径，`metal_guard.py` 用于审计目标路径。 |
+| 节奏与统计 | **直接复用** 公开 nxnative 的 `third_party/nxnative/dm/gfx/nvn/nvn_pace.h` 和 `t_pace.c`。**语义适配** `Bootstrap.c::scanout_frame` 在串行 VideoOut 队列中计算等待，再 flip。 | `tests/ios_play.m::g3_host_frame` 分开记录带绘制标记的输出和 Metal 输出。多次绘制可合并计数，`generated 0` 是固定文字而非独立测量。`MetalReplay.m::profileFrame` 可分项记录 GPU 时间、worker 等待、纹理缓存及原因等待。`G3_BENCH_NO_AUTO_CAPTURE` 关闭窗口内自动截图，但逐输出执行 CPU 回读及像素比较并报告其开销。变化画面数不等于游戏逻辑帧或物理显示帧。`tests/mac_battle.py` 使用现有可执行文件及 `pad.txt`，记录输入偏差与完整窗口。缺少整条等待日志或 GPU 样本不当作零，像素检查或窗口不全时 `run_ok` 不通过。它仍不代表输入与参考完全一致，另须查看 `reference_inputs_exact`。`tests/test_mac_battle.py` 为离线解析用例。这些是测量工具，不构成性能验收。 |
+| GPU 编码器诊断 | **直接复用** 公开版 `gpuprof.inc`、`dm/tools/gpuprof.py` 和原测试。**语义适配** `dc60280` 的 `GPUProfile.h`、编码器入口和 `tests/mac_battle.py --gpu-every`。 | 仅 Mac 显式开启 `DM_NVN_GPUPROF` 时使用 Metal counter heap 记录编码器起止并在 shared event 后异步报告。此适配中的日志“frame”按 PM4 job 计数。屏幕帧另行测量。忙碌槽、溢出或无时间戳可能丢样。诊断有自身开销，不能当作正式基准。原 NVN 附件带宽台账在此无对应实现，带宽字段无法反映实际流量。覆盖的是已插桩编码器，不应推断全部 GPU 工作。 |
+
+上游导入的版本、片段位置及授权见 [nxnative README](../packaging/ios/third_party/nxnative/README.md)、[nxnative LICENSE](../packaging/ios/third_party/nxnative/LICENSE) 和 [PS4 Native README](../packaging/ios/third_party/ps4-native-mac/README.md)、[PS4 Native LICENSE](../packaging/ios/third_party/ps4-native-mac/LICENSE)。
+
+## Mac 专用改动与验证位置
+
+- `MaterialCache.h` 和 `Screen.m` 使用 nxnative 定长字节键表。对照公开版 `nvn_mtl.m` 第 23918–23938 行，以实际深度模板状态为键复用 Metal 状态，按 pass 复用纹理视图。物理窗口仍需验证来源映射。在 `tests/test_mac_binding.py` 与 `tests/test_mac_material.py` 检查绑定及所有权。
+- `VertexInput.h` 从 GNM 状态和用户数据取有符号顶点基址，校验真实访问区间。Metal 槽 25、28 留给缓冲大小和裁剪，属性 9 改用槽 26。旧画面中的地表缺失和拉伸在批次 36 之后的首战截图中改善。该修复会改变实际渲染工作量。
+- `vertex_fetch.py`、`supplement.py` 从已有离线记录生成 `G3V1`。按 divisor、数值类型和四个分量选择器筛选顶点程序。检查过的缓存里有 9 个 VS 哈希共 11 对变体仅靠原属性布局和数值类型无法区分。保留旧布局表，新增 299 条读取记录。找不到匹配时停止，`6df50d9` 增加的 `--capture-missing` 允许离线采集寄存器。该参数不影响默认运行。
+- `PresentRing.h` 直接包含上游 `present_queue.inc`，在 Mac 上创建单独的 Metal 4 显示队列、反馈队列和三份命令缓冲。复用 GNM 的字节顺序和 gamma 变换。每次读分配独立序号，重复显示同一张图也须等最后一次读结束才能覆盖。重建输出期间保留上一张已发布画面。真实双队列测试见 `tests/mac_present_ring.m`。
+- `tests/ios_play.m` 的 Mac 窗口标题分别显示有绘制标志的输出频率和收到有效时间戳的显示频率。交互运行不连续回读像素。测试模式另逐张比较相邻输出，计数不要求整段互不相同。窗口和离屏数据分列。
+- `--single-sample` 对应 `GOW3_NO_MSAA=1`，保留客体内存尺寸，调整 Metal 的采样和深度模板处理。会降低边缘抗锯齿质量，复测波动较大。默认仍使用客体指定的双采样。
+
+- `VisibilityPool.h` 将可见性查询缓冲放在每条回放队列中，按需领取 8192 个 64 位槽。每个 draw 单独计数，允许一个 pass 内出现多次 ZPASS 事件，结束时累加尾部。超过容量时另用当前提交持有的缓冲。正常缓冲只有在对应的 CPU 写回已完成时才能清零复用。旧版 192 槽会强制拆分连续绘制。
+- `QueueOrder.h` 保留 Device 与 ResourceAlias，前序覆盖顶点、片元、计算与拷贝，后序覆盖该编码器能执行的阶段。仍在每个编码器开头设置屏障。没有用逐绘制资源判断来删减屏障。
+- `MetalReplay.m::zeroVertexRange` 复用只读零缓冲，旧缓冲随使用它的提交回收。空顶点输入与普通可变的常量快照分开。已有绑定在同一编码器中命中时省略重复登记，切换管线、映射、参数表或编码器会重置绑定记录。
+
+## 数据生命周期与验证边界
+
+| 数据 | 读取和所有权 |
+| --- | --- |
+| 主 DCB 与即时参数 | 进入 `g3_submit` 时复制到队列任务，工作线程结束后释放。单个 DCB 上限沿用参考驱动。 |
+| 间接命令 | 进入子块前刷新先前工作，按深度独立保存数据。链式跳转替换当前块，普通嵌套返回父块。 |
+| 寄存器与描述符 | 队列任务持有寄存器影子。着色器描述符按 PM4 回放顺序读取，回调结束前转成 Metal 绑定。 |
+| 动态常量和小型数据 | Mac 使用队列自己的 nxnative arena，按最终 fence 记录使用并在完成后复用。其他路径仍有提交槽上传页。提交未完成时不能重置 allocator 或覆盖在途数据。 |
+| 大顶点流和索引 | 连续物理内存可通过独立的 mmap 窗口共享。解除原虚拟地址映射后窗口仍由提交槽持有。共享内容依赖客体遵守释放边界，尚无对任意提前 CPU 覆写的全局保护。 |
+| 查询、标签和通知 | `8e9f704` 后，受支持的 ZPASS 样本和客体快照由队列完成动作持有并有序发布，可晚于 PM4 任务返回。标签和中断捕获值副本并按 fence 顺序执行。GPU shared event 可证明同队列前缀，单条反馈只证明对应提交。 |
+
+`post_claim` 沿用上游锁定规则。`post_run` 对应写回和事件动作列表，`post_complete` 对应有序领取和发布，`post_early` 对应 GPU 信号触发的 `early`。`cb_seal` 由结束编码、保留引用、登记完成记录和提交共同实现。CPU 完成序号和条件变量承担 `fence_ev_raise` 与队列唤醒职责，CPU 不替 GPU 提高共享事件值。单次反馈仅证明自己的提交，GPU 事件可以证明同队列前缀。
+
+`tests/ios_timeline.m` 包含延迟和重复回调、停止新提交后的完成、槽位复用、超时与已报告错误的用例。测试源码的存在不代表测试已通过。若先收到 GPU 事件，错误反馈随后到达，timeline 拒绝后续 fence 登记并上报停止，已发布的客体写入无法撤销。错误用例注入反馈，尚未制造硬件执行故障。
+
+`G3_METAL_STATS=1` 记录每 60 次输出的提交、编码通道、等待、清除折叠、数据量和 GPU 时间。CPU 时间按 60 次提交单独汇总。每个编码器开始时保留 Device 与 ResourceAlias 可见性。参考项目的 `ps4_gnm_draw.mm::ComputeBarrierImpl` 在 compute encoder 开启时插入屏障。本项目每次 dispatch 都结束该 encoder，但默认不会为 `ACQUIRE_MEM` 和部分 `EVENT_WRITE` 强制结束已有 pass。设置 `G3_STRICT_BARRIERS=1` 可复测旧的强制切分方式。两种策略在依赖和画面上的等价性仍需验证。
+
+`G3_GNM_TRACE=1` 记录提交编号、DCB 数、完成和 flip。旧 `g3_submit` 会拒绝超过 64 个 DCB 的调用。现有测试构造了 71、72 和 128 项校验输入。任务提供的旧记录中，`399f86b` 的 Mac 首战曾在 18 次命中后停止推进。采用 `ps4_gnmdriver.c` 的逐项长度检查后，一次 Mac 回放日志 `/Volumes/Example/Builds/GOW3-CUSA01740/logs/replay10.log` 记录了 `GNM submit 2599 dcb=75` 及对应 `GNM done 2599 ... ok`，之后继续到 `Host frame 3033`，期间有后续 `GNM done ... ok`。该次最终在 3097 次输出后报告 `Metal 4 indexed triangles` 停止。日志证明这次提交及后续回放有进展，单靠这些计数不能证明与旧 18 次命中位置完全相同或旧停帧的原因已解决。
+
+## Mac 首战已有测量
+
+下表摘自本机 `/Volumes/Example/Builds/GOW3-CUSA01740/battle*/summary.json`，保留原批次结果供追溯。窗口按每次大 DCB 锚点后的相对位置选取，统计完整的 60 输出区间。关闭了窗口内自动截图，但仍逐输出回读并比较像素。表中两种速率是带绘制标记的 Metal 输出和像素变化输出的每秒速率，各批次恰好相同，合并列示。它们不等于游戏逻辑帧或物理显示帧。GPU 为反馈时间之和按输出归一，worker 等待按输出归一，CPU 按 PM4 job 计。三者会重叠，不能相加。
+
+| 批次 | 状态 | 输出／像素变化（次/秒） | GPU 反馈（毫秒/输出） | worker 等待（毫秒/输出） | CPU（毫秒/job） |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 18d | 临时脚本 | 19.144 | 27.506 | 31.289 | 20.757 |
+| 19 | 计时不全，仅排障 | 22.188 | 27.198 | 23.192 | 21.379 |
+| 20 | 开发测量 | 20.195 | 25.581 | 26.146 | 22.656 |
+| 21 | 开发测量 | 24.160 | 21.782 | 20.634 | 20.403 |
+| 22 | 开发测量 | 19.843 | 25.985 | 24.628 | 21.926 |
+| 23 | 开发测量 | 24.837 | 25.575 | 16.303 | 23.142 |
+| 24 | 正式基准 | 29.758 | 24.084 | 15.732 | 16.955 |
+| 25 | 正式基准 | 28.929 | 23.789 | 15.351 | 18.515 |
+
+18d 使用关闭 prelude 的临时脚本，不能作为正式输入基线，其旧版 `run_ok` 判断也不等同当前完整性检查。19 的汇总缺少一个 GPU 反馈样本，旧像素统计也未覆盖全部预期窗口，`measurement_complete` 与 `run_ok` 均为 false，表中数字只供排障。20–25 的各自汇总记录 `measurement_complete` 和 `run_ok` 为 true。但 19–25 均因加载对齐差异跳过了两个锚点前输入，`reference_inputs_exact` 均为 false，不能断言各批次经历了完全相同的战斗。24 和 25 的可执行文件哈希也不同，数值差异不能单独归因于某项代码改动。
+
+24、25 各汇总 11 个完整统计区间、660 次像素比较，回读及比较开销分别为 1.122、1.133 毫秒/输出，已包含在该次运行中，不能简单扣除。predicate 等待分别为 5.734、4.714 毫秒/输出。纹理缓存分别记录约 2379.545／2790.800 次命中和 0.064／0.082 次未命中每输出，汇总中的命中比例经过四舍五入。它们只是这些窗口的观测，不证明整场景覆盖或达到 60 FPS。后续复测可在此追加版本、输入偏差、完整性和同口径数据。
+
+### Mac 窗口和查询池
+
+后续轮次使用 Mac M2、1280×720、测试镜像和原生 Metal 4 窗口。这里的像素变化只计有绘制标记且与上一次输出逐字节不同的画面。显示根据有效的 drawable 时间戳计数。每一轮都是独立首战，按大 DCB 对齐后统计完整的 60 张区间。场景、加载和输入时机有差异，`reference_inputs_exact` 为 false。
+
+| 批次 | 条件 | 相邻画面变化/秒 | 显示/秒 | GPU 毫秒/输出 | 等待毫秒/输出 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 39 | 双采样，采集缺失记录 | 41.289 | 41.336 | 19.076 | 8.021 |
+| 40 | 单采样 | 29.761 | 29.797 | 26.166 | 11.625 |
+| 41 | 独立显示队列，采集缺失记录 | 41.463 | 41.481 | 18.989 | 6.433 |
+| 42 | 独立显示队列 | 21.585 | 21.574 | 41.106 | 28.871 |
+| 43 | 同版打包后 | 39.809 | 39.617 | 19.284 | 7.829 |
+| 44 | 8192 槽查询池 | 40.468 | 40.471 | 18.953 | 7.003 |
+
+### 分段门槛实验
+
+批次 45–49 每 20 个 PM4 job 抽样一次并开启缺失程序采集，每轮战斗窗口内有 660 次相邻画面比较。用上游解析器按 GNM 提交编号匹配窗口，避免把延迟到达的回调计入下一帧。计算 1280×720 深度缓冲绘制结束到下一段第一条编码器起点的时间差，仅限编码器编号相邻、首段无颜色附件且至少绘制 128 次的样本。每轮各 33 个样本。此间隔只描述主回放队列，其他 GPU 队列仍可工作。缺失时间戳不按 0 计算。
+
+| 批次 | 改动 | 门槛 | 间隔中位数 ms | 像素变化/秒 | 显示/秒 | 绘制次数/输出 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 45 | 查询池 | 256 | 4.699 | 39.825 | 39.819 | 2380 |
+| 46 | PS4 Native 编码器屏障 | 256 | 4.754 | 40.450 | 40.471 | 2189 |
+| 47 | PM4 前瞻适配 | 256 | 3.234 | 39.310 | 39.343 | 2387 |
+| 48 | 同一程序 | 128 | 1.713 | 46.138 | 46.192 | 2120 |
+| 49 | 同一程序 | 64 | 1.032 | 47.430 | 47.410 | 2085 |
+
+批次 47–49 的可执行文件哈希相同。后两轮每帧绘制次数也较少，不能把全部帧率变化归因于分段。只有设备名精确匹配 `Apple M2` 的游戏入口会在无显式配置时默认 64。其他型号沿用 nxnative 的默认 256。可以通过 `--pass-split 0` 禁用长 pass 拆分，或用 `--pass-split 256` 复测原门槛。
+
+### 打包版本的战斗结果
+
+两次均使用 `52a38bd` 打包的 `GOW3-Metal4.app`，原始双采样，720p，有窗口，关闭逐编码器采样和缺失程序采集。包内 `play-test` 的 SHA-256 为 `7c954148cb5bd3918e6edba24dd9389ee94d0e06fbe6d3d0889f4db12ac1acfe`。以下数字包括读取并比较完整输出的时间。该比较在日常交互模式下关闭。
+
+| 批次 | 绘制和像素变化/秒 | 60 次输出小窗口的范围 | 确认显示/秒 | GPU ms/输出 | CPU ms/job | 查询等待 ms/输出 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 50 | 48.055 | 45.611–50.211 | 48.044 | 19.112 | 14.618 | 4.376 |
+| 51 | 47.547 | 45.423–49.570 | 47.596 | 19.372 | 15.015 | 4.395 |
+
+每轮 11 个完整窗口、660 次相邻画面对比，全部观察到变化，回读及比较分别花费 1.556 与 1.546 毫秒/输出。两轮均无丢失的 GPU 反馈时间样本。首次加载均提前，略过参考脚本中锚点前两次输入。按显示回调到达时间分桶，分别收到 660、661 次有效显示回调，零时间戳均为 0 次。分桶边界可让显示次数与同窗口绘制数略有差异。每轮用独立存档执行到 4141 次输出后正常结束。没有使用生成帧。
+
+默认配置的战斗表现约 48 帧/秒，未达到 60 帧。GPU 命令反馈累计时间约 19 毫秒/输出。CPU 处理命令、GPU 工作、读取结果的等待会重叠。每次输出耗时目标约为 16.67 毫秒，单靠缩短前瞻间隔仍不足以达标。阶段性测量不代表其他关卡或持续游玩结果。
+
+单采样作为独立选项测量。批次 52 使用上述同一应用，添加 `--single-sample`，720 次比较均有变化，像素变化速率 51.904 次/秒，实际确认显示 51.976 次/秒。12 个区间范围为 48.281–57.373 次/秒。每输出 GPU 累计反馈 17.293 毫秒、查询等待 2.770 毫秒。该设置降低抗锯齿质量，仍未达到持续 60 帧。
+
+批次 53 同时指定 `--single-sample --cut-busy 2 --capture-missing`。此诊断配置的 11 个区间共比较 660 次，像素变化速率 53.834 次/秒，区间范围 48.205–56.562 次/秒，显示速率 53.869 次/秒，无未确认显示。GPU 累计反馈 17.241 毫秒/输出，CPU 13.936 毫秒/job，等待 3.690 毫秒/输出。未改分辨率、未生成帧，代价是边缘抗锯齿减弱。批次 52 和 53 均略过锚点前两次输入。没有足够证据把此配置推广为通用默认值。
+
+可把 `packaging/macos/native/GOW3-Metal4-SingleSample.command` 放到本地应用旁并双击，使用批次 53 的单采样和两段排队配置。窗口启动器将缺失程序快照留在应用支持目录。脚本仅作用于本次启动，和默认模式使用同一存档目录。已通过脚本在独立测试目录完成 276 次翻页，并确认单采样开启及截图包含非平坦像素。
+
+### 本地验证结果
+
+在 Apple M2 上使用 macOS SDK 通过 66 项测试和 6 项上游统计工具测试。核对本地六个参考仓库的提交号。对照固定的上游文件，14 个涉及分配器、显示队列、可见性查询、零缓冲和编码器屏障的导入片段逐字节相同。macOS 的队列归属、生命周期和 GNM 适配在这些片段之外。真实 Metal 4 队列用例包含别名、延迟反馈、等候时提前执行、写回与唤醒、映射替换、单次完成、分配器和查询槽位复用、零缓冲扩容及三张显示画面轮换。合成输入覆盖错误和边界条件。打包应用经过签名校验，从启动器运行到第 278 次翻页正常退出，输出 214 截图有非平坦像素。此处验证的是启动及呈现。零缓冲的扩容与跨提交复用通过 GPU 合成测试，批次 50 和 51 未记录空顶点输入命中，不将这两轮的帧率归因于该优化。
+
+### 仍有限制
+
+旧批次 27 曾在测量窗口之后因缺少组合 `7b802920dadafb01` 与 `7b802920c6efae3c` 停止。现有离线索引有程序，但缺当次寄存器快照，不能据此确认此组合已支持。启动器会在遇到缺失布局时将该次记录写入本地 Work 目录供离线处理。普通基准仍需显式指定 `--capture-missing`。不使用替代着色器或跳过出错绘制。
+
+完整 PS4 计算队列、任意 CPU 直接覆盖纹理的失效通知、全部着色器、实体手柄和后续关卡仍须验证。iOS 暂停。
+
+<a id="mac-local-test"></a>
+## Mac 本地测试包与复测
+
+下列命令在仓库根目录运行，适用于已有 ARM64 构建缓存、离线着色器与测试镜像的工作目录。工具链清单中的 preparation_recipe 决定了当前的 AOT 配置目录。使用 `macosx` SDK。只有构建脚本的历史目录名含有 ios。
+
+先设置 `WORK` 为包含 toolchain、profiles 和 play-checks 的目录，`TN` 为 touchnx 检出，`DEP` 为包含 ff-macosx 的依赖目录，`IN` 为本地镜像目录。将已有的着色器缓存路径用冒号连接到 `GOW3_IOS_SHADER_CACHE` 并导出这些变量。输出应用和测试报告都放在仓库外。
+
+```sh
+PYTHONPATH=packaging/ios python3.12 -B - <<'PY'
+import json, os
+from pathlib import Path
+import aot, play
+work = Path(os.environ["WORK"])
+aot.configure(work)
+resources = work / "toolchain"
+recipe = json.loads((resources / "build-manifest.json").read_text())["preparation_recipe"]
+profile = work / "profiles" / recipe / "1280x720-60"
+print(play.link("macosx", resources, profile, work, Path(os.environ["TN"]),
+                3, Path(os.environ["DEP"]), Path(os.environ["IN"]) / "shaders.img"))
+PY
+APP="$WORK/../GOW3-Metal4.app"
+python3.12 -B packaging/macos/native/metal4_app.py \
+  --play-test "$WORK/macosx/play-test" --bundle "$WORK/play-checks/Game" \
+  --rom "$IN/rom-part.img" --shaders "$IN/shaders.img" --output "$APP"
+codesign --verify --strict --deep "$APP"
+install -m 755 packaging/macos/native/GOW3-Metal4-SingleSample.command "$(dirname "$APP")/"
+```
+
+脚本对本地测试包做 ad hoc 签名，目标路径已有同名应用时退出并保留原文件。应用包含私人游戏数据，只在本机使用。通过启动器进入交互窗口，运行目录和存档分别在 `~/Library/Application Support/GOW3-Metal4/Work`、`User`。方向键是十字键，WASD 是左摇杆，数字小键盘 8、2、4、6 是右摇杆。I、J、K、L 分别对应三角、方块、叉和圆，空格也可按叉。Q/E、U/O、Z/X 分别是左右 1、2、3 键。回车或 Esc 打开选项，Tab 对应触摸板，Command-W 关闭窗口。
+
+以下基准使用应用内的同一个游戏程序，自动发送一组输入，工作目录及测试存档独立于交互存档。使用尚不存在的 `RUN` 目录。运行期间避免同时编译或执行其他 GPU 测试。
+
+```sh
+RES="$APP/Contents/Resources"
+RUN="$WORK/../battle-$(date +%Y%m%d-%H%M%S)"
+python3.12 -B tests/mac_battle.py run \
+  --binary "$APP/Contents/MacOS/play-test" --rom "$RES/rom.img" \
+  --shaders "$RES/shaders.img" --pair "$RES/Game/Pair.plist" --bundle "$RES/Game" \
+  --run-dir "$RUN" --frame-tolerance 4 --capture-end --window --timeout 400
+```
+
+在 `summary.json` 中分别查看 `run_ok`、`reference_inputs_exact`、`pixel_check.different_outputs_per_second` 和 `display.presented_per_second`。还要核实比较次数、未确认显示的次数、CPU、GPU 和等待时间。若要分解 GPU 时间，可另跑 `--gpu-every 20`。如需补录缺失程序的寄存器状态，另加 `--capture-missing`。日志、截图、离线程序、寄存器文件、测试存档和应用均不得加入版本库。
