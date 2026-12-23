@@ -18,10 +18,28 @@ static pthread_mutex_t guard=PTHREAD_MUTEX_INITIALIZER;
 static struct Queue { int64_t name; int fd; int waiters; int eop, flip; void *user, *flip_user; uint64_t payload; } queues[MAX_QUEUES];
 #if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
 // Paired under guard with the exact Darwin delivery, never inferred from latest flip.
-static struct Stamp { unsigned issued,observed; uint64_t job; } stamps[MAX_QUEUES];
-static _Thread_local uint64_t publishingJob,waitedJob;
-void g3EopPublishingJob(uint64_t job) { publishingJob=job; }
-uint64_t g3TakeWaitedEop(void) { uint64_t job=waitedJob; waitedJob=0; return job; }
+static struct Stamp { unsigned issued,observed; G3ObservedWriter writer; } stamps[MAX_QUEUES];
+static _Thread_local G3ObservedWriter publishing,waited;
+static G3ObservedSlots targets;
+static pthread_mutex_t targetsGuard=PTHREAD_MUTEX_INITIALIZER;
+void g3BindObservedSlot(unsigned slot) {
+    pthread_mutex_lock(&targetsGuard); g3ObservedBind(&targets,slot); pthread_mutex_unlock(&targetsGuard);
+}
+void g3NoteObservedSlot(unsigned slot,uint64_t job) {
+    pthread_mutex_lock(&targetsGuard); g3ObservedWrite(&targets,slot,job); pthread_mutex_unlock(&targetsGuard);
+}
+G3ObservedWriter g3CaptureObserved(uint64_t job) {
+    pthread_mutex_lock(&targetsGuard); G3ObservedWriter w=g3ObservedWriter(&targets,job);
+    pthread_mutex_unlock(&targetsGuard); return w;
+}
+int g3MatchObserved(G3ObservedWriter w,int slot) {
+    pthread_mutex_lock(&targetsGuard); int matches=g3ObservedMatches(&targets,w,slot);
+    pthread_mutex_unlock(&targetsGuard); return matches;
+}
+void g3EopPublishingWriter(G3ObservedWriter w) { publishing=w; }
+G3ObservedWriter g3TakeWaitedEop(void) {
+    G3ObservedWriter w=waited; waited=(G3ObservedWriter){0}; return w;
+}
 #endif
 static int64_t next=0x40000;
 static int stopping;
@@ -105,7 +123,7 @@ static int32_t change(int64_t name,int16_t filter,uint64_t id,uint16_t flags,voi
     if (!result && filter==GRAPHICS && id==0x40) {
 #if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
         struct Stamp *s=&stamps[q-queues];
-        s->observed=s->issued; s->job=0; // No ABA across delete/re-register.
+        s->observed=s->issued; s->writer=(G3ObservedWriter){0}; // No ABA across delete/re-register.
 #endif
         q->eop=!!(flags&EV_ADD);
         q->user=data;
@@ -166,7 +184,7 @@ void gow3_ios_eop(void) {
         unsigned flags=NOTE_TRIGGER;
         struct Stamp *s=&stamps[i];
         unsigned tag=s->issued<NOTE_FFLAGSMASK ? ++s->issued : 0;
-        s->job=tag ? publishingJob : 0;
+        s->writer=tag ? publishing : (G3ObservedWriter){0};
         flags|=NOTE_FFCOPY|tag;
 #else
 #define flags NOTE_TRIGGER
@@ -206,7 +224,7 @@ _Static_assert(sizeof(Event)==32,"Guest event layout");
 
 static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,const uint32_t *us) {
 #if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
-    waitedJob=0;
+    waited=(G3ObservedWriter){0};
 #endif
     if (name<=0) return ERROR(EBADF);
     if (!out || !received) return ERROR(EFAULT);
@@ -250,7 +268,7 @@ static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,c
         struct Stamp *s=&stamps[q-queues];
         unsigned tag=events[i].fflags&NOTE_FFLAGSMASK;
         if (!cancelled && !deleted && n==1 && q->eop && q->waiters==1 && tag &&
-            tag==s->issued && tag==s->observed+1u) waitedJob=s->job;
+            tag==s->issued && tag==s->observed+1u) waited=s->writer;
         if (tag>s->observed && tag<=s->issued) s->observed=tag;
     }
 #endif

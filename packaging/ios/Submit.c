@@ -711,6 +711,10 @@ static void make_ring(void) {
 static pthread_mutex_t admission=PTHREAD_MUTEX_INITIALIZER;
 static uint64_t ingress;
 static _Thread_local uint64_t currentIngress;
+uint64_t g3CurrentIngress(void) {
+    pthread_mutex_lock(&admission); uint64_t prefix=ingress; pthread_mutex_unlock(&admission);
+    return prefix;
+}
 uint64_t g3WorkerIngressJob(void) { return currentIngress; }
 #endif
 static void process(void *opaque) {

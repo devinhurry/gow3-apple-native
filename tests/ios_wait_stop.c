@@ -8,6 +8,8 @@ static int test_sleep(useconds_t us) { assert(us==1000); ++sleeps; return 0; }
 #define usleep test_sleep
 #include "packaging/ios/Submit.c"
 #undef usleep
+_Thread_local bool g3PS4ComputeEncoderOpen; /* Screen.m host state in the isolated worker test. */
+
 
 static int stopping, cancel, stops, seals, reads, releases, flushFailure;
 static uint32_t memory;
