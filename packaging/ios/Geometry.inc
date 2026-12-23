@@ -189,6 +189,7 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
 - (BOOL)bindStage:(G3Stage *)stage bindings:(NSArray<id<MTLBinding>> *)bindings
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
+    MTLRenderStages stageMask=table==g_vt ? MTLRenderStageVertex : MTLRenderStageFragment;
     G3Range aux=[self snapshot:0 bytes:1024];
     if (!aux.contents) return NO;
     float *viewport=aux.contents;
@@ -198,8 +199,8 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
     uint32_t *words=aux.contents;
     words[29]=words[30]=(uint32_t)(base.width | (base.height<<16)) ?: 0x10001;
     uint32_t *sizes=words+192;
-    [table setAddress:aux.gpuAddress atIndex:0];
-    [table setAddress:aux.gpuAddress+768 atIndex:25];
+    enc_r_args(nil,stageMask,aux.gpuAddress,0);
+    enc_r_args(nil,stageMask,aux.gpuAddress+768,25);
     G3Range buffers[12]={};
     unsigned byteCount[12]={};
     NSUInteger minLength[12]={};
@@ -223,7 +224,7 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
         NSUInteger stride=(d[1]>>16)&0x3fff;
         NSUInteger size=(stride ?: 1)*d[2];
         if ((d[1]>>31) || (!!address!=!!size)) return NO;
-        if (!address) { buffers[i]=aux; [table setAddress:aux.gpuAddress+256 atIndex:i+1]; continue; }
+        if (!address) { buffers[i]=aux; enc_r_args(nil,stageMask,aux.gpuAddress+256,i+1); continue; }
         // The compiled constant alias may be larger than this draw's
         // descriptor. Zero the tail and keep the guest bounds for SSBO reads.
         if (minLength[i]>size) {
@@ -233,7 +234,7 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
         if (!buffers[i].contents) return NO;
         byteCount[i]=size;
         sizes[1+i]=size;
-        [table setAddress:buffers[i].gpuAddress atIndex:i+1];
+        enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
     }
     for (id<MTLBinding> binding in bindings) {
         if (!binding.isUsed) continue;
@@ -251,7 +252,7 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
             }
             [objects addObject:texture];
             [set addAllocation:texture.parentTexture ?: texture];
-            [table setTexture:texture.gpuResourceID atIndex:index];
+            g3TableImage(table,index,texture.gpuResourceID,NO);
             words[32+stage->buffers+stage->base+index]=texture.width|(texture.height<<16);
             continue;
         }
@@ -259,7 +260,7 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
             id<MTLSamplerState> sampler=[self materialSampler:stage->descriptors+stage->samplerAt[index]];
             if (!sampler) return NO;
             [objects addObject:sampler];
-            [table setSamplerState:sampler.gpuResourceID atIndex:index];
+            g3TableImage(table,index,sampler.gpuResourceID,YES);
             continue;
         }
         // SPIRV-Cross coalesces multiple typed reads into a const device
@@ -274,11 +275,11 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
         if ([binding.name hasPrefix:@"constant_alias_"]) {
             unsigned i=[[binding.name substringFromIndex:15] intValue]-stage->base;
             if (i>=stage->buffers || ((id<MTLBufferBinding>)binding).bufferDataSize>buffers[i].length) return NO;
-            [table setAddress:buffers[i].gpuAddress atIndex:index];
+            enc_r_args(nil,stageMask,buffers[i].gpuAddress,index);
         } else if ([binding.name hasPrefix:@"ssbo_"]) {
             unsigned i=[[binding.name substringFromIndex:5] intValue]-stage->base-1;
             if (i>=stage->buffers) return NO;
-            [table setAddress:buffers[i].gpuAddress atIndex:index];
+            enc_r_args(nil,stageMask,buffers[i].gpuAddress,index);
             sizes[index]=byteCount[i];
         } else if (index>stage->buffers) {
             NSLog(@"Missing binding %@ (%lu) with %u buffers",binding.name,index,stage->buffers);
@@ -346,6 +347,7 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
         return NO;
     }
     NSString *vertexProgram=vs;
+    unsigned variantIndex=0;
     if (vertex.incompatible) {
         for (unsigned k=0;k<32;k++) {
             NSString *variant=[NSString stringWithFormat:@"g3_%016llx_%u",draw->vs,k];
@@ -354,6 +356,7 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
             if (!g3Layout(_recipes[variant],draw->vs,draw->shader+0x4c,&candidate) || candidate.incompatible) continue;
             vertex=candidate;
             vertexProgram=variant;
+            variantIndex=k;
             break;
         }
         if (vertex.incompatible) return NO;
@@ -448,12 +451,12 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
     id<MTL4ArgumentTable> v=_replay.vertex;
     id<MTL4ArgumentTable> f=_replay.fragment;
     if (!v || !f || !set) return NO;
+    G3Range transform={0};
     if (adjusted) {
-        G3Range transform=[self snapshot:0 bytes:16];
+        transform=[self snapshot:0 bytes:16];
         if (!transform.contents) return NO;
         float value[]={vp[0]<0 ? -1 : 1, vp[2]>0 ? -1 : 1, symmetric ? 0.5f : 1, symmetric ? 0.5f : 0};
         memcpy(transform.contents,value,sizeof(value));
-        [v setAddress:transform.gpuAddress atIndex:28];
     }
     NSUInteger length=draw->index_count*draw->index_size;
     G3Range ib=draw->index_address ? [self stream:draw->index_address bytes:length] : (G3Range){0};
@@ -464,10 +467,10 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
         if (index>maxIndex) maxIndex=index;
     }
     if (maxIndex>=0x100000) return NO;
-    MTLVertexDescriptor *desc=[MTLVertexDescriptor new];
-    NSMutableString *key=[NSMutableString stringWithFormat:@"indexed/%@/%@/%lu/%x/%x",vertexProgram,ps,
-                                 (unsigned long)format,c[0x1e0],c[0x8e]&c[0x8f]];
-    [key appendFormat:@"/samples%lu/%lu/%x",samples,second.pixelFormat,c[0x1e1]];
+    G3PipelineKey key={.vs=draw->vs,.ps=draw->ps,.variant=variantIndex,.clip=adjusted,
+                      .format=(uint32_t)format,.second=(uint32_t)second.pixelFormat,.samples=(uint32_t)samples,
+                      .blend=c[0x1e0],.blend2=c[0x1e1],.mask=mask};
+    uint64_t streamAddress[12];
     for (unsigned i=0;i<vertex.attributeCount;i++) {
         const uint32_t *a=vertex.attributes[i];
         uintptr_t address=g3Address(a);
@@ -481,17 +484,20 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
             NSLog(@"Unsupported attribute %u (%x,%x,%x,%x)",i,a[0],a[1],a[2],a[3]);
             return NO;
         }
-        unsigned binding=16+i;
         G3Range data=[self stream:address bytes:(maxIndex+1)*stride];
         if (!data.contents) return NO;
-        [v setAddress:data.gpuAddress atIndex:binding];
-        desc.attributes[i].format=type;
-        desc.attributes[i].bufferIndex=binding;
-        desc.layouts[binding].stride=stride;
-        [key appendFormat:@"/%lu:%u",(unsigned long)type,stride];
+        streamAddress[i]=data.gpuAddress;
+        key.type[i]=(uint32_t)type;
+        key.stride[i]=stride;
     }
-    id<MTLRenderPipelineState> pipeline=_pipelines[key];
+    id<MTLRenderPipelineState> pipeline=(__bridge id)nvn_hm_get(&_drawPipelines,&key);
     if (!pipeline) {
+        MTLVertexDescriptor *desc=[MTLVertexDescriptor new];
+        for (unsigned i=0;i<vertex.attributeCount;i++) {
+            desc.attributes[i].format=key.type[i];
+            desc.attributes[i].bufferIndex=16+i;
+            desc.layouts[16+i].stride=key.stride[i];
+        }
         MTL4RenderPipelineDescriptor *state=[MTL4RenderPipelineDescriptor new];
         state.vertexFunctionDescriptor=function([_supplementNames containsObject:vertexProgram] ? _supplement : _guest,vertexProgram);
         state.fragmentFunctionDescriptor=function([_supplementNames containsObject:ps] ? _supplement : _guest,_variants[ps] ?: ps);
@@ -507,11 +513,16 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
         MTL4PipelineOptions *options=[MTL4PipelineOptions new];
         options.shaderReflection=MTL4ShaderReflectionBindingInfo;
         state.options=options;
-        pipeline=[_pipelineCache pipelineForKey:key descriptor:state error:error];
+        NSString *name=[NSString stringWithFormat:@"indexed/%@/%@",vertexProgram,ps];
+        pipeline=[_pipelineCache pipelineForKey:name descriptor:state error:error];
         if (!pipeline) return NO;
 
-        _pipelines[key]=pipeline;
+        if (_drawPipelines.n>=1024) nvn_hm_clear(&_drawPipelines,g3DropPipeline);
+        nvn_hm_put(&_drawPipelines,&key,(__bridge_retained void *)pipeline);
     }
+    g3PrepareDraw(!batch.encoder,v,f,pipeline);
+    if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
+    for (unsigned i=0;i<vertex.attributeCount;i++) enc_r_vbuf_vb(nil,16+i,streamAddress[i]);
     if (![self bindStage:&vertex bindings:pipeline.reflection.vertexBindings table:v objects:objects set:set output:base] ||
         ![self bindStage:&fragment bindings:pipeline.reflection.fragmentBindings table:f objects:objects set:set output:base]) return NO;
     [objects addObjectsFromArray:@[v,f,pipeline]];
@@ -566,25 +577,11 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
         _pass=batch;
     }
     id<MTL4RenderCommandEncoder> encoder=batch.encoder;
-    [encoder setRenderPipelineState:pipeline];
-
-    if (depth) [encoder setDepthStencilState:depthState];
-    if (stencil) [encoder setStencilFrontReferenceValue:c[0x10c]&255 backReferenceValue:c[0x10d]&255];
+    g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric);
     if (draw->samples_passed) {
         batch->counters[batch.draws]=draw->samples_passed;
-        [encoder setVisibilityResultMode:MTLVisibilityResultModeCounting offset:batch.draws*8];
+        enc_r_visibility(encoder,MTLVisibilityResultModeCounting,batch.draws*8);
     }
-    float blend[4];
-    memcpy(blend,c+0x105,sizeof(blend));
-    [encoder setBlendColorRed:blend[0] green:blend[1] blue:blend[2] alpha:blend[3]];
-    double near=vp[5]-(symmetric ? vp[4] : 0), far=vp[5]+vp[4];
-    [encoder setDepthClipMode:(c[0x204]&(3u<<26)) ? MTLDepthClipModeClamp : MTLDepthClipModeClip];
-    [encoder setViewport:(MTLViewport){vp[1]-fabs(vp[0]),vp[3]-fabs(vp[2]),2*fabs(vp[0]),2*fabs(vp[2]),near,far}];
-    BOOL clockwise=!!(c[0x205]&4);
-    [encoder setFrontFacingWinding:clockwise ? MTLWindingClockwise : MTLWindingCounterClockwise];
-    [encoder setCullMode:c[0x205]&1 ? MTLCullModeFront : c[0x205]&2 ? MTLCullModeBack : MTLCullModeNone];
-    unsigned x=c[0xc]&0x7fff,y=(c[0xc]>>16)&0x7fff;
-    [encoder setScissorRect:(MTLScissorRect){x,y,draw->width-x,draw->height-y}];
     MTLPrimitiveType primitive=draw->strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;
     if (ib.contents) [encoder drawIndexedPrimitives:primitive indexCount:draw->index_count
             indexType:draw->index_size==2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32

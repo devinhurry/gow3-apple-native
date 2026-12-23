@@ -2,6 +2,7 @@
 #import "Screen.h"
 #import "MetalReplay.h"
 #import "MetalPipelines.h"
+#import "DrawState.h"
 #include "Texture.h"
 #include <stdatomic.h>
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
@@ -79,7 +80,7 @@ static void requestDraw(MTKView *view) {
     NSMutableDictionary<NSData *,id<MTLSamplerState>> *_materialSamplers;
     NSDictionary<NSString *,NSData *> *_recipes, *_catalog;
     id<MTL4Compiler> _compiler;
-    NSMutableDictionary<NSString *,id<MTLRenderPipelineState>> *_pipelines;
+    nvn_hmap _drawPipelines;
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *_surfaces, *_resolved;
     id<MTLTexture> _video;
     id<MTLTexture> _images[2];
@@ -95,6 +96,12 @@ static void requestDraw(MTKView *view) {
 #endif
     id<MTLTexture> _targets[16];
     _Atomic(unsigned) _texturedSlots, _renderedSlots;
+}
+
+- (void)dealloc {
+    nvn_hm_clear(&_drawPipelines,g3DropPipeline);
+    free(_drawPipelines.keys);
+    free(_drawPipelines.vals);
 }
 
 - (BOOL)resizeOutput:(uint32_t)width height:(uint32_t)height {
@@ -180,7 +187,6 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     NSString *key = [NSString stringWithFormat:@"%@/%@/%lu/%u/%u/%u/%u/%u/%u/%u",vs,ps,(unsigned long)format,textured,
                      draw->color_samples,!!draw->second,draw->vertex_count,draw->post_blend,
                      !!draw->vertex_bytes,!!draw->texture];
-    if (_pipelines[key]) return _pipelines[key];
     MTL4RenderPipelineDescriptor *desc = [MTL4RenderPipelineDescriptor new];
     desc.vertexFunctionDescriptor = function([_supplementNames containsObject:vs] ? _supplement : _guest,vs);
     desc.fragmentFunctionDescriptor = function([_supplementNames containsObject:ps] ? _supplement : _guest,ps);
@@ -223,7 +229,6 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         NSLog(@"Incompatible Metal 4 bindings for %@",key);
         return nil;
     }
-    _pipelines[key] = pipeline;
     return pipeline;
 }
 
@@ -1076,7 +1081,7 @@ static int releaseGuest(void *context,G3Release event) {
     _pipelineCache=[[G3MetalPipelines alloc] initWithDevice:_device compiler:_compiler
         guest:_guest supplement:_supplement guestData:assets[@"library"] supplementData:supplementData];
     if (!_pipelineCache) return NO;
-    _pipelines = [NSMutableDictionary dictionary];
+    nvn_hm_init(&_drawPipelines,sizeof(G3PipelineKey));
     _surfaces = [NSMutableDictionary dictionary];
     _resolved = [NSMutableDictionary dictionary];
     _stencilAddresses = [NSMutableDictionary dictionary];

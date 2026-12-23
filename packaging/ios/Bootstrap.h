@@ -28,6 +28,7 @@ typedef struct {
     uint32_t depth_params[36];
     // Valid for the synchronous draw callback. The submit worker owns the register snapshot.
     const uint32_t *context, *shader;
+    uint32_t dirty;
     uintptr_t index_address;
     uint32_t index_size, index_count, instances;
     float vertices[20];

@@ -14,7 +14,23 @@
 #include <unistd.h>
 #include <time.h>
 
+#include "third_party/nxnative/dm/gfx/nvn/dynamic.inc"
+
+// Map changed SET_CONTEXT_REG runs to nxnative's encoder dirty bits.
+// A missing screen scissor falls back to the color extent hint.
+static unsigned changed_state(unsigned first,unsigned n) {
+    unsigned end=first+n, bits=0;
+    if ((first<0xe && end>0xc) || (first<=0x31e && end>0x31e)) bits|=ED_SC;
+    if (first<0x109 && end>0x105) bits|=ED_BLEND;
+    if (first<0x10e && end>0x10c) bits|=ED_SREF;
+    if (first<0x115 && end>0x10f) bits|=ED_VP;
+    if (first<=0x204 && end>0x204) bits|=ED_CLIP|ED_VP;
+    if (first<=0x205 && end>0x205) bits|=ED_CULL|ED_WIND;
+    return bits;
+}
+
 typedef struct {
+    uint32_t dirty;
     uint32_t context[0x400], sh[0x400], uconfig[0x400];
     uint32_t instances, index_type;
     uintptr_t query;
@@ -72,6 +88,8 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices) {
         if (r->query) d.samples_passed=r->samples_passed;
         d.strip=r->uconfig[0x242]==6;
         d.context=c;
+        d.dirty=r->dirty;
+        r->dirty=0;
         d.shader=s;
         d.format=c[0x31c];
         d.color_samples=1u<<((c[0x31d]>>12)&7);
@@ -268,7 +286,14 @@ static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
         if (!unbound && ((format!=0x10e && format!=0x10c && format!=0x10a && format!=0x104 && format!=0x101 &&
              format!=0x102 && format!=0x103 && format!=0x105 && format!=0x10b) ||
             ((dst[1]>>20)&1023)!=format ||
-            src[3]!=0x94800fac || dst[3]!=0x90800fac)) return "GNM linear transfer format";
+            src[3]!=0x94800fac || dst[3]!=0x90800fac)) {
+            fprintf(stderr,"GNM transfer src=%08x,%08x,%08x,%08x dst=%08x,%08x,%08x,%08x grid=%ux%u\n",
+                    src[0],src[1],src[2],src[3],dst[0],dst[1],dst[2],dst[3],p[0],p[1]);
+            fprintf(stderr,"GNM pitches %u %u offsets %u,%u -> %u,%u size %ux%u\n",
+                    1+((src[4]>>13)&16383),1+((dst[4]>>13)&16383),
+                    d.flat[26],d.flat[27],d.flat[24],d.flat[25],d.flat[28],d.flat[29]);
+            return "GNM linear transfer format";
+        }
         d.address=(pointer(dst)&0x3fffffffffULL)<<8;
         d.width=1+(dst[2]&16383); d.height=1+((dst[2]>>14)&16383);
         d.flat[32]=p[0]; d.flat[33]=p[1];
@@ -427,7 +452,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         if (wait && count && !r->query && !publish(completed,&count)) return "GNM visibility writeback";
         switch (op) {
             case 0x10: case 0x28: case 0x58: break; /* NOP, context, acquire */
-            case 0x12: memset(r,0,sizeof(*r)); r->instances=1; break;
+            case 0x12: memset(r,0,sizeof(*r)); r->instances=1; r->dirty=ED_ALL_DYN; break;
             case 0x2a:
                 if (length!=2) return "GNM INDEX_TYPE";
                 r->index_type=p[0];
@@ -436,6 +461,8 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
             case 0x69: case 0x76: case 0x79: {
                 uint32_t *regs=op==0x69 ? r->context : op==0x76 ? r->sh : r->uconfig;
                 if (p[0]>=0x400 || length<3 || length-2>0x400-p[0]) return "GNM register range";
+                if (!memcmp(regs+p[0],p+1,(length-2)*4)) break;
+                if (op==0x69) r->dirty|=changed_state(p[0],length-2);
                 memcpy(regs+p[0],p+1,(length-2)*4);
                 break;
             }
