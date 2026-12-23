@@ -37,7 +37,8 @@ int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physi
     uint64_t _textureAllocated,_textureMinimal,_textureReused,_textureUpgrades,_textureUpgradeBytes,_textureUpgradeAliases,_textureUpgradeRejected;
     id<MTLTexture> _targets[16];
     NSMapTable *_resolvedSources;
-    NSMutableDictionary *_resolvedEpochs,*_resolved,*_stencilAddresses;
+    NSMutableDictionary<NSNumber *,NSNumber *> *_resolvedEpochs,*_stencilAddresses;
+    NSMutableDictionary<NSNumber *,id<MTLTexture>> *_resolved;
     NSMutableSet *_twoSampleSurfaces;
     G3Pass *_pass;
 }
@@ -76,6 +77,19 @@ int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physi
     failMapping=NO;
     CHECK(G3_SURFACE_GET(0x1000)==old && _resolved[@0x1000]==old && [_replay valid:@0x1000]);
 
+    // A stray virtual alias and a differently sized physical subrange are
+    // not the full, registered owner. No format upgrade may publish either.
+    G3_SURFACE_PUT(0x2000,old);
+    CHECK(![self adaptiveUpgradeView:old address:0x1000 format:MTLPixelFormatRGBA8Uint swizzle:NO]);
+    CHECK(G3_SURFACE_GET(0x1000)==old && _resolved[@0x1000]==old);
+    G3_SURFACE_REMOVE(0x2000);
+    CHECK([_replay track:@0x2010 kind:G3TargetRange address:0x2010 bytes:16]);
+    G3_SURFACE_PUT(0x2010,old);
+    CHECK(![self adaptiveUpgradeView:old address:0x1000 format:MTLPixelFormatRGBA8Uint swizzle:NO]);
+    CHECK(G3_SURFACE_GET(0x1000)==old && G3_SURFACE_GET(0x2010)==old);
+    G3_SURFACE_REMOVE(0x2010);
+    [_replay forget:@0x2010];
+
     CHECK([_replay begin:&error]);
     [_replay.residency addAllocation:old];
     MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
@@ -87,7 +101,13 @@ int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physi
     _pass.encoder=[_replay.commands renderCommandEncoderWithDescriptor:pass];
     _pass.objects=[NSMutableArray arrayWithObject:old];
     CHECK(_pass.encoder);
+    G3TextureTargetStamp stampBefore={0},stampAfter={0};
+    CHECK([_replay textureTargetStamp:&stampBefore address:0x1000]);
     id<MTLTexture> view=[self adaptiveUpgradeView:old address:0x1000 format:MTLPixelFormatRGBA8Uint swizzle:NO];
+    if (!view) {
+        BOOL live=[_replay textureTargetStamp:&stampAfter address:0x1000];
+        fprintf(stderr,"upgrade rejected: pass_open=%d owner_live=%d lastWrite=%llu->%llu\n", _pass!=nil,live,stampBefore.lastWrite,stampAfter.lastWrite);
+    }
     CHECK(view && !_pass && G3_SURFACE_GET(0x1000)!=old && !_resolved[@0x1000] && !_resolvedEpochs[@0x1000]);
     id<MTLBuffer> check=[device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
     [_replay.residency addAllocation:check];
