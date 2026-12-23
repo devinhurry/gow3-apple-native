@@ -63,3 +63,5 @@
 - Nonblocking flip：引入独立的 `VideoOutProducer.h` 和实际 Metal 队列证明。当前 guest 的独立 `sceVideoOutSubmitFlip` 三槽各 240 次、arg 全为 0，不能证明 writer。未把合同接到生产调用；现有同步 copy、flip 事件发布与失败行为保持原样。不带旧严格枝的 allocator 改动。
 
 四个实验开关及统计开关在正常产品均未设置。副本原始日志、失败轮、回放命令和逐轮回执仅在本机 NAS 交接目录 `ps4-native-five-gaps-Mini-20261224`，不进仓。未用手机真机、未打包或分发。
+
+合入验收（Mini，产品源 `92cb905`）：两个 arm64 Play 完整链接和 paired audit 通过（7 个核心对象、299 份相同 G3V1）；38 项回归通过，另有索引/compute 资格及原生 Metal 4 copy、detile、compute 逐字节夹具。当前实现不为普通索引/材质热路径反复解析实验开关；现有移动诊断条件没有增加。默认实景复测不传纹理覆盖或任何 PS4 Native 开关，实际 legacy、M2 split=64。锚点 3101、38 个战斗输入、720/720 新绘制且有像素变化、0 生成帧；55.691 真绘制/s，p95 21.610 ms，物理呈现回调仍是约 30 Hz。旧版同属 legacy 的一次结果为 55.789 真绘制/s；两次 draw 数不同，这是一轮行为回归，不宣称没有性能影响或达成稳定 60。iPhone 只验证 SDK 与链接。
