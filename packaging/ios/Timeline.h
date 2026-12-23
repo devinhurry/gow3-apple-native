@@ -3,13 +3,17 @@
 // Copyright (c) 2026 seedds. See third_party/nxnative/LICENSE.
 #import <Metal/Metal.h>
 
+// A failed guest write must stop the sequence before any dependent notification.
+typedef BOOL (^G3PostAction)(void);
+
 // Each instance belongs to exactly one Metal 4 queue. A GPU shared event
 // and a CPU-published fence are deliberately different timelines.
 @interface G3Timeline : NSObject
 @property(nonatomic,readonly) id<MTLSharedEvent> signal;
 @property(nonatomic,readonly) uint64_t done;
+@property(nonatomic,readonly) BOOL failed;
 - (instancetype)initWithDevice:(id<MTLDevice>)device;
-- (BOOL)registerFence:(uint64_t)fence actions:(NSArray<dispatch_block_t> *)actions;
+- (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions;
 - (void)feedback:(uint64_t)fence error:(NSError *)error;
 - (BOOL)early:(uint64_t)fence;
 - (BOOL)wait:(uint64_t)fence timeoutMS:(uint64_t)ms error:(NSError **)error;

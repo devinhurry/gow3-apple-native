@@ -49,7 +49,8 @@ typedef struct {
 } G3Release;
 int gow3_ios_release(G3Release event);
 int gow3_ios_dma(G3Dma transfer);
-void gow3_ios_publish(G3Release event);
+int gow3_ios_publish(G3Release event);
+void g3_submit_failed(void);
 
 typedef enum { G3_FLIP_FAILED, G3_FLIP_CLEAR, G3_FLIP_TEXTURE } G3FlipResult;
 

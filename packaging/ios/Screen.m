@@ -1101,7 +1101,7 @@ static int releaseGuest(void *context,G3Release event) {
         BOOL timestamp=!event.interrupt && (event.source==3 || event.source==4);
         G3Reason reason=event.interrupt ? G3Present : G3ReleaseLabel;
         if ((!timestamp && ![screen finishGeometry:reason error:&error]) || ![replay begin:&error]) return 0;
-        [replay onCompletion:^{ gow3_ios_publish(event); }];
+        [replay onCompletion:^BOOL{ return gow3_ios_publish(event)!=0; }];
         return timestamp || [replay submit:NO reason:reason error:&error];
     }
 }
@@ -1172,6 +1172,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
     if (!_replay) return NO;
     _replay.onFailure=^(NSError *failure) {
         (void)failure;
+        g3_submit_failed();
         gow3_ios_post_stop("Metal 4 queue feedback error");
     };
     _materialImages = [NSCache new];

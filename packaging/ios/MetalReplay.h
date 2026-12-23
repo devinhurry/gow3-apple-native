@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <Metal/Metal.h>
 #import "PhysicalIndex.h"
+#import "Timeline.h"
 
 // The PM4 worker is the only producer. Metal snapshots argument bindings
 // on draw. Referenced memory belongs to a submission until it retires.
@@ -25,7 +26,7 @@ typedef NS_ENUM(unsigned,G3Reason) {
 - (instancetype)initWithDevice:(id<MTLDevice>)device queue:(id<MTL4CommandQueue>)queue error:(NSError **)error;
 - (BOOL)begin:(NSError **)error;
 - (void)encoded:(NSArray *)objects;
-- (void)onCompletion:(dispatch_block_t)action;
+- (void)onCompletion:(G3PostAction)action;
 - (BOOL)submit:(BOOL)wait error:(NSError **)error;
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error;
 - (void)breakPass:(G3Reason)reason draws:(NSUInteger)draws;

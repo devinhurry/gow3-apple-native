@@ -17,7 +17,7 @@ enum { FlightCount = 3, EncodersPerSegment = 48, PageBytes = 2<<20, WindowBytes 
 @property(nonatomic,strong) id<MTL4CommandBuffer> commands;
 @property(nonatomic,strong) id<MTLResidencySet> residency;
 @property(nonatomic,strong) NSMutableArray *objects;
-@property(nonatomic,strong) NSMutableArray<dispatch_block_t> *post;
+@property(nonatomic,strong) NSMutableArray<G3PostAction> *post;
 @property(nonatomic,strong) NSMutableArray<id<MTLBuffer>> *pages;
 @property(nonatomic) uint64_t fence;
 @property(nonatomic) NSUInteger page, offset, encoders;
@@ -116,6 +116,7 @@ extern uint64_t runtime_memory_metal_generation(void);
 }
 
 - (BOOL)begin:(NSError **)error {
+    if (_timeline.failed) return [_timeline wait:_issued timeoutMS:0 error:error];
     if (_active) return YES;
     if (_issued-_retired==FlightCount && ![self retire:error]) return NO;
     _active=_slots[_issued%FlightCount];
@@ -131,7 +132,7 @@ extern uint64_t runtime_memory_metal_generation(void);
     _active.encoders++;
 }
 
-- (void)onCompletion:(dispatch_block_t)action {
+- (void)onCompletion:(G3PostAction)action {
     [_active.post addObject:[action copy]];
 }
 

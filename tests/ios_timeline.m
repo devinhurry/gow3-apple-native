@@ -82,7 +82,7 @@ static BOOL timelineReordering(id<MTLDevice> device) {
     NSMutableArray<NSNumber *> *order = [NSMutableArray array];
     for (uint64_t n = 1; n <= 16; ++n) {
         uint64_t sequence = n;
-        CHECK([t registerFence:n actions:@[^{ [order addObject:@(sequence)]; }]]);
+        CHECK([t registerFence:n actions:@[^BOOL{ [order addObject:@(sequence)]; return YES; }]]);
     }
     CHECK(![t registerFence:17 actions:@[]]); // ring is still full
     CHECK(![t registerFence:16 actions:@[]]);
@@ -95,7 +95,7 @@ static BOOL timelineReordering(id<MTLDevice> device) {
     for (unsigned n = 0; n < 16; ++n) CHECK(order[n].unsignedIntValue == n + 1);
 
     // Sequence 17 reuses the same ring entry as sequence 1.
-    CHECK([t registerFence:17 actions:@[^{ [order addObject:@17]; }]]);
+    CHECK([t registerFence:17 actions:@[^BOOL{ [order addObject:@17]; return YES; }]]);
     [t feedback:1 error:nil];
     [t feedback:16 error:nil];
     CHECK(t.done == 16 && order.count == 16 && ![t early:17]);
@@ -131,9 +131,10 @@ static BOOL timelineQueueEvent(id<MTLDevice> device) {
 
     _Atomic unsigned called = 0, correct = 0;
     _Atomic unsigned *calledPtr = &called, *correctPtr = &correct;
-    CHECK([t registerFence:1 actions:@[^{
+    CHECK([t registerFence:1 actions:@[^BOOL{
         atomic_fetch_add(calledPtr, 1);
         if (!memcmp(src.contents, dst.contents, 4096)) atomic_store(correctPtr, 1);
+        return YES;
     }]]);
     // The gate is a separate event controlled by the test. The timeline's
     // event is signaled only by the real queue, after its real GPU copy.
@@ -162,7 +163,7 @@ static BOOL timelineErrors(id<MTLDevice> device) {
     _Atomic unsigned called = 0;
     _Atomic unsigned *count = &called;
     CHECK(t && queue);
-    CHECK([t registerFence:1 actions:@[^{ atomic_fetch_add(count, 1); }]]);
+    CHECK([t registerFence:1 actions:@[^BOOL{ atomic_fetch_add(count, 1); return YES; }]]);
     NSError *timeout = nil;
     uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     CHECK(![t wait:1 timeoutMS:0 error:&timeout]);
@@ -180,10 +181,22 @@ static BOOL timelineErrors(id<MTLDevice> device) {
     CHECK(t.done == 0 && ![t early:1] && atomic_load(&called) == 0);
     CHECK(![t registerFence:2 actions:@[]]);
 
+    // Failed writeback cannot signal an interrupt or complete a later fence.
+    G3Timeline *write=[[G3Timeline alloc] initWithDevice:device];
+    CHECK(([write registerFence:1 actions:@[^BOOL{ return NO; },
+                                          ^BOOL{ atomic_fetch_add(count,1); return YES; }]]));
+    CHECK([write registerFence:2 actions:@[^BOOL{ atomic_fetch_add(count,1); return YES; }]]);
+    [write feedback:2 error:nil];
+    [write feedback:1 error:nil];
+    CHECK(write.failed && write.done==0 && ![write wait:1 timeoutMS:5 error:&observed]);
+    CHECK(observed.code==2 && atomic_load(count)==0 && ![write registerFence:3 actions:@[]]);
+    [write feedback:1 error:nil];
+    CHECK(atomic_load(count)==0);
+
     // A delayed error cannot undo a write already published by the GPU
     // event. It must poison the queue, wake callers and never run it twice.
     G3Timeline *late=[[G3Timeline alloc] initWithDevice:device];
-    CHECK([late registerFence:1 actions:@[^{ atomic_fetch_add(count,1); }]]);
+    CHECK([late registerFence:1 actions:@[^BOOL{ atomic_fetch_add(count,1); return YES; }]]);
     [queue signalEvent:late.signal value:1];
     CHECK([late.signal waitUntilSignaledValue:1 timeoutMS:5000]);
     CHECK([late early:1] && atomic_load(count)==1);
@@ -201,7 +214,7 @@ static BOOL timelineRaces(id<MTLDevice> device) {
     _Atomic unsigned *count = &called;
     dispatch_queue_t workers = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
     for (uint64_t sequence = 1; sequence <= 64; ++sequence) {
-        CHECK([t registerFence:sequence actions:@[^{ atomic_fetch_add(count, 1); }]]);
+        CHECK([t registerFence:sequence actions:@[^BOOL{ atomic_fetch_add(count, 1); return YES; }]]);
         [queue signalEvent:t.signal value:sequence];
         CHECK([t.signal waitUntilSignaledValue:sequence timeoutMS:5000]);
         dispatch_group_t group = dispatch_group_create();
@@ -224,13 +237,17 @@ static BOOL timelineRaces(id<MTLDevice> device) {
     __block BOOL waitOK = NO;
     _Atomic unsigned finished = 0;
     _Atomic unsigned *finishedPtr = &finished;
-    CHECK([slow registerFence:1 actions:@[^{
+    CHECK([slow registerFence:1 actions:@[^BOOL{
         dispatch_semaphore_signal(entered);
         if (!dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)))
             atomic_store(finishedPtr, 1);
+        return YES;
     }]]);
     dispatch_async(workers, ^{ [slow feedback:1 error:nil]; dispatch_semaphore_signal(feedbackDone); });
     CHECK(!dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+    NSError *blocked=nil;
+    CHECK(![slow wait:1 timeoutMS:20 error:&blocked] && blocked.code==1);
+    CHECK(!slow.failed && atomic_load(&finished)==0);
     dispatch_async(workers, ^{ waitOK = [slow wait:1 timeoutMS:2000 error:nil]; dispatch_semaphore_signal(waited); });
     CHECK(dispatch_semaphore_wait(waited, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC)) != 0);
     CHECK(slow.done == 0 && atomic_load(&finished) == 0);
@@ -302,11 +319,12 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     dispatch_semaphore_t finished = dispatch_semaphore_create(0);
     _Atomic unsigned calls = 0, correct = 0;
     _Atomic unsigned *callsPtr = &calls, *correctPtr = &correct;
-    [r onCompletion:^{
+    [r onCompletion:^BOOL{
         atomic_fetch_add(callsPtr, 1);
         if (!memcmp(source.contents, result.contents, 2048) &&
             !memcmp(source.contents, viewB + 4 * MiB, 2048)) atomic_store(correctPtr, 1);
         dispatch_semaphore_signal(finished);
+        return YES;
     }];
     CHECK([r submit:NO error:&error]);
     // Do not begin, submit, retire, or otherwise poke the replay after this.
@@ -409,7 +427,7 @@ static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pip
                 G3TestProbe *probe = [G3TestProbe new];
                 weakProbe = probe;
                 [r encoded:@[probe]];
-                [r onCompletion:^{ atomic_fetch_add(completedPtr, 1); }];
+                [r onCompletion:^BOOL{ atomic_fetch_add(completedPtr, 1); return YES; }];
             }
             CHECK([r submit:NO error:&error]);
         }

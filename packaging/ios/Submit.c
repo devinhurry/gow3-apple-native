@@ -353,15 +353,17 @@ extern uint64_t runtime_read_tsc(void), runtime_tsc_frequency(void);
 
 // Capture the immediate payload, never a pointer into a retired DCB.
 // Timestamp values are sampled on completion, before the interrupt is raised.
-void gow3_ios_publish(G3Release event) {
+int gow3_ios_publish(G3Release event) {
     uint64_t value=event.value;
     if (event.source==3) value=clock_gettime_nsec_np(CLOCK_MONOTONIC);
     if (event.source==4) value=(__uint128_t)runtime_read_tsc()*800000000/runtime_tsc_frequency();
     if (event.source && !runtime_memory_write_backing(event.address,&value,event.source==1 ? 4 : 8)) {
+        g3_submit_failed();
         gow3_ios_post_stop("GNM completion writeback");
-        return;
+        return 0;
     }
     if (event.interrupt) gow3_ios_eop();
+    return 1;
 }
 
 static int finish_event(const uint32_t *p) {
@@ -541,6 +543,7 @@ typedef struct {
 static dispatch_queue_t ring;
 static pthread_once_t once=PTHREAD_ONCE_INIT;
 static atomic_int failed;
+void g3_submit_failed(void) { atomic_store(&failed,1); }
 static atomic_int boundary;
 static int trace,profile;
 static _Atomic uint64_t submitted;

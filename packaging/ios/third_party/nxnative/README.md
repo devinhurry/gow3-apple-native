@@ -40,5 +40,9 @@ unchanged planes only. It has no NVN texture families, future command-list
 scan or NVN framebuffer snapshot cache.
 
 `post_claim.inc` contains lines 5848–5854 of this blob. The adapter
-associates the lock with its queue. The original claim retains the lock
-through the execution of writebacks and notifications.
+associates the lock with its queue. The upstream caller keeps the lock
+through execution. GNM guest writes can block or fail. The adapter sets
+`claimed` under the original lock, releases it while running those writes,
+then reacquires it before posting progress. This permits timeout and failure
+reporting. A claimed record stays live and unpublished until all writes
+succeed. A failed action poisons the queue and suppresses subsequent actions.

@@ -10,7 +10,7 @@ typedef struct {
     uint64_t fence;
     BOOL ready,claimed;
     pthread_mutex_t *lock;
-    NSArray<dispatch_block_t> *__strong actions;
+    NSArray<G3PostAction> *__strong actions;
 } post_rec;
 
 // Each queue has its own lock. The imported function expects g_post_mu.
@@ -41,8 +41,9 @@ typedef struct {
     pthread_cond_destroy(&_progress);
     pthread_mutex_destroy(&_lock);
 }
+- (BOOL)failed { return atomic_load_explicit(&_failed,memory_order_acquire); }
 - (uint64_t)done { return atomic_load_explicit(&_done,memory_order_acquire); }
-- (BOOL)registerFence:(uint64_t)fence actions:(NSArray<dispatch_block_t> *)actions {
+- (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions {
     pthread_mutex_lock(&_lock);
     post_rec *r=&_post[fence%PostCount];
     BOOL ok=!_error && !r->fence && fence==_issued+1;
@@ -54,10 +55,10 @@ typedef struct {
     pthread_mutex_unlock(&_lock);
     return ok;
 }
-// The claim stays locked through the last write. A waiter can never observe
-// a published fence while the feedback handler still owns pending writes.
-// Completion actions may write guest memory or raise a kernel event. They
-// must never wait for this queue, acquire a slot, or call back into replay.
+// post_claim serializes selection. Keep the claim, but drop the mutex while
+// invoking guest writes. Waiters can time out and late errors can be observed
+// without blocking behind the write. Only the owner can publish or free this
+// record, and _done never advances before the last successful action.
 - (void)complete:(uint64_t)fence prefix:(BOOL)prefix error:(NSError *)error {
     pthread_mutex_lock(&_lock);
     if (!fence || fence>_issued) {
@@ -91,10 +92,27 @@ typedef struct {
             return;
         }
         head->claimed=YES;
-        @autoreleasepool {
-            for (dispatch_block_t action in head->actions) action();
+        if (head->actions.count) {
+            pthread_mutex_unlock(&_lock);
+            BOOL ok=YES;
+            @autoreleasepool {
+                for (G3PostAction action in head->actions) {
+                    if (self.failed || !action()) { ok=NO; break; }
+                }
+            }
+            pthread_mutex_lock(&_lock);
             head->actions=nil;
-        }
+            if (!ok && !_error) {
+                _error=[NSError errorWithDomain:@"G3Timeline" code:2 userInfo:@{
+                    NSLocalizedDescriptionKey:@"GNM completion writeback failed"}];
+                atomic_store_explicit(&_failed,true,memory_order_release);
+                pthread_cond_broadcast(&_progress);
+            }
+            if (_error) {
+                pthread_mutex_unlock(&_lock);
+                return;
+            }
+        } else head->actions=nil;
         head->fence=0;
         atomic_store_explicit(&_done,next,memory_order_release);
         pthread_cond_broadcast(&_progress);
