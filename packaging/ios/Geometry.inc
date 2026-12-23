@@ -954,7 +954,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
                     instanceCount:draw->instances baseInstance:offsets.instance];
 #if TARGET_OS_OSX
     if (probe) g3TextureProbeDraw(encoder,*probe,draw->ps);
-    if (_textureUsageTrace && draw->ps==0x3ea8243dc299f63dULL &&
+    if (_textureUsageTrace && batch.draws>=120 && draw->ps==0x3ea8243dc299f63dULL &&
         target.width==1280 && target.height==720 && samples==2 && depth &&
         target.pixelFormat==MTLPixelFormatBGRA8Unorm_sRGB &&
         [(_variants[fs->name[0]] ?: fs->name[0]) isEqualToString:@"g3_3ea8243dc299f63d_2"])
