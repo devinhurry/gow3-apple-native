@@ -24,6 +24,9 @@ typedef BOOL (^G3PostAction)(void);
 - (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions;
 - (BOOL)appendAction:(G3PostAction)action toFence:(uint64_t)fence;
 #if TARGET_OS_OSX
+// A successful, ordered terminal notification. Unlike guest actions this
+// does not arm an event listener for every ordinary batch.
+- (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions retirement:(dispatch_block_t)retirement;
 // Arm at most one GPU-event listener when a fence has guest-visible work.
 - (void)notifyOnSignal:(uint64_t)fence;
 #endif

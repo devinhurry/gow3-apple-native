@@ -299,6 +299,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 #endif
     return _active.commands;
 }
+#if TARGET_OS_OSX && defined(G3_RECORD_TEST)
+- (id<MTLResidencySet>)testRealResidency { return g3RealSet(_active.residency); }
+#endif
 - (id<MTLResidencySet>)residency { return _active.residency; }
 - (BOOL)shouldSubmit { return _active.encoders>=EncodersPerSegment; }
 
@@ -314,9 +317,6 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     G3Flight *f=_slots[_retired%FlightCount];
     if (_profile && _timeline.done<f.fence) ++_waitSlot;
     if (f.fence!=_retired+1 || ![self waitFor:f.fence error:error]) return NO;
-    [f.residency removeAllAllocations];
-    [f.residency commit];
-    [f.objects removeAllObjects];
 #if TARGET_OS_OSX
     // A later submission can share this allocator. Only the allocator
     // selector may reset it after the *last* borrower has completed.
@@ -326,8 +326,13 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     f->untracked=f->usesVA=NO;
     f.allocator=nil;
     _slots[_retired%FlightCount]=nil;
-    [_freeFlights addObject:f];
+    // Ring capacity bounds in-flight generations; bursts need not leave
+    // hundreds of otherwise idle command buffers on the reusable free list.
+    if (_freeFlights.count<4) [_freeFlights addObject:f];
 #else
+    [f.residency removeAllAllocations];
+    [f.residency commit];
+    [f.objects removeAllObjects];
     [f.allocator reset];
 #endif
     _retired++;
@@ -586,7 +591,19 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         _active=nil;
         uint64_t sequence=f.fence;
         G3Timeline *timeline=_timeline;
+#if TARGET_OS_OSX
+        // Only capture generation-owned payload, never the slot/index or
+        // allocator. Producer reuse is behind the timeline's done release.
+        NSMutableArray *objects=f.objects;
+        id<MTLResidencySet> residency=f.residency;
+        if (![timeline registerFence:sequence actions:f.post retirement:^{
+            [residency removeAllAllocations];
+            [residency commit];
+            [objects removeAllObjects];
+        }]) return NO;
+#else
         if (![timeline registerFence:sequence actions:f.post]) return NO;
+#endif
 #if TARGET_OS_OSX
         if (f.post.count) [timeline notifyOnSignal:sequence];
 #endif

@@ -13,6 +13,7 @@ typedef struct {
     BOOL ready,claimed;
 #if TARGET_OS_OSX
     BOOL observing;
+    dispatch_block_t __strong retirement;
 #endif
     pthread_mutex_t *lock;
     NSArray<G3PostAction> *__strong actions;
@@ -52,6 +53,11 @@ typedef struct {
 - (BOOL)failed { return atomic_load_explicit(&_failed,memory_order_acquire); }
 - (uint64_t)done { return atomic_load_explicit(&_done,memory_order_acquire); }
 - (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions {
+#if TARGET_OS_OSX
+    return [self registerFence:fence actions:actions retirement:nil];
+}
+- (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions retirement:(dispatch_block_t)retirement {
+#endif
     pthread_mutex_lock(&_lock);
     post_rec *r=&_post[fence%PostCount];
     BOOL ok=!_error && !r->fence && fence==_issued+1;
@@ -60,6 +66,7 @@ typedef struct {
         r->claimed=r->ready=NO;
 #if TARGET_OS_OSX
         r->observing=NO;
+        r->retirement=[retirement copy];
 #endif
         r->fence=_issued=fence;
     }
@@ -164,6 +171,18 @@ typedef struct {
                 return;
             }
         } else head->actions=nil;
+#if TARGET_OS_OSX
+        // claimed prevents later append or reuse during guest notification and
+        // cleanup. Keep arbitrary ObjC destruction outside the timeline lock.
+        if (head->retirement) {
+            dispatch_block_t cleanup=head->retirement;
+            head->retirement=nil;
+            pthread_mutex_unlock(&_lock);
+            @autoreleasepool { cleanup(); }
+            pthread_mutex_lock(&_lock);
+            if (_error) { pthread_mutex_unlock(&_lock); return; }
+        }
+#endif
         head->fence=0;
         atomic_store_explicit(&_done,next,memory_order_release);
         pthread_cond_broadcast(&_progress);
