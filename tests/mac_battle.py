@@ -434,6 +434,8 @@ def run(args):
     user = directory / "User"
     user.mkdir()
     env = benchmark_environment(user, directory)
+    if args.capture_missing:
+        env['G3_CAPTURE_MISSING'] = '1'
     if args.gpu_every:
         env["DM_NVN_GPUPROF"] = f"every:{args.gpu_every}"
     command = [str(binary), str(rom), str(shaders), str(pair), str(bundle), str(user)]
@@ -513,7 +515,8 @@ def run(args):
             if "reference_offset" in event:
                 event["reference_frame"] = control.anchor + event["reference_offset"]
                 event["deviation_from_reference"] = event["actual"] - event["reference_frame"]
-    result.update({"gpu_encoder_sample_period": args.gpu_every, "diagnostic": bool(args.gpu_every),
+    result.update({"gpu_encoder_sample_period": args.gpu_every, "diagnostic": bool(args.gpu_every or args.capture_missing),
+                   "capture_missing": args.capture_missing,
                    "process_exit_code": proc.returncode, "controller_failure": reason,
                    "inputs_sent": control.issued, "capture_end_requested": args.capture_end,
                    "inputs_skipped": control.skipped,
@@ -548,6 +551,8 @@ def main(argv=None):
         live.add_argument("--" + name, required=True)
     live.add_argument("--gpu-every", type=int, default=0,
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
+    live.add_argument("--capture-missing", action="store_true",
+                      help="save registers for the first unhandled shader in the local run directory")
     live.add_argument("--capture-end", action="store_true", help="request one final evidence image")
     live.add_argument("--frame-tolerance", type=int, default=0, help="drift allowed in the reported reference comparison (default: exact)")
     live.add_argument("--timeout", type=float, default=1800)
