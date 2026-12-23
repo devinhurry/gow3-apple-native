@@ -1253,7 +1253,9 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         if (!mask || mask.pixelFormat != MTLPixelFormatBGRA8Unorm ||
             mask.width != draw->width || mask.height != draw->height || mask.sampleCount != 1) return NO;
         mask=[self colorView:mask address:draw->address format:MTLPixelFormatBGRA8Unorm swizzle:YES];
+#if TARGET_OS_OSX
         if (!mask) return NO;
+#endif
         G3_SURFACE_REMOVE(draw->address);
         if (_singleSample) [_twoSampleSurfaces removeObject:@(draw->address)];
     }
