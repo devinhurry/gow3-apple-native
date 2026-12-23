@@ -59,6 +59,11 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)valid:(id)key;
 #if TARGET_OS_OSX
+// Mac adaptive targets: register a new region before the Screen publishes any
+// new texture. A failed registration preserves prior mapping/owner metadata.
+- (BOOL)registerTextureTarget:(uintptr_t)address bytes:(NSUInteger)bytes owner:(id)owner;
+- (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner;
+- (void)storedTextureTarget:(uintptr_t)address owner:(id)owner;
 - (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address;
 - (void)advanceFrame;
 - (void)wroteRuns:(const uint32_t *)runs count:(size_t)count base:(uintptr_t)base generation:(uint64_t)generation;

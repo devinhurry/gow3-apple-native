@@ -97,6 +97,7 @@ extern uint64_t runtime_memory_metal_generation(void);
     uint64_t generation;
 #if TARGET_OS_OSX
     id<MTLTexture> __strong sampled;
+    id __strong textureOwner; // logical storage metadata, never a GPU texture
     uint64_t last_ns, alloc_bytes;
 #endif
 }
@@ -760,6 +761,64 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     return YES;
 }
 #if TARGET_OS_OSX
+- (BOOL)registerTextureTarget:(uintptr_t)address bytes:(NSUInteger)bytes owner:(id)owner {
+    uint64_t generation=runtime_memory_metal_generation(),lo,capacity;
+    if (!bytes || (generation&1) || runtime_memory_metal_window(address,bytes,&lo,&capacity)<0 ||
+        lo>capacity || bytes>capacity-lo || runtime_memory_metal_generation()!=generation)
+        return NO;
+    if (!_index.capacity && !g3IndexInit(&_index,capacity)) return NO;
+    G3Region *next=[G3Region new];
+    next->generation=generation;
+    next->textureOwner=owner;
+    next->span=(G3Span){.lo=lo,.hi=lo+bytes,.guest=address,.kind=G3TargetRange,.lastRead=_issued+1};
+    if (!g3IndexUpdate(&_index,&next->span,1)) return NO;
+    if (runtime_memory_metal_generation()!=generation) {
+        g3IndexUpdate(&_index,&next->span,0);
+        return NO;
+    }
+    NSNumber *key=@(address);
+    [self forget:key];
+    _regions[key]=next;
+    return YES;
+}
+
+- (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner {
+    G3Region *r=_regions[@(address)];
+    if (!owner || !r || r->textureOwner!=owner || r->span.kind!=G3TargetRange || r->span.version)
+        return NO;
+    const uint64_t generation=runtime_memory_metal_generation();
+    if (generation&1) return NO;
+    if (r->generation!=generation) {
+        uint64_t lo,capacity;
+        if (runtime_memory_metal_window(address,r->span.hi-r->span.lo,&lo,&capacity)<0 ||
+            lo!=r->span.lo || runtime_memory_metal_generation()!=generation) return NO;
+        r->generation=generation;
+    }
+    r->span.lastRead=_issued+1;
+    return YES;
+}
+
+- (void)storedTextureTarget:(uintptr_t)address owner:(id)owner {
+    G3Region *source=_regions[@(address)];
+    if (![self validTextureTarget:address owner:owner]) return;
+    uint64_t sequence=_issued+!!_active;
+    source->span.lastWrite=sequence;
+    g3IndexVisit(&_index,source->span.lo,source->span.hi-source->span.lo,^(G3Span *s) {
+        if (s==&source->span || s->kind==G3WritebackRange || s->kind==G3BufferRange) return;
+        // An exact same-root name shares the pixels. Partial ranges or an
+        // unrelated GPU texture never adopt this name and must refresh.
+        if (s->kind==G3TargetRange && s->lo==source->span.lo && s->hi==source->span.hi) {
+            G3Region *peer=self->_regions[@(s->guest)];
+            if (peer && &peer->span==s && peer->textureOwner==owner) {
+                s->lastWrite=sequence;
+                return;
+            }
+        }
+        s->lastWrite=sequence;
+        ++s->version;
+    });
+}
+
 // A candidate storage rename consults the existing physical registration,
 // not just a virtual address or the Metal resource ID. Strict fail-closed
 // on remaps or writes; do not mutate the content epoch for a storage copy.
@@ -771,6 +830,12 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         runtime_memory_metal_window(address,r->span.hi-r->span.lo,&lo,&capacity)<0 ||
         lo!=r->span.lo || runtime_memory_metal_generation()!=generation)
         return NO;
+    __block BOOL pending=NO;
+    const uint64_t done=_timeline.done;
+    g3IndexVisit(&_index,lo,r->span.hi-lo,^(G3Span *s) {
+        if (s->kind==G3WritebackRange && s->lastWrite>done) pending=YES;
+    });
+    if (pending || runtime_memory_metal_generation()!=generation) return NO;
     *stamp=(G3TextureTargetStamp){lo,r->span.hi,generation,r->span.version,r->span.lastWrite};
     return YES;
 }

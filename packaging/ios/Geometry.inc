@@ -474,8 +474,8 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     g3ProfileEnd(batch.encoder,batch.draws,'R');
     [batch.encoder endEncoding];
 #if TARGET_OS_OSX
-    [self noteColorWrite:batch.base];
-    [self noteColorWrite:batch.secondary];
+    [self noteColorWrite:batch.base address:batch->colorAddress];
+    [self noteColorWrite:batch.secondary address:batch->secondAddress];
 #endif
 
     // A query can span multiple passes or submissions. Add only the tail
@@ -632,7 +632,10 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         if (!base || base.sampleCount!=samples || base.width<draw->width || base.height<draw->height) return g3DrawError(draw,__LINE__);
         format=draw->format==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
 #if TARGET_OS_OSX
-        if (![self validColorSource:base address:draw->address]) return g3DrawError(draw,__LINE__);
+        if (![self validColorSource:base address:draw->address]) {
+            NSLog(@"Adaptive color Load cannot use a stale primary allocation");
+            return g3DrawError(draw,__LINE__);
+        }
 #endif
         // All GNM geometry formats accepted here are from the BGRA layout
         // pair. No PFV upgrade can occur between primary and secondary binds.
@@ -643,13 +646,19 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     id<MTLTexture> second=nil;
     if (mask&0xf0) {
         uintptr_t address=(uintptr_t)c[0x327]<<8;
-        [_resolved removeObjectForKey:@(address)];
+#if TARGET_OS_OSX
+        if (_textureUsageMode!=G3TextureAdaptive)
+#endif
+            [self invalidateColorResolveAt:address];
         id<MTLTexture> other=G3_SURFACE_GET(address);
         if (!other || other.width!=target.width || other.height!=target.height || other.sampleCount!=target.sampleCount ||
             (c[0x32b]!=0x28828 && c[0x32b]!=0x28e28)) return g3DrawError(draw,__LINE__);
         MTLPixelFormat pf=c[0x32b]==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
 #if TARGET_OS_OSX
-        if (![self validColorSource:other address:address]) return g3DrawError(draw,__LINE__);
+        if (![self validColorSource:other address:address]) {
+            NSLog(@"Adaptive color Load cannot use a stale secondary allocation");
+            return g3DrawError(draw,__LINE__);
+        }
 #endif
         second=pf==other.pixelFormat ? other : (_pass.secondary==other && _pass.format2==pf
             ? _pass.secondView : [self colorView:other address:address format:pf swizzle:NO]);
@@ -740,6 +749,10 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         batch.set=_replay.residency;
         batch.base=base;
         batch.secondary=secondary;
+#if TARGET_OS_OSX
+        batch->colorAddress=draw->address;
+        batch->secondAddress=(uintptr_t)c[0x327]<<8;
+#endif
         batch.targetView=target;
         batch.secondView=second;
         batch.depth=depth;

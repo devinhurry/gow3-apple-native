@@ -90,6 +90,9 @@ static void requestDraw(MTKView *view) {
 @interface G3Pass : NSObject {
 @public
     unsigned counted,splits,visibilityStart,visibilityCount;
+#if TARGET_OS_OSX
+    uintptr_t colorAddress, secondAddress;
+#endif
     BOOL skipSplit;
     BOOL cleared, discardDepth, stencilOnly;
     G3Range auxiliary[2], clipTransform;
@@ -107,14 +110,7 @@ static void requestDraw(MTKView *view) {
 @implementation G3Pass
 @end
 #if TARGET_OS_OSX
-@interface G3TextureContent : NSObject { @public uint64_t epoch; }
-@end
-@implementation G3TextureContent
-@end
-static const char g3TextureContentTag;
-static G3TextureContent *g3TextureContent(id<MTLTexture> texture) {
-    return texture ? objc_getAssociatedObject(g3TextureRoot(texture),&g3TextureContentTag) : nil;
-}
+#include "TextureOwnerState.h"
 #endif
 
 // Index the immutable offline program library by its GCN id, using the
@@ -645,68 +641,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     return YES;
 }
 
-- (id<MTLTexture>)surface:(const G3Draw *)draw {
-    MTLPixelFormat format = draw->depth_samples ? MTLPixelFormatDepth32Float_Stencil8 :
-        draw->format == 0x61714 ? MTLPixelFormatRG16Float :
-        draw->format == 0x60710 ? MTLPixelFormatR32Float :
-        draw->format == 0x28e28 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
-    unsigned guest = draw->depth_samples ?: draw->color_samples;
-    NSUInteger samples=hostSamples(guest,_singleSample);
-    id<MTLTexture> target = G3_SURFACE_GET(draw->address);
-    if (target && ![_replay valid:@(draw->address)]) target=nil;
-    if (_singleSample && [_twoSampleSurfaces containsObject:@(draw->address)]!=(guest==2)) target=nil;
-    if (target.width == draw->width && target.height == draw->height &&
-        target.pixelFormat == format && target.sampleCount == samples) {
-#if TARGET_OS_OSX
-        if (_traceFetch) ++_textureReused;
-#endif
-        if (draw->depth_samples) _stencilAddresses[@(draw->address)] = @(draw->stencil_address);
-        return target;
-    }
-    if (![_device supportsTextureSampleCount:samples] || (!target && G3_SURFACE_COUNT >= 96)) return nil;
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
-                                                                            width:draw->width height:draw->height mipmapped:NO];
-    desc.storageMode = MTLStorageModePrivate;
-    desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-    desc.usage |= MTLTextureUsagePixelFormatView;
-    if (format==MTLPixelFormatRG16Float && draw->width==1 && draw->height==1)
-        desc.storageMode=MTLStorageModeShared;
-    if (samples>1) {
-        desc.textureType = MTLTextureType2DMultisample;
-        desc.sampleCount = samples;
-    }
-#if TARGET_OS_OSX
-    NSUInteger extent;
-    if (!g3TextureSurfaceBytes(draw->width,draw->height,guest,&extent)) return nil;
-    desc.usage=g3TextureUsageForSurface(_textureUsageMode,_textureApple5,desc,draw->depth_samples!=0);
-#endif
-    target = [_device newTextureWithDescriptor:desc];
-    if (target) {
-#if TARGET_OS_OSX
-        BOOL minimal=!(target.usage&MTLTextureUsagePixelFormatView);
-        if (_traceFetch || _textureUsageTrace) { ++_textureAllocated; _textureMinimal+=minimal; }
-        if (_textureUsageMode==G3TextureAdaptive && minimal)
-            objc_setAssociatedObject(target,&g3TextureContentTag,[G3TextureContent new],OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (_textureUsageTrace && _textureAllocated<=192)
-            printf("G3 texuse alloc %lux%lu format=%lu usage=%lu storage=%lu samples=%lu parent=%d minimal=%d\n",
-                   target.width,target.height,(NSUInteger)target.pixelFormat,(NSUInteger)target.usage,
-                   (NSUInteger)target.storageMode,target.sampleCount,target.parentTexture!=nil,minimal);
-#endif
-        G3_SURFACE_PUT(draw->address,target);
-        if (_singleSample) {
-            if (guest==2) [_twoSampleSurfaces addObject:@(draw->address)];
-            else [_twoSampleSurfaces removeObject:@(draw->address)];
-        }
-        [_replay track:@(draw->address) kind:G3TargetRange address:draw->address
-#if TARGET_OS_OSX
-                  bytes:extent];
-#else
-                  bytes:(size_t)draw->width*draw->height*guest*4];
-#endif
-        _stencilAddresses[@(draw->address)] = draw->depth_samples ? @(draw->stencil_address) : nil;
-    }
-    return target;
-}
+#include "TextureOwnership.inc"
 
 // At most one pending full depth/stencil clear. Keep only owned state,
 // never pointers into the submitting thread's register shadow.
@@ -1108,119 +1043,6 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     return YES;
 }
 
-#if TARGET_OS_OSX
-- (void)noteColorWrite:(id<MTLTexture>)texture {
-    if (_textureUsageMode!=G3TextureAdaptive) return;
-    G3TextureContent *content=g3TextureContent(texture);
-    if (content) ++content->epoch;
-}
-- (BOOL)validColorSource:(id<MTLTexture>)source address:(uintptr_t)address {
-    if (_textureUsageMode!=G3TextureAdaptive || !g3TextureContent(source)) return YES;
-    id<MTLTexture> entry=G3_SURFACE_GET(address);
-    return entry && g3TextureRoot(entry)==g3TextureRoot(source) && [_replay valid:@(address)];
-}
-- (BOOL)validColorResolve:(NSNumber *)key source:(id<MTLTexture>)source {
-    if (_textureUsageMode!=G3TextureAdaptive || !g3TextureContent(source)) return YES;
-    G3TextureContent *content=g3TextureContent(source);
-    return [_resolvedSources objectForKey:key]==source && _resolvedEpochs[key].unsignedLongLongValue==content->epoch &&
-        [self validColorSource:source address:key.unsignedLongLongValue];
-}
-- (BOOL)resolvedInputValid:(uintptr_t)address {
-    if (_textureUsageMode!=G3TextureAdaptive) return YES;
-    unsigned slot=gow3_ios_slot(address);
-    id<MTLTexture> source=slot<16 ? _targets[slot] : G3_SURFACE_GET(address);
-    return source && [self validColorResolve:@(address) source:source];
-}
-
-- (id<MTLTexture>)adaptiveUpgradeView:(id<MTLTexture>)value address:(uintptr_t)address format:(MTLPixelFormat)format
-                               swizzle:(BOOL)swizzle {
-    id<MTLTexture> old=g3TextureRoot(value);
-    G3TextureTargetStamp owner;
-    if (!g3TextureContent(old) || !g3TextureUpgradeEligible(old) ||
-        !g3TextureKnownUsageView(old.pixelFormat,format) ||
-        ![_replay textureTargetStamp:&owner address:address])
-        return nil;
-    NSMutableArray<id<MTLTexture>> *aliases=[NSMutableArray array];
-    NSMutableArray<NSNumber *> *keys=[NSMutableArray array];
-    NSMutableArray<NSNumber *> *slots=[NSMutableArray array];
-    // Only run on an actual new usage, not on a draw or normal view hit.
-    // Snapshot all names sharing the actual root (never alias by VA alone).
-    for (uint32_t i=0;i<_surfaceMap.cap;++i) {
-        id<MTLTexture> entry=(__bridge id)_surfaceMap.vals[i];
-        if (!entry || g3TextureRoot(entry)!=old) continue;
-        uintptr_t key;
-        memcpy(&key,_surfaceMap.keys+(size_t)i*sizeof(key),sizeof(key));
-        G3TextureTargetStamp stamp;
-        if (![_replay textureTargetStamp:&stamp address:key] || memcmp(&owner,&stamp,sizeof(stamp)))
-            return nil;
-        [aliases addObject:entry];
-        [keys addObject:@(key)];
-        [slots addObject:@(i)];
-    }
-    const void *const slotsBase=_surfaceMap.vals;
-    // Fail closed on unknown content or concurrent physical mapping changes.
-    // Partial overlaps keep existing region invalidation, not a shared-root rename.
-    return g3TextureUpgradeView(value,format,aliases,^id<MTLTexture>(MTLTextureDescriptor *d) {
-        return [self->_device newTextureWithDescriptor:d];
-    },^id<MTLTexture>(id<MTLTexture> t,MTLPixelFormat f) {
-        return swizzle ? g3BGR(t,f) : t.pixelFormat==f ? t : [t newTextureViewWithPixelFormat:f];
-    },^BOOL {
-        if (self->_surfaceMap.vals!=slotsBase) return NO;
-        for (NSUInteger i=0;i<keys.count;++i) {
-            uintptr_t key=keys[i].unsignedLongLongValue,actualKey;
-            uint32_t slot=slots[i].unsignedIntValue;
-            memcpy(&actualKey,self->_surfaceMap.keys+(size_t)slot*sizeof(key),sizeof(actualKey));
-            G3TextureTargetStamp stamp;
-            if (actualKey!=key || (__bridge id)self->_surfaceMap.vals[slot]!=aliases[i] ||
-                ![self->_replay textureTargetStamp:&stamp address:key] || memcmp(&owner,&stamp,sizeof(stamp))) return NO;
-        }
-        return keys.count!=0;
-    },^BOOL (id<MTLTexture> before,id<MTLTexture> after,NSArray *pins) {
-        NSError *error=nil;
-        if (![self finishGeometry:G3Hazard error:&error] || ![self->_replay begin:&error]) return NO;
-        id<MTL4CommandBuffer> cmds=self->_replay.commands;
-        id<MTLResidencySet> residency=self->_replay.residency;
-        objc_setAssociatedObject(after,&g3TextureContentTag,g3TextureContent(before),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (!g3TextureCopyUsageUpgrade(cmds,residency,before,after)) return NO;
-        // Even an aborted publication has encoded a copy. This flight keeps
-        // both generations and all views alive through actual GPU completion.
-        [self->_replay encoded:[pins arrayByAddingObjectsFromArray:@[cmds,residency]]];
-        return YES;
-    },^(id<MTLTexture> root,NSArray *next) {
-        // Single existing owner thread. No external callback, mapping change,
-        // resource allocation or detection of new aliases inside publication.
-        for (NSUInteger i=0;i<keys.count;++i) {
-            g3SurfaceMapReplaceSlot(&self->_surfaceMap,slots[i].unsignedIntValue,next[i]);
-            [self->_resolved removeObjectForKey:keys[i]];
-            [self->_resolvedSources removeObjectForKey:keys[i]];
-            [self->_resolvedEpochs removeObjectForKey:keys[i]];
-        }
-        ++self->_textureUpgrades;
-        self->_textureUpgradeAliases+=keys.count;
-        self->_textureUpgradeBytes+=root.width*root.height*4; // production root is one 2D plane
-    });
-}
-#endif
-
-- (id<MTLTexture>)colorView:(id<MTLTexture>)texture address:(uintptr_t)address
-                    format:(MTLPixelFormat)format swizzle:(BOOL)swizzle {
-    if (!texture) return nil;
-#if !TARGET_OS_OSX
-    (void)address;
-#else
-    if (_textureUsageMode==G3TextureAdaptive && g3TextureContent(texture)) {
-        if (![self validColorSource:texture address:address]) return nil;
-        id<MTLTexture> root=g3TextureRoot(texture);
-        if (tex_need_pfv(root.pixelFormat,format) && !(root.usage&MTLTextureUsagePixelFormatView)) {
-            id<MTLTexture> view=[self adaptiveUpgradeView:texture address:address format:format swizzle:swizzle];
-            if (!view) ++_textureUpgradeRejected;
-            return view;
-        }
-    }
-#endif
-    return swizzle ? g3BGR(texture,format) : texture.pixelFormat==format ? texture :
-        [texture newTextureViewWithPixelFormat:format];
-}
 
 #include "Geometry.inc"
 
@@ -1237,7 +1059,10 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     if (!_pass && !_pendingDepth && _replay.shouldSubmit &&
         ![_replay submit:NO reason:G3Capacity error:error]) return NO;
     if (![_replay begin:error]) return NO;
-    [_resolved removeObjectForKey:@(draw->address)];
+#if TARGET_OS_OSX
+    if (_textureUsageMode!=G3TextureAdaptive || draw->cs)
+#endif
+        [self invalidateColorResolveAt:draw->address];
     if (draw->depth_sync) {
         id<MTLTexture> z=G3_SURFACE_GET(draw->address);
         return z.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && z.width>=draw->width && z.height>=draw->height;
@@ -1256,11 +1081,22 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
 #if TARGET_OS_OSX
         if (!mask) return NO;
 #endif
-        G3_SURFACE_REMOVE(draw->address);
-        if (_singleSample) [_twoSampleSurfaces removeObject:@(draw->address)];
+#if TARGET_OS_OSX
+        if (_textureUsageMode!=G3TextureAdaptive)
+#endif
+        {
+            G3_SURFACE_REMOVE(draw->address);
+            if (_singleSample) [_twoSampleSurfaces removeObject:@(draw->address)];
+        }
     }
     if (slot==16 && draw->post_blend && !G3_SURFACE_GET(draw->address)) return NO;
-    id<MTLTexture> target = slot<16 ? _targets[slot] : [self surface:draw];
+    id<MTLTexture> target;
+#if TARGET_OS_OSX
+    if (slot==16 && mask && _textureUsageMode==G3TextureAdaptive)
+        target=[self surface:draw policy:G3SurfaceReplace];
+    else
+#endif
+        target=slot<16 ? _targets[slot] : [self surface:draw];
     if (!target || (!draw->depth_samples && target.sampleCount != hostSamples(draw->color_samples,_singleSample))) return NO;
     if (draw->depth_samples) {
         if (slot!=16) return NO;
@@ -1304,10 +1140,17 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     id<MTLSamplerState> sampler = nil;
     unsigned textures=0,samplers=0;
     if (draw->second) {
-        [_resolved removeObjectForKey:@(draw->second)];
+#if TARGET_OS_OSX
+        if (_textureUsageMode!=G3TextureAdaptive)
+#endif
+            [self invalidateColorResolveAt:draw->second];
         G3Draw attachment = *draw;
         attachment.address = draw->second;
+#if TARGET_OS_OSX
+        second = [self surface:&attachment policy:G3SurfaceDiscardStale]; // DontCare on this second attachment
+#else
         second = [self surface:&attachment];
+#endif
         if (!second || second == target) return NO;
         id<MTLTexture> ms=G3_SURFACE_GET(draw->color_source);
         if (ms) {
@@ -1488,8 +1331,8 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
                           mask ?: _maskPlane ?: target,second ?: target,vertexTable ?: table];
     [_replay encoded:inFlight];
 #if TARGET_OS_OSX
-    [self noteColorWrite:target];
-    [self noteColorWrite:second];
+    [self noteColorWrite:target address:draw->address];
+    [self noteColorWrite:second address:draw->second];
 #endif
     if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
         // Land the result before the following ordered EOP becomes visible.
