@@ -16,13 +16,13 @@
     id<MTLComputePipelineState> pipeline=_ps4DetilePipe;
     if (!pipeline) return 3;
     const unsigned row=((w*4+255)&~255u);
-    id<MTLBuffer> src=[device newBufferWithLength:size options:MTLResourceStorageModeShared];
-    id<MTLBuffer> dst=[device newBufferWithLength:(NSUInteger)row*h options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> src=[_device newBufferWithLength:size options:MTLResourceStorageModeShared];
+    id<MTLBuffer> dst=[_device newBufferWithLength:(NSUInteger)row*h options:MTLResourceStorageModePrivate];
     uint32_t p[]={w,h,tiles,row/4};
-    id<MTLBuffer> params=[device newBufferWithBytes:p length:sizeof p options:MTLResourceStorageModeShared];
+    id<MTLBuffer> params=[_device newBufferWithBytes:p length:sizeof p options:MTLResourceStorageModeShared];
     MTL4ArgumentTableDescriptor *desc=[MTL4ArgumentTableDescriptor new];
     desc.maxBufferBindCount=3;
-    id<MTL4ArgumentTable> table=[device newArgumentTableWithDescriptor:desc error:NULL];
+    id<MTL4ArgumentTable> table=[_device newArgumentTableWithDescriptor:desc error:NULL];
     if (!src || !dst || !params || !table || !g3Read(address,src.contents,size)) return 4;
     [table setAddress:src.gpuAddress atIndex:0];
     [table setAddress:dst.gpuAddress atIndex:1];
