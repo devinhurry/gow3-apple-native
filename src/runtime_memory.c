@@ -1315,6 +1315,23 @@ int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t
     read_unlock();
     return match;
 }
+#elif TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+/* iOS snapshot reuse uses the same mapping lock as read_backing and DMA.
+ * Don't borrow the Mac file-backed translation cache: only compare one
+ * currently readable VMA and leave gaps/protected/multi-VMA ranges to the
+ * existing copy path. Guest data itself is re-read on every probe. */
+int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t size) {
+    if (!address || !expected || !size || size>UINTPTR_MAX-address ||
+        size>UINTPTR_MAX-(uintptr_t)expected) return 0;
+    read_lock();
+    uintptr_t end=address+size;
+    size_t i=vma_index(address);
+    int match=i<vma_count && address>=vmas[i].start && end<=vmas[i].end &&
+        vmas[i].kind!=KIND_RESERVED && (host_prot(vmas[i].prot)&PROT_READ) &&
+        memcmp((const void *)address,expected,(size_t)size)==0;
+    read_unlock();
+    return match;
+}
 #endif
 
 uint64_t runtime_memory_metal_generation(void) {
