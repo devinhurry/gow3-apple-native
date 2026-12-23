@@ -35,6 +35,22 @@ def checked_profile(profile, resources):
     return title
 
 
+def optimization(sdk, env=None):
+    """One cross-target override; leave previously tested defaults intact during migration."""
+    if sdk not in SDKS:
+        raise ValueError("Unknown AOT target")
+    env = os.environ if env is None else env
+    if "G3_AOT_OPT" in env:
+        level, source = env["G3_AOT_OPT"], "G3_AOT_OPT"
+    elif sdk == "macosx" and "G3_MAC_AOT_OPT" in env:
+        level, source = env["G3_MAC_AOT_OPT"], "G3_MAC_AOT_OPT"
+    else:
+        level, source = ("3" if sdk == "macosx" else "1"), "pre-unification-default"
+    if level not in ("1", "2", "3"):
+        raise ValueError(source + " must be 1, 2 or 3")
+    return level, source
+
+
 def build_objects(profile, resources, work, sdk, jobs):
     checked_profile(profile, resources)
     src = profile / "aot"
@@ -44,15 +60,17 @@ def build_objects(profile, resources, work, sdk, jobs):
     include = resources / "Recompiler/include"
     # Keep the baseline objects available for repeatable Mac comparisons.
     # Preserve the recompiler's strict floating point and aliasing assumptions.
-    level = os.getenv("G3_MAC_AOT_OPT", "3") if sdk == "macosx" else "1"
-    if level not in ("1", "2", "3"):
-        raise ValueError("G3_MAC_AOT_OPT must be 1, 2 or 3")
+    level, selection = optimization(sdk)
     destination = work / sdk / ("aot" if level == "1" else "aot-O"+level)
     destination.mkdir(parents=True, exist_ok=True)
     flags = [tool(sdk, "-f", "clang"), "-target", SDKS[sdk],
              "-isysroot", tool(sdk, "--show-sdk-path"), "-std=gnu11", "-O"+level,
              "-fno-strict-aliasing", "-ffp-contract=off", "-fvisibility=hidden",
              "-I" + str(include / "src"), "-I" + str(include / "decoder")]
+    (destination / "aot-policy.json").write_text(json.dumps({
+        "sdk": sdk, "target": SDKS[sdk], "level": level, "selection": selection,
+        "compiler_flags": flags, "compiler_version": subprocess.check_output(
+            [flags[0], "--version"], text=True).splitlines()[0]}, indent=2) + "\n")
     inputs = hashlib.sha256(json.dumps(flags).encode())
     inputs.update(subprocess.check_output([flags[0], "--version"]))
     for header in sorted(include.rglob("*.h")):
