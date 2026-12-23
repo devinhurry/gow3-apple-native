@@ -202,7 +202,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     if (!_arena.resident) return nil;
     _visibilityPool.device=device;
     _visibilityPool.resident=_arena.resident;
-    if (getenv("DM_NVN_GPUPROF") && !g3ProfileDevice) {
+    if ((getenv("DM_NVN_GPUPROF") || getenv("G3_TEXTURE_USAGE_TRACE")) && !g3ProfileDevice) {
         g3ProfileDevice=device;
         g_ev=_timeline.signal;
         g_cur_frame=1;

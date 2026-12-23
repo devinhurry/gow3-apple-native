@@ -19,6 +19,14 @@ typedef NS_ENUM(unsigned,G3Reason) {
 
 #if TARGET_OS_OSX
 typedef struct { uint64_t lo,hi,map,content,lastWrite; } G3TextureTargetStamp;
+// Optional texture workload trace. Payloads do not leave the runtime, only
+// ordered descriptor/input summaries, never a claim of identical texture bytes.
+typedef struct { uint64_t key,input; unsigned bytes,omitted,images; } G3TextureDrawProbe;
+void g3TextureProbeArm(void);
+BOOL g3TextureProbeWindow(void);
+void g3TextureProbeBytes(G3TextureDrawProbe *draw,const void *data,size_t size);
+void g3TextureProbeDraw(id encoder,G3TextureDrawProbe draw,uint64_t program);
+void g3TextureProbeEnd(id encoder,G3Reason reason,unsigned draws,BOOL discardDepth);
 void g3ProfileStart(id encoder,char kind,MTL4RenderPassDescriptor *desc);
 void g3ProfileProgram(id encoder,const char *op,uint64_t program,unsigned w,unsigned h,unsigned z);
 void g3ProfileEnd(id encoder,unsigned draws,char kind);
