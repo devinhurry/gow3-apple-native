@@ -549,6 +549,14 @@ def run(args):
     env = benchmark_environment(user, directory)
     if args.window:
         env['G3_MAC_WINDOW'] = '1'
+    if args.batch_query_post:
+        env['G3_BATCH_QUERY_POST'] = '1'
+    if args.optimize_materials:
+        env['G3_OPTIMIZE_MATERIALS'] = '1'
+    if args.exact_query_spans:
+        env['G3_EXACT_QUERY_SPANS'] = '1'
+    if args.trace_query_spans:
+        env['G3_TRACE_QUERY_SPANS'] = '1'
     if args.encode_thread is not None:
         env["DM_NVN_ENC_THREAD"] = str(args.encode_thread)
     if args.sub_merge is not None:
@@ -649,6 +657,9 @@ def run(args):
                                       or args.pass_split is not None or args.encode_thread is not None
                                       or args.sub_merge is not None),
                    "capture_missing": args.capture_missing, "single_sample": args.single_sample,
+                   "batch_query_post": args.batch_query_post,
+                   "optimize_materials": args.optimize_materials,
+                   "exact_query_spans": args.exact_query_spans, "trace_query_spans": args.trace_query_spans,
                    "window_requested": args.window, "cut_busy": args.cut_busy, "pass_split": args.pass_split,
                    "process_exit_code": proc.returncode, "controller_failure": reason,
                    "inputs_sent": control.issued, "capture_end_requested": args.capture_end,
@@ -712,6 +723,14 @@ def main(argv=None):
                       help="diagnostic override for nxnative's segment commit limit, 0 permits every cut")
     live.add_argument("--pass-split", type=int, metavar="N",
                       help="diagnostic pass-split threshold: 0 or 64..8192; unset uses the built-in default")
+    live.add_argument("--batch-query-post", action="store_true",
+                      help="batch consecutive ZPASS CPU post actions without reordering endpoint writes")
+    live.add_argument("--optimize-materials", action="store_true",
+                      help="prepare newly cached immutable shared material textures for long-lived GPU sampling")
+    live.add_argument("--exact-query-spans", action="store_true",
+                      help="wait on disjoint physical ZPASS producer ranges instead of their envelope")
+    live.add_argument("--trace-query-spans", action="store_true",
+                      help="diagnostic only: identify physical producers and dependency reasons every 60 jobs")
     live.add_argument("--single-sample", action="store_true",
                       help="use the optional 1x compatibility mode for guest 2x MSAA images on Mac")
     live.add_argument("--capture-missing", action="store_true",

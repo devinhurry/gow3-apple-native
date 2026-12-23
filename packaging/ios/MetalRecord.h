@@ -26,13 +26,16 @@ static _Atomic int g_rx_drain, g_rx_held;
 static _Atomic bool g3RecordClaimed;
 static bool g3RecFailed, g3RecStats;
 static unsigned g3AllocatedBlocks;
-enum { G3MaxBlocks=16, G3DispatchThreads=0x10000, G3CopyAll };
+enum { G3MaxBlocks=16, G3DispatchThreads=0x10000, G3CopyAll, G3OptimizeTexture };
 static _Atomic uint64_t g3RecCPU, g3RecWait, g3RecCalls, g3RecDrains, g3RecStalls;
 
 #include "MetalBatches.h"
 #include "third_party/nxnative/dm/gfx/nvn/rec_exec.inc"
 #include "third_party/nxnative/dm/gfx/nvn/rx_ready.inc"
 #include "third_party/nxnative/dm/gfx/nvn/rx_end.inc"
+    case G3OptimizeTexture:
+        [(id<MTL4ComputeCommandEncoder>)e optimizeContentsForGPUAccess:rec_id(a[0])];
+        break;
     case G3CopyAll:
         [(id<MTL4ComputeCommandEncoder>)e copyFromTexture:rec_id(a[0]) toTexture:rec_id(a[1])];
         break;
@@ -123,6 +126,10 @@ static BOOL g3RecordTerminal(id proxy,MTL4CommitOptions *options,uint64_t sequen
 
 // The PS4 depth conversion uses exact grids, including partial edge groups.
 @implementation DmRecEnc (G3Grid)
+- (void)optimizeContentsForGPUAccess:(id)texture {
+    rec_t *r=rec_put(G3OptimizeTexture,1);
+    r->a[0]=rec_obj(texture);
+}
 - (void)copyFromTexture:(id)source toTexture:(id)destination {
     rec_t *r=rec_put(G3CopyAll,2);
     r->a[0]=rec_obj(source); r->a[1]=rec_obj(destination);

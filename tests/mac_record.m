@@ -19,9 +19,9 @@ static _Atomic unsigned gStops, gTimedOut, gCompleted[2];
 static id<MTLSharedEvent> gGate, gTailGate;
 static dispatch_source_t gWatchdog;
 
-// This fixture does not use guest addresses or map game memory.
+// A single synthetic page for the immutable texture cache; no game memory.
 int runtime_memory_metal_window(uintptr_t address,uint64_t size,uint64_t *physical,uint64_t *capacity) {
-    (void)address; (void)size; (void)physical; (void)capacity;
+    if (address==0x100000 && size==4096) { *physical=4096; *capacity=32768; return 0; }
     return -1;
 }
 uint64_t runtime_memory_metal_generation(void) { return 2; }
@@ -197,6 +197,36 @@ static BOOL readCase(G3RecordCase *c,NSMutableData *snapshot) {
     return YES;
 }
 
+// Exercise the actual cache -> flight -> recorder -> GPU optimization path.
+static BOOL checkCachedMaterial(G3RecordCase *c,id<MTLDevice> device,NSMutableData *snapshot) {
+    NSError *error=nil;
+    CHECK([c.replay begin:&error]);
+    NSData *key=[@"synthetic material" dataUsingEncoding:NSUTF8StringEncoding];
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        width:8 height:8 mipmapped:YES];
+    d.textureType=MTLTextureType2DArray;
+    d.arrayLength=2; d.storageMode=MTLStorageModeShared; d.usage=MTLTextureUsageShaderRead;
+    id<MTLTexture> tex=[device newTextureWithDescriptor:d];
+    CHECK(tex && tex.mipmapLevelCount==4);
+    uint32_t words[64],result[64];
+    for (unsigned layer=0;layer<2;layer++) for (unsigned mip=0;mip<4;mip++) {
+        unsigned side=8>>mip;
+        for (unsigned k=0;k<side*side;k++) words[k]=c.seed^(layer<<24)^(mip<<16)^k;
+        [tex replaceRegion:MTLRegionMake2D(0,0,side,side) mipmapLevel:mip slice:layer
+                 withBytes:words bytesPerRow:side*4 bytesPerImage:side*side*4];
+    }
+    [c.replay cacheSampled:tex key:key address:0x100000 bytes:4096];
+    CHECK([c.replay sampled:key]==tex && [c.replay submit:YES error:&error]);
+    for (unsigned layer=0;layer<2;layer++) for (unsigned mip=0;mip<4;mip++) {
+        unsigned side=8>>mip;
+        [tex getBytes:result bytesPerRow:side*4 bytesPerImage:side*side*4
+            fromRegion:MTLRegionMake2D(0,0,side,side) mipmapLevel:mip slice:layer];
+        for (unsigned k=0;k<side*side;k++) CHECK(result[k]==(c.seed^(layer<<24)^(mip<<16)^k));
+        [snapshot appendBytes:result length:side*side*4];
+    }
+    return YES;
+}
+
 static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
                      id<MTLComputePipelineState> compute,BOOL recording,BOOL merge,
                      NSString *outputPath) {
@@ -319,11 +349,13 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     CHECK(!atomic_load(&gTimedOut) && !atomic_load(&gStops));
     NSMutableData *snapshot=[NSMutableData data];
     CHECK(readCase(a,snapshot) && readCase(b,snapshot));
-    CHECK([snapshot writeToFile:outputPath atomically:YES]);
+
     CHECK(!atomic_load(&gTimedOut));
     gTailGate.signaledValue=1;
     CHECK([a.replay submit:YES error:&error] && [b.replay submit:YES error:&error]);
     CHECK(atomic_load(&gCompleted[0])==1 && atomic_load(&gCompleted[1])==1);
+    CHECK(checkCachedMaterial(a,device,snapshot) && checkCachedMaterial(b,device,snapshot));
+    CHECK([snapshot writeToFile:outputPath atomically:YES]);
     releaseGate();
     printf("PASS: Metal 4 record mode=%d merge=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",
            recording,merge,Pixels,Dispatches,(unsigned long)snapshot.length);

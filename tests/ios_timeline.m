@@ -1302,7 +1302,18 @@ static BOOL exposurePost(id<MTLDevice> device) {
     CHECK(!dispatch_semaphore_wait(published,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)));
     CHECK([r submit:YES error:&error] && ![r pendingVisibility:query]);
     for (unsigned i=0;i<16;i++) CHECK(counters[i]==((1ull<<63)|(i==0 ? 3 : i==1 ? 34 : 0)));
-    puts("GPU visibility: split passes, delayed query alias and ordered EOP verified");
+    // Cross the bounded group limit and place a non-query side effect
+    // between two writes to the same address. A block spanning the marker
+    // would expose the final value too early.
+    const uint64_t one=1, bit=1ull<<63;
+    slots=[device newBufferWithBytes:&one length:8 options:MTLResourceStorageModeShared];
+    CHECK(slots && [r begin:&error]);
+    for (unsigned i=0;i<67;i++) CHECK([r visibility:slots from:0 count:1 event:query]);
+    __block unsigned markerCalls=0;
+    [r onCompletion:^BOOL{ markerCalls++; return counters[0]==(bit|101); }];
+    for (unsigned i=0;i<70;i++) CHECK([r visibility:slots from:0 count:1 event:query]);
+    CHECK([r submit:YES error:&error] && markerCalls==1 && counters[0]==(bit|171));
+    puts("GPU visibility: split passes, bounded group crossing, delayed query alias and ordered EOP verified");
     return YES;
 }
 #endif

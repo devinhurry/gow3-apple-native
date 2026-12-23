@@ -12,6 +12,37 @@ typedef struct {
     uint64_t total;
 } G3Visibility;
 
+// Physical event extents for one queue generation. A PS4 snapshot writes
+// alternating 64-bit words over 120 bytes; treating the gaps within each
+// snapshot as written is conservative. Keep disjoint snapshots separate
+// rather than inventing dependencies over the entire address-space gap.
+// Mapping failures and overflow retain the original conservative behavior.
+enum { G3VisibilitySpanLimit=16 };
+typedef struct {
+    struct { uint64_t lo, hi; } spans[G3VisibilitySpanLimit];
+    unsigned n, overflow;
+} G3VisibilitySpans;
+static inline void g3VisTrack(G3VisibilitySpans *s,uint64_t lo) {
+    if (s->overflow) return;
+    if (lo>UINT64_MAX-120) { s->overflow=1; return; }
+    uint64_t hi=lo+120;
+    for (unsigned i=0;i<s->n;) {
+        if (s->spans[i].lo>hi || s->spans[i].hi<lo) { ++i; continue; }
+        if (s->spans[i].lo<lo) lo=s->spans[i].lo;
+        if (s->spans[i].hi>hi) hi=s->spans[i].hi;
+        s->spans[i]=s->spans[--s->n];
+    }
+    if (s->n==G3VisibilitySpanLimit) { s->overflow=1; return; }
+    s->spans[s->n].lo=lo;
+    s->spans[s->n++].hi=hi;
+}
+static inline int g3VisOverlaps(const G3VisibilitySpans *s,uint64_t lo) {
+    if (s->overflow || lo>UINT64_MAX-128) return 1;
+    for (unsigned i=0;i<s->n;++i)
+        if (lo<s->spans[i].hi && lo+128>s->spans[i].lo) return 1;
+    return 0;
+}
+
 typedef int (*G3VisibilityWrite)(uintptr_t address, const void *bytes, uint64_t length);
 
 // Call once in the queue's ordered post-GPU action for each completed pass or

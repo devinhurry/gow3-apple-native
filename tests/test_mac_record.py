@@ -71,6 +71,7 @@ class MacRecord(unittest.TestCase):
             for mode, merge in (("0", "0"), ("0", "1"), ("1", "0"), ("1", "1")):
                 output = tmp / f"output-{mode}-{merge}.bin"
                 env = os.environ.copy()
+                env["G3_OPTIMIZE_MATERIALS"] = mode
                 env["G3_METAL_STATS"] = "1"
                 env["DM_NVN_ENC_THREAD"] = mode
                 env["DM_NVN_SUB_MERGE"] = merge

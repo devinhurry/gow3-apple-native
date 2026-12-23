@@ -42,6 +42,22 @@ extern int runtime_memory_metal_window(uintptr_t address, uint64_t size,
 
 enum { FlightCount = TARGET_OS_OSX ? G3PostCount : 3, EncodersPerSegment = 48, PageBytes = 2<<20, WindowBytes = 4<<20 };
 
+#if TARGET_OS_OSX
+// One bounded immutable run of consecutive snapshots on the same Metal
+// visibility buffer. Finalized by the serial producer before publication;
+// the completion worker never mutates this list.
+enum { G3QueryBatchMax=64 };
+@interface G3QueryBatch : NSObject {
+@public
+    id<MTLBuffer> slots;
+    unsigned n;
+    struct { unsigned first,count; uintptr_t dst; } item[G3QueryBatchMax];
+}
+@end
+@implementation G3QueryBatch
+@end
+#endif
+
 // Like nxnative's submission ring, each slot owns the allocator, argument
 // storage and deferred CPU effects until the queue reports completion.
 @interface G3Flight : NSObject {
@@ -49,6 +65,8 @@ enum { FlightCount = TARGET_OS_OSX ? G3PostCount : 3, EncodersPerSegment = 48, P
 #if TARGET_OS_OSX
     // Small completion writes use the same physical range index as textures
     // and buffers. Overflow and remapping force a conservative wait.
+    G3VisibilitySpans querySpans;
+    G3QueryBatch *pendingQueries;
     G3Span writes[32];
     unsigned writeCount;
     uint64_t mapping;
@@ -119,7 +137,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     uint64_t g_alloc_frame, g_alloc_shared, g_alloc_shares;
     _Atomic uint64_t _allocatorFrame;
     G3Cut _cut;
-    BOOL _recording, _merge;
+    BOOL _recording, _merge, _exactQueries, _traceQueries, _optimizeMaterials, _batchQueries;
+    NSMutableArray<id<MTLTexture>> *_newMaterials;
+    _Atomic uint64_t _optimizedMaterials,_queryEvents,_queryGroups;
     id<MTL4CommandBuffer> _record;
     G3UploadArena _arena;
     G3VisibilityPool _visibilityPool;
@@ -168,6 +188,11 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _regions=[NSMutableDictionary dictionary];
     _profile=getenv("G3_METAL_STATS")!=NULL;
 #if TARGET_OS_OSX
+    _batchQueries=getenv("G3_BATCH_QUERY_POST") && atoi(getenv("G3_BATCH_QUERY_POST"));
+    _optimizeMaterials=getenv("G3_OPTIMIZE_MATERIALS") && atoi(getenv("G3_OPTIMIZE_MATERIALS"));
+    if (_optimizeMaterials) _newMaterials=[NSMutableArray array];
+    _exactQueries=getenv("G3_EXACT_QUERY_SPANS") && atoi(getenv("G3_EXACT_QUERY_SPANS"));
+    _traceQueries=getenv("G3_TRACE_QUERY_SPANS") && atoi(getenv("G3_TRACE_QUERY_SPANS"));
     if (pthread_mutex_init(&_arena.lock,NULL)) return nil;
     _arenaInitialized=YES;
     _arena.device=device;
@@ -358,6 +383,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _active=next;
     _active.fence=_issued+1;
 #if TARGET_OS_OSX
+    _active->querySpans=(G3VisibilitySpans){0};
     _arena.done=_timeline.done;
     _arena.fence=_active.fence;
     g3Arena=&_arena;
@@ -389,6 +415,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 }
 
 - (void)onCompletion:(G3PostAction)action {
+#if TARGET_OS_OSX
+    if (_active && _batchQueries) _active->pendingQueries=nil; // never merge across labels, exposure or other CPU effects
+#endif
     [_active.post addObject:[action copy]];
 }
 
@@ -527,6 +556,30 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error {
     if (_active) {
         G3Flight *f=_active;
+#if TARGET_OS_OSX
+        // Material.inc finished every replaceRegion on these immutable
+        // CPU-uploaded textures before caching them. Submit is a true
+        // encoder boundary: order the optional layout optimization *after*
+        // first use and before later encoders on this same native queue.
+        // Never touch render targets, readbacks, guest backing or writeable
+        // textures. The flight owns the exact allocations until completion.
+        if (_newMaterials.count) {
+            id<MTL4ComputeCommandEncoder> e=[self.commands computeCommandEncoder];
+            if (!e) return NO;
+            orderedCompute(e);
+            g3ProfileStart(e,'B',nil);
+            for (id<MTLTexture> t in _newMaterials) {
+                [f.residency addAllocation:t];
+                [e optimizeContentsForGPUAccess:t];
+            }
+            g3ProfileEnd(e,0,'B');
+            [e endEncoding];
+            if (_profile) _optimizedMaterials+=_newMaterials.count;
+            [self encoded:[_newMaterials copy]];
+            [_newMaterials removeAllObjects];
+        }
+        f->pendingQueries=nil;
+#endif
         _active=nil;
         uint64_t sequence=f.fence;
         G3Timeline *timeline=_timeline;
@@ -723,6 +776,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     G3Region *r=_regions[key];
     r->last_ns=_useTime;
     r->sampled=image;
+    if (_optimizeMaterials && _active && image.storageMode==MTLStorageModeShared &&
+        image.usage==MTLTextureUsageShaderRead && image.allowGPUOptimizedContents)
+        [_newMaterials addObject:image];
     r->alloc_bytes=image.allocatedSize;
     _textureBytes+=r->alloc_bytes;
 }
@@ -882,7 +938,12 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     // All 8 PS4 backend counter pairs must have landed before the CPU read.
     uint64_t done=_timeline.done,latest=_issued+!!_active,lo,cap;
     if (latest<=done) return 0;
-    if (runtime_memory_metal_window(address,128,&lo,&cap)<0) return latest;
+    if (runtime_memory_metal_window(address,128,&lo,&cap)<0 || lo>UINT64_MAX-128) {
+#if TARGET_OS_OSX
+        if (_traceQueries && _allocatorFrame%60==0) printf("G3 predicate unmapped F%llu seq=%llu\n",(uint64_t)_allocatorFrame,latest);
+#endif
+        return latest;
+    }
 #if TARGET_OS_OSX
     __block uint64_t write=0;
     g3IndexVisit(&_index,lo,128,^(G3Span *r) {
@@ -892,11 +953,25 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 #endif
     for (uint64_t seq=latest;seq>done;--seq) {
         G3Flight *f=_slots[(seq-1)%FlightCount];
-        if (!f || f.fence!=seq) return latest;
+        if (!f || f.fence!=seq) {
 #if TARGET_OS_OSX
-        if (f->untracked || (f->usesVA && f->mapping!=gen) || write==seq) return seq;
+            if (_traceQueries && _allocatorFrame%60==0) printf("G3 predicate unknown flight F%llu seq=%llu\n",(uint64_t)_allocatorFrame,latest);
 #endif
+            return latest;
+        }
+#if TARGET_OS_OSX
+        BOOL unmapped=f->untracked || (f->usesVA && f->mapping!=gen);
+        BOOL envelope=f.queryHi && lo<f.queryHi && lo+128>f.queryLo;
+        BOOL exact=envelope && (_exactQueries || _traceQueries ? g3VisOverlaps(&f->querySpans,lo) : YES);
+        if (unmapped || write==seq || envelope) {
+            if (_traceQueries && _allocatorFrame%60==0)
+                printf("G3 predicate F%llu phys=%llx seq=%llu issued=%llu done=%llu unmapped=%d write=%d envelope=%d exact=%d overflow=%u\n",
+                       (uint64_t)_allocatorFrame,lo,seq,_issued,done,unmapped,write==seq,envelope,exact,f->querySpans.overflow);
+            if (unmapped || write==seq || (_exactQueries ? exact : envelope)) return seq;
+        }
+#else
         if (f.queryHi && lo<f.queryHi && lo+128>f.queryLo) return seq;
+#endif
     }
     return 0;
 }
@@ -969,12 +1044,39 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         _active.queryLo=MIN(_active.queryLo,lo);
         _active.queryHi=MAX(_active.queryHi,lo+120);
 #if TARGET_OS_OSX
+        if (_exactQueries || _traceQueries) g3VisTrack(&_active->querySpans,lo);
+        if (_traceQueries && _allocatorFrame%60==0)
+            printf("G3 ZPASS F%llu phys=%llx seq=%llu slots=%u draws=%llu enc=%lu\n",
+                   (uint64_t)_allocatorFrame,lo,_active.fence,count,_cut.draws,_active.encoders);
         if (_profile && _allocatorFrame%60==0 && _active.queryLo==lo && _active.queryHi==lo+120)
             printf("Metal 4 first ZPASS at %llu jobs: generation=%llu, segment draws=%llu, encoders=%lu\n",
                    (uint64_t)_allocatorFrame,_active.fence,_cut.draws,_active.encoders);
 #endif
     }
     G3Occlusion *owner=_occlusion;
+#if TARGET_OS_OSX
+    if (_batchQueries) {
+        G3QueryBatch *b=_active->pendingQueries;
+        if (!b || b->n==G3QueryBatchMax || b->slots!=slots) {
+            b=[G3QueryBatch new];
+            b->slots=slots;
+            [self onCompletion:^BOOL{
+                const uint64_t *values=b->slots.contents;
+                for (unsigned i=0;i<b->n;i++) {
+                    const __typeof__(b->item[0]) *q=&b->item[i];
+                    if (q->count && !g3VisibilityAdd(&owner->counter,values+q->first,q->count)) return NO;
+                    if (q->dst && !g3VisibilityEvent(&owner->counter,q->dst,8,publishCounter)) return NO;
+                }
+                return YES;
+            }];
+            _active->pendingQueries=b;
+            if (_profile) ++_queryGroups;
+        }
+        b->item[b->n++]=(__typeof__(b->item[0])){first,count,dst};
+        if (_profile) ++_queryEvents;
+        return YES;
+    }
+#endif
     [self onCompletion:^BOOL{
         if (count && !g3VisibilityAdd(&owner->counter,(const uint64_t *)slots.contents+first,count)) return NO;
         return !dst || g3VisibilityEvent(&owner->counter,dst,8,publishCounter);
@@ -1029,6 +1131,11 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 
 - (void)profileFrame {
     if (!_profile || ++_frames%60) return;
+#if TARGET_OS_OSX
+    if (_batchQueries) printf("Metal 4 query publication at %u: %llu events in %llu ordered blocks\n",
+            _frames,atomic_exchange(&_queryEvents,0),atomic_exchange(&_queryGroups,0));
+    if (_optimizeMaterials) printf("Metal 4 GPU material layouts at %u: %llu new textures\n",_frames,atomic_exchange(&_optimizedMaterials,0));
+#endif
     uint64_t commits=atomic_exchange(&_commits,0);
 #if TARGET_OS_OSX
     uint64_t buffers=0,held=0;

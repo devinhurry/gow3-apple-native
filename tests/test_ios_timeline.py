@@ -4,6 +4,7 @@ The test shader is compiled offline into a temporary metallib. No game data or
 runtime shader conversion is involved. An iPhone SDK syntax check is separate
 from the Mac execution; it is not a substitute for an iOS device test.
 """
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -95,6 +96,12 @@ class IosTimeline(unittest.TestCase):
             command = [binary, library]
             if mode:
                 command.append(mode)
+            if not mode:
+                batched = subprocess.run(command, env=dict(os.environ, G3_BATCH_QUERY_POST="1"),
+                                         text=True, capture_output=True, timeout=45)
+                if batched.returncode != 77:
+                    self.assertEqual(batched.returncode, 0, batched.stdout + batched.stderr)
+                    self.assertIn("bounded group crossing", batched.stdout)
             result = subprocess.run(command, text=True, capture_output=True, timeout=45)
             if result.returncode == 77:
                 self.skipTest(result.stderr.strip() or "Metal 4 device unavailable")
