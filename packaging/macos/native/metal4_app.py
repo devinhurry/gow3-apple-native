@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Make a private, local Mac Metal 4 test app from already-built inputs.
 
-No game or shader build is performed. The images and bundle are copied into
-the app, so the resulting app contains private game-derived data.
+No game or shader build is performed. By default the images and bundle are
+copied into the app. --thin-sibling instead uses a sealed sibling app's
+resources without copying them; the new executable is always self-contained.
 """
 
 import argparse
@@ -18,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 
 # Reuse the same native GNM / Metal 4 audit as the existing play-test linker.
@@ -30,14 +32,77 @@ LAUNCHER = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+#if G3_THIN
+static BOOL component(NSString *s) {
+    return [s isKindOfClass:NSString.class] && s.length &&
+        ![s isEqualToString:@"."] && ![s isEqualToString:@".."] &&
+        ![s containsString:@"/"] &&
+        [s rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound &&
+        [s lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= 255;
+}
+
+static BOOL entry(NSString *path, BOOL directory, BOOL nonempty) {
+    struct stat st;
+    return lstat(path.fileSystemRepresentation, &st) == 0 &&
+        (directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)) &&
+        (!nonempty || st.st_size > 0);
+}
+
+static BOOL safeGame(NSString *game) {
+    if (!entry(game, YES, NO)) return NO;
+    for (NSString *name in @[@"Pair.plist", @"boot-linked.bin", @"content.bin", @"patches.bin"])
+        if (!entry([game stringByAppendingPathComponent:name], NO, YES)) return NO;
+    NSDirectoryEnumerator *items = [NSFileManager.defaultManager enumeratorAtPath:game];
+    if (!items) return NO;
+    for (NSString *name in items) {
+        NSString *path = [game stringByAppendingPathComponent:name];
+        struct stat st;
+        if (lstat(path.fileSystemRepresentation, &st) || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) return NO;
+    }
+    return YES;
+}
+#endif
 
 int main(void) {
     @autoreleasepool {
         NSString *root = NSBundle.mainBundle.bundlePath;
         NSString *resources = [root stringByAppendingPathComponent:@"Contents/Resources"];
         NSString *program = [root stringByAppendingPathComponent:@"Contents/MacOS/play-test"];
+#if G3_THIN
+        NSString *manifest = [resources stringByAppendingPathComponent:@"ThinResources.plist"];
+        if (!entry(manifest, NO, YES)) {
+            fprintf(stderr, "Invalid thin resource manifest\n");
+            return 1;
+        }
+        NSDictionary *paths = [NSDictionary dictionaryWithContentsOfFile:manifest];
+        NSString *romName = paths[@"rom"], *shaderName = paths[@"shaders"], *gameName = paths[@"game"];
+        if (![paths[@"version"] isEqual:@1] || !component(romName) || !component(shaderName) ||
+            !component(gameName) || [romName isEqual:shaderName]) {
+            fprintf(stderr, "Invalid thin resource manifest\n");
+            return 1;
+        }
+        // Resolve the launcher's own location, then use exactly one fixed sibling.
+        // Every component below it must be a real file or directory, never a link.
+        NSString *parent = [root.stringByResolvingSymlinksInPath stringByDeletingLastPathComponent];
+        NSString *sibling = [parent stringByAppendingPathComponent:@"GOW3-Metal4.app"];
+        NSString *contents = [sibling stringByAppendingPathComponent:@"Contents"];
+        resources = [contents stringByAppendingPathComponent:@"Resources"];
+        NSString *rom = [resources stringByAppendingPathComponent:romName];
+        NSString *shaders = [resources stringByAppendingPathComponent:shaderName];
+        NSString *bundle = [resources stringByAppendingPathComponent:gameName];
+        if (!entry(sibling, YES, NO) || !entry(contents, YES, NO) || !entry(resources, YES, NO) ||
+            !entry(rom, NO, YES) || !entry(shaders, NO, YES) || !safeGame(bundle)) {
+            fprintf(stderr, "Thin app needs unlinked resources in sibling GOW3-Metal4.app\n");
+            return 1;
+        }
+#else
         NSString *bundle = [resources stringByAppendingPathComponent:@"Game"];
+        NSString *rom = [resources stringByAppendingPathComponent:@"rom.img"];
+        NSString *shaders = [resources stringByAppendingPathComponent:@"shaders.img"];
+#endif
         const char *homeEnv = getenv("HOME");
         NSString *home = homeEnv && *homeEnv ? [[NSFileManager defaultManager]
             stringWithFileSystemRepresentation:homeEnv length:strlen(homeEnv)] : NSHomeDirectory();
@@ -65,9 +130,14 @@ int main(void) {
         unsetenv("G3_HOST_FRAMES");
         unsetenv("G3_CAPTURE_INTERVAL");
         unsetenv("G3_BENCH_NO_AUTO_CAPTURE");
-        NSString *rom = [resources stringByAppendingPathComponent:@"rom.img"];
-        NSString *shaders = [resources stringByAppendingPathComponent:@"shaders.img"];
         NSString *pair = [bundle stringByAppendingPathComponent:@"Pair.plist"];
+#if G3_THIN
+        NSDictionary *pins = [NSDictionary dictionaryWithContentsOfFile:pair];
+        if (![[pins objectForKey:@"play"] isEqual:[NSNumber numberWithBool:YES]]) {
+            fprintf(stderr, "Sibling Pair.plist is not a play build\n");
+            return 1;
+        }
+#endif
         char *args[] = {(char *)program.fileSystemRepresentation, (char *)rom.fileSystemRepresentation,
                         (char *)shaders.fileSystemRepresentation, (char *)pair.fileSystemRepresentation,
                         (char *)bundle.fileSystemRepresentation, (char *)user.fileSystemRepresentation, NULL};
@@ -171,9 +241,65 @@ def check_inputs(rom, shaders, bundle, binary, output):
     check_binary(binary)
 
 
-def build(rom, shaders, bundle, binary, output):
-    rom, shaders, bundle, binary = (p.expanduser().resolve() for p in (rom, shaders, bundle, binary))
+def no_link(path, directory):
+    """Require an actual sibling component, not a symlink or special file."""
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise ValueError("missing sibling resource: " + str(path)) from exc
+    ok = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_size > 0
+    if not ok:
+        raise ValueError("sibling resource must be an unlinked " +
+                         ("directory: " if directory else "nonempty regular file: ") + str(path))
+
+
+def thin_resources(output, rom, shaders, bundle):
+    """Resolve only direct children of the fixed, adjacent app's Resources."""
+    if ".." in output.parts:
+        raise ValueError("thin output path must not contain ..")
     output = output.expanduser().absolute()
+    if not output.parent.is_dir():
+        raise ValueError("output parent directory does not exist")
+    output = output.parent.resolve() / output.name
+    if any(p.name == "GOW3-Metal4.app" for p in output.parents):
+        raise ValueError("thin output cannot be inside the original app")
+    sibling = output.parent / "GOW3-Metal4.app"
+    contents = sibling / "Contents"
+    resources = contents / "Resources"
+    for directory in (sibling, contents, resources):
+        no_link(directory, True)
+
+    def choose(value, default, directory):
+        path = Path(default) if value is None else value.expanduser()
+        if ".." in path.parts:
+            raise ValueError("thin resource path must not contain ..")
+        name = path.name
+        if (not name or name in (".", "..") or "/" in name or
+                len(os.fsencode(name)) > 255 or any(unicodedata.category(c) == "Cc" for c in name)):
+            raise ValueError("invalid thin resource name")
+        if not path.is_absolute() and len(path.parts) == 1:
+            path = resources / name
+        if path.absolute().parent.resolve() != resources:
+            raise ValueError("thin resources must be direct children of sibling Resources")
+        path = resources / name
+        no_link(path, directory)
+        return path
+
+    rom = choose(rom, "rom.img", False)
+    shaders = choose(shaders, "shaders.img", False)
+    bundle = choose(bundle, "Game", True)
+    if rom == shaders:
+        raise ValueError("game image and shader image must be different files")
+    return output, rom, shaders, bundle
+
+
+def build(rom, shaders, bundle, binary, output, *, thin=False):
+    binary = binary.expanduser().resolve()
+    if thin:
+        output, rom, shaders, bundle = thin_resources(output, rom, shaders, bundle)
+    else:
+        rom, shaders, bundle = (p.expanduser().resolve() for p in (rom, shaders, bundle))
+        output = output.expanduser().absolute()
     check_inputs(rom, shaders, bundle, binary, output)
 
     # mkdir is exclusive: even a concurrent creator or a dangling symlink wins.
@@ -184,16 +310,21 @@ def build(rom, shaders, bundle, binary, output):
         resources = contents / "Resources"
         macos.mkdir(parents=True)
         resources.mkdir()
-        copy_rom(rom, resources / "rom.img")
-        shutil.copy2(shaders, resources / "shaders.img")
-        shutil.copytree(bundle, resources / "Game")
+        if thin:
+            with (resources / "ThinResources.plist").open("wb") as stream:
+                plistlib.dump({"version": 1, "rom": rom.name, "shaders": shaders.name,
+                               "game": bundle.name}, stream)
+        else:
+            copy_rom(rom, resources / "rom.img")
+            shutil.copy2(shaders, resources / "shaders.img")
+            shutil.copytree(bundle, resources / "Game")
         play = macos / "play-test"
         shutil.copy2(binary, play)
         play.chmod(play.stat().st_mode | stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
         info = {
-            "CFBundleName": "GOW3 Metal4 Local Test",
-            "CFBundleDisplayName": "GOW3 Metal4 Local Test",
-            "CFBundleIdentifier": "org.gow3.local-metal4-test",
+            "CFBundleName": "GOW3 Metal4 Optimized" if thin else "GOW3 Metal4 Local Test",
+            "CFBundleDisplayName": "GOW3 Metal4 Optimized" if thin else "GOW3 Metal4 Local Test",
+            "CFBundleIdentifier": "org.gow3.local-metal4-optimized" if thin else "org.gow3.local-metal4-test",
             "CFBundleExecutable": "GOW3Launcher",
             "CFBundlePackageType": "APPL",
             "CFBundleVersion": "1",
@@ -206,8 +337,11 @@ def build(rom, shaders, bundle, binary, output):
         with tempfile.TemporaryDirectory(prefix="gow3-metal4-launcher-") as folder:
             source = Path(folder) / "launcher.m"
             source.write_text(LAUNCHER)
-            run("xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=26.0",
-                "-fobjc-arc", "-framework", "Foundation", source, "-o", macos / "GOW3Launcher")
+            command = ["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=26.0",
+                       "-fobjc-arc", "-framework", "Foundation"]
+            if thin:
+                command.append("-DG3_THIN=1")
+            run(*command, source, "-o", macos / "GOW3Launcher")
         run("codesign", "--force", "--sign", "-", "--timestamp=none", play)
         run("codesign", "--force", "--sign", "-", "--timestamp=none", output)
         run("codesign", "--verify", "--deep", "--strict", output)
@@ -219,17 +353,23 @@ def build(rom, shaders, bundle, binary, output):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--play-test", type=Path, required=True, help="prelinked ARM64 Mac play-test")
-    parser.add_argument("--rom", type=Path, required=True, help="local game image")
-    parser.add_argument("--shaders", type=Path, required=True, help="local offline shader image")
-    parser.add_argument("--bundle", type=Path, required=True, help="local play Game directory with Pair.plist")
+    parser.add_argument("--thin-sibling", action="store_true", help="use the adjacent GOW3-Metal4.app resources")
+    parser.add_argument("--rom", type=Path, help="local game image; in thin mode a sibling Resources child")
+    parser.add_argument("--shaders", type=Path, help="local offline shader image; in thin mode a Resources child")
+    parser.add_argument("--bundle", type=Path, help="local play Game directory; in thin mode a Resources child")
     parser.add_argument("--output", type=Path, required=True, help="new .app path; never overwritten")
     args = parser.parse_args(argv)
+    if not args.thin_sibling and not (args.rom and args.shaders and args.bundle):
+        parser.error("full packaging requires --rom, --shaders and --bundle")
     try:
-        build(args.rom, args.shaders, args.bundle, args.play_test, args.output)
+        build(args.rom, args.shaders, args.bundle, args.play_test, args.output, thin=args.thin_sibling)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, "Cannot package local Metal 4 app: " + str(exc) + "\n")
     print("Created local test app:", args.output)
-    print("Private game-derived data is inside this app; do not redistribute it.")
+    if args.thin_sibling:
+        print("Uses local resources in the adjacent GOW3-Metal4.app; keep the apps together.")
+    else:
+        print("Private game-derived data is inside this app; do not redistribute it.")
 
 
 if __name__ == "__main__":

@@ -66,6 +66,11 @@ __attribute__((used)) static const char *operations[] = {
 int main(int argc, char **argv) {
     char cwd[4096];
     if (!getcwd(cwd, sizeof(cwd))) return 2;
+#ifdef NEW_PLAY_TEST
+    printf("flavor=new\n");
+#else
+    printf("flavor=old\n");
+#endif
     printf("cwd=%s\n", cwd);
     printf("window=%s\n", getenv("G3_MAC_WINDOW") ?: "<unset>");
     printf("capture=%s\n", getenv("G3_CAPTURE_MISSING") ?: "<unset>");
@@ -178,10 +183,12 @@ class LocalAppSmoke(unittest.TestCase):
         source = folder / "fake.m"
         source.write_text(FAKE)
         cls.binary = folder / "fake-play-test"
+        cls.new_binary = folder / "new-fake-play-test"
         cls.bad_binary = folder / "bad-play-test"
         base = ["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-fobjc-arc",
                 "-framework", "Foundation", source]
         subprocess.run([*base, "-o", cls.binary], check=True)
+        subprocess.run([*base, "-DNEW_PLAY_TEST", "-o", cls.new_binary], check=True)
         subprocess.run([*base, "-DBAD_RENDERER", "-o", cls.bad_binary], check=True)
 
     @classmethod
@@ -285,6 +292,164 @@ class LocalAppSmoke(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("inside the input bundle", result.stderr)
         self.assertFalse((self.game / "nested.app").exists())
+
+    def make_sibling(self):
+        sibling = self.root / "GOW3-Metal4.app"
+        result = self.package(output=sibling)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return sibling
+
+    def package_thin(self, *extra, binary=None, output=None):
+        output = output or self.root / "GOW3-Metal4-Optimized.app"
+        return subprocess.run([sys.executable, "-B", SCRIPT, "--thin-sibling",
+                               "--play-test", binary or self.new_binary, "--output", output,
+                               *extra], capture_output=True, text=True)
+
+    def launch_fake(self, app):
+        home = self.root / "thin home"
+        home.mkdir(exist_ok=True)
+        return subprocess.run([app / "Contents/MacOS/GOW3Launcher"],
+                              env=dict(os.environ, HOME=str(home)), capture_output=True, text=True)
+
+    @staticmethod
+    def tree_metadata(root):
+        return {str(path.relative_to(root)): (path.lstat().st_mode, path.lstat().st_size,
+                                              path.lstat().st_mtime_ns, path.lstat().st_ino)
+                for path in [root, *root.rglob("*")]}
+
+    def test_thin_uses_new_binary_and_sibling_pair_without_changing_old_app(self):
+        sibling = self.make_sibling()
+        resources = sibling / "Contents/Resources"
+        # The original name of a user's image is not part of the pairing.
+        alternate = resources / "Different game name.img"
+        alternate.write_bytes(b"a different synthetic game volume")
+        subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", sibling], check=True)
+        before = self.tree_metadata(sibling)
+        self.assertNotEqual(self.binary.read_bytes(), self.new_binary.read_bytes())
+        result = self.package_thin("--rom", alternate)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        app = self.root / "GOW3-Metal4-Optimized.app"
+        thin_resources = app / "Contents/Resources"
+        self.assertEqual([p.name for p in thin_resources.iterdir()], ["ThinResources.plist"])
+        self.assertEqual(plistlib.loads((thin_resources / "ThinResources.plist").read_bytes()),
+                         {"version": 1, "rom": alternate.name, "shaders": "shaders.img", "game": "Game"})
+        self.assertEqual(self.tree_metadata(sibling), before)
+        self.assertEqual(plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"],
+                         "org.gow3.local-metal4-optimized")
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+        subprocess.run(["codesign", "--verify", "--strict", app / "Contents/MacOS/play-test"], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", sibling], check=True)
+        result = self.launch_fake(app)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        got = dict(line.split("=", 1) for line in result.stdout.splitlines())
+        self.assertEqual(got["flavor"], "new")
+        self.assertEqual(got["window"], "1")
+        self.assertEqual(got["argc"], "6")
+        user = self.root / "thin home/Library/Application Support/GOW3-Metal4/User"
+        self.assertEqual([Path(got[f"arg{i}"]).resolve() for i in range(1, 5)], [
+            alternate, resources / "shaders.img", resources / "Game/Pair.plist", resources / "Game"])
+        self.assertEqual(got["arg5"], str(user))
+        self.assertEqual(self.tree_metadata(sibling), before)
+
+    def test_thin_rejects_outside_paths_symlinks_and_existing_output(self):
+        sibling = self.make_sibling()
+        resources = sibling / "Contents/Resources"
+        output = self.root / "GOW3-Metal4-Optimized.app"
+        before = self.tree_metadata(sibling)
+        for args in (("--rom", self.rom), ("--rom", resources / ".." / "Resources/rom.img"),
+                     ("--bundle", self.game)):
+            with self.subTest(args=args):
+                result = self.package_thin(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(output.exists())
+        link = resources / "external.img"
+        link.symlink_to(self.rom)
+        try:
+            result = self.package_thin("--rom", link)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unlinked", result.stderr)
+            self.assertFalse(output.exists())
+        finally:
+            link.unlink()
+        output.mkdir()
+        (output / "keep").write_text("untouched")
+        result = self.package_thin()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already exists", result.stderr)
+        self.assertEqual((output / "keep").read_text(), "untouched")
+        # Creating and removing the fixture link changes only the directory's
+        # mtime, never the original files.
+        after = self.tree_metadata(sibling)
+        self.assertEqual({k: v for k, v in before.items() if k != "Contents/Resources"},
+                         {k: v for k, v in after.items() if k != "Contents/Resources"})
+
+    def test_thin_launcher_rejects_links_and_manifest_escape(self):
+        sibling = self.make_sibling()
+        result = self.package_thin()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        app = self.root / "GOW3-Metal4-Optimized.app"
+        resources = sibling / "Contents/Resources"
+        for resource in (resources / "rom.img", resources / "shaders.img",
+                         resources / "Game/Pair.plist", resources / "Game", resources):
+            with self.subTest(resource=resource.name):
+                saved = resource.with_name(resource.name + ".saved")
+                resource.rename(saved)
+                resource.symlink_to(saved)
+                try:
+                    result = self.launch_fake(app)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("unlinked resources", result.stderr)
+                    self.assertNotIn("argc=", result.stdout)
+                finally:
+                    resource.unlink()
+                    saved.rename(resource)
+        pair = resources / "Game/Pair.plist"
+        valid_pair = pair.read_bytes()
+        pair.write_bytes(plistlib.dumps({"play": False}))
+        try:
+            result = self.launch_fake(app)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("not a play build", result.stderr)
+            self.assertNotIn("argc=", result.stdout)
+        finally:
+            pair.write_bytes(valid_pair)
+        manifest = app / "Contents/Resources/ThinResources.plist"
+        paths = plistlib.loads(manifest.read_bytes())
+        for malicious in ("../outside.img", "/tmp/outside.img", "foo/bar"):
+            with self.subTest(malicious=malicious):
+                paths["rom"] = malicious
+                manifest.write_bytes(plistlib.dumps(paths))
+                result = self.launch_fake(app)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Invalid thin resource manifest", result.stderr)
+                self.assertNotIn("argc=", result.stdout)
+
+    def test_thin_rejects_invalid_or_missing_pair_and_bad_new_binary(self):
+        sibling = self.make_sibling()
+        pair = sibling / "Contents/Resources/Game/Pair.plist"
+        for contents in (plistlib.dumps({"play": False}), b"bad plist"):
+            pair.write_bytes(contents)
+            result = self.package_thin()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((self.root / "GOW3-Metal4-Optimized.app").exists())
+        pair.unlink()
+        result = self.package_thin()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "GOW3-Metal4-Optimized.app").exists())
+        pair.write_bytes(plistlib.dumps({"play": True}))
+        result = self.package_thin(binary=self.bad_binary)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "GOW3-Metal4-Optimized.app").exists())
+
+    def test_thin_failure_cleans_new_app_without_touching_sibling(self):
+        sibling = self.make_sibling()
+        before = self.tree_metadata(sibling)
+        output = self.root / "GOW3-Metal4-Optimized.app"
+        with mock.patch.object(APP, "run", side_effect=subprocess.CalledProcessError(1, "clang")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                APP.build(None, None, None, self.new_binary, output, thin=True)
+        self.assertFalse(output.exists())
+        self.assertEqual(self.tree_metadata(sibling), before)
 
 
 if __name__ == "__main__":
