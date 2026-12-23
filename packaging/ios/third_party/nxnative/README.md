@@ -103,3 +103,10 @@ The omitted block implements a separate allocator profiling mode that
 replaces the allocator every submission. The Mac adapter uses the normal
 shared mode. The pool belongs to one replay queue. GNM advances the frame
 at the end of a PM4 job and tracks ordered CPU completion per submission.
+
+`present_queue.inc` comes from lines 1466–1467 and 1469–1478. The Mac
+window uses the same separate Metal 4 queue, feedback thread, shared
+events and three command buffers. The omitted dispatch-specific marker
+belongs to the NVN diagnostics. `present_copy.inc` (39313–39368) is the
+unchanged copy reference. GNM uses its existing byte-preserving swizzle
+and gamma compute pass in place of the NVN blit. Frame generation is off.
