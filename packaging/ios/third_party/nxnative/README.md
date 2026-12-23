@@ -119,3 +119,8 @@ at 3136–3137. The adapter retains overflow buffers through the existing
 flight and resets Metal counters on pool reuse. GNM snapshots paired
 ZPASS words inside a pass, so offsets are per draw and each event adds
 only the new range to its queue's running count.
+
+`zero_buffer.inc` is the unchanged body of `zero_buf` in the same public
+blob, lines 8636–8644. The Mac adapter replaces the process-global storage
+on line 8635 with per-queue fields, retaining the old generation in every
+flight that referenced it. Only immutable null vertex inputs use this path.
