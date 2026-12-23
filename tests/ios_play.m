@@ -398,6 +398,8 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc!=6) return 2;
         setvbuf(stdout,NULL,_IOLBF,0);
+        // Preserve the established Mini harness QoS as an explicit host setting.
+        setenv("PS4_GNM_CP_QOS","1",0);
         benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
         const char *window=getenv("G3_MAC_WINDOW");
         interactive=window && !strcmp(window,"1");
@@ -409,6 +411,7 @@ int main(int argc, const char **argv) {
             [NSURL fileURLWithPath:@(argv[2])],pins,&problem);
         if (!assets || ![pins[@"play"] boolValue]) { NSLog(@"Mount failed %@",problem); return 3; }
         G3Screen *screen=[G3Screen new];
+        screen.orderedPresentationSink=interactive;
         NSError *error=nil;
         if (![screen prepare:assets error:&error]) { NSLog(@"Metal 4: %@",error); return 4; }
         // Mac first-battle runs on the base M2. Preserve the upstream

@@ -197,6 +197,15 @@ def audit_aot(sdk, work, map_objects):
             "guest_objects":len(guests),"strict_math_and_aliasing":True}
 
 
+def read_link_objects(path):
+    # ld's symbol rows can contain arbitrary bytes even when the object
+    # table is UTF-8. Split the format on bytes before decoding the table.
+    table, separator, _ = path.read_bytes().partition(b"# Sections:")
+    if not separator:
+        raise ValueError("Linked object table has no section boundary")
+    return re.findall(r"^\[\s*\d+\]\s+(.+?)\s*$", table.decode(), re.MULTILINE)
+
+
 def capture(root, work, sdk, required=(), extra_symbols=()):
     root, work = root.resolve(), work.resolve()
     tracked = set(git(root, "ls-files").splitlines())
@@ -212,8 +221,7 @@ def capture(root, work, sdk, required=(), extra_symbols=()):
     check_graphics(binary, link_map)
     syms = {line.split(maxsplit=2)[-1] for line in run("xcrun", "nm", "-U", binary).splitlines() if line.strip()}
     require_symbols(syms, extra_symbols)
-    map_objects = re.findall(r"^\[\s*\d+\]\s+(.+?)\s*$",
-        link_map.read_text().split("# Sections:", 1)[0], re.MULTILINE)
+    map_objects = read_link_objects(link_map)
     objects = {}
     for n in COMMON:
         actual = [Path(p).resolve() for p in map_objects
