@@ -37,3 +37,19 @@ is visible texels/blocks passed to replaceRegion, not live allocation size or
 tile padding. Arena requested/padded/page allocations are separate from
 snapshot read and zero-fill bytes. Uniform probe bytes are requested, not
 actual memcmp bandwidth (comparison may have terminated early).
+
+## Paired observer-cost test on the same signed Build 17
+
+D0 uses only the original fresh replay token and `G3_METAL_STATS=1`. D1
+adds only process env `G3_METAL_PHASE_STATS=1`. No C1/UB launch flags, QoS
+toggles, Instruments, device setting changes or PSO warming in either arm.
+Pairing and the same user's exact official app/artifact are checked once by
+the device operator. Use the same cooldown and record opening power/phase,
+thermal values, output anchor and battle ACKs as covariates, not gates that
+would make a failing A/B pass. Run off/on then on/off if outcomes differ;
+turn order matters because the validated no-UB Build 15 control already
+spanned ~10.17–14.27 FPS despite the same nominal scope. 720 actual newly
+drawn outputs, 38 battle ACKs and no generated frames are required. Report
+invalid early transitions separately. Compare median/outer frame intervals
+and wall-window FPS; report observer overhead only where repeatable against
+the control variance. Even a completed D1 run is a diagnostic profile only.
