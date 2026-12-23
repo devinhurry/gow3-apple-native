@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "MobileEnv.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+enum { EnvLimit=4096 };
+static const char *const keys[]={"G3_METAL_STATS","G3_STRICT_WAITS","G3_STRICT_BARRIERS"};
+
+bool g3_mobile_env_flag(const char *name) {
+    const char *value=getenv(name);
+    return value && !strcmp(value,"1");
+}
+
+static bool trimByte(char c) { return c==' ' || c=='\t'; }
+G3EnvSource g3_mobile_env_load(const char *documents) {
+    bool statsFromLaunch=g3_mobile_env_flag(keys[0]);
+    int folder=documents ? open(documents,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) : -1;
+    if (folder>=0) {
+        int fd=openat(folder,"env.txt",O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+        close(folder);
+        if (fd>=0) {
+            struct stat file;
+            if (!fstat(fd,&file) && S_ISREG(file.st_mode) && file.st_nlink==1 && file.st_size<=EnvLimit) {
+                char data[EnvLimit+1];
+                size_t used=0;
+                ssize_t n;
+                do {
+                    n=read(fd,data+used,sizeof(data)-used);
+                    if (n>0) used+=(size_t)n;
+                } while (used<sizeof(data) && (n>0 || (n<0 && errno==EINTR)));
+                // Validate the whole bounded read before applying any line.
+                if (n==0 && used<=EnvLimit && !memchr(data,0,used)) {
+                    data[used]=0;
+                    char *line,*next=data;
+                    while ((line=strsep(&next,"\r\n"))) {
+                        while (trimByte(*line)) ++line;
+                        size_t len=strlen(line);
+                        while (len && trimByte(line[len-1])) line[--len]=0;
+                        if (!len || *line=='#') continue;
+                        char *value=strchr(line,'=');
+                        if (!value) continue;
+                        *value++=0;
+                        if (strcmp(value,"0") && strcmp(value,"1")) continue;
+                        for (unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++)
+                            if (!strcmp(line,keys[i])) { (void)setenv(keys[i],value,0); break; }
+                    }
+                }
+            }
+            close(fd);
+        }
+    }
+    return !g3_mobile_env_flag(keys[0]) ? G3EnvNone : statsFromLaunch ? G3EnvLaunch : G3EnvFile;
+}

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "QueueOrder.h"
 #import "MetalReplay.h"
+#include "FirstBattleReplay.h"
+#include "PerfPhases.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#include "MobileEnv.h"
 #import "Timeline.h"
 #include "Visibility.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_hmap.h"
@@ -64,6 +67,9 @@ enum { G3QueryBatchMax=64 };
 // storage and deferred CPU effects until the queue reports completion.
 @interface G3Flight : NSObject {
 @public
+#ifdef G3_IOS_FIRST_BATTLE
+    G3BattleC1Flight c1Flight;
+#endif
 #if TARGET_OS_OSX
     // Small completion writes use the same physical range index as textures
     // and buffers. Overflow and remapping force a conservative wait.
@@ -188,7 +194,11 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     if (!_timeline) return nil;
     nvn_hm_init(&_windows,sizeof(uint64_t));
     _regions=[NSMutableDictionary dictionary];
+#if TARGET_OS_IOS
+    _profile=g3_mobile_env_flag("G3_METAL_STATS");
+#else
     _profile=getenv("G3_METAL_STATS")!=NULL;
+#endif
 #if TARGET_OS_OSX
     _batchQueries=getenv("G3_BATCH_QUERY_POST") && atoi(getenv("G3_BATCH_QUERY_POST"));
     _optimizeMaterials=getenv("G3_OPTIMIZE_MATERIALS") && atoi(getenv("G3_OPTIMIZE_MATERIALS"));
@@ -384,6 +394,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 #endif
     _active=next;
     _active.fence=_issued+1;
+#ifdef G3_IOS_FIRST_BATTLE
+    _active->c1Flight=(G3BattleC1Flight){0};
+#endif
 #if TARGET_OS_OSX
     _active->querySpans=(G3VisibilitySpans){0};
     _arena.done=_timeline.done;
@@ -555,6 +568,13 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 - (BOOL)submit:(BOOL)wait error:(NSError **)error {
     return [self submit:wait reason:wait ? G3Readback : G3Submit error:error];
 }
+#ifdef G3_IOS_FIRST_BATTLE
+- (void)markBattleCalibrationDraw:(BOOL)d2 {
+    if (!_active) return;
+    unsigned *flip=d2 ? &_active->c1Flight.d2Flip : &_active->c1Flight.volumeFlip;
+    if (!*flip) *flip=g3FirstBattleCalibrationMark(d2);
+}
+#endif
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error {
     if (_active) {
         G3Flight *f=_active;
@@ -601,6 +621,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 #endif
         [f.residency commit];
         MTL4CommitOptions *options=[MTL4CommitOptions new];
+#ifdef G3_IOS_FIRST_BATTLE
+        const G3BattleC1Flight calibration=f->c1Flight;
+#endif
         // The callback owns only the immutable sequence, never the recyclable slot.
         [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
             if (_profile) {
@@ -609,6 +632,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
                 else ++_badTime;
             }
             [timeline feedback:sequence error:feedback.error];
+#ifdef G3_IOS_FIRST_BATTLE
+            if (!feedback.error) g3FirstBattleCalibrationMetal(calibration,sequence,true);
+#endif
 #if TARGET_OS_IOS
             g3_mobile_end_gpu();
             if (feedback.error) g3_mobile_log("metal-guest-feedback-error code=%ld",(long)feedback.error.code);
@@ -636,6 +662,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
             g3_mobile_begin_gpu(true,NULL);
 #endif
             [_queue commit:batch count:1 options:options];
+#ifdef G3_IOS_FIRST_BATTLE
+            g3FirstBattleCalibrationMetal(calibration,sequence,false);
+#endif
         }
         [_queue signalEvent:timeline.signal value:sequence];
 #if TARGET_OS_OSX
@@ -669,6 +698,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 }
 
 - (G3Range)allocate:(NSUInteger)bytes {
+    G3_PHASE_SCOPE(arenaTiming,GTArenaAlloc);
     if (!_active || !bytes || bytes>32u*1024*1024) return (G3Range){0};
     NSUInteger size=(bytes+255)&~255ul;
 #if TARGET_OS_OSX
@@ -692,9 +722,14 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         b=[_device newBufferWithLength:MAX(size,PageBytes) options:MTLResourceStorageModeShared];
         if (!b) return (G3Range){0};
         f.pages[page]=b;
+        G3_PHASE_COUNT(GPArenaPages,1);
+        G3_PHASE_COUNT(GPArenaPageBytes,b.length);
     }
     if (!offset) [f.residency addAllocation:b];
     f.offset=offset+size;
+    G3_PHASE_COUNT(GPArenaAlloc,1);
+    G3_PHASE_COUNT(GPArenaAsked,bytes);
+    G3_PHASE_COUNT(GPArenaAligned,size);
     if (_profile) _copied+=bytes;
     return (G3Range){b.gpuAddress+offset,(uint8_t *)b.contents+offset,size};
 #endif
@@ -1157,10 +1192,16 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         os_unfair_lock_unlock(&g_res_commit_mu);
     }
 #endif
-    printf("Metal 4 replay at %u (60 outputs): GPU %.2f ms, worker wait %.2f ms, %.1f passes, %.1f commits, %.1f MiB shared, %.1f MiB staged per output\n",
+#define ReplayFormat "Metal 4 replay at %u (60 outputs): GPU %.2f ms, worker wait %.2f ms, %.1f passes, %.1f commits, %.1f MiB shared, %.1f MiB staged per output"
+#if TARGET_OS_IOS
+    g3_mobile_log(ReplayFormat,
+#else
+    printf(ReplayFormat "\n",
+#endif
         _frames,atomic_exchange(&_gpu,0)/6e7,atomic_exchange(&_wait,0)/6e7,
         atomic_exchange(&_passes,0)/60.,commits/60.,
         atomic_exchange(&_shared,0)/62914560.,atomic_exchange(&_copied,0)/62914560.);
+#undef ReplayFormat
     static const char *labels[]={"target","dispatch","upload","hazard","readback","query","submit","present",
                                  "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","compute","segment","longpass"};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
@@ -1188,12 +1229,20 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         uint64_t b=atomic_exchange(&_breaks[i],0),s=atomic_exchange(&_seals[i],0);
         if (b||s) n+=snprintf(line+n,sizeof(line)-n," %s=%.1f/%.1f",labels[i],b/60.,s/60.);
     }
+#if TARGET_OS_IOS
+    g3_mobile_log_summary(line);
+#else
     puts(line);
+#endif
     n=snprintf(line,sizeof(line),"Metal 4 result waits at %u (count/ms per output)",_frames);
     for (unsigned i=0;i<G3PassCount && n<sizeof(line);i++) {
         uint64_t count=atomic_exchange(&_waitCount[i],0),ns=atomic_exchange(&_waitNS[i],0);
         if (count||ns) n+=snprintf(line+n,sizeof(line)-n," %s=%.1f/%.2f",labels[i],count/60.,ns/6e7);
     }
+#if TARGET_OS_IOS
+    g3_mobile_log_summary(line);
+#else
     puts(line);
+#endif
 }
 @end

@@ -27,6 +27,9 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 #define g3ProfileEnd(...) ((void)0)
 #endif
 @interface G3MetalReplay : NSObject
+#ifdef G3_IOS_FIRST_BATTLE
+- (void)markBattleCalibrationDraw:(BOOL)d2;
+#endif
 #if TARGET_OS_OSX
 // Before begin, only on the main serial PM4 producer.
 - (BOOL)enableRecording;

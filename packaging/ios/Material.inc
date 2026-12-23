@@ -145,7 +145,14 @@
 #else
     NSData *key=[NSData dataWithBytes:t length:32];
     id<MTLTexture> image=[_materialImages objectForKey:key];
-    if (image && [_replay valid:key]) return image;
+    BOOL valid=image && [_replay valid:key];
+#ifdef G3_IOS_FIRST_BATTLE
+    BOOL phaseMeasure=g3PhaseActive();
+    uint64_t phaseGeneration=phaseMeasure ? runtime_memory_metal_generation() : 0;
+    if (phaseMeasure) g3PhaseMaterialMiss(t,phaseGeneration,image!=nil,valid);
+    uint64_t phasePayload=0;
+#endif
+    if (valid) return image;
 #endif
     uintptr_t begin=address;
     BOOL srgb=num==9;
@@ -190,9 +197,18 @@
         if (!g3_tile_layout(tile,w,h,pitch,32,&row,&size) || size>64u*1024*1024) return nil;
         NSMutableData *tiled=[NSMutableData dataWithLength:size];
         NSMutableData *linear=[NSMutableData dataWithLength:size];
-        if (!g3Read(address,tiled.mutableBytes,size) ||
-            !g3_tile_copy(tile,w,h,pitch,32,linear.mutableBytes,tiled.mutableBytes,size,0)) return nil;
-        [image replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:linear.bytes bytesPerRow:row];
+        if (!g3Read(address,tiled.mutableBytes,size)) return nil;
+        {
+            G3_PHASE_SCOPE(detileTiming,GTDetile);
+            if (!g3_tile_copy(tile,w,h,pitch,32,linear.mutableBytes,tiled.mutableBytes,size,0)) return nil;
+        }
+        {
+            G3_PHASE_SCOPE(uploadTiming,GTUpload);
+            [image replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:linear.bytes bytesPerRow:row];
+        }
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        if (phaseMeasure) phasePayload+=(uint64_t)w*h*4;
+#endif
         address+=size;
     } else for (unsigned level=0;level<mips;level++) {
         unsigned cols=(w+block-1)/block,rows=(h+block-1)/block;
@@ -205,13 +221,22 @@
             NSMutableData *linear=[NSMutableData dataWithLength:cols*rows*bytes];
             const uint8_t *src=tiled.bytes;
             uint8_t *dst=linear.mutableBytes;
-            for (unsigned y=0;y<rows;y++) for (unsigned x=0;x<cols;x++) {
+            {
+                G3_PHASE_SCOPE(detileTiming,GTDetile);
+                for (unsigned y=0;y<rows;y++) for (unsigned x=0;x<cols;x++) {
                 unsigned tileIndex=(y/8)*tileColumns+x/8;
                 unsigned element=64*tileIndex+g3_spread(x)+(g3_spread(y)<<1);
                 memcpy(dst+(y*cols+x)*bytes,src+element*bytes,bytes);
+                }
             }
-            [image replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:level slice:layer
-                             withBytes:dst bytesPerRow:cols*bytes bytesPerImage:linear.length];
+            {
+                G3_PHASE_SCOPE(uploadTiming,GTUpload);
+                [image replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:level slice:layer
+                                 withBytes:dst bytesPerRow:cols*bytes bytesPerImage:linear.length];
+            }
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+            if (phaseMeasure) phasePayload+=linear.length;
+#endif
             address+=size;
         }
         w=MAX(1,w>>1); h=MAX(1,h>>1); pitch=MAX(w,pitch>>1);
@@ -219,8 +244,16 @@
 #if TARGET_OS_OSX
     [_replay cacheSampled:image key:key address:begin bytes:address-begin];
 #else
-    if ([_replay track:key kind:G3ImageRange address:begin bytes:address-begin])
-        [_materialImages setObject:image forKey:key cost:image.allocatedSize];
+    BOOL tracked=[_replay track:key kind:G3ImageRange address:begin bytes:address-begin];
+    if (tracked) [_materialImages setObject:image forKey:key cost:image.allocatedSize];
+#ifdef G3_IOS_FIRST_BATTLE
+    if (phaseMeasure) {
+        // A changed mapping epoch keeps these bytes in the total but not in
+        // the repeated-identity history.
+        uint64_t validatedEpoch=runtime_memory_metal_generation();
+        g3PhaseMaterialUpload(t,phaseGeneration==validatedEpoch ? phaseGeneration : 0,phasePayload,tracked);
+    }
+#endif
 #endif
     return image;
 }

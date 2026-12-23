@@ -49,7 +49,7 @@ static romfs_img *mountImage(NSURL *url, NSDictionary *pins, BOOL dataOnly) {
 // A play build accepts a replacement game volume without comparing a
 // build-time directory, region or content fingerprint. Keep the bounds and
 // seek table checks necessary to read a DMROMFS1 stream safely.
-static NSData *gameArt(NSURL *game, NSDictionary *pins, BOOL *part, BOOL *compact, NSString **problem) {
+static NSData *gameArt(NSURL *game, NSDictionary *pins, BOOL *part, BOOL *compact, unsigned *movieMask, NSString **problem) {
     BOOL play = [pins[@"play"] boolValue];
     romfs_img *rom = mountImage(game, pins[@"romfs"], play);
     BOOL packed = !rom;
@@ -82,6 +82,17 @@ static NSData *gameArt(NSURL *game, NSDictionary *pins, BOOL *part, BOOL *compac
         return nil;
     }
     *compact = packed;
+#ifdef G3_IOS_FIRST_BATTLE
+    int64_t credits=romfs_image_find(rom,"romfs/EXEC/CINEMATICS/OPENINGCREDITS.BSF");
+    int64_t intro=romfs_image_find(rom,"romfs/EXEC/CINEMATICS/OPENINGINT.BSF");
+    static const unsigned char openingIndex[]={0x13,0x8a,0x64,0xd2,0x97,0xd0,0x8c,0x92,0x45,0xac,0xa1,0xbe,0xdb,0x94,0xb9,0x99,0x57,0x52,0xd4,0xab,0xc5,0xc3,0xae,0x50,0x7d,0x35,0xfc,0x91,0xb1,0xc4,0x7f,0xc0};
+    NSData *index=[NSData dataWithBytesNoCopy:rom->e length:rom->index_size freeWhenDone:NO];
+    BOOL pinnedOpening=*part && packed && [digest(index) isEqual:[NSData dataWithBytes:openingIndex length:sizeof(openingIndex)]];
+    *movieMask=(pinnedOpening ? 4u : 0u) | (credits>=0 && rom->e[credits].type ? 1u : 0u) |
+               (intro>=0 && rom->e[intro].type ? 2u : 0u);
+#else
+    (void)movieMask;
+#endif
     NSData *art = readEntry(rom, "romfs/sce_sys/pic1.png", 16 << 20);
     int64_t wad = romfs_image_find(rom, "romfs/EXEC/WAD/PS4_LE/SHELL.WAD");
     valid = wad >= 0 && rom->e[wad].type && rom->e[wad].b >= 16;
@@ -103,7 +114,8 @@ static NSData *gameArt(NSURL *game, NSDictionary *pins, BOOL *part, BOOL *compac
 
 NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NSString **problem) {
     BOOL part=NO, compact=NO;
-    NSData *art = gameArt(game,pins,&part,&compact,problem);
+    unsigned movieMask=0;
+    NSData *art = gameArt(game,pins,&part,&compact,&movieMask,problem);
     if (!art) return nil;
     romfs_img *gpu = mountImage(graphics, pins[@"shaders"], NO);
     if (!gpu) { *problem = @"shaders.img 不完整或与当前版本不匹配"; return nil; }
@@ -136,6 +148,11 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
         *problem = @"请选择适用于 iOS 26 的 Metal 4 镜像";
         return nil;
     }
-    return @{@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
-             @"programs":manifest[@"programs"], @"recipes":recipes};
+    BOOL exactD2Bank=NO;
+#ifdef G3_IOS_FIRST_BATTLE
+    static const unsigned char expectedMeta[]={0xdf,0x2d,0x05,0x78,0x72,0x15,0x45,0x3a,0x4c,0x1c,0x46,0xb8,0xc6,0x10,0xb7,0x00,0x23,0x10,0x64,0xb9,0xc0,0xee,0x32,0x93,0x9c,0x60,0xef,0x53,0x74,0xaa,0xb9,0x3f};
+    exactD2Bank=[pins[@"meta"] isEqual:[NSData dataWithBytes:expectedMeta length:sizeof(expectedMeta)]];
+#endif
+    return @{@"testD2ShaderBank":@(exactD2Bank),@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
+             @"programs":manifest[@"programs"], @"recipes":recipes, @"battleMovieMask":@(movieMask)};
 }

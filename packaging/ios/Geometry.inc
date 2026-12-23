@@ -34,7 +34,17 @@ typedef struct {
 
 #include "VertexInput.h"
 
-static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage *stage,const uint8_t *fetch) {
+static inline BOOL g3LayoutRead(uintptr_t address,void *out,size_t length) {
+    G3_PHASE_SCOPE(descTiming,GTLayoutRead);
+    G3_PHASE_COUNT(GPLayoutRead,1);
+    G3_PHASE_COUNT(GPLayoutBytes,length);
+    return g3Read(address,out,length);
+}
+static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage *stage,
+                     const uint8_t *fetch,const char **failure) {
+    G3_PHASE_SCOPE(layoutTiming,GTLayout);
+    G3_PHASE_COUNT(GPLayout,1);
+    if (failure) *failure="malformed-layout";
     stage->vertexSGPR=stage->instanceSGPR=-1;
     const uint8_t *p=recipe.bytes;
     unsigned words,count,extended=2;
@@ -68,11 +78,18 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
                         if (next[1]!=slot || (unsigned)(next[2]|(next[3]<<8))!=start+span) break;
                         span+=next[0]==1 ? 8 : 4;
                     }
-                    if (at+span>192 ||
-                        !g3Read(g3Address(ud+slot)+start*4,stage->descriptors+at,span*4)) return NO;
+                    if (at+span>192) return NO;
+                    if (!g3LayoutRead(g3Address(ud+slot)+start*4,stage->descriptors+at,span*4)) {
+                        if (failure) *failure="descriptor-unmapped";
+                        return NO;
+                    }
                 }
 #else
-                if (slot>14 || !g3Read(g3Address(ud+slot)+start*4,stage->descriptors+at,size*4)) return NO;
+                if (slot>14) return NO;
+                if (!g3LayoutRead(g3Address(ud+slot)+start*4,stage->descriptors+at,size*4)) {
+                    if (failure) *failure="descriptor-unmapped";
+                    return NO;
+                }
 #endif
             }
             if (!row[0] && stage->buffers<12) stage->bufferAt[stage->buffers++]=at;
@@ -124,12 +141,18 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
                 if (next[3]!=attr[3] || next[4]!=attr[4]+4*(fetched-i) ||
                     next[5] || next[6] || next[7] || next[8]) break;
             }
-            if (!g3Read(g3Address(ud+attr[3])+4*attr[4],stage->attributes+i,
-                        sizeof(stage->attributes[0])*(fetched-i))) return NO;
+            if (!g3LayoutRead(g3Address(ud+attr[3])+4*attr[4],stage->attributes+i,
+                        sizeof(stage->attributes[0])*(fetched-i))) {
+                if (failure) *failure="attribute-unmapped";
+                return NO;
+            }
         }
 #else
         uintptr_t table=g3Address(ud+attr[3]);
-        if (!g3Read(table+4*attr[4],stage->attributes[i],16)) return NO;
+        if (!g3LayoutRead(table+4*attr[4],stage->attributes[i],16)) {
+            if (failure) *failure="attribute-unmapped";
+            return NO;
+        }
 #endif
         if (fetch) {
             if (!g3InputMatches(fetch+5+9*i,stage->attributes[i][3])) stage->incompatible=1;
@@ -141,7 +164,10 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
     }
     if (stage->mapped) return YES;
     memcpy(stage->descriptors,ud,64);
-    if (words>16 && !g3Read(g3Address(ud+extended),stage->descriptors+16,(words-16)*4)) return NO;
+    if (words>16 && !g3LayoutRead(g3Address(ud+extended),stage->descriptors+16,(words-16)*4)) {
+        if (failure) *failure="descriptor-unmapped";
+        return NO;
+    }
     for (unsigned i=0;i<words;i+=4) {
         uint32_t desc[4];
         memcpy(desc,descriptors+i*4,16);
@@ -228,7 +254,12 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
 - (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)bytes {
     G3Range view=[_replay allocate:bytes];
     if (!view.contents) return view;
-    if (address && !g3Read(address,view.contents,bytes)) return (G3Range){0};
+    if (address) {
+        G3_PHASE_COUNT(GPSnapshotRead,1);
+        G3_PHASE_COUNT(GPSnapshotBytes,bytes);
+        if (!g3Read(address,view.contents,bytes)) return (G3Range){0};
+    }
+    G3_PHASE_COUNT(GPZeroBytes,address ? (view.length>bytes ? view.length-bytes : 0) : view.length);
     if (!address) memset(view.contents,0,view.length);
     else if (view.length>bytes) memset((uint8_t *)view.contents+bytes,0,view.length-bytes);
     return view;
@@ -243,26 +274,45 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
     return view.contents ? view : [self snapshot:address bytes:bytes];
 }
 
+#if TARGET_OS_IOS
+static _Thread_local struct { unsigned line,op,index; int expected,actual; } g3IndexedDiagnostic;
+#endif
 static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
+#if TARGET_OS_IOS
+    g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){line,2,(unsigned)index,-1,-1};
+    g3_mobile_log("gnm-stage-binding-error line=%u index=%lu buffers=%u images=%u samplers=%u base=%u mapped=%u",
+                  line,(unsigned long)index,stage->buffers,stage->images,stage->samplers,stage->base,(unsigned)stage->mapped);
+#endif
     fprintf(stderr,"GNM binding failed Geometry.inc:%u binding=%lu buffers=%u images=%u samplers=%u base=%u mapped=%d\n",
             line,(unsigned long)index,stage->buffers,stage->images,stage->samplers,stage->base,stage->mapped);
     return NO;
 }
 #include "BindingPlan.h"
 
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
 // nxnative ub_snap, limited to small, reflected read-only uniforms. GNM
 // has no CPU dirtiness guarantee, so check every input byte on each hit.
 // Tail padding is immutable and was zeroed by snapshot:bytes: on the miss.
 - (G3Range)uniform:(uintptr_t)address bytes:(NSUInteger)size need:(NSUInteger)need {
     G3UniformSlot *u=&_uniform.slots[g3UniformIndex(address,need)];
-    if (u->epoch==_uniform.epoch && u->addr==address && u->len==need && u->copy_len==size &&
-        runtime_memory_metal_matches(address,u->copy.contents,size)) {
+    BOOL hit=NO;
+    if (u->epoch==_uniform.epoch && u->addr==address && u->len==need && u->copy_len==size) {
+        G3_PHASE_SCOPE(compareTiming,GTUniformCompare);
+        G3_PHASE_COUNT(GPUniformProbe,1);
+        G3_PHASE_COUNT(GPUniformProbeBytes,size);
+        hit=runtime_memory_metal_matches(address,u->copy.contents,size);
+    }
+    if (hit) {
+        G3_PHASE_COUNT(GPUniformHit,1);
         ++_uniform.hits;
         _uniform.avoided+=need;
         return u->copy;
     }
     ++_uniform.misses;
+    G3_PHASE_COUNT(GPUniformMiss,1);
+    G3_PHASE_SCOPE(uniformTiming,GTUniformCopy);
+    G3_PHASE_COUNT(GPUniformCopy,1);
+    G3_PHASE_COUNT(GPUniformCopyBytes,size);
     G3Range view=[self snapshot:size==need ? address : 0 bytes:need];
     if (!view.contents || (size<need && !g3Read(address,view.contents,size))) return (G3Range){0};
     *u=(G3UniformSlot){address,need,size,_uniform.epoch,view};
@@ -274,6 +324,8 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base
            cached:(G3Range *)block {
+    G3_PHASE_SCOPE(bindTiming,GTBind);
+    G3_PHASE_COUNT(GPBind,1);
     NSData *data=plan[0];
     const G3BindingOp *ops=data.bytes;
     NSUInteger count=data.length/sizeof(*ops);
@@ -298,12 +350,12 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     G3Range buffers[12]={};
     unsigned byteCount[12]={};
     NSUInteger minLength[12]={};
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
     uint32_t unsafeSlots=0;
 #endif
     for (NSUInteger k=0;k<count;k++) {
         const G3BindingOp *op=ops+k;
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
         // Reflection may lose constness for a SPIRV-Cross alias. Never
         // share its backing across draws unless the compiler confirms it.
         if (op->used && op->type==MTLBindingTypeBuffer && op->access!=MTLBindingAccessReadOnly &&
@@ -340,15 +392,27 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         if (d[1]>>31) return g3BindError(stage,__LINE__,i);
         // The compiled constant alias may be larger than this draw's
         // descriptor. Zero the tail and keep the guest bounds for SSBO reads.
-#if TARGET_OS_OSX
-        if (!(unsafeSlots&(1u<<i)) && MAX(size,minLength[i])<=G3UniformMax) {
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
+        if (
+#if TARGET_OS_IOS
+            _testUniformSnapshots &&
+#endif
+            !(unsafeSlots&(1u<<i)) && MAX(size,minLength[i])<=G3UniformMax) {
             buffers[i]=[self uniform:address bytes:size need:MAX(size,minLength[i])];
         } else
 #endif
-        if (minLength[i]>size) {
-            buffers[i]=[self snapshot:0 bytes:minLength[i]];
-            if (!buffers[i].contents || !g3Read(address,buffers[i].contents,size)) return g3BindError(stage,__LINE__,i);
-        } else buffers[i]=[self snapshot:address bytes:size];
+        {
+            G3_PHASE_SCOPE(uniformCopyTiming,GTUniformCopy);
+            G3_PHASE_COUNT(GPUniformCopy,1);
+            G3_PHASE_COUNT(GPUniformCopyBytes,size);
+            if (minLength[i]>size) {
+                buffers[i]=[self snapshot:0 bytes:minLength[i]];
+                if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
+                G3_PHASE_COUNT(GPSnapshotRead,1);
+                G3_PHASE_COUNT(GPSnapshotBytes,size);
+                if (!g3Read(address,buffers[i].contents,size)) return g3BindError(stage,__LINE__,i);
+            } else buffers[i]=[self snapshot:address bytes:size];
+        }
         if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
         byteCount[i]=size;
         sizes[1+i]=size;
@@ -368,6 +432,13 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                 if ((t[3]&4095)==0xf2e) texture=g3BGR(texture,texture.pixelFormat);
             }
             if (!texture || texture.textureType!=op->textureType) {
+#if TARGET_OS_IOS
+                g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,1,(unsigned)index,(int)op->textureType,
+                    texture ? (int)texture.textureType : -1};
+                g3_mobile_log("gnm-stage-texture-error index=%lu expected=%lu actual=%ld guest_type=%u guest_format=%u missing=%u",
+                    (unsigned long)index,(unsigned long)op->textureType,texture ? (long)texture.textureType : -1L,
+                    t[3]>>28,(t[1]>>20)&63,texture==nil);
+#endif
                 NSLog(@"Unsupported image %lu (%x %x %x %x)",index,t[0],t[1],t[2],t[3]);
                 return NO;
             }
@@ -531,13 +602,56 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     return NO;
 }
 
+#if TARGET_OS_IOS
+static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL recipe) {
+    if (!indexed && !anyFunction) return "missing-program";
+    if (!recipe) return "missing-layout";
+    return "layout-rejected";
+}
+
+- (void)g3LogGeometryShader:(uint64_t)program stage:(const char *)stage record:(G3ShaderRecord *)record
+                  detail:(const char *)detail {
+    // Look up complete program names only, on the failure path. Compiled
+    // functions can exist without recipes (the runtime index is recipe-driven).
+    NSSet *guestNames=[NSSet setWithArray:_guest.functionNames];
+    BOOL baseFunction=NO,anyFunction=NO;
+    for (unsigned k=0;k<32;k++) {
+        NSString *name=[NSString stringWithFormat:@"g3_%016llx_%u",(unsigned long long)program,k];
+        BOOL found=[_supplementNames containsObject:name] || [guestNames containsObject:name];
+        if (k==0) baseFunction=found;
+        if (found) { anyFunction=YES; break; }
+    }
+    BOOL recipe=record && record->recipe[0]!=nil;
+    const char *reason=g3GeometryShaderReason(record!=NULL,anyFunction,recipe);
+    g3_mobile_shader_failure(strcmp(stage,"fragment")==0,program,reason,detail);
+    g3_mobile_log("gnm-geometry-shader-error stage=%s shader=%016llx variant=0 reason=%s detail=%s function=%u any_variant=%u recipe=%u",
+                  stage,(unsigned long long)program,reason,
+                  detail ?: "no-layout-to-decode",(unsigned)baseFunction,(unsigned)anyFunction,(unsigned)recipe);
+}
+#endif
+
 - (BOOL)geometry:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const uint32_t *c=draw->context;
     G3ShaderRecord *vs=nvn_hm_get(&_programs,&draw->vs);
     G3ShaderRecord *fs=nvn_hm_get(&_programs,&draw->ps);
     G3Stage vertex={0},fragment={0};
-    if (!vs || !fs || !g3Layout(vs->recipe[0],draw->vs,draw->shader+0x4c,&vertex,vs->fetch[0]) ||
-        !g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment,NULL)) {
+#if TARGET_OS_IOS
+    const char *vertexFailure=NULL,*fragmentFailure=NULL;
+    const char **vsDetail=&vertexFailure,**fsDetail=&fragmentFailure;
+#else
+    const char **vsDetail=NULL,**fsDetail=NULL;
+#endif
+    // Preserve VS-before-PS validation; do not read the other stage's guest
+    // descriptors merely to log a failure.
+    BOOL vertexOK=vs && fs && g3Layout(vs->recipe[0],draw->vs,draw->shader+0x4c,&vertex,vs->fetch[0],vsDetail);
+    BOOL fragmentOK=vertexOK && g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment,NULL,fsDetail);
+    if (!fragmentOK) {
+#if TARGET_OS_IOS
+        if (!vs || (fs && !vertexOK))
+            [self g3LogGeometryShader:draw->vs stage:"vertex" record:vs detail:vs && vs->recipe[0] ? vertexFailure : NULL];
+        if (!fs || (vertexOK && !fragmentOK))
+            [self g3LogGeometryShader:draw->ps stage:"fragment" record:fs detail:fs && fs->recipe[0] ? fragmentFailure : NULL];
+#endif
 #if TARGET_OS_OSX
         g3CaptureMissing(draw);
 #endif
@@ -549,7 +663,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         for (unsigned k=1;k<32;k++) {
             if (!vs->recipe[k]) continue;
             G3Stage candidate={0};
-            if (!g3Layout(vs->recipe[k],draw->vs,draw->shader+0x4c,&candidate,vs->fetch[k]) || candidate.incompatible) continue;
+            if (!g3Layout(vs->recipe[k],draw->vs,draw->shader+0x4c,&candidate,vs->fetch[k],NULL) || candidate.incompatible) continue;
             vertex=candidate;
             variantIndex=k;
             break;
@@ -688,8 +802,11 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     G3Pass *batch=_pass;
     if (!batch) {
         batch=[G3Pass new];
-#if TARGET_OS_OSX
-        g3UniformBegin(&_uniform);
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
+#if TARGET_OS_IOS
+        if (_testUniformSnapshots)
+#endif
+            g3UniformBegin(&_uniform);
 #endif
         batch->splits=splits;
         batch.objects=[NSMutableArray array];
@@ -732,7 +849,33 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     uint32_t maxIndex;
     if (!g3LastVertex(ib.contents,draw->index_size,draw->index_count,offsets.vertex,&maxIndex))
         return g3DrawError(draw,__LINE__);
-    G3PipelineKey key={.vs=draw->vs,.ps=draw->ps,.variant=variantIndex,.clip=adjusted,
+    unsigned fragmentVariant=0;
+#ifdef G3_IOS_FIRST_BATTLE
+    if (g3D2Eligible(_testOpeningD2,draw->vs,draw->ps,draw->width,draw->height,
+                     (unsigned)samples,draw->format,control,mask) && !second && depth &&
+        depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && fs->recipe[2] &&
+        [fs->name[2] isEqualToString:@"g3_3ea8243dc299f63d_2"]) {
+        G3Stage captured={0};
+        if (g3Layout(fs->recipe[2],draw->ps,draw->shader+0xc,&captured,NULL,NULL) &&
+            !captured.incompatible && captured.images>=5 && captured.samplers>=4) {
+            BOOL all2D=YES;
+            for (unsigned image=0;all2D && image<5;image++) {
+                const uint32_t *t=captured.descriptors+captured.imageAt[image];
+                unsigned type=t[3]>>28;
+                // Reject array / cube / volume declarations before material
+                // lookup. A depth texture may resolve to a readable 2D plane.
+                if (!g3D2PlainGuestTexture(type,t[4]&8191)) { all2D=NO; break; }
+                id<MTLTexture> texture=[self material:t];
+                all2D=texture && texture.textureType==MTLTextureType2D && texture.sampleCount==1;
+            }
+            if (all2D) {
+                fragmentVariant=2;
+                fragment=captured;
+            }
+        }
+    }
+#endif
+    G3PipelineKey key={.vs=draw->vs,.ps=draw->ps,.variant=variantIndex|(fragmentVariant<<8),.clip=adjusted,
                       .format=(uint32_t)format,.second=(uint32_t)second.pixelFormat,.samples=(uint32_t)samples,
                       .blend=c[0x1e0],.blend2=c[0x1e1],.mask=mask};
     uint64_t streamAddress[12];
@@ -756,6 +899,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         key.stride[i]=stride;
     }
     id<MTLRenderPipelineState> pipeline=(__bridge id)nvn_hm_get(&_drawPipelines,&key);
+    if (pipeline) G3_PHASE_COUNT(GPPsoLocalHit,1);
     if (!pipeline) {
         MTLVertexDescriptor *desc=[MTLVertexDescriptor new];
         for (unsigned i=0;i<vertex.attributeCount;i++) {
@@ -764,10 +908,15 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
             desc.layouts[g3VertexSlot(i)].stride=key.stride[i];
         }
         MTL4RenderPipelineDescriptor *state=[MTL4RenderPipelineDescriptor new];
-        NSString *raw=vs->name[variantIndex], *ps=fs->name[0];
+        NSString *raw=vs->name[variantIndex], *ps=fs->name[fragmentVariant];
         NSString *vertexProgram=vs->clip[variantIndex] ?: _variants[raw] ?: raw;
         state.vertexFunctionDescriptor=function([_supplementNames containsObject:vertexProgram] ? _supplement : _guest,vertexProgram);
-        state.fragmentFunctionDescriptor=function([_supplementNames containsObject:ps] ? _supplement : _guest,_variants[ps] ?: ps);
+        state.fragmentFunctionDescriptor=fragmentVariant ? function(_guest,ps) :
+            function([_supplementNames containsObject:ps] ? _supplement : _guest,_variants[ps] ?: ps);
+#if TARGET_OS_IOS
+        if (fragmentVariant) g3_mobile_log("gnm-indexed-fragment-variant shader=%016llx variant=%u profile=compact-d2",
+                                           draw->ps,fragmentVariant);
+#endif
         state.vertexDescriptor=desc;
         state.inputPrimitiveTopology=MTLPrimitiveTopologyClassTriangle;
         state.rasterSampleCount=samples;
@@ -806,8 +955,24 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         plans=@[vp,fp];
         [_bindingPlans setObject:plans forKey:pipeline];
     }
-    if (![self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]] ||
-        ![self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]]) return g3DrawError(draw,__LINE__);
+#if TARGET_OS_IOS
+    g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,0,UINT_MAX,-1,-1};
+#endif
+    BOOL vertexBound=[self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]];
+    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]];
+    if (!fragmentBound) {
+#if TARGET_OS_IOS
+        uint64_t program=vertexBound ? draw->ps : draw->vs;
+        unsigned activeVariant=vertexBound ? fragmentVariant : variantIndex;
+        g3_mobile_log("gnm-indexed-bind-error stage=%s shader=%016llx variant=%u",
+                      vertexBound ? "fragment" : "vertex",program,activeVariant);
+        g3_mobile_shader_failure(vertexBound,program,"layout-rejected",NULL);
+        g3_mobile_indexed_resource_failure(vertexBound,draw->vs,draw->ps,activeVariant,
+            g3IndexedDiagnostic.line,g3IndexedDiagnostic.op,g3IndexedDiagnostic.index,
+            g3IndexedDiagnostic.expected,g3IndexedDiagnostic.actual);
+#endif
+        return g3DrawError(draw,__LINE__);
+    }
     // g3PrepareDraw invalidates both shadows for every new encoder.
     // Keep every changed binding alive even if the lookup maps are flushed.
     if (pipeline!=g_enc_pso) [objects addObject:pipeline];
@@ -883,6 +1048,9 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
             baseVertex:(int32_t)offsets.vertex baseInstance:offsets.instance];
     else [encoder drawPrimitives:primitive vertexStart:offsets.vertex vertexCount:draw->index_count
                     instanceCount:draw->instances baseInstance:offsets.instance];
+#ifdef G3_IOS_FIRST_BATTLE
+    if (fragmentVariant==2) [_replay markBattleCalibrationDraw:YES];
+#endif
     batch.draws++;
     if (feedback && ![self finishGeometry:G3Hazard error:error]) return g3DrawError(draw,__LINE__);
     if (color && slot<16) {

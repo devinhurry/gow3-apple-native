@@ -4,8 +4,16 @@
 #import "Bootstrap.h"
 #import "Volumes.h"
 #import "Screen.h"
+#include "FirstBattleReplay.h"
+#ifdef G3_IOS_FIRST_BATTLE
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#import "MobileEnv.h"
+#import "ErrorPanel.h"
 #include "NxTiming.h"
 #ifdef GOW3_IOS_PLAY
 #import "TouchPad.h"
@@ -83,6 +91,7 @@ static void logStage(NSString *stage, NSString *detail) {
 @end
 
 @implementation G3Controller {
+    G3IssuePresenter *_issues;
     G3Screen *_screen;
     MTKView *_art;
     UIStackView *_stack;
@@ -101,6 +110,7 @@ static void logStage(NSString *stage, NSString *detail) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    _issues=[G3IssuePresenter new]; _issues.owner=self;
     static dispatch_once_t powerWatch;
     dispatch_once(&powerWatch,^{ front_ios_power_watch(); });
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -188,6 +198,7 @@ static void logStage(NSString *stage, NSString *detail) {
 #endif
     UIApplication.sharedApplication.idleTimerDisabled=active && _screen.showVideo;
     if (active) {
+        [_issues pump];
         [_art setNeedsDisplay]; // Resume even if no new frame callback has arrived yet.
         if (!self.presentedViewController) [self check];
     }
@@ -361,6 +372,7 @@ static void logStage(NSString *stage, NSString *detail) {
         logStage(@"waiting", _info.text);
         return;
     }
+    [_issues beginAttempt];
     _busy = YES;
 #ifdef GOW3_IOS_PLAY
     _editions.hidden = YES;
@@ -384,6 +396,7 @@ static void logStage(NSString *stage, NSString *detail) {
 #endif
 }
 
+- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; [_issues pump]; }
 - (void)error:(NSString *)detail retry:(BOOL)retry {
     logStage(@"failed", detail);
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -399,6 +412,7 @@ static void logStage(NSString *stage, NSString *detail) {
 #else
         self->_status.text = @"启动测试已停止";
 #endif
+        [self->_issues offer:[G3Issue stopped:[NSString stringWithFormat:@"GOW3 iOS · Build %@\n%@",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?",detail]]];
         self->_info.text = detail;
         self->_choose.hidden = !retry;
         self->_busy = !retry;
@@ -410,16 +424,31 @@ static void logStage(NSString *stage, NSString *detail) {
     NSString *bundle = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Game"];
     NSDictionary *pins = _pins;
     BOOL preview = [pins[@"preview"] boolValue];
+#ifdef G3_IOS_FIRST_BATTLE
+    NSString *bid=NSBundle.mainBundle.bundleIdentifier;
+    if ((! [bid isEqualToString:@"org.gow3apple.ios"] &&
+         ! [bid isEqualToString:@"org.gow3apple.ios.battle-replay"]) ||
+        ![NSProcessInfo.processInfo.arguments containsObject:@"--g3-first-battle-fresh-v1"]) {
+        g3_mobile_log("first-battle-not-armed diagnostic-only build");
+        [self error:@"本地战斗测试包需要专用启动参数" retry:NO]; return;
+    }
+#endif
     NSString *problem = nil;
     NSDictionary *assets = G3ReadVolumes(rom, shaders, pins, &problem);
     if (!assets) { g3_mobile_log("volume-check-failed"); [self error:problem retry:YES]; return; }
+#ifdef G3_IOS_FIRST_BATTLE
+    if (!([assets[@"battleMovieMask"] unsignedIntValue]&2u)) {
+        g3_mobile_log("first-battle-not-armed reason=opening-intro-not-in-mounted-index");
+        [self error:@"本地战斗测试要求镜像包含开场影片" retry:YES]; return;
+    }
+#endif
     logStage(@"mounted", @"DMROMFS1");
     g3_mobile_log("volume-check-ok preview=%d openingPart=%d compact=%d",preview,
                   [assets[@"part"] boolValue],[assets[@"compact"] boolValue]);
     NSError *error = nil;
     if (![_screen prepare:assets error:&error]) {
         g3_mobile_log("metal-prepare-failed code=%ld",(long)error.code);
-        [self error:error.localizedDescription ?: @"Metal 无法载入此着色器库" retry:YES];
+        [self error:[NSString stringWithFormat:@"Metal 无法载入着色器库（错误码 %ld）",(long)error.code] retry:YES];
         return;
     }
     NSString *metal = [NSString stringWithFormat:@"Metal 4　%lu 个着色器", (unsigned long)[assets[@"programs"] count]];
@@ -465,35 +494,59 @@ static void logStage(NSString *stage, NSString *detail) {
     if ([assets[@"part"] boolValue]) saveFolder = @"OpeningUser";
 #endif
     NSString *user = [directory(NSApplicationSupportDirectory).path stringByAppendingPathComponent:saveFolder];
+#ifdef G3_IOS_FIRST_BATTLE
+    // The app can read its already-installed game files, but never reuses a
+    // user's save tree. mkdirat is exclusive even in the event of a collision.
+    NSURL *support=directory(NSApplicationSupportDirectory);
+    if (!support || ![NSFileManager.defaultManager createDirectoryAtURL:support withIntermediateDirectories:YES attributes:nil error:&error]) {
+        [self error:@"诊断回放无法创建独立目录" retry:NO]; return;
+    }
+    NSString *leaf=[@"FirstBattleReplay-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    int base=open(support.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    BOOL made=base>=0 && mkdirat(base,leaf.fileSystemRepresentation,0700)==0;
+    if (base>=0) close(base);
+    if (!made) { [self error:@"诊断回放无法创建全新存档" retry:NO]; return; }
+    user=[support.path stringByAppendingPathComponent:leaf];
+    g3FirstBattleArm(![assets[@"part"] boolValue], ([assets[@"battleMovieMask"] unsignedIntValue]&1u)!=0,
+        ([assets[@"battleMovieMask"] unsignedIntValue]&4u)!=0 && [assets[@"testD2ShaderBank"] boolValue] &&
+        [NSProcessInfo.processInfo.arguments containsObject:@"--g3-first-battle-calibrate-signature-v1"] &&
+        ![NSProcessInfo.processInfo.arguments containsObject:@"--g3-first-battle-nx-ub-snap-v1"] &&
+        !g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED"));
+#else
     [NSFileManager.defaultManager createDirectoryAtPath:user withIntermediateDirectories:YES attributes:nil error:nil];
+#endif
     G3BootReport report = {0};
     G3Display display = _screen.display;
     display.preview = preview;
     g3_mobile_log("guest-boot waiting-for-active-scene");
     g3_mobile_wait_active();
     g3_mobile_log("guest-enter");
+    g3_mobile_shader_reset();
     int result = gow3_ios_boot(bundle.fileSystemRepresentation,rom.fileSystemRepresentation,
                               user.fileSystemRepresentation,display,&report);
     g3_mobile_log("guest-return status=%d initialized=%d error=%d missing=%d modules=%llu functions=%llu draws=%llu flips=%llu",
                   result,report.entry!=0,report.error[0]!=0,report.missing[0]!=0,
                   report.modules,report.functions,report.draws,report.flips);
     g3_mobile_log_flush();
+    char shaderReport[512]; g3_mobile_shader_report(shaderReport,sizeof(shaderReport));
+    const char *known=g3_mobile_known_stop(report.missing);
+    if(!strcmp(known,"unclassified")) known=g3_mobile_known_stop(report.error);
+    NSString *stopDetail=[NSString stringWithFormat:@"阶段：游戏运行\n原因：%s%s",known,shaderReport];
     if (result < 0 || report.modules != 2 || report.functions != [pins[@"functions"] unsignedLongLongValue]) {
-        [self error:report.error[0] ? [NSString stringWithUTF8String:report.error]
-                                    : @"游戏模块或函数表未通过校验" retry:NO];
+        [self error:report.error[0] ? stopDetail : @"游戏模块或函数表未通过校验" retry:NO];
         return;
     }
     NSString *pending = [NSString stringWithUTF8String:report.missing];
 #ifdef GOW3_IOS_PLAY
     self->_screen.frameAvailable = nil;
-    [self error:pending.length ? [@"停在 " stringByAppendingString:pending] : @"请重新打开应用。" retry:NO];
+    [self error:stopDetail retry:NO];
 #else
     NSString *summary = [NSString stringWithFormat:@"ARM64　%llu 个模块 · %llu 个函数",report.modules,report.functions];
     if ([pending isEqualToString:@"GNM multiple render targets"]) pending = @"多颜色目标绘制（MRT）";
     if ([pending isEqualToString:@"GNM post-processing"]) pending = @"GNM 后处理";
     if ([pending isEqualToString:@"GNM RG16F reduction"]) pending = @"RG16F 降采样";
     if (preview && !report.preview_complete) {
-        [self error:pending.length ? [@"片头测试停在 " stringByAppendingString:pending] : @"未收到片头画面" retry:NO];
+        [self error:stopDetail retry:NO];
         return;
     }
     NSString *status = report.video_open ? @"Metal 4 启动测试" : @"游戏模块已加载";
@@ -528,6 +581,9 @@ static void logStage(NSString *stage, NSString *detail) {
     [self.window makeKeyAndVisible];
 }
 - (void)updateActive:(BOOL)active {
+#ifdef G3_IOS_FIRST_BATTLE
+    if (!active && g3_mobile_state().active) g3FirstBattlePause();
+#endif
     BOOL changed=g3_mobile_set_active(active);
     if (changed) {
         G3MobileState state=g3_mobile_state();
@@ -565,13 +621,10 @@ static void logStage(NSString *stage, NSString *detail) {
     return config;
 }
 @end
-static NSUncaughtExceptionHandler *previousExceptionHandler;
-static void mobileUncaughtException(NSException *exception) {
-    // The name, reason, stack and userInfo can contain user data. Let the
-    // system produce its normal crash report; retain a last log checkpoint.
-    g3_mobile_log("host-fatal objc-uncaught-exception");
-    g3_mobile_log_flush();
-    if (previousExceptionHandler) previousExceptionHandler(exception);
+static NSUncaughtExceptionHandler *g3PreviousExceptionHandler;
+static void g3UncaughtException(NSException *exception) {
+    g3_mobile_log_uncaught_objc();
+    if (g3PreviousExceptionHandler) g3PreviousExceptionHandler(exception);
 }
 
 int main(int argc, char **argv) {
@@ -582,16 +635,20 @@ int main(int argc, char **argv) {
         NSError *directoryError=nil;
         BOOL directoryReady=docs && [NSFileManager.defaultManager createDirectoryAtURL:docs
                             withIntermediateDirectories:YES attributes:nil error:&directoryError];
+        G3EnvSource statsSource=g3_mobile_env_load(directoryReady ? docs.fileSystemRepresentation : NULL);
         if (directoryReady && g3_mobile_log_start(docs.fileSystemRepresentation)) {
             // Like nxnative, rotate and route the standard console before
             // UIKit, asset probing, starting the guest or creating Metal.
+            g3PreviousExceptionHandler=NSGetUncaughtExceptionHandler();
+            NSSetUncaughtExceptionHandler(g3UncaughtException);
             BOOL consoleReady=g3_mobile_log_capture_stdio();
-            previousExceptionHandler=NSGetUncaughtExceptionHandler();
-            NSSetUncaughtExceptionHandler(mobileUncaughtException);
             NSString *build=NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"];
             g3_mobile_log("launch app=%s version=%s build=%s platform=iOS console=%s",
                           NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "unknown",version.UTF8String ?: "unknown",
                           build.UTF8String ?: "unknown",consoleReady ? "host-stdio" : "structured-only");
+            if (statsSource!=G3EnvNone)
+                g3_mobile_log("Metal 4 replay diagnostics enabled (%s)",
+                              statsSource==G3EnvFile ? "Documents/env.txt" : "launch environment");
         }
         else NSLog(@"GOW3: could not open Documents/log.txt (directory status %ld)",(long)directoryError.code);
         return UIApplicationMain(argc,argv,nil,NSStringFromClass(G3App.class));

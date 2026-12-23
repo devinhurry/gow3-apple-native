@@ -5,9 +5,14 @@
 #include <dispatch/dispatch.h>
 #include <stdatomic.h>
 #include "Bootstrap.h"
+#include "MobileEnv.h"
+#include "MobileLog.h"
 #include "Texture.h"
 #include "SubmitValidation.h"
 #include "GnmLabels.h"
+#include "FirstBattleReplay.h"
+#include "GnmProvenance.h"
+#include "PerfPhases.h"
 #include "runtime.h"
 #include <stdio.h>
 #include <pthread.h>
@@ -19,6 +24,11 @@
 #if defined(__APPLE__) && TARGET_OS_OSX
 #include <pthread/qos.h>
 #include "third_party/ps4-native-mac/submit_qos.inc"
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+#include <pthread/qos.h>
+#include <mach/mach.h>
+#include <mach/thread_info.h>
 #endif
 #include "third_party/nxnative/dm/gfx/nvn/dynamic.inc"
 
@@ -521,6 +531,9 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
  * the preceding flip. A synchronous implementation deadlocks there. */
 typedef struct {
     uint32_t total;
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+    uint64_t enqueued;
+#endif
     uint32_t words[];
 } Submission;
 
@@ -532,15 +545,145 @@ static atomic_int boundary;
 static int trace,profile;
 static _Atomic uint64_t submitted;
 static uint64_t finished;
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+static bool provenance,initiatedQueue;
+static G3GnmProvenance gnmBatch;
+static unsigned provenanceJobs;
+static void gnmReportProvenance(void) {
+    if (++provenanceJobs%60) return;
+    int rel=0,queueRel=0;
+    qos_class_t qos=QOS_CLASS_UNSPECIFIED;
+    int qosError=pthread_get_qos_class_np(pthread_self(), &qos, &rel);
+    unsigned queueQos=(unsigned)dispatch_queue_get_qos_class(ring,&queueRel);
+    thread_extended_info_data_t extended;
+    mach_msg_type_number_t count=THREAD_EXTENDED_INFO_COUNT;
+    thread_t thread=mach_thread_self();
+    kern_return_t info=thread_info(thread,THREAD_EXTENDED_INFO,(thread_info_t)&extended,&count);
+    mach_port_deallocate(mach_task_self(),thread);
+    g3_mobile_log("first-battle-gnm-worker arm=%s jobs=%u valid=%u dropped=%u queue_qos=%u queue_rel=%d worker_qos=%u worker_rel=%d current_pri=%d base_pri=%d policy=%d dcb_bytes=%llu enqueue_ns=%llu wall_ns=%llu cpu_ns=%llu non_cpu_ns=%llu max_enqueue_ns=%llu max_wall_ns=%llu",
+        initiatedQueue ? "user-initiated" : "default", provenanceJobs, gnmBatch.count,gnmBatch.clockDropped,
+        queueQos,queueRel,qosError ? 0u : (unsigned)qos,qosError ? 0 : rel,info==KERN_SUCCESS ? extended.pth_curpri : -1,
+        info==KERN_SUCCESS ? extended.pth_priority : -1,info==KERN_SUCCESS ? extended.pth_policy : -1,
+        (unsigned long long)gnmBatch.bytes,(unsigned long long)gnmBatch.queued,(unsigned long long)gnmBatch.wall,
+        (unsigned long long)gnmBatch.cpu,(unsigned long long)gnmBatch.nonCPU,
+        (unsigned long long)gnmBatch.maxQueued,(unsigned long long)gnmBatch.maxWall);
+    gnmBatch=(G3GnmProvenance){0};
+}
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+_Atomic bool g3PhaseEnabled;
+_Thread_local G3PhaseJob g3PhaseJob;
+static _Atomic uint64_t phaseEvictions;
+static uint64_t phaseWindowMetrics[GPCounterCount],phaseWindowCpu[GPTimerCount],phaseWindowSamples[GPTimerCount];
+static uint64_t phaseJobOrdinal;
+static _Atomic unsigned phaseFreshOutputs;
+static pthread_mutex_t phaseLock=PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local uint64_t phaseJobWallStart,phaseJobCpuStart;
+static G3PhaseMaterial phaseHistory[G3PhaseHistorySlots];
+
+void g3PhaseStartJob(void) {
+    if (!atomic_load_explicit(&g3PhaseEnabled,memory_order_relaxed)) return;
+    g3PhaseJob=(G3PhaseJob){.active=true,.sampled=++phaseJobOrdinal%G3PhaseStride==1};
+    phaseJobWallStart=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    phaseJobCpuStart=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+}
+void g3PhaseFinishJob(uint64_t bytes) {
+    if (!g3PhaseActive()) return;
+    g3PhaseJob.metrics[GPJobCpu]=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-phaseJobCpuStart;
+    g3PhaseJob.metrics[GPJobWall]=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-phaseJobWallStart;
+    g3PhaseJob.metrics[GPJobs]=1;
+    g3PhaseJob.metrics[GPDcbBytes]=bytes;
+    pthread_mutex_lock(&phaseLock);
+    for (unsigned i=0;i<GPCounterCount;++i) phaseWindowMetrics[i]+=g3PhaseJob.metrics[i];
+    for (unsigned i=0;i<GPTimerCount;++i) {
+        phaseWindowCpu[i]+=g3PhaseJob.cpu[i]; phaseWindowSamples[i]+=g3PhaseJob.timed[i];
+    }
+    pthread_mutex_unlock(&phaseLock);
+    g3PhaseJob.active=false;
+}
+void g3PhaseEvicted(void) {
+    if (atomic_load_explicit(&g3PhaseEnabled,memory_order_relaxed))
+        atomic_fetch_add_explicit(&phaseEvictions,1,memory_order_relaxed);
+}
+static G3PhaseMaterial *materialSlot(const uint32_t *key,uint64_t generation) {
+    return &phaseHistory[g3PhaseMaterialIndex(key,generation)];
+}
+void g3PhaseMaterialMiss(const uint32_t *key,uint64_t generation,bool hasObject,bool valid) {
+    if (!g3PhaseActive()) return;
+    if (valid) { g3PhaseJob.metrics[GPMatHit]++; return; }
+    g3PhaseJob.metrics[GPMatMiss]++;
+    if (hasObject) g3PhaseJob.metrics[GPMatInvalid]++;
+    else {
+        G3PhaseMaterial *p=materialSlot(key,generation);
+        if (g3PhaseMaterialExact(p,key,generation) && p->tracked) g3PhaseJob.metrics[GPMatNoObjectSeen]++;
+    }
+}
+void g3PhaseMaterialUpload(const uint32_t *key,uint64_t generation,uint64_t bytes,bool tracked) {
+    if (!g3PhaseActive()) return;
+    g3PhaseJob.metrics[GPMatUpload]++;
+    g3PhaseJob.metrics[GPMatUploadBytes]+=bytes;
+    if (!tracked) g3PhaseJob.metrics[GPMatTrackFailed]++;
+    if (!generation || (generation&1)) return;
+    G3PhaseMaterial *p=materialSlot(key,generation);
+    if (g3PhaseMaterialExact(p,key,generation)) {
+        g3PhaseJob.metrics[GPMatRepeat]++; g3PhaseJob.metrics[GPMatRepeatBytes]+=bytes;
+    }
+    memcpy(p->words,key,sizeof(p->words)); p->set=true; p->generation=generation; p->tracked=tracked;
+}
+#define GV(metric) ((unsigned long long)m[metric])
+void g3PhaseRendered(void) {
+    if (!atomic_load_explicit(&g3PhaseEnabled,memory_order_relaxed)) return;
+    unsigned total=atomic_fetch_add_explicit(&phaseFreshOutputs,1,memory_order_relaxed)+1;
+    if (!g3PhaseFreshWindow(total)) return;
+    uint64_t m[GPCounterCount],cpu[GPTimerCount],n[GPTimerCount];
+    uint64_t evicted=atomic_exchange_explicit(&phaseEvictions,0,memory_order_relaxed);
+    pthread_mutex_lock(&phaseLock);
+    memcpy(m,phaseWindowMetrics,sizeof(m)); memcpy(cpu,phaseWindowCpu,sizeof(cpu)); memcpy(n,phaseWindowSamples,sizeof(n));
+    memset(phaseWindowMetrics,0,sizeof(m)); memset(phaseWindowCpu,0,sizeof(cpu)); memset(phaseWindowSamples,0,sizeof(n));
+    pthread_mutex_unlock(&phaseLock);
+    g3_mobile_log("phase-worker fresh=%u jobs=%llu dcb_bytes=%llu successful_draw_callbacks=%llu thread_cpu_ns=%llu wall_ns=%llu cpu_ms_per_1000_draws=%.3f",
+        total,GV(GPJobs),GV(GPDcbBytes),GV(GPDraws),GV(GPJobCpu),GV(GPJobWall),
+        m[GPDraws] ? (double)m[GPJobCpu]/m[GPDraws]/1000.0 : 0.0);
+    g3_mobile_log("phase-layout fresh=%u layout_calls=%llu descriptor_reads=%llu descriptor_bytes=%llu bind_calls=%llu uniform_probes=%llu compared_requested_bytes=%llu uniform_hits=%llu uniform_misses=%llu uniform_copies=%llu uniform_copy_requested_bytes=%llu",
+        total,GV(GPLayout),GV(GPLayoutRead),GV(GPLayoutBytes),GV(GPBind),GV(GPUniformProbe),GV(GPUniformProbeBytes),
+        GV(GPUniformHit),GV(GPUniformMiss),GV(GPUniformCopy),GV(GPUniformCopyBytes));
+    g3_mobile_log("phase-material fresh=%u sampled_cache_hits=%llu misses=%llu stale_present=%llu seen_enrolled_but_absent=%llu confirmed_eviction_callbacks=%llu untracked_uploads=%llu successful_uploads=%llu upload_payload_bytes=%llu repeated_exact_descriptor_uploads=%llu repeated_payload_bytes=%llu",
+        total,GV(GPMatHit),GV(GPMatMiss),GV(GPMatInvalid),GV(GPMatNoObjectSeen),(unsigned long long)evicted,
+        GV(GPMatTrackFailed),GV(GPMatUpload),GV(GPMatUploadBytes),GV(GPMatRepeat),GV(GPMatRepeatBytes));
+    g3_mobile_log("phase-arena-pso fresh=%u allocs=%llu requested_bytes=%llu aligned_bytes=%llu new_pages=%llu page_bytes=%llu snapshot_reads=%llu snapshot_bytes=%llu zero_bytes=%llu pso_local_hits=%llu pso_shared_hits=%llu pso_archive_hits=%llu pso_miss=%llu pso_created=%llu pso_waited=%llu",
+        total,GV(GPArenaAlloc),GV(GPArenaAsked),GV(GPArenaAligned),GV(GPArenaPages),GV(GPArenaPageBytes),
+        GV(GPSnapshotRead),GV(GPSnapshotBytes),GV(GPZeroBytes),GV(GPPsoLocalHit),GV(GPPsoSharedHit),GV(GPPsoArchiveHit),GV(GPPsoMiss),GV(GPPsoCreated),GV(GPPsoWait));
+    static const char *const names[]={"layout","descriptor-read","bind","uniform-compare","uniform-copy","detile","replace-region","arena","pso-build","pso-condition-wait"};
+    for (unsigned i=0;i<GPTimerCount;++i) if(n[i])
+        g3_mobile_log("phase-time-sample fresh=%u kind=%s clock=%s n=%llu elapsed_ns=%llu",total,names[i],i==GTPsoWait ? "wall" : "thread-cpu",
+            (unsigned long long)n[i],(unsigned long long)cpu[i]);
+}
+#undef GV
+#endif
+
 static void make_ring(void) {
     trace=getenv("G3_GNM_TRACE")!=NULL;
+#if TARGET_OS_IOS
+    strictWaits=g3_mobile_env_flag("G3_STRICT_WAITS");
+    strictBarriers=g3_mobile_env_flag("G3_STRICT_BARRIERS");
+    profile=g3_mobile_env_flag("G3_METAL_STATS");
+#else
     strictWaits=getenv("G3_STRICT_WAITS")!=NULL;
     strictBarriers=getenv("G3_STRICT_BARRIERS")!=NULL;
     profile=getenv("G3_METAL_STATS")!=NULL;
+#endif
     dispatch_queue_attr_t attr=DISPATCH_QUEUE_SERIAL;
 #if defined(__APPLE__) && TARGET_OS_OSX
     const char *qos=getenv("PS4_GNM_CP_QOS");
     if (!qos || *qos!='0') attr=dispatch_queue_attr_make_with_qos_class(attr,QOS_CLASS_USER_INTERACTIVE,0);
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+    atomic_store(&g3PhaseEnabled,g3_mobile_env_flag("G3_METAL_PHASE_STATS") &&
+        !g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED"));
+    if (atomic_load(&g3PhaseEnabled)) g3_mobile_log("phase-experiment enabled=1 rendered_window=60 job_sample_stride=16 event_sample_stride=16");
+    provenance=g3_mobile_env_flag("G3_GNM_CPU_PROVENANCE");
+    initiatedQueue=provenance && g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED");
+    if (initiatedQueue) attr=dispatch_queue_attr_make_with_qos_class(attr,QOS_CLASS_USER_INITIATED,0);
 #endif
     ring=dispatch_queue_create("org.gow3pc.ios.gnm",attr);
 }
@@ -548,18 +691,43 @@ static void make_ring(void) {
 static void process(void *opaque) {
     Submission *job=opaque;
     if (!atomic_load(&failed) && !gow3_ios_stopping()) {
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        uint64_t started=provenance ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+        uint64_t start=(profile || provenance) ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
+#else
         uint64_t start=profile ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        g3PhaseStartJob();
+#endif
         Replay state={.registers.instances=1};
         const char *err=g3_walk(&state,job->words,job->total,execute);
         if (!err && state.registers.query) err="GNM unfinished visibility query";
         if (!err && !gow3_ios_flush(state.queries && strictWaits ? G3_QUERY : G3_SEAL))
             err="Metal 4 submission completion";
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        g3PhaseFinishJob((uint64_t)job->total*4);
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        uint64_t cpuElapsed=(profile || provenance) ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-start : 0;
+        if (provenance) {
+            g3GnmSample(&gnmBatch,(uint64_t)job->total*4,job->enqueued,started,
+                        clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),cpuElapsed);
+            gnmReportProvenance();
+        }
+#else
+        uint64_t cpuElapsed=profile ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-start : 0;
+#endif
         if (profile) {
             static unsigned jobs;
             static uint64_t cpu;
-            cpu+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-start;
+            cpu+=cpuElapsed;
             if (++jobs%60==0) {
+#if TARGET_OS_IOS
+                g3_mobile_log("GNM worker CPU %.2f ms/job over last 60 submissions",cpu/6e7);
+#else
                 printf("GNM worker CPU %.2f ms/job over last 60 submissions\n",cpu/6e7);
+#endif
                 cpu=0;
             }
         }
@@ -613,6 +781,12 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
         job->total+=sizes[i]/4;
     }
     if (trace) fprintf(stderr,"GNM submit %llu dcb=%u bytes=%zu\n",++submitted,count,bytes);
+#ifdef G3_IOS_FIRST_BATTLE
+    g3FirstBattleDidSubmit(bytes);
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+    job->enqueued=provenance ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+#endif
     dispatch_async_f(ring,job,process);
     return 0;
 }

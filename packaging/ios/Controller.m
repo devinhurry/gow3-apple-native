@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <time.h>
 #include "MobileLifecycle.h"
+#include "FirstBattleReplay.h"
 #include "../../src/runtime_pad_types.h"
 
 extern const char *runtime_symbol(const char *name);
@@ -138,6 +139,15 @@ static int32_t readState(int32_t handle, PadData *out) {
                          .timestamp=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000, .orientation={0,0,0,1}};
 #ifdef GOW3_IOS_PLAY
         uint64_t input = virtualState;
+#ifdef G3_IOS_FIRST_BATTLE
+        uint64_t replay;
+        if (g3FirstBattleRead(pad!=nil || input!=G3_BATTLE_NEUTRAL,&replay)) {
+            *out=(PadData){.buttons=(uint32_t)replay,.left_x=replay>>32,.left_y=replay>>40,
+                           .right_x=replay>>48,.right_y=replay>>56,.orientation={0,0,0,1},
+                           .timestamp=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000,.connected=1,.connected_count=1};
+            return 0;
+        }
+#endif
         out->buttons = (uint32_t)input;
         if (!pad || (uint16_t)(input>>32)!=0x8080) {
             out->left_x = input>>32;

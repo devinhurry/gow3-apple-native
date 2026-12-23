@@ -2,6 +2,7 @@
 """Cross-build the ARM64 bootstrap and a Darwin integration test."""
 from concurrent.futures import ThreadPoolExecutor
 import argparse
+import os
 from pathlib import Path
 import subprocess
 
@@ -56,7 +57,8 @@ def compiler(sdk):
 
 
 def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
-    out = work / sdk / ("play-runtime" if playback else "native")
+    first_battle = bool(sdk == "iphoneos" and playback and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1")
+    out = work / sdk / ("play-runtime-first-battle" if first_battle else "play-runtime" if playback else "native")
     out.mkdir(parents=True, exist_ok=True)
     recomp = resources / "Recompiler"
     cpu = recomp / "Source/src/cpu"
@@ -82,8 +84,11 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
     sources += [HERE / "Events.c", HERE / "Gnm.cpp", HERE / "CommandStream.cpp", HERE / "TileLayout.mm", HERE / "Submit.c",
                     HERE.parent / "macos/headless_gpu.c"]
     sources += [HERE / "Blocks.c"]
+    if first_battle:
+        flags += ["-DG3_IOS_FIRST_BATTLE=1"]
+        sources += [HERE / "FirstBattleReplay.c"]
     if sdk == "iphoneos":
-        sources += [HERE / "MobileLifecycle.c", HERE / "MobileLog.c", HERE / "NxTiming.c"]
+        sources += [HERE / "MobileLifecycle.c", HERE / "MobileLog.c", HERE / "NxTiming.c", HERE / "MobileEnv.c"]
     sources += [p for p in sorted(cpu.glob("*.c")) if p.name not in ("recomp.c", "jit_arm64.c")]
     sources += [cpu / "hostcall.S", static_dispatch(cpu, out)]
     sources += [zydis / "src" / (n + ".c") for n in

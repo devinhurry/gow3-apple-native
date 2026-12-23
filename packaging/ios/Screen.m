@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Screen.h"
+#include "FirstBattleReplay.h"
+#include "BattleD2Variant.h"
+#include "PerfPhases.h"
 #import "GameFPS.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#include "MobileEnv.h"
 #include "NxTiming.h"
 #import "MetalReplay.h"
 #import "PostArguments.h"
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
 #include "UniformSnapshot.h"
 #endif
 #import "MetalPipelines.h"
@@ -53,6 +57,9 @@ static id<MTLLibrary> library(id<MTLDevice> device, NSData *data, NSError **erro
     return [device newLibraryWithData:bytes error:error];
 }
 
+#if TARGET_OS_IOS
+static void logComputeRequest(const G3Draw *,unsigned);
+#endif
 static MTL4LibraryFunctionDescriptor *function(id<MTLLibrary> code, NSString *name) {
     MTL4LibraryFunctionDescriptor *descriptor = [MTL4LibraryFunctionDescriptor new];
     descriptor.library = code;
@@ -127,9 +134,20 @@ typedef struct {
 @end
 #endif
 
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+@interface G3MaterialEvictionObserver : NSObject <NSCacheDelegate>
+@end
+@implementation G3MaterialEvictionObserver
+- (void)cache:(NSCache *)cache willEvictObject:(id)object { (void)cache; (void)object; g3PhaseEvicted(); }
+@end
+#endif
+
 @implementation G3Screen {
     G3Pass *_pass;
     BOOL _strictWaits, _singleSample, _traceFetch;
+#ifdef G3_IOS_FIRST_BATTLE
+    BOOL _testOpeningD2;
+#endif
 #if TARGET_OS_OSX
     BOOL _boundsSupported;
     unsigned _copyOutputs, _copyTimed;
@@ -141,9 +159,17 @@ typedef struct {
     G3MetalReplay *_replay;
     G3MetalPipelines *_pipelineCache;
     NSMapTable *_bindingPlans;
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
     G3Uniforms _uniform;
+#if TARGET_OS_IOS
+    G3MaterialEvictionObserver *_phaseEvictionObserver;
+#endif
     unsigned _profileJobs;
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+    BOOL _testUniformSnapshots;
+    unsigned _testReadbackOutputs, _testReadbackCount[3];
+    uint64_t _testReadbackNs[3];
 #endif
     nvn_hmap _depthStates;
     id<MTL4CommandQueue> _queue;
@@ -577,7 +603,20 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         uint64_t size=g3VideoOutSize((uint32_t)target.width,(uint32_t)target.height);
         atomic_store_explicit(&_videoOutSize,size,memory_order_relaxed);
         atomic_fetch_add_explicit(&_renderedFrames,1,memory_order_release);
+#if defined(G3_IOS_FIRST_BATTLE)
+        g3PhaseRendered();
+#endif
     }
+#ifdef G3_IOS_FIRST_BATTLE
+    if (!(++_testReadbackOutputs%60)) {
+        g3_mobile_log("first-battle-videoout-readback outputs=%u clear_count=%u copy_count=%u textured_draw_count=%u clear_ns=%llu copy_ns=%llu textured_draw_ns=%llu",
+            _testReadbackOutputs,_testReadbackCount[0],_testReadbackCount[1],_testReadbackCount[2],
+            (unsigned long long)_testReadbackNs[0],(unsigned long long)_testReadbackNs[1],(unsigned long long)_testReadbackNs[2]);
+        memset(_testReadbackCount,0,sizeof(_testReadbackCount));
+        memset(_testReadbackNs,0,sizeof(_testReadbackNs));
+    }
+    g3FirstBattleDidFlip(rendered,(unsigned)target.width,(unsigned)target.height);
+#endif
 #endif
 #endif
     if (callback) dispatch_async(dispatch_get_main_queue(),^{ callback(textured); });
@@ -823,6 +862,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
 #if TARGET_OS_IOS
+        logComputeRequest(draw,unbound);
         uint64_t lookupStart=g3NxNow();
         pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
@@ -970,6 +1010,9 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
             [_replay wrote:at bytes:row];
         }
     }
+#ifdef G3_IOS_FIRST_BATTLE
+    g3FirstBattleCalibrationTransfer();
+#endif
     return YES;
 }
 
@@ -981,6 +1024,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
 #if TARGET_OS_IOS
+        logComputeRequest(draw,0);
         uint64_t lookupStart=g3NxNow();
         pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
@@ -1057,6 +1101,9 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
     [_replay encoded:@[commands,set,table,data,faces,cube,pipeline]];
+#ifdef G3_IOS_FIRST_BATTLE
+    if (volume) [_replay markBattleCalibrationDraw:NO];
+#endif
     return YES;
 }
 
@@ -1344,7 +1391,15 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
              !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3]));
         if (readback ? ![self drain:error] : ![_replay submit:NO reason:G3Present error:error]) return NO;
 #else
+#ifdef G3_IOS_FIRST_BATTLE
+        unsigned readbackKind=draw->texture ? (draw->vertex_count ? 2u : 1u) : 0u;
+        uint64_t readbackStart=g3NxNow();
+#endif
         if (![self drain:error]) return NO;
+#ifdef G3_IOS_FIRST_BATTLE
+        _testReadbackCount[readbackKind]++;
+        _testReadbackNs[readbackKind]+=g3NxNow()-readbackStart;
+#endif
 #endif
         _renderedSlots |= 1u<<slot;
         if (draw->texture || draw->vertex_count) _texturedSlots |= 1u<<slot;
@@ -1388,15 +1443,34 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     return YES;
 }
 
+#if TARGET_OS_IOS
+static void logComputeRequest(const G3Draw *draw,unsigned variant) {
+    static _Atomic unsigned remaining=8;
+    unsigned old=atomic_load(&remaining);
+    while (old && !atomic_compare_exchange_weak(&remaining,&old,old-1)) {}
+    if (old) {
+        g3_mobile_log("metal-compute-request cs=%016llx variant=%u",draw->cs,variant);
+        g3_mobile_log_flush();
+    }
+}
+#endif
+
 static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
     @autoreleasepool {
         G3Screen *screen = (__bridge G3Screen *)context;
         NSError *error = nil;
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
+        if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,1);
         if (!ok) {
 #if TARGET_OS_IOS
             g3_mobile_log("metal-draw-failed code=%ld vs=%016llx ps=%016llx cs=%016llx",
                           (long)error.code,draw->vs,draw->ps,draw->cs);
+            if (draw->cs && [error.domain isEqualToString:G3ComputeFunctionErrorDomain]) {
+                bool wrong=error.code==G3ComputeWrongFunctionStage;
+                g3_mobile_compute_failure(draw->cs,wrong);
+                g3_mobile_log("metal-compute-rejected cs=%016llx reason=%s",draw->cs,wrong ? "wrong-stage" : "missing-program");
+                g3_mobile_log_flush();
+            }
 #endif
             NSLog(@"Metal 4 draw failed: %@",error);
         }
@@ -1423,6 +1497,14 @@ static int finishGeometry(void *context,int wait) {
                     screen->_profileJobs,u->hits/60.,u->misses/60.,u->avoided/62914560.);
                 u->hits=u->misses=u->avoided=0;
             }
+        }
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        if (ok && wait==G3_SEAL && screen->_testUniformSnapshots && !(++screen->_profileJobs%60)) {
+            G3Uniforms *u=&screen->_uniform;
+            g3_mobile_log("first-battle-nx-uniform-snapshot jobs=%u hits=%llu misses=%llu avoided_bytes=%llu",
+                screen->_profileJobs,(unsigned long long)u->hits,(unsigned long long)u->misses,(unsigned long long)u->avoided);
+            u->hits=u->misses=u->avoided=0;
         }
 #endif
         if (!ok) {
@@ -1526,7 +1608,18 @@ static int dmaGuest(void *context,G3Dma transfer) {
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {
     if (!_queue) return NO;
     _catalog = _recipes = assets[@"recipes"];
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+    _testUniformSnapshots=[NSProcessInfo.processInfo.arguments containsObject:@"--g3-first-battle-nx-ub-snap-v1"];
+    g3_mobile_log("first-battle-nx-uniform-snapshot enabled=%u",(unsigned)_testUniformSnapshots);
+#endif
     _guest = library(_device, assets[@"library"], error);
+#ifdef G3_IOS_FIRST_BATTLE
+    // Both the compact ROM directory and signed iOS guest metadata were
+    // validated by the mount. Resolve this exact pinned bank's _2 entry.
+    id<MTLFunction> openingD2=[_guest newFunctionWithName:@"g3_3ea8243dc299f63d_2"];
+    _testOpeningD2=([assets[@"battleMovieMask"] unsignedIntValue]&4u)!=0 &&
+        [assets[@"testD2ShaderBank"] boolValue] && openingD2 && openingD2.functionType==MTLFunctionTypeFragment;
+#endif
     if (!_guest || ![assets[@"programs"] count]) return NO;
     NSSet *names = [NSSet setWithArray:_guest.functionNames];
     for (NSDictionary *entry in assets[@"programs"]) {
@@ -1568,8 +1661,13 @@ static int dmaGuest(void *context,G3Dma transfer) {
         NSLog(@"Metal 4: separate presentation queue with three VideoOut surfaces");
     }
 #endif
+#if TARGET_OS_IOS
+    _strictWaits=g3_mobile_env_flag("G3_STRICT_WAITS");
+    _traceFetch=g3_mobile_env_flag("G3_METAL_STATS");
+#else
     _strictWaits=getenv("G3_STRICT_WAITS")!=NULL;
     _traceFetch=getenv("G3_METAL_STATS")!=NULL;
+#endif
 #if TARGET_OS_OSX
     // nxnative dbnd_hw. The fixed-function test is unavailable before Apple10.
     _boundsSupported=[_device supportsFamily:MTLGPUFamilyApple10];
@@ -1582,6 +1680,12 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #if !TARGET_OS_OSX
     _materialImages = [NSCache new];
     _materialImages.totalCostLimit=192u*1024*1024;
+#ifdef G3_IOS_FIRST_BATTLE
+    if (g3_mobile_env_flag("G3_METAL_PHASE_STATS") && !g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED")) {
+        _phaseEvictionObserver=[G3MaterialEvictionObserver new];
+        _materialImages.delegate=_phaseEvictionObserver;
+    }
+#endif
 #endif
     nvn_hm_init(&_depthStates,4*sizeof(uint32_t));
     _materialSamplers = [NSMutableDictionary dictionary];
@@ -1802,7 +1906,11 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     if (drawable) {
         [queue signalDrawable:drawable];
+#if TARGET_OS_IOS
+        BOOL report=g3_mobile_env_flag("G3_METAL_STATS");
+#else
         BOOL report=getenv("G3_METAL_STATS")!=NULL;
+#endif
 #if TARGET_OS_OSX
         report=report || _displayRing!=nil;
 #endif
