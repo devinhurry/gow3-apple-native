@@ -244,7 +244,7 @@ int gow3_ios_draw(const G3Draw *draw) {
     return ok;
 }
 
-typedef struct { int index; int64_t arg; } Flip;
+typedef struct { int index; int64_t arg; uint64_t first; } Flip;
 
 static void scanout_frame(void *opaque) {
     Flip request=*(Flip *)opaque;
@@ -252,6 +252,9 @@ static void scanout_frame(void *opaque) {
     // VideoOut queues a flip for the next refresh. Publishing the event inside
     // SubmitFlip can wake a guest waiter before the game records the request.
     static nvn_pacer beat; // Only the serial VideoOut queue advances it.
+    // A new video port queues even its first flip for the next refresh.
+    // Seed with submission time, so time already spent in the queue counts.
+    if (request.first) nvn_pace_follow(&beat,request.first);
     uint64_t ns=nvn_pace(&beat,clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),
                         atomic_load(&interval)*1000000000ull/60);
     if (ns) {
@@ -283,7 +286,7 @@ static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     Flip *request=latest.pending<16 ? malloc(sizeof(*request)) : NULL;
     if (!request) { pthread_mutex_unlock(&flip_guard); return (int32_t)0x80290012; }
     if (getenv("G3_GNM_TRACE")) fprintf(stderr,"GNM flip %llu index=%d arg=%lld\n",latest.count+1,index,arg);
-    *request=(Flip){index,arg};
+    *request=(Flip){index,arg,(!latest.pending && !latest.count) ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0};
     latest.submitted=runtime_read_tsc();
     ++latest.pending;
     dispatch_async_f(scanout,request,scanout_frame);

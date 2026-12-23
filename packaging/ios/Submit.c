@@ -340,12 +340,15 @@ static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
 static int wait_memory(const uint32_t *p) {
     uintptr_t addr=p[1]|((uintptr_t)p[2]<<32);
     if ((p[0]!=0x14 && p[0]!=0x13) || !runtime_memory_is_mapped(addr,4)) return 0;
+    uint32_t value=0;
     for (unsigned i=0;i<4500;i++) {
-        uint32_t value;
         runtime_memory_read_backing(addr,&value,4);
         if (((value&p[4])==p[3])==(p[0]==0x13)) return 1;
+        if (gow3_ios_stopping()) return 0;
         usleep(1000);
     }
+    fprintf(stderr,"GNM timeout at 0x%llx cmd=%x value=%x mask=%x ref=%x\n",
+            (unsigned long long)addr,p[0],value,p[4],p[3]);
     return 0;
 }
 
