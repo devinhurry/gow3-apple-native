@@ -35,14 +35,14 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
     sources = [*renderer_sources(), *([HERE / "App.m", HERE / "TouchPad.m"] if device else [REPO / "tests/ios_play.m"])]
     flags = ["-O2", "-DGOW3_IOS_PLAY=1", "-fobjc-arc", "-fblocks", "-I" + str(HERE),
              "-I" + str(touchnx / "core/resources")]
+    if device and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1":
+        flags.append("-DG3_IOS_FIRST_BATTLE=1")
     objects = renderer_objects(sdk, work/sdk/"play-renderer", flags, sources)
     command = [*compiler(sdk), "-fobjc-arc", "-fblocks", *objects, *native, *aot,
                     *(ff / "lib" / ("lib" + n + ".a")
                                                 for n in ("avcodec", "swscale", "avutil")),
                     *(arg for name in frameworks for arg in ("-framework", name)),
                     "-lc++", "-lcompression", "-lz", "-Wl,-dead_strip", "-Xlinker", "-map", "-Xlinker", link_map, "-o", binary]
-    if device and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1":
-        command.append("-DG3_IOS_FIRST_BATTLE=1")
     command.extend(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__g3metal",
                     "-Xlinker", supplement])
     if device:

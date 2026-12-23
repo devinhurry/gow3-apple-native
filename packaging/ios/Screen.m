@@ -11,9 +11,7 @@
 #include "NxTiming.h"
 #import "MetalReplay.h"
 #import "PostArguments.h"
-#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
 #include "UniformSnapshot.h"
-#endif
 #import "MetalPipelines.h"
 #import "DrawState.h"
 #import "QueueOrder.h"
@@ -37,10 +35,8 @@
 #include "TileLayout.h"
 #include <stdatomic.h>
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
-#if TARGET_OS_OSX
 extern int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size);
 extern uint64_t runtime_memory_metal_generation(void);
-#endif
 extern int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
                                              const void *packed,size_t packedBytes,size_t *completed,
                                              uint64_t *generation);
@@ -145,12 +141,11 @@ typedef struct {
 
 @implementation G3Screen {
     G3Pass *_pass;
-    BOOL _strictWaits, _singleSample, _traceFetch;
+    BOOL _strictWaits, _singleSample, _traceFetch, _boundsSupported, _useUniformSnapshots;
 #ifdef G3_IOS_FIRST_BATTLE
     BOOL _testOpeningD2;
 #endif
 #if TARGET_OS_OSX
-    BOOL _boundsSupported;
     unsigned _copyOutputs, _copyTimed;
     double _copyAhead, _copyRun, _copyLate;
 #endif
@@ -160,8 +155,8 @@ typedef struct {
     G3MetalReplay *_replay;
     G3MetalPipelines *_pipelineCache;
     NSMapTable *_bindingPlans;
-#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
     G3Uniforms _uniform;
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
 #if TARGET_OS_IOS
     G3MaterialEvictionObserver *_phaseEvictionObserver;
 #endif
@@ -1665,10 +1660,23 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _strictWaits=getenv("G3_STRICT_WAITS")!=NULL;
     _traceFetch=getenv("G3_METAL_STATS")!=NULL;
 #endif
-#if TARGET_OS_OSX
+    // Feature selection reflects the device budget, never the OS name.
+    // Keep uniform A/B independent: constrained devices need explicit opt-in
+    // until the extra CPU copies have a verified net benefit on that device.
+    const uint64_t workingSet=_device.recommendedMaxWorkingSetSize;
+    const char *uniformEnv=getenv("G3_UNIFORM_SNAPSHOTS");
+    _useUniformSnapshots=uniformEnv ? !strcmp(uniformEnv,"1") : workingSet>=12ull*1024*1024*1024;
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+    if (_testUniformSnapshots) _useUniformSnapshots=YES;
+#endif
+    printf("G3 shared config uniform=%d working_set=%llu uniform_source=%s\n",
+           _useUniformSnapshots,(unsigned long long)workingSet,uniformEnv ? "request" :
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+           _testUniformSnapshots ? "b15-control" :
+#endif
+           "device-budget");
     // nxnative dbnd_hw. The fixed-function test is unavailable before Apple10.
     _boundsSupported=[_device supportsFamily:MTLGPUFamilyApple10];
-#endif
     _replay.onFailure=^(NSError *failure) {
         (void)failure;
         g3_submit_failed();
