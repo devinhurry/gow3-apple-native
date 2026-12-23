@@ -1463,9 +1463,10 @@ static int finishGeometry(void *context,int wait) {
         BOOL ok=[screen finishGeometry:reason error:&error];
         if (ok && wait==G3_SEAL) ok=[screen->_replay submit:NO error:&error];
         else if (ok && wait!=G3_END_PASS) ok=[screen drainFor:reason error:&error];
-#if TARGET_OS_OSX
+        // Only a completed GNM job boundary starts a new allocator epoch.
         if (ok && (wait==G3_SEAL || wait==G3_QUERY)) {
             [screen->_replay advanceFrame];
+#if TARGET_OS_OSX
             if (screen->_traceFetch && !(++screen->_profileJobs%60)) {
                 G3Uniforms *u=&screen->_uniform;
                 const NSUInteger allocation=screen->_device.currentAllocatedSize;
@@ -1483,8 +1484,8 @@ static int finishGeometry(void *context,int wait) {
                            screen->_ps4ComputeFirst,screen->_ps4ComputePairs,screen->_ps4ComputeRejected);
                 u->hits=u->misses=u->avoided=0;
             }
-        }
 #endif
+        }
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
         if (ok && wait==G3_SEAL && screen->_testUniformSnapshots && !(++screen->_profileJobs%60)) {
             G3Uniforms *u=&screen->_uniform;
