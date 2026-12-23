@@ -12,6 +12,9 @@
 @property(atomic) unsigned depthChecks;
 @property(atomic) unsigned postPasses;
 #endif
+#if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
+@property(nonatomic,readonly) uint64_t renderedFrames;
+#endif
 @property(nonatomic) BOOL showVideo;
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error;
 - (BOOL)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable

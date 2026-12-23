@@ -245,6 +245,8 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         app = Path(staging) / "GOW3.app"
         (app / "Game").mkdir(parents=True)
         (app / "Licenses").mkdir()
+        if play_deps:
+            shutil.copytree(HERE / "Settings.bundle", app / "Settings.bundle")
         for name in GAME_DATA:
             shutil.copyfile(profile / name, app / "Game" / name)
         (app / "Game/Pair.plist").write_bytes(plistlib.dumps(pins, fmt=plistlib.FMT_BINARY))

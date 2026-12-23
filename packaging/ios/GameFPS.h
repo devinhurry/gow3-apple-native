@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdatomic.h>
+
+// A flip consumes at most one new draw of its own slot, never another
+// slot's draw. -1 is the VideoOut blank request. Not a pixel comparison.
+static inline bool g3TakeRenderedSlot(_Atomic(unsigned) *slots,int index) {
+    if (index<0 || index>=16) return false;
+    unsigned mask=1u<<index;
+    return (atomic_fetch_and(slots,~mask)&mask)!=0;
+}
+
+typedef struct { uint64_t count; double time; } G3FPSSample;
+static inline double g3GameFPS(G3FPSSample *previous,uint64_t count,double now) {
+    double elapsed=now-previous->time;
+    double rate=elapsed>0 && count>=previous->count ? (count-previous->count)/elapsed : -1;
+    *previous=(G3FPSSample){count,now};
+    return rate;
+}

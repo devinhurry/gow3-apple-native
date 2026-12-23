@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Screen.h"
+#import "GameFPS.h"
 #import "MetalReplay.h"
 #import "PostArguments.h"
 #if TARGET_OS_OSX
@@ -173,6 +174,9 @@ typedef struct {
 #endif
     id<MTLTexture> _targets[16];
     _Atomic(unsigned) _texturedSlots, _renderedSlots;
+#if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
+    _Atomic(uint64_t) _renderedFrames;
+#endif
     // Presentation callbacks may arrive on different threads.
     uint64_t _shownTotal, _notShownTotal, _shownWindow, _presentCallbacks;
     CFTimeInterval _firstShown, _lastShown;
@@ -201,6 +205,10 @@ typedef struct {
     free(_drawPipelines.keys);
     free(_drawPipelines.vals);
 }
+
+#if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
+- (uint64_t)renderedFrames { return atomic_load_explicit(&_renderedFrames,memory_order_relaxed); }
+#endif
 
 - (BOOL)resizeOutput:(uint32_t)width height:(uint32_t)height {
     if (!width && !height) {
@@ -254,6 +262,9 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
         if (!pending[i]) return 0;
         pending[i].label = [NSString stringWithFormat:@"GOW3 frame buffer %u",first+i];
     }
+    unsigned replaced=((1u<<count)-1u)<<first;
+    atomic_fetch_and(&screen->_renderedSlots,~replaced);
+    atomic_fetch_and(&screen->_texturedSlots,~replaced);
     for (unsigned i=0; i<count; i++) screen->_targets[first+i] = pending[i];
     return 1;
 }
@@ -496,9 +507,16 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     [_replay profileFrame];
     void (^callback)(BOOL) = self.frameAvailable;
     BOOL textured = index>=0 && (_texturedSlots & (1u<<index));
-#if TARGET_OS_OSX && defined(GOW3_IOS_PLAY)
+#ifdef GOW3_IOS_PLAY
+    // The VideoOut copy has completed. MTKView redraws/presentation callbacks
+    // never reach this counter; a repeat flip without a game draw costs zero.
+    BOOL rendered=g3TakeRenderedSlot(&_renderedSlots,index);
+#if TARGET_OS_OSX
     extern void g3_host_frame(id<MTLTexture>,int);
-    g3_host_frame(output,index >= 0 && (atomic_fetch_and(&_renderedSlots,~(1u<<index)) & (1u<<index)));
+    g3_host_frame(output,rendered);
+#else
+    if (rendered) atomic_fetch_add_explicit(&_renderedFrames,1,memory_order_relaxed);
+#endif
 #endif
     if (callback) dispatch_async(dispatch_get_main_queue(),^{ callback(textured); });
     return textured ? G3_FLIP_TEXTURE : G3_FLIP_CLEAR;
