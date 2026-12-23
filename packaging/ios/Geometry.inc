@@ -458,7 +458,8 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
              base.height<draw->height) && slot==16 && !(c[0x1e0]&(1u<<30))) base=[self surface:draw];
         if (!base || base.sampleCount!=draw->color_samples || base.width<draw->width || base.height<draw->height) return g3DrawError(draw,__LINE__);
         format=draw->format==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
-        target=base.pixelFormat==format ? base : [base newTextureViewWithPixelFormat:format];
+        target=base.pixelFormat==format ? base :
+            (_pass.base==base && _pass.format==format ? _pass.targetView : [base newTextureViewWithPixelFormat:format]);
         if (!target) return g3DrawError(draw,__LINE__);
     }
     id<MTLTexture> second=nil;
@@ -469,7 +470,8 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         if (!other || other.width!=target.width || other.height!=target.height || other.sampleCount!=target.sampleCount ||
             (c[0x32b]!=0x28828 && c[0x32b]!=0x28e28)) return g3DrawError(draw,__LINE__);
         MTLPixelFormat pf=c[0x32b]==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
-        second=pf==other.pixelFormat ? other : [other newTextureViewWithPixelFormat:pf];
+        second=pf==other.pixelFormat ? other :
+            (_pass.secondary==other && _pass.format2==pf ? _pass.secondView : [other newTextureViewWithPixelFormat:pf]);
         if (!second) return g3DrawError(draw,__LINE__);
     }
     id<MTLTexture> depth=nil;
@@ -480,8 +482,8 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
             depth.width<draw->width || depth.height<draw->height ||
             (color && (depth.width!=target.width || depth.height!=target.height || depth.sampleCount!=target.sampleCount))) return g3DrawError(draw,__LINE__);
         uint32_t bits[]={control,stencil ? c[0x10b] : 0,stencil ? c[0x10c] : 0,stencil ? c[0x10d] : 0};
-        NSData *key=[NSData dataWithBytes:bits length:sizeof(bits)];
-        depthState=_depthStates[key];
+        // nxnative dss_get (0c679a9) with the exact GNM state words as key.
+        depthState=(__bridge id)nvn_hm_get(&_depthStates,bits);
         if (!depthState) {
             MTLDepthStencilDescriptor *d=[MTLDepthStencilDescriptor new];
             d.depthCompareFunction=control&2 ? (control>>4)&7 : MTLCompareFunctionAlways;
@@ -493,7 +495,8 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
             }
             depthState=[_device newDepthStencilStateWithDescriptor:d];
             if (!depthState) return g3DrawError(draw,__LINE__);
-            _depthStates[key]=depthState;
+            if (_depthStates.n>=1024) nvn_hm_clear(&_depthStates,g3DropPipeline);
+            nvn_hm_put(&_depthStates,bits,(__bridge_retained void *)depthState);
         }
     }
     if (!color && !depth) return g3DrawError(draw,__LINE__);
@@ -539,6 +542,8 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         batch.set=_replay.residency;
         batch.base=base;
         batch.secondary=secondary;
+        batch.targetView=target;
+        batch.secondView=second;
         batch.depth=depth;
         batch.format=format;
         batch.format2=second.pixelFormat;
@@ -635,9 +640,13 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     }
     if (![self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base] ||
         ![self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base]) return g3DrawError(draw,__LINE__);
-    [objects addObjectsFromArray:@[v,f,pipeline]];
-    if (depthState) [objects addObject:depthState];
+    // g3PrepareDraw invalidates both shadows for every new encoder.
+    // Keep every changed binding alive even if the lookup maps are flushed.
+    if (pipeline!=g_enc_pso) [objects addObject:pipeline];
+    if (depthState && depthState!=g_enc_dss) [objects addObject:depthState];
     if (!batch.encoder) {
+        [objects addObject:v];
+        [objects addObject:f];
         id<MTL4CommandBuffer> commands=_replay.commands;
         if (!commands) return g3DrawError(draw,__LINE__);
         if (base) {

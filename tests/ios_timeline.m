@@ -317,7 +317,15 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
 
     // The first Metal window crosses a 4 MiB boundary. The second window
     // starts there, so the same physical bytes can have two GPU addresses.
+    // Force replacement of a short mapped window before its flight retires.
+    G3Range small = [r guestRange:(uintptr_t)viewA bytes:2048];
+    CHECK(small.gpuAddress && small.contents);
     G3Range first = [r guestRange:(uintptr_t)viewA + 4 * MiB - 1024 bytes:3072];
+    G3Range reused = [r guestRange:(uintptr_t)viewB bytes:2048];
+    CHECK(first.gpuAddress && reused.gpuAddress == first.gpuAddress - (4 * MiB - 1024));
+    CHECK(small.gpuAddress != reused.gpuAddress);
+    memset(small.contents, 0x37, 2048);
+    CHECK(!memcmp(small.contents, reused.contents, 2048));
     G3Range second = [r guestRange:(uintptr_t)viewB + 4 * MiB bytes:2048];
     G3Range source = [r allocate:2048];
     G3Range result = [r allocate:2048];

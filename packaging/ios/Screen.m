@@ -60,7 +60,7 @@ static void requestDraw(MTKView *view) {
 @property(nonatomic,strong) id<MTL4RenderCommandEncoder> encoder;
 @property(nonatomic,strong) id<MTLResidencySet> set;
 @property(nonatomic,strong) NSMutableArray *objects;
-@property(nonatomic,strong) id<MTLTexture> base, secondary, depth;
+@property(nonatomic,strong) id<MTLTexture> base, secondary, depth, targetView, secondView;
 @property(nonatomic) MTLPixelFormat format, format2;
 @property(nonatomic) BOOL stencil;
 @property(nonatomic) unsigned draws;
@@ -89,7 +89,7 @@ typedef struct {
     G3MetalReplay *_replay;
     G3MetalPipelines *_pipelineCache;
     NSMapTable *_bindingPlans;
-    NSMutableDictionary<NSData *,id<MTLDepthStencilState>> *_depthStates;
+    nvn_hmap _depthStates;
     id<MTL4CommandQueue> _queue;
     id<MTLTexture> _texture;
     id<MTLRenderPipelineState> _pipeline;
@@ -142,6 +142,9 @@ typedef struct {
     nvn_hm_clear(&_programs,free);
     free(_programs.keys);
     free(_programs.vals);
+    nvn_hm_clear(&_depthStates,g3DropPipeline);
+    free(_depthStates.keys);
+    free(_depthStates.vals);
     nvn_hm_clear(&_drawPipelines,g3DropPipeline);
     free(_drawPipelines.keys);
     free(_drawPipelines.vals);
@@ -1278,7 +1281,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _materialImages = [NSCache new];
     _materialImages.totalCostLimit=192u*1024*1024;
 #endif
-    _depthStates = [NSMutableDictionary dictionary];
+    nvn_hm_init(&_depthStates,4*sizeof(uint32_t));
     _materialSamplers = [NSMutableDictionary dictionary];
     NSData *supplementData=nil;
 #ifdef GOW3_IOS_PLAY

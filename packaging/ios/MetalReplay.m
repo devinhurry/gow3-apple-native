@@ -2,6 +2,7 @@
 #import "MetalReplay.h"
 #import "Timeline.h"
 #include "Visibility.h"
+#include "third_party/nxnative/dm/gfx/nvn/nvn_hmap.h"
 #include <stdatomic.h>
 #import <sys/mman.h>
 #import <time.h>
@@ -72,6 +73,8 @@ extern uint64_t runtime_memory_metal_generation(void);
 @implementation G3Window
 @end
 
+static void dropWindow(void *object) { CFRelease(object); }
+
 @interface G3Occlusion : NSObject {
 @public
     G3Visibility counter;
@@ -102,7 +105,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     G3Flight *_slots[FlightCount], *_active;
     G3PhysicalIndex _index;
     NSMutableDictionary<id,G3Region *> *_regions;
-    NSMutableDictionary<NSNumber *,G3Window *> *_windows;
+    nvn_hmap _windows;  // physical base -> retained G3Window; only the PM4 worker mutates it
     uint64_t _wired;
 #if TARGET_OS_OSX
     ps4_gpumem_policy _memoryPolicy;
@@ -129,7 +132,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _queue=queue;
     _timeline=[[G3Timeline alloc] initWithDevice:device];
     if (!_timeline) return nil;
-    _windows=[NSMutableDictionary dictionary];
+    nvn_hm_init(&_windows,sizeof(uint64_t));
     _regions=[NSMutableDictionary dictionary];
     _profile=getenv("G3_METAL_STATS")!=NULL;
 #if TARGET_OS_OSX
@@ -409,6 +412,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     if (_arenaInitialized) pthread_mutex_destroy(&_arena.lock);
 #endif
     g3IndexDestroy(&_index);
+    nvn_hm_clear(&_windows,dropWindow);
+    free(_windows.keys);
+    free(_windows.vals);
 }
 
 - (void)forget:(id)key {
@@ -544,7 +550,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     if (fd<0) return (G3Range){0};
     uint64_t base=physical&~(uint64_t)(WindowBytes-1);
     NSUInteger offset=physical-base;
-    G3Window *window=_windows[@(base)];
+    G3Window *window=(__bridge G3Window *)nvn_hm_get(&_windows,&base);
     if (!window || offset+bytes>window.buffer.length) {
         NSUInteger span=(offset+bytes+WindowBytes-1)&~(NSUInteger)(WindowBytes-1);
         span=MIN(span,capacity-base);
@@ -556,23 +562,27 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         if (!window.buffer) { munmap(p,span); return (G3Range){0}; }
         if (!_index.capacity && !g3IndexInit(&_index,capacity)) return (G3Range){0};
         // Drop only cache references. The flight owns live window objects.
-        while (_windows[@(base)] || (_windows.count && _wired+span>(192u<<20))) {
-            NSNumber *key=@(base);
-            if (!_windows[key]) {
+        while (nvn_hm_get(&_windows,&base) || (_windows.n && _wired+span>(192u<<20))) {
+            uint64_t key=base;
+            if (!nvn_hm_get(&_windows,&key)) {
                 uint64_t oldest=UINT64_MAX;
-                for (NSNumber *candidate in _windows) if (_windows[candidate].fence<oldest) {
-                    oldest=_windows[candidate].fence; key=candidate;
+                for (uint32_t i=0;i<_windows.cap;i++) {
+                    G3Window *candidate=(__bridge G3Window *)_windows.vals[i];
+                    if (candidate && candidate.fence<oldest) {
+                        oldest=candidate.fence;
+                        key=candidate->span.lo;
+                    }
                 }
             }
-            G3Window *old=_windows[key];
+            G3Window *old=(__bridge_transfer G3Window *)nvn_hm_del(&_windows,&key);
+            if (!old) return (G3Range){0};
             g3IndexUpdate(&_index,&old->span,0);
             _wired-=old.buffer.length;
-            [_windows removeObjectForKey:key];
         }
         window->span=(G3Span){.lo=base,.hi=base+span,.kind=G3BufferRange};
         if (!g3IndexUpdate(&_index,&window->span,1)) return (G3Range){0};
         _wired+=span;
-        _windows[@(base)]=window;
+        nvn_hm_put(&_windows,&base,(__bridge_retained void *)window);
     }
     if (window.fence!=_active.fence) {
         [_active.residency addAllocation:window.buffer];
