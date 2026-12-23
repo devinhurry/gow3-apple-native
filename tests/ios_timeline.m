@@ -744,6 +744,94 @@ static BOOL visibilityPool(id<MTLDevice> device, id<MTLComputePipelineState> pip
     return YES;
 }
 
+// Exercise the same post stream used when a visibility-enabled pass is cut.
+// The GPU copies known sample counts into the query buffer, so this checks
+// actual GPU ordering and lifetime without relying on a particular rasterizer.
+static BOOL visibilityLongPass(id<MTLDevice> device,id<MTLComputePipelineState> pipeline) {
+    NSError *error=nil;
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    id<MTLSharedEvent> gate=[device newSharedEvent], prefix=[device newSharedEvent];
+    G3MetalReplay *r=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
+    const uint64_t samples[]={3,7,11,13};
+    id<MTLBuffer> source=[device newBufferWithBytes:samples length:sizeof(samples)
+                                           options:MTLResourceStorageModeShared];
+    G3VisibilityWatchdog *watch=[G3VisibilityWatchdog new], *notified=[G3VisibilityWatchdog new];
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    dispatch_source_t timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,
+        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0));
+    CHECK(queue && gate && prefix && r && source && watch && notified && done && timer);
+    dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC),DISPATCH_TIME_FOREVER,0);
+    dispatch_source_set_event_handler(timer,^{
+        @synchronized(gate) { atomic_store(&watch->fired,1); gate.signaledValue=2; }
+    });
+    dispatch_resume(timer);
+#define LONG_CHECK(expr) do { \
+    if (!(expr)) { \
+        gate.signaledValue=2; \
+        dispatch_source_cancel(timer); \
+        fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); \
+        return NO; \
+    } \
+} while (0)
+    uint64_t *counter=(uint64_t *)(viewA+0x80000);
+    uintptr_t query=(uintptr_t)viewB+0x80000;
+    memset(counter,0,128);
+    [queue waitForEvent:gate value:1];
+    LONG_CHECK([r begin:&error]);
+    unsigned first=UINT32_MAX;
+    id<MTLBuffer> slots=[r visibilityBufferFrom:&first];
+    LONG_CHECK(slots && first==0);
+    [r.residency addAllocation:source];
+    [r encoded:@[source]];
+    LONG_CHECK(encodeCopy(r,device,pipeline,source.gpuAddress,slots.gpuAddress,16));
+    LONG_CHECK([r visibility:slots from:0 count:1 event:query]);
+    LONG_CHECK([r visibility:slots from:1 count:1 event:0]);
+    LONG_CHECK([r consumeVisibility:2]);
+    id<MTL4CommandBuffer> before=r.commands;
+    [r breakPass:G3LongPass draws:64];
+    LONG_CHECK([r cutAfterEncoder] && r.commands!=before);
+    [queue signalEvent:prefix value:1];
+    [queue waitForEvent:gate value:2];
+
+    first=UINT32_MAX;
+    LONG_CHECK([r visibilityBufferFrom:&first]==slots && first==2);
+    LONG_CHECK(encodeCopy(r,device,pipeline,source.gpuAddress+16,slots.gpuAddress+16,16));
+    LONG_CHECK([r visibility:slots from:2 count:1 event:query+8]);
+    LONG_CHECK([r visibility:slots from:3 count:1 event:query+16]);
+    LONG_CHECK([r consumeVisibility:2]);
+    [r onCompletion:^BOOL{
+        atomic_fetch_add(&notified->fired,1);
+        dispatch_semaphore_signal(done);
+        return YES;
+    }];
+    LONG_CHECK([r submit:NO error:&error] && !r.commands);
+    LONG_CHECK(!counter[0] && !counter[1] && !counter[2] && !atomic_load(&notified->fired));
+    @synchronized(gate) { if (!atomic_load(&watch->fired)) gate.signaledValue=1; }
+    uint64_t deadline=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)+3ull*NSEC_PER_SEC;
+    while (prefix.signaledValue<1 && clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)<deadline) usleep(1000);
+    LONG_CHECK(prefix.signaledValue==1 && !atomic_load(&watch->fired));
+    LONG_CHECK(((uint64_t *)slots.contents)[0]==3 && ((uint64_t *)slots.contents)[1]==7);
+    LONG_CHECK(!counter[0] && !counter[1] && !counter[2] && !atomic_load(&notified->fired));
+    gate.signaledValue=2;
+    // No new submission or replay polling is needed for the callback.
+    LONG_CHECK(!dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)));
+    LONG_CHECK(atomic_load(&notified->fired)==1 && !atomic_load(&watch->fired));
+    LONG_CHECK(counter[0]==((1ull<<63)|3) && counter[1]==((1ull<<63)|21) &&
+               counter[2]==((1ull<<63)|34));
+    for (unsigned i=3;i<16;i++) LONG_CHECK(counter[i]==(1ull<<63));
+    LONG_CHECK([r submit:YES error:&error]); // wait only; no active command buffer
+    LONG_CHECK([r begin:&error]);
+    first=UINT32_MAX;
+    id<MTLBuffer> recycled=[r visibilityBufferFrom:&first];
+    LONG_CHECK(recycled==slots && first==0 && visibilityBytes(recycled,0));
+    LONG_CHECK([r submit:YES error:&error]);
+    LONG_CHECK(atomic_load(&notified->fired)==1 && !atomic_load(&watch->fired));
+    dispatch_source_cancel(timer);
+#undef LONG_CHECK
+    puts("GPU long-pass visibility: segmented ZPASS, no-next-submit notification and recycling verified");
+    return YES;
+}
+
 // Hold a real Metal 4 command buffer, retarget the guest VA while the GPU
 // is stopped, then check the completion writes to the original physical page.
 // The next action models the EOP that makes that write observable.
@@ -773,6 +861,15 @@ static BOOL segmentLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pi
     CHECK(!g3EnoughDraws(&draw,2));
     words[3]=0xc0012700; // short indexed draw
     CHECK(!g3EnoughDraws(&draw,2));
+    uint32_t queryWords[]={0xc0012d00,3,2,0xc0024600,0x139,0x1000,0,0xc0012d00,4,2};
+    draw.following=queryWords;
+    draw.remaining=10;
+    CHECK(!g3EnoughDraws(&draw,2));
+    draw.samples_passed=1;
+    CHECK(g3EnoughDraws(&draw,2));
+    queryWords[4]=0x138;
+    CHECK(!g3EnoughDraws(&draw,2));
+    draw.samples_passed=0;
     uint32_t span[8200];
     for (unsigned k=0;k<8200;k++) span[k]=0x80000000;
     memcpy(span+8193,words,12);
@@ -1165,7 +1262,8 @@ int main(int argc, const char **argv) {
 #if TARGET_OS_OSX
         if (!exposurePost(device) || !segmentLifetime(device,pipeline) ||
             !predicateOrder(device,pipeline) || !predicateRemap(device) ||
-            !visibilityPool(device,pipeline) || !zeroVertices(device,pipeline)) return 1;
+            !visibilityPool(device,pipeline) || !visibilityLongPass(device,pipeline) ||
+            !zeroVertices(device,pipeline)) return 1;
 #endif
         if (atomic_load(&stopCalls)) return 1;
         munmap(viewA, ViewBytes);

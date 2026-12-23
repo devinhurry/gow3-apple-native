@@ -23,6 +23,12 @@ static inline int g3InspectPass(const G3Draw *d,unsigned minimum,G3Lookahead *re
                 reason->draws=++draws;
                 if (draws>=minimum) return 1;
                 break;
+            case 0x46:
+                // The live decoder records these ZPASS snapshots on the
+                // submission timeline. Lookahead never reads their counters.
+                if (!d->samples_passed || n!=4 || q[1]!=0x139) return 0;
+                ++ops;
+                break;
             case 0x20:
                 // SET_PREDICATION is not an attachment change. Count
                 // potential draws only. The real decoder still waits on

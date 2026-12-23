@@ -423,7 +423,11 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
             count:batch.draws-batch->counted event:0]) return NO;
     [_replay encoded:batch.objects];
 #if TARGET_OS_OSX
-    if (!_pendingDepth && batch.visibility && !_strictWaits) return [_replay sealVisibility:error];
+    // A long-pass cut continues the same query, arena and queue generation.
+    // Keep its partial counts in the ordered post stream. Only a real pass
+    // boundary may publish the pending ZPASS words to the guest.
+    if (!_pendingDepth && batch.visibility && !_strictWaits && reason!=G3LongPass)
+        return [_replay sealVisibility:error];
     if (!_pendingDepth && ![_replay cutAfterEncoder]) return NO;
 #endif
     return YES;
@@ -617,7 +621,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     // nxnative pass_split_try: only store and reopen a live pass when the
     // queue is idle and enough draws remain to cover the extra store/load.
     // The PM4 scanner cannot look through as-yet-unfetched indirect chunks.
-    if (_pass && !_pass->skipSplit && !_pass.visibility && !_pendingDepth) {
+    if (_pass && !_pass->skipSplit && (!_pass.visibility || !_strictWaits) && !_pendingDepth) {
         unsigned n=[_replay splitThreshold:_pass.draws splits:_pass->splits];
         if (n) {
             G3Lookahead stop;
