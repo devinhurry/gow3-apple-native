@@ -6,12 +6,11 @@ A recoverable producer must own a paused operation and supply a valid resume
 callback. No recovery is inferred from a label. Choosing a new image after a
 preflight error remains a separate launcher action.
 
-Copy places only the report on the pasteboard; Export writes that same UTF-8
-text under Documents/ErrorReports in the game folder in Files, only on a tap.
-It never uploads. Report includes build, allowlisted host reason and, for
+Copy places only the report on the pasteboard. Export shares that same UTF-8
+text file using the native iOS share sheet (including Save to Files).
+The app never sends automatically, and removes its temp copy after the share sheet closes. Report includes build, allowlisted host reason and, for
 rejected shader layouts, stage/program IDs and known cause. Unknown host
-strings do not become public error details. Repeated taps for one report reuse
-its file; different reports do not overwrite one another.
+strings do not become public error details.
 
 Air validation: App.m, Screen.m and MobileLog.c compiled for arm64 iOS 26.
 test_ios_mobile_log.py covers redaction, first failure per stage, reset and

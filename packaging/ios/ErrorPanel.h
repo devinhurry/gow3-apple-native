@@ -25,19 +25,40 @@
     G3Issue *_pending, *_shown;
     UIAlertController *_alert;
     NSString *_lastTerminal, *_feedback;
-    NSURL *_file;
+    G3Issue *_share;
     BOOL _waiting;
 }
 - (void)beginAttempt { _lastTerminal=nil; }
-- (void)exportIssue:(G3Issue *)issue {
-    NSURL *docs=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL *dir=[docs URLByAppendingPathComponent:@"ErrorReports" isDirectory:YES];
-    if(!docs || ![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
-        _feedback=@"无法导出，请复制错误。"; return;
+- (void)shareIssue:(G3Issue *)issue from:(UIViewController *)owner {
+    NSURL *dir=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+    NSURL *file=[dir URLByAppendingPathComponent:@"GOW3-error.txt"];
+    NSFileManager *fm=NSFileManager.defaultManager;
+    if(![fm createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:nil]) {
+        _feedback=@"无法导出，请复制错误。"; _pending=issue; [self pump]; return;
     }
-    if(!_file) _file=[dir URLByAppendingPathComponent:[NSString stringWithFormat:@"GOW3-%@.txt",NSUUID.UUID.UUIDString]];
-    _feedback=[issue.text writeToURL:_file atomically:YES encoding:NSUTF8StringEncoding error:nil]
-        ? @"已导出到「文件」→ 游戏目录 → ErrorReports" : @"无法导出，请复制错误。";
+    if(![issue.text writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+        [fm removeItemAtURL:dir error:nil];
+        _feedback=@"无法导出，请复制错误。"; _pending=issue; [self pump]; return;
+    }
+    UIActivityViewController *sheet=[[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+    sheet.popoverPresentationController.sourceView=owner.view;
+    CGRect bounds=owner.view.bounds;
+    sheet.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(bounds),CGRectGetMidY(bounds),1,1);
+    sheet.popoverPresentationController.permittedArrowDirections=0;
+    __weak G3IssuePresenter *weak=self;
+    sheet.completionWithItemsHandler=^(UIActivityType activity,BOOL complete,NSArray *items,NSError *error) {
+        [fm removeItemAtURL:dir error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            G3IssuePresenter *p=weak;
+            if(!p)return;
+            if(!p->_pending && (!p->_lastTerminal || [p->_lastTerminal isEqual:issue.text])) {
+                p->_pending=issue;
+                if(error) p->_feedback=@"无法导出，请复制错误。";
+            }
+            [p pump];
+        });
+    };
+    [owner presentViewController:sheet animated:YES completion:nil];
 }
 - (void)finish:(G3Issue *)issue action:(unsigned)action {
     if(_shown!=issue) return;
@@ -47,8 +68,8 @@
     dispatch_block_t resume=nil;
     if(action==1 || action==2) {
         if(action==1){ UIPasteboard.generalPasteboard.string=issue.text; _feedback=@"已复制错误"; }
-        else [self exportIssue:issue];
-        _pending=issue;
+        if(action==1) _pending=issue;
+        else _share=issue;
     } else {
         if(action==3 && !_lastTerminal) resume=issue.continuation;
         issue.continuation=nil;
@@ -59,7 +80,7 @@
 - (void)pump {
     NSAssert(NSThread.isMainThread,@"Error UI on main only");
     UIViewController *owner=self.owner;
-    if(!_pending || _alert || !owner.viewIfLoaded.window || owner.view.window.windowScene.activationState!=UISceneActivationStateForegroundActive) return;
+    if((!_pending && !_share) || _alert || !owner.viewIfLoaded.window || owner.view.window.windowScene.activationState!=UISceneActivationStateForegroundActive) return;
     if(owner.presentedViewController || owner.transitionCoordinator) {
         if(!_waiting) {
             _waiting=YES; __weak G3IssuePresenter *weak=self;
@@ -69,6 +90,7 @@
         }
         return;
     }
+    if(_share) { G3Issue *issue=_share; _share=nil; [self shareIssue:issue from:owner]; return; }
     G3Issue *issue=_pending; _shown=issue; _pending=nil;
     NSString *message=issue.text;
     if(message.length>250) {
@@ -96,6 +118,6 @@
             [old dismissViewControllerAnimated:NO completion:nil];
         }
     } else if (_lastTerminal || _pending || _alert) return;
-    _file=nil; _feedback=nil; _pending=issue; [self pump];
+    _share=nil; _feedback=nil; _pending=issue; [self pump];
 }
 @end

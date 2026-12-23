@@ -45,10 +45,23 @@ static UIAlertAction *action(UIAlertController *alert, NSString *label) {
                     MUST([copy.message containsString:@"已复制错误"]);
                     [copy dismissViewControllerAnimated:NO completion:^{
                         [p finish:issue action:2];
-                        NSURL *file=[p valueForKey:@"file"];
-                        MUST([[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] isEqual:issue.text]);
+                        later(1,^{
+                        UIActivityViewController *sheet=(id)root.presentedViewController;
+                        MUST([sheet isKindOfClass:UIActivityViewController.class]);
+                        NSArray *dirs=[NSFileManager.defaultManager contentsOfDirectoryAtURL:[NSURL fileURLWithPath:NSTemporaryDirectory()] includingPropertiesForKeys:nil options:0 error:nil];
+                        NSURL *found=nil;
+                        for(NSURL *dir in dirs) {
+                            NSURL *file=[dir URLByAppendingPathComponent:@"GOW3-error.txt"];
+                            if([[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] isEqual:issue.text]) found=file;
+                        }
+                        MUST(found);
+                        [sheet dismissViewControllerAnimated:NO completion:^{
+                        sheet.completionWithItemsHandler(nil,NO,nil,nil);
+                        MUST(![NSFileManager.defaultManager fileExistsAtPath:found.path]);
                         NSString *path=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/ui-result.txt"];
                         MUST([@"PASS native alert" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+                        }];
+                        });
                     }];
                 });
             }];
