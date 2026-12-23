@@ -18,7 +18,7 @@ static inline void *g3RangeGrow(void *p,size_t n,const char *label) {
 
 // One worker and one table, indexed by physical offset. Objects are stable
 // through removal. Using a physical address as the key would lose aliases.
-enum { G3BufferRange=1, G3ImageRange, G3TargetRange };
+enum { G3BufferRange=1, G3ImageRange, G3TargetRange, G3WritebackRange };
 typedef struct {
     uint64_t lo,hi,lastRead,lastWrite,version,visit;
     uintptr_t guest;

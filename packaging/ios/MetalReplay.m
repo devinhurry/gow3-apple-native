@@ -37,7 +37,17 @@ enum { FlightCount = TARGET_OS_OSX ? G3PostCount : 3, EncodersPerSegment = 48, P
 
 // Like nxnative's submission ring, each slot owns the allocator, argument
 // storage and deferred CPU effects until the queue reports completion.
-@interface G3Flight : NSObject
+@interface G3Flight : NSObject {
+@public
+#if TARGET_OS_OSX
+    // Small completion writes use the same physical range index as textures
+    // and buffers. Overflow and remapping force a conservative wait.
+    G3Span writes[32];
+    unsigned writeCount;
+    uint64_t mapping;
+    BOOL untracked, usesVA;
+#endif
+}
 @property(nonatomic,strong) id<MTL4CommandAllocator> allocator;
 @property(nonatomic,strong) id<MTL4CommandBuffer> commands;
 @property(nonatomic,strong) id<MTLResidencySet> residency;
@@ -229,6 +239,10 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 #if TARGET_OS_OSX
     // A later submission can share this allocator. Only the allocator
     // selector may reset it after the *last* borrower has completed.
+    for (unsigned i=0;i<f->writeCount;i++) g3IndexUpdate(&_index,&f->writes[i],0);
+    f->writeCount=0;
+    f->mapping=0;
+    f->untracked=f->usesVA=NO;
     f.allocator=nil;
     _slots[_retired%FlightCount]=nil;
     [_freeFlights addObject:f];
@@ -317,6 +331,40 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 - (void)onCompletion:(G3PostAction)action {
     [_active.post addObject:[action copy]];
 }
+
+#if TARGET_OS_OSX
+- (void)pendingWrite:(uint64_t)lo bytes:(NSUInteger)length flight:(G3Flight *)f {
+    if (f->writeCount==sizeof(f->writes)/sizeof(*f->writes)) { f->untracked=YES; return; }
+    G3Span *span=&f->writes[f->writeCount];
+    *span=(G3Span){.lo=lo,.hi=lo+length,.lastWrite=f.fence,.kind=G3WritebackRange};
+    if (g3IndexUpdate(&_index,span,1)) ++f->writeCount;
+    else f->untracked=YES;
+}
+- (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason
+    write:(uintptr_t)address bytes:(NSUInteger)bytes error:(NSError **)error {
+    uint64_t gen=runtime_memory_metal_generation();
+    if (![self afterGPU:action defer:defer reason:reason error:error]) return NO;
+    if (!bytes) return YES;
+    // The CP is serial. An appended action can already be fully published.
+    // Label writes follow their guest VA at publication; a mapping change
+    // after scheduling must therefore invalidate a previously negative hit.
+    uint64_t sequence=_issued+!!_active;
+    if (sequence<=_timeline.done) return YES;
+    G3Flight *f=_slots[(sequence-1)%FlightCount];
+    uint64_t lo,cap;
+    if (!f || f.fence!=sequence) return NO;
+    if ((gen&1) || (f->usesVA && gen!=f->mapping) ||
+        runtime_memory_metal_window(address,bytes,&lo,&cap)<0 ||
+        (!_index.capacity && !g3IndexInit(&_index,cap))) {
+        f->untracked=YES;
+        return YES;
+    }
+    f->mapping=gen;
+    f->usesVA=YES;
+    [self pendingWrite:lo bytes:bytes flight:f];
+    return YES;
+}
+#endif
 
 - (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason error:(NSError **)error {
 #if TARGET_OS_OSX
@@ -449,9 +497,12 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 #endif
     // A WAIT_REG_MEM can follow an already sealed EOP. Attribute the
     // stall to the consumer independently of which packet caused a commit.
-    if (wait && _retired<_issued) {
-        uint64_t start=_profile && _timeline.done<_issued ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
-        if (![self waitFor:_issued error:error]) return NO;
+    return !wait || [self waitResult:_issued reason:reason error:error];
+}
+- (BOOL)waitResult:(uint64_t)fence reason:(G3Reason)reason error:(NSError **)error {
+    if (_retired<fence) {
+        uint64_t start=_profile && _timeline.done<fence ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+        if (![self waitFor:fence error:error]) return NO;
         if (start) {
             ++_waitResult;
             ++_waitCount[reason];
@@ -614,6 +665,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         return;
     }
     g3IndexVisit(&_index,lo,bytes,^(G3Span *r) {
+        if (r->kind==G3WritebackRange) return;
         r->lastWrite=sequence;
         r->version++;
     });
@@ -683,25 +735,49 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 // PS4 Native OcclEventDone. Track the physical extent conservatively for
 // all pending generations. A predicate must see both words on every backend,
 // including writes through an alias from a preceding command buffer.
-- (BOOL)pendingVisibility:(uintptr_t)address {
-    uint64_t done=_timeline.done,lo=0,capacity;
-    BOOL resolved=NO;
-    for (uint64_t seq=MAX(done,_retired)+1;seq<=_issued+!!_active;seq++) {
-        G3Flight *f=_slots[(seq-1)%FlightCount];
-        if (!f.queryHi || f.fence<=done) continue;
-        if (!resolved && runtime_memory_metal_window(address,128,&lo,&capacity)<0) return YES;
-        resolved=YES;
-        if (lo<f.queryHi && lo+128>f.queryLo) {
+- (uint64_t)predicateFence:(uintptr_t)address {
+    // nxnative rc_commit / rc_find order conditional reads by producer.
+    // All 8 PS4 backend counter pairs must have landed before the CPU read.
+    uint64_t done=_timeline.done,latest=_issued+!!_active,lo,cap;
+    if (latest<=done) return 0;
+    if (runtime_memory_metal_window(address,128,&lo,&cap)<0) return latest;
 #if TARGET_OS_OSX
-            if (_profile && _allocatorFrame%60==0)
-                printf("Metal 4 predicate at %llu jobs: active=%d, trailing=%llu, segment draws=%llu, encoders=%lu\n",
-                       (uint64_t)_allocatorFrame,f==_active,_issued+!!_active-seq,_cut.draws,_active.encoders);
+    __block uint64_t write=0;
+    g3IndexVisit(&_index,lo,128,^(G3Span *r) {
+        if (r->kind==G3WritebackRange && r->lastWrite>write) write=r->lastWrite;
+    });
+    uint64_t gen=runtime_memory_metal_generation();
 #endif
-            return YES;
-        }
+    for (uint64_t seq=latest;seq>done;--seq) {
+        G3Flight *f=_slots[(seq-1)%FlightCount];
+        if (!f || f.fence!=seq) return latest;
+#if TARGET_OS_OSX
+        if (f->untracked || (f->usesVA && f->mapping!=gen) || write==seq) return seq;
+#endif
+        if (f.queryHi && lo<f.queryHi && lo+128>f.queryLo) return seq;
     }
-    return NO;
+    return 0;
 }
+- (BOOL)pendingVisibility:(uintptr_t)address { return [self predicateFence:address]!=0; }
+#if TARGET_OS_OSX
+- (BOOL)waitPredicate:(uintptr_t)address needsSeal:(BOOL *)seal error:(NSError **)error {
+    *seal=NO;
+    if (_timeline.failed) return [_timeline wait:_issued timeoutMS:0 error:error];
+    uint64_t producer=[self predicateFence:address];
+    if (!producer) return YES;
+    if (_profile && _allocatorFrame%60==0)
+        printf("Metal 4 predicate at %llu jobs: active=%d, trailing=%llu, segment draws=%llu, encoders=%lu\n",
+               (uint64_t)_allocatorFrame,producer>_issued,_issued+!!_active-producer,_cut.draws,_active.encoders);
+    if (producer>_issued) { *seal=YES; return YES; }
+    return [self waitResult:producer reason:G3Predicate error:error];
+}
+- (BOOL)sealVisibility:(NSError **)error {
+    // Keep partial counts in the ordered post stream. A later predicate can
+    // now wait for just this query group without closing a newer encoder.
+    if (!_active.queryHi) return [self cutAfterEncoder];
+    return [self submit:NO reason:G3Query error:error] && [self begin:error];
+}
+#endif
 
 - (BOOL)visibility:(id<MTLBuffer>)slots from:(unsigned)first count:(unsigned)count event:(uintptr_t)address {
     if (!_active || (count && ((uint64_t)first+count>slots.length/8 || !slots.contents))) return NO;
@@ -758,7 +834,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     [copy endEncoding];
     [self encoded:@[source,staged]];
     uint64_t sequence=_active.fence;
+    [self pendingWrite:offset bytes:4 flight:_active];
     g3IndexVisit(&_index,offset,4,^(G3Span *s) {
+        if (s->kind==G3WritebackRange) return;
         s->lastWrite=sequence;
         if (s->kind!=G3BufferRange && !(s->kind==G3TargetRange && s->guest==address &&
                                       s->lo==offset && s->hi==offset+4)) ++s->version;

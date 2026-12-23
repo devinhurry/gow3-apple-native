@@ -45,6 +45,10 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 - (BOOL)valid:(id)key;
 #if TARGET_OS_OSX
 - (void)advanceFrame;
+- (BOOL)sealVisibility:(NSError **)error;
+- (BOOL)waitPredicate:(uintptr_t)address needsSeal:(BOOL *)seal error:(NSError **)error;
+- (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason
+    write:(uintptr_t)address bytes:(NSUInteger)bytes error:(NSError **)error;
 - (BOOL)cutAfterEncoder;
 - (unsigned)splitThreshold:(unsigned)draws splits:(unsigned)splits;
 - (BOOL)mirrorExposure:(id<MTLTexture>)source address:(uintptr_t)address;

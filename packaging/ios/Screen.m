@@ -1189,7 +1189,14 @@ static int queryGuest(void *context,uintptr_t address,int predicate) {
         G3Screen *screen=(__bridge G3Screen *)context;
         G3MetalReplay *replay=screen->_replay;
         if (predicate) {
+#if TARGET_OS_OSX
+            BOOL seal=NO;
+            NSError *error=nil;
+            if (![replay waitPredicate:address needsSeal:&seal error:&error]) return 0;
+            if (!seal) return 1;
+#else
             if (![replay pendingVisibility:address]) return 1;
+#endif
             return finishGeometry(context,G3_PREDICATE);
         }
         NSError *error=nil;
@@ -1226,7 +1233,12 @@ static int releaseGuest(void *context,G3Release event) {
 #if TARGET_OS_OSX
         if (!event.interrupt && !screen->_strictWaits) deferred=YES;
 #endif
+#if TARGET_OS_OSX
+        if ([replay afterGPU:publish defer:deferred reason:reason write:event.address
+              bytes:!event.source ? 0 : event.source==1 ? 4 : 8 error:&error]) return 1;
+#else
         if ([replay afterGPU:publish defer:deferred reason:reason error:&error]) return 1;
+#endif
         g3_pending_label(event.address,event.value,event.source,0);
         return 0;
     }
