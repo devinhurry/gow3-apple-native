@@ -24,3 +24,16 @@ deduplication, a recoverable fixture's one-shot continuation and invalidation
 of a stale Continue button by a terminal failure. Its success marker in its
 own Documents is 'PASS 2'. No changes to game saves, assets, cache or physical
 device were required. No physical game/IPA regression or FPS claim.
+
+## App log and the native crash report
+
+Like nxnative's iOS entry point, GOW3 keeps Documents/log.txt and
+Documents/log.prev.txt (previous launch or size rollover). GOW3 forwards
+known stdout/stderr categories, not raw text. An uncaught Objective-C
+exception adds a fixed, best-effort marker if the logger is available and
+not busy; exception messages and Apple stack traces stay out of the app
+log. The app chains any prior exception handler. It installs no POSIX
+signal handler and does not catch or suppress native crashes. An AGX C
+assert/SIGABRT, jetsam, SIGKILL, or abrupt shutdown may leave only the
+last successfully written breadcrumb. In that case use the Apple .ips
+crash/termination report alongside log.txt (log.prev.txt after next launch).

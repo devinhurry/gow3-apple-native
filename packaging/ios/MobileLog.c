@@ -84,6 +84,14 @@ void g3_mobile_log_summary(const char *line) {
     pthread_mutex_unlock(&lock);
 }
 
+void g3_mobile_log_uncaught_objc(void) {
+    // Avoid deadlocking if the failure interrupted logging itself. Do not
+    // touch stdio buffers, exception objects or the native crash reporter.
+    if (pthread_mutex_trylock(&lock)!=0) return;
+    writeMessage("fatal-objc-uncaught see-system-crash-report");
+    pthread_mutex_unlock(&lock);
+}
+
 void g3_mobile_log(const char *format,...) {
     char message[400];
     va_list args;

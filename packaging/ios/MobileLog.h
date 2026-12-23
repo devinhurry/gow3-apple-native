@@ -8,6 +8,8 @@
 bool g3_mobile_log_start(const char *documents);
 bool g3_mobile_log_capture_stdio(void);
 void g3_mobile_log_flush(void);
+// Best effort only, called for uncaught Objective-C exceptions, not from signals.
+void g3_mobile_log_uncaught_objc(void);
 // Public report fields are produced only from known host enums and shader IDs.
 const char *g3_mobile_known_stop(const char *reason);
 void g3_mobile_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail);

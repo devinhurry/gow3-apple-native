@@ -626,6 +626,12 @@ static void mobileUncaughtException(NSException *exception) {
     if (previousExceptionHandler) previousExceptionHandler(exception);
 }
 
+static NSUncaughtExceptionHandler *g3PreviousExceptionHandler;
+static void g3UncaughtException(NSException *exception) {
+    g3_mobile_log_uncaught_objc();
+    if (g3PreviousExceptionHandler) g3PreviousExceptionHandler(exception);
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         g_t0_ns=g3NxNow();
@@ -638,6 +644,8 @@ int main(int argc, char **argv) {
         if (directoryReady && g3_mobile_log_start(docs.fileSystemRepresentation)) {
             // Like nxnative, rotate and route the standard console before
             // UIKit, asset probing, starting the guest or creating Metal.
+            g3PreviousExceptionHandler=NSGetUncaughtExceptionHandler();
+            NSSetUncaughtExceptionHandler(g3UncaughtException);
             BOOL consoleReady=g3_mobile_log_capture_stdio();
             previousExceptionHandler=NSGetUncaughtExceptionHandler();
             NSSetUncaughtExceptionHandler(mobileUncaughtException);

@@ -29,6 +29,7 @@ class MobileRunLog(unittest.TestCase):
             self.assertEqual(started.returncode, 0, started.stderr)
             self.assertIn(b"system-crash-channel\n", started.stderr)
             first = active.read_text()
+            self.assertEqual(first.count("fatal-objc-uncaught see-system-crash-report"), 1)
             self.assertEqual(previous.read_text(), "old session\n")
             ordered = ("launch fixture", "stdout video-out targets=3 width=1280 height=720",
                        "stderr gnm-unsupported opcode=0x50 packetOffset=16", "guest-stop reason=GNM WAIT_REG_MEM",

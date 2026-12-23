@@ -9,6 +9,7 @@
 
 int main(int argc,char **argv) {
     assert(argc==3 && g3_mobile_log_start(argv[1]));
+    g3_mobile_log_uncaught_objc();
     char report[192], tiny[2];
     g3_mobile_shader_reset();
     g3_mobile_shader_failure(false,42,"missing-program",NULL);
