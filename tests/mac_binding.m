@@ -17,6 +17,9 @@ static uint8_t guestWide[65536];
 static uint64_t bound[2][32];
 static unsigned imageCalls, samplerCalls;
 static __unsafe_unretained id<MTL4ArgumentTable> g_vt;
+void g3TextureProbeBytes(G3TextureDrawProbe *probe,const void *data,size_t size) {
+    (void)probe; (void)data; (void)size; abort(); // regular binding must not execute the diagnostic
+}
 
 static BOOL g3Read(uintptr_t address,void *out,size_t length) {
     if (address==0x80000 && length<=sizeof(guestWide)) {
@@ -104,7 +107,7 @@ static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line
 - (void)newPass { g3UniformBegin(&_uniform); memset(_cached,0,sizeof(_cached)); }
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
-    return [self bindStage:stage plan:plan table:table objects:objects set:set output:base cached:&_cached[table!=g_vt]];
+    return [self bindStage:stage plan:plan table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] probe:NULL];
 }
 - (BOOL)plansForPipeline:(id<MTLRenderPipelineState>)pipeline out:(NSArray **)out {
     const void *draw=NULL;

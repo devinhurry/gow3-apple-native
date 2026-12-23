@@ -23,5 +23,7 @@ class TextureUsageUpgrade(unittest.TestCase):
             if r.returncode==77:
                 self.skipTest("Metal 4 and Apple5 required")
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)
-            self.assertIn("7 no-publication faults; 6 exact mip/slice readbacks; held GPU gate",r.stdout)
+            self.assertIn("7 no-publication faults; 6 exact mip/slice readbacks",r.stdout)
+            self.assertIn("R32Uint new and unchanged old generations in one encoder",r.stdout)
+            self.assertIn("held GPU gate and completion without later submission",r.stdout)
             self.assertNotIn("Validation Error",r.stderr)
