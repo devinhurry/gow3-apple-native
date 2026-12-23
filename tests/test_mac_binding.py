@@ -84,7 +84,7 @@ class MacBindingPlan(unittest.TestCase):
             stage = between(source, "typedef struct {\n    uint32_t descriptors[192];", "static inline BOOL g3LayoutRead(")
             method = between(source, "static BOOL g3BindError(", "static MTLStencilDescriptor *g3Stencil(")
             cache = between(source, "    if (!_bindingPlans) _bindingPlans=",
-                            "#if TARGET_OS_IOS\n    g3IndexedDiagnostic=")
+                            "#if TARGET_OS_IOS\n    g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,0,")
             (temp / "BindingStage.inc").write_text(address + stage)
             (temp / "BindingMethod.inc").write_text(method)
             (temp / "BindingCache.inc").write_text(cache)
