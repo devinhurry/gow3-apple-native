@@ -622,13 +622,12 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
 #if G3_TRACK_GUEST_EOP
         G3Screen *screen=(__bridge G3Screen *)context;
         G3ObservedWriter w=screen->_eopSnapshots ? g3ScanoutForSlot(index) : (G3ObservedWriter){0};
-        G3EopSnapshot *read=[screen->_eopSnapshots claim:w];
-        screen->_readingEop=read;
+        G3EopSnapshot *read=screen->_readingEop;
 #endif
         G3FlipResult result = [(__bridge G3Screen *)context scanout:index deadline:deadline error:&error];
 #if G3_TRACK_GUEST_EOP
         if (screen->_eopSnapshots) {
-            [screen->_eopSnapshots releaseRead:read key:w.snapshot ok:result!=G3_FLIP_FAILED];
+            [screen->_eopSnapshots releaseRead:read key:read ? read->writer.snapshot : 0 ok:result!=G3_FLIP_FAILED];
             screen->_readingEop=nil;
             fprintf(stderr,"G3 EOP snapshot job=%llu key=%llu slot=%d used=%d ok=%d\n",
                 (unsigned long long)w.job,(unsigned long long)w.snapshot,index,read!=nil,result!=G3_FLIP_FAILED);
@@ -638,6 +637,17 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         return result;
     }
 }
+
+#if G3_TRACK_GUEST_EOP
+int g3BorrowEopForCopy(const G3Display *sink,int slot) {
+    if (!sink || sink->flip!=flip) return -1;
+    G3Screen *screen=(__bridge G3Screen *)sink->context;
+    if (!screen->_eopSnapshots) return -1;
+    G3ObservedWriter w=g3ScanoutForSlot(slot);
+    screen->_readingEop=[screen->_eopSnapshots claim:w];
+    return screen->_readingEop!=nil;
+}
+#endif
 
 - (BOOL)prepareImage:(const G3Draw *)draw {
     if (!_sampler) {
@@ -1652,7 +1662,10 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #if G3_TRACK_GUEST_EOP
     BOOL snapshots=g3RenderFlag("G3_EOP_SNAPSHOT");
     g3ConfigureEopTrace(snapshots || g3RenderFlag("G3_EOP_TRACE"));
-    if (snapshots && g3EopTraceEnabled) _eopSnapshots=[G3EopSnapshots new];
+    if (snapshots && g3EopTraceEnabled) {
+        _eopSnapshots=[G3EopSnapshots new];
+        if (_eopSnapshots) self.orderedPresentationSink=YES;
+    }
 #endif
     if (!_queue) return NO;
     _catalog = _recipes = assets[@"recipes"];

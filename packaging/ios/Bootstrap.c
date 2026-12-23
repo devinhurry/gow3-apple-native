@@ -286,6 +286,9 @@ typedef struct { int index; int64_t arg; uint64_t first;
 #endif
 } Flip;
 
+#if G3_TRACK_GUEST_EOP
+extern int g3BorrowEopForCopy(const G3Display *,int) __attribute__((weak_import));
+#endif
 static void scanout_frame(void *opaque) {
     Flip request=*(Flip *)opaque;
     free(opaque);
@@ -303,6 +306,14 @@ static void scanout_frame(void *opaque) {
     // A ring slot can receive the GPU copy before the target refresh.
     // The consumer must not see that slot or a flip event until the beat.
     uint64_t deadline=ns && !display.preview && display.delayedCopyPublication ? beat.target : 0;
+#if G3_TRACK_GUEST_EOP
+    if (!display.preview && g3EopTraceEnabled && g3BorrowEopForCopy) {
+        g3ScanoutWitness(request.observed);
+        // -1 means the original sink. With snapshots, overlap only on a
+        // successfully claimed immutable texture. Fallback keeps old pacing.
+        if (!g3BorrowEopForCopy(&display,request.index)) deadline=0;
+    }
+#endif
     if (ns && !deadline) {
         struct timespec period={0,(long)ns};
         nanosleep(&period,NULL);
@@ -324,9 +335,6 @@ static void scanout_frame(void *opaque) {
             (unsigned long long)retired,(unsigned long long)open);
 #undef G3_EOP_LOG
     }
-#endif
-#if G3_TRACK_GUEST_EOP
-    if (g3EopTraceEnabled) g3ScanoutWitness(request.observed);
 #endif
     G3FlipResult frame=display.flip ? display.flip(display.context,request.index,deadline) : G3_FLIP_FAILED;
 #if G3_TRACK_GUEST_EOP
