@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "../packaging/ios/GameFPS.h"
+#include <assert.h>
+int main(void) {
+    _Atomic(unsigned) slots=0;
+    slots|=1u<<1; slots|=1u<<1; slots|=1u<<15;
+    assert(!g3TakeRenderedSlot(&slots,-1) && !g3TakeRenderedSlot(&slots,16));
+    assert(!g3TakeRenderedSlot(&slots,0));
+    assert(g3TakeRenderedSlot(&slots,1) && !g3TakeRenderedSlot(&slots,1));
+    assert(g3TakeRenderedSlot(&slots,15) && !slots);
+    G3FPSSample prev={150,10};
+    assert(g3GameFPS(&prev,210,11)==60);
+    assert(g3GameFPS(&prev,210,12)==0); // redraws or a stalled game
+    assert(g3GameFPS(&prev,240,13.5)==20); // delayed UI timer
+    assert(g3GameFPS(&prev,241,13.5)<0);
+    assert(g3GameFPS(&prev,240,15)<0);
+}

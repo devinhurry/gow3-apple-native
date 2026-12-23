@@ -106,3 +106,9 @@ python3.12 -B packaging/ios/sign_play.py --root "$OUT" \
 
 The signed file is `$OUT/iOS-Play/GOW3-CUSA01740-Device.ipa`. Keep the
 package, game-derived files, save data and provisioning profiles private.
+
+### 绘制 FPS（Mac / iPhone）
+进入游戏后默认显示，每秒更新一次。统计 GPU 扫出成功、且对应 VideoOut 槽自上一次扫出后收到新游戏绘制的帧。原样重复翻帧、窗口重绘、显示器刷新不计数；若游戏重新绘制相同内容，仍算一帧。画面逐像素变化率另由 Mac 基准测量，HUD 不读取纹理。
+
+- Mac Metal 4 交互窗口：按 **F** 隐藏或恢复。可在启动前设 `G3_FPS_HUD=0` 默认隐藏。无窗口测试及 `G3_BENCH_NO_AUTO_CAPTURE` 跑分不创建 HUD。
+- iPhone：在「设置 → App → 战神 III→ 显示绘制 FPS」开关；返回游戏时生效。封面或后台不更新，文字不拦截触控。

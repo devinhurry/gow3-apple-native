@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import "Screen.h"
+#import "FPSHUD.h"
 #import "Volumes.h"
 #import "PixelCompare.h"
 #include "../src/runtime_pad_types.h"
@@ -23,6 +24,7 @@ static uint64_t changed,previousChanged,compareNS;
 // Key state lives on the AppKit thread. Controller.m atomically combines this
 // virtual pad with a connected GameController when the guest reads it.
 @interface G3HostView : MTKView
+@property(nonatomic,strong) G3FPSHUD *fpsHUD;
 - (void)releaseKeys;
 @end
 
@@ -52,6 +54,7 @@ static uint64_t changed,previousChanged,compareNS;
 }
 - (void)releaseKeys { memset(_keys,0,sizeof(_keys)); [self sendKeys]; }
 - (void)keyDown:(NSEvent *)event {
+    if ([self.fpsHUD consumeKeyDown:event]) return;
     if ((event.modifierFlags & NSEventModifierFlagCommand) && event.keyCode==kVK_ANSI_W) {
         [self.window performClose:nil]; return;
     }
@@ -281,6 +284,20 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     app.delegate=host;
     __weak G3HostView *weakView=host.view;
     __weak G3Screen *weakScreen=screen;
+    if (!benchmark) {
+        G3FPSHUD *hud=[[G3FPSHUD alloc] initWithCounter:^uint64_t{ return atomic_load_explicit(&hostDraws,memory_order_relaxed); }];
+        host.view.fpsHUD=hud;
+        G3FPSLabel *label=hud.label;
+        label.translatesAutoresizingMaskIntoConstraints=NO;
+        [host.view addSubview:label];
+        [NSLayoutConstraint activateConstraints:@[
+            [label.leadingAnchor constraintEqualToAnchor:host.view.safeAreaLayoutGuide.leadingAnchor constant:8],
+            [label.topAnchor constraintEqualToAnchor:host.view.safeAreaLayoutGuide.topAnchor constant:8],
+            [label.widthAnchor constraintEqualToConstant:100],
+            [label.heightAnchor constraintEqualToConstant:20]]];
+        const char *setting=getenv("G3_FPS_HUD");
+        [hud setVisible:!setting || strcmp(setting,"0")!=0];
+    }
     screen.frameAvailable=^(BOOL textured) {
         (void)textured;
         G3HostView *view=weakView;
@@ -295,7 +312,7 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     else [host.window makeKeyAndOrderFront:nil];
     [host.window makeFirstResponder:host.view];
     if (!benchmark) [app activate];
-    puts("Mac controls: WASD left stick; arrows D-pad; I/J/K/L triangle/square/cross/circle; Q/E L1/R1; U/O L2/R2; Z/X L3/R3; Return or Escape Options; Tab touchpad; keypad 8/2/4/6 right stick; Cmd-W closes.");
+    puts("Mac controls: WASD left stick; arrows D-pad; I/J/K/L triangle/square/cross/circle; Q/E L1/R1; U/O L2/R2; Z/X L3/R3; Return or Escape Options; Tab touchpad; keypad 8/2/4/6 right stick; F toggles FPS HUD; Cmd-W closes.");
     __block int exitCode=5;
     NSThread *guest=[[NSThread alloc] initWithBlock:^{
         @autoreleasepool {

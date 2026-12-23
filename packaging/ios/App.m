@@ -6,6 +6,7 @@
 #import "Screen.h"
 #ifdef GOW3_IOS_PLAY
 #import "TouchPad.h"
+#import "FPSHUD.h"
 #import <GameController/GameController.h>
 
 static __weak UIViewController *dialogOwner;
@@ -80,6 +81,7 @@ static void logStage(NSString *stage, NSString *detail) {
     BOOL _busy, _manualView, _receivedImage;
 #ifdef GOW3_IOS_PLAY
     G3TouchPad *_pad;
+    G3FPSHUD *_fpsHUD;
     UIButton *_editions;
 #endif
 }
@@ -145,13 +147,29 @@ static void logStage(NSString *stage, NSString *detail) {
     _pad = [[G3TouchPad alloc] initWithFrame:CGRectZero];
     _pad.hidden = YES;
     [self.view addSubview:_pad];
+    __weak G3Screen *screen=_screen;
+    _fpsHUD=[[G3FPSHUD alloc] initWithCounter:^uint64_t{ return screen.renderedFrames; }];
+    [self.view addSubview:_fpsHUD.label];
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"ShowGameFPS":@YES}];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignedActive:)
+        name:UIApplicationWillResignActiveNotification object:nil];
 #endif
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(becameActive:)
                                                  name:UIApplicationDidBecomeActiveNotification object:nil];
     [self check];
 }
 
+#ifdef GOW3_IOS_PLAY
+- (void)syncFPSHUD {
+    BOOL active=self.view.window.windowScene.activationState==UISceneActivationStateForegroundActive;
+    [_fpsHUD setVisible:_screen.showVideo && active && [NSUserDefaults.standardUserDefaults boolForKey:@"ShowGameFPS"]];
+}
+- (void)resignedActive:(NSNotification *)note { [_fpsHUD setVisible:NO]; }
+#endif
 - (void)becameActive:(NSNotification *)note {
+#ifdef GOW3_IOS_PLAY
+    [self syncFPSHUD];
+#endif
     if (!self.presentedViewController) [self check];
 }
 
@@ -166,6 +184,10 @@ static void logStage(NSString *stage, NSString *detail) {
             self.view.safeAreaInsets.top : (bounds.size.height-size*9)*0.5;
         _art.frame = CGRectMake((bounds.size.width-size*16)*0.5,top,size*16,size*9);
         _pad.frame = self.view.safeAreaLayoutGuide.layoutFrame;
+        CGRect area=_pad.frame;
+        // Between the left shoulder buttons and centre pad keys in landscape.
+        CGFloat x=CGRectGetMinX(area)+area.size.width*0.30-50;
+        _fpsHUD.label.frame=CGRectIntegral(CGRectMake(x,CGRectGetMinY(area)+6,100,20));
         return;
     }
 #endif
@@ -200,6 +222,7 @@ static void logStage(NSString *stage, NSString *detail) {
 #ifdef GOW3_IOS_PLAY
     _stack.hidden = _screen.showVideo;
     _pad.hidden = !_screen.showVideo;
+    [self syncFPSHUD];
     _art.layer.cornerRadius = _screen.showVideo ? 0 : 10;
     UIApplication.sharedApplication.idleTimerDisabled = _screen.showVideo;
     [self.view setNeedsLayout];
