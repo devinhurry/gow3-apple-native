@@ -2,6 +2,7 @@
 #import "Screen.h"
 #include "FirstBattleReplay.h"
 #include "BattleD2Variant.h"
+#include "PerfPhases.h"
 #import "GameFPS.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
@@ -132,6 +133,14 @@ typedef struct {
 @end
 #endif
 
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+@interface G3MaterialEvictionObserver : NSObject <NSCacheDelegate>
+@end
+@implementation G3MaterialEvictionObserver
+- (void)cache:(NSCache *)cache willEvictObject:(id)object { (void)cache; (void)object; g3PhaseEvicted(); }
+@end
+#endif
+
 @implementation G3Screen {
     G3Pass *_pass;
     BOOL _strictWaits, _singleSample, _traceFetch;
@@ -151,6 +160,9 @@ typedef struct {
     NSMapTable *_bindingPlans;
 #if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
     G3Uniforms _uniform;
+#if TARGET_OS_IOS
+    G3MaterialEvictionObserver *_phaseEvictionObserver;
+#endif
     unsigned _profileJobs;
 #endif
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
@@ -590,6 +602,9 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         uint64_t size=g3VideoOutSize((uint32_t)target.width,(uint32_t)target.height);
         atomic_store_explicit(&_videoOutSize,size,memory_order_relaxed);
         atomic_fetch_add_explicit(&_renderedFrames,1,memory_order_release);
+#if defined(G3_IOS_FIRST_BATTLE)
+        g3PhaseRendered();
+#endif
     }
 #ifdef G3_IOS_FIRST_BATTLE
     if (!(++_testReadbackOutputs%60)) {
@@ -1453,6 +1468,7 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         G3Screen *screen = (__bridge G3Screen *)context;
         NSError *error = nil;
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
+        if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,1);
         if (!ok) {
 #if TARGET_OS_IOS
             g3_mobile_log("metal-draw-failed code=%ld vs=%016llx ps=%016llx cs=%016llx",
@@ -1672,6 +1688,12 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #if !TARGET_OS_OSX
     _materialImages = [NSCache new];
     _materialImages.totalCostLimit=192u*1024*1024;
+#ifdef G3_IOS_FIRST_BATTLE
+    if (g3_mobile_env_flag("G3_METAL_PHASE_STATS") && !g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED")) {
+        _phaseEvictionObserver=[G3MaterialEvictionObserver new];
+        _materialImages.delegate=_phaseEvictionObserver;
+    }
+#endif
 #endif
     nvn_hm_init(&_depthStates,4*sizeof(uint32_t));
     _materialSamplers = [NSMutableDictionary dictionary];

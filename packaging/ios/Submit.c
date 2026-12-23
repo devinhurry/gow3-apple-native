@@ -12,6 +12,7 @@
 #include "GnmLabels.h"
 #include "FirstBattleReplay.h"
 #include "GnmProvenance.h"
+#include "PerfPhases.h"
 #include "runtime.h"
 #include <stdio.h>
 #include <pthread.h>
@@ -569,6 +570,97 @@ static void gnmReportProvenance(void) {
     gnmBatch=(G3GnmProvenance){0};
 }
 #endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+_Atomic bool g3PhaseEnabled;
+_Thread_local G3PhaseJob g3PhaseJob;
+static _Atomic uint64_t phaseEvictions;
+static uint64_t phaseWindowMetrics[GPCounterCount],phaseWindowCpu[GPTimerCount],phaseWindowSamples[GPTimerCount];
+static uint64_t phaseJobOrdinal;
+static _Atomic unsigned phaseFreshOutputs;
+static pthread_mutex_t phaseLock=PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local uint64_t phaseJobWallStart,phaseJobCpuStart;
+static G3PhaseMaterial phaseHistory[G3PhaseHistorySlots];
+
+void g3PhaseStartJob(void) {
+    if (!atomic_load_explicit(&g3PhaseEnabled,memory_order_relaxed)) return;
+    g3PhaseJob=(G3PhaseJob){.active=true,.sampled=++phaseJobOrdinal%G3PhaseStride==1};
+    phaseJobWallStart=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    phaseJobCpuStart=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+}
+void g3PhaseFinishJob(uint64_t bytes) {
+    if (!g3PhaseActive()) return;
+    g3PhaseJob.metrics[GPJobCpu]=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-phaseJobCpuStart;
+    g3PhaseJob.metrics[GPJobWall]=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-phaseJobWallStart;
+    g3PhaseJob.metrics[GPJobs]=1;
+    g3PhaseJob.metrics[GPDcbBytes]=bytes;
+    pthread_mutex_lock(&phaseLock);
+    for (unsigned i=0;i<GPCounterCount;++i) phaseWindowMetrics[i]+=g3PhaseJob.metrics[i];
+    for (unsigned i=0;i<GPTimerCount;++i) {
+        phaseWindowCpu[i]+=g3PhaseJob.cpu[i]; phaseWindowSamples[i]+=g3PhaseJob.timed[i];
+    }
+    pthread_mutex_unlock(&phaseLock);
+    g3PhaseJob.active=false;
+}
+void g3PhaseEvicted(void) {
+    if (atomic_load_explicit(&g3PhaseEnabled,memory_order_relaxed))
+        atomic_fetch_add_explicit(&phaseEvictions,1,memory_order_relaxed);
+}
+static G3PhaseMaterial *materialSlot(const uint32_t *key,uint64_t generation) {
+    return &phaseHistory[g3PhaseMaterialIndex(key,generation)];
+}
+void g3PhaseMaterialMiss(const uint32_t *key,uint64_t generation,bool hasObject,bool valid) {
+    if (!g3PhaseActive()) return;
+    if (valid) { g3PhaseJob.metrics[GPMatHit]++; return; }
+    g3PhaseJob.metrics[GPMatMiss]++;
+    if (hasObject) g3PhaseJob.metrics[GPMatInvalid]++;
+    else {
+        G3PhaseMaterial *p=materialSlot(key,generation);
+        if (g3PhaseMaterialExact(p,key,generation) && p->tracked) g3PhaseJob.metrics[GPMatNoObjectSeen]++;
+    }
+}
+void g3PhaseMaterialUpload(const uint32_t *key,uint64_t generation,uint64_t bytes,bool tracked) {
+    if (!g3PhaseActive()) return;
+    g3PhaseJob.metrics[GPMatUpload]++;
+    g3PhaseJob.metrics[GPMatUploadBytes]+=bytes;
+    if (!tracked) g3PhaseJob.metrics[GPMatTrackFailed]++;
+    if (!generation || (generation&1)) return;
+    G3PhaseMaterial *p=materialSlot(key,generation);
+    if (g3PhaseMaterialExact(p,key,generation)) {
+        g3PhaseJob.metrics[GPMatRepeat]++; g3PhaseJob.metrics[GPMatRepeatBytes]+=bytes;
+    }
+    memcpy(p->words,key,sizeof(p->words)); p->set=true; p->generation=generation; p->tracked=tracked;
+}
+#define GV(metric) ((unsigned long long)m[metric])
+void g3PhaseRendered(void) {
+    if (!atomic_load_explicit(&g3PhaseEnabled,memory_order_relaxed)) return;
+    unsigned total=atomic_fetch_add_explicit(&phaseFreshOutputs,1,memory_order_relaxed)+1;
+    if (!g3PhaseFreshWindow(total)) return;
+    uint64_t m[GPCounterCount],cpu[GPTimerCount],n[GPTimerCount];
+    uint64_t evicted=atomic_exchange_explicit(&phaseEvictions,0,memory_order_relaxed);
+    pthread_mutex_lock(&phaseLock);
+    memcpy(m,phaseWindowMetrics,sizeof(m)); memcpy(cpu,phaseWindowCpu,sizeof(cpu)); memcpy(n,phaseWindowSamples,sizeof(n));
+    memset(phaseWindowMetrics,0,sizeof(m)); memset(phaseWindowCpu,0,sizeof(cpu)); memset(phaseWindowSamples,0,sizeof(n));
+    pthread_mutex_unlock(&phaseLock);
+    g3_mobile_log("phase-worker fresh=%u jobs=%llu dcb_bytes=%llu successful_draw_callbacks=%llu thread_cpu_ns=%llu wall_ns=%llu cpu_ms_per_1000_draws=%.3f",
+        total,GV(GPJobs),GV(GPDcbBytes),GV(GPDraws),GV(GPJobCpu),GV(GPJobWall),
+        m[GPDraws] ? (double)m[GPJobCpu]/m[GPDraws]/1000.0 : 0.0);
+    g3_mobile_log("phase-layout fresh=%u layout_calls=%llu descriptor_reads=%llu descriptor_bytes=%llu bind_calls=%llu uniform_probes=%llu compared_requested_bytes=%llu uniform_hits=%llu uniform_misses=%llu uniform_copies=%llu uniform_copy_requested_bytes=%llu",
+        total,GV(GPLayout),GV(GPLayoutRead),GV(GPLayoutBytes),GV(GPBind),GV(GPUniformProbe),GV(GPUniformProbeBytes),
+        GV(GPUniformHit),GV(GPUniformMiss),GV(GPUniformCopy),GV(GPUniformCopyBytes));
+    g3_mobile_log("phase-material fresh=%u sampled_cache_hits=%llu misses=%llu stale_present=%llu seen_enrolled_but_absent=%llu confirmed_eviction_callbacks=%llu untracked_uploads=%llu successful_uploads=%llu upload_payload_bytes=%llu repeated_exact_descriptor_uploads=%llu repeated_payload_bytes=%llu",
+        total,GV(GPMatHit),GV(GPMatMiss),GV(GPMatInvalid),GV(GPMatNoObjectSeen),(unsigned long long)evicted,
+        GV(GPMatTrackFailed),GV(GPMatUpload),GV(GPMatUploadBytes),GV(GPMatRepeat),GV(GPMatRepeatBytes));
+    g3_mobile_log("phase-arena-pso fresh=%u allocs=%llu requested_bytes=%llu aligned_bytes=%llu new_pages=%llu page_bytes=%llu snapshot_reads=%llu snapshot_bytes=%llu zero_bytes=%llu pso_local_hits=%llu pso_shared_hits=%llu pso_archive_hits=%llu pso_miss=%llu pso_created=%llu pso_waited=%llu",
+        total,GV(GPArenaAlloc),GV(GPArenaAsked),GV(GPArenaAligned),GV(GPArenaPages),GV(GPArenaPageBytes),
+        GV(GPSnapshotRead),GV(GPSnapshotBytes),GV(GPZeroBytes),GV(GPPsoLocalHit),GV(GPPsoSharedHit),GV(GPPsoArchiveHit),GV(GPPsoMiss),GV(GPPsoCreated),GV(GPPsoWait));
+    static const char *const names[]={"layout","descriptor-read","bind","uniform-compare","uniform-copy","detile","replace-region","arena","pso-build","pso-condition-wait"};
+    for (unsigned i=0;i<GPTimerCount;++i) if(n[i])
+        g3_mobile_log("phase-time-sample fresh=%u kind=%s clock=%s n=%llu elapsed_ns=%llu",total,names[i],i==GTPsoWait ? "wall" : "thread-cpu",
+            (unsigned long long)n[i],(unsigned long long)cpu[i]);
+}
+#undef GV
+#endif
+
 static void make_ring(void) {
     trace=getenv("G3_GNM_TRACE")!=NULL;
 #if TARGET_OS_IOS
@@ -586,6 +678,9 @@ static void make_ring(void) {
     if (!qos || *qos!='0') attr=dispatch_queue_attr_make_with_qos_class(attr,QOS_CLASS_USER_INTERACTIVE,0);
 #endif
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+    atomic_store(&g3PhaseEnabled,g3_mobile_env_flag("G3_METAL_PHASE_STATS") &&
+        !g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED"));
+    if (atomic_load(&g3PhaseEnabled)) g3_mobile_log("phase-experiment enabled=1 rendered_window=60 job_sample_stride=16 event_sample_stride=16");
     provenance=g3_mobile_env_flag("G3_GNM_CPU_PROVENANCE");
     initiatedQueue=provenance && g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED");
     if (initiatedQueue) attr=dispatch_queue_attr_make_with_qos_class(attr,QOS_CLASS_USER_INITIATED,0);
@@ -602,11 +697,17 @@ static void process(void *opaque) {
 #else
         uint64_t start=profile ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
 #endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        g3PhaseStartJob();
+#endif
         Replay state={.registers.instances=1};
         const char *err=g3_walk(&state,job->words,job->total,execute);
         if (!err && state.registers.query) err="GNM unfinished visibility query";
         if (!err && !gow3_ios_flush(state.queries && strictWaits ? G3_QUERY : G3_SEAL))
             err="Metal 4 submission completion";
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        g3PhaseFinishJob((uint64_t)job->total*4);
+#endif
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
         uint64_t cpuElapsed=(profile || provenance) ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-start : 0;
         if (provenance) {

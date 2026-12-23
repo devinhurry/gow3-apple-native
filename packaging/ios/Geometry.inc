@@ -34,8 +34,16 @@ typedef struct {
 
 #include "VertexInput.h"
 
+static inline BOOL g3LayoutRead(uintptr_t address,void *out,size_t length) {
+    G3_PHASE_SCOPE(descTiming,GTLayoutRead);
+    G3_PHASE_COUNT(GPLayoutRead,1);
+    G3_PHASE_COUNT(GPLayoutBytes,length);
+    return g3Read(address,out,length);
+}
 static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage *stage,
                      const uint8_t *fetch,const char **failure) {
+    G3_PHASE_SCOPE(layoutTiming,GTLayout);
+    G3_PHASE_COUNT(GPLayout,1);
     if (failure) *failure="malformed-layout";
     stage->vertexSGPR=stage->instanceSGPR=-1;
     const uint8_t *p=recipe.bytes;
@@ -71,14 +79,14 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
                         span+=next[0]==1 ? 8 : 4;
                     }
                     if (at+span>192) return NO;
-                    if (!g3Read(g3Address(ud+slot)+start*4,stage->descriptors+at,span*4)) {
+                    if (!g3LayoutRead(g3Address(ud+slot)+start*4,stage->descriptors+at,span*4)) {
                         if (failure) *failure="descriptor-unmapped";
                         return NO;
                     }
                 }
 #else
                 if (slot>14) return NO;
-                if (!g3Read(g3Address(ud+slot)+start*4,stage->descriptors+at,size*4)) {
+                if (!g3LayoutRead(g3Address(ud+slot)+start*4,stage->descriptors+at,size*4)) {
                     if (failure) *failure="descriptor-unmapped";
                     return NO;
                 }
@@ -133,7 +141,7 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
                 if (next[3]!=attr[3] || next[4]!=attr[4]+4*(fetched-i) ||
                     next[5] || next[6] || next[7] || next[8]) break;
             }
-            if (!g3Read(g3Address(ud+attr[3])+4*attr[4],stage->attributes+i,
+            if (!g3LayoutRead(g3Address(ud+attr[3])+4*attr[4],stage->attributes+i,
                         sizeof(stage->attributes[0])*(fetched-i))) {
                 if (failure) *failure="attribute-unmapped";
                 return NO;
@@ -141,7 +149,7 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
         }
 #else
         uintptr_t table=g3Address(ud+attr[3]);
-        if (!g3Read(table+4*attr[4],stage->attributes[i],16)) {
+        if (!g3LayoutRead(table+4*attr[4],stage->attributes[i],16)) {
             if (failure) *failure="attribute-unmapped";
             return NO;
         }
@@ -156,7 +164,7 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
     }
     if (stage->mapped) return YES;
     memcpy(stage->descriptors,ud,64);
-    if (words>16 && !g3Read(g3Address(ud+extended),stage->descriptors+16,(words-16)*4)) {
+    if (words>16 && !g3LayoutRead(g3Address(ud+extended),stage->descriptors+16,(words-16)*4)) {
         if (failure) *failure="descriptor-unmapped";
         return NO;
     }
@@ -246,7 +254,12 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
 - (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)bytes {
     G3Range view=[_replay allocate:bytes];
     if (!view.contents) return view;
-    if (address && !g3Read(address,view.contents,bytes)) return (G3Range){0};
+    if (address) {
+        G3_PHASE_COUNT(GPSnapshotRead,1);
+        G3_PHASE_COUNT(GPSnapshotBytes,bytes);
+        if (!g3Read(address,view.contents,bytes)) return (G3Range){0};
+    }
+    G3_PHASE_COUNT(GPZeroBytes,address ? (view.length>bytes ? view.length-bytes : 0) : view.length);
     if (!address) memset(view.contents,0,view.length);
     else if (view.length>bytes) memset((uint8_t *)view.contents+bytes,0,view.length-bytes);
     return view;
@@ -282,13 +295,24 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
 // Tail padding is immutable and was zeroed by snapshot:bytes: on the miss.
 - (G3Range)uniform:(uintptr_t)address bytes:(NSUInteger)size need:(NSUInteger)need {
     G3UniformSlot *u=&_uniform.slots[g3UniformIndex(address,need)];
-    if (u->epoch==_uniform.epoch && u->addr==address && u->len==need && u->copy_len==size &&
-        runtime_memory_metal_matches(address,u->copy.contents,size)) {
+    BOOL hit=NO;
+    if (u->epoch==_uniform.epoch && u->addr==address && u->len==need && u->copy_len==size) {
+        G3_PHASE_SCOPE(compareTiming,GTUniformCompare);
+        G3_PHASE_COUNT(GPUniformProbe,1);
+        G3_PHASE_COUNT(GPUniformProbeBytes,size);
+        hit=runtime_memory_metal_matches(address,u->copy.contents,size);
+    }
+    if (hit) {
+        G3_PHASE_COUNT(GPUniformHit,1);
         ++_uniform.hits;
         _uniform.avoided+=need;
         return u->copy;
     }
     ++_uniform.misses;
+    G3_PHASE_COUNT(GPUniformMiss,1);
+    G3_PHASE_SCOPE(uniformTiming,GTUniformCopy);
+    G3_PHASE_COUNT(GPUniformCopy,1);
+    G3_PHASE_COUNT(GPUniformCopyBytes,size);
     G3Range view=[self snapshot:size==need ? address : 0 bytes:need];
     if (!view.contents || (size<need && !g3Read(address,view.contents,size))) return (G3Range){0};
     *u=(G3UniformSlot){address,need,size,_uniform.epoch,view};
@@ -300,6 +324,8 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base
            cached:(G3Range *)block {
+    G3_PHASE_SCOPE(bindTiming,GTBind);
+    G3_PHASE_COUNT(GPBind,1);
     NSData *data=plan[0];
     const G3BindingOp *ops=data.bytes;
     NSUInteger count=data.length/sizeof(*ops);
@@ -375,10 +401,18 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             buffers[i]=[self uniform:address bytes:size need:MAX(size,minLength[i])];
         } else
 #endif
-        if (minLength[i]>size) {
-            buffers[i]=[self snapshot:0 bytes:minLength[i]];
-            if (!buffers[i].contents || !g3Read(address,buffers[i].contents,size)) return g3BindError(stage,__LINE__,i);
-        } else buffers[i]=[self snapshot:address bytes:size];
+        {
+            G3_PHASE_SCOPE(uniformCopyTiming,GTUniformCopy);
+            G3_PHASE_COUNT(GPUniformCopy,1);
+            G3_PHASE_COUNT(GPUniformCopyBytes,size);
+            if (minLength[i]>size) {
+                buffers[i]=[self snapshot:0 bytes:minLength[i]];
+                if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
+                G3_PHASE_COUNT(GPSnapshotRead,1);
+                G3_PHASE_COUNT(GPSnapshotBytes,size);
+                if (!g3Read(address,buffers[i].contents,size)) return g3BindError(stage,__LINE__,i);
+            } else buffers[i]=[self snapshot:address bytes:size];
+        }
         if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
         byteCount[i]=size;
         sizes[1+i]=size;
@@ -865,6 +899,7 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
         key.stride[i]=stride;
     }
     id<MTLRenderPipelineState> pipeline=(__bridge id)nvn_hm_get(&_drawPipelines,&key);
+    if (pipeline) G3_PHASE_COUNT(GPPsoLocalHit,1);
     if (!pipeline) {
         MTLVertexDescriptor *desc=[MTLVertexDescriptor new];
         for (unsigned i=0;i<vertex.attributeCount;i++) {

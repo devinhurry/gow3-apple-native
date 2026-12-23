@@ -2,6 +2,7 @@
 #import "MetalPipelines.h"
 #import "MobileLog.h"
 #include "NxTiming.h"
+#include "PerfPhases.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <fcntl.h>
@@ -522,6 +523,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
     return NO;
 }
 static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError **error) {
+    G3_PHASE_SCOPE(compileTiming,GTPsoCompile);
     if (compute) {
 #if TARGET_OS_IOS
         uint64_t t0=g3NxNow();
@@ -531,9 +533,12 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         g3NxAdd(NxComputeBuildNs,g3NxNow()-t0);
         if (result) g3NxAdd(NxComputeBuilt,1);
 #endif
+        if (result) G3_PHASE_COUNT(GPPsoCreated,1);
         return result;
     }
-    return [compiler newRenderPipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:error];
+    id result=[compiler newRenderPipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:error];
+    if (result) G3_PHASE_COUNT(GPPsoCreated,1);
+    return result;
 }
 
 - (id<MTLRenderPipelineState>)pipelineForKey:(NSString *)key descriptor:(MTL4RenderPipelineDescriptor *)descriptor
@@ -552,6 +557,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     NSString *stableKey=[key copy];
     NSString *cacheKey=[self cacheKey:stableKey description:description];
     if (!cacheKey) {
+        G3_PHASE_COUNT(GPPsoMiss,1);
         if (compute && !validComputeKernel(snapshot,error)) return nil;
         return compile(_compiler,snapshot,compute,error);
     }
@@ -566,15 +572,21 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     [_lock unlock];
     if (!build) {
         [entry.condition lock];
-        while (!entry.done) [entry.condition wait];
+        if (!entry.done) {
+            G3_PHASE_COUNT(GPPsoWait,1);
+            G3_PHASE_SCOPE(waitTiming,GTPsoWait);
+            while (!entry.done) [entry.condition wait];
+        } else if (entry.pipeline) G3_PHASE_COUNT(GPPsoSharedHit,1);
         id result = entry.pipeline;
         if (!result && error) *error = entry.error;
         [entry.condition unlock];
         return result;
     }
+    G3_PHASE_COUNT(GPPsoMiss,1);
     NSError *failure = nil;
     BOOL usable=!compute || validComputeKernel(snapshot,&failure);
     id result=usable ? (compute ? (id)[_archive compute:snapshot] : (id)[_archive render:snapshot]) : nil;
+    if (result) G3_PHASE_COUNT(GPPsoArchiveHit,1);
     if (usable && !result) {
         G3ArchiveEpoch *epoch=[_archive beginCapture];
         result=compile(epoch.compiler ?: _compiler,snapshot,compute,&failure);

@@ -2,6 +2,7 @@
 #import "QueueOrder.h"
 #import "MetalReplay.h"
 #include "FirstBattleReplay.h"
+#include "PerfPhases.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
 #include "MobileEnv.h"
@@ -697,6 +698,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 }
 
 - (G3Range)allocate:(NSUInteger)bytes {
+    G3_PHASE_SCOPE(arenaTiming,GTArenaAlloc);
     if (!_active || !bytes || bytes>32u*1024*1024) return (G3Range){0};
     NSUInteger size=(bytes+255)&~255ul;
 #if TARGET_OS_OSX
@@ -720,9 +722,14 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         b=[_device newBufferWithLength:MAX(size,PageBytes) options:MTLResourceStorageModeShared];
         if (!b) return (G3Range){0};
         f.pages[page]=b;
+        G3_PHASE_COUNT(GPArenaPages,1);
+        G3_PHASE_COUNT(GPArenaPageBytes,b.length);
     }
     if (!offset) [f.residency addAllocation:b];
     f.offset=offset+size;
+    G3_PHASE_COUNT(GPArenaAlloc,1);
+    G3_PHASE_COUNT(GPArenaAsked,bytes);
+    G3_PHASE_COUNT(GPArenaAligned,size);
     if (_profile) _copied+=bytes;
     return (G3Range){b.gpuAddress+offset,(uint8_t *)b.contents+offset,size};
 #endif
