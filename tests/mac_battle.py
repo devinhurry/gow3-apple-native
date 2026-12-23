@@ -714,6 +714,13 @@ def run(args):
                             len(captures) == (1 if args.capture_end else 0) and
                             not result.get("failures_entire_log") and
                             (not args.window or (result.get("display") or {}).get("presented_per_second")))
+    # Separate experimentally verified allocation from the existing general run/status flag.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("texture_usage_compare",
+        Path(__file__).resolve().parents[1] / "tools/mac_texture_usage_compare.py")
+    usage_comparison = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(usage_comparison)
+    result["texture_usage_acceptance"] = usage_comparison.receipt(result)
     (directory / "summary.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     if directory.name.startswith("battle"):
         # Only update an existing generated ledger or the known external archive.

@@ -47,7 +47,7 @@ def describe(d):
     rows = d["rows"]
     return {
         "run": d["number"], "binary": d["binary_sha256"], "mode": d["texture_usage_actual"],
-        "selection": d["texture_usage_stats"]["selection"], "counters": d["texture_usage_stats"]["counters"],
+        "selection": d["texture_usage_stats"]["selection"], "counters": (d.get("texture_usage_stats") or {}).get("counters"),
         "selection_ok": d["texture_usage_ok"], "single_sample": d["single_sample"],
         "diagnostic": d["diagnostic"], "native_window_visible_id_hz": d["native_window"],
         "complete": d["measurement_complete"], "run_ok": d["run_ok"], "exit": d["process_exit_code"],
@@ -82,22 +82,63 @@ def overlap(a,b,tolerance=.02):
             "near_median_gpu_delta_ms":median(r["gpu_delta_ms"] for r in pairs) if pairs else None,
             "note":"identical PM4 command lengths and draw counts alone do not prove workload or content equality"}
 
+def receipt(d):
+    """Recompute from source fields; do not trust an archived pass bit."""
+    reasons = []
+    stats = d.get("texture_usage_stats") or {}
+    sel = stats.get("selection") or {}
+    mode = d.get("texture_usage_actual")
+    if (mode not in ("legacy", "exact-color", "adaptive") or
+        stats.get("selection_records") != 1 or d.get("texture_usage_requested") != mode or
+        sel.get("requested") != mode or sel.get("actual") != mode or sel.get("reason") != "none"):
+        reasons.append("mode-selection-unverified")
+    counters = stats.get("counters") or {}
+    required = ("alloc", "minimal", "reuse", "upgrades", "copybytes", "aliases", "rejected")
+    if any(type(counters.get(k)) is not int or counters[k] < 0 for k in required):
+        reasons.append("missing-or-invalid-counters")
+    elif counters["alloc"] <= 0 or counters["minimal"] > counters["alloc"]:
+        reasons.append("invalid-allocation-coverage")
+    elif mode == "legacy" and counters["minimal"] != 0:
+        reasons.append("legacy-used-minimal-allocation")
+    elif mode in ("exact-color", "adaptive") and counters["minimal"] == 0:
+        reasons.append("candidate-minimal-allocation-not-hit")
+    if not re.fullmatch(r"[0-9a-f]{64}", d.get("binary_sha256") or ""):
+        reasons.append("missing-or-invalid-binary-sha256")
+    if d.get("run_ok") is not True: reasons.append("run-not-ok")
+    if d.get("measurement_complete") is not True: reasons.append("measurement-incomplete")
+    if d.get("process_exit_code") != 0 or d.get("failures_entire_log") != []:
+        reasons.append("exit-or-log-not-clean")
+    if d.get("diagnostic") is not False: reasons.append("not-quiet")
+    return {"strict_run_eligible": not reasons, "reasons": reasons,
+            "adaptive_upgrade_observed": mode == "adaptive" and
+                type(counters.get("upgrades")) is int and counters["upgrades"] > 0}
+
+
 def aggregate(group):
-    groups={}
+    pure, strict, rejected = {}, {}, []
     for d in group:
-        key=(d["texture_usage_actual"],d["single_sample"])
-        if d["texture_usage_ok"] and d["measurement_complete"] and d["process_exit_code"]==0 and not d["failures_entire_log"] and not d["diagnostic"]:
-            groups.setdefault(key,[]).append(d)
-    out={}
-    for (mode,single),runs in groups.items():
-        p=[d["pixel_check"] for d in runs]
-        count=sum(x["different_outputs"] for x in p)
-        t=sum(x["different_outputs"]/x["different_outputs_per_second"] for x in p if x["different_outputs_per_second"])
-        out[f"{mode}:{'1x' if single else 'default2x'}"]={"runs":[d["number"] for d in runs],
-            "accepted_render_only":count/t if t else None,
-            "gpu_ms_median":median(d["replay"]["gpu_feedback_ms_per_output"] for d in runs),
-            "draws_median":median(d["replay"]["draws_per_output"] for d in runs)}
-    return out
+        verdict = receipt(d)
+        key = f"{d.get('texture_usage_actual')}:{'1x' if d['single_sample'] else 'default2x'}:{d.get('binary_sha256')}"
+        if (d.get("texture_usage_ok") and d.get("measurement_complete") and d.get("process_exit_code")==0
+                and not d.get("failures_entire_log") and not d.get("diagnostic")):
+            pure.setdefault(key, []).append(d)
+        if verdict["strict_run_eligible"]:
+            strict.setdefault(key, []).append(d)
+        else:
+            rejected.append({"run":d["number"], **verdict})
+    def reduce(groups):
+        out = {}
+        for key, runs in groups.items():
+            p = [d["pixel_check"] for d in runs]
+            count = sum(x["different_outputs"] for x in p)
+            t = sum(x["different_outputs"]/x["different_outputs_per_second"] for x in p if x["different_outputs_per_second"])
+            out[key] = {"runs":[d["number"] for d in runs], "render_only_fps":count/t if t else None,
+                        "gpu_ms_median":median(d["replay"]["gpu_feedback_ms_per_output"] for d in runs),
+                        "draws_median":median(d["replay"]["draws_per_output"] for d in runs)}
+        return out
+    return {"render_only":reduce(pure), "strict_runs":reduce(strict), "strict_rejections":rejected,
+            "scope":"quiet run eligibility, not proof of matched inputs, physical display, upgrade benefit, or stable 60"}
+
 
 def main():
     cli=argparse.ArgumentParser(description=__doc__)
@@ -108,7 +149,7 @@ def main():
     print(json.dumps({
         "runs":[describe(d) for d in data],
         "adjacent_matches":[overlap(a,b) for a,b in pairwise(data)],
-        "per_mode_render_only":aggregate(data),
+        "per_binary_per_mode":aggregate(data),
     },ensure_ascii=False,indent=2))
 
 if __name__=="__main__":

@@ -58,6 +58,20 @@ def comparable_attachment(row):
         result.append(r)
     return result
 
+def coverage(row):
+    end = row.get("end") or {}
+    total = end.get("draws")
+    if type(total) is not int or total < 0:
+        return False
+    cursor = 0
+    for span in row["spans"]:
+        if (type(span.get("first")) is not int or span["first"] != cursor or
+                type(span.get("count")) is not int or span["count"] <= 0):
+            return False
+        cursor += span["count"]
+    return cursor == total
+
+
 def rejection(a,b):
     why=[]
     if a.get("gpu_us",0)<=0 or b.get("gpu_us",0)<=0: why.append("missing unambiguous native GPU stamp")
@@ -66,6 +80,7 @@ def rejection(a,b):
     if not x or not y or x["dropped"] or y["dropped"]: why.append("incomplete spans")
     elif x!=y: why.append("draws, cut or segment differ")
     s,t=a["spans"],b["spans"]
+    if not coverage(a) or not coverage(b): why.append("incomplete/noncontiguous draw coverage")
     if not s or not t: why.append("no ordered adjacent PSO groups")
     if s!=t: why.append("ordered PSO/input summaries differ")
     if any(z["limited"] for z in (*s,*t)): why.append("bounded byte summary")
