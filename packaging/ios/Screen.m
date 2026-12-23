@@ -1100,7 +1100,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
 - (BOOL)drawGuest:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const BOOL continueCompute=_ps4ComputeEncoder && !_pass && !_pendingDepth && !_replay.shouldSubmit &&
         (draw->cs==0x35e6d1c958998c1eULL || draw->cs==0x40e31a6e2c3526e4ULL);
-    if (!continueCompute) [self finishPS4Compute];
+    if (_ps4ComputeEncoder && !continueCompute) [self finishPS4Compute];
     if (!draw->context && !continueCompute) {
         G3Reason reason=draw->cs ? G3Compute : draw->depth_sync ? G3Barrier :
                         draw->depth_samples ? G3Target : draw->texture ? G3Upload : G3PostProcess;
@@ -1434,7 +1434,7 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
         if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,1);
         if (!ok) {
-            [screen finishPS4Compute];
+            if (screen->_ps4ComputeEncoder) [screen finishPS4Compute];
 #if TARGET_OS_IOS
             g3_mobile_log("metal-draw-failed code=%ld vs=%016llx ps=%016llx cs=%016llx",
                           (long)error.code,draw->vs,draw->ps,draw->cs);
@@ -1455,7 +1455,7 @@ static int finishGeometry(void *context,int wait) {
     @autoreleasepool {
         G3Screen *screen=(__bridge G3Screen *)context;
         NSError *error=nil;
-        [screen finishPS4Compute];
+        if (screen->_ps4ComputeEncoder) [screen finishPS4Compute];
         if (wait==G3_END_COMPUTE) return 1;
         G3Reason reason=wait==G3_END_PASS ? G3Barrier : wait==G3_SEAL ? G3Submit :
                         wait==G3_QUERY ? G3Query : wait==G3_PREDICATE ? G3Predicate :
