@@ -587,7 +587,13 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 #ifdef GOW3_IOS_PLAY
     // The VideoOut copy has completed. MTKView redraws/presentation callbacks
     // never reach this counter; a repeat flip without a game draw costs zero.
+#if G3_TRACK_GUEST_EOP
+    if (_readingEop) textured=_readingEop->textured;
+    BOOL rendered=_eopSnapshots ? g3CountObservedFlip(index,_readingEop ? _readingEop->writer :
+        (G3ObservedWriter){0},&_renderedSlots) : g3TakeRenderedSlot(&_renderedSlots,index);
+#else
     BOOL rendered=g3TakeRenderedSlot(&_renderedSlots,index);
+#endif
     if (rendered) {
         // The copied VideoOut surface is checked against the source target
         // dimensions above; never report the view's drawable or a blank flip.
@@ -1415,7 +1421,8 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
 #endif
 #endif
 #if G3_TRACK_GUEST_EOP
-        if (g3EopTraceEnabled) g3NoteObservedSlot(slot,g3WorkerIngressJob());
+        if (g3EopTraceEnabled) g3MarkObservedSlot(slot,g3WorkerIngressJob(),&_renderedSlots);
+        else
 #endif
         _renderedSlots |= 1u<<slot;
         if (draw->texture || draw->vertex_count) _texturedSlots |= 1u<<slot;
@@ -1601,6 +1608,7 @@ static int releaseGuest(void *context,G3Release event) {
                 [copy copyFromTexture:source toTexture:snap->image];
                 [copy endEncoding];
                 [replay encoded:@[source,snap->image]];
+                snap->textured=(screen->_texturedSlots & (1u<<origin.slot))!=0;
                 origin.snapshot=snap->writer.snapshot;
             }
         }

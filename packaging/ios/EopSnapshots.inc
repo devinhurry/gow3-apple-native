@@ -5,6 +5,7 @@
 @public
     id<MTLTexture> image;
     G3ObservedWriter writer;
+    BOOL textured;
     unsigned state; // 0 free, 1 encode/pending, 2 ready, 3 claimed, 4 poisoned
 }
 @end

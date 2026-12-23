@@ -21,6 +21,8 @@ void g3EopPublishingWriter(G3ObservedWriter w);
 G3ObservedWriter g3TakeWaitedEop(void);
 void g3BindObservedSlot(unsigned slot);
 void g3NoteObservedSlot(unsigned slot,uint64_t job);
+void g3MarkObservedSlot(unsigned slot,uint64_t job,_Atomic(unsigned) *bits);
+bool g3CountObservedFlip(int slot,G3ObservedWriter w,_Atomic(unsigned) *bits);
 G3ObservedWriter g3CaptureObserved(uint64_t job);
 void g3ScanoutWitness(G3ObservedWriter w);
 G3ObservedWriter g3ScanoutForSlot(int slot);

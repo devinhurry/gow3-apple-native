@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 enum { EnvLimit=4096 };
-static const char *const keys[]={"G3_METAL_STATS","G3_STRICT_WAITS","G3_STRICT_BARRIERS"};
+static const char *const keys[]={"G3_METAL_STATS","G3_STRICT_WAITS","G3_STRICT_BARRIERS","G3_EOP_TRACE","G3_EOP_SNAPSHOT"};
 
 bool g3_mobile_env_flag(const char *name) {
     const char *value=getenv(name);

@@ -117,6 +117,14 @@ static int normal_events(void) {
     dispatch_semaphore_signal(allow_wait);
     CHECK(!pthread_join(peer,NULL) && !delayed.result && !delayed.job);
     CHECK(!wait_events(q,&event,1,&count,&now) && g3TakeWaitedEop().job==79);
+    // Consuming the immutable old writer cannot erase a later pending game draw.
+    _Atomic(unsigned) bits=0; g3BindObservedSlot(3); g3MarkObservedSlot(3,90,&bits);
+    G3ObservedWriter frame=g3CaptureObserved(90); frame.snapshot=10;
+    g3MarkObservedSlot(3,91,&bits);
+    CHECK(g3CountObservedFlip(3,frame,&bits) && atomic_load(&bits)==8);
+    CHECK(!g3CountObservedFlip(3,frame,&bits) && atomic_load(&bits)==8);
+    CHECK(g3CountObservedFlip(3,(G3ObservedWriter){0},&bits) && !atomic_load(&bits));
+    CHECK(!g3CountObservedFlip(3,frame,&bits));
     uint32_t short_wait=20000;
     uint64_t start=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     CHECK(wait_events(q,&event,1,&count,&short_wait)==ERROR(ETIMEDOUT));

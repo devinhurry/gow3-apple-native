@@ -28,12 +28,33 @@ void g3ConfigureEopTrace(bool enable) {
 }
 static _Thread_local G3ObservedWriter publishing,waited,scanoutWitness;
 static G3ObservedSlots targets;
+static G3ObservedWriter shown[16];
 static pthread_mutex_t targetsGuard=PTHREAD_MUTEX_INITIALIZER;
 void g3BindObservedSlot(unsigned slot) {
     pthread_mutex_lock(&targetsGuard); g3ObservedBind(&targets,slot); pthread_mutex_unlock(&targetsGuard);
 }
 void g3NoteObservedSlot(unsigned slot,uint64_t job) {
     pthread_mutex_lock(&targetsGuard); g3ObservedWrite(&targets,slot,job); pthread_mutex_unlock(&targetsGuard);
+}
+void g3MarkObservedSlot(unsigned slot,uint64_t job,_Atomic(unsigned) *bits) {
+    if (slot>=16) return;
+    pthread_mutex_lock(&targetsGuard);
+    g3ObservedWrite(&targets,slot,job); atomic_fetch_or(bits,1u<<slot);
+    pthread_mutex_unlock(&targetsGuard);
+}
+bool g3CountObservedFlip(int slot,G3ObservedWriter w,_Atomic(unsigned) *bits) {
+    if (slot<0 || slot>=16) return false;
+    pthread_mutex_lock(&targetsGuard);
+    bool live=!w.snapshot;
+    if (live) w=(G3ObservedWriter){.slot=(unsigned)slot,.storage=targets.storage[slot],.write=targets.write[slot]};
+    bool dirty=true;
+    if (live || (targets.storage[slot]==w.storage && targets.write[slot]==w.write))
+        dirty=(atomic_fetch_and(bits,~(1u<<slot))&(1u<<slot))!=0;
+    bool fresh=w.storage>shown[slot].storage || (w.storage==shown[slot].storage && w.write>shown[slot].write);
+    bool count=live ? dirty && (fresh || !w.storage || !w.write) : fresh;
+    if (count && fresh) shown[slot]=w;
+    pthread_mutex_unlock(&targetsGuard);
+    return count;
 }
 G3ObservedWriter g3CaptureObserved(uint64_t job) {
     pthread_mutex_lock(&targetsGuard); G3ObservedWriter w=g3ObservedWriter(&targets,job);

@@ -1076,10 +1076,11 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
     if (feedback && ![self finishGeometry:G3Hazard error:error]) return g3DrawError(draw,__LINE__);
     if (color && slot<16) {
         _texturedSlots|=1u<<slot;
-        _renderedSlots|=1u<<slot;
 #if G3_TRACK_GUEST_EOP
-        if (g3EopTraceEnabled) g3NoteObservedSlot(slot,g3WorkerIngressJob());
+        if (g3EopTraceEnabled) g3MarkObservedSlot(slot,g3WorkerIngressJob(),&_renderedSlots);
+        else
 #endif
+        _renderedSlots|=1u<<slot;
     }
     return YES;
 }
