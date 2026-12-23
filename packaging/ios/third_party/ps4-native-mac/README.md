@@ -68,3 +68,19 @@ the current GNM queue. The original shadPS4 credit and license are included.
 `occlusion.inc` is an unmodified source extract from `pkg/runtime/modules/libSceGnmDriver/ps4_gnm_draw.mm` lines 1–22 and 9459–9763. It preserves the original license and attribution, the interval and buffer reference handling, ordered post-GPU aggregation and ZPASS event tracking.
 
 Source pin: [ps4-native-mac 40062a1a9fb4dfa06d14e2a4447f8800ec963181](https://github.com/manjarqo/ps4-native-mac/blob/40062a1a9fb4dfa06d14e2a4447f8800ec963181/pkg/runtime/modules/libSceGnmDriver/ps4_gnm_draw.mm).
+
+# Encoder ordering
+
+These unmodified slices of
+`pkg/runtime/modules/libSceGnmDriver/ps4_gnm_backend_metal4.mm`
+at the same revision use the conservative model in
+[gnm-ordering.md](https://github.com/manjarqo/ps4-native-mac/blob/40062a1a9fb4dfa06d14e2a4447f8800ec963181/docs/gnm-ordering.md).
+
+| File | Lines |
+| --- | --- |
+| ordering_types.inc | 24–31, 47–48 |
+| ordering_render.inc | 731–732 |
+| ordering_compute.inc | 758–759, identical to 778–779 for copies |
+
+The Mac adapter supplies the current encoder and translates C++ constexpr
+to static const for Objective-C. It always issues the barrier.
