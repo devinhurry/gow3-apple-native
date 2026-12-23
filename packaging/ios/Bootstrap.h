@@ -85,7 +85,7 @@ int gow3_ios_video_active(void);
 float gow3_ios_gamma(void);
 int gow3_ios_draw(const G3Draw *draw);
 unsigned gow3_ios_slot(uintptr_t address);
-enum { G3_END_PASS, G3_READBACK, G3_SEAL, G3_QUERY, G3_PREDICATE, G3_WAIT_LABEL, G3_DMA_WAIT };
+enum { G3_END_PASS, G3_READBACK, G3_SEAL, G3_QUERY, G3_PREDICATE, G3_WAIT_LABEL, G3_DMA_WAIT, G3_END_COMPUTE };
 int gow3_ios_flush(int wait);
 void gow3_ios_eop(void);
 void gow3_ios_flip_event(int64_t arg);

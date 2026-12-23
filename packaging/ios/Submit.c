@@ -434,7 +434,7 @@ typedef struct {
 extern const char *g3_walk(void *,const uint32_t *,uint32_t,
                             const char *(*)(void *,const uint32_t *,uint32_t));
 
-static int strictBarriers,strictWaits;
+static int strictBarriers,strictWaits,ps4ComputePair;
 static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
     Replay *state=opaque;
     Registers *r=&state->registers;
@@ -445,6 +445,12 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         if (header>>30!=3 || length>total-at) return "GNM malformed packet";
         unsigned op=(header>>8)&255;
         const uint32_t *p=words+at+1;
+        // Register mutations/NOPs between known compute dispatches are host
+        // bookkeeping. Every other packet closes any deliberately open
+        // encoder. Genuine waits, indirect-buffer reads and job seals keep
+        // their original completion paths.
+        if (ps4ComputePair && op!=0x10 && op!=0x15 && op!=0x76 &&
+            !gow3_ios_flush(G3_END_COMPUTE)) return "Metal 4 compute pair boundary";
         // Immediate labels can satisfy later work on the same queue.
         // CPU predicates independently check all in-flight query ranges.
         int ready=op==0x3c && !strictWaits && g3_queue_wait_ready(p,length-1);
@@ -671,6 +677,7 @@ static bool elevatedSubmitQoS;
 
 static void make_ring(void) {
     trace=getenv("G3_GNM_TRACE")!=NULL;
+    ps4ComputePair=g3RenderFlag("G3_PS4_COMPUTE_PAIR");
 #if TARGET_OS_IOS
     strictWaits=g3RenderFlag("G3_STRICT_WAITS");
     strictBarriers=g3_mobile_env_flag("G3_STRICT_BARRIERS");

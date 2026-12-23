@@ -11,6 +11,8 @@
 #include "RenderOptions.h"
 #include "NxTiming.h"
 #import "MetalReplay.h"
+#include "PS4NativeCopyChain.h"
+#include "PS4NativeComputePair.h"
 #import "PostArguments.h"
 #include "UniformSnapshot.h"
 #import "MetalPipelines.h"
@@ -33,6 +35,7 @@
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
 extern int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size);
 extern uint64_t runtime_memory_metal_generation(void);
+extern int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physical,uint64_t *capacity);
 extern int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
                                              const void *packed,size_t packedBytes,size_t *completed,
                                              uint64_t *generation);
@@ -132,6 +135,14 @@ typedef struct {
 @implementation G3Screen {
     G3Pass *_pass;
     BOOL _strictWaits, _singleSample, _traceFetch, _boundsSupported, _useUniformSnapshots;
+    BOOL _ps4CopyChain;
+    uint64_t _ps4CopyChains, _ps4CopyChainBytes;
+    BOOL _ps4ComputePair;
+    id<MTL4ComputeCommandEncoder> _ps4ComputeEncoder;
+    id<MTL4CommandBuffer> _ps4ComputeCommands;
+    NSMutableArray *_ps4ComputeRefs;
+    G3ComputePairSpan _ps4ComputeSpan;
+    uint64_t _ps4ComputeFirst, _ps4ComputePairs, _ps4ComputeRejected;
 #ifdef G3_IOS_FIRST_BATTLE
     BOOL _testOpeningD2;
 #endif
@@ -754,20 +765,24 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     if (!copy) return NO;
     orderedCompute(copy);
     g3ProfileStart(copy,'B',nil);
-    [copy copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:region.origin sourceSize:region.size
-        toBuffer:bytes destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:0];
+    g3CopyDisplayFirst(copy,source,region,bytes,row);
+    if (_ps4CopyChain) {
+        g3PS4CopyChainBarrier(copy);
+        ++_ps4CopyChains;
+        _ps4CopyChainBytes+=region.size.width*region.size.height*4;
+    } else {
+        g3ProfileEnd(copy,0,'B');
+        [copy endEncoding];
+        [_replay encoded:@[source,bytes]];
+        copy=[_replay.commands computeCommandEncoder];
+        if (!copy) return NO;
+        orderedCompute(copy);
+        g3ProfileStart(copy,'B',nil);
+    }
+    g3CopyDisplaySecond(copy,bytes,row,region,image);
     g3ProfileEnd(copy,0,'B');
     [copy endEncoding];
-    [_replay encoded:@[source,bytes]];
-    copy=[_replay.commands computeCommandEncoder];
-    if (!copy) return NO;
-    orderedCompute(copy);
-    g3ProfileStart(copy,'B',nil);
-    [copy copyFromBuffer:bytes sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:0 sourceSize:region.size
-            toTexture:image destinationSlice:0 destinationLevel:0 destinationOrigin:region.origin];
-    g3ProfileEnd(copy,0,'B');
-    [copy endEncoding];
-    [_replay encoded:@[bytes,image]];
+    [_replay encoded:_ps4CopyChain ? @[source,bytes,image] : @[bytes,image]];
     return YES;
 }
 
@@ -939,6 +954,15 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     return YES;
 }
 
+- (void)finishPS4Compute {
+    if (!_ps4ComputeEncoder) return;
+    g3ProfileEnd(_ps4ComputeEncoder,0,'C');
+    [_ps4ComputeEncoder endEncoding];
+    [_replay encoded:_ps4ComputeRefs];
+    _ps4ComputeEncoder=nil;
+    _ps4ComputeCommands=nil;
+    _ps4ComputeRefs=nil;
+}
 - (BOOL)ambient:(const G3Draw *)draw error:(NSError **)error {
     BOOL volume=draw->cs==0x40e31a6e2c3526e4ULL;
     id<MTLComputePipelineState> pipeline=volume ? _volume : _ambient;
@@ -1013,17 +1037,51 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     [table setTexture:faces.gpuResourceID atIndex:0];
     [set addAllocation:data];
     [set addAllocation:cube];
-    id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
+    G3ComputePairSpan span={0};
+    if (_ps4ComputePair && gow3_ios_slot(draw->address)>=16) {
+        uint32_t length=g3PS4ComputeBytes(draw->cs,draw->flat+(volume?70:34));
+        uint64_t lo=0,cap=0;
+        uint64_t epoch=runtime_memory_metal_generation();
+        const int fd=length ? runtime_memory_metal_window(draw->address,length,&lo,&cap) : -1;
+        if (fd>=0 && lo<=cap && length<=cap-lo && !(epoch&1) && runtime_memory_metal_generation()==epoch) {
+            uint64_t rid;
+            MTLResourceID identity=cube.gpuResourceID;
+            memcpy(&rid,&identity,sizeof(rid));
+            span=(G3ComputePairSpan){lo,lo+length,epoch,rid,fd};
+        }
+    }
+    BOOL pair=_ps4ComputeEncoder && commands==_ps4ComputeCommands &&
+              g3PS4ComputeSeparate(_ps4ComputeSpan,span) && runtime_memory_metal_generation()==span.epoch;
+    if (_ps4ComputeEncoder && !pair) { ++_ps4ComputeRejected; [self finishPS4Compute]; }
+    id<MTL4ComputeCommandEncoder> encoder=pair ? _ps4ComputeEncoder : [commands computeCommandEncoder];
     if (!encoder) return NO;
-    orderedCompute(encoder);
-    g3ProfileStart(encoder,'C',nil);
+    if (pair) {
+        [encoder barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
+                          visibilityOptions:kGuestVisibility];
+    } else {
+        orderedCompute(encoder);
+        g3ProfileStart(encoder,'C',nil);
+    }
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:table];
     g3ProfileProgram(encoder,"ambient-groups",draw->cs,volume ? 8 : 1,volume ? 4 : 1,volume ? 1 : 6);
     [encoder dispatchThreadgroups:(volume ? MTLSizeMake(8,4,1) : MTLSizeMake(1,1,6)) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
-    g3ProfileEnd(encoder,0,'C');
-    [encoder endEncoding];
-    [_replay encoded:@[commands,set,table,data,faces,cube,pipeline]];
+    NSArray *references=@[commands,set,table,data,faces,cube,pipeline];
+    if (pair) {
+        ++_ps4ComputePairs;
+        [_ps4ComputeRefs addObjectsFromArray:references];
+        [self finishPS4Compute]; // at most two dispatches, no changed commit boundary
+    } else if (span.end) {
+        ++_ps4ComputeFirst;
+        _ps4ComputeEncoder=encoder;
+        _ps4ComputeCommands=commands;
+        _ps4ComputeRefs=[references mutableCopy];
+        _ps4ComputeSpan=span;
+    } else {
+        g3ProfileEnd(encoder,0,'C');
+        [encoder endEncoding];
+        [_replay encoded:references];
+    }
 #ifdef G3_IOS_FIRST_BATTLE
     if (volume) [_replay markBattleCalibrationDraw:NO];
 #endif
@@ -1034,7 +1092,10 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
 #include "Geometry.inc"
 
 - (BOOL)drawGuest:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
-    if (!draw->context) {
+    const BOOL continueCompute=_ps4ComputeEncoder && !_pass && !_pendingDepth && !_replay.shouldSubmit &&
+        (draw->cs==0x35e6d1c958998c1eULL || draw->cs==0x40e31a6e2c3526e4ULL);
+    if (!continueCompute) [self finishPS4Compute];
+    if (!draw->context && !continueCompute) {
         G3Reason reason=draw->cs ? G3Compute : draw->depth_sync ? G3Barrier :
                         draw->depth_samples ? G3Target : draw->texture ? G3Upload : G3PostProcess;
         if (_pass && draw->depth_samples && _pass.depth && _pass.depth==G3_SURFACE_GET(draw->address) &&
@@ -1367,6 +1428,7 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
         if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,1);
         if (!ok) {
+            [screen finishPS4Compute];
 #if TARGET_OS_IOS
             g3_mobile_log("metal-draw-failed code=%ld vs=%016llx ps=%016llx cs=%016llx",
                           (long)error.code,draw->vs,draw->ps,draw->cs);
@@ -1387,6 +1449,8 @@ static int finishGeometry(void *context,int wait) {
     @autoreleasepool {
         G3Screen *screen=(__bridge G3Screen *)context;
         NSError *error=nil;
+        [screen finishPS4Compute];
+        if (wait==G3_END_COMPUTE) return 1;
         G3Reason reason=wait==G3_END_PASS ? G3Barrier : wait==G3_SEAL ? G3Submit :
                         wait==G3_QUERY ? G3Query : wait==G3_PREDICATE ? G3Predicate :
                         wait==G3_WAIT_LABEL ? G3WaitMemory : wait==G3_DMA_WAIT ? G3DmaWait : G3Readback;
@@ -1406,6 +1470,11 @@ static int finishGeometry(void *context,int wait) {
                     screen->_textureUpgradeRejected,(unsigned long)allocation,(unsigned long)screen->_texturePeakAllocated);
                 printf("Metal 4 uniform snapshots at %u jobs: %.1f reused, %.1f copied, %.2f MiB avoided per job\n",
                     screen->_profileJobs,u->hits/60.,u->misses/60.,u->avoided/62914560.);
+                if (screen->_ps4CopyChain)
+                    printf("G3 PS4 copy chain copies=%llu bytes=%llu\n",screen->_ps4CopyChains,screen->_ps4CopyChainBytes);
+                if (screen->_ps4ComputePair)
+                    printf("G3 PS4 compute pair first=%llu pairs=%llu rejected=%llu\n",
+                           screen->_ps4ComputeFirst,screen->_ps4ComputePairs,screen->_ps4ComputeRejected);
                 u->hits=u->misses=u->avoided=0;
             }
         }
@@ -1573,6 +1642,10 @@ static int dmaGuest(void *context,G3Dma transfer) {
     const uint64_t workingSet=_device.recommendedMaxWorkingSetSize;
     const G3RenderOptions options=g3ReadRenderOptions(workingSet);
     _strictWaits=options.strictWaits;
+    _ps4CopyChain=g3RenderFlag("G3_PS4_COPY_CHAIN");
+    if (_ps4CopyChain) puts("G3 PS4 copy chain enabled=1");
+    _ps4ComputePair=g3RenderFlag("G3_PS4_COMPUTE_PAIR");
+    if (_ps4ComputePair) puts("G3 PS4 compute pair enabled=1");
     _traceFetch=options.profile;
     _useUniformSnapshots=options.uniformSnapshots;
     const char *uniformSource=options.uniformRequested ? "request" : "device-budget";

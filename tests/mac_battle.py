@@ -659,6 +659,13 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
+PS4_NATIVE_EXPERIMENT = {
+    "index-range": "G3_INDEX_RANGE_MEMO", "index-stats": "G3_INDEX_RANGE_STATS",
+    "gpu-detile": "G3_MATERIAL_GPU_DETILE", "detile-stats": "G3_MATERIAL_DETILE_STATS",
+    "copy-chain": "G3_PS4_COPY_CHAIN", "compute-pair": "G3_PS4_COMPUTE_PAIR",
+}
+
+
 def run(args):
     binary, rom, shaders, pair, bundle = [Path(x).resolve() for x in
                                          (args.binary, args.rom, args.shaders, args.pair, args.bundle)]
@@ -676,6 +683,8 @@ def run(args):
     user = directory / "User"
     user.mkdir()
     env = benchmark_environment(user, directory)
+    for name in getattr(args, "ps4_native_feature", ()):
+        env[PS4_NATIVE_EXPERIMENT[name]] = "1"
     if args.texture_usage is not None:
         env["G3_TEXTURE_USAGE"] = args.texture_usage
     if args.trace_texture_usage:
@@ -817,7 +826,8 @@ def run(args):
                    "captures": captures,
                    "frame_tolerance": args.frame_tolerance,
                    "trace_enabled": True, "elapsed_seconds": round(time.monotonic()-started, 3),
-                   "binary_sha256": file_sha256(binary)})
+                   "binary_sha256": file_sha256(binary),
+                   "ps4_native_feature": list(getattr(args, "ps4_native_feature", ()))})
     result["expected_profile_windows"] = len(expected_frames(control.anchor)) if control.anchor is not None else 0
     result["measurement_complete"] = measurement_is_complete(result, control.anchor)
     result["run_ok"] = bool(usage_ok and end_requested and proc.returncode == 0 and not reason and
@@ -878,6 +888,8 @@ def main(argv=None):
                       help="prepare newly cached immutable shared material textures for long-lived GPU sampling")
     live.add_argument("--exact-query-spans", action="store_true",
                       help="wait on disjoint physical ZPASS producer ranges instead of their envelope")
+    live.add_argument("--ps4-native-feature", choices=PS4_NATIVE_EXPERIMENT, action="append", default=[],
+                      help="allowlisted proof/experiment switch; repeat for separate features")
     live.add_argument("--trace-query-spans", action="store_true",
                       help="diagnostic only: identify physical producers and dependency reasons every 60 jobs")
     texture_usage = live.add_mutually_exclusive_group()
