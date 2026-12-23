@@ -73,6 +73,8 @@ FLIP = re.compile(r"^GNM flip (\d+) ")
 SUBMIT = re.compile(r"^GNM submit \d+ dcb=\d+ bytes=(\d+)")
 PAD = re.compile(r"^Pad at frame (\d+): buttons=([0-9a-fA-F]+) left=(\d+),(\d+) hold=(\d+)")
 HOST = re.compile(r"^Host frame (\d+): rendered ([\d.]+) FPS, Metal output ([\d.]+)/s")
+CORE_SPLIT = re.compile(r"^G3 core policy .*?\bsplit=(\d+)\b")
+HOST_SPLIT = re.compile(r"Mac Metal 4 ready on (.+?), split threshold (\d+|upstream)\s*$")
 PRESENTED = re.compile(r"^Mac presentation at (\d+): (\d+\.\d+)$")
 PIXEL = re.compile(r"^Mac pixel check at (\d+): (\d+) different, (\d+) outputs, ([\d.]+) FPS distinct, ([\d.]+) ms readback per output")
 REPLAY = re.compile(r"^Metal 4 replay at (\d+) \(60 outputs\): GPU ([\d.]+) ms, worker wait ([\d.]+) ms, ([\d.]+) passes, ([\d.]+) commits")
@@ -312,6 +314,16 @@ BATCHES = re.compile(r"^Metal 4 batches at (\d+): (\d+(?:\.\d+)?) buffers, "
                      r"(\d+(?:\.\d+)?) held per output$")
 
 
+def pass_split_policy(lines):
+    """Distinguish the host setting from the value cached by Replay at startup."""
+    actual = next((int(m[1]) for line in lines if (m := CORE_SPLIT.match(line))), None)
+    host = next((m for line in lines if (m := HOST_SPLIT.search(line))), None)
+    requested = int(host[2]) if host and host[2] != "upstream" else None
+    # Older Mac executables only reported the host setting.
+    match = actual == requested if actual is not None and requested is not None else None
+    return {"device": host[1] if host else None, "host": requested, "effective": actual, "match": match}
+
+
 def summarize(lines, anchor=None):
     """Analyze complete intervals inside the selected battle; keep failure scope explicit."""
     lines = list(lines)
@@ -332,6 +344,10 @@ def summarize(lines, anchor=None):
     host_intervals = {}
     frame = profile_frame = 0
     failures, pads, mobile_result = [], [], None
+    policy = pass_split_policy(lines)
+    if policy["match"] is False:
+        failures.append({"last_flip_notice": 0,
+                         "message": f"Pass split mismatch: host={policy['host']} replay={policy['effective']}"})
     for line in lines:
         if line.startswith("Mac pixel comparison path: "):
             pixel_paths.add(line.split(": ", 1)[1].strip())
@@ -431,7 +447,8 @@ def summarize(lines, anchor=None):
                    "untracked_per_output": mean(x[4] for x in textures),
                    "evictions_per_output": mean(x[5] for x in textures),
                    "cached_mib": mean(x[6] for x in textures), "windows": len(textures), "frames": texture_frames}
-    return {"anchor": anchor, "window": {"first_output": start, "last_output": end,
+    return {"anchor": anchor, "pass_split_policy": policy,
+            "window": {"first_output": start, "last_output": end,
             "complete": profile_frame >= end},
             "rates": {"host_rendered_slot_flag_fps": round(host_drawn / host_seconds, 3) if host_seconds else None,
                       "metal_output_per_second": round(host_count / host_seconds, 3) if host_seconds else None,

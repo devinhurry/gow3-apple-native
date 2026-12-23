@@ -412,12 +412,15 @@ int main(int argc, const char **argv) {
         if (!assets || ![pins[@"play"] boolValue]) { NSLog(@"Mount failed %@",problem); return 3; }
         G3Screen *screen=[G3Screen new];
         screen.orderedPresentationSink=interactive;
+        // Replay caches nxnative's split threshold during prepare. Install
+        // the measured M2 default before that first read, keeping overrides.
+        if ([screen.device.name isEqualToString:@"Apple M2"] &&
+            setenv("DM_NVN_PASS_SPLIT","64",0)!=0) {
+            perror("DM_NVN_PASS_SPLIT");
+            return 4;
+        }
         NSError *error=nil;
         if (![screen prepare:assets error:&error]) { NSLog(@"Metal 4: %@",error); return 4; }
-        // Mac first-battle runs on the base M2. Preserve the upstream
-        // policy elsewhere, and any explicit diagnostic override here.
-        if ([screen.device.name isEqualToString:@"Apple M2"])
-            setenv("DM_NVN_PASS_SPLIT","64",0);
         NSLog(@"Mac Metal 4 ready on %@, split threshold %s",screen.device.name,
               getenv("DM_NVN_PASS_SPLIT") ?: "upstream");
         if (interactive) {

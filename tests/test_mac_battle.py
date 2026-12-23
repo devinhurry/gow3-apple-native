@@ -12,6 +12,25 @@ from unittest import mock
 import mac_battle as battle
 
 
+class PassSplitPolicy(unittest.TestCase):
+    def test_replay_must_match_the_m2_host_setting(self):
+        ready = "2026-12-24 play-test[5:6] Mac Metal 4 ready on Apple M2, split threshold "
+        for host, actual in ((64, 256), (64, 64), (0, 0), (128, 128), (0, 256)):
+            with self.subTest(host=host, actual=actual):
+                result = battle.summarize([f"G3 core policy flight=512 cut=64 split={actual} split_limit=2\n",
+                                           f"{ready}{host}\n"], anchor=3101)
+                self.assertEqual(result["pass_split_policy"],
+                                 {"device":"Apple M2", "host":host, "effective":actual, "match":host==actual})
+                self.assertEqual(bool(result["failures_entire_log"]), host != actual)
+
+    def test_do_not_invent_an_effective_threshold_for_historical_logs(self):
+        legacy = battle.pass_split_policy(["Mac Metal 4 ready on Apple M2, split threshold 64"])
+        self.assertEqual(legacy, {"device":"Apple M2", "host":64, "effective":None, "match":None})
+        other = battle.pass_split_policy(["Mac Metal 4 ready on Apple M3, split threshold upstream",
+                                          "G3 core policy cut=64 split=256 split_limit=2"])
+        self.assertEqual(other, {"device":"Apple M3", "host":None, "effective":256, "match":None})
+
+
 class FullIntro(unittest.TestCase):
     def test_extra_movie_confirmation_does_not_consume_menu_or_battle_inputs(self):
         c = battle.Controller(Path("/unused"), credits_movie=True)
