@@ -32,3 +32,24 @@ register transfers require separate handling.
 1208–1224 of `pkg/runtime/modules/libSceGnmDriver/ps4_gnmdriver.c`.
 The packet byte limit applies to individual DCBs and CCBs. The guest
 can submit more than 64 of them in the same call.
+
+# GPU memory and sampled-texture budget
+
+`ps4_gnm_membudget.h` and `ps4_gnm_membudget.c` are complete, unmodified
+copies of `pkg/runtime/modules/libSceGnmDriver/ps4_gnm_membudget.h`
+(lines 1–186) and `ps4_gnm_membudget.c` (lines 1–305) at the same
+`40062a1a9fb4dfa06d14e2a4447f8800ec963181` revision. They include the GPU
+memory accounting and the sampled-texture budget, eviction decision and
+LRU selection policy. `tex_evict_policy_test.inc` contains the unmodified
+independent policy tests from `tests/host/tex_evict_test.mm`, lines 32–39
+and 50–128. The adapter and Mac-only test driver are outside this directory
+in `tests/test_mac_membudget.py`.
+
+The policy only selects candidates; the renderer must supply accurate byte
+counts, monotonic timestamps and completed command-buffer sequences, and
+must actually remove the selected entries. Only recreatable sampled textures
+belong in the list: GPU-owned render targets, depth and storage images may
+contain the only copy of their contents. Selection reorders the supplied
+array. The original policy expects trusted inputs; validate configuration
+and arithmetic before calling it, including `keep_ms` and `idle_s` conversion
+to nanoseconds and the total size of the candidate list.
