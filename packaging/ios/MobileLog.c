@@ -12,7 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { LIMIT = 256*1024 };
+enum { LIMIT = 256*1024, SUMMARY_LIMIT=1023 };
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int folder=-1, logfd=-1;
 static size_t size;
@@ -53,7 +53,7 @@ bool g3_mobile_log_start(const char *documents) {
 }
 
 static void writeMessage(const char *message) {
-    char line[468];
+    char line[SUMMARY_LIMIT+40];
     time_t wall=time(NULL);
     struct tm utc;
     if (!gmtime_r(&wall,&utc)) return;
@@ -71,6 +71,17 @@ static void writeMessage(const char *message) {
         }
         size+=sent;
     }
+}
+
+void g3_mobile_log_summary(const char *line) {
+    size_t n=strnlen(line,SUMMARY_LIMIT+1);
+    if (n>SUMMARY_LIMIT) return;
+    // The only callers build fixed-format summaries and known labels.
+    for (size_t i=0;i<n;i++)
+        if ((unsigned char)line[i]<32 || line[i]==127) return;
+    pthread_mutex_lock(&lock);
+    writeMessage(line);
+    pthread_mutex_unlock(&lock);
 }
 
 void g3_mobile_log(const char *format,...) {

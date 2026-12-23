@@ -83,7 +83,7 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
                     HERE.parent / "macos/headless_gpu.c"]
     sources += [HERE / "Blocks.c"]
     if sdk == "iphoneos":
-        sources += [HERE / "MobileLifecycle.c", HERE / "MobileLog.c", HERE / "NxTiming.c"]
+        sources += [HERE / "MobileLifecycle.c", HERE / "MobileLog.c", HERE / "NxTiming.c", HERE / "MobileEnv.c"]
     sources += [p for p in sorted(cpu.glob("*.c")) if p.name not in ("recomp.c", "jit_arm64.c")]
     sources += [cpu / "hostcall.S", static_dispatch(cpu, out)]
     sources += [zydis / "src" / (n + ".c") for n in

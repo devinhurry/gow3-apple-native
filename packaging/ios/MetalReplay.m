@@ -3,6 +3,7 @@
 #import "MetalReplay.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#include "MobileEnv.h"
 #import "Timeline.h"
 #include "Visibility.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_hmap.h"
@@ -188,7 +189,11 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     if (!_timeline) return nil;
     nvn_hm_init(&_windows,sizeof(uint64_t));
     _regions=[NSMutableDictionary dictionary];
+#if TARGET_OS_IOS
+    _profile=g3_mobile_env_flag("G3_METAL_STATS");
+#else
     _profile=getenv("G3_METAL_STATS")!=NULL;
+#endif
 #if TARGET_OS_OSX
     _batchQueries=getenv("G3_BATCH_QUERY_POST") && atoi(getenv("G3_BATCH_QUERY_POST"));
     _optimizeMaterials=getenv("G3_OPTIMIZE_MATERIALS") && atoi(getenv("G3_OPTIMIZE_MATERIALS"));
@@ -1155,10 +1160,16 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         os_unfair_lock_unlock(&g_res_commit_mu);
     }
 #endif
-    printf("Metal 4 replay at %u (60 outputs): GPU %.2f ms, worker wait %.2f ms, %.1f passes, %.1f commits, %.1f MiB shared, %.1f MiB staged per output\n",
+#define ReplayFormat "Metal 4 replay at %u (60 outputs): GPU %.2f ms, worker wait %.2f ms, %.1f passes, %.1f commits, %.1f MiB shared, %.1f MiB staged per output"
+#if TARGET_OS_IOS
+    g3_mobile_log(ReplayFormat,
+#else
+    printf(ReplayFormat "\n",
+#endif
         _frames,atomic_exchange(&_gpu,0)/6e7,atomic_exchange(&_wait,0)/6e7,
         atomic_exchange(&_passes,0)/60.,commits/60.,
         atomic_exchange(&_shared,0)/62914560.,atomic_exchange(&_copied,0)/62914560.);
+#undef ReplayFormat
     static const char *labels[]={"target","dispatch","upload","hazard","readback","query","submit","present",
                                  "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","compute","segment","longpass"};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
@@ -1186,12 +1197,20 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         uint64_t b=atomic_exchange(&_breaks[i],0),s=atomic_exchange(&_seals[i],0);
         if (b||s) n+=snprintf(line+n,sizeof(line)-n," %s=%.1f/%.1f",labels[i],b/60.,s/60.);
     }
+#if TARGET_OS_IOS
+    g3_mobile_log_summary(line);
+#else
     puts(line);
+#endif
     n=snprintf(line,sizeof(line),"Metal 4 result waits at %u (count/ms per output)",_frames);
     for (unsigned i=0;i<G3PassCount && n<sizeof(line);i++) {
         uint64_t count=atomic_exchange(&_waitCount[i],0),ns=atomic_exchange(&_waitNS[i],0);
         if (count||ns) n+=snprintf(line+n,sizeof(line)-n," %s=%.1f/%.2f",labels[i],count/60.,ns/6e7);
     }
+#if TARGET_OS_IOS
+    g3_mobile_log_summary(line);
+#else
     puts(line);
+#endif
 }
 @end

@@ -3,6 +3,7 @@
 #import "GameFPS.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#include "MobileEnv.h"
 #include "NxTiming.h"
 #import "MetalReplay.h"
 #import "PostArguments.h"
@@ -1576,8 +1577,13 @@ static int dmaGuest(void *context,G3Dma transfer) {
         NSLog(@"Metal 4: separate presentation queue with three VideoOut surfaces");
     }
 #endif
+#if TARGET_OS_IOS
+    _strictWaits=g3_mobile_env_flag("G3_STRICT_WAITS");
+    _traceFetch=g3_mobile_env_flag("G3_METAL_STATS");
+#else
     _strictWaits=getenv("G3_STRICT_WAITS")!=NULL;
     _traceFetch=getenv("G3_METAL_STATS")!=NULL;
+#endif
 #if TARGET_OS_OSX
     // nxnative dbnd_hw. The fixed-function test is unavailable before Apple10.
     _boundsSupported=[_device supportsFamily:MTLGPUFamilyApple10];
@@ -1810,7 +1816,11 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     if (drawable) {
         [queue signalDrawable:drawable];
+#if TARGET_OS_IOS
+        BOOL report=g3_mobile_env_flag("G3_METAL_STATS");
+#else
         BOOL report=getenv("G3_METAL_STATS")!=NULL;
+#endif
 #if TARGET_OS_OSX
         report=report || _displayRing!=nil;
 #endif

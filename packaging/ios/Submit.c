@@ -5,6 +5,8 @@
 #include <dispatch/dispatch.h>
 #include <stdatomic.h>
 #include "Bootstrap.h"
+#include "MobileEnv.h"
+#include "MobileLog.h"
 #include "Texture.h"
 #include "SubmitValidation.h"
 #include "GnmLabels.h"
@@ -534,9 +536,15 @@ static _Atomic uint64_t submitted;
 static uint64_t finished;
 static void make_ring(void) {
     trace=getenv("G3_GNM_TRACE")!=NULL;
+#if TARGET_OS_IOS
+    strictWaits=g3_mobile_env_flag("G3_STRICT_WAITS");
+    strictBarriers=g3_mobile_env_flag("G3_STRICT_BARRIERS");
+    profile=g3_mobile_env_flag("G3_METAL_STATS");
+#else
     strictWaits=getenv("G3_STRICT_WAITS")!=NULL;
     strictBarriers=getenv("G3_STRICT_BARRIERS")!=NULL;
     profile=getenv("G3_METAL_STATS")!=NULL;
+#endif
     dispatch_queue_attr_t attr=DISPATCH_QUEUE_SERIAL;
 #if defined(__APPLE__) && TARGET_OS_OSX
     const char *qos=getenv("PS4_GNM_CP_QOS");
@@ -559,7 +567,11 @@ static void process(void *opaque) {
             static uint64_t cpu;
             cpu+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-start;
             if (++jobs%60==0) {
+#if TARGET_OS_IOS
+                g3_mobile_log("GNM worker CPU %.2f ms/job over last 60 submissions",cpu/6e7);
+#else
                 printf("GNM worker CPU %.2f ms/job over last 60 submissions\n",cpu/6e7);
+#endif
                 cpu=0;
             }
         }

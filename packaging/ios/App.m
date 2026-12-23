@@ -6,6 +6,7 @@
 #import "Screen.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#import "MobileEnv.h"
 #include "NxTiming.h"
 #ifdef GOW3_IOS_PLAY
 #import "TouchPad.h"
@@ -582,6 +583,7 @@ int main(int argc, char **argv) {
         NSError *directoryError=nil;
         BOOL directoryReady=docs && [NSFileManager.defaultManager createDirectoryAtURL:docs
                             withIntermediateDirectories:YES attributes:nil error:&directoryError];
+        G3EnvSource statsSource=g3_mobile_env_load(directoryReady ? docs.fileSystemRepresentation : NULL);
         if (directoryReady && g3_mobile_log_start(docs.fileSystemRepresentation)) {
             // Like nxnative, rotate and route the standard console before
             // UIKit, asset probing, starting the guest or creating Metal.
@@ -592,6 +594,9 @@ int main(int argc, char **argv) {
             g3_mobile_log("launch app=%s version=%s build=%s platform=iOS console=%s",
                           NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "unknown",version.UTF8String ?: "unknown",
                           build.UTF8String ?: "unknown",consoleReady ? "host-stdio" : "structured-only");
+            if (statsSource!=G3EnvNone)
+                g3_mobile_log("Metal 4 replay diagnostics enabled (%s)",
+                              statsSource==G3EnvFile ? "Documents/env.txt" : "launch environment");
         }
         else NSLog(@"GOW3: could not open Documents/log.txt (directory status %ld)",(long)directoryError.code);
         return UIApplicationMain(argc,argv,nil,NSStringFromClass(G3App.class));

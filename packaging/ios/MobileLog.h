@@ -9,5 +9,7 @@ bool g3_mobile_log_start(const char *documents);
 bool g3_mobile_log_capture_stdio(void);
 void g3_mobile_log_flush(void);
 void g3_mobile_log_guest_stop(const char *reason);
+// Complete fixed-format host summary ONLY; never pass a stdio/guest line.
+void g3_mobile_log_summary(const char *line);
 void g3_mobile_log(const char *format, ...) __attribute__((format(printf,1,2)));
 #endif

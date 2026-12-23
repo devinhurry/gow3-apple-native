@@ -92,3 +92,42 @@ Validation: the host fixture feeds 20, 100 and 16 ms intervals through the
 real rotating log sink and independently exercises the 600-feedback body.
 A synthetic source does not validate actual iPhone pacing. No archive, shader,
 image, save or user path is emitted by the performance rows.
+
+## Opt-in renderer summaries and Documents/env.txt
+
+The regular nxnative timing rows above are unchanged. To diagnose a slow
+game, place a plain-text `env.txt` in Files → On My iPhone → GOW3:
+
+```text
+G3_METAL_STATS=1
+```
+
+Fully quit and reopen GOW3 once. The log begins with `Metal 4 replay
+diagnostics enabled (Documents/env.txt)`. Existing replay, geometry and
+result-wait rows are produced every 60 VideoOut outputs; existing GNM
+worker CPU time is logged per 60 PM4 submissions (a different denominator).
+The summaries re-use the existing Metal feedback and timing measurements;
+no per-draw lines are persisted. If enabled by a launch environment, the
+breadcrumb instead names the launch environment. Remove the setting or
+set it to `0` and reopen to turn it off.
+
+The file follows the TouchNX nxnative backend startup parser
+(`dm/ios/Sources/main.m:147–175`, checked in the local
+nxnative `caaf5335fdd41594607dddb0814a2729592a5ee6` and the timing source
+pin `fc8334dbdbdf797bbd3dd290770d9739db03b472`): trim the outer line, skip blank lines and
+lines whose first non-whitespace character is `#`, split on the first
+`=`, and do not overwrite an existing value. First accepted file assignment
+wins; launch environment values win over the file. Match exact `KEY=VALUE`,
+without spaces around `=` or inline comments.
+
+The GOW3 iPhone adaptation accepts ASCII values `0` and `1` for only
+`G3_METAL_STATS`, `G3_STRICT_WAITS`, and `G3_STRICT_BARRIERS`.
+The strict toggles use the existing GNM wait/barrier paths for controlled
+diagnostics; leave them unset for a baseline. There is no bundled
+override file. This is a bounded regular-file read (up to 4 KiB; no symlinks,
+hard links, pipes, embedded NUL or partial oversized load), performed once
+before UIKit and all guest/Metal workers. No contents or attempted values
+are echoed into the log. Raw guest stdout/stderr remain filtered, and
+rotation bounds are unchanged. A normal launch without the three keys
+keeps all three flags off. macOS logging and environment behavior are
+unchanged.
