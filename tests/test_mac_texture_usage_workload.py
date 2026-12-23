@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import statistics
 import subprocess
 import sys
@@ -171,7 +172,12 @@ def run(out, args, stem, validate=False, timeout=120):
     warning = (out / (stem + ".stderr")).read_text()
     if proc.returncode == 77:
         raise unittest.SkipTest(warning.strip())
-    if proc.returncode or warning.strip():
+    # This is the one standard Apple informational banner, not a warning.
+    # Preserve the full stderr artifact; anything else still fails validation.
+    banner = re.compile(r"(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ fixture\[\d+:\d+\] )?Metal API Validation Enabled")
+    unexpected = [line for line in warning.splitlines()
+                  if line.strip() and not (validate and banner.fullmatch(line.strip()))]
+    if proc.returncode or unexpected:
         raise ValueError(f"{stem}: exit {proc.returncode}\n{warning}")
     return output
 
