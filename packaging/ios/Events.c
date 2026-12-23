@@ -19,7 +19,13 @@ static struct Queue { int64_t name; int fd; int waiters; int eop, flip; void *us
 #if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
 // Paired under guard with the exact Darwin delivery, never inferred from latest flip.
 static struct Stamp { unsigned issued,observed; G3ObservedWriter writer; } stamps[MAX_QUEUES];
-bool g3EopTraceEnabled;
+_Atomic bool g3EopTraceEnabled;
+void g3ConfigureEopTrace(bool enable) {
+    static int configured;
+    pthread_mutex_lock(&guard);
+    if (!configured) { g3EopTraceEnabled=enable; configured=1; }
+    pthread_mutex_unlock(&guard);
+}
 static _Thread_local G3ObservedWriter publishing,waited;
 static G3ObservedSlots targets;
 static pthread_mutex_t targetsGuard=PTHREAD_MUTEX_INITIALIZER;
@@ -184,10 +190,10 @@ void gow3_ios_eop(void) {
 #if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
         unsigned g3EopTrigger=NOTE_TRIGGER;
         if (g3EopTraceEnabled) {
-        struct Stamp *s=&stamps[i];
-        unsigned tag=s->issued<NOTE_FFLAGSMASK ? ++s->issued : 0;
-        s->writer=tag ? publishing : (G3ObservedWriter){0};
-        g3EopTrigger|=NOTE_FFCOPY|tag;
+            struct Stamp *s=&stamps[i];
+            unsigned tag=s->issued<NOTE_FFLAGSMASK ? ++s->issued : 0;
+            s->writer=tag ? publishing : (G3ObservedWriter){0};
+            g3EopTrigger|=NOTE_FFCOPY|tag;
         }
 #else
 #define g3EopTrigger NOTE_TRIGGER

@@ -12,7 +12,7 @@ static int test_kevent(int, const struct kevent *, int, struct kevent *, int, co
 #include "packaging/ios/Events.c"
 #undef kevent
 
-static _Atomic int pause_next_wait;
+static _Atomic int pause_next_wait, pause_delivered;
 static _Atomic int fail_next_wake;
 static dispatch_semaphore_t about_to_wait, allow_wait, done;
 
@@ -26,7 +26,12 @@ static int test_kevent(int fd,const struct kevent *changes,int nchanges,
         dispatch_semaphore_signal(about_to_wait);
         if (dispatch_semaphore_wait(allow_wait,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))) _Exit(3);
     }
-    return kevent(fd,changes,nchanges,events,nevents,timeout);
+    int n=kevent(fd,changes,nchanges,events,nevents,timeout);
+    if (n>0 && !nchanges && nevents && atomic_exchange(&pause_delivered,0)) {
+        dispatch_semaphore_signal(about_to_wait);
+        if (dispatch_semaphore_wait(allow_wait,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))) _Exit(3);
+    }
+    return n;
 }
 
 _Noreturn void gow3_ios_end_worker(void) { pthread_exit(NULL); }
@@ -39,13 +44,14 @@ uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *nid
     if (!(expr)) { fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); return 0; } \
 } while (0)
 
-typedef struct { int64_t q; int32_t result; int received; Event event; } Waiter;
+typedef struct { int64_t q; int32_t result; int received; Event event; uint64_t job; } Waiter;
 
 static void *waiter(void *arg) {
     Waiter *w=arg;
     w->event.id=0x12345678;
     w->received=-1;
     w->result=wait_events(w->q,&w->event,1,&w->received,NULL);
+    w->job=g3TakeWaitedEop().job;
     dispatch_semaphore_signal(done);
     return NULL;
 }
@@ -68,7 +74,8 @@ static int cancelled(Waiter *w) {
 }
 
 static int normal_events(void) {
-    g3EopTraceEnabled=true;
+    g3ConfigureEopTrace(true);
+    g3ConfigureEopTrace(false); /* second renderer cannot change an active session */
     int64_t q;
     CHECK(!create_queue(&q,"normal"));
     CHECK(!add_graphics(q,0x40,(void *)8));
@@ -100,6 +107,16 @@ static int normal_events(void) {
     g3EopPublishingWriter((G3ObservedWriter){.job=77}); gow3_ios_eop();
     CHECK(!wait_events(q,&event,1,&count,&now));
     CHECK(wait_events(q,&event,1,&count,&now)==ERROR(ETIMEDOUT) && !g3TakeWaitedEop().job);
+    // An event already copied out of kqueue must not acquire the next trigger's writer.
+    g3EopPublishingWriter((G3ObservedWriter){.job=78}); gow3_ios_eop();
+    atomic_store(&pause_delivered,1);
+    Waiter delayed={.q=q}; pthread_t peer;
+    CHECK(!pthread_create(&peer,NULL,waiter,&delayed));
+    CHECK(!dispatch_semaphore_wait(about_to_wait,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)));
+    g3EopPublishingWriter((G3ObservedWriter){.job=79}); gow3_ios_eop();
+    dispatch_semaphore_signal(allow_wait);
+    CHECK(!pthread_join(peer,NULL) && !delayed.result && !delayed.job);
+    CHECK(!wait_events(q,&event,1,&count,&now) && g3TakeWaitedEop().job==79);
     uint32_t short_wait=20000;
     uint64_t start=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     CHECK(wait_events(q,&event,1,&count,&short_wait)==ERROR(ETIMEDOUT));

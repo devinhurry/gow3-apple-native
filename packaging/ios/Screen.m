@@ -1603,7 +1603,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {
 #if G3_TRACK_GUEST_EOP
-    g3EopTraceEnabled=g3RenderFlag("G3_EOP_TRACE");
+    g3ConfigureEopTrace(g3RenderFlag("G3_EOP_TRACE"));
 #endif
     if (!_queue) return NO;
     _catalog = _recipes = assets[@"recipes"];

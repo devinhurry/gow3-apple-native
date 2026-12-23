@@ -9,8 +9,10 @@
 #if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
 #include "EopWriter.h"
 #include <stdbool.h>
+#include <stdatomic.h>
 // Set during renderer preparation before guest threads are started.
-extern bool g3EopTraceEnabled;
+extern _Atomic bool g3EopTraceEnabled;
+void g3ConfigureEopTrace(bool enable);
 // job is an ingress ordinal, not a completed-job or storage-generation fence.
 uint64_t g3WorkerIngressJob(void);
 uint64_t g3CurrentIngress(void);
