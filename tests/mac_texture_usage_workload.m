@@ -125,7 +125,14 @@ static id<MTLTexture> view(id<MTLTexture> parent,MTLPixelFormat format,BOOL swap
     need(t && t.parentTexture==parent && t.width==W && t.height==H && t.usage==parent.usage &&
          t.storageMode==parent.storageMode && t.sampleCount==parent.sampleCount &&
          t.textureType==parent.textureType && t.pixelFormat==format && !t.parentRelativeLevel &&
-         !t.parentRelativeSlice,@"bad linear/sRGB/swap view");
+         !t.parentRelativeSlice,[NSString stringWithFormat:
+        @"bad linear/sRGB/swap view: swap=%u parent=%u created=%u extent=%lux%lu usage=%lu/%lu storage=%lu/%lu samples=%lu/%lu type=%lu/%lu format=%lu/%lu mip=%lu slice=%lu",
+        (unsigned)swap,(unsigned)(t.parentTexture==parent),(unsigned)(t!=nil),(unsigned long)t.width,
+        (unsigned long)t.height,(unsigned long)t.usage,(unsigned long)parent.usage,
+        (unsigned long)t.storageMode,(unsigned long)parent.storageMode,(unsigned long)t.sampleCount,
+        (unsigned long)parent.sampleCount,(unsigned long)t.textureType,(unsigned long)parent.textureType,
+        (unsigned long)t.pixelFormat,(unsigned long)format,(unsigned long)t.parentRelativeLevel,
+        (unsigned long)t.parentRelativeSlice]);
     return t;
 }
 
