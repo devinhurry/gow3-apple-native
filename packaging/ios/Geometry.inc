@@ -262,6 +262,10 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
 }
 
 static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
+#if TARGET_OS_IOS
+    g3_mobile_log("gnm-stage-binding-error line=%u index=%lu buffers=%u images=%u samplers=%u base=%u mapped=%u",
+                  line,(unsigned long)index,stage->buffers,stage->images,stage->samplers,stage->base,(unsigned)stage->mapped);
+#endif
     fprintf(stderr,"GNM binding failed Geometry.inc:%u binding=%lu buffers=%u images=%u samplers=%u base=%u mapped=%d\n",
             line,(unsigned long)index,stage->buffers,stage->images,stage->samplers,stage->base,stage->mapped);
     return NO;
@@ -386,6 +390,11 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                 if ((t[3]&4095)==0xf2e) texture=g3BGR(texture,texture.pixelFormat);
             }
             if (!texture || texture.textureType!=op->textureType) {
+#if TARGET_OS_IOS
+                g3_mobile_log("gnm-stage-texture-error index=%lu expected=%lu actual=%ld guest_type=%u guest_format=%u missing=%u",
+                    (unsigned long)index,(unsigned long)op->textureType,texture ? (long)texture.textureType : -1L,
+                    t[3]>>28,(t[1]>>20)&63,texture==nil);
+#endif
                 NSLog(@"Unsupported image %lu (%x %x %x %x)",index,t[0],t[1],t[2],t[3]);
                 return NO;
             }
@@ -867,8 +876,18 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
         plans=@[vp,fp];
         [_bindingPlans setObject:plans forKey:pipeline];
     }
-    if (![self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]] ||
-        ![self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]]) return g3DrawError(draw,__LINE__);
+    BOOL vertexBound=[self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]];
+    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]];
+    if (!fragmentBound) {
+#if TARGET_OS_IOS
+        uint64_t program=vertexBound ? draw->ps : draw->vs;
+        unsigned activeVariant=vertexBound ? 0 : variantIndex;
+        g3_mobile_log("gnm-indexed-bind-error stage=%s shader=%016llx variant=%u",
+                      vertexBound ? "fragment" : "vertex",program,activeVariant);
+        g3_mobile_shader_failure(vertexBound,program,"layout-rejected",NULL);
+#endif
+        return g3DrawError(draw,__LINE__);
+    }
     // g3PrepareDraw invalidates both shadows for every new encoder.
     // Keep every changed binding alive even if the lookup maps are flushed.
     if (pipeline!=g_enc_pso) [objects addObject:pipeline];
