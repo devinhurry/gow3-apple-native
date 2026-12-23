@@ -8,14 +8,21 @@
 enum { PostCount=16 };
 typedef struct {
     uint64_t fence;
-    BOOL ready;
+    BOOL ready,claimed;
+    pthread_mutex_t *lock;
     NSArray<dispatch_block_t> *__strong actions;
-} G3Post;
+} post_rec;
+
+// Each queue has its own lock. The imported function expects g_post_mu.
+#define g_post_mu (*r->lock)
+#include "third_party/nxnative/dm/gfx/nvn/post_claim.inc"
+#undef g_post_mu
 
 @implementation G3Timeline {
     pthread_mutex_t _lock;
     pthread_cond_t _progress;
-    G3Post _post[PostCount];
+    post_rec _post[PostCount];
+    _Atomic bool _failed;
     uint64_t _issued;
     _Atomic uint64_t _done;
     NSError *_error;
@@ -24,6 +31,7 @@ typedef struct {
     if ((self=[super init])) {
         pthread_mutex_init(&_lock,NULL);
         pthread_cond_init(&_progress,NULL);
+        for (unsigned i=0;i<PostCount;i++) _post[i].lock=&_lock;
         _signal=[device newSharedEvent];
         if (!_signal) return nil;
     }
@@ -36,11 +44,11 @@ typedef struct {
 - (uint64_t)done { return atomic_load_explicit(&_done,memory_order_acquire); }
 - (BOOL)registerFence:(uint64_t)fence actions:(NSArray<dispatch_block_t> *)actions {
     pthread_mutex_lock(&_lock);
-    G3Post *r=&_post[fence%PostCount];
+    post_rec *r=&_post[fence%PostCount];
     BOOL ok=!_error && !r->fence && fence==_issued+1;
     if (ok) {
         r->actions=[actions copy];
-        r->ready=NO;
+        r->claimed=r->ready=NO;
         r->fence=_issued=fence;
     }
     pthread_mutex_unlock(&_lock);
@@ -52,36 +60,59 @@ typedef struct {
 // must never wait for this queue, acquire a slot, or call back into replay.
 - (void)complete:(uint64_t)fence prefix:(BOOL)prefix error:(NSError *)error {
     pthread_mutex_lock(&_lock);
-    if (error && !_error) _error=error;
-    if (!_error && fence>_done && fence<=_issued) {
-        G3Post *r=&_post[fence%PostCount];
-        if (r->fence==fence) r->ready=YES;
-        while (_done<_issued) {
-            uint64_t next=_done+1;
-            G3Post *head=&_post[next%PostCount];
-            if (head->fence!=next || (!head->ready && !(prefix && next<=fence))) break;
-            @autoreleasepool {
-                for (dispatch_block_t action in head->actions) action();
-                head->actions=nil;
-            }
-            head->fence=0;
-            atomic_store_explicit(&_done,next,memory_order_release);
-        }
+    if (!fence || fence>_issued) {
+        pthread_mutex_unlock(&_lock);
+        return;
     }
-    pthread_cond_broadcast(&_progress);
+    if (error && !_error) {
+        _error=error;
+        atomic_store_explicit(&_failed,true,memory_order_release);
+        pthread_cond_broadcast(&_progress);
+    }
+    if (_error || fence<=_done) {
+        pthread_mutex_unlock(&_lock);
+        return;
+    }
+    // Only the GPU event proves a prefix. An out-of-order callback proves
+    // its own fence, and leaves later ready records for the head to collect.
+    uint64_t first=prefix ? _done+1 : fence;
+    for (uint64_t f=first;f<=fence;f++) {
+        post_rec *r=&_post[f%PostCount];
+        if (r->fence==f) r->ready=YES;
+    }
     pthread_mutex_unlock(&_lock);
+
+    for (;;) {
+        uint64_t next=self.done+1;
+        post_rec *head=&_post[next%PostCount];
+        if (!post_claim(head,next)) return;
+        if (_error || !head->ready) {
+            pthread_mutex_unlock(&_lock);
+            return;
+        }
+        head->claimed=YES;
+        @autoreleasepool {
+            for (dispatch_block_t action in head->actions) action();
+            head->actions=nil;
+        }
+        head->fence=0;
+        atomic_store_explicit(&_done,next,memory_order_release);
+        pthread_cond_broadcast(&_progress);
+        pthread_mutex_unlock(&_lock);
+    }
 }
 - (void)feedback:(uint64_t)fence error:(NSError *)error {
     [self complete:fence prefix:NO error:error];
 }
 - (BOOL)early:(uint64_t)fence {
+    if (_failed) return NO;
     if (self.done>=fence) return YES;
     if (_signal.signaledValue<fence) return NO;
     [self complete:fence prefix:YES error:nil];
-    return self.done>=fence;
+    return self.done>=fence && !_failed;
 }
 - (BOOL)wait:(uint64_t)fence timeoutMS:(uint64_t)ms error:(NSError **)error {
-    if (self.done>=fence) return YES;
+    if (self.done>=fence && !_failed) return YES;
     uint64_t deadline=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)+ms*1000000;
     // Only the real queue signals this event. A callback never advances it
     // on the CPU. A timeout and a failed commit cannot authorize an early run.
@@ -97,7 +128,8 @@ typedef struct {
         pthread_cond_timedwait_relative_np(&_progress,&_lock,&timeout);
         if (!_error && _done<fence && _signal.signaledValue>=fence) {
             pthread_mutex_unlock(&_lock);
-            return [self early:fence];
+            if ([self early:fence]) return YES;
+            pthread_mutex_lock(&_lock);
         }
     }
     BOOL ok=!_error && _done>=fence;

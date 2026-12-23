@@ -179,6 +179,17 @@ static BOOL timelineErrors(id<MTLDevice> device) {
     CHECK([observed.domain isEqualToString:failure.domain] && observed.code == failure.code);
     CHECK(t.done == 0 && ![t early:1] && atomic_load(&called) == 0);
     CHECK(![t registerFence:2 actions:@[]]);
+
+    // A delayed error cannot undo a write already published by the GPU
+    // event. It must poison the queue, wake callers and never run it twice.
+    G3Timeline *late=[[G3Timeline alloc] initWithDevice:device];
+    CHECK([late registerFence:1 actions:@[^{ atomic_fetch_add(count,1); }]]);
+    [queue signalEvent:late.signal value:1];
+    CHECK([late.signal waitUntilSignaledValue:1 timeoutMS:5000]);
+    CHECK([late early:1] && atomic_load(count)==1);
+    [late feedback:1 error:failure];
+    CHECK(![late early:1] && ![late wait:1 timeoutMS:10 error:&observed]);
+    CHECK(observed==failure && atomic_load(count)==1 && ![late registerFence:2 actions:@[]]);
     return YES;
 }
 

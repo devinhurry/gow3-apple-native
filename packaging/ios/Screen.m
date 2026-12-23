@@ -1170,6 +1170,10 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _compiler = compiler;
     _replay=[[G3MetalReplay alloc] initWithDevice:_device queue:_queue error:error];
     if (!_replay) return NO;
+    _replay.onFailure=^(NSError *failure) {
+        (void)failure;
+        gow3_ios_post_stop("Metal 4 queue feedback error");
+    };
     _materialImages = [NSCache new];
     _materialImages.totalCostLimit=192u*1024*1024;
     _depthStates = [NSMutableDictionary dictionary];

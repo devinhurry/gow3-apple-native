@@ -161,7 +161,10 @@ extern uint64_t runtime_memory_metal_generation(void);
                 else ++_badTime;
             }
             [timeline feedback:sequence error:feedback.error];
-            if (feedback.error) NSLog(@"Metal 4 submission %llu failed: %@",sequence,feedback.error);
+            if (feedback.error) {
+                NSLog(@"Metal 4 submission %llu failed: %@",sequence,feedback.error);
+                if (_onFailure) _onFailure(feedback.error);
+            }
         }];
         id<MTL4CommandBuffer> batch[]={f.commands};
         [_queue commit:batch count:1 options:options];

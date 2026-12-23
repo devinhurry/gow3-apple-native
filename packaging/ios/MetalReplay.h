@@ -21,6 +21,7 @@ typedef NS_ENUM(unsigned,G3Reason) {
 @property(nonatomic,readonly) id<MTLResidencySet> residency;
 @property(nonatomic,readonly) id<MTL4ArgumentTable> vertex, fragment;
 @property(nonatomic,readonly) BOOL shouldSubmit;
+@property(nonatomic,copy) void (^onFailure)(NSError *error);
 - (instancetype)initWithDevice:(id<MTLDevice>)device queue:(id<MTL4CommandQueue>)queue error:(NSError **)error;
 - (BOOL)begin:(NSError **)error;
 - (void)encoded:(NSArray *)objects;
