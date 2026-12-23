@@ -29,6 +29,9 @@ void g3TextureProbeEnd(id encoder,G3Reason reason,unsigned draws,BOOL discardDep
 void g3ProfileStart(id encoder,char kind,MTL4RenderPassDescriptor *desc);
 void g3ProfileProgram(id encoder,const char *op,uint64_t program,unsigned w,unsigned h,unsigned z);
 void g3ProfileEnd(id encoder,unsigned draws,char kind);
+// A successful label action returns its actual destination under the
+// guest mapping lock. Source-less interrupts have no physical write.
+typedef BOOL (^G3LabelAction)(uint64_t *physical);
 @interface G3MetalReplay : NSObject
 #ifdef G3_IOS_FIRST_BATTLE
 - (void)markBattleCalibrationDraw:(BOOL)d2;
@@ -45,7 +48,7 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 - (void)encoded:(NSArray *)objects;
 - (void)onCompletion:(G3PostAction)action;
 - (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason error:(NSError **)error;
-- (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason
+- (BOOL)afterGPU:(G3LabelAction)action defer:(BOOL)defer reason:(G3Reason)reason
     write:(uintptr_t)address bytes:(NSUInteger)bytes error:(NSError **)error;
 - (BOOL)submit:(BOOL)wait error:(NSError **)error;
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error;

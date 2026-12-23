@@ -32,11 +32,14 @@ int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physi
 // These virtual addresses deliberately alias the same byte array. The
 // extracted production publisher writes through this mapping; no test-side
 // texture invalidation is performed when its deferred action completes.
-int runtime_memory_write_backing(uintptr_t address,const void *bytes,uint64_t length) {
+int runtime_memory_write_backing_tracked(uintptr_t address,const void *bytes,uint64_t length,uint64_t *result) {
     uint64_t physical,capacity;
     if (!bytes || runtime_memory_metal_window(address,length,&physical,&capacity)<0 ||
         physical>sizeof(physicalBytes) || length>sizeof(physicalBytes)-physical) return 0;
     memcpy(physicalBytes+physical,bytes,(size_t)length);
+    *result=physical;
+    // A different MMU mutation before notification must not evict disjoint targets.
+    generation+=2;
     return 1;
 }
 void g3_submit_failed(void) { abort(); }
@@ -200,7 +203,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     CHECK([self installAdaptiveSurface:replacement address:0x1000 bytes:256 upgradeable:YES]);
     CHECK([_replay begin:&error]);
     __block unsigned labelWrites=0;
-    CHECK([_replay afterGPU:^BOOL { ++labelWrites; return YES; } defer:YES reason:G3ReleaseLabel
+    CHECK([_replay afterGPU:^BOOL(uint64_t *physical) { *physical=remap; ++labelWrites; return YES; } defer:YES reason:G3ReleaseLabel
                         write:0x2000 bytes:8 error:&error]);
     CHECK(![self adaptiveUpgradeView:replacement address:0x1000 format:MTLPixelFormatRGBA8Uint swizzle:NO]);
     CHECK([_replay submit:YES error:&error] && labelWrites==1);
@@ -293,12 +296,14 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     CHECK(gate && [_replay begin:&error]);
     [queue waitForEvent:gate value:1];
     G3Release label={.address=0x2000,.value=UINT64_C(0x123456789abcdef0),.source=2};
-    CHECK([_replay afterGPU:^BOOL { return gow3_ios_publish(label)!=0; }
+    CHECK([_replay afterGPU:^BOOL(uint64_t *physical) { return gow3_ios_publish(label,physical)!=0; }
                        defer:YES reason:G3ReleaseLabel write:label.address bytes:8 error:&error]);
     CHECK([_replay submit:NO error:&error]);
     uint64_t labelBytes=0;
     memcpy(&labelBytes,physicalBytes+remap,sizeof(labelBytes));
     CHECK(labelBytes==0);
+    CHECK(![_replay valid:@(base.address)]);
+    CHECK([_replay valid:@(unrelated.address)]);
     gate.signaledValue=1;
     CHECK([_replay submit:YES error:&error]);
     memcpy(&labelBytes,physicalBytes+remap,sizeof(labelBytes));
@@ -318,7 +323,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     CHECK(remapGate && [_replay begin:&error]);
     [queue waitForEvent:remapGate value:1];
     G3Release movedLabel={.address=0x2000,.value=UINT64_C(0x0fedcba987654321),.source=2};
-    CHECK([_replay afterGPU:^BOOL { return gow3_ios_publish(movedLabel)!=0; }
+    CHECK([_replay afterGPU:^BOOL(uint64_t *physical) { return gow3_ios_publish(movedLabel,physical)!=0; }
                        defer:YES reason:G3ReleaseLabel write:movedLabel.address bytes:8 error:&error]);
     CHECK([_replay submit:NO error:&error]);
     aliasShift=0x400; generation+=2;

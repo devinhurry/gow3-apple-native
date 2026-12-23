@@ -52,7 +52,7 @@ typedef struct {
 } G3Release;
 int gow3_ios_release(G3Release event);
 int gow3_ios_dma(G3Dma transfer);
-int gow3_ios_publish(G3Release event);
+int gow3_ios_publish(G3Release event,uint64_t *physical);
 int gow3_ios_query(uintptr_t address,int predicate);
 void g3_submit_failed(void);
 

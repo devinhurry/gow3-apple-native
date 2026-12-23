@@ -186,6 +186,12 @@ static void real_mapping(void) {
     write_unlock();
     ((uint8_t *)a)[32]=0x45;
     size_t completed=999;
+    uint64_t landed=UINT64_MAX;
+    uint64_t label=UINT64_C(0x1122334455667788);
+    assert(runtime_memory_write_backing_tracked((uintptr_t)p+256,&label,sizeof(label),&landed));
+    assert(landed==(uint64_t)physical+256 && !memcmp((uint8_t *)a+256,&label,sizeof(label)));
+    assert(!runtime_memory_write_backing_tracked(UINTPTR_MAX-3,&label,sizeof(label),&landed));
+    assert(landed==UINT64_MAX);
     uint64_t write_generation=UINT64_MAX;
     uint8_t packed[]={1,2,3,4,5,6,7,8,9,10,11,12};
     uint32_t runs[]={128,4,64,4,130,4};

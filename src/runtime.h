@@ -46,6 +46,9 @@ int runtime_memory_is_mapped(uintptr_t address, uint64_t size);
 /* Reads via the stable physical backing, bypassing guest/GPU page protection. */
 void runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size);
 int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t size);
+// Report the physical destination while holding the same mapping lock as
+// the store. UINT64_MAX indicates no single contiguous physical interval.
+int runtime_memory_write_backing_tracked(uintptr_t address, const void *data, uint64_t size, uint64_t *physical);
 const char *runtime_import_name(const char *name);
 uintptr_t runtime_rwlock_resolve(const char *name);
 void runtime_rwlock_report(void);

@@ -566,7 +566,9 @@ static BOOL predicateOrder(id<MTLDevice> device, id<MTLComputePipelineState> pip
     PREDICATE_CHECK(__atomic_load_n(counter,__ATOMIC_ACQUIRE)==((1ull<<63)|23));
 
     const uint64_t before=__atomic_load_n(word,__ATOMIC_ACQUIRE), value=0x123456789abcdef0ull;
-    PREDICATE_CHECK([r afterGPU:^BOOL{
+    PREDICATE_CHECK([r afterGPU:^BOOL(uint64_t *physical){
+        uint64_t cap;
+        if (runtime_memory_metal_window(label,8,physical,&cap)<0) return NO;
         __atomic_store_n(word,value,__ATOMIC_RELEASE);
         return YES;
     } defer:YES reason:G3ReleaseLabel write:label bytes:8 error:&error]);
@@ -610,7 +612,9 @@ static BOOL predicateRemap(id<MTLDevice> device) {
     } \
 } while (0)
     REMAP_CHECK([r begin:&error]);
-    REMAP_CHECK([r afterGPU:^BOOL{
+    REMAP_CHECK([r afterGPU:^BOOL(uint64_t *physical){
+        uint64_t cap;
+        if (runtime_memory_metal_window(dest,8,physical,&cap)<0) return NO;
         __atomic_store_n((uint64_t *)dest,value,__ATOMIC_RELEASE);
         dispatch_semaphore_signal(actionDone);
         return YES;

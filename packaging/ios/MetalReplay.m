@@ -453,25 +453,21 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     if (g3IndexUpdate(&_index,span,1)) ++f->writeCount;
     else f->untracked=YES;
 }
-- (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason
+- (BOOL)afterGPU:(G3LabelAction)action defer:(BOOL)defer reason:(G3Reason)reason
     write:(uintptr_t)address bytes:(NSUInteger)bytes error:(NSError **)error {
-    if (!bytes) return [self afterGPU:action defer:defer reason:reason error:error];
     G3PostedWrites *published=_postedWrites;
     uint64_t gen=runtime_memory_metal_generation();
     G3PostAction publish=^BOOL {
-        // Labels follow the guest VA at publication, even if the game
-        // remapped it after submission. Never invalidate the scheduling VA
-        // as a substitute for the actual physical destination.
-        uint64_t lo=0,capacity,epoch;
-        BOOL mapped=g3StableResourceWindow(address,bytes,&lo,&capacity,&epoch);
-        if (!action()) return NO;
-        if (!mapped || epoch!=runtime_memory_metal_generation())
-            postWrittenRange(published,0,0); // unknown backing, including a split write
-        else
-            postWrittenRange(published,lo,bytes);
+        // The actual CPU store reports its physical destination while the
+        // VMA is locked. Unrelated remaps during EOP delivery cannot dirty
+        // the entire texture cache. Never follow a VA again after the store.
+        uint64_t lo=UINT64_MAX;
+        if (!action(&lo)) return NO;
+        if (bytes) postWrittenRange(published,lo,lo==UINT64_MAX ? 0 : bytes);
         return YES;
     };
     if (![self afterGPU:publish defer:defer reason:reason error:error]) return NO;
+    if (!bytes) return YES;
     // The CP is serial. An appended action can already be fully published.
     // Label writes follow their guest VA at publication; a mapping change
     // after scheduling must therefore invalidate a previously negative hit.

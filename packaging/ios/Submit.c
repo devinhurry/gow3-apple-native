@@ -371,11 +371,11 @@ extern uint64_t runtime_read_tsc(void), runtime_tsc_frequency(void);
 
 // Capture the immediate payload, never a pointer into a retired DCB.
 // Timestamp values are sampled on completion, before the interrupt is raised.
-int gow3_ios_publish(G3Release event) {
+int gow3_ios_publish(G3Release event,uint64_t *physical) {
     uint64_t value=event.value;
     if (event.source==3) value=clock_gettime_nsec_np(CLOCK_MONOTONIC);
     if (event.source==4) value=(__uint128_t)runtime_read_tsc()*800000000/runtime_tsc_frequency();
-    if (event.source && !runtime_memory_write_backing(event.address,&value,event.source==1 ? 4 : 8)) {
+    if (event.source && !runtime_memory_write_backing_tracked(event.address,&value,event.source==1 ? 4 : 8,physical)) {
         g3_submit_failed();
         gow3_ios_post_stop("GNM completion writeback");
         return 0;

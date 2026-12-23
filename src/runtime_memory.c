@@ -1005,7 +1005,7 @@ void runtime_memory_set_gpu_hooks(GpuRange map, GpuRange unmap, GpuRange invalid
 }
 /* Writes through the backing view; failure leaves all bytes untouched so callers
  * can fall back without repeating an already-visible partial completion write. */
-static int write_backing_locked(uintptr_t address, const void *data, uint64_t size) {
+static int write_backing_locked(uintptr_t address, const void *data, uint64_t size, uint64_t *physical) {
     if (!size) return 1;
     if (size>UINTPTR_MAX-address) return 0;
     const uintptr_t end=address+size;
@@ -1023,6 +1023,11 @@ static int write_backing_locked(uintptr_t address, const void *data, uint64_t si
     i=first;
     for (uintptr_t at=address; at<end; ++i) {
         uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
+        if (physical) {
+            uint64_t part=vmas[i].phys+(at-vmas[i].start);
+            if (at==address) *physical=part;
+            else if (part!=*physical+(at-address)) *physical=UINT64_MAX;
+        }
 #ifdef GOW3_IOS
         runtime_store_once((void *)at,
 #else
@@ -1034,9 +1039,13 @@ static int write_backing_locked(uintptr_t address, const void *data, uint64_t si
     return 1;
 }
 int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t size) {
+    return runtime_memory_write_backing_tracked(address,data,size,NULL);
+}
+int runtime_memory_write_backing_tracked(uintptr_t address, const void *data, uint64_t size, uint64_t *physical) {
+    if (physical) *physical=UINT64_MAX;
     if (!size) return 1;
     read_lock();
-    int ok=write_backing_locked(address,data,size);
+    int ok=write_backing_locked(address,data,size,physical);
     read_unlock();
     return ok;
 }
@@ -1073,7 +1082,7 @@ int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t
             end=vmas[j].end;
         }
         if (at+size<=end) runtime_store_once((void *)at,src,size);
-        else if (!write_backing_locked(at,src,size)) break;
+        else if (!write_backing_locked(at,src,size,NULL)) break;
         used+=size;
     }
     read_unlock();

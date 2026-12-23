@@ -1464,8 +1464,8 @@ static int releaseGuest(void *context,G3Release event) {
         // Pending labels only order later PM4 work. The guest CPU sees
         // the actual write and interrupt from the ordered completion.
         g3_pending_label(event.address,event.value,event.source,1);
-        G3PostAction publish=^BOOL{
-            BOOL ok=gow3_ios_publish(event)!=0;
+        G3LabelAction publish=^BOOL(uint64_t *physical){
+            BOOL ok=gow3_ios_publish(event,physical)!=0;
             g3_pending_label(event.address,event.value,event.source,0);
             return ok;
         };
