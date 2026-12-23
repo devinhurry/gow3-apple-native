@@ -119,6 +119,18 @@ typedef struct {
         pthread_mutex_unlock(&_lock);
     }
 }
+// An intermediate segment has no guest-visible fence. A failure must
+// still poison the queue, even if the final segment has not been sealed.
+- (void)fail:(NSError *)error {
+    if (!error) return;
+    pthread_mutex_lock(&_lock);
+    if (!_error) {
+        _error=error;
+        atomic_store_explicit(&_failed,true,memory_order_release);
+        pthread_cond_broadcast(&_progress);
+    }
+    pthread_mutex_unlock(&_lock);
+}
 - (void)feedback:(uint64_t)fence error:(NSError *)error {
     [self complete:fence prefix:NO error:error];
 }

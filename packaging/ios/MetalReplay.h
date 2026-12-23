@@ -13,7 +13,7 @@ typedef struct {
 
 typedef NS_ENUM(unsigned,G3Reason) {
     G3Target,G3Compute,G3Upload,G3Hazard,G3Readback,G3Query,G3Submit,G3Present,
-    G3Barrier,G3Capacity,G3PostProcess,G3ReleaseLabel,G3Predicate,G3WaitMemory,G3DmaWait,G3Exposure,G3DispatchReadback,
+    G3Barrier,G3Capacity,G3PostProcess,G3ReleaseLabel,G3Predicate,G3WaitMemory,G3DmaWait,G3Exposure,G3DispatchReadback,G3Segment,
     G3PassCount
 };
 
@@ -36,6 +36,8 @@ typedef NS_ENUM(unsigned,G3Reason) {
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)valid:(id)key;
 #if TARGET_OS_OSX
+- (BOOL)cutAfterEncoder;
+- (unsigned)splitThreshold:(unsigned)draws splits:(unsigned)splits;
 - (BOOL)mirrorExposure:(id<MTLTexture>)source address:(uintptr_t)address;
 - (id<MTLTexture>)sampled:(NSData *)key;
 - (void)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes;

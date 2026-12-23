@@ -10,6 +10,8 @@
 // replay and its stand-alone Metal tests.
 #include "third_party/ps4-native-mac/ps4_gnm_membudget.c"
 #include <pthread.h>
+#include "SegmentPolicy.h"
+#include "UploadArena.h"
 
 // nxnative mirror_readback / mirror_rb_land. The pool keeps the shared
 // pages resident across submissions. A second GPU uses the synchronous
@@ -86,6 +88,13 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 
 @implementation G3MetalReplay {
     G3Occlusion *_occlusion;
+#if TARGET_OS_OSX
+    G3Cut _cut;
+    G3UploadArena _arena;
+    BOOL _arenaInitialized;
+    id<MTLSharedEvent> _progress;
+    uint64_t _committed;
+#endif
     id<MTLDevice> _device;
     id<MTL4CommandQueue> _queue;
     G3Timeline *_timeline;
@@ -123,6 +132,13 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _regions=[NSMutableDictionary dictionary];
     _profile=getenv("G3_METAL_STATS")!=NULL;
 #if TARGET_OS_OSX
+    if (pthread_mutex_init(&_arena.lock,NULL)) return nil;
+    _arenaInitialized=YES;
+    _arena.device=device;
+    _arena.resident=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+    if (!_arena.resident) return nil;
+    _progress=[device newSharedEvent];
+    if (!_progress) return nil;
     ps4_gpumem_policy_init(&_memoryPolicy,ps4_gpumem_mem_total(),getenv("PS4_GNM_GPU_BUDGET_PCT"),
                            getenv("PS4_GNM_GPU_BUDGET_MB"),getenv("PS4_GNM_GPU_WINDOW_IDLE_S"));
     ps4_texcache_policy_init(&_texturePolicy,&_memoryPolicy,getenv("PS4_GNM_TEX_CACHE_MB"),getenv("PS4_GNM_TEX_KEEP_MS"));
@@ -181,6 +197,12 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _active=_slots[_issued%FlightCount];
     _active.fence=_issued+1;
 #if TARGET_OS_OSX
+    _arena.done=_timeline.done;
+    _arena.fence=_active.fence;
+    g3Arena=&_arena;
+    g3ArenaBegin();
+    g3Arena=NULL;
+    _cut=(G3Cut){.open=1};
     _useTime=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #endif
     _active.page=_active.offset=_active.encoders=0;
@@ -188,6 +210,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _active.queryHi=0;
     [_active.commands beginCommandBufferWithAllocator:_active.allocator];
     [_active.commands useResidencySet:_active.residency];
+#if TARGET_OS_OSX
+    [_active.commands useResidencySet:_arena.resident];
+#endif
     return YES;
 }
 
@@ -202,7 +227,60 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 
 - (void)breakPass:(G3Reason)reason draws:(NSUInteger)draws {
     if (_profile) { ++_breaks[reason]; _draws+=draws; }
+#if TARGET_OS_OSX
+    _cut.draws+=draws;
+#endif
 }
+#if TARGET_OS_OSX
+// nxnative sub_cut_ and rx_inflight. All segments share this generation's
+// allocator and resident pages. Only the final command advances the guest
+// timeline, releases references and allows the allocator to be reset.
+- (unsigned)splitThreshold:(unsigned)draws splits:(unsigned)splits {
+    int n=pass_split_draws(),limit=pass_split_max();
+    if (n<=0 || (limit>0 && splits>=(unsigned)limit) ||
+        _cut.draws+draws-_cut.start<(unsigned)n) return 0;
+    G3Cut future=_cut;
+    future.draws+=draws;
+    return g3CutReady(&future) && _progress.signaledValue>=_committed ? (unsigned)n : 0;
+}
+- (BOOL)cutAfterEncoder {
+    if (!_active || !g3CutReady(&_cut)) return YES;
+    int limit=cut_busy_limit();
+    _cut.start=_cut.draws;
+    if (!_cut.copy && limit>0 && _committed-_progress.signaledValue>=(unsigned)limit) return YES;
+    _cut.copy=0;
+    G3Flight *f=_active;
+    id<MTL4CommandBuffer> next=[_device newCommandBuffer];
+    if (!next) return NO;
+    [f.residency commit];
+    [_arena.resident commit];
+    [f.commands endCommandBuffer];
+    [f.objects addObject:f.commands];
+    MTL4CommitOptions *opt=[MTL4CommitOptions new];
+    [opt addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+        if (_profile) {
+            double start=feedback.GPUStartTime,end=feedback.GPUEndTime;
+            if (start>0 && end>=start && isfinite(end)) _gpu+=(uint64_t)((end-start)*1e9);
+            else ++_badTime;
+        }
+        if (feedback.error) {
+            [_timeline fail:feedback.error];
+            if (_onFailure) _onFailure(feedback.error);
+        }
+    }];
+    id<MTL4CommandBuffer> batch[]={f.commands};
+    [_queue commit:batch count:1 options:opt];
+    [_queue signalEvent:_progress value:++_committed];
+    if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[G3Segment]; }
+    f.encoders=0;
+    f.commands=next;
+    [next beginCommandBufferWithAllocator:f.allocator];
+    [next useResidencySet:f.residency];
+    [next useResidencySet:_arena.resident];
+    return YES;
+}
+#endif
+
 - (void)foldedClear { if (_profile) ++_folds; }
 - (BOOL)submit:(BOOL)wait error:(NSError **)error {
     return [self submit:wait reason:wait ? G3Readback : G3Submit error:error];
@@ -215,6 +293,12 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         G3Timeline *timeline=_timeline;
         if (![timeline registerFence:sequence actions:f.post]) return NO;
         [f.post removeAllObjects];
+#if TARGET_OS_OSX
+        g3Arena=&_arena;
+        g3ArenaCommit(sequence);
+        g3Arena=NULL;
+        [_arena.resident commit];
+#endif
         [f.residency commit];
         [f.commands endCommandBuffer];
         MTL4CommitOptions *options=[MTL4CommitOptions new];
@@ -234,6 +318,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         id<MTL4CommandBuffer> batch[]={f.commands};
         [_queue commit:batch count:1 options:options];
         [_queue signalEvent:timeline.signal value:sequence];
+#if TARGET_OS_OSX
+        [_queue signalEvent:_progress value:++_committed];
+#endif
         ++_issued;
 #if TARGET_OS_OSX
         if (_useTime-_lastSweep>=100000000ull) [self evictSampled];
@@ -257,6 +344,15 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 - (G3Range)allocate:(NSUInteger)bytes {
     if (!_active || !bytes || bytes>32u*1024*1024) return (G3Range){0};
     NSUInteger size=(bytes+255)&~255ul;
+#if TARGET_OS_OSX
+    g3Arena=&_arena;
+    __strong id<MTLBuffer> buffer=nil;
+    size_t offset=arena_alloc(size,&buffer);
+    g3Arena=NULL;
+    if (!buffer) return (G3Range){0};
+    if (_profile) _copied+=bytes;
+    return (G3Range){_arena.current->gpu+offset,_arena.current->cpu+offset,size};
+#else
     G3Flight *f=_active;
     NSUInteger page=f.page, offset=f.offset;
     id<MTLBuffer> b=page<f.pages.count ? f.pages[page] : nil;
@@ -274,9 +370,15 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     f.offset=offset+size;
     if (_profile) _copied+=bytes;
     return (G3Range){b.gpuAddress+offset,(uint8_t *)b.contents+offset,size};
+#endif
 }
 
-- (void)dealloc { g3IndexDestroy(&_index); }
+- (void)dealloc {
+#if TARGET_OS_OSX
+    if (_arenaInitialized) pthread_mutex_destroy(&_arena.lock);
+#endif
+    g3IndexDestroy(&_index);
+}
 
 - (void)forget:(id)key {
     G3Region *r=_regions[key];
@@ -536,7 +638,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         atomic_exchange(&_passes,0)/60.,atomic_exchange(&_commits,0)/60.,
         atomic_exchange(&_shared,0)/62914560.,atomic_exchange(&_copied,0)/62914560.);
     static const char *labels[]={"target","dispatch","upload","hazard","readback","query","submit","present",
-                                 "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","compute"};
+                                 "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","compute","segment"};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
 #if TARGET_OS_OSX
     printf("Metal 4 sampled textures at %u: %.1f hits, %.1f uploads (%.2f MiB), %.1f stale, %.1f untracked, %.1f evictions per output, %.1f MiB cached\n",

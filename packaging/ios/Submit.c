@@ -86,7 +86,8 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices) {
                 d.vs!=0x4add57aa8b1a1fbcULL && c[0x1e0]!=0x40000504);
     if (indices || (r->uconfig[0x242]==4 && (vertices>3 || !c[0x8e] || (c[0x8e]&15)==7 || filter)) ||
         (r->uconfig[0x242]==6 && d.vs!=0x6d2dc8a4d84593a1ULL)) {
-        d.samples_passed=r->query!=0;
+        // PS4 Native OcclBeforeDraw: DB_COUNT_CONTROL.ZPASS_INCREMENT_DISABLE.
+        d.samples_passed=r->query!=0 && !(c[1]&1);
         d.strip=r->uconfig[0x242]==6;
         d.context=c;
         d.dirty=r->dirty;

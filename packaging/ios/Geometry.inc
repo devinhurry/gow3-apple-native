@@ -344,6 +344,9 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
         ![_replay visibility:batch.visibility from:batch->counted
             count:batch.draws-batch->counted event:0]) return NO;
     [_replay encoded:batch.objects];
+#if TARGET_OS_OSX
+    if (!_pendingDepth && ![_replay cutAfterEncoder]) return NO;
+#endif
     return YES;
 }
 

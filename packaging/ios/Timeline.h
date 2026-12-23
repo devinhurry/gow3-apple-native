@@ -14,6 +14,7 @@ typedef BOOL (^G3PostAction)(void);
 @property(nonatomic,readonly) BOOL failed;
 - (instancetype)initWithDevice:(id<MTLDevice>)device;
 - (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions;
+- (void)fail:(NSError *)error;
 - (void)feedback:(uint64_t)fence error:(NSError *)error;
 - (BOOL)early:(uint64_t)fence;
 - (BOOL)wait:(uint64_t)fence timeoutMS:(uint64_t)ms error:(NSError **)error;
