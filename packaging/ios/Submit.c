@@ -724,8 +724,10 @@ uint64_t g3WorkerIngressJob(void) { return currentIngress; }
 static void process(void *opaque) {
     Submission *job=opaque;
 #if G3_TRACK_GUEST_EOP
-    currentIngress=job->ingress;
-    pthread_mutex_lock(&admission); openIngress=currentIngress; pthread_mutex_unlock(&admission);
+    if (g3EopTraceEnabled) {
+        currentIngress=job->ingress;
+        pthread_mutex_lock(&admission); openIngress=currentIngress; pthread_mutex_unlock(&admission);
+    }
     int retiredOK=0;
 #endif
     if (!atomic_load(&failed) && !gow3_ios_stopping()) {
@@ -783,10 +785,12 @@ static void process(void *opaque) {
     }
     free(job);
 #if G3_TRACK_GUEST_EOP
+    if (g3EopTraceEnabled) {
     pthread_mutex_lock(&admission);
     if (retiredOK && currentIngress && retiredIngress==currentIngress-1) retiredIngress=currentIngress;
     openIngress=0; pthread_mutex_unlock(&admission);
     currentIngress=0;
+    }
 #endif
 }
 
@@ -835,12 +839,14 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
     job->enqueued=provenance ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
 #endif
 #if G3_TRACK_GUEST_EOP
-    pthread_mutex_lock(&admission);
-    job->ingress=ingress<UINT64_MAX ? ++ingress : 0;
+    if (g3EopTraceEnabled) {
+        pthread_mutex_lock(&admission);
+        job->ingress=ingress<UINT64_MAX ? ++ingress : 0;
+    }
 #endif
     dispatch_async_f(ring,job,process);
 #if G3_TRACK_GUEST_EOP
-    pthread_mutex_unlock(&admission);
+    if (g3EopTraceEnabled) pthread_mutex_unlock(&admission);
 #endif
     return 0;
 }

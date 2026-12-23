@@ -309,7 +309,7 @@ static void scanout_frame(void *opaque) {
     }
     if (display.preview && atomic_load(&preview_ready)) return;
 #if G3_TRACK_GUEST_EOP
-    if (getenv("G3_EOP_TRACE")) {
+    if (g3EopTraceEnabled) {
         G3ObservedWriter w=request.observed;
         uint64_t retired,open;
         g3ObservedWorkerState(&retired,&open);
@@ -359,7 +359,7 @@ static void scanout_frame(void *opaque) {
 static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     (void)mode;
 #if G3_TRACK_GUEST_EOP
-    G3ObservedWriter observed=g3TakeWaitedEop();
+    G3ObservedWriter observed=g3EopTraceEnabled ? g3TakeWaitedEop() : (G3ObservedWriter){0};
 #endif
     if (handle!=1 || !gow3_ios_video_active()) return (int32_t)0x8029000b;
     if (index < -1 || index>=16 || (index>=0 && !buffers[index].address)) return (int32_t)0x8029000a;
@@ -370,7 +370,7 @@ static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     *request=(Flip){index,arg,(!latest.pending && !latest.count) ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0};
 #if G3_TRACK_GUEST_EOP
     request->observed=observed;
-    request->ingressPrefix=g3CurrentIngress();
+    request->ingressPrefix=g3EopTraceEnabled ? g3CurrentIngress() : 0;
 #endif
 #if TARGET_OS_IOS
     request->acceptedNs=g3NxNow();

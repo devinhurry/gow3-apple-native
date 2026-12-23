@@ -68,6 +68,7 @@ static int cancelled(Waiter *w) {
 }
 
 static int normal_events(void) {
+    g3EopTraceEnabled=true;
     int64_t q;
     CHECK(!create_queue(&q,"normal"));
     CHECK(!add_graphics(q,0x40,(void *)8));
