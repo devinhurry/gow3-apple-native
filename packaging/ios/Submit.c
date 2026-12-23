@@ -22,12 +22,9 @@
 #include <unistd.h>
 #include <time.h>
 
-#if defined(__APPLE__) && TARGET_OS_OSX
 #include <pthread/qos.h>
 #include "third_party/ps4-native-mac/submit_qos.inc"
-#endif
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
-#include <pthread/qos.h>
 #include <mach/mach.h>
 #include <mach/thread_info.h>
 #endif
@@ -662,6 +659,8 @@ void g3PhaseRendered(void) {
 #undef GV
 #endif
 
+static bool elevatedSubmitQoS;
+
 static void make_ring(void) {
     trace=getenv("G3_GNM_TRACE")!=NULL;
 #if TARGET_OS_IOS
@@ -674,10 +673,9 @@ static void make_ring(void) {
     profile=getenv("G3_METAL_STATS")!=NULL;
 #endif
     dispatch_queue_attr_t attr=DISPATCH_QUEUE_SERIAL;
-#if defined(__APPLE__) && TARGET_OS_OSX
-    const char *qos=getenv("PS4_GNM_CP_QOS");
-    if (!qos || *qos!='0') attr=dispatch_queue_attr_make_with_qos_class(attr,QOS_CLASS_USER_INTERACTIVE,0);
-#endif
+    elevatedSubmitQoS=g3RenderFlag("PS4_GNM_CP_QOS");
+    if (elevatedSubmitQoS)
+        attr=dispatch_queue_attr_make_with_qos_class(attr,QOS_CLASS_USER_INTERACTIVE,0);
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     atomic_store(&g3PhaseEnabled,g3_mobile_env_flag("G3_METAL_PHASE_STATS") &&
         !g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED"));
@@ -751,15 +749,13 @@ int32_t g3_submit_done(void) {
 
 int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
                   const uint32_t **constants,const uint32_t *constant_sizes) {
-#if defined(__APPLE__) && TARGET_OS_OSX
-    gnm_raise_submit_thread_qos();
-#endif
     int32_t invalid=g3ValidateSubmit(count,buffers,sizes,constants,constant_sizes);
     if (invalid) {
         fprintf(stderr,"GNM invalid command array count=%u\n",count);
         return (int32_t)0x80d11000;
     }
     pthread_once(&once,make_ring);
+    if (elevatedSubmitQoS) gnm_raise_submit_thread_qos();
     if (atomic_exchange(&boundary,0)) dispatch_sync_f(ring,NULL,drained);
     if (atomic_load(&failed) || gow3_ios_stopping()) return (int32_t)0x80d11000;
     if (!count) return 0;

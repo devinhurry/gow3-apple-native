@@ -391,6 +391,8 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc!=6) return 2;
         setvbuf(stdout,NULL,_IOLBF,0);
+        // Preserve the established Mini harness QoS as an explicit host setting.
+        setenv("PS4_GNM_CP_QOS","1",0);
         benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
         const char *window=getenv("G3_MAC_WINDOW");
         interactive=window && !strcmp(window,"1");
