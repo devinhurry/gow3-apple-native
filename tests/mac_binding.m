@@ -58,6 +58,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
 
 @interface BindingScreen : NSObject {
     NSMapTable *_bindingPlans;
+    G3Range _cached[2];
 }
 @property(nonatomic,strong) NSMutableArray *snapshots;
 @property(nonatomic,strong) id<MTLTexture> image, feedbackCopy;
@@ -69,6 +70,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
 - (id<MTLTexture>)readableCopy:(id<MTLTexture>)texture;
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base;
+- (void)newPass;
 - (BOOL)plansForPipeline:(id<MTLRenderPipelineState>)pipeline out:(NSArray **)out;
 @end
 static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line; return NO; }
@@ -87,6 +89,11 @@ static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line
 - (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor { (void)descriptor; return _sampler; }
 - (id<MTLTexture>)readableCopy:(id<MTLTexture>)texture { (void)texture; _copies++; return _feedbackCopy; }
 #include "BindingMethod.inc"
+- (void)newPass { memset(_cached,0,sizeof(_cached)); }
+- (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
+          objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
+    return [self bindStage:stage plan:plan table:table objects:objects set:set output:base cached:&_cached[table!=g_vt]];
+}
 - (BOOL)plansForPipeline:(id<MTLRenderPipelineState>)pipeline out:(NSArray **)out {
     const void *draw=NULL;
 #include "BindingCache.inc"
@@ -228,11 +235,27 @@ int main(int argc,const char *argv[]) {
             stage.descriptors[0]=0x3000;
             memset(guestB,0xd3,16);
             memset(bound,0,sizeof(bound));
+            [screen newPass];
             [screen.snapshots removeAllObjects];
             CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(bound[0][4] && bound[0][5]);
             CHECK(!memcmp((void *)bound[0][4],guestC,16) && !memcmp((void *)bound[0][5],guestB,16));
             CHECK(((uint32_t *)bound[0][25])[5]==16);
+            uint64_t firstBlock=bound[0][0];
+            CHECK(firstBlock && bound[0][25]==firstBlock+768);
+            guestB[0]^=1;
+            CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(bound[0][0]==firstBlock && !memcmp((void *)bound[0][5],guestB,16));
+            stage.nativePS=YES;
+            CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
+            uint64_t changedBlock=bound[0][0];
+            CHECK(changedBlock!=firstBlock && ((uint32_t *)changedBlock)[14]==16);
+            CHECK(((uint32_t *)firstBlock)[14]==0);
+            [screen newPass];
+            CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(bound[0][0]!=changedBlock);
+            stage.nativePS=NO;
+            puts("PASS: per-pass Metal argument block lifetime");
             puts("PASS: live guest data");
 
             // Inactive aliases still affect constant-buffer order, and a plan

@@ -81,6 +81,7 @@ static void requestDraw(MTKView *view) {
     unsigned counted,splits,visibilityStart,visibilityCount;
     BOOL skipSplit;
     BOOL cleared, discardDepth;
+    G3Range auxiliary[2], clipTransform;
 }
 @property(nonatomic,strong) id<MTLBuffer> visibility;
 @property(nonatomic,strong) id<MTL4CommandBuffer> commands;

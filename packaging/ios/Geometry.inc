@@ -252,22 +252,29 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
 
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
-              set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
+              set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base
+           cached:(G3Range *)block {
     NSData *data=plan[0];
     const G3BindingOp *ops=data.bytes;
     NSUInteger count=data.length/sizeof(*ops);
     MTLRenderStages stageMask=table==g_vt ? MTLRenderStageVertex : MTLRenderStageFragment;
+#if TARGET_OS_OSX
+    // nxnative encode_args: reuse the immutable block for the same pass
+    // and stage. GNM has no NVN binding generation: compare the generated
+    // bytes, never skip a guest descriptor, uniform or resource read.
+    uint32_t words[256]={0};
+#else
+    (void)block;
     G3Range aux=[self snapshot:0 bytes:1024];
     if (!aux.contents) return NO;
-    float *viewport=aux.contents;
-    for (unsigned i=0;i<4;i++) viewport[i]=8192;
+    uint32_t *words=aux.contents;
+#endif
+    const float viewport[4]={8192,8192,8192,8192};
+    memcpy(words,viewport,sizeof(viewport));
     // Equal physical and logical sizes give a 1:1 fragment-coordinate
     // transform. The compiled shader divides these fields directly.
-    uint32_t *words=aux.contents;
     if (!stage->nativePS) words[29]=words[30]=(uint32_t)(base.width | (base.height<<16)) ?: 0x10001;
     uint32_t *sizes=words+192;
-    enc_r_args(nil,stageMask,aux.gpuAddress,0);
-    enc_r_args(nil,stageMask,aux.gpuAddress+768,25);
     G3Range buffers[12]={};
     unsigned byteCount[12]={};
     NSUInteger minLength[12]={};
@@ -366,6 +373,17 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             return NO;
         }
     }
+#if TARGET_OS_OSX
+    G3Range aux=*block;
+    if (!aux.contents || memcmp(aux.contents,words,sizeof(words))) {
+        aux=[self snapshot:0 bytes:sizeof(words)];
+        if (!aux.contents) return NO;
+        memcpy(aux.contents,words,sizeof(words));
+        *block=aux;
+    }
+#endif
+    enc_r_args(nil,stageMask,aux.gpuAddress,0);
+    enc_r_args(nil,stageMask,aux.gpuAddress+768,25);
     return YES;
 }
 
@@ -641,10 +659,19 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     if (!v || !f || !set) return g3DrawError(draw,__LINE__);
     G3Range transform={0};
     if (adjusted) {
-        transform=[self snapshot:0 bytes:16];
-        if (!transform.contents) return g3DrawError(draw,__LINE__);
         float value[]={vp[0]<0 ? -1 : 1, vp[2]>0 ? -1 : 1, symmetric ? 0.5f : 1, symmetric ? 0.5f : 0};
-        memcpy(transform.contents,value,sizeof(value));
+#if TARGET_OS_OSX
+        transform=batch->clipTransform;
+        if (!transform.contents || memcmp(transform.contents,value,sizeof(value)))
+#endif
+        {
+            transform=[self snapshot:0 bytes:sizeof(value)];
+            if (!transform.contents) return g3DrawError(draw,__LINE__);
+            memcpy(transform.contents,value,sizeof(value));
+#if TARGET_OS_OSX
+            batch->clipTransform=transform;
+#endif
+        }
     }
     NSUInteger length=draw->index_count*draw->index_size;
     G3Range ib=draw->index_address ? [self stream:draw->index_address bytes:length] : (G3Range){0};
@@ -721,8 +748,8 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         plans=@[vp,fp];
         [_bindingPlans setObject:plans forKey:pipeline];
     }
-    if (![self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base] ||
-        ![self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base]) return g3DrawError(draw,__LINE__);
+    if (![self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]] ||
+        ![self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]]) return g3DrawError(draw,__LINE__);
     // g3PrepareDraw invalidates both shadows for every new encoder.
     // Keep every changed binding alive even if the lookup maps are flushed.
     if (pipeline!=g_enc_pso) [objects addObject:pipeline];
