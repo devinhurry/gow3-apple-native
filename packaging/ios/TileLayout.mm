@@ -89,15 +89,62 @@ extern "C" int g3_tile_offsets(unsigned mode, unsigned width, unsigned height, u
     ps4gnm::SurfaceLayout layout;
     unsigned row;
     if (!prepare(mode, width, height, pitch, bpp, &desc, &layout, &row)) return 0;
-    for (unsigned dy = 0; dy < h; dy++) {
-        for (unsigned dx = 0; dx < w; dx++) {
-            uint64_t offset = ps4gnm::TiledElementOffset(desc, layout, 0, x + dx, y + dy, 0);
-            if (offset > layout.total_size || bpp / 8 > layout.total_size - offset) return 0;
+    // Adapt the upstream ProcessSurface<2> macro-tile loop to this rectangle.
+    // Tile parameters, geometry and the 8x8 microtile LUT are invariant for
+    // all its pixels; the scalar TiledElementOffset recomputes them each time.
+    // Keep a validation pass before writing, as this API promises failure does
+    // not modify the caller's offsets.  The vendored source remains unchanged.
+    ps4gnm::TileParams params;
+    if (!ps4gnm::MakeTileParams(desc, &params)) return 0;
+    if (params.macro && !(layout.micro_tiled_mips & 1u) && params.thickness == 1 && params.samples == 1) {
+        ps4gnm::MacroGeom geom;
+        const auto &mip = layout.mips[0];
+        ps4gnm::MakeMacroGeom(params, mip.pitch, mip.height, &geom);
+        unsigned splits = geom.split ? geom.slices_per_tile : 1;
+        if (splits && splits <= 16) {
+            uint32_t lut[64];
+            for (unsigned iy = 0; iy < 8; ++iy)
+                for (unsigned ix = 0; ix < 8; ++ix)
+                    lut[iy * 8 + ix] = ps4gnm::MicroElementOffset(params,
+                        ps4gnm::PixelIndexWithinMicroTile(params, ix, iy, 0, params.thickness));
+            const uint64_t endX = uint64_t(x) + w, endY = uint64_t(y) + h;
+            for (unsigned pass = 0; pass < 2; ++pass) {
+                for (uint64_t ty = y & ~7u; ty < endY; ty += 8) {
+                    for (uint64_t tx = x & ~7u; tx < endX; tx += 8) {
+                        uint64_t bases[16], pipes[16];
+                        for (unsigned split = 0; split < splits; ++split)
+                            ps4gnm::MacroTileBase(params, geom, (uint32_t)tx, (uint32_t)ty,
+                                                  0, split, &bases[split], &pipes[split]);
+                        const uint64_t y0 = std::max<uint64_t>(ty, y), y1 = std::min(ty + 8, endY);
+                        const uint64_t x0 = std::max<uint64_t>(tx, x), x1 = std::min(tx + 8, endX);
+                        for (uint64_t py = y0; py < y1; ++py) {
+                            const uint32_t *line = &lut[(py & 7u) * 8];
+                            for (uint64_t px = x0; px < x1; ++px) {
+                                uint32_t element = line[px & 7u], split = 0;
+                                if (geom.split) {
+                                    split = element / params.tile_split;
+                                    element %= params.tile_split;
+                                }
+                                if (split >= splits) return 0;
+                                uint64_t offset = mip.offset + ps4gnm::MacroCombine(
+                                    geom, bases[split] + element, pipes[split]);
+                                if (offset > layout.total_size || bpp / 8 > layout.total_size - offset) return 0;
+                                if (pass) offsets[(py - y) * w + (px - x)] = static_cast<unsigned>(offset);
+                            }
+                        }
+                    }
+                }
+            }
+            return 1;
         }
     }
-    for (unsigned dy = 0; dy < h; dy++)
-        for (unsigned dx = 0; dx < w; dx++)
-            offsets[uint64_t(dy) * w + dx] = static_cast<unsigned>(
-                ps4gnm::TiledElementOffset(desc, layout, 0, x + dx, y + dy, 0));
+    // Retain the upstream scalar fallback for any future non-macro geometry.
+    for (unsigned pass = 0; pass < 2; ++pass)
+        for (unsigned dy = 0; dy < h; ++dy)
+            for (unsigned dx = 0; dx < w; ++dx) {
+                uint64_t offset = ps4gnm::TiledElementOffset(desc, layout, 0, x + dx, y + dy, 0);
+                if (offset > layout.total_size || bpp / 8 > layout.total_size - offset) return 0;
+                if (pass) offsets[uint64_t(dy) * w + dx] = static_cast<unsigned>(offset);
+            }
     return 1;
 }

@@ -1005,19 +1005,18 @@ void runtime_memory_set_gpu_hooks(GpuRange map, GpuRange unmap, GpuRange invalid
 }
 /* Writes through the backing view; failure leaves all bytes untouched so callers
  * can fall back without repeating an already-visible partial completion write. */
-int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t size) {
+static int write_backing_locked(uintptr_t address, const void *data, uint64_t size) {
     if (!size) return 1;
     if (size>UINTPTR_MAX-address) return 0;
-    read_lock();
     const uintptr_t end=address+size;
     const size_t first=vma_index(address);
     size_t i=first;
     for (uintptr_t at=address; at<end; ++i) {
         if (i==vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED) {
-            read_unlock(); return 0;
+            return 0;
         }
 #ifdef GOW3_IOS
-        if (!(host_prot(vmas[i].prot)&PROT_WRITE)) { read_unlock(); return 0; }
+        if (!(host_prot(vmas[i].prot)&PROT_WRITE)) return 0;
 #endif
         at=vmas[i].end<end ? vmas[i].end : end;
     }
@@ -1032,9 +1031,51 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
                            (const unsigned char *)data+(at-address),n);
         at+=n;
     }
-    read_unlock();
     return 1;
 }
+int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t size) {
+    if (!size) return 1;
+    read_lock();
+    int ok=write_backing_locked(address,data,size);
+    read_unlock();
+    return ok;
+}
+
+#if defined(GOW3_IOS) && defined(__APPLE__) && TARGET_OS_OSX
+/* A tiled readback can have thousands of tiny, disjoint runs. Pin a bounded
+ * batch at once, retaining the existing prefix semantics and store ordering.
+ * One VMA normally covers a whole tile. Never infer access to a gap. */
+int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
+                                      const void *packed,size_t packedBytes,size_t *completed) {
+    if (!completed) return 0;
+    *completed=0;
+    if (!count) return 1;
+    if (!base || !runs || !packed || count>256 || packedBytes>UINTPTR_MAX-(uintptr_t)packed) return 0;
+    size_t i=0,used=0;
+    uintptr_t start=0,end=0;
+    read_lock();
+    for (;i<count;i++) {
+        size_t offset=runs[2*i],size=runs[2*i+1];
+        if (!size || offset>UINTPTR_MAX-base || size>packedBytes-used) break;
+        uintptr_t at=base+offset;
+        if (size>UINTPTR_MAX-at) break;
+        const uint8_t *src=(const uint8_t *)packed+used;
+        if (at<start || at+size>end) {
+            size_t j=vma_index(at);
+            if (j>=vma_count || vmas[j].start>at || vmas[j].kind==KIND_RESERVED ||
+                !(host_prot(vmas[j].prot)&PROT_WRITE)) break;
+            start=vmas[j].start;
+            end=vmas[j].end;
+        }
+        if (at+size<=end) runtime_store_once((void *)at,src,size);
+        else if (!write_backing_locked(at,src,size)) break;
+        used+=size;
+    }
+    read_unlock();
+    *completed=i;
+    return i==count;
+}
+#endif
 /* Host uploads must not fault on GPU-protected guest pages: a copy worker can
  * otherwise wait for the GPU thread that is waiting for that very copy. Hold
  * mappings stable while reading their backing; gaps/reservations read as zero. */

@@ -157,6 +157,17 @@ static void real_mapping(void) {
     assert(runtime_memory_metal_snapshot(va,out,sizeof(out)) && out[0]==0x6b);
     runtime_disabled_optimizations&=~1;
     ((uint8_t *)a)[32]=0x45;
+    size_t completed=999;
+    uint8_t packed[]={1,2,3,4,5,6,7,8,9,10,11,12};
+    uint32_t runs[]={128,4,64,4,130,4};
+    assert(runtime_memory_write_backing_runs((uintptr_t)p,runs,3,packed,12,&completed));
+    assert(completed==3 && !memcmp((uint8_t *)a+128,"\1\2\11\12\13\14",6));
+    assert(!memcmp((uint8_t *)a+64,packed+4,4) && ((uint8_t *)a)[68]==0);
+    assert(!runtime_memory_write_backing_runs((uintptr_t)p,runs,3,packed,7,&completed));
+    assert(completed==1 && !memcmp((uint8_t *)a+128,packed,4));
+    assert(runtime_memory_write_backing_runs(0,NULL,0,NULL,0,&completed) && !completed);
+    assert(!runtime_memory_write_backing_runs(UINTPTR_MAX-100,runs,3,packed,12,&completed) && !completed);
+    assert(!runtime_memory_write_backing_runs((uintptr_t)p,runs,257,packed,12,&completed) && !completed);
     assert(!runtime_memory_metal_snapshot(va,out,0));
     assert(!runtime_memory_metal_snapshot(va,NULL,sizeof(out)));
     assert(!runtime_memory_metal_snapshot(UINTPTR_MAX-1,out,4));
@@ -164,6 +175,11 @@ static void real_mapping(void) {
 
     /* Real mprotect splits the VMA without changing physical continuity. */
     assert(!kernel_mprotect((uint8_t *)p+2*PAGE,2*PAGE,1));
+    // A run straddling a read-only page fails before modifying its prefix.
+    uint32_t protected_runs[]={144,4,2*PAGE-2,4,160,4};
+    assert(!runtime_memory_write_backing_runs((uintptr_t)p,protected_runs,3,packed,12,&completed));
+    assert(completed==1 && !memcmp((uint8_t *)a+144,packed,4));
+    assert(((uint8_t *)a)[160]==0 && ((uint8_t *)a)[2*PAGE-2]==0x77);
     assert(resolve((uintptr_t)p+2*PAGE-64,128,(uint64_t)physical+2*PAGE-64)==pool_fd);
     assert(runtime_memory_metal_snapshot((uintptr_t)p+2*PAGE-64,out,sizeof(out)));
     for (size_t i=0;i<128;i++) assert(out[i]==0x77);

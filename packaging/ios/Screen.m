@@ -25,6 +25,9 @@
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
 #if TARGET_OS_OSX
 extern int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size);
+extern uint64_t runtime_memory_metal_generation(void);
+extern int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
+                                             const void *packed,size_t packedBytes,size_t *completed);
 #endif
 extern void runtime_memory_read_backing(uintptr_t address,void *data,uint64_t size);
 extern int runtime_memory_write_backing(uintptr_t address,const void *data,uint64_t size);
@@ -778,6 +781,28 @@ static G3FlipResult flip(void *context, int index) {
     const uint8_t *result=pixels.bytes;
     if (offsets) {
         const unsigned *map=offsets.bytes;
+#if TARGET_OS_OSX
+        // Preserve the original row-major write order and exact byte ranges,
+        // while sharing the guest mapping lock and replay invalidation work.
+        for (size_t j=0,n=(size_t)width*height;j<n;) {
+            uint32_t runs[256*2];
+            size_t count=0,start=j;
+            while (j<n && count<256) {
+                size_t first=j++;
+                while (j<n && map[j]==map[j-1]+texel) j++;
+                runs[count*2]=map[first];
+                runs[count*2+1]=(uint32_t)((j-first)*texel);
+                count++;
+            }
+            size_t completed=0;
+            uint64_t generation=runtime_memory_metal_generation();
+            int ok=runtime_memory_write_backing_runs(draw->address,runs,count,result+start*texel,
+                                                       (j-start)*texel,&completed);
+            if (completed>count) return NO;
+            if (completed) [_replay wroteRuns:runs count:completed base:draw->address generation:generation];
+            if (!ok || completed!=count) return NO;
+        }
+#else
         for (size_t j=0,n=(size_t)width*height;j<n;) {
             size_t first=j++;
             while (j<n && map[j]==map[j-1]+texel) j++;
@@ -786,6 +811,7 @@ static G3FlipResult flip(void *context, int index) {
             if (!runtime_memory_write_backing(at,result+first*texel,bytes)) return NO;
             [_replay wrote:at bytes:bytes];
         }
+#endif
     } else {
         for (unsigned j=0;j<height;j++) {
             uintptr_t at=draw->address+(params[1]+j)*stride+params[0]*texel;

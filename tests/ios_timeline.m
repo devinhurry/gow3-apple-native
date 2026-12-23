@@ -385,6 +385,17 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     g3ApplyDma(&dma,(void *)b,NULL);
     [r wrote:b bytes:dma.size];
     CHECK(![r valid:@"dma"] && [r valid:@"after"]);
+    // Writes in tile order via one alias must leave gaps valid in another.
+    CHECK([r track:@"first-tile" kind:G3ImageRange address:a+128 bytes:16]);
+    CHECK([r track:@"tile-gap" kind:G3ImageRange address:a+144 bytes:16]);
+    CHECK([r track:@"last-tile" kind:G3ImageRange address:a+160 bytes:16]);
+    CHECK([r track:@"whole" kind:G3ImageRange address:a+128 bytes:48]);
+    uint32_t runs[]={156,16,124,16};
+    [r wroteRuns:runs count:2 base:b generation:generation];
+    CHECK(![r valid:@"first-tile"] && ![r valid:@"last-tile"]);
+    CHECK([r valid:@"tile-gap"] && ![r valid:@"whole"] && [r valid:@"after"]);
+    [r forget:@"first-tile"]; [r forget:@"last-tile"]; [r forget:@"whole"];
+    [r forget:@"tile-gap"];
     CHECK(*(uint32_t *)(a+4)==p[1] && *(uint32_t *)(a+8)==p[1]);
     p[0]=0; p[1]=(uint32_t)a; p[2]=(uint32_t)(a>>32); p[5]=24;
     CHECK(g3DecodeDma(p,6,&dma) && !dma.fill && dma.source==a);

@@ -681,6 +681,43 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         r->version++;
     });
 }
+#if TARGET_OS_OSX
+// Query the shared nxnative physical index once for a group of writes.
+// The covering span is only a broad-phase query. Each candidate must
+// intersect an actual run, including when the runs wrap between tiles.
+- (void)wroteRuns:(const uint32_t *)runs count:(size_t)count base:(uintptr_t)base generation:(uint64_t)generation {
+    if (!count) return;
+    uint64_t first=UINT64_MAX,end=0,lo,capacity;
+    for (size_t i=0;i<count;i++) {
+        first=MIN(first,(uint64_t)runs[2*i]);
+        end=MAX(end,(uint64_t)runs[2*i]+runs[2*i+1]);
+    }
+    if (runtime_memory_metal_window(base+first,end-first,&lo,&capacity)<0) {
+        // Separate mappings can still have individually resolvable runs.
+        for (size_t i=0;i<count;i++) [self wrote:base+runs[2*i] bytes:runs[2*i+1]];
+    } else {
+        uint64_t sequence=_issued+!!_active;
+        g3IndexVisit(&_index,lo,end-first,^(G3Span *r) {
+            if (r->kind==G3WritebackRange) return;
+            if (r->lo<=lo && r->hi>=lo+(end-first)) {
+                r->lastWrite=sequence;
+                r->version+=count;
+                return;
+            }
+            for (size_t i=0;i<count;i++) {
+                uint64_t at=lo+(runs[i*2]-first);
+                if (at<r->hi && at+runs[i*2+1]>r->lo) {
+                    r->lastWrite=sequence;
+                    r->version++;
+                }
+            }
+        });
+    }
+    // A remap between the stores and the lookup can hide the old alias.
+    if ((generation&1) || runtime_memory_metal_generation()!=generation)
+        for (G3Region *r in _regions.allValues) r->span.version++;
+}
+#endif
 - (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes {
     if (first==second) return YES;
     uint64_t a,b,cap;
