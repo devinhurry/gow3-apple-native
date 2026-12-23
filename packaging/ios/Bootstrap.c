@@ -115,7 +115,16 @@ static ABI int32_t open_output(int32_t user,int32_t bus,int32_t index,const void
     if (bus || index) return (int32_t)0x80290001;
     if (!report || report->video_open) return (int32_t)0x80290009;
     if (!display.resize(display.context,display.width,display.height)) gow3_ios_stop("Metal 4 VideoOut allocation failed");
-    if (!scanout) scanout=dispatch_queue_create("org.gow3pc.ios.video",DISPATCH_QUEUE_SERIAL);
+    if (!scanout) {
+        dispatch_queue_attr_t attr=DISPATCH_QUEUE_SERIAL;
+#if defined(__APPLE__) && TARGET_OS_OSX
+        // Match the PS4 Native presentation thread without promoting
+        // shader warm-up or work outside the frame path.
+        const char *qos=getenv("PS4_GNM_CP_QOS");
+        if (!qos || *qos!='0') attr=dispatch_queue_attr_make_with_qos_class(attr,QOS_CLASS_USER_INTERACTIVE,0);
+#endif
+        scanout=dispatch_queue_create("org.gow3pc.ios.video",attr);
+    }
     atomic_store(&interval,1);
     report->video_open=1;
     atomic_store(&output_active,1);

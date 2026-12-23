@@ -7,6 +7,8 @@ the app, so the resulting app contains private game-derived data.
 """
 
 import argparse
+import ctypes
+import errno
 import os
 from pathlib import Path
 import plistlib
@@ -81,6 +83,37 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
+def clone_file(source, destination):
+    """Try macOS's copy-on-write clone; return False if it cannot be used."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        clone = ctypes.CDLL(None, use_errno=True).clonefile
+    except (AttributeError, OSError):
+        return False
+    clone.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int)
+    clone.restype = ctypes.c_int
+    if clone(os.fsencode(source), os.fsencode(destination), 0) == 0:
+        return True
+    error = ctypes.get_errno()
+    if error == errno.EEXIST:
+        raise FileExistsError(error, os.strerror(error), str(destination))
+    return False
+
+
+def copy_rom(source, destination):
+    """Clone the ROM when possible; otherwise use the existing file copy."""
+    if os.path.lexists(destination):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination))
+    if clone_file(source, destination):
+        return
+    # clonefile is atomic on supported filesystems. Never overwrite a file if
+    # an unsupported filesystem or a concurrent creator left one behind.
+    if os.path.lexists(destination):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination))
+    shutil.copy2(source, destination)
+
+
 def check_binary(binary):
     """Reject a non-native, old, externally linked or non-Metal-4 replay."""
     arch = subprocess.check_output(["xcrun", "lipo", "-archs", binary], text=True).split()
@@ -151,7 +184,7 @@ def build(rom, shaders, bundle, binary, output):
         resources = contents / "Resources"
         macos.mkdir(parents=True)
         resources.mkdir()
-        shutil.copy2(rom, resources / "rom.img")
+        copy_rom(rom, resources / "rom.img")
         shutil.copy2(shaders, resources / "shaders.img")
         shutil.copytree(bundle, resources / "Game")
         play = macos / "play-test"

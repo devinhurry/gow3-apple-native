@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """Offline app-packaging smoke tests using only made-up resources and a fake executable."""
 
+import ctypes
+import errno
+import importlib.util
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "packaging/macos/native/metal4_app.py"
+SPEC = importlib.util.spec_from_file_location("metal4_app", SCRIPT)
+APP = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(APP)
 
 # The names and selectors allow the existing native-Metal audit to run against
 # a harmless synthetic executable. It prints the launch contract and exits.
@@ -70,6 +78,95 @@ int main(int argc, char **argv) {
     return 0;
 }
 '''
+
+
+class RomCopy(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="gow3-rom-copy-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.source = self.root / "source with spaces.img"
+        self.destination = self.root / "rom.img"
+        self.source.write_bytes(b"small synthetic ROM")
+        self.source.chmod(0o640)
+        os.utime(self.source, ns=(1_600_000_000_000_000_000, 1_600_000_000_000_000_000))
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS clonefile")
+    def test_native_clone_is_independently_writable(self):
+        if not APP.clone_file(self.source, self.destination):
+            self.skipTest("temporary filesystem does not support clonefile")
+        self.assertNotEqual(self.source.stat().st_ino, self.destination.stat().st_ino)
+        self.assertEqual(self.destination.read_bytes(), self.source.read_bytes())
+        self.destination.write_bytes(b"modified clone")
+        self.assertEqual(self.source.read_bytes(), b"small synthetic ROM")
+        self.source.write_bytes(b"modified original")
+        self.assertEqual(self.destination.read_bytes(), b"modified clone")
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS clonefile")
+    def test_clone_errors_fall_back_to_copy2(self):
+        for error in (errno.EXDEV, errno.ENOTSUP, errno.EPERM):
+            with self.subTest(error=error):
+                self.destination.unlink(missing_ok=True)
+
+                def fail_clone(*_args):
+                    ctypes.set_errno(error)
+                    return -1
+
+                function = mock.Mock(side_effect=fail_clone)
+                library = mock.Mock(clonefile=function)
+                with mock.patch.object(APP.ctypes, "CDLL", return_value=library), \
+                     mock.patch.object(APP.shutil, "copy2", wraps=shutil.copy2) as copy:
+                    APP.copy_rom(self.source, self.destination)
+                function.assert_called_once_with(os.fsencode(self.source), os.fsencode(self.destination), 0)
+                copy.assert_called_once_with(self.source, self.destination)
+                self.assertEqual(self.destination.read_bytes(), self.source.read_bytes())
+                self.assertEqual(self.destination.stat().st_mtime_ns, self.source.stat().st_mtime_ns)
+                self.assertEqual(self.destination.stat().st_mode & 0o777, self.source.stat().st_mode & 0o777)
+                self.destination.write_bytes(b"changed copy")
+                self.assertEqual(self.source.read_bytes(), b"small synthetic ROM")
+
+    def test_existing_file_or_symlink_is_never_overwritten(self):
+        for symlink in (False, True):
+            with self.subTest(symlink=symlink):
+                if symlink:
+                    self.destination.symlink_to(self.source)
+                else:
+                    self.destination.write_bytes(b"keep")
+                with mock.patch.object(APP, "clone_file") as clone:
+                    with self.assertRaises(FileExistsError):
+                        APP.copy_rom(self.source, self.destination)
+                clone.assert_not_called()
+                self.assertEqual(self.source.read_bytes(), b"small synthetic ROM")
+                if not symlink:
+                    self.assertEqual(self.destination.read_bytes(), b"keep")
+                self.destination.unlink()
+
+    def test_failed_clone_with_destination_does_not_overwrite_it(self):
+        def fail_with_destination(_source, destination):
+            destination.write_bytes(b"keep")
+            return False
+
+        with mock.patch.object(APP, "clone_file", side_effect=fail_with_destination), \
+             mock.patch.object(APP.shutil, "copy2") as copy:
+            with self.assertRaises(FileExistsError):
+                APP.copy_rom(self.source, self.destination)
+        copy.assert_not_called()
+        self.assertEqual(self.destination.read_bytes(), b"keep")
+
+    def test_failed_fallback_cleans_only_new_app(self):
+        output = self.root / "new.app"
+
+        def fail_copy(_source, destination):
+            destination.write_bytes(b"partial")
+            raise OSError("copy interrupted")
+
+        with mock.patch.object(APP, "check_inputs"), \
+             mock.patch.object(APP, "clone_file", return_value=False), \
+             mock.patch.object(APP.shutil, "copy2", side_effect=fail_copy):
+            with self.assertRaisesRegex(OSError, "copy interrupted"):
+                APP.build(self.source, self.source, self.root, self.source, output)
+        self.assertFalse(output.exists())
+        self.assertEqual(self.source.read_bytes(), b"small synthetic ROM")
 
 
 @unittest.skipUnless(sys.platform == "darwin", "requires native Apple signing and toolchain")

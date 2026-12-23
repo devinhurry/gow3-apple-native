@@ -16,6 +16,10 @@
 #include <unistd.h>
 #include <time.h>
 
+#if defined(__APPLE__) && TARGET_OS_OSX
+#include <pthread/qos.h>
+#include "third_party/ps4-native-mac/submit_qos.inc"
+#endif
 #include "third_party/nxnative/dm/gfx/nvn/dynamic.inc"
 
 // Map changed SET_CONTEXT_REG runs to nxnative's encoder dirty bits.
@@ -533,7 +537,12 @@ static void make_ring(void) {
     strictWaits=getenv("G3_STRICT_WAITS")!=NULL;
     strictBarriers=getenv("G3_STRICT_BARRIERS")!=NULL;
     profile=getenv("G3_METAL_STATS")!=NULL;
-    ring=dispatch_queue_create("org.gow3pc.ios.gnm",DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_attr_t attr=DISPATCH_QUEUE_SERIAL;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    const char *qos=getenv("PS4_GNM_CP_QOS");
+    if (!qos || *qos!='0') attr=dispatch_queue_attr_make_with_qos_class(attr,QOS_CLASS_USER_INTERACTIVE,0);
+#endif
+    ring=dispatch_queue_create("org.gow3pc.ios.gnm",attr);
 }
 
 static void process(void *opaque) {
@@ -573,6 +582,9 @@ int32_t g3_submit_done(void) {
 
 int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
                   const uint32_t **constants,const uint32_t *constant_sizes) {
+#if defined(__APPLE__) && TARGET_OS_OSX
+    gnm_raise_submit_thread_qos();
+#endif
     int32_t invalid=g3ValidateSubmit(count,buffers,sizes,constants,constant_sizes);
     if (invalid) {
         fprintf(stderr,"GNM invalid command array count=%u\n",count);
