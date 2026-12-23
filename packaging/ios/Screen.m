@@ -3,6 +3,7 @@
 #import "MetalReplay.h"
 #import "MetalPipelines.h"
 #import "DrawState.h"
+#import "PassPlanner.h"
 #include "Texture.h"
 #include <stdatomic.h>
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
@@ -49,6 +50,7 @@ static void requestDraw(MTKView *view) {
 @interface G3Pass : NSObject {
 @public
     uint64_t *counters[192];
+    BOOL cleared, discardDepth;
 }
 @property(nonatomic,strong) id<MTLBuffer> visibility;
 @property(nonatomic,strong) id<MTL4CommandBuffer> commands;
@@ -65,6 +67,8 @@ static void requestDraw(MTKView *view) {
 
 @implementation G3Screen {
     G3Pass *_pass;
+    id<MTLTexture> _pendingDepth;
+    G3Clear _clear;
     G3MetalReplay *_replay;
     G3MetalPipelines *_pipelineCache;
     NSMutableArray<G3Pass *> *_queries;
@@ -254,8 +258,9 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 
 // Only the PM4 worker may seal work, read query counters or recycle slots.
 // Feedback notifications can progress without a second call on this thread.
-- (BOOL)drain:(NSError **)error {
-    if (![_replay submit:YES error:error]) return NO;
+- (BOOL)drain:(NSError **)error { return [self drainFor:G3Readback error:error]; }
+- (BOOL)drainFor:(G3Reason)reason error:(NSError **)error {
+    if (![_replay submit:YES reason:reason error:error]) return NO;
     for (G3Pass *pass in _queries) {
         const uint64_t *samples=pass.visibility.contents;
         for (unsigned i=0;i<pass.draws;i++) *pass->counters[i]+=samples[i];
@@ -306,6 +311,7 @@ static void ordered(id<MTL4CommandEncoder> encoder) {
     if (source) {
         id<MTL4ComputeCommandEncoder> copy = [commands computeCommandEncoder];
         if (!copy) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
+        ordered(copy);
         if (args) {
             [copy setComputePipelineState:_gamma];
             [copy setArgumentTable:args];
@@ -319,6 +325,7 @@ static void ordered(id<MTL4CommandEncoder> encoder) {
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTL4RenderCommandEncoder> clear = [commands renderCommandEncoderWithDescriptor:pass];
         if (!clear) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
+        ordered(clear);
         [clear endEncoding];
     }
     [commands endCommandBuffer];
@@ -413,29 +420,23 @@ static G3FlipResult flip(void *context, int index) {
     return target;
 }
 
-- (BOOL)clearDepth:(const G3Draw *)draw target:(id<MTLTexture>)target error:(NSError **)error {
+// At most one pending full depth/stencil clear. Keep only owned state,
+// never pointers into the submitting thread's register shadow.
+- (BOOL)landClear:(NSError **)error {
+    id<MTLTexture> target=_pendingDepth;
+    if (!target) return YES;
     id<MTLResidencySet> set = _replay.residency;
     id<MTL4CommandBuffer> commands = _replay.commands;
     if (!set || !commands) return NO;
     [set addAllocation:target];
     MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
-    pass.depthAttachment.texture = target;
-    pass.depthAttachment.clearDepth = draw->depth;
-    pass.depthAttachment.loadAction = MTLLoadActionClear;
-    pass.depthAttachment.storeAction = MTLStoreActionStore;
-    pass.stencilAttachment.texture = target;
-    pass.stencilAttachment.clearStencil = draw->stencil;
-    pass.stencilAttachment.loadAction = MTLLoadActionClear;
-    pass.stencilAttachment.storeAction = MTLStoreActionStore;
+    g3LoadDepth(pass,target,YES,_clear);
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return NO;
     ordered(encoder);
     [encoder endEncoding];
     [_replay encoded:@[commands,set,target]];
-#if TARGET_OS_OSX
-    if (self.postPasses <= 5) printf("Metal 4 depth/stencil clear %ux%u samples=%u depth=%g stencil=%u\n",
-           draw->width,draw->height,draw->depth_samples,draw->depth,draw->stencil);
-#endif
+    _pendingDepth=nil;
     return YES;
 }
 
@@ -688,8 +689,17 @@ static G3FlipResult flip(void *context, int index) {
 #include "Geometry.inc"
 
 - (BOOL)drawGuest:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
-    if (!draw->context && ![self finishGeometry:error]) return NO;
-    if (!_pass && _replay.shouldSubmit && ![_replay submit:NO error:error]) return NO;
+    if (!draw->context) {
+        G3Reason reason=draw->cs ? G3Compute : draw->depth_sync ? G3Barrier :
+                        draw->depth_samples ? G3Target : draw->texture ? G3Upload : G3PostProcess;
+        if (_pass && draw->depth_samples && _pass.depth && _pass.depth==_surfaces[@(draw->address)] &&
+            _pass.depth.width==draw->width && _pass.depth.height==draw->height &&
+            _pass.depth.sampleCount==draw->depth_samples && [_replay valid:@(draw->address)])
+            _pass->discardDepth=YES;
+        if (![self finishGeometry:reason error:error]) return NO;
+    }
+    if (!_pass && !_pendingDepth && _replay.shouldSubmit &&
+        ![_replay submit:NO reason:G3Capacity error:error]) return NO;
     if (![_replay begin:error]) return NO;
     [_resolved removeObjectForKey:@(draw->address)];
     if (draw->depth_sync) {
@@ -712,7 +722,12 @@ static G3FlipResult flip(void *context, int index) {
     if (slot==16 && draw->post_blend && !_surfaces[@(draw->address)]) return NO;
     id<MTLTexture> target = slot<16 ? _targets[slot] : [self surface:draw];
     if (!target || (!draw->depth_samples && target.sampleCount != draw->color_samples)) return NO;
-    if (draw->depth_samples) return slot==16 && [self clearDepth:draw target:target error:error];
+    if (draw->depth_samples) {
+        if (slot!=16) return NO;
+        _pendingDepth=target;
+        _clear=g3ClearValues(draw->depth,draw->stencil);
+        return YES;
+    }
     if (target.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB && target.pixelFormat != MTLPixelFormatBGRA8Unorm &&
         target.pixelFormat!=MTLPixelFormatRG16Float && !(draw->input_z && target.pixelFormat==MTLPixelFormatR32Float)) return NO;
     id<MTLRenderPipelineState> pipeline = [self pipeline:draw format:target.pixelFormat error:error];
@@ -982,9 +997,12 @@ static int finishGeometry(void *context,int wait) {
     @autoreleasepool {
         G3Screen *screen=(__bridge G3Screen *)context;
         NSError *error=nil;
-        BOOL ok=[screen finishGeometry:&error];
-        if (ok && wait==1) ok=[screen drain:&error];
-        if (ok && wait==2) ok=[screen->_replay submit:NO error:&error];
+        G3Reason reason=wait==G3_END_PASS ? G3Barrier : wait==G3_SEAL ? G3Submit :
+                        wait==G3_QUERY ? G3Query : wait==G3_PREDICATE ? G3Predicate :
+                        wait==G3_WAIT_LABEL ? G3WaitMemory : G3Readback;
+        BOOL ok=[screen finishGeometry:reason error:&error];
+        if (ok && wait==G3_SEAL) ok=[screen->_replay submit:NO error:&error];
+        else if (ok && wait!=G3_END_PASS) ok=[screen drainFor:reason error:&error];
         if (!ok) NSLog(@"Metal 4 render pass failed: %@", error);
         return ok;
     }
@@ -999,9 +1017,10 @@ static int releaseGuest(void *context,G3Release event) {
         // their ordered writes to this batch. WAIT_REG_MEM, readback,
         // indirect execution and the end of every DCB seal pending work.
         BOOL timestamp=!event.interrupt && (event.source==3 || event.source==4);
-        if ((!timestamp && ![screen finishGeometry:&error]) || ![replay begin:&error]) return 0;
+        G3Reason reason=event.interrupt ? G3Present : G3ReleaseLabel;
+        if ((!timestamp && ![screen finishGeometry:reason error:&error]) || ![replay begin:&error]) return 0;
         [replay onCompletion:^{ gow3_ios_publish(event); }];
-        return timestamp || [replay submit:NO error:&error];
+        return timestamp || [replay submit:NO reason:reason error:&error];
     }
 }
 
@@ -1143,6 +1162,7 @@ static int releaseGuest(void *context,G3Release event) {
         [commands endCommandBuffer];
         return NO;
     }
+    ordered(encoder);
     [encoder setRenderPipelineState:_pipeline];
     [encoder setArgumentTable:table atStages:MTLRenderStageVertex | MTLRenderStageFragment];
     [encoder setViewport:(MTLViewport){0, 0, target.width, target.height, 0, 1}];

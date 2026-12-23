@@ -10,6 +10,12 @@ typedef struct {
     NSUInteger length;
 } G3Range;
 
+typedef NS_ENUM(unsigned,G3Reason) {
+    G3Target,G3Compute,G3Upload,G3Hazard,G3Readback,G3Query,G3Submit,G3Present,
+    G3Barrier,G3Capacity,G3PostProcess,G3ReleaseLabel,G3Predicate,G3WaitMemory,
+    G3PassCount
+};
+
 @interface G3MetalReplay : NSObject
 @property(nonatomic,readonly) id<MTL4CommandBuffer> commands;
 @property(nonatomic,readonly) id<MTLResidencySet> residency;
@@ -20,6 +26,9 @@ typedef struct {
 - (void)encoded:(NSArray *)objects;
 - (void)onCompletion:(dispatch_block_t)action;
 - (BOOL)submit:(BOOL)wait error:(NSError **)error;
+- (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error;
+- (void)breakPass:(G3Reason)reason draws:(NSUInteger)draws;
+- (void)foldedClear;
 - (G3Range)allocate:(NSUInteger)bytes;
 - (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;

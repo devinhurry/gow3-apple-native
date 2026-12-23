@@ -56,6 +56,8 @@ extern uint64_t runtime_memory_metal_generation(void);
     uint64_t _issued, _retired;
     BOOL _profile;
     _Atomic uint64_t _gpu, _wait, _commits, _passes, _copied, _shared;
+    _Atomic uint64_t _breaks[G3PassCount], _seals[G3PassCount], _folds, _draws, _badTime;
+    _Atomic uint64_t _waitSlot, _waitResult;
     unsigned _frames;
 }
 
@@ -103,6 +105,7 @@ extern uint64_t runtime_memory_metal_generation(void);
 }
 - (BOOL)retire:(NSError **)error {
     G3Flight *f=_slots[_retired%FlightCount];
+    if (_profile && _timeline.done<f.fence) ++_waitSlot;
     if (f.fence!=_retired+1 || ![self waitFor:f.fence error:error]) return NO;
     [f.residency removeAllAllocations];
     [f.residency commit];
@@ -132,7 +135,14 @@ extern uint64_t runtime_memory_metal_generation(void);
     [_active.post addObject:[action copy]];
 }
 
+- (void)breakPass:(G3Reason)reason draws:(NSUInteger)draws {
+    if (_profile) { ++_breaks[reason]; _draws+=draws; }
+}
+- (void)foldedClear { if (_profile) ++_folds; }
 - (BOOL)submit:(BOOL)wait error:(NSError **)error {
+    return [self submit:wait reason:wait ? G3Readback : G3Submit error:error];
+}
+- (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error {
     if (_active) {
         G3Flight *f=_active;
         _active=nil;
@@ -145,7 +155,11 @@ extern uint64_t runtime_memory_metal_generation(void);
         MTL4CommitOptions *options=[MTL4CommitOptions new];
         // The callback owns only the immutable sequence, never the recyclable slot.
         [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
-            if (_profile) _gpu+=(uint64_t)(MAX(0.0,feedback.GPUEndTime-feedback.GPUStartTime)*1e9);
+            if (_profile) {
+                double begin=feedback.GPUStartTime,end=feedback.GPUEndTime;
+                if (begin>0 && end>=begin && isfinite(end)) _gpu+=(uint64_t)((end-begin)*1e9);
+                else ++_badTime;
+            }
             [timeline feedback:sequence error:feedback.error];
             if (feedback.error) NSLog(@"Metal 4 submission %llu failed: %@",sequence,feedback.error);
         }];
@@ -153,8 +167,9 @@ extern uint64_t runtime_memory_metal_generation(void);
         [_queue commit:batch count:1 options:options];
         [_queue signalEvent:timeline.signal value:sequence];
         ++_issued;
-        if (_profile) { _passes+=f.encoders; ++_commits; }
+        if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[reason]; }
     }
+    if (_profile && wait && _timeline.done<_issued) ++_waitResult;
     if (wait && _retired<_issued && ![self waitFor:_issued error:error]) return NO;
     return YES;
 }
@@ -289,5 +304,18 @@ extern uint64_t runtime_memory_metal_generation(void);
         _frames,atomic_exchange(&_gpu,0)/6e7,atomic_exchange(&_wait,0)/6e7,
         atomic_exchange(&_passes,0)/60.,atomic_exchange(&_commits,0)/60.,
         atomic_exchange(&_shared,0)/62914560.,atomic_exchange(&_copied,0)/62914560.);
+    static const char *labels[]={"target","dispatch","upload","hazard","readback","query","submit","present",
+                                 "barrier","capacity","fullscreen","label","predicate","memory"};
+    _Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
+    char line[1024];
+    size_t n=snprintf(line,sizeof(line),
+        "Metal 4 geometry %.1f draws, %.1f folded clears, waits slot=%.1f result=%.1f, missing GPU samples=%llu. Breaks/commits per output",
+        atomic_exchange(&_draws,0)/60.,atomic_exchange(&_folds,0)/60.,
+        atomic_exchange(&_waitSlot,0)/60.,atomic_exchange(&_waitResult,0)/60.,atomic_exchange(&_badTime,0));
+    for (unsigned i=0;i<G3PassCount && n<sizeof(line);i++) {
+        uint64_t b=atomic_exchange(&_breaks[i],0),s=atomic_exchange(&_seals[i],0);
+        if (b||s) n+=snprintf(line+n,sizeof(line)-n," %s=%.1f/%.1f",labels[i],b/60.,s/60.);
+    }
+    puts(line);
 }
 @end

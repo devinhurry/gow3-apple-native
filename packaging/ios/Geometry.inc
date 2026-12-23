@@ -305,10 +305,13 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     return st;
 }
 
-- (BOOL)finishGeometry:(NSError **)error {
+- (BOOL)finishGeometry:(G3Reason)reason error:(NSError **)error {
+    if (_pendingDepth && ![self landClear:error]) return NO;
     G3Pass *batch=_pass;
     if (!batch) return YES;
     _pass=nil;
+    [_replay breakPass:reason draws:batch.draws];
+    if (batch.depth) g3EndDepth(batch.encoder,batch.stencil || batch->cleared,!batch->cleared,batch->discardDepth);
     [batch.encoder endEncoding];
 
     if (batch.visibility) {
@@ -321,10 +324,14 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 
 // Start a new encoder if binding the next draw will first require a
 // multisample resolve. The resolve cannot be nested in a render encoder.
-static BOOL g3NeedsResolve(G3Stage *stage) {
+static BOOL g3NeedsResolve(G3Stage *stage,NSDictionary<NSNumber *,id<MTLTexture>> *resolved) {
     for (unsigned i=0;i<stage->images;i++) {
         const uint32_t *t=stage->descriptors+stage->imageAt[i];
-        if ((t[3]>>28)==14) return YES;
+        if ((t[3]>>28)!=14) continue;
+        if (((t[1]>>20)&63)!=10) return YES;
+        uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
+        MTLPixelFormat format=((t[1]>>26)&15)==9 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
+        if (resolved[@(address)].pixelFormat!=format) return YES;
     }
     return NO;
 }
@@ -428,11 +435,19 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
     NSUInteger samples=color ? target.sampleCount : depth.sampleCount;
     id<MTLTexture> secondary=second.parentTexture ?: second;
     BOOL feedback=color && (g3ReadsOutput(&fragment,draw->address) || g3ReadsOutput(&vertex,draw->address));
-    if (_pass && (_pass.base!=base || _pass.secondary!=secondary || _pass.depth!=depth ||
-                  _pass.format!=format || _pass.format2!=second.pixelFormat || _pass.stencil!=stencil ||
-                  _pass.draws>=192 || (!!draw->samples_passed!=!!_pass.visibility) || feedback ||
-                  g3NeedsResolve(&vertex) || g3NeedsResolve(&fragment))) {
-        if (![self finishGeometry:error]) return NO;
+    // Material reads can alias a pending plane. A draw without texture
+    // reads can consume a full clear of these exact attachments at load.
+    if (_pendingDepth && (depth!=_pendingDepth || vertex.images || fragment.images ||
+        draw->width!=depth.width || draw->height!=depth.height) && ![self landClear:error]) return NO;
+
+    if (_pass) {
+        G3Reason reason=G3PassCount;
+        if (_pass.base!=base || _pass.secondary!=secondary || _pass.depth!=depth ||
+            _pass.format!=format || _pass.format2!=second.pixelFormat || _pass.stencil!=stencil) reason=G3Target;
+        else if (_pass.draws>=192) reason=G3Capacity;
+        else if (!!draw->samples_passed!=!!_pass.visibility) reason=G3Query;
+        else if (feedback || g3NeedsResolve(&vertex,_resolved) || g3NeedsResolve(&fragment,_resolved)) reason=G3Hazard;
+        if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return NO;
     }
     G3Pass *batch=_pass;
     if (!batch) {
@@ -558,14 +573,15 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
         if (depth) {
             [objects addObject:depth];
             [set addAllocation:depth];
-            if (stencil) {
-                pass.stencilAttachment.texture=depth;
-                pass.stencilAttachment.loadAction=MTLLoadActionLoad;
-                pass.stencilAttachment.storeAction=MTLStoreActionStore;
+            batch->cleared=!!_pendingDepth;
+            g3LoadDepth(pass,depth,stencil || batch->cleared,batch->cleared ? _clear : (G3Clear){0});
+            // sd_finish chooses the final store only when the pass ends.
+            pass.depthAttachment.storeAction=MTLStoreActionUnknown;
+            if (stencil || batch->cleared) pass.stencilAttachment.storeAction=MTLStoreActionUnknown;
+            if (batch->cleared) {
+                [_replay foldedClear];
+                _pendingDepth=nil;
             }
-            pass.depthAttachment.texture=depth;
-            pass.depthAttachment.loadAction=MTLLoadActionLoad;
-            pass.depthAttachment.storeAction=MTLStoreActionStore;
         }
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return NO;
@@ -588,7 +604,7 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
             indexBuffer:ib.gpuAddress indexBufferLength:length instanceCount:draw->instances];
     else [encoder drawPrimitives:primitive vertexStart:0 vertexCount:draw->index_count instanceCount:draw->instances];
     batch.draws++;
-    if (feedback && ![self finishGeometry:error]) return NO;
+    if (feedback && ![self finishGeometry:G3Hazard error:error]) return NO;
     if (color && slot<16) {
         _texturedSlots|=1u<<slot;
         _renderedSlots|=1u<<slot;

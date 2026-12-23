@@ -392,7 +392,7 @@ static int zpass(Registers *r,uintptr_t address,Visibility *completed,unsigned *
     if (!address || address%8) return 0;
     if (!r->query) {
         if (!runtime_memory_is_mapped(address,128)) return 0;
-        if (*count==2048 && (!gow3_ios_flush(1) || !publish(completed,count))) return 0;
+        if (*count==2048 && (!gow3_ios_flush(G3_QUERY) || !publish(completed,count))) return 0;
         r->query=address;
         completed[*count]=(Visibility){.address=address};
         r->samples_passed=&completed[*count].samples;
@@ -447,7 +447,8 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                  // A completed query from a previous DCB was published before
                  // that job returned. Only outstanding counters require a wait.
                  (op==0x20 && p[0] && count);
-        if ((wait || op==0x58 || (op==0x46 && p[0]!=0x139)) && !gow3_ios_flush(wait))
+        int mode=!wait ? G3_END_PASS : op==0x20 ? G3_PREDICATE : op==0x3c ? G3_WAIT_LABEL : G3_QUERY;
+        if ((wait || op==0x58 || (op==0x46 && p[0]!=0x139)) && !gow3_ios_flush(mode))
             return "Metal 4 render pass completion";
         if (wait && count && !r->query && !publish(completed,&count)) return "GNM visibility writeback";
         switch (op) {
@@ -526,24 +527,35 @@ static dispatch_queue_t ring;
 static pthread_once_t once=PTHREAD_ONCE_INIT;
 static atomic_int failed;
 static atomic_int boundary;
-static int trace;
+static int trace,profile;
 static _Atomic uint64_t submitted;
 static uint64_t finished;
 static void make_ring(void) {
     trace=getenv("G3_GNM_TRACE")!=NULL;
+    profile=getenv("G3_METAL_STATS")!=NULL;
     ring=dispatch_queue_create("org.gow3pc.ios.gnm",DISPATCH_QUEUE_SERIAL);
 }
 
 static void process(void *opaque) {
     Submission *job=opaque;
     if (!atomic_load(&failed)) {
+        uint64_t start=profile ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
         Replay state={.registers.instances=1};
         const char *err=g3_walk(&state,job->words,job->total,execute);
         if (!err && state.registers.query) err="GNM unfinished visibility query";
         // Query counters point into this job and are consumed before return.
         // Other submissions can outlive their DCB. Completion owns value copies.
-        if (!err && !gow3_ios_flush(state.count ? 1 : 2)) err="Metal 4 submission completion";
+        if (!err && !gow3_ios_flush(state.count ? G3_QUERY : G3_SEAL)) err="Metal 4 submission completion";
         if (!err && state.count && !publish(state.completed,&state.count)) err="GNM visibility writeback";
+        if (profile) {
+            static unsigned jobs;
+            static uint64_t cpu;
+            cpu+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-start;
+            if (++jobs%60==0) {
+                printf("GNM worker CPU %.2f ms/job over last 60 submissions\n",cpu/6e7);
+                cpu=0;
+            }
+        }
         if (trace) fprintf(stderr,"GNM done %llu words=%u %s\n",++finished,job->total,err ?: "ok");
         if (err) {
             atomic_store(&failed,1);
