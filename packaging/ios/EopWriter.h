@@ -3,7 +3,7 @@
 #include <stdint.h>
 // For diagnostics only. These are render-target write observations; no texture
 // ownership/retention and no CPU/compute/alias authority is implied.
-typedef struct { uint64_t job,storage,write; unsigned slot; } G3ObservedWriter;
+typedef struct { uint64_t job,storage,write; unsigned slot; uint64_t snapshot; } G3ObservedWriter;
 typedef struct { uint64_t storage[16],write[16],job[16]; } G3ObservedSlots;
 static inline void g3ObservedBind(G3ObservedSlots *p,unsigned s) {
     if (s>=16) return;
@@ -21,7 +21,7 @@ static inline G3ObservedWriter g3ObservedWriter(const G3ObservedSlots *p,uint64_
     for (unsigned s=0;s<16;s++) if (p->job[s]==job && p->storage[s] && p->write[s]) {
         if (r.slot<16 || p->storage[s]==UINT64_MAX || p->write[s]==UINT64_MAX)
             return (G3ObservedWriter){.job=job,.slot=16};
-        r=(G3ObservedWriter){job,p->storage[s],p->write[s],s};
+        r=(G3ObservedWriter){.job=job,.storage=p->storage[s],.write=p->write[s],.slot=s};
     }
     return r;
 }

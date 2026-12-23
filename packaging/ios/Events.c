@@ -26,7 +26,7 @@ void g3ConfigureEopTrace(bool enable) {
     if (!configured) { g3EopTraceEnabled=enable; configured=1; }
     pthread_mutex_unlock(&guard);
 }
-static _Thread_local G3ObservedWriter publishing,waited;
+static _Thread_local G3ObservedWriter publishing,waited,scanoutWitness;
 static G3ObservedSlots targets;
 static pthread_mutex_t targetsGuard=PTHREAD_MUTEX_INITIALIZER;
 void g3BindObservedSlot(unsigned slot) {
@@ -42,6 +42,15 @@ G3ObservedWriter g3CaptureObserved(uint64_t job) {
 int g3MatchObserved(G3ObservedWriter w,int slot) {
     pthread_mutex_lock(&targetsGuard); int matches=g3ObservedMatches(&targets,w,slot);
     pthread_mutex_unlock(&targetsGuard); return matches;
+}
+void g3ScanoutWitness(G3ObservedWriter w) { scanoutWitness=w; }
+G3ObservedWriter g3ScanoutForSlot(int slot) {
+    G3ObservedWriter w=scanoutWitness;
+    if (slot<0 || slot>=16 || !w.snapshot || w.slot!=(unsigned)slot) return (G3ObservedWriter){0};
+    pthread_mutex_lock(&targetsGuard);
+    if (!w.storage || targets.storage[slot]!=w.storage) w=(G3ObservedWriter){0};
+    pthread_mutex_unlock(&targetsGuard);
+    return w;
 }
 void g3EopPublishingWriter(G3ObservedWriter w) { publishing=w; }
 G3ObservedWriter g3TakeWaitedEop(void) {

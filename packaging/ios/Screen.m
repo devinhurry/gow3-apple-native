@@ -137,7 +137,14 @@ typedef struct {
 @end
 #endif
 
+#if G3_TRACK_GUEST_EOP
+#include "EopSnapshots.inc"
+#endif
 @implementation G3Screen {
+#if G3_TRACK_GUEST_EOP
+    G3EopSnapshots *_eopSnapshots;
+    G3EopSnapshot *_readingEop; // only serial VideoOut consumes this slot
+#endif
     G3Pass *_pass;
     BOOL _strictWaits, _singleSample, _traceFetch, _boundsSupported, _useUniformSnapshots;
     BOOL _ps4CopyChain, _ps4IndexMemo, _ps4IndexStats, _ps4DetileGPU, _ps4DetileStats;
@@ -254,6 +261,9 @@ typedef struct {
 
 - (BOOL)resizeOutput:(uint32_t)width height:(uint32_t)height {
     if (!width && !height) {
+#if G3_TRACK_GUEST_EOP
+        if (_eopSnapshots) for (unsigned i=0;i<16;++i) g3BindObservedSlot(i);
+#endif
 #ifdef GOW3_IOS_PLAY
 #if TARGET_OS_OSX
         extern void g3_host_video_closed(void);
@@ -487,6 +497,9 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 
 - (G3FlipResult)scanout:(int)index deadline:(uint64_t)deadline error:(NSError **)error {
     id<MTLTexture> target = index >= 0 ? _targets[index] : nil;
+#if G3_TRACK_GUEST_EOP
+    if (_readingEop) target=_readingEop->image;
+#endif
     id<MTLTexture> output = _video;
     G3Picture *picture=_displayRing ? [_displayRing writeOn:_queue] : NULL;
     if (picture) output=picture->tex;
@@ -606,7 +619,21 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     @autoreleasepool {
         NSError *error = nil;
+#if G3_TRACK_GUEST_EOP
+        G3Screen *screen=(__bridge G3Screen *)context;
+        G3ObservedWriter w=screen->_eopSnapshots ? g3ScanoutForSlot(index) : (G3ObservedWriter){0};
+        G3EopSnapshot *read=[screen->_eopSnapshots claim:w];
+        screen->_readingEop=read;
+#endif
         G3FlipResult result = [(__bridge G3Screen *)context scanout:index deadline:deadline error:&error];
+#if G3_TRACK_GUEST_EOP
+        if (screen->_eopSnapshots) {
+            [screen->_eopSnapshots releaseRead:read key:w.snapshot ok:result!=G3_FLIP_FAILED];
+            screen->_readingEop=nil;
+            fprintf(stderr,"G3 EOP snapshot job=%llu key=%llu slot=%d used=%d ok=%d\n",
+                (unsigned long long)w.job,(unsigned long long)w.snapshot,index,read!=nil,result!=G3_FLIP_FAILED);
+        }
+#endif
         if (result == G3_FLIP_FAILED) NSLog(@"Metal 4 scanout failed: %@",error);
         return result;
     }
@@ -1549,9 +1576,29 @@ static int releaseGuest(void *context,G3Release event) {
         g3_pending_label(event.address,event.value,event.source,1);
 #if G3_TRACK_GUEST_EOP
         G3ObservedWriter origin=g3EopTraceEnabled && event.interrupt ? g3CaptureObserved(g3WorkerIngressJob()) : (G3ObservedWriter){0};
+        G3EopSnapshots *pool=screen->_eopSnapshots;
+        G3EopSnapshot *snap=nil;
+        if (pool && origin.job && origin.slot<16) {
+            id<MTLTexture> source=screen->_targets[origin.slot];
+            snap=[pool reserve:origin source:source];
+            if (snap) {
+                if (![replay begin:&error]) { [pool complete:snap key:snap->writer.snapshot ok:NO]; return 0; }
+                id<MTL4ComputeCommandEncoder> copy=[replay.commands computeCommandEncoder];
+                if (!copy) { [pool complete:snap key:snap->writer.snapshot ok:NO]; return 0; }
+                orderedCompute(copy);
+                [replay.residency addAllocation:source];
+                [replay.residency addAllocation:snap->image];
+                [copy copyFromTexture:source toTexture:snap->image];
+                [copy endEncoding];
+                [replay encoded:@[source,snap->image]];
+                origin.snapshot=snap->writer.snapshot;
+            }
+        }
 #endif
         G3LabelAction publish=^BOOL(uint64_t *physical){
 #if G3_TRACK_GUEST_EOP
+            // afterGPU runs on ordered successful Metal completion, not CP retirement.
+            if (snap) [pool complete:snap key:origin.snapshot ok:YES];
             if (g3EopTraceEnabled && event.interrupt) g3EopPublishingWriter(origin);
 #endif
             BOOL ok=gow3_ios_publish(event,physical)!=0;
@@ -1603,7 +1650,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {
 #if G3_TRACK_GUEST_EOP
-    g3ConfigureEopTrace(g3RenderFlag("G3_EOP_TRACE"));
+    BOOL snapshots=g3RenderFlag("G3_EOP_SNAPSHOT");
+    g3ConfigureEopTrace(snapshots || g3RenderFlag("G3_EOP_TRACE"));
+    if (snapshots && g3EopTraceEnabled) _eopSnapshots=[G3EopSnapshots new];
 #endif
     if (!_queue) return NO;
     _catalog = _recipes = assets[@"recipes"];

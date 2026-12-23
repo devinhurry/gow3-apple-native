@@ -325,7 +325,13 @@ static void scanout_frame(void *opaque) {
 #undef G3_EOP_LOG
     }
 #endif
+#if G3_TRACK_GUEST_EOP
+    if (g3EopTraceEnabled) g3ScanoutWitness(request.observed);
+#endif
     G3FlipResult frame=display.flip ? display.flip(display.context,request.index,deadline) : G3_FLIP_FAILED;
+#if G3_TRACK_GUEST_EOP
+    if (g3EopTraceEnabled) g3ScanoutWitness((G3ObservedWriter){0});
+#endif
     pthread_mutex_lock(&flip_guard);
 #if TARGET_OS_IOS
     uint64_t completed=0;
