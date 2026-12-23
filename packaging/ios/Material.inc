@@ -28,6 +28,8 @@
     id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return nil;
     ordered(encoder);
+    g3ProfileStart(encoder,'R',pass);
+    g3ProfileEnd(encoder,0,'R');
     [encoder endEncoding];
     [_replay encoded:@[commands,set,source,view,resolved]];
     _resolved[@(address)]=resolved;
@@ -49,7 +51,9 @@
     id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
     if (!encoder) return nil;
     ordered(encoder);
+    g3ProfileStart(encoder,'B',nil);
     [encoder copyFromTexture:source toTexture:copy];
+    g3ProfileEnd(encoder,0,'B');
     [encoder endEncoding];
     [_replay encoded:@[source,copy,commands,set]];
     return copy;

@@ -434,6 +434,8 @@ def run(args):
     user = directory / "User"
     user.mkdir()
     env = benchmark_environment(user, directory)
+    if args.gpu_every:
+        env["DM_NVN_GPUPROF"] = f"every:{args.gpu_every}"
     command = [str(binary), str(rom), str(shaders), str(pair), str(bundle), str(user)]
     control = Controller(directory, args.frame_tolerance)
     started = time.monotonic()
@@ -511,7 +513,8 @@ def run(args):
             if "reference_offset" in event:
                 event["reference_frame"] = control.anchor + event["reference_offset"]
                 event["deviation_from_reference"] = event["actual"] - event["reference_frame"]
-    result.update({"process_exit_code": proc.returncode, "controller_failure": reason,
+    result.update({"gpu_encoder_sample_period": args.gpu_every, "diagnostic": bool(args.gpu_every),
+                   "process_exit_code": proc.returncode, "controller_failure": reason,
                    "inputs_sent": control.issued, "capture_end_requested": args.capture_end,
                    "inputs_skipped": control.skipped,
                    "reference_inputs_exact": bool(not control.skipped and control.anchor is not None and
@@ -543,6 +546,8 @@ def main(argv=None):
     live = sub.add_parser("run", help="run an already built Mac play-test")
     for name in ("binary", "rom", "shaders", "pair", "bundle", "run-dir"):
         live.add_argument("--" + name, required=True)
+    live.add_argument("--gpu-every", type=int, default=0,
+                      help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
     live.add_argument("--capture-end", action="store_true", help="request one final evidence image")
     live.add_argument("--frame-tolerance", type=int, default=0, help="drift allowed in the reported reference comparison (default: exact)")
     live.add_argument("--timeout", type=float, default=1800)
@@ -553,6 +558,8 @@ def main(argv=None):
         with open(args.log, encoding="utf-8", errors="replace") as f:
             print(json.dumps(summarize(f), ensure_ascii=False, indent=2))
         return 0
+    if args.gpu_every < 0:
+        parser.error("--gpu-every must be non-negative")
     if args.timeout <= 0 or args.frame_tolerance < 0:
         parser.error("timeout must be positive and frame tolerance non-negative")
     try:

@@ -336,6 +336,7 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     _pass=nil;
     [_replay breakPass:reason draws:batch.draws];
     if (batch.depth) g3EndDepth(batch.encoder,batch.stencil || batch->cleared,!batch->cleared,batch->discardDepth);
+    g3ProfileEnd(batch.encoder,batch.draws,'R');
     [batch.encoder endEncoding];
 
     // A query can span multiple passes or submissions. Add only the tail
@@ -659,6 +660,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,__LINE__);
         ordered(encoder);
+        g3ProfileStart(encoder,'R',pass);
         [encoder setArgumentTable:v atStages:MTLRenderStageVertex];
         [encoder setArgumentTable:f atStages:MTLRenderStageFragment];
         batch.commands=commands;

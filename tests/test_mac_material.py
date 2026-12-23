@@ -4,6 +4,7 @@ The actual Material.inc methods and MetalReplay invalidation are exercised with
 real Metal 4 resources, without game data or running the game.
 """
 from pathlib import Path
+import os
 import platform
 import shutil
 import subprocess
@@ -46,13 +47,15 @@ class MacMaterialCache(unittest.TestCase):
                 "-mmacosx-version-min=26.0", "-c", IOS / "TileLayout.mm", "-o", temp / "tile.o")
             run("xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=26.0",
                 "-fobjc-arc", "-fblocks", "-Wall", "-Wextra", "-Werror", "-Wno-sign-compare",
+                *(["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+                  if os.environ.get("G3_MATERIAL_SANITIZE") == "1" else []),
                 "-I", IOS, "-I", temp, ROOT / "tests/mac_material.m", IOS / "MetalReplay.m", IOS / "Timeline.m",
                 temp / "tile.o", "-lc++", "-framework", "Foundation", "-framework", "Metal", "-o", temp / "material")
             result = subprocess.run([temp / "material"], cwd=ROOT, capture_output=True, text=True, timeout=45)
             if result.returncode == 77:
                 self.skipTest(result.stderr.strip() or "Metal 4 unavailable")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for marker in ("PASS: texture hits and invalidation", "PASS: dynamic guest planes",
+            for marker in ("PASS: texture hits and invalidation", "PASS: dynamic guest snapshots",
                            "PASS: sampler identity and descriptor changes", "PASS: bounded ownership"):
                 self.assertIn(marker, result.stdout)
             print(result.stdout, end="")

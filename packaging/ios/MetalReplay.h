@@ -17,6 +17,13 @@ typedef NS_ENUM(unsigned,G3Reason) {
     G3PassCount
 };
 
+#if TARGET_OS_OSX
+void g3ProfileStart(id encoder,char kind,MTL4RenderPassDescriptor *desc);
+void g3ProfileEnd(id encoder,unsigned draws,char kind);
+#else
+#define g3ProfileStart(...) ((void)0)
+#define g3ProfileEnd(...) ((void)0)
+#endif
 @interface G3MetalReplay : NSObject
 @property(nonatomic,readonly) id<MTL4CommandBuffer> commands;
 @property(nonatomic,readonly) id<MTLResidencySet> residency;

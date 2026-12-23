@@ -12,6 +12,7 @@
 #include <pthread.h>
 #include "SegmentPolicy.h"
 #include "UploadArena.h"
+#include "GPUProfile.h"
 
 // nxnative mirror_readback / mirror_rb_land. The pool keeps the shared
 // pages resident across submissions. A second GPU uses the synchronous
@@ -137,6 +138,11 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _arena.device=device;
     _arena.resident=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
     if (!_arena.resident) return nil;
+    if (getenv("DM_NVN_GPUPROF") && !g3ProfileDevice) {
+        g3ProfileDevice=device;
+        g_ev=_timeline.signal;
+        g_cur_frame=1;
+    }
     _progress=[device newSharedEvent];
     if (!_progress) return nil;
     ps4_gpumem_policy_init(&_memoryPolicy,ps4_gpumem_mem_total(),getenv("PS4_GNM_GPU_BUDGET_PCT"),
@@ -271,6 +277,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     id<MTL4CommandBuffer> batch[]={f.commands};
     [_queue commit:batch count:1 options:opt];
     [_queue signalEvent:_progress value:++_committed];
+    if (g3ProfileDevice) ++g_seg;
     if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[G3Segment]; }
     f.encoders=0;
     f.commands=next;
@@ -320,6 +327,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         [_queue signalEvent:timeline.signal value:sequence];
 #if TARGET_OS_OSX
         [_queue signalEvent:_progress value:++_committed];
+        if (g3ProfileDevice) ++g_seg;
 #endif
         ++_issued;
 #if TARGET_OS_OSX
@@ -327,6 +335,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 #endif
         if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[reason]; }
     }
+#if TARGET_OS_OSX
+    if (reason==G3Submit) g3ProfileSeal(_issued);
+#endif
     // A WAIT_REG_MEM can follow an already sealed EOP. Attribute the
     // stall to the consumer independently of which packet caused a commit.
     if (wait && _retired<_issued) {
@@ -613,7 +624,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     if (!copy) { mrbuf_put(staged); return NO; }
     [copy barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll
         visibilityOptions:MTL4VisibilityOptionDevice|MTL4VisibilityOptionResourceAlias];
+    g3ProfileStart(copy,'B',nil);
     enc_b_copy_texture_buffer(copy,source,0,0,MTLOriginMake(0,0,0),MTLSizeMake(1,1,1),staged,0,4,4);
+    g3ProfileEnd(copy,0,'B');
     [copy endEncoding];
     [self encoded:@[source,staged]];
     uint64_t sequence=_active.fence;

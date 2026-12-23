@@ -471,6 +471,8 @@ static G3FlipResult flip(void *context, int index) {
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return NO;
     ordered(encoder);
+    g3ProfileStart(encoder,'R',pass);
+    g3ProfileEnd(encoder,0,'R');
     [encoder endEncoding];
     [_replay encoded:@[commands,set,target]];
     _pendingDepth=nil;
@@ -533,9 +535,11 @@ static G3FlipResult flip(void *context, int index) {
     id<MTL4ComputeCommandEncoder> encoder = [commands computeCommandEncoder];
     if (!encoder) return NO;
     ordered(encoder);
+    g3ProfileStart(encoder,'C',nil);
     [encoder setComputePipelineState:_resolve];
     [encoder setArgumentTable:table];
     [encoder dispatchThreads:MTLSizeMake(source.width,source.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
     NSArray *inFlight = @[source,stencil,_depthPlane,_maskPlane,table,set,commands,_resolve];
     [_replay encoded:inFlight];
@@ -573,15 +577,19 @@ static G3FlipResult flip(void *context, int index) {
     id<MTL4ComputeCommandEncoder> copy=[_replay.commands computeCommandEncoder];
     if (!copy) return NO;
     ordered(copy);
+    g3ProfileStart(copy,'B',nil);
     [copy copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:region.origin sourceSize:region.size
         toBuffer:bytes destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:0];
+    g3ProfileEnd(copy,0,'B');
     [copy endEncoding];
     [_replay encoded:@[source,bytes]];
     copy=[_replay.commands computeCommandEncoder];
     if (!copy) return NO;
     ordered(copy);
+    g3ProfileStart(copy,'B',nil);
     [copy copyFromBuffer:bytes sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:0 sourceSize:region.size
             toTexture:image destinationSlice:0 destinationLevel:0 destinationOrigin:region.origin];
+    g3ProfileEnd(copy,0,'B');
     [copy endEncoding];
     [_replay encoded:@[bytes,image]];
     return YES;
@@ -699,9 +707,11 @@ static G3FlipResult flip(void *context, int index) {
     id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
     if (!encoder) return NO;
     ordered(encoder);
+    g3ProfileStart(encoder,'C',nil);
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:table];
     [encoder dispatchThreadgroups:MTLSizeMake(draw->flat[32],draw->flat[33],1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
     [_replay encoded:objects];
     if (unbound || !row || !height) return YES;
@@ -796,9 +806,11 @@ static G3FlipResult flip(void *context, int index) {
     id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
     if (!encoder) return NO;
     ordered(encoder);
+    g3ProfileStart(encoder,'C',nil);
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:table];
     [encoder dispatchThreadgroups:(volume ? MTLSizeMake(8,4,1) : MTLSizeMake(1,1,6)) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
     [_replay encoded:@[commands,set,table,data,faces,cube,pipeline]];
     return YES;
@@ -1034,6 +1046,7 @@ static G3FlipResult flip(void *context, int index) {
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return NO;
     ordered(encoder);
+    g3ProfileStart(encoder,'R',pass);
     [encoder setRenderPipelineState:pipeline];
     [encoder setArgumentTable:vertexTable ?: table atStages:MTLRenderStageVertex];
     [encoder setArgumentTable:table atStages:MTLRenderStageFragment];
@@ -1046,6 +1059,7 @@ static G3FlipResult flip(void *context, int index) {
     }
     if ((image || vertexData) && draw->vertex_count!=4) [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:draw->vertex_count ?: 3];
     else [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    g3ProfileEnd(encoder,1,'R');
     [encoder endEncoding];
     NSArray *inFlight = @[commands,table,resources,constants,target,pipeline,(id)sampler ?: pipeline,image ?: target,z ?: target,
                           mask ?: _maskPlane ?: target,second ?: target,vertexData ?: constants,vertexTable ?: table];

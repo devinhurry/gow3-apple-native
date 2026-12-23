@@ -100,6 +100,13 @@ static BOOL pixelIs(id<MTLTexture> texture,uint8_t value,BOOL fourChannels) {
           fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];
     return pixel[0]==value && (!fourChannels || (pixel[1]==value && pixel[2]==value && pixel[3]==value));
 }
+static BOOL volumePixelIs(id<MTLTexture> texture,uint8_t value) {
+    if (!texture) return NO;
+    uint8_t pixel[4]={0};
+    [texture getBytes:pixel bytesPerRow:4 bytesPerImage:4
+          fromRegion:MTLRegionMake3D(0,0,0,1,1,1) mipmapLevel:0 slice:0];
+    return pixel[0]==value && pixel[1]==value && pixel[2]==value && pixel[3]==value;
+}
 static void freeMap(nvn_hmap *map) {
     nvn_hm_clear(map,g3MaterialRelease);
     free(map->keys); free(map->vals);
@@ -143,7 +150,16 @@ int main(void) {
             memset(guestB,0x69,sizeof(guestB));
             id<MTLTexture> p2=[screen material:plane];
             CHECK(p2 && p2!=p1 && pixelIs(p2,0x69,NO));
-            puts("PASS: dynamic guest planes");
+            uint32_t volume[8]; fillDescriptor(volume,10,8);
+            volume[3]=(10u<<28)|(8u<<20)|0xfac;
+            volume[4]|=1; // depth 2
+            memset(guestB,0x17,sizeof(guestB));
+            id<MTLTexture> v1=[screen material:volume];
+            CHECK(volumePixelIs(v1,0x17));
+            memset(guestB,0x5a,sizeof(guestB));
+            id<MTLTexture> v2=[screen material:volume];
+            CHECK(v2 && v2!=v1 && volumePixelIs(v2,0x5a));
+            puts("PASS: dynamic guest snapshots");
 
             uint32_t sampler[4]={0};
             id<MTLSamplerState> s1=[screen materialSampler:sampler];
@@ -175,11 +191,13 @@ int main(void) {
                 }
             }
             __weak NSObject *weakSampler=nil;
+            NSMutableArray *inFlight=[NSMutableArray array];
             @autoreleasepool {
                 NSObject *object=[NSObject new];
                 uint32_t key[4]={0};
                 weakSampler=object;
                 g3MaterialKeepSampler(&states,key,(id<MTLSamplerState>)(id)object);
+                [inFlight addObject:object];
             }
             CHECK(weakSampler);
             for (uint32_t i=1;i<=G3MaterialSamplerLimit;i++) {
@@ -190,6 +208,8 @@ int main(void) {
                     CHECK(states.n<=G3MaterialSamplerLimit);
                 }
             }
+            CHECK(weakSampler); // a command batch still owns the evicted sampler
+            [inFlight removeAllObjects];
             CHECK(!weakSampler);
             freeMap(&keys); freeMap(&states);
             puts("PASS: bounded ownership");
