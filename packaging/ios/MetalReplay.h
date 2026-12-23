@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import <Metal/Metal.h>
+#import "PhysicalIndex.h"
+
+// The PM4 worker is the only producer. Metal snapshots argument bindings
+// on draw. Referenced memory belongs to a submission until it retires.
+typedef struct {
+    MTLGPUAddress gpuAddress;
+    void *contents;
+    NSUInteger length;
+} G3Range;
+
+@interface G3MetalReplay : NSObject
+@property(nonatomic,readonly) id<MTL4CommandBuffer> commands;
+@property(nonatomic,readonly) id<MTLResidencySet> residency;
+@property(nonatomic,readonly) id<MTL4ArgumentTable> vertex, fragment;
+@property(nonatomic,readonly) BOOL shouldSubmit;
+- (instancetype)initWithDevice:(id<MTLDevice>)device queue:(id<MTL4CommandQueue>)queue error:(NSError **)error;
+- (BOOL)begin:(NSError **)error;
+- (void)encoded:(NSArray *)objects;
+- (void)onCompletion:(dispatch_block_t)action;
+- (BOOL)submit:(BOOL)wait error:(NSError **)error;
+- (G3Range)allocate:(NSUInteger)bytes;
+- (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes;
+- (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;
+- (BOOL)valid:(id)key;
+- (void)forget:(id)key;
+- (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes;
+- (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes;
+- (void)profileFrame;
+@end

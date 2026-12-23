@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Standalone Metal 4 tests. The only guest memory is an anonymous test file.
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import "MetalReplay.h"
+#import "Timeline.h"
+
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __func__, __LINE__, #expr); \
+        return NO; \
+    } \
+} while (0)
+
+enum { MiB = 1024 * 1024, ViewBytes = 8 * MiB, BackingBytes = 16 * MiB };
+static int backingFD = -1;
+static uint8_t *viewA, *viewB;
+static uint64_t viewBOffset, generation = 2;
+static _Atomic unsigned stopCalls;
+
+// Both guest VAs really are shared mappings of the same temporary file.
+int runtime_memory_metal_window(uintptr_t address, uint64_t size,
+                                uint64_t *physical, uint64_t *capacity) {
+    uint64_t offset;
+    if (!size) return -1;
+    if (address >= (uintptr_t)viewA && address - (uintptr_t)viewA < ViewBytes)
+        offset = address - (uintptr_t)viewA;
+    else if (address >= (uintptr_t)viewB && address - (uintptr_t)viewB < ViewBytes)
+        offset = address - (uintptr_t)viewB + viewBOffset;
+    else return -1;
+    if (offset > BackingBytes || size > BackingBytes - offset) return -1;
+    if (address >= (uintptr_t)viewA && address - (uintptr_t)viewA < ViewBytes) {
+        if (size > ViewBytes - (address - (uintptr_t)viewA)) return -1;
+    } else if (size > ViewBytes - (address - (uintptr_t)viewB)) return -1;
+    *physical = offset;
+    *capacity = BackingBytes;
+    return backingFD;
+}
+
+uint64_t runtime_memory_metal_generation(void) { return generation; }
+void gow3_ios_post_stop(const char *reason) {
+    atomic_fetch_add(&stopCalls, 1);
+    fprintf(stderr, "Unexpected replay stop: %s\n", reason ?: "(no reason)");
+}
+
+static BOOL makeBacking(void) {
+    char path[] = "/tmp/g3-timeline-memory-XXXXXX";
+    backingFD = mkstemp(path);
+    CHECK(backingFD >= 0);
+    CHECK(unlink(path) == 0);
+    CHECK(ftruncate(backingFD, BackingBytes) == 0);
+    viewA = mmap(NULL, ViewBytes, PROT_READ | PROT_WRITE, MAP_SHARED, backingFD, 0);
+    viewB = mmap(NULL, ViewBytes, PROT_READ | PROT_WRITE, MAP_SHARED, backingFD, 0);
+    CHECK(viewA != MAP_FAILED && viewB != MAP_FAILED && viewA != viewB);
+    viewA[71] = 0x9d;
+    CHECK(viewB[71] == 0x9d);
+    return YES;
+}
+
+static BOOL remapB(uint64_t offset) {
+    void *mapped = mmap(viewB, ViewBytes, PROT_READ | PROT_WRITE,
+                        MAP_SHARED | MAP_FIXED, backingFD, (off_t)offset);
+    CHECK(mapped == viewB);
+    viewBOffset = offset;
+    generation += 2;
+    return YES;
+}
+
+static BOOL timelineReordering(id<MTLDevice> device) {
+    G3Timeline *t = [[G3Timeline alloc] initWithDevice:device];
+    CHECK(t && t.signal && t.done == 0);
+    NSMutableArray<NSNumber *> *order = [NSMutableArray array];
+    for (uint64_t n = 1; n <= 16; ++n) {
+        uint64_t sequence = n;
+        CHECK([t registerFence:n actions:@[^{ [order addObject:@(sequence)]; }]]);
+    }
+    CHECK(![t registerFence:17 actions:@[]]); // ring is still full
+    CHECK(![t registerFence:16 actions:@[]]);
+    for (uint64_t n = 16; n > 1; --n) [t feedback:n error:nil];
+    [t feedback:16 error:nil];
+    [t feedback:100 error:nil];
+    CHECK(t.done == 0 && order.count == 0 && ![t early:1]);
+    [t feedback:1 error:nil];
+    CHECK(t.done == 16 && order.count == 16);
+    for (unsigned n = 0; n < 16; ++n) CHECK(order[n].unsignedIntValue == n + 1);
+
+    // Sequence 17 reuses the same ring entry as sequence 1.
+    CHECK([t registerFence:17 actions:@[^{ [order addObject:@17]; }]]);
+    [t feedback:1 error:nil];
+    [t feedback:16 error:nil];
+    CHECK(t.done == 16 && order.count == 16 && ![t early:17]);
+    [t feedback:17 error:nil];
+    [t feedback:17 error:nil];
+    CHECK(t.done == 17 && order.count == 17 && order.lastObject.unsignedIntValue == 17);
+    return YES;
+}
+
+static BOOL timelineQueueEvent(id<MTLDevice> device) {
+    G3Timeline *t = [[G3Timeline alloc] initWithDevice:device];
+    id<MTL4CommandQueue> queue = [device newMTL4CommandQueue];
+    id<MTLSharedEvent> gate = [device newSharedEvent];
+    id<MTL4CommandAllocator> allocator = [device newCommandAllocator];
+    id<MTL4CommandBuffer> commands = [device newCommandBuffer];
+    NSError *error = nil;
+    id<MTLResidencySet> set = [device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
+    id<MTLBuffer> src = [device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> dst = [device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    CHECK(t && queue && gate && allocator && commands && set && src && dst);
+    for (unsigned i = 0; i < 4096; ++i) ((uint8_t *)src.contents)[i] = (uint8_t)(i * 37 + 9);
+    memset(dst.contents, 0, 4096);
+    [set addAllocation:src];
+    [set addAllocation:dst];
+    [set commit];
+    [commands beginCommandBufferWithAllocator:allocator];
+    [commands useResidencySet:set];
+    id<MTL4ComputeCommandEncoder> copy = [commands computeCommandEncoder];
+    CHECK(copy);
+    [copy copyFromBuffer:src sourceOffset:0 toBuffer:dst destinationOffset:0 size:4096];
+    [copy endEncoding];
+    [commands endCommandBuffer];
+
+    _Atomic unsigned called = 0, correct = 0;
+    _Atomic unsigned *calledPtr = &called, *correctPtr = &correct;
+    CHECK([t registerFence:1 actions:@[^{
+        atomic_fetch_add(calledPtr, 1);
+        if (!memcmp(src.contents, dst.contents, 4096)) atomic_store(correctPtr, 1);
+    }]]);
+    // The gate is a separate event controlled by the test. The timeline's
+    // event is signaled only by the real queue, after its real GPU copy.
+    [queue waitForEvent:gate value:1];
+    id<MTL4CommandBuffer> batch[] = {commands};
+    [queue commit:batch count:1];
+    [queue signalEvent:t.signal value:1];
+    CHECK(![t early:1] && t.done == 0 && atomic_load(&called) == 0);
+    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    CHECK(![t wait:1 timeoutMS:30 error:&error]);
+    uint64_t elapsed = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start;
+    CHECK(error && elapsed >= 10 * 1000000ull && elapsed < 2000 * 1000000ull);
+    CHECK(t.done == 0 && atomic_load(&called) == 0);
+    gate.signaledValue = 1;
+    CHECK([t.signal waitUntilSignaledValue:1 timeoutMS:5000]);
+    CHECK([t early:1] && t.done == 1);
+    CHECK(atomic_load(&called) == 1 && atomic_load(&correct) == 1);
+    [t feedback:1 error:nil];
+    CHECK(atomic_load(&called) == 1);
+    return YES;
+}
+
+static BOOL timelineErrors(id<MTLDevice> device) {
+    G3Timeline *t = [[G3Timeline alloc] initWithDevice:device];
+    id<MTL4CommandQueue> queue = [device newMTL4CommandQueue];
+    _Atomic unsigned called = 0;
+    _Atomic unsigned *count = &called;
+    CHECK(t && queue);
+    CHECK([t registerFence:1 actions:@[^{ atomic_fetch_add(count, 1); }]]);
+    NSError *timeout = nil;
+    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    CHECK(![t wait:1 timeoutMS:0 error:&timeout]);
+    CHECK(timeout && clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start < 1000 * 1000000ull);
+
+    // Even a genuinely signaled event cannot override an already-reported
+    // submission error. This does not simulate a GPU execution fault.
+    [queue signalEvent:t.signal value:1];
+    CHECK([t.signal waitUntilSignaledValue:1 timeoutMS:5000]);
+    NSError *failure = [NSError errorWithDomain:@"G3TestFeedback" code:42 userInfo:nil];
+    [t feedback:1 error:failure];
+    NSError *observed = nil;
+    CHECK(![t wait:1 timeoutMS:100 error:&observed]);
+    CHECK([observed.domain isEqualToString:failure.domain] && observed.code == failure.code);
+    CHECK(t.done == 0 && ![t early:1] && atomic_load(&called) == 0);
+    CHECK(![t registerFence:2 actions:@[]]);
+    return YES;
+}
+
+static BOOL timelineRaces(id<MTLDevice> device) {
+    G3Timeline *t = [[G3Timeline alloc] initWithDevice:device];
+    id<MTL4CommandQueue> queue = [device newMTL4CommandQueue];
+    CHECK(t && queue);
+    _Atomic unsigned called = 0;
+    _Atomic unsigned *count = &called;
+    dispatch_queue_t workers = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    for (uint64_t sequence = 1; sequence <= 64; ++sequence) {
+        CHECK([t registerFence:sequence actions:@[^{ atomic_fetch_add(count, 1); }]]);
+        [queue signalEvent:t.signal value:sequence];
+        CHECK([t.signal waitUntilSignaledValue:sequence timeoutMS:5000]);
+        dispatch_group_t group = dispatch_group_create();
+        for (unsigned worker = 0; worker < 8; ++worker) {
+            dispatch_group_async(group, workers, ^{
+                if (worker & 1) [t feedback:sequence error:nil];
+                else (void)[t early:sequence];
+            });
+        }
+        CHECK(!dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+        CHECK(t.done == sequence && atomic_load(&called) == sequence);
+    }
+
+    // A published fence must never get ahead of its last completion write.
+    G3Timeline *slow = [[G3Timeline alloc] initWithDevice:device];
+    dispatch_semaphore_t entered = dispatch_semaphore_create(0);
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    dispatch_semaphore_t waited = dispatch_semaphore_create(0);
+    dispatch_semaphore_t feedbackDone = dispatch_semaphore_create(0);
+    __block BOOL waitOK = NO;
+    _Atomic unsigned finished = 0;
+    _Atomic unsigned *finishedPtr = &finished;
+    CHECK([slow registerFence:1 actions:@[^{
+        dispatch_semaphore_signal(entered);
+        if (!dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)))
+            atomic_store(finishedPtr, 1);
+    }]]);
+    dispatch_async(workers, ^{ [slow feedback:1 error:nil]; dispatch_semaphore_signal(feedbackDone); });
+    CHECK(!dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+    dispatch_async(workers, ^{ waitOK = [slow wait:1 timeoutMS:2000 error:nil]; dispatch_semaphore_signal(waited); });
+    CHECK(dispatch_semaphore_wait(waited, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC)) != 0);
+    CHECK(slow.done == 0 && atomic_load(&finished) == 0);
+    dispatch_semaphore_signal(release);
+    CHECK(!dispatch_semaphore_wait(feedbackDone, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+    CHECK(!dispatch_semaphore_wait(waited, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+    CHECK(waitOK && slow.done == 1 && atomic_load(&finished) == 1);
+    return YES;
+}
+
+static id<MTLComputePipelineState> makePipeline(id<MTLDevice> device, NSString *path) {
+    NSError *error = nil;
+    id<MTLLibrary> library = [device newLibraryWithURL:[NSURL fileURLWithPath:path] error:&error];
+    id<MTL4Compiler> compiler = [device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
+    MTL4LibraryFunctionDescriptor *function = [MTL4LibraryFunctionDescriptor new];
+    function.library = library;
+    function.name = @"timeline_copy";
+    MTL4ComputePipelineDescriptor *desc = [MTL4ComputePipelineDescriptor new];
+    desc.computeFunctionDescriptor = function;
+    id<MTLComputePipelineState> pipeline = [compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&error];
+    if (!library || !compiler || !pipeline) fprintf(stderr, "Metal 4 pipeline: %s\n", error.description.UTF8String);
+    return pipeline;
+}
+
+static BOOL encodeCopy(G3MetalReplay *replay, id<MTLDevice> device,
+                       id<MTLComputePipelineState> pipeline, MTLGPUAddress src,
+                       MTLGPUAddress dst, NSUInteger bytes) {
+    NSError *error = nil;
+    MTL4ArgumentTableDescriptor *layout = [MTL4ArgumentTableDescriptor new];
+    layout.maxBufferBindCount = 2;
+    id<MTL4ArgumentTable> table = [device newArgumentTableWithDescriptor:layout error:&error];
+    CHECK(table && src && dst && bytes && !(bytes & 3));
+    [table setAddress:src atIndex:0];
+    [table setAddress:dst atIndex:1];
+    id<MTL4ComputeCommandEncoder> encoder = [replay.commands computeCommandEncoder];
+    CHECK(encoder);
+    [encoder barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll
+                  visibilityOptions:MTL4VisibilityOptionDevice | MTL4VisibilityOptionResourceAlias];
+    [encoder setComputePipelineState:pipeline];
+    [encoder setArgumentTable:table];
+    [encoder dispatchThreads:MTLSizeMake(bytes / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    [encoder endEncoding];
+    [replay encoded:@[table, pipeline]];
+    return YES;
+}
+
+static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipeline) {
+    NSError *error = nil;
+    G3MetalReplay *r = [[G3MetalReplay alloc] initWithDevice:device queue:[device newMTL4CommandQueue] error:&error];
+    CHECK(r && [r begin:&error]);
+    CHECK(![r guestRange:(uintptr_t)viewA + 1 bytes:2048].gpuAddress);
+    CHECK(![r guestRange:(uintptr_t)viewA + ViewBytes - 512 bytes:2048].gpuAddress);
+    CHECK(![r allocate:0].gpuAddress);
+    CHECK(![r allocate:33 * MiB].gpuAddress);
+
+    // The first Metal window crosses a 4 MiB boundary. The second window
+    // starts there, so the same physical bytes can have two GPU addresses.
+    G3Range first = [r guestRange:(uintptr_t)viewA + 4 * MiB - 1024 bytes:3072];
+    G3Range second = [r guestRange:(uintptr_t)viewB + 4 * MiB bytes:2048];
+    G3Range source = [r allocate:2048];
+    G3Range result = [r allocate:2048];
+    CHECK(first.gpuAddress && second.gpuAddress && source.gpuAddress && result.gpuAddress);
+    CHECK(first.length == 3072 && second.length == 2048);
+    for (unsigned i = 0; i < 2048 / 4; ++i) ((uint32_t *)source.contents)[i] = 0x8b010000u ^ (i * 101u);
+    memset(result.contents, 0, 2048);
+    memset(viewA + 4 * MiB, 0, 2048);
+    CHECK(encodeCopy(r, device, pipeline, source.gpuAddress, first.gpuAddress + 1024, 2048));
+    CHECK(encodeCopy(r, device, pipeline, second.gpuAddress, result.gpuAddress, 2048));
+    dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+    _Atomic unsigned calls = 0, correct = 0;
+    _Atomic unsigned *callsPtr = &calls, *correctPtr = &correct;
+    [r onCompletion:^{
+        atomic_fetch_add(callsPtr, 1);
+        if (!memcmp(source.contents, result.contents, 2048) &&
+            !memcmp(source.contents, viewB + 4 * MiB, 2048)) atomic_store(correctPtr, 1);
+        dispatch_semaphore_signal(finished);
+    }];
+    CHECK([r submit:NO error:&error]);
+    // Do not begin, submit, retire, or otherwise poke the replay after this.
+    CHECK(!dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+    CHECK(atomic_load(&calls) == 1 && atomic_load(&correct) == 1);
+    printf("GPU alias: %s Metal addresses, shared backing verified\n",
+           first.gpuAddress + 1024 == second.gpuAddress ? "same" : "distinct");
+
+    // Registered images must be invalidated by writes through another VA,
+    // but not by a write immediately after their half-open physical range.
+    CHECK([r track:@"image" kind:G3ImageRange address:(uintptr_t)viewA + 8192 bytes:4096]);
+    CHECK([r valid:@"image"]);
+    CHECK([r overlap:(uintptr_t)viewA + 8192 with:(uintptr_t)viewB + 8192 bytes:4096]);
+    CHECK(![r overlap:(uintptr_t)viewA + 8192 with:(uintptr_t)viewB + 12288 bytes:4096]);
+    [r wrote:(uintptr_t)viewB + 12288 bytes:1024];
+    CHECK([r valid:@"image"]);
+    [r wrote:(uintptr_t)viewB + 11264 bytes:1024];
+    CHECK(![r valid:@"image"]);
+    CHECK([r track:@"image" kind:G3ImageRange address:(uintptr_t)viewB + 8192 bytes:4096]);
+    generation += 2;
+    CHECK([r valid:@"image"]); // an unrelated mapping change
+    CHECK(remapB(4 * MiB));
+    CHECK(![r valid:@"image"]); // same VA now resolves to different physical bytes
+    CHECK(remapB(0));
+    [r forget:@"image"];
+    CHECK(![r valid:@"image"]);
+    return YES;
+}
+
+static _Atomic unsigned probesDropped;
+@interface G3TestProbe : NSObject
+@end
+@implementation G3TestProbe
+- (void)dealloc { atomic_fetch_add(&probesDropped, 1); }
+@end
+
+static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pipeline) {
+    NSError *error = nil;
+    id<MTL4CommandQueue> queue = [device newMTL4CommandQueue];
+    id<MTLSharedEvent> gate = [device newSharedEvent];
+    G3MetalReplay *r = [[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
+    id<MTLBuffer> output = [device newBufferWithLength:1024 options:MTLResourceStorageModeShared];
+    CHECK(queue && gate && r && output);
+    memset(output.contents, 0, output.length);
+    [queue waitForEvent:gate value:1];
+    __weak G3TestProbe *weakProbe = nil;
+    uintptr_t firstCPU = 0;
+    MTLGPUAddress firstGPU = 0;
+    _Atomic unsigned completed = 0;
+    _Atomic unsigned *completedPtr = &completed;
+    for (unsigned i = 0; i < 3; ++i) {
+        @autoreleasepool {
+            CHECK([r begin:&error]);
+            G3Range part = [r allocate:256];
+            CHECK(part.contents && part.gpuAddress && part.length == 256);
+            memset(part.contents, (int)(0x31 + i), 256);
+            if (!i) { firstCPU = (uintptr_t)part.contents; firstGPU = part.gpuAddress; }
+            else CHECK(firstCPU != (uintptr_t)part.contents && firstGPU != part.gpuAddress);
+            [r.residency addAllocation:output];
+            CHECK(encodeCopy(r, device, pipeline, part.gpuAddress, output.gpuAddress + i * 256, 256));
+            if (!i) {
+                G3TestProbe *probe = [G3TestProbe new];
+                weakProbe = probe;
+                [r encoded:@[probe]];
+                [r onCompletion:^{ atomic_fetch_add(completedPtr, 1); }];
+            }
+            CHECK([r submit:NO error:&error]);
+        }
+    }
+    CHECK(weakProbe && atomic_load(&probesDropped) == 0 && atomic_load(&completed) == 0);
+    dispatch_semaphore_t begun = dispatch_semaphore_create(0);
+    __block BOOL beginOK = NO;
+    __block NSError *beginError = nil;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        beginOK = [r begin:&beginError];
+        dispatch_semaphore_signal(begun);
+    });
+    CHECK(dispatch_semaphore_wait(begun, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC)) != 0);
+    CHECK(weakProbe && atomic_load(&completed) == 0);
+    gate.signaledValue = 1;
+    CHECK(!dispatch_semaphore_wait(begun, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+    CHECK(beginOK && !beginError && atomic_load(&completed) == 1);
+    CHECK(!weakProbe && atomic_load(&probesDropped) == 1);
+    G3Range reused = [r allocate:256];
+    CHECK((uintptr_t)reused.contents == firstCPU && reused.gpuAddress == firstGPU);
+    memset(reused.contents, 0x44, 256);
+    [r.residency addAllocation:output];
+    CHECK(encodeCopy(r, device, pipeline, reused.gpuAddress, output.gpuAddress + 768, 256));
+    CHECK([r submit:YES error:&error]);
+    for (unsigned i = 0; i < 1024; ++i) {
+        uint8_t expected = i < 768 ? (uint8_t)(0x31 + i / 256) : 0x44;
+        CHECK(((uint8_t *)output.contents)[i] == expected);
+    }
+    return YES;
+}
+
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        if (argc != 2) return 2;
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
+            fprintf(stderr, "A Metal 4 device is required\n");
+            return 77;
+        }
+        printf("Metal 4 device: %s\n", device.name.UTF8String);
+        if (!makeBacking()) return 1;
+        id<MTLComputePipelineState> pipeline = makePipeline(device, @(argv[1]));
+        if (!pipeline || !timelineReordering(device) || !timelineQueueEvent(device) ||
+            !timelineErrors(device) || !timelineRaces(device) ||
+            !replayAliases(device, pipeline) || !replayLifetime(device, pipeline)) return 1;
+        if (atomic_load(&stopCalls)) return 1;
+        munmap(viewA, ViewBytes);
+        munmap(viewB, ViewBytes);
+        close(backingFD);
+        puts("PASS: Metal 4 timeline and replay");
+        return 0;
+    }
+}

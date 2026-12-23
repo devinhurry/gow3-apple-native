@@ -40,6 +40,14 @@ typedef struct {
     const uint8_t *texture;
 } G3Draw;
 
+typedef struct {
+    uintptr_t address;
+    uint64_t value;
+    unsigned source,interrupt;
+} G3Release;
+int gow3_ios_release(G3Release event);
+void gow3_ios_publish(G3Release event);
+
 typedef enum { G3_FLIP_FAILED, G3_FLIP_CLEAR, G3_FLIP_TEXTURE } G3FlipResult;
 
 typedef struct {
@@ -51,6 +59,7 @@ typedef struct {
     G3FlipResult (*flip)(void *context, int index);
     int preview;
     int (*flush)(void *context,int wait);
+    int (*release)(void *context,G3Release event);
 } G3Display;
 
 /* The native runtime owns a process-wide guest registry. Start once on a

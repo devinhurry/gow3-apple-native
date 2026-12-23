@@ -1065,6 +1065,40 @@ void runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
     }
     read_unlock();
 }
+#if defined(GOW3_IOS)
+// Return a borrowed descriptor for the lifetime of this runtime. Only a
+// physically contiguous range can be bound through one Metal window.
+// Check the current mapping under the same lock used by remove/protect.
+int runtime_memory_metal_window(uintptr_t address, uint64_t size,
+                                uint64_t *physical, uint64_t *capacity) {
+    if (!address || !size || size>UINTPTR_MAX-address) return -1;
+    read_lock();
+    int fd=-1;
+    uint64_t start=0;
+    uintptr_t end=address+size;
+    size_t i=vma_index(address);
+    for (uintptr_t at=address;at<end;++i) {
+        if (i>=vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED ||
+            !(host_prot(vmas[i].prot)&PROT_READ)) break;
+        uint64_t part=vmas[i].phys+(at-vmas[i].start);
+        if (at==address) start=part;
+        if (part!=start+(at-address)) break;
+        at=vmas[i].end;
+        if (at>=end && start<=POOL_SIZE+FLEX_SPAN && size<=POOL_SIZE+FLEX_SPAN-start) {
+            *physical=start;
+            *capacity=POOL_SIZE+FLEX_SPAN;
+            fd=pool_fd;
+        }
+    }
+    read_unlock();
+    return fd;
+}
+
+uint64_t runtime_memory_metal_generation(void) {
+    return __atomic_load_n(&table_generation,__ATOMIC_ACQUIRE);
+}
+#endif
+
 /* Per-thread cache of recently found regions for the GPU's per-draw queries:
  * entries hold for as long as the table generation they were read at. */
 typedef struct { uint64_t generation; uintptr_t start, end; int kind; } CachedRegion;

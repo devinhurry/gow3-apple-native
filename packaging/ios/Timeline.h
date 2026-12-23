@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Adapted from nxnative nvn_mtl.m, post_rec and post_complete.
+// Copyright (c) 2026 seedds. See third_party/nxnative/LICENSE.
+#import <Metal/Metal.h>
+
+// Each instance belongs to exactly one Metal 4 queue. A GPU shared event
+// and a CPU-published fence are deliberately different timelines.
+@interface G3Timeline : NSObject
+@property(nonatomic,readonly) id<MTLSharedEvent> signal;
+@property(nonatomic,readonly) uint64_t done;
+- (instancetype)initWithDevice:(id<MTLDevice>)device;
+- (BOOL)registerFence:(uint64_t)fence actions:(NSArray<dispatch_block_t> *)actions;
+- (void)feedback:(uint64_t)fence error:(NSError *)error;
+- (BOOL)early:(uint64_t)fence;
+- (BOOL)wait:(uint64_t)fence timeoutMS:(uint64_t)ms error:(NSError **)error;
+@end

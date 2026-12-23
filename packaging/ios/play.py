@@ -32,7 +32,7 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
     frameworks += ["UIKit", "UniformTypeIdentifiers"] if device else ["AppKit", "IOKit"]
     binary = work / sdk / ("play-linked" if device else "play-test")
     link_map = binary.with_suffix(".map")
-    sources = [HERE / "Volumes.m", HERE / "Screen.m", HERE / "Controller.m",
+    sources = [HERE / "Volumes.m", HERE / "Screen.m", HERE / "MetalReplay.m", HERE / "Timeline.m", HERE / "Controller.m",
                *([HERE / "App.m", HERE / "TouchPad.m"] if device else [REPO / "tests/ios_play.m"])]
     command = [*compiler(sdk), "-O2", "-DGOW3_IOS_PLAY=1", "-fobjc-arc", "-fblocks", "-I" + str(HERE),
                     "-I" + str(touchnx / "core/resources"), *sources, *native, *aot,

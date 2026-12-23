@@ -132,7 +132,7 @@ def link(sdk, resources, profile, work, touchnx, jobs):
                   "QuartzCore", "CoreGraphics")
     binary = work / sdk / "linked"
     command = [*compiler(sdk), "-O2", "-fobjc-arc", "-fblocks", "-I" + str(touchnx / "core/resources"),
-               HERE / "App.m", HERE / "Volumes.m", HERE / "Screen.m", HERE / "Controller.m", *native, *aot,
+               HERE / "App.m", HERE / "Volumes.m", HERE / "Screen.m", HERE / "MetalReplay.m", HERE / "Timeline.m", HERE / "Controller.m", *native, *aot,
                *(arg for name in frameworks for arg in ("-framework", name)), "-lcompression", "-lz",
                "-Wl,-dead_strip", "-o", binary]
     # Changing the volume pair requires new pins but no new executable.
@@ -252,6 +252,8 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         shutil.copyfile(game / "sce_sys/icon0.png", app / "Icon.png")
         for name in ("Zycore-LICENSE", "Zydis-LICENSE", "bloodborne-recomp-LICENSE", "gow3-LICENSE"):
             shutil.copyfile(resources / "Licenses" / name, app / "Licenses" / name)
+        shutil.copyfile(HERE / "third_party/nxnative/LICENSE", app / "Licenses/nxnative-metal.txt")
+        shutil.copyfile(HERE / "third_party/ps4-native-mac/LICENSE", app / "Licenses/ps4-native-mac.txt")
         shutil.copyfile(touchnx / "licenses/nxnative.txt", app / "Licenses/nxnative.txt")
         shutil.copyfile(atrac_root() / "LICENSE", app / "Licenses/LibAtrac9-LICENSE")
         if play_deps:

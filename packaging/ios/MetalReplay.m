@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "MetalReplay.h"
+#import "Timeline.h"
+#include <stdatomic.h>
+#import <sys/mman.h>
+#import <time.h>
+
+extern int runtime_memory_metal_window(uintptr_t address, uint64_t size,
+                                      uint64_t *physical, uint64_t *capacity);
+
+enum { FlightCount = 3, EncodersPerSegment = 48, PageBytes = 2<<20, WindowBytes = 4<<20 };
+
+// Like nxnative's submission ring, each slot owns the allocator, argument
+// storage and deferred CPU effects until the queue reports completion.
+@interface G3Flight : NSObject
+@property(nonatomic,strong) id<MTL4CommandAllocator> allocator;
+@property(nonatomic,strong) id<MTL4CommandBuffer> commands;
+@property(nonatomic,strong) id<MTLResidencySet> residency;
+@property(nonatomic,strong) NSMutableArray *objects;
+@property(nonatomic,strong) NSMutableArray<dispatch_block_t> *post;
+@property(nonatomic,strong) NSMutableArray<id<MTLBuffer>> *pages;
+@property(nonatomic) uint64_t fence;
+@property(nonatomic) NSUInteger page, offset, encoders;
+@end
+@implementation G3Flight
+@end
+
+// A range can be bound through multiple guest VAs. Key the Metal window
+// by the underlying physical pages. Its independent map lives as long as
+// the MTLBuffer, even if the guest unmaps a VA after submitting.
+extern uint64_t runtime_memory_metal_generation(void);
+@interface G3Region : NSObject {
+@public
+    G3Span span;
+    uint64_t generation;
+}
+@end
+@implementation G3Region
+@end
+@interface G3Window : G3Region
+@property(nonatomic,strong) id<MTLBuffer> buffer;
+@property(nonatomic) uint64_t fence;
+@end
+@implementation G3Window
+@end
+
+@implementation G3MetalReplay {
+    id<MTLDevice> _device;
+    id<MTL4CommandQueue> _queue;
+    G3Timeline *_timeline;
+    G3Flight *_slots[FlightCount], *_active;
+    G3PhysicalIndex _index;
+    NSMutableDictionary<id,G3Region *> *_regions;
+    NSMutableDictionary<NSNumber *,G3Window *> *_windows;
+    uint64_t _wired;
+    uint64_t _issued, _retired;
+    BOOL _profile;
+    _Atomic uint64_t _gpu, _wait, _commits, _passes, _copied, _shared;
+    unsigned _frames;
+}
+
+- (instancetype)initWithDevice:(id<MTLDevice>)device queue:(id<MTL4CommandQueue>)queue error:(NSError **)error {
+    if (!(self=[super init])) return nil;
+    _device=device;
+    _queue=queue;
+    _timeline=[[G3Timeline alloc] initWithDevice:device];
+    if (!_timeline) return nil;
+    _windows=[NSMutableDictionary dictionary];
+    _regions=[NSMutableDictionary dictionary];
+    _profile=getenv("G3_METAL_STATS")!=NULL;
+    MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
+    layout.maxBufferBindCount=29;
+    layout.maxTextureBindCount=12;
+    layout.maxSamplerStateBindCount=12;
+    _vertex=[device newArgumentTableWithDescriptor:layout error:error];
+    _fragment=[device newArgumentTableWithDescriptor:layout error:error];
+    if (!_vertex || !_fragment) return nil;
+    for (unsigned i=0;i<FlightCount;i++) {
+        G3Flight *f=[G3Flight new];
+        f.allocator=[device newCommandAllocator];
+        f.commands=[device newCommandBuffer];
+        f.residency=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+        f.objects=[NSMutableArray array];
+        f.post=[NSMutableArray array];
+        f.pages=[NSMutableArray array];
+        if (!f.allocator || !f.commands || !f.residency) return nil;
+        _slots[i]=f;
+    }
+    return self;
+}
+
+- (id<MTL4CommandBuffer>)commands { return _active.commands; }
+- (id<MTLResidencySet>)residency { return _active.residency; }
+- (BOOL)shouldSubmit { return _active.encoders>=EncodersPerSegment; }
+
+// Resource recycling is optional progress. A fence's writes and notifications
+// are driven by G3Timeline, including when the producer never submits again.
+- (BOOL)waitFor:(uint64_t)fence error:(NSError **)error {
+    uint64_t start=_profile ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+    BOOL ok=[_timeline wait:fence timeoutMS:10000 error:error];
+    if (_profile) _wait+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
+    return ok;
+}
+- (BOOL)retire:(NSError **)error {
+    G3Flight *f=_slots[_retired%FlightCount];
+    if (f.fence!=_retired+1 || ![self waitFor:f.fence error:error]) return NO;
+    [f.residency removeAllAllocations];
+    [f.residency commit];
+    [f.objects removeAllObjects];
+    [f.allocator reset];
+    _retired++;
+    return YES;
+}
+
+- (BOOL)begin:(NSError **)error {
+    if (_active) return YES;
+    if (_issued-_retired==FlightCount && ![self retire:error]) return NO;
+    _active=_slots[_issued%FlightCount];
+    _active.fence=_issued+1;
+    _active.page=_active.offset=_active.encoders=0;
+    [_active.commands beginCommandBufferWithAllocator:_active.allocator];
+    [_active.commands useResidencySet:_active.residency];
+    return YES;
+}
+
+- (void)encoded:(NSArray *)objects {
+    [_active.objects addObject:objects];
+    _active.encoders++;
+}
+
+- (void)onCompletion:(dispatch_block_t)action {
+    [_active.post addObject:[action copy]];
+}
+
+- (BOOL)submit:(BOOL)wait error:(NSError **)error {
+    if (_active) {
+        G3Flight *f=_active;
+        _active=nil;
+        uint64_t sequence=f.fence;
+        G3Timeline *timeline=_timeline;
+        if (![timeline registerFence:sequence actions:f.post]) return NO;
+        [f.post removeAllObjects];
+        [f.residency commit];
+        [f.commands endCommandBuffer];
+        MTL4CommitOptions *options=[MTL4CommitOptions new];
+        // The callback owns only the immutable sequence, never the recyclable slot.
+        [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+            if (_profile) _gpu+=(uint64_t)(MAX(0.0,feedback.GPUEndTime-feedback.GPUStartTime)*1e9);
+            [timeline feedback:sequence error:feedback.error];
+            if (feedback.error) NSLog(@"Metal 4 submission %llu failed: %@",sequence,feedback.error);
+        }];
+        id<MTL4CommandBuffer> batch[]={f.commands};
+        [_queue commit:batch count:1 options:options];
+        [_queue signalEvent:timeline.signal value:sequence];
+        ++_issued;
+        if (_profile) { _passes+=f.encoders; ++_commits; }
+    }
+    if (wait && _retired<_issued && ![self waitFor:_issued error:error]) return NO;
+    return YES;
+}
+
+- (G3Range)allocate:(NSUInteger)bytes {
+    if (!_active || !bytes || bytes>32u*1024*1024) return (G3Range){0};
+    NSUInteger size=(bytes+255)&~255ul;
+    G3Flight *f=_active;
+    NSUInteger page=f.page, offset=f.offset;
+    id<MTLBuffer> b=page<f.pages.count ? f.pages[page] : nil;
+    if (b && offset && size>b.length-offset) {
+        offset=0;
+        f.page=++page;
+        b=page<f.pages.count ? f.pages[page] : nil;
+    }
+    if (!b || size>b.length) {
+        b=[_device newBufferWithLength:MAX(size,PageBytes) options:MTLResourceStorageModeShared];
+        if (!b) return (G3Range){0};
+        f.pages[page]=b;
+    }
+    if (!offset) [f.residency addAllocation:b];
+    f.offset=offset+size;
+    if (_profile) _copied+=bytes;
+    return (G3Range){b.gpuAddress+offset,(uint8_t *)b.contents+offset,size};
+}
+
+- (void)dealloc { g3IndexDestroy(&_index); }
+
+- (void)forget:(id)key {
+    G3Region *r=_regions[key];
+    if (!r) return;
+    g3IndexUpdate(&_index,&r->span,0);
+    [_regions removeObjectForKey:key];
+}
+
+// Resolve virtual addresses once when registering a view, then only on
+// remap. Layout / format are in the caller's key. Alias detection uses the
+// underlying bytes, independent of the virtual address or descriptor.
+- (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes {
+    [self forget:key];
+    uint64_t physical,capacity,version=runtime_memory_metal_generation();
+    if (runtime_memory_metal_window(address,bytes,&physical,&capacity)<0) return NO;
+    if (!_index.capacity && !g3IndexInit(&_index,capacity)) return NO;
+    G3Region *r=[G3Region new];
+    r->generation=version;
+    r->span=(G3Span){.lo=physical,.hi=physical+bytes,.guest=address,.kind=kind,.lastRead=_issued+1};
+    if (!g3IndexUpdate(&_index,&r->span,1)) return NO;
+    _regions[key]=r;
+    return YES;
+}
+- (BOOL)valid:(id)key {
+    G3Region *r=_regions[key];
+    if (!r || r->span.version) return NO;
+    uint64_t generation=runtime_memory_metal_generation();
+    if (r->generation!=generation || (generation&1)) {
+        uint64_t physical,capacity;
+        if (runtime_memory_metal_window(r->span.guest,r->span.hi-r->span.lo,&physical,&capacity)<0 ||
+            physical!=r->span.lo) return NO;
+        r->generation=generation;
+    }
+    r->span.lastRead=_issued+1;
+    return YES;
+}
+- (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes {
+    uint64_t lo,capacity,sequence=_issued+!!_active;
+    if (runtime_memory_metal_window(address,bytes,&lo,&capacity)<0) {
+        // Fragmented CPU mappings have no single physical interval.
+        for (G3Region *r in _regions.allValues) r->span.version++;
+        return;
+    }
+    g3IndexVisit(&_index,lo,bytes,^(G3Span *r) {
+        r->lastWrite=sequence;
+        r->version++;
+    });
+}
+- (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes {
+    if (first==second) return YES;
+    uint64_t a,b,cap;
+    return runtime_memory_metal_window(first,bytes,&a,&cap)>=0 &&
+           runtime_memory_metal_window(second,bytes,&b,&cap)>=0 &&
+           a<b+bytes && b<a+bytes;
+}
+- (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes {
+    if (!_active || !address || (address&3) || bytes<1024 || bytes>32u*1024*1024) return (G3Range){0};
+    uint64_t physical,capacity;
+    int fd=runtime_memory_metal_window(address,bytes,&physical,&capacity);
+    if (fd<0) return (G3Range){0};
+    uint64_t base=physical&~(uint64_t)(WindowBytes-1);
+    NSUInteger offset=physical-base;
+    G3Window *window=_windows[@(base)];
+    if (!window || offset+bytes>window.buffer.length) {
+        NSUInteger span=(offset+bytes+WindowBytes-1)&~(NSUInteger)(WindowBytes-1);
+        span=MIN(span,capacity-base);
+        void *p=mmap(NULL,span,PROT_READ|PROT_WRITE,MAP_SHARED,fd,(off_t)base);
+        if (p==MAP_FAILED) return (G3Range){0};
+        window=[G3Window new];
+        window.buffer=[_device newBufferWithBytesNoCopy:p length:span options:MTLResourceStorageModeShared
+                              deallocator:^(void *data,NSUInteger size) { munmap(data,size); }];
+        if (!window.buffer) { munmap(p,span); return (G3Range){0}; }
+        if (!_index.capacity && !g3IndexInit(&_index,capacity)) return (G3Range){0};
+        // Drop only cache references. The flight owns live window objects.
+        while (_windows[@(base)] || (_windows.count && _wired+span>(192u<<20))) {
+            NSNumber *key=@(base);
+            if (!_windows[key]) {
+                uint64_t oldest=UINT64_MAX;
+                for (NSNumber *candidate in _windows) if (_windows[candidate].fence<oldest) {
+                    oldest=_windows[candidate].fence; key=candidate;
+                }
+            }
+            G3Window *old=_windows[key];
+            g3IndexUpdate(&_index,&old->span,0);
+            _wired-=old.buffer.length;
+            [_windows removeObjectForKey:key];
+        }
+        window->span=(G3Span){.lo=base,.hi=base+span,.kind=G3BufferRange};
+        if (!g3IndexUpdate(&_index,&window->span,1)) return (G3Range){0};
+        _wired+=span;
+        _windows[@(base)]=window;
+    }
+    if (window.fence!=_active.fence) {
+        [_active.residency addAllocation:window.buffer];
+        [_active.objects addObject:window];
+        window->span.lastRead=window.fence=_active.fence;
+    }
+    if (_profile) _shared+=bytes;
+    return (G3Range){window.buffer.gpuAddress+offset,(uint8_t *)window.buffer.contents+offset,bytes};
+}
+
+- (void)profileFrame {
+    if (!_profile || ++_frames%60) return;
+    printf("Metal 4 replay at %u (60 outputs): GPU %.2f ms, worker wait %.2f ms, %.1f passes, %.1f commits, %.1f MiB shared, %.1f MiB staged per output\n",
+        _frames,atomic_exchange(&_gpu,0)/6e7,atomic_exchange(&_wait,0)/6e7,
+        atomic_exchange(&_passes,0)/60.,atomic_exchange(&_commits,0)/60.,
+        atomic_exchange(&_shared,0)/62914560.,atomic_exchange(&_copied,0)/62914560.);
+}
+@end

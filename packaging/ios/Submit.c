@@ -323,16 +323,24 @@ static int wait_memory(const uint32_t *p) {
 
 extern uint64_t runtime_read_tsc(void), runtime_tsc_frequency(void);
 
+// Capture the immediate payload, never a pointer into a retired DCB.
+// Timestamp values are sampled on completion, before the interrupt is raised.
+void gow3_ios_publish(G3Release event) {
+    uint64_t value=event.value;
+    if (event.source==3) value=clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    if (event.source==4) value=(__uint128_t)runtime_read_tsc()*800000000/runtime_tsc_frequency();
+    if (event.source && !runtime_memory_write_backing(event.address,&value,event.source==1 ? 4 : 8)) {
+        gow3_ios_post_stop("GNM completion writeback");
+        return;
+    }
+    if (event.interrupt) gow3_ios_eop();
+}
+
 static int finish_event(const uint32_t *p) {
-    uintptr_t addr=p[1]|((uintptr_t)(p[2]&0xffff)<<32);
-    unsigned irq=(p[2]>>24)&3, source=p[2]>>29;
-    uint64_t value=p[3]|((uint64_t)p[4]<<32);
-    if (irq==3 || (irq==1 && source!=0) || source>4) return 0;
-    if (source==3) value=clock_gettime_nsec_np(CLOCK_MONOTONIC);
-    if (source==4) value=(__uint128_t)runtime_read_tsc()*800000000/runtime_tsc_frequency();
-    if (source && !runtime_memory_write_backing(addr,&value,source==1 ? 4 : 8)) return 0;
-    if (irq) gow3_ios_eop();
-    return 1;
+    G3Release event={p[1]|((uintptr_t)(p[2]&0xffff)<<32),
+                     p[3]|((uint64_t)p[4]<<32),p[2]>>29,(p[2]>>24)&3};
+    if (event.interrupt==3 || (event.interrupt==1 && event.source!=0) || event.source>4) return 0;
+    return gow3_ios_release(event);
 }
 
 // ZPASS snapshots use eight pairs of 64-bit counters. Accumulate the
@@ -387,9 +395,20 @@ static int predicate(Registers *r,const uint32_t *p) {
     return 1;
 }
 
-static const char *execute(Registers *r,const uint32_t *words,uint32_t total) {
+typedef struct {
+    Registers registers;
     Visibility completed[2048];
-    unsigned count=0;
+    unsigned count;
+} Replay;
+
+extern const char *g3_walk(void *,const uint32_t *,uint32_t,
+                            const char *(*)(void *,const uint32_t *,uint32_t));
+
+static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
+    Replay *state=opaque;
+    Registers *r=&state->registers;
+    Visibility *completed=state->completed;
+    unsigned count=state->count;
     for (uint32_t at=0;at<total;) {
         uint32_t header=words[at];
         if (header>>30==2) { ++at; continue; }
@@ -399,7 +418,8 @@ static const char *execute(Registers *r,const uint32_t *words,uint32_t total) {
         const uint32_t *p=words+at+1;
         // Complete pending render passes before a guest-observable fence,
         // visibility result, predicate or cache operation.
-        int wait=op==0x3c || op==0x47 || op==0x48 || (op==0x20 && p[0] && count);
+        int wait=op==0x3c || ((op==0x47 || op==0x48) && (count || r->query)) ||
+                 (op==0x20 && p[0]);
         if ((wait || op==0x58 || (op==0x46 && p[0]!=0x139)) && !gow3_ios_flush(wait))
             return "Metal 4 render pass completion";
         if (wait && count && !r->query && !publish(completed,&count)) return "GNM visibility writeback";
@@ -449,7 +469,7 @@ static const char *execute(Registers *r,const uint32_t *words,uint32_t total) {
             }
             case 0x48:
                 if (length!=5 || p[0]!=0x62f || (p[2]>>16)!=0x4000 ||
-                    !runtime_memory_write_backing(p[1]|((uintptr_t)(p[2]&0xffff)<<32),p+3,4))
+                    !gow3_ios_release((G3Release){p[1]|((uintptr_t)(p[2]&0xffff)<<32),p[3],1,0}))
                     return "GNM EVENT_WRITE_EOS";
                 break;
             case 0x47:
@@ -461,9 +481,8 @@ static const char *execute(Registers *r,const uint32_t *words,uint32_t total) {
         }
         at+=length;
     }
-    if (!gow3_ios_flush(1)) return "Metal 4 submission completion";
-    if (r->query) return "GNM unfinished visibility query";
-    return publish(completed,&count) ? NULL : "GNM visibility writeback";
+    state->count=count;
+    return NULL;
 }
 
 /* Submit copies commands, then returns to the guest event loop. In
@@ -485,8 +504,13 @@ static void make_ring(void) {
 static void process(void *opaque) {
     Submission *job=opaque;
     if (!atomic_load(&failed)) {
-        Registers registers={.instances=1};
-        const char *err=execute(&registers,job->words,job->total);
+        Replay state={.registers.instances=1};
+        const char *err=g3_walk(&state,job->words,job->total,execute);
+        if (!err && state.registers.query) err="GNM unfinished visibility query";
+        // Query counters point into this job and are consumed before return.
+        // Other submissions can outlive their DCB. Completion owns value copies.
+        if (!err && !gow3_ios_flush(state.count ? 1 : 2)) err="Metal 4 submission completion";
+        if (!err && state.count && !publish(state.completed,&state.count)) err="GNM visibility writeback";
         if (err) {
             atomic_store(&failed,1);
             fprintf(stderr,"GNM worker stopped: %s\n",err);

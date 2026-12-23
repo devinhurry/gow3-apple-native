@@ -2,6 +2,7 @@
 #include <dispatch/dispatch.h>
 #include <time.h>
 #include "Bootstrap.h"
+#include "third_party/nxnative/dm/gfx/nvn/nvn_pace.h"
 #include "cpu/trace.h"
 #include <limits.h>
 #include <setjmp.h>
@@ -210,6 +211,10 @@ unsigned gow3_ios_slot(uintptr_t address) {
     return 16;
 }
 
+int gow3_ios_release(G3Release event) {
+    return display.release && display.release(display.context,event);
+}
+
 int gow3_ios_flush(int wait) {
     return !display.flush || display.flush(display.context,wait);
 }
@@ -237,8 +242,13 @@ static void scanout_frame(void *opaque) {
     free(opaque);
     // VideoOut queues a flip for the next refresh. Publishing the event inside
     // SubmitFlip can wake a guest waiter before the game records the request.
-    struct timespec period={0,atomic_load(&interval)*1000000000LL/60};
-    nanosleep(&period,NULL);
+    static nvn_pacer beat; // Only the serial VideoOut queue advances it.
+    uint64_t ns=nvn_pace(&beat,clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),
+                        atomic_load(&interval)*1000000000ull/60);
+    if (ns) {
+        struct timespec period={0,(long)ns};
+        nanosleep(&period,NULL);
+    }
     if (display.preview && atomic_load(&preview_ready)) return;
     G3FlipResult frame=display.flip ? display.flip(display.context,request.index) : G3_FLIP_FAILED;
     pthread_mutex_lock(&flip_guard);

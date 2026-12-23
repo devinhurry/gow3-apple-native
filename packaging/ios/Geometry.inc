@@ -170,40 +170,26 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
 
 #include "Material.inc"
 
-// A Metal 4 argument table only stores GPU addresses. Suballocate
-// aligned ranges and keep the underlying buffers resident through feedback.
-typedef struct {
-    MTLGPUAddress gpuAddress;
-    void *contents;
-    NSUInteger length;
-} G3Range;
-
-- (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)bytes
-             objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set {
-    if (!bytes || bytes>32u*1024*1024) return (G3Range){0};
-    NSUInteger length=(bytes+255)&~255ul;
-    if (!_upload || length>_upload.length-_offset) {
-        _upload=[_device newBufferWithLength:MAX(length,4u*1024*1024) options:MTLResourceStorageModeShared];
-        _offset=0;
-    }
-    if (!_upload) return (G3Range){0};
-    if (!_offset || _uploadSet!=set) {
-        _uploadSet=set;
-        [objects addObject:_upload];
-        [set addAllocation:_upload];
-    }
-    G3Range view={_upload.gpuAddress+_offset,(uint8_t *)_upload.contents+_offset,length};
-    _offset+=length;
+// Constants and mutable descriptors are snapshots at replay. Large vertex
+// and index streams can refer directly to the guest's shared backing until
+// its completion event. Fragmented and unaligned ranges use the slot arena.
+- (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)bytes {
+    G3Range view=[_replay allocate:bytes];
+    if (!view.contents) return view;
     if (address && !g3Read(address,view.contents,bytes)) return (G3Range){0};
-    if (!address) memset(view.contents,0,length);
-    else if (length>bytes) memset((uint8_t *)view.contents+bytes,0,length-bytes);
+    if (!address) memset(view.contents,0,view.length);
+    else if (view.length>bytes) memset((uint8_t *)view.contents+bytes,0,view.length-bytes);
     return view;
+}
+- (G3Range)stream:(uintptr_t)address bytes:(NSUInteger)bytes {
+    G3Range view=[_replay guestRange:address bytes:bytes];
+    return view.contents ? view : [self snapshot:address bytes:bytes];
 }
 
 - (BOOL)bindStage:(G3Stage *)stage bindings:(NSArray<id<MTLBinding>> *)bindings
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
-    G3Range aux=[self snapshot:0 bytes:1024 objects:objects set:set];
+    G3Range aux=[self snapshot:0 bytes:1024];
     if (!aux.contents) return NO;
     float *viewport=aux.contents;
     for (unsigned i=0;i<4;i++) viewport[i]=8192;
@@ -241,9 +227,9 @@ typedef struct {
         // The compiled constant alias may be larger than this draw's
         // descriptor. Zero the tail and keep the guest bounds for SSBO reads.
         if (minLength[i]>size) {
-            buffers[i]=[self snapshot:0 bytes:minLength[i] objects:objects set:set];
+            buffers[i]=[self snapshot:0 bytes:minLength[i]];
             if (!buffers[i].contents || !g3Read(address,buffers[i].contents,size)) return NO;
-        } else buffers[i]=[self snapshot:address bytes:size objects:objects set:set];
+        } else buffers[i]=[self snapshot:address bytes:size];
         if (!buffers[i].contents) return NO;
         byteCount[i]=size;
         sizes[1+i]=size;
@@ -323,15 +309,24 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     if (!batch) return YES;
     _pass=nil;
     [batch.encoder endEncoding];
-    [batch.set commit];
-    [batch.commands endCommandBuffer];
+
     if (batch.visibility) {
         if (!_queries) _queries=[NSMutableArray array];
         [_queries addObject:batch];
     }
-    return [self enqueue:batch.commands retaining:batch.objects error:error];
+    [_replay encoded:batch.objects];
+    return YES;
 }
 
+// Start a new encoder if binding the next draw will first require a
+// multisample resolve. The resolve cannot be nested in a render encoder.
+static BOOL g3NeedsResolve(G3Stage *stage) {
+    for (unsigned i=0;i<stage->images;i++) {
+        const uint32_t *t=stage->descriptors+stage->imageAt[i];
+        if ((t[3]>>28)==14) return YES;
+    }
+    return NO;
+}
 static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
     for (unsigned i=0;i<stage->images;i++) {
         const uint32_t *t=stage->descriptors+stage->imageAt[i];
@@ -432,14 +427,15 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
     BOOL feedback=color && (g3ReadsOutput(&fragment,draw->address) || g3ReadsOutput(&vertex,draw->address));
     if (_pass && (_pass.base!=base || _pass.secondary!=secondary || _pass.depth!=depth ||
                   _pass.format!=format || _pass.format2!=second.pixelFormat || _pass.stencil!=stencil ||
-                  _pass.draws>=192 || (!!draw->samples_passed!=!!_pass.visibility) || feedback)) {
+                  _pass.draws>=192 || (!!draw->samples_passed!=!!_pass.visibility) || feedback ||
+                  g3NeedsResolve(&vertex) || g3NeedsResolve(&fragment))) {
         if (![self finishGeometry:error]) return NO;
     }
     G3Pass *batch=_pass;
     if (!batch) {
         batch=[G3Pass new];
         batch.objects=[NSMutableArray array];
-        batch.set=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+        batch.set=_replay.residency;
         batch.base=base;
         batch.secondary=secondary;
         batch.depth=depth;
@@ -449,22 +445,18 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
     }
     NSMutableArray *objects=batch.objects;
     id<MTLResidencySet> set=batch.set;
-    MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
-    layout.maxBufferBindCount=29;
-    layout.maxTextureBindCount=12;
-    layout.maxSamplerStateBindCount=12;
-    id<MTL4ArgumentTable> v=[_device newArgumentTableWithDescriptor:layout error:error];
-    id<MTL4ArgumentTable> f=[_device newArgumentTableWithDescriptor:layout error:error];
+    id<MTL4ArgumentTable> v=_replay.vertex;
+    id<MTL4ArgumentTable> f=_replay.fragment;
     if (!v || !f || !set) return NO;
     if (adjusted) {
-        G3Range transform=[self snapshot:0 bytes:16 objects:objects set:set];
+        G3Range transform=[self snapshot:0 bytes:16];
         if (!transform.contents) return NO;
         float value[]={vp[0]<0 ? -1 : 1, vp[2]>0 ? -1 : 1, symmetric ? 0.5f : 1, symmetric ? 0.5f : 0};
         memcpy(transform.contents,value,sizeof(value));
         [v setAddress:transform.gpuAddress atIndex:28];
     }
     NSUInteger length=draw->index_count*draw->index_size;
-    G3Range ib=draw->index_address ? [self snapshot:draw->index_address bytes:length objects:objects set:set] : (G3Range){0};
+    G3Range ib=draw->index_address ? [self stream:draw->index_address bytes:length] : (G3Range){0};
     if (draw->index_address && !ib.contents) return NO;
     unsigned maxIndex=ib.contents ? 0 : draw->index_count-1;
     for (unsigned i=0;ib.contents && i<draw->index_count;i++) {
@@ -490,7 +482,7 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
             return NO;
         }
         unsigned binding=16+i;
-        G3Range data=[self snapshot:address bytes:(maxIndex+1)*stride objects:objects set:set];
+        G3Range data=[self stream:address bytes:(maxIndex+1)*stride];
         if (!data.contents) return NO;
         [v setAddress:data.gpuAddress atIndex:binding];
         desc.attributes[i].format=type;
@@ -525,10 +517,8 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
     [objects addObjectsFromArray:@[v,f,pipeline]];
     if (depthState) [objects addObject:depthState];
     if (!batch.encoder) {
-        id<MTL4CommandAllocator> allocator=_drawAllocator;
-        id<MTL4CommandBuffer> commands=[_device newCommandBuffer];
-        if (!allocator || !commands) return NO;
-        [objects addObjectsFromArray:@[set,allocator,commands]];
+        id<MTL4CommandBuffer> commands=_replay.commands;
+        if (!commands) return NO;
         if (base) {
             [objects addObjectsFromArray:@[base,target]];
             [set addAllocation:base];
@@ -566,19 +556,18 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
             pass.depthAttachment.loadAction=MTLLoadActionLoad;
             pass.depthAttachment.storeAction=MTLStoreActionStore;
         }
-        [commands beginCommandBufferWithAllocator:allocator];
-        [commands useResidencySet:set];
-        id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
-        if (!encoder) { [commands endCommandBuffer]; return NO; }
+                id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
+        if (!encoder) return NO;
         ordered(encoder);
+        [encoder setArgumentTable:v atStages:MTLRenderStageVertex];
+        [encoder setArgumentTable:f atStages:MTLRenderStageFragment];
         batch.commands=commands;
         batch.encoder=encoder;
         _pass=batch;
     }
     id<MTL4RenderCommandEncoder> encoder=batch.encoder;
     [encoder setRenderPipelineState:pipeline];
-    [encoder setArgumentTable:v atStages:MTLRenderStageVertex];
-    [encoder setArgumentTable:f atStages:MTLRenderStageFragment];
+
     if (depth) [encoder setDepthStencilState:depthState];
     if (stencil) [encoder setStencilFrontReferenceValue:c[0x10c]&255 backReferenceValue:c[0x10d]&255];
     if (draw->samples_passed) {

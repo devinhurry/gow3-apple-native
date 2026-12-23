@@ -12,26 +12,21 @@
     desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
     resolved=[_device newTextureWithDescriptor:desc];
     NSError *error=nil;
-    id<MTLResidencySet> set=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
-    id<MTL4CommandAllocator> allocator=_copyAllocator;
-    id<MTL4CommandBuffer> commands=[_device newCommandBuffer];
-    if (!set || !allocator || !commands || !resolved || !view) return nil;
+    id<MTLResidencySet> set=_replay.residency;
+    id<MTL4CommandBuffer> commands=_replay.commands;
+    if (!set || !commands || !resolved || !view) return nil;
     [set addAllocation:source];
     [set addAllocation:resolved];
-    [set commit];
     MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
     pass.colorAttachments[0].texture=view;
     pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
     pass.colorAttachments[0].storeAction=MTLStoreActionStoreAndMultisampleResolve;
     pass.colorAttachments[0].resolveTexture=resolved;
-    [commands beginCommandBufferWithAllocator:allocator];
-    [commands useResidencySet:set];
     id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
-    if (!encoder) { [commands endCommandBuffer]; return nil; }
+    if (!encoder) return nil;
     ordered(encoder);
     [encoder endEncoding];
-    [commands endCommandBuffer];
-    if (![self enqueue:commands retaining:@[commands,allocator,set,source,view,resolved] error:&error]) return nil;
+    [_replay encoded:@[commands,set,source,view,resolved]];
     _resolved[@(address)]=resolved;
     return resolved;
 }
@@ -42,23 +37,19 @@
     d.usage=MTLTextureUsageShaderRead;
     d.storageMode=MTLStorageModePrivate;
     id<MTLTexture> copy=[_device newTextureWithDescriptor:d];
-    id<MTL4CommandAllocator> allocator=_copyAllocator;
-    id<MTL4CommandBuffer> commands=[_device newCommandBuffer];
+    id<MTL4CommandBuffer> commands=_replay.commands;
     NSError *err=nil;
-    id<MTLResidencySet> set=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&err];
-    if (!copy || !allocator || !commands || !set || source.sampleCount!=1) return nil;
+    id<MTLResidencySet> set=_replay.residency;
+    if (!copy || !commands || !set || source.sampleCount!=1) return nil;
     [set addAllocation:source.parentTexture ?: source];
     [set addAllocation:copy];
-    [set commit];
-    [commands beginCommandBufferWithAllocator:allocator];
-    [commands useResidencySet:set];
     id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
-    if (!encoder) { [commands endCommandBuffer]; return nil; }
+    if (!encoder) return nil;
     ordered(encoder);
     [encoder copyFromTexture:source toTexture:copy];
     [encoder endEncoding];
-    [commands endCommandBuffer];
-    return [self enqueue:commands retaining:@[source,copy,allocator,commands,set] error:&err] ? copy : nil;
+    [_replay encoded:@[source,copy,commands,set]];
+    return copy;
 }
 
 - (id<MTLTexture>)material:(const uint32_t *)t {
@@ -138,7 +129,8 @@
     if (tile!=13 || (num!=0 && num!=9)) return nil;
     NSData *key=[NSData dataWithBytes:t length:32];
     id<MTLTexture> image=[_materialImages objectForKey:key];
-    if (image) return image;
+    if (image && [_replay valid:key]) return image;
+    uintptr_t begin=address;
     BOOL srgb=num==9;
     unsigned bytes,block=1;
     MTLPixelFormat format;
@@ -196,7 +188,8 @@
         }
         w=MAX(1,w>>1); h=MAX(1,h>>1); pitch=MAX(w,pitch>>1);
     }
-    [_materialImages setObject:image forKey:key cost:image.allocatedSize];
+    if ([_replay track:key kind:G3ImageRange address:begin bytes:address-begin])
+        [_materialImages setObject:image forKey:key cost:image.allocatedSize];
     return image;
 }
 

@@ -79,7 +79,7 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
     sources += [REPO / "src" / f for f in ("compat_macos.c", "probe.c", "isa_rewrite.c", "isa_emulate.c")]
     sources += sorted((atrac / "C/src").glob("*.c"))
     sources += [HERE / "Audio.c", HERE / "Bootstrap.c", HERE / "Mp3.c"]
-    sources += [HERE / "Events.c", HERE / "Gnm.cpp", HERE / "Submit.c",
+    sources += [HERE / "Events.c", HERE / "Gnm.cpp", HERE / "CommandStream.cpp", HERE / "Submit.c",
                     HERE.parent / "macos/headless_gpu.c"]
     sources += [HERE / "Blocks.c"]
     sources += [p for p in sorted(cpu.glob("*.c")) if p.name not in ("recomp.c", "jit_arm64.c")]
@@ -126,7 +126,7 @@ if __name__ == "__main__":
             p.error("Use --profile with the mobile profile for the host test")
         objects += build_objects(a.profile, a.resources, a.work, a.sdk, 3)
         subprocess.run([*compiler(a.sdk), *objects, "-fobjc-arc", "-fblocks", "-O2", "-I" + str(HERE),
-                        "-I" + str(a.touchnx / "core/resources"), HERE / "Volumes.m", HERE / "Screen.m",
+                        "-I" + str(a.touchnx / "core/resources"), HERE / "Volumes.m", HERE / "Screen.m", HERE / "MetalReplay.m", HERE / "Timeline.m",
                         HERE / "Controller.m", REPO / "tests/ios_metal4.m", "-framework", "GameController",
                         "-framework", "Metal", "-framework", "Foundation", "-framework", "AudioToolbox",
                         "-framework", "QuartzCore", "-framework", "MetalKit", "-framework", "AppKit", "-lcompression", "-lz",
