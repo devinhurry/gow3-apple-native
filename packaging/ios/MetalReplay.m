@@ -24,10 +24,14 @@
 static id<MTLDevice> g_dev;
 static id<MTLResidencySet> g3Mirrors;
 static void res_add(id<MTLBuffer> b) {
-    @synchronized(g3Mirrors) { [g3Mirrors addAllocation:b]; [g3Mirrors commit]; }
+    os_unfair_lock_lock(&g_res_commit_mu);
+    [g3Mirrors addAllocation:b]; [g3Mirrors commit];
+    os_unfair_lock_unlock(&g_res_commit_mu);
 }
 static void res_remove(id<MTLBuffer> b) {
-    @synchronized(g3Mirrors) { [g3Mirrors removeAllocation:b]; [g3Mirrors commit]; }
+    os_unfair_lock_lock(&g_res_commit_mu);
+    [g3Mirrors removeAllocation:b]; [g3Mirrors commit];
+    os_unfair_lock_unlock(&g_res_commit_mu);
 }
 #include "third_party/nxnative/dm/gfx/nvn/texture_buffer.inc"
 #include "third_party/nxnative/dm/gfx/nvn/mirror_buffers.inc"
@@ -115,7 +119,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     uint64_t g_alloc_frame, g_alloc_shared, g_alloc_shares;
     _Atomic uint64_t _allocatorFrame;
     G3Cut _cut;
-    BOOL _recording;
+    BOOL _recording, _merge;
     id<MTL4CommandBuffer> _record;
     G3UploadArena _arena;
     G3VisibilityPool _visibilityPool;
@@ -222,6 +226,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     f.commands=[_device newCommandBuffer];
     f.residency=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
     if (!f.commands || !f.residency) return nil;
+#if TARGET_OS_OSX
+    if (_recording) f.residency=g3PendingSet(f.residency);
+#endif
     f.objects=[NSMutableArray array];
     f.post=[NSMutableArray array];
     f.pages=[NSMutableArray array];
@@ -241,6 +248,17 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     }
     g3RecStats=_profile;
     _recording=YES;
+    const char *merge=getenv("DM_NVN_SUB_MERGE");
+    // nxnative can dispatch commits on rec_thread with or without holding
+    // busy cuts. Treat already recorded but uncommitted work as busy too.
+    _merge=merge && strcmp(merge,"0");
+    g3MergeEnabled=_merge;
+    g_q4=_queue;
+    g_rx_ev=_progress;
+    g_rx_seq=g_rx_queued=g_rx_need_fence=g_sub_cmt=0;
+    g3Buffers=g3Commits=g3Held=0;
+    _arena.resident=g3PendingSet(_arena.resident);
+    _visibilityPool.resident=_arena.resident;
     _vertex=rec_table(_vertex);
     _fragment=rec_table(_fragment);
     return YES;
@@ -352,9 +370,11 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _active.page=_active.offset=_active.encoders=0;
     _active.queryLo=UINT64_MAX;
     _active.queryHi=0;
+#if !TARGET_OS_OSX
     [_active.commands useResidencySet:_active.residency];
-#if TARGET_OS_OSX
-    [_active.commands useResidencySet:_arena.resident];
+#else
+    [_active.commands useResidencySet:g3RealSet(_active.residency)];
+    [_active.commands useResidencySet:g3RealSet(_arena.resident)];
     if (_recording) {
         g_rx_cb=_active.commands;
         _record=(id)[DmRecCB new];
@@ -445,21 +465,25 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         _cut.draws+draws-_cut.start<(unsigned)n) return 0;
     G3Cut future=_cut;
     future.draws+=draws;
-    return g3CutReady(&future) && _progress.signaledValue>=_committed ? (unsigned)n : 0;
+    return g3CutReady(&future) && (_recording ? !rx_work_pending() : _progress.signaledValue>=_committed) ? (unsigned)n : 0;
 }
 - (BOOL)cutAfterEncoder {
     if (!_active || !g3CutReady(&_cut)) return YES;
     int limit=cut_busy_limit();
     _cut.start=_cut.draws;
-    if (!_cut.copy && limit>0 && _committed-_progress.signaledValue>=(unsigned)limit) return YES;
+    if (!_merge && !_cut.copy && limit>0) {
+        uint64_t pending=_recording ? atomic_load_explicit(&g_rx_queued,memory_order_acquire)+rx_inflight()
+                                    : _committed-_progress.signaledValue;
+        if (pending>=(unsigned)limit) return YES;
+    }
+    BOOL forceCopy=_cut.copy;
     _cut.copy=0;
     G3Flight *f=_active;
     id<MTL4CommandBuffer> next=[_device newCommandBuffer];
     if (!next) return NO;
-    if (_recording && !g3RecordFinish(NULL)) return NO;
     [f.residency commit];
     [_arena.resident commit];
-    [f.commands endCommandBuffer];
+    if (!_recording) [f.commands endCommandBuffer];
     [f.objects addObject:f.commands];
     MTL4CommitOptions *opt=[MTL4CommitOptions new];
     [opt addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
@@ -473,20 +497,23 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
             if (_onFailure) _onFailure(feedback.error);
         }
     }];
-    id<MTL4CommandBuffer> batch[]={f.commands};
-    [_queue commit:batch count:1 options:opt];
-    [_queue signalEvent:_progress value:++_committed];
+    if (_recording) {
+        g3RecordSegment(_record,opt,forceCopy,next,f.allocator,f.residency,_arena.resident);
+    } else {
+        id<MTL4CommandBuffer> batch[]={f.commands};
+        [_queue commit:batch count:1 options:opt];
+        [_queue signalEvent:_progress value:++_committed];
+        [next beginCommandBufferWithAllocator:f.allocator];
+        [next useResidencySet:f.residency];
+        [next useResidencySet:_arena.resident];
+    }
     if (g3ProfileDevice) ++g_seg;
     if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[G3Segment]; }
     f.encoders=0;
     f.commands=next;
-    [next beginCommandBufferWithAllocator:f.allocator];
-    [next useResidencySet:f.residency];
-    [next useResidencySet:_arena.resident];
     if (_recording) {
         // A real cut changes command-buffer identity, a busy skip does not.
         // Clients may retain the previous handle to distinguish these cases.
-        g_rx_cb=next;
         _record=(id)[DmRecCB new];
     }
     return YES;
@@ -500,9 +527,6 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error {
     if (_active) {
         G3Flight *f=_active;
-#if TARGET_OS_OSX
-        if (_recording && !g3RecordFinish(error)) return NO;
-#endif
         _active=nil;
         uint64_t sequence=f.fence;
         G3Timeline *timeline=_timeline;
@@ -521,7 +545,6 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         [_arena.resident commit];
 #endif
         [f.residency commit];
-        [f.commands endCommandBuffer];
         MTL4CommitOptions *options=[MTL4CommitOptions new];
         // The callback owns only the immutable sequence, never the recyclable slot.
         [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
@@ -536,11 +559,25 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
                 if (_onFailure) _onFailure(feedback.error);
             }
         }];
-        id<MTL4CommandBuffer> batch[]={f.commands};
-        [_queue commit:batch count:1 options:options];
+#if TARGET_OS_OSX
+        if (_recording) {
+            if (!g3RecordTerminal(_record,options,sequence)) {
+                NSError *failure=[NSError errorWithDomain:@"G3Record" code:2
+                    userInfo:@{NSLocalizedDescriptionKey:@"Metal 4 segment encoding failed"}];
+                [timeline fail:failure];
+                if (error) *error=failure;
+                return NO;
+            }
+        } else
+#endif
+        {
+            [f.commands endCommandBuffer];
+            id<MTL4CommandBuffer> batch[]={f.commands};
+            [_queue commit:batch count:1 options:options];
+        }
         [_queue signalEvent:timeline.signal value:sequence];
 #if TARGET_OS_OSX
-        [_queue signalEvent:_progress value:++_committed];
+        if (!_recording) [_queue signalEvent:_progress value:++_committed];
         if (g3ProfileDevice) ++g_seg;
 #endif
         ++_issued;
@@ -610,6 +647,8 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         g_rx_enc=nil;
         g_rx_cb=nil;
         g3RecFailed=false;
+        g_q4=nil;
+        g_rx_ev=nil;
         atomic_store(&g3RecordClaimed,false);
     }
     if (_arenaInitialized) pthread_mutex_destroy(&_arena.lock);
@@ -990,14 +1029,26 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 
 - (void)profileFrame {
     if (!_profile || ++_frames%60) return;
+    uint64_t commits=atomic_exchange(&_commits,0);
+#if TARGET_OS_OSX
+    uint64_t buffers=0,held=0;
+    if (_recording) {
+        os_unfair_lock_lock(&g_res_commit_mu);
+        commits=g3Commits; buffers=g3Buffers; held=g3Held;
+        g3Commits=g3Buffers=g3Held=0;
+        os_unfair_lock_unlock(&g_res_commit_mu);
+    }
+#endif
     printf("Metal 4 replay at %u (60 outputs): GPU %.2f ms, worker wait %.2f ms, %.1f passes, %.1f commits, %.1f MiB shared, %.1f MiB staged per output\n",
         _frames,atomic_exchange(&_gpu,0)/6e7,atomic_exchange(&_wait,0)/6e7,
-        atomic_exchange(&_passes,0)/60.,atomic_exchange(&_commits,0)/60.,
+        atomic_exchange(&_passes,0)/60.,commits/60.,
         atomic_exchange(&_shared,0)/62914560.,atomic_exchange(&_copied,0)/62914560.);
     static const char *labels[]={"target","dispatch","upload","hazard","readback","query","submit","present",
                                  "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","compute","segment","longpass"};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
 #if TARGET_OS_OSX
+    if (_merge) printf("Metal 4 batches at %u: %.2f buffers, %.2f commits, %.2f saved, %.2f held per output\n",
+        _frames,buffers/60.,commits/60.,(buffers-commits)/60.,held/60.);
     if (_recording) printf("Metal 4 record at %u: %.1f calls, %.3f ms encode CPU, %.3f ms drain, %.1f drains, %.2f backpressure stalls per output\n",
         _frames,atomic_exchange(&g3RecCalls,0)/60.,atomic_exchange(&g3RecCPU,0)/6e7,
         atomic_exchange(&g3RecWait,0)/6e7,atomic_exchange(&g3RecDrains,0)/60.,

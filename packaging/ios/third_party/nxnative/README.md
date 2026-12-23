@@ -148,7 +148,7 @@ The slices below are byte-exact, with inclusive line numbers.
 | rec_types.inc | 86–101, 105–121, 130–131 |
 | rec_exec.inc | 242–243, 245, 249, 273–274 |
 | rec_calls.inc | 277–334, 336–337, 339, 343–346 |
-| rec_worker.inc | 348–350, 352–354, 363–366 |
+| rec_worker.inc | 348–350, 352–366 |
 | rec_blocks.inc | 369–375, 377–390 |
 | rec_producer.inc | 391–416 |
 | rec_proxy.inc | 444–539, 542–544, 548–553 |
@@ -163,11 +163,50 @@ whole-texture copies and ordered residency binding.
 
 Only the main replay owns the single producer. Its two reusable argument
 tables outlive the worker's last call. Short-lived tables keep the upstream
-retaining path. GNM keeps ownership of the actual command buffers and names
-its own residency sets. Both segment and final commits wait for recorded
-Metal calls. The producer still ends and submits the real command buffer
-and signals the ordered timeline. Queue-level merging, held submissions,
-deferred signals, and the NVN commit feedback format are omitted. GNM
-predicates, EOP writes, external VideoOut and per-generation retirement
-depend on those queue boundaries. The runtime never sends a recording
-stand-in to a real queue.
+retaining path.
+
+## Queue submission on macOS
+
+The following slices are from the same pinned MIT sources. The worker
+also includes the upstream idle flush loop in lines 355–362.
+
+| File | Source | Lines |
+| --- | --- | --- |
+| rec_note.inc | nvn_rec.h | 123–128 |
+| rx_types.inc | nvn_rec.h | 149–153, 156–157 |
+| rx_progress.inc | nvn_rec.h | 165–166, 172–176, 183–188 |
+| rx_pending.inc | nvn_rec.h | 193–194 |
+| rx_commit.inc | nvn_rec.h | 205–207 |
+| rx_retire.inc | nvn_rec.h | 230–232, 240–241 |
+| rx_ready.inc | nvn_rec.h | 250–260 |
+| rx_end.inc | nvn_rec.h | 275–277, 340, 342 |
+| rx_submit.inc | nvn_rec.h | 555–560 |
+| rx_res_op.inc | nvn_mtl.m | 247, 249 |
+| rx_res_put.inc | nvn_mtl.m | 562–565 |
+| rx_res_apply.inc | nvn_mtl.m | 1036–1037 |
+| rx_res_drop.inc | nvn_mtl.m | 1052 |
+| rx_seal.inc | nvn_rec.h | 211–212 |
+| rx_cut.inc | nvn_rec.h | 189–192 |
+
+`MetalBatches.h` and `MetalRecord.h` retain the original 48-buffer
+limit, shared event progress check, immediate copy cuts, FIFO, timed idle
+flush and RO_NOTE handoff. The application owns one Metal 4 queue progress
+event per replay. Only intermediate command buffers from the same guest
+generation can wait in the batch. The final command buffer forces submission.
+The producer waits for a note confirming entry into the Metal queue before
+signalling the generation or allowing scanout. It drains the worker at teardown.
+
+Mac sets have separate operation vectors using the original res_q_put.
+Each set has one producer. Its vector can be reused after the operation
+references are released. The real residency changes and queue submission
+share the upstream commit lock. A fresh command buffer begins on the
+encoding worker after its predecessor ends, preserving allocator order.
+
+One physical commit supplies one GPU feedback span. Intermediate segments
+have no PM4 completion effects, so the last member's options handle errors
+and timing for the whole batch. The GNM timeline retains guest notifications,
+queries, writeback, residency and resource retirement. The NVN uniform copy
+queue, stamp-based division of GPU time and cross-generation signal deferral
+are not used. With DM_NVN_SUB_MERGE=0 the producer accounts for queued work
+as well as GPU progress before making a cut. DM_NVN_SUB_MERGE=1 enables
+the full busy segment policy for comparisons.

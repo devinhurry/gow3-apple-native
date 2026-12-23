@@ -138,6 +138,14 @@ def measurement_is_complete(result, anchor):
         return False
     if result.get("encode_thread") == 1 and not recorded:
         return False
+    batches = result.get("submission_batches") or {}
+    batch_frames = batches.get("frames", [])
+    if batch_frames and not covers(batch_frames):
+        return False
+    if result.get("sub_merge") == 1 and not batch_frames:
+        return False
+    if result.get("sub_merge") == 0 and (batch_frames or batches.get("observed_frames")):
+        return False
     return bool(result.get("valid_window") and covers(replay.get("frames", [])) and
                 covers(replay.get("geometry_frames", [])) and replay.get("missing_gpu_feedback_samples") == 0 and
                 result.get("gnm_cpu_ms_per_job") is not None and covers(texture.get("frames", [])) and
@@ -206,6 +214,9 @@ def segment_statistics(lines, expected):
 
 RECORD = re.compile(r"^Metal 4 record at (\d+): ([\d.]+) calls, ([\d.]+) ms encode CPU, "
                     r"([\d.]+) ms drain, ([\d.]+) drains, ([\d.]+) backpressure stalls per output")
+BATCHES = re.compile(r"^Metal 4 batches at (\d+): (\d+(?:\.\d+)?) buffers, "
+                     r"(\d+(?:\.\d+)?) commits, (\d+(?:\.\d+)?) saved, "
+                     r"(\d+(?:\.\d+)?) held per output$")
 
 
 def summarize(lines, anchor=None):
@@ -220,7 +231,7 @@ def summarize(lines, anchor=None):
     replay, geometry, textures, cpu = [], [], [], []
     replay_frames, geometry_frames, texture_frames, pixel_full_frames = [], [], [], []
     wait_records = {}
-    recorded = []
+    recorded, batches, observed_batch_frames = [], [], []
     pixel_paths = set()
     previous_host = previous_cpu_frame = None
     host_count = host_seconds = host_drawn = 0.0
@@ -275,6 +286,12 @@ def summarize(lines, anchor=None):
         m = RECORD.search(line)
         if m and int(m.group(1)) in expected:
             recorded.append(tuple(map(float, m.groups())))
+        m = BATCHES.search(line)
+        if m:
+            n = int(m.group(1))
+            observed_batch_frames.append(n)
+            if n in expected:
+                batches.append((n, *map(float, m.groups()[1:])))
         m = GEOMETRY.search(line)
         if m and profile_frame - 59 >= start and profile_frame <= end:
             geometry.append((float(m.group(1)), float(m.group(2)), float(m.group(3)), int(m.group(4))))
@@ -349,6 +366,11 @@ def summarize(lines, anchor=None):
             "encoding": {"frames": [int(r[0]) for r in recorded],
                          **{key: mean(r[i] for r in recorded) for i, key in enumerate((
                              "calls", "cpu_ms", "drain_ms", "drains", "backpressure_stalls"), 1)}},
+            "submission_batches": {"frames": [r[0] for r in batches],
+                                   "observed_frames": observed_batch_frames,
+                                   **{key: mean(r[i] for r in batches) for i, key in enumerate((
+                                       "buffers_per_output", "commits_per_output", "saved_per_output",
+                                       "held_per_output"), 1)}},
             "gnm_cpu_ms_per_job": mean(cpu), "gnm_cpu_windows": len(cpu),
             "sampled_texture_cache": texture, "input_acknowledgements": pads,
             "failures_entire_log": failures, "mobile_result": mobile_result,
@@ -529,6 +551,8 @@ def run(args):
         env['G3_MAC_WINDOW'] = '1'
     if args.encode_thread is not None:
         env["DM_NVN_ENC_THREAD"] = str(args.encode_thread)
+    if args.sub_merge is not None:
+        env["DM_NVN_SUB_MERGE"] = str(args.sub_merge)
     if args.cut_busy is not None:
         env['DM_NVN_CUT_BUSY'] = str(args.cut_busy)
     if args.pass_split is not None:
@@ -620,8 +644,10 @@ def run(args):
                 event["deviation_from_reference"] = event["actual"] - event["reference_frame"]
     result.update({"credits_movie": args.credits_movie, "rom_bytes": rom.stat().st_size, "run_note": args.note,
                    "gpu_encoder_sample_period": args.gpu_every, "encode_thread": args.encode_thread,
+                   "sub_merge": args.sub_merge,
                    "diagnostic": bool(args.gpu_every or args.capture_missing or args.cut_busy is not None
-                                      or args.pass_split is not None or args.encode_thread is not None),
+                                      or args.pass_split is not None or args.encode_thread is not None
+                                      or args.sub_merge is not None),
                    "capture_missing": args.capture_missing, "single_sample": args.single_sample,
                    "window_requested": args.window, "cut_busy": args.cut_busy, "pass_split": args.pass_split,
                    "process_exit_code": proc.returncode, "controller_failure": reason,
@@ -676,6 +702,8 @@ def main(argv=None):
     live.add_argument("--note", default="", help="describe this change in the local FPS ledger")
     live.add_argument("--encode-thread", type=int, choices=(0, 1),
                       help="override nxnative encoder worker for a same-binary comparison")
+    live.add_argument("--sub-merge", type=int, choices=(0, 1),
+                      help="override nxnative submission merging for a same-binary comparison")
     live.add_argument("--gpu-every", type=int, default=0,
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
     live.add_argument("--window", action="store_true",

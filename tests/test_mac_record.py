@@ -62,34 +62,37 @@ class MacRecord(unittest.TestCase):
             subprocess.run([
                 "xcrun", "--sdk", "macosx", "clang", "-arch", "arm64",
                 "-mmacosx-version-min=26.0", "-fobjc-arc", "-fblocks",
-                "-Wall", "-Wextra", "-Werror", "-I", IOS,
+                "-Wall", "-Wextra", "-Werror", "-DG3_RECORD_TEST", "-I", IOS,
                 ROOT / "tests/mac_record.m", IOS / "MetalReplay.m", IOS / "Timeline.m",
                 "-framework", "Foundation", "-framework", "Metal", "-o", binary,
             ], cwd=ROOT, check=True, timeout=60)
 
             snapshots = []
-            for mode in ("0", "1"):
-                output = tmp / f"output-{mode}.bin"
+            for mode, merge in (("0", "0"), ("0", "1"), ("1", "0"), ("1", "1")):
+                output = tmp / f"output-{mode}-{merge}.bin"
                 env = os.environ.copy()
+                env["G3_METAL_STATS"] = "1"
                 env["DM_NVN_ENC_THREAD"] = mode
-                env["DM_NVN_CUT"] = "64"
+                env["DM_NVN_SUB_MERGE"] = merge
+                env["DM_NVN_CUT"] = "16"
                 env["DM_NVN_CUT_BUSY"] = "1"
                 # This test measures results, not the optional GPU diagnostics.
                 env.pop("DM_NVN_GPUPROF", None)
-                result = subprocess.run([binary, library, output, mode], cwd=ROOT,
+                result = subprocess.run([binary, library, output, mode, merge], cwd=ROOT,
                                         env=env, text=True, capture_output=True, timeout=45)
                 if result.returncode == 77:
                     self.skipTest(result.stderr.strip() or "Metal 4 device unavailable")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn(f"PASS: Metal 4 record mode={mode}", result.stdout)
+                self.assertIn(f"PASS: Metal 4 record mode={mode} merge={merge}", result.stdout)
                 self.assertTrue(output.is_file(), result.stdout + result.stderr)
                 snapshots.append(output.read_bytes())
                 print(result.stdout, end="")
                 if result.stderr:
                     print(result.stderr, end="", file=sys.stderr)
             self.assertGreater(len(snapshots[0]), 1_000_000)
-            self.assertEqual(snapshots[0], snapshots[1],
-                             "synchronous and recorded GPU bytes differ")
+            for actual in snapshots[1:]:
+                self.assertEqual(snapshots[0], actual,
+                                 "synchronous, recorded, or merged GPU bytes differ")
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ static __attribute__((noreturn,format(printf,1,2))) void g3RecordFatal(const cha
 #undef MLOG
 
 // The PS4 queue owns the real command buffer, allocator, events and feedback.
-// A drain hands the buffer back, leaving the thread and block pool reusable.
+// A terminal note follows each real submission. Only teardown drains the worker.
 static _Atomic int g_rx_drain, g_rx_held;
 static _Atomic bool g3RecordClaimed;
 static bool g3RecFailed, g3RecStats;
@@ -29,7 +29,10 @@ static unsigned g3AllocatedBlocks;
 enum { G3MaxBlocks=16, G3DispatchThreads=0x10000, G3CopyAll };
 static _Atomic uint64_t g3RecCPU, g3RecWait, g3RecCalls, g3RecDrains, g3RecStalls;
 
+#include "MetalBatches.h"
 #include "third_party/nxnative/dm/gfx/nvn/rec_exec.inc"
+#include "third_party/nxnative/dm/gfx/nvn/rx_ready.inc"
+#include "third_party/nxnative/dm/gfx/nvn/rx_end.inc"
     case G3CopyAll:
         [(id<MTL4ComputeCommandEncoder>)e copyFromTexture:rec_id(a[0]) toTexture:rec_id(a[1])];
         break;
@@ -37,9 +40,6 @@ static _Atomic uint64_t g3RecCPU, g3RecWait, g3RecCalls, g3RecDrains, g3RecStall
         [(id<MTL4ComputeCommandEncoder>)e dispatchThreads:MTLSizeMake(a[0],a[1],a[2])
             threadsPerThreadgroup:MTLSizeMake(a[3],a[4],a[5])];
         break;
-    case RO_END:
-        [(id<MTL4CommandEncoder>)e endEncoding];
-        g_rx_enc=nil;
 #include "third_party/nxnative/dm/gfx/nvn/rec_calls.inc"
 
 static inline void g3ExecuteRecorded(const rec_t *r) {
@@ -71,6 +71,54 @@ static inline void g3ExecuteRecorded(const rec_t *r) {
 #undef ws_t0
 #undef ws_on
 #include "third_party/nxnative/dm/gfx/nvn/rec_proxy.inc"
+// Keep NVN's recorded RO_COMMIT path. GNM's synchronous path lives in
+// MetalReplay and retains the queue's original feedback and fence ownership.
+#define ubc_head() 0
+#include "third_party/nxnative/dm/gfx/nvn/rx_submit.inc"
+    MDIE("expected a Metal 4 command buffer stand-in");
+}
+#undef ubc_head
+
+static void g3RecordClose(id proxy,MTL4CommitOptions *options,int mode) {
+    rec_cb_block(proxy,^(id<MTL4CommandBuffer> cb) {
+        if (!cb || g_rx_enc) g3RecFailed=true;
+        if (!g_rx_enc) [cb endCommandBuffer];
+    });
+    rec_commit(proxy,options,mode);
+}
+
+static void g3RecordSegment(id proxy,MTL4CommitOptions *options,BOOL copy,
+                            id<MTL4CommandBuffer> next,id<MTL4CommandAllocator> allocator,
+                            id<MTLResidencySet> set,id<MTLResidencySet> arena) {
+    g3RecordClose(proxy,options,copy ? REC_CMT_NOW : REC_CMT_SEG);
+    rec_publish();
+    // Successive buffers share a Metal allocator. It cannot begin the next
+    // buffer on the producer while rec_thread is still ending the last one.
+    rec_cb_block(proxy,^(id<MTL4CommandBuffer> unused) {
+        (void)unused;
+        g_rx_cb=next;
+        [next beginCommandBufferWithAllocator:allocator];
+        os_unfair_lock_lock(&g_res_commit_mu);
+        [next useResidencySet:g3RealSet(set)];
+        [next useResidencySet:g3RealSet(arena)];
+        os_unfair_lock_unlock(&g_res_commit_mu);
+    });
+}
+
+static BOOL g3RecordTerminal(id proxy,MTL4CommitOptions *options,uint64_t sequence) {
+    g3RecordClose(proxy,options,REC_CMT_NOW);
+    // nxnative sub_commit_wait. Wait for actual submission before the
+    // producer signals the guest timeline or another queue reads this frame.
+    rec_t *r=rec_put(RO_NOTE,0);
+    r->a[0]=(uintptr_t)&g_sub_cmt;
+    r->a[1]=sequence;
+    uint64_t start=g3RecStats ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+    rec_publish();
+    rec_note_wait(&g_sub_cmt,sequence);
+    if (g3RecStats) { ++g3RecDrains; g3RecWait+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start; }
+    return !g3RecFailed;
+}
+
 #undef MDIE
 
 // The PS4 depth conversion uses exact grids, including partial edge groups.
@@ -88,15 +136,6 @@ static inline void g3ExecuteRecorded(const rec_t *r) {
 
 @implementation DmRecCB (G3Residency)
 - (void)useResidencySet:(id<MTLResidencySet>)set {
-    rec_cb_block(self,^(id<MTL4CommandBuffer> cb) { [cb useResidencySet:set]; });
+    rec_cb_block(self,^(id<MTL4CommandBuffer> cb) { [cb useResidencySet:g3RealSet(set)]; });
 }
 @end
-
-static BOOL g3RecordFinish(NSError **error) {
-    rec_drain();
-    g_rx_cb=nil;
-    if (!g3RecFailed && !g_rx_enc) return YES;
-    if (error) *error=[NSError errorWithDomain:@"G3Record" code:1
-        userInfo:@{NSLocalizedDescriptionKey:@"Metal 4 encoder creation failed or encoder still open"}];
-    return NO;
-}

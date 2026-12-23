@@ -9,10 +9,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdbool.h>
 
-enum { Pixels=64, Dispatches=2053, Stride=256, RenderSlots=5 };
+extern bool g3TestPublished(uint64_t *buffers,uint64_t *held);
+
+enum { Pixels=64, DrawsPerSegment=16, Segments=Pixels/DrawsPerSegment,
+       Dispatches=2053, Stride=256, RenderSlots=5 };
 static _Atomic unsigned gStops, gTimedOut, gCompleted[2];
-static id<MTLSharedEvent> gGate;
+static id<MTLSharedEvent> gGate, gTailGate;
 static dispatch_source_t gWatchdog;
 
 // This fixture does not use guest addresses or map game memory.
@@ -28,6 +32,7 @@ void gow3_ios_post_stop(const char *reason) {
 
 static void releaseGate(void) {
     if (gGate) gGate.signaledValue=1;
+    if (gTailGate) gTailGate.signaledValue=1;
     if (gWatchdog) dispatch_source_cancel(gWatchdog);
 }
 #define CHECK(x) do { if (!(x)) { \
@@ -140,7 +145,7 @@ static BOOL prepareCompute(G3RecordCase *c,id<MTL4ComputeCommandEncoder> encoder
                            id<MTLComputePipelineState> pipeline) {
     CHECK(encoder);
     orderedCompute(encoder);
-    [c.replay.fragment setTexture:c.image.gpuResourceID atIndex:0];
+    [c.replay.fragment setTexture:c.duplicate.gpuResourceID atIndex:0];
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:c.replay.fragment];
     return YES;
@@ -193,54 +198,79 @@ static BOOL readCase(G3RecordCase *c,NSMutableData *snapshot) {
 }
 
 static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
-                     id<MTLComputePipelineState> compute,BOOL recording,NSString *outputPath) {
+                     id<MTLComputePipelineState> compute,BOOL recording,BOOL merge,
+                     NSString *outputPath) {
     NSError *error=nil;
     G3RecordCase *a=makeCase(device,0x12340000u,recording);
     // The original recorder admits one producer. A second independent replay
     // must stay synchronous and must not disturb the first replay's records.
     G3RecordCase *b=makeCase(device,0x98760000u,NO);
     gGate=[device newSharedEvent];
-    CHECK(a && b && gGate && render && compute);
+    gTailGate=[device newSharedEvent];
+    id<MTLSharedEvent> markerA=[device newSharedEvent],markerB=[device newSharedEvent];
+    dispatch_semaphore_t completionA=dispatch_semaphore_create(0);
+    dispatch_semaphore_t completionB=dispatch_semaphore_create(0);
+    CHECK(a && b && gGate && gTailGate && markerA && markerB && completionA && completionB && render && compute);
     gWatchdog=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,
                                       dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0));
     CHECK(gWatchdog);
-    dispatch_source_set_timer(gWatchdog,dispatch_time(DISPATCH_TIME_NOW,12*NSEC_PER_SEC),
+    dispatch_source_set_timer(gWatchdog,dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_SEC),
                               DISPATCH_TIME_FOREVER,0);
     dispatch_source_set_event_handler(gWatchdog,^{
         atomic_store(&gTimedOut,1);
         gGate.signaledValue=1;
+        gTailGate.signaledValue=1;
     });
     dispatch_resume(gWatchdog);
     [a.queue waitForEvent:gGate value:1];
     [b.queue waitForEvent:gGate value:1];
     CHECK(beginCase(a) && beginCase(b));
 
-    // Reuse and then mutate one descriptor before the queued records drain.
-    // Each encoder must use the attachment it was given at creation time.
+    // Reuse the descriptor across both queues and mutate it after creation.
+    // Every pass after the first loads pixels produced by earlier segments.
     MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
-    pass.colorAttachments[0].texture=a.image;
-    pass.colorAttachments[0].loadAction=MTLLoadActionClear;
-    pass.colorAttachments[0].storeAction=MTLStoreActionStore;
-    id<MTL4RenderCommandEncoder> ar=[a.replay.commands renderCommandEncoderWithDescriptor:pass];
-    pass.colorAttachments[0].texture=b.image;
-    id<MTL4RenderCommandEncoder> br=[b.replay.commands renderCommandEncoderWithDescriptor:pass];
-    pass.colorAttachments[0].texture=a.untouched;
-    pass.colorAttachments[0].clearColor=MTLClearColorMake(1,0,1,1);
-    CHECK(prepareRender(a,ar,render) && prepareRender(b,br,render));
-    for (unsigned p=0;p<Pixels;p++) { oneDraw(a,ar,p); oneDraw(b,br,p); }
-    [ar endEncoding];
-    [br endEncoding];
-    [a.replay encoded:@[a.inputs,a.image,a.untouched,a.replay.vertex,a.replay.fragment,render]];
-    [b.replay encoded:@[b.inputs,b.image,b.untouched,b.replay.vertex,b.replay.fragment,render]];
+    [a.replay onCompletion:^BOOL{
+        atomic_fetch_add(&gCompleted[0],1);
+        dispatch_semaphore_signal(completionA);
+        return YES;
+    }];
+    for (unsigned segment=0;segment<Segments;segment++) {
+        pass.colorAttachments[0].texture=a.image;
+        pass.colorAttachments[0].loadAction=segment ? MTLLoadActionLoad : MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+        pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0);
+        id<MTL4RenderCommandEncoder> ar=[a.replay.commands renderCommandEncoderWithDescriptor:pass];
+        pass.colorAttachments[0].texture=b.image;
+        id<MTL4RenderCommandEncoder> br=[b.replay.commands renderCommandEncoderWithDescriptor:pass];
+        pass.colorAttachments[0].texture=a.untouched;
+        pass.colorAttachments[0].clearColor=MTLClearColorMake(1,0,1,1);
+        CHECK(prepareRender(a,ar,render) && prepareRender(b,br,render));
+        unsigned first=segment*DrawsPerSegment;
+        for (unsigned p=first;p<first+DrawsPerSegment;p++) { oneDraw(a,ar,p); oneDraw(b,br,p); }
+        [ar endEncoding];
+        [br endEncoding];
+        [a.replay encoded:@[a.inputs,a.image,a.untouched,a.replay.vertex,a.replay.fragment,render]];
+        [b.replay encoded:@[b.inputs,b.image,b.untouched,b.replay.vertex,b.replay.fragment,render]];
 
-    // Real segment boundaries must also drain partial record blocks. They
-    // keep the generation's arena and never publish completion on a cut.
-    id<MTL4CommandBuffer> first=a.replay.commands;
-    [a.replay onCompletion:^BOOL{ atomic_fetch_add(&gCompleted[0],1); return YES; }];
-    [a.replay breakPass:G3Target draws:Pixels];
-    CHECK([a.replay cutAfterEncoder] && a.replay.commands!=first);
-    CHECK(!atomic_load(&gCompleted[0]));
-    id<MTL4CommandBuffer> second=a.replay.commands;
+        // A busy GPU suppresses later cuts except in the merged recording
+        // mode, where each threshold must start a new real buffer.
+        id<MTL4CommandBuffer> before=a.replay.commands;
+        [a.replay breakPass:G3Target draws:DrawsPerSegment];
+        CHECK([a.replay cutAfterEncoder]);
+        BOOL expectCut=segment==0 || (recording && merge);
+        CHECK((a.replay.commands!=before)==expectCut);
+        CHECK(!atomic_load(&gCompleted[0]));
+    }
+    if (recording) {
+        // Neither the GPU nor the producer can advance. The encoder worker
+        // must deliver even its last held segment without a submit or drain.
+        uint64_t buffers=0,held=0;
+        uint64_t until=dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC);
+        while (!g3TestPublished(&buffers,&held) && dispatch_time(DISPATCH_TIME_NOW,0)<until)
+            [NSThread sleepForTimeInterval:0.001];
+        CHECK(buffers==(merge ? Pixels/DrawsPerSegment : 1));
+        CHECK((held>0)==merge && !gGate.signaledValue && !atomic_load(&gCompleted[0]));
+    }
     for (G3RecordCase *c in @[a,b]) {
         id<MTL4ComputeCommandEncoder> copy=[c.replay.commands computeCommandEncoder];
         CHECK(copy);
@@ -257,34 +287,53 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     for (unsigned i=0;i<Dispatches;i++) { oneDispatch(a,ac,i); oneDispatch(b,bc,i); }
     [ac endEncoding];
     [bc endEncoding];
-    [a.replay encoded:@[a.inputs,a.output,a.image,a.replay.fragment,compute]];
-    [b.replay encoded:@[b.inputs,b.output,b.image,b.replay.fragment,compute]];
-    // The GPU is still held at the gate. The busy limit suppresses this cut.
-    [a.replay breakPass:G3Target draws:Pixels];
-    CHECK([a.replay cutAfterEncoder] && a.replay.commands==second);
-    [b.replay onCompletion:^BOOL{ atomic_fetch_add(&gCompleted[1],1); return YES; }];
+    [a.replay encoded:@[a.inputs,a.output,a.duplicate,a.replay.fragment,compute]];
+    [b.replay encoded:@[b.inputs,b.output,b.duplicate,b.replay.fragment,compute]];
+    [b.replay onCompletion:^BOOL{
+        atomic_fetch_add(&gCompleted[1],1);
+        dispatch_semaphore_signal(completionB);
+        return YES;
+    }];
     CHECK([a.replay submit:NO error:&error]);
     CHECK([b.replay submit:NO error:&error]);
     CHECK(!a.replay.commands && !b.replay.commands);
     CHECK(!atomic_load(&gCompleted[0]) && !atomic_load(&gCompleted[1]));
     CHECK(((const uint8_t *)a.output.contents)[0]==0xcd && ((const uint8_t *)b.output.contents)[0]==0xcd);
     CHECK(!atomic_load(&gTimedOut));
+    // Markers and a second gate come after submit returns. Any late segment
+    // or completion signal is stuck behind the second gate, exposing a submit
+    // that returned before its work entered the queue.
+    [a.queue signalEvent:markerA value:1];
+    [b.queue signalEvent:markerB value:1];
+    [a.queue waitForEvent:gTailGate value:1];
+    [b.queue waitForEvent:gTailGate value:1];
     gGate.signaledValue=1;
-    CHECK([a.replay submit:YES error:&error] && [b.replay submit:YES error:&error]);
+    CHECK(dispatch_semaphore_wait(completionA,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))==0);
+    CHECK(dispatch_semaphore_wait(completionB,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))==0);
+    // The markers themselves must have passed while the tail gates are shut.
+    uint64_t deadline=dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC);
+    while ((!markerA.signaledValue || !markerB.signaledValue) && dispatch_time(DISPATCH_TIME_NOW,0)<deadline)
+        [NSThread sleepForTimeInterval:0.001];
+    CHECK(markerA.signaledValue==1 && markerB.signaledValue==1);
     CHECK(atomic_load(&gCompleted[0])==1 && atomic_load(&gCompleted[1])==1);
     CHECK(!atomic_load(&gTimedOut) && !atomic_load(&gStops));
     NSMutableData *snapshot=[NSMutableData data];
     CHECK(readCase(a,snapshot) && readCase(b,snapshot));
     CHECK([snapshot writeToFile:outputPath atomically:YES]);
+    CHECK(!atomic_load(&gTimedOut));
+    gTailGate.signaledValue=1;
+    CHECK([a.replay submit:YES error:&error] && [b.replay submit:YES error:&error]);
+    CHECK(atomic_load(&gCompleted[0])==1 && atomic_load(&gCompleted[1])==1);
     releaseGate();
-    printf("PASS: Metal 4 record mode=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",
-           recording,Pixels,Dispatches,(unsigned long)snapshot.length);
+    printf("PASS: Metal 4 record mode=%d merge=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",
+           recording,merge,Pixels,Dispatches,(unsigned long)snapshot.length);
     return YES;
 }
 
 int main(int argc,const char **argv) {
     @autoreleasepool {
-        if (argc!=4 || (strcmp(argv[3],"0") && strcmp(argv[3],"1"))) return 2;
+        if (argc!=5 || (strcmp(argv[3],"0") && strcmp(argv[3],"1")) ||
+            (strcmp(argv[4],"0") && strcmp(argv[4],"1"))) return 2;
         id<MTLDevice> device=MTLCreateSystemDefaultDevice();
         if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
             fprintf(stderr,"A Metal 4 device is required\n"); return 77;
@@ -309,6 +358,6 @@ int main(int argc,const char **argv) {
             fprintf(stderr,"Metal 4 pipeline: %s\n",error.description.UTF8String ?: "unknown error");
             return 1;
         }
-        return exercise(device,rp,cp,argv[3][0]=='1',@(argv[2])) ? 0 : 1;
+        return exercise(device,rp,cp,argv[3][0]=='1',argv[4][0]=='1',@(argv[2])) ? 0 : 1;
     }
 }

@@ -212,12 +212,14 @@ class Inputs(unittest.TestCase):
         with mock.patch.dict(battle.os.environ, {"GOW3_PAD_REPLAY": "/outside/pad",
                                                   "G3_CAPTURE_MISSING": "/outside/shaders",
                                                   "PS4_GNM_TEX_CACHE_MB": "1",
-                                                  "DM_NVN_PASS_SPLIT": "777"}):
+                                                  "DM_NVN_PASS_SPLIT": "777",
+                                                  "DM_NVN_SUB_MERGE": "1"}):
             env = battle.benchmark_environment(Path("/run/User"), Path("/run"))
         self.assertNotIn("GOW3_PAD_REPLAY", env)
         self.assertNotIn("G3_CAPTURE_MISSING", env)
         self.assertNotIn("PS4_GNM_TEX_CACHE_MB", env)
         self.assertNotIn("DM_NVN_PASS_SPLIT", env)
+        self.assertNotIn("DM_NVN_SUB_MERGE", env)
         self.assertEqual(env["G3_CAPTURE_INTERVAL"], "0")
         self.assertEqual(env["TMPDIR"], "/run")
 
@@ -227,6 +229,81 @@ class Inputs(unittest.TestCase):
         result = battle.summarize([record.format(n) for n in (3720, 3840, 4440, 4500)], 3101)
         self.assertEqual(result["encoding"]["frames"], [3840, 4440])
         self.assertEqual(result["encoding"]["cpu_ms"], 3.123)
+
+    def test_submission_batches_observation_and_window_filter(self):
+        line = ("Metal 4 batches at {}: {} buffers, {} commits, {} saved, {} held per output")
+        result = battle.summarize([
+            line.format(3720, 99, 99, 99, 99),
+            line.format(3840, "10.25", "6.80", "3.45", "4.12") + "\n",
+            line.format(4440, "20.25", "6.20", "14.05", "5.88"),
+            line.format(4500, 99, 99, 99, 99),
+            line.format(3900, 1, 1, 1, 1) + " extra",
+            line.format(3960, "1..0", 1, 1, 1),
+        ], 3101)["submission_batches"]
+        self.assertEqual(result, {"frames": [3840, 4440], "observed_frames": [3720, 3840, 4440, 4500],
+                                  "buffers_per_output": 15.25, "commits_per_output": 6.5,
+                                  "saved_per_output": 8.75, "held_per_output": 5.0})
+        empty = battle.summarize([], 3101)["submission_batches"]
+        self.assertEqual(empty["frames"], [])
+        self.assertIsNone(empty["buffers_per_output"])
+
+    def test_submission_batches_require_exact_window_and_disabled_has_no_logs(self):
+        anchor = 3101
+        frames = sorted(battle.expected_frames(anchor))
+        line = "Metal 4 batches at {}: 10.25 buffers, 6.80 commits, 3.45 saved, 4.12 held per output"
+
+        def complete(lines, mode):
+            result = battle.summarize(lines, anchor)
+            result.update({"sub_merge": mode, "valid_window": True,
+                           "replay": {"frames": frames, "geometry_frames": frames,
+                                      "missing_gpu_feedback_samples": 0},
+                           "sampled_texture_cache": {"frames": frames},
+                           "pixel_check": {"full_window_frames": frames, "outputs_compared": 60 * len(frames)},
+                           "result_waits": {"complete": True}, "gnm_cpu_ms_per_job": 1})
+            return battle.measurement_is_complete(result, anchor)
+
+        full = [line.format(n) for n in frames]
+        self.assertTrue(complete(full, 1))
+        self.assertFalse(complete([], 1))
+        self.assertFalse(complete(full[:-1], 1))
+        self.assertFalse(complete(full[:-1] + [full[0]], 1))
+        self.assertTrue(complete([], 0))
+        self.assertFalse(complete(full, 0))
+        self.assertFalse(complete([line.format(frames[0] - 60)], 0))
+        self.assertTrue(complete([], None))
+        self.assertTrue(complete(full, None))
+        self.assertFalse(complete(full[:-1], None))
+
+    def test_sub_merge_argument_and_ledger(self):
+        base = ["run", "--binary", "/binary", "--rom", "/rom", "--shaders", "/shaders",
+                "--pair", "/pair", "--bundle", "/bundle", "--run-dir", "/run"]
+        for value in (None, "0", "1"):
+            with self.subTest(value=value), mock.patch.object(battle, "run", return_value=0) as run:
+                self.assertEqual(battle.main(base + ([] if value is None else ["--sub-merge", value])), 0)
+                self.assertEqual(run.call_args.args[0].sub_merge, None if value is None else int(value))
+        for value in ("-1", "2", "invalid"):
+            with self.subTest(value=value), mock.patch.object(battle, "run") as run:
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    battle.main(base + ["--sub-merge", value])
+                run.assert_not_called()
+
+        from test_mac_battle_ledger import comparable_summary, ledger
+        baseline = comparable_summary(sub_merge=None)
+        on = comparable_summary(sub_merge=1, submission_batches={"frames": [3840],
+            "buffers_per_output": 10.25, "commits_per_output": 6.8,
+            "saved_per_output": 3.45, "held_per_output": 4.12})
+        off = comparable_summary(sub_merge=0)
+        self.assertIsNotNone(ledger.comparable_key(baseline))
+        self.assertIsNone(ledger.comparable_key(on))
+        self.assertIsNone(ledger.comparable_key(off))
+        self.assertIn("提交合并设置 1", ledger.conditions(on))
+        self.assertIn("已记录提交批次", ledger.conditions(on))
+        self.assertIn("缓冲 10.250、提交 6.800、节省 3.450、延后 4.120", ledger.waits(on))
+        self.assertIn("提交合并 0→1", ledger.changes(off, on))
+        self.assertIn("条件未全记录", ledger.changes(comparable_summary(), on))
+        rows = list(ledger.quick_rows([("first", baseline, None), ("diagnostic", on, None),
+                                       ("last", baseline, None)]))
+        self.assertEqual(rows[0][2], (0.0, "first"))
 
     def test_pass_split_argument_boundaries_and_default(self):
         base = ["run", "--binary", "/binary", "--rom", "/rom", "--shaders", "/shaders",
@@ -349,6 +426,10 @@ class Inputs(unittest.TestCase):
                             yield f"Metal 4 sampled textures at {n}: 9.0 hits, 1.0 uploads (2.00 MiB), 0.0 stale, 0.0 untracked, 0.0 evictions per output, 5.0 MiB cached\n"
                             if self.mode != "missing_wait" or n != 3840:
                                 yield f"Metal 4 result waits at {n} (count/ms per output) readback=1.0/2.00\n"
+                            if (self.mode == "merge_on" or
+                                    (self.mode == "merge_on_missing" and n != 3840) or
+                                    (self.mode == "merge_off_observed" and n == 3840)):
+                                yield f"Metal 4 batches at {n}: 10.25 buffers, 6.80 commits, 3.45 saved, 4.12 held per output\n"
                             yield f"Host frame {n}: rendered 10.00 FPS, Metal output 20.00/s, generated 0\n"
                             if self.mode != "no_pixel" and (self.mode != "missing_pixel" or n != 3840):
                                 yield f"Mac pixel check at {n}: 20 different, 60 outputs, 6.667 FPS distinct, 2.000 ms readback per output\n"
@@ -382,14 +463,16 @@ class Inputs(unittest.TestCase):
                 def kill(self):
                     self.returncode = 1
 
-            for mode in ("complete", "no_pixel", "missing_pixel", "missing_profile", "missing_wait"):
+            for mode in ("complete", "no_pixel", "missing_pixel", "missing_profile", "missing_wait",
+                         "merge_on", "merge_off", "merge_on_missing", "merge_off_observed"):
                 with self.subTest(mode=mode):
                     capture = (mode == "no_pixel")
                     single = (mode == "missing_wait")
                     split = {"no_pixel": 64, "missing_profile": 0, "missing_wait": 8192}.get(mode)
                     worker = {"no_pixel": 0, "missing_pixel": 1}.get(mode)
+                    merge = {"merge_on": 1, "merge_off": 0, "merge_on_missing": 1, "merge_off_observed": 0}.get(mode)
                     run_dir = root / ("run-" + mode)
-                    with mock.patch.dict(battle.os.environ, {"DM_NVN_PASS_SPLIT": "777"}), mock.patch.object(battle.subprocess, "Popen", side_effect=lambda *a, **kw: FakePlay(kw["cwd"], mode)) as popen:
+                    with mock.patch.dict(battle.os.environ, {"DM_NVN_PASS_SPLIT": "777", "DM_NVN_SUB_MERGE": "1"}), mock.patch.object(battle.subprocess, "Popen", side_effect=lambda *a, **kw: FakePlay(kw["cwd"], mode)) as popen:
                         with contextlib.redirect_stdout(io.StringIO()):
                             rc = battle.main(["run", "--binary", str(root / "binary"), "--rom", str(root / "rom"),
                                               "--shaders", str(root / "shaders"), "--pair", str(root / "pair"),
@@ -397,19 +480,26 @@ class Inputs(unittest.TestCase):
                                               *(["--capture-missing"] if capture else []),
                                               *(["--single-sample"] if single else []),
                                               *(["--encode-thread", str(worker)] if worker is not None else []),
+                                              *(["--sub-merge", str(merge)] if merge is not None else []),
                                               *(["--pass-split", str(split)] if split is not None else [])])
                     report = json.loads((run_dir / "summary.json").read_text())
-                    self.assertEqual(rc, 0 if mode == "complete" else 1)
-                    self.assertEqual(report["run_ok"], mode == "complete")
-                    self.assertEqual(report["measurement_complete"], mode == "complete")
+                    success = mode in ("complete", "merge_on", "merge_off")
+                    self.assertEqual(rc, 0 if success else 1)
+                    self.assertEqual(report["run_ok"], success)
+                    self.assertEqual(report["measurement_complete"], success)
                     self.assertTrue(report["reference_inputs_exact"])
                     self.assertEqual(report["inputs_skipped"], [])
                     self.assertEqual(popen.call_args.kwargs["env"]["G3_BENCH_NO_AUTO_CAPTURE"], "1")
                     self.assertEqual(popen.call_args.kwargs["env"].get("G3_CAPTURE_MISSING"), "1" if capture else None)
-                    self.assertEqual(report["diagnostic"], capture or split is not None or worker is not None)
+                    self.assertEqual(report["diagnostic"], capture or split is not None or worker is not None or merge is not None)
                     self.assertEqual(report["encode_thread"], worker)
                     self.assertEqual(popen.call_args.kwargs["env"].get("DM_NVN_ENC_THREAD"),
                                      None if worker is None else str(worker))
+                    self.assertEqual(report["sub_merge"], merge)
+                    self.assertEqual(popen.call_args.kwargs["env"].get("DM_NVN_SUB_MERGE"),
+                                     None if merge is None else str(merge))
+                    if mode == "merge_on":
+                        self.assertEqual(report["submission_batches"]["buffers_per_output"], 10.25)
                     self.assertEqual(report["pass_split"], split)
                     self.assertEqual(popen.call_args.kwargs["env"].get("DM_NVN_PASS_SPLIT"),
                                      None if split is None else str(split))

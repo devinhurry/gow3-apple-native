@@ -2,6 +2,8 @@
 
 ## 对首战最有影响的已知问题
 
+第 109、112 轮单采样为 57.42 和 57.88 FPS。按 1,320 张画面的总时间合并为 57.65 FPS，最慢的连续 60 张为 51.05 FPS。第 111 轮 2× 抗锯齿平均 51.81 FPS，最慢区间为 47.06 FPS。第 110 轮额外启用繁忙切段合批，实测 8.72 次提交/输出。保留独立线程提交，额外拆段默认关闭。上一版单采样 57.94 FPS，当前没有稳定提速证据。
+
 独立编码线程已经接入，按首次同程序开关对照，PM4 工作线程每次提交的 CPU 用时由 11.105 降至 10.298 ms。开启后每张输出另有 0.878 ms 编码线程 CPU 时间和 0.513 ms 等待编码时间。两轮帧率为 57.766 和 57.701 FPS，尚未看到稳定提速。完整数据见[逐轮记录](ios-metal4-migration.md)。
 
 第 97 轮的 6 个重负载样本中，主回放队列从头到尾的时间戳跨度均值为 18.51 ms。其中相邻提交之间未被时间戳覆盖的间隔为 1.94 ms。以 720p、单色附件、带深度、超过 120 次绘制为一组，这组的编码器时间均值为 3.52 ms，其他 55 个样本为 2.90 ms。可用 [mac_gpu_budget.py](../tools/mac_gpu_budget.py) 对同一日志重算。时序和绘制成本都需要跟踪，未覆盖的间隔不能直接当成 GPU 空闲。
@@ -21,11 +23,11 @@
 
 ## 命令调度的主要架构差异
 
-[Submit.c](../packaging/ios/Submit.c) 的 `g3_submit` 复制主命令后投递到串行队列。`process` 调用 [CommandStream.cpp](../packaging/ios/CommandStream.cpp) 的 `g3_walk`，在串行工作流中解码 PM4 和准备绘制。第 97 轮及之前还由这一工作流直接编码 Metal。第 98 轮起，[MetalRecord.h](../packaging/ios/MetalRecord.h) 接入上游独立编码线程。PM4 生产者负责读取寄存器、客体内存、准备资源、记录操作和实际提交。编码线程按顺序调用 Metal。GPU 执行、视频输出与完成回调可并行。
+[Submit.c](../packaging/ios/Submit.c) 的 `g3_submit` 复制主命令后投递到串行队列。`process` 调用 [CommandStream.cpp](../packaging/ios/CommandStream.cpp) 的 `g3_walk`，在串行工作流中解码 PM4 和准备绘制。第 97 轮及之前还由这一工作流直接编码 Metal。第 98 轮起，[MetalRecord.h](../packaging/ios/MetalRecord.h) 接入上游独立编码线程。PM4 生产者负责读取寄存器、客体内存、准备资源和记录操作。第 109 轮起，编码线程按顺序执行 Metal 调用和提交。GPU 执行、视频输出与完成回调可并行。
 
 [上游记录和编码实现](https://github.com/seedds/nxnative/blob/0c679a982d70d043a5d824ca625557f18e237d4c/dm/gfx/nvn/nvn_rec.h#L87-L426) 的 `rec_on`、`rec_publish` 和 `rec_thread` 将有序操作记录与 Metal 编码分到不同线程。记录包含状态、绘制、屏障和提交等操作，需要复制可变描述符并保持相关对象有效。资源和 pipeline 的创建并未全部移出原线程。[上游提交路径](https://github.com/seedds/nxnative/blob/0c679a982d70d043a5d824ca625557f18e237d4c/dm/gfx/nvn/nvn_mtl.m#L6045-L6066) 发布记录后可以继续，直接呈现前用 `sub_commit_wait` 等待前序命令实际进入 Metal 队列，这不等于等待 GPU 完成。
 
-上游 `rx_merge_on` 和 `REC_CMT_SEG` 在 GPU 繁忙时可有界暂存已经结束的独立 command buffer，继续编码后续段，再合批提交。进度事件、容量限制、排空和等待者唤醒共同避免一直滞留。中间信号可能被推迟，不能把合批当作保留所有原有完成时刻。[MetalReplay.m](../packaging/ios/MetalReplay.m) 已按 GPU 进度切段并保留同代资源，但非 copy 段达到繁忙阈值时暂不切段。当前每次提交一个真实 buffer，提交前等编码线程完成对应记录，尚未迁移多 buffer 暂存合批。
+[MetalBatches.h](../packaging/ios/MetalBatches.h) 和 [MetalReplay.m](../packaging/ios/MetalReplay.m) 已接入上游 `REC_CMT_SEG` 和 `rx_commit`。GPU 忙时可以暂存最多 48 个已经结束的中间缓冲区。上游编码线程在有工作时继续编码，在空闲时做有界等待后刷出。第 109 轮起默认只使用异步提交，PM4 生产者计算已入记录队列和尚未完成的工作，达到繁忙阈值便暂不切段。显式设置 `DM_NVN_SUB_MERGE=1` 才启用繁忙切段和暂存。
 
 等待不能一概删除。间接 PM4 需要在执行到它时取得有效快照，当前 `g3_walk` 会先等待读回。`WAIT_REG_MEM`、DMA、谓词查询、EOP/EOS 和视频输出各有可见性或顺序要求。`waitPredicate` 已按物理重叠及映射代际寻找对应生产者，无法确认时保守回退。`g3_submit_done` 后的串行队列同步并不表示 GPU 已完成。拆分调度时须区分解码完成、进入 Metal 队列和 GPU 完成，保留各自边界与错误处理。
 
@@ -33,9 +35,9 @@
 
 - [原始切片表](../packaging/ios/third_party/nxnative/README.md#metal-4-recording-on-macos) 列出了固定版本的文件、行号和差异。保留了原始 `rec_t`、每块 2,048 条记录、`rec_publish`、`rec_thread`、`rec_drain` 与代理方法。Mac 在取空闲块的慢路径限制为 16 块，保证编码落后时内存有上界。
 - 可变的 render pass 描述符按调用时复制。复用的顶点、片元参数表随回放对象存活，写表和绘制在同一记录流中。单次创建的表由记录持有。缓冲区、驻留集、纹理和查询槽仍由相应提交持有到 GPU 完成。栈上的 `G3Draw` 和客体寄存器指针不会跨线程传递。
-- 同一时刻只允许一个主回放对象使用上游单生产者。实际 command buffer 由原工作流创建和结束，在切段和最终提交前分别排空已记录的 Metal 调用。这个等待不要求 GPU 完成。显示与拷贝队列保持各自的真实对象和事件。新增的三种适配覆盖精确网格 dispatch、整纹理复制和驻留集绑定。
+- 只允许一个主回放对象使用上游单生产者。独立编码线程结束真实缓冲区后才用同一分配器开始下一段。复制切段和代际末尾使用 `REC_CMT_NOW`。生产者等到 `RO_NOTE` 确认整个批次已经提交，才发送时间线信号。回收仍等 GPU 完成。停机用 `rec_drain` 收尾。每个驻留集有自己的待处理操作数组，引用保留到应用变更。驻留集变更与队列提交共享锁。
 - `tests/mac_battle.py run --encode-thread 0` 和 `--encode-thread 1` 允许同一程序对照。在日志中分开统计 PM4 线程 CPU、编码线程 CPU、等待编码、GPU 反馈和 GPU 结果等待。每个线程的 CPU 时间有重叠。编码线程工作量还要同时看实际记录数量和绘制数。
-- 后续的跨提交合批须先标出允许延后信号的边界，分别核对 guest 写回、谓词、时间戳、错误反馈和资源寿命。在等待者、呈现、停止和容量上限处都要能及时排空。
+- 仅合并同一代内没有独立客体信号的段。一个实际提交计一次 GPU 反馈。每个批次仅有最后一个缓冲区可以带客体完成动作。跨代合并仍会改变标签、遮挡查询及显示可见顺序，暂未开启。
 
 ## 同步、批次与资源
 
@@ -43,7 +45,7 @@
 | --- | --- |
 | 屏障与别名，`barrier_game` / `ad_pass` / `ad_note`，上游约 3522–3605 行 | **部分**。`QueueOrder.h::orderedRender/orderedCompute` 已用 PS4 Native 阶段与可见性规则（`8104dde`、`e2ed34b`）。NVN 的游戏屏障/别名范围缩减未接入。按物理重叠、未知 shader 写和队列边界补证明前必须保守。 |
 | 提交、分段，上游 `cut_policy` / `cut_impl` | **原样继承切片 + 已适配**。`MetalReplay.m::cutAfterEncoder` 与 `Geometry.inc::geometry` 适配 GNM 命令、flight 和可见性（`0a1c287`、`7c1583c`）。`g3InspectPass` 遇到尚未取得的间接块会停，不推测后续。battle74 完整窗口中 longpass 分割有记录，不等于已证明它带来帧率收益。 |
-| 异步提交与合批，上游 `rec_publish` / `rec_thread` / `rx_commit` | **部分**。客体提交已异步投递，可以独立编码 Metal。[MetalReplay.m](../packaging/ios/MetalReplay.m) 仍逐段提交，尚未迁移多 buffer 合批。新增合批须保持 fence、查询、时间戳、错误上报及资源寿命。 |
+| 异步提交与合批，上游 `rec_publish` / `rec_thread` / `rx_commit` | **已适配**。记录线程与编码提交线程流水执行。上游的繁忙切段可通过 `--encode-thread 1 --sub-merge 1` 对照。仅在同代内合并。见[源码切片](../packaging/ios/third_party/nxnative/README.md#queue-submission-on-macos)。 |
 | GPU 信号后的 guest 写回，上游 [`post_early`](https://github.com/seedds/nxnative/blob/0c679a982d70d043a5d824ca625557f18e237d4c/dm/gfx/nvn/nvn_mtl.m#L6100-L6113) | **语义适配**。[Timeline.m](../packaging/ios/Timeline.m) 的 Mac `notifyOnSignal` 对有 post action 的 fence 按需注册 shared-event listener，复用有序完成及 `post_claim`，避免反馈与监听器重复执行。[MetalReplay.m](../packaging/ios/MetalReplay.m) 在提交和向已提交 fence 追加动作时接入。上游的 `post_early` 在等待路径使用，不能称本项目的异步 listener 为上游原样代码。双门控证据和错误限制见下。 |
 | allocator 和 arena，上游 `allocator_begin/seal`、另一版 nxnative 的 `arena` | **原样继承切片 + 已适配**。`MetalReplay.m` 按队列和完成序号管理 allocator，`UploadArena.h` 等使用方须服从 flight 生命周期。导入和适配见 `82bbda5`、`9a86323`、`0a1c287`。**第 74 轮至第 3840 个 job 未触发扩容或槽等待**，该轮 累计日志为 0 grown、0 waits。其他负载未知。 |
 | 纹理上传，上游 `up_begin/up_flush` 约 7161–7250 行，三槽 staging 批量提交 | **尚未接入同款上传批次**。[Material.inc](../packaging/ios/Material.inc) 当前使用 `replaceRegion:` 并检查资源变化。battle74 660 帧窗口平均 0.145 次上传、0.238 MiB/输出，约 2221.5 次缓存命中/输出。加载阶段另测。异步化需要客体数据快照、写世代、别名、错误重试和 staging 生命周期。 |

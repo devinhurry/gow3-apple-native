@@ -211,7 +211,8 @@ def comparable_key(data):
     if (data.get("measurement_complete") is not True or data.get("run_ok") is not True or
             data.get("diagnostic") is not False or data.get("gpu_encoder_sample_period") != 0 or
             data.get("capture_missing") is not False or data.get("cut_busy") is not None or
-            data.get("pass_split") is not None or data.get("encode_thread") is not None):
+            data.get("pass_split") is not None or data.get("encode_thread") is not None or
+            data.get("sub_merge") is not None):
         return None
     if not all(condition_known(data, key, kind) for key, _, kind in CONDITIONS):
         return None
@@ -299,7 +300,8 @@ def quick_rows(records):
                   data.get("diagnostic") is True or
                   (type(data.get("gpu_encoder_sample_period")) is int and data["gpu_encoder_sample_period"] > 0) or
                   data.get("capture_missing") is True or data.get("cut_busy") is not None or
-                  data.get("pass_split") is not None or data.get("encode_thread") is not None):
+                  data.get("pass_split") is not None or data.get("encode_thread") is not None or
+                  data.get("sub_merge") is not None):
             # An unclassifiable valid run might have been the actual previous match.
             previous.clear()
         result.append((name, data, delta, None))
@@ -325,6 +327,10 @@ def conditions(data):
         lines.append("独立编码线程设置 " + condition(data, "encode_thread", "optional"))
         if get(data, "encoding", "frames"):
             lines.append("独立编码线程已运行")
+    if "sub_merge" in data:
+        lines.append("提交合并设置 " + condition(data, "sub_merge", "optional"))
+        if get(data, "submission_batches", "frames"):
+            lines.append("已记录提交批次")
     paths = get(data, "pixel_check", "paths")
     lines.append("像素校验 " + (escape("、".join(paths)) if isinstance(paths, list) and paths and
                              all(isinstance(path, str) for path in paths) else "未记录"))
@@ -372,6 +378,12 @@ def waits(data):
     readback = number(get(data, "pixel_check", "readback_and_compare_ms_per_output"))
     lines = [f"GPU 反馈 {gpu} ms/输出", f"worker 等待 {worker} ms/输出",
              f"CPU {cpu} ms/job", f"像素回读比较 {readback} ms/输出"]
+    batches = data.get("submission_batches")
+    if isinstance(batches, dict) and batches.get("frames"):
+        lines.append("提交批次/输出：缓冲 " + number(batches.get("buffers_per_output")) +
+                     "、提交 " + number(batches.get("commits_per_output")) +
+                     "、节省 " + number(batches.get("saved_per_output")) +
+                     "、延后 " + number(batches.get("held_per_output")))
     wait_data = data.get("result_waits")
     if isinstance(wait_data, dict) and isinstance(wait_data.get("reasons"), dict):
         reasons = wait_data["reasons"]
@@ -399,6 +411,12 @@ def changes(previous, data):
             unknown.append(label)
         elif previous[key] != data[key]:
             differing.append(f"{label} {condition(previous, key, kind)}→{condition(data, key, kind)}")
+    if "sub_merge" in previous or "sub_merge" in data:
+        if not condition_known(previous, "sub_merge", "optional") or not condition_known(data, "sub_merge", "optional"):
+            unknown.append("提交合并")
+        elif previous["sub_merge"] != data["sub_merge"]:
+            differing.append("提交合并 " + condition(previous, "sub_merge", "optional") +
+                             "→" + condition(data, "sub_merge", "optional"))
     parts.extend(differing)
     old_window, new_window = relative_window(previous), relative_window(data)
     if old_window is None or new_window is None:
