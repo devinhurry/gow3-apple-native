@@ -174,6 +174,7 @@ typedef struct {
     BOOL _textureApple5, _textureUsageTrace;
     uint64_t _textureAllocated, _textureMinimal, _textureReused, _textureUpgrades,
              _textureUpgradeBytes, _textureUpgradeAliases, _textureUpgradeRejected;
+    NSUInteger _texturePeakAllocated;
     NSMapTable<NSNumber *,id<MTLTexture>> *_resolvedSources;
     NSMutableDictionary<NSNumber *,NSNumber *> *_resolvedEpochs;
 #else
@@ -1431,10 +1432,12 @@ static int finishGeometry(void *context,int wait) {
             [screen->_replay advanceFrame];
             if (screen->_traceFetch && !(++screen->_profileJobs%60)) {
                 G3Uniforms *u=&screen->_uniform;
-                printf("G3 texuse stats alloc=%llu minimal=%llu reuse=%llu upgrades=%llu copybytes=%llu aliases=%llu rejected=%llu\n",
+                const NSUInteger allocation=screen->_device.currentAllocatedSize;
+                screen->_texturePeakAllocated=MAX(screen->_texturePeakAllocated,allocation);
+                printf("G3 texuse stats alloc=%llu minimal=%llu reuse=%llu upgrades=%llu copybytes=%llu aliases=%llu rejected=%llu device_alloc=%lu device_peak=%lu\n",
                     screen->_textureAllocated,screen->_textureMinimal,screen->_textureReused,
                     screen->_textureUpgrades,screen->_textureUpgradeBytes,screen->_textureUpgradeAliases,
-                    screen->_textureUpgradeRejected);
+                    screen->_textureUpgradeRejected,(unsigned long)allocation,(unsigned long)screen->_texturePeakAllocated);
                 printf("Metal 4 uniform snapshots at %u jobs: %.1f reused, %.1f copied, %.2f MiB avoided per job\n",
                     screen->_profileJobs,u->hits/60.,u->misses/60.,u->avoided/62914560.);
                 u->hits=u->misses=u->avoided=0;

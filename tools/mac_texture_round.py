@@ -84,6 +84,18 @@ def quiet():
         raise ValueError("another play-test is active or process check failed")
 
 
+def host_snapshot(path):
+    # Small serial snapshots; record failures when unavailable rather than
+    # changing power or display settings. These are controls, not causal proof.
+    with path.open("x") as f:
+        for command in (["date", "-u"], ["sw_vers", "-productVersion"], ["pmset","-g","therm"]):
+            f.write("$ " + " ".join(command) + "\n")
+            f.flush()
+            try:
+                sp.run(command,stdout=f,stderr=sp.STDOUT,timeout=10)
+            except (OSError,sp.TimeoutExpired) as e:
+                f.write(str(e)+"\n")
+
 def run(a):
     receipt = json.loads(a.build_receipt.read_text())
     app = Path(receipt["app"])
@@ -108,15 +120,18 @@ def run(a):
         if identity(app) != sha:
             raise ValueError("signed application changed between blocks")
         dst = a.out/name
+        host_snapshot(a.out/(name+".before.txt"))
         if mode == "fixed":
             # Copy only the compact synthetic fixture and validated receipt, never game resources.
             shutil.copytree(fixture, dst)
             logrun(fcmd+["bench", "--out", dst, "--require-production-policy"], a.out/(name+".log"), a.repo, check=True)
+            host_snapshot(a.out/(name+".after.txt"))
             continue
         res = logrun(py+[a.repo/"tests/mac_battle.py", "run", "--binary", app/"Contents/MacOS/play-test",
             "--rom",r/"rom.img","--shaders",r/"shaders.img","--pair",r/"Game/Pair.plist","--bundle",r/"Game",
             "--run-dir", dst,"--texture-usage",mode,"--credits-movie","--window","--capture-end",
             "--frame-tolerance","4","--timeout","180","--note",name], a.out/(name+".log"), a.repo)
+        host_snapshot(a.out/(name+".after.txt"))
         s = json.loads((dst/"summary.json").read_text())
         if res.returncode not in (0,1) or s.get("binary_sha256") != sha or s.get("single_sample") is not False or s.get("diagnostic") is not False:
             raise ValueError("invalid quiet 2x round; see preserved logs")
