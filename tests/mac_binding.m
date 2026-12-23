@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Real Metal 4 pipeline reflection; fake guest memory and binding destinations.
+// BindingStage.inc, BindingMethod.inc and BindingCache.inc are extracted from
+// Geometry.inc by test_mac_binding.py so the production methods are tested.
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import "MetalReplay.h"
+#include <string.h>
+#include "BindingStage.inc"
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
+
+static uint8_t guestA[32], guestB[32], guestC[32];
+static uint64_t bound[2][32];
+static unsigned imageCalls, samplerCalls;
+static __unsafe_unretained id<MTL4ArgumentTable> g_vt;
+
+static BOOL g3Read(uintptr_t address,void *out,size_t length) {
+    const uintptr_t bases[]={0x1000,0x2000,0x3000};
+    const uint8_t *data[]={guestA,guestB,guestC};
+    for (unsigned i=0;i<3;i++) {
+        if (address>=bases[i] && length<=sizeof(guestA) && address-bases[i]<=sizeof(guestA)-length) {
+            memcpy(out,data[i]+address-bases[i],length);
+            return YES;
+        }
+    }
+    return NO;
+}
+static void enc_r_args(id<MTL4RenderCommandEncoder> encoder,MTLRenderStages stage,
+                       MTLGPUAddress address,NSUInteger index) {
+    (void)encoder;
+    if (index<32) bound[stage==MTLRenderStageVertex ? 0 : 1][index]=address;
+}
+static void g3TableImage(id<MTL4ArgumentTable> table,NSUInteger index,MTLResourceID resource,BOOL sampler) {
+    (void)table; (void)index; (void)resource;
+    if (sampler) samplerCalls++; else imageCalls++;
+}
+static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
+    (void)format;
+    return texture;
+}
+
+@interface ResidencySpy : NSObject
+@property(nonatomic,strong) NSMutableArray *allocations;
+- (void)addAllocation:(id)allocation;
+@end
+@implementation ResidencySpy
+- (instancetype)init {
+    if ((self=[super init])) _allocations=[NSMutableArray array];
+    return self;
+}
+- (void)addAllocation:(id)allocation { [_allocations addObject:allocation]; }
+@end
+
+@interface BindingScreen : NSObject {
+    NSMapTable *_bindingPlans;
+}
+@property(nonatomic,strong) NSMutableArray *snapshots;
+@property(nonatomic,strong) id<MTLTexture> image, feedbackCopy;
+@property(nonatomic,strong) id<MTLSamplerState> sampler;
+@property(nonatomic) unsigned copies;
+- (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)bytes;
+- (id<MTLTexture>)material:(const uint32_t *)descriptor;
+- (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor;
+- (id<MTLTexture>)readableCopy:(id<MTLTexture>)texture;
+- (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
+          objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base;
+- (BOOL)plansForPipeline:(id<MTLRenderPipelineState>)pipeline out:(NSArray **)out;
+@end
+static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line; return NO; }
+@implementation BindingScreen
+- (instancetype)init {
+    if ((self=[super init])) _snapshots=[NSMutableArray array];
+    return self;
+}
+- (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)bytes {
+    NSMutableData *data=[NSMutableData dataWithLength:bytes];
+    if (address && !g3Read(address,data.mutableBytes,bytes)) return (G3Range){0};
+    [_snapshots addObject:data];
+    return (G3Range){(MTLGPUAddress)data.mutableBytes,data.mutableBytes,data.length};
+}
+- (id<MTLTexture>)material:(const uint32_t *)descriptor { (void)descriptor; return _image; }
+- (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor { (void)descriptor; return _sampler; }
+- (id<MTLTexture>)readableCopy:(id<MTLTexture>)texture { (void)texture; _copies++; return _feedbackCopy; }
+#include "BindingMethod.inc"
+- (BOOL)plansForPipeline:(id<MTLRenderPipelineState>)pipeline out:(NSArray **)out {
+    const void *draw=NULL;
+#include "BindingCache.inc"
+    *out=plans;
+    return YES;
+}
+@end
+
+// Reflection metadata can also be constructed without a GPU, including
+// inactive and writable bindings that a particular Metal compiler may omit.
+@interface FakeBinding : NSObject
+@property(nonatomic,copy) NSString *name;
+@property(nonatomic) NSUInteger index, bufferDataSize;
+@property(nonatomic) MTLBindingType type;
+@property(nonatomic) MTLBindingAccess access;
+@property(nonatomic) MTLTextureType textureType;
+@property(nonatomic,getter=isUsed) BOOL used;
+@end
+@implementation FakeBinding
+@end
+@interface ReflectionSpy : NSObject
+@property(nonatomic,strong) NSArray *vertexBindings, *fragmentBindings;
+@end
+@implementation ReflectionSpy
+@end
+@interface PipelineSpy : NSObject
+@property(nonatomic,strong) ReflectionSpy *reflection;
+@end
+@implementation PipelineSpy
+@end
+
+static MTL4LibraryFunctionDescriptor *function(id<MTLLibrary> lib,NSString *name) {
+    MTL4LibraryFunctionDescriptor *d=[MTL4LibraryFunctionDescriptor new];
+    d.library=lib; d.name=name;
+    return d;
+}
+static const G3BindingOp *findOp(NSArray *plan,NSString *name) {
+    NSUInteger i=[plan[1] indexOfObject:name];
+    if (i==NSNotFound) return NULL;
+    NSData *data=plan[0];
+    return (const G3BindingOp *)data.bytes+i;
+}
+static id<MTLTexture> texture2D(id<MTLDevice> device) {
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                              width:4 height:4 mipmapped:NO];
+    d.usage=MTLTextureUsageShaderRead;
+    return [device newTextureWithDescriptor:d];
+}
+static void descriptor(uint32_t *d,uint32_t address) {
+    d[0]=address; d[1]=4u<<16; d[2]=4; d[3]=0;
+}
+
+int main(int argc,const char *argv[]) {
+    @autoreleasepool {
+        if (argc!=2) return 2;
+        if (@available(macOS 26.0,*)) {
+            id<MTLDevice> device=MTLCreateSystemDefaultDevice();
+            if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
+                fprintf(stderr,"Metal 4 device unavailable\n"); return 77;
+            }
+            NSData *bytes=[NSData dataWithContentsOfFile:@(argv[1])];
+            CHECK(bytes.length);
+            dispatch_data_t libData=dispatch_data_create(bytes.bytes,bytes.length,nil,^{ (void)bytes; });
+            NSError *error=nil;
+            id<MTLLibrary> library=[device newLibraryWithData:libData error:&error];
+            if (!library) fprintf(stderr,"Library: %s\n",error.localizedDescription.UTF8String);
+            CHECK(library);
+            id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
+            CHECK(compiler);
+            MTL4RenderPipelineDescriptor *d=[MTL4RenderPipelineDescriptor new];
+            d.vertexFunctionDescriptor=function(library,@"binding_vertex");
+            d.fragmentFunctionDescriptor=function(library,@"binding_fragment");
+            d.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA8Unorm;
+            d.rasterSampleCount=1;
+            MTL4PipelineOptions *options=[MTL4PipelineOptions new];
+            options.shaderReflection=MTL4ShaderReflectionBindingInfo;
+            d.options=options;
+            id<MTLRenderPipelineState> pipeline=[compiler newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:&error];
+            if (!pipeline) fprintf(stderr,"Pipeline: %s\n",error.localizedDescription.UTF8String);
+            CHECK(pipeline && pipeline.reflection);
+            BindingScreen *screen=[BindingScreen new];
+            NSArray *plans=nil,*again=nil;
+            CHECK([screen plansForPipeline:pipeline out:&plans]);
+            CHECK([screen plansForPipeline:pipeline out:&again] && again==plans);
+            NSArray *vertex=plans[0], *fragment=plans[1];
+            CHECK(vertex && fragment);
+            const G3BindingOp *constant=findOp(vertex,@"constant_alias_3"), *ssbo=findOp(vertex,@"ssbo_5");
+            const G3BindingOp *image=findOp(fragment,@"image"), *sampler=findOp(fragment,@"state");
+            CHECK(constant && constant->used && constant->type==MTLBindingTypeBuffer &&
+                  constant->nameKind==G3BindConstant && constant->number==3 &&
+                  constant->index==4 && constant->bufferSize==16);
+            CHECK(ssbo && ssbo->used && ssbo->type==MTLBindingTypeBuffer &&
+                  ssbo->nameKind==G3BindSSBO && ssbo->number==5 && ssbo->index==5);
+            CHECK(image && image->used && image->type==MTLBindingTypeTexture && image->index==0 &&
+                  image->access==MTLBindingAccessReadOnly && image->textureType==MTLTextureType2D);
+            CHECK(sampler && sampler->used && sampler->type==MTLBindingTypeSampler && sampler->index==0);
+            puts("PASS: real Metal 4 reflection");
+
+            NSObject *table=[NSObject new];
+            g_vt=(id<MTL4ArgumentTable>)(id)table;
+            ResidencySpy *residency=[ResidencySpy new];
+            NSMutableArray *objects=[NSMutableArray array];
+            id<MTLTexture> base=texture2D(device);
+            CHECK(base);
+            for (unsigned i=0;i<32;i++) { guestA[i]=(uint8_t)(i+1); guestB[i]=(uint8_t)(i+41); guestC[i]=(uint8_t)(i+81); }
+            G3Stage stage={0};
+            stage.base=3; stage.buffers=2; stage.bufferAt[0]=0; stage.bufferAt[1]=4;
+            descriptor(stage.descriptors,0x1000); descriptor(stage.descriptors+4,0x2000);
+            stage.descriptors[3]=0x20077fac;
+            CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(bound[0][4] && bound[0][5]);
+            CHECK(!memcmp((void *)bound[0][4],guestA,16) && !memcmp((void *)bound[0][5],guestB,16));
+            stage.descriptors[0]=0x3000;
+            memset(guestB,0xd3,16);
+            memset(bound,0,sizeof(bound));
+            [screen.snapshots removeAllObjects];
+            CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(bound[0][4] && bound[0][5]);
+            CHECK(!memcmp((void *)bound[0][4],guestC,16) && !memcmp((void *)bound[0][5],guestB,16));
+            CHECK(((uint32_t *)bound[0][25])[5]==16);
+            puts("PASS: live guest data");
+
+            // Inactive aliases still affect constant-buffer order, and a plan
+            // never observes later changes to the original reflection object.
+            FakeBinding *inactive=[FakeBinding new];
+            inactive.name=@"constant_alias_3"; inactive.index=4; inactive.type=MTLBindingTypeBuffer;
+            inactive.access=MTLBindingAccessReadOnly; inactive.bufferDataSize=16; inactive.used=NO;
+            NSArray *frozen=g3BindingStagePlan(@[(id<MTLBinding>)(id)inactive]);
+            inactive.name=@"changed"; inactive.index=12; inactive.used=YES;
+            const G3BindingOp *saved=findOp(frozen,@"constant_alias_3");
+            CHECK(saved && !saved->used && saved->index==4 && saved->bufferSize==16);
+            G3Stage reordered=stage;
+            reordered.descriptors[3]=0; reordered.descriptors[7]=0x20077fac;
+            CHECK([screen bindStage:&reordered plan:frozen table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(reordered.bufferAt[0]==4 && reordered.bufferAt[1]==0);
+            CHECK(!memcmp((void *)bound[0][1],guestB,16) && !memcmp((void *)bound[0][2],guestC,16));
+            puts("PASS: inactive alias metadata");
+
+            FakeBinding *spv=[FakeBinding new];
+            spv.name=@"spvBufferAliasSet0Binding1"; spv.index=1; spv.type=MTLBindingTypeBuffer;
+            spv.access=MTLBindingAccessReadWrite; spv.used=YES;
+            NSArray *spvPlan=g3BindingStagePlan(@[(id<MTLBinding>)(id)spv]);
+            G3Stage mapped=stage; mapped.mapped=YES;
+            CHECK([screen bindStage:&mapped plan:spvPlan table:g_vt objects:objects set:(id)residency output:base]);
+            mapped.mapped=NO;
+            CHECK(![screen bindStage:&mapped plan:spvPlan table:g_vt objects:objects set:(id)residency output:base]);
+            puts("PASS: mapped buffer alias");
+
+            // A second stage uses the same plan with new texture/sampler objects.
+            id<MTLTexture> first=texture2D(device), second=texture2D(device);
+            id<MTLSamplerState> s1=[device newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
+            id<MTLSamplerState> s2=[device newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
+            CHECK(first && second && s1 && s2);
+            G3Stage fs={0}; fs.images=1; fs.samplers=1; fs.imageAt[0]=8; fs.samplerAt[0]=16;
+            NSObject *fragmentTable=[NSObject new];
+            screen.image=first; screen.sampler=s1;
+            CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
+            CHECK([objects containsObject:first] && [objects containsObject:s1] && [residency.allocations containsObject:first]);
+            [objects removeAllObjects]; [residency.allocations removeAllObjects];
+            screen.image=second; screen.sampler=s2;
+            CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
+            CHECK([objects containsObject:second] && [objects containsObject:s2] && [residency.allocations containsObject:second]);
+            CHECK(imageCalls==2 && samplerCalls==2);
+            [objects removeAllObjects]; [residency.allocations removeAllObjects];
+            screen.image=base; screen.feedbackCopy=first;
+            CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
+            CHECK(screen.copies==1 && [objects containsObject:first] && [residency.allocations containsObject:first]);
+            puts("PASS: texture and sampler registration");
+
+            // A different real pipeline has a separate plan; fake reflection
+            // then proves that a cache entry does not retain its key.
+            d.vertexFunctionDescriptor=function(library,@"binding_alternate");
+            id<MTLRenderPipelineState> other=[compiler newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:&error];
+            CHECK(other && other!=pipeline);
+            NSArray *otherPlans=nil;
+            CHECK([screen plansForPipeline:other out:&otherPlans] && otherPlans!=plans);
+            CHECK(findOp(otherPlans[0],@"constant_alias_7") && !findOp(otherPlans[0],@"constant_alias_3"));
+            __weak PipelineSpy *weakKey=nil;
+            @autoreleasepool {
+                PipelineSpy *key=[PipelineSpy new]; key.reflection=[ReflectionSpy new]; weakKey=key;
+                NSArray *fakePlans=nil,*fakeAgain=nil;
+                CHECK([screen plansForPipeline:(id)key out:&fakePlans]);
+                CHECK([screen plansForPipeline:(id)key out:&fakeAgain] && fakeAgain==fakePlans);
+            }
+            CHECK(!weakKey);
+            puts("PASS: pipeline plan cache");
+
+            MTLTextureDescriptor *three=[MTLTextureDescriptor new];
+            three.textureType=MTLTextureType3D; three.pixelFormat=MTLPixelFormatRGBA8Unorm;
+            three.width=three.height=three.depth=2;
+            screen.image=[device newTextureWithDescriptor:three];
+            CHECK(screen.image);
+            CHECK(![screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
+            FakeBinding *bad=[FakeBinding new];
+            bad.name=@"ssbo_5"; bad.index=5; bad.type=MTLBindingTypeBuffer; bad.access=MTLBindingAccessReadWrite; bad.used=YES;
+            NSArray *badPlan=g3BindingStagePlan(@[(id<MTLBinding>)(id)bad]);
+            CHECK(![screen bindStage:&stage plan:badPlan table:g_vt objects:objects set:(id)residency output:base]);
+            puts("PASS: invalid resources rejected");
+            return 0;
+        }
+        fprintf(stderr,"macOS 26 or newer required\n");
+        return 77;
+    }
+}
