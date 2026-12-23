@@ -176,6 +176,27 @@ def audit_object(root, sdk, obj, tracked, *, preprocess=False):
     return evidence
 
 
+def audit_aot(sdk, work, map_objects):
+    guests = [Path(p).resolve() for p in map_objects
+              if re.fullmatch(r"recomp(?:[_0-9].*)?\.o", Path(p).name) and
+              Path(p).is_absolute() and Path(p).parent.name.startswith("aot")]
+    parents = {g.parent for g in guests}
+    if len(guests) < 2 or len(parents) != 1 or not next(iter(parents)).is_relative_to(work / sdk):
+        raise ValueError("Missing or mixed AOT products in link map")
+    policy = json.loads((next(iter(parents)) / "aot-policy.json").read_text())
+    flags = policy["compiler_flags"]
+    level = policy["level"]
+    if (policy["sdk"] != sdk or policy["target"] != TARGETS[sdk][0] or level not in ("1","2","3") or
+            flags.count("-target") != 1 or flags[flags.index("-target")+1] != TARGETS[sdk][0] or
+            {f for f in flags if f.startswith("-O")} != {"-O"+level} or
+            not {"-ffp-contract=off","-fno-strict-aliasing"}.issubset(flags) or
+            {"-ffast-math","-fstrict-aliasing"}.intersection(flags) or
+            "recomp.o" not in {g.name for g in guests}):
+        raise ValueError("Linked AOT flags breach target/strict policy")
+    return {"level":level,"selection":policy["selection"],"compiler":policy["compiler_version"],
+            "guest_objects":len(guests),"strict_math_and_aliasing":True}
+
+
 def capture(root, work, sdk, required=(), extra_symbols=()):
     root, work = root.resolve(), work.resolve()
     tracked = set(git(root, "ls-files").splitlines())
@@ -218,7 +239,8 @@ def capture(root, work, sdk, required=(), extra_symbols=()):
     return dict(schema=1,sdk=sdk,target=target,commit=git(root,"rev-parse","HEAD"),
                 binary=sha(binary),linkmap=sha(link_map),metal=sha(bundle),
                 defined=sorted(set(REPLAY + BACKEND + tuple(extra_symbols)) & syms),
-                objects=objects, fetches=verify_g3v1(package, required),
+                objects=objects, aot=audit_aot(sdk, work, map_objects),
+                fetches=verify_g3v1(package, required),
                 portability=check_source(root, tracked, policy),
                 conditional_context=conditional_context(root, tracked),
                 runtime="not validated")
@@ -233,6 +255,9 @@ def compare(a,b,required=()):
         if not all(HEX.fullmatch(m[k]) for k in ("binary", "linkmap", "metal")):
             raise ValueError("Invalid product artifact identity")
         require_symbols(m["defined"])
+        if (m["aot"]["level"] not in ("1","2","3") or m["aot"]["guest_objects"] < 2 or
+                m["aot"]["strict_math_and_aliasing"] is not True):
+            raise ValueError("Missing linked strict AOT input evidence")
         if set(m["objects"]) != set(COMMON) or not m["fetches"] or set(required)-m["fetches"].keys():
             raise ValueError("Product manifest lacks required core object or G3V1 evidence")
         for n in PREPROCESS:
@@ -248,7 +273,8 @@ def compare(a,b,required=()):
             a.get("conditional_context") != b.get("conditional_context")):
         raise ValueError("Portability exception evidence differs")
     return {"commit":a["commit"],"targets":sorted(TARGETS),"core_objects":list(COMMON),
-            "g3v1_count":len(a["fetches"]),"scope":"matched linked/compile/artifact evidence; runtime not validated"}
+            "g3v1_count":len(a["fetches"]),"aot_levels":{m["sdk"]:m["aot"]["level"] for m in (a,b)},
+            "scope":"matched linked/compile/artifact evidence; runtime not validated"}
 
 
 def main():

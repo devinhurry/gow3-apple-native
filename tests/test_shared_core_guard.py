@@ -28,6 +28,7 @@ def manifest(sdk):
                 binary=DIGEST,linkmap=DIGEST,metal=DIGEST,defined=list(guard.REPLAY+guard.BACKEND),
                 objects={name:{"owned":{name:DIGEST}, "preprocessed_sha256":DIGEST}
                          for name in guard.COMMON}, fetches=guard.verify_g3v1(package()),
+                aot={"level":"1","guest_objects":2,"strict_math_and_aliasing":True},
                 portability=[])
 
 
