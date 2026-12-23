@@ -778,37 +778,55 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     return YES;
 }
 #if TARGET_OS_OSX
-- (BOOL)registerTextureTarget:(uintptr_t)address bytes:(NSUInteger)bytes owner:(id)owner {
-    uint64_t generation=runtime_memory_metal_generation(),lo,capacity;
-    if (!bytes || (generation&1) || runtime_memory_metal_window(address,bytes,&lo,&capacity)<0 ||
-        lo>capacity || bytes>capacity-lo || runtime_memory_metal_generation()!=generation)
-        return NO;
-    if (!_index.capacity && !g3IndexInit(&_index,capacity)) return NO;
-    G3Region *next=[G3Region new];
-    next->generation=generation;
-    next->textureOwner=owner;
-    next->span=(G3Span){.lo=lo,.hi=lo+bytes,.guest=address,.kind=G3TargetRange,.lastRead=_issued+1};
-    if (!g3IndexUpdate(&_index,&next->span,1)) return NO;
-    if (runtime_memory_metal_generation()!=generation) {
-        g3IndexUpdate(&_index,&next->span,0);
-        return NO;
+// The MMU epoch is global; unrelated video/heap mappings can be in flight
+// while an existing color attachment stays at exactly the same physical bytes.
+// Check both ends of an even snapshot. On an odd epoch, deliberately still
+// enter runtime_memory_metal_window: its cache misses and the mapping reader
+// lock waits for the writer, then a bounded retry certifies the next snapshot.
+static BOOL g3TextureStableWindow(uintptr_t address,uint64_t bytes,uint64_t *lo,uint64_t *capacity,uint64_t *generation) {
+    if (!bytes) return NO;
+    for (unsigned attempt=0;attempt<8;++attempt) {
+        const uint64_t before=runtime_memory_metal_generation();
+        int descriptor=runtime_memory_metal_window(address,bytes,lo,capacity);
+        if ((before&1) || runtime_memory_metal_generation()!=before) continue;
+        if (descriptor<0 || *lo>*capacity || bytes>*capacity-*lo) return NO;
+        *generation=before;
+        return YES;
     }
-    NSNumber *key=@(address);
-    [self forget:key];
-    _regions[key]=next;
-    return YES;
+    return NO;
+}
+
+- (BOOL)registerTextureTarget:(uintptr_t)address bytes:(NSUInteger)bytes owner:(id)owner {
+    for (unsigned attempt=0;attempt<3;++attempt) {
+        uint64_t generation,lo,capacity;
+        if (!g3TextureStableWindow(address,bytes,&lo,&capacity,&generation)) return NO;
+        if (!_index.capacity && !g3IndexInit(&_index,capacity)) return NO;
+        G3Region *next=[G3Region new];
+        next->generation=generation;
+        next->textureOwner=owner;
+        next->span=(G3Span){.lo=lo,.hi=lo+bytes,.guest=address,.kind=G3TargetRange,.lastRead=_issued+1};
+        if (!g3IndexUpdate(&_index,&next->span,1)) return NO;
+        if (runtime_memory_metal_generation()!=generation) {
+            g3IndexUpdate(&_index,&next->span,0);
+            continue;
+        }
+        NSNumber *key=@(address);
+        [self forget:key];
+        _regions[key]=next;
+        return YES;
+    }
+    return NO;
 }
 
 - (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner {
     G3Region *r=_regions[@(address)];
     if (!owner || !r || r->textureOwner!=owner || r->span.kind!=G3TargetRange || r->span.version)
         return NO;
-    const uint64_t generation=runtime_memory_metal_generation();
-    if (generation&1) return NO;
-    if (r->generation!=generation) {
+    uint64_t generation=runtime_memory_metal_generation();
+    if ((generation&1) || r->generation!=generation) {
         uint64_t lo,capacity;
-        if (runtime_memory_metal_window(address,r->span.hi-r->span.lo,&lo,&capacity)<0 ||
-            lo!=r->span.lo || runtime_memory_metal_generation()!=generation) return NO;
+        if (!g3TextureStableWindow(address,r->span.hi-r->span.lo,&lo,&capacity,&generation) || lo!=r->span.lo)
+            return NO;
         r->generation=generation;
     }
     r->span.lastRead=_issued+1;
@@ -842,10 +860,8 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 - (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
     G3Region *r=_regions[@(address)];
     if (!r || r->span.kind!=G3TargetRange || r->span.version) return NO;
-    uint64_t generation=runtime_memory_metal_generation(),lo,capacity;
-    if ((generation&1) ||
-        runtime_memory_metal_window(address,r->span.hi-r->span.lo,&lo,&capacity)<0 ||
-        lo!=r->span.lo || runtime_memory_metal_generation()!=generation)
+    uint64_t generation,lo,capacity;
+    if (!g3TextureStableWindow(address,r->span.hi-r->span.lo,&lo,&capacity,&generation) || lo!=r->span.lo)
         return NO;
     __block BOOL pending=NO;
     const uint64_t done=_timeline.done;

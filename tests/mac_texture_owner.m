@@ -12,10 +12,13 @@
 
 static uintptr_t remap=0x100;
 static uint64_t generation=2;
-static BOOL failMapping;
+static BOOL failMapping, movingMapping;
+static unsigned finishMappingOnRead;
 unsigned gow3_ios_slot(uintptr_t address) { (void)address; return 16; }
 uint64_t runtime_memory_metal_generation(void) { return generation; }
 int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physical,uint64_t *capacity) {
+    if (movingMapping) generation+=2;
+    if (finishMappingOnRead && !--finishMappingOnRead) ++generation;
     if (failMapping || !bytes || address<0x1000 || address>0x3000) return -1;
     *physical=address<0x2000 ? remap+address-0x1000 : remap+address-0x2000;
     *capacity=1<<20;
@@ -53,7 +56,7 @@ int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physi
 
 - (BOOL)exercise:(id<MTLDevice>)device recording:(BOOL)recording {
     NSError *error=nil;
-    remap=0x100; generation=2; failMapping=NO;
+    remap=0x100; generation=2; failMapping=movingMapping=NO; finishMappingOnRead=0;
     _device=device;
     id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
     _replay=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
@@ -76,6 +79,25 @@ int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physi
     CHECK(![self installAdaptiveSurface:replacement address:0x1000 bytes:256 upgradeable:YES]);
     failMapping=NO;
     CHECK(G3_SURFACE_GET(0x1000)==old && _resolved[@0x1000]==old && [_replay valid:@0x1000]);
+
+    // Simulate the guest video thread completing an unrelated MMU map
+    // while the cached color allocation has the same full physical backing.
+    ++generation; finishMappingOnRead=1;
+    CHECK([self validColorSource:old address:0x1000] && !(generation&1));
+    ++generation;
+    CHECK(![self validColorSource:old address:0x1000]); // permanently odd
+    ++generation;
+    CHECK([self validColorSource:old address:0x1000]);
+    ++generation; finishMappingOnRead=1;
+    CHECK([self installAdaptiveSurface:replacement address:0x1700 bytes:256 upgradeable:YES]);
+    CHECK([self validColorSource:replacement address:0x1700]);
+    G3_SURFACE_REMOVE(0x1700);
+    [_replay forget:@0x1700];
+    movingMapping=YES; generation+=2;
+    CHECK(![self validColorSource:old address:0x1000]);
+    CHECK(![self installAdaptiveSurface:replacement address:0x1000 bytes:256 upgradeable:YES]);
+    movingMapping=NO;
+    CHECK([self validColorSource:old address:0x1000] && G3_SURFACE_GET(0x1000)==old);
 
     // A stray virtual alias and a differently sized physical subrange are
     // not the full, registered owner. No format upgrade may publish either.
