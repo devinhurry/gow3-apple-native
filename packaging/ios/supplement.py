@@ -9,8 +9,10 @@ import shutil
 import struct
 import subprocess
 
-from aot import HERE, tool
-from shaders import entry_point
+from aot import HERE
+from shaders import cross_args, entry_point, final_msl, shader_toolchain
+from shader_recipe import entry_key, linked_key, publish_receipt, receipt_matches
+from vertex_fetch import vertex_fetch
 
 
 def layout(meta, shader):
@@ -121,23 +123,13 @@ def programs(cache):
     return [selected[name] for name in sorted(selected)]
 
 
-def final_msl(source: bytes) -> bytes:
-    """Mac offline equivalent of ps4-native-mac FinalMslStr's arithmetic pass.
-
-    ps4_gnm_draw.mm:3281-3288 at 40062a1 removes precisely this attribute.
-    Keep the separate fma helper bodies, their call sites and strict math.
-    Position invariance is a separate policy shared by all vertex variants.
-    """
-    return source.replace(b"[[clang::optnone]] ", b"")
-
-
 def compile_extra(work, sdk, jobs, cache=None, known=None):
     out = work / sdk / "metal"
     out.mkdir(parents=True, exist_ok=True)
-    metal = tool(sdk, "-f", "metal")
-    target = "air64-apple-ios26.0" if sdk == "iphoneos" else "air64-apple-macos26.0"
-    flags = [metal, "-target", target, "-std=metal4.0", "-fno-fast-math", "-c"]
-    version = subprocess.check_output([metal, "--version"]) + Path(__file__).read_bytes()
+    cross = shutil.which("spirv-cross") if cache else None
+    if cache and not cross:
+        raise RuntimeError("Install spirv-cross for offline shader imports")
+    metal, linker, flags, build_recipe = shader_toolchain(sdk, "supplement", cross)
     known = known or {}
     variants = {}
     layouts = {}
@@ -145,10 +137,6 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
     extra = []
     positions = []
     if cache:
-        cross = shutil.which("spirv-cross")
-        if not cross:
-            raise RuntimeError("Install spirv-cross for offline shader imports")
-        version += hashlib.sha256(Path(cross).read_bytes()).digest()
         for path in programs(cache):
             shader = int(path.name[2:18], 16)
             name = "g3_" + path.stem[2:]
@@ -163,14 +151,13 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
                 record = layout(metadata, shader)
                 if record:
                     layouts[name] = record
-                    if sdk == "macosx" and stage == "vert":
-                        from vertex_fetch import vertex_fetch
+                    if stage == "vert":
                         table = vertex_fetch(metadata, shader, record)
                         if record[15] and not table:
                             raise ValueError(f"Unsupported vertex specialization for {name}")
                         if table:
                             fetches[name] = table
-            if sdk == "macosx" and stage == "vert" and name in layouts and layouts[name][15]:
+            if stage == "vert" and name in layouts and layouts[name][15]:
                 # Offline vertex reuses in compile_missing.py copy the exact
                 # binary and recipe. Only the guest program id may differ.
                 identity = (hashlib.sha256(path.read_bytes()).digest(), layouts[name][12:])
@@ -199,42 +186,52 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
         if adapt:
             name = "clip_" + name
         source = path.read_bytes()
-        key = hashlib.sha256(version + source + name.encode()).hexdigest()
-        stamp = out / (name + ".key")
-        air = out / (name + ".air")
-        if stamp.exists() and air.exists() and stamp.read_text() == key:
-            return air
-        if path.suffix == ".spv":
+        is_spv = path.suffix == ".spv"
+        original_name = name[5:] if adapt else name
+        args = []
+        if is_spv:
             stage, orig = entry_point(source)
-            source = subprocess.run([cross, "--msl", "--msl-ios", "--msl-version", "40000",
-                                     "--rename-entry-point", orig, name, stage, "-"],
-                                    input=source, stdout=subprocess.PIPE, check=True).stdout
-            if sdk == "macosx":
-                source = final_msl(source)
+            args = cross_args(orig, name, stage)
+        operands = {"spv" if is_spv else "msl":source}
+        if original_name in layouts:
+            operands["layout"] = layouts[original_name]
+        if original_name in fetches:
+            operands["fetch"] = fetches[original_name]
+        key = entry_key(build_recipe, name, operands,
+                        {"cross":args,"viewport":adapt,"final_msl":is_spv})
+        stamp, air, ms = (out / (name + ext) for ext in (".key", ".air", ".metal"))
+        if receipt_matches(stamp, key, (ms, air)):
+            return (name, key, air)
+        if is_spv:
+            source = final_msl(subprocess.run([cross, *args], input=source,
+                                                stdout=subprocess.PIPE, check=True).stdout)
             if adapt:
                 # GNM can change clip space and the sign of either viewport
                 # scale between draws without changing the vertex program.
                 begin = (name + "(").encode()
                 if source.count(begin) != 1 or b"return out;" not in source or b"out.gl_Position" not in source:
                     raise ValueError(f"Unrecognized SPIRV-Cross output for {name}")
-                source = source.replace(begin, begin + b"constant float4& g3_view [[buffer(28)]], ")
+                start = source.index(begin) + len(begin)
+                delimiter = b"" if source[start:].lstrip().startswith(b")") else b", "
+                source = source[:start] + b"constant float4& g3_view [[buffer(28)]]" + delimiter + source[start:]
                 source = source.replace(b"return out;", b"out.gl_Position.xy *= g3_view.xy; "
                                         b"out.gl_Position.z = dot(out.gl_Position.zw, g3_view.zw); return out;")
-        ms = out / (name + ".metal")
         ms.write_bytes(source)
-        subprocess.run([*flags, ms, "-o", air], cwd=out, check=True)
-        stamp.write_text(key)
-        return air
+        subprocess.run([metal, *flags, ms, "-o", air], cwd=out, check=True)
+        publish_receipt(stamp, key, (ms, air))
+        return (name, key, air)
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         objects = list(pool.map(compile_one, [HERE / "Video.metal", *extra]))
         objects += list(pool.map(lambda p: compile_one(p, True), positions))
     lib = out / "mobile.metallib"
-    subprocess.run([tool(sdk, "-f", "metallib"), *objects, "-o", lib], cwd=out, check=True)
     data = out / "native.plist"
-    package = {"library": lib.read_bytes(), "layouts": layouts, "variants": variants}
-    if sdk == "macosx":
-        package["fetches"] = fetches
-    data.write_bytes(plistlib.dumps(package, fmt=plistlib.FMT_BINARY))
+    metadata = {"layouts":layouts,"variants":variants,"fetches":fetches}
+    closure = linked_key(build_recipe, objects, plistlib.dumps(metadata, fmt=plistlib.FMT_BINARY))
+    stamp = out / "native.key"
+    if not receipt_matches(stamp, closure, (lib, data)):
+        subprocess.run([linker, *(p for _,_,p in objects), "-o", lib], cwd=out, check=True)
+        data.write_bytes(plistlib.dumps({"library":lib.read_bytes(), **metadata}, fmt=plistlib.FMT_BINARY))
+        publish_receipt(stamp, closure, (lib, data))
     print(f"Native Metal 4 supplement: {len(extra)} programs, {len(positions)} viewport variants, {len(variants)} selected variants, {len(layouts)} binding layouts", flush=True)
     return data

@@ -2,14 +2,15 @@
 """Content receipts for the offline shader stages; no compilation or runtime assets here.
 
 A caller supplies the exact compiler flags, applied tools, per-entry inputs and
-ordered link closure. No target is inferred from the host. Until wired into the
-build after reconciling the phone source, legacy generators do not use these keys.
+ordered link closure. No target is inferred from the host.
 """
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 
 
 # Include both the transitive shared decoder and the optional precise-fetch
@@ -28,7 +29,7 @@ def key(value):
     return hashlib.sha256(data).hexdigest()
 
 
-def recipe(source_dir, sdk, stage, flags, tools, sdk_settings, extra_generators=()):
+def recipe(source_dir, sdk, stage, flags, tools, sdk_settings, extra_generators=(), *, uses_cross=True):
     if stage not in GENERATORS or sdk not in TRIPLES:
         raise ValueError("unknown shader stage or SDK")
     flags=list(map(str,flags))
@@ -36,7 +37,8 @@ def recipe(source_dir, sdk, stage, flags, tools, sdk_settings, extra_generators=
         raise ValueError("missing actual SDK target triple")
     if "-fno-fast-math" not in flags or "-ffast-math" in flags:
         raise ValueError("expected original strict shader math")
-    if not {"metal","metallib","spirv-cross"}.issubset(tools):
+    required = {"metal","metallib","spirv-cross"} if uses_cross else {"metal","metallib"}
+    if not required.issubset(tools):
         raise ValueError("missing shader tool identity")
     files = [*GENERATORS[stage], *extra_generators]
     if len(files) != len(set(files)):
@@ -78,6 +80,27 @@ def linked_key(recipe_record, members, package_metadata):
         raise ValueError("empty shader link closure")
     return key({"recipe":key(recipe_record),"members":ordered,
                 "metadata_sha256":hashlib.sha256(package_metadata).hexdigest()})
+
+
+def publish_receipt(path, identity, artifacts):
+    """Commit only after each output is complete; a torn generation never hits."""
+    record = {"key":identity,"outputs":{p.name:file_hash(p) for p in artifacts}}
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix="."+path.name, delete=False) as f:
+        pending = Path(f.name)
+        try:
+            f.write((json.dumps(record, sort_keys=True, indent=2)+"\n").encode())
+            f.close()
+            os.replace(pending, path)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
+def receipt_matches(path, identity, artifacts):
+    try:
+        record = json.loads(path.read_text())
+        return record == {"key":identity,"outputs":{p.name:file_hash(p) for p in artifacts}}
+    except (OSError, ValueError):
+        return False
 
 
 if __name__ == "__main__":

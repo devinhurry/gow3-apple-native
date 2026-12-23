@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild locally discovered SPIR-V programs for Metal on iPhone."""
+"""Rebuild locally discovered SPIR-V programs for a selected Metal SDK."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -9,7 +9,9 @@ import shutil
 import struct
 import subprocess
 
-from aot import configure, tool
+from aot import HERE, configure, tool
+from shader_recipe import (TRIPLES, entry_key, linked_key, publish_receipt,
+                           receipt_matches, recipe)
 
 
 def entry_point(data):
@@ -32,20 +34,36 @@ def entry_point(data):
     raise ValueError("SPIR-V has no entry point")
 
 
-def compile_library(cache, work, jobs):
+def final_msl(source: bytes) -> bytes:
+    """Same offline strict arithmetic pass on both SDKs; retain fma and its call sites."""
+    return source.replace(b"[[clang::optnone]] ", b"")
+
+
+def cross_args(original, name, stage):
+    return ["--msl", "--msl-ios", "--msl-version", "40000",
+            "--rename-entry-point", original, name, stage, "-"]
+
+
+def shader_toolchain(sdk, stage, cross):
+    metal, linker = (tool(sdk, "-f", name) for name in ("metal", "metallib"))
+    flags = ["-target", TRIPLES[sdk], "-std=metal4.0", "-fno-fast-math", "-c"]
+    sdk_path = Path(tool(sdk, "--show-sdk-path"))
+    settings = next(p for p in (sdk_path/"SDKSettings.json", sdk_path/"SDKSettings.plist") if p.is_file())
+    return metal, linker, flags, recipe(HERE, sdk, stage, flags,
+        {"metal":metal,"metallib":linker,**({"spirv-cross":cross} if cross else {})},
+        settings, uses_cross=bool(cross))
+
+
+def compile_library(cache, work, jobs, sdk="iphoneos"):
     cross = shutil.which("spirv-cross")
     if not cross:
         raise RuntimeError("Install the spirv-cross CLI to convert the local shader cache")
     files = sorted(cache.glob("0x*.spv"))
     if not files:
         raise ValueError("Warm the Mac shader cache first")
-    out = work / "shaders"
+    out = work / "shaders" if sdk == "iphoneos" else work / sdk / "shaders"
     out.mkdir(parents=True, exist_ok=True)
-    metal = tool("iphoneos", "-f", "metal")
-    version = subprocess.check_output([metal, "--version"])
-    version += hashlib.sha256(Path(cross).read_bytes()).digest()
-    version += Path(__file__).read_bytes()
-    flags = ["-target", "air64-apple-ios26.0", "-std=metal4.0", "-fno-fast-math", "-c"]
+    metal, linker, flags, build_recipe = shader_toolchain(sdk, "base", cross)
 
     def translate(path):
         source = path.read_bytes()
@@ -56,19 +74,19 @@ def compile_library(cache, work, jobs):
         result = dict(stage=stage, function=ident, source=path.name,
                       sha256=hashlib.sha256(source).hexdigest())
         receipt = out / (ident + ".key")
-        key = hashlib.sha256(version + ident.encode() + source).hexdigest()
+        args = cross_args(orig, ident, stage)
+        key = entry_key(build_recipe, ident, {"spv":source}, {"cross":args,"final_msl":True})
         air = out / (ident + ".air")
         ms = out / (ident + ".metal")
-        if receipt.exists() and air.exists() and ms.exists() and receipt.read_text() == key:
+        if receipt_matches(receipt, key, (ms, air)):
             return result
         try:
-            code = subprocess.run([cross, "--msl", "--msl-ios", "--msl-version", "40000",
-                                   "--rename-entry-point", orig, ident, stage, "-"],
+            code = subprocess.run([cross, *args],
                                   input=source, capture_output=True, check=True).stdout
-            ms.write_bytes(code)
+            ms.write_bytes(final_msl(code))
             subprocess.run([metal, *flags, ms.name, "-o", air.name],
                            cwd=out, capture_output=True, check=True)
-            receipt.write_text(key)
+            publish_receipt(receipt, key, (ms, air))
         except subprocess.CalledProcessError as exc:
             result["error"] = exc.stderr.decode(errors="replace")[:1600]
         return result
@@ -86,18 +104,27 @@ def compile_library(cache, work, jobs):
     if skipped or not compiled:
         raise ValueError("Some shaders did not compile. See shader-errors.json")
     lib = out / "guest.metallib"
-    linker = tool("iphoneos", "-f", "metallib")
     display = out / "display.metallib"
-    subprocess.run([metal, *flags, Path(__file__).resolve().with_name("Display.metal"),
-                    "-o", "display.air"], cwd=out, check=True)
-    subprocess.run([linker, "display.air", "-o", display.name], cwd=out, check=True)
-    subprocess.run([linker, *(item["function"] + ".air" for item in compiled), "-o", lib.name],
-                   cwd=out, check=True)
-    manifest = dict(target="iphoneos", minimum_os="26.0", metal="4.0", title="CUSA01740", programs=compiled,
+    display_air = out / "display.air"
+    ds = HERE / "Display.metal"
+    display_key = entry_key(build_recipe, "display", {"msl":ds.read_bytes()}, {})
+    display_stamp = out / "display.key"
+    if not receipt_matches(display_stamp, display_key, (display_air, display)):
+        subprocess.run([metal, *flags, ds, "-o", display_air], cwd=out, check=True)
+        subprocess.run([linker, display_air, "-o", display], cwd=out, check=True)
+        publish_receipt(display_stamp, display_key, (display_air, display))
+    metadata = dict(target=sdk, minimum_os="26.0", metal="4.0", title="CUSA01740", programs=compiled,
                     display_sha256=hashlib.sha256(display.read_bytes()).hexdigest(),
-                    deferred=[r["source"] for r in skipped],
-                    sha256=hashlib.sha256(lib.read_bytes()).hexdigest())
-    (out / "guest.json").write_text(json.dumps(manifest, indent=2))
+                    deferred=[r["source"] for r in skipped])
+    members = [(n, json.loads((out/(n+".key")).read_text())["key"], out/(n+".air"))
+               for n in (item["function"] for item in compiled)]
+    stamp, manifest = out / "guest.key", out / "guest.json"
+    closure = linked_key(build_recipe, members, json.dumps(metadata, sort_keys=True).encode())
+    if not receipt_matches(stamp, closure, (lib, manifest)):
+        subprocess.run([linker, *(p.name for _,_,p in members), "-o", lib.name], cwd=out, check=True)
+        metadata["sha256"] = hashlib.sha256(lib.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps(metadata, indent=2))
+        publish_receipt(stamp, closure, (lib, manifest))
     print("Compiled", len(compiled), "Metal functions. Deferred", len(skipped), flush=True)
 
 
@@ -106,6 +133,7 @@ if __name__ == "__main__":
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--sdk", choices=TRIPLES, default="iphoneos")
     args = parser.parse_args()
     configure(args.work)
-    compile_library(args.cache, args.work, args.jobs)
+    compile_library(args.cache, args.work, args.jobs, args.sdk)
