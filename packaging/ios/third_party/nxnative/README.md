@@ -38,3 +38,7 @@ the complete upstream header `dm/gfx/nvn/nvn_depth_clear.h`.
 PS4 supplies the write masks. The GNM adapter uses the proof for loaded,
 unchanged planes only. It has no NVN texture families, future command-list
 scan or NVN framebuffer snapshot cache.
+
+`post_claim.inc` contains lines 5848–5854 of this blob. The adapter
+associates the lock with its queue. The original claim retains the lock
+through the execution of writebacks and notifications.

@@ -18,3 +18,12 @@ by the adjacent GPL-2.0-or-later `LICENSE`.
 
 Includes, namespace context, input validation and the C interface live outside
 this directory in `packaging/ios/TileLayout.mm` and `TileLayout.h`.
+
+# CP DMA
+
+The decoder, fill and copy bodies are exact slices of
+`pkg/runtime/modules/libSceGnmDriver/ps4_gnm_metal.mm` at the same revision.
+`dma_decode.inc` contains lines 529–536 and 539–540, `dma_fill.inc`
+557–565, `dma_copy.inc` 577–587. The iOS adapter resolves the sparse VM,
+waits for conflicting GPU work and notifies the physical index. GDS and
+register transfers require separate handling.
