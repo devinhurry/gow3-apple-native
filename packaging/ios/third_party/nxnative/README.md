@@ -72,3 +72,12 @@ From the public `nvn_mtl.m` blob `f19bfd6843d5bbd4a2c655b294b784edf5336772` at
   to that backend. The Mac replay adapter owns one allocator per flight,
   keeps segment resources until its final fence and accounts for each
   separately committed command buffer.
+
+## Upload arena
+
+`arena_types.inc` and `arena.inc` are unmodified lines 5534–5536 and
+5538–5570, respectively, of local nxnative `dm/gfx/nvn/nvn_mtl.m` at
+`ae275e9e054fa90258295a70fed732c6f54fddca` (blob
+`d4362a9fb78cae16dff89f7b99f9c7df9dfa6d87`). The omitted line 5537
+defines the process-wide pool. GNM supplies one pool per queue, bound
+to its own completion counter, device and residency set.
