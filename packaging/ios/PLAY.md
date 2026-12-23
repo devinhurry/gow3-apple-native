@@ -70,7 +70,7 @@ APP="$BASE/God of War III.app"
 TN="$HOME/projects/touchnx"
 OUT="$BASE/play"
 DEPS="$BASE/deps"
-export GOW3_IOS_SHADER_CACHE="$BASE/host/User/cache/CUSA01740"
+export GOW3_IOS_SHADER_CACHE="$BASE/host/User/cache/CUSA01740:$BASE/final-session/User/cache/CUSA01740"
 
 git submodule update --init --recursive
 python3.12 -B packaging/ios/play_deps.py --deps "$DEPS" --host --jobs 3

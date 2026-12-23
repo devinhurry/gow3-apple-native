@@ -1,12 +1,14 @@
 """Synthetic link and shader metadata checks without a game image or device."""
 from pathlib import Path
+import os
 import struct
+import tempfile
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/ios"))
 from metal_guard import audit
-from supplement import layout
+from supplement import layout, programs
 
 
 class GraphicsPath(unittest.TestCase):
@@ -34,6 +36,30 @@ class GraphicsPath(unittest.TestCase):
 
 
 class BindingLocations(unittest.TestCase):
+    def test_shader_capture_precedence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, b = Path(folder) / "a", Path(folder) / "b"
+            a.mkdir()
+            b.mkdir()
+            shared = "0x0000000000001234_0.spv"
+            extra = "0x0000000000005678_1.spv"
+            for path in (a / shared, b / shared, b / extra):
+                path.touch()
+            self.assertEqual(programs(os.pathsep.join([str(a), str(b)])), [a / shared, b / extra])
+            self.assertEqual(programs(a), [a / shared])
+
+    def test_sparse_table_beyond_128_words(self):
+        offset = 7200
+        data = bytearray(offset+1024)
+        program = 0x123456789abcdef0
+        struct.pack_into("<II", data, 0, 0x41520011, 33)
+        data[332:336] = b"0000"
+        struct.pack_into("<Q", data, offset, program)
+        struct.pack_into("<Q", data, offset+32, 140)
+        start = offset+40+140*4+32
+        data[start:start+4] = b"SRTB"
+        self.assertEqual(layout(data, program)[12], 140)
+
     def test_extract_direct_and_table_descriptors(self):
         offset = 7200
         data = bytearray(offset+256)

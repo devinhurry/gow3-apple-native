@@ -5,6 +5,7 @@
 #import "DrawState.h"
 #import "PassPlanner.h"
 #include "Texture.h"
+#include "TileLayout.h"
 #include <stdatomic.h>
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
 extern void runtime_memory_read_backing(uintptr_t address,void *data,uint64_t size);
@@ -520,8 +521,39 @@ static G3FlipResult flip(void *context, int index) {
     return YES;
 }
 
-// The game's streaming pass transfers linear integer textures between
-// guest allocations. Complete the writeback before signaling its EOS.
+// Guest VideoOut memory is backed by an active BGRA Metal texture. Copy its
+// bytes through a GPU buffer so the integer view neither swizzles channels
+// nor applies sRGB conversion. The source can be newer than guest RAM.
+- (BOOL)copyDisplay:(id<MTLTexture>)source region:(MTLRegion)region
+              into:(id<MTLTexture>)image objects:(NSMutableArray *)objects {
+    if (source.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB || image.pixelFormat!=MTLPixelFormatRGBA8Uint ||
+        region.origin.x+region.size.width>source.width || region.origin.y+region.size.height>source.height) return NO;
+    NSUInteger row=(region.size.width*4+255)&~255ul;
+    id<MTLBuffer> bytes=[_device newBufferWithLength:row*region.size.height options:MTLResourceStorageModePrivate];
+    if (!bytes) return NO;
+    [objects addObjectsFromArray:@[source,bytes]];
+    [_replay.residency addAllocation:source];
+    [_replay.residency addAllocation:bytes];
+    id<MTL4ComputeCommandEncoder> copy=[_replay.commands computeCommandEncoder];
+    if (!copy) return NO;
+    ordered(copy);
+    [copy copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:region.origin sourceSize:region.size
+        toBuffer:bytes destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:0];
+    [copy endEncoding];
+    [_replay encoded:@[source,bytes]];
+    copy=[_replay.commands computeCommandEncoder];
+    if (!copy) return NO;
+    ordered(copy);
+    [copy copyFromBuffer:bytes sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:0 sourceSize:region.size
+            toTexture:image destinationSlice:0 destinationLevel:0 destinationOrigin:region.origin];
+    [copy endEncoding];
+    [_replay encoded:@[bytes,image]];
+    return YES;
+}
+
+// The CS reads exactly the requested subrectangle and writes one integer
+// texel per invocation. Keep the original coordinates, dimensions and CS.
+// Transfer only that rectangle, preserving guest writes to all other bytes.
 - (BOOL)transfer:(const G3Draw *)draw error:(NSError **)error {
     const uint32_t *src=draw->flat+4, *dst=draw->flat+16;
     const uint32_t *params=draw->flat+24;
@@ -554,8 +586,10 @@ static G3FlipResult flip(void *context, int index) {
     [set addAllocation:data];
     NSMutableArray *objects=[NSMutableArray arrayWithObjects:data,table,set,commands,pipeline,nil];
     id<MTLTexture> output=nil;
-    NSMutableData *pixels=nil;
-    unsigned stride=0;
+    NSMutableData *pixels=nil, *offsets=nil;
+    unsigned stride=0, texel=0, row=0;
+    unsigned width=MIN(params[4],draw->flat[32]*8u), height=MIN(params[5],draw->flat[33]*8u);
+    MTLRegion region=MTLRegionMake2D(params[0],params[1],width,height);
     for (unsigned i=0;!unbound && i<2;i++) {
         const uint32_t *t=i ? dst : src;
         uintptr_t address=((uintptr_t)t[0] | ((uintptr_t)(t[1]&63)<<32))<<8;
@@ -577,18 +611,50 @@ static G3FlipResult flip(void *context, int index) {
         unsigned offset=i ? 0 : 2;
         if (params[offset]>w || params[offset+1]>h || params[4]>w-params[offset] || params[5]>h-params[offset+1])
             return NO;
-        stride=pitch*bytesPerPixel;
-        size_t bytes=(size_t)stride*h;
-        if (w>pitch || bytes>64u*1024*1024 || !runtime_memory_is_mapped(address,bytes)) return NO;
+        unsigned mode=(t[3]>>20)&31, x=params[offset], y=params[offset+1];
+        unsigned bytes;
+        texel=bytesPerPixel;
+        row=width*texel;
+        if (w>pitch || (uint64_t)pitch*h*texel>64u*1024*1024) return NO;
+        if (mode==8) {
+            stride=pitch*texel;
+            bytes=stride*h;
+            offsets=nil;
+        } else {
+            if (!g3_tile_layout(mode,w,h,pitch,texel*8,&stride,&bytes) || bytes>64u*1024*1024) return NO;
+            offsets=[NSMutableData dataWithLength:(size_t)width*height*sizeof(unsigned)];
+            if (row && height && !g3_tile_offsets(mode,w,h,pitch,texel*8,x,y,width,height,offsets.mutableBytes)) return NO;
+        }
+        if (!runtime_memory_is_mapped(address,bytes)) return NO;
+        if (mode!=8 && getenv("G3_GNM_TRACE")) fprintf(stderr,
+            "GNM image %u tile=%u %ux%u rect=%u,%u %ux%u live=%d slot=%u\n",
+            i,mode,w,h,x,y,width,height,!!_surfaces[@(address)],gow3_ios_slot(address));
         MTLTextureDescriptor *tDesc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                             width:w height:h mipmapped:NO];
         tDesc.storageMode=MTLStorageModeShared;
         tDesc.usage=i ? MTLTextureUsageShaderWrite : MTLTextureUsageShaderRead;
         id<MTLTexture> image=[_device newTextureWithDescriptor:tDesc];
         if (!image) return NO;
-        pixels=[NSMutableData dataWithLength:bytes];
-        runtime_memory_read_backing(address,pixels.mutableBytes,bytes);
-        [image replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:pixels.bytes bytesPerRow:stride];
+        pixels=[NSMutableData dataWithLength:(size_t)row*height];
+        unsigned slot=gow3_ios_slot(address);
+        if (!i && row && height && mode==10 && slot<16) {
+            if (![self copyDisplay:_targets[slot] region:MTLRegionMake2D(x,y,width,height)
+                           into:image objects:objects]) return NO;
+        } else if (!i && row && height) {
+            uint8_t *data=pixels.mutableBytes;
+            if (offsets) {
+                const unsigned *map=offsets.bytes;
+                G3Range backing=[_replay guestRange:address bytes:bytes];
+                for (size_t j=0;j<(size_t)width*height;j++) {
+                    if (backing.contents) memcpy(data+j*texel,(const uint8_t *)backing.contents+map[j],texel);
+                    else runtime_memory_read_backing(address+map[j],data+j*texel,texel);
+                }
+            } else {
+                for (unsigned j=0;j<height;j++)
+                    runtime_memory_read_backing(address+(y+j)*stride+x*texel,data+j*row,row);
+            }
+            [image replaceRegion:MTLRegionMake2D(x,y,width,height) mipmapLevel:0 withBytes:data bytesPerRow:row];
+        }
         [set addAllocation:image];
         [objects addObject:image];
         [table setTexture:image.gpuResourceID atIndex:i];
@@ -602,11 +668,27 @@ static G3FlipResult flip(void *context, int index) {
     [encoder dispatchThreadgroups:MTLSizeMake(draw->flat[32],draw->flat[33],1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     [encoder endEncoding];
     [_replay encoded:objects];
+    if (unbound || !row || !height) return YES;
     if (![self drain:error]) return NO;
-    if (unbound) return YES;
-    [output getBytes:pixels.mutableBytes bytesPerRow:stride fromRegion:MTLRegionMake2D(0,0,output.width,output.height) mipmapLevel:0];
-    if (!runtime_memory_write_backing(draw->address,pixels.bytes,pixels.length)) return NO;
-    [_replay wrote:draw->address bytes:pixels.length];
+    [output getBytes:pixels.mutableBytes bytesPerRow:row fromRegion:region mipmapLevel:0];
+    const uint8_t *result=pixels.bytes;
+    if (offsets) {
+        const unsigned *map=offsets.bytes;
+        for (size_t j=0,n=(size_t)width*height;j<n;) {
+            size_t first=j++;
+            while (j<n && map[j]==map[j-1]+texel) j++;
+            uintptr_t at=draw->address+map[first];
+            size_t bytes=(j-first)*texel;
+            if (!runtime_memory_write_backing(at,result+first*texel,bytes)) return NO;
+            [_replay wrote:at bytes:bytes];
+        }
+    } else {
+        for (unsigned j=0;j<height;j++) {
+            uintptr_t at=draw->address+(params[1]+j)*stride+params[0]*texel;
+            if (!runtime_memory_write_backing(at,result+j*row,row)) return NO;
+            [_replay wrote:at bytes:row];
+        }
+    }
     return YES;
 }
 

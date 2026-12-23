@@ -76,7 +76,7 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
             classes=attributes+count*9+8;
         }
     }
-    if (words<16 || words>128 || (!stage->mapped && words%4) || count>12 || extended>14) return NO;
+    if (words<16 || (!stage->mapped && (words>128 || words%4)) || count>12 || extended>14) return NO;
     stage->attributeCount=count;
     for (unsigned i=0;i<count;i++) {
         const uint8_t *attr=attributes+i*9;

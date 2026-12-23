@@ -2,6 +2,7 @@
 """Compile local Metal 4 utilities and optional offline shader cache additions."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -19,7 +20,9 @@ def layout(meta, shader):
             or meta[332:336] != b"0000"):
         raise ValueError("Unsupported local shader metadata")
     words, = struct.unpack_from("<Q", meta, offset+32)
-    if not 16 <= words <= 128:
+    # G3L2 encodes source-table length in one byte. The emitted layout
+    # packs selected descriptors, bounded separately to 12 of each type.
+    if not 16 <= words <= 255:
         raise ValueError("Unexpected descriptor table")
     base, = struct.unpack_from("<I", meta, 28)
     # The arm64 cache stores resource locations in InfoPersistent. Extract
@@ -86,6 +89,16 @@ def layout(meta, shader):
             + descriptors + attr + classes)
 
 
+def programs(cache):
+    """Use one capture per permutation, including its matching metadata."""
+    selected = {}
+    for folder in os.fspath(cache).split(os.pathsep):
+        if folder:
+            for path in Path(folder).glob("0x????????????????_[0-9]*.spv"):
+                selected.setdefault(path.name, path)
+    return [selected[name] for name in sorted(selected)]
+
+
 def compile_extra(work, sdk, jobs, cache=None, known=None):
     out = work / sdk / "metal"
     out.mkdir(parents=True, exist_ok=True)
@@ -103,7 +116,7 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
         if not cross:
             raise RuntimeError("Install spirv-cross for offline shader imports")
         version += hashlib.sha256(Path(cross).read_bytes()).digest()
-        for path in sorted(Path(cache).glob("0x????????????????_[0-9]*.spv")):
+        for path in programs(cache):
             shader = int(path.name[2:18], 16)
             name = "g3_" + path.stem[2:]
             permutation = int(path.stem[19:])

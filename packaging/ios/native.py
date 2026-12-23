@@ -79,7 +79,7 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
     sources += [REPO / "src" / f for f in ("compat_macos.c", "probe.c", "isa_rewrite.c", "isa_emulate.c")]
     sources += sorted((atrac / "C/src").glob("*.c"))
     sources += [HERE / "Audio.c", HERE / "Bootstrap.c", HERE / "Mp3.c"]
-    sources += [HERE / "Events.c", HERE / "Gnm.cpp", HERE / "CommandStream.cpp", HERE / "Submit.c",
+    sources += [HERE / "Events.c", HERE / "Gnm.cpp", HERE / "CommandStream.cpp", HERE / "TileLayout.mm", HERE / "Submit.c",
                     HERE.parent / "macos/headless_gpu.c"]
     sources += [HERE / "Blocks.c"]
     sources += [p for p in sorted(cpu.glob("*.c")) if p.name not in ("recomp.c", "jit_arm64.c")]
@@ -98,7 +98,7 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
         command = [*comp, *flags, "-MMD", "-MF", obj.with_suffix(".mk")]
         if src.suffix == ".c":
             command.append("-std=gnu11")
-        elif src.suffix == ".cpp":
+        elif src.suffix in (".cpp", ".mm"):
             command.extend(["-std=c++20", "-fno-exceptions", "-fno-rtti"])
         subprocess.run([*command, "-c", src, "-o", obj], check=True)
         import shlex

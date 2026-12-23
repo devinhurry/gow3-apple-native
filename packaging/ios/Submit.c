@@ -278,26 +278,28 @@ static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
         if (!p[0] || p[0]>2048 || !p[1] || p[1]>2048 || p[2]!=1 || p[3]!=1 ||
             s[0x207]!=8 || s[0x208]!=8 || s[0x209]!=1 ||
             !runtime_memory_is_mapped(pointer(d.flat+2),32) || !read_buffer(d.flat+12,16,2,d.flat+24))
-            return "GNM linear transfer arguments";
+            return "GNM image transfer arguments";
         runtime_memory_read_backing(pointer(d.flat+2),d.flat+16,32);
         const uint32_t *src=d.flat+4, *dst=d.flat+16;
         unsigned format=(src[1]>>20)&1023;
         int unbound=!format && !src[2] && src[3]==0x04000000 && !dst[2] && !dst[3];
+        unsigned from=(src[3]>>20)&31,to=(dst[3]>>20)&31;
         if (!unbound && ((format!=0x10e && format!=0x10c && format!=0x10a && format!=0x104 && format!=0x101 &&
              format!=0x102 && format!=0x103 && format!=0x105 && format!=0x10b) ||
             ((dst[1]>>20)&1023)!=format ||
-            src[3]!=0x94800fac || dst[3]!=0x90800fac)) {
+            (from!=8 && from!=10 && from!=14) || (to!=8 && to!=10 && to!=14) ||
+            (src[3]&~(31u<<20))!=0x94000fac || (dst[3]&~(31u<<20))!=0x90000fac)) {
             fprintf(stderr,"GNM transfer src=%08x,%08x,%08x,%08x dst=%08x,%08x,%08x,%08x grid=%ux%u\n",
                     src[0],src[1],src[2],src[3],dst[0],dst[1],dst[2],dst[3],p[0],p[1]);
             fprintf(stderr,"GNM pitches %u %u offsets %u,%u -> %u,%u size %ux%u\n",
                     1+((src[4]>>13)&16383),1+((dst[4]>>13)&16383),
                     d.flat[26],d.flat[27],d.flat[24],d.flat[25],d.flat[28],d.flat[29]);
-            return "GNM linear transfer format";
+            return "GNM image transfer format";
         }
         d.address=(pointer(dst)&0x3fffffffffULL)<<8;
         d.width=1+(dst[2]&16383); d.height=1+((dst[2]>>14)&16383);
         d.flat[32]=p[0]; d.flat[33]=p[1];
-        return gow3_ios_draw(&d) ? NULL : "Metal 4 linear transfer";
+        return gow3_ios_draw(&d) ? NULL : "Metal 4 image transfer";
     }
     if (d.cs==0x40e31a6e2c3526e4ULL) {
         // The volume-lighting kernel consumes a packed SRT with selected
