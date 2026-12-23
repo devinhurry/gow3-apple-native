@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include <stdint.h>
+
+typedef struct {
+    uint64_t modules, entry, functions;
+    int video_open, flip_rate, buffers, preview_complete;
+    uint64_t draws, flips;
+    char missing[128];
+    char error[256];
+} G3BootReport;
+
+typedef struct {
+    uint32_t format, tiling, aspect, width, height, pitch, option, reserved;
+    uint64_t reserved64;
+} G3BufferAttribute;
+
+typedef struct {
+    uintptr_t address;
+    uint64_t vs, ps;
+    uint32_t width, height, color[4], format;
+    uint32_t color_samples, depth_samples, stencil;
+    float depth;
+    uintptr_t stencil_address;
+    uintptr_t input_z, input_stencil, output_z;
+    uint32_t depth_params[36];
+    float vertices[15];
+    uintptr_t second, color_source;
+    uint32_t post_inputs, post_blend;
+    uint32_t vertex_params[4], fragment_params[8];
+    const void *uniform_image;
+    uint32_t tex_width, tex_height, tex_pitch;
+    unsigned tex_format;
+    const uint8_t *texture;
+} G3Draw;
+
+typedef enum { G3_FLIP_FAILED, G3_FLIP_CLEAR, G3_FLIP_TEXTURE } G3FlipResult;
+
+typedef struct {
+    void *context;
+    uint32_t width, height;
+    int (*resize)(void *context, uint32_t width, uint32_t height);
+    int (*targets)(void *context, unsigned first, unsigned count, const G3BufferAttribute *attr);
+    int (*drawGuest)(void *context, unsigned target, const G3Draw *draw);
+    G3FlipResult (*flip)(void *context, int index);
+    int preview;
+} G3Display;
+
+/* The native runtime owns a process-wide guest registry. Start once on a
+ * worker thread, with the trusted loader inputs from the app bundle. */
+int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Display display, G3BootReport *result);
+int gow3_ios_probe(int argc, char **argv);
+uintptr_t gow3_ios_video_resolve(const char *name);
+uintptr_t gow3_ios_event_resolve(const char *name);
+int gow3_ios_video_active(void);
+int gow3_ios_draw(const G3Draw *draw);
+void gow3_ios_eop(void);
+void gow3_ios_flip_event(int64_t arg);
+void gow3_ios_checkpoint(void);
+void gow3_ios_post_stop(const char *reason);
+extern uint64_t bb_image_base;
+_Noreturn void gow3_ios_stop(const char *reason);
+_Noreturn void gow3_ios_missing(const char *name);
+_Noreturn void gow3_ios_end_worker(void);
+void gow3_ios_modules_ready(uint64_t modules, uint64_t entry, uint64_t base);

@@ -13,7 +13,19 @@
 #include <string.h>
 #include <pthread.h>
 #include <time.h>
+#ifdef GOW3_IOS
+#include "packaging/ios/Audio.h"
+typedef G3Audio OutputStream;
+#define stream_queued g3_audio_queued
+#define stream_write g3_audio_write
+#define stream_close g3_audio_close
+#else
 #include <SDL3/SDL.h>
+typedef SDL_AudioStream OutputStream;
+#define stream_queued SDL_GetAudioStreamQueued
+#define stream_write SDL_PutAudioStreamData
+#define stream_close SDL_DestroyAudioStream
+#endif
 
 #define PORTS 25
 #define ERR_NOT_OPENED ((int32_t)0x80260001)
@@ -32,7 +44,7 @@
 typedef struct {
     int used, type, channels, is_float, frames, sample_bytes, std_layout, downmix;
     int32_t volume[8];
-    SDL_AudioStream *stream;
+    OutputStream *stream;
     uint64_t next_deadline_ns; /* next return of sceAudioOutOutput */
     int64_t adjust_ns; int window_min, window_count; /* queue level control */
     uint64_t last_output_us;
@@ -47,7 +59,10 @@ _Static_assert(sizeof(PortState)==32,"AudioOut port state layout");
 
 static pthread_mutex_t table_lock=PTHREAD_MUTEX_INITIALIZER;
 static Port ports[PORTS];
-static int initialized, sdl_ready=-1;
+static int initialized;
+#ifndef GOW3_IOS
+static int sdl_ready=-1;
+#endif
 static size_t buffers_out, ports_opened;
 
 static uint64_t now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000000000u+(uint64_t)t.tv_nsec; }
@@ -55,6 +70,12 @@ static void sleep_until(uint64_t deadline) {
 #ifdef _WIN32
     /* winpthreads' clock_nanosleep only takes CLOCK_REALTIME (EINVAL otherwise). */
     for (uint64_t now=now_ns(); now<deadline; now=now_ns()) compat_sleep_ns(deadline-now);
+#elif defined(GOW3_IOS)
+    for (uint64_t now=now_ns(); now<deadline; now=now_ns()) {
+        uint64_t delta=deadline-now;
+        struct timespec delay={delta/1000000000,delta%1000000000};
+        nanosleep(&delay,NULL);
+    }
 #elif defined(__APPLE__)
     /* Darwin has no clock_nanosleep. Recheck the monotonic deadline after each
      * relative SDL sleep, including an early wakeup. */
@@ -64,6 +85,7 @@ static void sleep_until(uint64_t deadline) {
     while (clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&t,NULL)) {}
 #endif
 }
+#ifndef GOW3_IOS
 static int sdl_audio(void) {
     if (sdl_ready<0) {
         const char *mode=getenv("GOW3_AUDIO");
@@ -72,6 +94,7 @@ static int sdl_audio(void) {
     }
     return sdl_ready;
 }
+#endif
 static int port_range(int type, int *first, int *last) {
     switch (type) {
     case 0: *first=0; *last=7; return 1;      /* main */
@@ -139,6 +162,16 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
     p->used=1; p->type=type; p->channels=channels[format]; p->is_float=format>=3 && format!=6;
     p->sample_bytes=p->is_float ? 4 : 2; p->frames=(int)length; p->std_layout=format>=6;
     for (int c=0;c<8;++c) p->volume[c]=VOLUME_0DB;
+#ifdef GOW3_IOS
+    p->downmix=p->channels==8;
+    p->stream=g3_audio_open(p->downmix ? 2 : p->channels,p->is_float,p->frames);
+    if (!p->stream) {
+        p->used=0;
+        pthread_mutex_destroy(&p->lock);
+        pthread_mutex_unlock(&table_lock);
+        return ERR_NOT_OPENED;
+    }
+#else
     if (sdl_audio()) {
         SDL_AudioSpec device; int device_frames;
         p->downmix=p->channels==8 && SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&device,&device_frames)
@@ -148,6 +181,7 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
         if (p->stream) SDL_ResumeAudioStreamDevice(p->stream);
         else fprintf(stderr,"Runtime: SDL audio stream failed (%s); port %d uses the timer sink\n",SDL_GetError(),id);
     }
+#endif
     p->stats=getenv("GOW3_AUDIO_STATS")!=NULL;
     const char *dump=getenv("GOW3_AUDIO_DUMP");
     if (dump) {
@@ -167,7 +201,7 @@ static ABI int32_t audio_close(int32_t handle) {
     Port *p=port_of(handle,&error);
     if (p) {
         pthread_mutex_lock(&p->lock);
-        if (p->stream) SDL_DestroyAudioStream(p->stream);
+        if (p->stream) stream_close(p->stream);
         if (p->dump) fclose(p->dump);
         p->dump=NULL;
         p->stream=NULL; p->used=0;
@@ -205,7 +239,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             else if (now-p->stat_last_ns>p->stat_max_gap_ns) p->stat_max_gap_ns=now-p->stat_last_ns;
             p->stat_last_ns=now; ++p->stat_buffers;
             if (p->stream) {
-                int queued=SDL_GetAudioStreamQueued(p->stream);
+                int queued=stream_queued(p->stream);
                 if (queued<p->stat_min_queued) p->stat_min_queued=queued;
                 if (queued==0) ++p->stat_starved;
             }
@@ -225,10 +259,10 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
         if (p->stream) {
             /* The device drains the queue in quanta (21 ms on PipeWire), so the level
                is a sawtooth: its minimum over ~32 buffers is what gets controlled. */
-            int low=2*(int)bytes, queued=SDL_GetAudioStreamQueued(p->stream);
+            int low=2*(int)bytes, queued=stream_queued(p->stream);
             if (queued<(int)bytes) {
                 static const unsigned char silence[2048*8*4];
-                SDL_PutAudioStreamData(p->stream,silence,low-queued<(int)bytes ? low-queued : (int)bytes);
+                stream_write(p->stream,silence,low-queued<(int)bytes ? low-queued : (int)bytes);
                 queued=low;
             }
             if (!p->window_count || queued<p->window_min) p->window_min=queued;
@@ -237,7 +271,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
                 p->window_count=0;
             }
             p->next_deadline_ns+=(uint64_t)p->adjust_ns;
-            SDL_PutAudioStreamData(p->stream,converted,(int)bytes);
+            stream_write(p->stream,converted,(int)bytes);
         }
         ++buffers_out;
     }

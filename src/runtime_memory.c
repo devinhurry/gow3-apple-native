@@ -9,6 +9,9 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "runtime_store.h"
+#ifdef GOW3_IOS
+#include "packaging/ios/Bootstrap.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +27,9 @@
 #include <sys/mman.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
+#ifndef GOW3_IOS
 #include <mach/mach_vm.h>
+#endif
 #include <sys/stat.h>
 #endif
 #include <unistd.h>
@@ -32,6 +37,11 @@
 /* sceKernelGetDirectMemorySize on retail PS4: 5056 MiB. GOW3_DMEM_MB raises it (the resolution
  * patches above 1080p need about 4 GiB more; run.sh sets it). */
 static uint64_t pool_size_bytes(void) {
+#ifdef GOW3_IOS
+    /* Sparse backing, not a resident allocation. The 720p texture patch
+     * requires retail direct memory plus 2048 MiB (see mobile_profile.py). */
+    return UINT64_C(7104) * 1024 * 1024;
+#else
     static uint64_t size;
     if (!size) {
         const char *env = getenv("GOW3_DMEM_MB");
@@ -40,6 +50,7 @@ static uint64_t pool_size_bytes(void) {
         size = mb * 1024 * 1024;
     }
     return size;
+#endif
 }
 #define POOL_SIZE pool_size_bytes()
 #define FLEXIBLE_SIZE (UINT64_C(448) * 1024 * 1024)
@@ -111,6 +122,9 @@ static uint64_t live_bytes, flexible_bytes;
 static int valid_alignment(uint64_t a) { return a >= PAGE && a <= POOL_SIZE && !(a & (a-1)); }
 static uint64_t align_up(uint64_t n, uint64_t a) { return (n+a-1) & ~(a-1); }
 static int host_prot(int prot) {
+#ifdef GOW3_IOS
+    if (prot&4) prot=(prot&~4)|1; /* Guest instructions are data in the static runtime. */
+#endif
     /* GPU read/write bits (0x10/0x20) need host access for the future GPU backend. */
     return ((prot & 0x11) ? PROT_READ : 0) | ((prot & 0x22) ? PROT_WRITE|PROT_READ : 0) | ((prot & 4) ? PROT_EXEC|PROT_READ : 0);
 }
@@ -261,7 +275,14 @@ static int pool(void) {
 /* Direct memory occupies [0,POOL_SIZE) of the memfd, flexible memory [POOL_SIZE,+FLEX_SPAN). */
 static int pool(void) {
     if (pool_fd>=0) return 0;
-#ifdef __APPLE__
+#ifdef GOW3_IOS
+    /* Anonymous file backing in the app container, without a global shm name. */
+    const char *tmp=getenv("TMPDIR");
+    char name[PATH_MAX];
+    if (!tmp || snprintf(name,sizeof(name),"%s/g3-direct-XXXXXX",tmp)>=PATH_MAX) return -1;
+    pool_fd=mkstemp(name);
+    if (pool_fd>=0) { unlink(name); fcntl(pool_fd,F_SETFD,FD_CLOEXEC); }
+#elif defined(__APPLE__)
     char name[96];
     snprintf(name,sizeof(name),"/gow3-%d-%08x",getpid(),arc4random());
     pool_fd=shm_open(name,O_CREAT|O_EXCL|O_RDWR,0600);
@@ -269,10 +290,17 @@ static int pool(void) {
 #else
     pool_fd=memfd_create("gow3-guest-memory", MFD_CLOEXEC);
 #endif
-    if (pool_fd<0 || ftruncate(pool_fd,(off_t)(POOL_SIZE+FLEX_SPAN))) return -1;
+    if (pool_fd<0) return -1;
+    if (ftruncate(pool_fd,(off_t)(POOL_SIZE+FLEX_SPAN))) {
+        close(pool_fd);
+        pool_fd=-1;
+        return -1;
+    }
+#ifndef GOW3_IOS
     void *view=mmap(NULL,POOL_SIZE+FLEX_SPAN,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_NORESERVE,pool_fd,0);
-    if (view==MAP_FAILED) return -1;
+    if (view==MAP_FAILED) { close(pool_fd); pool_fd=-1; return -1; }
     backing_base=view;
+#endif
     return 0;
 }
 void runtime_memory_reserve(void) {}
@@ -285,9 +313,15 @@ static int reserve_holes(uintptr_t address,uint64_t size,int rollback) {
         if (i<vma_count && vmas[i].end<=at) continue;
         uintptr_t stop=i<vma_count && vmas[i].start<end ? vmas[i].start : end;
         if (stop>at) {
+#ifdef GOW3_IOS
+            vm_address_t hole=at;
+            if (rollback) vm_deallocate(mach_task_self(),hole,stop-at);
+            else if (vm_allocate(mach_task_self(),&hole,stop-at,VM_FLAGS_FIXED)!=KERN_SUCCESS) {
+#else
             mach_vm_address_t hole=at;
             if (rollback) mach_vm_deallocate(mach_task_self(),hole,stop-at);
             else if (mach_vm_allocate(mach_task_self(),&hole,stop-at,VM_FLAGS_FIXED)!=KERN_SUCCESS) {
+#endif
                 reserve_holes(address,at-address,1); return -1;
             }
         }
@@ -311,7 +345,18 @@ static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, ui
 static int host_unmap(uintptr_t address, uint64_t size) { return munmap((void *)address,size); }
 static int host_protect(uintptr_t address, uint64_t size, int prot) { return mprotect((void *)address,size,prot); }
 static void host_discard(uint64_t phys, uint64_t size) {
-#ifdef __APPLE__
+#ifdef GOW3_IOS
+    /* No whole-pool alias on mobile. Zero released regions in bounded chunks
+     * through the shared file, so any surviving aliases see the same bytes. */
+    static const uint8_t zero[65536]={0};
+    while (size) {
+        ssize_t n=pwrite(pool_fd,zero,size>sizeof(zero) ? sizeof(zero) : size,(off_t)phys);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) { gow3_ios_post_stop("Unable to recycle guest memory"); break; }
+        phys+=n;
+        size-=n;
+    }
+#elif defined(__APPLE__)
     /* Shared backing means every surviving alias observes the zeroing. */
     memset(backing_base+phys,0,size);
 #else
@@ -408,6 +453,27 @@ static int overlaps(uintptr_t start, uintptr_t end, int ignore_reserved) {
         if (!ignore_reserved || vmas[i].kind!=KIND_RESERVED) return 1;
     return 0;
 }
+#ifdef GOW3_IOS
+/* A desktop virtual address hint can lie outside the mobile process address
+ * space. Reserve aligned pages with the kernel and replace only owned pages. */
+static uintptr_t place_mobile(uint64_t size, uint64_t alignment, int kind, int prot, uint64_t phys) {
+    const uint64_t limit=UINT64_C(1)<<40;
+    if (!size || size>=limit || alignment>=limit-size) return 0;
+    vm_address_t base=0;
+    size_t full=size+alignment-PAGE;
+    if (vm_allocate(mach_task_self(),&base,full,VM_FLAGS_ANYWHERE)!=KERN_SUCCESS) return 0;
+    uintptr_t start=align_up(base,alignment);
+    if (start>limit-size || (kind==KIND_RESERVED
+        ? mprotect((void *)start,size,PROT_NONE)!=0
+        : mmap((void *)start,size,host_prot(prot),MAP_SHARED|MAP_FIXED,pool_fd,(off_t)phys)==MAP_FAILED)) {
+        vm_deallocate(mach_task_self(),base,full);
+        return 0;
+    }
+    if (start>base) vm_deallocate(mach_task_self(),base,start-base);
+    if (start+size<base+full) vm_deallocate(mach_task_self(),start+size,base+full-start-size);
+    return start;
+}
+#else
 /* First-fit search in the PS4 user range, starting from the hint. */
 static uintptr_t find_free(uintptr_t hint, uint64_t size, uint64_t alignment) {
     uintptr_t at=align_up(hint<USER_MIN ? USER_MIN : hint, alignment);
@@ -417,6 +483,7 @@ static uintptr_t find_free(uintptr_t hint, uint64_t size, uint64_t alignment) {
     }
     return 0;
 }
+#endif
 static void drop_range(uintptr_t start, uintptr_t end) {
     int error; size_t i=carve(start,end,&error), n=0;
     while (i+n<vma_count && vmas[i+n].end<=end && vmas[i+n].start>=start) {
@@ -470,9 +537,16 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
         if (!address || address%PAGE) return INVALID;
         if ((flags & MAP_NO_OVERWRITE) && overlaps(address,address+size,1)) return NO_MEMORY;
     } else {
+#ifdef GOW3_IOS
+        address=place_mobile(size,alignment,kind,prot,phys);
+#else
         address=find_free(address,size,alignment);
+#endif
         if (!address) return NO_MEMORY;
     }
+#ifdef GOW3_IOS
+    if (flags & MAP_FIXED_FLAG)
+#endif
     if (host_map(address,size,host_prot(prot),kind==KIND_RESERVED,phys)) return NO_MEMORY;
     /* Mappings replaced here (their GPU buffers and images were retired by retire_fixed, found
      * when a game maps pool chunks over themselves on a level reload) count for the report. */
@@ -504,20 +578,28 @@ static int direct_range_allocated(uint64_t phys, uint64_t size) {
 }
 
 static ABI uint64_t direct_size(void) { return POOL_SIZE; }
+static int32_t allocation_error(uint64_t size,int32_t error) {
+#ifdef GOW3_IOS
+    if (size>=(128u<<20)) gow3_ios_stop("Insufficient space for the game memory pool");
+#else
+    (void)size;
+#endif
+    return error;
+}
 static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size,
                                   uint64_t alignment, int type, int64_t *out) {
     if (!alignment) alignment = PAGE;
     if (!out || low < 0 || high < 0 || !size || size % PAGE || !valid_alignment(alignment) || type < 0 || type > 10)
         return INVALID;
     uint64_t end = (uint64_t)high < POOL_SIZE ? (uint64_t)high : POOL_SIZE;
-    if ((uint64_t)low >= end || size > end - (uint64_t)low) return NO_SPACE;
+    if ((uint64_t)low >= end || size > end - (uint64_t)low) return allocation_error(size,NO_SPACE);
     write_lock();
-    if (pool()) { write_unlock(); return NO_MEMORY; }
+    if (pool()) { write_unlock(); return allocation_error(size,NO_MEMORY); }
     uint64_t start = align_up((uint64_t)low, alignment);
     int slot = -1;
     for (int i=0; i<LIMIT; ++i) if (!blocks[i].used) { slot=i; break; }
     for (;;) {
-        if (slot<0 || start > end || size > end-start) { write_unlock(); return NO_SPACE; }
+        if (slot<0 || start > end || size > end-start) { write_unlock(); return allocation_error(size,NO_SPACE); }
         int overlap = 0;
         for (int i=0; i<LIMIT; ++i) {
             Block b = blocks[i];
@@ -566,6 +648,10 @@ static ABI int32_t direct_map(void **out, uint64_t size, int prot, int flags, in
     flush_hooks();
     if (!result) printf("Runtime: mapped direct memory %p, size=%" PRIu64 ", prot=0x%x%s\n", *out, size, prot,
                         replaced ? " (over a mapping)" : "");
+#ifdef GOW3_IOS
+    if (result && size >= (128u << 20))
+        gow3_ios_stop("Insufficient virtual address space for the game memory pool");
+#endif
     return result;
 }
 static ABI int32_t direct_map_named(void **out, uint64_t size, int prot, int flags, int64_t physical,
@@ -813,6 +899,21 @@ uintptr_t runtime_memory_resolve(const char *name) {
 }
 /* Host-owned memory the guest can see (image, stacks, trampolines) lives in
  * [LOW_MIN, USER_MIN): PS4 code packs pointers into 40-bit fields. */
+#ifdef GOW3_IOS
+void *runtime_low_map(size_t size, int prot) {
+    /* The image is data for statically linked ARM64 functions. */
+    const uint64_t limit=UINT64_C(1)<<40;
+    if (!size || size > limit-PAGE || (prot & PROT_EXEC)) return NULL;
+    size=align_up(size,PAGE);
+    vm_address_t address=0;
+    if (vm_allocate(mach_task_self(),&address,size,VM_FLAGS_ANYWHERE)!=KERN_SUCCESS) return NULL;
+    if (address>limit-size || mprotect((void *)address,size,prot)) {
+        vm_deallocate(mach_task_self(),address,size);
+        return NULL;
+    }
+    return (void *)address;
+}
+#else
 #ifdef GOW3_ARM64
 #define LOW_MIN UINT64_C(0xf400000000)
 #define LOW_MAX UINT64_C(0xfc00000000)
@@ -851,6 +952,7 @@ void *runtime_low_map(size_t size, int prot) {
     return p==MAP_FAILED ? NULL : p;
 #endif
 }
+#endif
 /* ---- GPU library interface (gpu/shim/gow3gpu.cpp) ---- */
 /* Optimizations switched off at run time (diagnostics): the number in the file named by
  * GOW3_TOGGLE_FILE, re-read every 250 ms. Bits: 1 region cache, 2 fetch shader cache,
@@ -913,12 +1015,19 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
         if (i==vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED) {
             read_unlock(); return 0;
         }
+#ifdef GOW3_IOS
+        if (!(host_prot(vmas[i].prot)&PROT_WRITE)) { read_unlock(); return 0; }
+#endif
         at=vmas[i].end<end ? vmas[i].end : end;
     }
     i=first;
     for (uintptr_t at=address; at<end; ++i) {
         uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
+#ifdef GOW3_IOS
+        runtime_store_once((void *)at,
+#else
         runtime_store_once(backing_base+vmas[i].phys+(at-vmas[i].start),
+#endif
                            (const unsigned char *)data+(at-address),n);
         at+=n;
     }
@@ -944,7 +1053,14 @@ void runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
         }
         uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
         if (vmas[i].kind==KIND_RESERVED) memset(out+(at-address),0,n);
+#ifdef GOW3_IOS
+        /* The Metal backend takes a snapshot under the mapping lock and
+         * does not use the Vulkan GPU page fault tracker. */
+        else if (host_prot(vmas[i].prot)&PROT_READ) memcpy(out+(at-address),(const void *)at,n);
+        else memset(out+(at-address),0,n);
+#else
         else memcpy(out+(at-address),backing_base+vmas[i].phys+(at-vmas[i].start),n);
+#endif
         at+=n;
     }
     read_unlock();

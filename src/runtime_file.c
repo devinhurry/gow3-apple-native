@@ -4,6 +4,9 @@
  * Guest descriptors are small integers in our own table; stdio 0-2 pass through.
  * Paths containing ".." components are rejected rather than normalized. */
 #define _GNU_SOURCE
+#ifdef GOW3_IOS
+#include <dmromfs.h>
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,7 +50,15 @@ typedef struct {
 _Static_assert(sizeof(GuestStat)==120,"FreeBSD stat layout");
 
 typedef struct { char *names; size_t count, *offsets; unsigned char *types; } Listing;
-typedef struct { int used, host; Listing *dir; size_t position; char path[512]; } File;
+typedef struct {
+    int used, host;
+    Listing *dir;
+    size_t position;
+    char path[512];
+#ifdef GOW3_IOS
+    const img_ent *entry;
+#endif
+} File;
 typedef struct { char guest[64]; char host[512]; } Mount;
 static File files[MAX_FILES];
 static Mount mounts[MAX_MOUNTS];
@@ -204,12 +215,19 @@ static int game_path(const char *p) {
     return (!strncmp(p,"/app0",5) && (!p[5] || p[5]=='/')) ||
            (!strncmp(p,"/hostapp",8) && (!p[8] || p[8]=='/'));
 }
+#ifdef GOW3_IOS
+static void touch_for_write(void *buffer,uint64_t size);
+#include "packaging/ios/ImageFS.inc"
+#endif
 /* All operations return >=0 or -(host errno); wrappers adapt the convention. */
 static int64_t do_open(const char *guest,int flags,int mode) {
     if (game_path(guest) && (flags & (3|0x8|0x200|0x400|0x800))) return -EROFS;
     char path[1024];
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
+#ifdef GOW3_IOS
+    if (rom && game_path(guest)) return image_open(guest,flags);
+#endif
 #ifdef _WIN32
     /* Windows cannot open a directory as a CRT descriptor: directories are listings only. */
     (void)mode;
@@ -302,6 +320,9 @@ static void touch_for_write(void *buffer,uint64_t size) {
 }
 static int64_t do_read(int fd,void *buffer,uint64_t size) {
     int h=host_fd(fd);
+#ifdef GOW3_IOS
+    if (h<0) return image_read(fd,buffer,size,0,1);
+#endif
     if (h<0) return -EBADF;
     touch_for_write(buffer,size);
     ssize_t n=host_read(h,buffer,size);
@@ -311,6 +332,9 @@ static int64_t do_read(int fd,void *buffer,uint64_t size) {
 }
 static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
     int h=host_fd(fd);
+#ifdef GOW3_IOS
+    if (h<0) return image_read(fd,buffer,size,offset,0);
+#endif
     if (h<0) return -EBADF;
     touch_for_write(buffer,size);
     ssize_t n=pread(h,buffer,size,offset);
@@ -341,10 +365,17 @@ static int64_t do_lseek(int fd,int64_t offset,int whence) {
         if (whence==0 && offset>=0) { f->position=(size_t)offset; return offset; }
         return -EINVAL;
     }
+#ifdef GOW3_IOS
+    if (f->entry) return image_seek(fd,offset,whence);
+#endif
     int64_t r=host_lseek(f->host,offset,whence);
     return r<0 ? -errno : r;
 }
 static int64_t do_fstat(int fd,GuestStat *out) {
+#ifdef GOW3_IOS
+    File *file=get(fd);
+    if (file && file->entry) return image_stat(file->entry,out);
+#endif
     int h=host_fd(fd);
     HostStat s;
 #ifdef _WIN32
@@ -367,6 +398,9 @@ static int64_t do_stat(const char *guest,GuestStat *out) {
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
     if (!out) return -EFAULT;
+#ifdef GOW3_IOS
+    if (rom && game_path(guest)) return image_stat(image_lookup(guest),out);
+#endif
     if (host_stat(path,&s)) return -errno;
     convert_stat(&s,out); return 0;
 }
@@ -449,6 +483,12 @@ static int64_t do_access(const char *guest,int mode) {
     char path[1024];
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
+#ifdef GOW3_IOS
+    if (rom && game_path(guest)) {
+        if (!image_lookup(guest)) return -ENOENT;
+        return (mode&W_OK) ? -EROFS : 0;
+    }
+#endif
 #ifdef _WIN32
     return access(path,mode&6) ? -errno : 0; /* X_OK is invalid for the CRT */
 #else

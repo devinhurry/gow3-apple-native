@@ -2,7 +2,9 @@
 #define GOW3_MACOS_ALLOC_IMPL
 #include "compat_macos.h"
 #include <mach/mach.h>
+#ifndef GOW3_IOS
 #include <mach/mach_vm.h>
+#endif
 #include <errno.h>
 #include <string.h>
 #include <stdio.h>
@@ -20,7 +22,10 @@ typedef struct Header {
 _Static_assert(sizeof(Header)==64,"aligned guest heap header");
 #define HEAP_MAGIC UINT64_C(0x474f57334d414348)
 static pthread_mutex_t heap_lock=PTHREAD_MUTEX_INITIALIZER;
-#ifdef GOW3_ARM64
+#if defined(GOW3_IOS)
+/* Mobile address space differs by device. Ask Darwin for a free range. */
+#define HEAP_END UINT64_C(0x10000000000)
+#elif defined(GOW3_ARM64)
 static mach_vm_address_t heap_next=UINT64_C(0xfc00000000);
 #define HEAP_END UINT64_C(0xff00000000)
 #else
@@ -39,6 +44,15 @@ void *gow3_macos_malloc(size_t size) {
         if ((*link)->mapped>=bytes) { h=*link; *link=h->next; break; }
         link=&(*link)->next;
     }
+#ifdef GOW3_IOS
+    if (!h && bytes < HEAP_END) {
+        vm_address_t address=0;
+        if (vm_allocate(mach_task_self(),&address,bytes,VM_FLAGS_ANYWHERE)==KERN_SUCCESS) {
+            if (address > HEAP_END-bytes) vm_deallocate(mach_task_self(),address,bytes);
+            else { h=(Header *)(uintptr_t)address; h->mapped=bytes; }
+        }
+    }
+#else
     while (!h && heap_next+bytes<=HEAP_END) {
         mach_vm_address_t address=heap_next;
         heap_next+=bytes;
@@ -46,6 +60,7 @@ void *gow3_macos_malloc(size_t size) {
             h=(Header *)(uintptr_t)address; h->mapped=bytes;
         }
     }
+#endif
     if (h) { h->requested=size; h->magic=HEAP_MAGIC; h->next=NULL; }
     pthread_mutex_unlock(&heap_lock);
     if (!h) { errno=ENOMEM; return NULL; }

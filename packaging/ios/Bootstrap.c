@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <dispatch/dispatch.h>
+#include <time.h>
+#include "Bootstrap.h"
+#include "cpu/trace.h"
+#include <limits.h>
+#include <setjmp.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include "runtime.h"
+
+static _Thread_local jmp_buf stop;
+static _Thread_local G3BootReport *report;
+static G3Display display;
+static atomic_int output_active;
+static struct { void *address; G3BufferAttribute attr; unsigned group; } buffers[16];
+static unsigned groups;
+static atomic_uint_fast64_t draw_count;
+static dispatch_queue_t scanout;
+static atomic_int interval;
+static pthread_mutex_t flip_guard=PTHREAD_MUTEX_INITIALIZER;
+static atomic_int worker_state, ended, preview_ready;
+static char worker_stop[128];
+
+typedef struct {
+    uint64_t count, usec, tsc;
+    int64_t arg;
+    uint64_t submitted, reserved;
+    int32_t queued, pending, current, padding;
+} FlipStatus;
+_Static_assert(sizeof(FlipStatus)==64,"VideoOut flip layout");
+static FlipStatus latest={.arg=-1,.current=-1};
+extern uint64_t runtime_process_time_us(void);
+extern uint64_t runtime_read_tsc(void);
+
+/* A worker must unwind only to its own guest thread entry. Deliver the
+ * first unsupported call to the main guest at its next import boundary. */
+void gow3_ios_checkpoint(void) {
+    static _Thread_local int leaving;
+    if (!report && !leaving && atomic_load_explicit(&ended,memory_order_acquire)) {
+        leaving=1;
+        gow3_ios_end_worker();
+    }
+    if (atomic_load_explicit(&worker_state,memory_order_acquire)==2 && report)
+        gow3_ios_missing(worker_stop);
+    // Only the guest main thread owns this jump target. Wait for the first
+    // textured VideoOut copy, not a UI draw or an initial clear.
+    if (report && display.preview && atomic_load(&preview_ready)) {
+        report->preview_complete=1;
+        longjmp(stop,1);
+    }
+}
+
+
+int gow3_ios_video_active(void) {
+    return atomic_load(&output_active);
+}
+
+void gow3_ios_post_stop(const char *reason) {
+    int state=0;
+    if (atomic_compare_exchange_strong(&worker_state,&state,1)) {
+        snprintf(worker_stop,sizeof(worker_stop),"%s",reason ? reason : "Unknown import");
+        atomic_store_explicit(&worker_state,2,memory_order_release);
+    }
+}
+
+_Noreturn void gow3_ios_stop(const char *reason) {
+    if (!report) {
+        fprintf(stderr,"iOS guest worker stopped: %s\n",reason ? reason : "Unknown import");
+        gow3_ios_post_stop(reason);
+        gow3_ios_end_worker();
+    }
+    snprintf(report->error,sizeof(report->error),"%s",reason ? reason : "Unresolved import");
+    longjmp(stop,1);
+}
+
+_Noreturn void gow3_ios_missing(const char *name) {
+    if (!report || !report->entry) gow3_ios_stop(name);
+    snprintf(report->missing,sizeof(report->missing),"%s",name);
+    longjmp(stop,1);
+}
+
+/* Single main video output, with the same ABI and error values as
+ * gpu/shadps4/core/libraries/videoout. */
+static ABI int32_t open_output(int32_t user,int32_t bus,int32_t index,const void *options) {
+    (void)user; (void)options;
+    if (bus || index) return (int32_t)0x80290001;
+    if (!report || report->video_open) return (int32_t)0x80290009;
+    if (!display.resize(display.context,display.width,display.height)) gow3_ios_stop("Metal 4 VideoOut allocation failed");
+    if (!scanout) scanout=dispatch_queue_create("org.gow3pc.ios.video",DISPATCH_QUEUE_SERIAL);
+    atomic_store(&interval,1);
+    report->video_open=1;
+    atomic_store(&output_active,1);
+    puts("iOS VideoOut: opened Metal 4 main output");
+    return 1;
+}
+
+static ABI int32_t set_rate(int32_t handle,int32_t rate) {
+    if (handle!=1 || !report || !report->video_open) return (int32_t)0x8029000b;
+    if (rate<0 || rate>2) return (int32_t)0x80290001;
+    atomic_store(&interval,rate+1);
+    report->flip_rate=rate;
+    return 0;
+}
+
+static ABI int32_t close_output(int32_t handle) {
+    if (handle!=1 || !report || !report->video_open) return (int32_t)0x8029000b;
+    pthread_mutex_lock(&flip_guard);
+    int busy=latest.pending;
+    pthread_mutex_unlock(&flip_guard);
+    if (busy) return (int32_t)0x80290009;
+    display.resize(display.context,0,0);
+    memset(buffers,0,sizeof(buffers));
+    report->buffers=0;
+    groups=0;
+    report->video_open=0;
+    atomic_store(&output_active,0);
+    report->flip_rate=0;
+    return 0;
+}
+
+typedef struct {
+    int32_t full_width, full_height, pane_width, pane_height;
+    uint64_t refresh;
+    float inches;
+    uint16_t flags, reserved;
+    uint32_t padding[3];
+} Resolution;
+_Static_assert(sizeof(Resolution)==48,"VideoOut resolution ABI");
+
+static ABI int32_t resolution(int32_t handle,Resolution *out) {
+    if (handle!=1 || !report || !report->video_open) return (int32_t)0x8029000b;
+    if (!out) return (int32_t)0x80290002;
+    *out=(Resolution){.full_width=display.width,.full_height=display.height,
+                      .pane_width=display.width,.pane_height=display.height,.refresh=3};
+    return 0;
+}
+
+extern uint32_t g3_init_hardware_200(uint32_t *commands, uint32_t capacity);
+extern int32_t g3_set_ps(uint32_t *,uint32_t,const uint32_t *);
+extern int32_t g3_set_vs(uint32_t *,uint32_t,const uint32_t *,uint32_t);
+extern void g3_pad_restore(void);
+extern int32_t g3_submit(uint32_t,const uint32_t **,const uint32_t *,const uint32_t **,const uint32_t *);
+
+/* The retail profile doesn't expose GPU performance analysis. */
+static ABI int32_t user_pa_enabled(void) { return 0; }
+
+_Static_assert(sizeof(G3BufferAttribute)==40,"VideoOut buffer layout");
+
+static ABI void set_attribute(G3BufferAttribute *a,uint32_t format,uint32_t tiling,uint32_t aspect,
+                              uint32_t width,uint32_t height,uint32_t pitch) {
+    if (!a) gow3_ios_stop("Missing VideoOut buffer attributes");
+    *a=(G3BufferAttribute){.format=format,.tiling=tiling,.aspect=aspect,
+                           .width=width,.height=height,.pitch=pitch};
+}
+
+static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *addresses,
+                                    int32_t count,const G3BufferAttribute *a) {
+    if (!addresses || !a) return (int32_t)0x80290002;
+    if (handle!=1 || !report || !report->video_open) return (int32_t)0x8029000b;
+    if (groups>=4) return (int32_t)0x8029000f;
+    if (first<0 || count<=0 || count>16 || first>16-count || a->reserved || a->reserved64)
+        return (int32_t)0x80290001;
+    if (!a->width || !a->height || a->width>4096 || a->height>4096) return (int32_t)0x80290005;
+    if (a->aspect) return (int32_t)0x80290008;
+    if (a->width>a->pitch) return (int32_t)0x80290004;
+    if (a->tiling>1) return (int32_t)0x80290007;
+    for (int i=0;i<count;i++) {
+        if (buffers[first+i].address) return (int32_t)0x80290010;
+        if (!addresses[i]) return (int32_t)0x80290002;
+    }
+    if (!display.targets(display.context,first,count,a)) gow3_ios_stop("VideoOut format or memory unavailable");
+    for (int i=0;i<count;i++) {
+        buffers[first+i].address=addresses[i];
+        buffers[first+i].attr=*a;
+        buffers[first+i].group=groups;
+    }
+    printf("iOS VideoOut: %d render targets %ux%u, pitch %u, format %#x, tiling %u\n",
+           count,a->width,a->height,a->pitch,a->format,a->tiling);
+    report->buffers+=count;
+    return (int32_t)groups++;
+}
+
+int gow3_ios_draw(const G3Draw *draw) {
+    if (!gow3_ios_video_active() || !display.drawGuest) return 0;
+    if (!draw->address || !draw->width || !draw->height || draw->width>4096 || draw->height>4096) return 0;
+    for (unsigned i=0;i<16;i++) {
+        if (buffers[i].address!=(void *)draw->address) continue;
+        if (draw->width!=buffers[i].attr.width || draw->height!=buffers[i].attr.height) return 0;
+        int ok=display.drawGuest(display.context,i,draw);
+        if (ok) atomic_fetch_add(&draw_count,1);
+        return ok;
+    }
+    if (!runtime_memory_is_mapped(draw->address,4u*draw->width*draw->height)) return 0;
+    int ok=display.drawGuest(display.context,16,draw);
+    if (ok) atomic_fetch_add(&draw_count,1);
+    return ok;
+}
+
+typedef struct { int index; int64_t arg; } Flip;
+
+static void scanout_frame(void *opaque) {
+    Flip request=*(Flip *)opaque;
+    free(opaque);
+    // VideoOut queues a flip for the next refresh. Publishing the event inside
+    // SubmitFlip can wake a guest waiter before the game records the request.
+    struct timespec period={0,atomic_load(&interval)*1000000000LL/60};
+    nanosleep(&period,NULL);
+    if (display.preview && atomic_load(&preview_ready)) return;
+    G3FlipResult frame=display.flip ? display.flip(display.context,request.index) : G3_FLIP_FAILED;
+    pthread_mutex_lock(&flip_guard);
+    --latest.pending;
+    if (frame!=G3_FLIP_FAILED) {
+        ++latest.count;
+        latest.arg=request.arg;
+        latest.current=request.index;
+        latest.tsc=runtime_read_tsc();
+        latest.usec=runtime_process_time_us();
+        if (latest.count<=3) printf("VideoOut flip %llu: slot %d arg=%lld\n",latest.count,request.index,request.arg);
+        if (display.preview && frame==G3_FLIP_TEXTURE) atomic_store(&preview_ready,1);
+        gow3_ios_flip_event(request.arg);
+    } else gow3_ios_post_stop("Metal 4 scanout copy failed");
+    pthread_mutex_unlock(&flip_guard);
+}
+
+static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
+    (void)mode;
+    if (handle!=1 || !gow3_ios_video_active()) return (int32_t)0x8029000b;
+    if (index < -1 || index>=16 || (index>=0 && !buffers[index].address)) return (int32_t)0x8029000a;
+    pthread_mutex_lock(&flip_guard);
+    Flip *request=latest.pending<16 ? malloc(sizeof(*request)) : NULL;
+    if (!request) { pthread_mutex_unlock(&flip_guard); return (int32_t)0x80290012; }
+    *request=(Flip){index,arg};
+    latest.submitted=runtime_read_tsc();
+    ++latest.pending;
+    dispatch_async_f(scanout,request,scanout_frame);
+    pthread_mutex_unlock(&flip_guard);
+    return 0;
+}
+
+static ABI int32_t flip_status(int32_t handle,FlipStatus *out) {
+    if (handle!=1 || !gow3_ios_video_active()) return (int32_t)0x8029000b;
+    if (!out) return (int32_t)0x80290002;
+    pthread_mutex_lock(&flip_guard);
+    *out=latest;
+    pthread_mutex_unlock(&flip_guard);
+    return 0;
+}
+
+extern int32_t g3_submit_done(void);
+extern int32_t g3_push(uint32_t *,uint32_t,const char *);
+extern int32_t g3_marker(uint32_t *,uint32_t,const char *);
+extern int32_t g3_push_color(uint32_t *,uint32_t,const char *,uint32_t);
+extern int32_t g3_pop(uint32_t *,uint32_t);
+
+uintptr_t gow3_ios_video_resolve(const char *name) {
+    uintptr_t event=gow3_ios_event_resolve(name);
+    if (event) return event;
+    if (!strcmp(name,"6kPnj51T62Y#libSceVideoOut")) return (uintptr_t)resolution;
+    static const RuntimeExport services[]={
+        {"sceGnmDrawInitDefaultHardwareState200",g3_init_hardware_200},
+        {"sceGnmSetPsShader",g3_set_ps},{"sceGnmSetVsShader",g3_set_vs},
+        {"sceGnmIsUserPaEnabled",user_pa_enabled},
+        {"sceGnmInsertPushMarker",g3_push},{"sceGnmInsertPushColorMarker",g3_push_color},
+        {"sceGnmInsertPopMarker",g3_pop},{"sceGnmInsertSetMarker",g3_marker},
+        {"sceGnmSubmitCommandBuffers",g3_submit},{"sceGnmSubmitDone",g3_submit_done},
+        {"sceVideoOutSubmitFlip",submit_flip},{"sceVideoOutGetFlipStatus",flip_status},
+        {"sceVideoOutSetBufferAttribute",set_attribute},{"sceVideoOutRegisterBuffers",register_buffers},
+        {"sceVideoOutOpen",open_output}, {"sceVideoOutSetFlipRate",set_rate},
+        {"sceVideoOutClose",close_output}
+    };
+    return RUNTIME_LOOKUP(services,name);
+}
+
+void gow3_ios_modules_ready(uint64_t modules, uint64_t entry, uint64_t base) {
+    if (!bbcpu_recomp_at(base+entry)) gow3_ios_stop("Missing compiled entry point");
+    report->modules=modules;
+    report->entry=entry;
+    report->functions=bbcpu_recomp_count;
+}
+
+int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Display screen, G3BootReport *result) {
+    static atomic_flag started=ATOMIC_FLAG_INIT;
+    char boot[PATH_MAX], patches[PATH_MAX], content[PATH_MAX];
+    if (!result || !bundle || !app0 || !user || !screen.resize || !screen.targets || !screen.width || !screen.height) return -1;
+    memset(result,0,sizeof(*result));
+    if (atomic_flag_test_and_set(&started)) {
+        snprintf(result->error,sizeof(result->error),"Runtime already started");
+        return -1;
+    }
+    report=result;
+    display=screen;
+    if (setjmp(stop)) {
+        atomic_store(&ended,1);
+        result->draws=atomic_load(&draw_count);
+        pthread_mutex_lock(&flip_guard);
+        result->flips=latest.count;
+        pthread_mutex_unlock(&flip_guard);
+        report=NULL;
+        g3_pad_restore();
+        return result->preview_complete ? 0 : result->missing[0] ? 1 : -1;
+    }
+    if (snprintf(boot,sizeof(boot),"%s/boot-linked.bin",bundle)>=PATH_MAX ||
+        snprintf(patches,sizeof(patches),"%s/patches.bin",bundle)>=PATH_MAX ||
+        snprintf(content,sizeof(content),"%s/content.bin",bundle)>=PATH_MAX)
+        gow3_ios_stop("Guest data path too long");
+    if (runtime_file_attach_romfs(app0)) gow3_ios_stop("Unable to mount romfs.img");
+    runtime_file_configure(app0,user);
+    int fd=(int)runtime_file_open("/app0/EXEC/WAD/PS4_LE/SHELL.WAD",0,0);
+    unsigned char prefix[16];
+    if (fd<0 || runtime_file_pread(fd,prefix,sizeof(prefix),0)!=sizeof(prefix))
+        gow3_ios_stop("Unable to read SHELL.WAD through /app0");
+    runtime_file_close(fd);
+    runtime_savedata_configure("CUSA01740");
+    char *args[]={"gow3-ios",boot,"--cpu-only","--timeout","0",
+                  "--content-profile",content,"--patches",patches,
+                  "--user",(char *)user,NULL};
+    int code=gow3_ios_probe((int)(sizeof(args)/sizeof(*args))-1,args);
+    report=NULL;
+    return code;
+}
+
+/* These backends have no iOS implementation yet. Leave their imports
+ * unresolved, so an attempted guest call hits the loader's diagnostic. */
+uintptr_t runtime_videodec_resolve(const char *name) { (void)name; return 0; }
+void bbcpu_jit_stats(uint64_t *blocks, uint64_t *fallbacks) { *blocks=*fallbacks=0; }

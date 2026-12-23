@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "Volumes.h"
+#import <CommonCrypto/CommonDigest.h>
+#include "Blocks.h"
+
+static NSData *digest(NSData *bytes) {
+    if (!bytes || bytes.length > UINT32_MAX) return nil;
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, hash);
+    return [NSData dataWithBytes:hash length:sizeof(hash)];
+}
+
+static NSData *readEntry(romfs_img *image, const char *name, uint64_t limit) {
+    int64_t k = romfs_image_find(image, name);
+    if (k < 0) return nil;
+    const img_ent *entry = image->e + k;
+    if (!entry->type || !entry->b || entry->b > limit) return nil;
+    NSMutableData *bytes = [NSMutableData dataWithLength:entry->b];
+    return romfs_image_read(image->fd, bytes.mutableBytes, entry->b, entry->a) ? bytes : nil;
+}
+
+static romfs_img *mountImage(NSURL *url, NSDictionary *pins) {
+    /* Bound index allocation before passing the image to TouchNX. */
+    if (![pins isKindOfClass:NSDictionary.class] ||
+        ![pins[@"bytes"] isKindOfClass:NSNumber.class] ||
+        ![pins[@"index"] isKindOfClass:NSData.class]) return NULL;
+    int fd = open(url.fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return NULL;
+    uint64_t header[4];
+    struct stat st;
+    BOOL ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+              st.st_size == [pins[@"bytes"] longLongValue] &&
+              romfs_image_read(fd, header, sizeof(header), 0) &&
+              !memcmp(header, "DMROMFS1", 8) && header[2] <= G3_BLOCK_INDEX_LIMIT &&
+              header[2] <= (uint64_t)st.st_size && header[1] == (uint64_t)st.st_size - header[2];
+    close(fd);
+    if (!ok) return NULL;
+    romfs_img *m = romfs_image_open_file(url.fileSystemRepresentation);
+    if (!m) return NULL;
+    NSData *index = [NSData dataWithBytesNoCopy:m->e length:m->index_size freeWhenDone:NO];
+    if (m->damaged || m->inode != (uint64_t)st.st_ino || m->device != (uint64_t)st.st_dev ||
+        ![digest(index) isEqual:pins[@"index"]]) {
+        romfs_image_close(m);
+        return NULL;
+    }
+    return m;
+}
+
+NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NSString **problem) {
+    romfs_img *rom = mountImage(game, pins[@"romfs"]);
+    BOOL compact = !rom;
+    if (compact) rom = mountImage(game, pins[@"compact"]);
+    if (!rom) {
+        *problem = [pins[@"part"] boolValue] ? @"rom-part.img 不完整或与测试版本不匹配" :
+                                                  @"romfs.img 不完整或与当前版本不匹配";
+        return nil;
+    }
+    G3Blocks *blocks = NULL;
+    BOOL valid = G3BlocksOpen(rom, &blocks) == 0 && compact == (blocks != NULL);
+    if (valid && compact) {
+        size_t length;
+        const void *data = G3BlocksTable(blocks, &length);
+        NSData *table = [NSData dataWithBytesNoCopy:(void *)data length:length freeWhenDone:NO];
+        valid = [digest(table) isEqual:pins[@"compact"][@"table"]];
+    }
+    G3BlocksClose(blocks);
+    if (!valid) {
+        romfs_image_close(rom);
+        *problem = @"romfs.img 分块索引与当前版本不匹配";
+        return nil;
+    }
+    NSData *sfo = readEntry(rom, "romfs/sce_sys/param.sfo", 65536);
+    NSData *art = readEntry(rom, "romfs/sce_sys/pic1.png", 16 << 20);
+    int64_t wad = romfs_image_find(rom, "romfs/EXEC/WAD/PS4_LE/SHELL.WAD");
+    unsigned char first[4096];
+    valid = [digest(sfo) isEqual:pins[@"sfo"]] && [digest(art) isEqual:pins[@"art"]] &&
+        wad >= 0 && rom->e[wad].type && rom->e[wad].b >= sizeof(first) &&
+        romfs_image_read(rom->fd, first, sizeof(first), rom->e[wad].a) &&
+        [digest([NSData dataWithBytes:first length:sizeof(first)]) isEqual:pins[@"shell"]];
+    romfs_image_close(rom);
+    if (!valid) { *problem = @"游戏资源校验失败，请使用 CUSA01740 镜像"; return nil; }
+
+    romfs_img *gpu = mountImage(graphics, pins[@"shaders"]);
+    if (!gpu) { *problem = @"shaders.img 不完整或与当前版本不匹配"; return nil; }
+    NSData *lib = readEntry(gpu, "graphics/guest.metallib", 256 << 20);
+    NSData *display = readEntry(gpu, "graphics/display.metallib", 2 << 20);
+    NSData *programs = readEntry(gpu, "graphics/AssetIndex/programs.tsv", 64 << 20);
+    NSData *meta = readEntry(gpu, "graphics/guest.json", 8 << 20);
+    romfs_image_close(gpu);
+    if (![digest(lib) isEqual:pins[@"library"]] || ![digest(display) isEqual:pins[@"display"]] ||
+        ![digest(meta) isEqual:pins[@"meta"]] ||
+        ![digest(programs) isEqual:pins[@"programs"]]) {
+        *problem = @"着色器库校验失败，请重新复制 shaders.img";
+        return nil;
+    }
+    NSDictionary *manifest = [NSJSONSerialization JSONObjectWithData:meta options:0 error:nil];
+    if (![manifest[@"metal"] isEqual:@"4.0"] || ![manifest[@"minimum_os"] isEqual:@"26.0"] ||
+        ![manifest[@"target"] isEqual:@"iphoneos"] || ![manifest[@"title"] isEqual:@"CUSA01740"] ||
+        ![manifest[@"programs"] isKindOfClass:NSArray.class] || ![manifest[@"programs"] count]) {
+        *problem = @"请选择适用于 iOS 26 的 Metal 4 镜像";
+        return nil;
+    }
+    return @{@"art":art, @"library":lib, @"display":display, @"compact":@(compact),
+             @"programs":manifest[@"programs"]};
+}

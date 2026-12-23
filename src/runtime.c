@@ -1,6 +1,9 @@
 /* Narrow, explicit PS4 libc contracts. No automatic success stubs. */
 #define _CRT_RAND_S
 #include "runtime.h"
+#ifdef GOW3_IOS
+#include "packaging/ios/Bootstrap.h"
+#endif
 #include "gpu/gow3gpu.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -184,6 +187,9 @@ static ABI int guest_memcmp(const void *a, const void *b, size_t size) {
 static ABI size_t guest_strlen(const char *text) { return strlen(text); }
 static ABI __attribute__((noreturn)) void guest_libc_exit(int status) {
     printf("Runtime: guest requested exit(%d)\n", status);
+#ifdef GOW3_IOS
+    gow3_ios_stop("Guest exited during startup");
+#endif
     runtime_finalize(NULL);
     runtime_report();
     exit(status);
@@ -259,6 +265,10 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     if (save) return save;
     uintptr_t file = runtime_file_resolve(name);
     if (file) return file;
+#ifdef GOW3_IOS
+    uintptr_t video = gow3_ios_video_resolve(name);
+    if (video) return video;
+#endif
     return gow3gpu_resolve(name);
 }
 static const struct { const char *nid, *symbol; } import_names[]={
@@ -281,5 +291,9 @@ uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *nid
 const char *runtime_import_name(const char *name) {
     char canonical[128];
     const char *symbol=runtime_symbol(canonical_name(name,canonical));
+#ifdef GOW3_IOS
+    return symbol ? symbol : name;
+#else
     return symbol ? symbol : "name not resolved; see analysis.json import_name_hints";
+#endif
 }

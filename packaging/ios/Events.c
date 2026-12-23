@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* Guest handles never name host file descriptors. Keep VideoOut and GNM
+ * identifiers in separate namespaces even when both use event ID 6. */
+#include "runtime.h"
+#include "Bootstrap.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <string.h>
+#include <sys/event.h>
+#include <unistd.h>
+
+enum { MAX_QUEUES=64, USER_EVENT=-11, VIDEO=-13, GRAPHICS=-14, FLIP=6 };
+#define ERROR(code) ((int32_t)(0x80020000u | (code)))
+static pthread_mutex_t guard=PTHREAD_MUTEX_INITIALIZER;
+static struct Queue { int64_t name; int fd; int waiters; int eop, flip; void *user, *flip_user; uint64_t payload; } queues[MAX_QUEUES];
+static int64_t next=0x40000;
+
+static struct Queue *find(int64_t name) {
+    for (int i=0;i<MAX_QUEUES;i++) if (queues[i].name==name) return &queues[i];
+    return NULL;
+}
+
+static ABI int32_t create_queue(int64_t *out,const char *name) {
+    if (!out || !name) return ERROR(EINVAL);
+    if (strnlen(name,33)>32) return ERROR(ENAMETOOLONG);
+    int fd=kqueue();
+    if (fd<0) return ERROR(errno);
+    fcntl(fd,F_SETFD,FD_CLOEXEC);
+    pthread_mutex_lock(&guard);
+    struct Queue *q=find(0);
+    if (q) {
+        *q=(struct Queue){.name=next++,.fd=fd};
+        *out=q->name;
+    }
+    pthread_mutex_unlock(&guard);
+    if (!q) { close(fd); return ERROR(EMFILE); }
+    return 0;
+}
+
+static ABI int32_t delete_queue(int64_t name) {
+    if (name<=0) return ERROR(EBADF);
+    pthread_mutex_lock(&guard);
+    struct Queue *q=find(name);
+    if (q && q->waiters) {
+        /* Wake all waiters before recycling this descriptor. */
+        struct kevent end;
+        EV_SET(&end,UINTPTR_MAX,EVFILT_USER,EV_ADD,NOTE_TRIGGER,0,NULL);
+        if (kevent(q->fd,&end,1,NULL,0,NULL)<0) {
+            int error=errno;
+            pthread_mutex_unlock(&guard);
+            return ERROR(error);
+        }
+        q->name=-1;
+    } else if (q) { close(q->fd); *q=(struct Queue){0}; }
+    pthread_mutex_unlock(&guard);
+    return q ? 0 : ERROR(EBADF);
+}
+
+static int32_t change(int64_t name,int16_t filter,uint64_t id,uint16_t flags,void *data) {
+    if (name<=0) return ERROR(EBADF);
+    if (id>UINT32_MAX) return ERROR(EINVAL);
+    struct kevent event;
+    uintptr_t key=((uint64_t)(uint16_t)filter<<32)|id;
+    EV_SET(&event,key,EVFILT_USER,flags,0,0,data);
+    int32_t result=ERROR(EBADF);
+    pthread_mutex_lock(&guard);
+    struct Queue *q=find(name);
+    if (q) result=kevent(q->fd,&event,1,NULL,0,NULL)<0 ? ERROR(errno) : 0;
+    if (!result && filter==GRAPHICS && id==0x40) {
+        q->eop=!!(flags&EV_ADD);
+        q->user=data;
+    }
+    if (!result && filter==VIDEO && id==FLIP) {
+        q->flip=!!(flags&EV_ADD);
+        q->flip_user=data;
+    }
+    pthread_mutex_unlock(&guard);
+    return result;
+}
+
+static ABI int32_t add_user(int64_t name,uint32_t id) {
+    return change(name,USER_EVENT,id,EV_ADD,NULL);
+}
+
+static ABI int32_t add_edge(int64_t name,uint32_t id) {
+    return change(name,USER_EVENT,id,EV_ADD|EV_CLEAR,NULL);
+}
+
+static ABI int32_t delete_user(int64_t name,uint32_t id) {
+    return change(name,USER_EVENT,id,EV_DELETE,NULL);
+}
+
+static ABI int32_t trigger_user(int64_t name,uint32_t id,void *data) {
+    if (name<=0) return ERROR(EBADF);
+    struct kevent event;
+    uintptr_t key=((uint64_t)(uint16_t)USER_EVENT<<32)|id;
+    EV_SET(&event,key,EVFILT_USER,0,NOTE_TRIGGER,0,data);
+    pthread_mutex_lock(&guard);
+    struct Queue *q=find(name);
+    int32_t result=!q ? ERROR(EBADF) : kevent(q->fd,&event,1,NULL,0,NULL)<0 ? ERROR(errno) : 0;
+    pthread_mutex_unlock(&guard);
+    return result;
+}
+
+static ABI int32_t add_flip(int64_t name,int handle,void *data) {
+    if (handle!=1 || !gow3_ios_video_active()) return (int32_t)0x8029000b;
+    return change(name,VIDEO,FLIP,EV_ADD|EV_CLEAR,data) ? (int32_t)0x8029000c : 0;
+}
+
+static ABI int32_t add_graphics(int64_t name,uint64_t id,void *data) {
+    if (id>6 && id!=0x40) return ERROR(EINVAL);
+    return change(name,GRAPHICS,id,EV_ADD|EV_CLEAR,data);
+}
+
+static ABI int32_t remove_graphics(int64_t name,uint64_t id) {
+    return change(name,GRAPHICS,id,EV_DELETE,NULL);
+}
+
+/* NOTE_TRIGGER without EV_ADD only wakes queues subscribed to this key.
+ * Darwin overwrites udata on changes. Keep the registration value. */
+void gow3_ios_eop(void) {
+    pthread_mutex_lock(&guard);
+    for (int i=0;i<MAX_QUEUES;i++) if (queues[i].name>0 && queues[i].eop) {
+        struct kevent event;
+        EV_SET(&event,((uint64_t)(uint16_t)GRAPHICS<<32)|0x40,EVFILT_USER,0,NOTE_TRIGGER,0,queues[i].user);
+        kevent(queues[i].fd,&event,1,NULL,0,NULL);
+    }
+    pthread_mutex_unlock(&guard);
+}
+
+extern uint64_t runtime_read_tsc(void);
+void gow3_ios_flip_event(int64_t arg) {
+    pthread_mutex_lock(&guard);
+    for (int i=0;i<MAX_QUEUES;i++) if (queues[i].name>0 && queues[i].flip) {
+        struct kevent event;
+        uint64_t count=(queues[i].payload>>12)&15;
+        if (count<15) ++count;
+        queues[i].payload=(runtime_read_tsc()&4095)|(count<<12)|((uint64_t)arg<<16);
+        EV_SET(&event,((uint64_t)(uint16_t)VIDEO<<32)|FLIP,EVFILT_USER,0,NOTE_TRIGGER,0,queues[i].flip_user);
+        kevent(queues[i].fd,&event,1,NULL,0,NULL);
+    }
+    pthread_mutex_unlock(&guard);
+}
+
+typedef struct {
+    uint64_t id;
+    int16_t filter;
+    uint16_t flags;
+    uint32_t fflags;
+    uint64_t data;
+    void *user;
+} Event;
+_Static_assert(sizeof(Event)==32,"Guest event layout");
+
+static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,const uint32_t *us) {
+    if (name<=0) return ERROR(EBADF);
+    if (!out || !received) return ERROR(EFAULT);
+    *received=0;
+    if (count<1) return ERROR(EINVAL);
+    struct timespec timeout={0};
+    if (us) { timeout.tv_sec=*us/1000000; timeout.tv_nsec=(*us%1000000)*1000; }
+    pthread_mutex_lock(&guard);
+    struct Queue *q=find(name);
+    if (q) ++q->waiters;
+    pthread_mutex_unlock(&guard);
+    if (!q) return ERROR(EBADF);
+    struct kevent events[32];
+    int n=kevent(q->fd,NULL,0,events,count<32 ? count : 32,us ? &timeout : NULL);
+    int error=errno;
+    pthread_mutex_lock(&guard);
+    int deleted=q->name!=name;
+    uint64_t payload=q->payload;
+    for (int i=0;i<n;i++) if ((int16_t)(events[i].ident>>32)==VIDEO) q->payload=0;
+    if (!--q->waiters && deleted) { close(q->fd); *q=(struct Queue){0}; }
+    pthread_mutex_unlock(&guard);
+    if (deleted) return ERROR(EBADF);
+    if (n<0) return ERROR(error);
+    if (!n) return ERROR(ETIMEDOUT);
+    for (int i=0;i<n;++i) {
+        int16_t filter=(int16_t)(events[i].ident>>32);
+        uint32_t id=(uint32_t)events[i].ident;
+        uint64_t data=filter==GRAPHICS ? id : filter==VIDEO ? payload : 0;
+        uint16_t flags=filter==USER_EVENT && (events[i].flags&EV_CLEAR) ? 0x21 : 1;
+        out[i]=(Event){id,filter,flags,0,data,events[i].udata};
+    }
+    *received=n;
+    return 0;
+}
+
+static ABI int32_t event_data(const Event *ev,int64_t *out) {
+    if (!ev || !out) return (int32_t)0x80290002;
+    if (ev->filter!=VIDEO || ev->id!=FLIP) return (int32_t)0x8029000d;
+    *out=(int64_t)ev->data>>16;
+    return 0;
+}
+
+static ABI int32_t event_id(const Event *ev) {
+    if (!ev) return (int32_t)0x80290002;
+    return ev->filter==VIDEO && ev->id==FLIP ? 0 : (int32_t)0x8029000d;
+}
+
+static ABI int32_t event_count(const Event *ev) {
+    int32_t r=event_id(ev);
+    return r ? r : (int32_t)((ev->data>>12)&15);
+}
+
+static ABI uint64_t kernel_id(const Event *e) { return e->id; }
+static ABI uint64_t kernel_data(const Event *e) { return e->data; }
+static ABI int32_t kernel_filter(const Event *e) { return e->filter; }
+static ABI void *kernel_user(const Event *e) { return e->user; }
+
+/* Only actual GPU events should wake these queues. The cover draw is host UI. */
+uintptr_t gow3_ios_event_resolve(const char *name) {
+    static const RuntimeExport services[]={
+        {"sceKernelCreateEqueue",create_queue},{"sceKernelDeleteEqueue",delete_queue},
+        {"sceKernelWaitEqueue",wait_events},
+        {"sceKernelAddUserEvent",add_user},{"sceKernelAddUserEventEdge",add_edge},
+        {"sceKernelTriggerUserEvent",trigger_user},{"sceKernelDeleteUserEvent",delete_user},
+        {"sceKernelGetEventId",kernel_id},{"sceKernelGetEventData",kernel_data},
+        {"sceKernelGetEventFilter",kernel_filter},{"sceKernelGetEventUserData",kernel_user},
+        {"sceVideoOutGetEventCount",event_count},
+        {"sceVideoOutGetEventData",event_data},{"sceVideoOutGetEventId",event_id},
+        {"sceVideoOutAddFlipEvent",add_flip},{"sceGnmAddEqEvent",add_graphics},
+        {"sceGnmDeleteEqEvent",remove_graphics}
+    };
+    return RUNTIME_LOOKUP(services,name);
+}

@@ -3,7 +3,13 @@
 #include "gpu/gow3gpu.h"
 #include <stdio.h>
 #include <stdlib.h>
-void gow3gpu_register_kernel(void) { puts("Darwin CPU bootstrap: GPU/event-queue exports are unavailable"); }
+void gow3gpu_register_kernel(void) {
+#ifdef GOW3_IOS
+    puts("iOS bootstrap: Metal 4 and event exports provided by the mobile runtime");
+#else
+    puts("Darwin CPU bootstrap: GPU/event-queue exports are unavailable");
+#endif
+}
 int gow3gpu_init(const Gow3GpuConfig *config) { (void)config; fputs("STOP: this bootstrap has no renderer; use --cpu-only\n",stderr); return -1; }
 uintptr_t gow3gpu_resolve(const char *name) { (void)name; return 0; }
 int gow3gpu_handle_fault(void *c,void *a) { (void)c;(void)a;return 0; }

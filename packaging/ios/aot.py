@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Compile private guest sources for iOS. Never load the Mac dylib on iOS."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "macos/launcher"))
+from build_community import SUPPORTED
+from community import digest, valid_cache
+
+SDKS = {"iphoneos": "arm64-apple-ios26.0", "macosx": "arm64-apple-macos26.0"}
+
+
+def tool(sdk, *args):
+    return subprocess.check_output(["xcrun", "--sdk", sdk, *args], text=True).strip()
+
+
+def checked_profile(profile, resources):
+    manifest = json.loads((resources / "build-manifest.json").read_text())
+    if not valid_cache(profile, manifest["preparation_recipe"]):
+        raise ValueError("Incomplete or mismatched prepared profile")
+    report = json.loads((profile / "analysis.json").read_text())
+    title = report["sfo"]["TITLE_ID"]
+    settings = json.loads((profile / "profile.json").read_text())
+    if (title != "CUSA01740" or report["source_sha256"] != SUPPORTED["regional_executables"][title]
+            or settings["title_id"] != title or settings.get("dmem_mb") != 7104
+            or settings["input"] != [1280, 720] or settings["engine"] != 60):
+        raise ValueError("Expected the CUSA01740 mobile profile")
+    return title
+
+
+def build_objects(profile, resources, work, sdk, jobs):
+    checked_profile(profile, resources)
+    src = profile / "aot"
+    sources = sorted(src.glob("recomp*.c"))
+    if len(sources) < 2 or sources[0].name != "recomp.c":
+        raise ValueError("Missing local guest C sources in " + str(src))
+    include = resources / "Recompiler/include"
+    destination = work / sdk / "aot"
+    destination.mkdir(parents=True, exist_ok=True)
+    flags = [tool(sdk, "-f", "clang"), "-target", SDKS[sdk],
+             "-isysroot", tool(sdk, "--show-sdk-path"), "-std=gnu11", "-O1",
+             "-fno-strict-aliasing", "-ffp-contract=off", "-fvisibility=hidden",
+             "-I" + str(include / "src"), "-I" + str(include / "decoder")]
+    inputs = hashlib.sha256(json.dumps(flags).encode())
+    inputs.update(subprocess.check_output([flags[0], "--version"]))
+    for header in sorted(include.rglob("*.h")):
+        inputs.update(str(header.relative_to(include)).encode() + b"\0" + header.read_bytes())
+
+    def compile_source(source):
+        signature = inputs.copy()
+        signature.update(source.read_bytes())
+        target = destination / (source.stem + ".o")
+        receipt = target.with_suffix(".json")
+        if receipt.is_file() and target.is_file():
+            saved = json.loads(receipt.read_text())
+            if saved["key"] == signature.hexdigest() and saved["object"] == digest(target):
+                return "reused"
+        temp = target.with_suffix(".tmp")
+        subprocess.run([*flags, "-c", source, "-o", temp], check=True)
+        temp.replace(target)
+        receipt.write_text(json.dumps({"key": signature.hexdigest(), "object": digest(target)}))
+        return "built"
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        tasks = {pool.submit(compile_source, src): src for src in sources}
+        for i, task in enumerate(as_completed(tasks), 1):
+            print(sdk, i, "/", len(tasks), task.result(), tasks[task].name, flush=True)
+    return [destination / (source.stem + ".o") for source in sources]
+
+
+def configure(work):
+    for key, name in (("TMPDIR", "tmp"), ("CLANG_MODULE_CACHE_PATH", "clang-cache")):
+        path = work.resolve() / name
+        path.mkdir(parents=True, exist_ok=True)
+        os.environ[key] = str(path) + "/"
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for path in ("resources", "profile", "work"):
+        parser.add_argument("--" + path, type=Path, required=True)
+    parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--sdk", choices=SDKS, nargs="+", default=list(SDKS))
+    args = parser.parse_args()
+    configure(args.work)
+    for sdk in args.sdk:
+        build_objects(args.profile, args.resources, args.work, sdk, args.jobs)

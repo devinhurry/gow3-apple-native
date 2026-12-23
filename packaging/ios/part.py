@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Build and test the CUSA01740 opening from rom-part.img and shaders.img."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+
+import compact
+from aot import SUPPORTED, build_objects, configure
+from build import IPA, build_app, pin
+from mobile_profile import prepare
+from native import REPO, compiler
+from verify import build_host, verify_app
+
+REQUIRED = {"eboot.bin", "sce_module/libc.prx", "sce_module/libSceFios2.prx",
+            "sce_sys/param.sfo", "sce_sys/icon0.png", "sce_sys/pic1.png",
+            "EXEC/WAD/PS4_LE/SHELL.WAD", "EXEC/WAD/PS4_LE/REGION.TXT",
+            "EXEC/WAD/PS4_LE/DEPENDENCYGRAPH.IFF", "EXEC/INTRO/BOOT0_10.GNF", "EXEC/INTRO/BOOT1.GNF"}
+
+
+def workspace(root):
+    root.mkdir(parents=True, exist_ok=True)
+    marker = root / ".gow3-part"
+    if not any(root.iterdir()):
+        marker.write_text("1\n")
+    if marker.is_symlink() or not marker.is_file() or marker.read_text() != "1\n":
+        raise ValueError("Choose a new, empty --root reserved for the opening test")
+    for name in ("GOW3", "GOW3/GOW3", "GOW3-Data", "_ios-arm64-build", "iOS"):
+        if (root / name).is_symlink():
+            raise ValueError("Unexpected link in test directory")
+    work = root / "_ios-arm64-build"
+    configure(work)
+    return work
+
+
+def build_tools(recomp, out):
+    src = recomp / "Source"
+    zydis = recomp / "ZydisSource"
+    zycore = zydis / "dependencies/zycore"
+    out.mkdir(parents=True, exist_ok=True)
+    args = [*compiler("macosx"), "-O2", "-std=gnu11", "-DZYDIS_STATIC_BUILD", "-DZYCORE_STATIC_BUILD",
+            "-I" + str(zydis / "include"), "-I" + str(zydis / "src"), "-I" + str(zycore / "include"),
+            "-Wl,-dead_strip"]
+    decoder = [zydis / "src" / (n + ".c") for n in
+               ("Decoder", "DecoderData", "SharedData", "Register", "Mnemonic", "MetaInfo", "Utils")]
+    decoder += [zycore / "src" / (n + ".c") for n in ("String", "Vector", "Allocator", "Format", "Zycore")]
+    cpu = sorted((src / "src/cpu").glob("*.c")) + [src / "src/cpu/hostcall.S"]
+    for name, source, extra in (("scan", "scan.c", []), ("recomp", "bbrecomp.c", cpu)):
+        subprocess.run([*args, src / "tools/recomp" / source, *decoder, *extra, "-o", out / ("gow3-aot-" + name)], check=True)
+
+
+def toolchain(work, app):
+    """Use the distribution's AOT tools with this checkout's regional support."""
+    mac = app / "Contents/Resources"
+    manifest = json.loads((mac / "build-manifest.json").read_bytes())
+    resources = work / "toolchain"
+    resources.mkdir(exist_ok=True)
+    # Only use source and headers from the Mac distribution for the iOS build.
+    # Build the two host tools here so no precompiled donor executable needs to run.
+    recomp = resources / "Recompiler"
+    if recomp.is_symlink():
+        recomp.unlink()
+    recomp.mkdir(exist_ok=True)
+    links = {"Licenses": mac / "Licenses", "Runtime": REPO}
+    for name in ("Source", "ZydisSource", "include"):
+        links["Recompiler/" + name] = mac / "Recompiler" / name
+    for name, src in links.items():
+        if not src.is_dir():
+            raise ValueError("Incomplete Mac development resources in " + str(app))
+        target = resources / name
+        if target.is_symlink() and target.resolve() != src:
+            target.unlink()
+        if not target.exists():
+            target.symlink_to(src, target_is_directory=True)
+    supported = json.dumps(SUPPORTED, sort_keys=True)
+    (resources / "supported-game.json").write_text(supported)
+    key = hashlib.sha256((manifest["preparation_recipe"] + supported).encode())
+    for pattern in ("scripts/*.py", "packaging/macos/native/*.py", "packaging/macos/launcher/*.py",
+                    "patches/God_of_War_III_Remastered.xml", "packaging/ios/mobile_profile.py"):
+        for f in sorted(REPO.glob(pattern)):
+            key.update(f.relative_to(REPO).as_posix().encode() + b"\0" + f.read_bytes())
+    key.update(Path(__file__).read_bytes())
+    key.update(subprocess.check_output([compiler("macosx")[0], "--version"]))
+    recipe = key.hexdigest()[:24]
+    stamp = resources / "build-manifest.json"
+    host_tools = recomp / "bin"
+    if (not stamp.exists() or json.loads(stamp.read_bytes()).get("preparation_recipe") != recipe or
+            not all((host_tools / name).is_file() for name in ("gow3-aot-scan", "gow3-aot-recomp"))):
+        print("Compiling Mac AOT tools from source", flush=True)
+        build_tools(recomp, host_tools)
+        stamp.write_text(json.dumps({"preparation_recipe": recipe}))
+    return resources
+
+
+def block_index(files):
+    """Reconstruct logical lengths from a standalone seekable volume."""
+    if compact.TABLE not in files:
+        return {}, b""
+    side = files[compact.TABLE]
+    if not compact.HEADER.size <= side.size <= compact.MAX_TABLE:
+        raise ValueError("Invalid part block index length")
+    table = b"".join(side.chunks())
+    magic, block, count, chunks, total = compact.HEADER.unpack_from(table)
+    start = compact.HEADER.size + count * compact.FILE.size
+    if (magic != compact.MAGIC or block != compact.BLOCK or not 0 < count < len(files)
+            or start + chunks * compact.CHUNK.size != len(table) or total > 4 << 30):
+        raise ValueError("Invalid part block index")
+    records = {}
+    for i in range(count):
+        offset, length, first, n = compact.FILE.unpack_from(table, compact.HEADER.size + i * compact.FILE.size)
+        records[offset] = (length, start + first * compact.CHUNK.size, n)
+    logical = {k: SimpleNamespace(size=records.get(v.offset, (v.size,))[0])
+               for k, v in files.items() if k != compact.TABLE}
+    if len(records) != count or compact.checked_table(logical, files) != table:
+        raise ValueError("Invalid part file layout")
+    return records, table
+
+
+def extract(rom, destination, desktop):
+    """Materialize build inputs on the Mac. The mobile test mounts the image directly."""
+    from tools.resource_files import dm_entries, safe
+    pin(rom)
+    files = dm_entries(rom)
+    records, table = block_index(files)
+    files.pop(compact.TABLE, None)
+    if any(not name.startswith("romfs/") or not safe(name) for name in files):
+        raise ValueError("Unexpected path in rom-part.img")
+    entries = {name.removeprefix("romfs/"): span for name, span in files.items()}
+    if not REQUIRED <= entries.keys() or (desktop and "EXEC/WAD/PS4_LE/POS050.WAD" not in entries):
+        raise ValueError("This test needs a matching rom-part.img")
+    codec = compact.Codec() if records else None
+    with rom.open("rb") as src:
+        for name, span in entries.items():
+            if not desktop and name not in REQUIRED:
+                continue
+            target = destination / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as dst:
+                if span.offset not in records:
+                    for data in span.chunks():
+                        dst.write(data)
+                    continue
+                length, first, count = records[span.offset]
+                for i in range(count):
+                    offset, size, crc = compact.CHUNK.unpack_from(table, first + i * compact.CHUNK.size)
+                    src.seek(span.offset + offset)
+                    n = min(compact.BLOCK, length - i * compact.BLOCK)
+                    data = src.read(size)
+                    if len(data) != size:
+                        raise ValueError("Truncated part data in " + name)
+                    dst.write(codec.unpack(data, n, crc))
+    print(f"Read {len(entries)} image entries, {len(records)} seekable files", flush=True)
+
+
+def desktop_test(root, app, profile, resources, work, jobs):
+    """Use the desktop backend to check controls and level resources separately."""
+    from session import environment
+    objects = build_objects(profile, resources, work, "macosx", jobs)
+    out = work / "desktop"
+    (out / "aot").mkdir(parents=True, exist_ok=True)
+    for name in ("boot-linked.bin", "analysis.json", "link.json", "native-inputs.json", "aot-patches.json"):
+        shutil.copyfile(profile / name, out / name)
+    library = out / "aot/libgow3-recompiled.dylib"
+    subprocess.run([*compiler("macosx"), "-dynamiclib", *objects, "-o", library], check=True)
+    selection = json.loads((profile / "profile.json").read_text())
+    data = root / "Mac-Test"
+    data.mkdir(exist_ok=True)
+    _, env = environment(app / "Contents/Resources", data, root / "GOW3/GOW3", selection,
+                         "native", "60", False, "en", (out, out, selection))
+    env.update(GOW3_FULLSCREEN="0", GOW3_RETINA="0")
+    print("Desktop test with the Mac renderer and independent save data in", data, flush=True)
+    subprocess.run([sys.executable, "-B", REPO / "run.py"], env=env, cwd=work, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for k in ("input", "app", "root", "touchnx"):
+        parser.add_argument("--" + k, required=True, type=Path)
+    parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--host", action="store_true", help="Run the iOS Metal 4 path on this Mac")
+    parser.add_argument("--desktop", action="store_true", help="Play the opening with the separate Mac renderer")
+    parser.add_argument("--extended", action="store_true", help="Continue iOS graphics diagnostics past the logo")
+    args = parser.parse_args()
+    root, app, tn, source = (p.resolve() for p in (args.root, args.app, args.touchnx, args.input))
+    rom, shaders = source / "rom-part.img", source / "shaders.img"
+    if args.jobs < 1 or not rom.is_file() or not shaders.is_file():
+        parser.error("Use a positive job count and provide rom-part.img and shaders.img")
+    if not (tn / "tools/resource_files.py").is_file():
+        parser.error("Expected a TouchNX checkout")
+    sys.path.insert(0, str(tn))
+    work = workspace(root)
+    resources = toolchain(work, app)
+    game = root / "GOW3/GOW3"
+    game.parent.mkdir(exist_ok=True)
+    pin(shaders)
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        staged = Path(tmp) / "game"
+        extract(rom, staged, args.desktop)
+        if args.extended and (staged / "EXEC/WAD/PS4_LE/SHELL.WAD").stat().st_size <= 4096:
+            parser.error("Extended diagnostics require the opening resources")
+        if game.exists():
+            game.rename(Path(tmp) / "old")
+        staged.rename(game)
+    profile = prepare(root, resources, scan=True)
+    release = root / "iOS"
+    release.mkdir(exist_ok=True)
+    pins = build_app(resources, profile, work, tn, game, release, args.jobs,
+                     part=rom, preview=not args.extended)
+    checks = work / "checks"
+    checks.mkdir(exist_ok=True)
+    bundle, programs, _ = verify_app(release / IPA, shaders, profile, pins, checks)
+    print(f"Verified iOS 26 ARM64, {pins['functions']} functions, Metal 4, {len(programs)} shaders", flush=True)
+    if args.host:
+        build_host(resources, tn, work, profile)
+        user = checks / "host-user"
+        user.mkdir(exist_ok=True)
+        subprocess.run([work / "macosx/native/boot-test", rom, shaders, bundle / "Pair.plist",
+                        bundle, user], cwd=checks, check=True, timeout=120)
+    if args.desktop:
+        desktop_test(root, app, profile, resources, work, args.jobs)
+
+
+if __name__ == "__main__":
+    main()

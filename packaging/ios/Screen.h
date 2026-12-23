@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import <MetalKit/MetalKit.h>
+#include "Bootstrap.h"
+
+@interface G3Screen : NSObject <MTKViewDelegate>
+@property(nonatomic, readonly) id<MTLDevice> device;
+@property(nonatomic, readonly) G3Display display;
+@property(nonatomic, copy) void (^presented)(BOOL);
+@property(atomic, copy) void (^frameAvailable)(BOOL textured);
+#if TARGET_OS_OSX
+@property(atomic, copy) NSData *firstFrame;
+@property(atomic) unsigned depthChecks;
+@property(atomic) unsigned postPasses;
+#endif
+@property(nonatomic) BOOL showVideo;
+- (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error;
+- (BOOL)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
+    completion:(void (^)(NSError *))completion error:(NSError **)error;
+@end

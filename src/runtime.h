@@ -45,6 +45,7 @@ void runtime_memory_report(void);
 int runtime_memory_is_mapped(uintptr_t address, uint64_t size);
 /* Reads via the stable physical backing, bypassing guest/GPU page protection. */
 void runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size);
+int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t size);
 const char *runtime_import_name(const char *name);
 uintptr_t runtime_rwlock_resolve(const char *name);
 void runtime_rwlock_report(void);
@@ -73,6 +74,9 @@ uintptr_t runtime_file_resolve(const char *name);
 uintptr_t runtime_services_resolve(const char *name);
 void runtime_file_report(void);
 void runtime_file_configure(const char *app0, const char *user);
+#ifdef GOW3_IOS
+int runtime_file_attach_romfs(const char *path);
+#endif
 int runtime_file_mount(const char *guest, const char *host);
 void runtime_file_unmount(const char *guest);
 int runtime_file_translate(const char *guest, char *out, size_t size);

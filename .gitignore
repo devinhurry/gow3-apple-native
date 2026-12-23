@@ -33,3 +33,12 @@ eboot.elf
 libgow3-recompiled.dylib
 recomp_*.c
 *.o
+*.ipa
+*.air
+*.metallib
+romfs.img
+rom-part.img
+shaders.img
+*.img.part
+*.img.inputs.json
+_ios-arm64-build/

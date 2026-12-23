@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Build a local CUSA01740 ARM64 app and pair it with two TouchNX volumes."""
+import argparse
+import hashlib
+import json
+import plistlib
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+import compact
+from aot import HERE, build_objects, configure
+from mobile_profile import prepare
+from native import REPO, atrac_root, compiler, runtime
+
+sys.path.insert(0, str(REPO / "scripts"))
+from native_launch import require_arm64, validate_writes
+
+HEADER = struct.Struct("<8sQQQ")
+BUNDLE = "org.gow3pc.ios"
+IPA = "GOW3-CUSA01740.ipa"
+GAME_DATA = ("boot-linked.bin", "content.bin", "patches.bin")
+SHADERS = {"library": "guest.metallib", "meta": "guest.json", "display": "display.metallib",
+           "programs": "AssetIndex/programs.tsv"}
+
+
+def pin(image):
+    size = image.stat().st_size
+    with image.open("rb") as f:
+        header = f.read(HEADER.size)
+        if len(header) != HEADER.size:
+            raise ValueError("Missing image header")
+        magic, offset, length, count = HEADER.unpack(header)
+        if (magic != b"DMROMFS1" or count == 0 or offset < HEADER.size or offset + length != size
+                or not count * 24 <= length <= 8 << 20):
+            raise ValueError("Invalid DMROMFS1 header in " + str(image))
+        f.seek(offset)
+        index = f.read(length)
+        if len(index) != length:
+            raise ValueError("Image truncated during verification")
+        return {"bytes": size, "index": hashlib.sha256(index).digest()}
+
+
+def pair(touchnx, game, profile, romfs, shaders, compact_rom=None, *, part=False):
+    sys.path.insert(0, str(touchnx))
+    from tools.resource_files import dm_entries
+    pins = {"romfs": pin(romfs), "shaders": pin(shaders)}
+    files = dm_entries(romfs)
+    if compact.TABLE in files:
+        if not part or compact_rom:
+            raise ValueError("Expected the full romfs.img in the iOS directory")
+        pins["compact"] = pins.pop("romfs")
+        pins["compact"]["table"] = hashlib.sha256(b"".join(files[compact.TABLE].chunks())).digest()
+    if not part and "romfs/eboot.bin" in files:
+        raise ValueError("Build rom-part.img with part.py")
+    inventories = [files]
+    if compact_rom is not None:
+        pins["compact"] = pin(compact_rom)
+        packed = dm_entries(compact_rom)
+        table = compact.checked_table(files, packed)
+        pins["compact"]["table"] = hashlib.sha256(table).digest()
+        inventories.append(packed)
+    for key, name in (("sfo", "sce_sys/param.sfo"), ("art", "sce_sys/pic1.png"),
+                      ("shell", "EXEC/WAD/PS4_LE/SHELL.WAD")):
+        span = files["romfs/" + name]
+        length = 4096 if key == "shell" else span.size
+        if span.size < length or length > 16 << 20:
+            raise ValueError("Invalid length of " + name)
+        with (game / name).open("rb") as src:
+            data = src.read(length)
+        for inventory in inventories:
+            item = inventory["romfs/" + name]
+            with item.path.open("rb") as f:
+                f.seek(item.offset)
+                if len(data) != length or data != f.read(length):
+                    raise ValueError("Different game data in " + name)
+        pins[key] = hashlib.sha256(data).digest()
+    graphics = dm_entries(shaders)
+    for key, name in SHADERS.items():
+        span = graphics["graphics/" + name]
+        digest = hashlib.sha256()
+        for chunk in span.chunks():
+            digest.update(chunk)
+        pins[key] = digest.digest()
+    meta = json.loads(b"".join(graphics["graphics/guest.json"].chunks()))
+    if (meta["target"] != "iphoneos" or meta["title"] != "CUSA01740" or not meta["programs"]
+            or meta.get("metal") != "4.0" or meta.get("minimum_os") != "26.0" or meta["deferred"]
+            or meta["display_sha256"] != pins["display"].hex()
+            or meta["sha256"] != pins["library"].hex()):
+        raise ValueError("Invalid Metal library in shaders.img")
+    table = (profile / "aot/functions.tsv").read_text().splitlines()
+    if len(table) < 2 or table[0] != "offset\tsize":
+        raise ValueError("Invalid ARM64 function table")
+    pins["functions"] = len(table) - 1
+    return pins
+
+
+def info(part=False):
+    scene = {"UISceneConfigurationName": "Main", "UISceneDelegateClassName": "G3Scene"}
+    return dict(CFBundleExecutable="GOW3", CFBundleIdentifier=BUNDLE + (".part" if part else ""), CFBundleName="GOW3",
+                CFBundleDisplayName="战神 III 测试" if part else "战神 III", CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
+                CFBundleShortVersionString="0.1.0", CFBundleVersion="1", CFBundleDevelopmentRegion="zh_CN",
+                CFBundleSupportedPlatforms=["iPhoneOS"],
+                CFBundleIconFiles=["Icon.png"], UILaunchScreen={}, MinimumOSVersion="26.0",
+                UIDeviceFamily=[1, 2], LSRequiresIPhoneOS=True, UIRequiredDeviceCapabilities=["arm64", "metal"],
+                UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True,
+                UISupportedInterfaceOrientations=["UIInterfaceOrientation" + part for part in
+                                                   ("Portrait", "LandscapeLeft", "LandscapeRight")],
+                UIApplicationSceneManifest={"UIApplicationSupportsMultipleScenes": False,
+                    "UISceneConfigurations": {"UIWindowSceneSessionRoleApplication": [scene]}})
+
+
+def link(sdk, resources, profile, work, touchnx, jobs):
+    native = runtime(resources, work, sdk, touchnx, jobs)
+    aot = build_objects(profile, resources, work, sdk, jobs)
+    frameworks = ("Foundation", "UIKit", "Metal", "MetalKit", "GameController", "AudioToolbox", "UniformTypeIdentifiers",
+                  "QuartzCore", "CoreGraphics")
+    binary = work / sdk / "linked"
+    command = [*compiler(sdk), "-O2", "-fobjc-arc", "-fblocks", "-I" + str(touchnx / "core/resources"),
+               HERE / "App.m", HERE / "Volumes.m", HERE / "Screen.m", HERE / "Controller.m", *native, *aot,
+               *(arg for name in frameworks for arg in ("-framework", name)), "-lcompression", "-lz",
+               "-Wl,-dead_strip", "-o", binary]
+    # Changing the volume pair requires new pins but no new executable.
+    inputs = [*native, *aot, *sorted(HERE.glob("*.m")), *sorted(HERE.glob("*.h")), REPO / "src/runtime_pad_types.h",
+              touchnx / "core/resources/dmromfs.h"]
+    key = hashlib.sha256(json.dumps(list(map(str, command))).encode())
+    key.update(subprocess.check_output([command[0], "--version"]))
+    for path in inputs:
+        key.update(hashlib.sha256(path.read_bytes()).digest())
+    receipt = binary.with_suffix(".json")
+    if binary.is_file() and receipt.is_file():
+        cached = json.loads(receipt.read_text())
+        if cached["inputs"] == key.hexdigest() and cached["binary"] == hashlib.sha256(binary.read_bytes()).hexdigest():
+            return binary
+    subprocess.run(command, check=True)
+    receipt.write_text(json.dumps(dict(inputs=key.hexdigest(), binary=hashlib.sha256(binary.read_bytes()).hexdigest())))
+    return binary
+
+
+def check_target(binary):
+    require_arm64(binary)
+    build = subprocess.check_output(["xcrun", "vtool", "-show-build", binary], text=True)
+    fields = [line.split() for line in build.splitlines()]
+    if ["platform", "IOS"] not in fields or ["minos", "26.0"] not in fields:
+        raise ValueError("Expected an iOS 26 device executable")
+    imports = subprocess.check_output(["xcrun", "nm", "-u", binary], text=True)
+    if any(name in imports for name in ("_dlopen", "_dlsym", "_pthread_jit_write_protect_np")):
+        raise ValueError("Unexpected dynamic code import")
+
+
+def archive(app, release):
+    output = release / IPA
+    temporary = app.parent / output.name
+    with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as z:
+        for path in sorted(app.rglob("*")):
+            if path.is_file():
+                z.write(path, "Payload/" + path.relative_to(app.parent).as_posix())
+    with zipfile.ZipFile(temporary) as z:
+        if any(name.lower().endswith((".img", ".dylib", ".prx", ".spv", ".key", ".c")) for name in z.namelist()):
+            raise ValueError("Unexpected local input in IPA")
+        exe = z.getinfo("Payload/GOW3.app/GOW3")
+        if not ((exe.external_attr >> 16) & 0o111) or z.testzip() is not None:
+            raise ValueError("Invalid IPA contents or permissions")
+    temporary.replace(output)
+    print("Verified", output, output.stat().st_size, "bytes")
+
+
+def publish_companions(release, lite, work):
+    """Stage just the shared IPA and shader volume, leaving both game images in place."""
+    with tempfile.TemporaryDirectory(dir=work) as temp:
+        names = ("shaders.img", IPA)
+        for name in names:
+            staged = Path(temp) / name
+            shutil.copyfile(release / name, staged)
+            with staged.open("rb") as copy, (release / name).open("rb") as src:
+                if hashlib.file_digest(copy, "sha256").digest() != hashlib.file_digest(src, "sha256").digest():
+                    raise ValueError("Incomplete copy of " + name)
+        for name in names:
+            (Path(temp) / name).replace(lite / name)
+            print("Verified", lite / name)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--root", type=Path, required=True)
+    p.add_argument("--touchnx", type=Path, required=True)
+    p.add_argument("--profile", type=Path)
+    p.add_argument("--sdk", choices=["iphoneos"], default="iphoneos")
+    p.add_argument("--jobs", type=int, default=3)
+    p.add_argument("--compact", action="store_true",
+                   help="Pair the existing compact and full volumes with one IPA and publish both sets")
+    args = p.parse_args()
+    sdk = args.sdk
+    root = args.root.resolve()
+    work, release = root / "_ios-arm64-build", root / "iOS"
+    compact_rom = root / compact.LITE / "romfs.img" if args.compact else None
+    if compact_rom is not None and not compact_rom.is_file():
+        p.error("Create the compact volume first with packaging/ios/compact.py")
+    resources = root / "God of War III.app/Contents/Resources"
+    game = root / "GOW3/GOW3"
+    profile = args.profile or prepare(root)
+    touchnx = args.touchnx.resolve()
+    build_app(resources, profile, work, touchnx, game, release, args.jobs, compact_rom=compact_rom, sdk=sdk)
+
+
+def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact_rom=None,
+              sdk="iphoneos", part=None, preview=False):
+    configure(work)
+    binary = link(sdk, resources, profile, work, touchnx, jobs)
+    check_target(binary)
+    validate_writes((profile / "boot-linked.bin").read_bytes(), profile / "patches.bin")
+    rom = part if part else release / "romfs.img"
+    pins = pair(touchnx, game, profile, rom, rom.with_name("shaders.img"), compact_rom, part=bool(part))
+    if part:
+        pins["part"] = True
+        pins["preview"] = preview
+    with tempfile.TemporaryDirectory(dir=work / sdk) as staging:
+        app = Path(staging) / "GOW3.app"
+        (app / "Game").mkdir(parents=True)
+        (app / "Licenses").mkdir()
+        for name in GAME_DATA:
+            shutil.copyfile(profile / name, app / "Game" / name)
+        (app / "Game/Pair.plist").write_bytes(plistlib.dumps(pins, fmt=plistlib.FMT_BINARY))
+        (app / "Info.plist").write_bytes(plistlib.dumps(info(bool(part)), fmt=plistlib.FMT_BINARY))
+        shutil.copyfile(game / "sce_sys/icon0.png", app / "Icon.png")
+        for name in ("Zycore-LICENSE", "Zydis-LICENSE", "bloodborne-recomp-LICENSE", "gow3-LICENSE"):
+            shutil.copyfile(resources / "Licenses" / name, app / "Licenses" / name)
+        shutil.copyfile(touchnx / "licenses/nxnative.txt", app / "Licenses/nxnative.txt")
+        shutil.copyfile(atrac_root() / "LICENSE", app / "Licenses/LibAtrac9-LICENSE")
+        shutil.copyfile(binary, app / "GOW3")
+        (app / "GOW3").chmod(0o755)
+        # Do not select a development team or install a profile on the user's behalf.
+        if subprocess.run(["codesign", "-d", app / "GOW3"], capture_output=True).returncode == 0:
+            subprocess.run(["codesign", "--remove-signature", app / "GOW3"], check=True)
+        check_target(app / "GOW3")
+        archive(app, release)
+    if compact_rom is not None:
+        publish_companions(release, compact_rom.parent, work)
+    return pins
+
+
+if __name__ == "__main__":
+    main()

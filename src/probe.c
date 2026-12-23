@@ -55,7 +55,12 @@ static IsaTable *isa_table; /* rewritten sites (--isa-rewrite); the fault handle
 static void isa_report_hook(void) { isa_rewrite_report(isa_table, stdout); }
 int vulkan_smoke(void);
 
+#ifdef GOW3_IOS
+#include "packaging/ios/Bootstrap.h"
+static _Noreturn void fail(const char *message) { gow3_ios_stop(message); }
+#else
 static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
+#endif
 static uint64_t read64(FILE *f) {
     unsigned char b[8];
     if (fread(b, 1, 8, f) != 8) fail("truncated boot file");
@@ -96,6 +101,9 @@ static ABI __attribute__((noreturn)) void unresolved(uint32_t id, uintptr_t argu
     if (id >= import_count) fail("bad import trap index");
     printf("STOP: first unsupported PS4 import: %s (index %u)\n", names[id], id);
     printf("API: %s\n", runtime_import_name(names[id]));
+#ifdef GOW3_IOS
+    gow3_ios_missing(runtime_import_name(names[id]));
+#endif
 #ifndef GOW3_ARM64
     printf("Caller return offset: 0x%" PRIxPTR "; first argument: 0x%" PRIxPTR "\n",
            (uintptr_t)__builtin_return_address(0) - (uintptr_t)image, argument);
@@ -618,6 +626,9 @@ static void apply_patches(const char *path, Segment *segments, uint64_t ns, cons
  * applied at start). Descriptors are closed first so the old GPU device and its memory are
  * released before the new process opens its own. */
 void runtime_restart(void) {
+#ifdef GOW3_IOS
+    gow3_ios_stop("Restart requires a new iOS application session");
+#else
     fflush(NULL);
 #if defined(__APPLE__) && defined(__aarch64__)
     /* The native supervisor re-reads run.py's options after this GPU process exits.
@@ -661,6 +672,7 @@ void runtime_restart(void) {
     }
     perror("runtime_restart: exec");
     _exit(1);
+#endif
 #endif
 }
 
@@ -724,6 +736,11 @@ static void *run_guest(void *opaque) {
             if (result) fail("module initializer failed");
         }
     }
+#ifdef GOW3_IOS
+    /* Verify the actual ARM64 entry before transferring control. */
+    if (!native_libc || !module_count) fail("Missing native module initialization");
+    gow3_ios_modules_ready(module_count, entry, bb_image_base);
+#endif
 #ifdef GOW3_ARM64
     printf("Entering ARM64 recompiled function at guest offset 0x%" PRIx64 "\n",entry);
 #else
@@ -754,8 +771,12 @@ static void *run_guest(void *opaque) {
     return NULL;
 }
 
+#ifdef GOW3_IOS
+int gow3_ios_probe(int argc, char **argv) {
+#else
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
+#endif
 #if !defined(_WIN32) && !defined(__APPLE__)
     /* Keep host heap objects handed to the guest (thread handles, TLS) in the
        non-PIE brk heap, i.e. below 1 TiB: the guest packs pointers into 40 bits. */
@@ -865,6 +886,10 @@ int main(int argc, char **argv) {
             fprintf(stderr,"GOW3_STRICT_HANDLES: policy not set (%lu)\n",GetLastError());
     }
     (void)timeout_seconds; /* no watchdog on Windows */
+#elif defined(GOW3_IOS)
+    /* UIKit owns the process and its signal handlers. */
+    (void)timeout_seconds;
+    page_size=(size_t)sysconf(_SC_PAGESIZE);
 #else
     page_size = (size_t)sysconf(_SC_PAGESIZE);
     struct sigaction sa = {0}; sa.sa_sigaction = fault; sa.sa_flags = SA_SIGINFO;
@@ -1100,9 +1125,11 @@ int main(int argc, char **argv) {
     extern void runtime_arm64_unresolved_traps(uintptr_t base,size_t count,void (*handler)(uint32_t,uintptr_t));
     runtime_arm64_unresolved_traps((uintptr_t)traps,import_count,unresolved);
     bbcpu_set_tls_displacement(0);
+#ifndef GOW3_IOS
     const char *recomp=getenv("GOW3_RECOMP_LIB");
     if (!recomp || !*recomp) fail("set GOW3_RECOMP_LIB to the matching ARM64 recompiled library");
     setenv("BB_RECOMP_LIB",recomp,1);
+#endif
     bbcpu_recomp_load(bb_image_base);
     puts("CPU: ARM64 static recompilation; interpreter/JIT fallbacks are disabled");
     runtime_set_report_hook(bbcpu_report);
@@ -1118,5 +1145,9 @@ int main(int argc, char **argv) {
     }
 #endif
     run_guest(&launch);
+#ifdef GOW3_IOS
+    return 0;
+#else
     return 1;
+#endif
 }

@@ -389,6 +389,14 @@ static ABI __attribute__((noreturn)) void thread_exit(void *value) {
     exit_longjmp(t);
 }
 static ABI int32_t thread_yield(void) { sched_yield(); return 0; }
+#ifdef GOW3_IOS
+/* A guest worker owns a separate exit frame and cannot jump to the UI
+ * launcher's recovery point on the main guest thread. */
+_Noreturn void gow3_ios_end_worker(void) {
+    if (current && !current->host_owned) thread_exit(NULL);
+    pthread_exit(NULL);
+}
+#endif
 static ABI int32_t thread_get_prio(GuestThread *t,int *prio) {
     if (!find_thread(t)) return ERR(3);
     if (!prio) return ERR(22);

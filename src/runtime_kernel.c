@@ -3,6 +3,9 @@
  * use FreeBSD numbering; host errno values never reach the guest directly. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#ifdef GOW3_IOS
+#include "packaging/ios/Bootstrap.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,12 +159,20 @@ static ABI int32_t get_pid(void) { return 1000; }
 static ABI int32_t yield(void) { sched_yield(); return 0; }
 static ABI __attribute__((noreturn)) void hard_exit(int status) {
     printf("Runtime: guest requested _exit(%d)\n",status);
+#ifdef GOW3_IOS
+    gow3_ios_stop("Guest requested exit during initialization");
+#endif
     runtime_report();
     fflush(stdout);
     _exit(status);
 }
 static ABI __attribute__((noreturn)) void raise_exception(uint32_t code,uint64_t argument) {
     fprintf(stderr,"STOP: guest raised debug exception code=0x%x argument=0x%llx\n",code,(unsigned long long)argument);
+#ifdef GOW3_IOS
+    char message[100];
+    snprintf(message,sizeof(message),"Guest exception 0x%x",code);
+    gow3_ios_stop(message);
+#endif
     runtime_report();
     exit(23);
 }
@@ -188,6 +199,9 @@ static ABI int32_t elf_phdr_match_addr(void *info,uint64_t address) { (void)info
 static ABI int32_t is_signal_return(uint64_t pc) { (void)pc; return 0; }
 static ABI void pthread_cxa_finalize(void *dso) { (void)dso; }
 static ABI __attribute__((noreturn)) void unwind_resume(void) {
+#ifdef GOW3_IOS
+    gow3_ios_stop("Unsupported guest exception unwinding");
+#endif
     fputs("STOP: guest C++ exception unwinding (sigreturn/__Ux86_64_setcontext) is not supported\n",stderr);
     runtime_report();
     exit(23);
