@@ -505,6 +505,22 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     }
 }
 
+NSErrorDomain const G3ComputeFunctionErrorDomain=@"G3ComputeFunction";
+static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **error) {
+    id descriptor=pipe.computeFunctionDescriptor;
+    if (![descriptor isKindOfClass:MTL4LibraryFunctionDescriptor.class]) {
+        if (error) *error=[NSError errorWithDomain:G3ComputeFunctionErrorDomain
+            code:G3ComputeMissingFunction userInfo:@{NSLocalizedDescriptionKey:@"Missing Metal compute function descriptor"}];
+        return NO;
+    }
+    MTL4LibraryFunctionDescriptor *entry=descriptor;
+    id<MTLFunction> fn=entry.name.length ? [entry.library newFunctionWithName:entry.name] : nil;
+    if (fn && fn.functionType==MTLFunctionTypeKernel) return YES;
+    if (error) *error=[NSError errorWithDomain:G3ComputeFunctionErrorDomain
+        code:fn ? G3ComputeWrongFunctionStage : G3ComputeMissingFunction
+        userInfo:@{NSLocalizedDescriptionKey:fn ? @"Metal function is not compute" : @"Missing Metal compute function"}];
+    return NO;
+}
 static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError **error) {
     if (compute) {
 #if TARGET_OS_IOS
@@ -535,7 +551,10 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
          error:(NSError **)error {
     NSString *stableKey=[key copy];
     NSString *cacheKey=[self cacheKey:stableKey description:description];
-    if (!cacheKey) return compile(_compiler,snapshot,compute,error);
+    if (!cacheKey) {
+        if (compute && !validComputeKernel(snapshot,error)) return nil;
+        return compile(_compiler,snapshot,compute,error);
+    }
     [_lock lock];
     G3PipelineEntry *entry = _entries[cacheKey];
     BOOL build = entry == nil;
@@ -554,8 +573,9 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         return result;
     }
     NSError *failure = nil;
-    id result=compute ? (id)[_archive compute:snapshot] : (id)[_archive render:snapshot];
-    if (!result) {
+    BOOL usable=!compute || validComputeKernel(snapshot,&failure);
+    id result=usable ? (compute ? (id)[_archive compute:snapshot] : (id)[_archive render:snapshot]) : nil;
+    if (usable && !result) {
         G3ArchiveEpoch *epoch=[_archive beginCapture];
         result=compile(epoch.compiler ?: _compiler,snapshot,compute,&failure);
         [_archive finishCapture:epoch success:result!=nil];

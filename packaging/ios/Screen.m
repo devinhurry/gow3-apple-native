@@ -54,6 +54,9 @@ static id<MTLLibrary> library(id<MTLDevice> device, NSData *data, NSError **erro
     return [device newLibraryWithData:bytes error:error];
 }
 
+#if TARGET_OS_IOS
+static void logComputeRequest(const G3Draw *,unsigned);
+#endif
 static MTL4LibraryFunctionDescriptor *function(id<MTLLibrary> code, NSString *name) {
     MTL4LibraryFunctionDescriptor *descriptor = [MTL4LibraryFunctionDescriptor new];
     descriptor.library = code;
@@ -827,6 +830,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
 #if TARGET_OS_IOS
+        logComputeRequest(draw,unbound);
         uint64_t lookupStart=g3NxNow();
         pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
@@ -994,6 +998,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
 #if TARGET_OS_IOS
+        logComputeRequest(draw,0);
         uint64_t lookupStart=g3NxNow();
         pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
@@ -1401,6 +1406,18 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     return YES;
 }
 
+#if TARGET_OS_IOS
+static void logComputeRequest(const G3Draw *draw,unsigned variant) {
+    static _Atomic unsigned remaining=8;
+    unsigned old=atomic_load(&remaining);
+    while (old && !atomic_compare_exchange_weak(&remaining,&old,old-1)) {}
+    if (old) {
+        g3_mobile_log("metal-compute-request cs=%016llx variant=%u",draw->cs,variant);
+        g3_mobile_log_flush();
+    }
+}
+#endif
+
 static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
     @autoreleasepool {
         G3Screen *screen = (__bridge G3Screen *)context;
@@ -1410,6 +1427,12 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
 #if TARGET_OS_IOS
             g3_mobile_log("metal-draw-failed code=%ld vs=%016llx ps=%016llx cs=%016llx",
                           (long)error.code,draw->vs,draw->ps,draw->cs);
+            if (draw->cs && [error.domain isEqualToString:G3ComputeFunctionErrorDomain]) {
+                bool wrong=error.code==G3ComputeWrongFunctionStage;
+                g3_mobile_compute_failure(draw->cs,wrong);
+                g3_mobile_log("metal-compute-rejected cs=%016llx reason=%s",draw->cs,wrong ? "wrong-stage" : "missing-program");
+                g3_mobile_log_flush();
+            }
 #endif
             NSLog(@"Metal 4 draw failed: %@",error);
         }

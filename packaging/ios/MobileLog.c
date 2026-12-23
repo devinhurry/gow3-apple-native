@@ -109,6 +109,7 @@ const char *g3_mobile_known_stop(const char *s) {
         "GNM render state","GNM vertex buffer","GNM texture allocation","GNM texture format",
         "GNM post-processing","GNM RG16F reduction","GNM multiple render targets",
         "Metal 4 render pass completion","Metal 4 indexed triangles","Metal 4 depth clear",
+        "Metal 4 ambient light","Metal 4 volume lighting","Metal 4 image transfer",
         "Metal 4 depth barrier","Metal 4 draw failed","Metal 4 completion failed",
         "Runtime already started","Guest data path too long","Unable to mount romfs.img",
         "Unable to read SHELL.WAD through /app0","Unknown import","Unresolved import",
@@ -127,7 +128,7 @@ const char *g3_mobile_known_stop(const char *s) {
 
 // Capture the FIRST failure per stage for the current boot. Never expose register dumps.
 static pthread_mutex_t shaderLock=PTHREAD_MUTEX_INITIALIZER;
-static struct { bool set; unsigned long long program; const char *reason,*detail; } shaderStage[2];
+static struct { bool set; unsigned long long program; const char *reason,*detail; } shaderStage[3];
 void g3_mobile_shader_reset(void) {
     pthread_mutex_lock(&shaderLock); memset(shaderStage,0,sizeof(shaderStage)); pthread_mutex_unlock(&shaderLock);
 }
@@ -141,12 +142,21 @@ void g3_mobile_shader_failure(bool fragment,unsigned long long program,const cha
     if (!shaderStage[i].set) { shaderStage[i].program=program; shaderStage[i].reason=r; shaderStage[i].detail=d; shaderStage[i].set=true; }
     pthread_mutex_unlock(&shaderLock);
 }
+void g3_mobile_compute_failure(unsigned long long program,bool wrongStage) {
+    pthread_mutex_lock(&shaderLock);
+    if (!shaderStage[2].set) {
+        shaderStage[2].program=program;
+        shaderStage[2].reason=wrongStage ? "wrong-stage" : "missing-program";
+        shaderStage[2].set=true;
+    }
+    pthread_mutex_unlock(&shaderLock);
+}
 void g3_mobile_shader_report(char *out,unsigned capacity) {
     if (!out || !capacity) return;
     pthread_mutex_lock(&shaderLock); out[0]=0;
-    for(unsigned i=0;i<2;i++) if(shaderStage[i].set) {
+    for(unsigned i=0;i<3;i++) if(shaderStage[i].set) {
         size_t k=strlen(out); const char *detail=shaderStage[i].detail;
-        snprintf(out+k,capacity-k,"\n%s: %016llx (%s%s%s)",i?"fragment":"vertex",shaderStage[i].program,shaderStage[i].reason,detail?"; ":"",detail?detail:"");
+        snprintf(out+k,capacity-k,"\n%s: %016llx (%s%s%s)",i==2?"compute":i==1?"fragment":"vertex",shaderStage[i].program,shaderStage[i].reason,detail?"; ":"",detail?detail:"");
     }
     pthread_mutex_unlock(&shaderLock);
 }

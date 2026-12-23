@@ -5,6 +5,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// Errors raised before passing an unresolved/wrong-stage function to Metal.
+extern NSErrorDomain const G3ComputeFunctionErrorDomain;
+enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
+
 // An exact Metal 4 pipeline cache. On iOS, successful supported render and
 // compute descriptors are remembered; Metal 4 can also reload captured
 // pipelines from a device-local archive. An archive miss never skips work.
