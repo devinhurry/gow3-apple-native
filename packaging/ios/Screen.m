@@ -82,6 +82,7 @@ typedef struct {
 
 @implementation G3Screen {
     G3Pass *_pass;
+    BOOL _strictWaits;
     id<MTLTexture> _pendingDepth;
     G3Clear _clear;
     G3MetalReplay *_replay;
@@ -701,7 +702,7 @@ static G3FlipResult flip(void *context, int index) {
     [encoder endEncoding];
     [_replay encoded:objects];
     if (unbound || !row || !height) return YES;
-    if (![self drain:error]) return NO;
+    if (![self drainFor:G3DispatchReadback error:error]) return NO;
     [output getBytes:pixels.mutableBytes bytesPerRow:row fromRegion:region mipmapLevel:0];
     const uint8_t *result=pixels.bytes;
     if (offsets) {
@@ -1048,7 +1049,7 @@ static G3FlipResult flip(void *context, int index) {
     [_replay encoded:inFlight];
     if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
         // The guest reads the 1x1 exposure result on its CPU timeline.
-        if (![self drain:error]) return NO;
+        if (![self drainFor:G3Exposure error:error]) return NO;
         uint32_t pixel;
         [target getBytes:&pixel bytesPerRow:4 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];
         if (!runtime_memory_write_backing(draw->address,&pixel,4)) return NO;
@@ -1136,9 +1137,9 @@ static int releaseGuest(void *context,G3Release event) {
         G3Screen *screen=(__bridge G3Screen *)context;
         G3MetalReplay *replay=screen->_replay;
         NSError *error=nil;
-        // Non-interrupt timestamps have no following-work barrier. Append
-        // their ordered writes to this batch. WAIT_REG_MEM, readback,
-        // indirect execution and the end of every DCB seal pending work.
+        // PS4 Native AfterGpuImpl / FenceNeeds: associate non-interrupt
+        // labels with the open generation. An unresolved wait, IB fetch,
+        // readback or the end of this CP job always seals pending work.
         BOOL timestamp=!event.interrupt && (event.source==3 || event.source==4);
         G3Reason reason=event.interrupt ? G3Present : G3ReleaseLabel;
         if ((!timestamp && ![screen finishGeometry:reason error:&error]) || ![replay begin:&error]) return 0;
@@ -1150,7 +1151,11 @@ static int releaseGuest(void *context,G3Release event) {
             g3_pending_label(event.address,event.value,event.source,0);
             return ok;
         }];
-        if (timestamp || [replay submit:NO reason:reason error:&error]) return 1;
+        BOOL deferred=timestamp;
+#if TARGET_OS_OSX
+        if (!event.interrupt && !screen->_strictWaits) deferred=YES;
+#endif
+        if (deferred || [replay submit:NO reason:reason error:&error]) return 1;
         g3_pending_label(event.address,event.value,event.source,0);
         return 0;
     }
@@ -1220,6 +1225,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _compiler = compiler;
     _replay=[[G3MetalReplay alloc] initWithDevice:_device queue:_queue error:error];
     if (!_replay) return NO;
+    _strictWaits=getenv("G3_STRICT_WAITS")!=NULL;
     _replay.onFailure=^(NSError *failure) {
         (void)failure;
         g3_submit_failed();
