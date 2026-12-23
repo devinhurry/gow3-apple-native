@@ -404,6 +404,8 @@ static void logStage(NSString *stage, NSString *detail) {
     NSDictionary *assets = G3ReadVolumes(rom, shaders, pins, &problem);
     if (!assets) { g3_mobile_log("volume-check-failed"); [self error:problem retry:YES]; return; }
     logStage(@"mounted", @"DMROMFS1");
+    g3_mobile_log("volume-check-ok preview=%d openingPart=%d compact=%d",preview,
+                  [assets[@"part"] boolValue],[assets[@"compact"] boolValue]);
     NSError *error = nil;
     if (![_screen prepare:assets error:&error]) {
         g3_mobile_log("metal-prepare-failed code=%ld",(long)error.code);
@@ -412,6 +414,7 @@ static void logStage(NSString *stage, NSString *detail) {
     }
     NSString *metal = [NSString stringWithFormat:@"Metal 4　%lu 个着色器", (unsigned long)[assets[@"programs"] count]];
     logStage(@"metal", metal);
+    g3_mobile_log("metal-ready shaders=%lu",(unsigned long)[assets[@"programs"] count]);
     __weak G3Controller *weakSelf = self;
     _screen.frameAvailable = ^(BOOL textured) {
         G3Controller *view = weakSelf;
@@ -461,8 +464,10 @@ static void logStage(NSString *stage, NSString *detail) {
     g3_mobile_log("guest-enter");
     int result = gow3_ios_boot(bundle.fileSystemRepresentation,rom.fileSystemRepresentation,
                               user.fileSystemRepresentation,display,&report);
-    g3_mobile_log("guest-return status=%d initialized=%d reportedError=%d reportedMissing=%d",
-                  result,report.entry!=0,report.error[0]!=0,report.missing[0]!=0);
+    g3_mobile_log("guest-return status=%d initialized=%d error=%d missing=%d modules=%llu functions=%llu draws=%llu flips=%llu",
+                  result,report.entry!=0,report.error[0]!=0,report.missing[0]!=0,
+                  report.modules,report.functions,report.draws,report.flips);
+    g3_mobile_log_flush();
     if (result < 0 || report.modules != 2 || report.functions != [pins[@"functions"] unsignedLongLongValue]) {
         [self error:report.error[0] ? [NSString stringWithUTF8String:report.error]
                                     : @"游戏模块或函数表未通过校验" retry:NO];
@@ -532,8 +537,10 @@ static void logStage(NSString *stage, NSString *detail) {
 - (void)sceneWillResignActive:(UIScene *)scene { [self updateActive:NO]; }
 - (void)sceneDidEnterBackground:(UIScene *)scene {
     [self updateActive:NO];
+    g3_mobile_log("scene-background archive-flush-begin");
+    g3_mobile_log_flush();
     [(G3Controller *)self.window.rootViewController flushPipelineArchive];
-    g3_mobile_log("scene-background");
+    g3_mobile_log("scene-background archive-flush-return");
 }
 - (void)sceneWillEnterForeground:(UIScene *)scene { g3_mobile_log("scene-foreground-waiting-active"); }
 - (void)sceneDidBecomeActive:(UIScene *)scene { [self updateActive:YES]; }
@@ -548,6 +555,15 @@ static void logStage(NSString *stage, NSString *detail) {
     return config;
 }
 @end
+static NSUncaughtExceptionHandler *previousExceptionHandler;
+static void mobileUncaughtException(NSException *exception) {
+    // The name, reason, stack and userInfo can contain user data. Let the
+    // system produce its normal crash report; retain a last log checkpoint.
+    g3_mobile_log("host-fatal objc-uncaught-exception");
+    g3_mobile_log_flush();
+    if (previousExceptionHandler) previousExceptionHandler(exception);
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         NSURL *docs=directory(NSDocumentDirectory);
@@ -555,9 +571,17 @@ int main(int argc, char **argv) {
         NSError *directoryError=nil;
         BOOL directoryReady=docs && [NSFileManager.defaultManager createDirectoryAtURL:docs
                             withIntermediateDirectories:YES attributes:nil error:&directoryError];
-        if (directoryReady && g3_mobile_log_start(docs.fileSystemRepresentation))
-            g3_mobile_log("launch app=%s version=%s platform=iOS",
-                          NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "unknown",version.UTF8String ?: "unknown");
+        if (directoryReady && g3_mobile_log_start(docs.fileSystemRepresentation)) {
+            // Like nxnative, rotate and route the standard console before
+            // UIKit, asset probing, starting the guest or creating Metal.
+            BOOL consoleReady=g3_mobile_log_capture_stdio();
+            previousExceptionHandler=NSGetUncaughtExceptionHandler();
+            NSSetUncaughtExceptionHandler(mobileUncaughtException);
+            NSString *build=NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"];
+            g3_mobile_log("launch app=%s version=%s build=%s platform=iOS console=%s",
+                          NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "unknown",version.UTF8String ?: "unknown",
+                          build.UTF8String ?: "unknown",consoleReady ? "host-stdio" : "structured-only");
+        }
         else NSLog(@"GOW3: could not open Documents/log.txt (directory status %ld)",(long)directoryError.code);
         return UIApplicationMain(argc,argv,nil,NSStringFromClass(G3App.class));
     }

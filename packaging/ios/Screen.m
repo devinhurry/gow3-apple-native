@@ -1390,7 +1390,13 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         G3Screen *screen = (__bridge G3Screen *)context;
         NSError *error = nil;
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
-        if (!ok) NSLog(@"Metal 4 draw failed: %@",error);
+        if (!ok) {
+#if TARGET_OS_IOS
+            g3_mobile_log("metal-draw-failed code=%ld vs=%016llx ps=%016llx cs=%016llx",
+                          (long)error.code,draw->vs,draw->ps,draw->cs);
+#endif
+            NSLog(@"Metal 4 draw failed: %@",error);
+        }
         return ok;
     }
 }
@@ -1416,7 +1422,12 @@ static int finishGeometry(void *context,int wait) {
             }
         }
 #endif
-        if (!ok) NSLog(@"Metal 4 render pass failed: %@", error);
+        if (!ok) {
+#if TARGET_OS_IOS
+            g3_mobile_log("metal-render-pass-failed reason=%u code=%ld",(unsigned)reason,(long)error.code);
+#endif
+            NSLog(@"Metal 4 render pass failed: %@", error);
+        }
         return ok;
     }
 }

@@ -16,6 +16,17 @@ enum { LIMIT = 256*1024 };
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int folder=-1, logfd=-1;
 static size_t size;
+// Darwin public stdio streams. Install once from main before UIKit starts.
+// fd 1/2 and the OS crash handlers remain untouched.
+typedef struct {
+    char partial[768];
+    unsigned used;
+    bool overflow;
+    const char *name;
+} G3MobileStream;
+static G3MobileStream output={.name="stdout"}, errors={.name="stderr"};
+static FILE *captured_stdout,*captured_stderr;
+static unsigned categoryCounts[12];
 
 static bool rotate(void) {
     if (logfd>=0) close(logfd);
@@ -41,21 +52,15 @@ bool g3_mobile_log_start(const char *documents) {
     return ok;
 }
 
-void g3_mobile_log(const char *format,...) {
-    char message[400], line[468];
-    va_list args;
-    va_start(args,format);
-    vsnprintf(message,sizeof(message),format,args);
-    va_end(args);
-    for (char *p=message;*p;++p) if ((unsigned char)*p<32 || *p==127) *p=' ';
+static void writeMessage(const char *message) {
+    char line[468];
     time_t wall=time(NULL);
     struct tm utc;
-    gmtime_r(&wall,&utc);
+    if (!gmtime_r(&wall,&utc)) return;
     char date[32];
-    strftime(date,sizeof(date),"%Y-%m-%dT%H:%M:%SZ",&utc);
+    if (!strftime(date,sizeof(date),"%Y-%m-%dT%H:%M:%SZ",&utc)) return;
     int n=snprintf(line,sizeof(line),"%s %s\n",date,message);
     if (n<=0 || (size_t)n>=sizeof(line)) return;
-    pthread_mutex_lock(&lock);
     if (logfd>=0 && (size+n<=LIMIT || rotate())) {
         size_t sent=0;
         while (sent<(size_t)n) {
@@ -66,6 +71,163 @@ void g3_mobile_log(const char *format,...) {
         }
         size+=sent;
     }
+}
+
+void g3_mobile_log(const char *format,...) {
+    char message[400];
+    va_list args;
+    va_start(args,format);
+    vsnprintf(message,sizeof(message),format,args);
+    va_end(args);
+    for (char *p=message;*p;++p) if ((unsigned char)*p<32 || *p==127) *p=' ';
+    pthread_mutex_lock(&lock);
+    writeMessage(message);
+    pthread_mutex_unlock(&lock);
+}
+
+// The upstream console is plain stderr. GOW3's stdout carries VideoOut and
+// runtime state too, but either stream can contain guest/user paths or
+// arbitrary text. Reconstruct only known, useful numeric host records.
+// New textual categories must be exact labels, never raw suffixes.
+static const char *guestReason(const char *s) {
+    static const char *const labels[]={
+        "GNM WAIT_REG_MEM","GNM DMA_DATA","GNM DRAW_INDEX_2","GNM DRAW_INDEX_AUTO",
+        "GNM EVENT_WRITE","GNM EVENT_WRITE_EOP","GNM EVENT_WRITE_EOS","GNM SET_PREDICATION",
+        "GNM ZPASS_DONE","GNM DISPATCH_DIRECT","GNM register range","GNM malformed packet",
+        "GNM opcode","GNM depth target","GNM color mask","GNM indexed state","GNM index range",
+        "GNM render state","GNM vertex buffer","GNM texture allocation","GNM texture format",
+        "GNM post-processing","GNM RG16F reduction","GNM multiple render targets",
+        "Metal 4 render pass completion","Metal 4 indexed triangles","Metal 4 depth clear",
+        "Metal 4 depth barrier","Metal 4 draw failed","Metal 4 completion failed",
+        "Runtime already started","Guest data path too long","Unable to mount romfs.img",
+        "Unable to read SHELL.WAD through /app0","Unknown import","Unresolved import",
+        "End of bounded run","Preview complete","Metal 4 scanout failed","Metal 4 scanout copy failed",
+        "Metal 4 queue feedback error","Metal 4 presentation failed","Metal 4 VideoOut allocation failed",
+        "Missing VideoOut buffer attributes","VideoOut format or memory unavailable","Missing compiled entry point",
+        "Guest requested exit during initialization","Guest exited during startup","Unsupported guest exception unwinding",
+        "Unable to recycle guest memory","Insufficient space for the game memory pool",
+        "Insufficient virtual address space for the game memory pool","GNM completion writeback",
+        "GNM constant commands","GNM memory allocation","Metal 4 GPU failure",
+        NULL
+    };
+    if (s) for (unsigned i=0;labels[i];++i) if (!strcmp(s,labels[i])) return labels[i];
+    return "unclassified";
+}
+
+void g3_mobile_log_guest_stop(const char *reason) {
+    unsigned code;
+    if (reason && sscanf(reason,"Guest exception 0x%8x",&code)==1)
+        g3_mobile_log("guest-stop exception=%#x",code);
+    else
+        g3_mobile_log("guest-stop reason=%s",guestReason(reason));
+}
+
+static void emitCaptured(G3MobileStream *s) {
+    if (!s->used || s->overflow) return;
+    s->partial[s->used]=0;
+    const char *line=s->partial;
+    char message[300], value[222];
+    unsigned a,b,c,d,e,f;
+    unsigned long long address,count,bindings;
+    int status, slot;
+    long long arg;
+    unsigned category;
+    const char *stop="GNM worker stopped: ";
+    const char *unsupported="STOP: first unsupported PS4 import: ";
+    const char *index=strrchr(line,'(');
+    if (!strncmp(line,stop,strlen(stop))) {
+        category=0;
+        snprintf(value,sizeof(value),"gnm-worker-stop reason=%s",guestReason(line+strlen(stop)));
+    } else if (sscanf(line,"GNM timeout at 0x%16llx cmd=%8x value=%8x mask=%8x ref=%8x",&address,&a,&b,&c,&d)==5) {
+        category=1;
+        // Register/label address and current raw guest value are not needed.
+        snprintf(value,sizeof(value),"gnm-wait-timeout command=%#x mask=%#x",a,c);
+    } else if (sscanf(line,"GNM: unsupported opcode %8x at %9u",&a,&b)==2) {
+        category=2;
+        snprintf(value,sizeof(value),"gnm-unsupported opcode=%#x packetOffset=%u",a,b);
+    } else if (sscanf(line,"iOS VideoOut: %9u render targets %9ux%9u, pitch %9u, format 0x%8x, tiling %9u",&a,&b,&c,&d,&e,&f)==6) {
+        category=3;
+        snprintf(value,sizeof(value),"video-out targets=%u width=%u height=%u pitch=%u format=%#x tiling=%u",a,b,c,d,e,f);
+    } else if (sscanf(line,"VideoOut flip %19llu: slot %9d arg=%18lld",&count,&slot,&arg)==3 && count<=3) {
+        category=4;
+        snprintf(value,sizeof(value),"video-out-first-flip count=%llu slot=%d",count,slot);
+    } else if (sscanf(line,"Runtime: guest requested exit(%9d)",&status)==1 ||
+               sscanf(line,"Runtime: guest requested _exit(%9d)",&status)==1) {
+        category=5;
+        snprintf(value,sizeof(value),"guest-exit status=%d",status);
+    } else if (sscanf(line,"STOP: guest raised debug exception code=0x%8x",&a)==1) {
+        category=6;
+        snprintf(value,sizeof(value),"guest-debug-exception code=%#x",a);
+    } else if (sscanf(line,"Runtime: flexible map of %19llu bytes failed (0x%8x), in use=%19llu",&count,&a,&address)==3) {
+        category=7;
+        snprintf(value,sizeof(value),"guest-memory-map-failed bytes=%llu status=%#x used=%llu",count,a,address);
+    } else if (sscanf(line,"GNM invalid command array count=%9u",&a)==1) {
+        category=8;
+        snprintf(value,sizeof(value),"gnm-invalid-command-count count=%u",a);
+    } else if (sscanf(line,"GNM rejected buffer %9u/%9u addr=0x%16llx bytes=%9u",&a,&b,&address,&c)==4) {
+        category=9;
+        snprintf(value,sizeof(value),"gnm-rejected-buffer index=%u of=%u bytes=%u",a,b,c);
+    } else if (!strncmp(line,unsupported,strlen(unsupported)) && index && sscanf(index,"(index %9u)",&a)==1) {
+        category=10;
+        snprintf(value,sizeof(value),"guest-unresolved-import slot=%u",a);
+    } else if (sscanf(line,"Starting linked module %19llu at image offset 0x%16llx; native bindings=%19llu",
+                      &count,&address,&bindings)==3) {
+        category=11;
+        snprintf(value,sizeof(value),"guest-module-start module=%llu nativeBindings=%llu",count,bindings);
+    } else {
+        // Arbitrary guest printf, file/URL paths, error objects and detailed
+        // debug/per-frame output must never become persisted user logs.
+        return;
+    }
+    unsigned cap=(category==3 || category==4) ? 4 : 16;
+    if (categoryCounts[category]>=cap) return;
+    ++categoryCounts[category];
+    snprintf(message,sizeof(message),"%s %s",s->name,value);
+    writeMessage(message);
+}
+
+static int route(void *cookie,const char *data,int count) {
+    G3MobileStream *s=cookie;
+    pthread_mutex_lock(&lock);
+    for (int i=0;i<count;++i) {
+        unsigned char c=(unsigned char)data[i];
+        if (c=='\n') {
+            emitCaptured(s);
+            s->used=0;
+            s->overflow=false;
+        } else if (c<32 || c>=127 || s->used==sizeof(s->partial)-1) {
+            // Reject, not truncate, to avoid accepting a spoofed prefix.
+            s->overflow=true;
+        } else if (!s->overflow) s->partial[s->used++]=(char)c;
+    }
+    pthread_mutex_unlock(&lock);
+    return count;
+}
+
+bool g3_mobile_log_capture_stdio(void) {
+    if (captured_stdout && captured_stderr) return true;
+    if (logfd<0) return false;
+    FILE *out=funopen(&output,NULL,route,NULL,NULL);
+    FILE *err=funopen(&errors,NULL,route,NULL,NULL);
+    if (!out || !err) { if (out) fclose(out); if (err) fclose(err); return false; }
+    if (setvbuf(out,NULL,_IOLBF,0) || setvbuf(err,NULL,_IOLBF,0)) {
+        fclose(out); fclose(err); return false;
+    }
+    (void)fflush(stdout);
+    (void)fflush(stderr);
+    stdout=captured_stdout=out;
+    stderr=captured_stderr=err;
+    return true;
+}
+
+void g3_mobile_log_flush(void) {
+    if (captured_stdout) (void)fflush(captured_stdout);
+    if (captured_stderr) (void)fflush(captured_stderr);
+    pthread_mutex_lock(&lock);
+    emitCaptured(&output);
+    emitCaptured(&errors);
+    output.used=errors.used=0;
+    output.overflow=errors.overflow=false;
     pthread_mutex_unlock(&lock);
 }
 #endif

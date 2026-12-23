@@ -518,6 +518,11 @@ static void g3CaptureMissing(const G3Draw *draw) {
 
 static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     const uint32_t *c=draw->context;
+#if TARGET_OS_IOS
+    g3_mobile_log("gnm-geometry-rejected line=%u vs=%016llx ps=%016llx indices=%u width=%u height=%u format=%x mask=%x control=%x samples=%u",
+           line,draw->vs,draw->ps,draw->index_count,draw->width,draw->height,draw->format,
+           c[0x8e]&c[0x8f],c[0x200],draw->color_samples);
+#endif
     fprintf(stderr,"GNM geometry check Geometry.inc:%u vs=%016llx ps=%016llx count=%u "
             "extent=%ux%u format=%x mask=%x control=%x blend=%x,%x depth=%x color=%x second=%x "
             "scissor=%x,%x samples=%u\n",line,draw->vs,draw->ps,draw->index_count,draw->width,
