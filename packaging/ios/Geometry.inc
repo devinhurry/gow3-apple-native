@@ -604,6 +604,13 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
 }
 #endif
 
+#include "IndexRangeMemo.h"
+static _Thread_local G3IndexRangeMemo g3IndexMemos[16];
+static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU;
+static BOOL g3IndexFlag(const char *name) {
+    const char *s=getenv(name);
+    return s && !strcmp(s,"1");
+}
 - (BOOL)geometry:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const uint32_t *c=draw->context;
     G3ShaderRecord *vs=nvn_hm_get(&_programs,&draw->vs);
@@ -820,12 +827,45 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
         }
     }
     NSUInteger length=(NSUInteger)draw->index_count*draw->index_size;
-    G3Range ib=draw->index_address ? [self stream:draw->index_address bytes:length] : (G3Range){0};
+    static BOOL indexMemo,indexStats;
+    static dispatch_once_t indexOnce;
+    dispatch_once(&indexOnce, ^{
+        indexMemo=g3IndexFlag("G3_INDEX_RANGE_MEMO");
+        indexStats=g3IndexFlag("G3_INDEX_RANGE_STATS");
+    });
+    BOOL frozen=NO;
+    G3Range ib={0};
+    if (draw->index_address) {
+        ib=[_replay guestRange:draw->index_address bytes:length];
+        if (!ib.contents) {
+            // Same pre-existing stream fallback; never change when live
+            // zero-copy index buffers are read by actual GPU execution.
+            ib=[self snapshot:draw->index_address bytes:length];
+            frozen=indexMemo && length<=G3_INDEX_MEMO_BYTES;
+        }
+    }
     if (draw->index_address && !ib.contents) return g3DrawError(draw,__LINE__);
     G3DrawOffsets offsets=g3DrawOffsets(c[0x102],draw->shader+0x4c,vertex.vertexSGPR,vertex.instanceSGPR);
     uint32_t maxIndex;
-    if (!g3LastVertex(ib.contents,draw->index_size,draw->index_count,offsets.vertex,&maxIndex))
-        return g3DrawError(draw,__LINE__);
+    int hit=0;
+    // Sample on the serial encoder, separately from the live submission clock.
+    BOOL sampled=indexStats && ib.contents && !(g3IndexCalls&31);
+    uint64_t start=sampled ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
+    NSUInteger slotHash=(draw->index_address>>3)^(draw->index_address>>10)^draw->index_count;
+    BOOL bounded=frozen ? g3IndexMemoBound(&g3IndexMemos[slotHash&15],ib.contents,draw->index_size,
+        draw->index_count,offsets.vertex,&maxIndex,&hit) :
+        g3LastVertex(ib.contents,draw->index_size,draw->index_count,offsets.vertex,&maxIndex);
+    if (indexStats && ib.contents) {
+        if (sampled) g3IndexCPU+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-start;
+        g3IndexHits+=hit;
+        if (!hit) g3IndexScanned+=draw->index_count;
+        if (++g3IndexCalls==4096) {
+            fprintf(stderr,"g3-index-bounds indexed=4096 hits=%llu scanned_indices=%llu samples=128 sampled_bound_cpu_ns=%llu\n",
+                    (unsigned long long)g3IndexHits,(unsigned long long)g3IndexScanned,(unsigned long long)g3IndexCPU);
+            g3IndexCalls=g3IndexHits=g3IndexScanned=g3IndexCPU=0;
+        }
+    }
+    if (!bounded) return g3DrawError(draw,__LINE__);
     unsigned fragmentVariant=0;
 #ifdef G3_IOS_FIRST_BATTLE
     if (g3D2Eligible(_testOpeningD2,draw->vs,draw->ps,draw->width,draw->height,
