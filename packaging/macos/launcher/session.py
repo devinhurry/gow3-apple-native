@@ -178,7 +178,7 @@ def environment(resources, support, game, selection, upscaling, cap, hud, langua
     return out, env
 
 
-def prepare_graphics_catalog(resources, support, game, env):
+def prepare_graphics_catalog(resources, support, game, env, title_id="CUSA01623"):
     """Asset indexing + bundled render descriptions, independent of CPU AOT.
 
     Failure falls back to complete on-demand rendering, never skipped draws.
@@ -187,13 +187,19 @@ def prepare_graphics_catalog(resources, support, game, env):
     catalog = resources / "ShaderCatalog"
     seed = resources / "CommunityCatalog.jsonl"
     manifest_path = catalog / "manifest.json"
-    if not seed.is_file() and not manifest_path.is_file():
+    if title_id not in ("CUSA01623", "CUSA01740"):
+        return None
+    cache = support / "User/cache" / title_id
+    # Community submissions and the signed feed identify CUSA01623. Other
+    # builds use the bundled recipes checked against their own WAD index.
+    community = title_id == "CUSA01623" and seed.is_file()
+    if not community and not manifest_path.is_file():
         return None
     try:
         import hashlib
         import time
         sys.path.insert(0, str(resources))
-        if seed.is_file():
+        if community:
             from community_catalog import load, materialize, migrate_descriptions, save
             reference = load(seed)
             abi = {r["abi"] for r in reference.values()}
@@ -223,7 +229,7 @@ def prepare_graphics_catalog(resources, support, game, env):
                     sources.append(source)
                 except (OSError, ValueError, KeyError) as error:
                     print("Community catalogue ignored: " + source.name + ": " + str(error), flush=True)
-            catalog = support / "User/cache/CUSA01623/CommunityCatalog"
+            catalog = cache / "CommunityCatalog"
             report = materialize(sources, catalog)
             recording = support / "Community/recording" / os.urandom(12).hex()
             recording.mkdir(parents=True, exist_ok=True)
@@ -261,7 +267,7 @@ def prepare_graphics_catalog(resources, support, game, env):
                                             "completed": done, "total": total, "updated": time.time()}))
             os.replace(temporary, support / "preparation-status.json")
         progress(0, 1)
-        output = support / "User/cache/CUSA01623/AssetIndex"
+        output = cache / "AssetIndex"
         result = build(game, output, progress)
         env.update(GOW3_SHADER_ASSET_INDEX=str(output / "programs.tsv"),
                    GOW3_SHADER_CATALOG=str(catalog))
@@ -311,11 +317,13 @@ def main():
             if community:
                 from community import ensure_profile, status, PreparationError
                 prepared = ensure_profile(resources, support, game, selection)
+                title_id = prepared[2].get("title_id", "CUSA01623")
             else:
                 source = resources / "Profiles" / selection["profile"]
                 analysis = json.loads((source / "analysis.json").read_text())
+                title_id = analysis["sfo"]["TITLE_ID"]
                 if sha256(game / "eboot.bin") != analysis["source_sha256"]:
-                    raise ValueError("DUMP_VERSION: This local build requires the same executable used for its ARM64 preparation (CUSA01623 v1.02).")
+                    raise ValueError("DUMP_VERSION: This local build requires the same executable used for its ARM64 preparation.")
         except KeyboardInterrupt:
             if community:
                 status(support, "cancelled")
@@ -332,7 +340,7 @@ def main():
         env["GOW3_FRAMEGEN_MODE"] = "0"
         env["GOW3_SHORTCUTS"] = a.shortcuts
         try:
-            prepare_graphics_catalog(resources, support, game, env)
+            prepare_graphics_catalog(resources, support, game, env, title_id)
         except KeyboardInterrupt:
             return 130
         if a.textures == "2x":

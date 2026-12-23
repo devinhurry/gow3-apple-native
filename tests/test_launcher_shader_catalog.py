@@ -32,6 +32,17 @@ class LauncherShaderCatalog(unittest.TestCase):
             self.assertTrue(Path(env['GOW3_SHADER_ASSET_INDEX']).is_file())
             self.assertEqual(env['GOW3_SHADER_CATALOG'], str(catalog))
             self.assertTrue(session.prepare_graphics_catalog(resources, support, root/'Dump', env)['reused'])
+            # The other region can use verified bundled descriptions, but
+            # cannot record discoveries under the primary game's identity.
+            (resources/'CommunityCatalog.jsonl').write_text('not a regional feed')
+            regional = {}
+            other = session.prepare_graphics_catalog(resources, support, root/'Dump', regional, 'CUSA01740')
+            self.assertFalse(other['reused'])
+            self.assertEqual(Path(regional['GOW3_SHADER_ASSET_INDEX']),
+                             support/'User/cache/CUSA01740/AssetIndex/programs.tsv')
+            self.assertNotIn('GOW3_COMMUNITY_RECORD_DIR', regional)
+            self.assertTrue(Path(env['GOW3_SHADER_ASSET_INDEX']).is_file())
+            (resources/'CommunityCatalog.jsonl').unlink()
             for name in protected:
                 self.assertEqual((support/name).read_bytes(), b'keep')
             # A damaged optional description corpus does not stop the game or

@@ -26,6 +26,11 @@ SUPPORTED = {
         'sce_module/libc.prx': '4378b47f46f1d856824a6f971db1a0c3f41833b77f49d2fba9538f667a139166',
         'sce_module/libSceFios2.prx': '3b8eb4d5a5c5a7b381d8d0610077e6cd404c29695a686274802f6b2737f6bf22',
     },
+    # These releases use the same two runtime modules. Match each executable
+    # only with its own SFO title ID, independently of APP_VER.
+    'regional_executables': {
+        'CUSA01740': '4e399baa5362f47be0066aaed208d7352f1fb43e590b74be3a639a392120f396',
+    },
 }
 
 
@@ -57,10 +62,28 @@ def require_arm64(binary):
         raise ValueError(f'Tool has an unbundled dependency: {binary}')
 
 
+def preparation_recipe(resources):
+    runtime = resources / 'Runtime'
+    native = runtime / 'packaging/macos/native'
+    tools = resources / 'Recompiler/bin'
+    compiler = resources / 'Compiler'
+    # Hash the preparation policy, headers and native tools, independently of UI
+    # cosmetics. A changed recipe cannot reuse stale locally generated code.
+    h = hashlib.sha256(b'community-aot-v1;zig-0.15.2;arm64-macos26;O2;fp-contract-off;no-strict-aliasing\n')
+    inputs = [resources / 'community.py', resources / 'aot_vector_cache.py', resources / 'supported-game.json', compiler / 'zig']
+    inputs += list((resources / 'Recompiler/include').rglob('*.h')) + list(tools.iterdir())
+    inputs += list((runtime / 'scripts').glob('*.py')) + list(native.glob('*.py'))
+    inputs += list((runtime / 'patches').glob('*.xml'))
+    for file in sorted(inputs):
+        h.update(str(file.relative_to(resources)).encode() + b'\0' + file.read_bytes())
+    return h.hexdigest()[:24]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('runtime-app', 'launcher', 'tools', 'recomp-source', 'decoder-include', 'decoder-source', 'zig', 'out'):
         p.add_argument('--' + name, required=True, type=Path)
+    p.add_argument('--portable', action='store_true', help='Store GOW3-Data beside the app')
     a = p.parse_args()
     if a.out.exists():
         raise ValueError('Choose a fresh output directory')
@@ -131,24 +154,18 @@ def main():
         shutil.copy2(file, licenses / (name + '-LICENSE'))
     (licenses / 'NOTICE.txt').write_text(
         'Community ARM64 first-run preparation build. No game dump or generated game code is bundled.\n'
-        'Provide your own compatible plaintext dump. CUSA01623 v1.02 is the tested executable.\n'
+        'Provide your own compatible plaintext dump of CUSA01623 v1.02 or CUSA01740.\n'
         'God of War and its artwork are properties of their respective owners; this is an unofficial fan project.\n'
         'gow3_pc and bloodborne-recomp: GPL-2.0-or-later. Corresponding source: https://github.com/xPXavierx/gow3-macos-arm64\n'
         'The exact recompiler source is included under Recompiler/Source. Third-party licenses are retained in this directory and Compiler/lib.\n'
         'Zig 0.15.2 official macOS aarch64 release: https://ziglang.org/download/0.15.2/zig-aarch64-macos-0.15.2.tar.xz\n'
         'Archive SHA-256: 3cc2bab367e185cdfb27501c4b30b1b0653c28d9f73df8dc91488e66ece5fa6b\n')
-    # Hash the preparation policy, headers and native tools, independently of UI
-    # cosmetics. A changed recipe cannot reuse stale locally generated code.
-    h = hashlib.sha256(b'community-aot-v1;zig-0.15.2;arm64-macos26;O2;fp-contract-off;no-strict-aliasing\n')
-    inputs = [resources / 'community.py', resources / 'aot_vector_cache.py', resources / 'supported-game.json', compiler / 'zig']
-    inputs += list((resources / 'Recompiler/include').rglob('*.h')) + list(tools.iterdir())
-    inputs += list((runtime / 'scripts').glob('*.py')) + list(native.glob('*.py'))
-    inputs += list((runtime / 'patches').glob('*.xml'))
-    for file in sorted(inputs):
-        h.update(str(file.relative_to(resources)).encode() + b'\0' + file.read_bytes())
-    recipe = h.hexdigest()[:24]
+    recipe = preparation_recipe(resources)
     manifest = json.loads((resources / 'build-manifest.json').read_text())
+    titles = [SUPPORTED['title_id'], *SUPPORTED['regional_executables']]
     manifest.update(distribution='community-first-run', version='0.4.22', profiles=0,
+        supported_title_ids=titles, portable=a.portable,
+        shader_cache_clear_scope=['User/cache/' + title for title in titles],
         local_private_aot=False, automatic_preparation=True, preparation_recipe=recipe,
         compiler='Zig 0.15.2 / Clang 20.1.2', requires_xcode=False, requires_homebrew=False,
         initial_preparation_offline=True, tested_title_id='CUSA01623', tested_version='1.02',
@@ -157,6 +174,8 @@ def main():
     (resources / 'build-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     plist = plistlib.loads((contents / 'Info.plist').read_bytes())
     plist.update(CFBundleVersion='26', CFBundleShortVersionString='0.4.22')
+    if a.portable:
+        plist['GOW3Portable'] = True
     (contents / 'Info.plist').write_bytes(plistlib.dumps(plist))
     forbidden = {'boot-linked.bin', 'eboot.bin', 'eboot.elf', 'linked.elf', 'functions.tsv', 'offsets.txt',
                  'libgow3-recompiled.dylib', 'analysis.json', 'link.json', 'aot-patches.json', 'preferences.json',

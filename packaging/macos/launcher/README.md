@@ -38,7 +38,8 @@ byte-identical outline font/weight match. No game atlas is copied into the app.
 The optional local artwork is read from the sealed bundle, never the Desktop.
 
 Preferences, the dump URL/bookmark, logs, caches and saves live in
-`~/Library/Application Support/God of War III ARM64`. The dump remains external.
+`~/Library/Application Support/God of War III ARM64` by default. A portable
+community build uses a sibling `GOW3-Data` folder. The dump remains external.
 A normal launch never writes into the app bundle. The first folder picker accepts
 the dump itself or a containing folder up to two levels above it; cancellation
 preserves the previous choice. Missing folders are checked again before Play.
@@ -46,7 +47,7 @@ Executable/module hashes are checked before boot. This local package supports th
 same executable used for its AOT preparation, not arbitrary game updates/mods.
 
 The footer's **Clear shader cache** action removes only
-`User/cache/CUSA01623` under the application's data directory. Saves, preferences,
+`User/cache/CUSA01623` and `User/cache/CUSA01740` under the application's data directory. Saves, preferences,
 other game caches and prepared CPU code are preserved. It is disabled while the
 launcher is preparing/running a game, and takes the same `session.lock` flock as
 `session.py` to exclude sessions launched by another app copy. Play is blocked

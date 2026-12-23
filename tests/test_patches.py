@@ -58,6 +58,7 @@ class ExternalPatchTests(unittest.TestCase):
 class GameProfileTests(unittest.TestCase):
     def test_profiles_by_title_id(self):
         self.assertEqual(game_profile('CUSA01623')[1:3], (GOW3, '01.02'))
+        self.assertEqual(game_profile('CUSA01740')[1:3], (GOW3, '01.02'))
         self.assertIsNone(game_profile('CUSA99999'))
         self.assertIsNone(game_profile(None))
 

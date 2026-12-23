@@ -53,6 +53,66 @@ class CommunityPreparationTests(unittest.TestCase):
                 c.validate_dump(self.root, game)
             self.assertEqual(error.exception.code, 'dump_version')
 
+    def test_regional_executable_requires_matching_title_modules_and_assets(self):
+        game = self.fixture()
+        path = self.root / 'supported-game.json'
+        manifest = json.loads(path.read_text())
+        primary = (game / 'eboot.bin').read_bytes()
+        (game / 'eboot.bin').write_bytes(b'regional build')
+        regional_sha = c.digest(game / 'eboot.bin')
+        manifest['regional_executables'] = {'CUSA01740': regional_sha}
+        c.atomic_json(path, manifest)
+        c.atomic_json(self.root / c.ACCEPTED_OVERRIDE, {
+            'eboot.bin': [regional_sha, manifest['files']['eboot.bin']]})
+        sfo = {'TITLE_ID': 'CUSA01740', 'APP_VER': '01.00'}
+        with mock.patch('prepare.read_sfo', return_value=sfo):
+            result = c.validate_dump(self.root, game, self.root)
+            self.assertEqual(result['title_id'], 'CUSA01740')
+            self.assertEqual(result['files']['eboot.bin'], regional_sha)
+            self.assertEqual(result['player_accepted'], {})
+            for name in ('sce_module/libc.prx', 'sce_module/libSceFios2.prx'):
+                module = game / name
+                original = module.read_bytes()
+                module.write_bytes(b'wrong module')
+                with self.assertRaises(c.PreparationError) as error:
+                    c.validate_dump(self.root, game, self.root)
+                self.assertEqual(error.exception.code, 'dump_version')
+                module.write_bytes(original)
+            sfo['TITLE_ID'] = 'CUSA01623'
+            with self.assertRaises(c.PreparationError) as error:
+                c.validate_dump(self.root, game, self.root)
+            self.assertEqual(error.exception.code, 'dump_version')
+            sfo['TITLE_ID'] = 'CUSA01740'
+            for data in (primary, b'unlisted build'):
+                (game / 'eboot.bin').write_bytes(data)
+                with self.assertRaises(c.PreparationError) as error:
+                    c.accept_executable(self.root, self.root, game, c.digest(game / 'eboot.bin'))
+                self.assertEqual(error.exception.code, 'dump_version')
+            (game / 'eboot.bin').write_bytes(b'regional build')
+            (game / 'EXEC/WAD/PS4_LE/SHELL.WAD').unlink()
+            with self.assertRaises(c.PreparationError) as error:
+                c.validate_dump(self.root, game, self.root)
+            self.assertEqual(error.exception.code, 'dump_missing')
+
+    @unittest.skipUnless(os.environ.get('GOW3_CUSA01740'), 'Set GOW3_CUSA01740 to a local extracted dump')
+    def test_regional_dump_matches_packaged_presets_by_signature(self):
+        from build_community import SUPPORTED, presets_xml
+        from link_modules import module
+        from patches import available_patches, compile_patches, eboot_image, eboot_segments, game_profile_for
+        game = Path(os.environ['GOW3_CUSA01740'])
+        c.atomic_json(self.root / 'supported-game.json', SUPPORTED)
+        result = c.validate_dump(self.root, game)
+        self.assertEqual(result['title_id'], 'CUSA01740')
+        self.assertEqual(result['player_accepted'], {})
+        _, source, tag, _ = game_profile_for(game)
+        xml = self.root / 'presets.xml'
+        presets_xml(source, xml)
+        elf = module(game / 'eboot.bin')['elf']
+        segments, image = eboot_segments(elf), eboot_image(elf)
+        for name in available_patches(xml, tag):
+            with self.subTest(patch=name):
+                self.assertTrue(compile_patches(xml, [name], tag, segments, image))
+
     def test_player_accepted_executable_is_opt_in_and_never_a_module(self):
         game = self.fixture()
         (game / 'eboot.bin').write_bytes(b'second retail extraction of the same title')

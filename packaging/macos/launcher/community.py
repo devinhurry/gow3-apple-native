@@ -97,9 +97,18 @@ def validate_dump(resources, game, support=None):
     from prepare import read_sfo
     expected = json.loads((resources / 'supported-game.json').read_text())
     sfo = read_sfo(game / 'sce_sys/param.sfo')
-    if not sfo or sfo.get('TITLE_ID') != expected['title_id']:
-        raise PreparationError('dump_version', 'Expected an extracted God of War III Remastered CUSA01623 dump.')
-    accepted = player_accepted(support) if support is not None else {}
+    title = (sfo or {}).get('TITLE_ID')
+    regional = expected.get('regional_executables', {})
+    primary = title == expected['title_id']
+    if not primary:
+        if title not in regional:
+            raise PreparationError('dump_version', 'Unsupported God of War III title ID: ' + str(title))
+        expected['title_id'] = title
+        expected.pop('tested_version', None)
+        expected['files']['eboot.bin'] = regional[title]
+    # The original consent file has no title field. Keep it scoped to the
+    # primary release, and never let it authorize a known cross-region pair.
+    accepted = player_accepted(support) if primary and support is not None else {}
     tested_eboot = expected['files']['eboot.bin']
     tested_eboot = [tested_eboot] if isinstance(tested_eboot, str) else list(tested_eboot)
     matched, overrides, pending = {}, {}, None
@@ -111,6 +120,8 @@ def validate_dump(resources, game, support=None):
         tested = [sha] if isinstance(sha, str) else list(sha)
         if found in tested:
             matched[relative] = found
+        elif relative == 'eboot.bin' and (not primary or found in regional.values()):
+            raise PreparationError('dump_version', 'Executable does not match ' + title + ': ' + found)
         elif found in accepted.get(relative, ()):
             matched[relative] = overrides[relative] = found
             print('DUMP_OVERRIDE: ' + relative + ' ' + found + ' accepted from ' +
@@ -122,7 +133,7 @@ def validate_dump(resources, game, support=None):
             pending = (relative, found)
         else:
             raise PreparationError('dump_version', 'Unsupported executable/module: ' + relative +
-                '. Tested CUSA01623 v1.02, eboot SHA-256 ' + ', '.join(tested_eboot) +
+                '. Expected ' + title + ', eboot SHA-256 ' + ', '.join(tested_eboot) +
                 '. The SFO version alone is not sufficient; this dump reports APP_VER ' +
                 str(sfo.get('APP_VER')) + '.')
     # Do not accept a folder containing executable placeholders but no game data.
@@ -377,12 +388,12 @@ def ensure_profile(resources, support, game, selection):
         commands.run(['/usr/bin/codesign', '--force', '--sign', '-', temporary])
         commands.run(['/usr/bin/codesign', '--verify', '--strict', temporary])
         os.replace(temporary, library)
-        metadata.update(library_sha256=digest(library), compiler='Zig 0.15.2 / Clang 20.1.2',
+        metadata.update(title_id=expected['title_id'], library_sha256=digest(library), compiler='Zig 0.15.2 / Clang 20.1.2',
                         preparation_recipe=recipe, generated_locally=True)
         atomic_json(out / 'profile.json', metadata)
         # Recheck source modules before committing the transaction.
         checked = validate_dump(resources, game, support)
-        if checked['files'] != expected['files']:
+        if checked['title_id'] != expected['title_id'] or checked['files'] != expected['files']:
             raise PreparationError('accepted_changed', 'Dump inputs changed during preparation; the profile was not sealed.')
         seal(out, ['boot-linked.bin', 'analysis.json', 'link.json', 'native-inputs.json',
                    'aot-patches.json', 'aot/libgow3-recompiled.dylib', 'profile.json'], {'recipe': recipe})

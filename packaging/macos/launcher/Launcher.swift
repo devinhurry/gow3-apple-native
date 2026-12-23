@@ -92,7 +92,7 @@ let translations: [String: [String: String]] = [
  "shadersCleared":"Cache de shaders limpo. Será reconstruído ao jogar.", "shadersEmpty":"O cache de shaders já está vazio.",
  "shadersBusy":"Feche o jogo e aguarde o fim da sessão antes de limpar o cache.", "shadersFailed":"Não foi possível limpar o cache de shaders.",
  "keep":"Voltar", "quit":"Encerrar", "local":"Comunidade · ARM64 nativo", "input":"Renderização", "output":"saída",
- "version":"Testado: CUSA01623 v1.02 · O executável e os módulos são verificados antes da preparação.",
+ "version":"CUSA01623 v1.02 · CUSA01740 · O executável e os módulos são verificados antes da preparação.",
  "graphics_index":"Preparando o catálogo gráfico · primeira abertura",
  "checking":"Conferindo a versão do dump…",
  "scanning":"Preparando os arquivos do seu dump…",
@@ -103,7 +103,7 @@ let translations: [String: [String: String]] = [
  "cancelled":"Preparação interrompida. Clique em Jogar para continuar.",
  "cancel":"Cancelar",
  "firstRun":"A primeira preparação pode levar vários minutos. O resultado será salvo neste Mac.",
- "dump_version":"A região ou os módulos deste dump não correspondem à versão testada, CUSA01623 v1.02. Autorizar outro executável não permite ignorar essas diferenças.",
+ "dump_version":"Verifique a região, o executável e os módulos do jogo. São aceitos CUSA01623 v1.02 e a versão compatível de CUSA01740.",
  "dump_unverified":"Executável diferente da versão testada",
  "executableWarning":"A região e os módulos obrigatórios foram conferidos, mas este executável difere da versão testada. A compatibilidade não está garantida. Deseja tentar jogar mesmo assim?",
  "executableRemember":"Sua escolha será lembrada neste Mac para este executável, inclusive após atualizar o aplicativo. Uma atualização ainda pode exigir nova recompilação ARM64.",
@@ -152,7 +152,7 @@ let translations: [String: [String: String]] = [
  "shadersCleared":"Shader cache cleared. It will be rebuilt when you play.", "shadersEmpty":"The shader cache is already empty.",
  "shadersBusy":"Close the game and wait for the session to finish before clearing the cache.", "shadersFailed":"The shader cache could not be cleared.",
  "keep":"Go back", "quit":"Stop", "local":"Community · Native ARM64", "input":"Rendering", "output":"output",
- "version":"Tested: CUSA01623 v1.02 · Executable and modules are verified before preparation.",
+ "version":"CUSA01623 v1.02 · CUSA01740 · Executable and modules are verified before preparation.",
  "graphics_index":"Preparing graphics catalogue · first launch",
  "checking":"Checking your dump version…",
  "scanning":"Preparing files from your dump…",
@@ -163,7 +163,7 @@ let translations: [String: [String: String]] = [
  "cancelled":"Preparation stopped. Click Play to continue.",
  "cancel":"Cancel",
  "firstRun":"First preparation may take several minutes. The result will be saved on this Mac.",
- "dump_version":"This dump's region or modules do not match the tested CUSA01623 v1.02 build. Accepting another executable cannot bypass these differences.",
+ "dump_version":"Check the game region, executable and modules. This app supports CUSA01623 v1.02 and the verified CUSA01740 build.",
  "dump_unverified":"Executable differs from the tested build",
  "executableWarning":"The region and required modules have been checked, but this executable differs from the tested build. Compatibility is not guaranteed. Would you like to try playing anyway?",
  "executableRemember":"Your choice will be remembered on this Mac for this executable, including after app updates. An update may still require new ARM64 preparation.",
@@ -212,7 +212,7 @@ let translations: [String: [String: String]] = [
  "shadersCleared":"Caché de shaders borrada. Se reconstruirá al jugar.", "shadersEmpty":"La caché de shaders ya está vacía.",
  "shadersBusy":"Cierra el juego y espera a que termine la sesión antes de borrar la caché.", "shadersFailed":"No se pudo borrar la caché de shaders.",
  "keep":"Volver", "quit":"Cerrar", "local":"Comunidad · ARM64 nativo", "input":"Renderizado", "output":"salida",
- "version":"Probado: CUSA01623 v1.02 · Se verifican el ejecutable y los módulos antes de preparar.",
+ "version":"CUSA01623 v1.02 · CUSA01740 · Se verifican el ejecutable y los módulos antes de preparar.",
  "graphics_index":"Preparando catálogo gráfico · primer inicio",
  "checking":"Comprobando la versión del dump…",
  "scanning":"Preparando los archivos de tu dump…",
@@ -223,7 +223,7 @@ let translations: [String: [String: String]] = [
  "cancelled":"Preparación detenida. Pulsa Jugar para continuar.",
  "cancel":"Cancelar",
  "firstRun":"La primera preparación puede tardar varios minutos. El resultado se guardará en este Mac.",
- "dump_version":"La región o los módulos del dump no coinciden con la versión probada, CUSA01623 v1.02. Autorizar otro ejecutable no permite omitir estas diferencias.",
+ "dump_version":"Comprueba la región, el ejecutable y los módulos del juego. Se admiten CUSA01623 v1.02 y la versión compatible de CUSA01740.",
  "dump_unverified":"El ejecutable difiere de la versión probada",
  "executableWarning":"Se han comprobado la región y los módulos necesarios, pero este ejecutable difiere de la versión probada. La compatibilidad no está garantizada. ¿Quieres intentar jugar de todos modos?",
  "executableRemember":"Tu elección se recordará en este Mac para este ejecutable, incluso después de actualizar la aplicación. Una actualización aún puede requerir otra recompilación ARM64.",
@@ -358,12 +358,14 @@ enum ShaderCache {
         }
         defer { _ = flock(descriptor, LOCK_UN) }
         var cache = root
-        for component in ["User", "cache", "CUSA01623"] {
+        for component in ["User", "cache"] {
             cache.appendPathComponent(component)
             guard try directoryExists(cache) else { return false }
         }
-        try fm.removeItem(at:cache)
-        return true
+        let folders = try ["CUSA01623", "CUSA01740"].map { cache.appendingPathComponent($0) }
+            .filter { try directoryExists($0) }
+        for folder in folders { try fm.removeItem(at:folder) }
+        return !folders.isEmpty
     }
 }
 
@@ -599,7 +601,7 @@ final class LauncherModel: ObservableObject {
         guard !busy && !clearingShaders && !catalogueBusy else { return }
         if !valid { chooseFolder() }
         guard valid, let game = gameURL else { return }
-        if !catalogueCheckedThisLaunch {
+        if !catalogueCheckedThisLaunch && !portable {
             catalogueCheckedThisLaunch=true
             signedCatalogue("refresh",quiet:true) { [weak self] in self?.play() }
             return
@@ -622,8 +624,10 @@ final class LauncherModel: ObservableObject {
             task.arguments! += ["--textures",prefs.textures]
             task.standardOutput = logHandle; task.standardError = logHandle; task.standardInput = FileHandle.nullDevice
             task.currentDirectoryURL = support
+            let temporary = support.appendingPathComponent("Temp", isDirectory:true)
+            try FileManager.default.createDirectory(at:temporary,withIntermediateDirectories:true)
             task.environment = ["PATH":"/usr/bin:/bin:/usr/sbin:/sbin","HOME":FileManager.default.homeDirectoryForCurrentUser.path,
-                                "TMPDIR":NSTemporaryDirectory(),"LANG":"en_US.UTF-8"]
+                                "TMPDIR":temporary.path + "/","LANG":"en_US.UTF-8"]
             task.terminationHandler = { [weak self] process in
                 let exitCode = process.terminationStatus
                 DispatchQueue.main.async {
@@ -998,7 +1002,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             return
         }
-        if !model.valid { DispatchQueue.main.async { self.model.chooseFolder() } }
+        if CommandLine.arguments.contains("--play") { DispatchQueue.main.async { self.model.play() } }
+        else if !model.valid { DispatchQueue.main.async { self.model.chooseFolder() } }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
@@ -1014,6 +1019,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 }
 
 let args = CommandLine.arguments
+let portable = Bundle.main.object(forInfoDictionaryKey:"GOW3Portable") as? Bool == true
 if let index = args.firstIndex(of:"--self-test"), index+1 < args.count {
     GameStyle.registerFonts(Bundle.main.resourceURL!)
     precondition(NSFont(name:GameStyle.titleName,size:48) != nil)
@@ -1081,7 +1087,9 @@ if let index = args.firstIndex(of:"--self-test"), index+1 < args.count {
     precondition(!second.prefs.hud && !second.prefs.shortcuts)
     let fm = FileManager.default
     let gameCache = state.appendingPathComponent("User/cache/CUSA01623")
+    let regionalCache = state.appendingPathComponent("User/cache/CUSA01740")
     let protectedPaths = ["preferences.json", "User/savedata/1/CUSA01623/AUTOSAVE/SAVEDATA",
+        "User/savedata/1/CUSA01740/AUTOSAVE/SAVEDATA",
         "User/settings.toml", "Prepared/recipe/aot/libgow3-recompiled.dylib",
         "Profiles/3840x2160-60/aot-patches.json", "CompilerCache/game.o", "accepted-executables.json",
         "User/cache/OTHER_GAME/pipeline.key", "Community/imported/shared.jsonl",
@@ -1097,6 +1105,7 @@ if let index = args.firstIndex(of:"--self-test"), index+1 < args.count {
         for (file, contents) in preserved { precondition((try! Data(contentsOf:file)) == contents) }
     }
     try! fm.createDirectory(at:gameCache,withIntermediateDirectories:true)
+    try! fm.createDirectory(at:regionalCache,withIntermediateDirectories:true)
     try! Data([1,2,3]).write(to:gameCache.appendingPathComponent("shader.spv"))
     try! Data([4,5,6]).write(to:gameCache.appendingPathComponent("pipeline.key"))
     // Another Python desktop session owns this exact flock for its whole life.
@@ -1124,13 +1133,13 @@ if let index = args.firstIndex(of:"--self-test"), index+1 < args.count {
     let clearDeadline = Date().addingTimeInterval(5)
     while first.clearingShaders && Date() < clearDeadline { RunLoop.current.run(until:Date().addingTimeInterval(0.01)) }
     precondition(!first.clearingShaders && first.statusKey == "shadersCleared")
-    precondition(!fm.fileExists(atPath:gameCache.path)); verifyPreserved()
+    precondition(!fm.fileExists(atPath:gameCache.path) && !fm.fileExists(atPath:regionalCache.path)); verifyPreserved()
     precondition((try! ShaderCache.clear(support:state)) == false)
     let absent = fixture.appendingPathComponent("NeverCreated")
     precondition((try! ShaderCache.clear(support:absent)) == false && !fm.fileExists(atPath:absent.path))
     // Refuse symlinks at any cache path component, even dangling ones.
     let cpuDirectory = state.appendingPathComponent("Prepared")
-    for relative in ["User/cache/CUSA01623", "User/cache", "User"] {
+    for relative in ["User/cache/CUSA01623", "User/cache/CUSA01740", "User/cache", "User"] {
         let path = state.appendingPathComponent(relative), held = state.appendingPathComponent("held-directory")
         let existed = fm.fileExists(atPath:path.path)
         if existed { try! fm.moveItem(at:path,to:held) }
@@ -1175,6 +1184,7 @@ if let index = args.firstIndex(of:"--self-test"), index+1 < args.count {
 }
 let support: URL
 if let i = args.firstIndex(of:"--support"), i+1 < args.count { support = URL(fileURLWithPath:args[i+1]) }
+else if portable { support = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("GOW3-Data") }
 else { support = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("God of War III ARM64") }
 let application = NSApplication.shared
 application.setActivationPolicy(.regular)

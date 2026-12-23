@@ -22,13 +22,16 @@ Contributions are entirely optional, and the project remains free for everyone. 
 3. Click Play. The app compiles the selected game profile to ARM64 on first use
    and reuses it afterward. Keep the dump available at its selected location.
 
-**Requirements:** Apple Silicon, macOS 26 or later and your own CUSA01623 v1.02
-dump. The tested extracted metadata reports APP_VER 01.00; executable and module
-hashes determine compatibility. Other regions, updates and modified executables
-are not qualified. If only the executable differs, the launcher offers **Continue anyway**
-after an explicit compatibility warning; approval survives app updates. Region/module
-checks remain strict (see [COMMUNITY.md](packaging/macos/launcher/COMMUNITY.md)). Tested on M3 Max; other Macs and the entire campaign remain
-unverified. Initial preparation needs at least 3 GB free space.
+**Requirements** include Apple Silicon, macOS 26 or later and at least 3 GB
+of free space for initial preparation. The upstream 0.4.22 download targets
+CUSA01623 v1.02. **This source tree also supports the matching CUSA01740
+dump** in a rebuilt launcher. Both dumps report APP_VER 01.00. The launcher
+checks the title ID and SHA-256 of the executable and both modules.
+Only CUSA01623 offers **Continue anyway** for an unrecognized executable.
+On CUSA01740, press **Left Shift** for the Circle (○) prompt at the brightness
+screen and in the main menu. **Space** maps to Cross (×).
+See the [matching builds and portable storage guide](packaging/macos/launcher/COMMUNITY.md).
+Full campaign compatibility remains unverified.
 
 The downloadable app includes its offline compiler, Python and native libraries.
 Players do not need Xcode, Homebrew, Terminal, Rosetta or a preparation-time

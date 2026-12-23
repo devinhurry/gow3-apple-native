@@ -9,7 +9,9 @@ cache. Those are generated only on the player's Mac from their selected dump.
 
 1. Download the **macOS ARM64 community ZIP** from
    [Releases](https://github.com/xPXavierx/gow3-macos-arm64/releases).
-2. Extract it, move `God of War III.app` to Applications and open it.
+2. Extract the release and move `God of War III.app` to Applications. For a
+   locally built portable app, keep it beside `GOW3-Data` on a writable volume.
+   Open the app and allow access to that volume if macOS prompts you.
 3. Select your **extracted, plaintext dump folder**, containing `eboot.bin`,
    `sce_module`, `sce_sys` and `EXEC`. PKG/ISO extraction/decryption is not included.
 4. Choose settings and click **Play**. The first preparation runs automatically,
@@ -29,8 +31,10 @@ pause. The persistent cache reduces repeated compilation. This is separate from
 the ARM64 CPU preparation described above.
 
 **Requirements:** Apple Silicon, **macOS 26 or later**, compatible extracted dump,
-plus at least **3 GB free on the Mac** for initial preparation. Only M3 Max has
-been tested so far; other chips and the complete campaign remain unverified.
+plus at least **3 GB free on the data volume** for initial preparation. The
+upstream build was tested on M3 Max. The portable CUSA01740 build reached
+the main menu on M2 with 1080p output and MetalFX Quality. The full campaign
+remains unverified.
 Start with 1080p on slower GPUs. 4K output does not imply a 4K physical display.
 
 **Game version tested:** God of War III Remastered, **CUSA01623 v1.02**.
@@ -41,12 +45,24 @@ compilation or boot. The tested executable is:
 d85c8135d330c3b601bf5dc3f1dd86bd6119fb8a9fce372bed2c9785f9a79299
 ```
 
-The tested extracted SFO reports `APP_VER=01.00`; the executable hash is the
-compatibility reference. Other regions and module revisions remain blocked;
-a different executable needs the explicit approval described below. The app does not convert an
-unsupported revision into the tested revision. It does not modify the dump.
+**CUSA01740 in this source build** uses the same two module hashes and its own
+`eboot.bin` SHA-256 value.
 
-**A different executable (opt-in):** after checking the title/region, required
+```text
+4e399baa5362f47be0066aaed208d7352f1fb43e590b74be3a639a392120f396
+```
+
+Both extracted SFOs report `APP_VER=01.00`. For CUSA01740, the launcher
+requires the exact executable above. It locates patch sites by signature in
+the selected executable. The XML version tag identifies the patch definitions.
+The original dump stays read-only. Other title IDs and module revisions remain
+blocked. The upstream 0.4.22 app predates this additional profile.
+
+The CUSA01740 renderer uses the bundled pipeline descriptions with a local
+asset index and cache under `User/cache/CUSA01740`. The signed community
+feed and recording of contributions remain specific to CUSA01623.
+
+**A different CUSA01623 executable (opt-in)**. After checking the title/region, required
 module hashes and game data, the launcher offers **Cancel** or **Continue anyway**
 when only `eboot.bin` differs. The warning displays the executable SHA-256 and
 explains that this build has not been qualified. Continuing attempts local ARM64
@@ -83,9 +99,9 @@ attempt. Only approve a trusted download; do not disable Gatekeeper.
 An ordinary Developer ID/notarized release is still pending a maintainer's signing
 certificate/account; no such identity is installed on the test machine.
 
-The game may ask to confirm brightness on a fresh save folder. With a keyboard,
-**Space** is Cross/Confirm (the on-screen X); Enter is Options. A connected
-controller uses its normal south face button. Existing saves are not bundled.
+On the first brightness screen and in the main menu, follow the button shown
+by the game. **CUSA01740** uses **Circle (○)**, mapped to **Left Shift**.
+For a **Cross (×)** prompt, press **Space**. Enter opens Options.
 
 ## Community shaders
 
@@ -118,11 +134,18 @@ updated panel is available in release 0.4.20.
   and the game diagnostic overlay, including render dimensions and MetalFX status.
   Turning it off hides both diagnostic overlays.
 
-Preferences, saves, caches, logs and generated code are stored outside the app at:
+By default the launcher stores preferences, saves, caches, logs and generated code in
 
 ```text
 ~/Library/Application Support/God of War III ARM64
 ```
+
+**Portable builds** use `GOW3-Data` next to the app. Keep the app and this
+directory together on a writable volume. The launcher stores session temporary
+files under `Temp` and skips the automatic online catalogue check in portable
+mode. The explicit `--support` option takes precedence. To start a saved
+configuration directly, run `open "God of War III.app" --args --play` with
+the launcher closed.
 
 Cancel stops preparation and its compiler subprocesses. Play retries safely,
 reusing completed objects. A failed/incomplete profile is not launched. Updating
@@ -168,6 +191,13 @@ presets, seals a preparation recipe and rejects known game-derived/private file
 names. Keep the exact tagged source and dependency patches in the repository; see
 [developer sources and patches](DEVELOPMENT.md).
 The stock builder emits ad-hoc signatures, not notarization.
+
+Pass `--portable` to `build_community.py` for a portable build. To check a local
+CUSA01740 dump against all generated presets, run the following from the repo root.
+
+```sh
+GOW3_CUSA01740="/path/to/extracted/dump" python3 -B -m unittest discover -s tests -p test_community_preparation.py
+```
 
 ## Preparation integrity and execution model
 
