@@ -47,7 +47,112 @@ def write_summary(root, name, data):
     (directory / "summary.json").write_text(json.dumps(data), encoding="utf-8")
 
 
+def comparable_summary(**changes):
+    data = summary(output_resolution=[1280, 720], expected_profile_windows=11,
+                   inputs_sent=[{"phase": "battle", "actual": 2005, "reference_offset": 5,
+                                 "command": [4096, 3, 128, 128]}])
+    data["pixel_check"] = {**data["pixel_check"], "full_window_frames": list(range(2760, 3361, 60)),
+                           "different_outputs": 659, "outputs_compared": 660}
+    data.update(changes)
+    return data
+
+
+def quick_section(text):
+    return text.split("## 完整记录（旧到新）", 1)[0]
+
+
 class LedgerTests(unittest.TestCase):
+    def test_quick_table_is_newest_first_and_uses_historical_and_recorded_notes(self):
+        records = [("battle56", comparable_summary(credits_movie=True), None),
+                   ("battle57", comparable_summary(credits_movie=True), None),
+                   ("battle58", comparable_summary(diagnostic=True, gpu_encoder_sample_period=20), None),
+                   ("battle59", comparable_summary(diagnostic=True, gpu_encoder_sample_period=20), None),
+                   ("battle60", comparable_summary(run_note="新的 | <测试>"), None)]
+        text = quick_section(ledger.render(Path("/tmp/example"), records))
+        self.assertLess(text.index("**battle60**"), text.index("**battle59**"))
+        self.assertLess(text.index("**battle59**"), text.index("**battle56**"))
+        self.assertIn("完整影片<br>1280×720", text)
+        self.assertIn("原测试<br>1280×720", text)
+        self.assertIn("原采样 · 窗口", text)
+        self.assertIn("GPU 1/20 采样<br>诊断", text)
+        self.assertIn("统计 +701<br>～+1360", text)
+        self.assertIn("输入 +5<br>～+5", text)
+        self.assertIn("完整本体基线", text)
+        self.assertIn("顶点索引扫描", text)
+        self.assertIn("optnone", text.replace("<br>", ""))
+        self.assertIn(r"新的 \| &lt;测试&gt;", text.replace("<br>", ""))
+
+    def test_delta_uses_previous_same_class_and_skips_diagnostics_and_failures(self):
+        base = comparable_summary()
+        diagnostic = comparable_summary(diagnostic=True, gpu_encoder_sample_period=20)
+        failed = comparable_summary(run_ok=False)
+        failed_exit = comparable_summary(process_exit_code=1)
+        other = comparable_summary(single_sample=True)
+        newest = comparable_summary()
+        newest["pixel_check"]["different_outputs_per_second"] = 31.0
+        records = [("battle1", base, None), ("battle2", diagnostic, None),
+                   ("battle3", failed, None), ("battle3b", failed_exit, None),
+                   ("battle4", other, None), ("battle5", newest, None)]
+        lines = quick_section(ledger.render(Path("/tmp/example"), records)).splitlines()
+        line = next(line for line in lines if "**battle5**" in line)
+        self.assertIn("| 31.00 | +1.25<br>对 battle1 |", line)
+        self.assertIn("未通过", next(line for line in lines if "**battle3**" in line))
+        self.assertIn("未通过", next(line for line in lines if "**battle3b**" in line))
+        self.assertIn("| 29.75 | — |", next(line for line in lines if "**battle2**" in line))
+
+    def test_missing_or_changed_conditions_do_not_produce_a_delta(self):
+        base = comparable_summary()
+        key = ledger.comparable_key(base)
+        self.assertIsNotNone(key)
+        for changed in (comparable_summary(credits_movie=True), comparable_summary(single_sample=True),
+                        comparable_summary(window_requested=False), comparable_summary(output_resolution=[1920, 1080])):
+            self.assertNotEqual(ledger.comparable_key(changed), key)
+        changed_input = comparable_summary(inputs_sent=[{"phase": "battle", "actual": 2006,
+                                                        "reference_offset": 5, "command": [4096, 3, 128, 128]}])
+        self.assertNotEqual(ledger.comparable_key(changed_input), key)
+        changed_window = comparable_summary(expected_profile_windows=10)
+        changed_window["pixel_check"].update(full_window_frames=list(range(2820, 3361, 60)),
+                                             outputs_compared=600)
+        self.assertNotEqual(ledger.comparable_key(changed_window), key)
+        for changed in (comparable_summary(diagnostic=True), comparable_summary(run_ok=False),
+                        comparable_summary(gpu_encoder_sample_period=20), comparable_summary(inputs_sent=[]),
+                        comparable_summary(output_resolution=None), comparable_summary(process_exit_code=1),
+                        comparable_summary(failures_entire_log=["failed"]),
+                        comparable_summary(controller_failure="stopped")):
+            self.assertIsNone(ledger.comparable_key(changed))
+        missing = comparable_summary()
+        del missing["rom_bytes"]
+        self.assertIsNone(ledger.comparable_key(missing))
+        unreadable = [("battle1", base, None), ("battle2", None, "JSONDecodeError"),
+                      ("battle3", comparable_summary(), None)]
+        text = quick_section(ledger.render(Path("/tmp/example"), unreadable))
+        self.assertIn("摘要无法读取", text)
+        self.assertIn("| 29.75 | — |", next(line for line in text.splitlines() if "**battle3**" in line))
+        unknown = comparable_summary(inputs_sent=[])
+        records = [("battle1", base, None), ("battle2", unknown, None),
+                   ("battle3", comparable_summary(), None)]
+        text = quick_section(ledger.render(Path("/tmp/example"), records))
+        self.assertIn("| 29.75 | — |", next(line for line in text.splitlines() if "**battle3**" in line))
+
+    def test_videoout_dimensions_come_from_log_and_conflicts_are_not_guessed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            data = comparable_summary(output_resolution=None)
+            write_summary(root, "battle1", data)
+            log = root / "battle1/play.log"
+            log.write_text("iOS VideoOut: 3 render targets 1280x720, pitch 1280\n", encoding="utf-8")
+            scanned = ledger.scan(root)[0][1]
+            self.assertEqual(ledger.output_sizes(scanned), ((1280, 720),))
+            self.assertIsNotNone(ledger.comparable_key(scanned))
+            log.write_text(log.read_text() + "iOS VideoOut: 3 render targets 1920x1080, pitch 1920\n")
+            scanned = ledger.scan(root)[0][1]
+            self.assertIn("输出变化", ledger.short_conditions("battle1", scanned))
+            self.assertIsNone(ledger.comparable_key(scanned))
+            log.unlink()
+            scanned = ledger.scan(root)[0][1]
+            self.assertIn("输出未记录", ledger.short_conditions("battle1", scanned))
+            self.assertIsNone(ledger.comparable_key(scanned))
+
     def test_natural_order_missing_and_failures_are_not_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

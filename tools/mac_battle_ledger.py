@@ -27,6 +27,10 @@ HISTORY = {
     "battle48": "迁移台账：与 47 同程序，分段门槛 128。",
     "battle54": "测试包，另开 CPU 采样并同时从 NAS 复制本体，受额外负载影响。仅用于定位热点。",
     "battle55": "首次用完整本体测试，旧脚本停在主菜单。手动抓图定位，未进入首战。",
+    "battle56": "完整本体基线，增加片头跳过，使用旧程序。",
+    "battle57": "顶点索引扫描、相邻描述符批读和表面映射。",
+    "battle58": "GPU 每 20 个提交采样的诊断。",
+    "battle59": "离线去除计算 MSL 的 optnone，使用共享缓冲像素回读；GPU 每 20 个提交采样的诊断。",
     "battle49": "迁移台账：与 47 同程序，分段门槛 64。",
 }
 
@@ -112,6 +116,207 @@ def relative_window(data):
     if type(first) is not int or type(last) is not int or first > last:
         return None
     return (first - anchor, last - anchor)
+
+
+def output_sizes(data):
+    """Use only recorded VideoOut dimensions, not an assumed render size."""
+    sizes = set()
+    values = [data.get("output_resolution"), data.get("videoout_resolution")]
+    values.extend(data.get("_ledger_output_sizes", []))
+    for value in values:
+        if isinstance(value, str):
+            match = re.fullmatch(r"\s*(\d+)\s*[x×]\s*(\d+)\s*", value)
+            value = (int(match[1]), int(match[2])) if match else None
+        elif isinstance(value, dict):
+            value = (value.get("width"), value.get("height"))
+        if (isinstance(value, (tuple, list)) and len(value) == 2 and
+                all(type(v) is int and v > 0 for v in value)):
+            sizes.add(tuple(value))
+    return tuple(sorted(sizes))
+
+
+def pixel_window(data):
+    """Return the relative ends of all recorded complete 60-output windows."""
+    anchor = data.get("anchor")
+    frames = get(data, "pixel_check", "full_window_frames")
+    expected = data.get("expected_profile_windows")
+    compared = get(data, "pixel_check", "outputs_compared")
+    window = relative_window(data)
+    if (type(anchor) is not int or not isinstance(frames, list) or not frames or
+            any(type(frame) is not int for frame in frames) or
+            type(expected) is not int or expected != len(frames) or compared != 60 * len(frames) or
+            window is None or any(b - a != 60 for a, b in zip(frames, frames[1:]))):
+        return None
+    relative = tuple(frame - anchor for frame in frames)
+    if relative[0] - 59 < window[0] or relative[-1] > window[1]:
+        return None
+    return relative
+
+
+def input_signature(data):
+    """Compare recorded commands and their actual positions, not just script names."""
+    anchor, sent, skipped = data.get("anchor"), data.get("inputs_sent"), data.get("inputs_skipped")
+    if type(anchor) is not int or not isinstance(sent, list) or not sent or not isinstance(skipped, list):
+        return None
+    commands, omitted = [], []
+    for item in sent:
+        if not isinstance(item, dict):
+            return None
+        phase, actual, command = item.get("phase"), item.get("actual"), item.get("command")
+        if (phase not in ("intro", "credits", "prelude", "battle") or type(actual) is not int or
+                not isinstance(command, list) or len(command) != 4 or
+                any(type(part) is not int for part in command)):
+            return None
+        offset = item.get("reference_offset")
+        if phase in ("prelude", "battle"):
+            if type(offset) is not int:
+                return None
+            actual -= anchor
+        else:
+            offset = None
+        commands.append((phase, actual, offset, tuple(command)))
+    for item in skipped:
+        if (not isinstance(item, dict) or item.get("phase") not in ("prelude", "battle") or
+                type(item.get("reference_offset")) is not int):
+            return None
+        omitted.append((item["phase"], item["reference_offset"]))
+    return tuple(commands), tuple(omitted)
+
+
+def input_span(data):
+    anchor, sent = data.get("anchor"), data.get("inputs_sent")
+    if type(anchor) is not int or not isinstance(sent, list):
+        return None
+    relative = []
+    for item in sent:
+        if not isinstance(item, dict):
+            return None
+        if item.get("phase") in ("prelude", "battle"):
+            if type(item.get("actual")) is not int:
+                return None
+            relative.append(item["actual"] - anchor)
+    return (min(relative), max(relative)) if relative else None
+
+
+def run_failed(data):
+    code = data.get("process_exit_code")
+    failures = data.get("failures_entire_log")
+    reason = data.get("controller_failure")
+    return (data.get("run_ok") is False or (type(code) is int and code != 0) or
+            (isinstance(failures, list) and bool(failures)) or (isinstance(reason, str) and bool(reason)))
+
+
+def comparable_key(data):
+    """Only group complete non-diagnostic runs with known matching conditions."""
+    if (data.get("measurement_complete") is not True or data.get("run_ok") is not True or
+            data.get("diagnostic") is not False or data.get("gpu_encoder_sample_period") != 0 or
+            data.get("capture_missing") is not False or data.get("cut_busy") is not None or
+            data.get("pass_split") is not None):
+        return None
+    if not all(condition_known(data, key, kind) for key, _, kind in CONDITIONS):
+        return None
+    sizes, window, inputs = output_sizes(data), pixel_window(data), input_signature(data)
+    paths = get(data, "pixel_check", "paths")
+    fps = get(data, "pixel_check", "different_outputs_per_second")
+    different = get(data, "pixel_check", "different_outputs")
+    compared = get(data, "pixel_check", "outputs_compared")
+    if (len(sizes) != 1 or window is None or inputs is None or relative_window(data) is None or
+            type(data.get("reference_inputs_exact")) is not bool or
+            data.get("rom_bytes", 0) <= 0 or data.get("process_exit_code") != 0 or
+            data.get("failures_entire_log") != [] or "controller_failure" not in data or
+            data["controller_failure"] is not None or type(different) is not int or type(compared) is not int or
+            not 0 <= different <= compared or
+            not isinstance(paths, list) or len(paths) != 1 or not isinstance(paths[0], str) or not paths[0] or
+            isinstance(fps, bool) or not isinstance(fps, (int, float)) or not math.isfinite(fps) or fps < 0):
+        return None
+    return (tuple(data[key] for key, _, _ in CONDITIONS), sizes[0], relative_window(data),
+            window, inputs, data["reference_inputs_exact"], paths[0])
+
+
+def short_conditions(name, data):
+    credits = state(data.get("credits_movie"), "完整影片", "原测试")
+    sizes = output_sizes(data)
+    resolution = (f"{sizes[0][0]}×{sizes[0][1]}" if len(sizes) == 1 else
+                  "输出变化" if sizes else "输出未记录")
+    aa = state(data.get("single_sample"), "单采样", "原采样")
+    window = state(data.get("window_requested"), "窗口", "无窗口")
+    parts = [f"**{escape(name)}**", credits, resolution, f"{aa} · {window}"]
+    pixels = pixel_window(data)
+    if pixels:
+        parts.append(f"统计 {pixels[0] - 59:+d}<br>～{pixels[-1]:+d}")
+    else:
+        parts.append("统计区间未记录")
+    inputs = input_span(data)
+    parts.append(f"输入 {inputs[0]:+d}<br>～{inputs[1]:+d}" if inputs else "输入区间未记录")
+    if data.get("reference_inputs_exact") is False:
+        parts.append("输入非精确")
+    elif data.get("reference_inputs_exact") is not True:
+        parts.append("输入精度未记录")
+    skipped = data.get("inputs_skipped")
+    if isinstance(skipped, list) and skipped:
+        parts.append(f"跳过 {len(skipped)} 次")
+    period = data.get("gpu_encoder_sample_period")
+    if type(period) is int and period > 0:
+        parts.append(f"GPU 1/{period} 采样")
+    if data.get("diagnostic") is True:
+        parts.append("诊断")
+    elif data.get("diagnostic") is not False:
+        parts.append("诊断状态未记录")
+    if run_failed(data):
+        parts.append("未通过")
+    elif data.get("measurement_complete") is False:
+        parts.append("数据不全")
+    elif data.get("run_ok") is not True or data.get("measurement_complete") is not True:
+        parts.append("状态未记录")
+    return "<br>".join(parts)
+
+
+def short_note(name, data):
+    note = HISTORY.get(name) if name in ("battle56", "battle57", "battle58", "battle59") else data.get("run_note")
+    if not isinstance(note, str) or not note:
+        note = HISTORY.get(name, "")
+    # Short lines wrap on phones; escape after splitting so entities stay intact.
+    return "<br>".join(escape(note[i:i + 8]) for i in range(0, len(note), 8)) if note else "—"
+
+
+def quick_rows(records):
+    previous = {}
+    result = []
+    for name, data, error in records:
+        if error:
+            previous.clear()
+            result.append((name, None, None, error))
+            continue
+        key = comparable_key(data)
+        delta = None
+        if key is not None:
+            fps = get(data, "pixel_check", "different_outputs_per_second")
+            if key in previous:
+                old_name, old_fps = previous[key]
+                delta = (fps - old_fps, old_name)
+            previous[key] = (name, fps)
+        elif not (data.get("measurement_complete") is False or run_failed(data) or
+                  data.get("diagnostic") is True or
+                  (type(data.get("gpu_encoder_sample_period")) is int and data["gpu_encoder_sample_period"] > 0) or
+                  data.get("capture_missing") is True or data.get("cut_busy") is not None or
+                  data.get("pass_split") is not None):
+            # An unclassifiable valid run might have been the actual previous match.
+            previous.clear()
+        result.append((name, data, delta, None))
+    return reversed(result)
+
+
+def scan_output_sizes(path):
+    sizes = set()
+    try:
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                match = re.search(r"\biOS VideoOut: \d+ render targets (\d+)x(\d+)(?:,|\s|$)", line)
+                if match and int(match[1]) and int(match[2]):
+                    sizes.add((int(match[1]), int(match[2])))
+    except OSError:
+        pass
+    return sorted(sizes)
 
 
 def conditions(data):
@@ -235,6 +440,7 @@ def scan(root):
                 data = json.load(stream)
             if not isinstance(data, dict):
                 raise ValueError("summary is not an object")
+            data["_ledger_output_sizes"] = scan_output_sizes(path.parent / "play.log")
             records.append((path.parent.name, data, None))
         except (OSError, UnicodeError, ValueError) as exc:
             records.append((path.parent.name, None, type(exc).__name__))
@@ -242,7 +448,22 @@ def scan(root):
 
 
 def render(root, records):
-    result = [MARKER, "# Mac 首战帧率账本", "",
+    result = [MARKER, "# Mac 首战帧率账本", "", "## 速览（最新在前）", "",
+              "像素 FPS 是输出画面发生像素变化的次数，含校验开销，不等于逻辑帧或显示帧。",
+              "完整影片指启用影片路径并执行跳过；原测试指未启用。输出分辨率来自摘要或本轮 VideoOut 日志。",
+              "差值只比较已记录条件、统计窗口和实际输入一致的上一轮完整非诊断测量；空白表示没有可比记录。数值变化不证明原因。", "",
+              "| 批次与条件 | 像素 FPS | 差值 | 本轮改动 |",
+              "| --- | ---: | ---: | --- |"]
+    for name, data, delta, error in quick_rows(records):
+        if error:
+            result.append(f"| **{escape(name)}**<br>摘要无法读取 | — | — | {escape(error)} |")
+            continue
+        fps = number(get(data, "pixel_check", "different_outputs_per_second"), 2)
+        if fps == "未记录":
+            fps = "—"
+        difference = f"{delta[0]:+.2f}<br>对 {escape(delta[1])}" if delta else "—"
+        result.append(f"| {short_conditions(name, data)} | {fps} | {difference} | {short_note(name, data)} |")
+    result.extend(["", "## 完整记录（旧到新）", "",
               f"来源：`{escape(root)}/battle*/summary.json`；共 {len(records)} 份摘要，按批次自然排序。",
               "历史条件补充见 [迁移台账](" + str(DOC) + ")；批次备注仅适用于已记录的历史运行。", "",
               "- 每行是该摘要的观测值。‘未记录’不等于 0；‘未指定’表示摘要记录了空值，不推断实际默认值。",
@@ -251,7 +472,7 @@ def render(root, records):
               "- GPU 反馈、worker 等待、CPU 与结果等待可能重叠，不能相加。像素比较次数和显示确认数按各摘要原样列出。",
               "- 与上一条的版本和条件变化仅用于追溯；输入、工作量和场景可能不同，数字变化不能单独证明原因。", "",
               "| 批次 | 条件 | 状态 | 绘制 / 像素 / 显示（次/秒） | GPU、等待与 CPU | SHA-256 前缀 | 与上一条及历史备注 |",
-              "| --- | --- | --- | --- | --- | --- | --- |"]
+              "| --- | --- | --- | --- | --- | --- | --- |"])
     previous = None
     for name, data, error in records:
         label = escape(name)
