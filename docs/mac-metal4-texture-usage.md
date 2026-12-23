@@ -11,7 +11,7 @@ The follow-up at `0cb09bd` is integrated with the shared Apple core at
 for experiments. The previous eight Mac runs (ABBA and BAAB, 720p 2×)
 measured 56.124 → 58.618 different images/s and median GPU feedback of
 16.300 → 14.626 ms/output on a 30 Hz display. Those measurements apply
-only to that earlier binary. The older results below are historical.
+only to that earlier binary. The original experiment is documented after the new results.
 
 Replay records the physical destination inside each label store's mapping
 lock. The GNM worker consumes ordered write notifications before reusing
@@ -27,6 +27,37 @@ wait still fails the run. Capture and compare the two linked SDK builds with
 `tools/audit_shared_metal_core.py` to verify the compiler inputs and symbols.
 Device gameplay, a change of default and sustained 60 FPS each require
 their own evidence.
+
+## First battle on the shared core, 2026-12-24
+
+One signed Mac executable at `f522eff`, SHA-256
+`c19f32f74ac5fe23adb1d932d2ff7777121f63bb8ced4e7ae9b9d39bf5e25754`.
+Each mode ran once with a fresh save, full CUSA01740, the credits movie,
+a visible 30 Hz display, 720p and 2× MSAA. All three runs reached anchor
+3101 and passed the strict allocation and exit checks. All 38 battle commands
+were acknowledged in each run. The earlier prelude input at offset −6
+preceded anchor detection and was skipped in all three runs.
+
+| Mode | Rendered FPS | p95 ms | Lowest FPS over 60 outputs | Different images/s | GPU ms/output | Draw calls/output | Minimal descriptors |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `legacy` | 49.801 | 23.64 | 45.438 | 49.916 | 16.635 | 2041.3 | 0 |
+| `exact-color` | 55.319 | 22.90 | 47.334 | 55.462 | 14.493 | 1964.1 | 7927 |
+| `adaptive` | 53.486 | 24.17 | 46.886 | 53.358 | 14.785 | 1974.2 | 7951 |
+
+Each run covered 720 newly drawn outputs with 720 pixel changes and zero
+generated frames. Rendered FPS and frame intervals use those 720 outputs.
+Different images/s, GPU feedback and draw counts use the 11 complete
+60-output profiling blocks. Descriptor counts cover each whole run.
+The earlier shared build `8c95e32` measured 51.200 rendered FPS. Final
+captures show different battle states across the three runs. There is
+no frame-for-frame equivalence claim. One run per mode cannot establish a speedup
+or sustained 60 FPS. Adaptive storage upgrades occurred only in the fixture.
+
+The 199 selected tests passed. Real arm64 SDK link receipts match on the
+seven core source sets and 299 G3V1 records. Device performance remains
+unmeasured. Local logs and the full comparison are in
+`mac-full/integration-0cb09bd-20261224-0137/RESULTS.md` under the CUSA01740
+build root.
 
 ## Scope and mode controls
 

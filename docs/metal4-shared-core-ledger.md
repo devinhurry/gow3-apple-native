@@ -16,11 +16,13 @@
 | Pass 与查询 | `PassPlanner/PassLookahead/VisibilityPool/MetalReplay` 共用现有 source、资源屏障和精确等待，查询不跳过、纯深度安全折叠、保留 Load/Store。回归含池环绕、别名和待完成前缀。 | 不自动启用任何猜测性的建链、半屏/子资源 tile cut 或 Early-Z。 |
 | 程序和 PSO | `shaders.py/supplement.py` 两 SDK 共用 MSL 正规化与严格计算规则；MetalPipelines/Archive 和 B14 compact D2 fix 保留。离线编译仅为每个不同 target 分别产出；Mac 基准与 iOS 产品的归档开关需显式记录。 | 实机 B17 以后没有冷/热匹配结果。缺失的 `a5a3c083f47d0810` 是历史首战后阻塞，不宣称全流程。 |
 | Record/Replay | `MetalReplay` 核心不靠系统宏分开，直接录制代理、批次与在途 backpressure 均编入，两种路径经真实 M2 合成同步/录制输出比对。Mac 完整首战 ON、OFF 各一轮合法，不能当性能 A/B 胜负。 | iPhone 暂沿生产直接路径；缺原生目标槽 producer 下载入 ticket，不开手机录制，不抢先发 guest flip。 |
-| 输出与节奏 | `Bootstrap`、`Screen` 三槽 `PresentRing` 共用源；按支持延迟发布的宿主能力控制等待重叠；`VideoOutOrder.h` 纯 C 安全模型含换代、重读、二次 writer/旧反馈和 ASan/UBSan 证明。`c4420b2` 按选中 ring picture + callback ticket + AppKit 显示状态追踪真实时间。 | 模型未接入 guest draw/slot 热路径。独立的 `sceVideoOutSubmitFlip` 没有真实 GNM producer 水位，不能用“看到录制命令”或跨线程同步整条 GNM 替代；手机继续保守完成/复制。 |
+| 输出与节奏 | `Bootstrap`、`Screen` 三槽 `PresentRing` 共用源；按支持延迟发布的宿主能力控制等待重叠；`VideoOutOrder.h` 纯 C 安全模型含换代、重读、二次 writer/旧反馈和 ASan/UBSan 证明。独立的显示诊断提交 `c4420b2` 在实验分支上追踪实际显示的图像，本次纹理合并保留原有显示回调统计。 | 模型未接入 guest draw/slot 热路径。独立的 `sceVideoOutSubmitFlip` 没有真实 GNM producer 水位，不能用“看到录制命令”或跨线程同步整条 GNM 替代；手机继续保守完成/复制。 |
 | 可观测性 | Mac 旧 660 样本独立；新增完整 720 同一窗口、逐次输出时间和 GPU 反馈，装置比较独立于真实 Drawable。B17 CPU/job 和阶段日志保存原样。两端共用 HUD“成功扫出且有新绘制”口径。 | 不拼接 CPU/job、GPU/output 或屏幕 Hz，iPhone 实时相同时窗关联没有真机证据。 |
 | 默认和 CI | `tools/audit_shared_metal_core.py` 分别验证依赖闭包、核心链接符号、严格 AOT、实际嵌入离线库与 G3V1；审核保留平台/构建条件清单，去掉的路径没有iOS替身。短跑非每个功能真实命中，未触发的专项记录另列。 | 自动化脚本已有负例和实产物收据；尚未在 CI 接硬件/资产运行。仍存诊断、能力及少数未证实策略例外，不能声称所有核心系统分支已归零。 |
 
 参考切片：nxnative `0c679a9`（录制/切段/完成/显示）、本地 `ae275e9e`（arena/回读）和 ps4-native-mac `40062a1`（PM4/DMA/物理预算）的精确来源和许可见 [nxnative](../packaging/ios/third_party/nxnative/README.md)、[ps4-native-mac](../packaging/ios/third_party/ps4-native-mac/README.md)。原始上游例程不是整个生产路径的字节副本。独立纹理接受分支、B15/B16/B17、旧 macOS release 及 native renderer 都可回退。硬件/签名二进制、完整日志、画面、游戏卷和存档留在本机。
+
+新版 `f522eff` 已合入纹理验收分支 `0cb09bd`。三种模式的首战数据和验收边界见[纹理合并实测](mac-metal4-texture-usage.md#first-battle-on-the-shared-core-2026-12-24)。下表保留合入前各阶段的记录。
 
 ## Mini 实景：完整 CUSA01740，720p，客体 2× MSAA，无生成帧
 
