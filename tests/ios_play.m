@@ -301,6 +301,14 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
                 screen.frameAvailable=nil;
                 host.view.delegate=nil;
                 [host.view releaseKeys];
+                if (!ok && !benchmark && !atomic_load(&windowClosed)) {
+                    NSAlert *alert=[NSAlert new];
+                    alert.messageText=@"游戏已停止";
+                    const char *reason=report.error[0] ? report.error : report.missing;
+                    alert.informativeText=[NSString stringWithUTF8String:reason] ?: @"Metal 4";
+                    [alert addButtonWithTitle:@"关闭"];
+                    [alert runModal];
+                }
                 [host.window orderOut:nil];
                 [app stop:nil];
                 [app postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
@@ -333,7 +341,12 @@ int main(int argc, const char **argv) {
         G3Screen *screen=[G3Screen new];
         NSError *error=nil;
         if (![screen prepare:assets error:&error]) { NSLog(@"Metal 4: %@",error); return 4; }
-        NSLog(@"Mobile pipeline ready on %@",screen.device.name);
+        // Mac first-battle runs on the base M2. Preserve the upstream
+        // policy elsewhere, and any explicit diagnostic override here.
+        if ([screen.device.name isEqualToString:@"Apple M2"])
+            setenv("DM_NVN_PASS_SPLIT","64",0);
+        NSLog(@"Mac Metal 4 ready on %@, split threshold %s",screen.device.name,
+              getenv("DM_NVN_PASS_SPLIT") ?: "upstream");
         if (interactive) {
             int result=runWindow(screen,pins,argv);
             fflush(NULL);

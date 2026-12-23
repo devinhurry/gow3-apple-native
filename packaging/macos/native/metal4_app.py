@@ -52,6 +52,9 @@ int main(void) {
             ![files createDirectoryAtPath:user withIntermediateDirectories:YES attributes:nil error:&error] ||
             chdir(work.fileSystemRepresentation) != 0 ||
             setenv("G3_MAC_WINDOW", "1", 1) != 0 ||
+            // Preserve the missing draw's offline conversion inputs locally
+            // in Work. No file is created on a supported draw.
+            setenv("G3_CAPTURE_MISSING", "1", 0) != 0 ||
             setenv("GOW3_GPU_USER_DIR", user.fileSystemRepresentation, 1) != 0) {
             fprintf(stderr, "Cannot prepare local test directory: %s\n", error.localizedDescription.UTF8String ?: "system error");
             return 1;

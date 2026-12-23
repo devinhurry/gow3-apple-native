@@ -60,6 +60,7 @@ int main(int argc, char **argv) {
     if (!getcwd(cwd, sizeof(cwd))) return 2;
     printf("cwd=%s\n", cwd);
     printf("window=%s\n", getenv("G3_MAC_WINDOW") ?: "<unset>");
+    printf("capture=%s\n", getenv("G3_CAPTURE_MISSING") ?: "<unset>");
     printf("gpu-user=%s\n", getenv("GOW3_GPU_USER_DIR") ?: "<unset>");
     printf("benchmark=%s\n", getenv("G3_BENCH_NO_AUTO_CAPTURE") ?: "<unset>");
     printf("frames=%s\n", getenv("G3_HOST_FRAMES") ?: "<unset>");
@@ -131,6 +132,7 @@ class LocalAppSmoke(unittest.TestCase):
         home.mkdir()
         env = dict(os.environ, HOME=str(home), G3_MAC_WINDOW="0", GOW3_GPU_USER_DIR="/wrong/save",
                    G3_HOST_FRAMES="1", G3_CAPTURE_INTERVAL="1", G3_BENCH_NO_AUTO_CAPTURE="1")
+        env.pop("G3_CAPTURE_MISSING", None)
         result = subprocess.run([contents / "MacOS/GOW3Launcher"], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         got = dict(line.split("=", 1) for line in result.stdout.splitlines())
@@ -139,6 +141,7 @@ class LocalAppSmoke(unittest.TestCase):
         self.assertTrue(user.is_dir())
         self.assertEqual(got["cwd"], str(support / "Work"))
         self.assertEqual(got["window"], "1")
+        self.assertEqual(got["capture"], "1")
         self.assertEqual(got["gpu-user"], str(user))
         self.assertEqual([got[k] for k in ("benchmark", "frames", "interval")], ["<unset>"] * 3)
         self.assertEqual(got["argc"], "6")
