@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "EopReceipt.h"
 #include <dispatch/dispatch.h>
 #include <TargetConditionals.h>
 #include <time.h>
@@ -278,7 +279,7 @@ int gow3_ios_draw(const G3Draw *draw) {
 
 typedef struct { int index; int64_t arg; uint64_t first;
 #if TARGET_OS_IOS
-    uint64_t acceptedNs,scene; unsigned hold;
+    uint64_t acceptedNs,scene,eopJob; unsigned hold;
 #endif
 } Flip;
 
@@ -287,6 +288,8 @@ static void scanout_frame(void *opaque) {
     free(opaque);
 #if TARGET_OS_IOS
     g3_mobile_wait_active();
+    if (getenv("G3_GNM_TRACE")) g3_mobile_log("VideoOut guest-eop job=%llu slot=%d",
+        (unsigned long long)request.eopJob,request.index);
 #endif
     // VideoOut queues a flip for the next refresh. Publishing the event inside
     // SubmitFlip can wake a guest waiter before the game records the request.
@@ -337,6 +340,9 @@ static void scanout_frame(void *opaque) {
 
 static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     (void)mode;
+#if TARGET_OS_IOS
+    uint64_t eopJob=g3TakeWaitedEop();
+#endif
     if (handle!=1 || !gow3_ios_video_active()) return (int32_t)0x8029000b;
     if (index < -1 || index>=16 || (index>=0 && !buffers[index].address)) return (int32_t)0x8029000a;
     pthread_mutex_lock(&flip_guard);
@@ -345,6 +351,7 @@ static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     if (getenv("G3_GNM_TRACE")) fprintf(stderr,"GNM flip %llu index=%d arg=%lld\n",latest.count+1,index,arg);
     *request=(Flip){index,arg,(!latest.pending && !latest.count) ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0};
 #if TARGET_OS_IOS
+    request->eopJob=eopJob;
     request->acceptedNs=g3NxNow();
     request->scene=g3_mobile_state().generation;
     request->hold=atomic_load(&interval);

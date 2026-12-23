@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Exercise the real stop and kqueue code without a game or GPU.
+#define G3_TEST_EOP_ORDER 1
 #define GOW3_HOST_COMPONENT_TEST 1
 #define GOW3_IOS 1
 #include "packaging/ios/Bootstrap.c"
@@ -74,9 +75,23 @@ static int normal_events(void) {
     Event event;
     int count;
     CHECK(wait_events(q,&event,1,&count,&now)==ERROR(ETIMEDOUT) && count==0);
+    g3EopPublishingJob(71);
     gow3_ios_eop();
     CHECK(!wait_events(q,&event,1,&count,&now));
     CHECK(count==1 && event.id==0x40 && event.filter==GRAPHICS && event.user==(void *)8);
+    CHECK(!event.fflags && event.data==0x40 && g3TakeWaitedEop()==71 && !g3TakeWaitedEop());
+    g3EopPublishingJob(72); gow3_ios_eop();
+    g3EopPublishingJob(73); gow3_ios_eop();
+    CHECK(!wait_events(q,&event,1,&count,&now) && !g3TakeWaitedEop());
+    g3EopPublishingJob(74); gow3_ios_eop();
+    CHECK(!wait_events(q,&event,1,&count,&now) && g3TakeWaitedEop()==74);
+    g3EopPublishingJob(75); gow3_ios_eop();
+    CHECK(!remove_graphics(q,0x40) && !add_graphics(q,0x40,(void *)9));
+    g3EopPublishingJob(76); gow3_ios_eop();
+    CHECK(!wait_events(q,&event,1,&count,&now) && event.user==(void *)9 && g3TakeWaitedEop()==76);
+    g3EopPublishingJob(77); gow3_ios_eop();
+    CHECK(!wait_events(q,&event,1,&count,&now));
+    CHECK(wait_events(q,&event,1,&count,&now)==ERROR(ETIMEDOUT) && !g3TakeWaitedEop());
     uint32_t short_wait=20000;
     uint64_t start=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     CHECK(wait_events(q,&event,1,&count,&short_wait)==ERROR(ETIMEDOUT));

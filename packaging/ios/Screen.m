@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "MetalSubmit.h"
 #import "Screen.h"
+#include "EopReceipt.h"
 #include "FirstBattleReplay.h"
 #include "BattleD2Variant.h"
 #include "PerfPhases.h"
@@ -1540,8 +1541,17 @@ static int releaseGuest(void *context,G3Release event) {
         // Pending labels only order later PM4 work. The guest CPU sees
         // the actual write and interrupt from the ordered completion.
         g3_pending_label(event.address,event.value,event.source,1);
+#if TARGET_OS_IOS
+        uint64_t origin=event.interrupt ? g3WorkerIngressJob() : 0;
+#endif
         G3LabelAction publish=^BOOL(uint64_t *physical){
+#if TARGET_OS_IOS
+            if (origin) g3EopPublishingJob(origin);
+#endif
             BOOL ok=gow3_ios_publish(event,physical)!=0;
+#if TARGET_OS_IOS
+            if (origin) g3EopPublishingJob(0);
+#endif
             g3_pending_label(event.address,event.value,event.source,0);
             return ok;
         };

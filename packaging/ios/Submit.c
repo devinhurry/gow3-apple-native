@@ -2,6 +2,7 @@
 /* The initial graphics ring uses a subset of base-console type-3 PM4.
  * Read the physical backing, including for guest pages with GPU protection.
  * Never acknowledge a draw, wait or fence that hasn't actually completed. */
+#include "EopReceipt.h"
 #include "RenderOptions.h"
 #include <dispatch/dispatch.h>
 #include <stdatomic.h>
@@ -544,6 +545,9 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
  * the preceding flip. A synchronous implementation deadlocks there. */
 typedef struct {
     uint32_t total;
+#if TARGET_OS_IOS
+    uint64_t ingress;
+#endif
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     uint64_t enqueued;
 #endif
@@ -703,8 +707,17 @@ static void make_ring(void) {
     ring=dispatch_queue_create("org.gow3pc.ios.gnm",attr);
 }
 
+#if TARGET_OS_IOS
+static pthread_mutex_t admission=PTHREAD_MUTEX_INITIALIZER;
+static uint64_t ingress;
+static _Thread_local uint64_t currentIngress;
+uint64_t g3WorkerIngressJob(void) { return currentIngress; }
+#endif
 static void process(void *opaque) {
     Submission *job=opaque;
+#if TARGET_OS_IOS
+    currentIngress=job->ingress;
+#endif
     if (!atomic_load(&failed) && !gow3_ios_stopping()) {
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
         uint64_t started=provenance ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
@@ -756,6 +769,9 @@ static void process(void *opaque) {
         }
     }
     free(job);
+#if TARGET_OS_IOS
+    currentIngress=0;
+#endif
 }
 
 static void drained(void *unused) { (void)unused; }
@@ -802,6 +818,13 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     job->enqueued=provenance ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
 #endif
+#if TARGET_OS_IOS
+    pthread_mutex_lock(&admission);
+    job->ingress=ingress<UINT64_MAX ? ++ingress : 0;
+#endif
     dispatch_async_f(ring,job,process);
+#if TARGET_OS_IOS
+    pthread_mutex_unlock(&admission);
+#endif
     return 0;
 }

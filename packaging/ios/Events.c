@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Guest handles never name host file descriptors. Keep VideoOut and GNM
  * identifiers in separate namespaces even when both use event ID 6. */
+#include "EopReceipt.h"
 #include "runtime.h"
 #include "Bootstrap.h"
 #include <errno.h>
@@ -15,6 +16,13 @@ enum { MAX_QUEUES=64, USER_EVENT=-11, VIDEO=-13, GRAPHICS=-14, FLIP=6 };
 #define ERROR(code) ((int32_t)(0x80020000u | (code)))
 static pthread_mutex_t guard=PTHREAD_MUTEX_INITIALIZER;
 static struct Queue { int64_t name; int fd; int waiters; int eop, flip; void *user, *flip_user; uint64_t payload; } queues[MAX_QUEUES];
+#if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
+// Paired under guard with the exact Darwin delivery, never inferred from latest flip.
+static struct Stamp { unsigned issued,observed; uint64_t job; } stamps[MAX_QUEUES];
+static _Thread_local uint64_t publishingJob,waitedJob;
+void g3EopPublishingJob(uint64_t job) { publishingJob=job; }
+uint64_t g3TakeWaitedEop(void) { uint64_t job=waitedJob; waitedJob=0; return job; }
+#endif
 static int64_t next=0x40000;
 static int stopping;
 static void (*stop_checkpoint)(void);
@@ -95,6 +103,10 @@ static int32_t change(int64_t name,int16_t filter,uint64_t id,uint16_t flags,voi
     struct Queue *q=find(name);
     if (q) result=kevent(q->fd,&event,1,NULL,0,NULL)<0 ? ERROR(errno) : 0;
     if (!result && filter==GRAPHICS && id==0x40) {
+#if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
+        struct Stamp *s=&stamps[q-queues];
+        s->observed=s->issued; s->job=0; // No ABA across delete/re-register.
+#endif
         q->eop=!!(flags&EV_ADD);
         q->user=data;
     }
@@ -150,7 +162,19 @@ void gow3_ios_eop(void) {
     pthread_mutex_lock(&guard);
     for (int i=0;i<MAX_QUEUES;i++) if (queues[i].name>0 && queues[i].eop) {
         struct kevent event;
-        EV_SET(&event,((uint64_t)(uint16_t)GRAPHICS<<32)|0x40,EVFILT_USER,0,NOTE_TRIGGER,0,queues[i].user);
+#if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
+        unsigned flags=NOTE_TRIGGER;
+        struct Stamp *s=&stamps[i];
+        unsigned tag=s->issued<NOTE_FFLAGSMASK ? ++s->issued : 0;
+        s->job=tag ? publishingJob : 0;
+        flags|=NOTE_FFCOPY|tag;
+#else
+#define flags NOTE_TRIGGER
+#endif
+        EV_SET(&event,((uint64_t)(uint16_t)GRAPHICS<<32)|0x40,EVFILT_USER,0,flags,0,queues[i].user);
+#if !TARGET_OS_IOS && !defined(G3_TEST_EOP_ORDER)
+#undef flags
+#endif
         kevent(queues[i].fd,&event,1,NULL,0,NULL);
     }
     pthread_mutex_unlock(&guard);
@@ -181,6 +205,9 @@ typedef struct {
 _Static_assert(sizeof(Event)==32,"Guest event layout");
 
 static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,const uint32_t *us) {
+#if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
+    waitedJob=0;
+#endif
     if (name<=0) return ERROR(EBADF);
     if (!out || !received) return ERROR(EFAULT);
     *received=0;
@@ -218,6 +245,15 @@ static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,c
     int deleted=q->name!=name;
     cancelled=stopping;
     checkpoint=cancelled ? stop_checkpoint : NULL;
+#if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
+    for (int i=0;i<n;++i) if (events[i].ident==(((uint64_t)(uint16_t)GRAPHICS<<32)|0x40)) {
+        struct Stamp *s=&stamps[q-queues];
+        unsigned tag=events[i].fflags&NOTE_FFLAGSMASK;
+        if (!cancelled && !deleted && n==1 && q->eop && q->waiters==1 && tag &&
+            tag==s->issued && tag==s->observed+1u) waitedJob=s->job;
+        if (tag>s->observed && tag<=s->issued) s->observed=tag;
+    }
+#endif
     uint64_t payload=q->payload;
     for (int i=0;i<n;i++) if ((int16_t)(events[i].ident>>32)==VIDEO) q->payload=0;
     if (!--q->waiters && deleted) { close(q->fd); *q=(struct Queue){0}; }
