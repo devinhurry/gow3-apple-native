@@ -102,7 +102,7 @@ int main(void) { @autoreleasepool {
     id<MTL4CommandAllocator> allocator=[d newCommandAllocator];
     id<MTLResidencySet> set=[d newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:NULL];
     id<MTLBuffer> src=[d newBufferWithLength:TOTAL options:MTLResourceStorageModeShared];
-    id<MTLBuffer> dst=[d newBufferWithLength:TOTAL+PLANE options:MTLResourceStorageModeShared];
+    id<MTLBuffer> dst=[d newBufferWithLength:TOTAL+2*PLANE options:MTLResourceStorageModeShared];
     id<MTLSharedEvent> gate=[d newSharedEvent];
     assert(queue && cmds && allocator && set && src && dst && gate);
     fill(src); memset(dst.contents,0xa9,dst.length);
@@ -139,10 +139,25 @@ int main(void) { @autoreleasepool {
         orderedCompute(e);
         for (NSUInteger s=0;s<SLICES;++s) for (NSUInteger l=0;l<MIPS;++l)
             download(e,view,s,l,dst,offset(s,l),sizeFor(l));
-        // Old, unswizzled storage sampled via original root after publication; the
-        // actual old child view metadata/strong lifetime are asserted separately.
-        download(e,base,1,1,dst,TOTAL,sizeFor(1));
         [e endEncoding];
+
+        // Update only the new generation. Read both generations in the same
+        // ordered following encoder, using a differently laid out documented
+        // R32Uint view for the new RGBA8 storage, not merely a color-space twin.
+        id<MTLTexture> scalarView=requestedView(published[0],MTLPixelFormatR32Uint);
+        assert(scalarView && scalarView.pixelFormat==MTLPixelFormatR32Uint);
+        pins=[pins arrayByAddingObject:scalarView];
+        id<MTL4ComputeCommandEncoder> write=[cmds computeCommandEncoder]; assert(write);
+        orderedCompute(write);
+        MTLSize changed=sizeFor(1);
+        [write copyFromBuffer:src sourceOffset:offset(0,1) sourceBytesPerRow:ROW sourceBytesPerImage:ROW*changed.height
+            sourceSize:changed toTexture:published[0] destinationSlice:1 destinationLevel:1 destinationOrigin:zero()];
+        [write endEncoding];
+        id<MTL4ComputeCommandEncoder> read=[cmds computeCommandEncoder]; assert(read);
+        orderedCompute(read);
+        download(read,base,1,1,dst,TOTAL,changed);
+        download(read,scalarView,1,1,dst,TOTAL+PLANE,changed);
+        [read endEncoding];
     }
     assert(weakOld && weakAlias && [pins containsObject:weakOld] && [pins containsObject:weakAlias]);
     [cmds endCommandBuffer]; [set commit];
@@ -164,6 +179,7 @@ int main(void) { @autoreleasepool {
     for (NSUInteger s=0;s<SLICES;++s) for (NSUInteger l=0;l<MIPS;++l)
         samePlane(src,offset(s,l),dst,offset(s,l),sizeFor(l));
     samePlane(src,offset(1,1),dst,TOTAL,sizeFor(1));
-    puts("PASS: 7 no-publication faults; 6 exact mip/slice readbacks; held GPU gate and completion without later submission");
+    samePlane(src,offset(0,1),dst,TOTAL+PLANE,sizeFor(1));
+    puts("PASS: 7 no-publication faults; 6 exact mip/slice readbacks; R32Uint new and unchanged old generations in one encoder; held GPU gate and completion without later submission");
     return 0;
 } }
