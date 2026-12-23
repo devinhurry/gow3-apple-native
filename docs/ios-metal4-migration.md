@@ -1,6 +1,6 @@
 # Mac M2 原生 Metal 4 迁移台账
 
-> Mac / iPhone 统一后续批次：[来源、验证和未验收项](metal4-shared-core-ledger.md)。本文旧测量保留原设备及源码范围。
+双端共享核心的 [提交与双 SDK / Mini 证据](metal4-shared-core-ledger.md)独立验收；iPhone 真机、异步槽归属及物理 60 Hz 不由构建或 Mac 回归代替。
 
 当前目标是 Mac M2 上将 GNM/PM4 直接翻译为原生 Metal 4，游戏绘制和显示使用 Metal 4 队列、编码器、参数表及驻留管理。着色器离线转换，运行时创建原生管线对象。不引入 Vulkan、MoltenVK 或 Metal 3 回退。遇到未支持的命令或绑定应停止并报告。部分路径记录 opcode 和当前解码段内的偏移，尚不能保证都保留完整客体命令地址。
 

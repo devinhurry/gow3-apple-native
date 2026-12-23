@@ -1,6 +1,6 @@
 # Mac GNM → Metal 4 的 nxnative 优化覆盖清单
 
-> Mac / iPhone 统一后续批次：[来源、验证和未验收项](metal4-shared-core-ledger.md)。本文旧测量保留原设备及源码范围。
+双端共享核心的 [提交与双 SDK / Mini 证据](metal4-shared-core-ledger.md)独立验收；iPhone 真机、异步槽归属及物理 60 Hz 不由构建或 Mac 回归代替。
 
 ## 对首战最有影响的已知问题
 
