@@ -27,3 +27,8 @@ The decoder, fill and copy bodies are exact slices of
 557–565, `dma_copy.inc` 577–587. The iOS adapter resolves the sparse VM,
 waits for conflicting GPU work and notifies the physical index. GDS and
 register transfers require separate handling.
+
+`validate_submit.inc` is the original submit validation at lines
+1208–1224 of `pkg/runtime/modules/libSceGnmDriver/ps4_gnmdriver.c`.
+The packet byte limit applies to individual DCBs and CCBs. The guest
+can submit more than 64 of them in the same call.
