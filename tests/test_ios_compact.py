@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / "packaging/ios"
 sys.path.insert(0, str(IOS))
 import compact
-from build import IPA, pair, publish_companions
+from build import IPA, pair, publish_companions, shader_pins
 
 
 class Selection(unittest.TestCase):
@@ -70,6 +70,9 @@ class CompactVolume(unittest.TestCase):
             cls.wad: b"abcD" * (block // 4) + random.Random(42).randbytes(block)
                      + b"01234567" * block + b"tail" * 1287,
             shell: b"boot" * 65536,
+            "EXEC/WAD/PS4_LE/REGION.TXT": b"region",
+            "EXEC/WAD/PS4_LE/DEPENDENCYGRAPH.IFF": b"graph",
+            "EXEC/WAD/PS4_LE/POS050.WAD": b"enemies",
             "EXEC/CINEMATICS/BONUSVO.BSF": b"bonus",
             "EXEC/CINEMATICS/BONUSVO.TXT": b"captions",
             "EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUSVO.XVAG": b"outtakes",
@@ -86,6 +89,9 @@ class CompactVolume(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data[name])
         cls.full = image(root / "iOS/romfs.img", {"romfs/" + k: v for k, v in data.items()})
+        opening = {"romfs/" + k: v for k, v in data.items()}
+        opening["romfs/eboot.bin"] = b"compiled on the build host"
+        cls.opening = image(root / "test/rom-part.img", opening)
         cls.lite = root / compact.LITE / "romfs.img"
         compact.pack(cls.full, cls.lite, root / "work", cls.tn)
         cls.original, cls.packed = dm_entries(cls.full), dm_entries(cls.lite)
@@ -141,6 +147,28 @@ class CompactVolume(unittest.TestCase):
         self.assertEqual({p.name for p in self.lite.parent.iterdir()}, {"romfs.img", "shaders.img", IPA})
         for name in ("shaders.img", IPA):
             self.assertEqual((self.full.parent / name).read_bytes(), (self.lite.parent / name).read_bytes())
+
+    def test_play_accepts_renamed_and_edited_images_without_build_time_game_pins(self):
+        pins = dict(shader_pins(self.tn, self.profile, self.shaders), play=True)
+        self.assertFalse({"part", "romfs", "compact", "sfo", "shell", "art"} & pins.keys())
+        manifest = self.root / "universal.plist"
+
+        def check(rom, kind):
+            manifest.write_bytes(plistlib.dumps(pins))
+            subprocess.run([self.volumes, rom, self.shaders, manifest, "--play", kind], check=True)
+
+        check(self.opening, "part")
+        check(self.full, "full")
+        check(self.lite, "compact")
+        renamed = self.root / "test/new-pack.img"
+        renamed.write_bytes(self.opening.read_bytes())
+        check(renamed, "part")
+        with self.change(self.packed["romfs/EXEC/WAD/PS4_LE/REGION.TXT"].offset):
+            check(self.lite, "compact")
+        with self.change(self.packed["romfs/EXEC/WAD/PS4_LE/SHELL.WAD"].offset):
+            check(self.lite, "compact")
+        with self.change(self.packed[compact.TABLE].offset):
+            check(self.lite, "reject")
 
     def test_reject_bad_table_before_reads(self):
         side = self.packed[compact.TABLE].offset

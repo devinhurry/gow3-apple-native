@@ -24,6 +24,7 @@ static atomic_int interval;
 static pthread_mutex_t flip_guard=PTHREAD_MUTEX_INITIALIZER;
 static atomic_int worker_state, ended, preview_ready;
 static char worker_stop[128];
+extern void g3_pad_restore(void);
 
 typedef struct {
     uint64_t count, usec, tsc;
@@ -83,6 +84,20 @@ _Noreturn void gow3_ios_missing(const char *name) {
     longjmp(stop,1);
 }
 
+#ifdef GOW3_IOS_PLAY
+// VideoOut and GNM are supplied by the shared renderer in this build.
+int g3_present_metal(void *texture) {
+    if (atomic_load(&ended) || !display.present(display.context,texture)) {
+        gow3_ios_post_stop("Metal 4 frame delivery failed");
+        return 0;
+    }
+    atomic_store(&output_active,1);
+    pthread_mutex_lock(&flip_guard);
+    ++latest.count;
+    pthread_mutex_unlock(&flip_guard);
+    return 1;
+}
+#else
 /* Single main video output, with the same ABI and error values as
  * gpu/shadps4/core/libraries/videoout. */
 static ABI int32_t open_output(int32_t user,int32_t bus,int32_t index,const void *options) {
@@ -142,7 +157,6 @@ static ABI int32_t resolution(int32_t handle,Resolution *out) {
 extern uint32_t g3_init_hardware_200(uint32_t *commands, uint32_t capacity);
 extern int32_t g3_set_ps(uint32_t *,uint32_t,const uint32_t *);
 extern int32_t g3_set_vs(uint32_t *,uint32_t,const uint32_t *,uint32_t);
-extern void g3_pad_restore(void);
 extern int32_t g3_submit(uint32_t,const uint32_t **,const uint32_t *,const uint32_t **,const uint32_t *);
 
 /* The retail profile doesn't expose GPU performance analysis. */
@@ -274,6 +288,7 @@ uintptr_t gow3_ios_video_resolve(const char *name) {
     };
     return RUNTIME_LOOKUP(services,name);
 }
+#endif
 
 void gow3_ios_modules_ready(uint64_t modules, uint64_t entry, uint64_t base) {
     if (!bbcpu_recomp_at(base+entry)) gow3_ios_stop("Missing compiled entry point");
@@ -298,6 +313,9 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
         result->draws=atomic_load(&draw_count);
         pthread_mutex_lock(&flip_guard);
         result->flips=latest.count;
+#ifdef GOW3_IOS_PLAY
+        result->video_open=atomic_load(&output_active);
+#endif
         pthread_mutex_unlock(&flip_guard);
         report=NULL;
         g3_pad_restore();
@@ -315,7 +333,25 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
         gow3_ios_stop("Unable to read SHELL.WAD through /app0");
     runtime_file_close(fd);
     runtime_savedata_configure("CUSA01740");
-    char *args[]={"gow3-ios",boot,"--cpu-only","--timeout","0",
+#ifdef GOW3_IOS_PLAY
+    if (!display.present || display.preview) gow3_ios_stop("Invalid mobile display");
+    setenv("GOW3_SHADER_POLICY","complete",1);
+    setenv("GOW3_READBACK_LINEAR","1",1);
+    setenv("GOW3_DEFERRED_READBACK","1",1);
+    setenv("GOW3_STALE_READBACK","0",1);
+    setenv("GOW3_LAZY_COLOR","1",1);
+    setenv("GOW3_LOGICAL_RENDER_SIZE","1280x720",1);
+    setenv("GOW3_SCENE_DISCARD_RESAMPLE","1",1);
+    setenv("GOW3_UPSCALER","none",1);
+    setenv("GOW3_FRAMEGEN","0",1);
+    setenv("GOW3_ENGINE_FPS","60",1);
+    setenv("GOW3_GPU_USER_DIR",user,1);
+#endif
+    char *args[]={"gow3-ios",boot,
+#ifndef GOW3_IOS_PLAY
+                  "--cpu-only",
+#endif
+                  "--timeout","0",
                   "--content-profile",content,"--patches",patches,
                   "--user",(char *)user,NULL};
     int code=gow3_ios_probe((int)(sizeof(args)/sizeof(*args))-1,args);
@@ -323,7 +359,8 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     return code;
 }
 
-/* These backends have no iOS implementation yet. Leave their imports
- * unresolved, so an attempted guest call hits the loader's diagnostic. */
+#ifndef GOW3_IOS_PLAY
+/* No video decoder in the first-frame diagnostic. */
 uintptr_t runtime_videodec_resolve(const char *name) { (void)name; return 0; }
+#endif
 void bbcpu_jit_stats(uint64_t *blocks, uint64_t *fallbacks) { *blocks=*fallbacks=0; }

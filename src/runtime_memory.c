@@ -296,7 +296,9 @@ static int pool(void) {
         pool_fd=-1;
         return -1;
     }
-#ifndef GOW3_IOS
+#if !defined(GOW3_IOS) || defined(GOW3_IOS_PLAY)
+    /* The full renderer tracks dirty pages. Keep a shared, sparse alias so
+     * uploads and completion writes cannot fault on the guest mapping. */
     void *view=mmap(NULL,POOL_SIZE+FLEX_SPAN,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_NORESERVE,pool_fd,0);
     if (view==MAP_FAILED) { close(pool_fd); pool_fd=-1; return -1; }
     backing_base=view;
@@ -345,7 +347,7 @@ static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, ui
 static int host_unmap(uintptr_t address, uint64_t size) { return munmap((void *)address,size); }
 static int host_protect(uintptr_t address, uint64_t size, int prot) { return mprotect((void *)address,size,prot); }
 static void host_discard(uint64_t phys, uint64_t size) {
-#ifdef GOW3_IOS
+#if defined(GOW3_IOS) && !defined(GOW3_IOS_PLAY)
     /* No whole-pool alias on mobile. Zero released regions in bounded chunks
      * through the shared file, so any surviving aliases see the same bytes. */
     static const uint8_t zero[65536]={0};
@@ -1015,7 +1017,7 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
         if (i==vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED) {
             read_unlock(); return 0;
         }
-#ifdef GOW3_IOS
+#if defined(GOW3_IOS) && !defined(GOW3_IOS_PLAY)
         if (!(host_prot(vmas[i].prot)&PROT_WRITE)) { read_unlock(); return 0; }
 #endif
         at=vmas[i].end<end ? vmas[i].end : end;
@@ -1023,7 +1025,7 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
     i=first;
     for (uintptr_t at=address; at<end; ++i) {
         uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
-#ifdef GOW3_IOS
+#if defined(GOW3_IOS) && !defined(GOW3_IOS_PLAY)
         runtime_store_once((void *)at,
 #else
         runtime_store_once(backing_base+vmas[i].phys+(at-vmas[i].start),
@@ -1053,7 +1055,7 @@ void runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
         }
         uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
         if (vmas[i].kind==KIND_RESERVED) memset(out+(at-address),0,n);
-#ifdef GOW3_IOS
+#if defined(GOW3_IOS) && !defined(GOW3_IOS_PLAY)
         /* The Metal backend takes a snapshot under the mapping lock and
          * does not use the Vulkan GPU page fault tracker. */
         else if (host_prot(vmas[i].prot)&PROT_READ) memcpy(out+(at-address),(const void *)at,n);

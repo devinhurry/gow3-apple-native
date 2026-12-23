@@ -55,8 +55,8 @@ def compiler(sdk):
             "-isysroot", tool(sdk, "--show-sdk-path")]
 
 
-def runtime(resources, work, sdk, touchnx, jobs=3):
-    out = work / sdk / "native"
+def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
+    out = work / sdk / ("play-runtime" if playback else "native")
     out.mkdir(parents=True, exist_ok=True)
     recomp = resources / "Recompiler"
     cpu = recomp / "Source/src/cpu"
@@ -70,13 +70,18 @@ def runtime(resources, work, sdk, touchnx, jobs=3):
              "-DZYDIS_STATIC_BUILD", "-DZYCORE_STATIC_BUILD",
              "-O2", "-fno-omit-frame-pointer", "-ffp-contract=off", "-fno-strict-aliasing",
              *("-I" + str(path) for path in includes)]
-    excluded = {"runtime_" + n + ".c" for n in ("pad", "videodec")}
+    excluded = {"runtime_pad.c"}
+    if playback:
+        flags += ["-DGOW3_IOS_PLAY=1", "-I" + str(playback / "include")]
+    else:
+        excluded.add("runtime_videodec.c")
     sources = [s for s in sorted((REPO / "src").glob("runtime*.c")) if s.name not in excluded]
     sources += [REPO / "src" / f for f in ("compat_macos.c", "probe.c", "isa_rewrite.c", "isa_emulate.c")]
     sources += sorted((atrac / "C/src").glob("*.c"))
-    sources += [HERE / "Audio.c", HERE / "Bootstrap.c", HERE / "Events.c", HERE / "Gnm.cpp",
-                HERE / "Mp3.c", HERE / "Submit.c",
-                HERE.parent / "macos/headless_gpu.c"]
+    sources += [HERE / "Audio.c", HERE / "Bootstrap.c", HERE / "Mp3.c"]
+    if not playback:
+        sources += [HERE / "Events.c", HERE / "Gnm.cpp", HERE / "Submit.c",
+                    HERE.parent / "macos/headless_gpu.c"]
     sources += [HERE / "Blocks.c"]
     sources += [p for p in sorted(cpu.glob("*.c")) if p.name not in ("recomp.c", "jit_arm64.c")]
     sources += [cpu / "hostcall.S", static_dispatch(cpu, out)]

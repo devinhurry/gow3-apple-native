@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -30,7 +31,7 @@ def workspace(root):
         marker.write_text("1\n")
     if marker.is_symlink() or not marker.is_file() or marker.read_text() != "1\n":
         raise ValueError("Choose a new, empty --root reserved for the opening test")
-    for name in ("GOW3", "GOW3/GOW3", "GOW3-Data", "_ios-arm64-build", "iOS"):
+    for name in ("GOW3", "GOW3/GOW3", "GOW3-Data", "_ios-arm64-build", "iOS", "iOS-Play"):
         if (root / name).is_symlink():
             raise ValueError("Unexpected link in test directory")
     work = root / "_ios-arm64-build"
@@ -185,6 +186,9 @@ def main():
     parser.add_argument("--host", action="store_true", help="Run the iOS Metal 4 path on this Mac")
     parser.add_argument("--desktop", action="store_true", help="Play the opening with the separate Mac renderer")
     parser.add_argument("--extended", action="store_true", help="Continue iOS graphics diagnostics past the logo")
+    parser.add_argument("--play", metavar="DEPS", type=Path,
+                        help="Build the opening with the shared renderer, using play_deps.py output")
+    parser.add_argument("--frames", type=int, default=1200, help="Bound the --play --host run by output count")
     args = parser.parse_args()
     root, app, tn, source = (p.resolve() for p in (args.root, args.app, args.touchnx, args.input))
     rom, shaders = source / "rom-part.img", source / "shaders.img"
@@ -192,6 +196,9 @@ def main():
         parser.error("Use a positive job count and provide rom-part.img and shaders.img")
     if not (tn / "tools/resource_files.py").is_file():
         parser.error("Expected a TouchNX checkout")
+    if args.play and (args.frames < 1 or args.extended or args.desktop):
+        parser.error("Use --play with a positive frame count, separately from diagnostic and desktop modes")
+    play_deps = args.play.resolve() if args.play else None
     sys.path.insert(0, str(tn))
     work = workspace(root)
     resources = toolchain(work, app)
@@ -201,26 +208,41 @@ def main():
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         staged = Path(tmp) / "game"
         extract(rom, staged, args.desktop)
-        if args.extended and (staged / "EXEC/WAD/PS4_LE/SHELL.WAD").stat().st_size <= 4096:
-            parser.error("Extended diagnostics require the opening resources")
+        if (args.extended or play_deps) and (staged / "EXEC/WAD/PS4_LE/SHELL.WAD").stat().st_size <= 4096:
+            parser.error("This mode needs the opening resources beyond the logo")
+        if play_deps:
+            from tools.resource_files import dm_entries
+            files = dm_entries(rom)
+            if not {"romfs/EXEC/WAD/PS4_LE/POS050.WAD", "romfs/EXEC/CINEMATICS/OPENINGINT.BSF"} <= files.keys():
+                parser.error("The opening needs POS050.WAD and OPENINGINT.BSF")
         if game.exists():
             game.rename(Path(tmp) / "old")
         staged.rename(game)
     profile = prepare(root, resources, scan=True)
-    release = root / "iOS"
+    release = root / ("iOS-Play" if play_deps else "iOS")
     release.mkdir(exist_ok=True)
     pins = build_app(resources, profile, work, tn, game, release, args.jobs,
-                     part=rom, preview=not args.extended)
-    checks = work / "checks"
+                     part=rom, preview=not (args.extended or play_deps), play_deps=play_deps)
+    checks = work / ("play-checks" if play_deps else "checks")
     checks.mkdir(exist_ok=True)
-    bundle, programs, _ = verify_app(release / IPA, shaders, profile, pins, checks)
+    receipt = work / "iphoneos/play-linked.availability" if play_deps else None
+    bundle, programs, _ = verify_app(release / IPA, shaders, profile, pins, checks, availability=receipt)
     print(f"Verified iOS 26 ARM64, {pins['functions']} functions, Metal 4, {len(programs)} shaders", flush=True)
     if args.host:
-        build_host(resources, tn, work, profile)
         user = checks / "host-user"
         user.mkdir(exist_ok=True)
-        subprocess.run([work / "macosx/native/boot-test", rom, shaders, bundle / "Pair.plist",
-                        bundle, user], cwd=checks, check=True, timeout=120)
+        if play_deps:
+            import play
+            test = play.link("macosx", resources, profile, work, tn, args.jobs, play_deps)
+            env = dict(os.environ, G3_HOST_FRAMES=str(args.frames), GOW3_GPU_USER_DIR=str(user))
+            if any((checks / path).exists() for path in ("pad.txt", "finish", "snapshot")):
+                parser.error("Unexpected replay control file in " + str(checks))
+            subprocess.run([test, rom, shaders, bundle / "Pair.plist", bundle, user],
+                           cwd=checks, check=True, timeout=max(240, args.frames//4), env=env)
+        else:
+            build_host(resources, tn, work, profile)
+            subprocess.run([work / "macosx/native/boot-test", rom, shaders, bundle / "Pair.plist",
+                            bundle, user], cwd=checks, check=True, timeout=120)
     if args.desktop:
         desktop_test(root, app, profile, resources, work, args.jobs)
 

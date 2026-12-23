@@ -4,6 +4,41 @@
 #import "Bootstrap.h"
 #import "Volumes.h"
 #import "Screen.h"
+#ifdef GOW3_IOS_PLAY
+#import "TouchPad.h"
+#import <GameController/GameController.h>
+
+static __weak UIViewController *dialogOwner;
+extern void g3_dialog_finish(int choice, const char *text);
+void g3_show_dialog(const char *title, const char *text, const char *const *items,
+                    unsigned count, int focus) {
+    NSString *heading = @(title);
+    NSString *initial = text ? @(text) : nil;
+    NSMutableArray<NSString *> *choices = [NSMutableArray array];
+    for (unsigned i=0; i<count; ++i) [choices addObject:@(items[i])];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *owner = dialogOwner;
+        if (!owner || owner.presentedViewController) { g3_dialog_finish(-2,NULL); return; }
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:heading message:nil
+                                                               preferredStyle:UIAlertControllerStyleAlert];
+        if (initial) {
+            [alert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.text=initial; }];
+            UITextField *field = alert.textFields.firstObject;
+            [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault
+                handler:^(UIAlertAction *a) { g3_dialog_finish(0,field.text.UTF8String); }]];
+        }
+        for (unsigned i=0; i<count; ++i) {
+            UIAlertAction *action = [UIAlertAction actionWithTitle:choices[i] style:UIAlertActionStyleDefault
+                handler:^(UIAlertAction *a) { g3_dialog_finish(i,NULL); }];
+            [alert addAction:action];
+            if ((int)i==focus) alert.preferredAction=action;
+        }
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
+            handler:^(UIAlertAction *a) { g3_dialog_finish(-2,NULL); }]];
+        [owner presentViewController:alert animated:YES completion:nil];
+    });
+}
+#endif
 
 static UIColor *gold(void) {
     return [UIColor colorWithRed:0.94 green:0.75 blue:0.46 alpha:1];
@@ -43,6 +78,10 @@ static void logStage(NSString *stage, NSString *detail) {
     NSDictionary *_pins;
     NSString *_romName;
     BOOL _busy, _manualView, _receivedImage;
+#ifdef GOW3_IOS_PLAY
+    G3TouchPad *_pad;
+    UIButton *_editions;
+#endif
 }
 
 - (void)viewDidLoad {
@@ -52,7 +91,9 @@ static void logStage(NSString *stage, NSString *detail) {
     _files = [NSMutableDictionary dictionary];
     _pins = [NSDictionary dictionaryWithContentsOfFile:
              [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Game/Pair.plist"]];
+#ifndef GOW3_IOS_PLAY
     _romName = [_pins[@"part"] boolValue] ? @"rom-part.img" : @"romfs.img";
+#endif
     _screen = [G3Screen new];
     _art = [[MTKView alloc] initWithFrame:CGRectZero device:_screen.device];
     _art.enableSetNeedsDisplay = YES;
@@ -68,7 +109,7 @@ static void logStage(NSString *stage, NSString *detail) {
     UILabel *title = label(@"战神 III", 36, UIFontWeightBold, UIColor.whiteColor);
     UILabel *caption = label(@"CUSA01740    /    iOS 26+    /    Metal 4", 13, UIFontWeightSemibold, gold());
     _status = label(@"正在检查镜像", 21, UIFontWeightSemibold, UIColor.whiteColor);
-    _rom = label(_romName, 15, UIFontWeightMedium, UIColor.lightGrayColor);
+    _rom = label(_romName ?: @"游戏镜像", 15, UIFontWeightMedium, UIColor.lightGrayColor);
     _shaders = label(@"shaders.img", 15, UIFontWeightMedium, UIColor.lightGrayColor);
     _cpu = label(@"ARM64 模块", 15, UIFontWeightMedium, UIColor.lightGrayColor);
     _info = label(@"", 14, UIFontWeightRegular, UIColor.lightGrayColor);
@@ -93,6 +134,18 @@ static void logStage(NSString *stage, NSString *detail) {
     _stack.axis = UILayoutConstraintAxisVertical;
     _stack.spacing = 12;
     [self.view addSubview:_stack];
+#ifdef GOW3_IOS_PLAY
+    dialogOwner = self;
+    _editions = [UIButton buttonWithType:UIButtonTypeSystem];
+    _editions.showsMenuAsPrimaryAction = YES;
+    _editions.tintColor = gold();
+    [_editions setTitle:@"选用游戏镜像 ▾" forState:UIControlStateNormal];
+    _editions.hidden = YES;
+    [_stack insertArrangedSubview:_editions atIndex:4];
+    _pad = [[G3TouchPad alloc] initWithFrame:CGRectZero];
+    _pad.hidden = YES;
+    [self.view addSubview:_pad];
+#endif
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(becameActive:)
                                                  name:UIApplicationDidBecomeActiveNotification object:nil];
     [self check];
@@ -105,6 +158,17 @@ static void logStage(NSString *stage, NSString *detail) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGRect safe = CGRectInset(self.view.safeAreaLayoutGuide.layoutFrame, 24, 10);
+#ifdef GOW3_IOS_PLAY
+    if (_screen.showVideo) {
+        CGRect bounds = self.view.bounds;
+        CGFloat size = MIN(bounds.size.width/16, bounds.size.height/9);
+        CGFloat top = bounds.size.height > bounds.size.width ?
+            self.view.safeAreaInsets.top : (bounds.size.height-size*9)*0.5;
+        _art.frame = CGRectMake((bounds.size.width-size*16)*0.5,top,size*16,size*9);
+        _pad.frame = self.view.safeAreaLayoutGuide.layoutFrame;
+        return;
+    }
+#endif
     CGFloat w = safe.size.width, h = safe.size.height;
     BOOL landscape = w > h && w > 550;
     CGFloat textWidth = MIN(landscape && !_art.hidden ? w * 0.46 : w, 460);
@@ -133,6 +197,13 @@ static void logStage(NSString *stage, NSString *detail) {
 
 - (void)switchOutput {
     _screen.showVideo = !_screen.showVideo;
+#ifdef GOW3_IOS_PLAY
+    _stack.hidden = _screen.showVideo;
+    _pad.hidden = !_screen.showVideo;
+    _art.layer.cornerRadius = _screen.showVideo ? 0 : 10;
+    UIApplication.sharedApplication.idleTimerDisabled = _screen.showVideo;
+    [self.view setNeedsLayout];
+#endif
     _art.accessibilityLabel = _screen.showVideo ? @"游戏视频缓冲区" : @"从游戏镜像读取的封面";
     [_switchView setTitle:_screen.showVideo ? @"查看游戏封面" : @"查看 Metal 4 输出" forState:UIControlStateNormal];
     [_art setNeedsDisplay];
@@ -147,15 +218,63 @@ static void logStage(NSString *stage, NSString *detail) {
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+#ifdef GOW3_IOS_PLAY
+    NSMutableSet<NSString *> *chosen = [NSMutableSet set];
+#endif
     for (NSURL *url in urls) {
         NSString *name = url.lastPathComponent.lowercaseString;
+#ifdef GOW3_IOS_PLAY
+        if (![name.pathExtension isEqualToString:@"img"]) continue;
+        if (![name isEqualToString:@"shaders.img"]) {
+            name = url.lastPathComponent;
+            [chosen addObject:name];
+        }
+#else
         if (![@[_romName, @"shaders.img"] containsObject:name]) continue;
+#endif
         [_files[name] stopAccessingSecurityScopedResource];
         [url startAccessingSecurityScopedResource];
         _files[name] = url;
     }
+#ifdef GOW3_IOS_PLAY
+    if (chosen.count) _romName = chosen.count == 1 ? chosen.anyObject : nil;
+#endif
     [self check];
 }
+
+#ifdef GOW3_IOS_PLAY
+- (void)findGameImages {
+    NSMutableSet<NSString *> *names = [NSMutableSet setWithArray:_files.allKeys];
+    NSArray *local = [NSFileManager.defaultManager contentsOfDirectoryAtPath:directory(NSDocumentDirectory).path
+                                                                     error:nil];
+    for (NSString *name in local) {
+        if ([name.pathExtension.lowercaseString isEqualToString:@"img"] && ![name hasPrefix:@"."])
+            [names addObject:name];
+    }
+    NSMutableArray<NSString *> *found = [NSMutableArray array];
+    for (NSString *name in names) {
+        if ([name.lowercaseString isEqualToString:@"shaders.img"]) continue;
+        NSURL *url = [self locate:name];
+        NSNumber *regular = nil;
+        if (url && (![url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil] || regular.boolValue))
+            [found addObject:name];
+    }
+    if (!_romName || ![found containsObject:_romName])
+        _romName = found.count == 1 ? found.firstObject : nil;
+    _editions.hidden = found.count < 2;
+    NSMutableArray<UIAction *> *items = [NSMutableArray array];
+    __weak G3Controller *weakSelf = self;
+    for (NSString *name in [found sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
+        [items addObject:[UIAction actionWithTitle:name image:nil identifier:nil handler:^(UIAction *action) {
+            G3Controller *view = weakSelf;
+            if (!view || view->_busy) return;
+            view->_romName = name;
+            [view check];
+        }]];
+    }
+    _editions.menu = [UIMenu menuWithChildren:items];
+}
+#endif
 
 - (void)dealloc {
     for (NSURL *url in _files.allValues) [url stopAccessingSecurityScopedResource];
@@ -175,33 +294,69 @@ static void logStage(NSString *stage, NSString *detail) {
         [self error:@"需要运行 iOS 26 或更高版本且支持 Metal 4 的设备。" retry:NO];
         return;
     }
-    NSURL *rom = [self locate:_romName];
+#ifdef GOW3_IOS_PLAY
+    if (!_screen.device.supportsBCTextureCompression) {
+        [self error:@"此版本需要设备支持 BC 纹理压缩。" retry:NO];
+        return;
+    }
+    [self findGameImages];
+#endif
+    NSURL *rom = _romName ? [self locate:_romName] : nil;
     NSURL *shaders = [self locate:@"shaders.img"];
-    _rom.text = [_romName stringByAppendingString:rom ? @"　已找到" : @"　待选择"];
+    _rom.text = [(_romName ?: @"游戏镜像") stringByAppendingString:rom ? @"　已找到" : @"　待选择"];
     _shaders.text = shaders ? @"shaders.img　已找到" : @"shaders.img　待选择";
     _cpu.text = @"ARM64　等待资源";
     _choose.hidden = NO;
     if (!rom || !shaders) {
         _status.text = @"载入本地资源";
+#ifdef GOW3_IOS_PLAY
+        _info.text = !_editions.hidden && !rom ? @"请选择一份游戏镜像，并提供 shaders.img。" :
+            @"请选择 shaders.img 和任意一份游戏 .img。支持完整版、精简版和开场版，文件名可自定。也可以放入「文件」中本应用的文件夹。";
+#else
         _info.text = @"请选择两份 .img 文件。也可把它们放入「文件」中本应用的文件夹，之后会自动读取。";
+#endif
         [self.view setNeedsLayout];
         logStage(@"waiting", _info.text);
         return;
     }
     _busy = YES;
+#ifdef GOW3_IOS_PLAY
+    _editions.hidden = YES;
+#endif
     _choose.hidden = YES;
     _status.text = @"正在校验镜像";
     _info.text = @"直接读取镜像，无需在手机上展开整包。";
     [self.view setNeedsLayout];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+    void (^launch)(void) = ^{
         @autoreleasepool { [self load:rom shaders:shaders]; }
-    });
+    };
+#ifdef GOW3_IOS_PLAY
+    // The boot thread also executes nested statically compiled game calls.
+    NSThread *thread = [[NSThread alloc] initWithBlock:launch];
+    thread.name = @"GOW3 game";
+    thread.stackSize = 8 * 1024 * 1024;
+    thread.qualityOfService = NSQualityOfServiceUserInitiated;
+    [thread start];
+#else
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),launch);
+#endif
 }
 
 - (void)error:(NSString *)detail retry:(BOOL)retry {
     logStage(@"failed", detail);
     dispatch_async(dispatch_get_main_queue(), ^{
+#ifdef GOW3_IOS_PLAY
+        if (self->_screen.showVideo) [self switchOutput];
+#endif
+#ifdef GOW3_IOS_PLAY
+        self->_status.text = retry ? @"请重新选择镜像" : @"游戏已停止";
+        if (retry) {
+            self->_romName = nil;
+            self->_editions.hidden = self->_editions.menu.children.count < 2;
+        }
+#else
         self->_status.text = @"启动测试已停止";
+#endif
         self->_info.text = detail;
         self->_choose.hidden = !retry;
         self->_busy = !retry;
@@ -236,15 +391,18 @@ static void logStage(NSString *stage, NSString *detail) {
         }
         if (textured && !view->_receivedImage) {
             view->_receivedImage = YES;
+#ifdef GOW3_IOS_PLAY
+            logStage(@"running", @"Metal 4 已收到游戏画面");
+#endif
             if (!view->_manualView && !view->_screen.showVideo) [view switchOutput];
             view->_info.text = @"已收到游戏绘制的启动画面。";
         }
         if (view->_screen.showVideo) [view->_art setNeedsDisplay];
     };
     dispatch_async(dispatch_get_main_queue(), ^{
-        self->_rom.text = preview ? @"rom-part.img　片头测试" :
-            [pins[@"part"] boolValue] ? @"rom-part.img　开场测试" :
-            [assets[@"compact"] boolValue] ? @"romfs.img　精简版 · 按块读取" : @"romfs.img　完整版 · 直接读取";
+        NSString *edition = preview ? @"片头测试" : [assets[@"part"] boolValue] ? @"开场版" :
+            [assets[@"compact"] boolValue] ? @"精简版 · 按块读取" : @"完整版 · 直接读取";
+        self->_rom.text = [NSString stringWithFormat:@"%@　%@",rom.lastPathComponent,edition];
         self->_art.hidden = NO;
         self->_art.delegate = self->_screen;
         self->_screen.presented = ^(BOOL ok) {
@@ -256,7 +414,11 @@ static void logStage(NSString *stage, NSString *detail) {
         self->_cpu.text = @"正在核对游戏函数";
         [self.view setNeedsLayout];
     });
-    NSString *user = [directory(NSApplicationSupportDirectory).path stringByAppendingPathComponent:@"User"];
+    NSString *saveFolder = @"User";
+#ifdef GOW3_IOS_PLAY
+    if ([assets[@"part"] boolValue]) saveFolder = @"OpeningUser";
+#endif
+    NSString *user = [directory(NSApplicationSupportDirectory).path stringByAppendingPathComponent:saveFolder];
     [NSFileManager.defaultManager createDirectoryAtPath:user withIntermediateDirectories:YES attributes:nil error:nil];
     G3BootReport report = {0};
     G3Display display = _screen.display;
@@ -268,8 +430,12 @@ static void logStage(NSString *stage, NSString *detail) {
                                     : @"游戏模块或函数表未通过校验" retry:NO];
         return;
     }
-    NSString *summary = [NSString stringWithFormat:@"ARM64　%llu 个模块 · %llu 个函数",report.modules,report.functions];
     NSString *pending = [NSString stringWithUTF8String:report.missing];
+#ifdef GOW3_IOS_PLAY
+    self->_screen.frameAvailable = nil;
+    [self error:pending.length ? [@"停在 " stringByAppendingString:pending] : @"请重新打开应用。" retry:NO];
+#else
+    NSString *summary = [NSString stringWithFormat:@"ARM64　%llu 个模块 · %llu 个函数",report.modules,report.functions];
     if ([pending isEqualToString:@"GNM multiple render targets"]) pending = @"多颜色目标绘制（MRT）";
     if ([pending isEqualToString:@"GNM post-processing"]) pending = @"GNM 后处理";
     if ([pending isEqualToString:@"GNM RG16F reduction"]) pending = @"RG16F 降采样";
@@ -295,6 +461,7 @@ static void logStage(NSString *stage, NSString *detail) {
         [self.view setNeedsLayout];
         [self->_art setNeedsDisplay];
     });
+#endif
 }
 @end
 

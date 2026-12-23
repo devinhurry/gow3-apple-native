@@ -8,6 +8,10 @@ Native ARM64 port maintained by [xPXavierx](https://github.com/xPXavierx), based
 [FelipePrado0/gow3_pc](https://github.com/FelipePrado0/gow3_pc), bbport and shadPS4.
 This repository contains the macOS application and the source needed to build it.
 
+For local CUSA01740 builds on iPhone and iPad, see the
+[iOS 26 Metal 4 play guide](packaging/ios/PLAY.md). One IPA accepts full,
+compact and opening DMROMFS1 images, including renamed and repacked game data.
+
 ## Support my work
 
 If you enjoy this port and would like to support my work on the macOS Apple Silicon

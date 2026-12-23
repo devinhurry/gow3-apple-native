@@ -5,12 +5,24 @@
 int main(int argc, const char **argv) {
     @autoreleasepool {
         BOOL compact = argc == 5 && !strcmp(argv[4], "--compact");
-        if (argc != 4 && !compact) return 2;
+        BOOL play = argc == 6 && !strcmp(argv[4], "--play");
+        if (argc != 4 && !compact && !play) return 2;
         NSString *edition = compact ? @"compact" : @"romfs";
         NSURL *rom = [NSURL fileURLWithPath:@(argv[1])];
         NSURL *gpu = [NSURL fileURLWithPath:@(argv[2])];
         NSDictionary *pins = [NSDictionary dictionaryWithContentsOfFile:@(argv[3])];
         NSString *problem = nil;
+        if (play) {
+            NSDictionary *assets = G3ReadVolumes(rom,gpu,pins,&problem);
+            NSString *kind = !assets ? @"reject" : [assets[@"part"] boolValue] ? @"part" :
+                             [assets[@"compact"] boolValue] ? @"compact" : @"full";
+            if (![kind isEqualToString:@(argv[5])] || (!assets && !problem.length)) {
+                NSLog(@"Expected %s, got %@ (%@)",argv[5],kind,problem);
+                return 10;
+            }
+            printf("Mobile volume: %s\n",argv[5]);
+            return 0;
+        }
         if (!pins || G3ReadVolumes(gpu, rom, pins, &problem) || ![problem containsString:@"romfs.img"]) return 3;
         if (G3ReadVolumes(rom, rom, pins, &problem) || ![problem containsString:@"shaders.img"]) return 4;
         for (NSString *key in @[edition, @"shaders", @"sfo", @"shell", @"art", @"library",

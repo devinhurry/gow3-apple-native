@@ -9,6 +9,15 @@ static atomic_bool initialized, opened;
 static __weak GCDeviceLight *activeLight;
 static GCColor *originalColor;
 
+#ifdef GOW3_IOS_PLAY
+#import <CoreHaptics/CoreHaptics.h>
+// One atomic snapshot prevents a multi-touch change from splitting across reads.
+static _Atomic uint64_t virtualState = UINT64_C(0x8080808000000000);
+void g3_set_pad(uint32_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) {
+    virtualState = buttons | (uint64_t)lx<<32 | (uint64_t)ly<<40 | (uint64_t)rx<<48 | (uint64_t)ry<<56;
+}
+#endif
+
 static GCExtendedGamepad *currentPad(void) {
     GCExtendedGamepad *pad = GCController.current.extendedGamepad;
     if (pad) return pad;
@@ -58,7 +67,48 @@ static int32_t setLight(int32_t handle, const uint8_t *rgb) {
     return 0;
 }
 
-void g3_pad_restore(void) { resetLight(PAD_HANDLE); }
+#ifdef GOW3_IOS_PLAY
+static int32_t vibrate(int32_t handle, const uint8_t *motors) {
+    if (handle != PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
+    if (!motors) return ERR_INVALID_ARG;
+    @autoreleasepool {
+        static __weak GCDeviceHaptics *active;
+        static CHHapticEngine *engine;
+        static id<CHHapticPatternPlayer> player;
+        @synchronized (GCController.class) {
+            GCDeviceHaptics *device = currentPad().controller.haptics;
+            [player stopAtTime:CHHapticTimeImmediate error:nil];
+            player = nil;
+            if (!device || !(motors[0] | motors[1])) return 0;
+            if (active != device || !engine) {
+                active = device;
+                engine = [device createEngineWithLocality:GCHapticsLocalityDefault];
+            }
+            if ([engine startAndReturnError:nil]) {
+                float power = MAX(motors[0], motors[1]);
+                NSArray *params = @[
+                    [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity
+                                                                  value:power/255.f],
+                    [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness
+                                                                  value:motors[1]/power]];
+                CHHapticEvent *event = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+                    parameters:params relativeTime:0 duration:1];
+                CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[event] parameters:@[] error:nil];
+                if (pattern) player = [engine createPlayerWithPattern:pattern error:nil];
+                [player startAtTime:CHHapticTimeImmediate error:nil];
+            }
+        }
+    }
+    return 0;
+}
+#endif
+
+void g3_pad_restore(void) {
+#ifdef GOW3_IOS_PLAY
+    vibrate(PAD_HANDLE,(const uint8_t[]){0,0});
+#endif
+    resetLight(PAD_HANDLE);
+}
 
 static int32_t closePad(int32_t handle) {
     int32_t error = resetLight(handle);
@@ -78,10 +128,25 @@ static int32_t readState(int32_t handle, PadData *out) {
         *out = (PadData){.left_x=axis(pad.leftThumbstick.xAxis.value), .left_y=axis(-pad.leftThumbstick.yAxis.value),
                          .right_x=axis(pad.rightThumbstick.xAxis.value), .right_y=axis(-pad.rightThumbstick.yAxis.value),
                          .timestamp=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000, .orientation={0,0,0,1}};
+#ifdef GOW3_IOS_PLAY
+        uint64_t input = virtualState;
+        out->buttons = (uint32_t)input;
+        if (!pad || (uint16_t)(input>>32)!=0x8080) {
+            out->left_x = input>>32;
+            out->left_y = input>>40;
+        }
+        if (!pad || (uint16_t)(input>>48)!=0x8080) {
+            out->right_x = input>>48;
+            out->right_y = input>>56;
+        }
+#else
         if (!pad) return 0;
+#endif
         out->connected = out->connected_count = 1;
         out->l2 = (uint8_t)lrintf(pad.leftTrigger.value * 255);
         out->r2 = (uint8_t)lrintf(pad.rightTrigger.value * 255);
+        if (out->buttons & BTN_L2) out->l2 = 255;
+        if (out->buttons & BTN_R2) out->r2 = 255;
 #define BUTTON(key, mask) if (pad.key.isPressed) out->buttons |= mask
         BUTTON(buttonA,BTN_CROSS);
         BUTTON(buttonB,BTN_CIRCLE);
@@ -100,6 +165,15 @@ static int32_t readState(int32_t handle, PadData *out) {
         BUTTON(leftThumbstickButton,BTN_L3);
         BUTTON(rightThumbstickButton,BTN_R3);
 #undef BUTTON
+#if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
+        static atomic_bool playing;
+        bool active = pad && (out->buttons & ~(uint32_t)input);
+        if (!atomic_exchange(&playing,active) && active) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [NSNotificationCenter.defaultCenter postNotificationName:@"G3PhysicalPadActive" object:nil];
+            });
+        }
+#endif
     }
     return 0;
 }
@@ -113,7 +187,11 @@ static int32_t readPad(int32_t handle, PadData *data, int count) {
 static int32_t information(int32_t handle, ControllerInfo *out) {
     if (handle != PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
     if (!out) return ERR_INVALID_ARG;
+#ifdef GOW3_IOS_PLAY
+    BOOL connected = YES;
+#else
     BOOL connected = currentPad() != nil;
+#endif
     *out = (ControllerInfo){.pixel_density=44.86f, .resolution_x=1920, .resolution_y=943,
                             .dead_zone_left=2, .dead_zone_right=2,
                             .connected_count=connected, .connected=connected};
@@ -129,6 +207,9 @@ uintptr_t runtime_pad_resolve(const char *name) {
     if (!strcmp(symbol,"scePadRead")) return (uintptr_t)readPad;
     if (!strcmp(symbol,"scePadReadState")) return (uintptr_t)readState;
     if (!strcmp(symbol,"scePadGetControllerInformation")) return (uintptr_t)information;
+#ifdef GOW3_IOS_PLAY
+    if (!strcmp(symbol,"scePadSetVibration")) return (uintptr_t)vibrate;
+#endif
     if (!strcmp(symbol,"scePadSetLightBar")) return (uintptr_t)setLight;
     if (!strcmp(symbol,"scePadResetLightBar")) return (uintptr_t)resetLight;
     return 0;

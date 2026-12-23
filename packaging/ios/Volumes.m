@@ -19,17 +19,17 @@ static NSData *readEntry(romfs_img *image, const char *name, uint64_t limit) {
     return romfs_image_read(image->fd, bytes.mutableBytes, entry->b, entry->a) ? bytes : nil;
 }
 
-static romfs_img *mountImage(NSURL *url, NSDictionary *pins) {
+static romfs_img *mountImage(NSURL *url, NSDictionary *pins, BOOL dataOnly) {
     /* Bound index allocation before passing the image to TouchNX. */
-    if (![pins isKindOfClass:NSDictionary.class] ||
+    if (!dataOnly && (![pins isKindOfClass:NSDictionary.class] ||
         ![pins[@"bytes"] isKindOfClass:NSNumber.class] ||
-        ![pins[@"index"] isKindOfClass:NSData.class]) return NULL;
+        ![pins[@"index"] isKindOfClass:NSData.class])) return NULL;
     int fd = open(url.fileSystemRepresentation, O_RDONLY);
     if (fd < 0) return NULL;
     uint64_t header[4];
     struct stat st;
     BOOL ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-              st.st_size == [pins[@"bytes"] longLongValue] &&
+              (dataOnly || st.st_size == [pins[@"bytes"] longLongValue]) &&
               romfs_image_read(fd, header, sizeof(header), 0) &&
               !memcmp(header, "DMROMFS1", 8) && header[2] <= G3_BLOCK_INDEX_LIMIT &&
               header[2] <= (uint64_t)st.st_size && header[1] == (uint64_t)st.st_size - header[2];
@@ -39,48 +39,73 @@ static romfs_img *mountImage(NSURL *url, NSDictionary *pins) {
     if (!m) return NULL;
     NSData *index = [NSData dataWithBytesNoCopy:m->e length:m->index_size freeWhenDone:NO];
     if (m->damaged || m->inode != (uint64_t)st.st_ino || m->device != (uint64_t)st.st_dev ||
-        ![digest(index) isEqual:pins[@"index"]]) {
+        (!dataOnly && ![digest(index) isEqual:pins[@"index"]])) {
         romfs_image_close(m);
         return NULL;
     }
     return m;
 }
 
-NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NSString **problem) {
-    romfs_img *rom = mountImage(game, pins[@"romfs"]);
-    BOOL compact = !rom;
-    if (compact) rom = mountImage(game, pins[@"compact"]);
+// A play build accepts a replacement game volume without comparing a
+// build-time directory, region or content fingerprint. Keep the bounds and
+// seek table checks necessary to read a DMROMFS1 stream safely.
+static NSData *gameArt(NSURL *game, NSDictionary *pins, BOOL *part, BOOL *compact, NSString **problem) {
+    BOOL play = [pins[@"play"] boolValue];
+    romfs_img *rom = mountImage(game, pins[@"romfs"], play);
+    BOOL packed = !rom;
+    if (packed && !play) rom = mountImage(game, pins[@"compact"], NO);
     if (!rom) {
-        *problem = [pins[@"part"] boolValue] ? @"rom-part.img 不完整或与测试版本不匹配" :
-                                                  @"romfs.img 不完整或与当前版本不匹配";
+        *problem = play ? @"无法读取游戏镜像，请选择 DMROMFS1 格式的 .img 文件。" :
+            [pins[@"part"] boolValue] ? @"rom-part.img 不完整或与测试版本不匹配" : @"romfs.img 不完整或与当前版本不匹配";
         return nil;
     }
     G3Blocks *blocks = NULL;
-    BOOL valid = G3BlocksOpen(rom, &blocks) == 0 && compact == (blocks != NULL);
-    if (valid && compact) {
-        size_t length;
-        const void *data = G3BlocksTable(blocks, &length);
-        NSData *table = [NSData dataWithBytesNoCopy:(void *)data length:length freeWhenDone:NO];
-        valid = [digest(table) isEqual:pins[@"compact"][@"table"]];
+    BOOL valid = G3BlocksOpen(rom, &blocks) == 0;
+    if (play) {
+        packed = blocks != NULL;
+        *part = romfs_image_find(rom,"romfs/eboot.bin") >= 0 ||
+                romfs_image_find(rom,"romfs/sce_module") >= 0;
+    } else {
+        *part = [pins[@"part"] boolValue];
+        valid = valid && packed == (blocks != NULL);
+        if (valid && packed) {
+            size_t length;
+            const void *data = G3BlocksTable(blocks, &length);
+            NSData *table = [NSData dataWithBytesNoCopy:(void *)data length:length freeWhenDone:NO];
+            valid = [digest(table) isEqual:pins[@"compact"][@"table"]];
+        }
     }
     G3BlocksClose(blocks);
     if (!valid) {
         romfs_image_close(rom);
-        *problem = @"romfs.img 分块索引与当前版本不匹配";
+        *problem = play ? @"无法读取镜像的分块索引。" : @"romfs.img 分块索引与当前版本不匹配";
         return nil;
     }
-    NSData *sfo = readEntry(rom, "romfs/sce_sys/param.sfo", 65536);
+    *compact = packed;
     NSData *art = readEntry(rom, "romfs/sce_sys/pic1.png", 16 << 20);
     int64_t wad = romfs_image_find(rom, "romfs/EXEC/WAD/PS4_LE/SHELL.WAD");
-    unsigned char first[4096];
-    valid = [digest(sfo) isEqual:pins[@"sfo"]] && [digest(art) isEqual:pins[@"art"]] &&
-        wad >= 0 && rom->e[wad].type && rom->e[wad].b >= sizeof(first) &&
-        romfs_image_read(rom->fd, first, sizeof(first), rom->e[wad].a) &&
-        [digest([NSData dataWithBytes:first length:sizeof(first)]) isEqual:pins[@"shell"]];
+    valid = wad >= 0 && rom->e[wad].type && rom->e[wad].b >= 16;
+    if (!play) {
+        NSData *sfo = readEntry(rom, "romfs/sce_sys/param.sfo", 65536);
+        unsigned char first[4096];
+        valid = valid && [digest(sfo) isEqual:pins[@"sfo"]] && [digest(art) isEqual:pins[@"art"]] &&
+            rom->e[wad].b >= sizeof(first) &&
+            romfs_image_read(rom->fd,first,sizeof(first),rom->e[wad].a) &&
+            [digest([NSData dataWithBytes:first length:sizeof(first)]) isEqual:pins[@"shell"]];
+    }
     romfs_image_close(rom);
-    if (!valid) { *problem = @"游戏资源校验失败，请使用 CUSA01740 镜像"; return nil; }
+    if (!valid) {
+        *problem = play ? @"无法读取游戏启动文件 SHELL.WAD" : @"游戏资源校验失败，请使用 CUSA01740 镜像";
+        return nil;
+    }
+    return art ?: [NSData data];
+}
 
-    romfs_img *gpu = mountImage(graphics, pins[@"shaders"]);
+NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NSString **problem) {
+    BOOL part=NO, compact=NO;
+    NSData *art = gameArt(game,pins,&part,&compact,problem);
+    if (!art) return nil;
+    romfs_img *gpu = mountImage(graphics, pins[@"shaders"], NO);
     if (!gpu) { *problem = @"shaders.img 不完整或与当前版本不匹配"; return nil; }
     NSData *lib = readEntry(gpu, "graphics/guest.metallib", 256 << 20);
     NSData *display = readEntry(gpu, "graphics/display.metallib", 2 << 20);
@@ -100,6 +125,6 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
         *problem = @"请选择适用于 iOS 26 的 Metal 4 镜像";
         return nil;
     }
-    return @{@"art":art, @"library":lib, @"display":display, @"compact":@(compact),
+    return @{@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
              @"programs":manifest[@"programs"]};
 }

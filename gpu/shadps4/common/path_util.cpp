@@ -30,7 +30,7 @@ namespace Common::FS {
 
 namespace fs = std::filesystem;
 
-#ifdef __APPLE__
+#if defined(__APPLE__) && !defined(GOW3_IOS_PLAY)
 using IsTranslocatedURLFunc = Boolean (*)(CFURLRef path, bool* isTranslocated,
                                           CFErrorRef* __nullable error);
 using CreateOriginalPathForURLFunc = CFURLRef __nullable (*)(CFURLRef translocatedPath,
@@ -87,6 +87,12 @@ static std::optional<std::filesystem::path> GetBundleParentDirectory() {
 static auto UserPaths = [] {
     // gow3: the port keeps GPU caches where GOW3_GPU_USER_DIR points.
     const char* port_dir = std::getenv("GOW3_GPU_USER_DIR");
+#ifdef GOW3_IOS_PLAY
+    // This runs before UIApplicationMain and before the save folder exists.
+    // Keep reproducible GPU data in the container's purgeable cache.
+    auto user_dir = port_dir ? fs::path(port_dir) : fs::path(getenv("HOME")) / "Library" / "Caches" / "GOW3";
+    fs::create_directories(user_dir);
+#else
     auto user_dir = port_dir ? std::filesystem::path(port_dir) : std::filesystem::current_path() / PORTABLE_DIR;
     if (port_dir) std::filesystem::create_directories(user_dir);
     if (!std::filesystem::exists(user_dir)) {
@@ -109,6 +115,7 @@ static auto UserPaths = [] {
 #endif
     }
 
+#endif
     std::unordered_map<PathType, fs::path> paths;
 
     const auto create_path = [&](PathType shad_path, const fs::path& new_path) {

@@ -287,6 +287,9 @@ static void context_regs(void *context,IsaRegs *regs,uintptr_t *rip,int write_ba
     else { regs->rflags=(uint64_t)g[REG_EFL]; *rip=(uintptr_t)g[REG_RIP]; }
 #endif
 }
+#ifdef GOW3_IOS_PLAY
+static struct sigaction previous_memory_action[2];
+#endif
 static void fault(int sig, siginfo_t *info, void *context) {
     if (sig == SIGTRAP && isa_table) {
         /* An int3 ISA site (RIP is past the CC byte); any other trap ends in the report below. */
@@ -310,6 +313,17 @@ static void fault(int sig, siginfo_t *info, void *context) {
         pthread_sigmask(SIG_UNBLOCK, &unblock, NULL);
         siglongjmp(*recover, 1);
     }
+#ifdef GOW3_IOS_PLAY
+    /* Only consume the renderer's tracked guest pages. Preserve the host's
+     * existing fault handling for all other addresses. */
+    const struct sigaction *old=&previous_memory_action[sig==SIGBUS];
+    if (old->sa_handler==SIG_DFL || old->sa_handler==SIG_IGN) {
+        signal(sig,SIG_DFL);
+        raise(sig);
+    } else if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig,info,context);
+    else old->sa_handler(sig);
+    return;
+#endif
     /* The process is terminating: dladdr/snprintf are acceptable here. */
     IsaRegs regs;
     uintptr_t rip;
@@ -783,7 +797,9 @@ int main(int argc, char **argv) {
     mallopt(M_ARENA_MAX,1);
     mallopt(M_MMAP_THRESHOLD,32*1024*1024);
 #endif
+#ifndef GOW3_IOS_PLAY
     if (argc == 2 && !strcmp(argv[1], "--vulkan-only")) return vulkan_smoke();
+#endif
     char missing[128];
     if (argc == 2 && !strcmp(argv[1], "--cpu-features")) {
         if (!cpu_supported(missing, sizeof missing)) return 20;
@@ -887,9 +903,14 @@ int main(int argc, char **argv) {
     }
     (void)timeout_seconds; /* no watchdog on Windows */
 #elif defined(GOW3_IOS)
-    /* UIKit owns the process and its signal handlers. */
     (void)timeout_seconds;
     page_size=(size_t)sysconf(_SC_PAGESIZE);
+#ifdef GOW3_IOS_PLAY
+    struct sigaction sa={.sa_sigaction=fault,.sa_flags=SA_SIGINFO};
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGSEGV,&sa,&previous_memory_action[0]) ||
+        sigaction(SIGBUS,&sa,&previous_memory_action[1])) fail("Cannot track GPU page changes");
+#endif
 #else
     page_size = (size_t)sysconf(_SC_PAGESIZE);
     struct sigaction sa = {0}; sa.sa_sigaction = fault; sa.sa_flags = SA_SIGINFO;
@@ -1026,6 +1047,11 @@ int main(int argc, char **argv) {
         uint64_t sdk=0;
         if (procparam) memcpy(&sdk,image+procparam+16,8); /* procparam: size, magic, count, sdk_version */
         Gow3GpuConfig gpu={title,serial,user_dir ? user_dir : "user",(uint32_t)sdk,attributes,1920,1080};
+#ifdef GOW3_IOS_PLAY
+        gpu.serial="CUSA01740";
+        gpu.width=1280;
+        gpu.height=720;
+#endif
         gpu_enabled=1; /* page tracking starts while the rasterizer registers guest memory */
         if (gow3gpu_init(&gpu)) fail("GPU initialization failed");
         printf("GPU: window and Vulkan presenter ready; SDK 0x%08x, %u HLE symbols\n",(unsigned)sdk,gow3gpu_symbol_count());
@@ -1135,7 +1161,7 @@ int main(int argc, char **argv) {
     runtime_set_report_hook(bbcpu_report);
 #endif
     GuestLaunch launch={segments,ns,nb,procparam,entry,main_tls,native_libc};
-#if defined(__APPLE__) && defined(GOW3_ARM64)
+#if defined(__APPLE__) && defined(GOW3_ARM64) && !defined(GOW3_IOS)
     if (gpu_enabled) {
         /* Cocoa owns the main thread. Module initializers and guest TLS belong to the worker. */
         pthread_t guest;

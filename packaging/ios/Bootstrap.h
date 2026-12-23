@@ -44,6 +44,9 @@ typedef struct {
     int (*drawGuest)(void *context, unsigned target, const G3Draw *draw);
     G3FlipResult (*flip)(void *context, int index);
     int preview;
+#ifdef GOW3_IOS_PLAY
+    int (*present)(void *context, void *texture);
+#endif
 } G3Display;
 
 /* The native runtime owns a process-wide guest registry. Start once on a

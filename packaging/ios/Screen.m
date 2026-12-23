@@ -24,6 +24,12 @@ static void requestDraw(MTKView *view) {
 #endif
 }
 
+#ifdef GOW3_IOS_PLAY
+@interface G3Screen ()
+@property(atomic, strong) id<MTLTexture> gameFrame;
+@end
+#endif
+
 @implementation G3Screen {
     id<MTL4CommandQueue> _queue;
     id<MTLTexture> _texture;
@@ -641,8 +647,53 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
     }
 }
 
+#ifdef GOW3_IOS_PLAY
+// The exported image returns to the game's render queue after this callback.
+// Give the main thread an immutable image that lives through drawable feedback.
+static int presentMetal(void *context, void *texture) {
+    G3Screen *screen = (__bridge G3Screen *)context;
+    id<MTLTexture> image = (__bridge id<MTLTexture>)texture;
+    if (image.device.registryID != screen.device.registryID || image.pixelFormat != MTLPixelFormatBGRA8Unorm ||
+        image.width != 1280 || image.height != 720) return 0;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:image.pixelFormat
+        width:image.width height:image.height mipmapped:NO];
+    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+#if TARGET_OS_OSX
+    desc.storageMode = MTLStorageModeShared;
+#else
+    desc.storageMode = MTLStorageModePrivate;
+#endif
+    id<MTLTexture> frame = [screen.device newTextureWithDescriptor:desc];
+    if (!frame) return 0;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSError *failed = nil;
+    NSError *error = nil;
+    BOOL submitted = [screen renderSource:image target:frame drawable:nil completion:^(NSError *problem) {
+        failed = problem;
+        dispatch_semaphore_signal(done);
+    } error:&error];
+    if (!submitted || dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC)) || failed) {
+        NSLog(@"Metal 4 game pass failed: %@",error ?: failed);
+        return 0;
+    }
+#if TARGET_OS_OSX
+    extern void g3_host_frame(id<MTLTexture>);
+    g3_host_frame(frame);
+#else
+    screen.gameFrame = frame;
+    void (^callback)(BOOL) = screen.frameAvailable;
+    if (callback) dispatch_async(dispatch_get_main_queue(),^{ callback(YES); });
+#endif
+    return 1;
+}
+#endif
+
 - (G3Display)display {
-    return (G3Display){(__bridge void *)self, 1280, 720, resizeOutput, registerTargets, drawGuest, flip, 0};
+    G3Display result = {(__bridge void *)self, 1280, 720, resizeOutput, registerTargets, drawGuest, flip, 0};
+#ifdef GOW3_IOS_PLAY
+    result.present = presentMetal;
+#endif
+    return result;
 }
 
 - (instancetype)init {
@@ -662,8 +713,24 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         if (![names containsObject:entry[@"function"]]) return NO;
     }
     MTKTextureLoader *loader = [[MTKTextureLoader alloc] initWithDevice:_device];
+#ifdef GOW3_IOS_PLAY
+    NSData *cover = assets[@"art"];
+    if (cover.length) {
+        _texture = [loader newTextureWithData:cover options:@{MTKTextureLoaderOptionSRGB:@NO} error:nil];
+    }
+    if (!_texture) {
+        // Some data-only packs omit the cover. Show a neutral launch surface.
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+            width:1 height:1 mipmapped:NO];
+        desc.storageMode = MTLStorageModeShared;
+        _texture = [_device newTextureWithDescriptor:desc];
+        uint32_t color = 0xff0b0b0b;
+        [_texture replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:&color bytesPerRow:4];
+    }
+#else
     _texture = [loader newTextureWithData:assets[@"art"]
                                 options:@{MTKTextureLoaderOptionSRGB:@NO} error:error];
+#endif
     if (!_texture) return NO;
     id<MTLLibrary> screen = library(_device, assets[@"display"], error);
     if (!screen) return NO;
@@ -690,7 +757,16 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
 // the queue returns feedback. Rotation can submit another draw in flight.
 - (BOOL)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
     completion:(void (^)(NSError *))completion error:(NSError **)error {
+#ifdef GOW3_IOS_PLAY
+    id<MTLTexture> source = self.showVideo ? self.gameFrame : _texture;
+#else
     id<MTLTexture> source = self.showVideo ? _video : _texture;
+#endif
+    return [self renderSource:source target:target drawable:drawable completion:completion error:error];
+}
+
+- (BOOL)renderSource:(id<MTLTexture>)source target:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
+    completion:(void (^)(NSError *))completion error:(NSError **)error {
     if (!_pipeline || !source || !target.width || !target.height) return NO;
     float aspect = ((float)target.width / target.height) * (float)source.height / source.width;
     float crop[] = {fminf(1,aspect), fminf(1,1/aspect)};

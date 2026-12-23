@@ -48,7 +48,7 @@ def pin(image):
 def pair(touchnx, game, profile, romfs, shaders, compact_rom=None, *, part=False):
     sys.path.insert(0, str(touchnx))
     from tools.resource_files import dm_entries
-    pins = {"romfs": pin(romfs), "shaders": pin(shaders)}
+    pins = {"romfs": pin(romfs)}
     files = dm_entries(romfs)
     if compact.TABLE in files:
         if not part or compact_rom:
@@ -79,6 +79,14 @@ def pair(touchnx, game, profile, romfs, shaders, compact_rom=None, *, part=False
                 if len(data) != length or data != f.read(length):
                     raise ValueError("Different game data in " + name)
         pins[key] = hashlib.sha256(data).digest()
+    pins.update(shader_pins(touchnx, profile, shaders))
+    return pins
+
+
+def shader_pins(touchnx, profile, shaders):
+    sys.path.insert(0, str(touchnx))
+    from tools.resource_files import dm_entries
+    pins = {"shaders": pin(shaders)}
     graphics = dm_entries(shaders)
     for key, name in SHADERS.items():
         span = graphics["graphics/" + name]
@@ -99,11 +107,14 @@ def pair(touchnx, game, profile, romfs, shaders, compact_rom=None, *, part=False
     return pins
 
 
-def info(part=False):
+def info(part=False, *, play=False):
     scene = {"UISceneConfigurationName": "Main", "UISceneDelegateClassName": "G3Scene"}
-    return dict(CFBundleExecutable="GOW3", CFBundleIdentifier=BUNDLE + (".part" if part else ""), CFBundleName="GOW3",
-                CFBundleDisplayName="战神 III 测试" if part else "战神 III", CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
-                CFBundleShortVersionString="0.1.0", CFBundleVersion="1", CFBundleDevelopmentRegion="zh_CN",
+    suffix = ".play" if play else ".part" if part else ""
+    return dict(CFBundleExecutable="GOW3", CFBundleIdentifier=BUNDLE + suffix, CFBundleName="GOW3",
+                CFBundleDisplayName="战神 III 测试" if part and not play else "战神 III",
+                CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
+                CFBundleShortVersionString="0.2.0" if play else "0.1.0", CFBundleVersion="2" if play else "1",
+                CFBundleDevelopmentRegion="zh_CN",
                 CFBundleSupportedPlatforms=["iPhoneOS"],
                 CFBundleIconFiles=["Icon.png"], UILaunchScreen={}, MinimumOSVersion="26.0",
                 UIDeviceFamily=[1, 2], LSRequiresIPhoneOS=True, UIRequiredDeviceCapabilities=["arm64", "metal"],
@@ -141,15 +152,18 @@ def link(sdk, resources, profile, work, touchnx, jobs):
     return binary
 
 
-def check_target(binary):
+def check_target(binary, *, availability=None):
     require_arm64(binary)
     build = subprocess.check_output(["xcrun", "vtool", "-show-build", binary], text=True)
     fields = [line.split() for line in build.splitlines()]
     if ["platform", "IOS"] not in fields or ["minos", "26.0"] not in fields:
         raise ValueError("Expected an iOS 26 device executable")
     imports = subprocess.check_output(["xcrun", "nm", "-u", binary], text=True)
-    if any(name in imports for name in ("_dlopen", "_dlsym", "_pthread_jit_write_protect_np")):
+    if any(name in imports for name in ("_dlopen", "_pthread_jit_write_protect_np")):
         raise ValueError("Unexpected dynamic code import")
+    if "_dlsym" in imports and (not availability or
+            availability.read_text() != hashlib.sha256(binary.read_bytes()).hexdigest()):
+        raise ValueError("Unexpected dynamic lookup in device binary")
 
 
 def archive(app, release):
@@ -208,16 +222,26 @@ def main():
 
 
 def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact_rom=None,
-              sdk="iphoneos", part=None, preview=False):
+              sdk="iphoneos", part=None, preview=False, play_deps=None):
     configure(work)
-    binary = link(sdk, resources, profile, work, touchnx, jobs)
-    check_target(binary)
+    availability = None
+    if play_deps:
+        import play
+        binary = play.link(sdk, resources, profile, work, touchnx, jobs, play_deps)
+        availability = binary.with_suffix(".availability")
+    else:
+        binary = link(sdk, resources, profile, work, touchnx, jobs)
+    check_target(binary, availability=availability)
     validate_writes((profile / "boot-linked.bin").read_bytes(), profile / "patches.bin")
     rom = part if part else release / "romfs.img"
-    pins = pair(touchnx, game, profile, rom, rom.with_name("shaders.img"), compact_rom, part=bool(part))
-    if part:
-        pins["part"] = True
-        pins["preview"] = preview
+    if play_deps:
+        # Only the static program and Metal libraries belong to this build.
+        # The game volume is interchangeable, including repacked test images.
+        pins = dict(shader_pins(touchnx, profile, rom.with_name("shaders.img")), play=True)
+    else:
+        pins = pair(touchnx, game, profile, rom, rom.with_name("shaders.img"), compact_rom, part=bool(part))
+        if part:
+            pins.update(part=True, preview=preview)
     with tempfile.TemporaryDirectory(dir=work / sdk) as staging:
         app = Path(staging) / "GOW3.app"
         (app / "Game").mkdir(parents=True)
@@ -225,18 +249,21 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         for name in GAME_DATA:
             shutil.copyfile(profile / name, app / "Game" / name)
         (app / "Game/Pair.plist").write_bytes(plistlib.dumps(pins, fmt=plistlib.FMT_BINARY))
-        (app / "Info.plist").write_bytes(plistlib.dumps(info(bool(part)), fmt=plistlib.FMT_BINARY))
+        (app / "Info.plist").write_bytes(plistlib.dumps(info(bool(part), play=bool(play_deps)), fmt=plistlib.FMT_BINARY))
         shutil.copyfile(game / "sce_sys/icon0.png", app / "Icon.png")
         for name in ("Zycore-LICENSE", "Zydis-LICENSE", "bloodborne-recomp-LICENSE", "gow3-LICENSE"):
             shutil.copyfile(resources / "Licenses" / name, app / "Licenses" / name)
         shutil.copyfile(touchnx / "licenses/nxnative.txt", app / "Licenses/nxnative.txt")
         shutil.copyfile(atrac_root() / "LICENSE", app / "Licenses/LibAtrac9-LICENSE")
+        if play_deps:
+            for license_file in play.licenses(play_deps):
+                shutil.copyfile(license_file, app / "Licenses" / (license_file.parent.name + "-" + license_file.name))
         shutil.copyfile(binary, app / "GOW3")
         (app / "GOW3").chmod(0o755)
         # Do not select a development team or install a profile on the user's behalf.
         if subprocess.run(["codesign", "-d", app / "GOW3"], capture_output=True).returncode == 0:
             subprocess.run(["codesign", "--remove-signature", app / "GOW3"], check=True)
-        check_target(app / "GOW3")
+        check_target(app / "GOW3", availability=availability)
         archive(app, release)
     if compact_rom is not None:
         publish_companions(release, compact_rom.parent, work)

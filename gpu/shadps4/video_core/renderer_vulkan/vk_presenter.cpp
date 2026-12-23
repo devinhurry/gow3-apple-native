@@ -57,6 +57,15 @@ extern "C" unsigned Gow3MetalDisplayLinkDesiredRate(unsigned);
 #endif
 
 namespace Vulkan {
+// The iOS presenter shares ordinary images with Metal instead of Vulkan WSI.
+#ifdef GOW3_IOS_PLAY
+static constexpr auto output_layout = vk::ImageLayout::eGeneral;
+static std::atomic<u64> mobile_flips{0};
+extern "C" u64 g3_game_flips() { return mobile_flips.load(); }
+#else
+static constexpr auto output_layout = vk::ImageLayout::ePresentSrcKHR;
+#endif
+
 
 bool CanBlitToSwapchain(const vk::PhysicalDevice physical_device, vk::Format format) {
     const vk::FormatProperties props{physical_device.getFormatProperties(format)};
@@ -1384,7 +1393,7 @@ void Presenter::PresentLoadingFrame() {
     barrier(vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eColorAttachmentOptimal,
             vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eColorAttachmentWrite);
     Gow3Overlay::Render(cmdbuf, swapchain.ImageView(), extent);
-    barrier(vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::ePresentSrcKHR,
+    barrier(vk::ImageLayout::eColorAttachmentOptimal, output_layout,
             vk::AccessFlagBits::eColorAttachmentWrite, {});
     SubmitInfo info{};
     info.AddWait(swapchain.GetImageAcquiredSemaphore());
@@ -1393,7 +1402,9 @@ void Presenter::PresentLoadingFrame() {
     present_scheduler.Flush(info);
     swapchain.AcquisitionConsumed(present_scheduler.GetWorkSemaphore()->Handle(),acquired_tick);
     {
+#ifndef GOW3_IOS_PLAY
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
+#endif
         swapchain.Present();
     }
     // A few frames a second during start-up: waiting keeps semaphores and the swapchain simple.
@@ -1572,7 +1583,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                                          : vk::AccessFlagBits::eNone,
                 .oldLayout = vk::ImageLayout::eTransferDstOptimal,
                 .newLayout = overlay ? vk::ImageLayout::eColorAttachmentOptimal
-                                     : vk::ImageLayout::ePresentSrcKHR,
+                                     : output_layout,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = swapchain_image,
@@ -1598,7 +1609,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                 .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
                 .dstAccessMask = vk::AccessFlagBits::eNone,
                 .oldLayout = vk::ImageLayout::eColorAttachmentOptimal,
-                .newLayout = vk::ImageLayout::ePresentSrcKHR,
+                .newLayout = output_layout,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = swapchain_image,
@@ -1614,7 +1625,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             vk::ImageMemoryBarrier capture_barrier{
                 .srcAccessMask = vk::AccessFlagBits::eMemoryWrite,
                 .dstAccessMask = vk::AccessFlagBits::eTransferRead,
-                .oldLayout = vk::ImageLayout::ePresentSrcKHR,
+                .oldLayout = output_layout,
                 .newLayout = vk::ImageLayout::eTransferSrcOptimal,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -1627,7 +1638,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             capture_barrier.srcAccessMask = vk::AccessFlagBits::eTransferRead;
             capture_barrier.dstAccessMask = {};
             capture_barrier.oldLayout = vk::ImageLayout::eTransferSrcOptimal;
-            capture_barrier.newLayout = vk::ImageLayout::ePresentSrcKHR;
+            capture_barrier.newLayout = output_layout;
             cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
                 vk::PipelineStageFlagBits::eBottomOfPipe, {}, {}, {}, capture_barrier);
         }
@@ -1649,7 +1660,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
 
     // Present to swapchain.
     {
+#ifndef GOW3_IOS_PLAY
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
+#endif
         if (!swapchain.Present(!is_game_frame && is_reusing_frame) && window.GetWidth() != 0 && window.GetHeight() != 0) {
             swapchain.Recreate(window.GetWidth(), window.GetHeight());
         }
@@ -1658,6 +1671,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     free_frame();
     if (!is_reusing_frame && is_game_frame) {
         DebugState.IncFlipFrameNum();
+#ifdef GOW3_IOS_PLAY
+        ++mobile_flips;
+#endif
     }
 }
 

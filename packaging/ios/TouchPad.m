@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "TouchPad.h"
+#import <GameController/GameController.h>
+#include "../../src/runtime_pad_types.h"
+extern void g3_set_pad(uint32_t, uint8_t, uint8_t, uint8_t, uint8_t);
+
+typedef struct {
+    CGPoint center;
+    CGFloat radius;
+    uint32_t button;
+    __unsafe_unretained NSString *title;
+} Key;
+
+@implementation G3TouchPad {
+    Key keys[20];
+    NSUInteger count;
+    NSMutableSet<UITouch *> *contacts;
+    __weak UITouch *sticks[2];
+    CGPoint axes[2];
+    uint32_t pressed;
+    BOOL compact;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        self.multipleTouchEnabled=YES;
+        self.opaque=NO;
+        self.contentMode=UIViewContentModeRedraw;
+        contacts=[NSMutableSet set];
+        NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
+        [center addObserver:self selector:@selector(reset) name:UIApplicationWillResignActiveNotification object:nil];
+        [center addObserver:self selector:@selector(controllerChanged:) name:@"G3PhysicalPadActive" object:nil];
+        [center addObserver:self selector:@selector(controllerChanged:) name:GCControllerDidDisconnectNotification object:nil];
+        [self reset];
+    }
+    return self;
+}
+
+- (void)controllerChanged:(NSNotification *)notice {
+    // A keyboard or Simulator can advertise a controller with no gamepad in use.
+    compact=[notice.name isEqualToString:@"G3PhysicalPadActive"];
+    [self reset];
+}
+
+- (void)reset {
+    [contacts removeAllObjects];
+    sticks[0]=sticks[1]=nil;
+    axes[0]=axes[1]=CGPointZero;
+    pressed=0;
+    g3_set_pad(0,128,128,128,128);
+    [self setNeedsDisplay];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self reset];
+    CGFloat w=self.bounds.size.width, h=self.bounds.size.height;
+    BOOL portrait=h>w;
+    CGFloat area=portrait ? MIN(h*0.52,350) : h;
+    CGFloat s=MIN(1.24, MIN(area/320, w/(portrait ? 370 : 645)));
+    CGFloat top=h-area+28*s, row=h-92*s, side=32*s;
+    CGFloat x=w-97*s, y=row-8*s, gap=53*s;
+    CGFloat left=88*s;
+    count=0;
+#define KEY(X,Y,R,M,T) keys[count++]=(Key){{(X),(Y)},(R)*s,M,@T}
+    KEY(left,row,60,0,"");
+    KEY(portrait ? w*0.5 : x-151*s,portrait ? h-42*s : h-65*s,portrait ? 35 : 46,0,"");
+    KEY(x+gap,y,26,BTN_CIRCLE,"○");
+    KEY(x-gap,y,26,BTN_SQUARE,"□");
+    KEY(x,y-gap,26,BTN_TRIANGLE,"△");
+    KEY(x,y+gap,26,BTN_CROSS,"×");
+    KEY(side,top,23,BTN_L1,"L1");
+    KEY(side+56*s,top,23,BTN_L2,"L2");
+    KEY(w-side,top,23,BTN_R1,"R1");
+    KEY(w-side-56*s,top,23,BTN_R2,"R2");
+    KEY(w*0.5-27*s,top,21,BTN_TOUCHPAD,"▭");
+    KEY(w*0.5+27*s,top,21,BTN_OPTIONS,"☰");
+    KEY(left,top+45*s,19,BTN_UP,"↑");
+    KEY(left,top+118*s,19,BTN_DOWN,"↓");
+    KEY(left-38*s,top+81*s,19,BTN_LEFT,"←");
+    KEY(left+38*s,top+81*s,19,BTN_RIGHT,"→");
+    KEY(left+86*s,top+88*s,20,BTN_L3,"L3");
+    KEY(w-left-(portrait ? 33 : 86)*s,top+88*s,20,BTN_R3,"R3");
+#undef KEY
+}
+
+- (void)updatePad {
+    if (count<2) return;
+    uint8_t values[4]={128,128,128,128};
+    pressed=0;
+    for (unsigned i=0;i<2;i++) {
+        axes[i]=CGPointZero;
+        if (!sticks[i]) continue;
+        CGPoint p=[sticks[i] locationInView:self];
+        CGFloat x=p.x-keys[i].center.x, y=p.y-keys[i].center.y;
+        CGFloat length=MAX(hypot(x,y),keys[i].radius*0.65);
+        axes[i]=CGPointMake(x/length,y/length);
+        values[i*2]=lrint((axes[i].x+1)*127.5);
+        values[i*2+1]=lrint((axes[i].y+1)*127.5);
+    }
+    for (UITouch *touch in contacts) {
+        if (touch==sticks[0] || touch==sticks[1]) continue;
+        CGPoint p=[touch locationInView:self];
+        CGFloat best=CGFLOAT_MAX;
+        uint32_t bit=0;
+        for (unsigned i=2;i<count;++i) {
+            Key k=keys[i];
+            CGFloat d=hypot(p.x-k.center.x,p.y-k.center.y);
+            if (d<=k.radius+7 && d<best) { best=d; bit=k.button; }
+        }
+        pressed|=bit;
+    }
+    g3_set_pad(pressed,values[0],values[1],values[2],values[3]);
+    [self setNeedsDisplay];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    compact=NO;
+    for (UITouch *touch in touches) {
+        [contacts addObject:touch];
+        CGPoint p=[touch locationInView:self];
+        for (unsigned i=0;i<2;i++) {
+            Key k=keys[i];
+            if (!sticks[i] && hypot(p.x-k.center.x,p.y-k.center.y)<=k.radius+5) {
+                sticks[i]=touch;
+                break;
+            }
+        }
+    }
+    [self updatePad];
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self updatePad]; }
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    for (unsigned i=0;i<2;i++) if (sticks[i] && [touches containsObject:sticks[i]]) sticks[i]=nil;
+    [contacts minusSet:touches];
+    [self updatePad];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self touchesEnded:touches withEvent:event];
+}
+
+- (void)drawRect:(CGRect)rect {
+    if (compact) return;
+    for (unsigned i=0;i<count;i++) {
+        Key k=keys[i];
+        CGPoint p=k.center;
+        CGFloat r=k.radius;
+        UIBezierPath *circle=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(p.x-r,p.y-r,r*2,r*2)];
+        BOOL down=(pressed & k.button)!=0;
+        [(down ? [UIColor colorWithRed:0.80 green:0.32 blue:0.13 alpha:0.8] :
+                   [UIColor colorWithWhite:0.02 alpha:0.32]) setFill];
+        [circle fill];
+        [[UIColor colorWithWhite:1 alpha:0.55] setStroke];
+        circle.lineWidth=1.2;
+        [circle stroke];
+        if (i<2) {
+            CGFloat x=p.x+r*axes[i].x*0.55, y=p.y+r*axes[i].y*0.55;
+            [[UIColor colorWithWhite:1 alpha:0.45] setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x-r*0.4,y-r*0.4,r*0.8,r*0.8)] fill];
+        } else {
+            NSDictionary *attrs=@{NSFontAttributeName:[UIFont systemFontOfSize:r*(i<6 ? 1.23 : 0.74)
+                                                                        weight:UIFontWeightSemibold],
+                                   NSForegroundColorAttributeName:[UIColor colorWithWhite:1 alpha:0.9]};
+            CGSize size=[k.title sizeWithAttributes:attrs];
+            [k.title drawAtPoint:CGPointMake(p.x-size.width*0.5,p.y-size.height*0.5) withAttributes:attrs];
+        }
+    }
+}
+@end

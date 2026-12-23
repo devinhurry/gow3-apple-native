@@ -1,0 +1,92 @@
+# CUSA01740 on iOS 26
+
+The play build runs statically recompiled ARM64 code from the local handoff.
+It uses the existing shadPS4 command processor and shader compiler through
+[MoltenVK](https://github.com/KhronosGroup/MoltenVK/releases/tag/v1.4.2).
+Each completed 720p color texture is shared with a
+[Metal 4](https://developer.apple.com/documentation/metal/understanding-the-metal-4-core-api)
+command queue. The final display pass uses the Metal library in `shaders.img`.
+The renderer compiles scene pipelines as needed. Initial loads can stall.
+Frame generation is disabled.
+
+## Run on a registered device
+
+Use iOS 26 or later with Metal 4 and BC texture support. Install the signed
+IPA for your device. Keep the game volume and the matching `shaders.img`
+outside the IPA. Select both in the app or copy them into its Files folder.
+When several game volumes are present, select one from the menu. Restart the
+app to switch packs. Use local files for random access during play.
+
+| Game image | How the app reads it |
+| --- | --- |
+| Full `romfs.img` | Direct reads from `romfs/` |
+| Compact `romfs.img` | On-demand reads through `g3/lzfse.index` |
+| Opening `rom-part.img` | Direct or compressed reads, with a separate save folder for packs containing the executable or module directory |
+
+You may rename game images to any unique `.img` filename except `shaders.img`.
+You can repack assets, including a changed region file, without rebuilding
+the app. The reader checks the container layout, bounds, readable startup
+file and compressed block integrity. It does not compare game data with a
+packaging-time fingerprint. The compiled executable and modules always come
+from the build. Changing program code requires a new build. Use the matching
+Metal library for the selected build.
+
+On CUSA01740, press ○ at brightness, New Game and difficulty. Press × to
+skip the opening. Move with the left stick, strike with □ and △. A physical
+gamepad button hides the overlay. Touch the screen to show it again.
+The supplied opening sample contains only the start of the campaign and
+parts of the cinematics. Full and compact layouts can be exercised with
+repacked opening data. This does not establish full campaign compatibility.
+
+## Build locally
+
+Use an Apple Silicon Mac with macOS 26+, the full Xcode installation and
+Metal toolchain, ARM64 Python 3.12, CMake, Ninja and glslang. The build takes
+its compiler sources from the
+[0.4.22 ARM64 Mac release](https://github.com/xPXavierx/gow3-macos-arm64/releases/tag/v0.4.22)
+and the DMROMFS1 reader and tools from TouchNX revision
+`a8f59d4e36ab41aa421d13a3e6d03f93455bfdcf`. Run from the repository root.
+Adjust these paths for local inputs. Use a fresh build root outside the
+checkout. FFmpeg needs a dependency path without spaces.
+
+```sh
+BASE="$HOME/GOW3-Build"
+IN="$BASE/Handoff"
+APP="$BASE/God of War III.app"
+TN="$HOME/projects/touchnx"
+OUT="$BASE/play"
+DEPS="$BASE/deps"
+
+git submodule update --init --recursive
+python3.12 -B packaging/ios/play_deps.py --deps "$DEPS" --host --jobs 3
+python3.12 -B packaging/ios/part.py --input "$IN" --root "$OUT" \
+  --app "$APP" --touchnx "$TN" --play "$DEPS" --jobs 3 --host --frames 1200
+GOW3_TOUCHNX="$TN" python3.12 -B -m unittest discover -s tests -p 'test_ios_*.py'
+```
+
+Both commands accept `--host`. Omit it in both to build for iOS only. Keep
+`--play` on the packaging command. The default diagnostic stops after a
+textured frame, and `--extended` exercises the separate experimental renderer.
+
+The build checks the ARM64 target, game code, IPA layout and Metal libraries.
+The optional Mac check mounts the images and uses the same mobile renderer.
+Readbacks go to `$OUT/_ios-arm64-build/play-checks/frame-*.png`. The controlled
+exit prints `pending=End of bounded run`. Inspect the frames as well as the
+exit status. The log separates new game frames from Metal outputs and
+generated frames. None of these counters measure an iPhone display.
+
+## Sign locally
+
+The builder writes `$OUT/iOS-Play/GOW3-CUSA01740.ipa` unsigned. The optional
+signer uses an existing local identity and a registered-device profile for
+`org.gow3pc.ios.play`. Set `PROFILE`, `IDENTITY` (the certificate fingerprint)
+and `UDID` to your local values. The signer checks the device and certificate,
+reopens the signed archive and verifies its signature and entitlements.
+
+```sh
+python3.12 -B packaging/ios/sign_play.py --root "$OUT" \
+  --profile "$PROFILE" --identity "$IDENTITY" --device "$UDID"
+```
+
+The signed file is `$OUT/iOS-Play/GOW3-CUSA01740-Device.ipa`. Keep the
+package, game-derived files, save data and provisioning profiles private.
