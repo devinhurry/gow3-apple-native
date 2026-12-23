@@ -101,6 +101,9 @@ static void requestDraw(MTKView *view) {
 #endif
     id<MTLTexture> _targets[16];
     _Atomic(unsigned) _texturedSlots, _renderedSlots;
+    // Presentation callbacks may arrive on different threads.
+    uint64_t _shownTotal, _notShownTotal, _shownWindow, _presentCallbacks;
+    CFTimeInterval _firstShown, _lastShown;
 }
 
 - (void)dealloc {
@@ -1219,6 +1222,35 @@ static int dmaGuest(void *context,G3Dma transfer) {
     return _pipeline != nil;
 }
 
+// The callback reports a real display time, not a GPU completion or a flip.
+// Serialize updates because Metal may deliver presentation callbacks on
+// different threads. A zero time is not a confirmed presentation.
+- (void)recordPresentedTime:(CFTimeInterval)time {
+    @synchronized (self) {
+        ++_presentCallbacks;
+        if (time > 0 && isfinite(time)) {
+            ++_shownTotal;
+            ++_shownWindow;
+            if (!_firstShown || time < _firstShown) _firstShown = time;
+            if (time > _lastShown) _lastShown = time;
+        } else ++_notShownTotal;
+        if (_presentCallbacks == 60) {
+            if (_shownWindow > 1 && _lastShown > _firstShown) {
+                double fps = (_shownWindow - 1) / (_lastShown - _firstShown);
+                NSLog(@"Metal 4 display: %llu presented, %llu not confirmed; last 60 callbacks: %llu presented, %.2f presented FPS",
+                      (unsigned long long)_shownTotal, (unsigned long long)_notShownTotal,
+                      (unsigned long long)_shownWindow, fps);
+            } else {
+                NSLog(@"Metal 4 display: %llu presented, %llu not confirmed; last 60 callbacks: %llu presented, FPS unavailable",
+                      (unsigned long long)_shownTotal, (unsigned long long)_notShownTotal,
+                      (unsigned long long)_shownWindow);
+            }
+            _shownWindow = _presentCallbacks = 0;
+            _firstShown = _lastShown = 0;
+        }
+    }
+}
+
 // Each on-demand draw owns its allocator, bindings and residency set until
 // the queue returns feedback. Rotation can submit another draw in flight.
 - (BOOL)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
@@ -1283,6 +1315,12 @@ static int dmaGuest(void *context,G3Dma transfer) {
     [_queue commit:batch count:1 options:options];
     if (drawable) {
         [_queue signalDrawable:drawable];
+        if (self.showVideo && getenv("G3_METAL_STATS")) {
+            __weak G3Screen *weakSelf = self;
+            [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+                [weakSelf recordPresentedTime:shown.presentedTime];
+            }];
+        }
         [drawable present];
     }
     return YES;
@@ -1302,7 +1340,11 @@ static int dmaGuest(void *context,G3Dma transfer) {
     void (^done)(BOOL) = self.presented;
     self.presented = nil;
     void (^finish)(NSError *) = ^(NSError *error) {
-        if (error) NSLog(@"Metal 4: %@", error);
+        if (error) {
+            NSLog(@"Metal 4 presentation failed: %@", error);
+            g3_submit_failed();
+            gow3_ios_post_stop("Metal 4 presentation failed");
+        }
         if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(!error); });
     };
     NSError *error = nil;
