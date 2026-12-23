@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Compare real Metal 4 replay with synchronous and deferred encoding.
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import "MetalReplay.h"
+#import "QueueOrder.h"
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { Pixels=64, Dispatches=2053, Stride=256, RenderSlots=5 };
+static _Atomic unsigned gStops, gTimedOut, gCompleted[2];
+static id<MTLSharedEvent> gGate;
+static dispatch_source_t gWatchdog;
+
+// This fixture does not use guest addresses or map game memory.
+int runtime_memory_metal_window(uintptr_t address,uint64_t size,uint64_t *physical,uint64_t *capacity) {
+    (void)address; (void)size; (void)physical; (void)capacity;
+    return -1;
+}
+uint64_t runtime_memory_metal_generation(void) { return 2; }
+void gow3_ios_post_stop(const char *reason) {
+    atomic_fetch_add(&gStops,1);
+    fprintf(stderr,"Unexpected replay stop: %s\n",reason ?: "(no reason)");
+}
+
+static void releaseGate(void) {
+    if (gGate) gGate.signaledValue=1;
+    if (gWatchdog) dispatch_source_cancel(gWatchdog);
+}
+#define CHECK(x) do { if (!(x)) { \
+    releaseGate(); fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#x); return NO; \
+} } while (0)
+
+@interface G3RecordCase : NSObject
+@property(nonatomic,strong) G3MetalReplay *replay;
+@property(nonatomic,strong) id<MTL4CommandQueue> queue;
+@property(nonatomic,strong) id<MTLBuffer> inputs, output;
+@property(nonatomic,strong) id<MTLTexture> image, untouched, duplicate;
+@property(nonatomic) uint32_t seed;
+@end
+@implementation G3RecordCase
+@end
+
+static uint32_t valueFor(uint32_t seed,unsigned slot,unsigned pixel) {
+    return seed ^ (0x10000000u*(slot+1)) ^ (0x01010101u*(pixel+1)) ^ (0x11111u*slot);
+}
+static NSUInteger renderOffset(unsigned slot,unsigned pixel) {
+    return ((NSUInteger)slot*Pixels+pixel)*Stride;
+}
+static NSUInteger computeOffset(unsigned index) {
+    return ((NSUInteger)RenderSlots*Pixels+index)*Stride;
+}
+
+static G3RecordCase *makeCase(id<MTLDevice> device,uint32_t seed,BOOL expectRecording) {
+    NSError *error=nil;
+    G3RecordCase *c=[G3RecordCase new];
+    c.seed=seed;
+    c.queue=[device newMTL4CommandQueue];
+    c.replay=[[G3MetalReplay alloc] initWithDevice:device queue:c.queue error:&error];
+    if (!c.queue || !c.replay) {
+        fprintf(stderr,"Replay allocation: %s\n",error.description.UTF8String ?: "unknown error");
+        return nil;
+    }
+    BOOL enabled=[c.replay enableRecording];
+    if (enabled!=expectRecording) {
+        fprintf(stderr,"enableRecording returned %d; expected %d\n",enabled,expectRecording);
+        return nil;
+    }
+    NSUInteger inputSize=((NSUInteger)RenderSlots*Pixels+Dispatches)*Stride;
+    c.inputs=[device newBufferWithLength:inputSize options:MTLResourceStorageModeShared];
+    c.output=[device newBufferWithLength:(NSUInteger)Dispatches*Stride options:MTLResourceStorageModeShared];
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Uint
+                                                                              width:Pixels height:1 mipmapped:NO];
+    d.storageMode=MTLStorageModeShared;
+    d.usage=MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    c.image=[device newTextureWithDescriptor:d];
+    c.untouched=[device newTextureWithDescriptor:d];
+    c.duplicate=[device newTextureWithDescriptor:d];
+    if (!c.duplicate) return nil;
+    if (!c.inputs.contents || !c.output.contents || !c.image || !c.untouched) return nil;
+    memset(c.inputs.contents,0x31,c.inputs.length);
+    memset(c.output.contents,0xcd,c.output.length);
+    for (unsigned slot=0;slot<RenderSlots;slot++) for (unsigned p=0;p<Pixels;p++) {
+        uint32_t v=valueFor(seed,slot,p);
+        memcpy((uint8_t *)c.inputs.contents+renderOffset(slot,p),&v,sizeof(v));
+    }
+    for (unsigned i=0;i<Dispatches;i++) {
+        uint32_t v=i;
+        memcpy((uint8_t *)c.inputs.contents+computeOffset(i),&v,sizeof(v));
+    }
+    uint8_t initial[Pixels*16],guard[Pixels*16];
+    memset(initial,0xcc,sizeof(initial));
+    memset(guard,0x5a,sizeof(guard));
+    MTLRegion region=MTLRegionMake2D(0,0,Pixels,1);
+    [c.image replaceRegion:region mipmapLevel:0 withBytes:initial bytesPerRow:sizeof(initial)];
+    [c.untouched replaceRegion:region mipmapLevel:0 withBytes:guard bytesPerRow:sizeof(guard)];
+    return c;
+}
+
+static BOOL beginCase(G3RecordCase *c) {
+    NSError *error=nil;
+    CHECK([c.replay begin:&error]);
+    CHECK(c.replay.commands && c.replay.residency && c.replay.vertex && c.replay.fragment);
+    CHECK(c.replay.vertex!=c.replay.fragment);
+    [c.replay.residency addAllocation:c.inputs];
+    [c.replay.residency addAllocation:c.output];
+    [c.replay.residency addAllocation:c.image];
+    [c.replay.residency addAllocation:c.untouched];
+    [c.replay.residency addAllocation:c.duplicate];
+    return YES;
+}
+
+static BOOL prepareRender(G3RecordCase *c,id<MTL4RenderCommandEncoder> encoder,
+                          id<MTLRenderPipelineState> pipeline) {
+    CHECK(encoder);
+    orderedRender(encoder);
+    [encoder setRenderPipelineState:pipeline];
+    [encoder setArgumentTable:c.replay.vertex atStages:MTLRenderStageVertex];
+    [encoder setArgumentTable:c.replay.fragment atStages:MTLRenderStageFragment];
+    [encoder setViewport:(MTLViewport){0,0,Pixels,1,0,1}];
+    return YES;
+}
+
+static void oneDraw(G3RecordCase *c,id<MTL4RenderCommandEncoder> encoder,unsigned pixel) {
+    MTLGPUAddress base=c.inputs.gpuAddress;
+    id<MTL4ArgumentTable> vertex=c.replay.vertex,fragment=c.replay.fragment;
+    [vertex setAddress:base+renderOffset(0,pixel) atIndex:0];
+    [vertex setAddress:base+renderOffset(1,pixel) atIndex:3];
+    [fragment setAddress:base+renderOffset(2,pixel) atIndex:0];
+    [fragment setAddress:base+renderOffset(3,pixel) atIndex:3];
+    [fragment setAddress:base+renderOffset(4,pixel) atIndex:25];
+    [encoder setScissorRect:(MTLScissorRect){pixel,0,1,1}];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+}
+
+static BOOL prepareCompute(G3RecordCase *c,id<MTL4ComputeCommandEncoder> encoder,
+                           id<MTLComputePipelineState> pipeline) {
+    CHECK(encoder);
+    orderedCompute(encoder);
+    [c.replay.fragment setTexture:c.image.gpuResourceID atIndex:0];
+    [encoder setComputePipelineState:pipeline];
+    [encoder setArgumentTable:c.replay.fragment];
+    return YES;
+}
+
+static void oneDispatch(G3RecordCase *c,id<MTL4ComputeCommandEncoder> encoder,unsigned i) {
+    [c.replay.fragment setAddress:c.inputs.gpuAddress+computeOffset(i) atIndex:0];
+    [c.replay.fragment setAddress:c.output.gpuAddress+(NSUInteger)i*Stride atIndex:1];
+    if (i&1) [encoder dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];
+    else [encoder dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];
+}
+
+static BOOL readCase(G3RecordCase *c,NSMutableData *snapshot) {
+    uint32_t pixels[Pixels][4];
+    uint8_t guard[Pixels*16],expectedGuard[Pixels*16];
+    MTLRegion region=MTLRegionMake2D(0,0,Pixels,1);
+    [c.image getBytes:pixels bytesPerRow:sizeof(pixels) fromRegion:region mipmapLevel:0];
+    [c.untouched getBytes:guard bytesPerRow:sizeof(guard) fromRegion:region mipmapLevel:0];
+    memset(expectedGuard,0x5a,sizeof(expectedGuard));
+    CHECK(!memcmp(guard,expectedGuard,sizeof(guard)));
+    for (unsigned p=0;p<Pixels;p++) {
+        uint32_t want[]={valueFor(c.seed,0,p)^valueFor(c.seed,1,p),valueFor(c.seed,2,p),
+                         valueFor(c.seed,3,p),valueFor(c.seed,4,p)};
+        if (memcmp(pixels[p],want,sizeof(want))) {
+            fprintf(stderr,"render seed=%08x pixel=%u got=%08x/%08x/%08x/%08x expected=%08x/%08x/%08x/%08x\n",
+                    c.seed,p,pixels[p][0],pixels[p][1],pixels[p][2],pixels[p][3],
+                    want[0],want[1],want[2],want[3]);
+            return NO;
+        }
+    }
+    for (unsigned i=0;i<Dispatches;i++) {
+        unsigned p=i%Pixels;
+        uint32_t v[]={pixels[p][0]^i,pixels[p][1]^(i*3u),pixels[p][2]^~i,pixels[p][3]^0x5a5a5a5au};
+        uint8_t expected[Stride];
+        memset(expected,0xcd,sizeof(expected));
+        memcpy(expected,v,sizeof(v));
+        if (memcmp((const uint8_t *)c.output.contents+(NSUInteger)i*Stride,expected,sizeof(expected))) {
+            fprintf(stderr,"compute mismatch seed=%08x dispatch=%u\n",c.seed,i);
+            return NO;
+        }
+    }
+    uint32_t duplicate[Pixels][4];
+    [c.duplicate getBytes:duplicate bytesPerRow:sizeof(duplicate) fromRegion:region mipmapLevel:0];
+    CHECK(memcmp(pixels,duplicate,sizeof(pixels))==0);
+    [snapshot appendBytes:duplicate length:sizeof(duplicate)];
+    [snapshot appendBytes:pixels length:sizeof(pixels)];
+    [snapshot appendBytes:guard length:sizeof(guard)];
+    [snapshot appendBytes:c.output.contents length:c.output.length];
+    return YES;
+}
+
+static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
+                     id<MTLComputePipelineState> compute,BOOL recording,NSString *outputPath) {
+    NSError *error=nil;
+    G3RecordCase *a=makeCase(device,0x12340000u,recording);
+    // The original recorder admits one producer. A second independent replay
+    // must stay synchronous and must not disturb the first replay's records.
+    G3RecordCase *b=makeCase(device,0x98760000u,NO);
+    gGate=[device newSharedEvent];
+    CHECK(a && b && gGate && render && compute);
+    gWatchdog=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,
+                                      dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0));
+    CHECK(gWatchdog);
+    dispatch_source_set_timer(gWatchdog,dispatch_time(DISPATCH_TIME_NOW,12*NSEC_PER_SEC),
+                              DISPATCH_TIME_FOREVER,0);
+    dispatch_source_set_event_handler(gWatchdog,^{
+        atomic_store(&gTimedOut,1);
+        gGate.signaledValue=1;
+    });
+    dispatch_resume(gWatchdog);
+    [a.queue waitForEvent:gGate value:1];
+    [b.queue waitForEvent:gGate value:1];
+    CHECK(beginCase(a) && beginCase(b));
+
+    // Reuse and then mutate one descriptor before the queued records drain.
+    // Each encoder must use the attachment it was given at creation time.
+    MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
+    pass.colorAttachments[0].texture=a.image;
+    pass.colorAttachments[0].loadAction=MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+    id<MTL4RenderCommandEncoder> ar=[a.replay.commands renderCommandEncoderWithDescriptor:pass];
+    pass.colorAttachments[0].texture=b.image;
+    id<MTL4RenderCommandEncoder> br=[b.replay.commands renderCommandEncoderWithDescriptor:pass];
+    pass.colorAttachments[0].texture=a.untouched;
+    pass.colorAttachments[0].clearColor=MTLClearColorMake(1,0,1,1);
+    CHECK(prepareRender(a,ar,render) && prepareRender(b,br,render));
+    for (unsigned p=0;p<Pixels;p++) { oneDraw(a,ar,p); oneDraw(b,br,p); }
+    [ar endEncoding];
+    [br endEncoding];
+    [a.replay encoded:@[a.inputs,a.image,a.untouched,a.replay.vertex,a.replay.fragment,render]];
+    [b.replay encoded:@[b.inputs,b.image,b.untouched,b.replay.vertex,b.replay.fragment,render]];
+
+    // Real segment boundaries must also drain partial record blocks. They
+    // keep the generation's arena and never publish completion on a cut.
+    id<MTL4CommandBuffer> first=a.replay.commands;
+    [a.replay onCompletion:^BOOL{ atomic_fetch_add(&gCompleted[0],1); return YES; }];
+    [a.replay breakPass:G3Target draws:Pixels];
+    CHECK([a.replay cutAfterEncoder] && a.replay.commands!=first);
+    CHECK(!atomic_load(&gCompleted[0]));
+    id<MTL4CommandBuffer> second=a.replay.commands;
+    for (G3RecordCase *c in @[a,b]) {
+        id<MTL4ComputeCommandEncoder> copy=[c.replay.commands computeCommandEncoder];
+        CHECK(copy);
+        orderedCompute(copy);
+        [copy copyFromTexture:c.image toTexture:c.duplicate];
+        [copy endEncoding];
+        [c.replay encoded:@[c.image,c.duplicate]];
+    }
+    id<MTL4ComputeCommandEncoder> ac=[a.replay.commands computeCommandEncoder];
+    id<MTL4ComputeCommandEncoder> bc=[b.replay.commands computeCommandEncoder];
+    CHECK(prepareCompute(a,ac,compute) && prepareCompute(b,bc,compute));
+    // Three or more records per dispatch guarantee multiple 2048-record block
+    // boundaries, with both queues interleaved and each table rewritten.
+    for (unsigned i=0;i<Dispatches;i++) { oneDispatch(a,ac,i); oneDispatch(b,bc,i); }
+    [ac endEncoding];
+    [bc endEncoding];
+    [a.replay encoded:@[a.inputs,a.output,a.image,a.replay.fragment,compute]];
+    [b.replay encoded:@[b.inputs,b.output,b.image,b.replay.fragment,compute]];
+    // The GPU is still held at the gate. The busy limit suppresses this cut.
+    [a.replay breakPass:G3Target draws:Pixels];
+    CHECK([a.replay cutAfterEncoder] && a.replay.commands==second);
+    [b.replay onCompletion:^BOOL{ atomic_fetch_add(&gCompleted[1],1); return YES; }];
+    CHECK([a.replay submit:NO error:&error]);
+    CHECK([b.replay submit:NO error:&error]);
+    CHECK(!a.replay.commands && !b.replay.commands);
+    CHECK(!atomic_load(&gCompleted[0]) && !atomic_load(&gCompleted[1]));
+    CHECK(((const uint8_t *)a.output.contents)[0]==0xcd && ((const uint8_t *)b.output.contents)[0]==0xcd);
+    CHECK(!atomic_load(&gTimedOut));
+    gGate.signaledValue=1;
+    CHECK([a.replay submit:YES error:&error] && [b.replay submit:YES error:&error]);
+    CHECK(atomic_load(&gCompleted[0])==1 && atomic_load(&gCompleted[1])==1);
+    CHECK(!atomic_load(&gTimedOut) && !atomic_load(&gStops));
+    NSMutableData *snapshot=[NSMutableData data];
+    CHECK(readCase(a,snapshot) && readCase(b,snapshot));
+    CHECK([snapshot writeToFile:outputPath atomically:YES]);
+    releaseGate();
+    printf("PASS: Metal 4 record mode=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",
+           recording,Pixels,Dispatches,(unsigned long)snapshot.length);
+    return YES;
+}
+
+int main(int argc,const char **argv) {
+    @autoreleasepool {
+        if (argc!=4 || (strcmp(argv[3],"0") && strcmp(argv[3],"1"))) return 2;
+        id<MTLDevice> device=MTLCreateSystemDefaultDevice();
+        if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
+            fprintf(stderr,"A Metal 4 device is required\n"); return 77;
+        }
+        NSError *error=nil;
+        id<MTLLibrary> library=[device newLibraryWithURL:[NSURL fileURLWithPath:@(argv[1])] error:&error];
+        id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
+        MTL4LibraryFunctionDescriptor *vertex=[MTL4LibraryFunctionDescriptor new];
+        MTL4LibraryFunctionDescriptor *fragment=[MTL4LibraryFunctionDescriptor new];
+        MTL4LibraryFunctionDescriptor *kernel=[MTL4LibraryFunctionDescriptor new];
+        vertex.library=fragment.library=kernel.library=library;
+        vertex.name=@"record_vertex"; fragment.name=@"record_fragment"; kernel.name=@"record_compute";
+        MTL4RenderPipelineDescriptor *rd=[MTL4RenderPipelineDescriptor new];
+        rd.vertexFunctionDescriptor=vertex; rd.fragmentFunctionDescriptor=fragment;
+        rd.inputPrimitiveTopology=MTLPrimitiveTopologyClassTriangle; rd.rasterSampleCount=1;
+        rd.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA32Uint;
+        id<MTLRenderPipelineState> rp=[compiler newRenderPipelineStateWithDescriptor:rd compilerTaskOptions:nil error:&error];
+        MTL4ComputePipelineDescriptor *cd=[MTL4ComputePipelineDescriptor new];
+        cd.computeFunctionDescriptor=kernel;
+        id<MTLComputePipelineState> cp=[compiler newComputePipelineStateWithDescriptor:cd compilerTaskOptions:nil error:&error];
+        if (!library || !compiler || !rp || !cp) {
+            fprintf(stderr,"Metal 4 pipeline: %s\n",error.description.UTF8String ?: "unknown error");
+            return 1;
+        }
+        return exercise(device,rp,cp,argv[3][0]=='1',@(argv[2])) ? 0 : 1;
+    }
+}

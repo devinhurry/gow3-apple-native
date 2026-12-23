@@ -136,3 +136,38 @@ the Mac guest does not provide for uninstrumented CPU stores.
 blob. The two lines retain the uniform snapshot table limits and slot
 calculation from `ub_snap`. The GNM adapter defines UBQ_MAX as in
 upstream and compares the current bytes while the guest mapping is held.
+
+## Metal 4 recording on macOS
+
+[dm/gfx/nvn/nvn_rec.h](https://github.com/seedds/nxnative/blob/0c679a982d70d043a5d824ca625557f18e237d4c/dm/gfx/nvn/nvn_rec.h)
+at the same commit, blob `a5211970da4a2e3e5b043b174d97a7ad0deeab35`.
+The slices below are byte-exact, with inclusive line numbers.
+
+| File | Lines in nvn_rec.h |
+| --- | --- |
+| rec_types.inc | 86–101, 105–121, 130–131 |
+| rec_exec.inc | 242–243, 245, 249, 273–274 |
+| rec_calls.inc | 277–334, 336–337, 339, 343–346 |
+| rec_worker.inc | 348–350, 352–354, 363–366 |
+| rec_blocks.inc | 369–375, 377–390 |
+| rec_producer.inc | 391–416 |
+| rec_proxy.inc | 444–539, 542–544, 548–553 |
+| rec_execute.inc | 368 |
+
+`MetalRecord.h` assembles the retained-object records, 2,048-call blocks,
+FIFO, worker, pool, drain and Objective-C stand-ins. The worker keeps its
+upstream QoS. The Switch frame deadline and uniform copy thread are absent.
+The Mac adapter caps the pool at 16 blocks, measures encoding CPU and
+producer waits, and checks encoder creation. GNM adds exact-grid dispatch,
+whole-texture copies and ordered residency binding.
+
+Only the main replay owns the single producer. Its two reusable argument
+tables outlive the worker's last call. Short-lived tables keep the upstream
+retaining path. GNM keeps ownership of the actual command buffers and names
+its own residency sets. Both segment and final commits wait for recorded
+Metal calls. The producer still ends and submits the real command buffer
+and signals the ordered timeline. Queue-level merging, held submissions,
+deferred signals, and the NVN commit feedback format are omitted. GNM
+predicates, EOP writes, external VideoOut and per-generation retirement
+depend on those queue boundaries. The runtime never sends a recording
+stand-in to a real queue.

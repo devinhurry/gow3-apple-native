@@ -27,6 +27,10 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 #define g3ProfileEnd(...) ((void)0)
 #endif
 @interface G3MetalReplay : NSObject
+#if TARGET_OS_OSX
+// Before begin, only on the main serial PM4 producer.
+- (BOOL)enableRecording;
+#endif
 @property(nonatomic,readonly) id<MTL4CommandBuffer> commands;
 @property(nonatomic,readonly) id<MTLResidencySet> residency;
 @property(nonatomic,readonly) id<MTL4ArgumentTable> vertex, fragment;

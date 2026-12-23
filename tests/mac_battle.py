@@ -133,6 +133,11 @@ def measurement_is_complete(result, anchor):
     pixels = result.get("pixel_check") or {}
     def covers(frames):
         return bool(expected and len(frames) == len(expected) and set(frames) == expected)
+    recorded = (result.get("encoding") or {}).get("frames", [])
+    if recorded and (result.get("encode_thread") == 0 or not covers(recorded)):
+        return False
+    if result.get("encode_thread") == 1 and not recorded:
+        return False
     return bool(result.get("valid_window") and covers(replay.get("frames", [])) and
                 covers(replay.get("geometry_frames", [])) and replay.get("missing_gpu_feedback_samples") == 0 and
                 result.get("gnm_cpu_ms_per_job") is not None and covers(texture.get("frames", [])) and
@@ -199,6 +204,10 @@ def segment_statistics(lines, expected):
     return {"after_initial_depth": pack(after_depth), "later_boundaries": pack(later)}
 
 
+RECORD = re.compile(r"^Metal 4 record at (\d+): ([\d.]+) calls, ([\d.]+) ms encode CPU, "
+                    r"([\d.]+) ms drain, ([\d.]+) drains, ([\d.]+) backpressure stalls per output")
+
+
 def summarize(lines, anchor=None):
     """Analyze complete intervals inside the selected battle; keep failure scope explicit."""
     lines = list(lines)
@@ -211,6 +220,7 @@ def summarize(lines, anchor=None):
     replay, geometry, textures, cpu = [], [], [], []
     replay_frames, geometry_frames, texture_frames, pixel_full_frames = [], [], [], []
     wait_records = {}
+    recorded = []
     pixel_paths = set()
     previous_host = previous_cpu_frame = None
     host_count = host_seconds = host_drawn = 0.0
@@ -262,6 +272,9 @@ def summarize(lines, anchor=None):
             if n - 59 >= start and n <= end:
                 replay.append(tuple(map(float, m.groups()[1:])))
                 replay_frames.append(n)
+        m = RECORD.search(line)
+        if m and int(m.group(1)) in expected:
+            recorded.append(tuple(map(float, m.groups())))
         m = GEOMETRY.search(line)
         if m and profile_frame - 59 >= start and profile_frame <= end:
             geometry.append((float(m.group(1)), float(m.group(2)), float(m.group(3)), int(m.group(4))))
@@ -333,6 +346,9 @@ def summarize(lines, anchor=None):
                        "windows": len(replay), "frames": replay_frames},
             "result_waits": wait_statistics(wait_records, expected),
             "segment_intervals": segment_statistics(lines, expected),
+            "encoding": {"frames": [int(r[0]) for r in recorded],
+                         **{key: mean(r[i] for r in recorded) for i, key in enumerate((
+                             "calls", "cpu_ms", "drain_ms", "drains", "backpressure_stalls"), 1)}},
             "gnm_cpu_ms_per_job": mean(cpu), "gnm_cpu_windows": len(cpu),
             "sampled_texture_cache": texture, "input_acknowledgements": pads,
             "failures_entire_log": failures, "mobile_result": mobile_result,
@@ -511,6 +527,8 @@ def run(args):
     env = benchmark_environment(user, directory)
     if args.window:
         env['G3_MAC_WINDOW'] = '1'
+    if args.encode_thread is not None:
+        env["DM_NVN_ENC_THREAD"] = str(args.encode_thread)
     if args.cut_busy is not None:
         env['DM_NVN_CUT_BUSY'] = str(args.cut_busy)
     if args.pass_split is not None:
@@ -601,7 +619,9 @@ def run(args):
                 event["reference_frame"] = control.anchor + event["reference_offset"]
                 event["deviation_from_reference"] = event["actual"] - event["reference_frame"]
     result.update({"credits_movie": args.credits_movie, "rom_bytes": rom.stat().st_size, "run_note": args.note,
-                   "gpu_encoder_sample_period": args.gpu_every, "diagnostic": bool(args.gpu_every or args.capture_missing or args.cut_busy is not None or args.pass_split is not None),
+                   "gpu_encoder_sample_period": args.gpu_every, "encode_thread": args.encode_thread,
+                   "diagnostic": bool(args.gpu_every or args.capture_missing or args.cut_busy is not None
+                                      or args.pass_split is not None or args.encode_thread is not None),
                    "capture_missing": args.capture_missing, "single_sample": args.single_sample,
                    "window_requested": args.window, "cut_busy": args.cut_busy, "pass_split": args.pass_split,
                    "process_exit_code": proc.returncode, "controller_failure": reason,
@@ -654,6 +674,8 @@ def main(argv=None):
     live.add_argument("--credits-movie", action="store_true",
                       help="dismiss OPENINGCREDITS.BSF before menu input on images containing the full movie")
     live.add_argument("--note", default="", help="describe this change in the local FPS ledger")
+    live.add_argument("--encode-thread", type=int, choices=(0, 1),
+                      help="override nxnative encoder worker for a same-binary comparison")
     live.add_argument("--gpu-every", type=int, default=0,
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
     live.add_argument("--window", action="store_true",

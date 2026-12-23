@@ -100,6 +100,14 @@ class Reference(unittest.TestCase):
         without_missing_sample = copy.deepcopy(result)
         without_missing_sample["replay"]["missing_gpu_feedback_samples"] = 0
         self.assertTrue(battle.measurement_is_complete(without_missing_sample, 2701))
+        explicit = dict(without_missing_sample, encode_thread=1)
+        self.assertFalse(battle.measurement_is_complete(explicit, 2701))
+        frames = sorted(battle.expected_frames(2701))
+        explicit["encoding"] = {"frames": frames}
+        self.assertTrue(battle.measurement_is_complete(explicit, 2701))
+        self.assertFalse(battle.measurement_is_complete(dict(explicit, encode_thread=0), 2701))
+        explicit["encoding"] = {"frames": frames[1:] + frames[-1:]}
+        self.assertFalse(battle.measurement_is_complete(explicit, 2701))
 
     def test_battle18d_missing_wait_line_is_not_zero(self):
         log = Path("/Volumes/Example/Builds/GOW3-CUSA01740/battle18d/play.log")
@@ -212,6 +220,13 @@ class Inputs(unittest.TestCase):
         self.assertNotIn("DM_NVN_PASS_SPLIT", env)
         self.assertEqual(env["G3_CAPTURE_INTERVAL"], "0")
         self.assertEqual(env["TMPDIR"], "/run")
+
+    def test_encode_thread_observation(self):
+        record = ("Metal 4 record at {}: 31000.0 calls, 3.123 ms encode CPU, 0.90 ms drain, "
+                  "6.0 drains, 0.00 backpressure stalls per output")
+        result = battle.summarize([record.format(n) for n in (3720, 3840, 4440, 4500)], 3101)
+        self.assertEqual(result["encoding"]["frames"], [3840, 4440])
+        self.assertEqual(result["encoding"]["cpu_ms"], 3.123)
 
     def test_pass_split_argument_boundaries_and_default(self):
         base = ["run", "--binary", "/binary", "--rom", "/rom", "--shaders", "/shaders",
@@ -372,6 +387,7 @@ class Inputs(unittest.TestCase):
                     capture = (mode == "no_pixel")
                     single = (mode == "missing_wait")
                     split = {"no_pixel": 64, "missing_profile": 0, "missing_wait": 8192}.get(mode)
+                    worker = {"no_pixel": 0, "missing_pixel": 1}.get(mode)
                     run_dir = root / ("run-" + mode)
                     with mock.patch.dict(battle.os.environ, {"DM_NVN_PASS_SPLIT": "777"}), mock.patch.object(battle.subprocess, "Popen", side_effect=lambda *a, **kw: FakePlay(kw["cwd"], mode)) as popen:
                         with contextlib.redirect_stdout(io.StringIO()):
@@ -380,6 +396,7 @@ class Inputs(unittest.TestCase):
                                               "--bundle", str(root), "--run-dir", str(run_dir), "--timeout", "30",
                                               *(["--capture-missing"] if capture else []),
                                               *(["--single-sample"] if single else []),
+                                              *(["--encode-thread", str(worker)] if worker is not None else []),
                                               *(["--pass-split", str(split)] if split is not None else [])])
                     report = json.loads((run_dir / "summary.json").read_text())
                     self.assertEqual(rc, 0 if mode == "complete" else 1)
@@ -389,7 +406,10 @@ class Inputs(unittest.TestCase):
                     self.assertEqual(report["inputs_skipped"], [])
                     self.assertEqual(popen.call_args.kwargs["env"]["G3_BENCH_NO_AUTO_CAPTURE"], "1")
                     self.assertEqual(popen.call_args.kwargs["env"].get("G3_CAPTURE_MISSING"), "1" if capture else None)
-                    self.assertEqual(report["diagnostic"], capture or split is not None)
+                    self.assertEqual(report["diagnostic"], capture or split is not None or worker is not None)
+                    self.assertEqual(report["encode_thread"], worker)
+                    self.assertEqual(popen.call_args.kwargs["env"].get("DM_NVN_ENC_THREAD"),
+                                     None if worker is None else str(worker))
                     self.assertEqual(report["pass_split"], split)
                     self.assertEqual(popen.call_args.kwargs["env"].get("DM_NVN_PASS_SPLIT"),
                                      None if split is None else str(split))

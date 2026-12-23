@@ -16,6 +16,7 @@
 #include "UploadArena.h"
 #include "VisibilityPool.h"
 #include "GPUProfile.h"
+#include "MetalRecord.h"
 
 // nxnative mirror_readback / mirror_rb_land. The pool keeps the shared
 // pages resident across submissions. A second GPU uses the synchronous
@@ -114,6 +115,8 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     uint64_t g_alloc_frame, g_alloc_shared, g_alloc_shares;
     _Atomic uint64_t _allocatorFrame;
     G3Cut _cut;
+    BOOL _recording;
+    id<MTL4CommandBuffer> _record;
     G3UploadArena _arena;
     G3VisibilityPool _visibilityPool;
     id<MTLBuffer> _zeroVertices;
@@ -226,7 +229,30 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     return f;
 }
 
-- (id<MTL4CommandBuffer>)commands { return _active.commands; }
+#if TARGET_OS_OSX
+- (BOOL)enableRecording {
+    if (_recording) return YES;
+    if (_active || _issued || atomic_exchange(&g3RecordClaimed,true)) return NO;
+    // The imported recorder has one producer. A second replay (including
+    // a separate display queue) continues to use its own real objects.
+    if (!rec_on()) {
+        atomic_store(&g3RecordClaimed,false);
+        return NO;
+    }
+    g3RecStats=_profile;
+    _recording=YES;
+    _vertex=rec_table(_vertex);
+    _fragment=rec_table(_fragment);
+    return YES;
+}
+#endif
+
+- (id<MTL4CommandBuffer>)commands {
+#if TARGET_OS_OSX
+    if (_recording) return _active ? _record : nil;
+#endif
+    return _active.commands;
+}
 - (id<MTLResidencySet>)residency { return _active.residency; }
 - (BOOL)shouldSubmit { return _active.encoders>=EncodersPerSegment; }
 
@@ -329,6 +355,10 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     [_active.commands useResidencySet:_active.residency];
 #if TARGET_OS_OSX
     [_active.commands useResidencySet:_arena.resident];
+    if (_recording) {
+        g_rx_cb=_active.commands;
+        _record=(id)[DmRecCB new];
+    }
 #endif
     return YES;
 }
@@ -426,6 +456,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     G3Flight *f=_active;
     id<MTL4CommandBuffer> next=[_device newCommandBuffer];
     if (!next) return NO;
+    if (_recording && !g3RecordFinish(NULL)) return NO;
     [f.residency commit];
     [_arena.resident commit];
     [f.commands endCommandBuffer];
@@ -452,6 +483,12 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     [next beginCommandBufferWithAllocator:f.allocator];
     [next useResidencySet:f.residency];
     [next useResidencySet:_arena.resident];
+    if (_recording) {
+        // A real cut changes command-buffer identity, a busy skip does not.
+        // Clients may retain the previous handle to distinguish these cases.
+        g_rx_cb=next;
+        _record=(id)[DmRecCB new];
+    }
     return YES;
 }
 #endif
@@ -463,6 +500,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error {
     if (_active) {
         G3Flight *f=_active;
+#if TARGET_OS_OSX
+        if (_recording && !g3RecordFinish(error)) return NO;
+#endif
         _active=nil;
         uint64_t sequence=f.fence;
         G3Timeline *timeline=_timeline;
@@ -563,6 +603,15 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 
 - (void)dealloc {
 #if TARGET_OS_OSX
+    if (_recording) {
+        // Drain before releasing either table, including a failed open pass.
+        rec_drain();
+        if (g_rx_enc) [(id<MTL4CommandEncoder>)g_rx_enc endEncoding];
+        g_rx_enc=nil;
+        g_rx_cb=nil;
+        g3RecFailed=false;
+        atomic_store(&g3RecordClaimed,false);
+    }
     if (_arenaInitialized) pthread_mutex_destroy(&_arena.lock);
 #endif
     g3IndexDestroy(&_index);
@@ -912,9 +961,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     if (!dst.contents) return NO;
     id<MTLBuffer> staged=mrbuf_get(4);
     if (!staged) return NO;
-    [_active.commands useResidencySet:g3Mirrors];
+    [self.commands useResidencySet:g3Mirrors];
     [_active.residency addAllocation:source.parentTexture ?: source];
-    id<MTL4ComputeCommandEncoder> copy=[_active.commands computeCommandEncoder];
+    id<MTL4ComputeCommandEncoder> copy=[self.commands computeCommandEncoder];
     if (!copy) { mrbuf_put(staged); return NO; }
     orderedCompute(copy);
     g3ProfileStart(copy,'B',nil);
@@ -949,6 +998,10 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
                                  "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","compute","segment","longpass"};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
 #if TARGET_OS_OSX
+    if (_recording) printf("Metal 4 record at %u: %.1f calls, %.3f ms encode CPU, %.3f ms drain, %.1f drains, %.2f backpressure stalls per output\n",
+        _frames,atomic_exchange(&g3RecCalls,0)/60.,atomic_exchange(&g3RecCPU,0)/6e7,
+        atomic_exchange(&g3RecWait,0)/6e7,atomic_exchange(&g3RecDrains,0)/60.,
+        atomic_exchange(&g3RecStalls,0)/60.);
     uint64_t nullInputs=atomic_exchange(&_zeroBinds,0);
     if (nullInputs) printf("Metal 4 null vertex inputs at %u: %.1f bindings, %.3f MiB reused per output\n",
          _frames,nullInputs/60.,atomic_exchange(&_zeroBytes,0)/(60.*1048576.));

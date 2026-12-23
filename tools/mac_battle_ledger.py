@@ -211,7 +211,7 @@ def comparable_key(data):
     if (data.get("measurement_complete") is not True or data.get("run_ok") is not True or
             data.get("diagnostic") is not False or data.get("gpu_encoder_sample_period") != 0 or
             data.get("capture_missing") is not False or data.get("cut_busy") is not None or
-            data.get("pass_split") is not None):
+            data.get("pass_split") is not None or data.get("encode_thread") is not None):
         return None
     if not all(condition_known(data, key, kind) for key, _, kind in CONDITIONS):
         return None
@@ -299,7 +299,7 @@ def quick_rows(records):
                   data.get("diagnostic") is True or
                   (type(data.get("gpu_encoder_sample_period")) is int and data["gpu_encoder_sample_period"] > 0) or
                   data.get("capture_missing") is True or data.get("cut_busy") is not None or
-                  data.get("pass_split") is not None):
+                  data.get("pass_split") is not None or data.get("encode_thread") is not None):
             # An unclassifiable valid run might have been the actual previous match.
             previous.clear()
         result.append((name, data, delta, None))
@@ -321,6 +321,10 @@ def scan_output_sizes(path):
 
 def conditions(data):
     lines = [f"{label} {condition(data, key, kind)}" for key, label, kind in CONDITIONS]
+    if "encode_thread" in data:
+        lines.append("独立编码线程设置 " + condition(data, "encode_thread", "optional"))
+        if get(data, "encoding", "frames"):
+            lines.append("独立编码线程已运行")
     paths = get(data, "pixel_check", "paths")
     lines.append("像素校验 " + (escape("、".join(paths)) if isinstance(paths, list) and paths and
                              all(isinstance(path, str) for path in paths) else "未记录"))

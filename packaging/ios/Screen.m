@@ -1466,6 +1466,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _replay=[[G3MetalReplay alloc] initWithDevice:_device queue:_queue error:error];
     if (!_replay) return NO;
 #if TARGET_OS_OSX && defined(GOW3_IOS_PLAY)
+    [_replay enableRecording];
     const char *windowMode=getenv("G3_MAC_WINDOW");
     if (windowMode && !strcmp(windowMode,"1")) {
         _displayRing=[G3PresentRing new];
