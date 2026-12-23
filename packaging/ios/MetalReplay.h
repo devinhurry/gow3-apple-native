@@ -35,6 +35,10 @@ typedef NS_ENUM(unsigned,G3Reason) {
 - (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)valid:(id)key;
+#if TARGET_OS_OSX
+- (id<MTLTexture>)sampled:(NSData *)key;
+- (void)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes;
+#endif
 - (void)forget:(id)key;
 - (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes;

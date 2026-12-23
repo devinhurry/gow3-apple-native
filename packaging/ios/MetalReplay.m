@@ -4,6 +4,11 @@
 #include <stdatomic.h>
 #import <sys/mman.h>
 #import <time.h>
+#if TARGET_OS_OSX
+// Keep the reference policy as one C translation unit in both the Mac
+// replay and its stand-alone Metal tests.
+#include "third_party/ps4-native-mac/ps4_gnm_membudget.c"
+#endif
 
 extern int runtime_memory_metal_window(uintptr_t address, uint64_t size,
                                       uint64_t *physical, uint64_t *capacity);
@@ -33,6 +38,10 @@ extern uint64_t runtime_memory_metal_generation(void);
 @public
     G3Span span;
     uint64_t generation;
+#if TARGET_OS_OSX
+    id<MTLTexture> __strong sampled;
+    uint64_t last_ns, alloc_bytes;
+#endif
 }
 @end
 @implementation G3Region
@@ -53,6 +62,16 @@ extern uint64_t runtime_memory_metal_generation(void);
     NSMutableDictionary<id,G3Region *> *_regions;
     NSMutableDictionary<NSNumber *,G3Window *> *_windows;
     uint64_t _wired;
+#if TARGET_OS_OSX
+    ps4_gpumem_policy _memoryPolicy;
+    ps4_gpumem_budget_state _pressure;
+    ps4_gpumem_purge_state _purge;
+    ps4_texcache_policy _texturePolicy;
+    uint64_t _useTime, _lastSweep;
+    _Atomic uint64_t _textureBytes, _hits, _misses, _stale, _evicted, _untracked, _uploads;
+    NSMutableData *_evictItems;
+    NSMutableArray<NSData *> *_evictKeys;
+#endif
     uint64_t _issued, _retired;
     BOOL _profile;
     _Atomic uint64_t _gpu, _wait, _commits, _passes, _copied, _shared;
@@ -70,6 +89,13 @@ extern uint64_t runtime_memory_metal_generation(void);
     _windows=[NSMutableDictionary dictionary];
     _regions=[NSMutableDictionary dictionary];
     _profile=getenv("G3_METAL_STATS")!=NULL;
+#if TARGET_OS_OSX
+    ps4_gpumem_policy_init(&_memoryPolicy,ps4_gpumem_mem_total(),getenv("PS4_GNM_GPU_BUDGET_PCT"),
+                           getenv("PS4_GNM_GPU_BUDGET_MB"),getenv("PS4_GNM_GPU_WINDOW_IDLE_S"));
+    ps4_texcache_policy_init(&_texturePolicy,&_memoryPolicy,getenv("PS4_GNM_TEX_CACHE_MB"),getenv("PS4_GNM_TEX_KEEP_MS"));
+    _evictItems=[NSMutableData data];
+    _evictKeys=[NSMutableArray array];
+#endif
     MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
     layout.maxBufferBindCount=29;
     layout.maxTextureBindCount=12;
@@ -121,6 +147,9 @@ extern uint64_t runtime_memory_metal_generation(void);
     if (_issued-_retired==FlightCount && ![self retire:error]) return NO;
     _active=_slots[_issued%FlightCount];
     _active.fence=_issued+1;
+#if TARGET_OS_OSX
+    _useTime=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#endif
     _active.page=_active.offset=_active.encoders=0;
     [_active.commands beginCommandBufferWithAllocator:_active.allocator];
     [_active.commands useResidencySet:_active.residency];
@@ -171,6 +200,9 @@ extern uint64_t runtime_memory_metal_generation(void);
         [_queue commit:batch count:1 options:options];
         [_queue signalEvent:timeline.signal value:sequence];
         ++_issued;
+#if TARGET_OS_OSX
+        if (_useTime-_lastSweep>=100000000ull) [self evictSampled];
+#endif
         if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[reason]; }
     }
     if (_profile && wait && _timeline.done<_issued) ++_waitResult;
@@ -205,6 +237,9 @@ extern uint64_t runtime_memory_metal_generation(void);
 - (void)forget:(id)key {
     G3Region *r=_regions[key];
     if (!r) return;
+#if TARGET_OS_OSX
+    if (r->sampled) _textureBytes-=r->alloc_bytes;
+#endif
     g3IndexUpdate(&_index,&r->span,0);
     [_regions removeObjectForKey:key];
 }
@@ -224,8 +259,8 @@ extern uint64_t runtime_memory_metal_generation(void);
     _regions[key]=r;
     return YES;
 }
-- (BOOL)valid:(id)key {
-    G3Region *r=_regions[key];
+- (BOOL)valid:(id)key { return [self validRegion:_regions[key]]; }
+- (BOOL)validRegion:(G3Region *)r {
     if (!r || r->span.version) return NO;
     uint64_t generation=runtime_memory_metal_generation();
     if (r->generation!=generation || (generation&1)) {
@@ -237,6 +272,62 @@ extern uint64_t runtime_memory_metal_generation(void);
     r->span.lastRead=_issued+1;
     return YES;
 }
+#if TARGET_OS_OSX
+// The GNM encoder is the only owner of _regions. Track the uploaded copy
+// in the same physical index as DMA and surface aliases. This keeps the
+// invalidation check and the cache hit down to one dictionary lookup.
+- (id<MTLTexture>)sampled:(NSData *)key {
+    G3Region *r=_regions[key];
+    if (r && r->sampled && [self validRegion:r]) {
+        r->last_ns=_useTime;
+        if (_profile) ++_hits;
+        return r->sampled;
+    }
+    if (_profile) {
+        ++_misses;
+        if (r) ++_stale;
+    }
+    return nil;
+}
+- (void)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes {
+    if (_profile) _uploads+=bytes;
+    if (![self track:key kind:G3ImageRange address:address bytes:bytes]) {
+        if (_profile) ++_untracked;
+        return;
+    }
+    G3Region *r=_regions[key];
+    r->last_ns=_useTime;
+    r->sampled=image;
+    r->alloc_bytes=image.allocatedSize;
+    _textureBytes+=r->alloc_bytes;
+}
+
+// PS4 Native TextureCache::EvictSampled, adapted to the existing ObjC
+// resource index. Keep GPU-owned surfaces separate. Flight resources
+// hold independent strong references until their own command retires.
+- (void)evictSampled {
+    _lastSweep=_useTime;
+    uint64_t charged=_device.currentAllocatedSize;
+    ps4_gpumem_budget_update(&_pressure,&_memoryPolicy,charged);
+    int purge=ps4_gpumem_purge_due(&_purge,_pressure.over,charged);
+    if (!ps4_texcache_evict_due(&_texturePolicy,_textureBytes,purge)) return;
+    _evictItems.length=_regions.count*sizeof(ps4_texcache_item);
+    ps4_texcache_item *items=_evictItems.mutableBytes;
+    uint64_t count=0,total=0,freed=0;
+    for (id key in _regions) {
+        G3Region *r=_regions[key];
+        if (!r->sampled) continue;
+        items[count]=(ps4_texcache_item){r->last_ns,r->span.lastRead,r->alloc_bytes,count};
+        [_evictKeys addObject:key];
+        ++count;
+        total+=r->alloc_bytes;
+    }
+    uint64_t n=ps4_texcache_select(items,count,total,&_texturePolicy,purge,_useTime,_timeline.done,&freed);
+    for (uint64_t i=0;i<n;++i) [self forget:_evictKeys[items[i].id]];
+    [_evictKeys removeAllObjects];
+    if (_profile) _evicted+=n;
+}
+#endif
 - (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes {
     uint64_t lo,capacity;
     if (runtime_memory_metal_window(address,bytes,&lo,&capacity)<0) return NO;
@@ -320,6 +411,12 @@ extern uint64_t runtime_memory_metal_generation(void);
     static const char *labels[]={"target","dispatch","upload","hazard","readback","query","submit","present",
                                  "barrier","capacity","fullscreen","label","predicate","memory"};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
+#if TARGET_OS_OSX
+    printf("Metal 4 sampled textures at %u: %.1f hits, %.1f uploads (%.2f MiB), %.1f stale, %.1f untracked, %.1f evictions per output, %.1f MiB cached\n",
+        _frames,atomic_exchange(&_hits,0)/60.,atomic_exchange(&_misses,0)/60.,
+        atomic_exchange(&_uploads,0)/(60.*1048576.),atomic_exchange(&_stale,0)/60.,
+        atomic_exchange(&_untracked,0)/60.,atomic_exchange(&_evicted,0)/60.,_textureBytes/1048576.);
+#endif
     char line[1024];
     size_t n=snprintf(line,sizeof(line),
         "Metal 4 geometry %.1f draws, %.1f folded clears, waits slot=%.1f result=%.1f, missing GPU samples=%llu. Breaks/commits per output",

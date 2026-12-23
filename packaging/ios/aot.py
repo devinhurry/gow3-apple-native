@@ -42,10 +42,15 @@ def build_objects(profile, resources, work, sdk, jobs):
     if len(sources) < 2 or sources[0].name != "recomp.c":
         raise ValueError("Missing local guest C sources in " + str(src))
     include = resources / "Recompiler/include"
-    destination = work / sdk / "aot"
+    # Keep the baseline objects available for repeatable Mac comparisons.
+    # Preserve the recompiler's strict floating point and aliasing assumptions.
+    level = os.getenv("G3_MAC_AOT_OPT", "3") if sdk == "macosx" else "1"
+    if level not in ("1", "2", "3"):
+        raise ValueError("G3_MAC_AOT_OPT must be 1, 2 or 3")
+    destination = work / sdk / ("aot" if level == "1" else "aot-O"+level)
     destination.mkdir(parents=True, exist_ok=True)
     flags = [tool(sdk, "-f", "clang"), "-target", SDKS[sdk],
-             "-isysroot", tool(sdk, "--show-sdk-path"), "-std=gnu11", "-O1",
+             "-isysroot", tool(sdk, "--show-sdk-path"), "-std=gnu11", "-O"+level,
              "-fno-strict-aliasing", "-ffp-contract=off", "-fvisibility=hidden",
              "-I" + str(include / "src"), "-I" + str(include / "decoder")]
     inputs = hashlib.sha256(json.dumps(flags).encode())

@@ -81,7 +81,9 @@ static void requestDraw(MTKView *view) {
     NSSet<NSString *> *_supplementNames;
     NSDictionary<NSString *,NSString *> *_variants;
     id<MTLComputePipelineState> _gamma, _ambient, _volume, _transfer, _unbound;
+#if !TARGET_OS_OSX
     NSCache<NSData *,id<MTLTexture>> *_materialImages;
+#endif
     NSMutableDictionary<NSData *,id<MTLSamplerState>> *_materialSamplers;
     NSDictionary<NSString *,NSData *> *_recipes, *_catalog;
     id<MTL4Compiler> _compiler;
@@ -1178,8 +1180,10 @@ static int dmaGuest(void *context,G3Dma transfer) {
         g3_submit_failed();
         gow3_ios_post_stop("Metal 4 queue feedback error");
     };
+#if !TARGET_OS_OSX
     _materialImages = [NSCache new];
     _materialImages.totalCostLimit=192u*1024*1024;
+#endif
     _depthStates = [NSMutableDictionary dictionary];
     _materialSamplers = [NSMutableDictionary dictionary];
     NSData *supplementData=nil;

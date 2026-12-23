@@ -24,7 +24,7 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
     from tools.resource_files import dm_entries
     meta = dm_entries(shaders)["graphics/guest.json"]
     known = {p["sha256"]: p["function"] for p in json.loads(b"".join(meta.chunks()))["programs"]}
-    supplement = compile_extra(work, "iphoneos", jobs, cache, known)
+    supplement = compile_extra(work, sdk, jobs, cache, known)
     native = runtime(resources, work, sdk, touchnx, jobs, playback=ff)
     aot = build_objects(profile, resources, work, sdk, jobs)
     frameworks = ["Foundation", "Metal", "MetalKit", "MetalFX", "GameController", "CoreHaptics", "AudioToolbox",

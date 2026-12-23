@@ -129,8 +129,13 @@
     BOOL tiled2D=(tile==10 || tile==14) && (t[3]>>28)==9 && fmt==10 && !(t[3]&0xff000);
     if ((!tiled2D && tile!=13) || (num!=0 && num!=9)) return nil;
     NSData *key=[NSData dataWithBytes:t length:32];
+#if TARGET_OS_OSX
+    id<MTLTexture> image=[_replay sampled:key];
+    if (image) return image;
+#else
     id<MTLTexture> image=[_materialImages objectForKey:key];
     if (image && [_replay valid:key]) return image;
+#endif
     uintptr_t begin=address;
     BOOL srgb=num==9;
     unsigned bytes,block=1;
@@ -200,8 +205,12 @@
         }
         w=MAX(1,w>>1); h=MAX(1,h>>1); pitch=MAX(w,pitch>>1);
     }
+#if TARGET_OS_OSX
+    [_replay cacheSampled:image key:key address:begin bytes:address-begin];
+#else
     if ([_replay track:key kind:G3ImageRange address:begin bytes:address-begin])
         [_materialImages setObject:image forKey:key cost:image.allocatedSize];
+#endif
     return image;
 }
 
