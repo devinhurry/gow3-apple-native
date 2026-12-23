@@ -25,15 +25,17 @@ TARGETS = {"macosx": ("arm64-apple-macos26.0", "MACOS", "play-test"),
            "iphoneos": ("arm64-apple-ios26.0", "IOS", "play-linked")}
 COMMON = ("Screen.m", "MetalReplay.m", "Timeline.m", "MetalPipelines.m", "MetalArchive.m",
           "Submit.c", "runtime_memory.c")
-INCLUDES = {"Screen.m": ("Geometry.inc", "BindingPlan.h", "Material.inc")}
+INCLUDES = {"Screen.m": ("Geometry.inc", "BindingPlan.h", "Material.inc",
+                        "TextureOwnership.inc", "TextureUsage.h", "TextureUpgrade.h")}
 REPLAY = ("-[G3MetalReplay submit:reason:error:]", "-[G3MetalReplay enableRecording]",
           "-[G3MetalReplay visibilityBufferFrom:]", "-[G3MetalReplay waitPredicate:needsSeal:error:]",
           "-[G3MetalReplay zeroVertexRange:]", "-[G3MetalReplay cacheSampled:key:address:bytes:generation:]",
+          "-[G3MetalReplay storedTextureTarget:owner:]", "-[G3MetalReplay consumePostedWrites]",
           "-[G3Timeline early:]", "-[G3Timeline feedback:error:]")
 BACKEND = ("-[G3Screen drawGuest:slot:error:]", "-[G3MetalPipelines pipelineForKey:descriptor:error:]",
            "-[G3MetalPipelines computeForKey:descriptor:error:]",
            "_runtime_memory_dma", "_runtime_memory_metal_snapshot", "_runtime_memory_metal_matches",
-           "_runtime_memory_write_backing_runs")
+           "_runtime_memory_write_backing_runs", "_runtime_memory_write_backing_tracked")
 # Inline descriptor routines need not survive optimization as symbols.
 PREPROCESS = {"Screen.m": ("g3BindingStagePlan(", "g3Layout("),
               "MetalReplay.m": ("enableRecording", "beginShared")}

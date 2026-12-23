@@ -100,10 +100,14 @@ class RealSDKReceipt(unittest.TestCase):
             ios = root / guard.IOS
             ios.mkdir(parents=True)
             screen = ios / "Screen.m"
-            screen.write_text('#include "BindingPlan.h"\n#include "Geometry.inc"\n#include "Material.inc"\n')
+            screen.write_text('#include "BindingPlan.h"\n#include "Geometry.inc"\n#include "Material.inc"\n'
+                              '#include "TextureOwnership.inc"\n#include "TextureUpgrade.h"\n')
             (ios/"BindingPlan.h").write_text("int g3BindingStagePlan(void) { return 3; }\n")
             (ios/"Geometry.inc").write_text("int g3Layout(void) { return 5; }\n")
             (ios/"Material.inc").write_text("int material(void) { return 7; }\n")
+            (ios/"TextureOwnership.inc").write_text("int owner(void) { return 1; }\n")
+            (ios/"TextureUpgrade.h").write_text('#include "TextureUsage.h"\n')
+            (ios/"TextureUsage.h").write_text("int usage(void) { return 1; }\n")
             tracked = {str(p.relative_to(root)) for p in ios.glob("*")}
             before = {}
             for sdk in guard.TARGETS:
@@ -115,6 +119,13 @@ class RealSDKReceipt(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"target mismatch"):
                     guard.audit_object(root,wrong,obj,tracked)
             self.assertEqual(before["macosx"]["owned"],before["iphoneos"]["owned"])
+            (ios/"TextureUpgrade.h").write_text("")
+            obj = root / "iphoneos" / "Screen.m.o"
+            compile_object([*compiler("iphoneos"), "-DGOW3_IOS_PLAY=1"],screen,obj)
+            with self.assertRaisesRegex(ValueError, "Missing compiler dependency: Screen.m: TextureUsage.h"):
+                guard.audit_object(root,"iphoneos",obj,tracked)
+            (ios/"TextureUpgrade.h").write_text('#include "TextureUsage.h"\n')
+            compile_object([*compiler("iphoneos"), "-DGOW3_IOS_PLAY=1"],screen,obj)
             (ios/"Geometry.inc").write_text("int removed(void) { return 7; }\n")
             obj = root / "iphoneos" / "Screen.m.o"
             with self.assertRaisesRegex(ValueError,"Stale compiler input"):

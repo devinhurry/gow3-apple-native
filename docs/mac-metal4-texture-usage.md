@@ -1,8 +1,32 @@
 # Mac Metal 4 texture usage experiment
 
-Local, independently disabled experiment based on main `af7384b` (plan-only
-child of `9e35026`). Full CUSA01740 on M2 mini. Do not publish the diagnostic
-app, game inputs, outputs, or generated shaders. iPhone behavior is unchanged.
+The original experiment used full CUSA01740 on an M2 mini at `af7384b`.
+Keep diagnostic apps, game inputs, outputs and generated shaders private.
+
+## Shared Metal 4 integration
+
+The follow-up at `0cb09bd` is integrated with the shared Apple core at
+`89df1a5`. Both targets use the same texture ownership and descriptor code.
+`legacy` remains the default. Select `exact-color` or `adaptive` explicitly
+for experiments. The previous eight Mac runs (ABBA and BAAB, 720p 2×)
+measured 56.124 → 58.618 different images/s and median GPU feedback of
+16.300 → 14.626 ms/output on a 30 Hz display. Those measurements apply
+only to that earlier binary. The older results below are historical.
+
+Replay records the physical destination inside each label store's mapping
+lock. The GNM worker consumes ordered write notifications before reusing
+an owner. A different guest mapping changing during interrupt delivery
+must leave unrelated surfaces intact. Noncontiguous backing or a notification
+overflow invalidates conservatively. Render and depth stores invalidate
+overlapping owners, including derived resolve sources.
+
+Run `test_mac_texture_owner`, `test_mac_window`, `test_ios_event_stop`
+and the flight retirement tests before a battle. A shutdown that interrupts
+a pending flip wait suspends the DCB. A timeout, a failed write or an invalid
+wait still fails the run. Capture and compare the two linked SDK builds with
+`tools/audit_shared_metal_core.py` to verify the compiler inputs and symbols.
+Device gameplay, a change of default and sustained 60 FPS each require
+their own evidence.
 
 ## Scope and mode controls
 
