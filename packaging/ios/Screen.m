@@ -9,7 +9,7 @@
 #include "NxTiming.h"
 #import "MetalReplay.h"
 #import "PostArguments.h"
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
 #include "UniformSnapshot.h"
 #endif
 #import "MetalPipelines.h"
@@ -149,9 +149,14 @@ typedef struct {
     G3MetalReplay *_replay;
     G3MetalPipelines *_pipelineCache;
     NSMapTable *_bindingPlans;
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
     G3Uniforms _uniform;
     unsigned _profileJobs;
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+    BOOL _testUniformSnapshots;
+    unsigned _testReadbackOutputs, _testReadbackCount[3];
+    uint64_t _testReadbackNs[3];
 #endif
     nvn_hmap _depthStates;
     id<MTL4CommandQueue> _queue;
@@ -587,6 +592,13 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         atomic_fetch_add_explicit(&_renderedFrames,1,memory_order_release);
     }
 #ifdef G3_IOS_FIRST_BATTLE
+    if (!(++_testReadbackOutputs%60)) {
+        g3_mobile_log("first-battle-videoout-readback outputs=%u clear_count=%u copy_count=%u textured_draw_count=%u clear_ns=%llu copy_ns=%llu textured_draw_ns=%llu",
+            _testReadbackOutputs,_testReadbackCount[0],_testReadbackCount[1],_testReadbackCount[2],
+            (unsigned long long)_testReadbackNs[0],(unsigned long long)_testReadbackNs[1],(unsigned long long)_testReadbackNs[2]);
+        memset(_testReadbackCount,0,sizeof(_testReadbackCount));
+        memset(_testReadbackNs,0,sizeof(_testReadbackNs));
+    }
     g3FirstBattleDidFlip(rendered,(unsigned)target.width,(unsigned)target.height);
 #endif
 #endif
@@ -1366,7 +1378,15 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
              !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3]));
         if (readback ? ![self drain:error] : ![_replay submit:NO reason:G3Present error:error]) return NO;
 #else
+#ifdef G3_IOS_FIRST_BATTLE
+        unsigned readbackKind=draw->texture ? (draw->vertex_count ? 2u : 1u) : 0u;
+        uint64_t readbackStart=g3NxNow();
+#endif
         if (![self drain:error]) return NO;
+#ifdef G3_IOS_FIRST_BATTLE
+        _testReadbackCount[readbackKind]++;
+        _testReadbackNs[readbackKind]+=g3NxNow()-readbackStart;
+#endif
 #endif
         _renderedSlots |= 1u<<slot;
         if (draw->texture || draw->vertex_count) _texturedSlots |= 1u<<slot;
@@ -1463,6 +1483,14 @@ static int finishGeometry(void *context,int wait) {
                     screen->_profileJobs,u->hits/60.,u->misses/60.,u->avoided/62914560.);
                 u->hits=u->misses=u->avoided=0;
             }
+        }
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        if (ok && wait==G3_SEAL && screen->_testUniformSnapshots && !(++screen->_profileJobs%60)) {
+            G3Uniforms *u=&screen->_uniform;
+            g3_mobile_log("first-battle-nx-uniform-snapshot jobs=%u hits=%llu misses=%llu avoided_bytes=%llu",
+                screen->_profileJobs,(unsigned long long)u->hits,(unsigned long long)u->misses,(unsigned long long)u->avoided);
+            u->hits=u->misses=u->avoided=0;
         }
 #endif
         if (!ok) {
@@ -1566,6 +1594,10 @@ static int dmaGuest(void *context,G3Dma transfer) {
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {
     if (!_queue) return NO;
     _catalog = _recipes = assets[@"recipes"];
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+    _testUniformSnapshots=[NSProcessInfo.processInfo.arguments containsObject:@"--g3-first-battle-nx-ub-snap-v1"];
+    g3_mobile_log("first-battle-nx-uniform-snapshot enabled=%u",(unsigned)_testUniformSnapshots);
+#endif
     _guest = library(_device, assets[@"library"], error);
 #ifdef G3_IOS_FIRST_BATTLE
     // Both the compact ROM directory and signed iOS guest metadata were

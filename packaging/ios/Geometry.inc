@@ -276,7 +276,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
 }
 #include "BindingPlan.h"
 
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
 // nxnative ub_snap, limited to small, reflected read-only uniforms. GNM
 // has no CPU dirtiness guarantee, so check every input byte on each hit.
 // Tail padding is immutable and was zeroed by snapshot:bytes: on the miss.
@@ -324,12 +324,12 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     G3Range buffers[12]={};
     unsigned byteCount[12]={};
     NSUInteger minLength[12]={};
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
     uint32_t unsafeSlots=0;
 #endif
     for (NSUInteger k=0;k<count;k++) {
         const G3BindingOp *op=ops+k;
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
         // Reflection may lose constness for a SPIRV-Cross alias. Never
         // share its backing across draws unless the compiler confirms it.
         if (op->used && op->type==MTLBindingTypeBuffer && op->access!=MTLBindingAccessReadOnly &&
@@ -366,8 +366,12 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         if (d[1]>>31) return g3BindError(stage,__LINE__,i);
         // The compiled constant alias may be larger than this draw's
         // descriptor. Zero the tail and keep the guest bounds for SSBO reads.
-#if TARGET_OS_OSX
-        if (!(unsafeSlots&(1u<<i)) && MAX(size,minLength[i])<=G3UniformMax) {
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
+        if (
+#if TARGET_OS_IOS
+            _testUniformSnapshots &&
+#endif
+            !(unsafeSlots&(1u<<i)) && MAX(size,minLength[i])<=G3UniformMax) {
             buffers[i]=[self uniform:address bytes:size need:MAX(size,minLength[i])];
         } else
 #endif
@@ -764,8 +768,11 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
     G3Pass *batch=_pass;
     if (!batch) {
         batch=[G3Pass new];
-#if TARGET_OS_OSX
-        g3UniformBegin(&_uniform);
+#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
+#if TARGET_OS_IOS
+        if (_testUniformSnapshots)
+#endif
+            g3UniformBegin(&_uniform);
 #endif
         batch->splits=splits;
         batch.objects=[NSMutableArray array];
