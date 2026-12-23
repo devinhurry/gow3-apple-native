@@ -13,6 +13,7 @@
 #include <pthread.h>
 #include "SegmentPolicy.h"
 #include "UploadArena.h"
+#include "VisibilityPool.h"
 #include "GPUProfile.h"
 
 // nxnative mirror_readback / mirror_rb_land. The pool keeps the shared
@@ -113,6 +114,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _Atomic uint64_t _allocatorFrame;
     G3Cut _cut;
     G3UploadArena _arena;
+    G3VisibilityPool _visibilityPool;
     BOOL _arenaInitialized;
     id<MTLSharedEvent> _progress;
     uint64_t _committed;
@@ -159,6 +161,8 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _arena.device=device;
     _arena.resident=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
     if (!_arena.resident) return nil;
+    _visibilityPool.device=device;
+    _visibilityPool.resident=_arena.resident;
     if (getenv("DM_NVN_GPUPROF") && !g3ProfileDevice) {
         g3ProfileDevice=device;
         g_ev=_timeline.signal;
@@ -309,6 +313,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _arena.fence=_active.fence;
     g3Arena=&_arena;
     g3ArenaBegin();
+    g3VisBegin(&_visibilityPool);
     g3Arena=NULL;
     _cut=(G3Cut){.open=1};
     _useTime=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -460,6 +465,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         uint64_t fence=sequence;
 #include "third_party/nxnative/dm/gfx/nvn/allocator_seal.inc"
         g3ArenaCommit(sequence);
+        g3VisSeal(&_visibilityPool,sequence);
         g3Arena=NULL;
         [_arena.resident commit];
 #endif
@@ -770,6 +776,16 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
                (uint64_t)_allocatorFrame,producer>_issued,_issued+!!_active-producer,_cut.draws,_active.encoders);
     if (producer>_issued) { *seal=YES; return YES; }
     return [self waitResult:producer reason:G3Predicate error:error];
+}
+- (id<MTLBuffer>)visibilityBufferFrom:(unsigned *)first {
+    if (!_active || !first) return nil;
+    _visibilityPool.done=_timeline.done;
+    return g3VisBuffer(&_visibilityPool,first,_active.residency,_active.objects);
+}
+- (BOOL)consumeVisibility:(unsigned)slots {
+    if (!_active || !_visibilityPool.buf || slots>VIS_SLOTS-_visibilityPool.used) return NO;
+    _visibilityPool.used+=slots;
+    return YES;
 }
 - (BOOL)sealVisibility:(NSError **)error {
     // Keep partial counts in the ordered post stream. A later predicate can

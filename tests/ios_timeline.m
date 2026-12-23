@@ -590,6 +590,149 @@ static BOOL predicateRemap(id<MTLDevice> device) {
     return YES;
 }
 
+@interface G3VisibilityWatchdog : NSObject {
+@public
+    _Atomic unsigned fired;
+}
+@end
+@implementation G3VisibilityWatchdog
+@end
+
+static BOOL visibilityBytes(id<MTLBuffer> buffer, uint8_t expected) {
+    if (!buffer.contents) return NO;
+    const uint8_t *bytes=buffer.contents;
+    for (NSUInteger i=0;i<buffer.length;i++) if (bytes[i]!=expected) return NO;
+    return YES;
+}
+
+static BOOL visibilityPool(id<MTLDevice> device, id<MTLComputePipelineState> pipeline) {
+    enum { Slots=8192, Bytes=Slots*sizeof(uint64_t) };
+    NSError *error=nil;
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    id<MTL4CommandQueue> otherQueue=[device newMTL4CommandQueue];
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+    G3MetalReplay *r=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
+    G3MetalReplay *other=[[G3MetalReplay alloc] initWithDevice:device queue:otherQueue error:&error];
+    id<MTLBuffer> source=[device newBufferWithLength:Bytes options:MTLResourceStorageModeShared];
+    id<MTLBuffer> output=[device newBufferWithLength:Bytes options:MTLResourceStorageModeShared];
+    id<MTLBuffer> thirdOutput=[device newBufferWithLength:Bytes options:MTLResourceStorageModeShared];
+    id<MTLBuffer> otherOutput=[device newBufferWithLength:Bytes options:MTLResourceStorageModeShared];
+    G3VisibilityWatchdog *watch=[G3VisibilityWatchdog new];
+    dispatch_source_t timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,
+        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0));
+    CHECK(queue && otherQueue && gate && r && other && source && output && thirdOutput && otherOutput && watch && timer);
+    dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC),DISPATCH_TIME_FOREVER,0);
+    dispatch_source_set_event_handler(timer,^{
+        @synchronized(gate) { atomic_store(&watch->fired,1); gate.signaledValue=3; }
+    });
+    dispatch_resume(timer);
+#define POOL_CHECK(expr) do { \
+    if (!(expr)) { \
+        gate.signaledValue=3; \
+        dispatch_source_cancel(timer); \
+        fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); \
+        return NO; \
+    } \
+} while (0)
+    memset(source.contents,0xa7,Bytes);
+    memset(output.contents,0,Bytes);
+    memset(thirdOutput.contents,0,Bytes);
+    memset(otherOutput.contents,0,Bytes);
+    uint64_t *counter=(uint64_t *)(viewA+0x60000);
+    uintptr_t query=(uintptr_t)viewB+0x60000;
+    memset(counter,0,128);
+    unsigned first=UINT32_MAX;
+    POOL_CHECK(![r visibilityBufferFrom:&first] && ![r consumeVisibility:1]);
+    POOL_CHECK(![other visibilityBufferFrom:&first] && ![other consumeVisibility:1]);
+
+    [queue waitForEvent:gate value:1];
+    POOL_CHECK([r begin:&error]);
+    id<MTLBuffer> initial=[r visibilityBufferFrom:&first];
+    POOL_CHECK(initial && initial.contents && initial.length==Bytes && first==0);
+    POOL_CHECK([r consumeVisibility:192]);
+    first=UINT32_MAX;
+    POOL_CHECK([r visibilityBufferFrom:&first]==initial && first==192);
+    POOL_CHECK(![r consumeVisibility:Slots-192+1]);
+    first=UINT32_MAX;
+    POOL_CHECK([r visibilityBufferFrom:&first]==initial && first==192);
+    POOL_CHECK([r consumeVisibility:Slots-192]);
+    first=UINT32_MAX;
+    id<MTLBuffer> overflow=[r visibilityBufferFrom:&first];
+    POOL_CHECK(overflow && overflow!=initial && overflow.contents && overflow.length==Bytes && first==0);
+    POOL_CHECK([r consumeVisibility:1]);
+
+    // The first buffer is genuinely written by the GPU, but remains gated
+    // while later submissions acquire their own query buffers.
+    memset(initial.contents,0x6d,Bytes);
+    [r.residency addAllocation:source];
+    [r.residency addAllocation:initial];
+    POOL_CHECK(encodeCopy(r,device,pipeline,source.gpuAddress,initial.gpuAddress,Bytes));
+    POOL_CHECK([r visibility:initial from:0 count:0 event:query]);
+    POOL_CHECK([r submit:NO error:&error]);
+    POOL_CHECK(![r visibilityBufferFrom:&first] && ![r consumeVisibility:1]);
+
+    // Gate 2 leaves the second submission pending even after the first
+    // has completed, so only the first buffer may be recycled.
+    [queue waitForEvent:gate value:2];
+    POOL_CHECK([r begin:&error]);
+    first=UINT32_MAX;
+    id<MTLBuffer> second=[r visibilityBufferFrom:&first];
+    POOL_CHECK(second && second!=initial && second!=overflow && second.length==Bytes && first==0);
+    memset(second.contents,0x29,Bytes);
+    POOL_CHECK([r consumeVisibility:1]);
+    [r.residency addAllocation:second];
+    [r.residency addAllocation:output];
+    POOL_CHECK(encodeCopy(r,device,pipeline,second.gpuAddress,output.gpuAddress,Bytes));
+    POOL_CHECK([r submit:NO error:&error]);
+
+    [otherQueue waitForEvent:gate value:3];
+    POOL_CHECK([other begin:&error]);
+    first=UINT32_MAX;
+    id<MTLBuffer> independent=[other visibilityBufferFrom:&first];
+    POOL_CHECK(independent && independent!=initial && independent!=overflow && independent!=second &&
+               independent.length==Bytes && first==0);
+    memset(independent.contents,0xc3,Bytes);
+    POOL_CHECK([other consumeVisibility:1]);
+    [other.residency addAllocation:independent];
+    [other.residency addAllocation:otherOutput];
+    POOL_CHECK(encodeCopy(other,device,pipeline,independent.gpuAddress,otherOutput.gpuAddress,Bytes));
+    POOL_CHECK([other submit:NO error:&error]);
+    POOL_CHECK(![other visibilityBufferFrom:&first] && ![other consumeVisibility:1]);
+    POOL_CHECK(!atomic_load(&watch->fired) && visibilityBytes(initial,0x6d) &&
+               visibilityBytes(second,0x29) && visibilityBytes(independent,0xc3));
+    POOL_CHECK(visibilityBytes(output,0) && visibilityBytes(otherOutput,0) &&
+               !__atomic_load_n(counter,__ATOMIC_ACQUIRE));
+
+    @synchronized(gate) { if (!atomic_load(&watch->fired)) gate.signaledValue=1; }
+    POOL_CHECK(!atomic_load(&watch->fired));
+    BOOL seal=YES;
+    POOL_CHECK([r waitPredicate:query needsSeal:&seal error:&error] && !seal);
+    POOL_CHECK(!atomic_load(&watch->fired) && __atomic_load_n(counter,__ATOMIC_ACQUIRE)==(1ull<<63));
+    POOL_CHECK(visibilityBytes(initial,0xa7) && visibilityBytes(second,0x29) &&
+               visibilityBytes(independent,0xc3) && visibilityBytes(output,0));
+
+    POOL_CHECK([r begin:&error]);
+    first=UINT32_MAX;
+    id<MTLBuffer> recycled=[r visibilityBufferFrom:&first];
+    POOL_CHECK(recycled==initial && first==0 && visibilityBytes(recycled,0));
+    POOL_CHECK(visibilityBytes(second,0x29) && visibilityBytes(independent,0xc3));
+    memset(recycled.contents,0x32,Bytes);
+    POOL_CHECK([r consumeVisibility:1]);
+    [r.residency addAllocation:recycled];
+    [r.residency addAllocation:thirdOutput];
+    POOL_CHECK(encodeCopy(r,device,pipeline,recycled.gpuAddress,thirdOutput.gpuAddress,Bytes));
+    POOL_CHECK([r submit:NO error:&error]);
+    POOL_CHECK(![r visibilityBufferFrom:&first] && ![r consumeVisibility:1]);
+    gate.signaledValue=3;
+    POOL_CHECK([r submit:YES error:&error] && [other submit:YES error:&error]);
+    POOL_CHECK(!atomic_load(&watch->fired) && visibilityBytes(output,0x29) &&
+               visibilityBytes(thirdOutput,0x32) && visibilityBytes(otherOutput,0xc3));
+    dispatch_source_cancel(timer);
+#undef POOL_CHECK
+    puts("GPU visibility pool: slot bounds, gated reuse, zeroing and queue isolation verified");
+    return YES;
+}
+
 // Hold a real Metal 4 command buffer, retarget the guest VA while the GPU
 // is stopped, then check the completion writes to the original physical page.
 // The next action models the EOP that makes that write observable.
@@ -964,7 +1107,8 @@ int main(int argc, const char **argv) {
             !replayAliases(device, pipeline) || !replayLifetime(device, pipeline)) return 1;
 #if TARGET_OS_OSX
         if (!exposurePost(device) || !segmentLifetime(device,pipeline) ||
-            !predicateOrder(device,pipeline) || !predicateRemap(device)) return 1;
+            !predicateOrder(device,pipeline) || !predicateRemap(device) ||
+            !visibilityPool(device,pipeline)) return 1;
 #endif
         if (atomic_load(&stopCalls)) return 1;
         munmap(viewA, ViewBytes);

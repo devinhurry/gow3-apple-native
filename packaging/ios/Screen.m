@@ -61,7 +61,7 @@ static void requestDraw(MTKView *view) {
 // a PM4 synchronization point. Retain everything referenced by GPU address.
 @interface G3Pass : NSObject {
 @public
-    unsigned counted,splits;
+    unsigned counted,splits,visibilityStart,visibilityCount;
     BOOL skipSplit;
     BOOL cleared, discardDepth;
 }
@@ -1225,10 +1225,10 @@ static int queryGuest(void *context,uintptr_t address,int predicate) {
         NSError *error=nil;
         if (![replay begin:&error]) return 0;
         G3Pass *pass=screen->_pass;
-        unsigned first=pass.visibility ? pass->counted : 0;
-        unsigned end=pass.visibility ? pass.draws : 0;
+        unsigned first=pass.visibility ? pass->visibilityStart+pass->counted : 0;
+        unsigned end=pass.visibility ? pass->visibilityStart+pass.draws : 0;
         if (![replay visibility:pass.visibility from:first count:end-first event:address]) return 0;
-        if (pass.visibility) pass->counted=end;
+        if (pass.visibility) pass->counted=pass.draws;
         return 1;
     }
 }

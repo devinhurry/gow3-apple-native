@@ -352,8 +352,11 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 
     // A query can span multiple passes or submissions. Add only the tail
     // not already attached to a ZPASS event in this encoder.
+#if TARGET_OS_OSX
+    if (batch.visibility && ![_replay consumeVisibility:batch.draws]) return NO;
+#endif
     if (batch.visibility && batch.draws>batch->counted &&
-        ![_replay visibility:batch.visibility from:batch->counted
+        ![_replay visibility:batch.visibility from:batch->visibilityStart+batch->counted
             count:batch.draws-batch->counted event:0]) return NO;
     [_replay encoded:batch.objects];
 #if TARGET_OS_OSX
@@ -540,7 +543,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         if (_pass.base!=base || _pass.secondary!=secondary || _pass.depth!=depth ||
             _pass.format!=format || _pass.format2!=second.pixelFormat || _pass.stencil!=stencil) reason=G3Target;
         // The only fixed per-draw storage is the visibility query array.
-        else if (_pass.visibility && _pass.draws>=192) reason=G3Capacity;
+        else if (_pass.visibility && _pass.draws>=_pass->visibilityCount) reason=G3Capacity;
         else if (!!draw->samples_passed!=!!_pass.visibility) reason=G3Query;
         else if (feedback || g3NeedsResolve(&vertex,_resolved,_twoSampleSurfaces) ||
                  g3NeedsResolve(&fragment,_resolved,_twoSampleSurfaces)) reason=G3Hazard;
@@ -681,13 +684,18 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         }
         MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
         if (draw->samples_passed) {
+#if TARGET_OS_OSX
+            id<MTLBuffer> visibility=[_replay visibilityBufferFrom:&batch->visibilityStart];
+#else
             id<MTLBuffer> visibility=[_device newBufferWithLength:192*8 options:MTLResourceStorageModeShared];
-            batch.visibility=visibility;
             if (visibility) {
                 [objects addObject:visibility];
                 [set addAllocation:visibility];
             }
-            if (!visibility) return g3DrawError(draw,__LINE__);
+#endif
+            if (!visibility || visibility.length/8<=batch->visibilityStart) return g3DrawError(draw,__LINE__);
+            batch.visibility=visibility;
+            batch->visibilityCount=(unsigned)(visibility.length/8)-batch->visibilityStart;
             pass.visibilityResultBuffer=visibility;
         }
         pass.colorAttachments[0].texture=target;
@@ -726,7 +734,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     id<MTL4RenderCommandEncoder> encoder=batch.encoder;
     g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric);
     if (draw->samples_passed) {
-        enc_r_visibility(encoder,MTLVisibilityResultModeCounting,batch.draws*8);
+        enc_r_visibility(encoder,MTLVisibilityResultModeCounting,(batch->visibilityStart+batch.draws)*8);
     }
     MTLPrimitiveType primitive=draw->strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;
     if (ib.contents) [encoder drawIndexedPrimitives:primitive indexCount:draw->index_count
