@@ -26,6 +26,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #ifdef __APPLE__
+#include <TargetConditionals.h>
 #include <mach/mach.h>
 #ifndef GOW3_IOS
 #include <mach/mach_vm.h>
@@ -1097,17 +1098,82 @@ int runtime_memory_dma(uintptr_t dst, uintptr_t src, uint32_t size,void *opaque,
     return valid;
 }
 
+#if defined(__APPLE__) && TARGET_OS_OSX
+/* Address-to-pool cache adapted from nxnative's pc_get/pc_put in
+ * dm/gfx/nvn/nvn_mtl.m. It retains only validated address translations,
+ * not a Metal buffer or a pointer into the mutable VMA table. */
+enum { METAL_CACHE_BITS=8, METAL_CACHE_RECENT=8 };
+typedef struct {
+    uintptr_t lo, hi;
+    uint64_t physical, capacity;
+    int fd;
+} MetalTranslation;
+static __thread struct {
+    uint64_t generation;
+    unsigned next;
+    MetalTranslation recent[METAL_CACHE_RECENT], page[1u<<METAL_CACHE_BITS];
+} metal_cache;
+
+static unsigned metal_cache_slot(uintptr_t address) {
+    return (unsigned)(((uint64_t)(address>>12)*UINT64_C(0x9e3779b97f4a7c15))>>(64-METAL_CACHE_BITS));
+}
+static int metal_cache_fits(const MetalTranslation *entry,uintptr_t address,uint64_t size) {
+    return entry->hi && address>=entry->lo && address<entry->hi && size<=entry->hi-address;
+}
+static int metal_cache_get(uintptr_t address,uint64_t size,uint64_t *physical,uint64_t *capacity) {
+    uint64_t generation=__atomic_load_n(&table_generation,__ATOMIC_ACQUIRE);
+    if ((generation&1) || metal_cache.generation!=generation) return -1;
+    MetalTranslation *entry=&metal_cache.page[metal_cache_slot(address)];
+    if (!metal_cache_fits(entry,address,size)) {
+        const MetalTranslation *found=NULL;
+        for (unsigned i=0;i<METAL_CACHE_RECENT;++i)
+            if (metal_cache_fits(&metal_cache.recent[i],address,size)) { found=&metal_cache.recent[i]; break; }
+        if (!found) return -1;
+        *entry=*found;
+    }
+    /* A writer may have started while the entry was being examined. */
+    if (__atomic_load_n(&table_generation,__ATOMIC_ACQUIRE)!=generation) return -1;
+    *physical=entry->physical+(address-entry->lo);
+    *capacity=entry->capacity;
+    return entry->fd;
+}
+/* Caller holds the region-table read lock (or the writer's exclusive lock). */
+static void metal_cache_put(uint64_t generation,MetalTranslation entry,uintptr_t address) {
+    if (generation&1) return;
+    if (metal_cache.generation!=generation) {
+        memset(metal_cache.recent,0,sizeof(metal_cache.recent));
+        memset(metal_cache.page,0,sizeof(metal_cache.page));
+        metal_cache.generation=generation;
+        metal_cache.next=0;
+    }
+    metal_cache.page[metal_cache_slot(address)]=entry;
+    metal_cache.recent[metal_cache.next++%METAL_CACHE_RECENT]=entry;
+}
+#endif
+
 // Return a borrowed descriptor for the lifetime of this runtime. Only a
 // physically contiguous range can be bound through one Metal window.
-// Check the current mapping under the same lock used by remove/protect.
+// Check misses under the remove/protect lock; cached translations use its
+// even generation and are invalidated by every table mutation.
 int runtime_memory_metal_window(uintptr_t address, uint64_t size,
                                 uint64_t *physical, uint64_t *capacity) {
     if (!address || !size || size>UINTPTR_MAX-address) return -1;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    int cache_enabled=!(__atomic_load_n(&runtime_disabled_optimizations,__ATOMIC_ACQUIRE)&1);
+    if (cache_enabled) {
+        int cached=metal_cache_get(address,size,physical,capacity);
+        if (cached>=0) return cached;
+    }
+#endif
     read_lock();
     int fd=-1;
     uint64_t start=0;
     uintptr_t end=address+size;
     size_t i=vma_index(address);
+#if defined(__APPLE__) && TARGET_OS_OSX
+    size_t first=i;
+    uint64_t generation=__atomic_load_n(&table_generation,__ATOMIC_RELAXED);
+#endif
     for (uintptr_t at=address;at<end;++i) {
         if (i>=vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED ||
             !(host_prot(vmas[i].prot)&PROT_READ)) break;
@@ -1119,6 +1185,20 @@ int runtime_memory_metal_window(uintptr_t address, uint64_t size,
             *physical=start;
             *capacity=POOL_SIZE+FLEX_SPAN;
             fd=pool_fd;
+#if defined(__APPLE__) && TARGET_OS_OSX
+            if (fd>=0 && cache_enabled) {
+                MetalTranslation entry={address,end,start,*capacity,fd};
+                /* A single readable VMA can be reused beyond this request.
+                 * A cross-VMA request caches only the span actually checked. */
+                Vma *v=&vmas[first];
+                if (i==first && v->phys<=*capacity) {
+                    uint64_t available=*capacity-v->phys;
+                    uintptr_t hi=available<v->end-v->start ? v->start+available : v->end;
+                    if (hi>=end) entry=(MetalTranslation){v->start,hi,v->phys,*capacity,fd};
+                }
+                metal_cache_put(generation,entry,address);
+            }
+#endif
         }
     }
     read_unlock();

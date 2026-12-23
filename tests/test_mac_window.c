@@ -1,0 +1,217 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Exercise the real Metal-window resolver with controlled VMA changes. */
+#undef NDEBUG
+#include "../src/runtime_memory.c"
+#include <assert.h>
+#include <sched.h>
+#include <stdatomic.h>
+
+int32_t *runtime_errno(void) { abort(); }
+uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *name) {
+    (void)table; (void)count; (void)name; abort();
+}
+_Noreturn void gow3_ios_stop(const char *reason) { fprintf(stderr,"unexpected stop: %s\n",reason); abort(); }
+void gow3_ios_post_stop(const char *reason) { fprintf(stderr,"unexpected stop: %s\n",reason); abort(); }
+
+static const uintptr_t base=UINT64_C(0x4000000000);
+static const uintptr_t alias=UINT64_C(0x4000100000);
+static const uintptr_t edge=UINT64_C(0x4000200000);
+static uint64_t total(void) { return POOL_SIZE+FLEX_SPAN; }
+
+static int backing(void) {
+    char name[]="/tmp/g3-window-XXXXXX";
+    int fd=mkstemp(name);
+    assert(fd>=0);
+    assert(!unlink(name));
+    assert(!ftruncate(fd,(off_t)total()));
+    return fd;
+}
+static void insert(size_t i,uintptr_t lo,uintptr_t hi,int kind,int prot,uint64_t physical) {
+    assert(!vma_insert(i,(Vma){lo,hi,kind,prot,0,physical}));
+}
+static void fixture(void) {
+    int fd=backing();
+    write_lock();
+    pool_fd=fd;
+    insert(0,base,base+2*PAGE,KIND_DIRECT,3,2*PAGE);
+    insert(1,base+2*PAGE,base+3*PAGE,KIND_DIRECT,1,4*PAGE);
+    insert(2,base+3*PAGE,base+4*PAGE,KIND_DIRECT,1,10*PAGE);
+    insert(3,base+5*PAGE,base+6*PAGE,KIND_RESERVED,0,0);
+    insert(4,alias,alias+2*PAGE,KIND_DIRECT,3,2*PAGE);
+    insert(5,edge,edge+2*PAGE,KIND_DIRECT,1,total()-PAGE);
+    write_unlock();
+}
+static int resolve(uintptr_t address,uint64_t size,uint64_t expected) {
+    uint64_t physical=UINT64_MAX,capacity=0;
+    int fd=runtime_memory_metal_window(address,size,&physical,&capacity);
+    assert(fd>=0 && physical==expected && capacity==total());
+    return fd;
+}
+static void rejected(uintptr_t address,uint64_t size) {
+    uint64_t physical=UINT64_MAX,capacity=UINT64_MAX;
+    assert(runtime_memory_metal_window(address,size,&physical,&capacity)<0);
+}
+static int cached(uintptr_t address,uint64_t size,uint64_t expected) {
+    uint64_t physical=UINT64_MAX,capacity=0;
+    int fd=metal_cache_get(address,size,&physical,&capacity);
+    if (fd>=0) assert(physical==expected && capacity==total());
+    return fd;
+}
+
+static void basic(void) {
+    int fd=resolve(base+128,1024,2*PAGE+128);
+    /* The whole validated VMA may serve later vertex channels. */
+    assert(cached(base+PAGE,1024,3*PAGE)==fd);
+    assert(resolve(base+PAGE,1024,3*PAGE)==fd);
+    assert(resolve(alias+128,1024,2*PAGE+128)==fd); /* VA alias */
+
+    /* Physically contiguous adjacent VMAs may cross; only the checked span
+     * is cached as a multi-VMA entry. */
+    uintptr_t cross=base+2*PAGE-64;
+    assert(resolve(cross,128,4*PAGE-64)==fd);
+    assert(cached(cross,128,4*PAGE-64)==fd);
+    assert(cached(cross,129,0)<0);
+    rejected(base+3*PAGE-64,128); /* adjacent but discontinuous physical pages */
+    rejected(base+4*PAGE,1);      /* hole */
+    rejected(base+5*PAGE,1);      /* reserved */
+    rejected(0,1);
+    rejected(base,0);
+    rejected(UINTPTR_MAX-3,8);
+
+    /* A VMA extending beyond the backing must not enlarge the cached span. */
+    assert(resolve(edge+PAGE-32,32,total()-32)==fd);
+    assert(cached(edge+PAGE-32,33,0)<0);
+    rejected(edge+PAGE-32,33);
+    rejected(edge+PAGE,1);
+}
+
+static void generation(void) {
+    int fd=resolve(base+32,128,2*PAGE+32);
+    uint64_t old=runtime_memory_metal_generation();
+    write_lock();
+    vmas[0].phys=7*PAGE;
+    /* An exclusive owner is already inside a write generation: it must
+     * bypass the cache without recursively locking or publishing an entry. */
+    assert(runtime_memory_metal_generation()&1);
+    assert(cached(base+32,128,0)<0);
+    assert(resolve(base+32,128,7*PAGE+32)==fd);
+    assert(cached(base+32,128,0)<0);
+    write_unlock();
+    assert(runtime_memory_metal_generation()>old);
+    assert(resolve(base+32,128,7*PAGE+32)==fd);
+    assert(cached(base+32,128,7*PAGE+32)==fd);
+    /* The existing region-cache diagnostic switch also disables this cache. */
+    __atomic_store_n(&runtime_disabled_optimizations,1,__ATOMIC_RELEASE);
+    write_lock(); vmas[0].phys=8*PAGE; write_unlock();
+    assert(resolve(base+32,128,8*PAGE+32)==fd);
+    assert(cached(base+32,128,0)<0);
+    __atomic_store_n(&runtime_disabled_optimizations,0,__ATOMIC_RELEASE);
+    assert(resolve(base+32,128,8*PAGE+32)==fd);
+    assert(cached(base+32,128,8*PAGE+32)==fd);
+    write_lock(); vmas[0].prot=0; write_unlock();
+    rejected(base+32,128); /* protection invalidates the entry */
+    write_lock(); vmas[0].prot=2; write_unlock(); /* write implies read on host */
+    assert(resolve(base+32,128,8*PAGE+32)==fd);
+    write_lock(); vma_erase(0,1); write_unlock();
+    rejected(base+32,128);
+    assert(resolve(alias+32,128,2*PAGE+32)==fd);
+}
+
+static void lifetime(void) {
+    int first=resolve(base+32,128,2*PAGE+32);
+    int second=backing();
+    assert(second!=first);
+    const uint8_t old=0x31,next=0x72;
+    assert(pwrite(first,&old,1,(off_t)(2*PAGE+32))==1);
+    assert(pwrite(second,&next,1,(off_t)(9*PAGE+32))==1);
+    /* The manager has no public teardown/reset. Simulate replacement under
+     * its write lock, preserving its monotonic generation across lifetimes. */
+    write_lock(); pool_fd=second; vmas[0].phys=9*PAGE; close(first); write_unlock();
+    int fd=resolve(base+32,128,9*PAGE+32);
+    assert(fd==second);
+    uint8_t byte=0;
+    assert(pread(fd,&byte,1,(off_t)(9*PAGE+32))==1 && byte==next);
+    write_lock(); vma_count=0; close(pool_fd); pool_fd=-1; write_unlock();
+    rejected(base+32,128);
+    int third=backing();
+    write_lock(); pool_fd=third; insert(0,base,base+PAGE,KIND_DIRECT,1,11*PAGE); write_unlock();
+    assert(resolve(base+32,128,11*PAGE+32)==third);
+}
+
+static void real_mapping(void) {
+    int64_t physical=-1;
+    assert(!direct_allocate(0,(int64_t)POOL_SIZE,8*PAGE,PAGE,0,&physical));
+    void *p=NULL,*a=NULL;
+    assert(!direct_map(&p,4*PAGE,3,0,physical,0));
+    assert(!direct_map(&a,2*PAGE,3,0,physical,0));
+    assert(resolve((uintptr_t)p+32,128,(uint64_t)physical+32)==pool_fd);
+    assert(resolve((uintptr_t)a+32,128,(uint64_t)physical+32)==pool_fd);
+    ((uint8_t *)p)[32]=0x45;
+    assert(((uint8_t *)a)[32]==0x45);
+
+    /* Real mprotect splits the VMA without changing physical continuity. */
+    assert(!kernel_mprotect((uint8_t *)p+2*PAGE,2*PAGE,1));
+    assert(resolve((uintptr_t)p+2*PAGE-64,128,(uint64_t)physical+2*PAGE-64)==pool_fd);
+    assert(!kernel_mprotect((uint8_t *)p+2*PAGE,PAGE,0));
+    rejected((uintptr_t)p+2*PAGE-64,128);
+    assert(!kernel_mprotect((uint8_t *)p+2*PAGE,PAGE,3));
+
+    /* Replace the same guest addresses with different backing pages. */
+    void *again=p;
+    assert(!direct_map(&again,4*PAGE,3,MAP_FIXED_FLAG,physical+4*PAGE,0) && again==p);
+    assert(resolve((uintptr_t)p+32,128,(uint64_t)physical+4*PAGE+32)==pool_fd);
+    assert(resolve((uintptr_t)a+32,128,(uint64_t)physical+32)==pool_fd);
+    assert(((uint8_t *)a)[32]==0x45 && ((uint8_t *)p)[32]==0);
+    assert(!direct_unmap(p,4*PAGE));
+    rejected((uintptr_t)p+32,128);
+    assert(!direct_unmap(a,2*PAGE));
+    assert(!direct_release((uint64_t)physical,8*PAGE));
+}
+
+enum { THREADS=4, REMAPS=12000 };
+static atomic_uint ready,finished;
+static void *reader(void *unused) {
+    (void)unused;
+    resolve(base+64,64,20*PAGE+64); /* populate each thread's own cache */
+    atomic_fetch_add_explicit(&ready,1,memory_order_release);
+    while (!atomic_load_explicit(&finished,memory_order_acquire)) {
+        uint64_t physical=0,capacity=0;
+        int fd=runtime_memory_metal_window(base+64,64,&physical,&capacity);
+        assert(fd>=0 && capacity==total());
+        assert(physical==20*PAGE+64 || physical==21*PAGE+64);
+    }
+    for (int i=0;i<100;++i) resolve(base+64,64,21*PAGE+64);
+    return NULL;
+}
+static void concurrency(void) {
+    write_lock(); vmas[0].phys=20*PAGE; write_unlock();
+    pthread_t threads[THREADS];
+    for (unsigned i=0;i<THREADS;++i) assert(!pthread_create(&threads[i],NULL,reader,NULL));
+    while (atomic_load_explicit(&ready,memory_order_acquire)!=THREADS) sched_yield();
+    for (unsigned i=0;i<REMAPS;++i) {
+        write_lock(); vmas[0].phys=(20+(i&1))*PAGE; write_unlock();
+    }
+    atomic_store_explicit(&finished,1,memory_order_release);
+    for (unsigned i=0;i<THREADS;++i) assert(!pthread_join(threads[i],NULL));
+}
+
+int main(int argc,char **argv) {
+    assert(argc==2);
+    if (!strcmp(argv[1],"real")) {
+        real_mapping();
+        if (pool_fd>=0) close(pool_fd);
+        free(vmas);
+        puts("PASS: Mac Metal window real");
+        return 0;
+    }
+    fixture();
+    if (!strcmp(argv[1],"basic")) basic();
+    else if (!strcmp(argv[1],"generation")) generation();
+    else if (!strcmp(argv[1],"lifetime")) lifetime();
+    else if (!strcmp(argv[1],"concurrency")) concurrency();
+    else abort();
+    if (pool_fd>=0) close(pool_fd);
+    free(vmas);
+    printf("PASS: Mac Metal window %s\n",argv[1]);
+    return 0;
+}

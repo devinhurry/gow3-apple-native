@@ -8,6 +8,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "../packaging/ios/GnmLabels.h"
 
 using Execute = const char *(*)(void *, const uint32_t *, uint32_t);
 extern "C" const char *g3_walk(void *, const uint32_t *, uint32_t, Execute);
@@ -235,7 +236,45 @@ static bool depthAndCycleGuards() {
     return true;
 }
 
+static bool orderedLabels() {
+    reset();
+    constexpr uintptr_t addr=0x123400001000ull;
+    memory[addr]={0xdead,0xbeef};
+    uint32_t p[]={0x13,(uint32_t)addr,(uint32_t)(addr>>32),0xdead,~0u,10};
+    CHECK(g3_queue_wait_ready(p,6));
+    CHECK(!g3_queue_wait_ready(p,5));
+    p[3]=0x55;
+    CHECK(!g3_queue_wait_ready(p,6));
+    // Encoding an EOP only makes the queue advance. It cannot publish
+    // the result to guest-visible memory before the completion signal.
+    g3_pending_label(addr,0x55,1,1);
+    CHECK(g3_queue_wait_ready(p,6) && memory[addr][0]==0xdead);
+    g3_pending_label(addr,0x1234567800000056ull,2,1);
+    g3_pending_label(addr,0x55,1,0); // a late completion must not erase the replacement
+    CHECK(!g3_queue_wait_ready(p,6));
+    p[3]=0x56;
+    CHECK(g3_queue_wait_ready(p,6));
+    p[1]+=4;
+    p[3]=0x7800;
+    p[4]=0xff00;
+    CHECK(!g3_queue_wait_ready(p,6));
+    p[3]=0x5600;
+    CHECK(g3_queue_wait_ready(p,6));
+    g3_pending_label(addr,0x1234567800000056ull,2,0);
+    CHECK(!g3_queue_wait_ready(p,6));
+    g3_pending_label(addr,0x1234567800000056ull,3,1); // timestamp is unknown until completion
+    CHECK(!g3_queue_wait_ready(p,6));
+    p[0]=0x14;
+    CHECK(g3_queue_wait_ready(p,6));
+    p[1]+=4;
+    CHECK(!g3_queue_wait_ready(p,6)); // unmapped memory never counts as satisfied
+    p[0]=0x10;
+    CHECK(!g3_queue_wait_ready(p,6));
+    return true;
+}
+
 int main() {
+    if (!orderedLabels()) return 1;
     if (!nestedAndChained() || !longChain() || !flushBeforeFetch() || !errors() || !depthAndCycleGuards())
         return 1;
     std::puts("PASS: iOS command stream");

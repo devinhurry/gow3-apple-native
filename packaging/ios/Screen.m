@@ -5,6 +5,7 @@
 #import "DrawState.h"
 #import "PassPlanner.h"
 #include "Texture.h"
+#include "GnmLabels.h"
 #include "TileLayout.h"
 #include <stdatomic.h>
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
@@ -1141,8 +1142,17 @@ static int releaseGuest(void *context,G3Release event) {
         BOOL timestamp=!event.interrupt && (event.source==3 || event.source==4);
         G3Reason reason=event.interrupt ? G3Present : G3ReleaseLabel;
         if ((!timestamp && ![screen finishGeometry:reason error:&error]) || ![replay begin:&error]) return 0;
-        [replay onCompletion:^BOOL{ return gow3_ios_publish(event)!=0; }];
-        return timestamp || [replay submit:NO reason:reason error:&error];
+        // Pending labels only order later PM4 work. The guest CPU sees
+        // the actual write and interrupt from the ordered completion.
+        g3_pending_label(event.address,event.value,event.source,1);
+        [replay onCompletion:^BOOL{
+            BOOL ok=gow3_ios_publish(event)!=0;
+            g3_pending_label(event.address,event.value,event.source,0);
+            return ok;
+        }];
+        if (timestamp || [replay submit:NO reason:reason error:&error]) return 1;
+        g3_pending_label(event.address,event.value,event.source,0);
+        return 0;
     }
 }
 

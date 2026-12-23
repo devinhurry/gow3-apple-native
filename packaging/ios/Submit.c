@@ -7,6 +7,7 @@
 #include "Bootstrap.h"
 #include "Texture.h"
 #include "SubmitValidation.h"
+#include "GnmLabels.h"
 #include "runtime.h"
 #include <stdio.h>
 #include <pthread.h>
@@ -437,7 +438,7 @@ typedef struct {
 extern const char *g3_walk(void *,const uint32_t *,uint32_t,
                             const char *(*)(void *,const uint32_t *,uint32_t));
 
-static int strictBarriers;
+static int strictBarriers,strictWaits;
 static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
     Replay *state=opaque;
     Registers *r=&state->registers;
@@ -452,7 +453,10 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         const uint32_t *p=words+at+1;
         // Complete pending render passes before a guest-observable fence,
         // visibility result, predicate or cache operation.
-        int wait=op==0x3c || op==0x50 || ((op==0x47 || op==0x48) && (count || r->query)) ||
+        // A same-queue EOP is ordered before later encoders. The CPU
+        // still waits at IB fetch, DMA and any outstanding query results.
+        int ready=op==0x3c && !strictWaits && !r->query && !count && g3_queue_wait_ready(p,length-1);
+        int wait=(op==0x3c && !ready) || op==0x50 || ((op==0x47 || op==0x48) && (count || r->query)) ||
                  // A completed query from a previous DCB was published before
                  // that job returned. Only outstanding counters require a wait.
                  (op==0x20 && p[0] && count);
@@ -503,7 +507,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                 if (length!=2 || (p[0]!=0x716 && p[0]!=0x72a && p[0]!=0x72c)) return "GNM EVENT_WRITE";
                 break;
             case 0x3c:
-                if (length!=7 || !wait_memory(p)) return "GNM WAIT_REG_MEM";
+                if (length!=7 || (!ready && !wait_memory(p))) return "GNM WAIT_REG_MEM";
                 break;
             case 0x15: {
                 if (length!=5 || (header&1)) return "GNM DISPATCH_DIRECT";
@@ -553,6 +557,7 @@ static _Atomic uint64_t submitted;
 static uint64_t finished;
 static void make_ring(void) {
     trace=getenv("G3_GNM_TRACE")!=NULL;
+    strictWaits=getenv("G3_STRICT_WAITS")!=NULL;
     strictBarriers=getenv("G3_STRICT_BARRIERS")!=NULL;
     profile=getenv("G3_METAL_STATS")!=NULL;
     ring=dispatch_queue_create("org.gow3pc.ios.gnm",DISPATCH_QUEUE_SERIAL);
