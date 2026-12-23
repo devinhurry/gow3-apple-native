@@ -749,6 +749,27 @@ static BOOL segmentLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pi
     draw.remaining=9;
     words[3]=0xc0013f00;
     CHECK(!g3EnoughDraws(&draw,2));
+    // Looking through a conditional block must never read its predicate
+    // address. Even an inaccessible address is safe here, not at execute.
+    words[3]=0xc0012000; words[4]=0xcafebe00; words[5]=0x10100;
+    words[6]|=1;
+    CHECK(g3EnoughDraws(&draw,2));
+    words[5]=0x20100;
+    CHECK(!g3EnoughDraws(&draw,2));
+    words[4]=words[5]=0;
+    CHECK(g3EnoughDraws(&draw,2));
+    words[3]=0xc0015000; // DMA may write any attachment
+    CHECK(!g3EnoughDraws(&draw,2));
+    words[3]=0xc0012700; // short indexed draw
+    CHECK(!g3EnoughDraws(&draw,2));
+    uint32_t span[8200];
+    for (unsigned k=0;k<8200;k++) span[k]=0x80000000;
+    memcpy(span+8193,words,12);
+    draw.following=span;
+    draw.remaining=8200;
+    CHECK(!g3EnoughDraws(&draw,1));
+    memcpy(span+2060,words,12);
+    CHECK(g3EnoughDraws(&draw,1));
 
     NSError *error=nil;
     id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];

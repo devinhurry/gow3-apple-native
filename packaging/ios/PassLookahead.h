@@ -6,7 +6,11 @@ static inline int g3InspectPass(const G3Draw *d,unsigned minimum,G3Lookahead *re
     *reason=(G3Lookahead){0};
     unsigned draws=0, left=d->remaining;
     const uint32_t *q=d->following;
-    for (unsigned guard=0;guard<2048 && left;guard++) {
+    // nxnative's cursor counts logical operations. A single GNM binding
+    // can span many SET_SH_REG packets. Keep a second, hard packet budget
+    // for NOPs, register writes and other padding in a recorded PM4 span.
+    unsigned ops=0;
+    for (unsigned packets=0;ops<2048 && packets<8192 && left;packets++) {
         uint32_t h=*q;
         if (h>>30==2) { ++q; --left; continue; }
         unsigned n=2+((h>>16)&0x3fff);
@@ -14,10 +18,20 @@ static inline int g3InspectPass(const G3Draw *d,unsigned minimum,G3Lookahead *re
         reason->op=(h>>8)&255;
         switch (reason->op) {
             case 0x27: case 0x2d:
+                if (n!=(reason->op==0x27 ? 6u : 3u)) return 0;
+                ++ops;
                 reason->draws=++draws;
                 if (draws>=minimum) return 1;
                 break;
+            case 0x20:
+                // SET_PREDICATION is not an attachment change. Count
+                // potential draws only. The real decoder still waits on
+                // the producer and tests the guest's counters in order.
+                if (n!=3 || ((q[1] || q[2]) && (q[2]&~255u)!=0x10100)) return 0;
+                ++ops;
+                break;
             case 0x69: {
+                ++ops;
                 unsigned base=q[1];
                 if (base>=0x400 || n-2>0x400-base) return 0;
                 for (unsigned i=0;i<n-2;i++) {
@@ -27,7 +41,8 @@ static inline int g3InspectPass(const G3Draw *d,unsigned minimum,G3Lookahead *re
                 }
                 break;
             }
-            case 0x10: case 0x28: case 0x2a: case 0x2f: case 0x76: case 0x79: break;
+            case 0x10: case 0x76: break;
+            case 0x28: case 0x2a: case 0x2f: case 0x79: ++ops; break;
             default: return 0;
         }
         reason->op=0;
