@@ -20,3 +20,17 @@ For a separate sample, not an A/B result, verify this exact GOW3 PID and wait
 for the heavy battle. Local xctrace help verifies this scoped syntax:
 `xcrun xctrace record --template 'Time Profiler' --device "$UDID" --attach "$PID" --time-limit 12s --output "$NEW_TRACE"`.
 Never record all processes or change trust/privacy settings automatically.
+
+## C1: separate observation only
+
+On the exact pinned compact pack and guest shader bank, append
+`--g3-first-battle-calibrate-signature-v1` to the normal fresh replay token.
+Do not pair with UB or a scheduler arm; the app declines C1 when those flags
+are present. It records the first large DCB after the existing movie and
+skip ACK, exact volume kernel and exact D2 queued/feedback-success flights,
+and bound transfer after existing synchronous readback and guest writeback.
+Candidate and tested D2 draw must be at most 120 output ordinals apart;
+missing, wrongly ordered or backgrounded evidence stays inconclusive. The
+first original replay abort can still occur while C1 observes; C1 never arms
+new input, chooses a battle anchor, or reports FPS. Confirm more than one
+valid observation before proposing a new gameplay replay policy.

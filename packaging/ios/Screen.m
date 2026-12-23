@@ -1003,6 +1003,9 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
             [_replay wrote:at bytes:row];
         }
     }
+#ifdef G3_IOS_FIRST_BATTLE
+    g3FirstBattleCalibrationTransfer();
+#endif
     return YES;
 }
 
@@ -1091,6 +1094,9 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
     [_replay encoded:@[commands,set,table,data,faces,cube,pipeline]];
+#ifdef G3_IOS_FIRST_BATTLE
+    if (volume) [_replay markBattleCalibrationDraw:NO];
+#endif
     return YES;
 }
 

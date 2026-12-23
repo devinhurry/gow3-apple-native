@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "QueueOrder.h"
 #import "MetalReplay.h"
+#include "FirstBattleReplay.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
 #include "MobileEnv.h"
@@ -65,6 +66,9 @@ enum { G3QueryBatchMax=64 };
 // storage and deferred CPU effects until the queue reports completion.
 @interface G3Flight : NSObject {
 @public
+#ifdef G3_IOS_FIRST_BATTLE
+    G3BattleC1Flight c1Flight;
+#endif
 #if TARGET_OS_OSX
     // Small completion writes use the same physical range index as textures
     // and buffers. Overflow and remapping force a conservative wait.
@@ -389,6 +393,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 #endif
     _active=next;
     _active.fence=_issued+1;
+#ifdef G3_IOS_FIRST_BATTLE
+    _active->c1Flight=(G3BattleC1Flight){0};
+#endif
 #if TARGET_OS_OSX
     _active->querySpans=(G3VisibilitySpans){0};
     _arena.done=_timeline.done;
@@ -560,6 +567,13 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 - (BOOL)submit:(BOOL)wait error:(NSError **)error {
     return [self submit:wait reason:wait ? G3Readback : G3Submit error:error];
 }
+#ifdef G3_IOS_FIRST_BATTLE
+- (void)markBattleCalibrationDraw:(BOOL)d2 {
+    if (!_active) return;
+    unsigned *flip=d2 ? &_active->c1Flight.d2Flip : &_active->c1Flight.volumeFlip;
+    if (!*flip) *flip=g3FirstBattleCalibrationMark(d2);
+}
+#endif
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error {
     if (_active) {
         G3Flight *f=_active;
@@ -606,6 +620,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 #endif
         [f.residency commit];
         MTL4CommitOptions *options=[MTL4CommitOptions new];
+#ifdef G3_IOS_FIRST_BATTLE
+        const G3BattleC1Flight calibration=f->c1Flight;
+#endif
         // The callback owns only the immutable sequence, never the recyclable slot.
         [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
             if (_profile) {
@@ -614,6 +631,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
                 else ++_badTime;
             }
             [timeline feedback:sequence error:feedback.error];
+#ifdef G3_IOS_FIRST_BATTLE
+            if (!feedback.error) g3FirstBattleCalibrationMetal(calibration,sequence,true);
+#endif
 #if TARGET_OS_IOS
             g3_mobile_end_gpu();
             if (feedback.error) g3_mobile_log("metal-guest-feedback-error code=%ld",(long)feedback.error.code);
@@ -641,6 +661,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
             g3_mobile_begin_gpu(true,NULL);
 #endif
             [_queue commit:batch count:1 options:options];
+#ifdef G3_IOS_FIRST_BATTLE
+            g3FirstBattleCalibrationMetal(calibration,sequence,false);
+#endif
         }
         [_queue signalEvent:timeline.signal value:sequence];
 #if TARGET_OS_OSX

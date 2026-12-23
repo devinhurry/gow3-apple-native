@@ -507,7 +507,11 @@ static void logStage(NSString *stage, NSString *detail) {
     if (base>=0) close(base);
     if (!made) { [self error:@"诊断回放无法创建全新存档" retry:NO]; return; }
     user=[support.path stringByAppendingPathComponent:leaf];
-    g3FirstBattleArm(![assets[@"part"] boolValue], ([assets[@"battleMovieMask"] unsignedIntValue]&1u)!=0);
+    g3FirstBattleArm(![assets[@"part"] boolValue], ([assets[@"battleMovieMask"] unsignedIntValue]&1u)!=0,
+        ([assets[@"battleMovieMask"] unsignedIntValue]&4u)!=0 && [assets[@"testD2ShaderBank"] boolValue] &&
+        [NSProcessInfo.processInfo.arguments containsObject:@"--g3-first-battle-calibrate-signature-v1"] &&
+        ![NSProcessInfo.processInfo.arguments containsObject:@"--g3-first-battle-nx-ub-snap-v1"] &&
+        !g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED"));
 #else
     [NSFileManager.defaultManager createDirectoryAtPath:user withIntermediateDirectories:YES attributes:nil error:nil];
 #endif
