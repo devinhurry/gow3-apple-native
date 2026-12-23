@@ -23,6 +23,11 @@
 // Set before prepare only when the host supports the verified serial copy and
 // display-consumer contract. The mobile guest producer watermark is not proven.
 @property(nonatomic) BOOL orderedPresentationSink;
+// Optional host diagnostics. The core supplies the selected copy sequence;
+// the host adds OS screen identity and handles callback arrival separately.
+@property(nonatomic,copy) uint64_t (^presentationEnqueued)(uint64_t);
+@property(nonatomic,copy) void (^presentationFeedback)(uint64_t,CFTimeInterval);
+
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error;
 - (BOOL)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable

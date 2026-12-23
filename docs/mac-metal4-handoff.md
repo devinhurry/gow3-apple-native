@@ -101,7 +101,7 @@ gow3_mac_battle() {
 ```
 
 - 用 `summary.json` 核实 `run_ok`、`measurement_complete`、`binary_sha256`、`rom_bytes`、`anchor`、`inputs_skipped`、`reference_inputs_exact`。本轮锚点 3101，完整统计窗口结束点为 3840、3900、…、4440，共 11 组。应有 660/660 次相邻输出变化，生成帧为零。检查截图、异常和缺失记录。
-- 主指标 `pixel_check.different_outputs_per_second`，显示另看 `display.presented_per_second`。保留慢窗口、绘制量和等待原因。诊断抽样单列，验收用关闭抽样的重复测量。稳定 60 仍需长时间、重场景和更多关卡验证。
+- 主指标 `pixel_check.different_outputs_per_second`，显示单独用 [`--display-trace`](mac-metal4-display-validation.md)，同时报告 `display.presented_per_second` 与画面确认覆盖率。保留慢窗口、绘制量和等待原因。诊断抽样单列，验收用关闭抽样的重复测量。稳定 60 仍需长时间、重场景和更多关卡验证。
 - `tests/mac_battle.py` 自动刷新本机台账。执行 `python3.12 -B "$FULL/make_report.py"` 更新 HTML。新组的专题对照需在该脚本里补组号。每次记录修改、版本、配置和实测，包括无收益或回退的结果。
 
 ## 6. 修改后的构建与测试

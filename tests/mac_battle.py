@@ -73,7 +73,11 @@ FLIP = re.compile(r"^GNM flip (\d+) ")
 SUBMIT = re.compile(r"^GNM submit \d+ dcb=\d+ bytes=(\d+)")
 PAD = re.compile(r"^Pad at frame (\d+): buttons=([0-9a-fA-F]+) left=(\d+),(\d+) hold=(\d+)")
 HOST = re.compile(r"^Host frame (\d+): rendered ([\d.]+) FPS, Metal output ([\d.]+)/s")
-PRESENTED = re.compile(r"^Mac presentation at (\d+): (\d+\.\d+)$")
+PRESENTED = re.compile(r"^Mac presentation at (\d+): (\d+\.\d+)$")  # legacy callback-arrival tags
+DRAWABLE_ENQUEUE = re.compile(r"^Mac drawable enqueue (\d+): source=(\d+) screen=(\d+)$")
+DRAWABLE_FEEDBACK = re.compile(r"^Mac drawable feedback (\d+): (\d+\.\d+)$")
+DISPLAY_SCREEN = re.compile(r"^Mac display screen (\d+): id=(\d+) max_fps=(\d+) visible=([01])$")
+DISPLAY_TRACE_MARKER = b"G3_BENCH_DISPLAY_TRACE"
 PIXEL = re.compile(r"^Mac pixel check at (\d+): (\d+) different, (\d+) outputs, ([\d.]+) FPS distinct, ([\d.]+) ms readback per output")
 REPLAY = re.compile(r"^Metal 4 replay at (\d+) \(60 outputs\): GPU ([\d.]+) ms, worker wait ([\d.]+) ms, ([\d.]+) passes, ([\d.]+) commits")
 GEOMETRY = re.compile(r"^Metal 4 geometry ([\d.]+) draws, [\d.]+ folded clears, waits slot=([\d.]+) result=([\d.]+), missing GPU samples=(\d+)")
@@ -247,22 +251,101 @@ def measurement_is_complete(result, anchor):
 
 
 def presentation_statistics(lines, expected):
-    """Bucket by callback delivery. Rate uses only positive drawable timestamps."""
+    """Join immutable enqueue/callback tickets; never bucket new callbacks by arrival."""
     if not expected:
         return None
-    start, end = min(expected)-59, max(expected)
-    values = []
+    sources = {n for end in expected for n in range(end-59, end+1)}
+    enqueued, feedback, screens = {}, {}, {}
+    conflicts, legacy = set(), []
+    duplicates = 0
+    saw_trace = False
     for line in lines:
-        match = PRESENTED.match(line)
-        if match and start <= int(match[1]) <= end:
-            values.append(float(match[2]))
-    if not values:
-        return None
-    shown = sorted(value for value in values if value > 0)
-    span = shown[-1] - shown[0] if shown else 0
-    return {"callbacks": len(values), "confirmed": len(shown), "unconfirmed": len(values)-len(shown),
-            "presented_per_second": round((len(shown)-1)/span, 3) if span else None,
-            "note": "Drawable callbacks delivered during the sampled outputs. Display events may repeat images."}
+        line = line.rstrip("\r\n")
+        match = DRAWABLE_ENQUEUE.match(line)
+        if match:
+            key, *value = map(int, match.groups())
+            target, value, reason = enqueued, tuple(value), "enqueue"
+        elif (match := DRAWABLE_FEEDBACK.match(line)):
+            key, value = int(match[1]), float(match[2])
+            target, reason = feedback, "feedback"
+        elif (match := DISPLAY_SCREEN.match(line)):
+            key, *value = map(int, match.groups())
+            target, value, reason = screens, tuple(value), "screen"
+        else:
+            match = PRESENTED.match(line)
+            if match and int(match[1]) in sources:
+                legacy.append(float(match[2]))
+            continue
+        saw_trace = True
+        if key in target:
+            duplicates += 1
+            if target[key] != value:
+                conflicts.add((reason, key))
+        else:
+            target[key] = value
+
+    def cadence(stamps):
+        stamps = sorted(set(stamps))
+        span = stamps[-1] - stamps[0] if stamps else 0
+        return (round((len(stamps)-1)/span, 3) if span else None, round(span, 6))
+
+    if not saw_trace:
+        if not legacy:
+            return None
+        shown = [value for value in legacy if value > 0 and math.isfinite(value)]
+        rate, span = cadence(shown)
+        return {"attribution": "legacy-callback-arrival", "callbacks": len(legacy),
+                "confirmed": len(shown), "unconfirmed": len(legacy)-len(shown),
+                "presented_per_second": rate, "confirmed_timestamp_span_seconds": span,
+                "source_coverage_complete": None,
+                "note": "Legacy callback arrival tags do not identify the picture that was presented."}
+
+    selected = {draw: (source, screen) for draw, (source, screen) in enqueued.items()
+                if source in sources and ("enqueue", draw) not in conflicts}
+    observed = {draw: feedback[draw] for draw in selected if draw in feedback and ("feedback", draw) not in conflicts}
+    shown = {draw: t for draw, t in observed.items() if t > 0 and math.isfinite(t)}
+    positive_times = set(shown.values())
+    confirmed_sources = {selected[draw][0] for draw in shown}
+    selected_sources = {source for source, _ in selected.values()}
+    screen_epochs = {epoch for _, epoch in selected.values()}
+    reports = []
+    for epoch in sorted(screen_epochs):
+        info = screens.get(epoch) if ("screen", epoch) not in conflicts else None
+        screen, maximum, visible = info or (0, 0, None)
+        reports.append({"epoch": epoch, "display_id": screen or None,
+                        "nominal_max_fps": maximum or None, "visible": None if visible is None else bool(visible)})
+    unknown_screen = sum(1 for _, epoch in selected.values()
+                         if not screens.get(epoch, (0, 0, 0))[0] or ("screen", epoch) in conflicts)
+    rate, span = cadence(positive_times)
+    missing_feedback = len(selected)-len(observed)
+    unknown_sources = sum(1 for source, _ in enqueued.values() if not source)
+    orphan_callbacks = len(feedback.keys()-enqueued.keys())
+    return {
+        "attribution": "selected-ring-source",
+        "enqueued_drawables": len(selected),
+        "callbacks": len(observed),
+        "confirmed": len(shown),
+        "unconfirmed": len(observed)-len(shown),
+        "missing_drawable_feedback": missing_feedback,
+        "orphan_callbacks": orphan_callbacks,
+        "duplicate_records": duplicates,
+        "conflicting_records": len(conflicts),
+        "unknown_source_enqueues": unknown_sources,
+        "unknown_screen_drawables": unknown_screen,
+        "screens": reports,
+        "confirmed_timestamp_span_seconds": span,
+        "repeated_confirmed_timestamps": len(shown)-len(positive_times),
+        "presented_per_second": rate,
+        "expected_source_outputs": len(sources),
+        "selected_source_outputs": len(selected_sources),
+        "confirmed_source_outputs": len(confirmed_sources),
+        "confirmed_source_coverage": round(len(confirmed_sources)/len(sources), 4),
+        "repeated_confirmed_sources": len(shown)-len(confirmed_sources),
+        "source_coverage_complete": (confirmed_sources == sources and len(shown) == len(selected) and
+                                     len(shown) == len(positive_times) and not conflicts and not orphan_callbacks),
+        "note": "Rate uses distinct positive drawable timestamps, not the full run duration or unique pixels. "
+                "Screen describes the AppKit window at enqueue, not a physical refresh-rate measurement.",
+    }
 
 
 def segment_statistics(lines, expected):
@@ -594,16 +677,19 @@ class Controller:
                 self.pending = action
 
 
-def binary_supports_no_auto_capture(binary):
-    # The legacy harness always captures frame 1, even with interval=0. Newer
-    # harnesses advertise the explicit no-automatic-capture environment key.
+def binary_has_marker(binary, marker):
     with open(binary, "rb") as f:
         tail = b""
         while chunk := f.read(1024 * 1024):
-            if b"G3_BENCH_NO_AUTO_CAPTURE" in tail + chunk:
+            if marker in tail + chunk:
                 return True
-            tail = chunk[-64:]
+            tail = chunk[-len(marker):]
     return False
+
+
+def binary_supports_no_auto_capture(binary):
+    # The legacy harness always captures frame 1, even with interval=0.
+    return binary_has_marker(binary, b"G3_BENCH_NO_AUTO_CAPTURE")
 
 
 def benchmark_environment(user, directory):
@@ -634,6 +720,10 @@ def run(args):
         raise ValueError(f"missing bundle directory: {bundle}")
     if not binary_supports_no_auto_capture(binary):
         raise ValueError("play-test always takes an initial screenshot; use a binary with G3_BENCH_NO_AUTO_CAPTURE support")
+    if args.display_trace and not args.window:
+        raise ValueError("--display-trace requires --window")
+    if args.display_trace and not binary_has_marker(binary, DISPLAY_TRACE_MARKER):
+        raise ValueError("play-test lacks selected-source drawable diagnostics; use a newer binary")
     directory = Path(args.run_dir).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     if any(directory.iterdir()):
@@ -643,6 +733,8 @@ def run(args):
     env = benchmark_environment(user, directory)
     if args.window:
         env['G3_MAC_WINDOW'] = '1'
+    if args.display_trace:
+        env[DISPLAY_TRACE_MARKER.decode("ascii")] = "1"
     if args.batch_query_post:
         env['G3_BATCH_QUERY_POST'] = '1'
     if args.optimize_materials:
@@ -747,14 +839,14 @@ def run(args):
     result.update({"credits_movie": args.credits_movie, "rom_bytes": rom.stat().st_size, "run_note": args.note,
                    "gpu_encoder_sample_period": args.gpu_every, "encode_thread": args.encode_thread,
                    "sub_merge": args.sub_merge,
-                   "diagnostic": bool(args.gpu_every or args.capture_missing or args.cut_busy is not None
+                   "diagnostic": bool(args.display_trace or args.gpu_every or args.capture_missing or args.cut_busy is not None
                                       or args.pass_split is not None or args.encode_thread is not None
                                       or args.sub_merge is not None),
                    "capture_missing": args.capture_missing, "single_sample": args.single_sample,
                    "batch_query_post": args.batch_query_post,
                    "optimize_materials": args.optimize_materials,
                    "exact_query_spans": args.exact_query_spans, "trace_query_spans": args.trace_query_spans,
-                   "window_requested": args.window, "cut_busy": args.cut_busy, "pass_split": args.pass_split,
+                   "window_requested": args.window, "display_trace_requested": args.display_trace, "cut_busy": args.cut_busy, "pass_split": args.pass_split,
                    "process_exit_code": proc.returncode, "controller_failure": reason,
                    "inputs_sent": control.issued, "capture_end_requested": args.capture_end,
                    "inputs_skipped": control.skipped,
@@ -775,8 +867,9 @@ def run(args):
     result["run_ok"] = bool(end_requested and proc.returncode == 0 and not reason and
                             result["measurement_complete"] and result.get("mobile_result") and
                             len(captures) == (1 if args.capture_end else 0) and
-                            not result.get("failures_entire_log") and
-                            (not args.window or (result.get("display") or {}).get("presented_per_second")))
+                            not result.get("failures_entire_log"))
+    # Render/sample integrity and compositor evidence are independent.
+    # A hidden or unidentified display never invalidates complete GPU samples.
     (directory / "summary.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     if directory.name.startswith("battle"):
         # Only update an existing generated ledger or the known external archive.
@@ -812,7 +905,9 @@ def main(argv=None):
     live.add_argument("--gpu-every", type=int, default=0,
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
     live.add_argument("--window", action="store_true",
-                      help="drive the Mac MTKView and require real drawable presentation times in the battle")
+                      help="drive the Mac MTKView during the battle")
+    live.add_argument("--display-trace", action="store_true",
+                      help="with --window, separately diagnose actual Drawable enqueue/time/coverage (adds logging)")
     live.add_argument("--cut-busy", type=int, choices=range(9),
                       help="diagnostic override for nxnative's segment commit limit, 0 permits every cut")
     live.add_argument("--pass-split", type=int, metavar="N",

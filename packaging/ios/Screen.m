@@ -1831,6 +1831,16 @@ static int dmaGuest(void *context,G3Dma transfer) {
                     if (report) [weakSelf recordPresentedTime:shown.presentedTime];
                 }];
             }
+            uint64_t (^enqueued)(uint64_t)=self.presentationEnqueued;
+            if (enqueued && _displayRing && queue==_displayRing->g_pq4) {
+                // The caller still holds the ring monitor: source selection,
+                // read ticket and receipt all identify this exact picture.
+                const uint64_t ticket=enqueued(_displayRing->picture);
+                void (^receipt)(uint64_t,CFTimeInterval)=self.presentationFeedback;
+                if (receipt) [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+                    receipt(ticket,shown.presentedTime);
+                }];
+            }
             [drawable present];
         }
     });

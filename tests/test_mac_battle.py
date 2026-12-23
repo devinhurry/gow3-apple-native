@@ -133,9 +133,80 @@ class Metrics(unittest.TestCase):
         result = battle.presentation_statistics(data, {180})
         self.assertEqual((result["confirmed"], result["unconfirmed"]), (3, 1))
         self.assertEqual(result["presented_per_second"], 40)
+        self.assertEqual(result["attribution"], "legacy-callback-arrival")
+        self.assertIsNone(result["source_coverage_complete"])
         self.assertIsNone(battle.presentation_statistics(data[:2], {180})["presented_per_second"])
         self.assertIsNone(battle.presentation_statistics(data, {360}))
 
+
+    def test_drawables_join_enqueue_source_not_callback_arrival(self):
+        data = [
+            "Mac display screen 1: id=41 max_fps=60 visible=1",
+            "Mac display screen 2: id=0 max_fps=0 visible=0",
+            "Mac drawable feedback 13: 2.100000000",  # callback order is not source order
+            "Mac drawable enqueue 11: source=121 screen=1",
+            "Mac drawable enqueue 12: source=122 screen=1",
+            "Mac drawable enqueue 13: source=121 screen=1",  # same source, another drawable
+            "Mac drawable enqueue 14: source=180 screen=2",
+            "Mac drawable enqueue 15: source=181 screen=2",  # beyond window
+            "Mac drawable enqueue 16: source=0 screen=2",    # unknown source, not frame 0
+            "Mac drawable feedback 11: 2.000000000",
+            "Mac drawable feedback 11: 2.000000000",        # duplicate report
+            "Mac drawable feedback 14: 0.000000000",        # known callback, no presentation
+            "Mac drawable feedback 15: 3.000000000",
+            "Mac drawable feedback 77: 3.000000000",        # no enqueue record
+            "Mac presentation at 145: 2.090000000",        # must not be mixed with new trace
+        ]
+        result = battle.presentation_statistics(data, {180})
+        self.assertEqual(result["attribution"], "selected-ring-source")
+        self.assertEqual(result["enqueued_drawables"], 4)
+        self.assertEqual((result["callbacks"], result["confirmed"], result["unconfirmed"]), (3, 2, 1))
+        self.assertEqual(result["missing_drawable_feedback"], 1)
+        self.assertEqual(result["orphan_callbacks"], 1)
+        self.assertEqual(result["duplicate_records"], 1)
+        self.assertEqual(result["unknown_source_enqueues"], 1)
+        self.assertEqual(result["unknown_screen_drawables"], 1)
+        self.assertEqual(result["confirmed_source_outputs"], 1)
+        self.assertEqual(result["repeated_confirmed_sources"], 1)
+        self.assertEqual(result["expected_source_outputs"], 60)
+        self.assertEqual(result["confirmed_source_coverage"], 0.0167)
+        self.assertFalse(result["source_coverage_complete"])
+        self.assertEqual(result["presented_per_second"], 10)
+        self.assertIsNone(result["screens"][1]["display_id"])
+
+    def test_zero_conflicting_and_shared_timestamps_do_not_create_frames(self):
+        data = [
+            "Mac drawable enqueue 1: source=1 screen=0",
+            "Mac drawable feedback 1: 0.000000000",
+            "Mac drawable enqueue 2: source=2 screen=0",
+            "Mac drawable feedback 2: 1.000000000",
+            "Mac drawable enqueue 3: source=3 screen=0",
+            "Mac drawable feedback 3: 1.000000000",
+            "Mac drawable enqueue 4: source=4 screen=0",
+            "Mac drawable feedback 4: 1.100000000",
+            "Mac drawable feedback 4: 1.200000000",
+        ]
+        report = battle.presentation_statistics(data, {60})
+        self.assertEqual(report["conflicting_records"], 1)
+        self.assertEqual(report["repeated_confirmed_timestamps"], 1)
+        self.assertEqual(report["missing_drawable_feedback"], 1)
+        self.assertIsNone(report["presented_per_second"])
+        self.assertFalse(report["source_coverage_complete"])
+        all_zero = battle.presentation_statistics(data[:2], {60})
+        self.assertEqual(all_zero["confirmed"], 0)
+        self.assertEqual(all_zero["confirmed_source_coverage"], 0)
+        self.assertIsNone(all_zero["presented_per_second"])
+
+    def test_full_source_coverage_is_distinct_from_refresh_rate(self):
+        lines = ["Mac display screen 7: id=90 max_fps=60 visible=1"]
+        for n in reversed(range(1, 61)):
+            lines += [f"Mac drawable feedback {n}: {100+n/30:.9f}",
+                      f"Mac drawable enqueue {n}: source={n} screen=7"]
+        report = battle.presentation_statistics(lines, {60})
+        self.assertTrue(report["source_coverage_complete"])
+        self.assertEqual(report["confirmed_source_coverage"], 1)
+        self.assertEqual(report["presented_per_second"], 30)
+        self.assertEqual(report["screens"][0]["nominal_max_fps"], 60)
 
     def test_wait_reasons_average_observed_windows_and_accept_empty_records(self):
         lines = [
@@ -385,6 +456,22 @@ class Inputs(unittest.TestCase):
             popen.assert_not_called()
             self.assertFalse((root / "run").exists())
 
+    def test_display_trace_requires_window_and_new_binary_before_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("binary", "rom", "shaders", "pair"):
+                (root / name).write_bytes(b"G3_BENCH_NO_AUTO_CAPTURE")
+            args = ["run", "--binary", str(root / "binary"), "--rom", str(root / "rom"),
+                    "--shaders", str(root / "shaders"), "--pair", str(root / "pair"),
+                    "--bundle", str(root), "--run-dir", str(root / "run"), "--display-trace"]
+            for extra, reason in (([], "requires --window"), (["--window"], "lacks selected-source")):
+                errors = io.StringIO()
+                with mock.patch.object(battle.subprocess, "Popen") as spawn, contextlib.redirect_stderr(errors):
+                    self.assertEqual(battle.main(args+extra), 2)
+                    self.assertIn(reason, errors.getvalue())
+                    spawn.assert_not_called()
+                    self.assertFalse((root / "run").exists())
+
     def test_complete_controller_with_fake_process_and_real_trace(self):
         reference = Path("/Volumes/Example/Builds/GOW3-CUSA01740/logs/replay13.log")
         if not reference.is_file():
@@ -393,7 +480,7 @@ class Inputs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ("binary", "rom", "shaders", "pair"):
-                (root / name).write_bytes(b"G3_BENCH_NO_AUTO_CAPTURE")
+                (root / name).write_bytes(b"G3_BENCH_NO_AUTO_CAPTURE G3_BENCH_DISPLAY_TRACE")
 
             class FakePlay:
                 def __init__(self, cwd, mode):
@@ -431,6 +518,9 @@ class Inputs(unittest.TestCase):
                                     (self.mode == "merge_off_observed" and n == 3840)):
                                 yield f"Metal 4 batches at {n}: 10.25 buffers, 6.80 commits, 3.45 saved, 4.12 held per output\n"
                             yield f"Host frame {n}: rendered 10.00 FPS, Metal output 20.00/s, generated 0\n"
+                            if self.mode == "window_trace":
+                                yield f"Mac drawable enqueue {n}: source={n} screen=0\n"
+                                yield f"Mac drawable feedback {n}: 0.000000000\n"
                             if self.mode != "no_pixel" and (self.mode != "missing_pixel" or n != 3840):
                                 yield f"Mac pixel check at {n}: 20 different, 60 outputs, 6.667 FPS distinct, 2.000 ms readback per output\n"
                             if n >= 2911 + battle.WINDOW_END:
@@ -463,7 +553,7 @@ class Inputs(unittest.TestCase):
                 def kill(self):
                     self.returncode = 1
 
-            for mode in ("complete", "no_pixel", "missing_pixel", "missing_profile", "missing_wait",
+            for mode in ("complete", "window_no_presentation", "window_trace", "no_pixel", "missing_pixel", "missing_profile", "missing_wait",
                          "merge_on", "merge_off", "merge_on_missing", "merge_off_observed"):
                 with self.subTest(mode=mode):
                     capture = (mode == "no_pixel")
@@ -477,13 +567,22 @@ class Inputs(unittest.TestCase):
                             rc = battle.main(["run", "--binary", str(root / "binary"), "--rom", str(root / "rom"),
                                               "--shaders", str(root / "shaders"), "--pair", str(root / "pair"),
                                               "--bundle", str(root), "--run-dir", str(run_dir), "--timeout", "30",
+                                              *(["--window"] if mode.startswith("window_") else []),
+                                              *(["--display-trace"] if mode == "window_trace" else []),
                                               *(["--capture-missing"] if capture else []),
                                               *(["--single-sample"] if single else []),
                                               *(["--encode-thread", str(worker)] if worker is not None else []),
                                               *(["--sub-merge", str(merge)] if merge is not None else []),
                                               *(["--pass-split", str(split)] if split is not None else [])])
                     report = json.loads((run_dir / "summary.json").read_text())
-                    success = mode in ("complete", "merge_on", "merge_off")
+                    success = mode in ("complete", "window_no_presentation", "window_trace", "merge_on", "merge_off")
+                    if mode == "window_trace":
+                        self.assertTrue(report["display_trace_requested"])
+                        self.assertIsNone(report["display"]["presented_per_second"])
+                        self.assertFalse(report["display"]["source_coverage_complete"])
+                    if mode == "window_no_presentation":
+                        self.assertTrue(report["window_requested"])
+                        self.assertIsNone(report["display"])
                     self.assertEqual(rc, 0 if success else 1)
                     self.assertEqual(report["run_ok"], success)
                     self.assertEqual(report["measurement_complete"], success)
@@ -491,7 +590,9 @@ class Inputs(unittest.TestCase):
                     self.assertEqual(report["inputs_skipped"], [])
                     self.assertEqual(popen.call_args.kwargs["env"]["G3_BENCH_NO_AUTO_CAPTURE"], "1")
                     self.assertEqual(popen.call_args.kwargs["env"].get("G3_CAPTURE_MISSING"), "1" if capture else None)
-                    self.assertEqual(report["diagnostic"], capture or split is not None or worker is not None or merge is not None)
+                    self.assertEqual(report["diagnostic"], mode == "window_trace" or capture or split is not None or worker is not None or merge is not None)
+                    self.assertEqual(popen.call_args.kwargs["env"].get("G3_BENCH_DISPLAY_TRACE"),
+                                     "1" if mode == "window_trace" else None)
                     self.assertEqual(report["encode_thread"], worker)
                     self.assertEqual(popen.call_args.kwargs["env"].get("DM_NVN_ENC_THREAD"),
                                      None if worker is None else str(worker))

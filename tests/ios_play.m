@@ -16,7 +16,35 @@ static uint64_t gameFrames;
 static _Atomic unsigned currentOutput;
 static _Atomic uint64_t hostDraws, hostVideoOutSize;
 static BOOL benchmark;
-static BOOL interactive;
+static BOOL interactive, displayTrace;
+// These counters are only touched by the opt-in AppKit presenter.
+static uint64_t drawTicket, displayEpoch;
+static unsigned displayID, displayMaxFPS;
+static BOOL displayVisible;
+
+static void reportDisplay(NSWindow *window) {
+    if (!displayTrace) return;
+    NSScreen *screen=window.screen;
+    unsigned screenID=[screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    unsigned maximum=(unsigned)screen.maximumFramesPerSecond;
+    BOOL visible=(window.occlusionState & NSWindowOcclusionStateVisible)!=0;
+    if (displayEpoch && displayID==screenID && displayMaxFPS==maximum && displayVisible==visible) return;
+    displayID=screenID; displayMaxFPS=maximum; displayVisible=visible;
+    printf("Mac display screen %llu: id=%u max_fps=%u visible=%u\n",
+           (unsigned long long)++displayEpoch,displayID,displayMaxFPS,(unsigned)displayVisible);
+}
+
+uint64_t g3_host_drawable_enqueued(uint64_t source) {
+    uint64_t draw=++drawTicket;
+    printf("Mac drawable enqueue %llu: source=%llu screen=%llu\n",
+           (unsigned long long)draw,(unsigned long long)source,(unsigned long long)displayEpoch);
+    return draw;
+}
+
+void g3_host_drawable_feedback(uint64_t draw,double when) {
+    printf("Mac drawable feedback %llu: %.9f\n",(unsigned long long)draw,
+           when>0 && isfinite(when) ? when : 0.0);
+}
 static _Atomic bool windowClosed;
 static __weak NSWindow *interactiveWindow;
 static uint64_t changed,previousChanged,compareNS;
@@ -79,6 +107,8 @@ static uint64_t changed,previousChanged,compareNS;
     gow3_ios_post_stop("Mac window closed");
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender { (void)sender; [self requestStop]; return NO; }
+- (void)windowDidChangeScreen:(NSNotification *)notification { reportDisplay(notification.object); }
+- (void)windowDidChangeOcclusionState:(NSNotification *)notification { reportDisplay(notification.object); }
 - (void)windowDidResignKey:(NSNotification *)notification { (void)notification; [_view releaseKeys]; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     (void)sender; [self requestStop]; return NSTerminateCancel;
@@ -178,7 +208,7 @@ static void snapshot(id<MTLTexture> image) {
 void g3_host_presented(double when) {
     if (!interactive) return;
     if (benchmark) {
-        printf("Mac presentation at %u: %.9f\n",atomic_load(&currentOutput),when);
+        if (!displayTrace) printf("Mac presentation at %u: %.9f\n",atomic_load(&currentOutput),when);
         return;
     }
     if (!(when>0) || !isfinite(when)) return;
@@ -350,6 +380,7 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     [host.window center];
     if (benchmark) [host.window orderFront:nil];
     else [host.window makeKeyAndOrderFront:nil];
+    reportDisplay(host.window);
     [host.window makeFirstResponder:host.view];
     if (!benchmark) [app activate];
     puts("Mac controls: WASD left stick; arrows D-pad; I/J/K/L triangle/square/cross/circle; Q/E L1/R1; U/O L2/R2; Z/X L3/R3; Return or Escape Options; Tab touchpad; keypad 8/2/4/6 right stick; F toggles FPS HUD; Cmd-W closes.");
@@ -396,6 +427,7 @@ int main(int argc, const char **argv) {
         benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
         const char *window=getenv("G3_MAC_WINDOW");
         interactive=window && !strcmp(window,"1");
+        displayTrace=benchmark && interactive && getenv("G3_BENCH_DISPLAY_TRACE")!=NULL;
         if (getenv("G3_HOST_FRAMES")) stopAfter=atoi(getenv("G3_HOST_FRAMES"));
         if (getenv("G3_CAPTURE_INTERVAL")) interval=atoi(getenv("G3_CAPTURE_INTERVAL"));
         NSDictionary *pins=[NSDictionary dictionaryWithContentsOfFile:@(argv[3])];
@@ -405,6 +437,15 @@ int main(int argc, const char **argv) {
         if (!assets || ![pins[@"play"] boolValue]) { NSLog(@"Mount failed %@",problem); return 3; }
         G3Screen *screen=[G3Screen new];
         screen.orderedPresentationSink=interactive;
+        if (displayTrace) {
+            screen.presentationEnqueued=^uint64_t(uint64_t source) {
+                return g3_host_drawable_enqueued(source);
+            };
+            screen.presentationFeedback=^(uint64_t draw,CFTimeInterval when) {
+                g3_host_drawable_feedback(draw,when);
+            };
+        }
+
         NSError *error=nil;
         if (![screen prepare:assets error:&error]) { NSLog(@"Metal 4: %@",error); return 4; }
         // Mac first-battle runs on the base M2. Preserve the upstream

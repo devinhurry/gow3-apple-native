@@ -367,8 +367,17 @@ def rates(data):
     compared = count(get(data, "pixel_check", "outputs_compared"))
     confirmed = count(get(data, "display", "confirmed"))
     unconfirmed = count(get(data, "display", "unconfirmed"))
+    evidence = data.get("display") or {}
+    display_line = f"确认显示 {display}（确认 {confirmed}；未确认 {unconfirmed}）"
+    if evidence.get("attribution") == "selected-ring-source":
+        actual_source = count(evidence.get("confirmed_source_outputs"))
+        expected_source = count(evidence.get("expected_source_outputs"))
+        missing = count(evidence.get("missing_drawable_feedback"))
+        display_line += f"<br>确认来源 {actual_source}/{expected_source}；缺回调 {missing}"
+    elif evidence:
+        display_line += "（旧回调标签，未核来源）"
     return (f"绘制标记 {rendered}<br>像素变化 {pixel}（{different}/{compared}）"
-            f"<br>确认显示 {display}（确认 {confirmed}；未确认 {unconfirmed}）")
+            f"<br>{display_line}")
 
 
 def waits(data):
