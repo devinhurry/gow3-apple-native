@@ -59,6 +59,20 @@ class IosEventStop(unittest.TestCase):
     def test_main_guest_unwinds_after_cleanup(self):
         self.run_case("main")
 
+    def test_stop_during_pm4_wait_aborts_only_that_job(self):
+        tmp = Path(self.tmp.name)
+        cc = ["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64"]
+        subprocess.run([*cc, *self.flags, "-DGOW3_HOST_COMPONENT_TEST", "-O2",
+                        "-c", ROOT / "tests/ios_wait_stop.c", "-o", tmp / "wait.o"],
+                       check=True, timeout=60)
+        subprocess.run([*cc, "-std=c++20", "-O2", ROOT / "packaging/ios/CommandStream.cpp",
+                        tmp / "wait.o", "-Wl,-dead_strip", "-lc++", "-o", tmp / "wait"],
+                       check=True, timeout=60)
+        result = subprocess.run([tmp / "wait"], text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stderr.count("GNM worker stopped:"), 3)
+        self.assertEqual(result.stderr.count("GNM timeout at"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

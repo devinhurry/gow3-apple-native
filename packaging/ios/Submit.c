@@ -352,19 +352,24 @@ static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
     return gow3_ios_draw(&d) ? NULL : "Metal 4 ambient light";
 }
 
-static int wait_memory(const uint32_t *p) {
+// A stopped guest can no longer retire a flip to satisfy a pending wait.
+// Suspend the entire DCB (including any enclosing IB) without acknowledging
+// the wait or replacing the original stop reason with a second failure.
+static const char waitCancelled[]="cancelled during guest shutdown";
+static const char *wait_memory(const uint32_t *p) {
     uintptr_t addr=p[1]|((uintptr_t)p[2]<<32);
-    if ((p[0]!=0x14 && p[0]!=0x13) || !runtime_memory_is_mapped(addr,4)) return 0;
+    if ((p[0]!=0x14 && p[0]!=0x13) || (p[1]&3) || (p[2]>>16) ||
+        !runtime_memory_is_mapped(addr,4)) return "GNM WAIT_REG_MEM";
     uint32_t value=0;
     for (unsigned i=0;i<4500;i++) {
         runtime_memory_read_backing(addr,&value,4);
-        if (((value&p[4])==p[3])==(p[0]==0x13)) return 1;
-        if (gow3_ios_stopping()) return 0;
+        if (((value&p[4])==p[3])==(p[0]==0x13)) return NULL;
+        if (gow3_ios_stopping()) return waitCancelled;
         usleep(1000);
     }
     fprintf(stderr,"GNM timeout at 0x%llx cmd=%x value=%x mask=%x ref=%x\n",
             (unsigned long long)addr,p[0],value,p[4],p[3]);
-    return 0;
+    return "GNM WAIT_REG_MEM";
 }
 
 extern uint64_t runtime_read_tsc(void), runtime_tsc_frequency(void);
@@ -492,9 +497,12 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                 }
                 if (length!=2 || (p[0]!=0x716 && p[0]!=0x72a && p[0]!=0x72c)) return "GNM EVENT_WRITE";
                 break;
-            case 0x3c:
-                if (length!=7 || (!ready && !wait_memory(p))) return "GNM WAIT_REG_MEM";
+            case 0x3c: {
+                if (length!=7) return "GNM WAIT_REG_MEM";
+                const char *result=ready ? NULL : wait_memory(p);
+                if (result) return result;
                 break;
+            }
             case 0x15: {
                 if (length!=5 || (header&1)) return "GNM DISPATCH_DIRECT";
                 const char *err=dispatch_direct(r,p);
@@ -731,7 +739,7 @@ static void process(void *opaque) {
             }
         }
         if (trace) fprintf(stderr,"GNM done %llu words=%u %s\n",++finished,job->total,err ?: "ok");
-        if (err) {
+        if (err && err!=waitCancelled) {
             atomic_store(&failed,1);
             fprintf(stderr,"GNM worker stopped: %s\n",err);
             gow3_ios_post_stop(err);
