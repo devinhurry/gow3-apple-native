@@ -141,7 +141,7 @@ def info(part=False, *, play=False, bundle_suffix=None):
     return dict(CFBundleExecutable="GOW3", CFBundleIdentifier=BUNDLE + ("." + suffix if suffix else ""), CFBundleName="GOW3",
                 CFBundleDisplayName="战神 III 测试" if suffix else "战神 III",
                 CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
-                CFBundleShortVersionString="0.3.0" if play else "0.1.0", CFBundleVersion=("13" if os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1" else "8") if play else "1",
+                CFBundleShortVersionString="0.3.0" if play else "0.1.0", CFBundleVersion=("14" if os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1" else "8") if play else "1",
                 CFBundleDevelopmentRegion="zh_CN",
                 CFBundleSupportedPlatforms=["iPhoneOS"],
                 CFBundleIconFiles=["Icon.png"], UILaunchScreen={}, MinimumOSVersion="26.0",

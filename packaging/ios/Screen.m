@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Screen.h"
 #include "FirstBattleReplay.h"
+#include "BattleD2Variant.h"
 #import "GameFPS.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
@@ -134,6 +135,9 @@ typedef struct {
 @implementation G3Screen {
     G3Pass *_pass;
     BOOL _strictWaits, _singleSample, _traceFetch;
+#ifdef G3_IOS_FIRST_BATTLE
+    BOOL _testOpeningD2;
+#endif
 #if TARGET_OS_OSX
     BOOL _boundsSupported;
     unsigned _copyOutputs, _copyTimed;
@@ -1563,6 +1567,13 @@ static int dmaGuest(void *context,G3Dma transfer) {
     if (!_queue) return NO;
     _catalog = _recipes = assets[@"recipes"];
     _guest = library(_device, assets[@"library"], error);
+#ifdef G3_IOS_FIRST_BATTLE
+    // Both the compact ROM directory and signed iOS guest metadata were
+    // validated by the mount. Resolve this exact pinned bank's _2 entry.
+    id<MTLFunction> openingD2=[_guest newFunctionWithName:@"g3_3ea8243dc299f63d_2"];
+    _testOpeningD2=([assets[@"battleMovieMask"] unsignedIntValue]&4u)!=0 &&
+        [assets[@"testD2ShaderBank"] boolValue] && openingD2 && openingD2.functionType==MTLFunctionTypeFragment;
+#endif
     if (!_guest || ![assets[@"programs"] count]) return NO;
     NSSet *names = [NSSet setWithArray:_guest.functionNames];
     for (NSDictionary *entry in assets[@"programs"]) {

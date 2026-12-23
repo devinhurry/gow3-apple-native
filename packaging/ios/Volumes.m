@@ -85,7 +85,10 @@ static NSData *gameArt(NSURL *game, NSDictionary *pins, BOOL *part, BOOL *compac
 #ifdef G3_IOS_FIRST_BATTLE
     int64_t credits=romfs_image_find(rom,"romfs/EXEC/CINEMATICS/OPENINGCREDITS.BSF");
     int64_t intro=romfs_image_find(rom,"romfs/EXEC/CINEMATICS/OPENINGINT.BSF");
-    *movieMask=(credits>=0 && rom->e[credits].type ? 1u : 0u) |
+    static const unsigned char openingIndex[]={0x13,0x8a,0x64,0xd2,0x97,0xd0,0x8c,0x92,0x45,0xac,0xa1,0xbe,0xdb,0x94,0xb9,0x99,0x57,0x52,0xd4,0xab,0xc5,0xc3,0xae,0x50,0x7d,0x35,0xfc,0x91,0xb1,0xc4,0x7f,0xc0};
+    NSData *index=[NSData dataWithBytesNoCopy:rom->e length:rom->index_size freeWhenDone:NO];
+    BOOL pinnedOpening=*part && packed && [digest(index) isEqual:[NSData dataWithBytes:openingIndex length:sizeof(openingIndex)]];
+    *movieMask=(pinnedOpening ? 4u : 0u) | (credits>=0 && rom->e[credits].type ? 1u : 0u) |
                (intro>=0 && rom->e[intro].type ? 2u : 0u);
 #else
     (void)movieMask;
@@ -145,6 +148,11 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
         *problem = @"请选择适用于 iOS 26 的 Metal 4 镜像";
         return nil;
     }
-    return @{@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
+    BOOL exactD2Bank=NO;
+#ifdef G3_IOS_FIRST_BATTLE
+    static const unsigned char expectedMeta[]={0xdf,0x2d,0x05,0x78,0x72,0x15,0x45,0x3a,0x4c,0x1c,0x46,0xb8,0xc6,0x10,0xb7,0x00,0x23,0x10,0x64,0xb9,0xc0,0xee,0x32,0x93,0x9c,0x60,0xef,0x53,0x74,0xaa,0xb9,0x3f};
+    exactD2Bank=[pins[@"meta"] isEqual:[NSData dataWithBytes:expectedMeta length:sizeof(expectedMeta)]];
+#endif
+    return @{@"testD2ShaderBank":@(exactD2Bank),@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
              @"programs":manifest[@"programs"], @"recipes":recipes, @"battleMovieMask":@(movieMask)};
 }

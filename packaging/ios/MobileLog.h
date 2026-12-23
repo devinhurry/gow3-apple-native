@@ -14,6 +14,8 @@ void g3_mobile_log_uncaught_objc(void);
 const char *g3_mobile_known_stop(const char *reason);
 void g3_mobile_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail);
 void g3_mobile_compute_failure(unsigned long long program,bool wrongStage);
+void g3_mobile_indexed_resource_failure(bool fragment,unsigned long long vs,unsigned long long ps,
+                                        unsigned variant,unsigned line,unsigned op,unsigned index,int expected,int actual);
 void g3_mobile_shader_reset(void);
 void g3_mobile_shader_report(char *out,unsigned capacity);
 void g3_mobile_log_guest_stop(const char *reason);

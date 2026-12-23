@@ -137,8 +137,17 @@ const char *g3_mobile_known_stop(const char *s) {
 // Capture the FIRST failure per stage for the current boot. Never expose register dumps.
 static pthread_mutex_t shaderLock=PTHREAD_MUTEX_INITIALIZER;
 static struct { bool set; unsigned long long program; const char *reason,*detail; } shaderStage[3];
+static struct { bool set, fragment; unsigned long long vs,ps; unsigned variant,line,op,index; int expected,actual; } indexedFailure;
+void g3_mobile_indexed_resource_failure(bool fragment,unsigned long long vs,unsigned long long ps,
+                                        unsigned variant,unsigned line,unsigned op,unsigned index,int expected,int actual) {
+    pthread_mutex_lock(&shaderLock);
+    if (!indexedFailure.set) {
+        indexedFailure=(__typeof__(indexedFailure)){true,fragment,vs,ps,variant,line,op,index,expected,actual};
+    }
+    pthread_mutex_unlock(&shaderLock);
+}
 void g3_mobile_shader_reset(void) {
-    pthread_mutex_lock(&shaderLock); memset(shaderStage,0,sizeof(shaderStage)); pthread_mutex_unlock(&shaderLock);
+    pthread_mutex_lock(&shaderLock); memset(shaderStage,0,sizeof(shaderStage)); memset(&indexedFailure,0,sizeof(indexedFailure)); pthread_mutex_unlock(&shaderLock);
 }
 void g3_mobile_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail) {
     static const char *const reasons[]={"missing-program","missing-layout","layout-rejected",NULL};
@@ -165,6 +174,14 @@ void g3_mobile_shader_report(char *out,unsigned capacity) {
     for(unsigned i=0;i<3;i++) if(shaderStage[i].set) {
         size_t k=strlen(out); const char *detail=shaderStage[i].detail;
         snprintf(out+k,capacity-k,"\n%s: %016llx (%s%s%s)",i==2?"compute":i==1?"fragment":"vertex",shaderStage[i].program,shaderStage[i].reason,detail?"; ":"",detail?detail:"");
+    }
+    if (indexedFailure.set) {
+        const char *op=indexedFailure.op==1 ? "texture-type" : indexedFailure.op==2 ? "resource-binding" : "binding-setup";
+        size_t k=strlen(out);
+        snprintf(out+k,capacity-k,"\nindexed-bind: variant=%u op=%s binding=%u expected=%d actual=%d location=Geometry.inc:%u"
+                 "\nstage=%s vs=%016llx ps=%016llx",indexedFailure.variant,op,indexedFailure.index,
+                 indexedFailure.expected,indexedFailure.actual,indexedFailure.line,
+                 indexedFailure.fragment ? "fragment" : "vertex",indexedFailure.vs,indexedFailure.ps);
     }
     pthread_mutex_unlock(&shaderLock);
 }

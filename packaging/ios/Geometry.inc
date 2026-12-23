@@ -261,8 +261,12 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
     return view.contents ? view : [self snapshot:address bytes:bytes];
 }
 
+#if TARGET_OS_IOS
+static _Thread_local struct { unsigned line,op,index; int expected,actual; } g3IndexedDiagnostic;
+#endif
 static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
 #if TARGET_OS_IOS
+    g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){line,2,(unsigned)index,-1,-1};
     g3_mobile_log("gnm-stage-binding-error line=%u index=%lu buffers=%u images=%u samplers=%u base=%u mapped=%u",
                   line,(unsigned long)index,stage->buffers,stage->images,stage->samplers,stage->base,(unsigned)stage->mapped);
 #endif
@@ -391,6 +395,8 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             }
             if (!texture || texture.textureType!=op->textureType) {
 #if TARGET_OS_IOS
+                g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,1,(unsigned)index,(int)op->textureType,
+                    texture ? (int)texture.textureType : -1};
                 g3_mobile_log("gnm-stage-texture-error index=%lu expected=%lu actual=%ld guest_type=%u guest_format=%u missing=%u",
                     (unsigned long)index,(unsigned long)op->textureType,texture ? (long)texture.textureType : -1L,
                     t[3]>>28,(t[1]>>20)&63,texture==nil);
@@ -802,7 +808,33 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
     uint32_t maxIndex;
     if (!g3LastVertex(ib.contents,draw->index_size,draw->index_count,offsets.vertex,&maxIndex))
         return g3DrawError(draw,__LINE__);
-    G3PipelineKey key={.vs=draw->vs,.ps=draw->ps,.variant=variantIndex,.clip=adjusted,
+    unsigned fragmentVariant=0;
+#ifdef G3_IOS_FIRST_BATTLE
+    if (g3D2Eligible(_testOpeningD2,draw->vs,draw->ps,draw->width,draw->height,
+                     (unsigned)samples,draw->format,control,mask) && !second && depth &&
+        depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && fs->recipe[2] &&
+        [fs->name[2] isEqualToString:@"g3_3ea8243dc299f63d_2"]) {
+        G3Stage captured={0};
+        if (g3Layout(fs->recipe[2],draw->ps,draw->shader+0xc,&captured,NULL,NULL) &&
+            !captured.incompatible && captured.images>=5 && captured.samplers>=4) {
+            BOOL all2D=YES;
+            for (unsigned image=0;all2D && image<5;image++) {
+                const uint32_t *t=captured.descriptors+captured.imageAt[image];
+                unsigned type=t[3]>>28;
+                // Reject array / cube / volume declarations before material
+                // lookup. A depth texture may resolve to a readable 2D plane.
+                if (!g3D2PlainGuestTexture(type,t[4]&8191)) { all2D=NO; break; }
+                id<MTLTexture> texture=[self material:t];
+                all2D=texture && texture.textureType==MTLTextureType2D && texture.sampleCount==1;
+            }
+            if (all2D) {
+                fragmentVariant=2;
+                fragment=captured;
+            }
+        }
+    }
+#endif
+    G3PipelineKey key={.vs=draw->vs,.ps=draw->ps,.variant=variantIndex|(fragmentVariant<<8),.clip=adjusted,
                       .format=(uint32_t)format,.second=(uint32_t)second.pixelFormat,.samples=(uint32_t)samples,
                       .blend=c[0x1e0],.blend2=c[0x1e1],.mask=mask};
     uint64_t streamAddress[12];
@@ -834,10 +866,15 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
             desc.layouts[g3VertexSlot(i)].stride=key.stride[i];
         }
         MTL4RenderPipelineDescriptor *state=[MTL4RenderPipelineDescriptor new];
-        NSString *raw=vs->name[variantIndex], *ps=fs->name[0];
+        NSString *raw=vs->name[variantIndex], *ps=fs->name[fragmentVariant];
         NSString *vertexProgram=vs->clip[variantIndex] ?: _variants[raw] ?: raw;
         state.vertexFunctionDescriptor=function([_supplementNames containsObject:vertexProgram] ? _supplement : _guest,vertexProgram);
-        state.fragmentFunctionDescriptor=function([_supplementNames containsObject:ps] ? _supplement : _guest,_variants[ps] ?: ps);
+        state.fragmentFunctionDescriptor=fragmentVariant ? function(_guest,ps) :
+            function([_supplementNames containsObject:ps] ? _supplement : _guest,_variants[ps] ?: ps);
+#if TARGET_OS_IOS
+        if (fragmentVariant) g3_mobile_log("gnm-indexed-fragment-variant shader=%016llx variant=%u profile=compact-d2",
+                                           draw->ps,fragmentVariant);
+#endif
         state.vertexDescriptor=desc;
         state.inputPrimitiveTopology=MTLPrimitiveTopologyClassTriangle;
         state.rasterSampleCount=samples;
@@ -876,15 +913,21 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
         plans=@[vp,fp];
         [_bindingPlans setObject:plans forKey:pipeline];
     }
+#if TARGET_OS_IOS
+    g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,0,UINT_MAX,-1,-1};
+#endif
     BOOL vertexBound=[self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]];
     BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]];
     if (!fragmentBound) {
 #if TARGET_OS_IOS
         uint64_t program=vertexBound ? draw->ps : draw->vs;
-        unsigned activeVariant=vertexBound ? 0 : variantIndex;
+        unsigned activeVariant=vertexBound ? fragmentVariant : variantIndex;
         g3_mobile_log("gnm-indexed-bind-error stage=%s shader=%016llx variant=%u",
                       vertexBound ? "fragment" : "vertex",program,activeVariant);
         g3_mobile_shader_failure(vertexBound,program,"layout-rejected",NULL);
+        g3_mobile_indexed_resource_failure(vertexBound,draw->vs,draw->ps,activeVariant,
+            g3IndexedDiagnostic.line,g3IndexedDiagnostic.op,g3IndexedDiagnostic.index,
+            g3IndexedDiagnostic.expected,g3IndexedDiagnostic.actual);
 #endif
         return g3DrawError(draw,__LINE__);
     }

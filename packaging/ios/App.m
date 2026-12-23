@@ -524,7 +524,7 @@ static void logStage(NSString *stage, NSString *detail) {
                   result,report.entry!=0,report.error[0]!=0,report.missing[0]!=0,
                   report.modules,report.functions,report.draws,report.flips);
     g3_mobile_log_flush();
-    char shaderReport[192]; g3_mobile_shader_report(shaderReport,sizeof(shaderReport));
+    char shaderReport[512]; g3_mobile_shader_report(shaderReport,sizeof(shaderReport));
     const char *known=g3_mobile_known_stop(report.missing);
     if(!strcmp(known,"unclassified")) known=g3_mobile_known_stop(report.error);
     NSString *stopDetail=[NSString stringWithFormat:@"阶段：游戏运行\n原因：%s%s",known,shaderReport];
