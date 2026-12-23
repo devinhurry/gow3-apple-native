@@ -58,3 +58,17 @@ It supplies the original size classes, limits and locking for
 `mrbuf_get` and `mrbuf_put`. The GNM adapter supplies the device,
 residency and completion target. The upstream texture format conversion,
 package mirroring and Switch memory layout do not apply to RG16Float.
+
+## Segmented queue submission
+
+From the public `nvn_mtl.m` blob `f19bfd6843d5bbd4a2c655b294b784edf5336772` at
+`0c679a982d70d043a5d824ca625557f18e237d4c`, copied without edits.
+
+- `cut_policy.inc` contains lines 37077–37082, 37087–37101 and 37150–37151.
+  These are the cut and long-pass thresholds, readiness and busy limit.
+- `cut_impl.inc` preserves the remaining lines 37083–37086, 37102–37149 and
+  37152–37193 of the original implementation as the adaptation reference.
+  NVN record cursors, Switch render targets and global state are specific
+  to that backend. The Mac replay adapter owns one allocator per flight,
+  keeps segment resources until its final fence and accounts for each
+  separately committed command buffer.
