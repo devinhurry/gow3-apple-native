@@ -57,10 +57,19 @@
 - (id<MTLTexture>)adaptiveUpgradeView:(id<MTLTexture>)value address:(uintptr_t)address format:(MTLPixelFormat)format
                                swizzle:(BOOL)swizzle {
     id<MTLTexture> old=g3TextureRoot(value);
-    G3TextureTargetStamp owner;
+    G3TextureTargetStamp first,owner;
     if (!g3TextureContent(old) || !g3TextureUpgradeEligible(old) ||
         !g3TextureKnownUsageView(old.pixelFormat,format) ||
-        ![_replay textureTargetStamp:&owner address:address])
+        ![_replay textureTargetStamp:&first address:address])
+        return nil;
+    // Land already recorded writes before freezing the generations. Closing
+    // the old pass can advance lastWrite; that is the required producer, not
+    // a competing mapping or invalidation. The copy follows it on this queue.
+    NSError *endError=nil;
+    if (![self finishGeometry:G3Hazard error:&endError] ||
+        g3TextureRoot(G3_SURFACE_GET(address))!=old ||
+        ![_replay textureTargetStamp:&owner address:address] ||
+        first.lo!=owner.lo || first.hi!=owner.hi || first.map!=owner.map || first.content!=owner.content)
         return nil;
     NSMutableArray<id<MTLTexture>> *aliases=[NSMutableArray array];
     NSMutableArray<NSNumber *> *keys=[NSMutableArray array];
@@ -100,7 +109,7 @@
         return keys.count!=0;
     },^BOOL (id<MTLTexture> before,id<MTLTexture> after,NSArray *pins) {
         NSError *error=nil;
-        if (![self finishGeometry:G3Hazard error:&error] || ![self->_replay begin:&error]) return NO;
+        if (![self->_replay begin:&error]) return NO;
         id<MTL4CommandBuffer> cmds=self->_replay.commands;
         id<MTLResidencySet> residency=self->_replay.residency;
         objc_setAssociatedObject(after,&g3TextureContentTag,g3TextureContent(before),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
