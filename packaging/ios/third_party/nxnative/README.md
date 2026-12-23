@@ -46,3 +46,15 @@ through execution. GNM guest writes can block or fail. The adapter sets
 then reacquires it before posting progress. This permits timeout and failure
 reporting. A claimed record stays live and unpublished until all writes
 succeed. A failed action poisons the queue and suppresses subsequent actions.
+
+## Metal 4 readback
+
+The single line in `texture_buffer.inc` is the unmodified
+`enc_b_copy_texture_buffer` at line 3875 of the public blob above.
+`mirror_buffers.inc` is lines 12084–12102 of `dm/gfx/nvn/nvn_mtl.m`
+in the local nxnative revision `ae275e9e054fa90258295a70fed732c6f54fddca`
+(blob `d4362a9fb78cae16dff89f7b99f9c7df9dfa6d87`, same MIT license).
+It supplies the original size classes, limits and locking for
+`mrbuf_get` and `mrbuf_put`. The GNM adapter supplies the device,
+residency and completion target. The upstream texture format conversion,
+package mirroring and Switch memory layout do not apply to RG16Float.
