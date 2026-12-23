@@ -23,3 +23,18 @@ are inclusive and in original order.
 The adapter supplies PS4 values before the state comparisons. NVN mesh
 batches, command capture, vertex stride overrides, origin swizzles and
 Switch-specific depth workarounds have no counterpart in this draw path.
+
+The pass adapter uses the following exact slices of the same blob and
+the complete upstream header `dm/gfx/nvn/nvn_depth_clear.h`.
+
+| File | Lines in nvn_mtl.m | Purpose |
+| --- | --- | --- |
+| pass_clear.inc | 11456 | Deferred depth and stencil values |
+| store_state.inc | 11621 | Per-attachment write information |
+| pass_load.inc | 12485–12494 | Load actions for each plane |
+| pass_store.inc | 28499, 28501–28512, 28522 | Store suppression proof and action selection |
+| pass_record.inc | 37926–37927 | Record depth and stencil clear |
+
+PS4 supplies the write masks. The GNM adapter uses the proof for loaded,
+unchanged planes only. It has no NVN texture families, future command-list
+scan or NVN framebuffer snapshot cache.
