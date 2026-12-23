@@ -64,7 +64,7 @@ static int read_buffer(const uint32_t *desc,unsigned stride,unsigned count,void 
     return 1;
 }
 
-static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices) {
+static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const uint32_t *next,uint32_t left) {
     const uint32_t *c=r->context, *s=r->sh;
     G3Draw d={.vs=program(s+0x48),.ps=program(s+8),.address=(uintptr_t)c[0x318]<<8,
               .width=c[0xd]&0x7fff,.height=(c[0xd]>>16)&0x7fff};
@@ -88,6 +88,8 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices) {
         (r->uconfig[0x242]==6 && d.vs!=0x6d2dc8a4d84593a1ULL)) {
         // PS4 Native OcclBeforeDraw: DB_COUNT_CONTROL.ZPASS_INCREMENT_DISABLE.
         d.samples_passed=r->query!=0 && !(c[1]&1);
+        d.following=next;
+        d.remaining=left;
         d.strip=r->uconfig[0x242]==6;
         d.context=c;
         d.dirty=r->dirty;
@@ -464,7 +466,8 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                 if (indexed) {
                     if (length!=6 || !pointer(p+1) || p[3]>p[0] || p[4]!=0) return "GNM DRAW_INDEX_2";
                 } else if (length!=3 || p[1]!=2) return "GNM DRAW_INDEX_AUTO";
-                const char *err=draw(r,indexed ? p[3] : p[0],indexed ? pointer(p+1) : 0);
+                const char *err=draw(r,indexed ? p[3] : p[0],indexed ? pointer(p+1) : 0,
+                                     words+at+length,total-at-length);
                 if (err) return err;
                 break;
             }

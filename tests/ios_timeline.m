@@ -6,6 +6,10 @@
 #import "Timeline.h"
 #include "Dma.h"
 #include "SubmitValidation.h"
+#if TARGET_OS_OSX
+#include "Bootstrap.h"
+#include "PassLookahead.h"
+#endif
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -404,6 +408,53 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
 // Hold a real Metal 4 command buffer, retarget the guest VA while the GPU
 // is stopped, then check the completion writes to the original physical page.
 // The next action models the EOP that makes that write observable.
+static BOOL segmentLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pipeline) {
+    uint32_t words[]={0xc0012d00,3,2,0xc0016900,0x318,47,0xc0012d00,4,2};
+    uint32_t context[1024]={[0x318]=47};
+    G3Draw draw={.context=context,.following=words,.remaining=9};
+    CHECK(g3EnoughDraws(&draw,2));
+    words[5]=48;
+    CHECK(!g3EnoughDraws(&draw,2));
+    words[5]=47;
+    draw.remaining=8;
+    CHECK(!g3EnoughDraws(&draw,2));
+    draw.remaining=9;
+    words[3]=0xc0013f00;
+    CHECK(!g3EnoughDraws(&draw,2));
+
+    NSError *error=nil;
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    G3MetalReplay *r=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+    CHECK(r && gate && [r begin:&error]);
+    [queue waitForEvent:gate value:1];
+    id<MTL4CommandBuffer> first=r.commands;
+    G3Range a=[r allocate:256], b=[r allocate:256];
+    CHECK(a.contents && b.contents);
+    memset(a.contents,0x4a,256);
+    CHECK(encodeCopy(r,device,pipeline,a.gpuAddress,b.gpuAddress,256));
+    __block unsigned published=0;
+    [r onCompletion:^BOOL{ published++; return YES; }];
+    [r breakPass:G3Target draws:64];
+    CHECK([r cutAfterEncoder] && r.commands!=first && !published);
+    id<MTL4CommandBuffer> second=r.commands;
+    G3Range c=[r allocate:256];
+    CHECK(c.contents && c.gpuAddress!=a.gpuAddress && c.gpuAddress!=b.gpuAddress);
+    CHECK(encodeCopy(r,device,pipeline,b.gpuAddress,c.gpuAddress,256));
+    [r breakPass:G3Target draws:64];
+    CHECK([r cutAfterEncoder] && r.commands==second);
+    CHECK([r submit:NO error:&error]);
+    CHECK([r afterGPU:^BOOL{ ++published; return YES; } defer:NO reason:G3Present error:&error]);
+    CHECK(!published && !r.commands);
+    gate.signaledValue=1;
+    CHECK([r submit:YES error:&error] && published==2);
+    CHECK(!memcmp(a.contents,c.contents,256));
+    CHECK([r afterGPU:^BOOL{ ++published; return YES; } defer:NO reason:G3Present error:&error]);
+    CHECK(published==3 && !r.commands);
+    puts("GPU segments: ordered copies, busy limit, shared arena and single final fence verified");
+    return YES;
+}
+
 static BOOL exposurePost(id<MTLDevice> device) {
     NSError *error=nil;
     id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
@@ -562,7 +613,7 @@ int main(int argc, const char **argv) {
             !timelineErrors(device) || !timelineRaces(device) ||
             !replayAliases(device, pipeline) || !replayLifetime(device, pipeline)) return 1;
 #if TARGET_OS_OSX
-        if (!exposurePost(device)) return 1;
+        if (!exposurePost(device) || !segmentLifetime(device,pipeline)) return 1;
 #endif
         if (atomic_load(&stopCalls)) return 1;
         munmap(viewA, ViewBytes);

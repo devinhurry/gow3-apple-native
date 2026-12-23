@@ -391,6 +391,10 @@ static void g3CaptureMissing(const G3Draw *draw) {
 
 // On an unsupported draw identify the failing check without logging
 // successful draws, raw guest buffers or a generic null NSError.
+#if TARGET_OS_OSX
+#include "PassLookahead.h"
+#endif
+
 static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     const uint32_t *c=draw->context;
     fprintf(stderr,"GNM geometry check Geometry.inc:%u vs=%016llx ps=%016llx count=%u "
@@ -511,9 +515,26 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         else if (feedback || g3NeedsResolve(&vertex,_resolved) || g3NeedsResolve(&fragment,_resolved)) reason=G3Hazard;
         if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,__LINE__);
     }
+    unsigned splits=0;
+#if TARGET_OS_OSX
+    // nxnative pass_split_try: only store and reopen a live pass when the
+    // queue is idle and enough draws remain to cover the extra store/load.
+    // The PM4 scanner cannot look through as-yet-unfetched indirect chunks.
+    if (_pass && !_pass->skipSplit && !_pass.visibility && !_pendingDepth) {
+        unsigned n=[_replay splitThreshold:_pass.draws splits:_pass->splits];
+        if (n) {
+            if (!g3EnoughDraws(draw,MAX(n/4,16u))) _pass->skipSplit=YES;
+            else {
+                splits=_pass->splits+1;
+                if (![self finishGeometry:G3LongPass error:error]) return g3DrawError(draw,__LINE__);
+            }
+        }
+    }
+#endif
     G3Pass *batch=_pass;
     if (!batch) {
         batch=[G3Pass new];
+        batch->splits=splits;
         batch.objects=[NSMutableArray array];
         batch.set=_replay.residency;
         batch.base=base;

@@ -671,7 +671,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         atomic_exchange(&_passes,0)/60.,atomic_exchange(&_commits,0)/60.,
         atomic_exchange(&_shared,0)/62914560.,atomic_exchange(&_copied,0)/62914560.);
     static const char *labels[]={"target","dispatch","upload","hazard","readback","query","submit","present",
-                                 "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","compute","segment"};
+                                 "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","compute","segment","longpass"};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
 #if TARGET_OS_OSX
     printf("Metal 4 sampled textures at %u: %.1f hits, %.1f uploads (%.2f MiB), %.1f stale, %.1f untracked, %.1f evictions per output, %.1f MiB cached\n",

@@ -29,6 +29,9 @@ typedef struct {
     uint32_t depth_params[36];
     // Valid for the synchronous draw callback. The submit worker owns the register snapshot.
     const uint32_t *context, *shader;
+    // Look-ahead stays inside the current owned PM4 chunk and synchronous draw.
+    const uint32_t *following;
+    uint32_t remaining;
     uint32_t dirty;
     uintptr_t index_address;
     uint32_t index_size, index_count, instances;

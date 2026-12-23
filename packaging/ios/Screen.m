@@ -51,7 +51,8 @@ static void requestDraw(MTKView *view) {
 // a PM4 synchronization point. Retain everything referenced by GPU address.
 @interface G3Pass : NSObject {
 @public
-    unsigned counted;
+    unsigned counted,splits;
+    BOOL skipSplit;
     BOOL cleared, discardDepth;
 }
 @property(nonatomic,strong) id<MTLBuffer> visibility;
