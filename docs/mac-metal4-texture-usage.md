@@ -194,3 +194,34 @@ six 2.310/3.485 ms; B165/B168 five 1.610/1.640 ms; C166/C167 six
 the reason for drift. Raw CPU/thermal/visible display info was kept before
 and after each replay; no system state was altered. Treat remaining
 scene/capture differences as conditions, not a standalone causal result.
+
+### Production-source validation
+
+The assembled Mac subset and new workload/parser checks ran **48 actual
+tests, 48 passed** (`test-mac-final-verified.log`), including real native
+Mac Metal API Validation, two sampling modes, the existing shader
+binding/material/transfer/range/presentation/dual-gate controls and
+publication without another submit. The individually compiled Mac
+`Screen.m` and `MetalReplay.m` also passed the same-source iPhoneOS ARM64
+SDK front-end check; there was no iPhone build or real device validation.
+
+C's private 2D-array experiment verifies 2 distinct slices × 3 mips
+plus a real held-GPU gate: seven failed setup/validation/encoding points
+publish nothing, normal rename retains both generations through feedback.
+After copying, overwrite only the new root and read it through a legal
+R32Uint cross-layout view in the same encoder as the unchanged old root.
+Both old and new actions produce the designed distinct byte patterns.
+Nested swizzle ancestry is intentionally refused rather than guessed.
+The real played title requested no view that used this storage migration.
+
+The quiet app was built from source tip `0bc3228` before the optional
+actual-pipeline diagnostic was added. The optional trace has its own
+signed binary and cannot be used to augment quiet frame-rate samples.
+When enabled its first sufficiently heavy 1280×720 2× BGRA color+depth
+pass using the actual `g3_3ea8243dc299f63d_2` arms only the *next* eight
+complete GNM jobs. Actual whole-encoder GPU intervals, attachment
+roles/subresources/usage, real PSO-group sequence, normalized draw
+parameters and bounded real binding-byte fingerprints are captured.
+The trace does not copy GPU texture pixels and must report any
+sampled-resource content it cannot match. Overflow, unmatched paths and
+different command groups are rejected rather than treated as exact.
