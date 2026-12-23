@@ -1142,6 +1142,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         return nil;
     NSMutableArray<id<MTLTexture>> *aliases=[NSMutableArray array];
     NSMutableArray<NSNumber *> *keys=[NSMutableArray array];
+    NSMutableArray<NSNumber *> *slots=[NSMutableArray array];
     // Only run on an actual new usage, not on a draw or normal view hit.
     // Snapshot all names sharing the actual root (never alias by VA alone).
     for (uint32_t i=0;i<_surfaceMap.cap;++i) {
@@ -1154,7 +1155,9 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
             return nil;
         [aliases addObject:entry];
         [keys addObject:@(key)];
+        [slots addObject:@(i)];
     }
+    const void *const slotsBase=_surfaceMap.vals;
     // Fail closed on unknown content or concurrent physical mapping changes.
     // Partial overlaps keep existing region invalidation, not a shared-root rename.
     return g3TextureUpgradeView(value,format,aliases,^id<MTLTexture>(MTLTextureDescriptor *d) {
@@ -1162,10 +1165,13 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     },^id<MTLTexture>(id<MTLTexture> t,MTLPixelFormat f) {
         return swizzle ? g3BGR(t,f) : t.pixelFormat==f ? t : [t newTextureViewWithPixelFormat:f];
     },^BOOL {
+        if (self->_surfaceMap.vals!=slotsBase) return NO;
         for (NSUInteger i=0;i<keys.count;++i) {
-            uintptr_t key=keys[i].unsignedLongLongValue;
+            uintptr_t key=keys[i].unsignedLongLongValue,actualKey;
+            uint32_t slot=slots[i].unsignedIntValue;
+            memcpy(&actualKey,self->_surfaceMap.keys+(size_t)slot*sizeof(key),sizeof(actualKey));
             G3TextureTargetStamp stamp;
-            if (G3_SURFACE_GET(key)!=aliases[i] ||
+            if (actualKey!=key || (__bridge id)self->_surfaceMap.vals[slot]!=aliases[i] ||
                 ![self->_replay textureTargetStamp:&stamp address:key] || memcmp(&owner,&stamp,sizeof(stamp))) return NO;
         }
         return keys.count!=0;
@@ -1174,6 +1180,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         if (![self finishGeometry:G3Hazard error:&error] || ![self->_replay begin:&error]) return NO;
         id<MTL4CommandBuffer> cmds=self->_replay.commands;
         id<MTLResidencySet> residency=self->_replay.residency;
+        objc_setAssociatedObject(after,&g3TextureContentTag,g3TextureContent(before),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!g3TextureCopyUsageUpgrade(cmds,residency,before,after)) return NO;
         // Even an aborted publication has encoded a copy. This flight keeps
         // both generations and all views alive through actual GPU completion.
@@ -1182,10 +1189,8 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     },^(id<MTLTexture> root,NSArray *next) {
         // Single existing owner thread. No external callback, mapping change,
         // resource allocation or detection of new aliases inside publication.
-        objc_setAssociatedObject(root,&g3TextureContentTag,g3TextureContent(old),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         for (NSUInteger i=0;i<keys.count;++i) {
-            uintptr_t key=keys[i].unsignedLongLongValue;
-            G3_SURFACE_PUT(key,next[i]);
+            g3SurfaceMapReplaceSlot(&self->_surfaceMap,slots[i].unsignedIntValue,next[i]);
             [self->_resolved removeObjectForKey:keys[i]];
             [self->_resolvedSources removeObjectForKey:keys[i]];
             [self->_resolvedEpochs removeObjectForKey:keys[i]];
