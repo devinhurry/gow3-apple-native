@@ -3,15 +3,40 @@
 // third_party/nxnative/README.md for the exact MIT-licensed source ranges.
 #pragma once
 #import <Metal/Metal.h>
+#include <stdlib.h>
 
 // One serial VideoOut producer, one AppKit consumer. The display can redraw
 // the same picture multiple times, so each read needs a distinct ticket.
 typedef struct {
     id<MTLTexture> tex;
+    id<MTLBuffer> backing;
     id<MTL4CommandBuffer> cb;
     id<MTL4CommandAllocator> allocator;
     uint64_t lastRead;
 } G3Picture;
+
+// Benchmark-only linear surfaces, following nxnative's buffer-backed texture
+// views. Each slot has an independent shared allocation and aligned row pitch.
+static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
+                                id<MTLTexture> __strong textures[3],id<MTLBuffer> __strong buffers[3]) {
+    if (!d || !device.hasUnifiedMemory || ![device supportsFamily:MTLGPUFamilyApple1] ||
+        d.pixelFormat!=MTLPixelFormatBGRA8Unorm || d.storageMode!=MTLStorageModeShared ||
+        d.textureType!=MTLTextureType2D || d.sampleCount!=1 || d.mipmapLevelCount!=1 ||
+        d.arrayLength!=1 || d.depth!=1 || !d.width || !d.height || d.width>NSUIntegerMax/4) return NO;
+    NSUInteger alignment=[device minimumLinearTextureAlignmentForPixelFormat:d.pixelFormat];
+    NSUInteger bytes=d.width*4;
+    if (!alignment || bytes>NSUIntegerMax-(alignment-1)) return NO;
+    NSUInteger row=((bytes+alignment-1)/alignment)*alignment;
+    if (row>NSUIntegerMax/d.height || row*d.height>device.maxBufferLength) return NO;
+    for (unsigned i=0;i<3;i++) {
+        buffers[i]=[device newBufferWithLength:row*d.height options:MTLResourceStorageModeShared];
+        if (!buffers[i] || buffers[i].storageMode!=MTLStorageModeShared || !buffers[i].contents) return NO;
+        textures[i]=[buffers[i] newTextureWithDescriptor:d offset:0 bytesPerRow:row];
+        if (!textures[i] || textures[i].buffer!=buffers[i] || textures[i].bufferOffset!=0 ||
+            textures[i].bufferBytesPerRow!=row || textures[i].storageMode!=MTLStorageModeShared) return NO;
+    }
+    return YES;
+}
 
 @interface G3PresentRing : NSObject {
 @public
@@ -45,9 +70,16 @@ typedef struct {
 - (BOOL)resize:(MTLTextureDescriptor *)descriptor device:(id<MTLDevice>)device {
     // Old textures are retained by the in-flight display completion closures.
     @synchronized(self) {
+        id<MTLTexture> textures[3]={};
+        id<MTLBuffer> buffers[3]={};
+        BOOL requested=descriptor && getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL &&
+            !getenv("G3_BENCH_TEXTURE_READBACK");
+        BOOL linear=requested && g3BenchmarkPictures(descriptor,device,textures,buffers);
+        if (requested) NSLog(@"Mac benchmark VideoOut: %@",linear ? @"shared buffer-backed textures" : @"ordinary texture fallback");
         for (unsigned i=0;i<3;i++) {
             G3Picture *p=&g_pring[i];
-            p->tex=descriptor ? [device newTextureWithDescriptor:descriptor] : nil;
+            p->tex=linear ? textures[i] : descriptor ? [device newTextureWithDescriptor:descriptor] : nil;
+            p->backing=linear ? buffers[i] : nil;
             if (!descriptor) continue;
             p->tex.label=@"GNM VideoOut copy";
             if (!p->allocator) p->allocator=[device newCommandAllocator];

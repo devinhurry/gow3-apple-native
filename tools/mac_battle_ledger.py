@@ -116,6 +116,9 @@ def relative_window(data):
 
 def conditions(data):
     lines = [f"{label} {condition(data, key, kind)}" for key, label, kind in CONDITIONS]
+    paths = get(data, "pixel_check", "paths")
+    lines.append("像素校验 " + (escape("、".join(paths)) if isinstance(paths, list) and paths and
+                             all(isinstance(path, str) for path in paths) else "未记录"))
     window = relative_window(data)
     lines.append("锚点后窗口 " + (f"{window[0]:+d} 至 {window[1]:+d}" if window else "未记录"))
     exact = state(data.get("reference_inputs_exact"), "精确", "非精确")
@@ -195,6 +198,8 @@ def changes(previous, data):
         differing.append("相对窗口变化")
         parts.append("相对窗口变化")
     for label, old, new, valid in (
+        ("像素校验路径", get(previous, "pixel_check", "paths"), get(data, "pixel_check", "paths"),
+         lambda x: isinstance(x, list) and len(x) == 1 and isinstance(x[0], str)),
         ("诊断标记", previous.get("diagnostic"), data.get("diagnostic"), lambda x: type(x) is bool),
         ("完整区间数", previous.get("expected_profile_windows"), data.get("expected_profile_windows"),
          lambda x: type(x) is int and x > 0),

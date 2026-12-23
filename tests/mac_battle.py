@@ -211,6 +211,7 @@ def summarize(lines, anchor=None):
     replay, geometry, textures, cpu = [], [], [], []
     replay_frames, geometry_frames, texture_frames, pixel_full_frames = [], [], [], []
     wait_records = {}
+    pixel_paths = set()
     previous_host = previous_cpu_frame = None
     host_count = host_seconds = host_drawn = 0.0
     pixel_count = pixel_outputs = pixel_seconds = pixel_readback_ms = 0.0
@@ -218,6 +219,8 @@ def summarize(lines, anchor=None):
     frame = profile_frame = 0
     failures, pads, mobile_result = [], [], None
     for line in lines:
+        if line.startswith("Mac pixel comparison path: "):
+            pixel_paths.add(line.split(": ", 1)[1].strip())
         m = FLIP.search(line)
         if m:
             frame = int(m.group(1))
@@ -311,7 +314,8 @@ def summarize(lines, anchor=None):
                       "metal_output_per_second": round(host_count / host_seconds, 3) if host_seconds else None,
                       "sample_seconds": round(host_seconds, 3),
                       "note": "host flag and Metal outputs, not unique images or physical display FPS"},
-            "pixel_check": {"different_outputs_per_second": round(pixel_count / pixel_seconds, 3) if pixel_seconds else None,
+            "pixel_check": {"paths": sorted(pixel_paths),
+                            "different_outputs_per_second": round(pixel_count / pixel_seconds, 3) if pixel_seconds else None,
                             "different_outputs": int(pixel_count), "outputs_compared": int(pixel_outputs),
                             "full_window_frames": pixel_full_frames,
                             "readback_and_compare_ms_per_output": round(pixel_readback_ms / pixel_outputs, 3) if pixel_outputs else None,
@@ -511,6 +515,8 @@ def run(args):
         env['DM_NVN_CUT_BUSY'] = str(args.cut_busy)
     if args.pass_split is not None:
         env['DM_NVN_PASS_SPLIT'] = str(args.pass_split)
+    if args.texture_readback:
+        env["G3_BENCH_TEXTURE_READBACK"] = "1"
     if args.single_sample:
         env['GOW3_NO_MSAA'] = '1'
     if args.capture_missing:
@@ -643,6 +649,8 @@ def main(argv=None):
     live = sub.add_parser("run", help="run an already built Mac play-test")
     for name in ("binary", "rom", "shaders", "pair", "bundle", "run-dir"):
         live.add_argument("--" + name, required=True)
+    live.add_argument("--texture-readback", action="store_true",
+                      help="use ordinary VideoOut textures and getBytes for a verification control run")
     live.add_argument("--credits-movie", action="store_true",
                       help="dismiss OPENINGCREDITS.BSF before menu input on images containing the full movie")
     live.add_argument("--note", default="", help="describe this change in the local FPS ledger")

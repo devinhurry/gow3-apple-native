@@ -29,7 +29,7 @@ def summary(**changes):
         "binary_sha256": "a" * 64, "expected_profile_windows": 12,
         "process_exit_code": 0, "failures_entire_log": [], "controller_failure": None,
         "rates": {"host_rendered_slot_flag_fps": 30.25},
-        "pixel_check": {"different_outputs_per_second": 29.75, "different_outputs": 719,
+        "pixel_check": {"paths": ["shared buffer"], "different_outputs_per_second": 29.75, "different_outputs": 719,
                         "outputs_compared": 720, "readback_and_compare_ms_per_output": 1.1},
         "display": {"presented_per_second": 28.0, "confirmed": 720, "unconfirmed": 0},
         "replay": {"gpu_feedback_ms_per_output": 20.0, "worker_wait_ms_per_output": 4.0,

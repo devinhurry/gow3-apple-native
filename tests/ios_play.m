@@ -5,6 +5,7 @@
 #import <Carbon/Carbon.h>
 #import "Screen.h"
 #import "Volumes.h"
+#import "PixelCompare.h"
 #include "../src/runtime_pad_types.h"
 #include <stdatomic.h>
 #include <time.h>
@@ -84,14 +85,19 @@ static uint64_t changed,previousChanged,compareNS;
 // compare the complete scanout pixels after GPU completion. Keep two
 // reusable buffers. No compression, screenshots or disk I/O in the window.
 static void compareOutput(id<MTLTexture> image, int rendered) {
-    static NSMutableData *prev, *next;
-    NSUInteger w=image.width,h=image.height,bytes=w*h*4;
+    static G3PixelCompare *comparison;
+    static BOOL loggedDirect,loggedFallback;
     uint64_t t=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-    if (next.length!=bytes) next=[NSMutableData dataWithLength:bytes];
-    [image getBytes:next.mutableBytes bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
-    if (rendered && (!prev || prev.length!=bytes || memcmp(prev.bytes,next.bytes,bytes))) ++changed;
-    NSMutableData *swap=prev; prev=next; next=swap;
+    if (!comparison) comparison=[G3PixelCompare new];
+    BOOL different=NO,direct=NO;
+    if (![comparison compare:image different:&different direct:&direct]) {
+        gow3_ios_post_stop("Mac pixel comparison failed");
+        return;
+    }
+    if (rendered && different) ++changed;
     compareNS+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-t;
+    if (direct && !loggedDirect) { puts("Mac pixel comparison path: shared buffer"); loggedDirect=YES; }
+    if (!direct && !loggedFallback) { puts("Mac pixel comparison path: getBytes fallback"); loggedFallback=YES; }
 }
 
 extern void g3_dialog_finish(int choice,const char *text);

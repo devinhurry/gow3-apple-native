@@ -121,6 +121,16 @@ def programs(cache):
     return [selected[name] for name in sorted(selected)]
 
 
+def final_msl(source: bytes) -> bytes:
+    """Mac offline equivalent of ps4-native-mac FinalMslStr's arithmetic pass.
+
+    ps4_gnm_draw.mm:3281-3288 at 40062a1 removes precisely this attribute.
+    Keep the separate fma helper bodies, their call sites and strict math.
+    Position invariance is a separate policy shared by all vertex variants.
+    """
+    return source.replace(b"[[clang::optnone]] ", b"")
+
+
 def compile_extra(work, sdk, jobs, cache=None, known=None):
     out = work / sdk / "metal"
     out.mkdir(parents=True, exist_ok=True)
@@ -199,6 +209,8 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
             source = subprocess.run([cross, "--msl", "--msl-ios", "--msl-version", "40000",
                                      "--rename-entry-point", orig, name, stage, "-"],
                                     input=source, stdout=subprocess.PIPE, check=True).stdout
+            if sdk == "macosx":
+                source = final_msl(source)
             if adapt:
                 # GNM can change clip space and the sign of either viewport
                 # scale between draws without changing the vertex program.
