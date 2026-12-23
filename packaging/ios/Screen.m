@@ -47,6 +47,10 @@ extern int runtime_memory_write_backing(uintptr_t address,const void *data,uint6
 #endif
 #import <QuartzCore/CAMetalLayer.h>
 
+// Only the serial GNM worker sets this bit. Avoid an ObjC flush call on
+// every PM4 packet when the optional pair has no open encoder.
+_Thread_local bool g3PS4ComputeEncoderOpen;
+
 static id<MTLLibrary> library(id<MTLDevice> device, NSData *data, NSError **error) {
     if (!data.length) return nil;
     dispatch_data_t bytes = dispatch_data_create(data.bytes, data.length, nil, ^{ (void)data; });
@@ -960,6 +964,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     [_ps4ComputeEncoder endEncoding];
     [_replay encoded:_ps4ComputeRefs];
     _ps4ComputeEncoder=nil;
+    g3PS4ComputeEncoderOpen=false;
     _ps4ComputeCommands=nil;
     _ps4ComputeRefs=nil;
 }
@@ -1074,6 +1079,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     } else if (span.end) {
         ++_ps4ComputeFirst;
         _ps4ComputeEncoder=encoder;
+        g3PS4ComputeEncoderOpen=true;
         _ps4ComputeCommands=commands;
         _ps4ComputeRefs=[references mutableCopy];
         _ps4ComputeSpan=span;

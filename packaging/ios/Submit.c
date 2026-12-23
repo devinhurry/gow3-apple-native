@@ -435,6 +435,7 @@ extern const char *g3_walk(void *,const uint32_t *,uint32_t,
                             const char *(*)(void *,const uint32_t *,uint32_t));
 
 static int strictBarriers,strictWaits,ps4ComputePair;
+extern _Thread_local bool g3PS4ComputeEncoderOpen;
 static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
     Replay *state=opaque;
     Registers *r=&state->registers;
@@ -449,7 +450,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         // bookkeeping. Every other packet closes any deliberately open
         // encoder. Genuine waits, indirect-buffer reads and job seals keep
         // their original completion paths.
-        if (ps4ComputePair && op!=0x10 && op!=0x15 && op!=0x76 &&
+        if (ps4ComputePair && g3PS4ComputeEncoderOpen && op!=0x10 && op!=0x15 && op!=0x76 &&
             !gow3_ios_flush(G3_END_COMPUTE)) return "Metal 4 compute pair boundary";
         // Immediate labels can satisfy later work on the same queue.
         // CPU predicates independently check all in-flight query ranges.
@@ -719,6 +720,8 @@ static void process(void *opaque) {
         if (!err && state.registers.query) err="GNM unfinished visibility query";
         if (!err && !gow3_ios_flush(state.queries && strictWaits ? G3_QUERY : G3_SEAL))
             err="Metal 4 submission completion";
+        if (err && ps4ComputePair && g3PS4ComputeEncoderOpen)
+            (void)gow3_ios_flush(G3_END_COMPUTE);
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
         g3PhaseFinishJob((uint64_t)job->total*4);
 #endif
