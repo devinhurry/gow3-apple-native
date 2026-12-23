@@ -34,7 +34,9 @@ typedef struct {
 
 #include "VertexInput.h"
 
-static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage *stage,const uint8_t *fetch) {
+static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage *stage,
+                     const uint8_t *fetch,const char **failure) {
+    if (failure) *failure="malformed-layout";
     stage->vertexSGPR=stage->instanceSGPR=-1;
     const uint8_t *p=recipe.bytes;
     unsigned words,count,extended=2;
@@ -68,11 +70,18 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
                         if (next[1]!=slot || (unsigned)(next[2]|(next[3]<<8))!=start+span) break;
                         span+=next[0]==1 ? 8 : 4;
                     }
-                    if (at+span>192 ||
-                        !g3Read(g3Address(ud+slot)+start*4,stage->descriptors+at,span*4)) return NO;
+                    if (at+span>192) return NO;
+                    if (!g3Read(g3Address(ud+slot)+start*4,stage->descriptors+at,span*4)) {
+                        if (failure) *failure="descriptor-unmapped";
+                        return NO;
+                    }
                 }
 #else
-                if (slot>14 || !g3Read(g3Address(ud+slot)+start*4,stage->descriptors+at,size*4)) return NO;
+                if (slot>14) return NO;
+                if (!g3Read(g3Address(ud+slot)+start*4,stage->descriptors+at,size*4)) {
+                    if (failure) *failure="descriptor-unmapped";
+                    return NO;
+                }
 #endif
             }
             if (!row[0] && stage->buffers<12) stage->bufferAt[stage->buffers++]=at;
@@ -125,11 +134,17 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
                     next[5] || next[6] || next[7] || next[8]) break;
             }
             if (!g3Read(g3Address(ud+attr[3])+4*attr[4],stage->attributes+i,
-                        sizeof(stage->attributes[0])*(fetched-i))) return NO;
+                        sizeof(stage->attributes[0])*(fetched-i))) {
+                if (failure) *failure="attribute-unmapped";
+                return NO;
+            }
         }
 #else
         uintptr_t table=g3Address(ud+attr[3]);
-        if (!g3Read(table+4*attr[4],stage->attributes[i],16)) return NO;
+        if (!g3Read(table+4*attr[4],stage->attributes[i],16)) {
+            if (failure) *failure="attribute-unmapped";
+            return NO;
+        }
 #endif
         if (fetch) {
             if (!g3InputMatches(fetch+5+9*i,stage->attributes[i][3])) stage->incompatible=1;
@@ -141,7 +156,10 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
     }
     if (stage->mapped) return YES;
     memcpy(stage->descriptors,ud,64);
-    if (words>16 && !g3Read(g3Address(ud+extended),stage->descriptors+16,(words-16)*4)) return NO;
+    if (words>16 && !g3Read(g3Address(ud+extended),stage->descriptors+16,(words-16)*4)) {
+        if (failure) *failure="descriptor-unmapped";
+        return NO;
+    }
     for (unsigned i=0;i<words;i+=4) {
         uint32_t desc[4];
         memcpy(desc,descriptors+i*4,16);
@@ -531,13 +549,54 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     return NO;
 }
 
+#if TARGET_OS_IOS
+static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL recipe) {
+    if (!indexed && !anyFunction) return "missing-program";
+    if (!recipe) return "missing-layout";
+    return "layout-rejected";
+}
+
+- (void)g3LogGeometryShader:(uint64_t)program stage:(const char *)stage record:(G3ShaderRecord *)record
+                  detail:(const char *)detail {
+    // Look up complete program names only, on the failure path. Compiled
+    // functions can exist without recipes (the runtime index is recipe-driven).
+    NSSet *guestNames=[NSSet setWithArray:_guest.functionNames];
+    BOOL baseFunction=NO,anyFunction=NO;
+    for (unsigned k=0;k<32;k++) {
+        NSString *name=[NSString stringWithFormat:@"g3_%016llx_%u",(unsigned long long)program,k];
+        BOOL found=[_supplementNames containsObject:name] || [guestNames containsObject:name];
+        if (k==0) baseFunction=found;
+        if (found) { anyFunction=YES; break; }
+    }
+    BOOL recipe=record && record->recipe[0]!=nil;
+    g3_mobile_log("gnm-geometry-shader-error stage=%s shader=%016llx variant=0 reason=%s detail=%s function=%u any_variant=%u recipe=%u",
+                  stage,(unsigned long long)program,g3GeometryShaderReason(record!=NULL,anyFunction,recipe),
+                  detail ?: "no-layout-to-decode",(unsigned)baseFunction,(unsigned)anyFunction,(unsigned)recipe);
+}
+#endif
+
 - (BOOL)geometry:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const uint32_t *c=draw->context;
     G3ShaderRecord *vs=nvn_hm_get(&_programs,&draw->vs);
     G3ShaderRecord *fs=nvn_hm_get(&_programs,&draw->ps);
     G3Stage vertex={0},fragment={0};
-    if (!vs || !fs || !g3Layout(vs->recipe[0],draw->vs,draw->shader+0x4c,&vertex,vs->fetch[0]) ||
-        !g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment,NULL)) {
+#if TARGET_OS_IOS
+    const char *vertexFailure=NULL,*fragmentFailure=NULL;
+    const char **vsDetail=&vertexFailure,**fsDetail=&fragmentFailure;
+#else
+    const char **vsDetail=NULL,**fsDetail=NULL;
+#endif
+    // Preserve VS-before-PS validation; do not read the other stage's guest
+    // descriptors merely to log a failure.
+    BOOL vertexOK=vs && fs && g3Layout(vs->recipe[0],draw->vs,draw->shader+0x4c,&vertex,vs->fetch[0],vsDetail);
+    BOOL fragmentOK=vertexOK && g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment,NULL,fsDetail);
+    if (!fragmentOK) {
+#if TARGET_OS_IOS
+        if (!vs || (fs && !vertexOK))
+            [self g3LogGeometryShader:draw->vs stage:"vertex" record:vs detail:vs && vs->recipe[0] ? vertexFailure : NULL];
+        if (!fs || (vertexOK && !fragmentOK))
+            [self g3LogGeometryShader:draw->ps stage:"fragment" record:fs detail:fs && fs->recipe[0] ? fragmentFailure : NULL];
+#endif
 #if TARGET_OS_OSX
         g3CaptureMissing(draw);
 #endif
@@ -549,7 +608,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         for (unsigned k=1;k<32;k++) {
             if (!vs->recipe[k]) continue;
             G3Stage candidate={0};
-            if (!g3Layout(vs->recipe[k],draw->vs,draw->shader+0x4c,&candidate,vs->fetch[k]) || candidate.incompatible) continue;
+            if (!g3Layout(vs->recipe[k],draw->vs,draw->shader+0x4c,&candidate,vs->fetch[k],NULL) || candidate.incompatible) continue;
             vertex=candidate;
             variantIndex=k;
             break;
