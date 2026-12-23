@@ -45,6 +45,7 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 - (BOOL)valid:(id)key;
 #if TARGET_OS_OSX
 - (void)advanceFrame;
+- (G3Range)zeroVertexRange:(NSUInteger)bytes;
 - (id<MTLBuffer>)visibilityBufferFrom:(unsigned *)first;
 - (BOOL)consumeVisibility:(unsigned)slots;
 - (BOOL)sealVisibility:(NSError **)error;

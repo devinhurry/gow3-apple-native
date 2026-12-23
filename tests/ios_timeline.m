@@ -804,6 +804,31 @@ static BOOL segmentLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pi
     return YES;
 }
 
+static BOOL zeroVertices(id<MTLDevice> device,id<MTLComputePipelineState> pipeline) {
+    NSError *error=nil;
+    G3MetalReplay *r=[[G3MetalReplay alloc] initWithDevice:device queue:[device newMTL4CommandQueue] error:&error];
+    CHECK(r && ![r zeroVertexRange:16].contents && [r begin:&error]);
+    CHECK(![r zeroVertexRange:0].contents && ![r zeroVertexRange:33*MiB].contents);
+    G3Range small=[r zeroVertexRange:256];
+    CHECK(small.contents && small.gpuAddress==[r zeroVertexRange:MiB].gpuAddress);
+    id<MTLBuffer> dst=[device newBufferWithLength:512 options:MTLResourceStorageModeShared];
+    CHECK(dst);
+    memset(dst.contents,0xab,512);
+    [r.residency addAllocation:dst];
+    CHECK(encodeCopy(r,device,pipeline,small.gpuAddress,dst.gpuAddress,256));
+    G3Range large=[r zeroVertexRange:5*MiB];
+    CHECK(large.contents && large.gpuAddress!=small.gpuAddress);
+    CHECK(encodeCopy(r,device,pipeline,large.gpuAddress+large.length-256,dst.gpuAddress+256,256));
+    CHECK([r submit:YES error:&error] && visibilityBytes(dst,0));
+    CHECK([r begin:&error] && [r zeroVertexRange:128].gpuAddress==large.gpuAddress);
+    memset(dst.contents,0xdd,512);
+    [r.residency addAllocation:dst];
+    CHECK(encodeCopy(r,device,pipeline,[r zeroVertexRange:512].gpuAddress,dst.gpuAddress,512));
+    CHECK([r submit:YES error:&error] && visibilityBytes(dst,0));
+    puts("GPU null inputs: both generations and next-flight reuse verified");
+    return YES;
+}
+
 static BOOL exposurePost(id<MTLDevice> device) {
     NSError *error=nil;
     id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
@@ -1129,7 +1154,7 @@ int main(int argc, const char **argv) {
 #if TARGET_OS_OSX
         if (!exposurePost(device) || !segmentLifetime(device,pipeline) ||
             !predicateOrder(device,pipeline) || !predicateRemap(device) ||
-            !visibilityPool(device,pipeline)) return 1;
+            !visibilityPool(device,pipeline) || !zeroVertices(device,pipeline)) return 1;
 #endif
         if (atomic_load(&stopCalls)) return 1;
         munmap(viewA, ViewBytes);

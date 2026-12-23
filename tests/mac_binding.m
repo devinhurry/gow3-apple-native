@@ -32,9 +32,12 @@ static void enc_r_args(id<MTL4RenderCommandEncoder> encoder,MTLRenderStages stag
     (void)encoder;
     if (index<32) bound[stage==MTLRenderStageVertex ? 0 : 1][index]=address;
 }
-static void g3TableImage(id<MTL4ArgumentTable> table,NSUInteger index,MTLResourceID resource,BOOL sampler) {
+static BOOL reuseBinding;
+static BOOL g3TableImage(id<MTL4ArgumentTable> table,NSUInteger index,MTLResourceID resource,BOOL sampler) {
     (void)table; (void)index; (void)resource;
+    if (reuseBinding) return NO;
     if (sampler) samplerCalls++; else imageCalls++;
+    return YES;
 }
 static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
     (void)format;
@@ -268,6 +271,11 @@ int main(int argc,const char *argv[]) {
             screen.image=first; screen.sampler=s1;
             CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
             CHECK([objects containsObject:first] && [objects containsObject:s1] && [residency.allocations containsObject:first]);
+            NSUInteger held=objects.count, registered=residency.allocations.count;
+            reuseBinding=YES;
+            CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
+            CHECK(held==objects.count && registered==residency.allocations.count);
+            reuseBinding=NO;
             [objects removeAllObjects]; [residency.allocations removeAllObjects];
             screen.image=second; screen.sampler=s2;
             CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);

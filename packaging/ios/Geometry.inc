@@ -194,6 +194,11 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
     return view;
 }
 - (G3Range)stream:(uintptr_t)address bytes:(NSUInteger)bytes {
+#if TARGET_OS_OSX
+    // Null GCN vertex descriptors are read-only. Mutable constant data
+    // and padded snapshots must continue to use distinct allocations.
+    if (!address) return [_replay zeroVertexRange:bytes];
+#endif
     G3Range view=[_replay guestRange:address bytes:bytes];
     return view.contents ? view : [self snapshot:address bytes:bytes];
 }
@@ -284,17 +289,17 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                 NSLog(@"Unsupported image %lu (%x %x %x %x)",index,t[0],t[1],t[2],t[3]);
                 return NO;
             }
-            [objects addObject:texture];
-            [set addAllocation:texture.parentTexture ?: texture];
-            g3TableImage(table,index,texture.gpuResourceID,NO);
+            if (g3TableImage(table,index,texture.gpuResourceID,NO)) {
+                [objects addObject:texture];
+                [set addAllocation:texture.parentTexture ?: texture];
+            }
             if (!stage->nativePS) words[32+stage->buffers+stage->base+index]=texture.width|(texture.height<<16);
             continue;
         }
         if (op->type==MTLBindingTypeSampler && index<stage->samplers) {
             id<MTLSamplerState> sampler=[self materialSampler:stage->descriptors+stage->samplerAt[index]];
             if (!sampler) return g3BindError(stage,__LINE__,index);
-            [objects addObject:sampler];
-            g3TableImage(table,index,sampler.gpuResourceID,YES);
+            if (g3TableImage(table,index,sampler.gpuResourceID,YES)) [objects addObject:sampler];
             continue;
         }
         // SPIRV-Cross coalesces multiple typed reads into a const device

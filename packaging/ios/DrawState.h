@@ -46,16 +46,25 @@ static void g3PrepareDraw(BOOL newEncoder,id<MTL4ArgumentTable> v,id<MTL4Argumen
         g3Generation=generation;
     }
 }
-static void g3TableImage(id<MTL4ArgumentTable> table,NSUInteger i,MTLResourceID resource,BOOL sampler) {
+// Every new pass invalidates these bits before the first bind. A cache
+// hit still has the original object and residency in the active flight.
+static BOOL g3TableImage(id<MTL4ArgumentTable> table,NSUInteger i,MTLResourceID resource,BOOL sampler) {
     G3TableShadow *state=&g3Tables[table==g_ft];
     MTLResourceID *last=sampler ? state->samplers : state->textures;
     uint32_t *valid=sampler ? &state->states : &state->images;
     uint32_t bit=1u<<i;
-    if ((*valid&bit) && !memcmp(&last[i],&resource,sizeof(resource))) return;
+    if ((*valid&bit) && !memcmp(&last[i],&resource,sizeof(resource))) {
+#if TARGET_OS_OSX
+        return NO;
+#else
+        return YES;
+#endif
+    }
     if (sampler) [table setSamplerState:resource atIndex:i];
     else [table setTexture:resource atIndex:i];
     last[i]=resource;
     *valid|=bit;
+    return YES;
 }
 
 static void g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineState> ps,

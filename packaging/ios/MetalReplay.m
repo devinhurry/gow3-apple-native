@@ -116,6 +116,10 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     G3Cut _cut;
     G3UploadArena _arena;
     G3VisibilityPool _visibilityPool;
+    id<MTLBuffer> _zeroVertices;
+    size_t _zeroCapacity;
+    uint64_t _zeroLastUse;
+    _Atomic uint64_t _zeroBytes, _zeroBinds;
     BOOL _arenaInitialized;
     id<MTLSharedEvent> _progress;
     uint64_t _committed;
@@ -778,6 +782,32 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     if (producer>_issued) { *seal=YES; return YES; }
     return [self waitResult:producer reason:G3Predicate error:error];
 }
+// nxnative zero_buf. The per-flight resources hold any superseded
+// generation through the last command using it, including split segments.
+- (id<MTLBuffer>)growZeroVertices:(size_t)need {
+#define g_dev _device
+#define zb _zeroVertices
+#define zn _zeroCapacity
+#define res_add(b) do { [_active.objects addObject:(b)]; [_active.residency addAllocation:(b)]; _zeroLastUse=_active.fence; } while (0)
+#define defer_obj_release(b) ((void)(b))
+#include "third_party/nxnative/dm/gfx/nvn/zero_buffer.inc"
+#undef defer_obj_release
+#undef res_add
+#undef zn
+#undef zb
+#undef g_dev
+}
+- (G3Range)zeroVertexRange:(NSUInteger)bytes {
+    if (!_active || !bytes || bytes>(32u<<20)) return (G3Range){0};
+    if (bytes>_zeroCapacity && ![self growZeroVertices:bytes]) return (G3Range){0};
+    if (_zeroLastUse!=_active.fence) {
+        [_active.objects addObject:_zeroVertices];
+        [_active.residency addAllocation:_zeroVertices];
+        _zeroLastUse=_active.fence;
+    }
+    if (_profile) { ++_zeroBinds; _zeroBytes+=bytes; }
+    return (G3Range){_zeroVertices.gpuAddress,_zeroVertices.contents,bytes};
+}
 - (id<MTLBuffer>)visibilityBufferFrom:(unsigned *)first {
     if (!_active || !first) return nil;
     _visibilityPool.done=_timeline.done;
@@ -876,6 +906,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
                                  "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","compute","segment","longpass"};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
 #if TARGET_OS_OSX
+    uint64_t nullInputs=atomic_exchange(&_zeroBinds,0);
+    if (nullInputs) printf("Metal 4 null vertex inputs at %u: %.1f bindings, %.3f MiB reused per output\n",
+         _frames,nullInputs/60.,atomic_exchange(&_zeroBytes,0)/(60.*1048576.));
     printf("Metal 4 sampled textures at %u: %.1f hits, %.1f uploads (%.2f MiB), %.1f stale, %.1f untracked, %.1f evictions per output, %.1f MiB cached\n",
         _frames,atomic_exchange(&_hits,0)/60.,atomic_exchange(&_misses,0)/60.,
         atomic_exchange(&_uploads,0)/(60.*1048576.),atomic_exchange(&_stale,0)/60.,
