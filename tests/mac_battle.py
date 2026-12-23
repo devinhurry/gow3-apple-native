@@ -352,7 +352,9 @@ def write_pad(directory, command):
 
 
 class Controller:
-    def __init__(self, directory, tolerance=0):
+    def __init__(self, directory, tolerance=0, *, credits_movie=False):
+        self.credits_movie = credits_movie
+        self.credits_skipped = False
         self.directory, self.tolerance = directory, tolerance
         self.frame = 0
         self.credits = self.opening = False
@@ -379,6 +381,10 @@ class Controller:
             if self.stage == 1 and not self.credits or self.stage == 3 and not self.opening:
                 return None
             target = offset if self.stage == 0 else self.previous + offset
+            # The full data set plays an extra movie before the menu. The
+            # first Circle dismisses it. Wait for a fresh menu input window.
+            if self.stage == 1 and self.credits_movie and not self.credits_skipped:
+                return (target, command, "credits")
             return (target, command, "intro")
         if self.pre < len(PRELUDE):
             offset, *command = PRELUDE[self.pre]
@@ -431,7 +437,10 @@ class Controller:
                 entry["reference_offset"] = BATTLE[self.battle][0]
             self.issued.append(entry)
             self.pending = None
-            if phase == "intro":
+            if phase == "credits":
+                self.credits_skipped = True
+                self.previous = actual
+            elif phase == "intro":
                 self.previous = actual
                 self.stage += 1
                 if self.stage == 4:
@@ -509,7 +518,7 @@ def run(args):
     if args.gpu_every:
         env["DM_NVN_GPUPROF"] = f"every:{args.gpu_every}"
     command = [str(binary), str(rom), str(shaders), str(pair), str(bundle), str(user)]
-    control = Controller(directory, args.frame_tolerance)
+    control = Controller(directory, args.frame_tolerance, credits_movie=args.credits_movie)
     started = time.monotonic()
     messages = queue.Queue()
     end_requested = False
@@ -585,7 +594,8 @@ def run(args):
             if "reference_offset" in event:
                 event["reference_frame"] = control.anchor + event["reference_offset"]
                 event["deviation_from_reference"] = event["actual"] - event["reference_frame"]
-    result.update({"gpu_encoder_sample_period": args.gpu_every, "diagnostic": bool(args.gpu_every or args.capture_missing or args.cut_busy is not None or args.pass_split is not None),
+    result.update({"credits_movie": args.credits_movie, "rom_bytes": rom.stat().st_size, "run_note": args.note,
+                   "gpu_encoder_sample_period": args.gpu_every, "diagnostic": bool(args.gpu_every or args.capture_missing or args.cut_busy is not None or args.pass_split is not None),
                    "capture_missing": args.capture_missing, "single_sample": args.single_sample,
                    "window_requested": args.window, "cut_busy": args.cut_busy, "pass_split": args.pass_split,
                    "process_exit_code": proc.returncode, "controller_failure": reason,
@@ -611,6 +621,18 @@ def run(args):
                             not result.get("failures_entire_log") and
                             (not args.window or (result.get("display") or {}).get("presented_per_second")))
     (directory / "summary.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    if directory.name.startswith("battle"):
+        # Only update an existing generated ledger or the known external archive.
+        # A failure to render the index must never lose the per-run evidence.
+        script = Path(__file__).resolve().parents[1] / "tools/mac_battle_ledger.py"
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("mac_battle_ledger", script)
+        ledger = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ledger)
+        try:
+            ledger.refresh(directory.parent)
+        except (OSError, ValueError) as exc:
+            print(f"Mac battle summary saved, ledger update failed ({exc})", file=sys.stderr)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["run_ok"] else 1
 
@@ -621,6 +643,9 @@ def main(argv=None):
     live = sub.add_parser("run", help="run an already built Mac play-test")
     for name in ("binary", "rom", "shaders", "pair", "bundle", "run-dir"):
         live.add_argument("--" + name, required=True)
+    live.add_argument("--credits-movie", action="store_true",
+                      help="dismiss OPENINGCREDITS.BSF before menu input on images containing the full movie")
+    live.add_argument("--note", default="", help="describe this change in the local FPS ledger")
     live.add_argument("--gpu-every", type=int, default=0,
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
     live.add_argument("--window", action="store_true",

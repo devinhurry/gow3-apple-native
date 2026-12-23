@@ -12,6 +12,26 @@ from unittest import mock
 import mac_battle as battle
 
 
+class FullIntro(unittest.TestCase):
+    def test_extra_movie_confirmation_does_not_consume_menu_or_battle_inputs(self):
+        c = battle.Controller(Path("/unused"), credits_movie=True)
+        with mock.patch.object(battle, "write_pad", return_value=True):
+            for frame, phase in ((1082, "intro"), (1285, "credits"), (1488, "intro"), (1608, "intro")):
+                c.feed(f"GNM flip {frame} index=1 arg=0")
+                self.assertEqual(c.pending[2], phase)
+                c.feed(f"Pad at frame {frame}: buttons=2000 left=128,128 hold=6")
+                if frame == 1082:
+                    self.assertIsNone(c.action())
+                    c.feed("Starting video stream /OPENINGCREDITS.XVAG")
+            self.assertIsNone(c.action())
+            c.feed("Starting video stream /OPENINGINT.XVAG")
+            c.feed("GNM flip 2160 index=2 arg=0")
+            c.feed("Pad at frame 2160: buttons=4000 left=128,128 hold=6")
+            self.assertEqual(c.skip, 2160)
+            self.assertEqual(c.action()[2], "prelude")
+            self.assertIsNone(c.error)
+
+
 class EncoderTimestamps(unittest.TestCase):
     def test_timestamp_pairs_use_submit_window_and_segment_adjacency(self):
         def sample(job, next_index=7):
