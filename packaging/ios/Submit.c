@@ -81,6 +81,9 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
     const uint32_t *c=r->context, *s=r->sh;
     G3Draw d={.vs=program(s+0x48),.ps=program(s+8),.address=(uintptr_t)c[0x318]<<8,
               .width=c[0xd]&0x7fff,.height=(c[0xd]>>16)&0x7fff};
+#if G3_TRACK_GUEST_EOP
+    if (g3EopTraceEnabled) { d.following=next; d.remaining=left; }
+#endif
     uint32_t depth_control=c[0x200]&0xff;
     // Some reset packets omit the scissor. The color target descriptor
     // carries the display dimensions in the GNM extent hint.

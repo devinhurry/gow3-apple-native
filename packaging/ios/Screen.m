@@ -139,6 +139,7 @@ typedef struct {
 
 #if G3_TRACK_GUEST_EOP
 #include "EopSnapshots.inc"
+#include "EopLookahead.h"
 #endif
 @implementation G3Screen {
 #if G3_TRACK_GUEST_EOP
@@ -1402,6 +1403,10 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         }
     }
     if (slot<16) {
+#if G3_TRACK_GUEST_EOP
+        if (_eopSnapshots && _traceFetch) fprintf(stderr,"G3 EOP draw-order job=%llu slot=%u linear=%d words=%u\n",
+            (unsigned long long)g3WorkerIngressJob(),slot,g3LinearEop(draw->following,draw->remaining),draw->remaining);
+#endif
 #if TARGET_OS_OSX
         // Queue order and the scanout encoder barrier protect GPU reads.
         // Only the diagnostic CPU getBytes below needs a synchronous copy.
