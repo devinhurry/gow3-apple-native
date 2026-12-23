@@ -11,6 +11,7 @@
 // job is an ingress ordinal, not a completed-job or storage-generation fence.
 uint64_t g3WorkerIngressJob(void);
 uint64_t g3CurrentIngress(void);
+void g3ObservedWorkerState(uint64_t *retired,uint64_t *open);
 void g3EopPublishingWriter(G3ObservedWriter w);
 G3ObservedWriter g3TakeWaitedEop(void);
 void g3BindObservedSlot(unsigned slot);

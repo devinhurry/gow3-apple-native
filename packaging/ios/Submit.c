@@ -709,7 +709,11 @@ static void make_ring(void) {
 
 #if G3_TRACK_GUEST_EOP
 static pthread_mutex_t admission=PTHREAD_MUTEX_INITIALIZER;
-static uint64_t ingress;
+static uint64_t ingress,retiredIngress,openIngress;
+void g3ObservedWorkerState(uint64_t *retired,uint64_t *open) {
+    pthread_mutex_lock(&admission); *retired=retiredIngress; *open=openIngress;
+    pthread_mutex_unlock(&admission);
+}
 static _Thread_local uint64_t currentIngress;
 uint64_t g3CurrentIngress(void) {
     pthread_mutex_lock(&admission); uint64_t prefix=ingress; pthread_mutex_unlock(&admission);
@@ -721,6 +725,8 @@ static void process(void *opaque) {
     Submission *job=opaque;
 #if G3_TRACK_GUEST_EOP
     currentIngress=job->ingress;
+    pthread_mutex_lock(&admission); openIngress=currentIngress; pthread_mutex_unlock(&admission);
+    int retiredOK=0;
 #endif
     if (!atomic_load(&failed) && !gow3_ios_stopping()) {
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
@@ -766,6 +772,9 @@ static void process(void *opaque) {
             }
         }
         if (trace) fprintf(stderr,"GNM done %llu words=%u %s\n",++finished,job->total,err ?: "ok");
+#if G3_TRACK_GUEST_EOP
+        retiredOK=!err;
+#endif
         if (err && err!=waitCancelled) {
             atomic_store(&failed,1);
             fprintf(stderr,"GNM worker stopped: %s\n",err);
@@ -774,6 +783,9 @@ static void process(void *opaque) {
     }
     free(job);
 #if G3_TRACK_GUEST_EOP
+    pthread_mutex_lock(&admission);
+    if (retiredOK && currentIngress && retiredIngress==currentIngress-1) retiredIngress=currentIngress;
+    openIngress=0; pthread_mutex_unlock(&admission);
     currentIngress=0;
 #endif
 }

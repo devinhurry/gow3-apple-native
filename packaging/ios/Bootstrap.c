@@ -292,20 +292,6 @@ static void scanout_frame(void *opaque) {
 #if TARGET_OS_IOS
     g3_mobile_wait_active();
 #endif
-#if G3_TRACK_GUEST_EOP
-    if (getenv("G3_EOP_TRACE")) {
-        G3ObservedWriter w=request.observed;
-#if defined(G3_HOST_EOP_PROBE)
-#define G3_EOP_LOG(fmt,...) fprintf(stderr,fmt "\n",__VA_ARGS__)
-#else
-#define G3_EOP_LOG g3_mobile_log
-#endif
-        G3_EOP_LOG("VideoOut guest-eop job=%llu accepted=%llu slot=%d writerSlot=%u storage=%llu write=%llu directMatch=%d",
-            (unsigned long long)w.job,(unsigned long long)request.ingressPrefix,request.index,w.slot,
-            (unsigned long long)w.storage,(unsigned long long)w.write,g3MatchObserved(w,request.index));
-#undef G3_EOP_LOG
-    }
-#endif
     // VideoOut queues a flip for the next refresh. Publishing the event inside
     // SubmitFlip can wake a guest waiter before the game records the request.
     static nvn_pacer beat; // Only the serial VideoOut queue advances it.
@@ -322,6 +308,23 @@ static void scanout_frame(void *opaque) {
         nanosleep(&period,NULL);
     }
     if (display.preview && atomic_load(&preview_ready)) return;
+#if G3_TRACK_GUEST_EOP
+    if (getenv("G3_EOP_TRACE")) {
+        G3ObservedWriter w=request.observed;
+        uint64_t retired,open;
+        g3ObservedWorkerState(&retired,&open);
+#if defined(G3_HOST_EOP_PROBE)
+#define G3_EOP_LOG(fmt,...) fprintf(stderr,fmt "\n",__VA_ARGS__)
+#else
+#define G3_EOP_LOG g3_mobile_log
+#endif
+        G3_EOP_LOG("VideoOut guest-eop job=%llu accepted=%llu slot=%d writerSlot=%u storage=%llu write=%llu directMatch=%d retired=%llu open=%llu",
+            (unsigned long long)w.job,(unsigned long long)request.ingressPrefix,request.index,w.slot,
+            (unsigned long long)w.storage,(unsigned long long)w.write,g3MatchObserved(w,request.index),
+            (unsigned long long)retired,(unsigned long long)open);
+#undef G3_EOP_LOG
+    }
+#endif
     G3FlipResult frame=display.flip ? display.flip(display.context,request.index,deadline) : G3_FLIP_FAILED;
     pthread_mutex_lock(&flip_guard);
 #if TARGET_OS_IOS
