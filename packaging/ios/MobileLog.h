@@ -8,6 +8,11 @@
 bool g3_mobile_log_start(const char *documents);
 bool g3_mobile_log_capture_stdio(void);
 void g3_mobile_log_flush(void);
+// Public report fields are produced only from known host enums and shader IDs.
+const char *g3_mobile_known_stop(const char *reason);
+void g3_mobile_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail);
+void g3_mobile_shader_reset(void);
+void g3_mobile_shader_report(char *out,unsigned capacity);
 void g3_mobile_log_guest_stop(const char *reason);
 // Complete fixed-format host summary ONLY; never pass a stdio/guest line.
 void g3_mobile_log_summary(const char *line);

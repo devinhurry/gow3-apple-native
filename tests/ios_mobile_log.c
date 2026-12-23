@@ -9,6 +9,16 @@
 
 int main(int argc,char **argv) {
     assert(argc==3 && g3_mobile_log_start(argv[1]));
+    char report[192], tiny[2];
+    g3_mobile_shader_reset();
+    g3_mobile_shader_failure(false,42,"missing-program",NULL);
+    g3_mobile_shader_failure(false,99,"missing-layout","attribute-unmapped");
+    g3_mobile_shader_failure(true,255,"private/path","private/user");
+    g3_mobile_shader_report(report,sizeof(report));
+    assert(!strcmp(report,"\nvertex: 000000000000002a (missing-program)\nfragment: 00000000000000ff (unclassified)"));
+    g3_mobile_shader_report(tiny,sizeof(tiny)); assert(tiny[1]==0);
+    assert(!strcmp(g3_mobile_known_stop("/private/rom"),"unclassified"));
+    g3_mobile_shader_reset(); g3_mobile_shader_report(report,sizeof(report)); assert(!report[0]);
     if (!strcmp(argv[2],"startup")) {
         assert(g3_mobile_log_capture_stdio() && g3_mobile_log_capture_stdio());
         g3_mobile_log("launch fixture");

@@ -569,8 +569,10 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
         if (found) { anyFunction=YES; break; }
     }
     BOOL recipe=record && record->recipe[0]!=nil;
+    const char *reason=g3GeometryShaderReason(record!=NULL,anyFunction,recipe);
+    g3_mobile_shader_failure(strcmp(stage,"fragment")==0,program,reason,detail);
     g3_mobile_log("gnm-geometry-shader-error stage=%s shader=%016llx variant=0 reason=%s detail=%s function=%u any_variant=%u recipe=%u",
-                  stage,(unsigned long long)program,g3GeometryShaderReason(record!=NULL,anyFunction,recipe),
+                  stage,(unsigned long long)program,reason,
                   detail ?: "no-layout-to-decode",(unsigned)baseFunction,(unsigned)anyFunction,(unsigned)recipe);
 }
 #endif

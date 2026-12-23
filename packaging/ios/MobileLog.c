@@ -100,7 +100,7 @@ void g3_mobile_log(const char *format,...) {
 // runtime state too, but either stream can contain guest/user paths or
 // arbitrary text. Reconstruct only known, useful numeric host records.
 // New textual categories must be exact labels, never raw suffixes.
-static const char *guestReason(const char *s) {
+const char *g3_mobile_known_stop(const char *s) {
     static const char *const labels[]={
         "GNM WAIT_REG_MEM","GNM DMA_DATA","GNM DRAW_INDEX_2","GNM DRAW_INDEX_AUTO",
         "GNM EVENT_WRITE","GNM EVENT_WRITE_EOP","GNM EVENT_WRITE_EOS","GNM SET_PREDICATION",
@@ -125,12 +125,38 @@ static const char *guestReason(const char *s) {
     return "unclassified";
 }
 
+// Capture the FIRST failure per stage for the current boot. Never expose register dumps.
+static pthread_mutex_t shaderLock=PTHREAD_MUTEX_INITIALIZER;
+static struct { bool set; unsigned long long program; const char *reason,*detail; } shaderStage[2];
+void g3_mobile_shader_reset(void) {
+    pthread_mutex_lock(&shaderLock); memset(shaderStage,0,sizeof(shaderStage)); pthread_mutex_unlock(&shaderLock);
+}
+void g3_mobile_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail) {
+    static const char *const reasons[]={"missing-program","missing-layout","layout-rejected",NULL};
+    static const char *const details[]={"malformed-layout","descriptor-unmapped","attribute-unmapped","no-layout-to-decode",NULL};
+    const char *r="unclassified",*d=NULL;
+    for(unsigned n=0;reasons[n];n++) if(reason && !strcmp(reason,reasons[n])) r=reasons[n];
+    for(unsigned n=0;details[n];n++) if(detail && !strcmp(detail,details[n])) d=details[n];
+    unsigned i=fragment?1:0; pthread_mutex_lock(&shaderLock);
+    if (!shaderStage[i].set) { shaderStage[i].program=program; shaderStage[i].reason=r; shaderStage[i].detail=d; shaderStage[i].set=true; }
+    pthread_mutex_unlock(&shaderLock);
+}
+void g3_mobile_shader_report(char *out,unsigned capacity) {
+    if (!out || !capacity) return;
+    pthread_mutex_lock(&shaderLock); out[0]=0;
+    for(unsigned i=0;i<2;i++) if(shaderStage[i].set) {
+        size_t k=strlen(out); const char *detail=shaderStage[i].detail;
+        snprintf(out+k,capacity-k,"\n%s: %016llx (%s%s%s)",i?"fragment":"vertex",shaderStage[i].program,shaderStage[i].reason,detail?"; ":"",detail?detail:"");
+    }
+    pthread_mutex_unlock(&shaderLock);
+}
+
 void g3_mobile_log_guest_stop(const char *reason) {
     unsigned code;
     if (reason && sscanf(reason,"Guest exception 0x%8x",&code)==1)
         g3_mobile_log("guest-stop exception=%#x",code);
     else
-        g3_mobile_log("guest-stop reason=%s",guestReason(reason));
+        g3_mobile_log("guest-stop reason=%s",g3_mobile_known_stop(reason));
 }
 
 static void emitCaptured(G3MobileStream *s) {
@@ -148,7 +174,7 @@ static void emitCaptured(G3MobileStream *s) {
     const char *index=strrchr(line,'(');
     if (!strncmp(line,stop,strlen(stop))) {
         category=0;
-        snprintf(value,sizeof(value),"gnm-worker-stop reason=%s",guestReason(line+strlen(stop)));
+        snprintf(value,sizeof(value),"gnm-worker-stop reason=%s",g3_mobile_known_stop(line+strlen(stop)));
     } else if (sscanf(line,"GNM timeout at 0x%16llx cmd=%8x value=%8x mask=%8x ref=%8x",&address,&a,&b,&c,&d)==5) {
         category=1;
         // Register/label address and current raw guest value are not needed.
