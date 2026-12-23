@@ -22,15 +22,24 @@ struct Table {
 
 static bool readTable(void *ctx, uint64_t addr, void *dst, uint64_t size) {
     auto &t = *static_cast<Table *>(ctx);
+    if (t.locations) {
+        // Re-run the upstream SRT walker against a distinct virtual base for
+        // each direct SGPR pair. Two pointers into today's table may point
+        // at different tables on the next draw.
+        const uint64_t slot=(addr >> 20)-1, offset=addr&0xfffff;
+        if (slot>14 || (offset|size)%4 || offset+size>sizeof(t.words)) return false;
+        for (size_t i=0; i<size/4; ++i)
+            static_cast<uint32_t *>(dst)[i]=0x80000000u | (slot<<16) | (offset/4+i);
+        return true;
+    }
     uint64_t at = addr - t.base;
     if (!t.base || (at | size) % 4 || at >= sizeof(t.words) || size > sizeof(t.words)-at) {
-        t.failed = true;
+        // CompileSnapshot::Read probes aligned 256-byte chunks, then
+        // retries the exact requested range if the chunk is unmapped.
+        if (size!=256 || (addr&255)) t.failed=true;
         return false;
     }
-    if (t.locations) {
-        for (size_t i=0; i<size/4; ++i)
-            static_cast<uint32_t *>(dst)[i] = 0x80000000u + at/4 + i;
-    } else std::memcpy(dst, t.words + at/4, size);
+    std::memcpy(dst, t.words + at/4, size);
     return true;
 }
 
@@ -89,10 +98,15 @@ int main(int argc, char **argv) try {
             info.flatbuf_size_dw>=16 && info.flatbuf_size_dw<=255,"unsupported shader resources");
     // Use the actual SRT walker a second time with source dword indices.
     // This is not a copy of the resource values from the captured frame.
-    table.locations=true;
     std::vector<uint32_t> words(info.flatbuf_size_dw);
     require(gcn_shader_build_flatbuf(shader,d.user_data,readTable,&table,words.data(),words.size()),
-            "cannot walk extended user data");
+            "incomplete captured user data");
+    require(info.mrt_mask,"fragment does not export a color");
+    table.locations=true;
+    uint32_t tagged[16]{};
+    for (unsigned i=0; i<16; i+=2) tagged[i]=(i+1)<<20;
+    require(gcn_shader_build_flatbuf(shader,tagged,readTable,&table,words.data(),words.size()),
+            "cannot locate indirect descriptors");
     auto emit=[&](unsigned type, const gcn_sharp_fetch &s, unsigned op) {
         fprintf(stderr,"type %u kind %u offset %u size %u op %u\n",type,s.kind,s.offsets[0],s.num_dwords,op);
         const unsigned n=type==1?8:4;
@@ -102,10 +116,10 @@ int main(int argc, char **argv) try {
             require(index+n<=16,"invalid direct descriptor");
             printf("%u 255 %u\n",type,index);
         } else {
-            unsigned offset=words[index]-0x80000000u;
-            require(offset<=128-n,"invalid table index");
+            unsigned offset=words[index]&0xffffu, slot=(words[index]^0x80000000u)>>16;
+            require(slot<=14 && offset<=128-n,"invalid table index");
             for (unsigned j=1;j<n;++j) require(words[index+j]==words[index]+j,"split descriptor");
-            printf("%u 2 %u\n",type,offset);
+            printf("%u %u %u\n",type,slot,offset);
         }
     };
     for (unsigned i=0;i<info.num_buffers;++i) {

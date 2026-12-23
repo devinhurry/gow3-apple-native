@@ -76,7 +76,7 @@ extern uint64_t runtime_memory_metal_generation(void);
     BOOL _profile;
     _Atomic uint64_t _gpu, _wait, _commits, _passes, _copied, _shared;
     _Atomic uint64_t _breaks[G3PassCount], _seals[G3PassCount], _folds, _draws, _badTime;
-    _Atomic uint64_t _waitSlot, _waitResult;
+    _Atomic uint64_t _waitSlot, _waitResult, _waitNS[G3PassCount], _waitCount[G3PassCount];
     unsigned _frames;
 }
 
@@ -205,8 +205,17 @@ extern uint64_t runtime_memory_metal_generation(void);
 #endif
         if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[reason]; }
     }
-    if (_profile && wait && _timeline.done<_issued) ++_waitResult;
-    if (wait && _retired<_issued && ![self waitFor:_issued error:error]) return NO;
+    // A WAIT_REG_MEM can follow an already sealed EOP. Attribute the
+    // stall to the consumer independently of which packet caused a commit.
+    if (wait && _retired<_issued) {
+        uint64_t start=_profile && _timeline.done<_issued ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+        if (![self waitFor:_issued error:error]) return NO;
+        if (start) {
+            ++_waitResult;
+            ++_waitCount[reason];
+            _waitNS[reason]+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
+        }
+    }
     return YES;
 }
 
@@ -409,7 +418,7 @@ extern uint64_t runtime_memory_metal_generation(void);
         atomic_exchange(&_passes,0)/60.,atomic_exchange(&_commits,0)/60.,
         atomic_exchange(&_shared,0)/62914560.,atomic_exchange(&_copied,0)/62914560.);
     static const char *labels[]={"target","dispatch","upload","hazard","readback","query","submit","present",
-                                 "barrier","capacity","fullscreen","label","predicate","memory"};
+                                 "barrier","capacity","fullscreen","label","predicate","memory","dma"};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
 #if TARGET_OS_OSX
     printf("Metal 4 sampled textures at %u: %.1f hits, %.1f uploads (%.2f MiB), %.1f stale, %.1f untracked, %.1f evictions per output, %.1f MiB cached\n",
@@ -425,6 +434,12 @@ extern uint64_t runtime_memory_metal_generation(void);
     for (unsigned i=0;i<G3PassCount && n<sizeof(line);i++) {
         uint64_t b=atomic_exchange(&_breaks[i],0),s=atomic_exchange(&_seals[i],0);
         if (b||s) n+=snprintf(line+n,sizeof(line)-n," %s=%.1f/%.1f",labels[i],b/60.,s/60.);
+    }
+    puts(line);
+    n=snprintf(line,sizeof(line),"Metal 4 result waits at %u (count/ms per output)",_frames);
+    for (unsigned i=0;i<G3PassCount && n<sizeof(line);i++) {
+        uint64_t count=atomic_exchange(&_waitCount[i],0),ns=atomic_exchange(&_waitNS[i],0);
+        if (count||ns) n+=snprintf(line+n,sizeof(line)-n," %s=%.1f/%.2f",labels[i],count/60.,ns/6e7);
     }
     puts(line);
 }

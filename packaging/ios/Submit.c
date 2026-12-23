@@ -454,7 +454,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                  // that job returned. Only outstanding counters require a wait.
                  (op==0x20 && p[0] && count);
         int mode=!wait ? G3_END_PASS : op==0x20 ? G3_PREDICATE : op==0x3c ? G3_WAIT_LABEL :
-                 op==0x50 ? G3_READBACK : G3_QUERY;
+                 op==0x50 ? G3_DMA_WAIT : G3_QUERY;
         // PS4 Native ComputeBarrierImpl only targets an open compute
         // encoder. Here each dispatch already closes its own encoder.
         // All encoder starts still use Device | ResourceAlias ordering.

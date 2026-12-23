@@ -66,12 +66,26 @@ static void requestDraw(MTKView *view) {
 @implementation G3Pass
 @end
 
+// Index the immutable offline program library by its GCN id, using the
+// original nxnative 8-byte lookup path. The dictionaries own all values.
+// Resource descriptors and fetch classes are still read at each PM4 draw.
+typedef struct {
+    __unsafe_unretained NSData *recipe[32];
+    __unsafe_unretained NSString *name[32], *clip[32];
+} G3ShaderRecord;
+
+typedef struct {
+    uint64_t vs,ps;
+    uint32_t format,textured,samples,second,vertices,blend,vertexData,texture;
+} G3PostKey;
+
 @implementation G3Screen {
     G3Pass *_pass;
     id<MTLTexture> _pendingDepth;
     G3Clear _clear;
     G3MetalReplay *_replay;
     G3MetalPipelines *_pipelineCache;
+    NSMapTable *_bindingPlans;
     NSMutableArray<G3Pass *> *_queries;
     NSMutableDictionary<NSData *,id<MTLDepthStencilState>> *_depthStates;
     id<MTL4CommandQueue> _queue;
@@ -87,7 +101,7 @@ static void requestDraw(MTKView *view) {
     NSMutableDictionary<NSData *,id<MTLSamplerState>> *_materialSamplers;
     NSDictionary<NSString *,NSData *> *_recipes, *_catalog;
     id<MTL4Compiler> _compiler;
-    nvn_hmap _drawPipelines;
+    nvn_hmap _drawPipelines, _programs, _postPipelines;
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *_surfaces, *_resolved;
     id<MTLTexture> _video;
     id<MTLTexture> _images[2];
@@ -109,6 +123,12 @@ static void requestDraw(MTKView *view) {
 }
 
 - (void)dealloc {
+    nvn_hm_clear(&_postPipelines,g3DropPipeline);
+    free(_postPipelines.keys);
+    free(_postPipelines.vals);
+    nvn_hm_clear(&_programs,free);
+    free(_programs.keys);
+    free(_programs.vals);
     nvn_hm_clear(&_drawPipelines,g3DropPipeline);
     free(_drawPipelines.keys);
     free(_drawPipelines.vals);
@@ -191,9 +211,13 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 
 - (id<MTLRenderPipelineState>)pipeline:(const G3Draw *)draw format:(MTLPixelFormat)format
     error:(NSError **)error {
+    unsigned textured = draw->vertex_count ? 1 : draw->post_inputs ?: (draw->input_stencil ? 2 : (draw->input_z || draw->texture || draw->second));
+    G3PostKey post={draw->vs,draw->ps,(uint32_t)format,textured,draw->color_samples,!!draw->second,
+                    draw->vertex_count,draw->post_blend,!!draw->vertex_bytes,!!draw->texture};
+    id<MTLRenderPipelineState> cached=(__bridge id)nvn_hm_get(&_postPipelines,&post);
+    if (cached) return cached;
     NSString *vs = [NSString stringWithFormat:@"g3_%016llx_0",draw->vs];
     NSString *ps = [NSString stringWithFormat:@"g3_%016llx_0",draw->ps];
-    unsigned textured = draw->vertex_count ? 1 : draw->post_inputs ?: (draw->input_stencil ? 2 : (draw->input_z || draw->texture || draw->second));
     NSString *key = [NSString stringWithFormat:@"%@/%@/%lu/%u/%u/%u/%u/%u/%u/%u",vs,ps,(unsigned long)format,textured,
                      draw->color_samples,!!draw->second,draw->vertex_count,draw->post_blend,
                      !!draw->vertex_bytes,!!draw->texture];
@@ -239,6 +263,8 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         NSLog(@"Incompatible Metal 4 bindings for %@",key);
         return nil;
     }
+    if (_postPipelines.n>=1024) nvn_hm_clear(&_postPipelines,g3DropPipeline);
+    nvn_hm_put(&_postPipelines,&post,(__bridge_retained void *)pipeline);
     return pipeline;
 }
 
@@ -1027,7 +1053,16 @@ static G3FlipResult flip(void *context, int index) {
         if (!runtime_memory_write_backing(draw->address,&pixel,4)) return NO;
     }
     if (slot<16) {
+#if TARGET_OS_OSX
+        // Queue order and the scanout encoder barrier protect GPU reads.
+        // Only the diagnostic CPU getBytes below needs a synchronous copy.
+        BOOL readback=(draw->texture && !_verifiedImage) ||
+            (!draw->texture && !draw->vertex_count && !_verifiedClear[slot] &&
+             !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3]));
+        if (readback ? ![self drain:error] : ![_replay submit:NO reason:G3Present error:error]) return NO;
+#else
         if (![self drain:error]) return NO;
+#endif
         _renderedSlots |= 1u<<slot;
         if (draw->texture || draw->vertex_count) _texturedSlots |= 1u<<slot;
         else _texturedSlots &= ~(1u<<slot);
@@ -1086,7 +1121,7 @@ static int finishGeometry(void *context,int wait) {
         NSError *error=nil;
         G3Reason reason=wait==G3_END_PASS ? G3Barrier : wait==G3_SEAL ? G3Submit :
                         wait==G3_QUERY ? G3Query : wait==G3_PREDICATE ? G3Predicate :
-                        wait==G3_WAIT_LABEL ? G3WaitMemory : G3Readback;
+                        wait==G3_WAIT_LABEL ? G3WaitMemory : wait==G3_DMA_WAIT ? G3DmaWait : G3Readback;
         BOOL ok=[screen finishGeometry:reason error:&error];
         if (ok && wait==G3_SEAL) ok=[screen->_replay submit:NO error:&error];
         else if (ok && wait!=G3_END_PASS) ok=[screen drainFor:reason error:&error];
@@ -1209,6 +1244,25 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _pipelineCache=[[G3MetalPipelines alloc] initWithDevice:_device compiler:_compiler
         guest:_guest supplement:_supplement guestData:assets[@"library"] supplementData:supplementData];
     if (!_pipelineCache) return NO;
+    nvn_hm_init(&_postPipelines,sizeof(G3PostKey));
+    nvn_hm_init(&_programs,sizeof(uint64_t));
+    for (NSString *name in _recipes) {
+        unsigned long long program;
+        unsigned k;
+        int end=0;
+        if (sscanf(name.UTF8String,"g3_%16llx_%u%n",&program,&k,&end)!=2 ||
+            k>=32 || end!=(int)name.length ||
+            ![name isEqualToString:[NSString stringWithFormat:@"g3_%016llx_%u",program,k]]) continue;
+        G3ShaderRecord *record=nvn_hm_get(&_programs,&program);
+        if (!record) {
+            record=calloc(1,sizeof(*record));
+            if (!record) return NO;
+            nvn_hm_put(&_programs,&program,record);
+        }
+        record->name[k]=name;
+        record->recipe[k]=_recipes[name];
+        record->clip[k]=[_supplementNames member:[@"clip_" stringByAppendingString:name]];
+    }
     nvn_hm_init(&_drawPipelines,sizeof(G3PipelineKey));
     _surfaces = [NSMutableDictionary dictionary];
     _resolved = [NSMutableDictionary dictionary];

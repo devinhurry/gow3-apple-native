@@ -192,9 +192,14 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             line,(unsigned long)index,stage->buffers,stage->images,stage->samplers,stage->base,stage->mapped);
     return NO;
 }
-- (BOOL)bindStage:(G3Stage *)stage bindings:(NSArray<id<MTLBinding>> *)bindings
+#include "BindingPlan.h"
+
+- (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
+    NSData *data=plan[0];
+    const G3BindingOp *ops=data.bytes;
+    NSUInteger count=data.length/sizeof(*ops);
     MTLRenderStages stageMask=table==g_vt ? MTLRenderStageVertex : MTLRenderStageFragment;
     G3Range aux=[self snapshot:0 bytes:1024];
     if (!aux.contents) return NO;
@@ -210,11 +215,12 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     G3Range buffers[12]={};
     unsigned byteCount[12]={};
     NSUInteger minLength[12]={};
-    for (id<MTLBinding> binding in bindings) {
-        if (![binding.name hasPrefix:@"constant_alias_"]) continue;
-        unsigned i=[[binding.name substringFromIndex:15] intValue]-stage->base;
+    for (NSUInteger k=0;k<count;k++) {
+        const G3BindingOp *op=ops+k;
+        if (op->nameKind!=G3BindConstant) continue;
+        unsigned i=op->number-stage->base;
         if (i>=stage->buffers) return g3BindError(stage,__LINE__,i);
-        minLength[i]=((id<MTLBufferBinding>)binding).bufferDataSize;
+        minLength[i]=op->bufferSize;
         if (stage->mapped || stage->descriptors[stage->bufferAt[i]+3]==0x20077fac) continue;
         for (unsigned j=i+1;j<stage->buffers;j++) {
             if (stage->descriptors[stage->bufferAt[j]+3]!=0x20077fac) continue;
@@ -252,17 +258,18 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         if (stage->nativePS) words[14+i]=(uint32_t)size;
         enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
     }
-    for (id<MTLBinding> binding in bindings) {
-        if (!binding.isUsed) continue;
-        NSUInteger index=binding.index;
-        if (binding.type==MTLBindingTypeTexture && index<stage->images && binding.access==MTLBindingAccessReadOnly) {
+    for (NSUInteger k=0;k<count;k++) {
+        const G3BindingOp *op=ops+k;
+        if (!op->used) continue;
+        NSUInteger index=op->index;
+        if (op->type==MTLBindingTypeTexture && index<stage->images && op->access==MTLBindingAccessReadOnly) {
             const uint32_t *t=stage->descriptors+stage->imageAt[index];
             id<MTLTexture> texture=[self material:t];
             if (base && (texture.parentTexture ?: texture)==base) {
                 texture=[self readableCopy:texture];
                 if ((t[3]&4095)==0xf2e) texture=g3BGR(texture,texture.pixelFormat);
             }
-            if (!texture || texture.textureType!=((id<MTLTextureBinding>)binding).textureType) {
+            if (!texture || texture.textureType!=op->textureType) {
                 NSLog(@"Unsupported image %lu (%x %x %x %x)",index,t[0],t[1],t[2],t[3]);
                 return NO;
             }
@@ -272,7 +279,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             if (!stage->nativePS) words[32+stage->buffers+stage->base+index]=texture.width|(texture.height<<16);
             continue;
         }
-        if (binding.type==MTLBindingTypeSampler && index<stage->samplers) {
+        if (op->type==MTLBindingTypeSampler && index<stage->samplers) {
             id<MTLSamplerState> sampler=[self materialSampler:stage->descriptors+stage->samplerAt[index]];
             if (!sampler) return g3BindError(stage,__LINE__,index);
             [objects addObject:sampler];
@@ -281,24 +288,25 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         }
         // SPIRV-Cross coalesces multiple typed reads into a const device
         // void* alias. Reflection loses constness for that pointer type.
-        if (binding.type==MTLBindingTypeBuffer && stage->mapped && index && index<=stage->buffers &&
-            [binding.name hasPrefix:@"spvBufferAliasSet0Binding"]) continue;
-        if (binding.type!=MTLBindingTypeBuffer || binding.access!=MTLBindingAccessReadOnly) {
-            NSLog(@"Unsupported geometry resource %@",binding);
+        if (op->type==MTLBindingTypeBuffer && stage->mapped && index && index<=stage->buffers &&
+            op->nameKind==G3BindSpvAlias) continue;
+        if (op->type!=MTLBindingTypeBuffer || op->access!=MTLBindingAccessReadOnly) {
+            NSLog(@"Unsupported geometry resource %@ (type=%ld access=%lu index=%lu)",
+                  plan[1][k],(long)op->type,(unsigned long)op->access,(unsigned long)index);
             return NO;
         }
         if (index==0 || index==25 || index>=16) continue;
-        if ([binding.name hasPrefix:@"constant_alias_"]) {
-            unsigned i=[[binding.name substringFromIndex:15] intValue]-stage->base;
-            if (i>=stage->buffers || ((id<MTLBufferBinding>)binding).bufferDataSize>buffers[i].length) return g3BindError(stage,__LINE__,i);
+        if (op->nameKind==G3BindConstant) {
+            unsigned i=op->number-stage->base;
+            if (i>=stage->buffers || op->bufferSize>buffers[i].length) return g3BindError(stage,__LINE__,i);
             enc_r_args(nil,stageMask,buffers[i].gpuAddress,index);
-        } else if ([binding.name hasPrefix:@"ssbo_"]) {
-            unsigned i=[[binding.name substringFromIndex:5] intValue]-stage->base-1;
+        } else if (op->nameKind==G3BindSSBO) {
+            unsigned i=op->number-stage->base-1;
             if (i>=stage->buffers) return g3BindError(stage,__LINE__,i);
             enc_r_args(nil,stageMask,buffers[i].gpuAddress,index);
             sizes[index]=byteCount[i];
         } else if (index>stage->buffers) {
-            NSLog(@"Missing binding %@ (%lu) with %u buffers",binding.name,index,stage->buffers);
+            NSLog(@"Missing binding %@ (%lu) with %u buffers",plan[1][k],index,stage->buffers);
             return NO;
         }
     }
@@ -390,27 +398,24 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
 
 - (BOOL)geometry:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const uint32_t *c=draw->context;
-    NSString *vs=[NSString stringWithFormat:@"g3_%016llx_0",draw->vs];
-    NSString *ps=[NSString stringWithFormat:@"g3_%016llx_0",draw->ps];
+    G3ShaderRecord *vs=nvn_hm_get(&_programs,&draw->vs);
+    G3ShaderRecord *fs=nvn_hm_get(&_programs,&draw->ps);
     G3Stage vertex={0},fragment={0};
-    if (!g3Layout(_recipes[vs],draw->vs,draw->shader+0x4c,&vertex) ||
-        !g3Layout(_recipes[ps],draw->ps,draw->shader+0xc,&fragment)) {
+    if (!vs || !fs || !g3Layout(vs->recipe[0],draw->vs,draw->shader+0x4c,&vertex) ||
+        !g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment)) {
 #if TARGET_OS_OSX
         g3CaptureMissing(draw);
 #endif
-        NSLog(@"Missing geometry layout %@ %@ (%lu recipes)",vs,ps,(unsigned long)_recipes.count);
+        NSLog(@"Missing geometry layout %016llx %016llx (%lu recipes)",draw->vs,draw->ps,(unsigned long)_recipes.count);
         return g3DrawError(draw,__LINE__);
     }
-    NSString *vertexProgram=vs;
     unsigned variantIndex=0;
     if (vertex.incompatible) {
-        for (unsigned k=0;k<32;k++) {
-            NSString *variant=[NSString stringWithFormat:@"g3_%016llx_%u",draw->vs,k];
-            if (!_recipes[variant]) continue;
+        for (unsigned k=1;k<32;k++) {
+            if (!vs->recipe[k]) continue;
             G3Stage candidate={0};
-            if (!g3Layout(_recipes[variant],draw->vs,draw->shader+0x4c,&candidate) || candidate.incompatible) continue;
+            if (!g3Layout(vs->recipe[k],draw->vs,draw->shader+0x4c,&candidate) || candidate.incompatible) continue;
             vertex=candidate;
-            vertexProgram=variant;
             variantIndex=k;
             break;
         }
@@ -424,13 +429,11 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     float vp[6];
     memcpy(vp,c+0x10f,sizeof(vp));
     BOOL symmetric=!(c[0x204]&(1u<<19));
-    NSString *clip=[@"clip_" stringByAppendingString:vertexProgram];
-    BOOL adjusted=[_supplementNames containsObject:clip];
+    BOOL adjusted=vs->clip[variantIndex]!=nil;
     if (!adjusted && (symmetric || vp[2]>0 || vp[0]<0)) {
-        NSLog(@"No clip-space conversion for %@", vertexProgram);
+        NSLog(@"No clip-space conversion for %@",vs->name[variantIndex]);
         return g3DrawError(draw,__LINE__);
     }
-    vertexProgram=adjusted ? clip : (_variants[vertexProgram] ?: vertexProgram);
     unsigned mask=c[0x8e]&c[0x8f];
     unsigned control=c[0x200];
     BOOL color=(mask&15)!=0, stencil=(control&1)!=0;
@@ -497,7 +500,8 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         G3Reason reason=G3PassCount;
         if (_pass.base!=base || _pass.secondary!=secondary || _pass.depth!=depth ||
             _pass.format!=format || _pass.format2!=second.pixelFormat || _pass.stencil!=stencil) reason=G3Target;
-        else if (_pass.draws>=192) reason=G3Capacity;
+        // The only fixed per-draw storage is the visibility query array.
+        else if (_pass.visibility && _pass.draws>=192) reason=G3Capacity;
         else if (!!draw->samples_passed!=!!_pass.visibility) reason=G3Query;
         else if (feedback || g3NeedsResolve(&vertex,_resolved) || g3NeedsResolve(&fragment,_resolved)) reason=G3Hazard;
         if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,__LINE__);
@@ -567,6 +571,8 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
             desc.layouts[16+i].stride=key.stride[i];
         }
         MTL4RenderPipelineDescriptor *state=[MTL4RenderPipelineDescriptor new];
+        NSString *raw=vs->name[variantIndex], *ps=fs->name[0];
+        NSString *vertexProgram=vs->clip[variantIndex] ?: _variants[raw] ?: raw;
         state.vertexFunctionDescriptor=function([_supplementNames containsObject:vertexProgram] ? _supplement : _guest,vertexProgram);
         state.fragmentFunctionDescriptor=function([_supplementNames containsObject:ps] ? _supplement : _guest,_variants[ps] ?: ps);
         state.vertexDescriptor=desc;
@@ -591,8 +597,18 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     g3PrepareDraw(!batch.encoder,v,f,pipeline);
     if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
     for (unsigned i=0;i<vertex.attributeCount;i++) enc_r_vbuf_vb(nil,16+i,streamAddress[i]);
-    if (![self bindStage:&vertex bindings:pipeline.reflection.vertexBindings table:v objects:objects set:set output:base] ||
-        ![self bindStage:&fragment bindings:pipeline.reflection.fragmentBindings table:f objects:objects set:set output:base]) return g3DrawError(draw,__LINE__);
+    if (!_bindingPlans) _bindingPlans=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality
+                                                           valueOptions:NSPointerFunctionsStrongMemory];
+    NSArray *plans=[_bindingPlans objectForKey:pipeline];
+    if (!plans) {
+        NSArray *vp=g3BindingStagePlan(pipeline.reflection.vertexBindings);
+        NSArray *fp=g3BindingStagePlan(pipeline.reflection.fragmentBindings);
+        if (!vp || !fp) return g3DrawError(draw,__LINE__);
+        plans=@[vp,fp];
+        [_bindingPlans setObject:plans forKey:pipeline];
+    }
+    if (![self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base] ||
+        ![self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base]) return g3DrawError(draw,__LINE__);
     [objects addObjectsFromArray:@[v,f,pipeline]];
     if (depthState) [objects addObject:depthState];
     if (!batch.encoder) {
