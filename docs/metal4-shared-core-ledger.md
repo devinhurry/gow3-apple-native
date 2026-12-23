@@ -1,59 +1,42 @@
-# Mac / iPhone native Metal 4 shared-core migration receipts
+# Mac / iPhone 原生 Metal 4 核心统一：阶段交付
 
-The traditional macOS app is not this migration's native Metal 4 target. The
-unification target is the Mac play-test and iPhone play-linked entry points.
-Architecture, correctness, and supported real-game FPS are independent
-acceptance gates. A shared symbol or successful SDK compile is not evidence
-that both game builds execute that path. Each staged migration retains a
-commit-level rollback point, publishes no game content, and keeps AOT and
-offline Metal 4 only.
+本表对应执行计划第 3 节。版本基线是 Mini 主线 `4639d1b`；手机独立实验 B15 `2c0e94a`、B16 `3a02dfb`、B17 `d3a9619` 以保留双方历史的两亲合并 `0afdf8e` 纳入源代码。Mac 传统社区版不在本次范围。构建、真机运行、完整正确性与性能是四栏不同证据。
 
-| Stage | Production link / live branch | Evidence and outstanding gates |
+| 计划项目 | 唯一实现／来源／默认以及证据 | 尚未验收 |
 |---|---|---|
-| 0 Baseline | Plan-only main 4639d1b and exact audited Air source d3a9619 were merged as 0afdf8e. Original build artifacts are unchanged. | iPhone B15 A1/A3 and diagnostic B16/B17 are independent; B17 has no device execution evidence. Do not combine their timings. |
-| 1 Ordered tiled writeback | Screen transfer waits for the producing GPU, keeps ordered contiguous runs, sends an accepted prefix from shared runtime_memory.c to MetalReplay's physical index. Same source in both SDKs. | 10 native/host tests, prior iPhone missing-selector check now passes; real CPU partial write, protect-page and Metal alias/gap/remap proof. Production SDK Screen checks and native symbol check on both. Whole-game invocation counters and signed iPhone device test remain separate. |
-| 1 Admission and retirement | Physical Metal 4 commits converge in MetalSubmit.h: direct game segments, recorder batches, copy/readback and drawable. UIKit closes the same admission gate as actual enqueue; device feedback works separately. | Real M2 two-buffer/one-batch proof plus software pause race; iPhone SDK source passes. Recorder remains unavailable to iPhone pending real VideoOut and resource proof; lifecycle is not yet a device acceptance. |
-| 2 Resources, geometry, PSO | Baseline files listed in the plan; CPU/GPU draw-to-draw legality requires real parity and device capability checks. | Pending; no accuracy or timing inferred. |
-| 3 Recorder/Replay and VideoOut | Preserve separate B16 diagnostic branch, keep synchronous control until old/new source-slot dependency is verified. | Pending. |
-| 4 Pacing and frame evidence | Game new draws, changed pixels and presented drawable feedback remain separate. | Pending; Mini physical 30 Hz does not validate 60 Hz. |
-| 5 Defaults/CI | Track feature receipt for compilation, linking and execution independently; no unsupported feature masquerades as a successful fallback. | Pending. |
+| 构建与入口 | `play.py/native.py/build.py/part.py` 使用共同源清单和 clang 传递输入收据；同一 `G3_AOT_OPT` 参数，保留严格 FP 和别名语义。真实 arm64 macOS/iPhoneOS 链接，静态 Metal 4 守卫，7 项核心对象依赖及预处理，37 个 AOT 对象／目标，299 个完全相同的 G3V1 元数据；生成器/嵌套 inc/参数、缺符号/元数据负例。 | 保守默认仍 Mac O3／iPhone O1，性能、内存与尺寸对照未在手机验收；不等同于两个 SDK 字节相同。 |
+| 提交与 PM4 | `Submit.c` 原已有共同 PM4、调用、WAIT_REG_MEM 与标签路径；同一 QueueOrder Device|ResourceAlias 与显式 QoS，M2 历史跑分 launcher 明确传 1；绑定原样 ps4-native-mac `40062a1` QoS 切片。双端同源不撤销 B17 诊断标志。 | 手机同输入 worker 线程 CPU、实际 GNM 队列行为仍未复验。 |
+| 映射与资源 | `runtime_memory.{c,h}` 锁内映射代和共享快照；`MetalReplay` 复用物理别名索引及共同纹理所有权。`7a92841`、`45a7b03`、`60a1ba3`；同址新页、别名、保护页、间隙和部分范围测试。 | 全游戏全部资产路径、手机临界压力不由主机夹具证明。 |
+| 写回与同步 | 两端生产 `wroteRuns` 实际入链，按成功前缀失效且保留重叠顺序及发布边界。曝光只在保守路径下延迟，真实 CPU 读回仍等待，双 GPU 门控和字节/标签检查。 | 尚未证明异步发布对所有 guest 读者/别名安全，未全局删除 drain。 |
+| 完成与生命周期 | `MetalSubmit.h` 唯一物理 commit；按实际 commit 一次准入，反馈去重与无后续提交资源回收，`Timeline` 能按设备预算选容量。真实 M2 双缓冲同一回调、迟到反馈、暂停竞态软件夹具。 | iPhone 已断开；实际后台调度、锁屏恢复及 drawable 生命周期未验收。 |
+| 上传与驻留 | `MetalReplay` 共同 arena、allocator、按 fence 持有、驻留及受压淘汰；nxnative `ae275e9e` arena、回读池原样切片，独立编码完成后才能回收。供给预算同公式、受设备上限约束、初始使用不预分配 512 个实体。 | iPhone 上内存峰值、热态和长时回落未验证。 |
+| 纹理与材质 | 统一 `sampled/cacheSampled`、采样器、SurfaceMap、材料键/范围、失败不发布，沿用现有纹理用途；未将 Mac-only B/C PFV 实验默认为 iPhone 策略。原样 ps4-native-mac 缓存预算。 | Mac 历史 B/C 为其他分支；两端纹理用途动态敏感项仍要独立命中与设备验收。 |
+| 几何与参数 | `BindingPlan/Geometry/UniformSnapshot` 精确同一份 1024 字节辅助块、批读、映射代、4096 槽与 64 KiB 上限及末字节、裁剪、AOT guest bytes、2× 控制。`3070f6a` 到 `902c134`。 | uniform 使用同一预算门槛，高预算才默认开；已知 B15 A/B 不足以将显式手机 B 档推广。 |
+| 绘制与后处理 | 共用阶段参数表、arena 中不可覆盖块、反射检查纹理/采样器、同一后处理 1616 字节 ABI；`a191666` 去除手机逐次新建表/常量 GPU buffer。 | 既有桌面诊断着色和像素读回还是独立；不宣布完整逐像素 Mac/iPhone 对比。 |
+| Pass 与查询 | `PassPlanner/PassLookahead/VisibilityPool/MetalReplay` 共用现有 source、资源屏障和精确等待，查询不跳过、纯深度安全折叠、保留 Load/Store。回归含池环绕、别名和待完成前缀。 | 不自动启用任何猜测性的建链、半屏/子资源 tile cut 或 Early-Z。 |
+| 程序和 PSO | `shaders.py/supplement.py` 两 SDK 共用 MSL 正规化与严格计算规则；MetalPipelines/Archive 和 B14 compact D2 fix 保留。离线编译仅为每个不同 target 分别产出；Mac 基准与 iOS 产品的归档开关需显式记录。 | 实机 B17 以后没有冷/热匹配结果。缺失的 `a5a3c083f47d0810` 是历史首战后阻塞，不宣称全流程。 |
+| Record/Replay | `MetalReplay` 核心不靠系统宏分开，直接录制代理、批次与在途 backpressure 均编入，两种路径经真实 M2 合成同步/录制输出比对。Mac 完整首战 ON、OFF 各一轮合法，不能当性能 A/B 胜负。 | iPhone 暂沿生产直接路径；缺原生目标槽 producer 下载入 ticket，不开手机录制，不抢先发 guest flip。 |
+| 输出与节奏 | `Bootstrap`、`Screen` 三槽 `PresentRing` 共用源；按支持延迟发布的宿主能力控制等待重叠；`VideoOutOrder.h` 纯 C 安全模型含换代、重读、二次 writer/旧反馈和 ASan/UBSan 证明。`c4420b2` 按选中 ring picture + callback ticket + AppKit 显示状态追踪真实时间。 | 模型未接入 guest draw/slot 热路径。独立的 `sceVideoOutSubmitFlip` 没有真实 GNM producer 水位，不能用“看到录制命令”或跨线程同步整条 GNM 替代；手机继续保守完成/复制。 |
+| 可观测性 | Mac 旧 660 样本独立；新增完整 720 同一窗口、逐次输出时间和 GPU 反馈，装置比较独立于真实 Drawable。B17 CPU/job 和阶段日志保存原样。两端共用 HUD“成功扫出且有新绘制”口径。 | 不拼接 CPU/job、GPU/output 或屏幕 Hz，iPhone 实时相同时窗关联没有真机证据。 |
+| 默认和 CI | `tools/audit_shared_metal_core.py` 分别验证依赖闭包、核心链接符号、严格 AOT、实际嵌入离线库与 G3V1；审核保留平台/构建条件清单，去掉的路径没有iOS替身。短跑非每个功能真实命中，未触发的专项记录另列。 | 自动化脚本已有负例和实产物收据；尚未在 CI 接硬件/资产运行。仍存诊断、能力及少数未证实策略例外，不能声称所有核心系统分支已归零。 |
 
-## Writeback receipt and rollback
+参考切片：nxnative `0c679a9`（录制/切段/完成/显示）、本地 `ae275e9e`（arena/回读）和 ps4-native-mac `40062a1`（PM4/DMA/物理预算）的精确来源和许可见 [nxnative](../packaging/ios/third_party/nxnative/README.md)、[ps4-native-mac](../packaging/ios/third_party/ps4-native-mac/README.md)。原始上游例程不是整个生产路径的字节副本。独立纹理接受分支、B15/B16/B17、旧 macOS release 及 native renderer 都可回退。硬件/签名二进制、完整日志、画面、游戏卷和存档留在本机。
 
-- Old Mac branch: grouped up to 256 disjoint row-major runs; old iPhone:
-  one run per write and one replay invalidation at a time. No new allocations,
-  GPU dispatch, waits, numerical or mip/layout behavior have been introduced.
-- The shared function keeps the VMA read lock across stores; each VMA and
-  writable protection are checked. Overlapping runs remain in their original
-  order. Screen invalidates only the successful prefix, then reports a
-  failure. The generation receipt is read **inside** that lock, so an unrelated
-  map before acquisition does not falsely age the stores.
-- Physical invalidation checks true runs, not holes in their covering range.
-  If the VA mapping actually moved after the stores, old physical ownership
-  cannot be inferred from the new VA. Conservatively invalidate cached
-  regions instead of preserving stale aliases; this never writes unrelated
-  bytes, revives a failed run or publishes guest completion.
-- Regression: ordered case functions in mac_transfer_runs.m, test_mac_window.c,
-  and ios_timeline.m. Full test command:
-  python3.12 -B -m unittest -v test_mac_transfer_runs test_mac_window test_ios_timeline
-  from tests/. The predecessor was plan-only 4639d1b. Whole-game timing and
-  signed binary linking are later gates, not included in these host tests.
+## Mini 实景：完整 CUSA01740，720p，客体 2× MSAA，无生成帧
 
-## Actual queue admission
+| 精确代码与开关 | 真实新绘制／像素变化 | 新绘制率 | GPU ms／旧 660 窗口输出 | 帧间隔 p95／最慢连续 60 帧 |
+|---|---:|---:|---:|---:|
+| `902c134`，旧 660 窗口 | 660 个像素判为不同；旧日志不宣称同口径 720 | 56.405 像素变化/s | 16.390 | 不适用 |
+| `f452844`，录制 ON | 720 / 720 | 51.551/s | 16.409 | 23.290 ms / 46.324 FPS |
+| `f452844`，录制 OFF | 720 / 720 | 47.401/s | 17.351 | 26.940 ms / 43.153 FPS |
+| `8c95e32`，录制 ON，两个产品严格链接检查通过 | 720 / 720 | 51.200/s | 16.459 | 23.212 ms / 45.593 FPS |
 
-MetalSubmit.h admits only at the physical queue call and installs one
-lifecycle feedback action for the whole submission, even when there are
-multiple logical command buffers. Foreground waits release both the admission
-and lifecycle state locks, and cannot hold the recorder residency lock.
-Signals and drawable enqueue steps adjacent to an admitted direct commit are
-inside the same short gate. No scene callback waits for GPU completion; late
-feedback updates just its own physical invocation. The existing recorded Mac
-terminal still awaits its recorder enqueue and then signals on the original
-queue. Do not enable the mobile recorder until that terminal VideoOut edge is
-shared and verified, or infer physical presentation from this test.
+共同首战锚点 3101，各组 12×60 个完整真实输出，新增 720 计算与旧 660 区间独立，各组都保留原始新绘制、变化、0 合成，以及算术不混用。后两档 `f452844` 控制仅 ON→OFF 一次；均未通过历史输入帧数容差，两组 draws/output 2014.782 与 2046.936，不是匹配负载的收益验收。`8c95e32` 的首战在系统上看到另一独立的 macOS clang/ld；这是正常结束、覆盖完整的功能回归，不当作纯净性能比较。测到约 30 Hz 正回调；旧的回调标注不证明与同一源帧绑定，更不证明真实上屏 60 Hz。最后一轮 720 次输出 p95 超过 16.67 ms，Mac 稳定真实 60 未通过。iPhone 没有连接、没试跑、没签新包，稳定真实 30 未验；手机未运行的 B17 不算新结果。
 
-Metal 4 exposes no equivalent of the legacy per-buffer waitUntilScheduled
-method in the checked SDK. This implementation stops future enqueue at
-deactivation and preserves callbacks; an actual iPhone background/reactivation
-test remains necessary to verify driver scheduling and no drawable starvation.
-Reference: [Apple: background Metal GPU access](https://developer.apple.com/documentation/metal/preparing-your-metal-app-to-run-in-the-background).
+本地证据目录在 CUSA01740 既有构建根下，依次为 `shared-core-checkpoint-02-03/mac-gameplay`、`shared-core-checkpoint-04/mac-record-{1,0}`、`shared-core-checkpoint-05/mac-final`。第 05 轮精确 `source.commit`，`binaries.sha`，`compare.audit.json`，两端 compiler/link 回执，`verify.zsh`；两端真实 SDK、静态 Metal 4。源码后追加文档不改变产品标识。回放数据不入仓库。独立的选中 Drawable 源跟踪尚未随这一经实测版本交付；这版显示统计只用旧回调观察。
+
+## 下一道验收门槛
+
+1. 接入一个来自 guest 调用、可以确定真实入队的 writer/flip 序号，明确全屏＋索引两种写入、完整同槽复用和可能反向等待的顺序；保留默认保守等待。仅编译/封闭模型不能代替该证明。
+2. 以能确定物理屏、窗口和源编号的 opt-in 跟踪核对真实 Drawable 动态；未知、0 或虚拟 60 Hz 回调不能算真实上屏。不得改变显示设置以制造结果。
+3. 手机可用时再测试同样 720p 2×、同输入、无生成、热状态和内存按计划的 ABBA/BAAB；先回归后台/暂停和精确同步。B15 A1 10.17/A3 14.27；旧 B3 UB 8.80；B1/A2 未到接受锚点，均不能代替新枝实测；B17 未启动。现有数据不证明手机 GPU 低或差异仅由某一模块造成。
