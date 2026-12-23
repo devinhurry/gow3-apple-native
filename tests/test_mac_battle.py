@@ -80,6 +80,17 @@ class Reference(unittest.TestCase):
 
 
 class Metrics(unittest.TestCase):
+    def test_window_filters_late_callbacks_and_unconfirmed_presentations(self):
+        data = ["Mac presentation at 120: 1.000000000", "Mac presentation at 121: 2.040000000",
+                "Mac presentation at 125: 0.000000000", "Mac presentation at 124: 2.000000000",
+                "Mac presentation at 180: 2.050000000", "Mac presentation at 181: 3.000000000"]
+        result = battle.presentation_statistics(data, {180})
+        self.assertEqual((result["confirmed"], result["unconfirmed"]), (3, 1))
+        self.assertEqual(result["presented_per_second"], 40)
+        self.assertIsNone(battle.presentation_statistics(data[:2], {180})["presented_per_second"])
+        self.assertIsNone(battle.presentation_statistics(data, {360}))
+
+
     def test_wait_reasons_average_observed_windows_and_accept_empty_records(self):
         lines = [
             "Metal 4 result waits at 2700 (count/ms per output) readback=99.0/99.0",

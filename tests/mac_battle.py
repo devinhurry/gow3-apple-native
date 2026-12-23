@@ -72,6 +72,7 @@ FLIP = re.compile(r"^GNM flip (\d+) ")
 SUBMIT = re.compile(r"^GNM submit \d+ dcb=\d+ bytes=(\d+)")
 PAD = re.compile(r"^Pad at frame (\d+): buttons=([0-9a-fA-F]+) left=(\d+),(\d+) hold=(\d+)")
 HOST = re.compile(r"^Host frame (\d+): rendered ([\d.]+) FPS, Metal output ([\d.]+)/s")
+PRESENTED = re.compile(r"^Mac presentation at (\d+): (\d+\.\d+)$")
 PIXEL = re.compile(r"^Mac pixel check at (\d+): (\d+) different, (\d+) outputs, ([\d.]+) FPS distinct, ([\d.]+) ms readback per output")
 REPLAY = re.compile(r"^Metal 4 replay at (\d+) \(60 outputs\): GPU ([\d.]+) ms, worker wait ([\d.]+) ms, ([\d.]+) passes, ([\d.]+) commits")
 GEOMETRY = re.compile(r"^Metal 4 geometry ([\d.]+) draws, [\d.]+ folded clears, waits slot=([\d.]+) result=([\d.]+), missing GPU samples=(\d+)")
@@ -137,6 +138,25 @@ def measurement_is_complete(result, anchor):
                 result.get("gnm_cpu_ms_per_job") is not None and covers(texture.get("frames", [])) and
                 covers(pixels.get("full_window_frames", [])) and pixels.get("outputs_compared") == 60 * len(expected) and
                 result.get("result_waits", {}).get("complete"))
+
+
+def presentation_statistics(lines, expected):
+    """Bucket by callback delivery. Rate uses only positive drawable timestamps."""
+    if not expected:
+        return None
+    start, end = min(expected)-59, max(expected)
+    values = []
+    for line in lines:
+        match = PRESENTED.match(line)
+        if match and start <= int(match[1]) <= end:
+            values.append(float(match[2]))
+    if not values:
+        return None
+    shown = sorted(value for value in values if value > 0)
+    span = shown[-1] - shown[0] if shown else 0
+    return {"callbacks": len(values), "confirmed": len(shown), "unconfirmed": len(values)-len(shown),
+            "presented_per_second": round((len(shown)-1)/span, 3) if span else None,
+            "note": "Drawable callbacks delivered during the sampled outputs. Display events may repeat images."}
 
 
 def summarize(lines, anchor=None):
@@ -256,6 +276,7 @@ def summarize(lines, anchor=None):
                             "full_window_frames": pixel_full_frames,
                             "readback_and_compare_ms_per_output": round(pixel_readback_ms / pixel_outputs, 3) if pixel_outputs else None,
                             "note": "pixel differences are not game-draw FPS; comparison overhead is included in the measured run"},
+            "display": presentation_statistics(lines, expected),
             "replay": {"gpu_feedback_ms_per_output": mean(x[0] for x in replay),
                        "worker_wait_ms_per_output": mean(x[1] for x in replay),
                        "passes_per_output": mean(x[2] for x in replay),
@@ -434,6 +455,8 @@ def run(args):
     user = directory / "User"
     user.mkdir()
     env = benchmark_environment(user, directory)
+    if args.window:
+        env['G3_MAC_WINDOW'] = '1'
     if args.single_sample:
         env['GOW3_NO_MSAA'] = '1'
     if args.capture_missing:
@@ -519,6 +542,7 @@ def run(args):
                 event["deviation_from_reference"] = event["actual"] - event["reference_frame"]
     result.update({"gpu_encoder_sample_period": args.gpu_every, "diagnostic": bool(args.gpu_every or args.capture_missing),
                    "capture_missing": args.capture_missing, "single_sample": args.single_sample,
+                   "window_requested": args.window,
                    "process_exit_code": proc.returncode, "controller_failure": reason,
                    "inputs_sent": control.issued, "capture_end_requested": args.capture_end,
                    "inputs_skipped": control.skipped,
@@ -539,7 +563,8 @@ def run(args):
     result["run_ok"] = bool(end_requested and proc.returncode == 0 and not reason and
                             result["measurement_complete"] and result.get("mobile_result") and
                             len(captures) == (1 if args.capture_end else 0) and
-                            not result.get("failures_entire_log"))
+                            not result.get("failures_entire_log") and
+                            (not args.window or (result.get("display") or {}).get("presented_per_second")))
     (directory / "summary.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["run_ok"] else 1
@@ -553,6 +578,8 @@ def main(argv=None):
         live.add_argument("--" + name, required=True)
     live.add_argument("--gpu-every", type=int, default=0,
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
+    live.add_argument("--window", action="store_true",
+                      help="drive the Mac MTKView and require real drawable presentation times in the battle")
     live.add_argument("--single-sample", action="store_true",
                       help="use the optional 1x compatibility mode for guest 2x MSAA images on Mac")
     live.add_argument("--capture-missing", action="store_true",

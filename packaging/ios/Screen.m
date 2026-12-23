@@ -1376,6 +1376,10 @@ static int dmaGuest(void *context,G3Dma transfer) {
 // Serialize updates because Metal may deliver presentation callbacks on
 // different threads. A zero time is not a confirmed presentation.
 - (void)recordPresentedTime:(CFTimeInterval)time {
+#if TARGET_OS_OSX && defined(GOW3_IOS_PLAY)
+    extern void g3_host_presented(double);
+    g3_host_presented(time);
+#endif
     @synchronized (self) {
         ++_presentCallbacks;
         if (time > 0 && isfinite(time)) {

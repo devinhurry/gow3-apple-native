@@ -2,15 +2,83 @@
 // Run the mobile profile, image reader, controls and final Metal 4 pass on Mac.
 // Input and snapshots stay local in the test working directory.
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import "Screen.h"
 #import "Volumes.h"
+#include "../src/runtime_pad_types.h"
 #include <stdatomic.h>
 #include <time.h>
 #include <unistd.h>
 extern void g3_set_pad(uint32_t, uint8_t, uint8_t, uint8_t, uint8_t);
 static uint64_t gameFrames;
+static _Atomic unsigned currentOutput;
 static BOOL benchmark;
+static BOOL interactive;
+static _Atomic bool windowClosed;
+static __weak NSWindow *interactiveWindow;
 static uint64_t changed,previousChanged,compareNS;
+
+// Key state lives on the AppKit thread. Controller.m atomically combines this
+// virtual pad with a connected GameController when the guest reads it.
+@interface G3HostView : MTKView
+- (void)releaseKeys;
+@end
+
+@implementation G3HostView {
+    BOOL _keys[128];
+}
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)sendKeys {
+    if (benchmark) return;
+    uint32_t buttons=0;
+#define KEY(key,mask) do { if (_keys[key]) buttons|=(mask); } while (0)
+    KEY(kVK_UpArrow,BTN_UP); KEY(kVK_DownArrow,BTN_DOWN);
+    KEY(kVK_LeftArrow,BTN_LEFT); KEY(kVK_RightArrow,BTN_RIGHT);
+    KEY(kVK_ANSI_I,BTN_TRIANGLE); KEY(kVK_ANSI_J,BTN_SQUARE);
+    KEY(kVK_ANSI_K,BTN_CROSS); KEY(kVK_Space,BTN_CROSS); KEY(kVK_ANSI_L,BTN_CIRCLE);
+    KEY(kVK_ANSI_Q,BTN_L1); KEY(kVK_ANSI_E,BTN_R1);
+    KEY(kVK_ANSI_U,BTN_L2); KEY(kVK_ANSI_O,BTN_R2);
+    KEY(kVK_ANSI_Z,BTN_L3); KEY(kVK_ANSI_X,BTN_R3);
+    KEY(kVK_Return,BTN_OPTIONS); KEY(kVK_Escape,BTN_OPTIONS); KEY(kVK_Tab,BTN_TOUCHPAD);
+#undef KEY
+    int lx=(int)_keys[kVK_ANSI_D]-(int)_keys[kVK_ANSI_A];
+    int ly=(int)_keys[kVK_ANSI_S]-(int)_keys[kVK_ANSI_W];
+    int rx=(int)_keys[kVK_ANSI_Keypad6]-(int)_keys[kVK_ANSI_Keypad4];
+    int ry=(int)_keys[kVK_ANSI_Keypad2]-(int)_keys[kVK_ANSI_Keypad8];
+    g3_set_pad(buttons,lx<0 ? 0 : lx>0 ? 255 : 128,ly<0 ? 0 : ly>0 ? 255 : 128,
+                      rx<0 ? 0 : rx>0 ? 255 : 128,ry<0 ? 0 : ry>0 ? 255 : 128);
+}
+- (void)releaseKeys { memset(_keys,0,sizeof(_keys)); [self sendKeys]; }
+- (void)keyDown:(NSEvent *)event {
+    if ((event.modifierFlags & NSEventModifierFlagCommand) && event.keyCode==kVK_ANSI_W) {
+        [self.window performClose:nil]; return;
+    }
+    if (event.keyCode<128 && !_keys[event.keyCode]) { _keys[event.keyCode]=YES; [self sendKeys]; }
+}
+- (void)keyUp:(NSEvent *)event {
+    if (event.keyCode<128 && _keys[event.keyCode]) { _keys[event.keyCode]=NO; [self sendKeys]; }
+}
+@end
+
+@interface G3HostWindow : NSObject <NSWindowDelegate,NSApplicationDelegate>
+@property(nonatomic,strong) NSWindow *window;
+@property(nonatomic,strong) G3HostView *view;
+- (void)requestStop;
+@end
+
+@implementation G3HostWindow
+- (void)requestStop {
+    if (atomic_exchange(&windowClosed,true)) return;
+    [_view releaseKeys];
+    [_window orderOut:nil];
+    gow3_ios_post_stop("Mac window closed");
+}
+- (BOOL)windowShouldClose:(NSWindow *)sender { (void)sender; [self requestStop]; return NO; }
+- (void)windowDidResignKey:(NSNotification *)notification { (void)notification; [_view releaseKeys]; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender; [self requestStop]; return NSTerminateCancel;
+}
+@end
 // A flip can reuse a previously drawn frame. In benchmark mode only,
 // compare the complete scanout pixels after GPU completion. Keep two
 // reusable buffers. No compression, screenshots or disk I/O in the window.
@@ -25,10 +93,47 @@ static void compareOutput(id<MTLTexture> image, int rendered) {
     compareNS+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-t;
 }
 
+extern void g3_dialog_finish(int choice,const char *text);
 void g3_show_dialog(const char *title, const char *text, const char *const *items,
                     unsigned count, int focus) {
-    fprintf(stderr,"System dialog needs interaction: %s (%u options)\n",title,count);
-    gow3_ios_post_stop("Interactive system dialog");
+    if (!interactive) {
+        fprintf(stderr,"System dialog needs interaction: %s (%u options)\n",title,count);
+        gow3_ios_post_stop("Interactive system dialog");
+        return;
+    }
+    @autoreleasepool {
+        BOOL hasText=text!=NULL;
+        NSString *heading=title ? [NSString stringWithUTF8String:title] : @"";
+        NSString *initial=text ? [NSString stringWithUTF8String:text] : nil;
+        NSMutableArray<NSString *> *choices=[NSMutableArray array];
+        for (unsigned i=0;i<count;i++) {
+            NSString *choice=items && items[i] ? [NSString stringWithUTF8String:items[i]] : nil;
+            [choices addObject:choice ?: @""];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSWindow *window=interactiveWindow;
+            if (!window || !window.isVisible || window.attachedSheet) { g3_dialog_finish(-2,NULL); return; }
+            NSAlert *alert=[NSAlert new];
+            alert.messageText=heading ?: @"";
+            NSTextField *field=nil;
+            if (hasText) {
+                field=[NSTextField textFieldWithString:initial ?: @""];
+                field.frame=NSMakeRect(0,0,320,24);
+                alert.accessoryView=field;
+                [alert addButtonWithTitle:@"OK"];
+            }
+            for (NSString *choice in choices) [alert addButtonWithTitle:choice];
+            [alert addButtonWithTitle:@"Cancel"];
+            [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+                NSInteger index=response-NSAlertFirstButtonReturn;
+                if (field && index==0) g3_dialog_finish(0,field.stringValue.UTF8String);
+                else if (!field && index>=0 && (NSUInteger)index<choices.count) g3_dialog_finish((int)index,NULL);
+                else g3_dialog_finish(-2,NULL);
+            }];
+            if (field) [alert.window makeFirstResponder:field];
+            else if (focus>=0 && (NSUInteger)focus<choices.count) [alert.window makeFirstResponder:alert.buttons[focus]];
+        });
+    }
 }
 
 static unsigned frames, stopAfter, lastVisible;
@@ -58,11 +163,19 @@ static void snapshot(id<MTLTexture> image) {
     printf("Metal 4 output %u %lux%lu red=%u..%u\n",frames,w,h,lo,hi);
 }
 
+// The callback's arrival window and the drawable's presentation time are
+// distinct. A zero time is deliberately not counted as a displayed frame.
+void g3_host_presented(double when) {
+    if (benchmark && interactive)
+        printf("Mac presentation at %u: %.9f\n",atomic_load(&currentOutput),when);
+}
+
 void g3_host_frame(id<MTLTexture> image,int rendered) {
     if (rendered) ++gameFrames;
     ++frames;
     static unsigned duration;
-    FILE *f = fopen("pad.txt","r");
+    if (interactive) atomic_store(&currentOutput,frames);
+    FILE *f = interactive && !benchmark ? NULL : fopen("pad.txt","r");
     if (f) {
         unsigned buttons=0, lx=128, ly=128, rx=128, ry=128, hold=1;
         int fields = fscanf(f,"%x %u %u %u %u %u",&buttons,&hold,&lx,&ly,&rx,&ry);
@@ -88,7 +201,7 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
         compareNS=0;
         last=now; previous=frames; previousFlips=flips;
     }
-    if ((!benchmark && (frames==1 || frames==stopAfter || (interval && !(frames%interval)))) || !unlink("snapshot"))
+    if ((!interactive && !benchmark && (frames==1 || frames==stopAfter || (interval && !(frames%interval)))) || !unlink("snapshot"))
         snapshot(image);
     if ((stopAfter && frames>=stopAfter) || !unlink("finish")) {
         finished=true;
@@ -96,11 +209,90 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
     }
 }
 
+static int reportRun(int code,G3BootReport report,NSDictionary *pins) {
+    printf("Mobile result=%d modules=%llu functions=%llu flips=%llu pending=%s error=%s\n",
+           code,report.modules,report.functions,report.flips,report.missing,report.error);
+    printf("New game frames=%llu last non-flat sample=%u\n",gameFrames,lastVisible);
+    if (interactive && atomic_load(&windowClosed) &&
+        (!strcmp(report.missing,"Mac window closed") || !strcmp(report.error,"Mac window closed"))) return 1;
+    return finished && report.modules==2 && report.functions==[pins[@"functions"] unsignedLongLongValue] &&
+           report.flips && !strcmp(report.missing,"End of bounded run") &&
+           (interactive || frames<1000 || (gameFrames*10>=frames*9 && (benchmark ? changed>0 : lastVisible>=700)));
+}
+
+// AppKit and MTKView stay on the main thread; the guest entry point must not
+// block that run loop. The callback is delivered on main after a VideoOut flip.
+static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
+    NSApplication *app=[NSApplication sharedApplication];
+    [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+    G3HostWindow *host=[G3HostWindow new];
+    NSRect bounds=NSMakeRect(0,0,1280,720);
+    host.window=[[NSWindow alloc] initWithContentRect:bounds
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
+        backing:NSBackingStoreBuffered defer:NO];
+    host.view=[[G3HostView alloc] initWithFrame:bounds device:screen.device];
+    if (!host.window || !host.view) return 5;
+    host.window.title=@"God of War III — Metal 4";
+    host.window.delegate=host;
+    host.window.contentView=host.view;
+    host.window.releasedWhenClosed=NO;
+    host.view.colorPixelFormat=MTLPixelFormatBGRA8Unorm;
+    host.view.enableSetNeedsDisplay=YES;
+    host.view.paused=YES;
+    host.view.autoResizeDrawable=YES;
+    screen.showVideo=YES;
+    interactiveWindow=host.window;
+    app.delegate=host;
+    __weak G3HostView *weakView=host.view;
+    __weak G3Screen *weakScreen=screen;
+    screen.frameAvailable=^(BOOL textured) {
+        (void)textured;
+        G3HostView *view=weakView;
+        G3Screen *display=weakScreen;
+        if (!view || !display || !view.window.isVisible) return;
+        // Before the first flip there is no VideoOut texture to present.
+        if (!view.delegate) view.delegate=display;
+        [view setNeedsDisplay:YES];
+    };
+    [host.window center];
+    if (benchmark) [host.window orderFront:nil];
+    else [host.window makeKeyAndOrderFront:nil];
+    [host.window makeFirstResponder:host.view];
+    if (!benchmark) [app activate];
+    puts("Mac controls: WASD left stick; arrows D-pad; I/J/K/L triangle/square/cross/circle; Q/E L1/R1; U/O L2/R2; Z/X L3/R3; Return or Escape Options; Tab touchpad; keypad 8/2/4/6 right stick; Cmd-W closes.");
+    __block int exitCode=5;
+    NSThread *guest=[[NSThread alloc] initWithBlock:^{
+        @autoreleasepool {
+            G3BootReport report={0};
+            int code=gow3_ios_boot(argv[4],argv[1],argv[5],screen.display,&report);
+            int ok=reportRun(code,report,pins);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                exitCode=ok ? 0 : 5;
+                screen.frameAvailable=nil;
+                host.view.delegate=nil;
+                [host.view releaseKeys];
+                [host.window orderOut:nil];
+                [app stop:nil];
+                [app postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
+                    modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+            });
+        }
+    }];
+    guest.name=@"GNM guest entry";
+    guest.stackSize=16u<<20;
+    guest.qualityOfService=NSQualityOfServiceUserInitiated;
+    [guest start];
+    [app run];
+    return exitCode;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc!=6) return 2;
         setvbuf(stdout,NULL,_IOLBF,0);
         benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
+        const char *window=getenv("G3_MAC_WINDOW");
+        interactive=window && !strcmp(window,"1");
         if (getenv("G3_HOST_FRAMES")) stopAfter=atoi(getenv("G3_HOST_FRAMES"));
         if (getenv("G3_CAPTURE_INTERVAL")) interval=atoi(getenv("G3_CAPTURE_INTERVAL"));
         NSDictionary *pins=[NSDictionary dictionaryWithContentsOfFile:@(argv[3])];
@@ -112,14 +304,14 @@ int main(int argc, const char **argv) {
         NSError *error=nil;
         if (![screen prepare:assets error:&error]) { NSLog(@"Metal 4: %@",error); return 4; }
         NSLog(@"Mobile pipeline ready on %@",screen.device.name);
+        if (interactive) {
+            int result=runWindow(screen,pins,argv);
+            fflush(NULL);
+            _Exit(result);
+        }
         G3BootReport report={0};
         int code=gow3_ios_boot(argv[4],argv[1],argv[5],screen.display,&report);
-        printf("Mobile result=%d modules=%llu functions=%llu flips=%llu pending=%s error=%s\n",
-               code,report.modules,report.functions,report.flips,report.missing,report.error);
-        printf("New game frames=%llu last non-flat sample=%u\n",gameFrames,lastVisible);
-        int ok=finished && report.modules==2 && report.functions==[pins[@"functions"] unsignedLongLongValue] &&
-               report.flips && !strcmp(report.missing,"End of bounded run") &&
-               (frames<1000 || (gameFrames*10>=frames*9 && (benchmark ? changed>0 : lastVisible>=700)));
+        int ok=reportRun(code,report,pins);
         fflush(NULL);
         _Exit(ok ? 0 : 5); // No teardown of live guest threads.
     }
