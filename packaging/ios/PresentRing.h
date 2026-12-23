@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Mac adaptation of nxnative's DM_PRESENT_QUEUE and present_copy. See
+// third_party/nxnative/README.md for the exact MIT-licensed source ranges.
+#pragma once
+#import <Metal/Metal.h>
+
+// One serial VideoOut producer, one AppKit consumer. The display can redraw
+// the same picture multiple times, so each read needs a distinct ticket.
+typedef struct {
+    id<MTLTexture> tex;
+    id<MTL4CommandBuffer> cb;
+    id<MTL4CommandAllocator> allocator;
+    uint64_t lastRead;
+} G3Picture;
+
+@interface G3PresentRing : NSObject {
+@public
+    G3Picture g_pring[3];
+    id<MTLSharedEvent> g_pring_ev, g_pres_ev;
+    id<MTL4CommandQueue> g_pq4;
+    uint64_t picture, read;
+    // Keep the last confirmed frame available during VideoOut reconfiguration.
+    id<MTLTexture> published;
+}
+- (BOOL)open:(id<MTLDevice>)device;
+- (BOOL)resize:(MTLTextureDescriptor *)descriptor device:(id<MTLDevice>)device;
+- (G3Picture *)writeOn:(id<MTL4CommandQueue>)queue;
+- (void)publishOn:(id<MTL4CommandQueue>)queue;
+- (id<MTLTexture>)current;
+- (void)beginRead;
+- (void)finishRead;
+@end
+
+@implementation G3PresentRing
+- (BOOL)open:(id<MTLDevice>)g_dev {
+    int g_present_queue_mode __attribute__((unused));
+#define FRONT_MAC_PQ_OFF 0
+#define MLOG(...) ((void)0)
+#define MDIE(...) return NO
+#include "third_party/nxnative/dm/gfx/nvn/present_queue.inc"
+#undef MDIE
+#undef MLOG
+#undef FRONT_MAC_PQ_OFF
+}
+- (BOOL)resize:(MTLTextureDescriptor *)descriptor device:(id<MTLDevice>)device {
+    // Old textures are retained by the in-flight display completion closures.
+    @synchronized(self) {
+        for (unsigned i=0;i<3;i++) {
+            G3Picture *p=&g_pring[i];
+            p->tex=descriptor ? [device newTextureWithDescriptor:descriptor] : nil;
+            if (!descriptor) continue;
+            p->tex.label=@"GNM VideoOut copy";
+            if (!p->allocator) p->allocator=[device newCommandAllocator];
+            if (!p->tex || !p->allocator) return NO;
+        }
+    }
+    return YES;
+}
+- (G3Picture *)writeOn:(id<MTL4CommandQueue>)queue {
+    @synchronized(self) {
+        G3Picture *next=&g_pring[(picture+1)%3];
+        if (!next->tex) return NULL;
+        // VideoOut waits for the previous copy's feedback before returning.
+        // The separate display queue may still be sampling that copy.
+        [next->allocator reset];
+        if (next->lastRead) [queue waitForEvent:g_pres_ev value:next->lastRead];
+        return next;
+    }
+}
+- (void)publishOn:(id<MTL4CommandQueue>)queue {
+    @synchronized(self) {
+        [queue signalEvent:g_pring_ev value:++picture];
+        published=g_pring[picture%3].tex;
+    }
+}
+// The caller holds the ring monitor from source selection to finishRead.
+// No CPU-side GPU wait or drawable acquisition occurs under that monitor.
+- (id<MTLTexture>)current { return published; }
+- (void)beginRead { if (picture) [g_pq4 waitForEvent:g_pring_ev value:picture]; }
+- (void)finishRead {
+    g_pring[picture%3].lastRead=++read;
+    [g_pq4 signalEvent:g_pres_ev value:read];
+}
+@end

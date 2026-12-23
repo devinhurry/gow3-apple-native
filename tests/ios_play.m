@@ -12,6 +12,7 @@
 extern void g3_set_pad(uint32_t, uint8_t, uint8_t, uint8_t, uint8_t);
 static uint64_t gameFrames;
 static _Atomic unsigned currentOutput;
+static _Atomic uint64_t hostDraws;
 static BOOL benchmark;
 static BOOL interactive;
 static _Atomic bool windowClosed;
@@ -166,15 +167,44 @@ static void snapshot(id<MTLTexture> image) {
 // The callback's arrival window and the drawable's presentation time are
 // distinct. A zero time is deliberately not counted as a displayed frame.
 void g3_host_presented(double when) {
-    if (benchmark && interactive)
+    if (!interactive) return;
+    if (benchmark) {
         printf("Mac presentation at %u: %.9f\n",atomic_load(&currentOutput),when);
+        return;
+    }
+    if (!(when>0) || !isfinite(when)) return;
+    // The Mac feedback queue is serial, but drawable callbacks may arrive
+    // on other threads. Keep positive presentation time and guest draw
+    // counts separate. No pixel readback is needed during interactive play.
+    @synchronized([G3HostView class]) {
+        static double first, latest;
+        static uint64_t previousDraws;
+        static unsigned shown;
+        if (!shown) { first=latest=when; previousDraws=atomic_load(&hostDraws); }
+        first=fmin(first,when);
+        latest=fmax(latest,when);
+        ++shown;
+        double elapsed=latest-first;
+        if (elapsed<1) return;
+        double displayRate=(shown-1)/elapsed;
+        double drawRate=(atomic_load(&hostDraws)-previousDraws)/elapsed;
+        shown=0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!atomic_load(&windowClosed))
+                interactiveWindow.title=[NSString stringWithFormat:@"God of War III · Metal 4    绘制 %.1f FPS    显示 %.1f FPS",
+                                         drawRate,displayRate];
+        });
+    }
 }
 
 void g3_host_frame(id<MTLTexture> image,int rendered) {
     if (rendered) ++gameFrames;
     ++frames;
     static unsigned duration;
-    if (interactive) atomic_store(&currentOutput,frames);
+    if (interactive) {
+        atomic_store(&currentOutput,frames);
+        atomic_store(&hostDraws,gameFrames);
+    }
     FILE *f = interactive && !benchmark ? NULL : fopen("pad.txt","r");
     if (f) {
         unsigned buttons=0, lx=128, ly=128, rx=128, ry=128, hold=1;

@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Exercise the real Metal 4 presentation ring with two independently gated queues.
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import "PresentRing.h"
+#include <stdio.h>
+#include <string.h>
+
+enum { Side = 4, PixelBytes = Side * Side * 4 };
+
+static void fill(id<MTLTexture> texture, uint8_t value) {
+    uint8_t bytes[PixelBytes];
+    memset(bytes,value,sizeof(bytes));
+    [texture replaceRegion:MTLRegionMake2D(0,0,Side,Side) mipmapLevel:0
+                 withBytes:bytes bytesPerRow:Side*4];
+}
+
+static BOOL isFilled(id<MTLTexture> texture, uint8_t value) {
+    uint8_t bytes[PixelBytes];
+    [texture getBytes:bytes bytesPerRow:Side*4 fromRegion:MTLRegionMake2D(0,0,Side,Side) mipmapLevel:0];
+    for (unsigned i=0;i<sizeof(bytes);i++) if (bytes[i]!=value) return NO;
+    return YES;
+}
+
+static BOOL copyOn(id<MTL4CommandQueue> queue, id<MTL4CommandBuffer> commands,
+                   id<MTL4CommandAllocator> allocator, id<MTLResidencySet> residency,
+                   id<MTLTexture> source, id<MTLTexture> destination) {
+    if (!queue || !commands || !allocator || !residency || !source || !destination) return NO;
+    [commands beginCommandBufferWithAllocator:allocator];
+    [commands useResidencySet:residency];
+    id<MTL4ComputeCommandEncoder> copy=[commands computeCommandEncoder];
+    if (!copy) return NO;
+    [copy barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll
+               visibilityOptions:MTL4VisibilityOptionDevice|MTL4VisibilityOptionResourceAlias];
+    [copy copyFromTexture:source toTexture:destination];
+    [copy endEncoding];
+    [commands endCommandBuffer];
+    id<MTL4CommandBuffer> batch[]={commands};
+    [queue commit:batch count:1];
+    return YES;
+}
+
+static BOOL publish(G3PresentRing *ring, id<MTL4CommandQueue> game,
+                    id<MTLResidencySet> residency, id<MTLTexture> source,
+                    G3Picture **result) {
+    G3Picture *slot=[ring writeOn:game];
+    if (!slot || !copyOn(game,slot->cb,slot->allocator,residency,source,slot->tex)) return NO;
+    [ring publishOn:game];
+    *result=slot;
+    return YES;
+}
+
+static BOOL readPicture(G3PresentRing *ring, id<MTL4CommandBuffer> commands,
+                        id<MTL4CommandAllocator> allocator, id<MTLResidencySet> residency,
+                        id<MTLTexture> expected, id<MTLTexture> output) {
+    @synchronized(ring) {
+        id<MTLTexture> current=[ring current];
+        if (current!=expected) return NO;
+        [ring beginRead];
+        if (!copyOn(ring->g_pq4,commands,allocator,residency,current,output)) return NO;
+        [ring finishRead];
+    }
+    return YES;
+}
+
+static BOOL exercise(id<MTLDevice> device) {
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        gate.signaledValue=2; \
+        fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); \
+        return NO; \
+    } \
+} while (0)
+    NSError *error=nil;
+    G3PresentRing *ring=[G3PresentRing new];
+    id<MTL4CommandQueue> game=[device newMTL4CommandQueue];
+    CHECK(gate && ring && game && [ring open:device]);
+    MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        width:Side height:Side mipmapped:NO];
+    desc.storageMode=MTLStorageModeShared;
+    desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    CHECK([ring resize:desc device:device]);
+    CHECK(![ring current]);
+    id<MTLResidencySet> residency=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
+    CHECK(residency);
+    id<MTLTexture> sources[4], outputs[2];
+    const uint8_t values[]={0x11,0x55,0x99,0xee};
+    for (unsigned i=0;i<4;i++) {
+        sources[i]=[device newTextureWithDescriptor:desc];
+        CHECK(sources[i]);
+        fill(sources[i],values[i]);
+        [residency addAllocation:sources[i]];
+    }
+    for (unsigned i=0;i<2;i++) {
+        outputs[i]=[device newTextureWithDescriptor:desc];
+        CHECK(outputs[i]);
+        fill(outputs[i],0);
+        [residency addAllocation:outputs[i]];
+    }
+    for (unsigned i=0;i<3;i++) [residency addAllocation:ring->g_pring[i].tex];
+    [residency commit];
+    id<MTL4CommandBuffer> read0=[device newCommandBuffer], read1=[device newCommandBuffer];
+    id<MTL4CommandAllocator> alloc0=[device newCommandAllocator], alloc1=[device newCommandAllocator];
+    CHECK(read0 && read1 && alloc0 && alloc1);
+
+    G3Picture *first=NULL, *second=NULL, *third=NULL, *fourth=NULL;
+    CHECK(publish(ring,game,residency,sources[0],&first));
+    CHECK([ring->g_pring_ev waitUntilSignaledValue:1 timeoutMS:5000]);
+    CHECK(ring->g_pring_ev.signaledValue==1 && isFilled(first->tex,values[0]));
+
+    // Queue two reads of the same first picture, each behind its own gate.
+    // The slot must stay busy until the second read ticket has completed.
+    [ring->g_pq4 waitForEvent:gate value:1];
+    CHECK(readPicture(ring,read0,alloc0,residency,first->tex,outputs[0]));
+    [ring->g_pq4 waitForEvent:gate value:2];
+    CHECK(readPicture(ring,read1,alloc1,residency,first->tex,outputs[1]));
+    CHECK(first->lastRead==2 && ring->read==2 && ring->g_pres_ev.signaledValue==0);
+
+    CHECK(publish(ring,game,residency,sources[1],&second));
+    CHECK(publish(ring,game,residency,sources[2],&third));
+    CHECK([ring->g_pring_ev waitUntilSignaledValue:3 timeoutMS:5000]);
+    CHECK(ring->g_pring_ev.signaledValue==3 && ring->g_pres_ev.signaledValue==0);
+    CHECK(first!=second && first!=third && second!=third);
+    CHECK(isFilled(first->tex,values[0]) && isFilled(second->tex,values[1]) &&
+          isFilled(third->tex,values[2]));
+
+    CHECK(publish(ring,game,residency,sources[3],&fourth) && fourth==first);
+    CHECK(![ring->g_pring_ev waitUntilSignaledValue:4 timeoutMS:75]);
+    CHECK(ring->g_pring_ev.signaledValue==3 && ring->g_pres_ev.signaledValue==0);
+    CHECK(isFilled(first->tex,values[0]) && isFilled(outputs[0],0) && isFilled(outputs[1],0));
+
+    gate.signaledValue=1;
+    CHECK([ring->g_pres_ev waitUntilSignaledValue:1 timeoutMS:5000]);
+    CHECK(ring->g_pres_ev.signaledValue==1 && isFilled(outputs[0],values[0]));
+    CHECK(![ring->g_pring_ev waitUntilSignaledValue:4 timeoutMS:75]);
+    CHECK(ring->g_pring_ev.signaledValue==3 && ring->g_pres_ev.signaledValue==1);
+    CHECK(isFilled(first->tex,values[0]) && isFilled(outputs[1],0));
+
+    gate.signaledValue=2;
+    CHECK([ring->g_pres_ev waitUntilSignaledValue:2 timeoutMS:5000]);
+    CHECK([ring->g_pring_ev waitUntilSignaledValue:4 timeoutMS:5000]);
+    CHECK(ring->g_pres_ev.signaledValue==2 && ring->g_pring_ev.signaledValue==4);
+    CHECK(isFilled(outputs[0],values[0]) && isFilled(outputs[1],values[0]));
+    CHECK(isFilled(first->tex,values[3]) && isFilled(second->tex,values[1]) &&
+          isFilled(third->tex,values[2]));
+    id<MTLTexture> previous=first->tex;
+    CHECK([ring resize:nil device:device] && [ring current]==previous);
+    CHECK([ring resize:desc device:device] && [ring current]==previous);
+    CHECK([ring current]!=first->tex && isFilled([ring current],values[3]));
+#undef CHECK
+    puts("PASS: Metal 4 presentation ring gated reuse and ordered repeated reads");
+    return YES;
+}
+
+int main(void) {
+    @autoreleasepool {
+        id<MTLDevice> device=MTLCreateSystemDefaultDevice();
+        if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
+            fprintf(stderr,"A Metal 4 device is required\n");
+            return 77;
+        }
+        printf("Metal 4 device: %s\n",device.name.UTF8String);
+        return exercise(device) ? 0 : 1;
+    }
+}
