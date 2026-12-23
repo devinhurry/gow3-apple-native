@@ -84,3 +84,13 @@ at the same revision use the conservative model in
 
 The Mac adapter supplies the current encoder and translates C++ constexpr
 to static const for Objective-C. It always issues the barrier.
+
+# CPU scheduling
+
+`submit_qos.inc` is the unmodified `gnm_raise_submit_thread_qos` at
+`pkg/runtime/modules/libSceGnmDriver/ps4_gnmdriver.c` lines 2549–2566
+of the same `40062a1a9fb4dfa06d14e2a4447f8800ec963181` tree.
+Its Mac submitter call site mirrors line 2569. For the serial dispatch
+workers the equivalent queue attribute replaces the pthread call in
+`ps4_gnm_draw.mm` (2605) and `libSceVideoOut/ps4_metal_screen.m`
+(1195, 1367). QoS is a scheduling hint. It does not change GPU fences.
