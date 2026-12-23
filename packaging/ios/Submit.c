@@ -438,6 +438,13 @@ typedef struct {
 extern const char *g3_walk(void *,const uint32_t *,uint32_t,
                             const char *(*)(void *,const uint32_t *,uint32_t));
 
+#if G3_TRACK_GUEST_EOP
+// Only the single PM4 worker may create or consume this receipt. The caller
+// checks eligibility before it issues the registered output's physical submit.
+static _Thread_local const uint32_t *drainSuccessor;
+bool g3CanDeferSlotDrain(void) { return !drainSuccessor && g3WorkerIngressJob()!=0; }
+void g3DeferSlotDrain(const uint32_t *successor) { drainSuccessor=successor; }
+#endif
 static int strictBarriers,strictWaits,ps4ComputePair;
 extern _Thread_local bool g3PS4ComputeEncoderOpen;
 static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
@@ -456,6 +463,19 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         // their original completion paths.
         if (ps4ComputePair && g3PS4ComputeEncoderOpen && op!=0x10 && op!=0x15 && op!=0x76 &&
             !gow3_ios_flush(G3_END_COMPUTE)) return "Metal 4 compute pair boundary";
+#if G3_TRACK_GUEST_EOP
+        bool paid=false;
+        if (drainSuccessor && op!=0x10) {
+            bool selected=drainSuccessor==words+at && (op==0x3c || op==0x50);
+            drainSuccessor=NULL;
+            // Preserve old timing of the guest memory/pending-label *read*.
+            // Do not skip this payment even if the WAIT predicate now passes.
+            if (!gow3_ios_flush(op==0x50 ? G3_DMA_WAIT : G3_WAIT_LABEL))
+                return "Metal 4 delegated output completion";
+            if (!selected) return "Metal 4 output successor mismatch";
+            paid=true;
+        }
+#endif
         // Immediate labels can satisfy later work on the same queue.
         // CPU predicates independently check all in-flight query ranges.
         int ready=op==0x3c && !strictWaits && g3_queue_wait_ready(p,length-1);
@@ -467,6 +487,9 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         // encoder. Here each dispatch already closes its own encoder.
         // All encoder starts still use Device | ResourceAlias ordering.
         int boundary=op==0x58 || (op==0x46 && p[0]!=0x139);
+#if G3_TRACK_GUEST_EOP
+        if (paid && wait) wait=0; // no intervening guest operation since the guaranteed wait
+#endif
         if ((wait || (strictBarriers && boundary)) && !gow3_ios_flush(mode))
             return "Metal 4 render pass completion";
         switch (op) {
@@ -745,6 +768,12 @@ static void process(void *opaque) {
 #endif
         Replay state={.registers.instances=1};
         const char *err=g3_walk(&state,job->words,job->total,execute);
+#if G3_TRACK_GUEST_EOP
+        if (drainSuccessor) {
+            drainSuccessor=NULL;
+            if (!gow3_ios_flush(G3_WAIT_LABEL) || !err) err="Metal 4 missing output successor";
+        }
+#endif
         if (!err && state.registers.query) err="GNM unfinished visibility query";
         if (!err && !gow3_ios_flush(state.queries && strictWaits ? G3_QUERY : G3_SEAL))
             err="Metal 4 submission completion";

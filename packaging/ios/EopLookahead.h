@@ -20,3 +20,20 @@ static inline int g3LinearEop(const uint32_t *p,uint32_t n) {
     }
     return 0;
 }
+
+// The original draw has already finished encoding. A debt may span Type-2
+// padding and unconditional PM4 NOP only. It never escapes this owned chunk
+// or crosses register state, guest memory access, draw, dispatch, event or IB.
+static inline const uint32_t *g3NextHostDrain(const uint32_t *p,uint32_t n) {
+    while (p && n) {
+        uint32_t h=*p;
+        if ((h>>30)==2) { ++p; --n; continue; }
+        uint32_t l=2+((h>>16)&0x3fff),op=(h>>8)&255;
+        if ((h>>30)!=3 || l>n || (h&1)) return 0;
+        if (op==0x3c && l==7) return p;
+        if (op==0x50 && l==7) return p;
+        if (op!=0x10) return 0;
+        p+=l; n-=l;
+    }
+    return 0;
+}

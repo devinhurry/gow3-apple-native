@@ -144,6 +144,7 @@ typedef struct {
 @implementation G3Screen {
 #if G3_TRACK_GUEST_EOP
     G3EopSnapshots *_eopSnapshots;
+    BOOL _mobileDrainAudit;
     G3EopSnapshot *_readingEop; // only serial VideoOut consumes this slot
 #endif
     G3Pass *_pass;
@@ -1407,23 +1408,36 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         if (_eopSnapshots && _traceFetch) fprintf(stderr,"G3 EOP draw-order job=%llu slot=%u linear=%d words=%u\n",
             (unsigned long long)g3WorkerIngressJob(),slot,g3LinearEop(draw->following,draw->remaining),draw->remaining);
 #endif
+#if G3_TRACK_GUEST_EOP
+        const uint32_t *handoff=NULL;
+        if (_eopSnapshots && !_mobileDrainAudit && !_strictWaits && g3CanDeferSlotDrain())
+            handoff=g3NextHostDrain(draw->following,draw->remaining);
+#endif
 #if TARGET_OS_OSX
         // Queue order and the scanout encoder barrier protect GPU reads.
         // Only the diagnostic CPU getBytes below needs a synchronous copy.
         BOOL readback=(draw->texture && !_verifiedImage) ||
             (!draw->texture && !draw->vertex_count && !_verifiedClear[slot] &&
              !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3]));
-        if (readback ? ![self drain:error] : ![_replay submit:NO reason:G3Present error:error]) return NO;
+#if defined(G3_HOST_EOP_PROBE)
+        if (_eopSnapshots && !handoff) readback=YES; // exercise the guarded iPhone sink on Mini
+#endif
 #else
+        BOOL readback=!handoff;
 #ifdef G3_IOS_FIRST_BATTLE
         unsigned readbackKind=draw->texture ? (draw->vertex_count ? 2u : 1u) : 0u;
         uint64_t readbackStart=g3NxNow();
 #endif
-        if (![self drain:error]) return NO;
-#ifdef G3_IOS_FIRST_BATTLE
-        _testReadbackCount[readbackKind]++;
-        _testReadbackNs[readbackKind]+=g3NxNow()-readbackStart;
 #endif
+        if (readback ? ![self drain:error] : ![_replay submit:NO reason:G3Present error:error]) return NO;
+#if G3_TRACK_GUEST_EOP
+        if (!readback && handoff) g3DeferSlotDrain(handoff);
+        if (_eopSnapshots && _traceFetch)
+            fprintf(stderr,"G3 EOP draw-submit job=%llu slot=%u deferred=%d\n",
+                    (unsigned long long)g3WorkerIngressJob(),slot,!readback && handoff!=NULL);
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        if (readback) { _testReadbackCount[readbackKind]++; _testReadbackNs[readbackKind]+=g3NxNow()-readbackStart; }
 #endif
 #if G3_TRACK_GUEST_EOP
         if (g3EopTraceEnabled) g3MarkObservedSlot(slot,g3WorkerIngressJob(),&_renderedSlots);
@@ -1678,6 +1692,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
     if (snapshots && g3EopTraceEnabled) {
         _eopSnapshots=[G3EopSnapshots new];
         if (_eopSnapshots) self.orderedPresentationSink=YES;
+        _mobileDrainAudit=g3RenderFlag("G3_EOP_MOBILE_CONTROL");
     }
 #endif
     if (!_queue) return NO;

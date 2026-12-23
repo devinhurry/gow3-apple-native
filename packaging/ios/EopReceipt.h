@@ -16,6 +16,8 @@ void g3ConfigureEopTrace(bool enable);
 // job is an ingress ordinal, not a completed-job or storage-generation fence.
 uint64_t g3WorkerIngressJob(void);
 uint64_t g3CurrentIngress(void);
+bool g3CanDeferSlotDrain(void);
+void g3DeferSlotDrain(const uint32_t *successor);
 void g3ObservedWorkerState(uint64_t *retired,uint64_t *open);
 void g3EopPublishingWriter(G3ObservedWriter w);
 G3ObservedWriter g3TakeWaitedEop(void);
