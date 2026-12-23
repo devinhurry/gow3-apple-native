@@ -617,15 +617,6 @@ static void logStage(NSString *stage, NSString *detail) {
     return config;
 }
 @end
-static NSUncaughtExceptionHandler *previousExceptionHandler;
-static void mobileUncaughtException(NSException *exception) {
-    // The name, reason, stack and userInfo can contain user data. Let the
-    // system produce its normal crash report; retain a last log checkpoint.
-    g3_mobile_log("host-fatal objc-uncaught-exception");
-    g3_mobile_log_flush();
-    if (previousExceptionHandler) previousExceptionHandler(exception);
-}
-
 static NSUncaughtExceptionHandler *g3PreviousExceptionHandler;
 static void g3UncaughtException(NSException *exception) {
     g3_mobile_log_uncaught_objc();
@@ -647,8 +638,6 @@ int main(int argc, char **argv) {
             g3PreviousExceptionHandler=NSGetUncaughtExceptionHandler();
             NSSetUncaughtExceptionHandler(g3UncaughtException);
             BOOL consoleReady=g3_mobile_log_capture_stdio();
-            previousExceptionHandler=NSGetUncaughtExceptionHandler();
-            NSSetUncaughtExceptionHandler(mobileUncaughtException);
             NSString *build=NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"];
             g3_mobile_log("launch app=%s version=%s build=%s platform=iOS console=%s",
                           NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "unknown",version.UTF8String ?: "unknown",

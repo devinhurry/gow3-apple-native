@@ -13,6 +13,21 @@ TESTS = Path(__file__).resolve().parent
 
 @unittest.skipUnless(sys.platform == "darwin", "Darwin stdio streams")
 class MobileRunLog(unittest.TestCase):
+    def test_app_installs_one_best_effort_uncaught_exception_handler(self):
+        app = (TESTS.parent / "packaging/ios/App.m").read_text()
+        handler = app.split("static void g3UncaughtException", 1)[1].split("}", 1)[0]
+        main = app.split("int main(", 1)[1]
+        self.assertEqual(app.count("NSSetUncaughtExceptionHandler("), 1)
+        self.assertEqual(app.count("NSGetUncaughtExceptionHandler("), 1)
+        order = [main.index(token) for token in (
+            "g3_mobile_log_start(", "g3PreviousExceptionHandler=NSGetUncaughtExceptionHandler()",
+            "NSSetUncaughtExceptionHandler(g3UncaughtException)", "UIApplicationMain(")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("g3_mobile_log_uncaught_objc();", handler)
+        self.assertIn("if (g3PreviousExceptionHandler) g3PreviousExceptionHandler(exception);", handler)
+        self.assertNotIn("g3_mobile_log_flush(", handler)
+        self.assertNotIn("g3_mobile_log(", handler)
+
     def test_console_order_privacy_hang_fatal_and_rotation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
