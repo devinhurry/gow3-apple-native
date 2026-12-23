@@ -133,10 +133,6 @@ private:
     vk::SurfaceTransformFlagBitsKHR transform;
     vk::CompositeAlphaFlagBitsKHR composite_alpha;
     std::vector<vk::Image> images;
-#ifdef GOW3_IOS_PLAY
-    struct MobileImages;
-    MobileImages* mobile{};
-#endif
     std::vector<vk::ImageView> images_view;
     std::vector<vk::Semaphore> image_acquired;
     std::vector<vk::Semaphore> present_ready;

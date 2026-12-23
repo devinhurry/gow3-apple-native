@@ -187,7 +187,7 @@ def main():
     parser.add_argument("--desktop", action="store_true", help="Play the opening with the separate Mac renderer")
     parser.add_argument("--extended", action="store_true", help="Continue iOS graphics diagnostics past the logo")
     parser.add_argument("--play", metavar="DEPS", type=Path,
-                        help="Build the opening with the shared renderer, using play_deps.py output")
+                        help="Use native Metal 4 and the codecs prepared by play_deps.py")
     parser.add_argument("--frames", type=int, default=1200, help="Bound the --play --host run by output count")
     args = parser.parse_args()
     root, app, tn, source = (p.resolve() for p in (args.root, args.app, args.touchnx, args.input))
@@ -225,15 +225,14 @@ def main():
                      part=rom, preview=not (args.extended or play_deps), play_deps=play_deps)
     checks = work / ("play-checks" if play_deps else "checks")
     checks.mkdir(exist_ok=True)
-    receipt = work / "iphoneos/play-linked.availability" if play_deps else None
-    bundle, programs, _ = verify_app(release / IPA, shaders, profile, pins, checks, availability=receipt)
+    bundle, programs, _ = verify_app(release / IPA, shaders, profile, pins, checks)
     print(f"Verified iOS 26 ARM64, {pins['functions']} functions, Metal 4, {len(programs)} shaders", flush=True)
     if args.host:
         user = checks / "host-user"
         user.mkdir(exist_ok=True)
         if play_deps:
             import play
-            test = play.link("macosx", resources, profile, work, tn, args.jobs, play_deps)
+            test = play.link("macosx", resources, profile, work, tn, args.jobs, play_deps, shaders)
             env = dict(os.environ, G3_HOST_FRAMES=str(args.frames), GOW3_GPU_USER_DIR=str(user))
             if any((checks / path).exists() for path in ("pad.txt", "finish", "snapshot")):
                 parser.error("Unexpected replay control file in " + str(checks))

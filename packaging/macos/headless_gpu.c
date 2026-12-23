@@ -15,14 +15,18 @@ uintptr_t gow3gpu_resolve(const char *name) { (void)name; return 0; }
 int gow3gpu_handle_fault(void *c,void *a) { (void)c;(void)a;return 0; }
 void gow3gpu_dump_guest_writes(void *c) { (void)c; }
 unsigned gow3gpu_symbol_count(void) { return 0; }
+#ifndef GOW3_IOS_PLAY
 int gow3gpu_text_input_begin(const char *a,const char *b) { (void)a;(void)b;return 0; }
 int gow3gpu_text_input_poll(char *a,uint64_t b) { (void)a;(void)b;return 2; }
 int gow3gpu_choice_begin(const char *a,const char *const *b,const char *const *c,int d,int e) { (void)a;(void)b;(void)c;(void)d;(void)e;return 0; }
 int gow3gpu_choice_poll(void) { return -2; }
 int gow3gpu_overlay_captures_input(void) { return 0; }
+#endif
 int gow3gpu_vibration_percent(void) { return 100; }
 void gow3gpu_movie_picture(void) { }
+#ifndef GOW3_IOS
 int vulkan_smoke(void) { fputs("No Vulkan in CPU bootstrap\n",stderr);return 1; }
+#endif
 float gow3_orbs_gain(void *p,float f) { (void)p;(void)f;abort(); }
 void gow3_orbs_status(int s) { (void)s;abort(); }
 uintptr_t gow3_cheat_flag(unsigned i) { (void)i;abort(); }

@@ -11,6 +11,8 @@ This repository contains the macOS application and the source needed to build it
 For local CUSA01740 builds on iPhone and iPad, see the
 [iOS 26 Metal 4 play guide](packaging/ios/PLAY.md). One IPA accepts full,
 compact and opening DMROMFS1 images, including renamed and repacked game data.
+The iOS renderer and its Mac test encode GNM/PM4 directly into Metal 4.
+The Vulkan and MoltenVK sections below describe the separate desktop application.
 
 ## Support my work
 

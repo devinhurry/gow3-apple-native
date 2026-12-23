@@ -108,3 +108,25 @@ extern "C" int32_t g3_pop(uint32_t *dst, uint32_t capacity) {
     std::memset(dst + 2, 0, 16);
     return 0;
 }
+
+extern "C" int32_t g3_set_cs(uint32_t *dst, uint32_t capacity, const uint32_t *cs) {
+    if (!dst || capacity < 25 || !cs || cs[1]) return -1;
+    const auto *end = dst + 25;
+    dst = set(dst, shader, 0x20c, cs[0], 0);
+    dst = set(dst, shader, 0x212, cs[2], cs[3]);
+    dst = set(dst, shader, 0x207, cs[4], cs[5], cs[6]);
+    finish(dst, end);
+    return 0;
+}
+
+extern "C" int32_t g3_dispatch(uint32_t *dst, uint32_t capacity, uint32_t x, uint32_t y,
+                                uint32_t z, uint32_t flags) {
+    if (!dst || capacity != 9 || ((x|y|z) >> 31)) return -1;
+    dst[0] = 0xc0031502u | (flags & 1);
+    dst[1] = x;
+    dst[2] = y;
+    dst[3] = z;
+    dst[4] = (flags & 0x18) + 1;
+    finish(dst + 5, dst + 9);
+    return 0;
+}

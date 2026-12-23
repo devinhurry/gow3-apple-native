@@ -27,7 +27,7 @@ def build_host(resources, touchnx, work, profile):
                     "--touchnx", touchnx, "--work", work, "--profile", profile, "--sdk", "macosx"], check=True)
 
 
-def verify_app(ipa, gpu, profile, expected, checks, *, availability=None):
+def verify_app(ipa, gpu, profile, expected, checks):
     from tools.resource_files import dm_entries
     graphics = dm_entries(gpu)
     programs = json.loads(b"".join(graphics["graphics/guest.json"].chunks()))["programs"]
@@ -57,7 +57,7 @@ def verify_app(ipa, gpu, profile, expected, checks, *, availability=None):
             raise ValueError("Incorrect LibAtrac9 license")
         exe = checks / "GOW3"
         exe.write_bytes(z.read(prefix + "GOW3"))
-        check_target(exe, availability=availability)
+        check_target(exe)
         if not ((z.getinfo(prefix + "GOW3").external_attr >> 16) & 0o111):
             raise ValueError("Missing execute bit")
         if subprocess.run(["codesign", "-d", exe], capture_output=True).returncode == 0:

@@ -1,13 +1,19 @@
 # CUSA01740 on iOS 26
 
-The play build runs statically recompiled ARM64 code from the local handoff.
-It uses the existing shadPS4 command processor and shader compiler through
-[MoltenVK](https://github.com/KhronosGroup/MoltenVK/releases/tag/v1.4.2).
-Each completed 720p color texture is shared with a
+The iPhone app and Mac test run the same statically recompiled ARM64 game.
+The graphics path goes from GNM calls through PM4 packets to native
 [Metal 4](https://developer.apple.com/documentation/metal/understanding-the-metal-4-core-api)
-command queue. The final display pass uses the Metal library in `shaders.img`.
-The renderer compiles scene pipelines as needed. Initial loads can stall.
-Frame generation is disabled.
+render and compute encoders. The video decoder supplies image planes to this
+path. VideoOut presents the completed game frame. Frame generation is off.
+
+The renderer reads live registers and guest memory. It resolves shader
+variants using the vertex format, binds resources using Metal 4 argument
+tables and uses residency sets to keep them alive until GPU completion.
+A guest event or CPU readback waits for completion. Unsupported packets,
+programs or bindings stop the run and report the reason. The mobile build
+audits the linker inputs, symbols, dependencies and Metal selectors. There
+is no Vulkan, MoltenVK, runtime shader translation or JIT fallback in this
+profile. The original desktop application retains its separate renderer.
 
 ## Run on a registered device
 
@@ -41,13 +47,21 @@ repacked opening data. This does not establish full campaign compatibility.
 ## Build locally
 
 Use an Apple Silicon Mac with macOS 26+, the full Xcode installation and
-Metal toolchain, ARM64 Python 3.12, CMake, Ninja and glslang. The build takes
+Metal toolchain, ARM64 Python 3.12 and SPIRV-Cross. The build takes
 its compiler sources from the
 [0.4.22 ARM64 Mac release](https://github.com/xPXavierx/gow3-macos-arm64/releases/tag/v0.4.22)
 and the DMROMFS1 reader and tools from TouchNX revision
 `a8f59d4e36ab41aa421d13a3e6d03f93455bfdcf`. Run from the repository root.
 Adjust these paths for local inputs. Use a fresh build root outside the
 checkout. FFmpeg needs a dependency path without spaces.
+
+For a play build, provide the local CUSA01740 shader cache captured with the
+matching game revision. The directory contains paired SPIR-V and version 33
+metadata files. The offline importer extracts binding locations, converts
+vertex clip space, reuses exact matches from the supplied Metal library and
+compiles missing programs with the iOS Metal 4 toolchain. The app embeds the
+resulting Metal library and tables. Keep the local cache and generated files
+out of Git. The phone only needs the two image files described above.
 
 ```sh
 BASE="$HOME/GOW3-Build"
@@ -56,6 +70,7 @@ APP="$BASE/God of War III.app"
 TN="$HOME/projects/touchnx"
 OUT="$BASE/play"
 DEPS="$BASE/deps"
+export GOW3_IOS_SHADER_CACHE="$BASE/host/User/cache/CUSA01740"
 
 git submodule update --init --recursive
 python3.12 -B packaging/ios/play_deps.py --deps "$DEPS" --host --jobs 3
@@ -66,7 +81,8 @@ GOW3_TOUCHNX="$TN" python3.12 -B -m unittest discover -s tests -p 'test_ios_*.py
 
 Both commands accept `--host`. Omit it in both to build for iOS only. Keep
 `--play` on the packaging command. The default diagnostic stops after a
-textured frame, and `--extended` exercises the separate experimental renderer.
+textured frame. The extended diagnostic lacks the additional play shaders.
+Use the play build for gameplay checks.
 
 The build checks the ARM64 target, game code, IPA layout and Metal libraries.
 The optional Mac check mounts the images and uses the same mobile renderer.

@@ -52,7 +52,7 @@ int main(int argc, const char **argv) {
         int code = gow3_ios_boot(argv[4],argv[1],argv[5],display,&report);
         printf("Darwin boot: result=%d modules=%llu functions=%llu entry=%#llx video=%d draws=%llu flips=%llu pending=%s error=%s\n",
                code,report.modules,report.functions,report.entry,report.video_open,report.draws,report.flips,report.missing,report.error);
-        if (code < 0 || report.modules != 2 || !report.entry || !report.video_open || !report.draws || !report.flips ||
+        if (code != 0 || report.missing[0] || report.modules != 2 || !report.entry || !report.video_open || !report.draws || !report.flips ||
             report.functions != [pins[@"functions"] unsignedLongLongValue]) return 10;
         if (display.preview && (code || !report.preview_complete)) return 14;
         NSData *frame = screen.firstFrame;

@@ -7,6 +7,15 @@ import unittest
 
 
 class MobileGraphics(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "Apple toolchain required")
+    def test_compute_packet_writer(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            check = Path(tmp) / "gnm"
+            subprocess.run(["xcrun", "--sdk", "macosx", "clang++", "-std=c++20", "-I", root,
+                            root / "tests/ios_gnm.cpp", "-o", check], check=True)
+            subprocess.run([check], check=True, cwd=tmp)
+
     @unittest.skipUnless(sys.platform == "darwin", "Apple kqueue required")
     def test_graphics(self):
         root = Path(__file__).resolve().parents[1]

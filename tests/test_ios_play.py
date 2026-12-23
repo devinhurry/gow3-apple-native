@@ -50,7 +50,7 @@ class PlayBuild(unittest.TestCase):
     def test_corrupt_dependency_never_extracted(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / "fmt.tar").write_bytes(b"short download")
+            (root / "ffmpeg.tar").write_bytes(b"short download")
             with self.assertRaisesRegex(ValueError, "SHA-256"):
-                play_deps.unpack(root, "fmt")
+                play_deps.unpack(root, "ffmpeg")
             self.assertFalse((root / "fmt").exists())

@@ -54,7 +54,7 @@ def sign(root, profile, identity, device=None):
                 exe.read_bytes() != binary.read_bytes()):
             raise ValueError("Expected the most recent local iOS play build")
         exe.chmod(0o755)
-        check_target(exe, availability=binary.with_suffix(".availability"))
+        check_target(exe)
         shutil.copyfile(profile, app / "embedded.mobileprovision")
         claims = stage / "Entitlements.plist"
         claims.write_bytes(plistlib.dumps(rights))
@@ -69,6 +69,7 @@ def sign(root, profile, identity, device=None):
         subprocess.run(["ditto", "-x", "-k", ipa, unpack], check=True)
         checked = unpack / "Payload/GOW3.app"
         subprocess.run(["codesign", "--verify", "--strict", "--deep", checked], check=True)
+        check_target(checked / "GOW3")
         signed = subprocess.check_output(["codesign", "-d", "--xml", "--entitlements", "-", checked],
                                          stderr=subprocess.DEVNULL)
         if plistlib.loads(signed) != rights or (checked / "embedded.mobileprovision").read_bytes() != profile.read_bytes():

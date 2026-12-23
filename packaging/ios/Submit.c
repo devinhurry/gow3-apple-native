@@ -16,7 +16,10 @@
 
 typedef struct {
     uint32_t context[0x400], sh[0x400], uconfig[0x400];
-    uint32_t instances;
+    uint32_t instances, index_type;
+    uintptr_t query;
+    uint64_t *samples_passed;
+    int culled;
 } Registers;
 
 static uint64_t program(const uint32_t *regs) {
@@ -44,21 +47,52 @@ static int read_buffer(const uint32_t *desc,unsigned stride,unsigned count,void 
     return 1;
 }
 
-static const char *draw(const Registers *r,uint32_t vertices) {
+static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices) {
     const uint32_t *c=r->context, *s=r->sh;
     G3Draw d={.vs=program(s+0x48),.ps=program(s+8),.address=(uintptr_t)c[0x318]<<8,
               .width=c[0xd]&0x7fff,.height=(c[0xd]>>16)&0x7fff};
+    uint32_t depth_control=c[0x200]&0xff;
     // Some reset packets omit the scissor. The color target descriptor
     // carries the display dimensions in the GNM extent hint.
     if (!c[0xd] && !c[0xc]) {
         d.width=c[0x31e]&0xffff;
         d.height=c[0x31e]>>16;
     }
-    if (vertices!=3 || r->instances!=1) return "GNM primitive count";
+    if (!c[0x8e] && !s[8] && c[0]==0x60 && vertices==3 && r->uconfig[0x242]==0x11) {
+        // In-place DB decompress. The native depth attachment has no separate HTILE representation.
+        d.address=(uintptr_t)c[0x14]<<8;
+        d.depth_sync=1;
+        return gow3_ios_draw(&d) ? NULL : "Metal depth barrier";
+    }
+    int filter=((depth_control==0x10 || depth_control==0x30) && (c[0x8e]&15) &&
+                c[0x31c]!=0x61714 && d.vs!=0xabd418f256453c3eULL && d.vs!=0x107d87f956453c3eULL &&
+                d.vs!=0x4add57aa8b1a1fbcULL && c[0x1e0]!=0x40000504);
+    if (indices || (r->uconfig[0x242]==4 && (vertices>3 || !c[0x8e] || (c[0x8e]&15)==7 || filter)) ||
+        (r->uconfig[0x242]==6 && d.vs!=0x6d2dc8a4d84593a1ULL)) {
+        if (r->query) d.samples_passed=r->samples_passed;
+        d.strip=r->uconfig[0x242]==6;
+        d.context=c;
+        d.shader=s;
+        d.format=c[0x31c];
+        d.color_samples=1u<<((c[0x31d]>>12)&7);
+        d.index_count=vertices;
+        d.instances=r->instances;
+        d.index_address=indices;
+        if (r->index_type>1 || (!d.strip && r->uconfig[0x242]!=4) || !d.vs || !d.ps ||
+            !vertices || vertices>0x100000 || !r->instances || r->instances>65535)
+            return "GNM indexed state";
+        d.index_size=2u<<r->index_type;
+        if (indices && !runtime_memory_is_mapped(indices,vertices*d.index_size)) return "GNM index range";
+        return gow3_ios_draw(&d) ? NULL : "Metal 4 indexed triangles";
+    }
+    if (r->instances!=1) return "GNM primitive count";
+    if (vertices!=3 && !(vertices==4 && r->uconfig[0x242]==6) && !(vertices==2 && c[0x31c]==0x61714)) return "GNM primitive count";
     if (!c[0x8e] && !s[8] && r->uconfig[0x242]==0x11 && (c[0]&3)==3 &&
         (c[0x10]&3)==3 && (c[0x11]&1) && c[0x14] && c[0x15] && !c[0xc]) {
         d.address=(uintptr_t)c[0x14]<<8;
         d.stencil_address=(uintptr_t)c[0x15]<<8;
+        unsigned pitch=((c[0x16]&0x7ff)+1)*8, rows=(((c[0x16]>>11)&0x7ff)+1)*8;
+        if (pitch==rows && pitch<=4096 && pitch>=d.width && rows>=d.height) d.width=d.height=pitch;
         d.depth_samples=1u<<((c[0x10]>>2)&3);
         d.stencil=c[0xa]&255;
         memcpy(&d.depth,c+0xb,sizeof(float));
@@ -67,11 +101,9 @@ static const char *draw(const Registers *r,uint32_t vertices) {
     d.format=c[0x31c];
     d.color_samples=1u<<((c[0x31d]>>12)&7);
     if (c[0x8e]&0xfffffff0u) {
-        // The first two-output pass reads a two-sample tiled color image.
-        // A spatially uniform input has an exact linear representation,
-        // independent of tile order and sample selection. Check every word.
-        if (r->uconfig[0x242]!=4 || c[0x8e]!=255 || c[0x8f]!=255 || c[0x1e0] ||
-            c[0x200]!=0x700730 || c[0x31c]!=0x28e28 || c[0x32b]!=0x28e28 ||
+        // The two-output pass samples the live multisample color target.
+        if (r->uconfig[0x242]!=4 || c[0x8e]!=255 || c[0x8f]!=255 || (c[0x1e0]&0x40000000) ||
+            depth_control!=0x30 || c[0x31c]!=0x28e28 || c[0x32b]!=0x28e28 ||
             c[0x32d]!=c[0xd] || c[0xc] || !d.width || !d.height || d.width>4096 || d.height>4096 ||
             d.color_samples!=1 || !d.vs || !d.ps) return "GNM multiple render targets";
         d.second=(uintptr_t)c[0x327]<<8;
@@ -84,18 +116,51 @@ static const char *draw(const Registers *r,uint32_t vertices) {
         runtime_memory_read_backing(pointer(s+0x4e),vb,sizeof(vb));
         if (!read_buffer(vb,20,3,d.vertices) || !read_buffer(s+0x18,16,2,d.fragment_params) ||
             !read_buffer(s+0x54,16,1,d.vertex_params)) return "GNM dual color buffers";
-        size_t bytes=d.width*((d.height+63u)&~63u)*8ull;
-        if (!runtime_memory_is_mapped(d.color_source,bytes)) return "GNM dual color source";
-        uint8_t *data=malloc(bytes);
-        if (!data) return "GNM color allocation";
-        runtime_memory_read_backing(d.color_source,data,bytes);
-        if (memcmp(data,data+4,bytes-4)) { free(data); return "GNM tiled MSAA color input"; }
-        d.uniform_image=data;
-        int ok=gow3_ios_draw(&d);
-        free(data);
-        return ok ? NULL : "Metal 4 dual color pass";
+        return gow3_ios_draw(&d) ? NULL : "Metal 4 dual color pass";
     }
-    if (d.format==0x61714) return "GNM RG16F reduction";
+    // The exposure chain alternates two RG16F surfaces, with each pass
+    // sampling the previous logical extent. The final blit uses a strip.
+    if (d.format==0x61714 || vertices==4) {
+        int exposure=d.format==0x61714;
+        const uint32_t *t=s+0x10;
+        if (c[0xc] || c[0x8e]!=15 || c[0x8f]!=15 || c[0x1e0]&0x40000000 ||
+            (depth_control!=0x30 && depth_control!=0x10) || d.color_samples!=1 || !d.vs || !d.ps ||
+            (exposure ? r->uconfig[0x242]!=4 : d.format!=0x28e28)) return "GNM fullscreen state";
+        if (!(((t[1]>>20)==10 && (t[3]==0x94e00f2e || t[3]==0x94a00f2e)) ||
+              ((t[1]>>20)==0x1c5 && t[3]==0x94e00225)) ||
+            (t[10]!=0x2500000 && t[10]!=0x1000000)) return "GNM fullscreen texture";
+        d.color_source=(pointer(t)&0x3fffffffffULL)<<8;
+        d.tex_width=1+(t[2]&0x3fff);
+        d.tex_height=1+((t[2]>>14)&0x3fff);
+        d.tex_format=t[1]>>20;
+        d.point_sample=t[10]==0x1000000;
+        d.vertex_count=vertices;
+        uint32_t attrs[12];
+        if (!runtime_memory_is_mapped(pointer(s+0x4e),sizeof(attrs))) return "GNM fullscreen attributes";
+        runtime_memory_read_backing(pointer(s+0x4e),attrs,sizeof(attrs));
+        if (exposure && vertices==2) {
+            // Some sequences submit an incomplete triangle. Fetch the
+            // two vertices at the declared stride and preserve the load.
+            uint32_t pair[14];
+            if (attrs[0]+20!=attrs[8] || !read_buffer(attrs,28,2,pair)) return "GNM exposure pair";
+            for (unsigned i=0;i<2;i++) {
+                memcpy(d.vertices+5*i,pair+7*i,12);
+                memcpy(d.vertices+5*i+3,pair+7*i+5,8);
+            }
+        } else if (attrs[0]+12!=attrs[8] || attrs[1]!=attrs[9] || attrs[2]!=attrs[10] ||
+            attrs[3]!=0x2006f3ac || attrs[11]!=0x2005f22c ||
+            !read_buffer(attrs,20,vertices,d.vertices)) return "GNM fullscreen vertex buffer";
+        if (exposure) {
+            if (!read_buffer(s+0x54,16,4,d.vertex_params)) return "GNM exposure transform";
+            d.vertex_bytes=64;
+            uint32_t params[4];
+            if (runtime_memory_is_mapped(pointer(s+0xe),sizeof(params))) {
+                runtime_memory_read_backing(pointer(s+0xe),params,sizeof(params));
+                if (read_buffer(params,16,1,d.fragment_params)) d.fragment_bytes=16;
+            }
+        }
+        return gow3_ios_draw(&d) ? NULL : "Metal 4 fullscreen pass";
+    }
     if (c[0xc] || c[0x8e]!=15 || c[0x8f]!=15 ||
         (d.format!=0x28828 && d.format!=0x28e28 && d.format!=0x60710) ||
         !d.width || !d.height || !d.vs || !d.ps) return "GNM render state";
@@ -108,7 +173,7 @@ static const char *draw(const Registers *r,uint32_t vertices) {
     runtime_memory_read_backing(pointer(s+0x4e),desc,sizeof(desc));
     if (!read_buffer(desc,8,3,d.vertices)) return "GNM vertex buffer";
     const uint32_t *t=s+0x10;
-    if (d.format==0x60710 && !c[0x1e0] && c[0x200]==0x700776 && t[3]==0xe4110204) {
+    if (d.format==0x60710 && !(c[0x1e0]&0x40000000) && depth_control==0x76 && t[3]==0xe4110204) {
         if (!read_buffer(s+0x18,16,1,d.depth_params)) return "GNM depth constants";
         d.input_z=(pointer(t)&0x3fffffffffULL)<<8;
         d.output_z=(uintptr_t)c[0x14]<<8;
@@ -119,7 +184,7 @@ static const char *draw(const Registers *r,uint32_t vertices) {
             return "GNM depth target";
         return gow3_ios_draw(&d) ? NULL : "Metal 4 depth downsample";
     }
-    if (!c[0x1e0] && c[0x200]==0x7007f7 && c[0x10b]==0x333333 && t[3]==0xe4110204) {
+    if (!(c[0x1e0]&0x40000000) && depth_control==0xf7 && c[0x10b]==0x333333 && t[3]==0xe4110204) {
         uint32_t table[16];
         runtime_memory_read_backing(pointer(s+0xe),table,sizeof(table));
         if (table[3]!=0xe4110924 || t[2]!=table[2] || (t[1]>>20)!=0x1c4 ||
@@ -137,14 +202,14 @@ static const char *draw(const Registers *r,uint32_t vertices) {
     }
     // The opening's three color passes use the previous MRT output, then a
     // depth mask, then alpha-blend the result over the original scene.
-    if (d.format==0x28e28 && c[0x200]==0x700730 &&
-        (c[0x1e0]==0x20410101 || c[0x1e0]==0x60410504) &&
+    if (d.format==0x28e28 && (depth_control==0x30 || depth_control==0x10) &&
+        (!(c[0x1e0]&0x40000000) || c[0x1e0]==0x60410504) &&
         (t[1]>>20)==10 && (t[3]==0x94a00f2e || t[3]==0x94e00f2e) &&
         t[8]==0x100012 && t[10]==0x2500000 && d.color_samples==1) {
         d.color_source=(pointer(t)&0x3fffffffffULL)<<8;
         d.tex_width=1+(t[2]&0x3fff);
         d.tex_height=1+((t[2]>>14)&0x3fff);
-        d.post_blend=c[0x1e0]>>30;
+        d.post_blend=(c[0x1e0]>>30)&1;
         if (!d.color_source || d.address==d.color_source ||
             (d.vs!=0xabd418f256453c3eULL && d.vs!=0x107d87f956453c3eULL))
             return "GNM post-processing source";
@@ -185,13 +250,72 @@ static const char *draw(const Registers *r,uint32_t vertices) {
     return ok ? NULL : "Metal 4 textured triangle";
 }
 
+// The ambient-light program writes the six faces of an 8x8 array. Its SRT
+// follows the first 16 user registers and contains the output T# at word 34.
+static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
+    const uint32_t *s=r->sh;
+    G3Draw d={.cs=program(s+0x20c)};
+    if (d.cs==0x2bde139b09d577bcULL) {
+        memcpy(d.flat,s+0x240,64);
+        if (!p[0] || p[0]>2048 || !p[1] || p[1]>2048 || p[2]!=1 || p[3]!=1 ||
+            s[0x207]!=8 || s[0x208]!=8 || s[0x209]!=1 ||
+            !runtime_memory_is_mapped(pointer(d.flat+2),32) || !read_buffer(d.flat+12,16,2,d.flat+24))
+            return "GNM linear transfer arguments";
+        runtime_memory_read_backing(pointer(d.flat+2),d.flat+16,32);
+        const uint32_t *src=d.flat+4, *dst=d.flat+16;
+        unsigned format=(src[1]>>20)&1023;
+        int unbound=!format && !src[2] && src[3]==0x04000000 && !dst[2] && !dst[3];
+        if (!unbound && ((format!=0x10e && format!=0x10c && format!=0x10a && format!=0x104 && format!=0x101 &&
+             format!=0x102 && format!=0x103 && format!=0x105 && format!=0x10b) ||
+            ((dst[1]>>20)&1023)!=format ||
+            src[3]!=0x94800fac || dst[3]!=0x90800fac)) return "GNM linear transfer format";
+        d.address=(pointer(dst)&0x3fffffffffULL)<<8;
+        d.width=1+(dst[2]&16383); d.height=1+((dst[2]>>14)&16383);
+        d.flat[32]=p[0]; d.flat[33]=p[1];
+        return gow3_ios_draw(&d) ? NULL : "Metal 4 linear transfer";
+    }
+    if (d.cs==0x40e31a6e2c3526e4ULL) {
+        // The volume-lighting kernel consumes a packed SRT with selected
+        // ranges from two user-data tables and a separate light buffer.
+        if (p[0]!=8 || p[1]!=4 || p[2]!=1 || p[3]!=1 ||
+            s[0x207]!=8 || s[0x208]!=8 || s[0x209]!=1) return "GNM light grid";
+        memcpy(d.flat,s+0x240,64);
+        uintptr_t params=pointer(d.flat), output=pointer(d.flat+2);
+        if (!runtime_memory_is_mapped(params,78*4) || !runtime_memory_is_mapped(output,32))
+            return "GNM light volume descriptors";
+        runtime_memory_read_backing(params,d.flat+16,16*4);
+        runtime_memory_read_backing(params+32*4,d.flat+32,4*4);
+        runtime_memory_read_backing(params+40*4,d.flat+36,30*4);
+        runtime_memory_read_backing(params+74*4,d.flat+66,4*4);
+        runtime_memory_read_backing(output,d.flat+70,32);
+        const uint32_t *t=d.flat+70;
+        if (((t[1]>>20)&1023)!=0x1cc || t[2]!=0x7c03f || t[3]!=0xa0800977 || t[4]!=0x7e00f ||
+            (d.flat[7]>>16)!=16 || !d.flat[8] || d.flat[8]>65536) return "GNM light volume";
+        d.address=(pointer(t)&0x3fffffffffULL)<<8;
+        d.width=64; d.height=32;
+        return gow3_ios_draw(&d) ? NULL : "Metal 4 volume lighting";
+    }
+    if (d.cs!=0x35e6d1c958998c1eULL || p[0]!=1 || p[1]!=1 || p[2]!=6 || p[3]!=1 ||
+        s[0x207]!=8 || s[0x208]!=8 || s[0x209]!=1) return "GNM compute program";
+    memcpy(d.flat,s+0x240,64);
+    if (!runtime_memory_is_mapped(pointer(d.flat),28*4)) return "GNM light table";
+    runtime_memory_read_backing(pointer(d.flat),d.flat+16,18*4);
+    runtime_memory_read_backing(pointer(d.flat)+20*4,d.flat+34,8*4);
+    const uint32_t *t=d.flat+34;
+    if (((t[1]>>20)&1023)!=10 || t[2]!=0x1c007 || t[3]!=0xd0800fac || t[4]!=0x1e005)
+        return "GNM light cube";
+    d.address=(pointer(t)&0x3fffffffffULL)<<8;
+    d.width=d.height=8;
+    return gow3_ios_draw(&d) ? NULL : "Metal 4 ambient light";
+}
+
 static int wait_memory(const uint32_t *p) {
     uintptr_t addr=p[1]|((uintptr_t)p[2]<<32);
-    if (p[0]!=0x14 || !runtime_memory_is_mapped(addr,4)) return 0;
+    if ((p[0]!=0x14 && p[0]!=0x13) || !runtime_memory_is_mapped(addr,4)) return 0;
     for (unsigned i=0;i<4500;i++) {
         uint32_t value;
         runtime_memory_read_backing(addr,&value,4);
-        if ((value&p[4])!=p[3]) return 1;
+        if (((value&p[4])==p[3])==(p[0]==0x13)) return 1;
         usleep(1000);
     }
     return 0;
@@ -211,7 +335,61 @@ static int finish_event(const uint32_t *p) {
     return 1;
 }
 
+// ZPASS snapshots use eight pairs of 64-bit counters. Accumulate the
+// unified GPU count in the first pair and mark all completed results valid.
+typedef struct {
+    uintptr_t address;
+    uint64_t samples;
+} Visibility;
+
+static int publish(Visibility *completed,unsigned *count) {
+    for (unsigned j=0;j<*count;j++) {
+        uint64_t values[16];
+        for (unsigned i=0;i<16;i++) values[i]=1ull<<63;
+        values[1]|=completed[j].samples;
+        if (!runtime_memory_write_backing(completed[j].address,values,sizeof(values))) return 0;
+    }
+    *count=0;
+    return 1;
+}
+
+// The serial submit worker owns these counters until GPU completion. Group
+// independent queries and publish before a predicate or CPU-visible event.
+static int zpass(Registers *r,uintptr_t address,Visibility *completed,unsigned *count) {
+    if (!address || address%8) return 0;
+    if (!r->query) {
+        if (!runtime_memory_is_mapped(address,128)) return 0;
+        if (*count==2048 && (!gow3_ios_flush(1) || !publish(completed,count))) return 0;
+        r->query=address;
+        completed[*count]=(Visibility){.address=address};
+        r->samples_passed=&completed[*count].samples;
+    } else {
+        if (address!=r->query+8) return 0;
+        r->query=0;
+        r->samples_passed=NULL;
+        (*count)++;
+    }
+    return 1;
+}
+
+static int predicate(Registers *r,const uint32_t *p) {
+    if (!p[0] && !p[1]) { r->culled=0; return 1; }
+    if ((p[1]&~0xffu)!=0x10100) return 0;
+    uintptr_t address=p[0]|((uintptr_t)(p[1]&255)<<32);
+    uint64_t counters[16],visible=0;
+    if (!runtime_memory_is_mapped(address,sizeof(counters))) return 0;
+    runtime_memory_read_backing(address,counters,sizeof(counters));
+    for (unsigned i=0;i<16;i+=2) {
+        if (!(counters[i]&counters[i+1]&(1ull<<63))) return 0;
+        visible|=counters[i+1]-counters[i];
+    }
+    r->culled=!visible;
+    return 1;
+}
+
 static const char *execute(Registers *r,const uint32_t *words,uint32_t total) {
+    Visibility completed[2048];
+    unsigned count=0;
     for (uint32_t at=0;at<total;) {
         uint32_t header=words[at];
         if (header>>30==2) { ++at; continue; }
@@ -219,9 +397,19 @@ static const char *execute(Registers *r,const uint32_t *words,uint32_t total) {
         if (header>>30!=3 || length>total-at) return "GNM malformed packet";
         unsigned op=(header>>8)&255;
         const uint32_t *p=words+at+1;
+        // Complete pending render passes before a guest-observable fence,
+        // visibility result, predicate or cache operation.
+        int wait=op==0x3c || op==0x47 || op==0x48 || (op==0x20 && p[0] && count);
+        if ((wait || op==0x58 || (op==0x46 && p[0]!=0x139)) && !gow3_ios_flush(wait))
+            return "Metal 4 render pass completion";
+        if (wait && count && !r->query && !publish(completed,&count)) return "GNM visibility writeback";
         switch (op) {
-            case 0x10: case 0x28: case 0x2a: case 0x58: break; /* NOP, context, index type, acquire */
+            case 0x10: case 0x28: case 0x58: break; /* NOP, context, acquire */
             case 0x12: memset(r,0,sizeof(*r)); r->instances=1; break;
+            case 0x2a:
+                if (length!=2) return "GNM INDEX_TYPE";
+                r->index_type=p[0];
+                break;
             case 0x2f: r->instances=p[0]; break;
             case 0x69: case 0x76: case 0x79: {
                 uint32_t *regs=op==0x69 ? r->context : op==0x76 ? r->sh : r->uconfig;
@@ -229,17 +417,40 @@ static const char *execute(Registers *r,const uint32_t *words,uint32_t total) {
                 memcpy(regs+p[0],p+1,(length-2)*4);
                 break;
             }
-            case 0x2d: {
-                if (length!=3 || p[1]!=2) return "GNM DRAW_INDEX_AUTO";
-                const char *err=draw(r,p[0]);
+            case 0x20:
+                if (length!=3 || !predicate(r,p)) return "GNM SET_PREDICATION";
+                break;
+            case 0x27: case 0x2d: {
+                if ((header&1) && r->culled) break;
+                int indexed=op==0x27;
+                if (indexed) {
+                    if (length!=6 || !pointer(p+1) || p[3]>p[0] || p[4]!=0) return "GNM DRAW_INDEX_2";
+                } else if (length!=3 || p[1]!=2) return "GNM DRAW_INDEX_AUTO";
+                const char *err=draw(r,indexed ? p[3] : p[0],indexed ? pointer(p+1) : 0);
                 if (err) return err;
                 break;
             }
-            case 0x46: /* Cache flush. All preceding draws have completed on the GPU. */
-                if (length!=2 || (p[0]!=0x716 && p[0]!=0x72a)) return "GNM EVENT_WRITE";
+            case 0x46: /* Cache boundary or ZPASS completion. */
+                if (length==4 && p[0]==0x138 && p[1]==0x7fc00 && !p[2]) break;
+                if (length==4 && p[0]==0x139) {
+                    if (!zpass(r,pointer(p+1),completed,&count)) return "GNM ZPASS_DONE";
+                    break;
+                }
+                if (length!=2 || (p[0]!=0x716 && p[0]!=0x72a && p[0]!=0x72c)) return "GNM EVENT_WRITE";
                 break;
             case 0x3c:
                 if (length!=7 || !wait_memory(p)) return "GNM WAIT_REG_MEM";
+                break;
+            case 0x15: {
+                if (length!=5 || (header&1)) return "GNM DISPATCH_DIRECT";
+                const char *err=dispatch_direct(r,p);
+                if (err) return err;
+                break;
+            }
+            case 0x48:
+                if (length!=5 || p[0]!=0x62f || (p[2]>>16)!=0x4000 ||
+                    !runtime_memory_write_backing(p[1]|((uintptr_t)(p[2]&0xffff)<<32),p+3,4))
+                    return "GNM EVENT_WRITE_EOS";
                 break;
             case 0x47:
                 if (length!=6 || !finish_event(p)) return "GNM EVENT_WRITE_EOP";
@@ -250,7 +461,9 @@ static const char *execute(Registers *r,const uint32_t *words,uint32_t total) {
         }
         at+=length;
     }
-    return NULL;
+    if (!gow3_ios_flush(1)) return "Metal 4 submission completion";
+    if (r->query) return "GNM unfinished visibility query";
+    return publish(completed,&count) ? NULL : "GNM visibility writeback";
 }
 
 /* Submit copies commands, then returns to the guest event loop. In

@@ -265,7 +265,7 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     if (save) return save;
     uintptr_t file = runtime_file_resolve(name);
     if (file) return file;
-#if defined(GOW3_IOS) && !defined(GOW3_IOS_PLAY)
+#ifdef GOW3_IOS
     uintptr_t video = gow3_ios_video_resolve(name);
     if (video) return video;
 #endif

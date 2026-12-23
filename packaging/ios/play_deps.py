@@ -9,23 +9,8 @@ import tempfile
 
 from aot import SDKS, tool
 
-RELEASE = "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/"
 CODELOAD = "https://codeload.github.com/"
 SOURCES = {
-    "mvk-ios": (RELEASE + "MoltenVK-ios.tar",
-                "b5d947b1660e6e9fed40b9cd2387e160aaab9e80b775c0cef7e14059405178c1"),
-    "mvk-macos": (RELEASE + "MoltenVK-macos.tar",
-                  "f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e"),
-    "fmt": (CODELOAD + "fmtlib/fmt/tar.gz/refs/tags/12.0.0",
-            "aa3e8fbb6a0066c03454434add1f1fc23299e85758ceec0d7d2d974431481e40"),
-    "xxhash": (CODELOAD + "Cyan4973/xxHash/tar.gz/refs/tags/v0.8.3",
-               "aae608dfe8213dfd05d909a57718ef82f30722c392344583d3f39050c7f29a80"),
-    "robin": (CODELOAD + "Tessil/robin-map/tar.gz/refs/tags/v1.4.0",
-              "7930dbf9634acfc02686d87f615c0f4f33135948130b8922331c16d90a03250c"),
-    "vma": (CODELOAD + "GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/tar.gz/refs/tags/v3.3.0",
-            "c4f6bbe6b5a45c2eb610ca9d231158e313086d5b1a40c9922cb42b597419b14e"),
-    "boost": ("https://github.com/boostorg/boost/releases/download/boost-1.89.0/boost-1.89.0-cmake.tar.xz",
-              "67acec02d0d118b5de9eb441f5fb707b3a1cdd884be00ca24b9a73c995511f74"),
     "ffmpeg": (CODELOAD + "FFmpeg/FFmpeg/tar.gz/refs/tags/n7.1.2",
                "8cb1bb8cfa9aeae13279b4da42ae8307ae6777456d4270f2e603c95aa08ca8ef"),
 }
@@ -33,8 +18,7 @@ SOURCES = {
 
 def unpack(root, name):
     url, expected = SOURCES[name]
-    molten = name.startswith("mvk-")
-    archive = root / (url.split("/")[-1] if molten else name + ".tar")
+    archive = root / (name + ".tar")
     dest = root / name
     with tempfile.TemporaryDirectory(dir=root) as stage:
         src = archive if archive.is_file() else Path(stage) / archive.name
@@ -52,8 +36,7 @@ def unpack(root, name):
             return
         temp = Path(stage) / name
         temp.mkdir()
-        args = [] if molten else ["--strip-components", "1"]
-        subprocess.run(["tar", "-xf", archive, "-C", temp, *args], check=True)
+        subprocess.run(["tar", "-xf", archive, "-C", temp, "--strip-components", "1"], check=True)
         (temp / ".gow3-source").write_text(expected)
         temp.rename(dest)
 
@@ -93,10 +76,7 @@ def main():
     if args.jobs < 1 or any(c.isspace() for c in str(root)):
         p.error("Use a positive job count and a dependency path without spaces for FFmpeg")
     root.mkdir(parents=True, exist_ok=True)
-    for name in SOURCES:
-        if name != "mvk-macos" or args.host:
-            print("Checking", name, flush=True)
-            unpack(root, name)
+    unpack(root, "ffmpeg")
     ffmpeg(root, "iphoneos", args.jobs)
     if args.host:
         ffmpeg(root, "macosx", args.jobs)

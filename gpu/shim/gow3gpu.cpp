@@ -24,9 +24,7 @@
 #include <chrono>
 #include <thread>
 #include <vector>
-#ifndef GOW3_IOS_PLAY
 #include <SDL3/SDL.h>
-#endif
 #include "../gow3gpu.h"
 #include "common/elf_info.h"
 #include "common/logging/log.h"
@@ -187,9 +185,6 @@ bool g_window_ready;
 } // namespace
 
 u32 Gow3DisplayRefreshHz() {
-#ifdef GOW3_IOS_PLAY
-    return 60;
-#else
     static const u32 hz = [] {
         const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
         const u32 rate = mode && mode->refresh_rate > 0 ? u32(mode->refresh_rate + 0.5f) : 60;
@@ -197,7 +192,6 @@ u32 Gow3DisplayRefreshHz() {
         return std::max<u32>(rate, 60);
     }();
     return hz;
-#endif
 }
 
 #ifdef GOW3_PGO_GENERATE
@@ -233,9 +227,7 @@ extern "C" int gow3gpu_init(const Gow3GpuConfig* config) {
     Core::Emulator::FillElfInfo(*config);
     const std::string title = config->title ? config->title : "God of War III";
     const s32 width = config->width, height = config->height;
-#ifdef GOW3_IOS_PLAY
-    g_window = new Frontend::WindowSDL(width, height, title.c_str());
-#elif defined(__APPLE__)
+#ifdef __APPLE__
     // Cocoa window creation and event processing must stay on the process main thread.
     if (!pthread_main_np()) return -1;
     g_window = new Frontend::WindowSDL(width, height, title.c_str());
@@ -271,12 +263,10 @@ extern "C" int gow3gpu_init(const Gow3GpuConfig* config) {
 }
 
 extern "C" void gow3gpu_window_loop(void) {
-#ifndef GOW3_IOS_PLAY
     while (g_window->PollEvents()) SDL_Delay(2);
     runtime_report();
     std::fflush(stdout);
     std::_Exit(0);
-#endif
 }
 
 namespace Libraries::Kernel { void StartKernelService(); }
@@ -284,9 +274,7 @@ extern "C" void gow3gpu_register_kernel(void) {
     Libraries::Kernel::StartKernelService();
     Core::Loader::SymbolsResolver resolver;
     Libraries::Kernel::RegisterEventQueue(&resolver);
-#ifndef GOW3_IOS_PLAY
     Libraries::AvPlayer::RegisterLib(&resolver);
-#endif
 }
 
 extern "C" uintptr_t gow3gpu_resolve(const char* scoped_nid) {

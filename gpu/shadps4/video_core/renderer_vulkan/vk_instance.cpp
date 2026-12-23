@@ -342,12 +342,7 @@ bool Instance::CreateDevice() {
     // disabled for the normal renderer and on non-Apple Vulkan implementations.
 #ifdef __APPLE__
     const auto enabled=[](const char* name){const char* v=std::getenv(name);return v && v[0]=='1';};
-#ifdef GOW3_IOS_PLAY
-    const bool shared_textures = add_extension("VK_EXT_metal_objects");
-    ASSERT_MSG(shared_textures, "Metal 4 presentation requires shared textures");
-#else
     if (std::getenv("GOW3_METALFX_MODE") || enabled("GOW3_FRAMEGEN")) add_extension("VK_EXT_metal_objects");
-#endif
     if(enabled("GOW3_FRAMEGEN") || enabled("GOW3_RUNTIME_CONTROLS") || enabled("GOW3_PRESENT_TIMING"))display_timing=add_extension("VK_GOOGLE_display_timing");
 #endif
 

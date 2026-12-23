@@ -21,10 +21,28 @@ static unsigned groups;
 static atomic_uint_fast64_t draw_count;
 static dispatch_queue_t scanout;
 static atomic_int interval;
+static _Atomic(float) output_gamma=1.0f;
+
+float gow3_ios_gamma(void) { return atomic_load(&output_gamma); }
+
+static ABI int32_t set_gamma(float *settings,float gamma) {
+    if (!settings) return (int32_t)0x80290002;
+    if (!(gamma>=0.1f && gamma<=2.0f)) return (int32_t)0x80290001;
+    *settings=gamma;
+    return 0;
+}
+
+static ABI int32_t adjust_color(int32_t handle,const float *settings) {
+    if (handle!=1 || !atomic_load(&output_active)) return (int32_t)0x8029000b;
+    if (!settings) return (int32_t)0x80290002;
+    float gamma=*settings;
+    if (!(gamma>=0.1f && gamma<=2.0f)) return (int32_t)0x80290001;
+    atomic_store(&output_gamma,gamma);
+    return 0;
+}
 static pthread_mutex_t flip_guard=PTHREAD_MUTEX_INITIALIZER;
 static atomic_int worker_state, ended, preview_ready;
 static char worker_stop[128];
-extern void g3_pad_restore(void);
 
 typedef struct {
     uint64_t count, usec, tsc;
@@ -84,20 +102,6 @@ _Noreturn void gow3_ios_missing(const char *name) {
     longjmp(stop,1);
 }
 
-#ifdef GOW3_IOS_PLAY
-// VideoOut and GNM are supplied by the shared renderer in this build.
-int g3_present_metal(void *texture) {
-    if (atomic_load(&ended) || !display.present(display.context,texture)) {
-        gow3_ios_post_stop("Metal 4 frame delivery failed");
-        return 0;
-    }
-    atomic_store(&output_active,1);
-    pthread_mutex_lock(&flip_guard);
-    ++latest.count;
-    pthread_mutex_unlock(&flip_guard);
-    return 1;
-}
-#else
 /* Single main video output, with the same ABI and error values as
  * gpu/shadps4/core/libraries/videoout. */
 static ABI int32_t open_output(int32_t user,int32_t bus,int32_t index,const void *options) {
@@ -155,8 +159,11 @@ static ABI int32_t resolution(int32_t handle,Resolution *out) {
 }
 
 extern uint32_t g3_init_hardware_200(uint32_t *commands, uint32_t capacity);
+extern int32_t g3_set_cs(uint32_t *,uint32_t,const uint32_t *);
+extern int32_t g3_dispatch(uint32_t *,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
 extern int32_t g3_set_ps(uint32_t *,uint32_t,const uint32_t *);
 extern int32_t g3_set_vs(uint32_t *,uint32_t,const uint32_t *,uint32_t);
+extern void g3_pad_restore(void);
 extern int32_t g3_submit(uint32_t,const uint32_t **,const uint32_t *,const uint32_t **,const uint32_t *);
 
 /* The retail profile doesn't expose GPU performance analysis. */
@@ -196,6 +203,15 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
            count,a->width,a->height,a->pitch,a->format,a->tiling);
     report->buffers+=count;
     return (int32_t)groups++;
+}
+
+unsigned gow3_ios_slot(uintptr_t address) {
+    for (unsigned i=0;address && i<16;i++) if (buffers[i].address==(void *)address) return i;
+    return 16;
+}
+
+int gow3_ios_flush(int wait) {
+    return !display.flush || display.flush(display.context,wait);
 }
 
 int gow3_ios_draw(const G3Draw *draw) {
@@ -274,8 +290,12 @@ uintptr_t gow3_ios_video_resolve(const char *name) {
     uintptr_t event=gow3_ios_event_resolve(name);
     if (event) return event;
     if (!strcmp(name,"6kPnj51T62Y#libSceVideoOut")) return (uintptr_t)resolution;
+    if (!strcmp(name,"DYhhWbJSeRg#libSceVideoOut")) return (uintptr_t)set_gamma;
+    if (!strcmp(name,"pv9CI5VC+R0#libSceVideoOut")) return (uintptr_t)adjust_color;
     static const RuntimeExport services[]={
+        {"sceVideoOutColorSettingsSetGamma",set_gamma},{"sceVideoOutAdjustColor",adjust_color},
         {"sceGnmDrawInitDefaultHardwareState200",g3_init_hardware_200},
+        {"sceGnmSetCsShader",g3_set_cs},{"sceGnmDispatchDirect",g3_dispatch},
         {"sceGnmSetPsShader",g3_set_ps},{"sceGnmSetVsShader",g3_set_vs},
         {"sceGnmIsUserPaEnabled",user_pa_enabled},
         {"sceGnmInsertPushMarker",g3_push},{"sceGnmInsertPushColorMarker",g3_push_color},
@@ -288,7 +308,6 @@ uintptr_t gow3_ios_video_resolve(const char *name) {
     };
     return RUNTIME_LOOKUP(services,name);
 }
-#endif
 
 void gow3_ios_modules_ready(uint64_t modules, uint64_t entry, uint64_t base) {
     if (!bbcpu_recomp_at(base+entry)) gow3_ios_stop("Missing compiled entry point");
@@ -313,9 +332,6 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
         result->draws=atomic_load(&draw_count);
         pthread_mutex_lock(&flip_guard);
         result->flips=latest.count;
-#ifdef GOW3_IOS_PLAY
-        result->video_open=atomic_load(&output_active);
-#endif
         pthread_mutex_unlock(&flip_guard);
         report=NULL;
         g3_pad_restore();
@@ -333,25 +349,7 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
         gow3_ios_stop("Unable to read SHELL.WAD through /app0");
     runtime_file_close(fd);
     runtime_savedata_configure("CUSA01740");
-#ifdef GOW3_IOS_PLAY
-    if (!display.present || display.preview) gow3_ios_stop("Invalid mobile display");
-    setenv("GOW3_SHADER_POLICY","complete",1);
-    setenv("GOW3_READBACK_LINEAR","1",1);
-    setenv("GOW3_DEFERRED_READBACK","1",1);
-    setenv("GOW3_STALE_READBACK","0",1);
-    setenv("GOW3_LAZY_COLOR","1",1);
-    setenv("GOW3_LOGICAL_RENDER_SIZE","1280x720",1);
-    setenv("GOW3_SCENE_DISCARD_RESAMPLE","1",1);
-    setenv("GOW3_UPSCALER","none",1);
-    setenv("GOW3_FRAMEGEN","0",1);
-    setenv("GOW3_ENGINE_FPS","60",1);
-    setenv("GOW3_GPU_USER_DIR",user,1);
-#endif
-    char *args[]={"gow3-ios",boot,
-#ifndef GOW3_IOS_PLAY
-                  "--cpu-only",
-#endif
-                  "--timeout","0",
+    char *args[]={"gow3-ios",boot,"--cpu-only","--timeout","0",
                   "--content-profile",content,"--patches",patches,
                   "--user",(char *)user,NULL};
     int code=gow3_ios_probe((int)(sizeof(args)/sizeof(*args))-1,args);
@@ -359,8 +357,48 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     return code;
 }
 
-#ifndef GOW3_IOS_PLAY
-/* No video decoder in the first-frame diagnostic. */
+#ifdef GOW3_IOS_PLAY
+// UIKit takes a copy of the request before returning to the guest.
+extern void g3_show_dialog(const char *,const char *,const char *const *,unsigned,int);
+static pthread_mutex_t dialog_lock=PTHREAD_MUTEX_INITIALIZER;
+static atomic_int dialog_state=-2;
+static char *dialog_text;
+
+void g3_dialog_finish(int choice,const char *text) {
+    pthread_mutex_lock(&dialog_lock);
+    free(dialog_text);
+    dialog_text=text ? strdup(text) : NULL;
+    atomic_store(&dialog_state,choice);
+    pthread_mutex_unlock(&dialog_lock);
+}
+
+int gow3gpu_text_input_begin(const char *initial,const char *prompt) {
+    atomic_store(&dialog_state,-1);
+    g3_show_dialog(prompt ?: "Text",initial ?: "",NULL,0,0);
+    return 1;
+}
+
+int gow3gpu_text_input_poll(char *out,uint64_t size) {
+    pthread_mutex_lock(&dialog_lock);
+    int result=atomic_load(&dialog_state);
+    if (!result && out && size) strlcpy(out,dialog_text ?: "",size);
+    pthread_mutex_unlock(&dialog_lock);
+    return result==-1 ? 0 : result<0 ? 2 : 1;
+}
+
+int gow3gpu_choice_begin(const char *title,const char *const *items,const char *const *images,int count,int focus) {
+    (void)images;
+    if (!items || count<=0) return 0;
+    atomic_store(&dialog_state,-1);
+    g3_show_dialog(title ?: "",NULL,items,count,focus);
+    return 1;
+}
+
+int gow3gpu_choice_poll(void) { return atomic_load(&dialog_state); }
+int gow3gpu_overlay_captures_input(void) { return atomic_load(&dialog_state)==-1; }
+#else
+/* These backends have no iOS implementation yet. Leave their imports
+ * unresolved, so an attempted guest call hits the loader's diagnostic. */
 uintptr_t runtime_videodec_resolve(const char *name) { (void)name; return 0; }
 #endif
 void bbcpu_jit_stats(uint64_t *blocks, uint64_t *fallbacks) { *blocks=*fallbacks=0; }

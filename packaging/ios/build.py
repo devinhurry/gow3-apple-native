@@ -113,7 +113,7 @@ def info(part=False, *, play=False):
     return dict(CFBundleExecutable="GOW3", CFBundleIdentifier=BUNDLE + suffix, CFBundleName="GOW3",
                 CFBundleDisplayName="战神 III 测试" if part and not play else "战神 III",
                 CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
-                CFBundleShortVersionString="0.2.0" if play else "0.1.0", CFBundleVersion="2" if play else "1",
+                CFBundleShortVersionString="0.3.0" if play else "0.1.0", CFBundleVersion="3" if play else "1",
                 CFBundleDevelopmentRegion="zh_CN",
                 CFBundleSupportedPlatforms=["iPhoneOS"],
                 CFBundleIconFiles=["Icon.png"], UILaunchScreen={}, MinimumOSVersion="26.0",
@@ -152,7 +152,7 @@ def link(sdk, resources, profile, work, touchnx, jobs):
     return binary
 
 
-def check_target(binary, *, availability=None):
+def check_target(binary):
     require_arm64(binary)
     build = subprocess.check_output(["xcrun", "vtool", "-show-build", binary], text=True)
     fields = [line.split() for line in build.splitlines()]
@@ -161,9 +161,10 @@ def check_target(binary, *, availability=None):
     imports = subprocess.check_output(["xcrun", "nm", "-u", binary], text=True)
     if any(name in imports for name in ("_dlopen", "_pthread_jit_write_protect_np")):
         raise ValueError("Unexpected dynamic code import")
-    if "_dlsym" in imports and (not availability or
-            availability.read_text() != hashlib.sha256(binary.read_bytes()).hexdigest()):
+    if "_dlsym" in imports:
         raise ValueError("Unexpected dynamic lookup in device binary")
+    from metal_guard import check_graphics
+    check_graphics(binary)
 
 
 def archive(app, release):
@@ -224,14 +225,12 @@ def main():
 def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact_rom=None,
               sdk="iphoneos", part=None, preview=False, play_deps=None):
     configure(work)
-    availability = None
     if play_deps:
         import play
-        binary = play.link(sdk, resources, profile, work, touchnx, jobs, play_deps)
-        availability = binary.with_suffix(".availability")
+        binary = play.link(sdk, resources, profile, work, touchnx, jobs, play_deps, part.with_name("shaders.img"))
     else:
         binary = link(sdk, resources, profile, work, touchnx, jobs)
-    check_target(binary, availability=availability)
+    check_target(binary)
     validate_writes((profile / "boot-linked.bin").read_bytes(), profile / "patches.bin")
     rom = part if part else release / "romfs.img"
     if play_deps:
@@ -263,7 +262,7 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         # Do not select a development team or install a profile on the user's behalf.
         if subprocess.run(["codesign", "-d", app / "GOW3"], capture_output=True).returncode == 0:
             subprocess.run(["codesign", "--remove-signature", app / "GOW3"], check=True)
-        check_target(app / "GOW3", availability=availability)
+        check_target(app / "GOW3")
         archive(app, release)
     if compact_rom is not None:
         publish_companions(release, compact_rom.parent, work)

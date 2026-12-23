@@ -8,7 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 extern void g3_set_pad(uint32_t, uint8_t, uint8_t, uint8_t, uint8_t);
-extern uint64_t g3_game_flips(void);
+static uint64_t gameFrames;
 
 void g3_show_dialog(const char *title, const char *text, const char *const *items,
                     unsigned count, int focus) {
@@ -43,7 +43,8 @@ static void snapshot(id<MTLTexture> image) {
     printf("Metal 4 output %u %lux%lu red=%u..%u\n",frames,w,h,lo,hi);
 }
 
-void g3_host_frame(id<MTLTexture> image) {
+void g3_host_frame(id<MTLTexture> image,int rendered) {
+    if (rendered) ++gameFrames;
     ++frames;
     static unsigned duration;
     FILE *f = fopen("pad.txt","r");
@@ -60,7 +61,7 @@ void g3_host_frame(id<MTLTexture> image) {
     } else if (duration && !--duration) g3_set_pad(0,128,128,128,128);
     uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     if (!last || now-last>=5000000000ull) {
-        uint64_t flips = g3_game_flips();
+        uint64_t flips = gameFrames;
         if (last) printf("Host frame %u: rendered %.2f FPS, Metal output %.2f/s, generated 0\n",
                          frames,(flips-previousFlips)*1e9/(now-last),(frames-previous)*1e9/(now-last));
         last=now; previous=frames; previousFlips=flips;
@@ -92,10 +93,10 @@ int main(int argc, const char **argv) {
         int code=gow3_ios_boot(argv[4],argv[1],argv[5],screen.display,&report);
         printf("Mobile result=%d modules=%llu functions=%llu flips=%llu pending=%s error=%s\n",
                code,report.modules,report.functions,report.flips,report.missing,report.error);
-        printf("New game frames=%llu last non-flat sample=%u\n",g3_game_flips(),lastVisible);
+        printf("New game frames=%llu last non-flat sample=%u\n",gameFrames,lastVisible);
         int ok=finished && report.modules==2 && report.functions==[pins[@"functions"] unsignedLongLongValue] &&
                report.flips && !strcmp(report.missing,"End of bounded run") &&
-               (frames<1000 || (g3_game_flips()>585 && lastVisible>585));
+               (frames<1000 || (gameFrames*10>=frames*9 && lastVisible>=700));
         fflush(NULL);
         _Exit(ok ? 0 : 5); // No teardown of live guest threads.
     }

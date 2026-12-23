@@ -111,6 +111,17 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
     NSData *display = readEntry(gpu, "graphics/display.metallib", 2 << 20);
     NSData *programs = readEntry(gpu, "graphics/AssetIndex/programs.tsv", 64 << 20);
     NSData *meta = readEntry(gpu, "graphics/guest.json", 8 << 20);
+    NSMutableDictionary *recipes = [NSMutableDictionary dictionary];
+    if ([digest(meta) isEqual:pins[@"meta"]]) {
+        NSDictionary *index = [NSJSONSerialization JSONObjectWithData:meta options:0 error:nil];
+        for (NSDictionary *program in index[@"programs"]) {
+            NSString *name = program[@"function"];
+            if (![name hasPrefix:@"g3_"]) continue;
+            NSString *path = [NSString stringWithFormat:@"graphics/ShaderCatalog/%@.recipe",[name substringFromIndex:3]];
+            NSData *layout = readEntry(gpu,path.UTF8String,16384);
+            if (layout) recipes[name] = layout;
+        }
+    }
     romfs_image_close(gpu);
     if (![digest(lib) isEqual:pins[@"library"]] || ![digest(display) isEqual:pins[@"display"]] ||
         ![digest(meta) isEqual:pins[@"meta"]] ||
@@ -126,5 +137,5 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
         return nil;
     }
     return @{@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
-             @"programs":manifest[@"programs"]};
+             @"programs":manifest[@"programs"], @"recipes":recipes};
 }
