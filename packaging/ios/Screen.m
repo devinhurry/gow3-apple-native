@@ -1416,6 +1416,12 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         if (_eopSnapshots && !_mobileDrainAudit && !_strictWaits && g3CanDeferSlotDrain())
             handoff=g3NextHostDrain(draw->following,draw->remaining);
 #endif
+#if defined(G3_HOST_EOP_PROBE)
+        if (_auditSnapshotPixels) {
+            char kinds[256]; g3EopTailKinds(draw->following,draw->remaining,kinds);
+            fprintf(stderr,"G3 EOP tail job=%llu slot=%u kinds=%s\n",(unsigned long long)g3WorkerIngressJob(),slot,kinds);
+        }
+#endif
 #if TARGET_OS_OSX
         // Queue order and the scanout encoder barrier protect GPU reads.
         // Only the diagnostic CPU getBytes below needs a synchronous copy.
@@ -1658,6 +1664,9 @@ static int releaseGuest(void *context,G3Release event) {
             }
         }
 #endif
+#if defined(G3_HOST_EOP_PROBE)
+        uint64_t auditJob=screen->_auditSnapshotPixels ? g3WorkerIngressJob() : 0;
+#endif
         G3LabelAction publish=^BOOL(uint64_t *physical){
 #if G3_TRACK_GUEST_EOP
 #if defined(G3_HOST_EOP_PROBE)
@@ -1673,6 +1682,11 @@ static int releaseGuest(void *context,G3Release event) {
             if (g3EopTraceEnabled && event.interrupt) g3EopPublishingWriter(origin);
 #endif
             BOOL ok=gow3_ios_publish(event,physical)!=0;
+#if defined(G3_HOST_EOP_PROBE)
+            if (auditJob && !(auditJob%60) && !event.interrupt)
+                fprintf(stderr,"G3 EOP completion job=%llu src=%u irq=%u wrote=%d ok=%d\n",
+                    (unsigned long long)auditJob,event.source,event.interrupt,event.source!=0 && ok,ok);
+#endif
 #if G3_TRACK_GUEST_EOP
             if (g3EopTraceEnabled && event.interrupt) g3EopPublishingWriter((G3ObservedWriter){0});
 #endif
