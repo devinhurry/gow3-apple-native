@@ -168,3 +168,29 @@ off; B is the stronger reversible candidate, but the shipping default
 remains legacy without sustained slow-window and physical-display
 acceptance. Real 2× render 60 and physical 60 are **not** achieved in
 this round.
+
+### Independent 1× replay and environment controls
+
+One game run per mode at 1×, same signed app, anchor 3101, 660/660
+different outputs, normal stop, HUD/generation off, confirmed output
+callbacks ~30 Hz. Do not combine these with the default 2× timings.
+
+| Run | Mode | Pixel changes/s | Slowest 60/s | GPU ms/output | Real upgrades |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 169 | A | 58.479 | 51.892 | 14.645 | 0 |
+| 170 | B | 59.084 | 55.357 | 13.704 | 0 |
+| 171 | C | 59.114 | 54.275 | 13.985 | 0 |
+
+This direction is consistent with B saving GPU time at 1×; it is not a
+balanced 1× significance result, stable 60 or evidence of C accelerating
+beyond B. 1× compatibility views are not an alternative default adopted
+to claim the frame-rate target.
+
+Same-mode pre-battle drift, auditing raw PM4 word counts and equal pass,
+draw and commit counts in the existing six prelude windows:
+A152/A164 3 matched windows, GPU medians 1.760/1.710 ms; B153/B155
+six 2.310/3.485 ms; B165/B168 five 1.610/1.640 ms; C166/C167 six
+1.605/2.310 ms. None of these limited checks attest identical PM4 contents or
+the reason for drift. Raw CPU/thermal/visible display info was kept before
+and after each replay; no system state was altered. Treat remaining
+scene/capture differences as conditions, not a standalone causal result.
