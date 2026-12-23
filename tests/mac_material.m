@@ -6,11 +6,13 @@
 #import "Bootstrap.h"
 #import "MetalReplay.h"
 #import "MaterialCache.h"
+#import "SurfaceMap.h"
 #import "Texture.h"
 #import "TileLayout.h"
 #include <string.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
+#define G3_SURFACE_GET(address) g3SurfaceMapGet(&_surfaceMap,(uintptr_t)(address))
 
 enum { GuestAddress=0x200000, GuestBytes=4096 };
 static uint8_t guestA[GuestBytes],guestB[GuestBytes];
@@ -38,7 +40,8 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
     id<MTLDevice> _device;
     G3MetalReplay *_replay;
     nvn_hmap _materialKeys, _samplerStates;
-    NSMutableDictionary<NSNumber *,id<MTLTexture>> *_surfaces, *_resolved;
+    G3SurfaceMap _surfaceMap;
+    NSMutableDictionary<NSNumber *,id<MTLTexture>> *_resolved;
     id<MTLTexture> _targets[16], _depthPlane;
 }
 @property(nonatomic,readonly) G3MetalReplay *replay;
@@ -47,6 +50,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
 - (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor;
 - (id<MTLTexture>)resolveColor:(id<MTLTexture>)source address:(uintptr_t)address format:(MTLPixelFormat)format;
 - (BOOL)resolveDepth:(const G3Draw *)draw error:(NSError **)error;
+- (void)setSurface:(id<MTLTexture>)surface at:(uintptr_t)address;
 - (void)rotateKeys;
 - (uint32_t)samplerCount;
 @end
@@ -54,7 +58,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
 - (instancetype)initWithDevice:(id<MTLDevice>)device {
     if ((self=[super init])) {
         _device=device;
-        _surfaces=[NSMutableDictionary dictionary];
+        g3SurfaceMapReset(&_surfaceMap);
         _resolved=[NSMutableDictionary dictionary];
         NSError *error=nil;
         _replay=[[G3MetalReplay alloc] initWithDevice:device queue:[device newMTL4CommandQueue] error:&error];
@@ -64,6 +68,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
 }
 - (G3MetalReplay *)replay { return _replay; }
 - (void)dealloc {
+    g3SurfaceMapDestroy(&_surfaceMap);
     nvn_hm_clear(&_materialKeys,g3MaterialRelease);
     free(_materialKeys.keys); free(_materialKeys.vals);
     nvn_hm_clear(&_samplerStates,g3MaterialRelease);
@@ -73,6 +78,9 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
     (void)source; (void)address; (void)format; return nil;
 }
 - (BOOL)resolveDepth:(const G3Draw *)draw error:(NSError **)error { (void)draw; (void)error; return NO; }
+- (void)setSurface:(id<MTLTexture>)surface at:(uintptr_t)address {
+    g3SurfaceMapPut(&_surfaceMap,address,surface);
+}
 - (void)rotateKeys {
     for (uint32_t i=0;i<G3MaterialKeyLimit;i++) {
         @autoreleasepool {
@@ -123,6 +131,39 @@ int main(void) {
             MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
             CHECK(screen.replay);
             memset(guestA,0x11,sizeof(guestA)); memset(guestB,0x55,sizeof(guestB));
+            uint32_t live[8]; fillDescriptor(live,10,13);
+            MTLTextureDescriptor *liveDesc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                width:8 height:8 mipmapped:NO];
+            liveDesc.usage=MTLTextureUsageShaderRead|MTLTextureUsagePixelFormatView;
+            id<MTLTexture> liveA=[device newTextureWithDescriptor:liveDesc];
+            id<MTLTexture> liveB=[device newTextureWithDescriptor:liveDesc];
+            CHECK(liveA && liveB && liveA!=liveB);
+            [screen setSurface:liveA at:GuestAddress];
+            CHECK([screen material:live]==liveA);
+            [screen setSurface:liveB at:GuestAddress];
+            CHECK([screen material:live]==liveB);
+            [screen setSurface:nil at:GuestAddress];
+            guestMapped=NO;
+            CHECK(![screen material:live]);
+            guestMapped=YES;
+
+            MTLTextureDescriptor *volumeDesc=[MTLTextureDescriptor new];
+            volumeDesc.textureType=MTLTextureType3D;
+            volumeDesc.pixelFormat=MTLPixelFormatRGBA8Unorm;
+            volumeDesc.width=8; volumeDesc.height=8; volumeDesc.depth=2;
+            volumeDesc.usage=MTLTextureUsageShaderRead|MTLTextureUsagePixelFormatView;
+            id<MTLTexture> liveVolume=[device newTextureWithDescriptor:volumeDesc];
+            uint32_t live3D[8]; fillDescriptor(live3D,12,8);
+            live3D[1]|=7u<<26;
+            live3D[3]=(10u<<28)|0x977;
+            live3D[4]|=1;
+            CHECK(liveVolume);
+            [screen setSurface:liveVolume at:GuestAddress];
+            CHECK([screen material:live3D].parentTexture==liveVolume);
+            [screen setSurface:nil at:GuestAddress];
+            CHECK(![screen material:live3D]);
+            puts("PASS: live surface lookup and replacement");
+
             uint32_t t[8]; fillDescriptor(t,10,13);
             id<MTLTexture> first=[screen material:t];
             CHECK(pixelIs(first,0x11,YES));

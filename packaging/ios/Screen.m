@@ -7,6 +7,16 @@
 #import "PassPlanner.h"
 #if TARGET_OS_OSX
 #import "PresentRing.h"
+#import "SurfaceMap.h"
+#define G3_SURFACE_GET(address) g3SurfaceMapGet(&_surfaceMap,(uintptr_t)(address))
+#define G3_SURFACE_PUT(address,texture) g3SurfaceMapPut(&_surfaceMap,(uintptr_t)(address),(texture))
+#define G3_SURFACE_REMOVE(address) g3SurfaceMapPut(&_surfaceMap,(uintptr_t)(address),nil)
+#define G3_SURFACE_COUNT (_surfaceMap.n)
+#else
+#define G3_SURFACE_GET(address) _surfaces[@((address))]
+#define G3_SURFACE_PUT(address,texture) (_surfaces[@((address))]=(texture))
+#define G3_SURFACE_REMOVE(address) [_surfaces removeObjectForKey:@((address))]
+#define G3_SURFACE_COUNT (_surfaces.count)
 #endif
 #include "Texture.h"
 #include "GnmLabels.h"
@@ -120,8 +130,11 @@ typedef struct {
     nvn_hmap _drawPipelines, _programs, _postPipelines;
 #if TARGET_OS_OSX
     nvn_hmap _materialKeys, _samplerStates;
+    G3SurfaceMap _surfaceMap;
+#else
+    NSMutableDictionary<NSNumber *,id<MTLTexture>> *_surfaces;
 #endif
-    NSMutableDictionary<NSNumber *,id<MTLTexture>> *_surfaces, *_resolved;
+    NSMutableDictionary<NSNumber *,id<MTLTexture>> *_resolved;
     id<MTLTexture> _video;
 #if TARGET_OS_OSX
     G3PresentRing *_displayRing;
@@ -146,6 +159,7 @@ typedef struct {
 
 - (void)dealloc {
 #if TARGET_OS_OSX
+    g3SurfaceMapDestroy(&_surfaceMap);
     nvn_hm_clear(&_materialKeys,g3DropPipeline);
     free(_materialKeys.keys);
     free(_materialKeys.vals);
@@ -461,7 +475,7 @@ static G3FlipResult flip(void *context, int index) {
         draw->format == 0x28e28 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
     unsigned guest = draw->depth_samples ?: draw->color_samples;
     NSUInteger samples=hostSamples(guest,_singleSample);
-    id<MTLTexture> target = _surfaces[@(draw->address)];
+    id<MTLTexture> target = G3_SURFACE_GET(draw->address);
     if (target && ![_replay valid:@(draw->address)]) target=nil;
     if (_singleSample && [_twoSampleSurfaces containsObject:@(draw->address)]!=(guest==2)) target=nil;
     if (target.width == draw->width && target.height == draw->height &&
@@ -469,7 +483,7 @@ static G3FlipResult flip(void *context, int index) {
         if (draw->depth_samples) _stencilAddresses[@(draw->address)] = @(draw->stencil_address);
         return target;
     }
-    if (![_device supportsTextureSampleCount:samples] || (!target && _surfaces.count >= 96)) return nil;
+    if (![_device supportsTextureSampleCount:samples] || (!target && G3_SURFACE_COUNT >= 96)) return nil;
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                             width:draw->width height:draw->height mipmapped:NO];
     desc.storageMode = MTLStorageModePrivate;
@@ -483,7 +497,7 @@ static G3FlipResult flip(void *context, int index) {
     }
     target = [_device newTextureWithDescriptor:desc];
     if (target) {
-        _surfaces[@(draw->address)] = target;
+        G3_SURFACE_PUT(draw->address,target);
         if (_singleSample) {
             if (guest==2) [_twoSampleSurfaces addObject:@(draw->address)];
             else [_twoSampleSurfaces removeObject:@(draw->address)];
@@ -530,7 +544,7 @@ static G3FlipResult flip(void *context, int index) {
 }
 
 - (BOOL)resolveDepth:(const G3Draw *)draw error:(NSError **)error {
-    id<MTLTexture> source = _surfaces[@(draw->input_z)];
+    id<MTLTexture> source = G3_SURFACE_GET(draw->input_z);
     if (!source || source.sampleCount != hostSamples(2,_singleSample) ||
         (_singleSample && ![_twoSampleSurfaces containsObject:@(draw->input_z)]) || source.width != draw->tex_width ||
         source.height != draw->tex_height || source.pixelFormat != MTLPixelFormatDepth32Float_Stencil8 ||
@@ -575,6 +589,7 @@ static G3FlipResult flip(void *context, int index) {
     if (!encoder) return NO;
     orderedCompute(encoder);
     g3ProfileStart(encoder,'C',nil);
+    g3ProfileProgram(encoder,"depth-stencil",0,draw->tex_width,draw->tex_height,_singleSample ? 1 : 2);
     [encoder setComputePipelineState:_resolve];
     [encoder setArgumentTable:table];
     [encoder dispatchThreads:MTLSizeMake(source.width,source.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
@@ -711,7 +726,7 @@ static G3FlipResult flip(void *context, int index) {
         if (!runtime_memory_is_mapped(address,bytes)) return NO;
         if (mode!=8 && getenv("G3_GNM_TRACE")) fprintf(stderr,
             "GNM image %u tile=%u %ux%u rect=%u,%u %ux%u live=%d slot=%u\n",
-            i,mode,w,h,x,y,width,height,!!_surfaces[@(address)],gow3_ios_slot(address));
+            i,mode,w,h,x,y,width,height,!!G3_SURFACE_GET(address),gow3_ios_slot(address));
         MTLTextureDescriptor *tDesc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                             width:w height:h mipmapped:NO];
         tDesc.storageMode=MTLStorageModeShared;
@@ -749,6 +764,7 @@ static G3FlipResult flip(void *context, int index) {
     g3ProfileStart(encoder,'C',nil);
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:table];
+    g3ProfileProgram(encoder,"transfer-groups",draw->cs,draw->flat[32],draw->flat[33],1);
     [encoder dispatchThreadgroups:MTLSizeMake(draw->flat[32],draw->flat[33],1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
@@ -789,7 +805,7 @@ static G3FlipResult flip(void *context, int index) {
         if (volume) _volume=pipeline;
         else _ambient=pipeline;
     }
-    id<MTLTexture> cube=_surfaces[@(draw->address)];
+    id<MTLTexture> cube=G3_SURFACE_GET(draw->address);
     id<MTLTexture> faces=nil;
     if (volume) {
         if (!cube || cube.textureType!=MTLTextureType3D) {
@@ -801,7 +817,7 @@ static G3FlipResult flip(void *context, int index) {
             t.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite|MTLTextureUsagePixelFormatView;
             cube=[_device newTextureWithDescriptor:t];
             if (!cube) return NO;
-            _surfaces[@(draw->address)]=cube;
+            G3_SURFACE_PUT(draw->address,cube);
             if (_singleSample) [_twoSampleSurfaces removeObject:@(draw->address)];
         }
         faces=cube;
@@ -813,7 +829,7 @@ static G3FlipResult flip(void *context, int index) {
             t.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite|MTLTextureUsagePixelFormatView;
             cube=[_device newTextureWithDescriptor:t];
             if (!cube) return NO;
-            _surfaces[@(draw->address)]=cube;
+            G3_SURFACE_PUT(draw->address,cube);
             if (_singleSample) [_twoSampleSurfaces removeObject:@(draw->address)];
         }
         faces=[cube newTextureViewWithPixelFormat:cube.pixelFormat textureType:MTLTextureType2DArray
@@ -850,6 +866,7 @@ static G3FlipResult flip(void *context, int index) {
     g3ProfileStart(encoder,'C',nil);
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:table];
+    g3ProfileProgram(encoder,"ambient-groups",draw->cs,volume ? 8 : 1,volume ? 4 : 1,volume ? 1 : 6);
     [encoder dispatchThreadgroups:(volume ? MTLSizeMake(8,4,1) : MTLSizeMake(1,1,6)) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
@@ -863,7 +880,7 @@ static G3FlipResult flip(void *context, int index) {
     if (!draw->context) {
         G3Reason reason=draw->cs ? G3Compute : draw->depth_sync ? G3Barrier :
                         draw->depth_samples ? G3Target : draw->texture ? G3Upload : G3PostProcess;
-        if (_pass && draw->depth_samples && _pass.depth && _pass.depth==_surfaces[@(draw->address)] &&
+        if (_pass && draw->depth_samples && _pass.depth && _pass.depth==G3_SURFACE_GET(draw->address) &&
             _pass.depth.width==draw->width && _pass.depth.height==draw->height &&
             _pass.depth.sampleCount==hostSamples(draw->depth_samples,_singleSample) && [_replay valid:@(draw->address)])
             _pass->discardDepth=YES;
@@ -874,7 +891,7 @@ static G3FlipResult flip(void *context, int index) {
     if (![_replay begin:error]) return NO;
     [_resolved removeObjectForKey:@(draw->address)];
     if (draw->depth_sync) {
-        id<MTLTexture> z=_surfaces[@(draw->address)];
+        id<MTLTexture> z=G3_SURFACE_GET(draw->address);
         return z.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && z.width>=draw->width && z.height>=draw->height;
     }
     if (draw->cs==0x2bde139b09d577bcULL) return [self transfer:draw error:error];
@@ -884,14 +901,14 @@ static G3FlipResult flip(void *context, int index) {
     // target. It must remain readable until the new render pass completes.
     id<MTLTexture> mask = nil;
     if (draw->post_inputs == 2) {
-        mask = _surfaces[@(draw->address)];
+        mask = G3_SURFACE_GET(draw->address);
         if (!mask || mask.pixelFormat != MTLPixelFormatBGRA8Unorm ||
             mask.width != draw->width || mask.height != draw->height || mask.sampleCount != 1) return NO;
         mask=g3BGR(mask,MTLPixelFormatBGRA8Unorm);
-        [_surfaces removeObjectForKey:@(draw->address)];
+        G3_SURFACE_REMOVE(draw->address);
         if (_singleSample) [_twoSampleSurfaces removeObject:@(draw->address)];
     }
-    if (slot==16 && draw->post_blend && !_surfaces[@(draw->address)]) return NO;
+    if (slot==16 && draw->post_blend && !G3_SURFACE_GET(draw->address)) return NO;
     id<MTLTexture> target = slot<16 ? _targets[slot] : [self surface:draw];
     if (!target || (!draw->depth_samples && target.sampleCount != hostSamples(draw->color_samples,_singleSample))) return NO;
     if (draw->depth_samples) {
@@ -948,7 +965,7 @@ static G3FlipResult flip(void *context, int index) {
         attachment.address = draw->second;
         second = [self surface:&attachment];
         if (!second || second == target) return NO;
-        id<MTLTexture> ms=_surfaces[@(draw->color_source)];
+        id<MTLTexture> ms=G3_SURFACE_GET(draw->color_source);
         if (ms) {
             if (_singleSample && ms.sampleCount==1 && [_twoSampleSurfaces containsObject:@(draw->color_source)])
                 image=g3BGR(ms,target.pixelFormat);
@@ -972,7 +989,7 @@ static G3FlipResult flip(void *context, int index) {
         if (!image || image.width!=target.width || image.height!=target.height) return NO;
     } else if (draw->vertex_count) {
         unsigned input=gow3_ios_slot(draw->color_source);
-        id<MTLTexture> previous = input<16 ? _targets[input] : _surfaces[@(draw->color_source)];
+        id<MTLTexture> previous = input<16 ? _targets[input] : G3_SURFACE_GET(draw->color_source);
         if (!previous || previous==target || previous.width != draw->tex_width ||
             previous.height != draw->tex_height || previous.sampleCount != 1) {
             NSLog(@"Missing input %lx (%u x %u), found %@",draw->color_source,draw->tex_width,draw->tex_height,previous);
@@ -1008,7 +1025,7 @@ static G3FlipResult flip(void *context, int index) {
         // The strip uses the shared vertex buffer without a transform.
     } else if (draw->post_inputs) {
         unsigned input=gow3_ios_slot(draw->color_source);
-        id<MTLTexture> previous = input<16 ? _targets[input] : _surfaces[@(draw->color_source)];
+        id<MTLTexture> previous = input<16 ? _targets[input] : G3_SURFACE_GET(draw->color_source);
         if (!previous || previous.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB ||
             previous.width != draw->tex_width || previous.height != draw->tex_height ||
             previous.sampleCount != 1 || !_sampler || (mask && !_pointSampler)) return NO;
@@ -1091,6 +1108,7 @@ static G3FlipResult flip(void *context, int index) {
     if (!encoder) return NO;
     orderedRender(encoder);
     g3ProfileStart(encoder,'R',pass);
+    g3ProfileProgram(encoder,"fullscreen",draw->ps,draw->width,draw->height,1);
     [encoder setRenderPipelineState:pipeline];
     [encoder setArgumentTable:vertexTable ?: table atStages:MTLRenderStageVertex];
     [encoder setArgumentTable:table atStages:MTLRenderStageFragment];
@@ -1397,7 +1415,11 @@ static int dmaGuest(void *context,G3Dma transfer) {
         record->clip[k]=[_supplementNames member:[@"clip_" stringByAppendingString:name]];
     }
     nvn_hm_init(&_drawPipelines,sizeof(G3PipelineKey));
+#if TARGET_OS_OSX
+    g3SurfaceMapReset(&_surfaceMap);
+#else
     _surfaces = [NSMutableDictionary dictionary];
+#endif
     _resolved = [NSMutableDictionary dictionary];
     _stencilAddresses = [NSMutableDictionary dictionary];
     MTL4ComputePipelineDescriptor *compute = [MTL4ComputePipelineDescriptor new];

@@ -20,17 +20,28 @@ static inline G3DrawOffsets g3DrawOffsets(uint32_t offset,const uint32_t *ud,int
     return (G3DrawOffsets){offset,instance>=0 && instance<16 ? ud[instance] : 0};
 }
 
+#if TARGET_OS_OSX
+#include "third_party/nxnative/dm/gfx/nvn/ix_minmax.inc"
+#endif
+
 static inline int g3LastVertex(const void *indices,uint32_t size,uint32_t count,uint32_t offset,uint32_t *last) {
     if (!count || !last) return 0;
     int64_t end;
     if (indices) {
         if (size!=2 && size!=4) return 0;
         uint32_t hi=0,lo=UINT32_MAX;
+#if TARGET_OS_OSX
+        // Scan the live index stream once. Keep the two width-specific
+        // loops from nxnative so clang can reduce min and max in parallel.
+        if (count>INT32_MAX) return 0;
+        ix_minmax(indices,(int)size,(int32_t)count,&lo,&hi);
+#else
         for (uint32_t i=0;i<count;i++) {
             uint32_t index=size==2 ? ((const uint16_t *)indices)[i] : ((const uint32_t *)indices)[i];
             if (index>hi) hi=index;
             if (index<lo) lo=index;
         }
+#endif
         if ((int64_t)lo+(int32_t)offset<0) return 0;
         end=(int64_t)hi+(int32_t)offset;
     } else end=(int64_t)offset+count-1;

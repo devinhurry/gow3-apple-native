@@ -83,7 +83,7 @@
         return volume;
     }
     if ((t[3]>>28)==10 && fmt==12 && num==7 && (t[3]&4095)==0x977) {
-        id<MTLTexture> volume=_surfaces[@(address)];
+        id<MTLTexture> volume=G3_SURFACE_GET(address);
         if (volume.textureType!=MTLTextureType3D || volume.width!=w || volume.height!=h ||
             volume.depth!=(t[4]&8191)+1) return nil;
         return [volume newTextureViewWithPixelFormat:volume.pixelFormat textureType:MTLTextureType3D
@@ -93,7 +93,7 @@
     }
     if (!address || pitch<w || pitch>8192 || h>8192 || (t[3]>>28!=9 && t[3]>>28!=11 && t[3]>>28!=13 && t[3]>>28!=14) || ((t[3]>>12)&15)) return nil;
     unsigned slot=gow3_ios_slot(address);
-    id<MTLTexture> surface=slot<16 ? _targets[slot] : _surfaces[@(address)];
+    id<MTLTexture> surface=slot<16 ? _targets[slot] : G3_SURFACE_GET(address);
     if (surface && surface.width==w && surface.height==h && surface.sampleCount==2 && fmt==4 && num==7) {
         G3Draw depth={.input_z=address,.tex_width=w,.tex_height=h};
         NSError *error=nil;

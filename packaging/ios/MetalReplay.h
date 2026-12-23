@@ -19,9 +19,11 @@ typedef NS_ENUM(unsigned,G3Reason) {
 
 #if TARGET_OS_OSX
 void g3ProfileStart(id encoder,char kind,MTL4RenderPassDescriptor *desc);
+void g3ProfileProgram(id encoder,const char *op,uint64_t program,unsigned w,unsigned h,unsigned z);
 void g3ProfileEnd(id encoder,unsigned draws,char kind);
 #else
 #define g3ProfileStart(...) ((void)0)
+#define g3ProfileProgram(...) ((void)0)
 #define g3ProfileEnd(...) ((void)0)
 #endif
 @interface G3MetalReplay : NSObject

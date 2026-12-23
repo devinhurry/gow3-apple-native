@@ -40,6 +40,9 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
         words=p[12]; stage->base=p[14]; count=p[15];
         unsigned resources=p[13], at=0;
         if (recipe.length!=16+resources*4+count*10) return NO;
+#if TARGET_OS_OSX
+        unsigned loaded=0;
+#endif
         for (unsigned i=0;i<resources;i++) {
             const uint8_t *row=p+16+i*4;
             unsigned slot=row[1], start=row[2]|(row[3]<<8), size=row[0]==1 ? 8 : 4;
@@ -48,7 +51,24 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
                 if (start+size>16) return NO;
                 memcpy(stage->descriptors+at,ud+start,size*4);
             } else {
+#if TARGET_OS_OSX
+                // A G3L2/G3P2 table can interleave 4- and 8-word descriptors.
+                // Snapshot only consecutive words in the same guest table.
+                // A gap, inline descriptor or different base ends the read.
+                if (slot>14) return NO;
+                if (i>=loaded) {
+                    unsigned span=size;
+                    for (loaded=i+1;loaded<resources;loaded++) {
+                        const uint8_t *next=p+16+loaded*4;
+                        if (next[1]!=slot || (unsigned)(next[2]|(next[3]<<8))!=start+span) break;
+                        span+=next[0]==1 ? 8 : 4;
+                    }
+                    if (at+span>192 ||
+                        !g3Read(g3Address(ud+slot)+start*4,stage->descriptors+at,span*4)) return NO;
+                }
+#else
                 if (slot>14 || !g3Read(g3Address(ud+slot)+start*4,stage->descriptors+at,size*4)) return NO;
+#endif
             }
             if (!row[0] && stage->buffers<12) stage->bufferAt[stage->buffers++]=at;
             else if (row[0]==1 && stage->images<12) stage->imageAt[stage->images++]=at;
@@ -86,11 +106,26 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
     if (words<16 || (!stage->mapped && (words>128 || words%4)) || count>12 || extended>14) return NO;
     if (fetch && fetch[4]!=count) return NO;
     stage->attributeCount=count;
+#if TARGET_OS_OSX
+    unsigned fetched=0;
+#endif
     for (unsigned i=0;i<count;i++) {
         const uint8_t *attr=attributes+i*9;
         if (attr[0]!=i || attr[3]>14 || attr[5] || attr[6] || attr[7] || attr[8]) return NO;
+#if TARGET_OS_OSX
+        if (i>=fetched) {
+            for (fetched=i+1;fetched<count;fetched++) {
+                const uint8_t *next=attributes+fetched*9;
+                if (next[3]!=attr[3] || next[4]!=attr[4]+4*(fetched-i) ||
+                    next[5] || next[6] || next[7] || next[8]) break;
+            }
+            if (!g3Read(g3Address(ud+attr[3])+4*attr[4],stage->attributes+i,
+                        sizeof(stage->attributes[0])*(fetched-i))) return NO;
+        }
+#else
         uintptr_t table=g3Address(ud+attr[3]);
         if (!g3Read(table+4*attr[4],stage->attributes[i],16)) return NO;
+#endif
         if (fetch) {
             if (!g3InputMatches(fetch+5+9*i,stage->attributes[i][3])) stage->incompatible=1;
             continue;
@@ -483,7 +518,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     id<MTLTexture> base=nil, target=nil;
     MTLPixelFormat format=MTLPixelFormatInvalid;
     if (color) {
-        base=slot<16 ? _targets[slot] : _surfaces[@(draw->address)];
+        base=slot<16 ? _targets[slot] : G3_SURFACE_GET(draw->address);
         if (slot==16 && base && !draw->index_address && draw->index_count==3 &&
             c[0x31e]==(draw->width|(draw->height<<16)) && !(c[0x1e0]&(1u<<30)) &&
             (base.width!=draw->width || base.height!=draw->height)) base=nil;
@@ -501,7 +536,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     if (mask&0xf0) {
         uintptr_t address=(uintptr_t)c[0x327]<<8;
         [_resolved removeObjectForKey:@(address)];
-        id<MTLTexture> other=_surfaces[@(address)];
+        id<MTLTexture> other=G3_SURFACE_GET(address);
         if (!other || other.width!=target.width || other.height!=target.height || other.sampleCount!=target.sampleCount ||
             (c[0x32b]!=0x28828 && c[0x32b]!=0x28e28)) return g3DrawError(draw,__LINE__);
         MTLPixelFormat pf=c[0x32b]==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
@@ -512,7 +547,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     id<MTLTexture> depth=nil;
     id<MTLDepthStencilState> depthState=nil;
     if (control&3) {
-        depth=_surfaces[@((uintptr_t)c[0x14]<<8)];
+        depth=G3_SURFACE_GET((uintptr_t)c[0x14]<<8);
         if (!depth || depth.pixelFormat!=MTLPixelFormatDepth32Float_Stencil8 ||
             depth.width<draw->width || depth.height<draw->height ||
             (color && (depth.width!=target.width || depth.height!=target.height || depth.sampleCount!=target.sampleCount))) return g3DrawError(draw,__LINE__);
@@ -739,6 +774,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         if (!encoder) return g3DrawError(draw,__LINE__);
         orderedRender(encoder);
         g3ProfileStart(encoder,'R',pass);
+        g3ProfileProgram(encoder,"first-ps",draw->ps,draw->width,draw->height,1);
         [encoder setArgumentTable:v atStages:MTLRenderStageVertex];
         [encoder setArgumentTable:f atStages:MTLRenderStageFragment];
         batch.commands=commands;

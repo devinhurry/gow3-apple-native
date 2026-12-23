@@ -21,6 +21,13 @@ void g3ProfileStart(id encoder, char kind, MTL4RenderPassDescriptor *desc) {
     if (kind=='R') ++g_stat_pass;
     gp_begin(encoder,kind,desc);
 }
+// Sideband labels use the exact job and encoder ordinal allocated by
+// gp_begin. Never label a dropped encoder with the previous one's ordinal.
+void g3ProfileProgram(id encoder,const char *op,uint64_t program,unsigned w,unsigned h,unsigned z) {
+    if (!g3ProfileDevice || g_gp_cur<0 || g_gp_e!=(__bridge const void *)encoder) return;
+    fprintf(stderr,"[gnm-program] F%llu %d %s %016llx %u %u %u\n",
+            (unsigned long long)g_gp_frame,g_gp_cur,op,(unsigned long long)program,w,h,z);
+}
 void g3ProfileEnd(id encoder,unsigned draws,char kind) {
     if (!g3ProfileDevice) return;
     g_stat_draw+=draws;

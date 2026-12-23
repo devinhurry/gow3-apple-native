@@ -55,7 +55,8 @@ class MacMaterialCache(unittest.TestCase):
             if result.returncode == 77:
                 self.skipTest(result.stderr.strip() or "Metal 4 unavailable")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for marker in ("PASS: texture hits and invalidation", "PASS: dynamic guest snapshots",
+            for marker in ("PASS: live surface lookup and replacement", "PASS: texture hits and invalidation",
+                           "PASS: dynamic guest snapshots",
                            "PASS: sampler identity and descriptor changes", "PASS: bounded ownership"):
                 self.assertIn(marker, result.stdout)
             print(result.stdout, end="")
