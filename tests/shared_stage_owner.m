@@ -4,6 +4,7 @@
 #import "DrawState.h"
 #import "PassPlanner.h"
 #import "PostArguments.h"
+#import "BindingPlan.h"
 #include <assert.h>
 static uint64_t gen=2;
 uint64_t runtime_memory_metal_generation(void) { return gen; }
@@ -27,6 +28,11 @@ int main(void) { @autoreleasepool {
     assert(g3TableImage(vt,1,rid,NO,b) && v.writes==3);
     g3PrepareDraw(YES,vt,ft,nil);
     assert(g3TableImage(vt,1,rid,NO,b) && v.writes==4);
+    unsigned word=0;
+    assert(g3AuxTextureWord(0,4,2,&word) && word==38);
+    assert(g3AuxTextureWord(144,12,3,&word) && word==191);
+    assert(!g3AuxTextureWord(144,12,4,&word) && word==191);
+    assert(!g3AuxTextureWord(UINT32_MAX,0,0,&word));
     a.width=128; a.height=64;
     assert(g3CanFoldDepth((id)a,(id)a,YES,NO,32,48));
     assert(!g3CanFoldDepth((id)a,(id)a,NO,NO,32,48));

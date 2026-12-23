@@ -404,7 +404,12 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                 [objects addObject:texture];
                 [set addAllocation:texture.parentTexture ?: texture];
             }
-            if (!stage->nativePS) words[32+stage->buffers+stage->base+index]=texture.width|(texture.height<<16);
+            if (!stage->nativePS) {
+                unsigned word;
+                if (!g3AuxTextureWord(stage->base,stage->buffers,index,&word))
+                    return g3BindError(stage,__LINE__,index);
+                words[word]=texture.width|(texture.height<<16);
+            }
             continue;
         }
         if (op->type==MTLBindingTypeSampler && index<stage->samplers) {
@@ -789,7 +794,7 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
             batch->clipTransform=transform;
         }
     }
-    NSUInteger length=draw->index_count*draw->index_size;
+    NSUInteger length=(NSUInteger)draw->index_count*draw->index_size;
     G3Range ib=draw->index_address ? [self stream:draw->index_address bytes:length] : (G3Range){0};
     if (draw->index_address && !ib.contents) return g3DrawError(draw,__LINE__);
     G3DrawOffsets offsets=g3DrawOffsets(c[0x102],draw->shader+0x4c,vertex.vertexSGPR,vertex.instanceSGPR);
