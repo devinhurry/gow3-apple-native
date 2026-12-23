@@ -418,6 +418,178 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
 }
 
 #if TARGET_OS_OSX
+@interface G3PredicateResult : NSObject {
+@public
+    dispatch_semaphore_t entered, done;
+    BOOL ok, seal;
+    NSError *error;
+}
+@end
+@implementation G3PredicateResult
+@end
+
+// A bad implementation must not hang the test behind a closed GPU gate.
+// The replay has only one producer: no other replay call runs until this
+// asynchronous predicate has returned.
+static BOOL checkPredicate(G3MetalReplay *r, uintptr_t address, id<MTLSharedEvent> gate,
+                           BOOL expectBlocked, BOOL expectedSeal, uint64_t *word,
+                           uint64_t before, uint64_t after) {
+    G3PredicateResult *result=[G3PredicateResult new];
+    result->entered=dispatch_semaphore_create(0);
+    result->done=dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        @autoreleasepool {
+            NSError *failure=nil;
+            BOOL seal=NO;
+            dispatch_semaphore_signal(result->entered);
+            result->ok=[r waitPredicate:address needsSeal:&seal error:&failure];
+            result->seal=seal;
+            result->error=failure;
+            dispatch_semaphore_signal(result->done);
+        }
+    });
+    if (dispatch_semaphore_wait(result->entered,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))) {
+        gate.signaledValue=1;
+        fprintf(stderr,"FAIL %s: predicate worker did not start\n",__func__);
+        return NO;
+    }
+    long pending=dispatch_semaphore_wait(result->done,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC));
+    BOOL blocked=pending!=0;
+    BOOL unchanged=!word || __atomic_load_n(word,__ATOMIC_ACQUIRE)==before;
+    if (expectBlocked || blocked) gate.signaledValue=1;
+    if (blocked) pending=dispatch_semaphore_wait(result->done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC));
+    if (pending) {
+        fprintf(stderr,"FAIL %s: predicate did not finish after opening the gate\n",__func__);
+        return NO;
+    }
+    if (blocked!=expectBlocked || !result->ok || result->error ||
+        result->seal!=expectedSeal || !unchanged ||
+        (expectBlocked && word && __atomic_load_n(word,__ATOMIC_ACQUIRE)!=after)) {
+        fprintf(stderr,"FAIL %s: blocked=%d expected=%d seal=%d expected=%d error=%s\n",
+                __func__,blocked,expectBlocked,result->seal,expectedSeal,
+                result->error.description.UTF8String ?: "(none)");
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL predicateOrder(id<MTLDevice> device, id<MTLComputePipelineState> pipeline) {
+    NSError *error=nil;
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+    G3MetalReplay *r=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
+    id<MTLBuffer> src=[device newBufferWithLength:256 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> slots=[device newBufferWithLength:256 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> out=[device newBufferWithLength:256 options:MTLResourceStorageModeShared];
+    CHECK(queue && gate && r && src && slots && out);
+    const uintptr_t offset=0x20000;
+    uintptr_t query=(uintptr_t)viewB+offset, label=(uintptr_t)viewA+offset+64;
+    uint64_t *counter=(uint64_t *)(viewA+offset), *word=(uint64_t *)label;
+    uint64_t *unrelated=(uint64_t *)(viewA+offset+512);
+    memset(counter,0,128);
+    memset(src.contents,0,256);
+    memset(slots.contents,0,256);
+    memset(out.contents,0,256);
+    *(uint64_t *)src.contents=23;
+    __atomic_store_n(unrelated,0,__ATOMIC_RELEASE);
+    CHECK([r begin:&error]);
+    [r.residency addAllocation:src];
+    [r.residency addAllocation:slots];
+    CHECK(encodeCopy(r,device,pipeline,src.gpuAddress,slots.gpuAddress,256));
+    CHECK([r visibility:slots from:0 count:1 event:query]);
+    CHECK([r submit:YES error:&error]);
+    CHECK(__atomic_load_n(counter,__ATOMIC_ACQUIRE)==((1ull<<63)|23));
+
+    [queue waitForEvent:gate value:1];
+#define PREDICATE_CHECK(expr) do { \
+    if (!(expr)) { \
+        gate.signaledValue=1; \
+        fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); \
+        return NO; \
+    } \
+} while (0)
+    PREDICATE_CHECK([r begin:&error]);
+    G3Range data=[r allocate:256];
+    PREDICATE_CHECK(data.contents && data.gpuAddress);
+    memset(data.contents,0x6b,256);
+    [r.residency addAllocation:out];
+    PREDICATE_CHECK(encodeCopy(r,device,pipeline,data.gpuAddress,out.gpuAddress,256));
+    [r onCompletion:^BOOL{ __atomic_store_n(unrelated,1,__ATOMIC_RELEASE); return YES; }];
+    PREDICATE_CHECK([r submit:NO error:&error] && [r begin:&error]);
+    id<MTL4CommandBuffer> active=r.commands;
+    PREDICATE_CHECK(active && !__atomic_load_n(unrelated,__ATOMIC_ACQUIRE));
+
+    // The old ZPASS is ready even though a newer unrelated submission is
+    // blocked and another command buffer is open. Do not seal that buffer.
+    PREDICATE_CHECK(checkPredicate(r,(uintptr_t)counter,gate,NO,NO,NULL,0,0));
+    PREDICATE_CHECK(r.commands==active && !__atomic_load_n(unrelated,__ATOMIC_ACQUIRE));
+    PREDICATE_CHECK(__atomic_load_n(counter,__ATOMIC_ACQUIRE)==((1ull<<63)|23));
+
+    const uint64_t before=__atomic_load_n(word,__ATOMIC_ACQUIRE), value=0x123456789abcdef0ull;
+    PREDICATE_CHECK([r afterGPU:^BOOL{
+        __atomic_store_n(word,value,__ATOMIC_RELEASE);
+        return YES;
+    } defer:YES reason:G3ReleaseLabel write:label bytes:8 error:&error]);
+    // This write overlaps via the other VA. It is still in the active
+    // buffer, so the caller must seal it before trying to wait.
+    PREDICATE_CHECK(checkPredicate(r,query,gate,NO,YES,NULL,0,0));
+    PREDICATE_CHECK(checkPredicate(r,(uintptr_t)viewB+offset+256,gate,NO,NO,NULL,0,0));
+    PREDICATE_CHECK(r.commands==active && __atomic_load_n(word,__ATOMIC_ACQUIRE)==before);
+    PREDICATE_CHECK([r submit:NO error:&error]);
+    PREDICATE_CHECK(checkPredicate(r,(uintptr_t)viewB+offset+256,gate,NO,NO,NULL,0,0));
+    PREDICATE_CHECK(checkPredicate(r,query,gate,YES,NO,word,before,value));
+    PREDICATE_CHECK([r submit:YES error:&error]);
+    PREDICATE_CHECK(__atomic_load_n(unrelated,__ATOMIC_ACQUIRE)==1);
+    for (unsigned i=0;i<256;i++) PREDICATE_CHECK(((uint8_t *)out.contents)[i]==0x6b);
+#undef PREDICATE_CHECK
+    puts("GPU predicate: completed ZPASS, unrelated work, active seal and aliased later label verified");
+    return YES;
+}
+
+static BOOL predicateRemap(id<MTLDevice> device) {
+    NSError *error=nil;
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+    G3MetalReplay *r=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
+    dispatch_semaphore_t actionDone=dispatch_semaphore_create(0);
+    BOOL remapped=NO, scheduled=NO;
+    CHECK(queue && gate && r && actionDone);
+    const uintptr_t offset=0x40000, dest=(uintptr_t)viewB+offset;
+    uint64_t *old=(uint64_t *)(viewA+offset), *moved=(uint64_t *)(viewA+4*MiB+offset);
+    const uint64_t value=0x9876543210abcdefull;
+    __atomic_store_n(old,0,__ATOMIC_RELEASE);
+    __atomic_store_n(moved,0,__ATOMIC_RELEASE);
+    [queue waitForEvent:gate value:1];
+#define REMAP_CHECK(expr) do { \
+    if (!(expr)) { \
+        gate.signaledValue=1; \
+        if (scheduled) (void)dispatch_semaphore_wait(actionDone,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)); \
+        if (remapped) (void)remapB(0); \
+        fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); \
+        return NO; \
+    } \
+} while (0)
+    REMAP_CHECK([r begin:&error]);
+    REMAP_CHECK([r afterGPU:^BOOL{
+        __atomic_store_n((uint64_t *)dest,value,__ATOMIC_RELEASE);
+        dispatch_semaphore_signal(actionDone);
+        return YES;
+    } defer:NO reason:G3ReleaseLabel write:dest bytes:8 error:&error]);
+    scheduled=YES;
+    // The new physical page is a definite miss until the VA is remapped.
+    REMAP_CHECK(checkPredicate(r,(uintptr_t)moved,gate,NO,NO,NULL,0,0));
+    REMAP_CHECK(remapB(4*MiB));
+    remapped=YES;
+    REMAP_CHECK(checkPredicate(r,(uintptr_t)moved,gate,YES,NO,moved,0,value));
+    REMAP_CHECK([r submit:YES error:&error]);
+    REMAP_CHECK(__atomic_load_n(old,__ATOMIC_ACQUIRE)==0);
+    REMAP_CHECK(remapB(0));
+    remapped=NO;
+#undef REMAP_CHECK
+    puts("GPU predicate: VA remap waits conservatively; unchanged non-overlap stays fast");
+    return YES;
+}
+
 // Hold a real Metal 4 command buffer, retarget the guest VA while the GPU
 // is stopped, then check the completion writes to the original physical page.
 // The next action models the EOP that makes that write observable.
@@ -791,7 +963,8 @@ int main(int argc, const char **argv) {
             !timelineErrors(device) || !timelineRaces(device) ||
             !replayAliases(device, pipeline) || !replayLifetime(device, pipeline)) return 1;
 #if TARGET_OS_OSX
-        if (!exposurePost(device) || !segmentLifetime(device,pipeline)) return 1;
+        if (!exposurePost(device) || !segmentLifetime(device,pipeline) ||
+            !predicateOrder(device,pipeline) || !predicateRemap(device)) return 1;
 #endif
         if (atomic_load(&stopCalls)) return 1;
         munmap(viewA, ViewBytes);
