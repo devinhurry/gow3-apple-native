@@ -3,6 +3,8 @@
 #include <TargetConditionals.h>
 #include <time.h>
 #include "Bootstrap.h"
+#include "MobileLifecycle.h"
+#include "MobileLog.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_pace.h"
 #include "cpu/trace.h"
 #include <limits.h>
@@ -130,6 +132,9 @@ static ABI int32_t open_output(int32_t user,int32_t bus,int32_t index,const void
     report->video_open=1;
     atomic_store(&output_active,1);
     puts("iOS VideoOut: opened Metal 4 main output");
+#if TARGET_OS_IOS
+    g3_mobile_log("guest-video-out-open");
+#endif
     return 1;
 }
 
@@ -263,6 +268,9 @@ typedef struct { int index; int64_t arg; uint64_t first; } Flip;
 static void scanout_frame(void *opaque) {
     Flip request=*(Flip *)opaque;
     free(opaque);
+#if TARGET_OS_IOS
+    g3_mobile_wait_active();
+#endif
     // VideoOut queues a flip for the next refresh. Publishing the event inside
     // SubmitFlip can wake a guest waiter before the game records the request.
     static nvn_pacer beat; // Only the serial VideoOut queue advances it.
@@ -294,7 +302,12 @@ static void scanout_frame(void *opaque) {
         if (latest.count<=3) printf("VideoOut flip %llu: slot %d arg=%lld\n",latest.count,request.index,request.arg);
         if (display.preview && frame==G3_FLIP_TEXTURE) atomic_store(&preview_ready,1);
         gow3_ios_flip_event(request.arg);
-    } else gow3_ios_post_stop("Metal 4 scanout copy failed");
+    } else {
+#if TARGET_OS_IOS
+        g3_mobile_log("metal-scanout-failed");
+#endif
+        gow3_ios_post_stop("Metal 4 scanout copy failed");
+    }
     pthread_mutex_unlock(&flip_guard);
 }
 

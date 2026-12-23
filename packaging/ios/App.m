@@ -4,6 +4,8 @@
 #import "Bootstrap.h"
 #import "Volumes.h"
 #import "Screen.h"
+#import "MobileLifecycle.h"
+#import "MobileLog.h"
 #ifdef GOW3_IOS_PLAY
 #import "TouchPad.h"
 #import "FPSHUD.h"
@@ -64,9 +66,11 @@ static void logStage(NSString *stage, NSString *detail) {
                                                    options:0 error:nil];
     [data writeToURL:url atomically:YES];
     NSLog(@"GOW3 %@ %@", stage, detail);
+    g3_mobile_log("stage=%s",stage.UTF8String);
 }
 
 @interface G3Controller : UIViewController <UIDocumentPickerDelegate>
+- (void)setSceneActive:(BOOL)active;
 @end
 
 @implementation G3Controller {
@@ -151,26 +155,28 @@ static void logStage(NSString *stage, NSString *detail) {
     _fpsHUD=[[G3FPSHUD alloc] initWithCounter:^uint64_t{ return screen.renderedFrames; }];
     [self.view addSubview:_fpsHUD.label];
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"ShowGameFPS":@YES}];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignedActive:)
-        name:UIApplicationWillResignActiveNotification object:nil];
+    _pad.userInteractionEnabled=NO;
 #endif
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(becameActive:)
-                                                 name:UIApplicationDidBecomeActiveNotification object:nil];
     [self check];
 }
 
 #ifdef GOW3_IOS_PLAY
 - (void)syncFPSHUD {
-    BOOL active=self.view.window.windowScene.activationState==UISceneActivationStateForegroundActive;
-    [_fpsHUD setVisible:_screen.showVideo && active && [NSUserDefaults.standardUserDefaults boolForKey:@"ShowGameFPS"]];
+    [_fpsHUD setVisible:_screen.showVideo && g3_mobile_state().active &&
+                        [NSUserDefaults.standardUserDefaults boolForKey:@"ShowGameFPS"]];
 }
-- (void)resignedActive:(NSNotification *)note { [_fpsHUD setVisible:NO]; }
 #endif
-- (void)becameActive:(NSNotification *)note {
+- (void)setSceneActive:(BOOL)active {
 #ifdef GOW3_IOS_PLAY
+    [_pad reset];
+    _pad.userInteractionEnabled=active;
     [self syncFPSHUD];
 #endif
-    if (!self.presentedViewController) [self check];
+    UIApplication.sharedApplication.idleTimerDisabled=active && _screen.showVideo;
+    if (active) {
+        [_art setNeedsDisplay]; // Resume even if no new frame callback has arrived yet.
+        if (!self.presentedViewController) [self check];
+    }
 }
 
 - (void)viewDidLayoutSubviews {
@@ -224,7 +230,7 @@ static void logStage(NSString *stage, NSString *detail) {
     _pad.hidden = !_screen.showVideo;
     [self syncFPSHUD];
     _art.layer.cornerRadius = _screen.showVideo ? 0 : 10;
-    UIApplication.sharedApplication.idleTimerDisabled = _screen.showVideo;
+    UIApplication.sharedApplication.idleTimerDisabled = _screen.showVideo && g3_mobile_state().active;
     [self.view setNeedsLayout];
 #endif
     _art.accessibilityLabel = _screen.showVideo ? @"游戏视频缓冲区" : @"从游戏镜像读取的封面";
@@ -393,10 +399,11 @@ static void logStage(NSString *stage, NSString *detail) {
     BOOL preview = [pins[@"preview"] boolValue];
     NSString *problem = nil;
     NSDictionary *assets = G3ReadVolumes(rom, shaders, pins, &problem);
-    if (!assets) { [self error:problem retry:YES]; return; }
+    if (!assets) { g3_mobile_log("volume-check-failed"); [self error:problem retry:YES]; return; }
     logStage(@"mounted", @"DMROMFS1");
     NSError *error = nil;
     if (![_screen prepare:assets error:&error]) {
+        g3_mobile_log("metal-prepare-failed code=%ld",(long)error.code);
         [self error:error.localizedDescription ?: @"Metal 无法载入此着色器库" retry:YES];
         return;
     }
@@ -420,7 +427,7 @@ static void logStage(NSString *stage, NSString *detail) {
             if (!view->_manualView && !view->_screen.showVideo) [view switchOutput];
             view->_info.text = @"已收到游戏绘制的启动画面。";
         }
-        if (view->_screen.showVideo) [view->_art setNeedsDisplay];
+        if (view->_screen.showVideo && g3_mobile_state().active) [view->_art setNeedsDisplay];
     };
     dispatch_async(dispatch_get_main_queue(), ^{
         NSString *edition = preview ? @"片头测试" : [assets[@"part"] boolValue] ? @"开场版" :
@@ -446,8 +453,13 @@ static void logStage(NSString *stage, NSString *detail) {
     G3BootReport report = {0};
     G3Display display = _screen.display;
     display.preview = preview;
+    g3_mobile_log("guest-boot waiting-for-active-scene");
+    g3_mobile_wait_active();
+    g3_mobile_log("guest-enter");
     int result = gow3_ios_boot(bundle.fileSystemRepresentation,rom.fileSystemRepresentation,
                               user.fileSystemRepresentation,display,&report);
+    g3_mobile_log("guest-return status=%d initialized=%d reportedError=%d reportedMissing=%d",
+                  result,report.entry!=0,report.error[0]!=0,report.missing[0]!=0);
     if (result < 0 || report.modules != 2 || report.functions != [pins[@"functions"] unsignedLongLongValue]) {
         [self error:report.error[0] ? [NSString stringWithUTF8String:report.error]
                                     : @"游戏模块或函数表未通过校验" retry:NO];
@@ -497,6 +509,31 @@ static void logStage(NSString *stage, NSString *detail) {
     self.window.rootViewController = [G3Controller new];
     [self.window makeKeyAndVisible];
 }
+- (void)updateActive:(BOOL)active {
+    BOOL changed=g3_mobile_set_active(active);
+    if (changed) {
+        G3MobileState state=g3_mobile_state();
+        g3_mobile_log("scene-%s generation=%llu gpuPending=%u",active ? "active" : "paused",
+                      (unsigned long long)state.generation,state.gpuPending);
+        if (!active && state.gpuPending) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
+                G3MobileState pending=g3_mobile_state();
+                if (!pending.active && pending.generation==state.generation && pending.gpuPending)
+                    g3_mobile_log("metal-still-pending generation=%llu count=%u",
+                                  (unsigned long long)pending.generation,pending.gpuPending);
+            });
+        }
+    }
+    [(G3Controller *)self.window.rootViewController setSceneActive:active];
+}
+- (void)sceneWillResignActive:(UIScene *)scene { [self updateActive:NO]; }
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+    [self updateActive:NO];
+    g3_mobile_log("scene-background");
+}
+- (void)sceneWillEnterForeground:(UIScene *)scene { g3_mobile_log("scene-foreground-waiting-active"); }
+- (void)sceneDidBecomeActive:(UIScene *)scene { [self updateActive:YES]; }
+- (void)sceneDidDisconnect:(UIScene *)scene { [self updateActive:NO]; }
 @end
 @interface G3App : UIResponder <UIApplicationDelegate> @end
 @implementation G3App
@@ -508,5 +545,16 @@ static void logStage(NSString *stage, NSString *detail) {
 }
 @end
 int main(int argc, char **argv) {
-    @autoreleasepool { return UIApplicationMain(argc,argv,nil,NSStringFromClass(G3App.class)); }
+    @autoreleasepool {
+        NSURL *docs=directory(NSDocumentDirectory);
+        NSString *version=NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
+        NSError *directoryError=nil;
+        BOOL directoryReady=docs && [NSFileManager.defaultManager createDirectoryAtURL:docs
+                            withIntermediateDirectories:YES attributes:nil error:&directoryError];
+        if (directoryReady && g3_mobile_log_start(docs.fileSystemRepresentation))
+            g3_mobile_log("launch app=%s version=%s platform=iOS",
+                          NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "unknown",version.UTF8String ?: "unknown");
+        else NSLog(@"GOW3: could not open Documents/log.txt (directory status %ld)",(long)directoryError.code);
+        return UIApplicationMain(argc,argv,nil,NSStringFromClass(G3App.class));
+    }
 }

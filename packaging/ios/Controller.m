@@ -2,6 +2,7 @@
 #import <GameController/GameController.h>
 #include <stdatomic.h>
 #include <time.h>
+#include "MobileLifecycle.h"
 #include "../../src/runtime_pad_types.h"
 
 extern const char *runtime_symbol(const char *name);
@@ -123,6 +124,13 @@ static uint8_t axis(float value) {
 static int32_t readState(int32_t handle, PadData *out) {
     if (handle != PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
     if (!out) return ERR_INVALID_ARG;
+#if TARGET_OS_IOS
+    if (!g3_mobile_state().active) {
+        *out=(PadData){.left_x=128,.left_y=128,.right_x=128,.right_y=128,.orientation={0,0,0,1},
+                      .timestamp=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000,.connected=1,.connected_count=1};
+        return 0;
+    }
+#endif
     @autoreleasepool {
         GCExtendedGamepad *pad = currentPad();
         *out = (PadData){.left_x=axis(pad.leftThumbstick.xAxis.value), .left_y=axis(-pad.leftThumbstick.yAxis.value),

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Completion protocol adapted from nxnative (seedds, MIT, third_party/nxnative/LICENSE).
 #import "Timeline.h"
+#import "MobileLifecycle.h"
+#import "MobileLog.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <time.h>
@@ -192,7 +194,11 @@ typedef struct {
 }
 - (BOOL)wait:(uint64_t)fence timeoutMS:(uint64_t)ms error:(NSError **)error {
     if (self.done>=fence && !_failed) return YES;
+#if TARGET_OS_IOS
+    uint64_t deadline=g3_mobile_active_ns()+ms*1000000;
+#else
     uint64_t deadline=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)+ms*1000000;
+#endif
     // Only the real queue signals this event. A callback never advances it
     // on the CPU. A timeout and a failed commit cannot authorize an early run.
     if (_signal.signaledValue>=fence ||
@@ -200,7 +206,17 @@ typedef struct {
         if ([self early:fence]) return YES;
     pthread_mutex_lock(&_lock);
     while (!_error && _done<fence) {
+#if TARGET_OS_IOS
+        if (ms && !g3_mobile_state().active) {
+            pthread_mutex_unlock(&_lock);
+            g3_mobile_wait_active();
+            pthread_mutex_lock(&_lock);
+            continue;
+        }
+        uint64_t now=g3_mobile_active_ns();
+#else
         uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+#endif
         if (now>=deadline) break;
         uint64_t ns=MIN(deadline-now,2000000ull);
         struct timespec timeout={0,(long)ns};
@@ -214,7 +230,13 @@ typedef struct {
     BOOL ok=!_error && _done>=fence;
     if (!ok && error) *error=_error ?: [NSError errorWithDomain:@"G3Timeline" code:1 userInfo:@{
         NSLocalizedDescriptionKey:@"Metal 4 queue did not complete the requested fence"}];
+#if TARGET_OS_IOS
+    bool timedOut=!ok && !_error && ms>=1000;
+#endif
     pthread_mutex_unlock(&_lock);
+#if TARGET_OS_IOS
+    if (timedOut) g3_mobile_log("metal-fence-active-timeout limitMS=%llu",(unsigned long long)ms);
+#endif
     return ok;
 }
 @end

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Screen.h"
 #import "GameFPS.h"
+#import "MobileLifecycle.h"
+#import "MobileLog.h"
 #import "MetalReplay.h"
 #import "PostArguments.h"
 #if TARGET_OS_OSX
@@ -176,6 +178,10 @@ typedef struct {
     _Atomic(unsigned) _texturedSlots, _renderedSlots;
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
     _Atomic(uint64_t) _renderedFrames;
+#endif
+#if TARGET_OS_IOS
+    uint64_t _drawableRetryGeneration, _drawableWarningGeneration;
+    unsigned _drawableRetries;
 #endif
     // Presentation callbacks may arrive on different threads.
     uint64_t _shownTotal, _notShownTotal, _shownWindow, _presentCallbacks;
@@ -377,13 +383,34 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 #if TARGET_OS_OSX
         if (profile) { start=feedback.GPUStartTime; end=feedback.GPUEndTime; }
 #endif
+#if TARGET_OS_IOS
+        if (failed) g3_mobile_log("metal-scanout-feedback-error code=%ld",(long)failed.code);
+        g3_mobile_end_gpu();
+#endif
         dispatch_semaphore_signal(ready);
     }];
 #if TARGET_OS_OSX
     double before=profile ? CACurrentMediaTime() : 0;
 #endif
+#if TARGET_OS_IOS
+    g3_mobile_begin_gpu(true,NULL);
+    uint64_t deadline=g3_mobile_active_ns()+10*NSEC_PER_SEC;
+#endif
     [_queue commit:batch count:count options:options];
+#if TARGET_OS_IOS
+    while (dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC))) {
+        g3_mobile_wait_active();
+        if (g3_mobile_active_ns()>=deadline) {
+            if (!dispatch_semaphore_wait(ready,DISPATCH_TIME_NOW)) break;
+            g3_mobile_log("metal-scanout-active-timeout");
+            if (error) *error=[NSError errorWithDomain:@"GOW3.Metal4" code:2
+                                userInfo:@{NSLocalizedDescriptionKey:@"Metal 4 VideoOut timed out while active"}];
+            return NO;
+        }
+    }
+#else
     if (dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC))) return NO;
+#endif
     if (failed) { *error = failed; return NO; }
 #if TARGET_OS_OSX
     if (profile) {
@@ -1683,8 +1710,26 @@ static int dmaGuest(void *context,G3Dma transfer) {
 
     MTL4CommitOptions *options = [MTL4CommitOptions new];
     NSArray *inFlight = @[allocator, commands, table, resources, uv, source, target, _pipeline];
+#if TARGET_OS_IOS
+    uint64_t generation;
+    BOOL presenting=drawable!=nil;
+    if (!g3_mobile_begin_gpu(!presenting,&generation)) return YES; // scene inactive: leave drawable untouched
+#endif
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         (void)inFlight;
+#if TARGET_OS_IOS
+        g3_mobile_end_gpu();
+        // A rejected *presentation-only* blit can be discarded across a
+        // confirmed scene transition. Never pardon a guest draw/fence failure.
+        NSError *failure=feedback.error;
+        if (presenting && failure.code==MTLCommandBufferErrorNotPermitted &&
+            [failure.domain isEqualToString:MTLCommandBufferErrorDomain] &&
+            generation!=g3_mobile_state().generation) {
+            g3_mobile_log("drawable-skipped-after-pause code=%ld",(long)failure.code);
+            return;
+        }
+        if (failure) g3_mobile_log("drawable-feedback-error code=%ld",(long)failure.code);
+#endif
         completion(feedback.error);
     }];
     id<MTL4CommandQueue> queue=_queue;
@@ -1706,10 +1751,19 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #if TARGET_OS_OSX
         report=report || _displayRing!=nil;
 #endif
-        if (self.showVideo && report) {
+#if TARGET_OS_IOS
+        // Stop attaching confirmations after the first real display timestamp.
+        BOOL first=self.showVideo && g3_mobile_state().firstFrame!=generation;
+#else
+        BOOL first=NO;
+#endif
+        if (self.showVideo && (report || first)) {
             __weak G3Screen *weakSelf = self;
             [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
-                [weakSelf recordPresentedTime:shown.presentedTime];
+#if TARGET_OS_IOS
+                if (first && shown.presentedTime>0) g3_mobile_presented(generation);
+#endif
+                if (report) [weakSelf recordPresentedTime:shown.presentedTime];
             }];
         }
         [drawable present];
@@ -1722,17 +1776,45 @@ static int dmaGuest(void *context,G3Dma transfer) {
 }
 
 - (void)drawInMTKView:(MTKView *)view {
+#if TARGET_OS_IOS
+    G3MobileState scene=g3_mobile_state();
+    if (!scene.active) return;
+#endif
     if (view.drawableSize.height < 1 || view.drawableSize.width < 1) return;
     id<CAMetalDrawable> drawable = view.currentDrawable;
     if (!drawable) {
+#if TARGET_OS_IOS
+        if (_drawableRetryGeneration!=scene.generation) _drawableRetries=0;
+        _drawableRetryGeneration=scene.generation;
+        // A transient nil is normal returning from background; avoid a
+        // tight retry loop if the layer is still unavailable.
+        if (view.window && _drawableRetries++==0) {
+            if (_drawableWarningGeneration!=scene.generation) {
+                _drawableWarningGeneration=scene.generation;
+                g3_mobile_log("drawable-not-ready generation=%llu",(unsigned long long)scene.generation);
+            }
+            __weak MTKView *weakView=view;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
+                G3MobileState current=g3_mobile_state();
+                if (current.active && current.generation==scene.generation) requestDraw(weakView);
+            });
+        }
+#else
         if (view.window) requestDraw(view);
+#endif
         return;
     }
+#if TARGET_OS_IOS
+    _drawableRetries=0;
+#endif
     void (^done)(BOOL) = self.presented;
     self.presented = nil;
     void (^finish)(NSError *) = ^(NSError *error) {
         if (error) {
             NSLog(@"Metal 4 presentation failed: %@", error);
+#if TARGET_OS_IOS
+            g3_mobile_log("metal-presentation-failed code=%ld",(long)error.code);
+#endif
             g3_submit_failed();
             gow3_ios_post_stop("Metal 4 presentation failed");
         }

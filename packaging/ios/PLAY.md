@@ -141,3 +141,14 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 
 - Mac Metal 4 交互窗口：按 **F** 隐藏或恢复。可在启动前设 `G3_FPS_HUD=0` 默认隐藏。无窗口测试及 `G3_BENCH_NO_AUTO_CAPTURE` 跑分不创建 HUD。
 - iPhone：在「设置 → App → 战神 III→ 显示绘制 FPS」开关；返回游戏时生效。封面或后台不更新，文字不拦截触控。
+
+### 退后台、返回游戏与日志（iPhone）
+离开活动场景时，停止获取 drawable 和接收新 GPU 提交；已提交的工作继续由
+Metal 的真实反馈结束，游戏 fence 不会被提前置为完成。UIKit 不等待它。返回
+活动场景时重新请求画面，音频输出在活动状态按需重建；Metal 等待的超时只算前台
+活动时间。如果遇到真正的游戏 GPU 命令失败，会记录并停止，不会假装成功。
+
+启动 App 后在「文件 → 浏览 → 我的 iPhone → 战神 III」可找 `log.txt`；
+`log.prev.txt` 保留上一段。每份最多 256 KiB，仅记录启动、后台/前台、在途
+GPU、第一帧及错误状态，不输出逐帧数据、存档、路径或凭据。游戏存档仍在
+App 私有的 Application Support；日志目录不会公开存档。

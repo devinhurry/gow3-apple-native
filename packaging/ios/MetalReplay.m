@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "QueueOrder.h"
 #import "MetalReplay.h"
+#import "MobileLifecycle.h"
+#import "MobileLog.h"
 #import "Timeline.h"
 #include "Visibility.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_hmap.h"
@@ -607,6 +609,10 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
                 else ++_badTime;
             }
             [timeline feedback:sequence error:feedback.error];
+#if TARGET_OS_IOS
+            g3_mobile_end_gpu();
+            if (feedback.error) g3_mobile_log("metal-guest-feedback-error code=%ld",(long)feedback.error.code);
+#endif
             if (feedback.error) {
                 NSLog(@"Metal 4 submission %llu failed: %@",sequence,feedback.error);
                 if (_onFailure) _onFailure(feedback.error);
@@ -626,6 +632,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         {
             [f.commands endCommandBuffer];
             id<MTL4CommandBuffer> batch[]={f.commands};
+#if TARGET_OS_IOS
+            g3_mobile_begin_gpu(true,NULL);
+#endif
             [_queue commit:batch count:1 options:options];
         }
         [_queue signalEvent:timeline.signal value:sequence];

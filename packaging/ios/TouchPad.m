@@ -28,7 +28,6 @@ typedef struct {
         self.contentMode=UIViewContentModeRedraw;
         contacts=[NSMutableSet set];
         NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
-        [center addObserver:self selector:@selector(reset) name:UIApplicationWillResignActiveNotification object:nil];
         [center addObserver:self selector:@selector(controllerChanged:) name:@"G3PhysicalPadActive" object:nil];
         [center addObserver:self selector:@selector(controllerChanged:) name:GCControllerDidDisconnectNotification object:nil];
         [self reset];
