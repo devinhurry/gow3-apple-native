@@ -53,3 +53,12 @@ contain the only copy of their contents. Selection reorders the supplied
 array. The original policy expects trusted inputs; validate configuration
 and arithmetic before calling it, including `keep_ms` and `idle_s` conversion
 to nanoseconds and the total size of the candidate list.
+
+# Queue labels and PM4 wait conditions
+
+`pending_label.inc` consists of unchanged lines 1–13, 113–120, 223–233,
+248–279, 399–427 and 448–450 from `pkg/runtime/modules/libSceGnmDriver/ps4_gnm_metal.mm`
+at the same `40062a1a9fb4dfa06d14e2a4447f8800ec963181` revision. This preserves
+`PendingKey`, `PendingLabel`, `PendingLabelValue`, `WaitSatisfied`, `WaitMetBy`
+and `WaitRegMemReady`. The caller supplies the guest-memory accessor and
+the current GNM queue. The original shadPS4 credit and license are included.
