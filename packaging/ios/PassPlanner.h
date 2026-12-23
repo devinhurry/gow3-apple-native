@@ -28,6 +28,23 @@ static inline BOOL g3StencilOnly(uint32_t control,uint32_t render,uint32_t overr
            (!(control & 8) || !boundsSupported) && !render && !overrideWord && !pending;
 }
 
+// nxnative rp_begin / rp_flush: a pending clear belongs to the attachment,
+// not the first primitive's scissor. With only a depth/stencil attachment
+// and no explicit renderTargetWidth/Height the Metal pass covers the full
+// texture. Keep the original restrictions for mixed attachments and any
+// sampled inputs that might require the cleared contents first.
+static inline BOOL g3CanFoldDepth(id<MTLTexture> pending,id<MTLTexture> depth,
+                                  BOOL depthOnly,BOOL samplesImages,
+                                  unsigned width,unsigned height) {
+    if (!pending || depth!=pending || samplesImages || !width || !height) return NO;
+#if TARGET_OS_OSX
+    if (depthOnly) return width<=depth.width && height<=depth.height;
+#else
+    (void)depthOnly;
+#endif
+    return width==depth.width && height==depth.height;
+}
+
 static inline void g3LoadPlanes(MTL4RenderPassDescriptor *pd,id<MTLTexture> t,BOOL depth,BOOL stencil,G3Clear R) {
     MTLPixelFormat pf=t.pixelFormat;
     pd.depthAttachment.texture=t;

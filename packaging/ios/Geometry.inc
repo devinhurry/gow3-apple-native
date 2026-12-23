@@ -635,10 +635,9 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     NSUInteger samples=color ? target.sampleCount : depth.sampleCount;
     id<MTLTexture> secondary=second.parentTexture ?: second;
     BOOL feedback=color && (g3ReadsOutput(&fragment,draw->address) || g3ReadsOutput(&vertex,draw->address));
-    // Material reads can alias a pending plane. A draw without texture
-    // reads can consume a full clear of these exact attachments at load.
-    if (_pendingDepth && (depth!=_pendingDepth || vertex.images || fragment.images ||
-        draw->width!=depth.width || draw->height!=depth.height) && ![self landClear:error]) return g3DrawError(draw,__LINE__);
+    if (_pendingDepth && !g3CanFoldDepth(_pendingDepth,depth,!target && !second,
+        vertex.images || fragment.images,draw->width,draw->height) && ![self landClear:error])
+        return g3DrawError(draw,__LINE__);
 
     BOOL stencilOnly=NO;
 #if TARGET_OS_OSX

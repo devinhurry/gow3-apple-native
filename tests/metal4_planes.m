@@ -73,6 +73,16 @@ int main(int argc,char **argv) { @autoreleasepool {
     [cmd beginCommandBufferWithAllocator:allocator];
     [cmd useResidencySet:set];
     MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
+    id<MTLTexture> other=make_texture(MTLPixelFormatDepth32Float_Stencil8);
+    // The first draw covers half of the texture. All 4096 pixels, including
+    // the untouched half, must observe the clear after the projection.
+    assert(g3CanFoldDepth(depth,depth,YES,NO,w/2,h));
+    assert(!g3CanFoldDepth(depth,other,YES,NO,w/2,h));
+    assert(!g3CanFoldDepth(depth,depth,YES,YES,w/2,h));
+    assert(!g3CanFoldDepth(depth,depth,NO,NO,w/2,h));
+    assert(!g3CanFoldDepth(depth,depth,YES,NO,w+1,h));
+    assert(!g3CanFoldDepth(depth,depth,YES,NO,0,h));
+    assert(g3CanFoldDepth(depth,depth,NO,NO,w,h));
     g3LoadDepth(pass,depth,YES,g3ClearValues(.618f,0x12));
     id<MTL4RenderCommandEncoder> encoder=[cmd renderCommandEncoderWithDescriptor:pass];
     orderedRender(encoder);
