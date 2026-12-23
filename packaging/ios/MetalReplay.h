@@ -18,6 +18,15 @@ typedef NS_ENUM(unsigned,G3Reason) {
 };
 
 #if TARGET_OS_OSX
+typedef struct { uint64_t lo,hi,map,content,lastWrite; } G3TextureTargetStamp;
+// Optional texture workload trace. Payloads do not leave the runtime, only
+// ordered descriptor/input summaries, never a claim of identical texture bytes.
+typedef struct { uint64_t key,input; unsigned bytes,omitted,images; } G3TextureDrawProbe;
+void g3TextureProbeArm(void);
+BOOL g3TextureProbeWindow(void);
+void g3TextureProbeBytes(G3TextureDrawProbe *draw,const void *data,size_t size);
+void g3TextureProbeDraw(id encoder,G3TextureDrawProbe draw,uint64_t program);
+void g3TextureProbeEnd(id encoder,G3Reason reason,unsigned draws,BOOL discardDepth);
 void g3ProfileStart(id encoder,char kind,MTL4RenderPassDescriptor *desc);
 void g3ProfileProgram(id encoder,const char *op,uint64_t program,unsigned w,unsigned h,unsigned z);
 void g3ProfileEnd(id encoder,unsigned draws,char kind);
@@ -44,6 +53,8 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 - (void)encoded:(NSArray *)objects;
 - (void)onCompletion:(G3PostAction)action;
 - (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason error:(NSError **)error;
+- (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason
+    write:(uintptr_t)address bytes:(NSUInteger)bytes error:(NSError **)error;
 - (BOOL)submit:(BOOL)wait error:(NSError **)error;
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error;
 - (void)breakPass:(G3Reason)reason draws:(NSUInteger)draws;
@@ -52,15 +63,19 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 - (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)valid:(id)key;
+// Shared physical ownership. The optional token identifies aliases of one
+// native allocation. Unrelated targets never alias merely because both lack it.
+- (BOOL)registerTextureTarget:(uintptr_t)address bytes:(NSUInteger)bytes owner:(id)owner;
+- (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner;
+- (void)storedTextureTarget:(uintptr_t)address owner:(id)owner;
 #if TARGET_OS_OSX
+- (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address;
 - (void)advanceFrame;
 - (G3Range)zeroVertexRange:(NSUInteger)bytes;
 - (id<MTLBuffer>)visibilityBufferFrom:(unsigned *)first;
 - (BOOL)consumeVisibility:(unsigned)slots;
 - (BOOL)sealVisibility:(NSError **)error;
 - (BOOL)waitPredicate:(uintptr_t)address needsSeal:(BOOL *)seal error:(NSError **)error;
-- (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason
-    write:(uintptr_t)address bytes:(NSUInteger)bytes error:(NSError **)error;
 - (BOOL)cutAfterEncoder;
 - (unsigned)splitThreshold:(unsigned)draws splits:(unsigned)splits;
 - (BOOL)mirrorExposure:(id<MTLTexture>)source address:(uintptr_t)address;

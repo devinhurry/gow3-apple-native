@@ -10,7 +10,6 @@
 typedef struct {
     uint64_t fence;
     BOOL ready,claimed;
-    BOOL observing;
     dispatch_block_t __strong retirement;
     pthread_mutex_t *lock;
     NSArray<G3PostAction> *__strong actions;
@@ -31,6 +30,7 @@ typedef struct {
     _Atomic uint64_t _done;
     NSError *_error;
     MTLSharedEventListener *_listener;
+    uint64_t _observingFence;
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device {
     return [self initWithDevice:device capacity:G3PostCount];
@@ -71,11 +71,12 @@ typedef struct {
     if (ok) {
         r->actions=[actions copy];
         r->claimed=r->ready=NO;
-        r->observing=NO;
         r->retirement=[retirement copy];
         r->fence=_issued=fence;
     }
     pthread_mutex_unlock(&_lock);
+    // There may be no later submit or guest-visible action to drive cleanup.
+    if (ok && retirement) [self notifyOnSignal:fence];
     return ok;
 }
 // PS4 Native FenceNeeds can target the last committed generation if
@@ -90,20 +91,31 @@ typedef struct {
     pthread_mutex_unlock(&_lock);
     return ok;
 }
-// Metal feedback may arrive after a later queue wait, although this fence's
-// GPU signal has already passed. Like nxnative's post_early, use the actual
-// signal to publish the ordered prefix; post_claim still executes each once.
-- (void)notifyOnSignal:(uint64_t)fence {
+// One outstanding listener normally covers all queued work. On wakeup, use
+// the actual signal value to consume its whole prefix and then observe the
+// oldest remaining fence. A blocked later batch cannot delay an earlier one.
+- (void)observePending {
     pthread_mutex_lock(&_lock);
-    post_rec *r=&_post[fence%_capacity];
+    if (_observingFence) {
+        pthread_mutex_unlock(&_lock);
+        return;
+    }
+    uint64_t fence=0;
+    for (uint64_t f=_done+1;f<=_issued;f++) {
+        post_rec *r=&_post[f%_capacity];
+        if (r->fence==f && !r->ready && (r->retirement || (!_error && r->actions.count))) {
+            fence=f;
+            break;
+        }
+    }
     MTLSharedEventListener *listener=nil;
-    if (!_error && r->fence==fence && r->actions.count && !r->claimed && !r->observing) {
+    if (fence) {
         if (!_listener) {
             dispatch_queue_t queue=dispatch_queue_create("gow3.timeline.guest",DISPATCH_QUEUE_SERIAL);
             _listener=[[MTLSharedEventListener alloc] initWithDispatchQueue:queue];
         }
         listener=_listener;
-        if (listener) r->observing=YES;
+        if (listener) _observingFence=fence;
     }
     pthread_mutex_unlock(&_lock);
     if (listener) {
@@ -112,8 +124,48 @@ typedef struct {
         __weak G3Timeline *weakSelf=self;
         [_signal notifyListener:listener atValue:fence block:^(id<MTLSharedEvent> event,uint64_t value) {
             (void)event; (void)value;
-            [weakSelf early:fence];
+            [weakSelf observedFence:fence];
         }];
+    }
+}
+- (void)notifyOnSignal:(uint64_t)fence {
+    (void)fence;
+    [self observePending];
+}
+- (void)observedFence:(uint64_t)fence {
+    pthread_mutex_lock(&_lock);
+    if (_observingFence==fence) _observingFence=0;
+    uint64_t signaled=MIN(_signal.signaledValue,_issued);
+    pthread_mutex_unlock(&_lock);
+    if (signaled) [self complete:signaled prefix:YES error:nil];
+    [self observePending];
+}
+// Failure suppresses guest actions and freezes done, but it must not retain a
+// flight already proved safe forever. Retire each ready, unclaimed record at
+// most once. Unsignalled/failed submissions remain held until independently
+// proved complete; an error alone is not proof that preceding GPU work ended.
+- (void)retireFailed {
+    for (;;) {
+        dispatch_block_t retirement=nil;
+        __attribute__((objc_precise_lifetime)) NSArray<G3PostAction> *actions=nil;
+        BOOL found=NO;
+        pthread_mutex_lock(&_lock);
+        if (_error) for (NSUInteger i=0;i<_capacity;i++) {
+            post_rec *r=&_post[i];
+            if (!r->fence || !r->ready || r->claimed) continue;
+            r->claimed=YES;
+            retirement=r->retirement;
+            actions=r->actions;
+            r->retirement=nil;
+            r->actions=nil;
+            r->fence=0;
+            found=YES;
+            break;
+        }
+        pthread_mutex_unlock(&_lock);
+        if (!found) return;
+        @autoreleasepool { if (retirement) retirement(); }
+        (void)actions;
     }
 }
 // post_claim serializes selection. Keep the claim, but drop the mutex while
@@ -131,33 +183,37 @@ typedef struct {
         atomic_store_explicit(&_failed,true,memory_order_release);
         pthread_cond_broadcast(&_progress);
     }
-    if (_error || fence<=_done) {
-        pthread_mutex_unlock(&_lock);
-        return;
-    }
     // Only the GPU event proves a prefix. An out-of-order callback proves
-    // its own fence, and leaves later ready records for the head to collect.
-    uint64_t first=prefix ? _done+1 : fence;
-    for (uint64_t f=first;f<=fence;f++) {
-        post_rec *r=&_post[f%_capacity];
-        if (r->fence==f) r->ready=YES;
+    // its own successful fence. Error feedback is not a completion proof.
+    if (!error && fence>_done) {
+        uint64_t first=prefix ? _done+1 : fence;
+        for (uint64_t f=first;f<=fence;f++) {
+            post_rec *r=&_post[f%_capacity];
+            if (r->fence==f) r->ready=YES;
+        }
     }
+    BOOL failed=_error!=nil;
     pthread_mutex_unlock(&_lock);
+    if (failed) { [self retireFailed]; return; }
+    if (fence<=self.done) return;
 
     for (;;) {
         uint64_t next=self.done+1;
         post_rec *head=&_post[next%_capacity];
         if (!post_claim(head,next)) return;
         if (_error || !head->ready) {
+            failed=_error!=nil;
             pthread_mutex_unlock(&_lock);
+            if (failed) [self retireFailed];
             return;
         }
         head->claimed=YES;
         if (head->actions.count) {
+            __attribute__((objc_precise_lifetime)) NSArray<G3PostAction> *actions=head->actions;
             pthread_mutex_unlock(&_lock);
             BOOL ok=YES;
             @autoreleasepool {
-                for (G3PostAction action in head->actions) {
+                for (G3PostAction action in actions) {
                     if (self.failed || !action()) { ok=NO; break; }
                 }
             }
@@ -169,8 +225,15 @@ typedef struct {
                 atomic_store_explicit(&_failed,true,memory_order_release);
                 pthread_cond_broadcast(&_progress);
             }
+            // Captures can release arbitrary objects; never destroy them
+            // while holding the timeline mutex. The claim remains held.
+            pthread_mutex_unlock(&_lock);
+            actions=nil;
+            pthread_mutex_lock(&_lock);
             if (_error) {
+                head->claimed=NO;
                 pthread_mutex_unlock(&_lock);
+                [self retireFailed];
                 return;
             }
         } else head->actions=nil;
@@ -180,10 +243,12 @@ typedef struct {
             dispatch_block_t retirement=head->retirement;
             head->retirement=nil;
             pthread_mutex_unlock(&_lock);
-            @autoreleasepool { retirement(); }
+            @autoreleasepool { retirement(); retirement=nil; }
             pthread_mutex_lock(&_lock);
             if (_error) {
+                head->claimed=NO;
                 pthread_mutex_unlock(&_lock);
+                [self retireFailed];
                 return;
             }
         }
@@ -204,13 +269,13 @@ typedef struct {
         pthread_cond_broadcast(&_progress);
     }
     pthread_mutex_unlock(&_lock);
+    [self retireFailed];
 }
 - (void)feedback:(uint64_t)fence error:(NSError *)error {
     [self complete:fence prefix:NO error:error];
 }
 - (BOOL)early:(uint64_t)fence {
-    if (_failed) return NO;
-    if (self.done>=fence) return YES;
+    if (self.done>=fence) return !self.failed;
     if (_signal.signaledValue<fence) return NO;
     [self complete:fence prefix:YES error:nil];
     return self.done>=fence && !_failed;

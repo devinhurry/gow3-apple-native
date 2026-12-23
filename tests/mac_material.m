@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 #import "Bootstrap.h"
 #import "MetalReplay.h"
+#include "PerfPhases.h"
 #import "MaterialCache.h"
 #import "SurfaceMap.h"
 #import "Texture.h"
@@ -76,6 +77,12 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
 }
 - (id<MTLTexture>)resolveColor:(id<MTLTexture>)source address:(uintptr_t)address format:(MTLPixelFormat)format {
     (void)source; (void)address; (void)format; return nil;
+}
+// This fixture isolates the ordinary material path, without an adaptive surface owner.
+- (id<MTLTexture>)colorView:(id<MTLTexture>)texture address:(uintptr_t)address format:(MTLPixelFormat)format swizzle:(BOOL)swizzle {
+    (void)address;
+    return swizzle ? g3BGR(texture,format) : texture.pixelFormat==format ? texture :
+        [texture newTextureViewWithPixelFormat:format];
 }
 - (BOOL)resolveDepth:(const G3Draw *)draw error:(NSError **)error { (void)draw; (void)error; return NO; }
 - (void)setSurface:(id<MTLTexture>)surface at:(uintptr_t)address {

@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <Foundation/Foundation.h>
+#import "Timeline.h"
+#ifndef G3_TIMELINE_ONLY
 #import "MetalReplay.h"
+#endif
 #import "QueueOrder.h"
 #include <stdatomic.h>
 #include <unistd.h>
+#ifndef G3_TIMELINE_ONLY
 int runtime_memory_metal_window(uintptr_t a,uint64_t n,uint64_t *p,uint64_t *c) {
     (void)a;(void)n;(void)p;(void)c;return -1;
 }
@@ -59,4 +63,115 @@ static int run(BOOL recording) {
     printf("PASS mode=%d two ordered flights, pending + late notifications, real residency 2->0, no subsequent submit\n",recording);
     return 0;
 }
-int main(int argc,const char **argv) {@autoreleasepool{return argc==2?run(atoi(argv[1])!=0):2;}}
+#endif
+
+#ifdef G3_TIMELINE_ONLY
+@interface RetireProbe : NSObject {
+@public
+    _Atomic unsigned guest[2], retired[2];
+}
+@end
+@implementation RetireProbe
+@end
+
+// No feedback is delivered to Timeline in these cases: only real queue
+// signals may retire a flight. Gate 2 keeps later GPU work in flight.
+static int timelineCase(id<MTLDevice> d, unsigned mode) {
+    NSError *error=nil;
+    G3Timeline *t=[[G3Timeline alloc] initWithDevice:d capacity:4];
+    id<MTL4CommandQueue> q=[d newMTL4CommandQueue];
+    id<MTLSharedEvent> gate=[d newSharedEvent];
+    id<MTLResidencySet> residency=[d newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
+    id<MTLBuffer> src=[d newBufferWithLength:256 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> dst=[d newBufferWithLength:256 options:MTLResourceStorageModeShared];
+    id<MTL4CommandAllocator> a[2]={[d newCommandAllocator],[d newCommandAllocator]};
+    id<MTL4CommandBuffer> cb[2]={[d newCommandBuffer],[d newCommandBuffer]};
+    RetireProbe *p=[RetireProbe new];
+    dispatch_semaphore_t entered=dispatch_semaphore_create(0), resume=dispatch_semaphore_create(0);
+    __weak NSObject *weak[2];
+#define TCHECK(expr) do { if (!(expr)) { gate.signaledValue=2; dispatch_semaphore_signal(resume); \
+    fprintf(stderr,"FAIL mode=%u line=%d: %s\n",mode,__LINE__,#expr); return 1; } } while (0)
+    TCHECK(t && q && gate && residency && src && dst && a[0] && a[1] && cb[0] && cb[1]);
+    ((uint32_t *)src.contents)[0]=0xabc001; ((uint32_t *)src.contents)[1]=0xabc002;
+    memset(dst.contents,0,256);
+    [residency addAllocation:src]; [residency addAllocation:dst]; [residency commit];
+    for (unsigned i=0;i<2;i++) @autoreleasepool {
+        [cb[i] beginCommandBufferWithAllocator:a[i]];
+        [cb[i] useResidencySet:residency];
+        id<MTL4ComputeCommandEncoder> copy=[cb[i] computeCommandEncoder];
+        TCHECK(copy); orderedCompute(copy);
+        [copy copyFromBuffer:src sourceOffset:i*4 toBuffer:dst destinationOffset:i*4 size:4];
+        [copy endEncoding]; [cb[i] endCommandBuffer];
+        NSObject *token=[NSObject new]; weak[i]=token;
+        NSArray<G3PostAction> *actions=mode ? @[^BOOL{
+            atomic_fetch_add(&p->guest[i],1);
+            if (mode==3 && !i) {
+                dispatch_semaphore_signal(entered);
+                dispatch_semaphore_wait(resume,DISPATCH_TIME_FOREVER);
+            }
+            return mode!=1 || i!=0;
+        }] : @[];
+        TCHECK([t registerFence:i+1 actions:actions retirement:^{
+            unsigned result=token && ((uint32_t *)dst.contents)[i]==0xabc001+i ? 1 : 99;
+            atomic_fetch_add(&p->retired[i],result);
+        }]);
+    }
+    // The timeout is only a failsafe; assertions explicitly release both gates.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC),dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),^{
+        gate.signaledValue=2; dispatch_semaphore_signal(resume);
+    });
+    [q waitForEvent:gate value:1]; [q commit:&cb[0] count:1]; [q signalEvent:t.signal value:1];
+    [q waitForEvent:gate value:2]; [q commit:&cb[1] count:1]; [q signalEvent:t.signal value:2];
+    TCHECK(weak[0] && weak[1] && !atomic_load(&p->retired[0]) && !atomic_load(&p->retired[1]));
+    NSError *failure=[NSError errorWithDomain:@"retirement test" code:1 userInfo:nil];
+    if (mode==2) {
+        [t feedback:1 error:failure]; // failure does not prove the GPU finished
+        TCHECK(t.failed && !atomic_load(&p->retired[0]) && !atomic_load(&p->retired[1]));
+    }
+    gate.signaledValue=1;
+    if (mode==3) {
+        TCHECK(!dispatch_semaphore_wait(entered,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
+        [t fail:failure];
+        TCHECK(!atomic_load(&p->retired[0]) && !atomic_load(&p->retired[1]));
+        dispatch_semaphore_signal(resume);
+    }
+    for (unsigned n=0;n<2000;n++) {
+        if (atomic_load(&p->retired[0]) && ((mode>=1 && mode<=3) ? t.failed : t.done>=1)) break;
+        usleep(1000);
+    }
+    TCHECK(atomic_load(&p->retired[0])==1 && !atomic_load(&p->retired[1]) && weak[1]);
+    TCHECK(((uint32_t *)dst.contents)[0]==0xabc001 && ((uint32_t *)dst.contents)[1]==0);
+    TCHECK((mode>=1 && mode<=3) ? t.failed && t.done==0 : !t.failed && t.done==1);
+    TCHECK(atomic_load(&p->guest[0])==(mode==1 || mode==3 || mode==4) && !atomic_load(&p->guest[1]));
+    if (mode) [t feedback:1 error:failure]; // late and duplicate errors cannot retire twice
+    if (mode==4) TCHECK(t.failed && t.done==1);
+    gate.signaledValue=2;
+    for (unsigned n=0;n<2000 && !atomic_load(&p->retired[1]);n++) usleep(1000);
+    TCHECK(atomic_load(&p->retired[0])==1 && atomic_load(&p->retired[1])==1);
+    TCHECK(((uint32_t *)dst.contents)[1]==0xabc002 && !atomic_load(&p->guest[1]));
+    [t feedback:1 error:nil]; [t feedback:2 error:nil]; [t feedback:2 error:nil];
+    TCHECK(atomic_load(&p->retired[0])==1 && atomic_load(&p->retired[1])==1);
+    BOOL released=NO;
+    for (unsigned n=0;n<2000;n++) {
+        @autoreleasepool { released=!weak[0] && !weak[1]; }
+        if (released) break;
+        usleep(1000);
+    }
+    TCHECK(released);
+    printf("PASS timeline mode=%u: gated GPU data, one retirement each, failure ordering\n",mode);
+#undef TCHECK
+    return 0;
+}
+#endif
+
+int main(int argc,const char **argv) { @autoreleasepool {
+#ifdef G3_TIMELINE_ONLY
+    (void)argc; (void)argv;
+    id<MTLDevice> device=MTLCreateSystemDefaultDevice();
+    if (![device supportsFamily:MTLGPUFamilyMetal4]) return 77;
+    for (unsigned mode=0;mode<5;mode++) if (timelineCase(device,mode)) return 1;
+    return 0;
+#else
+    return argc==2 ? run(atoi(argv[1])!=0) : 2;
+#endif
+} }

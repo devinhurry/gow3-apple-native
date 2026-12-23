@@ -1,0 +1,255 @@
+# Mac Metal 4 texture usage experiment
+
+Local, independently disabled experiment based on main `af7384b` (plan-only
+child of `9e35026`). Full CUSA01740 on M2 mini. Do not publish the diagnostic
+app, game inputs, outputs, or generated shaders. iPhone behavior is unchanged.
+
+## Scope and mode controls
+
+| Mode | Behavior | Boundary |
+| --- | --- | --- |
+| `legacy` (A, default) | Existing descriptor usage | No policy change; game unchanged when no switch is set. |
+| `exact-color` (B) | Original aeb0f2d concept, narrower verified prerequisites | Only Apple5, private 2D/2DMSAA BGRA8 linear/sRGB 1×/2×, one mip/slice, exactly ShaderRead|RenderTarget plus baseline PFV. Other features keep existing usage. |
+| `adaptive` (C) | Same B eligibility plus live source/resolve epoch checks and a guarded usage-upgrade transaction for the supported private, single-sample view case | Current GNM geometry, sampling and resolve names only request the same BGRA layout when minimally allocated. A signed run can therefore produce no storage upgrades; a controlled private-array fixture forces and verifies the actual transaction. No legal scenario is added to game inputs. |
+
+Mac runner `--texture-usage legacy|exact-color|adaptive`, with mutually
+exclusive legacy alias `--exact-color-views` for B. Inherited overrides are
+cleared and the requested/actual mode, measured allocation counts, fallback
+reason and physical window association are logged. Only the instantiated
+resource descriptor proves mode selection; it does not prove implemented
+compression. Streamed counters do not add synchronous GPU waits.
+
+## Source and lifecycle mapping
+
+- [Exact slice and reference table](../packaging/ios/third_party/nxnative/README.md):
+  public `0c679a982d70d043a5d824ca625557f18e237d4c`,
+  `nvn_mtl.m` blob `f19bfd6843d5bbd4a2c655b294b784edf5336772`;
+  `nvn_owner.m` blob `b93d7c85bf5101f03b5c82c619749031c7049ba5`.
+  The 20-line format helper is copied verbatim; the tested exact pair and
+  same-format cases, including BC pairs, are queries, not a claim that BC
+  is optimized or that all formats can create an arbitrary Metal view.
+- `Screen.m::surface:` and `TextureUsage.h`: actual format, existing
+  dimensions, safe multiplication and host/guest sample count, storage,
+  depth, Apple5, usage; generation/physical validation stays with replay.
+  `Geometry.inc` accepts only the BGRA pair on primary/second before any
+  new encoder; ambiguous formats are errors, not color-space changes.
+  There is no cross-layout operation between primary/secondary binding.
+- `Material.inc` and `G3Screen::colorView`: existing sampler rules; the
+  adaptive resolve cache verifies the actual source object, render-write
+  epoch and existing physical registration. Loading is still ordered; a
+  snapshot used on an encoder is held even if a later texture is rebound.
+  The surface used as a mask then recreated at the same real VA obtains a
+  view of the previous object before removal; subsequent target creation
+  is separate, with the prior view pinned. No globally trusted lookup of
+  old pixels. Existing feedback copy, exposure, mirror and shader images
+  remain different paths. Swizzled derivatives are read-side only:
+  Metal removes RenderTarget from their returned `usage`.
+- `TextureUpgrade.h` and `SurfaceMap.h`: resolve actual parent and
+  directly parented sample/mip/slice/swizzle (nested compositions fail closed), preflight the entire replacement and legal
+  view; finish conflicting pass on the same queue before copying valid
+  private 2D/2D-array mip/slice content. The caller checks the existing
+  physical-index registration, content and mapping epoch around encoding;
+  the producer updates preflighted owned slots without growing the map,
+  invalidates derived resolves, and pins both generations/old views in
+  the copy flight until real GPU completion even when publication fails.
+  Recorded batches keep their own references. Existing device/resource
+  alias barriers, guest CPU reads, DMA, query/labels and completion order
+  remain in effect; no extra waiting on the hot draw path.
+- Do not unify separate partial-range overlaps by guest VA or object shape.
+  Never expand native texture types without validated size/layout. The
+  GNM cube, 3D/BC assets, depth/stencil X32, integer transfer, buffer/IOSurface,
+  GPU image write/atomic, client readback, VideoOut and display-ring
+  capabilities retain the previous paths. In particular, preserve the
+  1×1 shared exposure, VideoOut buffer transfer of exact integer bytes
+  and stale-content protections. No NVN packaged textures, sparse map,
+  zero initialization of unknown contents, or resolved-sample backfill.
+
+## Validation boundary
+
+A/B outputs are from a signed, same-binary replay with 720p default 2×,
+no generated frames, inputs and code fixed where measurable. The exact
+workload fixture is separate: both modes process the same 720p geometry,
+attachment A/Bs, post-sample, and repeated clear/load-store expectations,
+with per-sample and output equality checked before steady GPU timing.
+Existing 1×/2× legacy color fixture and forced private-array upgrade checks
+verify specific scenarios under Metal API Validation, not entire games.
+Changed adjacent pictures are not a cross-run equality check. A display
+drawable timestamp at 30 Hz is not proof of 60 Hz physical acceptance.
+
+Local evidence folder: `$BASE/mac-full/nxnative-texture-usage-20261223/`.
+The build and replay commands are `build-mac.zsh` and `replay.zsh`.
+Retained per-run `before/after` records are observational environmental
+notes, not proof about the cause of GPU or thermal drift.
+
+### Controlled Metal workload on the Mini
+
+The fixed workload uses the production `g3TextureUsageForSurface` decision.
+The real Metal 4 Apple5 GPU exercised 1280×720 1× and 2×, primary/secondary
+MRT, blended raster + repeated Load/Store, both linear/sRGB directions,
+MSAA resolve, and read-only swizzle using one binary/one offline metallib.
+Validation compared 3,686,400 raw words at 1× and 5,529,600 at 2× with no
+differences. The 2× per-sample pre-resolve comparison included 692,633
+pixels with unequal samples on each of the two attachments. The negative
+control replacing Load with Clear changes the results. The swizzle view
+has exactly its parent's usage minus RenderTarget; the root format/type,
+private storage, parent/subresource and 1×/2× scope are inspected.
+
+Eight warmups and 32 measured submissions per block, API Validation off
+during the timing. Native GPU feedback block medians (milliseconds):
+
+| Order | A1 / A2 | B1 / B2 (chronological B blocks) | B/A |
+| --- | --- | --- | ---: |
+| ABBA | 2.0547 / 2.0464 | 1.7120 / 1.7166 | 0.8360 |
+| BAAB | 2.0464 / 2.0449 | 1.7007 / 1.7241 | 0.8371 |
+
+This is about 16.3% less GPU time on the controlled workload; within-mode
+drift was at most 0.41% (A) and 1.38% (B). This is not game FPS or direct
+hardware bandwidth/compression telemetry. Hardware rationale:
+[Apple texture optimization](https://developer.apple.com/documentation/metal/optimizing-texture-data)
+and [Apple PixelFormatView](https://developer.apple.com/documentation/metal/mtltextureusage/pixelformatview).
+Reproduce using `tests/test_mac_texture_usage_workload.py build/check/bench --require-production-policy --out NEW_LOCAL_DIR`;
+raw fixture and signed-game evidence have separate checksums.
+
+### Signed 2× game A/B: 152, 153, 155, 164
+
+One app (`GOW3-Metal4-TextureUsage-20261224-000059.app`), play-test
+SHA256 `884c4c89bbdc33818f7a1b345a87f9f8f51d406eeed139df65f44d47eadf17a0`.
+Quiet windowed replay, full CUSA01740, 1280×720, original 2×, HUD off, no
+GPU sample/tracing/API Validation, no frame generation. Each retained arm
+has anchor 3101, exit 0, complete 660/660 changed adjacent VideoOuts, and
+roughly 30 Hz confirmed drawable callbacks on the same observed current
+display mode; the latter is not physical 60. Pilot 151 (other signed
+source; 56.429/s) is not included. Connection interrupted 154 early and
+156 did not reach game launch; their partial/attempt logs are retained
+separately. The reverse B→A pair after reconnection used the same verified
+app, and the isolated A control was still close to the first A.
+
+| Replay | Mode | Pixel changes/s | Slowest 60/s | GPU ms/output | Draws/output |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 152 | A | 55.967 | 47.751 | 16.335 | 1979.564 |
+| 153 | B | 58.658 | 52.049 | 14.450 | 1908.227 |
+| 155 | B | 58.592 | 55.057 | 14.585 | 1953.727 |
+| 164 | A | 56.406 | 48.776 | 16.294 | 1940.318 |
+
+Total different outputs / total time: **56.186→58.625/s (+4.34%)**.
+Median GPU feedback across each two-arm mode: **16.315→14.518 ms
+(−11.02%)**. B had about 1.48% fewer mean draws in aggregate. The first
+direction has 1 and the reverse direction 2 of 11 aligned 60-output
+windows close within 2% of both actual draw count and sum of PM4 words.
+These restricted comparisons are ~1.88 ms and ~2.01 ms lower GPU time in
+B respectively; words and draw counts do not attest identical guest
+command contents, identities, camera or actual texture bindings. Logs
+and pair-selection receipts are `quiet-ABBA.json` and `battle{152,153,155,164}`.
+B actual lowest usage allocations are visible in counters; legacy has
+zero such allocation and B has thousands, not an accidental stock fallback.
+Together with controlled fixture proof this is good evidence of B GPU
+benefit, not a claim stable 60 or delivered physical 60.
+
+### Signed 2× game B/C: 165–168
+
+Same signed SHA, scene anchor 3101, normal bounded termination, 660/660
+real image differences per arm. C was selected explicitly, with no
+fall-through, renderer error or unsupported-request rejection. Physical
+display setting remains 30 Hz.
+
+| Replay | Mode | Pixel changes/s | Slowest 60/s | GPU ms/output | Actual draws/output | Minimal allocations | Upgrades/copied bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 165 | B | 58.771 | 53.279 | 14.624 | 1923.782 | 7943 | 0 / 0 |
+| 166 | C | 58.512 | 52.796 | 14.573 | 1893.691 | 7945 | 0 / 0 |
+| 167 | C | 58.594 | 52.753 | 14.542 | 1913.136 | 7947 | 0 / 0 |
+| 168 | B | 58.451 | 52.448 | 14.569 | 1933.818 | 7947 | 0 / 0 |
+
+Combined **58.611 B / 58.553 C**, GPU 14.597/14.558 ms, while draw
+counts also differ. No meaningful game benefit of the additional C
+path beyond B was established. 0 real upgrades in both C replays is
+the intended finding, not evidence that the transaction is unimplemented.
+It is separately exercised by the forced private-array test. Keep C
+off; B is the stronger reversible candidate, but the shipping default
+remains legacy without sustained slow-window and physical-display
+acceptance. Real 2× render 60 and physical 60 are **not** achieved in
+this round.
+
+### Independent 1× replay and environment controls
+
+One game run per mode at 1×, same signed app, anchor 3101, 660/660
+different outputs, normal stop, HUD/generation off, confirmed output
+callbacks ~30 Hz. Do not combine these with the default 2× timings.
+
+| Run | Mode | Pixel changes/s | Slowest 60/s | GPU ms/output | Real upgrades |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 169 | A | 58.479 | 51.892 | 14.645 | 0 |
+| 170 | B | 59.084 | 55.357 | 13.704 | 0 |
+| 171 | C | 59.114 | 54.275 | 13.985 | 0 |
+
+This direction is consistent with B saving GPU time at 1×; it is not a
+balanced 1× significance result, stable 60 or evidence of C accelerating
+beyond B. 1× compatibility views are not an alternative default adopted
+to claim the frame-rate target.
+
+Same-mode pre-battle drift, auditing raw PM4 word counts and equal pass,
+draw and commit counts in the existing six prelude windows:
+A152/A164 3 matched windows, GPU medians 1.760/1.710 ms; B153/B155
+six 2.310/3.485 ms; B165/B168 five 1.610/1.640 ms; C166/C167 six
+1.605/2.310 ms. None of these limited checks attest identical PM4 contents or
+the reason for drift. Raw CPU/thermal/visible display info was kept before
+and after each replay; no system state was altered. Treat remaining
+scene/capture differences as conditions, not a standalone causal result.
+
+### Production-source validation
+
+The assembled Mac subset and new workload/parser checks ran **48 actual
+tests, 48 passed** (`test-mac-final-verified.log`), including real native
+Mac Metal API Validation, two sampling modes, the existing shader
+binding/material/transfer/range/presentation/dual-gate controls and
+publication without another submit. The individually compiled Mac
+`Screen.m` and `MetalReplay.m` also passed the same-source iPhoneOS ARM64
+SDK front-end check; there was no iPhone build or real device validation.
+
+C's private 2D-array experiment verifies 2 distinct slices × 3 mips
+plus a real held-GPU gate: seven failed setup/validation/encoding points
+publish nothing, normal rename retains both generations through feedback.
+After copying, overwrite only the new root and read it through a legal
+R32Uint cross-layout view in the same encoder as the unchanged old root.
+Both old and new actions produce the designed distinct byte patterns.
+Nested swizzle ancestry is intentionally refused rather than guessed.
+The real played title requested no view that used this storage migration.
+
+The quiet app was built from source tip `0bc3228` before the optional
+actual-pipeline diagnostic was added. The optional trace has its own
+signed binary and cannot be used to augment quiet frame-rate samples.
+When enabled its first sufficiently heavy 1280×720 2× BGRA color+depth
+pass using the actual `g3_3ea8243dc299f63d_2` arms only the *next* eight
+complete GNM jobs. Actual whole-encoder GPU intervals, attachment
+roles/subresources/usage, real PSO-group sequence, normalized draw
+parameters and bounded real binding-byte fingerprints are captured.
+The trace does not copy GPU texture pixels and must report any
+sampled-resource content it cannot match. Overflow, unmatched paths and
+different command groups are rejected rather than treated as exact.
+
+### Actual-PSO diagnostic closure (separate signed binary)
+
+172 A and 173 B used signed diagnostic
+`GOW3-Metal4-TextureUsage-Diagnostic-20261224-002122.app`, executable
+SHA `1f2134bada83a83d19598c286a367f64dc47f6a18e983b0e5ff5d97a4930896f`
+as recorded in `diagnostic.sha256`. Both actual-mode runs completed cleanly
+at battle anchor 3101. The real heavy-pipeline trigger armed jobs
+4252–4259 for A, 4242–4249 for B, captured respectively 24/25 color+depth
+encoders and 532/503 ordered spans. The first c0 on each used the actual
+1280×720 2× sRGB layout, load/store and root/view: A usage 21, B usage 5.
+
+The relative job/encoder comparison overlapped 15 encoders, **0 exact**.
+All 15 differed in ordered actual PSO/input summaries and did not attest
+the GPU texture content; 11 also had bounded-byte omissions, and 7
+differed in draw count/cut/segment. This is direct evidence of the intended
+native allocation policy, not independent proof of equal game workload,
+causal shader savings or hardware compression. A whole encoder interval
+is never labeled the cost of a single shader. Evidence is
+`diagnostic-passes.json`, `battle{172,173}/play.log` and both app hash files.
+
+**Final decision**: B produced a reproducible fixed-workload GPU reduction
+and improved same-binary 2× game A/B observations, but the slow segments
+and actual physical 60-Hz acceptance did not pass. Keep B opt-in. C has an
+independently verified conservative storage transaction, no real in-title
+usage expansion in this scene and no benefit over B; keep C opt-in and
+prefer the simpler B for the next full-quality validation. Production
+default remains A. No experiment was merged, pushed or distributed.

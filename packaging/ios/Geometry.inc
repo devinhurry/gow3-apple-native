@@ -298,7 +298,11 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base
-           cached:(G3Range *)block {
+           cached:(G3Range *)block
+#if TARGET_OS_OSX
+           probe:(G3TextureDrawProbe *)probe
+#endif
+{
     G3_PHASE_SCOPE(bindTiming,GTBind);
     G3_PHASE_COUNT(GPBind,1);
     NSData *data=plan[0];
@@ -373,6 +377,12 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         }
         if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
         byteCount[i]=size;
+#if TARGET_OS_OSX
+        if (probe) {
+            if (!(unsafeSlots&(1u<<i))) g3TextureProbeBytes(probe,buffers[i].contents,size);
+            else ++probe->omitted;
+        }
+#endif
         sizes[1+i]=size;
         // gcn_recompiler.h gcn_push_data::buf_sizes begins at byte 56.
         if (stage->nativePS) words[14+i]=(uint32_t)size;
@@ -384,6 +394,15 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         NSUInteger index=op->index;
         if (op->type==MTLBindingTypeTexture && index<stage->images && op->access==MTLBindingAccessReadOnly) {
             const uint32_t *t=stage->descriptors+stage->imageAt[index];
+#if TARGET_OS_OSX
+            if (probe) {
+                uint32_t normalized[8];
+                memcpy(normalized,t,sizeof(normalized));
+                normalized[0]=0; normalized[1]&=~63u; // no guest VA in the comparison
+                g3TextureProbeBytes(probe,normalized,sizeof(normalized));
+                ++probe->images; // GPU pixels were not read or attested
+            }
+#endif
             id<MTLTexture> texture=[self material:t];
             if (base && (texture.parentTexture ?: texture)==base) {
                 texture=[self readableCopy:texture];
@@ -413,6 +432,9 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             continue;
         }
         if (op->type==MTLBindingTypeSampler && index<stage->samplers) {
+#if TARGET_OS_OSX
+            if (probe) g3TextureProbeBytes(probe,stage->descriptors+stage->samplerAt[index],4*sizeof(uint32_t));
+#endif
             id<MTLSamplerState> sampler=[self materialSampler:stage->descriptors+stage->samplerAt[index]];
             if (!sampler) return g3BindError(stage,__LINE__,index);
             if (g3TableImage(table,index,sampler.gpuResourceID,YES,sampler)) [objects addObject:sampler];
@@ -477,8 +499,16 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     _pass=nil;
     [_replay breakPass:reason draws:batch.draws];
     if (batch.depth) g3EndDepth(batch.encoder,!batch->stencilOnly,batch.stencil || batch->cleared,!batch->cleared,batch->discardDepth);
+#if TARGET_OS_OSX
+    if (_textureUsageTrace)
+        g3TextureProbeEnd(batch.encoder,reason,batch.draws,batch->discardDepth);
+#endif
     g3ProfileEnd(batch.encoder,batch.draws,'R');
     [batch.encoder endEncoding];
+    [self noteColorWrite:batch.base address:batch->colorAddress];
+    [self noteColorWrite:batch.secondary address:batch->secondAddress];
+    if (!batch->discardDepth && !batch->stencilOnly)
+        [self noteColorWrite:batch.depth address:batch->depthAddress];
 
     // A query can span multiple passes or submissions. Add only the tail
     // not already attached to a ZPASS event in this encoder.
@@ -502,8 +532,11 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 
 // Start a new encoder if binding the next draw will first require a
 // multisample resolve. The resolve cannot be nested in a render encoder.
-static BOOL g3NeedsResolve(G3Stage *stage,NSDictionary<NSNumber *,id<MTLTexture>> *resolved,
+static BOOL g3NeedsResolve(G3Screen *screen,G3Stage *stage,NSDictionary<NSNumber *,id<MTLTexture>> *resolved,
                            NSSet<NSNumber *> *singleSurfaces) {
+#if !TARGET_OS_OSX
+    (void)screen;
+#endif
     for (unsigned i=0;i<stage->images;i++) {
         const uint32_t *t=stage->descriptors+stage->imageAt[i];
         if ((t[3]>>28)!=14) continue;
@@ -514,6 +547,9 @@ static BOOL g3NeedsResolve(G3Stage *stage,NSDictionary<NSNumber *,id<MTLTexture>
         if (singleSurfaces && [singleSurfaces containsObject:@(address)]) continue;
         MTLPixelFormat format=((t[1]>>26)&15)==9 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
         if (resolved[@(address)].pixelFormat!=format) return YES;
+#if TARGET_OS_OSX
+        if (![screen resolvedInputValid:address]) return YES;
+#endif
     }
     return NO;
 }
@@ -670,20 +706,33 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
              base.height<draw->height) && slot==16 && !(c[0x1e0]&(1u<<30))) base=[self surface:draw];
         if (!base || base.sampleCount!=samples || base.width<draw->width || base.height<draw->height) return g3DrawError(draw,__LINE__);
         format=draw->format==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
-        target=base.pixelFormat==format ? base :
-            (_pass.base==base && _pass.format==format ? _pass.targetView : [base newTextureViewWithPixelFormat:format]);
+        if (![self validColorSource:base address:draw->address]) {
+            NSLog(@"Metal 4 rejected a stale primary color attachment");
+            return g3DrawError(draw,__LINE__);
+        }
+        // All GNM geometry formats accepted here are from the BGRA layout
+        // pair. No PFV upgrade can occur between primary and secondary binds.
+        target=base.pixelFormat==format ? base : (_pass.base==base && _pass.format==format
+            ? _pass.targetView : [self colorView:base address:draw->address format:format swizzle:NO]);
         if (!target) return g3DrawError(draw,__LINE__);
     }
     id<MTLTexture> second=nil;
     if (mask&0xf0) {
         uintptr_t address=(uintptr_t)c[0x327]<<8;
-        [_resolved removeObjectForKey:@(address)];
+#if TARGET_OS_OSX
+        if (_textureUsageMode!=G3TextureAdaptive)
+#endif
+            [self invalidateColorResolveAt:address];
         id<MTLTexture> other=G3_SURFACE_GET(address);
         if (!other || other.width!=target.width || other.height!=target.height || other.sampleCount!=target.sampleCount ||
             (c[0x32b]!=0x28828 && c[0x32b]!=0x28e28)) return g3DrawError(draw,__LINE__);
         MTLPixelFormat pf=c[0x32b]==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
-        second=pf==other.pixelFormat ? other :
-            (_pass.secondary==other && _pass.format2==pf ? _pass.secondView : [other newTextureViewWithPixelFormat:pf]);
+        if (![self validColorSource:other address:address]) {
+            NSLog(@"Metal 4 rejected a stale secondary color attachment");
+            return g3DrawError(draw,__LINE__);
+        }
+        second=pf==other.pixelFormat ? other : (_pass.secondary==other && _pass.format2==pf
+            ? _pass.secondView : [self colorView:other address:address format:pf swizzle:NO]);
         if (!second) return g3DrawError(draw,__LINE__);
     }
     id<MTLTexture> depth=nil;
@@ -691,6 +740,7 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
     if (control&3) {
         depth=G3_SURFACE_GET((uintptr_t)c[0x14]<<8);
         if (!depth || depth.pixelFormat!=MTLPixelFormatDepth32Float_Stencil8 ||
+            ![_replay valid:@((uintptr_t)c[0x14]<<8)] ||
             depth.width<draw->width || depth.height<draw->height ||
             (color && (depth.width!=target.width || depth.height!=target.height || depth.sampleCount!=target.sampleCount))) return g3DrawError(draw,__LINE__);
         uint32_t bits[]={control,stencil ? c[0x10b] : 0,stencil ? c[0x10c] : 0,stencil ? c[0x10d] : 0};
@@ -731,8 +781,8 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
         // The only fixed per-draw storage is the visibility query array.
         else if (_pass.visibility && _pass.draws>=_pass->visibilityCount) reason=G3Capacity;
         else if (!!draw->samples_passed!=!!_pass.visibility) reason=G3Query;
-        else if (feedback || g3NeedsResolve(&vertex,_resolved,_twoSampleSurfaces) ||
-                 g3NeedsResolve(&fragment,_resolved,_twoSampleSurfaces)) reason=G3Hazard;
+        else if (feedback || g3NeedsResolve(self,&vertex,_resolved,_twoSampleSurfaces) ||
+                 g3NeedsResolve(self,&fragment,_resolved,_twoSampleSurfaces)) reason=G3Hazard;
         if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,__LINE__);
     }
     unsigned splits=0;
@@ -769,6 +819,9 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
         batch.set=_replay.residency;
         batch.base=base;
         batch.secondary=secondary;
+        batch->colorAddress=slot==16 ? draw->address : 0;
+        batch->secondAddress=(uintptr_t)c[0x327]<<8;
+        batch->depthAddress=(uintptr_t)c[0x14]<<8;
         batch.targetView=target;
         batch.secondView=second;
         batch.depth=depth;
@@ -831,6 +884,18 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
                       .format=(uint32_t)format,.second=(uint32_t)second.pixelFormat,.samples=(uint32_t)samples,
                       .blend=c[0x1e0],.blend2=c[0x1e1],.mask=mask};
     uint64_t streamAddress[12];
+#if TARGET_OS_OSX
+    G3TextureDrawProbe storage={0};
+    G3TextureDrawProbe *probe=_textureUsageTrace && g3TextureProbeWindow() &&
+        target.width==1280 && target.height==720 && samples==2 && depth ? &storage : NULL;
+    if (probe) {
+        const uint32_t parameters[]={draw->index_count,draw->index_size,draw->instances,draw->strip,
+            offsets.vertex,offsets.instance,control,c[0x10b],c[0x10c],c[0x10d],c[0x31e]};
+        g3TextureProbeBytes(probe,parameters,sizeof(parameters));
+        g3TextureProbeBytes(probe,vp,sizeof(vp));
+        if (ib.contents) g3TextureProbeBytes(probe,ib.contents,length);
+    }
+#endif
     for (unsigned i=0;i<vertex.attributeCount;i++) {
         const uint32_t *a=vertex.attributes[i];
         uintptr_t address=g3Address(a);
@@ -847,9 +912,15 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
         G3Range data=[self stream:address bytes:(maxIndex+1)*stride];
         if (!data.contents) return g3DrawError(draw,__LINE__);
         streamAddress[i]=data.gpuAddress;
+#if TARGET_OS_OSX
+        if (probe) g3TextureProbeBytes(probe,data.contents,data.length);
+#endif
         key.type[i]=(uint32_t)type;
         key.stride[i]=stride;
     }
+#if TARGET_OS_OSX
+    if (probe) probe->key=nvn_hm_hash(&key,sizeof(key));
+#endif
     id<MTLRenderPipelineState> pipeline=(__bridge id)nvn_hm_get(&_drawPipelines,&key);
     if (pipeline) G3_PHASE_COUNT(GPPsoLocalHit,1);
     if (!pipeline) {
@@ -910,8 +981,16 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
 #if TARGET_OS_IOS
     g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,0,UINT_MAX,-1,-1};
 #endif
-    BOOL vertexBound=[self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]];
-    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]];
+    BOOL vertexBound=[self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]
+#if TARGET_OS_OSX
+        probe:probe
+#endif
+    ];
+    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]
+#if TARGET_OS_OSX
+        probe:probe
+#endif
+    ];
     if (!fragmentBound) {
 #if TARGET_OS_IOS
         uint64_t program=vertexBound ? draw->ps : draw->vs;
@@ -1000,6 +1079,14 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
             baseVertex:(int32_t)offsets.vertex baseInstance:offsets.instance];
     else [encoder drawPrimitives:primitive vertexStart:offsets.vertex vertexCount:draw->index_count
                     instanceCount:draw->instances baseInstance:offsets.instance];
+#if TARGET_OS_OSX
+    if (probe) g3TextureProbeDraw(encoder,*probe,draw->ps);
+    if (_textureUsageTrace && batch.draws>=120 && draw->ps==0x3ea8243dc299f63dULL &&
+        target.width==1280 && target.height==720 && samples==2 && depth &&
+        target.pixelFormat==MTLPixelFormatBGRA8Unorm_sRGB &&
+        [(_variants[fs->name[0]] ?: fs->name[0]) isEqualToString:@"g3_3ea8243dc299f63d_2"])
+        g3TextureProbeArm();
+#endif
 #ifdef G3_IOS_FIRST_BATTLE
     if (fragmentVariant==2) [_replay markBattleCalibrationDraw:YES];
 #endif

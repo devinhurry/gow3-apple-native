@@ -29,3 +29,11 @@ static inline void g3SurfaceMapPut(G3SurfaceMap *map,uintptr_t address,id<MTLTex
     void *old=texture ? nvn_hm_put(map,&address,(__bridge_retained void *)texture) : nvn_hm_del(map,&address);
     if (old) CFRelease(old);
 }
+
+// Source adapted from nxnative own_rename_locked: publishing a preflighted
+// existing slot must not insert, rehash, allocate, or walk a changing map.
+static inline void g3SurfaceMapReplaceSlot(G3SurfaceMap *map,uint32_t index,id<MTLTexture> replacement) {
+    void *old=map->vals[index];
+    map->vals[index]=(__bridge_retained void *)replacement;
+    CFRelease(old);
+}

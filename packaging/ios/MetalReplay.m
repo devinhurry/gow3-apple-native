@@ -74,11 +74,11 @@ enum { G3QueryBatchMax=64 };
     // and buffers. Overflow and remapping force a conservative wait.
     G3VisibilitySpans querySpans;
     G3QueryBatch *pendingQueries;
+#endif
     G3Span writes[32];
     unsigned writeCount;
     uint64_t mapping;
     BOOL untracked, usesVA;
-#endif
 }
 @property(nonatomic,strong) id<MTL4CommandAllocator> allocator;
 @property(nonatomic,strong) id<MTL4CommandBuffer> commands;
@@ -101,6 +101,7 @@ extern uint64_t runtime_memory_metal_generation(void);
     G3Span span;
     uint64_t generation;
     id<MTLTexture> __strong sampled;
+    id __strong textureOwner; // logical storage metadata, never a GPU texture
     uint64_t last_ns, alloc_bytes;
 }
 @end
@@ -130,7 +131,51 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     return 1;
 }
 
+// Sample the physical mapping on a stable epoch. The translator waits
+// behind a writer on an uncached lookup; retry benign unrelated activity.
+// A fragmented/invalid mapping and sustained churn both fail closed.
+static BOOL g3StableResourceWindow(uintptr_t address,uint64_t bytes,uint64_t *lo,uint64_t *capacity,uint64_t *epoch) {
+    if (!bytes) return NO;
+    for (unsigned n=0;n<8;++n) {
+        uint64_t before=runtime_memory_metal_generation();
+        int mapped=runtime_memory_metal_window(address,bytes,lo,capacity);
+        if ((before&1) || runtime_memory_metal_generation()!=before) continue;
+        if (mapped<0 || *lo>*capacity || bytes>*capacity-*lo) return NO;
+        *epoch=before;
+        return YES;
+    }
+    return NO;
+}
+
+// Timeline actions run strictly in order (including an inline action when the
+// queue is idle). Only that owner publishes, and only the PM4 worker consumes.
+// Never touch the producer's range index from a feedback or event callback.
+// Keep this object independent of Replay so a deferred action cannot retain it.
+enum { G3PostedCapacity=256 };
+typedef struct { uint64_t lo,bytes; } G3PostedRange;
+@interface G3PostedWrites : NSObject {
+@public
+    _Atomic uint64_t head,tail;
+    _Atomic bool overflow;
+    G3PostedRange ring[G3PostedCapacity];
+}
+@end
+@implementation G3PostedWrites
+@end
+
+static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
+    uint64_t head=atomic_load_explicit(&q->head,memory_order_relaxed);
+    if (head-atomic_load_explicit(&q->tail,memory_order_acquire)==G3PostedCapacity) {
+        atomic_store_explicit(&q->overflow,true,memory_order_release);
+        return;
+    }
+    q->ring[head%G3PostedCapacity]=(G3PostedRange){lo,bytes};
+    atomic_store_explicit(&q->head,head+1,memory_order_release);
+}
+
 @implementation G3MetalReplay {
+    G3PostedWrites *_postedWrites;
+    uint64_t _lastLabelFence;
     G3Occlusion *_occlusion;
 #if TARGET_OS_OSX
     // nxnative nvn_mtl.m:178,3337-3343. Keep the pool on its own
@@ -194,6 +239,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     if (!_timeline) return nil;
     nvn_hm_init(&_windows,sizeof(uint64_t));
     _regions=[NSMutableDictionary dictionary];
+    _postedWrites=[G3PostedWrites new];
 #if TARGET_OS_IOS
     _profile=g3_mobile_env_flag("G3_METAL_STATS");
 #else
@@ -212,7 +258,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     if (!_arena.resident) return nil;
     _visibilityPool.device=device;
     _visibilityPool.resident=_arena.resident;
-    if (getenv("DM_NVN_GPUPROF") && !g3ProfileDevice) {
+    if ((getenv("DM_NVN_GPUPROF") || getenv("G3_TEXTURE_USAGE_TRACE")) && !g3ProfileDevice) {
         g3ProfileDevice=device;
         g_ev=_timeline.signal;
         g_cur_frame=1;
@@ -330,13 +376,12 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     if (_profile && _timeline.done<f.fence) ++_waitSlot;
     if (f.fence!=_retired+1 || ![self waitFor:f.fence error:error]) return NO;
     // Payload retirement already completed before the published done value.
-#if TARGET_OS_OSX
-    // A later submission can share this allocator. Only the allocator
-    // selector may reset it after the *last* borrower has completed.
     for (unsigned i=0;i<f->writeCount;i++) g3IndexUpdate(&_index,&f->writes[i],0);
     f->writeCount=0;
     f->mapping=0;
     f->untracked=f->usesVA=NO;
+#if TARGET_OS_OSX
+    // A later submission may still share this allocator.
     f.allocator=nil;
     _slots[_retired%_flightCapacity]=nil;
     if (_freeFlights.count<4) [_freeFlights addObject:f];
@@ -440,7 +485,6 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     [_active.post addObject:[action copy]];
 }
 
-#if TARGET_OS_OSX
 - (void)pendingWrite:(uint64_t)lo bytes:(NSUInteger)length flight:(G3Flight *)f {
     if (f->writeCount==sizeof(f->writes)/sizeof(*f->writes)) { f->untracked=YES; return; }
     G3Span *span=&f->writes[f->writeCount];
@@ -450,9 +494,23 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 }
 - (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason
     write:(uintptr_t)address bytes:(NSUInteger)bytes error:(NSError **)error {
+    if (!bytes) return [self afterGPU:action defer:defer reason:reason error:error];
+    G3PostedWrites *published=_postedWrites;
     uint64_t gen=runtime_memory_metal_generation();
-    if (![self afterGPU:action defer:defer reason:reason error:error]) return NO;
-    if (!bytes) return YES;
+    G3PostAction publish=^BOOL {
+        // Labels follow the guest VA at publication, even if the game
+        // remapped it after submission. Never invalidate the scheduling VA
+        // as a substitute for the actual physical destination.
+        uint64_t lo=0,capacity,epoch;
+        BOOL mapped=g3StableResourceWindow(address,bytes,&lo,&capacity,&epoch);
+        if (!action()) return NO;
+        if (!mapped || epoch!=runtime_memory_metal_generation())
+            postWrittenRange(published,0,0); // unknown backing, including a split write
+        else
+            postWrittenRange(published,lo,bytes);
+        return YES;
+    };
+    if (![self afterGPU:publish defer:defer reason:reason error:error]) return NO;
     // The CP is serial. An appended action can already be fully published.
     // Label writes follow their guest VA at publication; a mapping change
     // after scheduling must therefore invalidate a previously negative hit.
@@ -469,10 +527,17 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     }
     f->mapping=gen;
     f->usesVA=YES;
+    // Do not let already registered aliases be read between the label's
+    // CPU store and publication of its completion. Only overlapping entries
+    // need a fence check on the fast path. A later remap is handled above.
+    _lastLabelFence=sequence;
+    g3IndexVisit(&_index,lo,bytes,^(G3Span *r) {
+        if (r->kind==G3TargetRange || r->kind==G3ImageRange)
+            r->pendingLabel=sequence;
+    });
     [self pendingWrite:lo bytes:bytes flight:f];
     return YES;
 }
-#endif
 
 - (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason error:(NSError **)error {
 #if TARGET_OS_OSX
@@ -622,7 +687,6 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
             [residency commit];
             [objects removeAllObjects];
         }]) return NO;
-        if (f.post.count) [timeline notifyOnSignal:sequence];
         [f.post removeAllObjects];
 #if TARGET_OS_OSX
         g3Arena=&_arena;
@@ -784,20 +848,21 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     [_regions removeObjectForKey:key];
 }
 
-// Sample the physical mapping on a stable epoch. The translator waits
-// behind a writer on an uncached lookup; retry benign unrelated activity.
-// A fragmented/invalid mapping and sustained churn both fail closed.
-static BOOL g3StableResourceWindow(uintptr_t address,uint64_t bytes,uint64_t *lo,uint64_t *capacity,uint64_t *epoch) {
-    if (!bytes) return NO;
-    for (unsigned n=0;n<8;++n) {
-        uint64_t before=runtime_memory_metal_generation();
-        int mapped=runtime_memory_metal_window(address,bytes,lo,capacity);
-        if ((before&1) || runtime_memory_metal_generation()!=before) continue;
-        if (mapped<0 || *lo>*capacity || bytes>*capacity-*lo) return NO;
-        *epoch=before;
-        return YES;
+// Called before checking a cached generation and before installing a new
+// one. A completed label must not invalidate an allocation created afterwards.
+- (void)consumePostedWrites {
+    G3PostedWrites *q=_postedWrites;
+    uint64_t tail=atomic_load_explicit(&q->tail,memory_order_relaxed);
+    uint64_t head=atomic_load_explicit(&q->head,memory_order_acquire);
+    if (head==tail && !atomic_load_explicit(&q->overflow,memory_order_acquire)) return;
+    BOOL all=atomic_exchange_explicit(&q->overflow,false,memory_order_acq_rel);
+    while (tail<head) {
+        G3PostedRange range=q->ring[tail++%G3PostedCapacity];
+        if (!range.bytes) all=YES;
+        if (!all) [self invalidatePhysical:range.lo bytes:range.bytes];
     }
-    return NO;
+    if (all) for (G3Region *region in _regions.allValues) ++region->span.version;
+    atomic_store_explicit(&q->tail,tail,memory_order_release);
 }
 
 // Stage the new physical registration before replacing a live owner.
@@ -807,6 +872,7 @@ static BOOL g3StableResourceWindow(uintptr_t address,uint64_t bytes,uint64_t *lo
 }
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes expectedEpoch:(uint64_t)expected {
     if (!key) return NO;
+    [self consumePostedWrites];
     for (unsigned n=0;n<3;++n) {
         uint64_t lo,capacity,epoch;
         if (!g3StableResourceWindow(address,bytes,&lo,&capacity,&epoch) ||
@@ -815,6 +881,12 @@ static BOOL g3StableResourceWindow(uintptr_t address,uint64_t bytes,uint64_t *lo
         G3Region *r=[G3Region new];
         r->generation=epoch;
         r->span=(G3Span){.lo=lo,.hi=lo+bytes,.guest=address,.kind=kind,.lastRead=_issued+1};
+        if (_lastLabelFence && _lastLabelFence>_timeline.done) {
+            g3IndexVisit(&_index,lo,bytes,^(G3Span *s) {
+                if (s->kind==G3WritebackRange && s->lastWrite>r->span.pendingLabel)
+                    r->span.pendingLabel=s->lastWrite;
+            });
+        }
         if (!g3IndexUpdate(&_index,&r->span,1)) return NO;
         if (runtime_memory_metal_generation()!=epoch) {
             g3IndexUpdate(&_index,&r->span,0);
@@ -829,6 +901,12 @@ static BOOL g3StableResourceWindow(uintptr_t address,uint64_t bytes,uint64_t *lo
 - (BOOL)valid:(id)key { return [self validRegion:_regions[key]]; }
 - (BOOL)validRegion:(G3Region *)r {
     if (!r || r->span.version) return NO;
+    if (r->span.pendingLabel) {
+        if (r->span.pendingLabel>_timeline.done) return NO;
+        r->span.pendingLabel=0;
+    }
+    [self consumePostedWrites];
+    if (r->span.version) return NO;
     uint64_t epoch=runtime_memory_metal_generation();
     if (r->generation!=epoch || (epoch&1)) {
         uint64_t lo,capacity;
@@ -839,6 +917,66 @@ static BOOL g3StableResourceWindow(uintptr_t address,uint64_t bytes,uint64_t *lo
     r->span.lastRead=_issued+1;
     return YES;
 }
+- (BOOL)registerTextureTarget:(uintptr_t)address bytes:(NSUInteger)bytes owner:(id)owner {
+    NSNumber *key=@(address);
+    if (![self track:key kind:G3TargetRange address:address bytes:bytes]) return NO;
+    G3Region *r=_regions[key];
+    r->textureOwner=owner;
+    return YES;
+}
+
+- (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner {
+    G3Region *r=_regions[@(address)];
+    return r && r->span.kind==G3TargetRange && r->textureOwner==owner && [self validRegion:r];
+}
+
+- (void)storedTextureTarget:(uintptr_t)address owner:(id)owner {
+    G3Region *source=_regions[@(address)];
+    if (!source || source->span.kind!=G3TargetRange || source->textureOwner!=owner) return;
+    // Store belongs to the physical allocation captured at encode time. An
+    // unrelated mapping update cannot cancel this write or move it to a new
+    // VA backing. Revalidate the mapping separately before the next lookup.
+    uint64_t sequence=_issued+!!_active;
+    source->span.lastWrite=sequence;
+    g3IndexVisit(&_index,source->span.lo,source->span.hi-source->span.lo,^(G3Span *s) {
+        if (s==&source->span || s->kind==G3WritebackRange || s->kind==G3BufferRange) return;
+        // An exact same-root name shares the pixels. Partial ranges or an
+        // unrelated GPU texture never adopt this name and must refresh.
+        if (s->kind==G3TargetRange && s->lo==source->span.lo && s->hi==source->span.hi) {
+            G3Region *peer=self->_regions[@(s->guest)];
+            if (owner && peer && &peer->span==s && peer->textureOwner==owner) {
+                s->lastWrite=sequence;
+                return;
+            }
+        }
+        s->lastWrite=sequence;
+        ++s->version;
+    });
+}
+
+#if TARGET_OS_OSX
+// A candidate storage rename consults the existing physical registration,
+// not just a virtual address or the Metal resource ID. Strict fail-closed
+// on remaps or writes; do not mutate the content epoch for a storage copy.
+- (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
+    [self consumePostedWrites];
+    G3Region *r=_regions[@(address)];
+    if (!r || r->span.kind!=G3TargetRange || r->span.version) return NO;
+    uint64_t generation,lo,capacity;
+    if (!g3StableResourceWindow(address,r->span.hi-r->span.lo,&lo,&capacity,&generation) || lo!=r->span.lo)
+        return NO;
+    __block BOOL pending=NO;
+    const uint64_t done=_timeline.done;
+    g3IndexVisit(&_index,lo,r->span.hi-lo,^(G3Span *s) {
+        if (s->kind==G3WritebackRange && s->lastWrite>done) pending=YES;
+    });
+    if (pending || runtime_memory_metal_generation()!=generation) return NO;
+    *stamp=(G3TextureTargetStamp){lo,r->span.hi,generation,r->span.version,r->span.lastWrite};
+    return YES;
+}
+
+#endif
+
 // The GNM encoder is the only owner of _regions. Track the uploaded copy
 // in the same physical index as DMA and surface aliases. This keeps the
 // invalidation check and the cache hit down to one dictionary lookup.
@@ -910,6 +1048,7 @@ static BOOL g3StableResourceWindow(uintptr_t address,uint64_t bytes,uint64_t *lo
     if (_profile) _evicted+=n;
 }
 - (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes {
+    [self consumePostedWrites];
     uint64_t lo,capacity;
     if (runtime_memory_metal_window(address,bytes,&lo,&capacity)<0) return NO;
     __block BOOL current=YES;
@@ -919,12 +1058,16 @@ static BOOL g3StableResourceWindow(uintptr_t address,uint64_t bytes,uint64_t *lo
     return current;
 }
 - (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes {
-    uint64_t lo,capacity,sequence=_issued+!!_active;
+    uint64_t lo,capacity;
     if (runtime_memory_metal_window(address,bytes,&lo,&capacity)<0) {
         // Fragmented CPU mappings have no single physical interval.
         for (G3Region *r in _regions.allValues) r->span.version++;
         return;
     }
+    [self invalidatePhysical:lo bytes:bytes];
+}
+- (void)invalidatePhysical:(uint64_t)lo bytes:(uint64_t)bytes {
+    uint64_t sequence=_issued+!!_active;
     g3IndexVisit(&_index,lo,bytes,^(G3Span *r) {
         if (r->kind==G3WritebackRange) return;
         r->lastWrite=sequence;

@@ -215,7 +215,7 @@ static BOOL checkCachedMaterial(G3RecordCase *c,id<MTLDevice> device,NSMutableDa
         [tex replaceRegion:MTLRegionMake2D(0,0,side,side) mipmapLevel:mip slice:layer
                  withBytes:words bytesPerRow:side*4 bytesPerImage:side*side*4];
     }
-    [c.replay cacheSampled:tex key:key address:0x100000 bytes:4096];
+    CHECK([c.replay cacheSampled:tex key:key address:0x100000 bytes:4096 generation:runtime_memory_metal_generation()]);
     CHECK([c.replay sampled:key]==tex && [c.replay submit:YES error:&error]);
     for (unsigned layer=0;layer<2;layer++) for (unsigned mip=0;mip<4;mip++) {
         unsigned side=8>>mip;

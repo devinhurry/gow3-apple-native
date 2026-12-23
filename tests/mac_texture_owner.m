@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import <Metal/Metal.h>
+#import <objc/runtime.h>
+#import "MetalReplay.h"
+#import "SurfaceMap.h"
+#import "TextureUsage.h"
+#import "TextureUpgrade.h"
+#import "TextureOwnerState.h"
+#import "Bootstrap.h"
+#import "PassPlanner.h"
+#import "OwnerHelpers.inc"
+#include <string.h>
+#include <time.h>
+
+static uintptr_t remap=0x100;
+static uintptr_t aliasShift;
+static uint64_t generation=2;
+static BOOL failMapping, movingMapping;
+static unsigned finishMappingOnRead;
+static uint8_t physicalBytes[1u<<16];
+unsigned gow3_ios_slot(uintptr_t address) { (void)address; return 16; }
+uint64_t runtime_memory_metal_generation(void) { return generation; }
+int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physical,uint64_t *capacity) {
+    if (movingMapping) generation+=2;
+    if (finishMappingOnRead && !--finishMappingOnRead) ++generation;
+    if (failMapping || !bytes || address<0x1000 || address>0x3000) return -1;
+    *physical=address<0x2000 ? remap+address-0x1000 : remap+aliasShift+address-0x2000;
+    *capacity=1<<20;
+    return 0;
+}
+
+// These virtual addresses deliberately alias the same byte array. The
+// extracted production publisher writes through this mapping; no test-side
+// texture invalidation is performed when its deferred action completes.
+int runtime_memory_write_backing(uintptr_t address,const void *bytes,uint64_t length) {
+    uint64_t physical,capacity;
+    if (!bytes || runtime_memory_metal_window(address,length,&physical,&capacity)<0 ||
+        physical>sizeof(physicalBytes) || length>sizeof(physicalBytes)-physical) return 0;
+    memcpy(physicalBytes+physical,bytes,(size_t)length);
+    return 1;
+}
+void g3_submit_failed(void) { abort(); }
+void gow3_ios_post_stop(const char *reason) { fprintf(stderr,"unexpected stop: %s\n",reason); abort(); }
+void gow3_ios_eop(void) { abort(); }
+uint64_t runtime_read_tsc(void) { abort(); }
+uint64_t runtime_tsc_frequency(void) { abort(); }
+#include "OwnerPublish.inc"
+
+#define G3_SURFACE_GET(a) g3SurfaceMapGet(&_surfaceMap,(a))
+#define G3_SURFACE_PUT(a,t) g3SurfaceMapPut(&_surfaceMap,(a),(t))
+#define G3_SURFACE_REMOVE(a) G3_SURFACE_PUT(a,nil)
+#define G3_SURFACE_COUNT (_surfaceMap.n)
+#define CHECK(x) do { if (!(x)) { fprintf(stderr,"owner invariant line %d: %s\n",__LINE__,#x); return NO; } } while (0)
+
+@interface OwnerFixture : NSObject {
+    id<MTLDevice> _device;
+    G3MetalReplay *_replay;
+    G3SurfaceMap _surfaceMap;
+    G3TextureUsageMode _textureUsageMode;
+    BOOL _textureApple5,_textureUsageTrace,_traceFetch,_singleSample,_strictWaits,_pendingDepth;
+    uint64_t _textureAllocated,_textureMinimal,_textureReused,_textureUpgrades,_textureUpgradeBytes,_textureUpgradeAliases,_textureUpgradeRejected;
+    id<MTLTexture> _targets[16];
+    NSMapTable *_resolvedSources;
+    NSMutableDictionary<NSNumber *,NSNumber *> *_resolvedEpochs,*_stencilAddresses;
+    NSMutableDictionary<NSNumber *,id<MTLTexture>> *_resolved;
+    NSMutableSet *_twoSampleSurfaces;
+    G3Pass *_pass;
+}
+- (BOOL)exercise:(id<MTLDevice>)device recording:(BOOL)recording;
+- (BOOL)ownership:(id<MTLDevice>)device mode:(G3TextureUsageMode)mode recording:(BOOL)recording;
+@end
+
+@implementation OwnerFixture
+- (void)dealloc { g3SurfaceMapDestroy(&_surfaceMap); }
+- (BOOL)landClear:(NSError **)error { (void)error; abort(); }
+#include "OwnerFinish.inc"
+#include "TextureOwnership.inc"
+
+- (BOOL)exercise:(id<MTLDevice>)device recording:(BOOL)recording {
+    NSError *error=nil;
+    remap=0x100; generation=2; failMapping=movingMapping=NO; finishMappingOnRead=0;
+    _device=device;
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    _replay=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
+    CHECK(_replay && (!recording || [_replay enableRecording]));
+    g3SurfaceMapReset(&_surfaceMap);
+    _textureUsageMode=G3TextureAdaptive;
+    _textureApple5=YES;
+    _resolved=[NSMutableDictionary new]; _resolvedEpochs=[NSMutableDictionary new];
+    _resolvedSources=[NSMapTable strongToWeakObjectsMapTable];
+    _twoSampleSurfaces=[NSMutableSet new]; _stencilAddresses=[NSMutableDictionary new];
+
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+         width:8 height:8 mipmapped:NO];
+    d.storageMode=MTLStorageModePrivate; d.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+    id<MTLTexture> old=[device newTextureWithDescriptor:d], replacement=[device newTextureWithDescriptor:d];
+    CHECK(old && replacement);
+    CHECK([self installAdaptiveSurface:old address:0x1000 bytes:256 upgradeable:YES]);
+    _resolved[@0x1000]=old; _resolvedEpochs[@0x1000]=@1; [_resolvedSources setObject:old forKey:@0x1000];
+    failMapping=YES;
+    CHECK(![self installAdaptiveSurface:replacement address:0x1000 bytes:256 upgradeable:YES]);
+    failMapping=NO;
+    CHECK(G3_SURFACE_GET(0x1000)==old && _resolved[@0x1000]==old && [_replay valid:@0x1000]);
+
+    // Simulate the guest video thread completing an unrelated MMU map
+    // while the cached color allocation has the same full physical backing.
+    ++generation; finishMappingOnRead=1;
+    CHECK([self validColorSource:old address:0x1000] && !(generation&1));
+    ++generation;
+    CHECK(![self validColorSource:old address:0x1000]); // permanently odd
+    ++generation;
+    CHECK([self validColorSource:old address:0x1000]);
+    ++generation; finishMappingOnRead=1;
+    CHECK([self installAdaptiveSurface:replacement address:0x1700 bytes:256 upgradeable:YES]);
+    CHECK([self validColorSource:replacement address:0x1700]);
+    G3_SURFACE_REMOVE(0x1700);
+    [_replay forget:@0x1700];
+    movingMapping=YES; generation+=2;
+    CHECK(![self validColorSource:old address:0x1000]);
+    CHECK(![self installAdaptiveSurface:replacement address:0x1000 bytes:256 upgradeable:YES]);
+    movingMapping=NO;
+    CHECK([self validColorSource:old address:0x1000] && G3_SURFACE_GET(0x1000)==old);
+
+    // A stray virtual alias and a differently sized physical subrange are
+    // not the full, registered owner. No format upgrade may publish either.
+    G3_SURFACE_PUT(0x2000,old);
+    CHECK(![self adaptiveUpgradeView:old address:0x1000 format:MTLPixelFormatRGBA8Uint swizzle:NO]);
+    CHECK(G3_SURFACE_GET(0x1000)==old && _resolved[@0x1000]==old);
+    G3_SURFACE_REMOVE(0x2000);
+    CHECK([_replay track:@0x2010 kind:G3TargetRange address:0x2010 bytes:16]);
+    G3_SURFACE_PUT(0x2010,old);
+    CHECK(![self adaptiveUpgradeView:old address:0x1000 format:MTLPixelFormatRGBA8Uint swizzle:NO]);
+    CHECK(G3_SURFACE_GET(0x1000)==old && G3_SURFACE_GET(0x2010)==old);
+    G3_SURFACE_REMOVE(0x2010);
+    [_replay forget:@0x2010];
+
+    CHECK([_replay begin:&error]);
+    [_replay.residency addAllocation:old];
+    MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
+    pass.colorAttachments[0].texture=old;
+    pass.colorAttachments[0].loadAction=MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+    pass.colorAttachments[0].clearColor=MTLClearColorMake(1,0,1,1);
+    _pass=[G3Pass new]; _pass.base=old; _pass->colorAddress=0x1000;
+    _pass.encoder=[_replay.commands renderCommandEncoderWithDescriptor:pass];
+    _pass.objects=[NSMutableArray arrayWithObject:old];
+    CHECK(_pass.encoder);
+    G3TextureTargetStamp stampBefore={0},stampAfter={0};
+    CHECK([_replay textureTargetStamp:&stampBefore address:0x1000]);
+    id<MTLTexture> view=[self adaptiveUpgradeView:old address:0x1000 format:MTLPixelFormatRGBA8Uint swizzle:NO];
+    if (!view) {
+        BOOL live=[_replay textureTargetStamp:&stampAfter address:0x1000];
+        fprintf(stderr,"upgrade rejected: pass_open=%d owner_live=%d lastWrite=%llu->%llu\n", _pass!=nil,live,stampBefore.lastWrite,stampAfter.lastWrite);
+    }
+    CHECK(view && !_pass && G3_SURFACE_GET(0x1000)!=old && !_resolved[@0x1000] && !_resolvedEpochs[@0x1000]);
+    id<MTLBuffer> check=[device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    [_replay.residency addAllocation:check];
+    id<MTL4ComputeCommandEncoder> copy=[_replay.commands computeCommandEncoder];
+    CHECK(copy);
+    [copy barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+    for (NSUInteger i=0;i<2;++i) {
+        id<MTLTexture> source=i ? G3_SURFACE_GET(0x1000) : old;
+        [copy copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                   sourceSize:MTLSizeMake(8,8,1) toBuffer:check destinationOffset:i*2048
+         destinationBytesPerRow:256 destinationBytesPerImage:2048];
+    }
+    [copy endEncoding];
+    [_replay encoded:@[old,view,check]];
+    if (recording) {
+        id<MTLSharedEvent> gate=[device newSharedEvent];
+        CHECK(gate);
+        memset(check.contents,0xa9,4096);
+        dispatch_semaphore_t done=dispatch_semaphore_create(0);
+        [_replay onCompletion:^BOOL { dispatch_semaphore_signal(done); return YES; }];
+        [queue waitForEvent:gate value:1];
+        BOOL submitted=[_replay submit:NO error:&error];
+        BOOL held=dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,25*NSEC_PER_MSEC))!=0;
+        BOOL untouched=((const uint8_t *)check.contents)[0]==0xa9;
+        gate.signaledValue=1;
+        CHECK(submitted && held && untouched);
+        CHECK(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))==0);
+    } else {
+        CHECK([_replay submit:YES error:&error]);
+    }
+    for (NSUInteger i=0;i<2;++i)
+        for (NSUInteger y=0;y<8;++y)
+            for (NSUInteger x=0;x<8;++x)
+                CHECK(((const uint32_t *)check.contents)[i*512+y*64+x]==UINT32_C(0xffff00ff));
+
+    for (unsigned i=0;i<64;++i) {
+        uintptr_t address=0x2200+(i*4);
+        NSNumber *key=@(address);
+        _resolved[key]=old; _resolvedEpochs[key]=@(i);
+        [_resolvedSources setObject:old forKey:key];
+        [self invalidateColorResolveAt:address];
+        CHECK(!_resolved.count && !_resolvedEpochs.count && !_resolvedSources.count);
+    }
+    [_replay wrote:0x2000 bytes:16];
+    CHECK(![_replay valid:@0x1000]);
+    CHECK([self installAdaptiveSurface:replacement address:0x1000 bytes:256 upgradeable:YES]);
+    CHECK([_replay begin:&error]);
+    __block unsigned labelWrites=0;
+    CHECK([_replay afterGPU:^BOOL { ++labelWrites; return YES; } defer:YES reason:G3ReleaseLabel
+                        write:0x2000 bytes:8 error:&error]);
+    CHECK(![self adaptiveUpgradeView:replacement address:0x1000 format:MTLPixelFormatRGBA8Uint swizzle:NO]);
+    CHECK([_replay submit:YES error:&error] && labelWrites==1);
+    CHECK(![_replay valid:@0x1000]);
+    CHECK([self surface:&((G3Draw){.address=0x1000,.width=8,.height=8,.color_samples=1})
+                    policy:G3SurfaceDiscardStale]);
+    id<MTLTexture> mapped=G3_SURFACE_GET(0x1000);
+    remap+=0x400; generation+=2;
+    CHECK(![self validColorSource:mapped address:0x1000]);
+    G3Draw draw={.address=0x1000,.width=8,.height=8,.color_samples=1};
+    id<MTLTexture> fresh=[self surface:&draw policy:G3SurfaceDiscardStale];
+    CHECK(fresh && fresh!=mapped);
+    CHECK([_replay valid:@0x1000]);
+    printf("PASS: actual texture owner and in-flight readbacks recording=%d\n",recording);
+    return YES;
+}
+
+- (void)forgetSurface:(uintptr_t)address {
+    G3_SURFACE_REMOVE(address);
+    [self invalidateColorResolveAt:address];
+    [_replay forget:@(address)];
+}
+
+// Encode a real Metal clear and finish it through the production pass method.
+// A changing guest mapping is injected only while that completed write is
+// reported, never while the initial target or encoder is being constructed.
+- (BOOL)clearTexture:(id<MTLTexture>)texture address:(uintptr_t)address depth:(BOOL)depth
+       mappingChange:(unsigned)changing error:(NSError **)error {
+    CHECK([_replay begin:error]);
+    [_replay.residency addAllocation:texture];
+    MTL4RenderPassDescriptor *desc=[MTL4RenderPassDescriptor new];
+    if (depth) {
+        desc.depthAttachment.texture=texture;
+        desc.depthAttachment.loadAction=MTLLoadActionClear;
+        desc.depthAttachment.storeAction=MTLStoreActionUnknown;
+        desc.depthAttachment.clearDepth=0.25;
+    } else {
+        desc.colorAttachments[0].texture=texture;
+        desc.colorAttachments[0].loadAction=MTLLoadActionClear;
+        desc.colorAttachments[0].storeAction=MTLStoreActionStore;
+        desc.colorAttachments[0].clearColor=MTLClearColorMake(0.5,1,0.25,1);
+    }
+    _pass=[G3Pass new];
+    if (depth) {
+        _pass.depth=texture;
+        _pass->depthAddress=address;
+        _pass->discardDepth=NO;
+    } else {
+        _pass.base=texture;
+        _pass->colorAddress=address;
+    }
+    _pass.objects=[NSMutableArray arrayWithObject:texture];
+    _pass.encoder=[_replay.commands renderCommandEncoderWithDescriptor:desc];
+    CHECK(_pass.encoder);
+    // The encoder still owns the original physical storage when its VA is
+    // remapped. Mode 2 also keeps the mapping epoch changing while storing.
+    if (changing) { aliasShift=0x400; movingMapping=changing==2; generation+=2; }
+    BOOL finished=[self finishGeometry:G3Hazard error:error];
+    movingMapping=NO;
+    CHECK(finished);
+    return [_replay submit:YES error:error];
+}
+
+- (BOOL)ownership:(id<MTLDevice>)device mode:(G3TextureUsageMode)mode recording:(BOOL)recording {
+    NSError *error=nil;
+    remap=0x100; aliasShift=0; generation=2; failMapping=movingMapping=NO; finishMappingOnRead=0;
+    memset(physicalBytes,0,sizeof(physicalBytes));
+    _device=device;
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    _replay=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
+    CHECK(_replay && (!recording || [_replay enableRecording]));
+    g3SurfaceMapReset(&_surfaceMap);
+    _textureUsageMode=mode; _textureApple5=YES;
+    _resolved=[NSMutableDictionary new]; _resolvedEpochs=[NSMutableDictionary new];
+    _resolvedSources=[NSMapTable strongToWeakObjectsMapTable];
+    _twoSampleSurfaces=[NSMutableSet new]; _stencilAddresses=[NSMutableDictionary new];
+
+    G3Draw base={.address=0x1000,.width=8,.height=8,.color_samples=1};
+    G3Draw unrelated={.address=0x1400,.width=8,.height=8,.color_samples=1};
+    id<MTLTexture> watched=[self surface:&base policy:G3SurfaceDiscardStale];
+    id<MTLTexture> untouched=[self surface:&unrelated policy:G3SurfaceDiscardStale];
+    CHECK(watched && untouched && watched!=untouched);
+    CHECK([self surface:&base policy:G3SurfacePreserve]==watched);
+    CHECK([self surface:&unrelated policy:G3SurfacePreserve]==untouched);
+
+    // The label VA 0x2000 aliases the first 8 bytes at 0x1000. Gate the
+    // queue so this is an actual deferred Metal completion, then exercise
+    // the real publisher. In particular there is no artificial wrote: call.
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+    CHECK(gate && [_replay begin:&error]);
+    [queue waitForEvent:gate value:1];
+    G3Release label={.address=0x2000,.value=UINT64_C(0x123456789abcdef0),.source=2};
+    CHECK([_replay afterGPU:^BOOL { return gow3_ios_publish(label)!=0; }
+                       defer:YES reason:G3ReleaseLabel write:label.address bytes:8 error:&error]);
+    CHECK([_replay submit:NO error:&error]);
+    uint64_t labelBytes=0;
+    memcpy(&labelBytes,physicalBytes+remap,sizeof(labelBytes));
+    CHECK(labelBytes==0);
+    gate.signaledValue=1;
+    CHECK([_replay submit:YES error:&error]);
+    memcpy(&labelBytes,physicalBytes+remap,sizeof(labelBytes));
+    CHECK(labelBytes==label.value);
+    id<MTLTexture> after=[self surface:&base policy:G3SurfacePreserve];
+    CHECK(!after || after!=watched);
+    CHECK([self surface:&unrelated policy:G3SurfacePreserve]==untouched);
+    printf("PASS: label invalidates overlap mode=%u recording=%d\n",mode,recording);
+
+    // Move the label VA after submission but before GPU completion. The
+    // publisher must invalidate its new physical destination, not the old
+    // scheduling address, while preserving the original target's cache hit.
+    [self forgetSurface:base.address];
+    watched=[self surface:&base policy:G3SurfaceDiscardStale];
+    CHECK(watched);
+    id<MTLSharedEvent> remapGate=[device newSharedEvent];
+    CHECK(remapGate && [_replay begin:&error]);
+    [queue waitForEvent:remapGate value:1];
+    G3Release movedLabel={.address=0x2000,.value=UINT64_C(0x0fedcba987654321),.source=2};
+    CHECK([_replay afterGPU:^BOOL { return gow3_ios_publish(movedLabel)!=0; }
+                       defer:YES reason:G3ReleaseLabel write:movedLabel.address bytes:8 error:&error]);
+    CHECK([_replay submit:NO error:&error]);
+    aliasShift=0x400; generation+=2;
+    remapGate.signaledValue=1;
+    CHECK([_replay submit:YES error:&error]);
+    memcpy(&labelBytes,physicalBytes+remap+aliasShift,sizeof(labelBytes));
+    CHECK(labelBytes==movedLabel.value);
+    CHECK([self surface:&base policy:G3SurfacePreserve]==watched);
+    after=[self surface:&unrelated policy:G3SurfacePreserve];
+    CHECK(!after || after!=untouched);
+    [self forgetSurface:unrelated.address];
+    untouched=[self surface:&unrelated policy:G3SurfaceDiscardStale];
+    CHECK(untouched);
+    aliasShift=0; generation+=2;
+    printf("PASS: remapped label follows publication mode=%u recording=%d\n",mode,recording);
+
+    // Two names explicitly registered to one root are a valid cache hit.
+    // Re-register both with the same logical owner before the GPU write.
+    [self forgetSurface:base.address];
+    G3Draw alias=base; alias.address=0x2000;
+    [self forgetSurface:alias.address];
+    watched=[self surface:&base policy:G3SurfaceDiscardStale];
+    CHECK(watched);
+    G3TextureContent *owner=g3TextureContent(watched);
+    if (!owner) {
+        owner=[G3TextureContent new];
+        objc_setAssociatedObject(watched,&g3TextureContentTag,owner,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CHECK([_replay registerTextureTarget:base.address bytes:256 owner:owner]);
+    CHECK([_replay registerTextureTarget:alias.address bytes:256 owner:owner]);
+    G3_SURFACE_PUT(alias.address,watched);
+    CHECK([self clearTexture:watched address:alias.address depth:NO mappingChange:0 error:&error]);
+    CHECK([self surface:&base policy:G3SurfacePreserve]==watched);
+    CHECK([self surface:&alias policy:G3SurfacePreserve]==watched);
+    CHECK([self surface:&unrelated policy:G3SurfacePreserve]==untouched);
+    printf("PASS: same root and disjoint hits mode=%u recording=%d\n",mode,recording);
+
+    // Independent roots covering the same physical bytes must invalidate one
+    // another for BGRA, RG16Float, a changing mapping, and a depth store.
+    const char *cases[]={"bgra","rg16","depth","remap","mapping"};
+    for (unsigned which=0;which<5;++which) {
+        if (aliasShift) { aliasShift=0; generation+=2; }
+        [self forgetSurface:base.address];
+        [self forgetSurface:alias.address];
+        watched=[self surface:&base policy:G3SurfaceDiscardStale];
+        CHECK(watched);
+        G3Draw writer={.address=alias.address,.width=8,.height=8,.color_samples=1};
+        if (which==1) writer.format=0x61714;
+        if (which==2) { writer.color_samples=0; writer.depth_samples=1; }
+        id<MTLTexture> other=[self surface:&writer policy:G3SurfaceDiscardStale];
+        CHECK(other && other!=watched);
+        CHECK([self clearTexture:other address:writer.address depth:which==2
+                    mappingChange:which==3 ? 1 : which==4 ? 2 : 0 error:&error]);
+        after=[self surface:&base policy:G3SurfacePreserve];
+        CHECK(!after || after!=watched);
+        // With a stable mapping the disjoint target must remain cached. A
+        // continuously changing mapping may conservatively invalidate all.
+        if (which!=4) CHECK([self surface:&unrelated policy:G3SurfacePreserve]==untouched);
+        printf("PASS: independent %s invalidates overlap mode=%u recording=%d\n",cases[which],mode,recording);
+    }
+    return YES;
+}
+@end
+
+int main(int argc,const char **argv) {
+    @autoreleasepool {
+        id<MTLDevice> device=MTLCreateSystemDefaultDevice();
+        if (![device supportsFamily:MTLGPUFamilyMetal4] || ![device supportsFamily:MTLGPUFamilyApple5]) return 77;
+        if (argc==4 && !strcmp(argv[1],"ownership")) {
+            G3TextureUsageMode mode;
+            if (!strcmp(argv[2],"legacy")) mode=G3TextureLegacy;
+            else if (!strcmp(argv[2],"exact-color")) mode=G3TextureExactColor;
+            else if (!strcmp(argv[2],"adaptive")) mode=G3TextureAdaptive;
+            else return 2;
+            if (strcmp(argv[3],"0") && strcmp(argv[3],"1")) return 2;
+            return [[OwnerFixture new] ownership:device mode:mode recording:!strcmp(argv[3],"1")] ? 0 : 1;
+        }
+        if (argc!=1) return 2;
+        if (![[OwnerFixture new] exercise:device recording:NO]) return 1;
+        if (![[OwnerFixture new] exercise:device recording:YES]) return 2;
+    }
+    return 0;
+}

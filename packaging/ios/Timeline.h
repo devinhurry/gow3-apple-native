@@ -20,9 +20,10 @@ typedef BOOL (^G3PostAction)(void);
 - (instancetype)initWithDevice:(id<MTLDevice>)device capacity:(NSUInteger)capacity;
 - (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions;
 - (BOOL)appendAction:(G3PostAction)action toFence:(uint64_t)fence;
-// Ordered success: after guest work, before publishing done.
+// Ordered success: after guest work, before publishing done. After failure,
+// retire only work whose GPU completion was independently established.
 - (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions retirement:(dispatch_block_t)retirement;
-// Arm at most one GPU-event listener when a fence has guest-visible work.
+// Guest work and retirement share a coalesced GPU-event listener.
 - (void)notifyOnSignal:(uint64_t)fence;
 - (void)fail:(NSError *)error;
 - (void)feedback:(uint64_t)fence error:(NSError *)error;
