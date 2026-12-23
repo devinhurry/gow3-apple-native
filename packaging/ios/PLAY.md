@@ -149,9 +149,11 @@ Metal 的真实反馈结束，游戏 fence 不会被提前置为完成。UIKit �
 活动时间。如果遇到真正的游戏 GPU 命令失败，会记录并停止，不会假装成功。
 
 启动 App 后在「文件 → 浏览 → 我的 iPhone → 战神 III」可找 `log.txt`；
-`log.prev.txt` 保留上一段。每份最多 256 KiB，仅记录启动、后台/前台、在途
-GPU、第一帧及错误状态，不输出逐帧数据、存档、路径或凭据。游戏存档仍在
-App 私有的 Application Support；日志目录不会公开存档。
+`log.prev.txt` 保留上一段。每份最多 256 KiB。记录启动、后台/前台、在途
+GPU、首帧，以及筛选后的 ARM64、GNM、Metal 与 VideoOut 实际诊断；
+不保存任意客体文本、逐帧数据、存档、路径或凭据。详见
+[日志格式和边界](../../docs/ios-device-log.md)。游戏存档仍在 App 私有的
+Application Support；日志目录不会公开存档。
 
 ### Metal 4 管线缓存（iPhone）
 
