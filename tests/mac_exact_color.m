@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import "QueueOrder.h"
+#import "TextureUsage.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -10,8 +11,10 @@ enum { W=64,H=64 };
 static id<MTLTexture> makeColor(id<MTLDevice> d,MTLPixelFormat f,unsigned samples,BOOL oldUsage) {
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:W height:H mipmapped:NO];
     desc.storageMode=MTLStorageModePrivate;
-    desc.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead|(oldUsage ? MTLTextureUsagePixelFormatView : 0);
+    desc.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead|MTLTextureUsagePixelFormatView;
     if (samples>1) { desc.textureType=MTLTextureType2DMultisample; desc.sampleCount=samples; }
+    desc.usage=g3TextureUsageForSurface(oldUsage ? G3TextureLegacy : G3TextureExactColor,
+                                      [d supportsFamily:MTLGPUFamilyApple5],desc,NO);
     return [d newTextureWithDescriptor:desc];
 }
 static MTL4LibraryFunctionDescriptor *function(id<MTLLibrary> lib,NSString *name) {
@@ -100,8 +103,45 @@ static id<MTLBuffer> render(id<MTLDevice> d,id<MTLLibrary> lib,unsigned samples,
     return output;
 }
 
+static void testPolicy(void) {
+    for (NSUInteger i=0;i<sizeof(g_pfv_srgb)/sizeof(g_pfv_srgb[0]);++i) {
+        pfv_pair f=g_pfv_srgb[i];
+        assert(!tex_need_pfv(f.a,f.a) && !tex_need_pfv(f.b,f.b));
+        assert(!tex_need_pfv(f.a,f.b) && !tex_need_pfv(f.b,f.a));
+        assert(pf_srgb_linear(f.b)==f.a);
+    }
+    assert(tex_need_pfv(MTLPixelFormatRGBA8Unorm,MTLPixelFormatRGBA8Uint));
+    assert(tex_need_pfv(MTLPixelFormatRGBA8Unorm,MTLPixelFormatDepth32Float));
+    const MTLTextureUsage basic=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+    const MTLTextureUsage full=basic|MTLTextureUsagePixelFormatView;
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                   width:W height:H mipmapped:NO];
+    d.usage=full;
+    d.storageMode=MTLStorageModePrivate;
+    assert(g3TextureUsageForSurface(G3TextureExactColor,YES,d,NO)==basic);
+    assert(g3TextureUsageForSurface(G3TextureAdaptive,YES,d,NO)==basic);
+    assert(g3TextureUsageForSurface(G3TextureLegacy,YES,d,NO)==full);
+    assert(g3TextureUsageForSurface(G3TextureExactColor,NO,d,NO)==full);
+    assert(g3TextureUsageForSurface(G3TextureExactColor,YES,d,YES)==full);
+    d.textureType=MTLTextureType2DMultisample; d.sampleCount=4;
+    assert(g3TextureUsageForSurface(G3TextureAdaptive,YES,d,NO)==full);
+    d.textureType=MTLTextureType2D; d.sampleCount=1;
+    d.storageMode=MTLStorageModeShared;
+    assert(g3TextureUsageForSurface(G3TextureAdaptive,YES,d,NO)==full);
+    d.storageMode=MTLStorageModePrivate;
+    d.usage|=MTLTextureUsageShaderWrite;
+    assert(g3TextureUsageForSurface(G3TextureAdaptive,YES,d,NO)==d.usage);
+    const char *reason;
+    assert(g3TextureUsageModeFor("adaptive",NO,&reason)==G3TextureLegacy && !strcmp(reason,"requires-Apple5"));
+    assert(g3TextureUsageModeFor("unknown",YES,&reason)==G3TextureLegacy && !strcmp(reason,"invalid-mode"));
+    NSUInteger bytes=0;
+    assert(g3TextureSurfaceBytes(1280,720,2,&bytes) && bytes==1280*720*8);
+    assert(!g3TextureSurfaceBytes(NSUIntegerMax,720,2,&bytes));
+}
+
 int main(int argc,const char **argv) { @autoreleasepool {
     assert(argc==2);
+    testPolicy();
     id<MTLDevice> d=MTLCreateSystemDefaultDevice();
     if (![d supportsFamily:MTLGPUFamilyMetal4] || ![d supportsFamily:MTLGPUFamilyApple5]) return 77;
     id<MTLLibrary> lib=[d newLibraryWithURL:[NSURL fileURLWithPath:@(argv[1])] error:NULL];

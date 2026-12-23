@@ -443,3 +443,11 @@ Apple M2，macOS 27.2，ARM64，完整本体、1280×720 窗口、原生 Metal 4
 M2 上 104 项项目测试以及 6 项上游性能分析器测试通过。另开 Metal API 验证运行 [双队列测试](../tests/mac_record.m)，编码与合批开关四种组合均按预期执行。每队列 64 次绘制、2,053 次计算派发及纹理复制，四份 1,057,280 字节的测试输出逐字节一致。门控期间检查最后一段在无后续提交时仍入队，客体通知不提前，开门后只完成一次。游戏各次实跑只比较本轮相邻帧。
 
 签名版 `GOW3-Metal4-Submit.app` 和单采样脚本分别以独立用户目录启动，窗口有呈现回调并取得非单色采样。程序依赖相邻完整本体。验证限于 Mac 首战与专项测试。
+
+## Mac-only texture usage, 2026-12-23
+
+The optional Mac texture-usage experiment uses the pinned nxnative format-pair
+helper and a GNM-specific guarded, ordered private-storage rename. The iPhone
+build continues its original texture-use and fallback behavior. See
+[the experiment and its results](mac-metal4-texture-usage.md) for supported
+formats, tested alias/retirement semantics, and unmatched game-run limitations.

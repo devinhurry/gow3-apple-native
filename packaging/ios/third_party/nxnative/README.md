@@ -239,3 +239,33 @@ following are byte-for-byte slices, with original order and whitespace:
 
 `packaging/ios/NxTiming.c` supplies the GNM inputs. See
 `docs/ios-device-log.md` for each adaptation and its limits.
+
+## Texture usage and owner-controlled replacement (Mac)
+
+`dm/gfx/nvn/texture_pfv.inc` is a verbatim MIT-licensed extract of
+`nvn_mtl.m:6266–6285` at public `0c679a982d70d043a5d824ca625557f18e237d4c`
+(blob `f19bfd6843d5bbd4a2c655b294b784edf5336772`). It includes
+`pfv_pair`, `g_pfv_srgb`, `pf_srgb_linear` and `tex_need_pfv`. Verify:
+`git -C "$NX" show "$REV:dm/gfx/nvn/nvn_mtl.m" | sed -n '6266,6285p' | cmp - packaging/ios/third_party/nxnative/dm/gfx/nvn/texture_pfv.inc`.
+
+The GNM adapters `../../TextureUsage.h` and `../../TextureUpgrade.h`
+reuse the upstream workflow, not an inert copy of the NVN pipeline. Source
+reference: `nvn_mtl.m` 6781/6840–6909 (legal usage and exceptions),
+6916–6988 (base descriptor, slice/mip copy, view and lifetime),
+12267–12320 (pre-encoder render usage), around 15477 and 25952 (sampled
+views and mirror writes); `nvn_owner.m:624–667`, blob
+`b93d7c85bf5101f03b5c82c619749031c7049ba5` (all-name rename), plus
+`tu_upgrade:895` and `ua_upgrade:35696` in `nvn_mtl.m`. The upstream
+table answers only if PFV is needed, not if a Metal view is legal.
+GNM tightens owner publication: reconstruct all views with their actual
+parent-relative offsets/swizzle, verify physical mapping/content, and
+replace preflighted existing slots without growth, or publish nothing.
+The existing Metal 4 flight holds old and new allocations until GPU
+completion; recording alone is not a completion signal.
+
+NVN sparse/package/atomic/front-buffer and zero-on-invalid initialization
+branches are not reused. These have no corresponding eligible GNM target.
+VideoOut/backing, X32_Stencil8/depth, exposed shared readback, integer
+transfer, explicit shader writes and unsupported shapes retain their original
+usage. True MSAA copying is not attempted; the supported 2× BGRA views are
+same-layout only. No texture asset conversion is performed.

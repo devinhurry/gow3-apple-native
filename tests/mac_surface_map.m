@@ -93,6 +93,22 @@ static BOOL surfaceChurn(void) {
     return YES;
 }
 
+static BOOL preflightedRenameAtCapacity(void) {
+    G3SurfaceMap map={0};
+    g3SurfaceMapReset(&map);
+    id sentinel=[NSObject new], replacement=[NSObject new];
+    for (uintptr_t key=0;key<48;key++) g3SurfaceMapPut(&map,key,sentinel);
+    // The generic insertion path would grow a 64-slot map before it replaces
+    // the next key. A fully checked adaptive rename must never do so.
+    CHECK(map.cap==64 && map.n==48);
+    void **values=map.vals;
+    for (uint32_t i=0;i<map.cap;i++) if (map.vals[i]) g3SurfaceMapReplaceSlot(&map,i,replacement);
+    CHECK(map.vals==values && map.cap==64 && map.n==48);
+    for (uintptr_t key=0;key<48;key++) CHECK(g3SurfaceMapGet(&map,key)==replacement);
+    g3SurfaceMapDestroy(&map);
+    return YES;
+}
+
 static BOOL metalTexture(void) {
     id<MTLDevice> device=MTLCreateSystemDefaultDevice();
     CHECK(device);
@@ -115,7 +131,7 @@ static BOOL metalTexture(void) {
 
 int main(void) {
     @autoreleasepool {
-        if (!surfaceOwnership() || !surfaceChurn() || !metalTexture()) return 1;
+        if (!surfaceOwnership() || !surfaceChurn() || !preflightedRenameAtCapacity() || !metalTexture()) return 1;
         puts("PASS: Mac surface map ownership, replacement, removal and misses");
         return 0;
     }

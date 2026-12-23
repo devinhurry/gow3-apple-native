@@ -122,7 +122,10 @@ static id<MTLTexture> view(id<MTLTexture> parent,MTLPixelFormat format,BOOL swap
     } else if (parent.pixelFormat==format) {
         return parent;
     } else t=[parent newTextureViewWithPixelFormat:format];
-    need(t && t.parentTexture==parent && t.width==W && t.height==H && t.usage==parent.usage &&
+    // A component-swizzled view is read-side only: Metal drops RenderTarget
+    // while keeping any PFV provisioned by its owner. Test each exact mask.
+    MTLTextureUsage viewUsage=swap ? parent.usage&~MTLTextureUsageRenderTarget : parent.usage;
+    need(t && t.parentTexture==parent && t.width==W && t.height==H && t.usage==viewUsage &&
          t.storageMode==parent.storageMode && t.sampleCount==parent.sampleCount &&
          t.textureType==parent.textureType && t.pixelFormat==format && !t.parentRelativeLevel &&
          !t.parentRelativeSlice,[NSString stringWithFormat:
