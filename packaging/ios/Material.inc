@@ -6,9 +6,14 @@
 #endif
 - (id<MTLTexture>)resolveColor:(id<MTLTexture>)source address:(uintptr_t)address format:(MTLPixelFormat)format {
     if (source.sampleCount<=1) return nil;
-    id<MTLTexture> resolved=_resolved[@(address)];
+    NSNumber *key=@(address);
+    id<MTLTexture> resolved=_resolved[key];
+#if TARGET_OS_OSX
+    if (![self validColorSource:source address:address]) return nil;
+    if (resolved && ![self validColorResolve:key source:source]) resolved=nil;
+#endif
     if (resolved && resolved.pixelFormat==format) return resolved;
-    id<MTLTexture> view=source.pixelFormat==format ? source : [source newTextureViewWithPixelFormat:format];
+    id<MTLTexture> view=[self colorView:source address:address format:format swizzle:NO];
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                             width:source.width height:source.height mipmapped:NO];
     desc.storageMode=MTLStorageModePrivate;
@@ -32,7 +37,16 @@
     g3ProfileEnd(encoder,0,'R');
     [encoder endEncoding];
     [_replay encoded:@[commands,set,source,view,resolved]];
-    _resolved[@(address)]=resolved;
+    _resolved[key]=resolved;
+#if TARGET_OS_OSX
+    if (_textureUsageMode==G3TextureAdaptive) {
+        G3TextureContent *content=g3TextureContent(source);
+        if (content) {
+            [_resolvedSources setObject:source forKey:key];
+            _resolvedEpochs[key]=@(content->epoch);
+        }
+    }
+#endif
     return resolved;
 }
 
@@ -112,8 +126,7 @@
     if (surface && surface.width==w && surface.height==h && surface.sampleCount==1 && fmt==10) {
         MTLPixelFormat view=num==9 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
         if (surface.pixelFormat!=MTLPixelFormatBGRA8Unorm && surface.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB) return nil;
-        if ((t[3]&4095)==0xf2e) return g3BGR(surface,view);
-        return surface.pixelFormat==view ? surface : [surface newTextureViewWithPixelFormat:view];
+        return [self colorView:surface address:address format:view swizzle:(t[3]&4095)==0xf2e];
     }
     if (tile==8 && (fmt==1 || fmt==3) && num==0 && (t[3]>>28)==9) {
         // The decoder reuses linear luma and interleaved chroma planes.

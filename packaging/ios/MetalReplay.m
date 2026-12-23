@@ -760,6 +760,21 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     return YES;
 }
 #if TARGET_OS_OSX
+// A candidate storage rename consults the existing physical registration,
+// not just a virtual address or the Metal resource ID. Strict fail-closed
+// on remaps or writes; do not mutate the content epoch for a storage copy.
+- (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
+    G3Region *r=_regions[@(address)];
+    if (!r || r->span.kind!=G3TargetRange || r->span.version) return NO;
+    uint64_t generation=runtime_memory_metal_generation(),lo,capacity;
+    if ((generation&1) ||
+        runtime_memory_metal_window(address,r->span.hi-r->span.lo,&lo,&capacity)<0 ||
+        lo!=r->span.lo || runtime_memory_metal_generation()!=generation)
+        return NO;
+    *stamp=(G3TextureTargetStamp){lo,r->span.hi,generation,r->span.version,r->span.lastWrite};
+    return YES;
+}
+
 // The GNM encoder is the only owner of _regions. Track the uploaded copy
 // in the same physical index as DMA and surface aliases. This keeps the
 // invalidation check and the cache hit down to one dictionary lookup.

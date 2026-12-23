@@ -447,6 +447,10 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     if (batch.depth) g3EndDepth(batch.encoder,!batch->stencilOnly,batch.stencil || batch->cleared,!batch->cleared,batch->discardDepth);
     g3ProfileEnd(batch.encoder,batch.draws,'R');
     [batch.encoder endEncoding];
+#if TARGET_OS_OSX
+    [self noteColorWrite:batch.base];
+    [self noteColorWrite:batch.secondary];
+#endif
 
     // A query can span multiple passes or submissions. Add only the tail
     // not already attached to a ZPASS event in this encoder.
@@ -470,8 +474,11 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 
 // Start a new encoder if binding the next draw will first require a
 // multisample resolve. The resolve cannot be nested in a render encoder.
-static BOOL g3NeedsResolve(G3Stage *stage,NSDictionary<NSNumber *,id<MTLTexture>> *resolved,
+static BOOL g3NeedsResolve(G3Screen *screen,G3Stage *stage,NSDictionary<NSNumber *,id<MTLTexture>> *resolved,
                            NSSet<NSNumber *> *singleSurfaces) {
+#if !TARGET_OS_OSX
+    (void)screen;
+#endif
     for (unsigned i=0;i<stage->images;i++) {
         const uint32_t *t=stage->descriptors+stage->imageAt[i];
         if ((t[3]>>28)!=14) continue;
@@ -482,6 +489,9 @@ static BOOL g3NeedsResolve(G3Stage *stage,NSDictionary<NSNumber *,id<MTLTexture>
         if (singleSurfaces && [singleSurfaces containsObject:@(address)]) continue;
         MTLPixelFormat format=((t[1]>>26)&15)==9 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
         if (resolved[@(address)].pixelFormat!=format) return YES;
+#if TARGET_OS_OSX
+        if (![screen resolvedInputValid:address]) return YES;
+#endif
     }
     return NO;
 }
@@ -595,8 +605,13 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
              base.height<draw->height) && slot==16 && !(c[0x1e0]&(1u<<30))) base=[self surface:draw];
         if (!base || base.sampleCount!=samples || base.width<draw->width || base.height<draw->height) return g3DrawError(draw,__LINE__);
         format=draw->format==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
-        target=base.pixelFormat==format ? base :
-            (_pass.base==base && _pass.format==format ? _pass.targetView : [base newTextureViewWithPixelFormat:format]);
+#if TARGET_OS_OSX
+        if (![self validColorSource:base address:draw->address]) return g3DrawError(draw,__LINE__);
+#endif
+        // All GNM geometry formats accepted here are from the BGRA layout
+        // pair. No PFV upgrade can occur between primary and secondary binds.
+        target=base.pixelFormat==format ? base : (_pass.base==base && _pass.format==format
+            ? _pass.targetView : [self colorView:base address:draw->address format:format swizzle:NO]);
         if (!target) return g3DrawError(draw,__LINE__);
     }
     id<MTLTexture> second=nil;
@@ -607,8 +622,11 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         if (!other || other.width!=target.width || other.height!=target.height || other.sampleCount!=target.sampleCount ||
             (c[0x32b]!=0x28828 && c[0x32b]!=0x28e28)) return g3DrawError(draw,__LINE__);
         MTLPixelFormat pf=c[0x32b]==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
-        second=pf==other.pixelFormat ? other :
-            (_pass.secondary==other && _pass.format2==pf ? _pass.secondView : [other newTextureViewWithPixelFormat:pf]);
+#if TARGET_OS_OSX
+        if (![self validColorSource:other address:address]) return g3DrawError(draw,__LINE__);
+#endif
+        second=pf==other.pixelFormat ? other : (_pass.secondary==other && _pass.format2==pf
+            ? _pass.secondView : [self colorView:other address:address format:pf swizzle:NO]);
         if (!second) return g3DrawError(draw,__LINE__);
     }
     id<MTLTexture> depth=nil;
@@ -656,8 +674,8 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         // The only fixed per-draw storage is the visibility query array.
         else if (_pass.visibility && _pass.draws>=_pass->visibilityCount) reason=G3Capacity;
         else if (!!draw->samples_passed!=!!_pass.visibility) reason=G3Query;
-        else if (feedback || g3NeedsResolve(&vertex,_resolved,_twoSampleSurfaces) ||
-                 g3NeedsResolve(&fragment,_resolved,_twoSampleSurfaces)) reason=G3Hazard;
+        else if (feedback || g3NeedsResolve(self,&vertex,_resolved,_twoSampleSurfaces) ||
+                 g3NeedsResolve(self,&fragment,_resolved,_twoSampleSurfaces)) reason=G3Hazard;
         if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,__LINE__);
     }
     unsigned splits=0;

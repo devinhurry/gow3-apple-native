@@ -18,6 +18,7 @@ typedef NS_ENUM(unsigned,G3Reason) {
 };
 
 #if TARGET_OS_OSX
+typedef struct { uint64_t lo,hi,map,content,lastWrite; } G3TextureTargetStamp;
 void g3ProfileStart(id encoder,char kind,MTL4RenderPassDescriptor *desc);
 void g3ProfileProgram(id encoder,const char *op,uint64_t program,unsigned w,unsigned h,unsigned z);
 void g3ProfileEnd(id encoder,unsigned draws,char kind);
@@ -50,6 +51,7 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)valid:(id)key;
 #if TARGET_OS_OSX
+- (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address;
 - (void)advanceFrame;
 - (void)wroteRuns:(const uint32_t *)runs count:(size_t)count base:(uintptr_t)base generation:(uint64_t)generation;
 - (G3Range)zeroVertexRange:(NSUInteger)bytes;

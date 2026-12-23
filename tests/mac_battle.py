@@ -522,6 +522,24 @@ def benchmark_environment(user, directory):
     return env
 
 
+USAGE_MODE = re.compile(r"^G3 texuse mode requested=([a-z-]+) actual=([a-z-]+) reason=([A-Za-z0-9-]+) apple5=([01])$")
+USAGE_STATS = re.compile(r"^G3 texuse stats ((?:[a-z_]+=\d+ ?)+)$")
+
+
+def texture_usage_records(lines):
+    mode, stats, diagnostic_count = [], None, 0
+    for line in lines:
+        if match := USAGE_MODE.match(line.strip()):
+            requested, actual, reason, apple5 = match.groups()
+            mode.append(dict(requested=requested, actual=actual, reason=reason, apple5=apple5=="1"))
+        elif match := USAGE_STATS.match(line):
+            stats = {parts[0]: int(parts[1]) for part in match[1].split() if (parts:=part.split("="))}
+        elif line.startswith("G3 texuse alloc "):
+            diagnostic_count += 1
+    return {"selection": mode[0] if len(mode)==1 else None, "counters":stats,
+            "selection_records":len(mode), "allocation_diagnostics":diagnostic_count}
+
+
 def file_sha256(path):
     digest = hashlib.sha256()
     with path.open("rb") as f:
@@ -547,6 +565,10 @@ def run(args):
     user = directory / "User"
     user.mkdir()
     env = benchmark_environment(user, directory)
+    if args.texture_usage is not None:
+        env["G3_TEXTURE_USAGE"] = args.texture_usage
+    if args.trace_texture_usage:
+        env["G3_TEXTURE_USAGE_TRACE"] = "1"
     if args.window:
         env['G3_MAC_WINDOW'] = '1'
     if args.batch_query_post:
@@ -650,10 +672,19 @@ def run(args):
             if "reference_offset" in event:
                 event["reference_frame"] = control.anchor + event["reference_offset"]
                 event["deviation_from_reference"] = event["actual"] - event["reference_frame"]
+    with (directory / "play.log").open(encoding="utf-8", errors="replace") as f:
+        texture_stats=texture_usage_records(f)
+    usage_selection=texture_stats["selection"] or {}
+    usage_ok=args.texture_usage is None or (usage_selection.get("requested")==args.texture_usage and
+        usage_selection.get("actual")==args.texture_usage and usage_selection.get("reason")=="none")
     result.update({"credits_movie": args.credits_movie, "rom_bytes": rom.stat().st_size, "run_note": args.note,
+                   "texture_usage_requested": args.texture_usage,
+                   "texture_usage_actual": usage_selection.get("actual"),
+                   "texture_usage_ok": usage_ok, "texture_usage_stats":texture_stats,
+                   "trace_texture_usage":args.trace_texture_usage,
                    "gpu_encoder_sample_period": args.gpu_every, "encode_thread": args.encode_thread,
                    "sub_merge": args.sub_merge,
-                   "diagnostic": bool(args.gpu_every or args.capture_missing or args.cut_busy is not None
+                   "diagnostic": bool(args.trace_texture_usage or args.gpu_every or args.capture_missing or args.cut_busy is not None
                                       or args.pass_split is not None or args.encode_thread is not None
                                       or args.sub_merge is not None),
                    "capture_missing": args.capture_missing, "single_sample": args.single_sample,
@@ -678,7 +709,7 @@ def run(args):
                    "binary_sha256": file_sha256(binary)})
     result["expected_profile_windows"] = len(expected_frames(control.anchor)) if control.anchor is not None else 0
     result["measurement_complete"] = measurement_is_complete(result, control.anchor)
-    result["run_ok"] = bool(end_requested and proc.returncode == 0 and not reason and
+    result["run_ok"] = bool(usage_ok and end_requested and proc.returncode == 0 and not reason and
                             result["measurement_complete"] and result.get("mobile_result") and
                             len(captures) == (1 if args.capture_end else 0) and
                             not result.get("failures_entire_log") and
@@ -731,6 +762,12 @@ def main(argv=None):
                       help="wait on disjoint physical ZPASS producer ranges instead of their envelope")
     live.add_argument("--trace-query-spans", action="store_true",
                       help="diagnostic only: identify physical producers and dependency reasons every 60 jobs")
+    texture_usage = live.add_mutually_exclusive_group()
+    texture_usage.add_argument("--texture-usage", choices=("legacy","exact-color","adaptive"),
+                               help="native Mac texture policy, unset uses legacy")
+    texture_usage.add_argument("--exact-color-views", action="store_const", dest="texture_usage", const="exact-color",
+                               help="legacy spelling of --texture-usage exact-color")
+    live.add_argument("--trace-texture-usage", action="store_true", help="bounded allocation/view diagnostics, not used for timing")
     live.add_argument("--single-sample", action="store_true",
                       help="use the optional 1x compatibility mode for guest 2x MSAA images on Mac")
     live.add_argument("--capture-missing", action="store_true",

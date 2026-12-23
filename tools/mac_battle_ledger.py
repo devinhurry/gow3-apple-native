@@ -230,7 +230,8 @@ def comparable_key(data):
             not isinstance(paths, list) or len(paths) != 1 or not isinstance(paths[0], str) or not paths[0] or
             isinstance(fps, bool) or not isinstance(fps, (int, float)) or not math.isfinite(fps) or fps < 0):
         return None
-    return (tuple(data[key] for key, _, _ in CONDITIONS), sizes[0], relative_window(data),
+    return (tuple(data[key] for key, _, _ in CONDITIONS), data.get("texture_usage_actual", "legacy"),
+            sizes[0], relative_window(data),
             window, inputs, data["reference_inputs_exact"], paths[0])
 
 
@@ -242,6 +243,11 @@ def short_conditions(name, data):
     aa = state(data.get("single_sample"), "单采样", "原采样")
     window = state(data.get("window_requested"), "窗口", "无窗口")
     parts = [f"**{escape(name)}**", credits, resolution, f"{aa} · {window}"]
+    if data.get("texture_usage_requested"):
+        shown=data.get("texture_usage_actual") or "未回显"
+        parts.append("纹理用途 " + escape(shown))
+        if data.get("texture_usage_ok") is not True:
+            parts.append("纹理模式未命中")
     pixels = pixel_window(data)
     if pixels:
         parts.append(f"统计 {pixels[0] - 59:+d}<br>～{pixels[-1]:+d}")
