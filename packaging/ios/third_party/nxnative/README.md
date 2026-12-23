@@ -124,3 +124,10 @@ only the new range to its queue's running count.
 blob, lines 8636–8644. The Mac adapter replaces the process-global storage
 on line 8635 with per-queue fields, retaining the old generation in every
 flight that referenced it. Only immutable null vertex inputs use this path.
+
+`ix_minmax.inc` is the unmodified `ix_minmax` function, lines 17394–17400
+of the same public `nvn_mtl.m` blob. GNM passes only 16- or 32-bit
+indices, checks the signed length and applies the signed base vertex
+after both reductions. We deliberately scan each live range. The adjacent
+`ix_range` cache requires NVN dirty stamps for every guest writer, which
+the Mac guest does not provide for uninstrumented CPU stores.
