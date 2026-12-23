@@ -45,7 +45,7 @@ compression. Streamed counters do not add synchronous GPU waits.
   remain different paths. Swizzled derivatives are read-side only:
   Metal removes RenderTarget from their returned `usage`.
 - `TextureUpgrade.h` and `SurfaceMap.h`: resolve actual parent and
-  sample/mip/slice/swizzle, preflight the entire replacement and legal
+  directly parented sample/mip/slice/swizzle (nested compositions fail closed), preflight the entire replacement and legal
   view; finish conflicting pass on the same queue before copying valid
   private 2D/2D-array mip/slice content. The caller checks the existing
   physical-index registration, content and mapping epoch around encoding;

@@ -48,18 +48,16 @@ static inline MTLTextureDescriptor *g3TextureUpgradeDescriptor(id<MTLTexture> ba
 
 static inline id<MTLTexture> g3TextureRebuildAlias(id<MTLTexture> view,id<MTLTexture> base,id<MTLTexture> next) {
     if (view==base) return next;
-    NSUInteger level=0,slice=0;
-    id<MTLTexture> root=view;
-    while (root.parentTexture) {
-        if (__builtin_add_overflow(level,root.parentRelativeLevel,&level) ||
-            __builtin_add_overflow(slice,root.parentRelativeSlice,&slice)) return nil;
-        root=root.parentTexture;
-    }
-    if (root!=base || level>next.mipmapLevelCount || view.mipmapLevelCount>next.mipmapLevelCount-level ||
+    // A nested storage-sharing swizzle can compose across two view objects.
+    // Like the upstream immediate-parent rename, do not flatten unproven
+    // channel mappings. A nested name blocks the transaction before copying.
+    if (view.parentTexture!=base) return nil;
+    NSUInteger level=view.parentRelativeLevel,slice=view.parentRelativeSlice;
+    if (level>next.mipmapLevelCount || view.mipmapLevelCount>next.mipmapLevelCount-level ||
         slice>next.arrayLength || view.arrayLength>next.arrayLength-slice ||
         (view.textureType!=MTLTextureType2D && view.textureType!=MTLTextureType2DArray) ||
         !g3TextureKnownUsageView(next.pixelFormat,view.pixelFormat)) return nil;
-    // The view is flattened to the root, preserving the actual selected subresources.
+    // Preserve the actual directly selected subresources and swizzle.
     return [next newTextureViewWithPixelFormat:view.pixelFormat textureType:view.textureType
                                         levels:NSMakeRange(level,view.mipmapLevelCount)
                                         slices:NSMakeRange(slice,view.arrayLength) swizzle:view.swizzle];
