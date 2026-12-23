@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <string.h>
 #include <sys/event.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { MAX_QUEUES=64, USER_EVENT=-11, VIDEO=-13, GRAPHICS=-14, FLIP=6 };
@@ -15,10 +16,31 @@ enum { MAX_QUEUES=64, USER_EVENT=-11, VIDEO=-13, GRAPHICS=-14, FLIP=6 };
 static pthread_mutex_t guard=PTHREAD_MUTEX_INITIALIZER;
 static struct Queue { int64_t name; int fd; int waiters; int eop, flip; void *user, *flip_user; uint64_t payload; } queues[MAX_QUEUES];
 static int64_t next=0x40000;
+static int stopping;
+static void (*stop_checkpoint)(void);
 
 static struct Queue *find(int64_t name) {
     for (int i=0;i<MAX_QUEUES;i++) if (queues[i].name==name) return &queues[i];
     return NULL;
+}
+
+/* Reserved outside the guest's 48-bit event key space. Unlike EV_CLEAR,
+ * this event remains ready so every waiter sharing a queue can observe it. */
+static int wake_queue(int fd) {
+    struct kevent end;
+    EV_SET(&end,UINTPTR_MAX,EVFILT_USER,0,NOTE_TRIGGER,0,NULL);
+    int result;
+    do result=kevent(fd,&end,1,NULL,0,NULL); while (result<0 && errno==EINTR);
+    return result;
+}
+
+void gow3_ios_cancel_event_waits(void (*checkpoint)(void)) {
+    pthread_mutex_lock(&guard);
+    stopping=1;
+    stop_checkpoint=checkpoint;
+    for (int i=0;i<MAX_QUEUES;i++)
+        if (queues[i].name && queues[i].waiters) (void)wake_queue(queues[i].fd);
+    pthread_mutex_unlock(&guard);
 }
 
 static ABI int32_t create_queue(int64_t *out,const char *name) {
@@ -27,6 +49,13 @@ static ABI int32_t create_queue(int64_t *out,const char *name) {
     int fd=kqueue();
     if (fd<0) return ERROR(errno);
     fcntl(fd,F_SETFD,FD_CLOEXEC);
+    struct kevent end;
+    EV_SET(&end,UINTPTR_MAX,EVFILT_USER,EV_ADD,0,0,NULL);
+    if (kevent(fd,&end,1,NULL,0,NULL)<0) {
+        int error=errno;
+        close(fd);
+        return ERROR(error);
+    }
     pthread_mutex_lock(&guard);
     struct Queue *q=find(0);
     if (q) {
@@ -44,9 +73,7 @@ static ABI int32_t delete_queue(int64_t name) {
     struct Queue *q=find(name);
     if (q && q->waiters) {
         /* Wake all waiters before recycling this descriptor. */
-        struct kevent end;
-        EV_SET(&end,UINTPTR_MAX,EVFILT_USER,EV_ADD,NOTE_TRIGGER,0,NULL);
-        if (kevent(q->fd,&end,1,NULL,0,NULL)<0) {
+        if (wake_queue(q->fd)<0) {
             int error=errno;
             pthread_mutex_unlock(&guard);
             return ERROR(error);
@@ -158,22 +185,47 @@ static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,c
     if (!out || !received) return ERROR(EFAULT);
     *received=0;
     if (count<1) return ERROR(EINVAL);
-    struct timespec timeout={0};
-    if (us) { timeout.tv_sec=*us/1000000; timeout.tv_nsec=(*us%1000000)*1000; }
+    uint64_t deadline=us ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)+(uint64_t)*us*1000 : 0;
     pthread_mutex_lock(&guard);
     struct Queue *q=find(name);
-    if (q) ++q->waiters;
+    int cancelled=stopping;
+    void (*checkpoint)(void)=cancelled ? stop_checkpoint : NULL;
+    if (q && !cancelled) ++q->waiters;
     pthread_mutex_unlock(&guard);
     if (!q) return ERROR(EBADF);
+    if (cancelled) {
+        if (checkpoint) checkpoint();
+        return ERROR(EINTR);
+    }
     struct kevent events[32];
-    int n=kevent(q->fd,NULL,0,events,count<32 ? count : 32,us ? &timeout : NULL);
-    int error=errno;
+    int n,error;
+    for (;;) {
+        // Normally the latched user event wakes immediately. A bounded
+        // kernel wait also observes stop if triggering the event fails.
+        uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+        uint64_t ns=us && now>=deadline ? 0 : us ? deadline-now : 1000000000ull;
+        if (ns>1000000000ull) ns=1000000000ull;
+        struct timespec timeout={(time_t)(ns/1000000000ull),(long)(ns%1000000000ull)};
+        n=kevent(q->fd,NULL,0,events,count<32 ? count : 32,&timeout);
+        error=errno;
+        if (n || (us && clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)>=deadline)) break;
+        pthread_mutex_lock(&guard);
+        int interrupted=stopping || q->name!=name;
+        pthread_mutex_unlock(&guard);
+        if (interrupted) break;
+    }
     pthread_mutex_lock(&guard);
     int deleted=q->name!=name;
+    cancelled=stopping;
+    checkpoint=cancelled ? stop_checkpoint : NULL;
     uint64_t payload=q->payload;
     for (int i=0;i<n;i++) if ((int16_t)(events[i].ident>>32)==VIDEO) q->payload=0;
     if (!--q->waiters && deleted) { close(q->fd); *q=(struct Queue){0}; }
     pthread_mutex_unlock(&guard);
+    if (cancelled) {
+        if (checkpoint) checkpoint();
+        return ERROR(EINTR);
+    }
     if (deleted) return ERROR(EBADF);
     if (n<0) return ERROR(error);
     if (!n) return ERROR(ETIMEDOUT);

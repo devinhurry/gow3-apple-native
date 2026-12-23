@@ -82,6 +82,8 @@ int gow3_ios_flush(int wait);
 void gow3_ios_eop(void);
 void gow3_ios_flip_event(int64_t arg);
 void gow3_ios_checkpoint(void);
+int gow3_ios_stopping(void);
+void gow3_ios_cancel_event_waits(void (*checkpoint)(void));
 void gow3_ios_post_stop(const char *reason);
 extern uint64_t bb_image_base;
 _Noreturn void gow3_ios_stop(const char *reason);

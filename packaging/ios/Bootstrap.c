@@ -79,11 +79,16 @@ int gow3_ios_video_active(void) {
     return atomic_load(&output_active);
 }
 
+int gow3_ios_stopping(void) {
+    return atomic_load_explicit(&worker_state,memory_order_acquire)!=0;
+}
+
 void gow3_ios_post_stop(const char *reason) {
     int state=0;
     if (atomic_compare_exchange_strong(&worker_state,&state,1)) {
         snprintf(worker_stop,sizeof(worker_stop),"%s",reason ? reason : "Unknown import");
         atomic_store_explicit(&worker_state,2,memory_order_release);
+        gow3_ios_cancel_event_waits(gow3_ios_checkpoint);
     }
 }
 

@@ -557,7 +557,7 @@ static void make_ring(void) {
 
 static void process(void *opaque) {
     Submission *job=opaque;
-    if (!atomic_load(&failed)) {
+    if (!atomic_load(&failed) && !gow3_ios_stopping()) {
         uint64_t start=profile ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
         Replay state={.registers.instances=1};
         const char *err=g3_walk(&state,job->words,job->total,execute);
@@ -601,7 +601,7 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
     }
     pthread_once(&once,make_ring);
     if (atomic_exchange(&boundary,0)) dispatch_sync_f(ring,NULL,drained);
-    if (atomic_load(&failed)) return (int32_t)0x80d11000;
+    if (atomic_load(&failed) || gow3_ios_stopping()) return (int32_t)0x80d11000;
     if (!count) return 0;
     size_t bytes=0;
     for (uint32_t i=0;i<count;i++) {
