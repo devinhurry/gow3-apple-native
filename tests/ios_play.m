@@ -402,6 +402,7 @@ int main(int argc, const char **argv) {
             [NSURL fileURLWithPath:@(argv[2])],pins,&problem);
         if (!assets || ![pins[@"play"] boolValue]) { NSLog(@"Mount failed %@",problem); return 3; }
         G3Screen *screen=[G3Screen new];
+        screen.orderedPresentationSink=interactive;
         NSError *error=nil;
         if (![screen prepare:assets error:&error]) { NSLog(@"Metal 4: %@",error); return 4; }
         // Mac first-battle runs on the base M2. Preserve the upstream

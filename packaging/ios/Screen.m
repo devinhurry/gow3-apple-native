@@ -17,10 +17,8 @@
 #import "DrawState.h"
 #import "QueueOrder.h"
 #import "PassPlanner.h"
-#if TARGET_OS_OSX
 #import "PresentRing.h"
 #import <QuartzCore/CAMediaTiming.h>
-#endif
 #import "SurfaceMap.h"
 #define G3_SURFACE_GET(address) g3SurfaceMapGet(&_surfaceMap,(uintptr_t)(address))
 #define G3_SURFACE_PUT(address,texture) g3SurfaceMapPut(&_surfaceMap,(uintptr_t)(address),(texture))
@@ -167,9 +165,7 @@ typedef struct {
     G3SurfaceMap _surfaceMap;
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *_resolved;
     id<MTLTexture> _video;
-#if TARGET_OS_OSX
     G3PresentRing *_displayRing;
-#endif
     id<MTLTexture> _images[2];
     id<MTLSamplerState> _sampler, _pointSampler;
     id<MTLComputePipelineState> _resolve;
@@ -239,9 +235,7 @@ typedef struct {
 #endif
 #endif
         _video = nil;
-#if TARGET_OS_OSX
         [_displayRing resize:nil device:_device];
-#endif
         for (unsigned i=0; i<16; i++) _targets[i] = nil;
         return YES;
     }
@@ -251,9 +245,9 @@ typedef struct {
     desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     desc.storageMode = MTLStorageModePrivate;
 #if TARGET_OS_OSX
-    desc.storageMode = MTLStorageModeShared;
-    if (_displayRing) return [_displayRing resize:desc device:_device];
+    desc.storageMode = MTLStorageModeShared; // headless verification can read the copy
 #endif
+    if (_displayRing) return [_displayRing resize:desc device:_device];
     _video = [_device newTextureWithDescriptor:desc];
     _video.label = @"GOW3 VideoOut";
     return _video != nil;
@@ -463,10 +457,8 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 - (G3FlipResult)scanout:(int)index deadline:(uint64_t)deadline error:(NSError **)error {
     id<MTLTexture> target = index >= 0 ? _targets[index] : nil;
     id<MTLTexture> output = _video;
-#if TARGET_OS_OSX
     G3Picture *picture=_displayRing ? [_displayRing writeOn:_queue] : NULL;
     if (picture) output=picture->tex;
-#endif
     if (!output || (index >= 0 && (!target || output.width != target.width || output.height != target.height ||
                                   target.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB))) return G3_FLIP_FAILED;
     // The output is a byte-preserving view for the unorm UI surface.
@@ -474,16 +466,13 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     id<MTLResidencySet> set=nil;
     id<MTL4CommandAllocator> allocator=nil;
     id<MTL4CommandBuffer> commands=nil;
-#if TARGET_OS_OSX
     if (picture) { allocator=picture->allocator; commands=picture->cb; }
-#endif
     if (!allocator) allocator=[_device newCommandAllocator];
     if (!commands) commands=[_device newCommandBuffer];
     if (!allocator || !commands) return G3_FLIP_FAILED;
     float gamma=gow3_ios_gamma();
     id<MTLBuffer> exponent=nil;
     id<MTL4ArgumentTable> args=nil;
-#if TARGET_OS_OSX
     if (picture && target && _gamma) {
         source=picture->view;
         if (!source || source.parentTexture!=target) source=g3BGR(target,MTLPixelFormatBGRA8Unorm);
@@ -491,9 +480,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         set=picture->resident;
         args=picture->args;
         exponent=picture->exponent;
-    } else
-#endif
-    {
+    } else {
         source=_gamma ? g3BGR(target, MTLPixelFormatBGRA8Unorm) : [target newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
         if (index >= 0 && !source) return G3_FLIP_FAILED;
         set=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
@@ -549,9 +536,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         struct timespec rest={(time_t)(ns/1000000000u),(long)(ns%1000000000u)};
         if (!nanosleep(&rest,NULL)) break;
     }
-#if TARGET_OS_OSX
     if (_displayRing) [_displayRing publishOn:_queue];
-#endif
     [_replay profileFrame];
     void (^callback)(BOOL) = self.frameAvailable;
     BOOL textured = index>=0 && (_texturedSlots & (1u<<index));
@@ -1531,9 +1516,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
     G3Display result={.context=(__bridge void *)self,.width=1280,.height=720,
         .resize=resizeOutput,.targets=registerTargets,.drawGuest=drawGuest,.flip=flip,
         .flush=finishGeometry,.release=releaseGuest,.dma=dmaGuest,.query=queryGuest};
-#if TARGET_OS_OSX
     result.delayedCopyPublication=_displayRing!=nil;
-#endif
     return result;
 }
 
@@ -1594,13 +1577,12 @@ static int dmaGuest(void *context,G3Dma transfer) {
     if (!_replay) return NO;
 #if TARGET_OS_OSX && defined(GOW3_IOS_PLAY)
     [_replay enableRecording];
-    const char *windowMode=getenv("G3_MAC_WINDOW");
-    if (windowMode && !strcmp(windowMode,"1")) {
+#endif
+    if (self.orderedPresentationSink) {
         _displayRing=[G3PresentRing new];
         if (![_displayRing open:_device]) return NO;
         NSLog(@"Metal 4: separate presentation queue with three VideoOut surfaces");
     }
-#endif
     const uint64_t workingSet=_device.recommendedMaxWorkingSetSize;
     const G3RenderOptions options=g3ReadRenderOptions(workingSet);
     _strictWaits=options.strictWaits;
@@ -1738,13 +1720,11 @@ static int dmaGuest(void *context,G3Dma transfer) {
 // the queue returns feedback. Rotation can submit another draw in flight.
 - (BOOL)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
     completion:(void (^)(NSError *))completion error:(NSError **)error {
-#if TARGET_OS_OSX
     if (_displayRing && self.showVideo) {
         @synchronized(_displayRing) {
             return [self renderSource:_displayRing.current target:target drawable:drawable completion:completion error:error];
         }
     }
-#endif
     id<MTLTexture> source = self.showVideo ? _video : _texture;
     return [self renderSource:source target:target drawable:drawable completion:completion error:error];
 }
@@ -1820,20 +1800,14 @@ static int dmaGuest(void *context,G3Dma transfer) {
         completion(feedback.error);
     }];
     id<MTL4CommandQueue> queue=_queue;
-#if TARGET_OS_OSX
     if (_displayRing && self.showVideo) queue=_displayRing->g_pq4;
-#endif
     if (!queue || !options) return NO;
     const id<MTL4CommandBuffer> batch[]={commands};
     const BOOL committed=g3CommitMetal4(queue,batch,1,options,!drawable,&generation,^{
-#if TARGET_OS_OSX
         if (queue!=_queue) [_displayRing beginRead];
-#endif
         if (drawable) [queue waitForDrawable:drawable];
     },^{
-#if TARGET_OS_OSX
         if (queue!=_queue) [_displayRing finishRead];
-#endif
         if (drawable) {
             [queue signalDrawable:drawable];
 #if TARGET_OS_IOS
@@ -1841,9 +1815,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #else
             BOOL report=getenv("G3_METAL_STATS")!=NULL;
 #endif
-#if TARGET_OS_OSX
             report=report || _displayRing!=nil;
-#endif
 #if TARGET_OS_IOS
             // Stop attaching confirmations after the first real display timestamp.
             BOOL first=self.showVideo && g3_mobile_state().firstFrame!=generation;

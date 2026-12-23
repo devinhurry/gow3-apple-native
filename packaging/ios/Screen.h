@@ -20,6 +20,10 @@
 - (void)flushPipelineArchive;
 #endif
 @property(nonatomic) BOOL showVideo;
+// Set before prepare only when the host supports the verified serial copy and
+// display-consumer contract. The mobile guest producer watermark is not proven.
+@property(nonatomic) BOOL orderedPresentationSink;
+
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error;
 - (BOOL)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
     completion:(void (^)(NSError *))completion error:(NSError **)error;
