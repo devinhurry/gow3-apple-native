@@ -23,10 +23,12 @@ typedef struct {
     BOOL mapped,nativePS;
     uint32_t attributes[12][4];
     unsigned attributeCount, buffers, images, samplers, base, incompatible;
+    int8_t vertexSGPR,instanceSGPR;
     unsigned bufferAt[12], imageAt[12], samplerAt[12];
 } G3Stage;
 
 static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage *stage) {
+    stage->vertexSGPR=stage->instanceSGPR=-1;
     const uint8_t *p=recipe.bytes;
     unsigned words,count,extended=2;
     const uint8_t *attributes,*descriptors,*classes=NULL;
@@ -70,6 +72,8 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
         attributes=NULL;
         if (g3Word(p+at)) {
             if (g3Word(p+at)!=40 || recipe.length<at+22 || g3Word(p+at+14)>12) return NO;
+            stage->vertexSGPR=(int8_t)p[at+12];
+            stage->instanceSGPR=(int8_t)p[at+13];
             count=(unsigned)g3Word(p+at+14);
             if (recipe.length<at+22+count*9) return NO;
             attributes=p+at+22;
@@ -409,6 +413,8 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     return NO;
 }
 
+#include "VertexInput.h"
+
 - (BOOL)geometry:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const uint32_t *c=draw->context;
     G3ShaderRecord *vs=nvn_hm_get(&_programs,&draw->vs);
@@ -439,6 +445,15 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
             return g3DrawError(draw,__LINE__);
         }
     }
+#if TARGET_OS_OSX
+    if (_traceFetch && !vs->reported[variantIndex]) {
+        vs->reported[variantIndex]=YES;
+        fprintf(stderr,"Metal 4 fetch %016llx_%u attributes=%u VGT_INDX_OFFSET=%d selectors=",
+                draw->vs,variantIndex,vertex.attributeCount,(int32_t)c[0x102]);
+        for (unsigned i=0;i<vertex.attributeCount;i++) fprintf(stderr,"%s%03x",i ? "," : "",vertex.attributes[i][3]&4095);
+        fputc('\n',stderr);
+    }
+#endif
     float vp[6];
     memcpy(vp,c+0x10f,sizeof(vp));
     BOOL symmetric=!(c[0x204]&(1u<<19));
@@ -571,12 +586,10 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     NSUInteger length=draw->index_count*draw->index_size;
     G3Range ib=draw->index_address ? [self stream:draw->index_address bytes:length] : (G3Range){0};
     if (draw->index_address && !ib.contents) return g3DrawError(draw,__LINE__);
-    unsigned maxIndex=ib.contents ? 0 : draw->index_count-1;
-    for (unsigned i=0;ib.contents && i<draw->index_count;i++) {
-        unsigned index=draw->index_size==2 ? ((uint16_t *)ib.contents)[i] : ((uint32_t *)ib.contents)[i];
-        if (index>maxIndex) maxIndex=index;
-    }
-    if (maxIndex>=0x100000) return g3DrawError(draw,__LINE__);
+    G3DrawOffsets offsets=g3DrawOffsets(c[0x102],draw->shader+0x4c,vertex.vertexSGPR,vertex.instanceSGPR);
+    uint32_t maxIndex;
+    if (!g3LastVertex(ib.contents,draw->index_size,draw->index_count,offsets.vertex,&maxIndex))
+        return g3DrawError(draw,__LINE__);
     G3PipelineKey key={.vs=draw->vs,.ps=draw->ps,.variant=variantIndex,.clip=adjusted,
                       .format=(uint32_t)format,.second=(uint32_t)second.pixelFormat,.samples=(uint32_t)samples,
                       .blend=c[0x1e0],.blend2=c[0x1e1],.mask=mask};
@@ -605,8 +618,8 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         MTLVertexDescriptor *desc=[MTLVertexDescriptor new];
         for (unsigned i=0;i<vertex.attributeCount;i++) {
             desc.attributes[i].format=key.type[i];
-            desc.attributes[i].bufferIndex=16+i;
-            desc.layouts[16+i].stride=key.stride[i];
+            desc.attributes[i].bufferIndex=g3VertexSlot(i);
+            desc.layouts[g3VertexSlot(i)].stride=key.stride[i];
         }
         MTL4RenderPipelineDescriptor *state=[MTL4RenderPipelineDescriptor new];
         NSString *raw=vs->name[variantIndex], *ps=fs->name[0];
@@ -634,7 +647,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     }
     g3PrepareDraw(!batch.encoder,v,f,pipeline);
     if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
-    for (unsigned i=0;i<vertex.attributeCount;i++) enc_r_vbuf_vb(nil,16+i,streamAddress[i]);
+    for (unsigned i=0;i<vertex.attributeCount;i++) enc_r_vbuf_vb(nil,g3VertexSlot(i),streamAddress[i]);
     if (!_bindingPlans) _bindingPlans=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality
                                                            valueOptions:NSPointerFunctionsStrongMemory];
     NSArray *plans=[_bindingPlans objectForKey:pipeline];
@@ -712,8 +725,10 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     MTLPrimitiveType primitive=draw->strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;
     if (ib.contents) [encoder drawIndexedPrimitives:primitive indexCount:draw->index_count
             indexType:draw->index_size==2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
-            indexBuffer:ib.gpuAddress indexBufferLength:length instanceCount:draw->instances];
-    else [encoder drawPrimitives:primitive vertexStart:0 vertexCount:draw->index_count instanceCount:draw->instances];
+            indexBuffer:ib.gpuAddress indexBufferLength:length instanceCount:draw->instances
+            baseVertex:(int32_t)offsets.vertex baseInstance:offsets.instance];
+    else [encoder drawPrimitives:primitive vertexStart:offsets.vertex vertexCount:draw->index_count
+                    instanceCount:draw->instances baseInstance:offsets.instance];
     batch.draws++;
     if (feedback && ![self finishGeometry:G3Hazard error:error]) return g3DrawError(draw,__LINE__);
     if (color && slot<16) {

@@ -7,6 +7,7 @@
 #import "MetalReplay.h"
 #include <string.h>
 #include "BindingStage.inc"
+#include "VertexInput.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
 
@@ -138,6 +139,25 @@ static void descriptor(uint32_t *d,uint32_t address) {
 int main(int argc,const char *argv[]) {
     @autoreleasepool {
         if (argc!=2) return 2;
+        uint32_t reserved=(1u<<25)|(1u<<28);
+        for (unsigned i=0;i<12;i++) {
+            unsigned slot=g3VertexSlot(i);
+            CHECK(slot>=16 && slot<30 && !(reserved&(1u<<slot)));
+            reserved|=1u<<slot;
+        }
+        uint32_t ud[16]={[2]=32,[8]=99},last;
+        G3DrawOffsets offsets=g3DrawOffsets(512,ud,2,8);
+        CHECK(offsets.vertex==512 && offsets.instance==99);
+        offsets=g3DrawOffsets(0,ud,2,-1);
+        CHECK(offsets.vertex==32 && offsets.instance==0);
+        uint16_t small[3]={2,8,4};
+        uint32_t wide[3]={7,65536,6};
+        CHECK(g3LastVertex(NULL,0,3,584,&last) && last==586);
+        CHECK(g3LastVertex(small,2,3,512,&last) && last==520);
+        CHECK(g3LastVertex(wide,4,3,(uint32_t)-6,&last) && last==65530);
+        CHECK(!g3LastVertex(wide,4,3,(uint32_t)-7,&last));
+        CHECK(!g3LastVertex(NULL,0,2,UINT32_MAX,&last));
+        CHECK(!g3LastVertex(small,2,3,0xffff8,&last));
         if (@available(macOS 26.0,*)) {
             id<MTLDevice> device=MTLCreateSystemDefaultDevice();
             if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {

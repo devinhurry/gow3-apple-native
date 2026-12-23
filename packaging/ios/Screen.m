@@ -79,6 +79,7 @@ static void requestDraw(MTKView *view) {
 // original nxnative 8-byte lookup path. The dictionaries own all values.
 // Resource descriptors and fetch classes are still read at each PM4 draw.
 typedef struct {
+    BOOL reported[32];
     __unsafe_unretained NSData *recipe[32];
     __unsafe_unretained NSString *name[32], *clip[32];
 } G3ShaderRecord;
@@ -90,7 +91,7 @@ typedef struct {
 
 @implementation G3Screen {
     G3Pass *_pass;
-    BOOL _strictWaits, _singleSample;
+    BOOL _strictWaits, _singleSample, _traceFetch;
     NSMutableSet<NSNumber *> *_twoSampleSurfaces;
     id<MTLTexture> _pendingDepth;
     G3Clear _clear;
@@ -1296,6 +1297,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _replay=[[G3MetalReplay alloc] initWithDevice:_device queue:_queue error:error];
     if (!_replay) return NO;
     _strictWaits=getenv("G3_STRICT_WAITS")!=NULL;
+    _traceFetch=getenv("G3_METAL_STATS")!=NULL;
     _replay.onFailure=^(NSError *failure) {
         (void)failure;
         g3_submit_failed();
