@@ -81,3 +81,17 @@ From the public `nvn_mtl.m` blob `f19bfd6843d5bbd4a2c655b294b784edf5336772` at
 `d4362a9fb78cae16dff89f7b99f9c7df9dfa6d87`). The omitted line 5537
 defines the process-wide pool. GNM supplies one pool per queue, bound
 to its own completion counter, device and residency set.
+
+## Per-encoder GPU timing
+
+`gpuprof.inc` contains the complete counter-heap profiler, unmodified
+lines 3613–3748 of public `nvn_mtl.m` at
+`0c679a982d70d043a5d824ca625557f18e237d4c` (blob
+`f19bfd6843d5bbd4a2c655b294b784edf5336772`). It includes the independent
+busy heap slots, optional periodic selection, start/end timestamps and
+the asynchronous shared-event report. The adapter supplies the GNM queue,
+completed submission event and draw counts. The NVN bandwidth counters
+have no PS4 equivalent in this adapter and must not be interpreted as
+measured bandwidth.
+
+The original `dm/tools/gpuprof.py` and `dm/tools/tests/test_gpuprof.py` from that same commit accompany the encoder log format.
