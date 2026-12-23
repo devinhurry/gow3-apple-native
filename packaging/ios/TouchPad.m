@@ -50,13 +50,40 @@ typedef struct {
     [self setNeedsDisplay];
 }
 
+static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
+    CGFloat area=portrait ? MIN(height*0.52,350) : height;
+    return MIN(1.24, MIN(area/320,width/(portrait ? 370 : 645)));
+}
+
+- (CGRect)performanceHUDFrameWithWidth:(CGFloat)width height:(CGFloat)height {
+    CGRect safe=self.frame;
+    CGFloat w=safe.size.width, h=safe.size.height;
+    if (w<=16 || h<height+6) return CGRectZero;
+    CGFloat left=8, right=w-8, top=6;
+    if (h<=w) {
+        CGFloat scale=padScale(w,h,NO);
+        // Space between the left shoulder pair and the centre pad keys.
+        left=111*scale+6;
+        right=w/2-48*scale-6;
+        if (right-left<width*0.76) {
+            // In a narrow landscape window the upper gap cannot fit the
+            // text. Drop below the centre buttons, away from side controls.
+            left=w*0.25; right=w*0.75;
+            top=51*scale+6;
+        }
+    }
+    CGFloat fitted=MIN(width,right-left);
+    top=MIN(top,h-height);
+    return CGRectMake(safe.origin.x+(left+right-fitted)*0.5,safe.origin.y+top,fitted,height);
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     [self reset];
     CGFloat w=self.bounds.size.width, h=self.bounds.size.height;
     BOOL portrait=h>w;
     CGFloat area=portrait ? MIN(h*0.52,350) : h;
-    CGFloat s=MIN(1.24, MIN(area/320, w/(portrait ? 370 : 645)));
+    CGFloat s=padScale(w,h,portrait);
     CGFloat top=h-area+28*s, row=h-92*s, side=32*s;
     CGFloat x=w-97*s, y=row-8*s, gap=53*s;
     CGFloat left=88*s;

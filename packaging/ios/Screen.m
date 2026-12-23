@@ -177,7 +177,7 @@ typedef struct {
     id<MTLTexture> _targets[16];
     _Atomic(unsigned) _texturedSlots, _renderedSlots;
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
-    _Atomic(uint64_t) _renderedFrames;
+    _Atomic(uint64_t) _renderedFrames, _videoOutSize;
 #endif
 #if TARGET_OS_IOS
     uint64_t _drawableRetryGeneration, _drawableWarningGeneration;
@@ -213,11 +213,22 @@ typedef struct {
 }
 
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
-- (uint64_t)renderedFrames { return atomic_load_explicit(&_renderedFrames,memory_order_relaxed); }
+- (G3HUDFrame)HUDFrame {
+    return (G3HUDFrame){atomic_load_explicit(&_renderedFrames,memory_order_acquire),
+                        atomic_load_explicit(&_videoOutSize,memory_order_relaxed)};
+}
 #endif
 
 - (BOOL)resizeOutput:(uint32_t)width height:(uint32_t)height {
     if (!width && !height) {
+#ifdef GOW3_IOS_PLAY
+#if TARGET_OS_OSX
+        extern void g3_host_video_closed(void);
+        g3_host_video_closed();
+#else
+        atomic_store_explicit(&_videoOutSize,0,memory_order_relaxed);
+#endif
+#endif
         _video = nil;
 #if TARGET_OS_OSX
         [_displayRing resize:nil device:_device];
@@ -542,7 +553,13 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     extern void g3_host_frame(id<MTLTexture>,int);
     g3_host_frame(output,rendered);
 #else
-    if (rendered) atomic_fetch_add_explicit(&_renderedFrames,1,memory_order_relaxed);
+    if (rendered) {
+        // The copied VideoOut surface is checked against the source target
+        // dimensions above; never report the view's drawable or a blank flip.
+        uint64_t size=g3VideoOutSize((uint32_t)target.width,(uint32_t)target.height);
+        atomic_store_explicit(&_videoOutSize,size,memory_order_relaxed);
+        atomic_fetch_add_explicit(&_renderedFrames,1,memory_order_release);
+    }
 #endif
 #endif
     if (callback) dispatch_async(dispatch_get_main_queue(),^{ callback(textured); });

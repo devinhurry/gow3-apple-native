@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <MetalKit/MetalKit.h>
 #include "Bootstrap.h"
+#include "GameFPS.h"
 
 @interface G3Screen : NSObject <MTKViewDelegate>
 @property(nonatomic, readonly) id<MTLDevice> device;
@@ -13,7 +14,7 @@
 @property(atomic) unsigned postPasses;
 #endif
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
-@property(nonatomic,readonly) uint64_t renderedFrames;
+@property(nonatomic,readonly) G3HUDFrame HUDFrame;
 #endif
 @property(nonatomic) BOOL showVideo;
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error;

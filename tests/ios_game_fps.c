@@ -2,6 +2,9 @@
 #include "../packaging/ios/GameFPS.h"
 #include <assert.h>
 int main(void) {
+    assert(!g3VideoOutSize(0,720) && !g3VideoOutSize(1280,0));
+    uint64_t resolution=g3VideoOutSize(1920,1080);
+    assert((resolution>>32)==1920 && (uint32_t)resolution==1080);
     _Atomic(unsigned) slots=0;
     slots|=1u<<1; slots|=1u<<1; slots|=1u<<15;
     assert(!g3TakeRenderedSlot(&slots,-1) && !g3TakeRenderedSlot(&slots,16));

@@ -14,7 +14,7 @@
 extern void g3_set_pad(uint32_t, uint8_t, uint8_t, uint8_t, uint8_t);
 static uint64_t gameFrames;
 static _Atomic unsigned currentOutput;
-static _Atomic uint64_t hostDraws;
+static _Atomic uint64_t hostDraws, hostVideoOutSize;
 static BOOL benchmark;
 static BOOL interactive;
 static _Atomic bool windowClosed;
@@ -206,12 +206,22 @@ void g3_host_presented(double when) {
     }
 }
 
+void g3_host_video_closed(void) {
+    if (interactive && !benchmark) atomic_store_explicit(&hostVideoOutSize,0,memory_order_relaxed);
+}
+
 void g3_host_frame(id<MTLTexture> image,int rendered) {
     if (rendered) ++gameFrames;
     ++frames;
     static unsigned duration;
     if (interactive) {
         atomic_store(&currentOutput,frames);
+        if (!benchmark && rendered) {
+            // Screen has verified that this scanout copy and the game target
+            // have identical dimensions. AppKit's output drawable may differ.
+            uint64_t size=g3VideoOutSize((uint32_t)image.width,(uint32_t)image.height);
+            atomic_store_explicit(&hostVideoOutSize,size,memory_order_relaxed);
+        }
         atomic_store(&hostDraws,gameFrames);
     }
     FILE *f = interactive && !benchmark ? NULL : fopen("pad.txt","r");
@@ -285,16 +295,21 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     __weak G3HostView *weakView=host.view;
     __weak G3Screen *weakScreen=screen;
     if (!benchmark) {
-        G3FPSHUD *hud=[[G3FPSHUD alloc] initWithCounter:^uint64_t{ return atomic_load_explicit(&hostDraws,memory_order_relaxed); }];
+        G3FPSHUD *hud=[[G3FPSHUD alloc] initWithSample:^G3HUDFrame {
+            return (G3HUDFrame){atomic_load_explicit(&hostDraws,memory_order_acquire),
+                                atomic_load_explicit(&hostVideoOutSize,memory_order_relaxed)};
+        }];
         host.view.fpsHUD=hud;
         G3FPSLabel *label=hud.label;
         label.translatesAutoresizingMaskIntoConstraints=NO;
         [host.view addSubview:label];
+        NSLayoutConstraint *preferredWidth=[label.widthAnchor constraintEqualToConstant:G3FPSHUDWidth];
+        preferredWidth.priority=NSLayoutPriorityDefaultHigh;
         [NSLayoutConstraint activateConstraints:@[
             [label.leadingAnchor constraintEqualToAnchor:host.view.safeAreaLayoutGuide.leadingAnchor constant:8],
             [label.topAnchor constraintEqualToAnchor:host.view.safeAreaLayoutGuide.topAnchor constant:8],
-            [label.widthAnchor constraintEqualToConstant:100],
-            [label.heightAnchor constraintEqualToConstant:20]]];
+            [label.trailingAnchor constraintLessThanOrEqualToAnchor:host.view.safeAreaLayoutGuide.trailingAnchor constant:-8],
+            preferredWidth, [label.heightAnchor constraintEqualToConstant:G3FPSHUDHeight]]];
         const char *setting=getenv("G3_FPS_HUD");
         [hud setVisible:!setting || strcmp(setting,"0")!=0];
     }

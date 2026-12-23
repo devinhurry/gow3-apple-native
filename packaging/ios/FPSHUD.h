@@ -4,6 +4,8 @@
 #import <TargetConditionals.h>
 #import <QuartzCore/QuartzCore.h>
 #import "GameFPS.h"
+
+enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
 #if TARGET_OS_OSX
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
@@ -23,22 +25,24 @@
 #else
 @property(nonatomic,readonly) UILabel *label;
 #endif
-- (instancetype)initWithCounter:(uint64_t (^)(void))counter;
+- (instancetype)initWithSample:(G3HUDFrame (^)(void))sample;
 - (void)setVisible:(BOOL)visible;
 @end
 
 @implementation G3FPSHUD {
-    uint64_t (^_counter)(void);
+    G3HUDFrame (^_sample)(void);
     NSTimer *_timer;
     G3FPSSample _previous;
 }
-- (instancetype)initWithCounter:(uint64_t (^)(void))counter {
+- (instancetype)initWithSample:(G3HUDFrame (^)(void))sample {
     if (!(self=[super init])) return nil;
-    _counter=[counter copy];
+    _sample=[sample copy];
 #if TARGET_OS_OSX
     _label=[[G3FPSLabel alloc] initWithFrame:NSZeroRect];
     _label.editable=NO;
     _label.selectable=NO;
+    _label.usesSingleLineMode=YES;
+    _label.lineBreakMode=NSLineBreakByTruncatingTail;
     _label.bordered=NO;
     _label.drawsBackground=NO;
     _label.wantsLayer=YES;
@@ -49,6 +53,8 @@
 #else
     _label=[UILabel new];
     _label.textAlignment=NSTextAlignmentCenter;
+    _label.adjustsFontSizeToFitWidth=YES;
+    _label.minimumScaleFactor=0.76;
     _label.userInteractionEnabled=NO;
     _label.textColor=UIColor.whiteColor;
     _label.backgroundColor=[UIColor colorWithWhite:0 alpha:0.65];
@@ -67,7 +73,10 @@
     return YES;
 }
 #endif
-- (void)setText:(NSString *)text {
+- (void)setRate:(double)rate size:(uint64_t)size {
+    NSString *fps=rate>=0 ? [NSString stringWithFormat:@"%.1f FPS",rate] : @"-- FPS";
+    NSString *dimensions=size ? [NSString stringWithFormat:@"%u×%u",(unsigned)(size>>32),(unsigned)size] : @"--";
+    NSString *text=[NSString stringWithFormat:@"%@ · %@",fps,dimensions];
 #if TARGET_OS_OSX
     _label.stringValue=text;
 #else
@@ -79,14 +88,16 @@
     [_timer invalidate]; _timer=nil;
     _label.hidden=!visible;
     if (!visible) return;
-    [self setText:@"绘制 — FPS"];
-    _previous=(G3FPSSample){_counter(),CACurrentMediaTime()};
+    G3HUDFrame starting=_sample();
+    [self setRate:-1 size:starting.size];
+    _previous=(G3FPSSample){starting.count,CACurrentMediaTime()};
     __weak G3FPSHUD *weakSelf=self;
     _timer=[NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
         G3FPSHUD *hud=weakSelf;
         if (!hud) { [timer invalidate]; return; }
-        double rate=g3GameFPS(&hud->_previous,hud->_counter(),CACurrentMediaTime());
-        [hud setText:rate>=0 ? [NSString stringWithFormat:@"绘制 %.1f FPS",rate] : @"绘制 — FPS"];
+        G3HUDFrame frame=hud->_sample();
+        double rate=g3GameFPS(&hud->_previous,frame.count,CACurrentMediaTime());
+        [hud setRate:rate size:frame.size];
     }];
     _timer.tolerance=0.08;
     [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];

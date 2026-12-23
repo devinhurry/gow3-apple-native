@@ -19,26 +19,30 @@ int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         __block uint64_t count=70;
-        G3FPSHUD *hud=[[G3FPSHUD alloc] initWithCounter:^uint64_t{ return count; }];
+        __block uint64_t size=0;
+        G3FPSHUD *hud=[[G3FPSHUD alloc] initWithSample:^G3HUDFrame { return (G3HUDFrame){count,size}; }];
         assert(hud.label.hidden);
         assert([hud.label isKindOfClass:G3FPSLabel.class] && !hud.label.acceptsFirstResponder);
         assert([hud.label hitTest:NSMakePoint(0,0)]==nil);
         [hud setVisible:YES];
-        assert(!hud.label.hidden && [hud.label.stringValue isEqual:@"绘制 — FPS"]);
+        assert(!hud.label.hidden && [hud.label.stringValue isEqual:@"-- FPS · --"]);
+        size=g3VideoOutSize(1280,720);
         count+=30;
         tick();
-        double value=[[hud.label.stringValue componentsSeparatedByString:@" "][1] doubleValue];
-        assert(value>0 && value<=31);
-        tick();
-        assert([hud.label.stringValue isEqual:@"绘制 0.0 FPS"]);
+        double value=hud.label.stringValue.doubleValue;
+        assert(value>0 && value<=31 && [hud.label.stringValue hasSuffix:@" FPS · 1280×720"]);
+        size=g3VideoOutSize(1920,1080);
+        tick(); // A size change alone cannot increase the FPS counter.
+        assert([hud.label.stringValue isEqual:@"0.0 FPS · 1920×1080"]);
         assert(![hud consumeKeyDown:key(kVK_ANSI_W,NO)] && !hud.label.hidden);
         assert([hud consumeKeyDown:key(kVK_ANSI_F,NO)] && hud.label.hidden);
         assert([hud consumeKeyDown:key(kVK_ANSI_F,YES)] && hud.label.hidden);
         count+=1000;
         assert([hud consumeKeyDown:key(kVK_ANSI_F,NO)] && !hud.label.hidden);
-        assert([hud.label.stringValue isEqual:@"绘制 — FPS"]);
+        assert([hud.label.stringValue isEqual:@"-- FPS · 1920×1080"]);
+        size=0;
         tick();
-        assert([hud.label.stringValue isEqual:@"绘制 0.0 FPS"]);
+        assert([hud.label.stringValue isEqual:@"0.0 FPS · --"]);
         [hud setVisible:NO];
     }
     return 0;

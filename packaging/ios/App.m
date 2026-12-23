@@ -152,7 +152,10 @@ static void logStage(NSString *stage, NSString *detail) {
     _pad.hidden = YES;
     [self.view addSubview:_pad];
     __weak G3Screen *screen=_screen;
-    _fpsHUD=[[G3FPSHUD alloc] initWithCounter:^uint64_t{ return screen.renderedFrames; }];
+    _fpsHUD=[[G3FPSHUD alloc] initWithSample:^G3HUDFrame {
+        G3Screen *current=screen;
+        return current ? current.HUDFrame : (G3HUDFrame){0};
+    }];
     [self.view addSubview:_fpsHUD.label];
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"ShowGameFPS":@YES}];
     _pad.userInteractionEnabled=NO;
@@ -190,10 +193,7 @@ static void logStage(NSString *stage, NSString *detail) {
             self.view.safeAreaInsets.top : (bounds.size.height-size*9)*0.5;
         _art.frame = CGRectMake((bounds.size.width-size*16)*0.5,top,size*16,size*9);
         _pad.frame = self.view.safeAreaLayoutGuide.layoutFrame;
-        CGRect area=_pad.frame;
-        // Between the left shoulder buttons and centre pad keys in landscape.
-        CGFloat x=CGRectGetMinX(area)+area.size.width*0.30-50;
-        _fpsHUD.label.frame=CGRectIntegral(CGRectMake(x,CGRectGetMinY(area)+6,100,20));
+        _fpsHUD.label.frame=CGRectIntegral([_pad performanceHUDFrameWithWidth:G3FPSHUDWidth height:G3FPSHUDHeight]);
         return;
     }
 #endif
