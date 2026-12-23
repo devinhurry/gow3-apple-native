@@ -2,6 +2,7 @@
 // Standalone UIKit integration fixture; never linked into the game.
 #import "ErrorPanel.h"
 #define MUST(x) do { if(!(x)){ NSLog(@"FAIL line %d",__LINE__); abort(); } } while(0)
+static NSString *const reportFixture=@"GOW3 iOS · Build 13\n阶段：游戏运行\n原因：Metal 4 indexed triangles\nfragment: 3ea8243dc299f63d (layout-rejected)\nindexed-bind: variant=0 op=texture-type binding=4 expected=3 actual=2 location=Geometry.inc:404";
 static void later(double dt,dispatch_block_t b){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(dt*NSEC_PER_SEC)),dispatch_get_main_queue(),b);}
 @interface G3IssuePresenter (Fixture)
 - (void)finish:(G3Issue *)issue action:(unsigned)action;
@@ -20,7 +21,7 @@ static UIAlertAction *action(UIAlertController *alert, NSString *label) {
     UIViewController *root=[UIViewController new]; self.window.rootViewController=root;
     self.presenter=[G3IssuePresenter new]; self.presenter.owner=root; [self.window makeKeyAndVisible];
     // Offered before the scene is active: no attempt to present yet.
-    [self.presenter offer:[G3Issue stopped:@"片元着色器缺失 · eee"]];
+    [self.presenter offer:[G3Issue stopped:reportFixture]];
     MUST(!root.presentedViewController);
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
@@ -46,8 +47,8 @@ static UIAlertAction *action(UIAlertController *alert, NSString *label) {
                     [copy dismissViewControllerAnimated:NO completion:^{
                         [p finish:issue action:2];
                         later(1,^{
-                        UIActivityViewController *sheet=(id)root.presentedViewController;
-                        MUST([sheet isKindOfClass:UIActivityViewController.class]);
+                        UIActivityViewController *sheet=[p valueForKey:@"shareSheet"];
+                        MUST([sheet isKindOfClass:UIActivityViewController.class] && sheet.viewIfLoaded.window);
                         NSArray *dirs=[NSFileManager.defaultManager contentsOfDirectoryAtURL:[NSURL fileURLWithPath:NSTemporaryDirectory()] includingPropertiesForKeys:nil options:0 error:nil];
                         NSURL *found=nil;
                         for(NSURL *dir in dirs) {
@@ -55,12 +56,12 @@ static UIAlertAction *action(UIAlertController *alert, NSString *label) {
                             if([[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] isEqual:issue.text]) found=file;
                         }
                         MUST(found);
-                        [sheet dismissViewControllerAnimated:NO completion:^{
+                        // Exercise the public completion callback without choosing a share destination.
+                        MUST(sheet.completionWithItemsHandler);
                         sheet.completionWithItemsHandler(nil,NO,nil,nil);
                         MUST(![NSFileManager.defaultManager fileExistsAtPath:found.path]);
                         NSString *path=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/ui-result.txt"];
                         MUST([@"PASS native alert" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]);
-                        }];
                         });
                     }];
                 });

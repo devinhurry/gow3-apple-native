@@ -26,6 +26,7 @@
     UIAlertController *_alert;
     NSString *_lastTerminal, *_feedback;
     G3Issue *_share;
+    __weak UIActivityViewController *_shareSheet;
     BOOL _waiting;
 }
 - (void)beginAttempt { _lastTerminal=nil; }
@@ -51,6 +52,7 @@
         dispatch_async(dispatch_get_main_queue(), ^{
             G3IssuePresenter *p=weak;
             if(!p)return;
+            p->_shareSheet=nil;
             if(!p->_pending && (!p->_lastTerminal || [p->_lastTerminal isEqual:issue.text])) {
                 p->_pending=issue;
                 if(error) p->_feedback=@"无法导出，请复制错误。";
@@ -58,6 +60,7 @@
             [p pump];
         });
     };
+    _shareSheet=sheet;
     [owner presentViewController:sheet animated:YES completion:nil];
 }
 - (void)finish:(G3Issue *)issue action:(unsigned)action {
@@ -80,7 +83,7 @@
 - (void)pump {
     NSAssert(NSThread.isMainThread,@"Error UI on main only");
     UIViewController *owner=self.owner;
-    if((!_pending && !_share) || _alert || !owner.viewIfLoaded.window || owner.view.window.windowScene.activationState!=UISceneActivationStateForegroundActive) return;
+    if((!_pending && !_share) || _alert || _shareSheet || !owner.viewIfLoaded.window || owner.view.window.windowScene.activationState!=UISceneActivationStateForegroundActive) return;
     if(owner.presentedViewController || owner.transitionCoordinator) {
         if(!_waiting) {
             _waiting=YES; __weak G3IssuePresenter *weak=self;
