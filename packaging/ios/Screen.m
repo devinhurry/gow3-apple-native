@@ -80,6 +80,7 @@ static void requestDraw(MTKView *view) {
 // Resource descriptors and fetch classes are still read at each PM4 draw.
 typedef struct {
     BOOL reported[32];
+    const uint8_t *fetch[32];
     __unsafe_unretained NSData *recipe[32];
     __unsafe_unretained NSString *name[32], *clip[32];
 } G3ShaderRecord;
@@ -110,7 +111,7 @@ typedef struct {
     NSCache<NSData *,id<MTLTexture>> *_materialImages;
 #endif
     NSMutableDictionary<NSData *,id<MTLSamplerState>> *_materialSamplers;
-    NSDictionary<NSString *,NSData *> *_recipes, *_catalog;
+    NSDictionary<NSString *,NSData *> *_recipes, *_catalog, *_fetches;
     id<MTL4Compiler> _compiler;
     nvn_hmap _drawPipelines, _programs, _postPipelines;
 #if TARGET_OS_OSX
@@ -1332,6 +1333,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _supplement=library(_device,supplementData,error);
     if (!_supplement) return NO;
     _variants=extra[@"variants"];
+    _fetches=extra[@"fetches"];
     _supplementNames=[NSSet setWithArray:_supplement.functionNames];
     NSMutableDictionary *records=[_catalog mutableCopy];
     [records addEntriesFromDictionary:extra[@"layouts"]];
@@ -1361,6 +1363,12 @@ static int dmaGuest(void *context,G3Dma transfer) {
         }
         record->name[k]=name;
         record->recipe[k]=_recipes[name];
+        NSData *fetch=_fetches[name];
+        if (fetch) {
+            const uint8_t *bytes=fetch.bytes;
+            if (fetch.length<5 || memcmp(bytes,"G3V1",4) || bytes[4]>12 || fetch.length!=5+9*bytes[4]) return NO;
+            record->fetch[k]=bytes; // immutable bytes retained by _fetches
+        }
         record->clip[k]=[_supplementNames member:[@"clip_" stringByAppendingString:name]];
     }
     nvn_hm_init(&_drawPipelines,sizeof(G3PipelineKey));

@@ -139,6 +139,13 @@ static void descriptor(uint32_t *d,uint32_t address) {
 int main(int argc,const char *argv[]) {
     @autoreleasepool {
         if (argc!=2) return 2;
+        uint8_t fetch[]={0,0,0,0,0,4,5,6,1};
+        CHECK(g3InputMatches(fetch,(10u<<15)|0x3ac));
+        CHECK(!g3InputMatches(fetch,(10u<<15)|0x000));
+        CHECK(!g3InputMatches(fetch,(10u<<15)|(4u<<12)|0x3ac));
+        CHECK(g3InputMatches(fetch,(7u<<15)|0x32e));
+        fetch[0]=1;
+        CHECK(!g3InputMatches(fetch,(10u<<15)|0x3ac));
         uint32_t reserved=(1u<<25)|(1u<<28);
         for (unsigned i=0;i<12;i++) {
             unsigned slot=g3VertexSlot(i);

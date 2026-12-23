@@ -38,3 +38,21 @@ static inline int g3LastVertex(const void *indices,uint32_t size,uint32_t count,
     *last=(uint32_t)end;
     return 1;
 }
+
+// Compare the GCN specialization that the offline compiler actually baked
+// into this variant (shadPS4 VsAttribSpecialization, RemapSwizzle and
+// RemapNumberFormat). Only the four-bit V# data formats can occur here.
+static inline int g3InputMatches(const uint8_t *record,uint32_t word) {
+    uint32_t df=(word>>15)&15, nf=(word>>12)&7;
+    if (record[0] || record[1] || record[2] || record[3]) return 0; // no step-rate path
+    unsigned cls=(nf==2 || nf==4 || (nf==0 && (df==4 || df==11 || df==13 || df==14)) ||
+                  (nf==7 && df==1)) ? 2 : (nf==3 || nf==5 || nf==6) ? 1 : 0;
+    if (cls!=record[4]) return 0;
+    for (unsigned i=0;i<4;i++) {
+        unsigned component=df==7 && i<3 ? 2-i : df==8 ? 3-i : i;
+        unsigned selector=(word>>(3*component))&7;
+        if ((df==1 || df==2 || df==4) && selector==7) selector=4;
+        if (record[5+i]!=selector) return 0;
+    }
+    return 1;
+}

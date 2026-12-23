@@ -131,6 +131,7 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
     known = known or {}
     variants = {}
     layouts = {}
+    fetches, imported, specialized = {}, {}, {}
     extra = []
     positions = []
     if cache:
@@ -148,9 +149,26 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
             if path.with_suffix(".g3l").is_file():
                 layouts[name] = sidecar(path, shader, stage)
             elif meta.exists():
-                record = layout(meta.read_bytes(), shader)
+                metadata = meta.read_bytes()
+                record = layout(metadata, shader)
                 if record:
                     layouts[name] = record
+                    if sdk == "macosx" and stage == "vert":
+                        from vertex_fetch import vertex_fetch
+                        table = vertex_fetch(metadata, shader, record)
+                        if record[15] and not table:
+                            raise ValueError(f"Unsupported vertex specialization for {name}")
+                        if table:
+                            fetches[name] = table
+            if sdk == "macosx" and stage == "vert" and name in layouts and layouts[name][15]:
+                # Offline vertex reuses in compile_missing.py copy the exact
+                # binary and recipe. Only the guest program id may differ.
+                identity = (hashlib.sha256(path.read_bytes()).digest(), layouts[name][12:])
+                if name in fetches:
+                    if specialized.setdefault(identity, fetches[name]) != fetches[name]:
+                        raise ValueError(f"Ambiguous vertex specialization for {name}")
+                else:
+                    imported[name] = identity
             if stage == "vert":
                 positions.append(path)
             selected = known.get(hashlib.sha256(path.read_bytes()).hexdigest())
@@ -159,6 +177,10 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
                     variants[name] = selected
             else:
                 extra.append(path)
+        for name, identity in imported.items():
+            if identity not in specialized:
+                raise ValueError(f"Missing original fetch metadata for imported {name}")
+            fetches[name] = specialized[identity]
         if not layouts:
             raise ValueError("Expected a local SPIR-V cache with matching layout metadata")
 
@@ -198,6 +220,9 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
     lib = out / "mobile.metallib"
     subprocess.run([tool(sdk, "-f", "metallib"), *objects, "-o", lib], cwd=out, check=True)
     data = out / "native.plist"
-    data.write_bytes(plistlib.dumps({"library": lib.read_bytes(), "layouts": layouts, "variants": variants}, fmt=plistlib.FMT_BINARY))
+    package = {"library": lib.read_bytes(), "layouts": layouts, "variants": variants}
+    if sdk == "macosx":
+        package["fetches"] = fetches
+    data.write_bytes(plistlib.dumps(package, fmt=plistlib.FMT_BINARY))
     print(f"Native Metal 4 supplement: {len(extra)} programs, {len(positions)} viewport variants, {len(variants)} selected variants, {len(layouts)} binding layouts", flush=True)
     return data

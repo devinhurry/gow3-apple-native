@@ -27,7 +27,9 @@ typedef struct {
     unsigned bufferAt[12], imageAt[12], samplerAt[12];
 } G3Stage;
 
-static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage *stage) {
+#include "VertexInput.h"
+
+static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage *stage,const uint8_t *fetch) {
     stage->vertexSGPR=stage->instanceSGPR=-1;
     const uint8_t *p=recipe.bytes;
     unsigned words,count,extended=2;
@@ -82,12 +84,17 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
         }
     }
     if (words<16 || (!stage->mapped && (words>128 || words%4)) || count>12 || extended>14) return NO;
+    if (fetch && fetch[4]!=count) return NO;
     stage->attributeCount=count;
     for (unsigned i=0;i<count;i++) {
         const uint8_t *attr=attributes+i*9;
         if (attr[0]!=i || attr[3]>14 || attr[5] || attr[6] || attr[7] || attr[8]) return NO;
         uintptr_t table=g3Address(ud+attr[3]);
         if (!g3Read(table+4*attr[4],stage->attributes[i],16)) return NO;
+        if (fetch) {
+            if (!g3InputMatches(fetch+5+9*i,stage->attributes[i][3])) stage->incompatible=1;
+            continue;
+        }
         unsigned nf=(stage->attributes[i][3]>>12)&7;
         unsigned actual=nf==4 ? 2 : nf==5 ? 1 : 0;
         if (classes && classes[stage->mapped ? i : i*12+4]!=actual) stage->incompatible=1;
@@ -414,15 +421,13 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     return NO;
 }
 
-#include "VertexInput.h"
-
 - (BOOL)geometry:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const uint32_t *c=draw->context;
     G3ShaderRecord *vs=nvn_hm_get(&_programs,&draw->vs);
     G3ShaderRecord *fs=nvn_hm_get(&_programs,&draw->ps);
     G3Stage vertex={0},fragment={0};
-    if (!vs || !fs || !g3Layout(vs->recipe[0],draw->vs,draw->shader+0x4c,&vertex) ||
-        !g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment)) {
+    if (!vs || !fs || !g3Layout(vs->recipe[0],draw->vs,draw->shader+0x4c,&vertex,vs->fetch[0]) ||
+        !g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment,NULL)) {
 #if TARGET_OS_OSX
         g3CaptureMissing(draw);
 #endif
@@ -434,7 +439,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         for (unsigned k=1;k<32;k++) {
             if (!vs->recipe[k]) continue;
             G3Stage candidate={0};
-            if (!g3Layout(vs->recipe[k],draw->vs,draw->shader+0x4c,&candidate) || candidate.incompatible) continue;
+            if (!g3Layout(vs->recipe[k],draw->vs,draw->shader+0x4c,&candidate,vs->fetch[k]) || candidate.incompatible) continue;
             vertex=candidate;
             variantIndex=k;
             break;
