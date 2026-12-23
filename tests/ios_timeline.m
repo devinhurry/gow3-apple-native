@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Standalone Metal 4 tests. The only guest memory is an anonymous test file.
+#import "QueueOrder.h"
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import "MetalReplay.h"
@@ -301,8 +302,7 @@ static BOOL encodeCopy(G3MetalReplay *replay, id<MTLDevice> device,
     [table setAddress:dst atIndex:1];
     id<MTL4ComputeCommandEncoder> encoder = [replay.commands computeCommandEncoder];
     CHECK(encoder);
-    [encoder barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll
-                  visibilityOptions:MTL4VisibilityOptionDevice | MTL4VisibilityOptionResourceAlias];
+    orderedCompute(encoder);
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:table];
     [encoder dispatchThreads:MTLSizeMake(bytes / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];

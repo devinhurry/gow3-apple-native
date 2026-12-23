@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#import "QueueOrder.h"
 #import "MetalReplay.h"
 #import "Timeline.h"
 #include "Visibility.h"
@@ -842,8 +843,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     [_active.residency addAllocation:source.parentTexture ?: source];
     id<MTL4ComputeCommandEncoder> copy=[_active.commands computeCommandEncoder];
     if (!copy) { mrbuf_put(staged); return NO; }
-    [copy barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll
-        visibilityOptions:MTL4VisibilityOptionDevice|MTL4VisibilityOptionResourceAlias];
+    orderedCompute(copy);
     g3ProfileStart(copy,'B',nil);
     enc_b_copy_texture_buffer(copy,source,0,0,MTLOriginMake(0,0,0),MTLSizeMake(1,1,1),staged,0,4,4);
     g3ProfileEnd(copy,0,'B');

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Exercise the real Metal 4 presentation ring with two independently gated queues.
+#import "QueueOrder.h"
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import "PresentRing.h"
@@ -30,8 +31,7 @@ static BOOL copyOn(id<MTL4CommandQueue> queue, id<MTL4CommandBuffer> commands,
     [commands useResidencySet:residency];
     id<MTL4ComputeCommandEncoder> copy=[commands computeCommandEncoder];
     if (!copy) return NO;
-    [copy barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll
-               visibilityOptions:MTL4VisibilityOptionDevice|MTL4VisibilityOptionResourceAlias];
+    orderedCompute(copy);
     [copy copyFromTexture:source toTexture:destination];
     [copy endEncoding];
     [commands endCommandBuffer];

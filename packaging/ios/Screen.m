@@ -3,6 +3,7 @@
 #import "MetalReplay.h"
 #import "MetalPipelines.h"
 #import "DrawState.h"
+#import "QueueOrder.h"
 #import "PassPlanner.h"
 #if TARGET_OS_OSX
 #import "PresentRing.h"
@@ -331,12 +332,6 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     return [_replay submit:YES reason:reason error:error];
 }
 
-// Metal 4 queue barriers preserve PM4 object dependencies between passes.
-// The CPU only needs to wait for guest-visible results and readbacks.
-static void ordered(id<MTL4CommandEncoder> encoder) {
-    [encoder barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice|MTL4VisibilityOptionResourceAlias];
-}
-
 - (G3FlipResult)scanout:(int)index error:(NSError **)error {
     id<MTLTexture> target = index >= 0 ? _targets[index] : nil;
     id<MTLTexture> output = _video;
@@ -382,7 +377,7 @@ static void ordered(id<MTL4CommandEncoder> encoder) {
     if (source) {
         id<MTL4ComputeCommandEncoder> copy = [commands computeCommandEncoder];
         if (!copy) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
-        ordered(copy);
+        orderedCompute(copy);
         if (args) {
             [copy setComputePipelineState:_gamma];
             [copy setArgumentTable:args];
@@ -396,7 +391,7 @@ static void ordered(id<MTL4CommandEncoder> encoder) {
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTL4RenderCommandEncoder> clear = [commands renderCommandEncoderWithDescriptor:pass];
         if (!clear) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
-        ordered(clear);
+        orderedRender(clear);
         [clear endEncoding];
     }
     [commands endCommandBuffer];
@@ -513,7 +508,7 @@ static G3FlipResult flip(void *context, int index) {
     g3LoadDepth(pass,target,YES,_clear);
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return NO;
-    ordered(encoder);
+    orderedRender(encoder);
     g3ProfileStart(encoder,'R',pass);
     g3ProfileEnd(encoder,0,'R');
     [encoder endEncoding];
@@ -578,7 +573,7 @@ static G3FlipResult flip(void *context, int index) {
     [set addAllocation:_maskPlane];
     id<MTL4ComputeCommandEncoder> encoder = [commands computeCommandEncoder];
     if (!encoder) return NO;
-    ordered(encoder);
+    orderedCompute(encoder);
     g3ProfileStart(encoder,'C',nil);
     [encoder setComputePipelineState:_resolve];
     [encoder setArgumentTable:table];
@@ -620,7 +615,7 @@ static G3FlipResult flip(void *context, int index) {
     [_replay.residency addAllocation:bytes];
     id<MTL4ComputeCommandEncoder> copy=[_replay.commands computeCommandEncoder];
     if (!copy) return NO;
-    ordered(copy);
+    orderedCompute(copy);
     g3ProfileStart(copy,'B',nil);
     [copy copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:region.origin sourceSize:region.size
         toBuffer:bytes destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:0];
@@ -629,7 +624,7 @@ static G3FlipResult flip(void *context, int index) {
     [_replay encoded:@[source,bytes]];
     copy=[_replay.commands computeCommandEncoder];
     if (!copy) return NO;
-    ordered(copy);
+    orderedCompute(copy);
     g3ProfileStart(copy,'B',nil);
     [copy copyFromBuffer:bytes sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:0 sourceSize:region.size
             toTexture:image destinationSlice:0 destinationLevel:0 destinationOrigin:region.origin];
@@ -750,7 +745,7 @@ static G3FlipResult flip(void *context, int index) {
     }
     id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
     if (!encoder) return NO;
-    ordered(encoder);
+    orderedCompute(encoder);
     g3ProfileStart(encoder,'C',nil);
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:table];
@@ -851,7 +846,7 @@ static G3FlipResult flip(void *context, int index) {
     [set addAllocation:cube];
     id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
     if (!encoder) return NO;
-    ordered(encoder);
+    orderedCompute(encoder);
     g3ProfileStart(encoder,'C',nil);
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:table];
@@ -1094,7 +1089,7 @@ static G3FlipResult flip(void *context, int index) {
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return NO;
-    ordered(encoder);
+    orderedRender(encoder);
     g3ProfileStart(encoder,'R',pass);
     [encoder setRenderPipelineState:pipeline];
     [encoder setArgumentTable:vertexTable ?: table atStages:MTLRenderStageVertex];
@@ -1512,7 +1507,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
         [commands endCommandBuffer];
         return NO;
     }
-    ordered(encoder);
+    orderedRender(encoder);
     [encoder setRenderPipelineState:_pipeline];
     [encoder setArgumentTable:table atStages:MTLRenderStageVertex | MTLRenderStageFragment];
     [encoder setViewport:(MTLViewport){0, 0, target.width, target.height, 0, 1}];

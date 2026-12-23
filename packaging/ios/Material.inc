@@ -27,7 +27,7 @@
     pass.colorAttachments[0].resolveTexture=resolved;
     id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return nil;
-    ordered(encoder);
+    orderedRender(encoder);
     g3ProfileStart(encoder,'R',pass);
     g3ProfileEnd(encoder,0,'R');
     [encoder endEncoding];
@@ -50,7 +50,7 @@
     [set addAllocation:copy];
     id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
     if (!encoder) return nil;
-    ordered(encoder);
+    orderedCompute(encoder);
     g3ProfileStart(encoder,'B',nil);
     [encoder copyFromTexture:source toTexture:copy];
     g3ProfileEnd(encoder,0,'B');

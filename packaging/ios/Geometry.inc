@@ -557,7 +557,16 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     if (_pass && !_pass->skipSplit && !_pass.visibility && !_pendingDepth) {
         unsigned n=[_replay splitThreshold:_pass.draws splits:_pass->splits];
         if (n) {
-            if (!g3EnoughDraws(draw,MAX(n/4,16u))) _pass->skipSplit=YES;
+            G3Lookahead stop;
+            if (!g3InspectPass(draw,MAX(n/4,16u),&stop)) {
+                _pass->skipSplit=YES;
+                if (_traceFetch) {
+                    static unsigned skips[256]; // serial PM4 worker
+                    if (!(skips[stop.op]++%120))
+                        fprintf(stderr,"Metal 4 pass split skipped: %ux%u after %u draws, %u subsequent, stop=%02x reg=%03x remaining=%u\n",
+                                draw->width,draw->height,_pass.draws,stop.draws,stop.op,stop.reg,draw->remaining);
+                }
+            }
             else {
                 splits=_pass->splits+1;
                 if (![self finishGeometry:G3LongPass error:error]) return g3DrawError(draw,__LINE__);
@@ -723,7 +732,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         }
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,__LINE__);
-        ordered(encoder);
+        orderedRender(encoder);
         g3ProfileStart(encoder,'R',pass);
         [encoder setArgumentTable:v atStages:MTLRenderStageVertex];
         [encoder setArgumentTable:f atStages:MTLRenderStageFragment];
