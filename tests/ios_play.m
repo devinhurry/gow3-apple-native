@@ -9,6 +9,21 @@
 #include <unistd.h>
 extern void g3_set_pad(uint32_t, uint8_t, uint8_t, uint8_t, uint8_t);
 static uint64_t gameFrames;
+static BOOL benchmark;
+static uint64_t changed,previousChanged,compareNS;
+// A flip can reuse a previously drawn frame. In benchmark mode only,
+// compare the complete scanout pixels after GPU completion. Keep two
+// reusable buffers. No compression, screenshots or disk I/O in the window.
+static void compareOutput(id<MTLTexture> image, int rendered) {
+    static NSMutableData *prev, *next;
+    NSUInteger w=image.width,h=image.height,bytes=w*h*4;
+    uint64_t t=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    if (next.length!=bytes) next=[NSMutableData dataWithLength:bytes];
+    [image getBytes:next.mutableBytes bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+    if (rendered && (!prev || prev.length!=bytes || memcmp(prev.bytes,next.bytes,bytes))) ++changed;
+    NSMutableData *swap=prev; prev=next; next=swap;
+    compareNS+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-t;
+}
 
 void g3_show_dialog(const char *title, const char *text, const char *const *items,
                     unsigned count, int focus) {
@@ -59,14 +74,21 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
             g3_set_pad(buttons,lx,ly,rx,ry);
         }
     } else if (duration && !--duration) g3_set_pad(0,128,128,128,128);
+    if (benchmark) compareOutput(image,rendered);
     uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-    if (!last || now-last>=5000000000ull) {
+    if (!last || (benchmark ? frames%60==0 : now-last>=5000000000ull)) {
         uint64_t flips = gameFrames;
         if (last) printf("Host frame %u: rendered %.2f FPS, Metal output %.2f/s, generated 0\n",
                          frames,(flips-previousFlips)*1e9/(now-last),(frames-previous)*1e9/(now-last));
+        if (last && benchmark)
+            printf("Mac pixel check at %u: %llu different, %u outputs, %.3f FPS distinct, %.3f ms readback per output\n",
+                frames,changed-previousChanged,frames-previous,(changed-previousChanged)*1e9/(now-last),
+                compareNS/(1e6*(frames-previous)));
+        previousChanged=changed;
+        compareNS=0;
         last=now; previous=frames; previousFlips=flips;
     }
-    if (frames==1 || frames==stopAfter || (interval && !(frames%interval)) || !unlink("snapshot"))
+    if ((!benchmark && (frames==1 || frames==stopAfter || (interval && !(frames%interval)))) || !unlink("snapshot"))
         snapshot(image);
     if ((stopAfter && frames>=stopAfter) || !unlink("finish")) {
         finished=true;
@@ -78,6 +100,7 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc!=6) return 2;
         setvbuf(stdout,NULL,_IOLBF,0);
+        benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
         if (getenv("G3_HOST_FRAMES")) stopAfter=atoi(getenv("G3_HOST_FRAMES"));
         if (getenv("G3_CAPTURE_INTERVAL")) interval=atoi(getenv("G3_CAPTURE_INTERVAL"));
         NSDictionary *pins=[NSDictionary dictionaryWithContentsOfFile:@(argv[3])];
@@ -96,7 +119,7 @@ int main(int argc, const char **argv) {
         printf("New game frames=%llu last non-flat sample=%u\n",gameFrames,lastVisible);
         int ok=finished && report.modules==2 && report.functions==[pins[@"functions"] unsignedLongLongValue] &&
                report.flips && !strcmp(report.missing,"End of bounded run") &&
-               (frames<1000 || (gameFrames*10>=frames*9 && lastVisible>=700));
+               (frames<1000 || (gameFrames*10>=frames*9 && (benchmark ? changed>0 : lastVisible>=700)));
         fflush(NULL);
         _Exit(ok ? 0 : 5); // No teardown of live guest threads.
     }

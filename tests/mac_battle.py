@@ -1,0 +1,566 @@
+#!/usr/bin/env python3
+"""Repeat the first Mac battle with an existing play-test; never build or launch it on import.
+
+Example (all paths are supplied by the operator):
+  python3 tests/mac_battle.py run --binary PLAY_TEST --rom ROM --shaders SHADERS \
+      --pair PAIR_PLIST --bundle BUNDLE --run-dir NEW_DIRECTORY
+  python3 tests/mac_battle.py analyze --log replay13.log
+
+The pad sequence is transcribed from replay13.log. The first two attack presses
+precede the large-DCB anchor used by mirror_actions.py, so they are initially
+relative to the acknowledged OPENINGINT skip. If loading finishes earlier,
+past presses are recorded as missed and later battle inputs still follow the
+large-DCB anchor. Input acknowledgements and frame deviations are recorded.
+GNM flip lines are submission notices, not display callbacks; they are only
+used to arm the pad file and find the anchor.
+
+Host drawn/output rates do not use image differences. Separately, benchmark
+mode reports pixel-changing outputs and the cost of comparing them. Neither
+metric proves unique game states or physical presentations.
+"GPU" and worker waits are separate quantities and must not be added together.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+# replay13: intro acknowledgements at 1082, 1285, 1405, 1957; attacks at
+# 2895 and 2905; first >=1 MB DCB after flip 1900 at 2911. Remaining frames
+# are offsets from 2911, with buttons, hold, left X and left Y in that order.
+PRELUDE = [(938, "8000", 3, 128, 128), (948, "8000", 3, 128, 128)]
+PRELUDE_REFERENCE_OFFSETS = (-16, -6)
+BATTLE = [
+    (5, "1000", 3, 128, 128), (17, "8000", 4, 128, 128),
+    (30, "8000", 4, 128, 128), (44, "8000", 5, 128, 128),
+    (90, "0", 14, 240, 125), (101, "1000", 6, 128, 128),
+    (113, "8000", 6, 128, 128), (121, "1000", 5, 128, 128),
+    (129, "8000", 5, 128, 128), (139, "8000", 4, 128, 128),
+    (150, "1000", 5, 128, 128), (159, "8000", 4, 128, 128),
+    (169, "8000", 5, 128, 128), (181, "8000", 4, 128, 128),
+    (270, "0", 75, 248, 128),
+    (431, "8000", 3, 128, 128), (446, "8000", 3, 128, 128),
+    (460, "1000", 3, 128, 128), (473, "8000", 4, 128, 128),
+    (485, "8000", 4, 128, 128), (498, "8000", 5, 128, 128),
+    (954, "8000", 4, 128, 128), (956, "8000", 4, 128, 128),
+    (960, "1000", 5, 128, 128), (980, "8000", 5, 128, 128),
+    (1000, "8000", 5, 128, 128), (1025, "0", 95, 250, 120),
+    (1130, "8000", 5, 128, 128), (1142, "8000", 5, 128, 128),
+    (1154, "1000", 7, 128, 128), (1169, "8000", 4, 128, 128),
+    (1181, "8000", 4, 128, 128), (1193, "1000", 4, 128, 128),
+    (1205, "8000", 7, 128, 128), (1240, "0", 90, 240, 125),
+    (1340, "1000", 6, 128, 128), (1355, "8000", 6, 128, 128),
+    (1370, "8000", 6, 128, 128),
+]
+INTRO = [(1082, "2000", 6, 128, 128), (203, "2000", 6, 128, 128),
+         (120, "2000", 6, 128, 128), (552, "4000", 6, 128, 128)]
+INTRO_REFERENCE_FRAMES = (1082, 1285, 1405, 1957)
+WINDOW_START, WINDOW_END = 660, 1380  # anchor-relative, inclusive
+
+FLIP = re.compile(r"^GNM flip (\d+) ")
+SUBMIT = re.compile(r"^GNM submit \d+ dcb=\d+ bytes=(\d+)")
+PAD = re.compile(r"^Pad at frame (\d+): buttons=([0-9a-fA-F]+) left=(\d+),(\d+) hold=(\d+)")
+HOST = re.compile(r"^Host frame (\d+): rendered ([\d.]+) FPS, Metal output ([\d.]+)/s")
+PIXEL = re.compile(r"^Mac pixel check at (\d+): (\d+) different, (\d+) outputs, ([\d.]+) FPS distinct, ([\d.]+) ms readback per output")
+REPLAY = re.compile(r"^Metal 4 replay at (\d+) \(60 outputs\): GPU ([\d.]+) ms, worker wait ([\d.]+) ms, ([\d.]+) passes, ([\d.]+) commits")
+GEOMETRY = re.compile(r"^Metal 4 geometry ([\d.]+) draws, [\d.]+ folded clears, waits slot=([\d.]+) result=([\d.]+), missing GPU samples=(\d+)")
+WAIT_LINE = re.compile(r"^Metal 4 result waits at (\d+) \(count/ms per output\)(.*)$")
+WAIT_ITEM = re.compile(r"([A-Za-z_][\w-]*)=(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)$")
+CPU = re.compile(r"^GNM worker CPU ([\d.]+) ms/job over last 60 submissions")
+TEXTURES = re.compile(r"^Metal 4 sampled textures at (\d+): ([\d.]+) hits, ([\d.]+) uploads \(([\d.]+) MiB\), ([\d.]+) stale, ([\d.]+) untracked, ([\d.]+) evictions per output, ([\d.]+) MiB cached")
+RESULT = re.compile(r"^Mobile result=(\d+).*?pending=(.*?) error=(.*)$")
+FAIL = re.compile(r"GNM worker stopped:|Metal 4 .*failed:|System dialog needs interaction:|GNM geometry check|\bFATAL\b", re.I)
+
+
+def anchor_from_lines(lines):
+    """The same first-large-DCB landmark used by mirror_actions.py."""
+    frame = 0
+    for line in lines:
+        match = FLIP.search(line)
+        if match:
+            frame = int(match.group(1))
+        match = SUBMIT.search(line)
+        if match and frame >= 1900 and int(match.group(1)) >= 1_000_000:
+            return frame
+    return None
+
+
+def mean(items):
+    items = list(items)
+    return round(statistics.fmean(items), 3) if items else None
+
+
+def expected_frames(anchor):
+    """End frames of 60-output intervals wholly inside the battle window."""
+    start, end = anchor + WINDOW_START, anchor + WINDOW_END
+    first = ((start + 118) // 60) * 60
+    return set(range(first, end + 1, 60))
+
+
+def wait_statistics(records, expected):
+    """Average only observed intervals; missing items in an observed line are zero."""
+    valid = {frame: values for frame, values in records.items() if values is not None}
+    reasons = None
+    if valid:
+        names = sorted({name for values in valid.values() for name in values})
+        reasons = {name: {"count_per_output": mean(values.get(name, (0, 0))[0] for values in valid.values()),
+                          "ms_per_output": mean(values.get(name, (0, 0))[1] for values in valid.values())}
+                   for name in names}
+    return {"windows": len(valid), "missing_windows": sorted(expected - valid.keys()),
+            "invalid_windows": sorted(frame for frame, values in records.items() if values is None),
+            "complete": bool(expected and valid.keys() == expected), "reasons": reasons}
+
+
+def measurement_is_complete(result, anchor):
+    """Require every expected interval, not just a matching total sample count."""
+    if anchor is None:
+        return False
+    expected = expected_frames(anchor)
+    replay = result.get("replay", {})
+    texture = result.get("sampled_texture_cache") or {}
+    pixels = result.get("pixel_check") or {}
+    def covers(frames):
+        return bool(expected and len(frames) == len(expected) and set(frames) == expected)
+    return bool(result.get("valid_window") and covers(replay.get("frames", [])) and
+                covers(replay.get("geometry_frames", [])) and replay.get("missing_gpu_feedback_samples") == 0 and
+                result.get("gnm_cpu_ms_per_job") is not None and covers(texture.get("frames", [])) and
+                covers(pixels.get("full_window_frames", [])) and pixels.get("outputs_compared") == 60 * len(expected) and
+                result.get("result_waits", {}).get("complete"))
+
+
+def summarize(lines, anchor=None):
+    """Analyze complete intervals inside the selected battle; keep failure scope explicit."""
+    lines = list(lines)
+    if anchor is None:
+        anchor = anchor_from_lines(lines)
+    if anchor is None:
+        return {"anchor": None, "failures": ["battle anchor not observed"], "valid_window": False}
+    start, end = anchor + WINDOW_START, anchor + WINDOW_END
+    expected = expected_frames(anchor)
+    replay, geometry, textures, cpu = [], [], [], []
+    replay_frames, geometry_frames, texture_frames, pixel_full_frames = [], [], [], []
+    wait_records = {}
+    previous_host = previous_cpu_frame = None
+    host_count = host_seconds = host_drawn = 0.0
+    pixel_count = pixel_outputs = pixel_seconds = pixel_readback_ms = 0.0
+    host_intervals = {}
+    frame = profile_frame = 0
+    failures, pads, mobile_result = [], [], None
+    for line in lines:
+        m = FLIP.search(line)
+        if m:
+            frame = int(m.group(1))
+        m = PAD.search(line)
+        if m:
+            pads.append({"frame": int(m.group(1)), "buttons": m.group(2).lower(),
+                         "left": [int(m.group(3)), int(m.group(4))], "hold": int(m.group(5))})
+        m = HOST.search(line)
+        if m:
+            host_frame, drawn, rate = int(m.group(1)), float(m.group(2)), float(m.group(3))
+            if previous_host is not None and rate > 0 and host_frame > previous_host:
+                host_intervals[host_frame] = (previous_host, (host_frame - previous_host) / rate)
+            # A Host line covers the time since the preceding Host line. Only
+            # use an entire interval; never attribute its intro part to battle.
+            if previous_host is not None and previous_host + 1 >= start and host_frame <= end and rate > 0:
+                count = host_frame - previous_host
+                if count > 0:
+                    seconds = count / rate
+                    host_count += count
+                    host_seconds += seconds
+                    host_drawn += drawn * seconds
+            previous_host = host_frame
+        m = PIXEL.search(line)
+        if m:
+            n, different, count = map(int, m.groups()[:3])
+            interval = host_intervals.get(n)
+            if (interval and interval[0] + 1 >= start and n <= end and
+                    n - interval[0] == count and count > 0):
+                pixel_count += different
+                pixel_outputs += count
+                pixel_seconds += interval[1]
+                pixel_readback_ms += float(m.group(5)) * count
+                if count == 60 and n in expected:
+                    pixel_full_frames.append(n)
+        m = REPLAY.search(line)
+        if m:
+            n = int(m.group(1))
+            profile_frame = max(profile_frame, n)
+            if n - 59 >= start and n <= end:
+                replay.append(tuple(map(float, m.groups()[1:])))
+                replay_frames.append(n)
+        m = GEOMETRY.search(line)
+        if m and profile_frame - 59 >= start and profile_frame <= end:
+            geometry.append((float(m.group(1)), float(m.group(2)), float(m.group(3)), int(m.group(4))))
+            geometry_frames.append(profile_frame)
+        m = TEXTURES.search(line)
+        if m and int(m.group(1)) - 59 >= start and int(m.group(1)) <= end:
+            textures.append(tuple(map(float, m.groups()[1:])))
+            texture_frames.append(int(m.group(1)))
+        m = WAIT_LINE.search(line)
+        if m and int(m.group(1)) in expected:
+            n, fields = int(m.group(1)), m.group(2).split()
+            values = {}
+            for field in fields:
+                item = WAIT_ITEM.fullmatch(field)
+                if not item or item.group(1) in values:
+                    values = None
+                    break
+                values[item.group(1)] = (float(item.group(2)), float(item.group(3)))
+            # Duplicate or malformed records cannot prove that window's data.
+            wait_records[n] = values if n not in wait_records else None
+        m = CPU.search(line)
+        if m:
+            # CPU samples span the previous 60 jobs, a different window from
+            # outputs. Include only when both reporting boundaries are inside.
+            if previous_cpu_frame is not None and previous_cpu_frame >= start and frame <= end:
+                cpu.append(float(m.group(1)))
+            previous_cpu_frame = frame
+        m = RESULT.search(line)
+        if m:
+            mobile_result = {"code": int(m.group(1)), "pending": m.group(2), "error": m.group(3)}
+            if m.group(3) or (m.group(2) and m.group(2) != "End of bounded run"):
+                failures.append({"last_flip_notice": frame, "message": line.strip()})
+        elif FAIL.search(line):
+            failures.append({"last_flip_notice": frame, "message": line.strip()})
+    texture = None
+    if textures:
+        hits = sum(x[0] for x in textures)
+        misses = sum(x[1] for x in textures)  # log labels _misses as "uploads"
+        texture = {"hits_per_output": mean(x[0] for x in textures),
+                   "misses_per_output": mean(x[1] for x in textures),
+                   "hit_fraction": round(hits / (hits + misses), 4) if hits + misses else None,
+                   "uploaded_mib_per_output": mean(x[2] for x in textures),
+                   "stale_per_output": mean(x[3] for x in textures),
+                   "untracked_per_output": mean(x[4] for x in textures),
+                   "evictions_per_output": mean(x[5] for x in textures),
+                   "cached_mib": mean(x[6] for x in textures), "windows": len(textures), "frames": texture_frames}
+    return {"anchor": anchor, "window": {"first_output": start, "last_output": end,
+            "complete": profile_frame >= end},
+            "rates": {"host_rendered_slot_flag_fps": round(host_drawn / host_seconds, 3) if host_seconds else None,
+                      "metal_output_per_second": round(host_count / host_seconds, 3) if host_seconds else None,
+                      "sample_seconds": round(host_seconds, 3),
+                      "note": "host flag and Metal outputs, not unique images or physical display FPS"},
+            "pixel_check": {"different_outputs_per_second": round(pixel_count / pixel_seconds, 3) if pixel_seconds else None,
+                            "different_outputs": int(pixel_count), "outputs_compared": int(pixel_outputs),
+                            "full_window_frames": pixel_full_frames,
+                            "readback_and_compare_ms_per_output": round(pixel_readback_ms / pixel_outputs, 3) if pixel_outputs else None,
+                            "note": "pixel differences are not game-draw FPS; comparison overhead is included in the measured run"},
+            "replay": {"gpu_feedback_ms_per_output": mean(x[0] for x in replay),
+                       "worker_wait_ms_per_output": mean(x[1] for x in replay),
+                       "passes_per_output": mean(x[2] for x in replay),
+                       "commits_per_output": mean(x[3] for x in replay),
+                       "draws_per_output": mean(x[0] for x in geometry),
+                       "wait_slot_calls_per_output": mean(x[1] for x in geometry),
+                       "wait_result_calls_per_output": mean(x[2] for x in geometry),
+                       "missing_gpu_feedback_samples": sum(x[3] for x in geometry) if geometry else None,
+                       "geometry_windows": len(geometry), "geometry_frames": geometry_frames,
+                       "windows": len(replay), "frames": replay_frames},
+            "result_waits": wait_statistics(wait_records, expected),
+            "gnm_cpu_ms_per_job": mean(cpu), "gnm_cpu_windows": len(cpu),
+            "sampled_texture_cache": texture, "input_acknowledgements": pads,
+            "failures_entire_log": failures, "mobile_result": mobile_result,
+            "valid_window": bool(profile_frame >= end and replay and host_seconds)}
+
+
+def write_pad(directory, command):
+    """Publish one whole pad.txt without overwriting an unconsumed command."""
+    pad = directory / "pad.txt"
+    fd, temporary = tempfile.mkstemp(prefix=".pad-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(command + "\n")
+        try:
+            os.link(temporary, pad)  # atomic and fails if the previous pad is pending
+            return True
+        except FileExistsError:
+            return False
+    finally:
+        os.unlink(temporary)
+
+
+class Controller:
+    def __init__(self, directory, tolerance=0):
+        self.directory, self.tolerance = directory, tolerance
+        self.frame = 0
+        self.credits = self.opening = False
+        self.stage = 0
+        self.previous = self.skip = self.anchor = None
+        self.pending = None
+        self.pre = self.battle = 0
+        self.error = None
+        self.issued = []
+        self.skipped = []
+        self.cancel_remaining_prelude = False
+
+    def skip_prelude_from(self, first):
+        for index in range(first, len(PRELUDE)):
+            offset = PRELUDE_REFERENCE_OFFSETS[index]
+            self.skipped.append({"phase": "prelude", "reference_offset": offset,
+                                 "reference_frame": self.anchor + offset,
+                                 "reason": "battle anchor arrived before this pre-anchor input"})
+        self.pre = len(PRELUDE)
+
+    def action(self):
+        if self.stage < 4:
+            offset, *command = INTRO[self.stage]
+            if self.stage == 1 and not self.credits or self.stage == 3 and not self.opening:
+                return None
+            target = offset if self.stage == 0 else self.previous + offset
+            return (target, command, "intro")
+        if self.pre < len(PRELUDE):
+            offset, *command = PRELUDE[self.pre]
+            return (self.skip + offset, command, "prelude")
+        if self.anchor is not None and self.battle < len(BATTLE):
+            offset, *command = BATTLE[self.battle]
+            return (self.anchor + offset, command, "battle")
+        return None
+
+    def feed(self, line):
+        if self.error:
+            return
+        self.credits |= "OPENINGCREDITS" in line
+        self.opening |= "OPENINGINT" in line
+        m = FLIP.search(line)
+        if m:
+            self.frame = int(m.group(1))
+        m = SUBMIT.search(line)
+        if m and self.anchor is None and self.frame >= 1900 and int(m.group(1)) >= 1_000_000:
+            self.anchor = self.frame
+            if self.pre < len(PRELUDE):
+                # A command already visible to the guest cannot be safely
+                # retracted. Let it acknowledge, then discard remaining past
+                # presses. Never delay the anchor-relative battle schedule to
+                # replay them at a different point in the fight.
+                if self.pending and self.pending[2] == "prelude":
+                    self.cancel_remaining_prelude = True
+                else:
+                    self.skip_prelude_from(self.pre)
+        m = PAD.search(line)
+        if m:
+            if not self.pending:
+                self.error = "unexpected pad acknowledgement"
+                return
+            target, (buttons, hold, x, y), phase = self.pending
+            actual = int(m.group(1))
+            observed = (int(m.group(2), 16), int(m.group(5)), int(m.group(3)), int(m.group(4)))
+            expected = (int(buttons, 16), hold, x, y)
+            if observed != expected:
+                self.error = f"pad mismatch: expected {expected}, observed frame {actual} {observed}"
+                return
+            entry = {"phase": phase, "target": target, "actual": actual,
+                     "deviation_from_target": actual - target, "command": list(expected)}
+            if phase == "intro":
+                entry["reference_frame"] = INTRO_REFERENCE_FRAMES[self.stage]
+                entry["deviation_from_reference"] = actual - entry["reference_frame"]
+            elif phase == "prelude":
+                entry["reference_offset"] = PRELUDE_REFERENCE_OFFSETS[self.pre]
+            elif phase == "battle":
+                entry["reference_offset"] = BATTLE[self.battle][0]
+            self.issued.append(entry)
+            self.pending = None
+            if phase == "intro":
+                self.previous = actual
+                self.stage += 1
+                if self.stage == 4:
+                    self.skip = actual
+            elif phase == "prelude":
+                self.pre += 1
+                if self.cancel_remaining_prelude:
+                    self.skip_prelude_from(self.pre)
+            else:
+                self.battle += 1
+        action = self.action()
+        if action and not self.pending and self.frame >= action[0] - 1:
+            target, (buttons, hold, x, y), phase = action
+            if write_pad(self.directory, f"{buttons} {hold} {x} {y} 128 128"):
+                self.pending = action
+
+
+def binary_supports_no_auto_capture(binary):
+    # The legacy harness always captures frame 1, even with interval=0. Newer
+    # harnesses advertise the explicit no-automatic-capture environment key.
+    with open(binary, "rb") as f:
+        tail = b""
+        while chunk := f.read(1024 * 1024):
+            if b"G3_BENCH_NO_AUTO_CAPTURE" in tail + chunk:
+                return True
+            tail = chunk[-64:]
+    return False
+
+
+def benchmark_environment(user, directory):
+    # In particular, inherited pad replay/record or shader capture settings
+    # would add input or write artifacts outside the requested directory.
+    prefixes = ("G3_", "GOW3_", "PS4_GNM_", "DM_", "DYLD_")
+    env = {key: value for key, value in os.environ.items() if not key.startswith(prefixes)}
+    env.update(G3_GNM_TRACE="1", G3_METAL_STATS="1", G3_CAPTURE_INTERVAL="0",
+               G3_BENCH_NO_AUTO_CAPTURE="1", GOW3_GPU_USER_DIR=str(user), TMPDIR=str(directory))
+    return env
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def run(args):
+    binary, rom, shaders, pair, bundle = [Path(x).resolve() for x in
+                                         (args.binary, args.rom, args.shaders, args.pair, args.bundle)]
+    for p in (binary, rom, shaders, pair):
+        if not p.is_file():
+            raise ValueError(f"missing file: {p}")
+    if not bundle.is_dir():
+        raise ValueError(f"missing bundle directory: {bundle}")
+    if not binary_supports_no_auto_capture(binary):
+        raise ValueError("play-test always takes an initial screenshot; use a binary with G3_BENCH_NO_AUTO_CAPTURE support")
+    directory = Path(args.run_dir).resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    if any(directory.iterdir()):
+        raise ValueError("run directory must be empty; existing data was not changed")
+    user = directory / "User"
+    user.mkdir()
+    env = benchmark_environment(user, directory)
+    command = [str(binary), str(rom), str(shaders), str(pair), str(bundle), str(user)]
+    control = Controller(directory, args.frame_tolerance)
+    started = time.monotonic()
+    messages = queue.Queue()
+    end_requested = False
+    reason = None
+    proc = subprocess.Popen(command, cwd=directory, env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
+
+    def read_output():
+        for line in proc.stdout:
+            messages.put(line)
+        messages.put(None)
+
+    reader = threading.Thread(target=read_output, daemon=True)
+    reader.start()
+    with (directory / "play.log").open("w", encoding="utf-8") as log:
+        try:
+            while True:
+                if time.monotonic() - started > args.timeout:
+                    reason = "timeout"
+                    break
+                try:
+                    line = messages.get(timeout=0.1)
+                except queue.Empty:
+                    if proc.poll() is not None:
+                        break
+                    continue
+                if line is None:
+                    break
+                log.write(line)
+                control.feed(line)
+                if control.error:
+                    reason = control.error
+                    break
+                if FAIL.search(line):
+                    reason = "play-test reported a failure"
+                    break
+                if line.startswith("Metal 4 output ") and not end_requested:
+                    reason = "unexpected automatic screenshot: no-capture contract not honored"
+                    break
+                m = REPLAY.search(line)
+                if (m and control.anchor is not None and int(m.group(1)) >= control.anchor + WINDOW_END
+                        and not end_requested):
+                    if control.pending or control.battle != len(BATTLE):
+                        reason = "battle input sequence incomplete at end of window"
+                        break
+                    # The helper already understands these local control files.
+                    # Only pad.txt carries gameplay input.
+                    if args.capture_end:
+                        (directory / "snapshot").touch()
+                    (directory / "finish").touch()
+                    end_requested = True
+        finally:
+            if proc.poll() is None and not end_requested:
+                proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            reader.join(timeout=5)
+            while True:
+                try:
+                    line = messages.get_nowait()
+                except queue.Empty:
+                    break
+                if line is not None:
+                    log.write(line)
+    with (directory / "play.log").open(encoding="utf-8", errors="replace") as f:
+        result = summarize(f, control.anchor)
+    captures = sorted(p.name for p in directory.glob("frame-*.png"))
+    if control.anchor is not None:
+        for event in control.issued:
+            if "reference_offset" in event:
+                event["reference_frame"] = control.anchor + event["reference_offset"]
+                event["deviation_from_reference"] = event["actual"] - event["reference_frame"]
+    result.update({"process_exit_code": proc.returncode, "controller_failure": reason,
+                   "inputs_sent": control.issued, "capture_end_requested": args.capture_end,
+                   "inputs_skipped": control.skipped,
+                   "reference_inputs_exact": bool(not control.skipped and control.anchor is not None and
+                       control.stage == 4 and control.battle == len(BATTLE) and control.pending is None and
+                       all(event.get("deviation_from_reference", event["deviation_from_target"]) == 0
+                           for event in control.issued)),
+                   "reference_inputs_within_tolerance": bool(not control.skipped and control.anchor is not None and
+                       control.stage == 4 and control.battle == len(BATTLE) and control.pending is None and
+                       all(abs(event.get("deviation_from_reference", event["deviation_from_target"])) <= args.frame_tolerance
+                           for event in control.issued)),
+                   "captures": captures,
+                   "frame_tolerance": args.frame_tolerance,
+                   "trace_enabled": True, "elapsed_seconds": round(time.monotonic()-started, 3),
+                   "binary_sha256": file_sha256(binary)})
+    result["expected_profile_windows"] = len(expected_frames(control.anchor)) if control.anchor is not None else 0
+    result["measurement_complete"] = measurement_is_complete(result, control.anchor)
+    result["run_ok"] = bool(end_requested and proc.returncode == 0 and not reason and
+                            result["measurement_complete"] and result.get("mobile_result") and
+                            len(captures) == (1 if args.capture_end else 0) and
+                            not result.get("failures_entire_log"))
+    (directory / "summary.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result["run_ok"] else 1
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="operation", required=True)
+    live = sub.add_parser("run", help="run an already built Mac play-test")
+    for name in ("binary", "rom", "shaders", "pair", "bundle", "run-dir"):
+        live.add_argument("--" + name, required=True)
+    live.add_argument("--capture-end", action="store_true", help="request one final evidence image")
+    live.add_argument("--frame-tolerance", type=int, default=0, help="drift allowed in the reported reference comparison (default: exact)")
+    live.add_argument("--timeout", type=float, default=1800)
+    offline = sub.add_parser("analyze", help="analyze an existing play-test log without launching it")
+    offline.add_argument("--log", required=True)
+    args = parser.parse_args(argv)
+    if args.operation == "analyze":
+        with open(args.log, encoding="utf-8", errors="replace") as f:
+            print(json.dumps(summarize(f), ensure_ascii=False, indent=2))
+        return 0
+    if args.timeout <= 0 or args.frame_tolerance < 0:
+        parser.error("timeout must be positive and frame tolerance non-negative")
+    try:
+        return run(args)
+    except (OSError, ValueError) as error:
+        print(f"mac_battle: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

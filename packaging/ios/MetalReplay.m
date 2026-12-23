@@ -8,6 +8,21 @@
 // Keep the reference policy as one C translation unit in both the Mac
 // replay and its stand-alone Metal tests.
 #include "third_party/ps4-native-mac/ps4_gnm_membudget.c"
+#include <pthread.h>
+
+// nxnative mirror_readback / mirror_rb_land. The pool keeps the shared
+// pages resident across submissions. A second GPU uses the synchronous
+// path and can never take a buffer from another device.
+static id<MTLDevice> g_dev;
+static id<MTLResidencySet> g3Mirrors;
+static void res_add(id<MTLBuffer> b) {
+    @synchronized(g3Mirrors) { [g3Mirrors addAllocation:b]; [g3Mirrors commit]; }
+}
+static void res_remove(id<MTLBuffer> b) {
+    @synchronized(g3Mirrors) { [g3Mirrors removeAllocation:b]; [g3Mirrors commit]; }
+}
+#include "third_party/nxnative/dm/gfx/nvn/texture_buffer.inc"
+#include "third_party/nxnative/dm/gfx/nvn/mirror_buffers.inc"
 #endif
 
 extern int runtime_memory_metal_window(uintptr_t address, uint64_t size,
@@ -366,7 +381,11 @@ extern uint64_t runtime_memory_metal_generation(void);
            a<b+bytes && b<a+bytes;
 }
 - (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes {
-    if (!_active || !address || (address&3) || bytes<1024 || bytes>32u*1024*1024) return (G3Range){0};
+    if (bytes<1024) return (G3Range){0};
+    return [self sharedWindow:address bytes:bytes physical:NULL];
+}
+- (G3Range)sharedWindow:(uintptr_t)address bytes:(NSUInteger)bytes physical:(uint64_t *)resolved {
+    if (!_active || !address || (address&3) || !bytes || bytes>32u*1024*1024) return (G3Range){0};
     uint64_t physical,capacity;
     int fd=runtime_memory_metal_window(address,bytes,&physical,&capacity);
     if (fd<0) return (G3Range){0};
@@ -407,9 +426,52 @@ extern uint64_t runtime_memory_metal_generation(void);
         [_active.objects addObject:window];
         window->span.lastRead=window.fence=_active.fence;
     }
+    if (resolved) *resolved=physical;
     if (_profile) _shared+=bytes;
     return (G3Range){window.buffer.gpuAddress+offset,(uint8_t *)window.buffer.contents+offset,bytes};
 }
+
+#if TARGET_OS_OSX
+- (BOOL)mirrorExposure:(id<MTLTexture>)source address:(uintptr_t)address {
+    if (!_active || source.pixelFormat!=MTLPixelFormatRG16Float || source.width!=1 ||
+        source.height!=1 || source.sampleCount!=1 || source.device!=_device) return NO;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        g_dev=_device;
+        g3Mirrors=[g_dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:NULL];
+    });
+    if (_device!=g_dev || !g3Mirrors) return NO;
+
+    // Resolve and retain the original physical page through this flight.
+    // A late completion must never follow a remapped virtual address.
+    uint64_t offset;
+    G3Range dst=[self sharedWindow:address bytes:4 physical:&offset];
+    if (!dst.contents) return NO;
+    id<MTLBuffer> staged=mrbuf_get(4);
+    if (!staged) return NO;
+    [_active.commands useResidencySet:g3Mirrors];
+    [_active.residency addAllocation:source.parentTexture ?: source];
+    id<MTL4ComputeCommandEncoder> copy=[_active.commands computeCommandEncoder];
+    if (!copy) { mrbuf_put(staged); return NO; }
+    [copy barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll
+        visibilityOptions:MTL4VisibilityOptionDevice|MTL4VisibilityOptionResourceAlias];
+    enc_b_copy_texture_buffer(copy,source,0,0,MTLOriginMake(0,0,0),MTLSizeMake(1,1,1),staged,0,4,4);
+    [copy endEncoding];
+    [self encoded:@[source,staged]];
+    uint64_t sequence=_active.fence;
+    g3IndexVisit(&_index,offset,4,^(G3Span *s) {
+        s->lastWrite=sequence;
+        if (s->kind!=G3BufferRange && !(s->kind==G3TargetRange && s->guest==address &&
+                                      s->lo==offset && s->hi==offset+4)) ++s->version;
+    });
+    [self onCompletion:^BOOL{
+        __atomic_store_n((uint32_t *)dst.contents,*(const uint32_t *)staged.contents,__ATOMIC_RELEASE);
+        mrbuf_put(staged);
+        return YES;
+    }];
+    return YES;
+}
+#endif
 
 - (void)profileFrame {
     if (!_profile || ++_frames%60) return;

@@ -1,0 +1,324 @@
+"""Offline tests only: no build, game launch, screenshots or external inputs."""
+import contextlib
+import copy
+import io
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import mac_battle as battle
+
+
+class Reference(unittest.TestCase):
+    def test_real_reference_includes_inputs_before_anchor(self):
+        log = Path("/Volumes/Example/Builds/GOW3-CUSA01740/logs/replay13.log")
+        if not log.is_file():
+            self.skipTest("local replay13 reference not installed")
+        lines = log.read_text(errors="replace").splitlines()
+        self.assertEqual(battle.anchor_from_lines(lines), 2911)
+        pads = {}
+        for line in lines:
+            m = battle.PAD.search(line)
+            if m:
+                pads[int(m.group(1))] = (m.group(2).lower(), int(m.group(5)), int(m.group(3)), int(m.group(4)))
+        for delta, *command in battle.PRELUDE:
+            self.assertEqual(pads[1957 + delta], tuple(command))
+        for delta, *command in battle.BATTLE:
+            self.assertEqual(pads[2911 + delta], tuple(command))
+        result = battle.summarize(lines)
+        self.assertEqual(result["window"]["first_output"], 3571)
+        self.assertTrue(result["valid_window"])
+        self.assertEqual(result["replay"]["windows"], 11)
+        self.assertIsNone(result["sampled_texture_cache"])  # old log predates these counters
+        self.assertIsNone(result["result_waits"]["reasons"])  # missing logs are not zero waits
+        self.assertTrue(any("indexed triangles" in x["message"] for x in result["failures_entire_log"]))
+        control = battle.Controller(Path("/unused"))
+        with mock.patch.object(battle, "write_pad", return_value=True):
+            for line in lines:
+                control.feed(line)
+                self.assertIsNone(control.error)
+                if control.battle == len(battle.BATTLE):
+                    break
+        self.assertEqual(control.anchor, 2911)
+        self.assertEqual(len(control.issued), 44)  # intro, both pre-anchor presses, all window inputs
+        self.assertEqual(control.issued[-1]["actual"], 4281)
+
+    def test_battle19_first_complete_interval_and_missing_gpu_feedback(self):
+        log = Path("/Volumes/Example/Builds/GOW3-CUSA01740/battle19/play.log")
+        if not log.is_file():
+            self.skipTest("local battle19 trace not installed")
+        result = battle.summarize(log.read_text(errors="replace").splitlines())
+        self.assertEqual(result["anchor"], 2701)
+        self.assertEqual(result["window"]["first_output"], 3361)
+        self.assertEqual(result["window"]["last_output"], 4081)
+        self.assertEqual(result["replay"]["windows"], 12)
+        self.assertEqual(result["pixel_check"]["outputs_compared"], 720)
+        self.assertEqual(result["pixel_check"]["full_window_frames"][0], 3420)
+        self.assertEqual(result["replay"]["missing_gpu_feedback_samples"], 1)
+        self.assertFalse(battle.measurement_is_complete(result, 2701))
+        without_missing_sample = copy.deepcopy(result)
+        without_missing_sample["replay"]["missing_gpu_feedback_samples"] = 0
+        self.assertTrue(battle.measurement_is_complete(without_missing_sample, 2701))
+
+    def test_battle18d_missing_wait_line_is_not_zero(self):
+        log = Path("/Volumes/Example/Builds/GOW3-CUSA01740/battle18d/play.log")
+        if not log.is_file():
+            self.skipTest("local battle18d trace not installed")
+        lines = log.read_text(errors="replace").splitlines()
+        result = battle.summarize(lines)
+        self.assertTrue(result["result_waits"]["complete"])
+        self.assertEqual(result["result_waits"]["windows"], 11)
+        self.assertEqual(result["result_waits"]["reasons"]["readback"]["count_per_output"], 1)
+        partial = battle.summarize([line for line in lines if not line.startswith("Metal 4 result waits at 3840 ")])
+        self.assertFalse(partial["result_waits"]["complete"])
+        self.assertEqual(partial["result_waits"]["missing_windows"], [3840])
+        self.assertEqual(partial["result_waits"]["reasons"]["readback"]["count_per_output"], 1)
+        self.assertFalse(battle.measurement_is_complete(partial, partial["anchor"]))
+
+
+class Metrics(unittest.TestCase):
+    def test_wait_reasons_average_observed_windows_and_accept_empty_records(self):
+        lines = [
+            "Metal 4 result waits at 2700 (count/ms per output) readback=99.0/99.0",
+            "Metal 4 result waits at 2760 (count/ms per output) readback=1.0/10.00 query=2.0/4.00",
+            "Metal 4 result waits at 2820 (count/ms per output) readback=3.0/14.00 memory=4.0/6.00",
+            "Metal 4 result waits at 2880 (count/ms per output)",
+            "Metal 4 result waits at 2940 (count/ms per output) readback=bad",
+            "Metal 4 result waits at 3000 (count/ms per output) readback=2.0/9.00",
+            "Metal 4 result waits at 3000 (count/ms per output) readback=3.0/9.00",
+        ]
+        waits = battle.summarize(lines, anchor=2000)["result_waits"]
+        self.assertEqual(waits["windows"], 3)
+        self.assertEqual(waits["reasons"]["readback"], {"count_per_output": 1.333, "ms_per_output": 8.0})
+        self.assertEqual(waits["reasons"]["query"], {"count_per_output": 0.667, "ms_per_output": 1.333})
+        self.assertEqual(waits["reasons"]["memory"], {"count_per_output": 1.333, "ms_per_output": 2.0})
+        self.assertEqual(waits["invalid_windows"], [2940, 3000])
+        self.assertIn(2940, waits["missing_windows"])
+        self.assertFalse(waits["complete"])
+        empty = battle.summarize(["Metal 4 result waits at 2760 (count/ms per output)"], anchor=2000)["result_waits"]
+        self.assertEqual(empty["reasons"], {})
+        missing = battle.summarize([], anchor=2000)["result_waits"]
+        self.assertIsNone(missing["reasons"])
+        self.assertEqual(missing["windows"], 0)
+
+    def test_only_complete_windows_count_and_rates_are_time_weighted(self):
+        lines = [
+            "GNM flip 2000 index=0 arg=0",
+            "GNM submit 1 dcb=55 bytes=1000000",
+            "Host frame 2650: rendered 1.00 FPS, Metal output 1.00/s, generated 0",
+            "Host frame 2670: rendered 5.00 FPS, Metal output 10.00/s, generated 0",
+            "Host frame 2690: rendered 10.00 FPS, Metal output 20.00/s, generated 0",
+            "Mac pixel check at 2690: 10 different, 20 outputs, 10.000 FPS distinct, 2.000 ms readback per output",
+            "Host frame 2730: rendered 10.00 FPS, Metal output 20.00/s, generated 0",
+            "Mac pixel check at 2730: 10 different, 40 outputs, 5.000 FPS distinct, 4.000 ms readback per output",
+            "Metal 4 replay at 2700 (60 outputs): GPU 900.00 ms, worker wait 900.00 ms, 1.0 passes, 2.0 commits",
+            "Metal 4 replay at 2760 (60 outputs): GPU 30.00 ms, worker wait 40.00 ms, 3.0 passes, 4.0 commits",
+            "Metal 4 geometry 100.0 draws, 0.0 folded clears, waits slot=1.0 result=3.0, missing GPU samples=0. Breaks/commits per output",
+            "Metal 4 sampled textures at 2760: 9.0 hits, 1.0 uploads (2.00 MiB), 0.0 stale, 0.0 untracked, 0.0 evictions per output, 5.0 MiB cached",
+            "GNM flip 2740 index=0 arg=0",
+            "GNM worker CPU 10.00 ms/job over last 60 submissions",
+            "GNM flip 2800 index=0 arg=0",
+            "GNM worker CPU 20.00 ms/job over last 60 submissions",
+            "Metal 4 replay at 2820 (60 outputs): GPU 50.00 ms, worker wait 60.00 ms, 5.0 passes, 6.0 commits",
+            "Metal 4 geometry 200.0 draws, 0.0 folded clears, waits slot=2.0 result=5.0, missing GPU samples=1. Breaks/commits per output",
+            "Metal 4 replay at 3420 (60 outputs): GPU 999.00 ms, worker wait 999.00 ms, 9.0 passes, 9.0 commits",
+        ]
+        result = battle.summarize(lines)
+        self.assertEqual(result["anchor"], 2000)
+        self.assertTrue(result["valid_window"])
+        self.assertEqual(result["replay"]["gpu_feedback_ms_per_output"], 40)
+        self.assertEqual(result["replay"]["worker_wait_ms_per_output"], 50)
+        self.assertEqual(result["replay"]["draws_per_output"], 150)
+        self.assertEqual(result["replay"]["missing_gpu_feedback_samples"], 1)
+        self.assertEqual(result["gnm_cpu_ms_per_job"], 20)
+        self.assertEqual(result["sampled_texture_cache"]["hit_fraction"], 0.9)
+        self.assertEqual(result["rates"]["metal_output_per_second"], 20)
+        self.assertEqual(result["rates"]["host_rendered_slot_flag_fps"], 10)
+        self.assertEqual(result["pixel_check"]["different_outputs_per_second"], 6.667)
+        self.assertEqual(result["pixel_check"]["readback_and_compare_ms_per_output"], 3.333)
+
+    def test_no_anchor_or_no_complete_intervals_does_not_invent_fps(self):
+        self.assertFalse(battle.summarize([])["valid_window"])
+        result = battle.summarize(["GNM flip 2000 index=0 arg=0",
+                                   "GNM submit 1 dcb=2 bytes=1000000",
+                                   "Metal 4 output 2220 1280x720 red=0..255"])
+        self.assertIsNone(result["rates"]["metal_output_per_second"])
+        self.assertIsNone(result["replay"]["gpu_feedback_ms_per_output"])
+        self.assertIsNone(result["sampled_texture_cache"])
+
+
+class Inputs(unittest.TestCase):
+    def test_environment_excludes_external_replay_and_captures(self):
+        with mock.patch.dict(battle.os.environ, {"GOW3_PAD_REPLAY": "/outside/pad",
+                                                  "G3_CAPTURE_MISSING": "/outside/shaders",
+                                                  "PS4_GNM_TEX_CACHE_MB": "1"}):
+            env = battle.benchmark_environment(Path("/run/User"), Path("/run"))
+        self.assertNotIn("GOW3_PAD_REPLAY", env)
+        self.assertNotIn("G3_CAPTURE_MISSING", env)
+        self.assertNotIn("PS4_GNM_TEX_CACHE_MB", env)
+        self.assertEqual(env["G3_CAPTURE_INTERVAL"], "0")
+        self.assertEqual(env["TMPDIR"], "/run")
+
+    def test_pad_published_whole_and_never_overwrites_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            self.assertTrue(battle.write_pad(path, "8000 3 128 128 128 128"))
+            self.assertFalse(battle.write_pad(path, "1000 4 128 128 128 128"))
+            self.assertEqual((path / "pad.txt").read_text(), "8000 3 128 128 128 128\n")
+            self.assertEqual(sorted(p.name for p in path.iterdir()), ["pad.txt"])
+
+    def test_drift_recorded_and_early_anchor_preserves_battle_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            control = battle.Controller(Path(tmp))
+            control.feed("GNM flip 1081 index=0 arg=0")
+            self.assertEqual((Path(tmp) / "pad.txt").read_text(), "2000 6 128 128 128 128\n")
+            (Path(tmp) / "pad.txt").unlink()
+            control.feed("Pad at frame 1083: buttons=2000 left=128,128 hold=6")
+            self.assertIsNone(control.error)
+            self.assertEqual(control.issued[-1]["deviation_from_reference"], 1)
+            control = battle.Controller(Path(tmp))
+            control.feed("GNM flip 1081 index=0 arg=0")
+            (Path(tmp) / "pad.txt").unlink()
+            control.feed("Pad at frame 1082: buttons=1000 left=128,128 hold=6")
+            self.assertIn("pad mismatch", control.error)
+            control = battle.Controller(Path(tmp))
+            control.stage = 4
+            control.skip = 1957
+            control.feed("GNM flip 2000 index=0 arg=0")
+            control.feed("GNM submit 4 dcb=50 bytes=1000001")
+            self.assertIsNone(control.error)
+            self.assertEqual([x["reference_frame"] for x in control.skipped], [1984, 1994])
+            control.feed("GNM flip 2004 index=0 arg=0")
+            (Path(tmp) / "pad.txt").unlink()
+            control.feed("Pad at frame 2005: buttons=1000 left=128,128 hold=3")
+            self.assertIsNone(control.error)
+            self.assertEqual(control.issued[-1]["reference_offset"], 5)
+
+    def test_battle18_early_load_keeps_original_battle_anchor(self):
+        log = Path("/Volumes/Example/Builds/GOW3-CUSA01740/battle18/play.log")
+        if not log.is_file():
+            self.skipTest("local battle18 trace not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            control = battle.Controller(Path(tmp), tolerance=1)
+            with mock.patch.object(battle, "write_pad", return_value=True):
+                for line in log.read_text(errors="replace").splitlines():
+                    control.feed(line)
+                    self.assertIsNone(control.error)
+                self.assertEqual(control.anchor, 2626)
+                self.assertEqual([x["reference_frame"] for x in control.skipped], [2610, 2620])
+                control.feed("GNM flip 2630 index=0 arg=0")
+                control.feed("Pad at frame 2631: buttons=1000 left=128,128 hold=3")
+                self.assertIsNone(control.error)
+                self.assertEqual(control.issued[-1]["reference_offset"], 5)
+                self.assertEqual(control.issued[-1]["actual"], 2631)
+
+    def test_legacy_binary_is_rejected_before_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("binary", "rom", "shaders", "pair"):
+                (root / name).write_bytes(b"legacy")
+            with mock.patch.object(battle.subprocess, "Popen") as popen, contextlib.redirect_stderr(io.StringIO()):
+                rc = battle.main(["run", "--binary", str(root / "binary"), "--rom", str(root / "rom"),
+                                  "--shaders", str(root / "shaders"), "--pair", str(root / "pair"),
+                                  "--bundle", str(root), "--run-dir", str(root / "run")])
+            self.assertEqual(rc, 2)
+            popen.assert_not_called()
+            self.assertFalse((root / "run").exists())
+
+    def test_complete_controller_with_fake_process_and_real_trace(self):
+        reference = Path("/Volumes/Example/Builds/GOW3-CUSA01740/logs/replay13.log")
+        if not reference.is_file():
+            self.skipTest("local replay13 reference not installed")
+        lines = reference.read_text(errors="replace").splitlines(keepends=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("binary", "rom", "shaders", "pair"):
+                (root / name).write_bytes(b"G3_BENCH_NO_AUTO_CAPTURE")
+
+            class FakePlay:
+                def __init__(self, cwd, mode):
+                    self.directory = Path(cwd)
+                    self.mode = mode
+                    self.returncode = None
+                    self.stdout = self.output()
+
+                def output(self):
+                    for line in lines:
+                        if battle.HOST.match(line) or line.startswith("Metal 4 output "):
+                            continue
+                        pad_event = battle.PAD.match(line)
+                        if pad_event and int(pad_event.group(1)) > 4281:
+                            continue  # later inputs in the source trace are outside this plan
+                        if pad_event:
+                            deadline = time.monotonic() + 5
+                            pad = self.directory / "pad.txt"
+                            while not pad.exists() and self.returncode is None and time.monotonic() < deadline:
+                                time.sleep(0.001)
+                            if not pad.exists():
+                                self.returncode = 1
+                                return
+                            pad.unlink()
+                        match = battle.REPLAY.match(line)
+                        if match:
+                            n = int(match.group(1))
+                            if self.mode != "missing_profile" or n != 3840:
+                                yield line
+                            yield f"Metal 4 sampled textures at {n}: 9.0 hits, 1.0 uploads (2.00 MiB), 0.0 stale, 0.0 untracked, 0.0 evictions per output, 5.0 MiB cached\n"
+                            if self.mode != "missing_wait" or n != 3840:
+                                yield f"Metal 4 result waits at {n} (count/ms per output) readback=1.0/2.00\n"
+                            yield f"Host frame {n}: rendered 10.00 FPS, Metal output 20.00/s, generated 0\n"
+                            if self.mode != "no_pixel" and (self.mode != "missing_pixel" or n != 3840):
+                                yield f"Mac pixel check at {n}: 20 different, 60 outputs, 6.667 FPS distinct, 2.000 ms readback per output\n"
+                            if n >= 2911 + battle.WINDOW_END:
+                                deadline = time.monotonic() + 5
+                                while not (self.directory / "finish").exists() and self.returncode is None and time.monotonic() < deadline:
+                                    time.sleep(0.001)
+                                if not (self.directory / "finish").exists():
+                                    self.returncode = 1
+                                    return
+                                yield "Mobile result=1 modules=2 functions=16041 flips=4320 pending=End of bounded run error=\n"
+                                self.returncode = 0
+                                return
+                        else:
+                            yield line
+
+                def poll(self):
+                    return self.returncode
+
+                def wait(self, timeout=None):
+                    deadline = time.monotonic() + (timeout or 5)
+                    while self.returncode is None and time.monotonic() < deadline:
+                        time.sleep(0.001)
+                    if self.returncode is None:
+                        raise battle.subprocess.TimeoutExpired("fake", timeout)
+                    return self.returncode
+
+                def terminate(self):
+                    self.returncode = 1
+
+                def kill(self):
+                    self.returncode = 1
+
+            for mode in ("complete", "no_pixel", "missing_pixel", "missing_profile", "missing_wait"):
+                with self.subTest(mode=mode):
+                    run_dir = root / ("run-" + mode)
+                    with mock.patch.object(battle.subprocess, "Popen", side_effect=lambda *a, **kw: FakePlay(kw["cwd"], mode)) as popen:
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            rc = battle.main(["run", "--binary", str(root / "binary"), "--rom", str(root / "rom"),
+                                              "--shaders", str(root / "shaders"), "--pair", str(root / "pair"),
+                                              "--bundle", str(root), "--run-dir", str(run_dir), "--timeout", "30"])
+                    report = json.loads((run_dir / "summary.json").read_text())
+                    self.assertEqual(rc, 0 if mode == "complete" else 1)
+                    self.assertEqual(report["run_ok"], mode == "complete")
+                    self.assertEqual(report["measurement_complete"], mode == "complete")
+                    self.assertTrue(report["reference_inputs_exact"])
+                    self.assertEqual(report["inputs_skipped"], [])
+                    self.assertEqual(popen.call_args.kwargs["env"]["G3_BENCH_NO_AUTO_CAPTURE"], "1")
+                    self.assertFalse(list(run_dir.glob("*.png")))
+
+
+if __name__ == "__main__":
+    unittest.main()

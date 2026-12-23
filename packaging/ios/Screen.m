@@ -1048,11 +1048,17 @@ static G3FlipResult flip(void *context, int index) {
                           mask ?: _maskPlane ?: target,second ?: target,vertexData ?: constants,vertexTable ?: table];
     [_replay encoded:inFlight];
     if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
-        // The guest reads the 1x1 exposure result on its CPU timeline.
-        if (![self drainFor:G3Exposure error:error]) return NO;
-        uint32_t pixel;
-        [target getBytes:&pixel bytesPerRow:4 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];
-        if (!runtime_memory_write_backing(draw->address,&pixel,4)) return NO;
+        // Land the result before the following ordered EOP becomes visible.
+        BOOL staged=NO;
+#if TARGET_OS_OSX
+        staged=!_strictWaits && [_replay mirrorExposure:target address:draw->address];
+#endif
+        if (!staged) {
+            if (![self drainFor:G3Exposure error:error]) return NO;
+            uint32_t pixel;
+            [target getBytes:&pixel bytesPerRow:4 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];
+            if (!runtime_memory_write_backing(draw->address,&pixel,4)) return NO;
+        }
     }
     if (slot<16) {
 #if TARGET_OS_OSX

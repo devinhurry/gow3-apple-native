@@ -392,6 +392,56 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     return YES;
 }
 
+#if TARGET_OS_OSX
+// Hold a real Metal 4 command buffer, retarget the guest VA while the GPU
+// is stopped, then check the completion writes to the original physical page.
+// The next action models the EOP that makes that write observable.
+static BOOL exposurePost(id<MTLDevice> device) {
+    NSError *error=nil;
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    G3MetalReplay *r=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float
+        width:1 height:1 mipmapped:NO];
+    d.storageMode=MTLStorageModeShared;
+    id<MTLTexture> src=[device newTextureWithDescriptor:d];
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+    CHECK(r && src && gate);
+    [queue waitForEvent:gate value:1];
+    uint32_t *original=(uint32_t *)(viewA+65536);
+    uintptr_t dest=(uintptr_t)viewB+65536;
+    for (unsigned i=0;i<9;i++) {
+        uint32_t value=0x38003c00+i;
+        [src replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:&value bytesPerRow:4];
+        *original=0;
+        CHECK([r begin:&error]);
+        CHECK([r track:@"alias" kind:G3ImageRange address:(uintptr_t)original bytes:4]);
+        CHECK(![r mirrorExposure:src address:dest+1]);
+        CHECK([r mirrorExposure:src address:dest]);
+        CHECK(![r valid:@"alias"]);
+        __block BOOL visible=NO;
+        [r onCompletion:^BOOL{
+            visible=__atomic_load_n(original,__ATOMIC_ACQUIRE)==value;
+            return visible;
+        }];
+        CHECK([r submit:NO error:&error]);
+        if (!i) {
+            CHECK(remapB(4*MiB));
+            *(uint32_t *)dest=0xc0ffee;
+            CHECK(!*original);
+            gate.signaledValue=1;
+        }
+        CHECK([r submit:YES error:&error] && visible);
+        if (!i) {
+            CHECK(*(uint32_t *)dest==0xc0ffee);
+            CHECK(remapB(0));
+        }
+        CHECK(*(uint32_t *)dest==value);
+    }
+    puts("GPU exposure: delayed writeback, alias, remap, notification and reuse verified");
+    return YES;
+}
+#endif
+
 static _Atomic unsigned probesDropped;
 @interface G3TestProbe : NSObject
 @end
@@ -473,6 +523,9 @@ int main(int argc, const char **argv) {
         if (!pipeline || !timelineReordering(device) || !timelineQueueEvent(device) ||
             !timelineErrors(device) || !timelineRaces(device) ||
             !replayAliases(device, pipeline) || !replayLifetime(device, pipeline)) return 1;
+#if TARGET_OS_OSX
+        if (!exposurePost(device)) return 1;
+#endif
         if (atomic_load(&stopCalls)) return 1;
         munmap(viewA, ViewBytes);
         munmap(viewB, ViewBytes);

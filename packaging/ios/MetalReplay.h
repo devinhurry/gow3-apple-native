@@ -36,6 +36,7 @@ typedef NS_ENUM(unsigned,G3Reason) {
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)valid:(id)key;
 #if TARGET_OS_OSX
+- (BOOL)mirrorExposure:(id<MTLTexture>)source address:(uintptr_t)address;
 - (id<MTLTexture>)sampled:(NSData *)key;
 - (void)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes;
 #endif
