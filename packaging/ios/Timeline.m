@@ -7,13 +7,11 @@
 #include <stdatomic.h>
 #include <time.h>
 
-enum { PostCount=G3PostCount };
 typedef struct {
     uint64_t fence;
     BOOL ready,claimed;
-#if TARGET_OS_OSX
     BOOL observing;
-#endif
+    dispatch_block_t __strong retirement;
     pthread_mutex_t *lock;
     NSArray<G3PostAction> *__strong actions;
 } post_rec;
@@ -26,41 +24,55 @@ typedef struct {
 @implementation G3Timeline {
     pthread_mutex_t _lock;
     pthread_cond_t _progress;
-    post_rec _post[PostCount];
+    post_rec *_post;
+    NSUInteger _capacity;
     _Atomic bool _failed;
     uint64_t _issued;
     _Atomic uint64_t _done;
     NSError *_error;
-#if TARGET_OS_OSX
     MTLSharedEventListener *_listener;
-#endif
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device {
+    return [self initWithDevice:device capacity:G3PostCount];
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device capacity:(NSUInteger)capacity {
     if ((self=[super init])) {
         pthread_mutex_init(&_lock,NULL);
         pthread_cond_init(&_progress,NULL);
-        for (unsigned i=0;i<PostCount;i++) _post[i].lock=&_lock;
+        if (!capacity || capacity>G3PostCount) return nil;
+        _capacity=capacity;
+        _post=calloc(capacity,sizeof(*_post));
+        if (!_post) return nil;
+        for (NSUInteger i=0;i<capacity;i++) _post[i].lock=&_lock;
         _signal=[device newSharedEvent];
         if (!_signal) return nil;
     }
     return self;
 }
 - (void)dealloc {
+    // post_rec stores ARC-managed members in a bounded heap allocation.
+    if (_post) for (NSUInteger i=0;i<_capacity;i++) {
+        _post[i].actions=nil;
+        _post[i].retirement=nil;
+    }
+    free(_post);
     pthread_cond_destroy(&_progress);
     pthread_mutex_destroy(&_lock);
 }
 - (BOOL)failed { return atomic_load_explicit(&_failed,memory_order_acquire); }
 - (uint64_t)done { return atomic_load_explicit(&_done,memory_order_acquire); }
 - (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions {
+    return [self registerFence:fence actions:actions retirement:nil];
+}
+- (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions retirement:(dispatch_block_t)retirement {
     pthread_mutex_lock(&_lock);
-    post_rec *r=&_post[fence%PostCount];
+    post_rec *r=&_post[fence%_capacity];
     BOOL ok=!_error && !r->fence && fence==_issued+1;
     if (ok) {
         r->actions=[actions copy];
         r->claimed=r->ready=NO;
-#if TARGET_OS_OSX
         r->observing=NO;
-#endif
+        r->retirement=[retirement copy];
         r->fence=_issued=fence;
     }
     pthread_mutex_unlock(&_lock);
@@ -72,19 +84,18 @@ typedef struct {
 - (BOOL)appendAction:(G3PostAction)action toFence:(uint64_t)fence {
     if (!action || !fence) return NO;
     pthread_mutex_lock(&_lock);
-    post_rec *r=&_post[fence%PostCount];
+    post_rec *r=&_post[fence%_capacity];
     BOOL ok=!_error && fence==_issued && r->fence==fence && !r->claimed;
     if (ok) r->actions=[r->actions arrayByAddingObject:[action copy]];
     pthread_mutex_unlock(&_lock);
     return ok;
 }
-#if TARGET_OS_OSX
 // Metal feedback may arrive after a later queue wait, although this fence's
 // GPU signal has already passed. Like nxnative's post_early, use the actual
 // signal to publish the ordered prefix; post_claim still executes each once.
 - (void)notifyOnSignal:(uint64_t)fence {
     pthread_mutex_lock(&_lock);
-    post_rec *r=&_post[fence%PostCount];
+    post_rec *r=&_post[fence%_capacity];
     MTLSharedEventListener *listener=nil;
     if (!_error && r->fence==fence && r->actions.count && !r->claimed && !r->observing) {
         if (!_listener) {
@@ -105,7 +116,6 @@ typedef struct {
         }];
     }
 }
-#endif
 // post_claim serializes selection. Keep the claim, but drop the mutex while
 // invoking guest writes. Waiters can time out and late errors can be observed
 // without blocking behind the write. Only the owner can publish or free this
@@ -129,14 +139,14 @@ typedef struct {
     // its own fence, and leaves later ready records for the head to collect.
     uint64_t first=prefix ? _done+1 : fence;
     for (uint64_t f=first;f<=fence;f++) {
-        post_rec *r=&_post[f%PostCount];
+        post_rec *r=&_post[f%_capacity];
         if (r->fence==f) r->ready=YES;
     }
     pthread_mutex_unlock(&_lock);
 
     for (;;) {
         uint64_t next=self.done+1;
-        post_rec *head=&_post[next%PostCount];
+        post_rec *head=&_post[next%_capacity];
         if (!post_claim(head,next)) return;
         if (_error || !head->ready) {
             pthread_mutex_unlock(&_lock);
@@ -164,6 +174,19 @@ typedef struct {
                 return;
             }
         } else head->actions=nil;
+        // The claim keeps the record live and prevents append/reuse while
+        // references and resident allocations are released outside the lock.
+        if (head->retirement) {
+            dispatch_block_t retirement=head->retirement;
+            head->retirement=nil;
+            pthread_mutex_unlock(&_lock);
+            @autoreleasepool { retirement(); }
+            pthread_mutex_lock(&_lock);
+            if (_error) {
+                pthread_mutex_unlock(&_lock);
+                return;
+            }
+        }
         head->fence=0;
         atomic_store_explicit(&_done,next,memory_order_release);
         pthread_cond_broadcast(&_progress);

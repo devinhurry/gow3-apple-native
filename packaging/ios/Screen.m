@@ -19,17 +19,12 @@
 #if TARGET_OS_OSX
 #import "PresentRing.h"
 #import <QuartzCore/CAMediaTiming.h>
+#endif
 #import "SurfaceMap.h"
 #define G3_SURFACE_GET(address) g3SurfaceMapGet(&_surfaceMap,(uintptr_t)(address))
 #define G3_SURFACE_PUT(address,texture) g3SurfaceMapPut(&_surfaceMap,(uintptr_t)(address),(texture))
 #define G3_SURFACE_REMOVE(address) g3SurfaceMapPut(&_surfaceMap,(uintptr_t)(address),nil)
 #define G3_SURFACE_COUNT (_surfaceMap.n)
-#else
-#define G3_SURFACE_GET(address) _surfaces[@((address))]
-#define G3_SURFACE_PUT(address,texture) (_surfaces[@((address))]=(texture))
-#define G3_SURFACE_REMOVE(address) [_surfaces removeObjectForKey:@((address))]
-#define G3_SURFACE_COUNT (_surfaces.count)
-#endif
 #include "Texture.h"
 #include "GnmLabels.h"
 #include "TileLayout.h"
@@ -131,14 +126,6 @@ typedef struct {
 @end
 #endif
 
-#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
-@interface G3MaterialEvictionObserver : NSObject <NSCacheDelegate>
-@end
-@implementation G3MaterialEvictionObserver
-- (void)cache:(NSCache *)cache willEvictObject:(id)object { (void)cache; (void)object; g3PhaseEvicted(); }
-@end
-#endif
-
 @implementation G3Screen {
     G3Pass *_pass;
     BOOL _strictWaits, _singleSample, _traceFetch, _boundsSupported, _useUniformSnapshots;
@@ -157,9 +144,6 @@ typedef struct {
     NSMapTable *_bindingPlans;
     G3Uniforms _uniform;
 #if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
-#if TARGET_OS_IOS
-    G3MaterialEvictionObserver *_phaseEvictionObserver;
-#endif
     unsigned _profileJobs;
 #endif
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
@@ -175,19 +159,11 @@ typedef struct {
     NSSet<NSString *> *_supplementNames;
     NSDictionary<NSString *,NSString *> *_variants;
     id<MTLComputePipelineState> _gamma, _ambient, _volume, _transfer, _unbound;
-#if !TARGET_OS_OSX
-    NSCache<NSData *,id<MTLTexture>> *_materialImages;
-#endif
-    NSMutableDictionary<NSData *,id<MTLSamplerState>> *_materialSamplers;
     NSDictionary<NSString *,NSData *> *_recipes, *_catalog, *_fetches;
     id<MTL4Compiler> _compiler;
     nvn_hmap _drawPipelines, _programs, _postPipelines;
-#if TARGET_OS_OSX
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
-#else
-    NSMutableDictionary<NSNumber *,id<MTLTexture>> *_surfaces;
-#endif
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *_resolved;
     id<MTLTexture> _video;
 #if TARGET_OS_OSX
@@ -223,7 +199,6 @@ typedef struct {
 #endif
 
 - (void)dealloc {
-#if TARGET_OS_OSX
     g3SurfaceMapDestroy(&_surfaceMap);
     nvn_hm_clear(&_materialKeys,g3DropPipeline);
     free(_materialKeys.keys);
@@ -231,7 +206,6 @@ typedef struct {
     nvn_hm_clear(&_samplerStates,g3DropPipeline);
     free(_samplerStates.keys);
     free(_samplerStates.vals);
-#endif
     nvn_hm_clear(&_postPipelines,g3DropPipeline);
     free(_postPipelines.keys);
     free(_postPipelines.vals);
@@ -667,6 +641,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     unsigned guest = draw->depth_samples ?: draw->color_samples;
     NSUInteger samples=hostSamples(guest,_singleSample);
     id<MTLTexture> target = G3_SURFACE_GET(draw->address);
+    BOOL replacing=target!=nil;
     if (target && ![_replay valid:@(draw->address)]) target=nil;
     if (_singleSample && [_twoSampleSurfaces containsObject:@(draw->address)]!=(guest==2)) target=nil;
     if (target.width == draw->width && target.height == draw->height &&
@@ -674,7 +649,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         if (draw->depth_samples) _stencilAddresses[@(draw->address)] = @(draw->stencil_address);
         return target;
     }
-    if (![_device supportsTextureSampleCount:samples] || (!target && G3_SURFACE_COUNT >= 96)) return nil;
+    if (![_device supportsTextureSampleCount:samples] || (!replacing && G3_SURFACE_COUNT >= 96)) return nil;
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                             width:draw->width height:draw->height mipmapped:NO];
     desc.storageMode = MTLStorageModePrivate;
@@ -688,13 +663,18 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     }
     target = [_device newTextureWithDescriptor:desc];
     if (target) {
+        size_t elements, bytes;
+        if (__builtin_mul_overflow((size_t)draw->width, (size_t)draw->height, &elements) ||
+            __builtin_mul_overflow(elements, (size_t)guest*4, &bytes) ||
+            ![_replay track:@(draw->address) kind:G3TargetRange address:draw->address bytes:bytes]) {
+            NSLog(@"Metal 4 could not establish a render surface's physical ownership");
+            return nil;
+        }
         G3_SURFACE_PUT(draw->address,target);
         if (_singleSample) {
             if (guest==2) [_twoSampleSurfaces addObject:@(draw->address)];
             else [_twoSampleSurfaces removeObject:@(draw->address)];
         }
-        [_replay track:@(draw->address) kind:G3TargetRange address:draw->address
-                  bytes:(size_t)draw->width*draw->height*guest*4];
         _stencilAddresses[@(draw->address)] = draw->depth_samples ? @(draw->stencil_address) : nil;
     }
     return target;
@@ -856,10 +836,10 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
 #if TARGET_OS_IOS
         logComputeRequest(draw,unbound);
         uint64_t lookupStart=g3NxNow();
+#endif
         pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
+#if TARGET_OS_IOS
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
-#else
-        pipeline=[_compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
 #endif
         if (!pipeline) return NO;
         if (unbound) _unbound=pipeline;
@@ -1018,10 +998,10 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
 #if TARGET_OS_IOS
         logComputeRequest(draw,0);
         uint64_t lookupStart=g3NxNow();
+#endif
         pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
+#if TARGET_OS_IOS
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
-#else
-        pipeline=[_compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
 #endif
         if (!pipeline) return NO;
         if (volume) _volume=pipeline;
@@ -1682,18 +1662,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
         g3_submit_failed();
         gow3_ios_post_stop("Metal 4 queue feedback error");
     };
-#if !TARGET_OS_OSX
-    _materialImages = [NSCache new];
-    _materialImages.totalCostLimit=192u*1024*1024;
-#ifdef G3_IOS_FIRST_BATTLE
-    if (g3_mobile_env_flag("G3_METAL_PHASE_STATS") && !g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED")) {
-        _phaseEvictionObserver=[G3MaterialEvictionObserver new];
-        _materialImages.delegate=_phaseEvictionObserver;
-    }
-#endif
-#endif
     nvn_hm_init(&_depthStates,4*sizeof(uint32_t));
-    _materialSamplers = [NSMutableDictionary dictionary];
     NSData *supplementData=nil;
 #ifdef GOW3_IOS_PLAY
     unsigned long length=0;
@@ -1747,11 +1716,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
         record->clip[k]=[_supplementNames member:[@"clip_" stringByAppendingString:name]];
     }
     nvn_hm_init(&_drawPipelines,sizeof(G3PipelineKey));
-#if TARGET_OS_OSX
     g3SurfaceMapReset(&_surfaceMap);
-#else
-    _surfaces = [NSMutableDictionary dictionary];
-#endif
     _resolved = [NSMutableDictionary dictionary];
     _stencilAddresses = [NSMutableDictionary dictionary];
     MTL4ComputePipelineDescriptor *compute = [MTL4ComputePipelineDescriptor new];

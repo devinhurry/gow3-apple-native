@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // GCN T# and sampler descriptors. Index cached texture data by the complete
 // descriptor. Framebuffer views stay live in the surface table instead.
-#if TARGET_OS_OSX
 #include "MaterialCache.h"
-#endif
 - (id<MTLTexture>)resolveColor:(id<MTLTexture>)source address:(uintptr_t)address format:(MTLPixelFormat)format {
     if (source.sampleCount<=1) return nil;
     id<MTLTexture> resolved=_resolved[@(address)];
@@ -135,25 +133,19 @@
     }
     BOOL tiled2D=(tile==10 || tile==14) && (t[3]>>28)==9 && fmt==10 && !(t[3]&0xff000);
     if ((!tiled2D && tile!=13) || (num!=0 && num!=9)) return nil;
-#if TARGET_OS_OSX
-    // Only intern descriptor bytes. Replay must still check the texture's
-    // physical range and mapping generation on every hit.
+    // Intern only descriptors. The renderer's physical cache owns the
+    // actual image, its current mapping generation and the write aliases.
     NSData *key=g3MaterialKey(&_materialKeys,t);
     if (!key) return nil;
-    id<MTLTexture> image=[_replay sampled:key];
-    if (image) return image;
-#else
-    NSData *key=[NSData dataWithBytes:t length:32];
-    id<MTLTexture> image=[_materialImages objectForKey:key];
-    BOOL valid=image && [_replay valid:key];
-#ifdef G3_IOS_FIRST_BATTLE
+    BOOL hadObject=NO;
+    id<MTLTexture> image=[_replay sampled:key wasTracked:&hadObject];
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     BOOL phaseMeasure=g3PhaseActive();
-    uint64_t phaseGeneration=phaseMeasure ? runtime_memory_metal_generation() : 0;
-    if (phaseMeasure) g3PhaseMaterialMiss(t,phaseGeneration,image!=nil,valid);
+    if (phaseMeasure) g3PhaseMaterialMiss(t,runtime_memory_metal_generation(),hadObject,image!=nil);
     uint64_t phasePayload=0;
 #endif
-    if (valid) return image;
-#endif
+    if (image) return image;
+    const uint64_t readEpoch=runtime_memory_metal_generation();
     uintptr_t begin=address;
     BOOL srgb=num==9;
     unsigned bytes,block=1;
@@ -241,30 +233,23 @@
         }
         w=MAX(1,w>>1); h=MAX(1,h>>1); pitch=MAX(w,pitch>>1);
     }
-#if TARGET_OS_OSX
-    [_replay cacheSampled:image key:key address:begin bytes:address-begin];
-#else
-    BOOL tracked=[_replay track:key kind:G3ImageRange address:begin bytes:address-begin];
-    if (tracked) [_materialImages setObject:image forKey:key cost:image.allocatedSize];
-#ifdef G3_IOS_FIRST_BATTLE
+    // Decode/read code still sees the same data as before, but a texture
+    // assembled across a changing address map must not be a persistent hit.
+    BOOL tracked=!(readEpoch&1) && readEpoch==runtime_memory_metal_generation() &&
+        [_replay cacheSampled:image key:key address:begin bytes:address-begin generation:readEpoch];
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     if (phaseMeasure) {
-        // A changed mapping epoch keeps these bytes in the total but not in
-        // the repeated-identity history.
         uint64_t validatedEpoch=runtime_memory_metal_generation();
-        g3PhaseMaterialUpload(t,phaseGeneration==validatedEpoch ? phaseGeneration : 0,phasePayload,tracked);
+        g3PhaseMaterialUpload(t,readEpoch==validatedEpoch ? readEpoch : 0,phasePayload,tracked);
     }
-#endif
+#else
+    (void)tracked;
 #endif
     return image;
 }
 
 - (id<MTLSamplerState>)materialSampler:(const uint32_t *)s {
-#if TARGET_OS_OSX
     id<MTLSamplerState> sampler=g3MaterialSampler(&_samplerStates,s);
-#else
-    NSData *key=[NSData dataWithBytes:s length:16];
-    id<MTLSamplerState> sampler=_materialSamplers[key];
-#endif
     if (sampler) return sampler;
     static const MTLSamplerAddressMode address[]={MTLSamplerAddressModeRepeat,MTLSamplerAddressModeMirrorRepeat,
         MTLSamplerAddressModeClampToEdge,MTLSamplerAddressModeMirrorClampToEdge,MTLSamplerAddressModeClampToEdge,
@@ -281,10 +266,6 @@
     d.lodMaxClamp=((s[1]>>12)&0xfff)/256.0f;
     d.supportArgumentBuffers=YES;
     sampler=[_device newSamplerStateWithDescriptor:d];
-#if TARGET_OS_OSX
     g3MaterialKeepSampler(&_samplerStates,s,sampler);
-#else
-    if (sampler) _materialSamplers[key]=sampler;
-#endif
     return sampler;
 }

@@ -4,7 +4,7 @@
 // each stored object is retained once and released on replacement or clear.
 // The GNM worker is serial; these maps do not require a lock. A texture key
 // interns descriptor bytes only: MetalReplay still checks every texture hit.
-// Screen.m integration (Mac only): add zero-initialized nvn_hmap ivars
+// Screen.m integration: add zero-initialized nvn_hmap ivars
 // _materialKeys and _samplerStates. In dealloc, for each map call
 // nvn_hm_clear(&map,g3DropPipeline), then free(map.keys) and free(map.vals).
 #pragma once

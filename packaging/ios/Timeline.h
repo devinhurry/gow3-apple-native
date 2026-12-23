@@ -4,12 +4,8 @@
 #pragma once
 #import <Metal/Metal.h>
 
-#if TARGET_OS_OSX
 #include "third_party/nxnative/dm/gfx/nvn/allocator_limits.inc"
-enum { G3PostCount = SUB_FLIGHT_MAX };
-#else
-enum { G3PostCount = 16 };
-#endif
+enum { G3PostCount = SUB_FLIGHT_MAX }; // ceiling, not per-device allocation
 
 // A failed guest write must stop the sequence before any dependent notification.
 typedef BOOL (^G3PostAction)(void);
@@ -21,12 +17,13 @@ typedef BOOL (^G3PostAction)(void);
 @property(nonatomic,readonly) uint64_t done;
 @property(nonatomic,readonly) BOOL failed;
 - (instancetype)initWithDevice:(id<MTLDevice>)device;
+- (instancetype)initWithDevice:(id<MTLDevice>)device capacity:(NSUInteger)capacity;
 - (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions;
 - (BOOL)appendAction:(G3PostAction)action toFence:(uint64_t)fence;
-#if TARGET_OS_OSX
+// Ordered success: after guest work, before publishing done.
+- (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions retirement:(dispatch_block_t)retirement;
 // Arm at most one GPU-event listener when a fence has guest-visible work.
 - (void)notifyOnSignal:(uint64_t)fence;
-#endif
 - (void)fail:(NSError *)error;
 - (void)feedback:(uint64_t)fence error:(NSError *)error;
 - (BOOL)early:(uint64_t)fence;

@@ -395,6 +395,21 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     [r wroteRuns:runs count:2 base:b generation:generation];
     CHECK(![r valid:@"first-tile"] && ![r valid:@"last-tile"]);
     CHECK([r valid:@"tile-gap"] && ![r valid:@"whole"] && [r valid:@"after"]);
+    // Cache only a texture uploaded from the still-current mapping; a
+    // rejected replacement cannot roll the existing map ownership back.
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                          width:2 height:2 mipmapped:NO];
+    id<MTLTexture> uploaded=[device newTextureWithDescriptor:d];
+    NSData *cacheKey=[NSData dataWithBytes:"sampled-alias" length:13];
+    CHECK(uploaded);
+    CHECK([r cacheSampled:uploaded key:cacheKey address:a+128 bytes:16 generation:generation]);
+    BOOL tracked=NO;
+    CHECK([r sampled:cacheKey wasTracked:&tracked]==uploaded && tracked);
+    CHECK(![r cacheSampled:uploaded key:cacheKey address:a+128 bytes:16 generation:generation+2]);
+    CHECK([r sampled:cacheKey]==uploaded);
+    [r wrote:b+128 bytes:4]; // another VA, same physical sample backing
+    CHECK(![r sampled:cacheKey wasTracked:&tracked] && tracked);
+    [r forget:cacheKey];
     [r forget:@"first-tile"]; [r forget:@"last-tile"]; [r forget:@"whole"];
     [r forget:@"tile-gap"];
     CHECK(*(uint32_t *)(a+4)==p[1] && *(uint32_t *)(a+8)==p[1]);
@@ -1563,6 +1578,34 @@ static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pip
 }
 #endif
 
+static BOOL timelineSmallRing(id<MTLDevice> device) {
+    CHECK(![[G3Timeline alloc] initWithDevice:device capacity:0]);
+    CHECK(![[G3Timeline alloc] initWithDevice:device capacity:G3PostCount+1]);
+    G3Timeline *t=[[G3Timeline alloc] initWithDevice:device capacity:2];
+    CHECK(t);
+    __block unsigned steps=0;
+    __block BOOL ordered=YES;
+    for (uint64_t i=1;i<=2;++i) {
+        CHECK([t registerFence:i actions:@[^BOOL{
+            ordered &= (++steps)==(i-1)*2+1;
+            return ordered;
+        }] retirement:^{ ordered &= (++steps)==i*2; }]);
+    }
+    CHECK(![t registerFence:3 actions:@[]]);
+    [t feedback:2 error:nil];
+    CHECK(!t.done && !steps);
+    [t feedback:1 error:nil];
+    CHECK(t.done==2 && steps==4 && ordered);
+    CHECK([t registerFence:3 actions:@[^BOOL{ ++steps; return YES; }]
+                   retirement:^{ ++steps; }]);
+    [t feedback:1 error:nil]; // old occupant must not retire the new one
+    CHECK(t.done==2 && steps==4);
+    [t feedback:3 error:nil];
+    CHECK(t.done==3 && steps==6 && ordered);
+    puts("Timeline small physical-budget ring: wrap, old callback and cleanup ordering verified");
+    return YES;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc != 2 && argc != 3) return 2;
@@ -1593,7 +1636,7 @@ int main(int argc, const char **argv) {
         if (!makeBacking()) return 1;
         id<MTLComputePipelineState> pipeline = makePipeline(device, @(argv[1]));
         if (!pipeline || !timelineReordering(device) || !timelineQueueEvent(device) ||
-            !timelineErrors(device) || !timelineRaces(device) ||
+            !timelineErrors(device) || !timelineRaces(device) || !timelineSmallRing(device) ||
             !replayAliases(device, pipeline) || !replayLifetime(device, pipeline)) return 1;
 #if TARGET_OS_OSX
         if (!exposurePost(device) || !segmentLifetime(device,pipeline) ||

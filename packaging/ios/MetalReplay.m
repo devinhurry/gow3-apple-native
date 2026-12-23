@@ -13,10 +13,8 @@
 #include <stdatomic.h>
 #import <sys/mman.h>
 #import <time.h>
+#include "third_party/ps4-native-mac/gpu_cache_policy.inc"
 #if TARGET_OS_OSX
-// Keep the reference policy as one C translation unit in both the Mac
-// replay and its stand-alone Metal tests.
-#include "third_party/ps4-native-mac/ps4_gnm_membudget.c"
 #include <pthread.h>
 #include "SegmentPolicy.h"
 #include "UploadArena.h"
@@ -46,7 +44,7 @@ static void res_remove(id<MTLBuffer> b) {
 extern int runtime_memory_metal_window(uintptr_t address, uint64_t size,
                                       uint64_t *physical, uint64_t *capacity);
 
-enum { FlightCount = TARGET_OS_OSX ? G3PostCount : 3, EncodersPerSegment = 48, PageBytes = 2<<20, WindowBytes = 4<<20 };
+enum { EncodersPerSegment = 48, PageBytes = 2<<20, WindowBytes = 4<<20 };
 
 #if TARGET_OS_OSX
 // One bounded immutable run of consecutive snapshots on the same Metal
@@ -102,10 +100,8 @@ extern uint64_t runtime_memory_metal_generation(void);
 @public
     G3Span span;
     uint64_t generation;
-#if TARGET_OS_OSX
     id<MTLTexture> __strong sampled;
     uint64_t last_ns, alloc_bytes;
-#endif
 }
 @end
 @implementation G3Region
@@ -163,12 +159,12 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     id<MTLDevice> _device;
     id<MTL4CommandQueue> _queue;
     G3Timeline *_timeline;
-    G3Flight *_slots[FlightCount], *_active;
+    G3Flight *_slots[G3PostCount], *_active;
+    NSUInteger _flightCapacity;
     G3PhysicalIndex _index;
     NSMutableDictionary<id,G3Region *> *_regions;
     nvn_hmap _windows;  // physical base -> retained G3Window; only the PM4 worker mutates it
     uint64_t _wired;
-#if TARGET_OS_OSX
     ps4_gpumem_policy _memoryPolicy;
     ps4_gpumem_budget_state _pressure;
     ps4_gpumem_purge_state _purge;
@@ -177,7 +173,6 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _Atomic uint64_t _textureBytes, _hits, _misses, _stale, _evicted, _untracked, _uploads;
     NSMutableData *_evictItems;
     NSMutableArray<NSData *> *_evictKeys;
-#endif
     uint64_t _issued, _retired;
     BOOL _profile;
     _Atomic uint64_t _gpu, _wait, _commits, _passes, _copied, _shared;
@@ -191,7 +186,11 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _device=device;
     _occlusion=[G3Occlusion new];
     _queue=queue;
-    _timeline=[[G3Timeline alloc] initWithDevice:device];
+    // GPU/device capacity, not the host OS, gates the amount of work that
+    // can stand outstanding; all heavy slot resources are allocated lazily.
+    uint64_t budget=device.recommendedMaxWorkingSetSize;
+    _flightCapacity=budget>=12ull*1024*1024*1024 ? G3PostCount : 3;
+    _timeline=[[G3Timeline alloc] initWithDevice:device capacity:MAX(_flightCapacity,16u)];
     if (!_timeline) return nil;
     nvn_hm_init(&_windows,sizeof(uint64_t));
     _regions=[NSMutableDictionary dictionary];
@@ -220,12 +219,15 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     }
     _progress=[device newSharedEvent];
     if (!_progress) return nil;
-    ps4_gpumem_policy_init(&_memoryPolicy,ps4_gpumem_mem_total(),getenv("PS4_GNM_GPU_BUDGET_PCT"),
+#endif
+    ps4_gpumem_policy_init(&_memoryPolicy,NSProcessInfo.processInfo.physicalMemory,getenv("PS4_GNM_GPU_BUDGET_PCT"),
                            getenv("PS4_GNM_GPU_BUDGET_MB"),getenv("PS4_GNM_GPU_WINDOW_IDLE_S"));
-    ps4_texcache_policy_init(&_texturePolicy,&_memoryPolicy,getenv("PS4_GNM_TEX_CACHE_MB"),getenv("PS4_GNM_TEX_KEEP_MS"));
+    if (budget) _memoryPolicy.budget=MIN(_memoryPolicy.budget,budget);
+    const char *cacheLimit=getenv("PS4_GNM_TEX_CACHE_MB");
+    if (!cacheLimit && _flightCapacity<=3) cacheLimit="192";
+    ps4_texcache_policy_init(&_texturePolicy,&_memoryPolicy,cacheLimit,getenv("PS4_GNM_TEX_KEEP_MS"));
     _evictItems=[NSMutableData data];
     _evictKeys=[NSMutableArray array];
-#endif
     MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
     layout.maxBufferBindCount=30;
     layout.maxTextureBindCount=12;
@@ -309,6 +311,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 #endif
     return _active.commands;
 }
+#if TARGET_OS_OSX && defined(G3_RECORD_TEST)
+- (id<MTLResidencySet>)testRealResidency { return g3RealSet(_active.residency); }
+#endif
 - (id<MTLResidencySet>)residency { return _active.residency; }
 - (BOOL)shouldSubmit { return _active.encoders>=EncodersPerSegment; }
 
@@ -321,12 +326,10 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     return ok;
 }
 - (BOOL)retire:(NSError **)error {
-    G3Flight *f=_slots[_retired%FlightCount];
+    G3Flight *f=_slots[_retired%_flightCapacity];
     if (_profile && _timeline.done<f.fence) ++_waitSlot;
     if (f.fence!=_retired+1 || ![self waitFor:f.fence error:error]) return NO;
-    [f.residency removeAllAllocations];
-    [f.residency commit];
-    [f.objects removeAllObjects];
+    // Payload retirement already completed before the published done value.
 #if TARGET_OS_OSX
     // A later submission can share this allocator. Only the allocator
     // selector may reset it after the *last* borrower has completed.
@@ -335,8 +338,8 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     f->mapping=0;
     f->untracked=f->usesVA=NO;
     f.allocator=nil;
-    _slots[_retired%FlightCount]=nil;
-    [_freeFlights addObject:f];
+    _slots[_retired%_flightCapacity]=nil;
+    if (_freeFlights.count<4) [_freeFlights addObject:f];
 #else
     [f.allocator reset];
 #endif
@@ -378,12 +381,12 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 - (BOOL)begin:(NSError **)error {
     if (_timeline.failed) return [_timeline wait:_issued timeoutMS:0 error:error];
     if (_active) return YES;
-    if (_issued-_retired==FlightCount && ![self retire:error]) return NO;
+    if (_issued-_retired==_flightCapacity && ![self retire:error]) return NO;
 #if TARGET_OS_OSX
     uint64_t done=_timeline.done;
     while (_retired<done) if (![self retire:error]) return NO;
 #endif
-    G3Flight *next=[self flight:_issued%FlightCount error:error];
+    G3Flight *next=[self flight:_issued%_flightCapacity error:error];
     if (!next) return NO;
 #if TARGET_OS_OSX
     if (![self beginShared:next error:error]) return NO;
@@ -407,8 +410,8 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     g3VisBegin(&_visibilityPool);
     g3Arena=NULL;
     _cut=(G3Cut){.open=1};
-    _useTime=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #endif
+    _useTime=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     _active.page=_active.offset=_active.encoders=0;
     _active.queryLo=UINT64_MAX;
     _active.queryHi=0;
@@ -455,7 +458,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     // after scheduling must therefore invalidate a previously negative hit.
     uint64_t sequence=_issued+!!_active;
     if (sequence<=_timeline.done) return YES;
-    G3Flight *f=_slots[(sequence-1)%FlightCount];
+    G3Flight *f=_slots[(sequence-1)%_flightCapacity];
     uint64_t lo,cap;
     if (!f || f.fence!=sequence) return NO;
     if ((gen&1) || (f->usesVA && gen!=f->mapping) ||
@@ -612,10 +615,14 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         _active=nil;
         uint64_t sequence=f.fence;
         G3Timeline *timeline=_timeline;
-        if (![timeline registerFence:sequence actions:f.post]) return NO;
-#if TARGET_OS_OSX
+        NSMutableArray *objects=f.objects;
+        id<MTLResidencySet> residency=f.residency;
+        if (![timeline registerFence:sequence actions:f.post retirement:^{
+            [residency removeAllAllocations];
+            [residency commit];
+            [objects removeAllObjects];
+        }]) return NO;
         if (f.post.count) [timeline notifyOnSignal:sequence];
-#endif
         [f.post removeAllObjects];
 #if TARGET_OS_OSX
         g3Arena=&_arena;
@@ -687,9 +694,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         if (g3ProfileDevice) ++g_seg;
 #endif
         ++_issued;
-#if TARGET_OS_OSX
         if (_useTime-_lastSweep>=100000000ull) [self evictSampled];
-#endif
         if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[reason]; }
     }
 #if TARGET_OS_OSX
@@ -774,47 +779,75 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 - (void)forget:(id)key {
     G3Region *r=_regions[key];
     if (!r) return;
-#if TARGET_OS_OSX
     if (r->sampled) _textureBytes-=r->alloc_bytes;
-#endif
     g3IndexUpdate(&_index,&r->span,0);
     [_regions removeObjectForKey:key];
 }
 
-// Resolve virtual addresses once when registering a view, then only on
-// remap. Layout / format are in the caller's key. Alias detection uses the
-// underlying bytes, independent of the virtual address or descriptor.
+// Sample the physical mapping on a stable epoch. The translator waits
+// behind a writer on an uncached lookup; retry benign unrelated activity.
+// A fragmented/invalid mapping and sustained churn both fail closed.
+static BOOL g3StableResourceWindow(uintptr_t address,uint64_t bytes,uint64_t *lo,uint64_t *capacity,uint64_t *epoch) {
+    if (!bytes) return NO;
+    for (unsigned n=0;n<8;++n) {
+        uint64_t before=runtime_memory_metal_generation();
+        int mapped=runtime_memory_metal_window(address,bytes,lo,capacity);
+        if ((before&1) || runtime_memory_metal_generation()!=before) continue;
+        if (mapped<0 || *lo>*capacity || bytes>*capacity-*lo) return NO;
+        *epoch=before;
+        return YES;
+    }
+    return NO;
+}
+
+// Stage the new physical registration before replacing a live owner.
+// A failed new view must not remove the old owner's physical alias index.
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes {
-    [self forget:key];
-    uint64_t physical,capacity,version=runtime_memory_metal_generation();
-    if (runtime_memory_metal_window(address,bytes,&physical,&capacity)<0) return NO;
-    if (!_index.capacity && !g3IndexInit(&_index,capacity)) return NO;
-    G3Region *r=[G3Region new];
-    r->generation=version;
-    r->span=(G3Span){.lo=physical,.hi=physical+bytes,.guest=address,.kind=kind,.lastRead=_issued+1};
-    if (!g3IndexUpdate(&_index,&r->span,1)) return NO;
-    _regions[key]=r;
-    return YES;
+    return [self track:key kind:kind address:address bytes:bytes expectedEpoch:UINT64_MAX];
+}
+- (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes expectedEpoch:(uint64_t)expected {
+    if (!key) return NO;
+    for (unsigned n=0;n<3;++n) {
+        uint64_t lo,capacity,epoch;
+        if (!g3StableResourceWindow(address,bytes,&lo,&capacity,&epoch) ||
+            (expected!=UINT64_MAX && expected!=epoch)) return NO;
+        if (!_index.capacity && !g3IndexInit(&_index,capacity)) return NO;
+        G3Region *r=[G3Region new];
+        r->generation=epoch;
+        r->span=(G3Span){.lo=lo,.hi=lo+bytes,.guest=address,.kind=kind,.lastRead=_issued+1};
+        if (!g3IndexUpdate(&_index,&r->span,1)) return NO;
+        if (runtime_memory_metal_generation()!=epoch) {
+            g3IndexUpdate(&_index,&r->span,0);
+            continue;
+        }
+        [self forget:key];
+        _regions[key]=r;
+        return YES;
+    }
+    return NO;
 }
 - (BOOL)valid:(id)key { return [self validRegion:_regions[key]]; }
 - (BOOL)validRegion:(G3Region *)r {
     if (!r || r->span.version) return NO;
-    uint64_t generation=runtime_memory_metal_generation();
-    if (r->generation!=generation || (generation&1)) {
-        uint64_t physical,capacity;
-        if (runtime_memory_metal_window(r->span.guest,r->span.hi-r->span.lo,&physical,&capacity)<0 ||
-            physical!=r->span.lo) return NO;
-        r->generation=generation;
+    uint64_t epoch=runtime_memory_metal_generation();
+    if (r->generation!=epoch || (epoch&1)) {
+        uint64_t lo,capacity;
+        if (!g3StableResourceWindow(r->span.guest,r->span.hi-r->span.lo,&lo,&capacity,&epoch) ||
+            lo!=r->span.lo) return NO;
+        r->generation=epoch;
     }
     r->span.lastRead=_issued+1;
     return YES;
 }
-#if TARGET_OS_OSX
 // The GNM encoder is the only owner of _regions. Track the uploaded copy
 // in the same physical index as DMA and surface aliases. This keeps the
 // invalidation check and the cache hit down to one dictionary lookup.
 - (id<MTLTexture>)sampled:(NSData *)key {
+    return [self sampled:key wasTracked:NULL];
+}
+- (id<MTLTexture>)sampled:(NSData *)key wasTracked:(BOOL *)tracked {
     G3Region *r=_regions[key];
+    if (tracked) *tracked=r && r->sampled!=nil;
     if (r && r->sampled && [self validRegion:r]) {
         r->last_ns=_useTime;
         if (_profile) ++_hits;
@@ -826,20 +859,24 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     }
     return nil;
 }
-- (void)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes {
+- (BOOL)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes
+           generation:(uint64_t)expected {
     if (_profile) _uploads+=bytes;
-    if (![self track:key kind:G3ImageRange address:address bytes:bytes]) {
+    if (!image || (expected&1) || ![self track:key kind:G3ImageRange address:address bytes:bytes expectedEpoch:expected]) {
         if (_profile) ++_untracked;
-        return;
+        return NO;
     }
     G3Region *r=_regions[key];
     r->last_ns=_useTime;
     r->sampled=image;
+#if TARGET_OS_OSX
     if (_optimizeMaterials && _active && image.storageMode==MTLStorageModeShared &&
         image.usage==MTLTextureUsageShaderRead && image.allowGPUOptimizedContents)
         [_newMaterials addObject:image];
+#endif
     r->alloc_bytes=image.allocatedSize;
     _textureBytes+=r->alloc_bytes;
+    return YES;
 }
 
 // PS4 Native TextureCache::EvictSampled, adapted to the existing ObjC
@@ -863,11 +900,15 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         total+=r->alloc_bytes;
     }
     uint64_t n=ps4_texcache_select(items,count,total,&_texturePolicy,purge,_useTime,_timeline.done,&freed);
-    for (uint64_t i=0;i<n;++i) [self forget:_evictKeys[items[i].id]];
+    for (uint64_t i=0;i<n;++i) {
+        [self forget:_evictKeys[items[i].id]];
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        g3PhaseEvicted();
+#endif
+    }
     [_evictKeys removeAllObjects];
     if (_profile) _evicted+=n;
 }
-#endif
 - (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes {
     uint64_t lo,capacity;
     if (runtime_memory_metal_window(address,bytes,&lo,&capacity)<0) return NO;
@@ -1013,7 +1054,7 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     uint64_t gen=runtime_memory_metal_generation();
 #endif
     for (uint64_t seq=latest;seq>done;--seq) {
-        G3Flight *f=_slots[(seq-1)%FlightCount];
+        G3Flight *f=_slots[(seq-1)%_flightCapacity];
         if (!f || f.fence!=seq) {
 #if TARGET_OS_OSX
             if (_traceQueries && _allocatorFrame%60==0) printf("G3 predicate unknown flight F%llu seq=%llu\n",(uint64_t)_allocatorFrame,latest);

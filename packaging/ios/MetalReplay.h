@@ -64,9 +64,11 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 - (BOOL)cutAfterEncoder;
 - (unsigned)splitThreshold:(unsigned)draws splits:(unsigned)splits;
 - (BOOL)mirrorExposure:(id<MTLTexture>)source address:(uintptr_t)address;
-- (id<MTLTexture>)sampled:(NSData *)key;
-- (void)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes;
 #endif
+- (id<MTLTexture>)sampled:(NSData *)key;
+- (id<MTLTexture>)sampled:(NSData *)key wasTracked:(BOOL *)tracked;
+- (BOOL)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes
+           generation:(uint64_t)expected;
 - (void)forget:(id)key;
 - (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (void)wroteRuns:(const uint32_t *)runs count:(size_t)count base:(uintptr_t)base generation:(uint64_t)generation;

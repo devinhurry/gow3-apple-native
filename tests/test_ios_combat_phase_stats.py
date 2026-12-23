@@ -53,5 +53,10 @@ int main(void) {
         j=screen.index("g3FirstBattleDidFlip",i)
         self.assertIn("if (rendered) {",screen[i:j])
         self.assertIn("g3PhaseRendered();",screen[i:j])
-        self.assertIn("g3PhaseEvicted();",screen)
-        self.assertIn("192u*1024*1024",screen)
+        replay=(ios/"MetalReplay.m").read_text()
+        self.assertIn("g3PhaseEvicted();",replay)
+        self.assertIn('if (!cacheLimit && _flightCapacity<=3) cacheLimit="192";',replay)
+        self.assertNotIn("_materialImages",screen)
+        vendor=ios/"third_party/ps4-native-mac"
+        expected=b"".join((vendor/"ps4_gnm_membudget.c").read_bytes().splitlines(keepends=True)[13:150])
+        self.assertTrue((vendor/"gpu_cache_policy.inc").read_bytes().endswith(expected))

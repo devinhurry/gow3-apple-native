@@ -94,3 +94,9 @@ Its Mac submitter call site mirrors line 2569. For the serial dispatch
 workers the equivalent queue attribute replaces the pthread call in
 `ps4_gnm_draw.mm` (2605) and `libSceVideoOut/ps4_metal_screen.m`
 (1195, 1367). QoS is a scheduling hint. It does not change GPU fences.
+
+
+The shared native Metal replay includes gpu_cache_policy.inc. Its policy
+body is the exact pinned ps4_gnm_membudget.c lines 14–150. This excludes
+the Darwin VM region walker and task probes, so both production SDKs run
+the identical policy without bringing Mac-only process APIs into iPhone.
