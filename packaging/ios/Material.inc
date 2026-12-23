@@ -160,15 +160,8 @@
     if (phaseMeasure) g3PhaseMaterialMiss(t,runtime_memory_metal_generation(),hadObject,image!=nil);
     uint64_t phasePayload=0;
 #endif
-    static dispatch_once_t detileOnce;
-    static BOOL detileGPU,detileStats;
-    dispatch_once(&detileOnce, ^{
-        const char *gpu=getenv("G3_MATERIAL_GPU_DETILE"), *stats=getenv("G3_MATERIAL_DETILE_STATS");
-        detileGPU=gpu && !strcmp(gpu,"1");
-        detileStats=stats && !strcmp(stats,"1");
-    });
     static _Thread_local uint64_t hits,misses,eligible,reasons[7],cpuNS,cpuBytes,gpuBytes,repeatBytes;
-    if (detileStats) {
+    if (_ps4DetileStats) {
         hits+=image!=nil; misses+=image==nil;
         if (hits+misses==4096) {
             fprintf(stderr,"g3-detile binds=4096 hits=%llu misses=%llu eligible=%llu gpu=%llu pass=%llu no_command=%llu pso=%llu staging=%llu encoder=%llu off=%llu cpu_ns=%llu cpu_bytes=%llu gpu_bytes=%llu stale_reupload_bytes=%llu\n",
@@ -220,20 +213,17 @@
     if (!image) return nil;
     const unsigned tiles=(pitch+7)/8;
     const NSUInteger gpuSize=(NSUInteger)tiles*((h+7)/8)*256;
-    const BOOL gpuEligible=tile==13 && fmt==10 && layers==1 && mips==1 && gpuSize>=256*1024 &&
+    const BOOL gpuEligible=(_ps4DetileGPU || _ps4DetileStats) && tile==13 && fmt==10 && layers==1 && mips==1 && gpuSize>=256*1024 &&
         gpuSize<=8*1024*1024 && !surface && !(readEpoch&1);
     unsigned result=6;
-    if (gpuEligible && detileGPU)
+    if (gpuEligible && _ps4DetileGPU)
         result=[self g3UploadMaterial:image address:address size:gpuSize width:w height:h tiles:tiles];
-    uint64_t cpuStart=detileStats && result ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
+    uint64_t cpuStart=_ps4DetileStats && result ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
     const uintptr_t payloadStart=address;
-    if (gpuEligible && detileStats) { eligible++; reasons[result]++; }
+    if (gpuEligible && _ps4DetileStats) { eligible++; reasons[result]++; }
     if (!result) {
         address+=gpuSize;
-        if (detileStats) gpuBytes+=(uint64_t)w*h*4;
-#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
-        if (phaseMeasure) phasePayload+=(uint64_t)w*h*4;
-#endif
+        if (_ps4DetileStats) gpuBytes+=(uint64_t)w*h*4;
     } else if (tiled2D) {
         // A transfer can cover just the visible part of the last row.
         // The subsequent shader sees the whole padded allocation.
@@ -285,7 +275,7 @@
         }
         w=MAX(1,w>>1); h=MAX(1,h>>1); pitch=MAX(w,pitch>>1);
     }
-    if (detileStats) {
+    if (_ps4DetileStats) {
         if (result) { cpuNS+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-cpuStart; cpuBytes+=address-payloadStart; }
         if (hadObject) repeatBytes+=address-payloadStart;
     }
@@ -295,6 +285,7 @@
         [_replay cacheSampled:image key:key address:begin bytes:address-begin generation:readEpoch];
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     if (phaseMeasure) {
+        if (!result) phasePayload+=(uint64_t)w*h*4;
         uint64_t validatedEpoch=runtime_memory_metal_generation();
         g3PhaseMaterialUpload(t,readEpoch==validatedEpoch ? readEpoch : 0,phasePayload,tracked);
     }

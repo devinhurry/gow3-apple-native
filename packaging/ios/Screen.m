@@ -139,7 +139,7 @@ typedef struct {
 @implementation G3Screen {
     G3Pass *_pass;
     BOOL _strictWaits, _singleSample, _traceFetch, _boundsSupported, _useUniformSnapshots;
-    BOOL _ps4CopyChain;
+    BOOL _ps4CopyChain, _ps4IndexMemo, _ps4IndexStats, _ps4DetileGPU, _ps4DetileStats;
     uint64_t _ps4CopyChains, _ps4CopyChainBytes;
     BOOL _ps4ComputePair;
     id<MTL4ComputeCommandEncoder> _ps4ComputeEncoder;
@@ -1648,6 +1648,12 @@ static int dmaGuest(void *context,G3Dma transfer) {
     const uint64_t workingSet=_device.recommendedMaxWorkingSetSize;
     const G3RenderOptions options=g3ReadRenderOptions(workingSet);
     _strictWaits=options.strictWaits;
+    // Install switches once at startup, never via dispatch_once on the
+    // indexed draw or material hit path when the experiments are disabled.
+    _ps4IndexMemo=g3RenderFlag("G3_INDEX_RANGE_MEMO");
+    _ps4IndexStats=g3RenderFlag("G3_INDEX_RANGE_STATS");
+    _ps4DetileGPU=g3RenderFlag("G3_MATERIAL_GPU_DETILE");
+    _ps4DetileStats=g3RenderFlag("G3_MATERIAL_DETILE_STATS");
     _ps4CopyChain=g3RenderFlag("G3_PS4_COPY_CHAIN");
     if (_ps4CopyChain) puts("G3 PS4 copy chain enabled=1");
     _ps4ComputePair=g3RenderFlag("G3_PS4_COMPUTE_PAIR");
