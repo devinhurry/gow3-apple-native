@@ -156,19 +156,21 @@ App 私有的 Application Support；日志目录不会公开存档。
 ### Metal 4 管线缓存（iPhone）
 
 游戏仍使用离线 Metal 着色器库；第一次遇到新管线才在设备上创建。
-应用私有目录 `Library/Caches/GOW3Metal4/` 有两部分：
+在「文件 → 我的 iPhone → 战神 III → shader-cache」可见两部分（不纳入 iCloud 备份）：
 
 - `pso_user.tsv`：已用 GOW3 render / compute 描述，最多 512 条、2 MiB；
-  旧版 JSON 描述可作为首次预热输入。此 TSV 不兼容 nxnative 的 NVN 格式。
+  此 TSV 不兼容 nxnative 的 NVN 格式。旧私有缓存保留原状，不自动迁移。
 - `pso_archive/*.mtl4a`：Metal 4 CaptureBinaries 保存的原生归档。按 GPU、
   OS、着色器库和兼容版本分隔；直接用 Metal 4 archive 查找完整描述。
   分代追加，最多 12 份、合计 96 MiB，单份最多 24 MiB；旧代只按缓存预算淘汰。
+  App 私下保留校验记录，Metal 只打开通过校验的隔离副本；手动导入或修改的归档和
+  符号链接不会使用。
   默认搜游戏 render 和支持的 gameplay compute；固定封面、gamma 和 depth resolve
   启动管线仍走原路径。缺失、过期或不兼容就用同一个 Metal 4 编译器重新创建。
 
 启动后台读归档及预热，不在 UIKit 上等磁盘或整个列表；先请求的管线若尚未可用，
 继续正常创建。写盘与编译分代隔开；仅退后台时请求异步写盘，不假定 iOS 一定给
-足够时间完成。系统可清缓存；不会涉及游戏存档或「文件」里的目录。可以从
+足够时间完成。可手动删除 shader-cache 重建；不会涉及游戏存档。可以从
 `Documents/log.txt` 区分 `pso-descriptor-prewarm` 和 `pso-archive-hit`，
 以及 `pso-archive-session` 累计命中/缺失。Metal 归档内容由系统管理，命中不
 代表已经识别档内是机器码还是 IR。Mac 正常运行和 A/B 仍是原来的描述预热路径。

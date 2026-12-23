@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <Metal/Metal.h>
 
+// Documents/shader-cache and its archive child are each opened without
+// following links. Caller owns the descriptor (or -1 on failure).
+int g3OpenShaderCacheFolder(NSURL *folder, BOOL archive, BOOL create);
+BOOL g3WriteCacheData(int folder, NSString *name, NSData *data);
+
 typedef struct {
     uint64_t renderHits, computeHits, compiled, saved, renderMisses, computeMisses;
 } G3ArchiveCounts;
@@ -12,6 +17,9 @@ typedef struct {
 @interface G3MetalArchive : NSObject
 - (instancetype)initWithDevice:(id<MTLDevice>)device
                           root:(NSURL *)root identity:(NSString *)identity;
+- (instancetype)initWithDevice:(id<MTLDevice>)device
+                          root:(NSURL *)root identity:(NSString *)identity
+              trustedDirectory:(NSURL *)trustedDirectory;
 - (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor;
 - (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor;
 // A compile joins one epoch from start until its synchronous result returns.

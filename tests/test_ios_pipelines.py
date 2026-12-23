@@ -75,6 +75,38 @@ class MetalPipelineCache(unittest.TestCase):
             self.assertEqual(manifest.count("\nR\t"), 2)
             self.assertEqual(manifest.count("\nC\t"), 1)
 
+            visible = temp / "visible"
+            for phase in ("seed", "append", "reload"):
+                self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"), str(visible), "visible-" + phase)
+            user_cache = visible / "Documents/shader-cache"
+            archive_files = sorted((user_cache / "pso_archive").glob("*.mtl4a"))
+            self.assertEqual(len(archive_files), 2)
+            self.assertTrue((user_cache / "pso_user.tsv").is_file())
+            self.assertTrue((visible / "private/receipts.plist").is_file())
+            self.assertFalse((user_cache / "receipts.plist").exists())
+            external = temp / "not-an-archive"
+            external.write_bytes(b"ordinary user data")
+            first, second = archive_files
+            first.unlink()
+            first.symlink_to(external)
+            second.write_bytes(b"corrupt bytes under known receipt")
+            imported = second.with_name(second.name.replace(second.name.split(".")[2], "a" * 36))
+            imported.write_bytes(b"unknown file must never reach Metal")
+            self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"), str(visible), "visible-rebuild-tampered")
+            self.assertEqual(external.read_bytes(), b"ordinary user data")
+            self.assertTrue(first.is_symlink())
+            self.assertEqual(second.read_bytes(), b"corrupt bytes under known receipt")
+            self.assertEqual(imported.read_bytes(), b"unknown file must never reach Metal")
+
+            blocked = temp / "blocked"
+            outside = temp / "unrelated"
+            outside.mkdir()
+            (outside / "marker").write_text("unrelated")
+            (blocked / "Documents").mkdir(parents=True)
+            (blocked / "Documents/shader-cache").symlink_to(outside, target_is_directory=True)
+            self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"), str(blocked), "visible-blocked")
+            self.assertEqual([p.name for p in outside.iterdir()], ["marker"])
+
 
 if __name__ == "__main__":
     unittest.main()

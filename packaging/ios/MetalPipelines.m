@@ -112,24 +112,30 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     NSMutableArray<NSString *> *_recordOrder;
     dispatch_queue_t _warmQueue, _ioQueue;
     dispatch_group_t _loaded;
-    BOOL _writeScheduled;
+    BOOL _writeScheduled, _visible;
     NSUInteger _queuedWarm;
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
                         guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData {
-    NSURL *folder = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-    folder=[folder URLByAppendingPathComponent:@"GOW3Metal4" isDirectory:YES];
+    NSURL *privateFolder=[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    privateFolder=[privateFolder URLByAppendingPathComponent:@"GOW3Metal4" isDirectory:YES];
 #if TARGET_OS_IOS
-    NSURL *url=[folder URLByAppendingPathComponent:@"pso_user.tsv"];
-    NSURL *archive=[folder URLByAppendingPathComponent:@"pso_archive" isDirectory:YES];
+    NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *folder=[documents URLByAppendingPathComponent:@"shader-cache" isDirectory:YES];
+    NSURL *trust=[privateFolder URLByAppendingPathComponent:@"pso-integrity" isDirectory:YES];
+    // Do not fall back to writing shareable opaque archives without a
+    // private receipt location, or mutate the earlier private cache.
+    NSURL *url=trust ? [folder URLByAppendingPathComponent:@"pso_user.tsv"] : nil;
+    NSURL *archive=trust ? [folder URLByAppendingPathComponent:@"pso_archive" isDirectory:YES] : nil;
 #else
-    NSURL *url=[folder URLByAppendingPathComponent:@"pipeline-manifest-v1.json"];
-    NSURL *archive=nil; // Do not change the Mac performance-test path.
+    NSURL *url=[privateFolder URLByAppendingPathComponent:@"pipeline-manifest-v1.json"];
+    NSURL *archive=nil, *trust=nil; // Do not change the Mac performance-test path.
 #endif
     return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
-                      guestData:guestData supplementData:supplementData manifestURL:url archiveDirectory:archive];
+                      guestData:guestData supplementData:supplementData manifestURL:url
+               archiveDirectory:archive trustedDirectory:trust];
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
@@ -144,7 +150,18 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
                         guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData
                   manifestURL:(NSURL *)manifestURL archiveDirectory:(NSURL *)archiveDirectory {
+    return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
+                      guestData:guestData supplementData:supplementData manifestURL:manifestURL
+               archiveDirectory:archiveDirectory trustedDirectory:nil];
+}
+
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                        guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
+                    guestData:(NSData *)guestData supplementData:(NSData *)supplementData
+                  manifestURL:(NSURL *)manifestURL archiveDirectory:(NSURL *)archiveDirectory
+             trustedDirectory:(NSURL *)trustedDirectory {
     if (!(self = [super init])) return nil;
+    _visible=trustedDirectory!=nil;
     _device = device;
     _compiler = compiler;
     _guest = guest;
@@ -162,8 +179,9 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     _manifestURL = _identity && manifestURL.isFileURL ? manifestURL : nil;
     if (_identity && archiveDirectory.isFileURL) {
         NSString *archiveIdentity=g3Digest(@[g3Text(@"GOW3-CUSA01740-Metal4-exact-archive-v1"),g3Text(_identity)]);
-        _archive=[[G3MetalArchive alloc] initWithDevice:device root:archiveDirectory identity:archiveIdentity];
-        if ([_manifestURL.pathExtension isEqualToString:@"tsv"])
+        _archive=[[G3MetalArchive alloc] initWithDevice:device root:archiveDirectory identity:archiveIdentity
+                                     trustedDirectory:trustedDirectory];
+        if (!_visible && [_manifestURL.pathExtension isEqualToString:@"tsv"])
             _legacyManifestURL=[[_manifestURL URLByDeletingLastPathComponent]
                 URLByAppendingPathComponent:@"pipeline-manifest-v1.json"];
     }
@@ -382,16 +400,32 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     } else data=[NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
     if (!data.length || data.length > G3MaxManifest) return;
     NSURL *directory = [_manifestURL URLByDeletingLastPathComponent];
+    if (_visible) {
+        int fd=g3OpenShaderCacheFolder(directory,NO,YES);
+        if (fd>=0) {
+            g3WriteCacheData(fd,_manifestURL.lastPathComponent,data);
+            close(fd);
+        }
+        return;
+    }
     if (![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil]) return;
     [data writeToURL:_manifestURL options:NSDataWritingAtomic error:nil];
 }
 
 - (NSData *)readManifest:(NSURL *)url {
     if (!url) return nil;
-    int fd = open(url.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd=-1;
+    if (_visible) {
+        int parent=g3OpenShaderCacheFolder(url.URLByDeletingLastPathComponent,NO,NO);
+        if (parent>=0) {
+            fd=openat(parent,url.lastPathComponent.fileSystemRepresentation,
+                      O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+            close(parent);
+        }
+    } else fd=open(url.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if (fd < 0) return nil;
     struct stat st;
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > G3MaxManifest) {
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || (_visible && st.st_nlink!=1) || st.st_size <= 0 || st.st_size > G3MaxManifest) {
         close(fd); return nil;
     }
     NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)st.st_size];

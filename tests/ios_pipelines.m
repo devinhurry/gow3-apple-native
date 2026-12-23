@@ -98,13 +98,34 @@ static G3MetalPipelines *cache(id<MTLDevice> device, id compiler, id<MTLLibrary>
 static int archiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
     CountingCompiler *direct=[CountingCompiler new];
     direct->fail=YES; // no direct compiler can manufacture a passing hit
-    NSURL *manifest=[root URLByAppendingPathComponent:@"pso_user.tsv"];
-    NSURL *archive=[root URLByAppendingPathComponent:@"pso_archive" isDirectory:YES];
+    BOOL visible=[mode hasPrefix:@"visible-"];
+    if (visible) mode=[mode substringFromIndex:8];
+    NSURL *documents=[root URLByAppendingPathComponent:@"Documents" isDirectory:YES];
+    if (visible && ![NSFileManager.defaultManager createDirectoryAtURL:documents
+                          withIntermediateDirectories:YES attributes:nil error:nil]) return 1;
+    NSURL *cacheRoot=visible ? [documents URLByAppendingPathComponent:@"shader-cache" isDirectory:YES] : root;
+    NSURL *manifest=[cacheRoot URLByAppendingPathComponent:@"pso_user.tsv"];
+    NSURL *archive=[cacheRoot URLByAppendingPathComponent:@"pso_archive" isDirectory:YES];
+    NSURL *trust=visible ? [root URLByAppendingPathComponent:@"private" isDirectory:YES] : nil;
     BOOL seed=[mode isEqual:@"seed"], append=[mode isEqual:@"append"], mismatch=[mode isEqual:@"mismatch"];
     NSData *identity=mismatch ? [bytes subdataWithRange:NSMakeRange(0,bytes.length-1)] : bytes;
     G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct
-        guest:library supplement:nil guestData:identity supplementData:nil manifestURL:manifest archiveDirectory:archive];
+        guest:library supplement:nil guestData:identity supplementData:nil manifestURL:manifest
+        archiveDirectory:archive trustedDirectory:trust];
     [p waitUntilIdle];
+    if ([mode isEqual:@"rebuild-tampered"]) {
+        CHECK(p.archiveCounts.renderHits==0 && p.archiveCounts.computeHits==0);
+        CHECK(p.archiveCounts.compiled==3 && p.archiveCounts.saved==1);
+        CHECK(atomic_load(&direct->count)==0 && atomic_load(&direct->computeCount)==0);
+        return 0;
+    }
+    if ([mode isEqual:@"blocked"]) {
+        CHECK(p.archiveCounts.renderHits==0 && p.archiveCounts.computeHits==0 && p.archiveCounts.compiled==0);
+        CHECK(![p pipelineForKey:@"first" descriptor:makeDescriptor(library,16) error:nil]);
+        CHECK(atomic_load(&direct->count)==1);
+        [p waitUntilIdle];
+        return 0;
+    }
     if (mismatch) {
         CHECK(p.archiveCounts.renderHits==0 && p.archiveCounts.computeHits==0);
         CHECK(p.archiveCounts.compiled==0); // rejects the old description index too

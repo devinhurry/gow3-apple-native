@@ -36,7 +36,20 @@ NS_ASSUME_NONNULL_BEGIN
                     guestData:(NSData *)guestData
                supplementData:(nullable NSData *)supplementData
                   manifestURL:(nullable NSURL *)manifestURL
-             archiveDirectory:(nullable NSURL *)archiveDirectory NS_DESIGNATED_INITIALIZER;
+             archiveDirectory:(nullable NSURL *)archiveDirectory;
+
+// Supplying a private trust directory enables the Files-visible cache:
+// opaque archive bytes must match an app-written receipt before Metal opens
+// an isolated snapshot. The archive and manifest go under shader-cache/.
+- (instancetype)initWithDevice:(id<MTLDevice>)device
+                     compiler:(id<MTL4Compiler>)compiler
+                        guest:(id<MTLLibrary>)guest
+                   supplement:(nullable id<MTLLibrary>)supplement
+                    guestData:(NSData *)guestData
+               supplementData:(nullable NSData *)supplementData
+                  manifestURL:(nullable NSURL *)manifestURL
+             archiveDirectory:(nullable NSURL *)archiveDirectory
+             trustedDirectory:(nullable NSURL *)trustedDirectory NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)init NS_UNAVAILABLE;
 

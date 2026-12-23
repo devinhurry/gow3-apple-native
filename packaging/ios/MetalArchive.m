@@ -4,12 +4,131 @@
 #import "MetalArchive.h"
 #import "MobileLog.h"
 #import <sys/stat.h>
+#import <sys/clonefile.h>
+#import <fcntl.h>
+#import <dirent.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <stdatomic.h>
 #import <unistd.h>
 
 enum { EpochEntries=24, EpochsPending=2, MaxFiles=12,
        MaxFile=24*1024*1024, MaxTotal=96*1024*1024 };
 static const char *archivePattern="^[a-f0-9]{64}\\.[0-9]{16}\\.[a-f0-9-]{36}\\.mtl4a$";
+
+static int openChild(int parent, NSString *name, BOOL create) {
+    if (parent<0) return -1;
+    if (create && mkdirat(parent,name.fileSystemRepresentation,0700) && errno!=EEXIST) return -1;
+    return openat(parent,name.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+}
+
+int g3OpenShaderCacheFolder(NSURL *folder,BOOL archive,BOOL create) {
+    NSURL *visible=archive ? folder.URLByDeletingLastPathComponent : folder;
+    if (!visible.isFileURL || ![visible.lastPathComponent isEqual:@"shader-cache"] ||
+        (archive && ![folder.lastPathComponent isEqual:@"pso_archive"])) return -1;
+    int home=open(visible.URLByDeletingLastPathComponent.fileSystemRepresentation,
+                  O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (home<0) return -1;
+    int top=openChild(home,visible.lastPathComponent,create);
+    close(home);
+    if (top>=0 && create) {
+        struct stat opened,path;
+        if (!fstat(top,&opened) && !lstat(visible.fileSystemRepresentation,&path) &&
+            opened.st_dev==path.st_dev && opened.st_ino==path.st_ino)
+            [visible setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    }
+    if (!archive) return top;
+    int result=openChild(top,folder.lastPathComponent,create);
+    if (top>=0) close(top);
+    return result;
+}
+
+static BOOL writeBytes(int fd,const void *data,size_t length) {
+    const uint8_t *bytes=data;
+    while (length) {
+        ssize_t n=write(fd,bytes,length);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) return NO;
+        bytes+=n; length-=(size_t)n;
+    }
+    return YES;
+}
+
+BOOL g3WriteCacheData(int folder,NSString *name,NSData *data) {
+    if (folder<0) return NO;
+    struct stat st;
+    const char *dest=name.fileSystemRepresentation;
+    if (!fstatat(folder,dest,&st,AT_SYMLINK_NOFOLLOW) && (!S_ISREG(st.st_mode) || st.st_nlink!=1))
+        return NO;
+    NSString *temporary=[@".index-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    const char *temp=temporary.fileSystemRepresentation;
+    int fd=openat(folder,temp,O_WRONLY|O_NOFOLLOW|O_EXCL|O_CREAT|O_CLOEXEC,0600);
+    if (fd<0) return NO;
+    BOOL ok=writeBytes(fd,data.bytes,data.length);
+    if (close(fd)) ok=NO;
+    if (ok) ok=renameat(folder,temp,folder,dest)==0;
+    if (!ok) unlinkat(folder,temp,0);
+    return ok;
+}
+
+static size_t safeArchiveFDSize(int fd) {
+    struct stat st;
+    if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_nlink!=1 ||
+        st.st_size<=0 || st.st_size>MaxFile) return 0;
+    return (size_t)st.st_size;
+}
+
+static NSData *archiveDigest(int fd) {
+    size_t length=safeArchiveFDSize(fd);
+    if (!length || lseek(fd,0,SEEK_SET)<0) return nil;
+    // Verify whole bytes of a private immutable copy before Metal opens it.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    CC_SHA256_CTX sha;
+    CC_SHA256_Init(&sha);
+    uint8_t block[64*1024];
+    size_t remaining=length;
+    while (remaining) {
+        ssize_t n=read(fd,block,MIN(sizeof(block),remaining));
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) return nil;
+        CC_SHA256_Update(&sha,block,(CC_LONG)n);
+        remaining-=(size_t)n;
+    }
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest,&sha);
+#pragma clang diagnostic pop
+    return [NSData dataWithBytes:digest length:sizeof(digest)];
+}
+
+static BOOL copyArchive(int source,int folder,NSString *name) {
+    size_t length=safeArchiveFDSize(source);
+    if (!length) return NO;
+    const char *dest=name.fileSystemRepresentation;
+    // APFS's copy-on-write clone keeps normal reopens from duplicating disk data.
+    if (!fclonefileat(source,folder,dest,0)) return YES;
+    if (lseek(source,0,SEEK_SET)<0) return NO;
+    int fd=openat(folder,dest,O_WRONLY|O_NOFOLLOW|O_EXCL|O_CREAT|O_CLOEXEC,0600);
+    if (fd<0) return NO;
+    BOOL ok=YES;
+    uint8_t buffer[64*1024];
+    while (length) {
+        ssize_t n=read(source,buffer,MIN(sizeof(buffer),length));
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0 || !writeBytes(fd,buffer,(size_t)n)) { ok=NO; break; }
+        length-=(size_t)n;
+    }
+    if (close(fd)) ok=NO;
+    if (!ok) unlinkat(folder,dest,0);
+    return ok;
+}
+
+@interface G3ArchiveFile : NSObject
+@property(nonatomic,strong) id<MTL4Archive> archive;
+@property(nonatomic,strong) NSURL *snapshot;
+@end
+@implementation G3ArchiveFile
+- (void)dealloc { if (_snapshot) unlink(_snapshot.fileSystemRepresentation); }
+@end
 
 @interface G3ArchiveEpoch () {
 @public
@@ -26,15 +145,17 @@ static const char *archivePattern="^[a-f0-9]{64}\\.[0-9]{16}\\.[a-f0-9-]{36}\\.m
 @implementation G3MetalArchive {
     id<MTLDevice> _device;
     NSString *_identity;
-    NSURL *_root;
+    NSURL *_root, *_trustedDirectory, *_receiptURL;
+    NSMutableDictionary<NSString *,NSData *> *_receipts;
+    int _publicFD, _trustFD;
     NSLock *_lock;
     NSRegularExpression *_archivePattern;
     dispatch_queue_t _io;
     dispatch_group_t _writes;
     G3ArchiveEpoch *_current;
     // Only _io mutates this map; readers obtain an immutable snapshot below.
-    NSMutableDictionary<NSString *,id<MTL4Archive>> *_opened;
-    NSArray<id<MTL4Archive>> *_snapshot;
+    NSMutableDictionary<NSString *,G3ArchiveFile *> *_opened;
+    NSArray<G3ArchiveFile *> *_snapshot;
     unsigned _sealed;
     BOOL _timer, _flushQueued;
     BOOL _usable;
@@ -43,9 +164,18 @@ static const char *archivePattern="^[a-f0-9]{64}\\.[0-9]{16}\\.[a-f0-9-]{36}\\.m
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device
                           root:(NSURL *)root identity:(NSString *)identity {
+    return [self initWithDevice:device root:root identity:identity trustedDirectory:nil];
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device
+                          root:(NSURL *)root identity:(NSString *)identity
+              trustedDirectory:(NSURL *)trustedDirectory {
     if (!(self=[super init])) return nil;
     _device=device;
     _root=root;
+    _trustedDirectory=trustedDirectory;
+    _receiptURL=[trustedDirectory URLByAppendingPathComponent:@"receipts.plist"];
+    _receipts=[NSMutableDictionary dictionary];
+    _publicFD=_trustFD=-1;
     _identity=[identity copy];
     _archivePattern=[NSRegularExpression regularExpressionWithPattern:@(archivePattern) options:0 error:nil];
     _lock=[NSLock new];
@@ -55,6 +185,11 @@ static const char *archivePattern="^[a-f0-9]{64}\\.[0-9]{16}\\.[a-f0-9-]{36}\\.m
     _opened=[NSMutableDictionary dictionary];
     dispatch_async(_io, ^{ @autoreleasepool { [self load]; } });
     return self;
+}
+
+- (void)dealloc {
+    if (_publicFD>=0) close(_publicFD);
+    if (_trustFD>=0) close(_trustFD);
 }
 
 - (G3ArchiveEpoch *)newEpoch {
@@ -78,64 +213,170 @@ static size_t archiveSize(NSURL *url) {
     return (size_t)st.st_size;
 }
 
-- (void)refreshFiles {
-    NSArray<NSURL *> *files=[NSFileManager.defaultManager contentsOfDirectoryAtURL:_root
-        includingPropertiesForKeys:nil options:0 error:nil];
-    NSMutableArray<NSURL *> *managed=[NSMutableArray array];
-    for (NSURL *file in files) {
-        NSString *name=file.lastPathComponent;
-        if ([_archivePattern numberOfMatchesInString:name options:0 range:NSMakeRange(0,name.length)])
-            [managed addObject:file];
+- (BOOL)isManagedName:(NSString *)name {
+    return [_archivePattern numberOfMatchesInString:name options:0 range:NSMakeRange(0,name.length)]!=0;
+}
+
+- (NSArray<NSString *> *)fileNames {
+    if (!_trustedDirectory)
+        return [NSFileManager.defaultManager contentsOfDirectoryAtPath:_root.path error:nil];
+    int fd=openat(_publicFD,".",O_DIRECTORY|O_RDONLY|O_CLOEXEC);
+    if (fd<0) return @[];
+    DIR *dir=fdopendir(fd);
+    if (!dir) { close(fd); return @[]; }
+    NSMutableArray *names=[NSMutableArray array];
+    struct dirent *entry;
+    while ((entry=readdir(dir))) {
+        NSString *name=@(entry->d_name);
+        if ([self isManagedName:name]) [names addObject:name];
     }
-    // Generation timestamps are fixed-width decimal, independent of an
-    // identity's prefix. Prune our oldest generations across library updates.
-    [managed sortUsingComparator:^NSComparisonResult(NSURL *left,NSURL *right) {
-        return [[right.lastPathComponent substringFromIndex:65]
-                compare:[left.lastPathComponent substringFromIndex:65] options:NSLiteralSearch];
+    closedir(dir);
+    return names;
+}
+
+- (BOOL)saveReceipts {
+    NSData *data=[NSPropertyListSerialization dataWithPropertyList:_receipts format:NSPropertyListBinaryFormat_v1_0
+                                                          options:0 error:nil];
+    return data.length<=16384 && data.length && g3WriteCacheData(_trustFD,_receiptURL.lastPathComponent,data);
+}
+
+- (G3ArchiveFile *)verifiedPublicFile:(NSString *)name size:(size_t *)size {
+    NSData *receipt=_receipts[name];
+    if (!receipt) return nil; // never pass an imported file straight to Metal
+    int fd=openat(_publicFD,name.fileSystemRepresentation,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+    *size=safeArchiveFDSize(fd);
+    NSString *stage=[NSString stringWithFormat:@".stage-%@.mtl4a",NSUUID.UUID.UUIDString];
+    BOOL copied=*size && copyArchive(fd,_trustFD,stage);
+    if (fd>=0) close(fd);
+    if (!copied) return nil;
+    G3ArchiveFile *record=[G3ArchiveFile new];
+    record.snapshot=[_trustedDirectory URLByAppendingPathComponent:stage];
+    fd=openat(_trustFD,stage.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    NSData *digest=archiveDigest(fd);
+    if (fd>=0) close(fd);
+    if (![receipt isEqual:digest]) return nil; // snapshot drops on returning nil
+    record.archive=[_device newArchiveWithURL:record.snapshot error:nil];
+    return record.archive ? record : nil;
+}
+
+- (void)refreshFiles {
+    NSMutableArray<NSString *> *managed=[NSMutableArray array];
+    for (NSString *name in [self fileNames]) if ([self isManagedName:name]) [managed addObject:name];
+    [managed sortUsingComparator:^NSComparisonResult(NSString *left,NSString *right) {
+        return [[right substringFromIndex:65] compare:[left substringFromIndex:65] options:NSLiteralSearch];
     }];
     size_t total=0;
     unsigned kept=0;
-    NSMutableSet<NSString *> *opened=[NSMutableSet set];
-    NSMutableArray<id<MTL4Archive>> *snapshot=[NSMutableArray array];
-    for (NSURL *file in managed) {
-        size_t bytes=archiveSize(file);
-        NSString *name=file.lastPathComponent;
-        if (!bytes || kept>=MaxFiles || total+bytes>MaxTotal) {
-            // Only remove entries in our private, versioned file namespace,
-            // not symlinks, unrelated files or anything in the save directory.
+    NSMutableSet<NSString *> *opened=[NSMutableSet set], *retainedReceipts=[NSMutableSet set];
+    NSMutableArray<G3ArchiveFile *> *snapshot=[NSMutableArray array];
+    for (NSString *name in managed) {
+        NSURL *file=[_root URLByAppendingPathComponent:name];
+        size_t bytes=0;
+        G3ArchiveFile *verified=nil;
+        BOOL rightIdentity=[name hasPrefix:[_identity stringByAppendingString:@"."]];
+        if (_trustedDirectory) {
+            // Only app-owned generations count against the managed quota.
+            // Unknown, altered and symlinked files are ignored, not deleted.
+            if (!_receipts[name]) continue;
             struct stat st;
-            if (!lstat(file.fileSystemRepresentation,&st) && S_ISREG(st.st_mode))
-                unlink(file.fileSystemRepresentation);
+            if (!fstatat(_publicFD,name.fileSystemRepresentation,&st,AT_SYMLINK_NOFOLLOW) &&
+                S_ISREG(st.st_mode) && st.st_nlink==1 && st.st_size>0 && st.st_size<=MaxFile)
+                bytes=(size_t)st.st_size;
+            if (rightIdentity && bytes && kept<MaxFiles && total+bytes<=MaxTotal) {
+                verified=_opened[name] ?: [self verifiedPublicFile:name size:&bytes];
+                if (!verified) continue;
+            }
+        } else bytes=archiveSize(file);
+        if (!bytes || kept>=MaxFiles || total+bytes>MaxTotal) {
+            if (_trustedDirectory) {
+                if (bytes) unlinkat(_publicFD,name.fileSystemRepresentation,0);
+            } else {
+                struct stat st;
+                if (!lstat(file.fileSystemRepresentation,&st) && S_ISREG(st.st_mode)) unlink(file.fileSystemRepresentation);
+            }
             continue;
         }
-        ++kept;
-        total+=bytes;
-        if (![name hasPrefix:[_identity stringByAppendingString:@"."]]) continue;
-        id<MTL4Archive> archive=_opened[name] ?: [_device newArchiveWithURL:file error:nil];
-        if (archive) {
-            _opened[name]=archive;
+        ++kept; total+=bytes;
+        if (_trustedDirectory) [retainedReceipts addObject:name];
+        if (!rightIdentity) continue;
+        G3ArchiveFile *record=verified ?: _opened[name];
+        if (!record && !_trustedDirectory) {
+            record=[G3ArchiveFile new];
+            record.archive=[_device newArchiveWithURL:file error:nil];
+            if (!record.archive) unlink(file.fileSystemRepresentation);
+        }
+        if (record.archive) {
+            _opened[name]=record;
             [opened addObject:name];
-            [snapshot addObject:archive];
-        } else unlink(file.fileSystemRepresentation); // corrupt cache, not game data
+            [snapshot addObject:record];
+        }
     }
     for (NSString *name in _opened.allKeys) if (![opened containsObject:name]) [_opened removeObjectForKey:name];
+    if (_trustedDirectory) {
+        BOOL changed=NO;
+        for (NSString *name in _receipts.allKeys) if (![retainedReceipts containsObject:name]) {
+            [_receipts removeObjectForKey:name]; changed=YES;
+        }
+        if (changed) [self saveReceipts];
+    }
     [_lock lock]; _snapshot=[snapshot copy]; [_lock unlock];
 }
 
 - (void)load {
-    if (!_root.isFileURL || _identity.length!=64 ||
-        ![NSFileManager.defaultManager createDirectoryAtURL:_root withIntermediateDirectories:YES attributes:nil error:nil])
-        return;
+    if (!_root.isFileURL || _identity.length!=64) return;
     struct stat st;
-    if (lstat(_root.fileSystemRepresentation,&st) || !S_ISDIR(st.st_mode)) return;
+    if (_trustedDirectory) {
+        _publicFD=g3OpenShaderCacheFolder(_root,YES,YES);
+        if (_publicFD<0 || ![NSFileManager.defaultManager createDirectoryAtURL:_trustedDirectory
+            withIntermediateDirectories:YES attributes:nil error:nil]) {
+#if TARGET_OS_IOS
+            g3_mobile_log("pso-archive-storage-unavailable");
+#endif
+            return;
+        }
+        _trustFD=open(_trustedDirectory.fileSystemRepresentation,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        if (_trustFD<0) {
+#if TARGET_OS_IOS
+            g3_mobile_log("pso-archive-trust-unavailable");
+#endif
+            return;
+        }
+        // A killed process may leave an unpublished COW copy in the exposed
+        // folder. Remove only our exact temporary names, never links.
+        int scan=openat(_publicFD,".",O_DIRECTORY|O_RDONLY|O_CLOEXEC);
+        DIR *dir=scan>=0 ? fdopendir(scan) : NULL;
+        if (dir) {
+            struct dirent *entry;
+            while ((entry=readdir(dir))) {
+                NSString *name=@(entry->d_name);
+                if ([name hasPrefix:@".archive-"] && name.length==9+36 &&
+                    [[NSUUID alloc] initWithUUIDString:[name substringFromIndex:9]] &&
+                    !fstatat(_publicFD,entry->d_name,&st,AT_SYMLINK_NOFOLLOW) &&
+                    S_ISREG(st.st_mode) && st.st_nlink==1)
+                    unlinkat(_publicFD,entry->d_name,0);
+            }
+            closedir(dir);
+        } else if (scan>=0) close(scan);
+        if (!fstatat(_trustFD,_receiptURL.lastPathComponent.fileSystemRepresentation,&st,AT_SYMLINK_NOFOLLOW) &&
+            S_ISREG(st.st_mode) && st.st_size<=16384) {
+            NSDictionary *saved=[NSDictionary dictionaryWithContentsOfURL:_receiptURL];
+            if ([saved isKindOfClass:NSDictionary.class] && saved.count<=MaxFiles) {
+                for (NSString *name in saved) if ([self isManagedName:name] &&
+                    [saved[name] isKindOfClass:NSData.class] && [saved[name] length]==CC_SHA256_DIGEST_LENGTH)
+                    _receipts[name]=saved[name];
+            }
+        }
+    } else if (![NSFileManager.defaultManager createDirectoryAtURL:_root withIntermediateDirectories:YES
+                         attributes:nil error:nil] || lstat(_root.fileSystemRepresentation,&st) || !S_ISDIR(st.st_mode)) return;
     _usable=YES;
     // Remove private temporary files stranded by process death. We never
     // reuse a partial generation; the previously published files stay intact.
-    for (NSURL *file in [NSFileManager.defaultManager contentsOfDirectoryAtURL:_root
+    for (NSURL *file in [NSFileManager.defaultManager contentsOfDirectoryAtURL:_trustedDirectory ?: _root
                             includingPropertiesForKeys:nil options:0 error:nil]) {
         NSString *name=file.lastPathComponent;
-        if (name.length==9+36+6 && [name hasPrefix:@".capture-"] && [name hasSuffix:@".mtl4a"]) {
-            NSUUID *uuid=[[NSUUID alloc] initWithUUIDString:[name substringWithRange:NSMakeRange(9,36)]];
+        NSUInteger prefix=[name hasPrefix:@".capture-"] ? 9 : [name hasPrefix:@".stage-"] ? 7 : 0;
+        if (prefix && name.length==prefix+36+6 && [name hasSuffix:@".mtl4a"]) {
+            NSUUID *uuid=[[NSUUID alloc] initWithUUIDString:[name substringWithRange:NSMakeRange(prefix,36)]];
             struct stat temporary;
             if (uuid && !lstat(file.fileSystemRepresentation,&temporary) && S_ISREG(temporary.st_mode))
                 unlink(file.fileSystemRepresentation);
@@ -151,13 +392,13 @@ static size_t archiveSize(NSURL *url) {
 #endif
 }
 
-- (NSArray<id<MTL4Archive>> *)archives {
+- (NSArray<G3ArchiveFile *> *)archives {
     [_lock lock]; NSArray *result=_snapshot; [_lock unlock];
     return result;
 }
 - (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor {
-    for (id<MTL4Archive> archive in [self archives]) {
-        id<MTLRenderPipelineState> p=[archive newRenderPipelineStateWithDescriptor:descriptor error:nil];
+    for (G3ArchiveFile *file in [self archives]) {
+        id<MTLRenderPipelineState> p=[file.archive newRenderPipelineStateWithDescriptor:descriptor error:nil];
         if (!p || (descriptor.options.shaderReflection && !p.reflection)) continue;
         uint64_t previous=atomic_fetch_add_explicit(&_renderHits,1,memory_order_relaxed);
 #if TARGET_OS_IOS
@@ -171,8 +412,8 @@ static size_t archiveSize(NSURL *url) {
     return nil;
 }
 - (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor {
-    for (id<MTL4Archive> archive in [self archives]) {
-        id<MTLComputePipelineState> p=[archive newComputePipelineStateWithDescriptor:descriptor error:nil];
+    for (G3ArchiveFile *file in [self archives]) {
+        id<MTLComputePipelineState> p=[file.archive newComputePipelineStateWithDescriptor:descriptor error:nil];
         if (!p) continue;
         uint64_t previous=atomic_fetch_add_explicit(&_computeHits,1,memory_order_relaxed);
 #if TARGET_OS_IOS
@@ -229,7 +470,7 @@ static size_t archiveSize(NSURL *url) {
 - (void)write:(G3ArchiveEpoch *)epoch {
     unsigned entries=atomic_load_explicit(&epoch->successes,memory_order_relaxed);
     if (!entries) return;
-    NSURL *temporary=[_root URLByAppendingPathComponent:[NSString stringWithFormat:@".capture-%@.mtl4a",
+    NSURL *temporary=[(_trustedDirectory ?: _root) URLByAppendingPathComponent:[NSString stringWithFormat:@".capture-%@.mtl4a",
                                                       NSUUID.UUID.UUIDString.lowercaseString]];
     uint64_t timestamp=(uint64_t)(NSDate.date.timeIntervalSince1970*1000000.0);
     NSString *name=[NSString stringWithFormat:@"%@.%016llu.%@.mtl4a",_identity,
@@ -240,9 +481,26 @@ static size_t archiveSize(NSURL *url) {
     size_t bytes=wrote ? archiveSize(temporary) : 0;
     // Don't publish an empty file or one the current device cannot actually open.
     id<MTL4Archive> verified=bytes ? [_device newArchiveWithURL:temporary error:&error] : nil;
-    if (verified && rename(temporary.fileSystemRepresentation,destination.fileSystemRepresentation)==0) {
-        _opened[name]=verified;
+    G3ArchiveFile *record=[G3ArchiveFile new];
+    record.archive=verified;
+    BOOL published=NO;
+    if (verified && _trustedDirectory) {
+        int fd=open(temporary.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        NSData *digest=archiveDigest(fd);
+        NSString *draft=[@".archive-" stringByAppendingString:NSUUID.UUID.UUIDString];
+        if (digest && copyArchive(fd,_publicFD,draft)) {
+            published=renameat(_publicFD,draft.fileSystemRepresentation,_publicFD,name.fileSystemRepresentation)==0;
+            if (published) {
+                _receipts[name]=digest;
+                record.snapshot=temporary;
+            } else unlinkat(_publicFD,draft.fileSystemRepresentation,0);
+        }
+        if (fd>=0) close(fd);
+    } else if (verified) published=rename(temporary.fileSystemRepresentation,destination.fileSystemRepresentation)==0;
+    if (published) {
+        _opened[name]=record;
         [self refreshFiles];
+        if (_trustedDirectory) [self saveReceipts];
         if (_opened[name]) atomic_fetch_add_explicit(&_saved,1,memory_order_relaxed);
 #if TARGET_OS_IOS
         G3ArchiveCounts c=self.counts;
