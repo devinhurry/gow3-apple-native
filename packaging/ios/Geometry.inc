@@ -4,13 +4,7 @@
 
 static BOOL g3Read(uintptr_t address,void *out,size_t length) {
     if (!address || !length || length>64u*1024*1024) return NO;
-#if TARGET_OS_OSX
     return runtime_memory_metal_snapshot(address,out,length)!=0;
-#else
-    if (!runtime_memory_is_mapped(address,length)) return NO;
-    runtime_memory_read_backing(address,out,length);
-    return YES;
-#endif
 }
 
 static uintptr_t g3Address(const uint32_t *desc) {
@@ -269,20 +263,20 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
 }
 #include "BindingPlan.h"
 
-#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
 // nxnative ub_snap, limited to small, reflected read-only uniforms. GNM
 // has no CPU dirtiness guarantee, so check every input byte on each hit.
 // Tail padding is immutable and was zeroed by snapshot:bytes: on the miss.
 - (G3Range)uniform:(uintptr_t)address bytes:(NSUInteger)size need:(NSUInteger)need {
     G3UniformSlot *u=&_uniform.slots[g3UniformIndex(address,need)];
+    uint64_t generation=runtime_memory_metal_generation();
     BOOL hit=NO;
-    if (u->epoch==_uniform.epoch && u->addr==address && u->len==need && u->copy_len==size) {
+    if (u->generation==generation && u->epoch==_uniform.epoch && u->addr==address && u->len==need && u->copy_len==size) {
         G3_PHASE_SCOPE(compareTiming,GTUniformCompare);
         G3_PHASE_COUNT(GPUniformProbe,1);
         G3_PHASE_COUNT(GPUniformProbeBytes,size);
         hit=runtime_memory_metal_matches(address,u->copy.contents,size);
     }
-    if (hit) {
+    if (hit && generation==runtime_memory_metal_generation()) {
         G3_PHASE_COUNT(GPUniformHit,1);
         ++_uniform.hits;
         _uniform.avoided+=need;
@@ -295,10 +289,11 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     G3_PHASE_COUNT(GPUniformCopyBytes,size);
     G3Range view=[self snapshot:size==need ? address : 0 bytes:need];
     if (!view.contents || (size<need && !g3Read(address,view.contents,size))) return (G3Range){0};
-    *u=(G3UniformSlot){address,need,size,_uniform.epoch,view};
+    // A remap concurrent with a snapshot is never cached under either map.
+    if (generation==runtime_memory_metal_generation())
+        *u=(G3UniformSlot){address,need,size,_uniform.epoch,generation,view};
     return view;
 }
-#endif
 
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
@@ -323,18 +318,14 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     G3Range buffers[12]={};
     unsigned byteCount[12]={};
     NSUInteger minLength[12]={};
-#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
     uint32_t unsafeSlots=0;
-#endif
     for (NSUInteger k=0;k<count;k++) {
         const G3BindingOp *op=ops+k;
-#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
         // Reflection may lose constness for a SPIRV-Cross alias. Never
         // share its backing across draws unless the compiler confirms it.
         if (op->used && op->type==MTLBindingTypeBuffer && op->access!=MTLBindingAccessReadOnly &&
             op->index && op->index<=stage->buffers)
             unsafeSlots|=1u<<(op->index-1);
-#endif
         if (op->nameKind!=G3BindConstant) continue;
         unsigned i=op->number-stage->base;
         if (i>=stage->buffers) return g3BindError(stage,__LINE__,i);
@@ -365,16 +356,10 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         if (d[1]>>31) return g3BindError(stage,__LINE__,i);
         // The compiled constant alias may be larger than this draw's
         // descriptor. Zero the tail and keep the guest bounds for SSBO reads.
-#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
-        if (
-#if TARGET_OS_IOS
-            _testUniformSnapshots &&
-#endif
+        if (_useUniformSnapshots &&
             !(unsafeSlots&(1u<<i)) && MAX(size,minLength[i])<=G3UniformMax) {
             buffers[i]=[self uniform:address bytes:size need:MAX(size,minLength[i])];
-        } else
-#endif
-        {
+        } else {
             G3_PHASE_SCOPE(uniformCopyTiming,GTUniformCopy);
             G3_PHASE_COUNT(GPUniformCopy,1);
             G3_PHASE_COUNT(GPUniformCopyBytes,size);
@@ -773,12 +758,7 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
     G3Pass *batch=_pass;
     if (!batch) {
         batch=[G3Pass new];
-#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
-#if TARGET_OS_IOS
-        if (_testUniformSnapshots)
-#endif
-            g3UniformBegin(&_uniform);
-#endif
+        if (_useUniformSnapshots) g3UniformBegin(&_uniform);
         batch->splits=splits;
         batch.objects=[NSMutableArray array];
         batch.set=_replay.residency;

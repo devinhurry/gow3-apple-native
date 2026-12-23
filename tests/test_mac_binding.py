@@ -60,15 +60,31 @@ def macos_26():
 @unittest.skipUnless(apple_silicon() and macos_26() and shutil.which("xcrun"),
                      "requires Apple Silicon, macOS 26 or later, and Xcode")
 class MacBindingPlan(unittest.TestCase):
+    def test_uniform_same_generation_and_padding_without_gpu(self):
+        # Actual cache method; no game, driver cache, rendering or simulated FPS.
+        with tempfile.TemporaryDirectory(prefix="g3-bind-cpu-") as folder:
+            temp = Path(folder)
+            source = (IOS / "Geometry.inc").read_text()
+            method = between(source, "- (G3Range)uniform:", "- (BOOL)bindStage:")
+            (temp / "UniformMethod.inc").write_text(method)
+            fixture = ROOT / "tests/shared_uniform.m"
+            args = ["-fobjc-arc", "-fblocks", "-Wall", "-Wextra", "-Werror",
+                    "-I", IOS, "-I", temp, fixture]
+            subprocess.run(["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64-apple-ios26.0",
+                            "-fsyntax-only", *args], check=True, timeout=30)
+            subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-target", "arm64-apple-macos26.0",
+                            *args, "-framework", "Foundation", "-o", temp / "test"], check=True, timeout=30)
+            subprocess.run([temp / "test"], check=True, timeout=15)
+
     def test_real_metal4_reflection_and_binding(self):
         with tempfile.TemporaryDirectory(prefix="g3-binding-") as folder:
             temp = Path(folder)
             source = (IOS / "Geometry.inc").read_text()
             address = between(source, "static uintptr_t g3Address(", "static uint64_t g3Word(")
-            stage = between(source, "typedef struct {\n    uint32_t descriptors[192];", "static BOOL g3Layout(")
+            stage = between(source, "typedef struct {\n    uint32_t descriptors[192];", "static inline BOOL g3LayoutRead(")
             method = between(source, "static BOOL g3BindError(", "static MTLStencilDescriptor *g3Stencil(")
             cache = between(source, "    if (!_bindingPlans) _bindingPlans=",
-                            "    if (![self bindStage:&vertex")
+                            "#if TARGET_OS_IOS\n    g3IndexedDiagnostic=")
             (temp / "BindingStage.inc").write_text(address + stage)
             (temp / "BindingMethod.inc").write_text(method)
             (temp / "BindingCache.inc").write_text(cache)

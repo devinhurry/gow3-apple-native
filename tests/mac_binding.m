@@ -7,11 +7,14 @@
 #import "MetalReplay.h"
 #include "UniformSnapshot.h"
 #include <string.h>
+#include "PerfPhases.h"
 #include "BindingStage.inc"
 #include "VertexInput.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
 
+static uint64_t generation=1;
+uint64_t runtime_memory_metal_generation(void) { return generation; }
 static uint8_t guestA[32], guestB[32], guestC[32];
 static uint8_t guestWide[65536];
 static uint64_t bound[2][32];
@@ -71,6 +74,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
     NSMapTable *_bindingPlans;
     G3Range _cached[2];
     G3Uniforms _uniform;
+    BOOL _useUniformSnapshots;
 }
 @property(nonatomic,strong) NSMutableArray *snapshots;
 @property(nonatomic,strong) id<MTLTexture> image, feedbackCopy;
@@ -88,7 +92,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
 static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line; return NO; }
 @implementation BindingScreen
 - (instancetype)init {
-    if ((self=[super init])) _snapshots=[NSMutableArray array];
+    if ((self=[super init])) { _snapshots=[NSMutableArray array]; _useUniformSnapshots=YES; }
     return self;
 }
 - (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)bytes {
@@ -328,6 +332,9 @@ int main(int argc,const char *argv[]) {
             CHECK(writable && readOnly);
             CHECK([screen bindStage:&mapped plan:spvPlan table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(bound[0][1]!=writable && bound[0][2]==readOnly);
+            ++generation; // Same VA and bytes in a new mapping must miss.
+            CHECK([screen bindStage:&mapped plan:spvPlan table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(bound[0][2]!=readOnly); readOnly=bound[0][2];
             guestB[5]^=0x10;
             CHECK([screen bindStage:&mapped plan:spvPlan table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(bound[0][2]!=readOnly && !memcmp((void *)bound[0][2],guestB,16));

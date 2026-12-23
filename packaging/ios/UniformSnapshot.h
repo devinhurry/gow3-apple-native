@@ -5,10 +5,11 @@
 #import "MetalReplay.h"
 #include <string.h>
 
+extern uint64_t runtime_memory_metal_generation(void);
 extern int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t size);
 
 typedef struct {
-    uint64_t addr,len,copy_len,epoch;
+    uint64_t addr,len,copy_len,epoch,generation;
     G3Range copy;
 } G3UniformSlot;
 
