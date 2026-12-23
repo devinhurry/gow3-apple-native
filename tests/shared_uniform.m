@@ -7,13 +7,13 @@
 #include <assert.h>
 
 static uint8_t bytes[G3UniformMax];
-static uint64_t gen=1;
+static uint64_t gen=2;
 static BOOL movedDuringCopy;
 uint64_t runtime_memory_metal_generation(void) { return gen; }
 static BOOL g3Read(uintptr_t address, void *out,size_t length) {
     if (address!=0x1000 || !length || length>sizeof(bytes)) return NO;
     memcpy(out,bytes,length);
-    if (movedDuringCopy) ++gen;
+    if (movedDuringCopy) gen+=2;
     return YES;
 }
 int runtime_memory_metal_matches(uintptr_t address,const void *out,uint64_t size) {
@@ -43,7 +43,7 @@ int runtime_memory_metal_matches(uintptr_t address,const void *out,uint64_t size
     bytes[63]=9;
     G3Range b=[self uniform:0x1000 bytes:64 need:G3UniformMax];
     assert(b.contents!=a.contents && ((uint8_t*)a.contents)[63]==7);
-    ++gen;
+    gen+=2;
     G3Range c=[self uniform:0x1000 bytes:64 need:G3UniformMax];
     assert(c.contents!=b.contents);
     g3UniformBegin(&_uniform);
@@ -54,6 +54,10 @@ int runtime_memory_metal_matches(uintptr_t address,const void *out,uint64_t size
     movedDuringCopy=NO;
     G3Range f=[self uniform:0x1000 bytes:64 need:G3UniformMax];
     assert(f.contents!=e.contents && [self uniform:0x1000 bytes:64 need:G3UniformMax].contents==f.contents);
+    ++gen; // active map writer: no cache hits/publication on an odd generation
+    G3Range unstable=[self uniform:0x1000 bytes:64 need:G3UniformMax];
+    assert(unstable.contents!=f.contents && [self uniform:0x1000 bytes:64 need:G3UniformMax].contents!=unstable.contents);
+    ++gen;
     bytes[G3UniformMax-1]=9;
     G3Range full=[self uniform:0x1000 bytes:G3UniformMax need:G3UniformMax];
     bytes[G3UniformMax-1]=8;

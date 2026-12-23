@@ -60,6 +60,17 @@ def macos_26():
 @unittest.skipUnless(apple_silicon() and macos_26() and shutil.which("xcrun"),
                      "requires Apple Silicon, macOS 26 or later, and Xcode")
 class MacBindingPlan(unittest.TestCase):
+    def test_stage_owner_and_depth_fold_without_gpu(self):
+        with tempfile.TemporaryDirectory(prefix="g3-own-cpu-") as folder:
+            fixture = ROOT / "tests/shared_stage_owner.m"
+            args = ["-fobjc-arc", "-fblocks", "-O2", "-I", IOS, fixture]
+            subprocess.run(["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64-apple-ios26.0",
+                            "-fsyntax-only", *args], check=True, timeout=30)
+            exe = Path(folder) / "test"
+            subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-target", "arm64-apple-macos26.0",
+                            *args, "-framework", "Foundation", "-o", exe], check=True, timeout=30)
+            subprocess.run([exe], check=True, timeout=15)
+
     def test_uniform_same_generation_and_padding_without_gpu(self):
         # Actual cache method; no game, driver cache, rendering or simulated FPS.
         with tempfile.TemporaryDirectory(prefix="g3-bind-cpu-") as folder:

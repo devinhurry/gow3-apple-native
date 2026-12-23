@@ -37,11 +37,7 @@ static inline BOOL g3CanFoldDepth(id<MTLTexture> pending,id<MTLTexture> depth,
                                   BOOL depthOnly,BOOL samplesImages,
                                   unsigned width,unsigned height) {
     if (!pending || depth!=pending || samplesImages || !width || !height) return NO;
-#if TARGET_OS_OSX
     if (depthOnly) return width<=depth.width && height<=depth.height;
-#else
-    (void)depthOnly;
-#endif
     return width==depth.width && height==depth.height;
 }
 

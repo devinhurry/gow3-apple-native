@@ -25,7 +25,6 @@ static inline void g3PostBind(id<MTL4ArgumentTable> table,MTLGPUAddress gpu,BOOL
     if (vertices) [table setAddress:gpu+offsetof(G3PostData,vertices) atIndex:3];
 }
 
-#if TARGET_OS_OSX
 static inline BOOL g3PostUpload(G3MetalReplay *replay,id<MTL4ArgumentTable> table,
                                 const G3PostData *data,BOOL vertices) {
     if (!table) return NO;
@@ -35,4 +34,3 @@ static inline BOOL g3PostUpload(G3MetalReplay *replay,id<MTL4ArgumentTable> tabl
     g3PostBind(table,r.gpuAddress,vertices);
     return YES;
 }
-#endif

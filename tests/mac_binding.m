@@ -13,7 +13,7 @@
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
 
-static uint64_t generation=1;
+static uint64_t generation=2;
 uint64_t runtime_memory_metal_generation(void) { return generation; }
 static uint8_t guestA[32], guestB[32], guestC[32];
 static uint8_t guestWide[65536];
@@ -47,7 +47,8 @@ static void enc_r_args(id<MTL4RenderCommandEncoder> encoder,MTLRenderStages stag
     if (index<32) bound[stage==MTLRenderStageVertex ? 0 : 1][index]=address;
 }
 static BOOL reuseBinding;
-static BOOL g3TableImage(id<MTL4ArgumentTable> table,NSUInteger index,MTLResourceID resource,BOOL sampler) {
+static BOOL g3TableImage(id<MTL4ArgumentTable> table,NSUInteger index,MTLResourceID resource,BOOL sampler,id owner) {
+    (void)owner;
     (void)table; (void)index; (void)resource;
     if (reuseBinding) return NO;
     if (sampler) samplerCalls++; else imageCalls++;
@@ -332,7 +333,7 @@ int main(int argc,const char *argv[]) {
             CHECK(writable && readOnly);
             CHECK([screen bindStage:&mapped plan:spvPlan table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(bound[0][1]!=writable && bound[0][2]==readOnly);
-            ++generation; // Same VA and bytes in a new mapping must miss.
+            generation+=2; // Same VA and bytes in a new mapping must miss.
             CHECK([screen bindStage:&mapped plan:spvPlan table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(bound[0][2]!=readOnly); readOnly=bound[0][2];
             guestB[5]^=0x10;

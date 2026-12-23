@@ -270,7 +270,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     G3UniformSlot *u=&_uniform.slots[g3UniformIndex(address,need)];
     uint64_t generation=runtime_memory_metal_generation();
     BOOL hit=NO;
-    if (u->generation==generation && u->epoch==_uniform.epoch && u->addr==address && u->len==need && u->copy_len==size) {
+    if (!(generation&1) && u->generation==generation && u->epoch==_uniform.epoch && u->addr==address && u->len==need && u->copy_len==size) {
         G3_PHASE_SCOPE(compareTiming,GTUniformCompare);
         G3_PHASE_COUNT(GPUniformProbe,1);
         G3_PHASE_COUNT(GPUniformProbeBytes,size);
@@ -290,7 +290,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     G3Range view=[self snapshot:size==need ? address : 0 bytes:need];
     if (!view.contents || (size<need && !g3Read(address,view.contents,size))) return (G3Range){0};
     // A remap concurrent with a snapshot is never cached under either map.
-    if (generation==runtime_memory_metal_generation())
+    if (!(generation&1) && generation==runtime_memory_metal_generation())
         *u=(G3UniformSlot){address,need,size,_uniform.epoch,generation,view};
     return view;
 }
@@ -400,7 +400,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                 NSLog(@"Unsupported image %lu (%x %x %x %x)",index,t[0],t[1],t[2],t[3]);
                 return NO;
             }
-            if (g3TableImage(table,index,texture.gpuResourceID,NO)) {
+            if (g3TableImage(table,index,texture.gpuResourceID,NO,texture)) {
                 [objects addObject:texture];
                 [set addAllocation:texture.parentTexture ?: texture];
             }
@@ -410,7 +410,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         if (op->type==MTLBindingTypeSampler && index<stage->samplers) {
             id<MTLSamplerState> sampler=[self materialSampler:stage->descriptors+stage->samplerAt[index]];
             if (!sampler) return g3BindError(stage,__LINE__,index);
-            if (g3TableImage(table,index,sampler.gpuResourceID,YES)) [objects addObject:sampler];
+            if (g3TableImage(table,index,sampler.gpuResourceID,YES,sampler)) [objects addObject:sampler];
             continue;
         }
         // SPIRV-Cross coalesces multiple typed reads into a const device

@@ -25,6 +25,8 @@ static inline void za_check(uint64_t gpu,const char *where,long slot) {
 
 typedef struct {
     MTLResourceID textures[12], samplers[12];
+    // batch.objects owns them until encoded; only compare identity in this pass.
+    __unsafe_unretained id textureOwners[12], samplerOwners[12];
     uint32_t images, states;
 } G3TableShadow;
 static G3TableShadow g3Tables[2];
@@ -48,21 +50,23 @@ static void g3PrepareDraw(BOOL newEncoder,id<MTL4ArgumentTable> v,id<MTL4Argumen
 }
 // Every new pass invalidates these bits before the first bind. A cache
 // hit still has the original object and residency in the active flight.
-static BOOL g3TableImage(id<MTL4ArgumentTable> table,NSUInteger i,MTLResourceID resource,BOOL sampler) {
+static BOOL g3TableImage(id<MTL4ArgumentTable> table,NSUInteger i,MTLResourceID resource,BOOL sampler,id owner) {
     G3TableShadow *state=&g3Tables[table==g_ft];
     MTLResourceID *last=sampler ? state->samplers : state->textures;
     uint32_t *valid=sampler ? &state->states : &state->images;
+    __unsafe_unretained id *owners=sampler ? state->samplerOwners : state->textureOwners;
     uint32_t bit=1u<<i;
     if ((*valid&bit) && !memcmp(&last[i],&resource,sizeof(resource))) {
-#if TARGET_OS_OSX
-        return NO;
-#else
+        if (owners[i]==owner) return NO;
+        // Different Objective-C wrapper for the same ID must be retained (and
+        // its parent made resident); the table address itself is unchanged.
+        owners[i]=owner;
         return YES;
-#endif
     }
     if (sampler) [table setSamplerState:resource atIndex:i];
     else [table setTexture:resource atIndex:i];
     last[i]=resource;
+    owners[i]=owner;
     *valid|=bit;
     return YES;
 }
