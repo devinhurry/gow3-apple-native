@@ -13,8 +13,22 @@ from supplement import layout, programs
 
 class GraphicsPath(unittest.TestCase):
     symbols = "\n".join("0 T " + name for name in (
-        "_g3_submit", "_g3_set_vs", "_g3_set_ps", "-[G3Screen drawGuest:slot:error:]"))
-    selectors = b"\0newMTL4CommandQueue\0setArgumentTable:atStages:\0useResidencySet:\0"
+        "_g3_submit", "_g3_set_vs", "_g3_set_ps", "-[G3Screen drawGuest:slot:error:]",
+        "_g3_walk", "_g3_tile_offsets", "_runtime_memory_dma", "-[G3MetalReplay submit:reason:error:]",
+        "-[G3Timeline early:]", "-[G3Timeline feedback:error:]",
+        "-[G3MetalPipelines pipelineForKey:descriptor:error:]"))
+    selectors = (b"\0newMTL4CommandQueue\0setArgumentTable:atStages:\0useResidencySet:\0"
+                 b"newCommandAllocator\0beginCommandBufferWithAllocator:\0addFeedbackHandler:\0"
+                 b"newSharedEvent\0signalEvent:value:\0barrierAfterQueueStages:beforeStages:visibilityOptions:\0")
+
+    def test_both_completion_paths_and_ordering_are_linked(self):
+        for name in ("-[G3Timeline early:]", "-[G3Timeline feedback:error:]", "_g3_walk"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                audit(self.symbols.replace(name, "unlinked"), "", self.selectors)
+        for name in (b"addFeedbackHandler:", b"signalEvent:value:", b"barrierAfterQueueStages:"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                audit(self.symbols, "", self.selectors.replace(name, b"absent"))
+
 
     def test_direct(self):
         audit(self.symbols, "/System/Library/Frameworks/Metal.framework/Metal", self.selectors)
