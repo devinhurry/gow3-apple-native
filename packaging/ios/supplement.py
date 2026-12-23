@@ -89,6 +89,28 @@ def layout(meta, shader):
             + descriptors + attr + classes)
 
 
+def sidecar(path, shader, stage):
+    """Read an offline PS4 Native layout paired with its exact SPIR-V."""
+    raw = path.with_suffix(".g3l").read_bytes()
+    digest, record = raw[:32], raw[32:]
+    if len(record) < 16 or digest != hashlib.sha256(path.read_bytes()).digest():
+        raise ValueError(f"Stale shader layout for {path.name}")
+    magic, program, words, resources, base, attrs = struct.unpack_from("<4sQBBBB", record)
+    if (program != shader or words < 16 or len(record) != 16+4*resources+10*attrs
+            or attrs > 12 or base > 12 or (stage, magic) not in
+            (("vert", b"G3L2"), ("frag", b"G3P2")) or (stage == "frag" and (attrs or base))):
+        raise ValueError(f"Invalid shader layout for {path.name}")
+    counts = [0, 0, 0]
+    for kind, slot, offset in struct.iter_unpack("<BBH", record[16:16+4*resources]):
+        if (kind >= 3 or (slot > 14 and slot != 255) or
+                (slot == 255 and offset+(8 if kind == 1 else 4) > 16)):
+            raise ValueError(f"Invalid descriptor in {path.name}")
+        counts[kind] += 1
+    if max(counts) > 12:
+        raise ValueError(f"Too many descriptors in {path.name}")
+    return record
+
+
 def programs(cache):
     """Use one capture per permutation, including its matching metadata."""
     selected = {}
@@ -122,11 +144,14 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
             permutation = int(path.stem[19:])
             key = shader ^ ((permutation + 0x9e3779b9 + (shader << 12) + (shader >> 4)) & 0xffffffffffffffff)
             meta = path.with_name(f"0x{key:016x}.meta")
-            if meta.exists():
+            stage = entry_point(path.read_bytes())[0]
+            if path.with_suffix(".g3l").is_file():
+                layouts[name] = sidecar(path, shader, stage)
+            elif meta.exists():
                 record = layout(meta.read_bytes(), shader)
                 if record:
                     layouts[name] = record
-            if entry_point(path.read_bytes())[0] == "vert":
+            if stage == "vert":
                 positions.append(path)
             selected = known.get(hashlib.sha256(path.read_bytes()).hexdigest())
             if selected and selected.rsplit("_", 1)[0] == name.rsplit("_", 1)[0]:

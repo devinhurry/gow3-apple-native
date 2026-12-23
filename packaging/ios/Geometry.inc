@@ -20,7 +20,7 @@ static uint64_t g3Word(const uint8_t *p) {
 
 typedef struct {
     uint32_t descriptors[192];
-    BOOL mapped;
+    BOOL mapped,nativePS;
     uint32_t attributes[12][4];
     unsigned attributeCount, buffers, images, samplers, base, incompatible;
     unsigned bufferAt[12], imageAt[12], samplerAt[12];
@@ -30,7 +30,8 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
     const uint8_t *p=recipe.bytes;
     unsigned words,count,extended=2;
     const uint8_t *attributes,*descriptors,*classes=NULL;
-    if (recipe.length>=16 && !memcmp(p,"G3L2",4)) {
+    stage->nativePS=recipe.length>=16 && !memcmp(p,"G3P2",4);
+    if (stage->nativePS || (recipe.length>=16 && !memcmp(p,"G3L2",4))) {
         if (g3Word(p+4)!=program) return NO;
         words=p[12]; stage->base=p[14]; count=p[15];
         unsigned resources=p[13], at=0;
@@ -186,6 +187,11 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
     return view.contents ? view : [self snapshot:address bytes:bytes];
 }
 
+static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
+    fprintf(stderr,"GNM binding failed Geometry.inc:%u binding=%lu buffers=%u images=%u samplers=%u base=%u mapped=%d\n",
+            line,(unsigned long)index,stage->buffers,stage->images,stage->samplers,stage->base,stage->mapped);
+    return NO;
+}
 - (BOOL)bindStage:(G3Stage *)stage bindings:(NSArray<id<MTLBinding>> *)bindings
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
@@ -197,7 +203,7 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
     // Equal physical and logical sizes give a 1:1 fragment-coordinate
     // transform. The compiled shader divides these fields directly.
     uint32_t *words=aux.contents;
-    words[29]=words[30]=(uint32_t)(base.width | (base.height<<16)) ?: 0x10001;
+    if (!stage->nativePS) words[29]=words[30]=(uint32_t)(base.width | (base.height<<16)) ?: 0x10001;
     uint32_t *sizes=words+192;
     enc_r_args(nil,stageMask,aux.gpuAddress,0);
     enc_r_args(nil,stageMask,aux.gpuAddress+768,25);
@@ -207,7 +213,7 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
     for (id<MTLBinding> binding in bindings) {
         if (![binding.name hasPrefix:@"constant_alias_"]) continue;
         unsigned i=[[binding.name substringFromIndex:15] intValue]-stage->base;
-        if (i>=stage->buffers) return NO;
+        if (i>=stage->buffers) return g3BindError(stage,__LINE__,i);
         minLength[i]=((id<MTLBufferBinding>)binding).bufferDataSize;
         if (stage->mapped || stage->descriptors[stage->bufferAt[i]+3]==0x20077fac) continue;
         for (unsigned j=i+1;j<stage->buffers;j++) {
@@ -223,17 +229,27 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
         uintptr_t address=g3Address(d);
         NSUInteger stride=(d[1]>>16)&0x3fff;
         NSUInteger size=(stride ?: 1)*d[2];
-        if ((d[1]>>31) || (!!address!=!!size)) return NO;
-        if (!address) { buffers[i]=aux; enc_r_args(nil,stageMask,aux.gpuAddress+256,i+1); continue; }
+        // ps4_gnm_draw.mm BindResources treats either a null address or
+        // zero records as unbound. Constant aliases still require full
+        // allocation size, with zero guest bounds for typed storage reads.
+        if (!address || !size) {
+            buffers[i]=[self snapshot:0 bytes:MAX(minLength[i],256ul)];
+            if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
+            enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
+            continue;
+        }
+        if (d[1]>>31) return g3BindError(stage,__LINE__,i);
         // The compiled constant alias may be larger than this draw's
         // descriptor. Zero the tail and keep the guest bounds for SSBO reads.
         if (minLength[i]>size) {
             buffers[i]=[self snapshot:0 bytes:minLength[i]];
-            if (!buffers[i].contents || !g3Read(address,buffers[i].contents,size)) return NO;
+            if (!buffers[i].contents || !g3Read(address,buffers[i].contents,size)) return g3BindError(stage,__LINE__,i);
         } else buffers[i]=[self snapshot:address bytes:size];
-        if (!buffers[i].contents) return NO;
+        if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
         byteCount[i]=size;
         sizes[1+i]=size;
+        // gcn_recompiler.h gcn_push_data::buf_sizes begins at byte 56.
+        if (stage->nativePS) words[14+i]=(uint32_t)size;
         enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
     }
     for (id<MTLBinding> binding in bindings) {
@@ -253,12 +269,12 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
             [objects addObject:texture];
             [set addAllocation:texture.parentTexture ?: texture];
             g3TableImage(table,index,texture.gpuResourceID,NO);
-            words[32+stage->buffers+stage->base+index]=texture.width|(texture.height<<16);
+            if (!stage->nativePS) words[32+stage->buffers+stage->base+index]=texture.width|(texture.height<<16);
             continue;
         }
         if (binding.type==MTLBindingTypeSampler && index<stage->samplers) {
             id<MTLSamplerState> sampler=[self materialSampler:stage->descriptors+stage->samplerAt[index]];
-            if (!sampler) return NO;
+            if (!sampler) return g3BindError(stage,__LINE__,index);
             [objects addObject:sampler];
             g3TableImage(table,index,sampler.gpuResourceID,YES);
             continue;
@@ -274,11 +290,11 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
         if (index==0 || index==25 || index>=16) continue;
         if ([binding.name hasPrefix:@"constant_alias_"]) {
             unsigned i=[[binding.name substringFromIndex:15] intValue]-stage->base;
-            if (i>=stage->buffers || ((id<MTLBufferBinding>)binding).bufferDataSize>buffers[i].length) return NO;
+            if (i>=stage->buffers || ((id<MTLBufferBinding>)binding).bufferDataSize>buffers[i].length) return g3BindError(stage,__LINE__,i);
             enc_r_args(nil,stageMask,buffers[i].gpuAddress,index);
         } else if ([binding.name hasPrefix:@"ssbo_"]) {
             unsigned i=[[binding.name substringFromIndex:5] intValue]-stage->base-1;
-            if (i>=stage->buffers) return NO;
+            if (i>=stage->buffers) return g3BindError(stage,__LINE__,i);
             enc_r_args(nil,stageMask,buffers[i].gpuAddress,index);
             sizes[index]=byteCount[i];
         } else if (index>stage->buffers) {
@@ -343,6 +359,23 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
     return NO;
 }
 
+#if TARGET_OS_OSX
+// Mac replay only. Keep failures local for the offline GCN compiler. Capture
+// both register windows at the failing draw, plus the PS extended user table
+// (s[2:3]). Never follow arbitrary register pairs or package this snapshot.
+static void g3CaptureMissing(const G3Draw *draw) {
+    const char *enabled=getenv("G3_CAPTURE_MISSING");
+    if (!enabled || strcmp(enabled,"1")) return;
+    NSString *path=[NSString stringWithFormat:@"missing-%016llx-%016llx.regs",draw->vs,draw->ps];
+    NSMutableData *data=[NSMutableData dataWithBytes:draw->context length:0x400*sizeof(uint32_t)];
+    [data appendBytes:draw->shader length:0x400*sizeof(uint32_t)];
+    uint32_t table[128];
+    uintptr_t address=g3Address(draw->shader+0xc+2);
+    if (g3Read(address,table,sizeof(table))) [data appendBytes:table length:sizeof(table)];
+    if (![data writeToFile:path atomically:YES]) NSLog(@"Cannot write %@",path);
+}
+#endif
+
 // On an unsupported draw identify the failing check without logging
 // successful draws, raw guest buffers or a generic null NSError.
 static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
@@ -362,6 +395,9 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     G3Stage vertex={0},fragment={0};
     if (!g3Layout(_recipes[vs],draw->vs,draw->shader+0x4c,&vertex) ||
         !g3Layout(_recipes[ps],draw->ps,draw->shader+0xc,&fragment)) {
+#if TARGET_OS_OSX
+        g3CaptureMissing(draw);
+#endif
         NSLog(@"Missing geometry layout %@ %@ (%lu recipes)",vs,ps,(unsigned long)_recipes.count);
         return g3DrawError(draw,__LINE__);
     }
@@ -378,7 +414,12 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
             variantIndex=k;
             break;
         }
-        if (vertex.incompatible) return g3DrawError(draw,__LINE__);
+        if (vertex.incompatible) {
+#if TARGET_OS_OSX
+            g3CaptureMissing(draw);
+#endif
+            return g3DrawError(draw,__LINE__);
+        }
     }
     float vp[6];
     memcpy(vp,c+0x10f,sizeof(vp));
