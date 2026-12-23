@@ -145,6 +145,9 @@ typedef struct {
 #if G3_TRACK_GUEST_EOP
     G3EopSnapshots *_eopSnapshots;
     BOOL _mobileDrainAudit;
+#if defined(G3_HOST_EOP_PROBE)
+    BOOL _auditSnapshotPixels;
+#endif
     G3EopSnapshot *_readingEop; // only serial VideoOut consumes this slot
 #endif
     G3Pass *_pass;
@@ -1614,6 +1617,9 @@ static int releaseGuest(void *context,G3Release event) {
         G3ObservedWriter origin=g3EopTraceEnabled && event.interrupt ? g3CaptureObserved(g3WorkerIngressJob()) : (G3ObservedWriter){0};
         G3EopSnapshots *pool=screen->_eopSnapshots;
         G3EopSnapshot *snap=nil;
+#if defined(G3_HOST_EOP_PROBE)
+        id<MTLBuffer> beforeCopy=nil,afterCopy=nil;
+#endif
         if (pool && origin.job && origin.slot<16) {
             id<MTLTexture> source=screen->_targets[origin.slot];
             snap=[pool reserve:origin source:source];
@@ -1627,6 +1633,26 @@ static int releaseGuest(void *context,G3Release event) {
                 [copy copyFromTexture:source toTexture:snap->image];
                 [copy endEncoding];
                 [replay encoded:@[source,snap->image]];
+#if defined(G3_HOST_EOP_PROBE)
+                // Full-byte oracle on the same native GPU submission, not a
+                // comparison between nondeterministic gameplay replays.
+                if (screen->_auditSnapshotPixels && !(origin.job%60)) {
+                    NSUInteger row=source.width*4,size=row*source.height;
+                    if (row%256) return 0;
+                    beforeCopy=[screen.device newBufferWithLength:size options:MTLResourceStorageModeShared];
+                    afterCopy=[screen.device newBufferWithLength:size options:MTLResourceStorageModeShared];
+                    id<MTL4ComputeCommandEncoder> sample=[replay.commands computeCommandEncoder];
+                    if (!sample || !beforeCopy || !afterCopy) return 0;
+                    [replay.residency addAllocation:beforeCopy]; [replay.residency addAllocation:afterCopy];
+                    orderedCompute(sample);
+                    for (unsigned i=0;i<2;i++)
+                        [sample copyFromTexture:i?snap->image:source sourceSlice:0 sourceLevel:0
+                            sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(source.width,source.height,1)
+                            toBuffer:i?afterCopy:beforeCopy destinationOffset:0 destinationBytesPerRow:row
+                            destinationBytesPerImage:size];
+                    [sample endEncoding]; [replay encoded:@[source,snap->image,beforeCopy,afterCopy]];
+                }
+#endif
                 snap->textured=(screen->_texturedSlots & (1u<<origin.slot))!=0;
                 origin.snapshot=snap->writer.snapshot;
             }
@@ -1634,6 +1660,14 @@ static int releaseGuest(void *context,G3Release event) {
 #endif
         G3LabelAction publish=^BOOL(uint64_t *physical){
 #if G3_TRACK_GUEST_EOP
+#if defined(G3_HOST_EOP_PROBE)
+            if (beforeCopy) {
+                BOOL same=beforeCopy.length==afterCopy.length && !memcmp(beforeCopy.contents,afterCopy.contents,beforeCopy.length);
+                fprintf(stderr,"G3 EOP immutable-check job=%llu bytes=%lu equal=%d\n",
+                    (unsigned long long)origin.job,(unsigned long)beforeCopy.length,same);
+                if (!same) { [pool complete:snap key:origin.snapshot ok:NO]; return NO; }
+            }
+#endif
             // afterGPU runs on ordered successful Metal completion, not CP retirement.
             if (snap) [pool complete:snap key:origin.snapshot ok:YES];
             if (g3EopTraceEnabled && event.interrupt) g3EopPublishingWriter(origin);
@@ -1693,6 +1727,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
         _eopSnapshots=[G3EopSnapshots new];
         if (_eopSnapshots) self.orderedPresentationSink=YES;
         _mobileDrainAudit=g3RenderFlag("G3_EOP_MOBILE_CONTROL");
+#if defined(G3_HOST_EOP_PROBE)
+        _auditSnapshotPixels=g3RenderFlag("G3_EOP_VALIDATE_PIXELS");
+#endif
     }
 #endif
     if (!_queue) return NO;
