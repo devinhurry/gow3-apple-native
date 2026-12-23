@@ -154,11 +154,22 @@ int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physi
     [_replay wrote:0x2000 bytes:16];
     CHECK(![_replay valid:@0x1000]);
     CHECK([self installAdaptiveSurface:replacement address:0x1000 bytes:256 upgradeable:YES]);
+    CHECK([_replay begin:&error]);
+    __block unsigned labelWrites=0;
+    CHECK([_replay afterGPU:^BOOL { ++labelWrites; return YES; } defer:YES reason:G3ReleaseLabel
+                        write:0x2000 bytes:8 error:&error]);
+    CHECK(![self adaptiveUpgradeView:replacement address:0x1000 format:MTLPixelFormatRGBA8Uint swizzle:NO]);
+    CHECK([_replay submit:YES error:&error] && labelWrites==1);
+    [_replay wrote:0x2000 bytes:8]; // producer observes published guest label backing write
+    CHECK(![_replay valid:@0x1000]);
+    CHECK([self surface:&((G3Draw){.address=0x1000,.width=8,.height=8,.color_samples=1})
+                    policy:G3SurfaceDiscardStale]);
+    id<MTLTexture> mapped=G3_SURFACE_GET(0x1000);
     remap+=0x400; generation+=2;
-    CHECK(![self validColorSource:replacement address:0x1000]);
+    CHECK(![self validColorSource:mapped address:0x1000]);
     G3Draw draw={.address=0x1000,.width=8,.height=8,.color_samples=1};
     id<MTLTexture> fresh=[self surface:&draw policy:G3SurfaceDiscardStale];
-    CHECK(fresh && fresh!=replacement);
+    CHECK(fresh && fresh!=mapped);
     CHECK([_replay valid:@0x1000]);
     printf("PASS: actual texture owner and in-flight readbacks recording=%d\n",recording);
     return YES;
