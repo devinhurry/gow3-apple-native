@@ -110,3 +110,12 @@ events and three command buffers. The omitted dispatch-specific marker
 belongs to the NVN diagnostics. `present_copy.inc` (39313–39368) is the
 unchanged copy reference. GNM uses its existing byte-preserving swizzle
 and gamma compute pass in place of the NVN blit. Frame generation is off.
+
+The visibility pool uses the same blob. `visibility_types.inc` is lines
+3128–3135, `visibility_take.inc` is 3139–3140 and 5519–5531,
+`visibility_pass.inc` is 12661–12663, `visibility_begin.inc` is 3498
+and `visibility_seal.inc` is 6006. Per-queue fields replace the globals
+at 3136–3137. The adapter retains overflow buffers through the existing
+flight and resets Metal counters on pool reuse. GNM snapshots paired
+ZPASS words inside a pass, so offsets are per draw and each event adds
+only the new range to its queue's running count.
