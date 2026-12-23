@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Offline app-packaging smoke tests using only made-up resources and a fake executable."""
+
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "packaging/macos/native/metal4_app.py"
+
+# The names and selectors allow the existing native-Metal audit to run against
+# a harmless synthetic executable. It prints the launch contract and exits.
+FAKE = r'''
+#import <Foundation/Foundation.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+void g3_submit(void) {} void g3_set_vs(void) {} void g3_set_ps(void) {}
+void g3_walk(void) {} void g3_tile_offsets(void) {} void runtime_memory_dma(void) {}
+#ifdef BAD_RENDERER
+void vkCmdDraw(void) {}
+#endif
+@interface G3Screen : NSObject
+- (void)drawGuest:(id)a slot:(id)b error:(id)c;
+@end
+@implementation G3Screen
+- (void)drawGuest:(id)a slot:(id)b error:(id)c {}
+@end
+@interface G3MetalReplay : NSObject
+- (void)submit:(id)a reason:(id)b error:(id)c;
+@end
+@implementation G3MetalReplay
+- (void)submit:(id)a reason:(id)b error:(id)c {}
+@end
+@interface G3Timeline : NSObject
+- (void)early:(id)a;
+- (void)feedback:(id)a error:(id)b;
+@end
+@implementation G3Timeline
+- (void)early:(id)a {}
+- (void)feedback:(id)a error:(id)b {}
+@end
+@interface G3MetalPipelines : NSObject
+- (void)pipelineForKey:(id)a descriptor:(id)b error:(id)c;
+@end
+@implementation G3MetalPipelines
+- (void)pipelineForKey:(id)a descriptor:(id)b error:(id)c {}
+@end
+__attribute__((used)) static const char *operations[] = {
+    "newMTL4CommandQueue", "setArgumentTable:atStages:", "useResidencySet:",
+    "newCommandAllocator", "beginCommandBufferWithAllocator:", "addFeedbackHandler:",
+    "newSharedEvent", "signalEvent:value:", "barrierAfterQueueStages:beforeStages:visibilityOptions:"
+};
+int main(int argc, char **argv) {
+    char cwd[4096];
+    if (!getcwd(cwd, sizeof(cwd))) return 2;
+    printf("cwd=%s\n", cwd);
+    printf("window=%s\n", getenv("G3_MAC_WINDOW") ?: "<unset>");
+    printf("gpu-user=%s\n", getenv("GOW3_GPU_USER_DIR") ?: "<unset>");
+    printf("benchmark=%s\n", getenv("G3_BENCH_NO_AUTO_CAPTURE") ?: "<unset>");
+    printf("frames=%s\n", getenv("G3_HOST_FRAMES") ?: "<unset>");
+    printf("interval=%s\n", getenv("G3_CAPTURE_INTERVAL") ?: "<unset>");
+    printf("argc=%d\n", argc);
+    for (int i = 1; i < argc; i++) printf("arg%d=%s\n", i, argv[i]);
+    return 0;
+}
+'''
+
+
+@unittest.skipUnless(sys.platform == "darwin", "requires native Apple signing and toolchain")
+class LocalAppSmoke(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.compiled = tempfile.TemporaryDirectory(prefix="gow3-fake-play-")
+        folder = Path(cls.compiled.name)
+        source = folder / "fake.m"
+        source.write_text(FAKE)
+        cls.binary = folder / "fake-play-test"
+        cls.bad_binary = folder / "bad-play-test"
+        base = ["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-fobjc-arc",
+                "-framework", "Foundation", source]
+        subprocess.run([*base, "-o", cls.binary], check=True)
+        subprocess.run([*base, "-DBAD_RENDERER", "-o", cls.bad_binary], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.compiled.cleanup()
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="gow3-app-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "path with spaces"
+        self.root.mkdir()
+        self.root = self.root.resolve()
+        self.rom = self.root / "rom source.img"
+        self.rom.write_bytes(b"fake game volume")
+        self.shaders = self.root / "shader source.img"
+        self.shaders.write_bytes(b"fake shader volume")
+        self.game = self.root / "source Game"
+        self.game.mkdir()
+        (self.game / "Pair.plist").write_bytes(plistlib.dumps({"play": True}))
+        for name in ("boot-linked.bin", "content.bin", "patches.bin"):
+            (self.game / name).write_bytes(("fake " + name).encode())
+        (self.game / "nested").mkdir()
+        (self.game / "nested/note").write_text("local fixture")
+        self.app = self.root / "My local game.app"
+
+    def package(self, binary=None, output=None):
+        return subprocess.run([sys.executable, "-B", SCRIPT, "--play-test", binary or self.binary,
+                               "--rom", self.rom, "--shaders", self.shaders, "--bundle", self.game,
+                               "--output", output or self.app], capture_output=True, text=True)
+
+    def test_build_and_launch_fake_in_isolated_home(self):
+        result = self.package()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        contents = self.app / "Contents"
+        resources = contents / "Resources"
+        self.assertEqual((resources / "rom.img").read_bytes(), self.rom.read_bytes())
+        self.assertEqual((resources / "shaders.img").read_bytes(), self.shaders.read_bytes())
+        self.assertEqual((resources / "Game/nested/note").read_text(), "local fixture")
+        self.assertEqual(plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleExecutable"],
+                         "GOW3Launcher")
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", self.app], check=True)
+        arch = subprocess.check_output(["xcrun", "lipo", "-archs", contents / "MacOS/GOW3Launcher"], text=True)
+        self.assertEqual(arch.split(), ["arm64"])
+        home = self.root / "fake home"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), G3_MAC_WINDOW="0", GOW3_GPU_USER_DIR="/wrong/save",
+                   G3_HOST_FRAMES="1", G3_CAPTURE_INTERVAL="1", G3_BENCH_NO_AUTO_CAPTURE="1")
+        result = subprocess.run([contents / "MacOS/GOW3Launcher"], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        got = dict(line.split("=", 1) for line in result.stdout.splitlines())
+        support = home / "Library/Application Support/GOW3-Metal4"
+        user = support / "User"
+        self.assertTrue(user.is_dir())
+        self.assertEqual(got["cwd"], str(support / "Work"))
+        self.assertEqual(got["window"], "1")
+        self.assertEqual(got["gpu-user"], str(user))
+        self.assertEqual([got[k] for k in ("benchmark", "frames", "interval")], ["<unset>"] * 3)
+        self.assertEqual(got["argc"], "6")
+        self.assertEqual([got["arg%d" % i] for i in range(1, 6)], [
+            str(resources / "rom.img"), str(resources / "shaders.img"),
+            str(resources / "Game/Pair.plist"), str(resources / "Game"), str(user)])
+
+    def test_existing_app_is_never_overwritten(self):
+        self.app.mkdir()
+        sentinel = self.app / "keep"
+        sentinel.write_text("untouched")
+        result = self.package()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already exists", result.stderr)
+        self.assertEqual(sentinel.read_text(), "untouched")
+        self.assertEqual([p.name for p in self.app.iterdir()], ["keep"])
+
+    def test_invalid_play_or_bundle_is_rejected_before_output(self):
+        result = self.package(binary=self.bad_binary)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.app.exists())
+        old_binary = self.root / "old-play-test"
+        fake_bytes = self.binary.read_bytes()
+        self.assertIn(b"G3_MAC_WINDOW\0", fake_bytes)
+        old_binary.write_bytes(fake_bytes.replace(b"G3_MAC_WINDOW\0", b"G3_OLD_WINDOW\0"))
+        result = self.package(binary=old_binary)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lacks G3_MAC_WINDOW", result.stderr)
+        self.assertFalse(self.app.exists())
+        (self.game / "Pair.plist").write_bytes(plistlib.dumps({"play": False}))
+        result = self.package()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("play build", result.stderr)
+        self.assertFalse(self.app.exists())
+
+    def test_symlinks_and_output_inside_bundle_are_rejected(self):
+        (self.game / "link").symlink_to(self.rom)
+        result = self.package()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("regular files", result.stderr)
+        self.assertFalse(self.app.exists())
+        (self.game / "link").unlink()
+        result = self.package(output=self.game / "nested.app")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("inside the input bundle", result.stderr)
+        self.assertFalse((self.game / "nested.app").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
