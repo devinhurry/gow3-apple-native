@@ -62,3 +62,9 @@ at the same `40062a1a9fb4dfa06d14e2a4447f8800ec963181` revision. This preserves
 `PendingKey`, `PendingLabel`, `PendingLabelValue`, `WaitSatisfied`, `WaitMetBy`
 and `WaitRegMemReady`. The caller supplies the guest-memory accessor and
 the current GNM queue. The original shadPS4 credit and license are included.
+
+# Occlusion queries
+
+`occlusion.inc` is an unmodified source extract from `pkg/runtime/modules/libSceGnmDriver/ps4_gnm_draw.mm` lines 1–22 and 9459–9763. It preserves the original license and attribution, the interval and buffer reference handling, ordered post-GPU aggregation and ZPASS event tracking.
+
+Source pin: [ps4-native-mac 40062a1a9fb4dfa06d14e2a4447f8800ec963181](https://github.com/manjarqo/ps4-native-mac/blob/40062a1a9fb4dfa06d14e2a4447f8800ec963181/pkg/runtime/modules/libSceGnmDriver/ps4_gnm_draw.mm).
