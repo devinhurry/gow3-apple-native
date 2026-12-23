@@ -11,7 +11,7 @@ import zipfile
 
 import compact
 from aot import HERE, configure
-from build import GAME_DATA, IPA, check_target, info, pair
+from build import GAME_DATA, IPA, add_bundle_suffix, check_target, info, ipa_name, pair
 from images import game_files
 from mobile_profile import prepare
 from native import atrac_root
@@ -27,7 +27,7 @@ def build_host(resources, touchnx, work, profile):
                     "--touchnx", touchnx, "--work", work, "--profile", profile, "--sdk", "macosx"], check=True)
 
 
-def verify_app(ipa, gpu, profile, expected, checks):
+def verify_app(ipa, gpu, profile, expected, checks, *, bundle_suffix=None):
     from tools.resource_files import dm_entries
     graphics = dm_entries(gpu)
     programs = json.loads(b"".join(graphics["graphics/guest.json"].chunks()))["programs"]
@@ -51,7 +51,8 @@ def verify_app(ipa, gpu, profile, expected, checks):
                for n in z.namelist()):
             raise ValueError("Unexpected contents in IPA")
         if plistlib.loads(z.read(prefix + "Info.plist")) != info(expected.get("part", False),
-                                                               play=expected.get("play", False)):
+                                                               play=expected.get("play", False),
+                                                               bundle_suffix=bundle_suffix):
             raise ValueError("Unexpected device, bundle or OS settings in IPA")
         if z.read(prefix + "Licenses/LibAtrac9-LICENSE") != (atrac_root() / "LICENSE").read_bytes():
             raise ValueError("Incorrect LibAtrac9 license")
@@ -75,7 +76,10 @@ def verify_app(ipa, gpu, profile, expected, checks):
     return bundle, programs, graphics
 
 
-def verify(root, touchnx, run_host, check_compact=False):
+def verify(root, touchnx, run_host, check_compact=False, *, bundle_suffix=None):
+    filename = ipa_name(bundle_suffix=bundle_suffix)
+    if check_compact and bundle_suffix is not None:
+        raise ValueError("Only the unsuffixed build can be shared across compact and full volumes")
     work = root / "_ios-arm64-build"
     checks = work / "checks"
     checks.mkdir(parents=True, exist_ok=True)
@@ -83,7 +87,7 @@ def verify(root, touchnx, run_host, check_compact=False):
     game = root / "GOW3/GOW3"
     profile = prepare(root)
     release = root / "iOS"
-    rom, gpu, ipa = (release / n for n in ("romfs.img", "shaders.img", IPA))
+    rom, gpu, ipa = (release / n for n in ("romfs.img", "shaders.img", filename))
     lite = root / compact.LITE
     compact_rom = lite / "romfs.img" if check_compact else None
     expected = pair(touchnx, game, profile, rom, gpu, compact_rom)
@@ -102,7 +106,7 @@ def verify(root, touchnx, run_host, check_compact=False):
         _, _, files, chunks, _ = compact.HEADER.unpack_from(table)
         print(f"Compact: {len(packed)-1} game files, {files} packed, {chunks} blocks, "
               f"{sampled} compared against full image, {compact_rom.stat().st_size:,} bytes")
-    bundle, programs, graphics = verify_app(ipa, gpu, profile, expected, checks)
+    bundle, programs, graphics = verify_app(ipa, gpu, profile, expected, checks, bundle_suffix=bundle_suffix)
     pins = bundle / "Pair.plist"
     print(f"iOS 26 ARM64, unsigned, {expected['functions']} guest functions, {len(programs)} Metal 4 functions")
     print(f"Game: {len(inventory)} files. Graphics: {len(graphics)} files.")
@@ -144,5 +148,8 @@ if __name__ == "__main__":
     cli.add_argument("--touchnx", type=Path, required=True)
     cli.add_argument("--host", action="store_true", help="Also run the native Metal 4 test on this Mac")
     cli.add_argument("--compact", action="store_true", help="Check both editions and the shared IPA")
+    add_bundle_suffix(cli)
     args = cli.parse_args()
-    verify(args.root.resolve(), args.touchnx.resolve(), args.host, args.compact)
+    if args.compact and args.bundle_suffix:
+        cli.error("--compact shares the unsuffixed IPA; use a separate test build without --compact")
+    verify(args.root.resolve(), args.touchnx.resolve(), args.host, args.compact, bundle_suffix=args.bundle_suffix)

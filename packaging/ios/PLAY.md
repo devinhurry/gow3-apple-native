@@ -91,11 +91,29 @@ exit prints `pending=End of bounded run`. Inspect the frames as well as the
 exit status. The log separates new game frames from Metal outputs and
 generated frames. None of these counters measure an iPhone display.
 
+## Bundle identifiers and test packages
+
+The default iOS play package uses `org.gow3apple.ios` (no `.play`).
+To keep a test install separate, add `--bundle-suffix perf` to the build
+command above. It produces `org.gow3apple.ios.perf` in
+`iOS-Play/GOW3-CUSA01740-Test-perf-Unsigned.ipa`, labelled 战神 III 测试.
+Use a single lowercase label, 1–32 ASCII letters/digits with optional internal
+hyphens. The reserved `part` label is the default for the standalone opening
+diagnostic (the `part.py` command without `--play`), which never shares the
+play app's container. A test IPA does not replace files for the official build.
+The full/compact shared bundle workflow uses the official ID only.
+
+The old `org.gow3pc.ios.play` app is a different iOS app: a new official build
+will not update it in place or automatically inherit its files, saves or
+settings. Keep the old app and back up its data before switching.
+
 ## Sign locally
 
 The builder writes `$OUT/iOS-Play/GOW3-CUSA01740.ipa` unsigned. The optional
-signer uses an existing local identity and a registered-device profile for
-`org.gow3pc.ios.play`. Set `PROFILE`, `IDENTITY` (the certificate fingerprint)
+signer uses an existing local identity and a registered-device profile that
+covers the bundle ID in the IPA. An explicit profile for the old ID will be
+rejected; an existing valid wildcard profile may already cover the new ID.
+Set `PROFILE`, `IDENTITY` (the certificate fingerprint)
 and `UDID` to your local values. The signer checks the device and certificate,
 reopens the signed archive and verifies its signature and entitlements.
 
@@ -104,8 +122,19 @@ python3.12 -B packaging/ios/sign_play.py --root "$OUT" \
   --profile "$PROFILE" --identity "$IDENTITY" --device "$UDID"
 ```
 
-The signed file is `$OUT/iOS-Play/GOW3-CUSA01740-Device.ipa`. Keep the
-package, game-derived files, save data and provisioning profiles private.
+The official signed file is `$OUT/iOS-Play/GOW3-CUSA01740-Device.ipa`. For a
+test build, pass the same `--bundle-suffix perf` to the signer; it writes
+`GOW3-CUSA01740-Test-perf-Device.ipa` and will not replace the official package.
+
+Before publishing an official package that has passed the signer's signature
+checks, verify the release metadata locally. This rejects test and legacy IDs
+even if someone renames the IPA. It does not upload anything.
+
+```sh
+python3.12 -B packaging/ios/sign_play.py --check-release "$OUT/iOS-Play/GOW3-CUSA01740-Device.ipa"
+```
+
+Keep the package, game-derived files, save data and provisioning profiles private.
 
 ### 绘制 FPS（Mac / iPhone）
 进入游戏后默认显示，每秒更新一次。统计 GPU 扫出成功、且对应 VideoOut 槽自上一次扫出后收到新游戏绘制的帧。原样重复翻帧、窗口重绘、显示器刷新不计数；若游戏重新绘制相同内容，仍算一帧。画面逐像素变化率另由 Mac 基准测量，HUD 不读取纹理。

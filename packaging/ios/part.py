@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import compact
 from aot import SUPPORTED, build_objects, configure
-from build import IPA, build_app, pin
+from build import add_bundle_suffix, build_app, ipa_name, pin
 from mobile_profile import prepare
 from native import REPO, compiler
 from verify import build_host, verify_app
@@ -189,6 +189,7 @@ def main():
     parser.add_argument("--play", metavar="DEPS", type=Path,
                         help="Use native Metal 4 and the codecs prepared by play_deps.py")
     parser.add_argument("--frames", type=int, default=1200, help="Bound the --play --host run by output count")
+    add_bundle_suffix(parser)
     args = parser.parse_args()
     root, app, tn, source = (p.resolve() for p in (args.root, args.app, args.touchnx, args.input))
     rom, shaders = source / "rom-part.img", source / "shaders.img"
@@ -222,10 +223,12 @@ def main():
     release = root / ("iOS-Play" if play_deps else "iOS")
     release.mkdir(exist_ok=True)
     pins = build_app(resources, profile, work, tn, game, release, args.jobs,
-                     part=rom, preview=not (args.extended or play_deps), play_deps=play_deps)
+                     part=rom, preview=not (args.extended or play_deps), play_deps=play_deps,
+                     bundle_suffix=args.bundle_suffix)
     checks = work / ("play-checks" if play_deps else "checks")
     checks.mkdir(exist_ok=True)
-    bundle, programs, _ = verify_app(release / IPA, shaders, profile, pins, checks)
+    ipa = release / ipa_name(bundle_suffix=args.bundle_suffix)
+    bundle, programs, _ = verify_app(ipa, shaders, profile, pins, checks, bundle_suffix=args.bundle_suffix)
     print(f"Verified iOS 26 ARM64, {pins['functions']} functions, Metal 4, {len(programs)} shaders", flush=True)
     if args.host:
         user = checks / "host-user"

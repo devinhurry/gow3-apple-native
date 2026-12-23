@@ -2,14 +2,17 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 from pathlib import Path
+import plistlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/ios"))
-from build import info
+from build import IPA, archive, info, ipa_name
 import play_deps
-from sign_play import entitlements
+from sign_play import PREFIX, check_release_ipa, entitlements, inspect_play_ipa, sign
 
 
 class PlayBuild(unittest.TestCase):
@@ -29,7 +32,10 @@ class PlayBuild(unittest.TestCase):
     def test_one_container_and_explicit_application_identifier(self):
         bundle = info(play=True)["CFBundleIdentifier"]
         self.assertEqual(info(True, play=True), info(play=True))
-        self.assertNotIn(bundle, [info()["CFBundleIdentifier"], info(True)["CFBundleIdentifier"]])
+        self.assertEqual(bundle, "org.gow3apple.ios")
+        self.assertEqual(info()["CFBundleIdentifier"], bundle)
+        self.assertEqual(info(True)["CFBundleIdentifier"], "org.gow3apple.ios.part")
+        self.assertEqual(info(True, bundle_suffix="opening-2")["CFBundleIdentifier"], bundle + ".opening-2")
         approved = entitlements(self.profile, self.identity, "test-device")
         self.assertEqual(approved["application-identifier"], "EXAMPLE." + bundle)
         self.profile["Entitlements"]["application-identifier"] = "EXAMPLE." + bundle
@@ -46,6 +52,74 @@ class PlayBuild(unittest.TestCase):
         self.profile["ExpirationDate"] = datetime(2001, 1, 1)
         with self.assertRaises(ValueError):
             entitlements(self.profile, self.identity, None)
+
+    def test_suffix_format_and_filenames(self):
+        for bad in ("", ".perf", "perf.old", "PERF", "a/b", "../x", " 空", "part",
+                    "a\n", "-start", "end-", "x" * 33):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                info(play=True, bundle_suffix=bad)
+        self.assertEqual(info(play=True, bundle_suffix="v2-perf")["CFBundleIdentifier"],
+                         "org.gow3apple.ios.v2-perf")
+        self.assertEqual(ipa_name(), IPA)
+        self.assertEqual(ipa_name(signed=True), "GOW3-CUSA01740-Device.ipa")
+        names = {ipa_name(bundle_suffix=s, signed=signed).lower()
+                 for s in (None, "device", "perf", "perf-device") for signed in (False, True)}
+        self.assertEqual(len(names), 8)
+
+    def package(self, root, *, suffix=None, signed=False, legacy=False):
+        app = root / "GOW3.app"
+        app.mkdir()
+        release = root / "iOS-Play"
+        release.mkdir(exist_ok=True)
+        metadata = info(play=True, bundle_suffix=suffix)
+        if legacy:
+            metadata["CFBundleIdentifier"] = "org.gow3pc.ios.play"
+        (app / "Info.plist").write_bytes(plistlib.dumps(metadata))
+        (app / "Game").mkdir()
+        (app / "Game/Pair.plist").write_bytes(plistlib.dumps({"play": True}))
+        (app / "GOW3").write_bytes(b"fixture")
+        (app / "GOW3").chmod(0o755)
+        archive(app, release, bundle_suffix=suffix)
+        path = release / ipa_name(bundle_suffix=suffix)
+        if signed:  # Metadata preflight fixture, intentionally not a real signature.
+            with zipfile.ZipFile(path, "a") as z:
+                z.writestr(PREFIX + "embedded.mobileprovision", b"profile fixture")
+                z.writestr(PREFIX + "_CodeSignature/CodeResources", b"signature fixture")
+        return path
+
+    def test_unsigned_metadata_and_wrong_profile_fail_before_codesign(self):
+        test_id = "org.gow3apple.ios.perf"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ipa = self.package(root, suffix="perf")
+            with zipfile.ZipFile(ipa) as z:
+                self.assertEqual(inspect_play_ipa(z, bundle_suffix="perf")["CFBundleIdentifier"], test_id)
+                with self.assertRaisesRegex(ValueError, "Expected bundle ID org.gow3apple.ios"):
+                    inspect_play_ipa(z)
+            self.profile["Entitlements"]["application-identifier"] = "EXAMPLE.org.gow3apple.ios"
+            with patch("sign_play.subprocess.check_output", return_value=plistlib.dumps(self.profile)) as decode:
+                with patch("sign_play.subprocess.run") as commands:
+                    with self.assertRaisesRegex(ValueError, "does not cover bundle ID " + test_id):
+                        sign(root, root / "profile", self.identity, "test-device", bundle_suffix="perf")
+                    commands.assert_not_called()
+                self.assertEqual(decode.call_args.args[0][:3], ["security", "cms", "-D"])
+            self.profile["Entitlements"]["application-identifier"] = "EXAMPLE.org.gow3pc.ios.play"
+            with self.assertRaisesRegex(ValueError, "does not cover bundle ID org.gow3apple.ios"):
+                entitlements(self.profile, self.identity, "test-device")
+            self.profile["Entitlements"]["application-identifier"] = "EXAMPLE.org.gow3apple.ios.*"
+            self.assertEqual(entitlements(self.profile, self.identity, "test-device", test_id)
+                             ["application-identifier"], "EXAMPLE." + test_id)
+
+    def test_preflight_rejects_test_legacy_and_unsigned(self):
+        for signed, suffix, legacy in ((True, None, False), (True, "perf", False),
+                                       (True, None, True), (False, None, False)):
+            with self.subTest(signed=signed, suffix=suffix, legacy=legacy), tempfile.TemporaryDirectory() as folder:
+                ipa = self.package(Path(folder), suffix=suffix, signed=signed, legacy=legacy)
+                if signed and suffix is None and not legacy:
+                    self.assertEqual(check_release_ipa(ipa), "org.gow3apple.ios")
+                else:
+                    with self.assertRaises(ValueError):
+                        check_release_ipa(ipa)
 
     def test_corrupt_dependency_never_extracted(self):
         with tempfile.TemporaryDirectory() as folder:

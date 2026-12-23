@@ -11,12 +11,13 @@ import subprocess
 import tempfile
 import zipfile
 
-from build import IPA, check_target, info
+from build import BUNDLE, add_bundle_suffix, check_target, info, ipa_name
 
-SIGNED = "GOW3-CUSA01740-Device.ipa"
+SIGNED = ipa_name(signed=True)
+PREFIX = "Payload/GOW3.app/"
 
 
-def entitlements(profile, identity, device):
+def entitlements(profile, identity, device, bundle_id=BUNDLE):
     if ("iOS" not in profile["Platform"] or not profile.get("ProvisionedDevices") or
             profile["ExpirationDate"] <= datetime.now(timezone.utc).replace(tzinfo=None)):
         raise ValueError("Expected a valid registered-device iOS profile")
@@ -25,34 +26,64 @@ def entitlements(profile, identity, device):
     if identity.upper() not in {hashlib.sha1(der).hexdigest().upper() for der in profile["DeveloperCertificates"]}:
         raise ValueError("Signing identity is absent from the selected profile")
     allowed = profile["Entitlements"]
-    identifier = profile["ApplicationIdentifierPrefix"][0] + "." + info(play=True)["CFBundleIdentifier"]
+    identifier = profile["ApplicationIdentifierPrefix"][0] + "." + bundle_id
     pattern = allowed["application-identifier"]
     if pattern != identifier and not (pattern.endswith(".*") and identifier.startswith(pattern[:-1])):
-        raise ValueError("The profile does not cover this bundle identifier")
+        raise ValueError(f"The profile does not cover bundle ID {bundle_id}")
     return {"application-identifier": identifier,
             "com.apple.developer.team-identifier": allowed["com.apple.developer.team-identifier"],
             "get-task-allow": bool(allowed.get("get-task-allow"))}
 
 
-def sign(root, profile, identity, device=None):
+def inspect_play_ipa(archive, *, bundle_suffix=None, signed=False):
+    expected = info(play=True, bundle_suffix=bundle_suffix)
+    names = archive.namelist()
+    if len(names) != len(set(names)) or any(
+            not n.startswith(PREFIX) or ".." in Path(n).parts or "\\" in n or n.endswith(
+                ("/", ".dylib", ".img")) for n in names):
+        raise ValueError("Unexpected IPA contents")
+    required = {PREFIX + n for n in ("Info.plist", "GOW3", "Game/Pair.plist")}
+    signing = {PREFIX + n for n in ("embedded.mobileprovision", "_CodeSignature/CodeResources")}
+    if signed:
+        required |= signing
+    elif any(n.endswith(".mobileprovision") or n.startswith(PREFIX + "_CodeSignature/") for n in names):
+        raise ValueError("Expected an unsigned play IPA")
+    if not required.issubset(names):
+        raise ValueError("Missing play IPA files")
+    actual = plistlib.loads(archive.read(PREFIX + "Info.plist"))
+    if actual.get("CFBundleIdentifier") != expected["CFBundleIdentifier"]:
+        raise ValueError(f"Expected bundle ID {expected['CFBundleIdentifier']}, "
+                         f"got {actual.get('CFBundleIdentifier')!r}")
+    if actual != expected or plistlib.loads(archive.read(PREFIX + "Game/Pair.plist")).get("play") is not True:
+        raise ValueError("Expected current iOS play package metadata")
+    return actual
+
+
+def check_release_ipa(ipa):
+    """Local distribution preflight, not a substitute for codesign verification."""
+    with zipfile.ZipFile(ipa) as archive:
+        actual = inspect_play_ipa(archive, signed=True)
+        if archive.testzip() is not None:
+            raise ValueError("Invalid release IPA archive")
+    return actual["CFBundleIdentifier"]
+
+
+def sign(root, profile, identity, device=None, *, bundle_suffix=None):
     release = root / "iOS-Play"
     binary = root / "_ios-arm64-build/iphoneos/play-linked"
-    settings = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", profile]))
-    rights = entitlements(settings, identity, device)
+    source = release / ipa_name(bundle_suffix=bundle_suffix)
+    signed_name = ipa_name(bundle_suffix=bundle_suffix, signed=True)
     with tempfile.TemporaryDirectory(dir=release) as tmp:
         stage = Path(tmp)
         app = stage / "Payload/GOW3.app"
-        with zipfile.ZipFile(release / IPA) as z:
-            for entry in z.infolist():
-                if (not entry.filename.startswith("Payload/GOW3.app/") or ".." in Path(entry.filename).parts
-                        or entry.is_dir() or entry.filename.endswith((".dylib", ".img", ".mobileprovision"))):
-                    raise ValueError("Unexpected IPA contents")
-                z.extract(entry, stage)
+        with zipfile.ZipFile(source) as z:
+            actual = inspect_play_ipa(z, bundle_suffix=bundle_suffix)
+            settings = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", profile]))
+            rights = entitlements(settings, identity, device, actual["CFBundleIdentifier"])
+            z.extractall(stage)
         exe = app / "GOW3"
-        if (plistlib.loads((app / "Info.plist").read_bytes()) != info(play=True) or
-                not plistlib.loads((app / "Game/Pair.plist").read_bytes()).get("play") or
-                exe.read_bytes() != binary.read_bytes()):
-            raise ValueError("Expected the most recent local iOS play build")
+        if exe.read_bytes() != binary.read_bytes():
+            raise ValueError("Expected the most recent local iOS play executable")
         exe.chmod(0o755)
         check_target(exe)
         shutil.copyfile(profile, app / "embedded.mobileprovision")
@@ -60,11 +91,13 @@ def sign(root, profile, identity, device=None):
         claims.write_bytes(plistlib.dumps(rights))
         subprocess.run(["codesign", "--force", "--sign", identity, "--timestamp=none", "--entitlements",
                         claims, "--generate-entitlement-der", app], check=True)
-        ipa = stage / SIGNED
+        ipa = stage / signed_name
         with zipfile.ZipFile(ipa, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as z:
             for path in sorted(app.rglob("*")):
                 if path.is_file():
                     z.write(path, path.relative_to(stage))
+        with zipfile.ZipFile(ipa) as archive:
+            inspect_play_ipa(archive, bundle_suffix=bundle_suffix, signed=True)
         unpack = stage / "check"
         subprocess.run(["ditto", "-x", "-k", ipa, unpack], check=True)
         checked = unpack / "Payload/GOW3.app"
@@ -74,18 +107,31 @@ def sign(root, profile, identity, device=None):
                                          stderr=subprocess.DEVNULL)
         if plistlib.loads(signed) != rights or (checked / "embedded.mobileprovision").read_bytes() != profile.read_bytes():
             raise ValueError("Device archive failed signature metadata verification")
-        ipa.replace(release / SIGNED)
-    print("Verified device package", release / SIGNED)
+        ipa.replace(release / signed_name)
+    print("Verified device package", release / signed_name)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("--profile", required=True, type=Path)
-    parser.add_argument("--identity", required=True, help="Certificate fingerprint from security find-identity")
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--profile", type=Path)
+    parser.add_argument("--identity", help="Certificate fingerprint from security find-identity")
     parser.add_argument("--device", help="Check this device UDID against the profile")
+    parser.add_argument("--check-release", type=Path, metavar="IPA",
+                        help="Check that a signed archive has the official, unsuffixed play bundle ID")
+    add_bundle_suffix(parser)
     args = parser.parse_args()
-    sign(args.root.resolve(), args.profile.resolve(), args.identity, args.device)
+    if args.check_release:
+        if any((args.root, args.profile, args.identity, args.device, args.bundle_suffix)):
+            parser.error("--check-release does not accept signing or test build options")
+        try:
+            print("Verified release metadata:", check_release_ipa(args.check_release))
+        except (ValueError, OSError, zipfile.BadZipFile, plistlib.InvalidFileException) as exc:
+            parser.exit(1, str(exc) + "\n")
+        return
+    if not all((args.root, args.profile, args.identity)):
+        parser.error("signing requires --root, --profile, and --identity")
+    sign(args.root.resolve(), args.profile.resolve(), args.identity, args.device, bundle_suffix=args.bundle_suffix)
 
 
 if __name__ == "__main__":

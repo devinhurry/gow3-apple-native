@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
@@ -21,7 +22,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 from native_launch import require_arm64, validate_writes
 
 HEADER = struct.Struct("<8sQQQ")
-BUNDLE = "org.gow3pc.ios"
+BUNDLE = "org.gow3apple.ios"
 IPA = "GOW3-CUSA01740.ipa"
 GAME_DATA = ("boot-linked.bin", "content.bin", "patches.bin")
 SHADERS = {"library": "guest.metallib", "meta": "guest.json", "display": "display.metallib",
@@ -107,11 +108,37 @@ def shader_pins(touchnx, profile, shaders):
     return pins
 
 
-def info(part=False, *, play=False):
+def check_bundle_suffix(suffix):
+    if suffix is not None and (suffix == "part" or not re.fullmatch(
+            r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", suffix)):
+        raise ValueError("Use a 1–32 character lowercase bundle suffix (letters, digits, internal hyphens); part is reserved")
+    return suffix
+
+
+def add_bundle_suffix(parser):
+    def suffix_arg(value):
+        try:
+            return check_bundle_suffix(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(str(exc)) from exc
+    parser.add_argument("--bundle-suffix", type=suffix_arg, metavar="SUFFIX",
+                        help="Use an isolated test ID such as org.gow3apple.ios.test")
+
+
+def ipa_name(*, bundle_suffix=None, signed=False):
+    suffix = check_bundle_suffix(bundle_suffix)
+    stem = Path(IPA).stem
+    if suffix:
+        kind = "Device" if signed else "Unsigned"
+        return f"{stem}-Test-{suffix}-{kind}.ipa"
+    return stem + ("-Device" if signed else "") + ".ipa"
+
+
+def info(part=False, *, play=False, bundle_suffix=None):
     scene = {"UISceneConfigurationName": "Main", "UISceneDelegateClassName": "G3Scene"}
-    suffix = ".play" if play else ".part" if part else ""
-    return dict(CFBundleExecutable="GOW3", CFBundleIdentifier=BUNDLE + suffix, CFBundleName="GOW3",
-                CFBundleDisplayName="战神 III 测试" if part and not play else "战神 III",
+    suffix = check_bundle_suffix(bundle_suffix) or ("part" if part and not play else None)
+    return dict(CFBundleExecutable="GOW3", CFBundleIdentifier=BUNDLE + ("." + suffix if suffix else ""), CFBundleName="GOW3",
+                CFBundleDisplayName="战神 III 测试" if suffix else "战神 III",
                 CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
                 CFBundleShortVersionString="0.3.0" if play else "0.1.0", CFBundleVersion="3" if play else "1",
                 CFBundleDevelopmentRegion="zh_CN",
@@ -167,8 +194,8 @@ def check_target(binary):
     check_graphics(binary)
 
 
-def archive(app, release):
-    output = release / IPA
+def archive(app, release, *, bundle_suffix=None):
+    output = release / ipa_name(bundle_suffix=bundle_suffix)
     temporary = app.parent / output.name
     with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as z:
         for path in sorted(app.rglob("*")):
@@ -208,7 +235,10 @@ def main():
     p.add_argument("--jobs", type=int, default=3)
     p.add_argument("--compact", action="store_true",
                    help="Pair the existing compact and full volumes with one IPA and publish both sets")
+    add_bundle_suffix(p)
     args = p.parse_args()
+    if args.compact and args.bundle_suffix:
+        p.error("--compact shares the unsuffixed IPA; use a separate test build without --compact")
     sdk = args.sdk
     root = args.root.resolve()
     work, release = root / "_ios-arm64-build", root / "iOS"
@@ -219,11 +249,15 @@ def main():
     game = root / "GOW3/GOW3"
     profile = args.profile or prepare(root)
     touchnx = args.touchnx.resolve()
-    build_app(resources, profile, work, touchnx, game, release, args.jobs, compact_rom=compact_rom, sdk=sdk)
+    build_app(resources, profile, work, touchnx, game, release, args.jobs,
+              compact_rom=compact_rom, sdk=sdk, bundle_suffix=args.bundle_suffix)
 
 
 def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact_rom=None,
-              sdk="iphoneos", part=None, preview=False, play_deps=None):
+              sdk="iphoneos", part=None, preview=False, play_deps=None, bundle_suffix=None):
+    if compact_rom is not None and bundle_suffix is not None:
+        raise ValueError("Only the unsuffixed build can be shared across compact and full volumes")
+    app_info = info(bool(part), play=bool(play_deps), bundle_suffix=bundle_suffix)
     configure(work)
     if play_deps:
         import play
@@ -250,7 +284,7 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         for name in GAME_DATA:
             shutil.copyfile(profile / name, app / "Game" / name)
         (app / "Game/Pair.plist").write_bytes(plistlib.dumps(pins, fmt=plistlib.FMT_BINARY))
-        (app / "Info.plist").write_bytes(plistlib.dumps(info(bool(part), play=bool(play_deps)), fmt=plistlib.FMT_BINARY))
+        (app / "Info.plist").write_bytes(plistlib.dumps(app_info, fmt=plistlib.FMT_BINARY))
         shutil.copyfile(game / "sce_sys/icon0.png", app / "Icon.png")
         for name in ("Zycore-LICENSE", "Zydis-LICENSE", "bloodborne-recomp-LICENSE", "gow3-LICENSE"):
             shutil.copyfile(resources / "Licenses" / name, app / "Licenses" / name)
@@ -267,7 +301,7 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         if subprocess.run(["codesign", "-d", app / "GOW3"], capture_output=True).returncode == 0:
             subprocess.run(["codesign", "--remove-signature", app / "GOW3"], check=True)
         check_target(app / "GOW3")
-        archive(app, release)
+        archive(app, release, bundle_suffix=bundle_suffix)
     if compact_rom is not None:
         publish_companions(release, compact_rom.parent, work)
     return pins
