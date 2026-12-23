@@ -17,7 +17,7 @@ from pathlib import Path
 import compact
 from aot import HERE, build_objects, configure
 from mobile_profile import prepare
-from native import REPO, atrac_root, compiler, runtime
+from native import REPO, atrac_root, compiler, renderer_objects, renderer_sources, runtime
 
 sys.path.insert(0, str(REPO / "scripts"))
 from native_launch import require_arm64, validate_writes
@@ -159,13 +159,14 @@ def link(sdk, resources, profile, work, touchnx, jobs):
     frameworks = ("Foundation", "UIKit", "Metal", "MetalKit", "GameController", "AudioToolbox", "UniformTypeIdentifiers",
                   "QuartzCore", "CoreGraphics")
     binary = work / sdk / "linked"
-    command = [*compiler(sdk), "-O2", "-fobjc-arc", "-fblocks", "-I" + str(touchnx / "core/resources"),
-               HERE / "App.m", HERE / "Volumes.m", HERE / "Screen.m", HERE / "MetalReplay.m", HERE / "Timeline.m", HERE / "MetalPipelines.m", HERE / "MetalArchive.m", HERE / "Controller.m", *native, *aot,
+    flags = ["-O2", "-fobjc-arc", "-fblocks", "-I" + str(touchnx / "core/resources")]
+    objects = renderer_objects(sdk, work/sdk/"linked-renderer", flags, [HERE/"App.m", *renderer_sources()])
+    command = [*compiler(sdk), "-fobjc-arc", "-fblocks", *objects, *native, *aot,
                *(arg for name in frameworks for arg in ("-framework", name)), "-lcompression", "-lz",
                "-Wl,-dead_strip", "-o", binary]
-    # Changing the volume pair requires new pins but no new executable.
-    inputs = [*native, *aot, *sorted(HERE.glob("*.m")), *sorted(HERE.glob("*.h")), REPO / "src/runtime_pad_types.h",
-              touchnx / "core/resources/dmromfs.h"]
+    # A volume change only affects pins; real transitive headers and compiler
+    # flags were verified when building each input object.
+    inputs = [*native, *aot, *objects]
     key = hashlib.sha256(json.dumps(list(map(str, command))).encode())
     key.update(subprocess.check_output([command[0], "--version"]))
     for path in inputs:

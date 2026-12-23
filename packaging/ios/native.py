@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 
+from compiler_deps import compile_object
 from aot import HERE, SDKS, build_objects, configure, tool
 
 REPO = HERE.parents[1]
@@ -56,6 +57,18 @@ def compiler(sdk):
             "-isysroot", tool(sdk, "--show-sdk-path")]
 
 
+def renderer_sources():
+    # OS adapters (App/TouchPad or tests/ios_play) are appended by the caller.
+    return [HERE / name for name in ("Volumes.m", "Screen.m", "MetalReplay.m",
+            "Timeline.m", "MetalPipelines.m", "MetalArchive.m", "Controller.m")]
+
+
+def renderer_objects(sdk, out, flags, sources):
+    out.mkdir(parents=True, exist_ok=True)
+    return [compile_object([*compiler(sdk), *flags], src, out/(src.name+".o"),
+                           [Path(__file__).resolve()]) for src in sources]
+
+
 def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
     first_battle = bool(sdk == "iphoneos" and playback and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1")
     out = work / sdk / ("play-runtime-first-battle" if first_battle else "play-runtime" if playback else "native")
@@ -97,22 +110,12 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
 
     def compile_one(src):
         obj = out / (("atrac-" if atrac in src.parents else "") + src.name + ".o")
-        if obj.exists() and src.stat().st_mtime_ns < obj.stat().st_mtime_ns:
-            deps = obj.with_suffix(".d")
-            if deps.is_file() and all(Path(p).exists() and Path(p).stat().st_mtime_ns < obj.stat().st_mtime_ns
-                                      for p in deps.read_text().splitlines()):
-                return obj
-        command = [*comp, *flags, "-MMD", "-MF", obj.with_suffix(".mk")]
+        command = [*comp, *flags]
         if src.suffix == ".c":
             command.append("-std=gnu11")
         elif src.suffix in (".cpp", ".mm"):
             command.extend(["-std=c++20", "-fno-exceptions", "-fno-rtti"])
-        subprocess.run([*command, "-c", src, "-o", obj], check=True)
-        import shlex
-        metadata = obj.with_suffix(".mk").read_text().replace("\\\n", " ")
-        dependencies = shlex.split(metadata.split(":", 1)[1])
-        obj.with_suffix(".d").write_text("\n".join(dependencies + [str(Path(__file__).resolve())]))
-        return obj
+        return compile_object(command, src, obj, [Path(__file__).resolve()])
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         objects = list(pool.map(compile_one, sources))

@@ -9,7 +9,7 @@ from supplement import compile_extra
 
 from metal_guard import check_graphics
 from aot import HERE, build_objects, tool
-from native import REPO, compiler, runtime
+from native import REPO, compiler, renderer_objects, renderer_sources, runtime
 
 
 def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
@@ -32,10 +32,11 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
     frameworks += ["UIKit", "UniformTypeIdentifiers"] if device else ["AppKit", "IOKit"]
     binary = work / sdk / ("play-linked" if device else "play-test")
     link_map = binary.with_suffix(".map")
-    sources = [HERE / "Volumes.m", HERE / "Screen.m", HERE / "MetalReplay.m", HERE / "Timeline.m", HERE / "MetalPipelines.m", HERE / "MetalArchive.m", HERE / "Controller.m",
-               *([HERE / "App.m", HERE / "TouchPad.m"] if device else [REPO / "tests/ios_play.m"])]
-    command = [*compiler(sdk), "-O2", "-DGOW3_IOS_PLAY=1", "-fobjc-arc", "-fblocks", "-I" + str(HERE),
-                    "-I" + str(touchnx / "core/resources"), *sources, *native, *aot,
+    sources = [*renderer_sources(), *([HERE / "App.m", HERE / "TouchPad.m"] if device else [REPO / "tests/ios_play.m"])]
+    flags = ["-O2", "-DGOW3_IOS_PLAY=1", "-fobjc-arc", "-fblocks", "-I" + str(HERE),
+             "-I" + str(touchnx / "core/resources")]
+    objects = renderer_objects(sdk, work/sdk/"play-renderer", flags, sources)
+    command = [*compiler(sdk), "-fobjc-arc", "-fblocks", *objects, *native, *aot,
                     *(ff / "lib" / ("lib" + n + ".a")
                                                 for n in ("avcodec", "swscale", "avutil")),
                     *(arg for name in frameworks for arg in ("-framework", name)),
