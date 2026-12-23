@@ -80,3 +80,32 @@ Local evidence folder: `$BASE/mac-full/nxnative-texture-usage-20261223/`.
 The build and replay commands are `build-mac.zsh` and `replay.zsh`.
 Retained per-run `before/after` records are observational environmental
 notes, not proof about the cause of GPU or thermal drift.
+
+### Controlled Metal workload on the Mini
+
+The fixed workload uses the production `g3TextureUsageForSurface` decision.
+The real Metal 4 Apple5 GPU exercised 1280×720 1× and 2×, primary/secondary
+MRT, blended raster + repeated Load/Store, both linear/sRGB directions,
+MSAA resolve, and read-only swizzle using one binary/one offline metallib.
+Validation compared 3,686,400 raw words at 1× and 5,529,600 at 2× with no
+differences. The 2× per-sample pre-resolve comparison included 692,633
+pixels with unequal samples on each of the two attachments. The negative
+control replacing Load with Clear changes the results. The swizzle view
+has exactly its parent's usage minus RenderTarget; the root format/type,
+private storage, parent/subresource and 1×/2× scope are inspected.
+
+Eight warmups and 32 measured submissions per block, API Validation off
+during the timing. Native GPU feedback block medians (milliseconds):
+
+| Order | A1 / A2 | B1 / B2 (chronological B blocks) | B/A |
+| --- | --- | --- | ---: |
+| ABBA | 2.0547 / 2.0464 | 1.7120 / 1.7166 | 0.8360 |
+| BAAB | 2.0464 / 2.0449 | 1.7007 / 1.7241 | 0.8371 |
+
+This is about 16.3% less GPU time on the controlled workload; within-mode
+drift was at most 0.41% (A) and 1.38% (B). This is not game FPS or direct
+hardware bandwidth/compression telemetry. Hardware rationale:
+[Apple texture optimization](https://developer.apple.com/documentation/metal/optimizing-texture-data)
+and [Apple PixelFormatView](https://developer.apple.com/documentation/metal/mtltextureusage/pixelformatview).
+Reproduce using `tests/test_mac_texture_usage_workload.py build/check/bench --require-production-policy --out NEW_LOCAL_DIR`;
+raw fixture and signed-game evidence have separate checksums.
