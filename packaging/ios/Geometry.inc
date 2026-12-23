@@ -250,6 +250,26 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
 }
 #include "BindingPlan.h"
 
+#if TARGET_OS_OSX
+// nxnative ub_snap, limited to small, reflected read-only uniforms. GNM
+// has no CPU dirtiness guarantee, so check every input byte on each hit.
+// Tail padding is immutable and was zeroed by snapshot:bytes: on the miss.
+- (G3Range)uniform:(uintptr_t)address bytes:(NSUInteger)size need:(NSUInteger)need {
+    G3UniformSlot *u=&_uniform.slots[g3UniformIndex(address,need)];
+    if (u->epoch==_uniform.epoch && u->addr==address && u->len==need && u->copy_len==size &&
+        runtime_memory_metal_matches(address,u->copy.contents,size)) {
+        ++_uniform.hits;
+        _uniform.avoided+=need;
+        return u->copy;
+    }
+    ++_uniform.misses;
+    G3Range view=[self snapshot:size==need ? address : 0 bytes:need];
+    if (!view.contents || (size<need && !g3Read(address,view.contents,size))) return (G3Range){0};
+    *u=(G3UniformSlot){address,need,size,_uniform.epoch,view};
+    return view;
+}
+#endif
+
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base
@@ -278,8 +298,18 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     G3Range buffers[12]={};
     unsigned byteCount[12]={};
     NSUInteger minLength[12]={};
+#if TARGET_OS_OSX
+    uint32_t unsafeSlots=0;
+#endif
     for (NSUInteger k=0;k<count;k++) {
         const G3BindingOp *op=ops+k;
+#if TARGET_OS_OSX
+        // Reflection may lose constness for a SPIRV-Cross alias. Never
+        // share its backing across draws unless the compiler confirms it.
+        if (op->used && op->type==MTLBindingTypeBuffer && op->access!=MTLBindingAccessReadOnly &&
+            op->index && op->index<=stage->buffers)
+            unsafeSlots|=1u<<(op->index-1);
+#endif
         if (op->nameKind!=G3BindConstant) continue;
         unsigned i=op->number-stage->base;
         if (i>=stage->buffers) return g3BindError(stage,__LINE__,i);
@@ -310,6 +340,11 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         if (d[1]>>31) return g3BindError(stage,__LINE__,i);
         // The compiled constant alias may be larger than this draw's
         // descriptor. Zero the tail and keep the guest bounds for SSBO reads.
+#if TARGET_OS_OSX
+        if (!(unsafeSlots&(1u<<i)) && MAX(size,minLength[i])<=G3UniformMax) {
+            buffers[i]=[self uniform:address bytes:size need:MAX(size,minLength[i])];
+        } else
+#endif
         if (minLength[i]>size) {
             buffers[i]=[self snapshot:0 bytes:minLength[i]];
             if (!buffers[i].contents || !g3Read(address,buffers[i].contents,size)) return g3BindError(stage,__LINE__,i);
@@ -644,6 +679,9 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     G3Pass *batch=_pass;
     if (!batch) {
         batch=[G3Pass new];
+#if TARGET_OS_OSX
+        g3UniformBegin(&_uniform);
+#endif
         batch->splits=splits;
         batch.objects=[NSMutableArray array];
         batch.set=_replay.residency;

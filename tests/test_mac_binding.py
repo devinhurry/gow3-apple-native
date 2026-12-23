@@ -95,7 +95,7 @@ class MacBindingPlan(unittest.TestCase):
                 self.skipTest(result.stderr.strip() or "Metal 4 GPU unavailable")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             for marker in ("PASS: real Metal 4 reflection", "PASS: live guest data",
-                           "PASS: per-pass Metal argument block lifetime",
+                           "PASS: per-pass Metal argument block lifetime", "PASS: versioned uniform snapshots",
                            "PASS: texture and sampler registration", "PASS: pipeline plan cache",
                            "PASS: inactive alias metadata", "PASS: mapped buffer alias",
                            "PASS: invalid resources rejected"):

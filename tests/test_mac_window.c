@@ -151,11 +151,39 @@ static void real_mapping(void) {
     uint8_t out[128];
     uintptr_t va=(uintptr_t)p+32;
     assert(runtime_memory_metal_snapshot(va,out,sizeof(out)) && out[0]==0x45);
+    /* A cached translation only caches the mapping, not guest contents. */
+    assert(cached(va,sizeof(out),(uint64_t)physical+32)==pool_fd);
+    assert(runtime_memory_metal_matches(va,out,sizeof(out)));
+    assert(runtime_memory_metal_matches(va,(const void *)va,sizeof(out)));
+    out[127]^=0x80;
+    assert(!runtime_memory_metal_matches(va,out,sizeof(out)));
+    out[127]^=0x80;
+    assert(!runtime_memory_metal_matches(0,out,sizeof(out)));
+    assert(!runtime_memory_metal_matches(va,NULL,sizeof(out)));
+    assert(!runtime_memory_metal_matches(va,out,0));
+    assert(!runtime_memory_metal_matches(UINTPTR_MAX-1,out,4));
+    assert(!runtime_memory_metal_matches(va,(const void *)(uintptr_t)(UINTPTR_MAX-1),4));
     ((uint8_t *)a)[32]=0x6b;
+    assert(!runtime_memory_metal_matches(va,out,sizeof(out)));
     assert(runtime_memory_metal_snapshot(va,out,sizeof(out)) && out[0]==0x6b);
+    assert(runtime_memory_metal_matches(va,out,sizeof(out)));
     runtime_disabled_optimizations|=1;
+    write_lock(); write_unlock(); /* Invalidate the prior thread-local entry. */
+    assert(cached(va,sizeof(out),0)<0);
     assert(runtime_memory_metal_snapshot(va,out,sizeof(out)) && out[0]==0x6b);
+    assert(runtime_memory_metal_matches(va,out,sizeof(out)));
+    assert(cached(va,sizeof(out),0)<0); /* Disabled paths do not populate it. */
+    out[127]^=0x80;
+    assert(!runtime_memory_metal_matches(va,out,sizeof(out)));
+    out[127]^=0x80;
     runtime_disabled_optimizations&=~1;
+    assert(runtime_memory_metal_matches(va,out,sizeof(out)));
+    assert(cached(va,sizeof(out),(uint64_t)physical+32)==pool_fd);
+    /* A writer already owns the region lock: take the single-VMA path
+     * without recursively acquiring the lock or using an odd generation. */
+    write_lock();
+    assert(runtime_memory_metal_matches(va,out,sizeof(out)));
+    write_unlock();
     ((uint8_t *)a)[32]=0x45;
     size_t completed=999;
     uint8_t packed[]={1,2,3,4,5,6,7,8,9,10,11,12};
@@ -183,22 +211,39 @@ static void real_mapping(void) {
     assert(resolve((uintptr_t)p+2*PAGE-64,128,(uint64_t)physical+2*PAGE-64)==pool_fd);
     assert(runtime_memory_metal_snapshot((uintptr_t)p+2*PAGE-64,out,sizeof(out)));
     for (size_t i=0;i<128;i++) assert(out[i]==0x77);
+    assert(runtime_memory_metal_matches((uintptr_t)p+2*PAGE-64,out,sizeof(out)));
+    assert(runtime_memory_metal_matches((uintptr_t)p+2*PAGE,out+64,64)); /* read-only is readable */
+    /* A cross-VMA match may be a conservative miss even when both sides
+     * are readable; disabling the cache exercises the single-VMA path. */
+    runtime_disabled_optimizations|=1;
+    assert(!runtime_memory_metal_matches((uintptr_t)p+2*PAGE-64,out,sizeof(out)));
+    assert(runtime_memory_metal_matches((uintptr_t)p+2*PAGE-1,out,1));
+    runtime_disabled_optimizations&=~1;
     assert(!kernel_mprotect((uint8_t *)p+2*PAGE,PAGE,0));
     assert(runtime_memory_metal_snapshot((uintptr_t)p+2*PAGE-64,out,sizeof(out)));
     for (size_t i=0;i<128;i++) assert(out[i]==(i<64 ? 0x77 : 0));
+    /* Snapshot zero-fills protected pages, but matches must not accept them. */
+    assert(!runtime_memory_metal_matches((uintptr_t)p+2*PAGE-64,out,sizeof(out)));
+    assert(!runtime_memory_metal_matches((uintptr_t)p+2*PAGE,out+64,1));
+    assert(runtime_memory_metal_matches((uintptr_t)p+2*PAGE-1,out,1));
     rejected((uintptr_t)p+2*PAGE-64,128);
     assert(!kernel_mprotect((uint8_t *)p+2*PAGE,PAGE,3));
 
     /* Replace the same guest addresses with different backing pages. */
+    assert(runtime_memory_metal_snapshot(va,out,sizeof(out)) && out[0]==0x45);
+    assert(runtime_memory_metal_matches(va,out,sizeof(out)));
     void *again=p;
     assert(!direct_map(&again,4*PAGE,3,MAP_FIXED_FLAG,physical+4*PAGE,0) && again==p);
     assert(resolve((uintptr_t)p+32,128,(uint64_t)physical+4*PAGE+32)==pool_fd);
     assert(resolve((uintptr_t)a+32,128,(uint64_t)physical+32)==pool_fd);
     assert(((uint8_t *)a)[32]==0x45 && ((uint8_t *)p)[32]==0);
+    assert(!runtime_memory_metal_matches(va,out,sizeof(out)));
     assert(runtime_memory_metal_snapshot(va,out,sizeof(out)) && out[0]==0);
+    assert(runtime_memory_metal_matches(va,out,sizeof(out)));
     assert(!direct_unmap(p,4*PAGE));
     memset(out,0xac,sizeof(out));
     assert(!runtime_memory_metal_snapshot(va,out,sizeof(out)));
+    assert(!runtime_memory_metal_matches(va,out,sizeof(out)));
     for (size_t i=0;i<128;i++) assert(out[i]==0xac);
     rejected((uintptr_t)p+32,128);
     assert(!direct_unmap(a,2*PAGE));

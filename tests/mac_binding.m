@@ -5,6 +5,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import "MetalReplay.h"
+#include "UniformSnapshot.h"
 #include <string.h>
 #include "BindingStage.inc"
 #include "VertexInput.h"
@@ -26,6 +27,10 @@ static BOOL g3Read(uintptr_t address,void *out,size_t length) {
         }
     }
     return NO;
+}
+int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t size) {
+    uint8_t bytes[32];
+    return size<=sizeof(bytes) && g3Read(address,bytes,size) && !memcmp(expected,bytes,size);
 }
 static void enc_r_args(id<MTL4RenderCommandEncoder> encoder,MTLRenderStages stage,
                        MTLGPUAddress address,NSUInteger index) {
@@ -59,6 +64,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
 @interface BindingScreen : NSObject {
     NSMapTable *_bindingPlans;
     G3Range _cached[2];
+    G3Uniforms _uniform;
 }
 @property(nonatomic,strong) NSMutableArray *snapshots;
 @property(nonatomic,strong) id<MTLTexture> image, feedbackCopy;
@@ -89,7 +95,7 @@ static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line
 - (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor { (void)descriptor; return _sampler; }
 - (id<MTLTexture>)readableCopy:(id<MTLTexture>)texture { (void)texture; _copies++; return _feedbackCopy; }
 #include "BindingMethod.inc"
-- (void)newPass { memset(_cached,0,sizeof(_cached)); }
+- (void)newPass { g3UniformBegin(&_uniform); memset(_cached,0,sizeof(_cached)); }
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
     return [self bindStage:stage plan:plan table:table objects:objects set:set output:base cached:&_cached[table!=g_vt]];
@@ -256,6 +262,24 @@ int main(int argc,const char *argv[]) {
             CHECK(bound[0][0]!=changedBlock);
             stage.nativePS=NO;
             puts("PASS: per-pass Metal argument block lifetime");
+            [screen newPass];
+            G3Range c1=[screen uniform:0x1000 bytes:8 need:16];
+            G3Range c2=[screen uniform:0x1000 bytes:8 need:16];
+            CHECK(c1.contents && c1.contents==c2.contents && ((uint64_t *)c1.contents)[1]==0);
+            guestA[0]^=1;
+            G3Range c3=[screen uniform:0x1000 bytes:8 need:16];
+            CHECK(c3.contents!=c1.contents && !memcmp(c3.contents,guestA,8));
+            CHECK(memcmp(c1.contents,guestA,8));
+            G3Range c4=[screen uniform:0x1000 bytes:16 need:16];
+            CHECK(c4.contents!=c3.contents && !memcmp(c4.contents,guestA,16));
+            CHECK(g3UniformIndex(0x1000,16)==g3UniformIndex(0x1010,16));
+            G3Range c5=[screen uniform:0x1010 bytes:16 need:16];
+            CHECK(c5.contents!=c4.contents && !memcmp(c5.contents,guestA+16,16));
+            [screen newPass];
+            G3Range c6=[screen uniform:0x1010 bytes:16 need:16];
+            CHECK(c6.contents!=c5.contents);
+            CHECK(![screen uniform:0x1011 bytes:16 need:16].contents);
+            puts("PASS: versioned uniform snapshots");
             puts("PASS: live guest data");
 
             // Inactive aliases still affect constant-buffer order, and a plan
@@ -280,6 +304,13 @@ int main(int argc,const char *argv[]) {
             NSArray *spvPlan=g3BindingStagePlan(@[(id<MTLBinding>)(id)spv]);
             G3Stage mapped=stage; mapped.mapped=YES;
             CHECK([screen bindStage:&mapped plan:spvPlan table:g_vt objects:objects set:(id)residency output:base]);
+            uint64_t writable=bound[0][1],readOnly=bound[0][2];
+            CHECK(writable && readOnly);
+            CHECK([screen bindStage:&mapped plan:spvPlan table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(bound[0][1]!=writable && bound[0][2]==readOnly);
+            guestB[5]^=0x10;
+            CHECK([screen bindStage:&mapped plan:spvPlan table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(bound[0][2]!=readOnly && !memcmp((void *)bound[0][2],guestB,16));
             mapped.mapped=NO;
             CHECK(![screen bindStage:&mapped plan:spvPlan table:g_vt objects:objects set:(id)residency output:base]);
             puts("PASS: mapped buffer alias");

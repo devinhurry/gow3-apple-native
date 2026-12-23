@@ -131,3 +131,8 @@ indices, checks the signed length and applies the signed base vertex
 after both reductions. We deliberately scan each live range. The adjacent
 `ix_range` cache requires NVN dirty stamps for every guest writer, which
 the Mac guest does not provide for uninstrumented CPU stores.
+
+`ub_slot.inc` contains lines 27394 and 27414 of the same `nvn_mtl.m`
+blob. The two lines retain the uniform snapshot table limits and slot
+calculation from `ub_snap`. The GNM adapter defines UBQ_MAX as in
+upstream and compares the current bytes while the guest mapping is held.

@@ -1283,6 +1283,38 @@ int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size) {
     read_unlock();
     return valid;
 }
+
+/* Match only a known-readable guest range while its mapping is pinned. Unlike
+ * snapshot, do not compare zero-filled protected pages: a miss simply makes
+ * the caller take the existing snapshot path. expected is caller-owned memory
+ * and must remain readable for the duration of the comparison. */
+int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t size) {
+    if (!address || !expected || !size || size>UINTPTR_MAX-address ||
+        size>UINTPTR_MAX-(uintptr_t)expected) return 0;
+    int cache=!(__atomic_load_n(&runtime_disabled_optimizations,__ATOMIC_ACQUIRE)&1);
+    uint64_t physical,capacity;
+    int readable=0,match=0;
+    read_lock();
+    if (cache && metal_cache_get(address,size,&physical,&capacity)>=0) {
+        readable=1;
+    } else {
+        uintptr_t end=address+size;
+        size_t i=vma_index(address);
+        if (i<vma_count && address>=vmas[i].start && vmas[i].kind!=KIND_RESERVED &&
+            end<=vmas[i].end && (host_prot(vmas[i].prot)&PROT_READ)) {
+            Vma *v=&vmas[i];
+            capacity=POOL_SIZE+FLEX_SPAN;
+            if (cache && pool_fd>=0 && v->phys<=capacity && v->end-v->start<=capacity-v->phys) {
+                MetalTranslation t={v->start,v->end,v->phys,capacity,pool_fd};
+                metal_cache_put(__atomic_load_n(&table_generation,__ATOMIC_RELAXED),t,address);
+            }
+            readable=1;
+        }
+    }
+    if (readable) match=memcmp((const void *)address,expected,(size_t)size)==0;
+    read_unlock();
+    return match;
+}
 #endif
 
 uint64_t runtime_memory_metal_generation(void) {

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Screen.h"
 #import "MetalReplay.h"
+#if TARGET_OS_OSX
+#include "UniformSnapshot.h"
+#endif
 #import "MetalPipelines.h"
 #import "DrawState.h"
 #import "QueueOrder.h"
@@ -120,6 +123,10 @@ typedef struct {
     G3MetalReplay *_replay;
     G3MetalPipelines *_pipelineCache;
     NSMapTable *_bindingPlans;
+#if TARGET_OS_OSX
+    G3Uniforms _uniform;
+    unsigned _profileJobs;
+#endif
     nvn_hmap _depthStates;
     id<MTL4CommandQueue> _queue;
     id<MTLTexture> _texture;
@@ -1243,7 +1250,15 @@ static int finishGeometry(void *context,int wait) {
         if (ok && wait==G3_SEAL) ok=[screen->_replay submit:NO error:&error];
         else if (ok && wait!=G3_END_PASS) ok=[screen drainFor:reason error:&error];
 #if TARGET_OS_OSX
-        if (ok && (wait==G3_SEAL || wait==G3_QUERY)) [screen->_replay advanceFrame];
+        if (ok && (wait==G3_SEAL || wait==G3_QUERY)) {
+            [screen->_replay advanceFrame];
+            if (screen->_traceFetch && !(++screen->_profileJobs%60)) {
+                G3Uniforms *u=&screen->_uniform;
+                printf("Metal 4 uniform snapshots at %u jobs: %.1f reused, %.1f copied, %.2f MiB avoided per job\n",
+                    screen->_profileJobs,u->hits/60.,u->misses/60.,u->avoided/62914560.);
+                u->hits=u->misses=u->avoided=0;
+            }
+        }
 #endif
         if (!ok) NSLog(@"Metal 4 render pass failed: %@", error);
         return ok;
