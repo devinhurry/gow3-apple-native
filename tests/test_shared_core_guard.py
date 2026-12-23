@@ -53,6 +53,16 @@ class SharedGuard(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "required core object or G3V1"):
             guard.compare(mac,bad,[NAME])
 
+    def test_binary_symbols_do_not_hide_the_linked_object_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            link_map = Path(tmp) / "play.map"
+            link_map.write_bytes("# Object files:\n[  0] linker dummy\n[  1] /tmp/战神/Screen.m.o\n".encode()
+                                 + b"# Sections:\n# Symbols:\n\xda\xf0broken symbol\n")
+            self.assertEqual(guard.read_link_objects(link_map), ["linker dummy", "/tmp/战神/Screen.m.o"])
+            link_map.write_bytes(b"[  1] /tmp/Screen.m.o\n")
+            with self.assertRaisesRegex(ValueError, "no section boundary"):
+                guard.read_link_objects(link_map)
+
     def test_required_fetch_missing_malformed_or_unpaired(self):
         data = package()
         self.assertIn(NAME,guard.verify_g3v1(data,[NAME]))
