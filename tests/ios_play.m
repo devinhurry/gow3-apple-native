@@ -211,6 +211,11 @@ void g3_host_video_closed(void) {
 }
 
 void g3_host_frame(id<MTLTexture> image,int rendered) {
+    // Volatile benchmark evidence only. Emit after the bounded run, not
+    // during timing. The ring covers the whole selected 720-output window.
+    enum { PaceSamples=2048 };
+    static struct { unsigned frame; uint64_t ns; bool fresh, pixelChanged; } pace[PaceSamples];
+    static uint64_t precedingOutput;
     if (rendered) ++gameFrames;
     ++frames;
     static unsigned duration;
@@ -236,16 +241,27 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
             g3_set_pad(buttons,lx,ly,rx,ry);
         }
     } else if (duration && !--duration) g3_set_pad(0,128,128,128,128);
+    uint64_t changedBefore=changed;
     if (benchmark) compareOutput(image,rendered);
     uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    if (benchmark) {
+        if (precedingOutput) {
+            pace[frames%PaceSamples] = (__typeof__(pace[0])){
+                frames,now-precedingOutput,rendered!=0,changed!=changedBefore};
+        }
+        precedingOutput=now;
+    }
     if (!last || (benchmark ? frames%60==0 : now-last>=5000000000ull)) {
         uint64_t flips = gameFrames;
         if (last) printf("Host frame %u: rendered %.2f FPS, Metal output %.2f/s, generated 0\n",
                          frames,(flips-previousFlips)*1e9/(now-last),(frames-previous)*1e9/(now-last));
-        if (last && benchmark)
+        if (last && benchmark) {
             printf("Mac pixel check at %u: %llu different, %u outputs, %.3f FPS distinct, %.3f ms readback per output\n",
                 frames,changed-previousChanged,frames-previous,(changed-previousChanged)*1e9/(now-last),
                 compareNS/(1e6*(frames-previous)));
+            printf("Mac raw outputs at %u: %llu new, %u total, %llu ns, 0 generated\n",
+                frames,(unsigned long long)(flips-previousFlips),frames-previous,(unsigned long long)(now-last));
+        }
         previousChanged=changed;
         compareNS=0;
         last=now; previous=frames; previousFlips=flips;
@@ -253,6 +269,15 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
     if ((!interactive && !benchmark && (frames==1 || frames==stopAfter || (interval && !(frames%interval)))) || !unlink("snapshot"))
         snapshot(image);
     if ((stopAfter && frames>=stopAfter) || !unlink("finish")) {
+        if (benchmark && !finished) {
+            unsigned first=frames>=PaceSamples ? frames-PaceSamples+1 : 2;
+            for (unsigned i=first;i<=frames;++i) {
+                const __typeof__(pace[0]) sample=pace[i%PaceSamples];
+                if (sample.frame==i)
+                    printf("Mac exact output %u: %llu ns, drawn=%u, changed=%u, generated=0\n",
+                           i,(unsigned long long)sample.ns,(unsigned)sample.fresh,(unsigned)sample.pixelChanged);
+            }
+        }
         finished=true;
         gow3_ios_post_stop("End of bounded run");
     }

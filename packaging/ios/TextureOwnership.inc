@@ -4,13 +4,10 @@
 - (void)invalidateColorResolveAt:(uintptr_t)address {
     NSNumber *key=@(address);
     [_resolved removeObjectForKey:key];
-#if TARGET_OS_OSX
     [_resolvedSources removeObjectForKey:key];
     [_resolvedEpochs removeObjectForKey:key];
-#endif
 }
 
-#if TARGET_OS_OSX
 - (BOOL)installAdaptiveSurface:(id<MTLTexture>)texture address:(uintptr_t)address bytes:(NSUInteger)extent
                        upgradeable:(BOOL)upgradeable {
     if (!texture || (!G3_SURFACE_GET(address) && G3_SURFACE_COUNT>=96)) return NO;
@@ -24,7 +21,6 @@
     [self invalidateColorResolveAt:address];
     return YES;
 }
-#endif
 
 // Store completion is independent of the optional view-upgrade feature.
 // A video slot has its own lifetime and does not own a guest surface entry.
@@ -43,7 +39,6 @@
     return entry && g3TextureRoot(entry)==g3TextureRoot(source) &&
         [_replay validTextureTarget:address owner:g3TextureContent(source)];
 }
-#if TARGET_OS_OSX
 - (BOOL)validColorResolve:(NSNumber *)key source:(id<MTLTexture>)source {
     if (_textureUsageMode!=G3TextureAdaptive || !g3TextureContent(source)) return YES;
     G3TextureContent *content=g3TextureContent(source);
@@ -133,13 +128,11 @@
         self->_textureUpgradeBytes+=root.width*root.height*4; // production root is one 2D plane
     });
 }
-#endif
 
 - (id<MTLTexture>)colorView:(id<MTLTexture>)texture address:(uintptr_t)address
                     format:(MTLPixelFormat)format swizzle:(BOOL)swizzle {
     if (!texture) return nil;
     if (![self validColorSource:texture address:address]) return nil;
-#if TARGET_OS_OSX
     if (_textureUsageMode==G3TextureAdaptive && g3TextureContent(texture)) {
         id<MTLTexture> root=g3TextureRoot(texture);
         if (tex_need_pfv(root.pixelFormat,format) && !(root.usage&MTLTextureUsagePixelFormatView)) {
@@ -148,7 +141,6 @@
             return view;
         }
     }
-#endif
     return swizzle ? g3BGR(texture,format) : texture.pixelFormat==format ? texture :
         [texture newTextureViewWithPixelFormat:format];
 }
@@ -170,9 +162,7 @@
     if (_singleSample && [_twoSampleSurfaces containsObject:@(draw->address)]!=(guest==2)) target=nil;
     if (target.width == draw->width && target.height == draw->height &&
         target.pixelFormat == format && target.sampleCount == samples) {
-#if TARGET_OS_OSX
         if (_traceFetch) ++_textureReused;
-#endif
         if (draw->depth_samples) _stencilAddresses[@(draw->address)] = @(draw->stencil_address);
         return target;
     }
@@ -191,30 +181,24 @@
     }
     NSUInteger extent;
     if (!g3TextureSurfaceBytes(draw->width,draw->height,guest,&extent)) return nil;
-#if TARGET_OS_OSX
     desc.usage=g3TextureUsageForSurface(_textureUsageMode,_textureApple5,desc,draw->depth_samples!=0);
-#endif
     target = [_device newTextureWithDescriptor:desc];
     if (target) {
-#if TARGET_OS_OSX
         BOOL minimal=!(target.usage&MTLTextureUsagePixelFormatView);
         if (_textureUsageMode==G3TextureAdaptive) {
             if (![self installAdaptiveSurface:target address:draw->address bytes:extent upgradeable:minimal])
                 return nil;
         } else
-#endif
         {
             if (![_replay registerTextureTarget:draw->address bytes:extent owner:nil]) return nil;
             G3_SURFACE_PUT(draw->address,target);
             [self invalidateColorResolveAt:draw->address];
         }
-#if TARGET_OS_OSX
         if (_traceFetch || _textureUsageTrace) { ++_textureAllocated; _textureMinimal+=minimal; }
         if (_textureUsageTrace && _textureAllocated<=192)
             printf("G3 texuse alloc %lux%lu format=%lu usage=%lu storage=%lu samples=%lu parent=%d minimal=%d\n",
                    target.width,target.height,(NSUInteger)target.pixelFormat,(NSUInteger)target.usage,
                    (NSUInteger)target.storageMode,target.sampleCount,target.parentTexture!=nil,minimal);
-#endif
         if (_singleSample) {
             if (guest==2) [_twoSampleSurfaces addObject:@(draw->address)];
             else [_twoSampleSurfaces removeObject:@(draw->address)];

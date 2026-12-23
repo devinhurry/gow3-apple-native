@@ -17,7 +17,6 @@ typedef NS_ENUM(unsigned,G3Reason) {
     G3PassCount
 };
 
-#if TARGET_OS_OSX
 typedef struct { uint64_t lo,hi,map,content,lastWrite; } G3TextureTargetStamp;
 // Optional texture workload trace. Payloads do not leave the runtime, only
 // ordered descriptor/input summaries, never a claim of identical texture bytes.
@@ -30,19 +29,12 @@ void g3TextureProbeEnd(id encoder,G3Reason reason,unsigned draws,BOOL discardDep
 void g3ProfileStart(id encoder,char kind,MTL4RenderPassDescriptor *desc);
 void g3ProfileProgram(id encoder,const char *op,uint64_t program,unsigned w,unsigned h,unsigned z);
 void g3ProfileEnd(id encoder,unsigned draws,char kind);
-#else
-#define g3ProfileStart(...) ((void)0)
-#define g3ProfileProgram(...) ((void)0)
-#define g3ProfileEnd(...) ((void)0)
-#endif
 @interface G3MetalReplay : NSObject
 #ifdef G3_IOS_FIRST_BATTLE
 - (void)markBattleCalibrationDraw:(BOOL)d2;
 #endif
-#if TARGET_OS_OSX
 // Before begin, only on the main serial PM4 producer.
 - (BOOL)enableRecording;
-#endif
 @property(nonatomic,readonly) id<MTL4CommandBuffer> commands;
 @property(nonatomic,readonly) id<MTLResidencySet> residency;
 @property(nonatomic,readonly) id<MTL4ArgumentTable> vertex, fragment;
@@ -68,7 +60,6 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 - (BOOL)registerTextureTarget:(uintptr_t)address bytes:(NSUInteger)bytes owner:(id)owner;
 - (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner;
 - (void)storedTextureTarget:(uintptr_t)address owner:(id)owner;
-#if TARGET_OS_OSX
 - (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address;
 - (void)advanceFrame;
 - (G3Range)zeroVertexRange:(NSUInteger)bytes;
@@ -79,7 +70,6 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 - (BOOL)cutAfterEncoder;
 - (unsigned)splitThreshold:(unsigned)draws splits:(unsigned)splits;
 - (BOOL)mirrorExposure:(id<MTLTexture>)source address:(uintptr_t)address;
-#endif
 - (id<MTLTexture>)sampled:(NSData *)key;
 - (id<MTLTexture>)sampled:(NSData *)key wasTracked:(BOOL *)tracked;
 - (BOOL)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes

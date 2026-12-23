@@ -8,6 +8,7 @@
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
 #include "MobileEnv.h"
+#include "RenderOptions.h"
 #include "NxTiming.h"
 #import "MetalReplay.h"
 #import "PostArguments.h"
@@ -169,7 +170,6 @@ typedef struct {
     nvn_hmap _drawPipelines, _programs, _postPipelines;
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
-#if TARGET_OS_OSX
     G3TextureUsageMode _textureUsageMode;
     BOOL _textureApple5, _textureUsageTrace;
     uint64_t _textureAllocated, _textureMinimal, _textureReused, _textureUpgrades,
@@ -177,7 +177,6 @@ typedef struct {
     NSUInteger _texturePeakAllocated;
     NSMapTable<NSNumber *,id<MTLTexture>> *_resolvedSources;
     NSMutableDictionary<NSNumber *,NSNumber *> *_resolvedEpochs;
-#endif
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *_resolved;
     id<MTLTexture> _video;
 #if TARGET_OS_OSX
@@ -196,7 +195,7 @@ typedef struct {
 #endif
     id<MTLTexture> _targets[16];
     _Atomic(unsigned) _texturedSlots, _renderedSlots;
-#if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
+#ifdef GOW3_IOS_PLAY
     _Atomic(uint64_t) _renderedFrames, _videoOutSize;
 #endif
 #if TARGET_OS_IOS
@@ -554,8 +553,8 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     }
     [commands endCommandBuffer];
     if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,(id)exponent ?: output] error:error]) return G3_FLIP_FAILED;
-#if TARGET_OS_OSX
-    // Copy and pacing overlap. A delayed GPU has already used this budget.
+    // Copy and pacing overlap only when the sink supports delaying publication.
+    // A delayed GPU has already used this budget.
     // No queue or display monitor is held while waiting for the target.
     while (deadline) {
         uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
@@ -564,6 +563,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         struct timespec rest={(time_t)(ns/1000000000u),(long)(ns%1000000000u)};
         if (!nanosleep(&rest,NULL)) break;
     }
+#if TARGET_OS_OSX
     if (_displayRing) [_displayRing publishOn:_queue];
 #endif
     [_replay profileFrame];
@@ -573,21 +573,20 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     // The VideoOut copy has completed. MTKView redraws/presentation callbacks
     // never reach this counter; a repeat flip without a game draw costs zero.
     BOOL rendered=g3TakeRenderedSlot(&_renderedSlots,index);
-#if TARGET_OS_OSX
-    extern void g3_host_frame(id<MTLTexture>,int);
-    g3_host_frame(output,rendered);
-#else
     if (rendered) {
         // The copied VideoOut surface is checked against the source target
         // dimensions above; never report the view's drawable or a blank flip.
         uint64_t size=g3VideoOutSize((uint32_t)target.width,(uint32_t)target.height);
         atomic_store_explicit(&_videoOutSize,size,memory_order_relaxed);
         atomic_fetch_add_explicit(&_renderedFrames,1,memory_order_release);
-#if defined(G3_IOS_FIRST_BATTLE)
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
         g3PhaseRendered();
 #endif
     }
-#ifdef G3_IOS_FIRST_BATTLE
+#if TARGET_OS_OSX
+    extern void g3_host_frame(id<MTLTexture>,int);
+    g3_host_frame(output,rendered);
+#elif defined(G3_IOS_FIRST_BATTLE)
     if (!(++_testReadbackOutputs%60)) {
         g3_mobile_log("first-battle-videoout-readback outputs=%u clear_count=%u copy_count=%u textured_draw_count=%u clear_ns=%llu copy_ns=%llu textured_draw_ns=%llu",
             _testReadbackOutputs,_testReadbackCount[0],_testReadbackCount[1],_testReadbackCount[2],
@@ -596,7 +595,6 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         memset(_testReadbackNs,0,sizeof(_testReadbackNs));
     }
     g3FirstBattleDidFlip(rendered,(unsigned)target.width,(unsigned)target.height);
-#endif
 #endif
 #endif
     if (callback) dispatch_async(dispatch_get_main_queue(),^{ callback(textured); });
@@ -1065,9 +1063,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     if (!_pass && !_pendingDepth && _replay.shouldSubmit &&
         ![_replay submit:NO reason:G3Capacity error:error]) return NO;
     if (![_replay begin:error]) return NO;
-#if TARGET_OS_OSX
     if (_textureUsageMode!=G3TextureAdaptive || draw->cs)
-#endif
         [self invalidateColorResolveAt:draw->address];
     if (draw->depth_sync) {
         id<MTLTexture> z=G3_SURFACE_GET(draw->address);
@@ -1133,9 +1129,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     id<MTLSamplerState> sampler = nil;
     unsigned textures=0,samplers=0;
     if (draw->second) {
-#if TARGET_OS_OSX
         if (_textureUsageMode!=G3TextureAdaptive)
-#endif
             [self invalidateColorResolveAt:draw->second];
         G3Draw attachment = *draw;
         attachment.address = draw->second;
@@ -1325,9 +1319,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
         // Land the result before the following ordered EOP becomes visible.
         BOOL staged=NO;
-#if TARGET_OS_OSX
         staged=!_strictWaits && [_replay mirrorExposure:target address:draw->address];
-#endif
         if (!staged) {
             if (![self drainFor:G3Exposure error:error]) return NO;
             uint32_t pixel;
@@ -1481,14 +1473,10 @@ static int queryGuest(void *context,uintptr_t address,int predicate) {
         G3Screen *screen=(__bridge G3Screen *)context;
         G3MetalReplay *replay=screen->_replay;
         if (predicate) {
-#if TARGET_OS_OSX
             BOOL seal=NO;
             NSError *error=nil;
             if (![replay waitPredicate:address needsSeal:&seal error:&error]) return 0;
             if (!seal) return 1;
-#else
-            if (![replay pendingVisibility:address]) return 1;
-#endif
             return finishGeometry(context,G3_PREDICATE);
         }
         NSError *error=nil;
@@ -1522,9 +1510,7 @@ static int releaseGuest(void *context,G3Release event) {
             return ok;
         };
         BOOL deferred=timestamp;
-#if TARGET_OS_OSX
         if (!event.interrupt && !screen->_strictWaits) deferred=YES;
-#endif
         if ([replay afterGPU:publish defer:deferred reason:reason write:event.address
               bytes:!event.source ? 0 : event.source==1 ? 4 : 8 error:&error]) return 1;
         g3_pending_label(event.address,event.value,event.source,0);
@@ -1548,7 +1534,12 @@ static int dmaGuest(void *context,G3Dma transfer) {
 }
 
 - (G3Display)display {
-    G3Display result = {(__bridge void *)self, 1280, 720, resizeOutput, registerTargets, drawGuest, flip, 0, finishGeometry, releaseGuest, dmaGuest, queryGuest};
+    G3Display result={.context=(__bridge void *)self,.width=1280,.height=720,
+        .resize=resizeOutput,.targets=registerTargets,.drawGuest=drawGuest,.flip=flip,
+        .flush=finishGeometry,.release=releaseGuest,.dma=dmaGuest,.query=queryGuest};
+#if TARGET_OS_OSX
+    result.delayedCopyPublication=_displayRing!=nil;
+#endif
     return result;
 }
 
@@ -1616,34 +1607,26 @@ static int dmaGuest(void *context,G3Dma transfer) {
         NSLog(@"Metal 4: separate presentation queue with three VideoOut surfaces");
     }
 #endif
-#if TARGET_OS_IOS
-    _strictWaits=g3_mobile_env_flag("G3_STRICT_WAITS");
-    _traceFetch=g3_mobile_env_flag("G3_METAL_STATS");
-#else
-    _strictWaits=getenv("G3_STRICT_WAITS")!=NULL;
-    _traceFetch=getenv("G3_METAL_STATS")!=NULL;
     _textureApple5=[_device supportsFamily:MTLGPUFamilyApple5];
     _textureUsageTrace=getenv("G3_TEXTURE_USAGE_TRACE")!=NULL;
     const char *requestedTextureUsage=getenv("G3_TEXTURE_USAGE"), *textureReason;
     _textureUsageMode=g3TextureUsageModeFor(requestedTextureUsage,_textureApple5,&textureReason);
     printf("G3 texuse mode requested=%s actual=%s reason=%s apple5=%d\n",
         requestedTextureUsage ?: "legacy",g3TextureUsageName(_textureUsageMode),textureReason,_textureApple5);
-#endif
-    // Feature selection reflects the device budget, never the OS name.
-    // Keep uniform A/B independent: constrained devices need explicit opt-in
-    // until the extra CPU copies have a verified net benefit on that device.
     const uint64_t workingSet=_device.recommendedMaxWorkingSetSize;
-    const char *uniformEnv=getenv("G3_UNIFORM_SNAPSHOTS");
-    _useUniformSnapshots=uniformEnv ? !strcmp(uniformEnv,"1") : workingSet>=12ull*1024*1024*1024;
+    const G3RenderOptions options=g3ReadRenderOptions(workingSet);
+    _strictWaits=options.strictWaits;
+    _traceFetch=options.profile;
+    _useUniformSnapshots=options.uniformSnapshots;
+    const char *uniformSource=options.uniformRequested ? "request" : "device-budget";
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
-    if (_testUniformSnapshots) _useUniformSnapshots=YES;
+    if (_testUniformSnapshots) {
+        _useUniformSnapshots=YES;
+        uniformSource="b15-control";
+    }
 #endif
     printf("G3 shared config uniform=%d working_set=%llu uniform_source=%s\n",
-           _useUniformSnapshots,(unsigned long long)workingSet,uniformEnv ? "request" :
-#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
-           _testUniformSnapshots ? "b15-control" :
-#endif
-           "device-budget");
+           _useUniformSnapshots,(unsigned long long)workingSet,uniformSource);
     // nxnative dbnd_hw. The fixed-function test is unavailable before Apple10.
     _boundsSupported=[_device supportsFamily:MTLGPUFamilyApple10];
     _replay.onFailure=^(NSError *failure) {
@@ -1707,12 +1690,10 @@ static int dmaGuest(void *context,G3Dma transfer) {
     nvn_hm_init(&_drawPipelines,sizeof(G3PipelineKey));
     g3SurfaceMapReset(&_surfaceMap);
     _resolved = [NSMutableDictionary dictionary];
-#if TARGET_OS_OSX
     if (_textureUsageMode==G3TextureAdaptive) {
         _resolvedSources=[NSMapTable strongToWeakObjectsMapTable];
         _resolvedEpochs=[NSMutableDictionary dictionary];
     }
-#endif
     _stencilAddresses = [NSMutableDictionary dictionary];
     MTL4ComputePipelineDescriptor *compute = [MTL4ComputePipelineDescriptor new];
 #if TARGET_OS_OSX && defined(GOW3_IOS_PLAY)

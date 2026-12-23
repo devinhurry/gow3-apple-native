@@ -298,10 +298,7 @@ static void scanout_frame(void *opaque) {
                         atomic_load(&interval)*1000000000ull/60);
     // A ring slot can receive the GPU copy before the target refresh.
     // The consumer must not see that slot or a flip event until the beat.
-    uint64_t deadline=0;
-#if TARGET_OS_OSX
-    if (ns && !display.preview) deadline=beat.target;
-#endif
+    uint64_t deadline=ns && !display.preview && display.delayedCopyPublication ? beat.target : 0;
     if (ns && !deadline) {
         struct timespec period={0,(long)ns};
         nanosleep(&period,NULL);

@@ -70,6 +70,9 @@ typedef struct {
     int (*release)(void *context,G3Release event);
     int (*dma)(void *context,G3Dma transfer);
     int (*query)(void *context,uintptr_t address,int predicate);
+    // This sink copies to unpublished storage. Single-image sinks must
+    // wait before their copy to preserve visibility across redraws.
+    int delayedCopyPublication;
 } G3Display;
 
 /* The native runtime owns a process-wide guest registry. Start once on a

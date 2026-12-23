@@ -74,13 +74,14 @@ static int run(BOOL recording) {
 @implementation RetireProbe
 @end
 
-// No feedback is delivered to Timeline in these cases: only real queue
-// signals may retire a flight. Gate 2 keeps later GPU work in flight.
+// Gate 2 keeps later GPU work in flight. Except in mode 5, no successful
+// feedback is delivered: only the real queue signal may retire a flight.
 static int timelineCase(id<MTLDevice> d, unsigned mode) {
     NSError *error=nil;
     G3Timeline *t=[[G3Timeline alloc] initWithDevice:d capacity:4];
     id<MTL4CommandQueue> q=[d newMTL4CommandQueue];
     id<MTLSharedEvent> gate=[d newSharedEvent];
+    id<MTLSharedEvent> completion=mode==5 ? [d newSharedEvent] : t.signal;
     id<MTLResidencySet> residency=[d newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
     id<MTLBuffer> src=[d newBufferWithLength:256 options:MTLResourceStorageModeShared];
     id<MTLBuffer> dst=[d newBufferWithLength:256 options:MTLResourceStorageModeShared];
@@ -91,7 +92,7 @@ static int timelineCase(id<MTLDevice> d, unsigned mode) {
     __weak NSObject *weak[2];
 #define TCHECK(expr) do { if (!(expr)) { gate.signaledValue=2; dispatch_semaphore_signal(resume); \
     fprintf(stderr,"FAIL mode=%u line=%d: %s\n",mode,__LINE__,#expr); return 1; } } while (0)
-    TCHECK(t && q && gate && residency && src && dst && a[0] && a[1] && cb[0] && cb[1]);
+    TCHECK(t && q && gate && completion && residency && src && dst && a[0] && a[1] && cb[0] && cb[1]);
     ((uint32_t *)src.contents)[0]=0xabc001; ((uint32_t *)src.contents)[1]=0xabc002;
     memset(dst.contents,0,256);
     [residency addAllocation:src]; [residency addAllocation:dst]; [residency commit];
@@ -120,15 +121,22 @@ static int timelineCase(id<MTLDevice> d, unsigned mode) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC),dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),^{
         gate.signaledValue=2; dispatch_semaphore_signal(resume);
     });
-    [q waitForEvent:gate value:1]; [q commit:&cb[0] count:1]; [q signalEvent:t.signal value:1];
-    [q waitForEvent:gate value:2]; [q commit:&cb[1] count:1]; [q signalEvent:t.signal value:2];
+    [q waitForEvent:gate value:1]; [q commit:&cb[0] count:1]; [q signalEvent:completion value:1];
+    [q waitForEvent:gate value:2]; [q commit:&cb[1] count:1]; [q signalEvent:completion value:2];
     TCHECK(weak[0] && weak[1] && !atomic_load(&p->retired[0]) && !atomic_load(&p->retired[1]));
     NSError *failure=[NSError errorWithDomain:@"retirement test" code:1 userInfo:nil];
-    if (mode==2) {
-        [t feedback:1 error:failure]; // failure does not prove the GPU finished
+    if (mode==2 || mode==5) {
+        if (mode==2) [t feedback:1 error:failure]; // no proof that GPU finished
+        else [t fail:failure];
         TCHECK(t.failed && !atomic_load(&p->retired[0]) && !atomic_load(&p->retired[1]));
     }
     gate.signaledValue=1;
+    if (mode==5) {
+        // Forward a successful completion only after an independent real GPU
+        // marker; Timeline's own signal deliberately remains unsignalled.
+        TCHECK([completion waitUntilSignaledValue:1 timeoutMS:2000] && !t.signal.signaledValue);
+        [t feedback:1 error:nil];
+    }
     if (mode==3) {
         TCHECK(!dispatch_semaphore_wait(entered,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
         [t fail:failure];
@@ -136,16 +144,20 @@ static int timelineCase(id<MTLDevice> d, unsigned mode) {
         dispatch_semaphore_signal(resume);
     }
     for (unsigned n=0;n<2000;n++) {
-        if (atomic_load(&p->retired[0]) && ((mode>=1 && mode<=3) ? t.failed : t.done>=1)) break;
+        if (atomic_load(&p->retired[0]) && ((mode==1 || mode==2 || mode==3 || mode==5) ? t.failed : t.done>=1)) break;
         usleep(1000);
     }
     TCHECK(atomic_load(&p->retired[0])==1 && !atomic_load(&p->retired[1]) && weak[1]);
     TCHECK(((uint32_t *)dst.contents)[0]==0xabc001 && ((uint32_t *)dst.contents)[1]==0);
-    TCHECK((mode>=1 && mode<=3) ? t.failed && t.done==0 : !t.failed && t.done==1);
+    TCHECK((mode==1 || mode==2 || mode==3 || mode==5) ? t.failed && t.done==0 : !t.failed && t.done==1);
     TCHECK(atomic_load(&p->guest[0])==(mode==1 || mode==3 || mode==4) && !atomic_load(&p->guest[1]));
     if (mode) [t feedback:1 error:failure]; // late and duplicate errors cannot retire twice
     if (mode==4) TCHECK(t.failed && t.done==1);
     gate.signaledValue=2;
+    if (mode==5) {
+        TCHECK([completion waitUntilSignaledValue:2 timeoutMS:2000] && !t.signal.signaledValue);
+        [t feedback:2 error:nil];
+    }
     for (unsigned n=0;n<2000 && !atomic_load(&p->retired[1]);n++) usleep(1000);
     TCHECK(atomic_load(&p->retired[0])==1 && atomic_load(&p->retired[1])==1);
     TCHECK(((uint32_t *)dst.contents)[1]==0xabc002 && !atomic_load(&p->guest[1]));
@@ -169,7 +181,7 @@ int main(int argc,const char **argv) { @autoreleasepool {
     (void)argc; (void)argv;
     id<MTLDevice> device=MTLCreateSystemDefaultDevice();
     if (![device supportsFamily:MTLGPUFamilyMetal4]) return 77;
-    for (unsigned mode=0;mode<5;mode++) if (timelineCase(device,mode)) return 1;
+    for (unsigned mode=0;mode<6;mode++) if (timelineCase(device,mode)) return 1;
     return 0;
 #else
     return argc==2 ? run(atoi(argv[1])!=0) : 2;

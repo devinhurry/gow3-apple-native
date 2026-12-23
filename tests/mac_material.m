@@ -7,6 +7,7 @@
 #import "MetalReplay.h"
 #include "PerfPhases.h"
 #import "MaterialCache.h"
+#include "PerfPhases.h"
 #import "SurfaceMap.h"
 #import "Texture.h"
 #import "TileLayout.h"

@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -108,6 +109,98 @@ def expected_frames(anchor):
     first = ((start + 118) // 60) * 60
     return set(range(first, end + 1, 60))
 
+
+RAW_OUTPUTS = re.compile(r"^Mac raw outputs at (\d+): (\d+) new, (\d+) total, (\d+) ns, (\d+) generated$")
+
+EXACT_OUTPUT = re.compile(r"^Mac exact output (\d+): (\d+) ns, drawn=([01]), changed=([01]), generated=(\d+)$")
+
+
+def exact_720_intervals(lines, first, last, raw):
+    rows, duplicate = {}, False
+    for line in lines:
+        m = EXACT_OUTPUT.fullmatch(line.rstrip())
+        if not m:
+            continue
+        frame, duration, drawn, changed, generated = map(int,m.groups())
+        if first <= frame <= last:
+            if frame in rows:
+                duplicate=True
+            rows[frame]=duration,drawn,changed,generated
+    if duplicate or rows.keys()!=set(range(first,last+1)) or any(not x[0] or x[3] for x in rows.values()):
+        return {"complete": False, "reason": "missing, repeated or malformed per-output records"}
+    seq=[rows[n] for n in range(first,last+1)]
+    if [sum(x[k] for x in seq) for k in range(3)]!=raw:
+        return {"complete": False, "reason": "per-output and block records disagree"}
+    # Between new production flags, include any repetitions; the first frame
+    # cannot prove its preceding fresh event if it starts after a repetition.
+    draw_times = []
+    pending = 0
+    seen = False
+    for ns,drawn,_,_ in seq:
+        pending+=ns
+        if drawn:
+            if seen:
+                draw_times.append(pending)
+            pending=0
+            seen=True
+    order=sorted(draw_times)
+    pct=lambda p: round(order[max(1, math.ceil(p*len(order)))-1]/1e6,3)
+    windows=[seq[i:i+60] for i in range(len(seq)-59)]
+    return {"complete": bool(order), "new_draw_intervals":len(order),
+            "new_draw_p50_ms":pct(.50) if order else None,
+            "new_draw_p95_ms":pct(.95) if order else None,
+            "new_draw_p99_ms":pct(.99) if order else None,
+            "longest_new_draw_ms":round(max(order)/1e6,3) if order else None,
+            "fraction_above_60fps_budget":round(sum(n*60>1_000_000_000 for n in order)/len(order),5) if order else None,
+            "worst_sliding_60_output_new_draws_per_second":round(min(sum(x[1] for x in w)*1e9/sum(x[0] for x in w) for w in windows),3),
+            "note":"new-draw intervals on the existing VideoOut producer, not physical presented frames"}
+
+
+def raw_720_receipt(lines, anchor):
+    """Separate exact rendered increments from changed pixels or drawable callbacks."""
+    lines=list(lines)
+    historical = sorted(expected_frames(anchor)) if anchor is not None else []
+    frames = [*historical, historical[-1] + 60] if len(historical) == 11 else []
+    rows, differences, duplicate = {}, {}, set()
+    for line in lines:
+        m = RAW_OUTPUTS.fullmatch(line.rstrip())
+        if m:
+            n, fresh, total, ns, generated = map(int, m.groups())
+            if n in frames:
+                if n in rows:
+                    duplicate.add(n)
+                rows[n] = fresh, total, ns, generated
+        m = PIXEL.search(line)
+        if m:
+            n, different, count = map(int, m.groups()[:3])
+            if n in frames:
+                if n in differences:
+                    duplicate.add(n)
+                differences[n] = (different,count)
+    notes = []
+    if len(frames) != 12 or any(n not in rows for n in frames):
+        notes.append("raw Metal/new-draw interval missing")
+    if any(n not in differences for n in frames):
+        notes.append("pixel interval missing")
+    if duplicate:
+        notes.append("duplicate source records")
+    if any(total != 60 or fresh > total or ns <= 0 or generated for fresh,total,ns,generated in rows.values()):
+        notes.append("invalid counts or generated frames")
+    if any(count != 60 or different > count for different,count in differences.values()):
+        notes.append("invalid pixel counts")
+    if notes:
+        return {"complete": False, "frames": frames, "rejections": notes}
+    fresh = sum(j[0] for j in rows.values())
+    elapsed = sum(j[2] for j in rows.values())
+    different = sum(j[0] for j in differences.values())
+    rates = [j[0]*1e9/j[2] for j in rows.values()]
+    return {"complete": True, "frames": frames, "raw_new_game_draws": fresh, "metal_outputs":720,
+            "generated":0, "pixel_changes":different, "elapsed_seconds":elapsed/1e9,
+            "new_draws_per_second":round(fresh*1e9/elapsed,3),
+            "slowest_60_output_new_draws_per_second":round(min(rates),3),
+            "pixel_changes_per_second":round(different*1e9/elapsed,3),
+            "precise_intervals":exact_720_intervals(lines,frames[0]-59,frames[-1],[elapsed,fresh,different]),
+            "note":"guest novel-render flags and image comparisons; not physical presentation"}
 
 def wait_statistics(records, expected):
     """Average only observed intervals; missing items in an observed line are zero."""
@@ -351,6 +444,7 @@ def summarize(lines, anchor=None):
                             "readback_and_compare_ms_per_output": round(pixel_readback_ms / pixel_outputs, 3) if pixel_outputs else None,
                             "note": "pixel differences are not game-draw FPS; comparison overhead is included in the measured run"},
             "display": presentation_statistics(lines, expected),
+            "raw_720": raw_720_receipt(lines,anchor),
             "replay": {"gpu_feedback_ms_per_output": mean(x[0] for x in replay),
                        "worker_wait_ms_per_output": mean(x[1] for x in replay),
                        "passes_per_output": mean(x[2] for x in replay),

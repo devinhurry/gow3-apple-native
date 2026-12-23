@@ -7,9 +7,7 @@
     NSNumber *key=@(address);
     id<MTLTexture> resolved=_resolved[key];
     if (![self validColorSource:source address:address]) return nil;
-#if TARGET_OS_OSX
     if (resolved && ![self validColorResolve:key source:source]) resolved=nil;
-#endif
     if (resolved && resolved.pixelFormat==format) return resolved;
     id<MTLTexture> view=[self colorView:source address:address format:format swizzle:NO];
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
@@ -36,7 +34,6 @@
     [encoder endEncoding];
     [_replay encoded:@[commands,set,source,view,resolved]];
     _resolved[key]=resolved;
-#if TARGET_OS_OSX
     if (_textureUsageMode==G3TextureAdaptive) {
         G3TextureContent *content=g3TextureContent(source);
         if (content) {
@@ -44,7 +41,6 @@
             _resolvedEpochs[key]=@(content->epoch);
         }
     }
-#endif
     return resolved;
 }
 

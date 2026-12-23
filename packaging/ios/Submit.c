@@ -2,6 +2,7 @@
 /* The initial graphics ring uses a subset of base-console type-3 PM4.
  * Read the physical backing, including for guest pages with GPU protection.
  * Never acknowledge a draw, wait or fence that hasn't actually completed. */
+#include "RenderOptions.h"
 #include <dispatch/dispatch.h>
 #include <stdatomic.h>
 #include "Bootstrap.h"
@@ -664,11 +665,11 @@ void g3PhaseRendered(void) {
 static void make_ring(void) {
     trace=getenv("G3_GNM_TRACE")!=NULL;
 #if TARGET_OS_IOS
-    strictWaits=g3_mobile_env_flag("G3_STRICT_WAITS");
+    strictWaits=g3RenderFlag("G3_STRICT_WAITS");
     strictBarriers=g3_mobile_env_flag("G3_STRICT_BARRIERS");
     profile=g3_mobile_env_flag("G3_METAL_STATS");
 #else
-    strictWaits=getenv("G3_STRICT_WAITS")!=NULL;
+    strictWaits=g3RenderFlag("G3_STRICT_WAITS");
     strictBarriers=getenv("G3_STRICT_BARRIERS")!=NULL;
     profile=getenv("G3_METAL_STATS")!=NULL;
 #endif
