@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <dispatch/dispatch.h>
+#include <TargetConditionals.h>
 #include <time.h>
 #include "Bootstrap.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_pace.h"
@@ -270,12 +271,18 @@ static void scanout_frame(void *opaque) {
     if (request.first) nvn_pace_follow(&beat,request.first);
     uint64_t ns=nvn_pace(&beat,clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),
                         atomic_load(&interval)*1000000000ull/60);
-    if (ns) {
+    // A ring slot can receive the GPU copy before the target refresh.
+    // The consumer must not see that slot or a flip event until the beat.
+    uint64_t deadline=0;
+#if TARGET_OS_OSX
+    if (ns && !display.preview) deadline=beat.target;
+#endif
+    if (ns && !deadline) {
         struct timespec period={0,(long)ns};
         nanosleep(&period,NULL);
     }
     if (display.preview && atomic_load(&preview_ready)) return;
-    G3FlipResult frame=display.flip ? display.flip(display.context,request.index) : G3_FLIP_FAILED;
+    G3FlipResult frame=display.flip ? display.flip(display.context,request.index,deadline) : G3_FLIP_FAILED;
     pthread_mutex_lock(&flip_guard);
     --latest.pending;
     if (frame!=G3_FLIP_FAILED) {

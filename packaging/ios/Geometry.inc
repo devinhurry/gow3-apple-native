@@ -444,7 +444,7 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     if (!batch) return YES;
     _pass=nil;
     [_replay breakPass:reason draws:batch.draws];
-    if (batch.depth) g3EndDepth(batch.encoder,batch.stencil || batch->cleared,!batch->cleared,batch->discardDepth);
+    if (batch.depth) g3EndDepth(batch.encoder,!batch->stencilOnly,batch.stencil || batch->cleared,!batch->cleared,batch->discardDepth);
     g3ProfileEnd(batch.encoder,batch.draws,'R');
     [batch.encoder endEncoding];
 
@@ -640,10 +640,15 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     if (_pendingDepth && (depth!=_pendingDepth || vertex.images || fragment.images ||
         draw->width!=depth.width || draw->height!=depth.height) && ![self landClear:error]) return g3DrawError(draw,__LINE__);
 
+    BOOL stencilOnly=NO;
+#if TARGET_OS_OSX
+    stencilOnly=stencil && color && g3StencilOnly(control,c[0],c[3],_boundsSupported,_pendingDepth!=nil);
+#endif
     if (_pass) {
         G3Reason reason=G3PassCount;
         if (_pass.base!=base || _pass.secondary!=secondary || _pass.depth!=depth ||
-            _pass.format!=format || _pass.format2!=second.pixelFormat || _pass.stencil!=stencil) reason=G3Target;
+            _pass.format!=format || _pass.format2!=second.pixelFormat || _pass.stencil!=stencil ||
+            _pass->stencilOnly!=stencilOnly) reason=G3Target;
         // The only fixed per-draw storage is the visibility query array.
         else if (_pass.visibility && _pass.draws>=_pass->visibilityCount) reason=G3Capacity;
         else if (!!draw->samples_passed!=!!_pass.visibility) reason=G3Query;
@@ -693,6 +698,7 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         batch.format=format;
         batch.format2=second.pixelFormat;
         batch.stencil=stencil;
+        batch->stencilOnly=stencilOnly;
     }
     NSMutableArray *objects=batch.objects;
     id<MTLResidencySet> set=batch.set;
@@ -835,9 +841,9 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
             [objects addObject:depth];
             [set addAllocation:depth];
             batch->cleared=!!_pendingDepth;
-            g3LoadDepth(pass,depth,stencil || batch->cleared,batch->cleared ? _clear : (G3Clear){0});
+            g3LoadPlanes(pass,depth,!stencilOnly,stencil || batch->cleared,batch->cleared ? _clear : (G3Clear){0});
             // sd_finish chooses the final store only when the pass ends.
-            pass.depthAttachment.storeAction=MTLStoreActionUnknown;
+            if (!stencilOnly) pass.depthAttachment.storeAction=MTLStoreActionUnknown;
             if (stencil || batch->cleared) pass.stencilAttachment.storeAction=MTLStoreActionUnknown;
             if (batch->cleared) {
                 [_replay foldedClear];

@@ -13,11 +13,16 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
 
 static uint8_t guestA[32], guestB[32], guestC[32];
+static uint8_t guestWide[65536];
 static uint64_t bound[2][32];
 static unsigned imageCalls, samplerCalls;
 static __unsafe_unretained id<MTL4ArgumentTable> g_vt;
 
 static BOOL g3Read(uintptr_t address,void *out,size_t length) {
+    if (address==0x80000 && length<=sizeof(guestWide)) {
+        memcpy(out,guestWide,length);
+        return YES;
+    }
     const uintptr_t bases[]={0x1000,0x2000,0x3000};
     const uint8_t *data[]={guestA,guestB,guestC};
     for (unsigned i=0;i<3;i++) {
@@ -29,6 +34,7 @@ static BOOL g3Read(uintptr_t address,void *out,size_t length) {
     return NO;
 }
 int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t size) {
+    if (address==0x80000) return size<=sizeof(guestWide) && !memcmp(expected,guestWide,size);
     uint8_t bytes[32];
     return size<=sizeof(bytes) && g3Read(address,bytes,size) && !memcmp(expected,bytes,size);
 }
@@ -279,6 +285,20 @@ int main(int argc,const char *argv[]) {
             G3Range c6=[screen uniform:0x1010 bytes:16 need:16];
             CHECK(c6.contents!=c5.contents);
             CHECK(![screen uniform:0x1011 bytes:16 need:16].contents);
+            // A wide read-only descriptor must match through its final byte.
+            // A shorter alias of the same allocation needs a fresh zero tail.
+            size_t wide=sizeof(guestWide);
+            memset(guestWide,0x7a,wide);
+            G3Range before=[screen uniform:0x80000 bytes:wide need:wide];
+            CHECK(before.contents && [screen uniform:0x80000 bytes:wide need:wide].contents==before.contents);
+            guestWide[wide-1]=0xeb;
+            G3Range updated=[screen uniform:0x80000 bytes:wide need:wide];
+            CHECK(updated.contents && updated.contents!=before.contents);
+            CHECK(((uint8_t *)before.contents)[wide-1]==0x7a && !memcmp(guestWide,updated.contents,wide));
+            G3Range padded=[screen uniform:0x80000 bytes:wide-1 need:wide];
+            CHECK(padded.contents && padded.contents!=updated.contents && !((uint8_t *)padded.contents)[wide-1]);
+            [screen newPass];
+            CHECK([screen uniform:0x80000 bytes:wide-1 need:wide].contents!=padded.contents);
             puts("PASS: versioned uniform snapshots");
             puts("PASS: live guest data");
 

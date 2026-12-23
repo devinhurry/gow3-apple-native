@@ -64,7 +64,7 @@ typedef struct {
     int (*resize)(void *context, uint32_t width, uint32_t height);
     int (*targets)(void *context, unsigned first, unsigned count, const G3BufferAttribute *attr);
     int (*drawGuest)(void *context, unsigned target, const G3Draw *draw);
-    G3FlipResult (*flip)(void *context, int index);
+    G3FlipResult (*flip)(void *context, int index, uint64_t deadline);
     int preview;
     int (*flush)(void *context,int wait);
     int (*release)(void *context,G3Release event);

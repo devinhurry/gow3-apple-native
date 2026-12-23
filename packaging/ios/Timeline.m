@@ -9,6 +9,9 @@ enum { PostCount=G3PostCount };
 typedef struct {
     uint64_t fence;
     BOOL ready,claimed;
+#if TARGET_OS_OSX
+    BOOL observing;
+#endif
     pthread_mutex_t *lock;
     NSArray<G3PostAction> *__strong actions;
 } post_rec;
@@ -26,6 +29,9 @@ typedef struct {
     uint64_t _issued;
     _Atomic uint64_t _done;
     NSError *_error;
+#if TARGET_OS_OSX
+    MTLSharedEventListener *_listener;
+#endif
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device {
     if ((self=[super init])) {
@@ -50,6 +56,9 @@ typedef struct {
     if (ok) {
         r->actions=[actions copy];
         r->claimed=r->ready=NO;
+#if TARGET_OS_OSX
+        r->observing=NO;
+#endif
         r->fence=_issued=fence;
     }
     pthread_mutex_unlock(&_lock);
@@ -67,6 +76,34 @@ typedef struct {
     pthread_mutex_unlock(&_lock);
     return ok;
 }
+#if TARGET_OS_OSX
+// Metal feedback may arrive after a later queue wait, although this fence's
+// GPU signal has already passed. Like nxnative's post_early, use the actual
+// signal to publish the ordered prefix; post_claim still executes each once.
+- (void)notifyOnSignal:(uint64_t)fence {
+    pthread_mutex_lock(&_lock);
+    post_rec *r=&_post[fence%PostCount];
+    MTLSharedEventListener *listener=nil;
+    if (!_error && r->fence==fence && r->actions.count && !r->claimed && !r->observing) {
+        if (!_listener) {
+            dispatch_queue_t queue=dispatch_queue_create("gow3.timeline.guest",DISPATCH_QUEUE_SERIAL);
+            _listener=[[MTLSharedEventListener alloc] initWithDispatchQueue:queue];
+        }
+        listener=_listener;
+        if (listener) r->observing=YES;
+    }
+    pthread_mutex_unlock(&_lock);
+    if (listener) {
+        // A queue failure may leave the event unsignalled forever; do not
+        // retain the timeline through an outstanding listener in that case.
+        __weak G3Timeline *weakSelf=self;
+        [_signal notifyListener:listener atValue:fence block:^(id<MTLSharedEvent> event,uint64_t value) {
+            (void)event; (void)value;
+            [weakSelf early:fence];
+        }];
+    }
+}
+#endif
 // post_claim serializes selection. Keep the claim, but drop the mutex while
 // invoking guest writes. Waiters can time out and late errors can be observed
 // without blocking behind the write. Only the owner can publish or free this

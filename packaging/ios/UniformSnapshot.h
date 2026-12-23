@@ -12,7 +12,10 @@ typedef struct {
     G3Range copy;
 } G3UniformSlot;
 
-enum { G3UniformCount=4096, G3UniformMax=4096 };
+// GNM constant/SSBO aliases can describe a full 64 KiB constant window.
+// Keep the original slot count and replacement hash. Widen eligibility,
+// never the stored size, and still validate every byte before reuse.
+enum { G3UniformCount=4096, G3UniformMax=65536 };
 static inline unsigned g3UniformIndex(uint64_t addr,uint64_t need) {
     enum { UBQ_MAX = G3UniformMax };
 #include "third_party/nxnative/dm/gfx/nvn/ub_slot.inc"

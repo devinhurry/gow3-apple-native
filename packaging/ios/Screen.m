@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Screen.h"
 #import "MetalReplay.h"
+#import "PostArguments.h"
 #if TARGET_OS_OSX
 #include "UniformSnapshot.h"
 #endif
@@ -10,6 +11,7 @@
 #import "PassPlanner.h"
 #if TARGET_OS_OSX
 #import "PresentRing.h"
+#import <QuartzCore/CAMediaTiming.h>
 #import "SurfaceMap.h"
 #define G3_SURFACE_GET(address) g3SurfaceMapGet(&_surfaceMap,(uintptr_t)(address))
 #define G3_SURFACE_PUT(address,texture) g3SurfaceMapPut(&_surfaceMap,(uintptr_t)(address),(texture))
@@ -83,7 +85,7 @@ static void requestDraw(MTKView *view) {
 @public
     unsigned counted,splits,visibilityStart,visibilityCount;
     BOOL skipSplit;
-    BOOL cleared, discardDepth;
+    BOOL cleared, discardDepth, stencilOnly;
     G3Range auxiliary[2], clipTransform;
 }
 @property(nonatomic,strong) id<MTLBuffer> visibility;
@@ -117,6 +119,11 @@ typedef struct {
 @implementation G3Screen {
     G3Pass *_pass;
     BOOL _strictWaits, _singleSample, _traceFetch;
+#if TARGET_OS_OSX
+    BOOL _boundsSupported;
+    unsigned _copyOutputs, _copyTimed;
+    double _copyAhead, _copyRun, _copyLate;
+#endif
     NSMutableSet<NSNumber *> *_twoSampleSurfaces;
     id<MTLTexture> _pendingDepth;
     G3Clear _clear;
@@ -325,6 +332,12 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     desc.options = options;
     id<MTLRenderPipelineState> pipeline = [_pipelineCache pipelineForKey:key descriptor:desc error:error];
     if (!pipeline) return nil;
+#if TARGET_OS_OSX
+    // The dual-output program reads a texel with no sampler. A shared
+    // argument table may still contain the previous pass's sampler ID.
+    if (draw->second) for (id<MTLBinding> binding in pipeline.reflection.fragmentBindings)
+        if (binding.isUsed && binding.type==MTLBindingTypeSampler) return nil;
+#endif
     if (!matches(pipeline.reflection.vertexBindings,NO,textured,draw->second || draw->vertex_bytes,NO) || !matches(pipeline.reflection.fragmentBindings,YES,textured,NO,draw->vertex_count!=0)) {
         NSLog(@"Incompatible Metal 4 bindings for %@",key);
         return nil;
@@ -342,15 +355,44 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 - (BOOL)commit:(const id<MTL4CommandBuffer> *)batch count:(NSUInteger)count retaining:(NSArray *)inFlight error:(NSError **)error {
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
     __block NSError *failed = nil;
+#if TARGET_OS_OSX
+    const BOOL profile=_traceFetch;
+    __block double start=0,end=0;
+#endif
     MTL4CommitOptions *options = [MTL4CommitOptions new];
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         (void)inFlight;
         failed = feedback.error;
+#if TARGET_OS_OSX
+        if (profile) { start=feedback.GPUStartTime; end=feedback.GPUEndTime; }
+#endif
         dispatch_semaphore_signal(ready);
     }];
+#if TARGET_OS_OSX
+    double before=profile ? CACurrentMediaTime() : 0;
+#endif
     [_queue commit:batch count:count options:options];
     if (dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC))) return NO;
     if (failed) { *error = failed; return NO; }
+#if TARGET_OS_OSX
+    if (profile) {
+        // The serial VideoOut producer waits for GPU completion before the
+        // CPU reads pixels. This interval can overlap replay of another job.
+        double after=CACurrentMediaTime();
+        if (start>=before && end>=start && after>=end) {
+            ++_copyTimed;
+            _copyAhead+=start-before;
+            _copyRun+=end-start;
+            _copyLate+=after-end;
+        }
+        if (!(++_copyOutputs%60)) {
+            if (_copyTimed) fprintf(stderr,"Metal 4 scanout at %u: %u samples, %.3f ms queued, %.3f ms GPU, %.3f ms wakeup\n",
+                 _copyOutputs,_copyTimed,_copyAhead*1000/_copyTimed,_copyRun*1000/_copyTimed,_copyLate*1000/_copyTimed);
+            _copyTimed=0;
+            _copyAhead=_copyRun=_copyLate=0;
+        }
+    }
+#endif
     return YES;
 }
 
@@ -360,7 +402,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     return [_replay submit:YES reason:reason error:error];
 }
 
-- (G3FlipResult)scanout:(int)index error:(NSError **)error {
+- (G3FlipResult)scanout:(int)index deadline:(uint64_t)deadline error:(NSError **)error {
     id<MTLTexture> target = index >= 0 ? _targets[index] : nil;
     id<MTLTexture> output = _video;
 #if TARGET_OS_OSX
@@ -370,9 +412,8 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     if (!output || (index >= 0 && (!target || output.width != target.width || output.height != target.height ||
                                   target.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB))) return G3_FLIP_FAILED;
     // The output is a byte-preserving view for the unorm UI surface.
-    id<MTLTexture> source = _gamma ? g3BGR(target, MTLPixelFormatBGRA8Unorm) : [target newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
-    if (index >= 0 && !source) return G3_FLIP_FAILED;
-    id<MTLResidencySet> set = [_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+    id<MTLTexture> source=nil;
+    id<MTLResidencySet> set=nil;
     id<MTL4CommandAllocator> allocator=nil;
     id<MTL4CommandBuffer> commands=nil;
 #if TARGET_OS_OSX
@@ -380,26 +421,42 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 #endif
     if (!allocator) allocator=[_device newCommandAllocator];
     if (!commands) commands=[_device newCommandBuffer];
-    if (!set || !allocator || !commands) return G3_FLIP_FAILED;
+    if (!allocator || !commands) return G3_FLIP_FAILED;
     float gamma=gow3_ios_gamma();
     id<MTLBuffer> exponent=nil;
     id<MTL4ArgumentTable> args=nil;
-    if (source && (_gamma || gamma!=1.0f)) {
-        if (!_gamma) return G3_FLIP_FAILED;
-        MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
-        layout.maxTextureBindCount=2;
-        layout.maxBufferBindCount=1;
-        args=[_device newArgumentTableWithDescriptor:layout error:error];
-        exponent=[_device newBufferWithBytes:&gamma length:sizeof(gamma) options:MTLResourceStorageModeShared];
-        if (!args || !exponent) return G3_FLIP_FAILED;
-        [args setTexture:source.gpuResourceID atIndex:0];
-        [args setTexture:output.gpuResourceID atIndex:1];
-        [args setAddress:exponent.gpuAddress atIndex:0];
-        [set addAllocation:exponent];
+#if TARGET_OS_OSX
+    if (picture && target && _gamma) {
+        source=picture->view;
+        if (!source || source.parentTexture!=target) source=g3BGR(target,MTLPixelFormatBGRA8Unorm);
+        if (!g3PictureBindings(picture,source,gamma,error)) return G3_FLIP_FAILED;
+        set=picture->resident;
+        args=picture->args;
+        exponent=picture->exponent;
+    } else
+#endif
+    {
+        source=_gamma ? g3BGR(target, MTLPixelFormatBGRA8Unorm) : [target newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
+        if (index >= 0 && !source) return G3_FLIP_FAILED;
+        set=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+        if (!set) return G3_FLIP_FAILED;
+        if (source && (_gamma || gamma!=1.0f)) {
+            if (!_gamma) return G3_FLIP_FAILED;
+            MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
+            layout.maxTextureBindCount=2;
+            layout.maxBufferBindCount=1;
+            args=[_device newArgumentTableWithDescriptor:layout error:error];
+            exponent=[_device newBufferWithBytes:&gamma length:sizeof(gamma) options:MTLResourceStorageModeShared];
+            if (!args || !exponent) return G3_FLIP_FAILED;
+            [args setTexture:source.gpuResourceID atIndex:0];
+            [args setTexture:output.gpuResourceID atIndex:1];
+            [args setAddress:exponent.gpuAddress atIndex:0];
+            [set addAllocation:exponent];
+        }
+        [set addAllocation:output];
+        if (target) [set addAllocation:target];
+        [set commit];
     }
-    [set addAllocation:output];
-    if (target) [set addAllocation:target];
-    [set commit];
     [commands beginCommandBufferWithAllocator:allocator];
     [commands useResidencySet:set];
     if (source) {
@@ -425,6 +482,15 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     [commands endCommandBuffer];
     if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,(id)exponent ?: output] error:error]) return G3_FLIP_FAILED;
 #if TARGET_OS_OSX
+    // Copy and pacing overlap. A delayed GPU has already used this budget.
+    // No queue or display monitor is held while waiting for the target.
+    while (deadline) {
+        uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+        if (now>=deadline) break;
+        uint64_t ns=deadline-now;
+        struct timespec rest={(time_t)(ns/1000000000u),(long)(ns%1000000000u)};
+        if (!nanosleep(&rest,NULL)) break;
+    }
     if (_displayRing) [_displayRing publishOn:_queue];
 #endif
     [_replay profileFrame];
@@ -438,10 +504,10 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     return textured ? G3_FLIP_TEXTURE : G3_FLIP_CLEAR;
 }
 
-static G3FlipResult flip(void *context, int index) {
+static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     @autoreleasepool {
         NSError *error = nil;
-        G3FlipResult result = [(__bridge G3Screen *)context scanout:index error:&error];
+        G3FlipResult result = [(__bridge G3Screen *)context scanout:index deadline:deadline error:&error];
         if (result == G3_FLIP_FAILED) NSLog(@"Metal 4 scanout failed: %@",error);
         return result;
     }
@@ -960,12 +1026,7 @@ static G3FlipResult flip(void *context, int index) {
     if (!pipeline) return NO;
     // Leave the translated 16384x16384 viewport in normalized coordinates.
     // The Metal viewport below maps the full viewport into this VideoOut slot.
-    struct {
-        float viewport[4];
-        uint32_t aux[188];
-        uint32_t color[128], sizes[64];
-        float vertices[20];
-    } data = {.viewport={8192,8192,8192,8192}};
+    G3PostData data = {.viewport={8192,8192,8192,8192}};
     data.aux[25]=data.aux[26]=draw->width | (draw->height<<16);
     memcpy(data.color,draw->color,sizeof(draw->color));
     data.sizes[1] = sizeof(draw->color);
@@ -989,13 +1050,11 @@ static G3FlipResult flip(void *context, int index) {
         data.aux[27] = data.aux[28] = draw->width | (draw->height<<16);
     }
     memcpy(data.vertices,draw->vertices,sizeof(draw->vertices));
-    id<MTLBuffer> constants = [_device newBufferWithBytes:&data length:sizeof(data) options:MTLResourceStorageModeShared];
-    MTL4ArgumentTableDescriptor *layout = [MTL4ArgumentTableDescriptor new];
+    BOOL separateVertex=draw->second || draw->vertex_bytes;
     id<MTLTexture> image = nil, z = nil, second = nil;
-    id<MTLBuffer> vertexData = nil;
     id<MTL4ArgumentTable> vertexTable = nil;
     id<MTLSamplerState> sampler = nil;
-    layout.maxBufferBindCount = 26;
+    unsigned textures=0,samplers=0;
     if (draw->second) {
         [_resolved removeObjectForKey:@(draw->second)];
         G3Draw attachment = *draw;
@@ -1044,20 +1103,10 @@ static G3FlipResult flip(void *context, int index) {
         }
         sampler = draw->point_sample ? _pointSampler : _sampler;
         if (!image || !sampler) return NO;
-        layout.maxTextureBindCount = layout.maxSamplerStateBindCount = 1;
+        textures=samplers=1;
     }
-    if (draw->second || draw->vertex_bytes) {
-        memcpy(data.color,draw->vertex_params,sizeof(draw->vertex_params));
-        data.sizes[1] = draw->vertex_bytes ?: 16;
-        vertexData = [_device newBufferWithBytes:&data length:sizeof(data) options:MTLResourceStorageModeShared];
-        vertexTable = [_device newArgumentTableWithDescriptor:layout error:error];
-        if (!vertexTable || !vertexData) return NO;
-        [vertexTable setAddress:vertexData.gpuAddress atIndex:0];
-        [vertexTable setAddress:vertexData.gpuAddress+768 atIndex:1];
-        [vertexTable setAddress:vertexData.gpuAddress+768 atIndex:2];
-        [vertexTable setAddress:vertexData.gpuAddress+1280 atIndex:25];
-        [vertexTable setAddress:vertexData.gpuAddress+1536 atIndex:3];
-        layout.maxTextureBindCount = 1;
+    if (separateVertex) {
+        textures=1;
     } else if (draw->vertex_count) {
         // The strip uses the shared vertex buffer without a transform.
     } else if (draw->post_inputs) {
@@ -1070,33 +1119,59 @@ static G3FlipResult flip(void *context, int index) {
         image = g3BGR(previous, MTLPixelFormatBGRA8Unorm);
         if (!image) return NO;
         sampler = _sampler;
-        layout.maxTextureBindCount = layout.maxSamplerStateBindCount = draw->post_inputs;
+        textures=samplers=draw->post_inputs;
     } else if (draw->texture) {
         if (![self prepareImage:draw]) return NO;
         image = _images[draw->tex_format==35];
         sampler = _sampler;
-        layout.maxTextureBindCount = 1;
-        layout.maxSamplerStateBindCount = 1;
+        textures=samplers=1;
     } else if (draw->input_z) {
         if (![self resolveDepth:draw error:error]) return NO;
         image = _depthPlane;
         sampler = _pointSampler;
-        layout.maxTextureBindCount = layout.maxSamplerStateBindCount = 2;
+        textures=samplers=2;
         G3Draw attachment = {.address=draw->output_z, .width=draw->width, .height=draw->height,
                              .depth_samples=1, .stencil_address=draw->stencil_address};
         z = [self surface:&attachment];
         if (!z) return NO;
     }
-    id<MTL4ArgumentTable> table = [_device newArgumentTableWithDescriptor:layout error:error];
+    // Resolve can drain and reopen replay. Allocate both immutable blocks
+    // only after it has selected the final submission and its residency set.
     id<MTLResidencySet> resources = _replay.residency;
     id<MTL4CommandBuffer> commands = _replay.commands;
-    if (!constants || !table || !resources || !commands) return NO;
-    [table setAddress:constants.gpuAddress atIndex:0];
-    [table setAddress:constants.gpuAddress + 768 atIndex:1];
-    [table setAddress:constants.gpuAddress + 768 atIndex:2];
-    [table setAddress:constants.gpuAddress + 1280 atIndex:25];
+    if (!resources || !commands) return NO;
+#if TARGET_OS_OSX
+    if (textures>12 || samplers>12) return NO;
+    id<MTL4ArgumentTable> table=_replay.fragment;
+    if (!g3PostUpload(_replay,table,&data,image!=nil)) return NO;
+#else
+    MTL4ArgumentTableDescriptor *layout = [MTL4ArgumentTableDescriptor new];
+    layout.maxBufferBindCount=26;
+    layout.maxTextureBindCount=textures;
+    layout.maxSamplerStateBindCount=samplers;
+    id<MTL4ArgumentTable> table=[_device newArgumentTableWithDescriptor:layout error:error];
+    id<MTLBuffer> constants=[_device newBufferWithBytes:&data length:sizeof(data) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> vertexData=nil;
+    if (!table || !constants) return NO;
+    [resources addAllocation:constants];
+    g3PostBind(table,constants.gpuAddress,image!=nil);
+#endif
+    if (separateVertex) {
+        memcpy(data.color,draw->vertex_params,sizeof(draw->vertex_params));
+        data.sizes[1] = draw->vertex_bytes ?: 16;
+#if TARGET_OS_OSX
+        vertexTable=_replay.vertex;
+        if (!g3PostUpload(_replay,vertexTable,&data,YES)) return NO;
+#else
+        layout.maxTextureBindCount=layout.maxSamplerStateBindCount=draw->vertex_count ? 1 : 0;
+        vertexTable=[_device newArgumentTableWithDescriptor:layout error:error];
+        vertexData=[_device newBufferWithBytes:&data length:sizeof(data) options:MTLResourceStorageModeShared];
+        if (!vertexTable || !vertexData) return NO;
+        [resources addAllocation:vertexData];
+        g3PostBind(vertexTable,vertexData.gpuAddress,YES);
+#endif
+    }
     if (image) {
-        [table setAddress:constants.gpuAddress + 1536 atIndex:3];
         // The depth-mask shader reads its indirect T# and sampler before
         // the direct color pair. Keep texture and sampler order identical.
         [table setTexture:image.gpuResourceID atIndex:mask ? 1 : 0];
@@ -1116,8 +1191,6 @@ static G3FlipResult flip(void *context, int index) {
         }
         [resources addAllocation:image.parentTexture ?: image];
     }
-    if (vertexData) [resources addAllocation:vertexData];
-    [resources addAllocation:constants];
     [resources addAllocation:target.parentTexture ?: target];
     MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
     pass.colorAttachments[0].texture = target;
@@ -1156,12 +1229,15 @@ static G3FlipResult flip(void *context, int index) {
         [encoder setDepthStencilState:draw->input_stencil ? _writeDepth : _writeDepthOnly];
         [encoder setStencilReferenceValue:draw->stencil];
     }
-    if ((image || vertexData) && draw->vertex_count!=4) [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:draw->vertex_count ?: 3];
+    if ((image || separateVertex) && draw->vertex_count!=4) [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:draw->vertex_count ?: 3];
     else [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     g3ProfileEnd(encoder,1,'R');
     [encoder endEncoding];
-    NSArray *inFlight = @[commands,table,resources,constants,target,pipeline,(id)sampler ?: pipeline,image ?: target,z ?: target,
-                          mask ?: _maskPlane ?: target,second ?: target,vertexData ?: constants,vertexTable ?: table];
+    NSArray *inFlight = @[commands,table,resources,target,pipeline,(id)sampler ?: pipeline,image ?: target,z ?: target,
+#if !TARGET_OS_OSX
+                          constants,vertexData ?: constants,
+#endif
+                          mask ?: _maskPlane ?: target,second ?: target,vertexTable ?: table];
     [_replay encoded:inFlight];
     if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
         // Land the result before the following ordered EOP becomes visible.
@@ -1399,6 +1475,10 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     _strictWaits=getenv("G3_STRICT_WAITS")!=NULL;
     _traceFetch=getenv("G3_METAL_STATS")!=NULL;
+#if TARGET_OS_OSX
+    // nxnative dbnd_hw. The fixed-function test is unavailable before Apple10.
+    _boundsSupported=[_device supportsFamily:MTLGPUFamilyApple10];
+#endif
     _replay.onFailure=^(NSError *failure) {
         (void)failure;
         g3_submit_failed();

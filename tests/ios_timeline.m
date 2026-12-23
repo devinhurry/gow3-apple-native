@@ -10,6 +10,7 @@
 #if TARGET_OS_OSX
 #include "Bootstrap.h"
 #include "PassLookahead.h"
+#include "PostArguments.h"
 #endif
 
 #include <stdatomic.h>
@@ -609,10 +610,271 @@ static BOOL predicateRemap(id<MTLDevice> device) {
 @implementation G3VisibilityWatchdog
 @end
 
+// Distinguish delayed Metal feedback from our own completion handling.
+static BOOL feedbackDoubleGate(id<MTLDevice> device) {
+    NSError *error=nil;
+    G3Timeline *timeline=[[G3Timeline alloc] initWithDevice:device];
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    id<MTLSharedEvent> gate=[device newSharedEvent], marker=[device newSharedEvent];
+    id<MTLResidencySet> resident=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
+    id<MTLBuffer> src=[device newBufferWithLength:256 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> dst=[device newBufferWithLength:512 options:MTLResourceStorageModeShared];
+    id<MTL4CommandAllocator> allocators[]={ [device newCommandAllocator],[device newCommandAllocator] };
+    id<MTL4CommandBuffer> commands[]={ [device newCommandBuffer],[device newCommandBuffer] };
+    G3VisibilityWatchdog *feedback=[G3VisibilityWatchdog new], *posts=[G3VisibilityWatchdog new];
+    dispatch_semaphore_t received1=dispatch_semaphore_create(0), received2=dispatch_semaphore_create(0);
+    CHECK(timeline && queue && gate && marker && resident && src && dst && allocators[0] && allocators[1] && commands[0] && commands[1]);
+    memset(src.contents,0x4d,256); memset(dst.contents,0,512);
+    [resident addAllocation:src]; [resident addAllocation:dst]; [resident commit];
+    for (unsigned i=0;i<2;i++) {
+        [commands[i] beginCommandBufferWithAllocator:allocators[i]];
+        [commands[i] useResidencySet:resident];
+        id<MTL4ComputeCommandEncoder> copy=[commands[i] computeCommandEncoder];
+        CHECK(copy);
+        [copy copyFromBuffer:src sourceOffset:0 toBuffer:dst destinationOffset:256*i size:256];
+        [copy endEncoding]; [commands[i] endCommandBuffer];
+    }
+    CHECK([timeline registerFence:1 actions:@[^BOOL{ atomic_fetch_add(&posts->fired,1); return YES; }]]);
+    CHECK([timeline registerFence:2 actions:@[]]);
+    MTL4CommitOptions *one=[MTL4CommitOptions new], *two=[MTL4CommitOptions new];
+    [one addFeedbackHandler:^(id<MTL4CommitFeedback> result) {
+        atomic_fetch_add(&feedback->fired,1); [timeline feedback:1 error:result.error];
+        dispatch_semaphore_signal(received1);
+    }];
+    [two addFeedbackHandler:^(id<MTL4CommitFeedback> result) {
+        [timeline feedback:2 error:result.error]; dispatch_semaphore_signal(received2);
+    }];
+    [queue waitForEvent:gate value:1]; [queue commit:&commands[0] count:1 options:one];
+    [queue signalEvent:timeline.signal value:1]; [queue signalEvent:marker value:1];
+    [queue waitForEvent:gate value:2]; [queue commit:&commands[1] count:1 options:two];
+    [queue signalEvent:timeline.signal value:2];
+#define CONTROL_CHECK(expr) do { if (!(expr)) { gate.signaledValue=2; \
+    fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); return NO; } } while (0)
+    gate.signaledValue=1;
+    CONTROL_CHECK([marker waitUntilSignaledValue:1 timeoutMS:2000]);
+    CONTROL_CHECK(timeline.signal.signaledValue>=1 && !memcmp(src.contents,dst.contents,256));
+    long delayed=dispatch_semaphore_wait(received1,dispatch_time(DISPATCH_TIME_NOW,200*NSEC_PER_MSEC));
+    // Count handler entry before it touches G3Timeline, not just completion
+    // of the handler: that distinguishes Metal delivery from our own locks.
+    printf("Double gate control: GPU copy and event passed; feedback handler while gate 2 closed: %s\n",
+           atomic_load(&feedback->fired) ? "entered" : "not entered by 200ms");
+    gate.signaledValue=2;
+    if (delayed) CONTROL_CHECK(!dispatch_semaphore_wait(received1,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
+    CONTROL_CHECK(!dispatch_semaphore_wait(received2,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
+    CONTROL_CHECK(atomic_load(&feedback->fired)==1 && atomic_load(&posts->fired)==1 && !timeline.failed &&
+                  !memcmp(src.contents,(uint8_t *)dst.contents+256,256));
+#undef CONTROL_CHECK
+    return YES;
+}
+
+static BOOL replayDoubleGate(id<MTLDevice> device,id<MTLComputePipelineState> pipeline,BOOL append) {
+    NSError *error=nil;
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    id<MTLSharedEvent> gate=[device newSharedEvent], marker=[device newSharedEvent];
+    G3MetalReplay *r=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
+    uint64_t samples[]={3,7};
+    id<MTLBuffer> source=[device newBufferWithBytes:samples length:sizeof(samples) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> output=[device newBufferWithLength:sizeof(samples) options:MTLResourceStorageModeShared];
+    G3VisibilityWatchdog *first=[G3VisibilityWatchdog new], *second=[G3VisibilityWatchdog new];
+    dispatch_semaphore_t done1=dispatch_semaphore_create(0), done2=dispatch_semaphore_create(0);
+    CHECK(queue && gate && marker && r && source && output && first && second);
+    uint64_t *counter=(uint64_t *)(viewA+0xa0000+(append ? 128 : 0));
+    uintptr_t query=(uintptr_t)viewB+0xa0000+(append ? 128 : 0);
+    memset(counter,0,128); memset(output.contents,0,output.length);
+#define DOUBLE_CHECK(expr) do { if (!(expr)) { gate.signaledValue=2; \
+    fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); return NO; } } while (0)
+    [queue waitForEvent:gate value:1];
+    DOUBLE_CHECK([r begin:&error]);
+    [r.residency addAllocation:source]; [r encoded:@[source]];
+    unsigned index=UINT32_MAX;
+    id<MTLBuffer> slots=[r visibilityBufferFrom:&index];
+    DOUBLE_CHECK(slots && index==0 && [r consumeVisibility:1]);
+    DOUBLE_CHECK(encodeCopy(r,device,pipeline,source.gpuAddress,slots.gpuAddress,sizeof(samples)));
+    if (!append) {
+        DOUBLE_CHECK([r visibility:slots from:0 count:1 event:query]);
+        [r onCompletion:^BOOL{
+            if (__atomic_load_n(counter,__ATOMIC_ACQUIRE)!=((1ull<<63)|3)) return NO;
+            atomic_fetch_add(&first->fired,1); dispatch_semaphore_signal(done1); return YES;
+        }];
+    }
+    DOUBLE_CHECK([r submit:NO error:&error]);
+    if (append) {
+        // This submission had no initial actions; appending must arm it.
+        DOUBLE_CHECK([r afterGPU:^BOOL{
+            if (((const uint64_t *)slots.contents)[0]!=3) return NO;
+            atomic_fetch_add(&first->fired,1); dispatch_semaphore_signal(done1); return YES;
+        } defer:YES reason:G3Present error:&error]);
+    }
+    [queue signalEvent:marker value:1]; [queue waitForEvent:gate value:2];
+    DOUBLE_CHECK([r begin:&error]);
+    [r.residency addAllocation:source]; [r.residency addAllocation:output]; [r encoded:@[source,output]];
+    DOUBLE_CHECK(encodeCopy(r,device,pipeline,source.gpuAddress,output.gpuAddress,sizeof(samples)));
+    [r onCompletion:^BOOL{ atomic_fetch_add(&second->fired,1); dispatch_semaphore_signal(done2); return YES; }];
+    DOUBLE_CHECK([r submit:NO error:&error]);
+    DOUBLE_CHECK(!atomic_load(&first->fired) && !atomic_load(&second->fired));
+    gate.signaledValue=1;
+    DOUBLE_CHECK([marker waitUntilSignaledValue:1 timeoutMS:2000]);
+    // No new submission or replay polling wakes this notification.
+    DOUBLE_CHECK(!dispatch_semaphore_wait(done1,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
+    DOUBLE_CHECK(atomic_load(&first->fired)==1 && !atomic_load(&second->fired) && gate.signaledValue==1);
+    if (!append) DOUBLE_CHECK(__atomic_load_n(counter,__ATOMIC_ACQUIRE)==((1ull<<63)|3));
+    gate.signaledValue=2;
+    DOUBLE_CHECK(!dispatch_semaphore_wait(done2,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
+    DOUBLE_CHECK([r submit:YES error:&error] && atomic_load(&first->fired)==1 &&
+                 atomic_load(&second->fired)==1 && !memcmp(source.contents,output.contents,sizeof(samples)));
+#undef DOUBLE_CHECK
+    printf("Double gate replay: %s published once while later work waited\n",append ? "late-appended action" : "GPU visibility and guest notification");
+    return YES;
+}
+
+static BOOL listenerFailure(id<MTLDevice> device) {
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    G3VisibilityWatchdog *count=[G3VisibilityWatchdog new];
+    G3Timeline *before=[[G3Timeline alloc] initWithDevice:device];
+    NSError *failure=[NSError errorWithDomain:@"gate-test" code:1 userInfo:nil];
+    CHECK(queue && count && before);
+    CHECK([before registerFence:1 actions:@[^BOOL{ atomic_fetch_add(&count->fired,1); return YES; }]]);
+    [before notifyOnSignal:1]; [before feedback:1 error:failure];
+    [queue signalEvent:before.signal value:1];
+    CHECK([before.signal waitUntilSignaledValue:1 timeoutMS:2000] && before.failed && !atomic_load(&count->fired));
+    G3Timeline *after=[[G3Timeline alloc] initWithDevice:device];
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    CHECK(after && done && [after registerFence:1 actions:@[^BOOL{
+        atomic_fetch_add(&count->fired,1); dispatch_semaphore_signal(done); return YES;
+    }]]);
+    [after notifyOnSignal:1]; [after notifyOnSignal:1];
+    [queue signalEvent:after.signal value:1];
+    CHECK(!dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
+    [after feedback:1 error:nil];
+    [after feedback:1 error:failure];
+    CHECK(after.failed && atomic_load(&count->fired)==1);
+    puts("Shared-event listener: duplicate arm and failure before/after signal verified");
+    return YES;
+}
+
 static BOOL visibilityBytes(id<MTLBuffer> buffer, uint8_t expected) {
     if (!buffer.contents) return NO;
     const uint8_t *bytes=buffer.contents;
     for (NSUInteger i=0;i<buffer.length;i++) if (bytes[i]!=expected) return NO;
+    return YES;
+}
+
+static id<MTLRenderPipelineState> makePostPipeline(id<MTLDevice> device,NSString *path) {
+    NSError *error=nil;
+    id<MTLLibrary> library=[device newLibraryWithURL:[NSURL fileURLWithPath:path] error:&error];
+    id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
+    MTL4LibraryFunctionDescriptor *vertex=[MTL4LibraryFunctionDescriptor new];
+    MTL4LibraryFunctionDescriptor *fragment=[MTL4LibraryFunctionDescriptor new];
+    vertex.library=fragment.library=library;
+    vertex.name=@"timeline_post_vertex";
+    fragment.name=@"timeline_post_fragment";
+    MTL4RenderPipelineDescriptor *desc=[MTL4RenderPipelineDescriptor new];
+    desc.vertexFunctionDescriptor=vertex;
+    desc.fragmentFunctionDescriptor=fragment;
+    desc.inputPrimitiveTopology=MTLPrimitiveTopologyClassTriangle;
+    desc.rasterSampleCount=1;
+    desc.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA32Uint;
+    id<MTLRenderPipelineState> pipeline=[compiler newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&error];
+    if (!pipeline) fprintf(stderr,"Metal 4 post pipeline: %s\n",error.description.UTF8String);
+    return pipeline;
+}
+
+static void postData(G3PostData *data,uint32_t seed,uint32_t digest[2]) {
+    memset(data,0,sizeof(*data));
+    uint32_t a=seed+1,b=seed+23,c=seed+59,d=seed+101,e=seed+173;
+    memcpy(&data->viewport[0],&a,sizeof(a));
+    data->color[0]=b;
+    data->color[1]=c;
+    data->sizes[0]=d;
+    memcpy(&data->vertices[0],&e,sizeof(e));
+    digest[0]=a+3*b+5*c+7*d+11*e;
+    digest[1]=(13*a)^(17*b)^(19*c)^(23*d)^(29*e);
+}
+
+static BOOL postDraw(G3MetalReplay *r,id<MTLRenderPipelineState> pipeline,id<MTLTexture> output,
+                     unsigned pixel,uint32_t expected[4]) {
+    G3PostData vertex,fragment;
+    postData(&vertex,0x100+0x100*pixel,expected);
+    postData(&fragment,0x900+0x100*pixel,expected+2);
+    // Screen's fragment upload precedes its separate vertex upload.
+    CHECK(g3PostUpload(r,r.fragment,&fragment,YES));
+    CHECK(g3PostUpload(r,r.vertex,&vertex,YES));
+    memset(&vertex,0xa5,sizeof(vertex));
+    memset(&fragment,0x5a,sizeof(fragment));
+    [r.residency addAllocation:output];
+    MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
+    pass.colorAttachments[0].texture=output;
+    pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
+    pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+    id<MTL4RenderCommandEncoder> encoder=[r.commands renderCommandEncoderWithDescriptor:pass];
+    CHECK(encoder);
+    orderedRender(encoder);
+    [encoder setRenderPipelineState:pipeline];
+    [encoder setArgumentTable:r.vertex atStages:MTLRenderStageVertex];
+    [encoder setArgumentTable:r.fragment atStages:MTLRenderStageFragment];
+    [encoder setViewport:(MTLViewport){0,0,4,1,0,1}];
+    [encoder setScissorRect:(MTLScissorRect){pixel,0,1,1}];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [encoder endEncoding];
+    [r encoded:@[pipeline,output,r.vertex,r.fragment]];
+    return YES;
+}
+
+static BOOL postArguments(id<MTLDevice> device,id<MTLRenderPipelineState> pipeline) {
+    NSError *error=nil;
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+    G3MetalReplay *r=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
+    MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Uint
+                                                                                width:4 height:1 mipmapped:NO];
+    desc.storageMode=MTLStorageModeShared;
+    desc.usage=MTLTextureUsageRenderTarget;
+    id<MTLTexture> output=[device newTextureWithDescriptor:desc];
+    G3VisibilityWatchdog *watch=[G3VisibilityWatchdog new], *doneCount=[G3VisibilityWatchdog new];
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    dispatch_source_t timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,
+        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0));
+    CHECK(queue && gate && r && pipeline && output && watch && doneCount && done && timer);
+    dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC),DISPATCH_TIME_FOREVER,0);
+    dispatch_source_set_event_handler(timer,^{
+        @synchronized(gate) { atomic_store(&watch->fired,1); gate.signaledValue=2; }
+    });
+    dispatch_resume(timer);
+#define POST_CHECK(expr) do { \
+    if (!(expr)) { \
+        gate.signaledValue=2; \
+        dispatch_source_cancel(timer); \
+        fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); \
+        return NO; \
+    } \
+} while (0)
+    uint32_t pixels[4][4],expected[4][4];
+    for (unsigned i=0;i<4;i++) for (unsigned j=0;j<4;j++) pixels[i][j]=0xfeedface;
+    [output replaceRegion:MTLRegionMake2D(0,0,4,1) mipmapLevel:0 withBytes:pixels bytesPerRow:sizeof(pixels)];
+    G3PostData empty={0};
+    POST_CHECK(!g3PostUpload(r,nil,&empty,YES));
+    POST_CHECK(!g3PostUpload(r,r.vertex,&empty,YES));
+    id<MTL4ArgumentTable> vertex=r.vertex,fragment=r.fragment;
+    POST_CHECK(vertex && fragment && vertex!=fragment);
+    [queue waitForEvent:gate value:1];
+    POST_CHECK([r begin:&error]);
+    POST_CHECK(postDraw(r,pipeline,output,0,expected[0]) && postDraw(r,pipeline,output,1,expected[1]));
+    [r onCompletion:^BOOL{ atomic_fetch_add(&doneCount->fired,1); dispatch_semaphore_signal(done); return YES; }];
+    POST_CHECK([r submit:NO error:&error]);
+    POST_CHECK([r begin:&error] && r.vertex==vertex && r.fragment==fragment);
+    POST_CHECK(postDraw(r,pipeline,output,2,expected[2]) && postDraw(r,pipeline,output,3,expected[3]));
+    [r onCompletion:^BOOL{ atomic_fetch_add(&doneCount->fired,1); dispatch_semaphore_signal(done); return YES; }];
+    POST_CHECK([r submit:NO error:&error] && !r.commands);
+    POST_CHECK(!atomic_load(&doneCount->fired));
+    @synchronized(gate) { if (!atomic_load(&watch->fired)) gate.signaledValue=1; }
+    POST_CHECK(!dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)));
+    POST_CHECK(!dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)));
+    POST_CHECK([r submit:YES error:&error] && atomic_load(&doneCount->fired)==2 && !atomic_load(&watch->fired));
+    [output getBytes:pixels bytesPerRow:sizeof(pixels) fromRegion:MTLRegionMake2D(0,0,4,1) mipmapLevel:0];
+    POST_CHECK(!memcmp(pixels,expected,sizeof(pixels)));
+    dispatch_source_cancel(timer);
+#undef POST_CHECK
+    puts("PASS: Metal 4 post arguments: separate stages, five offsets, two gated submissions");
     return YES;
 }
 
@@ -869,6 +1131,38 @@ static BOOL segmentLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pi
     CHECK(g3EnoughDraws(&draw,2));
     queryWords[4]=0x138;
     CHECK(!g3EnoughDraws(&draw,2));
+    // Only the exact cache-boundary packet is transparent to lookahead;
+    // unlike ZPASS it is valid regardless of visibility counting.
+    queryWords[5]=0x7fc00;
+    CHECK(g3EnoughDraws(&draw,2));
+    draw.samples_passed=0;
+    CHECK(g3EnoughDraws(&draw,2));
+    draw.samples_passed=1;
+    queryWords[6]=1;
+    CHECK(!g3EnoughDraws(&draw,2));
+    queryWords[6]=0x80000000u;
+    CHECK(!g3EnoughDraws(&draw,2));
+    queryWords[6]=0;
+    queryWords[5]=0x7fc04;
+    CHECK(!g3EnoughDraws(&draw,2));
+    queryWords[5]=0x8007fc00u;
+    CHECK(!g3EnoughDraws(&draw,2));
+    queryWords[5]=0x7fc00;
+    queryWords[4]=0x80000138u;
+    CHECK(!g3EnoughDraws(&draw,2));
+    queryWords[4]=0x138;
+    queryWords[3]=0xc0014600; // wrong packet length
+    CHECK(!g3EnoughDraws(&draw,2));
+    queryWords[3]=0xc0034600;
+    CHECK(!g3EnoughDraws(&draw,2));
+    queryWords[3]=0xc0024600;
+    for (unsigned left=3;left<10;left++) {
+        draw.remaining=left;
+        CHECK(!g3EnoughDraws(&draw,2));
+    }
+    draw.remaining=10;
+    CHECK(g3EnoughDraws(&draw,2));
+    queryWords[5]=0x1000;
     draw.samples_passed=0;
     uint32_t span[8200];
     for (unsigned k=0;k<8200;k++) span[k]=0x80000000;
@@ -1247,13 +1541,31 @@ static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pip
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        if (argc != 2) return 2;
+        if (argc != 2 && argc != 3) return 2;
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
             fprintf(stderr, "A Metal 4 device is required\n");
             return 77;
         }
         printf("Metal 4 device: %s\n", device.name.UTF8String);
+#if TARGET_OS_OSX
+        if (argc==3 && !strcmp(argv[2],"post")) {
+            id<MTLRenderPipelineState> post=makePostPipeline(device,@(argv[1]));
+            return post && postArguments(device,post) ? 0 : 1;
+        }
+        if (argc==3 && !strcmp(argv[2],"double-gate")) {
+            if (!makeBacking()) return 1;
+            id<MTLComputePipelineState> pipeline=makePipeline(device,@(argv[1]));
+            BOOL ok=pipeline && feedbackDoubleGate(device) && replayDoubleGate(device,pipeline,NO) &&
+                    replayDoubleGate(device,pipeline,YES) && listenerFailure(device);
+            // On a failed assertion, a just-released callback may still hold
+            // a guest pointer. Let process exit release the mappings safely.
+            if (ok) { munmap(viewA,ViewBytes); munmap(viewB,ViewBytes); close(backingFD); }
+            if (ok) puts("PASS: Metal 4 double gate");
+            return ok ? 0 : 1;
+        }
+#endif
+        if (argc!=2) return 2;
         if (!makeBacking()) return 1;
         id<MTLComputePipelineState> pipeline = makePipeline(device, @(argv[1]));
         if (!pipeline || !timelineReordering(device) || !timelineQueueEvent(device) ||

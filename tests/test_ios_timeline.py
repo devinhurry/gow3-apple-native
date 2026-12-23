@@ -24,6 +24,31 @@ kernel void timeline_copy(const device uint *src [[buffer(0)]],
                           uint i [[thread_position_in_grid]]) {
     dst[i] = src[i];
 }
+
+struct PostVertex {
+    float4 position [[position]];
+    uint2 value [[flat]];
+};
+uint2 post_digest(device const uint *b0, device const uint *b1,
+                  device const uint *b2, device const uint *b25,
+                  device const uint *b3) {
+    uint a=b0[0], b=b1[0], c=b2[1], d=b25[0], e=b3[0];
+    return uint2(a+3*b+5*c+7*d+11*e,
+                 (13*a)^(17*b)^(19*c)^(23*d)^(29*e));
+}
+vertex PostVertex timeline_post_vertex(uint vertexID [[vertex_id]],
+    device const uint *b0 [[buffer(0)]], device const uint *b1 [[buffer(1)]],
+    device const uint *b2 [[buffer(2)]], device const uint *b25 [[buffer(25)]],
+    device const uint *b3 [[buffer(3)]]) {
+    const float2 positions[] = {float2(-1,-1),float2(3,-1),float2(-1,3)};
+    return {float4(positions[vertexID],0,1),post_digest(b0,b1,b2,b25,b3)};
+}
+fragment uint4 timeline_post_fragment(PostVertex in [[stage_in]],
+    device const uint *b0 [[buffer(0)]], device const uint *b1 [[buffer(1)]],
+    device const uint *b2 [[buffer(2)]], device const uint *b25 [[buffer(25)]],
+    device const uint *b3 [[buffer(3)]]) {
+    return uint4(in.value,post_digest(b0,b1,b2,b25,b3));
+}
 """
 
 
@@ -39,6 +64,17 @@ class IosTimeline(unittest.TestCase):
 
     @unittest.skipUnless(platform.machine() == "arm64", "native Apple Silicon required")
     def test_real_metal4_queue(self):
+        self.run_metal4()
+
+    @unittest.skipUnless(platform.machine() == "arm64", "native Apple Silicon required")
+    def test_real_metal4_post_arguments(self):
+        self.run_metal4("post")
+
+    @unittest.skipUnless(platform.machine() == "arm64", "native Apple Silicon required")
+    def test_real_metal4_double_gate(self):
+        self.run_metal4("double-gate")
+
+    def run_metal4(self, mode=None):
         with tempfile.TemporaryDirectory(prefix="g3-timeline-") as tmp:
             tmp = Path(tmp)
             shader, air = tmp / "copy.metal", tmp / "copy.air"
@@ -56,11 +92,17 @@ class IosTimeline(unittest.TestCase):
                 "-Wall", "-Wextra", "-Werror", "-I", IOS, *SOURCES,
                 "-framework", "Foundation", "-framework", "Metal", "-o", binary,
             ], check=True, timeout=60)
-            result = subprocess.run([binary, library], text=True, capture_output=True, timeout=45)
+            command = [binary, library]
+            if mode:
+                command.append(mode)
+            result = subprocess.run(command, text=True, capture_output=True, timeout=45)
             if result.returncode == 77:
                 self.skipTest(result.stderr.strip() or "Metal 4 device unavailable")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("PASS: Metal 4 timeline and replay", result.stdout)
+            expected = {"post": "PASS: Metal 4 post arguments",
+                        "double-gate": "PASS: Metal 4 double gate"}.get(
+                            mode, "PASS: Metal 4 timeline and replay")
+            self.assertIn(expected, result.stdout)
             print(result.stdout, end="")
             if result.stderr:
                 print(result.stderr, end="", file=sys.stderr)

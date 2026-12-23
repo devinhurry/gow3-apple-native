@@ -24,9 +24,12 @@ static inline int g3InspectPass(const G3Draw *d,unsigned minimum,G3Lookahead *re
                 if (draws>=minimum) return 1;
                 break;
             case 0x46:
-                // The live decoder records these ZPASS snapshots on the
-                // submission timeline. Lookahead never reads their counters.
-                if (!d->samples_passed || n!=4 || q[1]!=0x139) return 0;
+                // Match Submit.c exactly. This cache marker carries no address
+                // to dereference. Lookahead does not execute it or publish a
+                // ZPASS counter. The live decoder keeps all strict barriers.
+                if (n!=4) return 0;
+                if (q[1]==0x138 && q[2]==0x7fc00 && q[3]==0) { ++ops; break; }
+                if (!d->samples_passed || q[1]!=0x139) return 0;
                 ++ops;
                 break;
             case 0x20:

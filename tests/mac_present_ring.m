@@ -144,10 +144,25 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK(isFilled(outputs[0],values[0]) && isFilled(outputs[1],values[0]));
     CHECK(isFilled(first->tex,values[3]) && isFilled(second->tex,values[1]) &&
           isFilled(third->tex,values[2]));
+    CHECK(g3PictureBindings(first,sources[0],1.0f,&error));
+    id<MTL4ArgumentTable> args=first->args;
+    id<MTLResidencySet> set=first->resident;
+    id<MTLBuffer> exponent=first->exponent;
+    CHECK(args && set && exponent && first->view==sources[0]);
+    CHECK(g3PictureBindings(first,sources[0],0.75f,&error));
+    CHECK(args==first->args && first->resident==set && first->exponent==exponent);
+    CHECK(*(float *)exponent.contents==0.75f);
+    CHECK(g3PictureBindings(second,sources[1],1.25f,&error));
+    CHECK(second->args!=args && second->exponent!=exponent && *(float *)exponent.contents==0.75f);
+    CHECK(g3PictureBindings(first,sources[2],1.0f,&error));
+    CHECK(first->view==sources[2] && first->resident!=set && first->args==args);
     id<MTLTexture> previous=first->tex;
     CHECK([ring resize:nil device:device] && [ring current]==previous);
+    CHECK(!first->view && !first->resident && !g3PictureBindings(first,sources[0],1.0f,&error));
     CHECK([ring resize:desc device:device] && [ring current]==previous);
     CHECK([ring current]!=first->tex && isFilled([ring current],values[3]));
+    CHECK(g3PictureBindings(first,sources[0],1.5f,&error));
+    CHECK(first->resident!=set && first->view==sources[0] && *(float *)first->exponent.contents==1.5f);
 #undef CHECK
     puts("PASS: Metal 4 presentation ring gated reuse and ordered repeated reads");
     return YES;

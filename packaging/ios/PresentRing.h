@@ -12,8 +12,46 @@ typedef struct {
     id<MTLBuffer> backing;
     id<MTL4CommandBuffer> cb;
     id<MTL4CommandAllocator> allocator;
+    // Only the serial VideoOut copy reads these. The presentation queue
+    // samples tex with its own table and residency set.
+    id<MTLTexture> view;
+    id<MTLBuffer> exponent;
+    id<MTL4ArgumentTable> args;
+    id<MTLResidencySet> resident;
     uint64_t lastRead;
 } G3Picture;
+
+// nxnative present_copy (0c679a9:39329–39345). GNM applies a channel
+// swizzle and gamma on the way into the slot, so cache the input view.
+// Replace the residency set when the source changes. The previous copy
+// has completed before writeOn returns its allocator and arguments.
+static inline BOOL g3PictureBindings(G3Picture *slot,id<MTLTexture> view,float gamma,NSError **error) {
+    id<MTLDevice> device=slot->tex.device;
+    if (!view || !device) return NO;
+    if (!slot->args) {
+        MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
+        layout.maxTextureBindCount=2;
+        layout.maxBufferBindCount=1;
+        slot->args=[device newArgumentTableWithDescriptor:layout error:error];
+    }
+    if (!slot->exponent) slot->exponent=[device newBufferWithLength:sizeof(float) options:MTLResourceStorageModeShared];
+    if (!slot->args || !slot->exponent.contents) return NO;
+    if (view!=slot->view || !slot->resident) {
+        id<MTLResidencySet> set=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+        if (!set) return NO;
+        [set addAllocation:slot->exponent];
+        [set addAllocation:slot->tex];
+        [set addAllocation:view.parentTexture ?: view];
+        [set commit];
+        [slot->args setTexture:view.gpuResourceID atIndex:0];
+        [slot->args setTexture:slot->tex.gpuResourceID atIndex:1];
+        [slot->args setAddress:slot->exponent.gpuAddress atIndex:0];
+        slot->resident=set;
+        slot->view=view;
+    }
+    *(float *)slot->exponent.contents=gamma;
+    return YES;
+}
 
 // Benchmark-only linear surfaces, following nxnative's buffer-backed texture
 // views. Each slot has an independent shared allocation and aligned row pitch.
@@ -80,6 +118,8 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
             G3Picture *p=&g_pring[i];
             p->tex=linear ? textures[i] : descriptor ? [device newTextureWithDescriptor:descriptor] : nil;
             p->backing=linear ? buffers[i] : nil;
+            p->view=nil;
+            p->resident=nil;
             if (!descriptor) continue;
             p->tex.label=@"GNM VideoOut copy";
             if (!p->allocator) p->allocator=[device newCommandAllocator];

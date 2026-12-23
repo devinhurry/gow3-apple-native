@@ -379,7 +379,10 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 - (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason error:(NSError **)error {
 #if TARGET_OS_OSX
     if (!_active) {
-        if ([_timeline appendAction:action toFence:_issued]) return YES;
+        if ([_timeline appendAction:action toFence:_issued]) {
+            [_timeline notifyOnSignal:_issued];
+            return YES;
+        }
         if (_timeline.failed) return NO;
         if (_timeline.done==_issued) {
             // CP is serial. All earlier actions are fully published.
@@ -464,6 +467,9 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         uint64_t sequence=f.fence;
         G3Timeline *timeline=_timeline;
         if (![timeline registerFence:sequence actions:f.post]) return NO;
+#if TARGET_OS_OSX
+        if (f.post.count) [timeline notifyOnSignal:sequence];
+#endif
         [f.post removeAllObjects];
 #if TARGET_OS_OSX
         g3Arena=&_arena;

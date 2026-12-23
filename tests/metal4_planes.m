@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Adapted from tests/test_stencil_plane.mm to exercise the actual Metal 4 pass planner.
+#import <Foundation/Foundation.h>
+#import "PassPlanner.h"
+#import "QueueOrder.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(int argc,char **argv) { @autoreleasepool {
+    assert(argc==2);
+    const uint32_t projection=0x00200299;
+    assert(g3StencilOnly(projection,0,0,NO,NO));
+    assert(!g3StencilOnly(projection,0,0,YES,NO));
+    assert(g3StencilOnly(projection & ~8u,0,0,YES,NO));
+    assert(!g3StencilOnly(projection,0,0,NO,YES));
+    assert(!g3StencilOnly(projection,1,0,NO,NO));
+    assert(!g3StencilOnly(projection,0,1,NO,NO));
+    assert(!g3StencilOnly(projection|2,0,0,NO,NO));
+    assert(!g3StencilOnly(projection|4,0,0,NO,NO));
+    assert(!g3StencilOnly(projection&~1u,0,0,NO,NO));
+    const NSUInteger w=64,h=64,row=256;
+    id<MTLDevice> device=MTLCreateSystemDefaultDevice();
+    NSError *error=nil;
+    NSURL *url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]];
+    id<MTLLibrary> library=[device newLibraryWithURL:url error:&error];
+    id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
+    id<MTLResidencySet> set=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
+    assert(device && library && compiler && set);
+    id<MTLTexture> (^make_texture)(MTLPixelFormat)=^id<MTLTexture>(MTLPixelFormat format) {
+        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
+        d.storageMode=MTLStorageModePrivate;
+        d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+        id<MTLTexture> t=[device newTextureWithDescriptor:d];
+        assert(t);
+        [set addAllocation:t];
+        return t;
+    };
+    id<MTLTexture> depth=make_texture(MTLPixelFormatDepth32Float_Stencil8);
+    MTL4LibraryFunctionDescriptor *vs=[MTL4LibraryFunctionDescriptor new], *fs=[MTL4LibraryFunctionDescriptor new];
+    vs.library=fs.library=library;
+    vs.name=@"vs";
+    fs.name=@"fs";
+    MTL4RenderPipelineDescriptor *desc=[MTL4RenderPipelineDescriptor new];
+    desc.vertexFunctionDescriptor=vs;
+    desc.inputPrimitiveTopology=MTLPrimitiveTopologyClassTriangle;
+    desc.rasterSampleCount=1;
+    id<MTLRenderPipelineState> mask_pipeline=[compiler newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&error];
+    assert(mask_pipeline);
+    desc.fragmentFunctionDescriptor=fs;
+    MTL4RenderPipelineColorAttachmentDescriptor *a=desc.colorAttachments[0];
+    a.pixelFormat=MTLPixelFormatRGBA8Unorm;
+    a.writeMask=MTLColorWriteMaskBlue;
+    a.blendingState=MTL4BlendStateEnabled;
+    a.sourceRGBBlendFactor=a.destinationRGBBlendFactor=MTLBlendFactorOne;
+    a.rgbBlendOperation=MTLBlendOperationMin;
+    id<MTLRenderPipelineState> pipeline=[compiler newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&error];
+    assert(pipeline);
+    __auto_type ds=[MTLDepthStencilDescriptor new];ds.depthCompareFunction=MTLCompareFunctionAlways;ds.depthWriteEnabled=NO;
+    __auto_type stencil=[MTLStencilDescriptor new];stencil.stencilCompareFunction=MTLCompareFunctionAlways;
+    stencil.depthStencilPassOperation=MTLStencilOperationReplace;stencil.writeMask=0xff;
+    ds.frontFaceStencil=ds.backFaceStencil=stencil;
+    __auto_type mask_state=[device newDepthStencilStateWithDescriptor:ds];assert(mask_state);
+    stencil=[MTLStencilDescriptor new];stencil.stencilCompareFunction=MTLCompareFunctionEqual;
+    stencil.readMask=0x5f;stencil.writeMask=0xff;
+    ds.frontFaceStencil=ds.backFaceStencil=stencil;
+    __auto_type test_state=[device newDepthStencilStateWithDescriptor:ds];assert(test_state);
+
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    id<MTL4CommandAllocator> allocator=[device newCommandAllocator];
+    id<MTL4CommandBuffer> cmd=[device newCommandBuffer];
+    [cmd beginCommandBufferWithAllocator:allocator];
+    [cmd useResidencySet:set];
+    MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
+    g3LoadDepth(pass,depth,YES,g3ClearValues(.618f,0x12));
+    id<MTL4RenderCommandEncoder> encoder=[cmd renderCommandEncoderWithDescriptor:pass];
+    orderedRender(encoder);
+    [encoder setRenderPipelineState:mask_pipeline];[encoder setDepthStencilState:mask_state];
+    [encoder setStencilReferenceValue:0x34];[encoder setScissorRect:(MTLScissorRect){0,0,w/2,h}];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[encoder endEncoding];
+    id<MTLBuffer> colors[2];
+    for(unsigned i=0;i<2;++i) {
+        id<MTLTexture> color=make_texture(MTLPixelFormatRGBA8Unorm);colors[i]=[device newBufferWithLength:row*h options:MTLResourceStorageModeShared];
+        pass=[MTL4RenderPassDescriptor new];
+        pass.colorAttachments[0].texture=color;pass.colorAttachments[0].loadAction=MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction=MTLStoreActionStore;pass.colorAttachments[0].clearColor=MTLClearColorMake(.8,.6,.4,.2);
+
+        [set addAllocation:colors[i]];
+        g3LoadPlanes(pass,depth,!i,YES,(G3Clear){0});
+        assert((pass.depthAttachment.texture!=nil)==!i);
+        assert(pass.stencilAttachment.texture==depth);
+        if (!i) pass.depthAttachment.storeAction=MTLStoreActionUnknown;
+        pass.stencilAttachment.storeAction=MTLStoreActionUnknown;
+        encoder=[cmd renderCommandEncoderWithDescriptor:pass];
+        orderedRender(encoder);
+        [encoder setRenderPipelineState:pipeline];
+        [encoder setDepthStencilState:test_state];
+        [encoder setStencilReferenceValue:0x12];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        g3EndDepth(encoder,!i,YES,YES,NO);
+        [encoder endEncoding];
+        __auto_type blit=[cmd computeCommandEncoder]; orderedCompute(blit);
+        [blit copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:(MTLOrigin){0,0,0} sourceSize:(MTLSize){w,h,1} toBuffer:colors[i] destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row*h];[blit endEncoding];
+    }
+    __auto_type depths=[device newBufferWithLength:row*h options:MTLResourceStorageModeShared];
+    __auto_type stencils=[device newBufferWithLength:row*h options:MTLResourceStorageModeShared];__auto_type blit=[cmd computeCommandEncoder]; orderedCompute(blit);
+    [blit copyFromTexture:depth sourceSlice:0 sourceLevel:0 sourceOrigin:(MTLOrigin){0,0,0} sourceSize:(MTLSize){w,h,1} toBuffer:depths destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row*h options:MTLBlitOptionDepthFromDepthStencil];
+    [blit copyFromTexture:depth sourceSlice:0 sourceLevel:0 sourceOrigin:(MTLOrigin){0,0,0} sourceSize:(MTLSize){w,h,1} toBuffer:stencils destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row*h options:MTLBlitOptionStencilFromDepthStencil];[blit endEncoding];
+
+    [set addAllocation:depths];
+    [set addAllocation:stencils];
+    [set commit];
+    [cmd endCommandBuffer];
+    id<MTL4CommandBuffer> batch[]={cmd};
+    MTL4CommitOptions *opt=[MTL4CommitOptions new];
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    [opt addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+        assert(!feedback.error);
+        dispatch_semaphore_signal(done);
+    }];
+    [queue commit:batch count:1 options:opt];
+    assert(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))==0);
+    assert(!memcmp(colors[0].contents,colors[1].contents,row*h));
+    for(NSUInteger y=0;y<h;++y) for(NSUInteger x=0;x<w;++x) {
+        const unsigned char *rgba=(const unsigned char*)colors[1].contents+y*row+x*4;
+        assert(abs((int)(rgba[0])-204)<=1 && abs((int)(rgba[1])-153)<=1 && abs((int)(rgba[3])-51)<=1);
+        assert(abs((int)(rgba[2])-(x<w/2?102:64))<=1);
+        assert(((const unsigned char*)stencils.contents)[y*row+x]==(x<w/2?0x34:0x12));
+        assert(((const float*)depths.contents)[y*w+x]==.618f);
+    }
+    puts("PASS: 4096 identical masked MIN pixels; depth and stencil preserved with depth plane omitted");
+} }

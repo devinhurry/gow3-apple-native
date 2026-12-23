@@ -23,6 +23,10 @@ typedef BOOL (^G3PostAction)(void);
 - (instancetype)initWithDevice:(id<MTLDevice>)device;
 - (BOOL)registerFence:(uint64_t)fence actions:(NSArray<G3PostAction> *)actions;
 - (BOOL)appendAction:(G3PostAction)action toFence:(uint64_t)fence;
+#if TARGET_OS_OSX
+// Arm at most one GPU-event listener when a fence has guest-visible work.
+- (void)notifyOnSignal:(uint64_t)fence;
+#endif
 - (void)fail:(NSError *)error;
 - (void)feedback:(uint64_t)fence error:(NSError *)error;
 - (BOOL)early:(uint64_t)fence;
