@@ -49,7 +49,7 @@ static romfs_img *mountImage(NSURL *url, NSDictionary *pins, BOOL dataOnly) {
 // A play build accepts a replacement game volume without comparing a
 // build-time directory, region or content fingerprint. Keep the bounds and
 // seek table checks necessary to read a DMROMFS1 stream safely.
-static NSData *gameArt(NSURL *game, NSDictionary *pins, BOOL *part, BOOL *compact, NSString **problem) {
+static NSData *gameArt(NSURL *game, NSDictionary *pins, BOOL *part, BOOL *compact, unsigned *movieMask, NSString **problem) {
     BOOL play = [pins[@"play"] boolValue];
     romfs_img *rom = mountImage(game, pins[@"romfs"], play);
     BOOL packed = !rom;
@@ -82,6 +82,14 @@ static NSData *gameArt(NSURL *game, NSDictionary *pins, BOOL *part, BOOL *compac
         return nil;
     }
     *compact = packed;
+#ifdef G3_IOS_FIRST_BATTLE
+    int64_t credits=romfs_image_find(rom,"romfs/EXEC/CINEMATICS/OPENINGCREDITS.BSF");
+    int64_t intro=romfs_image_find(rom,"romfs/EXEC/CINEMATICS/OPENINGINT.BSF");
+    *movieMask=(credits>=0 && rom->e[credits].type ? 1u : 0u) |
+               (intro>=0 && rom->e[intro].type ? 2u : 0u);
+#else
+    (void)movieMask;
+#endif
     NSData *art = readEntry(rom, "romfs/sce_sys/pic1.png", 16 << 20);
     int64_t wad = romfs_image_find(rom, "romfs/EXEC/WAD/PS4_LE/SHELL.WAD");
     valid = wad >= 0 && rom->e[wad].type && rom->e[wad].b >= 16;
@@ -103,7 +111,8 @@ static NSData *gameArt(NSURL *game, NSDictionary *pins, BOOL *part, BOOL *compac
 
 NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NSString **problem) {
     BOOL part=NO, compact=NO;
-    NSData *art = gameArt(game,pins,&part,&compact,problem);
+    unsigned movieMask=0;
+    NSData *art = gameArt(game,pins,&part,&compact,&movieMask,problem);
     if (!art) return nil;
     romfs_img *gpu = mountImage(graphics, pins[@"shaders"], NO);
     if (!gpu) { *problem = @"shaders.img 不完整或与当前版本不匹配"; return nil; }
@@ -137,5 +146,5 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
         return nil;
     }
     return @{@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
-             @"programs":manifest[@"programs"], @"recipes":recipes};
+             @"programs":manifest[@"programs"], @"recipes":recipes, @"battleMovieMask":@(movieMask)};
 }

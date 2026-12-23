@@ -11,7 +11,7 @@ static void tick(G3FirstBattle *s,bool rendered,unsigned w,bool read_pad) {
 static void open_to_anchor(G3FirstBattle *s,bool full) {
     g3BattleInit(s,full);
     for (unsigned i=0;i<5000 && !s->anchor && !s->failure;i++) {
-        if (s->stage==2) g3BattleMovie(s,true);
+        if (full && s->stage==2) g3BattleMovie(s,true);
         if (s->stage==4) g3BattleMovie(s,false);
         tick(s,true,1280,true);
         if (s->stage==5 && s->frame==s->applied+954) g3BattleSubmit(s,1000000);
@@ -34,7 +34,10 @@ int main(void) {
     assert(s.max_gap==705*UINT64_C(33333333));
     g3BattleInit(&s,false);
     while (s.running) tick(&s,true,1280,true);
-    assert(!strcmp(s.failure,"intro-signature-absent") && s.intro_ack==1);
+    assert(!strcmp(s.failure,"intro-signature-absent") && s.intro_ack==3 && !s.credits);
+    g3BattleInit(&s,true);
+    while (s.running) tick(&s,true,1280,true);
+    assert(!strcmp(s.failure,"intro-signature-absent") && s.intro_ack==1 && !s.credits);
     g3BattleInit(&s,false);
     while (s.running) tick(&s,true,1280,false);
     assert(!strcmp(s.failure,"startup-or-anchor-timeout") && !s.intro_ack);

@@ -436,6 +436,12 @@ static void logStage(NSString *stage, NSString *detail) {
     NSString *problem = nil;
     NSDictionary *assets = G3ReadVolumes(rom, shaders, pins, &problem);
     if (!assets) { g3_mobile_log("volume-check-failed"); [self error:problem retry:YES]; return; }
+#ifdef G3_IOS_FIRST_BATTLE
+    if (!([assets[@"battleMovieMask"] unsignedIntValue]&2u)) {
+        g3_mobile_log("first-battle-not-armed reason=opening-intro-not-in-mounted-index");
+        [self error:@"本地战斗测试要求镜像包含开场影片" retry:YES]; return;
+    }
+#endif
     logStage(@"mounted", @"DMROMFS1");
     g3_mobile_log("volume-check-ok preview=%d openingPart=%d compact=%d",preview,
                   [assets[@"part"] boolValue],[assets[@"compact"] boolValue]);
@@ -501,7 +507,7 @@ static void logStage(NSString *stage, NSString *detail) {
     if (base>=0) close(base);
     if (!made) { [self error:@"诊断回放无法创建全新存档" retry:NO]; return; }
     user=[support.path stringByAppendingPathComponent:leaf];
-    g3FirstBattleArm(![assets[@"part"] boolValue]);
+    g3FirstBattleArm(![assets[@"part"] boolValue], ([assets[@"battleMovieMask"] unsignedIntValue]&1u)!=0);
 #else
     [NSFileManager.defaultManager createDirectoryAtPath:user withIntermediateDirectories:YES attributes:nil error:nil];
 #endif

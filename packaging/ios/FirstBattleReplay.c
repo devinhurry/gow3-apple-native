@@ -2,9 +2,10 @@
 #include "FirstBattleReplay.h"
 #include "FirstBattleSchedule.h"
 #include <string.h>
+#include <strings.h>
 #define SIZE(a) (sizeof(a)/sizeof((a)[0]))
-void g3BattleInit(G3FirstBattle *s,bool full) {
-    memset(s,0,sizeof(*s)); s->full=full; s->running=true; s->stage=1;
+void g3BattleInit(G3FirstBattle *s,bool credits_expected) {
+    memset(s,0,sizeof(*s)); s->credits_expected=credits_expected; s->running=true; s->stage=1;
 }
 void g3BattleAbort(G3FirstBattle *s,const char *reason) {
     if (!s->running) return;
@@ -38,7 +39,7 @@ void g3BattleFlip(G3FirstBattle *s,bool rendered,unsigned w,unsigned h,uint64_t 
     if (s->stage<5) {
         G3BattleCommand c=g3_intro[s->stage-1];
         unsigned due=s->stage==1 ? c.when : s->applied+c.when;
-        bool gate=(s->stage!=2 || s->credits || s->credits_skipped) &&
+        bool gate=(s->stage!=2 || !s->credits_expected || s->credits || s->credits_skipped) &&
                   (s->stage!=4 || s->intro);
         if (!s->pending && s->frame>=due && gate) {
             if (s->frame!=due) {g3BattleAbort(s,"intro-signature-after-deadline"); return;}
@@ -90,7 +91,7 @@ bool g3BattlePad(G3FirstBattle *s,bool external,uint64_t *value) {
         else if (s->stage==5) s->pre_ack++;
         else {
             s->applied=s->frame;
-            if (s->stage==2 && s->full && !s->credits_skipped) s->credits_skipped=true;
+            if (s->stage==2 && s->credits_expected && !s->credits_skipped) s->credits_skipped=true;
             else {s->intro_ack++; s->stage++;}
         }
     }
@@ -125,11 +126,11 @@ static void report(void) {
     }
     g3_mobile_log_flush();
 }
-void g3FirstBattleArm(bool full) {
+void g3FirstBattleArm(bool full,bool credits_expected) {
     pthread_mutex_lock(&battle_lock);
     if (!battle.stage) {
-        g3BattleInit(&battle,full);
-        g3_mobile_log("G3_IOS_FIRST_BATTLE_DIAGNOSTIC_V1 first-battle-arm fresh-save=1 full=%u pad=fixed-diagnostic signature=credits/intro/large-dcb",full);
+        g3BattleInit(&battle,credits_expected);
+        g3_mobile_log("G3_IOS_FIRST_BATTLE_DIAGNOSTIC_V1 first-battle-arm fresh-save=1 full=%u pad=fixed-diagnostic credits_in_index=%u signature=intro/large-dcb",full,credits_expected);
     }
     pthread_mutex_unlock(&battle_lock);
 }
@@ -146,10 +147,14 @@ void g3FirstBattleDidSubmit(size_t bytes) {
 void g3FirstBattleDidOpenMovie(const char *guest) {
     const char *base=strrchr(guest,'/');
     base=base ? base+1 : guest;
-    bool credits=!strcmp(base,"OPENINGCREDITS.BSF"), intro=!strcmp(base,"OPENINGINT.BSF");
+    bool credits=!strcasecmp(base,"OPENINGCREDITS.BSF"), intro=!strcasecmp(base,"OPENINGINT.BSF");
     if (!credits && !intro) return;
     pthread_mutex_lock(&battle_lock);
-    if (battle.running) g3BattleMovie(&battle,credits);
+    if (battle.running && !(credits ? battle.credits : battle.intro)) {
+        g3BattleMovie(&battle,credits);
+        g3_mobile_log("first-battle-movie name=%s output_ordinal=%u stage=%u",
+                      credits ? "OPENINGCREDITS" : "OPENINGINT",battle.frame,battle.stage);
+    }
     pthread_mutex_unlock(&battle_lock);
 }
 void g3FirstBattleDidFlip(bool rendered,unsigned w,unsigned h) {
