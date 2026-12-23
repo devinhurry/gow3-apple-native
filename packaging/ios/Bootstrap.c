@@ -5,6 +5,7 @@
 #include "Bootstrap.h"
 #include "MobileLifecycle.h"
 #include "MobileLog.h"
+#include "NxTiming.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_pace.h"
 #include "cpu/trace.h"
 #include <limits.h>
@@ -275,7 +276,11 @@ int gow3_ios_draw(const G3Draw *draw) {
     return ok;
 }
 
-typedef struct { int index; int64_t arg; uint64_t first; } Flip;
+typedef struct { int index; int64_t arg; uint64_t first;
+#if TARGET_OS_IOS
+    uint64_t acceptedNs,scene; unsigned hold;
+#endif
+} Flip;
 
 static void scanout_frame(void *opaque) {
     Flip request=*(Flip *)opaque;
@@ -304,9 +309,15 @@ static void scanout_frame(void *opaque) {
     if (display.preview && atomic_load(&preview_ready)) return;
     G3FlipResult frame=display.flip ? display.flip(display.context,request.index,deadline) : G3_FLIP_FAILED;
     pthread_mutex_lock(&flip_guard);
+#if TARGET_OS_IOS
+    uint64_t completed=0;
+#endif
     --latest.pending;
     if (frame!=G3_FLIP_FAILED) {
         ++latest.count;
+#if TARGET_OS_IOS
+        completed=latest.count;
+#endif
         latest.arg=request.arg;
         latest.current=request.index;
         latest.tsc=runtime_read_tsc();
@@ -321,6 +332,10 @@ static void scanout_frame(void *opaque) {
         gow3_ios_post_stop("Metal 4 scanout copy failed");
     }
     pthread_mutex_unlock(&flip_guard);
+#if TARGET_OS_IOS
+    if (completed && !display.preview && g3_mobile_state().generation==request.scene)
+        g3NxFrame(request.acceptedNs,completed,request.scene,request.hold);
+#endif
 }
 
 static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
@@ -332,6 +347,11 @@ static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     if (!request) { pthread_mutex_unlock(&flip_guard); return (int32_t)0x80290012; }
     if (getenv("G3_GNM_TRACE")) fprintf(stderr,"GNM flip %llu index=%d arg=%lld\n",latest.count+1,index,arg);
     *request=(Flip){index,arg,(!latest.pending && !latest.count) ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0};
+#if TARGET_OS_IOS
+    request->acceptedNs=g3NxNow();
+    request->scene=g3_mobile_state().generation;
+    request->hold=atomic_load(&interval);
+#endif
     latest.submitted=runtime_read_tsc();
     ++latest.pending;
     dispatch_async_f(scanout,request,scanout_frame);

@@ -6,6 +6,7 @@
 #import "Screen.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#include "NxTiming.h"
 #ifdef GOW3_IOS_PLAY
 #import "TouchPad.h"
 #import "FPSHUD.h"
@@ -42,6 +43,13 @@ void g3_show_dialog(const char *title, const char *text, const char *const *item
     });
 }
 #endif
+
+#define now_ns g3NxNow
+#define LOG(...) g3_mobile_log("[dm] " __VA_ARGS__)
+static uint64_t g_t0_ns;
+#include "third_party/nxnative/dm/ios/power_watch.inc"
+#undef LOG
+#undef now_ns
 
 static UIColor *gold(void) {
     return [UIColor colorWithRed:0.94 green:0.75 blue:0.46 alpha:1];
@@ -93,6 +101,8 @@ static void logStage(NSString *stage, NSString *detail) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    static dispatch_once_t powerWatch;
+    dispatch_once(&powerWatch,^{ front_ios_power_watch(); });
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.view.backgroundColor = [UIColor colorWithWhite:0.045 alpha:1];
     _files = [NSMutableDictionary dictionary];
@@ -566,6 +576,7 @@ static void mobileUncaughtException(NSException *exception) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        g_t0_ns=g3NxNow();
         NSURL *docs=directory(NSDocumentDirectory);
         NSString *version=NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
         NSError *directoryError=nil;

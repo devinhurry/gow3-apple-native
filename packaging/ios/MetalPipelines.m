@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "MetalPipelines.h"
 #import "MobileLog.h"
+#include "NxTiming.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <fcntl.h>
@@ -501,7 +502,17 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
 }
 
 static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError **error) {
-    if (compute) return [compiler newComputePipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:error];
+    if (compute) {
+#if TARGET_OS_IOS
+        uint64_t t0=g3NxNow();
+#endif
+        id result=[compiler newComputePipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:error];
+#if TARGET_OS_IOS
+        g3NxAdd(NxComputeBuildNs,g3NxNow()-t0);
+        if (result) g3NxAdd(NxComputeBuilt,1);
+#endif
+        return result;
+    }
     return [compiler newRenderPipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:error];
 }
 

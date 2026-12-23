@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "MobileLog.h"
+#include "NxTiming.h"
+#include <math.h>
+int dm_thermal_now(void) { return 0; }
+int main(int argc,char **argv) {
+    if (argc!=2 || !g3_mobile_log_start(argv[1])) return 1;
+    uint64_t t=1000000000;
+    g3NxAdd(NxSubmitPsoNs,4000000); g3NxAdd(NxHit,3); g3NxAdd(NxMiss,2);
+    g3NxAdd(NxHitNs,2000000); g3NxAdd(NxMissNs,4000000);
+    g3NxAdd(NxComputeBuilt,1); g3NxAdd(NxComputeBuildNs,13000000);
+    for (unsigned f=1;f<=900;f++) {
+        if (f==601) t+=120000000000ull; // suspend before 601
+        t+=f<=300 ? 20000000 : f<=600 ? 100000000 : 16000000;
+        g3NxFrame(t,f,f>600 ? 2:1,f>300 ? 2:1);
+    }
+    g3NxPresentGPU(NAN); g3NxPresentGPU(0); g3NxPresentGPU(-1);
+    for (int i=0;i<600;i++) g3NxPresentGPU(0.002);
+    return 0;
+}

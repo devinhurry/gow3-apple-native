@@ -222,3 +222,20 @@ Metal 4 descriptors and TSV schema; it does not use nxnative's NVN
 unspecialized colour bases, on-the-fly substitutions or Metal 3 fallback.
 nxnative's compute rows describe work but do not use that render-base archive.
 GOW3 also round-trips its supported Metal 4 gameplay compute descriptors.
+
+### iPhone performance-log source map
+
+The TouchNX production nxnative backend pin for these additions is
+`fc8334dbdbdf797bbd3dd290770d9739db03b472`, MIT (same LICENSE). The
+following are byte-for-byte slices, with original order and whitespace:
+
+| Imported file under dm/ | Source blob and lines (inclusive) |
+| --- | --- |
+| gfx/nvn/timing_state.inc | dm/gfx/nvn/hle_nvn.c `c27c1276a29111dcb30d397498cc08d0116e1a9e`, 2119–2120, 2144–2145, 2156 |
+| gfx/nvn/timing_rows.inc | same blob, 2237–2248 (first three rows of tsummary, no reordered sample or new threshold) |
+| gfx/nvn/power_snapshot.inc | same blob, 2162–2170 (Mach task-power counters) |
+| gfx/nvn/present_gpu_note.inc | dm/gfx/nvn/nvn_mtl.m `9e727777c4df8deaa2e927f76246fd5a780a38c9`, 20753–20763 (entire present_gpu_note) |
+| ios/power_watch.inc | dm/ios/Sources/front_ios.m, 370–384 (entire front_ios_power_watch and providers) |
+
+`packaging/ios/NxTiming.c` supplies the GNM inputs. See
+`docs/ios-device-log.md` for each adaptation and its limits.

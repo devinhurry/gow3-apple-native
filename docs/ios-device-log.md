@@ -59,3 +59,36 @@ line and confirms previous/current rollover. Lifecycle tests retain the
 previous pause/resume and cap assertions. iPhone arm64 SDK syntax and
 linked package checks are separate; this evidence is not an on-device
 launch or Files-share test.
+
+## nxnative frame timing on iOS (source pin fc8334dbdb)
+
+On-device destination and launch order remain the ones above. At this pin,
+nxnative's rotate-and-route entry is `dm/ios/Sources/main.m:143–146`.
+GOW3 retains its bounded, private host log instead of redirecting raw,
+unsanitized guest output through upstream's `freopen`. The imported
+`LOG`/`MLOG` messages keep the original `[dm] [nvn]`/`[dm] [nvn-mtl]`
+prefix and pass numeric fields directly to that sink. This does not add
+a per-second timer, new per-draw writes or an alternate diagnostics file.
+
+| nxnative source (fc8334dbdb) | GOW3 counterpart and interpretation |
+| --- | --- |
+| hle_nvn.c:2119–2120, 2144–2145, 2156, 2236–2248, 2932–2934, 3009 (tpush/tsummary) | 300 guest present calls per report; original 300-sample ring, percentile ranks, format and over-budget test. Bootstrap.c captures accepted PS4 SubmitFlip timestamps, then calls g3NxFrame from serial VideoOut after successful scanout, outside its flip mutex. Hold is the real guest 1/2/3 vblank setting. New scene generations discard the interrupted interval. Blank and repeated guest flips can count; this is **not** the HUD's rendered-only or confirmed displayed rate. A deadlock before the next 300th flip need not produce another summary. |
+| hle_nvn.c:2160–2174, 2234 (power_line) | Identical Mach process counters and units: process CPU, GPU ms/s, energy, P-core share, wakeups and thermal state. First window establishes a baseline; omit the power row if task_info fails or the app crossed a background transition. No Switch guest scheduler or top-yielders field. GPU ms/s is not time for one game's frame. |
+| nvn_mtl.m:11520–11539, 11727–11746 (mtl_pso_line), 12039–12101 and 18474–18478 | Original per-report deltas for supported clauses. Time only actual synchronous demand calls from GNM geometry/post/compute after missing their outer in-memory cache. This submit-thread time includes waits/lookup/create, not just compilation. Report render archive lookups from all callers (a miss requires a nonempty candidate set, as upstream); compute archive hits, successful compute builds, lookup/build time use the existing cache call sites. GOW3 has full render pipelines rather than NVN specializations/bases; no synthetic base, hybrid, future, predictor or bundled-archive counters. The pre-existing pso-archive-session renderMiss includes empty archive lookups; it has a different denominator. |
+| nvn_mtl.m:20753–20763, 20863–20866 (present_gpu_note) | Same original function, 600 valid command-buffer feedback samples and original p50/p95/max row. GOW3 passes only successful iOS game-drawable bilinear presentation commands, with a dedicated feedback-only lock. This is display-pass GPU time, **not** the GPU time of guest geometry or the number of physically displayed unique images. |
+| front_ios.m:370–384 (front_ios_power_watch) | Exact observer/functions; read brightness on the main thread and log initial power state and subsequent thermal/Low Power Mode changes using the same strings. |
+
+Unlike NX's frame-indexed GPU feedback and actual-present ticket ring, GOW3
+iOS reuses a VideoOut texture and may coalesce MTKView redraws. It cannot
+presently attribute GPU start/end or confirmed on-screen time to a particular
+guest frame with the required identity. The NVN submit+present, per-game-frame
+GPU, on-screen drops, long-frame causal breakdown and occupancy fields are
+therefore **not** emitted with substituted numbers. These summaries can help
+distinguish slow guest flips, render pipeline demand, machine-wide thermal
+state and display-pass cost; they cannot prove the cause of Build 6's slow
+scene from the old log or turn a guest flip into a unique displayed frame.
+
+Validation: the host fixture feeds 20, 100 and 16 ms intervals through the
+real rotating log sink and independently exercises the 600-feedback body.
+A synthetic source does not validate actual iPhone pacing. No archive, shader,
+image, save or user path is emitted by the performance rows.

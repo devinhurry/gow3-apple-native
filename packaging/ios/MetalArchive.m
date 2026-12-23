@@ -3,6 +3,7 @@
 // nxnative (MIT), ae275e9e, dm/gfx/nvn/nvn_mtl.m:6639-6910,7030-7032.
 #import "MetalArchive.h"
 #import "MobileLog.h"
+#include "NxTiming.h"
 #import <sys/stat.h>
 #import <sys/clonefile.h>
 #import <fcntl.h>
@@ -397,32 +398,48 @@ static size_t archiveSize(NSURL *url) {
     return result;
 }
 - (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor {
-    for (G3ArchiveFile *file in [self archives]) {
+    NSArray *archives=[self archives];
+#if TARGET_OS_IOS
+    uint64_t t0=g3NxNow();
+#endif
+    for (G3ArchiveFile *file in archives) {
         id<MTLRenderPipelineState> p=[file.archive newRenderPipelineStateWithDescriptor:descriptor error:nil];
         if (!p || (descriptor.options.shaderReflection && !p.reflection)) continue;
         uint64_t previous=atomic_fetch_add_explicit(&_renderHits,1,memory_order_relaxed);
 #if TARGET_OS_IOS
+        g3NxAdd(NxHit,1); g3NxAdd(NxHitNs,g3NxNow()-t0);
         if (!previous) g3_mobile_log("pso-archive-hit render");
 #else
         (void)previous;
 #endif
         return p;
     }
+#if TARGET_OS_IOS
+    if (archives.count) { g3NxAdd(NxMiss,1); g3NxAdd(NxMissNs,g3NxNow()-t0); }
+#endif
     atomic_fetch_add_explicit(&_renderMisses,1,memory_order_relaxed);
     return nil;
 }
 - (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor {
-    for (G3ArchiveFile *file in [self archives]) {
+    NSArray *archives=[self archives];
+#if TARGET_OS_IOS
+    uint64_t t0=g3NxNow();
+#endif
+    for (G3ArchiveFile *file in archives) {
         id<MTLComputePipelineState> p=[file.archive newComputePipelineStateWithDescriptor:descriptor error:nil];
         if (!p) continue;
         uint64_t previous=atomic_fetch_add_explicit(&_computeHits,1,memory_order_relaxed);
 #if TARGET_OS_IOS
+        g3NxAdd(NxComputeHit,1); g3NxAdd(NxComputeLookNs,g3NxNow()-t0);
         if (!previous) g3_mobile_log("pso-archive-hit compute");
 #else
         (void)previous;
 #endif
         return p;
     }
+#if TARGET_OS_IOS
+    g3NxAdd(NxComputeLookNs,g3NxNow()-t0);
+#endif
     atomic_fetch_add_explicit(&_computeMisses,1,memory_order_relaxed);
     return nil;
 }

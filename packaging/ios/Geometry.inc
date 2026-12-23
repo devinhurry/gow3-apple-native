@@ -781,7 +781,13 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         options.shaderReflection=MTL4ShaderReflectionBindingInfo;
         state.options=options;
         NSString *name=[NSString stringWithFormat:@"indexed/%@/%@",vertexProgram,ps];
+#if TARGET_OS_IOS
+        uint64_t lookupStart=g3NxNow();
+#endif
         pipeline=[_pipelineCache pipelineForKey:name descriptor:state error:error];
+#if TARGET_OS_IOS
+        g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
+#endif
         if (!pipeline) return g3DrawError(draw,__LINE__);
 
         if (_drawPipelines.n>=1024) nvn_hm_clear(&_drawPipelines,g3DropPipeline);

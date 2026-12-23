@@ -3,6 +3,7 @@
 #import "GameFPS.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#include "NxTiming.h"
 #import "MetalReplay.h"
 #import "PostArguments.h"
 #if TARGET_OS_OSX
@@ -368,7 +369,13 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     MTL4PipelineOptions *options = [MTL4PipelineOptions new];
     options.shaderReflection = MTL4ShaderReflectionBindingInfo;
     desc.options = options;
+#if TARGET_OS_IOS
+    uint64_t lookupStart=g3NxNow();
+#endif
     id<MTLRenderPipelineState> pipeline = [_pipelineCache pipelineForKey:key descriptor:desc error:error];
+#if TARGET_OS_IOS
+    g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
+#endif
     if (!pipeline) return nil;
 #if TARGET_OS_OSX
     // The dual-output program reads a texel with no sampler. A shared
@@ -815,7 +822,9 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
 #if TARGET_OS_IOS
+        uint64_t lookupStart=g3NxNow();
         pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
+        g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #else
         pipeline=[_compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
 #endif
@@ -980,7 +989,9 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
 #if TARGET_OS_IOS
+        uint64_t lookupStart=g3NxNow();
         pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
+        g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #else
         pipeline=[_compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
 #endif
@@ -1762,6 +1773,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #if TARGET_OS_IOS
     uint64_t generation;
     BOOL presenting=drawable!=nil;
+    BOOL gamePresent=presenting && self.showVideo;
     if (!g3_mobile_begin_gpu(!presenting,&generation)) return YES; // scene inactive: leave drawable untouched
 #endif
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
@@ -1771,6 +1783,8 @@ static int dmaGuest(void *context,G3Dma transfer) {
         // A rejected *presentation-only* blit can be discarded across a
         // confirmed scene transition. Never pardon a guest draw/fence failure.
         NSError *failure=feedback.error;
+        if (gamePresent && !failure && feedback.GPUStartTime>0)
+            g3NxPresentGPU(feedback.GPUEndTime-feedback.GPUStartTime);
         if (presenting && failure.code==MTLCommandBufferErrorNotPermitted &&
             [failure.domain isEqualToString:MTLCommandBufferErrorDomain] &&
             generation!=g3_mobile_state().generation) {
