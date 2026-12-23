@@ -23,3 +23,17 @@ kernel void g3_read_depth_single(depth2d<float, access::read> z [[texture(0)]],
     maskOut.write(float4(mask), p);
 }
 #endif
+
+// Experimental host upload helper. Compile this utility offline into the
+// normal Metal 4 supplemental library; no runtime source compiler.
+static uint g3_ps4_morton_bits(uint x) {
+    return (x&1)|((x&2)<<1)|((x&4)<<2);
+}
+kernel void g3_ps4_material_detile(device const uint *src [[buffer(0)]],
+                                   device uint *dst [[buffer(1)]],
+                                   constant uint4 &p [[buffer(2)]],
+                                   uint2 xy [[thread_position_in_grid]]) {
+    if (xy.x>=p.x || xy.y>=p.y) return;
+    uint i=64*((xy.y/8)*p.z+xy.x/8)+g3_ps4_morton_bits(xy.x)+(g3_ps4_morton_bits(xy.y)<<1);
+    dst[xy.y*p.w+xy.x]=src[i];
+}

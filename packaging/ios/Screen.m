@@ -173,7 +173,7 @@ typedef struct {
     id<MTLLibrary> _guest, _supplement;
     NSSet<NSString *> *_supplementNames;
     NSDictionary<NSString *,NSString *> *_variants;
-    id<MTLComputePipelineState> _gamma, _ambient, _volume, _transfer, _unbound;
+    id<MTLComputePipelineState> _gamma, _ambient, _volume, _transfer, _unbound, _ps4DetilePipe;
     NSDictionary<NSString *,NSData *> *_recipes, *_catalog, *_fetches;
     id<MTL4Compiler> _compiler;
     nvn_hmap _drawPipelines, _programs, _postPipelines;

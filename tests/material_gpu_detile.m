@@ -4,6 +4,11 @@
 #include "Texture.h"
 
 static NSData *guest;
+static MTL4LibraryFunctionDescriptor *function(id<MTLLibrary> library,NSString *name) {
+    MTL4LibraryFunctionDescriptor *d=[MTL4LibraryFunctionDescriptor new];
+    d.library=library; d.name=name;
+    return d;
+}
 static BOOL g3Read(uintptr_t address,void *p,NSUInteger bytes) {
     if (address!=0x1000 || bytes!=guest.length) return NO;
     memcpy(p,guest.bytes,bytes);
@@ -26,6 +31,9 @@ static void orderedCompute(id<MTL4ComputeCommandEncoder> e) {
 @public
     TestReplay *_replay;
     id<MTLDevice> _device;
+    id<MTLLibrary> _supplement;
+    id<MTL4Compiler> _compiler;
+    id<MTLComputePipelineState> _ps4DetilePipe;
     BOOL _pass;
 }
 -(unsigned)g3UploadMaterial:(id<MTLTexture>)image address:(uintptr_t)address
@@ -34,7 +42,7 @@ static void orderedCompute(id<MTL4ComputeCommandEncoder> e) {
 @implementation TestScreen
 #include "MaterialGpuDetile.inc"
 @end
-static void run(unsigned w,unsigned h,unsigned pitch,MTLPixelFormat format) {
+static void run(NSString *library,unsigned w,unsigned h,unsigned pitch,MTLPixelFormat format) {
     unsigned tiles=(pitch+7)/8,n=tiles*((h+7)/8)*64;
     NSMutableData *input=[NSMutableData dataWithLength:n*4];
     uint32_t *words=input.mutableBytes;
@@ -42,6 +50,9 @@ static void run(unsigned w,unsigned h,unsigned pitch,MTLPixelFormat format) {
     guest=input;
     TestScreen *s=[TestScreen new]; s->_device=MTLCreateSystemDefaultDevice(); assert(s->_device);
     id<MTLDevice> d=s->_device;
+    s->_compiler=[d newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:NULL];
+    s->_supplement=[d newLibraryWithURL:[NSURL fileURLWithPath:library] error:NULL];
+    assert(s->_compiler && s->_supplement);
     id<MTL4CommandQueue> q=[d newMTL4CommandQueue]; assert(q);
     s->_replay=[TestReplay new];
     TestReplay *r=s->_replay;
@@ -71,8 +82,9 @@ static void run(unsigned w,unsigned h,unsigned pitch,MTLPixelFormat format) {
         assert(result[y*w+x]==words[64*((y/8)*tiles+x/8)+g3_spread(x)+(g3_spread(y)<<1)]);
     [r.pins removeAllObjects];
 }
-int main(void){ @autoreleasepool{
-    run(521,247,576,MTLPixelFormatRGBA8Unorm);
-    run(259,511,320,MTLPixelFormatRGBA8Unorm_sRGB);
-    puts("Metal 4 RGBA8 and sRGB detile byte-exact");
+int main(int argc,const char **argv){ @autoreleasepool{
+    if (argc!=2) return 2;
+    run(@(argv[1]),521,247,576,MTLPixelFormatRGBA8Unorm);
+    run(@(argv[1]),259,511,320,MTLPixelFormatRGBA8Unorm_sRGB);
+    puts("Metal 4 offline RGBA8 and sRGB detile byte-exact");
 }}

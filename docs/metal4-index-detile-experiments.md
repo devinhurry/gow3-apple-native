@@ -19,7 +19,8 @@ options). Fixed outside the draw loop. No new online telemetry.
   one layer, 256 KiB–8 MiB padded source, no exact surface owner or open
   geometry pass. Both paths snapshot the same guest memory; production
   residency/physical overlap invalidation is retained. Use the existing
-  replay queue/barriers and no CPU readback. BC, mips, arrays, other tiling
+  replay queue/barriers, offline Metal 4 utility and the Metal 4 compiler;
+  no CPU readback or runtime source compilation. BC, mips, arrays, other tiling
   and active-pass cases retain the CPU uploader. Rate comparison must first
   verify actual hits/eligible copies and samples in the scored window.
 
@@ -27,8 +28,12 @@ Standalone tests (no game/phone):
 ```
 xcrun clang -std=c11 -I packaging/ios tests/index_range_memo.c -o /tmp/g3-index-fixture
 /tmp/g3-index-fixture
-xcrun clang -fobjc-arc -fblocks -framework Foundation -framework Metal -I packaging/ios tests/material_gpu_detile.m -o /tmp/g3-detile-fixture
-/tmp/g3-detile-fixture
+xcrun clang -fobjc-arc -fblocks -framework Foundation -framework Metal -I packaging/ios tests/material_gpu_detile.m -o xcrun --sdk macosx metal -target air64-apple-macos26.0 -std=metal4.0 -fno-fast-math -c packaging/ios/Video.metal -o /tmp/g3-detile.air
+xcrun --sdk macosx metallib /tmp/g3-detile.air -o /tmp/g3-detile.metallib
+/tmp/g3-detile-fixture /tmp/g3-detile.metallib
+xcrun --sdk macosx metal -target air64-apple-macos26.0 -std=metal4.0 -fno-fast-math -c packaging/ios/Video.metal -o /tmp/g3-detile.air
+xcrun --sdk macosx metallib /tmp/g3-detile.air -o /tmp/g3-detile.metallib
+/tmp/g3-detile-fixture /tmp/g3-detile.metallib
 ```
 
 The Metal fixture includes the actual production uploader and checks every
