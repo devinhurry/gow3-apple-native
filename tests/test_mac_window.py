@@ -33,6 +33,25 @@ class MacMetalWindow(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"PASS: Mac Metal window {name}", result.stdout)
 
+    def test_both_native_targets_have_cache_and_locked_readers(self):
+        # Compile components against real SDKs, without a game or target device.
+        for sdk, target in (("macosx", "arm64-apple-macos26.0"),
+                            ("iphoneos", "arm64-apple-ios26.0")):
+            with self.subTest(sdk=sdk):
+                sysroot = subprocess.check_output(
+                    ["xcrun", "--sdk", sdk, "--show-sdk-path"], text=True).strip()
+                obj = Path(self.tmp.name) / (sdk + ".o")
+                subprocess.run(["xcrun", "--sdk", sdk, "clang", "-target", target,
+                                "-isysroot", sysroot, "-O0", "-fblocks",
+                                "-DGOW3_HOST_COMPONENT_TEST=1", "-DGOW3_IOS=1",
+                                "-I", ROOT, "-I", ROOT / "src", "-c",
+                                ROOT / "src/runtime_memory.c", "-o", obj], check=True)
+                nm = subprocess.check_output(["xcrun", "nm", obj], text=True)
+                for name in ("window", "snapshot", "matches", "generation"):
+                    self.assertIn(" T _runtime_memory_metal_" + name + "\n", nm)
+                for name in ("get", "put"):
+                    self.assertIn(" t _metal_cache_" + name + "\n", nm)
+
     def test_ranges_aliases_and_crossings(self):
         self.check_case("basic")
 

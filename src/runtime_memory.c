@@ -1147,7 +1147,7 @@ int runtime_memory_dma(uintptr_t dst, uintptr_t src, uint32_t size,void *opaque,
     return valid;
 }
 
-#if defined(__APPLE__) && TARGET_OS_OSX
+#if defined(__APPLE__)
 /* Address-to-pool cache adapted from nxnative's pc_get/pc_put in
  * dm/gfx/nvn/nvn_mtl.m. It retains only validated address translations,
  * not a Metal buffer or a pointer into the mutable VMA table. */
@@ -1207,7 +1207,7 @@ static void metal_cache_put(uint64_t generation,MetalTranslation entry,uintptr_t
 int runtime_memory_metal_window(uintptr_t address, uint64_t size,
                                 uint64_t *physical, uint64_t *capacity) {
     if (!address || !size || size>UINTPTR_MAX-address) return -1;
-#if defined(__APPLE__) && TARGET_OS_OSX
+#if defined(__APPLE__)
     int cache_enabled=!(__atomic_load_n(&runtime_disabled_optimizations,__ATOMIC_ACQUIRE)&1);
     if (cache_enabled) {
         int cached=metal_cache_get(address,size,physical,capacity);
@@ -1219,7 +1219,7 @@ int runtime_memory_metal_window(uintptr_t address, uint64_t size,
     uint64_t start=0;
     uintptr_t end=address+size;
     size_t i=vma_index(address);
-#if defined(__APPLE__) && TARGET_OS_OSX
+#if defined(__APPLE__)
     size_t first=i;
     uint64_t generation=__atomic_load_n(&table_generation,__ATOMIC_RELAXED);
 #endif
@@ -1234,7 +1234,7 @@ int runtime_memory_metal_window(uintptr_t address, uint64_t size,
             *physical=start;
             *capacity=POOL_SIZE+FLEX_SPAN;
             fd=pool_fd;
-#if defined(__APPLE__) && TARGET_OS_OSX
+#if defined(__APPLE__)
             if (fd>=0 && cache_enabled) {
                 MetalTranslation entry={address,end,start,*capacity,fd};
                 /* A single readable VMA can be reused beyond this request.
@@ -1254,7 +1254,7 @@ int runtime_memory_metal_window(uintptr_t address, uint64_t size,
     return fd;
 }
 
-#if defined(__APPLE__) && TARGET_OS_OSX
+#if defined(__APPLE__)
 /* Validate and copy under the same lock as DMA. Reuse the per-thread
  * address translations from the shared vertex/index buffer path, never
  * the contents. All live descriptors are sampled again on every draw. */
@@ -1320,23 +1320,7 @@ int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t
     read_unlock();
     return match;
 }
-#elif TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
-/* iOS snapshot reuse uses the same mapping lock as read_backing and DMA.
- * Don't borrow the Mac file-backed translation cache: only compare one
- * currently readable VMA and leave gaps/protected/multi-VMA ranges to the
- * existing copy path. Guest data itself is re-read on every probe. */
-int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t size) {
-    if (!address || !expected || !size || size>UINTPTR_MAX-address ||
-        size>UINTPTR_MAX-(uintptr_t)expected) return 0;
-    read_lock();
-    uintptr_t end=address+size;
-    size_t i=vma_index(address);
-    int match=i<vma_count && address>=vmas[i].start && end<=vmas[i].end &&
-        vmas[i].kind!=KIND_RESERVED && (host_prot(vmas[i].prot)&PROT_READ) &&
-        memcmp((const void *)address,expected,(size_t)size)==0;
-    read_unlock();
-    return match;
-}
+
 #endif
 
 uint64_t runtime_memory_metal_generation(void) {
