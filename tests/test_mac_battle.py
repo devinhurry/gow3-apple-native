@@ -165,13 +165,29 @@ class Inputs(unittest.TestCase):
     def test_environment_excludes_external_replay_and_captures(self):
         with mock.patch.dict(battle.os.environ, {"GOW3_PAD_REPLAY": "/outside/pad",
                                                   "G3_CAPTURE_MISSING": "/outside/shaders",
-                                                  "PS4_GNM_TEX_CACHE_MB": "1"}):
+                                                  "PS4_GNM_TEX_CACHE_MB": "1",
+                                                  "DM_NVN_PASS_SPLIT": "777"}):
             env = battle.benchmark_environment(Path("/run/User"), Path("/run"))
         self.assertNotIn("GOW3_PAD_REPLAY", env)
         self.assertNotIn("G3_CAPTURE_MISSING", env)
         self.assertNotIn("PS4_GNM_TEX_CACHE_MB", env)
+        self.assertNotIn("DM_NVN_PASS_SPLIT", env)
         self.assertEqual(env["G3_CAPTURE_INTERVAL"], "0")
         self.assertEqual(env["TMPDIR"], "/run")
+
+    def test_pass_split_argument_boundaries_and_default(self):
+        base = ["run", "--binary", "/binary", "--rom", "/rom", "--shaders", "/shaders",
+                "--pair", "/pair", "--bundle", "/bundle", "--run-dir", "/run"]
+        for value in (None, "0", "64", "65", "8192"):
+            with self.subTest(value=value), mock.patch.object(battle, "run", return_value=0) as run:
+                self.assertEqual(battle.main(base + ([] if value is None else ["--pass-split", value])), 0)
+                self.assertEqual(run.call_args.args[0].pass_split, None if value is None else int(value))
+        for value in ("-1", "1", "63", "8193", "invalid"):
+            with self.subTest(value=value), mock.patch.object(battle, "run") as run:
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    battle.main(base + ["--pass-split", value])
+                self.assertEqual(error.exception.code, 2)
+                run.assert_not_called()
 
     def test_pad_published_whole_and_never_overwrites_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -317,14 +333,16 @@ class Inputs(unittest.TestCase):
                 with self.subTest(mode=mode):
                     capture = (mode == "no_pixel")
                     single = (mode == "missing_wait")
+                    split = {"no_pixel": 64, "missing_profile": 0, "missing_wait": 8192}.get(mode)
                     run_dir = root / ("run-" + mode)
-                    with mock.patch.object(battle.subprocess, "Popen", side_effect=lambda *a, **kw: FakePlay(kw["cwd"], mode)) as popen:
+                    with mock.patch.dict(battle.os.environ, {"DM_NVN_PASS_SPLIT": "777"}), mock.patch.object(battle.subprocess, "Popen", side_effect=lambda *a, **kw: FakePlay(kw["cwd"], mode)) as popen:
                         with contextlib.redirect_stdout(io.StringIO()):
                             rc = battle.main(["run", "--binary", str(root / "binary"), "--rom", str(root / "rom"),
                                               "--shaders", str(root / "shaders"), "--pair", str(root / "pair"),
                                               "--bundle", str(root), "--run-dir", str(run_dir), "--timeout", "30",
                                               *(["--capture-missing"] if capture else []),
-                                              *(["--single-sample"] if single else [])])
+                                              *(["--single-sample"] if single else []),
+                                              *(["--pass-split", str(split)] if split is not None else [])])
                     report = json.loads((run_dir / "summary.json").read_text())
                     self.assertEqual(rc, 0 if mode == "complete" else 1)
                     self.assertEqual(report["run_ok"], mode == "complete")
@@ -333,7 +351,10 @@ class Inputs(unittest.TestCase):
                     self.assertEqual(report["inputs_skipped"], [])
                     self.assertEqual(popen.call_args.kwargs["env"]["G3_BENCH_NO_AUTO_CAPTURE"], "1")
                     self.assertEqual(popen.call_args.kwargs["env"].get("G3_CAPTURE_MISSING"), "1" if capture else None)
-                    self.assertEqual(report["diagnostic"], capture)
+                    self.assertEqual(report["diagnostic"], capture or split is not None)
+                    self.assertEqual(report["pass_split"], split)
+                    self.assertEqual(popen.call_args.kwargs["env"].get("DM_NVN_PASS_SPLIT"),
+                                     None if split is None else str(split))
                     self.assertEqual(report["capture_missing"], capture)
                     self.assertEqual(report["single_sample"], single)
                     self.assertEqual(popen.call_args.kwargs["env"].get("GOW3_NO_MSAA"), "1" if single else None)

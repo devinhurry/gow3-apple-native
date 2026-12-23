@@ -459,6 +459,8 @@ def run(args):
         env['G3_MAC_WINDOW'] = '1'
     if args.cut_busy is not None:
         env['DM_NVN_CUT_BUSY'] = str(args.cut_busy)
+    if args.pass_split is not None:
+        env['DM_NVN_PASS_SPLIT'] = str(args.pass_split)
     if args.single_sample:
         env['GOW3_NO_MSAA'] = '1'
     if args.capture_missing:
@@ -542,9 +544,9 @@ def run(args):
             if "reference_offset" in event:
                 event["reference_frame"] = control.anchor + event["reference_offset"]
                 event["deviation_from_reference"] = event["actual"] - event["reference_frame"]
-    result.update({"gpu_encoder_sample_period": args.gpu_every, "diagnostic": bool(args.gpu_every or args.capture_missing or args.cut_busy is not None),
+    result.update({"gpu_encoder_sample_period": args.gpu_every, "diagnostic": bool(args.gpu_every or args.capture_missing or args.cut_busy is not None or args.pass_split is not None),
                    "capture_missing": args.capture_missing, "single_sample": args.single_sample,
-                   "window_requested": args.window, "cut_busy": args.cut_busy,
+                   "window_requested": args.window, "cut_busy": args.cut_busy, "pass_split": args.pass_split,
                    "process_exit_code": proc.returncode, "controller_failure": reason,
                    "inputs_sent": control.issued, "capture_end_requested": args.capture_end,
                    "inputs_skipped": control.skipped,
@@ -584,6 +586,8 @@ def main(argv=None):
                       help="drive the Mac MTKView and require real drawable presentation times in the battle")
     live.add_argument("--cut-busy", type=int, choices=range(9),
                       help="diagnostic override for nxnative's segment commit limit, 0 permits every cut")
+    live.add_argument("--pass-split", type=int, metavar="N",
+                      help="diagnostic pass-split threshold: 0 or 64..8192; unset uses the built-in default")
     live.add_argument("--single-sample", action="store_true",
                       help="use the optional 1x compatibility mode for guest 2x MSAA images on Mac")
     live.add_argument("--capture-missing", action="store_true",
@@ -600,6 +604,8 @@ def main(argv=None):
         return 0
     if args.gpu_every < 0:
         parser.error("--gpu-every must be non-negative")
+    if args.pass_split is not None and args.pass_split != 0 and not 64 <= args.pass_split <= 8192:
+        parser.error("--pass-split must be 0 or between 64 and 8192")
     if args.timeout <= 0 or args.frame_tolerance < 0:
         parser.error("timeout must be positive and frame tolerance non-negative")
     try:
