@@ -95,3 +95,11 @@ have no PS4 equivalent in this adapter and must not be interpreted as
 measured bandwidth.
 
 The original `dm/tools/gpuprof.py` and `dm/tools/tests/test_gpuprof.py` from that same commit accompany the encoder log format.
+
+The Metal 4 command allocator extracts use the same upstream blob.
+`allocator_limits.inc` is lines 174–177, `allocator_begin.inc` is
+3470–3479 and 3487–3490, and `allocator_seal.inc` is line 6053.
+The omitted block implements a separate allocator profiling mode that
+replaces the allocator every submission. The Mac adapter uses the normal
+shared mode. The pool belongs to one replay queue. GNM advances the frame
+at the end of a PM4 job and tracks ordered CPU completion per submission.
