@@ -323,7 +323,14 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
         [view setNeedsDisplay:YES];
     };
     [host.window center];
-    if (benchmark) [host.window orderFront:nil];
+    if (benchmark) {
+        [host.window orderFront:nil];
+        NSNumber *screenID=host.window.screen.deviceDescription[@"NSScreenNumber"];
+        CGDisplayModeRef mode=screenID ? CGDisplayCopyDisplayMode(screenID.unsignedIntValue) : NULL;
+        printf("G3 texuse window visible=%d display=%u refresh_hz=%.3f\n",
+               host.window.isVisible,screenID.unsignedIntValue,mode ? CGDisplayModeGetRefreshRate(mode) : 0);
+        if (mode) CGDisplayModeRelease(mode);
+    }
     else [host.window makeKeyAndOrderFront:nil];
     [host.window makeFirstResponder:host.view];
     if (!benchmark) [app activate];

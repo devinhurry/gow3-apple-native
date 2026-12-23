@@ -84,7 +84,8 @@ static inline id<MTLTexture> g3TextureUpgradeView(id<MTLTexture> asked,MTLPixelF
         if (!v) return nil;
         [rebuilt addObject:v];
     }
-    NSArray *pins=[@[asked,old,next,requestedBase,result,aliases] arrayByAddingObjectsFromArray:rebuilt];
+    NSArray *oldPins=[@[asked,old,next,requestedBase,result] arrayByAddingObjectsFromArray:aliases];
+    NSArray *pins=[oldPins arrayByAddingObjectsFromArray:rebuilt];
     if (!validate() || !encode(old,next,pins) || !validate()) return nil;
     publish(next,rebuilt);
     return result;
