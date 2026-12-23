@@ -22,7 +22,15 @@
 
 参考切片：nxnative `0c679a9`（录制/切段/完成/显示）、本地 `ae275e9e`（arena/回读）和 ps4-native-mac `40062a1`（PM4/DMA/物理预算）的精确来源和许可见 [nxnative](../packaging/ios/third_party/nxnative/README.md)、[ps4-native-mac](../packaging/ios/third_party/ps4-native-mac/README.md)。原始上游例程不是整个生产路径的字节副本。独立纹理接受分支、B15/B16/B17、旧 macOS release 及 native renderer 都可回退。硬件/签名二进制、完整日志、画面、游戏卷和存档留在本机。
 
-新版 `f522eff` 已合入纹理验收分支 `0cb09bd`。三种模式的首战数据和验收边界见[纹理合并实测](mac-metal4-texture-usage.md#first-battle-on-the-shared-core-2026-12-24)。下表保留合入前各阶段的记录。
+## M2 拆分阈值复核
+
+共享核心沿用 Mac 上已经验收的优化。手机需要的生命周期保护、内存限制和输出同步单独验证。每次调整共享初始化时，先检查 Mac 端实际使用的参数，再比较相同纹理模式和负载下的首战表现。
+
+`c796cdf` 将 nxnative 的长渲染通道拆分阈值提前到 Replay 初始化时读取。M2 启动器在初始化之后才设置 64，导致渲染器已缓存 256。日志中的 `cut=64` 是编码器结束后切段的参数，长通道中途拆分需要看 `split`。本地存档中 `f452844`、`8c95e32` 和 `f522eff` 都实际用了 256。这几轮仍可复核功能，但不能用作 M2 阈值为 64 的性能基线。
+
+`b76d4db` 在 Replay 初始化前设置 M2 的默认阈值 64，并在首战验收时核对主机设置与核心实际取值。详见[同包交叉测试](mac-metal4-texture-usage.md#m2-pass-split-retest)。本次仅调整 Mac 启动器和验收工具。iPhone 的异步录制和 VideoOut 写入顺序仍需单独验证。
+
+`f522eff` 已合入纹理验收分支 `0cb09bd`。三种模式的首战数据和验收边界见[纹理合并实测](mac-metal4-texture-usage.md#first-battle-on-the-shared-core-2026-12-24)。下表保留合入前各阶段的记录。
 
 ## Mini 实景：完整 CUSA01740，720p，客体 2× MSAA，无生成帧
 

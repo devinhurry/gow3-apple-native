@@ -28,7 +28,57 @@ wait still fails the run. Capture and compare the two linked SDK builds with
 Device gameplay, a change of default and sustained 60 FPS each require
 their own evidence.
 
+## M2 pass split retest
+
+`c796cdf` first called nxnative's `pass_split_draws()` during Replay
+initialization. The helper caches its first result. The Mac launcher set
+the M2 value of 64 after `prepare:`, leaving Replay at 256. The separate
+`cut=64` log field controls cuts after an encoder ends. The effective
+threshold for splitting a long active pass appears in `split`.
+
+`b76d4db` sets the M2 default before preparation and respects overrides.
+The battle runner checks the effective threshold against the host value
+when both are available. Reprocessing the two pre-fix runs exposes the
+mismatch. The original executable only reported the host value.
+
+Each run used a fresh save, the credits movie, the same full CUSA01740
+assets, a 30 Hz window, 720p and 2× MSAA. The first four rows used
+`exact-color`. Runs 1–4 followed old / pre-fix / pre-fix / old. Runs
+5–8 used one signed executable with default / `--pass-split 256` /
+`--pass-split 256` / default. Forced settings are diagnostic controls.
+Run 9 separately checks the default `legacy` texture mode.
+
+| Program and split | Distinct images/s per run | Mean | Rendered FPS | Splits/output | Commits/output | Draw calls/output |
+|---|---:|---:|---:|---:|---:|---:|
+| Original `0cb09bd` | 57.813 / 58.779 | 58.296 | — | 2.65 | 7.03 | 1941.6 |
+| Before fix `f522eff`, 256 | 56.065 / 56.940 | 56.502 | 56.276 | 0.81 | 5.21 | 1966.3 |
+| Fixed `b76d4db`, 64 | 58.659 / 58.687 | 58.673 | 58.782 | 2.87 | 7.27 | 1927.4 |
+| Same executable, explicit 256 | 54.691 / 57.185 | 55.938 | 55.566 | 0.85 | 5.26 | 1993.7 |
+| Fixed, legacy textures, 64 | 55.880 | 55.880 | 55.789 | 1.09 | 5.12 | 1970.6 |
+
+All runs reached anchor 3101, acknowledged 38 battle inputs and changed
+660/660 images across the eleven profiling blocks. Means are arithmetic
+averages of run rates. Rendered FPS uses all 720 fresh outputs with no
+generated frames where the separate telemetry exists. The slowest sliding
+60-output windows in the two fixed `exact-color` runs measured
+50.20 and 50.42 FPS. Draw counts vary. The restored threshold
+recovers the earlier average in this scene without establishing sustained
+60 FPS. The original run 4 had a concurrent build in the intro only.
+Compilation was paused before combat. The fixed-binary comparisons began
+after the build and all 201 tests completed.
+
+Seven linked core objects match byte for byte across the launcher fix.
+The three builds share the same 37 AOT object hashes and embedded offline
+Metal package. The mobile runtime and its defaults were unchanged. Local
+evidence is under `mac-full/mac-core-check-20261224-0206/RESULTS.md` in
+the CUSA01740 build directory.
+
 ## First battle on the shared core, 2026-12-24
+
+**Correction.** Replay cached a pass split threshold of 256 for all three
+runs below. The launcher printed 64 after that first read. Retain these
+results for coverage and use the [M2 retest](#m2-pass-split-retest) for
+performance at the intended setting.
 
 One signed Mac executable at `f522eff`, SHA-256
 `c19f32f74ac5fe23adb1d932d2ff7777121f63bb8ced4e7ae9b9d39bf5e25754`.
