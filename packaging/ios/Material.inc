@@ -2,6 +2,7 @@
 // GCN T# and sampler descriptors. Index cached texture data by the complete
 // descriptor. Framebuffer views stay live in the surface table instead.
 #include "MaterialCache.h"
+#include "MaterialGpuDetile.inc"
 - (id<MTLTexture>)resolveColor:(id<MTLTexture>)source address:(uintptr_t)address format:(MTLPixelFormat)format {
     if (source.sampleCount<=1) return nil;
     NSNumber *key=@(address);
@@ -159,6 +160,26 @@
     if (phaseMeasure) g3PhaseMaterialMiss(t,runtime_memory_metal_generation(),hadObject,image!=nil);
     uint64_t phasePayload=0;
 #endif
+    static dispatch_once_t detileOnce;
+    static BOOL detileGPU,detileStats;
+    dispatch_once(&detileOnce, ^{
+        const char *gpu=getenv("G3_MATERIAL_GPU_DETILE"), *stats=getenv("G3_MATERIAL_DETILE_STATS");
+        detileGPU=gpu && !strcmp(gpu,"1");
+        detileStats=stats && !strcmp(stats,"1");
+    });
+    static _Thread_local uint64_t hits,misses,eligible,reasons[7],cpuNS,cpuBytes,gpuBytes,repeatBytes;
+    if (detileStats) {
+        hits+=image!=nil; misses+=image==nil;
+        if (hits+misses==4096) {
+            fprintf(stderr,"g3-detile binds=4096 hits=%llu misses=%llu eligible=%llu gpu=%llu pass=%llu no_command=%llu pso=%llu staging=%llu encoder=%llu off=%llu cpu_ns=%llu cpu_bytes=%llu gpu_bytes=%llu stale_reupload_bytes=%llu\n",
+            (unsigned long long)hits,(unsigned long long)misses,(unsigned long long)eligible,
+            (unsigned long long)reasons[0],(unsigned long long)reasons[1],(unsigned long long)reasons[2],
+            (unsigned long long)reasons[3],(unsigned long long)reasons[4],(unsigned long long)reasons[5],
+            (unsigned long long)reasons[6],(unsigned long long)cpuNS,(unsigned long long)cpuBytes,
+            (unsigned long long)gpuBytes,(unsigned long long)repeatBytes);
+            hits=misses=eligible=cpuNS=cpuBytes=gpuBytes=repeatBytes=0; memset(reasons,0,sizeof reasons);
+        }
+    }
     if (image) return image;
     const uint64_t readEpoch=runtime_memory_metal_generation();
     uintptr_t begin=address;
@@ -197,7 +218,23 @@
                                               channels[(t[3]>>6)&7],channels[(t[3]>>9)&7]);
     image=[_device newTextureWithDescriptor:desc];
     if (!image) return nil;
-    if (tiled2D) {
+    const unsigned tiles=(pitch+7)/8;
+    const NSUInteger gpuSize=(NSUInteger)tiles*((h+7)/8)*256;
+    const BOOL gpuEligible=tile==13 && fmt==10 && layers==1 && mips==1 && gpuSize>=256*1024 &&
+        gpuSize<=8*1024*1024 && !surface && !(readEpoch&1);
+    unsigned result=6;
+    if (gpuEligible && detileGPU)
+        result=[self g3UploadMaterial:image address:address size:gpuSize width:w height:h tiles:tiles];
+    uint64_t cpuStart=detileStats && result ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
+    const uintptr_t payloadStart=address;
+    if (gpuEligible && detileStats) { eligible++; reasons[result]++; }
+    if (!result) {
+        address+=gpuSize;
+        if (detileStats) gpuBytes+=(uint64_t)w*h*4;
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        if (phaseMeasure) phasePayload+=(uint64_t)w*h*4;
+#endif
+    } else if (tiled2D) {
         // A transfer can cover just the visible part of the last row.
         // The subsequent shader sees the whole padded allocation.
         unsigned row,size;
@@ -247,6 +284,10 @@
             address+=size;
         }
         w=MAX(1,w>>1); h=MAX(1,h>>1); pitch=MAX(w,pitch>>1);
+    }
+    if (detileStats) {
+        if (result) { cpuNS+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-cpuStart; cpuBytes+=address-payloadStart; }
+        if (hadObject) repeatBytes+=address-payloadStart;
     }
     // Decode/read code still sees the same data as before, but a texture
     // assembled across a changing address map must not be a persistent hit.
