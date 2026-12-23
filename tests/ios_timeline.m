@@ -4,6 +4,8 @@
 #import <Metal/Metal.h>
 #import "MetalReplay.h"
 #import "Timeline.h"
+#include "Dma.h"
+#include "SubmitValidation.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -301,6 +303,44 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     CHECK(atomic_load(&calls) == 1 && atomic_load(&correct) == 1);
     printf("GPU alias: %s Metal addresses, shared backing verified\n",
            first.gpuAddress + 1024 == second.gpuAddress ? "same" : "distinct");
+
+    // Original driver bounds each DCB separately. The opening battle
+    // submits 71 and 72 DCBs together, and later frames can be larger.
+    const uint32_t *dcbs[128];
+    uint32_t sizes[128];
+    for (unsigned i=0;i<128;i++) { dcbs[i]=(const uint32_t *)viewA; sizes[i]=4; }
+    CHECK(!g3ValidateSubmit(0,NULL,NULL,NULL,NULL));
+    CHECK(!g3ValidateSubmit(71,dcbs,sizes,NULL,NULL));
+    CHECK(!g3ValidateSubmit(72,dcbs,sizes,NULL,NULL));
+    CHECK(!g3ValidateSubmit(128,dcbs,sizes,NULL,NULL));
+    sizes[71]=0x400000;
+    CHECK(g3ValidateSubmit(72,dcbs,sizes,NULL,NULL));
+    CHECK(!g3ValidateSubmit(71,dcbs,sizes,NULL,NULL));
+    CHECK(g3ValidateSubmit(71,dcbs,sizes,NULL,sizes));
+
+    // Exercise the original CP copy/fill against genuinely aliased VA
+    // ranges and check invalidation through the other physical view.
+    uintptr_t a=(uintptr_t)viewA+131072,b=(uintptr_t)viewB+131076;
+    CHECK([r track:@"dma" kind:G3ImageRange address:a bytes:32]);
+    CHECK([r track:@"after" kind:G3ImageRange address:a+32 bytes:32]);
+    CHECK([r track:@"private" kind:G3TargetRange address:a+64 bytes:32]);
+    CHECK(![r backingCurrent:b+60 bytes:8] && [r backingCurrent:b bytes:8]);
+    uint32_t p[]={2u<<29,0xaabbccdd,0,(uint32_t)b,(uint32_t)(b>>32),8};
+    G3Dma dma;
+    CHECK(g3DecodeDma(p,6,&dma) && dma.fill && dma.destination==b && dma.size==8);
+    g3ApplyDma(&dma,(void *)b,NULL);
+    [r wrote:b bytes:dma.size];
+    CHECK(![r valid:@"dma"] && [r valid:@"after"]);
+    CHECK(*(uint32_t *)(a+4)==p[1] && *(uint32_t *)(a+8)==p[1]);
+    p[0]=0; p[1]=(uint32_t)a; p[2]=(uint32_t)(a>>32); p[5]=24;
+    CHECK(g3DecodeDma(p,6,&dma) && !dma.fill && dma.source==a);
+    uint8_t snapshot[24]; memcpy(snapshot,(const void *)a,sizeof snapshot);
+    g3ApplyDma(&dma,(void *)b,snapshot);
+    CHECK(!memcmp((const void *)(a+4),snapshot,sizeof snapshot));
+    CHECK(!g3DecodeDma(p,5,&dma));
+    p[0]=1u<<29;
+    CHECK(!g3DecodeDma(p,6,&dma));
+    [r forget:@"dma"]; [r forget:@"after"]; [r forget:@"private"];
 
     // Registered images must be invalidated by writes through another VA,
     // but not by a write immediately after their half-open physical range.

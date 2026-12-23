@@ -211,6 +211,10 @@ unsigned gow3_ios_slot(uintptr_t address) {
     return 16;
 }
 
+int gow3_ios_dma(G3Dma transfer) {
+    return display.dma && display.dma(display.context,transfer);
+}
+
 int gow3_ios_release(G3Release event) {
     return display.release && display.release(display.context,event);
 }

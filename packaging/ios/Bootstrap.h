@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <stdint.h>
+#include "Dma.h"
 
 typedef struct {
     uint64_t modules, entry, functions;
@@ -47,6 +48,7 @@ typedef struct {
     unsigned source,interrupt;
 } G3Release;
 int gow3_ios_release(G3Release event);
+int gow3_ios_dma(G3Dma transfer);
 void gow3_ios_publish(G3Release event);
 
 typedef enum { G3_FLIP_FAILED, G3_FLIP_CLEAR, G3_FLIP_TEXTURE } G3FlipResult;
@@ -61,6 +63,7 @@ typedef struct {
     int preview;
     int (*flush)(void *context,int wait);
     int (*release)(void *context,G3Release event);
+    int (*dma)(void *context,G3Dma transfer);
 } G3Display;
 
 /* The native runtime owns a process-wide guest registry. Start once on a

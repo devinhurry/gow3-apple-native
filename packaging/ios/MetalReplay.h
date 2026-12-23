@@ -35,6 +35,7 @@ typedef NS_ENUM(unsigned,G3Reason) {
 - (BOOL)valid:(id)key;
 - (void)forget:(id)key;
 - (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes;
+- (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes;
 - (void)profileFrame;
 @end

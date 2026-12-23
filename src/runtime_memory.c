@@ -1066,6 +1066,37 @@ void runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
     read_unlock();
 }
 #if defined(GOW3_IOS)
+// Only the GNM command processor calls this after pending GPU writes
+// complete. Pin both guest mappings across the copy. Two different VAs
+// can refer to overlapping bytes, which memmove cannot infer from VAs.
+static int dma_permits(uintptr_t at,uint64_t size,int access) {
+    if (!at || !size || size>UINTPTR_MAX-at) return 0;
+    uintptr_t end=at+size;
+    for (size_t i=vma_index(at);at<end;++i) {
+        if (i>=vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED ||
+            !(host_prot(vmas[i].prot)&access)) return 0;
+        at=vmas[i].end;
+    }
+    return 1;
+}
+
+int runtime_memory_dma(uintptr_t dst, uintptr_t src, uint32_t size,void *opaque,
+                       void (*apply)(void *,uint8_t *,const uint8_t *)) {
+    if (!size || !apply) return 0;
+    uint8_t local[256];
+    uint8_t *snapshot=src && size>sizeof(local) ? malloc(size) : local;
+    if (!snapshot) return 0;
+    read_lock();
+    int valid=dma_permits(dst,size,PROT_WRITE) && (!src || dma_permits(src,size,PROT_READ));
+    if (valid) {
+        if (src) memcpy(snapshot,(const void *)src,size);
+        apply(opaque,(uint8_t *)dst,snapshot);
+    }
+    read_unlock();
+    if (snapshot!=local) free(snapshot);
+    return valid;
+}
+
 // Return a borrowed descriptor for the lifetime of this runtime. Only a
 // physically contiguous range can be bound through one Metal window.
 // Check the current mapping under the same lock used by remove/protect.

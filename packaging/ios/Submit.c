@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include "Bootstrap.h"
 #include "Texture.h"
+#include "SubmitValidation.h"
 #include "runtime.h"
 #include <stdio.h>
 #include <pthread.h>
@@ -431,6 +432,7 @@ typedef struct {
 extern const char *g3_walk(void *,const uint32_t *,uint32_t,
                             const char *(*)(void *,const uint32_t *,uint32_t));
 
+static int strictBarriers;
 static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
     Replay *state=opaque;
     Registers *r=&state->registers;
@@ -445,12 +447,17 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         const uint32_t *p=words+at+1;
         // Complete pending render passes before a guest-observable fence,
         // visibility result, predicate or cache operation.
-        int wait=op==0x3c || ((op==0x47 || op==0x48) && (count || r->query)) ||
+        int wait=op==0x3c || op==0x50 || ((op==0x47 || op==0x48) && (count || r->query)) ||
                  // A completed query from a previous DCB was published before
                  // that job returned. Only outstanding counters require a wait.
                  (op==0x20 && p[0] && count);
-        int mode=!wait ? G3_END_PASS : op==0x20 ? G3_PREDICATE : op==0x3c ? G3_WAIT_LABEL : G3_QUERY;
-        if ((wait || op==0x58 || (op==0x46 && p[0]!=0x139)) && !gow3_ios_flush(mode))
+        int mode=!wait ? G3_END_PASS : op==0x20 ? G3_PREDICATE : op==0x3c ? G3_WAIT_LABEL :
+                 op==0x50 ? G3_READBACK : G3_QUERY;
+        // PS4 Native ComputeBarrierImpl only targets an open compute
+        // encoder. Here each dispatch already closes its own encoder.
+        // All encoder starts still use Device | ResourceAlias ordering.
+        int boundary=op==0x58 || (op==0x46 && p[0]!=0x139);
+        if ((wait || (strictBarriers && boundary)) && !gow3_ios_flush(mode))
             return "Metal 4 render pass completion";
         if (wait && count && !r->query && !publish(completed,&count)) return "GNM visibility writeback";
         switch (op) {
@@ -499,6 +506,12 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                 if (err) return err;
                 break;
             }
+            case 0x50: {
+                G3Dma transfer;
+                if (!g3DecodeDma(p,length-1,&transfer) || (transfer.size && !gow3_ios_dma(transfer)))
+                    return "GNM DMA_DATA";
+                break;
+            }
             case 0x48:
                 if (length!=5 || p[0]!=0x62f || (p[2]>>16)!=0x4000 ||
                     !gow3_ios_release((G3Release){p[1]|((uintptr_t)(p[2]&0xffff)<<32),p[3],1,0}))
@@ -534,6 +547,7 @@ static _Atomic uint64_t submitted;
 static uint64_t finished;
 static void make_ring(void) {
     trace=getenv("G3_GNM_TRACE")!=NULL;
+    strictBarriers=getenv("G3_STRICT_BARRIERS")!=NULL;
     profile=getenv("G3_METAL_STATS")!=NULL;
     ring=dispatch_queue_create("org.gow3pc.ios.gnm",DISPATCH_QUEUE_SERIAL);
 }
@@ -577,16 +591,18 @@ int32_t g3_submit_done(void) {
 
 int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
                   const uint32_t **constants,const uint32_t *constant_sizes) {
-    if (!buffers || !sizes || !count || count>64) {
+    int32_t invalid=g3ValidateSubmit(count,buffers,sizes,constants,constant_sizes);
+    if (invalid) {
         fprintf(stderr,"GNM invalid command array count=%u\n",count);
         return (int32_t)0x80d11000;
     }
     pthread_once(&once,make_ring);
     if (atomic_exchange(&boundary,0)) dispatch_sync_f(ring,NULL,drained);
     if (atomic_load(&failed)) return (int32_t)0x80d11000;
-    uint32_t bytes=0;
+    if (!count) return 0;
+    size_t bytes=0;
     for (uint32_t i=0;i<count;i++) {
-        if (!buffers[i] || !sizes[i] || sizes[i]%4 || sizes[i]>0x3ffffc ||
+        if (!buffers[i] || sizes[i]%4 || bytes+sizes[i]>(uint64_t)UINT32_MAX*4 ||
             (uintptr_t)buffers[i]>UINTPTR_MAX-sizes[i] ||
             !runtime_memory_is_mapped((uintptr_t)buffers[i],sizes[i])) {
             fprintf(stderr,"GNM rejected buffer %u/%u addr=%p bytes=%u\n",i,count,buffers[i],sizes[i]);
@@ -602,7 +618,7 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
         runtime_memory_read_backing((uintptr_t)buffers[i],job->words+job->total,sizes[i]);
         job->total+=sizes[i]/4;
     }
-    if (trace) fprintf(stderr,"GNM submit %llu dcb=%u bytes=%u\n",++submitted,count,bytes);
+    if (trace) fprintf(stderr,"GNM submit %llu dcb=%u bytes=%zu\n",++submitted,count,bytes);
     dispatch_async_f(ring,job,process);
     return 0;
 }

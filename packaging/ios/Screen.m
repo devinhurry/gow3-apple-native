@@ -1106,8 +1106,23 @@ static int releaseGuest(void *context,G3Release event) {
     }
 }
 
+extern int runtime_memory_dma(uintptr_t,uintptr_t,uint32_t,void *,void (*)(void *,uint8_t *,const uint8_t *));
+static int dmaGuest(void *context,G3Dma transfer) {
+    @autoreleasepool {
+        G3Screen *screen=(__bridge G3Screen *)context;
+        G3MetalReplay *replay=screen->_replay;
+        // PM4 drained before entering. Memory-only DMA cannot source or
+        // partially overwrite CPU-stale private attachments.
+        if ((!transfer.fill && ![replay backingCurrent:transfer.source bytes:transfer.size]) ||
+            ![replay backingCurrent:transfer.destination bytes:transfer.size]) return 0;
+        if (!runtime_memory_dma(transfer.destination,transfer.source,transfer.size,&transfer,g3ApplyDma)) return 0;
+        [replay wrote:transfer.destination bytes:transfer.size];
+        return 1;
+    }
+}
+
 - (G3Display)display {
-    G3Display result = {(__bridge void *)self, 1280, 720, resizeOutput, registerTargets, drawGuest, flip, 0, finishGeometry, releaseGuest};
+    G3Display result = {(__bridge void *)self, 1280, 720, resizeOutput, registerTargets, drawGuest, flip, 0, finishGeometry, releaseGuest, dmaGuest};
     return result;
 }
 

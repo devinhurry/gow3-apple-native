@@ -233,6 +233,15 @@ extern uint64_t runtime_memory_metal_generation(void);
     r->span.lastRead=_issued+1;
     return YES;
 }
+- (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes {
+    uint64_t lo,capacity;
+    if (runtime_memory_metal_window(address,bytes,&lo,&capacity)<0) return NO;
+    __block BOOL current=YES;
+    g3IndexVisit(&_index,lo,bytes,^(G3Span *r) {
+        if (!r->version && r->kind==G3TargetRange) current=NO;
+    });
+    return current;
+}
 - (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes {
     uint64_t lo,capacity,sequence=_issued+!!_active;
     if (runtime_memory_metal_window(address,bytes,&lo,&capacity)<0) {
