@@ -119,6 +119,12 @@ typedef struct {
     uint32_t format,textured,samples,second,vertices,blend,vertexData,texture;
 } G3PostKey;
 
+#if TARGET_OS_IOS
+@interface G3Screen ()
+@property(atomic,strong) G3MetalPipelines *pipelineCacheForFlush;
+@end
+#endif
+
 @implementation G3Screen {
     G3Pass *_pass;
     BOOL _strictWaits, _singleSample, _traceFetch;
@@ -187,6 +193,10 @@ typedef struct {
     uint64_t _shownTotal, _notShownTotal, _shownWindow, _presentCallbacks;
     CFTimeInterval _firstShown, _lastShown;
 }
+
+#if TARGET_OS_IOS
+- (void)flushPipelineArchive { [self.pipelineCacheForFlush flushArchive]; }
+#endif
 
 - (void)dealloc {
 #if TARGET_OS_OSX
@@ -804,7 +814,11 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         NSString *name=[NSString stringWithFormat:@"g3_%016llx_%d",draw->cs,unbound];
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
+#if TARGET_OS_IOS
+        pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
+#else
         pipeline=[_compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
+#endif
         if (!pipeline) return NO;
         if (unbound) _unbound=pipeline;
         else _transfer=pipeline;
@@ -965,7 +979,11 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         NSString *name=[NSString stringWithFormat:@"g3_%016llx_0",draw->cs];
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
+#if TARGET_OS_IOS
+        pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
+#else
         pipeline=[_compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
+#endif
         if (!pipeline) return NO;
         if (volume) _volume=pipeline;
         else _ambient=pipeline;
@@ -1577,6 +1595,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _pipelineCache=[[G3MetalPipelines alloc] initWithDevice:_device compiler:_compiler
         guest:_guest supplement:_supplement guestData:assets[@"library"] supplementData:supplementData];
     if (!_pipelineCache) return NO;
+#if TARGET_OS_IOS
+    self.pipelineCacheForFlush=_pipelineCache;
+#endif
     nvn_hm_init(&_postPipelines,sizeof(G3PostKey));
     nvn_hm_init(&_programs,sizeof(uint64_t));
     for (NSString *name in _recipes) {

@@ -16,6 +16,9 @@
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
 @property(nonatomic,readonly) G3HUDFrame HUDFrame;
 #endif
+#if TARGET_OS_IOS
+- (void)flushPipelineArchive;
+#endif
 @property(nonatomic) BOOL showVideo;
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error;
 - (BOOL)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable

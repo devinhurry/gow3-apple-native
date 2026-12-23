@@ -10,7 +10,7 @@
 
 @interface CountingCompiler : NSObject {
 @public
-    atomic_int count;
+    atomic_int count, computeCount;
     BOOL blockFirst, fail;
     dispatch_semaphore_t started, releaseFirst;
     id<MTL4Compiler> realCompiler;
@@ -20,6 +20,7 @@
 - (instancetype)init {
     if ((self = [super init])) {
         atomic_init(&count, 0);
+        atomic_init(&computeCount, 0);
         started = dispatch_semaphore_create(0);
         releaseFirst = dispatch_semaphore_create(0);
     }
@@ -41,6 +42,16 @@
     if (realCompiler) return [realCompiler newRenderPipelineStateWithDescriptor:descriptor
                                                             compilerTaskOptions:options error:error];
     return (id<MTLRenderPipelineState>)[NSObject new];
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)descriptor
+                                               compilerTaskOptions:(MTL4CompilerTaskOptions *)options
+                                                             error:(NSError **)error {
+    atomic_fetch_add(&computeCount,1);
+    if (fail) {
+        if (error) *error=[NSError errorWithDomain:@"G3PipelineTest" code:7 userInfo:nil];
+        return nil;
+    }
+    return [realCompiler newComputePipelineStateWithDescriptor:descriptor compilerTaskOptions:options error:error];
 }
 @end
 
@@ -84,9 +95,52 @@ static G3MetalPipelines *cache(id<MTLDevice> device, id compiler, id<MTLLibrary>
                                           guestData:bytes supplementData:nil manifestURL:url];
 }
 
+static int archiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
+    CountingCompiler *direct=[CountingCompiler new];
+    direct->fail=YES; // no direct compiler can manufacture a passing hit
+    NSURL *manifest=[root URLByAppendingPathComponent:@"pso_user.tsv"];
+    NSURL *archive=[root URLByAppendingPathComponent:@"pso_archive" isDirectory:YES];
+    BOOL seed=[mode isEqual:@"seed"], append=[mode isEqual:@"append"], mismatch=[mode isEqual:@"mismatch"];
+    NSData *identity=mismatch ? [bytes subdataWithRange:NSMakeRange(0,bytes.length-1)] : bytes;
+    G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct
+        guest:library supplement:nil guestData:identity supplementData:nil manifestURL:manifest archiveDirectory:archive];
+    [p waitUntilIdle];
+    if (mismatch) {
+        CHECK(p.archiveCounts.renderHits==0 && p.archiveCounts.computeHits==0);
+        CHECK(p.archiveCounts.compiled==0); // rejects the old description index too
+        return 0;
+    }
+    MTL4RenderPipelineDescriptor *a=makeDescriptor(library,16), *b=makeDescriptor(library,32);
+    MTL4ComputePipelineDescriptor *c=[MTL4ComputePipelineDescriptor new];
+    c.computeFunctionDescriptor=function(library,@"g3_test_compute");
+    NSError *error=nil;
+    id<MTLRenderPipelineState> ra=[p pipelineForKey:@"first" descriptor:a error:&error];
+    if (!ra) fprintf(stderr,"archive first render error: %s\n",error.localizedDescription.UTF8String);
+    CHECK(ra && ra.reflection!=nil);
+    id<MTLComputePipelineState> ca=[p computeForKey:@"compute" descriptor:c error:&error];
+    if (!ca) fprintf(stderr,"archive compute error: %s\n",error.localizedDescription.UTF8String);
+    CHECK(ca!=nil);
+    if (!seed) {
+        CHECK(p.archiveCounts.renderHits>=1 && p.archiveCounts.computeHits==1);
+        CHECK(p.archiveCounts.compiled==0); // old PSOs came from archive, not capture
+        id<MTLRenderPipelineState> rb=[p pipelineForKey:@"second" descriptor:b error:&error];
+        CHECK(rb && rb.reflection!=nil && rb!=ra);
+    }
+    [p waitUntilIdle];
+    G3ArchiveCounts counts=p.archiveCounts;
+    printf("archive %s: renderHits=%llu computeHits=%llu compiled=%llu writes=%llu\n",mode.UTF8String,
+           (unsigned long long)counts.renderHits,(unsigned long long)counts.computeHits,
+           (unsigned long long)counts.compiled,(unsigned long long)counts.saved);
+    CHECK(atomic_load(&direct->count)==0 && atomic_load(&direct->computeCount)==0);
+    if (seed) CHECK(counts.renderHits==0 && counts.computeHits==0 && counts.compiled==2 && counts.saved==1);
+    else if (append) CHECK(counts.renderHits==1 && counts.computeHits==1 && counts.compiled==1 && counts.saved==1);
+    else CHECK([mode isEqual:@"reload"] && counts.renderHits==2 && counts.computeHits==1 && counts.compiled==0 && counts.saved==0);
+    return 0;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc != 3) return 2;
+        if (argc != 3 && argc != 4) return 2;
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
             fprintf(stderr, "Metal 4 device unavailable\n");
@@ -98,6 +152,7 @@ int main(int argc, const char *argv[]) {
         NSError *error = nil;
         id<MTLLibrary> library = [device newLibraryWithData:libData error:&error];
         CHECK(library != nil);
+        if (argc==4) return archiveRound(@(argv[3]),[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES],device,library,bytes);
         MTL4RenderPipelineDescriptor *a = makeDescriptor(library, 16);
         MTL4RenderPipelineDescriptor *b = makeDescriptor(library, 32);
         NSURL *url = [NSURL fileURLWithPath:@(argv[2])];

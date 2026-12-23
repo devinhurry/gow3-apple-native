@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "MetalPipelines.h"
+#import "MobileLog.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <fcntl.h>
@@ -89,7 +90,7 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
 
 @interface G3PipelineEntry : NSObject
 @property(nonatomic, strong) NSCondition *condition;
-@property(nonatomic, strong, nullable) id<MTLRenderPipelineState> pipeline;
+@property(nonatomic, strong, nullable) id pipeline;
 @property(nonatomic, strong, nullable) NSError *error;
 @property(nonatomic) BOOL done;
 @end
@@ -102,7 +103,8 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     id<MTLLibrary> _guest, _supplement;
     NSSet<NSString *> *_guestNames, *_supplementNames;
     NSString *_identity;
-    NSURL *_manifestURL;
+    NSURL *_manifestURL, *_legacyManifestURL;
+    G3MetalArchive *_archive;
     NSLock *_lock;
     NSMutableDictionary<NSString *, G3PipelineEntry *> *_entries;
     NSMutableArray<NSString *> *_liveOrder;
@@ -118,16 +120,30 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
                         guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData {
     NSURL *folder = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL *url = [[folder URLByAppendingPathComponent:@"GOW3Metal4" isDirectory:YES]
-                  URLByAppendingPathComponent:@"pipeline-manifest-v1.json" isDirectory:NO];
+    folder=[folder URLByAppendingPathComponent:@"GOW3Metal4" isDirectory:YES];
+#if TARGET_OS_IOS
+    NSURL *url=[folder URLByAppendingPathComponent:@"pso_user.tsv"];
+    NSURL *archive=[folder URLByAppendingPathComponent:@"pso_archive" isDirectory:YES];
+#else
+    NSURL *url=[folder URLByAppendingPathComponent:@"pipeline-manifest-v1.json"];
+    NSURL *archive=nil; // Do not change the Mac performance-test path.
+#endif
     return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
-                      guestData:guestData supplementData:supplementData manifestURL:url];
+                      guestData:guestData supplementData:supplementData manifestURL:url archiveDirectory:archive];
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
                         guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData
                   manifestURL:(NSURL *)manifestURL {
+    return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
+                      guestData:guestData supplementData:supplementData manifestURL:manifestURL archiveDirectory:nil];
+}
+
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                        guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
+                    guestData:(NSData *)guestData supplementData:(NSData *)supplementData
+                  manifestURL:(NSURL *)manifestURL archiveDirectory:(NSURL *)archiveDirectory {
     if (!(self = [super init])) return nil;
     _device = device;
     _compiler = compiler;
@@ -144,6 +160,13 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     _identity = identityValid ? g3Digest(@[g3Text(@"G3-Metal4-description-v1"), g3Text(machine), guestData,
                                             supplementData ?: [NSData data]]) : nil;
     _manifestURL = _identity && manifestURL.isFileURL ? manifestURL : nil;
+    if (_identity && archiveDirectory.isFileURL) {
+        NSString *archiveIdentity=g3Digest(@[g3Text(@"GOW3-CUSA01740-Metal4-exact-archive-v1"),g3Text(_identity)]);
+        _archive=[[G3MetalArchive alloc] initWithDevice:device root:archiveDirectory identity:archiveIdentity];
+        if ([_manifestURL.pathExtension isEqualToString:@"tsv"])
+            _legacyManifestURL=[[_manifestURL URLByDeletingLastPathComponent]
+                URLByAppendingPathComponent:@"pipeline-manifest-v1.json"];
+    }
     _lock = [NSLock new];
     _entries = [NSMutableDictionary dictionary];
     _liveOrder = [NSMutableArray array];
@@ -285,6 +308,39 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     return [[self encode:d] isEqual:value] ? d : nil;
 }
 
+// The GNM compute callsites request plain library entry points. Reject any
+// extra configuration so another caller cannot alias a different pipeline.
+- (NSArray *)encodeCompute:(MTL4ComputePipelineDescriptor *)d {
+    if (!_archive || ![d isMemberOfClass:MTL4ComputePipelineDescriptor.class] || d.label || d.options ||
+        d.supportBinaryLinking || !g3NoLinks(d.staticLinkingDescriptor)) return nil;
+    MTL4ComputePipelineDescriptor *plain=[MTL4ComputePipelineDescriptor new];
+    MTLSize a=d.requiredThreadsPerThreadgroup,b=plain.requiredThreadsPerThreadgroup;
+    if (d.threadGroupSizeIsMultipleOfThreadExecutionWidth!=plain.threadGroupSizeIsMultipleOfThreadExecutionWidth ||
+        d.maxTotalThreadsPerThreadgroup!=plain.maxTotalThreadsPerThreadgroup ||
+        a.width!=b.width || a.height!=b.height || a.depth!=b.depth ||
+        d.supportIndirectCommandBuffers!=plain.supportIndirectCommandBuffers) return nil;
+    // Test for the ObjC accessors directly. Clang's generic @available
+    // runtime helper imports dlsym on iOS; the static play package rejects it.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+    if (([d respondsToSelector:@selector(forwardProgressUsage)] &&
+         d.forwardProgressUsage!=plain.forwardProgressUsage) ||
+        ([d respondsToSelector:@selector(contentionRelief)] &&
+         d.contentionRelief!=plain.contentionRelief) ||
+        ([d respondsToSelector:@selector(optimizeForPersistentKernel)] &&
+         d.optimizeForPersistentKernel!=plain.optimizeForPersistentKernel)) return nil;
+#pragma clang diagnostic pop
+    NSArray *f=[self functionInfo:d.computeFunctionDescriptor];
+    return f ? @[@"C",f] : nil;
+}
+
+- (MTL4ComputePipelineDescriptor *)decodeCompute:(NSArray *)value {
+    if (!_archive || !g3Array(value,2) || ![value[0] isEqual:@"C"] || ![self validFunction:value[1]]) return nil;
+    MTL4ComputePipelineDescriptor *d=[MTL4ComputePipelineDescriptor new];
+    d.computeFunctionDescriptor=[self makeFunction:value[1]];
+    return [[self encodeCompute:d] isEqual:value] ? d : nil;
+}
+
 - (NSString *)cacheKey:(NSString *)key description:(NSArray *)description {
     if (!g3String(key, 256, NO) || !description) return nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:@[key, description] options:0 error:nil];
@@ -314,16 +370,25 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     _writeScheduled = NO;
     NSDictionary *root = @{@"version": @(G3ManifestVersion), @"identity": _identity, @"records": rows};
     [_lock unlock];
-    NSData *data = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
+    NSData *data = nil;
+    if ([_manifestURL.pathExtension isEqualToString:@"tsv"]) {
+        NSMutableString *text=[NSMutableString stringWithFormat:@"# GOW3-PSO-1\t%@\n",_identity];
+        for (NSArray *row in rows) {
+            NSData *json=[NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
+            NSString *line=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+            if (line) [text appendFormat:@"%@\t%@\n",row.count==3 ? @"C" : @"R",line];
+        }
+        data=[text dataUsingEncoding:NSUTF8StringEncoding];
+    } else data=[NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
     if (!data.length || data.length > G3MaxManifest) return;
     NSURL *directory = [_manifestURL URLByDeletingLastPathComponent];
     if (![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil]) return;
     [data writeToURL:_manifestURL options:NSDataWritingAtomic error:nil];
 }
 
-- (NSData *)readManifest {
-    if (!_manifestURL) return nil;
-    int fd = open(_manifestURL.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+- (NSData *)readManifest:(NSURL *)url {
+    if (!url) return nil;
+    int fd = open(url.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return nil;
     struct stat st;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > G3MaxManifest) {
@@ -340,16 +405,37 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     return data;
 }
 
+- (NSDictionary *)readIndex {
+    NSData *data=[self readManifest:_manifestURL];
+    if ([_manifestURL.pathExtension isEqualToString:@"tsv"]) {
+        NSString *text=[[NSString alloc] initWithData:data ?: [NSData data] encoding:NSUTF8StringEncoding];
+        if ([text hasPrefix:[NSString stringWithFormat:@"# GOW3-PSO-1\t%@\n",_identity]]) {
+            NSMutableArray *rows=[NSMutableArray array];
+            for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+                BOOL compute=[line hasPrefix:@"C\t"];
+                if (!compute && ![line hasPrefix:@"R\t"]) continue;
+                if (rows.count==G3MaxRecords) break;
+                NSData *json=[[line substringFromIndex:2] dataUsingEncoding:NSUTF8StringEncoding];
+                id row=[NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
+                if (g3Array(row,compute ? 3 : 2) && (!compute || [row[2] isEqual:@"C"])) [rows addObject:row];
+            }
+            return @{@"version":@(G3ManifestVersion),@"identity":_identity,@"records":rows};
+        }
+        data=[self readManifest:_legacyManifestURL];
+    }
+    return data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+}
+
 - (void)loadAndPrewarm {
-    NSData *data = [self readManifest];
-    id root = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    id root=[self readIndex];
     NSMutableArray<NSArray *> *tasks = [NSMutableArray array];
     if ([root isKindOfClass:NSDictionary.class] && g3Number(root[@"version"], G3ManifestVersion) &&
         [root[@"version"] unsignedIntegerValue] == G3ManifestVersion && [root[@"identity"] isEqual:_identity] &&
         [root[@"records"] isKindOfClass:NSArray.class] && [root[@"records"] count] <= G3MaxRecords) {
         for (id row in root[@"records"]) {
-            if (!g3Array(row, 2) || !g3String(row[0], 256, NO) || ![self validDescription:row[1]]) continue;
-            MTL4RenderPipelineDescriptor *d = [self decode:row[1]];
+            BOOL compute=g3Array(row,3) && [row[2] isEqual:@"C"];
+            if ((!compute && !g3Array(row,2)) || !g3String(row[0],256,NO)) continue;
+            id d=compute ? [self decodeCompute:row[1]] : [self decode:row[1]];
             NSString *key = [self cacheKey:row[0] description:row[1]];
             if (!d || !key) continue;
             [_lock lock];
@@ -369,18 +455,38 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     // Let successful demands persist as soon as the old rows have been merged,
     // without making them wait for all background compilations to finish.
     dispatch_group_leave(_loaded);
+    [_archive waitUntilLoaded];
+#if TARGET_OS_IOS
+    if (_archive) g3_mobile_log("pso-descriptor-prewarm records=%lu",(unsigned long)tasks.count);
+#endif
     for (NSArray *task in tasks) @autoreleasepool {
-        [self pipelineForKey:task[0] descriptor:task[1] error:nil];
+        if ([task[1] isKindOfClass:MTL4ComputePipelineDescriptor.class])
+            [self computeForKey:task[0] descriptor:task[1] error:nil];
+        else [self pipelineForKey:task[0] descriptor:task[1] error:nil];
     }
+}
+
+static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError **error) {
+    if (compute) return [compiler newComputePipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:error];
+    return [compiler newRenderPipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:error];
 }
 
 - (id<MTLRenderPipelineState>)pipelineForKey:(NSString *)key descriptor:(MTL4RenderPipelineDescriptor *)descriptor
                                       error:(NSError **)error {
-    NSString *stableKey = [key copy];
-    MTL4RenderPipelineDescriptor *snapshot = [descriptor copy];
-    NSArray *description = [self encode:snapshot];
-    NSString *cacheKey = [self cacheKey:stableKey description:description];
-    if (!cacheKey) return [_compiler newRenderPipelineStateWithDescriptor:snapshot compilerTaskOptions:nil error:error];
+    MTL4RenderPipelineDescriptor *snapshot=[descriptor copy];
+    return [self pipeline:key descriptor:snapshot description:[self encode:snapshot] compute:NO error:error];
+}
+- (id<MTLComputePipelineState>)computeForKey:(NSString *)key descriptor:(MTL4ComputePipelineDescriptor *)descriptor
+                                      error:(NSError **)error {
+    MTL4ComputePipelineDescriptor *snapshot=[descriptor copy];
+    return [self pipeline:key descriptor:snapshot description:[self encodeCompute:snapshot] compute:YES error:error];
+}
+
+- (id)pipeline:(NSString *)key descriptor:(id)snapshot description:(NSArray *)description compute:(BOOL)compute
+         error:(NSError **)error {
+    NSString *stableKey=[key copy];
+    NSString *cacheKey=[self cacheKey:stableKey description:description];
+    if (!cacheKey) return compile(_compiler,snapshot,compute,error);
     [_lock lock];
     G3PipelineEntry *entry = _entries[cacheKey];
     BOOL build = entry == nil;
@@ -393,14 +499,20 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     if (!build) {
         [entry.condition lock];
         while (!entry.done) [entry.condition wait];
-        id<MTLRenderPipelineState> result = entry.pipeline;
+        id result = entry.pipeline;
         if (!result && error) *error = entry.error;
         [entry.condition unlock];
         return result;
     }
     NSError *failure = nil;
-    id<MTLRenderPipelineState> result = [_compiler newRenderPipelineStateWithDescriptor:snapshot
-                                                                   compilerTaskOptions:nil error:&failure];
+    id result=compute ? (id)[_archive compute:snapshot] : (id)[_archive render:snapshot];
+    if (!result) {
+        G3ArchiveEpoch *epoch=[_archive beginCapture];
+        result=compile(epoch.compiler ?: _compiler,snapshot,compute,&failure);
+        [_archive finishCapture:epoch success:result!=nil];
+        // Archive capture must remain optional even if Metal refuses it.
+        if (!result && epoch) result=compile(_compiler,snapshot,compute,&failure);
+    }
     [_lock lock];
     if (result) {
         [_liveOrder addObject:cacheKey];
@@ -409,7 +521,7 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
             [_liveOrder removeObjectAtIndex:0];
             [_entries removeObjectForKey:old];
         }
-        [self remember:@[stableKey, description] key:cacheKey];
+        [self remember:(compute ? @[stableKey,description,@"C"] : @[stableKey,description]) key:cacheKey];
     } else {
         [_entries removeObjectForKey:cacheKey];
     }
@@ -440,8 +552,11 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     } });
 }
 
+- (void)flushArchive { [_archive reportAndFlush]; }
+- (G3ArchiveCounts)archiveCounts { return _archive ? _archive.counts : (G3ArchiveCounts){0}; }
 - (void)waitUntilIdle {
     dispatch_sync(_warmQueue, ^{});
     dispatch_sync(_ioQueue, ^{});
+    [_archive waitUntilIdle];
 }
 @end

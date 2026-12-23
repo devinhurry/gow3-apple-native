@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import "MetalArchive.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
-// An exact Metal 4 render-pipeline cache. Successful, supported descriptors are
-// recorded locally and rebuilt on a background queue at the next launch. The
-// manifest contains descriptions only; no compiled binary archive is made.
-// A demand never skips a draw: it waits for the same in-flight compilation or
-// compiles the requested descriptor with MTL4Compiler itself.
+// An exact Metal 4 pipeline cache. On iOS, successful supported render and
+// compute descriptors are remembered; Metal 4 can also reload captured
+// pipelines from a device-local archive. An archive miss never skips work.
 @interface G3MetalPipelines : NSObject
 
 // Supply the actual metallib bytes so changing shader code invalidates the
@@ -28,7 +27,16 @@ NS_ASSUME_NONNULL_BEGIN
                    supplement:(nullable id<MTLLibrary>)supplement
                     guestData:(NSData *)guestData
                supplementData:(nullable NSData *)supplementData
-                  manifestURL:(nullable NSURL *)manifestURL NS_DESIGNATED_INITIALIZER;
+                  manifestURL:(nullable NSURL *)manifestURL;
+
+- (instancetype)initWithDevice:(id<MTLDevice>)device
+                     compiler:(id<MTL4Compiler>)compiler
+                        guest:(id<MTLLibrary>)guest
+                   supplement:(nullable id<MTLLibrary>)supplement
+                    guestData:(NSData *)guestData
+               supplementData:(nullable NSData *)supplementData
+                  manifestURL:(nullable NSURL *)manifestURL
+             archiveDirectory:(nullable NSURL *)archiveDirectory NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)init NS_UNAVAILABLE;
 
@@ -37,6 +45,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable id<MTLRenderPipelineState>)pipelineForKey:(NSString *)key
                                            descriptor:(MTL4RenderPipelineDescriptor *)descriptor
                                                 error:(NSError * _Nullable * _Nullable)error;
+
+- (nullable id<MTLComputePipelineState>)computeForKey:(NSString *)key
+                                           descriptor:(MTL4ComputePipelineDescriptor *)descriptor
+                                                error:(NSError * _Nullable * _Nullable)error;
+- (void)flushArchive;
+- (G3ArchiveCounts)archiveCounts;
 
 // Optional look-ahead when the caller already knows an upcoming descriptor.
 // The descriptor is copied; unsupported descriptors and work beyond the

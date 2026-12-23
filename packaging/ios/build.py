@@ -140,7 +140,7 @@ def info(part=False, *, play=False, bundle_suffix=None):
     return dict(CFBundleExecutable="GOW3", CFBundleIdentifier=BUNDLE + ("." + suffix if suffix else ""), CFBundleName="GOW3",
                 CFBundleDisplayName="战神 III 测试" if suffix else "战神 III",
                 CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
-                CFBundleShortVersionString="0.3.0" if play else "0.1.0", CFBundleVersion="4" if play else "1",
+                CFBundleShortVersionString="0.3.0" if play else "0.1.0", CFBundleVersion="5" if play else "1",
                 CFBundleDevelopmentRegion="zh_CN",
                 CFBundleSupportedPlatforms=["iPhoneOS"],
                 CFBundleIconFiles=["Icon.png"], UILaunchScreen={}, MinimumOSVersion="26.0",
@@ -159,7 +159,7 @@ def link(sdk, resources, profile, work, touchnx, jobs):
                   "QuartzCore", "CoreGraphics")
     binary = work / sdk / "linked"
     command = [*compiler(sdk), "-O2", "-fobjc-arc", "-fblocks", "-I" + str(touchnx / "core/resources"),
-               HERE / "App.m", HERE / "Volumes.m", HERE / "Screen.m", HERE / "MetalReplay.m", HERE / "Timeline.m", HERE / "MetalPipelines.m", HERE / "Controller.m", *native, *aot,
+               HERE / "App.m", HERE / "Volumes.m", HERE / "Screen.m", HERE / "MetalReplay.m", HERE / "Timeline.m", HERE / "MetalPipelines.m", HERE / "MetalArchive.m", HERE / "Controller.m", *native, *aot,
                *(arg for name in frameworks for arg in ("-framework", name)), "-lcompression", "-lz",
                "-Wl,-dead_strip", "-o", binary]
     # Changing the volume pair requires new pins but no new executable.

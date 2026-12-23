@@ -71,6 +71,7 @@ static void logStage(NSString *stage, NSString *detail) {
 
 @interface G3Controller : UIViewController <UIDocumentPickerDelegate>
 - (void)setSceneActive:(BOOL)active;
+- (void)flushPipelineArchive;
 @end
 
 @implementation G3Controller {
@@ -181,6 +182,8 @@ static void logStage(NSString *stage, NSString *detail) {
         if (!self.presentedViewController) [self check];
     }
 }
+
+- (void)flushPipelineArchive { [_screen flushPipelineArchive]; }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
@@ -529,6 +532,7 @@ static void logStage(NSString *stage, NSString *detail) {
 - (void)sceneWillResignActive:(UIScene *)scene { [self updateActive:NO]; }
 - (void)sceneDidEnterBackground:(UIScene *)scene {
     [self updateActive:NO];
+    [(G3Controller *)self.window.rootViewController flushPipelineArchive];
     g3_mobile_log("scene-background");
 }
 - (void)sceneWillEnterForeground:(UIScene *)scene { g3_mobile_log("scene-foreground-waiting-active"); }

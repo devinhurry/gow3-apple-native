@@ -210,3 +210,15 @@ queue, stamp-based division of GPU time and cross-generation signal deferral
 are not used. With DM_NVN_SUB_MERGE=0 the producer accounts for queued work
 as well as GPU progress before making a cut. DM_NVN_SUB_MERGE=1 enables
 the full busy segment policy for comparisons.
+
+## On-device Metal 4 archive
+
+`MetalArchive.m` adapts seedds/nxnative (MIT, [license](LICENSE)),
+local revision `ae275e9e054fa90258295a70fed732c6f54fddca`,
+`dm/gfx/nvn/nvn_mtl.m` lines 4603–4630 (user list convention),
+6639–6910 (CaptureBinaries, separately owned serializer epochs and append
+flushes), 7030–7032 (direct archive lookup). GOW3 uses its own GNM exact
+Metal 4 descriptors and TSV schema; it does not use nxnative's NVN
+unspecialized colour bases, on-the-fly substitutions or Metal 3 fallback.
+nxnative's compute rows describe work but do not use that render-base archive.
+GOW3 also round-trips its supported Metal 4 gameplay compute descriptors.
