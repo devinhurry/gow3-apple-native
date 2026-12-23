@@ -148,11 +148,28 @@ static void real_mapping(void) {
     assert(resolve((uintptr_t)a+32,128,(uint64_t)physical+32)==pool_fd);
     ((uint8_t *)p)[32]=0x45;
     assert(((uint8_t *)a)[32]==0x45);
+    uint8_t out[128];
+    uintptr_t va=(uintptr_t)p+32;
+    assert(runtime_memory_metal_snapshot(va,out,sizeof(out)) && out[0]==0x45);
+    ((uint8_t *)a)[32]=0x6b;
+    assert(runtime_memory_metal_snapshot(va,out,sizeof(out)) && out[0]==0x6b);
+    runtime_disabled_optimizations|=1;
+    assert(runtime_memory_metal_snapshot(va,out,sizeof(out)) && out[0]==0x6b);
+    runtime_disabled_optimizations&=~1;
+    ((uint8_t *)a)[32]=0x45;
+    assert(!runtime_memory_metal_snapshot(va,out,0));
+    assert(!runtime_memory_metal_snapshot(va,NULL,sizeof(out)));
+    assert(!runtime_memory_metal_snapshot(UINTPTR_MAX-1,out,4));
+    memset((uint8_t *)p+2*PAGE-64,0x77,128);
 
     /* Real mprotect splits the VMA without changing physical continuity. */
     assert(!kernel_mprotect((uint8_t *)p+2*PAGE,2*PAGE,1));
     assert(resolve((uintptr_t)p+2*PAGE-64,128,(uint64_t)physical+2*PAGE-64)==pool_fd);
+    assert(runtime_memory_metal_snapshot((uintptr_t)p+2*PAGE-64,out,sizeof(out)));
+    for (size_t i=0;i<128;i++) assert(out[i]==0x77);
     assert(!kernel_mprotect((uint8_t *)p+2*PAGE,PAGE,0));
+    assert(runtime_memory_metal_snapshot((uintptr_t)p+2*PAGE-64,out,sizeof(out)));
+    for (size_t i=0;i<128;i++) assert(out[i]==(i<64 ? 0x77 : 0));
     rejected((uintptr_t)p+2*PAGE-64,128);
     assert(!kernel_mprotect((uint8_t *)p+2*PAGE,PAGE,3));
 
@@ -162,7 +179,11 @@ static void real_mapping(void) {
     assert(resolve((uintptr_t)p+32,128,(uint64_t)physical+4*PAGE+32)==pool_fd);
     assert(resolve((uintptr_t)a+32,128,(uint64_t)physical+32)==pool_fd);
     assert(((uint8_t *)a)[32]==0x45 && ((uint8_t *)p)[32]==0);
+    assert(runtime_memory_metal_snapshot(va,out,sizeof(out)) && out[0]==0);
     assert(!direct_unmap(p,4*PAGE));
+    memset(out,0xac,sizeof(out));
+    assert(!runtime_memory_metal_snapshot(va,out,sizeof(out)));
+    for (size_t i=0;i<128;i++) assert(out[i]==0xac);
     rejected((uintptr_t)p+32,128);
     assert(!direct_unmap(a,2*PAGE));
     assert(!direct_release((uint64_t)physical,8*PAGE));

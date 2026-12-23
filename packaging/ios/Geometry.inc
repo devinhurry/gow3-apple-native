@@ -3,9 +3,14 @@
 // compiled Metal function. Static recipes describe locations, never live addresses.
 
 static BOOL g3Read(uintptr_t address,void *out,size_t length) {
-    if (!address || !length || length>64u*1024*1024 || !runtime_memory_is_mapped(address,length)) return NO;
+    if (!address || !length || length>64u*1024*1024) return NO;
+#if TARGET_OS_OSX
+    return runtime_memory_metal_snapshot(address,out,length)!=0;
+#else
+    if (!runtime_memory_is_mapped(address,length)) return NO;
     runtime_memory_read_backing(address,out,length);
     return YES;
+#endif
 }
 
 static uintptr_t g3Address(const uint32_t *desc) {

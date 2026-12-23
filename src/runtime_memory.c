@@ -1038,11 +1038,8 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
 /* Host uploads must not fault on GPU-protected guest pages: a copy worker can
  * otherwise wait for the GPU thread that is waiting for that very copy. Hold
  * mappings stable while reading their backing; gaps/reservations read as zero. */
-void runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
-    if (!size) return;
+static void read_backing_locked(uintptr_t address, void *data, uint64_t size) {
     unsigned char *out=data;
-    if (size>UINTPTR_MAX-address) { memset(out,0,size); return; }
-    read_lock();
     for (uintptr_t at=address, end=address+size; at<end;) {
         size_t i=vma_index(at);
         if (i==vma_count) { memset(out+(at-address),0,end-at); break; }
@@ -1064,6 +1061,12 @@ void runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
 #endif
         at+=n;
     }
+}
+void runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
+    if (!size) return;
+    if (size>UINTPTR_MAX-address) { memset(data,0,size); return; }
+    read_lock();
+    read_backing_locked(address,data,size);
     read_unlock();
 }
 #if defined(GOW3_IOS)
@@ -1204,6 +1207,42 @@ int runtime_memory_metal_window(uintptr_t address, uint64_t size,
     read_unlock();
     return fd;
 }
+
+#if defined(__APPLE__) && TARGET_OS_OSX
+/* Validate and copy under the same lock as DMA. Reuse the per-thread
+ * address translations from the shared vertex/index buffer path, never
+ * the contents. All live descriptors are sampled again on every draw. */
+int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size) {
+    if (!address || !out || !size || size>UINTPTR_MAX-address) return 0;
+    int cache=!(__atomic_load_n(&runtime_disabled_optimizations,__ATOMIC_ACQUIRE)&1);
+    uint64_t physical,capacity;
+    int valid=1;
+    read_lock();
+    if (cache && metal_cache_get(address,size,&physical,&capacity)>=0) {
+        memcpy(out,(const void *)address,size);
+    } else {
+        uintptr_t end=address+size;
+        size_t i=vma_index(address);
+        if (i==vma_count || address<vmas[i].start || vmas[i].kind==KIND_RESERVED) valid=0;
+        else if (end<=vmas[i].end && (host_prot(vmas[i].prot)&PROT_READ)) {
+            Vma *v=&vmas[i];
+            capacity=POOL_SIZE+FLEX_SPAN;
+            if (cache && pool_fd>=0 && v->phys<=capacity && v->end-v->start<=capacity-v->phys) {
+                MetalTranslation t={v->start,v->end,v->phys,capacity,pool_fd};
+                metal_cache_put(__atomic_load_n(&table_generation,__ATOMIC_RELAXED),t,address);
+            }
+            memcpy(out,(const void *)address,size);
+        } else {
+            // Allow multiple VMAs and preserve zero-fill on protected spans.
+            // Reject holes before modifying any output.
+            valid=covered(address,end,0);
+            if (valid) read_backing_locked(address,out,size);
+        }
+    }
+    read_unlock();
+    return valid;
+}
+#endif
 
 uint64_t runtime_memory_metal_generation(void) {
     return __atomic_load_n(&table_generation,__ATOMIC_ACQUIRE);

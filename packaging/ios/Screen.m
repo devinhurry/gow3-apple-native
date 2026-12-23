@@ -23,6 +23,9 @@
 #include "TileLayout.h"
 #include <stdatomic.h>
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
+#if TARGET_OS_OSX
+extern int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size);
+#endif
 extern void runtime_memory_read_backing(uintptr_t address,void *data,uint64_t size);
 extern int runtime_memory_write_backing(uintptr_t address,const void *data,uint64_t size);
 #ifdef GOW3_IOS_PLAY
