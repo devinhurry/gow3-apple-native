@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Screen.h"
 #import "MetalReplay.h"
+#import "MetalPipelines.h"
 #include "Texture.h"
 #include <stdatomic.h>
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
@@ -64,6 +65,7 @@ static void requestDraw(MTKView *view) {
 @implementation G3Screen {
     G3Pass *_pass;
     G3MetalReplay *_replay;
+    G3MetalPipelines *_pipelineCache;
     NSMutableArray<G3Pass *> *_queries;
     NSMutableDictionary<NSData *,id<MTLDepthStencilState>> *_depthStates;
     id<MTL4CommandQueue> _queue;
@@ -175,8 +177,9 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     NSString *vs = [NSString stringWithFormat:@"g3_%016llx_0",draw->vs];
     NSString *ps = [NSString stringWithFormat:@"g3_%016llx_0",draw->ps];
     unsigned textured = draw->vertex_count ? 1 : draw->post_inputs ?: (draw->input_stencil ? 2 : (draw->input_z || draw->texture || draw->second));
-    NSString *key = [NSString stringWithFormat:@"%@/%@/%lu/%u/%u/%d/%u",vs,ps,(unsigned long)format,textured,
-                     draw->color_samples,draw->second ? 1 : draw->vertex_count,draw->post_blend];
+    NSString *key = [NSString stringWithFormat:@"%@/%@/%lu/%u/%u/%u/%u/%u/%u/%u",vs,ps,(unsigned long)format,textured,
+                     draw->color_samples,!!draw->second,draw->vertex_count,draw->post_blend,
+                     !!draw->vertex_bytes,!!draw->texture];
     if (_pipelines[key]) return _pipelines[key];
     MTL4RenderPipelineDescriptor *desc = [MTL4RenderPipelineDescriptor new];
     desc.vertexFunctionDescriptor = function([_supplementNames containsObject:vs] ? _supplement : _guest,vs);
@@ -214,8 +217,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     MTL4PipelineOptions *options = [MTL4PipelineOptions new];
     options.shaderReflection = MTL4ShaderReflectionBindingInfo;
     desc.options = options;
-    id<MTLRenderPipelineState> pipeline = [_compiler newRenderPipelineStateWithDescriptor:desc
-                                                                    compilerTaskOptions:nil error:error];
+    id<MTLRenderPipelineState> pipeline = [_pipelineCache pipelineForKey:key descriptor:desc error:error];
     if (!pipeline) return nil;
     if (!matches(pipeline.reflection.vertexBindings,NO,textured,draw->second || draw->vertex_bytes,NO) || !matches(pipeline.reflection.fragmentBindings,YES,textured,NO,draw->vertex_count!=0)) {
         NSLog(@"Incompatible Metal 4 bindings for %@",key);
@@ -988,9 +990,13 @@ static int releaseGuest(void *context,G3Release event) {
         G3Screen *screen=(__bridge G3Screen *)context;
         G3MetalReplay *replay=screen->_replay;
         NSError *error=nil;
-        if (![screen finishGeometry:&error] || ![replay begin:&error]) return 0;
+        // Non-interrupt timestamps have no following-work barrier. Append
+        // their ordered writes to this batch. WAIT_REG_MEM, readback,
+        // indirect execution and the end of every DCB seal pending work.
+        BOOL timestamp=!event.interrupt && (event.source==3 || event.source==4);
+        if ((!timestamp && ![screen finishGeometry:&error]) || ![replay begin:&error]) return 0;
         [replay onCompletion:^{ gow3_ios_publish(event); }];
-        return [replay submit:NO error:&error];
+        return timestamp || [replay submit:NO error:&error];
     }
 }
 
@@ -1047,13 +1053,15 @@ static int releaseGuest(void *context,G3Release event) {
     _materialImages.totalCostLimit=192u*1024*1024;
     _depthStates = [NSMutableDictionary dictionary];
     _materialSamplers = [NSMutableDictionary dictionary];
+    NSData *supplementData=nil;
 #ifdef GOW3_IOS_PLAY
     unsigned long length=0;
     uint8_t *bytes=getsectiondata(&_mh_execute_header,"__TEXT","__g3metal",&length);
     if (!bytes || !length) return NO;
     NSData *packed=[NSData dataWithBytesNoCopy:bytes length:length freeWhenDone:NO];
     NSDictionary *extra=[NSPropertyListSerialization propertyListWithData:packed options:0 format:nil error:error];
-    _supplement=library(_device,extra[@"library"],error);
+    supplementData=extra[@"library"];
+    _supplement=library(_device,supplementData,error);
     if (!_supplement) return NO;
     _variants=extra[@"variants"];
     _supplementNames=[NSSet setWithArray:_supplement.functionNames];
@@ -1065,6 +1073,9 @@ static int releaseGuest(void *context,G3Release event) {
     _gamma=[compiler newComputePipelineStateWithDescriptor:gamma compilerTaskOptions:nil error:error];
     if (!_gamma) return NO;
 #endif
+    _pipelineCache=[[G3MetalPipelines alloc] initWithDevice:_device compiler:_compiler
+        guest:_guest supplement:_supplement guestData:assets[@"library"] supplementData:supplementData];
+    if (!_pipelineCache) return NO;
     _pipelines = [NSMutableDictionary dictionary];
     _surfaces = [NSMutableDictionary dictionary];
     _resolved = [NSMutableDictionary dictionary];

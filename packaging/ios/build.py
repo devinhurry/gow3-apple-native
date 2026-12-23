@@ -132,7 +132,7 @@ def link(sdk, resources, profile, work, touchnx, jobs):
                   "QuartzCore", "CoreGraphics")
     binary = work / sdk / "linked"
     command = [*compiler(sdk), "-O2", "-fobjc-arc", "-fblocks", "-I" + str(touchnx / "core/resources"),
-               HERE / "App.m", HERE / "Volumes.m", HERE / "Screen.m", HERE / "MetalReplay.m", HERE / "Timeline.m", HERE / "Controller.m", *native, *aot,
+               HERE / "App.m", HERE / "Volumes.m", HERE / "Screen.m", HERE / "MetalReplay.m", HERE / "Timeline.m", HERE / "MetalPipelines.m", HERE / "Controller.m", *native, *aot,
                *(arg for name in frameworks for arg in ("-framework", name)), "-lcompression", "-lz",
                "-Wl,-dead_strip", "-o", binary]
     # Changing the volume pair requires new pins but no new executable.

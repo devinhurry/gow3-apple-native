@@ -273,6 +273,7 @@ static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     pthread_mutex_lock(&flip_guard);
     Flip *request=latest.pending<16 ? malloc(sizeof(*request)) : NULL;
     if (!request) { pthread_mutex_unlock(&flip_guard); return (int32_t)0x80290012; }
+    if (getenv("G3_GNM_TRACE")) fprintf(stderr,"GNM flip %llu index=%d arg=%lld\n",latest.count+1,index,arg);
     *request=(Flip){index,arg};
     latest.submitted=runtime_read_tsc();
     ++latest.pending;

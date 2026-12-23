@@ -507,7 +507,7 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
         MTL4PipelineOptions *options=[MTL4PipelineOptions new];
         options.shaderReflection=MTL4ShaderReflectionBindingInfo;
         state.options=options;
-        pipeline=[_compiler newRenderPipelineStateWithDescriptor:state compilerTaskOptions:nil error:error];
+        pipeline=[_pipelineCache pipelineForKey:key descriptor:state error:error];
         if (!pipeline) return NO;
 
         _pipelines[key]=pipeline;
@@ -556,7 +556,7 @@ static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
             pass.depthAttachment.loadAction=MTLLoadActionLoad;
             pass.depthAttachment.storeAction=MTLStoreActionStore;
         }
-                id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
+        id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return NO;
         ordered(encoder);
         [encoder setArgumentTable:v atStages:MTLRenderStageVertex];

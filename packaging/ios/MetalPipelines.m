@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "MetalPipelines.h"
+#import <CommonCrypto/CommonDigest.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <fcntl.h>
+#import <sys/stat.h>
+#import <unistd.h>
+
+// Descriptions, not game code or compiled binaries. Limit both the local file
+// and the number of records so a bad cache cannot cause unbounded startup work.
+enum { G3ManifestVersion = 1, G3MaxRecords = 512, G3MaxManifest = 2 * 1024 * 1024,
+       G3MaxLivePipelines = 1024, G3VertexSlots = 31, G3ColorSlots = 8 };
+
+static NSString *g3Digest(NSArray<NSData *> *parts) {
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    for (NSData *part in parts) {
+        uint64_t size = part.length;
+        CC_SHA256_Update(&ctx, &size, sizeof(size));
+        const uint8_t *bytes = part.bytes;
+        while (size) {
+            CC_LONG count = (CC_LONG)MIN(size, (uint64_t)UINT32_MAX);
+            CC_SHA256_Update(&ctx, bytes, count);
+            bytes += count;
+            size -= count;
+        }
+    }
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &ctx);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:sizeof(digest) * 2];
+    for (unsigned i = 0; i < sizeof(digest); i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+
+static NSData *g3Text(NSString *text) { return [text dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data]; }
+
+static BOOL g3String(id value, NSUInteger maxLength, BOOL identifier) {
+    if (![value isKindOfClass:NSString.class]) return NO;
+    NSString *s = value;
+    NSData *bytes = [s dataUsingEncoding:NSUTF8StringEncoding];
+    if (!bytes.length || bytes.length > maxLength) return NO;
+    NSCharacterSet *bad = identifier ? [[NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"] invertedSet] : NSCharacterSet.controlCharacterSet;
+    return [s rangeOfCharacterFromSet:bad].location == NSNotFound;
+}
+
+// JSON numbers must be actual nonnegative integers, not floats, booleans,
+// negative numbers, strings or huge values silently truncated by NSUInteger.
+static BOOL g3Number(id value, uint64_t maximum) {
+    if (![value isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID() ||
+        CFNumberIsFloatType((__bridge CFNumberRef)value)) return NO;
+    NSNumber *n = value;
+    return [n compare:@0] != NSOrderedAscending && [n compare:@(maximum)] != NSOrderedDescending;
+}
+
+static BOOL g3Array(id value, NSUInteger count) {
+    return [value isKindOfClass:NSArray.class] && [value count] == count;
+}
+
+// Only formats used by this renderer are accepted from a manifest. New formats
+// still work: the original descriptor is compiled directly on demand.
+static BOOL g3ColorFormat(NSUInteger f) {
+    switch (f) {
+        case MTLPixelFormatInvalid:
+        case MTLPixelFormatR8Unorm:
+        case MTLPixelFormatR8Uint:
+        case MTLPixelFormatR16Float:
+        case MTLPixelFormatRG8Unorm:
+        case MTLPixelFormatR32Float:
+        case MTLPixelFormatRG16Float:
+        case MTLPixelFormatRGBA8Unorm:
+        case MTLPixelFormatRGBA8Unorm_sRGB:
+        case MTLPixelFormatBGRA8Unorm:
+        case MTLPixelFormatBGRA8Unorm_sRGB:
+        case MTLPixelFormatRGB10A2Unorm:
+        case MTLPixelFormatRG32Float:
+        case MTLPixelFormatRGBA16Float:
+        case MTLPixelFormatRGBA32Float:
+            return YES;
+        default: return NO;
+    }
+}
+
+static BOOL g3VertexFormat(NSUInteger f) { return f <= 42 || (f >= 45 && f <= 55); }
+
+static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
+    return !links.functionDescriptors.count && !links.privateFunctionDescriptors.count && !links.groups.count;
+}
+
+@interface G3PipelineEntry : NSObject
+@property(nonatomic, strong) NSCondition *condition;
+@property(nonatomic, strong, nullable) id<MTLRenderPipelineState> pipeline;
+@property(nonatomic, strong, nullable) NSError *error;
+@property(nonatomic) BOOL done;
+@end
+@implementation G3PipelineEntry
+@end
+
+@implementation G3MetalPipelines {
+    id<MTLDevice> _device;
+    id<MTL4Compiler> _compiler;
+    id<MTLLibrary> _guest, _supplement;
+    NSSet<NSString *> *_guestNames, *_supplementNames;
+    NSString *_identity;
+    NSURL *_manifestURL;
+    NSLock *_lock;
+    NSMutableDictionary<NSString *, G3PipelineEntry *> *_entries;
+    NSMutableArray<NSString *> *_liveOrder;
+    NSMutableDictionary<NSString *, NSArray *> *_records;
+    NSMutableArray<NSString *> *_recordOrder;
+    dispatch_queue_t _warmQueue, _ioQueue;
+    dispatch_group_t _loaded;
+    BOOL _writeScheduled;
+    NSUInteger _queuedWarm;
+}
+
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                        guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
+                    guestData:(NSData *)guestData supplementData:(NSData *)supplementData {
+    NSURL *folder = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *url = [[folder URLByAppendingPathComponent:@"GOW3Metal4" isDirectory:YES]
+                  URLByAppendingPathComponent:@"pipeline-manifest-v1.json" isDirectory:NO];
+    return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
+                      guestData:guestData supplementData:supplementData manifestURL:url];
+}
+
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                        guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
+                    guestData:(NSData *)guestData supplementData:(NSData *)supplementData
+                  manifestURL:(NSURL *)manifestURL {
+    if (!(self = [super init])) return nil;
+    _device = device;
+    _compiler = compiler;
+    _guest = guest;
+    _supplement = supplement;
+    _guestNames = [NSSet setWithArray:guest.functionNames ?: @[]];
+    _supplementNames = [NSSet setWithArray:supplement.functionNames ?: @[]];
+    // A missing/empty identity must never make two shader libraries look alike.
+    BOOL identityValid = device && compiler && guest && guestData.length &&
+        ((!supplement && !supplementData) || (supplement && supplementData.length));
+    NSString *machine = [NSString stringWithFormat:@"%@/%@/%llu/%@",
+        device.name ?: @"", device.architecture.name ?: @"", device.registryID,
+        NSProcessInfo.processInfo.operatingSystemVersionString];
+    _identity = identityValid ? g3Digest(@[g3Text(@"G3-Metal4-description-v1"), g3Text(machine), guestData,
+                                            supplementData ?: [NSData data]]) : nil;
+    _manifestURL = _identity && manifestURL.isFileURL ? manifestURL : nil;
+    _lock = [NSLock new];
+    _entries = [NSMutableDictionary dictionary];
+    _liveOrder = [NSMutableArray array];
+    _records = [NSMutableDictionary dictionary];
+    _recordOrder = [NSMutableArray array];
+    _warmQueue = dispatch_queue_create("org.gow3.metal4.pipelines.warm",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    _ioQueue = dispatch_queue_create("org.gow3.metal4.pipelines.manifest", DISPATCH_QUEUE_SERIAL);
+    _loaded = dispatch_group_create();
+    dispatch_group_enter(_loaded);
+    dispatch_async(_warmQueue, ^{ @autoreleasepool { [self loadAndPrewarm]; } });
+    return self;
+}
+
+// Function descriptors with constants or linked functions deliberately take
+// the direct path: Metal does not expose enough public data to serialize them.
+- (NSArray *)functionInfo:(MTL4FunctionDescriptor *)descriptor {
+    if (![descriptor isKindOfClass:MTL4LibraryFunctionDescriptor.class]) return nil;
+    MTL4LibraryFunctionDescriptor *f = (id)descriptor;
+    if (!g3String(f.name, 128, YES)) return nil;
+    if (f.library == _guest && [_guestNames containsObject:f.name]) return @[@0, f.name];
+    if (f.library == _supplement && [_supplementNames containsObject:f.name]) return @[@1, f.name];
+    return nil;
+}
+
+// A compact, deterministic description of all exposed render pipeline state in
+// this renderer. Keep version in identity in sync with changes to this format.
+- (NSArray *)encode:(MTL4RenderPipelineDescriptor *)d {
+    if (!_identity || ![d isMemberOfClass:MTL4RenderPipelineDescriptor.class] || d.label ||
+        !g3NoLinks(d.vertexStaticLinkingDescriptor) || !g3NoLinks(d.fragmentStaticLinkingDescriptor) ||
+        d.supportVertexBinaryLinking || d.supportFragmentBinaryLinking) return nil;
+    NSArray *v = [self functionInfo:d.vertexFunctionDescriptor];
+    NSArray *f = [self functionInfo:d.fragmentFunctionDescriptor];
+    if (!v || !f) return nil;
+    MTL4PipelineOptions *o = d.options;
+    NSArray *misc = @[@(d.rasterSampleCount), @(d.alphaToCoverageState), @(d.alphaToOneState),
+        @((NSUInteger)d.rasterizationEnabled), @(d.maxVertexAmplificationCount), @(d.inputPrimitiveTopology),
+        @(d.colorAttachmentMappingState), @(d.supportIndirectCommandBuffers), @((NSUInteger)(o != nil)),
+        @(o.shaderReflection), @(o.shaderValidation), @((NSUInteger)(d.vertexDescriptor != nil))];
+    NSMutableArray *colors = [NSMutableArray arrayWithCapacity:G3ColorSlots];
+    for (NSUInteger i = 0; i < G3ColorSlots; i++) {
+        MTL4RenderPipelineColorAttachmentDescriptor *a = d.colorAttachments[i];
+        [colors addObject:@[@(a.pixelFormat), @(a.blendingState), @(a.sourceRGBBlendFactor),
+            @(a.destinationRGBBlendFactor), @(a.rgbBlendOperation), @(a.sourceAlphaBlendFactor),
+            @(a.destinationAlphaBlendFactor), @(a.alphaBlendOperation), @(a.writeMask)]];
+    }
+    NSMutableArray *attributes = [NSMutableArray array], *layouts = [NSMutableArray array];
+    if (d.vertexDescriptor) {
+        for (NSUInteger i = 0; i < G3VertexSlots; i++) {
+            MTLVertexAttributeDescriptor *a = d.vertexDescriptor.attributes[i];
+            MTLVertexBufferLayoutDescriptor *l = d.vertexDescriptor.layouts[i];
+            [attributes addObject:@[@(a.format), @(a.offset), @(a.bufferIndex)]];
+            [layouts addObject:@[@(l.stride), @(l.stepFunction), @(l.stepRate)]];
+        }
+    }
+    NSArray *result = @[v, f, misc, colors, attributes, layouts];
+    // The same strict checks apply to caller-provided and persisted values.
+    return [self validDescription:result] ? result : nil;
+}
+
+- (BOOL)validFunction:(id)value {
+    if (!g3Array(value, 2) || !g3Number(value[0], 1) || !g3String(value[1], 128, YES)) return NO;
+    return [value[0] unsignedIntegerValue] == 0 ? [_guestNames containsObject:value[1]] :
+                                                   [_supplementNames containsObject:value[1]];
+}
+
+- (BOOL)validDescription:(id)value {
+    if (!g3Array(value, 6) || ![self validFunction:value[0]] || ![self validFunction:value[1]]) return NO;
+    NSArray *m = value[2], *colors = value[3], *attributes = value[4], *layouts = value[5];
+    if (!g3Array(m, 12) || !g3Array(colors, G3ColorSlots)) return NO;
+    const uint64_t limits[] = {16, 1, 1, 1, 16, 3, 1, 1, 1, 3, 2, 1};
+    for (NSUInteger i = 0; i < 12; i++) if (!g3Number(m[i], limits[i])) return NO;
+    NSUInteger samples = [m[0] unsignedIntegerValue];
+    if (!(samples == 1 || samples == 2 || samples == 4 || samples == 8 || samples == 16)) return NO;
+    if (![m[8] boolValue] && ([m[9] unsignedIntegerValue] || [m[10] unsignedIntegerValue])) return NO;
+    for (id color in colors) {
+        if (!g3Array(color, 9)) return NO;
+        const uint64_t max[] = {1024, 2, 19, 19, 5, 19, 19, 5, 15};
+        for (NSUInteger i = 0; i < 9; i++) if (!g3Number(color[i], max[i])) return NO;
+        if (!g3ColorFormat([color[0] unsignedIntegerValue])) return NO;
+    }
+    NSUInteger n = [m[11] boolValue] ? G3VertexSlots : 0;
+    if (!g3Array(attributes, n) || !g3Array(layouts, n)) return NO;
+    for (NSUInteger i = 0; i < n; i++) {
+        id a = attributes[i], l = layouts[i];
+        if (!g3Array(a, 3) || !g3Array(l, 3) || !g3Number(a[0], 55) ||
+            !g3VertexFormat([a[0] unsignedIntegerValue]) || !g3Number(a[1], 2048) ||
+            !g3Number(a[2], G3VertexSlots - 1) || !g3Number(l[0], 2048) ||
+            !g3Number(l[1], 4) || !g3Number(l[2], 65535)) return NO;
+    }
+    return YES;
+}
+
+- (MTL4LibraryFunctionDescriptor *)makeFunction:(NSArray *)info {
+    MTL4LibraryFunctionDescriptor *f = [MTL4LibraryFunctionDescriptor new];
+    f.library = [info[0] unsignedIntegerValue] ? _supplement : _guest;
+    f.name = info[1];
+    return f;
+}
+
+- (MTL4RenderPipelineDescriptor *)decode:(NSArray *)value {
+    if (![self validDescription:value]) return nil;
+    NSArray *m = value[2], *colors = value[3], *attributes = value[4], *layouts = value[5];
+    MTL4RenderPipelineDescriptor *d = [MTL4RenderPipelineDescriptor new];
+    d.vertexFunctionDescriptor = [self makeFunction:value[0]];
+    d.fragmentFunctionDescriptor = [self makeFunction:value[1]];
+    d.rasterSampleCount = [m[0] unsignedIntegerValue];
+    d.alphaToCoverageState = [m[1] unsignedIntegerValue];
+    d.alphaToOneState = [m[2] unsignedIntegerValue];
+    d.rasterizationEnabled = [m[3] boolValue];
+    d.maxVertexAmplificationCount = [m[4] unsignedIntegerValue];
+    d.inputPrimitiveTopology = [m[5] unsignedIntegerValue];
+    d.colorAttachmentMappingState = [m[6] unsignedIntegerValue];
+    d.supportIndirectCommandBuffers = [m[7] unsignedIntegerValue];
+    if ([m[8] boolValue]) {
+        MTL4PipelineOptions *o = [MTL4PipelineOptions new];
+        o.shaderReflection = [m[9] unsignedIntegerValue];
+        o.shaderValidation = [m[10] unsignedIntegerValue];
+        d.options = o;
+    }
+    for (NSUInteger i = 0; i < G3ColorSlots; i++) {
+        NSArray *c = colors[i]; MTL4RenderPipelineColorAttachmentDescriptor *a = d.colorAttachments[i];
+        a.pixelFormat = [c[0] unsignedIntegerValue]; a.blendingState = [c[1] unsignedIntegerValue];
+        a.sourceRGBBlendFactor = [c[2] unsignedIntegerValue]; a.destinationRGBBlendFactor = [c[3] unsignedIntegerValue];
+        a.rgbBlendOperation = [c[4] unsignedIntegerValue]; a.sourceAlphaBlendFactor = [c[5] unsignedIntegerValue];
+        a.destinationAlphaBlendFactor = [c[6] unsignedIntegerValue]; a.alphaBlendOperation = [c[7] unsignedIntegerValue];
+        a.writeMask = [c[8] unsignedIntegerValue];
+    }
+    if ([m[11] boolValue]) {
+        MTLVertexDescriptor *v = [MTLVertexDescriptor new];
+        for (NSUInteger i = 0; i < G3VertexSlots; i++) {
+            NSArray *a = attributes[i], *l = layouts[i];
+            v.attributes[i].format = [a[0] unsignedIntegerValue]; v.attributes[i].offset = [a[1] unsignedIntegerValue];
+            v.attributes[i].bufferIndex = [a[2] unsignedIntegerValue]; v.layouts[i].stride = [l[0] unsignedIntegerValue];
+            v.layouts[i].stepFunction = [l[1] unsignedIntegerValue]; v.layouts[i].stepRate = [l[2] unsignedIntegerValue];
+        }
+        d.vertexDescriptor = v;
+    }
+    return [[self encode:d] isEqual:value] ? d : nil;
+}
+
+- (NSString *)cacheKey:(NSString *)key description:(NSArray *)description {
+    if (!g3String(key, 256, NO) || !description) return nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@[key, description] options:0 error:nil];
+    return data ? g3Digest(@[data]) : nil;
+}
+
+- (void)remember:(NSArray *)record key:(NSString *)cacheKey {
+    // Caller holds _lock. Keep the most recently successful unique descriptors.
+    if (_records[cacheKey]) [_recordOrder removeObject:cacheKey];
+    _records[cacheKey] = record;
+    [_recordOrder addObject:cacheKey];
+    while (_recordOrder.count > G3MaxRecords) {
+        NSString *old = _recordOrder.firstObject;
+        [_recordOrder removeObjectAtIndex:0];
+        [_records removeObjectForKey:old];
+    }
+    if (!_manifestURL || _writeScheduled) return;
+    _writeScheduled = YES;
+    dispatch_async(_ioQueue, ^{ [self writeManifest]; });
+}
+
+- (void)writeManifest {
+    dispatch_group_wait(_loaded, DISPATCH_TIME_FOREVER);
+    [_lock lock];
+    NSMutableArray *rows = [NSMutableArray arrayWithCapacity:_recordOrder.count];
+    for (NSString *key in _recordOrder) if (_records[key]) [rows addObject:_records[key]];
+    _writeScheduled = NO;
+    NSDictionary *root = @{@"version": @(G3ManifestVersion), @"identity": _identity, @"records": rows};
+    [_lock unlock];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
+    if (!data.length || data.length > G3MaxManifest) return;
+    NSURL *directory = [_manifestURL URLByDeletingLastPathComponent];
+    if (![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil]) return;
+    [data writeToURL:_manifestURL options:NSDataWritingAtomic error:nil];
+}
+
+- (NSData *)readManifest {
+    if (!_manifestURL) return nil;
+    int fd = open(_manifestURL.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return nil;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > G3MaxManifest) {
+        close(fd); return nil;
+    }
+    NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)st.st_size];
+    size_t done = 0;
+    while (done < data.length) {
+        ssize_t n = read(fd, (uint8_t *)data.mutableBytes + done, data.length - done);
+        if (n <= 0) { close(fd); return nil; }
+        done += (size_t)n;
+    }
+    close(fd);
+    return data;
+}
+
+- (void)loadAndPrewarm {
+    NSData *data = [self readManifest];
+    id root = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSMutableArray<NSArray *> *tasks = [NSMutableArray array];
+    if ([root isKindOfClass:NSDictionary.class] && g3Number(root[@"version"], G3ManifestVersion) &&
+        [root[@"version"] unsignedIntegerValue] == G3ManifestVersion && [root[@"identity"] isEqual:_identity] &&
+        [root[@"records"] isKindOfClass:NSArray.class] && [root[@"records"] count] <= G3MaxRecords) {
+        for (id row in root[@"records"]) {
+            if (!g3Array(row, 2) || !g3String(row[0], 256, NO) || ![self validDescription:row[1]]) continue;
+            MTL4RenderPipelineDescriptor *d = [self decode:row[1]];
+            NSString *key = [self cacheKey:row[0] description:row[1]];
+            if (!d || !key) continue;
+            [_lock lock];
+            if (!_records[key]) {
+                _records[key] = row;
+                [_recordOrder addObject:key];
+                while (_recordOrder.count > G3MaxRecords) {
+                    NSString *old = _recordOrder.firstObject;
+                    [_recordOrder removeObjectAtIndex:0];
+                    [_records removeObjectForKey:old];
+                }
+                [tasks addObject:@[row[0], d]];
+            }
+            [_lock unlock];
+        }
+    }
+    // Let successful demands persist as soon as the old rows have been merged,
+    // without making them wait for all background compilations to finish.
+    dispatch_group_leave(_loaded);
+    for (NSArray *task in tasks) @autoreleasepool {
+        [self pipelineForKey:task[0] descriptor:task[1] error:nil];
+    }
+}
+
+- (id<MTLRenderPipelineState>)pipelineForKey:(NSString *)key descriptor:(MTL4RenderPipelineDescriptor *)descriptor
+                                      error:(NSError **)error {
+    NSString *stableKey = [key copy];
+    MTL4RenderPipelineDescriptor *snapshot = [descriptor copy];
+    NSArray *description = [self encode:snapshot];
+    NSString *cacheKey = [self cacheKey:stableKey description:description];
+    if (!cacheKey) return [_compiler newRenderPipelineStateWithDescriptor:snapshot compilerTaskOptions:nil error:error];
+    [_lock lock];
+    G3PipelineEntry *entry = _entries[cacheKey];
+    BOOL build = entry == nil;
+    if (build) {
+        entry = [G3PipelineEntry new];
+        entry.condition = [NSCondition new];
+        _entries[cacheKey] = entry;
+    }
+    [_lock unlock];
+    if (!build) {
+        [entry.condition lock];
+        while (!entry.done) [entry.condition wait];
+        id<MTLRenderPipelineState> result = entry.pipeline;
+        if (!result && error) *error = entry.error;
+        [entry.condition unlock];
+        return result;
+    }
+    NSError *failure = nil;
+    id<MTLRenderPipelineState> result = [_compiler newRenderPipelineStateWithDescriptor:snapshot
+                                                                   compilerTaskOptions:nil error:&failure];
+    [_lock lock];
+    if (result) {
+        [_liveOrder addObject:cacheKey];
+        while (_liveOrder.count > G3MaxLivePipelines) {
+            NSString *old = _liveOrder.firstObject;
+            [_liveOrder removeObjectAtIndex:0];
+            [_entries removeObjectForKey:old];
+        }
+        [self remember:@[stableKey, description] key:cacheKey];
+    } else {
+        [_entries removeObjectForKey:cacheKey];
+    }
+    [entry.condition lock];
+    entry.pipeline = result;
+    entry.error = failure;
+    entry.done = YES;
+    [entry.condition broadcast];
+    [entry.condition unlock];
+    [_lock unlock];
+    if (!result && error) *error = failure;
+    return result;
+}
+
+- (void)prewarmKey:(NSString *)key descriptor:(MTL4RenderPipelineDescriptor *)descriptor {
+    MTL4RenderPipelineDescriptor *snapshot = [descriptor copy];
+    NSString *stableKey = [key copy];
+    if (![self cacheKey:stableKey description:[self encode:snapshot]]) return;
+    [_lock lock];
+    if (_queuedWarm >= G3MaxRecords) { [_lock unlock]; return; }
+    _queuedWarm++;
+    [_lock unlock];
+    dispatch_async(_warmQueue, ^{ @autoreleasepool {
+        [self->_lock lock];
+        self->_queuedWarm--;
+        [self->_lock unlock];
+        [self pipelineForKey:stableKey descriptor:snapshot error:nil];
+    } });
+}
+
+- (void)waitUntilIdle {
+    dispatch_sync(_warmQueue, ^{});
+    dispatch_sync(_ioQueue, ^{});
+}
+@end

@@ -126,7 +126,7 @@ if __name__ == "__main__":
             p.error("Use --profile with the mobile profile for the host test")
         objects += build_objects(a.profile, a.resources, a.work, a.sdk, 3)
         subprocess.run([*compiler(a.sdk), *objects, "-fobjc-arc", "-fblocks", "-O2", "-I" + str(HERE),
-                        "-I" + str(a.touchnx / "core/resources"), HERE / "Volumes.m", HERE / "Screen.m", HERE / "MetalReplay.m", HERE / "Timeline.m",
+                        "-I" + str(a.touchnx / "core/resources"), HERE / "Volumes.m", HERE / "Screen.m", HERE / "MetalReplay.m", HERE / "Timeline.m", HERE / "MetalPipelines.m",
                         HERE / "Controller.m", REPO / "tests/ios_metal4.m", "-framework", "GameController",
                         "-framework", "Metal", "-framework", "Foundation", "-framework", "AudioToolbox",
                         "-framework", "QuartzCore", "-framework", "MetalKit", "-framework", "AppKit", "-lcompression", "-lz",
