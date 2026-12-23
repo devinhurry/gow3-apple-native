@@ -181,17 +181,17 @@ void gow3_ios_eop(void) {
     for (int i=0;i<MAX_QUEUES;i++) if (queues[i].name>0 && queues[i].eop) {
         struct kevent event;
 #if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
-        unsigned flags=NOTE_TRIGGER;
+        unsigned g3EopTrigger=NOTE_TRIGGER;
         struct Stamp *s=&stamps[i];
         unsigned tag=s->issued<NOTE_FFLAGSMASK ? ++s->issued : 0;
         s->writer=tag ? publishing : (G3ObservedWriter){0};
-        flags|=NOTE_FFCOPY|tag;
+        g3EopTrigger|=NOTE_FFCOPY|tag;
 #else
-#define flags NOTE_TRIGGER
+#define g3EopTrigger NOTE_TRIGGER
 #endif
-        EV_SET(&event,((uint64_t)(uint16_t)GRAPHICS<<32)|0x40,EVFILT_USER,0,flags,0,queues[i].user);
+        EV_SET(&event,((uint64_t)(uint16_t)GRAPHICS<<32)|0x40,EVFILT_USER,0,g3EopTrigger,0,queues[i].user);
 #if !TARGET_OS_IOS && !defined(G3_TEST_EOP_ORDER)
-#undef flags
+#undef g3EopTrigger
 #endif
         kevent(queues[i].fd,&event,1,NULL,0,NULL);
     }
