@@ -225,3 +225,31 @@ parameters and bounded real binding-byte fingerprints are captured.
 The trace does not copy GPU texture pixels and must report any
 sampled-resource content it cannot match. Overflow, unmatched paths and
 different command groups are rejected rather than treated as exact.
+
+### Actual-PSO diagnostic closure (separate signed binary)
+
+172 A and 173 B used signed diagnostic
+`GOW3-Metal4-TextureUsage-Diagnostic-20261224-002122.app`, executable
+SHA `1f2134bada83a83d19598c286a367f64dc47f6a18e983b0e5ff5d97a4930896f`
+as recorded in `diagnostic.sha256`. Both actual-mode runs completed cleanly
+at battle anchor 3101. The real heavy-pipeline trigger armed jobs
+4252–4259 for A, 4242–4249 for B, captured respectively 24/25 color+depth
+encoders and 532/503 ordered spans. The first c0 on each used the actual
+1280×720 2× sRGB layout, load/store and root/view: A usage 21, B usage 5.
+
+The relative job/encoder comparison overlapped 15 encoders, **0 exact**.
+All 15 differed in ordered actual PSO/input summaries and did not attest
+the GPU texture content; 11 also had bounded-byte omissions, and 7
+differed in draw count/cut/segment. This is direct evidence of the intended
+native allocation policy, not independent proof of equal game workload,
+causal shader savings or hardware compression. A whole encoder interval
+is never labeled the cost of a single shader. Evidence is
+`diagnostic-passes.json`, `battle{172,173}/play.log` and both app hash files.
+
+**Final decision**: B produced a reproducible fixed-workload GPU reduction
+and improved same-binary 2× game A/B observations, but the slow segments
+and actual physical 60-Hz acceptance did not pass. Keep B opt-in. C has an
+independently verified conservative storage transaction, no real in-title
+usage expansion in this scene and no benefit over B; keep C opt-in and
+prefer the simpler B for the next full-quality validation. Production
+default remains A. No experiment was merged, pushed or distributed.
