@@ -109,3 +109,38 @@ hardware bandwidth/compression telemetry. Hardware rationale:
 and [Apple PixelFormatView](https://developer.apple.com/documentation/metal/mtltextureusage/pixelformatview).
 Reproduce using `tests/test_mac_texture_usage_workload.py build/check/bench --require-production-policy --out NEW_LOCAL_DIR`;
 raw fixture and signed-game evidence have separate checksums.
+
+### Signed 2× game A/B: 152, 153, 155, 164
+
+One app (`GOW3-Metal4-TextureUsage-20261224-000059.app`), play-test
+SHA256 `884c4c89bbdc33818f7a1b345a87f9f8f51d406eeed139df65f44d47eadf17a0`.
+Quiet windowed replay, full CUSA01740, 1280×720, original 2×, HUD off, no
+GPU sample/tracing/API Validation, no frame generation. Each retained arm
+has anchor 3101, exit 0, complete 660/660 changed adjacent VideoOuts, and
+roughly 30 Hz confirmed drawable callbacks on the same observed current
+display mode; the latter is not physical 60. Pilot 151 (other signed
+source; 56.429/s) is not included. Connection interrupted 154 early and
+156 did not reach game launch; their partial/attempt logs are retained
+separately. The reverse B→A pair after reconnection used the same verified
+app, and the isolated A control was still close to the first A.
+
+| Replay | Mode | Pixel changes/s | Slowest 60/s | GPU ms/output | Draws/output |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 152 | A | 55.967 | 47.751 | 16.335 | 1979.564 |
+| 153 | B | 58.658 | 52.049 | 14.450 | 1908.227 |
+| 155 | B | 58.592 | 55.057 | 14.585 | 1953.727 |
+| 164 | A | 56.406 | 48.776 | 16.294 | 1940.318 |
+
+Total different outputs / total time: **56.186→58.625/s (+4.34%)**.
+Median GPU feedback across each two-arm mode: **16.315→14.518 ms
+(−11.02%)**. B had about 1.48% fewer mean draws in aggregate. The first
+direction has 1 and the reverse direction 2 of 11 aligned 60-output
+windows close within 2% of both actual draw count and sum of PM4 words.
+These restricted comparisons are ~1.88 ms and ~2.01 ms lower GPU time in
+B respectively; words and draw counts do not attest identical guest
+command contents, identities, camera or actual texture bindings. Logs
+and pair-selection receipts are `quiet-ABBA.json` and `battle{152,153,155,164}`.
+B actual lowest usage allocations are visible in counters; legacy has
+zero such allocation and B has thousands, not an accidental stock fallback.
+Together with controlled fixture proof this is good evidence of B GPU
+benefit, not a claim stable 60 or delivered physical 60.
