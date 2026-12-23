@@ -92,6 +92,9 @@ void gow3_ios_post_stop(const char *reason) {
         snprintf(worker_stop,sizeof(worker_stop),"%s",reason ? reason : "Unknown import");
         atomic_store_explicit(&worker_state,2,memory_order_release);
         gow3_ios_cancel_event_waits(gow3_ios_checkpoint);
+#if TARGET_OS_IOS
+        g3_mobile_log_guest_stop(reason);
+#endif
     }
 }
 
@@ -101,12 +104,21 @@ _Noreturn void gow3_ios_stop(const char *reason) {
         gow3_ios_post_stop(reason);
         gow3_ios_end_worker();
     }
+#if TARGET_OS_IOS
+    g3_mobile_log_guest_stop(reason);
+    g3_mobile_log_flush();
+#endif
     snprintf(report->error,sizeof(report->error),"%s",reason ? reason : "Unresolved import");
     longjmp(stop,1);
 }
 
 _Noreturn void gow3_ios_missing(const char *name) {
     if (!report || !report->entry) gow3_ios_stop(name);
+#if TARGET_OS_IOS
+    g3_mobile_log("guest-incomplete drawCount=%llu",(unsigned long long)atomic_load(&draw_count));
+    g3_mobile_log_guest_stop(name);
+    g3_mobile_log_flush();
+#endif
     snprintf(report->missing,sizeof(report->missing),"%s",name);
     longjmp(stop,1);
 }
@@ -399,6 +411,9 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
         gow3_ios_stop("Guest data path too long");
     if (runtime_file_attach_romfs(app0)) gow3_ios_stop("Unable to mount romfs.img");
     runtime_file_configure(app0,user);
+#if TARGET_OS_IOS
+    g3_mobile_log("guest-romfs-ready");
+#endif
     int fd=(int)runtime_file_open("/app0/EXEC/WAD/PS4_LE/SHELL.WAD",0,0);
     unsigned char prefix[16];
     if (fd<0 || runtime_file_pread(fd,prefix,sizeof(prefix),0)!=sizeof(prefix))
@@ -408,6 +423,9 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     char *args[]={"gow3-ios",boot,"--cpu-only","--timeout","0",
                   "--content-profile",content,"--patches",patches,
                   "--user",(char *)user,NULL};
+#if TARGET_OS_IOS
+    g3_mobile_log("guest-shell-readable entering-arm64");
+#endif
     int code=gow3_ios_probe((int)(sizeof(args)/sizeof(*args))-1,args);
     report=NULL;
     return code;

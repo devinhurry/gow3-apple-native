@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "MobileLog.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
+int main(int argc,char **argv) {
+    assert(argc==3 && g3_mobile_log_start(argv[1]));
+    if (!strcmp(argv[2],"startup")) {
+        assert(g3_mobile_log_capture_stdio() && g3_mobile_log_capture_stdio());
+        g3_mobile_log("launch fixture");
+        printf("iOS VideoOut: %u render targets %ux%u, pitch %u, format %#x, tiling %u\n",3,1280,720,1280,0x80000000u,2);
+        fprintf(stderr,"GNM: unsupported opcode %#x at %u\n",0x50,16);
+        printf("STOP: first unsupported PS4 import: /private/import (index 72)\n");
+        printf("Starting linked module 2 at image offset 0x12345; native bindings=17\n");
+        printf("Runtime: open(/private/name/saves) -> not found\n");
+        fprintf(stderr,"token=not-for-log https://secret.example\n");
+        write(STDERR_FILENO,"system-crash-channel\n",21);
+        for (int i=0;i<5000;i++) {
+            fprintf(stderr,"GNM submit %d dcb=23 bytes=90000\n",i);
+            fprintf(stderr,"GNM invalid command array count=%u\n",77u);
+        }
+        // Overflow cannot make a fake diagnostic or suffix survive.
+        fputs("GNM worker stopped: GNM WAIT_REG_MEM",stderr);
+        for (int i=0;i<1200;i++) fputc('x',stderr);
+        fputc('\n',stderr);
+        fprintf(stderr,"GNM worker stopped: /private/game/secret\n");
+        g3_mobile_log_guest_stop("GNM WAIT_REG_MEM");
+        g3_mobile_log("boot complete");
+        return 0;
+    }
+    if (!strcmp(argv[2],"blocked")) {
+        assert(g3_mobile_log_capture_stdio());
+        fputs("GNM worker stopped: GNM WAIT_REG_MEM\n",stderr);
+        g3_mobile_log("gpu-drain waiting");
+        // Parent reads both lines from the live process then terminates it.
+        for (;;) pause();
+    }
+    assert(!strcmp(argv[2],"fatal"));
+    struct rlimit no_core={0,0};
+    assert(!setrlimit(RLIMIT_CORE,&no_core));
+    assert(g3_mobile_log_capture_stdio());
+    fprintf(stderr,"STOP: guest raised debug exception code=0x5 argument=0xeebbee\n");
+    fputs("GNM worker stopped: GNM SET_PREDICATION",stderr);
+    g3_mobile_log_flush();
+    g3_mobile_log("host-fatal fixture");
+    abort();
+}
