@@ -1184,20 +1184,20 @@ static int releaseGuest(void *context,G3Release event) {
         // readback or the end of this CP job always seals pending work.
         BOOL timestamp=!event.interrupt && (event.source==3 || event.source==4);
         G3Reason reason=event.interrupt ? G3Present : G3ReleaseLabel;
-        if ((!timestamp && ![screen finishGeometry:reason error:&error]) || ![replay begin:&error]) return 0;
+        if (!timestamp && ![screen finishGeometry:reason error:&error]) return 0;
         // Pending labels only order later PM4 work. The guest CPU sees
         // the actual write and interrupt from the ordered completion.
         g3_pending_label(event.address,event.value,event.source,1);
-        [replay onCompletion:^BOOL{
+        G3PostAction publish=^BOOL{
             BOOL ok=gow3_ios_publish(event)!=0;
             g3_pending_label(event.address,event.value,event.source,0);
             return ok;
-        }];
+        };
         BOOL deferred=timestamp;
 #if TARGET_OS_OSX
         if (!event.interrupt && !screen->_strictWaits) deferred=YES;
 #endif
-        if (deferred || [replay submit:NO reason:reason error:&error]) return 1;
+        if ([replay afterGPU:publish defer:deferred reason:reason error:&error]) return 1;
         g3_pending_label(event.address,event.value,event.source,0);
         return 0;
     }

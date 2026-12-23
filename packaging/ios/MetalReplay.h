@@ -34,6 +34,7 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 - (BOOL)begin:(NSError **)error;
 - (void)encoded:(NSArray *)objects;
 - (void)onCompletion:(G3PostAction)action;
+- (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason error:(NSError **)error;
 - (BOOL)submit:(BOOL)wait error:(NSError **)error;
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error;
 - (void)breakPass:(G3Reason)reason draws:(NSUInteger)draws;

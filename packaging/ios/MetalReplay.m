@@ -231,6 +231,26 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     [_active.post addObject:[action copy]];
 }
 
+- (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason error:(NSError **)error {
+#if TARGET_OS_OSX
+    if (!_active) {
+        if ([_timeline appendAction:action toFence:_issued]) return YES;
+        if (_timeline.failed) return NO;
+        if (_timeline.done==_issued) {
+            // CP is serial. All earlier actions are fully published.
+            if (action()) return YES;
+            [_timeline fail:[NSError errorWithDomain:@"G3Timeline" code:2 userInfo:nil]];
+            return NO;
+        }
+        // A concurrent owner already claimed the action list. Order a new
+        // generation behind it instead of running guest writes in parallel.
+    }
+#endif
+    if (![self begin:error]) return NO;
+    [self onCompletion:action];
+    return defer || [self submit:NO reason:reason error:error];
+}
+
 - (void)breakPass:(G3Reason)reason draws:(NSUInteger)draws {
     if (_profile) { ++_breaks[reason]; _draws+=draws; }
 #if TARGET_OS_OSX

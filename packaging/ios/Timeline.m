@@ -55,6 +55,18 @@ typedef struct {
     pthread_mutex_unlock(&_lock);
     return ok;
 }
+// PS4 Native FenceNeeds can target the last committed generation if
+// there is no open command buffer. The lock protects the transition to
+// claimed. A later action can never modify a list the owner is executing.
+- (BOOL)appendAction:(G3PostAction)action toFence:(uint64_t)fence {
+    if (!action || !fence) return NO;
+    pthread_mutex_lock(&_lock);
+    post_rec *r=&_post[fence%PostCount];
+    BOOL ok=!_error && fence==_issued && r->fence==fence && !r->claimed;
+    if (ok) r->actions=[r->actions arrayByAddingObject:[action copy]];
+    pthread_mutex_unlock(&_lock);
+    return ok;
+}
 // post_claim serializes selection. Keep the claim, but drop the mutex while
 // invoking guest writes. Waiters can time out and late errors can be observed
 // without blocking behind the write. Only the owner can publish or free this

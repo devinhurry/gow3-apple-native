@@ -102,6 +102,14 @@ static BOOL timelineReordering(id<MTLDevice> device) {
     [t feedback:17 error:nil];
     [t feedback:17 error:nil];
     CHECK(t.done == 17 && order.count == 17 && order.lastObject.unsignedIntValue == 17);
+    CHECK(![t appendAction:^BOOL{ return NO; } toFence:17]);
+    CHECK([t registerFence:18 actions:@[^BOOL{ [order addObject:@18]; return YES; }]]);
+    CHECK([t appendAction:^BOOL{ [order addObject:@19]; return YES; } toFence:18]);
+    CHECK([t appendAction:^BOOL{ [order addObject:@20]; return YES; } toFence:18]);
+    [t feedback:18 error:nil];
+    [t feedback:18 error:nil];
+    CHECK(t.done==18 && order.count==20 && [order[17] intValue]==18 &&
+          [order[18] intValue]==19 && [order[19] intValue]==20);
     return YES;
 }
 
