@@ -144,3 +144,27 @@ B actual lowest usage allocations are visible in counters; legacy has
 zero such allocation and B has thousands, not an accidental stock fallback.
 Together with controlled fixture proof this is good evidence of B GPU
 benefit, not a claim stable 60 or delivered physical 60.
+
+### Signed 2× game B/C: 165–168
+
+Same signed SHA, scene anchor 3101, normal bounded termination, 660/660
+real image differences per arm. C was selected explicitly, with no
+fall-through, renderer error or unsupported-request rejection. Physical
+display setting remains 30 Hz.
+
+| Replay | Mode | Pixel changes/s | Slowest 60/s | GPU ms/output | Actual draws/output | Minimal allocations | Upgrades/copied bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 165 | B | 58.771 | 53.279 | 14.624 | 1923.782 | 7943 | 0 / 0 |
+| 166 | C | 58.512 | 52.796 | 14.573 | 1893.691 | 7945 | 0 / 0 |
+| 167 | C | 58.594 | 52.753 | 14.542 | 1913.136 | 7947 | 0 / 0 |
+| 168 | B | 58.451 | 52.448 | 14.569 | 1933.818 | 7947 | 0 / 0 |
+
+Combined **58.611 B / 58.553 C**, GPU 14.597/14.558 ms, while draw
+counts also differ. No meaningful game benefit of the additional C
+path beyond B was established. 0 real upgrades in both C replays is
+the intended finding, not evidence that the transaction is unimplemented.
+It is separately exercised by the forced private-array test. Keep C
+off; B is the stronger reversible candidate, but the shipping default
+remains legacy without sustained slow-window and physical-display
+acceptance. Real 2× render 60 and physical 60 are **not** achieved in
+this round.
