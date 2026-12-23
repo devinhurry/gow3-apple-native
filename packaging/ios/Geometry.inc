@@ -353,12 +353,16 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 
 // Start a new encoder if binding the next draw will first require a
 // multisample resolve. The resolve cannot be nested in a render encoder.
-static BOOL g3NeedsResolve(G3Stage *stage,NSDictionary<NSNumber *,id<MTLTexture>> *resolved) {
+static BOOL g3NeedsResolve(G3Stage *stage,NSDictionary<NSNumber *,id<MTLTexture>> *resolved,
+                           NSSet<NSNumber *> *singleSurfaces) {
     for (unsigned i=0;i<stage->images;i++) {
         const uint32_t *t=stage->descriptors+stage->imageAt[i];
         if ((t[3]>>28)!=14) continue;
         if (((t[1]>>20)&63)!=10) return YES;
         uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
+        // No resolve encoder for a single-sample view. Feedback on the
+        // current attachment is handled independently by g3ReadsOutput.
+        if (singleSurfaces && [singleSurfaces containsObject:@(address)]) continue;
         MTLPixelFormat format=((t[1]>>26)&15)==9 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
         if (resolved[@(address)].pixelFormat!=format) return YES;
     }
@@ -454,9 +458,11 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         if (slot==16 && base && !draw->index_address && draw->index_count==3 &&
             c[0x31e]==(draw->width|(draw->height<<16)) && !(c[0x1e0]&(1u<<30)) &&
             (base.width!=draw->width || base.height!=draw->height)) base=nil;
-        if ((!base || base.sampleCount!=draw->color_samples || base.width<draw->width ||
+        unsigned samples=hostSamples(draw->color_samples,_singleSample);
+        if (_singleSample && slot==16 && [_twoSampleSurfaces containsObject:@(draw->address)]!=(draw->color_samples==2)) base=nil;
+        if ((!base || base.sampleCount!=samples || base.width<draw->width ||
              base.height<draw->height) && slot==16 && !(c[0x1e0]&(1u<<30))) base=[self surface:draw];
-        if (!base || base.sampleCount!=draw->color_samples || base.width<draw->width || base.height<draw->height) return g3DrawError(draw,__LINE__);
+        if (!base || base.sampleCount!=samples || base.width<draw->width || base.height<draw->height) return g3DrawError(draw,__LINE__);
         format=draw->format==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
         target=base.pixelFormat==format ? base :
             (_pass.base==base && _pass.format==format ? _pass.targetView : [base newTextureViewWithPixelFormat:format]);
@@ -515,7 +521,8 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
         // The only fixed per-draw storage is the visibility query array.
         else if (_pass.visibility && _pass.draws>=192) reason=G3Capacity;
         else if (!!draw->samples_passed!=!!_pass.visibility) reason=G3Query;
-        else if (feedback || g3NeedsResolve(&vertex,_resolved) || g3NeedsResolve(&fragment,_resolved)) reason=G3Hazard;
+        else if (feedback || g3NeedsResolve(&vertex,_resolved,_twoSampleSurfaces) ||
+                 g3NeedsResolve(&fragment,_resolved,_twoSampleSurfaces)) reason=G3Hazard;
         if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,__LINE__);
     }
     unsigned splits=0;

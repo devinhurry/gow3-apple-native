@@ -305,13 +305,15 @@ class Inputs(unittest.TestCase):
             for mode in ("complete", "no_pixel", "missing_pixel", "missing_profile", "missing_wait"):
                 with self.subTest(mode=mode):
                     capture = (mode == "no_pixel")
+                    single = (mode == "missing_wait")
                     run_dir = root / ("run-" + mode)
                     with mock.patch.object(battle.subprocess, "Popen", side_effect=lambda *a, **kw: FakePlay(kw["cwd"], mode)) as popen:
                         with contextlib.redirect_stdout(io.StringIO()):
                             rc = battle.main(["run", "--binary", str(root / "binary"), "--rom", str(root / "rom"),
                                               "--shaders", str(root / "shaders"), "--pair", str(root / "pair"),
                                               "--bundle", str(root), "--run-dir", str(run_dir), "--timeout", "30",
-                                              *(["--capture-missing"] if capture else [])])
+                                              *(["--capture-missing"] if capture else []),
+                                              *(["--single-sample"] if single else [])])
                     report = json.loads((run_dir / "summary.json").read_text())
                     self.assertEqual(rc, 0 if mode == "complete" else 1)
                     self.assertEqual(report["run_ok"], mode == "complete")
@@ -322,6 +324,8 @@ class Inputs(unittest.TestCase):
                     self.assertEqual(popen.call_args.kwargs["env"].get("G3_CAPTURE_MISSING"), "1" if capture else None)
                     self.assertEqual(report["diagnostic"], capture)
                     self.assertEqual(report["capture_missing"], capture)
+                    self.assertEqual(report["single_sample"], single)
+                    self.assertEqual(popen.call_args.kwargs["env"].get("GOW3_NO_MSAA"), "1" if single else None)
                     self.assertFalse(list(run_dir.glob("*.png")))
 
 

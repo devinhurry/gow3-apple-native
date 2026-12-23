@@ -39,6 +39,13 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture, MTLPixelFormat format) {
                                                             MTLTextureSwizzleRed,MTLTextureSwizzleAlpha)];
 }
 
+// GOW3 compatibility policy from gpu/shadps4/video_core/amdgpu/gow3_msaa.h.
+// Never change the guest descriptors, pitches or sizes. Map only the known
+// two-sample surfaces, and keep the choice immutable for this screen.
+static inline unsigned hostSamples(unsigned guest,BOOL single) {
+    return single && guest==2 ? 1 : guest;
+}
+
 static void requestDraw(MTKView *view) {
 #if TARGET_OS_OSX
     view.needsDisplay = YES;
@@ -83,7 +90,8 @@ typedef struct {
 
 @implementation G3Screen {
     G3Pass *_pass;
-    BOOL _strictWaits;
+    BOOL _strictWaits, _singleSample;
+    NSMutableSet<NSNumber *> *_twoSampleSurfaces;
     id<MTLTexture> _pendingDepth;
     G3Clear _clear;
     G3MetalReplay *_replay;
@@ -228,20 +236,21 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 - (id<MTLRenderPipelineState>)pipeline:(const G3Draw *)draw format:(MTLPixelFormat)format
     error:(NSError **)error {
     unsigned textured = draw->vertex_count ? 1 : draw->post_inputs ?: (draw->input_stencil ? 2 : (draw->input_z || draw->texture || draw->second));
-    G3PostKey post={draw->vs,draw->ps,(uint32_t)format,textured,draw->color_samples,!!draw->second,
+    unsigned samples=hostSamples(draw->color_samples,_singleSample);
+    G3PostKey post={draw->vs,draw->ps,(uint32_t)format,textured,samples,!!draw->second,
                     draw->vertex_count,draw->post_blend,!!draw->vertex_bytes,!!draw->texture};
     id<MTLRenderPipelineState> cached=(__bridge id)nvn_hm_get(&_postPipelines,&post);
     if (cached) return cached;
     NSString *vs = [NSString stringWithFormat:@"g3_%016llx_0",draw->vs];
     NSString *ps = [NSString stringWithFormat:@"g3_%016llx_0",draw->ps];
     NSString *key = [NSString stringWithFormat:@"%@/%@/%lu/%u/%u/%u/%u/%u/%u/%u",vs,ps,(unsigned long)format,textured,
-                     draw->color_samples,!!draw->second,draw->vertex_count,draw->post_blend,
+                     samples,!!draw->second,draw->vertex_count,draw->post_blend,
                      !!draw->vertex_bytes,!!draw->texture];
     MTL4RenderPipelineDescriptor *desc = [MTL4RenderPipelineDescriptor new];
     desc.vertexFunctionDescriptor = function([_supplementNames containsObject:vs] ? _supplement : _guest,vs);
     desc.fragmentFunctionDescriptor = function([_supplementNames containsObject:ps] ? _supplement : _guest,ps);
     desc.colorAttachments[0].pixelFormat = format;
-    desc.rasterSampleCount = draw->color_samples;
+    desc.rasterSampleCount = samples;
     desc.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
     if (textured || draw->vertex_bytes) {
         MTLVertexDescriptor *vertices = [MTLVertexDescriptor new];
@@ -431,9 +440,11 @@ static G3FlipResult flip(void *context, int index) {
         draw->format == 0x61714 ? MTLPixelFormatRG16Float :
         draw->format == 0x60710 ? MTLPixelFormatR32Float :
         draw->format == 0x28e28 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
-    NSUInteger samples = draw->depth_samples ?: draw->color_samples;
+    unsigned guest = draw->depth_samples ?: draw->color_samples;
+    NSUInteger samples=hostSamples(guest,_singleSample);
     id<MTLTexture> target = _surfaces[@(draw->address)];
     if (target && ![_replay valid:@(draw->address)]) target=nil;
+    if (_singleSample && [_twoSampleSurfaces containsObject:@(draw->address)]!=(guest==2)) target=nil;
     if (target.width == draw->width && target.height == draw->height &&
         target.pixelFormat == format && target.sampleCount == samples) {
         if (draw->depth_samples) _stencilAddresses[@(draw->address)] = @(draw->stencil_address);
@@ -454,8 +465,12 @@ static G3FlipResult flip(void *context, int index) {
     target = [_device newTextureWithDescriptor:desc];
     if (target) {
         _surfaces[@(draw->address)] = target;
+        if (_singleSample) {
+            if (guest==2) [_twoSampleSurfaces addObject:@(draw->address)];
+            else [_twoSampleSurfaces removeObject:@(draw->address)];
+        }
         [_replay track:@(draw->address) kind:G3TargetRange address:draw->address
-                  bytes:(size_t)draw->width*draw->height*samples*4];
+                  bytes:(size_t)draw->width*draw->height*guest*4];
         _stencilAddresses[@(draw->address)] = draw->depth_samples ? @(draw->stencil_address) : nil;
     }
     return target;
@@ -497,7 +512,8 @@ static G3FlipResult flip(void *context, int index) {
 
 - (BOOL)resolveDepth:(const G3Draw *)draw error:(NSError **)error {
     id<MTLTexture> source = _surfaces[@(draw->input_z)];
-    if (!source || source.sampleCount != 2 || source.width != draw->tex_width ||
+    if (!source || source.sampleCount != hostSamples(2,_singleSample) ||
+        (_singleSample && ![_twoSampleSurfaces containsObject:@(draw->input_z)]) || source.width != draw->tex_width ||
         source.height != draw->tex_height || source.pixelFormat != MTLPixelFormatDepth32Float_Stencil8 ||
         (draw->input_stencil && ![_stencilAddresses[@(draw->input_z)] isEqual:@(draw->input_stencil)])) return NO;
     id<MTLTexture> stencil = [source newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
@@ -767,6 +783,7 @@ static G3FlipResult flip(void *context, int index) {
             cube=[_device newTextureWithDescriptor:t];
             if (!cube) return NO;
             _surfaces[@(draw->address)]=cube;
+            if (_singleSample) [_twoSampleSurfaces removeObject:@(draw->address)];
         }
         faces=cube;
     } else {
@@ -778,6 +795,7 @@ static G3FlipResult flip(void *context, int index) {
             cube=[_device newTextureWithDescriptor:t];
             if (!cube) return NO;
             _surfaces[@(draw->address)]=cube;
+            if (_singleSample) [_twoSampleSurfaces removeObject:@(draw->address)];
         }
         faces=[cube newTextureViewWithPixelFormat:cube.pixelFormat textureType:MTLTextureType2DArray
                                                          levels:NSMakeRange(0,1) slices:NSMakeRange(0,6)];
@@ -828,7 +846,7 @@ static G3FlipResult flip(void *context, int index) {
                         draw->depth_samples ? G3Target : draw->texture ? G3Upload : G3PostProcess;
         if (_pass && draw->depth_samples && _pass.depth && _pass.depth==_surfaces[@(draw->address)] &&
             _pass.depth.width==draw->width && _pass.depth.height==draw->height &&
-            _pass.depth.sampleCount==draw->depth_samples && [_replay valid:@(draw->address)])
+            _pass.depth.sampleCount==hostSamples(draw->depth_samples,_singleSample) && [_replay valid:@(draw->address)])
             _pass->discardDepth=YES;
         if (![self finishGeometry:reason error:error]) return NO;
     }
@@ -852,10 +870,11 @@ static G3FlipResult flip(void *context, int index) {
             mask.width != draw->width || mask.height != draw->height || mask.sampleCount != 1) return NO;
         mask=g3BGR(mask,MTLPixelFormatBGRA8Unorm);
         [_surfaces removeObjectForKey:@(draw->address)];
+        if (_singleSample) [_twoSampleSurfaces removeObject:@(draw->address)];
     }
     if (slot==16 && draw->post_blend && !_surfaces[@(draw->address)]) return NO;
     id<MTLTexture> target = slot<16 ? _targets[slot] : [self surface:draw];
-    if (!target || (!draw->depth_samples && target.sampleCount != draw->color_samples)) return NO;
+    if (!target || (!draw->depth_samples && target.sampleCount != hostSamples(draw->color_samples,_singleSample))) return NO;
     if (draw->depth_samples) {
         if (slot!=16) return NO;
         _pendingDepth=target;
@@ -912,7 +931,9 @@ static G3FlipResult flip(void *context, int index) {
         if (!second || second == target) return NO;
         id<MTLTexture> ms=_surfaces[@(draw->color_source)];
         if (ms) {
-            image=g3BGR([self resolveColor:ms address:draw->color_source format:target.pixelFormat], target.pixelFormat);
+            if (_singleSample && ms.sampleCount==1 && [_twoSampleSurfaces containsObject:@(draw->color_source)])
+                image=g3BGR(ms,target.pixelFormat);
+            else image=g3BGR([self resolveColor:ms address:draw->color_source format:target.pixelFormat], target.pixelFormat);
         } else {
             // During initial loading the guest binds a uniform tiled MSAA
             // image before the first scene pass. Prove uniformity over the
@@ -1330,7 +1351,16 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _resolved = [NSMutableDictionary dictionary];
     _stencilAddresses = [NSMutableDictionary dictionary];
     MTL4ComputePipelineDescriptor *compute = [MTL4ComputePipelineDescriptor new];
-    compute.computeFunctionDescriptor = function(screen,@"g3_read_depth");
+#if TARGET_OS_OSX && defined(GOW3_IOS_PLAY)
+    const char *single=getenv("GOW3_NO_MSAA");
+    _singleSample=single && !strcmp(single,"1");
+    if (_singleSample) {
+        _twoSampleSurfaces=[NSMutableSet set];
+        NSLog(@"Metal 4: single-sample compatibility mode enabled");
+    }
+#endif
+    compute.computeFunctionDescriptor = _singleSample ? function(_supplement,@"g3_read_depth_single") :
+                                                       function(screen,@"g3_read_depth");
     _resolve = [compiler newComputePipelineStateWithDescriptor:compute compilerTaskOptions:nil error:error];
     if (!_resolve) return NO;
     MTL4RenderPipelineDescriptor *desc = [MTL4RenderPipelineDescriptor new];
