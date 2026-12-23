@@ -12,6 +12,24 @@ from unittest import mock
 import mac_battle as battle
 
 
+class EncoderTimestamps(unittest.TestCase):
+    def test_timestamp_pairs_use_submit_window_and_segment_adjacency(self):
+        def sample(job, next_index=7):
+            return [
+                f"[gpuprof] F{job} 6 420.6 us render pass 1 1280x720 colors 0 depth 1 loads 1 draws 526 start +1679.3 seg 0 fmt 0/260",
+                f"[gpuprof] F{job} {next_index} 189.5 us compute / copy after pass 1 start +6989.6 seg 1 copies 0 (uniform updates 0) dispatches 1",
+                f"[gpuprof] F{job} 8 100.0 us render pass 2 640x360 colors 1 depth 1 loads 1 draws 1 start +7219.1 seg 2 fmt 80/260",
+            ]
+        lines = ["GNM flip 61 index=0 arg=0", "GNM submit 70 dcb=4 bytes=100",
+                 "GNM submit 71 dcb=3 bytes=300", "GNM flip 121 index=1 arg=0",
+                 "GNM submit 72 dcb=3 bytes=200", *sample(70), *sample(71, 8), *sample(72)]
+        result = battle.segment_statistics(lines, [120])
+        self.assertEqual(result["after_initial_depth"], {"samples": 1, "median_ms": 4.89})
+        self.assertEqual(result["later_boundaries"], {"samples": 1, "median_ms": 0.04})
+        self.assertIsNone(battle.segment_statistics(lines[:4], [120]))
+        self.assertIsNone(battle.segment_statistics(lines, []))
+
+
 class Reference(unittest.TestCase):
     def test_real_reference_includes_inputs_before_anchor(self):
         log = Path("/Volumes/Example/Builds/GOW3-CUSA01740/logs/replay13.log")

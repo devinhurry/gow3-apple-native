@@ -159,6 +159,46 @@ def presentation_statistics(lines, expected):
             "note": "Drawable callbacks delivered during the sampled outputs. Display events may repeat images."}
 
 
+def segment_statistics(lines, expected):
+    """Align counter samples to submission notices, never to late callback arrival."""
+    if not expected or not any("[gpuprof] F" in line for line in lines):
+        return None
+    # The pin and parser ship with the renderer. Use its unmodified format
+    # and reject gaps where either neighbouring timestamp was dropped.
+    import runpy
+    tools = Path(__file__).resolve().parents[1] / "packaging/ios/third_party/nxnative/dm/tools"
+    jobs, _ = runpy.run_path(str(tools / "gpuprof.py"))["parse"](lines)
+    begin, end = min(expected)-59, max(expected)
+    submit = re.compile(r"^GNM submit (\d+) ")
+    flip = 0
+    window = set()
+    for line in lines:
+        if match := FLIP.search(line):
+            flip = int(match[1])
+        if begin <= flip <= end and (match := submit.match(line)):
+            window.add(int(match[1]))
+    after_depth, later = [], []
+    for job, encoders in jobs.items():
+        if job not in window:
+            continue
+        for a, b in zip(encoders, encoders[1:]):
+            if a.idx+1 != b.idx or b.seg != a.seg+1:
+                continue
+            # This is a gap on the replay queue. Other GPU queues can run
+            # concurrently, and relaxed Metal timestamps can overlap.
+            ms = (b.start-a.start-a.us)/1000
+            if a.seg:
+                later.append(ms)
+            elif (a.kind == "R" and not a.cfmt and a.dfmt == 260 and
+                  (a.w, a.h) == (1280, 720) and a.draws >= 128):
+                after_depth.append(ms)
+
+    def pack(values):
+        return {"samples": len(values), "median_ms": round(statistics.median(values), 3) if values else None}
+
+    return {"after_initial_depth": pack(after_depth), "later_boundaries": pack(later)}
+
+
 def summarize(lines, anchor=None):
     """Analyze complete intervals inside the selected battle; keep failure scope explicit."""
     lines = list(lines)
@@ -288,6 +328,7 @@ def summarize(lines, anchor=None):
                        "geometry_windows": len(geometry), "geometry_frames": geometry_frames,
                        "windows": len(replay), "frames": replay_frames},
             "result_waits": wait_statistics(wait_records, expected),
+            "segment_intervals": segment_statistics(lines, expected),
             "gnm_cpu_ms_per_job": mean(cpu), "gnm_cpu_windows": len(cpu),
             "sampled_texture_cache": texture, "input_acknowledgements": pads,
             "failures_entire_log": failures, "mobile_result": mobile_result,
