@@ -375,12 +375,10 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #endif
     if (!pipeline) return nil;
-#if TARGET_OS_OSX
     // The dual-output program reads a texel with no sampler. A shared
     // argument table may still contain the previous pass's sampler ID.
     if (draw->second) for (id<MTLBinding> binding in pipeline.reflection.fragmentBindings)
         if (binding.isUsed && binding.type==MTLBindingTypeSampler) return nil;
-#endif
     if (!matches(pipeline.reflection.vertexBindings,NO,textured,draw->second || draw->vertex_bytes,NO) || !matches(pipeline.reflection.fragmentBindings,YES,textured,NO,draw->vertex_count!=0)) {
         NSLog(@"Incompatible Metal 4 bindings for %@",key);
         return nil;
@@ -1129,6 +1127,8 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     // Leave the translated 16384x16384 viewport in normalized coordinates.
     // The Metal viewport below maps the full viewport into this VideoOut slot.
     G3PostData data = {.viewport={8192,8192,8192,8192}};
+    if (draw->fragment_bytes>sizeof(draw->fragment_params) ||
+        draw->vertex_bytes>sizeof(draw->vertex_params)) return NO;
     data.aux[25]=data.aux[26]=draw->width | (draw->height<<16);
     memcpy(data.color,draw->color,sizeof(draw->color));
     data.sizes[1] = sizeof(draw->color);
@@ -1242,36 +1242,14 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     id<MTLResidencySet> resources = _replay.residency;
     id<MTL4CommandBuffer> commands = _replay.commands;
     if (!resources || !commands) return NO;
-#if TARGET_OS_OSX
     if (textures>12 || samplers>12) return NO;
     id<MTL4ArgumentTable> table=_replay.fragment;
     if (!g3PostUpload(_replay,table,&data,image!=nil)) return NO;
-#else
-    MTL4ArgumentTableDescriptor *layout = [MTL4ArgumentTableDescriptor new];
-    layout.maxBufferBindCount=26;
-    layout.maxTextureBindCount=textures;
-    layout.maxSamplerStateBindCount=samplers;
-    id<MTL4ArgumentTable> table=[_device newArgumentTableWithDescriptor:layout error:error];
-    id<MTLBuffer> constants=[_device newBufferWithBytes:&data length:sizeof(data) options:MTLResourceStorageModeShared];
-    id<MTLBuffer> vertexData=nil;
-    if (!table || !constants) return NO;
-    [resources addAllocation:constants];
-    g3PostBind(table,constants.gpuAddress,image!=nil);
-#endif
     if (separateVertex) {
         memcpy(data.color,draw->vertex_params,sizeof(draw->vertex_params));
         data.sizes[1] = draw->vertex_bytes ?: 16;
-#if TARGET_OS_OSX
         vertexTable=_replay.vertex;
         if (!g3PostUpload(_replay,vertexTable,&data,YES)) return NO;
-#else
-        layout.maxTextureBindCount=layout.maxSamplerStateBindCount=draw->vertex_count ? 1 : 0;
-        vertexTable=[_device newArgumentTableWithDescriptor:layout error:error];
-        vertexData=[_device newBufferWithBytes:&data length:sizeof(data) options:MTLResourceStorageModeShared];
-        if (!vertexTable || !vertexData) return NO;
-        [resources addAllocation:vertexData];
-        g3PostBind(vertexTable,vertexData.gpuAddress,YES);
-#endif
     }
     if (image) {
         // The depth-mask shader reads its indirect T# and sampler before
@@ -1336,9 +1314,6 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     g3ProfileEnd(encoder,1,'R');
     [encoder endEncoding];
     NSArray *inFlight = @[commands,table,resources,target,pipeline,(id)sampler ?: pipeline,image ?: target,z ?: target,
-#if !TARGET_OS_OSX
-                          constants,vertexData ?: constants,
-#endif
                           mask ?: _maskPlane ?: target,second ?: target,vertexTable ?: table];
     [_replay encoded:inFlight];
     if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
