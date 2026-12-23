@@ -66,7 +66,7 @@ class PlayBuild(unittest.TestCase):
                  for s in (None, "device", "perf", "perf-device") for signed in (False, True)}
         self.assertEqual(len(names), 8)
 
-    def package(self, root, *, suffix=None, signed=False, legacy=False):
+    def package(self, root, *, suffix=None, signed=False, legacy=False, exe=b"fixture"):
         app = root / "GOW3.app"
         app.mkdir()
         release = root / "iOS-Play"
@@ -77,7 +77,7 @@ class PlayBuild(unittest.TestCase):
         (app / "Info.plist").write_bytes(plistlib.dumps(metadata))
         (app / "Game").mkdir()
         (app / "Game/Pair.plist").write_bytes(plistlib.dumps({"play": True}))
-        (app / "GOW3").write_bytes(b"fixture")
+        (app / "GOW3").write_bytes(exe)
         (app / "GOW3").chmod(0o755)
         archive(app, release, bundle_suffix=suffix)
         path = release / ipa_name(bundle_suffix=suffix)
@@ -120,6 +120,13 @@ class PlayBuild(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         check_release_ipa(ipa)
+
+    def test_same_id_replay_marker_rejected_even_across_read_boundary(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data = b"x" * ((1 << 20) - 8) + b"G3_IOS_FIRST_BATTLE_DIAGNOSTIC_V1"
+            ipa = self.package(Path(folder), signed=True, exe=data)
+            with self.assertRaisesRegex(ValueError, "diagnostic cannot be released"):
+                check_release_ipa(ipa)
 
     def test_corrupt_dependency_never_extracted(self):
         with tempfile.TemporaryDirectory() as folder:

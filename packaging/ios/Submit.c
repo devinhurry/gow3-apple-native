@@ -10,6 +10,7 @@
 #include "Texture.h"
 #include "SubmitValidation.h"
 #include "GnmLabels.h"
+#include "FirstBattleReplay.h"
 #include "runtime.h"
 #include <stdio.h>
 #include <pthread.h>
@@ -625,6 +626,9 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
         job->total+=sizes[i]/4;
     }
     if (trace) fprintf(stderr,"GNM submit %llu dcb=%u bytes=%zu\n",++submitted,count,bytes);
+#ifdef G3_IOS_FIRST_BATTLE
+    g3FirstBattleDidSubmit(bytes);
+#endif
     dispatch_async_f(ring,job,process);
     return 0;
 }

@@ -63,6 +63,16 @@ def check_release_ipa(ipa):
     """Local distribution preflight, not a substitute for codesign verification."""
     with zipfile.ZipFile(ipa) as archive:
         actual = inspect_play_ipa(archive, signed=True)
+        # Local-only input/measurement code cannot be published, even when the
+        # official ID was used to reuse the installed read-only game volumes.
+        marker = b"G3_IOS_FIRST_BATTLE_DIAGNOSTIC_V1"
+        tail = b""
+        with archive.open(PREFIX + actual["CFBundleExecutable"]) as binary:
+            while chunk := binary.read(1 << 20):
+                window = tail + chunk
+                if marker in window:
+                    raise ValueError("Local first-battle diagnostic cannot be released")
+                tail = window[-(len(marker) - 1):]
         if archive.testzip() is not None:
             raise ValueError("Invalid release IPA archive")
     return actual["CFBundleIdentifier"]

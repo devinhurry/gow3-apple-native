@@ -128,6 +128,10 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     NSURL *trust=[privateFolder URLByAppendingPathComponent:@"pso-integrity" isDirectory:YES];
     // Do not fall back to writing shareable opaque archives without a
     // private receipt location, or mutate the earlier private cache.
+#ifdef G3_IOS_FIRST_BATTLE
+    // Keep existing user archive/receipts untouched during a clean diagnostic.
+    trust=nil;
+#endif
     NSURL *url=trust ? [folder URLByAppendingPathComponent:@"pso_user.tsv"] : nil;
     NSURL *archive=trust ? [folder URLByAppendingPathComponent:@"pso_archive" isDirectory:YES] : nil;
 #else

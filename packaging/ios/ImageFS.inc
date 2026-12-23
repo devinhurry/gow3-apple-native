@@ -2,6 +2,7 @@
 /* Included by runtime_file.c. The read-only mount and its index stay alive for
  * the whole guest session. Save files use ordinary sandbox descriptors. */
 #include "Blocks.h"
+#include "FirstBattleReplay.h"
 static romfs_img *rom;
 static G3Blocks *romBlocks;
 
@@ -70,6 +71,9 @@ static int image_open(const char *guest,int flags) {
     files[fd]=(File){.used=1,.host=-1,.entry=e,.dir=dir};
     ++opens;
     pthread_mutex_unlock(&lock);
+#ifdef G3_IOS_FIRST_BATTLE
+    if (e->type) g3FirstBattleDidOpenMovie(guest);
+#endif
     return fd;
 }
 static int64_t image_read(int fd,void *buffer,uint64_t size,int64_t offset,int advance) {

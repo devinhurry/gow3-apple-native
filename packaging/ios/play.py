@@ -40,6 +40,8 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
                                                 for n in ("avcodec", "swscale", "avutil")),
                     *(arg for name in frameworks for arg in ("-framework", name)),
                     "-lc++", "-lcompression", "-lz", "-Wl,-dead_strip", "-Xlinker", "-map", "-Xlinker", link_map, "-o", binary]
+    if device and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1":
+        command.append("-DG3_IOS_FIRST_BATTLE=1")
     command.extend(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__g3metal",
                     "-Xlinker", supplement])
     if device:

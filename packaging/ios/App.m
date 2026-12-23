@@ -4,6 +4,12 @@
 #import "Bootstrap.h"
 #import "Volumes.h"
 #import "Screen.h"
+#include "FirstBattleReplay.h"
+#ifdef G3_IOS_FIRST_BATTLE
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
 #import "MobileEnv.h"
@@ -411,6 +417,15 @@ static void logStage(NSString *stage, NSString *detail) {
     NSString *bundle = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Game"];
     NSDictionary *pins = _pins;
     BOOL preview = [pins[@"preview"] boolValue];
+#ifdef G3_IOS_FIRST_BATTLE
+    NSString *bid=NSBundle.mainBundle.bundleIdentifier;
+    if ((! [bid isEqualToString:@"org.gow3apple.ios"] &&
+         ! [bid isEqualToString:@"org.gow3apple.ios.battle-replay"]) ||
+        ![NSProcessInfo.processInfo.arguments containsObject:@"--g3-first-battle-fresh-v1"]) {
+        g3_mobile_log("first-battle-not-armed diagnostic-only build");
+        [self error:@"本地战斗测试包需要专用启动参数" retry:NO]; return;
+    }
+#endif
     NSString *problem = nil;
     NSDictionary *assets = G3ReadVolumes(rom, shaders, pins, &problem);
     if (!assets) { g3_mobile_log("volume-check-failed"); [self error:problem retry:YES]; return; }
@@ -466,7 +481,23 @@ static void logStage(NSString *stage, NSString *detail) {
     if ([assets[@"part"] boolValue]) saveFolder = @"OpeningUser";
 #endif
     NSString *user = [directory(NSApplicationSupportDirectory).path stringByAppendingPathComponent:saveFolder];
+#ifdef G3_IOS_FIRST_BATTLE
+    // The app can read its already-installed game files, but never reuses a
+    // user's save tree. mkdirat is exclusive even in the event of a collision.
+    NSURL *support=directory(NSApplicationSupportDirectory);
+    if (!support || ![NSFileManager.defaultManager createDirectoryAtURL:support withIntermediateDirectories:YES attributes:nil error:&error]) {
+        [self error:@"诊断回放无法创建独立目录" retry:NO]; return;
+    }
+    NSString *leaf=[@"FirstBattleReplay-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    int base=open(support.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    BOOL made=base>=0 && mkdirat(base,leaf.fileSystemRepresentation,0700)==0;
+    if (base>=0) close(base);
+    if (!made) { [self error:@"诊断回放无法创建全新存档" retry:NO]; return; }
+    user=[support.path stringByAppendingPathComponent:leaf];
+    g3FirstBattleArm(![assets[@"part"] boolValue]);
+#else
     [NSFileManager.defaultManager createDirectoryAtPath:user withIntermediateDirectories:YES attributes:nil error:nil];
+#endif
     G3BootReport report = {0};
     G3Display display = _screen.display;
     display.preview = preview;
@@ -529,6 +560,9 @@ static void logStage(NSString *stage, NSString *detail) {
     [self.window makeKeyAndVisible];
 }
 - (void)updateActive:(BOOL)active {
+#ifdef G3_IOS_FIRST_BATTLE
+    if (!active && g3_mobile_state().active) g3FirstBattlePause();
+#endif
     BOOL changed=g3_mobile_set_active(active);
     if (changed) {
         G3MobileState state=g3_mobile_state();

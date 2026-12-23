@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Screen.h"
+#include "FirstBattleReplay.h"
 #import "GameFPS.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
@@ -578,6 +579,9 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         atomic_store_explicit(&_videoOutSize,size,memory_order_relaxed);
         atomic_fetch_add_explicit(&_renderedFrames,1,memory_order_release);
     }
+#ifdef G3_IOS_FIRST_BATTLE
+    g3FirstBattleDidFlip(rendered,(unsigned)target.width,(unsigned)target.height);
+#endif
 #endif
 #endif
     if (callback) dispatch_async(dispatch_get_main_queue(),^{ callback(textured); });

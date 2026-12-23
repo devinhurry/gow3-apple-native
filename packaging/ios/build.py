@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a local CUSA01740 ARM64 app and pair it with two TouchNX volumes."""
 import argparse
+import os
 import hashlib
 import json
 import plistlib
@@ -255,6 +256,8 @@ def main():
 
 def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact_rom=None,
               sdk="iphoneos", part=None, preview=False, play_deps=None, bundle_suffix=None):
+    if os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1" and (not play_deps or sdk!="iphoneos" or bundle_suffix not in (None,"battle-replay")):
+        raise ValueError("First-battle diagnostics require a dedicated iOS play build")
     if compact_rom is not None and bundle_suffix is not None:
         raise ValueError("Only the unsuffixed build can be shared across compact and full volumes")
     app_info = info(bool(part), play=bool(play_deps), bundle_suffix=bundle_suffix)
