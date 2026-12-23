@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // GCN T# and sampler descriptors. Index cached texture data by the complete
 // descriptor. Framebuffer views stay live in the surface table instead.
+#if TARGET_OS_OSX
+#include "MaterialCache.h"
+#endif
 - (id<MTLTexture>)resolveColor:(id<MTLTexture>)source address:(uintptr_t)address format:(MTLPixelFormat)format {
     if (source.sampleCount<=1) return nil;
     id<MTLTexture> resolved=_resolved[@(address)];
@@ -128,11 +131,15 @@
     }
     BOOL tiled2D=(tile==10 || tile==14) && (t[3]>>28)==9 && fmt==10 && !(t[3]&0xff000);
     if ((!tiled2D && tile!=13) || (num!=0 && num!=9)) return nil;
-    NSData *key=[NSData dataWithBytes:t length:32];
 #if TARGET_OS_OSX
+    // Only intern descriptor bytes. Replay must still check the texture's
+    // physical range and mapping generation on every hit.
+    NSData *key=g3MaterialKey(&_materialKeys,t);
+    if (!key) return nil;
     id<MTLTexture> image=[_replay sampled:key];
     if (image) return image;
 #else
+    NSData *key=[NSData dataWithBytes:t length:32];
     id<MTLTexture> image=[_materialImages objectForKey:key];
     if (image && [_replay valid:key]) return image;
 #endif
@@ -215,8 +222,12 @@
 }
 
 - (id<MTLSamplerState>)materialSampler:(const uint32_t *)s {
+#if TARGET_OS_OSX
+    id<MTLSamplerState> sampler=g3MaterialSampler(&_samplerStates,s);
+#else
     NSData *key=[NSData dataWithBytes:s length:16];
     id<MTLSamplerState> sampler=_materialSamplers[key];
+#endif
     if (sampler) return sampler;
     static const MTLSamplerAddressMode address[]={MTLSamplerAddressModeRepeat,MTLSamplerAddressModeMirrorRepeat,
         MTLSamplerAddressModeClampToEdge,MTLSamplerAddressModeMirrorClampToEdge,MTLSamplerAddressModeClampToEdge,
@@ -233,6 +244,10 @@
     d.lodMaxClamp=((s[1]>>12)&0xfff)/256.0f;
     d.supportArgumentBuffers=YES;
     sampler=[_device newSamplerStateWithDescriptor:d];
+#if TARGET_OS_OSX
+    g3MaterialKeepSampler(&_samplerStates,s,sampler);
+#else
     if (sampler) _materialSamplers[key]=sampler;
+#endif
     return sampler;
 }

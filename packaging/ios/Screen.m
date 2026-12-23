@@ -103,6 +103,9 @@ typedef struct {
     NSDictionary<NSString *,NSData *> *_recipes, *_catalog;
     id<MTL4Compiler> _compiler;
     nvn_hmap _drawPipelines, _programs, _postPipelines;
+#if TARGET_OS_OSX
+    nvn_hmap _materialKeys, _samplerStates;
+#endif
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *_surfaces, *_resolved;
     id<MTLTexture> _video;
     id<MTLTexture> _images[2];
@@ -124,6 +127,14 @@ typedef struct {
 }
 
 - (void)dealloc {
+#if TARGET_OS_OSX
+    nvn_hm_clear(&_materialKeys,g3DropPipeline);
+    free(_materialKeys.keys);
+    free(_materialKeys.vals);
+    nvn_hm_clear(&_samplerStates,g3DropPipeline);
+    free(_samplerStates.keys);
+    free(_samplerStates.vals);
+#endif
     nvn_hm_clear(&_postPipelines,g3DropPipeline);
     free(_postPipelines.keys);
     free(_postPipelines.vals);

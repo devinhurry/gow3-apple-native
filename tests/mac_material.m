@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Exercises the real Material.inc methods and MetalReplay with synthetic guest
+// mappings. No game data, shader compilation, display, or game process.
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import "Bootstrap.h"
+#import "MetalReplay.h"
+#import "MaterialCache.h"
+#import "Texture.h"
+#import "TileLayout.h"
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
+
+enum { GuestAddress=0x200000, GuestBytes=4096 };
+static uint8_t guestA[GuestBytes],guestB[GuestBytes];
+static BOOL guestMapped=YES;
+static uint64_t generation=2,physical=0x1000;
+
+// MetalReplay's real physical index uses these controlled translations.
+int runtime_memory_metal_window(uintptr_t address,uint64_t size,uint64_t *out,uint64_t *capacity) {
+    if (!guestMapped || address<GuestAddress || size>GuestBytes || address-GuestAddress>GuestBytes-size) return -1;
+    *out=physical+address-GuestAddress;
+    *capacity=1u<<20;
+    return 3;
+}
+uint64_t runtime_memory_metal_generation(void) { return generation; }
+void gow3_ios_post_stop(const char *reason) { fprintf(stderr,"Unexpected replay stop: %s\n",reason); }
+unsigned gow3_ios_slot(uintptr_t address) { (void)address; return 16; }
+static BOOL g3Read(uintptr_t address,void *out,size_t size) {
+    if (!guestMapped || address<GuestAddress || size>GuestBytes || address-GuestAddress>GuestBytes-size) return NO;
+    memcpy(out,(physical==0x1000 ? guestA : guestB)+address-GuestAddress,size);
+    return YES;
+}
+static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (void)format; return texture; }
+
+@interface MaterialScreen : NSObject {
+    id<MTLDevice> _device;
+    G3MetalReplay *_replay;
+    nvn_hmap _materialKeys, _samplerStates;
+    NSMutableDictionary<NSNumber *,id<MTLTexture>> *_surfaces, *_resolved;
+    id<MTLTexture> _targets[16], _depthPlane;
+}
+@property(nonatomic,readonly) G3MetalReplay *replay;
+- (instancetype)initWithDevice:(id<MTLDevice>)device;
+- (id<MTLTexture>)material:(const uint32_t *)descriptor;
+- (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor;
+- (id<MTLTexture>)resolveColor:(id<MTLTexture>)source address:(uintptr_t)address format:(MTLPixelFormat)format;
+- (BOOL)resolveDepth:(const G3Draw *)draw error:(NSError **)error;
+- (void)rotateKeys;
+- (uint32_t)samplerCount;
+@end
+@implementation MaterialScreen
+- (instancetype)initWithDevice:(id<MTLDevice>)device {
+    if ((self=[super init])) {
+        _device=device;
+        _surfaces=[NSMutableDictionary dictionary];
+        _resolved=[NSMutableDictionary dictionary];
+        NSError *error=nil;
+        _replay=[[G3MetalReplay alloc] initWithDevice:device queue:[device newMTL4CommandQueue] error:&error];
+        if (!_replay) fprintf(stderr,"Replay: %s\n",error.localizedDescription.UTF8String);
+    }
+    return self;
+}
+- (G3MetalReplay *)replay { return _replay; }
+- (void)dealloc {
+    nvn_hm_clear(&_materialKeys,g3MaterialRelease);
+    free(_materialKeys.keys); free(_materialKeys.vals);
+    nvn_hm_clear(&_samplerStates,g3MaterialRelease);
+    free(_samplerStates.keys); free(_samplerStates.vals);
+}
+- (id<MTLTexture>)resolveColor:(id<MTLTexture>)source address:(uintptr_t)address format:(MTLPixelFormat)format {
+    (void)source; (void)address; (void)format; return nil;
+}
+- (BOOL)resolveDepth:(const G3Draw *)draw error:(NSError **)error { (void)draw; (void)error; return NO; }
+- (void)rotateKeys {
+    for (uint32_t i=0;i<G3MaterialKeyLimit;i++) {
+        @autoreleasepool {
+            uint32_t key[8]={0xff000000u|i};
+            (void)g3MaterialKey(&_materialKeys,key);
+        }
+    }
+}
+- (uint32_t)samplerCount { return _samplerStates.n; }
+#include "MaterialMethods.inc"
+@end
+
+static void fillDescriptor(uint32_t *t,unsigned format,unsigned tile) {
+    memset(t,0,8*sizeof(*t));
+    t[0]=GuestAddress>>8;
+    t[1]=format<<20;
+    t[2]=7|(7u<<14); // 8x8
+    t[3]=(9u<<28)|(tile<<20)|0xfac;
+    t[4]=7u<<13; // pitch 8
+}
+static BOOL pixelIs(id<MTLTexture> texture,uint8_t value,BOOL fourChannels) {
+    if (!texture) return NO;
+    uint8_t pixel[4]={0};
+    [texture getBytes:pixel bytesPerRow:fourChannels ? 4 : 1
+          fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];
+    return pixel[0]==value && (!fourChannels || (pixel[1]==value && pixel[2]==value && pixel[3]==value));
+}
+static void freeMap(nvn_hmap *map) {
+    nvn_hm_clear(map,g3MaterialRelease);
+    free(map->keys); free(map->vals);
+    *map=(nvn_hmap){0};
+}
+
+int main(void) {
+    @autoreleasepool {
+        if (@available(macOS 26.0,*)) {
+            id<MTLDevice> device=MTLCreateSystemDefaultDevice();
+            if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
+                fprintf(stderr,"Metal 4 device unavailable\n"); return 77;
+            }
+            MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+            CHECK(screen.replay);
+            memset(guestA,0x11,sizeof(guestA)); memset(guestB,0x55,sizeof(guestB));
+            uint32_t t[8]; fillDescriptor(t,10,13);
+            id<MTLTexture> first=[screen material:t];
+            CHECK(pixelIs(first,0x11,YES));
+            CHECK([screen material:t]==first);
+            [screen rotateKeys]; // evict the interned NSData, not Replay's region
+            CHECK([screen material:t]==first);
+            memset(guestA,0x22,sizeof(guestA));
+            [screen.replay wrote:GuestAddress bytes:256];
+            id<MTLTexture> changed=[screen material:t];
+            CHECK(changed && changed!=first && pixelIs(changed,0x22,YES));
+            guestMapped=NO; generation+=2;
+            CHECK(![screen material:t]);
+            physical=0x20000; guestMapped=YES; generation+=2;
+            id<MTLTexture> remapped=[screen material:t];
+            CHECK(remapped && remapped!=changed && pixelIs(remapped,0x55,YES));
+            CHECK([screen material:t]==remapped);
+            puts("PASS: texture hits and invalidation");
+
+            // These decoder planes must snapshot live guest bytes every time,
+            // even when no tracked GPU write or mapping change occurred.
+            uint32_t plane[8]; fillDescriptor(plane,1,8);
+            memset(guestB,0x31,sizeof(guestB));
+            id<MTLTexture> p1=[screen material:plane];
+            CHECK(pixelIs(p1,0x31,NO));
+            memset(guestB,0x69,sizeof(guestB));
+            id<MTLTexture> p2=[screen material:plane];
+            CHECK(p2 && p2!=p1 && pixelIs(p2,0x69,NO));
+            puts("PASS: dynamic guest planes");
+
+            uint32_t sampler[4]={0};
+            id<MTLSamplerState> s1=[screen materialSampler:sampler];
+            CHECK(s1 && [screen materialSampler:sampler]==s1 && screen.samplerCount==1);
+            sampler[3]=1; // the complete 16-byte descriptor is the key
+            CHECK([screen materialSampler:sampler] && screen.samplerCount==2);
+            sampler[3]=0;
+            CHECK([screen materialSampler:sampler]==s1 && screen.samplerCount==2);
+            puts("PASS: sampler identity and descriptor changes");
+
+            nvn_hmap keys={0},states={0};
+            __weak NSData *weakData=nil;
+            @autoreleasepool {
+                uint32_t key[8]={1,2,3,4,5,6,7,8};
+                NSData *data=g3MaterialKey(&keys,key);
+                CHECK(data && data==g3MaterialKey(&keys,key));
+                weakData=data;
+                key[7]++;
+                CHECK(![data isEqual:g3MaterialKey(&keys,key)]);
+            }
+            CHECK(weakData);
+            nvn_hm_clear(&keys,g3MaterialRelease);
+            CHECK(!weakData);
+            for (uint32_t i=0;i<G3MaterialKeyLimit+1;i++) {
+                @autoreleasepool {
+                    uint32_t key[8]={i};
+                    CHECK(g3MaterialKey(&keys,key));
+                    CHECK(keys.n<=G3MaterialKeyLimit);
+                }
+            }
+            __weak NSObject *weakSampler=nil;
+            @autoreleasepool {
+                NSObject *object=[NSObject new];
+                uint32_t key[4]={0};
+                weakSampler=object;
+                g3MaterialKeepSampler(&states,key,(id<MTLSamplerState>)(id)object);
+            }
+            CHECK(weakSampler);
+            for (uint32_t i=1;i<=G3MaterialSamplerLimit;i++) {
+                @autoreleasepool {
+                    uint32_t key[4]={i};
+                    NSObject *object=[NSObject new];
+                    g3MaterialKeepSampler(&states,key,(id<MTLSamplerState>)(id)object);
+                    CHECK(states.n<=G3MaterialSamplerLimit);
+                }
+            }
+            CHECK(!weakSampler);
+            freeMap(&keys); freeMap(&states);
+            puts("PASS: bounded ownership");
+            return 0;
+        }
+        fprintf(stderr,"macOS 26 or newer required\n");
+        return 77;
+    }
+}
