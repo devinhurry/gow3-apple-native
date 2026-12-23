@@ -16,7 +16,7 @@ enum { MAX_QUEUES=64, USER_EVENT=-11, VIDEO=-13, GRAPHICS=-14, FLIP=6 };
 #define ERROR(code) ((int32_t)(0x80020000u | (code)))
 static pthread_mutex_t guard=PTHREAD_MUTEX_INITIALIZER;
 static struct Queue { int64_t name; int fd; int waiters; int eop, flip; void *user, *flip_user; uint64_t payload; } queues[MAX_QUEUES];
-#if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
+#if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
 // Paired under guard with the exact Darwin delivery, never inferred from latest flip.
 static struct Stamp { unsigned issued,observed; G3ObservedWriter writer; } stamps[MAX_QUEUES];
 static _Thread_local G3ObservedWriter publishing,waited;
@@ -121,7 +121,7 @@ static int32_t change(int64_t name,int16_t filter,uint64_t id,uint16_t flags,voi
     struct Queue *q=find(name);
     if (q) result=kevent(q->fd,&event,1,NULL,0,NULL)<0 ? ERROR(errno) : 0;
     if (!result && filter==GRAPHICS && id==0x40) {
-#if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
+#if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
         struct Stamp *s=&stamps[q-queues];
         s->observed=s->issued; s->writer=(G3ObservedWriter){0}; // No ABA across delete/re-register.
 #endif
@@ -180,7 +180,7 @@ void gow3_ios_eop(void) {
     pthread_mutex_lock(&guard);
     for (int i=0;i<MAX_QUEUES;i++) if (queues[i].name>0 && queues[i].eop) {
         struct kevent event;
-#if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
+#if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
         unsigned g3EopTrigger=NOTE_TRIGGER;
         struct Stamp *s=&stamps[i];
         unsigned tag=s->issued<NOTE_FFLAGSMASK ? ++s->issued : 0;
@@ -190,7 +190,7 @@ void gow3_ios_eop(void) {
 #define g3EopTrigger NOTE_TRIGGER
 #endif
         EV_SET(&event,((uint64_t)(uint16_t)GRAPHICS<<32)|0x40,EVFILT_USER,0,g3EopTrigger,0,queues[i].user);
-#if !TARGET_OS_IOS && !defined(G3_TEST_EOP_ORDER)
+#if !G3_TRACK_GUEST_EOP && !defined(G3_TEST_EOP_ORDER)
 #undef g3EopTrigger
 #endif
         kevent(queues[i].fd,&event,1,NULL,0,NULL);
@@ -223,7 +223,7 @@ typedef struct {
 _Static_assert(sizeof(Event)==32,"Guest event layout");
 
 static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,const uint32_t *us) {
-#if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
+#if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
     waited=(G3ObservedWriter){0};
 #endif
     if (name<=0) return ERROR(EBADF);
@@ -263,7 +263,7 @@ static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,c
     int deleted=q->name!=name;
     cancelled=stopping;
     checkpoint=cancelled ? stop_checkpoint : NULL;
-#if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
+#if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
     for (int i=0;i<n;++i) if (events[i].ident==(((uint64_t)(uint16_t)GRAPHICS<<32)|0x40)) {
         struct Stamp *s=&stamps[q-queues];
         unsigned tag=events[i].fflags&NOTE_FFLAGSMASK;

@@ -545,7 +545,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
  * the preceding flip. A synchronous implementation deadlocks there. */
 typedef struct {
     uint32_t total;
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
     uint64_t ingress;
 #endif
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
@@ -707,7 +707,7 @@ static void make_ring(void) {
     ring=dispatch_queue_create("org.gow3pc.ios.gnm",attr);
 }
 
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
 static pthread_mutex_t admission=PTHREAD_MUTEX_INITIALIZER;
 static uint64_t ingress;
 static _Thread_local uint64_t currentIngress;
@@ -719,7 +719,7 @@ uint64_t g3WorkerIngressJob(void) { return currentIngress; }
 #endif
 static void process(void *opaque) {
     Submission *job=opaque;
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
     currentIngress=job->ingress;
 #endif
     if (!atomic_load(&failed) && !gow3_ios_stopping()) {
@@ -773,7 +773,7 @@ static void process(void *opaque) {
         }
     }
     free(job);
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
     currentIngress=0;
 #endif
 }
@@ -822,12 +822,12 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     job->enqueued=provenance ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
 #endif
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
     pthread_mutex_lock(&admission);
     job->ingress=ingress<UINT64_MAX ? ++ingress : 0;
 #endif
     dispatch_async_f(ring,job,process);
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
     pthread_mutex_unlock(&admission);
 #endif
     return 0;

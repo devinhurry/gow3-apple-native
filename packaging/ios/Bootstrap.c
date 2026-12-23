@@ -279,7 +279,10 @@ int gow3_ios_draw(const G3Draw *draw) {
 
 typedef struct { int index; int64_t arg; uint64_t first;
 #if TARGET_OS_IOS
-    uint64_t acceptedNs,scene,ingressPrefix; G3ObservedWriter observed; unsigned hold;
+    uint64_t acceptedNs,scene; unsigned hold;
+#endif
+#if G3_TRACK_GUEST_EOP
+    uint64_t ingressPrefix; G3ObservedWriter observed;
 #endif
 } Flip;
 
@@ -288,11 +291,19 @@ static void scanout_frame(void *opaque) {
     free(opaque);
 #if TARGET_OS_IOS
     g3_mobile_wait_active();
-    if (getenv("G3_GNM_TRACE")) {
+#endif
+#if G3_TRACK_GUEST_EOP
+    if (getenv("G3_EOP_TRACE")) {
         G3ObservedWriter w=request.observed;
-        g3_mobile_log("VideoOut guest-eop job=%llu accepted=%llu slot=%d writerSlot=%u storage=%llu write=%llu directMatch=%d",
+#if defined(G3_HOST_EOP_PROBE)
+#define G3_EOP_LOG(fmt,...) fprintf(stderr,fmt "\n",__VA_ARGS__)
+#else
+#define G3_EOP_LOG g3_mobile_log
+#endif
+        G3_EOP_LOG("VideoOut guest-eop job=%llu accepted=%llu slot=%d writerSlot=%u storage=%llu write=%llu directMatch=%d",
             (unsigned long long)w.job,(unsigned long long)request.ingressPrefix,request.index,w.slot,
             (unsigned long long)w.storage,(unsigned long long)w.write,g3MatchObserved(w,request.index));
+#undef G3_EOP_LOG
     }
 #endif
     // VideoOut queues a flip for the next refresh. Publishing the event inside
@@ -344,7 +355,7 @@ static void scanout_frame(void *opaque) {
 
 static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     (void)mode;
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
     G3ObservedWriter observed=g3TakeWaitedEop();
 #endif
     if (handle!=1 || !gow3_ios_video_active()) return (int32_t)0x8029000b;
@@ -354,9 +365,11 @@ static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     if (!request) { pthread_mutex_unlock(&flip_guard); return (int32_t)0x80290012; }
     if (getenv("G3_GNM_TRACE")) fprintf(stderr,"GNM flip %llu index=%d arg=%lld\n",latest.count+1,index,arg);
     *request=(Flip){index,arg,(!latest.pending && !latest.count) ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0};
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
     request->observed=observed;
     request->ingressPrefix=g3CurrentIngress();
+#endif
+#if TARGET_OS_IOS
     request->acceptedNs=g3NxNow();
     request->scene=g3_mobile_state().generation;
     request->hold=atomic_load(&interval);

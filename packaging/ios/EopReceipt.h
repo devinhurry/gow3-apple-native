@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <TargetConditionals.h>
-#if TARGET_OS_IOS || defined(G3_TEST_EOP_ORDER)
+#if TARGET_OS_IOS || defined(G3_HOST_EOP_PROBE)
+#define G3_TRACK_GUEST_EOP 1
+#else
+#define G3_TRACK_GUEST_EOP 0
+#endif
+#if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
 #include "EopWriter.h"
 // job is an ingress ordinal, not a completed-job or storage-generation fence.
 uint64_t g3WorkerIngressJob(void);

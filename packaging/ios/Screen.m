@@ -310,7 +310,7 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
         if (!pending[i]) return 0;
         pending[i].label = [NSString stringWithFormat:@"GOW3 frame buffer %u",first+i];
     }
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
     for (unsigned i=0;i<count;i++) g3BindObservedSlot(first+i);
 #endif
     unsigned replaced=((1u<<count)-1u)<<first;
@@ -1377,7 +1377,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         _testReadbackNs[readbackKind]+=g3NxNow()-readbackStart;
 #endif
 #endif
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
         g3NoteObservedSlot(slot,g3WorkerIngressJob());
 #endif
         _renderedSlots |= 1u<<slot;
@@ -1547,15 +1547,15 @@ static int releaseGuest(void *context,G3Release event) {
         // Pending labels only order later PM4 work. The guest CPU sees
         // the actual write and interrupt from the ordered completion.
         g3_pending_label(event.address,event.value,event.source,1);
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
         G3ObservedWriter origin=event.interrupt ? g3CaptureObserved(g3WorkerIngressJob()) : (G3ObservedWriter){0};
 #endif
         G3LabelAction publish=^BOOL(uint64_t *physical){
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
             if (event.interrupt) g3EopPublishingWriter(origin);
 #endif
             BOOL ok=gow3_ios_publish(event,physical)!=0;
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
             if (event.interrupt) g3EopPublishingWriter((G3ObservedWriter){0});
 #endif
             g3_pending_label(event.address,event.value,event.source,0);

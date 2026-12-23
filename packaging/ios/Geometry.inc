@@ -1077,7 +1077,7 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
     if (color && slot<16) {
         _texturedSlots|=1u<<slot;
         _renderedSlots|=1u<<slot;
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
         g3NoteObservedSlot(slot,g3WorkerIngressJob());
 #endif
     }
