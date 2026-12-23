@@ -3,9 +3,12 @@
 #import "ErrorPanel.h"
 #define MUST(x) do { if(!(x)){ NSLog(@"FAIL line %d",__LINE__); abort(); } } while(0)
 static void later(double dt,dispatch_block_t b){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(dt*NSEC_PER_SEC)),dispatch_get_main_queue(),b);}
-static UIButton *button(UIView *v,NSString *label) {
-    if([v isKindOfClass:UIButton.class] && [[(UIButton *)v currentTitle] isEqual:label]) return (UIButton *)v;
-    for(UIView *child in v.subviews){UIButton *match=button(child,label); if(match)return match;} return nil;
+@interface G3IssuePresenter (Fixture)
+- (void)finish:(G3Issue *)issue action:(unsigned)action;
+@end
+static UIAlertAction *action(UIAlertController *alert, NSString *label) {
+    for(UIAlertAction *a in alert.actions) if([a.title isEqual:label]) return a;
+    return nil;
 }
 @interface FixtureScene:UIResponder<UIWindowSceneDelegate>
 @property(nonatomic,strong) UIWindow *window;
@@ -28,41 +31,27 @@ static UIButton *button(UIView *v,NSString *label) {
         [p pump]; MUST(root.presentedViewController==cover);
         [cover dismissViewControllerAnimated:NO completion:nil];
         later(1,^{
-            G3ErrorPanel *panel=(id)root.presentedViewController; MUST([panel isKindOfClass:G3ErrorPanel.class]);
-            MUST(!button(panel.view,@"跳过并继续"));
-            [button(panel.view,@"复制错误") sendActionsForControlEvents:UIControlEventTouchUpInside];
-            MUST([UIPasteboard.generalPasteboard.string isEqual:panel.issue.text]);
-            [button(panel.view,@"导出错误文件") sendActionsForControlEvents:UIControlEventTouchUpInside];
-            NSURL *file=[panel valueForKey:@"file"];
-            MUST([file.URLByDeletingLastPathComponent.lastPathComponent isEqual:@"ErrorReports"]);
-            MUST([[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] isEqual:panel.issue.text]);
-            [p offer:[G3Issue stopped:panel.issue.text]]; MUST(root.presentedViewController==panel);
-            later(0.1,^{
-                [button(panel.view,@"关闭提示") sendActionsForControlEvents:UIControlEventTouchUpInside];
+            UIAlertController *alert=(id)root.presentedViewController;
+            MUST([alert isKindOfClass:UIAlertController.class] && alert.preferredStyle==UIAlertControllerStyleAlert);
+            MUST(!action(alert,@"继续") && action(alert,@"关闭").style==UIAlertActionStyleCancel);
+            MUST(action(alert,@"复制错误") && action(alert,@"导出错误"));
+            G3Issue *issue=[p valueForKey:@"shown"];
+            [p offer:[G3Issue stopped:issue.text]]; MUST(root.presentedViewController==alert);
+            [alert dismissViewControllerAnimated:NO completion:^{
+                [p finish:issue action:1];
+                MUST([UIPasteboard.generalPasteboard.string isEqual:issue.text]);
                 later(1,^{
-                    MUST(!root.presentedViewController); [p beginAttempt]; __block int ran=0;
-                    [p offer:[G3Issue safeToSkip:@"fixture only" continuation:^{ran++;}]];
-                    later(1,^{G3ErrorPanel *recover=(id)root.presentedViewController;
-                        UIButton *go=button(recover.view,@"跳过并继续"); MUST(go);
-                        [go sendActionsForControlEvents:UIControlEventTouchUpInside];
-                        [go sendActionsForControlEvents:UIControlEventTouchUpInside];
-                        later(1,^{MUST(ran==1 && !root.presentedViewController);
-                            [p offer:[G3Issue safeToSkip:@"fixture 2" continuation:^{ran++;}]];
-                            later(1,^{
-                                G3ErrorPanel *interrupted=(id)root.presentedViewController;
-                                UIButton *stale=button(interrupted.view,@"跳过并继续");
-                                MUST(stale);
-                                [p offer:[G3Issue stopped:@"test terminal"]];
-                                MUST(!button(interrupted.view,@"跳过并继续"));
-                                [stale sendActionsForControlEvents:UIControlEventTouchUpInside];
-                                MUST(ran==1 && root.presentedViewController==interrupted);
-                                NSString *path=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/ui-result.txt"];
-                                MUST([@"PASS 2" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]);
-                            });
-                        });
-                    });
+                    UIAlertController *copy=(id)root.presentedViewController;
+                    MUST([copy.message containsString:@"已复制错误"]);
+                    [copy dismissViewControllerAnimated:NO completion:^{
+                        [p finish:issue action:2];
+                        NSURL *file=[p valueForKey:@"file"];
+                        MUST([[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] isEqual:issue.text]);
+                        NSString *path=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/ui-result.txt"];
+                        MUST([@"PASS native alert" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+                    }];
                 });
-            });
+            }];
         });
     }];
 }

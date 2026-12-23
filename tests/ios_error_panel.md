@@ -17,12 +17,9 @@ Air validation: App.m, Screen.m and MobileLog.c compiled for arm64 iOS 26.
 test_ios_mobile_log.py covers redaction, first failure per stage, reset and
 bounded buffer; test_ios_geometry_diagnostics.py covers classification.
 ios_error_panel_sim.m is a standalone UIKit app, not linked into the game.
-Its test driver exercises actual controls on an isolated iPhone Duo simulator
-(iOS 27.1), including presentation deferred by inactive scene / existing
-modal, terminal with no Continue, pasteboard content, exported file bytes,
-deduplication, a recoverable fixture's one-shot continuation and invalidation
-of a stale Continue button by a terminal failure. Its success marker in its
-own Documents is 'PASS 2'. No changes to game saves, assets, cache or physical
+The native alert fixture asserts UIAlertController style and actions.
+It runs the copy/export dispatcher after simulating UIKit dismissal.
+No changes to game saves, assets, cache or physical
 device were required. No physical game/IPA regression or FPS claim.
 
 ## App log and the native crash report

@@ -14,73 +14,7 @@
 }
 @end
 
-@interface G3ErrorPanel : UIViewController
-@property(nonatomic,strong) G3Issue *issue;
-@property(nonatomic,copy) dispatch_block_t finished;
-@end
-@implementation G3ErrorPanel {
-    NSURL *_file;
-    UILabel *_feedback;
-    UIButton *_continueButton;
-}
-- (void)setIssue:(G3Issue *)issue {
-    if(_issue!=issue) _file=nil;
-    _issue=issue;
-}
-- (UIButton *)button:(NSString *)title action:(SEL)action {
-    UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
-    [b setTitle:title forState:UIControlStateNormal]; [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    [b.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES; return b;
-}
-- (void)viewDidLoad {
-    [super viewDidLoad]; self.modalInPresentation=YES;
-    self.view.backgroundColor=UIColor.systemBackgroundColor;
-    UILabel *title=[UILabel new]; title.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
-    title.text=self.issue.continuation ? @"可跳过此错误" : @"遇到错误，无法继续";
-    UITextView *message=[UITextView new]; message.editable=NO; message.text=self.issue.text;
-    message.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-    _feedback=[UILabel new]; _feedback.textAlignment=NSTextAlignmentCenter;
-    UIStackView *actions=[[UIStackView alloc] initWithArrangedSubviews:@[[self button:@"复制错误" action:@selector(copyError)], [self button:@"导出错误文件" action:@selector(exportError)]]];
-    actions.distribution=UIStackViewDistributionFillEqually;
-    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[title,message,_feedback,actions]];
-    stack.axis=UILayoutConstraintAxisVertical; stack.spacing=4;
-    if(self.issue.continuation) { _continueButton=[self button:@"跳过并继续" action:@selector(continueOnce)]; [stack addArrangedSubview:_continueButton]; }
-    else [stack addArrangedSubview:[self button:@"关闭提示" action:@selector(close)]];
-    [self.view addSubview:stack]; stack.translatesAutoresizingMaskIntoConstraints=NO;
-    UILayoutGuide *g=self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:8],[stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-8],[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:16],[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-16]]];
-}
-- (void)copyError { UIPasteboard.generalPasteboard.string=self.issue.text; _feedback.text=@"错误信息已复制"; }
-- (void)exportError {
-    // Documents is exposed by UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace.
-    // Only an explicit tap writes a report. Identical filenames never overwrite other sessions.
-    if(!_file) {
-        NSURL *docs=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-        NSURL *dir=[docs URLByAppendingPathComponent:@"ErrorReports" isDirectory:YES];
-        if(!docs || ![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]) { _feedback.text=@"无法创建报告，请复制错误信息。"; return; }
-        NSString *name=[NSString stringWithFormat:@"GOW3-%@.txt",NSUUID.UUID.UUIDString];
-        _file=[dir URLByAppendingPathComponent:name];
-    }
-    if(![self.issue.text writeToURL:_file atomically:YES encoding:NSUTF8StringEncoding error:nil]) { _feedback.text=@"写入失败，请复制错误信息。"; return; }
-    _feedback.numberOfLines=0;
-    _feedback.text=[@"已导出到「文件」→ 游戏目录 → ErrorReports/\n" stringByAppendingString:_file.lastPathComponent];
-}
-- (BOOL)takeFinish:(dispatch_block_t)after {
-    if(!self.finished) return NO;
-    dispatch_block_t done=self.finished; self.finished=nil;
-    [self dismissViewControllerAnimated:YES completion:^{ done(); if(after) after(); }]; return YES;
-}
-- (void)close { [self takeFinish:nil]; }
-- (void)continueOnce {
-    if(!self.issue.continuation) return;
-    G3Issue *original=self.issue;
-    [self takeFinish:^{ dispatch_block_t resume=original.continuation; original.continuation=nil; if(resume) resume(); }];
-}
-@end
-
-
-// UI-only coordinator. App lifecycle callbacks call pump on appearance/activation;
-// it never resumes the guest based on a guessed error name.
+// UIKit owns all visual styling and dismissal.
 @interface G3IssuePresenter : NSObject
 @property(nonatomic,weak) UIViewController *owner;
 - (void)pump;
@@ -88,16 +22,44 @@
 - (void)beginAttempt;
 @end
 @implementation G3IssuePresenter {
-    G3Issue *_pending;
-    G3ErrorPanel *_panel;
-    NSString *_lastTerminal;
+    G3Issue *_pending, *_shown;
+    UIAlertController *_alert;
+    NSString *_lastTerminal, *_feedback;
+    NSURL *_file;
     BOOL _waiting;
 }
 - (void)beginAttempt { _lastTerminal=nil; }
+- (void)exportIssue:(G3Issue *)issue {
+    NSURL *docs=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *dir=[docs URLByAppendingPathComponent:@"ErrorReports" isDirectory:YES];
+    if(!docs || ![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
+        _feedback=@"无法导出，请复制错误。"; return;
+    }
+    if(!_file) _file=[dir URLByAppendingPathComponent:[NSString stringWithFormat:@"GOW3-%@.txt",NSUUID.UUID.UUIDString]];
+    _feedback=[issue.text writeToURL:_file atomically:YES encoding:NSUTF8StringEncoding error:nil]
+        ? @"已导出到「文件」→ 游戏目录 → ErrorReports" : @"无法导出，请复制错误。";
+}
+- (void)finish:(G3Issue *)issue action:(unsigned)action {
+    if(_shown!=issue) return;
+    // The current alert is dismissing itself. Never present a replacement until
+    // UIKit clears the presenting controller. Copy/export stay available afterwards.
+    _shown=nil; _alert=nil;
+    dispatch_block_t resume=nil;
+    if(action==1 || action==2) {
+        if(action==1){ UIPasteboard.generalPasteboard.string=issue.text; _feedback=@"已复制错误"; }
+        else [self exportIssue:issue];
+        _pending=issue;
+    } else {
+        if(action==3 && !_lastTerminal) resume=issue.continuation;
+        issue.continuation=nil;
+    }
+    if(resume) resume();
+    [self pump];
+}
 - (void)pump {
     NSAssert(NSThread.isMainThread,@"Error UI on main only");
     UIViewController *owner=self.owner;
-    if(!_pending || _panel || !owner.viewIfLoaded.window || owner.view.window.windowScene.activationState!=UISceneActivationStateForegroundActive) return;
+    if(!_pending || _alert || !owner.viewIfLoaded.window || owner.view.window.windowScene.activationState!=UISceneActivationStateForegroundActive) return;
     if(owner.presentedViewController || owner.transitionCoordinator) {
         if(!_waiting) {
             _waiting=YES; __weak G3IssuePresenter *weak=self;
@@ -107,24 +69,33 @@
         }
         return;
     }
-    G3ErrorPanel *panel=[G3ErrorPanel new]; panel.issue=_pending; _pending=nil;
-    _panel=panel; panel.modalPresentationStyle=UIModalPresentationFormSheet;
+    G3Issue *issue=_pending; _shown=issue; _pending=nil;
+    NSString *message=issue.text;
+    if(message.length>250) {
+        NSUInteger end=[message rangeOfComposedCharacterSequenceAtIndex:249].location;
+        message=[[message substringToIndex:end] stringByAppendingString:@"…"];
+    }
+    if(_feedback) message=[message stringByAppendingFormat:@"\n\n%@",_feedback];
+    _alert=[UIAlertController alertControllerWithTitle:issue.continuation ? @"游戏出错" : @"游戏无法继续"
+                                        message:message preferredStyle:UIAlertControllerStyleAlert];
     __weak G3IssuePresenter *weak=self;
-    panel.finished=^{ G3IssuePresenter *p=weak; if(p){p->_panel=nil; [p pump];} };
-    [owner presentViewController:panel animated:YES completion:nil];
+    [_alert addAction:[UIAlertAction actionWithTitle:@"复制错误" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ [weak finish:issue action:1]; }]];
+    [_alert addAction:[UIAlertAction actionWithTitle:@"导出错误" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ [weak finish:issue action:2]; }]];
+    if(issue.continuation) [_alert addAction:[UIAlertAction actionWithTitle:@"继续" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ [weak finish:issue action:3]; }]];
+    [_alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a){ [weak finish:issue action:0]; }]];
+    [owner presentViewController:_alert animated:YES completion:nil];
 }
 - (void)offer:(G3Issue *)issue {
     NSAssert(NSThread.isMainThread,@"Error UI on main only");
     if(!issue.continuation){
         if([_lastTerminal isEqual:issue.text]) return;
         _lastTerminal=issue.text;
-        if(_panel.issue.continuation) {
-            _panel.issue.continuation=nil; _panel.issue=issue;
-            // Invalidate stale actions before showing a terminal error.
-            if(_panel.isViewLoaded) { _panel.view=nil; [_panel loadViewIfNeeded]; }
-            if(!_panel.isBeingDismissed) return;
+        if(_shown.continuation) {
+            _shown.continuation=nil; _shown=nil;
+            UIAlertController *old=_alert; _alert=nil;
+            [old dismissViewControllerAnimated:NO completion:nil];
         }
-    } else if (_lastTerminal || _pending || _panel) return;
-    _pending=issue; [self pump];
+    } else if (_lastTerminal || _pending || _alert) return;
+    _file=nil; _feedback=nil; _pending=issue; [self pump];
 }
 @end
