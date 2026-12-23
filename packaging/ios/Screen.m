@@ -1175,6 +1175,9 @@ static int finishGeometry(void *context,int wait) {
         BOOL ok=[screen finishGeometry:reason error:&error];
         if (ok && wait==G3_SEAL) ok=[screen->_replay submit:NO error:&error];
         else if (ok && wait!=G3_END_PASS) ok=[screen drainFor:reason error:&error];
+#if TARGET_OS_OSX
+        if (ok && (wait==G3_SEAL || wait==G3_QUERY)) [screen->_replay advanceFrame];
+#endif
         if (!ok) NSLog(@"Metal 4 render pass failed: %@", error);
         return ok;
     }

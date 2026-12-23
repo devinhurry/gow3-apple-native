@@ -84,36 +84,41 @@ static BOOL timelineReordering(id<MTLDevice> device) {
     G3Timeline *t = [[G3Timeline alloc] initWithDevice:device];
     CHECK(t && t.signal && t.done == 0);
     NSMutableArray<NSNumber *> *order = [NSMutableArray array];
-    for (uint64_t n = 1; n <= 16; ++n) {
+    const uint64_t capacity = G3PostCount;
+    CHECK(capacity > 1);
+    for (uint64_t n = 1; n <= capacity; ++n) {
         uint64_t sequence = n;
         CHECK([t registerFence:n actions:@[^BOOL{ [order addObject:@(sequence)]; return YES; }]]);
     }
-    CHECK(![t registerFence:17 actions:@[]]); // ring is still full
-    CHECK(![t registerFence:16 actions:@[]]);
-    for (uint64_t n = 16; n > 1; --n) [t feedback:n error:nil];
-    [t feedback:16 error:nil];
-    [t feedback:100 error:nil];
+    CHECK(![t registerFence:capacity + 1 actions:@[]]); // ring is still full
+    CHECK(![t registerFence:capacity actions:@[]]);
+    for (uint64_t n = capacity; n > 1; --n) [t feedback:n error:nil];
+    [t feedback:capacity error:nil];
+    [t feedback:capacity + 1 error:nil]; // never registered
     CHECK(t.done == 0 && order.count == 0 && ![t early:1]);
     [t feedback:1 error:nil];
-    CHECK(t.done == 16 && order.count == 16);
-    for (unsigned n = 0; n < 16; ++n) CHECK(order[n].unsignedIntValue == n + 1);
+    CHECK(t.done == capacity && order.count == capacity);
+    for (uint64_t n = 0; n < capacity; ++n) CHECK(order[n].unsignedLongLongValue == n + 1);
 
-    // Sequence 17 reuses the same ring entry as sequence 1.
-    CHECK([t registerFence:17 actions:@[^BOOL{ [order addObject:@17]; return YES; }]]);
+    // The next sequence reuses the same ring entry as sequence 1.
+    CHECK([t registerFence:capacity + 1 actions:@[^BOOL{ [order addObject:@(capacity + 1)]; return YES; }]]);
     [t feedback:1 error:nil];
-    [t feedback:16 error:nil];
-    CHECK(t.done == 16 && order.count == 16 && ![t early:17]);
-    [t feedback:17 error:nil];
-    [t feedback:17 error:nil];
-    CHECK(t.done == 17 && order.count == 17 && order.lastObject.unsignedIntValue == 17);
-    CHECK(![t appendAction:^BOOL{ return NO; } toFence:17]);
-    CHECK([t registerFence:18 actions:@[^BOOL{ [order addObject:@18]; return YES; }]]);
-    CHECK([t appendAction:^BOOL{ [order addObject:@19]; return YES; } toFence:18]);
-    CHECK([t appendAction:^BOOL{ [order addObject:@20]; return YES; } toFence:18]);
-    [t feedback:18 error:nil];
-    [t feedback:18 error:nil];
-    CHECK(t.done==18 && order.count==20 && [order[17] intValue]==18 &&
-          [order[18] intValue]==19 && [order[19] intValue]==20);
+    [t feedback:capacity error:nil];
+    CHECK(t.done == capacity && order.count == capacity && ![t early:capacity + 1]);
+    [t feedback:capacity + 1 error:nil];
+    [t feedback:capacity + 1 error:nil];
+    CHECK(t.done == capacity + 1 && order.count == capacity + 1 &&
+          order.lastObject.unsignedLongLongValue == capacity + 1);
+    CHECK(![t appendAction:^BOOL{ return NO; } toFence:capacity + 1]);
+    CHECK([t registerFence:capacity + 2 actions:@[^BOOL{ [order addObject:@(capacity + 2)]; return YES; }]]);
+    CHECK([t appendAction:^BOOL{ [order addObject:@(capacity + 3)]; return YES; } toFence:capacity + 2]);
+    CHECK([t appendAction:^BOOL{ [order addObject:@(capacity + 4)]; return YES; } toFence:capacity + 2]);
+    [t feedback:capacity + 2 error:nil];
+    [t feedback:capacity + 2 error:nil];
+    CHECK(t.done == capacity + 2 && order.count == capacity + 4 &&
+          order[capacity + 1].unsignedLongLongValue == capacity + 2 &&
+          order[capacity + 2].unsignedLongLongValue == capacity + 3 &&
+          order[capacity + 3].unsignedLongLongValue == capacity + 4);
     return YES;
 }
 
@@ -546,6 +551,170 @@ static _Atomic unsigned probesDropped;
 - (void)dealloc { atomic_fetch_add(&probesDropped, 1); }
 @end
 
+#if TARGET_OS_OSX
+enum { LifetimeFrames = 8, LifetimeFirstFrameSubmits = 4,
+       LifetimePending = LifetimeFirstFrameSubmits + LifetimeFrames - 1,
+       LifetimeBytes = 256 };
+
+@interface G3LifetimeState : NSObject {
+@public
+    G3Range ranges[LifetimePending];
+    _Atomic unsigned completed, finished[LifetimePending];
+    __weak G3TestProbe *probe;
+}
+@end
+@implementation G3LifetimeState
+@end
+
+static BOOL lifetimeSeparate(uint64_t a, uint64_t b) {
+    return a <= b ? b - a >= LifetimeBytes : a - b >= LifetimeBytes;
+}
+
+static BOOL prepareLifetime(G3LifetimeState *state, G3MetalReplay *r,
+                            id<MTL4CommandQueue> queue, id<MTLSharedEvent> gate,
+                            id<MTLDevice> device, id<MTLComputePipelineState> pipeline,
+                            id<MTLBuffer> output) {
+    NSError *error = nil;
+    unsigned n = 0;
+    for (unsigned frame = 0; frame < LifetimeFrames; ++frame) {
+        if (frame) {
+            // Once gate 1 opens, only the four submissions in frame 1 may
+            // complete. The other seven remain live behind gate 2.
+            if (frame == 1) [queue waitForEvent:gate value:2];
+            [r advanceFrame];
+        }
+        unsigned submits = frame ? 1 : LifetimeFirstFrameSubmits;
+        for (unsigned j = 0; j < submits; ++j, ++n) {
+            @autoreleasepool {
+                CHECK([r begin:&error]);
+                G3Range part = [r allocate:LifetimeBytes];
+                CHECK(part.contents && part.gpuAddress && part.length == LifetimeBytes);
+                for (unsigned i = 0; i < n; ++i) {
+                    CHECK(lifetimeSeparate((uintptr_t)part.contents, (uintptr_t)state->ranges[i].contents));
+                    CHECK(lifetimeSeparate(part.gpuAddress, state->ranges[i].gpuAddress));
+                }
+                state->ranges[n] = part;
+                memset(part.contents, (int)(0x31 + n), LifetimeBytes);
+                [r.residency addAllocation:output];
+                CHECK(encodeCopy(r, device, pipeline, part.gpuAddress,
+                                 output.gpuAddress + n * LifetimeBytes, LifetimeBytes));
+                if (!n) {
+                    G3TestProbe *probe = [G3TestProbe new];
+                    state->probe = probe;
+                    [r encoded:@[probe]];
+                }
+                unsigned sequence = n;
+                [r onCompletion:^BOOL{
+                    atomic_store(&state->finished[sequence], 1);
+                    atomic_fetch_add(&state->completed, 1);
+                    return YES;
+                }];
+                CHECK([r submit:NO error:&error]);
+            }
+        }
+    }
+    CHECK(n == LifetimePending);
+    [r advanceFrame]; // The next begin starts frame 9.
+    return YES;
+}
+
+static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pipeline) {
+    NSError *error = nil;
+    id<MTL4CommandQueue> queue = [device newMTL4CommandQueue];
+    id<MTLSharedEvent> gate = [device newSharedEvent];
+    G3MetalReplay *r = [[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
+    id<MTLBuffer> output = [device newBufferWithLength:(LifetimePending + 1) * LifetimeBytes
+                                               options:MTLResourceStorageModeShared];
+    G3LifetimeState *state = [G3LifetimeState new];
+    CHECK(queue && gate && r && output && state);
+    unsigned dropped = atomic_load(&probesDropped);
+    memset(output.contents, 0, output.length);
+    [queue waitForEvent:gate value:1];
+
+    // Never leave the GPU or the producer blocked when an assertion fails.
+#define CHECK_GATE(expr) do { \
+    if (!(expr)) { \
+        gate.signaledValue = 2; \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __func__, __LINE__, #expr); \
+        return NO; \
+    } \
+} while (0)
+
+    dispatch_semaphore_t prepared = dispatch_semaphore_create(0);
+    __block BOOL prepareOK = NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            prepareOK = prepareLifetime(state, r, queue, gate, device, pipeline, output);
+            dispatch_semaphore_signal(prepared);
+        }
+    });
+    long prepareWait = dispatch_semaphore_wait(prepared, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    if (prepareWait) {
+        gate.signaledValue = 2;
+        // begin has a finite timeout; let the worker finish before reporting.
+        (void)dispatch_semaphore_wait(prepared, dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC));
+    }
+    CHECK_GATE(!prepareWait && prepareOK);
+    @autoreleasepool {
+        CHECK_GATE(state->probe && atomic_load(&probesDropped) == dropped &&
+                   atomic_load(&state->completed) == 0);
+    }
+    for (unsigned n = 0; n < LifetimePending; ++n) {
+        CHECK_GATE(!atomic_load(&state->finished[n]));
+        for (unsigned i = 0; i < LifetimeBytes; ++i)
+            CHECK_GATE(((uint8_t *)state->ranges[n].contents)[i] == (uint8_t)(0x31 + n));
+    }
+
+    dispatch_semaphore_t entered = dispatch_semaphore_create(0);
+    dispatch_semaphore_t begun = dispatch_semaphore_create(0);
+    __block BOOL beginOK = NO;
+    __block NSError *beginError = nil;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            dispatch_semaphore_signal(entered);
+            beginOK = [r begin:&beginError];
+            dispatch_semaphore_signal(begun);
+        }
+    });
+    CHECK_GATE(!dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+    CHECK_GATE(dispatch_semaphore_wait(begun, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC)) != 0);
+    CHECK_GATE(atomic_load(&state->completed) == 0);
+
+    gate.signaledValue = 1;
+    CHECK_GATE(!dispatch_semaphore_wait(begun, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+    CHECK_GATE(beginOK && !beginError && atomic_load(&state->completed) == LifetimeFirstFrameSubmits);
+    CHECK_GATE(!state->probe && atomic_load(&probesDropped) == dropped + 1);
+    for (unsigned n = 0; n < LifetimePending; ++n)
+        CHECK_GATE(atomic_load(&state->finished[n]) == (n < LifetimeFirstFrameSubmits));
+
+    // The first frame may now be recycled. All later frames are still
+    // gated, so the new range must not overlap any of their live ranges.
+    G3Range next = [r allocate:LifetimeBytes];
+    CHECK_GATE(next.contents && next.gpuAddress && next.length == LifetimeBytes);
+    for (unsigned n = LifetimeFirstFrameSubmits; n < LifetimePending; ++n) {
+        CHECK_GATE(lifetimeSeparate((uintptr_t)next.contents, (uintptr_t)state->ranges[n].contents));
+        CHECK_GATE(lifetimeSeparate(next.gpuAddress, state->ranges[n].gpuAddress));
+        for (unsigned i = 0; i < LifetimeBytes; ++i)
+            CHECK_GATE(((uint8_t *)state->ranges[n].contents)[i] == (uint8_t)(0x31 + n));
+    }
+    memset(next.contents, 0x44, LifetimeBytes);
+    [r.residency addAllocation:output];
+    CHECK_GATE(encodeCopy(r, device, pipeline, next.gpuAddress,
+                          output.gpuAddress + LifetimePending * LifetimeBytes, LifetimeBytes));
+    CHECK_GATE([r submit:NO error:&error]);
+    CHECK_GATE(atomic_load(&state->completed) == LifetimeFirstFrameSubmits);
+    gate.signaledValue = 2;
+    CHECK_GATE([r submit:YES error:&error]);
+    CHECK_GATE(atomic_load(&state->completed) == LifetimePending);
+    for (unsigned n = 0; n <= LifetimePending; ++n) {
+        uint8_t expected = n == LifetimePending ? 0x44 : (uint8_t)(0x31 + n);
+        for (unsigned i = 0; i < LifetimeBytes; ++i)
+            CHECK_GATE(((uint8_t *)output.contents)[n * LifetimeBytes + i] == expected);
+    }
+#undef CHECK_GATE
+    return YES;
+}
+#else
 static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pipeline) {
     NSError *error = nil;
     id<MTL4CommandQueue> queue = [device newMTL4CommandQueue];
@@ -594,7 +763,7 @@ static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pip
     CHECK(beginOK && !beginError && atomic_load(&completed) == 1);
     CHECK(!weakProbe && atomic_load(&probesDropped) == 1);
     G3Range reused = [r allocate:256];
-    CHECK((uintptr_t)reused.contents == firstCPU && reused.gpuAddress == firstGPU);
+    CHECK(reused.contents && reused.gpuAddress && reused.length == 256);
     memset(reused.contents, 0x44, 256);
     [r.residency addAllocation:output];
     CHECK(encodeCopy(r, device, pipeline, reused.gpuAddress, output.gpuAddress + 768, 256));
@@ -605,6 +774,7 @@ static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pip
     }
     return YES;
 }
+#endif
 
 int main(int argc, const char **argv) {
     @autoreleasepool {

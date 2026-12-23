@@ -33,7 +33,7 @@ static void res_remove(id<MTLBuffer> b) {
 extern int runtime_memory_metal_window(uintptr_t address, uint64_t size,
                                       uint64_t *physical, uint64_t *capacity);
 
-enum { FlightCount = 3, EncodersPerSegment = 48, PageBytes = 2<<20, WindowBytes = 4<<20 };
+enum { FlightCount = TARGET_OS_OSX ? G3PostCount : 3, EncodersPerSegment = 48, PageBytes = 2<<20, WindowBytes = 4<<20 };
 
 // Like nxnative's submission ring, each slot owns the allocator, argument
 // storage and deferred CPU effects until the queue reports completion.
@@ -93,6 +93,14 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 @implementation G3MetalReplay {
     G3Occlusion *_occlusion;
 #if TARGET_OS_OSX
+    // nxnative nvn_mtl.m:178,3337-3343. Keep the pool on its own
+    // serial queue. Presentation allocators are separate.
+    NSMutableArray<G3Flight *> *_freeFlights;
+    id<MTL4CommandAllocator> g_alloc4[ALLOC_MAX];
+    int g_alloc_n, g_alloc_cur, g_alloc_used;
+    uint64_t g_alloc_fence[ALLOC_MAX], g_alloc_waits, g_alloc_grown;
+    uint64_t g_alloc_frame, g_alloc_shared, g_alloc_shares;
+    _Atomic uint64_t _allocatorFrame;
     G3Cut _cut;
     G3UploadArena _arena;
     BOOL _arenaInitialized;
@@ -155,24 +163,48 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _evictKeys=[NSMutableArray array];
 #endif
     MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
-    layout.maxBufferBindCount=29;
+    layout.maxBufferBindCount=30;
     layout.maxTextureBindCount=12;
     layout.maxSamplerStateBindCount=12;
     _vertex=[device newArgumentTableWithDescriptor:layout error:error];
     _fragment=[device newArgumentTableWithDescriptor:layout error:error];
     if (!_vertex || !_fragment) return nil;
-    for (unsigned i=0;i<FlightCount;i++) {
-        G3Flight *f=[G3Flight new];
-        f.allocator=[device newCommandAllocator];
-        f.commands=[device newCommandBuffer];
-        f.residency=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
-        f.objects=[NSMutableArray array];
-        f.post=[NSMutableArray array];
-        f.pages=[NSMutableArray array];
-        if (!f.allocator || !f.commands || !f.residency) return nil;
-        _slots[i]=f;
+#if TARGET_OS_OSX
+    _freeFlights=[NSMutableArray array];
+    g_alloc_n=3;
+    for (int i=0;i<g_alloc_n;i++) {
+        g_alloc4[i]=[device newCommandAllocator];
+        if (!g_alloc4[i]) return nil;
     }
+#endif
     return self;
+}
+
+// Keep the original 512-entry upper bound on pending actions. Allocate
+// command buffers and residency sets lazily, and retire as soon as done.
+- (G3Flight *)flight:(NSUInteger)index error:(NSError **)error {
+    if (_slots[index]) return _slots[index];
+#if TARGET_OS_OSX
+    if (_freeFlights.count) {
+        G3Flight *idle=_freeFlights.lastObject;
+        [_freeFlights removeLastObject];
+        _slots[index]=idle;
+        return idle;
+    }
+#endif
+    G3Flight *f=[G3Flight new];
+#if !TARGET_OS_OSX
+    f.allocator=[_device newCommandAllocator];
+    if (!f.allocator) return nil;
+#endif
+    f.commands=[_device newCommandBuffer];
+    f.residency=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+    if (!f.commands || !f.residency) return nil;
+    f.objects=[NSMutableArray array];
+    f.post=[NSMutableArray array];
+    f.pages=[NSMutableArray array];
+    _slots[index]=f;
+    return f;
 }
 
 - (id<MTL4CommandBuffer>)commands { return _active.commands; }
@@ -194,16 +226,69 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     [f.residency removeAllAllocations];
     [f.residency commit];
     [f.objects removeAllObjects];
+#if TARGET_OS_OSX
+    // A later submission can share this allocator. Only the allocator
+    // selector may reset it after the *last* borrower has completed.
+    f.allocator=nil;
+    _slots[_retired%FlightCount]=nil;
+    [_freeFlights addObject:f];
+#else
     [f.allocator reset];
+#endif
     _retired++;
     return YES;
 }
+
+#if TARGET_OS_OSX
+- (void)advanceFrame {
+    uint64_t frame=++_allocatorFrame;
+    if (_profile && frame%60==0) {
+        printf("Metal 4 allocator at %llu jobs: %d live, %llu shared, %llu grown, %llu waits total\n",
+               frame,g_alloc_n,g_alloc_shares,g_alloc_grown,g_alloc_waits);
+    }
+}
+- (BOOL)beginShared:(G3Flight *)f error:(NSError **)error {
+    // No DM allocation profiling override. Fail safely on allocation or
+    // timeline failure. The original pool selection/reset stays unchanged.
+#define g_dev _device
+#define g_done (_timeline.done)
+#define g_cur_frame _allocatorFrame
+#define g_cb (f.commands)
+#define allocprof_level() 0
+#define MDIE(...) do { if (error) *error=ae; return NO; } while (0)
+#define mtl_wait_at(F,T,W) do { if (_profile) ++_waitSlot; if (![self waitFor:(F) error:error]) return NO; } while (0)
+#include "third_party/nxnative/dm/gfx/nvn/allocator_begin.inc"
+#undef mtl_wait_at
+#undef MDIE
+#undef allocprof_level
+#undef g_cb
+#undef g_cur_frame
+#undef g_done
+#undef g_dev
+    f.allocator=g_alloc4[g_alloc_cur];
+    return YES;
+}
+#endif
 
 - (BOOL)begin:(NSError **)error {
     if (_timeline.failed) return [_timeline wait:_issued timeoutMS:0 error:error];
     if (_active) return YES;
     if (_issued-_retired==FlightCount && ![self retire:error]) return NO;
-    _active=_slots[_issued%FlightCount];
+#if TARGET_OS_OSX
+    uint64_t done=_timeline.done;
+    while (_retired<done) if (![self retire:error]) return NO;
+#endif
+    G3Flight *next=[self flight:_issued%FlightCount error:error];
+    if (!next) return NO;
+#if TARGET_OS_OSX
+    if (![self beginShared:next error:error]) return NO;
+    // An allocator wait can advance both the timeline and arena reuse.
+    done=_timeline.done;
+    while (_retired<done) if (![self retire:error]) return NO;
+#else
+    [next.commands beginCommandBufferWithAllocator:next.allocator];
+#endif
+    _active=next;
     _active.fence=_issued+1;
 #if TARGET_OS_OSX
     _arena.done=_timeline.done;
@@ -217,7 +302,6 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     _active.page=_active.offset=_active.encoders=0;
     _active.queryLo=UINT64_MAX;
     _active.queryHi=0;
-    [_active.commands beginCommandBufferWithAllocator:_active.allocator];
     [_active.commands useResidencySet:_active.residency];
 #if TARGET_OS_OSX
     [_active.commands useResidencySet:_arena.resident];
@@ -325,6 +409,8 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         [f.post removeAllObjects];
 #if TARGET_OS_OSX
         g3Arena=&_arena;
+        uint64_t fence=sequence;
+#include "third_party/nxnative/dm/gfx/nvn/allocator_seal.inc"
         g3ArenaCommit(sequence);
         g3Arena=NULL;
         [_arena.resident commit];
@@ -595,17 +681,24 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
 }
 
 // PS4 Native OcclEventDone. Track the physical extent conservatively for
-// the three generations. A predicate must see both words on every backend,
+// all pending generations. A predicate must see both words on every backend,
 // including writes through an alias from a preceding command buffer.
 - (BOOL)pendingVisibility:(uintptr_t)address {
     uint64_t done=_timeline.done,lo=0,capacity;
     BOOL resolved=NO;
-    for (unsigned i=0;i<FlightCount;++i) {
-        G3Flight *f=_slots[i];
+    for (uint64_t seq=MAX(done,_retired)+1;seq<=_issued+!!_active;seq++) {
+        G3Flight *f=_slots[(seq-1)%FlightCount];
         if (!f.queryHi || f.fence<=done) continue;
         if (!resolved && runtime_memory_metal_window(address,128,&lo,&capacity)<0) return YES;
         resolved=YES;
-        if (lo<f.queryHi && lo+128>f.queryLo) return YES;
+        if (lo<f.queryHi && lo+128>f.queryLo) {
+#if TARGET_OS_OSX
+            if (_profile && _allocatorFrame%60==0)
+                printf("Metal 4 predicate at %llu jobs: active=%d, trailing=%llu, segment draws=%llu, encoders=%lu\n",
+                       (uint64_t)_allocatorFrame,f==_active,_issued+!!_active-seq,_cut.draws,_active.encoders);
+#endif
+            return YES;
+        }
     }
     return NO;
 }
@@ -621,6 +714,11 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         dst=(uintptr_t)range.contents;
         _active.queryLo=MIN(_active.queryLo,lo);
         _active.queryHi=MAX(_active.queryHi,lo+120);
+#if TARGET_OS_OSX
+        if (_profile && _allocatorFrame%60==0 && _active.queryLo==lo && _active.queryHi==lo+120)
+            printf("Metal 4 first ZPASS at %llu jobs: generation=%llu, segment draws=%llu, encoders=%lu\n",
+                   (uint64_t)_allocatorFrame,_active.fence,_cut.draws,_active.encoders);
+#endif
     }
     G3Occlusion *owner=_occlusion;
     [self onCompletion:^BOOL{

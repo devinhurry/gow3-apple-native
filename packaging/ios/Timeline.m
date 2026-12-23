@@ -5,7 +5,7 @@
 #include <stdatomic.h>
 #include <time.h>
 
-enum { PostCount=16 };
+enum { PostCount=G3PostCount };
 typedef struct {
     uint64_t fence;
     BOOL ready,claimed;

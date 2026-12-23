@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Adapted from nxnative nvn_mtl.m, post_rec and post_complete.
 // Copyright (c) 2026 seedds. See third_party/nxnative/LICENSE.
+#pragma once
 #import <Metal/Metal.h>
+
+#if TARGET_OS_OSX
+#include "third_party/nxnative/dm/gfx/nvn/allocator_limits.inc"
+enum { G3PostCount = SUB_FLIGHT_MAX };
+#else
+enum { G3PostCount = 16 };
+#endif
 
 // A failed guest write must stop the sequence before any dependent notification.
 typedef BOOL (^G3PostAction)(void);
