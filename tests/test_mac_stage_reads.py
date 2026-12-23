@@ -38,6 +38,12 @@ class MacStageReads(unittest.TestCase):
             command = ["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-fobjc-arc",
                        "-Wall", "-Wextra", "-Werror", "-I", IOS, "-I", folder, HARNESS,
                        "-framework", "Foundation", "-o", program]
+            # Also compile the same production parser and index bounds for the real
+            # iphoneos triple. Execution below is the Mini CPU, not a phone result.
+            subprocess.run(["xcrun", "--sdk", "iphoneos", "clang", "-target",
+                            "arm64-apple-ios26.0", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
+                            "-I", IOS, "-I", folder, "-fsyntax-only", HARNESS],
+                           cwd=ROOT, check=True, timeout=60)
             compiled = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, timeout=60)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             result = subprocess.run([program], cwd=ROOT, text=True, capture_output=True, timeout=30)

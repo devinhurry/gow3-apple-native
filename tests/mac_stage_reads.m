@@ -2,6 +2,7 @@
 // The production g3Address through g3Layout is extracted into StageLayout.inc.
 // Only g3Read is simulated: all recipes, batching and vertex bounds are real.
 #import <Foundation/Foundation.h>
+#include "PerfPhases.h"
 #include <TargetConditionals.h>
 #include <limits.h>
 #include <stdint.h>
@@ -9,9 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if !TARGET_OS_OSX || !defined(__arm64__)
-#error These tests exercise the Apple Silicon Mac path.
-#endif
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return NO; } } while (0)
 #define PROGRAM UINT64_C(0x1122334455667788)
@@ -97,7 +95,7 @@ static BOOL testContiguous(void) {
         uint32_t ud[16]; userData(ud);
         G3Stage stage={0};
         NSData *data=recipe(pass ? "G3P2" : "G3L2",rows,36,NULL,0);
-        CHECK(g3Layout(data,PROGRAM,ud,&stage,NULL));
+        CHECK(g3Layout(data,PROGRAM,ud,&stage,NULL,NULL));
         CHECK(stage.mapped && stage.nativePS==(BOOL)pass && stage.base==3);
         CHECK(stage.buffers==12 && stage.images==12 && stage.samplers==12);
         CHECK(stage.vertexSGPR==-1 && stage.instanceSGPR==-1);
@@ -116,7 +114,7 @@ static BOOL testBoundaries(void) {
     uint32_t ud[16]; userData(ud);
     Row rows[]={{0,2,0},{1,2,4},{2,2,12},{0,2,20},{0,4,24},{0,255,8},{2,4,28}};
     G3Stage stage={0};
-    CHECK(g3Layout(recipe("G3L2",rows,7,NULL,0),PROGRAM,ud,&stage,NULL));
+    CHECK(g3Layout(recipe("G3L2",rows,7,NULL,0),PROGRAM,ud,&stage,NULL,NULL));
     CHECK(readCount==4);
     CHECK(reads[0].address==memory[0].base && reads[0].bytes==64);
     CHECK(reads[1].address==memory[0].base+80 && reads[1].bytes==16);
@@ -133,7 +131,7 @@ static BOOL testBoundaries(void) {
 
     resetMemory(); userData(ud); memset(&stage,0,sizeof(stage));
     Row reversed[]={{0,2,0},{0,2,8},{0,2,4},{1,255,8},{0,6,0}};
-    CHECK(g3Layout(recipe("G3P2",reversed,5,NULL,0),PROGRAM,ud,&stage,NULL));
+    CHECK(g3Layout(recipe("G3P2",reversed,5,NULL,0),PROGRAM,ud,&stage,NULL,NULL));
     CHECK(readCount==4 && reads[0].address==memory[0].base && reads[1].address==memory[0].base+32);
     CHECK(reads[2].address==memory[0].base+16 && reads[3].address==memory[2].base);
     CHECK(!memcmp(stage.descriptors+12,ud+8,32));
@@ -149,7 +147,7 @@ static BOOL testAttributes(void) {
     G3Stage stage;
     for (unsigned pass=0;pass<2;pass++) {
         resetMemory(); userData(ud); memset(&stage,0,sizeof(stage));
-        CHECK(g3Layout(recipe(pass ? "G3P2" : "G3L2",NULL,0,attrs,12),PROGRAM,ud,&stage,NULL));
+        CHECK(g3Layout(recipe(pass ? "G3P2" : "G3L2",NULL,0,attrs,12),PROGRAM,ud,&stage,NULL,NULL));
         CHECK(stage.attributeCount==12 && !stage.incompatible);
         CHECK(readCount==1 && reads[0].address==memory[0].base && reads[0].bytes==12*16);
         CHECK(!memcmp(stage.attributes,memory[0].words,12*16));
@@ -157,7 +155,7 @@ static BOOL testAttributes(void) {
 
     resetMemory(); userData(ud); memset(&stage,0,sizeof(stage));
     Attr mixed[]={{2,0},{2,4},{2,12},{4,16},{4,24},{4,20}};
-    CHECK(g3Layout(recipe("G3L2",NULL,0,mixed,6),PROGRAM,ud,&stage,NULL));
+    CHECK(g3Layout(recipe("G3L2",NULL,0,mixed,6),PROGRAM,ud,&stage,NULL,NULL));
     CHECK(readCount==5);
     CHECK(reads[0].address==memory[0].base && reads[0].bytes==32);
     CHECK(reads[1].address==memory[0].base+48 && reads[1].bytes==16);
@@ -169,10 +167,10 @@ static BOOL testAttributes(void) {
     resetMemory(); userData(ud); memset(&stage,0,sizeof(stage));
     Attr paired[]={{2,0},{2,4}};
     uint8_t fetch[5+2*9]={0}; fetch[4]=2;
-    CHECK(g3Layout(recipe("G3L2",NULL,0,paired,2),PROGRAM,ud,&stage,fetch));
+    CHECK(g3Layout(recipe("G3L2",NULL,0,paired,2),PROGRAM,ud,&stage,fetch,NULL));
     CHECK(stage.incompatible && readCount==1);
     memset(&stage,0,sizeof(stage)); fetch[4]=1; readCount=0;
-    CHECK(!g3Layout(recipe("G3L2",NULL,0,paired,2),PROGRAM,ud,&stage,fetch));
+    CHECK(!g3Layout(recipe("G3L2",NULL,0,paired,2),PROGRAM,ud,&stage,fetch,NULL));
     CHECK(readCount==0);
     puts("PASS: attributes");
     return YES;
@@ -181,7 +179,7 @@ static BOOL testAttributes(void) {
 typedef struct { uint64_t before; G3Stage stage; uint64_t after; } Guarded;
 static BOOL rejected(NSData *data,const uint32_t *ud,uint64_t program) {
     Guarded g={.before=UINT64_C(0x123456789abcdef0),.after=UINT64_C(0xfedcba9876543210)};
-    BOOL ok=g3Layout(data,program,ud,&g.stage,NULL);
+    BOOL ok=g3Layout(data,program,ud,&g.stage,NULL,NULL);
     return !ok && g.before==UINT64_C(0x123456789abcdef0) && g.after==UINT64_C(0xfedcba9876543210);
 }
 
@@ -228,9 +226,9 @@ static BOOL testFresh(void) {
     Row rows[]={{0,2,0},{0,2,4}};
     NSData *data=recipe("G3L2",rows,2,NULL,0);
     G3Stage first={0},second={0};
-    CHECK(g3Layout(data,PROGRAM,ud,&first,NULL) && readCount==1);
+    CHECK(g3Layout(data,PROGRAM,ud,&first,NULL,NULL) && readCount==1);
     memory[0].words[0]=0x12340001; memory[0].words[4]=0x12340002;
-    CHECK(g3Layout(data,PROGRAM,ud,&second,NULL) && readCount==2);
+    CHECK(g3Layout(data,PROGRAM,ud,&second,NULL,NULL) && readCount==2);
     CHECK(first.descriptors[0]!=second.descriptors[0] && first.descriptors[4]!=second.descriptors[4]);
     CHECK(second.descriptors[0]==0x12340001 && second.descriptors[4]==0x12340002);
     CHECK(reads[0].bytes==32 && reads[1].bytes==32);
@@ -239,9 +237,9 @@ static BOOL testFresh(void) {
     Attr attrs[]={{2,0},{2,4}};
     data=recipe("G3L2",NULL,0,attrs,2);
     memset(&first,0,sizeof(first)); memset(&second,0,sizeof(second));
-    CHECK(g3Layout(data,PROGRAM,ud,&first,NULL) && readCount==1);
+    CHECK(g3Layout(data,PROGRAM,ud,&first,NULL,NULL) && readCount==1);
     memory[0].words[0]=0x23450001; memory[0].words[4]=0x23450002;
-    CHECK(g3Layout(data,PROGRAM,ud,&second,NULL) && readCount==2);
+    CHECK(g3Layout(data,PROGRAM,ud,&second,NULL,NULL) && readCount==2);
     CHECK(first.attributes[0][0]!=second.attributes[0][0] && first.attributes[1][0]!=second.attributes[1][0]);
     CHECK(second.attributes[0][0]==0x23450001 && second.attributes[1][0]==0x23450002);
     CHECK(reads[0].bytes==32 && reads[1].bytes==32);

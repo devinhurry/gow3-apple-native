@@ -55,9 +55,7 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
         words=p[12]; stage->base=p[14]; count=p[15];
         unsigned resources=p[13], at=0;
         if (recipe.length!=16+resources*4+count*10) return NO;
-#if TARGET_OS_OSX
         unsigned loaded=0;
-#endif
         for (unsigned i=0;i<resources;i++) {
             const uint8_t *row=p+16+i*4;
             unsigned slot=row[1], start=row[2]|(row[3]<<8), size=row[0]==1 ? 8 : 4;
@@ -66,7 +64,6 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
                 if (start+size>16) return NO;
                 memcpy(stage->descriptors+at,ud+start,size*4);
             } else {
-#if TARGET_OS_OSX
                 // A G3L2/G3P2 table can interleave 4- and 8-word descriptors.
                 // Snapshot only consecutive words in the same guest table.
                 // A gap, inline descriptor or different base ends the read.
@@ -84,13 +81,6 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
                         return NO;
                     }
                 }
-#else
-                if (slot>14) return NO;
-                if (!g3LayoutRead(g3Address(ud+slot)+start*4,stage->descriptors+at,size*4)) {
-                    if (failure) *failure="descriptor-unmapped";
-                    return NO;
-                }
-#endif
             }
             if (!row[0] && stage->buffers<12) stage->bufferAt[stage->buffers++]=at;
             else if (row[0]==1 && stage->images<12) stage->imageAt[stage->images++]=at;
@@ -128,13 +118,10 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
     if (words<16 || (!stage->mapped && (words>128 || words%4)) || count>12 || extended>14) return NO;
     if (fetch && fetch[4]!=count) return NO;
     stage->attributeCount=count;
-#if TARGET_OS_OSX
     unsigned fetched=0;
-#endif
     for (unsigned i=0;i<count;i++) {
         const uint8_t *attr=attributes+i*9;
         if (attr[0]!=i || attr[3]>14 || attr[5] || attr[6] || attr[7] || attr[8]) return NO;
-#if TARGET_OS_OSX
         if (i>=fetched) {
             for (fetched=i+1;fetched<count;fetched++) {
                 const uint8_t *next=attributes+fetched*9;
@@ -147,13 +134,6 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
                 return NO;
             }
         }
-#else
-        uintptr_t table=g3Address(ud+attr[3]);
-        if (!g3LayoutRead(table+4*attr[4],stage->attributes[i],16)) {
-            if (failure) *failure="attribute-unmapped";
-            return NO;
-        }
-#endif
         if (fetch) {
             if (!g3InputMatches(fetch+5+9*i,stage->attributes[i][3])) stage->incompatible=1;
             continue;
@@ -330,17 +310,10 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     const G3BindingOp *ops=data.bytes;
     NSUInteger count=data.length/sizeof(*ops);
     MTLRenderStages stageMask=table==g_vt ? MTLRenderStageVertex : MTLRenderStageFragment;
-#if TARGET_OS_OSX
     // nxnative encode_args: reuse the immutable block for the same pass
     // and stage. GNM has no NVN binding generation: compare the generated
     // bytes, never skip a guest descriptor, uniform or resource read.
     uint32_t words[256]={0};
-#else
-    (void)block;
-    G3Range aux=[self snapshot:0 bytes:1024];
-    if (!aux.contents) return NO;
-    uint32_t *words=aux.contents;
-#endif
     const float viewport[4]={8192,8192,8192,8192};
     memcpy(words,viewport,sizeof(viewport));
     // Equal physical and logical sizes give a 1:1 fragment-coordinate
@@ -479,7 +452,6 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             return NO;
         }
     }
-#if TARGET_OS_OSX
     G3Range aux=*block;
     if (!aux.contents || memcmp(aux.contents,words,sizeof(words))) {
         aux=[self snapshot:0 bytes:sizeof(words)];
@@ -487,7 +459,6 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         memcpy(aux.contents,words,sizeof(words));
         *block=aux;
     }
-#endif
     enc_r_args(nil,stageMask,aux.gpuAddress,0);
     enc_r_args(nil,stageMask,aux.gpuAddress+768,25);
     return YES;
@@ -829,17 +800,13 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
     G3Range transform={0};
     if (adjusted) {
         float value[]={vp[0]<0 ? -1 : 1, vp[2]>0 ? -1 : 1, symmetric ? 0.5f : 1, symmetric ? 0.5f : 0};
-#if TARGET_OS_OSX
         transform=batch->clipTransform;
         if (!transform.contents || memcmp(transform.contents,value,sizeof(value)))
-#endif
         {
             transform=[self snapshot:0 bytes:sizeof(value)];
             if (!transform.contents) return g3DrawError(draw,__LINE__);
             memcpy(transform.contents,value,sizeof(value));
-#if TARGET_OS_OSX
             batch->clipTransform=transform;
-#endif
         }
     }
     NSUInteger length=draw->index_count*draw->index_size;

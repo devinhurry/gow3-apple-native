@@ -20,6 +20,7 @@ class GeometryDiagnostics(unittest.TestCase):
                               geometry.index("- (void)g3LogGeometryShader")]
         fixture = r"""
 #import <Foundation/Foundation.h>
+#include "PerfPhases.h"
 #include <assert.h>
 #include <string.h>
 #undef TARGET_OS_OSX
