@@ -1041,19 +1041,24 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
     return ok;
 }
 
-#if defined(GOW3_IOS) && defined(__APPLE__) && TARGET_OS_OSX
+#if defined(GOW3_IOS)
 /* A tiled readback can have thousands of tiny, disjoint runs. Pin a bounded
  * batch at once, retaining the existing prefix semantics and store ordering.
  * One VMA normally covers a whole tile. Never infer access to a gap. */
 int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
-                                      const void *packed,size_t packedBytes,size_t *completed) {
-    if (!completed) return 0;
+                                      const void *packed,size_t packedBytes,size_t *completed,
+                                      uint64_t *generation) {
+    if (!completed || !generation) return 0;
     *completed=0;
+    *generation=0;
     if (!count) return 1;
     if (!base || !runs || !packed || count>256 || packedBytes>UINTPTR_MAX-(uintptr_t)packed) return 0;
     size_t i=0,used=0;
     uintptr_t start=0,end=0;
     read_lock();
+    // The receipt describes the mappings actually used for the stores, not
+    // an unrelated epoch seen before the writer obtained the VMA read lock.
+    *generation=__atomic_load_n(&table_generation,__ATOMIC_RELAXED);
     for (;i<count;i++) {
         size_t offset=runs[2*i],size=runs[2*i+1];
         if (!size || offset>UINTPTR_MAX-base || size>packedBytes-used) break;

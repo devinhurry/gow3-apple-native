@@ -426,6 +426,19 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     CHECK(remapB(0));
     [r forget:@"image"];
     CHECK(![r valid:@"image"]);
+
+    // Issue the accepted prefix through viewB's original mapping, then
+    // switch that VA before reporting to Replay. An invalidation looked
+    // up through viewB's new mapping alone would miss viewA's old alias.
+    CHECK([r track:@"old-write-alias" kind:G3ImageRange address:(uintptr_t)viewA+8192 bytes:16]);
+    uint64_t completedAt=generation;
+    uint32_t prefix[]={8192,16};
+    CHECK(remapB(4 * MiB));
+    [r wroteRuns:prefix count:1 base:(uintptr_t)viewB generation:completedAt];
+    CHECK(![r valid:@"old-write-alias"]);
+    [r forget:@"old-write-alias"];
+    CHECK(remapB(0));
+    puts("GPU batched writeback: ordered alias gaps and remapped accepted prefix verified");
     return YES;
 }
 

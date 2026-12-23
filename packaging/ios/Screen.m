@@ -35,9 +35,10 @@ extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
 #if TARGET_OS_OSX
 extern int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size);
 extern uint64_t runtime_memory_metal_generation(void);
-extern int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
-                                             const void *packed,size_t packedBytes,size_t *completed);
 #endif
+extern int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
+                                             const void *packed,size_t packedBytes,size_t *completed,
+                                             uint64_t *generation);
 extern void runtime_memory_read_backing(uintptr_t address,void *data,uint64_t size);
 extern int runtime_memory_write_backing(uintptr_t address,const void *data,uint64_t size);
 #ifdef GOW3_IOS_PLAY
@@ -940,7 +941,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     const uint8_t *result=pixels.bytes;
     if (offsets) {
         const unsigned *map=offsets.bytes;
-#if TARGET_OS_OSX
+        /* G3_TILED_WRITEBACK_BEGIN */
         // Preserve the original row-major write order and exact byte ranges,
         // while sharing the guest mapping lock and replay invalidation work.
         for (size_t j=0,n=(size_t)width*height;j<n;) {
@@ -954,23 +955,14 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
                 count++;
             }
             size_t completed=0;
-            uint64_t generation=runtime_memory_metal_generation();
+            uint64_t generation=0;
             int ok=runtime_memory_write_backing_runs(draw->address,runs,count,result+start*texel,
-                                                       (j-start)*texel,&completed);
+                                                       (j-start)*texel,&completed,&generation);
             if (completed>count) return NO;
             if (completed) [_replay wroteRuns:runs count:completed base:draw->address generation:generation];
             if (!ok || completed!=count) return NO;
         }
-#else
-        for (size_t j=0,n=(size_t)width*height;j<n;) {
-            size_t first=j++;
-            while (j<n && map[j]==map[j-1]+texel) j++;
-            uintptr_t at=draw->address+map[first];
-            size_t bytes=(j-first)*texel;
-            if (!runtime_memory_write_backing(at,result+first*texel,bytes)) return NO;
-            [_replay wrote:at bytes:bytes];
-        }
-#endif
+        /* G3_TILED_WRITEBACK_END */
     } else {
         for (unsigned j=0;j<height;j++) {
             uintptr_t at=draw->address+(params[1]+j)*stride+params[0]*texel;

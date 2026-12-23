@@ -19,15 +19,15 @@ typedef struct {
     BOOL bad;
 } TestMemory;
 static TestMemory *current;
-static const uint64_t generationValue=0x123456789ULL;
+static const uint64_t generationValue=0x123456788ULL;
 
-static uint64_t runtime_memory_metal_generation(void) { return generationValue; }
 static int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
-                                             const void *packed,size_t packedBytes,size_t *completed) {
+                                             const void *packed,size_t packedBytes,size_t *completed,uint64_t *generation) {
     TestMemory *m=current;
-    if (!completed || base!=m->base || !count || count>256) { m->bad=YES; return 0; }
+    if (!completed || !generation || base!=m->base || !count || count>256) { m->bad=YES; return 0; }
     m->calls++;
     *completed=0;
+    *generation=generationValue;
     size_t source=0;
     for (size_t i=0;i<count;i++) {
         uint32_t offset=runs[i*2],length=runs[i*2+1];

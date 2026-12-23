@@ -51,7 +51,6 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 - (BOOL)valid:(id)key;
 #if TARGET_OS_OSX
 - (void)advanceFrame;
-- (void)wroteRuns:(const uint32_t *)runs count:(size_t)count base:(uintptr_t)base generation:(uint64_t)generation;
 - (G3Range)zeroVertexRange:(NSUInteger)bytes;
 - (id<MTLBuffer>)visibilityBufferFrom:(unsigned *)first;
 - (BOOL)consumeVisibility:(unsigned)slots;
@@ -67,6 +66,7 @@ void g3ProfileEnd(id encoder,unsigned draws,char kind);
 #endif
 - (void)forget:(id)key;
 - (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes;
+- (void)wroteRuns:(const uint32_t *)runs count:(size_t)count base:(uintptr_t)base generation:(uint64_t)generation;
 - (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes;
 - (BOOL)visibility:(id<MTLBuffer>)slots from:(unsigned)first count:(unsigned)count event:(uintptr_t)address;

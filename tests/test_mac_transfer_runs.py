@@ -18,11 +18,13 @@ class TransferRuns(unittest.TestCase):
         source = (IOS / 'Screen.m').read_text()
         transfer = source.index('- (BOOL)transfer:')
         marker = source.index('    const uint8_t *result=pixels.bytes;', transfer)
-        start = source.index('#if TARGET_OS_OSX\n', marker) + len('#if TARGET_OS_OSX\n')
-        end = source.index('#else\n', start)
+        begin_marker = '        /* G3_TILED_WRITEBACK_BEGIN */\n'
+        start = source.index(begin_marker, marker) + len(begin_marker)
+        end = source.index('        /* G3_TILED_WRITEBACK_END */\n', start)
         body = source[start:end]
         self.assertIn('runtime_memory_write_backing_runs', body)
         self.assertIn('wroteRuns:', body)
+        self.assertNotIn('TARGET_OS_', body)
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             (tmp / 'RunBody.inc').write_text(body)

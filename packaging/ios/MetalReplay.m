@@ -840,12 +840,15 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
         r->version++;
     });
 }
-#if TARGET_OS_OSX
 // Query the shared nxnative physical index once for a group of writes.
 // The covering span is only a broad-phase query. Each candidate must
 // intersect an actual run, including when the runs wrap between tiles.
 - (void)wroteRuns:(const uint32_t *)runs count:(size_t)count base:(uintptr_t)base generation:(uint64_t)generation {
     if (!count) return;
+    if ((generation&1) || runtime_memory_metal_generation()!=generation) {
+        for (G3Region *region in _regions.allValues) region->span.version++;
+        return;
+    }
     uint64_t first=UINT64_MAX,end=0,lo,capacity;
     for (size_t i=0;i<count;i++) {
         first=MIN(first,(uint64_t)runs[2*i]);
@@ -876,7 +879,6 @@ static int publishCounter(uintptr_t dst,const void *word,uint64_t length) {
     if ((generation&1) || runtime_memory_metal_generation()!=generation)
         for (G3Region *r in _regions.allValues) r->span.version++;
 }
-#endif
 - (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes {
     if (first==second) return YES;
     uint64_t a,b,cap;
