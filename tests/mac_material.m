@@ -6,6 +6,7 @@
 #import "Bootstrap.h"
 #import "MetalReplay.h"
 #import "MaterialCache.h"
+#include "PerfPhases.h"
 #import "SurfaceMap.h"
 #import "Texture.h"
 #import "TileLayout.h"

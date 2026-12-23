@@ -239,11 +239,9 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
     return view;
 }
 - (G3Range)stream:(uintptr_t)address bytes:(NSUInteger)bytes {
-#if TARGET_OS_OSX
     // Null GCN vertex descriptors are read-only. Mutable constant data
     // and padded snapshots must continue to use distinct allocations.
     if (!address) return [_replay zeroVertexRange:bytes];
-#endif
     G3Range view=[_replay guestRange:address bytes:bytes];
     return view.contents ? view : [self snapshot:address bytes:bytes];
 }
@@ -482,21 +480,17 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 
     // A query can span multiple passes or submissions. Add only the tail
     // not already attached to a ZPASS event in this encoder.
-#if TARGET_OS_OSX
     if (batch.visibility && ![_replay consumeVisibility:batch.draws]) return NO;
-#endif
     if (batch.visibility && batch.draws>batch->counted &&
         ![_replay visibility:batch.visibility from:batch->visibilityStart+batch->counted
             count:batch.draws-batch->counted event:0]) return NO;
     [_replay encoded:batch.objects];
-#if TARGET_OS_OSX
     // A long-pass cut continues the same query, arena and queue generation.
     // Keep its partial counts in the ordered post stream. Only a real pass
     // boundary may publish the pending ZPASS words to the guest.
     if (!_pendingDepth && batch.visibility && !_strictWaits && reason!=G3LongPass)
         return [_replay sealVisibility:error];
     if (!_pendingDepth && ![_replay cutAfterEncoder]) return NO;
-#endif
     return YES;
 }
 
@@ -544,9 +538,7 @@ static void g3CaptureMissing(const G3Draw *draw) {
 
 // On an unsupported draw identify the failing check without logging
 // successful draws, raw guest buffers or a generic null NSError.
-#if TARGET_OS_OSX
 #include "PassLookahead.h"
-#endif
 
 static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     const uint32_t *c=draw->context;
@@ -719,10 +711,7 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
         vertex.images || fragment.images,draw->width,draw->height) && ![self landClear:error])
         return g3DrawError(draw,__LINE__);
 
-    BOOL stencilOnly=NO;
-#if TARGET_OS_OSX
-    stencilOnly=stencil && color && g3StencilOnly(control,c[0],c[3],_boundsSupported,_pendingDepth!=nil);
-#endif
+    BOOL stencilOnly=stencil && color && g3StencilOnly(control,c[0],c[3],_boundsSupported,_pendingDepth!=nil);
     if (_pass) {
         G3Reason reason=G3PassCount;
         if (_pass.base!=base || _pass.secondary!=secondary || _pass.depth!=depth ||
@@ -736,11 +725,12 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
         if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,__LINE__);
     }
     unsigned splits=0;
-#if TARGET_OS_OSX
     // nxnative pass_split_try: only store and reopen a live pass when the
     // queue is idle and enough draws remain to cover the extra store/load.
     // The PM4 scanner cannot look through as-yet-unfetched indirect chunks.
-    if (_pass && !_pass->skipSplit && (!_pass.visibility || !_strictWaits) && !_pendingDepth) {
+    // Never introduce a new partial-output interval on a live VideoOut
+    // slot until the independent flip queue has an exact producer ticket.
+    if (slot==16 && _pass && !_pass->skipSplit && (!_pass.visibility || !_strictWaits) && !_pendingDepth) {
         unsigned n=[_replay splitThreshold:_pass.draws splits:_pass->splits];
         if (n) {
             G3Lookahead stop;
@@ -759,7 +749,6 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
             }
         }
     }
-#endif
     G3Pass *batch=_pass;
     if (!batch) {
         batch=[G3Pass new];
@@ -940,15 +929,7 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
         }
         MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
         if (draw->samples_passed) {
-#if TARGET_OS_OSX
             id<MTLBuffer> visibility=[_replay visibilityBufferFrom:&batch->visibilityStart];
-#else
-            id<MTLBuffer> visibility=[_device newBufferWithLength:192*8 options:MTLResourceStorageModeShared];
-            if (visibility) {
-                [objects addObject:visibility];
-                [set addAllocation:visibility];
-            }
-#endif
             if (!visibility || visibility.length/8<=batch->visibilityStart) return g3DrawError(draw,__LINE__);
             batch.visibility=visibility;
             batch->visibilityCount=(unsigned)(visibility.length/8)-batch->visibilityStart;
