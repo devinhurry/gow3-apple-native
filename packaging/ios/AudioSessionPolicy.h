@@ -11,7 +11,6 @@ static inline bool g3AudioWantsOutput(G3AudioIntent s) {
 static inline bool g3AudioSetScene(G3AudioIntent *s,bool active) {
     if(s->scene==active) return false;
     s->scene=active;
-    if(active) { s->interrupted=false; s->held=false; } // explicit foreground entry can recover a lost end notice
     ++s->revision; return true;
 }
 static inline bool g3AudioSetPlaying(G3AudioIntent *s,bool playing) {
@@ -25,8 +24,23 @@ static inline bool g3AudioInterrupt(G3AudioIntent *s,bool began,bool shouldResum
         if(s->interrupted) return false;
         s->interrupted=true;
     } else {
-        if(!s->interrupted) return false; // delayed end after a fresh foreground
-        s->interrupted=false; s->held=!shouldResume;
+        if(!s->interrupted) return false;
+        s->interrupted=false;
+        if(!shouldResume) s->held=true; // Never clear an independent private-route/media hold.
     }
+    ++s->revision; return true;
+}
+
+static inline bool g3AudioCanResume(G3AudioIntent s) {
+    return s.scene && s.playing && s.held && !s.interrupted && !s.mediaLost;
+}
+static inline bool g3AudioResumeExplicit(G3AudioIntent *s) {
+    if(!g3AudioCanResume(*s)) return false;
+    s->held=false;
+    ++s->revision; return true;
+}
+static inline bool g3AudioHold(G3AudioIntent *s) {
+    if(!s->playing || s->held) return false;
+    s->held=true;
     ++s->revision; return true;
 }

@@ -15,6 +15,7 @@
 #include <time.h>
 #ifdef GOW3_IOS
 #include "packaging/ios/Audio.h"
+#include "packaging/ios/AudioPacePolicy.h"
 typedef G3Audio OutputStream;
 #define stream_queued g3_audio_queued
 #define stream_write g3_audio_write
@@ -265,26 +266,20 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             /* The device drains the queue in quanta (21 ms on PipeWire), so the level
                is a sawtooth: its minimum over ~32 buffers is what gets controlled. */
             int low=2*(int)bytes, queued=stream_queued(p->stream);
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+            static const unsigned char silence[2048*8*4];
+            bool filler=queued<(int)bytes && stream_write(p->stream,silence,(int)bytes);
+            queued=g3AudioPaceLevel(queued,(int)bytes,filler);
+            if(queued<0) {
+                p->window_count=0;
+                p->adjust_ns=0;
+            } else {
+#else
             if (queued<(int)bytes) {
                 static const unsigned char silence[2048*8*4];
-#if defined(GOW3_IOS) && TARGET_OS_IOS
-                /* An interruption, full queue or failed device cannot
-                   magically become the requested low-water level. */
-                if(stream_write(p->stream,silence,(int)bytes))
-                    queued=stream_queued(p->stream);
-                else {
-                    // Reset the device feedback controller while the host
-                    // output is parked; keep the guest period unchanged.
-                    p->window_count=0;
-                    p->adjust_ns=0;
-                }
-#else
                 stream_write(p->stream,silence,low-queued<(int)bytes ? low-queued : (int)bytes);
                 queued=low;
-#endif
             }
-#if defined(GOW3_IOS) && TARGET_OS_IOS
-            if (queued>0) {
 #endif
             if (!p->window_count || queued<p->window_min) p->window_min=queued;
             if (++p->window_count==32) {

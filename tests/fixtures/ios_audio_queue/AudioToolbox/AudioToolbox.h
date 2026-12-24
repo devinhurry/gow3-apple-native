@@ -14,7 +14,7 @@ typedef struct Buffer {
 typedef struct Queue *AudioQueueRef;
 typedef void (*OutputCallback)(void *,AudioQueueRef,AudioQueueBufferRef);
 enum { kAudioFormatLinearPCM,kAudioFormatFlagIsPacked=1,kAudioFormatFlagIsFloat=2,kAudioFormatFlagIsSignedInteger=4,
-       kAudioQueueProperty_IsRunning=5 };
+       kAudioQueueProperty_IsRunning=5,kAudioQueueErr_QueueInvalidated=-66671 };
 OSStatus AudioQueueNewOutput(const AudioStreamBasicDescription *,OutputCallback,void *,void *,void *,UInt32,AudioQueueRef *);
 OSStatus AudioQueueAllocateBuffer(AudioQueueRef,UInt32,AudioQueueBufferRef *);
 OSStatus AudioQueueDispose(AudioQueueRef,int);

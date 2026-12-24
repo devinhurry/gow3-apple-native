@@ -19,6 +19,8 @@ struct Queue {
 static struct Queue *last;
 static unsigned creates,disposes,starts;
 static bool allowCreate=true;
+static bool invalidatedDispose, invalidatedEnqueue;
+static struct Queue *zombie;
 static G3MobileState scene={.active=true,.generation=1};
 G3MobileState g3_mobile_state(void) {return scene;}
 void g3_mobile_log(const char *fmt,...) {(void)fmt;}
@@ -39,6 +41,7 @@ OSStatus AudioQueueAllocateBuffer(AudioQueueRef q,UInt32 bytes,AudioQueueBufferR
 OSStatus AudioQueueDispose(AudioQueueRef q,int immediate) {
     assert(immediate);
     ++disposes;
+    if(invalidatedDispose) { zombie=q; if(last==q) last=NULL; return kAudioQueueErr_QueueInvalidated; }
     // Simulate the old callback completing while synchronous disposal drains.
     for(unsigned i=0;i<q->pending;i++) q->callback(q->ctx,q,q->ready[i]);
     for(unsigned i=0;i<q->count;i++){free(q->buffers[i]->mAudioData);free(q->buffers[i]);}
@@ -48,6 +51,7 @@ OSStatus AudioQueueDispose(AudioQueueRef q,int immediate) {
 }
 OSStatus AudioQueueEnqueueBuffer(AudioQueueRef q,AudioQueueBufferRef b,UInt32 a,void *p) {
     (void)a;(void)p;
+    if(invalidatedEnqueue) return kAudioQueueErr_QueueInvalidated;
     assert(q->pending<SLOTS);
     for(UInt32 i=0;i<b->mAudioDataByteSize;i++) assert(((const unsigned char *)b->mAudioData)[i]==0);
     q->ready[q->pending++]=b;
@@ -70,19 +74,42 @@ int main(void) {
     g3_audio_set_output_ready(true);
     assert(g3_audio_write(a,silent,sizeof silent) && starts==2 && disposes==1);
     assert(g3_audio_queued(a)==sizeof silent);
-    // Next checks see no returned buffers despite a running device.
+    // No callbacks despite a running device: watchdog sets a backoff.
     tick=100000000;assert(g3_audio_write(a,silent,sizeof silent));
     tick=500000000;assert(g3_audio_write(a,silent,sizeof silent));
-    tick=1700000000;assert(!g3_audio_write(a,silent,sizeof silent) && a->startFailed);
-    tick=2800000000;assert(g3_audio_write(a,silent,sizeof silent) && starts==3 && disposes==2);
+    tick=1700000000;assert(!g3_audio_write(a,silent,sizeof silent) && a->watchdogFailed);
+    // Callback raced the retry. A healthy queue must survive, not be rebuilt.
+    AudioQueueBufferRef done=last->ready[--last->pending];
+    last->callback(last->ctx,last,done);
+    tick=2800000000;assert(g3_audio_write(a,silent,sizeof silent) && starts==2 && disposes==1);
+    assert(!a->startFailed);
+    // Media reset parks output even if synchronous disposal returns
+    // QueueInvalidated. A late callback only touches the old context.
+    void *oldContext=last->ctx;
+    invalidatedDispose=true;
+    g3_audio_set_output_ready(false);
+    assert(!g3_audio_write(a,silent,sizeof silent) && !a->device && zombie);
+    invalidatedDispose=false;
+    g3_audio_set_output_ready(true);
+    assert(g3_audio_write(a,silent,sizeof silent) && last->ctx!=oldContext);
+    zombie->callback(zombie->ctx,zombie,zombie->ready[--zombie->pending]);
     assert(g3_audio_queued(a)==sizeof silent);
+    assert(!AudioQueueDispose(zombie,true)); // mock drops the old buffers afterwards
+    zombie=NULL;
+    // QueueInvalidated cannot trap us attempting to reuse a stale handle.
+    invalidatedDispose=invalidatedEnqueue=true;
+    tick=2900000000;assert(!g3_audio_write(a,silent,sizeof silent) && !a->device && zombie);
+    invalidatedDispose=invalidatedEnqueue=false;
+    tick=5100000000;assert(g3_audio_write(a,silent,sizeof silent) && last->ctx!=zombie->ctx);
+    assert(!AudioQueueDispose(zombie,true));
+    // Temporary route failure uses a slow half-open even without a UI re-entry.
     g3_audio_set_output_ready(false);g3_audio_set_output_ready(true);allowCreate=false;
-    tick=4000000000;assert(!g3_audio_write(a,silent,sizeof silent));
-    tick=5100000000;assert(!g3_audio_write(a,silent,sizeof silent));
-    tick=6200000000;assert(!g3_audio_write(a,silent,sizeof silent));
+    tick=6000000000;assert(!g3_audio_write(a,silent,sizeof silent));
+    tick=7100000000;assert(!g3_audio_write(a,silent,sizeof silent));
+    tick=8200000000;assert(!g3_audio_write(a,silent,sizeof silent));
     const unsigned attempts=creates;
     tick=9000000000;assert(!g3_audio_write(a,silent,sizeof silent) && creates==attempts);
-    g3_audio_set_output_ready(false);g3_audio_set_output_ready(true);allowCreate=true;
-    assert(g3_audio_write(a,silent,sizeof silent) && creates==attempts+1);
+    allowCreate=true;
+    tick=39000000000;assert(g3_audio_write(a,silent,sizeof silent) && creates==attempts+1);
     g3_audio_close(a);
 }

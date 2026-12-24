@@ -113,7 +113,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     MTKView *_art;
     UIStackView *_stack;
     UILabel *_status, *_info, *_rom, *_shaders, *_cpu;
-    UIButton *_choose, *_switchView;
+    UIButton *_choose, *_switchView, *_audioResume;
     NSMutableDictionary<NSString *, NSURL *> *_files;
     NSDictionary *_pins;
     NSString *_romName;
@@ -149,6 +149,20 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _romName = [_pins[@"part"] boolValue] ? @"rom-part.img" : @"romfs.img";
 #endif
     _screen = [G3Screen new];
+    UIButtonConfiguration *audioResumeStyle=UIButtonConfiguration.tintedButtonConfiguration;
+    audioResumeStyle.title=@"恢复声音";
+    _audioResume=[UIButton buttonWithConfiguration:audioResumeStyle primaryAction:
+                  [UIAction actionWithHandler:^(__kindof UIAction *action){ (void)action; g3AudioUserResume(); }]];
+    _audioResume.translatesAutoresizingMaskIntoConstraints=NO;
+    _audioResume.hidden=YES;
+    [self.view addSubview:_audioResume];
+    [NSLayoutConstraint activateConstraints:@[
+        [_audioResume.centerXAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerXAnchor],
+        [_audioResume.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
+        [_audioResume.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+    ]];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(syncAudioResume:)
+                                             name:G3AudioResumeChanged object:nil];
     _art = [[MTKView alloc] initWithFrame:CGRectZero device:_screen.device];
     _art.enableSetNeedsDisplay = YES;
     _art.paused = YES;
@@ -339,6 +353,12 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         [_art setNeedsDisplay]; // Resume even if no new frame callback has arrived yet.
         if (!self.presentedViewController) [self check];
     }
+}
+
+- (void)syncAudioResume:(NSNotification *)note {
+    (void)note;
+    _audioResume.hidden=!g3AudioResumeVisible();
+    if(!_audioResume.hidden) [self.view bringSubviewToFront:_audioResume];
 }
 
 - (void)flushPipelineArchive { [_screen flushPipelineArchive]; }

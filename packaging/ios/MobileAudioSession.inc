@@ -7,11 +7,19 @@
 
 static G3AudioIntent g3AudioIntent;
 static BOOL g3AudioSessionOwned;
+static NSString *const G3AudioResumeChanged=@"G3AudioResumeChanged";
+static void g3AudioPublishResume(void) {
+    [NSNotificationCenter.defaultCenter postNotificationName:G3AudioResumeChanged object:nil];
+}
+static BOOL g3AudioResumeVisible(void) { return g3AudioCanResume(g3AudioIntent); }
+
 static void g3ApplyAudioSession(unsigned attempt) {
     if(!g3AudioWantsOutput(g3AudioIntent)) {
         g3_audio_set_output_ready(false);
+        g3AudioPublishResume();
         return;
     }
+    g3AudioPublishResume();
     AVAudioSession *session=AVAudioSession.sharedInstance;
     NSError *error=nil;
     BOOL category=[session setCategory:AVAudioSessionCategoryPlayback error:&error];
@@ -33,11 +41,29 @@ static void g3ApplyAudioSession(unsigned attempt) {
         return;
     }
     g3_mobile_log("audio-session-activation-error code=%ld retry=%u",(long)error.code,attempt);
-    if(attempt>=3) return;
+    // Three short retries, then half-open at most twice a minute. Any
+    // interruption/hold/scene change cancels an older scheduled attempt.
     uint64_t revision=g3AudioIntent.revision;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(NSEC_PER_SEC/2)<<attempt),dispatch_get_main_queue(),^{
-        if(revision==g3AudioIntent.revision) g3ApplyAudioSession(attempt+1);
+    uint64_t delay=attempt<3 ? ((NSEC_PER_SEC/2)<<attempt) : 30*NSEC_PER_SEC;
+    unsigned next=attempt<3 ? attempt+1 : attempt;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay),dispatch_get_main_queue(),^{
+        if(revision==g3AudioIntent.revision && g3AudioWantsOutput(g3AudioIntent)) g3ApplyAudioSession(next);
     });
+}
+static BOOL g3BuiltInAudioRoute(AVAudioSessionRouteDescription *route) {
+    for(AVAudioSessionPortDescription *port in route.outputs)
+        if([port.portType isEqualToString:AVAudioSessionPortBuiltInSpeaker] ||
+           [port.portType isEqualToString:AVAudioSessionPortBuiltInReceiver]) return YES;
+    return NO;
+}
+static BOOL g3ExternalAudioRoute(AVAudioSessionRouteDescription *route) {
+    for(AVAudioSessionPortDescription *port in route.outputs)
+        if(![port.portType isEqualToString:AVAudioSessionPortBuiltInSpeaker] &&
+           ![port.portType isEqualToString:AVAudioSessionPortBuiltInReceiver]) return YES;
+    return NO;
+}
+static void g3AudioUserResume(void) {
+    if(g3AudioResumeExplicit(&g3AudioIntent)) g3ApplyAudioSession(0);
 }
 static void g3AudioSessionWatch(void) {
     static dispatch_once_t once;
@@ -63,11 +89,15 @@ static void g3AudioSessionWatch(void) {
             g3AudioSessionOwned=NO;
             ++g3AudioIntent.revision;
             g3_audio_set_output_ready(false);
+            g3AudioPublishResume();
         }];
         [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:nil queue:main usingBlock:^(NSNotification *n){
             (void)n;
             if(g3AudioIntent.playing) g3_mobile_log("audio-media-services-reset");
             g3AudioIntent.mediaLost=false;
+            // Apple treats a media-server reset as a fresh setup. Do not
+            // restart the user's playback until a new explicit Resume/Play.
+            (void)g3AudioHold(&g3AudioIntent);
             ++g3AudioIntent.revision;
             g3_audio_set_output_ready(false);
             g3ApplyAudioSession(0);
@@ -75,10 +105,18 @@ static void g3AudioSessionWatch(void) {
         [center addObserverForName:AVAudioSessionRouteChangeNotification object:nil queue:main usingBlock:^(NSNotification *n){
             if(!g3AudioIntent.playing) return;
             AVAudioSession *s=AVAudioSession.sharedInstance;
+            AVAudioSessionRouteDescription *previous=n.userInfo[AVAudioSessionRouteChangePreviousRouteKey];
+            NSUInteger reason=[n.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
+            if(reason==AVAudioSessionRouteChangeReasonOldDeviceUnavailable &&
+               (!previous || g3ExternalAudioRoute(previous)) && g3BuiltInAudioRoute(s.currentRoute) &&
+               g3AudioHold(&g3AudioIntent)) {
+                g3ApplyAudioSession(0);
+                g3_mobile_log("audio-route-held-private-device-disconnected");
+            }
             g3_mobile_log("audio-route-changed reason=%lu sampleRate=%.0f ioMs=%.2f outputs=%lu",
-                (unsigned long)[n.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue],
-                s.sampleRate,s.IOBufferDuration*1000,(unsigned long)s.currentRoute.outputs.count);
-            // Observe only. We never choose a speaker, Bluetooth route or volume.
+                (unsigned long)reason,s.sampleRate,s.IOBufferDuration*1000,(unsigned long)s.currentRoute.outputs.count);
+            // Never force a route or unpark to the speaker. Recoverable route
+            // churn without a private-output loss uses the paced half-open.
         }];
     });
 }
