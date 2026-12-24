@@ -103,6 +103,23 @@ class MobileRunLog(unittest.TestCase):
                     self.assertNotIn("/private/", alert_log)
                 finally:
                     blocked.terminate()
+            with subprocess.Popen([binary, docs, "indexed-depth-alert"]) as blocked:
+                try:
+                    deadline = time.monotonic() + 3
+                    detail = "indexed-depth: reason=color-depth-samples draw=960x540"
+                    depth_alert_log = ""
+                    while time.monotonic() < deadline:
+                        depth_alert_log = active.read_text()
+                        if detail in depth_alert_log:
+                            break
+                        time.sleep(0.01)
+                    self.assertIsNone(blocked.poll())
+                    self.assertIn(detail, depth_alert_log)
+                    self.assertIn("depth=960x540/2x format=260 color=960x540/1x format=80 owner=valid", depth_alert_log)
+                    self.assertNotIn("/private/", depth_alert_log)
+                    self.assertEqual(previous.read_text(), alert_log)
+                finally:
+                    blocked.terminate()
             unknown = subprocess.run([binary, docs, "unknown-alert"], capture_output=True, timeout=10)
             self.assertEqual(unknown.returncode, 0, unknown.stderr)
             unknown_log = active.read_text()
@@ -111,7 +128,7 @@ class MobileRunLog(unittest.TestCase):
             self.assertIn("fragment: 00000000000000ff (unclassified)", unknown_log)
             self.assertIn("game-alert stage=game-runtime reason=unclassified recoverable=0", unknown_log)
             self.assertNotIn("/private/", unknown_log)
-            self.assertEqual(previous.read_text(), alert_log)
+            self.assertEqual(previous.read_text(), depth_alert_log)
             failed = subprocess.run([binary, docs, "fatal"], capture_output=True, timeout=10)
             self.assertEqual(failed.returncode, -signal.SIGABRT, failed.stderr)
             last = active.read_text()

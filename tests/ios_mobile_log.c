@@ -42,6 +42,19 @@ int main(int argc,char **argv) {
         // The parent verifies the persisted entry before this process exits.
         for (;;) pause();
     }
+    if (!strcmp(argv[2],"indexed-depth-alert")) {
+        assert(g3_mobile_log_capture_stdio());
+        assert(!setenv("G3_METAL_STATS","0",1));
+        g3_render_shader_reset();
+        G3DepthAttachmentInfo info={{960,540,2,260},{960,540,1,80},960,540,true,true};
+        g3_render_depth_attachment_failure(G3DepthAttachmentSampleCount,0x16e114da5547ec23ULL,
+                                          0x16e114da9da4908fULL,828,&info);
+        G3MobileGameAlert alert=g3_mobile_log_game_alert("Metal 4 indexed triangles","/private/rom",false);
+        assert(!strcmp(alert.reason,"Metal 4 indexed triangles"));
+        assert(strstr(alert.shader,"indexed-depth: reason=color-depth-samples"));
+        assert(strstr(alert.shader,"vs=16e114da5547ec23 ps=16e114da9da4908f"));
+        for (;;) pause();
+    }
     if (!strcmp(argv[2],"unknown-alert")) {
         g3_render_shader_reset();
         g3_render_shader_failure(false,42,"layout-rejected","reflection-layout-rejected");
