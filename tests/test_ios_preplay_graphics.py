@@ -82,6 +82,38 @@ int main(void) {
     assert(admitted>=718 && admitted<=722);
     assert(!g3Link30Observe(&variable,NAN,0) && !g3Link30Observe(&variable,-1,0));
     assert(!g3Link30Observe(&variable,t-.01,1./30));
+    // Model independent game publications between callbacks and immediate
+    // async acquisition completion there. The old tick-only pull halves the
+    // fallback cadence at 30, even though its virtual phase is correct.
+    for (unsigned r=0;r<sizeof rates/sizeof rates[0];r++) {
+        const unsigned hz=rates[r];
+        for (unsigned fixed=0;fixed<=1;fixed++) {
+            G3Link30Phase phase={0};
+            bool ready=false;
+            uint64_t serial=0;
+            unsigned submits=0,requests=0;
+            for (unsigned i=0;i<hz*12;i++) {
+                const bool active=i<hz*10;
+                if (active) ++serial; // guest publishes between display ticks
+                if (fixed && active && !ready && g3Link30Pending(phase,serial)) {
+                    ready=true; ++requests; // dispatched by publishing UI notification
+                }
+                double tick=5+i/(double)hz;
+                assert(g3Link30Observe(&phase,tick,1./hz));
+                if (!active) { ready=false; continue; }
+                if (ready && g3Link30Due(phase,tick)) {
+                    ready=false;
+                    // Model a single rejected lifecycle submission.
+                    if (i!=hz*3) { g3Link30Admit(&phase,serial,tick); ++submits; }
+                    else assert(g3Link30Pending(phase,serial));
+                } else if (!fixed && !ready && g3Link30Pending(phase,serial)) {
+                    ready=true; ++requests; // old code only reacts at next display tick
+                }
+            }
+            if (fixed) assert(submits>=298 && submits<=301 && requests<=submits+2);
+            else if (hz==30) assert(submits<=150);
+        }
+    }
     G3Link30Targets w={0};
     assert(!g3Link30TargetNote(&w,NAN) && !g3Link30TargetNote(&w,0));
     for(unsigned i=0;i<120;i++) {
@@ -125,6 +157,11 @@ int main(void) {
         self.assertIn("state.generation==driver.generation",acquire)
         self.assertIn("CGSizeEqualToSize(requested,current.drawableSize)",acquire)
         self.assertIn("!_host30 && g3LayerLeased",driver)
+        notifier=driver.split("- (void)requestMobilePresentation:",1)[1].split("- (void)host30Tick:",1)[0]
+        self.assertIn("[self prefetchHost30:_host30]",notifier)
+        self.assertIn("if (owner) [owner prefetchHost30:owner->_host30]",driver)
+        self.assertIn("return source ? accepted : submitted",screen)
+        self.assertIn("if (accepted) *accepted=committed",screen)
         self.assertNotIn("g3PrePlayPresentDelay",draw)
         self.assertIn("scene.generation",draw)
         self.assertIn(".width=1280,.height=720",screen)

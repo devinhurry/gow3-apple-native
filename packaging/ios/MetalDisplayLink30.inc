@@ -22,6 +22,16 @@
     }
 }
 
+// Called for new content, slot retirement and after consuming a staged drawable.
+// Start asynchronously only for genuinely pending content; never under the ring lock.
+- (void)prefetchHost30:(G3MetalDisplay30 *)driver {
+    if (driver!=_host30 || !driver.fallback || driver.fallbackDrawable ||
+        _host30InFlight>=G3Link30MaxInFlight) return;
+    const G3MobileState scene=g3_mobile_state();
+    if (driver.generation==scene.generation && [self wantsHost30:driver.view scene:scene] &&
+        [self host30Pending]) [driver acquireFallbackDrawable];
+}
+
 - (void)armHost30Watch:(G3MetalDisplay30 *)driver {
     if (driver.watchdog || !driver.metal || ![self host30Pending]) return;
     driver.watchdog=YES;
@@ -39,6 +49,7 @@
         ![self wantsHost30:driver.view scene:scene] || ![self host30Pending]) return;
     if (g3NxNow()-driver.lastUsable>=800*NSEC_PER_MSEC) {
         [driver startFallback];
+        [self prefetchHost30:driver];
         driver.targets=(G3Link30Targets){0};
         // Retain the previous target validation: transitions must not
         // submit two copies into one physical display period.
@@ -65,6 +76,7 @@
     }
     if (retained) g3Link30Invalidate(&_host30Phase);
     [self armHost30Watch:_host30];
+    [self prefetchHost30:_host30];
 }
 
 - (void)host30Tick:(G3MetalDisplay30 *)driver drawable:(id<CAMetalDrawable>)drawable target:(CFTimeInterval)target interval:(CFTimeInterval)interval {
@@ -90,7 +102,7 @@
         drawable.texture.height==(NSUInteger)size.height && isfinite(target) && target>0) driver.lastUsable=g3NxNow();
     if (!g3Link30Observe(&_host30Phase,target,interval)) return;
     if (![self host30Pending]) { driver.fallbackDrawable=nil; return; }
-    if (!drawable && driver.fallback && _host30InFlight<G3Link30MaxInFlight) [driver acquireFallbackDrawable];
+    if (!drawable) [self prefetchHost30:driver];
     if (!g3Link30Due(_host30Phase,target)) {
         if (_pacing) [self pacingEvent:G3PaceCap scene:scene.generation];
         return;
@@ -113,7 +125,9 @@
             dispatch_async(dispatch_get_main_queue(),^{
                 G3Screen *owner=weak;
                 if (owner && owner->_host30InFlight) --owner->_host30InFlight;
+                if (owner) [owner prefetchHost30:owner->_host30];
             });
         }]) g3Link30Admit(&_host30Phase,picture,target);
     }
+    [self prefetchHost30:driver];
 }

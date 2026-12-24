@@ -232,7 +232,7 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
 - (void)acquireFallbackDrawable {
     CAMetalLayer *layer=_layer;
     MTKView *view=_view;
-    if (!_fallback || !layer || !view || g3LayerLeased(layer) ||
+    if (!_fallback || _fallbackDrawable || !layer || !view || g3LayerLeased(layer) ||
         CACurrentMediaTime()<_fallbackRetryAt) return;
     NSObject *lease=[NSObject new];
     objc_setAssociatedObject(layer,&g3DrawableLeaseKey,lease,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2542,15 +2542,15 @@ static int dmaGuest(void *context,G3Dma transfer) {
     completion:(void (^)(NSError *))completion error:(NSError **)error {
     if (_displayRing && self.showVideo) {
         @synchronized(_displayRing) {
-            return [self renderSource:_displayRing.current target:target drawable:drawable completion:completion retire:nil error:error];
+            return [self renderSource:_displayRing.current target:target drawable:drawable completion:completion retire:nil accepted:NULL error:error];
         }
     }
     id<MTLTexture> source = self.showVideo ? _video : _texture;
-    return [self renderSource:source target:target drawable:drawable completion:completion retire:nil error:error];
+    return [self renderSource:source target:target drawable:drawable completion:completion retire:nil accepted:NULL error:error];
 }
 
 - (BOOL)renderSource:(id<MTLTexture>)source target:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
-    completion:(void (^)(NSError *))completion retire:(void (^)(void))retire error:(NSError **)error {
+    completion:(void (^)(NSError *))completion retire:(void (^)(void))retire accepted:(BOOL *)accepted error:(NSError **)error {
     if (!_pipeline || !source || !target.width || !target.height) return NO;
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     // The render: caller holds the ring monitor while selecting and encoding.
@@ -2674,6 +2674,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
         }
     });
     // Scene inactive: drop this drawable without waiting or signaling.
+    if (accepted) *accepted=committed;
     if (!committed && retire) retire();
     return committed || drawable!=nil;
 }
@@ -2762,13 +2763,14 @@ static int dmaGuest(void *context,G3Dma transfer) {
         if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(!error); });
     };
     NSError *error = nil;
+    BOOL accepted=NO;
     const BOOL submitted=source ?
-        [self renderSource:source target:drawable.texture drawable:drawable completion:finish retire:retire error:&error] :
+        [self renderSource:source target:drawable.texture drawable:drawable completion:finish retire:retire accepted:&accepted error:&error] :
         [self render:drawable.texture drawable:drawable completion:finish error:&error];
     if (!submitted) {
         if (retire) retire(); // failure before a queue feedback handler owns the slot
         finish(error ?: [NSError errorWithDomain:@"GOW3.Metal4" code:1 userInfo:nil]);
     }
-    return submitted;
+    return source ? accepted : submitted;
 }
 @end
