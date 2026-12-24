@@ -27,7 +27,8 @@ class LauncherWiring(unittest.TestCase):
         self.assertIn("shortShaderFingerprint(_pins",app)
         self.assertNotIn("G3GraphicsImageSHA256",app)
         launch=(IOS/"Volumes.m").read_text().split("NSDictionary *G3ReadVolumes",1)[1]
-        self.assertIn("pairCandidate(gpu,pins,trust,&seed)",launch)
+        self.assertIn("pairCandidate(gpu,pins,trust,bundled ? NULL : &seed)",launch)
+        self.assertIn("G3ReadVolumesWithBundle",app)
 
     def test_alias_reuses_inode_and_never_overwrites_existing(self):
         from play import graphics_filename_alias
@@ -113,6 +114,56 @@ class VolumeDiscovery(unittest.TestCase):
                             "-I",str(tn/"core/resources"),str(ROOT/"tests/ios_graphics_members.m"),
                             str(IOS/"Volumes.m"),str(IOS/"Blocks.c"),"-framework","Foundation","-lcompression","-lz","-o",str(exe)],check=True)
             subprocess.run([exe,info,game,good,*variants,corrupt,variants[0]],check=True)
+
+    def test_app_seed_and_explicit_migrated_external_graphics(self):
+        from graphics_integrity import runtime_pins
+        from shader_image import resources
+        import json
+        tn=Path(os.environ["GOW3_TOUCHNX"])
+        dm_entries=resources(tn).dm_entries
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            entries={
+               "graphics/fingerprint.txt":b"5"*64+b"\n",
+               "graphics/native.plist":b"native-mock",
+               "graphics/guest.metallib":b"guest-mock",
+               "graphics/display.metallib":b"display-mock",
+               "graphics/AssetIndex/programs.tsv":b"programs-mock",
+               "graphics/ShaderCatalog/0102_0.recipe":b"recipe-mock",
+               "graphics/guest.json":json.dumps(dict(metal="4.0",minimum_os="26.0",target="iphoneos",
+                                                   title="CUSA01740",programs=[{"function":"g3_0102_0"}])).encode(),
+            }
+            files=[]
+            for idx,(name,data) in enumerate(entries.items()):
+                path=d/str(idx); path.write_bytes(data); files.append((name,path))
+            game=d/"game.img"; pack_image(tn,game,d/"rom",[("romfs/EXEC/WAD/PS4_LE/SHELL.WAD",files[-1][1])])
+            canonical=d/"seedless.img"; pack_image(tn,canonical,d/"canonical",files)
+            obsolete=d/"old.tsv"; obsolete.write_bytes(b"old-external-seed")
+            compatible=d/"legacy.img"
+            pack_image(tn,compatible,d/"legacy",files+[("graphics/pso_manifest.tsv",obsolete)])
+            other=d/"other.img"
+            # Same prefilter identity and layout. Altering bytes in the old
+            # external leaf cannot land in the signed overlay or pass mounts.
+            other.write_bytes(compatible.read_bytes().replace(b"old-external-seed",b"bad-external-seed",1))
+            self.assertEqual(pin(compatible),pin(other))
+            info=d/"Pair.plist"
+            sha=lambda data:hashlib.sha256(data).digest()
+            shader="1"*64; seed=("# GOW3-PSO-SEED-1\t"+shader+"\n").encode()
+            shared=d/"Game"; shared.mkdir(); (shared/"pso_manifest.tsv").write_bytes(seed)
+            bad=d/"corrupt"; bad.mkdir(); (bad/"pso_manifest.tsv").write_bytes(seed[:-1]+b"x")
+            pins=dict(play=True,shaders=pin(canonical),seed_fingerprint="5"*64,shader_id=shader,
+                shader_image_sha256=sha(canonical.read_bytes()),graphics_integrity=runtime_pins(dm_entries(canonical)),
+                bundled_pso=dict(version=1,bytes=len(seed),sha256=sha(seed)),
+                legacy_graphics=dict(shaders=pin(compatible),shader_image_sha256=sha(compatible.read_bytes()),
+                                     seed=sha(obsolete.read_bytes())))
+            for key,path in dict(native="native.plist",library="guest.metallib",display="display.metallib",
+                    programs="AssetIndex/programs.tsv",meta="guest.json").items(): pins[key]=sha(entries["graphics/"+path])
+            info.write_bytes(plistlib.dumps(pins))
+            exe=d/"bundle-check"
+            subprocess.run(["xcrun","clang","-Wno-deprecated-declarations","-fobjc-arc","-I",str(IOS),
+                            "-I",str(tn/"core/resources"),str(ROOT/"tests/ios_bundled_pso.m"),
+                            str(IOS/"Volumes.m"),str(IOS/"Blocks.c"),"-framework","Foundation","-lcompression","-lz","-o",str(exe)],check=True)
+            subprocess.run([exe,info,game,canonical,compatible,other,shared,bad],check=True)
 
     def test_trusted_prebake_copies_reject_offset_and_payload_tampering(self):
         with tempfile.TemporaryDirectory() as tmp:

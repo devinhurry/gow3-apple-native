@@ -189,13 +189,14 @@ def main():
     parser.add_argument("--play", metavar="DEPS", type=Path,
                         help="Use native Metal 4 and the codecs prepared by play_deps.py")
     parser.add_argument("--shaders", type=Path,
-                        help="Reuse a combined Play shaders.img as-is, independently of the ROM directory")
+                        help="Reuse a combined Play shaders.img independently of the ROM directory")
+    parser.add_argument("--legacy-shaders",type=Path,help="Accept this exact previously released seeded image too")
     parser.add_argument("--frames", type=int, default=1200, help="Bound the --play --host run by output count")
     add_bundle_suffix(parser)
     args = parser.parse_args()
     root, app, tn, source = (p.resolve() for p in (args.root, args.app, args.touchnx, args.input))
-    if args.shaders and not args.play:
-        parser.error("--shaders requires --play")
+    if (args.shaders or args.legacy_shaders) and not args.play:
+        parser.error("--shaders and --legacy-shaders require --play")
     ready = args.shaders.resolve() if args.shaders else None
     rom, shaders = source / "rom-part.img", ready or source / "shaders.img"
     if args.jobs < 1 or not rom.is_file() or not shaders.is_file():
@@ -229,12 +230,16 @@ def main():
     release.mkdir(exist_ok=True)
     pins = build_app(resources, profile, work, tn, game, release, args.jobs,
                      part=rom, preview=not (args.extended or play_deps), play_deps=play_deps,
-                     bundle_suffix=args.bundle_suffix, play_shaders=ready)
+                     bundle_suffix=args.bundle_suffix,play_shaders=ready,play_legacy_shaders=args.legacy_shaders)
     checks = work / ("play-checks" if play_deps else "checks")
     checks.mkdir(exist_ok=True)
     ipa = release / ipa_name(bundle_suffix=args.bundle_suffix)
     if play_deps:
-        shaders = release / "shaders.img"
+        # If migration preserved an in-place old input, verify the canonical
+        # output selected by the new Pair, not that preserved historical file.
+        shaders=next((path for path in (release/"shaders.img",release/"shaders-seedless.img")
+                      if path.is_file() and pin(path)==pins["shaders"]),None)
+        if shaders is None: raise ValueError("Cannot locate the new paired external graphics")
     bundle, programs, _ = verify_app(ipa, shaders, profile, pins, checks, bundle_suffix=args.bundle_suffix)
     print(f"Verified iOS 26 ARM64, {pins['functions']} functions, Metal 4, {len(programs)} shaders", flush=True)
     if args.host:

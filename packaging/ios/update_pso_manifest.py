@@ -28,6 +28,9 @@ def update(touchnx, image, pair, base, captures, output=None):
     pins = plistlib.loads(pair.read_bytes())
     if not isinstance(pins, dict) or pins.get("play") is not True:
         raise ValueError("use an actual Play Game/Pair.plist receipt")
+    if "bundled_pso" in pins:
+        from shader_package import graphics_pins_for_inspection
+        pins=graphics_pins_for_inspection(pins,image)
     native = shader_image.native_payload(shader_image.read_native(touchnx, image, pins))
     sid = pins["shader_id"]
     guest = shader_image.resources(touchnx).dm_entries(image)["graphics/guest.metallib"]

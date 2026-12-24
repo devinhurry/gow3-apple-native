@@ -95,6 +95,41 @@ NSData *G3GraphicsImageSHA256(NSURL *url) {
     return hash;
 }
 
+static BOOL exactHeader(romfs_img *gpu,NSDictionary *shader) {
+    if (![shader isKindOfClass:NSDictionary.class] || ![shader[@"bytes"] isKindOfClass:NSNumber.class] ||
+        ![shader[@"index"] isKindOfClass:NSData.class] || [shader[@"index"] length]!=32) return NO;
+    struct stat st;
+    return fstat(gpu->fd,&st)==0 && st.st_size==[shader[@"bytes"] longLongValue] &&
+        [digest([NSData dataWithBytesNoCopy:gpu->e length:gpu->index_size freeWhenDone:NO]) isEqual:shader[@"index"]];
+}
+
+// A legacy alias is an exact, independently generated signed set of image
+// pins. Never accept a look-alike color bank or reinterpret the short label.
+static NSDictionary *legacyGraphics(NSDictionary *pins) {
+    if (!pins[@"bundled_pso"]) return nil;
+    id old=pins[@"legacy_graphics"];
+    if (![old isKindOfClass:NSDictionary.class] || [old count]!=3 ||
+        ![old[@"shaders"] isKindOfClass:NSDictionary.class] ||
+        ![old[@"shader_image_sha256"] isKindOfClass:NSData.class] || [old[@"shader_image_sha256"] length]!=32 ||
+        ![old[@"seed"] isKindOfClass:NSData.class] || [old[@"seed"] length]!=32) return nil;
+    return old;
+}
+
+static NSDictionary *pinsForGraphics(romfs_img *gpu,NSDictionary *pins) {
+    if (exactHeader(gpu,pins[@"shaders"])) return pins;
+    NSDictionary *old=legacyGraphics(pins);
+    if (!old || !exactHeader(gpu,old[@"shaders"])) return nil;
+    id trust=pins[@"graphics_integrity"];
+    if (![trust isKindOfClass:NSDictionary.class] || ![trust[@"seed"] isEqual:[NSData data]]) return nil;
+    NSMutableDictionary *legacy=[pins mutableCopy];
+    NSMutableDictionary *legacyTrust=[trust mutableCopy];
+    legacyTrust[@"seed"]=old[@"seed"];
+    legacy[@"graphics_integrity"]=legacyTrust;
+    legacy[@"shaders"]=old[@"shaders"];
+    legacy[@"shader_image_sha256"]=old[@"shader_image_sha256"];
+    return legacy;
+}
+
 G3VolumeKind G3ProbeVolume(NSURL *url, NSDictionary *pins) {
     if(!url.isFileURL) return G3VolumeUnknown;
     romfs_img *image=mountImage(url,nil,YES);
@@ -108,12 +143,7 @@ G3VolumeKind G3ProbeVolume(NSURL *url, NSDictionary *pins) {
     G3VolumeKind kind=G3VolumeUnknown;
     if(graphics && !game) {
         kind=G3VolumeGraphics;
-        NSDictionary *shader=pins[@"shaders"];
-        struct stat st;
-        if([shader isKindOfClass:NSDictionary.class] && fstat(image->fd,&st)==0 &&
-           st.st_size==[shader[@"bytes"] longLongValue] &&
-           [fingerprint(image) isEqual:pins[@"seed_fingerprint"]] &&
-           [digest([NSData dataWithBytesNoCopy:image->e length:image->index_size freeWhenDone:NO]) isEqual:shader[@"index"]])
+        if (pinsForGraphics(image,pins) && [fingerprint(image) isEqual:pins[@"seed_fingerprint"]])
             kind=G3VolumeMatchingGraphics;
     } else if(game && !graphics) {
         kind=G3VolumeGame;
@@ -168,11 +198,34 @@ static NSData *legacyPrebakeIndex(romfs_img *gpu,const img_ent *entry) {
 }
 
 BOOL G3VerifyGraphicsCandidate(NSURL *url,NSDictionary *pins) {
-    romfs_img *gpu=mountImage(url,pins[@"shaders"],NO);
+    romfs_img *gpu=mountImage(url,nil,YES);
     if(!gpu)return NO;
-    BOOL ok=pairCandidate(gpu,pins,integrity(pins),NULL);
+    NSDictionary *matched=pinsForGraphics(gpu,pins);
+    BOOL ok=matched && pairCandidate(gpu,matched,integrity(matched),NULL);
     romfs_image_close(gpu);
     return ok;
+}
+
+static NSData *signedBundleSeed(NSURL *directory,NSDictionary *pins) {
+    id spec=pins[@"bundled_pso"];
+    NSString *shader=pins[@"shader_id"];
+    if (!directory.isFileURL || ![spec isKindOfClass:NSDictionary.class] || [spec count]!=3 ||
+        ![spec[@"version"] isEqual:@1] || ![spec[@"bytes"] isKindOfClass:NSNumber.class] ||
+        !hashField(spec[@"sha256"],NO) || ![shader isKindOfClass:NSString.class] || shader.length!=64) return nil;
+    const uint64_t size=[spec[@"bytes"] unsignedLongLongValue];
+    if (!size || size>(2ull<<20)) return nil;
+    NSURL *path=[directory URLByAppendingPathComponent:@"pso_manifest.tsv"];
+    int fd=open(path.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if (fd<0) return nil;
+    struct stat st;
+    BOOL ok=fstat(fd,&st)==0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size==size;
+    NSMutableData *data=ok ? [NSMutableData dataWithLength:(NSUInteger)size] : nil;
+    if (ok) ok=romfs_image_read(fd,data.mutableBytes,(NSUInteger)size,0);
+    close(fd);
+    NSData *header=[[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",shader]
+        dataUsingEncoding:NSASCIIStringEncoding];
+    return ok && header.length && size>=header.length && !memcmp(data.bytes,header.bytes,header.length) &&
+        [digest(data) isEqual:spec[@"sha256"]] ? data : nil;
 }
 
 // A play build accepts a replacement game volume without comparing a
@@ -241,27 +294,40 @@ static NSData *gameArt(NSURL *game, NSDictionary *pins, BOOL *part, BOOL *compac
     return art ?: [NSData data];
 }
 
-NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NSString **problem) {
+NSDictionary *G3ReadVolumesWithBundle(NSURL *game, NSURL *graphics, NSDictionary *pins,
+                                      NSURL *bundleGame, NSString **problem) {
     BOOL part=NO, compact=NO;
     unsigned movieMask=0;
     NSData *art = gameArt(game,pins,&part,&compact,&movieMask,problem);
     if (!art) return nil;
-    romfs_img *gpu = mountImage(graphics, pins[@"shaders"], NO);
-    if (!gpu) { *problem = @"shaders.img 不完整或与当前版本不匹配"; return nil; }
-    NSData *native=nil, *seed=nil;
+    romfs_img *gpu = mountImage(graphics,nil,YES);
+    NSDictionary *samePair=gpu ? pinsForGraphics(gpu,pins) : nil;
+    if (!samePair) {
+        if (gpu) romfs_image_close(gpu);
+        *problem=@"shaders.img 不完整或与当前版本不匹配";
+        return nil;
+    }
+    BOOL bundled=pins[@"bundled_pso"]!=nil;
+    NSData *native=nil,*seed=nil;
+    if (bundled) {
+        seed=signedBundleSeed(bundleGame,pins);
+        if (!seed) { romfs_image_close(gpu); *problem=@"应用内管线清单校验失败，请重新安装匹配的应用。"; return nil; }
+    }
+    NSData *cacheIdentity=legacyGraphics(pins)[@"shader_image_sha256"] ?: samePair[@"shader_image_sha256"];
+    pins=samePair;
     NSDictionary *trust=integrity(pins);
     struct stat before={},after={};
     if(fstat(gpu->fd,&before)!=0) { romfs_image_close(gpu); *problem=@"无法检查图形包"; return nil; }
     NSDictionary *prebake=nil;
     if ([pins[@"play"] boolValue]) {
-        if (pairCandidate(gpu,pins,trust,&seed) && (trust || pairedShaderImage(gpu,pins)))
+        if (pairCandidate(gpu,pins,trust,bundled ? NULL : &seed) && (trust || pairedShaderImage(gpu,pins)))
             native=readEntry(gpu,"graphics/native.plist",512ull<<20);
         if (!native || ![digest(native) isEqual:pins[@"native"]]) {
             romfs_image_close(gpu);
             *problem=@"shaders.img 校验失败，请选择与当前版本匹配的完整图形包";
             return nil;
         }
-        if(!trust) seed=readEntry(gpu,"graphics/pso_manifest.tsv",2ull<<20);
+        if(!trust && !bundled) seed=readEntry(gpu,"graphics/pso_manifest.tsv",2ull<<20);
         // Keep the verified descriptor, not a mutable file name. Only the
         // route table is read at launch. GCN and Metal bytes are paged in
         // together on the first compatible draw.
@@ -331,8 +397,12 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
     static const unsigned char expectedMeta[]={0xdf,0x2d,0x05,0x78,0x72,0x15,0x45,0x3a,0x4c,0x1c,0x46,0xb8,0xc6,0x10,0xb7,0x00,0x23,0x10,0x64,0xb9,0xc0,0xee,0x32,0x93,0x9c,0x60,0xef,0x53,0x74,0xaa,0xb9,0x3f};
     exactD2Bank=[pins[@"meta"] isEqual:[NSData dataWithBytes:expectedMeta length:sizeof(expectedMeta)]];
 #endif
-    return @{@"pairedShaderIdentity":native ? pins[@"shader_image_sha256"] : [NSData data],
+    return @{@"pairedShaderIdentity":native ? cacheIdentity : [NSData data],
              @"psoSeed":seed ?: [NSData data], @"psoShaderID":native ? (pins[@"shader_id"] ?: @"") : @"",
              @"prebake":prebake ?: @{}, @"native":native ?: [NSData data], @"testD2ShaderBank":@(exactD2Bank),@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
              @"programs":manifest[@"programs"], @"recipes":recipes, @"battleMovieMask":@(movieMask)};
+}
+
+NSDictionary *G3ReadVolumes(NSURL *game,NSURL *graphics,NSDictionary *pins,NSString **problem) {
+    return G3ReadVolumesWithBundle(game,graphics,pins,nil,problem);
 }

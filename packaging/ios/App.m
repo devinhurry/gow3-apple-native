@@ -749,7 +749,8 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     }
 #endif
     NSString *problem = nil;
-    NSDictionary *assets = G3ReadVolumes(rom, shaders, pins, &problem);
+    NSURL *sharedGame=[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"Game" isDirectory:YES];
+    NSDictionary *assets=G3ReadVolumesWithBundle(rom,shaders,pins,sharedGame,&problem);
     if (!assets) {
         g3_mobile_log("volume-check-failed");
 #ifdef GOW3_IOS_PLAY

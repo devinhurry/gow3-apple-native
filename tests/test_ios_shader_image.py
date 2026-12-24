@@ -66,32 +66,31 @@ class ShaderImage(unittest.TestCase):
         with self.assertRaises(ValueError):
             image.pack(self.tn, self.base, self.native, self.base)
 
-    def test_staged_seed_changes_only_the_full_paired_image_digest(self):
+    def test_bundled_seed_updates_do_not_change_the_external_image(self):
         import pso_seed
         original = image.pack(self.tn, self.base, self.native, self.output)
         seed = self.root / "pso_manifest.tsv"
         row = pso_seed.canonical("C", ["fixture-compute", ["C", [0, "known_compute"]], "C"])
         seed.write_bytes(pso_seed.encode([row], original["shader_id"]))
-        updated = self.root / "with-seed.img"
-        with patch("metal_exports.exports", return_value={"known_compute": "compute"}):
-            pins = image.pack(self.tn, self.output, None, updated, pso_manifest=seed)
-        self.assertEqual(pins["shader_id"], original["shader_id"])
-        self.assertEqual(pins["seed_fingerprint"], original["seed_fingerprint"])
-        self.assertNotEqual(pins["shader_image_sha256"], original["shader_image_sha256"])
-        manifest = self.rf.dm_entries(updated)[pso_seed.MEMBER]
-        self.assertEqual(b"".join(manifest.chunks()), seed.read_bytes())
-        with self.assertRaisesRegex(ValueError, "Pair.plist"):
-            image.read_native(self.tn, updated, original)
-
-        # A validated default table for another exact image cannot prevent a
-        # new image build or follow it; an explicitly supplied mismatch fails.
-        seed.write_bytes(pso_seed.encode([row], "2"*64))
-        other = self.root / "new-unseeded.img"
-        with patch.object(image, "SOURCE_SEED", seed):
-            new = image.pack(self.tn, self.output, None, other)
-        self.assertEqual(new, original)
-        with self.assertRaisesRegex(ValueError, "matching shader-image identity"):
-            image.pack(self.tn, self.output, None, other, pso_manifest=seed)
+        old = self.root / "old-external-seed.img"
+        entries = self.rf.dm_entries(self.output)
+        entries[pso_seed.MEMBER]=self.rf.Span(seed)
+        self.rf.pack(old, entries)
+        self.assertNotEqual(image.image_pins(self.tn, old)["shader_image_sha256"], original["shader_image_sha256"])
+        snapshot=old.read_bytes()
+        output=self.root/"purged.img"
+        self.assertEqual(play.prepare_shaders(self.root,self.tn,1,old,output,prebuilt=True),original)
+        self.assertEqual(old.read_bytes(),snapshot)
+        self.assertEqual(output.read_bytes(),self.output.read_bytes())
+        self.assertNotIn(pso_seed.MEMBER,self.rf.dm_entries(output))
+        with patch.object(image,"SOURCE_SEED",seed),patch("metal_exports.exports", return_value={"known_compute":"compute"}):
+            self.assertEqual(image.bundled_seed(self.tn,output,original["shader_id"]),seed.read_bytes())
+            seed.write_bytes(pso_seed.encode([row],"2"*64))
+            other=image.bundled_seed(self.tn,output,original["shader_id"])
+            self.assertNotEqual(other,seed.read_bytes())
+            self.assertFalse(pso_seed.parse(other,pso_seed.SEED_MAGIC,original["shader_id"]))
+            self.assertIn(original["shader_id"].encode(),other)
+        self.assertEqual(output.read_bytes(),self.output.read_bytes())
 
     def test_changed_layout_gets_new_number_and_stale_pair_fails(self):
         old = image.pack(self.tn, self.base, self.native, self.output)

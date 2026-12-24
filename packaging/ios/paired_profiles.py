@@ -30,6 +30,8 @@ def verify_profile(directory,mode):
 
 
 def verify_archive(archive,prefix,pins,*,required=False):
+    from pso_seed import bundled_archive
+    seed=bundled_archive(archive,prefix,pins)
     names=set(archive.namelist())
     if len(names)!=len(archive.namelist()):
         raise ValueError("Duplicate immutable profile member")
@@ -42,7 +44,9 @@ def verify_archive(archive,prefix,pins,*,required=False):
     for row in ROWS.values():
         anchor=prefix+row["directory"]+"/"
         wanted={anchor+n for n in NAMES}
-        if row["directory"]=="Game": wanted.add(anchor+"Pair.plist")
+        if row["directory"]=="Game":
+            wanted.add(anchor+"Pair.plist")
+            if seed: wanted.add(anchor+"pso_manifest.tsv")
         if {n for n in names if n.startswith(anchor)}!=wanted:
             raise ValueError("Unexpected or missing immutable profile file")
         _verify(lambda n:archive.open(anchor+n),row)

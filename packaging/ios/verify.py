@@ -72,8 +72,11 @@ def verify_app(ipa, gpu, profile, expected, checks, *, bundle_suffix=None):
         check_target(exe)
         if expected.get("play"):
             from shader_package import reject_embedded
+            from pso_seed import bundled_archive
             from paired_profiles import verify_archive, verify_symbols
             reject_embedded(exe, z.namelist())
+            if bundled_archive(z,prefix,expected):
+                (bundle/"pso_manifest.tsv").write_bytes(z.read(prefix+"Game/pso_manifest.tsv"))
             paired=verify_archive(z,prefix,expected,required="internal_profiles" in expected)
             verify_symbols(exe,paired)
         if not ((z.getinfo(prefix + "GOW3").external_attr >> 16) & 0o111):

@@ -42,6 +42,22 @@ class PairedPackage(unittest.TestCase):
             with z,patch.object(P,"MANIFEST",m),patch.object(P,"ROWS",rows),self.assertRaises(ValueError):
                 P.verify_archive(z,PREFIX,{"internal_profiles":m},required=True)
 
+    def test_app_seed_is_shared_by_both_profiles_and_must_match_signed_pins(self):
+        shader_id="4"*64
+        raw=("# GOW3-PSO-SEED-1\t"+shader_id+"\n").encode()
+        z,m,rows=self.sample(lambda files:files.update({"Game/pso_manifest.tsv":raw}))
+        spec={"version":1,"bytes":len(raw),"sha256":hashlib.sha256(raw).digest()}
+        pins=dict(internal_profiles=m,shader_id=shader_id,bundled_pso=spec)
+        with z,patch.object(P,"MANIFEST",m),patch.object(P,"ROWS",rows):
+            self.assertTrue(P.verify_archive(z,PREFIX,pins,required=True))
+            with self.assertRaisesRegex(ValueError,"Missing signed bundled"):
+                P.verify_archive(z,PREFIX,{"internal_profiles":m},required=True)
+            with self.assertRaisesRegex(ValueError,"differs from Pair"):
+                P.verify_archive(z,PREFIX,pins|{"bundled_pso":dict(spec,sha256=bytes(32))},required=True)
+        extra,m,rows=self.sample(lambda files:files.update({"Game/pso_manifest.tsv":raw,"Game540/pso_manifest.tsv":raw}))
+        with extra,patch.object(P,"MANIFEST",m),patch.object(P,"ROWS",rows),self.assertRaisesRegex(ValueError,"Unexpected bundled"):
+            P.verify_archive(extra,PREFIX,pins,required=True)
+
     def test_binary_profile_symbols_cannot_cross(self):
         names=b"_g3_720_bb_recomp_init\n_g3_540_bb_recomp_init\n_g3BoundInternalHeight\n_g3PairedProfileValid\n"
         with patch.object(P.subprocess,"check_output",return_value=names.decode()):

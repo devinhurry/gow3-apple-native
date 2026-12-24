@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Portable GOW3 descriptor manifest grammar (runtime: MetalPipelines.m)."""
+import hashlib
 import json
 import re
 
@@ -125,3 +126,27 @@ def encode(lines, shader_id):
     if len(data) > LIMIT:
         raise ValueError("merged manifest exceeds runtime byte limit")
     return data
+
+
+def bundled_archive(z,prefix,pins):
+    name=prefix+"Game/pso_manifest.tsv"
+    other=[n for n in z.namelist() if n.rsplit("/",1)[-1]=="pso_manifest.tsv" and n!=name]
+    if other:
+        raise ValueError("Unexpected bundled PSO seed path")
+    spec=pins.get("bundled_pso")
+    if spec is None:
+        if name in z.namelist() or "legacy_graphics" in pins:
+            raise ValueError("Missing signed bundled PSO seed pins")
+        return None
+    if (not isinstance(spec,dict) or set(spec)!={"version","bytes","sha256"} or
+        type(spec["version"]) is not int or spec["version"]!=1 or type(spec["bytes"]) is not int or
+        not 0<spec["bytes"]<=LIMIT or name not in z.namelist() or
+        z.getinfo(name).file_size!=spec["bytes"]):
+        raise ValueError("Invalid signed bundled PSO seed metadata")
+    value=z.read(name)
+    if hashlib.sha256(value).digest()!=spec["sha256"]:
+        raise ValueError("Bundled PSO seed differs from Pair.plist")
+    if value.partition(b"\n")[0]!=(SEED_MAGIC+"\t"+pins["shader_id"]).encode("ascii"):
+        raise ValueError("Bundled PSO seed lacks the exact paired shader ID")
+    result=parse(value,SEED_MAGIC,pins["shader_id"])
+    return {"sha256":hashlib.sha256(value).hexdigest(),"rows":len(result),"bytes":len(value)}

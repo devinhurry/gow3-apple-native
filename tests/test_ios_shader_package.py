@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise real iPhoneOS AIR, paired images, and rejected embedded shader data."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -217,6 +218,32 @@ class OfflineArtifactTest(unittest.TestCase):
                 })
                 with self.assertRaisesRegex(ValueError, "runtime member pins"):
                     self.inspect(ipa, self.good["image"], self.tn)
+
+    def test_bundled_manifest_is_an_exact_audited_ipa_resource(self):
+        from graphics_integrity import runtime_pins
+        from shader_image import resources
+        from pso_seed import SEED_MAGIC
+        entries=resources(self.tn).dm_entries(self.good["image"])
+        if "graphics/pso_manifest.tsv" in entries:
+            self.fail("new packer produced an external PSO manifest")
+        pair = dict(self.good["pair"], graphics_integrity=runtime_pins(entries))
+        name=PREFIX+"Game/pso_manifest.tsv"
+        seed=(SEED_MAGIC+"\t"+pair["shader_id"]+"\n").encode()
+        pair["bundled_pso"]=dict(version=1,bytes=len(seed),sha256=hashlib.sha256(seed).digest())
+        pairs={PREFIX+"Game/Pair.plist":plistlib.dumps(pair)}
+        missing=self.repack_ipa("app-seed-missing.ipa",pairs)
+        with self.assertRaisesRegex(ValueError,"bundled PSO seed"):
+            self.inspect(missing,self.good["image"],self.tn)
+        good=self.repack_ipa("app-seed-ok.ipa",pairs,[(name,seed)])
+        self.inspect(good,self.good["image"],self.tn)
+        stale=seed.replace(pair["shader_id"].encode(),b"0"*64,1)
+        corrupted=self.repack_ipa("app-seed-corrupt.ipa",pairs,[(name,stale)])
+        with self.assertRaisesRegex(ValueError,"Bundled PSO seed"):
+            self.inspect(corrupted,self.good["image"],self.tn)
+        pair["bundled_pso"]=dict(version=1,bytes=len(stale),sha256=hashlib.sha256(stale).digest())
+        wrong=self.repack_ipa("app-seed-wrong-shader.ipa",{PREFIX+"Game/Pair.plist":plistlib.dumps(pair)},[(name,stale)])
+        with self.assertRaisesRegex(ValueError,"exact paired shader ID"):
+            self.inspect(wrong,self.good["image"],self.tn)
 
     def test_old_macho_shader_section_is_rejected(self):
         for segment in ("__TEXT", "__DATA"):

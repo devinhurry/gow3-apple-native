@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from shader_image import image_pins, pack, resources as image_resources
+from shader_image import has_legacy_seed, image_pins, pack, resources as image_resources
 from supplement import compile_extra
 from play_deps import shader_libraries
 
@@ -28,6 +28,8 @@ def prepare_shaders(work, touchnx, jobs, source, output, *, prebuilt=False):
     if prebuilt or not cache:
         # A verified combined release is sufficient for app-only rebuilds.
         pins = image_pins(touchnx, source)
+        if has_legacy_seed(touchnx, source):
+            return pack(touchnx, source, None, output)
         if output.resolve() != source.resolve():
             output.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=output.parent) as tmp:

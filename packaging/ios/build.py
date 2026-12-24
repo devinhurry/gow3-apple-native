@@ -109,6 +109,37 @@ def shader_pins(touchnx, profile, shaders):
     return pins
 
 
+def bundled_play_pins(touchnx, profile, image, legacy_image=None):
+    """Prepare signed application PSO and allow only the exact original paired image."""
+    from shader_image import image_pins, resources, bundled_seed
+    from graphics_integrity import runtime_pins, span_digest
+    from pso_seed import MEMBER, LIMIT
+
+    entries=resources(touchnx).dm_entries(image)
+    if MEMBER in entries:
+        raise ValueError("New Play graphics must not contain a pipeline seed")
+    pins=dict(shader_pins(touchnx,profile,image),play=True,**image_pins(touchnx,image))
+    pins["graphics_integrity"]=runtime_pins(entries)
+    seed=bundled_seed(touchnx,image,pins["shader_id"])
+    pins["bundled_pso"]={"version":1,"bytes":len(seed),"sha256":hashlib.sha256(seed).digest()}
+    if legacy_image is not None:
+        old=resources(touchnx).dm_entries(legacy_image)
+        legacy=image_pins(touchnx,legacy_image)
+        if (set(old)!=(set(entries)|{MEMBER}) or MEMBER not in old or
+                any(legacy[k]!=pins[k] for k in ("shader_id","seed_fingerprint","native"))):
+            raise ValueError("Legacy graphics do not match the seed-free release")
+        def full_member_hash(span):
+            h=hashlib.sha256()
+            for chunk in span.chunks(): h.update(chunk)
+            return h.digest()
+        if any(old[k].size!=span.size or full_member_hash(old[k])!=full_member_hash(span) for k,span in entries.items()):
+            raise ValueError("Legacy graphics differ from the new image beyond the PSO seed")
+        pins["legacy_graphics"]={"shaders":pin(legacy_image),
+                                 "shader_image_sha256":legacy["shader_image_sha256"],
+                                 "seed":span_digest(old[MEMBER],LIMIT)}
+    return pins,seed
+
+
 def check_bundle_suffix(suffix):
     if suffix is not None and (suffix == "part" or not re.fullmatch(
             r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", suffix)):
@@ -237,6 +268,7 @@ def main():
     p.add_argument("--game", type=Path, help="Use the exact authorized local CUSA01740 game folder")
     p.add_argument("--play-deps", type=Path, help="Native Play dependency tree")
     p.add_argument("--play-shaders", type=Path, help="Verified paired native Play shaders.img")
+    p.add_argument("--play-legacy-shaders", type=Path, help="Also accept this exact previously published seeded image")
 
     p.add_argument("--sdk", choices=["iphoneos"], default="iphoneos")
     p.add_argument("--jobs", type=int, default=3)
@@ -248,6 +280,8 @@ def main():
         p.error("Native Play requires --play-deps and --play-shaders together")
     if args.play_deps and (args.compact or not args.profile):
         p.error("Native Play requires the verified --profile; game volumes stay external")
+    if args.play_legacy_shaders and not args.play_shaders:
+        p.error("--play-legacy-shaders requires Native Play")
     if args.compact and args.bundle_suffix:
         p.error("--compact shares the unsuffixed IPA; use a separate test build without --compact")
     sdk = args.sdk
@@ -262,11 +296,11 @@ def main():
     touchnx = args.touchnx.resolve()
     build_app(resources, profile, work, touchnx, game, release, args.jobs,
               compact_rom=compact_rom, sdk=sdk, bundle_suffix=args.bundle_suffix,
-              play_deps=args.play_deps,play_shaders=args.play_shaders)
+              play_deps=args.play_deps,play_shaders=args.play_shaders,play_legacy_shaders=args.play_legacy_shaders)
 
 
 def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact_rom=None,
-              sdk="iphoneos", part=None, preview=False, play_deps=None, bundle_suffix=None, play_shaders=None):
+              sdk="iphoneos", part=None, preview=False, play_deps=None, bundle_suffix=None, play_shaders=None, play_legacy_shaders=None):
     if os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1" and (not play_deps or sdk!="iphoneos" or bundle_suffix not in (None,"battle-replay")):
         raise ValueError("First-battle diagnostics require a dedicated iOS play build")
     if compact_rom is not None and bundle_suffix is not None:
@@ -286,9 +320,14 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         (paired_profile.parent/"receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
     if play_deps:
         import play
+        from shader_image import has_legacy_seed
         shaders = release / "shaders.img"
         source = play_shaders or (part.with_name("shaders.img") if part else shaders)
-        extra_pins = play.prepare_shaders(work, touchnx, jobs, source, shaders, prebuilt=play_shaders is not None)
+        if source.is_file() and has_legacy_seed(touchnx,source):
+            play_legacy_shaders=play_legacy_shaders or source
+            if source.resolve()==shaders.resolve():
+                shaders=release/"shaders-seedless.img" # retain the original, never strip it in place
+        play.prepare_shaders(work, touchnx, jobs, source, shaders, prebuilt=play_shaders is not None)
         binary = play.link(sdk, resources, profile, work, touchnx, jobs, play_deps, shaders,paired_profile=paired_profile)
     else:
         binary = link(sdk, resources, profile, work, touchnx, jobs)
@@ -301,10 +340,7 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
     if play_deps:
         # Only the static program and Metal libraries belong to this build.
         # The game volume is interchangeable, including repacked test images.
-        pins = dict(shader_pins(touchnx, profile, shaders), play=True, **extra_pins)
-        from graphics_integrity import runtime_pins
-        from tools.resource_files import dm_entries
-        pins["graphics_integrity"]=runtime_pins(dm_entries(shaders))
+        pins,seed=bundled_play_pins(touchnx,profile,shaders,play_legacy_shaders)
     else:
         pins = pair(touchnx, game, profile, rom, rom.with_name("shaders.img"), compact_rom, part=bool(part))
         if part:
@@ -324,6 +360,8 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
             (app/"Game540").mkdir()
             for name in GAME_DATA:
                 shutil.copyfile(paired_profile/name,app/"Game540"/name)
+        if play_deps:
+            (app / "Game/pso_manifest.tsv").write_bytes(seed)
         (app / "Game/Pair.plist").write_bytes(plistlib.dumps(pins, fmt=plistlib.FMT_BINARY))
         (app / "Info.plist").write_bytes(plistlib.dumps(app_info, fmt=plistlib.FMT_BINARY))
         shutil.copyfile(game / "sce_sys/icon0.png", app / "Icon.png")

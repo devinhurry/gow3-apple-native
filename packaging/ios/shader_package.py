@@ -12,6 +12,7 @@ import tempfile
 import zipfile
 
 import prebake_index
+import pso_seed
 
 from build import SHADERS, check_target, pin
 from metal_exports import inspect_library
@@ -80,6 +81,21 @@ def indexed_first_use_linked(linked):
     }.issubset(linked)
 
 
+def graphics_pins_for_inspection(pins,image):
+    mounted=pin(image)
+    if mounted==pins["shaders"]:
+        return pins
+    old=pins.get("legacy_graphics")
+    if (not pins.get("bundled_pso") or not isinstance(old,dict) or
+        set(old)!={"shaders","shader_image_sha256","seed"} or mounted!=old["shaders"] or
+        not isinstance(old["seed"],bytes) or len(old["seed"])!=32 or
+        not isinstance(old["shader_image_sha256"],bytes) or len(old["shader_image_sha256"])!=32 or
+        pins["graphics_integrity"]["seed"]!=b""):
+        raise ValueError("shaders.img index or size does not match Pair.plist")
+    return dict(pins,shaders=old["shaders"],shader_image_sha256=old["shader_image_sha256"],
+                graphics_integrity=dict(pins["graphics_integrity"],seed=old["seed"]))
+
+
 def archive(ipa):
     with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(ipa) as z:
         if len(z.namelist()) != len(set(z.namelist())):
@@ -87,6 +103,7 @@ def archive(ipa):
         info = plistlib.loads(z.read(PREFIX+"Info.plist"))
         pair = z.read(PREFIX+"Game/Pair.plist")
         pins = plistlib.loads(pair)
+        seed_receipt=pso_seed.bundled_archive(z,PREFIX,pins)
         if info["CFBundleExecutable"] != "GOW3" or pins.get("play") is not True:
             raise ValueError("Expected an iPhone play IPA")
         binary = Path(tmp)/"GOW3"
@@ -103,7 +120,7 @@ def archive(ipa):
         check_target(binary)
         symbols = subprocess.check_output(["xcrun", "nm", "-U", binary], text=True)
         linked = {line.split(maxsplit=2)[-1] for line in symbols.splitlines() if line.strip()}
-        return pins, dict(build=info["CFBundleVersion"], **link_identity(linked, binary, headers, digest(pair), diagnostic))
+        return pins, dict(build=info["CFBundleVersion"], bundled_pso=seed_receipt, **link_identity(linked, binary, headers, digest(pair), diagnostic))
 
 
 def link_identity(linked, binary, headers, pair_hash, diagnostic):
@@ -123,8 +140,8 @@ def inspect(ipa, image, touchnx):
     sys.path.insert(0, str(touchnx.resolve()))
     from tools.resource_files import dm_entries
     pins, identity = archive(ipa)
-    if pin(image) != pins["shaders"]:
-        raise ValueError("shaders.img index or size does not match Pair.plist")
+    primary=pins
+    pins=graphics_pins_for_inspection(pins,image)
     packed = read_native(touchnx, image, pins)
     extra = plistlib.loads(packed)
     if not isinstance(extra, dict):
@@ -133,6 +150,8 @@ def inspect(ipa, image, touchnx):
     identity["shader_id"] = pins["shader_id"]
     identity["seed_fingerprint"] = pins["seed_fingerprint"]
     graphics = dm_entries(image)
+    if primary.get("bundled_pso") and pins is primary and pso_seed.MEMBER in graphics:
+        raise ValueError("New external Play graphics must not contain a PSO seed")
 
     def read(name, limit):
         span = graphics["graphics/"+name]

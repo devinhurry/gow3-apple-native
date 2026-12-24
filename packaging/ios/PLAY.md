@@ -274,11 +274,13 @@ iPhone 普通 Play 点开始后，在黑色准备页显示实际完成的着色�
 以及 `pso-archive-session` 累计命中/缺失。Metal 归档内容由系统管理，命中不
 代表已经识别档内是机器码还是 IR。Mac 普通 Play 使用独立本机归档，跑分默认不读写二进制。
 
-### 随图形包发的 PSO seed（Mac / iPhone）
+### 随 App 发的 PSO seed（Mac / iPhone）
 
-源文件是 `packaging/ios/pso_manifest.tsv`，初始为空。新构造的 `shaders.img`
-把它放在 `graphics/pso_manifest.tsv`；原有已配对图形包没有这一项也能原样使用，
-只读设备的 `pso_user.tsv`，不会为了空表重建镜像。正常 Play 用同一后台队列先读
+源文件是 `packaging/ios/pso_manifest.tsv`，随签名 App 放入 `Game/pso_manifest.tsv`，
+720p 和 540p 共用一份，由同目录 `Pair.plist` 固定长度、SHA-256 和着色器 ID。
+新生成的外置 `shaders.img` 不含管线清单。迁移时，启动器也接受配对中明确列出的
+旧镜像（旧布局与成员逐项认证），但仍只使用 App 内的 seed；已有合格旧镜像
+无需重下，也不会为了清单变动重建本机 PSO 缓存。正常 Play 用同一后台队列先读
 seed，再读本机 user TSV，按完整描述和调用键去重；`G3_PSO_MANIFEST=0` 同时跳过两者。
 seed 只是预热建议，实时绑定、着色器选择和归档校验照旧。它只接受两个固定 Metal
 库里的 R/C 描述，不能收录运行时生成的变体、代码、设备归档或缓存地址。
@@ -306,10 +308,12 @@ python3 packaging/ios/update_pso_manifest.py \
 重建、往返验证并校验阶段。一个 seed 只对应一个精确 shader_id；
 换图形包后请重新收集，不复制旧条目。默认版本库 seed 若绑定其他图形包，
 打包和更新时不继承它的记录，不阻止新版本构建；手工指定不匹配的 seed
-或 `--base` 仍会被拒绝。要更新现有图形包，可用
-`shader_image.py --touchnx ... --image 原包 --pso-manifest 已审核.tsv --out 新包`，
-再走既有配对流程生成新的 `Pair.plist`；不会手工改原配对镜像。seed 不进入 shader_id 的基础载荷哈希，
-但整个镜像和配对 SHA 依然覆盖它。无需签新设备归档或将归档提交 Git。
+或 `--base` 仍会被拒绝。以后更新清单只重打 App，`--play-shaders` 可复用同一无清单
+图形包；`--play-legacy-shaders` 指定本次仍接受的原发行旧镜像。首次迁移如果把含 TSV 的
+旧镜像传给 `--play-shaders`，打包器会另存无清单版本并自动记录旧包配对，不改原文件。
+也可用 `shader_image.py --touchnx ... --image 原包 --strip-legacy-pso --out 新包`
+单独制作无清单镜像。去掉旧成员不改基础着色器哈希/短编号，但改变镜像整体 SHA；
+发布必须附配对正确的 App。无需签新设备归档或将归档提交 Git。
 
 参考：nxnative `ae275e9e` 的 `dm/gfx/nvn/nvn_mtl.m` 与
 `7a47d1c5e`；TouchNX `d3e2fc38` 的

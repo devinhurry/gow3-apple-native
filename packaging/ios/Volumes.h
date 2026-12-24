@@ -15,3 +15,8 @@ BOOL G3VerifyGraphicsCandidate(NSURL *url,NSDictionary *pins);
 /* Returns the selected ROM format, optional artwork and paired Metal libraries.
  * The app never expands a game volume into its writable container. */
 NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NSString **problem);
+
+/* A new Play Pair names a signed pipeline resource under the common Game directory.
+ * Use the same resource directory for both internal resolutions. */
+NSDictionary *G3ReadVolumesWithBundle(NSURL *game,NSURL *graphics,NSDictionary *pins,
+                                      NSURL *bundleGame,NSString **problem);

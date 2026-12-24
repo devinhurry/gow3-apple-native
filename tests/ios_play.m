@@ -454,8 +454,9 @@ int main(int argc, const char **argv) {
         if (getenv("G3_CAPTURE_INTERVAL")) interval=atoi(getenv("G3_CAPTURE_INTERVAL"));
         NSDictionary *pins=[NSDictionary dictionaryWithContentsOfFile:@(argv[3])];
         NSString *problem=nil;
-        NSDictionary *assets=G3ReadVolumes([NSURL fileURLWithPath:@(argv[1])],
-            [NSURL fileURLWithPath:@(argv[2])],pins,&problem);
+        NSURL *sharedGame=[NSURL fileURLWithPath:@(argv[3])].URLByDeletingLastPathComponent;
+        NSDictionary *assets=G3ReadVolumesWithBundle([NSURL fileURLWithPath:@(argv[1])],
+            [NSURL fileURLWithPath:@(argv[2])],pins,sharedGame,&problem);
         if (!assets || ![pins[@"play"] boolValue]) { NSLog(@"Mount failed %@",problem); return 3; }
         G3Screen *screen=[G3Screen new];
 #if G3_PAIRED_INTERNAL
