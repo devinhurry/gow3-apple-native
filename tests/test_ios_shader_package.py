@@ -115,7 +115,7 @@ class OfflineArtifactTest(unittest.TestCase):
         ipa = root / "audit.ipa"
         with zipfile.ZipFile(ipa, "w") as z:
             z.write(binary, PREFIX + "GOW3")
-            z.writestr(PREFIX + "Info.plist", plistlib.dumps(info(play=True)))
+            z.writestr(PREFIX + "Info.plist", plistlib.dumps(info(play=True) | {"CFBundleVersion":"20"}))
             z.writestr(PREFIX + "Game/Pair.plist", plistlib.dumps(pair))
         return dict(required=required, image=image, ipa=ipa, binary=binary,
                     native=native, library=library, pair=pair, recipe=recipe)
