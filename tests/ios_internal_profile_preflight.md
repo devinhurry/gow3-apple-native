@@ -126,3 +126,8 @@ proof loader and paired executable are not interchangeable. Keep the paired
 profile opt-in out of ordinary production/sign helpers until release artifact
 inventory, exact executable/asset pairing, device UI, and on-device first
 battle are approved. Raw or generated game files are not committed.
+
+Same **paired** executable rerun (no signing or phone):
+
+- 720p: anchor 3102; frames 3762 to 4482; complete, passed.
+- 540p: anchor 3101; frames 3761 to 4481; complete, passed.
