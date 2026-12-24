@@ -831,10 +831,17 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         if(depthOwnerOK) owner=G3DepthOwnerValid;
         if (!depthOwnerOK || depth.width<draw->width || depth.height<draw->height ||
             (color && (depth.width!=target.width || depth.height!=target.height || depth.sampleCount!=target.sampleCount))) {
+            // An alternate Z read base is a witness, not a fallback. Do
+            // not bind it, refresh validity, or expose either guest address.
+            const G3DepthBaseRelation bases=g3_depth_base_relation(c[0x12],c[0x14]);
+            const id<MTLTexture> readSide=bases==G3DepthBasesSame ? depth :
+                c[0x12] ? G3_SURFACE_GET((uintptr_t)c[0x12]<<8) : nil;
             G3DepthAttachmentInfo info={
                 .depth={(unsigned)depth.width,(unsigned)depth.height,(unsigned)depth.sampleCount,(unsigned)depth.pixelFormat},
                 .color={(unsigned)target.width,(unsigned)target.height,(unsigned)target.sampleCount,(unsigned)target.pixelFormat},
-                .drawWidth=draw->width,.drawHeight=draw->height,.owner=owner};
+                .drawWidth=draw->width,.drawHeight=draw->height,.owner=owner,
+                .readSide={(unsigned)readSide.width,(unsigned)readSide.height,(unsigned)readSide.sampleCount,(unsigned)readSide.pixelFormat},
+                .bases=bases,.guestDepthSamples=1u<<((c[0x10]>>2)&3),.depthWrites=(control&4)!=0};
             const G3DepthAttachmentRejection why=g3_depth_attachment_check(depth!=nil,depthTypeOK,depthOwnerOK,
                 info.depth.width<info.drawWidth || info.depth.height<info.drawHeight,
                 color && (info.depth.width!=info.color.width || info.depth.height!=info.color.height),
@@ -844,6 +851,9 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                 g3_depth_attachment_reason(why),info.drawWidth,info.drawHeight,info.depth.width,info.depth.height,
                 info.depth.samples,info.depth.format,info.color.width,info.color.height,info.color.samples,info.color.format,
                 g3_depth_owner_reason(info.owner));
+            g3RenderLog("gnm-indexed-depth-bases relation=%s z=%s guest-depth=%ux read-object=%ux%u/%ux format=%u",
+                g3_depth_bases_text(info.bases),info.depthWrites ? "write-enabled" : "read-only",info.guestDepthSamples,
+                info.readSide.width,info.readSide.height,info.readSide.samples,info.readSide.format);
             return g3DrawError(draw,__LINE__);
         }
         uint32_t bits[]={control,stencil ? c[0x10b] : 0,stencil ? c[0x10c] : 0,stencil ? c[0x10d] : 0};

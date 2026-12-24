@@ -24,11 +24,26 @@ typedef enum {
     G3DepthOwnerRemapped
 } G3DepthOwnerState;
 const char *g3_depth_owner_reason(G3DepthOwnerState owner);
+typedef enum {
+    G3DepthBasesUncaptured, G3DepthBasesSame, G3DepthBasesDifferent,
+    G3DepthBaseReadMissing, G3DepthBaseWriteMissing, G3DepthBasesMissing
+} G3DepthBaseRelation;
+// Liverpool context offsets: DB_Z_READ_BASE, DB_Z_WRITE_BASE, DB_Z_INFO.
+static inline G3DepthBaseRelation g3_depth_base_relation(unsigned readBase,unsigned writeBase) {
+    if(!readBase) return writeBase ? G3DepthBaseReadMissing : G3DepthBasesMissing;
+    if(!writeBase) return G3DepthBaseWriteMissing;
+    return readBase==writeBase ? G3DepthBasesSame : G3DepthBasesDifferent;
+}
+const char *g3_depth_bases_text(G3DepthBaseRelation relation);
 typedef struct { unsigned width,height,samples,format; } G3AttachmentInfo;
 typedef struct {
     G3AttachmentInfo depth,color;
     unsigned drawWidth,drawHeight;
     G3DepthOwnerState owner;
+    G3AttachmentInfo readSide;
+    G3DepthBaseRelation bases;
+    unsigned guestDepthSamples;
+    bool depthWrites;
 } G3DepthAttachmentInfo;
 static inline G3DepthAttachmentRejection g3_depth_attachment_check(bool present,bool formatOK,bool valid,
                                                                   bool tooSmall,bool colorExtent,bool sampleMismatch) {

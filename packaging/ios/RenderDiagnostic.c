@@ -24,6 +24,10 @@ const char *g3_depth_owner_reason(G3DepthOwnerState owner) {
         "write-pending","mapping-unavailable","remapped"};
     return (unsigned)owner<sizeof(names)/sizeof(names[0]) ? names[owner] : "unchecked";
 }
+const char *g3_depth_bases_text(G3DepthBaseRelation relation) {
+    static const char *const names[]={"not-captured","same","different","read-unset","write-unset","both-unset"};
+    return (unsigned)relation<sizeof(names)/sizeof(names[0]) ? names[relation] : "not-captured";
+}
 void g3_render_depth_attachment_failure(G3DepthAttachmentRejection reason,unsigned long long vs,unsigned long long ps,
                                         unsigned line,const G3DepthAttachmentInfo *info) {
     if(!reason || !info) return;
@@ -72,6 +76,24 @@ void g3_render_compute_rejection(unsigned long long program,G3ComputeRejection r
 void g3_render_shader_report(char *out,unsigned capacity) {
     if (!out || !capacity) return;
     pthread_mutex_lock(&shaderLock); out[0]=0;
+    if(depthFailure.reason) {
+        const G3DepthAttachmentInfo *r=&depthFailure.info;
+        size_t k=strlen(out);
+        const char *owner=g3_depth_owner_reason(r->owner);
+        snprintf(out+k,capacity-k,
+                 "\nindexed-depth: reason=%s draw=%ux%u depth=%ux%u/%ux format=%u color=%ux%u/%ux format=%u owner=%s"
+                 "\nvs=%016llx ps=%016llx location=Geometry.inc:%u",
+                 g3_depth_attachment_reason(depthFailure.reason),r->drawWidth,r->drawHeight,
+                 r->depth.width,r->depth.height,r->depth.samples,r->depth.format,
+                 r->color.width,r->color.height,r->color.samples,r->color.format,owner,
+                 depthFailure.vs,depthFailure.ps,depthFailure.line);
+        if(r->bases!=G3DepthBasesUncaptured) {
+            k=strlen(out);
+            snprintf(out+k,capacity-k,"\nz-bases=%s z=%s guest-depth=%ux read-object=%ux%u/%ux format=%u",
+                     g3_depth_bases_text(r->bases),r->depthWrites ? "write-enabled" : "read-only",r->guestDepthSamples,
+                     r->readSide.width,r->readSide.height,r->readSide.samples,r->readSide.format);
+        }
+    }
     for(unsigned i=0;i<3;i++) if(shaderStage[i].set) {
         size_t k=strlen(out); const char *detail=shaderStage[i].detail;
         snprintf(out+k,capacity-k,"\n%s: %016llx (%s%s%s)",i==2?"compute":i==1?"fragment":"vertex",shaderStage[i].program,shaderStage[i].reason,detail?"; ":"",detail?detail:"");
@@ -89,18 +111,6 @@ void g3_render_shader_report(char *out,unsigned capacity) {
                      "\nstage=%s vs=%016llx ps=%016llx",indexedFailure.variant,op,indexedFailure.index,
                      indexedFailure.expected,indexedFailure.actual,indexedFailure.line,
                      indexedFailure.fragment ? "fragment" : "vertex",indexedFailure.vs,indexedFailure.ps);
-    }
-    if(depthFailure.reason) {
-        const G3DepthAttachmentInfo *r=&depthFailure.info;
-        size_t k=strlen(out);
-        const char *owner=g3_depth_owner_reason(r->owner);
-        snprintf(out+k,capacity-k,
-                 "\nindexed-depth: reason=%s draw=%ux%u depth=%ux%u/%ux format=%u color=%ux%u/%ux format=%u owner=%s"
-                 "\nvs=%016llx ps=%016llx location=Geometry.inc:%u",
-                 g3_depth_attachment_reason(depthFailure.reason),r->drawWidth,r->drawHeight,
-                 r->depth.width,r->depth.height,r->depth.samples,r->depth.format,
-                 r->color.width,r->color.height,r->color.samples,r->color.format,owner,
-                 depthFailure.vs,depthFailure.ps,depthFailure.line);
     }
     pthread_mutex_unlock(&shaderLock);
 }

@@ -57,7 +57,7 @@ int main(void) {
     assert(g3_depth_attachment_check(true,true,true,false,true,true)==G3DepthAttachmentColorExtent);
     assert(g3_depth_attachment_check(true,true,true,false,false,true)==G3DepthAttachmentSampleCount);
     assert(g3_depth_attachment_check(true,true,true,false,false,false)==G3DepthAttachmentOK);
-    G3DepthAttachmentInfo mismatch={{960,540,2,260},{960,540,1,80},960,540,G3DepthOwnerValid};
+    G3DepthAttachmentInfo mismatch={{960,540,2,260},{960,540,1,80},960,540,G3DepthOwnerValid,{960,540,1,260},G3DepthBasesDifferent,1,false};
     g3_render_depth_attachment_failure(G3DepthAttachmentSampleCount,0x16e114da5547ec23ULL,
                                       0x16e114da9da4908fULL,828,&mismatch);
     g3_render_depth_attachment_failure(G3DepthAttachmentMissing,1,2,829,&mismatch);
@@ -79,5 +79,12 @@ int main(void) {
     g3_render_shader_report(report,sizeof(report));
     assert(strstr(report,"reason=depth-registration-invalid"));
     assert(strstr(report,"owner=write-pending"));
+    assert(g3_depth_base_relation(0,0)==G3DepthBasesMissing);
+    assert(g3_depth_base_relation(0,1)==G3DepthBaseReadMissing);
+    assert(g3_depth_base_relation(1,0)==G3DepthBaseWriteMissing);
+    assert(g3_depth_base_relation(0x70c05480,0x70c05480)==G3DepthBasesSame);
+    assert(g3_depth_base_relation(0x70c03480,0x70c05480)==G3DepthBasesDifferent);
+    assert(strstr(report,"z-bases=different z=read-only guest-depth=1x read-object=960x540/1x format=260"));
+    assert(!strstr(report,"70c05480") && !strstr(report,"70c03480"));
     return 0;
 }
