@@ -15,3 +15,4 @@ class NativePlayDefaults(unittest.TestCase):
                             "-std=c11", "-I", src.parents[1] / "packaging/ios",
                             src, "-o", exe], check=True)
             subprocess.run([exe], check=True)
+            subprocess.run([exe, "preset"], check=True)
