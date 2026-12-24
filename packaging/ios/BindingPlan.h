@@ -27,6 +27,22 @@ typedef struct {
     uint8_t nameKind, used;
 } G3BindingOp;
 
+// Metal can elide vertex invocations that cannot assemble a primitive.
+// An incomplete list can only take that route when the selected Metal
+// shader cannot write any bound guest resource. Do not infer constness
+// from SPIRV-Cross aliases, a missing reflection result or function names.
+static inline BOOL g3IncompleteVertexReadOnly(MTLRenderPipelineReflection *reflection) {
+    NSArray<id<MTLBinding>> *bindings=reflection.vertexBindings;
+    if (!bindings) return NO;
+    for (id<MTLBinding> binding in bindings) {
+        if (!binding.isUsed) continue;
+        if (binding.access!=MTLBindingAccessReadOnly ||
+            (binding.type!=MTLBindingTypeBuffer && binding.type!=MTLBindingTypeTexture &&
+             binding.type!=MTLBindingTypeSampler)) return NO;
+    }
+    return YES;
+}
+
 // The returned data and names are immutable. They retain neither the
 // reflection objects nor their pipeline, which remains a weak cache key.
 static NSArray *g3BindingStagePlan(NSArray<id<MTLBinding>> *bindings) {

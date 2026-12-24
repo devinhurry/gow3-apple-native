@@ -1055,6 +1055,10 @@ retryPipeline:
         if (_drawPipelines.n>=1024) nvn_hm_clear(&_drawPipelines,g3DropPipeline);
         nvn_hm_put(&_drawPipelines,&key,(__bridge_retained void *)pipeline);
     }
+    if (incompleteExposure && !g3IncompleteVertexReadOnly(pipeline.reflection)) {
+        g3_render_shader_failure(false,draw->vs,"layout-rejected","incomplete-list-vertex-access");
+        return g3DrawError(draw,__LINE__);
+    }
     g3PrepareDraw(!batch.encoder,v,f,pipeline);
     if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
     for (unsigned i=0;i<vertex.attributeCount;i++) enc_r_vbuf_vb(nil,g3VertexSlot(i),streamAddress[i]);
