@@ -11,6 +11,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/ios"))
 from build import IPA, archive, info, ipa_name
+import paired_profiles
 import play_deps
 from sign_play import PREFIX, check_release_ipa, entitlements, inspect_play_ipa, sign
 
@@ -18,6 +19,13 @@ from sign_play import PREFIX, check_release_ipa, entitlements, inspect_play_ipa,
 class PlayBuild(unittest.TestCase):
     def setUp(self):
         self.identity = hashlib.sha1(b"fixture").hexdigest()
+        self.profile_files = {(row["directory"], name): (mode + " " + name).encode()
+                              for mode, row in paired_profiles.ROWS.items() for name in paired_profiles.NAMES}
+        rows = {mode: {**row, **{name: hashlib.sha256(self.profile_files[row["directory"], name]).hexdigest()
+                                 for name in paired_profiles.NAMES}}
+                for mode, row in paired_profiles.ROWS.items()}
+        self.manifest = {**paired_profiles.MANIFEST, "profiles": rows}
+        self.enterContext(patch.multiple(paired_profiles, ROWS=rows, MANIFEST=self.manifest))
         self.profile = {
             "Platform": ["iOS"],
             "ProvisionedDevices": ["test-device"],
@@ -76,7 +84,11 @@ class PlayBuild(unittest.TestCase):
             metadata["CFBundleIdentifier"] = "org.gow3pc.ios.play"
         (app / "Info.plist").write_bytes(plistlib.dumps(metadata))
         (app / "Game").mkdir()
-        (app / "Game/Pair.plist").write_bytes(plistlib.dumps({"play": True}))
+        (app / "Game/Pair.plist").write_bytes(plistlib.dumps({"play": True, "internal_profiles": self.manifest}))
+        for (directory, name), body in self.profile_files.items():
+            leaf = app / directory / name
+            leaf.parent.mkdir(exist_ok=True)
+            leaf.write_bytes(body)
         (app / "GOW3").write_bytes(exe)
         (app / "GOW3").chmod(0o755)
         archive(app, release, bundle_suffix=suffix)
@@ -91,6 +103,8 @@ class PlayBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             self.package(root)
+            for name in ("profile", "required", "shaders.img"):
+                (root / name).write_bytes(b"fixture")
             with patch("sign_play.subprocess.check_output", return_value=plistlib.dumps(self.profile)), \
                  patch("sign_play.subprocess.run") as commands, \
                  patch("shader_coverage.verify", side_effect=ValueError("incomplete shader coverage")) as gate:
@@ -100,7 +114,7 @@ class PlayBuild(unittest.TestCase):
                     sign(root, root / "profile", self.identity, "test-device", shader_requirements=root / "required",
                          shaders=root / "shaders.img", touchnx=root)
                 gate.assert_called_once()
-                commands.assert_not_called()
+                self.assertFalse(any(c.args[0][0] in ("codesign", "ditto") for c in commands.call_args_list))
             self.assertFalse((root / "iOS-Play" / ipa_name(signed=True)).exists())
 
     def test_unsigned_metadata_and_wrong_profile_fail_before_codesign(self):

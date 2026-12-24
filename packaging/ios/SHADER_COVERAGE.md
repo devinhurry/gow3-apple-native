@@ -31,11 +31,19 @@ python3.12 -B packaging/ios/shader_coverage.py \
 The first two commands write evidence even when it has known gaps. Only
 the final command returns a coverage decision. A nonzero exit blocks
 signing. A structurally invalid input may fail before a JSON report exists.
-The play signer runs the same check on the unsigned archive before
-`codesign`, and on the staged signed archive before publishing the file.
-It compares the shader payload and pairing across signing. Its report sits
-beside the unsigned archive. The separate `--check-release` mode still
-checks distribution metadata only.
+The play signer runs full shader coverage before `codesign`, using private
+copies of the unsigned archive, shader image, and independent requirements.
+Before publishing the final file it always verifies the real signature,
+provision and entitlements, target, ZIP members and CRCs, profile and Pair
+bytes, and executable selectors/compute ABI. It rechecks the full image
+digest against the audited image and signed Pair, not just its index or
+mtime. If every executable byte outside the precisely checked append-only
+Mach-O signature changes is identical, that same transaction can reuse
+the deep coverage result. An unsupported signing layout runs full coverage
+again and compares the resulting identity; a known payload change fails.
+No on-disk coverage report is reused by another run. The report sits beside
+the unsigned archive. The separate `--check-release` mode still checks
+distribution metadata only.
 
 An alternative inventory input is `--rom "$ROM" --touchnx "$TN"` for a full,
 uncompressed DMROMFS1 volume. This is useful for comparing WAD offsets and

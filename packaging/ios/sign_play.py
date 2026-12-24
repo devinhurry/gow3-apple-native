@@ -92,20 +92,28 @@ def sign(root, profile, identity, device=None, *, bundle_suffix=None,
         app = stage / "Payload/GOW3.app"
         with zipfile.ZipFile(source) as z:
             actual = inspect_play_ipa(z, bundle_suffix=bundle_suffix)
-            settings = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", profile]))
+            profile_bytes = profile.read_bytes()
+            profile_copy = stage / "profile.mobileprovision"
+            profile_copy.write_bytes(profile_bytes)
+            profile_copy.chmod(0o600)
+            settings = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", profile_copy]))
             rights = entitlements(settings, identity, device, actual["CFBundleIdentifier"])
             if not all((shader_requirements, shaders, touchnx)):
                 raise ValueError("Signing requires --shader-requirements, --shaders and --touchnx")
-            from shader_coverage import verify
-            report = release / (source.stem + ".shader-coverage.json")
-            product = verify(source, shaders, touchnx, shader_requirements, report, deps=deps)
+        from sign_coverage import CoverageTransaction, file_digest
+        report = release / (source.stem + ".shader-coverage.json")
+        coverage = CoverageTransaction(stage, source, shaders, touchnx, shader_requirements, report, deps=deps)
+        with zipfile.ZipFile(coverage.unsigned) as z:
+            if inspect_play_ipa(z, bundle_suffix=bundle_suffix) != actual:
+                raise ValueError("Unsigned metadata changed during signing")
+            coverage.preverify()
             z.extractall(stage)
         exe = app / "GOW3"
         if exe.read_bytes() != binary.read_bytes():
             raise ValueError("Expected the most recent local iOS play executable")
         exe.chmod(0o755)
         check_target(exe)
-        shutil.copyfile(profile, app / "embedded.mobileprovision")
+        shutil.copyfile(profile_copy, app / "embedded.mobileprovision")
         claims = stage / "Entitlements.plist"
         claims.write_bytes(plistlib.dumps(rights))
         subprocess.run(["codesign", "--force", "--sign", identity, "--timestamp=none", "--entitlements",
@@ -117,6 +125,7 @@ def sign(root, profile, identity, device=None, *, bundle_suffix=None,
                     z.write(path, path.relative_to(stage))
         with zipfile.ZipFile(ipa) as archive:
             inspect_play_ipa(archive, bundle_suffix=bundle_suffix, signed=True)
+        signed_sha256 = file_digest(ipa)
         unpack = stage / "check"
         subprocess.run(["ditto", "-x", "-k", ipa, unpack], check=True)
         checked = unpack / "Payload/GOW3.app"
@@ -124,11 +133,11 @@ def sign(root, profile, identity, device=None, *, bundle_suffix=None,
         check_target(checked / "GOW3")
         signed = subprocess.check_output(["codesign", "-d", "--xml", "--entitlements", "-", checked],
                                          stderr=subprocess.DEVNULL)
-        if plistlib.loads(signed) != rights or (checked / "embedded.mobileprovision").read_bytes() != profile.read_bytes():
+        if (plistlib.loads(signed) != rights or
+                (checked / "embedded.mobileprovision").read_bytes() != profile_bytes):
             raise ValueError("Device archive failed signature metadata verification")
-        signed_product = verify(ipa, shaders, touchnx, shader_requirements, report, deps=deps)
-        if signed_product != product:
-            raise ValueError("Shader payload or pairing changed while signing")
+        mode = coverage.postverify(ipa, signed_sha256=signed_sha256)
+        print("Verified post-sign shader coverage:", mode)
         ipa.replace(release / signed_name)
     print("Verified device package", release / signed_name)
 
