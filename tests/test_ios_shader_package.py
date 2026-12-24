@@ -190,6 +190,34 @@ class OfflineArtifactTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.inspect(ipa, self.good["image"], self.tn)
 
+    def test_runtime_member_pins_are_bound_to_the_offline_audited_image(self):
+        from graphics_integrity import runtime_pins
+        from shader_image import resources
+        original = runtime_pins(resources(self.tn).dm_entries(self.good["image"]))
+        pair = dict(self.good["pair"], graphics_integrity=original)
+        self.assertEqual(original["version"], 1)
+        valid = self.repack_ipa("valid-pins.ipa", {PREFIX+"Game/Pair.plist": plistlib.dumps(pair)})
+        self.inspect(valid, self.good["image"], self.tn)
+        info20 = info(play=True) | {"CFBundleVersion": "23"}
+        missing = self.repack_ipa("missing-pins.ipa", {
+            PREFIX+"Info.plist": plistlib.dumps(info20),
+            PREFIX+"Game/Pair.plist": plistlib.dumps(self.good["pair"]),
+        })
+        with self.assertRaisesRegex(ValueError, "Missing signed runtime member pins"):
+            self.inspect(missing, self.good["image"], self.tn)
+        recipes = dict(original["recipes"])
+        member = next(iter(recipes))
+        recipes[member] = bytes(32)
+        for anchors in ({"version": 1}, dict(original, recipes=recipes),
+                        dict(original, version=True), dict(original, seed=bytes(32)),
+                        dict(original, prebake_index=bytes(32))):
+            with self.subTest(anchors=anchors.keys()):
+                ipa = self.repack_ipa("invalid-pins.ipa", {
+                    PREFIX+"Game/Pair.plist": plistlib.dumps(dict(pair, graphics_integrity=anchors)),
+                })
+                with self.assertRaisesRegex(ValueError, "runtime member pins"):
+                    self.inspect(ipa, self.good["image"], self.tn)
+
     def test_old_macho_shader_section_is_rejected(self):
         for segment in ("__TEXT", "__DATA"):
             with self.subTest(segment=segment):

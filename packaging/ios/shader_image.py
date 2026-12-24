@@ -99,8 +99,9 @@ def read_native(touchnx, image, pins):
             raise ValueError("shaders.img differs from Pair.plist: " + name)
     if "graphics_integrity" in pins:
         from graphics_integrity import runtime_pins
-        if pins["graphics_integrity"]!=runtime_pins(resources(touchnx).dm_entries(image)):
-            raise ValueError("Signed per-member graphics pins differ from paired volume")
+        if (plistlib.dumps(pins["graphics_integrity"],fmt=plistlib.FMT_BINARY) !=
+                plistlib.dumps(runtime_pins(resources(touchnx).dm_entries(image)),fmt=plistlib.FMT_BINARY)):
+            raise ValueError("Signed runtime member pins differ from paired volume")
     return raw
 
 

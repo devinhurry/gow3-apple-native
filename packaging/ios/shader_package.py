@@ -87,6 +87,8 @@ def archive(ipa):
         binary.write_bytes(executable)
         del executable
         from paired_profiles import verify_archive, verify_symbols
+        if not diagnostic and int(info["CFBundleVersion"]) >= 23 and "graphics_integrity" not in pins:
+            raise ValueError("Missing signed runtime member pins")
         paired=verify_archive(z,PREFIX,pins,required=not diagnostic and int(info["CFBundleVersion"])>=22)
         verify_symbols(binary,paired)
         headers = reject_embedded(binary, z.namelist())
@@ -120,12 +122,6 @@ def inspect(ipa, image, touchnx):
     identity["shader_id"] = pins["shader_id"]
     identity["seed_fingerprint"] = pins["seed_fingerprint"]
     graphics = dm_entries(image)
-    if "graphics_integrity" in pins or (not identity["diagnostic"] and int(identity["build"]) >= 23):
-        from graphics_integrity import runtime_pins
-        expected = plistlib.dumps(runtime_pins(graphics), fmt=plistlib.FMT_BINARY)
-        actual = plistlib.dumps(pins.get("graphics_integrity", False), fmt=plistlib.FMT_BINARY)
-        if actual != expected:
-            raise ValueError("Signed graphics runtime member pins do not match the audited image")
 
     def read(name, limit):
         span = graphics["graphics/"+name]
