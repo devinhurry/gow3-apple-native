@@ -8,6 +8,7 @@
 #import "GameFPS.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#include "RenderDiagnostic.h"
 #include "MobileEnv.h"
 #include "RenderOptions.h"
 #include "NxTiming.h"
@@ -35,6 +36,14 @@
 #include "GnmLabels.h"
 #include "TileLayout.h"
 #include <stdatomic.h>
+// Same fixed-format renderer diagnostics; only the destination is host-specific.
+#if TARGET_OS_IOS
+#define g3RenderLog(...) g3_mobile_log(__VA_ARGS__)
+#else
+#define g3RenderLog(...) do { fprintf(stderr,__VA_ARGS__); fputc('\n',stderr); } while (0)
+#endif
+
+
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
 extern int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size);
 extern uint64_t runtime_memory_metal_generation(void);
@@ -60,9 +69,7 @@ static id<MTLLibrary> library(id<MTLDevice> device, NSData *data, NSError **erro
     return [device newLibraryWithData:bytes error:error];
 }
 
-#if TARGET_OS_IOS
 static void logComputeRequest(const G3Draw *,unsigned);
-#endif
 static MTL4LibraryFunctionDescriptor *function(id<MTLLibrary> code, NSString *name) {
     MTL4LibraryFunctionDescriptor *descriptor = [MTL4LibraryFunctionDescriptor new];
     descriptor.library = code;
@@ -220,7 +227,8 @@ typedef struct {
     NSData *_imageBytes[2];
     uint32_t _imagePitch[2];
 #if TARGET_OS_OSX
-    BOOL _verifiedClear[16], _verifiedImage;
+    BOOL _verifiedClear[16], _verifiedImage, _renderReadbackProbe;
+    unsigned _renderImageProbeAttempts;
 #endif
     id<MTLTexture> _targets[16];
     _Atomic(unsigned) _texturedSlots, _renderedSlots, _initializedVideoColor;
@@ -870,21 +878,20 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     [encoder endEncoding];
     NSArray *inFlight = @[source,stencil,_depthPlane,_maskPlane,table,set,commands,_resolve];
     [_replay encoded:inFlight];
-#if TARGET_OS_OSX
+    // At most two diagnostic reads; never gate true guest CPU consumers.
     // These first two passes both sample the preceding Z=1, S=255 clear.
-    if (self.depthChecks<2) {
+    if (_renderReadbackProbe && self.depthChecks<2) {
         if (![self drain:error]) return NO;
         float z=0;
         uint8_t stencilValue=0;
         MTLRegion pixel=MTLRegionMake2D(source.width/2,source.height/2,1,1);
         if (![self readTexture:_depthPlane region:pixel bytes:&z row:4] ||
             ![self readTexture:_maskPlane region:pixel bytes:&stencilValue row:1]) return NO;
-        printf("Metal 4 MSAA readback depth=%g stencil=%u\n",z,stencilValue);
+        g3RenderLog("Metal 4 MSAA readback depth=%g stencil=%u",z,stencilValue);
         if (z!=1 || stencilValue!=255) return NO;
         self.depthChecks++;
         if (![_replay begin:error]) return NO;
     }
-#endif
     return YES;
 }
 
@@ -939,9 +946,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         NSString *name=[NSString stringWithFormat:@"g3_%016llx_%d",draw->cs,unbound];
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
-#if TARGET_OS_IOS
         if (_traceFetch) logComputeRequest(draw,unbound);
-#endif
 #if G3_NX_AGGREGATES
         uint64_t lookupStart=g3NxNow();
 #endif
@@ -1113,9 +1118,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         NSString *name=[NSString stringWithFormat:@"g3_%016llx_0",draw->cs];
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
-#if TARGET_OS_IOS
         if (_traceFetch) logComputeRequest(draw,0);
-#endif
 #if G3_NX_AGGREGATES
         uint64_t lookupStart=g3NxNow();
 #endif
@@ -1503,6 +1506,13 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
             if (!runtime_memory_write_backing(draw->address,&pixel,4)) return NO;
         }
     }
+    // An explicitly requested validation read must wait for the writer on
+    // either host. Normal Play never drains for these startup probes.
+    BOOL probeImage=_renderReadbackProbe && slot<16 && draw->texture &&
+        !_verifiedImage && _renderImageProbeAttempts<32;
+    BOOL probeClear=_renderReadbackProbe && slot<16 && !draw->texture &&
+        !draw->vertex_count && !_verifiedClear[slot] &&
+        !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3]);
     if (slot<16) {
 #if G3_TRACK_GUEST_EOP
         if (_eopSnapshots && _traceFetch) fprintf(stderr,"G3 EOP draw-order job=%llu slot=%u linear=%d words=%u\n",
@@ -1519,17 +1529,13 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
             fprintf(stderr,"G3 EOP tail job=%llu slot=%u kinds=%s\n",(unsigned long long)g3WorkerIngressJob(),slot,kinds);
         }
 #endif
+        BOOL readback=probeImage || probeClear;
 #if TARGET_OS_OSX
-        // Queue order and the scanout encoder barrier protect GPU reads.
-        // Only the diagnostic CPU getBytes below needs a synchronous copy.
-        BOOL readback=(draw->texture && !_verifiedImage) ||
-            (!draw->texture && !draw->vertex_count && !_verifiedClear[slot] &&
-             !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3]));
 #if defined(G3_HOST_EOP_PROBE)
         if ((_eopSnapshots || _mobileDrainAudit) && !_macWriterExperiment && !handoff) readback=YES;
 #endif
 #else
-        BOOL readback=!_macWriterExperiment && !handoff;
+        readback=readback || (!_macWriterExperiment && !handoff);
 #ifdef G3_IOS_FIRST_BATTLE
         unsigned readbackKind=draw->texture ? (draw->vertex_count ? 2u : 1u) : 0u;
         uint64_t readbackStart=g3NxNow();
@@ -1565,7 +1571,10 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     if (slot==16) {
         if (draw->post_inputs) self.postPasses++;
         if (self.postPasses <= 5) printf("Metal 4 offscreen pass %ux%u format=%#x outputs=%d\n",draw->width,draw->height,draw->format,second ? 2 : 1);
-    } else if (draw->texture && !_verifiedImage) {
+    }
+#endif
+    if (probeImage) {
+        _renderImageProbeAttempts++;
         NSUInteger count = target.width*target.height;
         NSMutableData *pixels = [NSMutableData dataWithLength:count*4];
         if (![self readTexture:target region:MTLRegionMake2D(0,0,target.width,target.height)
@@ -1577,12 +1586,11 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
             hi=MAX(hi,bgra[k*4+2]);
         }
         if (hi-lo>20) {
-            printf("Metal 4 texture readback: slot=%u pixels=%lu red range %d..%d\n",slot,(unsigned long)count,lo,hi);
+            g3RenderLog("Metal 4 texture readback: slot=%u pixels=%lu red range %d..%d",slot,(unsigned long)count,lo,hi);
             self.firstFrame = pixels;
             _verifiedImage = YES;
         }
-    } else if (!draw->texture && !draw->vertex_count && !_verifiedClear[slot] &&
-               !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3])) {
+    } else if (probeClear) {
         NSUInteger count = target.width*target.height;
         NSMutableData *pixels = [NSMutableData dataWithLength:count*4];
         if (![self readTexture:target region:MTLRegionMake2D(0,0,target.width,target.height)
@@ -1593,23 +1601,19 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
             return NO;
         }
         _verifiedClear[slot] = YES;
-        printf("Metal 4 guest readback: slot=%u pixels=%lu BGRA=0\n",slot,(unsigned long)count);
+        g3RenderLog("Metal 4 guest readback: slot=%u pixels=%lu BGRA=0",slot,(unsigned long)count);
     }
-#endif
     return YES;
 }
 
-#if TARGET_OS_IOS
 static void logComputeRequest(const G3Draw *draw,unsigned variant) {
     static _Atomic unsigned remaining=8;
     unsigned old=atomic_load(&remaining);
     while (old && !atomic_compare_exchange_weak(&remaining,&old,old-1)) {}
     if (old) {
-        g3_mobile_log("metal-compute-request cs=%016llx variant=%u",draw->cs,variant);
-        g3_mobile_log_flush();
+        g3RenderLog("metal-compute-request cs=%016llx variant=%u",draw->cs,variant);
     }
 }
-#endif
 
 static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
     @autoreleasepool {
@@ -1619,16 +1623,13 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,1);
         if (!ok) {
             if (screen->_ps4ComputeEncoder) [screen finishPS4Compute];
-#if TARGET_OS_IOS
-            g3_mobile_log("metal-draw-failed code=%ld vs=%016llx ps=%016llx cs=%016llx",
+            g3RenderLog("metal-draw-failed code=%ld vs=%016llx ps=%016llx cs=%016llx",
                           (long)error.code,draw->vs,draw->ps,draw->cs);
             if (draw->cs && [error.domain isEqualToString:G3ComputeFunctionErrorDomain]) {
                 bool wrong=error.code==G3ComputeWrongFunctionStage;
-                g3_mobile_compute_failure(draw->cs,wrong);
-                g3_mobile_log("metal-compute-rejected cs=%016llx reason=%s",draw->cs,wrong ? "wrong-stage" : "missing-program");
-                g3_mobile_log_flush();
+                g3_render_compute_failure(draw->cs,wrong);
+                g3RenderLog("metal-compute-rejected cs=%016llx reason=%s",draw->cs,wrong ? "wrong-stage" : "missing-program");
             }
-#endif
             NSLog(@"Metal 4 draw failed: %@",error);
         }
         return ok;
@@ -1679,9 +1680,7 @@ static int finishGeometry(void *context,int wait) {
         }
 #endif
         if (!ok) {
-#if TARGET_OS_IOS
-            g3_mobile_log("metal-render-pass-failed reason=%u code=%ld",(unsigned)reason,(long)error.code);
-#endif
+            g3RenderLog("metal-render-pass-failed reason=%u code=%ld",(unsigned)reason,(long)error.code);
             NSLog(@"Metal 4 render pass failed: %@", error);
         }
         return ok;
@@ -1839,6 +1838,8 @@ static int dmaGuest(void *context,G3Dma transfer) {
 }
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {
+    _renderReadbackProbe=g3_render_readback_enabled(getenv("G3_RENDER_READBACK_PROBE"));
+    g3RenderLog("G3 startup CPU readback probes=%s",_renderReadbackProbe ? "on" : "off");
     _gpuTextureStorage=g3GPUTextureStorage(getenv("G3_PRIVATE_GPU_SURFACES"));
     fprintf(stderr,"G3 GPU texture storage=%s\n",_gpuTextureStorage==MTLStorageModePrivate ? "private" : "shared");
     const char *colorLoad=getenv("G3_COMMON_COLOR_LOAD");

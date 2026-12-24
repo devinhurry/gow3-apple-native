@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import "Screen.h"
+#include "RenderDiagnostic.h"
 #include "NativePlayDefaults.h"
 #import "FPSHUD.h"
 #import "Volumes.h"
@@ -297,6 +298,8 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
 }
 
 static int reportRun(int code,G3BootReport report,NSDictionary *pins) {
+    char shaderReport[512]; g3_render_shader_report(shaderReport,sizeof(shaderReport));
+    if (shaderReport[0]) fprintf(stderr,"Metal 4 shader/resource failure:%s\n",shaderReport);
     printf("Mobile result=%d modules=%llu functions=%llu flips=%llu pending=%s error=%s\n",
            code,report.modules,report.functions,report.flips,report.missing,report.error);
     printf("New game frames=%llu last non-flat sample=%u\n",gameFrames,lastVisible);

@@ -93,7 +93,7 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
     sources = [s for s in sorted((REPO / "src").glob("runtime*.c")) if s.name not in excluded]
     sources += [REPO / "src" / f for f in ("compat_macos.c", "probe.c", "isa_rewrite.c", "isa_emulate.c")]
     sources += sorted((atrac / "C/src").glob("*.c"))
-    sources += [HERE / "Audio.c", HERE / "Bootstrap.c", HERE / "Mp3.c"]
+    sources += [HERE / "Audio.c", HERE / "Bootstrap.c", HERE / "Mp3.c", HERE / "RenderDiagnostic.c"]
     sources += [HERE / "Events.c", HERE / "Gnm.cpp", HERE / "CommandStream.cpp", HERE / "TileLayout.mm", HERE / "Submit.c",
                     HERE.parent / "macos/headless_gpu.c"]
     sources += [HERE / "Blocks.c"]

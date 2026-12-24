@@ -6,6 +6,7 @@
 #include "Bootstrap.h"
 #include "MobileLifecycle.h"
 #include "MobileLog.h"
+#include "RenderDiagnostic.h"
 #include "NxTiming.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_pace.h"
 #include "cpu/trace.h"
@@ -467,6 +468,7 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
         snprintf(result->error,sizeof(result->error),"Runtime already started");
         return -1;
     }
+    g3_render_shader_reset();
     report=result;
     display=screen;
     if (setjmp(stop)) {
