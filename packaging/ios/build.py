@@ -179,7 +179,9 @@ def info(part=False, *, play=False, bundle_suffix=None):
                 UIDeviceFamily=[1, 2], LSRequiresIPhoneOS=True, UIRequiredDeviceCapabilities=["arm64", "metal"],
                 UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True,
                 UISupportedInterfaceOrientations=["UIInterfaceOrientation" + part for part in
-                                                   ("Portrait", "LandscapeLeft", "LandscapeRight")],
+                                                   ("LandscapeRight", "LandscapeLeft", "Portrait")],
+                **{"UISupportedInterfaceOrientations~ipad": ["UIInterfaceOrientation" + part for part in
+                    ("Portrait", "LandscapeLeft", "LandscapeRight")]},
                 UIApplicationSceneManifest={"UIApplicationSupportsMultipleScenes": False,
                     "UISceneConfigurations": {"UIWindowSceneSessionRoleApplication": [scene]}})
 
