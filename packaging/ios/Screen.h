@@ -23,6 +23,9 @@
 // Set before prepare only when the host supports the verified serial copy and
 // display-consumer contract. The mobile guest producer watermark is not proven.
 @property(nonatomic) BOOL orderedPresentationSink;
+#if TARGET_OS_IOS
+@property(nonatomic) BOOL mobilePlayUsesSharedCore;
+#endif
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error;
 - (BOOL)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable

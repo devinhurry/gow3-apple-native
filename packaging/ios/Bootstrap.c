@@ -127,12 +127,19 @@ _Noreturn void gow3_ios_missing(const char *name) {
 
 /* Single main video output, with the same ABI and error values as
  * gpu/shadps4/core/libraries/videoout. */
+#if G3_TRACK_GUEST_EOP
+static bool eopVideoVerbose;
+#endif
 static ABI int32_t open_output(int32_t user,int32_t bus,int32_t index,const void *options) {
     (void)user; (void)options;
     if (bus || index) return (int32_t)0x80290001;
     if (!report || report->video_open) return (int32_t)0x80290009;
     if (!display.resize(display.context,display.width,display.height)) gow3_ios_stop("Metal 4 VideoOut allocation failed");
     if (!scanout) {
+#if G3_TRACK_GUEST_EOP
+        const char *eopTrace=getenv("G3_EOP_TRACE");
+        eopVideoVerbose=eopTrace && !strcmp(eopTrace,"1");
+#endif
         dispatch_queue_attr_t attr=DISPATCH_QUEUE_SERIAL;
 #if defined(__APPLE__) && TARGET_OS_OSX
         // Match the PS4 Native presentation thread without promoting
@@ -320,7 +327,7 @@ static void scanout_frame(void *opaque) {
     }
     if (display.preview && atomic_load(&preview_ready)) return;
 #if G3_TRACK_GUEST_EOP
-    if (g3EopTraceEnabled) {
+    if (g3EopTraceEnabled && eopVideoVerbose) {
         G3ObservedWriter w=request.observed;
         uint64_t retired,open;
         g3ObservedWorkerState(&retired,&open);

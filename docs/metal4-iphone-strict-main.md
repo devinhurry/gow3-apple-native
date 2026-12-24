@@ -101,3 +101,9 @@ Mini 原生同一二进制 720p／2× 首战，关闭其他新试验及额外合
 | 绘制调用/输出 | 2072.991 | 1932.945 |
 
 采样累计到第 12,240 次注册槽绘制，A 12,240 drain，B 12,235 非阻塞提交 + 5 Mac 自有取样 drain。两轮均到限额停止，错误列表为空。A/B 锚点 3102／3112，历史输入容差未满足，最终 PNG 字节不同；两轮不是同负载、不能把约 15 帧差全算成该改动，也不宣称实景逐像素一致。独立 Mini fixture 在同队列和跨队列以实际纹理 sentinel 验证色值字节，跨队列先进入 reader 的反例必须等真实 writer 事件；读租约、显示环受门控复用及重复读取通过。iOS 模拟前后台准入和真实 Metal4 物理批次测试通过，不代替真机。这批原始证据在 Mini `/Volumes/Example/Builds/GOW3-CUSA01740/strict-mac-path-20261224`。
+
+### 严格前台版默认行为
+
+待真机验证的本地严格正常 Play 已将共享 writer 设成缺省；仍按原逻辑保留真正的 CPU 读回、EOP、标签、查询、DMA、stall 和 UIKit/物理提交的前后台准入。独立预览和 `G3_IOS_FIRST_BATTLE` 不跟随此缺省。显示只在获得实际 GPU 成功 EOP 对应的单次槽／storage generation 快照租约时允许提前复制／共用 Mac 环；无凭据、复用冲突、格式不符、资源耗尽或环不可用，保留原等待节奏与同步 scanout，不提前发 Flip。环不能初始化时退回原单显示缓冲。跟踪用于凭据，但默认不打逐 Flip 证据日志。
+ 
+手机要比较旧路径，在 `Documents/env.txt` 同时设 `G3_MAC_WRITER_EXPERIMENT=0` 和 `G3_EOP_SNAPSHOT=0` 后重启；分别设置可隔离 writer/显示。正式 Mac exact-color Play 的整个二进制仍相同（`b38b8edc…`），新默认 iPhone arm64 Play 完整未签名链接 `fc1a11e11d69954635420eb36307976b862984b437fd81b65a90086124f6ec26`，未安装。

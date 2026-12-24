@@ -446,6 +446,9 @@ static void logStage(NSString *stage, NSString *detail) {
     g3_mobile_log("volume-check-ok preview=%d openingPart=%d compact=%d",preview,
                   [assets[@"part"] boolValue],[assets[@"compact"] boolValue]);
     NSError *error = nil;
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    _screen.mobilePlayUsesSharedCore=!preview;
+#endif
     if (![_screen prepare:assets error:&error]) {
         g3_mobile_log("metal-prepare-failed code=%ld",(long)error.code);
         [self error:[NSString stringWithFormat:@"Metal 无法载入着色器库（错误码 %ld）",(long)error.code] retry:YES];

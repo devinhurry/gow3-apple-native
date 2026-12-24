@@ -144,7 +144,7 @@ typedef struct {
 @implementation G3Screen {
 #if G3_TRACK_GUEST_EOP
     G3EopSnapshots *_eopSnapshots;
-    BOOL _mobileDrainAudit, _macWriterExperiment;
+    BOOL _mobileDrainAudit, _macWriterExperiment, _eopVerbose;
 #if defined(G3_HOST_EOP_PROBE)
     uint64_t _auditSlotDrain, _auditSlotSubmit;
 #endif
@@ -643,7 +643,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         if (screen->_eopSnapshots) {
             [screen->_eopSnapshots releaseRead:read key:read ? read->writer.snapshot : 0 ok:result!=G3_FLIP_FAILED];
             screen->_readingEop=nil;
-            fprintf(stderr,"G3 EOP snapshot job=%llu key=%llu slot=%d used=%d ok=%d\n",
+            if (screen->_eopVerbose) fprintf(stderr,"G3 EOP snapshot job=%llu key=%llu slot=%d used=%d ok=%d\n",
                 (unsigned long long)w.job,(unsigned long long)w.snapshot,index,read!=nil,result!=G3_FLIP_FAILED);
         }
 #endif
@@ -1746,8 +1746,16 @@ static int dmaGuest(void *context,G3Dma transfer) {
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {
 #if G3_TRACK_GUEST_EOP
-    // Writer-only A/B: never depend on snapshots or a changed VideoOut sink.
-    _macWriterExperiment=g3RenderFlag("G3_MAC_WRITER_EXPERIMENT");
+#if TARGET_OS_IOS
+    const BOOL commonDefault=self.mobilePlayUsesSharedCore;
+#elif defined(G3_HOST_EOP_PROBE)
+    const BOOL commonDefault=self.orderedPresentationSink;
+#else
+    const BOOL commonDefault=NO;
+#endif
+    // Keep the proven writer independent from the snapshot/ring path.
+    const char *writer=getenv("G3_MAC_WRITER_EXPERIMENT");
+    _macWriterExperiment=writer ? !strcmp(writer,"1") : commonDefault;
     _mobileDrainAudit=g3RenderFlag("G3_EOP_MOBILE_CONTROL");
     // Keep ring/pacing orthogonal to the writer experiment.
     if (g3RenderFlag("G3_MAC_RING_EXPERIMENT")) self.orderedPresentationSink=YES;
@@ -1756,8 +1764,10 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     if (_macWriterExperiment || _mobileDrainAudit)
         fprintf(stderr,"G3 registered writer policy mac=%d control=%d\n",_macWriterExperiment,_mobileDrainAudit);
-    BOOL snapshots=g3RenderFlag("G3_EOP_SNAPSHOT");
-    g3ConfigureEopTrace(snapshots || g3RenderFlag("G3_EOP_TRACE"));
+    const char *snapshotRequest=getenv("G3_EOP_SNAPSHOT");
+    BOOL snapshots=snapshotRequest ? !strcmp(snapshotRequest,"1") : commonDefault;
+    _eopVerbose=g3RenderFlag("G3_EOP_TRACE");
+    g3ConfigureEopTrace(snapshots || _eopVerbose);
     if (snapshots && g3EopTraceEnabled) {
         _eopSnapshots=[G3EopSnapshots new];
         if (_eopSnapshots) self.orderedPresentationSink=YES;
@@ -1817,7 +1827,18 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     if (self.orderedPresentationSink) {
         _displayRing=[G3PresentRing new];
-        if (![_displayRing open:_device]) return NO;
+        if (![_displayRing open:_device]) {
+#if TARGET_OS_IOS
+            _displayRing=nil;
+            _eopSnapshots=nil;
+            g3_mobile_log("metal-shared-videoout-unavailable; using synchronous sink");
+#else
+            return NO;
+#endif
+        }
+#if TARGET_OS_IOS
+        if (_displayRing)
+#endif
         NSLog(@"Metal 4: separate presentation queue with three VideoOut surfaces");
     }
     _textureApple5=[_device supportsFamily:MTLGPUFamilyApple5];
