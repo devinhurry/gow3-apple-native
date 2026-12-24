@@ -6,7 +6,8 @@ from pathlib import Path
 import shlex
 import subprocess
 
-from native import REPO, atrac_root, compiler
+from native import REPO, atrac_root, compiler, renderer_objects, renderer_sources
+from play_deps import shader_libraries
 
 def sha(p):
     h=hashlib.sha256()
@@ -14,7 +15,7 @@ def sha(p):
         while b:=f.read(1<<20):h.update(b)
     return h.hexdigest()
 
-def link(profile,runtime,toolchain,touchnx,donor_source,out):
+def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None):
     profile=profile.resolve(); runtime=runtime.resolve();out=out.resolve()
     receipt=json.loads((profile/"receipt.json").read_text())
     width=receipt["width"]
@@ -35,6 +36,7 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out):
     aot=[profile/directory/n for n in sorted(compiled)]
     if any(sha(p)!=compiled[p.name] for p in aot):
         raise ValueError("mismatched private AOT objects")
+    if graphics and width!=1560:raise ValueError("offscreen renderer only supports the exact 1560 cohort")
     out.mkdir(mode=0o700)
     cc=compiler("macosx")
     header=REPO/"packaging/ios";cpu=toolchain/"Source/src/cpu"; z=toolchain/"ZydisSource"
@@ -43,11 +45,14 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out):
     defs=['-DGOW3_ARM64=1','-DGOW3_IOS=1','-DGOW3_AOT_ONLY=1','-DGOW3_IOS_PLAY=1',
             '-DG3_NATIVE_NX_TIMING=1','-DG3_AIR_WIDE_REGISTRATION=1',f'-DG3_AIR_WIDE_WIDTH={width}',
             f'-DG3_AIR_WIDE_BOOT_PIN="{boot}"',f'-DG3_AIR_WIDE_PATCH_PIN="{patch}"']
+    if graphics:defs.append("-DG3_AIR_WIDE_FIRST_RECT=1")
     def command(args):
         with (out/"commands.txt").open('a') as log:log.write(shlex.join(map(str,args))+'\n')
         subprocess.run(args,check=True)
     comp=[]
-    for file in (header/'Bootstrap.c',header/'Submit.c',header/'RenderDiagnostic.c',REPO/'src/runtime_memory.c',REPO/'tests/air_wide_boot.c'):
+    sources=[header/'Bootstrap.c',header/'Submit.c',header/'RenderDiagnostic.c',REPO/'src/runtime_memory.c',REPO/'tests/air_wide_boot.c']
+    if graphics:sources += [REPO/'src/runtime_audio.c',REPO/'tests/air_wide_no_device.c']
+    for file in sources:
         obj=out/(file.name+'.o')
         command([*cc,'-std=gnu11','-O2',*defs,*('-I'+str(p) for p in includes),'-c',file,'-o',obj])
         comp.append(obj)
@@ -55,7 +60,7 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out):
           'Mp3.c.o','Bootstrap.c.o','Submit.c.o','RenderDiagnostic.c.o','runtime_memory.c.o'}
     # AudioOut itself is needed for the failure receipt; the provider in
     # the standalone entry terminates instead of opening a sound device.
-    skip.remove('runtime_audio.c.o')
+    if not graphics:skip.remove('runtime_audio.c.o')
     paths=[p for p in sorted(runtime.glob("*.o")) if p.name not in skip and not p.name.startswith("atrac-")]
     if len(paths)<40:raise ValueError("missing real runtime producer cohort")
     audited={}
@@ -72,24 +77,40 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out):
                 if not ours.is_file() or sha(ours)!=sha(dep):
                     raise ValueError(f"donor ABI/source mismatch {dep.name}")
         audited[obj.name]=stamp
-    exe=out/"registration"
-    command([*cc,*comp,*paths,*aot,'-framework','Foundation','-framework','QuartzCore','-framework','CoreFoundation',
+    libraries=[]
+    frameworks=['Foundation','QuartzCore','CoreFoundation']
+    if graphics:
+        renderer_flags=['-O2','-DGOW3_IOS_PLAY=1','-DG3_NATIVE_NX_TIMING=1',
+                        '-DG3_AIR_WIDE_FIRST_RECT=1','-DG3_AIR_WIDE_WIDTH=1560',
+                        '-fobjc-arc','-fblocks','-I'+str(header),'-I'+str(touchnx/'core/resources')]
+        sources=[p for p in renderer_sources() if p.name!='Controller.m']+[REPO/'tests/air_wide_offscreen.m']
+        comp+=renderer_objects('macosx',out/'renderer',renderer_flags,sources)
+        live=['-std=c++23','-O2','-DGOW3_IOS_PLAY=1',
+              '-I'+str(graphics/'ps4-native-mac/3rdparty/gcn-recompiler/include'),
+              '-I'+str(graphics/'spirv-cross')]
+        comp+=renderer_objects('macosx',out/'renderer',live,[header/'LiveShader.cpp',header/'ComputeShader.cpp'])
+        libraries=shader_libraries(graphics,'macosx')
+        frameworks+=['Metal','MetalKit','MetalFX','CoreGraphics','IOSurface','CoreVideo','CoreMedia']
+    exe=out/('offscreen' if graphics else 'registration')
+    command([*cc,*comp,*paths,*aot,*libraries,*(v for name in frameworks for v in ('-framework',name)),
               '-lc++','-lcompression','-lz','-Wl,-dead_strip,-dead_strip_dylibs',
               '-Xlinker','-map','-Xlinker',out/'registration.map','-o',exe])
     symbols=subprocess.check_output(['xcrun','nm','-u',exe],text=True)
     frameworks=subprocess.check_output(['otool','-L',exe],text=True)
-    denied=('MTLCreateSystemDefaultDevice','Metal.framework','AudioToolbox','AudioConverter',
-            'AudioQueue','AVFoundation','AVPlayer','GameController','NSApplication')
+    denied=('AudioToolbox','AudioConverter','AudioQueue','AVFoundation','AudioUnit','CoreAudio.framework','avcodec','AudioDevice','AVPlayer','GameController','NSApplication')
+    if not graphics:denied+=('MTLCreateSystemDefaultDevice','Metal.framework')
+    elif 'MTLCreateSystemDefaultDevice' not in symbols:raise ValueError('Metal device provider not linked')
     if any(name in symbols+frameworks for name in denied):raise ValueError("unapproved device or renderer dependency")
     if any(sha(p)!=audited[p.name] for p in paths):raise ValueError("donor changed during link")
     result={"profile":width,"binary_sha256":sha(exe),"boot":boot,"patch":patch,
             "runtime_inputs":audited,"aot":compiled,
-            "game_run":False,"renderer_linked":False}
+            "game_run":False,"renderer_linked":bool(graphics)}
     (out/'link.json').write_text(json.dumps(result,indent=2)+'\n')
 
 if __name__=='__main__':
     a=argparse.ArgumentParser(description=__doc__)
     for k in ('profile','runtime','toolchain','touchnx','donor-source','out'):
         a.add_argument('--'+k,required=True,type=Path)
+    a.add_argument("--graphics",type=Path)
     v=a.parse_args()
-    link(v.profile,v.runtime,v.toolchain,v.touchnx,v.donor_source.resolve(),v.out)
+    link(v.profile,v.runtime,v.toolchain,v.touchnx,v.donor_source.resolve(),v.out,v.graphics)

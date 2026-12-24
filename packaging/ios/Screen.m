@@ -356,7 +356,7 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     id<MTLTexture> _targets[16];
     _Atomic(unsigned) _texturedSlots, _renderedSlots, _initializedVideoColor;
 #if G3_AIR_WIDE_FIRST_RECT
-    BOOL _airWideStrictLoad;
+    BOOL _airWideStrictLoad, _airWideSawStockPass;
 #endif
     BOOL _commonColorLoad;
     MTLStorageMode _gpuTextureStorage;
@@ -1802,6 +1802,7 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
 #if G3_AIR_WIDE_FIRST_RECT
     if (_airWideStrictLoad && (slot!=0 || target!=_targets[0] || second || z ||
                               pass.colorAttachments[0].loadAction!=MTLLoadActionLoad)) return NO;
+    if (_airWideStrictLoad) _airWideSawStockPass=YES;
 #endif
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return NO;
@@ -2189,6 +2190,10 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
             target.sampleCount!=1 || target.storageMode!=MTLStorageModeShared ||
             target.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB || !screen->_commonColorLoad ||
             atomic_load(&screen->_initializedVideoColor)&1) return 0;
+        NSString *vs=@"g3_2bde139b2d7fe5be_0",*ps=@"g3_2bde139bde4ef56e_0";
+        if ([screen->_supplementNames containsObject:vs] || [screen->_supplementNames containsObject:ps] ||
+            [screen->_guest newFunctionWithName:vs].functionType!=MTLFunctionTypeVertex ||
+            [screen->_guest newFunctionWithName:ps].functionType!=MTLFunctionTypeFragment) return 0;
         const size_t count=1560*720;
         NSMutableData *sentinel=[NSMutableData dataWithLength:count*4];
         NSMutableData *readback=[NSMutableData dataWithLength:count*4];
@@ -2200,12 +2205,14 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         if (![screen readTexture:target region:region bytes:pixels row:6240] ||
             memcmp(initial,pixels,count*4)) return 0;
         atomic_fetch_or(&screen->_initializedVideoColor,1);
+        screen->_airWideSawStockPass=NO;
         screen->_airWideStrictLoad=YES;
         NSError *error=nil;
         BOOL queued=[screen drawGuest:draw slot:slot error:&error];
         screen->_airWideStrictLoad=NO;
         BOOL drained=[screen drain:&error];
-        if (!queued || !drained || ![screen readTexture:target region:region bytes:pixels row:6240]) return 0;
+        if (!queued || !drained || !screen->_airWideSawStockPass ||
+            ![screen readTexture:target region:region bytes:pixels row:6240]) return 0;
         size_t zero=0,unchanged=0;
         for (size_t i=0;i<count;i++) {
             zero+=(pixels[i]==0);
