@@ -2040,15 +2040,17 @@ static int dmaGuest(void *context,G3Dma transfer) {
     NSDictionary *prebake=assets[@"prebake"];
     if (prebake.count) {
         NSFileHandle *file=prebake[@"file"];
+        NSData *indexHash=prebake[@"indexHash"];
+        const uint8_t *expected=indexHash.length==32 ? indexHash.bytes : NULL;
         _liveShaders=g3LiveCreate();
-        if (!file || !g3LivePrebake(_liveShaders,file.fileDescriptor,
-            [prebake[@"offset"] unsignedLongLongValue],[prebake[@"length"] unsignedLongLongValue])) {
+        if (!file || !expected || !g3LivePrebake(_liveShaders,file.fileDescriptor,
+            [prebake[@"offset"] unsignedLongLongValue],[prebake[@"length"] unsignedLongLongValue],expected)) {
             NSLog(@"Invalid Metal 4 prebake index");
             return NO;
         }
         _computeShaders=g3ComputeCreate();
         if (!_computeShaders || !g3ComputePrebake(_computeShaders,file.fileDescriptor,
-            [prebake[@"offset"] unsignedLongLongValue],[prebake[@"length"] unsignedLongLongValue])) {
+            [prebake[@"offset"] unsignedLongLongValue],[prebake[@"length"] unsignedLongLongValue],expected)) {
             NSLog(@"Invalid Metal 4 compute prebake index");
             return NO;
         }
@@ -2090,7 +2092,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     _pipelineCache=[[G3MetalPipelines alloc] initWithDevice:_device compiler:_compiler
         guest:_guest supplement:_supplement guestData:assets[@"library"] supplementData:supplementData
-        caches:nil documents:nil liveImageDigest:assets[@"verifiedShaderSHA"]
+        caches:nil documents:nil liveImageDigest:assets[@"pairedShaderIdentity"]
         seedData:assets[@"psoSeed"] shaderID:assets[@"psoShaderID"]];
     if (!_pipelineCache) return NO;
 #ifdef GOW3_IOS_PLAY

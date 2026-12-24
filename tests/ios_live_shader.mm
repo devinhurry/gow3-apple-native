@@ -146,7 +146,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (argc == 3 && !strcmp(argv[1], "offline")) {
         int fd=open(argv[2],O_RDONLY); assert(fd>=0);
         off_t length=lseek(fd,0,SEEK_END); assert(length>0);
-        assert(g3LivePrebake(cache,fd,0,length)); close(fd);
+        assert(g3LivePrebake(cache,fd,0,length,nullptr)); close(fd);
         assert(resolve(&first) && !first.translated && first.library && first.librarySize);
         id<MTLDevice> device=MTLCreateSystemDefaultDevice();
         NSError *error=nil;

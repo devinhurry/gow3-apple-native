@@ -268,10 +268,10 @@ static Record encodeRecord(const Translation &entry,const gcn_compile_desc &d) t
     return out;
 } catch (...) { return {}; }
 
-bool g3LivePrebake(G3LiveCache *cache, int fd, uint64_t fileOffset, uint64_t size) try {
+bool g3LivePrebake(G3LiveCache *cache, int fd, uint64_t fileOffset, uint64_t size, const uint8_t *expectedIndex) try {
     if (!cache || cache->offline || !cache->entries.empty()) return false;
     auto table = std::make_unique<G3PrebakeIndex>();
-    if (!table->load(fd, fileOffset, size)) return false;
+    if (!table->load(fd, fileOffset, size, expectedIndex)) return false;
     cache->offline = std::move(table);
     return true;
 } catch (...) { return false; }

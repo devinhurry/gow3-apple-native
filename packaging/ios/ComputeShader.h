@@ -24,7 +24,7 @@ extern "C" {
 typedef struct G3ComputeCache G3ComputeCache;
 G3ComputeCache *g3ComputeCreate(void);
 void g3ComputeDestroy(G3ComputeCache *);
-bool g3ComputePrebake(G3ComputeCache *, int fd, uint64_t offset, uint64_t size);
+bool g3ComputePrebake(G3ComputeCache *, int fd, uint64_t offset, uint64_t size, const uint8_t *expectedIndex);
 bool g3ComputeResolve(G3ComputeCache *,uint64_t program,const uint32_t shader[1024],
                       G3LiveRead read,void *opaque,G3ComputeStage *,G3LiveResult *,
                       char *error,size_t capacity);

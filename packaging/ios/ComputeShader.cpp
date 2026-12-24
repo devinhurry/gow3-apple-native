@@ -170,10 +170,10 @@ struct G3ComputeCache {
 
 G3ComputeCache *g3ComputeCreate(void) try {return new G3ComputeCache;} catch (...) {return nullptr;}
 void g3ComputeDestroy(G3ComputeCache *cache) {delete cache;}
-bool g3ComputePrebake(G3ComputeCache *cache,int fd,uint64_t offset,uint64_t size) try {
+bool g3ComputePrebake(G3ComputeCache *cache,int fd,uint64_t offset,uint64_t size, const uint8_t *expectedIndex) try {
     if (!cache || cache->offline || !cache->entries.empty()) return false;
     auto table=std::make_unique<G3PrebakeIndex>();
-    if (!table->load(fd,offset,size)) return false;
+    if (!table->load(fd,offset,size,expectedIndex)) return false;
     cache->offline=std::move(table);return true;
 } catch (...) {return false;}
 

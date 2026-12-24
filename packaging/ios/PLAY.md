@@ -309,3 +309,25 @@ python3 packaging/ios/update_pso_manifest.py \
 nxnative 的实际 seed 更新 `58f74014f`（#261）只将 1.4.3 的 M2 iPad
 指定路线捕获按首次顺序收录，明确不宣称整游戏覆盖。GOW3 也保留采样边界，
 并沿用自身后台预热方式，不引入 nxnative 的开窗等待界面。
+
+### Graphics integrity and startup
+
+A fresh Play Pair.plist pins the volume index and the shader library,
+native supplement, manifest, seed, per-recipe bytes and prebake index.
+Startup verifies the data it reads; the large prebake bank is not scanned.
+The loader authenticates the exact retained prebake header and lookup
+tables before using their per-object GCN and Metal payload hashes.
+Lazy reads use the same open file descriptor and verify object data
+before use. A short graphics fingerprint is a label, not a trust anchor.
+Older Pair.plist files without the member schema do one complete SHA-256
+scan at launch; malformed new schemas are rejected, not downgraded.
+Offline packaging and signing still verify the complete image hash.
+
+On the 741,204,666-byte B22 graphics pack, the measured prebake index is
+12,091,096 bytes. Native/Metal and other eager assets sum to about 40 MB;
+including the two current index consumers, the fast path reads about 64 MB
+of logical graphics payload before gameplay. This does not include
+filesystem overhead or first-use shader reads. Three warmed filesystem
+runs per arm on the Mac mini (same image, no device/UI/GPU initialization)
+measured 49.13–49.64 ms for volume verification plus both table loads
+versus 379.83–408.19 ms for the legacy path. This is not iPhone boot time.

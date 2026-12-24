@@ -64,7 +64,7 @@ G3LiveCache *g3LiveCreate(void);
 void g3LiveRecordCaching(G3LiveCache *,bool enabled);
 bool g3LiveAddRecord(G3LiveCache *,const void *,size_t);
 void g3LiveDestroy(G3LiveCache *);
-bool g3LivePrebake(G3LiveCache *, int fd, uint64_t fileOffset, uint64_t size);
+bool g3LivePrebake(G3LiveCache *, int fd, uint64_t fileOffset, uint64_t size, const uint8_t *expectedIndex);
 const char *g3LiveFallbackSource(G3LiveResult result);
 bool g3LiveResolve(G3LiveCache *,G3LiveMode mode,bool vertex,uint64_t id,const uint32_t context[1024],
                    const uint32_t shader[1024],G3LiveRead read,void *opaque,G3Stage *stage,

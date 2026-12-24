@@ -47,7 +47,7 @@ int main(int argc,char **argv) {
         buffer(ud+4,0x300000,4,1024);buffer(ud+8,0x400000,4,1024);buffer(ud+12,0x500000,16,2);
     }
     int fd=open(argv[4],O_RDONLY);assert(fd>=0);off_t n=lseek(fd,0,SEEK_END);assert(n>0);
-    G3ComputeCache *cache=g3ComputeCreate();assert(cache && g3ComputePrebake(cache,fd,0,n));close(fd);
+    G3ComputeCache *cache=g3ComputeCreate();assert(cache && g3ComputePrebake(cache,fd,0,n,nullptr));close(fd);
     G3ComputeStage stage{};G3LiveResult result{};char why[512]{};
     auto resolve=[&] {return g3ComputeResolve(cache,id,regs,Memory::read,&memory,&stage,&result,why,sizeof why);};
     if (!resolve()) {fprintf(stderr,"baseline: %s\n",why);return 1;}

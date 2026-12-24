@@ -41,7 +41,7 @@ struct G3PrebakeIndex {
         if (offset > length || size > length-offset) return false;
         return pread(fd, p, size, start+offset) == ssize_t(size);
     }
-    bool load(int file, uint64_t offset, uint64_t size) {
+    bool load(int file, uint64_t offset, uint64_t size,const uint8_t *expectedIndex=nullptr) {
         if (file < 0 || fd >= 0 || size > INT64_MAX || offset > INT64_MAX-size) return false;
         fd = dup(file);
         start = offset;
@@ -50,10 +50,22 @@ struct G3PrebakeIndex {
         if (fd < 0 || !read(0, &h, sizeof(h)) || std::memcmp(h.magic, "G3PREB01", 8) ||
             !h.objects || h.objects > h.routes || h.routes > (1u<<20)) return false;
         uint64_t at = sizeof(h) + h.routes*sizeof(Route), end = at + h.objects*sizeof(Object);
-        if (end > size) return false;
+        if (end > size || (expectedIndex && end>(32u<<20))) return false;
         routes.resize(h.routes);
         objects.resize(h.objects);
         if (!read(sizeof(h), routes.data(), at-sizeof(h)) || !read(at, objects.data(), end-at)) return false;
+        if (expectedIndex) {
+            // Hash precisely the bytes retained for routing, not a second
+            // read from the file. Lazy payload hashes are trusted only after this.
+            CC_SHA256_CTX ctx;
+            CC_SHA256_Init(&ctx);
+            CC_SHA256_Update(&ctx,&h,sizeof(h));
+            CC_SHA256_Update(&ctx,routes.data(),CC_LONG(routes.size()*sizeof(Route)));
+            CC_SHA256_Update(&ctx,objects.data(),CC_LONG(objects.size()*sizeof(Object)));
+            Hash actual;
+            CC_SHA256_Final(actual.data(),&ctx);
+            if (std::memcmp(actual.data(),expectedIndex,actual.size())) return false;
+        }
         Route last{};
         for (const auto &r : routes) {
             if (!r.id || r.reserved || r.index >= h.objects || r.id < last.id ||

@@ -25,9 +25,9 @@ class LauncherWiring(unittest.TestCase):
         self.assertIn("stableURLOrder",app)
         self.assertIn("NSURLIsSymbolicLinkKey",app)
         self.assertIn("shortShaderFingerprint(_pins",app)
-        self.assertIn("shortImageSHA(G3GraphicsImageSHA256",app)
+        self.assertNotIn("G3GraphicsImageSHA256",app)
         launch=(IOS/"Volumes.m").read_text().split("NSDictionary *G3ReadVolumes",1)[1]
-        self.assertIn("pairedShaderImage(gpu,pins)",launch)
+        self.assertIn("pairCandidate(gpu,pins,trust,&seed)",launch)
 
     def test_alias_reuses_inode_and_never_overwrites_existing(self):
         from play import graphics_filename_alias
@@ -72,3 +72,51 @@ class VolumeDiscovery(unittest.TestCase):
                             "-I",str(tn/"core/resources"), str(ROOT/"tests/ios_volume_discovery.m"),
                             str(IOS/"Volumes.m"),str(IOS/"Blocks.c"),"-framework","Foundation","-lcompression","-lz","-o",str(exe)],check=True)
             subprocess.run([exe,info,renamed,changed,game,wrong,symlink],check=True)
+
+    def test_signed_member_anchors_and_legacy_boot_scan(self):
+        from graphics_integrity import runtime_pins
+        from tools.resource_files import dm_entries
+        import json
+        tn=Path(os.environ["GOW3_TOUCHNX"])
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            entries={
+               "graphics/fingerprint.txt":b"5"*64+b"\n",
+               "graphics/native.plist":b"native-mock",
+               "graphics/guest.metallib":b"guest-mock",
+               "graphics/display.metallib":b"display-mock",
+               "graphics/AssetIndex/programs.tsv":b"programs-mock",
+               "graphics/pso_manifest.tsv":b"seed-mock",
+               "graphics/ShaderCatalog/0102_0.recipe":b"recipe-mock",
+               "graphics/guest.json":json.dumps(dict(metal="4.0",minimum_os="26.0",target="iphoneos",
+                                                   title="CUSA01740",programs=[{"function":"g3_0102_0"}])).encode(),
+            }
+            files=[]
+            for idx,(name,data) in enumerate(entries.items()):
+                path=d/str(idx); path.write_bytes(data); files.append((name,path))
+            game=d/"game.img"; pack_image(tn,game,d/"rom",[("romfs/EXEC/WAD/PS4_LE/SHELL.WAD",files[-1][1])])
+            good=d/"data.img"; pack_image(tn,good,d/"work",files)
+            original=good.read_bytes()
+            info=d/"Pair.plist"
+            sha=lambda data:hashlib.sha256(data).digest()
+            pins=dict(play=True,shaders=pin(good),seed_fingerprint="5"*64,shader_image_sha256=sha(original),
+              graphics_integrity=runtime_pins(dm_entries(good)))
+            for key,path in dict(native="native.plist",library="guest.metallib",display="display.metallib",
+                    programs="AssetIndex/programs.tsv",meta="guest.json").items():pins[key]=sha(entries["graphics/"+path])
+            info.write_bytes(plistlib.dumps(pins))
+            variants=[]
+            for n in (b"native-mock",b"recipe-mock",b"seed-mock"):
+                changed=d/(n.decode()+".img");changed.write_bytes(original.replace(n,b"X"+n[1:],1));variants.append(changed)
+            corrupt=d/"index.img"; corrupt.write_bytes(original[:-1]+bytes([original[-1]^1]))
+            exe=d/"check"
+            subprocess.run(["xcrun","clang","-Wno-deprecated-declarations","-fobjc-arc","-I",str(IOS),
+                            "-I",str(tn/"core/resources"),str(ROOT/"tests/ios_graphics_members.m"),
+                            str(IOS/"Volumes.m"),str(IOS/"Blocks.c"),"-framework","Foundation","-lcompression","-lz","-o",str(exe)],check=True)
+            subprocess.run([exe,info,game,good,*variants,corrupt,variants[0]],check=True)
+
+    def test_trusted_prebake_copies_reject_offset_and_payload_tampering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe=Path(tmp)/"check"
+            subprocess.run(["xcrun","clang++","-std=c++20","-Wno-deprecated-declarations","-I",str(IOS),
+                            str(ROOT/"tests/ios_prebake_integrity.cpp"),"-lz","-o",str(exe)],check=True)
+            subprocess.run([exe],check=True)

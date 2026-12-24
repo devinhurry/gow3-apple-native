@@ -8,7 +8,7 @@ typedef NS_ENUM(NSInteger,G3VolumeKind) {
 };
 /* No full payload read; identifies content and, for graphics, cheap Pair match. */
 G3VolumeKind G3ProbeVolume(NSURL *url, NSDictionary *pins);
-/* Verifies the complete payload for candidates; launch rechecks all assets. */
+/* Checks the signed candidate metadata; launch verifies all consumed data. */
 NSData *G3GraphicsImageSHA256(NSURL *url);
 BOOL G3VerifyGraphicsCandidate(NSURL *url,NSDictionary *pins);
 

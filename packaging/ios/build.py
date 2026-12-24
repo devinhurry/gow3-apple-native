@@ -302,6 +302,9 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         # Only the static program and Metal libraries belong to this build.
         # The game volume is interchangeable, including repacked test images.
         pins = dict(shader_pins(touchnx, profile, shaders), play=True, **extra_pins)
+        from graphics_integrity import runtime_pins
+        from tools.resource_files import dm_entries
+        pins["graphics_integrity"]=runtime_pins(dm_entries(shaders))
     else:
         pins = pair(touchnx, game, profile, rom, rom.with_name("shaders.img"), compact_rom, part=bool(part))
         if part:

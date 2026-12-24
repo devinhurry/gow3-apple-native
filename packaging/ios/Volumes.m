@@ -122,10 +122,55 @@ G3VolumeKind G3ProbeVolume(NSURL *url, NSDictionary *pins) {
     return kind;
 }
 
+static BOOL hashField(id value,BOOL allowEmpty) {
+    return [value isKindOfClass:NSData.class] &&
+        ([value length]==32 || (allowEmpty && ![value length]));
+}
+static NSDictionary *integrity(NSDictionary *pins) {
+    id trust=pins[@"graphics_integrity"];
+    if(![trust isKindOfClass:NSDictionary.class] || [trust count]!=4 ||
+       ![trust[@"version"] isEqual:@1] || ![trust[@"recipes"] isKindOfClass:NSDictionary.class] ||
+       [trust[@"recipes"] count]>100000 || !hashField(trust[@"seed"],YES) ||
+       !hashField(trust[@"prebake_index"],YES)) return nil;
+    for(id name in trust[@"recipes"])
+        if(![name isKindOfClass:NSString.class] || !hashField(trust[@"recipes"][name],NO)) return nil;
+    return trust;
+}
+static BOOL requiredMember(romfs_img *gpu,const char *name,uint64_t limit,NSData *expected,NSData **value) {
+    int64_t at=romfs_image_find(gpu,name);
+    if(!expected.length) return at<0;
+    NSData *member=readEntry(gpu,name,limit);
+    if(![digest(member) isEqual:expected]) return NO;
+    if(value) *value=member;
+    return YES;
+}
+static BOOL pairCandidate(romfs_img *gpu,NSDictionary *pins,NSDictionary *trust,NSData **seed) {
+    if(![fingerprint(gpu) isEqual:pins[@"seed_fingerprint"]]) return NO;
+    if(!pins[@"graphics_integrity"]) return YES; // legacy full scan runs once, at launch
+    return trust && requiredMember(gpu,"graphics/pso_manifest.tsv",2ull<<20,trust[@"seed"],seed) &&
+        ((romfs_image_find(gpu,"graphics/prebake.bin")>=0)==([trust[@"prebake_index"] length]==32));
+}
+static BOOL sameOpenedFile(const struct stat *a,const struct stat *b) {
+    return a->st_dev==b->st_dev && a->st_ino==b->st_ino && a->st_size==b->st_size &&
+        a->st_mtimespec.tv_sec==b->st_mtimespec.tv_sec && a->st_mtimespec.tv_nsec==b->st_mtimespec.tv_nsec &&
+        a->st_ctimespec.tv_sec==b->st_ctimespec.tv_sec && a->st_ctimespec.tv_nsec==b->st_ctimespec.tv_nsec;
+}
+static NSData *legacyPrebakeIndex(romfs_img *gpu,const img_ent *entry) {
+    struct { char magic[8]; unsigned char stamp[32]; uint32_t routes,objects; } head;
+    if(entry->b<sizeof(head) || !romfs_image_read(gpu->fd,&head,sizeof(head),entry->a) ||
+       memcmp(head.magic,"G3PREB01",8) || !head.objects || head.objects>head.routes || head.routes>(1u<<20))
+        return nil;
+    uint64_t size=sizeof(head)+(uint64_t)head.routes*16+(uint64_t)head.objects*136;
+    if(size>entry->b || size>(32u<<20))return nil;
+    NSMutableData *prefix=[NSMutableData dataWithLength:(NSUInteger)size];
+    if(!romfs_image_read(gpu->fd,prefix.mutableBytes,size,entry->a))return nil;
+    return digest(prefix);
+}
+
 BOOL G3VerifyGraphicsCandidate(NSURL *url,NSDictionary *pins) {
     romfs_img *gpu=mountImage(url,pins[@"shaders"],NO);
     if(!gpu)return NO;
-    BOOL ok=pairedShaderImage(gpu,pins);
+    BOOL ok=pairCandidate(gpu,pins,integrity(pins),NULL);
     romfs_image_close(gpu);
     return ok;
 }
@@ -204,16 +249,19 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
     romfs_img *gpu = mountImage(graphics, pins[@"shaders"], NO);
     if (!gpu) { *problem = @"shaders.img 不完整或与当前版本不匹配"; return nil; }
     NSData *native=nil, *seed=nil;
+    NSDictionary *trust=integrity(pins);
+    struct stat before={},after={};
+    if(fstat(gpu->fd,&before)!=0) { romfs_image_close(gpu); *problem=@"无法检查图形包"; return nil; }
     NSDictionary *prebake=nil;
     if ([pins[@"play"] boolValue]) {
-        if (pairedShaderImage(gpu,pins))
+        if (pairCandidate(gpu,pins,trust,&seed) && (trust || pairedShaderImage(gpu,pins)))
             native=readEntry(gpu,"graphics/native.plist",512ull<<20);
         if (!native || ![digest(native) isEqual:pins[@"native"]]) {
             romfs_image_close(gpu);
             *problem=@"shaders.img 校验失败，请选择与当前版本匹配的完整图形包";
             return nil;
         }
-        seed=readEntry(gpu,"graphics/pso_manifest.tsv",2ull<<20);
+        if(!trust) seed=readEntry(gpu,"graphics/pso_manifest.tsv",2ull<<20);
         // Keep the verified descriptor, not a mutable file name. Only the
         // route table is read at launch. GCN and Metal bytes are paged in
         // together on the first compatible draw.
@@ -228,8 +276,16 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
                 *problem=@"无法读取预编译着色器索引";
                 return nil;
             }
+            NSData *indexHash=trust ? trust[@"prebake_index"] : legacyPrebakeIndex(gpu,entry);
+            if(indexHash.length!=32) {
+                close(fd);
+                romfs_image_close(gpu);
+                *problem=@"无法校验预编译着色器索引";
+                return nil;
+            }
             prebake=@{@"file":[[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES],
-                      @"offset":@(entry->a), @"length":@(entry->b)};
+                      @"offset":@(entry->a), @"length":@(entry->b),
+                      @"indexHash":indexHash};
         }
     }
     NSData *lib = readEntry(gpu, "graphics/guest.metallib", 256 << 20);
@@ -243,11 +299,20 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
             NSString *name = program[@"function"];
             if (![name hasPrefix:@"g3_"]) continue;
             NSString *path = [NSString stringWithFormat:@"graphics/ShaderCatalog/%@.recipe",[name substringFromIndex:3]];
-            NSData *layout = readEntry(gpu,path.UTF8String,16384);
+            NSData *layout=nil;
+            if(trust) {
+                if(!requiredMember(gpu,path.UTF8String,16384,trust[@"recipes"][path.lastPathComponent],&layout)) {
+                    romfs_image_close(gpu);
+                    *problem=@"图形包绑定描述校验失败";
+                    return nil;
+                }
+            } else layout=readEntry(gpu,path.UTF8String,16384);
             if (layout) recipes[name] = layout;
         }
     }
+    const BOOL stable=fstat(gpu->fd,&after)==0 && sameOpenedFile(&before,&after);
     romfs_image_close(gpu);
+    if(!stable) { *problem=@"校验时图形包发生变化，请重新选择"; return nil; }
     if (![digest(lib) isEqual:pins[@"library"]] || ![digest(display) isEqual:pins[@"display"]] ||
         ![digest(meta) isEqual:pins[@"meta"]] ||
         ![digest(programs) isEqual:pins[@"programs"]]) {
@@ -266,7 +331,7 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
     static const unsigned char expectedMeta[]={0xdf,0x2d,0x05,0x78,0x72,0x15,0x45,0x3a,0x4c,0x1c,0x46,0xb8,0xc6,0x10,0xb7,0x00,0x23,0x10,0x64,0xb9,0xc0,0xee,0x32,0x93,0x9c,0x60,0xef,0x53,0x74,0xaa,0xb9,0x3f};
     exactD2Bank=[pins[@"meta"] isEqual:[NSData dataWithBytes:expectedMeta length:sizeof(expectedMeta)]];
 #endif
-    return @{@"verifiedShaderSHA":native ? pins[@"shader_image_sha256"] : [NSData data],
+    return @{@"pairedShaderIdentity":native ? pins[@"shader_image_sha256"] : [NSData data],
              @"psoSeed":seed ?: [NSData data], @"psoShaderID":native ? (pins[@"shader_id"] ?: @"") : @"",
              @"prebake":prebake ?: @{}, @"native":native ?: [NSData data], @"testD2ShaderBank":@(exactD2Bank),@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
              @"programs":manifest[@"programs"], @"recipes":recipes, @"battleMovieMask":@(movieMask)};

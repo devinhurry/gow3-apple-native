@@ -95,11 +95,6 @@ static NSString *shortShaderFingerprint(NSString *value) {
     if(![value isKindOfClass:NSString.class] || value.length!=64) return @"未知";
     return [value substringToIndex:6];
 }
-static NSString *shortImageSHA(NSData *hash) {
-    if(![hash isKindOfClass:NSData.class] || hash.length!=32) return @"未知";
-    const unsigned char *p=hash.bytes;
-    return [NSString stringWithFormat:@"%02x%02x%02x%02x",p[0],p[1],p[2],p[3]];
-}
 static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     NSComparisonResult order=[a.lastPathComponent compare:b.lastPathComponent options:NSLiteralSearch];
     return order==NSOrderedSame ? [a.path compare:b.path options:NSLiteralSearch] : order;
@@ -444,8 +439,8 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
                 if(!chosenGraphics && kind==G3VolumeMatchingGraphics && G3VerifyGraphicsCandidate(url,self->_pins))
                     chosenGraphics=url;
                 else if(!chosenGraphics && !problem)
-                    problem=[NSString stringWithFormat:@"%@　编号 %@，文件校验 %@",
-                         url.lastPathComponent,shortShaderFingerprint(G3ShaderFingerprint(url)),shortImageSHA(G3GraphicsImageSHA256(url))];
+                    problem=[NSString stringWithFormat:@"%@　编号 %@（不匹配）",
+                         url.lastPathComponent,shortShaderFingerprint(G3ShaderFingerprint(url))];
             } else if(!problem) problem=@"所选文件不是可识别的图形包或游戏镜像";
         }
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -585,7 +580,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     NSURL *rom=_romName ? _discoveredGames[_romName] : nil;
     NSURL *shaders=_readyGraphicsURL;
     NSString *expected=shortShaderFingerprint(_pins[@"seed_fingerprint"]);
-    _shaders.text=shaders ? [NSString stringWithFormat:@"%@　已验证 (%@)",shaders.lastPathComponent,expected] :
+    _shaders.text=shaders ? [NSString stringWithFormat:@"%@　已找到 (%@)",shaders.lastPathComponent,expected] :
         [NSString stringWithFormat:@"图形包　%@ %@%@",_foundUnmatchedGraphics || _explicitGraphicsProblem ? @"不匹配，需要" : @"需要",
               expected,_explicitGraphicsProblem ? [@"\n" stringByAppendingString:_explicitGraphicsProblem] : @""];
     if(shaders && _explicitGraphicsProblem) {
@@ -711,10 +706,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         g3_mobile_log("volume-check-failed");
 #ifdef GOW3_IOS_PLAY
         if ([problem containsString:@"shaders.img"]) {
-            problem = [NSString stringWithFormat:@"%@\n需要编号 %@；所选 %@（编号 %@）\n文件校验：需要 %@，所选 %@",problem,
+            problem = [NSString stringWithFormat:@"%@\n需要编号 %@；所选 %@（编号 %@）",problem,
                        shortShaderFingerprint(pins[@"seed_fingerprint"]),shaders.lastPathComponent,
-                       shortShaderFingerprint(G3ShaderFingerprint(shaders)),
-                       shortImageSHA(pins[@"shader_image_sha256"]),shortImageSHA(G3GraphicsImageSHA256(shaders))];
+                       shortShaderFingerprint(G3ShaderFingerprint(shaders))];
         }
 #endif
         [self error:problem retry:YES];

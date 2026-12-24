@@ -14,7 +14,7 @@ int main(int argc,const char **argv) { @autoreleasepool {
     assert(G3ProbeVolume(renamed,pins)==G3VolumeMatchingGraphics);
     assert(G3VerifyGraphicsCandidate(renamed,pins));
     assert(G3ProbeVolume(changed,pins)==G3VolumeMatchingGraphics);
-    assert(!G3VerifyGraphicsCandidate(changed,pins));
+    assert(G3VerifyGraphicsCandidate(changed,pins)); // Legacy discovery defers the full scan to load.
     assert([G3ShaderFingerprint(renamed) isEqual:G3ShaderFingerprint(changed)]);
     assert([G3GraphicsImageSHA256(renamed) isEqual:pins[@"shader_image_sha256"]]);
     assert(![G3GraphicsImageSHA256(changed) isEqual:pins[@"shader_image_sha256"]]);
