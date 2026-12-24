@@ -13,6 +13,30 @@ typedef enum {
 void g3_render_compute_rejection(unsigned long long program,G3ComputeRejection reason);
 void g3_render_indexed_resource_failure(bool fragment,unsigned long long vs,unsigned long long ps,
                                         unsigned variant,unsigned line,unsigned op,unsigned index,int expected,int actual);
+typedef enum {
+    G3DepthAttachmentOK, G3DepthAttachmentMissing, G3DepthAttachmentFormat,
+    G3DepthAttachmentStale, G3DepthAttachmentTooSmall,
+    G3DepthAttachmentColorExtent, G3DepthAttachmentSampleCount
+} G3DepthAttachmentRejection;
+typedef struct { unsigned width,height,samples,format; } G3AttachmentInfo;
+typedef struct {
+    G3AttachmentInfo depth,color;
+    unsigned drawWidth,drawHeight;
+    bool ownerChecked,ownerValid;
+} G3DepthAttachmentInfo;
+static inline G3DepthAttachmentRejection g3_depth_attachment_check(bool present,bool formatOK,bool valid,
+                                                                  bool tooSmall,bool colorExtent,bool sampleMismatch) {
+    if(!present) return G3DepthAttachmentMissing;
+    if(!formatOK) return G3DepthAttachmentFormat;
+    if(!valid) return G3DepthAttachmentStale;
+    if(tooSmall) return G3DepthAttachmentTooSmall;
+    if(colorExtent) return G3DepthAttachmentColorExtent;
+    if(sampleMismatch) return G3DepthAttachmentSampleCount;
+    return G3DepthAttachmentOK;
+}
+const char *g3_depth_attachment_reason(G3DepthAttachmentRejection reason);
+void g3_render_depth_attachment_failure(G3DepthAttachmentRejection reason,unsigned long long vs,unsigned long long ps,
+                                        unsigned line,const G3DepthAttachmentInfo *info);
 void g3_render_shader_reset(void);
 void g3_render_shader_report(char *out,unsigned capacity);
 

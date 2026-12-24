@@ -821,11 +821,29 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     id<MTLTexture> depth=nil;
     id<MTLDepthStencilState> depthState=nil;
     if (control&3) {
-        depth=G3_SURFACE_GET((uintptr_t)c[0x14]<<8);
-        if (!depth || depth.pixelFormat!=MTLPixelFormatDepth32Float_Stencil8 ||
-            ![_replay valid:@((uintptr_t)c[0x14]<<8)] ||
-            depth.width<draw->width || depth.height<draw->height ||
-            (color && (depth.width!=target.width || depth.height!=target.height || depth.sampleCount!=target.sampleCount))) return g3DrawError(draw,__LINE__);
+        const uintptr_t depthAddress=(uintptr_t)c[0x14]<<8;
+        depth=G3_SURFACE_GET(depthAddress);
+        // Keep the previous gate and order. On failure alone classify each
+        // predicate and retain bounded attachment fields for copy/export.
+        const BOOL depthTypeOK=depth && depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8;
+        const BOOL depthOwnerOK=depthTypeOK && [_replay valid:@(depthAddress)];
+        if (!depthOwnerOK || depth.width<draw->width || depth.height<draw->height ||
+            (color && (depth.width!=target.width || depth.height!=target.height || depth.sampleCount!=target.sampleCount))) {
+            G3DepthAttachmentInfo info={
+                .depth={(unsigned)depth.width,(unsigned)depth.height,(unsigned)depth.sampleCount,(unsigned)depth.pixelFormat},
+                .color={(unsigned)target.width,(unsigned)target.height,(unsigned)target.sampleCount,(unsigned)target.pixelFormat},
+                .drawWidth=draw->width,.drawHeight=draw->height,.ownerChecked=depthTypeOK,.ownerValid=depthOwnerOK};
+            const G3DepthAttachmentRejection why=g3_depth_attachment_check(depth!=nil,depthTypeOK,depthOwnerOK,
+                info.depth.width<info.drawWidth || info.depth.height<info.drawHeight,
+                color && (info.depth.width!=info.color.width || info.depth.height!=info.color.height),
+                color && info.depth.samples!=info.color.samples);
+            g3_render_depth_attachment_failure(why,draw->vs,draw->ps,__LINE__,&info);
+            g3RenderLog("gnm-indexed-depth-rejected reason=%s draw=%ux%u depth=%ux%u/%ux format=%u color=%ux%u/%ux format=%u owner=%s",
+                g3_depth_attachment_reason(why),info.drawWidth,info.drawHeight,info.depth.width,info.depth.height,
+                info.depth.samples,info.depth.format,info.color.width,info.color.height,info.color.samples,info.color.format,
+                depthTypeOK ? (depthOwnerOK ? "valid" : "stale") : "unchecked");
+            return g3DrawError(draw,__LINE__);
+        }
         uint32_t bits[]={control,stencil ? c[0x10b] : 0,stencil ? c[0x10c] : 0,stencil ? c[0x10d] : 0};
         // nxnative dss_get (0c679a9) with the exact GNM state words as key.
         depthState=(__bridge id)nvn_hm_get(&_depthStates,bits);

@@ -8,6 +8,24 @@
 static pthread_mutex_t shaderLock=PTHREAD_MUTEX_INITIALIZER;
 static struct { bool set; unsigned long long program; const char *reason,*detail; } shaderStage[3];
 static struct { bool set, fragment; unsigned long long vs,ps; unsigned variant,line,op,index; int expected,actual; } indexedFailure;
+static struct {
+    G3DepthAttachmentRejection reason;
+    unsigned long long vs,ps;
+    unsigned line;
+    G3DepthAttachmentInfo info;
+} depthFailure;
+const char *g3_depth_attachment_reason(G3DepthAttachmentRejection reason) {
+    static const char *const names[]={"ok","missing-depth","depth-format","stale-depth-owner",
+        "depth-too-small","color-depth-extent","color-depth-samples"};
+    return (unsigned)reason<sizeof(names)/sizeof(names[0]) ? names[reason] : "unclassified";
+}
+void g3_render_depth_attachment_failure(G3DepthAttachmentRejection reason,unsigned long long vs,unsigned long long ps,
+                                        unsigned line,const G3DepthAttachmentInfo *info) {
+    if(!reason || !info) return;
+    pthread_mutex_lock(&shaderLock);
+    if(!depthFailure.reason) depthFailure=(__typeof__(depthFailure)){reason,vs,ps,line,*info};
+    pthread_mutex_unlock(&shaderLock);
+}
 void g3_render_indexed_resource_failure(bool fragment,unsigned long long vs,unsigned long long ps,
                                         unsigned variant,unsigned line,unsigned op,unsigned index,int expected,int actual) {
     pthread_mutex_lock(&shaderLock);
@@ -17,7 +35,7 @@ void g3_render_indexed_resource_failure(bool fragment,unsigned long long vs,unsi
     pthread_mutex_unlock(&shaderLock);
 }
 void g3_render_shader_reset(void) {
-    pthread_mutex_lock(&shaderLock); memset(shaderStage,0,sizeof(shaderStage)); memset(&indexedFailure,0,sizeof(indexedFailure)); pthread_mutex_unlock(&shaderLock);
+    pthread_mutex_lock(&shaderLock); memset(shaderStage,0,sizeof(shaderStage)); memset(&indexedFailure,0,sizeof(indexedFailure)); memset(&depthFailure,0,sizeof(depthFailure)); pthread_mutex_unlock(&shaderLock);
 }
 void g3_render_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail) {
     static const char *const reasons[]={"missing-program","missing-layout","layout-rejected","translation-failed","metal-compile-failed",NULL};
@@ -66,6 +84,18 @@ void g3_render_shader_report(char *out,unsigned capacity) {
                      "\nstage=%s vs=%016llx ps=%016llx",indexedFailure.variant,op,indexedFailure.index,
                      indexedFailure.expected,indexedFailure.actual,indexedFailure.line,
                      indexedFailure.fragment ? "fragment" : "vertex",indexedFailure.vs,indexedFailure.ps);
+    }
+    if(depthFailure.reason) {
+        const G3DepthAttachmentInfo *r=&depthFailure.info;
+        size_t k=strlen(out);
+        const char *owner=r->ownerChecked ? (r->ownerValid ? "valid" : "stale") : "unchecked";
+        snprintf(out+k,capacity-k,
+                 "\nindexed-depth: reason=%s draw=%ux%u depth=%ux%u/%ux format=%u color=%ux%u/%ux format=%u owner=%s"
+                 "\nvs=%016llx ps=%016llx location=Geometry.inc:%u",
+                 g3_depth_attachment_reason(depthFailure.reason),r->drawWidth,r->drawHeight,
+                 r->depth.width,r->depth.height,r->depth.samples,r->depth.format,
+                 r->color.width,r->color.height,r->color.samples,r->color.format,owner,
+                 depthFailure.vs,depthFailure.ps,depthFailure.line);
     }
     pthread_mutex_unlock(&shaderLock);
 }

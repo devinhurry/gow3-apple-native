@@ -49,5 +49,25 @@ int main(void) {
     assert(strstr(report,"vertex: 000000000000002a (translation-failed)"));
     assert(strstr(report,"fragment: 000000000000002b (metal-compile-failed)"));
     assert(!strstr(report,"missing-program"));
+    g3_render_shader_reset();
+    assert(g3_depth_attachment_check(false,false,false,true,true,true)==G3DepthAttachmentMissing);
+    assert(g3_depth_attachment_check(true,false,false,true,true,true)==G3DepthAttachmentFormat);
+    assert(g3_depth_attachment_check(true,true,false,true,true,true)==G3DepthAttachmentStale);
+    assert(g3_depth_attachment_check(true,true,true,true,true,true)==G3DepthAttachmentTooSmall);
+    assert(g3_depth_attachment_check(true,true,true,false,true,true)==G3DepthAttachmentColorExtent);
+    assert(g3_depth_attachment_check(true,true,true,false,false,true)==G3DepthAttachmentSampleCount);
+    assert(g3_depth_attachment_check(true,true,true,false,false,false)==G3DepthAttachmentOK);
+    G3DepthAttachmentInfo mismatch={{960,540,2,260},{960,540,1,80},960,540,true,true};
+    g3_render_depth_attachment_failure(G3DepthAttachmentSampleCount,0x16e114da5547ec23ULL,
+                                      0x16e114da9da4908fULL,828,&mismatch);
+    g3_render_depth_attachment_failure(G3DepthAttachmentMissing,1,2,829,&mismatch);
+    g3_render_shader_report(report,sizeof(report));
+    assert(strstr(report,"indexed-depth: reason=color-depth-samples draw=960x540"));
+    assert(strstr(report,"depth=960x540/2x format=260 color=960x540/1x format=80 owner=valid"));
+    assert(strstr(report,"vs=16e114da5547ec23 ps=16e114da9da4908f location=Geometry.inc:828"));
+    assert(!strstr(report,"missing-depth"));
+    g3_render_shader_report(tiny,sizeof(tiny)); assert(!tiny[0]);
+    g3_render_shader_reset();
+    g3_render_shader_report(report,sizeof(report)); assert(!report[0]);
     return 0;
 }
