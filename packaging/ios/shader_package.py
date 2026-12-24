@@ -86,6 +86,9 @@ def archive(ipa):
         diagnostic = b"G3_IOS_FIRST_BATTLE_DIAGNOSTIC_V1" in executable
         binary.write_bytes(executable)
         del executable
+        from paired_profiles import verify_archive, verify_symbols
+        paired=verify_archive(z,PREFIX,pins,required=not diagnostic and int(info["CFBundleVersion"])>=22)
+        verify_symbols(binary,paired)
         headers = reject_embedded(binary, z.namelist())
         check_target(binary)
         symbols = subprocess.check_output(["xcrun", "nm", "-U", binary], text=True)

@@ -72,7 +72,10 @@ def verify_app(ipa, gpu, profile, expected, checks, *, bundle_suffix=None):
         check_target(exe)
         if expected.get("play"):
             from shader_package import reject_embedded
+            from paired_profiles import verify_archive, verify_symbols
             reject_embedded(exe, z.namelist())
+            paired=verify_archive(z,prefix,expected,required="internal_profiles" in expected)
+            verify_symbols(exe,paired)
         if not ((z.getinfo(prefix + "GOW3").external_attr >> 16) & 0o111):
             raise ValueError("Missing execute bit")
         if subprocess.run(["codesign", "-d", exe], capture_output=True).returncode == 0:

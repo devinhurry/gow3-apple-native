@@ -141,7 +141,7 @@ def info(part=False, *, play=False, bundle_suffix=None):
     return dict(CFBundleExecutable="GOW3", CFBundleIdentifier=BUNDLE + ("." + suffix if suffix else ""), CFBundleName="GOW3",
                 CFBundleDisplayName="战神 III 测试" if suffix else "战神 III",
                 CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
-                CFBundleShortVersionString="0.3.0" if play else "0.1.0", CFBundleVersion=("17" if os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1" else "20") if play else "1",
+                CFBundleShortVersionString="0.3.0" if play else "0.1.0", CFBundleVersion=("17" if os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1" else "22") if play else "1",
                 CFBundleDevelopmentRegion="zh_CN",
                 CFBundleSupportedPlatforms=["iPhoneOS"],
                 CFBundleIconFiles=["Icon.png"], UILaunchScreen={}, MinimumOSVersion="26.0",
@@ -233,26 +233,36 @@ def main():
     p.add_argument("--root", type=Path, required=True)
     p.add_argument("--touchnx", type=Path, required=True)
     p.add_argument("--profile", type=Path)
+    p.add_argument("--resources", type=Path, help="Use the exact local prepared recompiler toolchain")
+    p.add_argument("--game", type=Path, help="Use the exact authorized local CUSA01740 game folder")
+    p.add_argument("--play-deps", type=Path, help="Native Play dependency tree")
+    p.add_argument("--play-shaders", type=Path, help="Verified paired native Play shaders.img")
+
     p.add_argument("--sdk", choices=["iphoneos"], default="iphoneos")
     p.add_argument("--jobs", type=int, default=3)
     p.add_argument("--compact", action="store_true",
                    help="Pair the existing compact and full volumes with one IPA and publish both sets")
     add_bundle_suffix(p)
     args = p.parse_args()
+    if bool(args.play_deps)!=bool(args.play_shaders):
+        p.error("Native Play requires --play-deps and --play-shaders together")
+    if args.play_deps and (args.compact or not args.profile):
+        p.error("Native Play requires the verified --profile; game volumes stay external")
     if args.compact and args.bundle_suffix:
         p.error("--compact shares the unsuffixed IPA; use a separate test build without --compact")
     sdk = args.sdk
     root = args.root.resolve()
-    work, release = root / "_ios-arm64-build", root / "iOS"
+    work, release = root / "_ios-arm64-build", root / ("iOS-Play" if args.play_deps else "iOS")
     compact_rom = root / compact.LITE / "romfs.img" if args.compact else None
     if compact_rom is not None and not compact_rom.is_file():
         p.error("Create the compact volume first with packaging/ios/compact.py")
-    resources = root / "God of War III.app/Contents/Resources"
-    game = root / "GOW3/GOW3"
+    resources = args.resources or root / "God of War III.app/Contents/Resources"
+    game = args.game or root / "GOW3/GOW3"
     profile = args.profile or prepare(root)
     touchnx = args.touchnx.resolve()
     build_app(resources, profile, work, touchnx, game, release, args.jobs,
-              compact_rom=compact_rom, sdk=sdk, bundle_suffix=args.bundle_suffix)
+              compact_rom=compact_rom, sdk=sdk, bundle_suffix=args.bundle_suffix,
+              play_deps=args.play_deps,play_shaders=args.play_shaders)
 
 
 def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact_rom=None,
@@ -263,15 +273,29 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         raise ValueError("Only the unsuffixed build can be shared across compact and full volumes")
     app_info = info(bool(part), play=bool(play_deps), bundle_suffix=bundle_suffix)
     configure(work)
+    paired_profile=None
+    paired_release=bool(play_deps and sdk=="iphoneos" and not preview and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")!="1")
+    if paired_release:
+        from paired_profiles import verify_profile
+        from internal_profile_preflight import preflight
+        verify_profile(profile,720)
+        work.mkdir(parents=True,exist_ok=True)
+        paired_profile=Path(tempfile.mkdtemp(prefix="immutable-540-",dir=work))/"profile"
+        receipt=preflight(game,profile,resources/"Recompiler/bin/gow3-aot-recomp",paired_profile)
+        verify_profile(paired_profile,540)
+        (paired_profile.parent/"receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
     if play_deps:
         import play
         shaders = release / "shaders.img"
         source = play_shaders or (part.with_name("shaders.img") if part else shaders)
         extra_pins = play.prepare_shaders(work, touchnx, jobs, source, shaders, prebuilt=play_shaders is not None)
-        binary = play.link(sdk, resources, profile, work, touchnx, jobs, play_deps, shaders)
+        binary = play.link(sdk, resources, profile, work, touchnx, jobs, play_deps, shaders,paired_profile=paired_profile)
     else:
         binary = link(sdk, resources, profile, work, touchnx, jobs)
     check_target(binary)
+    if play_deps:
+        from paired_profiles import verify_symbols
+        verify_symbols(binary,paired_release)
     validate_writes((profile / "boot-linked.bin").read_bytes(), profile / "patches.bin")
     rom = part if part else release / "romfs.img"
     if play_deps:
@@ -282,6 +306,9 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         pins = pair(touchnx, game, profile, rom, rom.with_name("shaders.img"), compact_rom, part=bool(part))
         if part:
             pins.update(part=True, preview=preview)
+    if paired_release:
+        from paired_profiles import MANIFEST
+        pins["internal_profiles"]=MANIFEST
     with tempfile.TemporaryDirectory(dir=work / sdk) as staging:
         app = Path(staging) / "GOW3.app"
         (app / "Game").mkdir(parents=True)
@@ -290,6 +317,10 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
             shutil.copytree(HERE / "Settings.bundle", app / "Settings.bundle")
         for name in GAME_DATA:
             shutil.copyfile(profile / name, app / "Game" / name)
+        if paired_release:
+            (app/"Game540").mkdir()
+            for name in GAME_DATA:
+                shutil.copyfile(paired_profile/name,app/"Game540"/name)
         (app / "Game/Pair.plist").write_bytes(plistlib.dumps(pins, fmt=plistlib.FMT_BINARY))
         (app / "Info.plist").write_bytes(plistlib.dumps(app_info, fmt=plistlib.FMT_BINARY))
         shutil.copyfile(game / "sce_sys/icon0.png", app / "Icon.png")

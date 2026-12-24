@@ -252,7 +252,9 @@ static NSString *shaderFoundLabel(NSString *actual) {
     return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:height==540 ? @"Game540" : @"Game"];
 }
 - (BOOL)alternateInternalAvailable {
-    return g3PairedProfileValid([self pairedGameBundle:540].fileSystemRepresentation,540);
+    NSDictionary *pair=[_pins[@"internal_profiles"] isKindOfClass:NSDictionary.class] ? _pins[@"internal_profiles"] : nil;
+    return [pair[@"schema"] isEqual:@1] && [pair[@"default"] isEqual:@720] &&
+        g3PairedProfileValid([self pairedGameBundle:540].fileSystemRepresentation,540);
 }
 - (unsigned)mobileInternalHeight {
     id value=[NSUserDefaults.standardUserDefaults objectForKey:@"G3PrePlayInternalHeight"];

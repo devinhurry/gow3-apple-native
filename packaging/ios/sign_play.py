@@ -56,6 +56,9 @@ def inspect_play_ipa(archive, *, bundle_suffix=None, signed=False):
                          f"got {actual.get('CFBundleIdentifier')!r}")
     if actual != expected or plistlib.loads(archive.read(PREFIX + "Game/Pair.plist")).get("play") is not True:
         raise ValueError("Expected current iOS play package metadata")
+    if int(actual["CFBundleVersion"])>=22:
+        from paired_profiles import verify_archive
+        verify_archive(archive,PREFIX,plistlib.loads(archive.read(PREFIX+"Game/Pair.plist")),required=True)
     return actual
 
 
