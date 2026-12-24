@@ -396,7 +396,10 @@ disagreements, nine invalid layouts, two conflicting inputs and unresolved
 source domains still block strict signing. The historical vertex ID is
 present with its clip variant. Device behavior remains unverified.
 
-## Build 19 reference run
+## Build 20 reference package
+
+Build 19 was already in use by an earlier provisional package. Use build
+20 for this image and verify the fingerprint before starting the game.
 
 The full local 01.00 dump yielded 97,567 IDs in 3,932 files. All of those
 IDs have an offline artifact in the paired package with fingerprint
