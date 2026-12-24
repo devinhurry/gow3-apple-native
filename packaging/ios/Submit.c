@@ -101,7 +101,20 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
     int filter=((depth_control==0x10 || depth_control==0x30) && (c[0x8e]&15) &&
                 c[0x31c]!=0x61714 && d.vs!=0xabd418f256453c3eULL && d.vs!=0x107d87f956453c3eULL &&
                 d.vs!=0x4add57aa8b1a1fbcULL && c[0x1e0]!=0x40000504);
+    // Route a direct, incomplete exposure TriangleList to the real geometry
+    // encoder. Preserve its count and fetch/execute the bound vertex program;
+    // never turn the incomplete list into a fullscreen primitive. Keep the
+    // existing complete and two-vertex exposure paths (including 1x1 EOP
+    // result mirroring), and do not admit amplified or queried work here.
+    const int incompleteExposure=vertices==1 && !indices && r->uconfig[0x242]==4 && c[0x31c]==0x61714;
+    if (incompleteExposure && (r->instances!=1 || r->query || c[0xc] ||
+        c[0x8e]!=15 || c[0x8f]!=15 || (c[0x1e0]&0x40000000u) ||
+        (depth_control!=0x10 && depth_control!=0x30) || (c[0x31d]&0x7000u) ||
+        !d.width || !d.height || d.width>4096 || d.height>4096 || !d.vs || !d.ps ||
+        (c[0x2d5]&0x1ffu) || (c[0x290]&3u) || (c[0x2e5]&15u) || (c[0x2e6]&0xffffu)))
+        return "GNM primitive count";
     if (indices || (r->uconfig[0x242]==4 && (vertices>3 || !c[0x8e] || (c[0x8e]&15)==7 || filter)) ||
+        incompleteExposure ||
         (r->uconfig[0x242]==6 && d.vs!=0x6d2dc8a4d84593a1ULL) ||
         ((r->uconfig[0x242]==4 || r->uconfig[0x242]==6) && gow3_ios_checked_pair(d.vs,d.ps))) {
         // PS4 Native OcclBeforeDraw: DB_COUNT_CONTROL.ZPASS_INCREMENT_DISABLE.

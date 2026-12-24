@@ -735,8 +735,14 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     unsigned mask=c[0x8e]&c[0x8f];
     unsigned control=c[0x200];
     BOOL color=(mask&15)!=0, stencil=(control&1)!=0;
-    if ((mask&~255u) || (draw->format!=0x28828 && draw->format!=0x28e28)) return g3DrawError(draw,__LINE__);
+    BOOL incompleteExposure=draw->format==0x61714;
+    if (incompleteExposure && (slot!=16 || mask!=15 || (control&7) ||
+        draw->color_samples!=1 || draw->index_count!=1 || draw->index_address ||
+        draw->instances!=1 || draw->strip || draw->samples_passed)) return g3DrawError(draw,__LINE__);
+    if ((mask&~255u) || (!incompleteExposure && draw->format!=0x28828 && draw->format!=0x28e28))
+        return g3DrawError(draw,__LINE__);
     id<MTLTexture> base=nil, target=nil;
+    BOOL exposureInitialized=NO;
     MTLPixelFormat format=MTLPixelFormatInvalid;
     if (color) {
         base=slot<16 ? _targets[slot] : G3_SURFACE_GET(draw->address);
@@ -745,16 +751,22 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             (base.width!=draw->width || base.height!=draw->height)) base=nil;
         unsigned samples=hostSamples(draw->color_samples,_singleSample);
         if (_singleSample && slot==16 && [_twoSampleSurfaces containsObject:@(draw->address)]!=(draw->color_samples==2)) base=nil;
+        id<MTLTexture> exposurePrior=incompleteExposure ? base : nil;
+        if (incompleteExposure && base && (base.pixelFormat!=MTLPixelFormatRG16Float ||
+            base.width!=draw->width || base.height!=draw->height)) base=nil;
         if ((!base || base.sampleCount!=samples || base.width<draw->width ||
              base.height<draw->height) && slot==16 && !(c[0x1e0]&(1u<<30))) base=[self surface:draw];
         if (!base || base.sampleCount!=samples || base.width<draw->width || base.height<draw->height) return g3DrawError(draw,__LINE__);
-        format=draw->format==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
+        format=incompleteExposure ? MTLPixelFormatRG16Float :
+            draw->format==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
+        exposureInitialized=incompleteExposure && base==exposurePrior;
         if (![self validColorSource:base address:draw->address]) {
             NSLog(@"Metal 4 rejected a stale primary color attachment");
             return g3DrawError(draw,__LINE__);
         }
-        // All GNM geometry formats accepted here are from the BGRA layout
-        // pair. No PFV upgrade can occur between primary and secondary binds.
+        // Incomplete exposure binds the exact RG16F target, never a BGRA
+        // reinterpretation. The usual BGRA layout pair cannot need an upgrade.
+        if (incompleteExposure && base.pixelFormat!=format) return g3DrawError(draw,__LINE__);
         target=base.pixelFormat==format ? base : (_pass.base==base && _pass.format==format
             ? _pass.targetView : [self colorView:base address:draw->address format:format swizzle:NO]);
         if (!target) return g3DrawError(draw,__LINE__);
@@ -1110,6 +1122,8 @@ retryPipeline:
         pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
         if (_commonColorLoad && color && slot<16)
             g3CommonColorLoad(pass.colorAttachments[0],(atomic_load(&_initializedVideoColor)&(1u<<slot))!=0);
+        else if (incompleteExposure)
+            g3CommonColorLoad(pass.colorAttachments[0],exposureInitialized);
         pass.colorAttachments[0].storeAction=MTLStoreActionStore;
         if (second) {
             [objects addObject:second];
@@ -1154,6 +1168,16 @@ retryPipeline:
             baseVertex:(int32_t)offsets.vertex baseInstance:offsets.instance];
     else [encoder drawPrimitives:primitive vertexStart:offsets.vertex vertexCount:draw->index_count
                     instanceCount:draw->instances baseInstance:offsets.instance];
+#if TARGET_OS_OSX
+    if (incompleteExposure && _traceFetch) {
+        static unsigned printed;
+        if (printed<24) {
+            ++printed;
+            fprintf(stderr,"G3 encoded RG16F TriangleList vertices=%u instances=%u extent=%ux%u load=%u\n",
+                    draw->index_count,draw->instances,draw->width,draw->height,(unsigned)exposureInitialized);
+        }
+    }
+#endif
     if (probe) g3TextureProbeDraw(encoder,*probe,draw->ps);
     if (!livePS && _textureUsageTrace && batch.draws>=120 && draw->ps==0x3ea8243dc299f63dULL &&
         target.width==1280 && target.height==720 && samples==2 && depth &&

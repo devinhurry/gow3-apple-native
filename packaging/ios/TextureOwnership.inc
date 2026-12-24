@@ -145,6 +145,17 @@
         [texture newTextureViewWithPixelFormat:format];
 }
 
+- (id<MTLTexture>)exposureView:(id<MTLTexture>)source address:(uintptr_t)address
+                         width:(unsigned)width height:(unsigned)height {
+    if (source.pixelFormat!=MTLPixelFormatRG16Float || source.textureType!=MTLTextureType2D ||
+        source.width!=width || source.height!=height || source.sampleCount!=1 ||
+        ![self validColorSource:source address:address]) return nil;
+    return [source newTextureViewWithPixelFormat:MTLPixelFormatRG16Float textureType:MTLTextureType2D
+                     levels:NSMakeRange(0,1) slices:NSMakeRange(0,1)
+                    swizzle:MTLTextureSwizzleChannelsMake(MTLTextureSwizzleGreen,MTLTextureSwizzleRed,
+                                                         MTLTextureSwizzleZero,MTLTextureSwizzleOne)];
+}
+
 - (id<MTLTexture>)surface:(const G3Draw *)draw policy:(unsigned)policy {
     MTLPixelFormat format = draw->depth_samples ? MTLPixelFormatDepth32Float_Stencil8 :
         draw->format == 0x61714 ? MTLPixelFormatRG16Float :

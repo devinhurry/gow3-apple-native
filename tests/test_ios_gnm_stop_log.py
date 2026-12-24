@@ -38,6 +38,10 @@ class GnmStopLog(unittest.TestCase):
             "submit": "gnm-stop site=submit code=METAL_4_SUBMISSION_COMPLETION job=2",
             "writeback": "gnm-stop site=writeback code=GNM_COMPLETION_WRITEBACK",
             "privacy": "gnm-stop site=packet code=UNKNOWN job=77",
+            "exposure": None,
+            **{f"exposure-{name}": ("gnm-stop site=packet code=GNM_PRIMITIVE_COUNT job=2 ibDepth=0 "
+                                    f"packetWord={40 if name=='query' else 36} opcode=0x2d")
+               for name in ("msaa", "stage", "gs", "depth", "streamout", "query")},
         }
         with tempfile.TemporaryDirectory(prefix="g3-gnm-stop-") as tmp:
             root = Path(tmp)
@@ -73,7 +77,7 @@ class GnmStopLog(unittest.TestCase):
                             time.sleep(0.015)
                         self.assertIsNone(child.poll(), text)
                         self.assertEqual([line.split(" ", 1)[1] for line in text.splitlines()
-                                          if " gnm-stop " in line], [expected])
+                                          if " gnm-stop " in line], [expected] if expected else [])
                         self.assertNotIn("12345678", text)
                         self.assertNotIn("/private", text)
                         self.assertNotIn("token", text)

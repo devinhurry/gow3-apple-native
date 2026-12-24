@@ -107,6 +107,11 @@
     if (!address || pitch<w || pitch>8192 || h>8192 || (t[3]>>28!=9 && t[3]>>28!=11 && t[3]>>28!=13 && t[3]>>28!=14) || ((t[3]>>12)&15)) return nil;
     unsigned slot=gow3_ios_slot(address);
     id<MTLTexture> surface=slot<16 ? _targets[slot] : G3_SURFACE_GET(address);
+    // Same exact layout and G/R/0/1 mapping as the specialized exposure
+    // pass. This is a view of the live producer, not a CPU texture upload.
+    if (t[1]>>20==0x1c5 && t[3]==0x94e00225) {
+        return multisample || slot!=16 ? nil : [self exposureView:surface address:address width:w height:h];
+    }
     if (surface && surface.width==w && surface.height==h && surface.sampleCount==2 && fmt==4 && num==7) {
         if (multisample && t[3]>>28==14 && ((t[3]>>16)&15)==1 &&
             surface.textureType==MTLTextureType2DMultisample &&

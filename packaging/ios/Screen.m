@@ -1383,11 +1383,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
             return NO;
         }
         if (draw->tex_format==0x1c5) {
-            if (previous.pixelFormat!=MTLPixelFormatRG16Float || ![self validColorSource:previous address:draw->color_source]) return NO;
-            image = [previous newTextureViewWithPixelFormat:previous.pixelFormat textureType:MTLTextureType2D
-                         levels:NSMakeRange(0,1) slices:NSMakeRange(0,1)
-                         swizzle:MTLTextureSwizzleChannelsMake(MTLTextureSwizzleGreen,MTLTextureSwizzleRed,
-                                                               MTLTextureSwizzleZero,MTLTextureSwizzleOne)];
+            image = [self exposureView:previous address:draw->color_source width:draw->tex_width height:draw->tex_height];
         } else {
             if (previous.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB && previous.pixelFormat!=MTLPixelFormatBGRA8Unorm) return NO;
             image = [self colorView:previous address:draw->color_source format:MTLPixelFormatBGRA8Unorm swizzle:YES];
