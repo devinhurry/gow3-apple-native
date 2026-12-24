@@ -15,7 +15,8 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
 - (BOOL)acceptsFirstResponder { return NO; }
 @end
 #else
-#import <UIKit/UIKit.h>
+#import "PerformanceHUD_iOS.h"
+#import "TouchPad.h"
 #endif
 
 @interface G3FPSHUD : NSObject
@@ -23,7 +24,8 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
 @property(nonatomic,readonly) G3FPSLabel *label;
 - (BOOL)consumeKeyDown:(NSEvent *)event;
 #else
-@property(nonatomic,readonly) UILabel *label;
+@property(nonatomic,readonly) G3PerformanceHUDView *label;
+- (void)layoutInPad:(G3TouchPad *)pad;
 #endif
 - (instancetype)initWithSample:(G3HUDFrame (^)(void))sample;
 - (void)setVisible:(BOOL)visible;
@@ -32,7 +34,12 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
 @implementation G3FPSHUD {
     G3HUDFrame (^_sample)(void);
     NSTimer *_timer;
+#if TARGET_OS_OSX
     G3FPSSample _previous;
+#else
+    __weak G3TouchPad *_pad;
+    G3HUDSystemSampler *_system;
+#endif
 }
 - (instancetype)initWithSample:(G3HUDFrame (^)(void))sample {
     if (!(self=[super init])) return nil;
@@ -50,18 +57,11 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
     _label.textColor=NSColor.whiteColor;
     _label.font=[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightSemibold];
     _label.layer.backgroundColor=[NSColor colorWithWhite:0 alpha:0.65].CGColor;
-#else
-    _label=[UILabel new];
-    _label.textAlignment=NSTextAlignmentCenter;
-    _label.adjustsFontSizeToFitWidth=YES;
-    _label.minimumScaleFactor=0.76;
-    _label.userInteractionEnabled=NO;
-    _label.textColor=UIColor.whiteColor;
-    _label.backgroundColor=[UIColor colorWithWhite:0 alpha:0.65];
-    _label.font=[UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
-#endif
     _label.layer.cornerRadius=5;
     _label.layer.masksToBounds=YES;
+#else
+    _label=[G3PerformanceHUDView new];
+#endif
     _label.hidden=YES;
     return self;
 }
@@ -73,34 +73,83 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
     return YES;
 }
 #endif
-- (void)setRate:(double)rate frame:(G3HUDFrame)frame {
 #if TARGET_OS_OSX
+- (void)setRate:(double)rate frame:(G3HUDFrame)frame {
     uint64_t size=frame.size;
     NSString *fps=rate>=0 ? [NSString stringWithFormat:@"%.1f FPS",rate] : @"-- FPS";
     NSString *dimensions=size ? [NSString stringWithFormat:@"%u×%u",(unsigned)(size>>32),(unsigned)size] : @"--";
     _label.stringValue=[NSString stringWithFormat:@"%@ · %@",fps,dimensions];
-#else
-    (void)rate;
-    double actual=frame.displayPrimary ? frame.displayFPS : -1;
-    _label.text=actual>=0 ? [NSString stringWithFormat:@"%.1f FPS",actual] : @"-- FPS";
-    _label.accessibilityLabel=actual>=0 ? [NSString stringWithFormat:@"显示帧率 %.1f",actual] : @"显示帧率暂不可用";
-#endif
 }
+#else
+- (void)layoutInPad:(G3TouchPad *)pad {
+    _pad=pad;
+    UIView *parent=_label.superview;
+    if (!parent) return;
+    UIEdgeInsets safe=parent.safeAreaInsets;
+    CGFloat available=MAX(1,parent.bounds.size.width-safe.left-safe.right-16);
+    CGSize size=[_label sizeThatFits:CGSizeMake(available,CGFLOAT_MAX)];
+    if (parent.bounds.size.height>parent.bounds.size.width) {
+        _label.frame=CGRectIntegral(CGRectMake(CGRectGetMinX(parent.bounds)+safe.left+8,
+            CGRectGetMinY(parent.bounds)+safe.top+8,size.width,size.height));
+    } else {
+        // The original GOW3 pad owns its safe, control-free top-left gap.
+        CGRect gap=[pad performanceHUDFrameWithWidth:size.width height:size.height];
+        if (gap.size.width>0 && gap.size.width<size.width) {
+            CGSize fitted=[_label sizeThatFits:CGSizeMake(gap.size.width,CGFLOAT_MAX)];
+            gap=[pad performanceHUDFrameWithWidth:gap.size.width height:fitted.height];
+        }
+        _label.frame=CGRectIntegral(gap);
+    }
+}
+- (void)refreshHUD {
+    G3HUDSystemSampler *owner=_system;
+    if (!owner || owner.queued) return;
+    owner.queued=YES;
+    G3HUDFrame (^readFrame)(void)=_sample;
+    __weak G3FPSHUD *weakSelf=self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+        G3HUDFrame sample=readFrame();
+        G3HUDSystemMetrics metrics=[owner read];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            G3FPSHUD *hud=weakSelf;
+            owner.queued=NO;
+            // Hide/background starts a new identity; never apply old results.
+            if (hud && hud->_system==owner) {
+                [hud->_label setFrameSample:sample system:metrics];
+                [hud layoutInPad:hud->_pad];
+            }
+        });
+    });
+}
+#endif
 - (void)setVisible:(BOOL)visible {
     if (visible==(_timer!=nil)) return;
     [_timer invalidate]; _timer=nil;
     _label.hidden=!visible;
+#if !TARGET_OS_OSX
+    _system=visible ? [G3HUDSystemSampler new] : nil;
+#endif
     if (!visible) return;
+#if TARGET_OS_OSX
     G3HUDFrame starting=_sample();
     [self setRate:-1 frame:starting];
     _previous=(G3FPSSample){starting.count,CACurrentMediaTime()};
+#else
+    [_label setFrameSample:_sample() system:(G3HUDSystemMetrics){.cpu=-1,.memoryGiB=-1,.thermal=NSProcessInfo.processInfo.thermalState}];
+    [self layoutInPad:_pad];
+    [self refreshHUD];
+#endif
     __weak G3FPSHUD *weakSelf=self;
     _timer=[NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
         G3FPSHUD *hud=weakSelf;
         if (!hud) { [timer invalidate]; return; }
+#if TARGET_OS_OSX
         G3HUDFrame frame=hud->_sample();
         double rate=g3GameFPS(&hud->_previous,frame.count,CACurrentMediaTime());
         [hud setRate:rate frame:frame];
+#else
+        [hud refreshHUD];
+#endif
     }];
     _timer.tolerance=0.08;
     [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];

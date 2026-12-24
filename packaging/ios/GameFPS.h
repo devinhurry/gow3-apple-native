@@ -23,7 +23,12 @@ static inline double g3GameFPS(G3FPSSample *previous,uint64_t count,double now) 
 
 // Transfer the framebuffer dimensions together so readers never see the
 // width of one VideoOut mode and the height of another after reconfiguration.
-typedef struct { uint64_t count, size; bool displayPrimary; double displayFPS; } G3HUDFrame;
+typedef struct { uint64_t count, size; bool displayPrimary; double displayFPS; uint64_t drawableSize; } G3HUDFrame;
 static inline uint64_t g3VideoOutSize(uint32_t width,uint32_t height) {
     return width && height ? (uint64_t)width<<32 | height : 0;
+}
+// HUD abbreviates each actual pixel size by its short edge (TouchNX style).
+static inline uint32_t g3HudShortEdge(uint64_t size) {
+    uint32_t width=(uint32_t)(size>>32), height=(uint32_t)size;
+    return width<height ? width : height;
 }

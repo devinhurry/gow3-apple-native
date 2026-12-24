@@ -370,7 +370,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         if(_playOutputWidth) _art.drawableSize=CGSizeMake(_playOutputWidth,g3PrePlayOutputHeight(_playOutputWidth));
 #endif
         _pad.frame = self.view.safeAreaLayoutGuide.layoutFrame;
-        _fpsHUD.label.frame=CGRectIntegral([_pad performanceHUDFrameWithWidth:G3FPSHUDWidth height:G3FPSHUDHeight]);
+        [_fpsHUD layoutInPad:_pad];
         return;
     }
 #endif

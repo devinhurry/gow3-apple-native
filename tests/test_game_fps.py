@@ -31,11 +31,14 @@ class GameFPS(unittest.TestCase):
         self.assertIn("setFPSHUDVisible:visible", app)
         self.assertIn("g3DisplayFPSReset(&_hudDisplayFPS,true)", screen)
         self.assertIn("BOOL track=visible;", screen)
-        hud = (root / "FPSHUD.h").read_text()
-        ios_label = hud.split("- (void)setRate:",1)[1].split("#else",1)[1].split("#endif",1)[0]
-        self.assertIn("frame.displayFPS", ios_label)
-        self.assertNotIn("frame.size", ios_label)
-        self.assertNotIn("g3GameFPS", ios_label)
+        hud = (root / "PerformanceHUD_iOS.h").read_text()
+        self.assertIn("frame.displayFPS", hud)
+        self.assertIn("frame.size", hud)
+        self.assertIn("frame.drawableSize", hud)
+        self.assertNotIn("g3GameFPS", hud)
+        self.assertIn("g3DisplayFPSRecordDrawable(&_hudDisplayFPS", screen)
+        self.assertIn("g3VideoOutSize((uint32_t)target.width,(uint32_t)target.height)", screen)
+        self.assertIn("[_fpsHUD layoutInPad:_pad]", app)
 
     @unittest.skipUnless(sys.platform == "darwin", "AppKit only")
     def test_native_label_lifecycle(self):

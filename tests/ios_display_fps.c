@@ -27,13 +27,17 @@ int main(void) {
     g3DisplayFPSReset(&s,true);
     assert(!g3DisplayFPSRecord(&s,background,13.0));
     G3DisplayTicket a=g3DisplayFPSIssue(&s),b=g3DisplayFPSIssue(&s);
-    assert(g3DisplayFPSRecord(&s,b,13.5));
-    assert(g3DisplayFPSRecord(&s,a,13.0)); // late callbacks don't distort visible timestamps
+    uint64_t out=g3VideoOutSize(1920,1080), oldOut=g3VideoOutSize(2560,1440);
+    assert(g3DisplayFPSRecordDrawable(&s,b,13.5,out));
+    assert(g3DisplayFPSRecordDrawable(&s,a,13.0,oldOut)); // old callback doesn't replace newer drawable
+    assert(s.drawableSize==out && s.drawableShown==13.5);
+    assert(!g3DisplayFPSRecordDrawable(&s,b,13.5,oldOut) && s.drawableSize==out);
     const double slower=g3DisplayFPSRate(&s,13.51);
     assert(fabs(slower-2.)<1.e-8); // real presents, not the requested cap
     G3DisplayTicket old=g3DisplayFPSIssue(&s);
     g3DisplayFPSReset(&s,true); // rotation/layer resize
-    assert(!g3DisplayFPSRecord(&s,old,14.0));
+    assert(!g3DisplayFPSRecordDrawable(&s,old,14.0,oldOut));
+    assert(!s.drawableSize && !s.drawableShown);
     const G3DisplayTicket final=g3DisplayFPSIssue(&s);
     assert(g3DisplayFPSRecord(&s,final,14.1) && g3DisplayFPSRate(&s,14.1)<0);
     for(unsigned i=0;i<=G3DisplayHistory;i++) (void)g3DisplayFPSIssue(&s);

@@ -11,7 +11,8 @@ typedef struct { uint64_t epoch, number; } G3DisplayTicket;
 typedef struct { uint64_t number; double shown; } G3DisplaySample;
 typedef struct {
     bool enabled;
-    uint64_t epoch, issued;
+    uint64_t epoch, issued, drawableSize;
+    double drawableShown;
     G3DisplaySample history[G3DisplayHistory];
 } G3DisplayFPS;
 
@@ -19,6 +20,8 @@ static inline void g3DisplayFPSReset(G3DisplayFPS *state,bool enabled) {
     state->enabled=enabled;
     ++state->epoch;
     state->issued=0;
+    state->drawableSize=0;
+    state->drawableShown=0;
     memset(state->history,0,sizeof state->history);
 }
 static inline G3DisplayTicket g3DisplayFPSIssue(G3DisplayFPS *state) {
@@ -35,6 +38,14 @@ static inline bool g3DisplayFPSRecord(G3DisplayFPS *state,G3DisplayTicket ticket
     for(unsigned i=0;i<G3DisplayHistory;++i)
         if(state->history[i].shown==shown) return false;
     *sample=(G3DisplaySample){ticket.number,shown};
+    return true;
+}
+static inline bool g3DisplayFPSRecordDrawable(G3DisplayFPS *state,G3DisplayTicket ticket,double shown,uint64_t size) {
+    if (!g3DisplayFPSRecord(state,ticket,shown)) return false;
+    if (size && shown>=state->drawableShown) {
+        state->drawableSize=size;
+        state->drawableShown=shown;
+    }
     return true;
 }
 static inline double g3DisplayFPSRate(const G3DisplayFPS *state,double now) {

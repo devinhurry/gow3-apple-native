@@ -207,7 +207,7 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 
 ### 游戏内 FPS（Mac / iPhone）
 - Mac Metal 4 仍显示新绘制帧率与 VideoOut 尺寸，例如 `58.4 FPS · 1280×720`。按 **F** 隐藏或恢复；启动前可设 `G3_FPS_HUD=0`。无窗口与跑分模式不创建 HUD。
-- iPhone HUD 只显示 Metal 确认已上屏的实际 FPS，不显示渲染帧率或尺寸。普通输出和 30 帧上限都按真实呈现统计，没有足够确认时显示 `-- FPS`。30 上限只限屏幕输出，不限制游戏速度。游戏绘制和内部／输出尺寸仍可在原有诊断与启动设置查看。设置里的 HUD 开关及后台暂停行为不变。
+- iPhone HUD 沿用 TouchNX nxnative 左上角的竖排样式（黑色半透底、等宽数字）。显示温度状态、实际已上屏 FPS、内部渲染短边和屏幕 drawable 短边（如 `540p➞1080p`）、进程 CPU 和内存。内部尺寸来自实际完成的游戏绘制；输出来自本次真正上屏的 drawable，未确认时只显示已知的内部一侧。普通输出和 30 上限都按真实呈现统计，没有足够确认时显示 `-- FPS`；30 上限只限屏幕输出，不限制游戏速度。系统指标每秒在后台队列取样，未开启 HUD 时停止取样。原设置开关、后台暂停行为与 Mac HUD 不变。
 
 ### 退后台、返回游戏与日志（iPhone）
 离开活动场景时，停止获取 drawable 和接收新 GPU 提交；已提交的工作继续由

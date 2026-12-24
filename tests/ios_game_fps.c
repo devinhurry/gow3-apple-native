@@ -5,6 +5,10 @@ int main(void) {
     assert(!g3VideoOutSize(0,720) && !g3VideoOutSize(1280,0));
     uint64_t resolution=g3VideoOutSize(1920,1080);
     assert((resolution>>32)==1920 && (uint32_t)resolution==1080);
+    assert(g3HudShortEdge(g3VideoOutSize(1280,720))==720);
+    assert(g3HudShortEdge(g3VideoOutSize(960,540))==540);
+    assert(g3HudShortEdge(g3VideoOutSize(1080,1920))==1080);
+    assert(!g3HudShortEdge(g3VideoOutSize(0,1920)) && !g3HudShortEdge(0));
     _Atomic(unsigned) slots=0;
     slots|=1u<<1; slots|=1u<<1; slots|=1u<<15;
     assert(!g3TakeRenderedSlot(&slots,-1) && !g3TakeRenderedSlot(&slots,16));

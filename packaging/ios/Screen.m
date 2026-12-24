@@ -319,10 +319,10 @@ typedef struct {
     os_unfair_lock_unlock(&_hudDisplayLock);
     return ticket;
 }
-- (void)recordHUDPresent:(double)time ticket:(G3DisplayTicket)ticket {
+- (void)recordHUDPresent:(double)time ticket:(G3DisplayTicket)ticket drawableSize:(uint64_t)size {
     if(time<=0 || !isfinite(time)) return;
     os_unfair_lock_lock(&_hudDisplayLock);
-    g3DisplayFPSRecord(&_hudDisplayFPS,ticket,time);
+    g3DisplayFPSRecordDrawable(&_hudDisplayFPS,ticket,time,size);
     os_unfair_lock_unlock(&_hudDisplayLock);
 }
 static BOOL g3PacingWindow(G3ScreenPacing *p,uint64_t scene) {
@@ -413,10 +413,11 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
     os_unfair_lock_lock(&_hudDisplayLock);
     BOOL showDisplay=_hudDisplayFPS.enabled;
     double display=g3DisplayFPSRate(&_hudDisplayFPS,now);
+    uint64_t drawable=_hudDisplayFPS.drawableSize;
     os_unfair_lock_unlock(&_hudDisplayLock);
     return (G3HUDFrame){.count=atomic_load_explicit(&_renderedFrames,memory_order_acquire),
                         .size=atomic_load_explicit(&_videoOutSize,memory_order_relaxed),
-                        .displayPrimary=showDisplay,.displayFPS=display};
+                        .displayPrimary=showDisplay,.displayFPS=display,.drawableSize=drawable};
 }
 #endif
 
@@ -2533,6 +2534,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
             const G3DisplayTicket hud=atomic_load_explicit(&_hudPresentEnabled,memory_order_relaxed) && self.showVideo ?
                 [self issueHUDPresentTicket] : (G3DisplayTicket){0};
             const BOOL hudTracking=hud.number!=0;
+            const uint64_t hudDrawable=hudTracking ? g3VideoOutSize((uint32_t)target.width,(uint32_t)target.height) : 0;
             if (pacingPicture) [self pacingEvent:G3PaceSubmit scene:generation];
 #else
             const BOOL hudTracking=NO;
@@ -2544,7 +2546,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
                     if (first && shown.presentedTime>0) g3_mobile_presented(generation);
 #endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-                    if(hudTracking) [weakSelf recordHUDPresent:shown.presentedTime ticket:hud];
+                    if(hudTracking) [weakSelf recordHUDPresent:shown.presentedTime ticket:hud drawableSize:hudDrawable];
                     if(pacingPicture) [weakSelf pacingPresented:shown.presentedTime picture:pacingPicture scene:generation];
 #endif
                     if (report) [weakSelf recordPresentedTime:shown.presentedTime];
