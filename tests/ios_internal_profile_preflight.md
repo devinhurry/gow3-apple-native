@@ -118,3 +118,11 @@ passed. The executable grew from 43.76 MB to 79.14 MB raw; stand-alone
 compression of text plus the additional boot resource implies roughly
 16.72 MB additional compressed payload (not an IPA measurement). No signing,
 distribution, physical iPhone UI, or phone runtime proof.
+
+A future approved signed package would keep the original Game/Pair.plist,
+Game boot/patch/content, and shared external ROM and shaders. Only the three
+verified runtime assets for the new profile belong in Game540/. The fixed
+proof loader and paired executable are not interchangeable. Keep the paired
+profile opt-in out of ordinary production/sign helpers until release artifact
+inventory, exact executable/asset pairing, device UI, and on-device first
+battle are approved. Raw or generated game files are not committed.
