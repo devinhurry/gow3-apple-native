@@ -182,7 +182,12 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
         else fprintf(stderr,"Runtime: SDL audio stream failed (%s); port %d uses the timer sink\n",SDL_GetError(),id);
     }
 #endif
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+    const char *stats=getenv("GOW3_AUDIO_STATS");
+    p->stats=stats && !strcmp(stats,"1");
+#else
     p->stats=getenv("GOW3_AUDIO_STATS")!=NULL;
+#endif
     const char *dump=getenv("GOW3_AUDIO_DUMP");
     if (dump) {
         char path[4096];
@@ -262,15 +267,34 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             int low=2*(int)bytes, queued=stream_queued(p->stream);
             if (queued<(int)bytes) {
                 static const unsigned char silence[2048*8*4];
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+                /* An interruption, full queue or failed device cannot
+                   magically become the requested low-water level. */
+                if(stream_write(p->stream,silence,(int)bytes))
+                    queued=stream_queued(p->stream);
+                else {
+                    // Reset the device feedback controller while the host
+                    // output is parked; keep the guest period unchanged.
+                    p->window_count=0;
+                    p->adjust_ns=0;
+                }
+#else
                 stream_write(p->stream,silence,low-queued<(int)bytes ? low-queued : (int)bytes);
                 queued=low;
+#endif
             }
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+            if (queued>0) {
+#endif
             if (!p->window_count || queued<p->window_min) p->window_min=queued;
             if (++p->window_count==32) {
                 p->adjust_ns=p->window_min>low+2*(int)bytes ? (int64_t)(period/32) : p->window_min<low ? -(int64_t)(period/32) : 0;
                 p->window_count=0;
             }
             p->next_deadline_ns+=(uint64_t)p->adjust_ns;
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+            }
+#endif
             stream_write(p->stream,converted,(int)bytes);
         }
         ++buffers_out;

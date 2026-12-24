@@ -14,6 +14,7 @@
 #endif
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#include "MobileAudioSession.inc"
 #include "MobileGameAlert.h"
 #include "RenderDiagnostic.h"
 #import "MobileEnv.h"
@@ -807,11 +808,13 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     G3BootReport report = {0};
     G3Display display = _screen.display;
     display.preview = preview;
+    if (!preview) dispatch_async(dispatch_get_main_queue(),^{ g3AudioSessionSetRunning(true); });
     g3_mobile_log("guest-boot waiting-for-active-scene");
     g3_mobile_wait_active();
     g3_mobile_log("guest-enter");
     int result = gow3_ios_boot(bundle.fileSystemRepresentation,rom.fileSystemRepresentation,
                               user.fileSystemRepresentation,display,&report);
+    if (!preview) dispatch_async(dispatch_get_main_queue(),^{ g3AudioSessionSetRunning(false); });
     g3_mobile_log("guest-return status=%d initialized=%d error=%d missing=%d modules=%llu functions=%llu draws=%llu flips=%llu",
                   result,report.entry!=0,report.error[0]!=0,report.missing[0]!=0,
                   report.modules,report.functions,report.draws,report.flips);
@@ -873,7 +876,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #ifdef G3_IOS_FIRST_BATTLE
     if (!active && g3_mobile_state().active) g3FirstBattlePause();
 #endif
+    if(!active) g3AudioSessionScene(false);
     BOOL changed=g3_mobile_set_active(active);
+    if(active) g3AudioSessionScene(true);
     if (changed) {
         G3MobileState state=g3_mobile_state();
         g3_mobile_log("scene-%s generation=%llu gpuPending=%u",active ? "active" : "paused",
