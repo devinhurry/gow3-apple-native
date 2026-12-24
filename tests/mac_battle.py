@@ -666,6 +666,19 @@ PS4_NATIVE_EXPERIMENT = {
 }
 
 
+def run_failure(line, pending_depth):
+    """Keep the terminal witness, never suppress the definitive stop."""
+    if not FAIL.search(line):
+        return False
+    if pending_depth:
+        if (line.startswith("GNM geometry check Geometry.inc:") and
+            "vs=16e114da5547ec23 ps=16e114da9da4908f count=126 " in line):
+            return False
+        if re.fullmatch(r".* play-test\[\d+:\d+\] Metal 4 draw failed: \(null\)",line.rstrip()):
+            return False
+    return True
+
+
 def run(args):
     binary, rom, shaders, pair, bundle = [Path(x).resolve() for x in
                                          (args.binary, args.rom, args.shaders, args.pair, args.bundle)]
@@ -720,6 +733,7 @@ def run(args):
     started = time.monotonic()
     messages = queue.Queue()
     end_requested = False
+    pending_depth = False
     reason = None
     proc = subprocess.Popen(command, cwd=directory, env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
@@ -750,7 +764,10 @@ def run(args):
                 if control.error:
                     reason = control.error
                     break
-                if FAIL.search(line):
+                if getattr(args,"collect_depth_origin",False) and line.startswith(
+                    "gnm-indexed-depth-rejected reason=depth-registration-invalid "):
+                    pending_depth = True
+                if run_failure(line,pending_depth):
                     reason = "play-test reported a failure"
                     break
                 if line.startswith("Metal 4 output ") and not end_requested:
@@ -900,6 +917,8 @@ def main(argv=None):
     live.add_argument("--trace-texture-usage", action="store_true", help="bounded allocation/view diagnostics, not used for timing")
     live.add_argument("--single-sample", action="store_true",
                       help="use the optional 1x compatibility mode for guest 2x MSAA images on Mac")
+    live.add_argument("--collect-depth-origin",action="store_true",
+                      help="wait for the native terminal receipt after the known diagnostic preliminary lines")
     live.add_argument("--capture-missing", action="store_true",
                       help="save registers for the first unhandled shader in the local run directory")
     live.add_argument("--capture-end", action="store_true", help="request one final evidence image")

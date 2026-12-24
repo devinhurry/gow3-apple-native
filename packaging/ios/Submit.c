@@ -925,12 +925,14 @@ static void process(void *opaque) {
 #endif
 #if G3_DEPTH_REGISTRY_PROBE && !TARGET_OS_IOS
             gow3_ios_post_packet_stop(err,replaySequence,stop);
-#endif
+            fprintf(stderr,"GNM worker stopped: %s\n",err);
+#else
             fprintf(stderr,"GNM worker stopped: %s\n",err);
 #if TARGET_OS_IOS
             gow3_ios_post_packet_stop(err,replaySequence,stop);
 #else
             gow3_ios_post_stop(err);
+#endif
 #endif
         }
     }
