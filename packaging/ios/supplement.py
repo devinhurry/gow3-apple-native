@@ -135,42 +135,85 @@ def metadata_path(path, shader, permutation):
     return path.with_name(f"0x{key:016x}.meta")
 
 
-def cache_identity(path):
-    """Compare stable ABI fields only. Raw .meta can include per-run addresses."""
+def _cache_evidence(path):
+    """Return stable ABI fields and whether this is a complete, checked layout."""
     ident = int(path.stem[2:18], 16)
     meta = metadata_path(path, ident, int(path.stem[19:]))
     data = path.read_bytes()
     result = dict(sha256=hashlib.sha256(data).hexdigest())
+    complete = False
     try:
         record = table = None
+        stage = None
         if path.with_suffix(".g3l").is_file():
-            record = sidecar(path, ident, entry_point(data)[0])
-            table = fetch_sidecar(path, record, entry_point(data)[0])
+            stage = entry_point(data)[0]
+            record = sidecar(path, ident, stage)
+            table = fetch_sidecar(path, record, stage)
+        elif path.with_suffix(".g3v").exists():
+            raise ValueError("Orphan static vertex fetch")
         elif meta.is_file():
+            stage = entry_point(data)[0]
             blob = meta.read_bytes()
             record = layout(blob, ident)
-            if record and entry_point(data)[0] == "vert":
+            if record and stage == "vert":
                 table = vertex_fetch(blob, ident, record)
         if record:
             result["layout"] = hashlib.sha256(record).hexdigest()
         if table:
             result["fetch"] = hashlib.sha256(table).hexdigest()
+        if record and stage in ("vert", "frag") and (stage != "vert" or not record[15] or table):
+            from shader_layout import describe
+            describe("g3_" + path.stem[2:], {"vert": "vertex", "frag": "fragment"}[stage], record, table)
+            complete = True
     except (ValueError, struct.error, IndexError):
         result["unsupported"] = True
-    return result
+    return result, complete
+
+
+def cache_identity(path):
+    """Compare stable ABI fields only. Raw .meta can include per-run addresses."""
+    return _cache_evidence(path)[0]
 
 
 def programs(cache, duplicates=None):
     """Use one capture per permutation, including its matching metadata."""
     selected = {}
+    shadowed = []
     for folder in os.fspath(cache).split(os.pathsep):
         if folder:
             for path in Path(folder).glob("0x????????????????_[0-9]*.spv"):
                 first = selected.setdefault(path.name, path)
                 if first != path and duplicates is not None:
-                    # Preserve existing precedence, surface shadowed inputs for audit.
-                    duplicates.append(dict(name=path.name, selected=cache_identity(first),
-                                           shadowed=cache_identity(path)))
+                    shadowed.append((first, path))
+    if duplicates is not None:
+        # Permutation numbers are assigned by each capture, and may be swapped
+        # between runs. Never drop a distinct specialization: only identify a
+        # shadowed entry as already present when its exact SPIR-V, complete
+        # layout and vertex fetch (when required) match another selected entry
+        # for the same guest program. Keep all original provenance for audit.
+        evidence = {}
+
+        def inspect(path):
+            if path not in evidence:
+                evidence[path] = _cache_evidence(path)
+            return evidence[path]
+
+        identities = {}
+        for path in selected.values():
+            identity, complete = inspect(path)
+            if complete:
+                key = (path.name[:18], tuple(sorted(identity.items())))
+                identities.setdefault(key, path.name)
+        for first, path in shadowed:
+            chosen, _ = inspect(first)
+            alternate, complete = inspect(path)
+            pair = dict(name=path.name, selected=chosen, shadowed=alternate)
+            if complete and alternate != chosen:
+                key = (path.name[:18], tuple(sorted(alternate.items())))
+                equivalent = identities.get(key)
+                if equivalent is not None and equivalent != path.name:
+                    pair["equivalent_selected"] = equivalent
+            duplicates.append(pair)
     return [selected[name] for name in sorted(selected)]
 
 

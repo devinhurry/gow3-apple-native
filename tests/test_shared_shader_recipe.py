@@ -12,7 +12,7 @@ class Recipes(unittest.TestCase):
         self.tmp=TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name)
-        for n in ('supplement.py','shaders.py','vertex_fetch.py','metal','metallib','spirv-cross','SDK.json','first.air','second.air'):
+        for n in ('supplement.py','shaders.py','vertex_fetch.py','shader_layout.py','metal','metallib','spirv-cross','SDK.json','first.air','second.air'):
             (self.root/n).write_bytes(('fixture:'+n).encode())
     def recipe(self,sdk='macosx',stage='supplement',flag=None):
         opts=['-target',TRIPLES[sdk],'-std=metal4.0','-fno-fast-math', '-c']
@@ -30,6 +30,8 @@ class Recipes(unittest.TestCase):
         after=self.recipe(); new=self.closure(after)
         self.assertNotEqual(key(before),key(after)); self.assertNotEqual(closure[0][1],new[0][1])
         self.assertNotEqual(old,linked_key(after,new,b'metadata'))
+        (self.root/'shader_layout.py').write_text('# changed layout validator')
+        self.assertNotEqual(key(after),key(self.recipe()))
     def test_sdk_options_tools_and_msl_are_independent_operands(self):
         r=self.recipe()
         self.assertNotEqual(key(r),key(self.recipe('iphoneos')))

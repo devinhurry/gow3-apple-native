@@ -95,13 +95,14 @@ GOW3_TEST_PLAY_DEPS="$DEPS" GOW3_TOUCHNX="$TN" python3.12 -B -m unittest discove
 
 For an app-only rebuild, add `--shaders "/path/to/shaders.img"` to
 `part.py --play` to reuse a combined package from any folder. This takes
-precedence over both shader environment variables. With both unset, the
+precedence over the shader environment variables. With those unset, the
 builder uses the combined `$IN/shaders.img` by default. Both paths verify
 and copy the external image byte for byte.
 
 To add candidates from the full game, follow the
 [offline precompilation steps](SHADER_COVERAGE.md#precompile-the-linked-wad-programs).
-Set `GOW3_IOS_PREBAKE="$OUT/prebake/prebake.bin"` before running `part.py`
+Set `GOW3_IOS_PREBAKE="$OUT/merged/prebake.bin"` and
+`GOW3_IOS_SHADER_REQUIREMENTS="$OUT/required.json"` before running `part.py`
 without `--shaders`. Supply a combined image or set `GOW3_IOS_SHADER_CACHE`
 to build the supplement. The new bank lives in the external image, changes
 its fingerprint and requires a matching app build. Reuse the same image
@@ -160,10 +161,12 @@ before release. The Play default uses the shared asynchronous writer.
 
 Follow [the offline CUSA01740 audit](SHADER_COVERAGE.md) with the original
 dump, the paired iPhone shader image and the unsigned IPA. The audit is
-mandatory for local play signing, including test suffixes. An unsigned
-diagnostic build can be produced while coverage is incomplete. It is not
-a playable release. Run the standalone audit first to see the missing IDs
-and unresolved resource bindings.
+mandatory for all Play signing, including test suffixes. Each package
+must pass the same checks on the independent inventory, actual library
+exports, resource layouts and executable routing. The report lists
+descriptor values that can only be checked when a draw or dispatch arrives
+under `runtime_checks`. An unsigned diagnostic build may help investigate
+failures. Never distribute a diagnostic as a playable release.
 
 ## Sign locally
 
@@ -178,7 +181,7 @@ reopens the signed archive and verifies its signature and entitlements.
 ```sh
 python3.12 -B packaging/ios/sign_play.py --root "$OUT" \
   --shader-requirements "$OUT/required.json" --shaders "$OUT/iOS-Play/shaders.img" --touchnx "$TN" \
-  --profile "$PROFILE" --identity "$IDENTITY" --device "$UDID"
+  --deps "$DEPS" --profile "$PROFILE" --identity "$IDENTITY" --device "$UDID"
 ```
 
 The official signed file is `$OUT/iOS-Play/GOW3-CUSA01740-Device.ipa`. For a

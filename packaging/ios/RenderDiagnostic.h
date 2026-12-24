@@ -6,6 +6,11 @@
 // The first failure of each shader stage is retained for the current boot.
 void g3_render_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail);
 void g3_render_compute_failure(unsigned long long program,bool wrongStage);
+typedef enum {
+    G3ComputeIncompatible, G3ComputeDescriptor, G3ComputeLibrary,
+    G3ComputePipeline, G3ComputeWriteback, G3ComputeDispatch
+} G3ComputeRejection;
+void g3_render_compute_rejection(unsigned long long program,G3ComputeRejection reason);
 void g3_render_indexed_resource_failure(bool fragment,unsigned long long vs,unsigned long long ps,
                                         unsigned variant,unsigned line,unsigned op,unsigned index,int expected,int actual);
 void g3_render_shader_reset(void);

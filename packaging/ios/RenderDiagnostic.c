@@ -29,14 +29,22 @@ void g3_render_shader_failure(bool fragment,unsigned long long program,const cha
     if (!shaderStage[i].set) { shaderStage[i].program=program; shaderStage[i].reason=r; shaderStage[i].detail=d; shaderStage[i].set=true; }
     pthread_mutex_unlock(&shaderLock);
 }
-void g3_render_compute_failure(unsigned long long program,bool wrongStage) {
+static void compute_error(unsigned long long program,const char *reason) {
     pthread_mutex_lock(&shaderLock);
     if (!shaderStage[2].set) {
         shaderStage[2].program=program;
-        shaderStage[2].reason=wrongStage ? "wrong-stage" : "missing-program";
+        shaderStage[2].reason=reason;
         shaderStage[2].set=true;
     }
     pthread_mutex_unlock(&shaderLock);
+}
+void g3_render_compute_failure(unsigned long long program,bool wrongStage) {
+    compute_error(program,wrongStage ? "wrong-stage" : "missing-program");
+}
+void g3_render_compute_rejection(unsigned long long program,G3ComputeRejection reason) {
+    static const char *const text[]={"incompatible-specialization","descriptor-rejected",
+        "metal-library-rejected","pipeline-create","writeback-failed","dispatch-rejected"};
+    compute_error(program,(unsigned)reason<sizeof(text)/sizeof(text[0]) ? text[reason] : "unclassified");
 }
 void g3_render_shader_report(char *out,unsigned capacity) {
     if (!out || !capacity) return;

@@ -203,13 +203,14 @@ def _texture_words(shape):
     # identity channels, dimensions selected from the WAD/eboot semantic.
     # Actual view, number conversion, sampler and other specialization fields
     # must match gcn_shader_is_compatible before this variant can be used.
-    image_type = {'texture2d': 9, 'texture3d': 10, 'texturecube': 11}.get(shape)
+    image_type = {'texture2d': 9, 'texture3d': 10, 'texturecube': 11,
+                  'texture2darray': 13}.get(shape)
     if image_type is None:
         raise Unsupported('unknown texture semantic shape')
     return [0x4000, 10 << 20, 0, (image_type << 28) | 0xfac, 0, 0, 0, 0]
 
 
-def _candidate_memory(pixel, technique, semantics, sampler='normal'):
+def _candidate_memory(pixel, technique, semantics, sampler='normal', candidate_shapes=None):
     """Lay out the declared GNM usage into synthetic user-data tables."""
     if not isinstance(sampler, str):
         raise Unsupported('unknown sampler candidate')
@@ -237,6 +238,21 @@ def _candidate_memory(pixel, technique, semantics, sampler='normal'):
             raise Unsupported('conflicting texture semantics')
         textures[slot] = shape
 
+    usage = [tuple(pixel[60+i*4:64+i*4]) for i in range(pixel[3])]
+    if candidate_shapes is not None:
+        # Conditional candidates are deliberately not entered into the
+        # executable's semantic table. Their actual view is checked on draw.
+        declared = {slot for kind, slot, _, flags in usage if kind == 0 and flags & 1}
+        if (not isinstance(candidate_shapes, dict) or set(candidate_shapes) != declared or
+                any(type(k) is not int or v not in ('texture2d', 'texture2darray', 'texturecube')
+                    for k, v in candidate_shapes.items()) or
+                any(kind in (0x13, 0x15) for kind, _, _, _ in usage)):
+            raise Unsupported('invalid conditional image candidates')
+        for slot, shape in candidate_shapes.items():
+            if slot in textures and textures[slot] != shape:
+                raise Unsupported('candidate conflicts with declared texture semantic')
+            textures[slot] = shape
+
     user = [0] * 16
     eud = [0] * _TABLE_WORDS
     images = [0] * _TABLE_WORDS
@@ -263,7 +279,6 @@ def _candidate_memory(pixel, technique, semantics, sampler='normal'):
         occupied.update(keys)
         storage[offset:offset + size] = values
 
-    usage = [tuple(pixel[60+i*4:64+i*4]) for i in range(pixel[3])]
     for kind, slot, reg, flags in usage:
         if kind == 0:
             if flags & 1:
@@ -353,7 +368,8 @@ def prebake(compiler: Path, job: dict, destination: Path) -> bytes:
     if (not isinstance(color, str) or color not in colors or type(samples) is not int or
             samples not in (1, 2, 4, 8)):
         raise Unsupported('unknown color or multisample candidate')
-    user, eud, images, samplers = _candidate_memory(ps, tech, semantics, mode.get('sampler', 'normal'))
+    user, eud, images, samplers = _candidate_memory(ps, tech, semantics, mode.get('sampler', 'normal'),
+                                                     job.get('fragment_texture_shapes'))
     params = b'G3SF' + struct.pack('<III', 3, colors[color], samples.bit_length()-1)
     params += struct.pack('<16I', *user)
     params += struct.pack('<32I', *(inputs + [0]*(32-len(inputs))))

@@ -36,6 +36,7 @@ int gow3_ios_flush(int mode) {
     return 1;
 }
 int gow3_ios_release(G3Release event) { assert(event.value==23); ++releases; return 1; }
+int gow3_ios_checked_pair(uint64_t vs,uint64_t ps) { (void)vs; (void)ps; abort(); }
 int gow3_ios_draw(const G3Draw *d) { (void)d; abort(); }
 int gow3_ios_query(uintptr_t a,int p) { (void)a; (void)p; abort(); }
 int gow3_ios_dma(G3Dma t) { (void)t; abort(); }

@@ -111,7 +111,10 @@ class RealSDKReceipt(unittest.TestCase):
             (ios/"LiveShader.h").write_text("int g3LiveResolve(void);\n")
             (ios/"LiveLibrary.h").write_text('#include "LiveShader.h"\n')
             (ios/"DrawState.h").write_text("enum { testStageTextureLimit = 16 };\n")
-            screen.write_text('#include "LiveLibrary.h"\n#include "DrawState.h"\n#include "BindingPlan.h"\n#include "Geometry.inc"\n#include "Material.inc"\n'
+            (ios/"ComputeShader.h").write_text("int g3ComputeResolve(void);\n")
+            (ios/"ComputeBinding.h").write_text("int g3ComputeView(void);\n")
+            (ios/"Compute.inc").write_text('#include "ComputeShader.h"\n#include "ComputeBinding.h"\n')
+            screen.write_text('#include "LiveLibrary.h"\n#include "DrawState.h"\n#include "BindingPlan.h"\n#include "Geometry.inc"\n#include "Compute.inc"\n#include "Material.inc"\n'
                               '#include "TextureOwnership.inc"\n#include "TextureUpgrade.h"\n')
             (ios/"BindingPlan.h").write_text("int g3BindingStagePlan(void) { return 3; }\n")
             (ios/"Geometry.inc").write_text("int g3Layout(void) { return 5; }\n")

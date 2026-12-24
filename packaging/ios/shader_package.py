@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import plistlib
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,29 @@ def reject_embedded(binary, names=()):
     headers = subprocess.check_output(["xcrun", "otool", "-l", binary], text=True)
     if re.search(r"(?m)^[ \t]*sectname[ \t]+__g3metal[ \t]*$", headers):
         raise ValueError("Embedded __g3metal shader section in executable")
+    return headers
+
+
+def compute_adapters(binary, headers):
+    """Read the actual PM4 adapter table in this thin arm64 Mach-O."""
+    entries = {}
+    if "__g3csabi" not in headers:
+        return entries
+    spans = re.findall(r"sectname\s+__g3csabi\s+segname\s+__TEXT\s+addr\s+0x[\da-fA-F]+"
+                       r"\s+size\s+(0x[\da-fA-F]+)\s+offset\s+(\d+)", headers)
+    if len(spans) != 1:
+        raise ValueError("Missing or ambiguous compute adapter section")
+    size, offset = int(spans[0][0], 16), int(spans[0][1])
+    if size % 16 or not 0 < size <= 16*4096 or offset+size > binary.stat().st_size:
+        raise ValueError("Invalid compute adapter section")
+    with binary.open("rb") as stream:
+        stream.seek(offset)
+        for program, mode, version in struct.iter_unpack("<QII", stream.read(size)):
+            key = f"{program:016x}"
+            if not program or key in entries or mode not in (1, 2, 3, 4) or version != 1:
+                raise ValueError("Invalid compute adapter record")
+            entries[key] = mode
+    return entries
 
 
 def archive(ipa):
@@ -52,13 +76,20 @@ def archive(ipa):
         diagnostic = b"G3_IOS_FIRST_BATTLE_DIAGNOSTIC_V1" in executable
         binary.write_bytes(executable)
         del executable
-        reject_embedded(binary, z.namelist())
+        headers = reject_embedded(binary, z.namelist())
         check_target(binary)
         symbols = subprocess.check_output(["xcrun", "nm", "-U", binary], text=True)
         linked = {line.split(maxsplit=2)[-1] for line in symbols.splitlines() if line.strip()}
         first_use = {"_g3LiveResolve", "_gcn_compile", "_gcn_shader_is_compatible",
                      "-[G3Screen liveStage:vertex:draw:token:error:]"}.issubset(linked)
         return pins, dict(build=info["CFBundleVersion"], diagnostic=diagnostic,
+                          compute_adapters=compute_adapters(binary, headers),
+                          compute_direct_linked={"-[G3Screen transfer:error:]", "-[G3Screen ambient:error:]",
+                                                 "-[G3Screen drawGuest:slot:error:]"}.issubset(linked),
+                          checked_pairs_linked=first_use and "_gow3_ios_checked_pair" in linked,
+                          compute_prebake_linked={"_g3ComputeResolve", "_g3ComputePrebake",
+                              "-[G3Screen embeddedCompute:error:]",
+                              "_gcn_shader_deserialize", "_gcn_shader_is_compatible"}.issubset(linked),
                           indexed_first_use_linked=first_use, pair=digest(pair),
                           prebake_linked=first_use and {"_g3LivePrebake", "_gcn_shader_deserialize"}.issubset(linked))
 
@@ -119,7 +150,8 @@ def inspect(ipa, image, touchnx):
         identity["image"] = hashlib.file_digest(stream, "sha256").hexdigest()
     if bytes.fromhex(identity["image"]) != pins["shader_image_sha256"]:
         raise ValueError("shaders.img changed during inspection")
-    banks = {"guest": inspect_library(blobs["library"]), "supplement": inspect_library(extra["library"]),
+    banks = {"guest": inspect_library(blobs["library"], with_access="compute"),
+             "supplement": inspect_library(extra["library"], with_access="compute"),
              "display": inspect_library(blobs["display"])}
     prebake = None
     span = graphics.get(prebake_index.MEMBER)
@@ -127,6 +159,7 @@ def inspect(ipa, image, touchnx):
         if not identity["prebake_linked"]:
             raise ValueError("Precompiled shader index has no runtime loader")
         prebake = prebake_index.inspect(image, span.offset, span.size, reflect=True)
-    return dict(prebake=prebake, identity=identity, banks=banks, programs=programs, recipes=recipes, catalog=catalog,
+    return dict(prebake=prebake, prebake_span=(span.offset, span.size) if span else None,
+                routes=extra.get("routes"), identity=identity, banks=banks, programs=programs, recipes=recipes, catalog=catalog,
                 layouts=extra["layouts"], variants=extra["variants"], fetches=extra.get("fetches", {}),
                 compiled=extra.get("compiled"))

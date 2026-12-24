@@ -24,7 +24,8 @@ python3.12 -B packaging/ios/shader_requirements.py \
 IPA="$OUT/iOS-Play/GOW3-CUSA01740.ipa"
 python3.12 -B packaging/ios/shader_coverage.py \
   --requirements "$OUT/required.json" --ipa "$IPA" \
-  --shaders "$OUT/iOS-Play/shaders.img" --touchnx "$TN" --output "$OUT/coverage.json"
+  --shaders "$OUT/iOS-Play/shaders.img" --touchnx "$TN" --deps "$DEPS" \
+  --output "$OUT/coverage.json"
 ```
 
 The first two commands write evidence even when it has known gaps. Only
@@ -67,9 +68,15 @@ against their uncompressed sources.
    entry metadata to the exported name and stage. It never loads a macOS
    library as a proxy for iOS.
 4. Check `duplicate_inputs` for shadowed inputs. Precedence is unchanged.
-   Differences in compiled source, normalized layout or fetch identity block
-   acceptance. Identical repeated inputs remain visible. Older supplements
-   without the compiler receipt cannot establish the compile step.
+   A shadowed input can be accounted for at another suffix of the same ID
+   and stage only when the source, layout and fetch digests all match a
+   selected entry there. An unexplained difference blocks signing.
+5. Read `runtime_checks` separately from `issues`. A verified static package
+   can still encounter new values of descriptors, vertex attributes, buffer
+   formats or texture views. Counts overlap. Each entry identifies an ID or
+   an inactive recipe. An unknown format, unresolved input, missing program,
+   unverified candidate, bad export, wrong active binding or missing runtime
+   route remains a failure. A linked compiler alone cannot satisfy the audit.
 
 ## Match an external shader package
 
@@ -108,10 +115,12 @@ types. The diagnostic opening override is outside the normal selection proof.
 
 The scanner records every candidate, including potentially unused code.
 DLC and bonus files have separate scope markers. Unsupported formats,
-unresolved nested payloads, dynamic descriptor tables, vertex fetch domains,
-compute dispatches, additional array or multisample views and incomplete
-source coverage remain explicit blockers. Embedded executable programs may
-lack a WAD header. Non-indexed routes require separate evidence. The receipt
+unresolved nested payloads and incomplete source coverage block signing.
+The system metadata allowlist covers files excluded from app0. These still
+receive a raw program scan. The scanner bounds debug companion vectors by
+their embedded count and size. For executable programs the ELF segment
+mapping, group rows, header offsets, usage table, code and stage must agree
+with the independent raw scan. Non-indexed routes require separate evidence. The receipt
 binds the actual selected SPIR-V inputs and ABI data to the supplement.
 It cannot establish correctness of the original GCN-to-SPIR-V translation.
 No PSO combination enumeration is performed. Keep the terminal copy/export
@@ -132,7 +141,7 @@ payload and pairing hashes. The unchanged independent requirement must
 still fail. A separate two-variant test keeps both functions present and
 checks a wrong 2D versus 2D-array selection with two different shader IDs.
 
-## CUSA01740 check on 2026-12-24
+## Historical CUSA01740 check on 2026-12-24
 
 Tested the supported regional executable, reported version 01.00, on a Mac
 using the unsigned iPhoneOS play build based on `31388ea` with the compiler
@@ -229,8 +238,20 @@ and supplement libraries. Keep its original copy for older app builds.
 python3.12 -B packaging/ios/prebake_shaders.py \
   --requirements "$OUT/required.json" --game "$GAME" --eboot "$GAME/eboot.bin" \
   --deps "$DEPS" --out "$OUT/prebake" --jobs 6
+python3.12 -B packaging/ios/prebake_embedded.py \
+  --requirements "$OUT/required.json" --eboot "$GAME/eboot.bin" \
+  --deps "$DEPS" --out "$OUT/graphics" --jobs 4
+python3.12 -B packaging/ios/prebake_compute.py \
+  --requirements "$OUT/required.json" --eboot "$GAME/eboot.bin" \
+  --deps "$DEPS" --out "$OUT/compute"
+mkdir -p "$OUT/merged"
+python3.12 -B packaging/ios/merge_prebakes.py \
+  --requirements "$OUT/required.json" --bank "$OUT/prebake/prebake.bin" \
+  --bank "$OUT/graphics/embedded.bin" --bank "$OUT/compute/compute.bin" \
+  --output "$OUT/merged/prebake.bin"
 python3.12 -B packaging/ios/shader_image.py --touchnx "$TN" \
-  --image "$COMBINED" --prebake "$OUT/prebake/prebake.bin" \
+  --image "$COMBINED" --prebake "$OUT/merged/prebake.bin" \
+  --requirements "$OUT/required.json" \
   --out "$OUT/guarded/shaders.img"
 python3.12 -B packaging/ios/part.py --input "$IN" --root "$OUT" \
   --app "$APP" --touchnx "$TN" --play "$DEPS" --host --jobs 3 \
@@ -280,10 +301,47 @@ unresolved IDs, partial modes and mesh parsing errors. A successful command
 can produce a **partial** bank. Zero usable candidates is an error. The
 separate signing gate inspects the final image, checks the linked loader,
 compares aliases to the independent requirements and reflects each distinct
-iPhoneOS AIR library. A precompiled candidate alone still produces
-`unproven-prebake-domain` if there is no independently proven ordinary
-entry. Count those separately from `missing-program`. Neither total is a
-gameplay hit rate.
+iPhoneOS AIR library. The audit then reads the image again through the C++
+loader, deserializes each GCN object with the pinned compiler and compares
+its owner, stage, length, routes, resource classes and compute threadgroup
+dimensions with the independent inventory and real AIR. A missing compiler
+dependency or an unrelated serialization blocks signing.
+
+To reuse an older WAD bank with newly recovered executable headers, pass
+`--previous-requirements` to the merger. It requires matching game version,
+executable, file sizes and hashes, technique records, ID sets and WAD ABIs.
+Only detached executable header information can be added. Preserve the
+original input banks and manifests for reproducibility.
+
+## What the signing decision covers
+
+`shader_coverage.py` runs the same checks for the product audit and both
+signing passes. Its `pass` is scoped to the static package and linked routes.
+`shader_dispatch.py` moves only specific, supported runtime values to
+`runtime_checks` once their offline candidates and consuming paths are
+verified. Unknown usage kinds, unverified source addresses, unexpected
+compiler omissions and missing independent evidence still block signing.
+No device-specific override exists.
+
+* For compact fragment layouts, a resource-table reference must match the
+  declared pointer register and an eight-word aligned offset. Every linked
+  technique must agree on the slot semantic. Flattened GSR2 offsets cannot
+  establish the original pointer. For these cases the image redirects the
+  indexed draw to the GCN descriptor walker. An incompatible legacy recipe
+  stays visible in `inactive_recipes`. The app removes it before indexing.
+  The verifier independently reconstructs the entire plan and the embedded
+  non-indexed pairs from source headers and actual AIR.
+* For executable programs without material metadata, direct inline and
+  extended descriptor addresses come from usage records. Active view types
+  are checked at bind time. No shape is inferred solely from an AIR type.
+* The six compute adapters are read from the actual `__TEXT,__g3csabi`
+  table used by the PM4 dispatcher. Three fixed adapters require compatible
+  headers, thread counts and exact AIR resources with matching access modes,
+  including the texture-free transfer variant. Three more use offline GCN
+  objects and Metal 4 libraries. Dispatch checks the program bytes, state
+  and descriptor ranges. Overlapping buffer aliases share storage. Writeback
+  requires the same mapping generation under the backing memory lock.
+  Unsupported work stops with a diagnostic.
 
 ## First use on the Metal 4 worker
 
@@ -337,3 +395,28 @@ and three compute candidates. Reachability is unknown. The ten binding
 disagreements, nine invalid layouts, two conflicting inputs and unresolved
 source domains still block strict signing. The historical vertex ID is
 present with its clip variant. Device behavior remains unverified.
+
+## Build 19 reference run
+
+The full local 01.00 dump yielded 97,567 IDs in 3,932 files. All of those
+IDs have an offline artifact in the paired package with fingerprint
+`2c5209`. There are 48,780 vertex IDs, 48,781 fragment IDs and six compute
+IDs. 23 IDs came from the executable. The embedded graphics builder made
+71 conditional records for 17 IDs. The compute builder supplied the three
+missing entries. The remaining three use fixed adapters. The graphics bank
+and compute additions share the external image with the original libraries.
+
+Of 185 initial image-source warnings, 55 matched compact table references
+and two matched inline or extended addresses from executable headers. 107
+flattened templates and 21 cube-to-array cases now use checked resource
+walkers. Together with ten previous disagreements and nine oversized
+templates, the runtime routing plan retires 147 indexed recipes. All
+original receipts remain inspectable. Six embedded draw pairs have an
+explicit geometry route. `a5a3c083f47d0810` was found in `R_UI.WAD`
+and routes to the exported vertex clip variant.
+
+The ordinary Apple Silicon replay with this package completed a 720-frame
+first-battle measurement with 720 pixel changes, zero generated frames,
+38 combat inputs and 54.34 new draws per second. The anchor differs from
+earlier runs. This is a functional sample on Mac. Other gameplay,
+specializations and iPhone execution still require device testing.

@@ -56,7 +56,7 @@ def obligations(program, declarations, table):
         unresolved.add("compute-descriptor-domain")
     elif stage not in ("vertex", "fragment"):
         unresolved.add("unsupported-stage")
-    if not program["abi_sha256"] or usage is None or not declarations:
+    if not program["abi_sha256"] or usage is None or (not declarations and not program.get("embedded_header")):
         unresolved.add("unresolved-abi")
     usage = usage or []
     extended = [reg for kind, _, reg, _ in usage if kind == 0x1b]

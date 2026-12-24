@@ -49,6 +49,10 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
 // Report the physical destination while holding the same mapping lock as
 // the store. UINT64_MAX indicates no single contiguous physical interval.
 int runtime_memory_write_backing_tracked(uintptr_t address, const void *data, uint64_t size, uint64_t *physical);
+/* Write only if the mapping generation still matches while its lock is held.
+ * Optionally report the physical destination, as with the tracked write. */
+int runtime_memory_write_backing_if_generation(uintptr_t address, const void *data, uint64_t size,
+                                               uint64_t expected, uint64_t *physical);
 const char *runtime_import_name(const char *name);
 uintptr_t runtime_rwlock_resolve(const char *name);
 void runtime_rwlock_report(void);

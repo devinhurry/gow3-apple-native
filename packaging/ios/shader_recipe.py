@@ -13,9 +13,9 @@ import sys
 import tempfile
 
 
-# Include both the transitive shared decoder and the optional precise-fetch
-# generator for the supplemental pack, even if no real entry needs that code.
-GENERATORS = {"base": ("shaders.py",), "supplement": ("shaders.py","supplement.py","vertex_fetch.py")}
+# Include transitive decoders used to validate supplemental provenance, even
+# when a particular cache does not need a vertex-fetch or layout check.
+GENERATORS = {"base": ("shaders.py",), "supplement": ("shaders.py", "supplement.py", "vertex_fetch.py", "shader_layout.py")}
 TRIPLES = {"iphoneos": "air64-apple-ios26.0", "macosx": "air64-apple-macos26.0"}
 
 

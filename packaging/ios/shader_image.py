@@ -92,9 +92,40 @@ def read_native(touchnx, image, pins):
     return raw
 
 
-def pack(touchnx, base, native, output, *, prebake=None):
+def route_native(entries, manifest, bank, destination):
+    """Pin the actual recipes requiring register-based specialization."""
+    from shader_coverage import runtime_plan
+    import shader_requirements
+    from metal_exports import inspect_library
+
+    required = shader_requirements.load(manifest, shader_requirements.SCHEMA)
+    if bank["requirements_sha256"] != required["sha256"]:
+        raise ValueError("Mismatched shader requirements for specialization routes")
+    def read(name, limit):
+        entry = entries["graphics/"+name]
+        if not 0 < entry.size <= limit:
+            raise ValueError("Invalid graphics member size " + name)
+        return b"".join(entry.chunks())
+    extra = native_payload(read("native.plist", NATIVE_LIMIT))
+    banks = dict(guest=inspect_library(read("guest.metallib", 256 << 20)),
+                 supplement=inspect_library(extra["library"]))
+    recipes = {}
+    for row in json.loads(read("guest.json", 8 << 20))["programs"]:
+        name = row["function"]
+        key = "ShaderCatalog/"+name[3:]+".recipe"
+        if "graphics/"+key in entries:
+            recipes[name] = read(key, 16384)
+    recipes.update(extra["layouts"])
+    ids = {key for obj in bank["objects"] for key in obj["ids"]}
+    plan, _ = runtime_plan(required, banks, recipes, extra["variants"], extra["fetches"], ids)
+    extra["routes"] = plan
+    destination.write_bytes(plistlib.dumps(extra, fmt=plistlib.FMT_BINARY))
+    print("Checked recipes", len(plan["checked"]), "embedded draw pairs", len(plan["pairs"])//16, flush=True)
+
+
+def pack(touchnx, base, native, output, *, prebake=None, requirements=None):
     """Stream the original spans and the compiler output through TouchNX's packer."""
-    if output.is_symlink() or any(output.resolve() == p.resolve() for p in (base, native, prebake) if p):
+    if output.is_symlink() or any(output.resolve() == p.resolve() for p in (base, native, prebake, requirements) if p):
         raise ValueError("Keep the source shader image and compiler output separate from the release")
     if not 0 < base.stat().st_size <= LIMIT or (native and not 0 < native.stat().st_size <= NATIVE_LIMIT):
         raise ValueError("Invalid shader input size")
@@ -117,8 +148,18 @@ def pack(touchnx, base, native, output, *, prebake=None):
             raise ValueError("A new prebake bank needs an existing combined image or --native")
         if prebake is not None:
             from prebake_index import MEMBER, inspect
-            inspect(prebake)
+            bank = inspect(prebake)
             entries[MEMBER] = rf.Span(prebake)
+            if requirements:
+                routed = stage/"routed.plist"
+                route_native(entries, requirements, bank, routed)
+                entries[NATIVE] = rf.Span(routed)
+            elif any(row["stage"] == "compute" for row in bank["objects"]):
+                raise ValueError("A compute-capable bank requires --requirements for checked routing")
+            elif "routes" in native_payload(b"".join(entries[NATIVE].chunks())):
+                raise ValueError("Regenerating a routed bank requires --requirements")
+        elif requirements:
+            raise ValueError("State-checked routes require --prebake")
         shader_id, number = identities(entries)
         stamp = stage / "fingerprint.txt"
         stamp.write_bytes((number + "\n").encode("ascii"))
@@ -139,12 +180,14 @@ def main():
     parser.add_argument("--image", type=Path, required=True, help="Base image or combined image to inspect")
     parser.add_argument("--native", type=Path, help="iPhoneOS metal/native.plist from the Play compiler")
     parser.add_argument("--prebake", type=Path, help="Checked prebake_shaders.py output")
+    parser.add_argument("--requirements", type=Path, help="Original static requirements for state-checked routing")
     parser.add_argument("--out", type=Path, help="New shaders.img file")
     args = parser.parse_args()
     if bool(args.native or args.prebake) != bool(args.out):
         parser.error("Use --out with --native and/or --prebake, or omit all three to inspect")
     if args.out:
-        pins = pack(args.touchnx, args.image, args.native, args.out, prebake=args.prebake)
+        pins = pack(args.touchnx, args.image, args.native, args.out, prebake=args.prebake,
+                    requirements=args.requirements)
     else:
         pins = image_pins(args.touchnx, args.image)
     print(json.dumps(dict(number=pins["seed_fingerprint"][:6], seed_fingerprint=pins["seed_fingerprint"],

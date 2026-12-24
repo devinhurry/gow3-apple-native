@@ -20,6 +20,7 @@
 #import "MetalPipelines.h"
 #import "DrawState.h"
 #import "LiveLibrary.h"
+#include "ComputeShader.h"
 #import "QueueOrder.h"
 #import "CommonColorLoad.h"
 #import "GPUTextureStorage.h"
@@ -202,9 +203,13 @@ typedef struct {
     NSDictionary<NSString *,NSString *> *_variants;
     id<MTLComputePipelineState> _gamma, _ambient, _volume, _transfer, _unbound, _ps4DetilePipe;
     NSDictionary<NSString *,NSData *> *_recipes, *_catalog, *_fetches;
+    NSData *_checkedPairs;
     id<MTL4Compiler> _compiler;
     G3LiveCache *_liveShaders;
     G3LiveLibrarySlot _liveLibraries[G3LiveCacheLimit];
+    G3ComputeCache *_computeShaders;
+    G3LiveLibrarySlot _computeLibraries[G3LiveCacheLimit];
+    NSMutableDictionary<NSNumber *,id<MTLTexture>> *_computeSyncedVolumes;
     nvn_hmap _drawPipelines, _programs, _postPipelines;
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
@@ -251,6 +256,7 @@ typedef struct {
 - (void)dealloc {
 #ifdef GOW3_IOS_PLAY
     g3LiveDestroy(_liveShaders);
+    g3ComputeDestroy(_computeShaders);
 #endif
     g3SurfaceMapDestroy(&_surfaceMap);
     nvn_hm_clear(&_materialKeys,g3DropPipeline);
@@ -1113,7 +1119,8 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     _ps4ComputeRefs=nil;
 }
 - (BOOL)ambient:(const G3Draw *)draw error:(NSError **)error {
-    BOOL volume=draw->cs==0x40e31a6e2c3526e4ULL;
+    BOOL volume=draw->compute_path==G3CSVolume;
+    if (volume) [_computeSyncedVolumes removeObjectForKey:@(draw->address)];
     id<MTLComputePipelineState> pipeline=volume ? _volume : _ambient;
     if (!pipeline) {
         NSString *name=[NSString stringWithFormat:@"g3_%016llx_0",draw->cs];
@@ -1240,10 +1247,13 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
 
 
 #include "Geometry.inc"
+#ifdef GOW3_IOS_PLAY
+#include "Compute.inc"
+#endif
 
 - (BOOL)drawGuest:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const BOOL continueCompute=_ps4ComputeEncoder && !_pass && !_pendingDepth && !_replay.shouldSubmit &&
-        (draw->cs==0x35e6d1c958998c1eULL || draw->cs==0x40e31a6e2c3526e4ULL);
+        (draw->compute_path==G3CSAmbient || draw->compute_path==G3CSVolume);
     if (_ps4ComputeEncoder && !continueCompute) [self finishPS4Compute];
     if (!draw->context && !continueCompute) {
         G3Reason reason=draw->cs ? G3Compute : draw->depth_sync ? G3Barrier :
@@ -1263,8 +1273,17 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         id<MTLTexture> z=G3_SURFACE_GET(draw->address);
         return z.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && [_replay valid:@(draw->address)] && z.width>=draw->width && z.height>=draw->height;
     }
-    if (draw->cs==0x2bde139b09d577bcULL) return [self transfer:draw error:error];
-    if (draw->cs) return [self ambient:draw error:error];
+    if (draw->compute_path==G3CSCopy) return [self transfer:draw error:error];
+    if (draw->compute_path==G3CSPrebaked) {
+#ifdef GOW3_IOS_PLAY
+        return [self embeddedCompute:draw error:error];
+#else
+        return NO;
+#endif
+    }
+    if (draw->cs)
+        return (draw->compute_path==G3CSAmbient || draw->compute_path==G3CSVolume) &&
+               [self ambient:draw error:error];
     if (draw->context) return [self geometry:draw slot:slot error:error];
     // Preserve the mask when its guest memory is reused as the next color
     // target. It must remain readable until the new render pass completes.
@@ -1620,6 +1639,8 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
                 bool wrong=error.code==G3ComputeWrongFunctionStage;
                 g3_render_compute_failure(draw->cs,wrong);
                 g3RenderLog("metal-compute-rejected cs=%016llx reason=%s",draw->cs,wrong ? "wrong-stage" : "missing-program");
+            } else if (draw->cs && draw->shader) {
+                g3_render_compute_rejection(draw->cs,G3ComputeDispatch);
             }
             NSLog(@"Metal 4 draw failed: %@",error);
         }
@@ -1817,6 +1838,8 @@ static int dmaGuest(void *context,G3Dma transfer) {
         .resize=resizeOutput,.targets=registerTargets,.drawGuest=drawGuest,.flip=flip,
         .flush=finishGeometry,.release=releaseGuest,.dma=dmaGuest,.query=queryGuest};
     result.delayedCopyPublication=_displayRing!=nil;
+    result.checkedPairs=_checkedPairs.bytes;
+    result.checkedPairCount=(unsigned)(_checkedPairs.length/sizeof(G3EmbeddedPair));
     return result;
 }
 
@@ -1982,6 +2005,12 @@ static int dmaGuest(void *context,G3Dma transfer) {
             NSLog(@"Invalid Metal 4 prebake index");
             return NO;
         }
+        _computeShaders=g3ComputeCreate();
+        if (!_computeShaders || !g3ComputePrebake(_computeShaders,file.fileDescriptor,
+            [prebake[@"offset"] unsignedLongLongValue],[prebake[@"length"] unsignedLongLongValue])) {
+            NSLog(@"Invalid Metal 4 compute prebake index");
+            return NO;
+        }
     }
     NSData *packed=assets[@"native"];
     if (!packed.length) return NO;
@@ -1997,6 +2026,21 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _supplementNames=[NSSet setWithArray:_supplement.functionNames];
     NSMutableDictionary *records=[_catalog mutableCopy];
     [records addEntriesFromDictionary:extra[@"layouts"]];
+    // Only the indexed adapter consumes these recipes. Direct passes keep
+    // their original fixed bindings and exports. The geometry resolver reads
+    // the actual GCN code and state for incompatible indexed recipes.
+    NSDictionary *routes=extra[@"routes"];
+    if (routes) {
+        if (![routes isKindOfClass:NSDictionary.class] || !prebake.count ||
+            ![routes[@"version"] isEqual:@1] || ![routes[@"checked"] isKindOfClass:NSArray.class] ||
+            ![routes[@"pairs"] isKindOfClass:NSData.class]) return NO;
+        _checkedPairs=routes[@"pairs"];
+        if (_checkedPairs.length%sizeof(G3EmbeddedPair) || _checkedPairs.length>4096*sizeof(G3EmbeddedPair)) return NO;
+        for (id name in routes[@"checked"]) {
+            if (![name isKindOfClass:NSString.class] || !records[name]) return NO;
+            [records removeObjectForKey:name];
+        }
+    }
     _recipes=records;
     MTL4ComputePipelineDescriptor *gamma=[MTL4ComputePipelineDescriptor new];
     gamma.computeFunctionDescriptor=function(_supplement,@"g3_video_gamma");

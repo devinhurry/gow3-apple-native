@@ -21,8 +21,10 @@ def prepare_shaders(work, touchnx, jobs, source, output, *, prebuilt=False):
     """Produce the same external image for iPhone and Apple Silicon replay."""
     cache = os.environ.get("GOW3_IOS_SHADER_CACHE")
     prebake = os.environ.get("GOW3_IOS_PREBAKE")
+    manifest = os.environ.get("GOW3_IOS_SHADER_REQUIREMENTS")
+    requirements = Path(manifest) if manifest and prebake else None
     if prebake and not prebuilt and not cache:
-        return pack(touchnx, source, None, output, prebake=Path(prebake))
+        return pack(touchnx, source, None, output, prebake=Path(prebake), requirements=requirements)
     if prebuilt or not cache:
         # A verified combined release is sufficient for app-only rebuilds.
         pins = image_pins(touchnx, source)
@@ -39,7 +41,8 @@ def prepare_shaders(work, touchnx, jobs, source, output, *, prebuilt=False):
     meta = image_resources(touchnx).dm_entries(source)["graphics/guest.json"]
     known = {p["sha256"]: p["function"] for p in json.loads(b"".join(meta.chunks()))["programs"]}
     native = compile_extra(work, "iphoneos", jobs, cache, known)
-    return pack(touchnx, source, native, output, prebake=Path(prebake) if prebake else None)
+    return pack(touchnx, source, native, output, prebake=Path(prebake) if prebake else None,
+                requirements=requirements)
 
 
 def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
@@ -68,7 +71,8 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
         raise ValueError("Prepare the pinned GCN and SPIRV-Cross libraries with play_deps.py first")
     live_flags = ["-std=c++23", "-O2", "-DGOW3_IOS_PLAY=1", "-I" + str(deps/"ps4-native-mac/3rdparty/gcn-recompiler/include"),
                   "-I" + str(deps/"spirv-cross")]
-    objects += renderer_objects(sdk, work/sdk/"play-renderer", live_flags, [HERE/"LiveShader.cpp"])
+    objects += renderer_objects(sdk, work/sdk/"play-renderer", live_flags,
+                                [HERE/"LiveShader.cpp", HERE/"ComputeShader.cpp"])
     command = [*compiler(sdk), "-fobjc-arc", "-fblocks", *objects, *native, *aot, *libraries,
                     *(ff / "lib" / ("lib" + n + ".a")
                                                 for n in ("avcodec", "swscale", "avutil")),

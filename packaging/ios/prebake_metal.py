@@ -54,8 +54,8 @@ class PrebakeMetal:
     def compile(self, source: bytes, stage: str) -> Path:
         if not isinstance(source, bytes):
             raise TypeError('source must be bytes')
-        if stage not in ('vertex', 'fragment'):
-            raise ValueError('stage must be vertex or fragment')
+        if stage not in ('vertex', 'fragment', 'compute'):
+            raise ValueError('unsupported Metal stage')
         key = hashlib.sha256(self.identity + b'\0' + stage.encode() + b'\0' + source).hexdigest()
         dest = self.cache / key[:2] / (key + '.metallib')
         with _LOCKS[int(key[:2], 16)]:

@@ -6,10 +6,12 @@ from collections import defaultdict
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
 import zipfile
 
 import shader_inventory
+import shader_dispatch
 import shader_package as package
 from shader_layout import describe
 import shader_requirements as requirements
@@ -27,6 +29,51 @@ def runtime_name(name, stage, aliases, supplement):
     return ("supplement" if name not in aliases and name in supplement else "guest"), target
 
 
+def binding_contract(required, declarations, ident, layout):
+    """Join only descriptor addresses with independent PS4 provenance.
+
+    A compact record names the real pointer SGPR and dword offset. GSR2
+    stores a *flattened* neutral snapshot. Its offsets cannot be used as
+    offsets into the original PtrResourceTable.
+    """
+    p = required["programs"][ident]
+    original = p["contract"]
+    usage = p.get("usage") or ()
+    tables = [(slot, reg) for kind, slot, reg, flags in usage
+              if kind == 0x13 and flags == 16 and reg <= 14]
+    textures = {tuple(t["source"]): t for t in original["textures"]}
+    if p.get("embedded_header") and "unknown-texture-semantic" in original["unresolved"]:
+        # The program header still supplies the exact source, even for a
+        # utility shader with no material. Only the view type is dynamic.
+        extended = [reg for kind, _, reg, _ in usage if kind == 0x1b and reg <= 14]
+        for kind, slot, reg, flags in usage:
+            if kind != 0 or not flags & 1:
+                continue
+            if reg <= 8:
+                address = (255, reg)
+            elif reg >= 16 and len(extended) == 1:
+                address = (extended[0], reg-16)
+            else:
+                continue
+            textures.setdefault(address, dict(slot=slot, source=list(address), shape=None))
+    if len(tables) == 1 and layout["format"] in ("G3P2", "G3L2"):
+        first, table = tables[0]
+        for reg, offset in layout["image_sources"]:
+            if reg != table or offset % 8 or offset >= 64*8:
+                continue
+            slot = first + offset//8
+            rows = declarations.get(ident, ())
+            values = [{sem for i, sem in row["textures"] if i == slot} for row in rows]
+            if not values or len(values[0]) != 1 or any(v != values[0] for v in values):
+                continue
+            semantic = next(iter(values[0]))
+            desc = required.get("semantics", {}).get(str(semantic))
+            if desc:
+                textures[(reg, offset)] = dict(slot=slot, source=[reg, offset],
+                                                semantic=semantic, shape=desc["shape"])
+    return dict(original, textures=list(textures.values()))
+
+
 def mismatches(contract, layout, signature):
     """Compare through guest descriptor address, never equate API and AIR indices."""
     expected = {tuple(item["source"]): item for item in contract["textures"]}
@@ -41,7 +88,7 @@ def mismatches(contract, layout, signature):
         item = expected.get(tuple(source))
         if not item:
             yield dict(reason="unproven-image-source", index=slot, source=source)
-        elif item["shape"] != shape:
+        elif item["shape"] is not None and item["shape"] != shape:
             yield dict(reason="texture-type", index=slot, source=source, guest_slot=item["slot"],
                        expected=item["shape"], actual=shape)
     # A declared source with no corresponding AIR argument might be dead.
@@ -95,6 +142,72 @@ def families(programs, variants):
                 missing_by_family=dict(buckets))
 
 
+def equivalent_variant(pair, compiled):
+    """A capture's local permutation number is not the shader identity."""
+    other = pair.get("equivalent_selected")
+    name = pair.get("name")
+    def read(source):
+        match = re.fullmatch(r"0x([0-9a-f]{16})_(0|[1-9][0-9]?)\.spv", source or "")
+        if not match or int(match[2]) >= 32:
+            return None
+        row = compiled.get("g3_"+source[2:-4])
+        if not row or row.get("source") != source or row.get("stage") not in ("vert", "frag"):
+            return None
+        return {k: row[k] for k in ("sha256", "layout", "fetch") if k in row}
+    return bool(other and other != name and other[:18] == name[:18] and
+                "layout" in pair["shadowed"] and "layout" in pair["selected"] and
+                read(name) == pair["selected"] and read(other) == pair["shadowed"])
+
+
+def runtime_plan(required, banks, recipes, aliases, fetches, guarded):
+    """Recompute every conditional route from the actual layouts and AIR."""
+    checked, pairs = {}, set()
+    declarations = requirements.declarations_for(required)
+    for name, data in recipes.items():
+        match = package.NAME.fullmatch(name)
+        if not match or match[1] not in guarded:
+            continue
+        program = required["programs"][match[1]]
+        stage = program["stage"]
+        if stage not in ("vertex", "fragment"):
+            continue
+        bank, target = runtime_name(name, stage, aliases, banks["supplement"])
+        signature = banks[bank].get(target)
+        if not signature or signature["stage"] != stage:
+            continue
+        try:
+            layout = describe(name, stage, data, fetches.get(name))
+        except ValueError as error:
+            # The GSR2 format lacks an address map above this bound. Never
+            # truncate the resource table or treat it as contiguous SGPRs.
+            if str(error) == "Invalid GSR2 descriptor length" and len(data) >= 48:
+                words, = struct.unpack_from("<Q", data, 40)
+                if words > 128 and not words % 4 and 48 + 4*words <= len(data):
+                    checked[name] = str(error)
+            continue
+        if match[2] == "0" and stage == "fragment":
+            contract = binding_contract(required, declarations, match[1], layout)
+            diff = list(mismatches(contract, layout, signature))
+            if any(d["reason"] == "texture-type" for d in diff):
+                checked[name] = "static texture type mismatch"
+            elif (layout["format"] == "GSR2" and any(u[0] == 0x13 for u in program["usage"]) and
+                  any(d["reason"] == "unproven-image-source" for d in diff)):
+                checked[name] = "flattened texture table requires GCN descriptor walker"
+    for f in required["files"]:
+        if f["path"] != "eboot.bin":
+            continue
+        for group in f.get("embedded", {}).get("groups", []):
+            for row in group["rows"]:
+                ids = {r["stage"]: r["id"] for r in row}
+                if set(ids) != {"vertex", "fragment"} or not set(ids.values()) <= guarded:
+                    continue
+                if any(not any(banks[bank].get("g3_"+key+"_0", {}).get("stage") == stage
+                               for bank in ("guest", "supplement")) for stage, key in ids.items()):
+                    pairs.add((int(ids["vertex"], 16), int(ids["fragment"], 16)))
+    return dict(version=1, requirements=required["sha256"], checked=sorted(checked),
+                pairs=b"".join(struct.pack("<QQ", *pair) for pair in sorted(pairs))), checked
+
+
 def compare(required, product):
     issues = defaultdict(list)
     if product["identity"].get("diagnostic"):
@@ -108,7 +221,7 @@ def compare(required, product):
     compiled = extra.get("programs", {})
     duplicates = extra.get("duplicates", [])
     for pair in duplicates:
-        if pair["selected"] != pair["shadowed"] or pair["shadowed"].get("unsupported"):
+        if (pair["selected"] != pair["shadowed"] or pair["shadowed"].get("unsupported")) and not equivalent_variant(pair, compiled):
             code = ("conflicting-input" if pair["selected"]["sha256"] != pair["shadowed"]["sha256"]
                     else "unproven-duplicate-metadata")
             issues[code].append(pair["name"])
@@ -160,6 +273,19 @@ def compare(required, product):
             issues["undeclared-supplement"].append(name)
 
     required_ids = required["programs"]
+    declarations = requirements.declarations_for(required)
+    plan = product.get("routes")
+    rejected = {}
+    routed_pairs = []
+    if plan is not None:
+        prebake = product.get("prebake")
+        if not prebake or not product["identity"].get("checked_pairs_linked"):
+            raise ValueError("State-checked routes need a matching runtime and shader bank")
+        ids = {key for item in prebake["objects"] for key in item["ids"]}
+        expected, rejected = runtime_plan(required, banks, recipes, aliases, fetches, ids)
+        if plan != expected:
+            raise ValueError("Shader routes disagree with independent program bindings")
+        routed_pairs = [[f"{v:016x}", f"{p:016x}"] for v, p in struct.iter_unpack("<QQ", plan["pairs"])]
     variants = defaultdict(dict)
     for name in sorted(set(base) | set(compiled) | set(recipes) | set(guest) | set(mobile) | set(aliases)):
         if not (match := package.NAME.fullmatch(name)):
@@ -197,6 +323,10 @@ def compare(required, product):
         if signature["stage"] != stage:
             issues["selection-stage-mismatch"].append([name, target, stage, signature["stage"]])
             continue
+        if name in rejected:
+            row.update(route="checked-specialization", inactive_recipe=rejected[name])
+            issues["unproven-prebake-domain"].append(name)
+            continue
         try:
             layout = describe(name, stage, recipes[name], fetches.get(name))
         except ValueError as exc:
@@ -206,7 +336,8 @@ def compare(required, product):
         if stage == "vertex" and layout["attributes"] and layout["format"] == "G3L2" and name not in fetches:
             issues["unproven-fetch"].append(name)
         if program and stage in ("vertex", "fragment"):
-            row["incompatible"] = list(mismatches(program["contract"], layout, signature))
+            contract = binding_contract(required, declarations, ident, layout)
+            row["incompatible"] = list(mismatches(contract, layout, signature))
 
     if required["source"] != "dump":
         issues["incomplete-input"].append("A resource image alone omits executable and system resources")
@@ -224,6 +355,7 @@ def compare(required, product):
             for ident in item["ids"]:
                 program = required_ids.get(ident)
                 if (not program or not owner or not program.get("abi_sha256") or
+                        (program.get("embedded_header") and ident != item["owner"]) or
                         any(item[key] != program[key] for key in ("stage", "length", "code_sha256")) or
                         any(program.get(k) != owner.get(k) for k in
                             ("stage", "length", "code_sha256", "abi_sha256", "inputs_sha256", "usage"))):
@@ -248,6 +380,11 @@ def compare(required, product):
         available = variants.get(ident)
         if not available:
             if ident in guarded:
+                if stage == "compute" and not product["identity"].get("compute_prebake_linked"):
+                    issues["missing-compute-dispatch"].append(ident)
+                if (stage in ("vertex", "fragment") and program.get("embedded_header")
+                        and not any(ident in pair for pair in routed_pairs)):
+                    issues["missing-embedded-route"].append(ident)
                 # A real Metal function exists, but additional views, resource
                 # formats or draw states can still need another specialization.
                 present += 1
@@ -297,15 +434,28 @@ def compare(required, product):
                 ids_with_artifacts=present, exports={k: len(v) for k, v in banks.items()},
                 counts={k: len(v) for k, v in problems.items()}, issues=problems, variants=variants,
                 functions=banks, duplicate_inputs=duplicates, families=families(required_ids, variants.keys() | guarded),
-                prebaked_ids=len(guarded), prebake=prebake)
+                prebaked_ids=len(guarded), prebake=prebake,
+                inactive_recipes=rejected, checked_pairs=routed_pairs)
 
 
-def verify(ipa, image, touchnx, manifest, output):
+def verify(ipa, image, touchnx, manifest, output, *, deps=None):
     data = requirements.load(manifest, requirements.SCHEMA)
-    result = compare(data, package.inspect(ipa, image, touchnx))
+    product = package.inspect(ipa, image, touchnx)
+    result = compare(data, product)
+    if product.get("prebake"):
+        if deps is None:
+            result["issues"]["unverified-gcn-objects"] = ["Pass --deps with the Play compiler dependencies"]
+            result["counts"]["unverified-gcn-objects"] = 1
+            result["status"] = "blocked"
+        else:
+            import verify_prebake
+            result["verified_specializations"] = verify_prebake.verify(
+                deps, image, *product["prebake_span"], data, product["prebake"])
+    shader_dispatch.finalize(data, product, result)
     with output.open("w") as stream:
         json.dump(result, stream, sort_keys=True, separators=(",", ":"))
-    detail = {"issues", "variants", "functions", "duplicate_inputs", "families", "prebake"}
+    detail = {"issues", "runtime_checks", "variants", "functions", "duplicate_inputs",
+              "families", "prebake", "inactive_recipes", "checked_pairs"}
     print(json.dumps({k: v for k, v in result.items() if k not in detail}, indent=2))
     if result["status"] != "pass":
         raise ValueError(f"iPhone shader coverage blocked. See {output}")
@@ -316,9 +466,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("ipa", "shaders", "touchnx", "requirements", "output"):
         parser.add_argument("--"+key, type=Path, required=True)
+    parser.add_argument("--deps", type=Path, help="Play compiler dependencies for GCN and AIR verification")
     args = parser.parse_args()
     try:
-        verify(args.ipa, args.shaders, args.touchnx, args.requirements, args.output)
+        verify(args.ipa, args.shaders, args.touchnx, args.requirements, args.output, deps=args.deps)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, str(error)+"\n")
 

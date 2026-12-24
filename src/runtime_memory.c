@@ -1049,6 +1049,16 @@ int runtime_memory_write_backing_tracked(uintptr_t address, const void *data, ui
     read_unlock();
     return ok;
 }
+int runtime_memory_write_backing_if_generation(uintptr_t address, const void *data, uint64_t size,
+                                               uint64_t expected, uint64_t *physical) {
+    if (physical) *physical=UINT64_MAX;
+    if (expected&1) return 0;
+    read_lock();
+    int ok=__atomic_load_n(&table_generation,__ATOMIC_RELAXED)==expected &&
+           write_backing_locked(address,data,size,physical);
+    read_unlock();
+    return ok;
+}
 
 #if defined(GOW3_IOS)
 /* A tiled readback can have thousands of tiny, disjoint runs. Pin a bounded

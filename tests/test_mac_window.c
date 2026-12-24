@@ -241,11 +241,26 @@ static void real_mapping(void) {
     /* Replace the same guest addresses with different backing pages. */
     assert(runtime_memory_metal_snapshot(va,out,sizeof(out)) && out[0]==0x45);
     assert(runtime_memory_metal_matches(va,out,sizeof(out)));
+    uint64_t stale=runtime_memory_metal_generation();
     void *again=p;
     assert(!direct_map(&again,4*PAGE,3,MAP_FIXED_FLAG,physical+4*PAGE,0) && again==p);
     assert(resolve((uintptr_t)p+32,128,(uint64_t)physical+4*PAGE+32)==pool_fd);
     assert(resolve((uintptr_t)a+32,128,(uint64_t)physical+32)==pool_fd);
     assert(((uint8_t *)a)[32]==0x45 && ((uint8_t *)p)[32]==0);
+    /* A GPU write resolved before remapping must not hit the new mapping.
+     * The receipt also stays invalid on failure and reports the actual
+     * backing when a current generation permits a store. */
+    uint64_t newer=UINT64_C(0x99aabbccddeeff00),receipt=0;
+    assert(((uint64_t *)((uint8_t *)p+256))[0]==0);
+    assert(!runtime_memory_write_backing_if_generation((uintptr_t)p+256,&newer,sizeof(newer),stale,&receipt));
+    assert(receipt==UINT64_MAX && ((uint64_t *)((uint8_t *)p+256))[0]==0);
+    assert(!memcmp((uint8_t *)a+256,&label,sizeof(label)));
+    uint64_t current=runtime_memory_metal_generation();
+    assert(!runtime_memory_write_backing_if_generation((uintptr_t)p+256,&newer,sizeof(newer),current|1,&receipt));
+    assert(receipt==UINT64_MAX && ((uint64_t *)((uint8_t *)p+256))[0]==0);
+    assert(runtime_memory_write_backing_if_generation((uintptr_t)p+256,&newer,sizeof(newer),current,&receipt));
+    assert(receipt==(uint64_t)physical+4*PAGE+256 && !memcmp((uint8_t *)p+256,&newer,sizeof(newer)));
+    assert(!memcmp((uint8_t *)a+256,&label,sizeof(label)));
     assert(!runtime_memory_metal_matches(va,out,sizeof(out)));
     assert(runtime_memory_metal_snapshot(va,out,sizeof(out)) && out[0]==0);
     assert(runtime_memory_metal_matches(va,out,sizeof(out)));

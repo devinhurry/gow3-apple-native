@@ -101,7 +101,8 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
                 c[0x31c]!=0x61714 && d.vs!=0xabd418f256453c3eULL && d.vs!=0x107d87f956453c3eULL &&
                 d.vs!=0x4add57aa8b1a1fbcULL && c[0x1e0]!=0x40000504);
     if (indices || (r->uconfig[0x242]==4 && (vertices>3 || !c[0x8e] || (c[0x8e]&15)==7 || filter)) ||
-        (r->uconfig[0x242]==6 && d.vs!=0x6d2dc8a4d84593a1ULL)) {
+        (r->uconfig[0x242]==6 && d.vs!=0x6d2dc8a4d84593a1ULL) ||
+        ((r->uconfig[0x242]==4 || r->uconfig[0x242]==6) && gow3_ios_checked_pair(d.vs,d.ps))) {
         // PS4 Native OcclBeforeDraw: DB_COUNT_CONTROL.ZPASS_INCREMENT_DISABLE.
         d.samples_passed=r->query!=0 && !(c[1]&1);
         d.following=next;
@@ -290,10 +291,36 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
 
 // The ambient-light program writes the six faces of an 8x8 array. Its SRT
 // follows the first 16 user registers and contains the output T# at word 34.
+// One lookup for the PM4 walker, Metal encoder and final archive audit.
+// These are CUSA01740 executable programs, independent of any playthrough.
+typedef struct { uint64_t program; uint32_t path,version; } ComputeAdapter;
+__attribute__((used,section("__TEXT,__g3csabi")))
+static const ComputeAdapter computeAdapters[]={
+    {0x2bde139b09d577bcULL,G3CSCopy,1},
+    {0x35e6d1c958998c1eULL,G3CSAmbient,1},
+    {0x40e31a6e2c3526e4ULL,G3CSVolume,1},
+    {0x2bde139b5f05c855ULL,G3CSPrebaked,1},
+    {0x2bde139b7eb5f0b2ULL,G3CSPrebaked,1},
+    {0x40e31a6e952b7ec1ULL,G3CSPrebaked,1},
+};
+
 static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
     const uint32_t *s=r->sh;
     G3Draw d={.cs=program(s+0x20c)};
-    if (d.cs==0x2bde139b09d577bcULL) {
+    for (unsigned i=0;i<sizeof(computeAdapters)/sizeof(computeAdapters[0]);i++)
+        if (d.cs==computeAdapters[i].program) { d.compute_path=computeAdapters[i].path; break; }
+    if (d.compute_path==G3CSPrebaked) {
+        // Keep the actual CS register window and dispatch dimensions together
+        // until the synchronous Metal 4 callback has consumed them.
+        if (((p[0]|p[1]|p[2])>>31) || p[3]!=1 ||
+            !s[0x207] || s[0x207]>1024 || !s[0x208] || s[0x208]>1024 ||
+            !s[0x209] || s[0x209]>1024) return "GNM compute dispatch arguments";
+        if (!p[0] || !p[1] || !p[2]) return NULL; // no workgroups
+        d.shader=s;
+        memcpy(d.compute_groups,p,sizeof(d.compute_groups));
+        return gow3_ios_draw(&d) ? NULL : "Metal 4 compute dispatch";
+    }
+    if (d.compute_path==G3CSCopy) {
         memcpy(d.flat,s+0x240,64);
         if (!p[0] || p[0]>2048 || !p[1] || p[1]>2048 || p[2]!=1 || p[3]!=1 ||
             s[0x207]!=8 || s[0x208]!=8 || s[0x209]!=1 ||
@@ -321,7 +348,7 @@ static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
         d.flat[32]=p[0]; d.flat[33]=p[1];
         return gow3_ios_draw(&d) ? NULL : "Metal 4 image transfer";
     }
-    if (d.cs==0x40e31a6e2c3526e4ULL) {
+    if (d.compute_path==G3CSVolume) {
         // The volume-lighting kernel consumes a packed SRT with selected
         // ranges from two user-data tables and a separate light buffer.
         if (p[0]!=8 || p[1]!=4 || p[2]!=1 || p[3]!=1 ||
@@ -342,7 +369,7 @@ static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
         d.width=64; d.height=32;
         return gow3_ios_draw(&d) ? NULL : "Metal 4 volume lighting";
     }
-    if (d.cs!=0x35e6d1c958998c1eULL || p[0]!=1 || p[1]!=1 || p[2]!=6 || p[3]!=1 ||
+    if (d.compute_path!=G3CSAmbient || p[0]!=1 || p[1]!=1 || p[2]!=6 || p[3]!=1 ||
         s[0x207]!=8 || s[0x208]!=8 || s[0x209]!=1) return "GNM compute program";
     memcpy(d.flat,s+0x240,64);
     if (!runtime_memory_is_mapped(pointer(d.flat),28*4)) return "GNM light table";

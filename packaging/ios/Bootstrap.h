@@ -16,10 +16,14 @@ typedef struct {
     uint64_t reserved64;
 } G3BufferAttribute;
 
+// Values are part of the linked compute dispatch table read by shader_package.py.
+enum { G3CSCopy=1, G3CSAmbient, G3CSVolume, G3CSPrebaked };
+
 typedef struct {
     uintptr_t address;
     uint64_t vs, ps, cs;
     uint32_t flat[78], depth_sync, strip;
+    uint32_t compute_path, compute_groups[3];
     unsigned samples_passed;
     uint32_t width, height, color[4], format;
     uint32_t color_samples, depth_samples, stencil;
@@ -59,6 +63,8 @@ void g3_submit_failed(void);
 typedef enum { G3_FLIP_FAILED, G3_FLIP_CLEAR, G3_FLIP_TEXTURE } G3FlipResult;
 enum { G3_VIDEO_RESIZED=1, G3_VIDEO_RING_TEXTURE_FAILED=-1, G3_VIDEO_RING_ALLOCATOR_FAILED=-2 };
 
+typedef struct { uint64_t vs,ps; } G3EmbeddedPair;
+
 typedef struct {
     void *context;
     uint32_t width, height;
@@ -74,6 +80,8 @@ typedef struct {
     // This sink copies to unpublished storage. Single-image sinks must
     // wait before their copy to preserve visibility across redraws.
     int delayedCopyPublication;
+    const void *checkedPairs;  // Raw plist data has no alignment guarantee.
+    unsigned checkedPairCount;
 } G3Display;
 
 /* The native runtime owns a process-wide guest registry. Start once on a
@@ -83,6 +91,7 @@ int gow3_ios_probe(int argc, char **argv);
 uintptr_t gow3_ios_video_resolve(const char *name);
 uintptr_t gow3_ios_event_resolve(const char *name);
 int gow3_ios_video_active(void);
+int gow3_ios_checked_pair(uint64_t vs,uint64_t ps);
 float gow3_ios_gamma(void);
 int gow3_ios_draw(const G3Draw *draw);
 unsigned gow3_ios_slot(uintptr_t address);

@@ -16,6 +16,9 @@ ROUTE = struct.Struct("<QII")
 OBJECT = struct.Struct("<QQQIIII32s32s32s")
 MAX_RECORDS = 1 << 20
 MAX_PAYLOAD = 16 << 20
+# Preserve the original graphics discriminants. A compute record can never
+# be selected by the boolean VS/PS lookup in LiveShader.cpp.
+STAGES = ("fragment", "vertex", "compute")
 
 
 def sha(data):
@@ -76,7 +79,7 @@ def write(path, requirements, objects):
                     libraries[item["lib_sha"]] = f.tell()
                     f.write(lib)
                 entries.append(OBJECT.pack(int(item["id"], 16), offset, libraries[item["lib_sha"]],
-                    len(blob), len(lib), item["length"], item["stage"] == "vertex",
+                    len(blob), len(lib), item["length"], STAGES.index(item["stage"]),
                     bytes.fromhex(item["code_sha256"]), sha(blob), item["lib_sha"]))
             f.seek(table)
             f.writelines(entries)
@@ -113,10 +116,10 @@ def inspect(path, start=0, size=None, *, reflect=False):
         objects, libraries = [], {}
         for i, row in enumerate(OBJECT.iter_unpack(table)):
             owner, pos, loc, length, libsize, code, vert, codehash, blobhash, libhash = row
-            stage = "vertex" if vert else "fragment"
             if (pos != cursor or not 0 < length <= MAX_PAYLOAD or not 0 < libsize <= MAX_PAYLOAD or
-                    vert > 1 or code < 8 or code > 65536 or code % 4 or f"{owner:016x}" not in ids[i]):
+                    vert >= len(STAGES) or code < 8 or code > 65536 or code % 4 or f"{owner:016x}" not in ids[i]):
                 raise ValueError("Invalid prebake program record")
+            stage = STAGES[vert]
             data = read(pos, length)
             if sha(data) != blobhash:
                 raise ValueError("Invalid serialized GCN specialization")

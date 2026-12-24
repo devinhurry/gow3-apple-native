@@ -113,7 +113,7 @@ def _vertex_words(technique, formats):
         raise ValueError("Unsupported or ambiguous technique vertex declaration") from None
 
 
-def _fetch(header, usage):
+def _fetch(header, usage, *, conditional=False):
     """Port contrato.cpp GenerateFetch; reject features G3L2 cannot express."""
     count = header[36]
     if count > 12:
@@ -132,7 +132,12 @@ def _fetch(header, usage):
         raise ValueError("Overlapping fetch and vertex-table pointers")
     first = 40 + header[3] * 4
     attrs = [tuple(header[first+i*4:first+i*4+4]) for i in range(count)]
-    if any(slot >= 16 or components not in (1, 2, 3, 4) or flags
+    # The game's documented fetch generator uses the first three semantic
+    # bytes; the fourth is not part of its generated instructions. Preserve
+    # the stricter legacy path. The prebake path may propose this fetch only
+    # because gcn_shader_is_compatible also compares the live fetch layout.
+    # See GOW3rehooked src/gpu/shaders/shader_contract.cpp GenerateFetch.
+    if any(slot >= 16 or components not in (1, 2, 3, 4) or (flags and not conditional)
            for slot, _, components, flags in attrs):
         raise ValueError("Unsupported vertex input semantic")
     rsrc1, rsrc2 = struct.unpack_from("<II", header, 16)
@@ -258,7 +263,7 @@ def _prebake_inputs(header, usage):
     asserts the shape of a particular live buffer.
     """
     fetch_usage = [row for row in usage if row[0] in (0x12, 0x17)]
-    fetch_reg, table_reg, attrs, code = _fetch(header, fetch_usage)
+    fetch_reg, table_reg, attrs, code = _fetch(header, fetch_usage, conditional=True)
     extensions = [row for row in usage if row[0] == 0x1b]
     if len(extensions) > 1:
         raise ValueError("Ambiguous extended user-data pointer")

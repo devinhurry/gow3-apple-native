@@ -217,7 +217,7 @@ def _references(value):
     return [int(p.strip()[1:]) for p in pieces]
 
 
-def _reflect(ir, name, stage, with_bindings):
+def _reflect(ir, name, stage, with_bindings, with_access=False):
     if not _TRIPLE.search(ir):
         _fail("AIR module target is not iPhoneOS device")
     nodes, stages = {}, []
@@ -290,13 +290,19 @@ def _reflect(ir, name, stage, with_bindings):
                 if index in resources[kind]:
                     _fail("overlapping AIR resource locations")
                 resources[kind].add(index)
+        if with_access and kind in ("buffer", "texture"):
+            access = re.findall(r'!"air\.(read_write|read|write|sample)"', arg)
+            if len(access) != 1:
+                _fail("missing or ambiguous AIR resource access")
+            for index in range(slot, slot + count):
+                result.setdefault("access", {}).setdefault(kind, {})[index] = access[0]
     result["textures"] = dict(sorted(resources["texture"].items()))
     result["buffers"] = sorted(resources["buffer"])
     result["samplers"] = sorted(resources["sampler"])
     return result
 
 
-def _inspect(blob, with_bindings):
+def _inspect(blob, with_bindings, with_access=False):
     entries = _records(blob)
     tool = _metal_opt()
 
@@ -309,7 +315,7 @@ def _inspect(blob, with_bindings):
             ir = result.stdout.decode("utf-8")
         except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
             _fail("Apple AIR disassembly failed for " + name + ": " + str(exc))
-        return name, _reflect(ir, name, stage, with_bindings)
+        return name, _reflect(ir, name, stage, with_bindings, with_access is True or with_access == stage)
 
     # metal-opt processes independent modules concurrently and no device is used.
     if len(entries) == 1:
@@ -319,15 +325,16 @@ def _inspect(blob, with_bindings):
         return dict(pool.map(disassemble, entries))
 
 
-def inspect_library(blob: bytes) -> dict:
+def inspect_library(blob: bytes, *, with_access=False) -> dict:
     """Return exported stages and declared direct bindings from an iPhoneOS library.
 
+    Pass True or a stage name for read/write access on all or selected entries.
     For each name, ``textures`` maps each texture index to the AIR texture shape;
     ``buffers`` and ``samplers`` contain sorted binding indices. Indirect argument
     buffers and unknown argument/resource forms raise ValueError. AIR's declared
     resources can include arguments marked unused and do not prove runtime use.
     """
-    return _inspect(blob, True)
+    return _inspect(blob, True, with_access)
 
 
 def exports(blob: bytes) -> dict[str, str]:

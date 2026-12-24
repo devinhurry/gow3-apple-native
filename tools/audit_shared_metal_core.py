@@ -24,10 +24,11 @@ from metal_guard import check_graphics
 TARGETS = {"macosx": ("arm64-apple-macos26.0", "MACOS", "play-test"),
            "iphoneos": ("arm64-apple-ios26.0", "IOS", "play-linked")}
 COMMON = ("Screen.m", "MetalReplay.m", "Timeline.m", "MetalPipelines.m", "MetalArchive.m",
-          "Submit.c", "runtime_memory.c", "LiveShader.cpp")
+          "Submit.c", "runtime_memory.c", "LiveShader.cpp", "ComputeShader.cpp")
 INCLUDES = {"LiveShader.cpp": ("LiveShader.h", "PrebakeIndex.h"),
+            "ComputeShader.cpp": ("ComputeShader.h", "LiveShader.h", "PrebakeIndex.h"),
             "MetalReplay.m": ("LiveShader.h",),
-            "Screen.m": ("Geometry.inc", "BindingPlan.h", "Material.inc", "LiveLibrary.h", "LiveShader.h",
+            "Screen.m": ("Geometry.inc", "Compute.inc", "ComputeShader.h", "ComputeBinding.h", "BindingPlan.h", "Material.inc", "LiveLibrary.h", "LiveShader.h",
                         "DrawState.h", "TextureOwnership.inc", "TextureUsage.h", "TextureUpgrade.h")}
 REPLAY = ("-[G3MetalReplay submit:reason:error:]", "-[G3MetalReplay enableRecording]",
           "-[G3MetalReplay visibilityBufferFrom:]", "-[G3MetalReplay waitPredicate:needsSeal:error:]",
@@ -35,6 +36,8 @@ REPLAY = ("-[G3MetalReplay submit:reason:error:]", "-[G3MetalReplay enableRecord
           "-[G3MetalReplay storedTextureTarget:owner:]", "-[G3MetalReplay consumePostedWrites]",
           "-[G3Timeline early:]", "-[G3Timeline feedback:error:]")
 BACKEND = ("-[G3Screen liveStage:vertex:draw:token:error:]", "_g3LiveResolve",
+           "-[G3Screen embeddedCompute:error:]", "_g3ComputeResolve", "_g3ComputePrebake",
+           "_gow3_ios_checked_pair",
            "_gcn_compile", "_gcn_shader_is_compatible", "_g3LivePrebake", "_gcn_shader_deserialize",
            "-[G3Screen drawGuest:slot:error:]", "-[G3MetalPipelines pipelineForKey:descriptor:error:]",
            "-[G3MetalPipelines computeForKey:descriptor:error:]",
@@ -42,6 +45,7 @@ BACKEND = ("-[G3Screen liveStage:vertex:draw:token:error:]", "_g3LiveResolve",
            "_runtime_memory_write_backing_runs", "_runtime_memory_write_backing_tracked")
 # Inline descriptor routines need not survive optimization as symbols.
 PREPROCESS = {"LiveShader.cpp": ("g3LiveResolve(", "gcn_shader_is_compatible(", "resolveResources("),
+              "ComputeShader.cpp": ("g3ComputeResolve(", "gcn_shader_is_compatible(", "gcn_shader_deserialize("),
               "Screen.m": ("g3BindingStagePlan(", "g3Layout("),
               "MetalReplay.m": ("enableRecording", "beginShared")}
 SOURCE_POLICY = ROOT / "tools/shared_metal_source_exceptions.json"

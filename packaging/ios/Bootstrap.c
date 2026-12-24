@@ -272,8 +272,26 @@ int gow3_ios_flush(int wait) {
     return !display.flush || display.flush(display.context,wait);
 }
 
+// Immutable for the lifetime of this display. Only non-indexed triangles
+// that would otherwise enter one of the fixed fullscreen adapters need it.
+int gow3_ios_checked_pair(uint64_t vs,uint64_t ps) {
+    for (unsigned i=0;i<display.checkedPairCount;i++) {
+        G3EmbeddedPair entry;
+        memcpy(&entry,(const uint8_t *)display.checkedPairs+i*sizeof(entry),sizeof(entry));
+        if (entry.vs==vs && entry.ps==ps) return 1;
+    }
+    return 0;
+}
+
 int gow3_ios_draw(const G3Draw *draw) {
     if (!gow3_ios_video_active() || !display.drawGuest) return 0;
+    // Register-driven compute dispatches may have only buffer destinations.
+    // They own no video slot. Compute.inc verifies each actual guest span.
+    if (draw->cs && draw->compute_path==G3CSPrebaked) {
+        if (!draw->shader || draw->context || !draw->compute_groups[0] || !draw->compute_groups[1] ||
+            !draw->compute_groups[2]) return 0;
+        return display.drawGuest(display.context,16,draw);
+    }
     if (!draw->address || !draw->width || !draw->height || draw->width>4096 || draw->height>4096) return 0;
     for (unsigned i=0;i<16;i++) {
         if (buffers[i].address!=(void *)draw->address) continue;

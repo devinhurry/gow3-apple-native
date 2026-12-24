@@ -90,6 +90,9 @@ class AppleMetalExports(unittest.TestCase):
                                              3: "texture3d", 5: "texture2d", 6: "texture2d"},
             "buffers": [4], "samplers": [2], "buffer_names": {4: "gain"},
         })
+        with_access = inspect_library(self.ios.read_bytes(), with_access=True)
+        self.assertIn(with_access["apple_test_compute"]["access"]["buffer"][0], ("write", "read_write"))
+        self.assertEqual(with_access["apple_test_fragment"]["access"]["texture"][0], "sample")
 
     def test_wrong_platform_and_spoofed_header_are_rejected(self):
         ios = self.ios.read_bytes()

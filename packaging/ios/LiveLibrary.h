@@ -28,6 +28,10 @@ static inline id<MTLLibrary> g3LiveLibrary(id<MTL4Compiler> compiler, G3LiveLibr
             slot->token=result.token;
             return library;
         }
+        if (!result.entry && !result.source) {
+            if (error) *error=rejection;
+            return nil;
+        }
         NSLog(@"Metal 4 precompiled fallback %016llx token=%u reason=%@",
               (unsigned long long)result.program,result.token,
               rejection.localizedDescription ?: @"missing g3_live export");

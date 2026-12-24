@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.extend([str(ROOT / "packaging/macos/native"), str(ROOT / "scripts")])
 import material_catalog as mc
 import shader_catalog as sc
-from prepare import sfo
+from prepare import parse_self, sfo
 from shader_techniques import techniques
 
 SCHEMA = "g3-resource-inventory-v3"
@@ -25,6 +25,16 @@ BLOCK = 8 << 20
 # Without the final 28 bytes we cannot tell a malformed footer from a split one.
 OVERLAP = 65536 + 27
 PACKAGE = re.compile("[0-9A-Fa-f]{8}_[0-9A-Fa-f]{8}")
+# images.game_files excludes these platform files from app0. Keep their
+# hashes and raw footer scan, but distinguish them from executable inputs.
+# Do not extend this to arbitrary unknown files below sce_sys.
+SYSTEM_ONLY = {"sce_sys/" + name for name in (
+    "about/right.sprx", "digests", "entry_keys", "entry_names", "general_digests",
+    "image_key", "keystone", "license.dat", "license.info", "metas", "npbind.dat",
+    "nptitle.dat", "playgo-chunk.dat", "playgo-chunk.sha", "pronunciation.sig",
+    "psreserved.dat", "pubtoolinfo.dat", "trophy/trophy00.trp",
+)} | {"sce_discmap.plt"}
+MODULES = {"sce_module/libc.prx", "sce_module/libSceFios2.prx"}
 
 
 def canonical(obj):
@@ -64,6 +74,19 @@ def image_entries(image, touchnx):
         yield name.removeprefix("romfs/"), span.size, span.chunks
 
 
+def debug_companion(data, start, size):
+    # The debug vector stores an FX filename followed by fixed 24-byte
+    # records. The count determines its size, including the larger R_FX
+    # companions. Keep the raw scan and never discard a program-bearing row.
+    if size < 72 or start + size > len(data):
+        return False
+    tag, extent, count = struct.unpack_from("<III", data, start)
+    path, zero, padding = data[start+12:start+72].partition(b"\0")
+    return (tag == 0x30008 and extent + 12 == size == 72 + count*24 and
+            path.lower().endswith(b".fx") and path.isascii() and bool(zero) and
+            not any(padding) and data.find(sc.MAGIC, start, start+size) < 0)
+
+
 def package_index(data, info):
     """WAD boundaries and per-stage ABI are independent of a raw OrbShdr hit."""
     packages = {}
@@ -76,7 +99,7 @@ def package_index(data, info):
             if struct.unpack_from("<I", data, start-64)[0] == 0x770001:
                 # OlympusPort excludes debug companion records from its
                 # technique walk. Still scan every byte for extra programs.
-                if name.startswith("dbg_") and size < 0x8c:
+                if name.startswith("dbg_") and debug_companion(data, start, size):
                     info["debug_companions"] = info.get("debug_companions", 0)+1
                     continue
                 try:
@@ -154,6 +177,33 @@ def raw(data, start, previous_end, packages, info, result):
         cursor = at + 1
 
 
+def link_embedded(raw_file, info, result):
+    """Resolve a complete independent set before committing any ABI records."""
+    import embedded_shaders
+    from shader_requirements import semantics
+    basis = dict(result, eboot_sha256=info["sha256"], semantics=semantics(raw_file))
+    linked = embedded_shaders.summary(embedded_shaders.recover(raw_file, basis))
+    rows = {}
+    for group in linked["groups"]:
+        for row in group["rows"]:
+            for stage in row:
+                key = stage["id"]
+                if rows.setdefault(key, stage) != stage:
+                    raise ValueError("Conflicting embedded shader headers")
+    sites = {site["offset"] for key in rows for site in result["programs"][key]["sites"]
+             if site["file"] == "eboot.bin"}
+    if not rows or len(rows) != info["found"] or sites != set(info.get("unresolved_headers", [])):
+        raise ValueError("Incomplete embedded shader header assignment")
+    for key, stage in rows.items():
+        program = result["programs"][key]
+        program.update(abi_sha256=stage["abi_sha256"], usage=stage["usage"],
+                       embedded_header=stage["header_rva"])
+        if "threads" in stage:
+            program["threads"] = stage["threads"]
+    info["embedded"] = linked
+    del info["unresolved_headers"]
+
+
 def scan(name, size, chunks, info, result):
     path = PurePosixPath(name)
     suffix = path.suffix.lower()
@@ -164,6 +214,14 @@ def scan(name, size, chunks, info, result):
         info["format"] = "self-embedded-orbshdr"
     elif name == "sce_sys/param.sfo":
         info["format"] = "sfo"
+    elif name in SYSTEM_ONLY:
+        info.update(format="platform-only-raw-scan", scope="system")
+    elif name in MODULES:
+        info["format"] = "self-module"
+    elif name == "EXEC/DEV/LOCALWADS.DCS":
+        info["format"] = "wad-level-list"
+    elif name == "EXEC/WAD/PS4_LE/DEPENDENCYGRAPH.IFF":
+        info["format"] = "wad-dependency-graph"
     elif suffix in {".txt", ".csv", ".log", ".png", ".dds", ".xml", ".json", ".xvag", ".bsf", ".gnf", ".at9"}:
         info["format"] = "raw-search"
     elif path.name == ".DS_Store":
@@ -175,8 +233,10 @@ def scan(name, size, chunks, info, result):
     seen = 0
     tail = b""
     packages = {}
-    if wad or info["format"] == "sfo":
-        if size > (512 << 20 if wad else 1 << 20):
+    bounded = info["format"] in {"sfo", "self-module", "self-embedded-orbshdr",
+                                 "wad-level-list", "wad-dependency-graph"}
+    if wad or bounded:
+        if size > (512 << 20 if wad else 32 << 20):
             info["gaps"].append("unsupported-size")
         else:
             chunks = [b"".join(chunks)]
@@ -189,6 +249,19 @@ def scan(name, size, chunks, info, result):
             fields = sfo(data)
             result["title"] = fields.get("TITLE_ID")
             result["version"] = fields.get("APP_VER")
+        elif info["format"] == "self-module" and len(data) == size:
+            elf, _, _, _, _ = parse_self(data)
+            if elf.count(sc.MAGIC) != data.count(sc.MAGIC):
+                info["gaps"].append("module-footer-mismatch")
+        elif info["format"] == "wad-level-list" and len(data) == size:
+            lines = [s.strip() for s in data.splitlines() if s.strip()]
+            if (not data.isascii() or b"\0" in data or not lines or
+                    not all(line.startswith((b"LEVEL(", b"//")) for line in lines)):
+                info["gaps"].append("unknown-format")
+        elif info["format"] == "wad-dependency-graph" and len(data) == size:
+            if size < 64 or struct.unpack_from("<II56s", data) != (
+                    0x10017, size-64, b"WadGraph".ljust(56, b"\0")):
+                info["gaps"].append("unknown-format")
         raw(data, seen-len(tail), seen, packages, info, result)
         seen += len(block)
         tail = data[-OVERLAP:]
@@ -203,9 +276,15 @@ def scan(name, size, chunks, info, result):
         info["gaps"].append("unmatched-stages")
     if info["unparsed"]:
         info["gaps"].append("unknown-footer")
+    info["sha256"] = digest.hexdigest()
+    if name == "eboot.bin" and size and not info["gaps"]:
+        try:
+            link_embedded(data, info, result)
+        except (ValueError, struct.error) as exc:
+            info["embedded_error"] = str(exc)
+            info["gaps"].append("unlinked-executable")
     if info.get("unresolved_headers"):
         info["gaps"].append("unresolved-header")
-    info["sha256"] = digest.hexdigest()
 
 
 def inventory(entries):

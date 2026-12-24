@@ -32,6 +32,12 @@ int main(void) {
     g3_render_shader_report(tiny,sizeof(tiny));
     assert(!tiny[0]);
     g3_render_shader_reset();
+    g3_render_compute_rejection(4,G3ComputeIncompatible);
+    g3_render_compute_rejection(4,G3ComputeDispatch);
+    g3_render_shader_report(report,sizeof(report));
+    assert(strstr(report,"compute: 0000000000000004 (incompatible-specialization)"));
+    assert(!strstr(report,"missing-program"));
+    g3_render_shader_reset();
     g3_render_indexed_resource_failure(false,7,8,0x201,429,3,0,-1,-1);
     g3_render_shader_report(report,sizeof(report));
     assert(strstr(report,"op=pipeline-create") && strstr(report,"vertex_variant=1 fragment_variant=2"));
