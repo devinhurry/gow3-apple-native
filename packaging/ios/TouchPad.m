@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "TouchPad.h"
 #include "TouchStick.h"
+#include "StickDrawing.h"
 #import <GameController/GameController.h>
 #include "../../src/runtime_pad_types.h"
 extern void g3_queue_pad_tap(uint32_t);
@@ -298,19 +299,38 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
 
 - (void)drawRect:(CGRect)rect {
     if (compact) return;
-    if (landscape && sticks[0]) {
-        const CGFloat r=61.6*landscapeScale;
-        CGPoint anchor=CGPointMake(anchors[0].x,anchors[0].y);
-        UIBezierPath *ring=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(anchor.x-r,anchor.y-r,2*r,2*r)];
-        [[UIColor colorWithWhite:.85 alpha:.17] setStroke];
-        ring.lineWidth=1;
-        [ring stroke];
-        CGFloat k=r*.28;
-        CGPoint knob=CGPointMake(anchor.x+axes[0].x*r*.55,anchor.y+axes[0].y*r*.55);
-        UIBezierPath *mark=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(knob.x-k,knob.y-k,2*k,2*k)];
-        [[UIColor colorWithWhite:1 alpha:.15] setStroke];
-        mark.lineWidth=1;
-        [mark stroke];
+    if (landscape && count>=2) {
+        // TouchNX BOTW main 390c2b35: DmGamepad.m / botw_touch_layout.h.
+        // Default BOTW layout unit is 1 and movement size is 123.2/154.
+        // Keep GOW3's home position and input geometry; this is appearance only.
+        const CGFloat radius=61.6, unit=.8, lineWidth=1.8;
+        UITouch *left=sticks[0];
+        CGPoint home=keys[0].center;
+        CGPoint h=left ? CGPointMake(anchors[0].x,anchors[0].y) : home;
+        if (left) {
+            UIBezierPath *ring=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(h.x-radius,h.y-radius,2*radius,2*radius)];
+            [[UIColor colorWithWhite:.78 alpha:.10] setStroke];
+            ring.lineWidth=lineWidth;
+            [ring stroke];
+        }
+        CGFloat k=30*unit;
+        UIColor *faint=[UIColor colorWithWhite:1 alpha:.15];
+        UIBezierPath *knob=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(h.x-k,h.y-k,2*k,2*k)];
+        [faint setStroke];
+        knob.lineWidth=1.5;
+        [knob stroke];
+        CGPathRef arrows=dm_pad_four_arrows_path(h,17*unit,12*unit);
+        [faint setFill];
+        [[UIBezierPath bezierPathWithCGPath:arrows] fill];
+        CGPathRelease(arrows);
+        if (left) {
+            CGPathRef direction=dm_pad_stick_direction_path(h,[left locationInView:self],radius,unit,lineWidth);
+            if (direction) {
+                [[UIColor colorWithRed:226/255.0 green:222/255.0 blue:211/255.0 alpha:.15] setFill];
+                [[UIBezierPath bezierPathWithCGPath:direction] fill];
+                CGPathRelease(direction);
+            }
+        }
     }
     for (unsigned i=landscape ? 2 : 0;i<count;i++) {
         Key k=keys[i];
