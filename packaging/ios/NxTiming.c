@@ -8,17 +8,39 @@
 #include <pthread.h>
 #include <string.h>
 
+#if TARGET_OS_IOS || defined(G3_NX_TIMING_TEST)
 #define LOG(...) g3_mobile_log("[dm] " __VA_ARGS__)
-#include "third_party/nxnative/dm/gfx/nvn/timing_state.inc"
+#define MLOG(...) g3_mobile_log("[dm] [nvn-mtl] " __VA_ARGS__)
+#else
+#define LOG(format,...) fprintf(stderr,"[dm] " format "\n", ##__VA_ARGS__)
+#define MLOG(format,...) fprintf(stderr,"[dm] [nvn-mtl] " format "\n", ##__VA_ARGS__)
+#endif
+// nxnative timing_state.inc uses independent windows for several NVN
+// quantities. Here only genuine GOW3 guest Flip intervals are equivalent.
+#define TWIN 300
+static double intervalsWindow[TWIN];
+static unsigned intervalsCount;
+static int dcmp(const void *a, const void *b) {
+    double x=*(const double *)a, y=*(const double *)b;
+    return (x>y)-(x<y);
+}
 
 _Atomic(uint64_t) g3NxTotals[NxCount];
-#define MLOG(...) g3_mobile_log("[dm] [nvn-mtl] " __VA_ARGS__)
+
+// Use the nxnative 600-pulse sampler. GOW3 has a single Metal view path.
 #include "third_party/nxnative/dm/gfx/nvn/present_gpu_note.inc"
 // nxnative serializes writers with its present-queue mutex. G3 uses a
 // dedicated feedback-only lock; guest and UI threads never take it.
 void g3NxPresentGPU(double seconds) {
     static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&mutex); present_gpu_note(seconds,0); pthread_mutex_unlock(&mutex);
+}
+static pthread_mutex_t waitGuard=PTHREAD_MUTEX_INITIALIZER;
+static uint64_t waitCount,waitElapsed;
+void g3NxResultWait(uint64_t elapsed) {
+    pthread_mutex_lock(&waitGuard);
+    ++waitCount; waitElapsed+=elapsed;
+    pthread_mutex_unlock(&waitGuard);
 }
 static uint64_t prevPSO[NxCount];
 // Source: nvn_mtl.m::mtl_pso_line. Report the corresponding clauses only.
@@ -40,10 +62,32 @@ static void mtl_pso_line(char *o,size_t n) {
 static double target;
 static double mtl_fps_target(void) { return target; }
 static void tsummary(uint64_t frame) {
-#include "third_party/nxnative/dm/gfx/nvn/timing_rows.inc"
+    // Same nxnative window and target/p99 method, but GOW3 timestamps guest
+    // Flip requests, not rendered source frames or confirmed display callbacks.
+    unsigned n=intervalsCount<TWIN ? intervalsCount : TWIN;
+    if (n) {
+        double intervals[TWIN];
+        memcpy(intervals,intervalsWindow,n*sizeof *intervals);
+        qsort(intervals,n,sizeof *intervals,dcmp);
+        const double budget=1000.0/mtl_fps_target();
+        unsigned over=0;
+        for (unsigned i=0;i<n;i++) over+=intervals[i]>budget;
+        LOG("[gnm] guest Flip interval through flip %llu: p50 %.2f / p95 %.2f / p99 %.2f / max %.2f ms; >%.1f ms %u/%u",
+           (unsigned long long)frame,intervals[n/2],intervals[(n*95)/100],intervals[(n*99)/100],intervals[n-1],budget,over,n);
+    }
+    char pipeline[1024]; mtl_pso_line(pipeline,sizeof pipeline);
+    LOG("[gnm] pipelines through flip %llu: %s",(unsigned long long)frame,pipeline);
+    pthread_mutex_lock(&waitGuard);
+    uint64_t waited=waitCount, ns=waitElapsed;
+    waitCount=waitElapsed=0;
+    pthread_mutex_unlock(&waitGuard);
+    if (waited) LOG("[gnm] completed CPU result-fence waits up to flip %llu: %llu waits / %.1f ms",
+               (unsigned long long)frame,(unsigned long long)waited,ns/1e6);
 }
 
+#if TARGET_OS_IOS || defined(G3_NX_TIMING_TEST)
 extern int dm_thermal_now(void);
+#endif
 #define now_ns g3NxNow
 static void power_line(uint64_t frame,uint64_t generation) {
     static uint64_t pt,pe,pcpu,pp,piw,ppw,pg,pf,previousGen;
@@ -53,9 +97,14 @@ static void power_line(uint64_t frame,uint64_t generation) {
     if (pt && t>pt && frame>pf && generation==previousGen) {
         double s=(t-pt)/1e9, nf=(double)(frame-pf);
         // No Switch-priority guest yield accounting exists on this renderer.
-        LOG("[nvn] power up to frame %llu: CPU energy %.2f W, %.1f mJ per frame (%.1f fps); CPU %.0f%% (100 = one core), %.0f%% of it on performance cores; wakeups %.0f/s (out of platform idle %.0f); GPU %.1f ms/s; thermal %d", frame,
-            (e-pe)/1e9/s,(e-pe)/1e6/nf,nf/s,(cpu-pcpu)/1e7/s,cpu>pcpu ? 100.0*(double)(p-pp)/(double)(cpu-pcpu) : 0,
-            (iw-piw)/s,(idw-ppw)/s,(g-pg)/1e6/s,dm_thermal_now());
+        if (cpu>=pcpu && p>=pp && iw>=piw && idw>=ppw && g>=pg)
+            LOG("[gnm] task activity through flip %llu: %.1f flips/s; CPU %.0f%% (one core=100%%); wakeups %.0f/s (platform idle %.0f/s); GPU activity %.1f ms/s",
+                (unsigned long long)frame,nf/s,(cpu-pcpu)/1e7/s,(iw-piw)/s,(idw-ppw)/s,(g-pg)/1e6/s);
+        if (e>pe) LOG("[gnm] task CPU energy through flip %llu: %.2f W, %.1f mJ/flip",
+                      (unsigned long long)frame,(e-pe)/1e9/s,(e-pe)/1e6/nf);
+#if TARGET_OS_IOS || defined(G3_NX_TIMING_TEST)
+        LOG("[nvn] thermal state at flip %llu: %d", (unsigned long long)frame,dm_thermal_now());
+#endif
     }
     pt=t; pe=e; pcpu=cpu; pp=p; piw=iw; ppw=idw; pg=g; pf=frame; previousGen=generation;
 }
@@ -66,11 +115,11 @@ void g3NxFrame(uint64_t acceptedNs,uint64_t frame,uint64_t generation,unsigned h
     static uint64_t prev_in,prev_frame,session,epoch;
     if (!frame || !hold) return;
     if (generation!=session || frame<=prev_frame) {
-        memset(g_tn,0,sizeof g_tn);
+        intervalsCount=0;
         prev_in=0; session=generation; ++epoch;
     }
     target=60.0/hold;
-    if (prev_in && acceptedNs>=prev_in) tpush(0,(acceptedNs-prev_in)/1e6);
+    if (prev_in && acceptedNs>=prev_in) intervalsWindow[intervalsCount++%TWIN]=(acceptedNs-prev_in)/1e6;
     prev_in=acceptedNs; prev_frame=frame;
     if (frame % TWIN == 0) { tsummary(frame); power_line(frame,epoch); }
 }

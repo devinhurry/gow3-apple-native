@@ -437,7 +437,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         if (op->type!=MTLBindingTypeBuffer || op->access!=MTLBindingAccessReadOnly) {
             NSLog(@"Unsupported geometry resource %@ (type=%ld access=%lu index=%lu)",
                   plan[1][k],(long)op->type,(unsigned long)op->access,(unsigned long)index);
-            return NO;
+            return g3BindError(stage,__LINE__,index);
         }
         if (index==0 || index==25 || index>=16) continue;
         if (op->nameKind==G3BindConstant) {
@@ -451,13 +451,13 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             sizes[index]=byteCount[i];
         } else if (index>stage->buffers) {
             NSLog(@"Missing binding %@ (%lu) with %u buffers",plan[1][k],index,stage->buffers);
-            return NO;
+            return g3BindError(stage,__LINE__,index);
         }
     }
     G3Range aux=*block;
     if (!aux.contents || memcmp(aux.contents,words,sizeof(words))) {
         aux=[self snapshot:0 bytes:sizeof(words)];
-        if (!aux.contents) return NO;
+        if (!aux.contents) return g3BindError(stage,__LINE__,UINT_MAX);
         memcpy(aux.contents,words,sizeof(words));
         *block=aux;
     }
@@ -949,11 +949,11 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
         options.shaderReflection=MTL4ShaderReflectionBindingInfo;
         state.options=options;
         NSString *name=[NSString stringWithFormat:@"indexed/%@/%@",vertexProgram,ps];
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
         uint64_t lookupStart=g3NxNow();
 #endif
         pipeline=[_pipelineCache pipelineForKey:name descriptor:state error:error];
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #endif
         if (!pipeline) return g3DrawError(draw,__LINE__);
@@ -974,9 +974,6 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
         plans=@[vp,fp];
         [_bindingPlans setObject:plans forKey:pipeline];
     }
-#if TARGET_OS_IOS
-    g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,0,UINT_MAX,-1,-1};
-#endif
     BOOL vertexBound=[self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]
         probe:probe
     ];

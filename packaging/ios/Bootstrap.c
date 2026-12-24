@@ -285,7 +285,7 @@ int gow3_ios_draw(const G3Draw *draw) {
 }
 
 typedef struct { int index; int64_t arg; uint64_t first;
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
     uint64_t acceptedNs,scene; unsigned hold;
 #endif
 #if G3_TRACK_GUEST_EOP
@@ -348,13 +348,13 @@ static void scanout_frame(void *opaque) {
     if (g3EopTraceEnabled) g3ScanoutWitness((G3ObservedWriter){0});
 #endif
     pthread_mutex_lock(&flip_guard);
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
     uint64_t completed=0;
 #endif
     --latest.pending;
     if (frame!=G3_FLIP_FAILED) {
         ++latest.count;
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
         completed=latest.count;
 #endif
         latest.arg=request.arg;
@@ -371,9 +371,12 @@ static void scanout_frame(void *opaque) {
         gow3_ios_post_stop("Metal 4 scanout copy failed");
     }
     pthread_mutex_unlock(&flip_guard);
+#if G3_NX_AGGREGATES
+    if (completed && !display.preview
 #if TARGET_OS_IOS
-    if (completed && !display.preview && g3_mobile_state().generation==request.scene)
-        g3NxFrame(request.acceptedNs,completed,request.scene,request.hold);
+        && g3_mobile_state().generation==request.scene
+#endif
+    ) g3NxFrame(request.acceptedNs,completed,request.scene,request.hold);
 #endif
 }
 
@@ -393,9 +396,11 @@ static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     request->observed=observed;
     request->ingressPrefix=g3EopTraceEnabled ? g3CurrentIngress() : 0;
 #endif
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
     request->acceptedNs=g3NxNow();
+#if TARGET_OS_IOS
     request->scene=g3_mobile_state().generation;
+#endif
     request->hold=atomic_load(&interval);
 #endif
     latest.submitted=runtime_read_tsc();

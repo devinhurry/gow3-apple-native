@@ -409,11 +409,11 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     MTL4PipelineOptions *options = [MTL4PipelineOptions new];
     options.shaderReflection = MTL4ShaderReflectionBindingInfo;
     desc.options = options;
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
     uint64_t lookupStart=g3NxNow();
 #endif
     id<MTLRenderPipelineState> pipeline = [_pipelineCache pipelineForKey:key descriptor:desc error:error];
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
     g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #endif
     if (!pipeline) return nil;
@@ -935,11 +935,13 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
 #if TARGET_OS_IOS
-        logComputeRequest(draw,unbound);
+        if (_traceFetch) logComputeRequest(draw,unbound);
+#endif
+#if G3_NX_AGGREGATES
         uint64_t lookupStart=g3NxNow();
 #endif
         pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #endif
         if (!pipeline) return NO;
@@ -1107,11 +1109,13 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
 #if TARGET_OS_IOS
-        logComputeRequest(draw,0);
+        if (_traceFetch) logComputeRequest(draw,0);
+#endif
+#if G3_NX_AGGREGATES
         uint64_t lookupStart=g3NxNow();
 #endif
         pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #endif
         if (!pipeline) return NO;
@@ -2155,16 +2159,20 @@ static int dmaGuest(void *context,G3Dma transfer) {
     __block uint64_t generation=0;
 #if TARGET_OS_IOS
     BOOL presenting=drawable!=nil;
-    BOOL gamePresent=presenting && self.showVideo;
+#endif
+#if G3_NX_AGGREGATES
+    BOOL gamePresent=drawable!=nil && self.showVideo;
 #endif
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         (void)inFlight;
+#if G3_NX_AGGREGATES
+        if (gamePresent && !feedback.error && feedback.GPUStartTime>0)
+            g3NxPresentGPU(feedback.GPUEndTime-feedback.GPUStartTime);
+#endif
 #if TARGET_OS_IOS
         // A rejected *presentation-only* blit can be discarded across a
         // confirmed scene transition. Never pardon a guest draw/fence failure.
         NSError *failure=feedback.error;
-        if (gamePresent && !failure && feedback.GPUStartTime>0)
-            g3NxPresentGPU(feedback.GPUEndTime-feedback.GPUStartTime);
         if (presenting && failure.code==MTLCommandBufferErrorNotPermitted &&
             [failure.domain isEqualToString:MTLCommandBufferErrorDomain] &&
             generation!=g3_mobile_state().generation) {
@@ -2186,11 +2194,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
         if (queue!=_queue) [_displayRing finishRead];
         if (drawable) {
             [queue signalDrawable:drawable];
-#if TARGET_OS_IOS
-            BOOL report=g3_mobile_env_flag("G3_METAL_STATS");
-#else
-            BOOL report=getenv("G3_METAL_STATS")!=NULL;
-#endif
+            BOOL report=_traceFetch;
             report=report || _displayRing!=nil;
 #if TARGET_OS_IOS
             // Stop attaching confirmations after the first real display timestamp.

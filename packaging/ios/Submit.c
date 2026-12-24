@@ -716,7 +716,7 @@ static void make_ring(void) {
 #else
     strictWaits=g3RenderFlag("G3_STRICT_WAITS");
     strictBarriers=getenv("G3_STRICT_BARRIERS")!=NULL;
-    profile=getenv("G3_METAL_STATS")!=NULL;
+    profile=g3RenderFlag("G3_METAL_STATS");
 #endif
     dispatch_queue_attr_t attr=DISPATCH_QUEUE_SERIAL;
     elevatedSubmitQoS=g3RenderFlag("PS4_GNM_CP_QOS");

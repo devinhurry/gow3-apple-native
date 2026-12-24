@@ -591,11 +591,11 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
 static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError **error) {
     G3_PHASE_SCOPE(compileTiming,GTPsoCompile);
     if (compute) {
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
         uint64_t t0=g3NxNow();
 #endif
         id result=[compiler newComputePipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:error];
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
         g3NxAdd(NxComputeBuildNs,g3NxNow()-t0);
         if (result) g3NxAdd(NxComputeBuilt,1);
 #endif

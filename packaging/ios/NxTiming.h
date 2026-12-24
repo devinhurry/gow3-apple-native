@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <TargetConditionals.h>
-#if TARGET_OS_IOS || defined(G3_NX_TIMING_TEST)
+#if TARGET_OS_IOS || defined(G3_NATIVE_NX_TIMING) || defined(G3_NX_TIMING_TEST)
+#define G3_NX_AGGREGATES 1
 #include <stdint.h>
 #include <time.h>
 #include <stdatomic.h>
@@ -15,5 +16,6 @@ static inline void g3NxAdd(G3NxMetric metric,uint64_t by) {
     atomic_fetch_add_explicit(&g3NxTotals[metric],by,memory_order_relaxed);
 }
 void g3NxPresentGPU(double seconds);
+void g3NxResultWait(uint64_t elapsed);
 void g3NxFrame(uint64_t acceptedNs,uint64_t frame,uint64_t generation,unsigned hold);
 #endif
