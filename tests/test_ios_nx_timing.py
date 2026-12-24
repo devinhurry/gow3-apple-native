@@ -30,3 +30,11 @@ class NxTiming(unittest.TestCase):
                 self.assertIn("p50 2.000 ms, p95 2.000 ms, max 2.000 ms",log)
                 self.assertNotIn("NVN submit+present",log)
                 self.assertNotIn("top yielders",log)
+
+                if flag=="G3_NX_TIMING_TEST":
+                    self.assertNotIn("guest-flip-gap",log)
+                    subprocess.run([binary,p,"hitches"],check=True)
+                    logged=(p/"log.txt").read_text()
+                    self.assertEqual(logged.count("guest-flip-gap scene=1"),12)
+                    self.assertEqual(logged.count("guest-flip-gap-limit"),1)
+                    self.assertNotIn("guest-flip-gap scene=2",logged)

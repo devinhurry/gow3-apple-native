@@ -111,6 +111,32 @@ static void power_line(uint64_t frame,uint64_t generation) {
     }
     pt=t; pe=e; pcpu=cpu; pp=p; piw=iw; ppw=idw; pg=g; pf=frame; previousGen=generation;
 }
+#if TARGET_OS_IOS || defined(G3_NX_TIMING_TEST)
+static atomic_bool hitchEnabled;
+static atomic_uint hitchUsed[2], gapUsed;
+void g3HitchEnable(bool enabled) { atomic_store_explicit(&hitchEnabled,enabled,memory_order_relaxed); }
+uint64_t g3HitchStart(void) {
+    return atomic_load_explicit(&hitchEnabled,memory_order_relaxed) ? g3NxNow() : 0;
+}
+static unsigned hitchAdmit(atomic_uint *used,unsigned limit) {
+    unsigned n=atomic_load_explicit(used,memory_order_relaxed);
+    while (n<=limit) {
+        if (atomic_compare_exchange_weak_explicit(used,&n,n+1,memory_order_relaxed,memory_order_relaxed))
+            return n==limit ? 2 : 1;
+    }
+    return 0;
+}
+void g3HitchStage(uint64_t start,const char *stage,bool warm,bool ok) {
+    if (!start) return;
+    uint64_t end=g3NxNow();
+    if (end<start || end-start<2000000) return;
+    const char *owner=warm ? "warm" : "demand";
+    unsigned a=hitchAdmit(&hitchUsed[warm],warm ? 20 : 40);
+    if (a==2) g3_mobile_log("pso-hitch-limit owner=%s",owner);
+    if (a==1) g3_mobile_log("pso-hitch kind=%s owner=%s ok=%d start_ns=%llu end_ns=%llu key=none",
+               stage,owner,ok,(unsigned long long)start,(unsigned long long)end);
+}
+#endif
 // Only the existing serial VideoOut queue calls this after releasing its
 // flip lock. The timestamps were taken at guest SubmitFlip, before enqueue;
 // replay speed, MTKView redraws and callbacks cannot create extra samples.
@@ -122,7 +148,18 @@ void g3NxFrame(uint64_t acceptedNs,uint64_t frame,uint64_t generation,unsigned h
         prev_in=0; session=generation; ++epoch;
     }
     target=60.0/hold;
-    if (prev_in && acceptedNs>=prev_in) intervalsWindow[intervalsCount++%TWIN]=(acceptedNs-prev_in)/1e6;
+    if (prev_in && acceptedNs>=prev_in) {
+        intervalsWindow[intervalsCount++%TWIN]=(acceptedNs-prev_in)/1e6;
+#if TARGET_OS_IOS || defined(G3_NX_TIMING_TEST)
+        if (acceptedNs-prev_in>=100000000 && atomic_load_explicit(&hitchEnabled,memory_order_relaxed)) {
+            unsigned a=hitchAdmit(&gapUsed,12);
+            if (a==2) g3_mobile_log("guest-flip-gap-limit");
+            if (a==1) g3_mobile_log("guest-flip-gap scene=%llu prev=%llu next=%llu start_ns=%llu end_ns=%llu",
+                (unsigned long long)generation,(unsigned long long)prev_frame,(unsigned long long)frame,
+                (unsigned long long)prev_in,(unsigned long long)acceptedNs);
+        }
+#endif
+    }
     prev_in=acceptedNs; prev_frame=frame;
     if (frame % TWIN == 0) { tsummary(frame); power_line(frame,epoch); }
 }

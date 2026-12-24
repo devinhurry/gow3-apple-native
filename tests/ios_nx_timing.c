@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <assert.h>
+
 #include "MobileLog.h"
 #include "NxTiming.h"
 #include <math.h>
 int dm_thermal_now(void) { return 0; }
 int main(int argc,char **argv) {
-    if (argc!=2 || !g3_mobile_log_start(argv[1])) return 1;
+    if ((argc!=2 && argc!=3) || !g3_mobile_log_start(argv[1])) return 1;
+#ifdef G3_NX_TIMING_TEST
+    assert(!g3HitchStart());
+    if (argc==3) g3HitchEnable(true);
+#endif
     uint64_t t=1000000000;
     g3NxAdd(NxSubmitPsoNs,4000000); g3NxAdd(NxHit,3); g3NxAdd(NxMiss,2);
     g3NxAdd(NxHitNs,2000000); g3NxAdd(NxMissNs,4000000);
