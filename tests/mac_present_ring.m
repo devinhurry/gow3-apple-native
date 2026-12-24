@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import "PresentRing.h"
+#import "MetalSubmit.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -67,7 +68,7 @@ static BOOL exercise(id<MTLDevice> device) {
     id<MTLSharedEvent> gate=[device newSharedEvent];
 #define CHECK(expr) do { \
     if (!(expr)) { \
-        gate.signaledValue=2; \
+        gate.signaledValue=MAX(gate.signaledValue,4); \
         fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); \
         return NO; \
     } \
@@ -156,15 +157,65 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK(second->args!=args && second->exponent!=exponent && *(float *)exponent.contents==0.75f);
     CHECK(g3PictureBindings(first,sources[2],1.0f,&error));
     CHECK(first->view==sources[2] && first->resident!=set && first->args==args);
-    id<MTLTexture> previous=first->tex;
+    // Reuse the exact same mutable guest render target. Queue red->live,
+    // live->ring, and green->live without CPU waits between the three.
+    // The later overwrite must not contaminate the UI ring's stored copy.
+    id<MTL4CommandBuffer> write0=[device newCommandBuffer], write1=[device newCommandBuffer];
+    id<MTL4CommandAllocator> liveAlloc0=[device newCommandAllocator], liveAlloc1=[device newCommandAllocator];
+    id<MTLTexture> live=[device newTextureWithDescriptor:desc];
+    CHECK(write0 && write1 && liveAlloc0 && liveAlloc1 && live);
+    [residency addAllocation:live]; [residency commit];
+    [game waitForEvent:gate value:3];
+    CHECK(copyOn(game,write0,liveAlloc0,residency,sources[0],live));
+    G3Picture *saved=NULL;
+    CHECK(publish(ring,game,residency,live,&saved));
+    CHECK(copyOn(game,write1,liveAlloc1,residency,sources[1],live));
+    [game signalEvent:gate value:4];
+    CHECK(![ring->g_pring_ev waitUntilSignaledValue:5 timeoutMS:25]);
+    gate.signaledValue=3;
+    CHECK([gate waitUntilSignaledValue:4 timeoutMS:5000]);
+    CHECK(isFilled(saved->tex,values[0]) && isFilled(live,values[1]));
+
+    // Rejected mobile UI commit may not advertise a read ticket (and thus
+    // create a game queue wait for a read that was never submitted).
+    [alloc0 reset];
+    [read0 beginCommandBufferWithAllocator:alloc0]; [read0 endCommandBuffer];
+    id<MTL4CommandBuffer> denied[]={read0};
+    uint64_t readBefore=ring->read;
+    CHECK(!g3CommitMetal4(ring->g_pq4,denied,1,[MTL4CommitOptions new],NO,NULL,
+                          ^{ [ring beginRead]; },^{ [ring finishRead]; }));
+    CHECK(ring->read==readBefore && g3_mobile_state().gpuPending==0);
+    CHECK(g3_mobile_set_active(true));
+    [alloc0 reset];
+    [read0 beginCommandBufferWithAllocator:alloc0];
+    [read0 useResidencySet:residency];
+    id<MTL4ComputeCommandEncoder> resumed=[read0 computeCommandEncoder];
+    CHECK(resumed);
+    orderedCompute(resumed);
+    [resumed copyFromTexture:saved->tex toTexture:outputs[0]];
+    [resumed endEncoding]; [read0 endCommandBuffer];
+    dispatch_semaphore_t feedback=dispatch_semaphore_create(0);
+    __block NSError *readError=nil;
+    MTL4CommitOptions *options=[MTL4CommitOptions new];
+    [options addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
+        readError=f.error; dispatch_semaphore_signal(feedback);
+    }];
+    @synchronized(ring) {
+        CHECK(g3CommitMetal4(ring->g_pq4,denied,1,options,NO,NULL,
+                             ^{ [ring beginRead]; },^{ [ring finishRead]; }));
+    }
+    CHECK([ring->g_pres_ev waitUntilSignaledValue:readBefore+1 timeoutMS:5000]);
+    CHECK(!dispatch_semaphore_wait(feedback,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)));
+    CHECK(!readError && isFilled(outputs[0],values[0]));
+    id<MTLTexture> previous=saved->tex;
     CHECK([ring resize:nil device:device] && [ring current]==previous);
     CHECK(!first->view && !first->resident && !g3PictureBindings(first,sources[0],1.0f,&error));
     CHECK([ring resize:desc device:device] && [ring current]==previous);
-    CHECK([ring current]!=first->tex && isFilled([ring current],values[3]));
+    CHECK([ring current]!=first->tex && isFilled([ring current],values[0]));
     CHECK(g3PictureBindings(first,sources[0],1.5f,&error));
     CHECK(first->resident!=set && first->view==sources[0] && *(float *)first->exponent.contents==1.5f);
 #undef CHECK
-    puts("PASS: Metal 4 presentation ring gated reuse and ordered repeated reads");
+    puts("PASS: Metal 4 presentation ring gated reuse, ordered live overwrite, mobile rejection and resume");
     return YES;
 }
 
