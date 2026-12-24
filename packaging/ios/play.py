@@ -53,7 +53,7 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     if not shaders:
         raise ValueError("Play builds require a combined shaders.img")
     pins = image_pins(touchnx, shaders)
-    native = runtime(resources, work, sdk, touchnx, jobs, playback=ff)
+    native = runtime(resources, work, sdk, touchnx, jobs, playback=ff,internal_proof=internal_proof)
     aot = build_objects(profile, resources, work, sdk, jobs, play=True, internal_proof=internal_proof)
     frameworks = ["Foundation", "Metal", "MetalKit", "MetalFX", "GameController", "CoreHaptics", "AudioToolbox",
                   "QuartzCore", "CoreGraphics", "IOSurface", "CoreVideo", "CoreFoundation", "CoreMedia"]

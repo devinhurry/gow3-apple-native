@@ -11,6 +11,7 @@
 #include "MobileLog.h"
 #include "Texture.h"
 #include "SubmitValidation.h"
+#include "DualColorLayout.h"
 #include "GnmLabels.h"
 #include "GnmStop.h"
 #include "FirstBattleReplay.h"
@@ -162,9 +163,25 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         d.second=(uintptr_t)c[0x327]<<8;
         const uint32_t *t=s+0x10;
         d.color_source=(pointer(t)&0x3fffffffffULL)<<8;
-        if ((t[1]>>20)!=0x24a || t[3]!=0xe4e10f2e || (t[2]&0x3fff)+1!=d.width ||
-            ((t[2]>>14)&0x3fff)+1!=d.height || ((t[4]>>13)&0x3fff)+1!=d.width ||
-            !runtime_memory_is_mapped(d.second,d.width*d.height*4ull)) return "GNM dual color descriptors";
+        const unsigned sourceWidth=(t[2]&0x3fff)+1, sourceHeight=((t[2]>>14)&0x3fff)+1;
+        const unsigned sourcePitch=((t[4]>>13)&0x3fff)+1;
+#if G3_INTERNAL_540_LOCAL_PROOF
+        const bool local540=true;
+#else
+        const bool local540=false;
+#endif
+        const size_t sourceBytes=g3DualColorBytes(sourceWidth,sourceHeight,sourcePitch,local540);
+
+        if ((t[1]>>20)!=0x24a || t[3]!=0xe4e10f2e || sourceWidth!=d.width ||
+            sourceHeight!=d.height || !sourceBytes || !runtime_memory_is_mapped(d.second,d.width*d.height*4ull)) {
+#if TARGET_OS_OSX
+            if(getenv("G3_PROOF_OUTPUT_WIDTH")) fprintf(stderr,"raster-proof rejected dual draw=%ux%u source=%ux%u pitch=%u format_ok=%u layout_ok=%u mapped=%u\n",
+                    d.width,d.height,sourceWidth,sourceHeight,sourcePitch,
+                    (unsigned)((t[1]>>20)==0x24a),(unsigned)(t[3]==0xe4e10f2e),(unsigned)runtime_memory_is_mapped(d.second,d.width*d.height*4ull));
+#endif
+            return "GNM dual color descriptors";
+        }
+        d.tex_pitch=sourcePitch;
         uint32_t vb[4];
         runtime_memory_read_backing(pointer(s+0x4e),vb,sizeof(vb));
         if (!read_buffer(vb,20,3,d.vertices) || !read_buffer(s+0x18,16,2,d.fragment_params) ||

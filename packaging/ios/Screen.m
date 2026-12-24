@@ -2,6 +2,7 @@
 #import "MetalSubmit.h"
 #import "Screen.h"
 #include "PrePlayGraphics.h"
+#include "DualColorLayout.h"
 #include "EopReceipt.h"
 #include "FirstBattleReplay.h"
 #include "BattleD2Variant.h"
@@ -1387,7 +1388,13 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
             // During initial loading the guest binds a uniform tiled MSAA
             // image before the first scene pass. Prove uniformity over the
             // entire allocation, including padding and both samples.
-            size_t length=draw->width*((draw->height+63u)&~63u)*8ull;
+#if G3_INTERNAL_540_LOCAL_PROOF
+            const BOOL local540=YES;
+#else
+            const BOOL local540=NO;
+#endif
+            const size_t length=g3DualColorBytes(draw->width,draw->height,draw->tex_pitch,local540);
+            if(!length) return NO;
             NSMutableData *bytes=[NSMutableData dataWithLength:length];
             if (!g3Read(draw->color_source,bytes.mutableBytes,length) ||
                 memcmp(bytes.bytes,(const uint8_t *)bytes.bytes+4,length-4)) return NO;

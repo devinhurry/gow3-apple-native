@@ -2,6 +2,7 @@ import importlib.util
 from collections import Counter
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -27,3 +28,23 @@ class InternalProfile(unittest.TestCase):
                 dest=Path(tmp)/"case.xml"
                 tree.write(dest)
                 with self.assertRaises(ValueError): P.derive(dest)
+
+
+    def test_dual_color_padded_source_is_narrow_and_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe=Path(tmp)/"dual"
+            subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-I",str(ROOT/"packaging/ios"),"-x","c","-","-o",str(exe)],check=True,text=True,input=r"""
+#include "DualColorLayout.h"
+#include <assert.h>
+int main(void) {
+    assert(g3DualColorBytes(1280,720,1280,false)==1280*768*8);
+    assert(g3DualColorBytes(960,540,1024,true)==4718592);
+    assert(!g3DualColorBytes(960,540,1024,false));
+    assert(!g3DualColorBytes(960,540,960,true));
+    assert(!g3DualColorBytes(960,540,2048,true));
+    assert(!g3DualColorBytes(960,541,1024,true));
+    assert(!g3DualColorBytes(4097,720,4097,true));
+    assert(!g3DualColorBytes(1,0,1,true));
+}
+""")
+            subprocess.run([exe],check=True)
