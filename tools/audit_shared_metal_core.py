@@ -24,20 +24,24 @@ from metal_guard import check_graphics
 TARGETS = {"macosx": ("arm64-apple-macos26.0", "MACOS", "play-test"),
            "iphoneos": ("arm64-apple-ios26.0", "IOS", "play-linked")}
 COMMON = ("Screen.m", "MetalReplay.m", "Timeline.m", "MetalPipelines.m", "MetalArchive.m",
-          "Submit.c", "runtime_memory.c")
-INCLUDES = {"Screen.m": ("Geometry.inc", "BindingPlan.h", "Material.inc",
+          "Submit.c", "runtime_memory.c", "LiveShader.cpp")
+INCLUDES = {"LiveShader.cpp": ("LiveShader.h",),
+            "Screen.m": ("Geometry.inc", "BindingPlan.h", "Material.inc", "LiveLibrary.h", "LiveShader.h",
                         "TextureOwnership.inc", "TextureUsage.h", "TextureUpgrade.h")}
 REPLAY = ("-[G3MetalReplay submit:reason:error:]", "-[G3MetalReplay enableRecording]",
           "-[G3MetalReplay visibilityBufferFrom:]", "-[G3MetalReplay waitPredicate:needsSeal:error:]",
           "-[G3MetalReplay zeroVertexRange:]", "-[G3MetalReplay cacheSampled:key:address:bytes:generation:]",
           "-[G3MetalReplay storedTextureTarget:owner:]", "-[G3MetalReplay consumePostedWrites]",
           "-[G3Timeline early:]", "-[G3Timeline feedback:error:]")
-BACKEND = ("-[G3Screen drawGuest:slot:error:]", "-[G3MetalPipelines pipelineForKey:descriptor:error:]",
+BACKEND = ("-[G3Screen liveStage:vertex:draw:token:error:]", "_g3LiveResolve",
+           "_gcn_compile", "_gcn_shader_is_compatible",
+           "-[G3Screen drawGuest:slot:error:]", "-[G3MetalPipelines pipelineForKey:descriptor:error:]",
            "-[G3MetalPipelines computeForKey:descriptor:error:]",
            "_runtime_memory_dma", "_runtime_memory_metal_snapshot", "_runtime_memory_metal_matches",
            "_runtime_memory_write_backing_runs", "_runtime_memory_write_backing_tracked")
 # Inline descriptor routines need not survive optimization as symbols.
-PREPROCESS = {"Screen.m": ("g3BindingStagePlan(", "g3Layout("),
+PREPROCESS = {"LiveShader.cpp": ("g3LiveResolve(", "gcn_shader_is_compatible(", "resolveResources("),
+              "Screen.m": ("g3BindingStagePlan(", "g3Layout("),
               "MetalReplay.m": ("enableRecording", "beginShared")}
 SOURCE_POLICY = ROOT / "tools/shared_metal_source_exceptions.json"
 MACRO = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif)\b\s*(.+)")

@@ -42,6 +42,10 @@ class SharedGuard(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Missing linked common implementation"):
                 guard.compare(mac,bad)
         bad = copy.deepcopy(ios)
+        del bad["objects"]["LiveShader.cpp"]
+        with self.assertRaisesRegex(ValueError, "required core object"):
+            guard.compare(mac,bad)
+        bad = copy.deepcopy(ios)
         bad["objects"]["Screen.m"]["owned"]["Screen.m"] = "1"*64
         with self.assertRaisesRegex(ValueError, "core compiler inputs differ"):
             guard.compare(mac,bad)
@@ -100,7 +104,9 @@ class RealSDKReceipt(unittest.TestCase):
             ios = root / guard.IOS
             ios.mkdir(parents=True)
             screen = ios / "Screen.m"
-            screen.write_text('#include "BindingPlan.h"\n#include "Geometry.inc"\n#include "Material.inc"\n'
+            (ios/"LiveShader.h").write_text("int g3LiveResolve(void);\n")
+            (ios/"LiveLibrary.h").write_text('#include "LiveShader.h"\n')
+            screen.write_text('#include "LiveLibrary.h"\n#include "BindingPlan.h"\n#include "Geometry.inc"\n#include "Material.inc"\n'
                               '#include "TextureOwnership.inc"\n#include "TextureUpgrade.h"\n')
             (ios/"BindingPlan.h").write_text("int g3BindingStagePlan(void) { return 3; }\n")
             (ios/"Geometry.inc").write_text("int g3Layout(void) { return 5; }\n")

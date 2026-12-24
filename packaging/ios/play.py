@@ -42,7 +42,7 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
     libraries = shader_libraries(deps, sdk)
     if not all(path.is_file() for path in libraries):
         raise ValueError("Prepare the pinned GCN and SPIRV-Cross libraries with play_deps.py first")
-    live_flags = ["-std=c++23", "-O2", "-I" + str(deps/"ps4-native-mac/3rdparty/gcn-recompiler/include"),
+    live_flags = ["-std=c++23", "-O2", "-DGOW3_IOS_PLAY=1", "-I" + str(deps/"ps4-native-mac/3rdparty/gcn-recompiler/include"),
                   "-I" + str(deps/"spirv-cross")]
     objects += renderer_objects(sdk, work/sdk/"play-renderer", live_flags, [HERE/"LiveShader.cpp"])
     command = [*compiler(sdk), "-fobjc-arc", "-fblocks", *objects, *native, *aot, *libraries,
