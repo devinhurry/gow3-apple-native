@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Guest handles never name host file descriptors. Keep VideoOut and GNM
  * identifiers in separate namespaces even when both use event ID 6. */
+#include "EopReceipt.h"
 #include "runtime.h"
 #include "Bootstrap.h"
 #include <errno.h>
@@ -15,6 +16,68 @@ enum { MAX_QUEUES=64, USER_EVENT=-11, VIDEO=-13, GRAPHICS=-14, FLIP=6 };
 #define ERROR(code) ((int32_t)(0x80020000u | (code)))
 static pthread_mutex_t guard=PTHREAD_MUTEX_INITIALIZER;
 static struct Queue { int64_t name; int fd; int waiters; int eop, flip; void *user, *flip_user; uint64_t payload; } queues[MAX_QUEUES];
+#if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
+// Paired under guard with the exact Darwin delivery, never inferred from latest flip.
+static struct Stamp { unsigned issued,observed; G3ObservedWriter writer; } stamps[MAX_QUEUES];
+_Atomic bool g3EopTraceEnabled;
+void g3ConfigureEopTrace(bool enable) {
+    static int configured;
+    pthread_mutex_lock(&guard);
+    if (!configured) { g3EopTraceEnabled=enable; configured=1; }
+    pthread_mutex_unlock(&guard);
+}
+static _Thread_local G3ObservedWriter publishing,waited,scanoutWitness;
+static G3ObservedSlots targets;
+static G3ObservedWriter shown[16];
+static pthread_mutex_t targetsGuard=PTHREAD_MUTEX_INITIALIZER;
+void g3BindObservedSlot(unsigned slot) {
+    pthread_mutex_lock(&targetsGuard); g3ObservedBind(&targets,slot); pthread_mutex_unlock(&targetsGuard);
+}
+void g3NoteObservedSlot(unsigned slot,uint64_t job) {
+    pthread_mutex_lock(&targetsGuard); g3ObservedWrite(&targets,slot,job); pthread_mutex_unlock(&targetsGuard);
+}
+void g3MarkObservedSlot(unsigned slot,uint64_t job,_Atomic(unsigned) *bits) {
+    if (slot>=16) return;
+    pthread_mutex_lock(&targetsGuard);
+    g3ObservedWrite(&targets,slot,job); atomic_fetch_or(bits,1u<<slot);
+    pthread_mutex_unlock(&targetsGuard);
+}
+bool g3CountObservedFlip(int slot,G3ObservedWriter w,_Atomic(unsigned) *bits) {
+    if (slot<0 || slot>=16) return false;
+    pthread_mutex_lock(&targetsGuard);
+    bool live=!w.snapshot;
+    if (live) w=(G3ObservedWriter){.slot=(unsigned)slot,.storage=targets.storage[slot],.write=targets.write[slot]};
+    bool dirty=true;
+    if (live || (targets.storage[slot]==w.storage && targets.write[slot]==w.write))
+        dirty=(atomic_fetch_and(bits,~(1u<<slot))&(1u<<slot))!=0;
+    bool fresh=w.storage>shown[slot].storage || (w.storage==shown[slot].storage && w.write>shown[slot].write);
+    bool count=live ? dirty && (fresh || !w.storage || !w.write) : fresh;
+    if (count && fresh) shown[slot]=w;
+    pthread_mutex_unlock(&targetsGuard);
+    return count;
+}
+G3ObservedWriter g3CaptureObserved(uint64_t job) {
+    pthread_mutex_lock(&targetsGuard); G3ObservedWriter w=g3ObservedWriter(&targets,job);
+    pthread_mutex_unlock(&targetsGuard); return w;
+}
+int g3MatchObserved(G3ObservedWriter w,int slot) {
+    pthread_mutex_lock(&targetsGuard); int matches=g3ObservedMatches(&targets,w,slot);
+    pthread_mutex_unlock(&targetsGuard); return matches;
+}
+void g3ScanoutWitness(G3ObservedWriter w) { scanoutWitness=w; }
+G3ObservedWriter g3ScanoutForSlot(int slot) {
+    G3ObservedWriter w=scanoutWitness;
+    if (slot<0 || slot>=16 || !w.snapshot || w.slot!=(unsigned)slot) return (G3ObservedWriter){0};
+    pthread_mutex_lock(&targetsGuard);
+    if (!w.storage || targets.storage[slot]!=w.storage) w=(G3ObservedWriter){0};
+    pthread_mutex_unlock(&targetsGuard);
+    return w;
+}
+void g3EopPublishingWriter(G3ObservedWriter w) { publishing=w; }
+G3ObservedWriter g3TakeWaitedEop(void) {
+    G3ObservedWriter w=waited; waited=(G3ObservedWriter){0}; return w;
+}
+#endif
 static int64_t next=0x40000;
 static int stopping;
 static void (*stop_checkpoint)(void);
@@ -95,6 +158,10 @@ static int32_t change(int64_t name,int16_t filter,uint64_t id,uint16_t flags,voi
     struct Queue *q=find(name);
     if (q) result=kevent(q->fd,&event,1,NULL,0,NULL)<0 ? ERROR(errno) : 0;
     if (!result && filter==GRAPHICS && id==0x40) {
+#if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
+        struct Stamp *s=&stamps[q-queues];
+        s->observed=s->issued; s->writer=(G3ObservedWriter){0}; // No ABA across delete/re-register.
+#endif
         q->eop=!!(flags&EV_ADD);
         q->user=data;
     }
@@ -150,7 +217,21 @@ void gow3_ios_eop(void) {
     pthread_mutex_lock(&guard);
     for (int i=0;i<MAX_QUEUES;i++) if (queues[i].name>0 && queues[i].eop) {
         struct kevent event;
-        EV_SET(&event,((uint64_t)(uint16_t)GRAPHICS<<32)|0x40,EVFILT_USER,0,NOTE_TRIGGER,0,queues[i].user);
+#if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
+        unsigned g3EopTrigger=NOTE_TRIGGER;
+        if (g3EopTraceEnabled) {
+            struct Stamp *s=&stamps[i];
+            unsigned tag=s->issued<NOTE_FFLAGSMASK ? ++s->issued : 0;
+            s->writer=tag ? publishing : (G3ObservedWriter){0};
+            g3EopTrigger|=NOTE_FFCOPY|tag;
+        }
+#else
+#define g3EopTrigger NOTE_TRIGGER
+#endif
+        EV_SET(&event,((uint64_t)(uint16_t)GRAPHICS<<32)|0x40,EVFILT_USER,0,g3EopTrigger,0,queues[i].user);
+#if !G3_TRACK_GUEST_EOP && !defined(G3_TEST_EOP_ORDER)
+#undef g3EopTrigger
+#endif
         kevent(queues[i].fd,&event,1,NULL,0,NULL);
     }
     pthread_mutex_unlock(&guard);
@@ -181,6 +262,9 @@ typedef struct {
 _Static_assert(sizeof(Event)==32,"Guest event layout");
 
 static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,const uint32_t *us) {
+#if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
+    waited=(G3ObservedWriter){0};
+#endif
     if (name<=0) return ERROR(EBADF);
     if (!out || !received) return ERROR(EFAULT);
     *received=0;
@@ -218,6 +302,15 @@ static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,c
     int deleted=q->name!=name;
     cancelled=stopping;
     checkpoint=cancelled ? stop_checkpoint : NULL;
+#if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
+    for (int i=0;g3EopTraceEnabled && i<n;++i) if (events[i].ident==(((uint64_t)(uint16_t)GRAPHICS<<32)|0x40)) {
+        struct Stamp *s=&stamps[q-queues];
+        unsigned tag=events[i].fflags&NOTE_FFLAGSMASK;
+        if (!cancelled && !deleted && n==1 && q->eop && q->waiters==1 && tag &&
+            tag==s->issued && tag==s->observed+1u) waited=s->writer;
+        if (tag>s->observed && tag<=s->issued) s->observed=tag;
+    }
+#endif
     uint64_t payload=q->payload;
     for (int i=0;i<n;i++) if ((int16_t)(events[i].ident>>32)==VIDEO) q->payload=0;
     if (!--q->waiters && deleted) { close(q->fd); *q=(struct Queue){0}; }

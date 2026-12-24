@@ -3,14 +3,20 @@
 // fake guest can stop while reading a flip label. No wall-clock sleeps.
 #include <assert.h>
 #include <unistd.h>
+#define G3_HOST_EOP_PROBE 1
+#include "packaging/ios/EopLookahead.h"
 static unsigned sleeps;
 static int test_sleep(useconds_t us) { assert(us==1000); ++sleeps; return 0; }
 #define usleep test_sleep
 #include "packaging/ios/Submit.c"
 #undef usleep
+_Atomic bool g3EopTraceEnabled;
+_Thread_local bool g3PS4ComputeEncoderOpen; /* Screen.m host state in the isolated worker test. */
+
 
 static int stopping, cancel, stops, seals, reads, releases, flushFailure;
 static uint32_t memory;
+static int barrierTest,dependencyPaid;
 static const char *reason;
 int gow3_ios_stopping(void) { return stopping; }
 void gow3_ios_post_stop(const char *msg) { ++stops; reason=msg; stopping=1; }
@@ -19,11 +25,13 @@ int runtime_memory_is_mapped(uintptr_t addr,uint64_t size) {
 }
 void runtime_memory_read_backing(uintptr_t addr,void *dst,uint64_t size) {
     assert(runtime_memory_is_mapped(addr,size));
+    if (barrierTest) assert(dependencyPaid);
     memcpy(dst,&memory,4);
     if (++reads==2 && cancel) stopping=1;
 }
 int gow3_ios_flush(int mode) {
     if (mode==G3_SEAL) ++seals;
+    if (barrierTest && mode==G3_WAIT_LABEL) { assert(!dependencyPaid); dependencyPaid=1; }
     if (flushFailure) { stopping=1; return 0; }
     return 1;
 }
@@ -54,7 +62,22 @@ static void run(uint32_t addr,int shouldStop,int ready,int failFlush) {
     strictWaits=1;
     process(job);
 }
+static void exact_successor(void) {
+    uint32_t words[]={0x80000000,0xc0001000,0,0xc0053c00,0x13,0x1000,0,1,UINT32_MAX,0};
+    assert(g3NextHostDrain(words,10)==words+3 && !g3NextHostDrain(words,9));
+    uint32_t effect[]={0xc0004600,0x716,0xc0053c00,0x13,0x1000,0,1,UINT32_MAX,0};
+    assert(!g3NextHostDrain(effect,9)); effect[0]=0xc0003f00; assert(!g3NextHostDrain(effect,9));
+    for (int strict=0;strict<=1;strict++) {
+        Replay state={0}; barrierTest=1; dependencyPaid=reads=stopping=flushFailure=cancel=0;
+        strictWaits=strict; memory=1; currentIngress=7;
+        assert(g3CanDeferSlotDrain()); g3DeferSlotDrain(g3NextHostDrain(words,10));
+        assert(!g3CanDeferSlotDrain());
+        assert(!execute(&state,words,10) && dependencyPaid && reads>0 && !drainSuccessor);
+    }
+    barrierTest=dependencyPaid=0; currentIngress=0; assert(!g3CanDeferSlotDrain());
+}
 int main(void) {
+    exact_successor();
     run(0x1000,1,0,0);
     assert(stopping && reads==2 && sleeps==1 && !atomic_load(&failed));
     assert(!stops && !releases && !seals);

@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import "PresentRing.h"
+#import "MetalSubmit.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -63,11 +64,84 @@ static BOOL readPicture(G3PresentRing *ring, id<MTL4CommandBuffer> commands,
     return YES;
 }
 
+// Forward all unmodified operations to a real Metal device. Only the
+// requested nth resource creation is denied, no renderer/test switches.
+@interface RingFailureDevice : NSObject {
+    id<MTLDevice> _device;
+    SEL _selector;
+    unsigned _remaining;
+}
++ (id<MTLDevice>)device:(id<MTLDevice>)device deny:(SEL)selector at:(unsigned)nth;
+@end
+@implementation RingFailureDevice
++ (id<MTLDevice>)device:(id<MTLDevice>)device deny:(SEL)selector at:(unsigned)nth {
+    RingFailureDevice *p=[RingFailureDevice new];
+    p->_device=device; p->_selector=selector; p->_remaining=nth;
+    return (id)p;
+}
+- (BOOL)deny:(SEL)selector { return selector==_selector && _remaining && !--_remaining; }
+- (id<MTL4CommandQueue>)newMTL4CommandQueueWithDescriptor:(MTL4CommandQueueDescriptor *)descriptor
+                                                  error:(NSError **)error {
+    return [self deny:_cmd] ? nil : [_device newMTL4CommandQueueWithDescriptor:descriptor error:error];
+}
+- (id<MTL4CommandBuffer>)newCommandBuffer {
+    return [self deny:_cmd] ? nil : [_device newCommandBuffer];
+}
+- (id<MTLSharedEvent>)newSharedEvent {
+    return [self deny:_cmd] ? nil : [_device newSharedEvent];
+}
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor {
+    return [self deny:_cmd] ? nil : [_device newTextureWithDescriptor:descriptor];
+}
+- (id<MTL4CommandAllocator>)newCommandAllocator {
+    return [self deny:_cmd] ? nil : [_device newCommandAllocator];
+}
+@end
+
+static BOOL resourceFailures(id<MTLDevice> device) {
+#define REQUIRE(test) do { if (!(test)) { fprintf(stderr,"FAIL ring injection line %d: %s\n",__LINE__,#test); return NO; } } while(0)
+    const SEL which[]={@selector(newMTL4CommandQueueWithDescriptor:error:),
+        @selector(newCommandBuffer), @selector(newSharedEvent)};
+    const NSInteger codes[]={G3RingQueue,G3RingCommandBuffer,G3RingEvent};
+    for (unsigned i=0;i<3;i++) {
+        NSError *error=nil;
+        G3PresentRing *ring=[G3PresentRing new];
+        REQUIRE(![ring open:[RingFailureDevice device:device deny:which[i] at:i ? 2 : 1] error:&error]);
+        REQUIRE([error.domain isEqualToString:G3PresentRingErrorDomain] && error.code==codes[i]);
+        REQUIRE(!ring->g_pq4 && !ring->g_pring_ev && !ring->g_pres_ev && !ring.current);
+        REQUIRE(!ring->g_pring[0].cb && !ring->g_pring[1].cb && !ring->g_pring[2].cb);
+    }
+    G3PresentRing *ring=[G3PresentRing new];
+    id<MTL4CommandQueue> game=[device newMTL4CommandQueue];
+    REQUIRE(game && [ring open:device]);
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        width:4 height:4 mipmapped:NO];
+    d.storageMode=MTLStorageModeShared;
+    d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    NSError *error=nil;
+    REQUIRE(![ring resize:d device:[RingFailureDevice device:device deny:@selector(newCommandAllocator) at:2] error:&error]);
+    REQUIRE([error.domain isEqualToString:G3PresentRingErrorDomain] && error.code==G3RingAllocator);
+    REQUIRE(![ring writeOn:game] && !ring->g_pring[0].tex && !ring->g_pring[0].allocator && !ring.current);
+    REQUIRE([ring resize:d device:device]);
+    [ring publishOn:game];
+    id<MTLTexture> published=ring.current;
+    id<MTLTexture> original[3]={ring->g_pring[0].tex,ring->g_pring[1].tex,ring->g_pring[2].tex};
+    d.width=8;
+    error=nil;
+    REQUIRE(![ring resize:d device:[RingFailureDevice device:device deny:@selector(newTextureWithDescriptor:) at:3] error:&error]);
+    REQUIRE([error.domain isEqualToString:G3PresentRingErrorDomain] && error.code==G3RingTexture);
+    REQUIRE(published && ring.current==published && ring->picture==1);
+    for (unsigned i=0;i<3;i++) REQUIRE(ring->g_pring[i].tex==original[i] && original[i].width==4);
+    puts("PASS: queue/command/event/allocator/texture failures are typed and atomic");
+#undef REQUIRE
+    return YES;
+}
+
 static BOOL exercise(id<MTLDevice> device) {
     id<MTLSharedEvent> gate=[device newSharedEvent];
 #define CHECK(expr) do { \
     if (!(expr)) { \
-        gate.signaledValue=2; \
+        gate.signaledValue=MAX(gate.signaledValue,4); \
         fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); \
         return NO; \
     } \
@@ -156,26 +230,83 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK(second->args!=args && second->exponent!=exponent && *(float *)exponent.contents==0.75f);
     CHECK(g3PictureBindings(first,sources[2],1.0f,&error));
     CHECK(first->view==sources[2] && first->resident!=set && first->args==args);
-    id<MTLTexture> previous=first->tex;
+    // Reuse the exact same mutable guest render target. Queue red->live,
+    // live->ring, and green->live without CPU waits between the three.
+    // The later overwrite must not contaminate the UI ring's stored copy.
+    id<MTL4CommandBuffer> write0=[device newCommandBuffer], write1=[device newCommandBuffer];
+    id<MTL4CommandAllocator> liveAlloc0=[device newCommandAllocator], liveAlloc1=[device newCommandAllocator];
+    id<MTLTexture> live=[device newTextureWithDescriptor:desc];
+    CHECK(write0 && write1 && liveAlloc0 && liveAlloc1 && live);
+    [residency addAllocation:live]; [residency commit];
+    [game waitForEvent:gate value:3];
+    CHECK(copyOn(game,write0,liveAlloc0,residency,sources[0],live));
+    G3Picture *saved=NULL;
+    CHECK(publish(ring,game,residency,live,&saved));
+    CHECK(copyOn(game,write1,liveAlloc1,residency,sources[1],live));
+    [game signalEvent:gate value:4];
+    CHECK(![ring->g_pring_ev waitUntilSignaledValue:5 timeoutMS:25]);
+    gate.signaledValue=3;
+    CHECK([gate waitUntilSignaledValue:4 timeoutMS:5000]);
+    CHECK(isFilled(saved->tex,values[0]) && isFilled(live,values[1]));
+
+    // Rejected mobile UI commit may not advertise a read ticket (and thus
+    // create a game queue wait for a read that was never submitted).
+    [alloc0 reset];
+    [read0 beginCommandBufferWithAllocator:alloc0]; [read0 endCommandBuffer];
+    id<MTL4CommandBuffer> denied[]={read0};
+    uint64_t readBefore=ring->read;
+    CHECK(!g3CommitMetal4(ring->g_pq4,denied,1,[MTL4CommitOptions new],NO,NULL,
+                          ^{ [ring beginRead]; },^{ [ring finishRead]; }));
+    CHECK(ring->read==readBefore && g3_mobile_state().gpuPending==0);
+    CHECK(g3_mobile_set_active(true));
+    [alloc0 reset];
+    [read0 beginCommandBufferWithAllocator:alloc0];
+    [read0 useResidencySet:residency];
+    id<MTL4ComputeCommandEncoder> resumed=[read0 computeCommandEncoder];
+    CHECK(resumed);
+    orderedCompute(resumed);
+    [resumed copyFromTexture:saved->tex toTexture:outputs[0]];
+    [resumed endEncoding]; [read0 endCommandBuffer];
+    dispatch_semaphore_t feedback=dispatch_semaphore_create(0);
+    __block NSError *readError=nil;
+    MTL4CommitOptions *options=[MTL4CommitOptions new];
+    [options addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
+        readError=f.error; dispatch_semaphore_signal(feedback);
+    }];
+    @synchronized(ring) {
+        CHECK(g3CommitMetal4(ring->g_pq4,denied,1,options,NO,NULL,
+                             ^{ [ring beginRead]; },^{ [ring finishRead]; }));
+    }
+    CHECK([ring->g_pres_ev waitUntilSignaledValue:readBefore+1 timeoutMS:5000]);
+    CHECK(!dispatch_semaphore_wait(feedback,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)));
+    CHECK(!readError && isFilled(outputs[0],values[0]));
+    // If a newer write to the very same storage really precedes a later
+    // scanout, the live Mac path must read that newer content.
+    G3Picture *afterOverwrite=NULL;
+    CHECK(publish(ring,game,residency,live,&afterOverwrite));
+    CHECK([ring->g_pring_ev waitUntilSignaledValue:6 timeoutMS:5000]);
+    CHECK(isFilled(afterOverwrite->tex,values[1]) && isFilled(saved->tex,values[0]));
+    id<MTLTexture> previous=afterOverwrite->tex;
     CHECK([ring resize:nil device:device] && [ring current]==previous);
     CHECK(!first->view && !first->resident && !g3PictureBindings(first,sources[0],1.0f,&error));
     CHECK([ring resize:desc device:device] && [ring current]==previous);
-    CHECK([ring current]!=first->tex && isFilled([ring current],values[3]));
+    CHECK([ring current]!=first->tex && isFilled([ring current],values[1]));
     CHECK(g3PictureBindings(first,sources[0],1.5f,&error));
     CHECK(first->resident!=set && first->view==sources[0] && *(float *)first->exponent.contents==1.5f);
 #undef CHECK
-    puts("PASS: Metal 4 presentation ring gated reuse and ordered repeated reads");
+    puts("PASS: Metal 4 presentation ring gated reuse, ordered live overwrite, mobile rejection and resume");
     return YES;
 }
 
 int main(void) {
     @autoreleasepool {
+        unsetenv("G3_BENCH_NO_AUTO_CAPTURE");
         id<MTLDevice> device=MTLCreateSystemDefaultDevice();
         if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
             fprintf(stderr,"A Metal 4 device is required\n");
             return 77;
         }
         printf("Metal 4 device: %s\n",device.name.UTF8String);
-        return exercise(device) ? 0 : 1;
+        return resourceFailures(device) && exercise(device) ? 0 : 1;
     }
 }

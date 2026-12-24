@@ -19,8 +19,9 @@ class MacPresentRing(unittest.TestCase):
             subprocess.run([
                 "xcrun", "--sdk", "macosx", "clang", "-arch", "arm64",
                 "-mmacosx-version-min=26.0", "-fobjc-arc", "-fblocks",
-                "-Wall", "-Wextra", "-Werror", "-I", ROOT / "packaging/ios",
-                ROOT / "tests/mac_present_ring.m", "-framework", "Foundation",
+                "-Wall", "-Wextra", "-Werror", "-DG3_MOBILE_TEST", "-I", ROOT / "packaging/ios",
+                ROOT / "tests/mac_present_ring.m", ROOT / "packaging/ios/MobileLifecycle.c",
+                ROOT / "packaging/ios/MobileLog.c", "-framework", "Foundation",
                 "-framework", "Metal", "-o", binary,
             ], check=True, timeout=60)
             result = subprocess.run([binary], text=True, capture_output=True, timeout=30)
@@ -28,6 +29,7 @@ class MacPresentRing(unittest.TestCase):
                 self.skipTest(result.stderr.strip())
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS: Metal 4 presentation ring", result.stdout)
+            self.assertIn("queue/command/event/allocator/texture failures are typed and atomic", result.stdout)
             print(result.stdout, end="")
 
 

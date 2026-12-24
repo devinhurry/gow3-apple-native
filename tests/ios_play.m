@@ -4,6 +4,8 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import "Screen.h"
+#include "RenderDiagnostic.h"
+#include "NativePlayDefaults.h"
 #import "FPSHUD.h"
 #import "Volumes.h"
 #import "PixelCompare.h"
@@ -87,20 +89,28 @@ static uint64_t changed,previousChanged,compareNS;
 // A flip can reuse a previously drawn frame. In benchmark mode only,
 // compare the complete scanout pixels after GPU completion. Keep two
 // reusable buffers. No compression, screenshots or disk I/O in the window.
+static __weak G3Screen *readbackScreen;
 static void compareOutput(id<MTLTexture> image, int rendered) {
     static G3PixelCompare *comparison;
     static BOOL loggedDirect,loggedFallback;
     uint64_t t=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     if (!comparison) comparison=[G3PixelCompare new];
     BOOL different=NO,direct=NO;
-    if (![comparison compare:image different:&different direct:&direct]) {
+    G3PixelReadback staged=nil;
+    if (image.storageMode==MTLStorageModePrivate) {
+        staged=^BOOL(id<MTLTexture> t,void *bytes,NSUInteger row){
+            return [readbackScreen readTexture:t region:MTLRegionMake2D(0,0,t.width,t.height)
+                                        bytes:bytes row:row];
+        };
+    }
+    if (![comparison compare:image different:&different direct:&direct reader:staged]) {
         gow3_ios_post_stop("Mac pixel comparison failed");
         return;
     }
     if (rendered && different) ++changed;
     compareNS+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-t;
     if (direct && !loggedDirect) { puts("Mac pixel comparison path: shared buffer"); loggedDirect=YES; }
-    if (!direct && !loggedFallback) { puts("Mac pixel comparison path: getBytes fallback"); loggedFallback=YES; }
+    if (!direct && !loggedFallback) { puts(staged ? "Mac pixel comparison path: staged buffer" : "Mac pixel comparison path: getBytes fallback"); loggedFallback=YES; }
 }
 
 extern void g3_dialog_finish(int choice,const char *text);
@@ -155,7 +165,11 @@ static uint64_t previousFlips;
 static void snapshot(id<MTLTexture> image) {
     NSUInteger w = image.width, h = image.height;
     NSMutableData *pixels = [NSMutableData dataWithLength:w*h*4];
-    [image getBytes:pixels.mutableBytes bytesPerRow:4*w fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+    if (![readbackScreen readTexture:image region:MTLRegionMake2D(0,0,w,h)
+                     bytes:pixels.mutableBytes row:4*w]) {
+        gow3_ios_post_stop("Mac snapshot pixel readback failed");
+        return;
+    }
     const uint8_t *src = pixels.bytes;
     NSBitmapImageRep *rgb = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
             pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO
@@ -284,6 +298,8 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
 }
 
 static int reportRun(int code,G3BootReport report,NSDictionary *pins) {
+    char shaderReport[512]; g3_render_shader_report(shaderReport,sizeof(shaderReport));
+    if (shaderReport[0]) fprintf(stderr,"Metal 4 shader/resource failure:%s\n",shaderReport);
     printf("Mobile result=%d modules=%llu functions=%llu flips=%llu pending=%s error=%s\n",
            code,report.modules,report.functions,report.flips,report.missing,report.error);
     printf("New game frames=%llu last non-flat sample=%u\n",gameFrames,lastVisible);
@@ -399,7 +415,7 @@ int main(int argc, const char **argv) {
         if (argc!=6) return 2;
         setvbuf(stdout,NULL,_IOLBF,0);
         // Preserve the established Mini harness QoS as an explicit host setting.
-        setenv("PS4_GNM_CP_QOS","1",0);
+        setenv("PS4_GNM_CP_QOS",G3_NATIVE_PLAY_CP_QOS,0);
         benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
         const char *window=getenv("G3_MAC_WINDOW");
         interactive=window && !strcmp(window,"1");
@@ -411,11 +427,11 @@ int main(int argc, const char **argv) {
             [NSURL fileURLWithPath:@(argv[2])],pins,&problem);
         if (!assets || ![pins[@"play"] boolValue]) { NSLog(@"Mount failed %@",problem); return 3; }
         G3Screen *screen=[G3Screen new];
+        readbackScreen=screen;
         screen.orderedPresentationSink=interactive;
-        // Replay caches nxnative's split threshold during prepare. Install
-        // the measured M2 default before that first read, keeping overrides.
-        if ([screen.device.name isEqualToString:@"Apple M2"] &&
-            setenv("DM_NVN_PASS_SPLIT","64",0)!=0) {
+        // Replay caches the threshold during prepare. Both Play launchers
+        // install the same host-independent default before that first read.
+        if (!g3InstallNativePlayPassDefault()) {
             perror("DM_NVN_PASS_SPLIT");
             return 4;
         }

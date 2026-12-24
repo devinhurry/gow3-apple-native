@@ -12,6 +12,7 @@ int main(int argc, const char **argv) {
         NSMutableDictionary *assets = [G3ReadVolumes([NSURL fileURLWithPath:@(argv[1])],
             [NSURL fileURLWithPath:@(argv[2])], pins, &problem) mutableCopy];
         if (!assets) { NSLog(@"%@", problem); return 3; }
+        setenv("G3_RENDER_READBACK_PROBE","1",1); // This test explicitly requires CPU probe pixels.
         G3Screen *screen = [G3Screen new];
         NSLog(@"GPU %@, Metal 4 support %d", screen.device.name, [screen.device supportsFamily:MTLGPUFamilyMetal4]);
         NSError *error = nil;

@@ -9,14 +9,16 @@ NS_ASSUME_NONNULL_BEGIN
 extern NSErrorDomain const G3ComputeFunctionErrorDomain;
 enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 
-// An exact Metal 4 pipeline cache. On iOS, successful supported render and
-// compute descriptors are remembered; Metal 4 can also reload captured
-// pipelines from a device-local archive. An archive miss never skips work.
+// An exact Metal 4 pipeline cache. Native render and compute PSOs can use the
+// same device-local binary archive engine on normal iOS/macOS Play.
+// Missing, unavailable or rejected PSOs use the ordinary compiler.
 @interface G3MetalPipelines : NSObject
 
 // Supply the actual metallib bytes so changing shader code invalidates the
 // device-specific manifest. A nil supplementary library has nil bytes.
-// The ordinary initializer stores its bounded manifest in the app's Caches.
+// G3_PSO_ARCHIVE=0/1 controls local Metal binary archives;
+// G3_PSO_MANIFEST=0/1 independently selects startup TSV prewarm.
+// Normal Play records recent descriptors regardless of startup prewarm.
 - (instancetype)initWithDevice:(id<MTLDevice>)device
                      compiler:(id<MTL4Compiler>)compiler
                         guest:(id<MTLLibrary>)guest
@@ -24,7 +26,7 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
                     guestData:(NSData *)guestData
                supplementData:(nullable NSData *)supplementData;
 
-// For tests or a custom local cache location; nil disables disk persistence.
+// For tests or a custom TSV cache location; nil disables disk persistence.
 - (instancetype)initWithDevice:(id<MTLDevice>)device
                      compiler:(id<MTL4Compiler>)compiler
                         guest:(id<MTLLibrary>)guest
@@ -53,7 +55,7 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
                supplementData:(nullable NSData *)supplementData
                   manifestURL:(nullable NSURL *)manifestURL
              archiveDirectory:(nullable NSURL *)archiveDirectory
-             trustedDirectory:(nullable NSURL *)trustedDirectory NS_DESIGNATED_INITIALIZER;
+             trustedDirectory:(nullable NSURL *)trustedDirectory;
 
 - (instancetype)init NS_UNAVAILABLE;
 

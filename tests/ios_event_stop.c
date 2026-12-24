@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Exercise the real stop and kqueue code without a game or GPU.
+#define G3_TEST_EOP_ORDER 1
 #define GOW3_HOST_COMPONENT_TEST 1
 #define GOW3_IOS 1
 #include "packaging/ios/Bootstrap.c"
@@ -11,7 +12,7 @@ static int test_kevent(int, const struct kevent *, int, struct kevent *, int, co
 #include "packaging/ios/Events.c"
 #undef kevent
 
-static _Atomic int pause_next_wait;
+static _Atomic int pause_next_wait, pause_delivered;
 static _Atomic int fail_next_wake;
 static dispatch_semaphore_t about_to_wait, allow_wait, done;
 
@@ -25,7 +26,12 @@ static int test_kevent(int fd,const struct kevent *changes,int nchanges,
         dispatch_semaphore_signal(about_to_wait);
         if (dispatch_semaphore_wait(allow_wait,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))) _Exit(3);
     }
-    return kevent(fd,changes,nchanges,events,nevents,timeout);
+    int n=kevent(fd,changes,nchanges,events,nevents,timeout);
+    if (n>0 && !nchanges && nevents && atomic_exchange(&pause_delivered,0)) {
+        dispatch_semaphore_signal(about_to_wait);
+        if (dispatch_semaphore_wait(allow_wait,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))) _Exit(3);
+    }
+    return n;
 }
 
 _Noreturn void gow3_ios_end_worker(void) { pthread_exit(NULL); }
@@ -38,13 +44,14 @@ uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *nid
     if (!(expr)) { fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); return 0; } \
 } while (0)
 
-typedef struct { int64_t q; int32_t result; int received; Event event; } Waiter;
+typedef struct { int64_t q; int32_t result; int received; Event event; uint64_t job; } Waiter;
 
 static void *waiter(void *arg) {
     Waiter *w=arg;
     w->event.id=0x12345678;
     w->received=-1;
     w->result=wait_events(w->q,&w->event,1,&w->received,NULL);
+    w->job=g3TakeWaitedEop().job;
     dispatch_semaphore_signal(done);
     return NULL;
 }
@@ -67,6 +74,8 @@ static int cancelled(Waiter *w) {
 }
 
 static int normal_events(void) {
+    g3ConfigureEopTrace(true);
+    g3ConfigureEopTrace(false); /* second renderer cannot change an active session */
     int64_t q;
     CHECK(!create_queue(&q,"normal"));
     CHECK(!add_graphics(q,0x40,(void *)8));
@@ -74,9 +83,48 @@ static int normal_events(void) {
     Event event;
     int count;
     CHECK(wait_events(q,&event,1,&count,&now)==ERROR(ETIMEDOUT) && count==0);
+    g3BindObservedSlot(1); g3NoteObservedSlot(1,71);
+    G3ObservedWriter w=g3CaptureObserved(71);
+    CHECK(g3MatchObserved(w,1) && !g3MatchObserved(w,0));
+    g3EopPublishingWriter(w);
     gow3_ios_eop();
     CHECK(!wait_events(q,&event,1,&count,&now));
     CHECK(count==1 && event.id==0x40 && event.filter==GRAPHICS && event.user==(void *)8);
+    CHECK(!event.fflags && event.data==0x40 && g3TakeWaitedEop().job==71 && !g3TakeWaitedEop().job);
+    g3NoteObservedSlot(1,72); CHECK(!g3MatchObserved(w,1));
+    g3BindObservedSlot(0); g3NoteObservedSlot(0,72);
+    CHECK(g3CaptureObserved(72).slot==16);
+    g3BindObservedSlot(1); CHECK(!g3MatchObserved(w,1));
+    g3EopPublishingWriter((G3ObservedWriter){.job=72}); gow3_ios_eop();
+    g3EopPublishingWriter((G3ObservedWriter){.job=73}); gow3_ios_eop();
+    CHECK(!wait_events(q,&event,1,&count,&now) && !g3TakeWaitedEop().job);
+    g3EopPublishingWriter((G3ObservedWriter){.job=74}); gow3_ios_eop();
+    CHECK(!wait_events(q,&event,1,&count,&now) && g3TakeWaitedEop().job==74);
+    g3EopPublishingWriter((G3ObservedWriter){.job=75}); gow3_ios_eop();
+    CHECK(!remove_graphics(q,0x40) && !add_graphics(q,0x40,(void *)9));
+    g3EopPublishingWriter((G3ObservedWriter){.job=76}); gow3_ios_eop();
+    CHECK(!wait_events(q,&event,1,&count,&now) && event.user==(void *)9 && g3TakeWaitedEop().job==76);
+    g3EopPublishingWriter((G3ObservedWriter){.job=77}); gow3_ios_eop();
+    CHECK(!wait_events(q,&event,1,&count,&now));
+    CHECK(wait_events(q,&event,1,&count,&now)==ERROR(ETIMEDOUT) && !g3TakeWaitedEop().job);
+    // An event already copied out of kqueue must not acquire the next trigger's writer.
+    g3EopPublishingWriter((G3ObservedWriter){.job=78}); gow3_ios_eop();
+    atomic_store(&pause_delivered,1);
+    Waiter delayed={.q=q}; pthread_t peer;
+    CHECK(!pthread_create(&peer,NULL,waiter,&delayed));
+    CHECK(!dispatch_semaphore_wait(about_to_wait,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)));
+    g3EopPublishingWriter((G3ObservedWriter){.job=79}); gow3_ios_eop();
+    dispatch_semaphore_signal(allow_wait);
+    CHECK(!pthread_join(peer,NULL) && !delayed.result && !delayed.job);
+    CHECK(!wait_events(q,&event,1,&count,&now) && g3TakeWaitedEop().job==79);
+    // Consuming the immutable old writer cannot erase a later pending game draw.
+    _Atomic(unsigned) bits=0; g3BindObservedSlot(3); g3MarkObservedSlot(3,90,&bits);
+    G3ObservedWriter frame=g3CaptureObserved(90); frame.snapshot=10;
+    g3MarkObservedSlot(3,91,&bits);
+    CHECK(g3CountObservedFlip(3,frame,&bits) && atomic_load(&bits)==8);
+    CHECK(!g3CountObservedFlip(3,frame,&bits) && atomic_load(&bits)==8);
+    CHECK(g3CountObservedFlip(3,(G3ObservedWriter){0},&bits) && !atomic_load(&bits));
+    CHECK(!g3CountObservedFlip(3,frame,&bits));
     uint32_t short_wait=20000;
     uint64_t start=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     CHECK(wait_events(q,&event,1,&count,&short_wait)==ERROR(ETIMEDOUT));

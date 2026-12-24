@@ -2,6 +2,7 @@
 #import "MetalSubmit.h"
 #import "QueueOrder.h"
 #import "MetalReplay.h"
+#include "NxTiming.h"
 #include "RenderOptions.h"
 #include "FirstBattleReplay.h"
 #include "PerfPhases.h"
@@ -677,8 +678,8 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
                 return NO;
             }
             // The existing recorder waits for a real terminal enqueue
-            // before returning to this producer. Its iPhone enable gate is
-            // still closed until VideoOut producer/consumer proof.
+            // before returning to this producer. This does not wait for
+            // GPU execution or expose a guest EOP before completion.
             [_queue signalEvent:timeline.signal value:sequence];
         } else
         {
@@ -709,12 +710,24 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 }
 - (BOOL)waitResult:(uint64_t)fence reason:(G3Reason)reason error:(NSError **)error {
     if (_retired<fence) {
-        uint64_t start=_profile && _timeline.done<fence ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+        const BOOL measure=
+#if G3_NX_AGGREGATES
+            YES;
+#else
+            _profile;
+#endif
+        uint64_t start=measure && _timeline.done<fence ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
         if (![self waitFor:fence error:error]) return NO;
         if (start) {
-            ++_waitResult;
-            ++_waitCount[reason];
-            _waitNS[reason]+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
+            uint64_t elapsed=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
+#if G3_NX_AGGREGATES
+            g3NxResultWait(elapsed);
+#endif
+            if (_profile) {
+                ++_waitResult;
+                ++_waitCount[reason];
+                _waitNS[reason]+=elapsed;
+            }
         }
     }
     return YES;

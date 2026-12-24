@@ -27,14 +27,14 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
     known = {p["sha256"]: p["function"] for p in json.loads(b"".join(meta.chunks()))["programs"]}
     supplement = compile_extra(work, sdk, jobs, cache, known)
     native = runtime(resources, work, sdk, touchnx, jobs, playback=ff)
-    aot = build_objects(profile, resources, work, sdk, jobs)
+    aot = build_objects(profile, resources, work, sdk, jobs, play=True)
     frameworks = ["Foundation", "Metal", "MetalKit", "MetalFX", "GameController", "CoreHaptics", "AudioToolbox",
                   "QuartzCore", "CoreGraphics", "IOSurface", "CoreVideo", "CoreFoundation", "CoreMedia"]
     frameworks += ["UIKit", "UniformTypeIdentifiers"] if device else ["AppKit", "IOKit"]
     binary = work / sdk / ("play-linked" if device else "play-test")
     link_map = binary.with_suffix(".map")
     sources = [*renderer_sources(), *([HERE / "App.m", HERE / "TouchPad.m"] if device else [REPO / "tests/ios_play.m"])]
-    flags = ["-O2", "-DGOW3_IOS_PLAY=1", "-fobjc-arc", "-fblocks", "-I" + str(HERE),
+    flags = ["-O2", "-DGOW3_IOS_PLAY=1", "-DG3_NATIVE_NX_TIMING=1", "-fobjc-arc", "-fblocks", "-I" + str(HERE),
              "-I" + str(touchnx / "core/resources")]
     if device and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1":
         flags.append("-DG3_IOS_FIRST_BATTLE=1")

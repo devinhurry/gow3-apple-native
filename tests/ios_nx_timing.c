@@ -9,6 +9,7 @@ int main(int argc,char **argv) {
     g3NxAdd(NxSubmitPsoNs,4000000); g3NxAdd(NxHit,3); g3NxAdd(NxMiss,2);
     g3NxAdd(NxHitNs,2000000); g3NxAdd(NxMissNs,4000000);
     g3NxAdd(NxComputeBuilt,1); g3NxAdd(NxComputeBuildNs,13000000);
+    g3NxResultWait(1500000); g3NxResultWait(2500000);
     for (unsigned f=1;f<=900;f++) {
         if (f==601) t+=120000000000ull; // suspend before 601
         t+=f<=300 ? 20000000 : f<=600 ? 100000000 : 16000000;

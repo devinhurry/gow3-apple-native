@@ -4,6 +4,7 @@
 #import "Bootstrap.h"
 #import "Volumes.h"
 #import "Screen.h"
+#import "PresentRingError.h"
 #include "FirstBattleReplay.h"
 #ifdef G3_IOS_FIRST_BATTLE
 #include <fcntl.h>
@@ -12,7 +13,9 @@
 #endif
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#include "RenderDiagnostic.h"
 #import "MobileEnv.h"
+#include "MobilePlayDefaults.h"
 #import "ErrorPanel.h"
 #include "NxTiming.h"
 #ifdef GOW3_IOS_PLAY
@@ -446,9 +449,14 @@ static void logStage(NSString *stage, NSString *detail) {
     g3_mobile_log("volume-check-ok preview=%d openingPart=%d compact=%d",preview,
                   [assets[@"part"] boolValue],[assets[@"compact"] boolValue]);
     NSError *error = nil;
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    _screen.mobilePlayUsesSharedCore=!preview;
+#endif
     if (![_screen prepare:assets error:&error]) {
-        g3_mobile_log("metal-prepare-failed code=%ld",(long)error.code);
-        [self error:[NSString stringWithFormat:@"Metal 无法载入着色器库（错误码 %ld）",(long)error.code] retry:YES];
+        const BOOL ringError=[error.domain isEqualToString:G3PresentRingErrorDomain];
+        g3_mobile_log("metal-prepare-failed stage=%s code=%ld",ringError ? "videoout-ring" : "metal-assets",(long)error.code);
+        if (ringError) [self error:[NSString stringWithFormat:@"阶段：显示初始化\n原因：%@",error.localizedDescription] retry:NO];
+        else [self error:[NSString stringWithFormat:@"Metal 无法载入着色器库（错误码 %ld）",(long)error.code] retry:YES];
         return;
     }
     NSString *metal = [NSString stringWithFormat:@"Metal 4　%lu 个着色器", (unsigned long)[assets[@"programs"] count]];
@@ -521,14 +529,13 @@ static void logStage(NSString *stage, NSString *detail) {
     g3_mobile_log("guest-boot waiting-for-active-scene");
     g3_mobile_wait_active();
     g3_mobile_log("guest-enter");
-    g3_mobile_shader_reset();
     int result = gow3_ios_boot(bundle.fileSystemRepresentation,rom.fileSystemRepresentation,
                               user.fileSystemRepresentation,display,&report);
     g3_mobile_log("guest-return status=%d initialized=%d error=%d missing=%d modules=%llu functions=%llu draws=%llu flips=%llu",
                   result,report.entry!=0,report.error[0]!=0,report.missing[0]!=0,
                   report.modules,report.functions,report.draws,report.flips);
     g3_mobile_log_flush();
-    char shaderReport[512]; g3_mobile_shader_report(shaderReport,sizeof(shaderReport));
+    char shaderReport[512]; g3_render_shader_report(shaderReport,sizeof(shaderReport));
     const char *known=g3_mobile_known_stop(report.missing);
     if(!strcmp(known,"unclassified")) known=g3_mobile_known_stop(report.error);
     NSString *stopDetail=[NSString stringWithFormat:@"阶段：游戏运行\n原因：%s%s",known,shaderReport];
@@ -651,6 +658,13 @@ int main(int argc, char **argv) {
                               statsSource==G3EnvFile ? "Documents/env.txt" : "launch environment");
         }
         else NSLog(@"GOW3: could not open Documents/log.txt (directory status %ld)",(long)directoryError.code);
+#ifdef GOW3_IOS_PLAY
+        const BOOL installed=g3InstallMobilePlayDefaults();
+        const char *cpQoS=getenv("PS4_GNM_CP_QOS");
+        g3_mobile_log("native Play request defaults installed=%d cp_qos_requested=%d",installed,
+                      cpQoS && !strcmp(cpQoS,"1"));
+        // Screen and Replay log the effective texture mode and cached split.
+#endif
         return UIApplicationMain(argc,argv,nil,NSStringFromClass(G3App.class));
     }
 }

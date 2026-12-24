@@ -93,7 +93,7 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
     sources = [s for s in sorted((REPO / "src").glob("runtime*.c")) if s.name not in excluded]
     sources += [REPO / "src" / f for f in ("compat_macos.c", "probe.c", "isa_rewrite.c", "isa_emulate.c")]
     sources += sorted((atrac / "C/src").glob("*.c"))
-    sources += [HERE / "Audio.c", HERE / "Bootstrap.c", HERE / "Mp3.c"]
+    sources += [HERE / "Audio.c", HERE / "Bootstrap.c", HERE / "Mp3.c", HERE / "RenderDiagnostic.c"]
     sources += [HERE / "Events.c", HERE / "Gnm.cpp", HERE / "CommandStream.cpp", HERE / "TileLayout.mm", HERE / "Submit.c",
                     HERE.parent / "macos/headless_gpu.c"]
     sources += [HERE / "Blocks.c"]
@@ -102,6 +102,8 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
         sources += [HERE / "FirstBattleReplay.c"]
     if sdk == "iphoneos":
         sources += [HERE / "MobileLifecycle.c", HERE / "MobileLog.c", HERE / "NxTiming.c", HERE / "MobileEnv.c"]
+    elif playback:
+        sources += [HERE / "NxTiming.c"]
     sources += [p for p in sorted(cpu.glob("*.c")) if p.name not in ("recomp.c", "jit_arm64.c")]
     sources += [cpu / "hostcall.S", static_dispatch(cpu, out)]
     sources += [zydis / "src" / (n + ".c") for n in
@@ -111,6 +113,8 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
     def compile_one(src):
         obj = out / (("atrac-" if atrac in src.parents else "") + src.name + ".o")
         command = [*comp, *flags]
+        if playback and src.name in ("Bootstrap.c","NxTiming.c"):
+            command.append("-DG3_NATIVE_NX_TIMING=1")
         if src.suffix == ".c":
             command.append("-std=gnu11")
         elif src.suffix in (".cpp", ".mm"):

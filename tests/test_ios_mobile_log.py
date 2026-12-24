@@ -34,7 +34,7 @@ class MobileRunLog(unittest.TestCase):
             ios = TESTS.parent / "packaging/ios"
             binary = root / "console"
             subprocess.run(["cc", "-std=gnu11", "-DG3_MOBILE_TEST", "-Wall", "-Wextra", "-Werror",
-                            "-I", ios, TESTS / "ios_mobile_log.c", ios / "MobileLog.c", "-o", binary], check=True)
+                            "-I", ios, TESTS / "ios_mobile_log.c", ios / "MobileLog.c", ios / "RenderDiagnostic.c", "-o", binary], check=True)
             docs = root / "Documents"
             docs.mkdir()
             active = docs / "log.txt"

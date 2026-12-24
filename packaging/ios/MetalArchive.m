@@ -5,6 +5,7 @@
 #import "MobileLog.h"
 #include "NxTiming.h"
 #import <sys/stat.h>
+#import <sys/file.h>
 #import <sys/clonefile.h>
 #import <fcntl.h>
 #import <dirent.h>
@@ -148,7 +149,8 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
     NSString *_identity;
     NSURL *_root, *_trustedDirectory, *_receiptURL;
     NSMutableDictionary<NSString *,NSData *> *_receipts;
-    int _publicFD, _trustFD;
+    int _publicFD, _trustFD, _scopeLockFD;
+    BOOL _privateMacScope;
     NSLock *_lock;
     NSRegularExpression *_archivePattern;
     dispatch_queue_t _io;
@@ -170,13 +172,19 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
 - (instancetype)initWithDevice:(id<MTLDevice>)device
                           root:(NSURL *)root identity:(NSString *)identity
               trustedDirectory:(NSURL *)trustedDirectory {
+    return [self initWithDevice:device root:root identity:identity trustedDirectory:trustedDirectory privateMacScope:NO];
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device
+                          root:(NSURL *)root identity:(NSString *)identity
+              trustedDirectory:(NSURL *)trustedDirectory privateMacScope:(BOOL)privateMacScope {
     if (!(self=[super init])) return nil;
     _device=device;
     _root=root;
     _trustedDirectory=trustedDirectory;
     _receiptURL=[trustedDirectory URLByAppendingPathComponent:@"receipts.plist"];
     _receipts=[NSMutableDictionary dictionary];
-    _publicFD=_trustFD=-1;
+    _privateMacScope=privateMacScope;
+    _publicFD=_trustFD=_scopeLockFD=-1;
     _identity=[identity copy];
     _archivePattern=[NSRegularExpression regularExpressionWithPattern:@(archivePattern) options:0 error:nil];
     _lock=[NSLock new];
@@ -191,6 +199,7 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
 - (void)dealloc {
     if (_publicFD>=0) close(_publicFD);
     if (_trustFD>=0) close(_trustFD);
+    if (_scopeLockFD>=0) close(_scopeLockFD);
 }
 
 - (G3ArchiveEpoch *)newEpoch {
@@ -326,6 +335,23 @@ static size_t archiveSize(NSURL *url) {
 - (void)load {
     if (!_root.isFileURL || _identity.length!=64) return;
     struct stat st;
+    if (_privateMacScope) {
+        // Take a nonblocking lease before opening/publishing archives. Two
+        // Mac instances must not prune each other's active files/receipts.
+        // A busy or unsafe scope is a missed cache, not a launch failure.
+        if (!_trustedDirectory.isFileURL || ![NSFileManager.defaultManager createDirectoryAtURL:_trustedDirectory
+                withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil]) return;
+        int trust=open(_trustedDirectory.fileSystemRepresentation,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        if (trust<0) return;
+        int lease=openat(trust,"lease",O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0600);
+        close(trust);
+        if (lease<0) return;
+        if (fstat(lease,&st) || !S_ISREG(st.st_mode) || st.st_nlink!=1 || flock(lease,LOCK_EX|LOCK_NB)) {
+            close(lease);
+            return;
+        }
+        _scopeLockFD=lease;
+    }
     if (_trustedDirectory) {
         _publicFD=g3OpenShaderCacheFolder(_root,YES,YES);
         if (_publicFD<0 || ![NSFileManager.defaultManager createDirectoryAtURL:_trustedDirectory
@@ -389,7 +415,7 @@ static size_t archiveSize(NSURL *url) {
 #if TARGET_OS_IOS
     g3_mobile_log("pso-archive-loaded files=%lu capture=%d",(unsigned long)files,epoch!=nil);
 #else
-    (void)files;
+    if (_privateMacScope) fprintf(stderr,"g3-pso-archive loaded files=%lu capture=%d\n",(unsigned long)files,epoch!=nil);
 #endif
 }
 
@@ -399,46 +425,50 @@ static size_t archiveSize(NSURL *url) {
 }
 - (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor {
     NSArray *archives=[self archives];
-#if TARGET_OS_IOS
-    uint64_t t0=g3NxNow();
+#if G3_NX_AGGREGATES
+    uint64_t t0=archives.count ? g3NxNow() : 0;
 #endif
     for (G3ArchiveFile *file in archives) {
         id<MTLRenderPipelineState> p=[file.archive newRenderPipelineStateWithDescriptor:descriptor error:nil];
         if (!p || (descriptor.options.shaderReflection && !p.reflection)) continue;
         uint64_t previous=atomic_fetch_add_explicit(&_renderHits,1,memory_order_relaxed);
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
         g3NxAdd(NxHit,1); g3NxAdd(NxHitNs,g3NxNow()-t0);
+#endif
+#if TARGET_OS_IOS
         if (!previous) g3_mobile_log("pso-archive-hit render");
 #else
         (void)previous;
 #endif
         return p;
     }
-#if TARGET_OS_IOS
-    if (archives.count) { g3NxAdd(NxMiss,1); g3NxAdd(NxMissNs,g3NxNow()-t0); }
+#if G3_NX_AGGREGATES
+    if (t0) { g3NxAdd(NxMiss,1); g3NxAdd(NxMissNs,g3NxNow()-t0); }
 #endif
     atomic_fetch_add_explicit(&_renderMisses,1,memory_order_relaxed);
     return nil;
 }
 - (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor {
     NSArray *archives=[self archives];
-#if TARGET_OS_IOS
-    uint64_t t0=g3NxNow();
+#if G3_NX_AGGREGATES
+    uint64_t t0=archives.count ? g3NxNow() : 0;
 #endif
     for (G3ArchiveFile *file in archives) {
         id<MTLComputePipelineState> p=[file.archive newComputePipelineStateWithDescriptor:descriptor error:nil];
         if (!p) continue;
         uint64_t previous=atomic_fetch_add_explicit(&_computeHits,1,memory_order_relaxed);
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
         g3NxAdd(NxComputeHit,1); g3NxAdd(NxComputeLookNs,g3NxNow()-t0);
+#endif
+#if TARGET_OS_IOS
         if (!previous) g3_mobile_log("pso-archive-hit compute");
 #else
         (void)previous;
 #endif
         return p;
     }
-#if TARGET_OS_IOS
-    g3NxAdd(NxComputeLookNs,g3NxNow()-t0);
+#if G3_NX_AGGREGATES
+    if (t0) g3NxAdd(NxComputeLookNs,g3NxNow()-t0);
 #endif
     atomic_fetch_add_explicit(&_computeMisses,1,memory_order_relaxed);
     return nil;
@@ -579,6 +609,14 @@ static size_t archiveSize(NSURL *url) {
                       (unsigned long long)c.renderHits,(unsigned long long)c.renderMisses,
                       (unsigned long long)c.computeHits,(unsigned long long)c.computeMisses,
                       (unsigned long long)c.compiled,(unsigned long long)c.saved);
+    } });
+#else
+    if (_privateMacScope) dispatch_async(_io,^{ @autoreleasepool {
+        G3ArchiveCounts c=self.counts;
+        fprintf(stderr,"g3-pso-archive session renderHit=%llu renderMiss=%llu computeHit=%llu computeMiss=%llu captured=%llu filesWritten=%llu\n",
+                (unsigned long long)c.renderHits,(unsigned long long)c.renderMisses,
+                (unsigned long long)c.computeHits,(unsigned long long)c.computeMisses,
+                (unsigned long long)c.compiled,(unsigned long long)c.saved);
     } });
 #endif
 }
