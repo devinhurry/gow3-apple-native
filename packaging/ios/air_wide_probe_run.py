@@ -56,7 +56,7 @@ def main():
     start=time.monotonic();path=v.out/'run.log'
     with path.open('w') as f:
         try: status=subprocess.run([exe,v.profile,v.rom,v.out/'user'],env=env,cwd=v.out,
-               stdin=subprocess.DEVNULL,stdout=f,stderr=subprocess.STDOUT,timeout=20).returncode
+               stdin=subprocess.DEVNULL,stdout=f,stderr=subprocess.STDOUT,timeout=15).returncode
         except subprocess.TimeoutExpired: status="timeout"
     out=receipt(status,path.read_text(errors='replace'),seal["profile"],before==ids())
     out.update(elapsed_seconds=round(time.monotonic()-start,3),link_sha256=seal['binary_sha256'])

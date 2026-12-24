@@ -70,3 +70,11 @@ both recovered profiles link as ARM64, with 37 checked objects apiece.
 flags and recompiles 4. 1560 link SHA e5ae5f01…; 1440 d0def9f5….
 The binaries carry no renderer, UI or sound backend. They are ready
 for diagnosis only and have no game-run or pixel result at this stage.
+
+Both Air registration-only invocations subsequently passed once from
+fresh external working directories (no renderer linked). 1560 reached
+three 1664-pitch, 5,111,808-byte disjoint backing ranges in 1.267 s.
+1440 reached three 1536-pitch, 4,718,592-byte ranges in 1.246 s.
+Both returned 0, left the sealed inputs unchanged, and reported zero
+draws, flips and texture allocations. This closes real boot/registration
+only, not first-packet GPU correctness or later scene/render paths.
