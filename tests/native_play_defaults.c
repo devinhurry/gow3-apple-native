@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define _POSIX_C_SOURCE 200809L
-#define G3_NATIVE_DEFAULTS_TEST 1
-#include "NativePlayDefaults.h"
+#include "MobilePlayDefaults.h"
 #include <assert.h>
 #include <string.h>
 // Exercise the actual one-shot vendor reader used by Replay (unrelated
