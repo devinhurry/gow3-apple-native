@@ -46,7 +46,7 @@ int main(int argc,char **argv) {
         assert(g3_mobile_log_capture_stdio());
         assert(!setenv("G3_METAL_STATS","0",1));
         g3_render_shader_reset();
-        G3DepthAttachmentInfo info={{960,540,2,260},{960,540,1,80},960,540,true,true};
+        G3DepthAttachmentInfo info={{960,540,2,260},{960,540,1,80},960,540,G3DepthOwnerValid};
         g3_render_depth_attachment_failure(G3DepthAttachmentSampleCount,0x16e114da5547ec23ULL,
                                           0x16e114da9da4908fULL,828,&info);
         G3MobileGameAlert alert=g3_mobile_log_game_alert("Metal 4 indexed triangles","/private/rom",false);

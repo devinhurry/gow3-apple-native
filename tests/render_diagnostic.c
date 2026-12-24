@@ -57,7 +57,7 @@ int main(void) {
     assert(g3_depth_attachment_check(true,true,true,false,true,true)==G3DepthAttachmentColorExtent);
     assert(g3_depth_attachment_check(true,true,true,false,false,true)==G3DepthAttachmentSampleCount);
     assert(g3_depth_attachment_check(true,true,true,false,false,false)==G3DepthAttachmentOK);
-    G3DepthAttachmentInfo mismatch={{960,540,2,260},{960,540,1,80},960,540,true,true};
+    G3DepthAttachmentInfo mismatch={{960,540,2,260},{960,540,1,80},960,540,G3DepthOwnerValid};
     g3_render_depth_attachment_failure(G3DepthAttachmentSampleCount,0x16e114da5547ec23ULL,
                                       0x16e114da9da4908fULL,828,&mismatch);
     g3_render_depth_attachment_failure(G3DepthAttachmentMissing,1,2,829,&mismatch);
@@ -69,5 +69,15 @@ int main(void) {
     g3_render_shader_report(tiny,sizeof(tiny)); assert(!tiny[0]);
     g3_render_shader_reset();
     g3_render_shader_report(report,sizeof(report)); assert(!report[0]);
+    assert(!strcmp(g3_depth_owner_reason(G3DepthOwnerUnregistered),"unregistered"));
+    assert(!strcmp(g3_depth_owner_reason(G3DepthOwnerInvalidated),"invalidated"));
+    assert(!strcmp(g3_depth_owner_reason(G3DepthOwnerPendingWrite),"write-pending"));
+    assert(!strcmp(g3_depth_owner_reason(G3DepthOwnerMappingUnstable),"mapping-unavailable"));
+    assert(!strcmp(g3_depth_owner_reason(G3DepthOwnerRemapped),"remapped"));
+    mismatch.owner=G3DepthOwnerPendingWrite;
+    g3_render_depth_attachment_failure(G3DepthAttachmentStale,1,2,801,&mismatch);
+    g3_render_shader_report(report,sizeof(report));
+    assert(strstr(report,"reason=depth-registration-invalid"));
+    assert(strstr(report,"owner=write-pending"));
     return 0;
 }

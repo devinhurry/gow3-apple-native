@@ -832,25 +832,44 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     }
     return NO;
 }
-- (BOOL)valid:(id)key { return [self validRegion:_regions[key]]; }
-- (BOOL)validRegion:(G3Region *)r {
-    if (!r || r->span.version) return NO;
+- (BOOL)valid:(id)key { return [self validRegion:_regions[key] depthOwner:NULL]; }
+- (BOOL)valid:(id)key depthOwner:(G3DepthOwnerState *)owner {
+    return [self validRegion:_regions[key] depthOwner:owner];
+}
+- (BOOL)validRegion:(G3Region *)r depthOwner:(G3DepthOwnerState *)owner {
+    if (!r || r->span.version) {
+        if(owner) *owner=r ? G3DepthOwnerInvalidated : G3DepthOwnerUnregistered;
+        return NO;
+    }
     if (r->span.pendingLabel) {
-        if (r->span.pendingLabel>_timeline.done) return NO;
+        if (r->span.pendingLabel>_timeline.done) {
+            if(owner) *owner=G3DepthOwnerPendingWrite;
+            return NO;
+        }
         r->span.pendingLabel=0;
     }
     [self consumePostedWrites];
-    if (r->span.version) return NO;
+    if (r->span.version) {
+        if(owner) *owner=G3DepthOwnerInvalidated;
+        return NO;
+    }
     uint64_t epoch=runtime_memory_metal_generation();
     if (r->generation!=epoch || (epoch&1)) {
         uint64_t lo,capacity;
-        if (!g3StableResourceWindow(r->span.guest,r->span.hi-r->span.lo,&lo,&capacity,&epoch) ||
-            lo!=r->span.lo) return NO;
+        if (!g3StableResourceWindow(r->span.guest,r->span.hi-r->span.lo,&lo,&capacity,&epoch)) {
+            if(owner) *owner=G3DepthOwnerMappingUnstable;
+            return NO;
+        }
+        if(lo!=r->span.lo) {
+            if(owner) *owner=G3DepthOwnerRemapped;
+            return NO;
+        }
         r->generation=epoch;
     }
     r->span.lastRead=_issued+1;
     return YES;
 }
+
 - (BOOL)registerTextureTarget:(uintptr_t)address bytes:(NSUInteger)bytes owner:(id)owner {
     NSNumber *key=@(address);
     if (![self track:key kind:G3TargetRange address:address bytes:bytes]) return NO;
@@ -861,7 +880,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 
 - (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner {
     G3Region *r=_regions[@(address)];
-    return r && r->span.kind==G3TargetRange && r->textureOwner==owner && [self validRegion:r];
+    return r && r->span.kind==G3TargetRange && r->textureOwner==owner && [self validRegion:r depthOwner:NULL];
 }
 
 - (void)storedTextureTarget:(uintptr_t)address owner:(id)owner {
@@ -918,7 +937,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 - (id<MTLTexture>)sampled:(NSData *)key wasTracked:(BOOL *)tracked {
     G3Region *r=_regions[key];
     if (tracked) *tracked=r && r->sampled!=nil;
-    if (r && r->sampled && [self validRegion:r]) {
+    if (r && r->sampled && [self validRegion:r depthOwner:NULL]) {
         r->last_ns=_useTime;
         if (_profile) ++_hits;
         return r->sampled;

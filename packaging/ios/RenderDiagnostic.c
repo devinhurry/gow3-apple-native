@@ -15,9 +15,14 @@ static struct {
     G3DepthAttachmentInfo info;
 } depthFailure;
 const char *g3_depth_attachment_reason(G3DepthAttachmentRejection reason) {
-    static const char *const names[]={"ok","missing-depth","depth-format","stale-depth-owner",
+    static const char *const names[]={"ok","missing-depth","depth-format","depth-registration-invalid",
         "depth-too-small","color-depth-extent","color-depth-samples"};
     return (unsigned)reason<sizeof(names)/sizeof(names[0]) ? names[reason] : "unclassified";
+}
+const char *g3_depth_owner_reason(G3DepthOwnerState owner) {
+    static const char *const names[]={"unchecked","valid","unregistered","invalidated",
+        "write-pending","mapping-unavailable","remapped"};
+    return (unsigned)owner<sizeof(names)/sizeof(names[0]) ? names[owner] : "unchecked";
 }
 void g3_render_depth_attachment_failure(G3DepthAttachmentRejection reason,unsigned long long vs,unsigned long long ps,
                                         unsigned line,const G3DepthAttachmentInfo *info) {
@@ -88,7 +93,7 @@ void g3_render_shader_report(char *out,unsigned capacity) {
     if(depthFailure.reason) {
         const G3DepthAttachmentInfo *r=&depthFailure.info;
         size_t k=strlen(out);
-        const char *owner=r->ownerChecked ? (r->ownerValid ? "valid" : "stale") : "unchecked";
+        const char *owner=g3_depth_owner_reason(r->owner);
         snprintf(out+k,capacity-k,
                  "\nindexed-depth: reason=%s draw=%ux%u depth=%ux%u/%ux format=%u color=%ux%u/%ux format=%u owner=%s"
                  "\nvs=%016llx ps=%016llx location=Geometry.inc:%u",

@@ -18,11 +18,17 @@ typedef enum {
     G3DepthAttachmentStale, G3DepthAttachmentTooSmall,
     G3DepthAttachmentColorExtent, G3DepthAttachmentSampleCount
 } G3DepthAttachmentRejection;
+typedef enum {
+    G3DepthOwnerUnchecked, G3DepthOwnerValid, G3DepthOwnerUnregistered,
+    G3DepthOwnerInvalidated, G3DepthOwnerPendingWrite, G3DepthOwnerMappingUnstable,
+    G3DepthOwnerRemapped
+} G3DepthOwnerState;
+const char *g3_depth_owner_reason(G3DepthOwnerState owner);
 typedef struct { unsigned width,height,samples,format; } G3AttachmentInfo;
 typedef struct {
     G3AttachmentInfo depth,color;
     unsigned drawWidth,drawHeight;
-    bool ownerChecked,ownerValid;
+    G3DepthOwnerState owner;
 } G3DepthAttachmentInfo;
 static inline G3DepthAttachmentRejection g3_depth_attachment_check(bool present,bool formatOK,bool valid,
                                                                   bool tooSmall,bool colorExtent,bool sampleMismatch) {

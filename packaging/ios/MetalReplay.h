@@ -2,6 +2,7 @@
 #import <Metal/Metal.h>
 #import "PhysicalIndex.h"
 #import "Timeline.h"
+#include "RenderDiagnostic.h"
 
 // The PM4 worker is the only producer. Metal snapshots argument bindings
 // on draw. Referenced memory belongs to a submission until it retires.
@@ -58,6 +59,7 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)valid:(id)key;
+- (BOOL)valid:(id)key depthOwner:(G3DepthOwnerState *)owner;
 // Shared physical ownership. The optional token identifies aliases of one
 // native allocation. Unrelated targets never alias merely because both lack it.
 - (BOOL)registerTextureTarget:(uintptr_t)address bytes:(NSUInteger)bytes owner:(id)owner;
