@@ -503,7 +503,7 @@ static int predicate(Registers *r,const uint32_t *p) {
 typedef struct {
     Registers registers;
     int queries;
-#if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
+#if TARGET_OS_IOS || defined(G3_MOBILE_TEST) || G3_DEPTH_REGISTRY_PROBE
     G3GnmStop stop;
 #endif
 } Replay;
@@ -518,7 +518,7 @@ void g3DeferSlotDrain(const uint32_t *successor) { drainSuccessor=successor; }
 static int strictBarriers,strictWaits,ps4ComputePair;
 static bool strictBarrierObserved;
 extern _Thread_local bool g3PS4ComputeEncoderOpen;
-#if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
+#if TARGET_OS_IOS || defined(G3_MOBILE_TEST) || G3_DEPTH_REGISTRY_PROBE
 #define G3_PACKET_STOP(reason, opcode) do { \
     g3_gnm_packet_stop(&state->stop,G3_GNM_PACKET,0,at,opcode); \
     return reason; \
@@ -850,7 +850,7 @@ static void process(void *opaque) {
         g3PhaseStartJob();
 #endif
         Replay state={.registers.instances=1};
-#if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
+#if TARGET_OS_IOS || defined(G3_MOBILE_TEST) || G3_DEPTH_REGISTRY_PROBE
         // This worker is serial. Count only jobs that enter the real executor,
         // independent of profiling or the diagnostic-only guest EOP ledger.
         static uint64_t replaySequence;
@@ -859,7 +859,7 @@ static void process(void *opaque) {
 #else
         G3GnmStop *stop=NULL;
 #endif
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || G3_DEPTH_REGISTRY_PROBE
         g3_render_depth_begin_job(replaySequence);
 #endif
         const char *err=g3_walk(&state,job->words,job->total,execute,stop);
