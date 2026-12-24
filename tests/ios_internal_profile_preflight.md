@@ -95,3 +95,26 @@ The run's host slot flag rates were 55.921 / 59.473 per second. Texture
 readback and comparison overhead was 1.274 / 0.535 ms per output,
 respectively; logs are not a clean GPU-only performance claim and not
 physical iPhone FPS.
+
+### Independently selectable local proof
+
+Normal release link remains single-profile. The explicit local-only paired
+link declares two auditable static AOT domains. LLVM Mach-O symbol relocation
+renaming changes all profile-owned definitions **and references**; each set
+has 32,084 approved definitions, no duplicate/weak exports, no original or
+cross-domain references, and unchanged unresolved host ABI imports. The
+runtime table pointer is chosen only once, after exact selected Game or
+Game540 boot/runtime-patch/content digest checks and before guest initialization.
+Invalid mixed pairs are refused; missing/invalid alternate files hide that
+menu item and stale selections fall back to the unopened stock profile.
+Stock defaults and guest engine pacing are unchanged. Neither resource
+profile duplicates game ROM or graphics. The alternate internal menu
+describes game UI scaling; the output menu remains independent.
+
+The exact paired Mini binary completed 500 flips with default 720 and with
+selected 540. Both mixed profile combinations were rejected before VideoOut
+registration. Exact paired iPhoneOS arm64 link and its normal Metal audit
+passed. The executable grew from 43.76 MB to 79.14 MB raw; stand-alone
+compression of text plus the additional boot resource implies roughly
+16.72 MB additional compressed payload (not an IPA measurement). No signing,
+distribution, physical iPhone UI, or phone runtime proof.
