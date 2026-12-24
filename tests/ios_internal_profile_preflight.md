@@ -49,3 +49,30 @@ loaded 16,041 functions, and completed the same 500 flips without an error:
 These opening captures alone are not a scene correctness or battle claim.
 Both iPhoneOS arm64 and Mac proof executable links succeeded. No IPA and no
 physical phone execution.
+
+### First failure and exact correction
+
+540p stopped at flip 885 in the dual-color resolve. Typed diagnostics showed
+logical source and destination 960×540, physical pitch 1024, original
+BGRA8/MSAA tile descriptor unchanged, and mapped second target. The existing
+code wrongly equated physical pitch and logical width. The unchanged
+shadPS4/PS4 Native macro-tile code computes a 128×64 tile for mode 14, BGRA8,
+2× samples, base-console tiling. The test profile now accepts only the
+derived pad for this specific 540p source. The fallback examines the entire
+1024×576×8-byte mapped source, requiring true uniformity before synthesizing
+the linear texture. Stock descriptor conditions do not grow looser.
+Tests reject unpadded/mis-padded 540, wrong dimensions, a replaced profile,
+and out-of-bounds sizes.
+
+A two-profile linker must namespace every variant-defined symbol (the
+local object's exact exports are f_<hex>, d_<hex>, bb_recomp_init, rc), not
+just rename its entrypoint or substitute four objects. Generated direct
+calls and shared global pointers would otherwise cross bundles. Select one
+sealed AOT table and matching boot/patch pair before guest initialization,
+then lock dimensions for that process. Never fallback to a different table
+after attaching a loader or starting guest code. One 540 arm64 executable
+is 43,765,712 bytes; its raw AOT objects are 39,935,592 bytes, and the four
+changed raw objects 4,961,280 bytes. These are inputs, not estimates of a
+shipping dual-profile IPA. A prototype should measure exact linker and
+compressed resource overhead before approval. The game image stays external
+and shared.
