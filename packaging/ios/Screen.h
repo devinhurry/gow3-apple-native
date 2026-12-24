@@ -20,8 +20,7 @@
 - (void)flushPipelineArchive;
 #endif
 @property(nonatomic) BOOL showVideo;
-// Set before prepare only when the host supports the verified serial copy and
-// display-consumer contract. The mobile guest producer watermark is not proven.
+// Use the same serial writer/copy queue and three-slot UI consumer ring.
 @property(nonatomic) BOOL orderedPresentationSink;
 #if TARGET_OS_IOS
 @property(nonatomic) BOOL mobilePlayUsesSharedCore;

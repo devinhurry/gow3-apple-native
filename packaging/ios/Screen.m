@@ -1758,14 +1758,14 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _macWriterExperiment=writer ? !strcmp(writer,"1") : commonDefault;
     _mobileDrainAudit=g3RenderFlag("G3_EOP_MOBILE_CONTROL");
     // Keep ring/pacing orthogonal to the writer experiment.
-    if (g3RenderFlag("G3_MAC_RING_EXPERIMENT")) self.orderedPresentationSink=YES;
+    if (commonDefault || g3RenderFlag("G3_MAC_RING_EXPERIMENT")) self.orderedPresentationSink=YES;
 #if defined(G3_HOST_EOP_PROBE)
     if (g3RenderFlag("G3_HOST_SINGLE_SINK")) self.orderedPresentationSink=NO;
 #endif
     if (_macWriterExperiment || _mobileDrainAudit)
         fprintf(stderr,"G3 registered writer policy mac=%d control=%d\n",_macWriterExperiment,_mobileDrainAudit);
     const char *snapshotRequest=getenv("G3_EOP_SNAPSHOT");
-    BOOL snapshots=snapshotRequest ? !strcmp(snapshotRequest,"1") : commonDefault;
+    BOOL snapshots=snapshotRequest && !strcmp(snapshotRequest,"1");
     _eopVerbose=g3RenderFlag("G3_EOP_TRACE");
     g3ConfigureEopTrace(snapshots || _eopVerbose);
     if (snapshots && g3EopTraceEnabled) {
