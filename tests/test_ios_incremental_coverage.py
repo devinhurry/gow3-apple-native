@@ -137,6 +137,25 @@ with ProofStore(Path(sys.argv[1])) as p: print(json.dumps(p.get(json.loads(sys.a
         with self.assertRaisesRegex(zipfile.BadZipFile,"CRC"):
             inc.extract_ipa(self.signed,self.root/"crc",self.expected,signed=True)
 
+    def test_linker_cohort_changes_only_for_a_required_object(self):
+        with inc.ProofStore(self.store,create=True):
+            pass
+        exe,pad,core=(self.root/name for name in ("linked","TouchPad.m.o","Screen.m.o"))
+        exe.write_bytes(b"first link")
+        pad.write_bytes(b"first UI")
+        core.write_bytes(b"core")
+        def record():
+            inc.attest_link(self.store,exe,[pad,core],["Metal"])
+            with inc.ProofStore(self.store) as p:
+                return p.runtime_for(inc.file_digest(exe))
+        first=record()
+        exe.write_bytes(b"second link")
+        pad.write_bytes(b"second UI")
+        self.assertEqual(record(),first)
+        exe.write_bytes(b"third link")
+        core.write_bytes(b"changed core")
+        self.assertNotEqual(record(),first)
+
     def test_different_unproved_version_and_exact_known_cohort(self):
         exe=bytearray(executable())
         exe[520]^=1
