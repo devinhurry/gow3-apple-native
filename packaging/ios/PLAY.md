@@ -175,13 +175,13 @@ Application Support；日志目录不会公开存档。
 
 ### Metal 4 管线缓存（Mac / iPhone）
 
-两端普通 Play 都默认启用本机二进制缓存，共用 `G3_PSO_ARCHIVE` 开关：`0` 关闭，
-`1` 显式启用；跑分和首战诊断默认不访问二进制归档。iPhone 可写入
+普通 Play 两端默认开启 `G3_PSO_ARCHIVE`（本机二进制归档）和
+`G3_PSO_MANIFEST`（读 TSV 做启动预热）。各用 `0` 关闭或 `1` 启用，互不依赖，
+跑分和首战诊断默认关闭两项。正常 Play 关闭启动预热仍会记录运行时已见到的
+描述；不会读取、改写或迁移旧 Mac 的专用 JSON。iPhone 可写入
 `Documents/env.txt` 并重启（启动环境优先）；Mac 设实际游戏进程环境变量。
-
-禁用后仍使用原编译器，归档文件不删除。旧 Mac 专用开关不再读取。
-两平台使用不同设备目录和身份，不兼容归档文件。参见
-[共用 PSO 缓存](../../docs/metal4-shared-pso-cache.md)。
+归档关闭时使用原编译器，现存归档文件不删除。两平台设备目录和身份分开，不
+共用归档文件。参见 [共用 PSO 缓存](../../docs/metal4-shared-pso-cache.md)。
 
 游戏仍使用离线 Metal 着色器库；第一次遇到新管线才在设备上创建。
 在「文件 → 我的 iPhone → 战神 III → shader-cache」可见两部分（不纳入 iCloud 备份）：

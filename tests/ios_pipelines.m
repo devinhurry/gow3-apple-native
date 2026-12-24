@@ -183,28 +183,40 @@ static int macArchiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<M
     CountingCompiler *direct=[CountingCompiler new];
     direct->realCompiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
     CHECK(direct->realCompiler);
-    BOOL warm=[phase isEqual:@"warm"], off=[phase isEqual:@"off"], blocked=[phase isEqual:@"blocked"],
-        busy=[phase isEqual:@"busy"], shaderChanged=[phase isEqual:@"shader-mismatch"];
+    BOOL binaryOnly=[phase isEqual:@"binary-only"], manifestOnly=[phase isEqual:@"manifest-only"];
+    BOOL warm=[phase isEqual:@"warm"] || binaryOnly, off=[phase isEqual:@"off"], blocked=[phase isEqual:@"blocked"],
+        noPrewarm=[phase isEqual:@"no-prewarm"], busy=[phase isEqual:@"busy"],
+        shaderChanged=[phase isEqual:@"shader-mismatch"];
     direct->fail=warm; // cannot pass warm test using an ordinary build
     if (shaderChanged) bytes=[bytes subdataWithRange:NSMakeRange(0,bytes.length-1)];
     NSURL *caches=[root URLByAppendingPathComponent:@"Caches" isDirectory:YES];
     G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:library
            supplement:nil guestData:bytes supplementData:nil caches:caches documents:nil];
     [p waitUntilIdle];
+    G3ArchiveCounts startup=p.archiveCounts;
+    unsigned startupR=(unsigned)atomic_load(&direct->count), startupC=(unsigned)atomic_load(&direct->computeCount);
+    if (off || noPrewarm || binaryOnly) CHECK(!startupR && !startupC && !startup.renderHits && !startup.computeHits);
+    if (manifestOnly) CHECK(startupR==1 && startupC==1 && !startup.renderHits && !startup.computeHits);
+    if ([phase isEqual:@"warm"]) CHECK(startup.renderHits==1 && startup.computeHits==1 && !startupR && !startupC);
     MTL4ComputePipelineDescriptor *d=[MTL4ComputePipelineDescriptor new];
     d.computeFunctionDescriptor=function(library,@"g3_test_compute");
     id<MTLRenderPipelineState> render=[p pipelineForKey:@"real-first" descriptor:makeDescriptor(library,16) error:nil];
     id<MTLComputePipelineState> kernel=[p computeForKey:@"real-compute" descriptor:d error:nil];
     CHECK(render && render.reflection && kernel);
+    CHECK([p pipelineForKey:@"real-first" descriptor:makeDescriptor(library,16) error:nil]==render);
+    CHECK([p computeForKey:@"real-compute" descriptor:d error:nil]==kernel);
     CHECK(!execute(device,render,kernel,[root URLByAppendingPathComponent:[phase stringByAppendingPathExtension:@"gpu"]]));
     [p waitUntilIdle];
     G3ArchiveCounts c=p.archiveCounts;
     unsigned directR=(unsigned)atomic_load(&direct->count),directC=(unsigned)atomic_load(&direct->computeCount);
+    printf("startup %s renderHit=%llu computeHit=%llu directRender=%u directCompute=%u\n",
+           phase.UTF8String,(unsigned long long)startup.renderHits,(unsigned long long)startup.computeHits,startupR,startupC);
     printf("macArchive %s renderHit=%llu computeHit=%llu captured=%llu saved=%llu directRender=%u directCompute=%u\n",
            phase.UTF8String,(unsigned long long)c.renderHits,(unsigned long long)c.computeHits,
            (unsigned long long)c.compiled,(unsigned long long)c.saved,directR,directC);
     if (warm) CHECK(c.renderHits==1 && c.computeHits==1 && !c.compiled && !c.saved && !directR && !directC);
-    else if (off || blocked || busy) CHECK(!c.renderHits && !c.computeHits && !c.compiled && !c.saved && directR==1 && directC>=1);
+    else if (off || blocked || busy || noPrewarm || manifestOnly)
+        CHECK(!c.renderHits && !c.computeHits && !c.compiled && !c.saved && directR==1 && directC==1);
     else CHECK(!c.renderHits && !c.computeHits && c.compiled==2 && c.saved==1 && !directR && !directC);
     return 0;
 }
@@ -301,7 +313,7 @@ int main(int argc, const char *argv[]) {
         // A real native Metal 4 compiler produces a pipeline and reflection.
         id<MTL4Compiler> compiler = [device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
         CHECK(compiler != nil);
-        NSURL *realURL = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"real-manifest.json"];
+        NSURL *realURL = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"real-manifest.tsv"];
         [NSFileManager.defaultManager removeItemAtURL:realURL error:nil];
         CountingCompiler *realCounting = [CountingCompiler new];
         realCounting->realCompiler = compiler;
@@ -360,8 +372,9 @@ int main(int argc, const char *argv[]) {
         CHECK(atomic_load(&first->count) == 3);
         NSData *manifest = [NSData dataWithContentsOfURL:url];
         CHECK(manifest.length > 0);
-        NSMutableDictionary *root = [NSJSONSerialization JSONObjectWithData:manifest options:NSJSONReadingMutableContainers error:nil];
-        CHECK([root[@"records"] count] == 3);
+        NSString *manifestText=[[NSString alloc] initWithData:manifest encoding:NSUTF8StringEncoding];
+        NSArray *lines=[manifestText componentsSeparatedByString:@"\n"];
+        CHECK(lines.count==5 && [lines[0] hasPrefix:@"# GOW3-PSO-1\t"]);
         CountingCompiler *second = [CountingCompiler new];
         G3MetalPipelines *reader = cache(device, (id)second, library, bytes, url);
         [reader waitUntilIdle];
@@ -390,7 +403,7 @@ int main(int argc, const char *argv[]) {
         [changedCache waitUntilIdle];
 
         // The supplementary library bytes independently invalidate it.
-        NSURL *suppURL = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"supplement.json"];
+        NSURL *suppURL = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"supplement.tsv"];
         [NSFileManager.defaultManager removeItemAtURL:suppURL error:nil];
         CountingCompiler *suppCompiler = [CountingCompiler new];
         G3MetalPipelines *suppCache = [[G3MetalPipelines alloc] initWithDevice:device compiler:(id)suppCompiler
@@ -404,10 +417,13 @@ int main(int argc, const char *argv[]) {
         CHECK(atomic_load(&suppChangedCompiler->count) == 0);
 
         // A malformed row is ignored; another valid row can still prewarm.
-        NSMutableArray *records = root[@"records"];
-        records[0][1][2][0] = @3; // not a supported sample count
-        NSData *badRow = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
-        CHECK([badRow writeToURL:url atomically:YES]);
+        NSMutableArray *badLines=[lines mutableCopy];
+        NSData *row=[[lines[1] substringFromIndex:2] dataUsingEncoding:NSUTF8StringEncoding];
+        NSMutableArray *record=[NSJSONSerialization JSONObjectWithData:row options:NSJSONReadingMutableContainers error:nil];
+        record[1][2][0]=@3; // not a supported sample count
+        NSData *badRow=[NSJSONSerialization dataWithJSONObject:record options:0 error:nil];
+        badLines[1]=[@"R\t" stringByAppendingString:[[NSString alloc] initWithData:badRow encoding:NSUTF8StringEncoding]];
+        CHECK([[badLines componentsJoinedByString:@"\n"] writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil]);
         CountingCompiler *bad = [CountingCompiler new];
         G3MetalPipelines *invalidRow = cache(device, (id)bad, library, bytes, url);
         [invalidRow waitUntilIdle];

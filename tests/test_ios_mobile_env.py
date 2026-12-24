@@ -24,10 +24,10 @@ class MobileEnv(unittest.TestCase):
             opt = doc / "env.txt"
             base = {k: v for k, v in os.environ.items() if not k.startswith("G3_") and k not in ("DM_NVN_ENC_THREAD", "GOW3_NO_MSAA")}
 
-            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", pso_archive=0, readback_probe=0, color=1, single=0, **overrides):
+            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", pso_archive=0, pso_manifest=0, readback_probe=0, color=1, single=0, **overrides):
                 result = subprocess.run([fixture, doc], env=base | overrides, capture_output=True,
                                         text=True, timeout=3, check=True)
-                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot} texture_storage={texture_storage} pso_archive={pso_archive} readback_probe={readback_probe} color={color} single={single}")
+                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot} texture_storage={texture_storage} pso_archive={pso_archive} pso_manifest={pso_manifest} readback_probe={readback_probe} color={color} single={single}")
                 log = (doc / "log.txt").read_text()
                 if origin:
                     self.assertIn(f"Metal 4 replay diagnostics enabled ({origin})", log)
@@ -59,7 +59,11 @@ class MobileEnv(unittest.TestCase):
             opt.write_text("G3_PSO_ARCHIVE=1\n")
             run(off, pso_archive=1)
             run(off, G3_PSO_ARCHIVE="0")
-            opt.write_text("G3_PSO_ARCHIVE=0\n")
+            opt.write_text("G3_PSO_ARCHIVE=0\nG3_PSO_MANIFEST=1\n")
+            run(off, pso_manifest=1)
+            run(off, G3_PSO_MANIFEST="0")
+            opt.write_text("G3_PSO_ARCHIVE=0\nG3_PSO_MANIFEST=0\n")
+            run(off, pso_manifest=1, G3_PSO_MANIFEST="1")
             run(off)
             run(off, pso_archive=1, G3_PSO_ARCHIVE="1")
             opt.write_text("DM_NVN_ENC_THREAD=bogus\nG3_PRIVATE_GPU_SURFACES=01\n"

@@ -1,6 +1,7 @@
 """Compile and exercise the isolated native Metal 4 pipeline cache."""
 from pathlib import Path
 import fcntl
+import json
 import os
 import platform
 import shutil
@@ -49,7 +50,8 @@ class MetalPipelineCache(unittest.TestCase):
             path = Path(folder)
             source = path / "policy.c"
             source.write_text('#include "PsoArchivePolicy.h"\n#include <stdio.h>\n'
-                              'int main(void) { puts(g3PsoArchiveRequested() ? "on" : "off"); }\n')
+                              'int main(void) { puts(g3PsoArchiveRequested() ? "on" : "off"); '
+                              'puts(g3PsoManifestRequested() ? "on" : "off"); }\n')
             for mode, default in (((), "off"), (("-DGOW3_IOS_PLAY=1",), "on"),
                                   (("-DGOW3_IOS_PLAY=1", "-DG3_IOS_FIRST_BATTLE=1"), "off")):
                 app = path / "policy"
@@ -60,12 +62,16 @@ class MetalPipelineCache(unittest.TestCase):
                                                       ("1", None, "on"), ("1", "1", "on"),
                                                       ("yes", None, "off"), ("", None, "off")):
                     env = {k: v for k, v in os.environ.items()
-                           if k not in ("G3_PSO_ARCHIVE", "G3_BENCH_NO_AUTO_CAPTURE")}
-                    if choice is not None:
-                        env["G3_PSO_ARCHIVE"] = choice
+                           if k not in ("G3_PSO_ARCHIVE", "G3_PSO_MANIFEST", "G3_BENCH_NO_AUTO_CAPTURE")}
                     if benchmark is not None:
                         env["G3_BENCH_NO_AUTO_CAPTURE"] = benchmark
-                    self.assertEqual(self.run_command(str(app), env=env).stdout.strip(), expected)
+                    for key in ("G3_PSO_ARCHIVE", "G3_PSO_MANIFEST"):
+                        selected = dict(env)
+                        if choice is not None:
+                            selected[key] = choice
+                        default_now = "off" if benchmark is not None else default
+                        pair = (expected, default_now) if key.endswith("ARCHIVE") else (default_now, expected)
+                        self.assertEqual(self.run_command(str(app), env=selected).stdout.splitlines(), list(pair))
 
 
     @unittest.skipUnless(platform.machine() == "arm64", "requires native Apple Silicon")
@@ -83,7 +89,7 @@ class MetalPipelineCache(unittest.TestCase):
                 "-framework", "Metal", "-o", str(temp / "pipelines"),
             )
             result = subprocess.run(
-                [str(temp / "pipelines"), str(temp / "fixture.metallib"), str(temp / "manifest.json")],
+                [str(temp / "pipelines"), str(temp / "fixture.metallib"), str(temp / "manifest.tsv")],
                 cwd=ROOT, capture_output=True, text=True, timeout=120,
             )
             if result.returncode == 77:
@@ -140,10 +146,11 @@ class MetalPipelineCache(unittest.TestCase):
             self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"), str(blocked), "visible-blocked")
             self.assertEqual([p.name for p in outside.iterdir()], ["marker"])
 
-            def mac_round(path, phase, choice=None, benchmark=False, obsolete=None):
+            def mac_round(path, phase, choice=None, manifest_choice=None, benchmark=False, obsolete=None):
                 path.mkdir(parents=True, exist_ok=True)
                 env = dict(os.environ)
                 env.pop("G3_PSO_ARCHIVE", None)
+                env.pop("G3_PSO_MANIFEST", None)
                 env.pop("G3_MAC_PSO_ARCHIVE", None)
                 env.pop("G3_BENCH_NO_AUTO_CAPTURE", None)
                 if obsolete is not None:
@@ -151,6 +158,8 @@ class MetalPipelineCache(unittest.TestCase):
                 env["MTL_DEBUG_LAYER"] = "1"
                 if choice is not None:
                     env["G3_PSO_ARCHIVE"] = choice
+                if manifest_choice is not None:
+                    env["G3_PSO_MANIFEST"] = manifest_choice
                 if benchmark:
                     env["G3_BENCH_NO_AUTO_CAPTURE"] = "1"
                 result = self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"),
@@ -159,24 +168,55 @@ class MetalPipelineCache(unittest.TestCase):
                 return (path / (phase + ".gpu")).read_bytes()
 
             local = temp / "mac"
-            old = mac_round(local, "off", choice="0")
             base = local / "Caches/GOW3Metal4"
             scope = base / "mac-metal4-pso-v1"
             store = scope / "shader-cache/pso_archive"
-            self.assertTrue((base / "pipeline-manifest-v1.json").is_file())
-            self.assertFalse(scope.exists())
+            manifest = scope / "shader-cache/pso_user.tsv"
+            base.mkdir(parents=True)
+            legacy = base / "pipeline-manifest-v1.json"
+            # Valid old JSON with exactly the old no-salt shader/device identity.
+            # Using it would increment the direct compiler before demand.
+            header, first = (temp / "real-manifest.tsv").read_text().splitlines()[:2]
+            old_bytes = json.dumps({"version": 1, "identity": header.split("\t")[1],
+                                    "records": [json.loads(first.split("\t", 1)[1])]}).encode()
+            legacy.write_bytes(old_bytes)
+            os.utime(legacy, ns=(946684800_000000000, 946684800_000000000))
+            legacy_before = legacy.stat()
+            old = mac_round(local, "off", choice="0", manifest_choice="0")
+            self.assertFalse(store.exists())
+            header_runtime, row_r, row_c = manifest.read_text().splitlines()
+            self.assertTrue(row_r.startswith("R\t") and row_c.startswith("C\t"))
+            kind, body = row_r.split("\t", 1)
+            unrelated = json.loads(body)
+            unrelated[0] = "preserve-undemanded"
+            supplied = "\n".join((header_runtime, row_r, row_c, kind + "\t" + json.dumps(unrelated), ""))
+            manifest.write_text(supplied)
+            self.assertEqual(mac_round(local, "no-prewarm", choice="0", manifest_choice="0"), old)
+            self.assertIn("preserve-undemanded", manifest.read_text())
+            manifest.write_text("\n".join((header_runtime, row_r, row_c, "")))
+            self.assertEqual(mac_round(local, "manifest-only", choice="0", manifest_choice="1"), old)
+            self.assertFalse(store.exists())
+            self.assertEqual(legacy.stat().st_atime_ns, legacy_before.st_atime_ns)
+            self.assertEqual(legacy.stat().st_mtime_ns, legacy_before.st_mtime_ns)
+            self.assertEqual(legacy.stat().st_ino, legacy_before.st_ino)
+            self.assertEqual(legacy.read_bytes(), old_bytes)
+
+            # Different clean scope for the ordinary default cold path.
+            local = temp / "mac-cold"
+            scope = local / "Caches/GOW3Metal4/mac-metal4-pso-v1"
+            store = scope / "shader-cache/pso_archive"
             cold = mac_round(local, "cold")
             self.assertEqual(cold, old)
             self.assertEqual(mac_round(local, "warm"), cold)
-            # Benchmark and invalid override must not start a binary cache.
-            self.assertEqual(mac_round(temp / "mac-benchmark", "off", benchmark=True), old)
-            self.assertEqual(mac_round(temp / "mac-invalid", "off", choice="yes"), old)
-            # The old host-only flag cannot enable or disable the new cache.
+            self.assertEqual(mac_round(local, "binary-only", choice="1", manifest_choice="0"), cold)
+            bench = temp / "mac-benchmark"
+            self.assertEqual(mac_round(bench, "off", benchmark=True), old)
+            self.assertFalse((bench / "Caches").exists())
+            self.assertEqual(mac_round(temp / "mac-invalid", "off", choice="yes", manifest_choice=""), old)
             self.assertEqual(mac_round(temp / "mac-legacy-only", "off", benchmark=True, obsolete="1"), old)
-            self.assertEqual(mac_round(local, "warm", choice="1", benchmark=True, obsolete="0"), cold)
+            self.assertEqual(mac_round(local, "binary-only", choice="1", benchmark=True, obsolete="0"), cold)
             archived_before={f.name: f.read_bytes() for f in store.glob("*.mtl4a")}
-            # Explicit removal from a real warm cache performs no archive I/O.
-            self.assertEqual(mac_round(local, "off", choice="0", obsolete="1"), cold)
+            self.assertEqual(mac_round(local, "off", choice="0", manifest_choice="0", obsolete="1"), cold)
             self.assertEqual({f.name: f.read_bytes() for f in store.glob("*.mtl4a")}, archived_before)
             self.assertEqual(len(list(store.glob("*.mtl4a"))), 1)
             self.assertTrue((scope / "integrity/receipts.plist").is_file())

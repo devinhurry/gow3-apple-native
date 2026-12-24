@@ -16,9 +16,9 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 
 // Supply the actual metallib bytes so changing shader code invalidates the
 // device-specific manifest. A nil supplementary library has nil bytes.
-// G3_PSO_ARCHIVE=0 disables or =1 enables binary archives on either host.
-// Unset defaults on for normal Play and off for benchmarks/probes. Each OS
-// retains its own cache directory and local integrity receipts.
+// G3_PSO_ARCHIVE=0/1 controls local Metal binary archives;
+// G3_PSO_MANIFEST=0/1 independently selects startup TSV prewarm.
+// Normal Play records recent descriptors regardless of startup prewarm.
 - (instancetype)initWithDevice:(id<MTLDevice>)device
                      compiler:(id<MTL4Compiler>)compiler
                         guest:(id<MTLLibrary>)guest
@@ -26,7 +26,7 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
                     guestData:(NSData *)guestData
                supplementData:(nullable NSData *)supplementData;
 
-// For tests or a custom local cache location; nil disables disk persistence.
+// For tests or a custom TSV cache location; nil disables disk persistence.
 - (instancetype)initWithDevice:(id<MTLDevice>)device
                      compiler:(id<MTL4Compiler>)compiler
                         guest:(id<MTLLibrary>)guest
