@@ -44,6 +44,7 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 // Call only after a validated pipeline and its resource bindings encoded a draw.
 - (void)rememberAcceptedLiveVariant:(NSData *)record;
 - (BOOL)liveArchiveProducedPipeline:(id<MTLRenderPipelineState>)pipeline;
+- (nullable NSString *)exactLivePipelineKey:(id<MTLRenderPipelineState>)pipeline;
 
 // For tests or a custom TSV cache location; nil disables disk persistence.
 - (instancetype)initWithDevice:(id<MTLDevice>)device

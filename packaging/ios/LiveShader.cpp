@@ -210,6 +210,7 @@ struct G3LiveCache {
     struct Saved { Record bytes; G3LiveRecordView view; };
     std::vector<Saved> saved;
     size_t savedBytes = 0;
+    size_t encodedBytes=0;
     uint32_t serial = 0;
     gcn_profile profile{};
     G3LiveCache() {
@@ -237,7 +238,7 @@ bool g3LiveAddRecord(G3LiveCache *cache,const void *data,size_t size) try {
         ++same;
     }
     if (same>=32 || cache->saved.size()>=G3LiveCacheLimit ||
-        size>(32u<<20)-cache->savedBytes) return false;
+        size>G3LiveRecordMemoryLimit-cache->savedBytes) return false;
     const auto *p=static_cast<const uint8_t *>(data);
     auto bytes=std::make_shared<std::vector<uint8_t>>(p,p+size);
     if (!g3ParseLiveRecord(bytes->data(),size,&view)) return false;
@@ -252,7 +253,9 @@ static Record encodeRecord(const Translation &entry,const gcn_compile_desc &d) t
     std::unique_ptr<void,decltype(&gcn_free)> blob(raw,gcn_free);
     if (status!=GCN_OK || !raw || n<4 || n>G3LiveRecordPartLimit || memcmp(raw,"GCNS",4)) return {};
     const size_t s=entry.source.size();
-    auto out=std::make_shared<std::vector<uint8_t>>(G3LiveRecordHeader+n+s+G3LiveRecordDigest);
+    const size_t bytes=G3LiveRecordHeader+n+s+G3LiveRecordDigest;
+    if (bytes>G3LiveRecordFileLimit) return {};
+    auto out=std::make_shared<std::vector<uint8_t>>(bytes);
     uint8_t *p=out->data();
     auto le32=[&](size_t off,uint32_t v) {
         for (unsigned i=0;i<4;i++) p[off+i]=uint8_t(v>>(8*i));
@@ -422,7 +425,13 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
         gcn_shader_get_info(raw, &info);
         checkSupported(info);
         entry.source = metal(entry);
-        if (cache->recordCaching) entry.record=encodeRecord(entry,d);
+        if (cache->recordCaching && cache->encodedBytes<G3LiveRecordMemoryLimit) {
+            Record r=encodeRecord(entry,d);
+            if (r && r->size()<=G3LiveRecordMemoryLimit-cache->encodedBytes) {
+                cache->encodedBytes+=r->size();
+                entry.record=std::move(r);
+            }
+        }
     }
     if (!entry.restoredFromDisk) bind(entry);
     // Never recycle a token while a pipeline from this screen can still exist.

@@ -10,9 +10,11 @@
 #import <sys/sysctl.h>
 #import <sys/stat.h>
 #import <sys/file.h>
+#import <mach-o/dyld.h>
+#import <mach-o/loader.h>
 #import <unistd.h>
-#import "LiveVariantFiles.h"
 #include "LiveRecord.h"
+#import "LiveVariantFiles.h"
 
 // Descriptions, not game code or compiled binaries. Limit both the local file
 // and the number of records so a bad cache cannot cause unbounded startup work.
@@ -41,6 +43,27 @@ static NSString *g3Digest(NSArray<NSData *> *parts) {
 }
 
 static NSData *g3Text(NSString *text) { return [text dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data]; }
+
+// The paired image and serialization version need not change when the live
+// translation code changes. The loader-verified build identity prevents using
+// an old generated source under the same image after a host/app update.
+static NSData *g3LiveExecutableBuild(void) {
+    const struct mach_header_64 *h=(const struct mach_header_64 *)_dyld_get_image_header(0);
+    if (!h || h->magic!=MH_MAGIC_64 || h->sizeofcmds>(1u<<20) || h->ncmds>4096) return nil;
+    const uint8_t *p=(const uint8_t *)(h+1),*end=p+h->sizeofcmds;
+    for (uint32_t i=0;i<h->ncmds;i++) {
+        struct load_command c;
+        if ((size_t)(end-p)<sizeof(c)) return nil;
+        memcpy(&c,p,sizeof(c));
+        if (c.cmdsize<sizeof(c) || c.cmdsize>(size_t)(end-p)) return nil;
+        if (c.cmd==LC_UUID && c.cmdsize==sizeof(struct uuid_command)) {
+            struct uuid_command u; memcpy(&u,p,sizeof(u));
+            return [NSData dataWithBytes:u.uuid length:sizeof(u.uuid)];
+        }
+        p+=c.cmdsize;
+    }
+    return nil;
+}
 
 static BOOL g3String(id value, NSUInteger maxLength, BOOL identifier) {
     if (![value isKindOfClass:NSString.class]) return NO;
@@ -133,6 +156,7 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
     NSMapTable<id<MTLLibrary>,NSString *> *_liveNames;
     NSMutableSet<NSString *> *_acceptedLiveWrites;
     NSHashTable<id<MTLRenderPipelineState>> *_liveArchiveHits;
+    NSMapTable<id<MTLRenderPipelineState>,NSString *> *_livePipelineKeys;
     NSURL *_manifestURL;
     G3MetalArchive *_archive;
     NSLock *_lock;
@@ -276,7 +300,9 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
     }
     if (_archive && [liveImageDigest isKindOfClass:NSData.class] && liveImageDigest.length==32 && liveFolder.isFileURL) {
         char driver[128]={0}; size_t bytes=sizeof(driver);
-        if (!sysctlbyname("kern.osversion",driver,&bytes,NULL,0) && bytes>=2 && bytes<=sizeof(driver) && !driver[bytes-1]) {
+        NSData *build=g3LiveExecutableBuild();
+        if (build && !sysctlbyname("kern.osversion",driver,&bytes,NULL,0) &&
+            bytes>=2 && bytes<=sizeof(driver) && !driver[bytes-1]) {
 #if TARGET_OS_IOS
             const unsigned sdk=__IPHONE_OS_VERSION_MAX_ALLOWED;
 #else
@@ -284,13 +310,15 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
 #endif
             NSString *abi=[NSString stringWithFormat:@"Metal4-precise-safe-v1/%u/%u/%s",
                 sdk,(unsigned)__apple_build_version__,driver];
-            _liveScope=g3Digest(@[g3Text(@"G3-GNM-validated-live-v1"),g3Text(_identity),g3Text(abi),liveImageDigest]);
+            _liveScope=g3Digest(@[g3Text(@"G3-GNM-validated-live-v2"),g3Text(_identity),g3Text(abi),liveImageDigest,build]);
             _liveFolder=liveFolder;
             _liveBanks=[NSMutableDictionary dictionary];
             _liveNames=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality|NSPointerFunctionsWeakMemory
                                             valueOptions:NSPointerFunctionsStrongMemory];
             _acceptedLiveWrites=[NSMutableSet set];
             _liveArchiveHits=[NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality];
+            _livePipelineKeys=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality
+                                                  valueOptions:NSPointerFunctionsStrongMemory];
             _liveInputs=[self readLiveVariants];
         }
     }
@@ -315,14 +343,16 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
 - (NSDictionary<NSString *,NSData *> *)readLiveVariants {
     NSMutableDictionary *result=[NSMutableDictionary dictionary];
     int fd=g3VariantFolder(_liveFolder,NO);
+    size_t total=0;
     for (NSString *file in g3VariantNames(fd)) {
         if (![file hasPrefix:_liveScope] || result.count>=G3LiveDiskRecords) continue;
         NSData *record=g3VariantRead(fd,file);
         G3LiveRecordView shape;
-        if (!g3ParseLiveRecord(record.bytes,record.length,&shape)) continue;
+        if (record.length>G3LiveRecordMemoryLimit-total ||
+            !g3ParseLiveRecord(record.bytes,record.length,&shape)) continue;
         NSString *name=[self liveName:record];
         if (![[name substringFromIndex:8] isEqual:[file substringWithRange:NSMakeRange(65,64)]]) continue;
-        result[name]=record;
+        result[name]=record; total+=record.length;
     }
     if (fd>=0) close(fd);
     return result;
@@ -378,6 +408,9 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
 }
 - (BOOL)liveArchiveProducedPipeline:(id<MTLRenderPipelineState>)pipeline {
     @synchronized(_liveArchiveHits) { return [_liveArchiveHits containsObject:pipeline]; }
+}
+- (NSString *)exactLivePipelineKey:(id<MTLRenderPipelineState>)pipeline {
+    @synchronized(_liveArchiveHits) { return [_livePipelineKeys objectForKey:pipeline]; }
 }
 
 // Function descriptors with constants or linked functions deliberately take
@@ -799,6 +832,9 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         [_archive finishCapture:epoch success:result!=nil];
         // Archive capture must remain optional even if Metal refuses it.
         if (!result && epoch) result=compile(_compiler,snapshot,compute,&failure);
+    }
+    if (result && runtime) {
+        @synchronized(_liveArchiveHits) { [_livePipelineKeys setObject:cacheKey forKey:result]; }
     }
     [_lock lock];
     if (result) {

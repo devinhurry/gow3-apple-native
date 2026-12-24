@@ -17,7 +17,8 @@ typedef struct {
     const char *source;
     size_t sourceBytes;
 } G3LiveRecordView;
-enum { G3LiveRecordHeader = 64, G3LiveRecordDigest = 32, G3LiveRecordPartLimit = 1 << 20 };
+enum { G3LiveRecordHeader = 64, G3LiveRecordDigest = 32, G3LiveRecordPartLimit = 1 << 18,
+       G3LiveRecordFileLimit = 1 << 18, G3LiveRecordMemoryLimit = 8 << 20 };
 static inline uint32_t g3LiveLE32(const uint8_t *p) {
     return p[0] | ((uint32_t)p[1]<<8) | ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
 }
@@ -25,7 +26,7 @@ static inline bool g3ParseLiveRecord(const void *data,size_t size,G3LiveRecordVi
     const uint8_t *p=(const uint8_t *)data;
     if (!out) return false;
     memset(out,0,sizeof(*out));
-    if (!p || size<G3LiveRecordHeader+G3LiveRecordDigest ||
+    if (!p || size<G3LiveRecordHeader+G3LiveRecordDigest || size>G3LiveRecordFileLimit ||
         memcmp(p,"G3LREC01",8)) return false;
     uint64_t program=g3LiveLE32(p+8)|((uint64_t)g3LiveLE32(p+12)<<32);
     uint32_t stage=g3LiveLE32(p+16), n=g3LiveLE32(p+20), b=g3LiveLE32(p+24), s=g3LiveLE32(p+28);

@@ -9,7 +9,7 @@
 #import <sys/file.h>
 #import <unistd.h>
 
-enum { G3LiveDiskRecords=96, G3LiveDiskFile=768*1024, G3LiveDiskScan=1024 };
+enum { G3LiveDiskRecords=96, G3LiveDiskFile=G3LiveRecordFileLimit, G3LiveDiskScan=1024 };
 static BOOL g3LiveHex(NSString *s) {
     if (![s isKindOfClass:NSString.class] || s.length!=64) return NO;
     return [s rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:

@@ -1233,9 +1233,10 @@ retryPipeline:
         used[i]->psoRecordAccepted=YES;
         [_pipelineCache rememberAcceptedLiveVariant:used[i]->psoRecord];
         if (getenv("G3_LIVE_PSO_TRACE"))
-            g3RenderLog("live-variant-draw stage=%s program=%016llx entry=%s restored=%u archive_hit=%u",
+            g3RenderLog("live-variant-draw stage=%s program=%016llx entry=%s restored=%u archive_hit=%u pso=%s",
                         i ? "ps" : "vs",i ? draw->ps : draw->vs,used[i]->psoEntry.UTF8String,
-                        used[i]->psoRestored,[_pipelineCache liveArchiveProducedPipeline:pipeline]);
+                        used[i]->psoRestored,[_pipelineCache liveArchiveProducedPipeline:pipeline],
+                        ([_pipelineCache exactLivePipelineKey:pipeline] ?: @"direct").UTF8String);
     }
 #endif
     if (color && slot<16) {
