@@ -13,6 +13,7 @@
 #endif
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#include "MobileGameAlert.h"
 #include "RenderDiagnostic.h"
 #import "MobileEnv.h"
 #include "MobilePlayDefaults.h"
@@ -423,6 +424,12 @@ static void logStage(NSString *stage, NSString *detail) {
     });
 }
 
+- (void)reportGameStop:(const G3BootReport *)report {
+    // Log the typed reason and shader/binding context before queuing UIKit.
+    G3MobileGameAlert alert=g3_mobile_log_game_alert(report->missing,report->error,false);
+    [self error:[NSString stringWithFormat:@"阶段：游戏运行\n原因：%s%s",alert.reason,alert.shader] retry:NO];
+}
+
 - (void)load:(NSURL *)rom shaders:(NSURL *)shaders {
     NSString *bundle = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Game"];
     NSDictionary *pins = _pins;
@@ -535,25 +542,26 @@ static void logStage(NSString *stage, NSString *detail) {
                   result,report.entry!=0,report.error[0]!=0,report.missing[0]!=0,
                   report.modules,report.functions,report.draws,report.flips);
     g3_mobile_log_flush();
-    char shaderReport[512]; g3_render_shader_report(shaderReport,sizeof(shaderReport));
-    const char *known=g3_mobile_known_stop(report.missing);
-    if(!strcmp(known,"unclassified")) known=g3_mobile_known_stop(report.error);
-    NSString *stopDetail=[NSString stringWithFormat:@"阶段：游戏运行\n原因：%s%s",known,shaderReport];
     if (result < 0 || report.modules != 2 || report.functions != [pins[@"functions"] unsignedLongLongValue]) {
-        [self error:report.error[0] ? stopDetail : @"游戏模块或函数表未通过校验" retry:NO];
+        if (report.error[0]) [self reportGameStop:&report];
+        else {
+            g3_mobile_log("game-alert stage=game-validation reason=module-or-function-count-mismatch recoverable=0");
+            g3_mobile_log_flush();
+            [self error:@"游戏模块或函数表未通过校验" retry:NO];
+        }
         return;
     }
     NSString *pending = [NSString stringWithUTF8String:report.missing];
 #ifdef GOW3_IOS_PLAY
     self->_screen.frameAvailable = nil;
-    [self error:stopDetail retry:NO];
+    [self reportGameStop:&report];
 #else
     NSString *summary = [NSString stringWithFormat:@"ARM64　%llu 个模块 · %llu 个函数",report.modules,report.functions];
     if ([pending isEqualToString:@"GNM multiple render targets"]) pending = @"多颜色目标绘制（MRT）";
     if ([pending isEqualToString:@"GNM post-processing"]) pending = @"GNM 后处理";
     if ([pending isEqualToString:@"GNM RG16F reduction"]) pending = @"RG16F 降采样";
     if (preview && !report.preview_complete) {
-        [self error:stopDetail retry:NO];
+        [self reportGameStop:&report];
         return;
     }
     NSString *status = report.video_open ? @"Metal 4 启动测试" : @"游戏模块已加载";
