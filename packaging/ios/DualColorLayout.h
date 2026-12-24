@@ -7,7 +7,9 @@
 // permits only the verified single padding case, not arbitrary pitches.
 static inline size_t g3DualColorBytes(unsigned w,unsigned h,unsigned pitch,bool local540) {
     if(!w || !h || w>4096 || h>4096) return 0;
-    if(pitch!=w && !(local540 && w==960 && h==540 && pitch==1024)) return 0;
-    if(local540 && w==960 && h==540 && pitch!=1024) return 0;
-    return (size_t)pitch*((h+63u)&~63u)*8u;
+    enum { MacroWidth=128, MacroHeight=64, BytesPerPixel2x=8 };
+    const bool padded=local540 && w==960 && h==540;
+    const unsigned expectedPitch=padded ? (w+MacroWidth-1)&~(MacroWidth-1) : w;
+    if(pitch!=expectedPitch) return 0;
+    return (size_t)pitch*((h+MacroHeight-1)&~(MacroHeight-1))*BytesPerPixel2x;
 }
