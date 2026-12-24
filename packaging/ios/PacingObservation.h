@@ -8,13 +8,15 @@
 // Observational only. Screen's dedicated diagnostic lock covers each call.
 // A picture is one completed ring copy; a source is one original rendered
 // guest-slot generation. Neither implies pixel differences.
-enum { G3PaceSources=512, G3PaceInstants=128, G3PaceWindow=300 };
+enum { G3PaceSources=512, G3PaceInstants=128, G3PaceWindow=300, G3PaceDeltaMax=768 };
 typedef struct { uint64_t picture, source; } G3PacePicture;
 typedef struct {
     uint64_t copies, attributedCopies, generated, cap, offered, unavailable, submits, callbacks;
     uint64_t confirmed, zeroTime, duplicateTime, newPicture, repeatPicture, unknownPicture;
     uint64_t newSource, repeatSource, unknownSource;
-    double first, last;
+    double first, last, actualTimes[G3PaceDeltaMax];
+    unsigned actualCount;
+    bool actualOverflow;
 } G3PaceWindowStats;
 typedef struct {
     uint64_t scene, render;
@@ -84,6 +86,24 @@ static inline bool g3PaceCopy(G3PaceObservation *p,uint64_t scene,uint64_t pictu
     return g3PaceTake(p,summary);
 }
 
+static inline bool g3PaceActualIntervals(G3PaceWindowStats *w,double *p95,double *max) {
+    const unsigned n=w->actualCount;
+    if (n<2 || w->actualOverflow) return false;
+    double deltas[G3PaceDeltaMax-1];
+    unsigned count=0;
+    for (unsigned i=1;i<n;++i) {
+        double d=w->actualTimes[i]-w->actualTimes[i-1];
+        if (!(d>0)) continue;
+        unsigned j=count++;
+        while (j && deltas[j-1]>d) { deltas[j]=deltas[j-1]; --j; }
+        deltas[j]=d;
+    }
+    if (!count) return false;
+    *p95=deltas[(95*count+99)/100-1]*1000;
+    *max=deltas[count-1]*1000;
+    return true;
+}
+
 static inline void g3PacePresented(G3PaceObservation *p,uint64_t scene,uint64_t picture,double when) {
     if (!g3PaceScene(p,scene)) return;
     ++p->window.callbacks;
@@ -94,6 +114,13 @@ static inline void g3PacePresented(G3PaceObservation *p,uint64_t scene,uint64_t 
     if (!p->window.first || when<p->window.first) p->window.first=when;
     if (when>p->window.last) p->window.last=when;
     ++p->window.confirmed;
+    if (p->window.actualCount<G3PaceDeltaMax) {
+        unsigned i=p->window.actualCount++;
+        while (i && p->window.actualTimes[i-1]>when) {
+            p->window.actualTimes[i]=p->window.actualTimes[i-1]; --i;
+        }
+        p->window.actualTimes[i]=when;
+    } else p->window.actualOverflow=true;
     const G3PacePicture item=p->pictures[picture%G3PaceSources];
     if (!picture || item.picture!=picture) {
         ++p->window.unknownPicture;
