@@ -28,6 +28,15 @@ class MobileRunLog(unittest.TestCase):
         self.assertNotIn("g3_mobile_log_flush(", handler)
         self.assertNotIn("g3_mobile_log(", handler)
 
+    def test_app_logs_the_classified_game_report_before_presenting_it(self):
+        app = (TESTS.parent / "packaging/ios/App.m").read_text()
+        callback = app.split("- (void)reportGameStop:", 1)[1].split("\n}", 1)[0]
+        self.assertLess(callback.index("g3_mobile_log_game_alert("), callback.index("[self error:"))
+        self.assertIn("alert.reason,alert.shader", callback)
+        self.assertEqual(app.count("g3_mobile_log_game_alert("), 1)
+        panel = (TESTS.parent / "packaging/ios/ErrorPanel.h").read_text()
+        self.assertNotIn("g3_mobile_log_game_alert(", panel)
+
     def test_console_order_privacy_hang_fatal_and_rotation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -69,10 +78,44 @@ class MobileRunLog(unittest.TestCase):
                     self.assertEqual(previous.read_text(), first)
                 finally:
                     blocked.terminate()
+            with subprocess.Popen([binary, docs, "indexed-alert"]) as blocked:
+                try:
+                    expiry = time.monotonic() + 3
+                    alert = "game-alert stage=game-runtime reason=Metal 4 indexed triangles recoverable=0"
+                    expected = [
+                        alert,
+                        "fragment: 3ea8243dc299f63d (layout-rejected)",
+                        "indexed-bind: variant=0 op=texture-type binding=4 expected=3 actual=2",
+                        "location=Geometry.inc:404 stage=fragment vs=3ea8243d8634f5c0 ps=3ea8243dc299f63d",
+                    ]
+                    while time.monotonic() < expiry:
+                        alert_log = active.read_text()
+                        rows = [line for line in alert_log.splitlines() if "game-alert " in line]
+                        if rows:
+                            break
+                        time.sleep(0.01)
+                    self.assertEqual(len(rows), 1, alert_log)
+                    self.assertIsNone(blocked.poll())
+                    for part in expected:
+                        self.assertIn(part, rows[0])
+                    self.assertLess(alert_log.index("guest-stop reason=Metal 4 indexed triangles"),
+                                    alert_log.index(alert))
+                    self.assertNotIn("/private/", alert_log)
+                finally:
+                    blocked.terminate()
+            unknown = subprocess.run([binary, docs, "unknown-alert"], capture_output=True, timeout=10)
+            self.assertEqual(unknown.returncode, 0, unknown.stderr)
+            unknown_log = active.read_text()
+            self.assertIn("game-alert stage=game-runtime reason=Metal 4 fullscreen pass recoverable=1", unknown_log)
+            self.assertIn("layout-rejected; reflection-layout-rejected", unknown_log)
+            self.assertIn("fragment: 00000000000000ff (unclassified)", unknown_log)
+            self.assertIn("game-alert stage=game-runtime reason=unclassified recoverable=0", unknown_log)
+            self.assertNotIn("/private/", unknown_log)
+            self.assertEqual(previous.read_text(), alert_log)
             failed = subprocess.run([binary, docs, "fatal"], capture_output=True, timeout=10)
             self.assertEqual(failed.returncode, -signal.SIGABRT, failed.stderr)
             last = active.read_text()
-            self.assertEqual(previous.read_text(), live)
+            self.assertEqual(previous.read_text(), unknown_log)
             self.assertIn("guest-debug-exception code=0x5", last)
             self.assertIn("gnm-worker-stop reason=GNM SET_PREDICATION", last)
             self.assertIn("host-fatal fixture", last)

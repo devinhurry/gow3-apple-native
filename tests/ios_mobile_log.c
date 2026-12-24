@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "MobileLog.h"
+#include "MobileGameAlert.h"
 #include "RenderDiagnostic.h"
 #include <assert.h>
 #include <stdio.h>
@@ -29,6 +30,30 @@ int main(int argc,char **argv) {
     assert(!strcmp(bindReport,"\nfragment: 3ea8243dc299f63d (layout-rejected)"
            "\nindexed-bind: variant=0 op=texture-type binding=4 expected=3 actual=2 location=Geometry.inc:404"
            "\nstage=fragment vs=3ea8243d8634f5c0 ps=3ea8243dc299f63d"));
+    if (!strcmp(argv[2],"indexed-alert")) {
+        assert(g3_mobile_log_capture_stdio());
+        // Same API as App.m::reportGameStop: no UI or copy action needed.
+        assert(!setenv("G3_METAL_STATS","0",1));
+        g3_mobile_log_guest_stop("Metal 4 indexed triangles");
+        G3MobileGameAlert alert=g3_mobile_log_game_alert("Metal 4 indexed triangles",
+                                                       "/private/game/save",false);
+        assert(!strcmp(alert.reason,"Metal 4 indexed triangles"));
+        assert(!strcmp(alert.shader,bindReport));
+        // The parent verifies the persisted entry before this process exits.
+        for (;;) pause();
+    }
+    if (!strcmp(argv[2],"unknown-alert")) {
+        g3_render_shader_reset();
+        g3_render_shader_failure(false,42,"layout-rejected","reflection-layout-rejected");
+        g3_render_shader_failure(true,255,"private/path","private/user");
+        G3MobileGameAlert alert=g3_mobile_log_game_alert("/private/missing","Metal 4 fullscreen pass",true);
+        assert(!strcmp(alert.reason,"Metal 4 fullscreen pass"));
+        assert(strstr(alert.shader,"reflection-layout-rejected"));
+        g3_render_shader_reset();
+        alert=g3_mobile_log_game_alert("/private/missing","/private/secret",false);
+        assert(!strcmp(alert.reason,"unclassified") && !alert.shader[0]);
+        return 0;
+    }
     g3_render_shader_reset();
     g3_render_shader_report(bindReport,sizeof(bindReport)); assert(!bindReport[0]);
     if (!strcmp(argv[2],"startup")) {

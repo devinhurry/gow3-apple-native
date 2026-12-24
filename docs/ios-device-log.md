@@ -32,8 +32,13 @@ Host C stdout/stderr and old levelled records share one timestamped file.
 The first line notes if stdio capture could not initialize and structured
 logging remains available. NSError/unstructured Objective-C console
 strings stay out of the file; the relevant sites separately write
-stable codes and counters. Recognized stdio categories have a per-session
-rate cap in addition to file rotation.
+stable codes and counters. A game-stop alert also writes one `game-alert`
+line before UIKit presents it, even with diagnostics off and without Copy
+or Share. It contains the known stop reason, recoverability, and the same
+classified shader stage, program, and indexed binding details as the alert
+(e.g. `Metal 4 indexed triangles`). Unknown raw error text is not written.
+Recognized stdio categories have a per-session rate cap in addition to file
+rotation.
 
 Complete lines are written synchronously to the file before returning,
 so a later blocked thread or abrupt app stop does not depend on flushing
