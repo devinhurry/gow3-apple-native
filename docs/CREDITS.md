@@ -11,8 +11,14 @@ fingerprint follows `base_fingerprint` in the BOTW MacNativeGames adapter
 at TouchNX revision `7a7a638119faf8137c1940c9ae1acaf6d056c056`. GOW3
 uses relative graphics paths for nested catalogs.
 
-The CUSA01740 offline shader audit adapts WAD technique vectors, linked
-header parsing and texture semantic table reading from
+The offline builder follows the static map and separate Metal content cache
+in nxnative `ae275e9e`, `dm/gfx/tools/dmsh_build.py` and
+`dm/gfx/tools/dmsh_mtlcache.py`. Switch program keys and executables are
+not used. The Play package carries PS4 identities and GCN specializations.
+
+The CUSA01740 offline shader tools adapt WAD technique vectors, linked
+headers, texture semantics, model and material links, vertex stream selection,
+pixel interpolants and render target candidates from
 [KaueSantosOFC/OlympusPort](https://github.com/KaueSantosOFC/OlympusPort)
 revision `e172f79`, `tools/aot/contrato.cpp` and `tools/aot/aot_main.cpp`
 (GPL-2.0-or-later). Its authors credit
@@ -23,7 +29,9 @@ GNM program IDs and validates the local CUSA01740 executable separately.
 Both Play targets use the GCN recompiler from
 [manjarqo/ps4-native-mac](https://github.com/manjarqo/ps4-native-mac/tree/40062a1a9fb4dfa06d14e2a4447f8800ec963181/3rdparty/gcn-recompiler).
 The draw adapter follows the register decoding, specialization and binding
-logic in `ps4_gnm_draw.mm` and `ps4_gnm_shader_cache.h` at that revision.
+logic in `ps4_gnm_draw.mm` and `ps4_gnm_shader_cache.{h,mm}` at that revision.
+The offline and first-use paths share the upstream recompiler's serialization,
+restoration and specialization checks, including `src/api/gcn_shader_cache.cpp`.
 [Khronos SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross/tree/aa217aeb6c9f0ace7a0ab233b28807edf45eb165)
 generates MSL. Play packages include the dependency license texts.
 

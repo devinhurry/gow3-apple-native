@@ -4,10 +4,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+enum {
+    G3StageTextureLimit = 16,
+    // Twelve four-word buffers, sixteen eight-word images and sixteen
+    // four-word samplers can all be present in the same stage.
+    G3LiveDescriptorWords = 12 * 4 + G3StageTextureLimit * (8 + 4),
+};
+
 // Live and packaged programs feed the same argument-table encoder. Descriptors
 // belong to one synchronous replay call and are never retained in the cache.
 typedef struct {
-    uint32_t descriptors[192];
+    uint32_t descriptors[G3LiveDescriptorWords];
     bool mapped, nativePS, textureMismatch, clipDisabled;
     uint32_t viewport[4];
     uint32_t attributes[12][4];
@@ -16,7 +23,7 @@ typedef struct {
     // Scratch storage is separate per stage and consumed in this draw.
     const uint32_t *flat, *clipPlanes;
     unsigned flatSlots, flatWords, planeSlots;
-    unsigned bufferAt[12], imageAt[12], samplerAt[12];
+    unsigned bufferAt[12], imageAt[G3StageTextureLimit], samplerAt[G3StageTextureLimit];
 } G3Stage;
 
 // ps4_gnm_draw.mm BindResources. The translated loads account for
@@ -43,10 +50,17 @@ typedef struct {
     uint32_t token;
     const char *source; // valid until the next call on this serial worker
     bool translated;
+    const void *library; // borrowed for this call, like source
+    size_t librarySize;
+    void *entry;
+    uint64_t program;
+    unsigned slot; // bounded by G3LiveCacheLimit, reused only on LRU eviction
 } G3LiveResult;
 
 G3LiveCache *g3LiveCreate(void);
 void g3LiveDestroy(G3LiveCache *);
+bool g3LivePrebake(G3LiveCache *, int fd, uint64_t fileOffset, uint64_t size);
+const char *g3LiveFallbackSource(G3LiveResult result);
 bool g3LiveResolve(G3LiveCache *,G3LiveMode mode,bool vertex,uint64_t id,const uint32_t context[1024],
                    const uint32_t shader[1024],G3LiveRead read,void *opaque,G3Stage *stage,
                    G3LiveResult *result,char *error,size_t capacity);

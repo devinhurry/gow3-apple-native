@@ -7,6 +7,8 @@ G3V1 retains its class and component selectors so a live draw must match it.
 No captured register state or actual guest memory is used.
 """
 import hashlib
+from functools import lru_cache
+import json
 from pathlib import Path
 import re
 import shutil
@@ -236,3 +238,156 @@ def translate(compiler: Path, job: dict, destination: Path) -> tuple[bytes, byte
         raise ValueError("Compiler did not emit a vertex program")
     describe("g3_" + ident + "_0", "vertex", layout, fetch)
     return program, layout, fetch
+
+
+@lru_cache(maxsize=2)
+def _prebake_formats(eboot, semantics_json):
+    # The executable is immutable bytes and the JSON is a value snapshot, so
+    # a changed semantic dictionary cannot reuse an earlier validation. Both
+    # inputs are normally shared by every job in a batch.
+    return _formats(eboot, json.loads(semantics_json))
+
+
+def _prebake_inputs(header, usage):
+    """Validate a seed for one *checked-at-draw-time* GCN specialization.
+
+    User-data types 0 and 2 describe four-word buffer descriptors. Their
+    current contents are unavailable offline; the host chooses the concrete
+    type/slot candidates from OlympusPort's ApplyContract. Type 0 with the
+    image flag and other usages are left to first-use translation. No seed
+    asserts the shape of a particular live buffer.
+    """
+    fetch_usage = [row for row in usage if row[0] in (0x12, 0x17)]
+    fetch_reg, table_reg, attrs, code = _fetch(header, fetch_usage)
+    extensions = [row for row in usage if row[0] == 0x1b]
+    if len(extensions) > 1:
+        raise ValueError("Ambiguous extended user-data pointer")
+    extension = _SENTINEL
+    occupied = set()
+    if attrs:
+        occupied.update((fetch_reg, fetch_reg + 1, table_reg, table_reg + 1))
+    if extensions:
+        _, _, extension, flags = extensions[0]
+        if flags or extension > 14 or {extension, extension + 1} & occupied:
+            raise ValueError("Unsupported extended user-data pointer")
+        occupied.update((extension, extension + 1))
+    resources, extended_words = [], set()
+    for kind, slot, reg, flags in usage:
+        if kind in (0x12, 0x17, 0x1b):
+            continue
+        if kind not in (0, 2) or flags:
+            raise ValueError("Unsupported vertex resource usage")
+        if reg < 16:
+            words = set(range(reg, reg + 4))
+            if reg + 4 > 16 or occupied & words:
+                raise ValueError("Overlapping vertex user data")
+            occupied.update(words)
+        else:
+            offset = reg - 16
+            words = set(range(offset, offset + 4))
+            if extension == _SENTINEL or offset + 4 > 256 or extended_words & words:
+                raise ValueError("Invalid extended vertex user data")
+            extended_words.update(words)
+        resources.append((reg, kind, slot))
+    return fetch_reg, table_reg, attrs, code, extension, resources
+
+
+def _prebake_vertex_words(technique, formats, mode):
+    """Full, unskinned and mesh-linked forms of the WAD technique's streams.
+
+    OlympusPort contrato.cpp VertexJob / rigid variant replaces source 8
+    (blend weights) and source 10 (indices) by the engine's null V#. Both
+    forms are candidates only, and require the complete GCN draw-time check.
+    """
+    words = _vertex_words(technique, formats)
+    if isinstance(mode, tuple):
+        declared = {slot for slot, _, _ in technique["vertices"]}
+        if (any(type(slot) is not int or slot not in declared for slot in mode) or
+                tuple(sorted(set(mode))) != mode):
+            raise ValueError("Invalid mesh vertex slots")
+        for slot in declared.difference(mode):
+            words[slot] = _NULL_WORD
+    elif mode == "rigid":
+        original = words.copy()
+        for slot, source, _ in technique["vertices"]:
+            if source in (8, 10):
+                words[slot] = _NULL_WORD
+        if words == original:
+            raise ValueError("No distinct rigid vertex specialization")
+    elif mode != "full":
+        raise ValueError("Unsupported vertex specialization mode")
+    return words
+
+
+def prebake(compiler: Path, job: dict, destination: Path) -> bytes:
+    """Serialize one concrete GCN VS specialization for checked runtime reuse.
+
+    Inputs have the same provenance requirements as :func:`translate`. The
+    caller must retain the verified code identity alongside the returned bytes:
+    GCN serialization does not itself contain the original program. A runtime
+    must compare the actual code and call gcn_shader_is_compatible before use.
+    Seeded resource descriptors and vertex formats are one candidate only;
+    mismatches must use another candidate or normal first-use compilation.
+    """
+    if not isinstance(job, dict) or not re.fullmatch(r"[0-9a-f]{16}", str(job.get("id", ""))):
+        raise ValueError("Expected a 16-digit lower-case shader id")
+    ident = job["id"]
+    if ident == "0000000000000000" or job.get("stage") != "vertex":
+        raise ValueError("Expected a nonzero vertex shader id")
+    technique = job.get("technique")
+    if not isinstance(technique, dict) or technique.get("vertex") != ident:
+        raise ValueError("Technique does not name this vertex shader")
+    header, pixel, code = (job.get(x) for x in ("vs_header", "ps_header", "code"))
+    usage = _header(header, True)
+    _header(pixel, False)
+    if (not isinstance(code, bytes) or not 8 <= len(code) <= 65536 or len(code) % 4 or
+            struct.unpack_from("<I", code)[0] != 0xbeeb03ff or
+            (struct.unpack_from("<I", code, 4)[0] + 1) * 8 < len(code) or
+            b"\x00\x00\x81\xbf" not in code):
+        raise ValueError("Invalid or incomplete vertex bytecode")
+    for field, data in (("code_sha256", code), ("abi_sha256", header[16:])):
+        expected = job.get(field)
+        if (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected) or
+                hashlib.sha256(data).hexdigest() != expected):
+            raise ValueError("Shader bytes disagree with required " + field)
+    fetch_reg, table_reg, attrs, fetch_code, extension, resources = _prebake_inputs(header, usage)
+    eboot, semantics = job.get("eboot"), job.get("semantics")
+    if not isinstance(eboot, bytes) or not isinstance(semantics, dict):
+        raise ValueError("Expected original executable bytes and the static semantics table")
+    try:
+        semantics_json = json.dumps(semantics, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError):
+        raise ValueError("Invalid static semantics table") from None
+    if json.loads(semantics_json) != semantics:
+        raise ValueError("Invalid static semantics table")
+    formats = _prebake_formats(eboot, semantics_json)
+    words = _prebake_vertex_words(technique, formats, job.get("vertex_mode", "full"))
+    destination = Path(destination)
+    if not destination.is_dir() or any(destination.iterdir()):
+        raise ValueError("Destination must be an empty existing directory")
+    compiler = Path(compiler).resolve(strict=True)
+    rsrc1, rsrc2 = struct.unpack_from("<II", header, 16)
+    params = struct.pack("<4sIQ8I16I", b"G3SB", 2, int(ident, 16), rsrc1, rsrc2,
+                         fetch_reg, table_reg, len(attrs), len(fetch_code), extension,
+                         len(resources), *words)
+    params += struct.pack("<" + "I" * len(resources),
+                          *(reg | kind << 8 | slot << 16 for reg, kind, slot in resources))
+    params += struct.pack("<" + "I" * len(fetch_code), *fetch_code)
+    (destination / "job.bin").write_bytes(params)
+    (destination / "code.bin").write_bytes(code)
+    output = destination / "shader.gcn"
+    try:
+        result = subprocess.run([str(compiler), "--prebake", str((destination / "job.bin").resolve()),
+                                 str((destination / "code.bin").resolve()), str(output.resolve())],
+                                capture_output=True, text=True, cwd=destination, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError("Vertex prebake could not complete: " + str(exc)) from exc
+    if result.returncode:
+        raise ValueError("Vertex prebake failed: " + result.stderr.strip()[-1200:])
+    try:
+        serialized = output.read_bytes()
+    except OSError as exc:
+        raise ValueError("Vertex prebake produced no shader") from exc
+    if not serialized or len(serialized) > 8 * 1024 * 1024:
+        raise ValueError("Vertex prebake produced invalid shader length")
+    return serialized

@@ -40,6 +40,9 @@ def verify_app(ipa, gpu, profile, expected, checks, *, bundle_suffix=None):
         if pin(gpu) != expected["shaders"]:
             raise ValueError("shaders.img index or size differs from Pair.plist")
         packed = read_native(None, gpu, expected)
+        import prebake_index
+        if span := graphics.get(prebake_index.MEMBER):
+            prebake_index.inspect(gpu, span.offset, span.size)
         libraries["mobile.metallib"] = plistlib.loads(packed)["library"]
     for name, data in libraries.items():
         binary = checks / name

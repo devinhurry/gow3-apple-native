@@ -312,6 +312,8 @@ def _inspect(blob, with_bindings):
         return name, _reflect(ir, name, stage, with_bindings)
 
     # metal-opt processes independent modules concurrently and no device is used.
+    if len(entries) == 1:
+        return dict([disassemble(entries[0])])
     workers = min(8, os.cpu_count() or 1, len(entries))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return dict(pool.map(disassemble, entries))

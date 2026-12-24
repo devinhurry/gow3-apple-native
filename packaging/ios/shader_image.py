@@ -12,7 +12,8 @@ import tempfile
 
 NATIVE = "graphics/native.plist"
 FINGERPRINT = "graphics/fingerprint.txt"
-LIMIT = 512 << 20
+NATIVE_LIMIT = 512 << 20
+LIMIT = 8 << 30  # Includes the seekable specialization bank. Never read it into a plist.
 COMPATIBILITY = dict(title="CUSA01740", target="iphoneos", minimum_os="26.0",
                      metal="4.0", format="gow3-play-1")
 
@@ -66,7 +67,7 @@ def _inspect(touchnx, image):
     entries = resources(touchnx).dm_entries(image)
     if NATIVE not in entries or FINGERPRINT not in entries:
         raise ValueError("Use the combined Play shaders.img with graphics/native.plist and fingerprint.txt")
-    if not 0 < entries[NATIVE].size <= LIMIT or entries[FINGERPRINT].size != 65:
+    if not 0 < entries[NATIVE].size <= NATIVE_LIMIT or entries[FINGERPRINT].size != 65:
         raise ValueError("Invalid shaders.img supplement or fingerprint size")
     shader_id, number = identities(entries)
     if b"".join(entries[FINGERPRINT].chunks()) != (number + "\n").encode("ascii"):
@@ -91,11 +92,11 @@ def read_native(touchnx, image, pins):
     return raw
 
 
-def pack(touchnx, base, native, output):
+def pack(touchnx, base, native, output, *, prebake=None):
     """Stream the original spans and the compiler output through TouchNX's packer."""
-    if output.resolve() in (base.resolve(), native.resolve()) or output.is_symlink():
+    if output.is_symlink() or any(output.resolve() == p.resolve() for p in (base, native, prebake) if p):
         raise ValueError("Keep the source shader image and compiler output separate from the release")
-    if not (0 < base.stat().st_size <= LIMIT and 0 < native.stat().st_size <= LIMIT):
+    if not 0 < base.stat().st_size <= LIMIT or (native and not 0 < native.stat().st_size <= NATIVE_LIMIT):
         raise ValueError("Invalid shader input size")
     rf = resources(touchnx)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -110,7 +111,14 @@ def pack(touchnx, base, native, output):
         for required in ("guest.metallib", "display.metallib", "guest.json", "AssetIndex/programs.tsv"):
             if "graphics/"+required not in entries:
                 raise ValueError("Missing base graphics payload: " + required)
-        entries[NATIVE] = rf.Span(native)
+        if native is not None:
+            entries[NATIVE] = rf.Span(native)
+        elif NATIVE not in entries or prebake is None:
+            raise ValueError("A new prebake bank needs an existing combined image or --native")
+        if prebake is not None:
+            from prebake_index import MEMBER, inspect
+            inspect(prebake)
+            entries[MEMBER] = rf.Span(prebake)
         shader_id, number = identities(entries)
         stamp = stage / "fingerprint.txt"
         stamp.write_bytes((number + "\n").encode("ascii"))
@@ -130,12 +138,13 @@ def main():
     parser.add_argument("--touchnx", type=Path, required=True)
     parser.add_argument("--image", type=Path, required=True, help="Base image or combined image to inspect")
     parser.add_argument("--native", type=Path, help="iPhoneOS metal/native.plist from the Play compiler")
+    parser.add_argument("--prebake", type=Path, help="Checked prebake_shaders.py output")
     parser.add_argument("--out", type=Path, help="New shaders.img file")
     args = parser.parse_args()
-    if bool(args.native) != bool(args.out):
-        parser.error("Provide both --native and --out to pack, or neither to inspect")
-    if args.native:
-        pins = pack(args.touchnx, args.image, args.native, args.out)
+    if bool(args.native or args.prebake) != bool(args.out):
+        parser.error("Use --out with --native and/or --prebake, or omit all three to inspect")
+    if args.out:
+        pins = pack(args.touchnx, args.image, args.native, args.out, prebake=args.prebake)
     else:
         pins = image_pins(args.touchnx, args.image)
     print(json.dumps(dict(number=pins["seed_fingerprint"][:6], seed_fingerprint=pins["seed_fingerprint"],

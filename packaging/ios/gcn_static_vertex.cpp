@@ -2,11 +2,13 @@
 // Offline-only adapter for ps4-native-mac's GCN recompiler.  All addresses in
 // the reader are synthetic: no guest memory or runtime capture is consulted.
 #include <gcn_recompiler.h>
+#include "LiveShader.h"
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -33,9 +35,12 @@ static uint32_t word(const std::vector<uint8_t> &b, size_t at) {
 }
 
 struct Memory {
-    static constexpr uint64_t fetch = 0x1000000, vertices = 0x2000000;
+    static constexpr uint64_t fetch = 0x1000000, vertices = 0x2000000,
+                              extended = 0x3000000, buffer = 0x4000000;
     std::array<uint8_t, 4096> code{};
     std::array<uint32_t, 128> table{};
+    std::array<uint32_t, 256> ext{};
+    bool strict = false, missed = false;
 };
 
 static bool readGuest(void *context, uint64_t address, void *out, uint64_t size) {
@@ -45,11 +50,179 @@ static bool readGuest(void *context, uint64_t address, void *out, uint64_t size)
         std::memcpy(out, static_cast<const uint8_t *>(src) + (address - base), size);
         return true;
     };
-    return copy(Memory::fetch, m.code.data(), m.code.size()) ||
-           copy(Memory::vertices, m.table.data(), sizeof(m.table));
+    bool ok = copy(Memory::fetch, m.code.data(), m.code.size()) ||
+              copy(Memory::vertices, m.table.data(), sizeof(m.table)) ||
+              (m.strict && copy(Memory::extended, m.ext.data(), sizeof(m.ext)));
+    if (!ok && m.strict) m.missed = true;
+    return ok;
+}
+
+// This mode creates a single candidate, not a claim about a live draw. Its
+// serialized upstream specialization retains all resource and runtime-state
+// assumptions for gcn_shader_is_compatible. The caller must separately bind
+// the blob to exact original code and validate both before selecting it.
+static int prebake(const char *jobPath, const char *codePath, const char *outputPath) {
+    const auto job = read(jobPath, 4096), input = read(codePath, 65536);
+    need(job.size() >= 112 && !std::memcmp(job.data(), "G3SB", 4) && word(job, 4) == 2,
+         "bad prebake job header");
+    uint64_t id;
+    std::memcpy(&id, job.data() + 8, sizeof(id));
+    const uint32_t rsrc1 = word(job, 16), rsrc2 = word(job, 20);
+    const uint32_t fetchReg = word(job, 24), tableReg = word(job, 28);
+    const uint32_t count = word(job, 32), fetchWords = word(job, 36);
+    const uint32_t extReg = word(job, 40), resources = word(job, 44);
+    need(id && input.size() >= 8 && input.size() % 4 == 0 && count <= 12 &&
+         fetchWords <= 256 && resources <= 64 &&
+         job.size() == 112 + (resources + fetchWords) * 4, "bad prebake job sizes");
+    need((count && fetchReg <= 14 && tableReg == 2 && fetchWords) ||
+         (!count && fetchReg == 255 && tableReg == 255 && !fetchWords), "bad fetch pointers");
+    need(extReg == 255 || extReg <= 14, "bad extended user-data pointer");
+
+    Memory memory{};
+    memory.strict = true;
+    for (unsigned i = 0; i < 16; ++i) {
+        memory.table[4*i] = 0x20000;
+        memory.table[4*i+1] = 16u << 16;
+        memory.table[4*i+2] = 65536;
+        memory.table[4*i+3] = word(job, 48 + 4*i);
+    }
+    std::memcpy(memory.code.data(), job.data() + 112 + 4*resources, fetchWords*4);
+    std::vector<uint32_t> code(input.size()/4), regs(0xd000);
+    std::memcpy(code.data(), input.data(), input.size());
+    regs[0x2c4a] = rsrc1;
+    regs[0x2c4b] = rsrc2;
+    gcn_profile profile{};
+    gcn_profile_default_metal(&profile);
+    profile.supports_depth_clip_control = true; // exactly the live renderer profile
+    gcn_runtime_info rt{};
+    need(gcn_runtime_info_from_regs(regs.data(), regs.size(), GCN_HW_VS, GCN_SW_VERTEX,
+                                    &profile, &rt), "invalid VS registers");
+    gcn_compile_desc desc{};
+    desc.hw_stage = GCN_HW_VS;
+    desc.sw_stage = GCN_SW_VERTEX;
+    desc.code = code.data();
+    desc.code_size = static_cast<uint32_t>(input.size());
+    desc.hash = id;
+    desc.flags = GCN_COMPILE_ALLOW_NO_FOOTER;
+    desc.runtime = &rt;
+    desc.profile = &profile;
+    desc.read_guest = readGuest;
+    desc.read_ctx = &memory;
+    std::array<bool, 16> used{};
+    auto pointer = [&](uint32_t reg, uint64_t address) {
+        need(reg <= 14 && !used[reg] && !used[reg+1], "overlapping pointer");
+        used[reg] = used[reg+1] = true;
+        desc.user_data[reg] = static_cast<uint32_t>(address);
+        desc.user_data[reg+1] = static_cast<uint32_t>(address >> 32);
+    };
+    if (count) {
+        pointer(fetchReg, Memory::fetch);
+        pointer(tableReg, Memory::vertices);
+    }
+    if (extReg != 255) pointer(extReg, Memory::extended);
+    std::array<bool, 256> extUsed{};
+    for (unsigned i = 0; i < resources; ++i) {
+        const uint32_t item = word(job, 112 + 4*i);
+        const uint32_t reg = item & 255, kind = (item >> 8) & 255, slot = (item >> 16) & 255;
+        need(!(item >> 24) && (kind == 0 || kind == 2), "unsupported resource seed");
+        uint32_t *seed;
+        if (reg < 16) {
+            need(reg <= 12, "inline resource exceeds user data");
+            for (unsigned j = 0; j < 4; ++j) {
+                need(!used[reg+j], "overlapping inline resource");
+                used[reg+j] = true;
+            }
+            seed = desc.user_data + reg;
+        } else {
+            const uint32_t at = reg - 16;
+            need(extReg != 255 && at <= 252, "bad extended resource");
+            for (unsigned j = 0; j < 4; ++j) {
+                need(!extUsed[at+j], "overlapping extended resource");
+                extUsed[at+j] = true;
+            }
+            seed = memory.ext.data() + at;
+        }
+        // OlympusPort tools/aot/aot_main.cpp ApplyContract identifies V#s by
+        // GNM usage kind and API slot: constant buffers have 16-byte rows,
+        // VS resource 0 has 48-byte rows, VS resource 1 has 64-byte rows.
+        // Others use the generic constant-style candidate. All are only
+        // candidates: gcn_shader_is_compatible must compare the live V#.
+        const bool record = kind == 0 && slot <= 1;
+        const uint32_t stride = record ? (slot == 0 ? 48 : 64) : 16;
+        seed[0] = static_cast<uint32_t>(Memory::buffer);
+        seed[1] = stride << 16;
+        seed[2] = 4096 / stride;
+        seed[3] = record ? 0x27204 : 0x77fac; // 32 float 4001 / 4x32 float 4567
+    }
+    char error[1024]{};
+    gcn_shader *raw = nullptr;
+    const auto result = gcn_compile(&desc, &raw, error, sizeof(error));
+    std::unique_ptr<gcn_shader, decltype(&gcn_shader_destroy)> shader(raw, gcn_shader_destroy);
+    need(result == GCN_OK && shader, error[0] ? error : "GCN compilation failed");
+    need(!memory.missed, "prebake read unknown synthetic memory");
+    gcn_shader_info info{};
+    gcn_shader_get_info(shader.get(), &info);
+    std::fprintf(stderr, "buffers=%u images=%u samplers=%u attributes=%u flat=%u "
+                 "fetch=%u inline=%u failed=%u guest=%u image_tables=%u null_reads=%u\n",
+                 info.num_buffers, info.num_images, info.num_samplers, info.num_vertex_attribs,
+                 info.flatbuf_size_dw, info.has_fetch_shader, info.fetch_shader_inlined,
+                 info.translation_failed, info.uses_guest_memory, info.num_image_tables,
+                 info.null_image_reads);
+    // Match LiveShader's supported resource and fetch path. Never emit a
+    // candidate whose instructions or resources the live renderer drops.
+    need(!info.translation_failed && !info.null_image_reads && info.num_buffers <= 12 &&
+         info.num_images <= G3StageTextureLimit && info.num_samplers <= G3StageTextureLimit && !info.num_fmasks &&
+         !info.num_image_tables && !info.uses_guest_memory && !info.fetch_shader_inlined &&
+         info.flatbuf_size_dw >= 16 && info.flatbuf_size_dw <= 1024 &&
+         info.num_vertex_attribs == count && info.has_fetch_shader == bool(count) &&
+         (!count || info.fetch_shader_sgpr_base == fetchReg),
+         "unsupported GCN translation or resource class");
+    need(info.vertex_offset_sgpr == -1 && info.instance_offset_sgpr == -1,
+         "unsupported vertex fetch offsets");
+    for (unsigned i = 0; i < info.num_buffers; ++i) {
+        gcn_buffer_binding b{};
+        need(gcn_shader_get_buffer(shader.get(), i, &b) && !b.is_written && b.buffer_slot == i &&
+             (b.type == GCN_BUFFER_GUEST || b.type == GCN_BUFFER_FLATBUF ||
+              b.type == GCN_BUFFER_CLIP_PLANES), "unsupported buffer binding");
+    }
+    for (unsigned i = 0; i < info.num_images; ++i) {
+        gcn_image_binding b{};
+        need(gcn_shader_get_image(shader.get(), i, &b) && !b.is_storage && !b.is_atomic &&
+             b.num_bindings == 1, "unsupported image binding");
+    }
+    for (unsigned i = 0; i < info.num_samplers; ++i) {
+        gcn_sampler_binding b{};
+        need(gcn_shader_get_sampler(shader.get(), i, &b), "unsupported sampler binding");
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        gcn_vertex_attrib a{};
+        need(gcn_shader_get_vertex_attrib(shader.get(), i, &a) && a.location == i &&
+             a.sgpr_base == tableReg && a.dword_offset % 4 == 0 && a.dword_offset / 4 < 16 &&
+             !a.divisor && !a.step_rate && !a.inst_offset && !a.data_format && !a.num_format,
+             "unsupported vertex attribute");
+    }
+    need(gcn_shader_is_compatible(shader.get(), desc.user_data, &rt, readGuest, &memory) &&
+         !memory.missed, "seed specialization did not match itself");
+    size_t n = 0;
+    void *blob = nullptr;
+    need(gcn_shader_serialize(shader.get(), &blob, &n) == GCN_OK && blob && n,
+         "cannot serialize shader");
+    std::unique_ptr<void, decltype(&gcn_free)> serialized(blob, gcn_free);
+    gcn_shader *reloaded = nullptr;
+    need(gcn_shader_deserialize(blob, n, 0, &reloaded, error, sizeof(error)) == GCN_OK && reloaded,
+         error[0] ? error : "cannot restore shader");
+    std::unique_ptr<gcn_shader, decltype(&gcn_shader_destroy)> restored(reloaded, gcn_shader_destroy);
+    need(gcn_shader_is_compatible(restored.get(), desc.user_data, &rt, readGuest, &memory) &&
+         !memory.missed, "restored specialization did not match its seed");
+    std::ofstream out(outputPath, std::ios::binary);
+    out.write(static_cast<const char *>(blob), n);
+    out.close();
+    need(out.good(), "cannot write serialized shader");
+    return 0;
 }
 
 int main(int argc, char **argv) try {
+    if (argc == 5 && !std::strcmp(argv[1], "--prebake")) return prebake(argv[2], argv[3], argv[4]);
     need(argc == 5, "usage: gcn-static-vertex job shader output.spv attributes.txt");
     auto job = read(argv[1], 4096);
     auto input = read(argv[2], 65536);

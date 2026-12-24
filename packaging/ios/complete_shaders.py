@@ -178,7 +178,7 @@ def build_declarations(required, selected):
     return files, declarations
 
 
-def prepare(required, selected, sources):
+def prepare(required, selected, sources, *, all_linked=False, on_verified=None):
     """Return fully verified jobs and per-ID failures; never use captures."""
     programs = required["programs"]
     files, declarations = build_declarations(required, set(selected))
@@ -186,6 +186,7 @@ def prepare(required, selected, sources):
     failures = {}
     wanted = defaultdict(lambda: defaultdict(set))
     expected = Counter()
+    multi = set()
     for ident in selected:
         program = programs[ident]
         stage = program["stage"]
@@ -215,7 +216,9 @@ def prepare(required, selected, sources):
                                         vs["abi_sha256"], vs["usage"],
                                         ps["abi_sha256"], ps["usage"]]))
             if len(signatures) != 1:
-                raise ValueError("Ambiguous linked technique specialization")
+                if not all_linked:
+                    raise ValueError("Ambiguous linked technique specialization")
+                multi.add(ident)
         except (KeyError, TypeError, ValueError) as exc:
             failures[ident] = str(exc) or "Incomplete linked technique"
             continue
@@ -232,6 +235,8 @@ def prepare(required, selected, sources):
         packages = {json.loads(key)["package"] for key in needed}
         try:
             data = verified_file(files[file], sources)
+            if on_verified is not None:
+                on_verified(data, files[file])
             for start, size, _tag, name in inventory.mc.records(data):
                 if name not in packages or not size or struct.unpack_from("<I", data, start-64)[0] != 0x770001:
                     continue
@@ -260,9 +265,16 @@ def prepare(required, selected, sources):
                             # share a specialization. Compare the actual ABI and
                             # vectors, not the serialized material permutation.
                             compare = (vh, ph, candidate["code"], compact(item["vertices"]), compact(item["textures"]))
-                            if ident in jobs and jobs[ident][0] != compare:
+                            # Only an explicitly guarded multi-variant consumer can keep
+                            # several proven declarations. Disagreeing bytes for the
+                            # same declaration remain a hard failure in either mode.
+                            slot = ident
+                            if ident in multi:
+                                slot = (ident, programs[vsid]["abi_sha256"], programs[psid]["abi_sha256"],
+                                        compare[3], compare[4])
+                            if slot in jobs and jobs[slot][0] != compare:
                                 raise ValueError("Ambiguous linked stage header or bytecode")
-                            jobs.setdefault(ident, (compare, candidate))
+                            jobs.setdefault(slot, (compare, candidate))
                         except (KeyError, TypeError, ValueError, struct.error) as exc:
                             failures[ident] = str(exc) or "Invalid linked program"
         except (OSError, KeyError, ValueError, struct.error) as exc:
@@ -271,7 +283,7 @@ def prepare(required, selected, sources):
     for (ident, file, key), count in expected.items():
         if seen[(ident, file, key)] != count:
             failures.setdefault(ident, f"Linked technique occurrence mismatch: {file}")
-    return {ident: row[1] for ident, row in jobs.items() if ident not in failures}, failures, declarations
+    return {key: job for key, (_, job) in jobs.items() if job["id"] not in failures}, failures, declarations
 
 
 def validate_result(job, spv, layout, fetch):

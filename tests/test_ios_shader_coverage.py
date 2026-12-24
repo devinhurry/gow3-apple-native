@@ -78,6 +78,17 @@ class Coverage(unittest.TestCase):
         self.assertEqual(result["status"], "pass", result["issues"])
         self.assertEqual(result["variants"][VS]["0"]["target"], f"clip_g3_{VS}_0")
 
+    def test_alias_resolves_to_guest_even_if_supplement_shadows_name(self):
+        for stage in ("vertex", "fragment"):
+            raw, target = "g3_0000000000000001_0", "g3_0000000000000001_2"
+            aliases = {raw: target}
+            mobile = {target, raw}
+            self.assertEqual(audit.runtime_name(raw, stage, aliases, mobile), ("guest", target))
+            self.assertEqual(audit.runtime_name(raw, stage, {}, mobile), ("supplement", raw))
+            mobile.add("clip_"+raw)
+            self.assertEqual(audit.runtime_name(raw, "vertex", aliases, mobile), ("supplement", "clip_"+raw))
+        self.assertEqual(audit.runtime_name(target, "fragment", {target: raw}, mobile), ("guest", target))
+
     def test_drop_program_input_declaration_and_exports_then_rehash(self):
         required, product = fixture()
         name = f"g3_{VS}_0"

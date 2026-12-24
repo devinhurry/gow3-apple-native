@@ -28,6 +28,12 @@ fragment float4 binding_fragment(texture2d<float> image [[texture(0)]],
                                  sampler state [[sampler(0)]]) {
     return image.sample(state, float2(0.5));
 }
+fragment float4 binding_wide(texture2d<float> image12 [[texture(12)]],
+                             texture2d<float> image15 [[texture(15)]],
+                             sampler sampler12 [[sampler(12)]],
+                             sampler sampler15 [[sampler(15)]]) {
+    return image12.sample(sampler12, float2(0.5)) + image15.sample(sampler15, float2(0.5));
+}
 vertex float4 binding_alternate(uint id [[vertex_id]],
                                constant float4 &constant_alias_7 [[buffer(3)]]) {
     return float4(float(id), 0, 0, 1) + constant_alias_7;
@@ -92,11 +98,10 @@ class MacBindingPlan(unittest.TestCase):
             temp = Path(folder)
             source = (IOS / "Geometry.inc").read_text()
             address = between(source, "static uintptr_t g3Address(", "static uint64_t g3Word(")
-            stage = between(source, "typedef struct {\n    uint32_t descriptors[192];", "static inline BOOL g3LayoutRead(")
             method = between(source, "static BOOL g3BindError(", "static MTLStencilDescriptor *g3Stencil(")
             cache = between(source, "    if (!_bindingPlans) _bindingPlans=",
-                            "#if TARGET_OS_IOS\n    g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,0,")
-            (temp / "BindingStage.inc").write_text(address + stage)
+                            "    BOOL vertexBound=[self bindStage:")
+            (temp / "BindingStage.inc").write_text(address)
             (temp / "BindingMethod.inc").write_text(method)
             (temp / "BindingCache.inc").write_text(cache)
             (temp / "fixture.metal").write_text(SHADER)
@@ -125,7 +130,7 @@ class MacBindingPlan(unittest.TestCase):
                            "PASS: per-pass Metal argument block lifetime", "PASS: versioned uniform snapshots",
                            "PASS: texture and sampler registration", "PASS: pipeline plan cache",
                            "PASS: inactive alias metadata", "PASS: mapped buffer alias",
-                           "PASS: invalid resources rejected"):
+                           "PASS: invalid resources rejected", "PASS: native wide texture and sampler slots"):
                 self.assertIn(marker, result.stdout)
             print(result.stdout, end="")
 

@@ -13,6 +13,8 @@ from unittest.mock import patch
 IOS = Path(__file__).resolve().parents[1]/"packaging/ios"
 sys.path.insert(0, str(IOS))
 import play
+import prebake_index
+import prebake_metal
 import shader_image as image
 
 
@@ -80,6 +82,34 @@ class ShaderImage(unittest.TestCase):
         other.write_bytes(raw)
         with self.assertRaisesRegex(ValueError, "fingerprint"):
             image.image_pins(self.tn, other)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires iPhoneOS Metal tools")
+    def test_attach_prebake_to_combined_image_and_reuse_it_verbatim(self):
+        original = image.pack(self.tn, self.base, self.native, self.output)
+        source = b"#include <metal_stdlib>\nusing namespace metal;\nfragment float4 g3_live() { return float4(1); }"
+        lib = prebake_metal.PrebakeMetal(self.root/"metal").compile(source, "fragment")
+        blob = self.root/"fixture.gcn"
+        blob.write_bytes(b"GCNS structural fixture")
+        entry = dict(id="a"*16, ids=["a"*16], key="1", stage="fragment", length=32, code_sha256="1"*64,
+                     library=lib, lib_sha=prebake_index.sha(lib.read_bytes()),
+                     blob=blob, blob_sha=prebake_index.sha(blob.read_bytes()))
+        bank = self.root/"prebake.bin"
+        prebake_index.write(bank, "3"*64, [entry])
+        release, copy = self.root/"guarded.img", self.root/"copy.img"
+        with patch.dict(os.environ, GOW3_IOS_PREBAKE=str(bank), GOW3_IOS_SHADER_CACHE=""), \
+             patch.object(play, "compile_extra", side_effect=AssertionError("unexpected compilation")):
+            latest = play.prepare_shaders(self.root, self.tn, 1, self.output, release)
+            self.assertNotEqual(original["seed_fingerprint"], latest["seed_fingerprint"])
+            self.assertEqual(original["native"], latest["native"])
+            span = self.rf.dm_entries(release)[prebake_index.MEMBER]
+            self.assertEqual(b"".join(span.chunks()), bank.read_bytes())
+            copy_pins = image.pack(self.tn, self.base, self.native, copy, prebake=bank)
+            self.assertEqual(latest, copy_pins)
+            bank.write_bytes(b"unusable")
+            with self.assertRaises(ValueError):
+                play.prepare_shaders(self.root, self.tn, 1, self.output, release)
+            self.assertEqual(latest, play.prepare_shaders(self.root, self.tn, 1, release, copy, prebuilt=True))
+            self.assertEqual(release.read_bytes(), copy.read_bytes())
 
     def test_automatic_build_and_reuse_without_compiler_cache(self):
         with patch.dict(os.environ, GOW3_IOS_SHADER_CACHE="test-cache"), \

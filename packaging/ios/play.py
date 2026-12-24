@@ -20,6 +20,9 @@ from native import REPO, compiler, renderer_objects, renderer_sources, runtime
 def prepare_shaders(work, touchnx, jobs, source, output, *, prebuilt=False):
     """Produce the same external image for iPhone and Apple Silicon replay."""
     cache = os.environ.get("GOW3_IOS_SHADER_CACHE")
+    prebake = os.environ.get("GOW3_IOS_PREBAKE")
+    if prebake and not prebuilt and not cache:
+        return pack(touchnx, source, None, output, prebake=Path(prebake))
     if prebuilt or not cache:
         # A verified combined release is sufficient for app-only rebuilds.
         pins = image_pins(touchnx, source)
@@ -36,7 +39,7 @@ def prepare_shaders(work, touchnx, jobs, source, output, *, prebuilt=False):
     meta = image_resources(touchnx).dm_entries(source)["graphics/guest.json"]
     known = {p["sha256"]: p["function"] for p in json.loads(b"".join(meta.chunks()))["programs"]}
     native = compile_extra(work, "iphoneos", jobs, cache, known)
-    return pack(touchnx, source, native, output)
+    return pack(touchnx, source, native, output, prebake=Path(prebake) if prebake else None)
 
 
 def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):

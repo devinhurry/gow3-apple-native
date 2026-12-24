@@ -204,7 +204,7 @@ typedef struct {
     NSDictionary<NSString *,NSData *> *_recipes, *_catalog, *_fetches;
     id<MTL4Compiler> _compiler;
     G3LiveCache *_liveShaders;
-    NSCache *_liveLibraries;
+    G3LiveLibrarySlot _liveLibraries[G3LiveCacheLimit];
     nvn_hmap _drawPipelines, _programs, _postPipelines;
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
@@ -1973,6 +1973,16 @@ static int dmaGuest(void *context,G3Dma transfer) {
     nvn_hm_init(&_depthStates,4*sizeof(uint32_t));
     NSData *supplementData=nil;
 #ifdef GOW3_IOS_PLAY
+    NSDictionary *prebake=assets[@"prebake"];
+    if (prebake.count) {
+        NSFileHandle *file=prebake[@"file"];
+        _liveShaders=g3LiveCreate();
+        if (!file || !g3LivePrebake(_liveShaders,file.fileDescriptor,
+            [prebake[@"offset"] unsignedLongLongValue],[prebake[@"length"] unsignedLongLongValue])) {
+            NSLog(@"Invalid Metal 4 prebake index");
+            return NO;
+        }
+    }
     NSData *packed=assets[@"native"];
     if (!packed.length) return NO;
     NSDictionary *extra=[NSPropertyListSerialization propertyListWithData:packed options:0 format:nil error:error];
@@ -2026,9 +2036,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
         record->clip[k]=[_supplementNames member:[@"clip_" stringByAppendingString:name]];
         // A stale recipe can survive the loss of a linked function. Such a
         // row must take the same first-use path as a missing program.
-        NSString *target=_variants[name] ?: name;
-        if (!record->clip[k] && ![_supplementNames containsObject:target] &&
-            ![guestExports containsObject:target]) record->recipe[k]=nil;
+        NSString *alias=_variants[name];
+        if (!record->clip[k] && ![guestExports containsObject:alias ?: name] &&
+            (alias || ![_supplementNames containsObject:name])) record->recipe[k]=nil;
     }
     nvn_hm_init(&_drawPipelines,sizeof(G3PipelineKey));
     g3SurfaceMapReset(&_surfaceMap);

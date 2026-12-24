@@ -218,6 +218,73 @@ and rerun the independent package audit.
 export GOW3_IOS_SHADER_CACHE="$OUT/static${GOW3_IOS_SHADER_CACHE:+:$GOW3_IOS_SHADER_CACHE}"
 ```
 
+## Precompile the linked WAD programs
+
+Start from the independent `required.json` above and the pinned dependencies
+from `play_deps.py --host`. Use a local build directory with several GiB
+free. `COMBINED` is a Play image that already contains the guest, display
+and supplement libraries. Keep its original copy for older app builds.
+
+```sh
+python3.12 -B packaging/ios/prebake_shaders.py \
+  --requirements "$OUT/required.json" --game "$GAME" --eboot "$GAME/eboot.bin" \
+  --deps "$DEPS" --out "$OUT/prebake" --jobs 6
+python3.12 -B packaging/ios/shader_image.py --touchnx "$TN" \
+  --image "$COMBINED" --prebake "$OUT/prebake/prebake.bin" \
+  --out "$OUT/guarded/shaders.img"
+python3.12 -B packaging/ios/part.py --input "$IN" --root "$OUT" \
+  --app "$APP" --touchnx "$TN" --play "$DEPS" --host --jobs 3 \
+  --shaders "$OUT/guarded/shaders.img" --frames 1200
+```
+
+Alternatively replace `--game "$GAME"` with `--rom "$ROM" --touchnx "$TN"`
+for the verified full uncompressed volume. Keep the original executable.
+For small probes use `--stage vertex` or `--stage fragment` and `--limit N`
+specialization groups. Keep probe products separate from the full batch.
+For a base image without the supplement, also pass `--native` to
+`shader_image.py` as shown in [PLAY.md](PLAY.md). Rerun the product audit
+above on the actual paired archive and external image.
+
+The builder follows nxnative's split between the original program map,
+translation cache and target Metal content cache. Each source file is
+checked against the requirements before following its WAD links. A group
+requires equal stage, code, resource declarations, input digest and
+stage-specific headers and semantics. Every logical ID keeps its own route.
+The builder keeps distinct linked declarations for one program. It uses
+the executable's format table, full and rigid vertex inputs, additional
+slot sets from same-WAD mesh/material links and ordinary or sRGB color
+targets where the pixel header declares color. These are bounded candidates.
+No save data, draw trace or PSO list selects them.
+
+GNM resource tables and flat sampler tables have disjoint bounded storage.
+The `0x15` usage is the flat sampler pointer in the
+[fpPS4 shader definitions](https://github.com/red-prig/fpPS4/blob/trunk/chip/ps4_shader.pas).
+Compiler reflection, live descriptor storage, the argument tables and
+the binding cache support 16 textures and 16 samplers per stage. The
+buffer and vertex attribute limits remain 12. Legacy layout formats keep
+their original limits. Unsupported layouts still require a valid first-use
+path for the draw.
+
+The GCN compiler serializes the resource plan and specialization. The host
+restores it with the same GCN build identifier as the device, checks its
+owner, stage and length, and uses the Play MSL generator. Metal 4 compilation
+targets iPhoneOS. Translation inputs and final MSL/toolchain identity have
+separate on-disk caches. The seekable `graphics/prebake.bin` index records
+the requirements digest, program routes, code hashes and individually
+hashed GCN and Metal payloads. Identical Metal libraries share a range.
+The external image fingerprint includes this index and all its payloads.
+No game shader files belong in the IPA or in Git.
+
+`prebake.json` records attempted groups, modes, per-stage ID counts,
+unresolved IDs, partial modes and mesh parsing errors. A successful command
+can produce a **partial** bank. Zero usable candidates is an error. The
+separate signing gate inspects the final image, checks the linked loader,
+compares aliases to the independent requirements and reflects each distinct
+iPhoneOS AIR library. A precompiled candidate alone still produces
+`unproven-prebake-domain` if there is no independently proven ordinary
+entry. Count those separately from `missing-program`. Neither total is a
+gameplay hit rate.
+
 ## First use on the Metal 4 worker
 
 `Geometry.inc` first looks for a suitable offline recipe. On missing or
@@ -230,6 +297,15 @@ miss leaves normal offline selection in place for the current draw.
 No playthrough, per-program exception list or recording is needed for the
 live translation.
 
+Before translating a new indexed specialization the worker searches the
+precompiled routes by ID. It reads only the matching records from the
+verified image descriptor, checks stage, length, original code and payload
+digests, restores the GCN object and calls `gcn_shader_is_compatible` on
+the current state. An incompatible candidate leaves the next candidate
+and the normal first-use compiler available. If Metal rejects the paired
+library, the restored resource plan can regenerate the MSL for the same
+draw. No runtime data is written back to the image.
+
 `LiveShader.cpp` adapts the register decode, `GetShader`, `BindResources`
 and `MakePushData` from ps4-native-mac `40062a1`. The current PM4 registers
 locate the GCN code. The header, stage, length and ID must match. The
@@ -237,9 +313,10 @@ adapter uses the original GCN compiler and SPIRV-Cross, then
 `MTL4Compiler` compiles MSL 4.0. Guest CPU code stays AOT. A per-screen
 512-entry LRU checks the program bytes and
 `gcn_shader_is_compatible` before reuse. Descriptor values are refreshed
-on each draw. The Metal library cache can evict independently. Recompiling
-after eviction or a restart can stall a frame. The PSO disk policy is
-unchanged.
+on each draw. A Metal library shares its GCN entry's LRU slot. The token
+changes on every replacement to keep pipeline identities distinct. A
+new specialization after eviction or restart can still stall a frame.
+The PSO disk policy is unchanged.
 
 The compiler covers the indexed geometry path. Separate fullscreen or
 compute handlers, unmapped inputs, unsupported fetch patterns and

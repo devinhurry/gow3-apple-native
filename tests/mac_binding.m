@@ -6,6 +6,7 @@
 #import <Metal/Metal.h>
 #import "MetalReplay.h"
 #include "UniformSnapshot.h"
+#include "LiveShader.h"
 #include <string.h>
 #include "PerfPhases.h"
 #include "BindingStage.inc"
@@ -13,12 +14,16 @@
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
 
+static struct { unsigned line, kind, index; int expected, actual; } g3IndexedDiagnostic;
+static void g3RenderLog(const char *format,...) { (void)format; }
+static void g3_render_shader_failure(bool fragment,...) { (void)fragment; }
+static void g3_render_indexed_resource_failure(bool fragment,...) { (void)fragment; }
 static uint64_t generation=2;
 uint64_t runtime_memory_metal_generation(void) { return generation; }
 static uint8_t guestA[32], guestB[32], guestC[32];
 static uint8_t guestWide[65536];
 static uint64_t bound[2][32];
-static unsigned imageCalls, samplerCalls;
+static unsigned imageCalls, samplerCalls, imageSlots, samplerSlots;
 static __unsafe_unretained id<MTL4ArgumentTable> g_vt;
 void g3TextureProbeBytes(G3TextureDrawProbe *probe,const void *data,size_t size) {
     (void)probe; (void)data; (void)size; abort(); // regular binding must not execute the diagnostic
@@ -54,7 +59,8 @@ static BOOL g3TableImage(id<MTL4ArgumentTable> table,NSUInteger index,MTLResourc
     (void)owner;
     (void)table; (void)index; (void)resource;
     if (reuseBinding) return NO;
-    if (sampler) samplerCalls++; else imageCalls++;
+    if (sampler) { samplerCalls++; samplerSlots|=1u<<index; }
+    else { imageCalls++; imageSlots|=1u<<index; }
     return YES;
 }
 static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
@@ -85,7 +91,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
 @property(nonatomic,strong) id<MTLSamplerState> sampler;
 @property(nonatomic) unsigned copies;
 - (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)bytes;
-- (id<MTLTexture>)material:(const uint32_t *)descriptor;
+- (id<MTLTexture>)material:(const uint32_t *)descriptor multisample:(BOOL)multisample;
 - (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor;
 - (id<MTLTexture>)readableCopy:(id<MTLTexture>)texture;
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
@@ -105,7 +111,7 @@ static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line
     [_snapshots addObject:data];
     return (G3Range){(MTLGPUAddress)data.mutableBytes,data.mutableBytes,data.length};
 }
-- (id<MTLTexture>)material:(const uint32_t *)descriptor { (void)descriptor; return _image; }
+- (id<MTLTexture>)material:(const uint32_t *)descriptor multisample:(BOOL)multisample { (void)descriptor; (void)multisample; return _image; }
 - (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor { (void)descriptor; return _sampler; }
 - (id<MTLTexture>)readableCopy:(id<MTLTexture>)texture { (void)texture; _copies++; return _feedbackCopy; }
 #include "BindingMethod.inc"
@@ -115,7 +121,8 @@ static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line
     return [self bindStage:stage plan:plan table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] probe:NULL];
 }
 - (BOOL)plansForPipeline:(id<MTLRenderPipelineState>)pipeline out:(NSArray **)out {
-    const void *draw=NULL;
+    struct { uint64_t vs, ps; } sample={0}, *draw=&sample;
+    unsigned variantIndex=0,fragmentVariant=0;
 #include "BindingCache.inc"
     *out=plans;
     return YES;
@@ -371,6 +378,35 @@ int main(int argc,const char *argv[]) {
             CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
             CHECK(screen.copies==1 && [objects containsObject:first] && [residency.allocations containsObject:first]);
             puts("PASS: texture and sampler registration");
+
+            // Real reflected fragment bindings on both sides of the old 12-slot limit.
+            d.fragmentFunctionDescriptor=function(library,@"binding_wide");
+            id<MTLRenderPipelineState> widePipeline=[compiler newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:&error];
+            CHECK(widePipeline && widePipeline.reflection);
+            NSArray *widePlans=nil;
+            CHECK([screen plansForPipeline:widePipeline out:&widePlans]);
+            NSArray *wideFragment=widePlans[1];
+            const G3BindingOp *i12=findOp(wideFragment,@"image12"), *i15=findOp(wideFragment,@"image15");
+            const G3BindingOp *s12=findOp(wideFragment,@"sampler12"), *s15=findOp(wideFragment,@"sampler15");
+            CHECK(i12 && i15 && i12->index==12 && i15->index==15);
+            CHECK(s12 && s15 && s12->index==12 && s15->index==15);
+            G3Stage wideStage={0}; wideStage.nativePS=YES;
+            wideStage.images=wideStage.samplers=G3StageTextureLimit;
+            for (unsigned i=0;i<G3StageTextureLimit;i++) {
+                wideStage.imageAt[i]=i*8;
+                wideStage.samplerAt[i]=G3StageTextureLimit*8+i*4;
+            }
+            CHECK(G3StageTextureLimit==16 && wideStage.samplerAt[15]+4<=G3LiveDescriptorWords);
+            screen.image=first; screen.sampler=s1; imageSlots=samplerSlots=0;
+            CHECK([screen bindStage:&wideStage plan:wideFragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
+            CHECK((imageSlots & ((1u<<12)|(1u<<15)))==((1u<<12)|(1u<<15)));
+            CHECK((samplerSlots & ((1u<<12)|(1u<<15)))==((1u<<12)|(1u<<15)));
+            wideStage.images=15;
+            CHECK(![screen bindStage:&wideStage plan:wideFragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
+            wideStage.images=16; wideStage.samplers=15;
+            CHECK(![screen bindStage:&wideStage plan:wideFragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
+            puts("PASS: native wide texture and sampler slots");
+            d.fragmentFunctionDescriptor=function(library,@"binding_fragment");
 
             // A different real pipeline has a separate plan; fake reflection
             // then proves that a cache entry does not retain its key.

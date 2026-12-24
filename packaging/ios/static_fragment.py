@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Capture-free GCN fragment translation for a provable depth-only subset.
+"""Capture-free GCN fragment translation and guarded offline candidates.
 
-Resource-using, color-exporting, interpolated and sample-dependent programs
-need additional draw state; they are rejected instead of being guessed.
+The legacy translator handles a provable depth-only subset.  Offline GCN
+candidates include draw-dependent state and must be matched at runtime.
 """
 from pathlib import Path
+import hashlib
 import re
 import shutil
 import struct
@@ -152,3 +153,231 @@ def translate(compiler: Path, job: dict, destination: Path) -> tuple[bytes, byte
     spirv = output.read_bytes()
     _depth_only_spirv(spirv)
     return spirv, struct.pack('<4sQBBBB', b'G3P2', int(ident, 16), 16, 0, 0, 0)
+
+
+# Virtual addresses used only while compiling a candidate.  The resulting GCN
+# object stores the SRT program, not these pointers or descriptor contents.
+_EUD = 0x100000
+_IMAGES = 0x200000
+_SAMPLERS = 0x300000
+_TABLE_WORDS = 1024
+
+
+def _pixel_inputs(vertex, pixel):
+    """Derive SPI_PS_INPUT_CNTL from the linked GNM semantic declarations.
+
+    This is the PixelInputs mapping in OlympusPort's contrato.cpp.  A missing
+    vertex export is a default input; packed semantics have a different ABI.
+    The GCN compatibility test still checks the draw's actual input controls.
+    """
+    _header(vertex, 'vertex')
+    _header(pixel, 'fragment')
+    vs_at = 40 + vertex[3] * 4 + vertex[36] * 4
+    exports = {}
+    for i in range(vertex[37]):
+        semantic, output = vertex[vs_at + 2*i:vs_at + 2*i + 2]
+        if semantic in exports and exports[semantic] != output:
+            raise Unsupported('ambiguous vertex output semantic')
+        exports[semantic] = output
+    ps_at = 60 + pixel[3] * 4
+    count = struct.unpack_from('<I', pixel, 40)[0] & 63
+    if count > 32 or count != pixel[56]:
+        raise Unsupported('pixel interpolant count disagrees with linked semantics')
+    inputs = []
+    for i in range(count):
+        semantic, = struct.unpack_from('<H', pixel, ps_at + i*2)
+        if semantic & 0xe000:
+            raise Unsupported('packed pixel semantics')
+        output = exports.get(semantic & 255)
+        if output is not None and output & 0xc0:
+            raise Unsupported('packed vertex outputs')
+        control = (output & 31) if output is not None else 32
+        if semantic & 0x1000:
+            control |= 32
+        inputs.append(control | (semantic & 0x700))
+    return inputs
+
+
+def _texture_words(shape):
+    # A candidate, not a claim about the live texture: unorm, RGBA8,
+    # identity channels, dimensions selected from the WAD/eboot semantic.
+    # Actual view, number conversion, sampler and other specialization fields
+    # must match gcn_shader_is_compatible before this variant can be used.
+    image_type = {'texture2d': 9, 'texture3d': 10, 'texturecube': 11}.get(shape)
+    if image_type is None:
+        raise Unsupported('unknown texture semantic shape')
+    return [0x4000, 10 << 20, 0, (image_type << 28) | 0xfac, 0, 0, 0, 0]
+
+
+def _candidate_memory(pixel, technique, semantics, sampler='normal'):
+    """Lay out the declared GNM usage into synthetic user-data tables."""
+    if not isinstance(sampler, str):
+        raise Unsupported('unknown sampler candidate')
+    sampler_bits = {'normal': 0, 'degamma': 1 << 20,
+                    'degamma-unnorm': (1 << 20) | (1 << 15)}.get(sampler)
+    if sampler_bits is None:
+        raise Unsupported('unknown sampler candidate')
+    textures = {}
+    declarations = technique.get('textures')
+    if not isinstance(declarations, list):
+        raise Unsupported('missing texture declarations')
+    for row in declarations:
+        if (not isinstance(row, (tuple, list)) or len(row) != 2 or
+                any(not isinstance(x, int) or isinstance(x, bool) for x in row)):
+            raise Unsupported('invalid texture declaration')
+        slot, semantic = row
+        if not 0 <= slot < 64 or semantic < 0:
+            raise Unsupported('texture declaration outside candidate table')
+        value = semantics.get(str(semantic))
+        if not isinstance(value, dict) or value.get('shape') not in (
+                'texture2d', 'texture3d', 'texturecube'):
+            raise Unsupported('texture semantic is unavailable')
+        shape = value['shape']
+        if slot in textures and textures[slot] != shape:
+            raise Unsupported('conflicting texture semantics')
+        textures[slot] = shape
+
+    user = [0] * 16
+    eud = [0] * _TABLE_WORDS
+    images = [0] * _TABLE_WORDS
+    samplers = [0] * (64 * 4)
+    occupied = set()
+    image_table = False
+    sampler_table = False
+    eud_pointers = 0
+
+    def place(reg, values):
+        size = len(values)
+        # A descriptor cannot straddle the hardware register/EUD boundary.
+        if reg < 16:
+            if reg + size > 16:
+                raise Unsupported('descriptor straddles user data')
+            storage, offset, tag = user, reg, 'u'
+        else:
+            storage, offset, tag = eud, reg - 16, 'e'
+        if offset + size > len(storage):
+            raise Unsupported('descriptor outside user data')
+        keys = {(tag, offset + i) for i in range(size)}
+        if occupied & keys:
+            raise Unsupported('overlapping declared resources')
+        occupied.update(keys)
+        storage[offset:offset + size] = values
+
+    usage = [tuple(pixel[60+i*4:64+i*4]) for i in range(pixel[3])]
+    for kind, slot, reg, flags in usage:
+        if kind == 0:
+            if flags & 1:
+                place(reg, _texture_words(textures.get(slot, 'texture2d')))
+            else:
+                # A common 16-byte constant/typed buffer candidate. Its full
+                # specialization is rechecked against the real draw.
+                place(reg, [0x10000, 16 << 16, 256, 0x77fac])
+        elif kind == 1:
+            place(reg, [sampler_bits, 0, 0, 0])
+        elif kind == 2:
+            place(reg, [0x10000, 16 << 16, 256, 0x77fac])
+        elif kind == 0x13:
+            if image_table:
+                raise Unsupported('multiple texture tables')
+            image_table = True
+            place(reg, [_IMAGES, 0])
+            for index in range(64):
+                # Unspecified slots are a 2D candidate and only usable if
+                # the eventual live specialization independently agrees.
+                images[index*8:index*8+8] = _texture_words(
+                    textures.get(slot + index, 'texture2d'))
+        elif kind == 0x15:  # GNM PtrSamplerTable, separate four-word descriptors
+            if sampler_table or flags != 16 or slot >= 64:
+                raise Unsupported('ambiguous or unsupported sampler table')
+            sampler_table = True
+            place(reg, [_SAMPLERS, 0])
+            for index in range(64):
+                samplers[index*4] = sampler_bits
+        elif kind == 0x1b:
+            eud_pointers += 1
+            if eud_pointers > 1 or reg >= 16:
+                raise Unsupported('ambiguous extended user-data pointer')
+            place(reg, [_EUD, 0])
+        else:
+            raise Unsupported('unsupported resource usage type')
+    if any(tag == 'e' for tag, _ in occupied) and eud_pointers != 1:
+        raise Unsupported('extended user data has no unique pointer')
+    return user, eud, images, samplers
+
+
+def prebake(compiler: Path, job: dict, destination: Path) -> bytes:
+    """Compile one WAD-derived fragment candidate to a serialized GCN shader.
+
+    The caller must verify the linked WAD occurrence, both stage headers,
+    executable semantics and footer, as complete_shaders.prepare does.  A
+    result is only a *candidate*: the runtime must compare the original code,
+    deserialize with the same GCN build and require full GCN compatibility on
+    each draw before using it.  This routine never supplies guest game data.
+    Optional job['fragment_mode'] may be a color name, or a dict with keys:
+    color (unorm, srgb, depth, unorm-first, srgb-first), sampler (normal,
+    degamma, degamma-unnorm), and samples (1, 2, 4, or 8). Missing keys select
+    unorm, normal and 1; a color 'first' binds just the first exported target.
+    """
+    if not isinstance(job, dict):
+        raise Unsupported('missing verified job')
+    ident, tech = job.get('id'), job.get('technique')
+    if (job.get('stage') != 'fragment' or not isinstance(ident, str) or
+            not re.fullmatch('[0-9a-f]{16}', ident) or not int(ident, 16) or
+            not isinstance(tech, dict) or tech.get('fragment') != ident or
+            not isinstance(tech.get('vertex'), str) or
+            not re.fullmatch('[0-9a-f]{16}', tech['vertex'])):
+        raise Unsupported('missing or inconsistent linked technique')
+    semantics = job.get('semantics')
+    if not isinstance(semantics, dict):
+        raise Unsupported('missing verified texture semantics')
+    vs, ps, code = (job.get(name) for name in ('vs_header', 'ps_header', 'code'))
+    inputs = _pixel_inputs(vs, ps)
+    if (not isinstance(code, bytes) or not 12 <= len(code) <= 65536 or len(code) % 4 or
+            struct.unpack_from('<I', code)[0] != 0xbeeb03ff or
+            not len(code) <= (struct.unpack_from('<I', code, 4)[0] + 1)*8 <= 65536 or
+            b'\x00\x00\x81\xbf' not in code):
+        raise Unsupported('invalid GCN code bounds')
+    for name, data in (('code_sha256', code), ('abi_sha256', ps[16:])):
+        expected = job.get(name)
+        if (not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected) or
+                hashlib.sha256(data).hexdigest() != expected):
+            raise Unsupported('shader bytes disagree with ' + name)
+    mode = job.get('fragment_mode', {})
+    if isinstance(mode, str):
+        mode = {'color': mode}
+    if not isinstance(mode, dict) or set(mode) - {'color', 'sampler', 'samples'}:
+        raise Unsupported('invalid fragment candidate mode')
+    colors = {'unorm': 0, 'srgb': 1, 'depth': 2, 'unorm-first': 3, 'srgb-first': 4}
+    color = mode.get('color', 'unorm')
+    samples = mode.get('samples', 1)
+    if (not isinstance(color, str) or color not in colors or type(samples) is not int or
+            samples not in (1, 2, 4, 8)):
+        raise Unsupported('unknown color or multisample candidate')
+    user, eud, images, samplers = _candidate_memory(ps, tech, semantics, mode.get('sampler', 'normal'))
+    params = b'G3SF' + struct.pack('<III', 3, colors[color], samples.bit_length()-1)
+    params += struct.pack('<16I', *user)
+    params += struct.pack('<32I', *(inputs + [0]*(32-len(inputs))))
+    params += struct.pack('<' + 'I'*len(eud), *eud)
+    params += struct.pack('<' + 'I'*len(images), *images)
+    params += struct.pack('<' + 'I'*len(samplers), *samplers)
+    destination = Path(destination)
+    if not destination.is_dir() or any(destination.iterdir()):
+        raise ValueError('prebake destination must be an empty existing directory')
+    paths = [destination / name for name in ('ps.header', 'code.bin', 'job.bin', 'shader.gcns')]
+    for path, value in zip(paths, (ps, code, params)):
+        path.write_bytes(value)
+    try:
+        result = subprocess.run([str(compiler), '--prebake', str(paths[0]), str(paths[1]),
+                                 ident, str(paths[2]), str(paths[3])],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Unsupported('GCN prebake could not complete') from error
+    if result.returncode:
+        raise Unsupported(result.stderr.decode('utf-8', 'replace').strip() or 'GCN prebake failed')
+    try:
+        data = paths[3].read_bytes()
+    except OSError as error:
+        raise Unsupported('GCN prebake returned no shader') from error
+    if len(data) < 16 or data[:4] != b'GCNS':
+        raise Unsupported('invalid serialized GCN shader')
+    return data

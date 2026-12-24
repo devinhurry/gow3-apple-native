@@ -130,6 +130,22 @@ class CompleteShaders(unittest.TestCase):
         self.assertEqual({t["permutation"] for _, t in declarations[VS]},
                          {"0000000000000000", "ffffffffffffffff"})
 
+    def test_guarded_batch_keeps_both_verified_texture_declarations(self):
+        from prebake_shaders import groups
+        second = bytearray(self.data)
+        struct.pack_into("<I", second, 64+180, 5 << 9 | 18 << 20)
+        files = {"one.wad": self.data, "two.wad": bytes(second)}
+        sources = {k: (len(v), lambda v=v: iter([v])) for k, v in files.items()}
+        required = inventory.inventory([(k, *row) for k, row in sources.items()])
+        required["semantics"] = {}
+        self.assertFalse(batch.prepare(required, [VS, PS], sources)[0])
+        jobs, failures, _ = batch.prepare(required, [VS, PS], sources, all_linked=True)
+        self.assertFalse(failures)
+        variants = groups(jobs, required)
+        self.assertEqual(sorted(ids for _, (_, ids) in variants), sorted([[VS], [PS], [PS]]))
+        required["files"][0]["techniques"][0]["textures"] = [[5, 19]]
+        self.assertFalse(batch.prepare(required, [VS, PS], sources, all_linked=True)[0])
+
     def test_duplicate_different_header_prefix_is_ambiguous(self):
         second = bytearray(self.data)
         code_at = self.required["programs"][VS]["sites"][0]["offset"]

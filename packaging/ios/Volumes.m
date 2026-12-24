@@ -69,7 +69,7 @@ NSString *G3ShaderFingerprint(NSURL *graphics) {
 // represented in Pair.plist. Use the mounted descriptor, never reopen a path.
 static BOOL pairedShaderImage(romfs_img *gpu, NSDictionary *pins) {
     uint64_t length=[pins[@"shaders"][@"bytes"] unsignedLongLongValue];
-    if (!length || length>(512ull<<20) || ![fingerprint(gpu) isEqual:pins[@"seed_fingerprint"]])
+    if (!length || length>(8ull<<30) || ![fingerprint(gpu) isEqual:pins[@"seed_fingerprint"]])
         return NO;
     NSMutableData *block=[NSMutableData dataWithLength:256<<10];
     CC_SHA256_CTX ctx;
@@ -159,6 +159,7 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
     romfs_img *gpu = mountImage(graphics, pins[@"shaders"], NO);
     if (!gpu) { *problem = @"shaders.img 不完整或与当前版本不匹配"; return nil; }
     NSData *native=nil;
+    NSDictionary *prebake=nil;
     if ([pins[@"play"] boolValue]) {
         if (pairedShaderImage(gpu,pins))
             native=readEntry(gpu,"graphics/native.plist",512ull<<20);
@@ -166,6 +167,23 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
             romfs_image_close(gpu);
             *problem=@"shaders.img 校验失败，请选择与当前版本匹配的完整图形包";
             return nil;
+        }
+        // Keep the verified descriptor, not a mutable file name. Only the
+        // route table is read at launch. GCN and Metal bytes are paged in
+        // together on the first compatible draw.
+        int64_t k=romfs_image_find(gpu,"graphics/prebake.bin");
+        if (k>=0) {
+            const img_ent *entry=gpu->e+k;
+            uint64_t length=[pins[@"shaders"][@"bytes"] unsignedLongLongValue];
+            int fd=(entry->type && entry->b && entry->a<=length && entry->b<=length-entry->a)
+                ? dup(gpu->fd) : -1;
+            if (fd<0) {
+                romfs_image_close(gpu);
+                *problem=@"无法读取预编译着色器索引";
+                return nil;
+            }
+            prebake=@{@"file":[[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES],
+                      @"offset":@(entry->a), @"length":@(entry->b)};
         }
     }
     NSData *lib = readEntry(gpu, "graphics/guest.metallib", 256 << 20);
@@ -202,6 +220,6 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
     static const unsigned char expectedMeta[]={0xdf,0x2d,0x05,0x78,0x72,0x15,0x45,0x3a,0x4c,0x1c,0x46,0xb8,0xc6,0x10,0xb7,0x00,0x23,0x10,0x64,0xb9,0xc0,0xee,0x32,0x93,0x9c,0x60,0xef,0x53,0x74,0xaa,0xb9,0x3f};
     exactD2Bank=[pins[@"meta"] isEqual:[NSData dataWithBytes:expectedMeta length:sizeof(expectedMeta)]];
 #endif
-    return @{@"native":native ?: [NSData data], @"testD2ShaderBank":@(exactD2Bank),@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
+    return @{@"prebake":prebake ?: @{}, @"native":native ?: [NSData data], @"testD2ShaderBank":@(exactD2Bank),@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
              @"programs":manifest[@"programs"], @"recipes":recipes, @"battleMovieMask":@(movieMask)};
 }

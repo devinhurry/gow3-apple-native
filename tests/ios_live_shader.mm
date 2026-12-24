@@ -6,6 +6,11 @@
 #include <cassert>
 #include <cstring>
 #include <vector>
+#include <algorithm>
+#include <string>
+#include <gcn_recompiler.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 static constexpr uint64_t address=0x300000, program=0x1234567890abcdef;
 struct Memory {
@@ -20,7 +25,7 @@ struct Memory {
     }
 };
 
-int main() { @autoreleasepool {
+int main(int argc, char **argv) { @autoreleasepool {
     for (unsigned misalignment=0;misalignment<4;++misalignment) {
         uintptr_t addr=0x1000+misalignment;
         size_t bytes=7;
@@ -63,6 +68,98 @@ int main() { @autoreleasepool {
     auto probe=[&](G3LiveResult *out) {
         return g3LiveResolve(cache,G3LiveLookupOnly,false,program,c,s,Memory::read,&mem,&stage,out,nullptr,0);
     };
+    // A separate fixture process generates its own GCN serialization; no game data.
+    if (argc == 3 && !strcmp(argv[1], "prepare")) {
+        assert(resolve(&first) && first.translated && first.source);
+        std::vector<uint32_t> regs(0x10000);
+        std::copy_n(c, 1024, regs.data()+0xa000);
+        std::copy_n(s, 1024, regs.data()+0x2c00);
+        gcn_profile profile{}; gcn_profile_default_metal(&profile);
+        profile.supports_depth_clip_control=true;
+        gcn_runtime_info rt{}; gcn_compile_desc d{};
+        assert(gcn_stage_from_regs(regs.data(),regs.size(),GCN_HW_PS,&d.code_addr,d.user_data));
+        assert(gcn_runtime_info_from_regs(regs.data(),regs.size(),GCN_HW_PS,GCN_SW_FRAGMENT,&profile,&rt));
+        d.hw_stage=GCN_HW_PS; d.sw_stage=GCN_SW_FRAGMENT; d.profile=&profile; d.runtime=&rt;
+        d.code=mem.data.data(); d.code_size=64; d.hash=program;
+        d.read_guest=Memory::read; d.read_ctx=&mem; d.flags=GCN_COMPILE_ALLOW_NO_FOOTER;
+        gcn_shader *shader=nullptr; char log[1024]{};
+        assert(gcn_compile(&d,&shader,log,sizeof(log))==GCN_OK && shader);
+        void *blob=nullptr; size_t blobSize=0;
+        assert(gcn_shader_serialize(shader,&blob,&blobSize)==GCN_OK && blobSize);
+        auto write=[&](const char *suffix,const void *data,size_t size) {
+            std::string path=std::string(argv[2])+suffix;
+            FILE *f=fopen(path.c_str(),"wb"); assert(f);
+            assert(fwrite(data,1,size,f)==size); assert(!fclose(f));
+        };
+        write(".blob",blob,blobSize); write(".code",mem.data.data(),64);
+        write(".metal",first.source,strlen(first.source));
+        gcn_free(blob); gcn_shader_destroy(shader); g3LiveDestroy(cache); return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "offline")) {
+        int fd=open(argv[2],O_RDONLY); assert(fd>=0);
+        off_t length=lseek(fd,0,SEEK_END); assert(length>0);
+        assert(g3LivePrebake(cache,fd,0,length)); close(fd);
+        assert(resolve(&first) && !first.translated && first.library && first.librarySize);
+        id<MTLDevice> device=MTLCreateSystemDefaultDevice();
+        NSError *error=nil;
+        static_assert(G3StageTextureLimit==16 && G3LiveDescriptorWords >= 12*4 + 16*12);
+        MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
+        layout.maxBufferBindCount=30;
+        layout.maxTextureBindCount=layout.maxSamplerStateBindCount=G3StageTextureLimit;
+        id<MTL4ArgumentTable> table=[device newArgumentTableWithDescriptor:layout error:&error];
+        MTLTextureDescriptor *td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                    width:1 height:1 mipmapped:NO];
+        MTLSamplerDescriptor *sd=[MTLSamplerDescriptor new];
+        sd.supportArgumentBuffers=YES;
+        id<MTLTexture> texture=[device newTextureWithDescriptor:td];
+        id<MTLSamplerState> sampler=[device newSamplerStateWithDescriptor:sd];
+        assert(table && texture && sampler && !error);
+        [table setTexture:texture.gpuResourceID atIndex:G3StageTextureLimit-1];
+        [table setSamplerState:sampler.gpuResourceID atIndex:G3StageTextureLimit-1];
+        auto compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
+        G3LiveLibrarySlot libraries[G3LiveCacheLimit]{};
+        id<MTLLibrary> baked=g3LiveLibrary(compiler,libraries,first,&error);
+        assert(baked && libraries[first.slot].token==first.token);
+        assert(stage.descriptors[stage.imageAt[0]]==0x4000);
+        tex[0]=0x5000;
+        assert(probe(&again) && !again.translated && again.library && again.librarySize);
+        assert(g3LiveLibrary(compiler,libraries,again,&error)==baked);
+        assert(stage.descriptors[stage.imageAt[0]]==0x5000);
+        tex[3]=0xd0000fac; tex[4]|=1;
+        assert(!probe(&other));
+        assert(resolve(&other) && other.translated && !other.library && other.source);
+        tex[3]=0x90000fac; tex[4]&=~1u;
+        mem.data[5]^=1; assert(!probe(&other)); mem.data[5]^=1;
+        assert(probe(&other) && !other.translated && other.library);
+        // Fill the GCN LRU. The second entry (array) is older than the
+        // re-probed 2D entry. Reuse its slot first, then the 2D slot, but
+        // never its pipeline token or its Metal library.
+        const auto slot=first.slot;
+        const auto token=first.token;
+        for (unsigned i=1;i<=G3LiveCacheLimit;i++) {
+            auto id=program+i;
+            mem.data[20]=uint32_t(id);
+            mem.data[21]=uint32_t(id>>32);
+            assert(g3LiveResolve(cache,G3LiveCompileIfMissing,false,id,c,s,Memory::read,&mem,
+                                 &stage,&other,why,sizeof(why)));
+            assert(other.translated && other.slot<G3LiveCacheLimit && other.token!=token);
+            assert((other.slot==slot)==(i==G3LiveCacheLimit));
+        }
+        assert(g3LiveLibrary(compiler,libraries,other,&error));
+        assert(libraries[slot].token==other.token);
+        mem.data[20]=uint32_t(program);
+        mem.data[21]=uint32_t(program>>32);
+        assert(!probe(&again));
+        assert(resolve(&again) && again.library && !again.translated && again.token!=token);
+        // If the driver rejects the paired library, regenerate source from
+        // the restored plan. Subsequent probes must retain this exact token.
+        const uint32_t restored=again.token;
+        assert(g3LiveFallbackSource(again));
+        assert(probe(&again) && !again.library && !again.librarySize && again.source && again.token==restored);
+        assert(strstr(again.source,"texture2d<") && g3LiveLibrary(compiler,libraries,again,&error));
+        assert(libraries[again.slot].token==restored);
+        g3LiveDestroy(cache); puts("offline specialization hits and misses passed"); return 0;
+    }
     assert(!probe(&again) && !again.token);
     assert(resolve(&first) && first.translated && first.token);
     assert(stage.images==1 && stage.samplers==1);
@@ -72,7 +169,7 @@ int main() { @autoreleasepool {
     assert([device supportsFamily:MTLGPUFamilyMetal4]);
     NSError *error=nil;
     auto compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
-    NSCache *libraries=[NSCache new];
+    G3LiveLibrarySlot libraries[G3LiveCacheLimit]{};
     id<MTLLibrary> metal=g3LiveLibrary(compiler,libraries,first,&error);
     if (!metal) NSLog(@"%@",error);
     assert(metal);

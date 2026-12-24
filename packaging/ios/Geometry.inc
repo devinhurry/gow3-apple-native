@@ -622,8 +622,6 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                       token:(uint32_t *)token error:(NSError **)error {
     if (!_liveShaders) {
         _liveShaders=g3LiveCreate();
-        _liveLibraries=[NSCache new];
-        _liveLibraries.countLimit=G3LiveCacheLimit;
     }
     uint64_t program=vertex ? draw->vs : draw->ps;
     char why[512]={0};
@@ -999,11 +997,16 @@ retryPipeline:
         }
         MTL4RenderPipelineDescriptor *state=[MTL4RenderPipelineDescriptor new];
         NSString *raw=liveVS ? nil : vs->name[variantIndex], *ps=livePS ? @"g3_live" : fs->name[fragmentVariant];
-        NSString *vertexProgram=liveVS ? @"g3_live" : (vs->clip[variantIndex] ?: _variants[raw] ?: raw);
-        state.vertexFunctionDescriptor=liveVS ? function(liveVS,vertexProgram) :
-            function([_supplementNames containsObject:vertexProgram] ? _supplement : _guest,vertexProgram);
-        state.fragmentFunctionDescriptor=livePS ? function(livePS,ps) : fragmentVariant ? function(_guest,ps) :
-            function([_supplementNames containsObject:ps] ? _supplement : _guest,_variants[ps] ?: ps);
+        // supplement.py emits aliases exclusively for an exact guest export.
+        // A same-named supplement must never shadow the alias destination.
+        NSString *clip=liveVS ? nil : vs->clip[variantIndex];
+        NSString *vsAlias=liveVS || clip ? nil : _variants[raw];
+        NSString *psAlias=livePS || fragmentVariant ? nil : _variants[ps];
+        NSString *vertexProgram=liveVS ? @"g3_live" : (clip ?: vsAlias ?: raw);
+        id<MTLLibrary> vsBank=liveVS ?: (!vsAlias && [_supplementNames containsObject:vertexProgram] ? _supplement : _guest);
+        id<MTLLibrary> psBank=livePS ?: (!psAlias && !fragmentVariant && [_supplementNames containsObject:ps] ? _supplement : _guest);
+        state.vertexFunctionDescriptor=function(vsBank,vertexProgram);
+        state.fragmentFunctionDescriptor=function(psBank,psAlias ?: ps);
         if (fragmentVariant) g3RenderLog("gnm-indexed-fragment-variant shader=%016llx variant=%u profile=compact-d2",
                                            draw->ps,fragmentVariant);
         state.vertexDescriptor=desc;

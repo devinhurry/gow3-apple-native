@@ -4,6 +4,7 @@
 // recompiler, SRT walker and specialization test. A serial GNM worker owns
 // this cache. Only the two draw stages use this adapter.
 #include "LiveShader.h"
+#include "PrebakeIndex.h"
 #include <gcn_recompiler.h>
 #include <spirv_msl.hpp>
 #include <algorithm>
@@ -29,7 +30,13 @@ struct Translation {
     Shader shader{nullptr, gcn_shader_destroy};
     gcn_shader_info info{};
     std::string source;
+    std::vector<uint8_t> library;
     uint32_t token;
+    unsigned slot;
+    G3LiveResult result(bool translated) {
+        return {token, source.empty() ? nullptr : source.c_str(), translated,
+                library.empty() ? nullptr : library.data(), library.size(), this, id, slot};
+    }
 };
 
 void replace(std::string &s, const std::string &from, const std::string &to) {
@@ -38,6 +45,15 @@ void replace(std::string &s, const std::string &from, const std::string &to) {
         s.replace(at, from.size(), to);
         at += to.size();
     }
+}
+
+void checkSupported(const gcn_shader_info &info) {
+    check(!info.translation_failed && !info.null_image_reads && info.num_buffers <= 12 &&
+          info.num_images <= G3StageTextureLimit && info.num_samplers <= G3StageTextureLimit &&
+          info.num_vertex_attribs <= 12 &&
+          !info.num_fmasks && !info.num_image_tables && !info.uses_guest_memory &&
+          !info.fetch_shader_inlined && info.flatbuf_size_dw >= 16 && info.flatbuf_size_dw <= 1024,
+          "unsupported GCN translation or resource class");
 }
 
 std::string metal(const Translation &entry) {
@@ -184,6 +200,7 @@ struct G3LiveCache {
     std::unordered_multimap<uint64_t, Entries::iterator> byProgram;
     std::vector<uint32_t> program;
     Scratch scratch[2]{};
+    std::unique_ptr<G3PrebakeIndex> offline;
     uint32_t serial = 0;
     gcn_profile profile{};
     G3LiveCache() {
@@ -196,6 +213,58 @@ struct G3LiveCache {
 
 G3LiveCache *g3LiveCreate() try { return new G3LiveCache; } catch (...) { return nullptr; }
 void g3LiveDestroy(G3LiveCache *cache) { delete cache; }
+
+bool g3LivePrebake(G3LiveCache *cache, int fd, uint64_t fileOffset, uint64_t size) try {
+    if (!cache || cache->offline || !cache->entries.empty()) return false;
+    auto table = std::make_unique<G3PrebakeIndex>();
+    if (!table->load(fd, fileOffset, size)) return false;
+    cache->offline = std::move(table);
+    return true;
+} catch (...) { return false; }
+
+// If this OS refuses the paired Metal library, use the same restored GCN
+// specialization to build the normal MSL 4 source. No placeholder draw.
+const char *g3LiveFallbackSource(G3LiveResult result) try {
+    if (result.source || !result.entry) return result.source;
+    auto &entry = *static_cast<Translation *>(result.entry);
+    entry.source = metal(entry);
+    entry.library.clear();
+    return entry.source.c_str();
+} catch (...) { return nullptr; }
+
+// PS4Recomp ps4_gnm_shader_cache.mm Lookup. A route narrows the search,
+// it never proves compatibility. ID aliases share a verified code family.
+// Both stages use the same resource resolver as a current-session compile.
+static bool restore(const G3PrebakeIndex &table, const gcn_compile_desc &d, Translation &entry) {
+    auto it = std::lower_bound(table.routes.begin(), table.routes.end(), entry.id,
+        [](const auto &route, uint64_t id) { return route.id < id; });
+    if (it == table.routes.end() || it->id != entry.id) return false;
+    auto hash = G3PrebakeIndex::digest(d.code, d.code_size);
+    std::vector<uint8_t> blob;
+    for (; it != table.routes.end() && it->id == entry.id; ++it) {
+        const auto &o = table.objects[it->index];
+        if (o.vertex != entry.vertex || o.codeBytes != d.code_size || o.codeHash != hash ||
+            !table.payload(o.blobOffset, o.blobBytes, o.blobHash, blob) ||
+            !G3PrebakeIndex::unpack(blob)) continue;
+        gcn_shader *raw = nullptr;
+        if (gcn_shader_deserialize(blob.data(), blob.size(), d.code_addr, &raw, nullptr, 0) != GCN_OK || !raw)
+            continue;
+        Shader candidate(raw, gcn_shader_destroy);
+        gcn_shader_info info{};
+        gcn_shader_get_info(raw, &info);
+        if (info.pgm_hash != o.owner || info.hw_stage != d.hw_stage || info.sw_stage != d.sw_stage ||
+            info.code_size != d.code_size ||
+            !gcn_shader_is_compatible(raw, d.user_data, d.runtime, d.read_guest, d.read_ctx)) continue;
+        checkSupported(info);
+        std::vector<uint8_t> library;
+        if (!table.payload(o.libraryOffset, o.libraryBytes, o.libraryHash, library)) continue;
+        entry.shader = std::move(candidate);
+        entry.info = info;
+        entry.library = std::move(library);
+        return true;
+    }
+    return false;
+}
 
 bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id, const uint32_t *context,
                    const uint32_t *shader, G3LiveRead read, void *opaque, G3Stage *stage,
@@ -257,30 +326,32 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
             !gcn_shader_is_compatible(it->shader.get(), d.user_data, &rt, read, opaque)) continue;
         bind(*it);
         entries.splice(entries.begin(), entries, it);
-        *result = {it->token, it->source.c_str(), false};
+        *result = it->result(false);
         return true;
     }
     if (mode == G3LiveLookupOnly) return false;
     Translation entry{};
     entry.vertex = vertex;
     entry.id = id;
-    char log[1024]{};
-    gcn_shader *raw = nullptr;
-    auto status = gcn_compile(&d, &raw, log, sizeof(log));
-    entry.shader.reset(raw);
-    check(status == GCN_OK && raw, log[0] ? log : "GCN translation failed");
-    auto &info = entry.info;
-    gcn_shader_get_info(raw, &info);
-    check(!info.translation_failed && !info.null_image_reads && info.num_buffers <= 12 &&
-          info.num_images <= 12 && info.num_samplers <= 12 && info.num_vertex_attribs <= 12 &&
-          !info.num_fmasks && !info.num_image_tables && !info.uses_guest_memory &&
-          !info.fetch_shader_inlined && info.flatbuf_size_dw >= 16 && info.flatbuf_size_dw <= 1024,
-          "unsupported GCN translation or resource class");
-    entry.source = metal(entry);
+    const bool baked = cache->offline && restore(*cache->offline, d, entry);
+    if (!baked) {
+        char log[1024]{};
+        gcn_shader *raw = nullptr;
+        auto status = gcn_compile(&d, &raw, log, sizeof(log));
+        entry.shader.reset(raw);
+        check(status == GCN_OK && raw, log[0] ? log : "GCN translation failed");
+        auto &info = entry.info;
+        gcn_shader_get_info(raw, &info);
+        checkSupported(info);
+        entry.source = metal(entry);
+    }
     bind(entry);
     // Never recycle a token while a pipeline from this screen can still exist.
     check(cache->serial < 0x7fffffff, "live shader token exhausted");
     entry.token = ++cache->serial;
+    // Keep Metal ownership and the translated resource plan on one LRU.
+    // Slot reuse never implies token reuse or a compatible pipeline.
+    entry.slot = entries.size() < G3LiveCacheLimit ? unsigned(entries.size()) : entries.back().slot;
     entry.code = std::move(code);
     entries.push_front(std::move(entry));
     try {
@@ -297,7 +368,7 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
         cache->byProgram.erase(pos);
         entries.erase(last);
     }
-    *result = {entries.front().token, entries.front().source.c_str(), true};
+    *result = entries.front().result(!baked);
     return true;
 } catch (const std::exception &e) {
     if (error && capacity) std::snprintf(error, capacity, "%s", e.what());

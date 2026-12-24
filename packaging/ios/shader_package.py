@@ -10,6 +10,8 @@ import sys
 import tempfile
 import zipfile
 
+import prebake_index
+
 from build import SHADERS, check_target, pin
 from metal_exports import inspect_library
 from shader_image import read_native
@@ -28,8 +30,8 @@ def reject_embedded(binary, names=()):
     """Reject the old embedded supplement and loose shader inputs in an IPA."""
     for name in names:
         normalized = str(name).replace("\\", "/").lower()
-        if (normalized.rsplit("/", 1)[-1] == "native.plist" or
-                normalized.endswith((".metallib", ".air", ".metal", ".spv", ".g3l", ".g3v", ".recipe", ".img"))):
+        if (normalized.rsplit("/", 1)[-1] in ("native.plist", "prebake.bin") or
+                normalized.endswith((".metallib", ".air", ".metal", ".spv", ".g3l", ".g3v", ".recipe", ".img", ".gcns", ".gcn"))):
             raise ValueError("Shader data must be in shaders.img: " + str(name))
     headers = subprocess.check_output(["xcrun", "otool", "-l", binary], text=True)
     if re.search(r"(?m)^[ \t]*sectname[ \t]+__g3metal[ \t]*$", headers):
@@ -57,7 +59,8 @@ def archive(ipa):
         first_use = {"_g3LiveResolve", "_gcn_compile", "_gcn_shader_is_compatible",
                      "-[G3Screen liveStage:vertex:draw:token:error:]"}.issubset(linked)
         return pins, dict(build=info["CFBundleVersion"], diagnostic=diagnostic,
-                          indexed_first_use_linked=first_use, pair=digest(pair))
+                          indexed_first_use_linked=first_use, pair=digest(pair),
+                          prebake_linked=first_use and {"_g3LivePrebake", "_gcn_shader_deserialize"}.issubset(linked))
 
 
 def inspect(ipa, image, touchnx):
@@ -118,6 +121,12 @@ def inspect(ipa, image, touchnx):
         raise ValueError("shaders.img changed during inspection")
     banks = {"guest": inspect_library(blobs["library"]), "supplement": inspect_library(extra["library"]),
              "display": inspect_library(blobs["display"])}
-    return dict(identity=identity, banks=banks, programs=programs, recipes=recipes, catalog=catalog,
+    prebake = None
+    span = graphics.get(prebake_index.MEMBER)
+    if span:
+        if not identity["prebake_linked"]:
+            raise ValueError("Precompiled shader index has no runtime loader")
+        prebake = prebake_index.inspect(image, span.offset, span.size, reflect=True)
+    return dict(prebake=prebake, identity=identity, banks=banks, programs=programs, recipes=recipes, catalog=catalog,
                 layouts=extra["layouts"], variants=extra["variants"], fetches=extra.get("fetches", {}),
                 compiled=extra.get("compiled"))

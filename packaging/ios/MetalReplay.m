@@ -2,6 +2,7 @@
 #import "MetalSubmit.h"
 #import "QueueOrder.h"
 #import "MetalReplay.h"
+#include "LiveShader.h"
 #include "NxTiming.h"
 #include "RenderOptions.h"
 #include "FirstBattleReplay.h"
@@ -274,8 +275,8 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     _evictKeys=[NSMutableArray array];
     MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
     layout.maxBufferBindCount=30;
-    layout.maxTextureBindCount=12;
-    layout.maxSamplerStateBindCount=12;
+    layout.maxTextureBindCount=G3StageTextureLimit;
+    layout.maxSamplerStateBindCount=G3StageTextureLimit;
     _vertex=[device newArgumentTableWithDescriptor:layout error:error];
     _fragment=[device newArgumentTableWithDescriptor:layout error:error];
     if (!_vertex || !_fragment) return nil;

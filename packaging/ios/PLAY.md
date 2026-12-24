@@ -95,10 +95,20 @@ GOW3_TEST_PLAY_DEPS="$DEPS" GOW3_TOUCHNX="$TN" python3.12 -B -m unittest discove
 
 For an app-only rebuild, add `--shaders "/path/to/shaders.img"` to
 `part.py --play` to reuse a combined package from any folder. This takes
-precedence over the shader cache. With the cache variable unset, the
+precedence over both shader environment variables. With both unset, the
 builder uses the combined `$IN/shaders.img` by default. Both paths verify
-and copy the external image byte for byte. To print its fingerprint or package an existing iPhoneOS
-compiler output separately, use the following commands.
+and copy the external image byte for byte.
+
+To add candidates from the full game, follow the
+[offline precompilation steps](SHADER_COVERAGE.md#precompile-the-linked-wad-programs).
+Set `GOW3_IOS_PREBAKE="$OUT/prebake/prebake.bin"` before running `part.py`
+without `--shaders`. Supply a combined image or set `GOW3_IOS_SHADER_CACHE`
+to build the supplement. The new bank lives in the external image, changes
+its fingerprint and requires a matching app build. Reuse the same image
+for Mac replay. Keep the old image for previously paired apps.
+
+To inspect the fingerprint or package existing iPhoneOS compiler output
+separately, use the following commands.
 
 ```sh
 python3.12 -B packaging/ios/shader_image.py --touchnx "$TN" \

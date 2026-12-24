@@ -4,6 +4,7 @@
 #pragma once
 #import <Metal/Metal.h>
 #include "Bootstrap.h"
+#include "LiveShader.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_hmap.h"
 #include "third_party/nxnative/dm/gfx/nvn/encoder.inc"
 
@@ -24,11 +25,12 @@ static inline void za_check(uint64_t gpu,const char *where,long slot) {
 #undef rec_on
 
 typedef struct {
-    MTLResourceID textures[12], samplers[12];
+    MTLResourceID textures[G3StageTextureLimit], samplers[G3StageTextureLimit];
     // batch.objects owns them until encoded; only compare identity in this pass.
-    __unsafe_unretained id textureOwners[12], samplerOwners[12];
+    __unsafe_unretained id textureOwners[G3StageTextureLimit], samplerOwners[G3StageTextureLimit];
     uint32_t images, states;
 } G3TableShadow;
+_Static_assert(G3StageTextureLimit <= 32,"texture and sampler validity masks must fit");
 static G3TableShadow g3Tables[2];
 static uint64_t g3Generation;
 static void g3PrepareDraw(BOOL newEncoder,id<MTL4ArgumentTable> v,id<MTL4ArgumentTable> f,

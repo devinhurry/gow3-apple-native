@@ -3,13 +3,37 @@
 #import <Metal/Metal.h>
 #include "LiveShader.h"
 
+// Keep the Metal object for the lifetime of its GCN entry. An independent
+// NSCache can discard it between two consecutive draws under memory pressure.
+typedef struct {
+    __strong id<MTLLibrary> library;
+    uint32_t token;
+} G3LiveLibrarySlot;
+
 // No executable CPU pages, generated guest code or platform shader fallback.
 // The only compiler here accepts MSL 4.0 and is owned by the Metal 4 device.
-static inline id<MTLLibrary> g3LiveLibrary(id<MTL4Compiler> compiler, NSCache *libraries,
+static inline id<MTLLibrary> g3LiveLibrary(id<MTL4Compiler> compiler, G3LiveLibrarySlot *libraries,
                                           G3LiveResult result, NSError **error) {
-    NSNumber *key=@(result.token);
-    id<MTLLibrary> library=[libraries objectForKey:key];
-    if (library) return library;
+    if (!result.token || result.slot>=G3LiveCacheLimit) return nil;
+    G3LiveLibrarySlot *slot=libraries+result.slot;
+    if (slot->token==result.token) return slot->library;
+    id<MTLLibrary> library=nil;
+    if (result.librarySize) {
+        dispatch_data_t data=dispatch_data_create(result.library,result.librarySize,nil,DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+        NSError *rejection=nil;
+        library=[compiler.device newLibraryWithData:data error:&rejection];
+        if ([library.functionNames containsObject:@"g3_live"]) {
+            NSLog(@"Metal 4 precompiled %016llx token=%u",(unsigned long long)result.program,result.token);
+            slot->library=library;
+            slot->token=result.token;
+            return library;
+        }
+        NSLog(@"Metal 4 precompiled fallback %016llx token=%u reason=%@",
+              (unsigned long long)result.program,result.token,
+              rejection.localizedDescription ?: @"missing g3_live export");
+        result.source=g3LiveFallbackSource(result);
+    }
+    if (!result.source) return nil;
     MTL4LibraryDescriptor *desc=[MTL4LibraryDescriptor new];
     desc.source=[NSString stringWithUTF8String:result.source];
     MTLCompileOptions *options=[MTLCompileOptions new];
@@ -19,6 +43,7 @@ static inline id<MTLLibrary> g3LiveLibrary(id<MTL4Compiler> compiler, NSCache *l
     desc.options=options;
     library=[compiler newLibraryWithDescriptor:desc error:error];
     if (![library.functionNames containsObject:@"g3_live"]) return nil;
-    [libraries setObject:library forKey:key];
+    slot->library=library;
+    slot->token=result.token;
     return library;
 }

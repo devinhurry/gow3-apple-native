@@ -16,17 +16,15 @@ import shader_requirements as requirements
 
 
 def runtime_name(name, stage, aliases, supplement):
-    """Geometry.inc indexed path, including its asymmetric fragment library choice."""
+    """Mirror Geometry.inc. Only guest exports can be alias destinations."""
     target = aliases.get(name, name)
     if stage == "compute":
         return ("supplement" if name in supplement else "guest"), name
-    if stage == "vertex":
-        if "clip_"+name in supplement:
-            target = "clip_"+name
-        return ("supplement" if target in supplement else "guest"), target
-    if not name.endswith("_0"):
+    if stage == "vertex" and "clip_"+name in supplement:
+        return "supplement", "clip_"+name
+    if stage == "fragment" and not name.endswith("_0"):
         return "guest", name  # explicit nonzero fragment override
-    return ("supplement" if name in supplement else "guest"), target
+    return ("supplement" if name not in aliases and name in supplement else "guest"), target
 
 
 def mismatches(contract, layout, signature):
@@ -216,6 +214,21 @@ def compare(required, product):
         for gap in file["gaps"]:
             issues["input-"+gap].append(file["path"])
     issues["duplicate-conflict"].extend(required["conflicts"])
+    guarded = set()
+    prebake = product.get("prebake")
+    if prebake:
+        if prebake["requirements_sha256"] != required["sha256"]:
+            raise ValueError("Prebake bank built for a different independent inventory")
+        for item in prebake["objects"]:
+            owner = required_ids.get(item["owner"])
+            for ident in item["ids"]:
+                program = required_ids.get(ident)
+                if (not program or not owner or not program.get("abi_sha256") or
+                        any(item[key] != program[key] for key in ("stage", "length", "code_sha256")) or
+                        any(program.get(k) != owner.get(k) for k in
+                            ("stage", "length", "code_sha256", "abi_sha256", "inputs_sha256", "usage"))):
+                    raise ValueError("Prebake route disagrees with required program " + ident)
+                guarded.add(ident)
     present = 0
     for ident, program in required_ids.items():
         stage = program["stage"]
@@ -234,7 +247,13 @@ def compare(required, product):
             issues["missing-catalog-row"].append(ident)
         available = variants.get(ident)
         if not available:
-            issues["missing-program"].append(ident)
+            if ident in guarded:
+                # A real Metal function exists, but additional views, resource
+                # formats or draw states can still need another specialization.
+                present += 1
+                issues["unproven-prebake-domain"].append(ident)
+            else:
+                issues["missing-program"].append(ident)
             continue
         present += 1
         # Embedded fullscreen and compute programs use a direct library
@@ -277,7 +296,8 @@ def compare(required, product):
                 product=product["identity"], inventory=shader_inventory.summarize(required),
                 ids_with_artifacts=present, exports={k: len(v) for k, v in banks.items()},
                 counts={k: len(v) for k, v in problems.items()}, issues=problems, variants=variants,
-                functions=banks, duplicate_inputs=duplicates, families=families(required_ids, variants))
+                functions=banks, duplicate_inputs=duplicates, families=families(required_ids, variants.keys() | guarded),
+                prebaked_ids=len(guarded), prebake=prebake)
 
 
 def verify(ipa, image, touchnx, manifest, output):
@@ -285,7 +305,7 @@ def verify(ipa, image, touchnx, manifest, output):
     result = compare(data, package.inspect(ipa, image, touchnx))
     with output.open("w") as stream:
         json.dump(result, stream, sort_keys=True, separators=(",", ":"))
-    detail = {"issues", "variants", "functions", "duplicate_inputs", "families"}
+    detail = {"issues", "variants", "functions", "duplicate_inputs", "families", "prebake"}
     print(json.dumps({k: v for k, v in result.items() if k not in detail}, indent=2))
     if result["status"] != "pass":
         raise ValueError(f"iPhone shader coverage blocked. See {output}")
