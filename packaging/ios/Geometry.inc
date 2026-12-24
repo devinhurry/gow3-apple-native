@@ -818,6 +818,9 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     NSUInteger samples=color ? target.sampleCount : depth.sampleCount;
     id<MTLTexture> secondary=second.parentTexture ?: second;
     BOOL feedback=color && (g3ReadsOutput(&fragment,draw->address) || g3ReadsOutput(&vertex,draw->address));
+    // The specialized exposure path already requires a distinct producer.
+    // Its G/R view cannot use the generic BGRA attachment-feedback copy.
+    if (incompleteExposure && feedback) return g3DrawError(draw,__LINE__);
     if (_pendingDepth && !g3CanFoldDepth(_pendingDepth,depth,!target && !second,
         vertex.images || fragment.images,draw->width,draw->height) && ![self landClear:error])
         return g3DrawError(draw,__LINE__);
