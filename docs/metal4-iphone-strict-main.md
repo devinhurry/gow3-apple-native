@@ -69,3 +69,10 @@ iPhoneOS 的编译与链接验证包含相同的 `finishGeometry` 路径，不�
 | 后继直接非中断 EVENT_WRITE_EOP | 720 | 第一条 360 次为 source=4/irq=0（完成时写 64 位 GPU 时钟），360 次为 source=2/irq=0（64 位数据）。后续还有 source=1 标签，才到 `WAIT_REG_MEM f=0x14` 和中断 EOP。抽查 12 个 job 的实际成功 `gow3_ios_publish` 记录：source 1/2/4 分别 120/48/72 次写入客体 backing，均成功。没有证明 guest CPU 首次读取的时点，不能将这些真实写回与时钟视作空描述、吞掉或推迟至最后 WAIT。 |
 
 **剩余具体门槛。** 若要继续消除这 2,160 次的 CPU 等待，需要在真实 Metal 命令入队、每个可能覆盖注册图像的 writer／别名、无 EOP 凭据的读者，以及客体可见标签写回之间建立同一段可验证的顺序。已有 EOP 快照解决最终 flip 的独立存储，不覆盖此前每个中间 draw、非中断标签被 guest 读取的时刻和 Recorder 的整进程启用条件。无证据时保守；单独增加快照或换成相同参数不算完全统一。
+
+## Recorder 独立接入（Mini）
+
+- iPhone Play 与 Mac Play 在同一 `Screen.m::prepare` 入口调用原有 `enableRecording`，开关缺省沿用 Mac（开）。只移除入口的 macOS 条件，没有新增另一套实现。
+- iPhone 的 `Documents/env.txt` 可设 `DM_NVN_ENC_THREAD=0` 做对照，设 `1` 恢复，每次改动后重启。受限解析器只接受 0/1；已有启动环境变量优先。与 `G3_EOP_TRACE`、`G3_EOP_SNAPSHOT`、`G3_STRICT_BARRIERS` 独立；默认不打开这些试验。此变更不删 GNM/VideoOut 等待，不改 EOP/标签、查询、DMA、读回或槽复用。
+- Mini 真 GPU：直接/Recorder × 不合批/合批四组，64 draws 与 2053 dispatches 每组每 replay，最后 1,058,640 字节逐字节比对一致。生产 Replay submit/retire 通过真实双 flight 顺序、完成通知、保活释放和无后续 submit；Timeline 六种路径通过真实 GPU 数据门和错误顺序验证。移动 env 入口已验证默认开、文件可关、无效值忽略、启动环境优先。
+- Mini 上完整 iPhoneOS arm64 链接通过（未签名、未安装），Play SHA-256 `0b9dbbf415acff2c0f5576efef06f979b444729fa179766d05d2d777a09dec0f`。Mac 完整可执行文件与 `main@60c7b15` 逐字节相同，SHA-256 `43268b1652e182a0a4ccfcb8e2d11a57df173176cf487b226233937508b87620`。没有 iPhone 真机 FPS。

@@ -1792,7 +1792,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _compiler = compiler;
     _replay=[[G3MetalReplay alloc] initWithDevice:_device queue:_queue error:error];
     if (!_replay) return NO;
-#if TARGET_OS_OSX && defined(GOW3_IOS_PLAY)
+#if defined(GOW3_IOS_PLAY)
     [_replay enableRecording];
 #endif
     if (self.orderedPresentationSink) {

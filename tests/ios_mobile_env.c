@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "MobileEnv.h"
 #include "MobileLog.h"
+#include "RenderOptions.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,9 +11,9 @@ int main(int argc,char **argv) {
     assert(argc==2);
     G3EnvSource source=g3_mobile_env_load(argv[1]);
     bool stats=g3_mobile_env_flag("G3_METAL_STATS");
-    fprintf(stdout,"source=%d stats=%d waits=%d barriers=%d trace=%d arbitrary=%d\n",source,stats,
+    fprintf(stdout,"source=%d stats=%d waits=%d barriers=%d trace=%d arbitrary=%d recorder=%d\n",source,stats,
             g3_mobile_env_flag("G3_STRICT_WAITS"),g3_mobile_env_flag("G3_STRICT_BARRIERS"),
-            getenv("G3_GNM_TRACE")!=NULL,getenv("G3_TEST_SECRET")!=NULL);
+            getenv("G3_GNM_TRACE")!=NULL,getenv("G3_TEST_SECRET")!=NULL,g3ReadRenderOptions(0).recordRequested);
     fflush(stdout);
     assert(g3_mobile_log_start(argv[1]) && g3_mobile_log_capture_stdio());
     // Even opt-in does not widen the generic stdio allowlist.

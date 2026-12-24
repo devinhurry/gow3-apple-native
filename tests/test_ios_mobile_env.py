@@ -22,12 +22,12 @@ class MobileEnv(unittest.TestCase):
             doc = root / "Documents"
             doc.mkdir()
             opt = doc / "env.txt"
-            base = {k: v for k, v in os.environ.items() if not k.startswith("G3_")}
+            base = {k: v for k, v in os.environ.items() if not k.startswith("G3_") and k != "DM_NVN_ENC_THREAD"}
 
-            def run(expected, origin=None, **overrides):
+            def run(expected, origin=None, recorder=1, **overrides):
                 result = subprocess.run([fixture, doc], env=base | overrides, capture_output=True,
                                         text=True, timeout=3, check=True)
-                self.assertEqual(result.stdout.strip(), expected)
+                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder}")
                 log = (doc / "log.txt").read_text()
                 if origin:
                     self.assertIn(f"Metal 4 replay diagnostics enabled ({origin})", log)
@@ -40,6 +40,11 @@ class MobileEnv(unittest.TestCase):
                     self.assertNotIn(suppressed, log)
 
             off = "source=0 stats=0 waits=0 barriers=0 trace=0 arbitrary=0"
+            run(off)
+            opt.write_text("DM_NVN_ENC_THREAD=0\nG3_EOP_SNAPSHOT=0\n")
+            run(off, recorder=0)
+            run(off, DM_NVN_ENC_THREAD="1")
+            opt.write_text("DM_NVN_ENC_THREAD=bogus\n")
             run(off)
             opt.write_bytes(b" # comment\r\n unknown=yes\r G3_METAL_STATS=1 \r\n"
                             b"G3_METAL_STATS=0\nG3_STRICT_WAITS=1\n"
