@@ -155,15 +155,18 @@ GPU、首帧，以及筛选后的 ARM64、GNM、Metal 与 VideoOut 实际诊断�
 [日志格式和边界](../../docs/ios-device-log.md)。游戏存档仍在 App 私有的
 Application Support；日志目录不会公开存档。
 
+### 启动像素校验（Mac / iPhone）
+
+两端启动阶段的 CPU 像素校验默认关闭；同样在启动环境或 iPhone 的 `Documents/env.txt`
+写 `G3_RENDER_READBACK_PROBE=1` 才开启。它检查最早的帧缓冲及深度/模板像素，
+不会开启每帧读回；正常游戏必需的曝光、查询与同步不受影响。
+
 ### Metal 4 管线缓存（Mac / iPhone）
 
 两端普通 Play 都默认启用本机二进制缓存，共用 `G3_PSO_ARCHIVE` 开关：`0` 关闭，
 `1` 显式启用；跑分和首战诊断默认不访问二进制归档。iPhone 可写入
 `Documents/env.txt` 并重启（启动环境优先）；Mac 设实际游戏进程环境变量。
 
-两端启动阶段的 CPU 像素校验默认关闭；同样在启动环境或 iPhone 的 `Documents/env.txt`
-写 `G3_RENDER_READBACK_PROBE=1` 才开启。它检查最早的帧缓冲及深度/模板像素，
-不会开启每帧读回；正常游戏必需的曝光、查询与同步不受影响。
 禁用后仍使用原编译器，归档文件不删除。旧 Mac 专用开关不再读取。
 两平台使用不同设备目录和身份，不兼容归档文件。参见
 [共用 PSO 缓存](../../docs/metal4-shared-pso-cache.md)。
