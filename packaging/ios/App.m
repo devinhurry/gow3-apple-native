@@ -89,6 +89,26 @@ static void logStage(NSString *stage, NSString *detail) {
     g3_mobile_log("stage=%s",stage.UTF8String);
 }
 
+#ifdef GOW3_IOS_PLAY
+// Numbered filenames are an import convenience. The stamp inside the
+// mounted image supplies the actual number, never the filename.
+static BOOL shaderVariantName(NSString *name) {
+    return [name.lowercaseString rangeOfString:@"^shaders-[0-9a-f]{6}\\.img$"
+                                     options:NSRegularExpressionSearch].location != NSNotFound;
+}
+
+static NSString *shortShaderFingerprint(NSString *value) {
+    if (![value isKindOfClass:NSString.class] || value.length != 64 ||
+        [value rangeOfString:@"^[0-9a-f]{64}$" options:NSRegularExpressionSearch].location == NSNotFound)
+        return @"无法读取";
+    return [value substringToIndex:6];
+}
+
+static NSString *shaderFoundLabel(NSString *actual) {
+    return [NSString stringWithFormat:@"shaders.img　编号 %@", shortShaderFingerprint(actual)];
+}
+#endif
+
 @interface G3Controller : UIViewController <UIDocumentPickerDelegate>
 - (void)setSceneActive:(BOOL)active;
 - (void)flushPipelineArchive;
@@ -109,6 +129,7 @@ static void logStage(NSString *stage, NSString *detail) {
     G3TouchPad *_pad;
     G3FPSHUD *_fpsHUD;
     UIButton *_editions;
+    NSUInteger _imageProbeGeneration;
 #endif
 }
 
@@ -276,27 +297,49 @@ static void logStage(NSString *stage, NSString *detail) {
 
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 #ifdef GOW3_IOS_PLAY
-    NSMutableSet<NSString *> *chosen = [NSMutableSet set];
-#endif
+    if (_busy) return;
+    NSMutableArray<NSURL *> *picked = [NSMutableArray array];
+    for (NSURL *url in urls) {
+        if (![url.pathExtension.lowercaseString isEqualToString:@"img"]) continue;
+        [url startAccessingSecurityScopedResource];
+        [picked addObject:url];
+    }
+    if (!picked.count) { [self check]; return; }
+    _busy = YES;
+    _choose.hidden = YES;
+    _status.text = @"正在读取所选文件";
+    [self.view setNeedsLayout];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSNumber *> *graphics = [NSMutableArray arrayWithCapacity:picked.count];
+        for (NSURL *url in picked) {
+            NSString *name = url.lastPathComponent;
+            BOOL isGraphics = [name.lowercaseString isEqualToString:@"shaders.img"] ||
+                (shaderVariantName(name) && G3ShaderFingerprint(url) != nil);
+            [graphics addObject:@(isGraphics)];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSMutableSet<NSString *> *chosen = [NSMutableSet set];
+            [picked enumerateObjectsUsingBlock:^(NSURL *url, NSUInteger index, BOOL *stop) {
+                NSString *name = [graphics[index] boolValue] ? @"shaders.img" : url.lastPathComponent;
+                if (![graphics[index] boolValue]) [chosen addObject:name];
+                [self->_files[name] stopAccessingSecurityScopedResource];
+                self->_files[name] = url;
+            }];
+            if (chosen.count) self->_romName = chosen.count == 1 ? chosen.anyObject : nil;
+            self->_busy = NO;
+            [self check];
+        });
+    });
+#else
     for (NSURL *url in urls) {
         NSString *name = url.lastPathComponent.lowercaseString;
-#ifdef GOW3_IOS_PLAY
-        if (![name.pathExtension isEqualToString:@"img"]) continue;
-        if (![name isEqualToString:@"shaders.img"]) {
-            name = url.lastPathComponent;
-            [chosen addObject:name];
-        }
-#else
         if (![@[_romName, @"shaders.img"] containsObject:name]) continue;
-#endif
         [_files[name] stopAccessingSecurityScopedResource];
         [url startAccessingSecurityScopedResource];
         _files[name] = url;
     }
-#ifdef GOW3_IOS_PLAY
-    if (chosen.count) _romName = chosen.count == 1 ? chosen.anyObject : nil;
-#endif
     [self check];
+#endif
 }
 
 #ifdef GOW3_IOS_PLAY
@@ -312,6 +355,10 @@ static void logStage(NSString *stage, NSString *detail) {
     for (NSString *name in names) {
         if ([name.lowercaseString isEqualToString:@"shaders.img"]) continue;
         NSURL *url = [self locate:name];
+        // A numbered shader selected from Documents also appears in this listing.
+        // Compare the selected URL, not its name: a game may use the same pattern.
+        NSURL *selectedShader = _files[@"shaders.img"];
+        if (selectedShader && [url.path.stringByStandardizingPath isEqualToString:selectedShader.path.stringByStandardizingPath]) continue;
         NSNumber *regular = nil;
         if (url && (![url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil] || regular.boolValue))
             [found addObject:name];
@@ -361,7 +408,26 @@ static void logStage(NSString *stage, NSString *detail) {
     NSURL *rom = _romName ? [self locate:_romName] : nil;
     NSURL *shaders = [self locate:@"shaders.img"];
     _rom.text = [(_romName ?: @"游戏镜像") stringByAppendingString:rom ? @"　已找到" : @"　待选择"];
+#ifdef GOW3_IOS_PLAY
+    NSUInteger generation = ++_imageProbeGeneration;
+    _shaders.text = [NSString stringWithFormat:@"shaders.img　需要 %@",
+                     shortShaderFingerprint(_pins[@"seed_fingerprint"])];
+    // When both files are ready the background loader does the full check.
+    // Only probe the label separately while waiting for a game image.
+    if (shaders && !rom) {
+        BOOL scoped = [shaders startAccessingSecurityScopedResource];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSString *number = G3ShaderFingerprint(shaders);
+            if (scoped) [shaders stopAccessingSecurityScopedResource];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (generation == self->_imageProbeGeneration)
+                    self->_shaders.text = shaderFoundLabel(number);
+            });
+        });
+    }
+#else
     _shaders.text = shaders ? @"shaders.img　已找到" : @"shaders.img　待选择";
+#endif
     _cpu.text = @"ARM64　等待资源";
     _choose.hidden = NO;
     if (!rom || !shaders) {
@@ -445,7 +511,18 @@ static void logStage(NSString *stage, NSString *detail) {
 #endif
     NSString *problem = nil;
     NSDictionary *assets = G3ReadVolumes(rom, shaders, pins, &problem);
-    if (!assets) { g3_mobile_log("volume-check-failed"); [self error:problem retry:YES]; return; }
+    if (!assets) {
+        g3_mobile_log("volume-check-failed");
+#ifdef GOW3_IOS_PLAY
+        if ([problem containsString:@"shaders.img"]) {
+            problem = [NSString stringWithFormat:@"%@\n图形包需要 %@，实际 %@", problem,
+                       shortShaderFingerprint(pins[@"seed_fingerprint"]),
+                       shortShaderFingerprint(G3ShaderFingerprint(shaders))];
+        }
+#endif
+        [self error:problem retry:YES];
+        return;
+    }
 #ifdef G3_IOS_FIRST_BATTLE
     if (!([assets[@"battleMovieMask"] unsignedIntValue]&2u)) {
         g3_mobile_log("first-battle-not-armed reason=opening-intro-not-in-mounted-index");
@@ -499,7 +576,11 @@ static void logStage(NSString *stage, NSString *detail) {
             if (!ok) [weakSelf error:@"Metal 4 无法绘制封面" retry:NO];
         };
         [self->_art setNeedsDisplay];
+#ifdef GOW3_IOS_PLAY
+        self->_shaders.text = [NSString stringWithFormat:@"%@ · %@", shaderFoundLabel(pins[@"seed_fingerprint"]), metal];
+#else
         self->_shaders.text = metal;
+#endif
         self->_status.text = @"正在初始化 ARM64 模块";
         self->_cpu.text = @"正在核对游戏函数";
         [self.view setNeedsLayout];

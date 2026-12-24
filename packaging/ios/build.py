@@ -256,7 +256,7 @@ def main():
 
 
 def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact_rom=None,
-              sdk="iphoneos", part=None, preview=False, play_deps=None, bundle_suffix=None):
+              sdk="iphoneos", part=None, preview=False, play_deps=None, bundle_suffix=None, play_shaders=None):
     if os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1" and (not play_deps or sdk!="iphoneos" or bundle_suffix not in (None,"battle-replay")):
         raise ValueError("First-battle diagnostics require a dedicated iOS play build")
     if compact_rom is not None and bundle_suffix is not None:
@@ -265,7 +265,10 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
     configure(work)
     if play_deps:
         import play
-        binary = play.link(sdk, resources, profile, work, touchnx, jobs, play_deps, part.with_name("shaders.img"))
+        shaders = release / "shaders.img"
+        source = play_shaders or (part.with_name("shaders.img") if part else shaders)
+        extra_pins = play.prepare_shaders(work, touchnx, jobs, source, shaders, prebuilt=play_shaders is not None)
+        binary = play.link(sdk, resources, profile, work, touchnx, jobs, play_deps, shaders)
     else:
         binary = link(sdk, resources, profile, work, touchnx, jobs)
     check_target(binary)
@@ -274,7 +277,7 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
     if play_deps:
         # Only the static program and Metal libraries belong to this build.
         # The game volume is interchangeable, including repacked test images.
-        pins = dict(shader_pins(touchnx, profile, rom.with_name("shaders.img")), play=True)
+        pins = dict(shader_pins(touchnx, profile, shaders), play=True, **extra_pins)
     else:
         pins = pair(touchnx, game, profile, rom, rom.with_name("shaders.img"), compact_rom, part=bool(part))
         if part:

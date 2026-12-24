@@ -24,7 +24,7 @@ python3.12 -B packaging/ios/shader_requirements.py \
 IPA="$OUT/iOS-Play/GOW3-CUSA01740.ipa"
 python3.12 -B packaging/ios/shader_coverage.py \
   --requirements "$OUT/required.json" --ipa "$IPA" \
-  --shaders "$IN/shaders.img" --touchnx "$TN" --output "$OUT/coverage.json"
+  --shaders "$OUT/iOS-Play/shaders.img" --touchnx "$TN" --output "$OUT/coverage.json"
 ```
 
 The first two commands write evidence even when it has known gaps. Only
@@ -58,9 +58,11 @@ against their uncompressed sources.
    partial or unusable outputs.
 3. Follow `variants[id][suffix]` to the selected bank, target name and layout.
    `functions[bank][target]` contains the final AIR stage, texture shapes,
-   samplers and buffer slots. The guest bank resides in the paired
-   `shaders.img`. The supplement comes from `__TEXT,__g3metal` in the IPA's
-   arm64 executable. The audit uses iPhoneOS `metal-opt` on each bounded AIR
+   samplers and buffer slots. The paired `shaders.img` contains the guest
+   and display libraries plus `graphics/native.plist` with the supplement,
+   variants, layouts, fetches and compiler receipt. The audit rejects the
+   old Mach-O `__g3metal` section and loose IPA shader files. It uses
+   iPhoneOS `metal-opt` on each bounded AIR
    module, checks the actual function table and module digest and matches
    entry metadata to the exported name and stage. It never loads a macOS
    library as a proxy for iOS.
@@ -68,6 +70,21 @@ against their uncompressed sources.
    Differences in compiled source, normalized layout or fetch identity block
    acceptance. Identical repeated inputs remain visible. Older supplements
    without the compiler receipt cannot establish the compile step.
+
+## Match an external shader package
+
+The builder uses TouchNX DMROMFS1 packing. It computes the human-readable
+`seed_fingerprint` from sorted graphics-relative names, a NUL and each
+file's raw SHA-256 digest. GOW3 uses paths relative to `graphics/` for
+nested catalogs and has no separate warm-up lists. The stamp itself,
+GPU pipeline archives and transport manifests are excluded. The full
+lowercase hex fingerprint and a newline are stored in
+`graphics/fingerprint.txt`. A separate `shader_id` follows TouchNX's
+canonical compatibility and file inventory identity. The release's
+`Pair.plist` binds both values, the complete image SHA-256, the supplement
+digest and the existing index and resource hashes. Compare the full digests
+for acceptance. Recompute them from the delivered image before signing.
+The six-character launcher label alone cannot establish compatibility.
 
 ## Limits of a static result
 
@@ -154,7 +171,7 @@ of an intermediate view. It is not by itself a reproduction of a device fault.
 
 The historical vertex ID `a5a3c083f47d0810` is present in the original WAD
 and asset index, absent in the guest bank, and present with the original
-and clip exports, layout and fetch record in this IPA's supplement. Its
+and clip exports, layout and fetch record in the historical build's supplement. Its
 paired fragment resolves through a guest alias. The old missing-program
 report covered the runtime index and canonical library names. Without the
 historical artifacts we cannot attribute the old omission to a specific

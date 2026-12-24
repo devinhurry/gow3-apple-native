@@ -20,6 +20,8 @@ int main(int argc, const char **argv) {
                 NSLog(@"Expected %s, got %@ (%@)",argv[5],kind,problem);
                 return 10;
             }
+            if (assets && (![G3ShaderFingerprint(gpu) isEqual:pins[@"seed_fingerprint"]] ||
+                           ![assets[@"native"] length])) return 11;
             printf("Mobile volume: %s\n",argv[5]);
             return 0;
         }

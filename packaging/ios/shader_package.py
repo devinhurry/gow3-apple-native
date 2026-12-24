@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Inspect the two artifacts that supply functions to the iPhone renderer."""
+"""Inspect the paired iPhone executable and shader image for coverage."""
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +12,7 @@ import zipfile
 
 from build import SHADERS, check_target, pin
 from metal_exports import inspect_library
+from shader_image import read_native
 
 PREFIX = "Payload/GOW3.app/"
 NAME = re.compile(r"g3_([0-9a-f]{16})_(0|[1-9][0-9]*)")
@@ -23,20 +24,16 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def section(binary):
-    """Use the linked bytes at getsectiondata's location, never the work plist."""
-    check_target(binary)
+def reject_embedded(binary, names=()):
+    """Reject the old embedded supplement and loose shader inputs in an IPA."""
+    for name in names:
+        normalized = str(name).replace("\\", "/").lower()
+        if (normalized.rsplit("/", 1)[-1] == "native.plist" or
+                normalized.endswith((".metallib", ".air", ".metal", ".spv", ".g3l", ".g3v", ".recipe", ".img"))):
+            raise ValueError("Shader data must be in shaders.img: " + str(name))
     headers = subprocess.check_output(["xcrun", "otool", "-l", binary], text=True)
-    sections = re.findall(r"\bsectname __g3metal\s+segname __TEXT\s+addr 0x[0-9a-f]+"
-                          r"\s+size (0x[0-9a-f]+)\s+offset (\d+)", headers)
-    if len(sections) != 1:
-        raise ValueError("Missing or ambiguous __TEXT,__g3metal section")
-    length, offset = int(sections[0][0], 16), int(sections[0][1])
-    if not 0 < length <= 512 << 20 or offset+length > binary.stat().st_size:
-        raise ValueError("Invalid supplement extent")
-    with binary.open("rb") as stream:
-        stream.seek(offset)
-        return stream.read(length)
+    if re.search(r"(?m)^[ \t]*sectname[ \t]+__g3metal[ \t]*$", headers):
+        raise ValueError("Embedded __g3metal shader section in executable")
 
 
 def archive(ipa):
@@ -53,22 +50,29 @@ def archive(ipa):
         diagnostic = b"G3_IOS_FIRST_BATTLE_DIAGNOSTIC_V1" in executable
         binary.write_bytes(executable)
         del executable
-        packed = section(binary)
+        reject_embedded(binary, z.namelist())
+        check_target(binary)
         symbols = subprocess.check_output(["xcrun", "nm", "-U", binary], text=True)
         linked = {line.split(maxsplit=2)[-1] for line in symbols.splitlines() if line.strip()}
         first_use = {"_g3LiveResolve", "_gcn_compile", "_gcn_shader_is_compatible",
                      "-[G3Screen liveStage:vertex:draw:token:error:]"}.issubset(linked)
-        return pins, plistlib.loads(packed), dict(build=info["CFBundleVersion"], diagnostic=diagnostic,
-                                                  indexed_first_use_linked=first_use,
-                                                  pair=digest(pair), section=digest(packed))
+        return pins, dict(build=info["CFBundleVersion"], diagnostic=diagnostic,
+                          indexed_first_use_linked=first_use, pair=digest(pair))
 
 
 def inspect(ipa, image, touchnx):
     sys.path.insert(0, str(touchnx.resolve()))
     from tools.resource_files import dm_entries
-    pins, extra, identity = archive(ipa)
+    pins, identity = archive(ipa)
     if pin(image) != pins["shaders"]:
         raise ValueError("shaders.img index or size does not match Pair.plist")
+    packed = read_native(touchnx, image, pins)
+    extra = plistlib.loads(packed)
+    if not isinstance(extra, dict):
+        raise ValueError("Invalid native supplement")
+    identity["native"] = digest(packed)
+    identity["shader_id"] = pins["shader_id"]
+    identity["seed_fingerprint"] = pins["seed_fingerprint"]
     graphics = dm_entries(image)
 
     def read(name, limit):
@@ -110,6 +114,8 @@ def inspect(ipa, image, touchnx):
     identity["supplement"] = digest(extra["library"])
     with image.open("rb") as stream:
         identity["image"] = hashlib.file_digest(stream, "sha256").hexdigest()
+    if bytes.fromhex(identity["image"]) != pins["shader_image_sha256"]:
+        raise ValueError("shaders.img changed during inspection")
     banks = {"guest": inspect_library(blobs["library"]), "supplement": inspect_library(extra["library"]),
              "display": inspect_library(blobs["display"])}
     return dict(identity=identity, banks=banks, programs=programs, recipes=recipes, catalog=catalog,

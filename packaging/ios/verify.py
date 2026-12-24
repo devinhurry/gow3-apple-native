@@ -11,7 +11,7 @@ import zipfile
 
 import compact
 from aot import HERE, configure
-from build import GAME_DATA, IPA, add_bundle_suffix, check_target, info, ipa_name, pair
+from build import GAME_DATA, IPA, add_bundle_suffix, check_target, info, ipa_name, pair, pin
 from images import game_files
 from mobile_profile import prepare
 from native import atrac_root
@@ -33,9 +33,17 @@ def verify_app(ipa, gpu, profile, expected, checks, *, bundle_suffix=None):
     programs = json.loads(b"".join(graphics["graphics/guest.json"].chunks()))["programs"]
     if len({p["function"] for p in programs}) != len(programs):
         raise ValueError("Duplicate Metal entry point")
-    for name in ("guest.metallib", "display.metallib"):
+    libraries = {name: b"".join(graphics["graphics/" + name].chunks())
+                 for name in ("guest.metallib", "display.metallib")}
+    if expected.get("play"):
+        from shader_image import read_native
+        if pin(gpu) != expected["shaders"]:
+            raise ValueError("shaders.img index or size differs from Pair.plist")
+        packed = read_native(None, gpu, expected)
+        libraries["mobile.metallib"] = plistlib.loads(packed)["library"]
+    for name, data in libraries.items():
         binary = checks / name
-        binary.write_bytes(b"".join(graphics["graphics/" + name].chunks()))
+        binary.write_bytes(data)
         headers = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "metal-objdump", "--metallib",
                                            "--all-headers", binary]).splitlines()
         if b"Platform: IOS" not in headers or b"PlatformMajor: 26" not in headers:
@@ -59,6 +67,9 @@ def verify_app(ipa, gpu, profile, expected, checks, *, bundle_suffix=None):
         exe = checks / "GOW3"
         exe.write_bytes(z.read(prefix + "GOW3"))
         check_target(exe)
+        if expected.get("play"):
+            from shader_package import reject_embedded
+            reject_embedded(exe, z.namelist())
         if not ((z.getinfo(prefix + "GOW3").external_attr >> 16) & 0o111):
             raise ValueError("Missing execute bit")
         if subprocess.run(["codesign", "-d", exe], capture_output=True).returncode == 0:

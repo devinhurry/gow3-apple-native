@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / "packaging/ios"
 sys.path.insert(0, str(IOS))
 import compact
+import shader_image
 from build import IPA, pair, publish_companions, shader_pins
 
 
@@ -110,6 +111,11 @@ class CompactVolume(unittest.TestCase):
                     sha256=hashlib.sha256(fake["graphics/guest.metallib"]).hexdigest())
         fake["graphics/guest.json"] = json.dumps(meta).encode()
         cls.shaders = image(root / "iOS/shaders.img", fake)
+        native = root / "native.plist"
+        native.write_bytes(plistlib.dumps(dict(library=b"MTLBfixture", layouts={}, variants={},
+                                                 fetches={}, compiled={}), fmt=plistlib.FMT_BINARY))
+        cls.play_shaders = root / "play/shaders.img"
+        cls.extra = shader_image.pack(cls.tn, cls.shaders, native, cls.play_shaders)
         cls.pins = root / "Pair.plist"
         cls.pins.write_bytes(plistlib.dumps(pair(cls.tn, cls.game, cls.profile, cls.full, cls.shaders, cls.lite),
                                            fmt=plistlib.FMT_BINARY))
@@ -148,14 +154,36 @@ class CompactVolume(unittest.TestCase):
         for name in ("shaders.img", IPA):
             self.assertEqual((self.full.parent / name).read_bytes(), (self.lite.parent / name).read_bytes())
 
+    def test_play_requires_the_paired_external_supplement(self):
+        from tools.resource_files import dm_entries
+        manifest = self.root / "play-test.plist"
+        pins = dict(shader_pins(self.tn, self.profile, self.play_shaders), play=True, **self.extra)
+
+        def check(image, expected, **overrides):
+            manifest.write_bytes(plistlib.dumps(dict(pins, **overrides)))
+            subprocess.run([self.volumes, self.full, image, manifest, "--play", expected], check=True)
+
+        check(self.play_shaders, "full")
+        check(self.shaders, "reject")
+        check(self.play_shaders, "reject", native=bytes(32))
+        # Matching short numbers cannot substitute for the full fingerprint.
+        check(self.play_shaders, "reject", seed_fingerprint=pins["seed_fingerprint"][:6]+"0"*58)
+        for path in (shader_image.NATIVE, shader_image.FINGERPRINT, "graphics/guest.metallib"):
+            with self.subTest(path=path):
+                bad = self.root / "broken.img"
+                payload = bytearray(self.play_shaders.read_bytes())
+                payload[dm_entries(self.play_shaders)[path].offset] ^= 1
+                bad.write_bytes(payload)
+                check(bad, "reject")
+
     def test_play_accepts_renamed_and_edited_images_without_build_time_game_pins(self):
-        pins = dict(shader_pins(self.tn, self.profile, self.shaders), play=True)
+        pins = dict(shader_pins(self.tn, self.profile, self.play_shaders), play=True, **self.extra)
         self.assertFalse({"part", "romfs", "compact", "sfo", "shell", "art"} & pins.keys())
         manifest = self.root / "universal.plist"
 
         def check(rom, kind):
             manifest.write_bytes(plistlib.dumps(pins))
-            subprocess.run([self.volumes, rom, self.shaders, manifest, "--play", kind], check=True)
+            subprocess.run([self.volumes, rom, self.play_shaders, manifest, "--play", kind], check=True)
 
         check(self.opening, "part")
         check(self.full, "full")

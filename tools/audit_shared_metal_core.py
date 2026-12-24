@@ -235,23 +235,23 @@ def capture(root, work, sdk, required=(), extra_symbols=()):
         if len(actual) != 1 or not actual[0].is_relative_to(work / sdk):
             raise ValueError(f"Common object absent, ambiguous or foreign in link map: {n}")
         objects[n] = audit_object(root, sdk, actual[0], tracked, preprocess=True)
-    bundle = work / sdk / "metal/native.plist"
-    # Check the exact payload embedded by -sectcreate, not only its staging copy.
-    # otool establishes section range; use vtool/lipo above to reject fat/other targets.
-    section = re.search(r"\bsectname __g3metal\s+segname __TEXT\s+addr 0x[0-9a-f]+\s+size (0x[0-9a-f]+)\s+offset (\d+)",
-                        run("xcrun", "otool", "-l", binary))
-    if not section:
-        raise ValueError("Linked offline Metal section missing")
-    n, offset = int(section[1], 16), int(section[2])
-    with binary.open("rb") as f:
-        f.seek(offset)
-        section_bytes = f.read(n)
-    if len(section_bytes) != n or hashlib.sha256(section_bytes).hexdigest() != sha(bundle):
-        raise ValueError("Linked offline Metal section differs from staging package")
-    package = plistlib.loads(section_bytes)
+    # Both linked targets must load the external image. Re-open the
+    # delivered DMROMFS1, never the compiler's staging copy.
+    from shader_package import reject_embedded
+    from shader_image import image_pins, read_native
+    reject_embedded(binary)
+    receipt = json.loads((work / sdk / "shader-image.json").read_text())
+    image, tn = Path(receipt["image"]), Path(receipt["touchnx"])
+    pins = image_pins(tn, image)
+    if (receipt["binary"] != sha(binary) or receipt["sha256"] != pins["shader_image_sha256"].hex()
+            or receipt["shader_id"] != pins["shader_id"]
+            or receipt["seed_fingerprint"] != pins["seed_fingerprint"]):
+        raise ValueError("Linked player or external shader image differs from build receipt")
+    package = plistlib.loads(read_native(tn, image, pins))
     policy = json.loads((root / SOURCE_POLICY.relative_to(ROOT)).read_text())
     return dict(schema=1,sdk=sdk,target=target,commit=git(root,"rev-parse","HEAD"),
-                binary=sha(binary),linkmap=sha(link_map),metal=sha(bundle),
+                binary=sha(binary),linkmap=sha(link_map),metal=pins["native"].hex(),
+                image=receipt["sha256"],shader_id=pins["shader_id"],seed_fingerprint=pins["seed_fingerprint"],
                 defined=sorted(set(REPLAY + BACKEND + tuple(extra_symbols)) & syms),
                 objects=objects, aot=audit_aot(sdk, work, map_objects),
                 fetches=verify_g3v1(package, required),
@@ -266,7 +266,8 @@ def compare(a,b,required=()):
     for m in (a,b):
         if m["schema"] != 1 or m["target"] != TARGETS[m["sdk"]][0]:
             raise ValueError("Invalid product manifest")
-        if not all(HEX.fullmatch(m[k]) for k in ("binary", "linkmap", "metal")):
+        if not all(HEX.fullmatch(m.get(k, "")) for k in ("binary", "linkmap", "metal", "image",
+                                                         "shader_id", "seed_fingerprint")):
             raise ValueError("Invalid product artifact identity")
         require_symbols(m["defined"])
         if (m["aot"]["level"] not in ("1","2","3") or m["aot"]["guest_objects"] < 2 or
@@ -281,13 +282,15 @@ def compare(a,b,required=()):
         x,y = a["objects"][n]["owned"],b["objects"][n]["owned"]
         if not x or x != y:
             raise ValueError(f"First-party core compiler inputs differ: {n}")
+    if any(a[k] != b[k] for k in ("metal", "image", "shader_id", "seed_fingerprint")):
+        raise ValueError("External shader images differ across SDKs")
     if a["fetches"] != b["fetches"]:
         raise ValueError("Exact G3V1 metadata differs across paired assets")
     if (a["portability"] != b["portability"] or
             a.get("conditional_context") != b.get("conditional_context")):
         raise ValueError("Portability exception evidence differs")
     return {"commit":a["commit"],"targets":sorted(TARGETS),"core_objects":list(COMMON),
-            "g3v1_count":len(a["fetches"]),"aot_levels":{m["sdk"]:m["aot"]["level"] for m in (a,b)},
+            "seed_fingerprint":a["seed_fingerprint"],"g3v1_count":len(a["fetches"]),"aot_levels":{m["sdk"]:m["aot"]["level"] for m in (a,b)},
             "scope":"matched linked/compile/artifact evidence; runtime not validated"}
 
 

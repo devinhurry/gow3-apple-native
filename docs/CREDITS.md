@@ -5,6 +5,12 @@ This work extends FelipePrado0/gow3_pc and retains its existing credits to
 and [shadPS4](https://github.com/shadps4-emu/shadPS4). Existing notices and
 third-party licenses remain applicable.
 
+The Play shader image uses TouchNX's DMROMFS1 toolchain. Its package
+identity follows TouchNX `tools/graphics_catalog.py` and the visible seed
+fingerprint follows `base_fingerprint` in the BOTW MacNativeGames adapter
+at TouchNX revision `7a7a638119faf8137c1940c9ae1acaf6d056c056`. GOW3
+uses relative graphics paths for nested catalogs.
+
 The CUSA01740 offline shader audit adapts WAD technique vectors, linked
 header parsing and texture semantic table reading from
 [KaueSantosOFC/OlympusPort](https://github.com/KaueSantosOFC/OlympusPort)

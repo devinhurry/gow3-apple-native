@@ -105,7 +105,7 @@ def compare(required, product):
     mobile, guest = banks["supplement"], banks["guest"]
     extra = product["compiled"]
     if not extra or extra.get("version") != 1:
-        issues["unproven-supplement-input"].append("no embedded compiler receipt")
+        issues["unproven-supplement-input"].append("no compiler receipt in shaders.img")
         extra = {}
     compiled = extra.get("programs", {})
     duplicates = extra.get("duplicates", [])

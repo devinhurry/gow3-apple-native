@@ -25,7 +25,8 @@ def package():
 
 def manifest(sdk):
     return dict(schema=1,sdk=sdk,target=guard.TARGETS[sdk][0],commit="a"*40,
-                binary=DIGEST,linkmap=DIGEST,metal=DIGEST,defined=list(guard.REPLAY+guard.BACKEND),
+                binary=DIGEST,linkmap=DIGEST,metal=DIGEST,image=DIGEST,shader_id=DIGEST,
+                seed_fingerprint=DIGEST,defined=list(guard.REPLAY+guard.BACKEND),
                 objects={name:{"owned":{name:DIGEST}, "preprocessed_sha256":DIGEST}
                          for name in guard.COMMON}, fetches=guard.verify_g3v1(package()),
                 aot={"level":"1","guest_objects":2,"strict_math_and_aliasing":True},
@@ -36,6 +37,9 @@ class SharedGuard(unittest.TestCase):
     def test_product_omissions_fail_closed(self):
         mac, ios = manifest("macosx"),manifest("iphoneos")
         self.assertEqual(guard.compare(mac,ios,[NAME])["g3v1_count"],1)
+        for key in ("image", "shader_id", "seed_fingerprint", "metal"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "External shader images differ"):
+                guard.compare(mac, dict(ios, **{key:"1"*64}))
         for symbol in guard.REPLAY + guard.BACKEND:
             bad = copy.deepcopy(ios)
             bad["defined"].remove(symbol)

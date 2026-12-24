@@ -27,6 +27,16 @@ outside the IPA. Select both in the app or copy them into its Files folder.
 When several game volumes are present, select one from the menu. Restart the
 app to switch packs. Use local files for random access during play.
 
+For Play builds using external shader packages, replace the older base-only
+`shaders.img` once. Use the file beside the new IPA. Both the launcher and
+the build output show the first six lowercase hexadecimal characters of the
+required graphics fingerprint. The short number is for manual matching.
+When using the file picker, `shaders-<six hex digits>.img` also works.
+The app reads the number inside the file. For automatic discovery use
+`shaders.img`. The loader checks the full fingerprint, image digest, index and library
+hashes. Changing the game volume does not change the shader requirement.
+Keep older IPAs with their original image.
+
 | Game image | How the app reads it |
 | --- | --- |
 | Full `romfs.img` | Direct reads from `romfs/` |
@@ -59,13 +69,13 @@ and the DMROMFS1 reader and tools from TouchNX revision
 Adjust these paths for local inputs. Use a fresh build root outside the
 checkout. FFmpeg needs a dependency path without spaces.
 
-For a play build, provide the local CUSA01740 shader cache captured with the
-matching game revision. The directory contains paired SPIR-V and version 33
-metadata files. The offline importer extracts binding locations, converts
-vertex clip space, reuses exact matches from the supplied Metal library and
-compiles missing programs with the iOS Metal 4 toolchain. The app embeds the
-resulting Metal library and tables. Keep the local cache and generated files
-out of Git. The phone only needs the two image files described above.
+To generate a new Play image, supply the base `$IN/shaders.img` and the
+matching CUSA01740 compiler caches. The importer resolves bindings,
+converts vertex clip space and reuses exact guest functions. It puts the
+iPhoneOS supplement and tables into `$OUT/iOS-Play/shaders.img` alongside
+the guest and display libraries. Both the Mac replay and iPhone read this
+same output. The IPA keeps the small pairing manifest and executable
+compiler. Keep the cache and generated files out of Git.
 
 ```sh
 BASE="$HOME/GOW3-Build"
@@ -83,7 +93,22 @@ python3.12 -B packaging/ios/part.py --input "$IN" --root "$OUT" \
 GOW3_TEST_PLAY_DEPS="$DEPS" GOW3_TOUCHNX="$TN" python3.12 -B -m unittest discover -s tests -p 'test_ios_*.py'
 ```
 
-Both commands accept `--host`. Omit it in both to build for iOS only. Keep
+For an app-only rebuild, add `--shaders "/path/to/shaders.img"` to
+`part.py --play` to reuse a combined package from any folder. This takes
+precedence over the shader cache. With the cache variable unset, the
+builder uses the combined `$IN/shaders.img` by default. Both paths verify
+and copy the external image byte for byte. To print its fingerprint or package an existing iPhoneOS
+compiler output separately, use the following commands.
+
+```sh
+python3.12 -B packaging/ios/shader_image.py --touchnx "$TN" \
+  --image "$OUT/iOS-Play/shaders.img"
+python3.12 -B packaging/ios/shader_image.py --touchnx "$TN" \
+  --image "$IN/shaders.img" --native "$OUT/_ios-arm64-build/iphoneos/metal/native.plist" \
+  --out "$OUT/repacked/shaders.img"
+```
+
+The two build commands accept `--host`. Omit it in both to build for iOS only. Keep
 `--play` on the packaging command. The default diagnostic stops after a
 textured frame. The extended diagnostic lacks the additional play shaders.
 Use the play build for gameplay checks.
@@ -132,7 +157,7 @@ reopens the signed archive and verifies its signature and entitlements.
 
 ```sh
 python3.12 -B packaging/ios/sign_play.py --root "$OUT" \
-  --shader-requirements "$OUT/required.json" --shaders "$IN/shaders.img" --touchnx "$TN" \
+  --shader-requirements "$OUT/required.json" --shaders "$OUT/iOS-Play/shaders.img" --touchnx "$TN" \
   --profile "$PROFILE" --identity "$IDENTITY" --device "$UDID"
 ```
 

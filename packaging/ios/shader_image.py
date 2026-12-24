@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Build or inspect one external Play shaders.img without changing the input image."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import shutil
+import sys
+import tempfile
+
+NATIVE = "graphics/native.plist"
+FINGERPRINT = "graphics/fingerprint.txt"
+LIMIT = 512 << 20
+COMPATIBILITY = dict(title="CUSA01740", target="iphoneos", minimum_os="26.0",
+                     metal="4.0", format="gow3-play-1")
+
+
+def resources(touchnx):
+    if touchnx is not None:
+        sys.path.insert(0, str(touchnx.resolve()))
+    from tools import resource_files
+    return resource_files
+
+
+def identities(entries):
+    # TouchNX tools/graphics_catalog.py shader_identity. Older supported
+    # checkouts only ship the DMROMFS reader, so retain its canonical JSON
+    # contract here too. Names are relative to the graphics payload.
+    files = {}
+    # TouchNX base_fingerprint uses sorted seed names, NUL and raw file
+    # digests. GOW3 has nested graphics paths and no separate PSO lists.
+    seed = hashlib.sha256()
+    for path, span in sorted(entries.items()):
+        if not path.startswith("graphics/"):
+            raise ValueError("Unexpected shader image member: " + path)
+        name = path[len("graphics/"):]
+        if name.startswith(("pipelines-", "pso_")) or name in (
+                "fingerprint.txt", "indexed-graphics.json", "seed-manifest.json"):
+            continue
+        h = hashlib.sha256()
+        for chunk in span.chunks():
+            h.update(chunk)
+        seed.update(name.encode() + b"\0" + h.digest())
+        files[name] = dict(size=span.size, sha256=h.hexdigest())
+    body = dict(compatibility=COMPATIBILITY, files=files)
+    shader_id = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True,
+                                          separators=(",", ":")).encode()).hexdigest()
+    return shader_id, seed.hexdigest()
+
+
+def native_payload(packed):
+    result = plistlib.loads(packed)
+    if (not isinstance(result, dict) or not isinstance(result.get("library"), bytes)
+            or not result["library"].startswith(b"MTLB")
+            or any(not isinstance(result.get(k), dict)
+                   for k in ("layouts", "variants", "fetches", "compiled"))):
+        raise ValueError("Invalid shaders.img Metal library or binding tables")
+    return result
+
+
+def _inspect(touchnx, image):
+    if not 0 < image.stat().st_size <= LIMIT:
+        raise ValueError("Invalid shaders.img size")
+    entries = resources(touchnx).dm_entries(image)
+    if NATIVE not in entries or FINGERPRINT not in entries:
+        raise ValueError("Use the combined Play shaders.img with graphics/native.plist and fingerprint.txt")
+    if not 0 < entries[NATIVE].size <= LIMIT or entries[FINGERPRINT].size != 65:
+        raise ValueError("Invalid shaders.img supplement or fingerprint size")
+    shader_id, number = identities(entries)
+    if b"".join(entries[FINGERPRINT].chunks()) != (number + "\n").encode("ascii"):
+        raise ValueError("shaders.img fingerprint does not match its contents")
+    raw = b"".join(entries[NATIVE].chunks())
+    native_payload(raw)
+    with image.open("rb") as stream:
+        whole = hashlib.file_digest(stream, "sha256").digest()
+    return raw, dict(shader_id=shader_id, seed_fingerprint=number,
+                     native=hashlib.sha256(raw).digest(), shader_image_sha256=whole)
+
+
+def image_pins(touchnx, image):
+    return _inspect(touchnx, image)[1]
+
+
+def read_native(touchnx, image, pins):
+    raw, expected = _inspect(touchnx, image)
+    for name, value in expected.items():
+        if pins.get(name) != value:
+            raise ValueError("shaders.img differs from Pair.plist: " + name)
+    return raw
+
+
+def pack(touchnx, base, native, output):
+    """Stream the original spans and the compiler output through TouchNX's packer."""
+    if output.resolve() in (base.resolve(), native.resolve()) or output.is_symlink():
+        raise ValueError("Keep the source shader image and compiler output separate from the release")
+    if not (0 < base.stat().st_size <= LIMIT and 0 < native.stat().st_size <= LIMIT):
+        raise ValueError("Invalid shader input size")
+    rf = resources(touchnx)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        stage = Path(tmp)
+        # One sequential source read also avoids thousands of NAS round trips.
+        source = stage / "base.img"
+        shutil.copyfile(base, source)
+        entries = rf.dm_entries(source)
+        if NATIVE in entries or FINGERPRINT in entries:
+            image_pins(touchnx, source)
+        for required in ("guest.metallib", "display.metallib", "guest.json", "AssetIndex/programs.tsv"):
+            if "graphics/"+required not in entries:
+                raise ValueError("Missing base graphics payload: " + required)
+        entries[NATIVE] = rf.Span(native)
+        shader_id, number = identities(entries)
+        stamp = stage / "fingerprint.txt"
+        stamp.write_bytes((number + "\n").encode("ascii"))
+        entries[FINGERPRINT] = rf.Span(stamp)
+        packed = stage / "shaders.img"
+        rf.pack(packed, entries)
+        pins = image_pins(touchnx, packed)
+        if pins["shader_id"] != shader_id or pins["seed_fingerprint"] != number:
+            raise ValueError("Shader inputs changed during packing")
+        packed.replace(output)
+    print(f"shaders.img [{number[:6]}] {number}  {output}", flush=True)
+    return pins
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--touchnx", type=Path, required=True)
+    parser.add_argument("--image", type=Path, required=True, help="Base image or combined image to inspect")
+    parser.add_argument("--native", type=Path, help="iPhoneOS metal/native.plist from the Play compiler")
+    parser.add_argument("--out", type=Path, help="New shaders.img file")
+    args = parser.parse_args()
+    if bool(args.native) != bool(args.out):
+        parser.error("Provide both --native and --out to pack, or neither to inspect")
+    if args.native:
+        pins = pack(args.touchnx, args.image, args.native, args.out)
+    else:
+        pins = image_pins(args.touchnx, args.image)
+    print(json.dumps(dict(number=pins["seed_fingerprint"][:6], seed_fingerprint=pins["seed_fingerprint"],
+                          shader_id=pins["shader_id"],
+                          sha256=pins["shader_image_sha256"].hex()), indent=2))
+
+
+if __name__ == "__main__":
+    main()

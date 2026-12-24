@@ -46,6 +46,45 @@ static romfs_img *mountImage(NSURL *url, NSDictionary *pins, BOOL dataOnly) {
     return m;
 }
 
+static NSString *fingerprint(romfs_img *gpu) {
+    NSData *stamp=readEntry(gpu,"graphics/fingerprint.txt",65);
+    if (stamp.length!=65) return nil;
+    const uint8_t *p=stamp.bytes;
+    for (NSUInteger n=0;n<64;n++)
+        if (!((p[n]>='0' && p[n]<='9') || (p[n]>='a' && p[n]<='f'))) return nil;
+    if (p[64]!='\n') return nil;
+    return [[NSString alloc] initWithBytes:p length:64 encoding:NSASCIIStringEncoding];
+}
+
+NSString *G3ShaderFingerprint(NSURL *graphics) {
+    if (!graphics) return nil;
+    romfs_img *gpu=mountImage(graphics,nil,YES);
+    if (!gpu) return nil;
+    NSString *number=fingerprint(gpu);
+    romfs_image_close(gpu);
+    return number;
+}
+
+// Pin the complete external payload, including recipes not individually
+// represented in Pair.plist. Use the mounted descriptor, never reopen a path.
+static BOOL pairedShaderImage(romfs_img *gpu, NSDictionary *pins) {
+    uint64_t length=[pins[@"shaders"][@"bytes"] unsignedLongLongValue];
+    if (!length || length>(512ull<<20) || ![fingerprint(gpu) isEqual:pins[@"seed_fingerprint"]])
+        return NO;
+    NSMutableData *block=[NSMutableData dataWithLength:256<<10];
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    for (uint64_t offset=0;offset<length;) {
+        size_t size=(size_t)MIN(length-offset,block.length);
+        if (!romfs_image_read(gpu->fd,block.mutableBytes,size,offset)) return NO;
+        CC_SHA256_Update(&ctx,block.bytes,(CC_LONG)size);
+        offset+=size;
+    }
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(hash,&ctx);
+    return [[NSData dataWithBytes:hash length:sizeof(hash)] isEqual:pins[@"shader_image_sha256"]];
+}
+
 // A play build accepts a replacement game volume without comparing a
 // build-time directory, region or content fingerprint. Keep the bounds and
 // seek table checks necessary to read a DMROMFS1 stream safely.
@@ -119,6 +158,16 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
     if (!art) return nil;
     romfs_img *gpu = mountImage(graphics, pins[@"shaders"], NO);
     if (!gpu) { *problem = @"shaders.img 不完整或与当前版本不匹配"; return nil; }
+    NSData *native=nil;
+    if ([pins[@"play"] boolValue]) {
+        if (pairedShaderImage(gpu,pins))
+            native=readEntry(gpu,"graphics/native.plist",512ull<<20);
+        if (!native || ![digest(native) isEqual:pins[@"native"]]) {
+            romfs_image_close(gpu);
+            *problem=@"shaders.img 校验失败，请选择与当前版本匹配的完整图形包";
+            return nil;
+        }
+    }
     NSData *lib = readEntry(gpu, "graphics/guest.metallib", 256 << 20);
     NSData *display = readEntry(gpu, "graphics/display.metallib", 2 << 20);
     NSData *programs = readEntry(gpu, "graphics/AssetIndex/programs.tsv", 64 << 20);
@@ -153,6 +202,6 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
     static const unsigned char expectedMeta[]={0xdf,0x2d,0x05,0x78,0x72,0x15,0x45,0x3a,0x4c,0x1c,0x46,0xb8,0xc6,0x10,0xb7,0x00,0x23,0x10,0x64,0xb9,0xc0,0xee,0x32,0x93,0x9c,0x60,0xef,0x53,0x74,0xaa,0xb9,0x3f};
     exactD2Bank=[pins[@"meta"] isEqual:[NSData dataWithBytes:expectedMeta length:sizeof(expectedMeta)]];
 #endif
-    return @{@"testD2ShaderBank":@(exactD2Bank),@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
+    return @{@"native":native ?: [NSData data], @"testD2ShaderBank":@(exactD2Bank),@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
              @"programs":manifest[@"programs"], @"recipes":recipes, @"battleMovieMask":@(movieMask)};
 }

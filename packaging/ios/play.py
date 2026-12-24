@@ -1,16 +1,42 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Link the native GNM to Metal 4 renderer for the mobile game."""
+import hashlib
 import json
 import os
+import shutil
 import subprocess
-import sys
+import tempfile
+from pathlib import Path
 
+from shader_image import image_pins, pack, resources as image_resources
 from supplement import compile_extra
 from play_deps import shader_libraries
 
 from metal_guard import check_graphics
-from aot import HERE, build_objects, tool
+from aot import HERE, build_objects
 from native import REPO, compiler, renderer_objects, renderer_sources, runtime
+
+
+def prepare_shaders(work, touchnx, jobs, source, output, *, prebuilt=False):
+    """Produce the same external image for iPhone and Apple Silicon replay."""
+    cache = os.environ.get("GOW3_IOS_SHADER_CACHE")
+    if prebuilt or not cache:
+        # A verified combined release is sufficient for app-only rebuilds.
+        pins = image_pins(touchnx, source)
+        if output.resolve() != source.resolve():
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+                stage = Path(tmp) / "shaders.img"
+                shutil.copyfile(source, stage)
+                if image_pins(touchnx, stage) != pins:
+                    raise ValueError("Source shaders.img changed during copy")
+                stage.replace(output)
+        print(f"Reused shaders.img [{pins['seed_fingerprint'][:6]}] {output}", flush=True)
+        return pins
+    meta = image_resources(touchnx).dm_entries(source)["graphics/guest.json"]
+    known = {p["sha256"]: p["function"] for p in json.loads(b"".join(meta.chunks()))["programs"]}
+    native = compile_extra(work, "iphoneos", jobs, cache, known)
+    return pack(touchnx, source, native, output)
 
 
 def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
@@ -18,14 +44,9 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
     ff = deps / ("ff-" + sdk) / "dist"
     if not (ff / "lib/libavcodec.a").is_file():
         raise ValueError("Prepare the video decoder with play_deps.py first")
-    cache = os.environ.get("GOW3_IOS_SHADER_CACHE")
-    if not cache or not shaders:
-        raise ValueError("Play builds need GOW3_IOS_SHADER_CACHE and shaders.img for offline Metal compilation")
-    sys.path.insert(0, str(touchnx))
-    from tools.resource_files import dm_entries
-    meta = dm_entries(shaders)["graphics/guest.json"]
-    known = {p["sha256"]: p["function"] for p in json.loads(b"".join(meta.chunks()))["programs"]}
-    supplement = compile_extra(work, sdk, jobs, cache, known)
+    if not shaders:
+        raise ValueError("Play builds require a combined shaders.img")
+    pins = image_pins(touchnx, shaders)
     native = runtime(resources, work, sdk, touchnx, jobs, playback=ff)
     aot = build_objects(profile, resources, work, sdk, jobs, play=True)
     frameworks = ["Foundation", "Metal", "MetalKit", "MetalFX", "GameController", "CoreHaptics", "AudioToolbox",
@@ -50,12 +71,16 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
                                                 for n in ("avcodec", "swscale", "avutil")),
                     *(arg for name in frameworks for arg in ("-framework", name)),
                     "-lc++", "-lcompression", "-lz", "-Wl,-dead_strip", "-Xlinker", "-map", "-Xlinker", link_map, "-o", binary]
-    command.extend(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__g3metal",
-                    "-Xlinker", supplement])
     if device:
         command += ["-Wl,-no_adhoc_codesign"]
     subprocess.run(command, check=True)
     check_graphics(binary, link_map)
+    # Keep the build receipt local. The executable has no shader payload.
+    (work/sdk/"shader-image.json").write_text(json.dumps(dict(
+        binary=hashlib.sha256(binary.read_bytes()).hexdigest(),
+        image=str(shaders.resolve()), touchnx=str(touchnx.resolve()),
+        sha256=pins["shader_image_sha256"].hex(), shader_id=pins["shader_id"],
+        seed_fingerprint=pins["seed_fingerprint"]), sort_keys=True) + "\n")
     return binary
 
 

@@ -188,11 +188,16 @@ def main():
     parser.add_argument("--extended", action="store_true", help="Continue iOS graphics diagnostics past the logo")
     parser.add_argument("--play", metavar="DEPS", type=Path,
                         help="Use native Metal 4 and the codecs prepared by play_deps.py")
+    parser.add_argument("--shaders", type=Path,
+                        help="Reuse a combined Play shaders.img as-is, independently of the ROM directory")
     parser.add_argument("--frames", type=int, default=1200, help="Bound the --play --host run by output count")
     add_bundle_suffix(parser)
     args = parser.parse_args()
     root, app, tn, source = (p.resolve() for p in (args.root, args.app, args.touchnx, args.input))
-    rom, shaders = source / "rom-part.img", source / "shaders.img"
+    if args.shaders and not args.play:
+        parser.error("--shaders requires --play")
+    ready = args.shaders.resolve() if args.shaders else None
+    rom, shaders = source / "rom-part.img", ready or source / "shaders.img"
     if args.jobs < 1 or not rom.is_file() or not shaders.is_file():
         parser.error("Use a positive job count and provide rom-part.img and shaders.img")
     if not (tn / "tools/resource_files.py").is_file():
@@ -224,10 +229,12 @@ def main():
     release.mkdir(exist_ok=True)
     pins = build_app(resources, profile, work, tn, game, release, args.jobs,
                      part=rom, preview=not (args.extended or play_deps), play_deps=play_deps,
-                     bundle_suffix=args.bundle_suffix)
+                     bundle_suffix=args.bundle_suffix, play_shaders=ready)
     checks = work / ("play-checks" if play_deps else "checks")
     checks.mkdir(exist_ok=True)
     ipa = release / ipa_name(bundle_suffix=args.bundle_suffix)
+    if play_deps:
+        shaders = release / "shaders.img"
     bundle, programs, _ = verify_app(ipa, shaders, profile, pins, checks, bundle_suffix=args.bundle_suffix)
     print(f"Verified iOS 26 ARM64, {pins['functions']} functions, Metal 4, {len(programs)} shaders", flush=True)
     if args.host:

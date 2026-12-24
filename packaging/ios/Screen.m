@@ -54,10 +54,6 @@ extern int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs
                                              uint64_t *generation);
 extern void runtime_memory_read_backing(uintptr_t address,void *data,uint64_t size);
 extern int runtime_memory_write_backing(uintptr_t address,const void *data,uint64_t size);
-#ifdef GOW3_IOS_PLAY
-#import <mach-o/getsect.h>
-#import <mach-o/ldsyms.h>
-#endif
 #import <QuartzCore/CAMetalLayer.h>
 
 // Only the serial GNM worker sets this bit. Avoid an ObjC flush call on
@@ -1977,11 +1973,12 @@ static int dmaGuest(void *context,G3Dma transfer) {
     nvn_hm_init(&_depthStates,4*sizeof(uint32_t));
     NSData *supplementData=nil;
 #ifdef GOW3_IOS_PLAY
-    unsigned long length=0;
-    uint8_t *bytes=getsectiondata(&_mh_execute_header,"__TEXT","__g3metal",&length);
-    if (!bytes || !length) return NO;
-    NSData *packed=[NSData dataWithBytesNoCopy:bytes length:length freeWhenDone:NO];
+    NSData *packed=assets[@"native"];
+    if (!packed.length) return NO;
     NSDictionary *extra=[NSPropertyListSerialization propertyListWithData:packed options:0 format:nil error:error];
+    if (![extra isKindOfClass:NSDictionary.class] || ![extra[@"library"] isKindOfClass:NSData.class] ||
+        ![extra[@"variants"] isKindOfClass:NSDictionary.class] || ![extra[@"fetches"] isKindOfClass:NSDictionary.class] ||
+        ![extra[@"layouts"] isKindOfClass:NSDictionary.class]) return NO;
     supplementData=extra[@"library"];
     _supplement=library(_device,supplementData,error);
     if (!_supplement) return NO;
