@@ -459,12 +459,18 @@ authority is dedicated to verification; it is not an Apple signing key.
    AOT objects and libraries; only the separately compiled TouchPad object
    may differ. The first link of such a cohort still needs the full audit in
    step 1. Without that build receipt the proof requires the prior executable
-   bytes exactly. Version-only changes remain eligible. General App, shader,
-   renderer, toolchain or paired immutable data changes require a new proof.
+   bytes exactly. Build-number-only changes remain eligible. A marketing
+   version change, general App, shader, renderer, toolchain or paired
+   immutable data change requires a new proof.
 
 The proof key and proof files stay local; neither is put in an IPA, Git, or
 published. A copied proof grants no authority in another private store. The
 private cache and checks run as the same locally trusted account as the
 release tools. They protect against stale/untrusted archive and receipt data,
-not arbitrary code executing with those same account permissions. Signing
-time, ZIP creation and uploads are not part of the verification clock.
+not arbitrary code executing with those same account permissions. Use the
+release toolchain and checkout without changing them during signing. The
+incremental entry point reports the matched proof rather than reissuing
+a deep-coverage JSON from an earlier build. Release automation should use
+the successful incremental signer exit; do not mistake a preexisting JSON
+report for a new release receipt. Signing time, ZIP creation and uploads are
+not part of the verification clock.
