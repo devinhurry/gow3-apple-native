@@ -27,6 +27,9 @@ typedef struct {
 - (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor;
 // A compile joins one epoch from start until its synchronous result returns.
 - (G3ArchiveEpoch *)beginCapture;
+// Exact accepted-runtime descriptor work set. It shares the same on-disk
+// archive, identity, receipts and total capacity as ordinary PSOs.
+- (G3ArchiveEpoch *)beginLiveWorkingCapture;
 - (void)finishCapture:(G3ArchiveEpoch *)epoch success:(BOOL)success;
 - (void)flush; // asynchronous, including serialization; safe from scene callbacks
 - (void)reportAndFlush;

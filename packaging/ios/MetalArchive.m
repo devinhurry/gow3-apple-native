@@ -14,8 +14,10 @@
 #import <unistd.h>
 
 enum { EpochEntries=24, EpochsPending=2, MaxFiles=12,
-       MaxFile=24*1024*1024, MaxTotal=96*1024*1024 };
-static const char *archivePattern="^[a-f0-9]{64}\\.[0-9]{16}\\.[a-f0-9-]{36}\\.mtl4a$";
+       MaxFile=24*1024*1024, MaxTotal=96*1024*1024,
+       LiveEpochEntries=64, LiveReservedFiles=2, MaxLiveFile=8*1024*1024,
+       LiveIdleSeconds=20, ReceiptTransactionMax=MaxFiles+1 };
+static const char *archivePattern="^[a-f0-9]{64}\\.[0-9]{16}\\.[a-f0-9-]{36}(\\.live)?\\.mtl4a$";
 
 static int openChild(int parent, NSString *name, BOOL create) {
     if (parent<0) return -1;
@@ -138,6 +140,7 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
     dispatch_group_t pending;
     unsigned issued;
     atomic_uint successes;
+    BOOL liveWorking;
 }
 @property(nonatomic,readwrite) id<MTL4Compiler> compiler;
 @end
@@ -155,7 +158,9 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
     NSRegularExpression *_archivePattern;
     dispatch_queue_t _io;
     dispatch_group_t _writes;
-    G3ArchiveEpoch *_current;
+    G3ArchiveEpoch *_current,*_working;
+    BOOL _workingStarting,_workingWriting,_workingPending,_workingTimer;
+    uint64_t _workingGeneration;
     // Only _io mutates this map; readers obtain an immutable snapshot below.
     NSMutableDictionary<NSString *,G3ArchiveFile *> *_opened;
     NSArray<G3ArchiveFile *> *_snapshot;
@@ -279,11 +284,31 @@ static size_t archiveSize(NSURL *url) {
     unsigned kept=0;
     NSMutableSet<NSString *> *opened=[NSMutableSet set], *retainedReceipts=[NSMutableSet set];
     NSMutableArray<G3ArchiveFile *> *snapshot=[NSMutableArray array];
-    for (NSString *name in managed) {
+    NSString *prefix=[_identity stringByAppendingString:@"."];
+    // Only verified, same-identity working files can displace ordinary files;
+    // a bad/unreceipted .live name never takes a slot. Keep at most two such
+    // files in the same twelve-file/96 MiB budget.
+    NSMutableArray<NSString *> *first=[NSMutableArray array];
+    NSMutableDictionary<NSString *,G3ArchiveFile *> *firstVerified=[NSMutableDictionary dictionary];
+    if (_trustedDirectory) for (NSString *name in managed) {
+        if (first.count>=LiveReservedFiles) break;
+        if (![name hasPrefix:prefix] || ![name hasSuffix:@".live.mtl4a"] || !_receipts[name]) continue;
+        struct stat st;
+        if (fstatat(_publicFD,name.fileSystemRepresentation,&st,AT_SYMLINK_NOFOLLOW) ||
+            !S_ISREG(st.st_mode) || st.st_nlink!=1 || st.st_size<=0 || st.st_size>MaxLiveFile) continue;
+        size_t bytes=(size_t)st.st_size;
+        G3ArchiveFile *file=_opened[name] ?: [self verifiedPublicFile:name size:&bytes];
+        if (!file || bytes>MaxLiveFile) continue;
+        firstVerified[name]=file;
+        [first addObject:name];
+    }
+    NSMutableArray<NSString *> *order=[first mutableCopy];
+    for (NSString *name in managed) if (!firstVerified[name]) [order addObject:name];
+    for (NSString *name in order) {
         NSURL *file=[_root URLByAppendingPathComponent:name];
         size_t bytes=0;
         G3ArchiveFile *verified=nil;
-        BOOL rightIdentity=[name hasPrefix:[_identity stringByAppendingString:@"."]];
+        BOOL rightIdentity=[name hasPrefix:prefix];
         if (_trustedDirectory) {
             // Only app-owned generations count against the managed quota.
             // Unknown, altered and symlinked files are ignored, not deleted.
@@ -293,7 +318,7 @@ static size_t archiveSize(NSURL *url) {
                 S_ISREG(st.st_mode) && st.st_nlink==1 && st.st_size>0 && st.st_size<=MaxFile)
                 bytes=(size_t)st.st_size;
             if (rightIdentity && bytes && kept<MaxFiles && total+bytes<=MaxTotal) {
-                verified=_opened[name] ?: [self verifiedPublicFile:name size:&bytes];
+                verified=firstVerified[name] ?: _opened[name] ?: [self verifiedPublicFile:name size:&bytes];
                 if (!verified) continue;
             }
         } else bytes=archiveSize(file);
@@ -387,7 +412,7 @@ static size_t archiveSize(NSURL *url) {
         if (!fstatat(_trustFD,_receiptURL.lastPathComponent.fileSystemRepresentation,&st,AT_SYMLINK_NOFOLLOW) &&
             S_ISREG(st.st_mode) && st.st_size<=16384) {
             NSDictionary *saved=[NSDictionary dictionaryWithContentsOfURL:_receiptURL];
-            if ([saved isKindOfClass:NSDictionary.class] && saved.count<=MaxFiles) {
+            if ([saved isKindOfClass:NSDictionary.class] && saved.count<=ReceiptTransactionMax) {
                 for (NSString *name in saved) if ([self isManagedName:name] &&
                     [saved[name] isKindOfClass:NSData.class] && [saved[name] length]==CC_SHA256_DIGEST_LENGTH)
                     _receipts[name]=saved[name];
@@ -395,7 +420,7 @@ static size_t archiveSize(NSURL *url) {
         }
     } else if (![NSFileManager.defaultManager createDirectoryAtURL:_root withIntermediateDirectories:YES
                          attributes:nil error:nil] || lstat(_root.fileSystemRepresentation,&st) || !S_ISDIR(st.st_mode)) return;
-    _usable=YES;
+    [_lock lock]; _usable=YES; [_lock unlock];
     // Remove private temporary files stranded by process death. We never
     // reuse a partial generation; the previously published files stay intact.
     for (NSURL *file in [NSFileManager.defaultManager contentsOfDirectoryAtURL:_trustedDirectory ?: _root
@@ -487,6 +512,44 @@ static size_t archiveSize(NSURL *url) {
     return epoch;
 }
 
+- (G3ArchiveEpoch *)beginLiveWorkingCapture {
+    [_lock lock];
+    BOOL start=!_working && !_workingStarting && _usable && _trustedDirectory;
+    if (start) _workingStarting=YES;
+    [_lock unlock];
+    if (start) {
+        // A complete warm archive hit never allocates a second serializer.
+        G3ArchiveEpoch *fresh=[self newEpoch];
+        if (fresh) fresh->liveWorking=YES;
+        [_lock lock]; _working=fresh; _workingStarting=NO; [_lock unlock];
+    }
+    [_lock lock];
+    G3ArchiveEpoch *epoch=_working;
+    BOOL full=NO;
+    if (epoch && epoch->issued<LiveEpochEntries) {
+        dispatch_group_enter(epoch->pending);
+        full=++epoch->issued==LiveEpochEntries;
+    } else epoch=nil;
+    [_lock unlock];
+    if (full) [self flushLiveWorking];
+    return epoch;
+}
+
+- (void)armLiveWorkingIdle:(uint64_t)generation {
+    __weak G3MetalArchive *weak=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,LiveIdleSeconds*NSEC_PER_SEC),_io,^{ @autoreleasepool {
+        G3MetalArchive *cache=weak;
+        if (!cache) return;
+        [cache->_lock lock];
+        uint64_t latest=cache->_workingGeneration;
+        BOOL idle=latest==generation;
+        if (idle) cache->_workingTimer=NO;
+        [cache->_lock unlock];
+        if (idle) [cache sealLiveWorking];
+        else [cache armLiveWorkingIdle:latest];
+    }});
+}
+
 - (void)finishCapture:(G3ArchiveEpoch *)epoch success:(BOOL)success {
     if (!epoch) return;
     if (success) {
@@ -499,6 +562,15 @@ static size_t archiveSize(NSURL *url) {
 #endif
     }
     dispatch_group_leave(epoch->pending);
+    if (epoch->liveWorking) {
+        [_lock lock];
+        uint64_t generation=++_workingGeneration;
+        BOOL arm=!_workingTimer;
+        if (arm) _workingTimer=YES;
+        [_lock unlock];
+        if (arm) [self armLiveWorkingIdle:generation];
+        return;
+    }
     [_lock lock];
     BOOL arm=!_timer;
     if (arm) _timer=YES;
@@ -520,12 +592,13 @@ static size_t archiveSize(NSURL *url) {
     NSURL *temporary=[(_trustedDirectory ?: _root) URLByAppendingPathComponent:[NSString stringWithFormat:@".capture-%@.mtl4a",
                                                       NSUUID.UUID.UUIDString.lowercaseString]];
     uint64_t timestamp=(uint64_t)(NSDate.date.timeIntervalSince1970*1000000.0);
-    NSString *name=[NSString stringWithFormat:@"%@.%016llu.%@.mtl4a",_identity,
-                    (unsigned long long)timestamp,NSUUID.UUID.UUIDString.lowercaseString];
+    NSString *name=[NSString stringWithFormat:@"%@.%016llu.%@%@.mtl4a",_identity,
+                    (unsigned long long)timestamp,NSUUID.UUID.UUIDString.lowercaseString,epoch->liveWorking ? @".live" : @""];
     NSURL *destination=[_root URLByAppendingPathComponent:name];
     NSError *error=nil;
     BOOL wrote=[epoch->serializer serializeAsArchiveAndFlushToURL:temporary error:&error];
     size_t bytes=wrote ? archiveSize(temporary) : 0;
+    if (epoch->liveWorking && bytes>MaxLiveFile) bytes=0;
     // Don't publish an empty file or one the current device cannot actually open.
     id<MTL4Archive> verified=bytes ? [_device newArchiveWithURL:temporary error:&error] : nil;
     G3ArchiveFile *record=[G3ArchiveFile new];
@@ -539,11 +612,25 @@ static size_t archiveSize(NSURL *url) {
             published=renameat(_publicFD,draft.fileSystemRepresentation,_publicFD,name.fileSystemRepresentation)==0;
             if (published) {
                 _receipts[name]=digest;
-                record.snapshot=temporary;
+                // Persist the new archive's trust receipt before refreshing
+                // the bounded set can remove any previous good generation.
+                if ([self saveReceipts]) record.snapshot=temporary;
+                else {
+                    [_receipts removeObjectForKey:name];
+                    unlinkat(_publicFD,name.fileSystemRepresentation,0);
+                    published=NO;
+                }
             } else unlinkat(_publicFD,draft.fileSystemRepresentation,0);
         }
         if (fd>=0) close(fd);
     } else if (verified) published=rename(temporary.fileSystemRepresentation,destination.fileSystemRepresentation)==0;
+    if (epoch->liveWorking && getenv("G3_LIVE_PSO_TRACE")) {
+#if TARGET_OS_IOS
+        g3_mobile_log("live-pso-working-set entries=%u bytes=%zu committed=%d",entries,bytes,published);
+#else
+        fprintf(stderr,"live-pso-working-set entries=%u bytes=%zu committed=%d\n",entries,bytes,published);
+#endif
+    }
     if (published) {
         _opened[name]=record;
         [self refreshFiles];
@@ -590,6 +677,37 @@ static size_t archiveSize(NSURL *url) {
     } });
 }
 
+- (void)sealLiveWorking {
+    [_lock lock];
+    G3ArchiveEpoch *epoch=_working;
+    if (!epoch || !epoch->issued) {
+        _workingPending=NO;
+        [_lock unlock];return;
+    }
+    if (_workingWriting) {
+        _workingPending=YES;
+        [_lock unlock];return;
+    }
+    _working=nil;
+    _workingWriting=YES;
+    _workingPending=NO;
+    dispatch_group_enter(_writes);
+    [_lock unlock];
+    // Never reuse a serializer while any of its own requests is in flight.
+    dispatch_group_notify(epoch->pending,_io,^{ @autoreleasepool {
+        [self write:epoch];
+        [self->_lock lock];
+        self->_workingWriting=NO;
+        BOOL pending=self->_workingPending || (self->_working && self->_working->issued>=LiveEpochEntries);
+        [self->_lock unlock];
+        if (pending) [self sealLiveWorking];
+        dispatch_group_leave(self->_writes);
+    }});
+}
+- (void)flushLiveWorking {
+    dispatch_async(_io,^{ @autoreleasepool { [self sealLiveWorking]; } });
+}
+
 - (void)flush {
     [_lock lock];
     BOOL enqueue=!_flushQueued;
@@ -602,6 +720,7 @@ static size_t archiveSize(NSURL *url) {
 }
 - (void)reportAndFlush {
     [self flush];
+    [self flushLiveWorking];
 #if TARGET_OS_IOS
     dispatch_async(_io,^{ @autoreleasepool {
         G3ArchiveCounts c=self.counts;
@@ -623,6 +742,7 @@ static size_t archiveSize(NSURL *url) {
 - (void)waitUntilLoaded { dispatch_sync(_io,^{}); }
 - (void)waitUntilIdle {
     [self flush];
+    [self flushLiveWorking];
     dispatch_sync(_io,^{});
     dispatch_group_wait(_writes,DISPATCH_TIME_FOREVER);
     dispatch_sync(_io,^{});

@@ -827,7 +827,8 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
 #endif
     }
     if (usable && !result) {
-        G3ArchiveEpoch *epoch=[_archive beginCapture];
+        G3ArchiveEpoch *epoch=runtime ? [_archive beginLiveWorkingCapture] : nil;
+        if (!epoch) epoch=[_archive beginCapture];
         result=compile(epoch.compiler ?: _compiler,snapshot,compute,&failure);
         [_archive finishCapture:epoch success:result!=nil];
         // Archive capture must remain optional even if Metal refuses it.
