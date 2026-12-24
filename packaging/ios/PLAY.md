@@ -199,11 +199,9 @@ python3.12 -B packaging/ios/sign_play.py --check-release "$OUT/iOS-Play/GOW3-CUS
 
 Keep the package, game-derived files, save data and provisioning profiles private.
 
-### 绘制 FPS 与画面尺寸（Mac / iPhone）
-进入游戏后默认显示，例如 `58.4 FPS · 1280×720`，每秒更新一次。尺寸来自最近一次含新游戏绘制、成功扫出的 VideoOut 缓冲区，未收到画面时显示 `--`。这不代表每个渲染通道的尺寸，也不是 iPhone 屏幕或 Mac 窗口的分辨率。FPS 统计 GPU 扫出成功、且对应 VideoOut 槽自上一次扫出后收到新游戏绘制的帧。原样重复翻帧、窗口重绘、显示器刷新不计数；若游戏重新绘制相同内容，仍算一帧。画面逐像素变化率另由 Mac 基准测量，HUD 不读取纹理。
-
-- Mac Metal 4 交互窗口：按 **F** 隐藏或恢复。可在启动前设 `G3_FPS_HUD=0` 默认隐藏。无窗口测试及 `G3_BENCH_NO_AUTO_CAPTURE` 跑分不创建 HUD。
-- iPhone：在「设置 → App → 战神 III→ 显示绘制 FPS」开关；返回游戏时生效。封面或后台不更新，文字不拦截触控。选择 30 帧显示上限时，例如「显示 29.8 · 渲染 58.4 FPS · 960×540」：前者只数 Metal 确认已呈现的不同显示时刻，后者保留游戏绘制的原统计。限的是屏幕输出，不限游戏速度；实际没有收到呈现确认时显示 `--`，不会直接填 30。
+### 游戏内 FPS（Mac / iPhone）
+- Mac Metal 4 仍显示新绘制帧率与 VideoOut 尺寸，例如 `58.4 FPS · 1280×720`。按 **F** 隐藏或恢复；启动前可设 `G3_FPS_HUD=0`。无窗口与跑分模式不创建 HUD。
+- iPhone HUD 只显示 Metal 确认已上屏的实际 FPS，不显示渲染帧率或尺寸。普通输出和 30 帧上限都按真实呈现统计，没有足够确认时显示 `-- FPS`。30 上限只限屏幕输出，不限制游戏速度。游戏绘制和内部／输出尺寸仍可在原有诊断与启动设置查看。设置里的 HUD 开关及后台暂停行为不变。
 
 ### 退后台、返回游戏与日志（iPhone）
 离开活动场景时，停止获取 drawable 和接收新 GPU 提交；已提交的工作继续由

@@ -5,7 +5,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import "GameFPS.h"
 
-enum { G3FPSHUDWidth=156, G3FPSHUDCappedWidth=244, G3FPSHUDHeight=20 };
+enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
 #if TARGET_OS_OSX
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
@@ -74,20 +74,16 @@ enum { G3FPSHUDWidth=156, G3FPSHUDCappedWidth=244, G3FPSHUDHeight=20 };
 }
 #endif
 - (void)setRate:(double)rate frame:(G3HUDFrame)frame {
+#if TARGET_OS_OSX
     uint64_t size=frame.size;
     NSString *fps=rate>=0 ? [NSString stringWithFormat:@"%.1f FPS",rate] : @"-- FPS";
     NSString *dimensions=size ? [NSString stringWithFormat:@"%u×%u",(unsigned)(size>>32),(unsigned)size] : @"--";
-    NSString *text=[NSString stringWithFormat:@"%@ · %@",fps,dimensions];
-#if TARGET_OS_OSX
-    _label.stringValue=text;
+    _label.stringValue=[NSString stringWithFormat:@"%@ · %@",fps,dimensions];
 #else
-    if(frame.displayPrimary) {
-        NSString *display=frame.displayFPS>=0 ? [NSString stringWithFormat:@"%.1f",frame.displayFPS] : @"--";
-        NSString *render=rate>=0 ? [NSString stringWithFormat:@"%.1f",rate] : @"--";
-        text=[NSString stringWithFormat:@"显示 %@ · 渲染 %@ FPS · %@",display,render,dimensions];
-        _label.accessibilityLabel=[NSString stringWithFormat:@"显示帧率 %@，游戏渲染帧率 %@，内部渲染分辨率 %@",display,render,dimensions];
-    } else _label.accessibilityLabel=nil;
-    _label.text=text;
+    (void)rate;
+    double actual=frame.displayPrimary ? frame.displayFPS : -1;
+    _label.text=actual>=0 ? [NSString stringWithFormat:@"%.1f FPS",actual] : @"-- FPS";
+    _label.accessibilityLabel=actual>=0 ? [NSString stringWithFormat:@"显示帧率 %.1f",actual] : @"显示帧率暂不可用";
 #endif
 }
 - (void)setVisible:(BOOL)visible {

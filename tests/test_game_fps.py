@@ -30,6 +30,12 @@ class GameFPS(unittest.TestCase):
         self.assertIn("recordHUDPresent:shown.presentedTime ticket:hud", screen)
         self.assertIn("setFPSHUDVisible:visible", app)
         self.assertIn("g3DisplayFPSReset(&_hudDisplayFPS,true)", screen)
+        self.assertIn("BOOL track=visible;", screen)
+        hud = (root / "FPSHUD.h").read_text()
+        ios_label = hud.split("- (void)setRate:",1)[1].split("#else",1)[1].split("#endif",1)[0]
+        self.assertIn("frame.displayFPS", ios_label)
+        self.assertNotIn("frame.size", ios_label)
+        self.assertNotIn("g3GameFPS", ios_label)
 
     @unittest.skipUnless(sys.platform == "darwin", "AppKit only")
     def test_native_label_lifecycle(self):

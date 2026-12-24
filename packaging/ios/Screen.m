@@ -249,6 +249,7 @@ typedef struct {
 #if TARGET_OS_IOS
 #if defined(GOW3_IOS_PLAY)
     G3DisplayFPS _hudDisplayFPS;
+    _Atomic(bool) _hudPresentEnabled;
     os_unfair_lock _hudDisplayLock;
 #endif
     uint64_t _drawableRetryGeneration, _drawableWarningGeneration;
@@ -297,9 +298,10 @@ typedef struct {
 
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
 - (void)setFPSHUDVisible:(BOOL)visible {
-    BOOL track=visible && g3PrePlayCap(self.mobilePresentationFPSCap);
+    BOOL track=visible;
     os_unfair_lock_lock(&_hudDisplayLock);
     if(_hudDisplayFPS.enabled!=track) g3DisplayFPSReset(&_hudDisplayFPS,track);
+    atomic_store_explicit(&_hudPresentEnabled,track,memory_order_relaxed);
     os_unfair_lock_unlock(&_hudDisplayLock);
 }
 - (G3DisplayTicket)issueHUDPresentTicket {
@@ -2345,7 +2347,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
             BOOL first=NO;
 #endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-            const G3DisplayTicket hud=self.showVideo && g3PrePlayCap(self.mobilePresentationFPSCap) ?
+            const G3DisplayTicket hud=atomic_load_explicit(&_hudPresentEnabled,memory_order_relaxed) && self.showVideo ?
                 [self issueHUDPresentTicket] : (G3DisplayTicket){0};
             const BOOL hudTracking=hud.number!=0;
 #else
