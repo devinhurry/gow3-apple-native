@@ -459,7 +459,15 @@ def verify(ipa, image, touchnx, manifest, output, *, deps=None):
     print(json.dumps({k: v for k, v in result.items() if k not in detail}, indent=2))
     if result["status"] != "pass":
         raise ValueError(f"iPhone shader coverage blocked. See {output}")
-    return result["product"]
+    identity=result["product"]
+    if identity.get("bundled_pso") is not None:
+        # Keep the exported stage catalogue out of the public report. The
+        # local signing transaction can seal it after a full coverage pass.
+        import pso_seed
+        identity=dict(identity,pso_exports=[
+            {name:record["stage"] for name,record in product["banks"][bank].items()
+             if pso_seed.FUNCTION.fullmatch(name)} for bank in ("guest","supplement")])
+    return identity
 
 
 def main():

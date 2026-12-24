@@ -474,3 +474,29 @@ a deep-coverage JSON from an earlier build. Release automation should use
 the successful incremental signer exit; do not mistake a preexisting JSON
 report for a new release receipt. Signing time, ZIP creation and uploads are
 not part of the verification clock.
+
+### Bundled PSO-only updates
+
+Migrating an existing release to the signed bundled PSO layout requires a new
+**full** coverage enrollment with the exact new primary shader pack. The app may
+continue to mount the explicitly paired legacy image, but the incremental signer
+still checks the full SHA-256 of the canonical primary image, not its short
+graphics label. A shader, Pair metadata other than the checked seed descriptor,
+requirements, AOT profile, verifier, or non-UI object change still requires a
+new full proof.
+
+After enrollment, the only PSO-specific audit-key projection is
+`Game/pso_manifest.tsv` and its independently verified `bundled_pso` descriptor
+in the otherwise canonical binary Pair. Every new table is bounded by the
+runtime size and row limits, independently checked against the exact Pair
+digest and shader ID, and each descriptor function and stage must be in the
+locally authenticated full audit of the paired device Metal libraries. A legacy
+proof without those stage tables cannot authorize a PSO-only update. The audit
+key still pins all other Pair fields and fixed members, the actual executable or
+eligible verified object cohort, and all other audit inputs. It never accepts a
+previous release's raw PSO hash in place of the new one.
+
+Within each signing transaction, both the actual current TSV and actual Pair
+hash are retained, CRC checked, and compared unchanged between unsigned and
+signed archives; Apple signature/profile/entitlement and the 5.0 s verification
+deadline are unchanged. A scope miss or time overrun does not publish an IPA.

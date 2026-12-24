@@ -23,12 +23,19 @@ from build import BUNDLE, info
 from metal_guard import audit as graphics_audit
 from paired_profiles import MANIFEST, NAMES, verify_symbol_names
 import shader_package as package
+import pso_seed
 from sign_coverage import _only_appended_signature, file_digest
 
 PREFIX = package.PREFIX
 EXEC = PREFIX + "GOW3"
 PROVISION = PREFIX + "embedded.mobileprovision"
 CODE_RESOURCES = PREFIX + "_CodeSignature/CodeResources"
+PAIR = PREFIX + "Game/Pair.plist"
+APP_SEED = PREFIX + "Game/pso_manifest.tsv"
+SEED_POLICY = "verified-bundled-pso-projection-v1"
+# The authenticated full audit may include both device library export tables.
+PROOF_LIMIT = 512 << 10
+PAIR_LIMIT = 4 << 20
 SIG = {PROVISION, CODE_RESOURCES}
 RESULT = "g3-authenticated-incremental-coverage-v1"
 PROFILE_LIMIT = 1 << 20
@@ -129,7 +136,7 @@ class ProofStore:
 
     def get(self, bindings):
         try:
-            record = json.loads(_private(self.path(bindings), 65536))
+            record = json.loads(_private(self.path(bindings), PROOF_LIMIT))
             body = record["body"]
             if (body["schema"] != RESULT or body["bindings"] != bindings or
                     not hmac.compare_digest(self._mac(body), record["mac"])):
@@ -152,6 +159,8 @@ class ProofStore:
     def _put_verified(self, bindings, audit):
         body = dict(schema=RESULT, bindings=bindings, audit=audit)
         record = canonical(dict(body=body, mac=self._mac(body)))
+        if len(record)>PROOF_LIMIT:
+            raise NeedFullAudit("The authenticated proof exceeds its bounded size")
         tmp = self.directory / (".stage-" + secrets.token_hex(12))
         _new(tmp, record)
         try:
@@ -274,13 +283,17 @@ def extract_ipa(source, stage, expected, *, signed=False, historical=False):
         names = {_safe_member(item) for item in entries}
         if len(entries) != len(names) or len(names) != len({name.lower() for name in names}):
             raise NeedFullAudit("Duplicate IPA member")
-        required = {PREFIX + "Info.plist", EXEC, PREFIX + "Game/Pair.plist"}
+        required = {PREFIX + "Info.plist", EXEC, PAIR}
         if (not required <= names or names & SIG != (SIG if signed else set()) or
                 any(name not in SIG and (name.startswith(PREFIX+"_CodeSignature/") or
                                         name.endswith(".mobileprovision")) for name in names) or
                 sum(item.file_size for item in entries) > (512 << 20)):
             raise NeedFullAudit("Unexpected IPA contents")
         for item in entries:
+            if item.filename==PAIR and not 0<item.file_size<=PAIR_LIMIT:
+                raise NeedFullAudit("Pair exceeds its bounded input")
+            if item.filename==APP_SEED and not 0<item.file_size<=pso_seed.LIMIT:
+                raise NeedFullAudit("Bundled PSO seed exceeds the bounded input")
             leaf = stage / item.filename
             leaf.parent.mkdir(parents=True, exist_ok=True)
             h = hashlib.sha256()
@@ -296,14 +309,30 @@ def extract_ipa(source, stage, expected, *, signed=False, historical=False):
         expected = dict(expected, CFBundleVersion=current.get("CFBundleVersion"))
     if current != expected or not re.fullmatch(r"[0-9]{1,8}", current["CFBundleVersion"]):
         raise NeedFullAudit("Wrong Play build metadata")
-    pair = plistlib.loads((app / "Game/Pair.plist").read_bytes())
+    raw_pair=(stage / PAIR).read_bytes()
+    pair=plistlib.loads(raw_pair)
     if pair.get("play") is not True or pair.get("internal_profiles") != MANIFEST:
         raise NeedFullAudit("Missing exact Play profile seal")
+    bundled="bundled_pso" in pair
+    if any(n.rsplit("/",1)[-1].lower()=="pso_manifest.tsv" and n!=APP_SEED for n in names):
+        raise NeedFullAudit("Unexpected bundled PSO seed path")
+    if bundled:
+        # All other Pair bytes must be canonical. The only projected change is
+        # this explicit, independently checked resource descriptor.
+        if raw_pair!=plistlib.dumps(pair,fmt=plistlib.FMT_BINARY) or APP_SEED not in hashes:
+            raise NeedFullAudit("Expected the canonical Pair and its bundled PSO resource")
+        try:
+            pso_seed.bundled_bytes((stage/APP_SEED).read_bytes(),pair)
+        except (ValueError,UnicodeError,TypeError) as e:
+            raise NeedFullAudit("Invalid bundled PSO seed: "+str(e)) from e
+    elif APP_SEED in hashes or "legacy_graphics" in pair:
+        raise NeedFullAudit("Missing signed bundled PSO pins")
     for row in MANIFEST["profiles"].values():
         anchor = PREFIX + row["directory"] + "/"
         wanted = {anchor + n for n in NAMES}
         if row["directory"] == "Game":
-            wanted.add(anchor + "Pair.plist")
+            wanted.add(PAIR)
+            if bundled: wanted.add(APP_SEED)
         if ({n for n in names if n.startswith(anchor)} != wanted or
                 any(hashes[anchor + n] != row[n] for n in NAMES)):
             raise NeedFullAudit("Changed sealed loader assets")
@@ -345,8 +374,34 @@ def _eligible(hashes, info_plist, pair, image, required, tool, linked, runtime):
     if pair.get("shader_image_sha256") != bytes.fromhex(image):
         raise NeedFullAudit("Full image differs from signed Pair pins")
     fixed = {k: v for k, v in hashes.items() if k not in SIG | {EXEC, PREFIX + "Info.plist"}}
-    return dict(image=image, requirements=required, tool=tool, linked=linked, assets=fixed,
-                metadata=digest(plistlib.dumps(metadata, sort_keys=True)), runtime=runtime)
+    bindings=dict(image=image,requirements=required,tool=tool,linked=linked,assets=fixed,
+                  metadata=digest(plistlib.dumps(metadata,sort_keys=True)),runtime=runtime)
+    if "bundled_pso" in pair:
+        sealed={k:v for k,v in pair.items() if k!="bundled_pso"}
+        projected=digest(plistlib.dumps(sealed,fmt=plistlib.FMT_BINARY))
+        # Project only this validated optional data leaf in the cache lookup.
+        # The actual full Pair/TSV hashes remain in self.hashes for finish().
+        fixed.pop(APP_SEED)
+        fixed[PAIR]=projected
+        bindings["linked"]=dict(linked,pair=projected)
+        bindings["pso_policy"]=SEED_POLICY
+    return bindings
+
+
+def verify_pso_seed_in_audit(seed,pair,product):
+    banks=product.get("pso_exports")
+    # Stage names come only from the locally authenticated, fully audited
+    # device-library banks. Never use TSV function names as an authority.
+    if (not isinstance(banks,list) or len(banks)!=2 or
+        any(not isinstance(m,dict) or len(m)>8192 or not all(
+            pso_seed.FUNCTION.fullmatch(n) and stage in ("vertex","fragment","compute")
+            for n,stage in m.items()) for m in banks)):
+        raise NeedFullAudit("No complete shader-bank stage proof for bundled PSO")
+    try:
+        return pso_seed.bundled_bytes(seed,pair,banks)
+    except (ValueError,UnicodeError,TypeError) as e:
+        raise NeedFullAudit("Unverified bundled PSO shader descriptor: "+str(e)) from e
+
 
 
 def check_signature(app, expected_profile, rights):
@@ -387,17 +442,22 @@ class Incremental:
             self.raw = (app / "GOW3").read_bytes()
             if linked_exe is not None and hashes[EXEC] != file_digest(linked_exe):
                 raise NeedFullAudit("IPA executable does not match the most recent local iPhoneOS link")
-            linked = _linked(app, self.raw, hashes[PREFIX + "Game/Pair.plist"])
+            linked = _linked(app,self.raw,hashes[PAIR])
             image, required, tool = inputs.result()
         runtime = self.store.runtime_for(hashes[EXEC])
         bindings = _eligible(hashes, metadata, pair, image, required, tool, linked, runtime)
-        self.hashes, self.metadata, self.bindings = hashes, metadata, bindings
+        self.hashes,self.metadata,self.bindings=hashes,metadata,bindings
+        self.linked,self.pair=linked,pair
+        self.psos=(app/"Game/pso_manifest.tsv").read_bytes() if APP_SEED in hashes else None
         self.image.check()
         self.required.check()
         return bindings
 
     def require(self):
-        return self.store.get(self.bindings)
+        proof=self.store.get(self.bindings)
+        if self.psos is not None:
+            verify_pso_seed_in_audit(self.psos,self.pair,proof)
+        return proof
 
     def finish(self, signed, stage, profile, rights):
         with SealedInput(signed) as source, source.stream() as stream:
@@ -416,8 +476,12 @@ class Incremental:
         # Called only after an actual complete audit and final signature checks.
         # Nothing in a previously serialized coverage JSON can authorize this.
         if (product["image"] != self.bindings["image"] or
-                any(product[k] != v for k, v in self.bindings["linked"].items())):
+                any(product.get(k)!=v for k,v in self.linked.items())):
             raise NeedFullAudit("Full audit product does not match the candidate bindings")
+        if self.psos is not None:
+            receipt=verify_pso_seed_in_audit(self.psos,self.pair,product)
+            if receipt!=product.get("bundled_pso"):
+                raise NeedFullAudit("Full audit did not authenticate this exact bundled PSO resource")
         self.image.check()
         self.required.check()
         self.store._put_verified(self.bindings, product)

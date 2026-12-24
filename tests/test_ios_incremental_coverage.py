@@ -14,6 +14,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/ios"))
 import incremental_coverage as inc
+import pso_seed
 from build import info
 from test_ios_sign_coverage import archive, executable
 
@@ -136,6 +137,79 @@ with ProofStore(Path(sys.argv[1])) as p: print(json.dumps(p.get(json.loads(sys.a
         self.signed.write_bytes(raw.replace(b"fake profile",b"fake PROFILE"))
         with self.assertRaisesRegex(zipfile.BadZipFile,"CRC"):
             inc.extract_ipa(self.signed,self.root/"crc",self.expected,signed=True)
+
+    def bundle_variant(self, leaf, function="compute_ok", **extra_pair):
+        shader_id="8"*64
+        pair=plistlib.loads(self.entries[inc.PAIR])
+        value=pso_seed.encode([pso_seed.canonical("C",[leaf,["C",[0,function]],"C"])],shader_id)
+        pair.update(shader_id=shader_id,bundled_pso={"version":1,"bytes":len(value),
+                    "sha256":bytes.fromhex(inc.digest(value))})
+        pair.update(extra_pair)
+        entries=self.entries|{inc.PAIR:plistlib.dumps(pair,fmt=plistlib.FMT_BINARY),inc.APP_SEED:value}
+        return archive(self.root/(leaf+".ipa"),entries),entries,pair
+
+    def enroll_bundled(self, picked, pair, entries):
+        def real_pair_receipt(_app,_raw,receipt):
+            return self.links|{"pair":receipt}
+        self.enterContext(patch("incremental_coverage._linked",side_effect=real_pair_receipt))
+        prod=self.product|{"pair":inc.digest(entries[inc.PAIR]),"bundled_pso":pso_seed.bundled_bytes(entries[inc.APP_SEED],pair),
+                           "pso_exports":[{"compute_ok":"compute","fragment_only":"fragment"},{}]}
+        with inc.ProofStore(self.store,create=True) as store,self.start(store) as t:
+            binding=t.prepare(picked,self.root/"seed-bundle",self.expected)
+            t.seed(prod)
+        return binding
+
+    def test_seed_only_projection_reuses_review_but_keeps_exact_current_signed_resources(self):
+        old,before,pair=self.bundle_variant("seed-old")
+        new,after,pair2=self.bundle_variant("seed-new")
+        self.assertNotEqual(before[inc.APP_SEED],after[inc.APP_SEED])
+        self.assertNotEqual(before[inc.PAIR],after[inc.PAIR])
+        self.seed()
+        with inc.ProofStore(self.store) as store,self.start(store) as t:
+            t.prepare(new,self.root/"before-migration",self.expected)
+            with self.assertRaisesRegex(inc.NeedFullAudit,"matching"): t.require()
+        binding=self.enroll_bundled(old,pair,before)
+        self.assertEqual(binding["pso_policy"],inc.SEED_POLICY)
+        self.assertNotIn(inc.APP_SEED,binding["assets"])
+        with inc.ProofStore(self.store) as store,self.start(store) as t:
+            self.assertEqual(t.prepare(new,self.root/"new-bundle",self.expected),binding)
+            proof=t.require()
+            self.assertNotEqual(proof["bundled_pso"],pso_seed.bundled_bytes(after[inc.APP_SEED],pair2))
+            signed={inc.EXEC:executable(True),inc.PROVISION:b"test profile",inc.CODE_RESOURCES:b"test signature"}
+            with patch("incremental_coverage.check_signature") as verified:
+                t.finish(archive(self.root/"same-signed.ipa",after|signed),self.root/"signed-seed",b"test profile",{})
+                verified.assert_called_once()
+                # Replacing both valid new resource pins + TSV with another
+                # individually valid pair is still invalid in this transaction.
+                with self.assertRaisesRegex(inc.NeedFullAudit,"resources changed"):
+                    t.finish(archive(self.root/"stale-signed.ipa",before|signed),self.root/"stale-check",b"test profile",{})
+                verified.assert_called_once()
+
+    def test_seed_only_policy_fails_closed_for_unaudited_refs_and_immutable_mutations(self):
+        old,before,pair=self.bundle_variant("seed-base")
+        self.enroll_bundled(old,pair,before)
+        for name in ("not_exported","fragment_only"):
+            challenger,_,_=self.bundle_variant("test-"+name,function=name)
+            with inc.ProofStore(self.store) as store,self.start(store) as t:
+                t.prepare(challenger,self.root/("case-"+name),self.expected)
+                with self.assertRaisesRegex(inc.NeedFullAudit,"Unverified bundled PSO"):
+                    t.require()
+        for field,value in (("graphics_integrity",{"version":1,"recipes":{"x":b"z"}}),
+                            ("legacy_graphics",{"sha":b"changed"}),("extra",True)):
+            challenger,_,_=self.bundle_variant(field,**{field:value})
+            with inc.ProofStore(self.store) as store,self.start(store) as t:
+                t.prepare(challenger,self.root/("case-"+field),self.expected)
+                with self.assertRaisesRegex(inc.NeedFullAudit,"matching"): t.require()
+        for name,mutations,error in (
+            ("tsv",{inc.APP_SEED:before[inc.APP_SEED].replace(b"seed-base",b"seed-modf")},"Invalid bundled"),
+            ("pair-encoding",{inc.PAIR:plistlib.dumps(pair,fmt=plistlib.FMT_XML)},"canonical Pair"),
+            ("profile",{inc.PREFIX+"Game540/patches.bin":b"different"},"sealed loader"),
+            ("other-path",{inc.PREFIX+"Game540/pso_manifest.tsv":before[inc.APP_SEED]},"Unexpected bundled"),
+        ):
+            challenger=archive(self.root/(name+".ipa"),before|mutations)
+            with inc.ProofStore(self.store) as store,self.start(store) as t:
+                with self.assertRaisesRegex(inc.NeedFullAudit,error):
+                    t.prepare(challenger,self.root/("case-"+name),self.expected)
 
     def test_linker_cohort_changes_only_for_a_required_object(self):
         with inc.ProofStore(self.store,create=True):
