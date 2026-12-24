@@ -6,6 +6,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <fcntl.h>
+#import <sys/sysctl.h>
 #import <sys/stat.h>
 #import <unistd.h>
 
@@ -99,6 +100,24 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
 @implementation G3PipelineEntry
 @end
 
+#if TARGET_OS_OSX
+// Device-native Metal binaries are never portable between Apple platforms.
+static NSString *g3MacBinaryABI(id<MTLDevice> device) {
+    const char *choice=getenv("G3_MAC_PSO_ARCHIVE");
+    if (!choice || strcmp(choice,"1") || ![device supportsFamily:MTLGPUFamilyMetal4] ||
+        !device.registryID || !device.name.length || !device.architecture.name.length) return nil;
+    char build[128]={0};
+    size_t length=sizeof(build);
+    // Apple GPU Metal drivers ship with macOS. Bind to the exact Darwin OS
+    // build, SDK/toolchain and descriptor ABI in addition to the shared
+    // device/architecture/metallib identity and Metal's own compatibility check.
+    if (sysctlbyname("kern.osversion",build,&length,NULL,0) || length<2 ||
+        length>sizeof(build) || build[length-1]) return nil;
+    return [NSString stringWithFormat:@"macOS-arm64-metal4-v1/SDK:%u/clang:%u/driverOS:%s",
+        (unsigned)__MAC_OS_X_VERSION_MAX_ALLOWED,(unsigned)__apple_build_version__,build];
+}
+#endif
+
 @implementation G3MetalPipelines {
     id<MTLDevice> _device;
     id<MTL4Compiler> _compiler;
@@ -121,27 +140,48 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
                         guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData {
-    NSURL *privateFolder=[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-    privateFolder=[privateFolder URLByAppendingPathComponent:@"GOW3Metal4" isDirectory:YES];
+    NSURL *caches=[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
+                       guestData:guestData supplementData:supplementData caches:caches documents:nil];
+}
+
+// Path injection for isolated host fixtures, not an environment/config knob.
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                        guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
+                    guestData:(NSData *)guestData supplementData:(NSData *)supplementData
+                       caches:(NSURL *)caches documents:(NSURL *)documents {
+    NSURL *privateFolder=[caches URLByAppendingPathComponent:@"GOW3Metal4" isDirectory:YES];
+    NSURL *cacheParent=nil, *trust=nil, *url=nil, *archive=nil;
+    NSString *macBinaryABI=nil;
 #if TARGET_OS_IOS
-    NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL *folder=[documents URLByAppendingPathComponent:@"shader-cache" isDirectory:YES];
-    NSURL *trust=[privateFolder URLByAppendingPathComponent:@"pso-integrity" isDirectory:YES];
-    // Do not fall back to writing shareable opaque archives without a
-    // private receipt location, or mutate the earlier private cache.
+    cacheParent=documents ?: [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+                                                                    inDomains:NSUserDomainMask].firstObject;
+    trust=[privateFolder URLByAppendingPathComponent:@"pso-integrity" isDirectory:YES];
 #ifdef G3_IOS_FIRST_BATTLE
     // Keep existing user archive/receipts untouched during a clean diagnostic.
     trust=nil;
 #endif
-    NSURL *url=trust ? [folder URLByAppendingPathComponent:@"pso_user.tsv"] : nil;
-    NSURL *archive=trust ? [folder URLByAppendingPathComponent:@"pso_archive" isDirectory:YES] : nil;
 #else
-    NSURL *url=[privateFolder URLByAppendingPathComponent:@"pipeline-manifest-v1.json"];
-    NSURL *archive=nil, *trust=nil; // Do not change the Mac performance-test path.
+    (void)documents;
+    url=[privateFolder URLByAppendingPathComponent:@"pipeline-manifest-v1.json"];
+#if TARGET_OS_OSX
+    macBinaryABI=g3MacBinaryABI(device);
+    if (macBinaryABI && privateFolder) {
+        cacheParent=[privateFolder URLByAppendingPathComponent:@"mac-metal4-pso-v1" isDirectory:YES];
+        trust=[cacheParent URLByAppendingPathComponent:@"integrity" isDirectory:YES];
+    }
 #endif
+#endif
+    // Both product entry points use the same bounded manifest and receipt-
+    // verified archive layout. Only the root and compatibility policy differ.
+    if (trust && cacheParent) {
+        NSURL *folder=[cacheParent URLByAppendingPathComponent:@"shader-cache" isDirectory:YES];
+        url=[folder URLByAppendingPathComponent:@"pso_user.tsv"];
+        archive=[folder URLByAppendingPathComponent:@"pso_archive" isDirectory:YES];
+    }
     return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
-                      guestData:guestData supplementData:supplementData manifestURL:url
-               archiveDirectory:archive trustedDirectory:trust];
+                       guestData:guestData supplementData:supplementData manifestURL:url
+                archiveDirectory:archive trustedDirectory:trust macBinaryABI:macBinaryABI];
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
@@ -166,6 +206,16 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData
                   manifestURL:(NSURL *)manifestURL archiveDirectory:(NSURL *)archiveDirectory
              trustedDirectory:(NSURL *)trustedDirectory {
+    return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement guestData:guestData
+                  supplementData:supplementData manifestURL:manifestURL archiveDirectory:archiveDirectory
+                trustedDirectory:trustedDirectory macBinaryABI:nil];
+}
+
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                        guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
+                    guestData:(NSData *)guestData supplementData:(NSData *)supplementData
+                  manifestURL:(NSURL *)manifestURL archiveDirectory:(NSURL *)archiveDirectory
+             trustedDirectory:(NSURL *)trustedDirectory macBinaryABI:(NSString *)macBinaryABI {
     if (!(self = [super init])) return nil;
     _visible=trustedDirectory!=nil;
     _device = device;
@@ -180,13 +230,19 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
     NSString *machine = [NSString stringWithFormat:@"%@/%@/%llu/%@",
         device.name ?: @"", device.architecture.name ?: @"", device.registryID,
         NSProcessInfo.processInfo.operatingSystemVersionString];
-    _identity = identityValid ? g3Digest(@[g3Text(@"G3-Metal4-description-v1"), g3Text(machine), guestData,
-                                            supplementData ?: [NSData data]]) : nil;
+    if (identityValid) {
+        NSMutableArray *parts=[NSMutableArray arrayWithArray:@[g3Text(@"G3-Metal4-description-v1"),g3Text(machine),
+                                                               guestData,supplementData ?: [NSData data]]];
+        // Salt the entire Mac opt-in scope, including its descriptor index.
+        // No extra scope retains iOS and ordinary Mac identities exactly.
+        if (macBinaryABI) [parts addObject:g3Text(macBinaryABI)];
+        _identity=g3Digest(parts);
+    }
     _manifestURL = _identity && manifestURL.isFileURL ? manifestURL : nil;
     if (_identity && archiveDirectory.isFileURL) {
         NSString *archiveIdentity=g3Digest(@[g3Text(@"GOW3-CUSA01740-Metal4-exact-archive-v1"),g3Text(_identity)]);
         _archive=[[G3MetalArchive alloc] initWithDevice:device root:archiveDirectory identity:archiveIdentity
-                                     trustedDirectory:trustedDirectory];
+                                     trustedDirectory:trustedDirectory privateMacScope:macBinaryABI!=nil];
         if (!_visible && [_manifestURL.pathExtension isEqualToString:@"tsv"])
             _legacyManifestURL=[[_manifestURL URLByDeletingLastPathComponent]
                 URLByAppendingPathComponent:@"pipeline-manifest-v1.json"];

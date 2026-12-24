@@ -1,5 +1,7 @@
 """Compile and exercise the isolated native Metal 4 pipeline cache."""
 from pathlib import Path
+import fcntl
+import os
 import platform
 import shutil
 import subprocess
@@ -26,8 +28,10 @@ kernel void g3_test_compute(device uint *out [[buffer(0)]], uint id [[thread_pos
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("xcrun"), "requires Xcode")
 class MetalPipelineCache(unittest.TestCase):
-    def run_command(self, *args):
-        return subprocess.run(args, cwd=ROOT, check=True, capture_output=True, text=True, timeout=120)
+    def run_command(self, *args, env=None):
+        result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=120, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
 
     def test_ios_arm64_sdk_build(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -84,6 +88,9 @@ class MetalPipelineCache(unittest.TestCase):
             self.assertTrue((user_cache / "pso_user.tsv").is_file())
             self.assertTrue((visible / "private/receipts.plist").is_file())
             self.assertFalse((user_cache / "receipts.plist").exists())
+            untouched = temp / "visible-untouched"
+            shutil.copytree(user_cache, untouched / "shader-cache")
+            shutil.copytree(visible / "private", untouched / "integrity")
             external = temp / "not-an-archive"
             external.write_bytes(b"ordinary user data")
             first, second = archive_files
@@ -105,6 +112,59 @@ class MetalPipelineCache(unittest.TestCase):
             (blocked / "Documents").mkdir(parents=True)
             (blocked / "Documents/shader-cache").symlink_to(outside, target_is_directory=True)
             self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"), str(blocked), "visible-blocked")
+            self.assertEqual([p.name for p in outside.iterdir()], ["marker"])
+
+            def mac_round(path, phase, enabled=True):
+                path.mkdir(parents=True, exist_ok=True)
+                env = dict(os.environ)
+                env.pop("G3_MAC_PSO_ARCHIVE", None)
+                env["MTL_DEBUG_LAYER"] = "1"
+                if enabled:
+                    env["G3_MAC_PSO_ARCHIVE"] = "1"
+                result = self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"),
+                                          str(path), "mac-" + phase, env=env)
+                print(result.stdout.strip())
+                return (path / (phase + ".gpu")).read_bytes()
+
+            local = temp / "mac"
+            old = mac_round(local, "off", enabled=False)
+            base = local / "Caches/GOW3Metal4"
+            scope = base / "mac-metal4-pso-v1"
+            store = scope / "shader-cache/pso_archive"
+            self.assertTrue((base / "pipeline-manifest-v1.json").is_file())
+            self.assertFalse(scope.exists())
+            cold = mac_round(local, "cold")
+            self.assertEqual(cold, old)
+            self.assertEqual(mac_round(local, "warm"), cold)
+            self.assertEqual(len(list(store.glob("*.mtl4a"))), 1)
+            self.assertTrue((scope / "integrity/receipts.plist").is_file())
+            self.assertTrue((scope / "shader-cache/pso_user.tsv").is_file())
+            # Test both archive and its receipts, not merely a copied file
+            # with no receipt. Re-tagged shader bytes must reject the key.
+            self.assertEqual(mac_round(local, "shader-mismatch"), cold)
+            with (scope / "integrity/lease").open("r+") as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(mac_round(local, "busy"), cold)
+            for file in store.glob("*.mtl4a"):
+                file.write_bytes(b"not Metal archive bytes")
+            self.assertEqual(mac_round(local, "corrupt"), cold)
+            self.assertEqual(mac_round(local, "warm"), cold)
+
+            transferred = temp / "mac-phone-copy"
+            transferred_scope = transferred / "Caches/GOW3Metal4/mac-metal4-pso-v1"
+            transferred_scope.mkdir(parents=True)
+            # 'visible' receipt namespace is the one used by iPhone.
+            # The synthetic inputs are identical Mac SDK bytes here, so the
+            # platform namespace alone must force a native rebuild.
+            shutil.copytree(untouched / "shader-cache", transferred_scope / "shader-cache")
+            shutil.copytree(untouched / "integrity", transferred_scope / "integrity")
+            self.assertEqual(mac_round(transferred, "phone-namespace"), cold)
+
+            unusable = temp / "mac-blocked"
+            unusable_scope = unusable / "Caches/GOW3Metal4/mac-metal4-pso-v1"
+            unusable_scope.mkdir(parents=True)
+            (unusable_scope / "shader-cache").symlink_to(outside, target_is_directory=True)
+            self.assertEqual(mac_round(unusable, "blocked"), cold)
             self.assertEqual([p.name for p in outside.iterdir()], ["marker"])
 
 
