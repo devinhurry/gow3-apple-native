@@ -62,6 +62,16 @@ def compute_adapters(binary, headers):
     return entries
 
 
+def indexed_first_use_linked(linked):
+    # Both audited shipping entry points call g3LiveResolve. The PSO
+    # persistence path adds the liveSlot out parameter, not another loader.
+    selectors = {"-[G3Screen liveStage:vertex:draw:token:error:]",
+                 "-[G3Screen liveStage:vertex:draw:token:liveSlot:error:]"}
+    return bool(selectors & linked) and {
+        "_g3LiveResolve", "_gcn_compile", "_gcn_shader_is_compatible",
+    }.issubset(linked)
+
+
 def archive(ipa):
     with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(ipa) as z:
         if len(z.namelist()) != len(set(z.namelist())):
@@ -80,8 +90,7 @@ def archive(ipa):
         check_target(binary)
         symbols = subprocess.check_output(["xcrun", "nm", "-U", binary], text=True)
         linked = {line.split(maxsplit=2)[-1] for line in symbols.splitlines() if line.strip()}
-        first_use = {"_g3LiveResolve", "_gcn_compile", "_gcn_shader_is_compatible",
-                     "-[G3Screen liveStage:vertex:draw:token:error:]"}.issubset(linked)
+        first_use = indexed_first_use_linked(linked)
         return pins, dict(build=info["CFBundleVersion"], diagnostic=diagnostic,
                           compute_adapters=compute_adapters(binary, headers),
                           compute_direct_linked={"-[G3Screen transfer:error:]", "-[G3Screen ambient:error:]",

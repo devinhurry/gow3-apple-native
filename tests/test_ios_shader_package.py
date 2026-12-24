@@ -16,9 +16,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/ios"))
 from build import SHADERS, info, pin
 from images import pack_image
 from shader_image import image_pins, pack
-from shader_package import PREFIX, digest, inspect, reject_embedded
+from shader_package import PREFIX, digest, indexed_first_use_linked, inspect, reject_embedded
 from shader_coverage import compare
 from test_ios_shader_coverage import fixture, VS, PS
+
+
+class RuntimeLoaderSymbolTest(unittest.TestCase):
+    def test_reviewed_old_and_live_slot_entry_points(self):
+        required = {"_g3LiveResolve", "_gcn_compile", "_gcn_shader_is_compatible"}
+        old = "-[G3Screen liveStage:vertex:draw:token:error:]"
+        current = "-[G3Screen liveStage:vertex:draw:token:liveSlot:error:]"
+        self.assertTrue(indexed_first_use_linked(required | {old}))
+        self.assertTrue(indexed_first_use_linked(required | {current}))
+        self.assertFalse(indexed_first_use_linked(required))
+        self.assertFalse(indexed_first_use_linked(required | {
+            "-[G3Screen liveStage:vertex:draw:token:unrecognized:error:]",
+        }))
+        for sym in required:
+            with self.subTest(missing=sym):
+                self.assertFalse(indexed_first_use_linked((required - {sym}) | {current}))
 
 
 @unittest.skipUnless(os.environ.get("GOW3_TOUCHNX") and shutil.which("xcrun"),
