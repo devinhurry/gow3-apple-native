@@ -35,7 +35,8 @@ def checked_profile(profile, resources, *, internal_proof=False):
     if internal_proof:
         manifest=json.loads((profile/"complete.json").read_text())
         files=manifest["files"]
-        if ("boot-linked.bin" not in files or files["boot-linked.bin"]!="4f55ba80b4d5db7336dbfef46e4b7e7b47fca00170561691ebb391a1787d3b49"
+        if (files.get("boot-linked.bin")!="4f55ba80b4d5db7336dbfef46e4b7e7b47fca00170561691ebb391a1787d3b49"
+                or files.get("patches.bin")!="aa6520437a108f859128c69d41bd10b4d2c81a72b0d19afbcfb5e2c1ea5331d2"
                 or settings.get("output")!=[960,540] or any(str(p.relative_to(profile)) not in files for p in (profile/"aot").glob("recomp*.c"))):
             raise ValueError("Unexpected sealed 540p local proof")
         from native_launch import validate_writes
