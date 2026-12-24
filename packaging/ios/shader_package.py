@@ -27,16 +27,24 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def reject_embedded(binary, names=()):
-    """Reject the old embedded supplement and loose shader inputs in an IPA."""
+def reject_loose_shaders(names):
     for name in names:
         normalized = str(name).replace("\\", "/").lower()
         if (normalized.rsplit("/", 1)[-1] in ("native.plist", "prebake.bin") or
                 normalized.endswith((".metallib", ".air", ".metal", ".spv", ".g3l", ".g3v", ".recipe", ".img", ".gcns", ".gcn"))):
             raise ValueError("Shader data must be in shaders.img: " + str(name))
-    headers = subprocess.check_output(["xcrun", "otool", "-l", binary], text=True)
+
+
+def reject_embedded_headers(headers):
     if re.search(r"(?m)^[ \t]*sectname[ \t]+__g3metal[ \t]*$", headers):
         raise ValueError("Embedded __g3metal shader section in executable")
+
+
+def reject_embedded(binary, names=()):
+    """Reject the old embedded supplement and loose shader inputs in an IPA."""
+    reject_loose_shaders(names)
+    headers = subprocess.check_output(["xcrun", "otool", "-l", binary], text=True)
+    reject_embedded_headers(headers)
     return headers
 
 
@@ -95,17 +103,20 @@ def archive(ipa):
         check_target(binary)
         symbols = subprocess.check_output(["xcrun", "nm", "-U", binary], text=True)
         linked = {line.split(maxsplit=2)[-1] for line in symbols.splitlines() if line.strip()}
-        first_use = indexed_first_use_linked(linked)
-        return pins, dict(build=info["CFBundleVersion"], diagnostic=diagnostic,
-                          compute_adapters=compute_adapters(binary, headers),
-                          compute_direct_linked={"-[G3Screen transfer:error:]", "-[G3Screen ambient:error:]",
-                                                 "-[G3Screen drawGuest:slot:error:]"}.issubset(linked),
-                          checked_pairs_linked=first_use and "_gow3_ios_checked_pair" in linked,
-                          compute_prebake_linked={"_g3ComputeResolve", "_g3ComputePrebake",
-                              "-[G3Screen embeddedCompute:error:]",
-                              "_gcn_shader_deserialize", "_gcn_shader_is_compatible"}.issubset(linked),
-                          indexed_first_use_linked=first_use, pair=digest(pair),
-                          prebake_linked=first_use and {"_g3LivePrebake", "_gcn_shader_deserialize"}.issubset(linked))
+        return pins, dict(build=info["CFBundleVersion"], **link_identity(linked, binary, headers, digest(pair), diagnostic))
+
+
+def link_identity(linked, binary, headers, pair_hash, diagnostic):
+    first_use = indexed_first_use_linked(linked)
+    return dict(diagnostic=diagnostic, compute_adapters=compute_adapters(binary, headers),
+                compute_direct_linked={"-[G3Screen transfer:error:]", "-[G3Screen ambient:error:]",
+                                       "-[G3Screen drawGuest:slot:error:]"}.issubset(linked),
+                checked_pairs_linked=first_use and "_gow3_ios_checked_pair" in linked,
+                compute_prebake_linked={"_g3ComputeResolve", "_g3ComputePrebake",
+                    "-[G3Screen embeddedCompute:error:]",
+                    "_gcn_shader_deserialize", "_gcn_shader_is_compatible"}.issubset(linked),
+                indexed_first_use_linked=first_use, pair=pair_hash,
+                prebake_linked=first_use and {"_g3LivePrebake", "_gcn_shader_deserialize"}.issubset(linked))
 
 
 def inspect(ipa, image, touchnx):

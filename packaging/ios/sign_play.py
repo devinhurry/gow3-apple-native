@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Sign a verified local --play build with an explicitly supplied registered-device profile."""
 import argparse
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
@@ -9,6 +10,7 @@ import plistlib
 import shutil
 import subprocess
 import tempfile
+import time
 import zipfile
 
 from build import BUNDLE, add_bundle_suffix, check_target, info, ipa_name
@@ -82,37 +84,60 @@ def check_release_ipa(ipa):
 
 
 def sign(root, profile, identity, device=None, *, bundle_suffix=None,
-         shader_requirements=None, shaders=None, touchnx=None, deps=None):
+         shader_requirements=None, shaders=None, touchnx=None, deps=None,
+         coverage_store=None, incremental=False, record_coverage=False):
+    verification_start = time.perf_counter()
     release = root / "iOS-Play"
     binary = root / "_ios-arm64-build/iphoneos/play-linked"
     source = release / ipa_name(bundle_suffix=bundle_suffix)
     signed_name = ipa_name(bundle_suffix=bundle_suffix, signed=True)
-    with tempfile.TemporaryDirectory(dir=release) as tmp:
+    if incremental and record_coverage:
+        raise ValueError("Choose incremental reuse or a full proof seed, not both")
+    if (incremental or record_coverage) and coverage_store is None:
+        raise ValueError("Use a separate private --coverage-store for authenticated reuse")
+    with tempfile.TemporaryDirectory(dir=release) as tmp, ExitStack() as lifetime:
         stage = Path(tmp)
         app = stage / "Payload/GOW3.app"
-        with zipfile.ZipFile(source) as z:
-            actual = inspect_play_ipa(z, bundle_suffix=bundle_suffix)
-            profile_bytes = profile.read_bytes()
-            profile_copy = stage / "profile.mobileprovision"
-            profile_copy.write_bytes(profile_bytes)
-            profile_copy.chmod(0o600)
-            settings = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", profile_copy]))
-            rights = entitlements(settings, identity, device, actual["CFBundleIdentifier"])
-            if not all((shader_requirements, shaders, touchnx)):
-                raise ValueError("Signing requires --shader-requirements, --shaders and --touchnx")
+        if not all((shader_requirements, shaders, touchnx)):
+            # Preserve profile validation for ordinary sign callers below.
+            if incremental or record_coverage:
+                raise ValueError("Coverage requires --shader-requirements, --shaders and --touchnx")
+        if incremental:
+            actual = info(play=True, bundle_suffix=bundle_suffix)
+        else:
+            with zipfile.ZipFile(source) as z:
+                actual = inspect_play_ipa(z, bundle_suffix=bundle_suffix)
+        profile_bytes = profile.read_bytes()
+        profile_copy = stage / "profile.mobileprovision"
+        profile_copy.write_bytes(profile_bytes)
+        profile_copy.chmod(0o600)
+        settings = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", profile_copy]))
+        rights = entitlements(settings, identity, device, actual["CFBundleIdentifier"])
+        if not all((shader_requirements, shaders, touchnx)):
+            raise ValueError("Signing requires --shader-requirements, --shaders and --touchnx")
         from sign_coverage import CoverageTransaction, file_digest
         report = release / (source.stem + ".shader-coverage.json")
-        coverage = CoverageTransaction(stage, source, shaders, touchnx, shader_requirements, report, deps=deps)
-        with zipfile.ZipFile(coverage.unsigned) as z:
-            if inspect_play_ipa(z, bundle_suffix=bundle_suffix) != actual:
-                raise ValueError("Unsigned metadata changed during signing")
-            coverage.preverify()
-            z.extractall(stage)
+        if incremental or record_coverage:
+            from incremental_coverage import Incremental, ProofStore
+            store = lifetime.enter_context(ProofStore(coverage_store, create=record_coverage))
+            fast = lifetime.enter_context(Incremental(store, shaders, shader_requirements, touchnx, deps))
+        if incremental:
+            fast.prepare(source, stage, actual, linked_exe=binary)
+            fast.require()
+        else:
+            coverage = CoverageTransaction(stage, source, shaders, touchnx, shader_requirements, report, deps=deps)
+            with zipfile.ZipFile(coverage.unsigned) as z:
+                if inspect_play_ipa(z, bundle_suffix=bundle_suffix) != actual:
+                    raise ValueError("Unsigned metadata changed during signing")
+                coverage.preverify()
+                z.extractall(stage)
         exe = app / "GOW3"
-        if exe.read_bytes() != binary.read_bytes():
+        if not incremental and exe.read_bytes() != binary.read_bytes():
             raise ValueError("Expected the most recent local iOS play executable")
         exe.chmod(0o755)
-        check_target(exe)
+        if not incremental:
+            check_target(exe)
+        verification_before = time.perf_counter() - verification_start
         shutil.copyfile(profile_copy, app / "embedded.mobileprovision")
         claims = stage / "Entitlements.plist"
         claims.write_bytes(plistlib.dumps(rights))
@@ -123,21 +148,33 @@ def sign(root, profile, identity, device=None, *, bundle_suffix=None,
             for path in sorted(app.rglob("*")):
                 if path.is_file():
                     z.write(path, path.relative_to(stage))
-        with zipfile.ZipFile(ipa) as archive:
-            inspect_play_ipa(archive, bundle_suffix=bundle_suffix, signed=True)
-        signed_sha256 = file_digest(ipa)
-        unpack = stage / "check"
-        subprocess.run(["ditto", "-x", "-k", ipa, unpack], check=True)
-        checked = unpack / "Payload/GOW3.app"
-        subprocess.run(["codesign", "--verify", "--strict", "--deep", checked], check=True)
-        check_target(checked / "GOW3")
-        signed = subprocess.check_output(["codesign", "-d", "--xml", "--entitlements", "-", checked],
-                                         stderr=subprocess.DEVNULL)
-        if (plistlib.loads(signed) != rights or
-                (checked / "embedded.mobileprovision").read_bytes() != profile_bytes):
-            raise ValueError("Device archive failed signature metadata verification")
-        mode = coverage.postverify(ipa, signed_sha256=signed_sha256)
-        print("Verified post-sign shader coverage:", mode)
+        if incremental:
+            post_start = time.perf_counter()
+            fast.finish(ipa, stage / "check", profile_bytes, rights)
+            total = verification_before + (time.perf_counter() - post_start)
+            if total > 5.0:
+                raise ValueError(f"Incremental revalidation exceeded 5 seconds ({total:.3f}s); no IPA published")
+            print(f"Verified incremental shader coverage in {total:.3f}s with an authenticated prior full audit")
+        else:
+            with zipfile.ZipFile(ipa) as archive:
+                inspect_play_ipa(archive, bundle_suffix=bundle_suffix, signed=True)
+            signed_sha256 = file_digest(ipa)
+            unpack = stage / "check"
+            subprocess.run(["ditto", "-x", "-k", ipa, unpack], check=True)
+            checked = unpack / "Payload/GOW3.app"
+            subprocess.run(["codesign", "--verify", "--strict", "--deep", checked], check=True)
+            check_target(checked / "GOW3")
+            signed = subprocess.check_output(["codesign", "-d", "--xml", "--entitlements", "-", checked],
+                                             stderr=subprocess.DEVNULL)
+            if (plistlib.loads(signed) != rights or
+                    (checked / "embedded.mobileprovision").read_bytes() != profile_bytes):
+                raise ValueError("Device archive failed signature metadata verification")
+            mode = coverage.postverify(ipa, signed_sha256=signed_sha256)
+            print("Verified post-sign shader coverage:", mode)
+            if record_coverage:
+                fast.prepare(coverage.unsigned, stage / "proof", actual, linked_exe=binary)
+                fast.seed(coverage.product)
+                print("Recorded private proof of the completed full coverage and signature audit")
         ipa.replace(release / signed_name)
     print("Verified device package", release / signed_name)
 
@@ -150,15 +187,29 @@ def main():
     parser.add_argument("--shaders", type=Path, help="The exact paired iPhone shaders.img")
     parser.add_argument("--touchnx", type=Path, help="Local TouchNX image reader checkout")
     parser.add_argument("--deps", type=Path, help="Play compiler dependencies for GCN and AIR verification")
+    parser.add_argument("--coverage-store", type=Path, help="Private local audited coverage proof store")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--incremental", action="store_true", help="Require a trusted exact prior full audit")
+    mode.add_argument("--record-coverage", action="store_true", help="Run a full audit and record a private proof")
+    mode.add_argument("--init-coverage-store", type=Path, help="Initialize only a private local proof authority")
     parser.add_argument("--identity", help="Certificate fingerprint from security find-identity")
     parser.add_argument("--device", help="Check this device UDID against the profile")
     parser.add_argument("--check-release", type=Path, metavar="IPA",
                         help="Check that a signed archive has the official, unsuffixed play bundle ID")
     add_bundle_suffix(parser)
     args = parser.parse_args()
+    if args.init_coverage_store:
+        if any((args.check_release, args.root, args.profile, args.identity, args.device, args.bundle_suffix,
+                args.shader_requirements, args.shaders, args.touchnx, args.deps, args.coverage_store)):
+            parser.error("--init-coverage-store is a stand-alone local action")
+        from incremental_coverage import ProofStore
+        with ProofStore(args.init_coverage_store, create=True):
+            pass
+        return
     if args.check_release:
         if any((args.root, args.profile, args.identity, args.device, args.bundle_suffix,
-                args.shader_requirements, args.shaders, args.touchnx, args.deps)):
+                args.shader_requirements, args.shaders, args.touchnx, args.deps,
+                args.coverage_store, args.incremental, args.record_coverage)):
             parser.error("--check-release does not accept signing or test build options")
         try:
             print("Verified release metadata:", check_release_ipa(args.check_release))
@@ -170,7 +221,8 @@ def main():
     if not all((args.shader_requirements, args.shaders, args.touchnx)):
         parser.error("signing requires --shader-requirements, --shaders and --touchnx")
     sign(args.root.resolve(), args.profile.resolve(), args.identity, args.device, bundle_suffix=args.bundle_suffix,
-         shader_requirements=args.shader_requirements, shaders=args.shaders, touchnx=args.touchnx, deps=args.deps)
+         shader_requirements=args.shader_requirements, shaders=args.shaders, touchnx=args.touchnx, deps=args.deps,
+         coverage_store=args.coverage_store, incremental=args.incremental, record_coverage=args.record_coverage)
 
 
 if __name__ == "__main__":

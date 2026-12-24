@@ -112,6 +112,12 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
         command += ["-Wl,-no_adhoc_codesign"]
     subprocess.run(command, check=True)
     check_graphics(binary, link_map)
+    proof_store = os.environ.get("G3_INCREMENTAL_COVERAGE_STORE")
+    if (proof_store and device and paired_profile is not None and
+            not internal_proof and not raster_metrics and os.getenv("G3_IOS_FIRST_BATTLE_BUILD") != "1"):
+        from incremental_coverage import attest_link
+        attest_link(proof_store, binary, [*objects, *native, *aot, *libraries,
+                    *(ff / "lib" / ("lib" + n + ".a") for n in ("avcodec", "swscale", "avutil"))], frameworks)
     # Keep the build receipt local. The executable has no shader payload.
     (work/sdk/"shader-image.json").write_text(json.dumps(dict(
         binary=hashlib.sha256(binary.read_bytes()).hexdigest(),

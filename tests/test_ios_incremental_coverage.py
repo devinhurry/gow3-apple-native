@@ -1,0 +1,156 @@
+"""Synthetic authority, binding, same-byte and exact signer gates."""
+from pathlib import Path
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import warnings
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/ios"))
+import incremental_coverage as inc
+from build import info
+from test_ios_sign_coverage import archive, executable
+
+
+class IncrementalCoverage(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = self.root / "authority"
+        self.image = self.root / "shaders.img"
+        self.image.write_bytes(b"original image")
+        self.required = self.root / "requirements"
+        self.required.write_bytes(b"independent")
+        self.expected = info(play=True)
+        self.paths = {row["directory"] + "/" + n: (row["directory"]+n).encode()
+                      for row in inc.MANIFEST["profiles"].values() for n in inc.NAMES}
+        rows = {mode: {**row, **{n: inc.digest(self.paths[row["directory"] + "/" + n]) for n in inc.NAMES}}
+                for mode, row in inc.MANIFEST["profiles"].items()}
+        manifest = dict(inc.MANIFEST, profiles=rows)
+        pair = dict(play=True, internal_profiles=manifest, graphics_integrity={"version":1},
+                    shader_image_sha256=bytes.fromhex(inc.file_digest(self.image)))
+        self.enterContext(patch("incremental_coverage.MANIFEST", manifest))
+        self.entries = {inc.PREFIX+n: body for n,body in self.paths.items()}
+        self.entries.update({inc.EXEC: executable(), inc.PREFIX+"Info.plist": plistlib.dumps(self.expected),
+                             inc.PREFIX+"Game/Pair.plist":plistlib.dumps(pair)})
+        self.archive = archive(self.root/"unsigned.ipa", self.entries)
+        self.signed_entries = self.entries | {inc.EXEC:executable(True), inc.PROVISION:b"fake profile",
+                                               inc.CODE_RESOURCES:b"fake signature"}
+        self.signed = archive(self.root/"signed.ipa", self.signed_entries)
+        self.links = {"diagnostic":False, "prebake_linked":True, "compute_adapters":{"tag":1}}
+        self.product = self.links | {"image":inc.file_digest(self.image), "build":"24"}
+        self.enterContext(patch("incremental_coverage.tool_identity", return_value="tools-v1"))
+        self.enterContext(patch("incremental_coverage._linked", return_value=self.links))
+
+    def start(self, store):
+        return inc.Incremental(store,self.image,self.required,self.root,self.root)
+
+    def seed(self):
+        with inc.ProofStore(self.store,create=True) as store, self.start(store) as t:
+            b=t.prepare(self.archive,self.root/"seed",self.expected)
+            t.seed(self.product)
+            return b
+
+    def test_separate_process_can_use_private_proof_without_reading_external_report(self):
+        b=self.seed()
+        module=str(Path(inc.__file__).parent)
+        code = """import json,sys; from pathlib import Path
+from incremental_coverage import ProofStore
+with ProofStore(Path(sys.argv[1])) as p: print(json.dumps(p.get(json.loads(sys.argv[2]))))
+"""
+        raw=subprocess.check_output([sys.executable,"-B","-c",code,str(self.store),json.dumps(b)],
+                                    env=dict(os.environ,PYTHONPATH=module),text=True)
+        self.assertEqual(json.loads(raw),self.product)
+
+    def test_copied_authority_and_receipt_and_edited_receipt_fail(self):
+        b=self.seed()
+        foreign=self.root/"other"
+        shutil.copytree(self.store,foreign)
+        for target in (foreign, self.store):
+            with inc.ProofStore(target) as p:
+                if target==self.store:
+                    receipt=p.path(b)
+                    data=json.loads(receipt.read_text())
+                    data["body"]["audit"]["build"]="99"
+                    receipt.write_text(json.dumps(data))
+                with self.assertRaisesRegex(inc.NeedFullAudit,"authenticated"):
+                    p.get(b)
+
+    def test_same_size_mtime_rewrite_and_replacement_by_same_bytes_fail_held_input(self):
+        for how in ("write","replace"):
+            with self.subTest(how=how), inc.SealedInput(self.image) as held:
+                before=self.image.stat()
+                checked=held.sha()
+                if how=="write":
+                    self.image.write_bytes(b"modified image")
+                    os.utime(self.image,ns=(before.st_atime_ns,before.st_mtime_ns))
+                else:
+                    raw=self.image.read_bytes()
+                    replacement=self.root/"replacement"
+                    replacement.write_bytes(raw)
+                    replacement.replace(self.image)
+                    self.assertEqual(checked,inc.file_digest(self.image))
+                with self.assertRaisesRegex(inc.NeedFullAudit,"input changed"):
+                    held.check()
+
+    def test_changed_exact_compiled_binary_invalidates_old_proof(self):
+        self.seed()
+        exe=bytearray(executable())
+        exe[520] ^= 1
+        updated=archive(self.root/"different.ipa",self.entries|{inc.EXEC:bytes(exe)})
+        with inc.ProofStore(self.store) as store, self.start(store) as t:
+            t.prepare(updated,self.root/"fresh",self.expected)
+            with self.assertRaisesRegex(inc.NeedFullAudit,"matching"):
+                t.require()
+
+    def test_signed_bytes_verified_and_modified_executable_rejected_before_codesign(self):
+        self.seed()
+        with inc.ProofStore(self.store) as store, self.start(store) as t:
+            t.prepare(self.archive,self.root/"fresh",self.expected)
+            t.require()
+            with patch("incremental_coverage.check_signature") as verify:
+                t.finish(self.signed,self.root/"checked",b"fake profile",{})
+                verify.assert_called_once()
+                wrong=bytearray(executable(True))
+                wrong[513] ^= 1
+                archive(self.signed,self.signed_entries|{inc.EXEC:wrong})
+                with self.assertRaisesRegex(ValueError,"Executable payload changed"):
+                    t.finish(self.signed,self.root/"bad",b"fake profile",{})
+                verify.assert_called_once()
+
+    def test_duplicate_case_collision_and_crc_rejected_before_extracting(self):
+        for name in (inc.EXEC,inc.PREFIX+"gow3"):
+            archive(self.signed,self.signed_entries)
+            with warnings.catch_warnings(),zipfile.ZipFile(self.signed,"a") as z:
+                warnings.simplefilter("ignore")
+                z.writestr(name,b"not an executable")
+            with self.subTest(name=name), self.assertRaisesRegex(inc.NeedFullAudit,"Duplicate"):
+                inc.extract_ipa(self.signed,self.root/"bad",self.expected,signed=True)
+        archive(self.signed,self.signed_entries)
+        raw=self.signed.read_bytes()
+        self.signed.write_bytes(raw.replace(b"fake profile",b"fake PROFILE"))
+        with self.assertRaisesRegex(zipfile.BadZipFile,"CRC"):
+            inc.extract_ipa(self.signed,self.root/"crc",self.expected,signed=True)
+
+    def test_different_unproved_version_and_exact_known_cohort(self):
+        exe=bytearray(executable())
+        exe[520]^=1
+        candidate=archive(self.root/"new.ipa",self.entries|{inc.EXEC:bytes(exe)})
+        with inc.ProofStore(self.store,create=True) as store:
+            # Emulate the trusted local linker for both executable births.
+            for data in (executable(),bytes(exe)):
+                store._put_verified({"building_binary":inc.digest(data)},{"runtime":{"cohort":"same"}})
+        self.seed()
+        with inc.ProofStore(self.store) as store, self.start(store) as t:
+            t.prepare(candidate,self.root/"cohort",self.expected)
+            self.assertEqual(t.require(),self.product)
+        changed=archive(self.root/"package.ipa",self.entries|{
+            inc.PREFIX+"Info.plist":plistlib.dumps(self.expected|{"CFBundleVersion":"25"})})
+        with inc.ProofStore(self.store) as store, self.start(store) as t:
+            t.prepare(changed,self.root/"version",self.expected|{"CFBundleVersion":"25"})
+            self.assertEqual(t.require(),self.product)

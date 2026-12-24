@@ -51,6 +51,10 @@ def verify_archive(archive,prefix,pins,*,required=False):
 
 def verify_symbols(binary,paired):
     names=set(subprocess.check_output(["xcrun","nm","-U","-j",binary],text=True).splitlines())
+    verify_symbol_names(names,paired)
+
+
+def verify_symbol_names(names,paired):
     selectors={"_g3_720_bb_recomp_init","_g3_540_bb_recomp_init"}
     if paired:
         if not (selectors|{"_g3BoundInternalHeight","_g3PairedProfileValid"}) <= names or "_bb_recomp_init" in names:

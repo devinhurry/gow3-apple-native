@@ -431,3 +431,40 @@ first-battle measurement with 720 pixel changes, zero generated frames,
 38 combat inputs and 54.34 new draws per second. The anchor differs from
 earlier runs. This is a functional sample on Mac. Other gameplay,
 specializations and iPhone execution still require device testing.
+
+## Explicit five-second incremental verifier
+
+Incremental signing is opt-in. Do not copy a coverage JSON from another
+release, copy a local key, or trust a previous image filename, size or mtime.
+Use an account-private directory (0700), outside Git, on this Mac. The local
+authority is dedicated to verification; it is not an Apple signing key.
+
+1. To enroll an existing ordinary local Play link into the cache, sign it
+   using the regular command with `--record-coverage --coverage-store CACHE`.
+   That run performs full coverage and the normal signature/entitlement checks
+   and puts the authenticated proof only in the private cache.
+2. Future eligible signing commands use `--incremental --coverage-store CACHE`.
+   The full image and independent requirements SHA-256, the audited Pair and
+   AOT payload, verifier/toolchain identity and linked routes must agree. The
+   verifier reads each IPA's ZIP members once with CRC, checks the exact linked
+   executables, and verifies Apple's actual signed output and the expected
+   provisioning bytes/entitlements. A miss or a verification time over 5.0 s
+   stops before placing the signed release file. No silent time-budget fallback.
+3. To allow qualified non-rendering TouchPad changes across fresh links, first
+   initialize the private cache with
+   `sign_play.py --init-coverage-store CACHE`. Set
+   `G3_INCREMENTAL_COVERAGE_STORE=CACHE` when using the normal paired
+   iPhoneOS Play builder. Its local authenticated receipt binds the actual
+   linked executable to the ordered exact content of the renderer, native and
+   AOT objects and libraries; only the separately compiled TouchPad object
+   may differ. The first link of such a cohort still needs the full audit in
+   step 1. Without that build receipt the proof requires the prior executable
+   bytes exactly. Version-only changes remain eligible. General App, shader,
+   renderer, toolchain or paired immutable data changes require a new proof.
+
+The proof key and proof files stay local; neither is put in an IPA, Git, or
+published. A copied proof grants no authority in another private store. The
+private cache and checks run as the same locally trusted account as the
+release tools. They protect against stale/untrusted archive and receipt data,
+not arbitrary code executing with those same account permissions. Signing
+time, ZIP creation and uploads are not part of the verification clock.
