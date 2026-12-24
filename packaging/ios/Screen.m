@@ -1803,6 +1803,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _textureApple5=[_device supportsFamily:MTLGPUFamilyApple5];
     _textureUsageTrace=getenv("G3_TEXTURE_USAGE_TRACE")!=NULL;
     const char *requestedTextureUsage=getenv("G3_TEXTURE_USAGE"), *textureReason;
+#if TARGET_OS_OSX && defined(GOW3_IOS_PLAY)
+    requestedTextureUsage=g3MacPlayTextureRequest(requestedTextureUsage);
+#endif
     _textureUsageMode=g3TextureUsageModeFor(requestedTextureUsage,_textureApple5,&textureReason);
     printf("G3 texuse mode requested=%s actual=%s reason=%s apple5=%d\n",
         requestedTextureUsage ?: "legacy",g3TextureUsageName(_textureUsageMode),textureReason,_textureApple5);

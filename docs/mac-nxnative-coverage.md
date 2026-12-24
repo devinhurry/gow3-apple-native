@@ -91,7 +91,7 @@ battle74 的 `summary.json` 是完整本体、单采样和诊断参数的一次�
 
 `TextureUsage.h` 经字节复核复用公开 nxnative 0c679a98 的格式对和
 `tex_need_pfv`，由 Mac GNM 准入层处理 Apple5、私有 BGRA8、1×/2×
-与实际用途，不能把上游格式判断当成视图兼容性证明。默认 `legacy`。
+与实际用途，不能把上游格式判断当成视图兼容性证明。Mac 原生 Play 默认在 Apple5+ 选择 `exact-color`；不支持时回退 `legacy`。iPhone 默认仍为 `legacy`。
 `exact-color` 是可隔离的窄 B；`adaptive` 在同一规则上接入版本/拥有者校验，
 并按上游 `tex_upgrade / own_upgrade` 顺序适配有效单采样私有存储升级。
 见 [来源表](../packaging/ios/third_party/nxnative/README.md) 与

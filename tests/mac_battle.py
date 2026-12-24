@@ -894,7 +894,7 @@ def main(argv=None):
                       help="diagnostic only: identify physical producers and dependency reasons every 60 jobs")
     texture_usage = live.add_mutually_exclusive_group()
     texture_usage.add_argument("--texture-usage", choices=("legacy","exact-color","adaptive"),
-                               help="native Mac texture policy, unset uses legacy")
+                               help="native Mac texture policy; unset uses the linked program default")
     texture_usage.add_argument("--exact-color-views", action="store_const", dest="texture_usage", const="exact-color",
                                help="legacy spelling of --texture-usage exact-color")
     live.add_argument("--trace-texture-usage", action="store_true", help="bounded allocation/view diagnostics, not used for timing")
