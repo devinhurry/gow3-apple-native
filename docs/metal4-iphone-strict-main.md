@@ -86,3 +86,18 @@ Mini 原生同一二进制 720p／2× 首战，关闭其他新试验及额外合
 实际因果次序：`drawGuest` 完成 encoder，Recorder 终末等的是**真正入队**而非整个 GPU 完成。EOP 自己封口，由 Timeline 的成功 GPU feedback 加序号推进，再发布客体标签／GRAPHICS 中断；来宾的实际 SubmitFlip 调用先等该中断。Flip 的 gamma/copy 在与 writer 相同的 `_queue`，执行有 `orderedCompute` barrier；环的另一条 UI 队列只读已复制并发布的环纹理。Mac 与 iPhone 使用的是同一组目标和同一队列机制，不能把两个 CPU dispatch queue 误说成两个无序 GPU 队列。后续客体 job 的重叠是两端共有，不能作为 iPhone 独有的全 drain 理由。原始寄存器查询、谓词、真实 CPU readback、DMA、标签写回继续由原位置等待。
 
 确实不同的是 `MetalSubmit.h` 上的移动场景准入、UIKit drawable 回调、较低设备在途预算与移动 Active-time timeout。前后台适配在实际 GPU commit 前生效，不因 writer 的试验绕开；仍无 iPhone 设备端证据。不能把开场少量没有匹配 EOP 凭据、或者其他场景中未验收的读写，写成已证明安全。Mac Play 完整 binary 与正式 exact-color 构建字节一致（SHA256 `b38b8edcd951bfcc56424ec82a478b483594bcf064a29f930d1296b9ffa17093`）；iPhoneOS SDK ARM64 完整未签名链接通过（`adc39a79b22be08e2bfff4a6bdcfa125727bbbca7e18edd4020f3b91783a3d4a`）。
+
+### 实景对照结果
+
+同一 Mini M2 诊断 binary、同一 Recorder 开、exact-color、split64、关闭额外合批，均使用原 Mac 显示环。编入 `G3_HOST_EOP_PROBE` 使 Mini 能强制执行旧 iPhone 全等待分支作为 A；B 去掉全等待并走共享 Mac writer。此诊断不把 macOS 当 iOS，真实 UIKit 不参与。
+
+| 同一后段范围（输出 3781–4500） | A·强制旧 full drain | B·原 Mac writer |
+| --- | ---: | ---: |
+| 新绘制／画面变化／插帧 | 720／720／0 | 720／720／0 |
+| 真正 GPU EOP 与目标配对 | 720/720 | 720/720 |
+| 新绘制/秒 | 43.546 | 58.408 |
+| blanket readback 等待（次数、ms/输出） | 3.0、10.924 | 0（真实 compute/memory/predicate 等待保留） |
+| GPU feedback ms/输出 | 17.116 | 14.806 |
+| 绘制调用/输出 | 2072.991 | 1932.945 |
+
+采样累计到第 12,240 次注册槽绘制，A 12,240 drain，B 12,235 非阻塞提交 + 5 Mac 自有取样 drain。两轮均到限额停止，错误列表为空。A/B 锚点 3102／3112，历史输入容差未满足，最终 PNG 字节不同；两轮不是同负载、不能把约 15 帧差全算成该改动，也不宣称实景逐像素一致。独立 Mini fixture 在同队列和跨队列以实际纹理 sentinel 验证色值字节，跨队列先进入 reader 的反例必须等真实 writer 事件；读租约、显示环受门控复用及重复读取通过。iOS 模拟前后台准入和真实 Metal4 物理批次测试通过，不代替真机。这批原始证据在 Mini `/Volumes/Example/Builds/GOW3-CUSA01740/strict-mac-path-20261224`。
