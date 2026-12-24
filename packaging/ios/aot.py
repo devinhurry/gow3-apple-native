@@ -11,6 +11,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "macos/launcher"))
+sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 from build_community import SUPPORTED
 from community import digest, valid_cache
 
