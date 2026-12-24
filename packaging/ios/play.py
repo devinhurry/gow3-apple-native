@@ -45,7 +45,7 @@ def prepare_shaders(work, touchnx, jobs, source, output, *, prebuilt=False):
                 requirements=requirements)
 
 
-def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
+def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, internal_proof=False, raster_metrics=False):
     device = sdk == "iphoneos"
     ff = deps / ("ff-" + sdk) / "dist"
     if not (ff / "lib/libavcodec.a").is_file():
@@ -54,7 +54,7 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
         raise ValueError("Play builds require a combined shaders.img")
     pins = image_pins(touchnx, shaders)
     native = runtime(resources, work, sdk, touchnx, jobs, playback=ff)
-    aot = build_objects(profile, resources, work, sdk, jobs, play=True)
+    aot = build_objects(profile, resources, work, sdk, jobs, play=True, internal_proof=internal_proof)
     frameworks = ["Foundation", "Metal", "MetalKit", "MetalFX", "GameController", "CoreHaptics", "AudioToolbox",
                   "QuartzCore", "CoreGraphics", "IOSurface", "CoreVideo", "CoreFoundation", "CoreMedia"]
     frameworks += ["UIKit", "UniformTypeIdentifiers"] if device else ["AppKit", "IOKit"]
@@ -63,6 +63,10 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
     sources = [*renderer_sources(), *([HERE / "App.m", HERE / "TouchPad.m"] if device else [REPO / "tests/ios_play.m"])]
     flags = ["-O2", "-DGOW3_IOS_PLAY=1", "-DG3_NATIVE_NX_TIMING=1", "-fobjc-arc", "-fblocks", "-I" + str(HERE),
              "-I" + str(touchnx / "core/resources"), *eop_probe_flags(sdk)]
+    if internal_proof:
+        flags.append("-DG3_INTERNAL_540_LOCAL_PROOF=1")
+    if raster_metrics:
+        flags.append("-DG3_INTERNAL_RASTER_METRICS=1")
     if device and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1":
         flags.append("-DG3_IOS_FIRST_BATTLE=1")
     objects = renderer_objects(sdk, work/sdk/"play-renderer", flags, sources)

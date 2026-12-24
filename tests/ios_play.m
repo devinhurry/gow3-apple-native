@@ -224,13 +224,44 @@ void g3_host_video_closed(void) {
     if (interactive && !benchmark) atomic_store_explicit(&hostVideoOutSize,0,memory_order_relaxed);
 }
 
+#if G3_INTERNAL_RASTER_METRICS
+@interface G3Screen (Proof)
+- (BOOL)renderSource:(id<MTLTexture>)source target:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
+          completion:(void (^)(NSError *))completion error:(NSError **)error;
+@end
+static void rasterProofOutput(id<MTLTexture> source,unsigned frame) {
+    const char *setting=getenv("G3_PROOF_OUTPUT_WIDTH");
+    if(!setting || (frame!=30 && frame!=300)) return;
+    unsigned w=(unsigned)atoi(setting),h=w*9/16;
+    if(w!=1280 && w!=960) return;
+    MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+      width:w height:h mipmapped:NO];
+    desc.usage=MTLTextureUsageRenderTarget;
+    id<MTLTexture> texture=[readbackScreen.device newTextureWithDescriptor:desc];
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    __block NSError *failure=nil;
+    BOOL started=[readbackScreen renderSource:source target:texture drawable:nil completion:^(NSError *error){
+        failure=error;
+        dispatch_semaphore_signal(done);
+    } error:nil];
+    BOOL ok=started && !dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)) && !failure;
+    printf("raster-proof final-offscreen frame=%u input=%lux%lu target=%lux%lu ok=%u\n",
+           frame,source.width,source.height,texture.width,texture.height,(unsigned)ok);
+}
+#endif
+
 void g3_host_frame(id<MTLTexture> image,int rendered) {
     // Volatile benchmark evidence only. Emit after the bounded run, not
     // during timing. The ring covers the whole selected 720-output window.
     enum { PaceSamples=2048 };
     static struct { unsigned frame; uint64_t ns; bool fresh, pixelChanged; } pace[PaceSamples];
     static uint64_t precedingOutput;
-    if (rendered) ++gameFrames;
+    if (rendered) {
+        ++gameFrames;
+#if G3_INTERNAL_RASTER_METRICS
+        rasterProofOutput(image,gameFrames);
+#endif
+    }
     ++frames;
     static unsigned duration;
     if (interactive) {

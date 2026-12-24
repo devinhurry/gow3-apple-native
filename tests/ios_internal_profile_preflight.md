@@ -22,3 +22,30 @@ UIKit HUD and output remain separate. Do not claim scene-only scale.
 Do not relax checked_profile or add the unverified choice to the menu.
 A production selector needs separate pinned boot+AOT pairs and a namespaced
 AOT table; share the ROM/graphics pack only if compatible and measure size.
+
+## Immutable proof link and live opening matrix
+
+The optional private profile output regenerates runtime patches.bin too:
+reusing 720p runtime patches would overwrite the baked 540p literals. Both
+the proof generator and special linker validate the runtime table against
+the exact sealed boot image. The default linker still refuses non-720p.
+
+The diagnostic-only Play link passes the intended dimensions at build time.
+Release packaging does not set the experimental selector. Indexed and
+fullscreen traces record actual texture/depth/MSAA and draw dimensions.
+The headless Mini control also renders the final display shader into an
+independent Metal target; this is GPU evidence, not CAMetalDrawable or iPhone
+presentation evidence.
+
+All three fresh-start Mini runs mounted the same ROM and graphics volume,
+loaded 16,041 functions, and completed the same 500 flips without an error:
+
+| Native guest VideoOut registration | Final offscreen Metal presentation | Result |
+| --- | --- | --- |
+| 1280x720, pitch 1280 | 1280x720 | pass |
+| 960x540, pitch 1024 | 1280x720 | pass |
+| 1280x720, pitch 1280 | 960x540 | pass |
+
+These opening captures alone are not a scene correctness or battle claim.
+Both iPhoneOS arm64 and Mac proof executable links succeeded. No IPA and no
+physical phone execution.

@@ -1195,6 +1195,9 @@ retryPipeline:
         _pass=batch;
     }
     id<MTL4RenderCommandEncoder> encoder=batch.encoder;
+#if G3_INTERNAL_RASTER_METRICS
+    g3RasterMetrics("indexed",target,depth,slot,draw->width,draw->height,vp,c[0xc]&0x7fff,(c[0xc]>>16)&0x7fff);
+#endif
     g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric);
     if (draw->samples_passed) {
         enc_r_visibility(encoder,MTLVisibilityResultModeCounting,(batch->visibilityStart+batch.draws)*8);

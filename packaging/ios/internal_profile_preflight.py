@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Offline CUSA01740 540p feasibility receipt. Never saves executable bytes."""
+"""Offline CUSA01740 540p receipt; optional private local proof profile."""
 import argparse
 from collections import Counter
 import hashlib
@@ -22,7 +22,7 @@ from aot_patches import apply_file_writes
 from build_community import SUPPORTED
 from isa_rewrite import read_boot_linked
 from link_modules import module
-from patches import compile_patches, eboot_image, eboot_segments, game_profile_for, game_title_id
+from patches import compile_patches, eboot_image, eboot_segments, game_profile_for, game_title_id, write_patches
 
 BASE = "Resolution Patch - 720p"
 TEMPLATE = "Resolution Patch - 4K"
@@ -63,7 +63,7 @@ def derive(xml):
     return tree
 
 
-def verify_generated(boot, prepared, recompiler, temp):
+def verify_generated(boot, prepared, recompiler, temp, destination=None):
     # Exactly the existing local ELF envelope and no-JIT compiler policy.
     spans,image=read_boot_linked(boot)
     entry=struct.unpack_from("<Q",boot,16)[0]
@@ -94,12 +94,14 @@ def verify_generated(boot, prepared, recompiler, temp):
         text,_=transform(text)
         if text!=old.read_text():
             changed.append(item.name)
+        if destination:
+            (destination/"aot"/item.name).write_text(text)
     if not changed:
         raise ValueError("540p loader did not change any generated AOT unit")
-    return {"translation_units":len(emitted),"changed_units":changed,"generated_files_retained":False}
+    return {"translation_units":len(emitted),"changed_units":changed,"generated_files_retained":bool(destination)}
 
 
-def preflight(game, prepared, recompiler=None):
+def preflight(game, prepared, recompiler=None, destination=None):
     if game_title_id(game)!="CUSA01740":
         raise ValueError("Only the known regional title is supported")
     digests={name:hashlib.sha256((game/name).read_bytes()).hexdigest()
@@ -135,7 +137,27 @@ def preflight(game, prepared, recompiler=None):
         derive(xml).write(path)
         candidate_writes=compile_patches(path,[INTRO,CANDIDATE],version,segments,image)
         candidate_elf,candidate_boot=apply_file_writes(elf,bytes(revert),candidate_writes,read_boot_linked)
-        aot=verify_generated(candidate_boot,prepared,recompiler,Path(tmp)) if recompiler else None
+        if destination:
+            if not recompiler:
+                raise ValueError("A sealed local output requires AOT regeneration")
+            destination.mkdir(mode=0o700)
+            (destination/"aot").mkdir(mode=0o700)
+        aot=verify_generated(candidate_boot,prepared,recompiler,Path(tmp),destination) if recompiler else None
+    if destination:
+        for name in ("analysis.json","link.json","content.bin"):
+            shutil.copyfile(prepared/name,destination/name)
+        (destination/"boot-linked.bin").write_bytes(candidate_boot)
+        write_patches(destination,candidate_writes)
+        from native_launch import validate_writes
+        validate_writes(candidate_boot,destination/"patches.bin")
+        write=lambda name,value:(destination/name).write_text(json.dumps(value,indent=2)+"\n")
+        write("profile.json",settings | {"profile":"960x540-60-local-proof","input":[960,540],"output":[960,540]})
+        boot_sha=hashlib.sha256(candidate_boot).hexdigest()
+        write("aot-patches.json",{"names":[INTRO,CANDIDATE],"boot_sha256":boot_sha,"writes":len(candidate_writes)})
+        write("native-inputs.json",{"boot_sha256":boot_sha})
+        files={str(p.relative_to(destination)):hashlib.sha256(p.read_bytes()).hexdigest()
+               for p in sorted(destination.rglob("*")) if p.is_file()}
+        write("complete.json",{"recipe":settings["preparation_recipe"],"files":files})
     return {"title":"CUSA01740","baseline":[1280,720],"candidate":[960,540],"half":[480,270],
             "boot_720_sha256":digest,"boot_540_sha256":hashlib.sha256(candidate_boot).hexdigest(),
             "scanner_elf_540_sha256":hashlib.sha256(candidate_elf).hexdigest(),
@@ -148,5 +170,6 @@ if __name__=="__main__":
     parser.add_argument("game",type=Path)
     parser.add_argument("prepared",type=Path)
     parser.add_argument("--recompiler",type=Path,help="Optional local scratch generation; no files retained")
+    parser.add_argument("--local-profile",type=Path,help="Explicit new private folder for immutable proof inputs")
     args=parser.parse_args()
-    print(json.dumps(preflight(args.game,args.prepared,args.recompiler),indent=2))
+    print(json.dumps(preflight(args.game,args.prepared,args.recompiler,args.local_profile),indent=2))

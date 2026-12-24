@@ -1253,6 +1253,25 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
 }
 
 
+#if G3_INTERNAL_RASTER_METRICS
+static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture> depth,
+                            unsigned slot,unsigned w,unsigned h,const float *vp,unsigned sx,unsigned sy) {
+    static struct { const char *phase; unsigned w,h,dw,dh,ms,slot; } seen[96];
+    unsigned cw=(unsigned)color.width,ch=(unsigned)color.height,dw=(unsigned)depth.width,dh=(unsigned)depth.height;
+    unsigned ms=(unsigned)(color ? color.sampleCount : depth.sampleCount);
+    for(unsigned i=0;i<96;i++) {
+        if(seen[i].phase==phase && seen[i].w==cw && seen[i].h==ch && seen[i].dw==dw &&
+           seen[i].dh==dh && seen[i].ms==ms && seen[i].slot==slot) return;
+        if(!seen[i].phase) {
+            seen[i]=(__typeof__(seen[0])){phase,cw,ch,dw,dh,ms,slot};
+            printf("raster-proof %s slot=%u guest=%ux%u color=%ux%u depth=%ux%u msaa=%u vp=%.0fx%.0f scissor=%u,%u\n",
+                   phase,slot,w,h,cw,ch,dw,dh,ms,vp?2*fabs(vp[0]):(double)cw,
+                   vp?2*fabs(vp[2]):(double)ch,sx,sy);
+            return;
+        }
+    }
+}
+#endif
 #include "Geometry.inc"
 #ifdef GOW3_IOS_PLAY
 #include "Compute.inc"
@@ -1491,6 +1510,9 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     [encoder setRenderPipelineState:pipeline];
     [encoder setArgumentTable:vertexTable ?: table atStages:MTLRenderStageVertex];
     [encoder setArgumentTable:table atStages:MTLRenderStageFragment];
+#if G3_INTERNAL_RASTER_METRICS
+    g3RasterMetrics("fullscreen",target,z,slot,draw->width,draw->height,NULL,0,0);
+#endif
     [encoder setViewport:(MTLViewport){0,0,target.width,target.height,0,1}];
     // A GCN rect list supplies three corners. For this procedural VS,
     // vertex_id 3 generates the missing top-right corner.
@@ -1837,7 +1859,11 @@ static int dmaGuest(void *context,G3Dma transfer) {
 }
 
 - (G3Display)display {
+#if G3_INTERNAL_540_LOCAL_PROOF
+    G3Display result={.context=(__bridge void *)self,.width=960,.height=540,
+#else
     G3Display result={.context=(__bridge void *)self,.width=1280,.height=720,
+#endif
         .resize=resizeOutput,.targets=registerTargets,.drawGuest=drawGuest,.flip=flip,
         .flush=finishGeometry,.release=releaseGuest,.dma=dmaGuest,.query=queryGuest};
     result.delayedCopyPublication=_displayRing!=nil;
