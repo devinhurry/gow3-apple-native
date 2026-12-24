@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 
 // The first failure of each shader stage is retained for the current boot.
@@ -33,6 +34,20 @@ static inline G3DepthBaseRelation g3_depth_base_relation(unsigned readBase,unsig
     if(!readBase) return writeBase ? G3DepthBaseReadMissing : G3DepthBasesMissing;
     if(!writeBase) return G3DepthBaseWriteMissing;
     return readBase==writeBase ? G3DepthBasesSame : G3DepthBasesDifferent;
+}
+typedef struct {
+    G3DepthBaseRelation bases;
+    unsigned guestSamples;
+    bool writesDepth;
+} G3LiverpoolDepthReceipt;
+// This reads only the register words already consumed by Geometry. It
+// describes the packet; it does not choose or validate either attachment.
+static inline G3LiverpoolDepthReceipt g3_liverpool_depth_receipt(const uint32_t *context) {
+    return (G3LiverpoolDepthReceipt){
+        g3_depth_base_relation(context[0x12],context[0x14]),
+        1u<<((context[0x10]>>2)&3),
+        (context[0x200]&6)==6
+    };
 }
 const char *g3_depth_bases_text(G3DepthBaseRelation relation);
 typedef struct { unsigned width,height,samples,format; } G3AttachmentInfo;

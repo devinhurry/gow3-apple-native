@@ -86,5 +86,27 @@ int main(void) {
     assert(g3_depth_base_relation(0x70c03480,0x70c05480)==G3DepthBasesDifferent);
     assert(strstr(report,"z-bases=different z=read-only guest-depth=1x read-object=960x540/1x format=260"));
     assert(!strstr(report,"70c05480") && !strstr(report,"70c03480"));
+    // Exact observed fault control, with synthetic split bases. Verify
+    // independent Z_INFO samples; do not infer actual split from the log.
+    uint32_t context[0x201]={0};
+    context[0x10]=3;
+    context[0x12]=0x70c03480;
+    context[0x14]=0x70c05480;
+    context[0x200]=0x700732;
+    G3LiverpoolDepthReceipt r=g3_liverpool_depth_receipt(context);
+    assert(r.bases==G3DepthBasesDifferent && !r.writesDepth && r.guestSamples==1);
+    // The same packet can have a two-sample depth descriptor while the
+    // color attachment is one-sample; the attachment guard still rejects.
+    context[0x10]|=4;
+    r=g3_liverpool_depth_receipt(context);
+    assert(r.guestSamples==2 && !r.writesDepth && r.bases==G3DepthBasesDifferent);
+    assert(g3_depth_attachment_check(true,true,true,false,false,true)==G3DepthAttachmentSampleCount);
+    context[0x200]|=4;
+    r=g3_liverpool_depth_receipt(context);
+    assert(r.writesDepth && r.bases==G3DepthBasesDifferent);
+    context[0x200]&=~2u;
+    assert(!g3_liverpool_depth_receipt(context).writesDepth);
+    context[0x12]=context[0x14];
+    assert(g3_liverpool_depth_receipt(context).bases==G3DepthBasesSame);
     return 0;
 }
