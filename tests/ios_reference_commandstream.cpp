@@ -10,8 +10,7 @@
 #include <vector>
 #include "../packaging/ios/GnmLabels.h"
 
-using Execute = const char *(*)(void *, const uint32_t *, uint32_t);
-extern "C" const char *g3_walk(void *, const uint32_t *, uint32_t, Execute);
+#include "GnmStop.h"
 
 #define CHECK(expr) do { \
     if (!(expr)) { \
@@ -108,7 +107,7 @@ static const char *execute(void *raw, const uint32_t *words, uint32_t count) {
 }
 
 static const char *walk(Context &ctx, const std::vector<uint32_t> &root) {
-    return g3_walk(&ctx, root.data(), static_cast<uint32_t>(root.size()), execute);
+    return g3_walk(&ctx, root.data(), static_cast<uint32_t>(root.size()), execute, nullptr);
 }
 
 static bool hasError(const char *error, const char *message) {

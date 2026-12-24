@@ -140,6 +140,40 @@ const char *g3_mobile_known_stop(const char *s) {
     return "unclassified";
 }
 
+void g3_mobile_log_gnm_stop(const G3GnmStop *stop,const char *reason,uint64_t replaySequence) {
+    const char *code="UNKNOWN", *site="unknown";
+    static const struct { const char *label, *code; } known[]={
+#define G3_GNM_REASON(id, label) {label,#id},
+#include "GnmStopReasons.inc"
+#undef G3_GNM_REASON
+    };
+    if (reason) for (unsigned i=0;i<sizeof(known)/sizeof(*known);++i)
+        if (!strcmp(reason,known[i].label)) { code=known[i].code; break; }
+    if (stop) switch (stop->site) {
+        case G3_GNM_WALK: site="walk"; break;
+        case G3_GNM_PACKET: site="packet"; break;
+        case G3_GNM_QUERY_FINALIZE: site="query-finalize"; break;
+        case G3_GNM_SUBMIT: site="submit"; break;
+        case G3_GNM_WRITEBACK: site="writeback"; break;
+        default: break;
+    }
+    if (stop && (stop->site==G3_GNM_WALK || stop->site==G3_GNM_PACKET) &&
+        stop->hasPacket && stop->depth<=G3_GNM_MAX_IB_DEPTH) {
+        if (stop->opcode>=0 && stop->opcode<=255)
+            g3_mobile_log("gnm-stop site=%s code=%s job=%llu ibDepth=%u packetWord=%u opcode=0x%02x",
+                          site,code,(unsigned long long)replaySequence,stop->depth,stop->packetWord,
+                          (unsigned)stop->opcode);
+        else
+            g3_mobile_log("gnm-stop site=%s code=%s job=%llu ibDepth=%u packetWord=%u",
+                          site,code,(unsigned long long)replaySequence,stop->depth,stop->packetWord);
+    } else if (replaySequence)
+        g3_mobile_log("gnm-stop site=%s code=%s job=%llu",
+                      site,code,(unsigned long long)replaySequence);
+    else
+        g3_mobile_log("gnm-stop site=%s code=%s",site,code);
+    g3_mobile_log_flush();
+}
+
 void g3_mobile_log_guest_stop(const char *reason) {
     unsigned code;
     if (reason && sscanf(reason,"Guest exception 0x%8x",&code)==1)

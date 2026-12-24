@@ -8,6 +8,7 @@
 #include <mutex>
 #include <unordered_map>
 #include "GnmLabels.h"
+#include "GnmStop.h"
 #include "third_party/ps4-native-mac/ps4_gnm_ib.h"
 
 extern "C" int gow3_ios_flush(int);
@@ -44,9 +45,10 @@ extern "C" int g3_queue_wait_ready(const uint32_t *p,uint32_t words) {
     return WaitRegMemReady(&ctx,p,words);
 }
 
-using Execute = const char *(*)(void *, const uint32_t *, uint32_t);
-extern "C" const char *g3_walk(void *context, const uint32_t *words, uint32_t total, Execute execute) {
+extern "C" const char *g3_walk(void *context, const uint32_t *words, uint32_t total,
+                               G3GnmExecute execute,G3GnmStop *stop) {
     using namespace ps4gnm_ib;
+    static_assert(kMaxDepth==G3_GNM_MAX_IB_DEPTH);
     std::vector<Frame> frames{{words,total,0}};
     // A chained chunk replaces the current frame and can reuse its storage.
     std::vector<uint32_t> chunks[kMaxDepth+1];
@@ -60,15 +62,32 @@ extern "C" const char *g3_walk(void *context, const uint32_t *words, uint32_t to
         while (pk.step<left) {
             uint32_t h=p[pk.step], type=h>>30;
             uint32_t n=type==2 ? 1 : 2+((h>>16)&0x3fff);
-            if (type<2 || n>left-pk.step) { error="GNM truncated DCB"; break; }
+            if (type<2 || n>left-pk.step) {
+                error="GNM truncated DCB";
+                g3_gnm_packet_stop(stop,G3_GNM_WALK,depth,f.pc+pk.step,-1);
+                break;
+            }
             if (type==3 && ((h>>8)&255)==0x3f) break;
             pk.step+=n;
         }
-        if (!error && pk.step) error=execute(context,p,pk.step);
-        else if (!error) {
+        if (!error && pk.step) {
+            error=execute(context,p,pk.step);
+            if (error && stop) {
+                if (stop->site==G3_GNM_PACKET && stop->hasPacket && stop->packetWord<pk.step) {
+                    stop->packetWord+=f.pc;
+                    stop->depth=depth;
+                } else {
+                    // An executor that cannot report a validated packet
+                    // still gets a stage, without guessing its position.
+                    *stop={};
+                    stop->site=G3_GNM_PACKET;
+                }
+            }
+        } else if (!error) {
             pk.step=2+((*p>>16)&0x3fff);
             if (pk.step!=4 || (*p&1) || ++entered>65536) {
                 error="GNM indirect packet or cyclic chain";
+                g3_gnm_packet_stop(stop,G3_GNM_WALK,depth,f.pc,0x3f);
             } else {
                 const uint32_t *payload=p+1;
                 pk.chain=IsChained(payload,3);
@@ -78,6 +97,7 @@ extern "C" const char *g3_walk(void *context, const uint32_t *words, uint32_t to
                 if (child>kMaxDepth || !pk.ib_dw || !gow3_ios_flush(1) ||
                     !runtime_memory_is_mapped(addr,pk.ib_dw*4ull)) {
                     error="GNM invalid indirect range or depth";
+                    g3_gnm_packet_stop(stop,G3_GNM_WALK,depth,f.pc,0x3f);
                 } else {
                     auto &chunk=chunks[child];
                     chunk.resize(pk.ib_dw);

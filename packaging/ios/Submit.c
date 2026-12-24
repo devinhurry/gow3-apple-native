@@ -12,6 +12,7 @@
 #include "Texture.h"
 #include "SubmitValidation.h"
 #include "GnmLabels.h"
+#include "GnmStop.h"
 #include "FirstBattleReplay.h"
 #include "GnmProvenance.h"
 #include "PerfPhases.h"
@@ -413,6 +414,15 @@ int gow3_ios_publish(G3Release event,uint64_t *physical) {
     if (event.source==4) value=(__uint128_t)runtime_read_tsc()*800000000/runtime_tsc_frequency();
     if (event.source && !runtime_memory_write_backing_tracked(event.address,&value,event.source==1 ? 4 : 8,physical)) {
         g3_submit_failed();
+#if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
+        // Feedback may run off the serial PM4 worker; don't attach whatever
+        // job happens to be executing when this older completion fails.
+        static atomic_flag logged=ATOMIC_FLAG_INIT;
+        if (!atomic_flag_test_and_set_explicit(&logged,memory_order_relaxed)) {
+            const G3GnmStop stop={.site=G3_GNM_WRITEBACK};
+            g3_mobile_log_gnm_stop(&stop,"GNM completion writeback",0);
+        }
+#endif
         gow3_ios_post_stop("GNM completion writeback");
         return 0;
     }
@@ -460,10 +470,10 @@ static int predicate(Registers *r,const uint32_t *p) {
 typedef struct {
     Registers registers;
     int queries;
+#if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
+    G3GnmStop stop;
+#endif
 } Replay;
-
-extern const char *g3_walk(void *,const uint32_t *,uint32_t,
-                            const char *(*)(void *,const uint32_t *,uint32_t));
 
 #if G3_TRACK_GUEST_EOP
 // Only the single PM4 worker may create or consume this receipt. The caller
@@ -475,6 +485,14 @@ void g3DeferSlotDrain(const uint32_t *successor) { drainSuccessor=successor; }
 static int strictBarriers,strictWaits,ps4ComputePair;
 static bool strictBarrierObserved;
 extern _Thread_local bool g3PS4ComputeEncoderOpen;
+#if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
+#define G3_PACKET_STOP(reason, opcode) do { \
+    g3_gnm_packet_stop(&state->stop,G3_GNM_PACKET,0,at,opcode); \
+    return reason; \
+} while (0)
+#else
+#define G3_PACKET_STOP(reason, opcode) return reason
+#endif
 static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
     Replay *state=opaque;
     Registers *r=&state->registers;
@@ -482,7 +500,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         uint32_t header=words[at];
         if (header>>30==2) { ++at; continue; }
         uint32_t length=2+((header>>16)&0x3fff);
-        if (header>>30!=3 || length>total-at) return "GNM malformed packet";
+        if (header>>30!=3 || length>total-at) G3_PACKET_STOP("GNM malformed packet",-1);
         unsigned op=(header>>8)&255;
         const uint32_t *p=words+at+1;
         // Register mutations/NOPs between known compute dispatches are host
@@ -490,7 +508,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         // encoder. Genuine waits, indirect-buffer reads and job seals keep
         // their original completion paths.
         if (ps4ComputePair && g3PS4ComputeEncoderOpen && op!=0x10 && op!=0x15 && op!=0x76 &&
-            !gow3_ios_flush(G3_END_COMPUTE)) return "Metal 4 compute pair boundary";
+            !gow3_ios_flush(G3_END_COMPUTE)) G3_PACKET_STOP("Metal 4 compute pair boundary",op);
 #if G3_TRACK_GUEST_EOP
         bool paid=false;
         if (drainSuccessor && op!=0x10) {
@@ -499,8 +517,8 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
             // Preserve old timing of the guest memory/pending-label *read*.
             // Do not skip this payment even if the WAIT predicate now passes.
             if (!gow3_ios_flush(op==0x50 ? G3_DMA_WAIT : G3_WAIT_LABEL))
-                return "Metal 4 delegated output completion";
-            if (!selected) return "Metal 4 output successor mismatch";
+                G3_PACKET_STOP("Metal 4 delegated output completion",op);
+            if (!selected) G3_PACKET_STOP("Metal 4 output successor mismatch",op);
             paid=true;
         }
 #endif
@@ -520,7 +538,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
 #endif
         const bool forcedBoundary=strictBarriers && boundary;
         if ((wait || forcedBoundary) && !gow3_ios_flush(mode))
-            return "Metal 4 render pass completion";
+            G3_PACKET_STOP("Metal 4 render pass completion",op);
         if (forcedBoundary && !wait && !strictBarrierObserved) {
             strictBarrierObserved=true;
             fprintf(stderr,"G3 strict barrier pass closed opcode=%#x\n",op);
@@ -529,75 +547,76 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
             case 0x10: case 0x28: case 0x58: break; /* NOP, context, acquire */
             case 0x12: memset(r,0,sizeof(*r)); r->instances=1; r->dirty=ED_ALL_DYN; break;
             case 0x2a:
-                if (length!=2) return "GNM INDEX_TYPE";
+                if (length!=2) G3_PACKET_STOP("GNM INDEX_TYPE",op);
                 r->index_type=p[0];
                 break;
             case 0x2f: r->instances=p[0]; break;
             case 0x69: case 0x76: case 0x79: {
                 uint32_t *regs=op==0x69 ? r->context : op==0x76 ? r->sh : r->uconfig;
-                if (p[0]>=0x400 || length<3 || length-2>0x400-p[0]) return "GNM register range";
+                if (p[0]>=0x400 || length<3 || length-2>0x400-p[0]) G3_PACKET_STOP("GNM register range",op);
                 if (!memcmp(regs+p[0],p+1,(length-2)*4)) break;
                 if (op==0x69) r->dirty|=changed_state(p[0],length-2);
                 memcpy(regs+p[0],p+1,(length-2)*4);
                 break;
             }
             case 0x20:
-                if (length!=3 || !predicate(r,p)) return "GNM SET_PREDICATION";
+                if (length!=3 || !predicate(r,p)) G3_PACKET_STOP("GNM SET_PREDICATION",op);
                 break;
             case 0x27: case 0x2d: {
                 if ((header&1) && r->culled) break;
                 int indexed=op==0x27;
                 if (indexed) {
-                    if (length!=6 || !pointer(p+1) || p[3]>p[0] || p[4]!=0) return "GNM DRAW_INDEX_2";
-                } else if (length!=3 || p[1]!=2) return "GNM DRAW_INDEX_AUTO";
+                    if (length!=6 || !pointer(p+1) || p[3]>p[0] || p[4]!=0) G3_PACKET_STOP("GNM DRAW_INDEX_2",op);
+                } else if (length!=3 || p[1]!=2) G3_PACKET_STOP("GNM DRAW_INDEX_AUTO",op);
                 const char *err=draw(r,indexed ? p[3] : p[0],indexed ? pointer(p+1) : 0,
                                      words+at+length,total-at-length);
-                if (err) return err;
+                if (err) G3_PACKET_STOP(err,op);
                 break;
             }
             case 0x46: /* Cache boundary or ZPASS completion. */
                 if (length==4 && p[0]==0x138 && p[1]==0x7fc00 && !p[2]) break;
                 if (length==4 && p[0]==0x139) {
-                    if (!zpass(r,pointer(p+1))) return "GNM ZPASS_DONE";
+                    if (!zpass(r,pointer(p+1))) G3_PACKET_STOP("GNM ZPASS_DONE",op);
                     state->queries=1;
                     break;
                 }
-                if (length!=2 || (p[0]!=0x716 && p[0]!=0x72a && p[0]!=0x72c)) return "GNM EVENT_WRITE";
+                if (length!=2 || (p[0]!=0x716 && p[0]!=0x72a && p[0]!=0x72c)) G3_PACKET_STOP("GNM EVENT_WRITE",op);
                 break;
             case 0x3c: {
-                if (length!=7) return "GNM WAIT_REG_MEM";
+                if (length!=7) G3_PACKET_STOP("GNM WAIT_REG_MEM",op);
                 const char *result=ready ? NULL : wait_memory(p);
-                if (result) return result;
+                if (result) G3_PACKET_STOP(result,op);
                 break;
             }
             case 0x15: {
-                if (length!=5 || (header&1)) return "GNM DISPATCH_DIRECT";
+                if (length!=5 || (header&1)) G3_PACKET_STOP("GNM DISPATCH_DIRECT",op);
                 const char *err=dispatch_direct(r,p);
-                if (err) return err;
+                if (err) G3_PACKET_STOP(err,op);
                 break;
             }
             case 0x50: {
                 G3Dma transfer;
                 if (!g3DecodeDma(p,length-1,&transfer) || (transfer.size && !gow3_ios_dma(transfer)))
-                    return "GNM DMA_DATA";
+                    G3_PACKET_STOP("GNM DMA_DATA",op);
                 break;
             }
             case 0x48:
                 if (length!=5 || p[0]!=0x62f || (p[2]>>16)!=0x4000 ||
                     !gow3_ios_release((G3Release){p[1]|((uintptr_t)(p[2]&0xffff)<<32),p[3],1,0}))
-                    return "GNM EVENT_WRITE_EOS";
+                    G3_PACKET_STOP("GNM EVENT_WRITE_EOS",op);
                 break;
             case 0x47:
-                if (length!=6 || !finish_event(p)) return "GNM EVENT_WRITE_EOP";
+                if (length!=6 || !finish_event(p)) G3_PACKET_STOP("GNM EVENT_WRITE_EOP",op);
                 break;
             default:
                 fprintf(stderr,"GNM: unsupported opcode %#x at %u\n",op,at);
-                return "GNM opcode";
+                G3_PACKET_STOP("GNM opcode",op);
         }
         at+=length;
     }
     return NULL;
 }
+#undef G3_PACKET_STOP
 
 /* Submit copies commands, then returns to the guest event loop. In
  * particular WAIT_REG_MEM can depend on the submitting CPU thread consuming
@@ -795,16 +814,33 @@ static void process(void *opaque) {
         g3PhaseStartJob();
 #endif
         Replay state={.registers.instances=1};
-        const char *err=g3_walk(&state,job->words,job->total,execute);
+#if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
+        // This worker is serial. Count only jobs that enter the real executor,
+        // independent of profiling or the diagnostic-only guest EOP ledger.
+        static uint64_t replaySequence;
+        if (replaySequence<UINT64_MAX) ++replaySequence;
+        G3GnmStop *stop=&state.stop;
+#else
+        G3GnmStop *stop=NULL;
+#endif
+        const char *err=g3_walk(&state,job->words,job->total,execute,stop);
 #if G3_TRACK_GUEST_EOP
         if (drainSuccessor) {
             drainSuccessor=NULL;
-            if (!gow3_ios_flush(G3_WAIT_LABEL) || !err) err="Metal 4 missing output successor";
+            if (!gow3_ios_flush(G3_WAIT_LABEL) || !err) {
+                err="Metal 4 missing output successor";
+                if (stop) *stop=(G3GnmStop){.site=G3_GNM_SUBMIT};
+            }
         }
 #endif
-        if (!err && state.registers.query) err="GNM unfinished visibility query";
-        if (!err && !gow3_ios_flush(state.queries && strictWaits ? G3_QUERY : G3_SEAL))
+        if (!err && state.registers.query) {
+            err="GNM unfinished visibility query";
+            if (stop) *stop=(G3GnmStop){.site=G3_GNM_QUERY_FINALIZE};
+        }
+        if (!err && !gow3_ios_flush(state.queries && strictWaits ? G3_QUERY : G3_SEAL)) {
             err="Metal 4 submission completion";
+            if (stop) *stop=(G3GnmStop){.site=G3_GNM_SUBMIT};
+        }
         if (err && ps4ComputePair && g3PS4ComputeEncoderOpen)
             (void)gow3_ios_flush(G3_END_COMPUTE);
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
@@ -839,6 +875,9 @@ static void process(void *opaque) {
 #endif
         if (err && err!=waitCancelled) {
             atomic_store(&failed,1);
+#if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
+            g3_mobile_log_gnm_stop(stop,err,replaySequence);
+#endif
             fprintf(stderr,"GNM worker stopped: %s\n",err);
             gow3_ios_post_stop(err);
         }

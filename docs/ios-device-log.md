@@ -40,6 +40,26 @@ classified shader stage, program, and indexed binding details as the alert
 Recognized stdio categories have a per-session rate cap in addition to file
 rotation.
 
+The GNM worker writes a separate `gnm-stop` line before forwarding a fatal
+error to the guest, even when `G3_METAL_STATS=0`. It uses a fixed host code,
+the stage (`walk`, `packet`, `query-finalize`, `submit`, or `writeback`),
+and the continuous count of jobs entered by the serial worker. For example:
+
+```text
+gnm-stop site=packet code=GNM_REGISTER_RANGE job=2 ibDepth=1 packetWord=1 opcode=0x69
+```
+
+`packetWord` is a dword offset in the active DCB or current IB, not an
+address or a global offset. `opcode` only appears when the type-3 header and
+full packet span are validated. Framing errors can report the relative
+position without an opcode. Query-finalization and submission failures do
+not guess which packet caused them; async writeback omits the job rather
+than misattribute an older completion. Unknown reasons use the constant
+`UNKNOWN`; raw messages and guest addresses are never added. The existing
+`gnm-worker-stop`, `guest-stop` and `game-alert` lines retain their existing
+privacy and recovery policy. If they display `unclassified`, use the
+preceding `gnm-stop` line for the stable native failure classification.
+
 Complete lines are written synchronously to the file before returning,
 so a later blocked thread or abrupt app stop does not depend on flushing
 an asynchronous collector. The explicit lifecycle and native uncaught
@@ -54,7 +74,7 @@ line. There is no per-frame disk sync.
 
 ```sh
 cd tests
-python3.12 -B -m unittest -v test_ios_mobile_log test_ios_lifecycle test_ios_metal4
+python3.12 -B -m unittest -v test_ios_mobile_log test_ios_gnm_stop_log test_ios_lifecycle test_ios_metal4
 ```
 
 The Darwin fixture injects console output into both streams, verifies the
