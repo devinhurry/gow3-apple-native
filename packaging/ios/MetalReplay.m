@@ -169,7 +169,18 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     atomic_store_explicit(&q->head,head+1,memory_order_release);
 }
 
+#if G3_DEPTH_REGISTRY_PROBE
+#define G3_DIRTY(S,W,A,B,F,P) do { G3Span *const _s=(S); \
+    if(_s->kind==G3TargetRange && !_s->version) g3_latch_origin(&_s->firstDirty,_s->version, \
+        (G3DepthOrigin){++_dirtyOrder,(F),(P),(W),g3_origin_overlap(_s->lo,_s->hi,(A),(B))}); \
+} while(0)
+#else
+#define G3_DIRTY(...) do {} while(0)
+#endif
 @implementation G3MetalReplay {
+#if G3_DEPTH_REGISTRY_PROBE
+    uint64_t _dirtyOrder;
+#endif
     G3PostedWrites *_postedWrites;
     uint64_t _lastLabelFence;
     G3Occlusion *_occlusion;
@@ -790,12 +801,16 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     uint64_t head=atomic_load_explicit(&q->head,memory_order_acquire);
     if (head==tail && !atomic_load_explicit(&q->overflow,memory_order_acquire)) return;
     BOOL all=atomic_exchange_explicit(&q->overflow,false,memory_order_acq_rel);
+    uint64_t globalTicket=0; // zero means queue overflow, not a queued marker
     while (tail<head) {
         G3PostedRange range=q->ring[tail++%G3PostedCapacity];
-        if (!range.bytes) all=YES;
-        if (!all) [self invalidatePhysical:range.lo bytes:range.bytes];
+        if (!range.bytes && !all) { all=YES; globalTicket=tail; }
+        if (!all) [self invalidatePhysical:range.lo bytes:range.bytes writer:G3DirtyPosted ticket:tail];
     }
-    if (all) for (G3Region *region in _regions.allValues) ++region->span.version;
+    (void)globalTicket;
+    if (all) for (G3Region *region in _regions.allValues) {
+        G3_DIRTY(&region->span,G3DirtyGlobalPosted,0,0,_issued+!!_active,globalTicket); ++region->span.version;
+    }
     atomic_store_explicit(&q->tail,tail,memory_order_release);
 }
 
@@ -836,6 +851,14 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 - (BOOL)valid:(id)key depthOwner:(G3DepthOwnerState *)owner {
     return [self validRegion:_regions[key] depthOwner:owner];
 }
+#if G3_DEPTH_REGISTRY_PROBE
+- (BOOL)valid:(id)key depthOwner:(G3DepthOwnerState *)owner origin:(G3DepthOrigin *)origin {
+    G3Region *r=_regions[key];
+    BOOL ok=[self validRegion:r depthOwner:owner];
+    if(!ok && r && r->span.version && origin) *origin=r->span.firstDirty;
+    return ok;
+}
+#endif
 - (BOOL)validRegion:(G3Region *)r depthOwner:(G3DepthOwnerState *)owner {
     if (!r || r->span.version) {
         if(owner) *owner=r ? G3DepthOwnerInvalidated : G3DepthOwnerUnregistered;
@@ -903,6 +926,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
             }
         }
         s->lastWrite=sequence;
+        G3_DIRTY(s,G3DirtyStore,source->span.lo,source->span.hi,sequence,0);
         ++s->version;
     });
 }
@@ -1010,16 +1034,18 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     uint64_t lo,capacity;
     if (runtime_memory_metal_window(address,bytes,&lo,&capacity)<0) {
         // Fragmented CPU mappings have no single physical interval.
-        for (G3Region *r in _regions.allValues) r->span.version++;
+        for (G3Region *r in _regions.allValues) { G3_DIRTY(&r->span,G3DirtyGlobalCpu,0,0,_issued+!!_active,0); r->span.version++; }
         return;
     }
-    [self invalidatePhysical:lo bytes:bytes];
+    [self invalidatePhysical:lo bytes:bytes writer:G3DirtyCpu ticket:0];
 }
-- (void)invalidatePhysical:(uint64_t)lo bytes:(uint64_t)bytes {
+- (void)invalidatePhysical:(uint64_t)lo bytes:(uint64_t)bytes writer:(G3DirtyWriter)writer ticket:(uint64_t)ticket {
+    (void)writer; (void)ticket;
     uint64_t sequence=_issued+!!_active;
     g3IndexVisit(&_index,lo,bytes,^(G3Span *r) {
         if (r->kind==G3WritebackRange) return;
         r->lastWrite=sequence;
+        G3_DIRTY(r,writer,lo,lo+bytes,sequence,ticket);
         r->version++;
     });
 }
@@ -1029,7 +1055,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 - (void)wroteRuns:(const uint32_t *)runs count:(size_t)count base:(uintptr_t)base generation:(uint64_t)generation {
     if (!count) return;
     if ((generation&1) || runtime_memory_metal_generation()!=generation) {
-        for (G3Region *region in _regions.allValues) region->span.version++;
+        for (G3Region *region in _regions.allValues) { G3_DIRTY(&region->span,G3DirtyMapping,0,0,_issued+!!_active,0); region->span.version++; }
         return;
     }
     uint64_t first=UINT64_MAX,end=0,lo,capacity;
@@ -1046,6 +1072,9 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
             if (r->kind==G3WritebackRange) return;
             if (r->lo<=lo && r->hi>=lo+(end-first)) {
                 r->lastWrite=sequence;
+                const uint64_t firstRun=lo+(runs[0]-first);
+                (void)firstRun;
+                G3_DIRTY(r,G3DirtyRun,firstRun,firstRun+runs[1],sequence,0);
                 r->version+=count;
                 return;
             }
@@ -1053,6 +1082,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
                 uint64_t at=lo+(runs[i*2]-first);
                 if (at<r->hi && at+runs[i*2+1]>r->lo) {
                     r->lastWrite=sequence;
+                    G3_DIRTY(r,G3DirtyRun,at,at+runs[i*2+1],sequence,0);
                     r->version++;
                 }
             }
@@ -1060,7 +1090,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     }
     // A remap between the stores and the lookup can hide the old alias.
     if ((generation&1) || runtime_memory_metal_generation()!=generation)
-        for (G3Region *r in _regions.allValues) r->span.version++;
+        for (G3Region *r in _regions.allValues) { G3_DIRTY(&r->span,G3DirtyMapping,0,0,_issued+!!_active,0); r->span.version++; }
 }
 - (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes {
     if (first==second) return YES;
@@ -1295,7 +1325,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
         if (s->kind==G3WritebackRange) return;
         s->lastWrite=sequence;
         if (s->kind!=G3BufferRange && !(s->kind==G3TargetRange && s->guest==address &&
-                                      s->lo==offset && s->hi==offset+4)) ++s->version;
+                                      s->lo==offset && s->hi==offset+4)) { G3_DIRTY(s,G3DirtyFourBytes,offset,offset+4,sequence,0); ++s->version; }
     });
     [self onCompletion:^BOOL{
         __atomic_store_n((uint32_t *)dst.contents,*(const uint32_t *)staged.contents,__ATOMIC_RELEASE);

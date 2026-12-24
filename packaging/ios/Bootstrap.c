@@ -97,6 +97,13 @@ void gow3_ios_post_packet_stop(const char *reason,uint64_t job,const G3GnmStop *
     if (atomic_compare_exchange_strong(&worker_state,&state,1)) {
         snprintf(worker_stop,sizeof(worker_stop),"%s",reason ? reason : "Unknown import");
         worker_indexed_depth_receipt=g3_render_depth_commit_stop(reason,job,packet);
+#if G3_DEPTH_REGISTRY_PROBE && !TARGET_OS_IOS
+        if(worker_indexed_depth_receipt) {
+            char report[1024];
+            g3_render_stop_report(report,sizeof(report),worker_indexed_depth_receipt);
+            fprintf(stderr,"native-terminal-depth job=%llu %s\n",(unsigned long long)job,report);
+        }
+#endif
         atomic_store_explicit(&worker_state,2,memory_order_release);
         gow3_ios_cancel_event_waits(gow3_ios_checkpoint);
 #if TARGET_OS_IOS

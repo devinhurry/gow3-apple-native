@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "DepthRegistryOrigin.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include "GnmStop.h"
@@ -60,6 +61,7 @@ typedef struct {
     G3AttachmentInfo depth,color;
     unsigned drawWidth,drawHeight;
     G3DepthOwnerState owner;
+    G3DepthOrigin origin;
     G3AttachmentInfo readSide;
     G3DepthBaseRelation bases;
     unsigned guestDepthSamples;

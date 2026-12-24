@@ -115,6 +115,12 @@ void g3_render_stop_report(char *out,unsigned capacity,uint64_t depthReceipt) {
                  r->depth.width,r->depth.height,r->depth.samples,r->depth.format,
                  r->color.width,r->color.height,r->color.samples,r->color.format,owner,
                  depthFailure.vs,depthFailure.ps,depthFailure.line);
+        if(r->origin.writer) {
+            k=strlen(out);
+            snprintf(out+k,capacity-k,"\nregistry-first writer=%u overlap=%u order=%llu flight=%llu posted-ticket=%llu",
+                r->origin.writer,r->origin.overlap,(unsigned long long)r->origin.order,
+                (unsigned long long)r->origin.flight,(unsigned long long)r->origin.posted);
+        }
         if(r->bases!=G3DepthBasesUncaptured) {
             k=strlen(out);
             snprintf(out+k,capacity-k,"\nz-bases=%s z=%s guest-depth=%ux read-object=%ux%u/%ux format=%u",

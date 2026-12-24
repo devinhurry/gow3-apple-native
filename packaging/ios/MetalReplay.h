@@ -60,6 +60,9 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)valid:(id)key;
 - (BOOL)valid:(id)key depthOwner:(G3DepthOwnerState *)owner;
+#if G3_DEPTH_REGISTRY_PROBE
+- (BOOL)valid:(id)key depthOwner:(G3DepthOwnerState *)owner origin:(G3DepthOrigin *)origin;
+#endif
 // Shared physical ownership. The optional token identifies aliases of one
 // native allocation. Unrelated targets never alias merely because both lack it.
 - (BOOL)registerTextureTarget:(uintptr_t)address bytes:(NSUInteger)bytes owner:(id)owner;

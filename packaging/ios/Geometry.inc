@@ -827,7 +827,12 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         // predicate and retain bounded attachment fields for copy/export.
         const BOOL depthTypeOK=depth && depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8;
         G3DepthOwnerState owner=G3DepthOwnerUnchecked;
+#if G3_DEPTH_REGISTRY_PROBE
+        G3DepthOrigin origin={0};
+        const BOOL depthOwnerOK=depthTypeOK && [_replay valid:@(depthAddress) depthOwner:&owner origin:&origin];
+#else
         const BOOL depthOwnerOK=depthTypeOK && [_replay valid:@(depthAddress) depthOwner:&owner];
+#endif
         if(depthOwnerOK) owner=G3DepthOwnerValid;
         if (!depthOwnerOK || depth.width<draw->width || depth.height<draw->height ||
             (color && (depth.width!=target.width || depth.height!=target.height || depth.sampleCount!=target.sampleCount))) {
@@ -840,6 +845,9 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                 .depth={(unsigned)depth.width,(unsigned)depth.height,(unsigned)depth.sampleCount,(unsigned)depth.pixelFormat},
                 .color={(unsigned)target.width,(unsigned)target.height,(unsigned)target.sampleCount,(unsigned)target.pixelFormat},
                 .drawWidth=draw->width,.drawHeight=draw->height,.owner=owner,
+#if G3_DEPTH_REGISTRY_PROBE
+                .origin=origin,
+#endif
                 .readSide={(unsigned)readSide.width,(unsigned)readSide.height,(unsigned)readSide.sampleCount,(unsigned)readSide.pixelFormat},
                 .bases=receipt.bases,.guestDepthSamples=receipt.guestSamples,.depthTests=receipt.testsDepth,.depthWrites=receipt.writesDepth};
             const G3DepthAttachmentRejection why=g3_depth_attachment_check(depth!=nil,depthTypeOK,depthOwnerOK,
