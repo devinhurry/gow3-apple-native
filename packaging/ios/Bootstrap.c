@@ -15,6 +15,14 @@
 #error Registration must bind one separately verified AOT profile
 #endif
 #include "AirWideRegistration.h"
+#if G3_AIR_WIDE_FIRST_RECT
+#if G3_AIR_WIDE_WIDTH!=1560
+#error First rectangle limited to the exact 1560 build
+#endif
+#include "AirWideRectangle.h"
+#include "WideRecoveryDrain.h"
+static G3RecoveryDrain airWideDrain=G3_RECOVERY_DRAIN_INIT;
+#endif
 #endif
 
 #include "NxTiming.h"
@@ -82,6 +90,9 @@ void gow3_ios_checkpoint(void) {
         gow3_ios_end_worker();
     }
     if (atomic_load_explicit(&worker_state,memory_order_acquire)==2 && report) {
+#if G3_AIR_WIDE_FIRST_RECT
+        if(!strncmp(worker_stop,"Air wide ",9)) gow3_ios_stop(worker_stop);
+#endif
         report->indexedDepthReceipt=worker_indexed_depth_receipt;
         gow3_ios_missing(worker_stop);
     }
@@ -260,7 +271,9 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
         gow3_ios_stop("Air wide registration rejected ranges; no dispatch");
     fprintf(stderr,"air-wide-registration width=%u height=%u pitch=%u slots=3 span=%llu render=0\n",
             a->width,a->height,a->pitch,(unsigned long long)span);
+#if !G3_AIR_WIDE_FIRST_RECT
     gow3_ios_stop("Air wide registration accepted; no dispatch");
+#endif
 #endif
 
 #if G3_PAIRED_INTERNAL
@@ -284,6 +297,22 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
     return (int32_t)groups++;
 }
 
+#if G3_AIR_WIDE_FIRST_RECT
+extern uint64_t runtime_memory_metal_generation(void);
+bool g3AirWideDrawOnce(const G3Draw *draw,uint64_t epoch) {
+    if(!g3RecoveryBegin(&airWideDrain))return false;
+    bool ok=false;
+    uintptr_t slots[3]={(uintptr_t)buffers[0].address,(uintptr_t)buffers[1].address,(uintptr_t)buffers[2].address};
+    if(groups==1 && draw->address==slots[0] && display.drawGuest && epoch && !(epoch&1) &&
+        runtime_memory_metal_generation()==epoch && g3AirWideInspect(slots,5111808) &&
+        runtime_memory_metal_generation()==epoch && display.drawGuest(display.context,0,draw) &&
+        runtime_memory_metal_generation()==epoch) {
+        atomic_fetch_add(&draw_count,1);ok=true;
+    }
+    g3RecoveryFinish(&airWideDrain);
+    return ok;
+}
+#endif
 unsigned gow3_ios_slot(uintptr_t address) {
     for (unsigned i=0;address && i<16;i++) if (buffers[i].address==(void *)address) return i;
     return 16;
@@ -294,6 +323,9 @@ int gow3_ios_query(uintptr_t address,int predicate) {
 }
 
 int gow3_ios_dma(G3Dma transfer) {
+#if G3_AIR_WIDE_FIRST_RECT
+    if(transfer.size)gow3_ios_post_stop("Air wide DMA rejected before completion");
+#endif
     return display.dma && display.dma(display.context,transfer);
 }
 
@@ -436,6 +468,9 @@ static void scanout_frame(void *opaque) {
 }
 
 static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
+#if G3_AIR_WIDE_FIRST_RECT
+    gow3_ios_stop("Air wide flip rejected; no presentation");
+#endif
     (void)mode;
 #if G3_TRACK_GUEST_EOP
     G3ObservedWriter observed=g3EopTraceEnabled ? g3TakeWaitedEop() : (G3ObservedWriter){0};
@@ -556,7 +591,12 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     if (!result || !bundle || !app0 || !user || !screen.resize || !screen.targets || !screen.width || !screen.height) return -1;
     memset(result,0,sizeof(*result));
 #if G3_AIR_WIDE_REGISTRATION
-    if(screen.width!=G3_AIR_WIDE_WIDTH || screen.height!=720 || screen.preview || screen.drawGuest ||
+    if(screen.width!=G3_AIR_WIDE_WIDTH || screen.height!=720 || screen.preview ||
+#if G3_AIR_WIDE_FIRST_RECT
+       !screen.drawGuest || !screen.context ||
+#else
+       screen.drawGuest ||
+#endif
        screen.flip || screen.dma || screen.release || screen.flush || screen.query ||
        !g3ProfileDigest(bundle,"boot-linked.bin",G3_AIR_WIDE_BOOT_PIN) ||
        !g3ProfileDigest(bundle,"patches.bin",G3_AIR_WIDE_PATCH_PIN) ||
@@ -583,6 +623,9 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     report=result;
     display=screen;
     if (setjmp(stop)) {
+#if G3_AIR_WIDE_FIRST_RECT
+        if(!g3RecoveryStop(&airWideDrain,8))fprintf(stderr,"air-wide ordered drain timed out\n");
+#endif
         atomic_store(&ended,1);
         result->draws=atomic_load(&draw_count);
         pthread_mutex_lock(&flip_guard);

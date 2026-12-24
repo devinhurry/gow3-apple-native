@@ -1149,6 +1149,16 @@ static int dma_permits(uintptr_t at,uint64_t size,int access) {
     return 1;
 }
 
+#if G3_AIR_WIDE_FIRST_RECT
+bool g3AirWideFragment(uintptr_t addr,void *out) {
+    read_lock();
+    bool ok=dma_permits(addr,16,PROT_READ);
+    if(ok) read_backing_locked(addr,out,16);
+    read_unlock();
+    return ok;
+}
+#endif
+
 int runtime_memory_dma(uintptr_t dst, uintptr_t src, uint32_t size,void *opaque,
                        void (*apply)(void *,uint8_t *,const uint8_t *)) {
     if (!size || !apply) return 0;

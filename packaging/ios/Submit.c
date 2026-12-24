@@ -3,6 +3,11 @@
  * Read the physical backing, including for guest pages with GPU protection.
  * Never acknowledge a draw, wait or fence that hasn't actually completed. */
 #include "EopReceipt.h"
+#if G3_AIR_WIDE_FIRST_RECT
+#include "AirWideRectangle.h"
+#include "TileLayout.h"
+extern uint64_t runtime_memory_metal_generation(void);
+#endif
 #include "RenderOptions.h"
 #include <dispatch/dispatch.h>
 #include <stdatomic.h>
@@ -94,6 +99,25 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         d.width=c[0x31e]&0xffff;
         d.height=c[0x31e]>>16;
     }
+#if G3_AIR_WIDE_FIRST_RECT
+    d.format=c[0x31c];d.color_samples=1;
+    unsigned pitch=((c[0x319]&2047u)+1)*8u,pixels=((c[0x31a]&0x3fffffu)+1)*64u;
+    unsigned rowBytes=0,tiledBytes=0;
+    const uint64_t generation=runtime_memory_metal_generation();
+    if (!g3AirRectGate(&d,vertices,r->instances,r->uconfig[0x242],indices!=0,c[0x8e],c[0x8f],
+                      pitch,pixels,c[0x31d],c[0x200],c[0x12]||c[0x13]||c[0x14]||c[0x15],
+                      c[0xc]||r->query||(c[0x1e0]&0x40000000)||c[0]!=3||
+                      c[0x31b]||c[0x31f]||c[0x321]||c[0x325]||
+                      c[0x31e]!=(1560u|(720u<<16))) ||
+        !g3_tile_layout(10,1560,720,pitch,32,&rowBytes,&tiledBytes) ||
+        rowBytes!=6656 || tiledBytes!=5111808 || !generation || (generation&1))
+        return "Air wide exact rectangle descriptors rejected";
+    const uint32_t *f=s+0x10;
+    const uintptr_t addr=(uintptr_t)f[0]|((uintptr_t)(f[1]&0xfffu)<<32);
+    if((f[1]>>16)!=16 || f[2]!=1 || !g3AirWideFragment(addr,d.color) ||
+       runtime_memory_metal_generation()!=generation) return "Air wide exact fragment binding rejected";
+    return g3AirWideDrawOnce(&d,generation) ? "Air wide one rectangle complete" : "Air wide rectangle dispatch failed";
+#endif
     if (!c[0x8e] && !s[8] && c[0]==0x60 && vertices==3 && r->uconfig[0x242]==0x11) {
         // In-place DB decompress. The native depth attachment has no separate HTILE representation.
         d.address=(uintptr_t)c[0x14]<<8;
@@ -339,6 +363,9 @@ static const ComputeAdapter computeAdapters[]={
 };
 
 static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
+#if G3_AIR_WIDE_FIRST_RECT
+    return "Air wide compute rejected before completion";
+#endif
     const uint32_t *s=r->sh;
     G3Draw d={.cs=program(s+0x20c)};
     for (unsigned i=0;i<sizeof(computeAdapters)/sizeof(computeAdapters[0]);i++)
