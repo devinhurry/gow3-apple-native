@@ -52,7 +52,7 @@ class MetalPipelineCache(unittest.TestCase):
             self.run_command("xcrun", "-sdk", "macosx", "metallib", str(temp / "fixture.air"), "-o", str(temp / "fixture.metallib"))
             self.run_command(
                 "xcrun", "--sdk", "macosx", "clang", "-fobjc-arc", "-fblocks",
-                "-Wall", "-Wextra", "-Werror", "-arch", "arm64", "-mmacosx-version-min=26.0",
+                "-Wall", "-Wextra", "-Werror", "-arch", "arm64", "-mmacosx-version-min=26.0", "-DGOW3_IOS_PLAY=1",
                 "-I", str(HEADER_DIR), str(HARNESS), str(SOURCE), str(ARCHIVE), "-framework", "Foundation",
                 "-framework", "Metal", "-o", str(temp / "pipelines"),
             )
@@ -114,20 +114,23 @@ class MetalPipelineCache(unittest.TestCase):
             self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"), str(blocked), "visible-blocked")
             self.assertEqual([p.name for p in outside.iterdir()], ["marker"])
 
-            def mac_round(path, phase, enabled=True):
+            def mac_round(path, phase, choice=None, benchmark=False):
                 path.mkdir(parents=True, exist_ok=True)
                 env = dict(os.environ)
                 env.pop("G3_MAC_PSO_ARCHIVE", None)
+                env.pop("G3_BENCH_NO_AUTO_CAPTURE", None)
                 env["MTL_DEBUG_LAYER"] = "1"
-                if enabled:
-                    env["G3_MAC_PSO_ARCHIVE"] = "1"
+                if choice is not None:
+                    env["G3_MAC_PSO_ARCHIVE"] = choice
+                if benchmark:
+                    env["G3_BENCH_NO_AUTO_CAPTURE"] = "1"
                 result = self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"),
                                           str(path), "mac-" + phase, env=env)
                 print(result.stdout.strip())
                 return (path / (phase + ".gpu")).read_bytes()
 
             local = temp / "mac"
-            old = mac_round(local, "off", enabled=False)
+            old = mac_round(local, "off", choice="0")
             base = local / "Caches/GOW3Metal4"
             scope = base / "mac-metal4-pso-v1"
             store = scope / "shader-cache/pso_archive"
@@ -136,6 +139,11 @@ class MetalPipelineCache(unittest.TestCase):
             cold = mac_round(local, "cold")
             self.assertEqual(cold, old)
             self.assertEqual(mac_round(local, "warm"), cold)
+            # Benchmark and invalid override must not start a binary cache.
+            self.assertEqual(mac_round(temp / "mac-benchmark", "off", benchmark=True), old)
+            self.assertEqual(mac_round(temp / "mac-invalid", "off", choice="yes"), old)
+            # Existing 1 override remains useful for isolated benchmark tests.
+            self.assertEqual(mac_round(local, "warm", choice="1", benchmark=True), cold)
             self.assertEqual(len(list(store.glob("*.mtl4a"))), 1)
             self.assertTrue((scope / "integrity/receipts.plist").is_file())
             self.assertTrue((scope / "shader-cache/pso_user.tsv").is_file())

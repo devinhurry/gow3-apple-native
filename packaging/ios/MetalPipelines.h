@@ -10,14 +10,15 @@ extern NSErrorDomain const G3ComputeFunctionErrorDomain;
 enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 
 // An exact Metal 4 pipeline cache. Native render and compute PSOs can use the
-// same device-local binary archive engine on iOS and opted-in macOS.
+// same device-local binary archive engine on normal iOS/macOS Play.
 // Missing, unavailable or rejected PSOs use the ordinary compiler.
 @interface G3MetalPipelines : NSObject
 
 // Supply the actual metallib bytes so changing shader code invalidates the
 // device-specific manifest. A nil supplementary library has nil bytes.
-// Mac keeps its descriptor manifest by default; G3_MAC_PSO_ARCHIVE=1 opts
-// into a separate, receipt-verified Caches scope. iOS retains its original
+// Mac Normal Play uses a separate, receipt-verified Caches scope. Explicit
+// G3_MAC_PSO_ARCHIVE=0 uses the descriptor manifest; 1 also opts in from a
+// benchmark/diagnostic. iOS retains its original
 // Documents/shader-cache and private Caches receipts.
 - (instancetype)initWithDevice:(id<MTLDevice>)device
                      compiler:(id<MTL4Compiler>)compiler

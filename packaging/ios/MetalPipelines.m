@@ -101,10 +101,20 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
 @end
 
 #if TARGET_OS_OSX
+static BOOL g3MacArchiveRequested(void) {
+    const char *choice=getenv("G3_MAC_PSO_ARCHIVE");
+    if (choice) return !strcmp(choice,"1"); // existing opt-in; explicit 0/invalid stay off
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    // Replay/benchmark diagnostics keep their original descriptor behavior.
+    return getenv("G3_BENCH_NO_AUTO_CAPTURE")==NULL;
+#else
+    return NO;
+#endif
+}
+
 // Device-native Metal binaries are never portable between Apple platforms.
 static NSString *g3MacBinaryABI(id<MTLDevice> device) {
-    const char *choice=getenv("G3_MAC_PSO_ARCHIVE");
-    if (!choice || strcmp(choice,"1") || ![device supportsFamily:MTLGPUFamilyMetal4] ||
+    if (!g3MacArchiveRequested() || ![device supportsFamily:MTLGPUFamilyMetal4] ||
         !device.registryID || !device.name.length || !device.architecture.name.length) return nil;
     char build[128]={0};
     size_t length=sizeof(build);
