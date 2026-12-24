@@ -207,11 +207,17 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK([ring->g_pres_ev waitUntilSignaledValue:readBefore+1 timeoutMS:5000]);
     CHECK(!dispatch_semaphore_wait(feedback,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)));
     CHECK(!readError && isFilled(outputs[0],values[0]));
-    id<MTLTexture> previous=saved->tex;
+    // If a newer write to the very same storage really precedes a later
+    // scanout, the live Mac path must read that newer content.
+    G3Picture *afterOverwrite=NULL;
+    CHECK(publish(ring,game,residency,live,&afterOverwrite));
+    CHECK([ring->g_pring_ev waitUntilSignaledValue:6 timeoutMS:5000]);
+    CHECK(isFilled(afterOverwrite->tex,values[1]) && isFilled(saved->tex,values[0]));
+    id<MTLTexture> previous=afterOverwrite->tex;
     CHECK([ring resize:nil device:device] && [ring current]==previous);
     CHECK(!first->view && !first->resident && !g3PictureBindings(first,sources[0],1.0f,&error));
     CHECK([ring resize:desc device:device] && [ring current]==previous);
-    CHECK([ring current]!=first->tex && isFilled([ring current],values[0]));
+    CHECK([ring current]!=first->tex && isFilled([ring current],values[1]));
     CHECK(g3PictureBindings(first,sources[0],1.5f,&error));
     CHECK(first->resident!=set && first->view==sources[0] && *(float *)first->exponent.contents==1.5f);
 #undef CHECK
