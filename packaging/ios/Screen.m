@@ -149,7 +149,7 @@ typedef struct {
     uint64_t _auditSlotDrain, _auditSlotSubmit;
 #endif
 #if defined(G3_HOST_EOP_PROBE)
-    BOOL _auditSnapshotPixels;
+    BOOL _auditSnapshotPixels, _auditScanoutLive;
 #endif
     G3EopSnapshot *_readingEop; // only serial VideoOut consumes this slot
 #endif
@@ -505,6 +505,10 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 
 - (G3FlipResult)scanout:(int)index deadline:(uint64_t)deadline error:(NSError **)error {
     id<MTLTexture> target = index >= 0 ? _targets[index] : nil;
+#if defined(G3_HOST_EOP_PROBE)
+    id<MTLTexture> auditLive=(_auditScanoutLive && _readingEop &&
+                            _readingEop->writer.job%60==0) ? target : nil;
+#endif
 #if G3_TRACK_GUEST_EOP
     if (_readingEop) target=_readingEop->image;
 #endif
@@ -556,6 +560,33 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     }
     [commands beginCommandBufferWithAllocator:allocator];
     [commands useResidencySet:set];
+#if defined(G3_HOST_EOP_PROBE)
+    // Observe what the unmodified live-source scanout would read at the
+    // actual same-queue consumer, not at the earlier snapshot creation.
+    id<MTLBuffer> auditBytes[2]={nil,nil};
+    id<MTLResidencySet> auditSet=nil;
+    const NSUInteger row=target.width*4;
+    if (auditLive && auditLive.width==target.width && auditLive.height==target.height &&
+        auditLive.pixelFormat==target.pixelFormat && row%256==0) {
+        auditSet=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+        if (!auditSet) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
+        for (unsigned i=0;i<2;++i) {
+            auditBytes[i]=[_device newBufferWithLength:row*target.height options:MTLResourceStorageModeShared];
+            if (!auditBytes[i]) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
+            [auditSet addAllocation:auditBytes[i]];
+        }
+        [auditSet addAllocation:auditLive]; [auditSet addAllocation:target]; [auditSet commit];
+        [commands useResidencySet:auditSet];
+        id<MTL4ComputeCommandEncoder> check=[commands computeCommandEncoder];
+        if (!check) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
+        orderedCompute(check);
+        for (unsigned i=0;i<2;++i)
+            [check copyFromTexture:i ? target : auditLive sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                sourceSize:MTLSizeMake(target.width,target.height,1) toBuffer:auditBytes[i]
+                destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row*target.height];
+        [check endEncoding];
+    }
+#endif
     if (source) {
         id<MTL4ComputeCommandEncoder> copy = [commands computeCommandEncoder];
         if (!copy) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
@@ -578,6 +609,13 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     }
     [commands endCommandBuffer];
     if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,(id)exponent ?: output] error:error]) return G3_FLIP_FAILED;
+#if defined(G3_HOST_EOP_PROBE)
+    if (auditSet) {
+        BOOL equal=!memcmp(auditBytes[0].contents,auditBytes[1].contents,auditBytes[0].length);
+        fprintf(stderr,"G3 scanout live compare job=%llu bytes=%lu equal=%d\n",
+                (unsigned long long)_readingEop->writer.job,(unsigned long)auditBytes[0].length,equal);
+    }
+#endif
     // Copy and pacing overlap only when the sink supports delaying publication.
     // A delayed GPU has already used this budget.
     // No queue or display monitor is held while waiting for the target.
@@ -1773,6 +1811,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
         if (_eopSnapshots) self.orderedPresentationSink=YES;
 #if defined(G3_HOST_EOP_PROBE)
         _auditSnapshotPixels=g3RenderFlag("G3_EOP_VALIDATE_PIXELS");
+        _auditScanoutLive=g3RenderFlag("G3_EOP_COMPARE_LIVE");
 #endif
     }
 #endif
