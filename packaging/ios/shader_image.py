@@ -131,9 +131,10 @@ def route_native(entries, manifest, bank, destination):
     print("Checked recipes", len(plan["checked"]), "embedded draw pairs", len(plan["pairs"])//16, flush=True)
 
 
-def pack(touchnx, base, native, output, *, prebake=None, requirements=None, pso_manifest=SOURCE_SEED):
+def pack(touchnx, base, native, output, *, prebake=None, requirements=None, pso_manifest=None):
     """Stream the original spans and the compiler output through TouchNX's packer."""
-    if output.is_symlink() or any(output.resolve() == p.resolve() for p in (base, native, prebake, requirements, pso_manifest) if p):
+    seed_source = SOURCE_SEED if pso_manifest is None else pso_manifest
+    if output.is_symlink() or any(output.resolve() == p.resolve() for p in (base, native, prebake, requirements, seed_source) if p):
         raise ValueError("Keep the source shader image and compiler output separate from the release")
     if not 0 < base.stat().st_size <= LIMIT or (native and not 0 < native.stat().st_size <= NATIVE_LIMIT):
         raise ValueError("Invalid shader input size")
@@ -169,9 +170,14 @@ def pack(touchnx, base, native, output, *, prebake=None, requirements=None, pso_
         elif requirements:
             raise ValueError("State-checked routes require --prebake")
         shader_id, number = identities(entries)
-        if not 0 < pso_manifest.stat().st_size <= pso_seed.LIMIT:
+        if not 0 < seed_source.stat().st_size <= pso_seed.LIMIT:
             raise ValueError("Invalid source PSO seed size")
-        seed = pso_manifest.read_bytes()
+        seed = seed_source.read_bytes()
+        if pso_manifest is None:
+            matched_seed = pso_seed.skip_unrelated_default(seed, shader_id)
+            if matched_seed != seed:
+                print("PSO seed not bundled: source seed belongs to another shader_id", file=sys.stderr)
+            seed = matched_seed
         rows = pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id)
         if rows:
             from metal_exports import exports
@@ -212,7 +218,7 @@ def main():
         parser.error("Use --out with --native, --prebake and/or --pso-manifest, or omit them all to inspect")
     if args.out:
         pins = pack(args.touchnx, args.image, args.native, args.out, prebake=args.prebake,
-                    requirements=args.requirements, pso_manifest=args.pso_manifest or SOURCE_SEED)
+                    requirements=args.requirements, pso_manifest=args.pso_manifest)
     else:
         pins = image_pins(args.touchnx, args.image)
     print(json.dumps(dict(number=pins["seed_fingerprint"][:6], seed_fingerprint=pins["seed_fingerprint"],

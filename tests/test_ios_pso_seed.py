@@ -24,8 +24,12 @@ def capture(*rows, sid=SID):
 
 
 class PsoSeed(unittest.TestCase):
-    def test_checked_in_empty_and_strict_rows(self):
-        self.assertEqual(pso_seed.parse(shader_image.SOURCE_SEED.read_bytes(), pso_seed.SEED_MAGIC, SID, BANKS), [])
+    def test_checked_in_seed_and_strict_rows(self):
+        data = shader_image.SOURCE_SEED.read_bytes()
+        header = data.splitlines()[0].decode().split("\t")
+        self.assertEqual(header[0], pso_seed.SEED_MAGIC)
+        pso_seed.parse(data, pso_seed.SEED_MAGIC, SID if header[1] == "-" else header[1])
+        self.assertEqual(pso_seed.parse(pso_seed.encode([], SID), pso_seed.SEED_MAGIC, SID, BANKS), [])
         self.assertEqual(pso_seed.parse(capture(("R", R), ("C", C)), pso_seed.CAPTURE_MAGIC, SID, BANKS),
                          [("R", R), ("C", C)])
         for data in (capture(("C", C), sid="2"*64), capture(("C", ["bad", ["C", [0, "f"]], "C"])),
@@ -38,7 +42,13 @@ class PsoSeed(unittest.TestCase):
     def test_review_exact_package_for_atomic_update_and_preserve_order(self):
         with tempfile.TemporaryDirectory() as temp:
             d = Path(temp)
-            image, pair, run1, run2, out = [d/name for name in ("shaders.img", "Pair.plist", "a.tsv", "b.tsv", "out.tsv")]
+            image, pair, run1, run2, out, base = [d/name for name in
+                ("shaders.img", "Pair.plist", "a.tsv", "b.tsv", "out.tsv", "base.tsv")]
+            unrelated = pso_seed.encode([pso_seed.canonical("R", R)], "2"*64)
+            base.write_bytes(unrelated)
+            self.assertEqual(pso_seed.skip_unrelated_default(unrelated, SID), pso_seed.encode([], SID))
+            with self.assertRaises(ValueError):
+                pso_seed.skip_unrelated_default(unrelated + b"invalid\n", SID)
             image.write_bytes(b"graphics")
             pair.write_bytes(plistlib.dumps(dict(play=True, shader_id=SID,
                shader_image_sha256=hashlib.sha256(image.read_bytes()).digest())))
@@ -56,8 +66,11 @@ class PsoSeed(unittest.TestCase):
             with patch.object(shader_image, "read_native", return_value=b"fixture"), \
                  patch.object(shader_image, "native_payload", return_value={"library": b"supplement"}), \
                  patch.object(shader_image, "resources", return_value=Resource()), \
-                 patch.object(updater, "exports", side_effect=lambda b: BANKS[b == b"supplement"]):
-                args = (d, image, pair, shader_image.SOURCE_SEED, [run1, run2])
+                 patch.object(updater, "exports", side_effect=lambda b: BANKS[b == b"supplement"]), \
+                 patch.object(shader_image, "SOURCE_SEED", base):
+                with self.assertRaisesRegex(ValueError, "matching shader-image identity"):
+                    updater.update(d, image, pair, base, [run1, run2])
+                args = (d, image, pair, None, [run1, run2])
                 self.assertEqual(updater.update(*args)["duplicates"], 1)
                 self.assertFalse(out.exists())
                 updater.update(*args, output=out)

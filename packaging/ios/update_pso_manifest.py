@@ -38,9 +38,13 @@ def update(touchnx, image, pair, base, captures, output=None):
         if hashlib.file_digest(stream, "sha256").digest() != pins["shader_image_sha256"]:
             raise ValueError("shader image changed while deriving export metadata")
     groups = []
-    for path, magic in [(base, pso_seed.SEED_MAGIC), *((p, pso_seed.CAPTURE_MAGIC) for p in captures)]:
+    base_path = shader_image.SOURCE_SEED if base is None else base
+    for path, magic in [(base_path, pso_seed.SEED_MAGIC), *((p, pso_seed.CAPTURE_MAGIC) for p in captures)]:
         try:
-            groups.append(pso_seed.parse(bounded(path), magic, sid, banks))
+            data = bounded(path)
+            if base is None and magic == pso_seed.SEED_MAGIC:
+                data = pso_seed.skip_unrelated_default(data, sid)
+            groups.append(pso_seed.parse(data, magic, sid, banks))
         except (UnicodeError, ValueError) as e:
             raise ValueError(f"{path}: {e}") from e
     rows = pso_seed.merge_rows(groups)
@@ -72,7 +76,7 @@ def main():
     p.add_argument("--touchnx", required=True, type=Path)
     p.add_argument("--image", required=True, type=Path, help="matching full paired shaders.img")
     p.add_argument("--pair", required=True, type=Path, help="matching Game/Pair.plist build receipt")
-    p.add_argument("--base", type=Path, default=shader_image.SOURCE_SEED)
+    p.add_argument("--base", type=Path, help="Explicitly supplied base must match; unrelated repository default is omitted")
     p.add_argument("--capture", required=True, action="append", type=Path, help="actual pso_seed_capture.tsv; repeat in encounter order")
     p.add_argument("--output", type=Path, help="explicit write destination; omit to check only")
     a = p.parse_args()

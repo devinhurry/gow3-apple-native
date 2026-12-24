@@ -83,6 +83,25 @@ def parse(data, magic, expected, exports=None):
     return rows
 
 
+def skip_unrelated_default(data, expected):
+    """Use no rows from a well-formed seed bound to a different image.
+
+    This applies only to the repository default; explicitly supplied inputs
+    still go through strict identity checks. Do not hide malformed defaults.
+    """
+    header = data.partition(b"\n")[0].split(b"\t")
+    if len(header) != 2 or header[0] != SEED_MAGIC.encode("ascii"):
+        return data
+    try:
+        carried = header[1].decode("ascii")
+    except UnicodeDecodeError:
+        return data
+    if HEX.fullmatch(carried) and carried != expected:
+        parse(data, SEED_MAGIC, carried)
+        return encode([], expected)
+    return data
+
+
 def canonical(kind, row):
     return kind + "\t" + json.dumps(row, ensure_ascii=False, separators=(",", ":"))
 

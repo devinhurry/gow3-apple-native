@@ -83,6 +83,16 @@ class ShaderImage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Pair.plist"):
             image.read_native(self.tn, updated, original)
 
+        # A validated default table for another exact image cannot prevent a
+        # new image build or follow it; an explicitly supplied mismatch fails.
+        seed.write_bytes(pso_seed.encode([row], "2"*64))
+        other = self.root / "new-unseeded.img"
+        with patch.object(image, "SOURCE_SEED", seed):
+            new = image.pack(self.tn, self.output, None, other)
+        self.assertEqual(new, original)
+        with self.assertRaisesRegex(ValueError, "matching shader-image identity"):
+            image.pack(self.tn, self.output, None, other, pso_manifest=seed)
+
     def test_changed_layout_gets_new_number_and_stale_pair_fails(self):
         old = image.pack(self.tn, self.base, self.native, self.output)
         extra = plistlib.loads(self.native.read_bytes())

@@ -295,7 +295,9 @@ python3 packaging/ios/update_pso_manifest.py \
 描述字段；旧 `pso_user.tsv` 的设备标识不足以证明来源，不能直接转入。
 捕获文件可编辑，不是不可伪造的运行证明。运行时仍用正式 Metal 描述解析器
 重建、往返验证并校验阶段。一个 seed 只对应一个精确 shader_id；
-换图形包后请重新收集，不复制旧条目。要更新现有图形包，可用
+换图形包后请重新收集，不复制旧条目。默认版本库 seed 若绑定其他图形包，
+打包和更新时不继承它的记录，不阻止新版本构建；手工指定不匹配的 seed
+或 `--base` 仍会被拒绝。要更新现有图形包，可用
 `shader_image.py --touchnx ... --image 原包 --pso-manifest 已审核.tsv --out 新包`，
 再走既有配对流程生成新的 `Pair.plist`；不会手工改原配对镜像。seed 不进入 shader_id 的基础载荷哈希，
 但整个镜像和配对 SHA 依然覆盖它。无需签新设备归档或将归档提交 Git。
