@@ -1427,3 +1427,29 @@ void runtime_memory_report(void) {
     printf("Runtime: fixed maps over mapped memory=%zu\n", fixed_replaced);
 }
 
+
+#if G3_AIR_WIDE_REGISTRATION
+#include "../packaging/ios/AirWideRegistration.h"
+bool g3AirWideInspect(const uintptr_t addresses[3],uint64_t span) {
+    G3AirWideSpan s[3]={0};
+    bool ok=false;
+    if(!addresses || !span) return false;
+    read_lock();
+    for(unsigned k=0;k<3;++k) {
+        const uintptr_t p=addresses[k];
+        size_t i=vma_index(p);
+        if(i==vma_count || vmas[i].kind!=KIND_DIRECT || p<vmas[i].start || p>=vmas[i].end ||
+            p-vmas[i].start>UINT64_MAX-vmas[i].phys) goto done;
+        uint64_t phys=vmas[i].phys+p-vmas[i].start;
+        unsigned j=0;
+        for(;j<LIMIT;++j) if(blocks[j].used &&
+            g3AirWideWithin(blocks[j].start,blocks[j].size,phys,span)) break;
+        if(j==LIMIT) goto done;
+        s[k]=(G3AirWideSpan){p,vmas[i].start,vmas[i].end,phys,blocks[j].start,blocks[j].size};
+    }
+    ok=g3AirWideSpans(s,span,POOL_SIZE);
+done:
+    read_unlock();
+    return ok;
+}
+#endif

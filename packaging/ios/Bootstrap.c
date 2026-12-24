@@ -7,6 +7,16 @@
 #include "MobileLifecycle.h"
 #include "MobileLog.h"
 #include "RenderDiagnostic.h"
+#if G3_AIR_WIDE_REGISTRATION
+#if !TARGET_OS_OSX || G3_PAIRED_INTERNAL || defined(G3_IOS_FIRST_BATTLE)
+#error Registration is exclusive to the Air host diagnostic
+#endif
+#if G3_AIR_WIDE_WIDTH!=1440 && G3_AIR_WIDE_WIDTH!=1560
+#error Registration must bind one separately verified AOT profile
+#endif
+#include "AirWideRegistration.h"
+#endif
+
 #include "NxTiming.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_pace.h"
 #include "cpu/trace.h"
@@ -240,6 +250,19 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
     if (!a->width || !a->height || a->width>4096 || a->height>4096) return (int32_t)0x80290005;
     if (a->aspect) return (int32_t)0x80290008;
     if (a->width>a->pitch) return (int32_t)0x80290004;
+#if G3_AIR_WIDE_REGISTRATION
+    uint64_t span=g3AirWideBytes(a->width,a->height,a->pitch);
+    if (!span || a->width!=G3_AIR_WIDE_WIDTH || first || count!=3 || groups ||
+        a->format!=0x80000000 || a->tiling)
+        gow3_ios_stop("Air wide registration rejected shape; no dispatch");
+    uintptr_t va[3]={(uintptr_t)addresses[0],(uintptr_t)addresses[1],(uintptr_t)addresses[2]};
+    if(!g3AirWideInspect(va,span))
+        gow3_ios_stop("Air wide registration rejected ranges; no dispatch");
+    fprintf(stderr,"air-wide-registration width=%u height=%u pitch=%u slots=3 span=%llu render=0\n",
+            a->width,a->height,a->pitch,(unsigned long long)span);
+    gow3_ios_stop("Air wide registration accepted; no dispatch");
+#endif
+
 #if G3_PAIRED_INTERNAL
     if(a->width!=display.width || a->height!=display.height ||
        a->pitch!=(display.height==540 ? 1024 : 1280)) return (int32_t)0x80290005;
@@ -487,10 +510,12 @@ void gow3_ios_modules_ready(uint64_t modules, uint64_t entry, uint64_t base) {
     report->functions=bbcpu_recomp_count;
 }
 
-#if G3_PAIRED_INTERNAL
+#if G3_PAIRED_INTERNAL || G3_AIR_WIDE_REGISTRATION
 #include <CommonCrypto/CommonDigest.h>
+#if G3_PAIRED_INTERNAL
 static unsigned g3BootProfileHeight;
 unsigned g3BoundInternalHeight(void) { return g3BootProfileHeight; }
+#endif
 static int g3ProfileDigest(const char *dir,const char *name,const char *expected) {
     char path[PATH_MAX], hex[65];
     if(!dir || snprintf(path,sizeof(path),"%s/%s",dir,name)>=PATH_MAX) return 0;
@@ -511,6 +536,7 @@ static int g3ProfileDigest(const char *dir,const char *name,const char *expected
     for(unsigned i=0;i<sizeof(digest);i++) snprintf(hex+2*i,3,"%02x",digest[i]);
     return ok && strcmp(hex,expected)==0;
 }
+#if G3_PAIRED_INTERNAL
 int g3PairedProfileValid(const char *dir,unsigned height) {
     if(height!=720 && height!=540) return 0;
     return g3ProfileDigest(dir,"boot-linked.bin",height==540
@@ -522,12 +548,24 @@ int g3PairedProfileValid(const char *dir,unsigned height) {
         && g3ProfileDigest(dir,"content.bin","60fafb7ce3c56e0d209ad77657f42ace2c2159e06521ae23aa35cfff2de4fb3d");
 }
 #endif
+#endif
 
 int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Display screen, G3BootReport *result) {
     static atomic_flag started=ATOMIC_FLAG_INIT;
     char boot[PATH_MAX], patches[PATH_MAX], content[PATH_MAX];
     if (!result || !bundle || !app0 || !user || !screen.resize || !screen.targets || !screen.width || !screen.height) return -1;
     memset(result,0,sizeof(*result));
+#if G3_AIR_WIDE_REGISTRATION
+    if(screen.width!=G3_AIR_WIDE_WIDTH || screen.height!=720 || screen.preview || screen.drawGuest ||
+       screen.flip || screen.dma || screen.release || screen.flush || screen.query ||
+       !g3ProfileDigest(bundle,"boot-linked.bin",G3_AIR_WIDE_BOOT_PIN) ||
+       !g3ProfileDigest(bundle,"patches.bin",G3_AIR_WIDE_PATCH_PIN) ||
+       !g3ProfileDigest(bundle,"content.bin","60fafb7ce3c56e0d209ad77657f42ace2c2159e06521ae23aa35cfff2de4fb3d")) {
+        snprintf(result->error,sizeof(result->error),"Air wide registration rejected unsealed input");
+        return -1;
+    }
+#endif
+
 #if G3_PAIRED_INTERNAL
     if (screen.width!=(screen.height==540 ? 960 : 1280) || !g3PairedProfileValid(bundle,screen.height)) {
         snprintf(result->error,sizeof(result->error),"Internal profile does not match its AOT pair");
