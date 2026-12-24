@@ -38,7 +38,7 @@ static inline G3DepthBaseRelation g3_depth_base_relation(unsigned readBase,unsig
 typedef struct {
     G3DepthBaseRelation bases;
     unsigned guestSamples;
-    bool writesDepth;
+    bool testsDepth,writesDepth;
 } G3LiverpoolDepthReceipt;
 // This reads only the register words already consumed by Geometry. It
 // describes the packet; it does not choose or validate either attachment.
@@ -46,10 +46,14 @@ static inline G3LiverpoolDepthReceipt g3_liverpool_depth_receipt(const uint32_t 
     return (G3LiverpoolDepthReceipt){
         g3_depth_base_relation(context[0x12],context[0x14]),
         1u<<((context[0x10]>>2)&3),
+        (context[0x200]&2)!=0,
         (context[0x200]&6)==6
     };
 }
 const char *g3_depth_bases_text(G3DepthBaseRelation relation);
+static inline const char *g3_depth_access_text(bool tests,bool writes) {
+    return !tests ? "disabled" : writes ? "write-enabled" : "read-only";
+}
 typedef struct { unsigned width,height,samples,format; } G3AttachmentInfo;
 typedef struct {
     G3AttachmentInfo depth,color;
@@ -58,7 +62,7 @@ typedef struct {
     G3AttachmentInfo readSide;
     G3DepthBaseRelation bases;
     unsigned guestDepthSamples;
-    bool depthWrites;
+    bool depthTests,depthWrites;
 } G3DepthAttachmentInfo;
 static inline G3DepthAttachmentRejection g3_depth_attachment_check(bool present,bool formatOK,bool valid,
                                                                   bool tooSmall,bool colorExtent,bool sampleMismatch) {

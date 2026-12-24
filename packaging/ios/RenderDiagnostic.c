@@ -90,7 +90,7 @@ void g3_render_shader_report(char *out,unsigned capacity) {
         if(r->bases!=G3DepthBasesUncaptured) {
             k=strlen(out);
             snprintf(out+k,capacity-k,"\nz-bases=%s z=%s guest-depth=%ux read-object=%ux%u/%ux format=%u",
-                     g3_depth_bases_text(r->bases),r->depthWrites ? "write-enabled" : "read-only",r->guestDepthSamples,
+                     g3_depth_bases_text(r->bases),g3_depth_access_text(r->depthTests,r->depthWrites),r->guestDepthSamples,
                      r->readSide.width,r->readSide.height,r->readSide.samples,r->readSide.format);
         }
     }

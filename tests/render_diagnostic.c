@@ -57,7 +57,7 @@ int main(void) {
     assert(g3_depth_attachment_check(true,true,true,false,true,true)==G3DepthAttachmentColorExtent);
     assert(g3_depth_attachment_check(true,true,true,false,false,true)==G3DepthAttachmentSampleCount);
     assert(g3_depth_attachment_check(true,true,true,false,false,false)==G3DepthAttachmentOK);
-    G3DepthAttachmentInfo mismatch={{960,540,2,260},{960,540,1,80},960,540,G3DepthOwnerValid,{960,540,1,260},G3DepthBasesDifferent,1,false};
+    G3DepthAttachmentInfo mismatch={{960,540,2,260},{960,540,1,80},960,540,G3DepthOwnerValid,{960,540,1,260},G3DepthBasesDifferent,1,true,false};
     g3_render_depth_attachment_failure(G3DepthAttachmentSampleCount,0x16e114da5547ec23ULL,
                                       0x16e114da9da4908fULL,828,&mismatch);
     g3_render_depth_attachment_failure(G3DepthAttachmentMissing,1,2,829,&mismatch);
@@ -94,7 +94,7 @@ int main(void) {
     context[0x14]=0x70c05480;
     context[0x200]=0x700732;
     G3LiverpoolDepthReceipt r=g3_liverpool_depth_receipt(context);
-    assert(r.bases==G3DepthBasesDifferent && !r.writesDepth && r.guestSamples==1);
+    assert(r.bases==G3DepthBasesDifferent && r.testsDepth && !r.writesDepth && r.guestSamples==1);
     // The same packet can have a two-sample depth descriptor while the
     // color attachment is one-sample; the attachment guard still rejects.
     context[0x10]|=4;
@@ -106,6 +106,8 @@ int main(void) {
     assert(r.writesDepth && r.bases==G3DepthBasesDifferent);
     context[0x200]&=~2u;
     assert(!g3_liverpool_depth_receipt(context).writesDepth);
+    assert(!g3_liverpool_depth_receipt(context).testsDepth);
+    assert(!strcmp(g3_depth_access_text(false,false),"disabled"));
     context[0x12]=context[0x14];
     assert(g3_liverpool_depth_receipt(context).bases==G3DepthBasesSame);
     return 0;

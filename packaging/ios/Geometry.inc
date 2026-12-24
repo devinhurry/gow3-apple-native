@@ -841,7 +841,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                 .color={(unsigned)target.width,(unsigned)target.height,(unsigned)target.sampleCount,(unsigned)target.pixelFormat},
                 .drawWidth=draw->width,.drawHeight=draw->height,.owner=owner,
                 .readSide={(unsigned)readSide.width,(unsigned)readSide.height,(unsigned)readSide.sampleCount,(unsigned)readSide.pixelFormat},
-                .bases=receipt.bases,.guestDepthSamples=receipt.guestSamples,.depthWrites=receipt.writesDepth};
+                .bases=receipt.bases,.guestDepthSamples=receipt.guestSamples,.depthTests=receipt.testsDepth,.depthWrites=receipt.writesDepth};
             const G3DepthAttachmentRejection why=g3_depth_attachment_check(depth!=nil,depthTypeOK,depthOwnerOK,
                 info.depth.width<info.drawWidth || info.depth.height<info.drawHeight,
                 color && (info.depth.width!=info.color.width || info.depth.height!=info.color.height),
@@ -852,7 +852,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                 info.depth.samples,info.depth.format,info.color.width,info.color.height,info.color.samples,info.color.format,
                 g3_depth_owner_reason(info.owner));
             g3RenderLog("gnm-indexed-depth-bases relation=%s z=%s guest-depth=%ux read-object=%ux%u/%ux format=%u",
-                g3_depth_bases_text(info.bases),info.depthWrites ? "write-enabled" : "read-only",info.guestDepthSamples,
+                g3_depth_bases_text(info.bases),g3_depth_access_text(info.depthTests,info.depthWrites),info.guestDepthSamples,
                 info.readSide.width,info.readSide.height,info.readSide.samples,info.readSide.format);
             return g3DrawError(draw,__LINE__);
         }
