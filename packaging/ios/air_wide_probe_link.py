@@ -25,9 +25,14 @@ def link(profile,runtime,toolchain,touchnx,out):
         raise ValueError("boot input pin mismatch")
     if width==1560 and boot!="2bcf375dc6f81f3a1ce23a28968dff936512705ae0d7f6c1bbda5d9c86fc8e5a":
         raise ValueError("1560 boot hash is not the authenticated recovery profile")
-    compiled=json.loads((profile/"objects.json").read_text())["object_pins"]
-    if len(compiled)!=37:raise ValueError("not the full pinned native cohort")
-    aot=[profile/"obj"/n for n in sorted(compiled)]
+    cohort=json.loads((profile/"objects.json").read_text())
+    compiled=cohort["object_pins"]
+    directory=cohort.get("directory","obj")
+    if directory not in ("obj","obj-exact") or len(compiled)!=37 or cohort.get("game_run"):
+        raise ValueError("not the full pinned native cohort")
+    if any(Path(name).name!=name or not name.startswith("recomp") or not name.endswith(".o") for name in compiled):
+        raise ValueError("unsafe native object name")
+    aot=[profile/directory/n for n in sorted(compiled)]
     if any(sha(p)!=compiled[p.name] for p in aot):
         raise ValueError("mismatched private AOT objects")
     out.mkdir(mode=0o700)
