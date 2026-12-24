@@ -12,12 +12,13 @@ enum { G3PaceSources=512, G3PaceInstants=128, G3PaceWindow=300 };
 typedef struct { uint64_t picture, source; } G3PacePicture;
 typedef struct {
     uint64_t copies, attributedCopies, generated, cap, offered, unavailable, submits, callbacks;
-    uint64_t confirmed, zeroTime, duplicateTime, newSource, repeatSource, unknownSource;
+    uint64_t confirmed, zeroTime, duplicateTime, newPicture, repeatPicture, unknownPicture;
+    uint64_t newSource, repeatSource, unknownSource;
     double first, last;
 } G3PaceWindowStats;
 typedef struct {
     uint64_t scene, render;
-    uint64_t copied[G3PaceSources], seen[G3PaceSources];
+    uint64_t copied[G3PaceSources], seen[G3PaceSources], shownPictures[G3PaceSources];
     G3PacePicture pictures[G3PaceSources];
     double times[G3PaceInstants];
     unsigned timeIndex;
@@ -48,7 +49,25 @@ static inline void g3PaceObserveEvent(G3PaceObservation *p,G3PaceEvent event,uin
 // stayed stable across the actual GPU copy. Zero marks running/replaced
 // writers, clears, or a source that has not been proven.
 static inline uint64_t g3PaceStableSource(uint64_t before,uint64_t after) {
-    return before && before==after ? before : 0;
+    // The low bit is set until its registered color writer is submitted.
+    return before==after && !(before&1) ? before>>1 : 0;
+}
+
+static inline bool g3PaceWindowActive(const G3PaceObservation *p) {
+    return p->window.copies || p->window.cap || p->window.offered ||
+           p->window.unavailable || p->window.submits || p->window.callbacks;
+}
+static inline bool g3PaceTake(G3PaceObservation *p,G3PaceWindowStats *summary) {
+    if (!g3PaceWindowActive(p)) return false;
+    *summary=p->window;
+    p->window=(G3PaceWindowStats){0};
+    return true;
+}
+
+static inline bool g3PaceTimedTake(G3PaceObservation *p,uint64_t scene,uint64_t start,
+                                  uint64_t now,G3PaceWindowStats *summary) {
+    return scene && p->scene==scene && start && now>=start && now-start>=5000000000ull &&
+           g3PaceTake(p,summary);
 }
 
 static inline bool g3PaceCopy(G3PaceObservation *p,uint64_t scene,uint64_t picture,
@@ -62,9 +81,7 @@ static inline bool g3PaceCopy(G3PaceObservation *p,uint64_t scene,uint64_t pictu
     }
     p->pictures[picture%G3PaceSources]=(G3PacePicture){picture,source};
     if (++p->window.copies!=G3PaceWindow) return false;
-    *summary=p->window;
-    p->window=(G3PaceWindowStats){0};
-    return true;
+    return g3PaceTake(p,summary);
 }
 
 static inline void g3PacePresented(G3PaceObservation *p,uint64_t scene,uint64_t picture,double when) {
@@ -78,7 +95,15 @@ static inline void g3PacePresented(G3PaceObservation *p,uint64_t scene,uint64_t 
     if (when>p->window.last) p->window.last=when;
     ++p->window.confirmed;
     const G3PacePicture item=p->pictures[picture%G3PaceSources];
-    if (!item.source || item.picture!=picture || p->render-item.source>=G3PaceSources) {
+    if (!picture || item.picture!=picture) {
+        ++p->window.unknownPicture;
+        ++p->window.unknownSource;
+        return;
+    }
+    uint64_t *shown=&p->shownPictures[picture%G3PaceSources];
+    if (*shown==picture) ++p->window.repeatPicture;
+    else { *shown=picture; ++p->window.newPicture; }
+    if (!item.source || p->render-item.source>=G3PaceSources) {
         ++p->window.unknownSource;
         return;
     }

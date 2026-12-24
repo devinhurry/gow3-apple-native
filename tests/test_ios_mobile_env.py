@@ -24,8 +24,9 @@ class MobileEnv(unittest.TestCase):
             opt = doc / "env.txt"
             base = {k: v for k, v in os.environ.items() if not k.startswith("G3_") and k not in ("DM_NVN_ENC_THREAD", "GOW3_NO_MSAA")}
 
-            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", pso_archive=0, pso_manifest=0, readback_probe=0, color=1, single=0, **overrides):
-                result = subprocess.run([fixture, doc], env=base | overrides, capture_output=True,
+            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", pso_archive=0, pso_manifest=0, readback_probe=0, color=1, single=0, choice=None, **overrides):
+                args = [fixture, doc] + ([] if choice is None else [str(choice)])
+                result = subprocess.run(args, env=base | overrides, capture_output=True,
                                         text=True, timeout=3, check=True)
                 self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot} texture_storage={texture_storage} pso_archive={pso_archive} pso_manifest={pso_manifest} readback_probe={readback_probe} color={color} single={single}")
                 log = (doc / "log.txt").read_text()
@@ -78,6 +79,14 @@ class MobileEnv(unittest.TestCase):
                 G3_METAL_STATS="0", G3_STRICT_WAITS="0")
             run("source=2 stats=1 waits=1 barriers=1 trace=0 arbitrary=0", "launch environment",
                 G3_METAL_STATS="1")
+            opt.write_text("G3_METAL_STATS=1\nG3_STRICT_WAITS=1\n")
+            run("source=1 stats=0 waits=1 barriers=0 trace=0 arbitrary=0", choice=0)
+            run("source=2 stats=0 waits=1 barriers=0 trace=0 arbitrary=0", choice=0, G3_METAL_STATS="1")
+            opt.write_text("G3_METAL_STATS=0\nG3_STRICT_WAITS=1\n")
+            original = opt.read_bytes()
+            run("source=0 stats=1 waits=1 barriers=0 trace=0 arbitrary=0", "graphics settings", choice=1,
+                G3_METAL_STATS="0")
+            self.assertEqual(opt.read_bytes(), original)
             opt.write_bytes(b"G3_METAL_STATS=1\n" + b"#" * 4079)  # exactly 4096 bytes
             self.assertEqual(opt.stat().st_size, 4096)
             run("source=1 stats=1 waits=0 barriers=0 trace=0 arbitrary=0", "Documents/env.txt")

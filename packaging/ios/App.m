@@ -20,6 +20,10 @@
 #include "MobileGameAlert.h"
 #include "RenderDiagnostic.h"
 #import "MobileEnv.h"
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+#import "MobilePerformanceSettings.h"
+static G3EnvSource g3LaunchStatsSource;
+#endif
 #include "MobilePlayDefaults.h"
 #import "ErrorPanel.h"
 #include "NxTiming.h"
@@ -316,6 +320,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         [groups insertObject:[UIMenu menuWithTitle:@"内部渲染分辨率（含游戏内 UI）" children:choices] atIndex:1];
     }
 #endif
+    UIAction *performance=g3PerformanceDiagnosticsAction(NSUserDefaults.standardUserDefaults,^{
+        [weakSelf refreshGraphicsMenu];
+    });
+    [groups addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+                                   children:@[performance]]];
     _graphicsButton.menu=[UIMenu menuWithChildren:groups];
 }
 - (void)startPlay {
@@ -621,7 +630,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
     if(_playButton && !_playRequested) {
         _status.text=@"可以开始游戏";
-        _info.text=@"帧率设置将在启动时生效。";
+        _info.text=@"图形设置与性能诊断将在开始游戏时生效。";
         [self.view setNeedsLayout];
         return;
     }
@@ -635,6 +644,13 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _screen.selectedInternalHeight=_playButton ? [self mobileInternalHeight] : 720;
 #endif
     g3_mobile_log("preplay-graphics presentation-cap=%u drawable-width=%u",cap,_playOutputWidth);
+    const int diagnostics=_playButton ? g3PerformanceDiagnosticsChoice(NSUserDefaults.standardUserDefaults) : -1;
+    const bool applied=g3_mobile_env_apply_performance_choice(diagnostics);
+    const bool enabled=g3_mobile_env_flag("G3_METAL_STATS");
+    g3_mobile_log("preplay-performance-diagnostics enabled=%d source=%s",
+                  enabled,!applied ? "settings-write-failed" : diagnostics>=0 ? "graphics-settings" :
+                  g3LaunchStatsSource==G3EnvFile ? "Documents/env.txt" :
+                  g3LaunchStatsSource==G3EnvLaunch ? "launch-environment" : "default");
 #endif
     [_issues beginAttempt];
     uint64_t attempt=g3PreparationBegin(&_preparationAttempt);
@@ -972,6 +988,9 @@ int main(int argc, char **argv) {
         BOOL directoryReady=docs && [NSFileManager.defaultManager createDirectoryAtURL:docs
                             withIntermediateDirectories:YES attributes:nil error:&directoryError];
         G3EnvSource statsSource=g3_mobile_env_load(directoryReady ? docs.fileSystemRepresentation : NULL);
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+        g3LaunchStatsSource=statsSource; // ordinary Play reports the effective setting at Start
+#endif
         if (directoryReady && g3_mobile_log_start(docs.fileSystemRepresentation)) {
             // Like nxnative, rotate and route the standard console before
             // UIKit, asset probing, starting the guest or creating Metal.
@@ -982,9 +1001,11 @@ int main(int argc, char **argv) {
             g3_mobile_log("launch app=%s version=%s build=%s platform=iOS console=%s",
                           NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "unknown",version.UTF8String ?: "unknown",
                           build.UTF8String ?: "unknown",consoleReady ? "host-stdio" : "structured-only");
+#if !defined(GOW3_IOS_PLAY) || defined(G3_IOS_FIRST_BATTLE)
             if (statsSource!=G3EnvNone)
                 g3_mobile_log("Metal 4 replay diagnostics enabled (%s)",
                               statsSource==G3EnvFile ? "Documents/env.txt" : "launch environment");
+#endif
         }
         else NSLog(@"GOW3: could not open Documents/log.txt (directory status %ld)",(long)directoryError.code);
 #ifdef GOW3_IOS_PLAY

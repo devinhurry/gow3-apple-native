@@ -199,6 +199,12 @@ python3.12 -B packaging/ios/sign_play.py --check-release "$OUT/iOS-Play/GOW3-CUS
 
 Keep the package, game-derived files, save data and provisioning profiles private.
 
+### iPhone 性能诊断（默认关闭）
+从「启动前图形设置」点选「性能诊断」，再开始游戏。勾选状态会记住，所有信息写入「文件 → 我的 iPhone → 战神 III → log.txt」，无需创建或编辑 `env.txt`。显式开启或关闭优先；以前没有改过菜单选项时，仍兼容 `G3_METAL_STATS` 的旧启动设置。排查结束可取消勾选，下次启动游戏生效。此项不改变分辨率、帧率上限、着色器、存档或游戏输入。
+
+- `preplay-performance-diagnostics` 确认本次生效，`GNM worker CPU ... worker wall ...` 分开报告线程 CPU 时间与经过时间。
+- `present-pacing` 在每 300 次完成的 VideoOut 拷贝，或约 5–6 秒内仍有呈现/拷贝反馈时，分别统计显示机会、上限延迟、真正的正呈现时间、重复环形缓冲画面、已确认或未知的来源。低运动菜单不必等 300 次。来源只计已确认提交的来宾绘制代次，不能当作像素变化或用翻页数代替实际显示确认。每段含前后台代次，回调可以跨越统计边界。
+
 ### 游戏内 FPS（Mac / iPhone）
 - Mac Metal 4 仍显示新绘制帧率与 VideoOut 尺寸，例如 `58.4 FPS · 1280×720`。按 **F** 隐藏或恢复；启动前可设 `G3_FPS_HUD=0`。无窗口与跑分模式不创建 HUD。
 - iPhone HUD 只显示 Metal 确认已上屏的实际 FPS，不显示渲染帧率或尺寸。普通输出和 30 帧上限都按真实呈现统计，没有足够确认时显示 `-- FPS`。30 上限只限屏幕输出，不限制游戏速度。游戏绘制和内部／输出尺寸仍可在原有诊断与启动设置查看。设置里的 HUD 开关及后台暂停行为不变。

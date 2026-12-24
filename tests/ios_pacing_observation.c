@@ -5,8 +5,9 @@
 int main(void) {
     G3PaceObservation p={0};
     G3PaceWindowStats w={0};
-    assert(g3PaceStableSource(1,1)==1);
-    assert(!g3PaceStableSource(0,2) && !g3PaceStableSource(1,2) && !g3PaceStableSource(1,0));
+    assert(g3PaceStableSource(2,2)==1);
+    assert(!g3PaceStableSource(0,2) && !g3PaceStableSource(2,4) &&
+           !g3PaceStableSource(2,0) && !g3PaceStableSource(3,3));
     assert(!g3PaceCopy(&p,1,41,7,&w));
     assert(!g3PaceCopy(&p,1,42,7,&w));
     assert(!g3PaceCopy(&p,1,43,8,&w));
@@ -41,5 +42,15 @@ int main(void) {
     g3PacePresented(&p,2,500,3); // ledger slot reused but stale ticket cannot alias
     g3PacePresented(&p,2,500+G3PaceSources,4);
     assert(p.window.unknownSource==1 && p.window.newSource==1);
-    puts("pacing observation: stable writer, exact picture, positive display, distinct source, bounded scenes OK");
+    assert(g3PaceTimedTake(&p,2,1000,5000001000ull,&w));
+    for (unsigned i=0;i<100;++i) {
+        g3PaceObserveEvent(&p,G3PaceOpportunity,2);
+        g3PacePresented(&p,2,500+G3PaceSources,5+i/30.);
+    }
+    assert(!g3PaceTimedTake(&p,1,1000,5000001000ull,&w)); // stale scene
+    assert(!g3PaceTimedTake(&p,2,1000,5000000999ull,&w));
+    assert(g3PaceTimedTake(&p,2,1000,5000001000ull,&w));
+    assert(w.copies==0 && w.confirmed==100 && w.repeatSource==100 && w.repeatPicture==100 && w.offered==100);
+    assert(!g3PaceTimedTake(&p,2,1000,5000001000ull,&w)); // no empty log burst
+    puts("pacing observation: exact picture and source, bounded scenes, low-motion window without new copies OK");
 }

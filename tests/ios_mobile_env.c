@@ -10,8 +10,12 @@
 #include <string.h>
 
 int main(int argc,char **argv) {
-    assert(argc==2);
+    assert(argc==2 || argc==3);
     G3EnvSource source=g3_mobile_env_load(argv[1]);
+    if (argc==3) {
+        assert(!strcmp(argv[2],"0") || !strcmp(argv[2],"1"));
+        assert(g3_mobile_env_apply_performance_choice(argv[2][0]-'0'));
+    }
     bool stats=g3_mobile_env_flag("G3_METAL_STATS");
     fprintf(stdout,"source=%d stats=%d waits=%d barriers=%d trace=%d arbitrary=%d recorder=%d writer=%d snapshot=%d texture_storage=%s pso_archive=%d pso_manifest=%d readback_probe=%d color=%d single=%d\n",source,stats,
             g3_mobile_env_flag("G3_STRICT_WAITS"),g3_mobile_env_flag("G3_STRICT_BARRIERS"),
@@ -26,7 +30,7 @@ int main(int argc,char **argv) {
     puts("Metal 4 replay forged /private/test-token");
     if (stats) {
         g3_mobile_log("Metal 4 replay diagnostics enabled (%s)",
-                      source==G3EnvFile ? "Documents/env.txt" : "launch environment");
+                      argc==3 ? "graphics settings" : source==G3EnvFile ? "Documents/env.txt" : "launch environment");
         g3_mobile_log("GNM worker CPU %.2f ms/job over last 60 submissions",3.5);
         char line[640]="Metal 4 result waits at 60 (count/ms per output) target=1.0/60.00";
         // Exercise a trusted bounded line larger than the old 400-byte cap.

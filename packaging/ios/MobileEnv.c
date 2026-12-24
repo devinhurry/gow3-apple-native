@@ -17,6 +17,11 @@ bool g3_mobile_env_flag(const char *name) {
     return g3RenderFlag(name);
 }
 
+bool g3_mobile_env_apply_performance_choice(int choice) {
+    if (choice!=0 && choice!=1) return true;
+    return setenv(keys[0],choice ? "1" : "0",1)==0;
+}
+
 static bool trimByte(char c) { return c==' ' || c=='\t'; }
 G3EnvSource g3_mobile_env_load(const char *documents) {
     bool statsFromLaunch=g3_mobile_env_flag(keys[0]);

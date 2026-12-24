@@ -8,7 +8,7 @@
 typedef struct {
     os_unfair_lock guard;
     G3PaceObservation samples;
-    uint64_t windowStart;
+    uint64_t windowStart, latestCopy;
     _Atomic(uint64_t) writeSerial, slotWriter[16];
 } G3ScreenPacing;
 #endif
@@ -257,7 +257,8 @@ typedef struct {
     _Atomic(bool) _hudPresentEnabled;
     os_unfair_lock _hudDisplayLock;
     // Allocate only when G3_METAL_STATS is enabled.
-    G3ScreenPacing *_pacing;
+    _Atomic(G3ScreenPacing *) _pacing;
+    dispatch_source_t _pacingTimer;
 #endif
     uint64_t _drawableRetryGeneration, _drawableWarningGeneration;
     unsigned _drawableRetries;
@@ -279,7 +280,8 @@ typedef struct {
 
 - (void)dealloc {
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-    free(_pacing);
+    if (_pacingTimer) dispatch_source_cancel(_pacingTimer);
+    free(atomic_load_explicit(&_pacing,memory_order_relaxed));
 #endif
     [_pipelineCache cancelSpeculation];
 #ifdef GOW3_IOS_PLAY
@@ -323,43 +325,88 @@ typedef struct {
     g3DisplayFPSRecord(&_hudDisplayFPS,ticket,time);
     os_unfair_lock_unlock(&_hudDisplayLock);
 }
+static BOOL g3PacingWindow(G3ScreenPacing *p,uint64_t scene) {
+    const uint64_t previous=p->samples.scene;
+    if (!g3PaceScene(&p->samples,scene)) return NO;
+    if (scene!=previous) p->latestCopy=0;
+    if (scene!=previous || !p->windowStart) p->windowStart=g3NxNow();
+    return YES;
+}
 - (void)pacingEvent:(G3PaceEvent)event scene:(uint64_t)scene {
-    os_unfair_lock_lock(&_pacing->guard);
-    g3PaceObserveEvent(&_pacing->samples,event,scene);
-    os_unfair_lock_unlock(&_pacing->guard);
+    G3ScreenPacing *p=atomic_load_explicit(&_pacing,memory_order_acquire);
+    os_unfair_lock_lock(&p->guard);
+    if (g3PacingWindow(p,scene)) g3PaceObserveEvent(&p->samples,event,scene);
+    os_unfair_lock_unlock(&p->guard);
 }
 - (void)pacingResetSlots:(unsigned)first count:(unsigned)count {
+    G3ScreenPacing *p=atomic_load_explicit(&_pacing,memory_order_acquire);
     for (unsigned i=first;i<first+count;++i)
-        atomic_store_explicit(&_pacing->slotWriter[i],0,memory_order_release);
+        atomic_store_explicit(&p->slotWriter[i],0,memory_order_release);
 }
 - (BOOL)pacingCopy:(uint64_t)picture scene:(uint64_t)scene source:(uint64_t)source
             summary:(G3PaceWindowStats *)summary span:(double *)span {
-    os_unfair_lock_lock(&_pacing->guard);
+    G3ScreenPacing *p=atomic_load_explicit(&_pacing,memory_order_acquire);
+    os_unfair_lock_lock(&p->guard);
     BOOL report=NO;
-    if (g3PaceScene(&_pacing->samples,scene)) {
-        // Use the existing monotonic clock only at the report boundaries.
-        if (!_pacing->samples.window.copies) _pacing->windowStart=g3NxNow();
-        report=g3PaceCopy(&_pacing->samples,scene,picture,source,summary);
-        if (report) *span=(g3NxNow()-_pacing->windowStart)/1e6;
+    if (g3PacingWindow(p,scene)) {
+        p->latestCopy=picture;
+        report=g3PaceCopy(&p->samples,scene,picture,source,summary);
+        if (report) {
+            *span=(g3NxNow()-p->windowStart)/1e6;
+            p->windowStart=0;
+        }
     }
-    os_unfair_lock_unlock(&_pacing->guard);
+    os_unfair_lock_unlock(&p->guard);
     return report;
 }
-static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,double span) {
+static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,double span,const char *reason) {
     const double rate=w.confirmed>1 && w.last>w.first ? (w.confirmed-1)/(w.last-w.first) : -1;
-    char line[768];
-    const int length=snprintf(line,sizeof(line),
-                  "present-pacing scene=%llu picture=%llu copy_span_ms=%.1f copied=%llu attributed_copies=%llu new_copied_sources=%llu "
+    g3_mobile_log("present-pacing scene=%llu picture=%llu window_ms=%.1f window=%s copied=%llu attributed_copies=%llu new_copied_sources=%llu "
                   "cap_deferrals=%llu opportunities=%llu nil_drawable=%llu submitted=%llu callbacks=%llu presented=%llu "
-                  "rate=%.1f invalid_time=%llu duplicate_time=%llu new_source=%llu repeat_source=%llu unknown_source=%llu",
-                  scene,picture,span,w.copies,w.attributedCopies,w.generated,w.cap,w.offered,w.unavailable,w.submits,w.callbacks,
-                  w.confirmed,rate,w.zeroTime,w.duplicateTime,w.newSource,w.repeatSource,w.unknownSource);
-    if (length>0 && (size_t)length<sizeof(line)) g3_mobile_log_summary(line);
+                  "rate=%.1f invalid_time=%llu duplicate_time=%llu new_picture=%llu repeat_picture=%llu unknown_picture=%llu "
+                  "new_source=%llu repeat_source=%llu unknown_source=%llu",
+                  scene,picture,span,reason,w.copies,w.attributedCopies,w.generated,w.cap,w.offered,w.unavailable,w.submits,w.callbacks,
+                  w.confirmed,rate,w.zeroTime,w.duplicateTime,w.newPicture,w.repeatPicture,w.unknownPicture,
+                  w.newSource,w.repeatSource,w.unknownSource);
 }
 - (void)pacingPresented:(double)shown picture:(uint64_t)picture scene:(uint64_t)scene {
-    os_unfair_lock_lock(&_pacing->guard);
-    g3PacePresented(&_pacing->samples,scene,picture,shown);
-    os_unfair_lock_unlock(&_pacing->guard);
+    G3ScreenPacing *p=atomic_load_explicit(&_pacing,memory_order_acquire);
+    os_unfair_lock_lock(&p->guard);
+    if (g3PacingWindow(p,scene)) g3PacePresented(&p->samples,scene,picture,shown);
+    os_unfair_lock_unlock(&p->guard);
+}
+- (void)pacingMenuWindow {
+    const G3MobileState state=g3_mobile_state();
+    if (!state.active) return;
+    G3ScreenPacing *p=atomic_load_explicit(&_pacing,memory_order_acquire);
+    const uint64_t now=g3NxNow();
+    G3PaceWindowStats summary;
+    uint64_t picture=0, elapsed=0;
+    os_unfair_lock_lock(&p->guard);
+    // Timer only drains observations from the active generation. A menu can
+    // present the same ring picture repeatedly; no new copy is required.
+    if (g3PaceTimedTake(&p->samples,state.generation,p->windowStart,now,&summary)) {
+        picture=p->latestCopy;
+        elapsed=now-p->windowStart;
+        p->windowStart=0;
+    }
+    os_unfair_lock_unlock(&p->guard);
+    if (elapsed) g3PacingReport(state.generation,picture,summary,elapsed/1e6,"time");
+}
+- (void)startPacingObservation {
+    G3ScreenPacing *p=calloc(1,sizeof(*p));
+    if (!p) { g3_mobile_log("present-pacing disabled reason=allocation"); return; }
+    p->guard=(os_unfair_lock)OS_UNFAIR_LOCK_INIT;
+    atomic_init(&p->writeSerial,0);
+    for (unsigned i=0;i<16;++i) atomic_init(&p->slotWriter[i],0);
+    atomic_store_explicit(&_pacing,p,memory_order_release);
+    _pacingTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,
+                                        dispatch_get_global_queue(QOS_CLASS_UTILITY,0));
+    if (!_pacingTimer) return;
+    __weak G3Screen *weakSelf=self;
+    dispatch_source_set_event_handler(_pacingTimer,^{ [weakSelf pacingMenuWindow]; });
+    dispatch_source_set_timer(_pacingTimer,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),NSEC_PER_SEC,NSEC_PER_SEC/10);
+    dispatch_activate(_pacingTimer);
 }
 - (G3HUDFrame)HUDFrame {
     double now=CACurrentMediaTime();
@@ -390,7 +437,7 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
         atomic_store(&_initializedVideoColor,0);
         [_displayRing resize:nil device:_device];
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-        if (_pacing && _displayRing) [self pacingResetSlots:0 count:16];
+        if (atomic_load_explicit(&_pacing,memory_order_acquire) && _displayRing) [self pacingResetSlots:0 count:16];
 #endif
         for (unsigned i=0; i<16; i++) _targets[i] = nil;
         return YES;
@@ -653,7 +700,11 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 
 - (G3FlipResult)scanout:(int)index deadline:(uint64_t)deadline error:(NSError **)error {
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-    const uint64_t pacingScene=_pacing && _displayRing ? g3_mobile_state().generation : 0;
+    G3ScreenPacing *pacing=atomic_load_explicit(&_pacing,memory_order_acquire);
+    const uint64_t pacingScene=pacing && _displayRing ? g3_mobile_state().generation : 0;
+    BOOL trackSource=pacingScene && index>=0 && index<16;
+    const uint64_t sourceBefore=trackSource ?
+        atomic_load_explicit(&pacing->slotWriter[index],memory_order_acquire) : 0;
 #endif
     id<MTLTexture> target = index >= 0 ? _targets[index] : nil;
 #if defined(G3_HOST_EOP_PROBE)
@@ -661,7 +712,12 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
                             _readingEop->writer.job%60==0) ? target : nil;
 #endif
 #if G3_TRACK_GUEST_EOP
-    if (_readingEop) target=_readingEop->image;
+    if (_readingEop) {
+        target=_readingEop->image;
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+        trackSource=NO; // snapshot has a different producer than the live target
+#endif
+    }
 #endif
     id<MTLTexture> output = _video;
     G3Picture *picture=_displayRing ? [_displayRing writeOn:_queue] : NULL;
@@ -761,9 +817,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     }
     [commands endCommandBuffer];
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-    const BOOL trackSource=pacingScene && source && index>=0 && index<16;
-    const uint64_t sourceBefore=trackSource ?
-        atomic_load_explicit(&_pacing->slotWriter[index],memory_order_acquire) : 0;
+    trackSource=trackSource && source && sourceBefore && !(sourceBefore&1);
 #endif
 #if defined(G3_HOST_EOP_PROBE)
     if (auditSet) {
@@ -774,7 +828,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,(id)exponent ?: output] error:error]) return G3_FLIP_FAILED;
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     const uint64_t sourceAfter=trackSource ?
-        atomic_load_explicit(&_pacing->slotWriter[index],memory_order_acquire) : 0;
+        atomic_load_explicit(&pacing->slotWriter[index],memory_order_acquire) : 0;
 #endif
 #if defined(G3_HOST_EOP_PROBE)
     if (auditSet) {
@@ -808,7 +862,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 #endif
     if (_displayRing) [_displayRing publishOn:_queue];
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-    if (pacingReport) g3PacingReport(pacingScene,upcoming,pacingWindow,pacingSpan);
+    if (pacingReport) g3PacingReport(pacingScene,upcoming,pacingWindow,pacingSpan,"copies");
 #endif
     [_replay profileFrame];
     void (^callback)(BOOL) = self.frameAvailable;
@@ -1777,17 +1831,23 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         G3Screen *screen = (__bridge G3Screen *)context;
         NSError *error = nil;
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-        const BOOL traceWriter=screen->_pacing && screen->_displayRing && slot<16;
-        // Zero marks a writer whose CPU-side encoding/ordered submission has
-        // not completed. A same-queue copy crossing one cannot be attributed.
-        if (traceWriter) atomic_store_explicit(&screen->_pacing->slotWriter[slot],0,memory_order_release);
+        G3ScreenPacing *pacing=atomic_load_explicit(&screen->_pacing,memory_order_acquire);
+        const BOOL traceWriter=pacing && screen->_displayRing && slot<16 &&
+            !draw->cs && !draw->depth_sync && (!draw->context || (draw->context[0x8e]&draw->context[0x8f]&15));
+        uint64_t writing=0;
+        if (traceWriter) {
+            writing=(atomic_fetch_add_explicit(&pacing->writeSerial,1,memory_order_relaxed)+1)<<1 | 1;
+            atomic_store_explicit(&pacing->slotWriter[slot],writing,memory_order_release);
+        }
 #endif
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-        if (traceWriter && ok) {
-            const uint64_t writer=atomic_fetch_add_explicit(&screen->_pacing->writeSerial,1,memory_order_relaxed)+1;
-            atomic_store_explicit(&screen->_pacing->slotWriter[slot],writer,memory_order_release);
-        }
+        // The non-indexed registered-color path submits before returning.
+        // Geometry can still be buffered; invalidate rather than infer it.
+        // Do not publish a writer that raced slot replacement.
+        if (writing && ok && !draw->context)
+            atomic_compare_exchange_strong_explicit(&pacing->slotWriter[slot],&writing,writing&~1ull,
+                                                    memory_order_release,memory_order_relaxed);
 #endif
         if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,1);
         if (!ok) {
@@ -2011,6 +2071,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
 
 - (instancetype)init {
     if ((self = [super init])) {
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+        atomic_init(&_pacing,NULL);
+#endif
         _device = MTLCreateSystemDefaultDevice();
         if ([_device supportsFamily:MTLGPUFamilyMetal4]) _queue = [_device newMTL4CommandQueue];
     }
@@ -2157,17 +2220,6 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _ps4ComputePair=g3RenderFlag("G3_PS4_COMPUTE_PAIR");
     if (_ps4ComputePair) puts("G3 PS4 compute pair enabled=1");
     _traceFetch=options.profile;
-#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-    if (_traceFetch && !_pacing) {
-        G3ScreenPacing *pacing=calloc(1,sizeof(*pacing));
-        if (pacing) {
-            pacing->guard=(os_unfair_lock)OS_UNFAIR_LOCK_INIT;
-            atomic_init(&pacing->writeSerial,0);
-            for (unsigned i=0;i<16;++i) atomic_init(&pacing->slotWriter[i],0);
-            _pacing=pacing;
-        }
-    }
-#endif
     _useUniformSnapshots=options.uniformSnapshots;
     const char *uniformSource=options.uniformRequested ? "request" : "device-budget";
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
@@ -2325,6 +2377,11 @@ static int dmaGuest(void *context,G3Dma transfer) {
     desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
     desc.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
     _pipeline = [compiler newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+    // Only successful game preparation publishes the observer. Retries before
+    // this point may change pre-play settings without exposing partial state.
+    if (_pipeline && _traceFetch && _displayRing && !_pacing) [self startPacingObservation];
+#endif
     return _pipeline != nil;
 }
 
