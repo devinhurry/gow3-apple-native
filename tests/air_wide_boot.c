@@ -36,10 +36,12 @@ int g3_audio_queued(G3Audio *s) {(void)s;return 0;}
 #if !G3_AIR_WIDE_FIRST_RECT
 _Thread_local bool g3PS4ComputeEncoderOpen;
 #endif
+#if !G3_AIR_WIDE_VIRTUAL_PAD
 void g3_pad_restore(void) {}
 uintptr_t runtime_pad_resolve(const char *n) {(void)n;return 0;}
 void runtime_pad_report(void) {}
 int runtime_pad_describe(void) {return 0;}
+#endif
 uintptr_t runtime_videodec_resolve(const char *n) {(void)n;return 0;}
 uintptr_t runtime_ajm_resolve(const char *n) {(void)n;return 0;}
 #if !G3_AIR_WIDE_FIRST_RECT

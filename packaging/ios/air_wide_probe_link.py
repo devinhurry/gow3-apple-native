@@ -15,7 +15,7 @@ def sha(p):
         while b:=f.read(1<<20):h.update(b)
     return h.hexdigest()
 
-def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None):
+def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtual_pad=False):
     profile=profile.resolve(); runtime=runtime.resolve();out=out.resolve()
     receipt=json.loads((profile/"receipt.json").read_text())
     width=receipt["width"]
@@ -37,6 +37,7 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None):
     if any(sha(p)!=compiled[p.name] for p in aot):
         raise ValueError("mismatched private AOT objects")
     if graphics and width!=1560:raise ValueError("offscreen renderer only supports the exact 1560 cohort")
+    if virtual_pad and not graphics:raise ValueError("virtual pad limited to the offscreen rectangle link")
     out.mkdir(mode=0o700)
     cc=compiler("macosx")
     header=REPO/"packaging/ios";cpu=toolchain/"Source/src/cpu"; z=toolchain/"ZydisSource"
@@ -46,12 +47,14 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None):
             '-DG3_NATIVE_NX_TIMING=1','-DG3_AIR_WIDE_REGISTRATION=1',f'-DG3_AIR_WIDE_WIDTH={width}',
             f'-DG3_AIR_WIDE_BOOT_PIN="{boot}"',f'-DG3_AIR_WIDE_PATCH_PIN="{patch}"']
     if graphics:defs.append("-DG3_AIR_WIDE_FIRST_RECT=1")
+    if virtual_pad:defs.append("-DG3_AIR_WIDE_VIRTUAL_PAD=1")
     def command(args):
         with (out/"commands.txt").open('a') as log:log.write(shlex.join(map(str,args))+'\n')
         subprocess.run(args,check=True)
     comp=[]
     sources=[header/'Bootstrap.c',header/'Submit.c',header/'RenderDiagnostic.c',REPO/'src/runtime_memory.c',REPO/'tests/air_wide_boot.c']
     if graphics:sources += [REPO/'src/runtime_audio.c',REPO/'tests/air_wide_no_device.c']
+    if virtual_pad:sources.append(REPO/"tests/air_wide_virtual_pad.c")
     for file in sources:
         obj=out/(file.name+'.o')
         command([*cc,'-std=gnu11','-O2',*defs,*('-I'+str(p) for p in includes),'-c',file,'-o',obj])
@@ -104,7 +107,7 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None):
     if any(sha(p)!=audited[p.name] for p in paths):raise ValueError("donor changed during link")
     result={"profile":width,"binary_sha256":sha(exe),"boot":boot,"patch":patch,
             "runtime_inputs":audited,"aot":compiled,
-            "game_run":False,"renderer_linked":bool(graphics)}
+            "game_run":False,"renderer_linked":bool(graphics),"virtual_pad":virtual_pad}
     (out/'link.json').write_text(json.dumps(result,indent=2)+'\n')
 
 if __name__=='__main__':
@@ -112,5 +115,6 @@ if __name__=='__main__':
     for k in ('profile','runtime','toolchain','touchnx','donor-source','out'):
         a.add_argument('--'+k,required=True,type=Path)
     a.add_argument("--graphics",type=Path)
+    a.add_argument("--virtual-pad",action="store_true")
     v=a.parse_args()
-    link(v.profile,v.runtime,v.toolchain,v.touchnx,v.donor_source.resolve(),v.out,v.graphics)
+    link(v.profile,v.runtime,v.toolchain,v.touchnx,v.donor_source.resolve(),v.out,v.graphics,v.virtual_pad)

@@ -49,7 +49,7 @@ def main():
         raise ValueError("stock library not authenticated by production pairing")
     with v.rom.open('rb') as f:
         m,offset,size,count=struct.unpack('<8sQQQ',f.read(32))
-        if m!=b'DMROMFS1' or count!=3892 or count*24>size or size>8<<20 or offset+size!=v.rom.stat().st_size:
+        if m!=b'DMROMFS1' or count!=3928 or count*24>size or size>8<<20 or offset+size!=v.rom.stat().st_size:
             raise ValueError('incorrect Air local image')
         f.seek(offset)
         if hashlib.sha256(f.read(size)).hexdigest()!=ROM_INDEX:raise ValueError("ROM index mismatch")
@@ -73,13 +73,16 @@ def main():
     lines=p.read_text(errors='replace').splitlines()
     expected="AIR_WIDE_SENTINEL before=1123200 after_zero=1123200 unchanged=0 other=0 queued=1 drained=1 load=1 store=1"
     end=next((s for s in lines if s.startswith("air-wide-final ")),None)
+    unsupported=next((s for s in lines if s.startswith("STOP: first unsupported PS4 import: ")),None)
+    api=next((s for s in lines if s.startswith("API: ")),None)
     observed=next((s for s in lines if re.fullmatch(r'AIR_WIDE_SENTINEL [a-z0-9_= ]+',s)),None)
     unchanged=before==ids()
     ok=status==0 and unchanged and lines.count(expected)==1 and end=="air-wide-final draws=1 flips=0 targets=3 result=Air wide one rectangle complete"
     result=dict(status=status,seconds=round(time.monotonic()-start,3),input_unchanged=unchanged,
                 width=1560,height=720,pitch=1664,draw_readback_accepted=ok,gameplay_validated=False,
                 executable=seal['binary_sha256'],graphics=gfxsha,stock_guest_library=GUEST,
-                sentinel=observed,terminal=end)
+                sentinel=observed,terminal=end,unsupported=unsupported,api=api,
+                virtual_pad=bool(seal.get("virtual_pad")))
     (v.out/'receipt.json').write_text(json.dumps(result,indent=2)+'\n')
     print(json.dumps(result))
     raise SystemExit(0 if ok else 5)
