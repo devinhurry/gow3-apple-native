@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Bootstrap.h"
+#include "PrePlayGraphics.h"
 #import "Volumes.h"
 #import "Screen.h"
 #import "PresentRingError.h"
@@ -129,6 +130,11 @@ static NSString *shaderFoundLabel(NSString *actual) {
     G3TouchPad *_pad;
     G3FPSHUD *_fpsHUD;
     UIButton *_editions;
+#if !defined(G3_IOS_FIRST_BATTLE)
+    UIButton *_playButton, *_graphicsButton;
+    BOOL _playRequested;
+    unsigned _playOutputWidth;
+#endif
     NSUInteger _imageProbeGeneration;
 #endif
 }
@@ -194,6 +200,26 @@ static NSString *shaderFoundLabel(NSString *actual) {
     [_editions setTitle:@"选用游戏镜像 ▾" forState:UIControlStateNormal];
     _editions.hidden = YES;
     [_stack insertArrangedSubview:_editions atIndex:4];
+#if !defined(G3_IOS_FIRST_BATTLE)
+    if(![_pins[@"preview"] boolValue]) {
+        _graphicsButton=[UIButton buttonWithType:UIButtonTypeSystem];
+        _graphicsButton.tintColor=gold();
+        _graphicsButton.showsMenuAsPrimaryAction=YES;
+        [self refreshGraphicsMenu];
+        _playButton=[UIButton buttonWithType:UIButtonTypeSystem];
+        UIButtonConfiguration *play=[button copy];
+        play.title=@"开始游戏";
+        _playButton.configuration=play;
+        _playButton.hidden=YES;
+        [_playButton addTarget:self action:@selector(startPlay) forControlEvents:UIControlEventTouchUpInside];
+        UIStackView *launchControls=[[UIStackView alloc] initWithArrangedSubviews:@[_graphicsButton,_playButton]];
+        launchControls.spacing=10;
+        launchControls.alignment=UIStackViewAlignmentCenter;
+        [_graphicsButton setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+        [launchControls.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
+        [_stack addArrangedSubview:launchControls];
+    }
+#endif
     _pad = [[G3TouchPad alloc] initWithFrame:CGRectZero];
     _pad.hidden = YES;
     [self.view addSubview:_pad];
@@ -210,6 +236,61 @@ static NSString *shaderFoundLabel(NSString *actual) {
 }
 
 #ifdef GOW3_IOS_PLAY
+#if !defined(G3_IOS_FIRST_BATTLE)
+- (unsigned)mobileFPSCap {
+    id raw=[NSUserDefaults.standardUserDefaults objectForKey:@"G3PrePlayFPSCap"];
+    return [raw isKindOfClass:NSNumber.class] && [raw isEqual:@30] ? g3PrePlayCap(30) : 0;
+}
+- (unsigned)mobileOutputWidth {
+    id raw=[NSUserDefaults.standardUserDefaults objectForKey:@"G3PrePlayOutputWidth"];
+    if(![raw isKindOfClass:NSNumber.class]) return 0;
+    if([raw isEqual:@960]) return 960;
+    return [raw isEqual:@1280] ? 1280 : 0;
+}
+- (void)refreshGraphicsMenu {
+    unsigned cap=[self mobileFPSCap];
+    unsigned output=[self mobileOutputWidth];
+    NSString *outputLabel=output ? [NSString stringWithFormat:@"%u×%u",output,g3PrePlayOutputHeight(output)] : @"自动输出";
+    NSString *title=[NSString stringWithFormat:@"%@ · %@",cap ? @"显示上限 30 FPS" : @"自动帧率",outputLabel];
+    [_graphicsButton setTitle:title forState:UIControlStateNormal];
+    _graphicsButton.accessibilityLabel=@"启动前图形设置";
+    _graphicsButton.accessibilityValue=title;
+    __weak G3Controller *weakSelf=self;
+    UIAction *autoRate=[UIAction actionWithTitle:@"自动（游戏默认）" image:nil identifier:nil
+       handler:^(__kindof UIAction *action) {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"G3PrePlayFPSCap"];
+        [weakSelf refreshGraphicsMenu];
+    }];
+    UIAction *limit=[UIAction actionWithTitle:@"上限 30 FPS" image:nil identifier:nil
+       handler:^(__kindof UIAction *action) {
+        [NSUserDefaults.standardUserDefaults setObject:@30 forKey:@"G3PrePlayFPSCap"];
+        [weakSelf refreshGraphicsMenu];
+    }];
+    autoRate.state=cap ? UIMenuElementStateOff : UIMenuElementStateOn;
+    limit.state=cap ? UIMenuElementStateOn : UIMenuElementStateOff;
+    NSMutableArray<UIAction *> *sizes=[NSMutableArray array];
+    for(NSNumber *value in @[@0,@1280,@960]) {
+        unsigned width=value.unsignedIntValue;
+        NSString *name=width ? [NSString stringWithFormat:@"%u×%u",width,g3PrePlayOutputHeight(width)] : @"自动（原有行为）";
+        UIAction *size=[UIAction actionWithTitle:name image:nil identifier:nil handler:^(__kindof UIAction *action){
+            if(width) [NSUserDefaults.standardUserDefaults setObject:value forKey:@"G3PrePlayOutputWidth"];
+            else [NSUserDefaults.standardUserDefaults removeObjectForKey:@"G3PrePlayOutputWidth"];
+            [weakSelf refreshGraphicsMenu];
+        }];
+        size.state=output==width ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [sizes addObject:size];
+    }
+    _graphicsButton.menu=[UIMenu menuWithChildren:@[
+        [UIMenu menuWithTitle:@"显示帧率上限" children:@[autoRate,limit]],
+        [UIMenu menuWithTitle:@"输出分辨率（不改变内部渲染）" children:sizes]
+    ]];
+}
+- (void)startPlay {
+    if(_busy) return;
+    _playRequested=YES;
+    [self check];
+}
+#endif
 - (void)syncFPSHUD {
     [_fpsHUD setVisible:_screen.showVideo && g3_mobile_state().active &&
                         [NSUserDefaults.standardUserDefaults boolForKey:@"ShowGameFPS"]];
@@ -241,6 +322,9 @@ static NSString *shaderFoundLabel(NSString *actual) {
         CGFloat top = bounds.size.height > bounds.size.width ?
             self.view.safeAreaInsets.top : (bounds.size.height-size*9)*0.5;
         _art.frame = CGRectMake((bounds.size.width-size*16)*0.5,top,size*16,size*9);
+#if !defined(G3_IOS_FIRST_BATTLE)
+        if(_playOutputWidth) _art.drawableSize=CGSizeMake(_playOutputWidth,g3PrePlayOutputHeight(_playOutputWidth));
+#endif
         _pad.frame = self.view.safeAreaLayoutGuide.layoutFrame;
         _fpsHUD.label.frame=CGRectIntegral([_pad performanceHUDFrameWithWidth:G3FPSHUDWidth height:G3FPSHUDHeight]);
         return;
@@ -277,6 +361,11 @@ static NSString *shaderFoundLabel(NSString *actual) {
 #ifdef GOW3_IOS_PLAY
     _stack.hidden = _screen.showVideo;
     _pad.hidden = !_screen.showVideo;
+#if !defined(G3_IOS_FIRST_BATTLE)
+    _art.autoResizeDrawable = !_screen.showVideo || !_playOutputWidth;
+    if(_screen.showVideo && _playOutputWidth)
+        _art.drawableSize=CGSizeMake(_playOutputWidth,g3PrePlayOutputHeight(_playOutputWidth));
+#endif
     [self syncFPSHUD];
     _art.layer.cornerRadius = _screen.showVideo ? 0 : 10;
     UIApplication.sharedApplication.idleTimerDisabled = _screen.showVideo && g3_mobile_state().active;
@@ -430,6 +519,10 @@ static NSString *shaderFoundLabel(NSString *actual) {
 #endif
     _cpu.text = @"ARM64　等待资源";
     _choose.hidden = NO;
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    _playButton.hidden=!(rom && shaders);
+    _graphicsButton.hidden=NO;
+#endif
     if (!rom || !shaders) {
         _status.text = @"载入本地资源";
 #ifdef GOW3_IOS_PLAY
@@ -442,6 +535,21 @@ static NSString *shaderFoundLabel(NSString *actual) {
         logStage(@"waiting", _info.text);
         return;
     }
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    if(_playButton && !_playRequested) {
+        _status.text=@"可以开始游戏";
+        _info.text=@"帧率设置将在启动时生效。";
+        [self.view setNeedsLayout];
+        return;
+    }
+    _playRequested=NO;
+    _playButton.hidden=YES;
+    _graphicsButton.hidden=YES;
+    const unsigned cap=_playButton ? [self mobileFPSCap] : 0;
+    _playOutputWidth=_playButton ? g3PrePlayOutput([self mobileOutputWidth]) : 0;
+    _screen.mobilePresentationFPSCap=cap;
+    g3_mobile_log("preplay-graphics presentation-cap=%u drawable-width=%u",cap,_playOutputWidth);
+#endif
     [_issues beginAttempt];
     _busy = YES;
 #ifdef GOW3_IOS_PLAY

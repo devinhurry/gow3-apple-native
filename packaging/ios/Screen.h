@@ -22,6 +22,7 @@
 #if TARGET_OS_IOS
 - (void)flushPipelineArchive;
 @property(nonatomic) BOOL mobilePlayUsesSharedCore;
+@property(nonatomic) unsigned mobilePresentationFPSCap;
 #endif
 @property(nonatomic) BOOL showVideo;
 // Use the same serial writer/copy queue and three-slot UI consumer ring.

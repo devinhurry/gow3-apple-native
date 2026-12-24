@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "MetalSubmit.h"
 #import "Screen.h"
+#include "PrePlayGraphics.h"
 #include "EopReceipt.h"
 #include "FirstBattleReplay.h"
 #include "BattleD2Variant.h"
@@ -243,6 +244,10 @@ typedef struct {
 #if TARGET_OS_IOS
     uint64_t _drawableRetryGeneration, _drawableWarningGeneration;
     unsigned _drawableRetries;
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    uint64_t _lastDrawablePresentation, _drawableCapGeneration;
+    BOOL _drawableCapScheduled;
+#endif
 #endif
     // Presentation callbacks may arrive on different threads.
     uint64_t _shownTotal, _notShownTotal, _shownWindow, _presentCallbacks;
@@ -2293,6 +2298,31 @@ static int dmaGuest(void *context,G3Dma transfer) {
     if (!scene.active) return;
 #endif
     if (view.drawableSize.height < 1 || view.drawableSize.width < 1) return;
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    BOOL capped=self.showVideo && g3PrePlayCap(self.mobilePresentationFPSCap);
+    if(capped && _drawableCapGeneration!=scene.generation) {
+        _drawableCapGeneration=scene.generation;
+        _lastDrawablePresentation=0;
+        _drawableCapScheduled=NO;
+    }
+    uint64_t now=capped ? g3NxNow() : 0;
+    uint64_t delay=capped ? g3PrePlayPresentDelay(_lastDrawablePresentation,now,self.mobilePresentationFPSCap) : 0;
+    if(delay) {
+        if(!_drawableCapScheduled) {
+            _drawableCapScheduled=YES;
+            __weak MTKView *weakView=view;
+            __weak G3Screen *weakScreen=self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)delay),dispatch_get_main_queue(), ^{
+                G3Screen *screen=weakScreen;
+                if(!screen || screen->_drawableCapGeneration!=scene.generation) return;
+                screen->_drawableCapScheduled=NO;
+                G3MobileState current=g3_mobile_state();
+                if(current.active && current.generation==scene.generation && screen.showVideo) requestDraw(weakView);
+            });
+        }
+        return;
+    }
+#endif
     id<CAMetalDrawable> drawable = view.currentDrawable;
     if (!drawable) {
 #if TARGET_OS_IOS
@@ -2318,6 +2348,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
     }
 #if TARGET_OS_IOS
     _drawableRetries=0;
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    if(capped) _lastDrawablePresentation=now;
+#endif
 #endif
     void (^done)(BOOL) = self.presented;
     self.presented = nil;
