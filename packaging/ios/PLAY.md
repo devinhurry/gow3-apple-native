@@ -155,6 +155,18 @@ GPU、首帧，以及筛选后的 ARM64、GNM、Metal 与 VideoOut 实际诊断�
 [日志格式和边界](../../docs/ios-device-log.md)。游戏存档仍在 App 私有的
 Application Support；日志目录不会公开存档。
 
+### Metal 4 手动对照（Mac / iPhone）
+
+两端都只认精确的 `0` / `1`，未设置或无效值保留默认。iPhone 可写入
+`Documents/env.txt` 后重启。正常画质和提交默认不变。
+
+- `G3_STRICT_BARRIERS=1` 在额外的客体边界结束渲染 pass；`0` 不增加等待。
+- `G3_COMMON_COLOR_LOAD=0` 切到两端同一旧版诊断：需保留的目标继续 Load，
+  否则清成洋红以标出没画到的像素。
+- `G3_MAC_WRITER_EXPERIMENT=0`（历史命名）让两端注册目标的全屏写入改为同步等待。
+- `GOW3_NO_MSAA=1` 仅手动将客体 2× 改为宿主 1×，会降低抗锯齿质量；
+  固定 2× 的首战诊断不接受这个覆盖。
+
 ### 启动像素校验（Mac / iPhone）
 
 两端启动阶段的 CPU 像素校验默认关闭；同样在启动环境或 iPhone 的 `Documents/env.txt`
