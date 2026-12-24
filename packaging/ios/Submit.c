@@ -5,6 +5,9 @@
 #include "EopReceipt.h"
 #if G3_AIR_WIDE_FIRST_RECT
 #include "AirWideRectangle.h"
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+#include "AirWideBoundary.h"
+#endif
 #include "TileLayout.h"
 extern uint64_t runtime_memory_metal_generation(void);
 #endif
@@ -85,6 +88,24 @@ static int read_buffer(const uint32_t *desc,unsigned stride,unsigned count,void 
     return 1;
 }
 
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+/* Published only after the exact stock draw has been drained successfully. */
+static atomic_bool airWideDrained;
+static atomic_flag airWideBoundaryClaimed=ATOMIC_FLAG_INIT;
+static const char *airWideReportBoundary(G3WideBoundary b) {
+    if(atomic_flag_test_and_set(&airWideBoundaryClaimed))return "Air wider boundary already owned";
+    fprintf(stderr,"AIR_WIDE_NEXT role=%u extent=%ux%u pitch=%u tiles=%u format=%x attrib=%x cmask=%x/%x "
+        "db=%x clear=%x dbinfo=%x dbsize=%x topology=%u vertices=%u instances=%u indexed=%u "
+        "color=%llx color2=%llx depth_r=%llx stencil_r=%llx depth_w=%llx stencil_w=%llx "
+        "vs=%llx ps=%llx cs=%llx epoch=%llu admitted=0\n",
+        (unsigned)g3WideBoundaryRole(b),b.width,b.height,b.pitch,b.tiles,b.format,b.attrib,b.mask,b.mask2,
+        b.depth_control,b.clear,b.db_info,b.db_pitch_rows,b.primitive,b.vertices,b.instances,b.indexed,
+        b.color,b.color2,b.depth_read,b.stencil_read,b.depth_write,b.stencil_write,b.vs,b.ps,b.cs,
+        (unsigned long long)runtime_memory_metal_generation());
+    return "Air wide next typed boundary captured; no second dispatch";
+}
+#endif
+
 static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const uint32_t *next,uint32_t left) {
     const uint32_t *c=r->context, *s=r->sh;
     G3Draw d={.vs=program(s+0x48),.ps=program(s+8),.address=(uintptr_t)c[0x318]<<8,
@@ -102,6 +123,20 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
 #if G3_AIR_WIDE_FIRST_RECT
     d.format=c[0x31c];d.color_samples=1;
     unsigned pitch=((c[0x319]&2047u)+1)*8u,pixels=((c[0x31a]&0x3fffffu)+1)*64u;
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    if(atomic_load_explicit(&airWideDrained,memory_order_acquire)) {
+        const uint32_t *t=s+0x10;
+        return airWideReportBoundary((G3WideBoundary){
+            .width=d.width,.height=d.height,.pitch=pitch,.tiles=pixels,.format=d.format,.attrib=c[0x31d],
+            .mask=c[0x8e],.mask2=c[0x8f],.depth_control=c[0x200],.clear=c[0],.db_info=c[0x10],
+            .db_pitch_rows=c[0x16],.stencil_info=c[0x11],.primitive=r->uconfig[0x242],.vertices=vertices,
+            .instances=r->instances,.indexed=indices!=0,.scissor=c[0xc],.user_blend=c[0x1e0],
+            .texture_format=t[1]>>20,.texture_word=t[3],.texture_word8=t[8],.texture_word10=t[10],
+            .color=d.address,.color2=(uintptr_t)c[0x327]<<8,.depth_read=(uintptr_t)c[0x12]<<8,
+            .stencil_read=(uintptr_t)c[0x13]<<8,.depth_write=(uintptr_t)c[0x14]<<8,
+            .stencil_write=(uintptr_t)c[0x15]<<8,.vs=d.vs,.ps=d.ps});
+    }
+#endif
     unsigned rowBytes=0,tiledBytes=0;
     const uint64_t generation=runtime_memory_metal_generation();
     if (!g3AirRectGate(&d,vertices,r->instances,r->uconfig[0x242],indices!=0,c[0x8e],c[0x8f],
@@ -116,7 +151,13 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
     const uintptr_t addr=(uintptr_t)f[0]|((uintptr_t)(f[1]&0xfffu)<<32);
     if((f[1]>>16)!=16 || f[2]!=1 || !g3AirWideFragment(addr,d.color) ||
        runtime_memory_metal_generation()!=generation) return "Air wide exact fragment binding rejected";
-    return g3AirWideDrawOnce(&d,generation) ? "Air wide one rectangle complete" : "Air wide rectangle dispatch failed";
+    if(!g3AirWideDrawOnce(&d,generation))return "Air wide rectangle dispatch failed";
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    atomic_store_explicit(&airWideDrained,true,memory_order_release);
+    return NULL; /* the existing submission now owns a completed, real stock draw */
+#else
+    return "Air wide one rectangle complete";
+#endif
 #endif
     if (!c[0x8e] && !s[8] && c[0]==0x60 && vertices==3 && r->uconfig[0x242]==0x11) {
         // In-place DB decompress. The native depth attachment has no separate HTILE representation.
@@ -364,6 +405,11 @@ static const ComputeAdapter computeAdapters[]={
 
 static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
 #if G3_AIR_WIDE_FIRST_RECT
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    if(atomic_load_explicit(&airWideDrained,memory_order_acquire))
+        return airWideReportBoundary((G3WideBoundary){.cs=program(r->sh+0x20c),
+            .width=p[0],.height=p[1],.vertices=p[2]});
+#endif
     return "Air wide compute rejected before completion";
 #endif
     const uint32_t *s=r->sh;

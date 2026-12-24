@@ -37,3 +37,38 @@ intentional stop. This validates only the first native color-only rectangle,
 and says nothing about the subsequent depth, half-size or resolve path or
 playability. Receipt: `offscreen1560-virtual-pad-first/receipt.json` in the
 external local recovery work area.
+
+### Next boundary, offline only
+
+`--next-boundary` is a separate host: it accepts the same real first 1560
+rectangle only after the full ordered sentinel check; it then records one
+read-only candidate before the next draw/compute admission and returns a hard
+stop (no second draw, no flip). Direct compute program and group identity and
+draw color/color2, depth/stencil read and write bases, pitch/extent, raw
+controls, shader identities and current VM generation remain separate fields.
+The CPU classification fixture never makes a packet executable. A geometry
+match, equal guest addresses, a sample-count match, or the fact a kernel is
+known is not a valid writer lease. The only proven completed write in this
+host is slot 0 from the color-only rectangle. Before admitting any candidate
+depth, half-color, dual-color or resolve packet, pin its independently
+registered allocation (format, tile, samples and complete range), record the
+producer's completed GPU writer identity and interval, and verify the consumer
+reads that same current generation before later alias/release. A first sync,
+DMA or unsupported guest call can still stop before a candidate; it must not
+be bypassed. The 1440 host does not inherit 1560's shader or extent assertions.
+
+### Qualified opening route collection
+
+A separately compiled runtime with `G3_AIR_OPENING_ROUTE_TRACE=1`, also
+requiring `G3_AIR_OPENING_ROUTE_TRACE=exact-positive-local-reads` in the isolated
+host environment, logs only sanitized original /app0 EXEC/ENGLISH members and
+positive production read results (full package path, offset, count and exact
+logical length). Trace emission is bounded and an overflow voids the recipe.
+The ARM64 path-filter fixture and four route tests passed. To create an Air
+extension, first use a qualified checkpoint or genuinely reach the sea-horse
+dodge tutorial on the full locally owned image, preserve a separately verified
+scene anchor, and match the positive ambient read after that anchor.
+Only then run the local packer on the resulting manifest against the original
+compact base; all original member bytes must survive unchanged. No known Air
+checkpoint or qualifying route receipt was recovered and no new game image
+was produced.

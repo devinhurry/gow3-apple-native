@@ -30,7 +30,12 @@ int main(int argc,char **argv) {
         fprintf(stderr,"air-wide-final draws=%llu flips=%llu targets=%d result=%s\n",
                 (unsigned long long)r.draws,(unsigned long long)r.flips,r.buffers,r.error);
         fflush(NULL);
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+        const char *expected="Air wide next typed boundary captured; no second dispatch";
+#else
+        const char *expected="Air wide one rectangle complete";
+#endif
         _Exit(ok<0 && r.draws==1 && !r.flips && r.buffers==3 &&
-              !strcmp(r.error,"Air wide one rectangle complete") ? 0:5);
+              !strcmp(r.error,expected) ? 0:5);
     }
 }

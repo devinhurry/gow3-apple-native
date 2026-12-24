@@ -18,6 +18,10 @@ class Route(unittest.TestCase):
             with self.assertRaises(ValueError):
                 derive(trace,self.s,[],receipt)
 
+    def test_trace_overflow_rejected(self):
+        with self.assertRaises(ValueError):
+            derive(self.t+"\nDIAG ROMFS route trace overflow",self.s,[],self.r)
+
     def test_ambiguous_basename_rejected(self):
         other=HORSE.replace("/WAD/PS4_LE/","/OTHER/")
         trace="DIAG ROMFS lookup /"+other+": found\n"+self.t

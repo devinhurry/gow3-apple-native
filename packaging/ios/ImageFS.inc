@@ -3,6 +3,18 @@
  * the whole guest session. Save files use ordinary sandbox descriptors. */
 #include "Blocks.h"
 #include "FirstBattleReplay.h"
+#if G3_AIR_OPENING_ROUTE_TRACE
+#include "AirOpeningRouteTrace.h"
+static unsigned g3AirRouteLines;
+static int g3AirRouteEnabled;
+static int g3AirRouteAdmit(void) {
+    if(!g3AirRouteEnabled)return 0;
+    if(g3AirRouteLines<16384){++g3AirRouteLines;return 1;}
+    if(g3AirRouteLines++==16384)fputs("DIAG ROMFS route trace overflow\n",stderr);
+    g3AirRouteEnabled=0;
+    return 0;
+}
+#endif
 static romfs_img *rom;
 static G3Blocks *romBlocks;
 
@@ -22,6 +34,10 @@ int runtime_file_attach_romfs(const char *path) {
     }
     image->root=(uint64_t)root;
     rom=image;
+#if G3_AIR_OPENING_ROUTE_TRACE
+    const char *trace=getenv("G3_AIR_OPENING_ROUTE_TRACE");
+    g3AirRouteEnabled=trace && !strcmp(trace,"exact-positive-local-reads");
+#endif
     return 0;
 }
 static const img_ent *image_lookup(const char *guest) {
@@ -69,6 +85,13 @@ static int image_open(const char *guest,int flags) {
     while (fd<MAX_FILES && files[fd].used) ++fd;
     if (fd==MAX_FILES) { pthread_mutex_unlock(&lock); free_listing(dir); return -EMFILE; }
     files[fd]=(File){.used=1,.host=-1,.entry=e,.dir=dir};
+#if G3_AIR_OPENING_ROUTE_TRACE
+    const char *member=e->type && g3AirRouteEnabled ? g3AirRouteMember(guest):NULL;
+    if(member && g3AirRouteAdmit()) {
+        snprintf(files[fd].path,sizeof(files[fd].path),"%s",member);
+        fprintf(stderr,"DIAG ROMFS lookup /%s: found\n",member);
+    }
+#endif
     ++opens;
     pthread_mutex_unlock(&lock);
 #ifdef G3_IOS_FIRST_BATTLE
@@ -94,6 +117,11 @@ static int64_t image_read(int fd,void *buffer,uint64_t size,int64_t offset,int a
             touch_for_write(buffer,size);
             n=G3BlocksRead(rom,romBlocks,e,buffer,size,(uint64_t)offset);
             if (n>=0) {
+#if G3_AIR_OPENING_ROUTE_TRACE
+                if(n>0 && f->path[0] && g3AirRouteAdmit())
+                    fprintf(stderr,"DIAG ROMFS read %s offset=%llu result=%llu logical=%llu\n",f->path,
+                            (unsigned long long)offset,(unsigned long long)n,(unsigned long long)length);
+#endif
                 if (advance) f->position+=(size_t)n;
                 __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED);
                 __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);

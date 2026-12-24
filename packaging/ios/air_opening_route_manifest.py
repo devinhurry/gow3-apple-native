@@ -17,6 +17,8 @@ def derive(trace,full,existing,receipt):
     if (receipt.get("seen_dodge_tutorial") is not True or receipt.get("stock_source_verified") is not True
         or not isinstance(receipt.get("sea_horse_anchor_line"),int)):
         raise ValueError("missing qualified genuine scene")
+    if "DIAG ROMFS route trace overflow" in trace.splitlines():
+        raise ValueError("route trace truncated; no packing allowed")
     opened={}
     stable={}
     for t,line in enumerate(trace.splitlines(),1):

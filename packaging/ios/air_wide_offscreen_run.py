@@ -24,6 +24,7 @@ def main():
     for field in ('link','profile','rom','graphics','pair','touchnx','out'):
         a.add_argument('--'+field,type=Path,required=True)
     a.add_argument('--authorize-one-real-offscreen-rectangle',action='store_true')
+    a.add_argument("--authorize-next-metadata-boundary",action="store_true")
     v=a.parse_args()
     if not v.authorize_one_real_offscreen_rectangle:raise ValueError("explicit lab authorization required")
     for k,p in vars(v).items():
@@ -32,6 +33,9 @@ def main():
     seal=json.loads((v.link/'link.json').read_text())
     if seal['profile']!=1560 or not seal['renderer_linked'] or sha(exe)!=seal['binary_sha256']:
         raise ValueError("not the sealed 1560 host")
+    boundary=bool(seal.get('next_boundary'))
+    if boundary!=v.authorize_next_metadata_boundary:
+        raise ValueError("bounded next metadata authorization and host variant must match")
     files=[v.profile/n for n in ("boot-linked.bin","patches.bin","content.bin")]
     if [sha(p) for p in files]!=[seal['boot'],seal['patch'],CONTENT]:
         raise ValueError("profile pin mismatch")
@@ -77,12 +81,15 @@ def main():
     api=next((s for s in lines if s.startswith("API: ")),None)
     observed=next((s for s in lines if re.fullmatch(r'AIR_WIDE_SENTINEL [a-z0-9_= ]+',s)),None)
     unchanged=before==ids()
-    ok=status==0 and unchanged and lines.count(expected)==1 and end=="air-wide-final draws=1 flips=0 targets=3 result=Air wide one rectangle complete"
+    typed=[s for s in lines if s.startswith("AIR_WIDE_NEXT ") and s.endswith(" admitted=0")]
+    tail="Air wide next typed boundary captured; no second dispatch" if boundary else "Air wide one rectangle complete"
+    ok=status==0 and unchanged and lines.count(expected)==1 and end==(
+        "air-wide-final draws=1 flips=0 targets=3 result="+tail) and len(typed)==int(boundary)
     result=dict(status=status,seconds=round(time.monotonic()-start,3),input_unchanged=unchanged,
                 width=1560,height=720,pitch=1664,draw_readback_accepted=ok,gameplay_validated=False,
                 executable=seal['binary_sha256'],graphics=gfxsha,stock_guest_library=GUEST,
                 sentinel=observed,terminal=end,unsupported=unsupported,api=api,
-                virtual_pad=bool(seal.get("virtual_pad")))
+                virtual_pad=bool(seal.get("virtual_pad")),metadata_boundary=typed)
     (v.out/'receipt.json').write_text(json.dumps(result,indent=2)+'\n')
     print(json.dumps(result))
     raise SystemExit(0 if ok else 5)
