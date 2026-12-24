@@ -616,10 +616,33 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     return address+length>=address && g3Read(address,out,length);
 }
 
+// Same validated stage as before. A persistent entry uses the full accepted
+// record identity, never a process-local token as the Metal export name.
+- (id<MTLLibrary>)registeredLiveLibrary:(G3LiveResult)live error:(NSError **)error {
+    if (!live.token || live.slot>=G3LiveCacheLimit) return nil;
+    G3LiveLibrarySlot *slot=_liveLibraries+live.slot;
+    if (slot->token==live.token) return slot->library;
+    if (_pipelineCache.acceptsLiveVariants && live.record && live.recordSize) {
+        NSData *record=[NSData dataWithBytes:live.record length:live.recordSize];
+        NSString *entry=nil;
+        id<MTLLibrary> lib=[_pipelineCache liveVariantLibraryForRecord:record entryName:&entry];
+        if (lib && entry) {
+            slot->token=live.token;
+            slot->library=lib;
+            slot->psoEntry=entry;
+            slot->psoRecord=record;
+            slot->psoRecordAccepted=NO;
+            slot->psoRestored=live.restoredFromDisk;
+            return lib;
+        }
+    }
+    return g3LiveLibrary(_compiler,_liveLibraries,live,error);
+}
+
 // Called on the serial GNM worker, before issuing the draw. Do not retain a
 // pointer to draw, its PM4 register windows or any descriptor table.
 - (id<MTLLibrary>)liveStage:(G3Stage *)stage vertex:(BOOL)vertex draw:(const G3Draw *)draw
-                      token:(uint32_t *)token error:(NSError **)error {
+                      token:(uint32_t *)token liveSlot:(G3LiveLibrarySlot **)slot error:(NSError **)error {
     if (!_liveShaders) {
         _liveShaders=g3LiveCreate();
     }
@@ -632,12 +655,13 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         g3_render_shader_failure(!vertex,program,"translation-failed",NULL);
         return nil;
     }
-    id<MTLLibrary> library=g3LiveLibrary(_compiler,_liveLibraries,live,error);
+    id<MTLLibrary> library=[self registeredLiveLibrary:live error:error];
     if (!library) {
         g3_render_shader_failure(!vertex,program,"metal-compile-failed",NULL);
         return nil;
     }
     *token=live.token;
+    *slot=_liveLibraries+live.slot;
     if (live.translated) NSLog(@"Metal 4 first use %s %016llx token=%u",vertex ? "VS" : "PS",
                                (unsigned long long)program,live.token);
     return library;
@@ -653,6 +677,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     const char **vsDetail=&vertexFailure,**fsDetail=&fragmentFailure;
     id<MTLLibrary> liveVS=nil,livePS=nil;
     uint32_t vsToken=0,psToken=0;
+    G3LiveLibrarySlot *vsLiveSlot=NULL,*psLiveSlot=NULL;
     BOOL vertexOK=vs && g3Layout(vs->recipe[0],draw->vs,draw->shader+0x4c,&vertex,vs->fetch[0],vsDetail);
     unsigned variantIndex=0;
     if (vertexOK && vertex.incompatible) {
@@ -674,7 +699,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     BOOL adjusted=vertexOK && vs->clip[variantIndex]!=nil;
 #ifdef GOW3_IOS_PLAY
     if (!vertexOK || (!adjusted && (symmetric || vp[2]>0 || vp[0]<0))) {
-        liveVS=[self liveStage:&vertex vertex:YES draw:draw token:&vsToken error:error];
+        liveVS=[self liveStage:&vertex vertex:YES draw:draw token:&vsToken liveSlot:&vsLiveSlot error:error];
         vertexOK=adjusted=liveVS!=nil;
     }
 #endif
@@ -687,10 +712,11 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         G3Stage candidate={0};
         if (g3LiveResolve(_liveShaders,G3LiveLookupOnly,false,draw->ps,draw->context,draw->shader,
                          g3LiveRead,NULL,&candidate,&hit,NULL,0)) {
-            livePS=g3LiveLibrary(_compiler,_liveLibraries,hit,NULL);
+            livePS=[self registeredLiveLibrary:hit error:NULL];
             if (livePS) {
                 fragment=candidate;
                 psToken=hit.token;
+                psLiveSlot=_liveLibraries+hit.slot;
             }
         }
     }
@@ -698,7 +724,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     BOOL fragmentOK=livePS || (vertexOK && fs && g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment,NULL,fsDetail));
 #ifdef GOW3_IOS_PLAY
     if (vertexOK && !fragmentOK) {
-        livePS=[self liveStage:&fragment vertex:NO draw:draw token:&psToken error:error];
+        livePS=[self liveStage:&fragment vertex:NO draw:draw token:&psToken liveSlot:&psLiveSlot error:error];
         fragmentOK=livePS!=nil;
     }
 #endif
@@ -1011,13 +1037,16 @@ retryPipeline:
             desc.layouts[g3VertexSlot(i)].stride=key.stride[i];
         }
         MTL4RenderPipelineDescriptor *state=[MTL4RenderPipelineDescriptor new];
-        NSString *raw=liveVS ? nil : vs->name[variantIndex], *ps=livePS ? @"g3_live" : fs->name[fragmentVariant];
+        NSString *const liveVertexEntry=vsLiveSlot ? vsLiveSlot->psoEntry : nil;
+        NSString *const liveFragmentEntry=psLiveSlot ? psLiveSlot->psoEntry : nil;
+        NSString *raw=liveVS ? nil : vs->name[variantIndex];
+        NSString *ps=livePS ? (liveFragmentEntry ?: @"g3_live") : fs->name[fragmentVariant];
         // supplement.py emits aliases exclusively for an exact guest export.
         // A same-named supplement must never shadow the alias destination.
         NSString *clip=liveVS ? nil : vs->clip[variantIndex];
         NSString *vsAlias=liveVS || clip ? nil : _variants[raw];
         NSString *psAlias=livePS || fragmentVariant ? nil : _variants[ps];
-        NSString *vertexProgram=liveVS ? @"g3_live" : (clip ?: vsAlias ?: raw);
+        NSString *vertexProgram=liveVS ? (liveVertexEntry ?: @"g3_live") : (clip ?: vsAlias ?: raw);
         id<MTLLibrary> vsBank=liveVS ?: (!vsAlias && [_supplementNames containsObject:vertexProgram] ? _supplement : _guest);
         id<MTLLibrary> psBank=livePS ?: (!psAlias && !fragmentVariant && [_supplementNames containsObject:ps] ? _supplement : _guest);
         state.vertexFunctionDescriptor=function(vsBank,vertexProgram);
@@ -1040,9 +1069,11 @@ retryPipeline:
 #if G3_NX_AGGREGATES
         uint64_t lookupStart=g3NxNow();
 #endif
-        // A live library is session-local and cannot appear in a persistent
-        // archive issued for the two immutable packaged banks.
-        pipeline=(liveVS || livePS) ? [_compiler newRenderPipelineStateWithDescriptor:state
+        // Untagged and immutable prebake fallbacks keep their old direct
+        // path. A runtime variant enters the shared archive only when its
+        // actual bound library was registered from an exact scoped record.
+        BOOL direct=(liveVS && !liveVertexEntry) || (livePS && !liveFragmentEntry);
+        pipeline=direct ? [_compiler newRenderPipelineStateWithDescriptor:state
             compilerTaskOptions:nil error:error] : [_pipelineCache pipelineForKey:name descriptor:state error:error];
 #if G3_NX_AGGREGATES
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
@@ -1086,7 +1117,7 @@ retryPipeline:
     if (!fragmentBound) {
 #ifdef GOW3_IOS_PLAY
         if (vertexBound && fragment.textureMismatch && !livePS) {
-            livePS=[self liveStage:&fragment vertex:NO draw:draw token:&psToken error:error];
+            livePS=[self liveStage:&fragment vertex:NO draw:draw token:&psToken liveSlot:&psLiveSlot error:error];
             if (livePS) {
                 fs->checkLiveFragment=YES;
                 fragmentVariant=0;
@@ -1196,6 +1227,17 @@ retryPipeline:
 #endif
     batch.draws++;
     if (feedback && ![self finishGeometry:G3Hazard error:error]) return g3DrawError(draw,__LINE__);
+#ifdef GOW3_IOS_PLAY
+    G3LiveLibrarySlot *used[]={vsLiveSlot,psLiveSlot};
+    for (unsigned i=0;i<2;i++) if (used[i] && used[i]->psoRecord && !used[i]->psoRecordAccepted) {
+        used[i]->psoRecordAccepted=YES;
+        [_pipelineCache rememberAcceptedLiveVariant:used[i]->psoRecord];
+        if (getenv("G3_LIVE_PSO_TRACE"))
+            g3RenderLog("live-variant-draw stage=%s program=%016llx entry=%s restored=%u archive_hit=%u",
+                        i ? "ps" : "vs",i ? draw->ps : draw->vs,used[i]->psoEntry.UTF8String,
+                        used[i]->psoRestored,[_pipelineCache liveArchiveProducedPipeline:pipeline]);
+    }
+#endif
     if (color && slot<16) {
         if (_commonColorLoad) atomic_fetch_or(&_initializedVideoColor,1u<<slot);
         _texturedSlots|=1u<<slot;

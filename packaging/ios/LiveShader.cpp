@@ -4,6 +4,7 @@
 // recompiler, SRT walker and specialization test. A serial GNM worker owns
 // this cache. Only the two draw stages use this adapter.
 #include "LiveShader.h"
+#include "LiveRecord.h"
 #include "PrebakeIndex.h"
 #include <gcn_recompiler.h>
 #include <spirv_msl.hpp>
@@ -23,7 +24,10 @@ void check(bool success, const char *message) {
     if (!success) throw std::runtime_error(message);
 }
 using Shader = std::unique_ptr<gcn_shader, decltype(&gcn_shader_destroy)>;
+using Record = std::shared_ptr<const std::vector<uint8_t>>;
 struct Translation {
+    Record record;
+    bool restoredFromDisk = false;
     uint64_t id;
     bool vertex;
     std::vector<uint32_t> code;
@@ -35,7 +39,8 @@ struct Translation {
     unsigned slot;
     G3LiveResult result(bool translated) {
         return {token, source.empty() ? nullptr : source.c_str(), translated,
-                library.empty() ? nullptr : library.data(), library.size(), this, id, slot};
+                library.empty() ? nullptr : library.data(), library.size(), this, id, slot,
+                record ? record->data() : nullptr, record ? record->size() : 0, restoredFromDisk};
     }
 };
 
@@ -201,6 +206,10 @@ struct G3LiveCache {
     std::vector<uint32_t> program;
     Scratch scratch[2]{};
     std::unique_ptr<G3PrebakeIndex> offline;
+    bool recordCaching = false;
+    struct Saved { Record bytes; G3LiveRecordView view; };
+    std::vector<Saved> saved;
+    size_t savedBytes = 0;
     uint32_t serial = 0;
     gcn_profile profile{};
     G3LiveCache() {
@@ -213,6 +222,48 @@ struct G3LiveCache {
 
 G3LiveCache *g3LiveCreate() try { return new G3LiveCache; } catch (...) { return nullptr; }
 void g3LiveDestroy(G3LiveCache *cache) { delete cache; }
+
+void g3LiveRecordCaching(G3LiveCache *cache,bool enabled) {
+    if (cache) cache->recordCaching=enabled;
+}
+
+bool g3LiveAddRecord(G3LiveCache *cache,const void *data,size_t size) try {
+    G3LiveRecordView view;
+    if (!cache || !g3ParseLiveRecord(data,size,&view)) return false;
+    unsigned same=0;
+    for (const auto &r : cache->saved) {
+        if (r.view.program!=view.program || r.view.vertex!=view.vertex) continue;
+        if (r.bytes->size()==size && !memcmp(r.bytes->data(),data,size)) return true;
+        ++same;
+    }
+    if (same>=32 || cache->saved.size()>=G3LiveCacheLimit ||
+        size>(32u<<20)-cache->savedBytes) return false;
+    const auto *p=static_cast<const uint8_t *>(data);
+    auto bytes=std::make_shared<std::vector<uint8_t>>(p,p+size);
+    if (!g3ParseLiveRecord(bytes->data(),size,&view)) return false;
+    cache->saved.push_back({bytes,view}); cache->savedBytes+=size;
+    return true;
+} catch (...) { return false; }
+
+static Record encodeRecord(const Translation &entry,const gcn_compile_desc &d) try {
+    if (entry.source.empty() || entry.source.size()>G3LiveRecordPartLimit) return {};
+    void *raw=nullptr; size_t n=0;
+    auto status=gcn_shader_serialize(entry.shader.get(),&raw,&n);
+    std::unique_ptr<void,decltype(&gcn_free)> blob(raw,gcn_free);
+    if (status!=GCN_OK || !raw || n<4 || n>G3LiveRecordPartLimit || memcmp(raw,"GCNS",4)) return {};
+    const size_t s=entry.source.size();
+    auto out=std::make_shared<std::vector<uint8_t>>(G3LiveRecordHeader+n+s+G3LiveRecordDigest);
+    uint8_t *p=out->data();
+    auto le32=[&](size_t off,uint32_t v) {
+        for (unsigned i=0;i<4;i++) p[off+i]=uint8_t(v>>(8*i));
+    };
+    memcpy(p,"G3LREC01",8); le32(8,uint32_t(entry.id)); le32(12,uint32_t(entry.id>>32));
+    le32(16,entry.vertex); le32(20,uint32_t(d.code_size)); le32(24,uint32_t(n)); le32(28,uint32_t(s));
+    CC_SHA256(d.code,(CC_LONG)d.code_size,p+32);
+    memcpy(p+G3LiveRecordHeader,raw,n); memcpy(p+G3LiveRecordHeader+n,entry.source.data(),s);
+    CC_SHA256(p,(CC_LONG)(out->size()-G3LiveRecordDigest),p+out->size()-G3LiveRecordDigest);
+    return out;
+} catch (...) { return {}; }
 
 bool g3LivePrebake(G3LiveCache *cache, int fd, uint64_t fileOffset, uint64_t size) try {
     if (!cache || cache->offline || !cache->entries.empty()) return false;
@@ -334,7 +385,34 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
     entry.vertex = vertex;
     entry.id = id;
     const bool baked = cache->offline && restore(*cache->offline, d, entry);
-    if (!baked) {
+    if (!baked && cache->recordCaching && !cache->saved.empty()) {
+        const auto hash=G3PrebakeIndex::digest(d.code,uint32_t(d.code_size));
+        for (const auto &r : cache->saved) {
+            const auto &v=r.view;
+            if (v.program!=id || v.vertex!=vertex || v.codeBytes!=d.code_size ||
+                memcmp(v.codeSHA,hash.data(),hash.size())) continue;
+            // A disk record is only a candidate: on any incompatibility try
+            // the next, then the original recompiler. No stale bindings.
+            try {
+                gcn_shader *raw=nullptr;
+                auto status=gcn_shader_deserialize(v.blob,v.blobBytes,d.code_addr,&raw,nullptr,0);
+                Shader candidate(raw,gcn_shader_destroy);
+                if (status!=GCN_OK || !raw) continue;
+                gcn_shader_info info{}; gcn_shader_get_info(raw,&info);
+                if (info.pgm_hash!=id || info.code_size!=d.code_size ||
+                    info.hw_stage!=d.hw_stage || info.sw_stage!=d.sw_stage ||
+                    !gcn_shader_is_compatible(raw,d.user_data,&rt,read,opaque)) continue;
+                checkSupported(info);
+                Translation trial{}; trial.vertex=vertex; trial.id=id; trial.info=info;
+                trial.shader=std::move(candidate); trial.source.assign(v.source,v.sourceBytes);
+                bind(trial);
+                trial.record=r.bytes; trial.restoredFromDisk=true;
+                entry=std::move(trial);
+                break;
+            } catch (const std::exception &) { continue; }
+        }
+    }
+    if (!baked && !entry.restoredFromDisk) {
         char log[1024]{};
         gcn_shader *raw = nullptr;
         auto status = gcn_compile(&d, &raw, log, sizeof(log));
@@ -344,8 +422,9 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
         gcn_shader_get_info(raw, &info);
         checkSupported(info);
         entry.source = metal(entry);
+        if (cache->recordCaching) entry.record=encodeRecord(entry,d);
     }
-    bind(entry);
+    if (!entry.restoredFromDisk) bind(entry);
     // Never recycle a token while a pipeline from this screen can still exist.
     check(cache->serial < 0x7fffffff, "live shader token exhausted");
     entry.token = ++cache->serial;
@@ -368,7 +447,7 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
         cache->byProgram.erase(pos);
         entries.erase(last);
     }
-    *result = entries.front().result(!baked);
+    *result = entries.front().result(!baked && !entries.front().restoredFromDisk);
     return true;
 } catch (const std::exception &e) {
     if (error && capacity) std::snprintf(error, capacity, "%s", e.what());

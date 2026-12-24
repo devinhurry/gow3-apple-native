@@ -26,6 +26,25 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
                     guestData:(NSData *)guestData
                supplementData:(nullable NSData *)supplementData;
 
+// Pass the actual verified paired image digest to admit already-validated
+// runtime variants into the same archive/TSV lifecycle.
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                         guest:(id<MTLLibrary>)guest supplement:(nullable id<MTLLibrary>)supplement
+                     guestData:(NSData *)guestData supplementData:(nullable NSData *)supplementData
+               liveImageDigest:(nullable NSData *)image;
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                         guest:(id<MTLLibrary>)guest supplement:(nullable id<MTLLibrary>)supplement
+                     guestData:(NSData *)guestData supplementData:(nullable NSData *)supplementData
+                        caches:(nullable NSURL *)caches documents:(nullable NSURL *)documents
+               liveImageDigest:(nullable NSData *)image;
+@property(nonatomic,readonly) BOOL acceptsLiveVariants;
+- (NSArray<NSData *> *)acceptedLiveVariantRecords;
+- (nullable id<MTLLibrary>)liveVariantLibraryForRecord:(NSData *)record
+                                            entryName:(NSString * _Nullable * _Nullable)entryName;
+// Call only after a validated pipeline and its resource bindings encoded a draw.
+- (void)rememberAcceptedLiveVariant:(NSData *)record;
+- (BOOL)liveArchiveProducedPipeline:(id<MTLRenderPipelineState>)pipeline;
+
 // For tests or a custom TSV cache location; nil disables disk persistence.
 - (instancetype)initWithDevice:(id<MTLDevice>)device
                      compiler:(id<MTL4Compiler>)compiler

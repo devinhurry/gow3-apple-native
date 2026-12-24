@@ -441,12 +441,14 @@ int main(int argc, const char **argv) {
               getenv("DM_NVN_PASS_SPLIT") ?: "upstream");
         if (interactive) {
             int result=runWindow(screen,pins,argv);
+            if (getenv("G3_LIVE_PSO_TRACE")) [screen waitForTestPipelineArchive];
             fflush(NULL);
             _Exit(result);
         }
         G3BootReport report={0};
         int code=gow3_ios_boot(argv[4],argv[1],argv[5],screen.display,&report);
         int ok=reportRun(code,report,pins);
+        if (getenv("G3_LIVE_PSO_TRACE")) [screen waitForTestPipelineArchive];
         fflush(NULL);
         _Exit(ok ? 0 : 5); // No teardown of live guest threads.
     }

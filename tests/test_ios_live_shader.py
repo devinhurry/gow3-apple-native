@@ -33,6 +33,8 @@ class LiveShader(unittest.TestCase):
                               for name in ("msl", "glsl", "core")),
                             "-framework", "Foundation", "-framework", "Metal", "-lz", "-o", binary],
                            check=True)
+            for phase in ("record-write", "record-read"):
+                subprocess.run([binary, phase, Path(tmp)/"variant"], check=True)
             run = subprocess.run([binary], text=True, capture_output=True)
             self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
             self.assertIn("fresh descriptors, view change", run.stdout)

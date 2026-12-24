@@ -15,6 +15,10 @@
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
 @property(nonatomic,readonly) G3HUDFrame HUDFrame;
 #endif
+#if TARGET_OS_OSX
+// Host acceptance only, after guest execution has stopped.
+- (void)waitForTestPipelineArchive;
+#endif
 #if TARGET_OS_IOS
 - (void)flushPipelineArchive;
 @property(nonatomic) BOOL mobilePlayUsesSharedCore;

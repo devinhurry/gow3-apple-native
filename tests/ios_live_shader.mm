@@ -3,6 +3,7 @@
 // WithFooter and SelfTest (interpolate param0, sample, export MRT0). No game data.
 #import <Foundation/Foundation.h>
 #include "LiveLibrary.h"
+#include "LiveRecord.h"
 #include <cassert>
 #include <cstring>
 #include <vector>
@@ -68,6 +69,53 @@ int main(int argc, char **argv) { @autoreleasepool {
     auto probe=[&](G3LiveResult *out) {
         return g3LiveResolve(cache,G3LiveLookupOnly,false,program,c,s,Memory::read,&mem,&stage,out,nullptr,0);
     };
+    // CPU resolver conformance only; Metal archive-hit receipts belong to the
+    // separate draw fixture. Two invocations never share process-local tokens.
+    if (argc==3 && (!strcmp(argv[1],"record-write") || !strcmp(argv[1],"record-read"))) {
+        const bool load=!strcmp(argv[1],"record-read");
+        g3LiveRecordCaching(cache,true);
+        auto io=[&](int number,std::vector<uint8_t> &bytes) {
+            const std::string name=std::string(argv[2])+std::to_string(number);
+            FILE *f=fopen(name.c_str(),load?"rb":"wb"); assert(f);
+            if (load) {
+                assert(!fseek(f,0,SEEK_END)); long n=ftell(f); assert(n>0 && n<2*1024*1024);
+                rewind(f); bytes.resize((size_t)n); assert(fread(bytes.data(),1,bytes.size(),f)==bytes.size());
+            } else assert(fwrite(bytes.data(),1,bytes.size(),f)==bytes.size());
+            assert(!fclose(f));
+        };
+        for (unsigned i=0;i<2;i++) {
+            tex[3]=i?0xd0000fac:0x90000fac; tex[4]=i?0x001fe001:0x001fe000;
+            std::vector<uint8_t> bytes;
+            if (load) {
+                io(i,bytes);
+                assert(!g3LiveAddRecord(cache,bytes.data(),bytes.size()-1));
+                bytes.back()^=1; assert(!g3LiveAddRecord(cache,bytes.data(),bytes.size())); bytes.back()^=1;
+                assert(g3LiveAddRecord(cache,bytes.data(),bytes.size()));
+                assert(g3LiveAddRecord(cache,bytes.data(),bytes.size()));
+            }
+            assert(!probe(&again) && resolve(&first) && first.translated==!load &&
+                   first.restoredFromDisk==load && first.source && first.record && first.recordSize);
+            assert(stage.images==1 && stage.descriptors[stage.imageAt[0]]==tex[0]);
+            G3LiveRecordView v; assert(g3ParseLiveRecord(first.record,first.recordSize,&v));
+            assert(!v.vertex && v.program==program && v.codeBytes==64 && v.sourceBytes==strlen(first.source));
+            if (!load) {
+                const auto *p=(const uint8_t *)first.record; bytes.assign(p,p+first.recordSize);
+                io(i,bytes);
+            }
+            assert(probe(&again) && !again.translated && again.token==first.token);
+            tex[0]+=0x1000;
+            assert(probe(&again) && stage.descriptors[stage.imageAt[0]]==tex[0]);
+        }
+        if (load) {
+            // New empty resolver, only the 2D specialization is available;
+            // same ID/code but currently bound array must genuinely translate.
+            g3LiveDestroy(cache); cache=g3LiveCreate(); assert(cache); g3LiveRecordCaching(cache,true);
+            std::vector<uint8_t> bytes; io(0,bytes); assert(g3LiveAddRecord(cache,bytes.data(),bytes.size()));
+            assert(resolve(&other) && other.translated && !other.restoredFromDisk);
+        }
+        printf("record %s: 2D/array real compatibility + fresh descriptors passed\n",argv[1]);
+        g3LiveDestroy(cache); return 0;
+    }
     // A separate fixture process generates its own GCN serialization; no game data.
     if (argc == 3 && !strcmp(argv[1], "prepare")) {
         assert(resolve(&first) && first.translated && first.source);

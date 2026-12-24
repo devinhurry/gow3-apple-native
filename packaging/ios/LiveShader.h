@@ -55,9 +55,14 @@ typedef struct {
     void *entry;
     uint64_t program;
     unsigned slot; // bounded by G3LiveCacheLimit, reused only on LRU eviction
+    const void *record; // borrowed; publish only after the corresponding draw is encoded
+    size_t recordSize;
+    bool restoredFromDisk;
 } G3LiveResult;
 
 G3LiveCache *g3LiveCreate(void);
+void g3LiveRecordCaching(G3LiveCache *,bool enabled);
+bool g3LiveAddRecord(G3LiveCache *,const void *,size_t);
 void g3LiveDestroy(G3LiveCache *);
 bool g3LivePrebake(G3LiveCache *, int fd, uint64_t fileOffset, uint64_t size);
 const char *g3LiveFallbackSource(G3LiveResult result);

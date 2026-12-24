@@ -251,6 +251,8 @@ typedef struct {
 
 #if TARGET_OS_IOS
 - (void)flushPipelineArchive { [self.pipelineCacheForFlush flushArchive]; }
+#elif TARGET_OS_OSX
+- (void)waitForTestPipelineArchive { [_pipelineCache waitUntilIdle]; }
 #endif
 
 - (void)dealloc {
@@ -2044,8 +2046,17 @@ static int dmaGuest(void *context,G3Dma transfer) {
     if (!_gamma) return NO;
 #endif
     _pipelineCache=[[G3MetalPipelines alloc] initWithDevice:_device compiler:_compiler
-        guest:_guest supplement:_supplement guestData:assets[@"library"] supplementData:supplementData];
+        guest:_guest supplement:_supplement guestData:assets[@"library"] supplementData:supplementData
+        liveImageDigest:assets[@"verifiedShaderSHA"]];
     if (!_pipelineCache) return NO;
+#ifdef GOW3_IOS_PLAY
+    if (_pipelineCache.acceptsLiveVariants) {
+        if (!_liveShaders) _liveShaders=g3LiveCreate();
+        g3LiveRecordCaching(_liveShaders,true);
+        for (NSData *record in _pipelineCache.acceptedLiveVariantRecords)
+            g3LiveAddRecord(_liveShaders,record.bytes,record.length);
+    }
+#endif
 #if TARGET_OS_IOS
     self.pipelineCacheForFlush=_pipelineCache;
 #endif

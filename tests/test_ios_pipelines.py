@@ -75,6 +75,61 @@ class MetalPipelineCache(unittest.TestCase):
 
 
     @unittest.skipUnless(platform.machine() == "arm64", "requires native Apple Silicon")
+    def test_macos_checked_live_pipeline_identity(self):
+        # One archive namespace throughout. A second process must restore the
+        # same exact PSO, not quietly compile through the normal Metal compiler.
+        with tempfile.TemporaryDirectory() as folder:
+            temp = Path(folder)
+            shader = temp / "fixture.metal"
+            shader.write_text(SHADER)
+            air, library = temp / "fixture.air", temp / "fixture.metallib"
+            self.run_command("xcrun", "-sdk", "macosx", "metal", "-std=metal4.0", "-c",
+                             str(shader), "-o", str(air))
+            self.run_command("xcrun", "-sdk", "macosx", "metallib", str(air), "-o", str(library))
+            app = temp / "checked-pipelines"
+            self.run_command("xcrun", "--sdk", "macosx", "clang", "-fobjc-arc", "-fblocks",
+                "-Wall", "-Wextra", "-Werror", "-arch", "arm64", "-mmacosx-version-min=26.0",
+                "-DGOW3_IOS_PLAY=1", "-I", str(HEADER_DIR), str(HARNESS), str(SOURCE), str(ARCHIVE),
+                "-framework", "Foundation", "-framework", "Metal", "-o", str(app))
+            env = {**os.environ, "G3_PSO_ARCHIVE": "1", "G3_PSO_MANIFEST": "0", "MTL_DEBUG_LAYER": "1"}
+            root = temp / "isolated"
+            def one(phase, variant):
+                outcome = subprocess.run(
+                    [str(app), str(library), str(root), "checked-" + phase, str(variant)],
+                    cwd=ROOT, capture_output=True, text=True, timeout=120, env=env)
+                if outcome.returncode == 77:
+                    self.skipTest("Metal 4 GPU unavailable")
+                self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+                return outcome.stdout
+
+            companion_dir = root / "Caches/GOW3Metal4/live-variants-v1"
+            cold0 = one("cold", 0)
+            self.assertIn("hit=0 compiled=1", cold0)
+            first_records = set(companion_dir.glob("*.g3v"))
+            self.assertEqual(len(first_records), 1)
+            # The same historical g3_live spelling cannot hit variant 0.
+            cold1 = one("cold", 1)
+            self.assertIn("hit=0 compiled=1", cold1)
+            self.assertNotEqual(cold0.rsplit("entry=", 1)[1].strip(), cold1.rsplit("entry=", 1)[1].strip())
+            self.assertEqual(len(list(companion_dir.glob("*.g3v"))), 2)
+            for i in range(2):
+                self.assertIn("hit=1 compiled=0", one("warm", i))
+                self.assertEqual((root / f"checked-cold-{i}.gpu").read_bytes(),
+                                 (root / f"checked-warm-{i}.gpu").read_bytes())
+            self.assertNotEqual((root / "checked-warm-0.gpu").read_bytes(),
+                                (root / "checked-warm-1.gpu").read_bytes())
+
+            # Invalidate record 0 by swapping in syntactically valid but wrong
+            # variant bytes. The independent 1 record remains usable.
+            first = next(iter(first_records))
+            second, = set(companion_dir.glob("*.g3v")) - first_records
+            first.write_bytes(second.read_bytes())
+            one("corrupt", 0)
+            self.assertEqual((root / "checked-warm-0.gpu").read_bytes(),
+                             (root / "checked-corrupt-0.gpu").read_bytes())
+            self.assertIn("hit=1 compiled=0", one("warm", 1))
+
+    @unittest.skipUnless(platform.machine() == "arm64", "requires native Apple Silicon")
     def test_macos_arm64_pipeline_cache(self):
         with tempfile.TemporaryDirectory() as folder:
             temp = Path(folder)

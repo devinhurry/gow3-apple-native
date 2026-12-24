@@ -11,6 +11,8 @@
 #import <sys/stat.h>
 #import <sys/file.h>
 #import <unistd.h>
+#import "LiveVariantFiles.h"
+#include "LiveRecord.h"
 
 // Descriptions, not game code or compiled binaries. Limit both the local file
 // and the number of records so a bad cache cannot cause unbounded startup work.
@@ -124,6 +126,13 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
     id<MTLLibrary> _guest, _supplement;
     NSSet<NSString *> *_guestNames, *_supplementNames;
     NSString *_identity;
+    NSString *_liveScope;
+    NSURL *_liveFolder;
+    NSDictionary<NSString *,NSData *> *_liveInputs;
+    NSMutableDictionary<NSString *,id<MTLLibrary>> *_liveBanks;
+    NSMapTable<id<MTLLibrary>,NSString *> *_liveNames;
+    NSMutableSet<NSString *> *_acceptedLiveWrites;
+    NSHashTable<id<MTLRenderPipelineState>> *_liveArchiveHits;
     NSURL *_manifestURL;
     G3MetalArchive *_archive;
     NSLock *_lock;
@@ -142,14 +151,29 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData {
     NSURL *caches=[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
-                       guestData:guestData supplementData:supplementData caches:caches documents:nil];
+                       guestData:guestData supplementData:supplementData caches:caches documents:nil liveImageDigest:nil];
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                         guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
+                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData
+               liveImageDigest:(NSData *)image {
+    NSURL *caches=[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
+                       guestData:guestData supplementData:supplementData caches:caches documents:nil liveImageDigest:image];
 }
 
 // Path injection for isolated host fixtures, not an environment/config knob.
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
                         guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData
-                       caches:(NSURL *)caches documents:(NSURL *)documents {
+                        caches:(NSURL *)caches documents:(NSURL *)documents {
+    return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
+                       guestData:guestData supplementData:supplementData caches:caches documents:documents liveImageDigest:nil];
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                         guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
+                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData
+                        caches:(NSURL *)caches documents:(NSURL *)documents liveImageDigest:(NSData *)image {
     NSURL *privateFolder=[caches URLByAppendingPathComponent:@"GOW3Metal4" isDirectory:YES];
     NSURL *cacheParent=nil, *trust=nil, *url=nil, *archive=nil;
     NSString *macBinaryABI=nil;
@@ -183,7 +207,8 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
     return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
                        guestData:guestData supplementData:supplementData manifestURL:url
                 archiveDirectory:archive trustedDirectory:trust macBinaryABI:macBinaryABI
-                  prewarmManifest:prewarm];
+                  prewarmManifest:prewarm liveImageDigest:image
+                  liveFolder:[privateFolder URLByAppendingPathComponent:@"live-variants-v1" isDirectory:YES]];
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
@@ -210,7 +235,7 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
              trustedDirectory:(NSURL *)trustedDirectory {
     return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement guestData:guestData
                   supplementData:supplementData manifestURL:manifestURL archiveDirectory:archiveDirectory
-                trustedDirectory:trustedDirectory macBinaryABI:nil prewarmManifest:YES];
+                trustedDirectory:trustedDirectory macBinaryABI:nil prewarmManifest:YES liveImageDigest:nil liveFolder:nil];
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
@@ -218,7 +243,8 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData
                   manifestURL:(NSURL *)manifestURL archiveDirectory:(NSURL *)archiveDirectory
              trustedDirectory:(NSURL *)trustedDirectory macBinaryABI:(NSString *)macBinaryABI
-                 prewarmManifest:(BOOL)prewarmManifest {
+                 prewarmManifest:(BOOL)prewarmManifest liveImageDigest:(NSData *)liveImageDigest
+                        liveFolder:(NSURL *)liveFolder {
     if (!(self = [super init])) return nil;
     _visible=trustedDirectory!=nil;
     _prewarmManifest=prewarmManifest;
@@ -248,6 +274,26 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
         _archive=[[G3MetalArchive alloc] initWithDevice:device root:archiveDirectory identity:archiveIdentity
                                      trustedDirectory:trustedDirectory privateMacScope:macBinaryABI!=nil];
     }
+    if (_archive && [liveImageDigest isKindOfClass:NSData.class] && liveImageDigest.length==32 && liveFolder.isFileURL) {
+        char driver[128]={0}; size_t bytes=sizeof(driver);
+        if (!sysctlbyname("kern.osversion",driver,&bytes,NULL,0) && bytes>=2 && bytes<=sizeof(driver) && !driver[bytes-1]) {
+#if TARGET_OS_IOS
+            const unsigned sdk=__IPHONE_OS_VERSION_MAX_ALLOWED;
+#else
+            const unsigned sdk=__MAC_OS_X_VERSION_MAX_ALLOWED;
+#endif
+            NSString *abi=[NSString stringWithFormat:@"Metal4-precise-safe-v1/%u/%u/%s",
+                sdk,(unsigned)__apple_build_version__,driver];
+            _liveScope=g3Digest(@[g3Text(@"G3-GNM-validated-live-v1"),g3Text(_identity),g3Text(abi),liveImageDigest]);
+            _liveFolder=liveFolder;
+            _liveBanks=[NSMutableDictionary dictionary];
+            _liveNames=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality|NSPointerFunctionsWeakMemory
+                                            valueOptions:NSPointerFunctionsStrongMemory];
+            _acceptedLiveWrites=[NSMutableSet set];
+            _liveArchiveHits=[NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality];
+            _liveInputs=[self readLiveVariants];
+        }
+    }
     _lock = [NSLock new];
     _entries = [NSMutableDictionary dictionary];
     _liveOrder = [NSMutableArray array];
@@ -262,15 +308,90 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
     return self;
 }
 
+- (BOOL)acceptsLiveVariants { return _liveScope!=nil; }
+- (NSString *)liveName:(NSData *)record {
+    return [@"g3_live_" stringByAppendingString:g3Digest(@[g3Text(_liveScope),record])];
+}
+- (NSDictionary<NSString *,NSData *> *)readLiveVariants {
+    NSMutableDictionary *result=[NSMutableDictionary dictionary];
+    int fd=g3VariantFolder(_liveFolder,NO);
+    for (NSString *file in g3VariantNames(fd)) {
+        if (![file hasPrefix:_liveScope] || result.count>=G3LiveDiskRecords) continue;
+        NSData *record=g3VariantRead(fd,file);
+        G3LiveRecordView shape;
+        if (!g3ParseLiveRecord(record.bytes,record.length,&shape)) continue;
+        NSString *name=[self liveName:record];
+        if (![[name substringFromIndex:8] isEqual:[file substringWithRange:NSMakeRange(65,64)]]) continue;
+        result[name]=record;
+    }
+    if (fd>=0) close(fd);
+    return result;
+}
+- (NSArray<NSData *> *)acceptedLiveVariantRecords { return _liveInputs.allValues ?: @[]; }
+
+- (id<MTLLibrary>)liveVariantLibraryForRecord:(NSData *)record entryName:(NSString **)entryName {
+    G3LiveRecordView shape;
+    if (!_liveScope || record.length>G3LiveDiskFile || !g3ParseLiveRecord(record.bytes,record.length,&shape)) return nil;
+    NSString *name=[self liveName:record];
+    @synchronized(_liveBanks) {
+        id<MTLLibrary> lib=_liveBanks[name];
+        if (!lib && _liveBanks.count<G3LiveDiskRecords) {
+            NSString *source=[[NSString alloc] initWithBytes:shape.source length:shape.sourceBytes encoding:NSUTF8StringEncoding];
+            if (!source) return nil;
+            NSRegularExpression *entry=[NSRegularExpression regularExpressionWithPattern:@"\\bg3_live\\b" options:0 error:nil];
+            if ([entry numberOfMatchesInString:source options:0 range:NSMakeRange(0,source.length)]!=1) return nil;
+            MTL4LibraryDescriptor *d=[MTL4LibraryDescriptor new];
+            d.source=[entry stringByReplacingMatchesInString:source options:0 range:NSMakeRange(0,source.length) withTemplate:name];
+            MTLCompileOptions *o=[MTLCompileOptions new];
+            o.languageVersion=MTLLanguageVersion4_0;
+            o.mathMode=MTLMathModeSafe;
+            o.mathFloatingPointFunctions=MTLMathFloatingPointFunctionsPrecise;
+            d.options=o;
+            lib=[_compiler newLibraryWithDescriptor:d error:nil];
+            id<MTLFunction> fn=[lib newFunctionWithName:name];
+            if (!fn || fn.functionType!=(shape.vertex ? MTLFunctionTypeVertex : MTLFunctionTypeFragment)) return nil;
+            _liveBanks[name]=lib;
+            [_liveNames setObject:name forKey:lib];
+            if (getenv("G3_LIVE_PSO_TRACE")) {
+#if TARGET_OS_IOS
+                g3_mobile_log("live-library from-source entry=%s",name.UTF8String);
+#else
+                fprintf(stderr,"live-library from-source entry=%s\n",name.UTF8String);
+#endif
+            }
+        }
+        if (lib && entryName) *entryName=name;
+        return lib;
+    }
+}
+- (void)rememberAcceptedLiveVariant:(NSData *)record {
+    if (!_liveScope || !record.length) return;
+    NSString *name=[self liveName:record];
+    @synchronized(_liveBanks) {
+        if (!_liveBanks[name] || _liveInputs[name] || [_acceptedLiveWrites containsObject:name]) return;
+        [_acceptedLiveWrites addObject:name];
+    }
+    NSString *file=[NSString stringWithFormat:@"%@-%@.g3v",_liveScope,[name substringFromIndex:8]];
+    dispatch_async(_ioQueue,^{ @autoreleasepool {
+        g3VariantWrite(self->_liveFolder,file,record);
+    }});
+}
+- (BOOL)liveArchiveProducedPipeline:(id<MTLRenderPipelineState>)pipeline {
+    @synchronized(_liveArchiveHits) { return [_liveArchiveHits containsObject:pipeline]; }
+}
+
 // Function descriptors with constants or linked functions deliberately take
 // the direct path: Metal does not expose enough public data to serialize them.
 - (NSArray *)functionInfo:(MTL4FunctionDescriptor *)descriptor {
     if (![descriptor isKindOfClass:MTL4LibraryFunctionDescriptor.class]) return nil;
     MTL4LibraryFunctionDescriptor *f = (id)descriptor;
-    if (!g3String(f.name, 128, YES)) return nil;
+    if (!f.library || !g3String(f.name, 128, YES)) return nil;
     if (f.library == _guest && [_guestNames containsObject:f.name]) return @[@0, f.name];
     if (f.library == _supplement && [_supplementNames containsObject:f.name]) return @[@1, f.name];
-    return nil;
+    @synchronized(_liveBanks) {
+        NSString *name=[_liveNames objectForKey:f.library];
+        return name && [name isEqual:f.name] ? @[@2,name] : nil;
+    }
 }
 
 // A compact, deterministic description of all exposed render pipeline state in
@@ -309,9 +430,11 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
 }
 
 - (BOOL)validFunction:(id)value {
-    if (!g3Array(value, 2) || !g3Number(value[0], 1) || !g3String(value[1], 128, YES)) return NO;
-    return [value[0] unsignedIntegerValue] == 0 ? [_guestNames containsObject:value[1]] :
-                                                   [_supplementNames containsObject:value[1]];
+    if (!g3Array(value, 2) || !g3Number(value[0], 2) || !g3String(value[1], 128, YES)) return NO;
+    NSUInteger bank=[value[0] unsignedIntegerValue];
+    if (bank==0) return [_guestNames containsObject:value[1]];
+    if (bank==1) return [_supplementNames containsObject:value[1]];
+    @synchronized(_liveBanks) { return _liveInputs[value[1]] || _liveBanks[value[1]]; }
 }
 
 - (BOOL)validDescription:(id)value {
@@ -343,7 +466,9 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
 
 - (MTL4LibraryFunctionDescriptor *)makeFunction:(NSArray *)info {
     MTL4LibraryFunctionDescriptor *f = [MTL4LibraryFunctionDescriptor new];
-    f.library = [info[0] unsignedIntegerValue] ? _supplement : _guest;
+    NSUInteger bank=[info[0] unsignedIntegerValue];
+    f.library=bank==0 ? _guest : bank==1 ? _supplement :
+        [self liveVariantLibraryForRecord:_liveInputs[info[1]] entryName:NULL];
     f.name = info[1];
     return f;
 }
@@ -412,11 +537,12 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
          d.optimizeForPersistentKernel!=plain.optimizeForPersistentKernel)) return nil;
 #pragma clang diagnostic pop
     NSArray *f=[self functionInfo:d.computeFunctionDescriptor];
-    return f ? @[@"C",f] : nil;
+    return f && [f[0] unsignedIntegerValue]<2 ? @[@"C",f] : nil;
 }
 
 - (MTL4ComputePipelineDescriptor *)decodeCompute:(NSArray *)value {
-    if (!g3Array(value,2) || ![value[0] isEqual:@"C"] || ![self validFunction:value[1]]) return nil;
+    if (!g3Array(value,2) || ![value[0] isEqual:@"C"] || ![self validFunction:value[1]] ||
+        [value[1][0] unsignedIntegerValue]>=2) return nil;
     MTL4ComputePipelineDescriptor *d=[MTL4ComputePipelineDescriptor new];
     d.computeFunctionDescriptor=[self makeFunction:value[1]];
     return [[self encodeCompute:d] isEqual:value] ? d : nil;
@@ -652,8 +778,21 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     G3_PHASE_COUNT(GPPsoMiss,1);
     NSError *failure = nil;
     BOOL usable=!compute || validComputeKernel(snapshot,&failure);
+    const BOOL runtime=!compute && ([description[0][0] unsignedIntegerValue]==2 || [description[1][0] unsignedIntegerValue]==2);
     id result=usable ? (compute ? (id)[_archive compute:snapshot] : (id)[_archive render:snapshot]) : nil;
     if (result) G3_PHASE_COUNT(GPPsoArchiveHit,1);
+    if (result && runtime) {
+        @synchronized(_liveArchiveHits) { [_liveArchiveHits addObject:result]; }
+    }
+    if (runtime && getenv("G3_LIVE_PSO_TRACE")) {
+#if TARGET_OS_IOS
+        g3_mobile_log("live-pso decision=%s key=%s vs=%s ps=%s",result ? "archive-hit" : "compile",
+                      cacheKey.UTF8String,[description[0][1] UTF8String],[description[1][1] UTF8String]);
+#else
+        fprintf(stderr,"live-pso decision=%s key=%s vs=%s ps=%s\n",result ? "archive-hit" : "compile",
+                cacheKey.UTF8String,[description[0][1] UTF8String],[description[1][1] UTF8String]);
+#endif
+    }
     if (usable && !result) {
         G3ArchiveEpoch *epoch=[_archive beginCapture];
         result=compile(epoch.compiler ?: _compiler,snapshot,compute,&failure);

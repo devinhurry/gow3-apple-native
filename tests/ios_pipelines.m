@@ -7,13 +7,14 @@
 #import <fcntl.h>
 #import <unistd.h>
 #import "MetalPipelines.h"
+#include "LiveRecord.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
 #define WAIT(s, sec) (dispatch_semaphore_wait((s), dispatch_time(DISPATCH_TIME_NOW, (sec) * NSEC_PER_SEC)) == 0)
 
 @interface CountingCompiler : NSObject {
 @public
-    atomic_int count, computeCount;
+    atomic_int count, computeCount, libraryCount;
     BOOL blockFirst, fail;
     dispatch_semaphore_t started, releaseFirst;
     id<MTL4Compiler> realCompiler;
@@ -24,10 +25,16 @@
     if ((self = [super init])) {
         atomic_init(&count, 0);
         atomic_init(&computeCount, 0);
+        atomic_init(&libraryCount, 0);
         started = dispatch_semaphore_create(0);
         releaseFirst = dispatch_semaphore_create(0);
     }
     return self;
+}
+- (id<MTLDevice>)device { return realCompiler.device; }
+- (id<MTLLibrary>)newLibraryWithDescriptor:(MTL4LibraryDescriptor *)descriptor error:(NSError **)error {
+    atomic_fetch_add(&libraryCount,1);
+    return [realCompiler newLibraryWithDescriptor:descriptor error:error];
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)descriptor
                                                compilerTaskOptions:(MTL4CompilerTaskOptions *)options
@@ -107,8 +114,8 @@ static G3MetalPipelines *cache(id<MTLDevice> device, id compiler, id<MTLLibrary>
 
 // Exercise actual Metal 4 rendering and dispatch with the PSOs under test,
 // compare every pixel and compute output byte across separate processes.
-static int execute(id<MTLDevice> device,id<MTLRenderPipelineState> render,id<MTLComputePipelineState> kernel,
-                   NSURL *output) {
+static int executeExpected(id<MTLDevice> device,id<MTLRenderPipelineState> render,id<MTLComputePipelineState> kernel,
+                           NSURL *output,const uint8_t expected[4]) {
     enum { W=16,H=16,Row=256 };
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                            width:W height:H mipmapped:NO];
@@ -167,7 +174,6 @@ static int execute(id<MTLDevice> device,id<MTLRenderPipelineState> render,id<MTL
     [queue commit:buffers count:1 options:opt];
     CHECK(WAIT(finished,5) && !failure);
     NSMutableData *result=[NSMutableData data];
-    const uint8_t expected[]={153,102,51,255};
     for (unsigned y=0;y<H;++y) {
         const uint8_t *row=(const uint8_t *)pixels.contents+y*Row;
         for (unsigned x=0;x<W;++x) CHECK(memcmp(row+x*4,expected,4)==0);
@@ -176,6 +182,98 @@ static int execute(id<MTLDevice> device,id<MTLRenderPipelineState> render,id<MTL
     for (unsigned x=0;x<W;++x) CHECK(((const uint32_t *)computed.contents)[x]==x+7);
     [result appendBytes:computed.contents length:computed.length];
     CHECK([result writeToURL:output atomically:YES]);
+    return 0;
+}
+
+static int execute(id<MTLDevice> device,id<MTLRenderPipelineState> render,id<MTLComputePipelineState> kernel,
+                   NSURL *output) {
+    const uint8_t expected[]={153,102,51,255};
+    return executeExpected(device,render,kernel,output,expected);
+}
+
+@interface G3MetalPipelines (LiveVariantPathFixture)
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                         guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
+                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData
+                        caches:(NSURL *)caches documents:(NSURL *)documents liveImageDigest:(NSData *)digest;
+@end
+
+static void fixtureWriteLE32(uint8_t *p,uint32_t n) {
+    for (unsigned i=0;i<4;++i) p[i]=(uint8_t)(n>>(i*8));
+}
+
+static NSData *syntheticLiveRecord(NSString *source,unsigned variant) {
+    NSData *text=[source dataUsingEncoding:NSUTF8StringEncoding];
+    const uint8_t guestCode[]={0x12,0,0,0,0x34,0,0,0};
+    const uint8_t fixtureBlob[]={'G','C','N','S',(uint8_t)variant};
+    const size_t signedSize=G3LiveRecordHeader+sizeof fixtureBlob+text.length;
+    NSMutableData *result=[NSMutableData dataWithLength:signedSize+G3LiveRecordDigest];
+    uint8_t *b=result.mutableBytes;
+    memcpy(b,"G3LREC01",8);
+    fixtureWriteLE32(b+8,0x12345678); // same guest program, distinct specializations
+    fixtureWriteLE32(b+20,sizeof guestCode);
+    fixtureWriteLE32(b+24,sizeof fixtureBlob);
+    fixtureWriteLE32(b+28,(uint32_t)text.length);
+    CC_SHA256(guestCode,sizeof guestCode,b+32);
+    memcpy(b+G3LiveRecordHeader,fixtureBlob,sizeof fixtureBlob);
+    memcpy(b+G3LiveRecordHeader+sizeof fixtureBlob,text.bytes,text.length);
+    CC_SHA256(b,(CC_LONG)signedSize,b+signedSize);
+    G3LiveRecordView parsed;
+    return g3ParseLiveRecord(result.bytes,result.length,&parsed) ? [result copy] : nil;
+}
+
+// The fixture starts with two source variants that have the same legacy
+// entry name. Each process loads a fresh compiler and the same paired bank.
+static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<MTLLibrary> base,
+                            NSData *baseBytes,unsigned variant) {
+    BOOL warm=[phase isEqual:@"checked-warm"];
+    BOOL corrupt=[phase isEqual:@"checked-corrupt"];
+    CHECK(variant<2 && (warm || corrupt || [phase isEqual:@"checked-cold"]));
+    NSString *rgba=variant ? @"0,1,0,1" : @"1,0,0,1";
+    NSString *source=[NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "fragment float4 g3_live() { return float4(%@); }\n",rgba];
+    NSData *record=syntheticLiveRecord(source,variant);
+    CHECK(record);
+    CountingCompiler *direct=[CountingCompiler new];
+    direct->realCompiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
+    CHECK(direct->realCompiler);
+    direct->fail=warm;
+    const uint8_t imageDigest[32]={0xd1,0xe5};
+    G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:base
+        supplement:nil guestData:baseBytes supplementData:nil
+        caches:[root URLByAppendingPathComponent:@"Caches" isDirectory:YES] documents:nil
+        liveImageDigest:[NSData dataWithBytes:imageDigest length:sizeof imageDigest]];
+    CHECK(p);
+    [p waitUntilIdle];
+    NSArray<NSData *> *restored=[p acceptedLiveVariantRecords];
+    CHECK([restored containsObject:record]==warm);
+    NSString *name=nil;
+    id<MTLLibrary> live=[p liveVariantLibraryForRecord:record entryName:&name];
+    CHECK(live && name && ![name isEqual:@"g3_live"] && [live.functionNames containsObject:name]);
+    MTL4RenderPipelineDescriptor *d=makeDescriptor(base,16);
+    d.fragmentFunctionDescriptor=function(live,name);
+    // The same human-readable key deliberately cannot disambiguate variants.
+    // The actual function descriptor must keep archive identities distinct.
+    id<MTLRenderPipelineState> render=[p pipelineForKey:@"checked-live/g3_live" descriptor:d error:nil];
+    CHECK(render && render.reflection);
+    if (!corrupt) CHECK([p liveArchiveProducedPipeline:render]==warm);
+    MTL4ComputePipelineDescriptor *c=[MTL4ComputePipelineDescriptor new];
+    c.computeFunctionDescriptor=function(base,@"g3_test_compute");
+    id<MTLComputePipelineState> kernel=[direct->realCompiler newComputePipelineStateWithDescriptor:c
+        compilerTaskOptions:nil error:nil];
+    CHECK(kernel);
+    const uint8_t expected[]={0,variant ? 255 : 0,variant ? 0 : 255,255};
+    NSURL *out=[root URLByAppendingPathComponent:[NSString stringWithFormat:@"%@-%u.gpu",phase,variant]];
+    CHECK(!executeExpected(device,render,kernel,out,expected));
+    [p rememberAcceptedLiveVariant:record];
+    [p waitUntilIdle];
+    G3ArchiveCounts stats=p.archiveCounts;
+    CHECK(!atomic_load(&direct->count));
+    if (warm) CHECK(stats.renderHits==1 && !stats.compiled && !stats.saved);
+    else if (!corrupt) CHECK(!stats.renderHits && stats.compiled==1 && stats.saved==1);
+    printf("checked %s variant=%u hit=%llu compiled=%llu saved=%llu libraryBuilds=%d entry=%s\n",
+           phase.UTF8String,variant,(unsigned long long)stats.renderHits,(unsigned long long)stats.compiled,
+           (unsigned long long)stats.saved,atomic_load(&direct->libraryCount),name.UTF8String);
     return 0;
 }
 
@@ -287,7 +385,7 @@ static int archiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLi
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc != 3 && argc != 4) return 2;
+        if (argc != 3 && argc != 4 && argc != 5) return 2;
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
             fprintf(stderr, "Metal 4 device unavailable\n");
@@ -299,6 +397,12 @@ int main(int argc, const char *argv[]) {
         NSError *error = nil;
         id<MTLLibrary> library = [device newLibraryWithData:libData error:&error];
         CHECK(library != nil);
+        if (argc==5) {
+            NSString *phase=@(argv[3]);
+            if (![phase hasPrefix:@"checked-"] || (strcmp(argv[4],"0") && strcmp(argv[4],"1"))) return 2;
+            return checkedLiveRound(phase,[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES],
+                                    device,library,bytes,(unsigned)(argv[4][0]-'0'));
+        }
         if (argc==4) {
             NSString *mode=@(argv[3]);
             NSURL *root=[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES];
