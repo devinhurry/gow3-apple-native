@@ -701,8 +701,12 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     }
     [_preparation showPhase:title done:done total:total failed:failed];
 }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return g3SceneOrientations(self.viewIfLoaded.window.windowScene);
+}
+
 - (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation {
-    return g3PrefersLaunchLandscape(self.viewIfLoaded.window.windowScene)
+    return g3CompactPhoneScene(self.viewIfLoaded.window.windowScene)
         ? UIInterfaceOrientationLandscapeRight : [super preferredInterfaceOrientationForPresentation];
 }
 
@@ -937,41 +941,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 @interface G3Scene : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic,strong) UIWindow *window;
 @end
-@implementation G3Scene {
-    BOOL _didConsiderLaunchOrientation;
-    BOOL _launchLandscapePending;
-}
-
-- (void)releaseLaunchOrientationPreference {
-    if (!_launchLandscapePending) return;
-    _launchLandscapePending = NO;
-    UIWindowScene *scene = self.window.windowScene;
-    if (!scene) return;
-    [self.window.rootViewController setNeedsUpdateOfSupportedInterfaceOrientations];
-    [scene requestGeometryUpdateWithPreferences:
-        [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:g3NormalPhoneOrientations()]
-        errorHandler:^(NSError *error) {
-            g3_mobile_log("launch-orientation release-denied code=%ld",(long)error.code);
-        }];
-}
-
-- (void)preferInitialSceneLandscape {
-    if (_didConsiderLaunchOrientation) return;
-    _didConsiderLaunchOrientation = YES;
-    UIWindowScene *scene = self.window.windowScene;
-    if (!g3CanRequestLaunchLandscape(scene) || self.window.rootViewController.presentedViewController) return;
-    _launchLandscapePending = YES;
-    __weak typeof(self) weakSelf = self;
-    [scene requestGeometryUpdateWithPreferences:
-        [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape]
-        errorHandler:^(NSError *error) {
-            [weakSelf releaseLaunchOrientationPreference];
-            g3_mobile_log("launch-orientation landscape-denied code=%ld",(long)error.code);
-        }];
-    // Release even if UIKit does not deliver a change (e.g. system policy).
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,750*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
-        [weakSelf releaseLaunchOrientationPreference];
-    });
+@implementation G3Scene
+// iOS 27 asks the scene directly. The application delegate supplies the same
+// mask for earlier iOS and covered/modal presentations.
+- (UIInterfaceOrientationMask)supportedInterfaceOrientationsForWindowScene:(UIWindowScene *)scene {
+    return g3SceneOrientations(scene);
 }
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
@@ -1001,15 +975,10 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     [(G3Controller *)self.window.rootViewController setSceneActive:active];
 }
 - (void)windowScene:(UIWindowScene *)windowScene didUpdateEffectiveGeometry:(UIWindowSceneGeometry *)previous {
-    if (previous.interfaceOrientation!=windowScene.effectiveGeometry.interfaceOrientation) {
+    if (previous.interfaceOrientation!=windowScene.effectiveGeometry.interfaceOrientation)
         [(G3Controller *)self.window.rootViewController resetTouchControls];
-        if (_launchLandscapePending && UIInterfaceOrientationIsLandscape(windowScene.effectiveGeometry.interfaceOrientation)) {
-            __weak typeof(self) weakSelf = self;
-            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf releaseLaunchOrientationPreference]; });
-        }
-    }
 }
-- (void)sceneWillResignActive:(UIScene *)scene { [self releaseLaunchOrientationPreference]; [self updateActive:NO]; }
+- (void)sceneWillResignActive:(UIScene *)scene { [self updateActive:NO]; }
 - (void)sceneDidEnterBackground:(UIScene *)scene {
     [self updateActive:NO];
     g3AudioSessionBackground();
@@ -1019,11 +988,15 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     g3_mobile_log("scene-background archive-flush-return");
 }
 - (void)sceneWillEnterForeground:(UIScene *)scene { g3_mobile_log("scene-foreground-waiting-active"); }
-- (void)sceneDidBecomeActive:(UIScene *)scene { [self updateActive:YES]; [self preferInitialSceneLandscape]; }
+- (void)sceneDidBecomeActive:(UIScene *)scene { [self updateActive:YES]; }
 - (void)sceneDidDisconnect:(UIScene *)scene { [self updateActive:NO]; }
 @end
 @interface G3App : UIResponder <UIApplicationDelegate> @end
 @implementation G3App
+- (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow *)window {
+    (void)application;
+    return g3SceneOrientations(window.windowScene);
+}
 - (UISceneConfiguration *)application:(UIApplication *)app configurationForConnectingSceneSession:(UISceneSession *)session
                               options:(UISceneConnectionOptions *)options {
     UISceneConfiguration *config = [[UISceneConfiguration alloc] initWithName:@"Main" sessionRole:session.role];

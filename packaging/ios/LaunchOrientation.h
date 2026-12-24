@@ -1,23 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #import <UIKit/UIKit.h>
 
-// The normal Play mask is never narrowed. Only a new compact iPhone scene
-// receives a one-time geometry preference; modal, foreground and play
-// transitions keep the orientation the user already selected.
-static inline BOOL g3PrefersLaunchLandscape(UIWindowScene *scene) {
+// As in TouchNX, a regular × regular phone window remains adaptive.
+// A landscape phone commonly has regular width but compact height; checking
+// just width would wrongly make support for portrait depend on rotation.
+static inline BOOL g3CompactPhoneScene(UIWindowScene *scene) {
     UITraitCollection *traits = scene.traitCollection;
-    return traits.userInterfaceIdiom == UIUserInterfaceIdiomPhone &&
+    UIUserInterfaceIdiom idiom = traits.userInterfaceIdiom;
+    if (!scene || idiom == UIUserInterfaceIdiomUnspecified)
+        idiom = UIDevice.currentDevice.userInterfaceIdiom;
+    return idiom == UIUserInterfaceIdiomPhone &&
         !(traits.horizontalSizeClass == UIUserInterfaceSizeClassRegular &&
           traits.verticalSizeClass == UIUserInterfaceSizeClassRegular);
 }
 
-static inline UIInterfaceOrientationMask g3NormalPhoneOrientations(void) {
-    return UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskLandscape;
-}
-
-static inline BOOL g3CanRequestLaunchLandscape(UIWindowScene *scene) {
-    UIWindowSceneGeometry *geometry = scene.effectiveGeometry;
-    return geometry && g3PrefersLaunchLandscape(scene) &&
-        !geometry.isInterfaceOrientationLocked &&
-        !UIInterfaceOrientationIsLandscape(geometry.interfaceOrientation);
+static inline UIInterfaceOrientationMask g3SceneOrientations(UIWindowScene *scene) {
+    return g3CompactPhoneScene(scene) ? UIInterfaceOrientationMaskLandscape :
+        (UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskLandscape);
 }
