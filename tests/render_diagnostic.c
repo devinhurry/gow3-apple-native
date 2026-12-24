@@ -57,7 +57,7 @@ int main(void) {
     assert(g3_depth_attachment_check(true,true,true,false,true,true)==G3DepthAttachmentColorExtent);
     assert(g3_depth_attachment_check(true,true,true,false,false,true)==G3DepthAttachmentSampleCount);
     assert(g3_depth_attachment_check(true,true,true,false,false,false)==G3DepthAttachmentOK);
-    G3DepthAttachmentInfo mismatch={{960,540,2,260},{960,540,1,80},960,540,G3DepthOwnerValid,{960,540,1,260},G3DepthBasesDifferent,1,true,false};
+    G3DepthAttachmentInfo mismatch={{960,540,2,260},{960,540,1,80},960,540,G3DepthOwnerValid,{0},{960,540,1,260},G3DepthBasesDifferent,1,true,false};
     G3GnmStop packet={.site=G3_GNM_PACKET,.hasPacket=true,.opcode=0x27,.packetWord=150420};
     g3_render_depth_begin_job(3123);
     g3_render_depth_attachment_failure(G3DepthAttachmentSampleCount,0x16e114da5547ec23ULL,
@@ -131,5 +131,20 @@ int main(void) {
     assert(!strcmp(g3_depth_access_text(false,false),"disabled"));
     context[0x12]=context[0x14];
     assert(g3_liverpool_depth_receipt(context).bases==G3DepthBasesSame);
+    const unsigned writers[]={G3DirtyPosted,G3DirtyGlobalPosted,G3DirtyStore,G3DirtyCpu,
+        G3DirtyGlobalCpu,G3DirtyRun,G3DirtyMapping,G3DirtyFourBytes};
+    G3DepthOrigin prev={0};
+    for(unsigned i=0;i<sizeof(writers)/sizeof(*writers);++i) {
+        G3DepthOrigin freshlyRegistered={0};
+        g3_latch_origin(&freshlyRegistered,0,(G3DepthOrigin){i+1,7,13,writers[i],2});
+        assert(freshlyRegistered.writer==writers[i] && freshlyRegistered.order==i+1);
+        g3_latch_origin(&freshlyRegistered,5,(G3DepthOrigin){99,8,0,G3DirtyMapping,0});
+        assert(freshlyRegistered.writer==writers[i] && freshlyRegistered.order==i+1);
+        prev=freshlyRegistered;
+    }
+    assert(prev.writer==G3DirtyFourBytes);
+    assert(g3_origin_overlap(100,200,100,200)==1);
+    assert(g3_origin_overlap(100,200,196,200)==2);
+    assert(g3_origin_overlap(100,200,200,204)==0);
     return 0;
 }

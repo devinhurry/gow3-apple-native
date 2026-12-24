@@ -923,6 +923,9 @@ static void process(void *opaque) {
 #if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
             g3_mobile_log_gnm_stop(stop,err,replaySequence);
 #endif
+#if G3_DEPTH_REGISTRY_PROBE && !TARGET_OS_IOS
+            gow3_ios_post_packet_stop(err,replaySequence,stop);
+#endif
             fprintf(stderr,"GNM worker stopped: %s\n",err);
 #if TARGET_OS_IOS
             gow3_ios_post_packet_stop(err,replaySequence,stop);

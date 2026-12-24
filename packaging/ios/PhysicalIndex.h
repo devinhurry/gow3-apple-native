@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#if G3_DEPTH_REGISTRY_PROBE
+#include "DepthRegistryOrigin.h"
+#endif
 #include "third_party/nxnative/dm/gfx/nvn/nvn_hmap.h"
 
 // Private adapter for the allocation hooks used in nxnative's original
@@ -21,6 +24,9 @@ static inline void *g3RangeGrow(void *p,size_t n,const char *label) {
 enum { G3BufferRange=1, G3ImageRange, G3TargetRange, G3WritebackRange };
 typedef struct {
     uint64_t lo,hi,lastRead,lastWrite,version,visit,pendingLabel;
+#if G3_DEPTH_REGISTRY_PROBE
+    G3DepthOrigin firstDirty;
+#endif
     uintptr_t guest;
     unsigned kind;
 } G3Span;
