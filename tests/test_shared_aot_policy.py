@@ -10,6 +10,9 @@ class SharedAOTPolicy(unittest.TestCase):
     def test_defaults_preserve_validated_profiles(self):
         self.assertEqual(optimization("macosx", {}), ("3", "pre-unification-default"))
         self.assertEqual(optimization("iphoneos", {}), ("1", "pre-unification-default"))
+        self.assertEqual(optimization("iphoneos", {}, play=True), ("3", "native-play-default"))
+        self.assertEqual(optimization("macosx", {}, play=True), optimization("macosx", {}))
+        self.assertEqual(optimization("iphoneos", {"G3_AOT_OPT":"1"}, play=True), ("1", "G3_AOT_OPT"))
 
     def test_shared_override_has_priority_and_legacy_is_scoped(self):
         for sdk in ("macosx", "iphoneos"):

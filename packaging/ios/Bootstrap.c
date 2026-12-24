@@ -141,7 +141,7 @@ static ABI int32_t open_output(int32_t user,int32_t bus,int32_t index,const void
         eopVideoVerbose=eopTrace && !strcmp(eopTrace,"1");
 #endif
         dispatch_queue_attr_t attr=DISPATCH_QUEUE_SERIAL;
-#if defined(__APPLE__) && TARGET_OS_OSX
+#if defined(__APPLE__) && (TARGET_OS_OSX || (TARGET_OS_IOS && defined(GOW3_IOS_PLAY)))
         // Match the PS4 Native presentation thread without promoting
         // shader warm-up or work outside the frame path.
         const char *qos=getenv("PS4_GNM_CP_QOS");

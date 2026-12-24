@@ -13,6 +13,7 @@
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
 #import "MobileEnv.h"
+#include "NativePlayDefaults.h"
 #import "ErrorPanel.h"
 #include "NxTiming.h"
 #ifdef GOW3_IOS_PLAY
@@ -654,6 +655,12 @@ int main(int argc, char **argv) {
                               statsSource==G3EnvFile ? "Documents/env.txt" : "launch environment");
         }
         else NSLog(@"GOW3: could not open Documents/log.txt (directory status %ld)",(long)directoryError.code);
+#ifdef GOW3_IOS_PLAY
+        const BOOL installed=g3InstallMobilePlayDefaults();
+        g3_mobile_log("native Play request defaults installed=%d texture=%s split=%s cp_qos=%s",
+                      installed,getenv("G3_TEXTURE_USAGE") ?: "legacy",
+                      getenv("DM_NVN_PASS_SPLIT") ?: "upstream",getenv("PS4_GNM_CP_QOS") ?: "system");
+#endif
         return UIApplicationMain(argc,argv,nil,NSStringFromClass(G3App.class));
     }
 }

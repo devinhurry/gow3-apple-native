@@ -2,6 +2,7 @@
 #pragma once
 #import <Metal/Metal.h>
 #include <string.h>
+#include "NativePlayDefaults.h"
 
 // Verbatim MIT helper, seedds/nxnative 0c679a98; see third_party/nxnative/README.md.
 #include "third_party/nxnative/dm/gfx/nvn/texture_pfv.inc"
@@ -16,7 +17,7 @@ static inline const char *g3TextureUsageName(G3TextureUsageMode mode) {
 
 // The Mac Play caller provides this default. Keep nil unchanged elsewhere.
 static inline const char *g3MacPlayTextureRequest(const char *requested) {
-    return requested ? requested : "exact-color";
+    return requested ? requested : G3_NATIVE_PLAY_TEXTURE_DEFAULT;
 }
 
 static inline G3TextureUsageMode g3TextureUsageModeFor(const char *text,BOOL apple5,const char **reason) {

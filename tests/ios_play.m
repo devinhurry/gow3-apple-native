@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import "Screen.h"
+#include "NativePlayDefaults.h"
 #import "FPSHUD.h"
 #import "Volumes.h"
 #import "PixelCompare.h"
@@ -399,7 +400,7 @@ int main(int argc, const char **argv) {
         if (argc!=6) return 2;
         setvbuf(stdout,NULL,_IOLBF,0);
         // Preserve the established Mini harness QoS as an explicit host setting.
-        setenv("PS4_GNM_CP_QOS","1",0);
+        setenv("PS4_GNM_CP_QOS",G3_NATIVE_PLAY_CP_QOS,0);
         benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
         const char *window=getenv("G3_MAC_WINDOW");
         interactive=window && !strcmp(window,"1");
@@ -415,7 +416,7 @@ int main(int argc, const char **argv) {
         // Replay caches nxnative's split threshold during prepare. Install
         // the measured M2 default before that first read, keeping overrides.
         if ([screen.device.name isEqualToString:@"Apple M2"] &&
-            setenv("DM_NVN_PASS_SPLIT","64",0)!=0) {
+            setenv("DM_NVN_PASS_SPLIT",G3_NATIVE_PLAY_PASS_SPLIT,0)!=0) {
             perror("DM_NVN_PASS_SPLIT");
             return 4;
         }

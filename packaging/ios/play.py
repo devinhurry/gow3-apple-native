@@ -26,7 +26,7 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
     known = {p["sha256"]: p["function"] for p in json.loads(b"".join(meta.chunks()))["programs"]}
     supplement = compile_extra(work, sdk, jobs, cache, known)
     native = runtime(resources, work, sdk, touchnx, jobs, playback=ff)
-    aot = build_objects(profile, resources, work, sdk, jobs)
+    aot = build_objects(profile, resources, work, sdk, jobs, play=True)
     frameworks = ["Foundation", "Metal", "MetalKit", "MetalFX", "GameController", "CoreHaptics", "AudioToolbox",
                   "QuartzCore", "CoreGraphics", "IOSurface", "CoreVideo", "CoreFoundation", "CoreMedia"]
     frameworks += ["UIKit", "UniformTypeIdentifiers"] if device else ["AppKit", "IOKit"]
