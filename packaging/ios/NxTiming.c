@@ -51,7 +51,7 @@ static void mtl_pso_line(char *o,size_t n) {
         uint64_t v=atomic_load_explicit(&g3NxTotals[i],memory_order_relaxed);
         d[i]=v-prevPSO[i]; prevPSO[i]=v;
     }
-    snprintf(o,n,"on the submit thread pipelines %.1f ms; all threads: archive lookups found %llu / %.1f ms, found none %llu / %.1f ms",
+    snprintf(o,n,"on the submit thread pipelines %.1f ms; all threads: nonempty archive lookups found %llu / %.1f ms, found none %llu / %.1f ms",
              d[NxSubmitPsoNs]/1e6,d[NxHit],d[NxHitNs]/1e6,d[NxMiss],d[NxMissNs]/1e6);
     if (d[NxComputeHit] || d[NxComputeBuilt]) {
         size_t end=strlen(o);
@@ -97,10 +97,13 @@ static void power_line(uint64_t frame,uint64_t generation) {
     if (pt && t>pt && frame>pf && generation==previousGen) {
         double s=(t-pt)/1e9, nf=(double)(frame-pf);
         // No Switch-priority guest yield accounting exists on this renderer.
-        if (cpu>=pcpu && p>=pp && iw>=piw && idw>=ppw && g>=pg)
-            LOG("[gnm] task activity through flip %llu: %.1f flips/s; CPU %.0f%% (one core=100%%); wakeups %.0f/s (platform idle %.0f/s); GPU activity %.1f ms/s",
-                (unsigned long long)frame,nf/s,(cpu-pcpu)/1e7/s,(iw-piw)/s,(idw-ppw)/s,(g-pg)/1e6/s);
-        if (e>pe) LOG("[gnm] task CPU energy through flip %llu: %.2f W, %.1f mJ/flip",
+        if (cpu>=pcpu && p>=pp && iw>=piw && idw>=ppw)
+            LOG("[gnm] task activity through flip %llu: %.1f flips/s; CPU %.0f%% (one core=100%%); wakeups %.0f/s (platform idle %.0f/s)",
+                (unsigned long long)frame,nf/s,(cpu-pcpu)/1e7/s,(iw-piw)/s,(idw-ppw)/s);
+        // A missing/inert host counter is not a measurement of zero GPU work.
+        if (g>pg) LOG("[gnm] task GPU activity through flip %llu: %.1f ms/s",
+                      (unsigned long long)frame,(g-pg)/1e6/s);
+        if (e>pe) LOG("[gnm] task energy through flip %llu: %.2f W, %.1f mJ/flip",
                       (unsigned long long)frame,(e-pe)/1e9/s,(e-pe)/1e6/nf);
 #if TARGET_OS_IOS || defined(G3_NX_TIMING_TEST)
         LOG("[nvn] thermal state at flip %llu: %d", (unsigned long long)frame,dm_thermal_now());
