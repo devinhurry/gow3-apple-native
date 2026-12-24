@@ -42,3 +42,8 @@ class Evidence(unittest.TestCase):
         self.assertEqual(r["guest_flip_overlap"][0]["any_union_ns"],100)
         self.assertEqual(r["guest_flip_overlap"][0]["demand_union_ns"],50)
         self.assertEqual(r["guest_flip_overlap"][0]["warm_union_ns"],60)
+
+    def test_repeated_picture_does_not_cross_join_intervals(self):
+        actual="present-actual-intervals scene=1 picture=3925 timestamps=159 overflow=0 valid=1 p95_ms=34.20 max_ms=109.20"
+        r=analyze([window(240,159),actual,window(240,159)])
+        self.assertEqual([row["actual_intervals"] for row in r["windows"]],[None,None])
