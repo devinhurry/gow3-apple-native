@@ -123,6 +123,7 @@ const char *g3_mobile_known_stop(const char *s) {
         "Unable to read SHELL.WAD through /app0","Unknown import","Unresolved import",
         "End of bounded run","Preview complete","Metal 4 scanout failed","Metal 4 scanout copy failed",
         "Metal 4 queue feedback error","Metal 4 presentation failed","Metal 4 VideoOut allocation failed",
+        "Metal 4 VideoOut ring texture allocation failed","Metal 4 VideoOut ring allocator allocation failed",
         "Missing VideoOut buffer attributes","VideoOut format or memory unavailable","Missing compiled entry point",
         "Guest requested exit during initialization","Guest exited during startup","Unsupported guest exception unwinding",
         "Unable to recycle guest memory","Insufficient space for the game memory pool",

@@ -64,6 +64,79 @@ static BOOL readPicture(G3PresentRing *ring, id<MTL4CommandBuffer> commands,
     return YES;
 }
 
+// Forward all unmodified operations to a real Metal device. Only the
+// requested nth resource creation is denied, no renderer/test switches.
+@interface RingFailureDevice : NSObject {
+    id<MTLDevice> _device;
+    SEL _selector;
+    unsigned _remaining;
+}
++ (id<MTLDevice>)device:(id<MTLDevice>)device deny:(SEL)selector at:(unsigned)nth;
+@end
+@implementation RingFailureDevice
++ (id<MTLDevice>)device:(id<MTLDevice>)device deny:(SEL)selector at:(unsigned)nth {
+    RingFailureDevice *p=[RingFailureDevice new];
+    p->_device=device; p->_selector=selector; p->_remaining=nth;
+    return (id)p;
+}
+- (BOOL)deny:(SEL)selector { return selector==_selector && _remaining && !--_remaining; }
+- (id<MTL4CommandQueue>)newMTL4CommandQueueWithDescriptor:(MTL4CommandQueueDescriptor *)descriptor
+                                                  error:(NSError **)error {
+    return [self deny:_cmd] ? nil : [_device newMTL4CommandQueueWithDescriptor:descriptor error:error];
+}
+- (id<MTL4CommandBuffer>)newCommandBuffer {
+    return [self deny:_cmd] ? nil : [_device newCommandBuffer];
+}
+- (id<MTLSharedEvent>)newSharedEvent {
+    return [self deny:_cmd] ? nil : [_device newSharedEvent];
+}
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor {
+    return [self deny:_cmd] ? nil : [_device newTextureWithDescriptor:descriptor];
+}
+- (id<MTL4CommandAllocator>)newCommandAllocator {
+    return [self deny:_cmd] ? nil : [_device newCommandAllocator];
+}
+@end
+
+static BOOL resourceFailures(id<MTLDevice> device) {
+#define REQUIRE(test) do { if (!(test)) { fprintf(stderr,"FAIL ring injection line %d: %s\n",__LINE__,#test); return NO; } } while(0)
+    const SEL which[]={@selector(newMTL4CommandQueueWithDescriptor:error:),
+        @selector(newCommandBuffer), @selector(newSharedEvent)};
+    const NSInteger codes[]={G3RingQueue,G3RingCommandBuffer,G3RingEvent};
+    for (unsigned i=0;i<3;i++) {
+        NSError *error=nil;
+        G3PresentRing *ring=[G3PresentRing new];
+        REQUIRE(![ring open:[RingFailureDevice device:device deny:which[i] at:i ? 2 : 1] error:&error]);
+        REQUIRE([error.domain isEqualToString:G3PresentRingErrorDomain] && error.code==codes[i]);
+        REQUIRE(!ring->g_pq4 && !ring->g_pring_ev && !ring->g_pres_ev && !ring.current);
+        REQUIRE(!ring->g_pring[0].cb && !ring->g_pring[1].cb && !ring->g_pring[2].cb);
+    }
+    G3PresentRing *ring=[G3PresentRing new];
+    id<MTL4CommandQueue> game=[device newMTL4CommandQueue];
+    REQUIRE(game && [ring open:device]);
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        width:4 height:4 mipmapped:NO];
+    d.storageMode=MTLStorageModeShared;
+    d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    NSError *error=nil;
+    REQUIRE(![ring resize:d device:[RingFailureDevice device:device deny:@selector(newCommandAllocator) at:2] error:&error]);
+    REQUIRE([error.domain isEqualToString:G3PresentRingErrorDomain] && error.code==G3RingAllocator);
+    REQUIRE(![ring writeOn:game] && !ring->g_pring[0].tex && !ring->g_pring[0].allocator && !ring.current);
+    REQUIRE([ring resize:d device:device]);
+    [ring publishOn:game];
+    id<MTLTexture> published=ring.current;
+    id<MTLTexture> original[3]={ring->g_pring[0].tex,ring->g_pring[1].tex,ring->g_pring[2].tex};
+    d.width=8;
+    error=nil;
+    REQUIRE(![ring resize:d device:[RingFailureDevice device:device deny:@selector(newTextureWithDescriptor:) at:3] error:&error]);
+    REQUIRE([error.domain isEqualToString:G3PresentRingErrorDomain] && error.code==G3RingTexture);
+    REQUIRE(published && ring.current==published && ring->picture==1);
+    for (unsigned i=0;i<3;i++) REQUIRE(ring->g_pring[i].tex==original[i] && original[i].width==4);
+    puts("PASS: queue/command/event/allocator/texture failures are typed and atomic");
+#undef REQUIRE
+    return YES;
+}
+
 static BOOL exercise(id<MTLDevice> device) {
     id<MTLSharedEvent> gate=[device newSharedEvent];
 #define CHECK(expr) do { \
@@ -227,12 +300,13 @@ static BOOL exercise(id<MTLDevice> device) {
 
 int main(void) {
     @autoreleasepool {
+        unsetenv("G3_BENCH_NO_AUTO_CAPTURE");
         id<MTLDevice> device=MTLCreateSystemDefaultDevice();
         if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
             fprintf(stderr,"A Metal 4 device is required\n");
             return 77;
         }
         printf("Metal 4 device: %s\n",device.name.UTF8String);
-        return exercise(device) ? 0 : 1;
+        return resourceFailures(device) && exercise(device) ? 0 : 1;
     }
 }

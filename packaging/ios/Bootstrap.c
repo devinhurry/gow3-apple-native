@@ -134,7 +134,10 @@ static ABI int32_t open_output(int32_t user,int32_t bus,int32_t index,const void
     (void)user; (void)options;
     if (bus || index) return (int32_t)0x80290001;
     if (!report || report->video_open) return (int32_t)0x80290009;
-    if (!display.resize(display.context,display.width,display.height)) gow3_ios_stop("Metal 4 VideoOut allocation failed");
+    int sized=display.resize(display.context,display.width,display.height);
+    if (sized==G3_VIDEO_RING_TEXTURE_FAILED) gow3_ios_stop("Metal 4 VideoOut ring texture allocation failed");
+    if (sized==G3_VIDEO_RING_ALLOCATOR_FAILED) gow3_ios_stop("Metal 4 VideoOut ring allocator allocation failed");
+    if (sized<=0) gow3_ios_stop("Metal 4 VideoOut allocation failed");
     if (!scanout) {
 #if G3_TRACK_GUEST_EOP
         const char *eopTrace=getenv("G3_EOP_TRACE");

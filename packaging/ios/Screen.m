@@ -271,7 +271,7 @@ typedef struct {
 }
 #endif
 
-- (BOOL)resizeOutput:(uint32_t)width height:(uint32_t)height {
+- (int)resizeOutput:(uint32_t)width height:(uint32_t)height {
     if (!width && !height) {
 #if G3_TRACK_GUEST_EOP
         if (_eopSnapshots) for (unsigned i=0;i<16;++i) g3BindObservedSlot(i);
@@ -295,7 +295,11 @@ typedef struct {
                                                                                   width:width height:height mipmapped:NO];
     desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     desc.storageMode = _gpuTextureStorage;
-    if (_displayRing) return [_displayRing resize:desc device:_device];
+    if (_displayRing) {
+        NSError *error=nil;
+        if ([_displayRing resize:desc device:_device error:&error]) return G3_VIDEO_RESIZED;
+        return error.code==G3RingAllocator ? G3_VIDEO_RING_ALLOCATOR_FAILED : G3_VIDEO_RING_TEXTURE_FAILED;
+    }
     _video = [_device newTextureWithDescriptor:desc];
     _video.label = @"GOW3 VideoOut";
     return _video != nil;
@@ -550,6 +554,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 #endif
     id<MTLTexture> output = _video;
     G3Picture *picture=_displayRing ? [_displayRing writeOn:_queue] : NULL;
+    if (_displayRing && !picture) return G3_FLIP_FAILED;
     if (picture) output=picture->tex;
     if (!output || (index >= 0 && (!target || output.width != target.width || output.height != target.height ||
                                   target.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB))) return G3_FLIP_FAILED;
@@ -1927,17 +1932,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
     [_replay enableRecording];
 #endif
     if (self.orderedPresentationSink) {
-        _displayRing=[G3PresentRing new];
-#if TARGET_OS_IOS
-        if (![_displayRing open:_device]) {
-            _displayRing=nil;
-            _eopSnapshots=nil;
-            g3_mobile_log("metal-shared-videoout-unavailable; using synchronous sink");
-        }
-        if (_displayRing)
-#else
-        if (![_displayRing open:_device]) return NO;
-#endif
+        G3PresentRing *ring=[G3PresentRing new];
+        if (![ring open:_device error:error]) return NO;
+        _displayRing=ring;
         NSLog(@"Metal 4: separate presentation queue with three VideoOut surfaces");
     }
     _textureApple5=[_device supportsFamily:MTLGPUFamilyApple5];

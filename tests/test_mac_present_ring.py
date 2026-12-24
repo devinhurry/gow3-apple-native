@@ -29,6 +29,7 @@ class MacPresentRing(unittest.TestCase):
                 self.skipTest(result.stderr.strip())
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS: Metal 4 presentation ring", result.stdout)
+            self.assertIn("queue/command/event/allocator/texture failures are typed and atomic", result.stdout)
             print(result.stdout, end="")
 
 

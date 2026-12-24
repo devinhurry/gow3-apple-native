@@ -4,6 +4,7 @@
 #import "Bootstrap.h"
 #import "Volumes.h"
 #import "Screen.h"
+#import "PresentRingError.h"
 #include "FirstBattleReplay.h"
 #ifdef G3_IOS_FIRST_BATTLE
 #include <fcntl.h>
@@ -451,8 +452,10 @@ static void logStage(NSString *stage, NSString *detail) {
     _screen.mobilePlayUsesSharedCore=!preview;
 #endif
     if (![_screen prepare:assets error:&error]) {
-        g3_mobile_log("metal-prepare-failed code=%ld",(long)error.code);
-        [self error:[NSString stringWithFormat:@"Metal 无法载入着色器库（错误码 %ld）",(long)error.code] retry:YES];
+        const BOOL ringError=[error.domain isEqualToString:G3PresentRingErrorDomain];
+        g3_mobile_log("metal-prepare-failed stage=%s code=%ld",ringError ? "videoout-ring" : "metal-assets",(long)error.code);
+        if (ringError) [self error:[NSString stringWithFormat:@"阶段：显示初始化\n原因：%@",error.localizedDescription] retry:NO];
+        else [self error:[NSString stringWithFormat:@"Metal 无法载入着色器库（错误码 %ld）",(long)error.code] retry:YES];
         return;
     }
     NSString *metal = [NSString stringWithFormat:@"Metal 4　%lu 个着色器", (unsigned long)[assets[@"programs"] count]];
