@@ -10,6 +10,17 @@ Keep game-derived data, generated game C/libraries and user saves out of Git.
 Test native ARM64 execution, preserve textures/readback and record rendered FPS
 separately from generated/presented FPS.
 
+When FPS is actually measured on a `main` version, append the result to
+[the main FPS ledger](docs/main-fps-ledger.md). This is a record of measurements,
+not a requirement to test every commit or release or to schedule a test. Keep
+cold, warm, control, and repeat runs separate. Record the date, exact source and
+build, device/OS when known, game/scene/input anchor, actual render settings
+(resolution, MSAA, frame generation and relevant options), metric, sample size,
+and evidence. Distinguish new renders, pixel changes, guest flips and display
+feedback; label an unpaired smoke test as such. Keep experiments in their own
+records unless the exact tested source lands unchanged on `main`, and document
+that provenance. Never infer missing results or commit raw private/game data.
+
 After making changes, always commit and push the completed work. Keep unrelated
 local changes out of the commit.
 
