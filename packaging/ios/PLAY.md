@@ -329,3 +329,41 @@ filesystem overhead or first-use shader reads. Three warmed filesystem
 runs per arm on the Mac mini (same image, no device/UI/GPU initialization)
 measured 49.13–49.64 ms for volume verification plus both table loads
 versus 379.83–408.19 ms for the legacy path. This is not iPhone boot time.
+
+### Resident draw PSOs and demand-first prewarm
+
+The shared Metal 4 renderer uses the vendored nxnative exact byte-key hash
+map for indexed draws (152-byte key) and post-processing (48-byte key).
+These maps grow on demand up to the prior budget of 1,024 each. Under
+pressure the second-chance ring removes one older owner, never the whole
+map. The shared descriptor cache also retains its previous combined
+budget of 1,024 completed render/compute states, comparing full exact
+descriptor bytes. Resident entries are kept in addition to the refs
+owned by the draw, replay batch, and GPU flight through completion.
+
+Live translation slots allocate a fresh token on replacement. The indexed
+view retires all obsolete keys for that token immediately, on either
+shader side, and drops both reverse links on retirement or pressure
+eviction. This prevents stale generations and their key metadata from
+growing with time. No Apple model/OS-specific count or estimated Metal
+driver byte cost is assumed. The vendor hash table's behavior on bucket
+allocation failure is unchanged.
+
+Prewarm admits only validated immutable seed/user descriptor rows
+(including exact scoped live companions) with two speculative slots:
+one active utility job and one queued. Only the worker that claims
+a raw row realizes a live library. A distinct exact MSL request can
+proceed while another is compiling; the same one joins a single publisher.
+The bank lock only guards ownership, not native compilation. Following
+nxnative 7385d9c7 `pso_pend_slot/start/take`, a draw takes an exact
+queued descriptor and builds on the demand path, or waits only for the
+same native compile that already started. New speculation yields to
+active demand. A verified draw may retry a failed speculative decode
+or compile once on the demand path, never as a second speculative job. Screen teardown cancels queued work without waiting on
+Metal. This path does not guess PM4 state, use stand-ins, skip draws,
+change compute rendering, or alter the persistent archive/TSV keys.
+
+Fixtures cover 65,536 exact keys churning through the validated budget,
+hot-key residency, independent GPU-flight refs, repeated two-sided live
+token retirement, index bounds, demand priority, and byte-identical
+checked live output with warm archive plus bounded startup prewarm.

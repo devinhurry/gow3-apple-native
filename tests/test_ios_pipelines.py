@@ -96,7 +96,8 @@ class MetalPipelineCache(unittest.TestCase):
             def one(phase, variant):
                 outcome = subprocess.run(
                     [str(app), str(library), str(root), "checked-" + phase, str(variant)],
-                    cwd=ROOT, capture_output=True, text=True, timeout=120, env=env)
+                    cwd=ROOT, capture_output=True, text=True, timeout=120,
+                    env={**env, "G3_PSO_MANIFEST": "1"} if phase=="warm-prefetch" else env)
                 if outcome.returncode == 77:
                     self.skipTest("Metal 4 GPU unavailable")
                 self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
@@ -118,6 +119,13 @@ class MetalPipelineCache(unittest.TestCase):
                                  (root / f"checked-warm-{i}.gpu").read_bytes())
             self.assertNotEqual((root / "checked-warm-0.gpu").read_bytes(),
                                 (root / "checked-warm-1.gpu").read_bytes())
+
+            for i in range(2):
+                proof = one("warm-prefetch", i)
+                self.assertRegex(proof, r"hit=[12] compiled=0")
+                self.assertRegex(proof, r"beforeDemand=[12]")
+                self.assertEqual((root / f"checked-cold-{i}.gpu").read_bytes(),
+                                 (root / f"checked-warm-prefetch-{i}.gpu").read_bytes())
 
             # Invalidate record 0 by swapping in syntactically valid but wrong
             # variant bytes. The independent 1 record remains usable.

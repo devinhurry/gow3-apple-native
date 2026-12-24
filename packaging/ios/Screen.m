@@ -25,6 +25,7 @@
 #include "UniformSnapshot.h"
 #import "MetalPipelines.h"
 #import "DrawState.h"
+#import "DrawPsoLiveIndex.h"
 #import "LiveLibrary.h"
 #include "ComputeShader.h"
 #import "QueueOrder.h"
@@ -139,11 +140,6 @@ typedef struct {
     __unsafe_unretained NSString *name[32], *clip[32];
 } G3ShaderRecord;
 
-typedef struct {
-    uint64_t vs,ps;
-    uint32_t format,textured,samples,second,vertices,blend,vertexData,texture;
-} G3PostKey;
-
 #if TARGET_OS_IOS
 @interface G3Screen ()
 @property(atomic,strong) G3MetalPipelines *pipelineCacheForFlush;
@@ -216,7 +212,9 @@ typedef struct {
     G3ComputeCache *_computeShaders;
     G3LiveLibrarySlot _computeLibraries[G3LiveCacheLimit];
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *_computeSyncedVolumes;
-    nvn_hmap _drawPipelines, _programs, _postPipelines;
+    G3PsoResident _drawPipelines, _postPipelines;
+    G3DrawPsoLiveIndex *_drawLiveKeys;
+    nvn_hmap _programs;
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
     G3TextureUsageMode _textureUsageMode;
@@ -271,6 +269,7 @@ typedef struct {
 #endif
 
 - (void)dealloc {
+    [_pipelineCache cancelSpeculation];
 #ifdef GOW3_IOS_PLAY
     g3LiveDestroy(_liveShaders);
     g3ComputeDestroy(_computeShaders);
@@ -282,18 +281,14 @@ typedef struct {
     nvn_hm_clear(&_samplerStates,g3DropPipeline);
     free(_samplerStates.keys);
     free(_samplerStates.vals);
-    nvn_hm_clear(&_postPipelines,g3DropPipeline);
-    free(_postPipelines.keys);
-    free(_postPipelines.vals);
+    g3PsoResidentDestroy(&_postPipelines,g3DropPipeline);
     nvn_hm_clear(&_programs,free);
     free(_programs.keys);
     free(_programs.vals);
     nvn_hm_clear(&_depthStates,g3DropPipeline);
     free(_depthStates.keys);
     free(_depthStates.vals);
-    nvn_hm_clear(&_drawPipelines,g3DropPipeline);
-    free(_drawPipelines.keys);
-    free(_drawPipelines.vals);
+    g3PsoResidentDestroy(&_drawPipelines,g3DropPipeline);
 }
 
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
@@ -427,7 +422,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     unsigned samples=hostSamples(draw->color_samples,_singleSample);
     G3PostKey post={draw->vs,draw->ps,(uint32_t)format,textured,samples,!!draw->second,
                     draw->vertex_count,draw->post_blend,!!draw->vertex_bytes,!!draw->texture};
-    id<MTLRenderPipelineState> cached=(__bridge id)nvn_hm_get(&_postPipelines,&post);
+    id<MTLRenderPipelineState> cached=(__bridge id)g3PsoResidentGet(&_postPipelines,&post);
     if (cached) return cached;
     NSString *vs = [NSString stringWithFormat:@"g3_%016llx_0",draw->vs];
     NSString *ps = [NSString stringWithFormat:@"g3_%016llx_0",draw->ps];
@@ -486,8 +481,8 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         NSLog(@"Incompatible Metal 4 bindings for %@",key);
         return nil;
     }
-    if (_postPipelines.n>=1024) nvn_hm_clear(&_postPipelines,g3DropPipeline);
-    nvn_hm_put(&_postPipelines,&post,(__bridge_retained void *)pipeline);
+    void *owner=(__bridge_retained void *)pipeline;
+    if (!g3PsoResidentPut(&_postPipelines,&post,owner,g3DropPipeline,NULL,NULL)) g3DropPipeline(owner);
     return pipeline;
 }
 
@@ -2140,7 +2135,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #if TARGET_OS_IOS
     self.pipelineCacheForFlush=_pipelineCache;
 #endif
-    nvn_hm_init(&_postPipelines,sizeof(G3PostKey));
+    g3PsoResidentInit(&_postPipelines,sizeof(G3PostKey),G3PsoResidentLimit);
     nvn_hm_init(&_programs,sizeof(uint64_t));
     NSSet *guestExports=[NSSet setWithArray:_guest.functionNames];
     for (NSString *name in _recipes) {
@@ -2171,7 +2166,8 @@ static int dmaGuest(void *context,G3Dma transfer) {
         if (!record->clip[k] && ![guestExports containsObject:alias ?: name] &&
             (alias || ![_supplementNames containsObject:name])) record->recipe[k]=nil;
     }
-    nvn_hm_init(&_drawPipelines,sizeof(G3PipelineKey));
+    g3PsoResidentInit(&_drawPipelines,sizeof(G3PipelineKey),G3PsoResidentLimit);
+    _drawLiveKeys=[NSMutableDictionary dictionary];
     g3SurfaceMapReset(&_surfaceMap);
     _resolved = [NSMutableDictionary dictionary];
     if (_textureUsageMode==G3TextureAdaptive) {

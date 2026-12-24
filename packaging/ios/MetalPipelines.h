@@ -94,6 +94,9 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 - (nullable id<MTLComputePipelineState>)computeForKey:(NSString *)key
                                            descriptor:(MTL4ComputePipelineDescriptor *)descriptor
                                                 error:(NSError * _Nullable * _Nullable)error;
+// The caller has an exact runtime descriptor but no portable archive key.
+- (nullable id<MTLRenderPipelineState>)compileDirectRenderDescriptor:(MTL4RenderPipelineDescriptor *)descriptor
+                                                             error:(NSError * _Nullable * _Nullable)error;
 - (void)flushArchive;
 - (G3ArchiveCounts)archiveCounts;
 
@@ -101,6 +104,9 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 // The descriptor is copied; unsupported descriptors and work beyond the
 // bounded queue are left to demand.
 - (void)prewarmKey:(NSString *)key descriptor:(MTL4RenderPipelineDescriptor *)descriptor;
+
+// Abandon queued speculation without waiting for an active native compile.
+- (void)cancelSpeculation;
 
 // Wait for queued prewarm and manifest writes. Intended for tests/shutdown,
 // never call this on a pipeline callback or the cache's own queues.

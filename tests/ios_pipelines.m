@@ -8,6 +8,7 @@
 #import <unistd.h>
 #import "MetalPipelines.h"
 #include "LiveRecord.h"
+#include "DrawPsoLiveIndex.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
 #define WAIT(s, sec) (dispatch_semaphore_wait((s), dispatch_time(DISPATCH_TIME_NOW, (sec) * NSEC_PER_SEC)) == 0)
@@ -15,8 +16,8 @@
 @interface CountingCompiler : NSObject {
 @public
     atomic_int count, computeCount, libraryCount;
-    BOOL blockFirst, fail;
-    dispatch_semaphore_t started, releaseFirst;
+    BOOL blockFirst, blockSecond, blockFirstLibrary, failFirst, fail;
+    dispatch_semaphore_t started, releaseFirst, secondStarted, releaseSecond, libraryStarted, releaseLibrary;
     id<MTL4Compiler> realCompiler;
 }
 @end
@@ -28,12 +29,20 @@
         atomic_init(&libraryCount, 0);
         started = dispatch_semaphore_create(0);
         releaseFirst = dispatch_semaphore_create(0);
+        secondStarted=dispatch_semaphore_create(0);
+        releaseSecond=dispatch_semaphore_create(0);
+        libraryStarted=dispatch_semaphore_create(0);
+        releaseLibrary=dispatch_semaphore_create(0);
     }
     return self;
 }
 - (id<MTLDevice>)device { return realCompiler.device; }
 - (id<MTLLibrary>)newLibraryWithDescriptor:(MTL4LibraryDescriptor *)descriptor error:(NSError **)error {
-    atomic_fetch_add(&libraryCount,1);
+    int libraryBuild=atomic_fetch_add(&libraryCount,1)+1;
+    if (blockFirstLibrary && libraryBuild==1) {
+        dispatch_semaphore_signal(libraryStarted);
+        dispatch_semaphore_wait(releaseLibrary,DISPATCH_TIME_FOREVER);
+    }
     return [realCompiler newLibraryWithDescriptor:descriptor error:error];
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)descriptor
@@ -45,7 +54,11 @@
         dispatch_semaphore_signal(started);
         dispatch_semaphore_wait(releaseFirst, DISPATCH_TIME_FOREVER);
     }
-    if (fail) {
+    if (blockSecond && n==2) {
+        dispatch_semaphore_signal(secondStarted);
+        dispatch_semaphore_wait(releaseSecond,DISPATCH_TIME_FOREVER);
+    }
+    if (fail || (failFirst && n==1)) {
         if (error) *error = [NSError errorWithDomain:@"G3PipelineTest" code:7 userInfo:nil];
         return nil;
     }
@@ -64,6 +77,56 @@
     return [realCompiler newComputePipelineStateWithDescriptor:descriptor compilerTaskOptions:options error:error];
 }
 @end
+
+static int testFullDescriptorHash(void) {
+    NSMutableSet<NSNumber *> *hashes=[NSMutableSet set];
+    NSMutableSet<G3PsoExactKey *> *keys=[NSMutableSet set];
+    NSString *common=[@"shader/attachment/" stringByPaddingToLength:2048 withString:@"A" startingAtIndex:0];
+    for (unsigned i=1;i<=1024;i++) {
+        NSData *data=[[NSString stringWithFormat:@"%@/stride/%u",common,i] dataUsingEncoding:NSUTF8StringEncoding];
+        G3PsoExactKey *key=[[G3PsoExactKey alloc] initWithData:data];
+        G3PsoExactKey *duplicate=[[G3PsoExactKey alloc] initWithData:[data mutableCopy]];
+        CHECK([key isEqual:duplicate] && key.hash==duplicate.hash);
+        [hashes addObject:@(key.hash)];
+        [keys addObject:key];
+    }
+    CHECK(keys.count==1024 && hashes.count>=1020);
+    return 0;
+}
+
+static void releaseIndexed(void *p) { CFRelease(p); }
+static int testLiveTokenRetirement(void) {
+    G3DrawPsoLiveIndex *index=[NSMutableDictionary dictionary];
+    G3PsoResident cache;
+    g3PsoResidentInit(&cache,sizeof(G3PipelineKey),12);
+    // Repeated token reuse patterns with mixed live stages, overlapping
+    // references, and independent pressure eviction/callback order.
+    for (uint32_t i=1;i<=16384;i++) @autoreleasepool {
+        G3PipelineKey a={.vs=7,.ps=9,.liveVS=i+1,.livePS=i};
+        NSObject *state=[NSObject new];
+        CHECK(g3PsoResidentPut(&cache,&a,(__bridge_retained void *)state,releaseIndexed,
+                                g3DrawPsoUnindex,(__bridge void *)index));
+        g3DrawPsoIndexKey(index,&a);
+        if (!(i%19)) {
+            G3PipelineKey b={.vs=9,.ps=7,.liveVS=i+1,.livePS=i};
+            CHECK(g3PsoResidentPut(&cache,&b,(__bridge_retained void *)state,releaseIndexed,
+                                   g3DrawPsoUnindex,(__bridge void *)index));
+            g3DrawPsoIndexKey(index,&b);
+        }
+        // The older generation can disappear while a batch retains its PSO.
+        NSObject *flight=state;
+        if (i%16==0) {
+            for (uint32_t old=i-15;old<=i;old++) g3DrawPsoRetireToken(index,&cache,old,releaseIndexed);
+            CHECK(!g3PsoResidentGet(&cache,&a) && flight==state);
+        }
+        NSUInteger links=0;
+        for (NSSet *keys in index.allValues) links+=keys.count;
+        CHECK(cache.map.n<=12 && links==2*cache.map.n && index.count<=links);
+    }
+    CHECK(!index.count && !cache.map.n);
+    g3PsoResidentDestroy(&cache,releaseIndexed);
+    return 0;
+}
 
 @interface OtherDevice : NSObject
 @property(nonatomic, strong) id<MTLDevice> original;
@@ -222,13 +285,45 @@ static NSData *syntheticLiveRecord(NSString *source,unsigned variant) {
     return g3ParseLiveRecord(result.bytes,result.length,&parsed) ? [result copy] : nil;
 }
 
+static int testIndependentLiveLibraries(NSURL *root,id<MTLDevice> device,id<MTLLibrary> guest,NSData *guestBytes) {
+    const uint8_t identity[32]={0xd1,0x09};
+    CountingCompiler *c=[CountingCompiler new];
+    c->realCompiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
+    c->blockFirstLibrary=YES;
+    G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)c guest:guest
+        supplement:nil guestData:guestBytes supplementData:nil
+        caches:[root URLByAppendingPathComponent:@"Independent" isDirectory:YES] documents:nil
+        liveImageDigest:[NSData dataWithBytes:identity length:sizeof identity]];
+    CHECK(p);
+    [p waitUntilIdle];
+    NSData *a=syntheticLiveRecord(@"#include <metal_stdlib>\nusing namespace metal;\nfragment float4 g3_live(){return float4(1); }",0);
+    NSData *b=syntheticLiveRecord(@"#include <metal_stdlib>\nusing namespace metal;\nfragment float4 g3_live(){return float4(0); }",1);
+    CHECK(a && b);
+    dispatch_queue_t q=dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0);
+    dispatch_semaphore_t doneA=dispatch_semaphore_create(0), doneB=dispatch_semaphore_create(0);
+    dispatch_semaphore_t joined=dispatch_semaphore_create(0);
+    __block id<MTLLibrary> first=nil, other=nil, same=nil;
+    dispatch_async(q,^{ first=[p liveVariantLibraryForRecord:a entryName:NULL]; dispatch_semaphore_signal(doneA); });
+    CHECK(WAIT(c->libraryStarted,5));
+    dispatch_async(q,^{ same=[p liveVariantLibraryForRecord:a entryName:NULL]; dispatch_semaphore_signal(joined); });
+    dispatch_async(q,^{ other=[p liveVariantLibraryForRecord:b entryName:NULL]; dispatch_semaphore_signal(doneB); });
+    CHECK(WAIT(doneB,5) && other && atomic_load(&c->libraryCount)==2);
+    CHECK(dispatch_semaphore_wait(joined,dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC))!=0);
+    dispatch_semaphore_signal(c->releaseLibrary);
+    CHECK(WAIT(doneA,5) && WAIT(joined,5));
+    CHECK(first && first==same && first!=other && atomic_load(&c->libraryCount)==2);
+    return 0;
+}
+
 // The fixture starts with two source variants that have the same legacy
 // entry name. Each process loads a fresh compiler and the same paired bank.
 static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<MTLLibrary> base,
                             NSData *baseBytes,unsigned variant) {
-    BOOL warm=[phase isEqual:@"checked-warm"];
+    BOOL predictive=[phase isEqual:@"checked-warm-prefetch"];
+    BOOL warm=[phase isEqual:@"checked-warm"] || predictive;
     BOOL corrupt=[phase isEqual:@"checked-corrupt"];
     CHECK(variant<2 && (warm || corrupt || [phase isEqual:@"checked-cold"]));
+    if (!variant && !warm && !corrupt) CHECK(!testIndependentLiveLibraries(root,device,base,baseBytes));
     NSString *rgba=variant ? @"0,1,0,1" : @"1,0,0,1";
     NSString *source=[NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n"
         "fragment float4 g3_live() { return float4(%@); }\n",rgba];
@@ -247,6 +342,12 @@ static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<
     [p waitUntilIdle];
     NSArray<NSData *> *restored=[p acceptedLiveVariantRecords];
     CHECK([restored containsObject:record]==warm);
+    // Startup can realize the authoritative live row only on an admitted
+    // worker. Exact demand below must then reuse its library and archived PSO.
+    int before=atomic_load(&direct->libraryCount);
+    CHECK(!atomic_load(&direct->count));
+    if (predictive) CHECK(before>=1 && before<=2);
+    else CHECK(before==0);
     NSString *name=nil;
     id<MTLLibrary> live=[p liveVariantLibraryForRecord:record entryName:&name];
     CHECK(live && name && ![name isEqual:@"g3_live"] && [live.functionNames containsObject:name]);
@@ -269,11 +370,13 @@ static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<
     [p waitUntilIdle];
     G3ArchiveCounts stats=p.archiveCounts;
     CHECK(!atomic_load(&direct->count));
-    if (warm) CHECK(stats.renderHits==1 && !stats.compiled && !stats.saved);
-    else if (!corrupt) CHECK(!stats.renderHits && stats.compiled==1 && stats.saved==1);
-    printf("checked %s variant=%u hit=%llu compiled=%llu saved=%llu libraryBuilds=%d entry=%s\n",
+    if (warm) {
+        CHECK(stats.renderHits>=1 && stats.renderHits<=(predictive ? 2u : 1u) && !stats.compiled && !stats.saved);
+        if (predictive) CHECK(atomic_load(&direct->libraryCount)==before);
+    } else if (!corrupt) CHECK(!stats.renderHits && stats.compiled==1 && stats.saved==1);
+    printf("checked %s variant=%u hit=%llu compiled=%llu saved=%llu libraryBuilds=%d beforeDemand=%d entry=%s\n",
            phase.UTF8String,variant,(unsigned long long)stats.renderHits,(unsigned long long)stats.compiled,
-           (unsigned long long)stats.saved,atomic_load(&direct->libraryCount),name.UTF8String);
+           (unsigned long long)stats.saved,atomic_load(&direct->libraryCount),before,name.UTF8String);
     return 0;
 }
 
@@ -490,6 +593,8 @@ int main(int argc, const char *argv[]) {
         G3MetalPipelines *parallel = cache(device, (id)pending, library, bytes, nil);
         [parallel prewarmKey:@"a" descriptor:a];
         CHECK(WAIT(pending->started, 5));
+        [parallel prewarmKey:@"b" descriptor:b]; // queued, blocked behind a
+        [parallel prewarmKey:@"c" descriptor:a]; // bound reached; not admitted
         dispatch_semaphore_t aDone = dispatch_semaphore_create(0), bDone = dispatch_semaphore_create(0);
         __block id<MTLRenderPipelineState> pa = nil, pb = nil;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -507,7 +612,59 @@ int main(int argc, const char *argv[]) {
         CHECK(WAIT(aDone, 5));
         [parallel waitUntilIdle];
         CHECK(pa != nil && [parallel pipelineForKey:@"a" descriptor:a error:nil] == pa);
-        CHECK(atomic_load(&pending->count) == 2);
+        CHECK(atomic_load(&pending->count) == 2); // b was taken, no stale compile
+        CHECK([parallel pipelineForKey:@"c" descriptor:a error:nil] != nil);
+        CHECK(atomic_load(&pending->count) == 3);
+
+        CountingCompiler *priority=[CountingCompiler new]; priority->blockFirst=priority->blockSecond=YES;
+        G3MetalPipelines *ordered=cache(device,(id)priority,library,bytes,nil);
+        [ordered prewarmKey:@"active-warm" descriptor:a];
+        CHECK(WAIT(priority->started,5));
+        [ordered prewarmKey:@"queued-warm" descriptor:b];
+        dispatch_semaphore_t demandDone=dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            [ordered compileDirectRenderDescriptor:a error:nil];
+            dispatch_semaphore_signal(demandDone);
+        });
+        CHECK(WAIT(priority->secondStarted,5));
+        dispatch_semaphore_signal(priority->releaseFirst);
+        CHECK(dispatch_semaphore_wait(demandDone,dispatch_time(DISPATCH_TIME_NOW,75*NSEC_PER_MSEC))!=0);
+        CHECK(atomic_load(&priority->count)==2);
+        dispatch_semaphore_signal(priority->releaseSecond);
+        CHECK(WAIT(demandDone,5));
+        [ordered waitUntilIdle];
+        CHECK(atomic_load(&priority->count)==3);
+
+        CountingCompiler *cancel=[CountingCompiler new]; cancel->blockFirst=YES;
+        G3MetalPipelines *cancelled=cache(device,(id)cancel,library,bytes,nil);
+        [cancelled prewarmKey:@"running" descriptor:a];
+        CHECK(WAIT(cancel->started,5));
+        [cancelled prewarmKey:@"queued" descriptor:b];
+        [cancelled cancelSpeculation];
+        dispatch_semaphore_signal(cancel->releaseFirst);
+        [cancelled waitUntilIdle];
+        CHECK(atomic_load(&cancel->count)==1);
+        CHECK([cancelled pipelineForKey:@"queued" descriptor:b error:nil]!=nil);
+        CHECK(atomic_load(&cancel->count)==2);
+
+        CountingCompiler *resident=[CountingCompiler new];
+        G3MetalPipelines *grow=cache(device,(id)resident,library,bytes,nil);
+        id oldest=[grow pipelineForKey:@"full-descriptor" descriptor:a error:nil];
+        id other=[grow pipelineForKey:@"full-descriptor" descriptor:b error:nil];
+        CHECK(oldest && other && other!=oldest);
+        CHECK([grow pipelineForKey:@"full-descriptor" descriptor:a error:nil]==oldest);
+        CHECK([grow pipelineForKey:@"full-descriptor" descriptor:b error:nil]==other);
+        for(unsigned i=0;i<1200;i++) @autoreleasepool {
+            CHECK(([grow pipelineForKey:[NSString stringWithFormat:@"exact/%u",i]
+                           descriptor:(i&1) ? a : b error:nil]!=nil));
+        }
+        CHECK(atomic_load(&resident->count)==1202);
+        CHECK([grow pipelineForKey:@"full-descriptor" descriptor:a error:nil]==oldest);
+        CHECK([grow pipelineForKey:@"full-descriptor" descriptor:b error:nil]==other);
+        CHECK(atomic_load(&resident->count)==1202);
+
+        CHECK(!testLiveTokenRetirement());
+        CHECK(!testFullDescriptorHash());
 
         // Successful distinct descriptors survive a new cache, even when the
         // caller supplies the same hint for two vertex layouts.
@@ -587,14 +744,39 @@ int main(int argc, const char *argv[]) {
         [invalidFile waitUntilIdle];
         CHECK(atomic_load(&large->count) == 0);
 
-        // Failed builds return their Metal error and are never recorded as hits.
+        // A started speculative compiler can fail after a genuine draw
+        // joins it. Retry the exact descriptor once as a genuine demand.
+        CountingCompiler *recover=[CountingCompiler new];
+        recover->failFirst=recover->blockFirst=YES;
+        G3MetalPipelines *recovered=cache(device,(id)recover,library,bytes,nil);
+        [recovered prewarmKey:@"spec-fail" descriptor:a];
+        CHECK(WAIT(recover->started,5));
+        dispatch_semaphore_t recoveredDone=dispatch_semaphore_create(0);
+        __block id<MTLRenderPipelineState> recoveredState=nil;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            recoveredState=[recovered pipelineForKey:@"spec-fail" descriptor:a error:nil];
+            dispatch_semaphore_signal(recoveredDone);
+        });
+        CHECK(dispatch_semaphore_wait(recoveredDone,dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC))!=0);
+        CHECK(atomic_load(&recover->count)==1);
+        dispatch_semaphore_signal(recover->releaseFirst);
+        CHECK(WAIT(recoveredDone,5) && recoveredState && atomic_load(&recover->count)==2);
+        [recovered waitUntilIdle];
+        CHECK([recovered pipelineForKey:@"spec-fail" descriptor:a error:nil]==recoveredState);
+        CHECK(atomic_load(&recover->count)==2);
+
+        // Failed genuine builds return their Metal error; joiners don't
+        // treat a demanded error as speculative or enter a retry loop.
         CountingCompiler *fail = [CountingCompiler new]; fail->fail = YES; fail->blockFirst = YES;
         G3MetalPipelines *failed = cache(device, (id)fail, library, bytes, nil);
-        [failed prewarmKey:@"fail" descriptor:a];
-        CHECK(WAIT(fail->started, 5));
         dispatch_semaphore_t ready = dispatch_semaphore_create(0), failedDone = dispatch_semaphore_create(0);
-        __block NSError *failure1 = nil, *failure2 = nil;
-        __block id<MTLRenderPipelineState> failed1 = nil, failed2 = nil;
+        __block NSError *failure0=nil, *failure1=nil, *failure2=nil;
+        __block id<MTLRenderPipelineState> failed0=nil, failed1=nil, failed2=nil;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            failed0=[failed pipelineForKey:@"fail" descriptor:a error:&failure0];
+            dispatch_semaphore_signal(failedDone);
+        });
+        CHECK(WAIT(fail->started,5));
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             dispatch_semaphore_signal(ready);
             failed1 = [failed pipelineForKey:@"fail" descriptor:a error:&failure1];
@@ -609,8 +791,9 @@ int main(int argc, const char *argv[]) {
         CHECK(dispatch_semaphore_wait(failedDone, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC)) != 0);
         CHECK(atomic_load(&fail->count) == 1);
         dispatch_semaphore_signal(fail->releaseFirst);
-        CHECK(WAIT(failedDone, 5) && WAIT(failedDone, 5));
-        CHECK(!failed1 && !failed2 && [failure1.domain isEqual:@"G3PipelineTest"] &&
+        CHECK(WAIT(failedDone, 5) && WAIT(failedDone, 5) && WAIT(failedDone, 5));
+        CHECK(!failed0 && !failed1 && !failed2 && [failure0.domain isEqual:@"G3PipelineTest"] &&
+              [failure1.domain isEqual:@"G3PipelineTest"] &&
               [failure2.domain isEqual:@"G3PipelineTest"]);
         CHECK(atomic_load(&fail->count) == 1);
         error = nil;

@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 #include "Bootstrap.h"
 #include "LiveShader.h"
+#include "DrawPsoKey.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_hmap.h"
 #include "third_party/nxnative/dm/gfx/nvn/encoder.inc"
 
@@ -88,15 +89,5 @@ static void g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineStat
     g_ed_dirty=draw->dirty;
 #include "third_party/nxnative/dm/gfx/nvn/apply.inc"
 }
-
-// The immutable library and variant map belong to the screen. All other
-// descriptor inputs are here. Fully initialize the bytes used by nvn_hmap.
-typedef struct {
-    uint64_t vs,ps;
-    uint32_t variant,clip,format,second,samples,blend,blend2,mask;
-    uint32_t liveVS,livePS; // zero for an offline function, unique per screen otherwise
-    uint32_t type[12],stride[12];
-} G3PipelineKey;
-_Static_assert(sizeof(G3PipelineKey)==152,"pipeline key must have no padding");
 
 static inline void g3DropPipeline(void *value) { CFRelease(value); }

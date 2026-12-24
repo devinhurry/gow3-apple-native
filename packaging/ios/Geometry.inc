@@ -622,6 +622,10 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     if (!live.token || live.slot>=G3LiveCacheLimit) return nil;
     G3LiveLibrarySlot *slot=_liveLibraries+live.slot;
     if (slot->token==live.token) return slot->library;
+    // A token is never reused. After its translator slot retires, no new
+    // draw can reach an old exact key, whether on vertex or fragment side.
+    // Metal batches independently own their in-flight pipeline states.
+    g3DrawPsoRetireToken(_drawLiveKeys,&_drawPipelines,slot->token,g3DropPipeline);
     if (_pipelineCache.acceptsLiveVariants && live.record && live.recordSize) {
         NSData *record=[NSData dataWithBytes:live.record length:live.recordSize];
         NSString *entry=nil;
@@ -1027,7 +1031,7 @@ retryPipeline:
     key.livePS=psToken;
     key.variant=variantIndex|(fragmentVariant<<8);
     if (probe) probe->key=nvn_hm_hash(&key,sizeof(key));
-    id<MTLRenderPipelineState> pipeline=(__bridge id)nvn_hm_get(&_drawPipelines,&key);
+    id<MTLRenderPipelineState> pipeline=(__bridge id)g3PsoResidentGet(&_drawPipelines,&key);
     if (pipeline) G3_PHASE_COUNT(GPPsoLocalHit,1);
     if (!pipeline) {
         MTLVertexDescriptor *desc=[MTLVertexDescriptor new];
@@ -1073,8 +1077,8 @@ retryPipeline:
         // path. A runtime variant enters the shared archive only when its
         // actual bound library was registered from an exact scoped record.
         BOOL direct=(liveVS && !liveVertexEntry) || (livePS && !liveFragmentEntry);
-        pipeline=direct ? [_compiler newRenderPipelineStateWithDescriptor:state
-            compilerTaskOptions:nil error:error] : [_pipelineCache pipelineForKey:name descriptor:state error:error];
+        pipeline=direct ? [_pipelineCache compileDirectRenderDescriptor:state error:error] :
+                          [_pipelineCache pipelineForKey:name descriptor:state error:error];
 #if G3_NX_AGGREGATES
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #endif
@@ -1083,8 +1087,11 @@ retryPipeline:
             return g3DrawError(draw,__LINE__);
         }
 
-        if (_drawPipelines.n>=1024) nvn_hm_clear(&_drawPipelines,g3DropPipeline);
-        nvn_hm_put(&_drawPipelines,&key,(__bridge_retained void *)pipeline);
+        void *owner=(__bridge_retained void *)pipeline;
+        if (g3PsoResidentPut(&_drawPipelines,&key,owner,g3DropPipeline,g3DrawPsoUnindex,
+                            (__bridge void *)_drawLiveKeys))
+            g3DrawPsoIndexKey(_drawLiveKeys,&key);
+        else g3DropPipeline(owner);
     }
     if (incompleteExposure && !g3IncompleteVertexReadOnly(pipeline.reflection)) {
         g3_render_shader_failure(false,draw->vs,"layout-rejected","incomplete-list-vertex-access");
