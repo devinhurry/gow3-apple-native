@@ -226,10 +226,8 @@ typedef struct {
     NSMutableDictionary<NSNumber *, NSNumber *> *_stencilAddresses;
     NSData *_imageBytes[2];
     uint32_t _imagePitch[2];
-#if TARGET_OS_OSX
     BOOL _verifiedClear[16], _verifiedImage, _renderReadbackProbe;
     unsigned _renderImageProbeAttempts;
-#endif
     id<MTLTexture> _targets[16];
     _Atomic(unsigned) _texturedSlots, _renderedSlots, _initializedVideoColor;
     BOOL _commonColorLoad;
@@ -1567,12 +1565,10 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         if (draw->texture || draw->vertex_count) _texturedSlots |= 1u<<slot;
         else _texturedSlots &= ~(1u<<slot);
     }
-#if TARGET_OS_OSX
-    if (slot==16) {
-        if (draw->post_inputs) self.postPasses++;
-        if (self.postPasses <= 5) printf("Metal 4 offscreen pass %ux%u format=%#x outputs=%d\n",draw->width,draw->height,draw->format,second ? 2 : 1);
+    if (_renderReadbackProbe && slot==16 && draw->post_inputs) {
+        const unsigned pass=++self.postPasses;
+        if (pass<=5) g3RenderLog("Metal 4 offscreen pass %ux%u format=%#x outputs=%d",draw->width,draw->height,draw->format,second ? 2 : 1);
     }
-#endif
     if (probeImage) {
         _renderImageProbeAttempts++;
         NSUInteger count = target.width*target.height;

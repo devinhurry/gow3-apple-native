@@ -8,11 +8,10 @@
 @property(nonatomic, readonly) G3Display display;
 @property(nonatomic, copy) void (^presented)(BOOL);
 @property(atomic, copy) void (^frameAvailable)(BOOL textured);
-#if TARGET_OS_OSX
+// Shared startup probe results; not populated during ordinary Play.
 @property(atomic, copy) NSData *firstFrame;
 @property(atomic) unsigned depthChecks;
 @property(atomic) unsigned postPasses;
-#endif
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
 @property(nonatomic,readonly) G3HUDFrame HUDFrame;
 #endif
