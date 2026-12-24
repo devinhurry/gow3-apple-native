@@ -6,7 +6,9 @@
 - 当日 22:31，`5dc6c3d`：在已有 `G3MetalPipelines` 中接入 `G3MetalArchive`，参考 nxnative `ae275e9e` 的 `CaptureBinaries`/epoch/直接查归档。归档保存 Metal 实际编译出的渲染和计算 PSO。工程两端原已编译归档源码，但普通入口只给 iPhone 配置了磁盘归档。
 - 当日 22:36，`cb84bfd`：iPhone 改用原有的 `Documents/shader-cache` 位置，并为 Files 可见文件加入应用私有收据、自有文件校验和私有快照。iPhone 的三处路径、匹配身份、正常开关与首战诊断隔离在本改动中均保持原样。
 
-## Mac 试用
+## Mac 试用（早期历史）
+
+下述是首次试用版的开关；当前严格 Play 默认见 [PSO 和周期日志](metal4-strict-default-pso-and-logs.md)。
 
 在已有原生 Mac Play 启动命令前加 `G3_MAC_PSO_ARCHIVE=1`，必须是实际游戏进程的环境变量；清除或其他值均保留原来只读写描述符清单的默认行为。测试工具已有从当前终端环境启动的入口；未把开关加入系统、GUI 或发布默认。此选项使用 `~/Library/Caches/GOW3Metal4/mac-metal4-pso-v1`，其下 `shader-cache/pso_archive` 是本机归档、`shader-cache/pso_user.tsv` 是索引、`integrity` 是收据和非阻塞进程锁。不读取 iPhone 二进制/描述符索引或覆盖普通 Mac 的 `pipeline-manifest-v1.json`。
 
