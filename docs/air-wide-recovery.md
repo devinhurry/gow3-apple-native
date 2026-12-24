@@ -22,3 +22,12 @@ as an offline CPU fixture, never as dispatch admission.
   digests and added only the exact original EXEC ambience file, accepted
   by B27's headless reader; never shipped or phone-verified. Keep any
   future exact candidate local, and require matching input identities.
+
+## Exit ordering recovery
+
+The Mini one-shot initially reached the exact rectangle but guest-side stop
+could terminate it before the ordered host writer returned. The Air recovered
+gate refuses late and duplicate packets, and has a bounded wait for an already
+admitted writer only. Its native ARM64 fixture verifies stop-first, admitted
+worker completion, duplicate rejection and timeout. No host producer or
+dispatch wiring is enabled on Air without the exact 1560 profile/inputs.
