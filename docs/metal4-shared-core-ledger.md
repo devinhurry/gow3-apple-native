@@ -65,3 +65,11 @@
 四个实验开关及统计开关在正常产品均未设置。副本原始日志、失败轮、回放命令和逐轮回执仅在本机 NAS 交接目录 `ps4-native-five-gaps-Mini-20261224`，不进仓。未用手机真机、未打包或分发。
 
 合入验收（Mini，产品源 `92cb905`）：两个 arm64 Play 完整链接和 paired audit 通过（7 个核心对象、299 份相同 G3V1）；38 项回归通过，另有索引/compute 资格及原生 Metal 4 copy、detile、compute 逐字节夹具。当前实现不为普通索引/材质热路径反复解析实验开关；现有移动诊断条件没有增加。默认实景复测不传纹理覆盖或任何 PS4 Native 开关，实际 legacy、M2 split=64。锚点 3101、38 个战斗输入、720/720 新绘制且有像素变化、0 生成帧；55.691 真绘制/s，p95 21.610 ms，物理呈现回调仍是约 30 Hz。旧版同属 legacy 的一次结果为 55.789 真绘制/s；两次 draw 数不同，这是一轮行为回归，不宣称没有性能影响或达成稳定 60。iPhone 只验证 SDK 与链接。
+
+## 原生 Mac Play 的纹理默认切换
+
+未设置 `G3_TEXTURE_USAGE` 时，原生 Mac Play 请求 `exact-color`，再走已有 Apple5 能力检查；不支持时回退 `legacy`。显式 `legacy` / `exact-color` / `adaptive` 仍优先，非法配置仍报告原因并回退。选项只影响符合原 exact-color 条件的颜色纹理；2× MSAA、M2 split、同步、所有 PS4 Native 实验默认和传统 macOS 社区版不变。
+
+iPhone 的默认仍为 `legacy`，未安装或运行。双 SDK 的完整 arm64 Play 链接、七项核心编译依赖及 299 份 G3V1 配对审计通过；iPhone 执行文件与前一主线逐字节相同。Mac 37 项测试通过，覆盖默认、显式覆盖、能力回退及真实 Metal 4 1×/2× sRGB、resolve、swizzle、纹理所有权和存储迁移控制。
+
+Mini 实景（产品源 `3dc5fc2`）：未传纹理覆盖或任何 PS4 实验开关，日志确认 `requested=exact-color actual=exact-color reason=none`，实际有最小用途分配。完整版 CUSA01740，720p、2×、split 64，锚点 3101、38 次战斗输入确认、720/720 新绘制且像素变化、无生成帧。实测 58.946 新绘制/s，独立 660 窗口 58.857 不同画面/s，GPU 14.767 ms/输出，p95 20.182 ms，最慢滑动 60 帧 50.805/s，约 30 Hz 的呈现回调另列。单轮只验证新默认，没有证明稳定 60。原始回执仅保存在 NAS 的 `mac-exact-color-default-20261224`。
