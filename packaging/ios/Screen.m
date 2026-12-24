@@ -2047,7 +2047,8 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     _pipelineCache=[[G3MetalPipelines alloc] initWithDevice:_device compiler:_compiler
         guest:_guest supplement:_supplement guestData:assets[@"library"] supplementData:supplementData
-        liveImageDigest:assets[@"verifiedShaderSHA"]];
+        caches:nil documents:nil liveImageDigest:assets[@"verifiedShaderSHA"]
+        seedData:assets[@"psoSeed"] shaderID:assets[@"psoShaderID"]];
     if (!_pipelineCache) return NO;
 #ifdef GOW3_IOS_PLAY
     if (_pipelineCache.acceptsLiveVariants) {

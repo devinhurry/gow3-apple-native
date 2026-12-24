@@ -264,3 +264,45 @@ Application Support；日志目录不会公开存档。
 `Documents/log.txt` 区分 `pso-descriptor-prewarm` 和 `pso-archive-hit`，
 以及 `pso-archive-session` 累计命中/缺失。Metal 归档内容由系统管理，命中不
 代表已经识别档内是机器码还是 IR。Mac 普通 Play 使用独立本机归档，跑分默认不读写二进制。
+
+### 随图形包发的 PSO seed（Mac / iPhone）
+
+源文件是 `packaging/ios/pso_manifest.tsv`，初始为空。新构造的 `shaders.img`
+把它放在 `graphics/pso_manifest.tsv`；原有已配对图形包没有这一项也能原样使用，
+只读设备的 `pso_user.tsv`，不会为了空表重建镜像。正常 Play 用同一后台队列先读
+seed，再读本机 user TSV，按完整描述和调用键去重；`G3_PSO_MANIFEST=0` 同时跳过两者。
+seed 只是预热建议，实时绑定、着色器选择和归档校验照旧。它只接受两个固定 Metal
+库里的 R/C 描述，不能收录运行时生成的变体、代码、设备归档或缓存地址。
+
+需要收集时，Mac 启动环境或 iPhone 的 `Documents/env.txt` 设
+`G3_PSO_CAPTURE_SEED=1`。从运行所用的 `shader-cache` 取
+`pso_seed_capture.tsv`（iPhone 在“文件”可见；Mac 在既有私有缓存路径）。
+这是本次会话成功请求的静态 PSO，保留首次遇到顺序，不把后台预热、历史
+`pso_user.tsv` 和 live 描述混进来，也不声称每个请求都已绘制。每次采样后把捕获
+文件另存再跑下一轮；用文件修改时间和图形包身份核对来源。捕获默认关。
+
+先检查，不写文件：
+
+```sh
+python3 packaging/ios/update_pso_manifest.py \
+  --touchnx /path/to/touchnx --image /path/to/shaders.img \
+  --pair /path/to/Game/Pair.plist --capture /path/to/pso_seed_capture.tsv
+```
+
+按首次遇到顺序重复 `--capture`。审核通过后显式加
+`--output packaging/ios/pso_manifest.tsv` 才原子更新。工具需要原配图形包和
+`Pair.plist`，核对整个图形镜像、`shader_id`、静态库导出及阶段，再检查
+描述字段；旧 `pso_user.tsv` 的设备标识不足以证明来源，不能直接转入。
+捕获文件可编辑，不是不可伪造的运行证明。运行时仍用正式 Metal 描述解析器
+重建、往返验证并校验阶段。一个 seed 只对应一个精确 shader_id；
+换图形包后请重新收集，不复制旧条目。要更新现有图形包，可用
+`shader_image.py --touchnx ... --image 原包 --pso-manifest 已审核.tsv --out 新包`，
+再走既有配对流程生成新的 `Pair.plist`；不会手工改原配对镜像。seed 不进入 shader_id 的基础载荷哈希，
+但整个镜像和配对 SHA 依然覆盖它。无需签新设备归档或将归档提交 Git。
+
+参考：nxnative `ae275e9e` 的 `dm/gfx/nvn/nvn_mtl.m` 与
+`7a47d1c5e`；TouchNX `d3e2fc38` 的
+`adapters/nxnative/tools/merge_pso.py`（收集后的扩展表实例 `e0924634`）。
+nxnative 的实际 seed 更新 `58f74014f`（#261）只将 1.4.3 的 M2 iPad
+指定路线捕获按首次顺序收录，明确不宣称整游戏覆盖。GOW3 也保留采样边界，
+并沿用自身后台预热方式，不引入 nxnative 的开窗等待界面。

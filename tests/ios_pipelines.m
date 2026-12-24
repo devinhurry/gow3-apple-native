@@ -277,6 +277,51 @@ static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<
     return 0;
 }
 
+static int seedManifestRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
+    BOOL collect=[phase isEqual:@"seed-capture"], userStale=[phase isEqual:@"seed-user-stale"];
+    BOOL userMalformed=[phase isEqual:@"seed-user-malformed"];
+    BOOL warm=[phase isEqual:@"seed-warm"] || userStale || userMalformed;
+    BOOL empty=[phase isEqual:@"seed-empty"], stale=[phase isEqual:@"seed-stale"], invalid=[phase isEqual:@"seed-stage"];
+    CHECK(collect || warm || empty || stale || invalid);
+    NSString *sid=[@"1" stringByPaddingToLength:64 withString:@"1" startingAtIndex:0];
+    NSURL *caches=[root URLByAppendingPathComponent:@"Caches" isDirectory:YES];
+    NSData *seed=nil;
+    if (!collect) {
+        if (empty) seed=[@"# GOW3-PSO-SEED-1\t-\n" dataUsingEncoding:NSUTF8StringEncoding];
+        else {
+            NSString *capture=[[NSString alloc] initWithContentsOfURL:[root URLByAppendingPathComponent:@"captured.tsv"]
+                                                            encoding:NSUTF8StringEncoding error:nil];
+            CHECK([capture hasPrefix:[@"# GOW3-PSO-CAPTURE-1\t" stringByAppendingString:sid]]);
+            NSString *text=[capture stringByReplacingOccurrencesOfString:@"# GOW3-PSO-CAPTURE-1" withString:@"# GOW3-PSO-SEED-1"];
+            if (invalid) text=[text stringByReplacingOccurrencesOfString:@"g3_test_compute" withString:@"g3_test_vertex"];
+            if (userMalformed) text=[text stringByReplacingOccurrencesOfString:@"GOW3-PSO-SEED-1" withString:@"broken-seed"];
+            seed=[text dataUsingEncoding:NSUTF8StringEncoding];
+        }
+    }
+    if (stale || userStale) sid=[@"2" stringByPaddingToLength:64 withString:@"2" startingAtIndex:0];
+    CountingCompiler *compiler=[CountingCompiler new];
+    compiler->realCompiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
+    G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)compiler guest:library
+        supplement:nil guestData:bytes supplementData:nil caches:caches documents:nil
+        liveImageDigest:nil seedData:seed shaderID:sid];
+    CHECK(p);
+    [p waitUntilIdle];
+    if (!collect && !warm) {
+        CHECK(atomic_load(&compiler->count)==(invalid ? 1 : 0) && !atomic_load(&compiler->computeCount));
+        return 0;
+    }
+    CHECK(atomic_load(&compiler->count)==warm && atomic_load(&compiler->computeCount)==warm);
+    MTL4ComputePipelineDescriptor *c=[MTL4ComputePipelineDescriptor new];
+    c.computeFunctionDescriptor=function(library,@"g3_test_compute");
+    id<MTLRenderPipelineState> render=[p pipelineForKey:@"seed-render" descriptor:makeDescriptor(library,16) error:nil];
+    id<MTLComputePipelineState> kernel=[p computeForKey:@"seed-compute" descriptor:c error:nil];
+    CHECK(render && kernel);
+    CHECK(atomic_load(&compiler->count)==1 && atomic_load(&compiler->computeCount)==1);
+    CHECK(!execute(device,render,kernel,[root URLByAppendingPathComponent:[phase stringByAppendingString:@".gpu"]]));
+    [p waitUntilIdle];
+    return 0;
+}
+
 static int macArchiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
     CountingCompiler *direct=[CountingCompiler new];
     direct->realCompiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
@@ -406,6 +451,7 @@ int main(int argc, const char *argv[]) {
         if (argc==4) {
             NSString *mode=@(argv[3]);
             NSURL *root=[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES];
+            if ([mode hasPrefix:@"seed-"]) return seedManifestRound(mode,root,device,library,bytes);
             if ([mode hasPrefix:@"mac-"]) return macArchiveRound([mode substringFromIndex:4],root,device,library,bytes);
             return archiveRound(mode,root,device,library,bytes);
         }

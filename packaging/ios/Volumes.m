@@ -158,7 +158,7 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
     if (!art) return nil;
     romfs_img *gpu = mountImage(graphics, pins[@"shaders"], NO);
     if (!gpu) { *problem = @"shaders.img 不完整或与当前版本不匹配"; return nil; }
-    NSData *native=nil;
+    NSData *native=nil, *seed=nil;
     NSDictionary *prebake=nil;
     if ([pins[@"play"] boolValue]) {
         if (pairedShaderImage(gpu,pins))
@@ -168,6 +168,7 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
             *problem=@"shaders.img 校验失败，请选择与当前版本匹配的完整图形包";
             return nil;
         }
+        seed=readEntry(gpu,"graphics/pso_manifest.tsv",2ull<<20);
         // Keep the verified descriptor, not a mutable file name. Only the
         // route table is read at launch. GCN and Metal bytes are paged in
         // together on the first compatible draw.
@@ -221,6 +222,7 @@ NSDictionary *G3ReadVolumes(NSURL *game, NSURL *graphics, NSDictionary *pins, NS
     exactD2Bank=[pins[@"meta"] isEqual:[NSData dataWithBytes:expectedMeta length:sizeof(expectedMeta)]];
 #endif
     return @{@"verifiedShaderSHA":native ? pins[@"shader_image_sha256"] : [NSData data],
+             @"psoSeed":seed ?: [NSData data], @"psoShaderID":native ? (pins[@"shader_id"] ?: @"") : @"",
              @"prebake":prebake ?: @{}, @"native":native ?: [NSData data], @"testD2ShaderBank":@(exactD2Bank),@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
              @"programs":manifest[@"programs"], @"recipes":recipes, @"battleMovieMask":@(movieMask)};
 }

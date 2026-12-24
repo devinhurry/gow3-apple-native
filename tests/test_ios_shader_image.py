@@ -66,6 +66,23 @@ class ShaderImage(unittest.TestCase):
         with self.assertRaises(ValueError):
             image.pack(self.tn, self.base, self.native, self.base)
 
+    def test_staged_seed_changes_only_the_full_paired_image_digest(self):
+        import pso_seed
+        original = image.pack(self.tn, self.base, self.native, self.output)
+        seed = self.root / "pso_manifest.tsv"
+        row = pso_seed.canonical("C", ["fixture-compute", ["C", [0, "known_compute"]], "C"])
+        seed.write_bytes(pso_seed.encode([row], original["shader_id"]))
+        updated = self.root / "with-seed.img"
+        with patch("metal_exports.exports", return_value={"known_compute": "compute"}):
+            pins = image.pack(self.tn, self.output, None, updated, pso_manifest=seed)
+        self.assertEqual(pins["shader_id"], original["shader_id"])
+        self.assertEqual(pins["seed_fingerprint"], original["seed_fingerprint"])
+        self.assertNotEqual(pins["shader_image_sha256"], original["shader_image_sha256"])
+        manifest = self.rf.dm_entries(updated)[pso_seed.MEMBER]
+        self.assertEqual(b"".join(manifest.chunks()), seed.read_bytes())
+        with self.assertRaisesRegex(ValueError, "Pair.plist"):
+            image.read_native(self.tn, updated, original)
+
     def test_changed_layout_gets_new_number_and_stale_pair_fails(self):
         old = image.pack(self.tn, self.base, self.native, self.output)
         extra = plistlib.loads(self.native.read_bytes())

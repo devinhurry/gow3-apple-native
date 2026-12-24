@@ -10,8 +10,11 @@ import shutil
 import sys
 import tempfile
 
+import pso_seed
+
 NATIVE = "graphics/native.plist"
 FINGERPRINT = "graphics/fingerprint.txt"
+SOURCE_SEED = Path(__file__).with_name("pso_manifest.tsv")
 NATIVE_LIMIT = 512 << 20
 LIMIT = 8 << 30  # Includes the seekable specialization bank. Never read it into a plist.
 COMPATIBILITY = dict(title="CUSA01740", target="iphoneos", minimum_os="26.0",
@@ -72,6 +75,11 @@ def _inspect(touchnx, image):
     shader_id, number = identities(entries)
     if b"".join(entries[FINGERPRINT].chunks()) != (number + "\n").encode("ascii"):
         raise ValueError("shaders.img fingerprint does not match its contents")
+    if pso_seed.MEMBER in entries:
+        entry = entries[pso_seed.MEMBER]
+        if not 0 < entry.size <= pso_seed.LIMIT:
+            raise ValueError("Invalid packaged PSO seed size")
+        pso_seed.parse(b"".join(entry.chunks()), pso_seed.SEED_MAGIC, shader_id)
     raw = b"".join(entries[NATIVE].chunks())
     native_payload(raw)
     with image.open("rb") as stream:
@@ -123,9 +131,9 @@ def route_native(entries, manifest, bank, destination):
     print("Checked recipes", len(plan["checked"]), "embedded draw pairs", len(plan["pairs"])//16, flush=True)
 
 
-def pack(touchnx, base, native, output, *, prebake=None, requirements=None):
+def pack(touchnx, base, native, output, *, prebake=None, requirements=None, pso_manifest=SOURCE_SEED):
     """Stream the original spans and the compiler output through TouchNX's packer."""
-    if output.is_symlink() or any(output.resolve() == p.resolve() for p in (base, native, prebake, requirements) if p):
+    if output.is_symlink() or any(output.resolve() == p.resolve() for p in (base, native, prebake, requirements, pso_manifest) if p):
         raise ValueError("Keep the source shader image and compiler output separate from the release")
     if not 0 < base.stat().st_size <= LIMIT or (native and not 0 < native.stat().st_size <= NATIVE_LIMIT):
         raise ValueError("Invalid shader input size")
@@ -144,8 +152,8 @@ def pack(touchnx, base, native, output, *, prebake=None, requirements=None):
                 raise ValueError("Missing base graphics payload: " + required)
         if native is not None:
             entries[NATIVE] = rf.Span(native)
-        elif NATIVE not in entries or prebake is None:
-            raise ValueError("A new prebake bank needs an existing combined image or --native")
+        elif NATIVE not in entries:
+            raise ValueError("A prebake or PSO seed update needs an existing combined image or --native")
         if prebake is not None:
             from prebake_index import MEMBER, inspect
             bank = inspect(prebake)
@@ -161,6 +169,22 @@ def pack(touchnx, base, native, output, *, prebake=None, requirements=None):
         elif requirements:
             raise ValueError("State-checked routes require --prebake")
         shader_id, number = identities(entries)
+        if not 0 < pso_manifest.stat().st_size <= pso_seed.LIMIT:
+            raise ValueError("Invalid source PSO seed size")
+        seed = pso_manifest.read_bytes()
+        rows = pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id)
+        if rows:
+            from metal_exports import exports
+            def read_bank(name):
+                part = entries["graphics/" + name]
+                if not 0 < part.size <= NATIVE_LIMIT:
+                    raise ValueError("Invalid PSO seed Metal bank size")
+                return b"".join(part.chunks())
+            banks = (exports(read_bank("guest.metallib")), exports(native_payload(read_bank("native.plist"))["library"]))
+            pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id, banks)
+        seed_path = stage / "pso_manifest.tsv"
+        seed_path.write_bytes(seed)
+        entries[pso_seed.MEMBER] = rf.Span(seed_path)
         stamp = stage / "fingerprint.txt"
         stamp.write_bytes((number + "\n").encode("ascii"))
         entries[FINGERPRINT] = rf.Span(stamp)
@@ -181,13 +205,14 @@ def main():
     parser.add_argument("--native", type=Path, help="iPhoneOS metal/native.plist from the Play compiler")
     parser.add_argument("--prebake", type=Path, help="Checked prebake_shaders.py output")
     parser.add_argument("--requirements", type=Path, help="Original static requirements for state-checked routing")
+    parser.add_argument("--pso-manifest", type=Path, help="Reviewed portable PSO seed; can repack a combined image alone")
     parser.add_argument("--out", type=Path, help="New shaders.img file")
     args = parser.parse_args()
-    if bool(args.native or args.prebake) != bool(args.out):
-        parser.error("Use --out with --native and/or --prebake, or omit all three to inspect")
+    if bool(args.native or args.prebake or args.pso_manifest) != bool(args.out):
+        parser.error("Use --out with --native, --prebake and/or --pso-manifest, or omit them all to inspect")
     if args.out:
         pins = pack(args.touchnx, args.image, args.native, args.out, prebake=args.prebake,
-                    requirements=args.requirements)
+                    requirements=args.requirements, pso_manifest=args.pso_manifest or SOURCE_SEED)
     else:
         pins = image_pins(args.touchnx, args.image)
     print(json.dumps(dict(number=pins["seed_fingerprint"][:6], seed_fingerprint=pins["seed_fingerprint"],

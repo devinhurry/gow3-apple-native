@@ -152,6 +152,37 @@ class MetalPipelineCache(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("Metal 4 pipeline cache checks passed", result.stdout)
 
+            seed_root = temp / "seed-manifest"
+            seed_env = {**os.environ, "G3_PSO_ARCHIVE": "0", "G3_PSO_MANIFEST": "1",
+                        "G3_PSO_CAPTURE_SEED": "1"}
+            def seed_round(root, mode, env):
+                self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"),
+                                 str(root), "seed-" + mode, env=env)
+            seed_round(seed_root, "capture", seed_env)
+            folder = seed_root / "Caches/GOW3Metal4/mac-metal4-pso-v1/shader-cache"
+            actual = (folder / "pso_seed_capture.tsv").read_bytes()
+            self.assertTrue(actual.startswith(b"# GOW3-PSO-CAPTURE-1\t"+b"1"*64+b"\n"))
+            self.assertEqual([line[:1] for line in actual.splitlines()[1:]], [b"R", b"C"])
+            (seed_root / "captured.tsv").write_bytes(actual)
+            seed_env.pop("G3_PSO_CAPTURE_SEED")
+            seed_round(seed_root, "warm", seed_env)  # Both seed and user contain the same descriptors.
+            original_pixels = (seed_root / "seed-capture.gpu").read_bytes()
+            self.assertEqual(original_pixels, (seed_root / "seed-warm.gpu").read_bytes())
+            old_user = (folder / "pso_user.tsv").read_bytes()
+            for mode in ("user-stale", "user-malformed"):
+                seed_round(seed_root, mode, seed_env)
+                self.assertEqual(original_pixels, (seed_root / ("seed-" + mode + ".gpu")).read_bytes())
+                self.assertEqual(old_user, (folder / "pso_user.tsv").read_bytes())
+                self.assertEqual(actual, (folder / "pso_seed_capture.tsv").read_bytes())
+            fresh = temp / "seed-only"
+            fresh.mkdir()
+            (fresh / "captured.tsv").write_bytes(actual)
+            for mode in ("stale", "empty", "stage"):
+                seed_round(fresh, mode, seed_env)
+            seed_round(fresh, "warm", seed_env)  # Works without a user TSV.
+            self.assertEqual((seed_root / "seed-capture.gpu").read_bytes(), (fresh / "seed-warm.gpu").read_bytes())
+            self.assertFalse((fresh / "Caches/GOW3Metal4/mac-metal4-pso-v1/shader-cache/pso_user.tsv").exists())
+
             archive = temp / "archive-test"
             outputs = {}
             for mode in ("seed", "append", "reload", "mismatch"):

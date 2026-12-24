@@ -37,6 +37,12 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
                      guestData:(NSData *)guestData supplementData:(nullable NSData *)supplementData
                         caches:(nullable NSURL *)caches documents:(nullable NSURL *)documents
                liveImageDigest:(nullable NSData *)image;
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                         guest:(id<MTLLibrary>)guest supplement:(nullable id<MTLLibrary>)supplement
+                     guestData:(NSData *)guestData supplementData:(nullable NSData *)supplementData
+                        caches:(nullable NSURL *)caches documents:(nullable NSURL *)documents
+               liveImageDigest:(nullable NSData *)image
+                      seedData:(nullable NSData *)seed shaderID:(nullable NSString *)shaderID;
 @property(nonatomic,readonly) BOOL acceptsLiveVariants;
 - (NSArray<NSData *> *)acceptedLiveVariantRecords;
 - (nullable id<MTLLibrary>)liveVariantLibraryForRecord:(NSData *)record

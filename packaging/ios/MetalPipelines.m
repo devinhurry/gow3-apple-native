@@ -143,6 +143,9 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
 }
 #endif
 
+static char g3PsoWarmQueueKey;
+static _Thread_local BOOL g3BundledPrewarm;
+
 @implementation G3MetalPipelines {
     id<MTLDevice> _device;
     id<MTL4Compiler> _compiler;
@@ -158,6 +161,9 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
     NSHashTable<id<MTLRenderPipelineState>> *_liveArchiveHits;
     NSMapTable<id<MTLRenderPipelineState>,NSString *> *_livePipelineKeys;
     NSURL *_manifestURL;
+    NSData *_seedData;
+    NSString *_seedShaderID;
+    NSMutableOrderedSet<NSArray *> *_seedCapture;
     G3MetalArchive *_archive;
     NSLock *_lock;
     NSMutableDictionary<NSString *, G3PipelineEntry *> *_entries;
@@ -198,6 +204,17 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
                          guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
                      guestData:(NSData *)guestData supplementData:(NSData *)supplementData
                         caches:(NSURL *)caches documents:(NSURL *)documents liveImageDigest:(NSData *)image {
+    return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
+        guestData:guestData supplementData:supplementData caches:caches documents:documents
+        liveImageDigest:image seedData:nil shaderID:nil];
+}
+
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                         guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
+                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData
+                        caches:(NSURL *)caches documents:(NSURL *)documents liveImageDigest:(NSData *)image
+                      seedData:(NSData *)seed shaderID:(NSString *)shaderID {
+    caches=caches ?: [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     NSURL *privateFolder=[caches URLByAppendingPathComponent:@"GOW3Metal4" isDirectory:YES];
     NSURL *cacheParent=nil, *trust=nil, *url=nil, *archive=nil;
     NSString *macBinaryABI=nil;
@@ -232,7 +249,8 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
                        guestData:guestData supplementData:supplementData manifestURL:url
                 archiveDirectory:archive trustedDirectory:trust macBinaryABI:macBinaryABI
                   prewarmManifest:prewarm liveImageDigest:image
-                  liveFolder:[privateFolder URLByAppendingPathComponent:@"live-variants-v1" isDirectory:YES]];
+                  liveFolder:[privateFolder URLByAppendingPathComponent:@"live-variants-v1" isDirectory:YES]
+                      seedData:seed shaderID:shaderID];
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
@@ -259,7 +277,7 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
              trustedDirectory:(NSURL *)trustedDirectory {
     return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement guestData:guestData
                   supplementData:supplementData manifestURL:manifestURL archiveDirectory:archiveDirectory
-                trustedDirectory:trustedDirectory macBinaryABI:nil prewarmManifest:YES liveImageDigest:nil liveFolder:nil];
+                trustedDirectory:trustedDirectory macBinaryABI:nil prewarmManifest:YES liveImageDigest:nil liveFolder:nil seedData:nil shaderID:nil];
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
@@ -268,10 +286,15 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
                   manifestURL:(NSURL *)manifestURL archiveDirectory:(NSURL *)archiveDirectory
              trustedDirectory:(NSURL *)trustedDirectory macBinaryABI:(NSString *)macBinaryABI
                  prewarmManifest:(BOOL)prewarmManifest liveImageDigest:(NSData *)liveImageDigest
-                        liveFolder:(NSURL *)liveFolder {
+                        liveFolder:(NSURL *)liveFolder
+                      seedData:(NSData *)seed shaderID:(NSString *)shaderID {
     if (!(self = [super init])) return nil;
     _visible=trustedDirectory!=nil;
     _prewarmManifest=prewarmManifest;
+    if (g3LiveHex(shaderID)) {
+        _seedShaderID=[shaderID copy];
+        if (seed.length<=G3MaxManifest) _seedData=[seed copy];
+    }
     _device = device;
     _compiler = compiler;
     _guest = guest;
@@ -293,6 +316,8 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
         _identity=g3Digest(parts);
     }
     _manifestURL = _identity && manifestURL.isFileURL && [manifestURL.pathExtension isEqual:@"tsv"] ? manifestURL : nil;
+    if (_seedShaderID && _manifestURL && g3PsoRequested("G3_PSO_CAPTURE_SEED") && getenv("G3_PSO_CAPTURE_SEED"))
+        _seedCapture=[NSMutableOrderedSet orderedSet];
     if (_identity && archiveDirectory.isFileURL) {
         NSString *archiveIdentity=g3Digest(@[g3Text(@"GOW3-CUSA01740-Metal4-exact-archive-v1"),g3Text(_identity)]);
         _archive=[[G3MetalArchive alloc] initWithDevice:device root:archiveDirectory identity:archiveIdentity
@@ -329,6 +354,7 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
     _recordOrder = [NSMutableArray array];
     _warmQueue = dispatch_queue_create("org.gow3.metal4.pipelines.warm",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    dispatch_queue_set_specific(_warmQueue,&g3PsoWarmQueueKey,&g3PsoWarmQueueKey,NULL);
     _ioQueue = dispatch_queue_create("org.gow3.metal4.pipelines.manifest", DISPATCH_QUEUE_SERIAL);
     _loaded = dispatch_group_create();
     dispatch_group_enter(_loaded);
@@ -638,8 +664,12 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
         done+=(size_t)n;
     }
     close(fd);
+    return [self rowsFromData:data header:[NSString stringWithFormat:@"# GOW3-PSO-1\t%@\n",_identity]];
+}
+
+- (NSArray *)rowsFromData:(NSData *)data header:(NSString *)header {
     NSString *text=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    if (![text hasPrefix:[NSString stringWithFormat:@"# GOW3-PSO-1\t%@\n",_identity]]) return @[];
+    if (![text hasPrefix:header]) return @[];
     NSMutableArray *rows=[NSMutableArray array];
     for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
         BOOL compute=[line hasPrefix:@"C\t"];
@@ -656,6 +686,7 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
     dispatch_group_wait(_loaded, DISPATCH_TIME_FOREVER);
     [_lock lock];
     NSArray *recent=[_records objectsForKeys:_recordOrder notFoundMarker:@[]];
+    NSArray *capture=_seedCapture.array;
     _writeScheduled=NO;
     [_lock unlock];
     int folder=[self openManifestFolder:YES];
@@ -688,34 +719,79 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
     }
     NSData *data=[text dataUsingEncoding:NSUTF8StringEncoding];
     if (data.length && data.length<=G3MaxManifest) g3WriteCacheData(folder,_manifestURL.lastPathComponent,data);
+    if (capture.count) {
+        NSMutableString *out=[NSMutableString stringWithFormat:@"# GOW3-PSO-CAPTURE-1\t%@\n",_seedShaderID];
+        for (NSArray *row in capture) {
+            NSData *json=[NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
+            NSString *line=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+            if (line) [out appendFormat:@"%@\t%@\n",row.count==3 ? @"C" : @"R",line];
+        }
+        NSData *payload=g3Text(out);
+        if (payload.length<=G3MaxManifest) g3WriteCacheData(folder,@"pso_seed_capture.tsv",payload);
+    }
     close(lease);
     close(folder);
+}
+
+// Bundled seeds are portable recipes for the two immutable banks only.
+// Resolve the actual Metal export and stage before using the shared decoder.
+- (BOOL)validBundledRecipe:(NSArray *)value compute:(BOOL)compute {
+    if (!(compute ? g3Array(value,2) && [value[0] isEqual:@"C"] : g3Array(value,6))) return NO;
+    NSArray *functions=compute ? @[value[1]] : @[value[0],value[1]];
+    for (NSUInteger i=0;i<functions.count;i++) {
+        NSArray *fn=functions[i];
+        if (!g3Array(fn,2) || !g3Number(fn[0],1) || !g3String(fn[1],128,YES)) return NO;
+        id<MTLLibrary> lib=[fn[0] unsignedIntegerValue]==0 ? _guest : _supplement;
+        id<MTLFunction> f=[lib newFunctionWithName:fn[1]];
+        MTLFunctionType stage=compute ? MTLFunctionTypeKernel : i==0 ? MTLFunctionTypeVertex : MTLFunctionTypeFragment;
+        if (!f || f.functionType!=stage) return NO;
+    }
+    return YES;
+}
+
+// Caller holds _lock. Never promote retained user TSV rows or tasks
+// only compiled by prewarm; the capture reflects demand from this run.
+- (void)captureRecipe:(NSArray *)row {
+    if (!_seedCapture || _seedCapture.count>=G3MaxRecords ||
+        dispatch_get_specific(&g3PsoWarmQueueKey) || [_seedCapture containsObject:row]) return;
+    BOOL compute=row.count==3;
+    NSArray *d=row[1];
+    if ([d[compute ? 1 : 0][0] unsignedIntegerValue]>=2 ||
+        (!compute && [d[1][0] unsignedIntegerValue]>=2)) return;
+    [_seedCapture addObject:row];
+    if (!_writeScheduled) {
+        _writeScheduled=YES;
+        dispatch_async(_ioQueue, ^{ [self writeManifest]; });
+    }
 }
 
 - (void)loadAndPrewarm {
     NSMutableArray<NSArray *> *tasks=[NSMutableArray array];
     if (_prewarmManifest && _manifestURL) {
         int folder=[self openManifestFolder:NO];
-        NSArray *rows=[self readRowsAt:folder];
+        NSArray *user=[self readRowsAt:folder];
         if (folder>=0) close(folder);
-        for (NSArray *row in rows) {
-            BOOL compute=row.count==3;
+        NSArray *seed=_seedData && _seedShaderID ?
+            [self rowsFromData:_seedData header:[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",_seedShaderID]] : @[];
+        NSMutableSet<NSString *> *queued=[NSMutableSet set];
+        for (NSArray *rows in @[seed,user]) for (NSArray *row in rows) {
+            BOOL bundled=rows==seed, compute=row.count==3;
             if (!g3String(row[0],256,NO)) continue;
+            if (bundled && ![self validBundledRecipe:row[1] compute:compute]) continue;
             id d=compute ? [self decodeCompute:row[1]] : [self decode:row[1]];
             NSString *key=[self cacheKey:row[0] description:row[1]];
             if (!d || !key) continue;
             [_lock lock];
-            if (!_records[key]) {
+            BOOL alreadyDemanded=_records[key]!=nil;
+            if (!bundled && !alreadyDemanded && _recordOrder.count<G3MaxRecords) {
                 _records[key]=row;
                 [_recordOrder addObject:key];
-                while (_recordOrder.count>G3MaxRecords) {
-                    NSString *old=_recordOrder.firstObject;
-                    [_recordOrder removeObjectAtIndex:0];
-                    [_records removeObjectForKey:old];
-                }
-                [tasks addObject:@[row[0],d]];
             }
             [_lock unlock];
+            if (!alreadyDemanded && ![queued containsObject:key] && queued.count<G3MaxRecords) {
+                [queued addObject:key];
+                [tasks addObject:@[row[0],d,@(bundled)]];
+            }
         }
     }
     // Let successful demands persist as soon as the old rows have been merged,
@@ -726,9 +802,11 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
     if (_prewarmManifest && _manifestURL) g3_mobile_log("pso-descriptor-prewarm records=%lu",(unsigned long)tasks.count);
 #endif
     for (NSArray *task in tasks) @autoreleasepool {
+        g3BundledPrewarm=[task[2] boolValue];
         if ([task[1] isKindOfClass:MTL4ComputePipelineDescriptor.class])
             [self computeForKey:task[0] descriptor:task[1] error:nil];
         else [self pipelineForKey:task[0] descriptor:task[1] error:nil];
+        g3BundledPrewarm=NO;
     }
 }
 
@@ -806,6 +884,11 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         id result = entry.pipeline;
         if (!result && error) *error = entry.error;
         [entry.condition unlock];
+        if (result && _seedCapture) {
+            [_lock lock];
+            [self captureRecipe:compute ? @[stableKey,description,@"C"] : @[stableKey,description]];
+            [_lock unlock];
+        }
         return result;
     }
     G3_PHASE_COUNT(GPPsoMiss,1);
@@ -845,7 +928,9 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
             [_liveOrder removeObjectAtIndex:0];
             [_entries removeObjectForKey:old];
         }
-        [self remember:(compute ? @[stableKey,description,@"C"] : @[stableKey,description]) key:cacheKey];
+        NSArray *row=compute ? @[stableKey,description,@"C"] : @[stableKey,description];
+        if (!g3BundledPrewarm) [self remember:row key:cacheKey];
+        if (_seedCapture) [self captureRecipe:row];
     } else {
         [_entries removeObjectForKey:cacheKey];
     }
