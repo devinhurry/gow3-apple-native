@@ -14,7 +14,7 @@ def sha(p):
         while b:=f.read(1<<20):h.update(b)
     return h.hexdigest()
 
-def link(profile,runtime,toolchain,touchnx,out):
+def link(profile,runtime,toolchain,touchnx,donor_source,out):
     profile=profile.resolve(); runtime=runtime.resolve();out=out.resolve()
     receipt=json.loads((profile/"receipt.json").read_text())
     width=receipt["width"]
@@ -47,17 +47,31 @@ def link(profile,runtime,toolchain,touchnx,out):
         with (out/"commands.txt").open('a') as log:log.write(shlex.join(map(str,args))+'\n')
         subprocess.run(args,check=True)
     comp=[]
-    for file in (header/'Bootstrap.c',REPO/'src/runtime_memory.c',REPO/'tests/air_wide_boot.c'):
+    for file in (header/'Bootstrap.c',header/'Submit.c',header/'RenderDiagnostic.c',REPO/'src/runtime_memory.c',REPO/'tests/air_wide_boot.c'):
         obj=out/(file.name+'.o')
         command([*cc,'-std=gnu11','-O2',*defs,*('-I'+str(p) for p in includes),'-c',file,'-o',obj])
         comp.append(obj)
     skip={'Audio.c.o','runtime_audio.c.o','runtime_ajm.c.o','runtime_mp3.c.o','runtime_videodec.c.o',
-          'Mp3.c.o','Bootstrap.c.o','runtime_memory.c.o'}
+          'Mp3.c.o','Bootstrap.c.o','Submit.c.o','RenderDiagnostic.c.o','runtime_memory.c.o'}
     # AudioOut itself is needed for the failure receipt; the provider in
     # the standalone entry terminates instead of opening a sound device.
     skip.remove('runtime_audio.c.o')
     paths=[p for p in sorted(runtime.glob("*.o")) if p.name not in skip and not p.name.startswith("atrac-")]
     if len(paths)<40:raise ValueError("missing real runtime producer cohort")
+    audited={}
+    for obj in paths:
+        meta=json.loads(obj.with_suffix('.inputs.json').read_text())
+        stamp=sha(obj)
+        if stamp!=meta["object"]:raise ValueError(f"unsealed donor object {obj.name}")
+        for name in meta["dependencies"]:
+            dep=Path(name)
+            if sha(dep)!=meta["inputs"]["files"][name]:
+                raise ValueError(f"changed donor dependency {dep.name}")
+            if dep.is_relative_to(donor_source):
+                ours=REPO/dep.relative_to(donor_source)
+                if not ours.is_file() or sha(ours)!=sha(dep):
+                    raise ValueError(f"donor ABI/source mismatch {dep.name}")
+        audited[obj.name]=stamp
     exe=out/"registration"
     command([*cc,*comp,*paths,*aot,'-framework','Foundation','-framework','QuartzCore','-framework','CoreFoundation',
               '-lc++','-lcompression','-lz','-Wl,-dead_strip,-dead_strip_dylibs',
@@ -67,14 +81,15 @@ def link(profile,runtime,toolchain,touchnx,out):
     denied=('MTLCreateSystemDefaultDevice','Metal.framework','AudioToolbox','AudioConverter',
             'AudioQueue','AVFoundation','AVPlayer','GameController','NSApplication')
     if any(name in symbols+frameworks for name in denied):raise ValueError("unapproved device or renderer dependency")
+    if any(sha(p)!=audited[p.name] for p in paths):raise ValueError("donor changed during link")
     result={"profile":width,"binary_sha256":sha(exe),"boot":boot,"patch":patch,
-            "runtime_inputs":{p.name:sha(p) for p in paths},"aot":compiled,
+            "runtime_inputs":audited,"aot":compiled,
             "game_run":False,"renderer_linked":False}
     (out/'link.json').write_text(json.dumps(result,indent=2)+'\n')
 
 if __name__=='__main__':
     a=argparse.ArgumentParser(description=__doc__)
-    for k in ('profile','runtime','toolchain','touchnx','out'):
+    for k in ('profile','runtime','toolchain','touchnx','donor-source','out'):
         a.add_argument('--'+k,required=True,type=Path)
     v=a.parse_args()
-    link(v.profile,v.runtime,v.toolchain,v.touchnx,v.out)
+    link(v.profile,v.runtime,v.toolchain,v.touchnx,v.donor_source.resolve(),v.out)

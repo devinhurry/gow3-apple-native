@@ -60,3 +60,13 @@ known local original CUSA01740, isolated on Example. 1440 is a
 newly-derived candidate (boot 07fc61b4…), not externally matched to the
 old Mini boot without its earlier exact receipt. No generated file,
 local asset, AOT object or game archive is in Git. No game/Metal execution.
+
+### Real native registration links
+
+With the unchanged, receipt-verified B27 runtime donor cohort, rebuilt
+stock Submit/RenderDiagnostic and exclusive Bootstrap/memory/entry,
+both recovered profiles link as ARM64, with 37 checked objects apiece.
+1440 reuses 33 byte-identical-source O3 objects at the same compiler
+flags and recompiles 4. 1560 link SHA e5ae5f01…; 1440 d0def9f5….
+The binaries carry no renderer, UI or sound backend. They are ready
+for diagnosis only and have no game-run or pixel result at this stage.
