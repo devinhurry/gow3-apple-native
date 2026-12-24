@@ -2,6 +2,7 @@
 /* The initial graphics ring uses a subset of base-console type-3 PM4.
  * Read the physical backing, including for guest pages with GPU protection.
  * Never acknowledge a draw, wait or fence that hasn't actually completed. */
+#include "EopReceipt.h"
 #include "RenderOptions.h"
 #include <dispatch/dispatch.h>
 #include <stdatomic.h>
@@ -80,6 +81,9 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
     const uint32_t *c=r->context, *s=r->sh;
     G3Draw d={.vs=program(s+0x48),.ps=program(s+8),.address=(uintptr_t)c[0x318]<<8,
               .width=c[0xd]&0x7fff,.height=(c[0xd]>>16)&0x7fff};
+#if G3_TRACK_GUEST_EOP
+    if (g3EopTraceEnabled) { d.following=next; d.remaining=left; }
+#endif
     uint32_t depth_control=c[0x200]&0xff;
     // Some reset packets omit the scissor. The color target descriptor
     // carries the display dimensions in the GNM extent hint.
@@ -434,7 +438,15 @@ typedef struct {
 extern const char *g3_walk(void *,const uint32_t *,uint32_t,
                             const char *(*)(void *,const uint32_t *,uint32_t));
 
+#if G3_TRACK_GUEST_EOP
+// Only the single PM4 worker may create or consume this receipt. The caller
+// checks eligibility before it issues the registered output's physical submit.
+static _Thread_local const uint32_t *drainSuccessor;
+bool g3CanDeferSlotDrain(void) { return !drainSuccessor && g3WorkerIngressJob()!=0; }
+void g3DeferSlotDrain(const uint32_t *successor) { drainSuccessor=successor; }
+#endif
 static int strictBarriers,strictWaits,ps4ComputePair;
+static bool strictBarrierObserved;
 extern _Thread_local bool g3PS4ComputeEncoderOpen;
 static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
     Replay *state=opaque;
@@ -452,6 +464,19 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         // their original completion paths.
         if (ps4ComputePair && g3PS4ComputeEncoderOpen && op!=0x10 && op!=0x15 && op!=0x76 &&
             !gow3_ios_flush(G3_END_COMPUTE)) return "Metal 4 compute pair boundary";
+#if G3_TRACK_GUEST_EOP
+        bool paid=false;
+        if (drainSuccessor && op!=0x10) {
+            bool selected=drainSuccessor==words+at && (op==0x3c || op==0x50);
+            drainSuccessor=NULL;
+            // Preserve old timing of the guest memory/pending-label *read*.
+            // Do not skip this payment even if the WAIT predicate now passes.
+            if (!gow3_ios_flush(op==0x50 ? G3_DMA_WAIT : G3_WAIT_LABEL))
+                return "Metal 4 delegated output completion";
+            if (!selected) return "Metal 4 output successor mismatch";
+            paid=true;
+        }
+#endif
         // Immediate labels can satisfy later work on the same queue.
         // CPU predicates independently check all in-flight query ranges.
         int ready=op==0x3c && !strictWaits && g3_queue_wait_ready(p,length-1);
@@ -463,8 +488,16 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         // encoder. Here each dispatch already closes its own encoder.
         // All encoder starts still use Device | ResourceAlias ordering.
         int boundary=op==0x58 || (op==0x46 && p[0]!=0x139);
-        if ((wait || (strictBarriers && boundary)) && !gow3_ios_flush(mode))
+#if G3_TRACK_GUEST_EOP
+        if (paid && wait) wait=0; // no intervening guest operation since the guaranteed wait
+#endif
+        const bool forcedBoundary=strictBarriers && boundary;
+        if ((wait || forcedBoundary) && !gow3_ios_flush(mode))
             return "Metal 4 render pass completion";
+        if (forcedBoundary && !wait && !strictBarrierObserved) {
+            strictBarrierObserved=true;
+            fprintf(stderr,"G3 strict barrier pass closed opcode=%#x\n",op);
+        }
         switch (op) {
             case 0x10: case 0x28: case 0x58: break; /* NOP, context, acquire */
             case 0x12: memset(r,0,sizeof(*r)); r->instances=1; r->dirty=ED_ALL_DYN; break;
@@ -544,6 +577,9 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
  * the preceding flip. A synchronous implementation deadlocks there. */
 typedef struct {
     uint32_t total;
+#if G3_TRACK_GUEST_EOP
+    uint64_t ingress;
+#endif
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     uint64_t enqueued;
 #endif
@@ -679,15 +715,10 @@ static bool elevatedSubmitQoS;
 static void make_ring(void) {
     trace=getenv("G3_GNM_TRACE")!=NULL;
     ps4ComputePair=g3RenderFlag("G3_PS4_COMPUTE_PAIR");
-#if TARGET_OS_IOS
     strictWaits=g3RenderFlag("G3_STRICT_WAITS");
-    strictBarriers=g3_mobile_env_flag("G3_STRICT_BARRIERS");
-    profile=g3_mobile_env_flag("G3_METAL_STATS");
-#else
-    strictWaits=g3RenderFlag("G3_STRICT_WAITS");
-    strictBarriers=getenv("G3_STRICT_BARRIERS")!=NULL;
-    profile=getenv("G3_METAL_STATS")!=NULL;
-#endif
+    strictBarriers=g3RenderFlag("G3_STRICT_BARRIERS");
+    fprintf(stderr,"G3 strict barriers=%s\n",strictBarriers ? "on" : "off");
+    profile=g3RenderFlag("G3_METAL_STATS");
     dispatch_queue_attr_t attr=DISPATCH_QUEUE_SERIAL;
     elevatedSubmitQoS=g3RenderFlag("PS4_GNM_CP_QOS");
     if (elevatedSubmitQoS)
@@ -703,8 +734,29 @@ static void make_ring(void) {
     ring=dispatch_queue_create("org.gow3pc.ios.gnm",attr);
 }
 
+#if G3_TRACK_GUEST_EOP
+static pthread_mutex_t admission=PTHREAD_MUTEX_INITIALIZER;
+static uint64_t ingress,retiredIngress,openIngress;
+void g3ObservedWorkerState(uint64_t *retired,uint64_t *open) {
+    pthread_mutex_lock(&admission); *retired=retiredIngress; *open=openIngress;
+    pthread_mutex_unlock(&admission);
+}
+static _Thread_local uint64_t currentIngress;
+uint64_t g3CurrentIngress(void) {
+    pthread_mutex_lock(&admission); uint64_t prefix=ingress; pthread_mutex_unlock(&admission);
+    return prefix;
+}
+uint64_t g3WorkerIngressJob(void) { return currentIngress; }
+#endif
 static void process(void *opaque) {
     Submission *job=opaque;
+#if G3_TRACK_GUEST_EOP
+    if (g3EopTraceEnabled) {
+        currentIngress=job->ingress;
+        pthread_mutex_lock(&admission); openIngress=currentIngress; pthread_mutex_unlock(&admission);
+    }
+    int retiredOK=0;
+#endif
     if (!atomic_load(&failed) && !gow3_ios_stopping()) {
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
         uint64_t started=provenance ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
@@ -717,6 +769,12 @@ static void process(void *opaque) {
 #endif
         Replay state={.registers.instances=1};
         const char *err=g3_walk(&state,job->words,job->total,execute);
+#if G3_TRACK_GUEST_EOP
+        if (drainSuccessor) {
+            drainSuccessor=NULL;
+            if (!gow3_ios_flush(G3_WAIT_LABEL) || !err) err="Metal 4 missing output successor";
+        }
+#endif
         if (!err && state.registers.query) err="GNM unfinished visibility query";
         if (!err && !gow3_ios_flush(state.queries && strictWaits ? G3_QUERY : G3_SEAL))
             err="Metal 4 submission completion";
@@ -749,6 +807,9 @@ static void process(void *opaque) {
             }
         }
         if (trace) fprintf(stderr,"GNM done %llu words=%u %s\n",++finished,job->total,err ?: "ok");
+#if G3_TRACK_GUEST_EOP
+        retiredOK=!err;
+#endif
         if (err && err!=waitCancelled) {
             atomic_store(&failed,1);
             fprintf(stderr,"GNM worker stopped: %s\n",err);
@@ -756,6 +817,14 @@ static void process(void *opaque) {
         }
     }
     free(job);
+#if G3_TRACK_GUEST_EOP
+    if (g3EopTraceEnabled) {
+        pthread_mutex_lock(&admission);
+        if (retiredOK && currentIngress && retiredIngress==currentIngress-1) retiredIngress=currentIngress;
+        openIngress=0; pthread_mutex_unlock(&admission);
+        currentIngress=0;
+    }
+#endif
 }
 
 static void drained(void *unused) { (void)unused; }
@@ -802,6 +871,16 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     job->enqueued=provenance ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
 #endif
+#if G3_TRACK_GUEST_EOP
+    const int track=g3EopTraceEnabled;
+    if (track) {
+        pthread_mutex_lock(&admission);
+        job->ingress=ingress<UINT64_MAX ? ++ingress : 0;
+    }
+#endif
     dispatch_async_f(ring,job,process);
+#if G3_TRACK_GUEST_EOP
+    if (track) pthread_mutex_unlock(&admission);
+#endif
     return 0;
 }

@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "RenderDiagnostic.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+
+// Capture the FIRST failure per stage for the current boot. Never expose register dumps.
+static pthread_mutex_t shaderLock=PTHREAD_MUTEX_INITIALIZER;
+static struct { bool set; unsigned long long program; const char *reason,*detail; } shaderStage[3];
+static struct { bool set, fragment; unsigned long long vs,ps; unsigned variant,line,op,index; int expected,actual; } indexedFailure;
+void g3_render_indexed_resource_failure(bool fragment,unsigned long long vs,unsigned long long ps,
+                                        unsigned variant,unsigned line,unsigned op,unsigned index,int expected,int actual) {
+    pthread_mutex_lock(&shaderLock);
+    if (!indexedFailure.set) {
+        indexedFailure=(__typeof__(indexedFailure)){true,fragment,vs,ps,variant,line,op,index,expected,actual};
+    }
+    pthread_mutex_unlock(&shaderLock);
+}
+void g3_render_shader_reset(void) {
+    pthread_mutex_lock(&shaderLock); memset(shaderStage,0,sizeof(shaderStage)); memset(&indexedFailure,0,sizeof(indexedFailure)); pthread_mutex_unlock(&shaderLock);
+}
+void g3_render_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail) {
+    static const char *const reasons[]={"missing-program","missing-layout","layout-rejected",NULL};
+    static const char *const details[]={"malformed-layout","descriptor-unmapped","attribute-unmapped","no-layout-to-decode","vertex-input-incompatible","clip-conversion-missing","reflection-layout-rejected",NULL};
+    const char *r="unclassified",*d=NULL;
+    for(unsigned n=0;reasons[n];n++) if(reason && !strcmp(reason,reasons[n])) r=reasons[n];
+    for(unsigned n=0;details[n];n++) if(detail && !strcmp(detail,details[n])) d=details[n];
+    unsigned i=fragment?1:0; pthread_mutex_lock(&shaderLock);
+    if (!shaderStage[i].set) { shaderStage[i].program=program; shaderStage[i].reason=r; shaderStage[i].detail=d; shaderStage[i].set=true; }
+    pthread_mutex_unlock(&shaderLock);
+}
+void g3_render_compute_failure(unsigned long long program,bool wrongStage) {
+    pthread_mutex_lock(&shaderLock);
+    if (!shaderStage[2].set) {
+        shaderStage[2].program=program;
+        shaderStage[2].reason=wrongStage ? "wrong-stage" : "missing-program";
+        shaderStage[2].set=true;
+    }
+    pthread_mutex_unlock(&shaderLock);
+}
+void g3_render_shader_report(char *out,unsigned capacity) {
+    if (!out || !capacity) return;
+    pthread_mutex_lock(&shaderLock); out[0]=0;
+    for(unsigned i=0;i<3;i++) if(shaderStage[i].set) {
+        size_t k=strlen(out); const char *detail=shaderStage[i].detail;
+        snprintf(out+k,capacity-k,"\n%s: %016llx (%s%s%s)",i==2?"compute":i==1?"fragment":"vertex",shaderStage[i].program,shaderStage[i].reason,detail?"; ":"",detail?detail:"");
+    }
+    if (indexedFailure.set) {
+        const char *op=indexedFailure.op==1 ? "texture-type" : indexedFailure.op==2 ? "resource-binding" :
+                         indexedFailure.op==3 ? "pipeline-create" : indexedFailure.op==4 ? "reflection-layout" : "binding-setup";
+        size_t k=strlen(out);
+        if (indexedFailure.op==3)
+            snprintf(out+k,capacity-k,"\nindexed-pipeline: op=%s vertex_variant=%u fragment_variant=%u location=Geometry.inc:%u"
+                     "\nvs=%016llx ps=%016llx",op,indexedFailure.variant&255,indexedFailure.variant>>8,
+                     indexedFailure.line,indexedFailure.vs,indexedFailure.ps);
+        else
+            snprintf(out+k,capacity-k,"\nindexed-bind: variant=%u op=%s binding=%u expected=%d actual=%d location=Geometry.inc:%u"
+                     "\nstage=%s vs=%016llx ps=%016llx",indexedFailure.variant,op,indexedFailure.index,
+                     indexedFailure.expected,indexedFailure.actual,indexedFailure.line,
+                     indexedFailure.fragment ? "fragment" : "vertex",indexedFailure.vs,indexedFailure.ps);
+    }
+    pthread_mutex_unlock(&shaderLock);
+}

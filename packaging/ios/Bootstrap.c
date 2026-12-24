@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "EopReceipt.h"
 #include <dispatch/dispatch.h>
 #include <TargetConditionals.h>
 #include <time.h>
 #include "Bootstrap.h"
 #include "MobileLifecycle.h"
 #include "MobileLog.h"
+#include "RenderDiagnostic.h"
 #include "NxTiming.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_pace.h"
 #include "cpu/trace.h"
@@ -126,14 +128,24 @@ _Noreturn void gow3_ios_missing(const char *name) {
 
 /* Single main video output, with the same ABI and error values as
  * gpu/shadps4/core/libraries/videoout. */
+#if G3_TRACK_GUEST_EOP
+static bool eopVideoVerbose;
+#endif
 static ABI int32_t open_output(int32_t user,int32_t bus,int32_t index,const void *options) {
     (void)user; (void)options;
     if (bus || index) return (int32_t)0x80290001;
     if (!report || report->video_open) return (int32_t)0x80290009;
-    if (!display.resize(display.context,display.width,display.height)) gow3_ios_stop("Metal 4 VideoOut allocation failed");
+    int sized=display.resize(display.context,display.width,display.height);
+    if (sized==G3_VIDEO_RING_TEXTURE_FAILED) gow3_ios_stop("Metal 4 VideoOut ring texture allocation failed");
+    if (sized==G3_VIDEO_RING_ALLOCATOR_FAILED) gow3_ios_stop("Metal 4 VideoOut ring allocator allocation failed");
+    if (sized<=0) gow3_ios_stop("Metal 4 VideoOut allocation failed");
     if (!scanout) {
+#if G3_TRACK_GUEST_EOP
+        const char *eopTrace=getenv("G3_EOP_TRACE");
+        eopVideoVerbose=eopTrace && !strcmp(eopTrace,"1");
+#endif
         dispatch_queue_attr_t attr=DISPATCH_QUEUE_SERIAL;
-#if defined(__APPLE__) && TARGET_OS_OSX
+#if defined(__APPLE__) && (TARGET_OS_OSX || (TARGET_OS_IOS && defined(GOW3_IOS_PLAY)))
         // Match the PS4 Native presentation thread without promoting
         // shader warm-up or work outside the frame path.
         const char *qos=getenv("PS4_GNM_CP_QOS");
@@ -277,11 +289,17 @@ int gow3_ios_draw(const G3Draw *draw) {
 }
 
 typedef struct { int index; int64_t arg; uint64_t first;
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
     uint64_t acceptedNs,scene; unsigned hold;
+#endif
+#if G3_TRACK_GUEST_EOP
+    uint64_t ingressPrefix; G3ObservedWriter observed;
 #endif
 } Flip;
 
+#if G3_TRACK_GUEST_EOP
+extern int g3BorrowEopForCopy(const G3Display *,int) __attribute__((weak_import));
+#endif
 static void scanout_frame(void *opaque) {
     Flip request=*(Flip *)opaque;
     free(opaque);
@@ -299,20 +317,48 @@ static void scanout_frame(void *opaque) {
     // A ring slot can receive the GPU copy before the target refresh.
     // The consumer must not see that slot or a flip event until the beat.
     uint64_t deadline=ns && !display.preview && display.delayedCopyPublication ? beat.target : 0;
+#if G3_TRACK_GUEST_EOP
+    if (!display.preview && g3EopTraceEnabled && g3BorrowEopForCopy) {
+        g3ScanoutWitness(request.observed);
+        // -1 means the original sink. With snapshots, overlap only on a
+        // successfully claimed immutable texture. Fallback keeps old pacing.
+        if (!g3BorrowEopForCopy(&display,request.index)) deadline=0;
+    }
+#endif
     if (ns && !deadline) {
         struct timespec period={0,(long)ns};
         nanosleep(&period,NULL);
     }
     if (display.preview && atomic_load(&preview_ready)) return;
+#if G3_TRACK_GUEST_EOP
+    if (g3EopTraceEnabled && eopVideoVerbose) {
+        G3ObservedWriter w=request.observed;
+        uint64_t retired,open;
+        g3ObservedWorkerState(&retired,&open);
+#if defined(G3_HOST_EOP_PROBE)
+#define G3_EOP_LOG(fmt,...) fprintf(stderr,fmt "\n",__VA_ARGS__)
+#else
+#define G3_EOP_LOG g3_mobile_log
+#endif
+        G3_EOP_LOG("VideoOut guest-eop job=%llu accepted=%llu slot=%d writerSlot=%u storage=%llu write=%llu directMatch=%d retired=%llu open=%llu",
+            (unsigned long long)w.job,(unsigned long long)request.ingressPrefix,request.index,w.slot,
+            (unsigned long long)w.storage,(unsigned long long)w.write,g3MatchObserved(w,request.index),
+            (unsigned long long)retired,(unsigned long long)open);
+#undef G3_EOP_LOG
+    }
+#endif
     G3FlipResult frame=display.flip ? display.flip(display.context,request.index,deadline) : G3_FLIP_FAILED;
+#if G3_TRACK_GUEST_EOP
+    if (g3EopTraceEnabled) g3ScanoutWitness((G3ObservedWriter){0});
+#endif
     pthread_mutex_lock(&flip_guard);
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
     uint64_t completed=0;
 #endif
     --latest.pending;
     if (frame!=G3_FLIP_FAILED) {
         ++latest.count;
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
         completed=latest.count;
 #endif
         latest.arg=request.arg;
@@ -329,14 +375,20 @@ static void scanout_frame(void *opaque) {
         gow3_ios_post_stop("Metal 4 scanout copy failed");
     }
     pthread_mutex_unlock(&flip_guard);
+#if G3_NX_AGGREGATES
+    if (completed && !display.preview
 #if TARGET_OS_IOS
-    if (completed && !display.preview && g3_mobile_state().generation==request.scene)
-        g3NxFrame(request.acceptedNs,completed,request.scene,request.hold);
+        && g3_mobile_state().generation==request.scene
+#endif
+    ) g3NxFrame(request.acceptedNs,completed,request.scene,request.hold);
 #endif
 }
 
 static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     (void)mode;
+#if G3_TRACK_GUEST_EOP
+    G3ObservedWriter observed=g3EopTraceEnabled ? g3TakeWaitedEop() : (G3ObservedWriter){0};
+#endif
     if (handle!=1 || !gow3_ios_video_active()) return (int32_t)0x8029000b;
     if (index < -1 || index>=16 || (index>=0 && !buffers[index].address)) return (int32_t)0x8029000a;
     pthread_mutex_lock(&flip_guard);
@@ -344,9 +396,15 @@ static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     if (!request) { pthread_mutex_unlock(&flip_guard); return (int32_t)0x80290012; }
     if (getenv("G3_GNM_TRACE")) fprintf(stderr,"GNM flip %llu index=%d arg=%lld\n",latest.count+1,index,arg);
     *request=(Flip){index,arg,(!latest.pending && !latest.count) ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0};
-#if TARGET_OS_IOS
+#if G3_TRACK_GUEST_EOP
+    request->observed=observed;
+    request->ingressPrefix=g3EopTraceEnabled ? g3CurrentIngress() : 0;
+#endif
+#if G3_NX_AGGREGATES
     request->acceptedNs=g3NxNow();
+#if TARGET_OS_IOS
     request->scene=g3_mobile_state().generation;
+#endif
     request->hold=atomic_load(&interval);
 #endif
     latest.submitted=runtime_read_tsc();
@@ -410,6 +468,7 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
         snprintf(result->error,sizeof(result->error),"Runtime already started");
         return -1;
     }
+    g3_render_shader_reset();
     report=result;
     display=screen;
     if (setjmp(stop)) {

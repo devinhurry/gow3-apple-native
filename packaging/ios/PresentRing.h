@@ -3,6 +3,7 @@
 // third_party/nxnative/README.md for the exact MIT-licensed source ranges.
 #pragma once
 #import <Metal/Metal.h>
+#import "PresentRingError.h"
 #include <stdlib.h>
 
 // One serial VideoOut producer, one AppKit consumer. The display can redraw
@@ -80,13 +81,16 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 @public
     G3Picture g_pring[3];
     id<MTLSharedEvent> g_pring_ev, g_pres_ev;
+    dispatch_queue_t _presentFeedback;
     id<MTL4CommandQueue> g_pq4;
     uint64_t picture, read;
     // Keep the last confirmed frame available during VideoOut reconfiguration.
     id<MTLTexture> published;
 }
 - (BOOL)open:(id<MTLDevice>)device;
+- (BOOL)open:(id<MTLDevice>)device error:(NSError **)error;
 - (BOOL)resize:(MTLTextureDescriptor *)descriptor device:(id<MTLDevice>)device;
+- (BOOL)resize:(MTLTextureDescriptor *)descriptor device:(id<MTLDevice>)device error:(NSError **)error;
 - (G3Picture *)writeOn:(id<MTL4CommandQueue>)queue;
 - (void)publishOn:(id<MTL4CommandQueue>)queue;
 - (id<MTLTexture>)current;
@@ -95,35 +99,70 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 @end
 
 @implementation G3PresentRing
-- (BOOL)open:(id<MTLDevice>)g_dev {
-    int g_present_queue_mode __attribute__((unused));
-#define FRONT_MAC_PQ_OFF 0
-#define MLOG(...) ((void)0)
-#define MDIE(...) return NO
-#include "third_party/nxnative/dm/gfx/nvn/present_queue.inc"
-#undef MDIE
-#undef MLOG
-#undef FRONT_MAC_PQ_OFF
+- (BOOL)open:(id<MTLDevice>)device { return [self open:device error:NULL]; }
+- (BOOL)open:(id<MTLDevice>)device error:(NSError **)error {
+    // Same nxnative present_queue.inc objects/QoS; gather them first, so
+    // a failed creation never publishes a partly initialized presenter.
+    @synchronized(self) {
+        if (g_pq4) return YES;
+        dispatch_queue_attr_t attr=dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0);
+        // Match nxnative: one dedicated feedback queue per creation attempt.
+        dispatch_queue_t feedback=dispatch_queue_create("dm.nvn.mtl4-present-feedback",attr);
+        MTL4CommandQueueDescriptor *desc=[MTL4CommandQueueDescriptor new];
+        desc.feedbackQueue=feedback;
+        NSError *driverError=nil;
+        id<MTL4CommandQueue> queue=[device newMTL4CommandQueueWithDescriptor:desc error:&driverError];
+        // The descriptor exposes an assign feedback slot. Detach it after
+        // queue creation and retain the dispatch queue with the live ring.
+        desc.feedbackQueue=nil;
+        if (!queue) return g3RingFailure(error,G3RingQueue,@"显示队列",driverError);
+        id<MTL4CommandBuffer> commands[3]={};
+        for (unsigned i=0;i<3;i++) {
+            commands[i]=[device newCommandBuffer];
+            if (!commands[i]) return g3RingFailure(error,G3RingCommandBuffer,@"显示命令缓冲区",nil);
+        }
+        id<MTLSharedEvent> ready=[device newSharedEvent], done=[device newSharedEvent];
+        if (!ready || !done) return g3RingFailure(error,G3RingEvent,@"显示同步事件",nil);
+        for (unsigned i=0;i<3;i++) g_pring[i].cb=commands[i];
+        g_pring_ev=ready;
+        g_pres_ev=done;
+        _presentFeedback=feedback;
+        g_pq4=queue;
+        return YES;
+    }
 }
 - (BOOL)resize:(MTLTextureDescriptor *)descriptor device:(id<MTLDevice>)device {
+    return [self resize:descriptor device:device error:NULL];
+}
+- (BOOL)resize:(MTLTextureDescriptor *)descriptor device:(id<MTLDevice>)device error:(NSError **)error {
     // Old textures are retained by the in-flight display completion closures.
     @synchronized(self) {
         id<MTLTexture> textures[3]={};
         id<MTLBuffer> buffers[3]={};
-        BOOL requested=descriptor && getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL &&
-            !getenv("G3_BENCH_TEXTURE_READBACK");
-        BOOL linear=requested && g3BenchmarkPictures(descriptor,device,textures,buffers);
-        if (requested) NSLog(@"Mac benchmark VideoOut: %@",linear ? @"shared buffer-backed textures" : @"ordinary texture fallback");
+        id<MTL4CommandAllocator> allocators[3]={};
+        if (descriptor) {
+            BOOL requested=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL &&
+                !getenv("G3_BENCH_TEXTURE_READBACK");
+            BOOL linear=requested && g3BenchmarkPictures(descriptor,device,textures,buffers);
+            if (requested) NSLog(@"Mac benchmark VideoOut: %@",linear ? @"shared buffer-backed textures" : @"ordinary texture fallback");
+            for (unsigned i=0;i<3;i++) {
+                if (!linear) {
+                    textures[i]=[device newTextureWithDescriptor:descriptor];
+                    buffers[i]=nil;
+                }
+                if (!textures[i]) return g3RingFailure(error,G3RingTexture,@"显示纹理",nil);
+                textures[i].label=@"GNM VideoOut copy";
+                allocators[i]=g_pring[i].allocator ?: [device newCommandAllocator];
+                if (!allocators[i]) return g3RingFailure(error,G3RingAllocator,@"显示命令分配器",nil);
+            }
+        }
         for (unsigned i=0;i<3;i++) {
             G3Picture *p=&g_pring[i];
-            p->tex=linear ? textures[i] : descriptor ? [device newTextureWithDescriptor:descriptor] : nil;
-            p->backing=linear ? buffers[i] : nil;
+            p->tex=textures[i];
+            p->backing=buffers[i];
+            if (descriptor) p->allocator=allocators[i];
             p->view=nil;
             p->resident=nil;
-            if (!descriptor) continue;
-            p->tex.label=@"GNM VideoOut copy";
-            if (!p->allocator) p->allocator=[device newCommandAllocator];
-            if (!p->tex || !p->allocator) return NO;
         }
     }
     return YES;

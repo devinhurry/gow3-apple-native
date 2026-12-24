@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "MobileLog.h"
+#include "RenderDiagnostic.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,25 +12,25 @@ int main(int argc,char **argv) {
     assert(argc==3 && g3_mobile_log_start(argv[1]));
     g3_mobile_log_uncaught_objc();
     char report[512], tiny[2];
-    g3_mobile_shader_reset();
-    g3_mobile_shader_failure(false,42,"missing-program",NULL);
-    g3_mobile_shader_failure(false,99,"missing-layout","attribute-unmapped");
-    g3_mobile_shader_failure(true,255,"private/path","private/user");
-    g3_mobile_shader_report(report,sizeof(report));
+    g3_render_shader_reset();
+    g3_render_shader_failure(false,42,"missing-program",NULL);
+    g3_render_shader_failure(false,99,"missing-layout","attribute-unmapped");
+    g3_render_shader_failure(true,255,"private/path","private/user");
+    g3_render_shader_report(report,sizeof(report));
     assert(!strcmp(report,"\nvertex: 000000000000002a (missing-program)\nfragment: 00000000000000ff (unclassified)"));
-    g3_mobile_shader_report(tiny,sizeof(tiny)); assert(tiny[1]==0);
+    g3_render_shader_report(tiny,sizeof(tiny)); assert(tiny[1]==0);
     assert(!strcmp(g3_mobile_known_stop("/private/rom"),"unclassified"));
-    g3_mobile_shader_reset(); g3_mobile_shader_report(report,sizeof(report)); assert(!report[0]);
+    g3_render_shader_reset(); g3_render_shader_report(report,sizeof(report)); assert(!report[0]);
     char bindReport[512];
-    g3_mobile_shader_failure(true,0x3ea8243dc299f63dULL,"layout-rejected",NULL);
-    g3_mobile_indexed_resource_failure(true,0x3ea8243d8634f5c0ULL,0x3ea8243dc299f63dULL,0,404,1,4,3,2);
-    g3_mobile_indexed_resource_failure(false,2,3,0,500,2,9,-1,-1);
-    g3_mobile_shader_report(bindReport,sizeof(bindReport));
+    g3_render_shader_failure(true,0x3ea8243dc299f63dULL,"layout-rejected",NULL);
+    g3_render_indexed_resource_failure(true,0x3ea8243d8634f5c0ULL,0x3ea8243dc299f63dULL,0,404,1,4,3,2);
+    g3_render_indexed_resource_failure(false,2,3,0,500,2,9,-1,-1);
+    g3_render_shader_report(bindReport,sizeof(bindReport));
     assert(!strcmp(bindReport,"\nfragment: 3ea8243dc299f63d (layout-rejected)"
            "\nindexed-bind: variant=0 op=texture-type binding=4 expected=3 actual=2 location=Geometry.inc:404"
            "\nstage=fragment vs=3ea8243d8634f5c0 ps=3ea8243dc299f63d"));
-    g3_mobile_shader_reset();
-    g3_mobile_shader_report(bindReport,sizeof(bindReport)); assert(!bindReport[0]);
+    g3_render_shader_reset();
+    g3_render_shader_report(bindReport,sizeof(bindReport)); assert(!bindReport[0]);
     if (!strcmp(argv[2],"startup")) {
         assert(g3_mobile_log_capture_stdio() && g3_mobile_log_capture_stdio());
         g3_mobile_log("launch fixture");

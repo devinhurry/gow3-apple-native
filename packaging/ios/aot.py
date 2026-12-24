@@ -35,8 +35,8 @@ def checked_profile(profile, resources):
     return title
 
 
-def optimization(sdk, env=None):
-    """One cross-target override; leave previously tested defaults intact during migration."""
+def optimization(sdk, env=None, *, play=False):
+    """Native Play defaults to -O3; the non-Play phone probe keeps -O1."""
     if sdk not in SDKS:
         raise ValueError("Unknown AOT target")
     env = os.environ if env is None else env
@@ -44,6 +44,8 @@ def optimization(sdk, env=None):
         level, source = env["G3_AOT_OPT"], "G3_AOT_OPT"
     elif sdk == "macosx" and "G3_MAC_AOT_OPT" in env:
         level, source = env["G3_MAC_AOT_OPT"], "G3_MAC_AOT_OPT"
+    elif play and sdk == "iphoneos":
+        level, source = "3", "native-play-default"
     else:
         level, source = ("3" if sdk == "macosx" else "1"), "pre-unification-default"
     if level not in ("1", "2", "3"):
@@ -51,7 +53,7 @@ def optimization(sdk, env=None):
     return level, source
 
 
-def build_objects(profile, resources, work, sdk, jobs):
+def build_objects(profile, resources, work, sdk, jobs, *, play=False):
     checked_profile(profile, resources)
     src = profile / "aot"
     sources = sorted(src.glob("recomp*.c"))
@@ -60,7 +62,7 @@ def build_objects(profile, resources, work, sdk, jobs):
     include = resources / "Recompiler/include"
     # Keep the baseline objects available for repeatable Mac comparisons.
     # Preserve the recompiler's strict floating point and aliasing assumptions.
-    level, selection = optimization(sdk)
+    level, selection = optimization(sdk, play=play)
     destination = work / sdk / ("aot" if level == "1" else "aot-O"+level)
     destination.mkdir(parents=True, exist_ok=True)
     flags = [tool(sdk, "-f", "clang"), "-target", SDKS[sdk],

@@ -8,22 +8,24 @@
 @property(nonatomic, readonly) G3Display display;
 @property(nonatomic, copy) void (^presented)(BOOL);
 @property(atomic, copy) void (^frameAvailable)(BOOL textured);
-#if TARGET_OS_OSX
+// Shared startup probe results; not populated during ordinary Play.
 @property(atomic, copy) NSData *firstFrame;
 @property(atomic) unsigned depthChecks;
 @property(atomic) unsigned postPasses;
-#endif
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
 @property(nonatomic,readonly) G3HUDFrame HUDFrame;
 #endif
 #if TARGET_OS_IOS
 - (void)flushPipelineArchive;
+@property(nonatomic) BOOL mobilePlayUsesSharedCore;
 #endif
 @property(nonatomic) BOOL showVideo;
-// Set before prepare only when the host supports the verified serial copy and
-// display-consumer contract. The mobile guest producer watermark is not proven.
+// Use the same serial writer/copy queue and three-slot UI consumer ring.
 @property(nonatomic) BOOL orderedPresentationSink;
 
+// Explicit CPU readback for verifiers and guest-visible CPU consumers.
+- (BOOL)readTexture:(id<MTLTexture>)texture region:(MTLRegion)region
+              bytes:(void *)destination row:(NSUInteger)row;
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error;
 - (BOOL)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
     completion:(void (^)(NSError *))completion error:(NSError **)error;

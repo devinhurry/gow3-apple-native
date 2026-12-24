@@ -10,7 +10,6 @@ kernel void g3_video_gamma(texture2d<float,access::read> scene [[texture(0)]],
     output.write(float4(pow(max(color.rgb,0.0f),float3(gamma)),color.a),p);
 }
 
-#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
 // Single-sample specialization of Display.metal::g3_read_depth.
 kernel void g3_read_depth_single(depth2d<float, access::read> z [[texture(0)]],
                                  texture2d<uint, access::read> stencil [[texture(1)]],
@@ -22,7 +21,6 @@ kernel void g3_read_depth_single(depth2d<float, access::read> z [[texture(0)]],
     depthOut.write(float4(d, 0, 0, 1), p);
     maskOut.write(float4(mask), p);
 }
-#endif
 
 // Experimental host upload helper. Compile this utility offline into the
 // normal Metal 4 supplemental library; no runtime source compiler.

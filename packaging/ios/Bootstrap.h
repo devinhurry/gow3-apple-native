@@ -57,6 +57,7 @@ int gow3_ios_query(uintptr_t address,int predicate);
 void g3_submit_failed(void);
 
 typedef enum { G3_FLIP_FAILED, G3_FLIP_CLEAR, G3_FLIP_TEXTURE } G3FlipResult;
+enum { G3_VIDEO_RESIZED=1, G3_VIDEO_RING_TEXTURE_FAILED=-1, G3_VIDEO_RING_ALLOCATOR_FAILED=-2 };
 
 typedef struct {
     void *context;

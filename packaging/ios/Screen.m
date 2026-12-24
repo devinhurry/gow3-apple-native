@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "MetalSubmit.h"
 #import "Screen.h"
+#include "EopReceipt.h"
 #include "FirstBattleReplay.h"
 #include "BattleD2Variant.h"
 #include "PerfPhases.h"
 #import "GameFPS.h"
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#include "RenderDiagnostic.h"
 #include "MobileEnv.h"
 #include "RenderOptions.h"
 #include "NxTiming.h"
@@ -18,6 +20,8 @@
 #import "MetalPipelines.h"
 #import "DrawState.h"
 #import "QueueOrder.h"
+#import "CommonColorLoad.h"
+#import "GPUTextureStorage.h"
 #import "PassPlanner.h"
 #import "PresentRing.h"
 #import <QuartzCore/CAMediaTiming.h>
@@ -32,6 +36,14 @@
 #include "GnmLabels.h"
 #include "TileLayout.h"
 #include <stdatomic.h>
+// Same fixed-format renderer diagnostics; only the destination is host-specific.
+#if TARGET_OS_IOS
+#define g3RenderLog(...) g3_mobile_log(__VA_ARGS__)
+#else
+#define g3RenderLog(...) do { fprintf(stderr,__VA_ARGS__); fputc('\n',stderr); } while (0)
+#endif
+
+
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
 extern int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size);
 extern uint64_t runtime_memory_metal_generation(void);
@@ -57,9 +69,7 @@ static id<MTLLibrary> library(id<MTLDevice> device, NSData *data, NSError **erro
     return [device newLibraryWithData:bytes error:error];
 }
 
-#if TARGET_OS_IOS
 static void logComputeRequest(const G3Draw *,unsigned);
-#endif
 static MTL4LibraryFunctionDescriptor *function(id<MTLLibrary> code, NSString *name) {
     MTL4LibraryFunctionDescriptor *descriptor = [MTL4LibraryFunctionDescriptor new];
     descriptor.library = code;
@@ -136,7 +146,23 @@ typedef struct {
 @end
 #endif
 
+#if G3_TRACK_GUEST_EOP
+#include "EopSnapshots.inc"
+#include "EopLookahead.h"
+#endif
 @implementation G3Screen {
+    BOOL _macWriterExperiment, _forceWriterDrain, _confirmedManualWriterDrain;
+#if G3_TRACK_GUEST_EOP
+    G3EopSnapshots *_eopSnapshots;
+    BOOL _mobileDrainAudit, _eopVerbose;
+#if defined(G3_HOST_EOP_PROBE)
+    uint64_t _auditSlotDrain, _auditSlotSubmit;
+#endif
+#if defined(G3_HOST_EOP_PROBE)
+    BOOL _auditSnapshotPixels, _auditScanoutLive;
+#endif
+    G3EopSnapshot *_readingEop; // only serial VideoOut consumes this slot
+#endif
     G3Pass *_pass;
     BOOL _strictWaits, _singleSample, _traceFetch, _boundsSupported, _useUniformSnapshots;
     BOOL _ps4CopyChain, _ps4IndexMemo, _ps4IndexStats, _ps4DetileGPU, _ps4DetileStats;
@@ -201,11 +227,12 @@ typedef struct {
     NSMutableDictionary<NSNumber *, NSNumber *> *_stencilAddresses;
     NSData *_imageBytes[2];
     uint32_t _imagePitch[2];
-#if TARGET_OS_OSX
-    BOOL _verifiedClear[16], _verifiedImage;
-#endif
+    BOOL _verifiedClear[16], _verifiedImage, _renderReadbackProbe;
+    unsigned _renderImageProbeAttempts;
     id<MTLTexture> _targets[16];
-    _Atomic(unsigned) _texturedSlots, _renderedSlots;
+    _Atomic(unsigned) _texturedSlots, _renderedSlots, _initializedVideoColor;
+    BOOL _commonColorLoad;
+    MTLStorageMode _gpuTextureStorage;
 #ifdef GOW3_IOS_PLAY
     _Atomic(uint64_t) _renderedFrames, _videoOutSize;
 #endif
@@ -251,8 +278,11 @@ typedef struct {
 }
 #endif
 
-- (BOOL)resizeOutput:(uint32_t)width height:(uint32_t)height {
+- (int)resizeOutput:(uint32_t)width height:(uint32_t)height {
     if (!width && !height) {
+#if G3_TRACK_GUEST_EOP
+        if (_eopSnapshots) for (unsigned i=0;i<16;++i) g3BindObservedSlot(i);
+#endif
 #ifdef GOW3_IOS_PLAY
 #if TARGET_OS_OSX
         extern void g3_host_video_closed(void);
@@ -262,6 +292,7 @@ typedef struct {
 #endif
 #endif
         _video = nil;
+        atomic_store(&_initializedVideoColor,0);
         [_displayRing resize:nil device:_device];
         for (unsigned i=0; i<16; i++) _targets[i] = nil;
         return YES;
@@ -270,11 +301,12 @@ typedef struct {
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                   width:width height:height mipmapped:NO];
     desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    desc.storageMode = MTLStorageModePrivate;
-#if TARGET_OS_OSX
-    desc.storageMode = MTLStorageModeShared; // headless verification can read the copy
-#endif
-    if (_displayRing) return [_displayRing resize:desc device:_device];
+    desc.storageMode = _gpuTextureStorage;
+    if (_displayRing) {
+        NSError *error=nil;
+        if ([_displayRing resize:desc device:_device error:&error]) return G3_VIDEO_RESIZED;
+        return error.code==G3RingAllocator ? G3_VIDEO_RING_ALLOCATOR_FAILED : G3_VIDEO_RING_TEXTURE_FAILED;
+    }
     _video = [_device newTextureWithDescriptor:desc];
     _video.label = @"GOW3 VideoOut";
     return _video != nil;
@@ -297,11 +329,7 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                                   width:a->width height:a->height mipmapped:NO];
     desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-    desc.storageMode = MTLStorageModePrivate;
-#if TARGET_OS_OSX
-    // The host test reads the actual guest target after GPU completion.
-    desc.storageMode = MTLStorageModeShared;
-#endif
+    desc.storageMode = screen->_gpuTextureStorage;
     desc.usage |= MTLTextureUsagePixelFormatView;
     id<MTLTexture> pending[16] = {};
     for (unsigned i=0; i<count; i++) {
@@ -309,9 +337,13 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
         if (!pending[i]) return 0;
         pending[i].label = [NSString stringWithFormat:@"GOW3 frame buffer %u",first+i];
     }
+#if G3_TRACK_GUEST_EOP
+    if (g3EopTraceEnabled) for (unsigned i=0;i<count;i++) g3BindObservedSlot(first+i);
+#endif
     unsigned replaced=((1u<<count)-1u)<<first;
     atomic_fetch_and(&screen->_renderedSlots,~replaced);
     atomic_fetch_and(&screen->_texturedSlots,~replaced);
+    atomic_fetch_and(&screen->_initializedVideoColor,~replaced);
     for (unsigned i=0; i<count; i++) screen->_targets[first+i] = pending[i];
     return 1;
 }
@@ -388,11 +420,11 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     MTL4PipelineOptions *options = [MTL4PipelineOptions new];
     options.shaderReflection = MTL4ShaderReflectionBindingInfo;
     desc.options = options;
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
     uint64_t lookupStart=g3NxNow();
 #endif
     id<MTLRenderPipelineState> pipeline = [_pipelineCache pipelineForKey:key descriptor:desc error:error];
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
     g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #endif
     if (!pipeline) return nil;
@@ -477,14 +509,59 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 
 // Completion consumes visibility slots before publishing its sequence.
 - (BOOL)drain:(NSError **)error { return [self drainFor:G3Readback error:error]; }
+
+- (BOOL)readTexture:(id<MTLTexture>)texture region:(MTLRegion)region
+              bytes:(void *)destination row:(NSUInteger)row {
+    NSUInteger size=g3ReadbackTexelSize(texture.pixelFormat),w=region.size.width,h=region.size.height;
+    if (!destination || !size || !w || !h || texture.sampleCount!=1 || texture.textureType!=MTLTextureType2D ||
+        region.size.depth!=1 || region.origin.z || region.origin.x>texture.width || region.origin.y>texture.height ||
+        w>texture.width-region.origin.x || h>texture.height-region.origin.y || w>NSUIntegerMax/size ||
+        row<w*size || row>NSUIntegerMax/h) return NO;
+    if (texture.storageMode==MTLStorageModeShared) {
+        [texture getBytes:destination bytesPerRow:row fromRegion:region mipmapLevel:0];
+        return YES;
+    }
+    // Metal buffer copies need aligned rows; do not reinterpret depth/stencil
+    // textures here. Resolve writes separate R32Float/R8 planes beforehand.
+    NSUInteger tight=w*size;
+    if (tight>NSUIntegerMax-255) return NO;
+    NSUInteger padded=(tight+255)&~(NSUInteger)255;
+    if (padded>NSUIntegerMax/h || padded*h>_device.maxBufferLength) return NO;
+    NSError *error=nil;
+    id<MTLBuffer> stage=[_device newBufferWithLength:padded*h options:MTLResourceStorageModeShared];
+    id<MTLResidencySet> set=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
+    id<MTL4CommandBuffer> cmd=[_device newCommandBuffer];
+    id<MTL4CommandAllocator> allocator=[_device newCommandAllocator];
+    if (!stage.contents || !set || !cmd || !allocator) return NO;
+    [set addAllocation:texture.parentTexture ?: texture]; [set addAllocation:stage]; [set commit];
+    [cmd beginCommandBufferWithAllocator:allocator]; [cmd useResidencySet:set];
+    id<MTL4ComputeCommandEncoder> copy=[cmd computeCommandEncoder];
+    if (!copy) { [cmd endCommandBuffer]; return NO; }
+    orderedCompute(copy);
+    [copy copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:region.origin sourceSize:region.size
+                 toBuffer:stage destinationOffset:0 destinationBytesPerRow:padded destinationBytesPerImage:padded*h];
+    [copy endEncoding]; [cmd endCommandBuffer];
+    if (![self submit:cmd retaining:@[texture,stage,set,cmd,allocator] error:&error]) return NO;
+    for (NSUInteger y=0;y<h;y++) memcpy((uint8_t *)destination+y*row,(const uint8_t *)stage.contents+y*padded,tight);
+    return YES;
+}
+
 - (BOOL)drainFor:(G3Reason)reason error:(NSError **)error {
     return [_replay submit:YES reason:reason error:error];
 }
 
 - (G3FlipResult)scanout:(int)index deadline:(uint64_t)deadline error:(NSError **)error {
     id<MTLTexture> target = index >= 0 ? _targets[index] : nil;
+#if defined(G3_HOST_EOP_PROBE)
+    id<MTLTexture> auditLive=(_auditScanoutLive && _readingEop &&
+                            _readingEop->writer.job%60==0) ? target : nil;
+#endif
+#if G3_TRACK_GUEST_EOP
+    if (_readingEop) target=_readingEop->image;
+#endif
     id<MTLTexture> output = _video;
     G3Picture *picture=_displayRing ? [_displayRing writeOn:_queue] : NULL;
+    if (_displayRing && !picture) return G3_FLIP_FAILED;
     if (picture) output=picture->tex;
     if (!output || (index >= 0 && (!target || output.width != target.width || output.height != target.height ||
                                   target.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB))) return G3_FLIP_FAILED;
@@ -531,6 +608,33 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     }
     [commands beginCommandBufferWithAllocator:allocator];
     [commands useResidencySet:set];
+#if defined(G3_HOST_EOP_PROBE)
+    // Observe what the unmodified live-source scanout would read at the
+    // actual same-queue consumer, not at the earlier snapshot creation.
+    id<MTLBuffer> auditBytes[2]={nil,nil};
+    id<MTLResidencySet> auditSet=nil;
+    const NSUInteger row=target.width*4;
+    if (auditLive && auditLive.width==target.width && auditLive.height==target.height &&
+        auditLive.pixelFormat==target.pixelFormat && row%256==0) {
+        auditSet=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+        if (!auditSet) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
+        for (unsigned i=0;i<2;++i) {
+            auditBytes[i]=[_device newBufferWithLength:row*target.height options:MTLResourceStorageModeShared];
+            if (!auditBytes[i]) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
+            [auditSet addAllocation:auditBytes[i]];
+        }
+        [auditSet addAllocation:auditLive]; [auditSet addAllocation:target]; [auditSet commit];
+        [commands useResidencySet:auditSet];
+        id<MTL4ComputeCommandEncoder> check=[commands computeCommandEncoder];
+        if (!check) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
+        orderedCompute(check);
+        for (unsigned i=0;i<2;++i)
+            [check copyFromTexture:i ? target : auditLive sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                sourceSize:MTLSizeMake(target.width,target.height,1) toBuffer:auditBytes[i]
+                destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row*target.height];
+        [check endEncoding];
+    }
+#endif
     if (source) {
         id<MTL4ComputeCommandEncoder> copy = [commands computeCommandEncoder];
         if (!copy) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
@@ -552,7 +656,20 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         [clear endEncoding];
     }
     [commands endCommandBuffer];
+#if defined(G3_HOST_EOP_PROBE)
+    if (auditSet) {
+        if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,
+                    (id)exponent ?: output,auditSet,auditLive,target,auditBytes[0],auditBytes[1]] error:error]) return G3_FLIP_FAILED;
+    } else
+#endif
     if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,(id)exponent ?: output] error:error]) return G3_FLIP_FAILED;
+#if defined(G3_HOST_EOP_PROBE)
+    if (auditSet) {
+        BOOL equal=!memcmp(auditBytes[0].contents,auditBytes[1].contents,auditBytes[0].length);
+        fprintf(stderr,"G3 scanout live compare job=%llu bytes=%lu equal=%d\n",
+                (unsigned long long)_readingEop->writer.job,(unsigned long)auditBytes[0].length,equal);
+    }
+#endif
     // Copy and pacing overlap only when the sink supports delaying publication.
     // A delayed GPU has already used this budget.
     // No queue or display monitor is held while waiting for the target.
@@ -570,7 +687,13 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 #ifdef GOW3_IOS_PLAY
     // The VideoOut copy has completed. MTKView redraws/presentation callbacks
     // never reach this counter; a repeat flip without a game draw costs zero.
+#if G3_TRACK_GUEST_EOP
+    if (_readingEop) textured=_readingEop->textured;
+    BOOL rendered=_eopSnapshots ? g3CountObservedFlip(index,_readingEop ? _readingEop->writer :
+        (G3ObservedWriter){0},&_renderedSlots) : g3TakeRenderedSlot(&_renderedSlots,index);
+#else
     BOOL rendered=g3TakeRenderedSlot(&_renderedSlots,index);
+#endif
     if (rendered) {
         // The copied VideoOut surface is checked against the source target
         // dimensions above; never report the view's drawable or a blank flip.
@@ -602,11 +725,35 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     @autoreleasepool {
         NSError *error = nil;
+#if G3_TRACK_GUEST_EOP
+        G3Screen *screen=(__bridge G3Screen *)context;
+        G3ObservedWriter w=screen->_eopSnapshots ? g3ScanoutForSlot(index) : (G3ObservedWriter){0};
+        G3EopSnapshot *read=screen->_readingEop;
+#endif
         G3FlipResult result = [(__bridge G3Screen *)context scanout:index deadline:deadline error:&error];
+#if G3_TRACK_GUEST_EOP
+        if (screen->_eopSnapshots) {
+            [screen->_eopSnapshots releaseRead:read key:read ? read->writer.snapshot : 0 ok:result!=G3_FLIP_FAILED];
+            screen->_readingEop=nil;
+            if (screen->_eopVerbose) fprintf(stderr,"G3 EOP snapshot job=%llu key=%llu slot=%d used=%d ok=%d\n",
+                (unsigned long long)w.job,(unsigned long long)w.snapshot,index,read!=nil,result!=G3_FLIP_FAILED);
+        }
+#endif
         if (result == G3_FLIP_FAILED) NSLog(@"Metal 4 scanout failed: %@",error);
         return result;
     }
 }
+
+#if G3_TRACK_GUEST_EOP
+int g3BorrowEopForCopy(const G3Display *sink,int slot) {
+    if (!sink || sink->flip!=flip) return -1;
+    G3Screen *screen=(__bridge G3Screen *)sink->context;
+    if (!screen->_eopSnapshots) return -1;
+    G3ObservedWriter w=g3ScanoutForSlot(slot);
+    screen->_readingEop=[screen->_eopSnapshots claim:w];
+    return screen->_readingEop!=nil;
+}
+#endif
 
 - (BOOL)prepareImage:(const G3Draw *)draw {
     if (!_sampler) {
@@ -672,11 +819,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                           width:source.width height:source.height mipmapped:NO];
     desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-#if TARGET_OS_OSX
-    desc.storageMode = MTLStorageModeShared;
-#else
-    desc.storageMode = MTLStorageModePrivate;
-#endif
+    desc.storageMode = _gpuTextureStorage;
     return [_device newTextureWithDescriptor:desc];
 }
 
@@ -734,21 +877,20 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     [encoder endEncoding];
     NSArray *inFlight = @[source,stencil,_depthPlane,_maskPlane,table,set,commands,_resolve];
     [_replay encoded:inFlight];
-#if TARGET_OS_OSX
+    // At most two diagnostic reads; never gate true guest CPU consumers.
     // These first two passes both sample the preceding Z=1, S=255 clear.
-    if (self.depthChecks<2) {
+    if (_renderReadbackProbe && self.depthChecks<2) {
         if (![self drain:error]) return NO;
         float z=0;
         uint8_t stencilValue=0;
         MTLRegion pixel=MTLRegionMake2D(source.width/2,source.height/2,1,1);
-        [_depthPlane getBytes:&z bytesPerRow:4 fromRegion:pixel mipmapLevel:0];
-        [_maskPlane getBytes:&stencilValue bytesPerRow:1 fromRegion:pixel mipmapLevel:0];
-        printf("Metal 4 MSAA readback depth=%g stencil=%u\n",z,stencilValue);
+        if (![self readTexture:_depthPlane region:pixel bytes:&z row:4] ||
+            ![self readTexture:_maskPlane region:pixel bytes:&stencilValue row:1]) return NO;
+        g3RenderLog("Metal 4 MSAA readback depth=%g stencil=%u",z,stencilValue);
         if (z!=1 || stencilValue!=255) return NO;
         self.depthChecks++;
         if (![_replay begin:error]) return NO;
     }
-#endif
     return YES;
 }
 
@@ -803,12 +945,12 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         NSString *name=[NSString stringWithFormat:@"g3_%016llx_%d",draw->cs,unbound];
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
-#if TARGET_OS_IOS
-        logComputeRequest(draw,unbound);
+        if (_traceFetch) logComputeRequest(draw,unbound);
+#if G3_NX_AGGREGATES
         uint64_t lookupStart=g3NxNow();
 #endif
         pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #endif
         if (!pipeline) return NO;
@@ -975,12 +1117,12 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         NSString *name=[NSString stringWithFormat:@"g3_%016llx_0",draw->cs];
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
-#if TARGET_OS_IOS
-        logComputeRequest(draw,0);
+        if (_traceFetch) logComputeRequest(draw,0);
+#if G3_NX_AGGREGATES
         uint64_t lookupStart=g3NxNow();
 #endif
         pipeline=[_pipelineCache computeForKey:name descriptor:desc error:error];
-#if TARGET_OS_IOS
+#if G3_NX_AGGREGATES
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #endif
         if (!pipeline) return NO;
@@ -1133,6 +1275,8 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         if (!mask) return NO;
     }
     if (slot==16 && draw->post_blend && !G3_SURFACE_GET(draw->address)) return NO;
+    id<MTLTexture> prior=_commonColorLoad && slot==16 ? G3_SURFACE_GET(draw->address) : nil;
+    const BOOL priorValid=prior && [_replay valid:@(draw->address)];
     id<MTLTexture> target=slot<16 ? _targets[slot] : mask
         ? [self surface:draw policy:G3SurfaceReplace] : [self surface:draw];
     if (!target || (!draw->depth_samples && target.sampleCount != hostSamples(draw->color_samples,_singleSample))) return NO;
@@ -1298,14 +1442,11 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
     [resources addAllocation:target.parentTexture ?: target];
     MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
     pass.colorAttachments[0].texture = target;
-#if TARGET_OS_OSX
-    // A missed pixel remains bright magenta, even on a zero-filled allocation.
-    pass.colorAttachments[0].clearColor = MTLClearColorMake(1,0,1,1);
-    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-#else
-    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-#endif
-    if (draw->texture || draw->post_blend || draw->vertex_count==2) pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    if (_commonColorLoad) {
+        const BOOL initialized=slot<16 ? (atomic_load(&_initializedVideoColor)&(1u<<slot))!=0 :
+            priorValid && (prior==target || prior==target.parentTexture);
+        g3CommonColorLoad(pass.colorAttachments[0],initialized);
+    } else g3LegacyColorLoad(pass.colorAttachments[0],draw->texture || draw->post_blend || draw->vertex_count==2);
     if (second) {
         pass.colorAttachments[1].texture = second;
         pass.colorAttachments[1].loadAction = MTLLoadActionDontCare;
@@ -1341,6 +1482,7 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
                           mask ?: _maskPlane ?: target,second ?: target,vertexTable ?: table];
     [_replay encoded:inFlight];
     if (slot==16) [self noteColorWrite:target address:draw->address];
+    else if (_commonColorLoad) atomic_fetch_or(&_initializedVideoColor,1u<<slot);
     [self noteColorWrite:second address:draw->second];
     [self noteColorWrite:z address:draw->output_z];
     if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
@@ -1350,42 +1492,82 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
         if (!staged) {
             if (![self drainFor:G3Exposure error:error]) return NO;
             uint32_t pixel;
-            [target getBytes:&pixel bytesPerRow:4 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];
+            if (![self readTexture:target region:MTLRegionMake2D(0,0,1,1) bytes:&pixel row:4]) return NO;
             if (!runtime_memory_write_backing(draw->address,&pixel,4)) return NO;
         }
     }
+    // An explicitly requested validation read must wait for the writer on
+    // either host. Normal Play never drains for these startup probes.
+    BOOL probeImage=_renderReadbackProbe && slot<16 && draw->texture &&
+        !_verifiedImage && _renderImageProbeAttempts<32;
+    BOOL probeClear=_renderReadbackProbe && slot<16 && !draw->texture &&
+        !draw->vertex_count && !_verifiedClear[slot] &&
+        !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3]);
     if (slot<16) {
-#if TARGET_OS_OSX
-        // Queue order and the scanout encoder barrier protect GPU reads.
-        // Only the diagnostic CPU getBytes below needs a synchronous copy.
-        BOOL readback=(draw->texture && !_verifiedImage) ||
-            (!draw->texture && !draw->vertex_count && !_verifiedClear[slot] &&
-             !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3]));
-        if (readback ? ![self drain:error] : ![_replay submit:NO reason:G3Present error:error]) return NO;
-#else
+#if G3_TRACK_GUEST_EOP
+        if (_eopSnapshots && _traceFetch) fprintf(stderr,"G3 EOP draw-order job=%llu slot=%u linear=%d words=%u\n",
+            (unsigned long long)g3WorkerIngressJob(),slot,g3LinearEop(draw->following,draw->remaining),draw->remaining);
+#endif
+#if G3_TRACK_GUEST_EOP
+        const uint32_t *handoff=NULL;
+        if (!_forceWriterDrain && !_macWriterExperiment && _eopSnapshots && !_mobileDrainAudit && !_strictWaits && g3CanDeferSlotDrain())
+            handoff=g3NextHostDrain(draw->following,draw->remaining);
+#endif
+#if defined(G3_HOST_EOP_PROBE)
+        if (_auditSnapshotPixels) {
+            char kinds[256]; g3EopTailKinds(draw->following,draw->remaining,kinds);
+            fprintf(stderr,"G3 EOP tail job=%llu slot=%u kinds=%s\n",(unsigned long long)g3WorkerIngressJob(),slot,kinds);
+        }
+#endif
+        BOOL readback=probeImage || probeClear || _forceWriterDrain;
+#if G3_TRACK_GUEST_EOP
+        if (!_macWriterExperiment && !handoff &&
+            (TARGET_OS_IOS || _eopSnapshots || _mobileDrainAudit)) readback=YES;
+#endif
 #ifdef G3_IOS_FIRST_BATTLE
         unsigned readbackKind=draw->texture ? (draw->vertex_count ? 2u : 1u) : 0u;
         uint64_t readbackStart=g3NxNow();
 #endif
-        if (![self drain:error]) return NO;
-#ifdef G3_IOS_FIRST_BATTLE
-        _testReadbackCount[readbackKind]++;
-        _testReadbackNs[readbackKind]+=g3NxNow()-readbackStart;
+#if defined(G3_HOST_EOP_PROBE)
+        if (_macWriterExperiment || _mobileDrainAudit) {
+            if (readback) ++_auditSlotDrain; else ++_auditSlotSubmit;
+            if (((_auditSlotDrain+_auditSlotSubmit)%120)==0)
+                fprintf(stderr,"G3 registered writer audit drains=%llu submits=%llu\n",
+                        (unsigned long long)_auditSlotDrain,(unsigned long long)_auditSlotSubmit);
+        }
 #endif
+        if (readback ? ![self drain:error] : ![_replay submit:NO reason:G3Present error:error]) return NO;
+        if (_forceWriterDrain && !_confirmedManualWriterDrain) {
+            _confirmedManualWriterDrain=YES;
+            g3RenderLog("G3 registered writer manual drain completed slot=%u",slot);
+        }
+#if G3_TRACK_GUEST_EOP
+        if (!readback && handoff) g3DeferSlotDrain(handoff);
+        if (_eopSnapshots && _traceFetch)
+            fprintf(stderr,"G3 EOP draw-submit job=%llu slot=%u deferred=%d\n",
+                    (unsigned long long)g3WorkerIngressJob(),slot,!readback && handoff!=NULL);
+#endif
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        if (readback) { _testReadbackCount[readbackKind]++; _testReadbackNs[readbackKind]+=g3NxNow()-readbackStart; }
+#endif
+#if G3_TRACK_GUEST_EOP
+        if (g3EopTraceEnabled) g3MarkObservedSlot(slot,g3WorkerIngressJob(),&_renderedSlots);
+        else
 #endif
         _renderedSlots |= 1u<<slot;
         if (draw->texture || draw->vertex_count) _texturedSlots |= 1u<<slot;
         else _texturedSlots &= ~(1u<<slot);
     }
-#if TARGET_OS_OSX
-    if (slot==16) {
-        if (draw->post_inputs) self.postPasses++;
-        if (self.postPasses <= 5) printf("Metal 4 offscreen pass %ux%u format=%#x outputs=%d\n",draw->width,draw->height,draw->format,second ? 2 : 1);
-    } else if (draw->texture && !_verifiedImage) {
+    if (_renderReadbackProbe && slot==16 && draw->post_inputs) {
+        const unsigned pass=++self.postPasses;
+        if (pass<=5) g3RenderLog("Metal 4 offscreen pass %ux%u format=%#x outputs=%d",draw->width,draw->height,draw->format,second ? 2 : 1);
+    }
+    if (probeImage) {
+        _renderImageProbeAttempts++;
         NSUInteger count = target.width*target.height;
         NSMutableData *pixels = [NSMutableData dataWithLength:count*4];
-        [target getBytes:pixels.mutableBytes bytesPerRow:4*target.width
-              fromRegion:MTLRegionMake2D(0,0,target.width,target.height) mipmapLevel:0];
+        if (![self readTexture:target region:MTLRegionMake2D(0,0,target.width,target.height)
+                          bytes:pixels.mutableBytes row:4*target.width]) return NO;
         const uint8_t *bgra = pixels.bytes;
         int lo=255,hi=0;
         for (NSUInteger k=0;k<count;k++) {
@@ -1393,39 +1575,34 @@ static G3FlipResult flip(void *context, int index, uint64_t deadline) {
             hi=MAX(hi,bgra[k*4+2]);
         }
         if (hi-lo>20) {
-            printf("Metal 4 texture readback: slot=%u pixels=%lu red range %d..%d\n",slot,(unsigned long)count,lo,hi);
+            g3RenderLog("Metal 4 texture readback: slot=%u pixels=%lu red range %d..%d",slot,(unsigned long)count,lo,hi);
             self.firstFrame = pixels;
             _verifiedImage = YES;
         }
-    } else if (!draw->texture && !draw->vertex_count && !_verifiedClear[slot] &&
-               !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3])) {
+    } else if (probeClear) {
         NSUInteger count = target.width*target.height;
         NSMutableData *pixels = [NSMutableData dataWithLength:count*4];
-        [target getBytes:pixels.mutableBytes bytesPerRow:4*target.width
-              fromRegion:MTLRegionMake2D(0,0,target.width,target.height) mipmapLevel:0];
+        if (![self readTexture:target region:MTLRegionMake2D(0,0,target.width,target.height)
+                          bytes:pixels.mutableBytes row:4*target.width]) return NO;
         const uint32_t *bgra = pixels.bytes;
         for (NSUInteger k=0;k<count;k++) if (bgra[k]) {
             NSLog(@"Unwritten guest pixel %lu: %x",(unsigned long)k,bgra[k]);
             return NO;
         }
         _verifiedClear[slot] = YES;
-        printf("Metal 4 guest readback: slot=%u pixels=%lu BGRA=0\n",slot,(unsigned long)count);
+        g3RenderLog("Metal 4 guest readback: slot=%u pixels=%lu BGRA=0",slot,(unsigned long)count);
     }
-#endif
     return YES;
 }
 
-#if TARGET_OS_IOS
 static void logComputeRequest(const G3Draw *draw,unsigned variant) {
     static _Atomic unsigned remaining=8;
     unsigned old=atomic_load(&remaining);
     while (old && !atomic_compare_exchange_weak(&remaining,&old,old-1)) {}
     if (old) {
-        g3_mobile_log("metal-compute-request cs=%016llx variant=%u",draw->cs,variant);
-        g3_mobile_log_flush();
+        g3RenderLog("metal-compute-request cs=%016llx variant=%u",draw->cs,variant);
     }
 }
-#endif
 
 static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
     @autoreleasepool {
@@ -1435,16 +1612,13 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,1);
         if (!ok) {
             if (screen->_ps4ComputeEncoder) [screen finishPS4Compute];
-#if TARGET_OS_IOS
-            g3_mobile_log("metal-draw-failed code=%ld vs=%016llx ps=%016llx cs=%016llx",
+            g3RenderLog("metal-draw-failed code=%ld vs=%016llx ps=%016llx cs=%016llx",
                           (long)error.code,draw->vs,draw->ps,draw->cs);
             if (draw->cs && [error.domain isEqualToString:G3ComputeFunctionErrorDomain]) {
                 bool wrong=error.code==G3ComputeWrongFunctionStage;
-                g3_mobile_compute_failure(draw->cs,wrong);
-                g3_mobile_log("metal-compute-rejected cs=%016llx reason=%s",draw->cs,wrong ? "wrong-stage" : "missing-program");
-                g3_mobile_log_flush();
+                g3_render_compute_failure(draw->cs,wrong);
+                g3RenderLog("metal-compute-rejected cs=%016llx reason=%s",draw->cs,wrong ? "wrong-stage" : "missing-program");
             }
-#endif
             NSLog(@"Metal 4 draw failed: %@",error);
         }
         return ok;
@@ -1463,9 +1637,10 @@ static int finishGeometry(void *context,int wait) {
         BOOL ok=[screen finishGeometry:reason error:&error];
         if (ok && wait==G3_SEAL) ok=[screen->_replay submit:NO error:&error];
         else if (ok && wait!=G3_END_PASS) ok=[screen drainFor:reason error:&error];
-#if TARGET_OS_OSX
+        // Only a completed GNM job boundary starts a new allocator epoch.
         if (ok && (wait==G3_SEAL || wait==G3_QUERY)) {
             [screen->_replay advanceFrame];
+#if TARGET_OS_OSX
             if (screen->_traceFetch && !(++screen->_profileJobs%60)) {
                 G3Uniforms *u=&screen->_uniform;
                 const NSUInteger allocation=screen->_device.currentAllocatedSize;
@@ -1483,8 +1658,8 @@ static int finishGeometry(void *context,int wait) {
                            screen->_ps4ComputeFirst,screen->_ps4ComputePairs,screen->_ps4ComputeRejected);
                 u->hits=u->misses=u->avoided=0;
             }
-        }
 #endif
+        }
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
         if (ok && wait==G3_SEAL && screen->_testUniformSnapshots && !(++screen->_profileJobs%60)) {
             G3Uniforms *u=&screen->_uniform;
@@ -1494,9 +1669,7 @@ static int finishGeometry(void *context,int wait) {
         }
 #endif
         if (!ok) {
-#if TARGET_OS_IOS
-            g3_mobile_log("metal-render-pass-failed reason=%u code=%ld",(unsigned)reason,(long)error.code);
-#endif
+            g3RenderLog("metal-render-pass-failed reason=%u code=%ld",(unsigned)reason,(long)error.code);
             NSLog(@"Metal 4 render pass failed: %@", error);
         }
         return ok;
@@ -1539,8 +1712,77 @@ static int releaseGuest(void *context,G3Release event) {
         // Pending labels only order later PM4 work. The guest CPU sees
         // the actual write and interrupt from the ordered completion.
         g3_pending_label(event.address,event.value,event.source,1);
+#if G3_TRACK_GUEST_EOP
+        G3ObservedWriter origin=g3EopTraceEnabled && event.interrupt ? g3CaptureObserved(g3WorkerIngressJob()) : (G3ObservedWriter){0};
+        G3EopSnapshots *pool=screen->_eopSnapshots;
+        G3EopSnapshot *snap=nil;
+#if defined(G3_HOST_EOP_PROBE)
+        id<MTLBuffer> beforeCopy=nil,afterCopy=nil;
+#endif
+        if (pool && origin.job && origin.slot<16) {
+            id<MTLTexture> source=screen->_targets[origin.slot];
+            snap=[pool reserve:origin source:source];
+            if (snap) {
+                if (![replay begin:&error]) { [pool complete:snap key:snap->writer.snapshot ok:NO]; return 0; }
+                id<MTL4ComputeCommandEncoder> copy=[replay.commands computeCommandEncoder];
+                if (!copy) { [pool complete:snap key:snap->writer.snapshot ok:NO]; return 0; }
+                orderedCompute(copy);
+                [replay.residency addAllocation:source];
+                [replay.residency addAllocation:snap->image];
+                [copy copyFromTexture:source toTexture:snap->image];
+                [copy endEncoding];
+                [replay encoded:@[source,snap->image]];
+#if defined(G3_HOST_EOP_PROBE)
+                // Full-byte oracle on the same native GPU submission, not a
+                // comparison between nondeterministic gameplay replays.
+                if (screen->_auditSnapshotPixels && !(origin.job%60)) {
+                    NSUInteger row=source.width*4,size=row*source.height;
+                    if (row%256) return 0;
+                    beforeCopy=[screen.device newBufferWithLength:size options:MTLResourceStorageModeShared];
+                    afterCopy=[screen.device newBufferWithLength:size options:MTLResourceStorageModeShared];
+                    id<MTL4ComputeCommandEncoder> sample=[replay.commands computeCommandEncoder];
+                    if (!sample || !beforeCopy || !afterCopy) return 0;
+                    [replay.residency addAllocation:beforeCopy]; [replay.residency addAllocation:afterCopy];
+                    orderedCompute(sample);
+                    for (unsigned i=0;i<2;i++)
+                        [sample copyFromTexture:i?snap->image:source sourceSlice:0 sourceLevel:0
+                            sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(source.width,source.height,1)
+                            toBuffer:i?afterCopy:beforeCopy destinationOffset:0 destinationBytesPerRow:row
+                            destinationBytesPerImage:size];
+                    [sample endEncoding]; [replay encoded:@[source,snap->image,beforeCopy,afterCopy]];
+                }
+#endif
+                snap->textured=(screen->_texturedSlots & (1u<<origin.slot))!=0;
+                origin.snapshot=snap->writer.snapshot;
+            }
+        }
+#endif
+#if defined(G3_HOST_EOP_PROBE)
+        uint64_t auditJob=screen->_auditSnapshotPixels ? g3WorkerIngressJob() : 0;
+#endif
         G3LabelAction publish=^BOOL(uint64_t *physical){
+#if G3_TRACK_GUEST_EOP
+#if defined(G3_HOST_EOP_PROBE)
+            if (beforeCopy) {
+                BOOL same=beforeCopy.length==afterCopy.length && !memcmp(beforeCopy.contents,afterCopy.contents,beforeCopy.length);
+                fprintf(stderr,"G3 EOP immutable-check job=%llu bytes=%lu equal=%d\n",
+                    (unsigned long long)origin.job,(unsigned long)beforeCopy.length,same);
+                if (!same) { [pool complete:snap key:origin.snapshot ok:NO]; return NO; }
+            }
+#endif
+            // afterGPU runs on ordered successful Metal completion, not CP retirement.
+            if (snap) [pool complete:snap key:origin.snapshot ok:YES];
+            if (g3EopTraceEnabled && event.interrupt) g3EopPublishingWriter(origin);
+#endif
             BOOL ok=gow3_ios_publish(event,physical)!=0;
+#if defined(G3_HOST_EOP_PROBE)
+            if (auditJob && !(auditJob%60) && !event.interrupt)
+                fprintf(stderr,"G3 EOP completion job=%llu src=%u irq=%u wrote=%d ok=%d\n",
+                    (unsigned long long)auditJob,event.source,event.interrupt,event.source!=0 && ok,ok);
+#endif
+#if G3_TRACK_GUEST_EOP
+            if (g3EopTraceEnabled && event.interrupt) g3EopPublishingWriter((G3ObservedWriter){0});
+#endif
             g3_pending_label(event.address,event.value,event.source,0);
             return ok;
         };
@@ -1585,6 +1827,52 @@ static int dmaGuest(void *context,G3Dma transfer) {
 }
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {
+    _renderReadbackProbe=g3_render_readback_enabled(getenv("G3_RENDER_READBACK_PROBE"));
+    g3RenderLog("G3 startup CPU readback probes=%s",_renderReadbackProbe ? "on" : "off");
+    _gpuTextureStorage=g3GPUTextureStorage(getenv("G3_PRIVATE_GPU_SURFACES"));
+    fprintf(stderr,"G3 GPU texture storage=%s\n",_gpuTextureStorage==MTLStorageModePrivate ? "private" : "shared");
+    BOOL colorDefault=NO, writerDefault=YES;
+#if defined(GOW3_IOS_PLAY) && TARGET_OS_OSX
+    colorDefault=YES;
+#elif defined(GOW3_IOS_PLAY) && TARGET_OS_IOS && !defined(G3_IOS_FIRST_BATTLE)
+    colorDefault=self.mobilePlayUsesSharedCore;
+#endif
+    _commonColorLoad=g3RenderSwitch("G3_COMMON_COLOR_LOAD",colorDefault);
+    fprintf(stderr,"G3 color load policy %s\n",_commonColorLoad ? "common" : "legacy");
+#if G3_TRACK_GUEST_EOP
+#if TARGET_OS_IOS
+    writerDefault=self.mobilePlayUsesSharedCore;
+#elif defined(G3_HOST_EOP_PROBE)
+    writerDefault=self.orderedPresentationSink;
+#endif
+#endif
+    const int writer=g3SwitchValue(getenv("G3_MAC_WRITER_EXPERIMENT"));
+    _macWriterExperiment=writer<0 ? writerDefault : writer!=0;
+    _forceWriterDrain=writer==0;
+    fprintf(stderr,"G3 registered writer manual mode=%s\n",_forceWriterDrain ? "sync" : "auto");
+#if G3_TRACK_GUEST_EOP
+    const BOOL commonDefault=writerDefault;
+    _mobileDrainAudit=g3RenderFlag("G3_EOP_MOBILE_CONTROL");
+    // Keep ring/pacing orthogonal to the writer experiment.
+    if (commonDefault || g3RenderFlag("G3_MAC_RING_EXPERIMENT")) self.orderedPresentationSink=YES;
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3RenderFlag("G3_HOST_SINGLE_SINK")) self.orderedPresentationSink=NO;
+#endif
+    if (_macWriterExperiment || _mobileDrainAudit)
+        fprintf(stderr,"G3 registered writer policy mac=%d control=%d\n",_macWriterExperiment,_mobileDrainAudit);
+    const char *snapshotRequest=getenv("G3_EOP_SNAPSHOT");
+    BOOL snapshots=snapshotRequest && !strcmp(snapshotRequest,"1");
+    _eopVerbose=g3RenderFlag("G3_EOP_TRACE");
+    g3ConfigureEopTrace(snapshots || _eopVerbose);
+    if (snapshots && g3EopTraceEnabled) {
+        _eopSnapshots=[G3EopSnapshots new];
+        if (_eopSnapshots) self.orderedPresentationSink=YES;
+#if defined(G3_HOST_EOP_PROBE)
+        _auditSnapshotPixels=g3RenderFlag("G3_EOP_VALIDATE_PIXELS");
+        _auditScanoutLive=g3RenderFlag("G3_EOP_COMPARE_LIVE");
+#endif
+    }
+#endif
     if (!_queue) return NO;
     _catalog = _recipes = assets[@"recipes"];
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
@@ -1631,12 +1919,13 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _compiler = compiler;
     _replay=[[G3MetalReplay alloc] initWithDevice:_device queue:_queue error:error];
     if (!_replay) return NO;
-#if TARGET_OS_OSX && defined(GOW3_IOS_PLAY)
+#if defined(GOW3_IOS_PLAY)
     [_replay enableRecording];
 #endif
     if (self.orderedPresentationSink) {
-        _displayRing=[G3PresentRing new];
-        if (![_displayRing open:_device]) return NO;
+        G3PresentRing *ring=[G3PresentRing new];
+        if (![ring open:_device error:error]) return NO;
+        _displayRing=ring;
         NSLog(@"Metal 4: separate presentation queue with three VideoOut surfaces");
     }
     _textureApple5=[_device supportsFamily:MTLGPUFamilyApple5];
@@ -1741,13 +2030,19 @@ static int dmaGuest(void *context,G3Dma transfer) {
     }
     _stencilAddresses = [NSMutableDictionary dictionary];
     MTL4ComputePipelineDescriptor *compute = [MTL4ComputePipelineDescriptor new];
-#if TARGET_OS_OSX && defined(GOW3_IOS_PLAY)
+#ifdef GOW3_IOS_PLAY
     const char *single=getenv("GOW3_NO_MSAA");
-    _singleSample=single && !strcmp(single,"1");
-    if (_singleSample) {
-        _twoSampleSurfaces=[NSMutableSet set];
-        NSLog(@"Metal 4: single-sample compatibility mode enabled");
-    }
+    const BOOL pinnedTwoSample=
+#ifdef G3_IOS_FIRST_BATTLE
+        YES;
+#else
+        NO;
+#endif
+    _singleSample=g3OneSampleRequested(single,pinnedTwoSample);
+    if (pinnedTwoSample && g3SwitchValue(single)==1)
+        g3RenderLog("G3 single-sample request ignored by pinned 2x first-battle diagnostic");
+    if (_singleSample) _twoSampleSurfaces=[NSMutableSet set];
+    g3RenderLog("G3 guest 2x surfaces use %u host samples",_singleSample ? 1u : 2u);
 #endif
     compute.computeFunctionDescriptor = _singleSample ? function(_supplement,@"g3_read_depth_single") :
                                                        function(screen,@"g3_read_depth");
@@ -1858,16 +2153,20 @@ static int dmaGuest(void *context,G3Dma transfer) {
     __block uint64_t generation=0;
 #if TARGET_OS_IOS
     BOOL presenting=drawable!=nil;
-    BOOL gamePresent=presenting && self.showVideo;
+#endif
+#if G3_NX_AGGREGATES
+    BOOL gamePresent=drawable!=nil && self.showVideo;
 #endif
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         (void)inFlight;
+#if G3_NX_AGGREGATES
+        if (gamePresent && !feedback.error && feedback.GPUStartTime>0)
+            g3NxPresentGPU(feedback.GPUEndTime-feedback.GPUStartTime);
+#endif
 #if TARGET_OS_IOS
         // A rejected *presentation-only* blit can be discarded across a
         // confirmed scene transition. Never pardon a guest draw/fence failure.
         NSError *failure=feedback.error;
-        if (gamePresent && !failure && feedback.GPUStartTime>0)
-            g3NxPresentGPU(feedback.GPUEndTime-feedback.GPUStartTime);
         if (presenting && failure.code==MTLCommandBufferErrorNotPermitted &&
             [failure.domain isEqualToString:MTLCommandBufferErrorDomain] &&
             generation!=g3_mobile_state().generation) {
@@ -1889,11 +2188,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
         if (queue!=_queue) [_displayRing finishRead];
         if (drawable) {
             [queue signalDrawable:drawable];
-#if TARGET_OS_IOS
-            BOOL report=g3_mobile_env_flag("G3_METAL_STATS");
-#else
-            BOOL report=getenv("G3_METAL_STATS")!=NULL;
-#endif
+            BOOL report=_traceFetch;
             report=report || _displayRing!=nil;
 #if TARGET_OS_IOS
             // Stop attaching confirmations after the first real display timestamp.

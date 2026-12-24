@@ -3,6 +3,9 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <stdatomic.h>
+#import <sys/file.h>
+#import <fcntl.h>
+#import <unistd.h>
 #import "MetalPipelines.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
@@ -95,6 +98,129 @@ static G3MetalPipelines *cache(id<MTLDevice> device, id compiler, id<MTLLibrary>
                                           guestData:bytes supplementData:nil manifestURL:url];
 }
 
+@interface G3MetalPipelines (PathFixture)
+- (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
+                         guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
+                     guestData:(NSData *)guestData supplementData:(NSData *)supplementData
+                        caches:(NSURL *)caches documents:(NSURL *)documents;
+@end
+
+// Exercise actual Metal 4 rendering and dispatch with the PSOs under test,
+// compare every pixel and compute output byte across separate processes.
+static int execute(id<MTLDevice> device,id<MTLRenderPipelineState> render,id<MTLComputePipelineState> kernel,
+                   NSURL *output) {
+    enum { W=16,H=16,Row=256 };
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                           width:W height:H mipmapped:NO];
+    d.storageMode=MTLStorageModePrivate; d.usage=MTLTextureUsageRenderTarget;
+    id<MTLTexture> texture=[device newTextureWithDescriptor:d];
+    const float points[]={-1,-1,0,1, 3,-1,0,1, -1,3,0,1};
+    id<MTLBuffer> vertices=[device newBufferWithBytes:points length:sizeof(points) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> pixels=[device newBufferWithLength:Row*H options:MTLResourceStorageModeShared];
+    id<MTLBuffer> computed=[device newBufferWithLength:W*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    id<MTL4CommandBuffer> cmd=[device newCommandBuffer];
+    id<MTL4CommandAllocator> allocator=[device newCommandAllocator];
+    id<MTLResidencySet> residency=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:nil];
+    MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
+    layout.maxBufferBindCount=17;
+    id<MTL4ArgumentTable> renderTable=[device newArgumentTableWithDescriptor:layout error:nil];
+    layout.maxBufferBindCount=1;
+    id<MTL4ArgumentTable> computeTable=[device newArgumentTableWithDescriptor:layout error:nil];
+    CHECK(texture && vertices && pixels && computed && queue && cmd && allocator && residency && renderTable && computeTable);
+    [renderTable setAddress:vertices.gpuAddress atIndex:16];
+    [computeTable setAddress:computed.gpuAddress atIndex:0];
+    [residency addAllocations:(id<MTLAllocation>[]){texture,vertices,pixels,computed} count:4];
+    [residency commit];
+    memset(pixels.contents,0,pixels.length);
+    memset(computed.contents,0,computed.length);
+
+    [cmd beginCommandBufferWithAllocator:allocator]; [cmd useResidencySet:residency];
+    MTL4RenderPassDescriptor *p=[MTL4RenderPassDescriptor new];
+    p.colorAttachments[0].texture=texture;
+    p.colorAttachments[0].loadAction=MTLLoadActionClear;
+    p.colorAttachments[0].storeAction=MTLStoreActionStore;
+    p.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0);
+    id<MTL4RenderCommandEncoder> e=[cmd renderCommandEncoderWithDescriptor:p];
+    CHECK(e);
+    [e setRenderPipelineState:render]; [e setArgumentTable:renderTable atStages:MTLRenderStageVertex];
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [e barrierAfterStages:MTLStageFragment beforeQueueStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+    [e endEncoding];
+    id<MTL4ComputeCommandEncoder> compute=[cmd computeCommandEncoder];
+    CHECK(compute);
+    [compute barrierAfterQueueStages:MTLStageFragment beforeStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+    [compute copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                  sourceSize:MTLSizeMake(W,H,1) toBuffer:pixels destinationOffset:0 destinationBytesPerRow:Row
+         destinationBytesPerImage:Row*H];
+    [compute setComputePipelineState:kernel]; [compute setArgumentTable:computeTable];
+    [compute dispatchThreads:MTLSizeMake(W,1,1) threadsPerThreadgroup:MTLSizeMake(W,1,1)];
+    [compute endEncoding]; [cmd endCommandBuffer];
+    MTL4CommitOptions *opt=[MTL4CommitOptions new];
+    dispatch_semaphore_t finished=dispatch_semaphore_create(0);
+    __block NSError *failure=nil;
+    [opt addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+        failure=feedback.error;
+        dispatch_semaphore_signal(finished);
+    }];
+    id<MTL4CommandBuffer> buffers[]={cmd};
+    [queue commit:buffers count:1 options:opt];
+    CHECK(WAIT(finished,5) && !failure);
+    NSMutableData *result=[NSMutableData data];
+    const uint8_t expected[]={153,102,51,255};
+    for (unsigned y=0;y<H;++y) {
+        const uint8_t *row=(const uint8_t *)pixels.contents+y*Row;
+        for (unsigned x=0;x<W;++x) CHECK(memcmp(row+x*4,expected,4)==0);
+        [result appendBytes:row length:W*4];
+    }
+    for (unsigned x=0;x<W;++x) CHECK(((const uint32_t *)computed.contents)[x]==x+7);
+    [result appendBytes:computed.contents length:computed.length];
+    CHECK([result writeToURL:output atomically:YES]);
+    return 0;
+}
+
+static int macArchiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
+    CountingCompiler *direct=[CountingCompiler new];
+    direct->realCompiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
+    CHECK(direct->realCompiler);
+    BOOL binaryOnly=[phase isEqual:@"binary-only"], manifestOnly=[phase isEqual:@"manifest-only"];
+    BOOL warm=[phase isEqual:@"warm"] || binaryOnly, off=[phase isEqual:@"off"], blocked=[phase isEqual:@"blocked"],
+        noPrewarm=[phase isEqual:@"no-prewarm"], busy=[phase isEqual:@"busy"],
+        shaderChanged=[phase isEqual:@"shader-mismatch"];
+    direct->fail=warm; // cannot pass warm test using an ordinary build
+    if (shaderChanged) bytes=[bytes subdataWithRange:NSMakeRange(0,bytes.length-1)];
+    NSURL *caches=[root URLByAppendingPathComponent:@"Caches" isDirectory:YES];
+    G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:library
+           supplement:nil guestData:bytes supplementData:nil caches:caches documents:nil];
+    [p waitUntilIdle];
+    G3ArchiveCounts startup=p.archiveCounts;
+    unsigned startupR=(unsigned)atomic_load(&direct->count), startupC=(unsigned)atomic_load(&direct->computeCount);
+    if (off || noPrewarm || binaryOnly) CHECK(!startupR && !startupC && !startup.renderHits && !startup.computeHits);
+    if (manifestOnly) CHECK(startupR==1 && startupC==1 && !startup.renderHits && !startup.computeHits);
+    if ([phase isEqual:@"warm"]) CHECK(startup.renderHits==1 && startup.computeHits==1 && !startupR && !startupC);
+    MTL4ComputePipelineDescriptor *d=[MTL4ComputePipelineDescriptor new];
+    d.computeFunctionDescriptor=function(library,@"g3_test_compute");
+    id<MTLRenderPipelineState> render=[p pipelineForKey:@"real-first" descriptor:makeDescriptor(library,16) error:nil];
+    id<MTLComputePipelineState> kernel=[p computeForKey:@"real-compute" descriptor:d error:nil];
+    CHECK(render && render.reflection && kernel);
+    CHECK([p pipelineForKey:@"real-first" descriptor:makeDescriptor(library,16) error:nil]==render);
+    CHECK([p computeForKey:@"real-compute" descriptor:d error:nil]==kernel);
+    CHECK(!execute(device,render,kernel,[root URLByAppendingPathComponent:[phase stringByAppendingPathExtension:@"gpu"]]));
+    [p waitUntilIdle];
+    G3ArchiveCounts c=p.archiveCounts;
+    unsigned directR=(unsigned)atomic_load(&direct->count),directC=(unsigned)atomic_load(&direct->computeCount);
+    printf("startup %s renderHit=%llu computeHit=%llu directRender=%u directCompute=%u\n",
+           phase.UTF8String,(unsigned long long)startup.renderHits,(unsigned long long)startup.computeHits,startupR,startupC);
+    printf("macArchive %s renderHit=%llu computeHit=%llu captured=%llu saved=%llu directRender=%u directCompute=%u\n",
+           phase.UTF8String,(unsigned long long)c.renderHits,(unsigned long long)c.computeHits,
+           (unsigned long long)c.compiled,(unsigned long long)c.saved,directR,directC);
+    if (warm) CHECK(c.renderHits==1 && c.computeHits==1 && !c.compiled && !c.saved && !directR && !directC);
+    else if (off || blocked || busy || noPrewarm || manifestOnly)
+        CHECK(!c.renderHits && !c.computeHits && !c.compiled && !c.saved && directR==1 && directC==1);
+    else CHECK(!c.renderHits && !c.computeHits && c.compiled==2 && c.saved==1 && !directR && !directC);
+    return 0;
+}
+
 static int archiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
     CountingCompiler *direct=[CountingCompiler new];
     direct->fail=YES; // no direct compiler can manufacture a passing hit
@@ -173,7 +299,12 @@ int main(int argc, const char *argv[]) {
         NSError *error = nil;
         id<MTLLibrary> library = [device newLibraryWithData:libData error:&error];
         CHECK(library != nil);
-        if (argc==4) return archiveRound(@(argv[3]),[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES],device,library,bytes);
+        if (argc==4) {
+            NSString *mode=@(argv[3]);
+            NSURL *root=[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES];
+            if ([mode hasPrefix:@"mac-"]) return macArchiveRound([mode substringFromIndex:4],root,device,library,bytes);
+            return archiveRound(mode,root,device,library,bytes);
+        }
         MTL4RenderPipelineDescriptor *a = makeDescriptor(library, 16);
         MTL4RenderPipelineDescriptor *b = makeDescriptor(library, 32);
         NSURL *url = [NSURL fileURLWithPath:@(argv[2])];
@@ -182,7 +313,7 @@ int main(int argc, const char *argv[]) {
         // A real native Metal 4 compiler produces a pipeline and reflection.
         id<MTL4Compiler> compiler = [device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
         CHECK(compiler != nil);
-        NSURL *realURL = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"real-manifest.json"];
+        NSURL *realURL = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"real-manifest.tsv"];
         [NSFileManager.defaultManager removeItemAtURL:realURL error:nil];
         CountingCompiler *realCounting = [CountingCompiler new];
         realCounting->realCompiler = compiler;
@@ -241,8 +372,9 @@ int main(int argc, const char *argv[]) {
         CHECK(atomic_load(&first->count) == 3);
         NSData *manifest = [NSData dataWithContentsOfURL:url];
         CHECK(manifest.length > 0);
-        NSMutableDictionary *root = [NSJSONSerialization JSONObjectWithData:manifest options:NSJSONReadingMutableContainers error:nil];
-        CHECK([root[@"records"] count] == 3);
+        NSString *manifestText=[[NSString alloc] initWithData:manifest encoding:NSUTF8StringEncoding];
+        NSArray *lines=[manifestText componentsSeparatedByString:@"\n"];
+        CHECK(lines.count==5 && [lines[0] hasPrefix:@"# GOW3-PSO-1\t"]);
         CountingCompiler *second = [CountingCompiler new];
         G3MetalPipelines *reader = cache(device, (id)second, library, bytes, url);
         [reader waitUntilIdle];
@@ -271,7 +403,7 @@ int main(int argc, const char *argv[]) {
         [changedCache waitUntilIdle];
 
         // The supplementary library bytes independently invalidate it.
-        NSURL *suppURL = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"supplement.json"];
+        NSURL *suppURL = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"supplement.tsv"];
         [NSFileManager.defaultManager removeItemAtURL:suppURL error:nil];
         CountingCompiler *suppCompiler = [CountingCompiler new];
         G3MetalPipelines *suppCache = [[G3MetalPipelines alloc] initWithDevice:device compiler:(id)suppCompiler
@@ -285,10 +417,13 @@ int main(int argc, const char *argv[]) {
         CHECK(atomic_load(&suppChangedCompiler->count) == 0);
 
         // A malformed row is ignored; another valid row can still prewarm.
-        NSMutableArray *records = root[@"records"];
-        records[0][1][2][0] = @3; // not a supported sample count
-        NSData *badRow = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
-        CHECK([badRow writeToURL:url atomically:YES]);
+        NSMutableArray *badLines=[lines mutableCopy];
+        NSData *row=[[lines[1] substringFromIndex:2] dataUsingEncoding:NSUTF8StringEncoding];
+        NSMutableArray *record=[NSJSONSerialization JSONObjectWithData:row options:NSJSONReadingMutableContainers error:nil];
+        record[1][2][0]=@3; // not a supported sample count
+        NSData *badRow=[NSJSONSerialization dataWithJSONObject:record options:0 error:nil];
+        badLines[1]=[@"R\t" stringByAppendingString:[[NSString alloc] initWithData:badRow encoding:NSUTF8StringEncoding]];
+        CHECK([[badLines componentsJoinedByString:@"\n"] writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil]);
         CountingCompiler *bad = [CountingCompiler new];
         G3MetalPipelines *invalidRow = cache(device, (id)bad, library, bytes, url);
         [invalidRow waitUntilIdle];
