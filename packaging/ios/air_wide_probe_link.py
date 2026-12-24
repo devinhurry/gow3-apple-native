@@ -1,0 +1,75 @@
+"""Link an isolated Air VideoOut registration probe, without booting it."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shlex
+import subprocess
+
+from native import REPO, atrac_root, compiler
+
+def sha(p):
+    h=hashlib.sha256()
+    with p.open('rb') as f:
+        while b:=f.read(1<<20):h.update(b)
+    return h.hexdigest()
+
+def link(profile,runtime,toolchain,touchnx,out):
+    profile=profile.resolve(); runtime=runtime.resolve();out=out.resolve()
+    receipt=json.loads((profile/"receipt.json").read_text())
+    width=receipt["width"]
+    if width not in (1440,1560) or receipt["height"]!=720 or receipt["game_run"]:
+        raise ValueError("unexpected resolution cohort")
+    boot,patch=[sha(profile/n) for n in ("boot-linked.bin","patches.bin")]
+    if (boot,patch)!=(receipt["boot_sha256"],receipt["patch_sha256"]):
+        raise ValueError("boot input pin mismatch")
+    if width==1560 and boot!="2bcf375dc6f81f3a1ce23a28968dff936512705ae0d7f6c1bbda5d9c86fc8e5a":
+        raise ValueError("1560 boot hash is not the authenticated recovery profile")
+    compiled=json.loads((profile/"objects.json").read_text())["object_pins"]
+    if len(compiled)!=37:raise ValueError("not the full pinned native cohort")
+    aot=[profile/"obj"/n for n in sorted(compiled)]
+    if any(sha(p)!=compiled[p.name] for p in aot):
+        raise ValueError("mismatched private AOT objects")
+    out.mkdir(mode=0o700)
+    cc=compiler("macosx")
+    header=REPO/"packaging/ios";cpu=toolchain/"Source/src/cpu"; z=toolchain/"ZydisSource"
+    includes=[REPO,REPO/'src',header,cpu,cpu.parent,atrac_root().parents[1],z/'include',
+              z/'dependencies/zycore/include',touchnx/'core/resources']
+    defs=['-DGOW3_ARM64=1','-DGOW3_IOS=1','-DGOW3_AOT_ONLY=1','-DGOW3_IOS_PLAY=1',
+            '-DG3_NATIVE_NX_TIMING=1','-DG3_AIR_WIDE_REGISTRATION=1',f'-DG3_AIR_WIDE_WIDTH={width}',
+            f'-DG3_AIR_WIDE_BOOT_PIN="{boot}"',f'-DG3_AIR_WIDE_PATCH_PIN="{patch}"']
+    def command(args):
+        with (out/"commands.txt").open('a') as log:log.write(shlex.join(map(str,args))+'\n')
+        subprocess.run(args,check=True)
+    comp=[]
+    for file in (header/'Bootstrap.c',REPO/'src/runtime_memory.c',REPO/'tests/air_wide_boot.c'):
+        obj=out/(file.name+'.o')
+        command([*cc,'-std=gnu11','-O2',*defs,*('-I'+str(p) for p in includes),'-c',file,'-o',obj])
+        comp.append(obj)
+    skip={'Audio.c.o','runtime_audio.c.o','runtime_ajm.c.o','runtime_mp3.c.o','runtime_videodec.c.o',
+          'Mp3.c.o','Bootstrap.c.o','runtime_memory.c.o'}
+    # AudioOut itself is needed for the failure receipt; the provider in
+    # the standalone entry terminates instead of opening a sound device.
+    skip.remove('runtime_audio.c.o')
+    paths=[p for p in sorted(runtime.glob("*.o")) if p.name not in skip and not p.name.startswith("atrac-")]
+    if len(paths)<40:raise ValueError("missing real runtime producer cohort")
+    exe=out/"registration"
+    command([*cc,*comp,*paths,*aot,'-framework','Foundation','-framework','QuartzCore','-framework','CoreFoundation',
+              '-lc++','-lcompression','-lz','-Wl,-dead_strip,-dead_strip_dylibs',
+              '-Xlinker','-map','-Xlinker',out/'registration.map','-o',exe])
+    symbols=subprocess.check_output(['xcrun','nm','-u',exe],text=True)
+    frameworks=subprocess.check_output(['otool','-L',exe],text=True)
+    denied=('MTLCreateSystemDefaultDevice','Metal.framework','AudioToolbox','AudioConverter',
+            'AudioQueue','AVFoundation','AVPlayer','GameController','NSApplication')
+    if any(name in symbols+frameworks for name in denied):raise ValueError("unapproved device or renderer dependency")
+    result={"profile":width,"binary_sha256":sha(exe),"boot":boot,"patch":patch,
+            "runtime_inputs":{p.name:sha(p) for p in paths},"aot":compiled,
+            "game_run":False,"renderer_linked":False}
+    (out/'link.json').write_text(json.dumps(result,indent=2)+'\n')
+
+if __name__=='__main__':
+    a=argparse.ArgumentParser(description=__doc__)
+    for k in ('profile','runtime','toolchain','touchnx','out'):
+        a.add_argument('--'+k,required=True,type=Path)
+    v=a.parse_args()
+    link(v.profile,v.runtime,v.toolchain,v.touchnx,v.out)
