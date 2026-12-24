@@ -87,6 +87,22 @@ class PlayBuild(unittest.TestCase):
                 z.writestr(PREFIX + "_CodeSignature/CodeResources", b"signature fixture")
         return path
 
+    def test_incomplete_shader_coverage_stops_before_codesign(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.package(root)
+            with patch("sign_play.subprocess.check_output", return_value=plistlib.dumps(self.profile)), \
+                 patch("sign_play.subprocess.run") as commands, \
+                 patch("shader_coverage.verify", side_effect=ValueError("incomplete shader coverage")) as gate:
+                with self.assertRaisesRegex(ValueError, "requires --shader-requirements"):
+                    sign(root, root / "profile", self.identity, "test-device")
+                with self.assertRaisesRegex(ValueError, "incomplete shader coverage"):
+                    sign(root, root / "profile", self.identity, "test-device", shader_requirements=root / "required",
+                         shaders=root / "shaders.img", touchnx=root)
+                gate.assert_called_once()
+                commands.assert_not_called()
+            self.assertFalse((root / "iOS-Play" / ipa_name(signed=True)).exists())
+
     def test_unsigned_metadata_and_wrong_profile_fail_before_codesign(self):
         test_id = "org.gow3apple.ios.perf"
         with tempfile.TemporaryDirectory() as folder:

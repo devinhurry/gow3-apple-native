@@ -107,6 +107,15 @@ The old `org.gow3pc.ios.play` app is a different iOS app: a new official build
 will not update it in place or automatically inherit its files, saves or
 settings. Keep the old app and back up its data before switching.
 
+## Audit shaders before signing
+
+Follow [the offline CUSA01740 audit](SHADER_COVERAGE.md) with the original
+dump, the paired iPhone shader image and the unsigned IPA. The audit is
+mandatory for local play signing, including test suffixes. An unsigned
+diagnostic build can be produced while coverage is incomplete. It is not
+a playable release. Run the standalone audit first to see the missing IDs
+and unresolved resource bindings.
+
 ## Sign locally
 
 The builder writes `$OUT/iOS-Play/GOW3-CUSA01740.ipa` unsigned. The optional
@@ -119,6 +128,7 @@ reopens the signed archive and verifies its signature and entitlements.
 
 ```sh
 python3.12 -B packaging/ios/sign_play.py --root "$OUT" \
+  --shader-requirements "$OUT/required.json" --shaders "$IN/shaders.img" --touchnx "$TN" \
   --profile "$PROFILE" --identity "$IDENTITY" --device "$UDID"
 ```
 

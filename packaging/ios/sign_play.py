@@ -78,7 +78,8 @@ def check_release_ipa(ipa):
     return actual["CFBundleIdentifier"]
 
 
-def sign(root, profile, identity, device=None, *, bundle_suffix=None):
+def sign(root, profile, identity, device=None, *, bundle_suffix=None,
+         shader_requirements=None, shaders=None, touchnx=None):
     release = root / "iOS-Play"
     binary = root / "_ios-arm64-build/iphoneos/play-linked"
     source = release / ipa_name(bundle_suffix=bundle_suffix)
@@ -90,6 +91,11 @@ def sign(root, profile, identity, device=None, *, bundle_suffix=None):
             actual = inspect_play_ipa(z, bundle_suffix=bundle_suffix)
             settings = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", profile]))
             rights = entitlements(settings, identity, device, actual["CFBundleIdentifier"])
+            if not all((shader_requirements, shaders, touchnx)):
+                raise ValueError("Signing requires --shader-requirements, --shaders and --touchnx")
+            from shader_coverage import verify
+            report = release / (source.stem + ".shader-coverage.json")
+            product = verify(source, shaders, touchnx, shader_requirements, report)
             z.extractall(stage)
         exe = app / "GOW3"
         if exe.read_bytes() != binary.read_bytes():
@@ -117,6 +123,9 @@ def sign(root, profile, identity, device=None, *, bundle_suffix=None):
                                          stderr=subprocess.DEVNULL)
         if plistlib.loads(signed) != rights or (checked / "embedded.mobileprovision").read_bytes() != profile.read_bytes():
             raise ValueError("Device archive failed signature metadata verification")
+        signed_product = verify(ipa, shaders, touchnx, shader_requirements, report)
+        if signed_product != product:
+            raise ValueError("Shader payload or pairing changed while signing")
         ipa.replace(release / signed_name)
     print("Verified device package", release / signed_name)
 
@@ -125,6 +134,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path)
     parser.add_argument("--profile", type=Path)
+    parser.add_argument("--shader-requirements", type=Path, help="Independent CUSA01740 static requirements JSON")
+    parser.add_argument("--shaders", type=Path, help="The exact paired iPhone shaders.img")
+    parser.add_argument("--touchnx", type=Path, help="Local TouchNX image reader checkout")
     parser.add_argument("--identity", help="Certificate fingerprint from security find-identity")
     parser.add_argument("--device", help="Check this device UDID against the profile")
     parser.add_argument("--check-release", type=Path, metavar="IPA",
@@ -132,7 +144,8 @@ def main():
     add_bundle_suffix(parser)
     args = parser.parse_args()
     if args.check_release:
-        if any((args.root, args.profile, args.identity, args.device, args.bundle_suffix)):
+        if any((args.root, args.profile, args.identity, args.device, args.bundle_suffix,
+                args.shader_requirements, args.shaders, args.touchnx)):
             parser.error("--check-release does not accept signing or test build options")
         try:
             print("Verified release metadata:", check_release_ipa(args.check_release))
@@ -141,7 +154,10 @@ def main():
         return
     if not all((args.root, args.profile, args.identity)):
         parser.error("signing requires --root, --profile, and --identity")
-    sign(args.root.resolve(), args.profile.resolve(), args.identity, args.device, bundle_suffix=args.bundle_suffix)
+    if not all((args.shader_requirements, args.shaders, args.touchnx)):
+        parser.error("signing requires --shader-requirements, --shaders and --touchnx")
+    sign(args.root.resolve(), args.profile.resolve(), args.identity, args.device, bundle_suffix=args.bundle_suffix,
+         shader_requirements=args.shader_requirements, shaders=args.shaders, touchnx=args.touchnx)
 
 
 if __name__ == "__main__":

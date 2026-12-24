@@ -5,6 +5,15 @@ This work extends FelipePrado0/gow3_pc and retains its existing credits to
 and [shadPS4](https://github.com/shadps4-emu/shadPS4). Existing notices and
 third-party licenses remain applicable.
 
+The CUSA01740 offline shader audit adapts WAD technique vectors, linked
+header parsing and texture semantic table reading from
+[KaueSantosOFC/OlympusPort](https://github.com/KaueSantosOFC/OlympusPort)
+revision `e172f79`, `tools/aot/contrato.cpp` and `tools/aot/aot_main.cpp`
+(GPL-2.0-or-later). Its authors credit
+[cuesta4/GOW3rehooked](https://github.com/cuesta4/GOW3rehooked),
+`shader_catalog.cpp` and `shader_contract.cpp`. The audit retains the original
+GNM program IDs and validates the local CUSA01740 executable separately.
+
 The optional spatial antialiasing pass uses SMAA 1x by Jorge Jimenez, Jose I.
 Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT), from
 [iryoku/smaa](https://github.com/iryoku/smaa) revision
