@@ -22,12 +22,12 @@ class MobileEnv(unittest.TestCase):
             doc = root / "Documents"
             doc.mkdir()
             opt = doc / "env.txt"
-            base = {k: v for k, v in os.environ.items() if not k.startswith("G3_") and k != "DM_NVN_ENC_THREAD"}
+            base = {k: v for k, v in os.environ.items() if not k.startswith("G3_") and k not in ("DM_NVN_ENC_THREAD", "GOW3_NO_MSAA")}
 
-            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", pso_archive=0, readback_probe=0, **overrides):
+            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", pso_archive=0, readback_probe=0, color=1, single=0, **overrides):
                 result = subprocess.run([fixture, doc], env=base | overrides, capture_output=True,
                                         text=True, timeout=3, check=True)
-                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot} texture_storage={texture_storage} pso_archive={pso_archive} readback_probe={readback_probe}")
+                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot} texture_storage={texture_storage} pso_archive={pso_archive} readback_probe={readback_probe} color={color} single={single}")
                 log = (doc / "log.txt").read_text()
                 if origin:
                     self.assertIn(f"Metal 4 replay diagnostics enabled ({origin})", log)
@@ -44,6 +44,10 @@ class MobileEnv(unittest.TestCase):
             opt.write_text("DM_NVN_ENC_THREAD=0\nG3_EOP_SNAPSHOT=0\nG3_MAC_WRITER_EXPERIMENT=0\n")
             run(off, recorder=0, writer=0, snapshot=0)
             run(off, writer=1, snapshot=0, DM_NVN_ENC_THREAD="1", G3_MAC_WRITER_EXPERIMENT="1")
+            opt.write_text("GOW3_NO_MSAA=1\nG3_COMMON_COLOR_LOAD=0\nG3_STRICT_BARRIERS=0\n")
+            run(off, color=0, single=1)
+            run(off, G3_COMMON_COLOR_LOAD="1", GOW3_NO_MSAA="0")
+            run(off, G3_COMMON_COLOR_LOAD="garbage", GOW3_NO_MSAA="garbage")
             opt.write_text("G3_PRIVATE_GPU_SURFACES=1\n")
             run(off, texture_storage="1")
             run(off, texture_storage="0", G3_PRIVATE_GPU_SURFACES="0")

@@ -13,12 +13,13 @@ int main(int argc,char **argv) {
     assert(argc==2);
     G3EnvSource source=g3_mobile_env_load(argv[1]);
     bool stats=g3_mobile_env_flag("G3_METAL_STATS");
-    fprintf(stdout,"source=%d stats=%d waits=%d barriers=%d trace=%d arbitrary=%d recorder=%d writer=%d snapshot=%d texture_storage=%s pso_archive=%d readback_probe=%d\n",source,stats,
+    fprintf(stdout,"source=%d stats=%d waits=%d barriers=%d trace=%d arbitrary=%d recorder=%d writer=%d snapshot=%d texture_storage=%s pso_archive=%d readback_probe=%d color=%d single=%d\n",source,stats,
             g3_mobile_env_flag("G3_STRICT_WAITS"),g3_mobile_env_flag("G3_STRICT_BARRIERS"),
             getenv("G3_GNM_TRACE")!=NULL,getenv("G3_TEST_SECRET")!=NULL,g3ReadRenderOptions(0).recordRequested,
             getenv("G3_MAC_WRITER_EXPERIMENT") ? atoi(getenv("G3_MAC_WRITER_EXPERIMENT")) : -1,
             getenv("G3_EOP_SNAPSHOT") ? atoi(getenv("G3_EOP_SNAPSHOT")) : -1, getenv("G3_PRIVATE_GPU_SURFACES") ?: "unset",
-            g3PsoArchiveRequested(), g3_render_readback_enabled(getenv("G3_RENDER_READBACK_PROBE")));
+            g3PsoArchiveRequested(), g3_render_readback_enabled(getenv("G3_RENDER_READBACK_PROBE")),
+            g3RenderSwitch("G3_COMMON_COLOR_LOAD",true),g3OneSampleRequested(getenv("GOW3_NO_MSAA"),false));
     fflush(stdout);
     assert(g3_mobile_log_start(argv[1]) && g3_mobile_log_capture_stdio());
     // Even opt-in does not widen the generic stdio allowlist.

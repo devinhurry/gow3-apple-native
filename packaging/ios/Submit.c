@@ -446,6 +446,7 @@ bool g3CanDeferSlotDrain(void) { return !drainSuccessor && g3WorkerIngressJob()!
 void g3DeferSlotDrain(const uint32_t *successor) { drainSuccessor=successor; }
 #endif
 static int strictBarriers,strictWaits,ps4ComputePair;
+static bool strictBarrierObserved;
 extern _Thread_local bool g3PS4ComputeEncoderOpen;
 static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
     Replay *state=opaque;
@@ -490,8 +491,13 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
 #if G3_TRACK_GUEST_EOP
         if (paid && wait) wait=0; // no intervening guest operation since the guaranteed wait
 #endif
-        if ((wait || (strictBarriers && boundary)) && !gow3_ios_flush(mode))
+        const bool forcedBoundary=strictBarriers && boundary;
+        if ((wait || forcedBoundary) && !gow3_ios_flush(mode))
             return "Metal 4 render pass completion";
+        if (forcedBoundary && !wait && !strictBarrierObserved) {
+            strictBarrierObserved=true;
+            fprintf(stderr,"G3 strict barrier pass closed opcode=%#x\n",op);
+        }
         switch (op) {
             case 0x10: case 0x28: case 0x58: break; /* NOP, context, acquire */
             case 0x12: memset(r,0,sizeof(*r)); r->instances=1; r->dirty=ED_ALL_DYN; break;
@@ -709,15 +715,10 @@ static bool elevatedSubmitQoS;
 static void make_ring(void) {
     trace=getenv("G3_GNM_TRACE")!=NULL;
     ps4ComputePair=g3RenderFlag("G3_PS4_COMPUTE_PAIR");
-#if TARGET_OS_IOS
     strictWaits=g3RenderFlag("G3_STRICT_WAITS");
-    strictBarriers=g3_mobile_env_flag("G3_STRICT_BARRIERS");
-    profile=g3_mobile_env_flag("G3_METAL_STATS");
-#else
-    strictWaits=g3RenderFlag("G3_STRICT_WAITS");
-    strictBarriers=getenv("G3_STRICT_BARRIERS")!=NULL;
+    strictBarriers=g3RenderFlag("G3_STRICT_BARRIERS");
+    fprintf(stderr,"G3 strict barriers=%s\n",strictBarriers ? "on" : "off");
     profile=g3RenderFlag("G3_METAL_STATS");
-#endif
     dispatch_queue_attr_t attr=DISPATCH_QUEUE_SERIAL;
     elevatedSubmitQoS=g3RenderFlag("PS4_GNM_CP_QOS");
     if (elevatedSubmitQoS)

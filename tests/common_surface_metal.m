@@ -6,7 +6,7 @@
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); return NO; } } while(0)
 
-typedef struct { BOOL initialized, blend, depth; unsigned width, clip, vertices; } Case;
+typedef struct { BOOL initialized, blend, depth; unsigned width, clip, vertices; BOOL legacy, preserve; } Case;
 
 static MTL4LibraryFunctionDescriptor * function(id<MTLLibrary> lib,NSString *name) {
     MTL4LibraryFunctionDescriptor *fn=[MTL4LibraryFunctionDescriptor new];
@@ -51,7 +51,8 @@ static BOOL realCase(id<MTLDevice> d,id<MTLLibrary> lib,Case c,const uint8_t (*e
         id<MTL4RenderCommandEncoder> init=[cmd renderCommandEncoderWithDescriptor:p]; CHECK(init);
         orderedRender(init); [init endEncoding];
     }
-    g3CommonColorLoad(p.colorAttachments[0],c.initialized);
+    if (c.legacy) g3LegacyColorLoad(p.colorAttachments[0],c.preserve);
+    else g3CommonColorLoad(p.colorAttachments[0],c.initialized);
     if (depth) {
         p.depthAttachment.texture=depth; p.depthAttachment.loadAction=MTLLoadActionClear;
         p.depthAttachment.clearDepth=0;
@@ -106,22 +107,28 @@ int main(void) { @autoreleasepool {
 #define G {0,255,0,255}
 #define Z {0,0,0,0}
 #define B {0,128,128,128}
+#define M {255,0,255,255}
     const uint8_t full[5][4]={R,R,R,R,R}, fresh[5][4]={R,R,Z,Z,Z}, clip[5][4]={R,R,G,G,G},
-        preserved[5][4]={G,G,G,G,G}, blended[5][4]={B,B,G,G,G};
+        preserved[5][4]={G,G,G,G,G}, blended[5][4]={B,B,G,G,G},
+        legacyFresh[5][4]={R,R,M,M,M}, legacyRejected[5][4]={M,M,M,M,M};
     if (g3GPUTextureStorage(NULL)!=MTLStorageModeShared || g3GPUTextureStorage("0")!=MTLStorageModeShared ||
         g3GPUTextureStorage("yes")!=MTLStorageModeShared || g3GPUTextureStorage("01")!=MTLStorageModeShared ||
         g3GPUTextureStorage("1")!=MTLStorageModePrivate) return 1;
     const MTLStorageMode modes[]={g3GPUTextureStorage(NULL),g3GPUTextureStorage("1")};
     for (unsigned i=0;i<2;i++) {
       MTLStorageMode storage=modes[i];
-      if (!(realCase(d,lib,(Case){YES,NO,NO,5,0,3},full,storage) &&
-          realCase(d,lib,(Case){NO,NO,NO,5,2,3},fresh,storage) &&
-          realCase(d,lib,(Case){YES,NO,NO,5,2,3},clip,storage) &&
-          realCase(d,lib,(Case){YES,NO,NO,2,0,3},clip,storage) &&
-          realCase(d,lib,(Case){YES,YES,NO,5,2,3},blended,storage) &&
-          realCase(d,lib,(Case){YES,NO,YES,5,0,3},preserved,storage) &&
-          realCase(d,lib,(Case){YES,NO,NO,5,0,2},preserved,storage))) return 1;
+      if (!(realCase(d,lib,(Case){YES,NO,NO,5,0,3,NO,NO},full,storage) &&
+          realCase(d,lib,(Case){NO,NO,NO,5,2,3,NO,NO},fresh,storage) &&
+          realCase(d,lib,(Case){YES,NO,NO,5,2,3,NO,NO},clip,storage) &&
+          realCase(d,lib,(Case){YES,NO,NO,2,0,3,NO,NO},clip,storage) &&
+          realCase(d,lib,(Case){YES,YES,NO,5,2,3,NO,NO},blended,storage) &&
+          realCase(d,lib,(Case){YES,NO,YES,5,0,3,NO,NO},preserved,storage) &&
+          realCase(d,lib,(Case){YES,NO,NO,5,0,2,NO,NO},preserved,storage) &&
+          realCase(d,lib,(Case){NO,NO,NO,5,2,3,YES,NO},legacyFresh,storage) &&
+          realCase(d,lib,(Case){YES,NO,NO,5,2,3,YES,YES},clip,storage) &&
+          realCase(d,lib,(Case){YES,NO,YES,5,0,3,YES,NO},legacyRejected,storage) &&
+          realCase(d,lib,(Case){YES,NO,NO,5,0,2,YES,YES},preserved,storage))) return 1;
     }
-    puts("PASS full, uninitialized and preserved scissor, viewport, blend, depth rejection, two vertices; exact shared direct and private staged BGRA");
+    puts("PASS full, uninitialized and preserved scissor, viewport, blend, depth rejection, two vertices; legacy clear/preserve; exact shared direct and private staged BGRA");
     return 0;
 } }

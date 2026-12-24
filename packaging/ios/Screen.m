@@ -151,9 +151,10 @@ typedef struct {
 #include "EopLookahead.h"
 #endif
 @implementation G3Screen {
+    BOOL _macWriterExperiment, _forceWriterDrain, _confirmedManualWriterDrain;
 #if G3_TRACK_GUEST_EOP
     G3EopSnapshots *_eopSnapshots;
-    BOOL _mobileDrainAudit, _macWriterExperiment, _eopVerbose;
+    BOOL _mobileDrainAudit, _eopVerbose;
 #if defined(G3_HOST_EOP_PROBE)
     uint64_t _auditSlotDrain, _auditSlotSubmit;
 #endif
@@ -1445,16 +1446,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         const BOOL initialized=slot<16 ? (atomic_load(&_initializedVideoColor)&(1u<<slot))!=0 :
             priorValid && (prior==target || prior==target.parentTexture);
         g3CommonColorLoad(pass.colorAttachments[0],initialized);
-    } else {
-#if TARGET_OS_OSX
-    // A missed pixel remains bright magenta, even on a zero-filled allocation.
-    pass.colorAttachments[0].clearColor = MTLClearColorMake(1,0,1,1);
-    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-#else
-    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-#endif
-    if (draw->texture || draw->post_blend || draw->vertex_count==2) pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
-    }
+    } else g3LegacyColorLoad(pass.colorAttachments[0],draw->texture || draw->post_blend || draw->vertex_count==2);
     if (second) {
         pass.colorAttachments[1].texture = second;
         pass.colorAttachments[1].loadAction = MTLLoadActionDontCare;
@@ -1518,7 +1510,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
 #endif
 #if G3_TRACK_GUEST_EOP
         const uint32_t *handoff=NULL;
-        if (!_macWriterExperiment && _eopSnapshots && !_mobileDrainAudit && !_strictWaits && g3CanDeferSlotDrain())
+        if (!_forceWriterDrain && !_macWriterExperiment && _eopSnapshots && !_mobileDrainAudit && !_strictWaits && g3CanDeferSlotDrain())
             handoff=g3NextHostDrain(draw->following,draw->remaining);
 #endif
 #if defined(G3_HOST_EOP_PROBE)
@@ -1527,17 +1519,14 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
             fprintf(stderr,"G3 EOP tail job=%llu slot=%u kinds=%s\n",(unsigned long long)g3WorkerIngressJob(),slot,kinds);
         }
 #endif
-        BOOL readback=probeImage || probeClear;
-#if TARGET_OS_OSX
-#if defined(G3_HOST_EOP_PROBE)
-        if ((_eopSnapshots || _mobileDrainAudit) && !_macWriterExperiment && !handoff) readback=YES;
+        BOOL readback=probeImage || probeClear || _forceWriterDrain;
+#if G3_TRACK_GUEST_EOP
+        if (!_macWriterExperiment && !handoff &&
+            (TARGET_OS_IOS || _eopSnapshots || _mobileDrainAudit)) readback=YES;
 #endif
-#else
-        readback=readback || (!_macWriterExperiment && !handoff);
 #ifdef G3_IOS_FIRST_BATTLE
         unsigned readbackKind=draw->texture ? (draw->vertex_count ? 2u : 1u) : 0u;
         uint64_t readbackStart=g3NxNow();
-#endif
 #endif
 #if defined(G3_HOST_EOP_PROBE)
         if (_macWriterExperiment || _mobileDrainAudit) {
@@ -1548,6 +1537,10 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         }
 #endif
         if (readback ? ![self drain:error] : ![_replay submit:NO reason:G3Present error:error]) return NO;
+        if (_forceWriterDrain && !_confirmedManualWriterDrain) {
+            _confirmedManualWriterDrain=YES;
+            g3RenderLog("G3 registered writer manual drain completed slot=%u",slot);
+        }
 #if G3_TRACK_GUEST_EOP
         if (!readback && handoff) g3DeferSlotDrain(handoff);
         if (_eopSnapshots && _traceFetch)
@@ -1838,26 +1831,27 @@ static int dmaGuest(void *context,G3Dma transfer) {
     g3RenderLog("G3 startup CPU readback probes=%s",_renderReadbackProbe ? "on" : "off");
     _gpuTextureStorage=g3GPUTextureStorage(getenv("G3_PRIVATE_GPU_SURFACES"));
     fprintf(stderr,"G3 GPU texture storage=%s\n",_gpuTextureStorage==MTLStorageModePrivate ? "private" : "shared");
-    const char *colorLoad=getenv("G3_COMMON_COLOR_LOAD");
+    BOOL colorDefault=NO, writerDefault=YES;
 #if defined(GOW3_IOS_PLAY) && TARGET_OS_OSX
-    _commonColorLoad=colorLoad ? !strcmp(colorLoad,"1") : YES;
+    colorDefault=YES;
 #elif defined(GOW3_IOS_PLAY) && TARGET_OS_IOS && !defined(G3_IOS_FIRST_BATTLE)
-    _commonColorLoad=colorLoad ? !strcmp(colorLoad,"1") : self.mobilePlayUsesSharedCore;
-#else
-    _commonColorLoad=colorLoad && !strcmp(colorLoad,"1");
+    colorDefault=self.mobilePlayUsesSharedCore;
 #endif
+    _commonColorLoad=g3RenderSwitch("G3_COMMON_COLOR_LOAD",colorDefault);
     fprintf(stderr,"G3 color load policy %s\n",_commonColorLoad ? "common" : "legacy");
 #if G3_TRACK_GUEST_EOP
 #if TARGET_OS_IOS
-    const BOOL commonDefault=self.mobilePlayUsesSharedCore;
+    writerDefault=self.mobilePlayUsesSharedCore;
 #elif defined(G3_HOST_EOP_PROBE)
-    const BOOL commonDefault=self.orderedPresentationSink;
-#else
-    const BOOL commonDefault=NO;
+    writerDefault=self.orderedPresentationSink;
 #endif
-    // Keep the proven writer independent from the snapshot/ring path.
-    const char *writer=getenv("G3_MAC_WRITER_EXPERIMENT");
-    _macWriterExperiment=writer ? !strcmp(writer,"1") : commonDefault;
+#endif
+    const int writer=g3SwitchValue(getenv("G3_MAC_WRITER_EXPERIMENT"));
+    _macWriterExperiment=writer<0 ? writerDefault : writer!=0;
+    _forceWriterDrain=writer==0;
+    fprintf(stderr,"G3 registered writer manual mode=%s\n",_forceWriterDrain ? "sync" : "auto");
+#if G3_TRACK_GUEST_EOP
+    const BOOL commonDefault=writerDefault;
     _mobileDrainAudit=g3RenderFlag("G3_EOP_MOBILE_CONTROL");
     // Keep ring/pacing orthogonal to the writer experiment.
     if (commonDefault || g3RenderFlag("G3_MAC_RING_EXPERIMENT")) self.orderedPresentationSink=YES;
@@ -2036,13 +2030,19 @@ static int dmaGuest(void *context,G3Dma transfer) {
     }
     _stencilAddresses = [NSMutableDictionary dictionary];
     MTL4ComputePipelineDescriptor *compute = [MTL4ComputePipelineDescriptor new];
-#if TARGET_OS_OSX && defined(GOW3_IOS_PLAY)
+#ifdef GOW3_IOS_PLAY
     const char *single=getenv("GOW3_NO_MSAA");
-    _singleSample=single && !strcmp(single,"1");
-    if (_singleSample) {
-        _twoSampleSurfaces=[NSMutableSet set];
-        NSLog(@"Metal 4: single-sample compatibility mode enabled");
-    }
+    const BOOL pinnedTwoSample=
+#ifdef G3_IOS_FIRST_BATTLE
+        YES;
+#else
+        NO;
+#endif
+    _singleSample=g3OneSampleRequested(single,pinnedTwoSample);
+    if (pinnedTwoSample && g3SwitchValue(single)==1)
+        g3RenderLog("G3 single-sample request ignored by pinned 2x first-battle diagnostic");
+    if (_singleSample) _twoSampleSurfaces=[NSMutableSet set];
+    g3RenderLog("G3 guest 2x surfaces use %u host samples",_singleSample ? 1u : 2u);
 #endif
     compute.computeFunctionDescriptor = _singleSample ? function(_supplement,@"g3_read_depth_single") :
                                                        function(screen,@"g3_read_depth");

@@ -13,9 +13,19 @@ typedef struct {
     const char *budgetPct, *budgetMB, *windowIdle, *textureMB, *textureKeep;
 } G3RenderOptions;
 
-static inline bool g3RenderFlag(const char *key) {
-    const char *v=getenv(key);
-    return v && !strcmp(v,"1");
+// Malformed supplied text has the same semantics as absent. Exact 0/1
+// matches the iPhone Documents parser and avoids presence-only surprises.
+static inline int g3SwitchValue(const char *value) {
+    return !value ? -1 : !strcmp(value,"0") ? 0 : !strcmp(value,"1") ? 1 : -1;
+}
+static inline bool g3RenderSwitch(const char *key,bool fallback) {
+    const int choice=g3SwitchValue(getenv(key));
+    return choice<0 ? fallback : choice!=0;
+}
+static inline bool g3RenderFlag(const char *key) { return g3RenderSwitch(key,false); }
+
+static inline bool g3OneSampleRequested(const char *value,bool pinnedTwoSample) {
+    return !pinnedTwoSample && g3SwitchValue(value)==1;
 }
 static inline bool g3RenderIntegerFlag(const char *key) {
     const char *v=getenv(key);

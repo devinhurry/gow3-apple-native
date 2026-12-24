@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define _POSIX_C_SOURCE 200809L
 #include "MobilePlayDefaults.h"
+#include "RenderOptions.h"
 #include <assert.h>
 #include <string.h>
 // Exercise the actual one-shot vendor reader used by Replay (unrelated
@@ -19,6 +20,11 @@ int main(int argc,char **argv) {
     unsetenv("PS4_GNM_CP_QOS");
     if (override) assert(!setenv("DM_NVN_PASS_SPLIT",override,1));
     assert(g3InstallNativePlayPassDefault());
+    assert(g3SwitchValue(NULL)==-1 && g3SwitchValue("bad")==-1 && g3SwitchValue("")==-1);
+    assert(g3SwitchValue("0")==0 && g3SwitchValue("1")==1);
+    assert(!g3OneSampleRequested(NULL,false) && !g3OneSampleRequested("0",false) &&
+           !g3OneSampleRequested("bad",false) && g3OneSampleRequested("1",false) &&
+           !g3OneSampleRequested("1",true));
     assert(g3InstallMobilePlayDefaults());
     assert(pass_split_draws()==first);
     assert(!sub_cut_ready() && cut_busy_limit()==1 && pass_split_max()==2);
