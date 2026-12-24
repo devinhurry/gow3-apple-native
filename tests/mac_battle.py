@@ -704,6 +704,11 @@ def run(args):
         env["G3_TEXTURE_USAGE_TRACE"] = "1"
     if args.window:
         env['G3_MAC_WINDOW'] = '1'
+    if getattr(args,"collect_depth_origin",False):
+        if args.window or args.capture_end or args.texture_readback:
+            raise ValueError("Terminal collection is headless without snapshots or texture readbacks")
+        env["G3_HEADLESS_TERMINAL_ONLY"]="1"
+
     if args.batch_query_post:
         env['G3_BATCH_QUERY_POST'] = '1'
     if args.optimize_materials:
