@@ -347,11 +347,14 @@ typedef struct {
 }
 static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,double span) {
     const double rate=w.confirmed>1 && w.last>w.first ? (w.confirmed-1)/(w.last-w.first) : -1;
-    g3_mobile_log("present-pacing scene=%llu picture=%llu copy_span_ms=%.1f copied=%llu attributed_copies=%llu new_copied_sources=%llu "
+    char line[768];
+    const int length=snprintf(line,sizeof(line),
+                  "present-pacing scene=%llu picture=%llu copy_span_ms=%.1f copied=%llu attributed_copies=%llu new_copied_sources=%llu "
                   "cap_deferrals=%llu opportunities=%llu nil_drawable=%llu submitted=%llu callbacks=%llu presented=%llu "
                   "rate=%.1f invalid_time=%llu duplicate_time=%llu new_source=%llu repeat_source=%llu unknown_source=%llu",
                   scene,picture,span,w.copies,w.attributedCopies,w.generated,w.cap,w.offered,w.unavailable,w.submits,w.callbacks,
                   w.confirmed,rate,w.zeroTime,w.duplicateTime,w.newSource,w.repeatSource,w.unknownSource);
+    if (length>0 && (size_t)length<sizeof(line)) g3_mobile_log_summary(line);
 }
 - (void)pacingPresented:(double)shown picture:(uint64_t)picture scene:(uint64_t)scene {
     os_unfair_lock_lock(&_pacing->guard);
@@ -2155,7 +2158,15 @@ static int dmaGuest(void *context,G3Dma transfer) {
     if (_ps4ComputePair) puts("G3 PS4 compute pair enabled=1");
     _traceFetch=options.profile;
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-    if (_traceFetch && !_pacing) _pacing=calloc(1,sizeof(*_pacing));
+    if (_traceFetch && !_pacing) {
+        G3ScreenPacing *pacing=calloc(1,sizeof(*pacing));
+        if (pacing) {
+            pacing->guard=(os_unfair_lock)OS_UNFAIR_LOCK_INIT;
+            atomic_init(&pacing->writeSerial,0);
+            for (unsigned i=0;i<16;++i) atomic_init(&pacing->slotWriter[i],0);
+            _pacing=pacing;
+        }
+    }
 #endif
     _useUniformSnapshots=options.uniformSnapshots;
     const char *uniformSource=options.uniformRequested ? "request" : "device-budget";
