@@ -677,8 +677,8 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
                 return NO;
             }
             // The existing recorder waits for a real terminal enqueue
-            // before returning to this producer. Its iPhone enable gate is
-            // still closed until VideoOut producer/consumer proof.
+            // before returning to this producer. This does not wait for
+            // GPU execution or expose a guest EOP before completion.
             [_queue signalEvent:timeline.signal value:sequence];
         } else
         {

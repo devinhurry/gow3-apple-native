@@ -144,7 +144,10 @@ typedef struct {
 @implementation G3Screen {
 #if G3_TRACK_GUEST_EOP
     G3EopSnapshots *_eopSnapshots;
-    BOOL _mobileDrainAudit;
+    BOOL _mobileDrainAudit, _macWriterExperiment;
+#if defined(G3_HOST_EOP_PROBE)
+    uint64_t _auditSlotDrain, _auditSlotSubmit;
+#endif
 #if defined(G3_HOST_EOP_PROBE)
     BOOL _auditSnapshotPixels;
 #endif
@@ -1413,7 +1416,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
 #endif
 #if G3_TRACK_GUEST_EOP
         const uint32_t *handoff=NULL;
-        if (_eopSnapshots && !_mobileDrainAudit && !_strictWaits && g3CanDeferSlotDrain())
+        if (!_macWriterExperiment && _eopSnapshots && !_mobileDrainAudit && !_strictWaits && g3CanDeferSlotDrain())
             handoff=g3NextHostDrain(draw->following,draw->remaining);
 #endif
 #if defined(G3_HOST_EOP_PROBE)
@@ -1429,14 +1432,22 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
             (!draw->texture && !draw->vertex_count && !_verifiedClear[slot] &&
              !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3]));
 #if defined(G3_HOST_EOP_PROBE)
-        if (_eopSnapshots && !handoff) readback=YES; // exercise the guarded iPhone sink on Mini
+        if ((_eopSnapshots || _mobileDrainAudit) && !_macWriterExperiment && !handoff) readback=YES;
 #endif
 #else
-        BOOL readback=!handoff;
+        BOOL readback=!_macWriterExperiment && !handoff;
 #ifdef G3_IOS_FIRST_BATTLE
         unsigned readbackKind=draw->texture ? (draw->vertex_count ? 2u : 1u) : 0u;
         uint64_t readbackStart=g3NxNow();
 #endif
+#endif
+#if defined(G3_HOST_EOP_PROBE)
+        if (_macWriterExperiment || _mobileDrainAudit) {
+            if (readback) ++_auditSlotDrain; else ++_auditSlotSubmit;
+            if (((_auditSlotDrain+_auditSlotSubmit)%120)==0)
+                fprintf(stderr,"G3 registered writer audit drains=%llu submits=%llu\n",
+                        (unsigned long long)_auditSlotDrain,(unsigned long long)_auditSlotSubmit);
+        }
 #endif
         if (readback ? ![self drain:error] : ![_replay submit:NO reason:G3Present error:error]) return NO;
 #if G3_TRACK_GUEST_EOP
@@ -1735,12 +1746,21 @@ static int dmaGuest(void *context,G3Dma transfer) {
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {
 #if G3_TRACK_GUEST_EOP
+    // Writer-only A/B: never depend on snapshots or a changed VideoOut sink.
+    _macWriterExperiment=g3RenderFlag("G3_MAC_WRITER_EXPERIMENT");
+    _mobileDrainAudit=g3RenderFlag("G3_EOP_MOBILE_CONTROL");
+    // Keep ring/pacing orthogonal to the writer experiment.
+    if (g3RenderFlag("G3_MAC_RING_EXPERIMENT")) self.orderedPresentationSink=YES;
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3RenderFlag("G3_HOST_SINGLE_SINK")) self.orderedPresentationSink=NO;
+#endif
+    if (_macWriterExperiment || _mobileDrainAudit)
+        fprintf(stderr,"G3 registered writer policy mac=%d control=%d\n",_macWriterExperiment,_mobileDrainAudit);
     BOOL snapshots=g3RenderFlag("G3_EOP_SNAPSHOT");
     g3ConfigureEopTrace(snapshots || g3RenderFlag("G3_EOP_TRACE"));
     if (snapshots && g3EopTraceEnabled) {
         _eopSnapshots=[G3EopSnapshots new];
         if (_eopSnapshots) self.orderedPresentationSink=YES;
-        _mobileDrainAudit=g3RenderFlag("G3_EOP_MOBILE_CONTROL");
 #if defined(G3_HOST_EOP_PROBE)
         _auditSnapshotPixels=g3RenderFlag("G3_EOP_VALIDATE_PIXELS");
 #endif

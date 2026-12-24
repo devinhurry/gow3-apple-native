@@ -78,3 +78,11 @@ iPhoneOS 的编译与链接验证包含相同的 `finishGeometry` 路径，不�
 - Mini 上完整 iPhoneOS arm64 链接通过（未签名、未安装），Play SHA-256 `0b9dbbf415acff2c0f5576efef06f979b444729fa179766d05d2d777a09dec0f`。Mac 完整可执行文件与 `main@60c7b15` 逐字节相同，SHA-256 `43268b1652e182a0a4ccfcb8e2d11a57df173176cf487b226233937508b87620`。没有 iPhone 真机 FPS。
 
 Mini 原生同一二进制 720p／2× 首战，关闭其他新试验及额外合批，串行粗测一次 OFF→ON。开场锚点均为 3101；后段各 720 个不同画面、720 次新绘制、0 个生成帧，两组错误列表为空。OFF→ON 为 55.175→55.658 个新绘制/秒，GNM CPU 11.927→10.976 ms/job，GPU 16.473→16.393 ms/输出，P99 新绘制间隔 26.531→26.110 ms；每输出 draw 数 1978.273→1989.782，历史参考输入精确及容差检查未通过。仅证明两种模式都打完整个固定窗口，不把 0.483 帧差说成稳定增益，更不是 iPhone 结果。Mini 本地原始证据：`/Volumes/Example/Builds/GOW3-CUSA01740/strict-recorder-20261224/rec-{0,1}/`。
+
+## 第二次复核：原 Mac writer 与移动端显示适配
+
+基于正式主线 `31388ea` 的产品改动（Mac Play 缺省 exact-color，iPhone 未改），另建本地 strict 试验分支。试验可通过 `Documents/env.txt` 设置 `G3_MAC_WRITER_EXPERIMENT=1`，不依赖 EOP 快照或其他实验。对注册到 VideoOut 且非 indexed 的 draw，直接复用原 Mac 的 `submit:NO reason:G3Present`；前置 CPU 读回（如曝光）及之后共享 PM4 的真实 CPU 结果等待不改。没有以另一个等待来替换 draw 的全 drain。独立 `G3_MAC_RING_EXPERIMENT=1` 使用原显示环；关闭时仍用移动版单输出纹理。两个开关均需重启，默认保留未验收路径供安全对照。
+
+实际因果次序：`drawGuest` 完成 encoder，Recorder 终末等的是**真正入队**而非整个 GPU 完成。EOP 自己封口，由 Timeline 的成功 GPU feedback 加序号推进，再发布客体标签／GRAPHICS 中断；来宾的实际 SubmitFlip 调用先等该中断。Flip 的 gamma/copy 在与 writer 相同的 `_queue`，执行有 `orderedCompute` barrier；环的另一条 UI 队列只读已复制并发布的环纹理。Mac 与 iPhone 使用的是同一组目标和同一队列机制，不能把两个 CPU dispatch queue 误说成两个无序 GPU 队列。后续客体 job 的重叠是两端共有，不能作为 iPhone 独有的全 drain 理由。原始寄存器查询、谓词、真实 CPU readback、DMA、标签写回继续由原位置等待。
+
+确实不同的是 `MetalSubmit.h` 上的移动场景准入、UIKit drawable 回调、较低设备在途预算与移动 Active-time timeout。前后台适配在实际 GPU commit 前生效，不因 writer 的试验绕开；仍无 iPhone 设备端证据。不能把开场少量没有匹配 EOP 凭据、或者其他场景中未验收的读写，写成已证明安全。Mac Play 完整 binary 与正式 exact-color 构建字节一致（SHA256 `b38b8edcd951bfcc56424ec82a478b483594bcf064a29f930d1296b9ffa17093`）；iPhoneOS SDK ARM64 完整未签名链接通过（`adc39a79b22be08e2bfff4a6bdcfa125727bbbca7e18edd4020f3b91783a3d4a`）。
