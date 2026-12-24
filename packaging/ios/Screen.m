@@ -161,14 +161,18 @@ typedef struct {
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
 @class G3MetalDisplay30;
 @interface G3Screen (MetalDisplay30Adapter)
-- (void)host30Tick:(G3MetalDisplay30 *)driver drawable:(id<CAMetalDrawable>)drawable target:(CFTimeInterval)target;
+- (void)host30Tick:(G3MetalDisplay30 *)driver drawable:(id<CAMetalDrawable>)drawable target:(CFTimeInterval)target interval:(CFTimeInterval)interval;
 - (void)host30Watch:(G3MetalDisplay30 *)driver;
 - (BOOL)submitViewDrawable:(id<CAMetalDrawable>)drawable explicitSource:(id<MTLTexture>)source
                     retire:(void (^)(void))retire;
 @end
 
-// Only UIKit's main run loop consumes this layer. The link retains only a
-// weak screen/view, and exactly one owner of drawables can exist at once.
+// Main owns the state machine. Only a bounded fallback acquisition runs off
+// main; its lease prevents either display link or MTKView from racing the pool.
+static const char g3DrawableLeaseKey;
+static BOOL g3LayerLeased(CAMetalLayer *layer) {
+    return objc_getAssociatedObject(layer,&g3DrawableLeaseKey)!=nil;
+}
 @interface G3MetalDisplay30 : NSObject<CAMetalDisplayLinkDelegate>
 @property(nonatomic,weak) G3Screen *screen;
 @property(nonatomic,weak) MTKView *view;
@@ -177,16 +181,20 @@ typedef struct {
 @property(nonatomic,strong) CADisplayLink *fallback;
 @property(nonatomic) uint64_t generation,lastUsable;
 @property(nonatomic) BOOL watchdog;
+@property(nonatomic,strong) id<CAMetalDrawable> fallbackDrawable;
+@property(nonatomic) CFTimeInterval fallbackReadyUntil, fallbackRetryAt;
 @property(nonatomic) G3Link30Targets targets;
 - (void)invalidate;
 - (BOOL)startMetal;
 - (void)startFallback;
+- (void)acquireFallbackDrawable;
 @end
 
 @implementation G3MetalDisplay30
 - (void)invalidate {
     [_metal invalidate]; _metal=nil;
     [_fallback invalidate]; _fallback=nil;
+    _fallbackDrawable=nil;
 }
 - (BOOL)startMetal {
     @try {
@@ -211,12 +219,49 @@ typedef struct {
     [_fallback addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 - (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update {
-    if (link==_metal) [_screen host30Tick:self drawable:update.drawable target:update.targetPresentationTimestamp];
+    if (link==_metal) [_screen host30Tick:self drawable:update.drawable target:update.targetPresentationTimestamp interval:0];
 }
 - (void)fallbackTick:(CADisplayLink *)link {
     // The same timestamp phase is used in fallback; there is no wall timer
     // or MTKView setNeedsDisplay hop scheduling a competing present clock.
-    if (link==_fallback) [_screen host30Tick:self drawable:nil target:link.targetTimestamp];
+    if (link!=_fallback) return;
+    id<CAMetalDrawable> drawable=CACurrentMediaTime()<=_fallbackReadyUntil ? _fallbackDrawable : nil;
+    if (!drawable) _fallbackDrawable=nil;
+    [_screen host30Tick:self drawable:drawable target:link.targetTimestamp interval:link.targetTimestamp-link.timestamp];
+}
+- (void)acquireFallbackDrawable {
+    CAMetalLayer *layer=_layer;
+    MTKView *view=_view;
+    if (!_fallback || !layer || !view || g3LayerLeased(layer) ||
+        CACurrentMediaTime()<_fallbackRetryAt) return;
+    NSObject *lease=[NSObject new];
+    objc_setAssociatedObject(layer,&g3DrawableLeaseKey,lease,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak G3MetalDisplay30 *weakDriver=self;
+    __weak MTKView *weakView=view;
+    const CGSize requested=view.drawableSize;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0),^{
+        @autoreleasepool {
+            __block id<CAMetalDrawable> candidate=[layer nextDrawable];
+            dispatch_async(dispatch_get_main_queue(),^{
+                G3MetalDisplay30 *driver=weakDriver;
+                MTKView *current=weakView;
+                const G3MobileState state=g3_mobile_state();
+                if (driver.fallback && driver.layer==current.layer && state.active &&
+                    state.generation==driver.generation && CGSizeEqualToSize(requested,current.drawableSize)) {
+                    if (candidate && candidate.texture.width==(NSUInteger)requested.width &&
+                        candidate.texture.height==(NSUInteger)requested.height) {
+                        driver.fallbackDrawable=candidate;
+                        driver.fallbackReadyUntil=CACurrentMediaTime()+.100;
+                    } else driver.fallbackRetryAt=CACurrentMediaTime()+.125;
+                }
+                // Release a stale result before another producer may acquire.
+                candidate=nil;
+                if (objc_getAssociatedObject(layer,&g3DrawableLeaseKey)==lease)
+                    objc_setAssociatedObject(layer,&g3DrawableLeaseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (!driver.fallback) requestDraw(weakView);
+            });
+        }
+    });
 }
 @end
 #endif
@@ -2659,7 +2704,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     if (view.drawableSize.height < 1 || view.drawableSize.width < 1) return;
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
-    if (_host30) return; // its display link exclusively owns this layer
+    if (_host30 || g3LayerLeased((CAMetalLayer *)view.layer)) return; // sole layer owner
     if ([self wantsHost30:view scene:scene]) {
         [self requestMobilePresentation:view retained:NO];
         return;

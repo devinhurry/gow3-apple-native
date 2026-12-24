@@ -50,7 +50,8 @@
     const BOOL wanted=[self wantsHost30:view scene:scene];
     if (_host30 && (!wanted || _host30.view!=view || _host30.layer!=view.layer || _host30.generation!=scene.generation))
         [self stopMobileCappedPresentation];
-    if (!wanted) { requestDraw(view); return; }
+    if (!wanted) { if (!g3LayerLeased((CAMetalLayer *)view.layer)) requestDraw(view); return; }
+    if (!_host30 && g3LayerLeased((CAMetalLayer *)view.layer)) return;
     if (!_host30) {
         G3MetalDisplay30 *driver=[G3MetalDisplay30 new];
         driver.screen=self; driver.view=view; driver.layer=(CAMetalLayer *)view.layer;
@@ -66,7 +67,7 @@
     [self armHost30Watch:_host30];
 }
 
-- (void)host30Tick:(G3MetalDisplay30 *)driver drawable:(id<CAMetalDrawable>)drawable target:(CFTimeInterval)target {
+- (void)host30Tick:(G3MetalDisplay30 *)driver drawable:(id<CAMetalDrawable>)drawable target:(CFTimeInterval)target interval:(CFTimeInterval)interval {
     if (driver!=_host30) return;
     const G3MobileState scene=g3_mobile_state();
     MTKView *view=driver.view;
@@ -87,21 +88,21 @@
     }
     if (driver.metal && drawable && drawable.texture.width==(NSUInteger)size.width &&
         drawable.texture.height==(NSUInteger)size.height && isfinite(target) && target>0) driver.lastUsable=g3NxNow();
-    if (![self host30Pending]) return;
+    if (!g3Link30Observe(&_host30Phase,target,interval)) return;
+    if (![self host30Pending]) { driver.fallbackDrawable=nil; return; }
+    if (!drawable && driver.fallback && _host30InFlight<G3Link30MaxInFlight) [driver acquireFallbackDrawable];
     if (!g3Link30Due(_host30Phase,target)) {
         if (_pacing) [self pacingEvent:G3PaceCap scene:scene.generation];
         return;
     }
     if (_host30InFlight>=G3Link30MaxInFlight) return;
     if (_pacing) [self pacingEvent:G3PaceOpportunity scene:scene.generation];
-    // For the UIKit fallback only, no Metal link is still attached. A
-    // direct pull here uses the display target, not a subsequent UIKit draw.
-    if (!driver.metal && driver.fallback) drawable=[driver.layer nextDrawable];
     if (!drawable || drawable.texture.width!=(NSUInteger)size.width || drawable.texture.height!=(NSUInteger)size.height) {
         if (_pacing) [self pacingEvent:G3PaceNoDrawable scene:scene.generation];
         [self armHost30Watch:driver];
         return;
     }
+    driver.fallbackDrawable=nil;
     @synchronized(_displayRing) {
         const uint64_t picture=_displayRing->picture;
         id<MTLTexture> source=_displayRing.current;

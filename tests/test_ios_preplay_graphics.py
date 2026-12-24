@@ -35,11 +35,15 @@ int main(void) {
 #include <assert.h>
 #include "MetalDisplayLink30.h"
 int main(void) {
-    for (unsigned hz=30;hz<=120;hz*=2) {
+    const unsigned rates[]={30,40,48,50,60,80,90,120};
+    for (unsigned r=0;r<sizeof rates/sizeof rates[0];r++) {
+        const unsigned hz=rates[r];
         G3Link30Phase phase={0};
         unsigned shown=0, ticks=0, gap=hz/30;
         for (unsigned i=0;i<hz*60;i++) {
             const double t=1+(double)i/hz+(i%7)*.0001;
+            assert(g3Link30Observe(&phase,t,r&1 ? 1./hz : 0));
+            assert(!g3Link30Observe(&phase,t,1./hz));
             if (g3Link30Due(phase,t)) {
                 assert(!shown || i-ticks>=gap);
                 assert(g3Link30Pending(phase,i+1));
@@ -48,7 +52,7 @@ int main(void) {
                 ticks=i; ++shown;
             }
         }
-        assert(shown==1800);
+        assert(shown>=1799 && shown<=1801);
         assert(!g3Link30Due(phase,NAN));
         assert(!g3Link30Due(phase,phase.lastTarget));
         g3Link30Invalidate(&phase);
@@ -59,6 +63,25 @@ int main(void) {
         assert(!g3Link30Pending(phase,phase.picture));
         assert(!g3Link30Due(phase,phase.lastTarget+0.01));
     }
+    G3Link30Phase variable={0};
+    unsigned admitted=0,steps=0;
+    double t=42;
+    for (unsigned i=0;i<6;i++) {
+        const unsigned hz=rates[(i+1)%8];
+        for (unsigned j=0;j<hz*4;j++) {
+            t+=1./hz;
+            if (j==3) continue; // lost callback, not a new refresh rate
+            assert(g3Link30Observe(&variable,t,1./hz));
+            if (g3Link30Due(variable,t)) {
+                g3Link30Admit(&variable,++steps,t);
+                assert(!g3Link30Due(variable,t));
+                admitted++;
+            }
+        }
+    }
+    assert(admitted>=718 && admitted<=722);
+    assert(!g3Link30Observe(&variable,NAN,0) && !g3Link30Observe(&variable,-1,0));
+    assert(!g3Link30Observe(&variable,t-.01,1./30));
     G3Link30Targets w={0};
     assert(!g3Link30TargetNote(&w,NAN) && !g3Link30TargetNote(&w,0));
     for(unsigned i=0;i<120;i++) {
@@ -82,7 +105,7 @@ int main(void) {
         self.assertIn("_art.drawableSize=CGSizeMake(_playOutputWidth,g3PrePlayOutputHeight(_playOutputWidth))",app)
         self.assertIn("_art.autoResizeDrawable = !_screen.showVideo || !_playOutputWidth",app)
         draw=screen.split("- (void)drawInMTKView:",1)[1]
-        self.assertLess(draw.index("if (_host30) return"),draw.index("view.currentDrawable"))
+        self.assertLess(draw.index("if (_host30 || g3LayerLeased"),draw.index("view.currentDrawable"))
         driver=(IOS/"MetalDisplayLink30.inc").read_text()
         self.assertIn("CAFrameRateRangeMake(30,30,30)",screen)
         self.assertIn("target:update.targetPresentationTimestamp",screen)
@@ -94,6 +117,14 @@ int main(void) {
         self.assertIn("g3Link30Pending(_host30Phase,picture)",driver)
         self.assertIn("g3Link30Invalidate(&_host30Phase)",driver)
         self.assertIn("present-driver-targets",driver)
+        self.assertNotIn("nextDrawable]",driver)
+        acquire=screen.split("- (void)acquireFallbackDrawable {",1)[1].split("@end",1)[0]
+        self.assertLess(acquire.index("g3LayerLeased(layer)"),acquire.index("objc_setAssociatedObject"))
+        self.assertLess(acquire.index("dispatch_get_global_queue"),acquire.index("[layer nextDrawable]"))
+        self.assertLess(acquire.index("[layer nextDrawable]"),acquire.index("dispatch_get_main_queue"))
+        self.assertIn("state.generation==driver.generation",acquire)
+        self.assertIn("CGSizeEqualToSize(requested,current.drawableSize)",acquire)
+        self.assertIn("!_host30 && g3LayerLeased",driver)
         self.assertNotIn("g3PrePlayPresentDelay",draw)
         self.assertIn("scene.generation",draw)
         self.assertIn(".width=1280,.height=720",screen)

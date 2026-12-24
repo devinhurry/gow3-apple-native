@@ -10,20 +10,42 @@ enum { G3Link30MaxInFlight = 2 };
 typedef struct {
     uint64_t picture;
     bool retained;
-    double lastTarget;
+    double lastTarget,nextTarget,lastCallback,callbackInterval;
 } G3Link30Phase;
 static inline bool g3Link30Pending(G3Link30Phase state,uint64_t picture) {
     return picture && (state.retained || picture!=state.picture);
 }
+// Observe callbacks even when there is no new picture. A callback that was
+// missed must not stretch the nearest-tick window to cover multiple ticks.
+static inline bool g3Link30Observe(G3Link30Phase *state,double target,double interval) {
+    if (!isfinite(target) || target<=0 || target<=state->lastCallback) return false;
+    if (isfinite(interval) && interval>0 && interval<=1.0/30.0)
+        state->callbackInterval=interval;
+    else if (state->lastCallback>0 && target-state->lastCallback<=1.0/30.0+.002)
+        state->callbackInterval=fmin(target-state->lastCallback,1.0/30.0);
+    state->lastCallback=target;
+    return true;
+}
 static inline bool g3Link30Due(G3Link30Phase state,double target) {
-    if (!isfinite(target) || target<=0) return false;
-    // Request 30 Hz from CoreAnimation; its fallback/mismatched physical
-    // refresh may have faster callbacks. Follow target display time and
-    // allow 2 ms of boundary tolerance (as NXNative), never burst to catch up.
-    return state.lastTarget<=0 || target-state.lastTarget>=1.0/30.0-.002;
+    if (!isfinite(target) || target<=0 || target<=state.lastTarget) return false;
+    // Use the nearest physical tick to the independent 30Hz phase; on
+    // non-multiple rates the gaps alternate rather than locking to a divisor.
+    return state.nextTarget<=0 || target+.5*state.callbackInterval>=state.nextTarget;
 }
 static inline void g3Link30Admit(G3Link30Phase *state,uint64_t picture,double target) {
+    const double period=1.0/30.0;
     state->picture=picture; state->retained=false; state->lastTarget=target;
+    // Do not accumulate debt during a stalled display or an idle guest.
+    // For a short missed tick, skip elapsed slots rather than issuing a burst.
+    if (state->nextTarget<=0 || target-state->nextTarget>2*period)
+        state->nextTarget=target+period;
+    else {
+        state->nextTarget+=period;
+        if (state->nextTarget<=target+.5*state->callbackInterval)
+            state->nextTarget+=period;
+    }
+    if (state->nextTarget<=target+.5*state->callbackInterval)
+        state->nextTarget=target+period;
 }
 static inline void g3Link30Invalidate(G3Link30Phase *state) { state->retained=true; }
 
