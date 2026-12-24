@@ -23,7 +23,7 @@ int main(int argc,char **argv) {
     assert(pass_split_draws()==first);
     assert(!sub_cut_ready() && cut_busy_limit()==1 && pass_split_max()==2);
     assert(!strcmp(getenv("G3_TEXTURE_USAGE"),"exact-color"));
-    assert(!strcmp(getenv("DM_NVN_PASS_SPLIT"),override ?: "64"));
+    assert(!strcmp(getenv("DM_NVN_PASS_SPLIT"),override ? override : "64"));
     assert(!strcmp(getenv("PS4_GNM_CP_QOS"),"1"));
     assert(!setenv("G3_TEXTURE_USAGE","adaptive",1));
     assert(!setenv("DM_NVN_PASS_SPLIT","256",1));
