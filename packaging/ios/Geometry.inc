@@ -1019,6 +1019,8 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
         }
         pass.colorAttachments[0].texture=target;
         pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
+        if (_commonColorLoad && color && slot<16)
+            g3CommonColorLoad(pass.colorAttachments[0],(atomic_load(&_initializedVideoColor)&(1u<<slot))!=0);
         pass.colorAttachments[0].storeAction=MTLStoreActionStore;
         if (second) {
             [objects addObject:second];
@@ -1075,6 +1077,7 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
     batch.draws++;
     if (feedback && ![self finishGeometry:G3Hazard error:error]) return g3DrawError(draw,__LINE__);
     if (color && slot<16) {
+        if (_commonColorLoad) atomic_fetch_or(&_initializedVideoColor,1u<<slot);
         _texturedSlots|=1u<<slot;
 #if G3_TRACK_GUEST_EOP
         if (g3EopTraceEnabled) g3MarkObservedSlot(slot,g3WorkerIngressJob(),&_renderedSlots);

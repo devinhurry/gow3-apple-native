@@ -19,6 +19,7 @@
 #import "MetalPipelines.h"
 #import "DrawState.h"
 #import "QueueOrder.h"
+#import "CommonColorLoad.h"
 #import "PassPlanner.h"
 #import "PresentRing.h"
 #import <QuartzCore/CAMediaTiming.h>
@@ -221,7 +222,8 @@ typedef struct {
     BOOL _verifiedClear[16], _verifiedImage;
 #endif
     id<MTLTexture> _targets[16];
-    _Atomic(unsigned) _texturedSlots, _renderedSlots;
+    _Atomic(unsigned) _texturedSlots, _renderedSlots, _initializedVideoColor;
+    BOOL _commonColorLoad;
 #ifdef GOW3_IOS_PLAY
     _Atomic(uint64_t) _renderedFrames, _videoOutSize;
 #endif
@@ -281,6 +283,7 @@ typedef struct {
 #endif
 #endif
         _video = nil;
+        atomic_store(&_initializedVideoColor,0);
         [_displayRing resize:nil device:_device];
         for (unsigned i=0; i<16; i++) _targets[i] = nil;
         return YES;
@@ -334,6 +337,7 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
     unsigned replaced=((1u<<count)-1u)<<first;
     atomic_fetch_and(&screen->_renderedSlots,~replaced);
     atomic_fetch_and(&screen->_texturedSlots,~replaced);
+    atomic_fetch_and(&screen->_initializedVideoColor,~replaced);
     for (unsigned i=0; i<count; i++) screen->_targets[first+i] = pending[i];
     return 1;
 }
@@ -1232,6 +1236,8 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         if (!mask) return NO;
     }
     if (slot==16 && draw->post_blend && !G3_SURFACE_GET(draw->address)) return NO;
+    id<MTLTexture> prior=_commonColorLoad && slot==16 ? G3_SURFACE_GET(draw->address) : nil;
+    const BOOL priorValid=prior && [_replay valid:@(draw->address)];
     id<MTLTexture> target=slot<16 ? _targets[slot] : mask
         ? [self surface:draw policy:G3SurfaceReplace] : [self surface:draw];
     if (!target || (!draw->depth_samples && target.sampleCount != hostSamples(draw->color_samples,_singleSample))) return NO;
@@ -1397,6 +1403,11 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     [resources addAllocation:target.parentTexture ?: target];
     MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
     pass.colorAttachments[0].texture = target;
+    if (_commonColorLoad) {
+        const BOOL initialized=slot<16 ? (atomic_load(&_initializedVideoColor)&(1u<<slot))!=0 :
+            priorValid && (prior==target || prior==target.parentTexture);
+        g3CommonColorLoad(pass.colorAttachments[0],initialized);
+    } else {
 #if TARGET_OS_OSX
     // A missed pixel remains bright magenta, even on a zero-filled allocation.
     pass.colorAttachments[0].clearColor = MTLClearColorMake(1,0,1,1);
@@ -1405,6 +1416,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
 #endif
     if (draw->texture || draw->post_blend || draw->vertex_count==2) pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    }
     if (second) {
         pass.colorAttachments[1].texture = second;
         pass.colorAttachments[1].loadAction = MTLLoadActionDontCare;
@@ -1440,6 +1452,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
                           mask ?: _maskPlane ?: target,second ?: target,vertexTable ?: table];
     [_replay encoded:inFlight];
     if (slot==16) [self noteColorWrite:target address:draw->address];
+    else if (_commonColorLoad) atomic_fetch_or(&_initializedVideoColor,1u<<slot);
     [self noteColorWrite:second address:draw->second];
     [self noteColorWrite:z address:draw->output_z];
     if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
@@ -1789,6 +1802,15 @@ static int dmaGuest(void *context,G3Dma transfer) {
 }
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {
+    const char *colorLoad=getenv("G3_COMMON_COLOR_LOAD");
+#if defined(GOW3_IOS_PLAY) && TARGET_OS_OSX
+    _commonColorLoad=colorLoad ? !strcmp(colorLoad,"1") : YES;
+#elif defined(GOW3_IOS_PLAY) && TARGET_OS_IOS && !defined(G3_IOS_FIRST_BATTLE)
+    _commonColorLoad=colorLoad ? !strcmp(colorLoad,"1") : self.mobilePlayUsesSharedCore;
+#else
+    _commonColorLoad=colorLoad && !strcmp(colorLoad,"1");
+#endif
+    fprintf(stderr,"G3 color load policy %s\n",_commonColorLoad ? "common" : "legacy");
 #if G3_TRACK_GUEST_EOP
 #if TARGET_OS_IOS
     const BOOL commonDefault=self.mobilePlayUsesSharedCore;
