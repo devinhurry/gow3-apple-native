@@ -18,13 +18,11 @@
 #endif
 #if TARGET_OS_IOS
 - (void)flushPipelineArchive;
+@property(nonatomic) BOOL mobilePlayUsesSharedCore;
 #endif
 @property(nonatomic) BOOL showVideo;
 // Use the same serial writer/copy queue and three-slot UI consumer ring.
 @property(nonatomic) BOOL orderedPresentationSink;
-#if TARGET_OS_IOS
-@property(nonatomic) BOOL mobilePlayUsesSharedCore;
-#endif
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error;
 - (BOOL)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
