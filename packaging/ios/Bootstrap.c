@@ -234,6 +234,10 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
     if (!a->width || !a->height || a->width>4096 || a->height>4096) return (int32_t)0x80290005;
     if (a->aspect) return (int32_t)0x80290008;
     if (a->width>a->pitch) return (int32_t)0x80290004;
+#if G3_PAIRED_INTERNAL
+    if(a->width!=display.width || a->height!=display.height ||
+       a->pitch!=(display.height==540 ? 1024 : 1280)) return (int32_t)0x80290005;
+#endif
     if (a->tiling>1) return (int32_t)0x80290007;
     for (int i=0;i<count;i++) {
         if (buffers[first+i].address) return (int32_t)0x80290010;

@@ -56,8 +56,8 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     native = runtime(resources, work, sdk, touchnx, jobs, playback=ff,internal_proof=internal_proof,paired=paired_profile is not None)
     aot = build_objects(profile, resources, work, sdk, jobs, play=True, internal_proof=internal_proof)
     if paired_profile is not None:
-        if internal_proof:
-            raise ValueError("Paired and fixed proof modes are mutually exclusive")
+        if internal_proof or os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1":
+            raise ValueError("Paired local link cannot use fixed-proof or phone battle macros")
         from aot_namespaces import namespace
         smaller=build_objects(paired_profile,resources,work/"paired-alternate",sdk,jobs,play=True,internal_proof=True)
         aot=namespace(aot,work/sdk/"aot720",720)+namespace(smaller,work/sdk/"aot540",540)
