@@ -156,3 +156,20 @@ are echoed into the log. Raw guest stdout/stderr remain filtered, and
 rotation bounds are unchanged. A normal launch without the three keys
 keeps all three flags off. macOS logging and environment behavior are
 unchanged.
+
+### iPhone 30 FPS output mode
+
+Only the explicit 30 FPS pre-play output mode requests a 30 Hz
+`CAMetalDisplayLink` from Core Animation. It feeds the existing Metal 4 scanout
+path with the callback's drawable, timing admission by that callback's target
+presentation timestamp. The guest and Auto still use their existing pacing.
+The latest ready ring image is used once, except an explicit retained redraw
+for a viewport change, return from the cover, or foreground resume. If the
+Metal link cannot initialize or stops offering usable drawables while there is
+a pending request, it is invalidated before a 60 Hz `CADisplayLink` fallback
+uses the same 30 FPS phase admission. No separate interval retry timer
+submits frames. Two presentation requests at most may await Metal GPU feedback.
+With **性能诊断** on, `present-driver` records the chosen path and
+`present-driver-targets` reports the callback target cadence. Real displayed
+rate and distinct sources are still in `present-pacing` and come only from
+actual present feedback. A 30 Hz request is not a physical refresh guarantee.

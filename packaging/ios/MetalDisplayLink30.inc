@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Imported inside G3Screen's iOS Play implementation. Only main accesses
+// link ownership/phase. The ring monitor binds the exact ready latest source
+// through existing GPU event waits; never fetch a drawable under that lock.
+- (BOOL)wantsHost30:(MTKView *)view scene:(G3MobileState)scene {
+    return scene.active && self.showVideo && g3PrePlayCap(self.mobilePresentationFPSCap) &&
+           view.window && view.drawableSize.width>0 && view.drawableSize.height>0 &&
+           [view.layer isKindOfClass:CAMetalLayer.class] && _displayRing;
+}
+
+- (void)stopMobileCappedPresentation {
+    [_host30 invalidate];
+    _host30=nil;
+    _host30Phase=(G3Link30Phase){0};
+    // Outstanding submitted drawables retain their Metal resources and
+    // still release their admission slot on feedback, even across epochs.
+}
+
+- (BOOL)host30Pending {
+    @synchronized(_displayRing) {
+        return g3Link30Pending(_host30Phase,_displayRing->picture);
+    }
+}
+
+- (void)armHost30Watch:(G3MetalDisplay30 *)driver {
+    if (driver.watchdog || !driver.metal || ![self host30Pending]) return;
+    driver.watchdog=YES;
+    __weak G3Screen *screen=self;
+    __weak G3MetalDisplay30 *weakDriver=driver;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,800*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        G3MetalDisplay30 *current=weakDriver;
+        if (current) [screen host30Watch:current];
+    });
+}
+- (void)host30Watch:(G3MetalDisplay30 *)driver {
+    driver.watchdog=NO;
+    const G3MobileState scene=g3_mobile_state();
+    if (driver!=_host30 || !driver.metal || scene.generation!=driver.generation ||
+        ![self wantsHost30:driver.view scene:scene] || ![self host30Pending]) return;
+    if (g3NxNow()-driver.lastUsable>=800*NSEC_PER_MSEC) {
+        [driver startFallback];
+        driver.targets=(G3Link30Targets){0};
+        // Retain the previous target validation: transitions must not
+        // submit two copies into one physical display period.
+        if (_pacing) g3_mobile_log("present-driver 30 mode=display-link-fallback reason=metal-no-drawable");
+    } else [self armHost30Watch:driver];
+}
+- (void)requestMobilePresentation:(MTKView *)view retained:(BOOL)retained {
+    const G3MobileState scene=g3_mobile_state();
+    const BOOL wanted=[self wantsHost30:view scene:scene];
+    if (_host30 && (!wanted || _host30.view!=view || _host30.layer!=view.layer || _host30.generation!=scene.generation))
+        [self stopMobileCappedPresentation];
+    if (!wanted) { requestDraw(view); return; }
+    if (!_host30) {
+        G3MetalDisplay30 *driver=[G3MetalDisplay30 new];
+        driver.screen=self; driver.view=view; driver.layer=(CAMetalLayer *)view.layer;
+        driver.generation=scene.generation;
+        driver.lastUsable=g3NxNow();
+        _host30=driver;
+        g3Link30Invalidate(&_host30Phase);
+        const BOOL metal=[driver startMetal];
+        if (!metal) [driver startFallback];
+        if (_pacing) g3_mobile_log("present-driver 30 mode=%s",metal ? "metal-display-link" : "display-link-fallback");
+    }
+    if (retained) g3Link30Invalidate(&_host30Phase);
+    [self armHost30Watch:_host30];
+}
+
+- (void)host30Tick:(G3MetalDisplay30 *)driver drawable:(id<CAMetalDrawable>)drawable target:(CFTimeInterval)target {
+    if (driver!=_host30) return;
+    const G3MobileState scene=g3_mobile_state();
+    MTKView *view=driver.view;
+    if (driver.generation!=scene.generation || driver.layer!=view.layer || ![self wantsHost30:view scene:scene]) {
+        [self stopMobileCappedPresentation];
+        return;
+    }
+    const CGSize size=view.drawableSize;
+    if (_pacing) {
+        G3Link30Targets sampled=driver.targets;
+        if (g3Link30TargetNote(&sampled,target)) {
+            g3_mobile_log("present-driver-targets scene=%llu mode=%s callbacks=%u rate=%.2f max_gap_ms=%.2f",
+                          (unsigned long long)scene.generation,driver.metal ? "metal-display-link" : "display-link-fallback",
+                          sampled.count,(sampled.count-1)/(sampled.last-sampled.first),sampled.maxGap*1000.0);
+            sampled=(G3Link30Targets){0};
+        }
+        driver.targets=sampled;
+    }
+    if (driver.metal && drawable && drawable.texture.width==(NSUInteger)size.width &&
+        drawable.texture.height==(NSUInteger)size.height && isfinite(target) && target>0) driver.lastUsable=g3NxNow();
+    if (![self host30Pending]) return;
+    if (!g3Link30Due(_host30Phase,target)) {
+        if (_pacing) [self pacingEvent:G3PaceCap scene:scene.generation];
+        return;
+    }
+    if (_host30InFlight>=G3Link30MaxInFlight) return;
+    if (_pacing) [self pacingEvent:G3PaceOpportunity scene:scene.generation];
+    // For the UIKit fallback only, no Metal link is still attached. A
+    // direct pull here uses the display target, not a subsequent UIKit draw.
+    if (!driver.metal && driver.fallback) drawable=[driver.layer nextDrawable];
+    if (!drawable || drawable.texture.width!=(NSUInteger)size.width || drawable.texture.height!=(NSUInteger)size.height) {
+        if (_pacing) [self pacingEvent:G3PaceNoDrawable scene:scene.generation];
+        [self armHost30Watch:driver];
+        return;
+    }
+    @synchronized(_displayRing) {
+        const uint64_t picture=_displayRing->picture;
+        id<MTLTexture> source=_displayRing.current;
+        if (!source || !g3Link30Pending(_host30Phase,picture)) return;
+        ++_host30InFlight;
+        __weak G3Screen *weak=self;
+        if ([self submitViewDrawable:drawable explicitSource:source retire:^{
+            dispatch_async(dispatch_get_main_queue(),^{
+                G3Screen *owner=weak;
+                if (owner && owner->_host30InFlight) --owner->_host30InFlight;
+            });
+        }]) g3Link30Admit(&_host30Phase,picture,target);
+    }
+}

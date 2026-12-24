@@ -27,6 +27,51 @@ int main(void) {
 ''', text=True, check=True)
             subprocess.run([out], check=True)
 
+    def test_metal_display_targets_and_retained_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "targets"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(IOS),
+                            "-x", "c", "-", "-o", str(out)], input=r'''
+#include <assert.h>
+#include "MetalDisplayLink30.h"
+int main(void) {
+    for (unsigned hz=30;hz<=120;hz*=2) {
+        G3Link30Phase phase={0};
+        unsigned shown=0, ticks=0, gap=hz/30;
+        for (unsigned i=0;i<hz*60;i++) {
+            const double t=1+(double)i/hz+(i%7)*.0001;
+            if (g3Link30Due(phase,t)) {
+                assert(!shown || i-ticks>=gap);
+                assert(g3Link30Pending(phase,i+1));
+                g3Link30Admit(&phase,i+1,t);
+                assert(!g3Link30Pending(phase,i+1));
+                ticks=i; ++shown;
+            }
+        }
+        assert(shown==1800);
+        assert(!g3Link30Due(phase,NAN));
+        assert(!g3Link30Due(phase,phase.lastTarget));
+        g3Link30Invalidate(&phase);
+        assert(!g3Link30Pending(phase,0));
+        assert(g3Link30Pending(phase,phase.picture));
+        assert(g3Link30Due(phase,phase.lastTarget+9));
+        g3Link30Admit(&phase,phase.picture,phase.lastTarget+9);
+        assert(!g3Link30Pending(phase,phase.picture));
+        assert(!g3Link30Due(phase,phase.lastTarget+0.01));
+    }
+    G3Link30Targets w={0};
+    assert(!g3Link30TargetNote(&w,NAN) && !g3Link30TargetNote(&w,0));
+    for(unsigned i=0;i<120;i++) {
+        double t=1+i/60.;
+        assert(g3Link30TargetNote(&w,t)==(i==119));
+        assert(!g3Link30TargetNote(&w,t));
+    }
+    assert(w.count==120 && w.maxGap<.017);
+    return 0;
+}
+''', text=True, check=True)
+            subprocess.run([out], check=True)
+
     def test_actual_launcher_and_drawable_wiring(self):
         app=(IOS/"App.m").read_text()
         screen=(IOS/"Screen.m").read_text()
@@ -37,6 +82,18 @@ int main(void) {
         self.assertIn("_art.drawableSize=CGSizeMake(_playOutputWidth,g3PrePlayOutputHeight(_playOutputWidth))",app)
         self.assertIn("_art.autoResizeDrawable = !_screen.showVideo || !_playOutputWidth",app)
         draw=screen.split("- (void)drawInMTKView:",1)[1]
-        self.assertLess(draw.index("g3PrePlayPresentDelay"),draw.index("view.currentDrawable"))
+        self.assertLess(draw.index("if (_host30) return"),draw.index("view.currentDrawable"))
+        driver=(IOS/"MetalDisplayLink30.inc").read_text()
+        self.assertIn("CAFrameRateRangeMake(30,30,30)",screen)
+        self.assertIn("target:update.targetPresentationTimestamp",screen)
+        self.assertIn("drawable:update.drawable",screen)
+        self.assertLess(screen.index("- (void)startFallback {"),screen.index("displayLinkWithTarget:self selector:@selector(fallbackTick:)"))
+        fallback=screen.split("- (void)startFallback {",1)[1].split("}",1)[0]
+        self.assertLess(fallback.index("[self invalidate]"),fallback.index("displayLinkWithTarget"))
+        self.assertIn("if (_host30InFlight>=G3Link30MaxInFlight) return",driver)
+        self.assertIn("g3Link30Pending(_host30Phase,picture)",driver)
+        self.assertIn("g3Link30Invalidate(&_host30Phase)",driver)
+        self.assertIn("present-driver-targets",driver)
+        self.assertNotIn("g3PrePlayPresentDelay",draw)
         self.assertIn("scene.generation",draw)
         self.assertIn(".width=1280,.height=720",screen)

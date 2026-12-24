@@ -13,6 +13,7 @@ typedef struct {
 } G3ScreenPacing;
 #endif
 #include "PrePlayGraphics.h"
+#include "MetalDisplayLink30.h"
 #include "DualColorLayout.h"
 #include "EopReceipt.h"
 #include "FirstBattleReplay.h"
@@ -157,6 +158,69 @@ typedef struct {
 #include "EopSnapshots.inc"
 #include "EopLookahead.h"
 #endif
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+@class G3MetalDisplay30;
+@interface G3Screen (MetalDisplay30Adapter)
+- (void)host30Tick:(G3MetalDisplay30 *)driver drawable:(id<CAMetalDrawable>)drawable target:(CFTimeInterval)target;
+- (void)host30Watch:(G3MetalDisplay30 *)driver;
+- (BOOL)submitViewDrawable:(id<CAMetalDrawable>)drawable explicitSource:(id<MTLTexture>)source
+                    retire:(void (^)(void))retire;
+@end
+
+// Only UIKit's main run loop consumes this layer. The link retains only a
+// weak screen/view, and exactly one owner of drawables can exist at once.
+@interface G3MetalDisplay30 : NSObject<CAMetalDisplayLinkDelegate>
+@property(nonatomic,weak) G3Screen *screen;
+@property(nonatomic,weak) MTKView *view;
+@property(nonatomic,weak) CAMetalLayer *layer;
+@property(nonatomic,strong) CAMetalDisplayLink *metal;
+@property(nonatomic,strong) CADisplayLink *fallback;
+@property(nonatomic) uint64_t generation,lastUsable;
+@property(nonatomic) BOOL watchdog;
+@property(nonatomic) G3Link30Targets targets;
+- (void)invalidate;
+- (BOOL)startMetal;
+- (void)startFallback;
+@end
+
+@implementation G3MetalDisplay30
+- (void)invalidate {
+    [_metal invalidate]; _metal=nil;
+    [_fallback invalidate]; _fallback=nil;
+}
+- (BOOL)startMetal {
+    @try {
+        _metal=[[CAMetalDisplayLink alloc] initWithMetalLayer:_layer];
+        if (!_metal) return NO;
+        _metal.delegate=self;
+        _metal.preferredFrameLatency=1;
+        _metal.preferredFrameRateRange=CAFrameRateRangeMake(30,30,30);
+        [_metal addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        return YES;
+    } @catch (__unused NSException *error) {
+        [self invalidate];
+        return NO;
+    }
+}
+- (void)startFallback {
+    // Never acquire a UIKit drawable while a Metal display link owns the
+    // layer: simply pausing the CAMetalDisplayLink does not surrender it.
+    [self invalidate];
+    _fallback=[CADisplayLink displayLinkWithTarget:self selector:@selector(fallbackTick:)];
+    _fallback.preferredFrameRateRange=CAFrameRateRangeMake(60,60,60);
+    [_fallback addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+- (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update {
+    if (link==_metal) [_screen host30Tick:self drawable:update.drawable target:update.targetPresentationTimestamp];
+}
+- (void)fallbackTick:(CADisplayLink *)link {
+    // The same timestamp phase is used in fallback; there is no wall timer
+    // or MTKView setNeedsDisplay hop scheduling a competing present clock.
+    if (link==_fallback) [_screen host30Tick:self drawable:nil target:link.targetTimestamp];
+}
+@end
+#endif
+
 @implementation G3Screen {
     BOOL _macWriterExperiment, _forceWriterDrain, _confirmedManualWriterDrain;
 #if G3_TRACK_GUEST_EOP
@@ -263,8 +327,9 @@ typedef struct {
     uint64_t _drawableRetryGeneration, _drawableWarningGeneration;
     unsigned _drawableRetries;
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
-    uint64_t _lastDrawablePresentation, _drawableCapGeneration;
-    BOOL _drawableCapScheduled;
+    G3MetalDisplay30 *_host30;
+    G3Link30Phase _host30Phase;
+    unsigned _host30InFlight;
 #endif
 #endif
     // Presentation callbacks may arrive on different threads.
@@ -279,6 +344,13 @@ typedef struct {
 #endif
 
 - (void)dealloc {
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    G3MetalDisplay30 *driver=_host30;
+    if (driver) {
+        if (NSThread.isMainThread) [driver invalidate];
+        else dispatch_async(dispatch_get_main_queue(),^{ [driver invalidate]; });
+    }
+#endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     if (_pacingTimer) dispatch_source_cancel(_pacingTimer);
     free(atomic_load_explicit(&_pacing,memory_order_relaxed));
@@ -2425,15 +2497,15 @@ static int dmaGuest(void *context,G3Dma transfer) {
     completion:(void (^)(NSError *))completion error:(NSError **)error {
     if (_displayRing && self.showVideo) {
         @synchronized(_displayRing) {
-            return [self renderSource:_displayRing.current target:target drawable:drawable completion:completion error:error];
+            return [self renderSource:_displayRing.current target:target drawable:drawable completion:completion retire:nil error:error];
         }
     }
     id<MTLTexture> source = self.showVideo ? _video : _texture;
-    return [self renderSource:source target:target drawable:drawable completion:completion error:error];
+    return [self renderSource:source target:target drawable:drawable completion:completion retire:nil error:error];
 }
 
 - (BOOL)renderSource:(id<MTLTexture>)source target:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
-    completion:(void (^)(NSError *))completion error:(NSError **)error {
+    completion:(void (^)(NSError *))completion retire:(void (^)(void))retire error:(NSError **)error {
     if (!_pipeline || !source || !target.width || !target.height) return NO;
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     // The render: caller holds the ring monitor while selecting and encoding.
@@ -2493,6 +2565,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         (void)inFlight;
+        if (retire) retire(); // even if a scene transition suppresses the app completion below
 #if G3_NX_AGGREGATES
         if (gamePresent && !feedback.error && feedback.GPUStartTime>0)
             g3NxPresentGPU(feedback.GPUEndTime-feedback.GPUStartTime);
@@ -2555,9 +2628,14 @@ static int dmaGuest(void *context,G3Dma transfer) {
             [drawable present];
         }
     });
-    // Scene inactive: drop this UIKit drawable without waiting or signaling.
+    // Scene inactive: drop this drawable without waiting or signaling.
+    if (!committed && retire) retire();
     return committed || drawable!=nil;
 }
+
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+#include "MetalDisplayLink30.inc"
+#endif
 
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
@@ -2567,7 +2645,11 @@ static int dmaGuest(void *context,G3Dma transfer) {
     if(_hudDisplayFPS.enabled) g3DisplayFPSReset(&_hudDisplayFPS,true);
     os_unfair_lock_unlock(&_hudDisplayLock);
 #endif
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    [self requestMobilePresentation:view retained:YES];
+#else
     requestDraw(view);
+#endif
 }
 
 - (void)drawInMTKView:(MTKView *)view {
@@ -2577,28 +2659,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     if (view.drawableSize.height < 1 || view.drawableSize.width < 1) return;
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
-    BOOL capped=self.showVideo && g3PrePlayCap(self.mobilePresentationFPSCap);
-    if(capped && _drawableCapGeneration!=scene.generation) {
-        _drawableCapGeneration=scene.generation;
-        _lastDrawablePresentation=0;
-        _drawableCapScheduled=NO;
-    }
-    uint64_t now=capped ? g3NxNow() : 0;
-    uint64_t delay=capped ? g3PrePlayPresentDelay(_lastDrawablePresentation,now,self.mobilePresentationFPSCap) : 0;
-    if(delay) {
-        if(_pacing && _displayRing) [self pacingEvent:G3PaceCap scene:scene.generation];
-        if(!_drawableCapScheduled) {
-            _drawableCapScheduled=YES;
-            __weak MTKView *weakView=view;
-            __weak G3Screen *weakScreen=self;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)delay),dispatch_get_main_queue(), ^{
-                G3Screen *screen=weakScreen;
-                if(!screen || screen->_drawableCapGeneration!=scene.generation) return;
-                screen->_drawableCapScheduled=NO;
-                G3MobileState current=g3_mobile_state();
-                if(current.active && current.generation==scene.generation && screen.showVideo) requestDraw(weakView);
-            });
-        }
+    if (_host30) return; // its display link exclusively owns this layer
+    if ([self wantsHost30:view scene:scene]) {
+        [self requestMobilePresentation:view retained:NO];
         return;
     }
 #endif
@@ -2634,10 +2697,12 @@ static int dmaGuest(void *context,G3Dma transfer) {
     }
 #if TARGET_OS_IOS
     _drawableRetries=0;
-#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
-    if(capped) _lastDrawablePresentation=now;
 #endif
-#endif
+    [self submitViewDrawable:drawable explicitSource:nil retire:nil];
+}
+
+- (BOOL)submitViewDrawable:(id<CAMetalDrawable>)drawable explicitSource:(id<MTLTexture>)source
+                    retire:(void (^)(void))retire {
     void (^done)(BOOL) = self.presented;
     self.presented = nil;
     void (^finish)(NSError *) = ^(NSError *error) {
@@ -2652,8 +2717,13 @@ static int dmaGuest(void *context,G3Dma transfer) {
         if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(!error); });
     };
     NSError *error = nil;
-    if (![self render:drawable.texture drawable:drawable completion:finish error:&error]) {
+    const BOOL submitted=source ?
+        [self renderSource:source target:drawable.texture drawable:drawable completion:finish retire:retire error:&error] :
+        [self render:drawable.texture drawable:drawable completion:finish error:&error];
+    if (!submitted) {
+        if (retire) retire(); // failure before a queue feedback handler owns the slot
         finish(error ?: [NSError errorWithDomain:@"GOW3.Metal4" code:1 userInfo:nil]);
     }
+    return submitted;
 }
 @end

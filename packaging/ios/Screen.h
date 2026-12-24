@@ -29,6 +29,10 @@
 - (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress;
 @property(nonatomic) BOOL mobilePlayUsesSharedCore;
 @property(nonatomic) unsigned mobilePresentationFPSCap;
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+- (void)requestMobilePresentation:(MTKView *)view retained:(BOOL)retained;
+- (void)stopMobileCappedPresentation;
+#endif
 #endif
 @property(nonatomic) BOOL showVideo;
 // Use the same serial writer/copy queue and three-slot UI consumer ring.

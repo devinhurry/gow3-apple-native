@@ -342,6 +342,13 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     [_fpsHUD setVisible:visible];
 }
 #endif
+- (void)requestGamePresentation:(BOOL)retained {
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    if (_screen) { [_screen requestMobilePresentation:_art retained:retained]; return; }
+#endif
+    (void)retained;
+    [_art setNeedsDisplay];
+}
 - (void)setSceneActive:(BOOL)active {
 #ifdef GOW3_IOS_PLAY
     [_pad reset];
@@ -349,9 +356,12 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     [self syncFPSHUD];
 #endif
     UIApplication.sharedApplication.idleTimerDisabled=active && _screen.showVideo;
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    if (!active) [_screen stopMobileCappedPresentation];
+#endif
     if (active) {
         [_issues pump];
-        [_art setNeedsDisplay]; // Resume even if no new frame callback has arrived yet.
+        [self requestGamePresentation:YES]; // Resume even if no new frame callback has arrived yet.
         if (!self.presentedViewController) [self check];
     }
 }
@@ -425,7 +435,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #endif
     _art.accessibilityLabel = _screen.showVideo ? @"游戏视频缓冲区" : @"从游戏镜像读取的封面";
     [_switchView setTitle:_screen.showVideo ? @"查看游戏封面" : @"查看 Metal 4 输出" forState:UIControlStateNormal];
-    [_art setNeedsDisplay];
+    [self requestGamePresentation:YES];
 }
 
 - (void)pick {
@@ -832,7 +842,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
             if (!view->_manualView && !view->_screen.showVideo) [view switchOutput];
             view->_info.text = @"已收到游戏绘制的启动画面。";
         }
-        if (view->_screen.showVideo && g3_mobile_state().active) [view->_art setNeedsDisplay];
+        if (view->_screen.showVideo && g3_mobile_state().active) [view requestGamePresentation:NO];
     };
     dispatch_async(dispatch_get_main_queue(), ^{
         NSString *edition = preview ? @"片头测试" : [assets[@"part"] boolValue] ? @"开场版" :
