@@ -3,7 +3,14 @@
 #import "Screen.h"
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
 #include "DisplayFPS.h"
+#include "PacingObservation.h"
 #include <os/lock.h>
+typedef struct {
+    os_unfair_lock guard;
+    G3PaceObservation samples;
+    uint64_t windowStart;
+    _Atomic(uint64_t) writeSerial, slotWriter[16];
+} G3ScreenPacing;
 #endif
 #include "PrePlayGraphics.h"
 #include "DualColorLayout.h"
@@ -249,6 +256,8 @@ typedef struct {
     G3DisplayFPS _hudDisplayFPS;
     _Atomic(bool) _hudPresentEnabled;
     os_unfair_lock _hudDisplayLock;
+    // Allocate only when G3_METAL_STATS is enabled.
+    G3ScreenPacing *_pacing;
 #endif
     uint64_t _drawableRetryGeneration, _drawableWarningGeneration;
     unsigned _drawableRetries;
@@ -269,6 +278,9 @@ typedef struct {
 #endif
 
 - (void)dealloc {
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+    free(_pacing);
+#endif
     [_pipelineCache cancelSpeculation];
 #ifdef GOW3_IOS_PLAY
     g3LiveDestroy(_liveShaders);
@@ -311,6 +323,41 @@ typedef struct {
     g3DisplayFPSRecord(&_hudDisplayFPS,ticket,time);
     os_unfair_lock_unlock(&_hudDisplayLock);
 }
+- (void)pacingEvent:(G3PaceEvent)event scene:(uint64_t)scene {
+    os_unfair_lock_lock(&_pacing->guard);
+    g3PaceObserveEvent(&_pacing->samples,event,scene);
+    os_unfair_lock_unlock(&_pacing->guard);
+}
+- (void)pacingResetSlots:(unsigned)first count:(unsigned)count {
+    for (unsigned i=first;i<first+count;++i)
+        atomic_store_explicit(&_pacing->slotWriter[i],0,memory_order_release);
+}
+- (BOOL)pacingCopy:(uint64_t)picture scene:(uint64_t)scene source:(uint64_t)source
+            summary:(G3PaceWindowStats *)summary span:(double *)span {
+    os_unfair_lock_lock(&_pacing->guard);
+    BOOL report=NO;
+    if (g3PaceScene(&_pacing->samples,scene)) {
+        // Use the existing monotonic clock only at the report boundaries.
+        if (!_pacing->samples.window.copies) _pacing->windowStart=g3NxNow();
+        report=g3PaceCopy(&_pacing->samples,scene,picture,source,summary);
+        if (report) *span=(g3NxNow()-_pacing->windowStart)/1e6;
+    }
+    os_unfair_lock_unlock(&_pacing->guard);
+    return report;
+}
+static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,double span) {
+    const double rate=w.confirmed>1 && w.last>w.first ? (w.confirmed-1)/(w.last-w.first) : -1;
+    g3_mobile_log("present-pacing scene=%llu picture=%llu copy_span_ms=%.1f copied=%llu attributed_copies=%llu new_copied_sources=%llu "
+                  "cap_deferrals=%llu opportunities=%llu nil_drawable=%llu submitted=%llu callbacks=%llu presented=%llu "
+                  "rate=%.1f invalid_time=%llu duplicate_time=%llu new_source=%llu repeat_source=%llu unknown_source=%llu",
+                  scene,picture,span,w.copies,w.attributedCopies,w.generated,w.cap,w.offered,w.unavailable,w.submits,w.callbacks,
+                  w.confirmed,rate,w.zeroTime,w.duplicateTime,w.newSource,w.repeatSource,w.unknownSource);
+}
+- (void)pacingPresented:(double)shown picture:(uint64_t)picture scene:(uint64_t)scene {
+    os_unfair_lock_lock(&_pacing->guard);
+    g3PacePresented(&_pacing->samples,scene,picture,shown);
+    os_unfair_lock_unlock(&_pacing->guard);
+}
 - (G3HUDFrame)HUDFrame {
     double now=CACurrentMediaTime();
     os_unfair_lock_lock(&_hudDisplayLock);
@@ -339,6 +386,9 @@ typedef struct {
         _video = nil;
         atomic_store(&_initializedVideoColor,0);
         [_displayRing resize:nil device:_device];
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+        if (_pacing && _displayRing) [self pacingResetSlots:0 count:16];
+#endif
         for (unsigned i=0; i<16; i++) _targets[i] = nil;
         return YES;
     }
@@ -389,6 +439,9 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
     atomic_fetch_and(&screen->_renderedSlots,~replaced);
     atomic_fetch_and(&screen->_texturedSlots,~replaced);
     atomic_fetch_and(&screen->_initializedVideoColor,~replaced);
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+    if (screen->_pacing && screen->_displayRing) [screen pacingResetSlots:first count:count];
+#endif
     for (unsigned i=0; i<count; i++) screen->_targets[first+i] = pending[i];
     return 1;
 }
@@ -596,6 +649,9 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 }
 
 - (G3FlipResult)scanout:(int)index deadline:(uint64_t)deadline error:(NSError **)error {
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+    const uint64_t pacingScene=_pacing && _displayRing ? g3_mobile_state().generation : 0;
+#endif
     id<MTLTexture> target = index >= 0 ? _targets[index] : nil;
 #if defined(G3_HOST_EOP_PROBE)
     id<MTLTexture> auditLive=(_auditScanoutLive && _readingEop &&
@@ -701,6 +757,11 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         [clear endEncoding];
     }
     [commands endCommandBuffer];
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+    const BOOL trackSource=pacingScene && source && index>=0 && index<16;
+    const uint64_t sourceBefore=trackSource ?
+        atomic_load_explicit(&_pacing->slotWriter[index],memory_order_acquire) : 0;
+#endif
 #if defined(G3_HOST_EOP_PROBE)
     if (auditSet) {
         if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,
@@ -708,6 +769,10 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     } else
 #endif
     if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,(id)exponent ?: output] error:error]) return G3_FLIP_FAILED;
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+    const uint64_t sourceAfter=trackSource ?
+        atomic_load_explicit(&_pacing->slotWriter[index],memory_order_acquire) : 0;
+#endif
 #if defined(G3_HOST_EOP_PROBE)
     if (auditSet) {
         BOOL equal=!memcmp(auditBytes[0].contents,auditBytes[1].contents,auditBytes[0].length);
@@ -725,7 +790,23 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         struct timespec rest={(time_t)(ns/1000000000u),(long)(ns%1000000000u)};
         if (!nanosleep(&rest,NULL)) break;
     }
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+    uint64_t upcoming=0;
+    BOOL pacingReport=NO;
+    G3PaceWindowStats pacingWindow;
+    double pacingSpan=0;
+    if (pacingScene) {
+        // This serial producer is the only caller of publishOn:. The exact
+        // picture is not visible until that call below.
+        @synchronized(_displayRing) { upcoming=_displayRing->picture+1; }
+        pacingReport=[self pacingCopy:upcoming scene:pacingScene source:g3PaceStableSource(sourceBefore,sourceAfter)
+                               summary:&pacingWindow span:&pacingSpan];
+    }
+#endif
     if (_displayRing) [_displayRing publishOn:_queue];
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+    if (pacingReport) g3PacingReport(pacingScene,upcoming,pacingWindow,pacingSpan);
+#endif
     [_replay profileFrame];
     void (^callback)(BOOL) = self.frameAvailable;
     BOOL textured = index>=0 && (_texturedSlots & (1u<<index));
@@ -1692,7 +1773,19 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
     @autoreleasepool {
         G3Screen *screen = (__bridge G3Screen *)context;
         NSError *error = nil;
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+        const BOOL traceWriter=screen->_pacing && screen->_displayRing && slot<16;
+        // Zero marks a writer whose CPU-side encoding/ordered submission has
+        // not completed. A same-queue copy crossing one cannot be attributed.
+        if (traceWriter) atomic_store_explicit(&screen->_pacing->slotWriter[slot],0,memory_order_release);
+#endif
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+        if (traceWriter && ok) {
+            const uint64_t writer=atomic_fetch_add_explicit(&screen->_pacing->writeSerial,1,memory_order_relaxed)+1;
+            atomic_store_explicit(&screen->_pacing->slotWriter[slot],writer,memory_order_release);
+        }
+#endif
         if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,1);
         if (!ok) {
             if (screen->_ps4ComputeEncoder) [screen finishPS4Compute];
@@ -2061,6 +2154,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _ps4ComputePair=g3RenderFlag("G3_PS4_COMPUTE_PAIR");
     if (_ps4ComputePair) puts("G3 PS4 compute pair enabled=1");
     _traceFetch=options.profile;
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+    if (_traceFetch && !_pacing) _pacing=calloc(1,sizeof(*_pacing));
+#endif
     _useUniformSnapshots=options.uniformSnapshots;
     const char *uniformSource=options.uniformRequested ? "request" : "device-budget";
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
@@ -2270,6 +2366,11 @@ static int dmaGuest(void *context,G3Dma transfer) {
 - (BOOL)renderSource:(id<MTLTexture>)source target:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
     completion:(void (^)(NSError *))completion error:(NSError **)error {
     if (!_pipeline || !source || !target.width || !target.height) return NO;
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+    // The render: caller holds the ring monitor while selecting and encoding.
+    // Keep this exact ring generation with its drawable even if newer copies publish.
+    const uint64_t pacingPicture=_pacing && drawable && self.showVideo && _displayRing ? _displayRing->picture : 0;
+#endif
     float aspect = ((float)target.width / target.height) * (float)source.height / source.width;
     float crop[] = {fminf(1,aspect), fminf(1,1/aspect)};
     id<MTLBuffer> uv = [_device newBufferWithBytes:crop length:sizeof(crop) options:MTLResourceStorageModeShared];
@@ -2364,6 +2465,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
             const G3DisplayTicket hud=atomic_load_explicit(&_hudPresentEnabled,memory_order_relaxed) && self.showVideo ?
                 [self issueHUDPresentTicket] : (G3DisplayTicket){0};
             const BOOL hudTracking=hud.number!=0;
+            if (pacingPicture) [self pacingEvent:G3PaceSubmit scene:generation];
 #else
             const BOOL hudTracking=NO;
 #endif
@@ -2375,6 +2477,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
                     if(hudTracking) [weakSelf recordHUDPresent:shown.presentedTime ticket:hud];
+                    if(pacingPicture) [weakSelf pacingPresented:shown.presentedTime picture:pacingPicture scene:generation];
 #endif
                     if (report) [weakSelf recordPresentedTime:shown.presentedTime];
                 }];
@@ -2413,6 +2516,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
     uint64_t now=capped ? g3NxNow() : 0;
     uint64_t delay=capped ? g3PrePlayPresentDelay(_lastDrawablePresentation,now,self.mobilePresentationFPSCap) : 0;
     if(delay) {
+        if(_pacing && _displayRing) [self pacingEvent:G3PaceCap scene:scene.generation];
         if(!_drawableCapScheduled) {
             _drawableCapScheduled=YES;
             __weak MTKView *weakView=view;
@@ -2428,8 +2532,15 @@ static int dmaGuest(void *context,G3Dma transfer) {
         return;
     }
 #endif
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+    const BOOL pacingDrawable=_pacing && self.showVideo && _displayRing;
+    if(pacingDrawable) [self pacingEvent:G3PaceOpportunity scene:scene.generation];
+#endif
     id<CAMetalDrawable> drawable = view.currentDrawable;
     if (!drawable) {
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+        if(pacingDrawable) [self pacingEvent:G3PaceNoDrawable scene:scene.generation];
+#endif
 #if TARGET_OS_IOS
         if (_drawableRetryGeneration!=scene.generation) _drawableRetries=0;
         _drawableRetryGeneration=scene.generation;

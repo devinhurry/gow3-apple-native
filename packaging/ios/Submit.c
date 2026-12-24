@@ -836,6 +836,9 @@ static void process(void *opaque) {
     int retiredOK=0;
 #endif
     if (!atomic_load(&failed) && !gow3_ios_stopping()) {
+#if TARGET_OS_IOS
+        const uint64_t wallStart=profile ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+#endif
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
         uint64_t started=provenance ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
         uint64_t start=(profile || provenance) ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
@@ -891,10 +894,16 @@ static void process(void *opaque) {
         if (profile) {
             static unsigned jobs;
             static uint64_t cpu;
+#if TARGET_OS_IOS
+            static uint64_t wall;
+            wall+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-wallStart;
+#endif
             cpu+=cpuElapsed;
             if (++jobs%60==0) {
 #if TARGET_OS_IOS
-                g3_mobile_log("GNM worker CPU %.2f ms/job over last 60 submissions",cpu/6e7);
+                g3_mobile_log("GNM worker CPU %.2f ms/job over last 60 submissions; worker wall %.2f ms/job",
+                              cpu/6e7,wall/6e7);
+                wall=0;
 #else
                 printf("GNM worker CPU %.2f ms/job over last 60 submissions\n",cpu/6e7);
 #endif
