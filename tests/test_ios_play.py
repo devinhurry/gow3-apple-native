@@ -122,6 +122,7 @@ class PlayBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             ipa = self.package(root, suffix="perf")
+            (root / "profile").write_bytes(b"fixture")
             with zipfile.ZipFile(ipa) as z:
                 self.assertEqual(inspect_play_ipa(z, bundle_suffix="perf")["CFBundleIdentifier"], test_id)
                 with self.assertRaisesRegex(ValueError, "Expected bundle ID org.gow3apple.ios"):
