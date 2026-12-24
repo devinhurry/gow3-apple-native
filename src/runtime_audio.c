@@ -16,6 +16,9 @@
 #ifdef GOW3_IOS
 #include "packaging/ios/Audio.h"
 #include "packaging/ios/AudioPacePolicy.h"
+#if TARGET_OS_IOS
+#include "packaging/ios/MobileLog.h"
+#endif
 typedef G3Audio OutputStream;
 #define stream_queued g3_audio_queued
 #define stream_write g3_audio_write
@@ -250,9 +253,16 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
                 if (queued==0) ++p->stat_starved;
             }
             if (now-p->stat_start_ns>=5000000000u) {
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+                /* Host-owned numeric diagnostics; never accept guest stdout as an audio record. */
+                g3_mobile_log("audio-guest-stats port=%d buffers=%u expected=%u maxGapMs=%.2f minQueuedBytes=%d starved=%u",
+                              (int)(p-ports),p->stat_buffers,(unsigned)(5u*48000u/(unsigned)p->frames),p->stat_max_gap_ns/1e6,
+                              p->stream ? p->stat_min_queued : -1,p->stat_starved);
+#else
                 printf("Audio stats port %d: %u buffers/5s (expected %u), max gap %.2f ms, min queued %d bytes, starved %u\n",
                        (int)(p-ports),p->stat_buffers,(unsigned)(5u*48000u/(unsigned)p->frames),p->stat_max_gap_ns/1e6,
                        p->stat_min_queued,p->stat_starved);
+#endif
                 p->stat_start_ns=now; p->stat_max_gap_ns=0; p->stat_starved=0; p->stat_buffers=0; p->stat_min_queued=1<<30;
             }
         }
