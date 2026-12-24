@@ -184,7 +184,18 @@ static int32_t readState(int32_t handle, PadData *out) {
         BUTTON(rightThumbstickButton,BTN_R3);
 #undef BUTTON
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
-        static atomic_bool playing;
+        static atomic_bool playing, moving;
+        // Inspect hardware before virtual axes can mask it. Leave guest values
+        // and the existing button-takeover notification untouched.
+        bool physicalMotion=pad && (fabsf(pad.leftThumbstick.xAxis.value)>.2f ||
+            fabsf(pad.leftThumbstick.yAxis.value)>.2f ||
+            fabsf(pad.rightThumbstick.xAxis.value)>.2f ||
+            fabsf(pad.rightThumbstick.yAxis.value)>.2f);
+        if (!atomic_exchange(&moving,physicalMotion) && physicalMotion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [NSNotificationCenter.defaultCenter postNotificationName:@"G3PhysicalStickActive" object:nil];
+            });
+        }
         bool active = pad && (out->buttons & ~(uint32_t)input);
         if (!atomic_exchange(&playing,active) && active) {
             dispatch_async(dispatch_get_main_queue(), ^{

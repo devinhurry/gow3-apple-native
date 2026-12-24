@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "TouchPad.h"
+#include "TouchStick.h"
 #import <GameController/GameController.h>
 #include "../../src/runtime_pad_types.h"
 extern void g3_set_pad(uint32_t, uint8_t, uint8_t, uint8_t, uint8_t);
@@ -17,6 +18,11 @@ typedef struct {
     NSMutableSet<UITouch *> *contacts;
     __weak UITouch *sticks[2];
     CGPoint axes[2];
+    G3StickPoint anchors[2];
+    CGFloat landscapeScale;
+    BOOL landscape;
+    CGRect layoutFrame;
+    UIInterfaceOrientation layoutOrientation;
     uint32_t pressed;
     BOOL compact;
 }
@@ -29,6 +35,7 @@ typedef struct {
         contacts=[NSMutableSet set];
         NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
         [center addObserver:self selector:@selector(controllerChanged:) name:@"G3PhysicalPadActive" object:nil];
+        [center addObserver:self selector:@selector(physicalStickActive:) name:@"G3PhysicalStickActive" object:nil];
         [center addObserver:self selector:@selector(controllerChanged:) name:GCControllerDidDisconnectNotification object:nil];
         [self reset];
     }
@@ -39,6 +46,18 @@ typedef struct {
     // A keyboard or Simulator can advertise a controller with no gamepad in use.
     compact=[notice.name isEqualToString:@"G3PhysicalPadActive"];
     [self reset];
+}
+
+- (void)physicalStickActive:(NSNotification *)notice {
+    if (landscape) {
+        compact=YES;
+        [self reset];
+    }
+}
+
+- (void)setHidden:(BOOL)hidden {
+    if (landscape && hidden && !self.hidden) [self reset];
+    [super setHidden:hidden];
 }
 
 - (void)reset {
@@ -79,11 +98,17 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    [self reset];
+    UIInterfaceOrientation orientation=self.window.windowScene.effectiveGeometry.interfaceOrientation;
+    BOOL geometryChanged=!CGRectEqualToRect(layoutFrame,self.frame) || layoutOrientation!=orientation;
+    layoutOrientation=orientation;
+    layoutFrame=self.frame;
     CGFloat w=self.bounds.size.width, h=self.bounds.size.height;
     BOOL portrait=h>w;
+    landscape=!portrait;
+    if (portrait || geometryChanged) [self reset];
     CGFloat area=portrait ? MIN(h*0.52,350) : h;
     CGFloat s=padScale(w,h,portrait);
+    landscapeScale=s;
     CGFloat top=h-area+28*s, row=h-92*s, side=32*s;
     CGFloat x=w-97*s, y=row-8*s, gap=53*s;
     CGFloat left=88*s;
@@ -110,6 +135,17 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
 #undef KEY
 }
 
+- (uint32_t)buttonAt:(CGPoint)p {
+    CGFloat best=CGFLOAT_MAX;
+    uint32_t bit=0;
+    for (unsigned i=2;i<count;++i) {
+        Key k=keys[i];
+        CGFloat d=hypot(p.x-k.center.x,p.y-k.center.y);
+        if (d<=k.radius+7 && d<best) { best=d; bit=k.button; }
+    }
+    return bit;
+}
+
 - (void)updatePad {
     if (count<2) return;
     uint8_t values[4]={128,128,128,128};
@@ -118,6 +154,14 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         axes[i]=CGPointZero;
         if (!sticks[i]) continue;
         CGPoint p=[sticks[i] locationInView:self];
+        if (landscape) {
+            G3StickPoint out=g3_touch_stick(&anchors[i],(G3StickPoint){p.x,p.y},
+                                           (i ? 60.0 : 61.6)*landscapeScale,i!=0);
+            axes[i]=CGPointMake(out.x,out.y);
+            values[i*2]=g3_touch_axis(out.x);
+            values[i*2+1]=g3_touch_axis(out.y);
+            continue;
+        }
         CGFloat x=p.x-keys[i].center.x, y=p.y-keys[i].center.y;
         CGFloat length=MAX(hypot(x,y),keys[i].radius*0.65);
         axes[i]=CGPointMake(x/length,y/length);
@@ -126,15 +170,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     }
     for (UITouch *touch in contacts) {
         if (touch==sticks[0] || touch==sticks[1]) continue;
-        CGPoint p=[touch locationInView:self];
-        CGFloat best=CGFLOAT_MAX;
-        uint32_t bit=0;
-        for (unsigned i=2;i<count;++i) {
-            Key k=keys[i];
-            CGFloat d=hypot(p.x-k.center.x,p.y-k.center.y);
-            if (d<=k.radius+7 && d<best) { best=d; bit=k.button; }
-        }
-        pressed|=bit;
+        pressed|=[self buttonAt:[touch locationInView:self]];
     }
     g3_set_pad(pressed,values[0],values[1],values[2],values[3]);
     [self setNeedsDisplay];
@@ -143,8 +179,19 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     compact=NO;
     for (UITouch *touch in touches) {
-        [contacts addObject:touch];
         CGPoint p=[touch locationInView:self];
+        if (landscape) {
+            if (!CGRectContainsPoint(self.bounds,p)) continue;
+            int lane=g3_touch_lane(p.x,self.bounds.size.width,[self buttonAt:p]!=0,
+                                  sticks[0]!=nil,sticks[1]!=nil);
+            if (lane==G3TouchButton) [contacts addObject:touch];
+            else if (lane==G3TouchLeft || lane==G3TouchRight) {
+                sticks[lane]=touch;
+                anchors[lane]=(G3StickPoint){p.x,p.y};
+            }
+            continue;
+        }
+        [contacts addObject:touch];
         for (unsigned i=0;i<2;i++) {
             Key k=keys[i];
             if (!sticks[i] && hypot(p.x-k.center.x,p.y-k.center.y)<=k.radius+5) {
@@ -167,7 +214,21 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
 
 - (void)drawRect:(CGRect)rect {
     if (compact) return;
-    for (unsigned i=0;i<count;i++) {
+    if (landscape && sticks[0]) {
+        const CGFloat r=61.6*landscapeScale;
+        CGPoint anchor=CGPointMake(anchors[0].x,anchors[0].y);
+        UIBezierPath *ring=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(anchor.x-r,anchor.y-r,2*r,2*r)];
+        [[UIColor colorWithWhite:.85 alpha:.17] setStroke];
+        ring.lineWidth=1;
+        [ring stroke];
+        CGFloat k=r*.28;
+        CGPoint knob=CGPointMake(anchor.x+axes[0].x*r*.55,anchor.y+axes[0].y*r*.55);
+        UIBezierPath *mark=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(knob.x-k,knob.y-k,2*k,2*k)];
+        [[UIColor colorWithWhite:1 alpha:.15] setStroke];
+        mark.lineWidth=1;
+        [mark stroke];
+    }
+    for (unsigned i=landscape ? 2 : 0;i<count;i++) {
         Key k=keys[i];
         CGPoint p=k.center;
         CGFloat r=k.radius;

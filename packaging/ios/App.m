@@ -111,6 +111,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 @interface G3Controller : UIViewController <UIDocumentPickerDelegate>
 - (void)setSceneActive:(BOOL)active;
 - (void)flushPipelineArchive;
+- (void)resetTouchControls;
 @end
 
 @implementation G3Controller {
@@ -352,6 +353,12 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         [_art setNeedsDisplay]; // Resume even if no new frame callback has arrived yet.
         if (!self.presentedViewController) [self check];
     }
+}
+
+- (void)resetTouchControls {
+#ifdef GOW3_IOS_PLAY
+    [_pad reset];
+#endif
 }
 
 - (void)flushPipelineArchive { [_screen flushPipelineArchive]; }
@@ -950,6 +957,10 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         }
     }
     [(G3Controller *)self.window.rootViewController setSceneActive:active];
+}
+- (void)windowScene:(UIWindowScene *)windowScene didUpdateEffectiveGeometry:(UIWindowSceneGeometry *)previous {
+    if (previous.interfaceOrientation!=windowScene.effectiveGeometry.interfaceOrientation)
+        [(G3Controller *)self.window.rootViewController resetTouchControls];
 }
 - (void)sceneWillResignActive:(UIScene *)scene { [self updateActive:NO]; }
 - (void)sceneDidEnterBackground:(UIScene *)scene {
