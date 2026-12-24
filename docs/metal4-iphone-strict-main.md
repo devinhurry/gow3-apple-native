@@ -76,3 +76,5 @@ iPhoneOS 的编译与链接验证包含相同的 `finishGeometry` 路径，不�
 - iPhone 的 `Documents/env.txt` 可设 `DM_NVN_ENC_THREAD=0` 做对照，设 `1` 恢复，每次改动后重启。受限解析器只接受 0/1；已有启动环境变量优先。与 `G3_EOP_TRACE`、`G3_EOP_SNAPSHOT`、`G3_STRICT_BARRIERS` 独立；默认不打开这些试验。此变更不删 GNM/VideoOut 等待，不改 EOP/标签、查询、DMA、读回或槽复用。
 - Mini 真 GPU：直接/Recorder × 不合批/合批四组，64 draws 与 2053 dispatches 每组每 replay，最后 1,058,640 字节逐字节比对一致。生产 Replay submit/retire 通过真实双 flight 顺序、完成通知、保活释放和无后续 submit；Timeline 六种路径通过真实 GPU 数据门和错误顺序验证。移动 env 入口已验证默认开、文件可关、无效值忽略、启动环境优先。
 - Mini 上完整 iPhoneOS arm64 链接通过（未签名、未安装），Play SHA-256 `0b9dbbf415acff2c0f5576efef06f979b444729fa179766d05d2d777a09dec0f`。Mac 完整可执行文件与 `main@60c7b15` 逐字节相同，SHA-256 `43268b1652e182a0a4ccfcb8e2d11a57df173176cf487b226233937508b87620`。没有 iPhone 真机 FPS。
+
+Mini 原生同一二进制 720p／2× 首战，关闭其他新试验及额外合批，串行粗测一次 OFF→ON。开场锚点均为 3101；后段各 720 个不同画面、720 次新绘制、0 个生成帧，两组错误列表为空。OFF→ON 为 55.175→55.658 个新绘制/秒，GNM CPU 11.927→10.976 ms/job，GPU 16.473→16.393 ms/输出，P99 新绘制间隔 26.531→26.110 ms；每输出 draw 数 1978.273→1989.782，历史参考输入精确及容差检查未通过。仅证明两种模式都打完整个固定窗口，不把 0.483 帧差说成稳定增益，更不是 iPhone 结果。Mini 本地原始证据：`/Volumes/Example/Builds/GOW3-CUSA01740/strict-recorder-20261224/rec-{0,1}/`。
