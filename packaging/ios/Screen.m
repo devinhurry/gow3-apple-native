@@ -355,6 +355,9 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     unsigned _renderImageProbeAttempts;
     id<MTLTexture> _targets[16];
     _Atomic(unsigned) _texturedSlots, _renderedSlots, _initializedVideoColor;
+#if G3_AIR_WIDE_FIRST_RECT
+    BOOL _airWideStrictLoad;
+#endif
     BOOL _commonColorLoad;
     MTLStorageMode _gpuTextureStorage;
 #ifdef GOW3_IOS_PLAY
@@ -1796,6 +1799,10 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
         pass.depthAttachment.storeAction = pass.stencilAttachment.storeAction = MTLStoreActionStore;
     }
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+#if G3_AIR_WIDE_FIRST_RECT
+    if (_airWideStrictLoad && (slot!=0 || target!=_targets[0] || second || z ||
+                              pass.colorAttachments[0].loadAction!=MTLLoadActionLoad)) return NO;
+#endif
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return NO;
     orderedRender(encoder);
@@ -2169,6 +2176,51 @@ static int dmaGuest(void *context,G3Dma transfer) {
         return 1;
     }
 }
+
+#if G3_AIR_WIDE_FIRST_RECT
+static uint32_t airWideSentinelWord(size_t i) {
+    return 0x81010101u | ((((uint32_t)i*0x9e3779b9u)>>8)&0x007efefeu);
+}
+static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
+    @autoreleasepool {
+        G3Screen *screen=(__bridge G3Screen *)context;
+        id<MTLTexture> target=screen->_targets[0];
+        if (slot || !draw || !target || target.width!=1560 || target.height!=720 ||
+            target.sampleCount!=1 || target.storageMode!=MTLStorageModeShared ||
+            target.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB || !screen->_commonColorLoad ||
+            atomic_load(&screen->_initializedVideoColor)&1) return 0;
+        const size_t count=1560*720;
+        NSMutableData *sentinel=[NSMutableData dataWithLength:count*4];
+        NSMutableData *readback=[NSMutableData dataWithLength:count*4];
+        if (!sentinel || !readback) return 0;
+        uint32_t *initial=sentinel.mutableBytes,*pixels=readback.mutableBytes;
+        for (size_t i=0;i<count;i++) initial[i]=airWideSentinelWord(i);
+        const MTLRegion region=MTLRegionMake2D(0,0,1560,720);
+        [target replaceRegion:region mipmapLevel:0 withBytes:initial bytesPerRow:6240];
+        if (![screen readTexture:target region:region bytes:pixels row:6240] ||
+            memcmp(initial,pixels,count*4)) return 0;
+        atomic_fetch_or(&screen->_initializedVideoColor,1);
+        screen->_airWideStrictLoad=YES;
+        NSError *error=nil;
+        BOOL queued=[screen drawGuest:draw slot:slot error:&error];
+        screen->_airWideStrictLoad=NO;
+        BOOL drained=[screen drain:&error];
+        if (!queued || !drained || ![screen readTexture:target region:region bytes:pixels row:6240]) return 0;
+        size_t zero=0,unchanged=0;
+        for (size_t i=0;i<count;i++) {
+            zero+=(pixels[i]==0);
+            unchanged+=(pixels[i]==initial[i]);
+        }
+        printf("AIR_WIDE_SENTINEL before=%zu after_zero=%zu unchanged=%zu other=%zu queued=1 drained=1 load=1 store=1\n",
+               count,zero,unchanged,count-zero-unchanged);
+        return zero==count && !unchanged;
+    }
+}
+- (G3Display)airWideOffscreenDisplay {
+    return (G3Display){.context=(__bridge void *)self,.width=1560,.height=720,
+        .resize=resizeOutput,.targets=registerTargets,.drawGuest=airWideDrawOnly};
+}
+#endif
 
 - (G3Display)display {
 #if G3_PAIRED_INTERNAL
