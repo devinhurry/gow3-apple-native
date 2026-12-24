@@ -14,7 +14,7 @@ from play_deps import shader_libraries
 
 from metal_guard import check_graphics
 from aot import HERE, build_objects
-from native import REPO, compiler, renderer_objects, renderer_sources, runtime
+from native import REPO, compiler, eop_probe_flags, renderer_objects, renderer_sources, runtime
 
 
 def prepare_shaders(work, touchnx, jobs, source, output, *, prebuilt=False):
@@ -59,7 +59,7 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
     link_map = binary.with_suffix(".map")
     sources = [*renderer_sources(), *([HERE / "App.m", HERE / "TouchPad.m"] if device else [REPO / "tests/ios_play.m"])]
     flags = ["-O2", "-DGOW3_IOS_PLAY=1", "-DG3_NATIVE_NX_TIMING=1", "-fobjc-arc", "-fblocks", "-I" + str(HERE),
-             "-I" + str(touchnx / "core/resources")]
+             "-I" + str(touchnx / "core/resources"), *eop_probe_flags(sdk)]
     if device and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1":
         flags.append("-DG3_IOS_FIRST_BATTLE=1")
     objects = renderer_objects(sdk, work/sdk/"play-renderer", flags, sources)

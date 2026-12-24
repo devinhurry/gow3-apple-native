@@ -146,6 +146,16 @@ The old `org.gow3pc.ios.play` app is a different iOS app: a new official build
 will not update it in place or automatically inherit its files, saves or
 settings. Keep the old app and back up its data before switching.
 
+## Optional GPU completion diagnostics
+
+Ordinary iPhone and Mac builds omit the EOP writer tracker and snapshot
+pool. GPU completion, label writes, interrupts, CPU readback and the
+interactive presentation ring remain active. To inspect writer ownership
+on a diagnostic build, set `G3_EOP_PROBE_BUILD=1` when running `part.py
+--play` and its host check. Only such a build reads `G3_EOP_TRACE=1` or
+`G3_EOP_SNAPSHOT=1` for this probe. Remove the build flag and rebuild
+before release. The Play default uses the shared asynchronous writer.
+
 ## Audit shaders before signing
 
 Follow [the offline CUSA01740 audit](SHADER_COVERAGE.md) with the original

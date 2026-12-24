@@ -1841,23 +1841,23 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     _commonColorLoad=g3RenderSwitch("G3_COMMON_COLOR_LOAD",colorDefault);
     fprintf(stderr,"G3 color load policy %s\n",_commonColorLoad ? "common" : "legacy");
-#if G3_TRACK_GUEST_EOP
 #if TARGET_OS_IOS
+    // Presentation owns its ring independently of optional EOP diagnostics.
+    if (self.mobilePlayUsesSharedCore || g3RenderFlag("G3_MAC_RING_EXPERIMENT")) self.orderedPresentationSink=YES;
+#if G3_TRACK_GUEST_EOP
     writerDefault=self.mobilePlayUsesSharedCore;
+#endif
 #elif defined(G3_HOST_EOP_PROBE)
     writerDefault=self.orderedPresentationSink;
-#endif
 #endif
     const int writer=g3SwitchValue(getenv("G3_MAC_WRITER_EXPERIMENT"));
     _macWriterExperiment=writer<0 ? writerDefault : writer!=0;
     _forceWriterDrain=writer==0;
     fprintf(stderr,"G3 registered writer manual mode=%s\n",_forceWriterDrain ? "sync" : "auto");
 #if G3_TRACK_GUEST_EOP
-    const BOOL commonDefault=writerDefault;
     _mobileDrainAudit=g3RenderFlag("G3_EOP_MOBILE_CONTROL");
-    // Keep ring/pacing orthogonal to the writer experiment.
-    if (commonDefault || g3RenderFlag("G3_MAC_RING_EXPERIMENT")) self.orderedPresentationSink=YES;
 #if defined(G3_HOST_EOP_PROBE)
+    if (g3RenderFlag("G3_MAC_RING_EXPERIMENT")) self.orderedPresentationSink=YES;
     if (g3RenderFlag("G3_HOST_SINGLE_SINK")) self.orderedPresentationSink=NO;
 #endif
     if (_macWriterExperiment || _mobileDrainAudit)

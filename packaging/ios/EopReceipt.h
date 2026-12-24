@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <TargetConditionals.h>
-#if TARGET_OS_IOS || defined(G3_HOST_EOP_PROBE)
+// Writer provenance and immutable scanout snapshots are diagnostic on
+// both targets. Ordered GPU completion and guest writes are unconditional.
+#if defined(G3_IOS_EOP_PROBE) || defined(G3_HOST_EOP_PROBE)
 #define G3_TRACK_GUEST_EOP 1
 #else
 #define G3_TRACK_GUEST_EOP 0

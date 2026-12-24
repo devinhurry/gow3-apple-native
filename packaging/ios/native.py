@@ -57,6 +57,13 @@ def compiler(sdk):
             "-isysroot", tool(sdk, "--show-sdk-path")]
 
 
+def eop_probe_flags(sdk):
+    """Compile the optional writer/snapshot probe into both halves of Play."""
+    if os.getenv("G3_EOP_PROBE_BUILD") != "1":
+        return []
+    return ["-DG3_IOS_EOP_PROBE=1" if sdk == "iphoneos" else "-DG3_HOST_EOP_PROBE=1"]
+
+
 def renderer_sources():
     # OS adapters (App/TouchPad or tests/ios_play) are appended by the caller.
     return [HERE / name for name in ("Volumes.m", "Screen.m", "MetalReplay.m",
@@ -87,7 +94,7 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None):
              *("-I" + str(path) for path in includes)]
     excluded = {"runtime_pad.c"}
     if playback:
-        flags += ["-DGOW3_IOS_PLAY=1", "-I" + str(playback / "include")]
+        flags += ["-DGOW3_IOS_PLAY=1", "-I" + str(playback / "include"), *eop_probe_flags(sdk)]
     else:
         excluded.add("runtime_videodec.c")
     sources = [s for s in sorted((REPO / "src").glob("runtime*.c")) if s.name not in excluded]
