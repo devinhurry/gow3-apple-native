@@ -608,6 +608,12 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         [clear endEncoding];
     }
     [commands endCommandBuffer];
+#if defined(G3_HOST_EOP_PROBE)
+    if (auditSet) {
+        if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,
+                    (id)exponent ?: output,auditSet,auditLive,target,auditBytes[0],auditBytes[1]] error:error]) return G3_FLIP_FAILED;
+    } else
+#endif
     if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,(id)exponent ?: output] error:error]) return G3_FLIP_FAILED;
 #if defined(G3_HOST_EOP_PROBE)
     if (auditSet) {
