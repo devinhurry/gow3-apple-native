@@ -1,0 +1,5 @@
+# Air shadow recovery
+
+Base private Build 27 commit 5bb1f24. Mini's historical unpublished shadow lab commits are not present on Air. Recovered the offline ordered sample contract and acceptance tests. A candidate must supply actual per-sample recorded effects, unchanged-packet baseline parity, readonly validated depth ownership, final view (parent, view, format, sample count, mapping/content/write generations) and ordered same-target ownership. Two partial writes may combine; a later overwrite with a different view retires old evidence. Missing probe, unknown operation, roster holes, truncation or different color attachment generation cannot pass. This does not establish feet coverage, identify an actor or change the renderer.
+
+The earlier historical Mini candidate proved shadow input influences some isolated material pixels outside the fixed feet box. It did not establish whether the actor shadow is correct. The incomplete Mini census and its accidental next-frame legacy visibility readback remain historical only. No assets, raw pixels or old packet bodies moved to Air or committed.
