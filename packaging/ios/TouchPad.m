@@ -120,6 +120,9 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     CGFloat w=self.bounds.size.width, h=self.bounds.size.height;
     BOOL portrait=h>w;
     landscape=!portrait;
+    // Composite the entire landscape control overlay once; the game and HUD
+    // are sibling views, and the portrait overlay keeps its original opacity.
+    self.alpha=portrait ? 1 : .8;
     if (portrait || geometryChanged) [self reset];
     CGFloat area=portrait ? MIN(h*0.52,350) : h;
     CGFloat s=padScale(w,h,portrait);
@@ -145,8 +148,10 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     KEY(left,top+118*s,19,BTN_DOWN,"↓");
     KEY(left-38*s,top+81*s,19,BTN_LEFT,"←");
     KEY(left+38*s,top+81*s,19,BTN_RIGHT,"→");
-    KEY(left+86*s,top+88*s,20,BTN_L3,"L3");
-    KEY(w-left-(portrait ? 33 : 86)*s,top+88*s,20,BTN_R3,"R3");
+    if (portrait) {
+        KEY(left+86*s,top+88*s,20,BTN_L3,"L3");
+        KEY(w-left-33*s,top+88*s,20,BTN_R3,"R3");
+    }
 #undef KEY
 }
 
