@@ -34,34 +34,37 @@ static inline BOOL g3LayoutRead(uintptr_t address,void *out,size_t length) {
     G3_PHASE_COUNT(GPLayoutBytes,length);
     return g3Read(address,out,length);
 }
+static inline BOOL g3LayoutReject(const char **failure,const char *detail) {
+    if (failure) *failure=detail;
+    return NO;
+}
 static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage *stage,
                      const uint8_t *fetch,const char **failure) {
     G3_PHASE_SCOPE(layoutTiming,GTLayout);
     G3_PHASE_COUNT(GPLayout,1);
-    if (failure) *failure="malformed-layout";
     stage->vertexSGPR=stage->instanceSGPR=-1;
     const uint8_t *p=recipe.bytes;
     unsigned words,count,extended=2;
     const uint8_t *attributes,*descriptors,*classes=NULL;
     stage->nativePS=recipe.length>=16 && !memcmp(p,"G3P2",4);
     if (stage->nativePS || (recipe.length>=16 && !memcmp(p,"G3L2",4))) {
-        if (g3Word(p+4)!=program) return NO;
+        if (g3Word(p+4)!=program) return g3LayoutReject(failure,"malformed-layout");
         words=p[12]; stage->base=p[14]; count=p[15];
         unsigned resources=p[13], at=0;
-        if (recipe.length!=16+resources*4+count*10) return NO;
+        if (recipe.length!=16+resources*4+count*10) return g3LayoutReject(failure,"malformed-layout");
         unsigned loaded=0;
         for (unsigned i=0;i<resources;i++) {
             const uint8_t *row=p+16+i*4;
             unsigned slot=row[1], start=row[2]|(row[3]<<8), size=row[0]==1 ? 8 : 4;
-            if (at+size>192) return NO;
+            if (at+size>192) return g3LayoutReject(failure,"malformed-layout");
             if (slot==255) {
-                if (start+size>16) return NO;
+                if (start+size>16) return g3LayoutReject(failure,"malformed-layout");
                 memcpy(stage->descriptors+at,ud+start,size*4);
             } else {
                 // A G3L2/G3P2 table can interleave 4- and 8-word descriptors.
                 // Snapshot only consecutive words in the same guest table.
                 // A gap, inline descriptor or different base ends the read.
-                if (slot>14) return NO;
+                if (slot>14) return g3LayoutReject(failure,"malformed-layout");
                 if (i>=loaded) {
                     unsigned span=size;
                     for (loaded=i+1;loaded<resources;loaded++) {
@@ -69,17 +72,16 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
                         if (next[1]!=slot || (unsigned)(next[2]|(next[3]<<8))!=start+span) break;
                         span+=next[0]==1 ? 8 : 4;
                     }
-                    if (at+span>192) return NO;
+                    if (at+span>192) return g3LayoutReject(failure,"malformed-layout");
                     if (!g3LayoutRead(g3Address(ud+slot)+start*4,stage->descriptors+at,span*4)) {
-                        if (failure) *failure="descriptor-unmapped";
-                        return NO;
+                        return g3LayoutReject(failure,"descriptor-unmapped");
                     }
                 }
             }
             if (!row[0] && stage->buffers<12) stage->bufferAt[stage->buffers++]=at;
             else if (row[0]==1 && stage->images<12) stage->imageAt[stage->images++]=at;
             else if (row[0]==2 && stage->samplers<12) stage->samplerAt[stage->samplers++]=at;
-            else return NO;
+            else return g3LayoutReject(failure,"malformed-layout");
             at+=size;
         }
         descriptors=NULL;
@@ -88,34 +90,34 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
         classes=attributes+count*9;
     } else {
         if (recipe.length<48 || memcmp(p,"GSR2\2\0\0\0",8) || g3Word(p+16)!=program ||
-            g3Word(p+8)!=((352ull<<32)|288) || g3Word(p+40)>128) return NO;
+            g3Word(p+8)!=((352ull<<32)|288) || g3Word(p+40)>128) return g3LayoutReject(failure,"malformed-layout");
         words=(unsigned)g3Word(p+40);
         descriptors=p+48;
         // Neutral descriptors, walker metadata, binding bases, runtime state, bitset.
         unsigned at=48+words*4+16+12+288;
-        if (recipe.length<at+8+128+8 || g3Word(p+at)!=128) return NO;
+        if (recipe.length<at+8+128+8 || g3Word(p+at)!=128) return g3LayoutReject(failure,"malformed-layout");
         stage->base=(uint32_t)g3Word(p+48+words*4+16+4);
         at+=8+128;
         count=0;
         attributes=NULL;
         if (g3Word(p+at)) {
-            if (g3Word(p+at)!=40 || recipe.length<at+22 || g3Word(p+at+14)>12) return NO;
+            if (g3Word(p+at)!=40 || recipe.length<at+22 || g3Word(p+at+14)>12) return g3LayoutReject(failure,"malformed-layout");
             stage->vertexSGPR=(int8_t)p[at+12];
             stage->instanceSGPR=(int8_t)p[at+13];
             count=(unsigned)g3Word(p+at+14);
-            if (recipe.length<at+22+count*9) return NO;
+            if (recipe.length<at+22+count*9) return g3LayoutReject(failure,"malformed-layout");
             attributes=p+at+22;
-            if (recipe.length<at+22+count*9+8+count*12 || g3Word(attributes+count*9)!=count) return NO;
+            if (recipe.length<at+22+count*9+8+count*12 || g3Word(attributes+count*9)!=count) return g3LayoutReject(failure,"malformed-layout");
             classes=attributes+count*9+8;
         }
     }
-    if (words<16 || (!stage->mapped && (words>128 || words%4)) || count>12 || extended>14) return NO;
-    if (fetch && fetch[4]!=count) return NO;
+    if (words<16 || (!stage->mapped && (words>128 || words%4)) || count>12 || extended>14) return g3LayoutReject(failure,"malformed-layout");
+    if (fetch && fetch[4]!=count) return g3LayoutReject(failure,"malformed-layout");
     stage->attributeCount=count;
     unsigned fetched=0;
     for (unsigned i=0;i<count;i++) {
         const uint8_t *attr=attributes+i*9;
-        if (attr[0]!=i || attr[3]>14 || attr[5] || attr[6] || attr[7] || attr[8]) return NO;
+        if (attr[0]!=i || attr[3]>14 || attr[5] || attr[6] || attr[7] || attr[8]) return g3LayoutReject(failure,"malformed-layout");
         if (i>=fetched) {
             for (fetched=i+1;fetched<count;fetched++) {
                 const uint8_t *next=attributes+fetched*9;
@@ -124,8 +126,7 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
             }
             if (!g3LayoutRead(g3Address(ud+attr[3])+4*attr[4],stage->attributes+i,
                         sizeof(stage->attributes[0])*(fetched-i))) {
-                if (failure) *failure="attribute-unmapped";
-                return NO;
+                return g3LayoutReject(failure,"attribute-unmapped");
             }
         }
         if (fetch) {
@@ -139,22 +140,21 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
     if (stage->mapped) return YES;
     memcpy(stage->descriptors,ud,64);
     if (words>16 && !g3LayoutRead(g3Address(ud+extended),stage->descriptors+16,(words-16)*4)) {
-        if (failure) *failure="descriptor-unmapped";
-        return NO;
+        return g3LayoutReject(failure,"descriptor-unmapped");
     }
     for (unsigned i=0;i<words;i+=4) {
         uint32_t desc[4];
         memcpy(desc,descriptors+i*4,16);
         if (!(desc[0]|desc[1]|desc[2]|desc[3])) continue;
         if (desc[3]>>31) {
-            if (stage->images>=12 || i+8>words) return NO;
+            if (stage->images>=12 || i+8>words) return g3LayoutReject(failure,"malformed-layout");
             stage->imageAt[stage->images++]=i;
             i+=4;
         } else if (desc[0]==1 && desc[3]) {
-            if (stage->buffers>=12) return NO;
+            if (stage->buffers>=12) return g3LayoutReject(failure,"malformed-layout");
             stage->bufferAt[stage->buffers++]=i;
         } else {
-            if (stage->samplers>=12) return NO;
+            if (stage->samplers>=12) return g3LayoutReject(failure,"malformed-layout");
             stage->samplerAt[stage->samplers++]=i;
         }
     }

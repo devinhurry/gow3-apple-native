@@ -58,8 +58,9 @@ int main(void) { @autoreleasepool {
     assert(!strcmp(detail,"descriptor-unmapped") && reads==1);
     mapped=YES;
     stage=(G3Stage){0};
-    assert(g3Layout([NSData dataWithBytes:p length:20],key,ud,&stage,NULL,NULL));
-    assert(stage.buffers==1 && reads==2);
+    detail="unmodified";
+    assert(g3Layout([NSData dataWithBytes:p length:20],key,ud,&stage,NULL,&detail));
+    assert(!strcmp(detail,"unmodified") && stage.buffers==1 && reads==2);
 
     p[17]=255; p[18]=16;  // corrupt inline descriptor: no guest read
     assert(!g3Layout([NSData dataWithBytes:p length:20],key,ud,&stage,NULL,&detail));
