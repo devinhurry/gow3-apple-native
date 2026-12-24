@@ -1872,17 +1872,15 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     if (self.orderedPresentationSink) {
         _displayRing=[G3PresentRing new];
-        if (![_displayRing open:_device]) {
 #if TARGET_OS_IOS
+        if (![_displayRing open:_device]) {
             _displayRing=nil;
             _eopSnapshots=nil;
             g3_mobile_log("metal-shared-videoout-unavailable; using synchronous sink");
-#else
-            return NO;
-#endif
         }
-#if TARGET_OS_IOS
         if (_displayRing)
+#else
+        if (![_displayRing open:_device]) return NO;
 #endif
         NSLog(@"Metal 4: separate presentation queue with three VideoOut surfaces");
     }
