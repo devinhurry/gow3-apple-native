@@ -458,6 +458,15 @@ int main(int argc, const char **argv) {
             [NSURL fileURLWithPath:@(argv[2])],pins,&problem);
         if (!assets || ![pins[@"play"] boolValue]) { NSLog(@"Mount failed %@",problem); return 3; }
         G3Screen *screen=[G3Screen new];
+#if G3_PAIRED_INTERNAL
+        const char *requested=getenv("G3_TEST_INTERNAL_HEIGHT");
+        unsigned height=requested && !strcmp(requested,"540") ? 540 : 720;
+        if(!g3PairedProfileValid(argv[4],height)) {
+            fprintf(stderr,"Internal profile does not match its AOT pair\n");
+            return 3;
+        }
+        screen.selectedInternalHeight=height;
+#endif
         readbackScreen=screen;
         screen.orderedPresentationSink=interactive;
         // Replay caches the threshold during prepare. Both Play launchers

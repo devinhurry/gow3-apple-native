@@ -60,6 +60,11 @@ int gow3_ios_publish(G3Release event,uint64_t *physical);
 int gow3_ios_query(uintptr_t address,int predicate);
 void g3_submit_failed(void);
 
+#if G3_PAIRED_INTERNAL
+int g3PairedProfileValid(const char *directory, unsigned height);
+unsigned g3BoundInternalHeight(void);
+#endif
+
 typedef enum { G3_FLIP_FAILED, G3_FLIP_CLEAR, G3_FLIP_TEXTURE } G3FlipResult;
 enum { G3_VIDEO_RESIZED=1, G3_VIDEO_RING_TEXTURE_FAILED=-1, G3_VIDEO_RING_ALLOCATOR_FAILED=-2 };
 

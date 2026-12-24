@@ -247,6 +247,18 @@ static NSString *shaderFoundLabel(NSString *actual) {
     if([raw isEqual:@960]) return 960;
     return [raw isEqual:@1280] ? 1280 : 0;
 }
+#if G3_PAIRED_INTERNAL
+- (NSString *)pairedGameBundle:(unsigned)height {
+    return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:height==540 ? @"Game540" : @"Game"];
+}
+- (BOOL)alternateInternalAvailable {
+    return g3PairedProfileValid([self pairedGameBundle:540].fileSystemRepresentation,540);
+}
+- (unsigned)mobileInternalHeight {
+    id value=[NSUserDefaults.standardUserDefaults objectForKey:@"G3PrePlayInternalHeight"];
+    return [value isKindOfClass:NSNumber.class] && [value isEqual:@540] && [self alternateInternalAvailable] ? 540 : 720;
+}
+#endif
 - (void)refreshGraphicsMenu {
     unsigned cap=[self mobileFPSCap];
     unsigned output=[self mobileOutputWidth];
@@ -280,10 +292,29 @@ static NSString *shaderFoundLabel(NSString *actual) {
         size.state=output==width ? UIMenuElementStateOn : UIMenuElementStateOff;
         [sizes addObject:size];
     }
-    _graphicsButton.menu=[UIMenu menuWithChildren:@[
+    NSMutableArray<UIMenuElement *> *groups=[NSMutableArray arrayWithArray:@[
         [UIMenu menuWithTitle:@"显示帧率上限" children:@[autoRate,limit]],
         [UIMenu menuWithTitle:@"输出分辨率（不改变内部渲染）" children:sizes]
     ]];
+#if G3_PAIRED_INTERNAL
+    if([self alternateInternalAvailable]) {
+        NSMutableArray<UIAction *> *choices=[NSMutableArray array];
+        unsigned selected=[self mobileInternalHeight];
+        for(NSNumber *value in @[@720,@540]) {
+            unsigned height=value.unsignedIntValue;
+            NSString *title=height==540 ? @"960×540" : @"1280×720（默认）";
+            UIAction *entry=[UIAction actionWithTitle:title image:nil identifier:nil handler:^(__kindof UIAction *action) {
+                if(height==540) [NSUserDefaults.standardUserDefaults setObject:value forKey:@"G3PrePlayInternalHeight"];
+                else [NSUserDefaults.standardUserDefaults removeObjectForKey:@"G3PrePlayInternalHeight"];
+                [weakSelf refreshGraphicsMenu];
+            }];
+            entry.state=selected==height ? UIMenuElementStateOn : UIMenuElementStateOff;
+            [choices addObject:entry];
+        }
+        [groups insertObject:[UIMenu menuWithTitle:@"内部渲染分辨率（含游戏内 UI）" children:choices] atIndex:1];
+    }
+#endif
+    _graphicsButton.menu=[UIMenu menuWithChildren:groups];
 }
 - (void)startPlay {
     if(_busy) return;
@@ -548,6 +579,9 @@ static NSString *shaderFoundLabel(NSString *actual) {
     const unsigned cap=_playButton ? [self mobileFPSCap] : 0;
     _playOutputWidth=_playButton ? g3PrePlayOutput([self mobileOutputWidth]) : 0;
     _screen.mobilePresentationFPSCap=cap;
+#if G3_PAIRED_INTERNAL
+    _screen.selectedInternalHeight=_playButton ? [self mobileInternalHeight] : 720;
+#endif
     g3_mobile_log("preplay-graphics presentation-cap=%u drawable-width=%u",cap,_playOutputWidth);
 #endif
     [_issues beginAttempt];
@@ -605,7 +639,11 @@ static NSString *shaderFoundLabel(NSString *actual) {
 }
 
 - (void)load:(NSURL *)rom shaders:(NSURL *)shaders {
+#if G3_PAIRED_INTERNAL
+    NSString *bundle=[self pairedGameBundle:_screen.selectedInternalHeight==540 ? 540 : 720];
+#else
     NSString *bundle = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Game"];
+#endif
     NSDictionary *pins = _pins;
     BOOL preview = [pins[@"preview"] boolValue];
 #ifdef G3_IOS_FIRST_BATTLE

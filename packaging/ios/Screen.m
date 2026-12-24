@@ -1388,7 +1388,9 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
             // During initial loading the guest binds a uniform tiled MSAA
             // image before the first scene pass. Prove uniformity over the
             // entire allocation, including padding and both samples.
-#if G3_INTERNAL_540_LOCAL_PROOF
+#if G3_PAIRED_INTERNAL
+            const BOOL local540=g3BoundInternalHeight()==540;
+#elif G3_INTERNAL_540_LOCAL_PROOF
             const BOOL local540=YES;
 #else
             const BOOL local540=NO;
@@ -1866,7 +1868,10 @@ static int dmaGuest(void *context,G3Dma transfer) {
 }
 
 - (G3Display)display {
-#if G3_INTERNAL_540_LOCAL_PROOF
+#if G3_PAIRED_INTERNAL
+    const BOOL smaller=self.selectedInternalHeight==540;
+    G3Display result={.context=(__bridge void *)self,.width=smaller ? 960 : 1280,.height=smaller ? 540 : 720,
+#elif G3_INTERNAL_540_LOCAL_PROOF
     G3Display result={.context=(__bridge void *)self,.width=960,.height=540,
 #else
     G3Display result={.context=(__bridge void *)self,.width=1280,.height=720,

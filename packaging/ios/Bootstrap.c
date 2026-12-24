@@ -477,15 +477,60 @@ void gow3_ios_modules_ready(uint64_t modules, uint64_t entry, uint64_t base) {
     report->functions=bbcpu_recomp_count;
 }
 
+#if G3_PAIRED_INTERNAL
+#include <CommonCrypto/CommonDigest.h>
+static unsigned g3BootProfileHeight;
+unsigned g3BoundInternalHeight(void) { return g3BootProfileHeight; }
+static int g3ProfileDigest(const char *dir,const char *name,const char *expected) {
+    char path[PATH_MAX], hex[65];
+    if(!dir || snprintf(path,sizeof(path),"%s/%s",dir,name)>=PATH_MAX) return 0;
+    FILE *f=fopen(path,"rb");
+    if(!f) return 0;
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    unsigned char buffer[16384], digest[CC_SHA256_DIGEST_LENGTH];
+    size_t size, total=0;
+    while((size=fread(buffer,1,sizeof(buffer),f))!=0) {
+        total+=size;
+        if(total>64u*1024*1024) { fclose(f); return 0; }
+        CC_SHA256_Update(&ctx,buffer,(CC_LONG)size);
+    }
+    int ok=!ferror(f);
+    fclose(f);
+    CC_SHA256_Final(digest,&ctx);
+    for(unsigned i=0;i<sizeof(digest);i++) snprintf(hex+2*i,3,"%02x",digest[i]);
+    return ok && strcmp(hex,expected)==0;
+}
+int g3PairedProfileValid(const char *dir,unsigned height) {
+    if(height!=720 && height!=540) return 0;
+    return g3ProfileDigest(dir,"boot-linked.bin",height==540
+        ? "4f55ba80b4d5db7336dbfef46e4b7e7b47fca00170561691ebb391a1787d3b49"
+        : "cfe06e28a5822282b2e4b69d1cffc76fde5232339b08fcfcf5965e313b88bbfa")
+        && g3ProfileDigest(dir,"patches.bin",height==540
+        ? "aa6520437a108f859128c69d41bd10b4d2c81a72b0d19afbcfb5e2c1ea5331d2"
+        : "ed2ac3d9904f8d8b71ac63d568c0fb1775f77976cc80de773798a9dfd5fd1a16")
+        && g3ProfileDigest(dir,"content.bin","60fafb7ce3c56e0d209ad77657f42ace2c2159e06521ae23aa35cfff2de4fb3d");
+}
+#endif
+
 int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Display screen, G3BootReport *result) {
     static atomic_flag started=ATOMIC_FLAG_INIT;
     char boot[PATH_MAX], patches[PATH_MAX], content[PATH_MAX];
     if (!result || !bundle || !app0 || !user || !screen.resize || !screen.targets || !screen.width || !screen.height) return -1;
     memset(result,0,sizeof(*result));
+#if G3_PAIRED_INTERNAL
+    if (screen.width!=(screen.height==540 ? 960 : 1280) || !g3PairedProfileValid(bundle,screen.height)) {
+        snprintf(result->error,sizeof(result->error),"Internal profile does not match its AOT pair");
+        return -1;
+    }
+#endif
     if (atomic_flag_test_and_set(&started)) {
         snprintf(result->error,sizeof(result->error),"Runtime already started");
         return -1;
     }
+#if G3_PAIRED_INTERNAL
+    g3BootProfileHeight=screen.height;
+#endif
     g3_render_shader_reset();
     report=result;
     display=screen;

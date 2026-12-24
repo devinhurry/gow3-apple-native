@@ -41,6 +41,16 @@ def static_dispatch(cpu, out):
 ''' + source[end:]
     # The desktop reporter is a permanent timer thread. The mobile front end
     # reads the module-init result directly.
+    code = code.replace("    const RcInit init = bb_recomp_init;", """#if G3_PAIRED_INTERNAL
+    extern const RcFunction *g3_720_bb_recomp_init(const RcApi *, size_t *);
+    extern const RcFunction *g3_540_bb_recomp_init(const RcApi *, size_t *);
+    extern unsigned g3BoundInternalHeight(void);
+    const unsigned height = g3BoundInternalHeight();
+    if (height != 720 && height != 540) abort();
+    const RcInit init = height == 540 ? g3_540_bb_recomp_init : g3_720_bb_recomp_init;
+#else
+    const RcInit init = bb_recomp_init;
+#endif""")
     code = code.replace("    pthread_t thread;\n    if (used && pthread_create(&thread, NULL, report, NULL) == 0) pthread_detach(thread);", "")
     boundary = "static int call_import(BbCpu *cpu, uint64_t target) {"
     if code.count(boundary) != 1:
@@ -76,7 +86,7 @@ def renderer_objects(sdk, out, flags, sources):
                            [Path(__file__).resolve()]) for src in sources]
 
 
-def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None, internal_proof=False):
+def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None, internal_proof=False, paired=False):
     first_battle = bool(sdk == "iphoneos" and playback and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1")
     out = work / sdk / ("play-runtime-first-battle" if first_battle else "play-runtime" if playback else "native")
     out.mkdir(parents=True, exist_ok=True)
@@ -120,6 +130,8 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None, internal_pr
     def compile_one(src):
         obj = out / (("atrac-" if atrac in src.parents else "") + src.name + ".o")
         command = [*comp, *flags]
+        if paired and src.name in ("Bootstrap.c","Submit.c","static_dispatch.c"):
+            command.append("-DG3_PAIRED_INTERNAL=1")
         if internal_proof and src.name=="Submit.c":
             command.append("-DG3_INTERNAL_540_LOCAL_PROOF=1")
         if playback and src.name in ("Bootstrap.c","NxTiming.c"):

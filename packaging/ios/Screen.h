@@ -5,6 +5,9 @@
 
 @interface G3Screen : NSObject <MTKViewDelegate>
 @property(nonatomic, readonly) id<MTLDevice> device;
+#if G3_PAIRED_INTERNAL
+@property(nonatomic) unsigned selectedInternalHeight;
+#endif
 @property(nonatomic, readonly) G3Display display;
 @property(nonatomic, copy) void (^presented)(BOOL);
 @property(atomic, copy) void (^frameAvailable)(BOOL textured);

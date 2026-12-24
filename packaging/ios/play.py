@@ -45,7 +45,7 @@ def prepare_shaders(work, touchnx, jobs, source, output, *, prebuilt=False):
                 requirements=requirements)
 
 
-def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, internal_proof=False, raster_metrics=False):
+def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, internal_proof=False, raster_metrics=False, paired_profile=None):
     device = sdk == "iphoneos"
     ff = deps / ("ff-" + sdk) / "dist"
     if not (ff / "lib/libavcodec.a").is_file():
@@ -53,8 +53,14 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     if not shaders:
         raise ValueError("Play builds require a combined shaders.img")
     pins = image_pins(touchnx, shaders)
-    native = runtime(resources, work, sdk, touchnx, jobs, playback=ff,internal_proof=internal_proof)
+    native = runtime(resources, work, sdk, touchnx, jobs, playback=ff,internal_proof=internal_proof,paired=paired_profile is not None)
     aot = build_objects(profile, resources, work, sdk, jobs, play=True, internal_proof=internal_proof)
+    if paired_profile is not None:
+        if internal_proof:
+            raise ValueError("Paired and fixed proof modes are mutually exclusive")
+        from aot_namespaces import namespace
+        smaller=build_objects(paired_profile,resources,work/"paired-alternate",sdk,jobs,play=True,internal_proof=True)
+        aot=namespace(aot,work/sdk/"aot720",720)+namespace(smaller,work/sdk/"aot540",540)
     frameworks = ["Foundation", "Metal", "MetalKit", "MetalFX", "GameController", "CoreHaptics", "AudioToolbox",
                   "QuartzCore", "CoreGraphics", "IOSurface", "CoreVideo", "CoreFoundation", "CoreMedia"]
     frameworks += ["UIKit", "UniformTypeIdentifiers"] if device else ["AppKit", "IOKit"]
@@ -63,6 +69,8 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     sources = [*renderer_sources(), *([HERE / "App.m", HERE / "TouchPad.m"] if device else [REPO / "tests/ios_play.m"])]
     flags = ["-O2", "-DGOW3_IOS_PLAY=1", "-DG3_NATIVE_NX_TIMING=1", "-fobjc-arc", "-fblocks", "-I" + str(HERE),
              "-I" + str(touchnx / "core/resources"), *eop_probe_flags(sdk)]
+    if paired_profile is not None:
+        flags.append("-DG3_PAIRED_INTERNAL=1")
     if internal_proof:
         flags.append("-DG3_INTERNAL_540_LOCAL_PROOF=1")
     if raster_metrics:

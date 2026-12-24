@@ -165,7 +165,9 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         d.color_source=(pointer(t)&0x3fffffffffULL)<<8;
         const unsigned sourceWidth=(t[2]&0x3fff)+1, sourceHeight=((t[2]>>14)&0x3fff)+1;
         const unsigned sourcePitch=((t[4]>>13)&0x3fff)+1;
-#if G3_INTERNAL_540_LOCAL_PROOF
+#if G3_PAIRED_INTERNAL
+        const bool local540=g3BoundInternalHeight()==540;
+#elif G3_INTERNAL_540_LOCAL_PROOF
         const bool local540=true;
 #else
         const bool local540=false;
