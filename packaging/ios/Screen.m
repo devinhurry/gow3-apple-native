@@ -17,6 +17,7 @@
 #include "UniformSnapshot.h"
 #import "MetalPipelines.h"
 #import "DrawState.h"
+#import "LiveLibrary.h"
 #import "QueueOrder.h"
 #import "PassPlanner.h"
 #import "PresentRing.h"
@@ -70,7 +71,7 @@ static MTL4LibraryFunctionDescriptor *function(id<MTLLibrary> code, NSString *na
 // The guest color export and T# descriptor both swap R and B on the
 // B8G8R8A8 path. Metal texture views apply the read-side component map.
 static id<MTLTexture> g3BGR(id<MTLTexture> texture, MTLPixelFormat format) {
-    return [texture newTextureViewWithPixelFormat:format textureType:MTLTextureType2D
+    return [texture newTextureViewWithPixelFormat:format textureType:texture.textureType
                      levels:NSMakeRange(0,1) slices:NSMakeRange(0,1)
                      swizzle:MTLTextureSwizzleChannelsMake(MTLTextureSwizzleBlue,MTLTextureSwizzleGreen,
                                                             MTLTextureSwizzleRed,MTLTextureSwizzleAlpha)];
@@ -180,6 +181,8 @@ typedef struct {
     id<MTLComputePipelineState> _gamma, _ambient, _volume, _transfer, _unbound, _ps4DetilePipe;
     NSDictionary<NSString *,NSData *> *_recipes, *_catalog, *_fetches;
     id<MTL4Compiler> _compiler;
+    G3LiveCache *_liveShaders;
+    NSCache *_liveLibraries;
     nvn_hmap _drawPipelines, _programs, _postPipelines;
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
@@ -223,6 +226,9 @@ typedef struct {
 #endif
 
 - (void)dealloc {
+#ifdef GOW3_IOS_PLAY
+    g3LiveDestroy(_liveShaders);
+#endif
     g3SurfaceMapDestroy(&_surfaceMap);
     nvn_hm_clear(&_materialKeys,g3DropPipeline);
     free(_materialKeys.keys);
@@ -1709,6 +1715,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #endif
     nvn_hm_init(&_postPipelines,sizeof(G3PostKey));
     nvn_hm_init(&_programs,sizeof(uint64_t));
+    NSSet *guestExports=[NSSet setWithArray:_guest.functionNames];
     for (NSString *name in _recipes) {
         unsigned long long program;
         unsigned k;
@@ -1731,6 +1738,11 @@ static int dmaGuest(void *context,G3Dma transfer) {
             record->fetch[k]=bytes; // immutable bytes retained by _fetches
         }
         record->clip[k]=[_supplementNames member:[@"clip_" stringByAppendingString:name]];
+        // A stale recipe can survive the loss of a linked function. Such a
+        // row must take the same first-use path as a missing program.
+        NSString *target=_variants[name] ?: name;
+        if (!record->clip[k] && ![_supplementNames containsObject:target] &&
+            ![guestExports containsObject:target]) record->recipe[k]=nil;
     }
     nvn_hm_init(&_drawPipelines,sizeof(G3PipelineKey));
     g3SurfaceMapReset(&_surfaceMap);

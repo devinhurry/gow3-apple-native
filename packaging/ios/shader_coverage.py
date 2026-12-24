@@ -267,7 +267,12 @@ def compare(required, product):
     for key in product["catalog"].keys()-required_ids.keys():
         issues["unattributed-catalog-row"].append(key)
     problems = {k: sorted(v, key=str) for k, v in sorted(issues.items()) if v}
-    return dict(schema="g3-coverage-v1", status="blocked" if problems else "pass",
+    # A linked compiler is a recovery path. It does not prove that every
+    # program, fetch and resource class can be translated on the device.
+    missing = problems.get("missing-program", ())
+    split = {stage: sum(required_ids[key]["stage"] == stage for key in missing)
+             for stage in ("vertex", "fragment", "compute")}
+    return dict(schema="g3-coverage-v1", missing_offline_by_stage=split, status="blocked" if problems else "pass",
                 title=required["title"], version=required["version"], requirements_sha256=required["sha256"],
                 product=product["identity"], inventory=shader_inventory.summarize(required),
                 ids_with_artifacts=present, exports={k: len(v) for k, v in banks.items()},

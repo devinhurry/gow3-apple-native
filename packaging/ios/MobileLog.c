@@ -150,7 +150,7 @@ void g3_mobile_shader_reset(void) {
     pthread_mutex_lock(&shaderLock); memset(shaderStage,0,sizeof(shaderStage)); memset(&indexedFailure,0,sizeof(indexedFailure)); pthread_mutex_unlock(&shaderLock);
 }
 void g3_mobile_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail) {
-    static const char *const reasons[]={"missing-program","missing-layout","layout-rejected",NULL};
+    static const char *const reasons[]={"missing-program","missing-layout","layout-rejected","translation-failed","metal-compile-failed",NULL};
     static const char *const details[]={"malformed-layout","descriptor-unmapped","attribute-unmapped","no-layout-to-decode",NULL};
     const char *r="unclassified",*d=NULL;
     for(unsigned n=0;reasons[n];n++) if(reason && !strcmp(reason,reasons[n])) r=reasons[n];

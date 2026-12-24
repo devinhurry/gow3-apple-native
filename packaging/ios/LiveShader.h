@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// Live and packaged programs feed the same argument-table encoder. Descriptors
+// belong to one synchronous replay call and are never retained in the cache.
+typedef struct {
+    uint32_t descriptors[192];
+    bool mapped, nativePS, textureMismatch, clipDisabled;
+    uint32_t viewport[4];
+    uint32_t attributes[12][4];
+    unsigned attributeCount, buffers, images, samplers, base, incompatible;
+    int8_t vertexSGPR,instanceSGPR;
+    // Scratch storage is separate per stage and consumed in this draw.
+    const uint32_t *flat, *clipPlanes;
+    unsigned flatSlots, flatWords, planeSlots;
+    unsigned bufferAt[12], imageAt[12], samplerAt[12];
+} G3Stage;
+
+// ps4_gnm_draw.mm BindResources. The translated loads account for
+// address & 3 themselves. Allocate whole dwords but expose the exact limit.
+static inline bool g3LiveBufferRange(uintptr_t *address,size_t *bytes,uint32_t *limit) {
+    size_t offset=*address&3u;
+    if (*bytes>UINT32_MAX-offset) return false;
+    *limit=(uint32_t)(*bytes+offset);
+    *address-=offset;
+    if (offset) *bytes=(*limit+3ull)&~3ull;
+    return true;
+}
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+enum { G3LiveCacheLimit = 512 };
+typedef struct G3LiveCache G3LiveCache;
+typedef bool (*G3LiveRead)(void *,uint64_t,void *,uint64_t);
+typedef struct {
+    uint32_t token;
+    const char *source; // valid until the next call on this serial worker
+    bool translated;
+} G3LiveResult;
+
+G3LiveCache *g3LiveCreate(void);
+void g3LiveDestroy(G3LiveCache *);
+bool g3LiveResolve(G3LiveCache *,bool vertex,uint64_t id,const uint32_t context[1024],
+                   const uint32_t shader[1024],G3LiveRead read,void *opaque,G3Stage *stage,
+                   G3LiveResult *result,char *error,size_t capacity);
+#ifdef __cplusplus
+}
+#endif

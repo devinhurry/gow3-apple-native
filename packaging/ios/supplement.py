@@ -113,6 +113,23 @@ def sidecar(path, shader, stage):
     return record
 
 
+def fetch_sidecar(path, record, stage):
+    """A static fetch must belong to this SPIR-V and this exact layout."""
+    fetch = path.with_suffix(".g3v")
+    if not fetch.exists():
+        return None
+    from shader_layout import describe
+    data = fetch.read_bytes()
+    if (stage != "vert" or not record or data[:32] != hashlib.sha256(path.read_bytes()).digest()
+            or data[32:64] != hashlib.sha256(record).digest()):
+        raise ValueError(f"Stale vertex fetch for {path.name}")
+    table = data[64:]
+    count = describe("g3_" + path.stem[2:], "vertex", record, table)["attributes"]
+    if not count or any(table[5+9*i+4] != record[i-count] for i in range(count)):
+        raise ValueError(f"Wrong vertex fetch class for {path.name}")
+    return table
+
+
 def metadata_path(path, shader, permutation):
     key = shader ^ ((permutation + 0x9e3779b9 + (shader << 12) + (shader >> 4)) & 0xffffffffffffffff)
     return path.with_name(f"0x{key:016x}.meta")
@@ -128,6 +145,7 @@ def cache_identity(path):
         record = table = None
         if path.with_suffix(".g3l").is_file():
             record = sidecar(path, ident, entry_point(data)[0])
+            table = fetch_sidecar(path, record, entry_point(data)[0])
         elif meta.is_file():
             blob = meta.read_bytes()
             record = layout(blob, ident)
@@ -172,7 +190,7 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
     generated = {}
     duplicates = []
     if cache:
-        for path in programs(cache, duplicates if sdk == "iphoneos" else None):
+        for path in programs(cache, duplicates):
             shader = int(path.name[2:18], 16)
             name = "g3_" + path.stem[2:]
             permutation = int(path.stem[19:])
@@ -182,6 +200,11 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
             generated[name] = dict(stage=stage, source=path.name, sha256=hashlib.sha256(source).hexdigest())
             if path.with_suffix(".g3l").is_file():
                 layouts[name] = sidecar(path, shader, stage)
+                table = fetch_sidecar(path, layouts[name], stage)
+                if table:
+                    fetches[name] = table
+            elif path.with_suffix(".g3v").exists():
+                raise ValueError(f"Orphan static vertex fetch for {name}")
             elif meta.exists():
                 metadata = meta.read_bytes()
                 record = layout(metadata, shader)
@@ -263,14 +286,13 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
     lib = out / "mobile.metallib"
     data = out / "native.plist"
     metadata = {"layouts":layouts,"variants":variants,"fetches":fetches}
-    if sdk == "iphoneos":
-        # Actual compiler input, separate from the independently derived WAD
-        # requirements. The renderer still reads layouts, variants and fetches.
-        for name, row in generated.items():
-            for field, records in (("layout", layouts), ("fetch", fetches)):
-                if name in records:
-                    row[field] = hashlib.sha256(records[name]).hexdigest()
-        metadata["compiled"] = dict(version=1, programs=generated, duplicates=duplicates)
+    # Actual compiler input, separate from the independently derived WAD
+    # requirements. The renderer still reads layouts, variants and fetches.
+    for name, row in generated.items():
+        for field, records in (("layout", layouts), ("fetch", fetches)):
+            if name in records:
+                row[field] = hashlib.sha256(records[name]).hexdigest()
+    metadata["compiled"] = dict(version=1, programs=generated, duplicates=duplicates)
     closure = linked_key(build_recipe, objects, plistlib.dumps(metadata, fmt=plistlib.FMT_BINARY))
     stamp = out / "native.key"
     if not receipt_matches(stamp, closure, (lib, data)):

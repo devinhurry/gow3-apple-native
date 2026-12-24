@@ -17,15 +17,7 @@ static uint64_t g3Word(const uint8_t *p) {
     return value;
 }
 
-typedef struct {
-    uint32_t descriptors[192];
-    BOOL mapped,nativePS;
-    uint32_t attributes[12][4];
-    unsigned attributeCount, buffers, images, samplers, base, incompatible;
-    int8_t vertexSGPR,instanceSGPR;
-    unsigned bufferAt[12], imageAt[12], samplerAt[12];
-} G3Stage;
-
+#include "LiveShader.h"
 #include "VertexInput.h"
 
 static inline BOOL g3LayoutRead(uintptr_t address,void *out,size_t length) {
@@ -310,7 +302,8 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     // bytes, never skip a guest descriptor, uniform or resource read.
     uint32_t words[256]={0};
     const float viewport[4]={8192,8192,8192,8192};
-    memcpy(words,viewport,sizeof(viewport));
+    if (stage->flat) memcpy(words,stage->viewport,sizeof(stage->viewport));
+    else memcpy(words,viewport,sizeof(viewport));
     // Equal physical and logical sizes give a 1:1 fragment-coordinate
     // transform. The compiled shader divides these fields directly.
     if (!stage->nativePS) words[29]=words[30]=(uint32_t)(base.width | (base.height<<16)) ?: 0x10001;
@@ -340,6 +333,18 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         }
     }
     for (unsigned i=0;i<stage->buffers;i++) {
+        if ((stage->flatSlots|stage->planeSlots)&(1u<<i)) {
+            // PS4Recomp BindResources, GCN_BUFFER_FLATBUF. The SRT walker
+            // produced this draw's flattened user data, not a guest V#.
+            BOOL planes=(stage->planeSlots&(1u<<i))!=0;
+            NSUInteger size=(planes ? 24 : stage->flatWords)*sizeof(uint32_t);
+            buffers[i]=[self snapshot:0 bytes:MAX(size,minLength[i])];
+            if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
+            memcpy(buffers[i].contents,planes ? stage->clipPlanes : stage->flat,size);
+            byteCount[i]=sizes[1+i]=words[14+i]=(uint32_t)size;
+            enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
+            continue;
+        }
         const uint32_t *d=stage->descriptors+stage->bufferAt[i];
         uintptr_t address=g3Address(d);
         NSUInteger stride=(d[1]>>16)&0x3fff;
@@ -354,6 +359,12 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             continue;
         }
         if (d[1]>>31) return g3BindError(stage,__LINE__,i);
+        uint32_t limit=(uint32_t)size;
+        if (stage->flat) {
+            size_t bytes=size;
+            if (!g3LiveBufferRange(&address,&bytes,&limit)) return g3BindError(stage,__LINE__,i);
+            size=bytes;
+        }
         // The compiled constant alias may be larger than this draw's
         // descriptor. Zero the tail and keep the guest bounds for SSBO reads.
         if (_useUniformSnapshots &&
@@ -379,7 +390,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         }
         sizes[1+i]=size;
         // gcn_recompiler.h gcn_push_data::buf_sizes begins at byte 56.
-        if (stage->nativePS) words[14+i]=(uint32_t)size;
+        if (stage->nativePS) words[14+i]=limit;
         enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
     }
     for (NSUInteger k=0;k<count;k++) {
@@ -395,12 +406,13 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                 g3TextureProbeBytes(probe,normalized,sizeof(normalized));
                 ++probe->images; // GPU pixels were not read or attested
             }
-            id<MTLTexture> texture=[self material:t];
+            id<MTLTexture> texture=[self material:t multisample:op->textureType==MTLTextureType2DMultisample];
             if (base && (texture.parentTexture ?: texture)==base) {
                 texture=[self readableCopy:texture];
                 if ((t[3]&4095)==0xf2e) texture=g3BGR(texture,texture.pixelFormat);
             }
             if (!texture || texture.textureType!=op->textureType) {
+                stage->textureMismatch=texture!=nil;
 #if TARGET_OS_IOS
                 g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,1,(unsigned)index,(int)op->textureType,
                     texture ? (int)texture.textureType : -1};
@@ -408,7 +420,8 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                     (unsigned long)index,(unsigned long)op->textureType,texture ? (long)texture.textureType : -1L,
                     t[3]>>28,(t[1]>>20)&63,texture==nil);
 #endif
-                NSLog(@"Unsupported image %lu (%x %x %x %x)",index,t[0],t[1],t[2],t[3]);
+                NSLog(@"Unsupported image %lu (%x %x %x %x) expected=%lu actual=%ld",index,t[0],t[1],t[2],t[3],
+                      (unsigned long)op->textureType,texture ? (long)texture.textureType : -1L);
                 return NO;
             }
             if (g3TableImage(table,index,texture.gpuResourceID,NO,texture)) {
@@ -440,6 +453,9 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             return NO;
         }
         if (index==0 || index==25 || index>=16) continue;
+        // The live converter explicitly assigned each SSBO its Metal
+        // index. Legacy compiler-generated names use different numbering.
+        if (stage->flat && index<=stage->buffers) continue;
         if (op->nameKind==G3BindConstant) {
             unsigned i=op->number-stage->base;
             if (i>=stage->buffers || op->bufferSize>buffers[i].length) return g3BindError(stage,__LINE__,i);
@@ -602,11 +618,54 @@ static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL rec
                   stage,(unsigned long long)program,reason,
                   detail ?: "no-layout-to-decode",(unsigned)baseFunction,(unsigned)anyFunction,(unsigned)recipe);
 }
+
+static void g3LiveFailure(bool vertex,uint64_t program,const char *reason) {
+    g3_mobile_shader_failure(!vertex,program,reason,NULL);
+}
+#else
+static void g3LiveFailure(bool vertex,uint64_t program,const char *reason) {
+    NSLog(@"Metal 4 %s %016llx %s",vertex ? "VS" : "PS",(unsigned long long)program,reason);
+}
 #endif
 
 #include "IndexRangeMemo.h"
 static _Thread_local G3IndexRangeMemo g3IndexMemos[16];
 static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU;
+#ifdef GOW3_IOS_PLAY
+static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
+    return address+length>=address && g3Read(address,out,length);
+}
+
+// Called on the serial GNM worker, before issuing the draw. Do not retain a
+// pointer to draw, its PM4 register windows or any descriptor table.
+- (id<MTLLibrary>)liveStage:(G3Stage *)stage vertex:(BOOL)vertex draw:(const G3Draw *)draw
+                      token:(uint32_t *)token error:(NSError **)error {
+    if (!_liveShaders) {
+        _liveShaders=g3LiveCreate();
+        _liveLibraries=[NSCache new];
+        _liveLibraries.countLimit=G3LiveCacheLimit;
+    }
+    uint64_t program=vertex ? draw->vs : draw->ps;
+    char why[512]={0};
+    G3LiveResult live={0};
+    if (!g3LiveResolve(_liveShaders,vertex,program,draw->context,draw->shader,g3LiveRead,NULL,
+                       stage,&live,why,sizeof(why))) {
+        NSLog(@"GNM translation failed %016llx %s",(unsigned long long)program,why);
+        g3LiveFailure(vertex,program,"translation-failed");
+        return nil;
+    }
+    id<MTLLibrary> library=g3LiveLibrary(_compiler,_liveLibraries,live,error);
+    if (!library) {
+        g3LiveFailure(vertex,program,"metal-compile-failed");
+        return nil;
+    }
+    *token=live.token;
+    if (live.translated) NSLog(@"Metal 4 first use %s %016llx token=%u",vertex ? "VS" : "PS",
+                               (unsigned long long)program,live.token);
+    return library;
+}
+#endif
+
 - (BOOL)geometry:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const uint32_t *c=draw->context;
     G3ShaderRecord *vs=nvn_hm_get(&_programs,&draw->vs);
@@ -618,15 +677,44 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
 #else
     const char **vsDetail=NULL,**fsDetail=NULL;
 #endif
-    // Preserve VS-before-PS validation; do not read the other stage's guest
-    // descriptors merely to log a failure.
-    BOOL vertexOK=vs && fs && g3Layout(vs->recipe[0],draw->vs,draw->shader+0x4c,&vertex,vs->fetch[0],vsDetail);
-    BOOL fragmentOK=vertexOK && g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment,NULL,fsDetail);
+    id<MTLLibrary> liveVS=nil,livePS=nil;
+    uint32_t vsToken=0,psToken=0;
+    BOOL vertexOK=vs && g3Layout(vs->recipe[0],draw->vs,draw->shader+0x4c,&vertex,vs->fetch[0],vsDetail);
+    unsigned variantIndex=0;
+    if (vertexOK && vertex.incompatible) {
+        for (unsigned k=1;k<32;k++) {
+            if (!vs->recipe[k]) continue;
+            G3Stage candidate={0};
+            if (!g3Layout(vs->recipe[k],draw->vs,draw->shader+0x4c,&candidate,vs->fetch[k],NULL) ||
+                candidate.incompatible) continue;
+            vertex=candidate;
+            variantIndex=k;
+            break;
+        }
+        vertexOK=!vertex.incompatible;
+    }
+    float vp[6];
+    memcpy(vp,c+0x10f,sizeof(vp));
+    BOOL symmetric=!(c[0x204]&(1u<<19));
+    BOOL adjusted=vertexOK && vs->clip[variantIndex]!=nil;
+#ifdef GOW3_IOS_PLAY
+    if (!vertexOK || (!adjusted && (symmetric || vp[2]>0 || vp[0]<0))) {
+        liveVS=[self liveStage:&vertex vertex:YES draw:draw token:&vsToken error:error];
+        vertexOK=adjusted=liveVS!=nil;
+    }
+#endif
+    BOOL fragmentOK=vertexOK && fs && g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment,NULL,fsDetail);
+#ifdef GOW3_IOS_PLAY
+    if (vertexOK && !fragmentOK) {
+        livePS=[self liveStage:&fragment vertex:NO draw:draw token:&psToken error:error];
+        fragmentOK=livePS!=nil;
+    }
+#endif
     if (!fragmentOK) {
 #if TARGET_OS_IOS
-        if (!vs || (fs && !vertexOK))
+        if (!vertexOK)
             [self g3LogGeometryShader:draw->vs stage:"vertex" record:vs detail:vs && vs->recipe[0] ? vertexFailure : NULL];
-        if (!fs || (vertexOK && !fragmentOK))
+        if (vertexOK && !fragmentOK)
             [self g3LogGeometryShader:draw->ps stage:"fragment" record:fs detail:fs && fs->recipe[0] ? fragmentFailure : NULL];
 #endif
 #if TARGET_OS_OSX
@@ -635,25 +723,8 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
         NSLog(@"Missing geometry layout %016llx %016llx (%lu recipes)",draw->vs,draw->ps,(unsigned long)_recipes.count);
         return g3DrawError(draw,__LINE__);
     }
-    unsigned variantIndex=0;
-    if (vertex.incompatible) {
-        for (unsigned k=1;k<32;k++) {
-            if (!vs->recipe[k]) continue;
-            G3Stage candidate={0};
-            if (!g3Layout(vs->recipe[k],draw->vs,draw->shader+0x4c,&candidate,vs->fetch[k],NULL) || candidate.incompatible) continue;
-            vertex=candidate;
-            variantIndex=k;
-            break;
-        }
-        if (vertex.incompatible) {
 #if TARGET_OS_OSX
-            g3CaptureMissing(draw);
-#endif
-            return g3DrawError(draw,__LINE__);
-        }
-    }
-#if TARGET_OS_OSX
-    if (_traceFetch && !vs->reported[variantIndex]) {
+    if (_traceFetch && !liveVS && !vs->reported[variantIndex]) {
         vs->reported[variantIndex]=YES;
         fprintf(stderr,"Metal 4 fetch %016llx_%u attributes=%u VGT_INDX_OFFSET=%d selectors=",
                 draw->vs,variantIndex,vertex.attributeCount,(int32_t)c[0x102]);
@@ -661,10 +732,11 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
         fputc('\n',stderr);
     }
 #endif
-    float vp[6];
-    memcpy(vp,c+0x10f,sizeof(vp));
-    BOOL symmetric=!(c[0x204]&(1u<<19));
-    BOOL adjusted=vs->clip[variantIndex]!=nil;
+    if (vertex.clipDisabled) {
+        // The live VS maps screen positions to [-1,+1] in a 16384 viewport.
+        // Fold Metal's Y flip into the existing clip function.
+        vp[0]=vp[1]=vp[2]=vp[3]=8192.0f;
+    }
     if (!adjusted && (symmetric || vp[2]>0 || vp[0]<0)) {
         NSLog(@"No clip-space conversion for %@",vs->name[variantIndex]);
         return g3DrawError(draw,__LINE__);
@@ -858,7 +930,7 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
     if (!bounded) return g3DrawError(draw,__LINE__);
     unsigned fragmentVariant=0;
 #ifdef G3_IOS_FIRST_BATTLE
-    if (g3D2Eligible(_testOpeningD2,draw->vs,draw->ps,draw->width,draw->height,
+    if (!livePS && g3D2Eligible(_testOpeningD2,draw->vs,draw->ps,draw->width,draw->height,
                      (unsigned)samples,draw->format,control,mask) && !second && depth &&
         depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && fs->recipe[2] &&
         [fs->name[2] isEqualToString:@"g3_3ea8243dc299f63d_2"]) {
@@ -916,6 +988,12 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
         key.type[i]=(uint32_t)type;
         key.stride[i]=stride;
     }
+    // A shape mismatch is detected during binding, before encoding any
+    // primitives. Retry the fragment stage once with the live descriptors.
+retryPipeline:
+    key.liveVS=vsToken;
+    key.livePS=psToken;
+    key.variant=variantIndex|(fragmentVariant<<8);
     if (probe) probe->key=nvn_hm_hash(&key,sizeof(key));
     id<MTLRenderPipelineState> pipeline=(__bridge id)nvn_hm_get(&_drawPipelines,&key);
     if (pipeline) G3_PHASE_COUNT(GPPsoLocalHit,1);
@@ -927,10 +1005,11 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
             desc.layouts[g3VertexSlot(i)].stride=key.stride[i];
         }
         MTL4RenderPipelineDescriptor *state=[MTL4RenderPipelineDescriptor new];
-        NSString *raw=vs->name[variantIndex], *ps=fs->name[fragmentVariant];
-        NSString *vertexProgram=vs->clip[variantIndex] ?: _variants[raw] ?: raw;
-        state.vertexFunctionDescriptor=function([_supplementNames containsObject:vertexProgram] ? _supplement : _guest,vertexProgram);
-        state.fragmentFunctionDescriptor=fragmentVariant ? function(_guest,ps) :
+        NSString *raw=liveVS ? nil : vs->name[variantIndex], *ps=livePS ? @"g3_live" : fs->name[fragmentVariant];
+        NSString *vertexProgram=liveVS ? @"g3_live" : (vs->clip[variantIndex] ?: _variants[raw] ?: raw);
+        state.vertexFunctionDescriptor=liveVS ? function(liveVS,vertexProgram) :
+            function([_supplementNames containsObject:vertexProgram] ? _supplement : _guest,vertexProgram);
+        state.fragmentFunctionDescriptor=livePS ? function(livePS,ps) : fragmentVariant ? function(_guest,ps) :
             function([_supplementNames containsObject:ps] ? _supplement : _guest,_variants[ps] ?: ps);
 #if TARGET_OS_IOS
         if (fragmentVariant) g3_mobile_log("gnm-indexed-fragment-variant shader=%016llx variant=%u profile=compact-d2",
@@ -952,7 +1031,10 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
 #if TARGET_OS_IOS
         uint64_t lookupStart=g3NxNow();
 #endif
-        pipeline=[_pipelineCache pipelineForKey:name descriptor:state error:error];
+        // A live library is session-local and cannot appear in a persistent
+        // archive issued for the two immutable packaged banks.
+        pipeline=(liveVS || livePS) ? [_compiler newRenderPipelineStateWithDescriptor:state
+            compilerTaskOptions:nil error:error] : [_pipelineCache pipelineForKey:name descriptor:state error:error];
 #if TARGET_OS_IOS
         g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #endif
@@ -984,6 +1066,15 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
         probe:probe
     ];
     if (!fragmentBound) {
+#ifdef GOW3_IOS_PLAY
+        if (vertexBound && fragment.textureMismatch && !livePS) {
+            livePS=[self liveStage:&fragment vertex:NO draw:draw token:&psToken error:error];
+            if (livePS) {
+                fragmentVariant=0;
+                goto retryPipeline;
+            }
+        }
+#endif
 #if TARGET_OS_IOS
         uint64_t program=vertexBound ? draw->ps : draw->vs;
         unsigned activeVariant=vertexBound ? fragmentVariant : variantIndex;
@@ -1064,7 +1155,7 @@ static _Thread_local uint64_t g3IndexCalls,g3IndexHits,g3IndexScanned,g3IndexCPU
     else [encoder drawPrimitives:primitive vertexStart:offsets.vertex vertexCount:draw->index_count
                     instanceCount:draw->instances baseInstance:offsets.instance];
     if (probe) g3TextureProbeDraw(encoder,*probe,draw->ps);
-    if (_textureUsageTrace && batch.draws>=120 && draw->ps==0x3ea8243dc299f63dULL &&
+    if (!livePS && _textureUsageTrace && batch.draws>=120 && draw->ps==0x3ea8243dc299f63dULL &&
         target.width==1280 && target.height==720 && samples==2 && depth &&
         target.pixelFormat==MTLPixelFormatBGRA8Unorm_sRGB &&
         [(_variants[fs->name[0]] ?: fs->name[0]) isEqualToString:@"g3_3ea8243dc299f63d_2"])

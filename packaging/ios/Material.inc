@@ -69,6 +69,10 @@
 }
 
 - (id<MTLTexture>)material:(const uint32_t *)t {
+    return [self material:t multisample:NO];
+}
+
+- (id<MTLTexture>)material:(const uint32_t *)t multisample:(BOOL)multisample {
     uintptr_t address=((uintptr_t)t[0] | ((uintptr_t)(t[1]&63)<<32))<<8;
     unsigned w=(t[2]&16383)+1,h=((t[2]>>14)&16383)+1,pitch=((t[4]>>13)&16383)+1;
     unsigned fmt=(t[1]>>20)&63,num=(t[1]>>26)&15,tile=(t[3]>>20)&31;
@@ -104,6 +108,10 @@
     unsigned slot=gow3_ios_slot(address);
     id<MTLTexture> surface=slot<16 ? _targets[slot] : G3_SURFACE_GET(address);
     if (surface && surface.width==w && surface.height==h && surface.sampleCount==2 && fmt==4 && num==7) {
+        if (multisample && t[3]>>28==14 && ((t[3]>>16)&15)==1 &&
+            surface.textureType==MTLTextureType2DMultisample &&
+            surface.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && [_replay valid:@(address)])
+            return surface;
         G3Draw depth={.input_z=address,.tex_width=w,.tex_height=h};
         NSError *error=nil;
         if (![self resolveDepth:&depth error:&error]) return nil;
@@ -113,6 +121,11 @@
         // resolveColor has checked the original owner. Its single-sample
         // derivative is not itself the owner at this guest address.
         MTLPixelFormat view=num==9 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
+        // A texture2d_ms input addresses individual samples. Retain the
+        // original multisample owner and its component mapping in this case.
+        if (multisample && surface.textureType==MTLTextureType2DMultisample &&
+            t[3]>>28==14 && surface.sampleCount==(1u<<((t[3]>>16)&15)))
+            return [self colorView:surface address:address format:view swizzle:(t[3]&4095)==0xf2e];
         id<MTLTexture> resolved=[self resolveColor:surface address:address format:view];
         return (t[3]&4095)==0xf2e ? g3BGR(resolved,view) : resolved;
     }

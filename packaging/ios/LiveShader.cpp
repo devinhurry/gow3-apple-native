@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Adapted from PS4Recomp / ps4-native-mac 40062a1, ps4_gnm_draw.mm
+// (GetShader, BindResources) and ps4_gnm_shader_cache.h. Keep the original
+// recompiler, SRT walker and specialization test. A serial GNM worker owns
+// this cache. Only the two draw stages use this adapter.
+#include "LiveShader.h"
+#include <gcn_recompiler.h>
+#include <spirv_msl.hpp>
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <list>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+void check(bool success, const char *message) {
+    if (!success) throw std::runtime_error(message);
+}
+using Shader = std::unique_ptr<gcn_shader, decltype(&gcn_shader_destroy)>;
+struct Translation {
+    uint64_t id;
+    bool vertex;
+    std::vector<uint32_t> code;
+    Shader shader{nullptr, gcn_shader_destroy};
+    gcn_shader_info info{};
+    std::string source;
+    uint32_t token;
+};
+
+void replace(std::string &s, const std::string &from, const std::string &to) {
+    size_t at = 0;
+    while ((at = s.find(from, at)) != std::string::npos) {
+        s.replace(at, from.size(), to);
+        at += to.size();
+    }
+}
+
+std::string metal(const Translation &entry) {
+    using namespace spirv_cross;
+    auto *sh = entry.shader.get();
+    const auto &info = entry.info;
+    size_t count = 0;
+    auto *words = gcn_shader_spirv(sh, &count);
+    check(words && count, "empty SPIR-V");
+    CompilerMSL cross(words, count);
+    auto options = cross.get_msl_options();
+    options.platform = CompilerMSL::Options::iOS;
+    options.set_msl_version(4, 0);
+    cross.set_msl_options(options);
+    const auto stage = entry.vertex ? spv::ExecutionModelVertex : spv::ExecutionModelFragment;
+    auto points = cross.get_entry_points_and_stages();
+    check(points.size() == 1 && points[0].execution_model == stage, "wrong SPIR-V stage");
+    cross.rename_entry_point(points[0].name, "g3_live", stage);
+    // Bind explicitly. An optimized-out descriptor must not renumber the
+    // following ones. Push constants and the size table use slots 0 and 25.
+    auto bind = [&](uint32_t set, uint32_t binding, uint32_t index) {
+        MSLResourceBinding b{};
+        b.stage = stage;
+        b.desc_set = set;
+        b.binding = binding;
+        b.msl_buffer = b.msl_texture = b.msl_sampler = index;
+        cross.add_msl_resource_binding(b);
+    };
+    bind(kPushConstDescSet, kPushConstBinding, 0);
+    for (unsigned i = 0; i < info.num_buffers; ++i) {
+        gcn_buffer_binding b{};
+        check(gcn_shader_get_buffer(sh, i, &b), "missing live buffer");
+        if ((b.type != GCN_BUFFER_GUEST && b.type != GCN_BUFFER_FLATBUF &&
+             b.type != GCN_BUFFER_CLIP_PLANES) || b.is_written || b.buffer_slot != i) {
+            throw std::runtime_error("unsupported live buffer " + std::to_string(i) +
+                " type=" + std::to_string(b.type) + " slot=" + std::to_string(b.buffer_slot) +
+                " written=" + std::to_string(b.is_written));
+        }
+        bind(0, b.spirv_binding, i + 1);
+    }
+    for (unsigned i = 0; i < info.num_images; ++i) {
+        gcn_image_binding b{};
+        check(gcn_shader_get_image(sh, i, &b) && !b.is_storage && !b.is_atomic &&
+              b.num_bindings == 1, "unsupported live image access");
+        bind(0, b.spirv_binding, i);
+    }
+    for (unsigned i = 0; i < info.num_samplers; ++i) {
+        gcn_sampler_binding b{};
+        check(gcn_shader_get_sampler(sh, i, &b), "unknown sampler");
+        bind(0, b.spirv_binding, i);
+    }
+    std::string source = cross.compile();
+    replace(source, "[[clang::optnone]] ", "");
+    if (entry.vertex) {
+        // Same GNM viewport transform as supplement.compile_one.
+        const std::string begin = "g3_live(";
+        auto at = source.find(begin);
+        check(at != std::string::npos && source.find(begin, at + 1) == std::string::npos &&
+              source.find("out.gl_Position") != std::string::npos &&
+              source.find("return out;") != std::string::npos, "unsupported vertex entry");
+        at += begin.size();
+        auto first = source.find_first_not_of(" \n\t", at);
+        check(first != std::string::npos, "incomplete vertex entry");
+        source.insert(at, std::string("constant float4& g3_view [[buffer(28)]]") +
+                          (source[first] == ')' ? "" : ", "));
+        replace(source, "return out;", "out.gl_Position.xy *= g3_view.xy; "
+                "out.gl_Position.z = dot(out.gl_Position.zw, g3_view.zw); return out;");
+    }
+    return source;
+}
+
+using Scratch = std::array<uint32_t, 1024>;
+void resolveResources(const Translation &entry, const gcn_compile_desc &d, G3Stage &stage, Scratch &flat) {
+    auto *sh = entry.shader.get();
+    const auto &info = entry.info;
+    check(gcn_shader_build_flatbuf(sh, d.user_data, d.read_guest, d.read_ctx, flat.data(), flat.size()),
+          "unmapped descriptor table");
+    stage = {};
+    stage.mapped = stage.nativePS = true; // gcn_push_data ABI for both stages
+    stage.vertexSGPR = stage.instanceSGPR = -1;
+    stage.flat = flat.data();
+    stage.flatWords = info.flatbuf_size_dw;
+    unsigned at = 0;
+    for (unsigned i = 0; i < info.num_buffers; ++i) {
+        stage.bufferAt[stage.buffers++] = at;
+        gcn_buffer_binding b{};
+        check(gcn_shader_get_buffer(sh, i, &b), "unknown live buffer");
+        if (b.type == GCN_BUFFER_CLIP_PLANES) {
+            stage.planeSlots |= 1u << i;
+            at += 4;
+            continue;
+        }
+        if (b.type == GCN_BUFFER_FLATBUF) {
+            stage.flatSlots |= 1u << i;
+            at += 4;
+            continue;
+        }
+        // The upstream API writes the null descriptor on an unbound buffer.
+        if (!gcn_shader_fetch_buffer_sharp(sh, i, flat.data(), d.code_addr, stage.descriptors + at))
+            std::fill_n(stage.descriptors + at, 4, 0);
+        at += 4;
+    }
+    for (unsigned i = 0; i < info.num_images; ++i) {
+        stage.imageAt[stage.images++] = at;
+        check(gcn_shader_fetch_image_sharp(sh, i, flat.data(), stage.descriptors + at), "invalid live texture");
+        at += 8;
+    }
+    for (unsigned i = 0; i < info.num_samplers; ++i) {
+        stage.samplerAt[stage.samplers++] = at;
+        gcn_sampler_binding b{};
+        check(gcn_shader_get_sampler(sh, i, &b), "missing sampler state");
+        auto *sampler = stage.descriptors + at;
+        // PS4Recomp BindResources supplies a zero S# when the instruction
+        // selects the sampler at runtime. Never reuse a previous descriptor.
+        if (!gcn_shader_fetch_sampler_sharp(sh, i, flat.data(), sampler))
+            std::fill_n(sampler, 4, 0);
+        if (!b.is_depth) sampler[0] &= ~0x7000u; // separate compare and regular cache keys
+        at += 4;
+    }
+    if (info.has_fetch_shader) {
+        check(info.vertex_offset_sgpr >= -1 && info.vertex_offset_sgpr < 16 &&
+              info.instance_offset_sgpr >= -1 && info.instance_offset_sgpr < 16, "unknown fetch offset");
+        stage.vertexSGPR = info.vertex_offset_sgpr;
+        stage.instanceSGPR = info.instance_offset_sgpr;
+    }
+    for (unsigned i = 0; i < info.num_vertex_attribs; ++i) {
+        gcn_vertex_attrib a{};
+        check(gcn_shader_get_vertex_attrib(sh, i, &a) && a.location == i && !a.step_rate &&
+              !a.inst_offset && !a.divisor, "unsupported stepped or offset vertex attribute");
+        uint32_t *v = stage.attributes[i];
+        check(gcn_shader_fetch_vertex_attrib_sharp(sh, i, d.user_data, d.read_guest, d.read_ctx, v),
+              "unmapped live vertex attribute");
+        check(!a.data_format || (a.data_format == ((v[3] >> 15) & 15) &&
+              a.num_format == ((v[3] >> 12) & 7)), "typed vertex fetch override");
+        ++stage.attributeCount;
+    }
+}
+} // namespace
+
+struct G3LiveCache {
+    std::vector<uint32_t> regs = std::vector<uint32_t>(0x10000);
+    using Entries = std::list<Translation>;
+    Entries entries;
+    std::unordered_multimap<uint64_t, Entries::iterator> byProgram;
+    std::vector<uint32_t> program;
+    Scratch scratch[2]{};
+    uint32_t serial = 0;
+    gcn_profile profile{};
+    G3LiveCache() {
+        gcn_profile_default_metal(&profile);
+        // Geometry.inc already applies the GNM -w..w to Metal 0..w
+        // transform in the viewport variant. Do it exactly once.
+        profile.supports_depth_clip_control = true;
+    }
+};
+
+G3LiveCache *g3LiveCreate() try { return new G3LiveCache; } catch (...) { return nullptr; }
+void g3LiveDestroy(G3LiveCache *cache) { delete cache; }
+
+bool g3LiveResolve(G3LiveCache *cache, bool vertex, uint64_t id, const uint32_t *context,
+                   const uint32_t *shader, G3LiveRead read, void *opaque, G3Stage *stage,
+                   G3LiveResult *result, char *error, size_t capacity) try {
+    check(cache && context && shader && stage && result && id && read, "missing shader inputs");
+    *result = {};
+    auto &regs = cache->regs;
+    std::copy_n(context, 1024, regs.data() + 0xa000);
+    std::copy_n(shader, 1024, regs.data() + 0x2c00);
+    gcn_compile_desc d{};
+    gcn_runtime_info rt{};
+    const auto hw = vertex ? GCN_HW_VS : GCN_HW_PS;
+    const auto sw = vertex ? GCN_SW_VERTEX : GCN_SW_FRAGMENT;
+    check(gcn_stage_from_regs(regs.data(), regs.size(), hw, &d.code_addr, d.user_data) &&
+          gcn_runtime_info_from_regs(regs.data(), regs.size(), hw, sw, &cache->profile, &rt),
+          "invalid live shader registers");
+    // Keep the guest export swizzle. This renderer already swaps the
+    // sampled view and VideoOut (g3BGR), unlike PS4Recomp's format mapping.
+    d.hw_stage = hw;
+    d.sw_stage = sw;
+    d.read_guest = read;
+    d.read_ctx = opaque;
+    d.profile = &cache->profile;
+    d.runtime = &rt;
+    uint32_t head[2]{}, footer[7]{};
+    check(read(opaque, d.code_addr, head, sizeof(head)) && head[0] == 0xbeeb03ff && head[1] < 8192,
+          "invalid live code header");
+    auto span = (head[1]+1)*8u;
+    check(read(opaque, d.code_addr + span, footer, sizeof(footer)) &&
+          std::memcmp(footer, "OrbShdr\7", 8) == 0 && ((footer[2] >> 2) & 15) == (vertex ? 1u : 0u) &&
+          (uint64_t(footer[5]) << 32 | footer[4]) == id, "stage or program does not match draw");
+    d.code_size = footer[2] >> 8;
+    check(d.code_size >= 8 && d.code_size <= span && !(d.code_size % 4), "bad live program length");
+    auto &code = cache->program;
+    code.resize(d.code_size / 4);
+    check(read(opaque, d.code_addr, code.data(), d.code_size) &&
+          !std::memcmp(code.data(), head, sizeof(head)), "program changed during replay");
+    d.code = code.data();
+    d.hash = id;
+    d.flags = GCN_COMPILE_ALLOW_NO_FOOTER;
+    auto bind = [&](const Translation &entry) {
+        resolveResources(entry, d, *stage, cache->scratch[vertex]);
+        stage->clipPlanes = context + 0x16f;
+        stage->clipDisabled = vertex && rt.vs.clip_disable;
+        // MakePushData in ps4_gnm_draw.mm. Bit patterns are IEEE floats.
+        const uint32_t vte = context[0x206];
+        stage->viewport[0] = (vte & 2) ? context[0x110] : 0;
+        stage->viewport[1] = (vte & 8) ? context[0x112] : 0;
+        stage->viewport[2] = (vte & 1) ? context[0x10f] : 0x3f800000;
+        stage->viewport[3] = (vte & 4) ? context[0x111] : 0x3f800000;
+    };
+    auto &entries = cache->entries;
+    // The guest ID narrows the search only. Revalidate the exact code,
+    // runtime info, fetch shader and resource specialization on every hit.
+    auto [first, end] = cache->byProgram.equal_range(id);
+    for (; first != end; ++first) {
+        auto it = first->second;
+        if (it->vertex != vertex || it->code != code ||
+            !gcn_shader_is_compatible(it->shader.get(), d.user_data, &rt, read, opaque)) continue;
+        bind(*it);
+        entries.splice(entries.begin(), entries, it);
+        *result = {it->token, it->source.c_str(), false};
+        return true;
+    }
+    Translation entry{};
+    entry.vertex = vertex;
+    entry.id = id;
+    char log[1024]{};
+    gcn_shader *raw = nullptr;
+    auto status = gcn_compile(&d, &raw, log, sizeof(log));
+    entry.shader.reset(raw);
+    check(status == GCN_OK && raw, log[0] ? log : "GCN translation failed");
+    auto &info = entry.info;
+    gcn_shader_get_info(raw, &info);
+    check(!info.translation_failed && !info.null_image_reads && info.num_buffers <= 12 &&
+          info.num_images <= 12 && info.num_samplers <= 12 && info.num_vertex_attribs <= 12 &&
+          !info.num_fmasks && !info.num_image_tables && !info.uses_guest_memory &&
+          !info.fetch_shader_inlined && info.flatbuf_size_dw >= 16 && info.flatbuf_size_dw <= 1024,
+          "unsupported GCN translation or resource class");
+    entry.source = metal(entry);
+    bind(entry);
+    // Never recycle a token while a pipeline from this screen can still exist.
+    check(cache->serial < 0x7fffffff, "live shader token exhausted");
+    entry.token = ++cache->serial;
+    entry.code = std::move(code);
+    entries.push_front(std::move(entry));
+    try {
+        cache->byProgram.emplace(id, entries.begin());
+    } catch (...) {
+        entries.pop_front();
+        throw;
+    }
+    if (entries.size() > G3LiveCacheLimit) {
+        auto last = std::prev(entries.end());
+        auto [pos, stop] = cache->byProgram.equal_range(last->id);
+        while (pos != stop && pos->second != last) ++pos;
+        check(pos != stop, "inconsistent shader LRU");
+        cache->byProgram.erase(pos);
+        entries.erase(last);
+    }
+    *result = {entries.front().token, entries.front().source.c_str(), true};
+    return true;
+} catch (const std::exception &e) {
+    if (error && capacity) std::snprintf(error, capacity, "%s", e.what());
+    return false;
+} catch (...) {
+    if (error && capacity) std::snprintf(error, capacity, "unknown live shader error");
+    return false;
+}

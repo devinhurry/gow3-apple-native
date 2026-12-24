@@ -54,7 +54,12 @@ def archive(ipa):
         binary.write_bytes(executable)
         del executable
         packed = section(binary)
+        symbols = subprocess.check_output(["xcrun", "nm", "-U", binary], text=True)
+        linked = {line.split(maxsplit=2)[-1] for line in symbols.splitlines() if line.strip()}
+        first_use = {"_g3LiveResolve", "_gcn_compile", "_gcn_shader_is_compatible",
+                     "-[G3Screen liveStage:vertex:draw:token:error:]"}.issubset(linked)
         return pins, plistlib.loads(packed), dict(build=info["CFBundleVersion"], diagnostic=diagnostic,
+                                                  indexed_first_use_linked=first_use,
                                                   pair=digest(pair), section=digest(packed))
 
 

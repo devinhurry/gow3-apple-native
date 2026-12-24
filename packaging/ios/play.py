@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from supplement import compile_extra
+from play_deps import shader_libraries
 
 from metal_guard import check_graphics
 from aot import HERE, build_objects, tool
@@ -38,7 +39,13 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
     if device and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1":
         flags.append("-DG3_IOS_FIRST_BATTLE=1")
     objects = renderer_objects(sdk, work/sdk/"play-renderer", flags, sources)
-    command = [*compiler(sdk), "-fobjc-arc", "-fblocks", *objects, *native, *aot,
+    libraries = shader_libraries(deps, sdk)
+    if not all(path.is_file() for path in libraries):
+        raise ValueError("Prepare the pinned GCN and SPIRV-Cross libraries with play_deps.py first")
+    live_flags = ["-std=c++23", "-O2", "-I" + str(deps/"ps4-native-mac/3rdparty/gcn-recompiler/include"),
+                  "-I" + str(deps/"spirv-cross")]
+    objects += renderer_objects(sdk, work/sdk/"play-renderer", live_flags, [HERE/"LiveShader.cpp"])
+    command = [*compiler(sdk), "-fobjc-arc", "-fblocks", *objects, *native, *aot, *libraries,
                     *(ff / "lib" / ("lib" + n + ".a")
                                                 for n in ("avcodec", "swscale", "avutil")),
                     *(arg for name in frameworks for arg in ("-framework", name)),
@@ -53,4 +60,9 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None):
 
 
 def licenses(deps):
-    return [deps / "ffmpeg/COPYING.LGPLv2.1"]
+    gcn = deps / "ps4-native-mac/3rdparty/gcn-recompiler"
+    return [deps / "ffmpeg/COPYING.LGPLv2.1", gcn / "LICENSE", deps / "spirv-cross/LICENSE",
+            *(gcn / "externals" / path for path in ("boost/LICENSE_1_0.txt", "fmt/LICENSE",
+                                                    "magic_enum/LICENSE", "sirit/LICENSE.txt")),
+            gcn / "externals/sirit/externals/SPIRV-Headers/LICENSE",
+            *sorted((deps/"spirv-cross/LICENSES").glob("*.txt"))]
