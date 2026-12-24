@@ -356,7 +356,13 @@ int g3_audio_write(G3Audio *audio,const void *samples,int bytes) {
             pthread_mutex_unlock(&device->lifetime); atomic_store(&slot->busy,0); return 0;
         }
 #endif
-        memcpy(slot->buffer->mAudioData,samples,bytes);
+#if !TARGET_OS_IOS && G3_DEPTH_REGISTRY_PROBE
+        const char *terminal=getenv("G3_HEADLESS_TERMINAL_ONLY");
+        if(terminal && !strcmp(terminal,"1"))
+            memset(slot->buffer->mAudioData,0,bytes); // pace the hardware queue with silence only
+        else
+#endif
+            memcpy(slot->buffer->mAudioData,samples,bytes);
         slot->buffer->mAudioDataByteSize=bytes;
         atomic_fetch_add(&device->queued,bytes);
         OSStatus enqueue=AudioQueueEnqueueBuffer(device->queue,slot->buffer,0,NULL);

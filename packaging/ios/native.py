@@ -130,7 +130,7 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None, internal_pr
     def compile_one(src):
         obj = out / (("atrac-" if atrac in src.parents else "") + src.name + ".o")
         command = [*comp, *flags]
-        if sdk=="macosx" and src.name in ("Bootstrap.c","Submit.c") and os.getenv("G3_DEPTH_REGISTRY_BUILD")=="1":
+        if sdk=="macosx" and src.name in ("Audio.c","Bootstrap.c","Submit.c") and os.getenv("G3_DEPTH_REGISTRY_BUILD")=="1":
             command.append("-DG3_DEPTH_REGISTRY_PROBE=1")
         if paired and src.name in ("Bootstrap.c","Submit.c","static_dispatch.c"):
             command.append("-DG3_PAIRED_INTERNAL=1")
