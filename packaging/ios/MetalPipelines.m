@@ -6,6 +6,13 @@
 #import "PsoExactKey.h"
 #import "MobileLog.h"
 #include "NxTiming.h"
+#if TARGET_OS_IOS
+#define TRACE_START(v) uint64_t v=g3HitchStart()
+#define TRACE_END(v,k,w,ok) g3HitchStage(v,k,w,ok)
+#else
+#define TRACE_START(v) ((void)0)
+#define TRACE_END(...) ((void)0)
+#endif
 #include "PerfPhases.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -1222,7 +1229,9 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         if (!entry.done) {
             G3_PHASE_COUNT(GPPsoWait,1);
             G3_PHASE_SCOPE(waitTiming,GTPsoWait);
+            TRACE_START(joinStart);
             while (!entry.done) [entry.condition wait];
+            TRACE_END(joinStart,"join",worker!=nil,entry.done);
         } else if (entry.pipeline) G3_PHASE_COUNT(GPPsoSharedHit,1);
         id result=entry.pipeline;
         BOOL retry=allowSpecRetry && !result && entry.failedSpeculation;
@@ -1246,7 +1255,9 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     // Failure drops the entry so a later exact demand can build on its own.
     BOOL usable=snapshot && (!compute || validComputeKernel(snapshot,&failure));
     const BOOL runtime=!compute && ([description[0][0] unsignedIntegerValue]==2 || [description[1][0] unsignedIntegerValue]==2);
+    TRACE_START(archiveStart);
     id result=usable ? (compute ? (id)[_archive compute:snapshot] : (id)[_archive render:snapshot]) : nil;
+    if (usable && _archive) TRACE_END(archiveStart,"archive",worker!=nil,result!=nil);
     if (result) G3_PHASE_COUNT(GPPsoArchiveHit,1);
     if (result && runtime) {
         @synchronized(_liveArchiveHits) { [_liveArchiveHits addObject:result]; }
@@ -1263,10 +1274,16 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     if (usable && !result) {
         G3ArchiveEpoch *epoch=runtime ? [_archive beginLiveWorkingCapture] : nil;
         if (!epoch) epoch=[_archive beginCapture];
+        TRACE_START(compilerStart);
         result=compile(epoch.compiler ?: _compiler,snapshot,compute,&failure);
+        TRACE_END(compilerStart,"compiler",worker!=nil,result!=nil);
         [_archive finishCapture:epoch success:result!=nil];
         // Archive capture must remain optional even if Metal refuses it.
-        if (!result && epoch) result=compile(_compiler,snapshot,compute,&failure);
+        if (!result && epoch) {
+            TRACE_START(retry);
+            result=compile(_compiler,snapshot,compute,&failure);
+            TRACE_END(retry,"fallback",worker!=nil,result!=nil);
+        }
     }
     if (result && runtime) {
         @synchronized(_liveArchiveHits) { [_livePipelineKeys setObject:cacheKey forKey:result]; }
