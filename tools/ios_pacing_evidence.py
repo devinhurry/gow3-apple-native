@@ -22,7 +22,7 @@ def analyze(lines):
     cap=None
     launched=False
     pending=[]
-    actual={}
+    actual=defaultdict(list)
     targets=[]
     spans=[]
     gaps=[]
@@ -48,7 +48,7 @@ def analyze(lines):
             if code=="present-pacing" and "new_source" in v:
                 pending.append((cap,v))
             elif code=="present-actual-intervals":
-                actual[(v["scene"],v["picture"])]=v
+                actual[(v["scene"],v["picture"])].append(v)
             elif code=="present-driver-targets":
                 targets.append(v)
         if m:=PSO.fullmatch(line):
@@ -63,6 +63,7 @@ def analyze(lines):
             limits.append(line)
     windows=[]
     counts=defaultdict(Counter)
+    keys=Counter((v["scene"],v["picture"]) for _,v in pending)
     for cap,v in pending:
         scene=v["scene"]
         sec=float(v["window_ms"])/1000
@@ -79,9 +80,11 @@ def analyze(lines):
             elif cap==30 and supply>=30 and output<28 and not repeat:
                 label="fixed-30 output shortfall despite copy supply"
         counts[scene][label]+=1
+        key=(scene,v["picture"])
+        interval=actual.get(key,[])
         windows.append(dict(scene=scene,picture=v["picture"],cap=cap,callback_feedback=callbacks,positive=confirmed,
           confirmed_rate=float(v["rate"]),copy_supply_per_s=supply,new_source_per_s=output,classification=label,
-          actual_intervals=actual.get((scene,v["picture"]))))
+          actual_intervals=interval[0] if keys[key]==1 and len(interval)==1 else None))
     overlap=[]
     for scene,prev,nxt,a,b in sorted(gaps,key=lambda g:g[3]):
         clipped=[(max(a,c),min(b,d),lane) for c,d,lane in spans if c<b and a<d]
