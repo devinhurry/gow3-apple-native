@@ -6,7 +6,7 @@
 #include "AudioSessionPolicy.h"
 
 static G3AudioIntent g3AudioIntent;
-static BOOL g3AudioSessionOwned;
+static BOOL g3AudioSessionOwned,g3AudioSessionReady;
 static NSString *const G3AudioResumeChanged=@"G3AudioResumeChanged";
 static void g3AudioPublishResume(void) {
     [NSNotificationCenter.defaultCenter postNotificationName:G3AudioResumeChanged object:nil];
@@ -14,7 +14,9 @@ static void g3AudioPublishResume(void) {
 static BOOL g3AudioResumeVisible(void) { return g3AudioCanResume(g3AudioIntent); }
 
 static void g3ApplyAudioSession(unsigned attempt) {
-    if(!g3AudioWantsOutput(g3AudioIntent)) {
+    const BOOL probe=g3AudioIntent.resumeProbe;
+    if(!probe && !g3AudioWantsOutput(g3AudioIntent)) {
+        g3AudioSessionReady=NO;
         g3_audio_set_output_ready(false);
         g3AudioPublishResume();
         return;
@@ -32,7 +34,10 @@ static void g3ApplyAudioSession(unsigned attempt) {
         g3_mobile_log("audio-session-quantum-preference-error code=%ld",(long)error.code);
     error=nil;
     BOOL activated=[session setActive:YES error:&error];
-    g3_audio_set_output_ready(activated);
+    if(probe) g3AudioCompleteProbe(&g3AudioIntent,activated);
+    g3AudioSessionReady=activated && g3AudioWantsOutput(g3AudioIntent);
+    g3_audio_set_output_ready(g3AudioSessionReady);
+    if(probe) g3AudioPublishResume();
     if(activated) {
         g3AudioSessionOwned=YES;
         g3_mobile_log("audio-session-active categoryPlayback=%d sampleRate=%.0f ioMs=%.2f outputs=%lu",
@@ -41,6 +46,7 @@ static void g3ApplyAudioSession(unsigned attempt) {
         return;
     }
     g3_mobile_log("audio-session-activation-error code=%ld retry=%u",(long)error.code,attempt);
+    if(probe) return; // An explicit recovery against an outstanding interruption is one attempt.
     // Three short retries, then half-open at most twice a minute. Any
     // interruption/hold/scene change cancels an older scheduled attempt.
     uint64_t revision=g3AudioIntent.revision;
@@ -86,6 +92,8 @@ static void g3AudioSessionWatch(void) {
             (void)n;
             if(g3AudioIntent.playing) g3_mobile_log("audio-media-services-lost");
             g3AudioIntent.mediaLost=true;
+            g3AudioIntent.resumeProbe=false;
+            g3AudioSessionReady=NO;
             g3AudioSessionOwned=NO;
             ++g3AudioIntent.revision;
             g3_audio_set_output_ready(false);
@@ -115,6 +123,22 @@ static void g3AudioSessionWatch(void) {
             }
             g3_mobile_log("audio-route-changed reason=%lu sampleRate=%.0f ioMs=%.2f outputs=%lu",
                 (unsigned long)reason,s.sampleRate,s.IOBufferDuration*1000,(unsigned long)s.currentRoute.outputs.count);
+            if(reason==AVAudioSessionRouteChangeReasonNewDeviceAvailable && s.currentRoute.outputs.count &&
+               g3AudioWantsOutput(g3AudioIntent)) {
+                NSMutableSet *before=[NSMutableSet set],*after=[NSMutableSet set];
+                for(AVAudioSessionPortDescription *p in previous.outputs) if(p.UID) [before addObject:p.UID];
+                for(AVAudioSessionPortDescription *p in s.currentRoute.outputs) if(p.UID) [after addObject:p.UID];
+                if(after.count && ![after isEqualToSet:before]) {
+                    g3_audio_wake_recovery();
+                    if(!g3AudioSessionReady) {
+                        uint64_t revision=++g3AudioIntent.revision;
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if(revision==g3AudioIntent.revision && !g3AudioSessionReady &&
+                               g3AudioWantsOutput(g3AudioIntent)) g3ApplyAudioSession(0);
+                        });
+                    }
+                }
+            }
             // Never force a route or unpark to the speaker. Recoverable route
             // churn without a private-output loss uses the paced half-open.
         }];

@@ -17,9 +17,9 @@ struct Queue {
     unsigned count,pending;
 };
 static struct Queue *last;
-static unsigned creates,disposes,starts;
+static unsigned creates,disposes,starts,stops;
 static bool allowCreate=true;
-static bool invalidatedDispose, invalidatedEnqueue;
+static bool invalidatedDispose, invalidatedEnqueue, failedStop;
 static struct Queue *zombie;
 static G3MobileState scene={.active=true,.generation=1};
 G3MobileState g3_mobile_state(void) {return scene;}
@@ -58,6 +58,15 @@ OSStatus AudioQueueEnqueueBuffer(AudioQueueRef q,AudioQueueBufferRef b,UInt32 a,
     return 0;
 }
 OSStatus AudioQueueStart(AudioQueueRef q,void *p) {(void)q;(void)p;++starts;return 0;}
+OSStatus AudioQueueStop(AudioQueueRef q,int immediate) {
+    assert(immediate); ++stops;
+    if(invalidatedDispose) return kAudioQueueErr_QueueInvalidated;
+    if(failedStop) return -50;
+    while(q->pending) q->callback(q->ctx,q,q->ready[--q->pending]);
+    return 0;
+}
+static void acknowledgePark(void *unused) {(void)unused;}
+static void waitPark(void) { dispatch_barrier_sync_f(parkWorker,NULL,acknowledgePark); }
 OSStatus AudioQueueGetProperty(AudioQueueRef q,UInt32 id,void *val,UInt32 *size) {
     (void)q;assert(id==kAudioQueueProperty_IsRunning && *size==sizeof(UInt32));*(UInt32 *)val=1;return 0;
 }
@@ -70,6 +79,8 @@ int main(void) {
     assert(g3_audio_queued(a)==SLOTS*sizeof silent && starts==1 && creates==1);
     assert(!g3_audio_write(a,silent,sizeof silent) && a->rejectedFull==1);
     g3_audio_set_output_ready(false);
+    waitPark(); // No follow-up guest write: the existing output must stop.
+    assert(stops==1 && last->pending==0);
     assert(!g3_audio_queued(a) && !g3_audio_write(a,silent,sizeof silent) && creates==1);
     g3_audio_set_output_ready(true);
     assert(g3_audio_write(a,silent,sizeof silent) && starts==2 && disposes==1);
@@ -81,24 +92,25 @@ int main(void) {
     // Callback raced the retry. A healthy queue must survive, not be rebuilt.
     AudioQueueBufferRef done=last->ready[--last->pending];
     last->callback(last->ctx,last,done);
-    tick=2800000000;assert(g3_audio_write(a,silent,sizeof silent) && starts==2 && disposes==1);
+    tick=1800000000;assert(g3_audio_write(a,silent,sizeof silent) && starts==2 && disposes==1); // before retryAt
     assert(!a->startFailed);
     // Media reset parks output even if synchronous disposal returns
     // QueueInvalidated. A late callback only touches the old context.
     void *oldContext=last->ctx;
     invalidatedDispose=true;
     g3_audio_set_output_ready(false);
-    assert(!g3_audio_write(a,silent,sizeof silent) && !a->device && zombie);
-    invalidatedDispose=false;
+    waitPark();
+    assert(!g3_audio_write(a,silent,sizeof silent) && !zombie); // parked return does not dispose on guest thread
     g3_audio_set_output_ready(true);
-    assert(g3_audio_write(a,silent,sizeof silent) && last->ctx!=oldContext);
+    assert(g3_audio_write(a,silent,sizeof silent) && last->ctx!=oldContext && zombie);
+    invalidatedDispose=false;
     zombie->callback(zombie->ctx,zombie,zombie->ready[--zombie->pending]);
     assert(g3_audio_queued(a)==sizeof silent);
     assert(!AudioQueueDispose(zombie,true)); // mock drops the old buffers afterwards
     zombie=NULL;
     // QueueInvalidated cannot trap us attempting to reuse a stale handle.
     invalidatedDispose=invalidatedEnqueue=true;
-    tick=2900000000;assert(!g3_audio_write(a,silent,sizeof silent) && !a->device && zombie);
+    tick=1900000000;assert(!g3_audio_write(a,silent,sizeof silent) && !a->device && zombie);
     invalidatedDispose=invalidatedEnqueue=false;
     tick=5100000000;assert(g3_audio_write(a,silent,sizeof silent) && last->ctx!=zombie->ctx);
     assert(!AudioQueueDispose(zombie,true));
@@ -111,5 +123,19 @@ int main(void) {
     tick=9000000000;assert(!g3_audio_write(a,silent,sizeof silent) && creates==attempts);
     allowCreate=true;
     tick=39000000000;assert(g3_audio_write(a,silent,sizeof silent) && creates==attempts+1);
+    g3_audio_set_output_ready(false);waitPark();g3_audio_set_output_ready(true);allowCreate=false;
+    tick=40000000000;assert(!g3_audio_write(a,silent,sizeof silent));
+    tick=41000000000;assert(!g3_audio_write(a,silent,sizeof silent));
+    tick=42000000000;assert(!g3_audio_write(a,silent,sizeof silent));
+    allowCreate=true;g3_audio_wake_recovery(); // confirmed new hardware, before 30s
+    tick=43000000000;assert(g3_audio_write(a,silent,sizeof silent));
+    failedStop=true;
+    unsigned disposedBefore=disposes;
+    g3_audio_set_output_ready(false);waitPark(); // Stop failed, Dispose frees queued buffers.
+    assert(disposes==disposedBefore+1 && !g3_audio_write(a,silent,sizeof silent));
+    failedStop=false;
+    g3_audio_set_output_ready(true);
+    assert(g3_audio_write(a,silent,sizeof silent) && last && last->pending==1);
+    g3_audio_set_output_ready(false);waitPark();
     g3_audio_close(a);
 }

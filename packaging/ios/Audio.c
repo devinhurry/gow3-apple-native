@@ -8,6 +8,10 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#if TARGET_OS_IOS
+#include <dispatch/dispatch.h>
+#include <pthread.h>
+#endif
 
 enum { SLOTS=8 };
 typedef struct {
@@ -22,6 +26,9 @@ typedef struct {
 #if TARGET_OS_IOS
     atomic_uint callbacks;
     atomic_bool claimed;
+    pthread_mutex_t lifetime; // serialize start/enqueue/stop/dispose, never held by the callback
+    uint64_t epoch;
+    bool parked;
 #endif
 } G3AudioDevice;
 struct G3Audio {
@@ -29,7 +36,7 @@ struct G3Audio {
 #if TARGET_OS_IOS
     AudioStreamBasicDescription pcm;
     UInt32 bufferBytes;
-    uint64_t generation, outputEpoch, retryAt, nextHealth, lastProgress, nextStats;
+    uint64_t generation, outputEpoch, retryAt, nextHealth, lastProgress, nextStats, retryWakeSeen, nextRecoveryCheck;
     uint32_t lastReturn, failures, rejectedFull, emptyBeforeWrite, accepted;
     bool startFailed, watchdogFailed, invalidated, stats, retryLogged;
 #else
@@ -38,12 +45,16 @@ struct G3Audio {
 };
 
 #if TARGET_OS_IOS
-static _Atomic uint64_t outputEpoch;
+static _Atomic uint64_t outputEpoch,retryWake;
+static void parkOlderDevices(uint64_t closedEpoch);
+void g3_audio_wake_recovery(void) { atomic_fetch_add_explicit(&retryWake,1,memory_order_relaxed); }
 // Even epochs park the device. Scene state is independent from audio session
 // interruptions (an interruption need not interrupt Metal or the guest timer).
 void g3_audio_set_output_ready(bool ready) {
     uint64_t old=atomic_load_explicit(&outputEpoch,memory_order_relaxed);
-    if ((old&1)!=ready) atomic_store_explicit(&outputEpoch,old+1,memory_order_release);
+    if((old&1)==ready) return;
+    atomic_store_explicit(&outputEpoch,old+1,memory_order_release);
+    if(!ready) parkOlderDevices(old+1);
 }
 static uint64_t audioEpoch(void) {
     return atomic_load_explicit(&outputEpoch,memory_order_acquire);
@@ -68,34 +79,82 @@ static void returned(void *context, AudioQueueRef queue, AudioQueueBufferRef buf
 // queue. No callback has a pointer to a guest port's lifetime or its successor.
 enum { DeviceContexts=128 };
 static G3AudioDevice devices[DeviceContexts];
-static G3AudioDevice *acquireDevice(void) {
+static pthread_once_t devicePoolOnce=PTHREAD_ONCE_INIT;
+static dispatch_queue_t parkWorker;
+static void initializeDevicePool(void) {
+    for(unsigned i=0;i<DeviceContexts;++i) pthread_mutex_init(&devices[i].lifetime,NULL);
+    parkWorker=dispatch_queue_create("org.gow3apple.audio.park",DISPATCH_QUEUE_CONCURRENT);
+}
+static void parkDevice(void *arg) {
+    const uint64_t token=(uint64_t)(uintptr_t)arg;
+    const uint64_t closedEpoch=token/DeviceContexts;
+    G3AudioDevice *device=&devices[token%DeviceContexts];
+    pthread_mutex_lock(&device->lifetime);
+    if(device->queue && device->epoch<closedEpoch && !device->parked) {
+        OSStatus status=AudioQueueStop(device->queue,true);
+        if(status && status!=kAudioQueueErr_QueueInvalidated) {
+            g3_mobile_log("audio-queue-park-stop-error code=%d",(int)status);
+            status=AudioQueueDispose(device->queue,true);
+            if(!status) device->queue=NULL;
+            else g3_mobile_log("audio-queue-park-dispose-error code=%d",(int)status);
+        }
+        device->parked=true;
+    }
+    pthread_mutex_unlock(&device->lifetime);
+}
+static void parkOlderDevices(uint64_t closedEpoch) {
+    pthread_once(&devicePoolOnce,initializeDevicePool);
+    // Take no device locks on UIKit; one slow route/port cannot delay
+    // dispatcher submission for the other live contexts.
+    for(unsigned i=0;i<DeviceContexts;++i)
+        if(atomic_load_explicit(&devices[i].claimed,memory_order_acquire))
+            dispatch_async_f(parkWorker,(void *)(uintptr_t)(closedEpoch*DeviceContexts+i),parkDevice);
+}
+static G3AudioDevice *acquireDevice(uint64_t epoch) {
+    pthread_once(&devicePoolOnce,initializeDevicePool);
     for(unsigned i=0;i<DeviceContexts;++i) {
         G3AudioDevice *device=&devices[i];
         bool available=false;
         if(!atomic_compare_exchange_strong(&device->claimed,&available,true)) continue;
+        pthread_mutex_lock(&device->lifetime);
         device->queue=NULL;
         device->started=0;
+        device->parked=false;
+        device->epoch=epoch;
         atomic_store(&device->queued,0);
         atomic_store(&device->callbacks,0);
         for(unsigned j=0;j<SLOTS;++j) {
             device->slots[j].buffer=NULL;
             atomic_store(&device->slots[j].busy,0);
         }
+        pthread_mutex_unlock(&device->lifetime);
         return device;
     }
     return NULL;
 }
-static void retireDevice(G3Audio *audio) {
-    G3AudioDevice *device=audio->device;
-    audio->device=NULL;
-    if(!device) return;
+static void disposeLockedDevice(G3AudioDevice *device) {
     OSStatus status=device->queue ? AudioQueueDispose(device->queue,true) : 0;
+    device->parked=true;
+    if(!status) device->queue=NULL;
+    pthread_mutex_unlock(&device->lifetime);
     if(status) {
         g3_mobile_log("audio-queue-retired-quarantined code=%d invalidated=%d",(int)status,
                       status==kAudioQueueErr_QueueInvalidated);
         return; // Even an already-dispatched callback retains valid state.
     }
     atomic_store_explicit(&device->claimed,false,memory_order_release);
+}
+static void disposeDeviceWorker(void *context) {
+    G3AudioDevice *device=context;
+    pthread_mutex_lock(&device->lifetime);
+    disposeLockedDevice(device);
+}
+static void retireDevice(G3Audio *audio) {
+    G3AudioDevice *device=audio->device;
+    audio->device=NULL;
+    if(!device) return;
+    if(!pthread_mutex_trylock(&device->lifetime)) disposeLockedDevice(device);
+    else dispatch_async_f(parkWorker,device,disposeDeviceWorker);
 }
 #endif
 
@@ -112,20 +171,23 @@ void g3_audio_close(G3Audio *audio) {
 #if TARGET_OS_IOS
 static OSStatus resetQueue(G3Audio *audio, uint64_t generation, uint64_t epoch) {
     retireDevice(audio);
-    G3AudioDevice *device=audio->device=acquireDevice();
+    G3AudioDevice *device=audio->device=acquireDevice(epoch);
     if(!device) return -108; // no context can safely be reused
+    pthread_mutex_lock(&device->lifetime);
+    if(audioEpoch()!=epoch) { pthread_mutex_unlock(&device->lifetime); return -50; }
     OSStatus status=AudioQueueNewOutput(&audio->pcm,returned,device,NULL,NULL,0,&device->queue);
-    if (status) return status;
+    if(status) { pthread_mutex_unlock(&device->lifetime); return status; }
     for (int i=0;i<SLOTS;++i) {
         Slot *slot=&device->slots[i];
         status=AudioQueueAllocateBuffer(device->queue,audio->bufferBytes,&slot->buffer);
-        if (status) return status;
+        if(status) { pthread_mutex_unlock(&device->lifetime); return status; }
         slot->buffer->mUserData=slot;
     }
+    pthread_mutex_unlock(&device->lifetime);
     audio->generation=generation;
     audio->outputEpoch=epoch;
     audio->lastReturn=0;
-    audio->lastProgress=audio->nextHealth=0;
+    audio->lastProgress=audio->nextHealth=audio->nextRecoveryCheck=0;
     audio->startFailed=audio->watchdogFailed=audio->invalidated=false;
     return 0;
 }
@@ -148,8 +210,11 @@ static bool cancelRecoveredWatchdog(G3Audio *audio,uint64_t now) {
     G3AudioDevice *device=audio->device;
     if(!audio->watchdogFailed || !device || !device->started) return false;
     UInt32 running=0,size=sizeof running;
-    if(AudioQueueGetProperty(device->queue,kAudioQueueProperty_IsRunning,&running,&size)!=0 || !running)
-        return false;
+    pthread_mutex_lock(&device->lifetime);
+    OSStatus status=device->queue && !device->parked ?
+        AudioQueueGetProperty(device->queue,kAudioQueueProperty_IsRunning,&running,&size) : kAudioQueueErr_QueueInvalidated;
+    pthread_mutex_unlock(&device->lifetime);
+    if(status || !running) return false;
     // Completion may have arrived during the check itself.
     uint32_t completion=atomic_load_explicit(&device->callbacks,memory_order_acquire);
     if(completion==audio->lastReturn) return false;
@@ -176,7 +241,10 @@ static void observeQueue(G3Audio *audio,uint64_t now) {
         }
     } else if(device->started && atomic_load(&device->queued)>0 && now-audio->lastProgress>=1000000000) {
         UInt32 running=0,size=sizeof running;
-        OSStatus status=AudioQueueGetProperty(device->queue,kAudioQueueProperty_IsRunning,&running,&size);
+        pthread_mutex_lock(&device->lifetime);
+        OSStatus status=device->queue && !device->parked ?
+            AudioQueueGetProperty(device->queue,kAudioQueueProperty_IsRunning,&running,&size) : kAudioQueueErr_QueueInvalidated;
+        pthread_mutex_unlock(&device->lifetime);
         retryQueue(audio,status,status ? "watchdog-property" : running ? "watchdog-no-callback" : "watchdog-not-running",now,true);
     }
     if(audio->device && audio->stats && now>=audio->nextStats) {
@@ -234,10 +302,11 @@ int g3_audio_write(G3Audio *audio,const void *samples,int bytes) {
 #if TARGET_OS_IOS
     G3MobileState scene=g3_mobile_state();
     uint64_t epoch=audioEpoch();
+    // The independent stopper handles pending audio without producer
+    // traffic. A parked guest call has no device lock or API to wait for.
+    if(!scene.active || !(epoch&1)) return 0;
     bool replaced=audio->generation!=scene.generation || audio->outputEpoch!=epoch;
     if(replaced) {
-        // Invalidate the old generation even while parked, on the producer
-        // and never synchronously from an AVAudioSession/UI notification.
         retireDevice(audio);
         audio->failures=0;
         audio->retryLogged=audio->watchdogFailed=audio->invalidated=false;
@@ -246,8 +315,17 @@ int g3_audio_write(G3Audio *audio,const void *samples,int bytes) {
         audio->startFailed=true;
         audio->retryAt=0;
     }
-    if (!scene.active || !(epoch&1)) return 0;
     uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    uint64_t wake=atomic_load_explicit(&retryWake,memory_order_relaxed);
+    if(wake!=audio->retryWakeSeen) {
+        audio->retryWakeSeen=wake;
+        if(audio->startFailed) { audio->retryAt=0; audio->failures=0; }
+    }
+    if(audio->startFailed && audio->watchdogFailed && audio->device && now>=audio->nextRecoveryCheck &&
+       atomic_load_explicit(&audio->device->callbacks,memory_order_acquire)!=audio->lastReturn) {
+        audio->nextRecoveryCheck=now+250000000;
+        (void)cancelRecoveredWatchdog(audio,now);
+    }
     if(audio->startFailed) {
         if(now<audio->retryAt) return 0;
         if(!cancelRecoveredWatchdog(audio,now)) {
@@ -262,12 +340,21 @@ int g3_audio_write(G3Audio *audio,const void *samples,int bytes) {
     if(audio->stats && !atomic_load(&audio->device->queued)) ++audio->emptyBeforeWrite;
 #endif
     G3AudioDevice *device=audio->device;
+#if TARGET_OS_IOS
+    // The park worker may dispose AudioQueue's buffer objects after the
+    // previous epoch read; validation uses immutable port metadata.
+    if(!samples || bytes<=0 || (unsigned)bytes>audio->bufferBytes) return 0;
+#else
     if (!samples || bytes<=0 || (unsigned)bytes>device->slots[0].buffer->mAudioDataBytesCapacity) return 0;
+#endif
     for (int i=0;i<SLOTS;++i) {
         Slot *slot=device->slots+i;
         if (atomic_exchange(&slot->busy,1)) continue;
 #if TARGET_OS_IOS
-        if(audioEpoch()!=epoch) { atomic_store(&slot->busy,0); return 0; }
+        pthread_mutex_lock(&device->lifetime);
+        if(audioEpoch()!=epoch || device->parked || !device->queue) {
+            pthread_mutex_unlock(&device->lifetime); atomic_store(&slot->busy,0); return 0;
+        }
 #endif
         memcpy(slot->buffer->mAudioData,samples,bytes);
         slot->buffer->mAudioDataByteSize=bytes;
@@ -278,23 +365,27 @@ int g3_audio_write(G3Audio *audio,const void *samples,int bytes) {
             atomic_fetch_sub(&device->queued,(int)slot->buffer->mAudioDataByteSize);
             atomic_store(&slot->busy,0);
 #if TARGET_OS_IOS
+            pthread_mutex_unlock(&device->lifetime);
             retryQueue(audio,enqueue,"enqueue",now,false);
 #endif
             return 0;
         }
         if (!device->started) {
 #if TARGET_OS_IOS
-            if(audioEpoch()!=epoch || !g3_mobile_state().active) return 0;
+            if(audioEpoch()!=epoch || !g3_mobile_state().active) {
+                pthread_mutex_unlock(&device->lifetime); return 0;
+            }
 #endif
             OSStatus start=AudioQueueStart(device->queue,NULL);
             device->started=!start;
 #if TARGET_OS_IOS
-            if(start) { retryQueue(audio,start,"start",now,false); return 0; }
+            if(start) { pthread_mutex_unlock(&device->lifetime); retryQueue(audio,start,"start",now,false); return 0; }
             g3_mobile_log("audio-queue-start frames=%u epoch=%llu",
                 audio->bufferBytes/audio->pcm.mBytesPerFrame,(unsigned long long)epoch);
 #endif
         }
 #if TARGET_OS_IOS
+        pthread_mutex_unlock(&device->lifetime);
         if(audio->stats && device->started) ++audio->accepted;
 #endif
         return device->started;
