@@ -15,6 +15,9 @@ static GCColor *originalColor;
 #import <CoreHaptics/CoreHaptics.h>
 // One atomic snapshot prevents a multi-touch change from splitting across reads.
 static _Atomic uint64_t virtualState = UINT64_C(0x8080808000000000);
+static _Atomic uint32_t virtualTapButtons;
+void g3_queue_pad_tap(uint32_t button) { atomic_fetch_or(&virtualTapButtons,button); }
+void g3_clear_pad_taps(void) { atomic_store(&virtualTapButtons,0); }
 void g3_set_pad(uint32_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) {
     virtualState = buttons | (uint64_t)lx<<32 | (uint64_t)ly<<40 | (uint64_t)rx<<48 | (uint64_t)ry<<56;
 }
@@ -148,7 +151,8 @@ static int32_t readState(int32_t handle, PadData *out) {
             return 0;
         }
 #endif
-        out->buttons = (uint32_t)input;
+        uint32_t virtualButtons=(uint32_t)input | atomic_exchange(&virtualTapButtons,0);
+        out->buttons=virtualButtons;
         if (!pad || (uint16_t)(input>>32)!=0x8080) {
             out->left_x = input>>32;
             out->left_y = input>>40;
@@ -196,7 +200,7 @@ static int32_t readState(int32_t handle, PadData *out) {
                 [NSNotificationCenter.defaultCenter postNotificationName:@"G3PhysicalStickActive" object:nil];
             });
         }
-        bool active = pad && (out->buttons & ~(uint32_t)input);
+        bool active = pad && (out->buttons & ~virtualButtons);
         if (!atomic_exchange(&playing,active) && active) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [NSNotificationCenter.defaultCenter postNotificationName:@"G3PhysicalPadActive" object:nil];

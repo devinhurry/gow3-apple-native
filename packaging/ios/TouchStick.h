@@ -36,3 +36,15 @@ static inline uint8_t g3_touch_axis(double axis) {
     // Orbis raw Y increases down; 0/128/255 are the two extremes and center.
     return (uint8_t)lrint(128+axis*(axis<0 ? 128 : 127));
 }
+
+// TouchNX v2.1.5-totk bounds; the right-side 70 pt margin is measured
+// from the actual button edge for GOW3, as requested.
+static inline bool g3_touch_near_button(double centerDistance, double radius) {
+    return centerDistance<=radius+70;
+}
+static inline bool g3_touch_short_tap(double duration, double drift, double maxDrift) {
+    return duration>=0 && duration<=.35 && drift<=maxDrift;
+}
+static inline bool g3_touch_double(double gap, double distance, double scale) {
+    return gap>=0 && gap<=.20 && distance<=48*scale;
+}

@@ -3,6 +3,8 @@
 #include "TouchStick.h"
 #import <GameController/GameController.h>
 #include "../../src/runtime_pad_types.h"
+extern void g3_queue_pad_tap(uint32_t);
+extern void g3_clear_pad_taps(void);
 extern void g3_set_pad(uint32_t, uint8_t, uint8_t, uint8_t, uint8_t);
 
 typedef struct {
@@ -20,6 +22,12 @@ typedef struct {
     CGPoint axes[2];
     G3StickPoint anchors[2];
     CGFloat landscapeScale;
+    NSMutableSet<UITouch *> *landscapeTouches;
+    __weak UITouch *tapCandidate;
+    int tapSide, lastTapSide;
+    CGPoint tapOrigin, lastTapPoint;
+    NSTimeInterval tapStarted, lastTapEnded;
+    UIImpactFeedbackGenerator *feedback;
     BOOL landscape;
     CGRect layoutFrame;
     UIInterfaceOrientation layoutOrientation;
@@ -33,6 +41,8 @@ typedef struct {
         self.opaque=NO;
         self.contentMode=UIViewContentModeRedraw;
         contacts=[NSMutableSet set];
+        landscapeTouches=[NSMutableSet set];
+        feedback=[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
         NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
         [center addObserver:self selector:@selector(controllerChanged:) name:@"G3PhysicalPadActive" object:nil];
         [center addObserver:self selector:@selector(physicalStickActive:) name:@"G3PhysicalStickActive" object:nil];
@@ -62,6 +72,10 @@ typedef struct {
 
 - (void)reset {
     [contacts removeAllObjects];
+    [landscapeTouches removeAllObjects];
+    tapCandidate=nil;
+    lastTapEnded=0;
+    g3_clear_pad_taps();
     sticks[0]=sticks[1]=nil;
     axes[0]=axes[1]=CGPointZero;
     pressed=0;
@@ -146,9 +160,38 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     return bit;
 }
 
+- (BOOL)tapPointAllowed:(CGPoint)p side:(int)side {
+    if (!CGRectContainsPoint(self.bounds,p) ||
+        g3_touch_lane(p.x,self.bounds.size.width,[self buttonAt:p]!=0,NO,NO)!=side) return NO;
+    if (side==G3TouchRight) {
+        for (unsigned i=2;i<count;++i) {
+            Key k=keys[i];
+            if (g3_touch_near_button(hypot(p.x-k.center.x,p.y-k.center.y),k.radius)) return NO;
+        }
+    }
+    return YES;
+}
+- (void)invalidateTap {
+    tapCandidate=nil;
+    lastTapEnded=0;
+}
+- (void)emitButtonFeedback {
+    [feedback impactOccurredWithIntensity:.32];
+    [feedback prepare];
+}
+- (void)updateTapForTouches:(NSSet<UITouch *> *)touches {
+    UITouch *touch=tapCandidate;
+    if (!touch || ![touches containsObject:touch]) return;
+    CGPoint p=[touch locationInView:self];
+    CGFloat drift=hypot(p.x-tapOrigin.x,p.y-tapOrigin.y);
+    CGFloat maxDrift=(tapSide==G3TouchLeft ? 61.6*.07 : 60*.10)*landscapeScale;
+    if (!g3_touch_short_tap(touch.timestamp-tapStarted,drift,maxDrift) ||
+        ![self tapPointAllowed:p side:tapSide]) [self invalidateTap];
+}
 - (void)updatePad {
     if (count<2) return;
     uint8_t values[4]={128,128,128,128};
+    uint32_t previousPressed=pressed;
     pressed=0;
     for (unsigned i=0;i<2;i++) {
         axes[i]=CGPointZero;
@@ -172,22 +215,39 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         if (touch==sticks[0] || touch==sticks[1]) continue;
         pressed|=[self buttonAt:[touch locationInView:self]];
     }
+    if (landscape && (pressed & ~previousPressed)) [self emitButtonFeedback];
     g3_set_pad(pressed,values[0],values[1],values[2],values[3]);
     [self setNeedsDisplay];
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     compact=NO;
+    BOOL solo=landscape && landscapeTouches.count==0 && touches.count==1;
+    if (landscape && !solo) [self invalidateTap];
+    if (landscape) [landscapeTouches unionSet:touches];
     for (UITouch *touch in touches) {
         CGPoint p=[touch locationInView:self];
         if (landscape) {
             if (!CGRectContainsPoint(self.bounds,p)) continue;
             int lane=g3_touch_lane(p.x,self.bounds.size.width,[self buttonAt:p]!=0,
                                   sticks[0]!=nil,sticks[1]!=nil);
-            if (lane==G3TouchButton) [contacts addObject:touch];
+            if (lane==G3TouchButton) {
+                [contacts addObject:touch];
+                [self invalidateTap];
+            }
             else if (lane==G3TouchLeft || lane==G3TouchRight) {
                 sticks[lane]=touch;
                 anchors[lane]=(G3StickPoint){p.x,p.y};
+                if (solo && [self tapPointAllowed:p side:lane]) {
+                    if (lastTapEnded && (lastTapSide!=lane ||
+                        !g3_touch_double(touch.timestamp-lastTapEnded,
+                                         hypot(p.x-lastTapPoint.x,p.y-lastTapPoint.y),landscapeScale)))
+                        [self invalidateTap];
+                    tapCandidate=touch;
+                    tapStarted=touch.timestamp;
+                    tapOrigin=p;
+                    tapSide=lane;
+                } else [self invalidateTap];
             }
             continue;
         }
@@ -202,14 +262,38 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     }
     [self updatePad];
 }
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self updatePad]; }
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (landscape) [self updateTapForTouches:touches];
+    [self updatePad];
+}
+- (void)finishTouches:(NSSet<UITouch *> *)touches cancelled:(BOOL)cancelled {
+    if (landscape) {
+        if (cancelled) [self invalidateTap];
+        else [self updateTapForTouches:touches];
+        UITouch *touch=tapCandidate;
+        if (touch && [touches containsObject:touch]) {
+            if (lastTapEnded) {
+                g3_queue_pad_tap(tapSide==G3TouchLeft ? BTN_L3 : BTN_R3);
+                [self emitButtonFeedback];
+                lastTapEnded=0;
+            } else {
+                lastTapEnded=touch.timestamp;
+                lastTapSide=tapSide;
+                lastTapPoint=tapOrigin;
+            }
+            tapCandidate=nil;
+        }
+        [landscapeTouches minusSet:touches];
+    }
     for (unsigned i=0;i<2;i++) if (sticks[i] && [touches containsObject:sticks[i]]) sticks[i]=nil;
     [contacts minusSet:touches];
     [self updatePad];
 }
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self finishTouches:touches cancelled:NO];
+}
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [self touchesEnded:touches withEvent:event];
+    [self finishTouches:touches cancelled:YES];
 }
 
 - (void)drawRect:(CGRect)rect {

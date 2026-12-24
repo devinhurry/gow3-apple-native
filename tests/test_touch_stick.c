@@ -26,5 +26,11 @@ int main(void) {
     assert(out.y==1 && right.y==160 && g3_touch_axis(out.y)==255);
     out=g3_touch_stick(&right,(G3StickPoint){825,190},60,true);
     assert(out.x>0 && out.y>0 && fabs(out.x-out.y)<1e-12);
-    puts("GOW3 floating stick math/routing: passed");
+    assert(g3_touch_near_button(96,26) && !g3_touch_near_button(96.01,26));
+    assert(g3_touch_short_tap(.35,4.2,4.3));
+    assert(!g3_touch_short_tap(.351,0,4.3));
+    assert(!g3_touch_short_tap(.15,4.4,4.3));
+    assert(g3_touch_double(.2,48,1));
+    assert(!g3_touch_double(.201,0,1) && !g3_touch_double(.10,48.01,1));
+    puts("GOW3 floating stick and tap guards: passed");
 }
