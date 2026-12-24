@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "MetalSubmit.h"
 #import "Screen.h"
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+#include "DisplayFPS.h"
+#include <os/lock.h>
+#endif
 #include "PrePlayGraphics.h"
 #include "DualColorLayout.h"
 #include "EopReceipt.h"
@@ -243,6 +247,10 @@ typedef struct {
     _Atomic(uint64_t) _renderedFrames, _videoOutSize;
 #endif
 #if TARGET_OS_IOS
+#if defined(GOW3_IOS_PLAY)
+    G3DisplayFPS _hudDisplayFPS;
+    os_unfair_lock _hudDisplayLock;
+#endif
     uint64_t _drawableRetryGeneration, _drawableWarningGeneration;
     unsigned _drawableRetries;
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
@@ -288,9 +296,33 @@ typedef struct {
 }
 
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
+- (void)setFPSHUDVisible:(BOOL)visible {
+    BOOL track=visible && g3PrePlayCap(self.mobilePresentationFPSCap);
+    os_unfair_lock_lock(&_hudDisplayLock);
+    if(_hudDisplayFPS.enabled!=track) g3DisplayFPSReset(&_hudDisplayFPS,track);
+    os_unfair_lock_unlock(&_hudDisplayLock);
+}
+- (G3DisplayTicket)issueHUDPresentTicket {
+    os_unfair_lock_lock(&_hudDisplayLock);
+    G3DisplayTicket ticket=g3DisplayFPSIssue(&_hudDisplayFPS);
+    os_unfair_lock_unlock(&_hudDisplayLock);
+    return ticket;
+}
+- (void)recordHUDPresent:(double)time ticket:(G3DisplayTicket)ticket {
+    if(time<=0 || !isfinite(time)) return;
+    os_unfair_lock_lock(&_hudDisplayLock);
+    g3DisplayFPSRecord(&_hudDisplayFPS,ticket,time);
+    os_unfair_lock_unlock(&_hudDisplayLock);
+}
 - (G3HUDFrame)HUDFrame {
-    return (G3HUDFrame){atomic_load_explicit(&_renderedFrames,memory_order_acquire),
-                        atomic_load_explicit(&_videoOutSize,memory_order_relaxed)};
+    double now=CACurrentMediaTime();
+    os_unfair_lock_lock(&_hudDisplayLock);
+    BOOL showDisplay=_hudDisplayFPS.enabled;
+    double display=g3DisplayFPSRate(&_hudDisplayFPS,now);
+    os_unfair_lock_unlock(&_hudDisplayLock);
+    return (G3HUDFrame){.count=atomic_load_explicit(&_renderedFrames,memory_order_acquire),
+                        .size=atomic_load_explicit(&_videoOutSize,memory_order_relaxed),
+                        .displayPrimary=showDisplay,.displayFPS=display};
 }
 #endif
 
@@ -2312,11 +2344,21 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #else
             BOOL first=NO;
 #endif
-            if (self.showVideo && (report || first)) {
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+            const G3DisplayTicket hud=self.showVideo && g3PrePlayCap(self.mobilePresentationFPSCap) ?
+                [self issueHUDPresentTicket] : (G3DisplayTicket){0};
+            const BOOL hudTracking=hud.number!=0;
+#else
+            const BOOL hudTracking=NO;
+#endif
+            if (self.showVideo && (report || first || hudTracking)) {
                 __weak G3Screen *weakSelf = self;
                 [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
 #if TARGET_OS_IOS
                     if (first && shown.presentedTime>0) g3_mobile_presented(generation);
+#endif
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+                    if(hudTracking) [weakSelf recordHUDPresent:shown.presentedTime ticket:hud];
 #endif
                     if (report) [weakSelf recordPresentedTime:shown.presentedTime];
                 }];
@@ -2329,6 +2371,13 @@ static int dmaGuest(void *context,G3Dma transfer) {
 }
 
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+    // A layer resize/rotation can leave old drawables in flight. The new
+    // layer always starts a new measurement, never a timestamp bridge.
+    os_unfair_lock_lock(&_hudDisplayLock);
+    if(_hudDisplayFPS.enabled) g3DisplayFPSReset(&_hudDisplayFPS,true);
+    os_unfair_lock_unlock(&_hudDisplayLock);
+#endif
     requestDraw(view);
 }
 

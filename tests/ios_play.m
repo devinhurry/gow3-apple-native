@@ -368,8 +368,8 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     __weak G3Screen *weakScreen=screen;
     if (!benchmark) {
         G3FPSHUD *hud=[[G3FPSHUD alloc] initWithSample:^G3HUDFrame {
-            return (G3HUDFrame){atomic_load_explicit(&hostDraws,memory_order_acquire),
-                                atomic_load_explicit(&hostVideoOutSize,memory_order_relaxed)};
+            return (G3HUDFrame){.count=atomic_load_explicit(&hostDraws,memory_order_acquire),
+                                .size=atomic_load_explicit(&hostVideoOutSize,memory_order_relaxed)};
         }];
         host.view.fpsHUD=hud;
         G3FPSLabel *label=hud.label;

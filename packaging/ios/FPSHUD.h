@@ -5,7 +5,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import "GameFPS.h"
 
-enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
+enum { G3FPSHUDWidth=156, G3FPSHUDCappedWidth=244, G3FPSHUDHeight=20 };
 #if TARGET_OS_OSX
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
@@ -73,13 +73,20 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
     return YES;
 }
 #endif
-- (void)setRate:(double)rate size:(uint64_t)size {
+- (void)setRate:(double)rate frame:(G3HUDFrame)frame {
+    uint64_t size=frame.size;
     NSString *fps=rate>=0 ? [NSString stringWithFormat:@"%.1f FPS",rate] : @"-- FPS";
     NSString *dimensions=size ? [NSString stringWithFormat:@"%u×%u",(unsigned)(size>>32),(unsigned)size] : @"--";
     NSString *text=[NSString stringWithFormat:@"%@ · %@",fps,dimensions];
 #if TARGET_OS_OSX
     _label.stringValue=text;
 #else
+    if(frame.displayPrimary) {
+        NSString *display=frame.displayFPS>=0 ? [NSString stringWithFormat:@"%.1f",frame.displayFPS] : @"--";
+        NSString *render=rate>=0 ? [NSString stringWithFormat:@"%.1f",rate] : @"--";
+        text=[NSString stringWithFormat:@"显示 %@ · 渲染 %@ FPS · %@",display,render,dimensions];
+        _label.accessibilityLabel=[NSString stringWithFormat:@"显示帧率 %@，游戏渲染帧率 %@，内部渲染分辨率 %@",display,render,dimensions];
+    } else _label.accessibilityLabel=nil;
     _label.text=text;
 #endif
 }
@@ -89,7 +96,7 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
     _label.hidden=!visible;
     if (!visible) return;
     G3HUDFrame starting=_sample();
-    [self setRate:-1 size:starting.size];
+    [self setRate:-1 frame:starting];
     _previous=(G3FPSSample){starting.count,CACurrentMediaTime()};
     __weak G3FPSHUD *weakSelf=self;
     _timer=[NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
@@ -97,7 +104,7 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
         if (!hud) { [timer invalidate]; return; }
         G3HUDFrame frame=hud->_sample();
         double rate=g3GameFPS(&hud->_previous,frame.count,CACurrentMediaTime());
-        [hud setRate:rate size:frame.size];
+        [hud setRate:rate frame:frame];
     }];
     _timer.tolerance=0.08;
     [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];

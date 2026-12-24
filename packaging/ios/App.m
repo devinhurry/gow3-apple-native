@@ -320,8 +320,10 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 }
 #endif
 - (void)syncFPSHUD {
-    [_fpsHUD setVisible:_screen.showVideo && g3_mobile_state().active &&
-                        [NSUserDefaults.standardUserDefaults boolForKey:@"ShowGameFPS"]];
+    BOOL visible=_screen.showVideo && g3_mobile_state().active &&
+        [NSUserDefaults.standardUserDefaults boolForKey:@"ShowGameFPS"];
+    [_screen setFPSHUDVisible:visible];
+    [_fpsHUD setVisible:visible];
 }
 #endif
 - (void)setSceneActive:(BOOL)active {
@@ -354,7 +356,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         if(_playOutputWidth) _art.drawableSize=CGSizeMake(_playOutputWidth,g3PrePlayOutputHeight(_playOutputWidth));
 #endif
         _pad.frame = self.view.safeAreaLayoutGuide.layoutFrame;
-        _fpsHUD.label.frame=CGRectIntegral([_pad performanceHUDFrameWithWidth:G3FPSHUDWidth height:G3FPSHUDHeight]);
+        _fpsHUD.label.frame=CGRectIntegral([_pad performanceHUDFrameWithWidth:g3PrePlayCap(_screen.mobilePresentationFPSCap) ? G3FPSHUDCappedWidth : G3FPSHUDWidth height:G3FPSHUDHeight]);
         return;
     }
 #endif

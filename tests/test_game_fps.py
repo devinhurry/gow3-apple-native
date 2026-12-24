@@ -19,6 +19,18 @@ class GameFPS(unittest.TestCase):
     def test_drawn_slot_and_time_accounting(self):
         self.run_source("ios_game_fps.c", "-std=c11")
 
+    def test_mobile_display_callbacks_and_independent_game_rate(self):
+        self.run_source("ios_display_fps.c", "-std=c11", "-Wall", "-Wextra", "-Werror")
+
+    def test_mobile_display_wiring(self):
+        root = TESTS.parent / "packaging/ios"
+        screen = (root / "Screen.m").read_text()
+        app = (root / "App.m").read_text()
+        self.assertIn("addPresentedHandler:", screen)
+        self.assertIn("recordHUDPresent:shown.presentedTime ticket:hud", screen)
+        self.assertIn("setFPSHUDVisible:visible", app)
+        self.assertIn("g3DisplayFPSReset(&_hudDisplayFPS,true)", screen)
+
     @unittest.skipUnless(sys.platform == "darwin", "AppKit only")
     def test_native_label_lifecycle(self):
         self.run_source("ios_fps_hud.m", "-fobjc-arc", "-fblocks",

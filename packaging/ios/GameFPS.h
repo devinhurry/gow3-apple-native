@@ -23,7 +23,7 @@ static inline double g3GameFPS(G3FPSSample *previous,uint64_t count,double now) 
 
 // Transfer the framebuffer dimensions together so readers never see the
 // width of one VideoOut mode and the height of another after reconfiguration.
-typedef struct { uint64_t count, size; } G3HUDFrame;
+typedef struct { uint64_t count, size; bool displayPrimary; double displayFPS; } G3HUDFrame;
 static inline uint64_t g3VideoOutSize(uint32_t width,uint32_t height) {
     return width && height ? (uint64_t)width<<32 | height : 0;
 }

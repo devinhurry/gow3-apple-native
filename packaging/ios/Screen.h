@@ -17,6 +17,7 @@
 @property(atomic) unsigned postPasses;
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
 @property(nonatomic,readonly) G3HUDFrame HUDFrame;
+- (void)setFPSHUDVisible:(BOOL)visible;
 #endif
 #if TARGET_OS_OSX
 // Host acceptance only, after guest execution has stopped.

@@ -20,7 +20,7 @@ int main(void) {
         [NSApplication sharedApplication];
         __block uint64_t count=70;
         __block uint64_t size=0;
-        G3FPSHUD *hud=[[G3FPSHUD alloc] initWithSample:^G3HUDFrame { return (G3HUDFrame){count,size}; }];
+        G3FPSHUD *hud=[[G3FPSHUD alloc] initWithSample:^G3HUDFrame { return (G3HUDFrame){.count=count,.size=size}; }];
         assert(hud.label.hidden);
         assert([hud.label isKindOfClass:G3FPSLabel.class] && !hud.label.acceptsFirstResponder);
         assert([hud.label hitTest:NSMakePoint(0,0)]==nil);
