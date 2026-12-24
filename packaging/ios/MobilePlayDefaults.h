@@ -9,7 +9,7 @@
 // The caller logs failures, leaving normal capability/legacy fallback.
 static inline bool g3InstallMobilePlayDefaults(void) {
     const bool texture=setenv("G3_TEXTURE_USAGE",G3_NATIVE_PLAY_TEXTURE_DEFAULT,0)==0;
-    const bool split=setenv("DM_NVN_PASS_SPLIT",G3_NATIVE_PLAY_PASS_SPLIT,0)==0;
+    const bool split=g3InstallNativePlayPassDefault();
     const bool qos=setenv("PS4_GNM_CP_QOS",G3_NATIVE_PLAY_CP_QOS,0)==0;
     return texture && split && qos;
 }

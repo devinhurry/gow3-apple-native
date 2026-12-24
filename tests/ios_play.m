@@ -426,10 +426,9 @@ int main(int argc, const char **argv) {
         G3Screen *screen=[G3Screen new];
         readbackScreen=screen;
         screen.orderedPresentationSink=interactive;
-        // Replay caches nxnative's split threshold during prepare. Install
-        // the measured M2 default before that first read, keeping overrides.
-        if ([screen.device.name isEqualToString:@"Apple M2"] &&
-            setenv("DM_NVN_PASS_SPLIT",G3_NATIVE_PLAY_PASS_SPLIT,0)!=0) {
+        // Replay caches the threshold during prepare. Both Play launchers
+        // install the same host-independent default before that first read.
+        if (!g3InstallNativePlayPassDefault()) {
             perror("DM_NVN_PASS_SPLIT");
             return 4;
         }
