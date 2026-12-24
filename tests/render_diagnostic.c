@@ -35,5 +35,13 @@ int main(void) {
     g3_render_indexed_resource_failure(false,7,8,0x201,429,3,0,-1,-1);
     g3_render_shader_report(report,sizeof(report));
     assert(strstr(report,"op=pipeline-create") && strstr(report,"vertex_variant=1 fragment_variant=2"));
+    g3_render_shader_reset();
+    g3_render_shader_failure(false,42,"translation-failed",NULL);
+    g3_render_shader_failure(true,43,"metal-compile-failed",NULL);
+    g3_render_shader_failure(false,42,"missing-program",NULL);
+    g3_render_shader_report(report,sizeof(report));
+    assert(strstr(report,"vertex: 000000000000002a (translation-failed)"));
+    assert(strstr(report,"fragment: 000000000000002b (metal-compile-failed)"));
+    assert(!strstr(report,"missing-program"));
     return 0;
 }

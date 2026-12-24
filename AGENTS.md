@@ -16,6 +16,9 @@ local changes out of the commit.
 For iOS, including its Mac replay test, translate GNM/PM4 directly to native
 Metal 4. Use Metal 4 command queues, encoders, argument tables and residency
 for game draws and presentation. Never link or fall back to Vulkan, MoltenVK
-or Metal 3. Keep shader conversion offline. Stop and report unsupported work.
+or Metal 3. Prefer offline shader conversion. For missing or incompatible
+draw shaders, allow first-use compilation from the current GNM program and
+bindings through Metal 4. Keep guest CPU execution AOT. Preserve the draw
+and report unsupported work without substituting or skipping shaders.
 Do not publish a diagnostic build as playable. Use public installation with
 no installation password for requested Pgyer releases.

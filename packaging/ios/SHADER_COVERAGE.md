@@ -162,3 +162,81 @@ build step. For the earlier texture regression, the static 2D requirement
 conflicts with the guest function ending in `_0` at AIR slot 3. Both `_1`
 and `_2` have a 2D declaration at that slot. The current package routes
 the default through `_2`. Neither ID controls the scanner or its decisions.
+
+## Compile the statically provable subset
+
+Use the same versioned requirements and a fresh, private output directory.
+The host tools need CMake and Ninja. Build the two pinned dependencies for
+each SDK as in [PLAY.md](PLAY.md).
+
+```sh
+python3.12 -B packaging/ios/play_deps.py --deps "$DEPS" --host --jobs 4
+python3.12 -B packaging/ios/complete_shaders.py \
+  --requirements "$OUT/required.json" --baseline "$OUT/coverage.json" \
+  --game "$GAME" --eboot "$GAME/eboot.bin" \
+  --ps4-root "$DEPS/ps4-native-mac" --gcn-build "$DEPS/shaders-macosx/gcn" \
+  --out "$OUT/static" --jobs 4
+```
+
+For the full image replace `--game "$GAME"` with
+`--rom "$ROM" --touchnx "$TN"`. Keep the original executable. The optional
+`--baseline` subtracts IDs with entries in a matching product audit. Run
+without it to reconsider existing IDs. For focused checks use `--ids FILE`
+with one ID per line or `--only ID`. A subset run covers only its selection.
+
+The batch rechecks the executable, file hashes, linked declarations, ABI,
+code and input tables. It uses the upstream GCN compiler for supported
+fetch and fragment contracts. Each SPIR-V file pairs with a `.g3l` containing
+the SPIR-V SHA-256 and binary layout. A vertex `.g3v` contains both SPIR-V
+and layout SHA-256 values followed by the G3V1 fetch contract. A mismatched
+pair or a conflicting existing output fails.
+
+Read `$OUT/static/report.json`. Only `batch-complete` exits zero. A
+`partial` batch supplies its successes and identifies every unresolved
+selection. `blocked` and `error` require investigation. To try the verified
+outputs, prepend the directory to the existing cache list, rebuild Play
+and rerun the independent package audit.
+
+```sh
+export GOW3_IOS_SHADER_CACHE="$OUT/static${GOW3_IOS_SHADER_CACHE:+:$GOW3_IOS_SHADER_CACHE}"
+```
+
+## First use on the Metal 4 worker
+
+`Geometry.inc` first looks for a suitable offline recipe. On missing or
+unusable vertex/fragment layouts, an incompatible vertex fetch or a
+missing required clip conversion, it can compile the current stage before
+encoding the draw. It can also retry a mismatched fragment texture shape.
+No playthrough, per-program exception list or recording is needed for the
+live translation.
+
+`LiveShader.cpp` adapts the register decode, `GetShader`, `BindResources`
+and `MakePushData` from ps4-native-mac `40062a1`. The current PM4 registers
+locate the GCN code. The header, stage, length and ID must match. The
+adapter uses the original GCN compiler and SPIRV-Cross, then
+`MTL4Compiler` compiles MSL 4.0. Guest CPU code stays AOT. A per-screen
+512-entry LRU checks the program bytes and
+`gcn_shader_is_compatible` before reuse. Descriptor values are refreshed
+on each draw. The Metal library cache can evict independently. Recompiling
+after eviction or a restart can stall a frame. The PSO disk policy is
+unchanged.
+
+The compiler covers the indexed geometry path. Separate fullscreen or
+compute handlers, unmapped inputs, unsupported fetch patterns and
+resource classes still need explicit support. A translation or Metal
+compiler error is reported with stage and ID. No placeholder or skipped
+draw is substituted. The audit records `product.indexed_first_use_linked`
+separately from the offline coverage counts. A linked translator cannot
+prove that every future descriptor or dispatch is supported.
+
+## Build 18 recheck
+
+Two independent runs on the full CUSA01740 image reproduced the same
+25 vertex and one fragment output sets. All 26 resolve in the new unsigned
+iPhone package with their layouts. The audit found 930 IDs with some
+artifacts and 1,363 guest, 438 supplement and three display exports. The
+96,637 IDs without offline entries include 48,306 vertex, 48,328 fragment
+and three compute candidates. Reachability is unknown. The ten binding
+disagreements, nine invalid layouts, two conflicting inputs and unresolved
+source domains still block strict signing. The historical vertex ID is
+present with its clip variant. Device behavior remains unverified.

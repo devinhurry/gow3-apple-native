@@ -14,6 +14,13 @@ revision `e172f79`, `tools/aot/contrato.cpp` and `tools/aot/aot_main.cpp`
 `shader_catalog.cpp` and `shader_contract.cpp`. The audit retains the original
 GNM program IDs and validates the local CUSA01740 executable separately.
 
+Both Play targets use the GCN recompiler from
+[manjarqo/ps4-native-mac](https://github.com/manjarqo/ps4-native-mac/tree/40062a1a9fb4dfa06d14e2a4447f8800ec963181/3rdparty/gcn-recompiler).
+The draw adapter follows the register decoding, specialization and binding
+logic in `ps4_gnm_draw.mm` and `ps4_gnm_shader_cache.h` at that revision.
+[Khronos SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross/tree/aa217aeb6c9f0ace7a0ab233b28807edf45eb165)
+generates MSL. Play packages include the dependency license texts.
+
 The optional spatial antialiasing pass uses SMAA 1x by Jorge Jimenez, Jose I.
 Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT), from
 [iryoku/smaa](https://github.com/iryoku/smaa) revision

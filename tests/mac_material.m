@@ -40,6 +40,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
 
 @interface MaterialScreen : NSObject {
     id<MTLDevice> _device;
+    BOOL _ps4DetileGPU, _ps4DetileStats;
     G3MetalReplay *_replay;
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
@@ -98,7 +99,14 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
     }
 }
 - (uint32_t)samplerCount { return _samplerStates.n; }
+// The fixture exercises the CPU uploader. Fail if a GPU upload slips in.
+- (unsigned)g3UploadMaterial:(id<MTLTexture>)image address:(uintptr_t)address
+    size:(NSUInteger)size width:(unsigned)w height:(unsigned)h tiles:(unsigned)tiles {
+    (void)image; (void)address; (void)size; (void)w; (void)h; (void)tiles;
+    abort();
+}
 #include "MaterialMethods.inc"
+
 @end
 
 static void fillDescriptor(uint32_t *t,unsigned format,unsigned tile) {
@@ -146,6 +154,18 @@ int main(void) {
             id<MTLTexture> liveA=[device newTextureWithDescriptor:liveDesc];
             id<MTLTexture> liveB=[device newTextureWithDescriptor:liveDesc];
             CHECK(liveA && liveB && liveA!=liveB);
+            MTLTextureDescriptor *samples=[liveDesc copy];
+            samples.textureType=MTLTextureType2DMultisample;
+            samples.sampleCount=2;
+            samples.storageMode=MTLStorageModePrivate;
+            samples.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+            id<MTLTexture> ms=[device newTextureWithDescriptor:samples];
+            CHECK(ms);
+            [screen setSurface:ms at:GuestAddress];
+            uint32_t desc[8]; fillDescriptor(desc,10,4);
+            desc[3]=(14u<<28)|(4u<<20)|(1u<<16)|0xfac;
+            CHECK([screen material:desc multisample:YES]==ms);
+            CHECK([screen material:desc multisample:NO]==nil); // resolveColor is stubbed
             [screen setSurface:liveA at:GuestAddress];
             CHECK([screen material:live]==liveA);
             [screen setSurface:liveB at:GuestAddress];

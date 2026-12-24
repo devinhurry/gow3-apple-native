@@ -9,11 +9,15 @@ path. VideoOut presents the completed game frame. Frame generation is off.
 The renderer reads live registers and guest memory. It resolves shader
 variants using the vertex format, binds resources using Metal 4 argument
 tables and uses residency sets to keep them alive until GPU completion.
-A guest event or CPU readback waits for completion. Unsupported packets,
-programs or bindings stop the run and report the reason. The mobile build
-audits the linker inputs, symbols, dependencies and Metal selectors. There
-is no Vulkan, MoltenVK, runtime shader translation or JIT fallback in this
-profile. The original desktop application retains its separate renderer.
+A guest event or CPU readback waits for completion. On a missing or
+incompatible indexed draw program the Play renderer can translate the
+current GNM vertex or fragment stage and compile it through MTL4Compiler.
+The first draw may stall. [Shader coverage](SHADER_COVERAGE.md) describes
+which bindings qualify and how to precompile more of them. Unsupported
+packets, programs or bindings still stop with a diagnostic. The mobile
+build audits the linker inputs, symbols, dependencies and Metal selectors.
+There is no Vulkan, MoltenVK or CPU JIT in this profile. The original
+desktop application retains its separate renderer.
 
 ## Run on a registered device
 
@@ -47,7 +51,7 @@ repacked opening data. This does not establish full campaign compatibility.
 ## Build locally
 
 Use an Apple Silicon Mac with macOS 26+, the full Xcode installation and
-Metal toolchain, ARM64 Python 3.12 and SPIRV-Cross. The build takes
+Metal toolchain, ARM64 Python 3.12, CMake, Ninja and SPIRV-Cross. The build takes
 its compiler sources from the
 [0.4.22 ARM64 Mac release](https://github.com/xPXavierx/gow3-macos-arm64/releases/tag/v0.4.22)
 and the DMROMFS1 reader and tools from TouchNX revision
@@ -76,7 +80,7 @@ git submodule update --init --recursive
 python3.12 -B packaging/ios/play_deps.py --deps "$DEPS" --host --jobs 3
 python3.12 -B packaging/ios/part.py --input "$IN" --root "$OUT" \
   --app "$APP" --touchnx "$TN" --play "$DEPS" --jobs 3 --host --frames 1200
-GOW3_TOUCHNX="$TN" python3.12 -B -m unittest discover -s tests -p 'test_ios_*.py'
+GOW3_TEST_PLAY_DEPS="$DEPS" GOW3_TOUCHNX="$TN" python3.12 -B -m unittest discover -s tests -p 'test_ios_*.py'
 ```
 
 Both commands accept `--host`. Omit it in both to build for iOS only. Keep
