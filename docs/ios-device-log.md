@@ -184,3 +184,13 @@ same-scene comparable windows before investigating scheduling causality.
 PSO overlap unions demand/warm intervals inside the accepted guest Flip gap,
 even if lines arrive out of order. Time overlap alone does not prove a stall's
 cause; limits, sub-threshold durations, and log rotation can hide work.
+
+
+### B27 foreground audio diagnostics (Air recovery)
+With existing GOW3_AUDIO_STATS=1, source-window separates real and filled
+writes and includes a monotonic/uptime bracket. Source-sums reports API
+kind and whole-call wall vs CPU, locks, conversion, pacing and enqueue.
+Oversleep is included in pace. Non-CPU time can be waits or scheduling.
+Return totals are asynchronously sampled per port and epoch; they are not
+a measure of audibility. No PCM logging, buffer size, cadence or QoS change.
+This Air reconstruction is not the original Mini commit.

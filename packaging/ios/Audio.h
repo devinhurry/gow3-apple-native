@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include <TargetConditionals.h>
 #if TARGET_OS_IOS
 // Main queue only. Output writers observe a new epoch after any transition.
@@ -12,3 +13,9 @@ G3Audio *g3_audio_open(int channels, int floating, int frames);
 void g3_audio_close(G3Audio *audio);
 int g3_audio_queued(G3Audio *audio);
 int g3_audio_write(G3Audio *audio, const void *samples, int bytes);
+
+#if TARGET_OS_IOS
+uint64_t g3_audio_diag_epoch(void);
+void g3_audio_diag_port(G3Audio *,int);
+int g3_audio_write_filler(G3Audio *,const void *,int);
+#endif

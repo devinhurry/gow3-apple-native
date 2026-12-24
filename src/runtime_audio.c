@@ -18,6 +18,9 @@
 #include "packaging/ios/AudioPacePolicy.h"
 #if TARGET_OS_IOS
 #include "packaging/ios/MobileLog.h"
+#include <stdatomic.h>
+static atomic_uint tracing_ports;
+static _Thread_local uint64_t previous_end,previous_cpu,entry_cpu,previous_epoch;
 #endif
 typedef G3Audio OutputStream;
 #define stream_queued g3_audio_queued
@@ -56,6 +59,9 @@ typedef struct {
     FILE *dump;                     /* GOW3_AUDIO_DUMP: raw converted PCM per port */
     int stats;
     uint64_t stat_start_ns, stat_last_ns, stat_max_gap_ns; /* GOW3_AUDIO_STATS */
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+    struct { uint64_t epoch,start,idle,cpu,table,lock,pack,pace,wake,submit; unsigned real,null,sent,fill,fillSent,single,batch,matched; } ledger;
+#endif
     unsigned stat_starved, stat_buffers; int stat_min_queued;
 } Port;
 typedef struct { uint16_t output; uint8_t channel, reserved; int16_t volume; uint16_t reroute; uint64_t flag, reserved64[2]; } PortState;
@@ -189,6 +195,7 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
 #if defined(GOW3_IOS) && TARGET_OS_IOS
     const char *stats=getenv("GOW3_AUDIO_STATS");
     p->stats=stats && !strcmp(stats,"1");
+    if(p->stats) { g3_audio_diag_port(p->stream,id); atomic_fetch_add(&tracing_ports,1); }
 #else
     p->stats=getenv("GOW3_AUDIO_STATS")!=NULL;
 #endif
@@ -210,6 +217,9 @@ static ABI int32_t audio_close(int32_t handle) {
     Port *p=port_of(handle,&error);
     if (p) {
         pthread_mutex_lock(&p->lock);
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+        if(p->stats) atomic_fetch_sub(&tracing_ports,1);
+#endif
         if (p->stream) stream_close(p->stream);
         if (p->dump) fclose(p->dump);
         p->dump=NULL;
@@ -219,14 +229,55 @@ static ABI int32_t audio_close(int32_t handle) {
     pthread_mutex_unlock(&table_lock);
     return p ? 0 : error;
 }
+static inline uint64_t entry_stamp(void) {
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+    if (atomic_load_explicit(&tracing_ports,memory_order_relaxed)) {
+        uint64_t ns=now_ns(); entry_cpu=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); return ns;
+    }
+#endif
+    return 0;
+}
+static inline void api_finished(uint64_t stamp) {
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+    if(stamp) {
+        previous_epoch=g3_audio_diag_epoch();
+        previous_cpu=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+        previous_end=now_ns();
+    }
+#else
+    (void)stamp;
+#endif
+}
 /* `pace`: wait for this port's next period. sceAudioOutOutputs waits once for all its ports. */
-static int32_t output_port(int32_t handle, const void *data, int pace) {
+static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t entry,int batch) {
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+    uint64_t pre=entry ? now_ns() : 0;
+#else
+    (void)entry; (void)batch;
+#endif
     int32_t error=0;
     pthread_mutex_lock(&table_lock);
     Port *p=port_of(handle,&error);
     pthread_mutex_unlock(&table_lock);
     if (!p) return error;
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+    uint64_t table=entry ? now_ns() : 0;
+#endif
     pthread_mutex_lock(&p->lock);
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+    uint64_t locked=entry && p->stats ? now_ns() : 0;
+    uint64_t ep=locked ? g3_audio_diag_epoch() : 0;
+    if(ep!=p->ledger.epoch) { memset(&p->ledger,0,sizeof(p->ledger)); p->ledger.epoch=ep; }
+    if(ep) {
+        if(!p->ledger.start) p->ledger.start=entry;
+        if(data) ++p->ledger.real; else ++p->ledger.null;
+        if(batch) ++p->ledger.batch; else ++p->ledger.single;
+        p->ledger.table+=table-pre; p->ledger.lock+=locked-table;
+        if(previous_end>=p->ledger.start && previous_end<=entry && previous_epoch==ep && previous_cpu && previous_cpu<=entry_cpu) {
+            ++p->ledger.matched; p->ledger.idle+=entry-previous_end; p->ledger.cpu+=entry_cpu-previous_cpu;
+        }
+    }
+#endif
     size_t samples=(size_t)p->frames*(size_t)p->channels, bytes=samples*(size_t)p->sample_bytes;
     uint64_t period=(uint64_t)p->frames*1000000000u/48000u;
     if (data) {
@@ -244,6 +295,9 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
         if (p->dump) fwrite(converted,1,bytes,p->dump);
         if (p->stats) {
             uint64_t now=now_ns();
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+            if(ep) p->ledger.pack+=now-locked;
+#endif
             if (!p->stat_start_ns) { p->stat_start_ns=now; p->stat_min_queued=1<<30; }
             else if (now-p->stat_last_ns>p->stat_max_gap_ns) p->stat_max_gap_ns=now-p->stat_last_ns;
             p->stat_last_ns=now; ++p->stat_buffers;
@@ -269,7 +323,15 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
         if (pace) {
             uint64_t now=now_ns();
             if (!p->next_deadline_ns || now>p->next_deadline_ns+8*period) p->next_deadline_ns=now; /* start or stall: restart cadence */
-            else sleep_until(p->next_deadline_ns);
+            else {
+                sleep_until(p->next_deadline_ns);
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+                if(ep) {
+                    uint64_t woke=now_ns(); p->ledger.pace+=woke-now;
+                    if(now<p->next_deadline_ns && woke>p->next_deadline_ns) p->ledger.wake+=woke-p->next_deadline_ns;
+                }
+#endif
+            }
             p->next_deadline_ns+=period;
         }
         if (p->stream) {
@@ -278,7 +340,9 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             int low=2*(int)bytes, queued=stream_queued(p->stream);
 #if defined(GOW3_IOS) && TARGET_OS_IOS
             static const unsigned char silence[2048*8*4];
-            bool filler=queued<(int)bytes && stream_write(p->stream,silence,(int)bytes);
+            if(ep && queued<(int)bytes) ++p->ledger.fill;
+            bool filler=queued<(int)bytes && g3_audio_write_filler(p->stream,silence,(int)bytes);
+            if(ep && filler) ++p->ledger.fillSent;
             queued=g3AudioPaceLevel(queued,(int)bytes,filler);
             if(queued<0) {
                 p->window_count=0;
@@ -300,24 +364,47 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
 #if defined(GOW3_IOS) && TARGET_OS_IOS
             }
 #endif
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+            uint64_t submitted=ep ? now_ns() : 0;
+            int sent=stream_write(p->stream,converted,(int)bytes);
+            if(ep) { if(sent) ++p->ledger.sent; p->ledger.submit+=now_ns()-submitted; }
+#else
             stream_write(p->stream,converted,(int)bytes);
+#endif
         }
         ++buffers_out;
     }
-    p->last_output_us=now_ns()/1000;
+    uint64_t returned=now_ns();
+    p->last_output_us=returned/1000;
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+    if(ep && returned-p->ledger.start>=5000000000ull && ep==g3_audio_diag_epoch()) {
+        uint64_t lo=now_ns(), up=clock_gettime_nsec_np(CLOCK_UPTIME_RAW), hi=now_ns();
+        g3_mobile_log("audio-source-window port=%d epoch=%llu startNs=%llu endNs=%llu real=%u null=%u realAccepted=%u filler=%u fillerAccepted=%u monoLo=%llu uptime=%llu monoHi=%llu",
+            (int)(p-ports),(unsigned long long)ep,(unsigned long long)p->ledger.start,(unsigned long long)returned,
+            p->ledger.real,p->ledger.null,p->ledger.sent,p->ledger.fill,p->ledger.fillSent,
+            (unsigned long long)lo,(unsigned long long)up,(unsigned long long)hi);
+        g3_mobile_log("audio-source-sums port=%d endNs=%llu single=%u batch=%u sameThreadCalls=%u outsideWallNs=%llu outsideCpuNs=%llu tableNs=%llu lockNs=%llu packNs=%llu paceNs=%llu wakeLateNs=%llu realSubmitNs=%llu",
+            (int)(p-ports),(unsigned long long)returned,p->ledger.single,p->ledger.batch,p->ledger.matched,
+            (unsigned long long)p->ledger.idle,(unsigned long long)p->ledger.cpu,(unsigned long long)p->ledger.table,
+            (unsigned long long)p->ledger.lock,(unsigned long long)p->ledger.pack,(unsigned long long)p->ledger.pace,
+            (unsigned long long)p->ledger.wake,(unsigned long long)p->ledger.submit);
+        memset(&p->ledger,0,sizeof(p->ledger)); p->ledger.epoch=ep; p->ledger.start=returned;
+    }
+#endif
     pthread_mutex_unlock(&p->lock);
     return data ? (int32_t)samples : 0;
 }
-static ABI int32_t audio_output(int32_t handle, const void *data) { return output_port(handle,data,1); }
+static ABI int32_t audio_output(int32_t handle, const void *data) { uint64_t e=entry_stamp(); int32_t r=output_port(handle,data,1,e,0); api_finished(e); return r; }
 typedef struct { int32_t handle; const void *data; } OutputParam;
 static ABI int32_t audio_outputs(const OutputParam *params, uint32_t count) {
+    uint64_t e=entry_stamp();
     if (!params) return ERR_INVALID_POINTER;
     if (!count || count>PORTS) return ERR_PORT_FULL;
     int32_t result=0;
     /* One period per call for all ports (FMOD feeds main and BGM together): pacing every
        port would halve the rate and starve both. */
-    for (uint32_t i=0;i<count;++i) { int32_t r=output_port(params[i].handle,params[i].data,i==0); if (r<0) return r; result=r; }
-    return result;
+    for (uint32_t i=0;i<count;++i) { result=output_port(params[i].handle,params[i].data,i==0,e,1); if(result<0) break; }
+    api_finished(e); return result;
 }
 static ABI int32_t audio_volume(int32_t handle, int32_t flags, const int32_t *volume) {
     int32_t error=0;
