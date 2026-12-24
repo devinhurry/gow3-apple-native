@@ -34,6 +34,9 @@ static inline bool g3LiveBufferRange(uintptr_t *address,size_t *bytes,uint32_t *
 extern "C" {
 #endif
 enum { G3LiveCacheLimit = 512 };
+// A cache probe must not translate a different specialization just because
+// the same program once needed a live variant.
+typedef enum { G3LiveLookupOnly, G3LiveCompileIfMissing } G3LiveMode;
 typedef struct G3LiveCache G3LiveCache;
 typedef bool (*G3LiveRead)(void *,uint64_t,void *,uint64_t);
 typedef struct {
@@ -44,7 +47,7 @@ typedef struct {
 
 G3LiveCache *g3LiveCreate(void);
 void g3LiveDestroy(G3LiveCache *);
-bool g3LiveResolve(G3LiveCache *,bool vertex,uint64_t id,const uint32_t context[1024],
+bool g3LiveResolve(G3LiveCache *,G3LiveMode mode,bool vertex,uint64_t id,const uint32_t context[1024],
                    const uint32_t shader[1024],G3LiveRead read,void *opaque,G3Stage *stage,
                    G3LiveResult *result,char *error,size_t capacity);
 #ifdef __cplusplus

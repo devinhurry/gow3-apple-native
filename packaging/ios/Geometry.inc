@@ -628,7 +628,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     uint64_t program=vertex ? draw->vs : draw->ps;
     char why[512]={0};
     G3LiveResult live={0};
-    if (!g3LiveResolve(_liveShaders,vertex,program,draw->context,draw->shader,g3LiveRead,NULL,
+    if (!g3LiveResolve(_liveShaders,G3LiveCompileIfMissing,vertex,program,draw->context,draw->shader,g3LiveRead,NULL,
                        stage,&live,why,sizeof(why))) {
         NSLog(@"GNM translation failed %016llx %s",(unsigned long long)program,why);
         g3_render_shader_failure(!vertex,program,"translation-failed",NULL);
@@ -680,7 +680,24 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         vertexOK=adjusted=liveVS!=nil;
     }
 #endif
-    BOOL fragmentOK=vertexOK && fs && g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment,NULL,fsDetail);
+#ifdef GOW3_IOS_PLAY
+    // Avoid binding a known bad offline view on every draw. The bit only
+    // enables a probe. Exact code and live resource specialization must match
+    // again, otherwise normal offline selection applies to this draw.
+    if (vertexOK && fs && fs->checkLiveFragment) {
+        G3LiveResult hit={0};
+        G3Stage candidate={0};
+        if (g3LiveResolve(_liveShaders,G3LiveLookupOnly,false,draw->ps,draw->context,draw->shader,
+                         g3LiveRead,NULL,&candidate,&hit,NULL,0)) {
+            livePS=g3LiveLibrary(_compiler,_liveLibraries,hit,NULL);
+            if (livePS) {
+                fragment=candidate;
+                psToken=hit.token;
+            }
+        }
+    }
+#endif
+    BOOL fragmentOK=livePS || (vertexOK && fs && g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment,NULL,fsDetail));
 #ifdef GOW3_IOS_PLAY
     if (vertexOK && !fragmentOK) {
         livePS=[self liveStage:&fragment vertex:NO draw:draw token:&psToken error:error];
@@ -1049,6 +1066,7 @@ retryPipeline:
         if (vertexBound && fragment.textureMismatch && !livePS) {
             livePS=[self liveStage:&fragment vertex:NO draw:draw token:&psToken error:error];
             if (livePS) {
+                fs->checkLiveFragment=YES;
                 fragmentVariant=0;
                 goto retryPipeline;
             }

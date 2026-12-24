@@ -56,10 +56,14 @@ int main() { @autoreleasepool {
     G3LiveResult first{},again{},other{};
     char why[512]{};
     auto resolve=[&](G3LiveResult *out) {
-        bool ok=g3LiveResolve(cache,false,program,c,s,Memory::read,&mem,&stage,out,why,sizeof(why));
+        bool ok=g3LiveResolve(cache,G3LiveCompileIfMissing,false,program,c,s,Memory::read,&mem,&stage,out,why,sizeof(why));
         if (!ok) fprintf(stderr,"resolve: %s\n",why);
         return ok;
     };
+    auto probe=[&](G3LiveResult *out) {
+        return g3LiveResolve(cache,G3LiveLookupOnly,false,program,c,s,Memory::read,&mem,&stage,out,nullptr,0);
+    };
+    assert(!probe(&again) && !again.token);
     assert(resolve(&first) && first.translated && first.token);
     assert(stage.images==1 && stage.samplers==1);
     assert(stage.descriptors[stage.imageAt[0]]==0x4000);
@@ -81,12 +85,18 @@ int main() { @autoreleasepool {
     // A view with a different specialization cannot hit the stale entry.
     tex[3]=0xd0000fac;
     tex[4]|=1;
+    assert(!probe(&other) && !other.token);
     assert(resolve(&other) && other.translated && first.token!=other.token);
     assert(strstr(other.source,"texture2d_array<"));
     assert(g3LiveLibrary(compiler,libraries,other,&error)!=nil);
     tex[3]=0x90000fac;
     tex[4]&=~1u;
-    assert(resolve(&again) && again.token==first.token && !again.translated);
+    assert(probe(&again) && again.token==first.token && !again.translated);
+    // The same ID cannot select a stale translation for different code.
+    mem.data[5]^=1;
+    assert(!probe(&other) && !other.token);
+    mem.data[5]^=1;
+    assert(probe(&other) && other.token==first.token);
     mem.data[20]^=1;
     assert(!resolve(&other) && !other.token);
     mem.data[20]^=1;

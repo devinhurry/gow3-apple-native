@@ -197,7 +197,7 @@ struct G3LiveCache {
 G3LiveCache *g3LiveCreate() try { return new G3LiveCache; } catch (...) { return nullptr; }
 void g3LiveDestroy(G3LiveCache *cache) { delete cache; }
 
-bool g3LiveResolve(G3LiveCache *cache, bool vertex, uint64_t id, const uint32_t *context,
+bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id, const uint32_t *context,
                    const uint32_t *shader, G3LiveRead read, void *opaque, G3Stage *stage,
                    G3LiveResult *result, char *error, size_t capacity) try {
     check(cache && context && shader && stage && result && id && read, "missing shader inputs");
@@ -260,6 +260,7 @@ bool g3LiveResolve(G3LiveCache *cache, bool vertex, uint64_t id, const uint32_t 
         *result = {it->token, it->source.c_str(), false};
         return true;
     }
+    if (mode == G3LiveLookupOnly) return false;
     Translation entry{};
     entry.vertex = vertex;
     entry.id = id;

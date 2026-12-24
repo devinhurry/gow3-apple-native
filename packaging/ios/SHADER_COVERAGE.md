@@ -207,6 +207,9 @@ export GOW3_IOS_SHADER_CACHE="$OUT/static${GOW3_IOS_SHADER_CACHE:+:$GOW3_IOS_SHA
 unusable vertex/fragment layouts, an incompatible vertex fetch or a
 missing required clip conversion, it can compile the current stage before
 encoding the draw. It can also retry a mismatched fragment texture shape.
+After a successful retry, the same program gets a cache probe before the
+offline bind. Only matching code and compatible specialization can hit. A
+miss leaves normal offline selection in place for the current draw.
 No playthrough, per-program exception list or recording is needed for the
 live translation.
 

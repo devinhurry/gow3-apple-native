@@ -130,7 +130,7 @@ static void requestDraw(MTKView *view) {
 // original nxnative 8-byte lookup path. The dictionaries own all values.
 // Resource descriptors and fetch classes are still read at each PM4 draw.
 typedef struct {
-    BOOL reported[32];
+    BOOL reported[32], checkLiveFragment;
     const uint8_t *fetch[32];
     __unsafe_unretained NSData *recipe[32];
     __unsafe_unretained NSString *name[32], *clip[32];
