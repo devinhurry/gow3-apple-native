@@ -14,6 +14,11 @@ static inline const char *g3TextureUsageName(G3TextureUsageMode mode) {
     return mode==G3TextureAdaptive ? "adaptive" : mode==G3TextureExactColor ? "exact-color" : "legacy";
 }
 
+// The Mac Play caller provides this default. Keep nil unchanged elsewhere.
+static inline const char *g3MacPlayTextureRequest(const char *requested) {
+    return requested ? requested : "exact-color";
+}
+
 static inline G3TextureUsageMode g3TextureUsageModeFor(const char *text,BOOL apple5,const char **reason) {
     *reason="none";
     if (!text || !strcmp(text,"legacy")) return G3TextureLegacy;

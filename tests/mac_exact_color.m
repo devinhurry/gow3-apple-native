@@ -132,6 +132,13 @@ static void testPolicy(void) {
     d.usage|=MTLTextureUsageShaderWrite;
     assert(g3TextureUsageForSurface(G3TextureAdaptive,YES,d,NO)==d.usage);
     const char *reason;
+    assert(g3TextureUsageModeFor(NULL,YES,&reason)==G3TextureLegacy && !strcmp(reason,"none"));
+    const char *macDefault=g3MacPlayTextureRequest(NULL);
+    assert(g3TextureUsageModeFor(macDefault,YES,&reason)==G3TextureExactColor && !strcmp(reason,"none"));
+    assert(g3TextureUsageModeFor(macDefault,NO,&reason)==G3TextureLegacy && !strcmp(reason,"requires-Apple5"));
+    assert(g3TextureUsageModeFor(g3MacPlayTextureRequest("legacy"),YES,&reason)==G3TextureLegacy && !strcmp(reason,"none"));
+    assert(g3TextureUsageModeFor(g3MacPlayTextureRequest("adaptive"),YES,&reason)==G3TextureAdaptive && !strcmp(reason,"none"));
+    assert(g3TextureUsageModeFor(g3MacPlayTextureRequest(""),YES,&reason)==G3TextureLegacy && !strcmp(reason,"invalid-mode"));
     assert(g3TextureUsageModeFor("adaptive",NO,&reason)==G3TextureLegacy && !strcmp(reason,"requires-Apple5"));
     assert(g3TextureUsageModeFor("unknown",YES,&reason)==G3TextureLegacy && !strcmp(reason,"invalid-mode"));
     NSUInteger bytes=0;
