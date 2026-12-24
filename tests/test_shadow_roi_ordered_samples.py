@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import unittest
 from dataclasses import replace
-from shadow_roi_ordered_samples import Packet, View, reduce_roi
+from shadow_roi_ordered_samples import Packet, View, reduce_roi, read_metadata_scout
 
 class Contract(unittest.TestCase):
     a,b,c=(3920,7,5),(3920,7,6),(3920,8,1)
@@ -29,6 +29,18 @@ class Contract(unittest.TestCase):
         for k in ("readonly_depth_owner","baseline_equal","view"):
             p=replace(self.packet(a,b"WCUW"),**{k:None})
             self.assertEqual(self.reduce([a],{a:p}),b"?0??")
+    def test_metadata_never_complete_and_validates_cap(self):
+        metadata=[f"feet-census seq={i} kind=geometry frame=3920 coverage=unknown baseline=unknown"
+                  for i in range(1,193)]
+        close="feet-census truncated=1 coverage=unknown baseline=unknown"
+        self.assertEqual(read_metadata_scout(metadata+[close]),
+                         dict(records=192,truncated=True,complete=False))
+        self.assertFalse(read_metadata_scout(metadata[:1])["complete"])
+        for invalid in ([metadata[1]],metadata[:1]+[close],
+                        [metadata[0].replace("coverage=unknown","coverage=all")]):
+            with self.assertRaises(ValueError):
+                read_metadata_scout(invalid)
+
     def test_completeness_and_wire_rejections(self):
         a,b=self.a,self.b
         p=self.packet(a,b"WWWW")

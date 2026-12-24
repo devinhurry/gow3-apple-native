@@ -157,6 +157,13 @@ void g3_show_dialog(const char *title, const char *text, const char *const *item
 }
 
 static unsigned frames, stopAfter, lastVisible;
+#if G3_SHADOW_METADATA_SCOUT
+static _Atomic unsigned shadowScoutFrame;
+static BOOL shadowScoutOnly;
+unsigned g3ShadowScoutOutput(void) { return atomic_load(&shadowScoutFrame); }
+#else
+#define shadowScoutOnly NO
+#endif
 static _Atomic bool finished;
 static unsigned interval = 60;
 static uint64_t last;
@@ -263,6 +270,13 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
 #endif
     }
     ++frames;
+#if G3_SHADOW_METADATA_SCOUT
+    if(shadowScoutOnly) {
+        atomic_store(&shadowScoutFrame,frames);
+        if(frames==3921)
+            fprintf(stderr,"feet-scout frame=3920 closed=1 roster_complete=0 coverage=unknown baseline=unknown\n");
+    }
+#endif
     static unsigned duration;
     if (interactive) {
         atomic_store(&currentOutput,frames);
@@ -287,7 +301,7 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
         }
     } else if (duration && !--duration) g3_set_pad(0,128,128,128,128);
     uint64_t changedBefore=changed;
-    if (benchmark) compareOutput(image,rendered);
+    if (benchmark && !shadowScoutOnly) compareOutput(image,rendered);
     uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     if (benchmark) {
         if (precedingOutput) {
@@ -311,7 +325,7 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
         compareNS=0;
         last=now; previous=frames; previousFlips=flips;
     }
-    if ((!interactive && !benchmark && (frames==1 || frames==stopAfter || (interval && !(frames%interval)))) || !unlink("snapshot"))
+    if (!shadowScoutOnly && ((!interactive && !benchmark && (frames==1 || frames==stopAfter || (interval && !(frames%interval)))) || !unlink("snapshot")))
         snapshot(image);
     if ((stopAfter && frames>=stopAfter) || !unlink("finish")) {
         if (benchmark && !finished) {
@@ -450,6 +464,11 @@ int main(int argc, const char **argv) {
         benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
         const char *window=getenv("G3_MAC_WINDOW");
         interactive=window && !strcmp(window,"1");
+#if G3_SHADOW_METADATA_SCOUT
+        const char *scout=getenv("G3_SHADOW_FEET_CENSUS");
+        shadowScoutOnly=scout && !strcmp(scout,"1");
+        if(shadowScoutOnly && interactive) return 2;
+#endif
         if (getenv("G3_HOST_FRAMES")) stopAfter=atoi(getenv("G3_HOST_FRAMES"));
         if (getenv("G3_CAPTURE_INTERVAL")) interval=atoi(getenv("G3_CAPTURE_INTERVAL"));
         NSDictionary *pins=[NSDictionary dictionaryWithContentsOfFile:@(argv[3])];

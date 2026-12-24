@@ -91,6 +91,8 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
              "-I" + str(touchnx / "core/resources"), *eop_probe_flags(sdk)]
     if paired_profile is not None:
         flags.append("-DG3_PAIRED_INTERNAL=1")
+    if sdk=="macosx" and os.getenv("G3_SHADOW_METADATA_BUILD")=="1":
+        flags.append("-DG3_SHADOW_METADATA_SCOUT=1")
     if internal_proof:
         flags.append("-DG3_INTERNAL_540_LOCAL_PROOF=1")
     if raster_metrics:

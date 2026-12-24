@@ -61,3 +61,23 @@ def reduce_roi(roster, receipts, sample_count, expected_view, target_generation,
             else:
                 raise ValueError("unrecognized effect")
     return bytes(result)
+
+def read_metadata_scout(lines):
+    """Verify monotonic metadata syntax; scout results are never complete."""
+    sequence=0
+    truncated=False
+    for line in lines:
+        if not line.startswith("feet-census "):
+            continue
+        fields=dict(pair.split("=",1) for pair in line.split()[1:])
+        if fields.get("coverage")!="unknown" or fields.get("baseline")!="unknown":
+            raise ValueError("metadata falsely claims sample evidence")
+        if fields.get("truncated")=="1":
+            if sequence!=192 or truncated:
+                raise ValueError("unexpected truncation marker")
+            truncated=True
+            continue
+        if truncated or fields.get("frame")!="3920" or int(fields["seq"])!=sequence+1:
+            raise ValueError("invalid scout order")
+        sequence+=1
+    return dict(records=sequence,truncated=truncated,complete=False)

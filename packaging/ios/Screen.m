@@ -1558,12 +1558,19 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
     }
 }
 #endif
+#include "ShadowMetadataScout.inc"
 #include "Geometry.inc"
 #ifdef GOW3_IOS_PLAY
 #include "Compute.inc"
 #endif
 
 - (BOOL)drawGuest:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
+#if G3_SHADOW_METADATA_SCOUT
+    if(g3ScoutActive() && g3ScoutAnchored && !draw->context) {
+        unsigned seq=g3ScoutNext();
+        if(seq) fprintf(stderr,"feet-census seq=%u kind=other frame=3920 coverage=unknown baseline=unknown\n",seq);
+    }
+#endif
     const BOOL continueCompute=_ps4ComputeEncoder && !_pass && !_pendingDepth && !_replay.shouldSubmit &&
         (draw->compute_path==G3CSAmbient || draw->compute_path==G3CSVolume);
     if (_ps4ComputeEncoder && !continueCompute) [self finishPS4Compute];
