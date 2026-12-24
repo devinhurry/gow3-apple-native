@@ -26,6 +26,8 @@
   {"file": "packaging/ios/Screen.h", "condition": "#if TARGET_OS_IOS", "max": 1, "reason": "Retained platform shells and declarations; core parity not inferred."},
   {"file": "packaging/ios/Screen.h", "condition": "#if TARGET_OS_OSX", "max": 1, "reason": "Retained platform shells and declarations; core parity not inferred."},
   {"file": "packaging/ios/Screen.h", "condition": "#if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX", "max": 1, "reason": "Retained platform shells and declarations; core parity not inferred."},
+  {"file": "packaging/ios/Screen.m", "condition": "#if defined(GOW3_IOS_PLAY) && TARGET_OS_OSX", "max": 1, "reason": "Enable shared color initialization in normal Mac Play, preserving other host probes unless explicitly enabled."},
+  {"file": "packaging/ios/Screen.m", "condition": "#elif defined(GOW3_IOS_PLAY) && TARGET_OS_IOS && !defined(G3_IOS_FIRST_BATTLE)", "max": 1, "reason": "Enable the same normal Play color policy via the iOS preview adapter; retain the separate first-battle diagnostic."},
   {"file": "packaging/ios/Screen.m", "condition": "#if !TARGET_OS_OSX", "max": 1, "reason": "Migration debt: existing shell callbacks, resource variants and diagnostics; not an accepted final algorithm split."},
   {"file": "packaging/ios/Screen.m", "condition": "#if TARGET_OS_IOS", "max": 27, "reason": "Existing shell callbacks, resource variants and diagnostics plus mobile Play versus preview adapter and ring-resource failure logging/fallback. Shared algorithm tested separately."},
   {"file": "packaging/ios/Screen.m", "condition": "#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)", "max": 6, "reason": "Dedicated first-battle diagnostics only, including readback counters; not the normal Play renderer."},
