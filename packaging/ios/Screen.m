@@ -20,6 +20,7 @@
 #import "DrawState.h"
 #import "QueueOrder.h"
 #import "CommonColorLoad.h"
+#import "GPUTextureStorage.h"
 #import "PassPlanner.h"
 #import "PresentRing.h"
 #import <QuartzCore/CAMediaTiming.h>
@@ -224,6 +225,7 @@ typedef struct {
     id<MTLTexture> _targets[16];
     _Atomic(unsigned) _texturedSlots, _renderedSlots, _initializedVideoColor;
     BOOL _commonColorLoad;
+    MTLStorageMode _gpuTextureStorage;
 #ifdef GOW3_IOS_PLAY
     _Atomic(uint64_t) _renderedFrames, _videoOutSize;
 #endif
@@ -292,10 +294,7 @@ typedef struct {
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                   width:width height:height mipmapped:NO];
     desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    desc.storageMode = MTLStorageModePrivate;
-#if TARGET_OS_OSX
-    desc.storageMode = MTLStorageModeShared; // headless verification can read the copy
-#endif
+    desc.storageMode = _gpuTextureStorage;
     if (_displayRing) return [_displayRing resize:desc device:_device];
     _video = [_device newTextureWithDescriptor:desc];
     _video.label = @"GOW3 VideoOut";
@@ -319,11 +318,7 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                                   width:a->width height:a->height mipmapped:NO];
     desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-    desc.storageMode = MTLStorageModePrivate;
-#if TARGET_OS_OSX
-    // The host test reads the actual guest target after GPU completion.
-    desc.storageMode = MTLStorageModeShared;
-#endif
+    desc.storageMode = screen->_gpuTextureStorage;
     desc.usage |= MTLTextureUsagePixelFormatView;
     id<MTLTexture> pending[16] = {};
     for (unsigned i=0; i<count; i++) {
@@ -503,6 +498,43 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 
 // Completion consumes visibility slots before publishing its sequence.
 - (BOOL)drain:(NSError **)error { return [self drainFor:G3Readback error:error]; }
+
+- (BOOL)readTexture:(id<MTLTexture>)texture region:(MTLRegion)region
+              bytes:(void *)destination row:(NSUInteger)row {
+    NSUInteger size=g3ReadbackTexelSize(texture.pixelFormat),w=region.size.width,h=region.size.height;
+    if (!destination || !size || !w || !h || texture.sampleCount!=1 || texture.textureType!=MTLTextureType2D ||
+        region.size.depth!=1 || region.origin.z || region.origin.x>texture.width || region.origin.y>texture.height ||
+        w>texture.width-region.origin.x || h>texture.height-region.origin.y || w>NSUIntegerMax/size ||
+        row<w*size || row>NSUIntegerMax/h) return NO;
+    if (texture.storageMode==MTLStorageModeShared) {
+        [texture getBytes:destination bytesPerRow:row fromRegion:region mipmapLevel:0];
+        return YES;
+    }
+    // Metal buffer copies need aligned rows; do not reinterpret depth/stencil
+    // textures here. Resolve writes separate R32Float/R8 planes beforehand.
+    NSUInteger tight=w*size;
+    if (tight>NSUIntegerMax-255) return NO;
+    NSUInteger padded=(tight+255)&~(NSUInteger)255;
+    if (padded>NSUIntegerMax/h || padded*h>_device.maxBufferLength) return NO;
+    NSError *error=nil;
+    id<MTLBuffer> stage=[_device newBufferWithLength:padded*h options:MTLResourceStorageModeShared];
+    id<MTLResidencySet> set=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
+    id<MTL4CommandBuffer> cmd=[_device newCommandBuffer];
+    id<MTL4CommandAllocator> allocator=[_device newCommandAllocator];
+    if (!stage.contents || !set || !cmd || !allocator) return NO;
+    [set addAllocation:texture.parentTexture ?: texture]; [set addAllocation:stage]; [set commit];
+    [cmd beginCommandBufferWithAllocator:allocator]; [cmd useResidencySet:set];
+    id<MTL4ComputeCommandEncoder> copy=[cmd computeCommandEncoder];
+    if (!copy) { [cmd endCommandBuffer]; return NO; }
+    orderedCompute(copy);
+    [copy copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:region.origin sourceSize:region.size
+                 toBuffer:stage destinationOffset:0 destinationBytesPerRow:padded destinationBytesPerImage:padded*h];
+    [copy endEncoding]; [cmd endCommandBuffer];
+    if (![self submit:cmd retaining:@[texture,stage,set,cmd,allocator] error:&error]) return NO;
+    for (NSUInteger y=0;y<h;y++) memcpy((uint8_t *)destination+y*row,(const uint8_t *)stage.contents+y*padded,tight);
+    return YES;
+}
+
 - (BOOL)drainFor:(G3Reason)reason error:(NSError **)error {
     return [_replay submit:YES reason:reason error:error];
 }
@@ -775,11 +807,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                           width:source.width height:source.height mipmapped:NO];
     desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-#if TARGET_OS_OSX
-    desc.storageMode = MTLStorageModeShared;
-#else
-    desc.storageMode = MTLStorageModePrivate;
-#endif
+    desc.storageMode = _gpuTextureStorage;
     return [_device newTextureWithDescriptor:desc];
 }
 
@@ -844,8 +872,8 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         float z=0;
         uint8_t stencilValue=0;
         MTLRegion pixel=MTLRegionMake2D(source.width/2,source.height/2,1,1);
-        [_depthPlane getBytes:&z bytesPerRow:4 fromRegion:pixel mipmapLevel:0];
-        [_maskPlane getBytes:&stencilValue bytesPerRow:1 fromRegion:pixel mipmapLevel:0];
+        if (![self readTexture:_depthPlane region:pixel bytes:&z row:4] ||
+            ![self readTexture:_maskPlane region:pixel bytes:&stencilValue row:1]) return NO;
         printf("Metal 4 MSAA readback depth=%g stencil=%u\n",z,stencilValue);
         if (z!=1 || stencilValue!=255) return NO;
         self.depthChecks++;
@@ -1462,7 +1490,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         if (!staged) {
             if (![self drainFor:G3Exposure error:error]) return NO;
             uint32_t pixel;
-            [target getBytes:&pixel bytesPerRow:4 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];
+            if (![self readTexture:target region:MTLRegionMake2D(0,0,1,1) bytes:&pixel row:4]) return NO;
             if (!runtime_memory_write_backing(draw->address,&pixel,4)) return NO;
         }
     }
@@ -1531,8 +1559,8 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     } else if (draw->texture && !_verifiedImage) {
         NSUInteger count = target.width*target.height;
         NSMutableData *pixels = [NSMutableData dataWithLength:count*4];
-        [target getBytes:pixels.mutableBytes bytesPerRow:4*target.width
-              fromRegion:MTLRegionMake2D(0,0,target.width,target.height) mipmapLevel:0];
+        if (![self readTexture:target region:MTLRegionMake2D(0,0,target.width,target.height)
+                          bytes:pixels.mutableBytes row:4*target.width]) return NO;
         const uint8_t *bgra = pixels.bytes;
         int lo=255,hi=0;
         for (NSUInteger k=0;k<count;k++) {
@@ -1548,8 +1576,8 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
                !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3])) {
         NSUInteger count = target.width*target.height;
         NSMutableData *pixels = [NSMutableData dataWithLength:count*4];
-        [target getBytes:pixels.mutableBytes bytesPerRow:4*target.width
-              fromRegion:MTLRegionMake2D(0,0,target.width,target.height) mipmapLevel:0];
+        if (![self readTexture:target region:MTLRegionMake2D(0,0,target.width,target.height)
+                          bytes:pixels.mutableBytes row:4*target.width]) return NO;
         const uint32_t *bgra = pixels.bytes;
         for (NSUInteger k=0;k<count;k++) if (bgra[k]) {
             NSLog(@"Unwritten guest pixel %lu: %x",(unsigned long)k,bgra[k]);
@@ -1802,6 +1830,8 @@ static int dmaGuest(void *context,G3Dma transfer) {
 }
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {
+    _gpuTextureStorage=g3GPUTextureStorage(getenv("G3_PRIVATE_GPU_SURFACES"));
+    fprintf(stderr,"G3 GPU texture storage=%s\n",_gpuTextureStorage==MTLStorageModePrivate ? "private" : "shared");
     const char *colorLoad=getenv("G3_COMMON_COLOR_LOAD");
 #if defined(GOW3_IOS_PLAY) && TARGET_OS_OSX
     _commonColorLoad=colorLoad ? !strcmp(colorLoad,"1") : YES;

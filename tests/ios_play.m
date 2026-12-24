@@ -88,20 +88,28 @@ static uint64_t changed,previousChanged,compareNS;
 // A flip can reuse a previously drawn frame. In benchmark mode only,
 // compare the complete scanout pixels after GPU completion. Keep two
 // reusable buffers. No compression, screenshots or disk I/O in the window.
+static __weak G3Screen *readbackScreen;
 static void compareOutput(id<MTLTexture> image, int rendered) {
     static G3PixelCompare *comparison;
     static BOOL loggedDirect,loggedFallback;
     uint64_t t=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     if (!comparison) comparison=[G3PixelCompare new];
     BOOL different=NO,direct=NO;
-    if (![comparison compare:image different:&different direct:&direct]) {
+    G3PixelReadback staged=nil;
+    if (image.storageMode==MTLStorageModePrivate) {
+        staged=^BOOL(id<MTLTexture> t,void *bytes,NSUInteger row){
+            return [readbackScreen readTexture:t region:MTLRegionMake2D(0,0,t.width,t.height)
+                                        bytes:bytes row:row];
+        };
+    }
+    if (![comparison compare:image different:&different direct:&direct reader:staged]) {
         gow3_ios_post_stop("Mac pixel comparison failed");
         return;
     }
     if (rendered && different) ++changed;
     compareNS+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-t;
     if (direct && !loggedDirect) { puts("Mac pixel comparison path: shared buffer"); loggedDirect=YES; }
-    if (!direct && !loggedFallback) { puts("Mac pixel comparison path: getBytes fallback"); loggedFallback=YES; }
+    if (!direct && !loggedFallback) { puts(staged ? "Mac pixel comparison path: staged buffer" : "Mac pixel comparison path: getBytes fallback"); loggedFallback=YES; }
 }
 
 extern void g3_dialog_finish(int choice,const char *text);
@@ -156,7 +164,11 @@ static uint64_t previousFlips;
 static void snapshot(id<MTLTexture> image) {
     NSUInteger w = image.width, h = image.height;
     NSMutableData *pixels = [NSMutableData dataWithLength:w*h*4];
-    [image getBytes:pixels.mutableBytes bytesPerRow:4*w fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+    if (![readbackScreen readTexture:image region:MTLRegionMake2D(0,0,w,h)
+                     bytes:pixels.mutableBytes row:4*w]) {
+        gow3_ios_post_stop("Mac snapshot pixel readback failed");
+        return;
+    }
     const uint8_t *src = pixels.bytes;
     NSBitmapImageRep *rgb = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
             pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO
@@ -412,6 +424,7 @@ int main(int argc, const char **argv) {
             [NSURL fileURLWithPath:@(argv[2])],pins,&problem);
         if (!assets || ![pins[@"play"] boolValue]) { NSLog(@"Mount failed %@",problem); return 3; }
         G3Screen *screen=[G3Screen new];
+        readbackScreen=screen;
         screen.orderedPresentationSink=interactive;
         // Replay caches nxnative's split threshold during prepare. Install
         // the measured M2 default before that first read, keeping overrides.

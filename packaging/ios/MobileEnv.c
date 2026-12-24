@@ -9,7 +9,7 @@
 
 enum { EnvLimit=4096 };
 static const char *const keys[]={"G3_METAL_STATS","G3_STRICT_WAITS","G3_STRICT_BARRIERS","G3_EOP_TRACE","G3_EOP_SNAPSHOT",
-                                 "DM_NVN_ENC_THREAD","G3_MAC_WRITER_EXPERIMENT","G3_MAC_RING_EXPERIMENT","G3_COMMON_COLOR_LOAD"};
+                                 "DM_NVN_ENC_THREAD","G3_MAC_WRITER_EXPERIMENT","G3_MAC_RING_EXPERIMENT","G3_COMMON_COLOR_LOAD","G3_PRIVATE_GPU_SURFACES"};
 
 bool g3_mobile_env_flag(const char *name) {
     const char *value=getenv(name);

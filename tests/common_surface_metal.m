@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import "CommonColorLoad.h"
 #import "QueueOrder.h"
+#import "GPUTextureStorage.h"
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); return NO; } } while(0)
 
@@ -11,12 +12,12 @@ static MTL4LibraryFunctionDescriptor * function(id<MTLLibrary> lib,NSString *nam
     MTL4LibraryFunctionDescriptor *fn=[MTL4LibraryFunctionDescriptor new];
     fn.library=lib; fn.name=name; return fn;
 }
-static BOOL realCase(id<MTLDevice> d,id<MTLLibrary> lib,Case c,const uint8_t (*expected)[4]) {
+static BOOL realCase(id<MTLDevice> d,id<MTLLibrary> lib,Case c,const uint8_t (*expected)[4],MTLStorageMode storage) {
     enum { Width=5,Height=3,Pitch=256 };
     NSError *err=nil;
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
         width:Width height:Height mipmapped:NO];
-    desc.storageMode=MTLStorageModePrivate; desc.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+    desc.storageMode=storage; desc.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
     id<MTLTexture> target=[d newTextureWithDescriptor:desc];
     desc.pixelFormat=MTLPixelFormatDepth32Float; desc.usage=MTLTextureUsageRenderTarget;
     id<MTLTexture> depth=c.depth ? [d newTextureWithDescriptor:desc] : nil;
@@ -64,12 +65,15 @@ static BOOL realCase(id<MTLDevice> d,id<MTLLibrary> lib,Case c,const uint8_t (*e
     [enc setViewport:(MTLViewport){0,0,c.width,Height,0,1}];
     if (c.clip) [enc setScissorRect:(MTLScissorRect){0,0,c.clip,Height}];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:c.vertices]; [enc endEncoding];
-    id<MTL4ComputeCommandEncoder> copy=[cmd computeCommandEncoder]; CHECK(copy);
-    orderedCompute(copy);
-    [copy copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                sourceSize:MTLSizeMake(Width,Height,1) toBuffer:bytes destinationOffset:0
-                destinationBytesPerRow:Pitch destinationBytesPerImage:Pitch*Height];
-    [copy endEncoding]; [cmd endCommandBuffer];
+    if (storage==MTLStorageModePrivate) {
+        id<MTL4ComputeCommandEncoder> copy=[cmd computeCommandEncoder]; CHECK(copy);
+        orderedCompute(copy);
+        [copy copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                    sourceSize:MTLSizeMake(Width,Height,1) toBuffer:bytes destinationOffset:0
+                    destinationBytesPerRow:Pitch destinationBytesPerImage:Pitch*Height];
+        [copy endEncoding];
+    }
+    [cmd endCommandBuffer];
     id<MTL4CommandBuffer> batch[]={cmd};
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     __block NSError *failed=nil;
@@ -79,6 +83,8 @@ static BOOL realCase(id<MTLDevice> d,id<MTLLibrary> lib,Case c,const uint8_t (*e
     CHECK(!dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)));
     if(failed) NSLog(@"GPU error: %@",failed);
     CHECK(!failed);
+    if (storage==MTLStorageModeShared)
+        [target getBytes:bytes.contents bytesPerRow:Pitch fromRegion:MTLRegionMake2D(0,0,Width,Height) mipmapLevel:0];
     for (unsigned y=0;y<Height;y++) for (unsigned x=0;x<Width;x++) {
         const uint8_t *got=(const uint8_t *)bytes.contents+y*Pitch+x*4;
         for (unsigned k=0;k<4;k++) CHECK(abs(got[k]-expected[x][k])<=(c.blend?1:0));
@@ -102,13 +108,20 @@ int main(void) { @autoreleasepool {
 #define B {0,128,128,128}
     const uint8_t full[5][4]={R,R,R,R,R}, fresh[5][4]={R,R,Z,Z,Z}, clip[5][4]={R,R,G,G,G},
         preserved[5][4]={G,G,G,G,G}, blended[5][4]={B,B,G,G,G};
-    if (!(realCase(d,lib,(Case){YES,NO,NO,5,0,3},full) &&
-          realCase(d,lib,(Case){NO,NO,NO,5,2,3},fresh) &&
-          realCase(d,lib,(Case){YES,NO,NO,5,2,3},clip) &&
-          realCase(d,lib,(Case){YES,NO,NO,2,0,3},clip) &&
-          realCase(d,lib,(Case){YES,YES,NO,5,2,3},blended) &&
-          realCase(d,lib,(Case){YES,NO,YES,5,0,3},preserved) &&
-          realCase(d,lib,(Case){YES,NO,NO,5,0,2},preserved))) return 1;
-    puts("PASS full, uninitialized and preserved scissor, viewport, blend, depth rejection, two vertices; exact private BGRA staging");
+    if (g3GPUTextureStorage(NULL)!=MTLStorageModeShared || g3GPUTextureStorage("0")!=MTLStorageModeShared ||
+        g3GPUTextureStorage("yes")!=MTLStorageModeShared || g3GPUTextureStorage("01")!=MTLStorageModeShared ||
+        g3GPUTextureStorage("1")!=MTLStorageModePrivate) return 1;
+    const MTLStorageMode modes[]={g3GPUTextureStorage(NULL),g3GPUTextureStorage("1")};
+    for (unsigned i=0;i<2;i++) {
+      MTLStorageMode storage=modes[i];
+      if (!(realCase(d,lib,(Case){YES,NO,NO,5,0,3},full,storage) &&
+          realCase(d,lib,(Case){NO,NO,NO,5,2,3},fresh,storage) &&
+          realCase(d,lib,(Case){YES,NO,NO,5,2,3},clip,storage) &&
+          realCase(d,lib,(Case){YES,NO,NO,2,0,3},clip,storage) &&
+          realCase(d,lib,(Case){YES,YES,NO,5,2,3},blended,storage) &&
+          realCase(d,lib,(Case){YES,NO,YES,5,0,3},preserved,storage) &&
+          realCase(d,lib,(Case){YES,NO,NO,5,0,2},preserved,storage))) return 1;
+    }
+    puts("PASS full, uninitialized and preserved scissor, viewport, blend, depth rejection, two vertices; exact shared direct and private staged BGRA");
     return 0;
 } }

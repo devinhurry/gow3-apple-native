@@ -24,10 +24,10 @@ class MobileEnv(unittest.TestCase):
             opt = doc / "env.txt"
             base = {k: v for k, v in os.environ.items() if not k.startswith("G3_") and k != "DM_NVN_ENC_THREAD"}
 
-            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, **overrides):
+            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", **overrides):
                 result = subprocess.run([fixture, doc], env=base | overrides, capture_output=True,
                                         text=True, timeout=3, check=True)
-                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot}")
+                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot} texture_storage={texture_storage}")
                 log = (doc / "log.txt").read_text()
                 if origin:
                     self.assertIn(f"Metal 4 replay diagnostics enabled ({origin})", log)
@@ -44,7 +44,12 @@ class MobileEnv(unittest.TestCase):
             opt.write_text("DM_NVN_ENC_THREAD=0\nG3_EOP_SNAPSHOT=0\nG3_MAC_WRITER_EXPERIMENT=0\n")
             run(off, recorder=0, writer=0, snapshot=0)
             run(off, writer=1, snapshot=0, DM_NVN_ENC_THREAD="1", G3_MAC_WRITER_EXPERIMENT="1")
-            opt.write_text("DM_NVN_ENC_THREAD=bogus\n")
+            opt.write_text("G3_PRIVATE_GPU_SURFACES=1\n")
+            run(off, texture_storage="1")
+            run(off, texture_storage="0", G3_PRIVATE_GPU_SURFACES="0")
+            opt.write_text("G3_PRIVATE_GPU_SURFACES=0\n")
+            run(off, texture_storage="0")
+            opt.write_text("DM_NVN_ENC_THREAD=bogus\nG3_PRIVATE_GPU_SURFACES=01\n")
             run(off)
             opt.write_bytes(b" # comment\r\n unknown=yes\r G3_METAL_STATS=1 \r\n"
                             b"G3_METAL_STATS=0\nG3_STRICT_WAITS=1\n"

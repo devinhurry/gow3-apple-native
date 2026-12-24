@@ -24,6 +24,9 @@
 // Use the same serial writer/copy queue and three-slot UI consumer ring.
 @property(nonatomic) BOOL orderedPresentationSink;
 
+// Explicit CPU readback for verifiers and guest-visible CPU consumers.
+- (BOOL)readTexture:(id<MTLTexture>)texture region:(MTLRegion)region
+              bytes:(void *)destination row:(NSUInteger)row;
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error;
 - (BOOL)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
     completion:(void (^)(NSError *))completion error:(NSError **)error;

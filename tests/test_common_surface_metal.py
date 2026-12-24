@@ -24,5 +24,5 @@ class CommonSurfaceMetal(unittest.TestCase):
             if result.returncode == 77:
                 self.skipTest("requires Metal 4")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("exact private BGRA staging", result.stdout)
+            self.assertIn("exact shared direct and private staged BGRA", result.stdout)
             print(result.stdout, end="")
