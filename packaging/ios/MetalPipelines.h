@@ -16,10 +16,9 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 
 // Supply the actual metallib bytes so changing shader code invalidates the
 // device-specific manifest. A nil supplementary library has nil bytes.
-// Mac Normal Play uses a separate, receipt-verified Caches scope. Explicit
-// G3_MAC_PSO_ARCHIVE=0 uses the descriptor manifest; 1 also opts in from a
-// benchmark/diagnostic. iOS retains its original
-// Documents/shader-cache and private Caches receipts.
+// G3_PSO_ARCHIVE=0 disables or =1 enables binary archives on either host.
+// Unset defaults on for normal Play and off for benchmarks/probes. Each OS
+// retains its own cache directory and local integrity receipts.
 - (instancetype)initWithDevice:(id<MTLDevice>)device
                      compiler:(id<MTL4Compiler>)compiler
                         guest:(id<MTLLibrary>)guest

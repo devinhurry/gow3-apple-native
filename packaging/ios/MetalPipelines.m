@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "MetalPipelines.h"
+#include "PsoArchivePolicy.h"
 #import "MobileLog.h"
 #include "NxTiming.h"
 #include "PerfPhases.h"
@@ -101,21 +102,9 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
 @end
 
 #if TARGET_OS_OSX
-static BOOL g3MacArchiveRequested(void) {
-    const char *choice=getenv("G3_MAC_PSO_ARCHIVE");
-    if (choice) return !strcmp(choice,"1"); // existing opt-in; explicit 0/invalid stay off
-#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
-    // Replay/benchmark diagnostics keep their original descriptor behavior.
-    return getenv("G3_BENCH_NO_AUTO_CAPTURE")==NULL;
-#else
-    return NO;
-#endif
-}
-
 // Device-native Metal binaries are never portable between Apple platforms.
 static NSString *g3MacBinaryABI(id<MTLDevice> device) {
-    if (!g3MacArchiveRequested() || ![device supportsFamily:MTLGPUFamilyMetal4] ||
-        !device.registryID || !device.name.length || !device.architecture.name.length) return nil;
+    if (!device.registryID || !device.name.length || !device.architecture.name.length) return nil;
     char build[128]={0};
     size_t length=sizeof(build);
     // Apple GPU Metal drivers ship with macOS. Bind to the exact Darwin OS
@@ -163,19 +152,18 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
     NSURL *privateFolder=[caches URLByAppendingPathComponent:@"GOW3Metal4" isDirectory:YES];
     NSURL *cacheParent=nil, *trust=nil, *url=nil, *archive=nil;
     NSString *macBinaryABI=nil;
+    BOOL requested=g3PsoArchiveRequested() && [device supportsFamily:MTLGPUFamilyMetal4];
 #if TARGET_OS_IOS
-    cacheParent=documents ?: [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
-                                                                    inDomains:NSUserDomainMask].firstObject;
-    trust=[privateFolder URLByAppendingPathComponent:@"pso-integrity" isDirectory:YES];
-#ifdef G3_IOS_FIRST_BATTLE
-    // Keep existing user archive/receipts untouched during a clean diagnostic.
-    trust=nil;
-#endif
+    if (requested) {
+        cacheParent=documents ?: [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+                                                                       inDomains:NSUserDomainMask].firstObject;
+        trust=[privateFolder URLByAppendingPathComponent:@"pso-integrity" isDirectory:YES];
+    }
 #else
     (void)documents;
     url=[privateFolder URLByAppendingPathComponent:@"pipeline-manifest-v1.json"];
 #if TARGET_OS_OSX
-    macBinaryABI=g3MacBinaryABI(device);
+    if (requested) macBinaryABI=g3MacBinaryABI(device);
     if (macBinaryABI && privateFolder) {
         cacheParent=[privateFolder URLByAppendingPathComponent:@"mac-metal4-pso-v1" isDirectory:YES];
         trust=[cacheParent URLByAppendingPathComponent:@"integrity" isDirectory:YES];
@@ -184,7 +172,7 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
 #endif
     // Both product entry points use the same bounded manifest and receipt-
     // verified archive layout. Only the root and compatibility policy differ.
-    if (trust && cacheParent) {
+    if (requested && trust && cacheParent) {
         NSURL *folder=[cacheParent URLByAppendingPathComponent:@"shader-cache" isDirectory:YES];
         url=[folder URLByAppendingPathComponent:@"pso_user.tsv"];
         archive=[folder URLByAppendingPathComponent:@"pso_archive" isDirectory:YES];

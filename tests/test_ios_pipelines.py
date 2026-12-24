@@ -11,6 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "packaging/ios/MetalPipelines.m"
+MOBILE_ENV = ROOT / "packaging/ios/MobileEnv.c"
 ARCHIVE = ROOT / "packaging/ios/MetalArchive.m"
 HEADER_DIR = ROOT / "packaging/ios"
 HARNESS = ROOT / "tests/ios_pipelines.m"
@@ -35,12 +36,37 @@ class MetalPipelineCache(unittest.TestCase):
 
     def test_ios_arm64_sdk_build(self):
         with tempfile.TemporaryDirectory() as folder:
-            for source in (SOURCE, ARCHIVE):
-                self.run_command(
-                    "xcrun", "--sdk", "iphoneos", "clang", "-fobjc-arc", "-fblocks",
-                    "-Wall", "-Wextra", "-Werror", "-arch", "arm64", "-miphoneos-version-min=26.0",
-                    "-c", str(source), "-o", str(Path(folder) / (source.stem + ".o")),
-                )
+            for mode in ((), ("-DG3_IOS_FIRST_BATTLE=1",)):
+                for source in (SOURCE, ARCHIVE, MOBILE_ENV):
+                    self.run_command(
+                        "xcrun", "--sdk", "iphoneos", "clang", "-fobjc-arc", "-fblocks",
+                        "-Wall", "-Wextra", "-Werror", "-arch", "arm64", "-miphoneos-version-min=26.0",
+                        "-DGOW3_IOS_PLAY=1", *mode, "-c", str(source), "-o", str(Path(folder) / (source.stem + ".o")),
+                    )
+
+    def test_shared_archive_policy_build_modes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            source = path / "policy.c"
+            source.write_text('#include "PsoArchivePolicy.h"\n#include <stdio.h>\n'
+                              'int main(void) { puts(g3PsoArchiveRequested() ? "on" : "off"); }\n')
+            for mode, default in (((), "off"), (("-DGOW3_IOS_PLAY=1",), "on"),
+                                  (("-DGOW3_IOS_PLAY=1", "-DG3_IOS_FIRST_BATTLE=1"), "off")):
+                app = path / "policy"
+                self.run_command("xcrun", "--sdk", "macosx", "clang", "-Wall", "-Wextra", "-Werror",
+                                 "-I", str(HEADER_DIR), *mode, str(source), "-o", str(app))
+                for choice, benchmark, expected in ((None, None, default), (None, "1", "off"),
+                                                      ("0", None, "off"), ("0", "1", "off"),
+                                                      ("1", None, "on"), ("1", "1", "on"),
+                                                      ("yes", None, "off"), ("", None, "off")):
+                    env = {k: v for k, v in os.environ.items()
+                           if k not in ("G3_PSO_ARCHIVE", "G3_BENCH_NO_AUTO_CAPTURE")}
+                    if choice is not None:
+                        env["G3_PSO_ARCHIVE"] = choice
+                    if benchmark is not None:
+                        env["G3_BENCH_NO_AUTO_CAPTURE"] = benchmark
+                    self.assertEqual(self.run_command(str(app), env=env).stdout.strip(), expected)
+
 
     @unittest.skipUnless(platform.machine() == "arm64", "requires native Apple Silicon")
     def test_macos_arm64_pipeline_cache(self):
@@ -114,14 +140,17 @@ class MetalPipelineCache(unittest.TestCase):
             self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"), str(blocked), "visible-blocked")
             self.assertEqual([p.name for p in outside.iterdir()], ["marker"])
 
-            def mac_round(path, phase, choice=None, benchmark=False):
+            def mac_round(path, phase, choice=None, benchmark=False, obsolete=None):
                 path.mkdir(parents=True, exist_ok=True)
                 env = dict(os.environ)
+                env.pop("G3_PSO_ARCHIVE", None)
                 env.pop("G3_MAC_PSO_ARCHIVE", None)
                 env.pop("G3_BENCH_NO_AUTO_CAPTURE", None)
+                if obsolete is not None:
+                    env["G3_MAC_PSO_ARCHIVE"] = obsolete
                 env["MTL_DEBUG_LAYER"] = "1"
                 if choice is not None:
-                    env["G3_MAC_PSO_ARCHIVE"] = choice
+                    env["G3_PSO_ARCHIVE"] = choice
                 if benchmark:
                     env["G3_BENCH_NO_AUTO_CAPTURE"] = "1"
                 result = self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"),
@@ -142,8 +171,13 @@ class MetalPipelineCache(unittest.TestCase):
             # Benchmark and invalid override must not start a binary cache.
             self.assertEqual(mac_round(temp / "mac-benchmark", "off", benchmark=True), old)
             self.assertEqual(mac_round(temp / "mac-invalid", "off", choice="yes"), old)
-            # Existing 1 override remains useful for isolated benchmark tests.
-            self.assertEqual(mac_round(local, "warm", choice="1", benchmark=True), cold)
+            # The old host-only flag cannot enable or disable the new cache.
+            self.assertEqual(mac_round(temp / "mac-legacy-only", "off", benchmark=True, obsolete="1"), old)
+            self.assertEqual(mac_round(local, "warm", choice="1", benchmark=True, obsolete="0"), cold)
+            archived_before={f.name: f.read_bytes() for f in store.glob("*.mtl4a")}
+            # Explicit removal from a real warm cache performs no archive I/O.
+            self.assertEqual(mac_round(local, "off", choice="0", obsolete="1"), cold)
+            self.assertEqual({f.name: f.read_bytes() for f in store.glob("*.mtl4a")}, archived_before)
             self.assertEqual(len(list(store.glob("*.mtl4a"))), 1)
             self.assertTrue((scope / "integrity/receipts.plist").is_file())
             self.assertTrue((scope / "shader-cache/pso_user.tsv").is_file())

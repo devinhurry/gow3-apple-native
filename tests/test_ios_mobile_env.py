@@ -24,10 +24,10 @@ class MobileEnv(unittest.TestCase):
             opt = doc / "env.txt"
             base = {k: v for k, v in os.environ.items() if not k.startswith("G3_") and k != "DM_NVN_ENC_THREAD"}
 
-            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", **overrides):
+            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", pso_archive=0, **overrides):
                 result = subprocess.run([fixture, doc], env=base | overrides, capture_output=True,
                                         text=True, timeout=3, check=True)
-                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot} texture_storage={texture_storage}")
+                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot} texture_storage={texture_storage} pso_archive={pso_archive}")
                 log = (doc / "log.txt").read_text()
                 if origin:
                     self.assertIn(f"Metal 4 replay diagnostics enabled ({origin})", log)
@@ -49,7 +49,14 @@ class MobileEnv(unittest.TestCase):
             run(off, texture_storage="0", G3_PRIVATE_GPU_SURFACES="0")
             opt.write_text("G3_PRIVATE_GPU_SURFACES=0\n")
             run(off, texture_storage="0")
-            opt.write_text("DM_NVN_ENC_THREAD=bogus\nG3_PRIVATE_GPU_SURFACES=01\n")
+            opt.write_text("G3_PSO_ARCHIVE=1\n")
+            run(off, pso_archive=1)
+            run(off, G3_PSO_ARCHIVE="0")
+            opt.write_text("G3_PSO_ARCHIVE=0\n")
+            run(off)
+            run(off, pso_archive=1, G3_PSO_ARCHIVE="1")
+            opt.write_text("DM_NVN_ENC_THREAD=bogus\nG3_PRIVATE_GPU_SURFACES=01\n"
+                           "G3_PSO_ARCHIVE=yes\nG3_MAC_PSO_ARCHIVE=1\n")
             run(off)
             opt.write_bytes(b" # comment\r\n unknown=yes\r G3_METAL_STATS=1 \r\n"
                             b"G3_METAL_STATS=0\nG3_STRICT_WAITS=1\n"

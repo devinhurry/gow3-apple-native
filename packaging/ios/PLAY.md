@@ -155,7 +155,14 @@ GPU、首帧，以及筛选后的 ARM64、GNM、Metal 与 VideoOut 实际诊断�
 [日志格式和边界](../../docs/ios-device-log.md)。游戏存档仍在 App 私有的
 Application Support；日志目录不会公开存档。
 
-### Metal 4 管线缓存（iPhone）
+### Metal 4 管线缓存（Mac / iPhone）
+
+两端普通 Play 都默认启用本机二进制缓存，共用 `G3_PSO_ARCHIVE` 开关：`0` 关闭，
+`1` 显式启用；跑分和首战诊断默认不访问二进制归档。iPhone 可写入
+`Documents/env.txt` 并重启（启动环境优先）；Mac 设实际游戏进程环境变量。
+禁用后仍使用原编译器，归档文件不删除。旧 Mac 专用开关不再读取。
+两平台使用不同设备目录和身份，不兼容归档文件。参见
+[共用 PSO 缓存](../../docs/metal4-shared-pso-cache.md)。
 
 游戏仍使用离线 Metal 着色器库；第一次遇到新管线才在设备上创建。
 在「文件 → 我的 iPhone → 战神 III → shader-cache」可见两部分（不纳入 iCloud 备份）：
@@ -175,4 +182,4 @@ Application Support；日志目录不会公开存档。
 足够时间完成。可手动删除 shader-cache 重建；不会涉及游戏存档。可以从
 `Documents/log.txt` 区分 `pso-descriptor-prewarm` 和 `pso-archive-hit`，
 以及 `pso-archive-session` 累计命中/缺失。Metal 归档内容由系统管理，命中不
-代表已经识别档内是机器码还是 IR。Mac 正常运行和 A/B 仍是原来的描述预热路径。
+代表已经识别档内是机器码还是 IR。Mac 普通 Play 使用独立本机归档，跑分默认不读写二进制。
