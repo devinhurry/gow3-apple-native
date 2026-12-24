@@ -76,3 +76,22 @@ changed raw objects 4,961,280 bytes. These are inputs, not estimates of a
 shipping dual-profile IPA. A prototype should measure exact linker and
 compressed resource overhead before approval. The game image stays external
 and shared.
+
+### Native Mini battle result after descriptor fix
+
+Same local ROM and shader volume, fresh run directories, headless established
+credits/menu/battle driver. The 720 control and padded 540 proof both satisfy
+the complete 720-frame comparison window, with anchors 3102 / 3101 and no
+unexpected termination (bounded replay stop only). The captured actual main
+indexed color/depth texture and viewport changed from 1280×720 to 960×540
+at MSAA2; a half color/depth path changed from 640×360 to 480×270. A 2048²
+shadow allocation and a separate 1920×1080 raster pass remained. Example
+recorded main viewport/scissor origin is full-size at (0,0); there is no
+exhaustive clip, guest HUD or post-effect visual acceptance yet. The
+independent final offscreen GPU output was 1280×720 for both. Stock internal
+720 remains 720 if only the final target is 960×540.
+
+The run's host slot flag rates were 55.921 / 59.473 per second. Texture
+readback and comparison overhead was 1.274 / 0.535 ms per output,
+respectively; logs are not a clean GPU-only performance claim and not
+physical iPhone FPS.
