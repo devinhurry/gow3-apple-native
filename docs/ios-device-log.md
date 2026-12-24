@@ -173,3 +173,12 @@ With **性能诊断** on, `present-driver` records the chosen path and
 `present-driver-targets` reports the callback target cadence. Real displayed
 rate and distinct sources are still in `present-pacing` and come only from
 actual present feedback. A 30 Hz request is not a physical refresh guarantee.
+
+### B27 foreground audio diagnostics (Air recovery)
+With existing GOW3_AUDIO_STATS=1, source-window separates real and filled
+writes and includes a monotonic/uptime bracket. Source-sums reports API
+kind and whole-call wall vs CPU, locks, conversion, pacing and enqueue.
+Oversleep is included in pace. Non-CPU time can be waits or scheduling.
+Return totals are asynchronously sampled per port and epoch; they are not
+a measure of audibility. No PCM logging, buffer size, cadence or QoS change.
+This Air reconstruction is not the original Mini commit.

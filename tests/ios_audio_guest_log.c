@@ -19,6 +19,9 @@ int g3_audio_write(G3Audio *audio,const void *data,int bytes) {
     assert(audio==&fake && data && bytes==1024);
     return 1;
 }
+uint64_t g3_audio_diag_epoch(void) {return 1;}
+void g3_audio_diag_port(G3Audio *a,int port) {assert(a==&fake && port==0);}
+int g3_audio_write_filler(G3Audio *a,const void *v,int n) {return g3_audio_write(a,v,n);}
 uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *name) {
     (void)table; (void)count; (void)name;
     return 0;
@@ -35,11 +38,11 @@ int main(int argc,char **argv) {
     assert(p && p->stream==&fake);
     assert(p->stats==!strcmp(argv[2],"1"));
     int16_t silent[512]={0};
-    assert(output_port(handle,silent,0)==512);
+    assert(output_port(handle,silent,0,entry_stamp(),0)==512);
     // Force the real window due without a five-second sleep.
     p->stat_start_ns=now_ns()-6000000000u;
-    assert(output_port(handle,silent,0)==512);
-    assert(output_port(handle,silent,0)==512);
+    assert(output_port(handle,silent,0,entry_stamp(),0)==512);
+    assert(output_port(handle,silent,0,entry_stamp(),0)==512);
     // Even a forged exact textual match is not a trusted host record.
     puts("audio-guest-stats port=15 buffers=777 expected=937 maxGapMs=0.00 minQueuedBytes=0 starved=9");
     puts("Audio stats port 16: 778 buffers/5s (expected 937), max gap 0.00 ms, min queued 0 bytes, starved 9");
