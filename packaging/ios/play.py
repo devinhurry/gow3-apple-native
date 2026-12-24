@@ -45,6 +45,24 @@ def prepare_shaders(work, touchnx, jobs, source, output, *, prebuilt=False):
                 requirements=requirements)
 
 
+def graphics_filename_alias(image, pins):
+    """Offer one conventional label without re-copying the gigabyte volume."""
+    label=pins.get("seed_fingerprint","")
+    if not isinstance(label,str) or len(label)!=64 or any(c not in "0123456789abcdef" for c in label):
+        raise ValueError("Missing canonical graphics fingerprint")
+    alias=image.with_name("shaders-"+label[:6]+".img")
+    try:
+        os.link(image,alias,follow_symlinks=False)
+    except OSError:
+        if not alias.is_symlink() and alias.exists() and os.path.samefile(image,alias):
+            return alias
+        # Do not touch existing copies, even with a reused portable fingerprint.
+        print(f"Graphics copy name suggestion: {alias.name}; existing files left unchanged")
+        return None
+    print(f"Graphics package: {alias.name} (same bytes and storage as {image.name})")
+    return alias
+
+
 def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, internal_proof=False, raster_metrics=False, paired_profile=None):
     device = sdk == "iphoneos"
     ff = deps / ("ff-" + sdk) / "dist"

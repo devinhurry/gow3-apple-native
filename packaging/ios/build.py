@@ -340,6 +340,8 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
             subprocess.run(["codesign", "--remove-signature", app / "GOW3"], check=True)
         check_target(app / "GOW3")
         archive(app, release, bundle_suffix=bundle_suffix)
+    if play_deps:
+        play.graphics_filename_alias(shaders,pins)
     if compact_rom is not None:
         publish_companions(release, compact_rom.parent, work)
     return pins

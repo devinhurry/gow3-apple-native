@@ -24,14 +24,14 @@ static romfs_img *mountImage(NSURL *url, NSDictionary *pins, BOOL dataOnly) {
     if (!dataOnly && (![pins isKindOfClass:NSDictionary.class] ||
         ![pins[@"bytes"] isKindOfClass:NSNumber.class] ||
         ![pins[@"index"] isKindOfClass:NSData.class])) return NULL;
-    int fd = open(url.fileSystemRepresentation, O_RDONLY);
+    int fd = open(url.fileSystemRepresentation, O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     if (fd < 0) return NULL;
     uint64_t header[4];
     struct stat st;
     BOOL ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
               (dataOnly || st.st_size == [pins[@"bytes"] longLongValue]) &&
               romfs_image_read(fd, header, sizeof(header), 0) &&
-              !memcmp(header, "DMROMFS1", 8) && header[2] <= G3_BLOCK_INDEX_LIMIT &&
+              !memcmp(header, "DMROMFS1", 8) && header[3] && header[3]<=header[2]/24 && header[2] <= G3_BLOCK_INDEX_LIMIT &&
               header[2] <= (uint64_t)st.st_size && header[1] == (uint64_t)st.st_size - header[2];
     close(fd);
     if (!ok) return NULL;
@@ -67,22 +67,67 @@ NSString *G3ShaderFingerprint(NSURL *graphics) {
 
 // Pin the complete external payload, including recipes not individually
 // represented in Pair.plist. Use the mounted descriptor, never reopen a path.
-static BOOL pairedShaderImage(romfs_img *gpu, NSDictionary *pins) {
-    uint64_t length=[pins[@"shaders"][@"bytes"] unsignedLongLongValue];
-    if (!length || length>(8ull<<30) || ![fingerprint(gpu) isEqual:pins[@"seed_fingerprint"]])
-        return NO;
+static NSData *wholeShaderImage(romfs_img *gpu,uint64_t length) {
+    if(!length || length>(8ull<<30)) return nil;
     NSMutableData *block=[NSMutableData dataWithLength:256<<10];
     CC_SHA256_CTX ctx;
     CC_SHA256_Init(&ctx);
     for (uint64_t offset=0;offset<length;) {
         size_t size=(size_t)MIN(length-offset,block.length);
-        if (!romfs_image_read(gpu->fd,block.mutableBytes,size,offset)) return NO;
+        if (!romfs_image_read(gpu->fd,block.mutableBytes,size,offset)) return nil;
         CC_SHA256_Update(&ctx,block.bytes,(CC_LONG)size);
         offset+=size;
     }
     unsigned char hash[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256_Final(hash,&ctx);
-    return [[NSData dataWithBytes:hash length:sizeof(hash)] isEqual:pins[@"shader_image_sha256"]];
+    return [NSData dataWithBytes:hash length:sizeof(hash)];
+}
+static BOOL pairedShaderImage(romfs_img *gpu,NSDictionary *pins) {
+    return [fingerprint(gpu) isEqual:pins[@"seed_fingerprint"]] &&
+        [wholeShaderImage(gpu,[pins[@"shaders"][@"bytes"] unsignedLongLongValue]) isEqual:pins[@"shader_image_sha256"]];
+}
+NSData *G3GraphicsImageSHA256(NSURL *url) {
+    romfs_img *gpu=mountImage(url,nil,YES);
+    if(!gpu)return nil;
+    struct stat st;
+    NSData *hash=fstat(gpu->fd,&st)==0 && st.st_size>0 ? wholeShaderImage(gpu,(uint64_t)st.st_size) : nil;
+    romfs_image_close(gpu);
+    return hash;
+}
+
+G3VolumeKind G3ProbeVolume(NSURL *url, NSDictionary *pins) {
+    if(!url.isFileURL) return G3VolumeUnknown;
+    romfs_img *image=mountImage(url,nil,YES);
+    if(!image) return G3VolumeUnknown;
+    const BOOL graphics=romfs_image_find(image,"graphics/fingerprint.txt")>=0 ||
+        romfs_image_find(image,"graphics/guest.json")>=0 ||
+        romfs_image_find(image,"graphics/native.plist")>=0 ||
+        romfs_image_find(image,"graphics/guest.metallib")>=0;
+    int64_t wad=romfs_image_find(image,"romfs/EXEC/WAD/PS4_LE/SHELL.WAD");
+    const BOOL game=wad>=0 && image->e[wad].type && image->e[wad].b>=16;
+    G3VolumeKind kind=G3VolumeUnknown;
+    if(graphics && !game) {
+        kind=G3VolumeGraphics;
+        NSDictionary *shader=pins[@"shaders"];
+        struct stat st;
+        if([shader isKindOfClass:NSDictionary.class] && fstat(image->fd,&st)==0 &&
+           st.st_size==[shader[@"bytes"] longLongValue] &&
+           [fingerprint(image) isEqual:pins[@"seed_fingerprint"]] &&
+           [digest([NSData dataWithBytesNoCopy:image->e length:image->index_size freeWhenDone:NO]) isEqual:shader[@"index"]])
+            kind=G3VolumeMatchingGraphics;
+    } else if(game && !graphics) {
+        kind=G3VolumeGame;
+    }
+    romfs_image_close(image);
+    return kind;
+}
+
+BOOL G3VerifyGraphicsCandidate(NSURL *url,NSDictionary *pins) {
+    romfs_img *gpu=mountImage(url,pins[@"shaders"],NO);
+    if(!gpu)return NO;
+    BOOL ok=pairedShaderImage(gpu,pins);
+    romfs_image_close(gpu);
+    return ok;
 }
 
 // A play build accepts a replacement game volume without comparing a

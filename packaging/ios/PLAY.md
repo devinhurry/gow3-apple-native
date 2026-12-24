@@ -27,15 +27,16 @@ outside the IPA. Select both in the app or copy them into its Files folder.
 When several game volumes are present, select one from the menu. Restart the
 app to switch packs. Use local files for random access during play.
 
-For Play builds using external shader packages, replace the older base-only
-`shaders.img` once. Use the file beside the new IPA. Both the launcher and
-the build output show the first six lowercase hexadecimal characters of the
-required graphics fingerprint. The short number is for manual matching.
-When using the file picker, `shaders-<six hex digits>.img` also works.
-The app reads the number inside the file. For automatic discovery use
-`shaders.img`. The loader checks the full fingerprint, image digest, index and library
-hashes. Changing the game volume does not change the shader requirement.
-Keep older IPAs with their original image.
+Use the graphics image beside the IPA. Its suggested name is
+`shaders-<six digit fingerprint>.img`; `shaders.img` remains available for
+existing tools. The name is optional. In the Files app, any top-level
+`.img` in the game's Documents folder can be discovered by content.
+The picker also accepts a valid graphics package with another extension.
+An explicitly selected, compatible package takes priority; otherwise a
+compatible Documents file is chosen in stable filename order. Earlier packs
+can have the same six-digit number: Play still checks the complete expected
+image SHA-256 and index plus the library and native payload hashes. Do not
+delete old images if you keep previous IPAs.
 
 | Game image | How the app reads it |
 | --- | --- |
@@ -43,7 +44,7 @@ Keep older IPAs with their original image.
 | Compact `romfs.img` | On-demand reads through `g3/lzfse.index` |
 | Opening `rom-part.img` | Direct or compressed reads, with a separate save folder for packs containing the executable or module directory |
 
-You may rename game images to any unique `.img` filename except `shaders.img`.
+You may rename game images to any unique `.img` filename.
 You can repack assets, including a changed region file, without rebuilding
 the app. The reader checks the container layout, bounds, readable startup
 file and compressed block integrity. It does not compare game data with a
