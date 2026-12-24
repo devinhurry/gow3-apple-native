@@ -25,3 +25,15 @@ authorized by building this alternative. If an unrelated unsupported import
 wins before the draw, that is a stop, not permission to emulate additional
 services. A passed rectangle would still not validate depth/resolve/first
 battle, 18:9 rendering, iPhone or extended story.
+
+**Air follow-up acceptance:** host
+`45234778aecad69b6caf45868cb8c1ed962497436c5b9da915fbb8cc1e322246`
+with the neutral pad ran once in 1.622 s. The 1560×720 target (registered pitch
+1664) had exactly 1,123,200 verified nonzero pixels before the stock rectangle.
+After a real Load/Store draw and an ordered Metal drain/readback, all 1,123,200
+pixels were exact zero; 0 unchanged and 0 other. Three targets, one draw,
+zero flips, inputs unchanged, no unsupported import observed before the
+intentional stop. This validates only the first native color-only rectangle,
+and says nothing about the subsequent depth, half-size or resolve path or
+playability. Receipt: `offscreen1560-virtual-pad-first/receipt.json` in the
+external local recovery work area.
