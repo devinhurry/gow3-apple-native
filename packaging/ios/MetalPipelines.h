@@ -108,6 +108,13 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 // Abandon queued speculation without waiting for an active native compile.
 - (void)cancelSpeculation;
 
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+// Report actual terminal attempts from the bounded startup list. Optional
+// failures are retried on demand. This never waits for disk writes and must
+// only be called by the launch worker, never the main queue.
+- (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress;
+#endif
+
 // Wait for queued prewarm and manifest writes. Intended for tests/shutdown,
 // never call this on a pipeline callback or the cache's own queues.
 - (void)waitUntilIdle;

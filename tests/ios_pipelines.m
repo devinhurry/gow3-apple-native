@@ -6,7 +6,9 @@
 #import <sys/file.h>
 #import <fcntl.h>
 #import <unistd.h>
+#import <time.h>
 #import "MetalPipelines.h"
+#include "PreparationAttempt.h"
 #include "LiveRecord.h"
 #include "DrawPsoLiveIndex.h"
 
@@ -17,6 +19,9 @@
 @public
     atomic_int count, computeCount, libraryCount;
     BOOL blockFirst, blockSecond, blockFirstLibrary, failFirst, fail;
+#if defined(G3_TEST_STARTUP_WARMUP)
+    BOOL claimComputeWithoutError;
+#endif
     dispatch_semaphore_t started, releaseFirst, secondStarted, releaseSecond, libraryStarted, releaseLibrary;
     id<MTL4Compiler> realCompiler;
 }
@@ -70,6 +75,13 @@
                                                compilerTaskOptions:(MTL4CompilerTaskOptions *)options
                                                              error:(NSError **)error {
     atomic_fetch_add(&computeCount,1);
+#if defined(G3_TEST_STARTUP_WARMUP)
+    if (claimComputeWithoutError) {
+        dispatch_semaphore_signal(secondStarted);
+        dispatch_semaphore_wait(releaseSecond,DISPATCH_TIME_FOREVER);
+        return nil; // Deliberately simulate Metal returning nil without NSError.
+    }
+#endif
     if (fail) {
         if (error) *error=[NSError errorWithDomain:@"G3PipelineTest" code:7 userInfo:nil];
         return nil;
@@ -380,12 +392,105 @@ static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<
     return 0;
 }
 
+#if defined(G3_TEST_STARTUP_WARMUP)
+@interface G3MetalPipelines (StartupDeadlineFixture)
+- (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress deadline:(uint64_t)deadline;
+@end
+static BOOL startupPlanQueued(G3MetalPipelines *cache) {
+    // Observe admission under the existing owner lock; never read a mutable
+    // cache table while another fixture thread inserts into it.
+    NSCondition *lock=[cache valueForKey:@"lock"];
+    for (unsigned n=0;n<1000;n++) {
+        [lock lock];
+        BOOL queued=[[cache valueForKey:@"entries"] count]==2;
+        [lock unlock];
+        if (queued) return YES;
+        usleep(5000);
+    }
+    return NO;
+}
+static int observedSeedStartup(G3MetalPipelines *,CountingCompiler *,NSUInteger,NSUInteger,BOOL);
+static int startupOwnerHandoff(G3MetalPipelines *cache,CountingCompiler *compiler,
+                               id<MTLLibrary> library,BOOL cancelled) {
+    dispatch_semaphore_t observer=dispatch_semaphore_create(0), owner=dispatch_semaphore_create(0);
+    __block NSUInteger last=0,total=0,failed=0;
+    CHECK(WAIT(compiler->started,5) && startupPlanQueued(cache));
+    if (!cancelled) {
+        MTL4ComputePipelineDescriptor *c=[MTL4ComputePipelineDescriptor new];
+        c.computeFunctionDescriptor=function(library,@"g3_test_compute");
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            NSError *failure=nil;
+            id result=[cache computeForKey:@"seed-compute" descriptor:c error:&failure];
+            if (!result && !failure) dispatch_semaphore_signal(owner);
+        });
+        CHECK(WAIT(compiler->secondStarted,5)); // Exact queued token was stolen.
+        dispatch_semaphore_signal(compiler->releaseFirst);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            uint64_t deadline=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+150*NSEC_PER_MSEC;
+            [cache observeStartupWarmup:^(NSUInteger done,NSUInteger all,NSUInteger errors) {
+                last=done; total=all; failed=errors;
+            } deadline:deadline];
+            dispatch_semaphore_signal(observer);
+        });
+        CHECK(WAIT(observer,2) && last==1 && total==2 && failed==0);
+        // The timed-out observer didn't call the still-running genuinely
+        // demanded entry a hit, and didn't cancel it when the UI budget ended.
+        dispatch_semaphore_signal(compiler->releaseSecond);
+        CHECK(WAIT(owner,5));
+        CHECK(!observedSeedStartup(cache,compiler,2,1,NO));
+        printf("claimed deadline 1/2, actual terminal failure 2/2\n");
+    } else {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            [cache observeStartupWarmup:^(NSUInteger done,NSUInteger all,NSUInteger errors) {
+                last=done; total=all; failed=errors;
+            }];
+            dispatch_semaphore_signal(observer);
+        });
+        [cache cancelSpeculation];
+        CHECK(WAIT(observer,1) && last==0 && failed==0);
+        dispatch_semaphore_signal(compiler->releaseFirst);
+        [cache waitUntilIdle];
+        CHECK(atomic_load(&compiler->computeCount)==0);
+        printf("startup cancellation ends observation without false completion\n");
+    }
+    return 0;
+}
+static int observedSeedStartup(G3MetalPipelines *cache,CountingCompiler *compiler,
+                               NSUInteger expected,NSUInteger expectedFailed,BOOL releaseFirst) {
+    dispatch_semaphore_t exited=dispatch_semaphore_create(0);
+    __block BOOL valid=YES;
+    __block NSUInteger previous=0,lastTotal=0,lastFailures=0;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        [cache observeStartupWarmup:^(NSUInteger done,NSUInteger total,NSUInteger failed) {
+            if (done<previous || done>total || failed<lastFailures || failed>done ||
+                (lastTotal && lastTotal!=total)) valid=NO;
+            previous=done; lastTotal=total; lastFailures=failed;
+        }];
+        dispatch_semaphore_signal(exited);
+    });
+    if (releaseFirst) {
+        CHECK(WAIT(compiler->started,5));
+        // An in-flight compile is not a terminal task.
+        CHECK(dispatch_semaphore_wait(exited,dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC))!=0);
+        dispatch_semaphore_signal(compiler->releaseFirst);
+    }
+    CHECK(WAIT(exited,5) && valid && lastTotal==expected &&
+          previous==expected && lastFailures==expectedFailed);
+    printf("startup done=%lu total=%lu failed=%lu\n",(unsigned long)previous,
+           (unsigned long)lastTotal,(unsigned long)lastFailures);
+    return 0;
+}
+#endif
+
 static int seedManifestRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
     BOOL collect=[phase isEqual:@"seed-capture"], userStale=[phase isEqual:@"seed-user-stale"];
     BOOL userMalformed=[phase isEqual:@"seed-user-malformed"];
     BOOL warm=[phase isEqual:@"seed-warm"] || userStale || userMalformed;
     BOOL empty=[phase isEqual:@"seed-empty"], stale=[phase isEqual:@"seed-stale"], invalid=[phase isEqual:@"seed-stage"];
-    CHECK(collect || warm || empty || stale || invalid);
+    BOOL failed=[phase isEqualToString:@"seed-startup-fail"];
+    BOOL claim=[phase isEqualToString:@"seed-startup-claim"], cancel=[phase isEqualToString:@"seed-startup-cancel"];
+    BOOL disabled=[phase isEqualToString:@"seed-startup-disabled"];
+    CHECK(collect || warm || empty || stale || invalid || failed || claim || cancel || disabled);
     NSString *sid=[@"1" stringByPaddingToLength:64 withString:@"1" startingAtIndex:0];
     NSURL *caches=[root URLByAppendingPathComponent:@"Caches" isDirectory:YES];
     NSData *seed=nil;
@@ -404,10 +509,20 @@ static int seedManifestRound(NSString *phase,NSURL *root,id<MTLDevice> device,id
     if (stale || userStale) sid=[@"2" stringByPaddingToLength:64 withString:@"2" startingAtIndex:0];
     CountingCompiler *compiler=[CountingCompiler new];
     compiler->realCompiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
+#if defined(G3_TEST_STARTUP_WARMUP)
+    compiler->blockFirst=failed || claim || cancel;
+    compiler->failFirst=failed;
+    compiler->claimComputeWithoutError=claim;
+#endif
     G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)compiler guest:library
         supplement:nil guestData:bytes supplementData:nil caches:caches documents:nil
         liveImageDigest:nil seedData:seed shaderID:sid];
     CHECK(p);
+#if defined(G3_TEST_STARTUP_WARMUP)
+    if (claim || cancel) return startupOwnerHandoff(p,compiler,library,cancel);
+    if (failed || !collect) CHECK(!observedSeedStartup(p,compiler,warm || failed ? 2 : invalid ? 1 : 0,failed ? 1 : 0,failed));
+    if (failed) return 0;
+#endif
     [p waitUntilIdle];
     if (!collect && !warm) {
         CHECK(atomic_load(&compiler->count)==(invalid ? 1 : 0) && !atomic_load(&compiler->computeCount));
@@ -531,8 +646,22 @@ static int archiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLi
     return 0;
 }
 
+static int verifyPreparationAttempt(void) {
+    G3PreparationAttempt state={0};
+    CHECK(!g3PreparationMatches(state,0) && !g3PreparationFinish(&state,0));
+    uint64_t first=g3PreparationBegin(&state);
+    CHECK(g3PreparationMatches(state,first));
+    CHECK(g3PreparationFinish(&state,first));
+    CHECK(!g3PreparationMatches(state,first) && !g3PreparationFinish(&state,first));
+    uint64_t next=g3PreparationBegin(&state);
+    CHECK(next!=first && !g3PreparationFinish(&state,first) && g3PreparationMatches(state,next));
+    CHECK(g3PreparationFinish(&state,next) && !g3PreparationMatches(state,next));
+    return 0;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        CHECK(!verifyPreparationAttempt());
         if (argc != 3 && argc != 4 && argc != 5) return 2;
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {

@@ -15,6 +15,7 @@
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <unistd.h>
+#import <time.h>
 #include "LiveRecord.h"
 #import "LiveVariantFiles.h"
 
@@ -150,6 +151,9 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
 // queued descriptor before the utility worker gets it (nxnative 7385d9c7
 // pso_pend_take); a worker with the old token must then do nothing.
 @property(nonatomic) BOOL running, recent, failedSpeculation;
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+@property(nonatomic) BOOL startupTracked; // ownership follows the entry, not the speculative queue slot
+#endif
 @end
 @implementation G3PipelineEntry
 @end
@@ -201,6 +205,11 @@ static _Thread_local BOOL g3BundledPrewarm;
     dispatch_queue_t _warmQueue, _warmWorker, _ioQueue;
     dispatch_group_t _loaded, _warmJobs;
     dispatch_semaphore_t _warmSlots;
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+    NSCondition *_startup;
+    BOOL _startupPlanned, _startupCancelled;
+    NSUInteger _startupDone, _startupTotal, _startupFailed;
+#endif
     BOOL _writeScheduled, _visible, _prewarmManifest, _cancelWarm;
     NSUInteger _runningDemand;
 }
@@ -392,6 +401,9 @@ static _Thread_local BOOL g3BundledPrewarm;
     _ioQueue = dispatch_queue_create("org.gow3.metal4.pipelines.manifest", DISPATCH_QUEUE_SERIAL);
     _loaded = dispatch_group_create();
     dispatch_group_enter(_loaded);
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+    _startup=[NSCondition new];
+#endif
     dispatch_async(_warmQueue, ^{ @autoreleasepool { [self loadAndPrewarm]; } });
     return self;
 }
@@ -834,6 +846,69 @@ static _Thread_local BOOL g3BundledPrewarm;
     }
 }
 
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+#if TARGET_OS_IOS
+#define g3StartupLog g3_mobile_log
+#else
+#define g3StartupLog(...) ((void)0)
+#endif
+// Only the startup observer waits. Real demand, archive persistence and
+// subsequent speculative work are independent of the UI.
+- (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress {
+    [self observeStartupWarmup:progress deadline:clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+20*NSEC_PER_SEC];
+}
+- (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress deadline:(uint64_t)deadline {
+    NSAssert(!NSThread.isMainThread, @"PSO startup observation must stay off main");
+    if (!_prewarmManifest || !_manifestURL || !progress) return;
+    NSUInteger reported=NSUIntegerMax;
+    BOOL reportedPlan=NO;
+    BOOL showingDiscovery=NO;
+    for (;;) {
+        [_startup lock];
+        BOOL planned=_startupPlanned, cancelled=_startupCancelled;
+        NSUInteger done=_startupDone,total=_startupTotal,failed=_startupFailed;
+        uint64_t now=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (!cancelled && (!planned || done<total) && done==reported && now<deadline) {
+            double interval=(double)MIN(deadline-now,125*NSEC_PER_MSEC)/NSEC_PER_SEC;
+            [_startup waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:interval]];
+            planned=_startupPlanned; cancelled=_startupCancelled;
+            done=_startupDone; total=_startupTotal; failed=_startupFailed;
+        }
+        [_startup unlock];
+        if (cancelled) return;
+        if (planned && (!reportedPlan || done!=reported)) {
+            if (total) progress(done,total,failed);
+            reported=done; reportedPlan=YES;
+        }
+        if (planned && done>=total) {
+            if (total) g3StartupLog("pso-startup complete: completed=%lu total=%lu failed=%lu",
+                (unsigned long)done,(unsigned long)total,(unsigned long)failed);
+            return;
+        }
+        if (!planned && !showingDiscovery) { progress(0,0,0); showingDiscovery=YES; }
+        if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW)>=deadline) {
+            g3StartupLog("pso-startup deadline, warm worker continues: completed=%lu total=%lu failed=%lu",
+                (unsigned long)done,(unsigned long)total,(unsigned long)failed);
+            return; // Never hold Play on a slow cache read or Metal compiler.
+        }
+        // While parsing the manifest the total is not a number yet.
+        if (!planned && reported==NSUIntegerMax) reported=done;
+    }
+}
+- (void)finishStartupRecipeReady:(BOOL)ready error:(NSError *)error {
+    // A failed descriptor reconstruction or a compiler returning nil without
+    // NSError is still a failure. A canceled plan isn't reported complete.
+    [_startup lock];
+    if (!_startupCancelled) {
+        if (!ready) ++_startupFailed;
+        ++_startupDone;
+        [_startup broadcast];
+    }
+    [_startup unlock];
+    if (!ready) g3StartupLog("pso-startup optional compile failed code=%ld",(long)error.code);
+}
+#endif
+
 - (void)loadAndPrewarm {
     NSMutableArray<NSArray *> *tasks=[NSMutableArray array];
     if (_prewarmManifest && _manifestURL) {
@@ -868,10 +943,17 @@ static _Thread_local BOOL g3BundledPrewarm;
     // Let successful demands persist as soon as the old rows have been merged,
     // without making them wait for all background compilations to finish.
     dispatch_group_leave(_loaded);
-    [_archive waitUntilLoaded];
 #if TARGET_OS_IOS
     if (_prewarmManifest && _manifestURL) g3_mobile_log("pso-descriptor-prewarm records=%lu",(unsigned long)tasks.count);
 #endif
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+    [_startup lock];
+    _startupPlanned=YES;
+    _startupTotal=tasks.count;
+    [_startup broadcast];
+    [_startup unlock];
+#endif
+    [_archive waitUntilLoaded];
     for (NSArray *task in tasks) @autoreleasepool {
         [_lock lock]; BOOL canceled=_cancelWarm; [_lock unlock];
         if (canceled) break;
@@ -880,7 +962,11 @@ static _Thread_local BOOL g3BundledPrewarm;
         // Only a worker that claims a slot may decode a row and potentially
         // realize a checked live Metal library. Raw records remain bounded.
         [self enqueueWarm:row[0] snapshot:nil description:row[1] compute:compute
-                bundled:[task[1] boolValue] timeout:DISPATCH_TIME_FOREVER];
+                bundled:[task[1] boolValue] timeout:DISPATCH_TIME_FOREVER
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+                startup:YES
+#endif
+                ];
     }
 }
 
@@ -1078,7 +1164,14 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     [entry.condition broadcast];
     [entry.condition unlock];
     if (!worker && !--_runningDemand) [_lock broadcast];
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+    BOOL startup=entry.startupTracked;
+    entry.startupTracked=NO;
+#endif
     [_lock unlock];
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+    if (startup) [self finishStartupRecipeReady:result!=nil error:failure];
+#endif
     if (!result && error) *error = failure;
     return result;
 }
@@ -1088,10 +1181,19 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
 // state guessing. Demand takes an exact queued token itself, like nxnative
 // 7385d9c7 pso_pend_slot/start/take, or waits only for that exact running job.
 - (void)enqueueWarm:(NSString *)key snapshot:(id)snapshot description:(NSArray *)description
-           compute:(BOOL)compute bundled:(BOOL)bundled timeout:(dispatch_time_t)timeout {
+           compute:(BOOL)compute bundled:(BOOL)bundled timeout:(dispatch_time_t)timeout
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+         startup:(BOOL)startup
+#endif
+         {
     NSString *stableKey=[key copy];
     G3PsoExactKey *exact=[[G3PsoExactKey alloc] initWithData:[self descriptorKey:stableKey description:description]];
-    if (!exact) return;
+    if (!exact) {
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+        if (startup) [self finishStartupRecipeReady:NO error:nil];
+#endif
+        return;
+    }
     if (timeout==DISPATCH_TIME_FOREVER) {
         // The loader must be able to release its raw plan if canceled while
         // the worker is in an uninterruptible Metal compiler call.
@@ -1101,13 +1203,28 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         }
     } else if (dispatch_semaphore_wait(_warmSlots,timeout)) return;
     [_lock lock];
-    if (_cancelWarm || _entries[exact]) {
+    G3PipelineEntry *entry=_entries[exact];
+    if (_cancelWarm || entry) {
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+        // The exact same descriptor may already be running on a demand
+        // thread. Do not count it until that owner really publishes a result.
+        BOOL terminal=startup && !_cancelWarm && entry.done;
+        BOOL ready=entry.pipeline!=nil;
+        NSError *failure=entry.error;
+        if (startup && !_cancelWarm && entry && !terminal) entry.startupTracked=YES;
+#endif
         [_lock unlock];
         dispatch_semaphore_signal(_warmSlots);
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+        if (terminal) [self finishStartupRecipeReady:ready error:failure];
+#endif
         return;
     }
-    G3PipelineEntry *entry=[G3PipelineEntry new];
+    entry=[G3PipelineEntry new];
     entry.condition=[NSCondition new];
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+    entry.startupTracked=startup;
+#endif
     _entries[exact]=entry;
     [_lock unlock];
     dispatch_group_async(_warmJobs,_warmWorker,^{ @autoreleasepool {
@@ -1121,7 +1238,11 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
 - (void)prewarmKey:(NSString *)key descriptor:(MTL4RenderPipelineDescriptor *)descriptor {
     MTL4RenderPipelineDescriptor *snapshot=[descriptor copy];
     [self enqueueWarm:key snapshot:snapshot description:[self encode:snapshot] compute:NO
-              bundled:NO timeout:DISPATCH_TIME_NOW];
+              bundled:NO timeout:DISPATCH_TIME_NOW
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+              startup:NO
+#endif
+              ];
 }
 
 - (void)cancelSpeculation {
@@ -1131,6 +1252,12 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     _cancelWarm=YES;
     [_lock broadcast];
     [_lock unlock];
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+    [_startup lock];
+    _startupCancelled=YES;
+    [_startup broadcast];
+    [_startup unlock];
+#endif
 }
 
 - (void)flushArchive { [_archive reportAndFlush]; }

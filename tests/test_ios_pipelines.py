@@ -148,7 +148,7 @@ class MetalPipelineCache(unittest.TestCase):
             self.run_command(
                 "xcrun", "--sdk", "macosx", "clang", "-fobjc-arc", "-fblocks",
                 "-Wall", "-Wextra", "-Werror", "-arch", "arm64", "-mmacosx-version-min=26.0", "-DGOW3_IOS_PLAY=1",
-                "-I", str(HEADER_DIR), str(HARNESS), str(SOURCE), str(ARCHIVE), "-framework", "Foundation",
+                "-DG3_TEST_STARTUP_WARMUP=1", "-I", str(HEADER_DIR), str(HARNESS), str(SOURCE), str(ARCHIVE), "-framework", "Foundation",
                 "-framework", "Metal", "-o", str(temp / "pipelines"),
             )
             result = subprocess.run(
@@ -164,8 +164,8 @@ class MetalPipelineCache(unittest.TestCase):
             seed_env = {**os.environ, "G3_PSO_ARCHIVE": "0", "G3_PSO_MANIFEST": "1",
                         "G3_PSO_CAPTURE_SEED": "1"}
             def seed_round(root, mode, env):
-                self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"),
-                                 str(root), "seed-" + mode, env=env)
+                return self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"),
+                                        str(root), "seed-" + mode, env=env).stdout
             seed_round(seed_root, "capture", seed_env)
             folder = seed_root / "Caches/GOW3Metal4/mac-metal4-pso-v1/shader-cache"
             actual = (folder / "pso_seed_capture.tsv").read_bytes()
@@ -173,7 +173,17 @@ class MetalPipelineCache(unittest.TestCase):
             self.assertEqual([line[:1] for line in actual.splitlines()[1:]], [b"R", b"C"])
             (seed_root / "captured.tsv").write_bytes(actual)
             seed_env.pop("G3_PSO_CAPTURE_SEED")
-            seed_round(seed_root, "warm", seed_env)  # Both seed and user contain the same descriptors.
+            self.assertIn("startup done=2 total=2 failed=0",
+                          seed_round(seed_root, "warm", seed_env))  # Dedupes seed/user.
+            self.assertIn("startup done=2 total=2 failed=1",
+                          seed_round(seed_root, "startup-fail", seed_env))
+            self.assertIn("claimed deadline 1/2, actual terminal failure 2/2",
+                          seed_round(seed_root, "startup-claim", seed_env))
+            self.assertIn("startup cancellation ends observation without false completion",
+                          seed_round(seed_root, "startup-cancel", seed_env))
+            self.assertIn("startup done=0 total=0 failed=0",
+                          seed_round(seed_root, "startup-disabled",
+                                     {**seed_env, "G3_PSO_MANIFEST": "0"}))
             original_pixels = (seed_root / "seed-capture.gpu").read_bytes()
             self.assertEqual(original_pixels, (seed_root / "seed-warm.gpu").read_bytes())
             old_user = (folder / "pso_user.tsv").read_bytes()

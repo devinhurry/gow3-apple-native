@@ -257,9 +257,13 @@ Application Support；日志目录不会公开存档。
   默认搜游戏 render 和支持的 gameplay compute；固定封面、gamma 和 depth resolve
   启动管线仍走原路径。缺失、过期或不兼容就用同一个 Metal 4 编译器重新创建。
 
-启动后台读归档及预热，不在 UIKit 上等磁盘或整个列表；先请求的管线若尚未可用，
-继续正常创建。写盘与编译分代隔开；仅退后台时请求异步写盘，不假定 iOS 一定给
-足够时间完成。可手动删除 shader-cache 重建；不会涉及游戏存档。可以从
+iPhone 普通 Play 点开始后，在黑色准备页显示实际完成的着色器库数量，再显示
+经校验、去重后的 PSO 预热处理数量。清单扫描期间数量未知，使用活动指示器，
+不显示估算百分比。后台任务读取归档并预热，不阻塞 UIKit；游戏启动线程至多
+额外观察预热 20 秒，不等待缓存落盘，仍未完成的任务继续在后台队列处理。
+可选管线预热失败会计入失败数并保留错误码，实际请求时照原逻辑按需重试。
+没接受任何条目或关闭 G3_PSO_MANIFEST 时不显示管线计数。Mac 启动行为不变。
+写盘与编译分代隔开；退后台仍只请求异步写盘，不假定 iOS 一定给足够时间完成。可手动删除 shader-cache 重建；不会涉及游戏存档。可以从
 `Documents/log.txt` 区分 `pso-descriptor-prewarm` 和 `pso-archive-hit`，
 以及 `pso-archive-session` 累计命中/缺失。Metal 归档内容由系统管理，命中不
 代表已经识别档内是机器码还是 IR。Mac 普通 Play 使用独立本机归档，跑分默认不读写二进制。
@@ -306,7 +310,8 @@ python3 packaging/ios/update_pso_manifest.py \
 `adapters/nxnative/tools/merge_pso.py`（收集后的扩展表实例 `e0924634`）。
 nxnative 的实际 seed 更新 `58f74014f`（#261）只将 1.4.3 的 M2 iPad
 指定路线捕获按首次顺序收录，明确不宣称整游戏覆盖。GOW3 也保留采样边界，
-并沿用自身后台预热方式，不引入 nxnative 的开窗等待界面。
+保留 GOW3 的 Metal 4 后台预热实现；iPhone 准备界面沿用 TouchNX 390c2b35 的
+黑色进度页布局，不移植 TouchNX 的系统后台编译授权或跨阶段估时。
 
 ### Graphics integrity and startup
 

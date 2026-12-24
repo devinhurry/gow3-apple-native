@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <UIKit/UIKit.h>
+#import "PreparationOverlay.h"
+#include "PreparationAttempt.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Bootstrap.h"
 #include "PrePlayGraphics.h"
@@ -109,6 +111,8 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 
 @implementation G3Controller {
     G3IssuePresenter *_issues;
+    G3PreparationOverlay *_preparation;
+    G3PreparationAttempt _preparationAttempt; // main thread only
     G3Screen *_screen;
     MTKView *_art;
     UIStackView *_stack;
@@ -653,6 +657,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     g3_mobile_log("preplay-graphics presentation-cap=%u drawable-width=%u",cap,_playOutputWidth);
 #endif
     [_issues beginAttempt];
+    uint64_t attempt=g3PreparationBegin(&_preparationAttempt);
     _busy = YES;
 #ifdef GOW3_IOS_PLAY
     _editions.hidden = YES;
@@ -662,7 +667,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _info.text = @"直接读取镜像，无需在手机上展开整包。";
     [self.view setNeedsLayout];
     void (^launch)(void) = ^{
-        @autoreleasepool { [self load:rom shaders:shaders]; }
+        @autoreleasepool { [self load:rom shaders:shaders attempt:attempt]; }
     };
 #ifdef GOW3_IOS_PLAY
     // The boot thread also executes nested statically compiled game calls.
@@ -676,10 +681,27 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #endif
 }
 
+- (void)finishPreparation:(uint64_t)attempt {
+    // Invalidate callbacks already queued before an error or handoff.
+    if (!g3PreparationFinish(&_preparationAttempt,attempt)) return;
+    [_preparation removeFromSuperview];
+    _preparation=nil;
+}
+- (void)showPreparation:(NSString *)title done:(NSUInteger)done total:(NSUInteger)total
+                 failed:(NSUInteger)failed attempt:(uint64_t)attempt {
+    if (!g3PreparationMatches(_preparationAttempt,attempt)) return;
+    if (!_preparation) {
+        _preparation=[[G3PreparationOverlay alloc] initWithFrame:self.view.bounds];
+        _preparation.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        [self.view addSubview:_preparation];
+    }
+    [_preparation showPhase:title done:done total:total failed:failed];
+}
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; [_issues pump]; }
 - (void)error:(NSString *)detail retry:(BOOL)retry {
     logStage(@"failed", detail);
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self finishPreparation:self->_preparationAttempt.active];
 #ifdef GOW3_IOS_PLAY
         if (self->_screen.showVideo) [self switchOutput];
 #endif
@@ -706,7 +728,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     [self error:[NSString stringWithFormat:@"阶段：游戏运行\n原因：%s%s",alert.reason,alert.shader] retry:NO];
 }
 
-- (void)load:(NSURL *)rom shaders:(NSURL *)shaders {
+- (void)load:(NSURL *)rom shaders:(NSURL *)shaders attempt:(uint64_t)attempt {
 #if G3_PAIRED_INTERNAL
     NSString *bundle=[self pairedGameBundle:_screen.selectedInternalHeight==540 ? 540 : 720];
 #else
@@ -750,13 +772,31 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
     _screen.mobilePlayUsesSharedCore=!preview;
 #endif
-    if (![_screen prepare:assets error:&error]) {
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    __weak G3Controller *preparationOwner=self;
+    void (^present)(NSString *,NSUInteger,NSUInteger,NSUInteger)=^(NSString *phase,NSUInteger done,NSUInteger total,NSUInteger failed) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [preparationOwner showPreparation:phase done:done total:total failed:failed attempt:attempt];
+        });
+    };
+    if (!preview) _screen.shaderPreparation=^(NSUInteger done, NSUInteger total) {
+        present(@"正在加载着色器库",done,total,0);
+    };
+#endif
+    BOOL prepared=[_screen prepare:assets error:&error];
+    _screen.shaderPreparation=nil;
+    if (!prepared) {
         const BOOL ringError=[error.domain isEqualToString:G3PresentRingErrorDomain];
         g3_mobile_log("metal-prepare-failed stage=%s code=%ld",ringError ? "videoout-ring" : "metal-assets",(long)error.code);
         if (ringError) [self error:[NSString stringWithFormat:@"阶段：显示初始化\n原因：%@",error.localizedDescription] retry:NO];
         else [self error:[NSString stringWithFormat:@"Metal 无法载入着色器库（错误码 %ld）",(long)error.code] retry:YES];
         return;
     }
+#if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    if (!preview) [_screen observeStartupWarmup:^(NSUInteger done,NSUInteger total,NSUInteger failed){
+        present(total ? @"正在预热管线" : @"正在准备管线",done,total,failed);
+    }];
+#endif
     NSString *metal = [NSString stringWithFormat:@"Metal 4　%lu 个着色器", (unsigned long)[assets[@"programs"] count]];
     logStage(@"metal", metal);
     g3_mobile_log("metal-ready shaders=%lu",(unsigned long)[assets[@"programs"] count]);
@@ -797,6 +837,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #endif
         self->_status.text = @"正在初始化 ARM64 模块";
         self->_cpu.text = @"正在核对游戏函数";
+        [self finishPreparation:attempt];
         [self.view setNeedsLayout];
     });
     NSString *saveFolder = @"User";

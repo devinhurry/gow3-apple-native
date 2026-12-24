@@ -25,6 +25,8 @@
 #endif
 #if TARGET_OS_IOS
 - (void)flushPipelineArchive;
+@property(nonatomic,copy) void (^shaderPreparation)(NSUInteger done, NSUInteger total);
+- (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress;
 @property(nonatomic) BOOL mobilePlayUsesSharedCore;
 @property(nonatomic) unsigned mobilePresentationFPSCap;
 #endif

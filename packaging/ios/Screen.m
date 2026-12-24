@@ -1921,6 +1921,12 @@ static int dmaGuest(void *context,G3Dma transfer) {
     return self;
 }
 
+#if TARGET_OS_IOS
+- (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress {
+    [_pipelineCache observeStartupWarmup:progress];
+}
+#endif
+
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {
     _renderReadbackProbe=g3_render_readback_enabled(getenv("G3_RENDER_READBACK_PROBE"));
     g3RenderLog("G3 startup CPU readback probes=%s",_renderReadbackProbe ? "on" : "off");
@@ -1974,6 +1980,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
     _testUniformSnapshots=[NSProcessInfo.processInfo.arguments containsObject:@"--g3-first-battle-nx-ub-snap-v1"];
     g3_mobile_log("first-battle-nx-uniform-snapshot enabled=%u",(unsigned)_testUniformSnapshots);
 #endif
+#if TARGET_OS_IOS
+    if (self.shaderPreparation) self.shaderPreparation(0,3);
+#endif
     _guest = library(_device, assets[@"library"], error);
 #ifdef G3_IOS_FIRST_BATTLE
     // Both the compact ROM directory and signed iOS guest metadata were
@@ -1987,6 +1996,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
     for (NSDictionary *entry in assets[@"programs"]) {
         if (![names containsObject:entry[@"function"]]) return NO;
     }
+#if TARGET_OS_IOS
+    if (self.shaderPreparation) self.shaderPreparation(1,3);
+#endif
     MTKTextureLoader *loader = [[MTKTextureLoader alloc] initWithDevice:_device];
 #ifdef GOW3_IOS_PLAY
     NSData *cover = assets[@"art"];
@@ -2009,6 +2021,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
     if (!_texture) return NO;
     id<MTLLibrary> screen = library(_device, assets[@"display"], error);
     if (!screen) return NO;
+#if TARGET_OS_IOS
+    if (self.shaderPreparation) self.shaderPreparation(2,3);
+#endif
     id<MTL4Compiler> compiler = [_device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:error];
     if (!compiler) return NO;
     _compiler = compiler;
@@ -2093,6 +2108,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
     supplementData=extra[@"library"];
     _supplement=library(_device,supplementData,error);
     if (!_supplement) return NO;
+#if TARGET_OS_IOS
+    if (self.shaderPreparation) self.shaderPreparation(3,3);
+#endif
     _variants=extra[@"variants"];
     _fetches=extra[@"fetches"];
     _supplementNames=[NSSet setWithArray:_supplement.functionNames];
