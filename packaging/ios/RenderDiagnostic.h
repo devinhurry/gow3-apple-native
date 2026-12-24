@@ -2,6 +2,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "GnmStop.h"
 #include <string.h>
 
 // The first failure of each shader stage is retained for the current boot.
@@ -77,7 +78,11 @@ static inline G3DepthAttachmentRejection g3_depth_attachment_check(bool present,
 const char *g3_depth_attachment_reason(G3DepthAttachmentRejection reason);
 void g3_render_depth_attachment_failure(G3DepthAttachmentRejection reason,unsigned long long vs,unsigned long long ps,
                                         unsigned line,const G3DepthAttachmentInfo *info);
+// Prepare only once per serial submitted job, before the packet walker.
+void g3_render_depth_begin_job(uint64_t job);
+uint64_t g3_render_depth_commit_stop(const char *reason,uint64_t job,const G3GnmStop *packet);
 void g3_render_shader_reset(void);
 void g3_render_shader_report(char *out,unsigned capacity);
+void g3_render_stop_report(char *out,unsigned capacity,uint64_t depthReceipt);
 
 static inline bool g3_render_readback_enabled(const char *value) { return value && !strcmp(value,"1"); }

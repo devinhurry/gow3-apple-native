@@ -9,6 +9,7 @@
 #include "Bootstrap.h"
 #include "MobileEnv.h"
 #include "MobileLog.h"
+#include "RenderDiagnostic.h"
 #include "Texture.h"
 #include "SubmitValidation.h"
 #include "DualColorLayout.h"
@@ -858,6 +859,9 @@ static void process(void *opaque) {
 #else
         G3GnmStop *stop=NULL;
 #endif
+#if TARGET_OS_IOS
+        g3_render_depth_begin_job(replaySequence);
+#endif
         const char *err=g3_walk(&state,job->words,job->total,execute,stop);
 #if G3_TRACK_GUEST_EOP
         if (drainSuccessor) {
@@ -920,7 +924,11 @@ static void process(void *opaque) {
             g3_mobile_log_gnm_stop(stop,err,replaySequence);
 #endif
             fprintf(stderr,"GNM worker stopped: %s\n",err);
+#if TARGET_OS_IOS
+            gow3_ios_post_packet_stop(err,replaySequence,stop);
+#else
             gow3_ios_post_stop(err);
+#endif
         }
     }
     free(job);

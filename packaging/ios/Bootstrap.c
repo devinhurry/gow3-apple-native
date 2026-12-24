@@ -50,6 +50,7 @@ static ABI int32_t adjust_color(int32_t handle,const float *settings) {
 static pthread_mutex_t flip_guard=PTHREAD_MUTEX_INITIALIZER;
 static atomic_int worker_state, ended, preview_ready;
 static char worker_stop[128];
+static uint64_t worker_indexed_depth_receipt;
 
 typedef struct {
     uint64_t count, usec, tsc;
@@ -70,8 +71,10 @@ void gow3_ios_checkpoint(void) {
         leaving=1;
         gow3_ios_end_worker();
     }
-    if (atomic_load_explicit(&worker_state,memory_order_acquire)==2 && report)
+    if (atomic_load_explicit(&worker_state,memory_order_acquire)==2 && report) {
+        report->indexedDepthReceipt=worker_indexed_depth_receipt;
         gow3_ios_missing(worker_stop);
+    }
     // Only the guest main thread owns this jump target. Wait for the first
     // textured VideoOut copy, not a UI draw or an initial clear.
     if (report && display.preview && atomic_load(&preview_ready)) {
@@ -89,10 +92,11 @@ int gow3_ios_stopping(void) {
     return atomic_load_explicit(&worker_state,memory_order_acquire)!=0;
 }
 
-void gow3_ios_post_stop(const char *reason) {
+void gow3_ios_post_packet_stop(const char *reason,uint64_t job,const G3GnmStop *packet) {
     int state=0;
     if (atomic_compare_exchange_strong(&worker_state,&state,1)) {
         snprintf(worker_stop,sizeof(worker_stop),"%s",reason ? reason : "Unknown import");
+        worker_indexed_depth_receipt=g3_render_depth_commit_stop(reason,job,packet);
         atomic_store_explicit(&worker_state,2,memory_order_release);
         gow3_ios_cancel_event_waits(gow3_ios_checkpoint);
 #if TARGET_OS_IOS
@@ -100,6 +104,8 @@ void gow3_ios_post_stop(const char *reason) {
 #endif
     }
 }
+
+void gow3_ios_post_stop(const char *reason) { gow3_ios_post_packet_stop(reason,0,NULL); }
 
 _Noreturn void gow3_ios_stop(const char *reason) {
     if (!report) {

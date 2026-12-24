@@ -733,7 +733,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 
 - (void)reportGameStop:(const G3BootReport *)report {
     // Log the typed reason and shader/binding context before queuing UIKit.
-    G3MobileGameAlert alert=g3_mobile_log_game_alert(report->missing,report->error,false);
+    G3MobileGameAlert alert=g3_mobile_log_game_alert(report->missing,report->error,false,report->indexedDepthReceipt);
     [self error:[NSString stringWithFormat:@"阶段：游戏运行\n原因：%s%s",alert.reason,alert.shader] retry:NO];
 }
 

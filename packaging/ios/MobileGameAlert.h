@@ -10,10 +10,11 @@ typedef struct {
 } G3MobileGameAlert;
 // Write the same host-classified failure the app will present, immediately.
 // Do not pass UIKit/NSError text or log again on Copy or Share.
-static inline G3MobileGameAlert g3_mobile_log_game_alert(const char *missing,const char *error,bool recoverable) {
+static inline G3MobileGameAlert g3_mobile_log_game_alert(const char *missing,const char *error,bool recoverable,uint64_t depthReceipt) {
     G3MobileGameAlert alert={.reason=g3_mobile_known_stop(missing)};
     if (!strcmp(alert.reason,"unclassified")) alert.reason=g3_mobile_known_stop(error);
-    g3_render_shader_report(alert.shader,sizeof(alert.shader));
+    g3_render_stop_report(alert.shader,sizeof(alert.shader),
+        !strcmp(alert.reason,"Metal 4 indexed triangles") ? depthReceipt : 0);
     // The shader reporter generates only allowlisted labels and numeric
     // identifiers. Preserve its newlines for UIKit but fold them for the
     // existing one-line sink, with enough room for all compiled stage fields.

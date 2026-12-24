@@ -36,7 +36,7 @@ int main(int argc,char **argv) {
         assert(!setenv("G3_METAL_STATS","0",1));
         g3_mobile_log_guest_stop("Metal 4 indexed triangles");
         G3MobileGameAlert alert=g3_mobile_log_game_alert("Metal 4 indexed triangles",
-                                                       "/private/game/save",false);
+                                                       "/private/game/save",false,0);
         assert(!strcmp(alert.reason,"Metal 4 indexed triangles"));
         assert(!strcmp(alert.shader,bindReport));
         // The parent verifies the persisted entry before this process exits.
@@ -47,9 +47,15 @@ int main(int argc,char **argv) {
         assert(!setenv("G3_METAL_STATS","0",1));
         g3_render_shader_reset();
         G3DepthAttachmentInfo info={{960,540,2,260},{960,540,1,80},960,540,G3DepthOwnerValid,{960,540,1,260},G3DepthBasesDifferent,1,true,false};
+        g3_render_depth_begin_job(3123);
         g3_render_depth_attachment_failure(G3DepthAttachmentSampleCount,0x16e114da5547ec23ULL,
                                           0x16e114da9da4908fULL,828,&info);
-        G3MobileGameAlert alert=g3_mobile_log_game_alert("Metal 4 indexed triangles","/private/rom",false);
+        const G3GnmStop packet={.site=G3_GNM_PACKET,.packetWord=150420,.opcode=0x27,.hasPacket=true};
+        const uint64_t receipt=g3_render_depth_commit_stop("Metal 4 indexed triangles",3123,&packet);
+        assert(receipt);
+        G3MobileGameAlert alert=g3_mobile_log_game_alert("Metal 4 scanout copy failed",NULL,false,receipt);
+        assert(!alert.shader[0]); // Even an otherwise valid indexed token cannot appear here.
+        alert=g3_mobile_log_game_alert("Metal 4 indexed triangles","/private/rom",false,receipt);
         assert(!strcmp(alert.reason,"Metal 4 indexed triangles"));
         assert(strstr(alert.shader,"indexed-depth: reason=color-depth-samples"));
         assert(strstr(alert.shader,"vs=16e114da5547ec23 ps=16e114da9da4908f"));
@@ -59,11 +65,11 @@ int main(int argc,char **argv) {
         g3_render_shader_reset();
         g3_render_shader_failure(false,42,"layout-rejected","reflection-layout-rejected");
         g3_render_shader_failure(true,255,"private/path","private/user");
-        G3MobileGameAlert alert=g3_mobile_log_game_alert("/private/missing","Metal 4 fullscreen pass",true);
+        G3MobileGameAlert alert=g3_mobile_log_game_alert("/private/missing","Metal 4 fullscreen pass",true,0);
         assert(!strcmp(alert.reason,"Metal 4 fullscreen pass"));
         assert(strstr(alert.shader,"reflection-layout-rejected"));
         g3_render_shader_reset();
-        alert=g3_mobile_log_game_alert("/private/missing","/private/secret",false);
+        alert=g3_mobile_log_game_alert("/private/missing","/private/secret",false,0);
         assert(!strcmp(alert.reason,"unclassified") && !alert.shader[0]);
         return 0;
     }

@@ -2,11 +2,12 @@
 #pragma once
 #include <stdint.h>
 #include "Dma.h"
+#include "GnmStop.h"
 
 typedef struct {
     uint64_t modules, entry, functions;
     int video_open, flip_rate, buffers, preview_complete;
-    uint64_t draws, flips;
+    uint64_t draws, flips, indexedDepthReceipt;
     char missing[128];
     char error[256];
 } G3BootReport;
@@ -108,6 +109,7 @@ void gow3_ios_checkpoint(void);
 int gow3_ios_stopping(void);
 void gow3_ios_cancel_event_waits(void (*checkpoint)(void));
 void gow3_ios_post_stop(const char *reason);
+void gow3_ios_post_packet_stop(const char *reason,uint64_t job,const G3GnmStop *packet);
 extern uint64_t bb_image_base;
 _Noreturn void gow3_ios_stop(const char *reason);
 _Noreturn void gow3_ios_missing(const char *name);

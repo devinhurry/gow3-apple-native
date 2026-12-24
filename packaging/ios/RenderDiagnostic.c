@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "RenderDiagnostic.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -8,12 +9,21 @@
 static pthread_mutex_t shaderLock=PTHREAD_MUTEX_INITIALIZER;
 static struct { bool set; unsigned long long program; const char *reason,*detail; } shaderStage[3];
 static struct { bool set, fragment; unsigned long long vs,ps; unsigned variant,line,op,index; int expected,actual; } indexedFailure;
-static struct {
+typedef struct {
     G3DepthAttachmentRejection reason;
     unsigned long long vs,ps;
     unsigned line;
     G3DepthAttachmentInfo info;
-} depthFailure;
+} G3DepthFailure;
+static _Thread_local G3DepthFailure depthPending;
+static _Thread_local uint64_t depthPendingJob,depthPendingBoot;
+static _Atomic uint64_t depthBoot;
+static struct {
+    G3DepthFailure failure;
+    uint64_t receipt,job;
+    G3GnmStop packet;
+} depthWinner;
+static uint64_t depthReceiptSerial; // Do not reuse tokens across boot resets.
 const char *g3_depth_attachment_reason(G3DepthAttachmentRejection reason) {
     static const char *const names[]={"ok","missing-depth","depth-format","depth-registration-invalid",
         "depth-too-small","color-depth-extent","color-depth-samples"};
@@ -31,9 +41,26 @@ const char *g3_depth_bases_text(G3DepthBaseRelation relation) {
 void g3_render_depth_attachment_failure(G3DepthAttachmentRejection reason,unsigned long long vs,unsigned long long ps,
                                         unsigned line,const G3DepthAttachmentInfo *info) {
     if(!reason || !info) return;
+    if(depthPendingJob && !depthPending.reason) depthPending=(G3DepthFailure){reason,vs,ps,line,*info};
+}
+void g3_render_depth_begin_job(uint64_t job) {
+    depthPendingJob=job;
+    depthPendingBoot=atomic_load_explicit(&depthBoot,memory_order_acquire);
+    depthPending.reason=G3DepthAttachmentOK;
+}
+uint64_t g3_render_depth_commit_stop(const char *reason,uint64_t job,const G3GnmStop *packet) {
+    if(!reason || strcmp(reason,"Metal 4 indexed triangles") || !job || job!=depthPendingJob ||
+       !depthPending.reason || !packet || packet->site!=G3_GNM_PACKET || !packet->hasPacket ||
+       packet->opcode<0 || packet->depth>G3_GNM_MAX_IB_DEPTH) return 0;
     pthread_mutex_lock(&shaderLock);
-    if(!depthFailure.reason) depthFailure=(__typeof__(depthFailure)){reason,vs,ps,line,*info};
+    uint64_t receipt=0;
+    if(depthPendingBoot==atomic_load_explicit(&depthBoot,memory_order_relaxed) && !depthWinner.receipt && depthReceiptSerial!=UINT64_MAX) {
+        receipt=++depthReceiptSerial;
+        depthWinner=(__typeof__(depthWinner)){depthPending,receipt,job,*packet};
+    }
     pthread_mutex_unlock(&shaderLock);
+    g3_render_depth_begin_job(0);
+    return receipt;
 }
 void g3_render_indexed_resource_failure(bool fragment,unsigned long long vs,unsigned long long ps,
                                         unsigned variant,unsigned line,unsigned op,unsigned index,int expected,int actual) {
@@ -44,7 +71,7 @@ void g3_render_indexed_resource_failure(bool fragment,unsigned long long vs,unsi
     pthread_mutex_unlock(&shaderLock);
 }
 void g3_render_shader_reset(void) {
-    pthread_mutex_lock(&shaderLock); memset(shaderStage,0,sizeof(shaderStage)); memset(&indexedFailure,0,sizeof(indexedFailure)); memset(&depthFailure,0,sizeof(depthFailure)); pthread_mutex_unlock(&shaderLock);
+    pthread_mutex_lock(&shaderLock); memset(shaderStage,0,sizeof(shaderStage)); memset(&indexedFailure,0,sizeof(indexedFailure)); memset(&depthWinner,0,sizeof(depthWinner)); atomic_fetch_add_explicit(&depthBoot,1,memory_order_release); pthread_mutex_unlock(&shaderLock);
 }
 void g3_render_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail) {
     static const char *const reasons[]={"missing-program","missing-layout","layout-rejected","translation-failed","metal-compile-failed",NULL};
@@ -73,10 +100,11 @@ void g3_render_compute_rejection(unsigned long long program,G3ComputeRejection r
         "metal-library-rejected","pipeline-create","writeback-failed","dispatch-rejected"};
     compute_error(program,(unsigned)reason<sizeof(text)/sizeof(text[0]) ? text[reason] : "unclassified");
 }
-void g3_render_shader_report(char *out,unsigned capacity) {
+void g3_render_stop_report(char *out,unsigned capacity,uint64_t depthReceipt) {
     if (!out || !capacity) return;
     pthread_mutex_lock(&shaderLock); out[0]=0;
-    if(depthFailure.reason) {
+    if(depthReceipt && depthReceipt==depthWinner.receipt) {
+        const G3DepthFailure depthFailure=depthWinner.failure;
         const G3DepthAttachmentInfo *r=&depthFailure.info;
         size_t k=strlen(out);
         const char *owner=g3_depth_owner_reason(r->owner);
@@ -114,3 +142,5 @@ void g3_render_shader_report(char *out,unsigned capacity) {
     }
     pthread_mutex_unlock(&shaderLock);
 }
+
+void g3_render_shader_report(char *out,unsigned capacity) { g3_render_stop_report(out,capacity,0); }

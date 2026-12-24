@@ -58,10 +58,20 @@ int main(void) {
     assert(g3_depth_attachment_check(true,true,true,false,false,true)==G3DepthAttachmentSampleCount);
     assert(g3_depth_attachment_check(true,true,true,false,false,false)==G3DepthAttachmentOK);
     G3DepthAttachmentInfo mismatch={{960,540,2,260},{960,540,1,80},960,540,G3DepthOwnerValid,{960,540,1,260},G3DepthBasesDifferent,1,true,false};
+    G3GnmStop packet={.site=G3_GNM_PACKET,.hasPacket=true,.opcode=0x27,.packetWord=150420};
+    g3_render_depth_begin_job(3123);
     g3_render_depth_attachment_failure(G3DepthAttachmentSampleCount,0x16e114da5547ec23ULL,
                                       0x16e114da9da4908fULL,828,&mismatch);
     g3_render_depth_attachment_failure(G3DepthAttachmentMissing,1,2,829,&mismatch);
-    g3_render_shader_report(report,sizeof(report));
+    g3_render_shader_report(report,sizeof(report)); assert(!report[0]);
+    assert(!g3_render_depth_commit_stop("Metal 4 scanout copy failed",3123,&packet));
+    assert(!g3_render_depth_commit_stop("Metal 4 indexed triangles",3124,&packet));
+    G3GnmStop notPacket={.site=G3_GNM_SUBMIT};
+    assert(!g3_render_depth_commit_stop("Metal 4 indexed triangles",3123,&notPacket));
+    uint64_t receipt=g3_render_depth_commit_stop("Metal 4 indexed triangles",3123,&packet);
+    assert(receipt);
+    g3_render_stop_report(report,sizeof(report),receipt+1); assert(!report[0]);
+    g3_render_stop_report(report,sizeof(report),receipt);
     assert(strstr(report,"indexed-depth: reason=color-depth-samples draw=960x540"));
     assert(strstr(report,"depth=960x540/2x format=260 color=960x540/1x format=80 owner=valid"));
     assert(strstr(report,"vs=16e114da5547ec23 ps=16e114da9da4908f location=Geometry.inc:828"));
@@ -74,9 +84,20 @@ int main(void) {
     assert(!strcmp(g3_depth_owner_reason(G3DepthOwnerPendingWrite),"write-pending"));
     assert(!strcmp(g3_depth_owner_reason(G3DepthOwnerMappingUnstable),"mapping-unavailable"));
     assert(!strcmp(g3_depth_owner_reason(G3DepthOwnerRemapped),"remapped"));
+    // Reset invalidates both a prior winning UI receipt and an old worker's
+    // pending ordinal, even if a fresh boot later starts at the same job.
+    g3_render_stop_report(report,sizeof(report),receipt); assert(!report[0]);
+    g3_render_depth_begin_job(3123);
+    g3_render_depth_attachment_failure(G3DepthAttachmentSampleCount,1,2,801,&mismatch);
+    g3_render_shader_reset();
+    assert(!g3_render_depth_commit_stop("Metal 4 indexed triangles",3123,&packet));
+    g3_render_depth_begin_job(3123);
     mismatch.owner=G3DepthOwnerPendingWrite;
     g3_render_depth_attachment_failure(G3DepthAttachmentStale,1,2,801,&mismatch);
-    g3_render_shader_report(report,sizeof(report));
+    uint64_t laterReceipt=g3_render_depth_commit_stop("Metal 4 indexed triangles",3123,&packet);
+    assert(laterReceipt && receipt!=laterReceipt);
+    g3_render_stop_report(report,sizeof(report),receipt); assert(!report[0]);
+    g3_render_stop_report(report,sizeof(report),laterReceipt);
     assert(strstr(report,"reason=depth-registration-invalid"));
     assert(strstr(report,"owner=write-pending"));
     assert(g3_depth_base_relation(0,0)==G3DepthBasesMissing);

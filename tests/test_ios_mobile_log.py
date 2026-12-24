@@ -37,6 +37,96 @@ class MobileRunLog(unittest.TestCase):
         panel = (TESTS.parent / "packaging/ios/ErrorPanel.h").read_text()
         self.assertNotIn("g3_mobile_log_game_alert(", panel)
 
+    def test_first_worker_stop_owns_the_depth_report(self):
+        ios = TESTS.parent / "packaging/ios"
+        boot = (ios / "Bootstrap.c").read_text()
+        block = boot[boot.index("void gow3_ios_post_packet_stop("):
+                     boot.index("_Noreturn void gow3_ios_stop(")]
+        checkpoint = boot[boot.index("void gow3_ios_checkpoint(void)"):
+                          boot.index("int gow3_ios_video_active(void)")]
+        self.assertLess(checkpoint.index("report->indexedDepthReceipt=worker_indexed_depth_receipt"),
+                        checkpoint.index("gow3_ios_missing(worker_stop)"))
+        fixture = r"""
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+#include "RenderDiagnostic.h"
+static _Atomic int worker_state;
+static char worker_stop[128];
+static uint64_t worker_indexed_depth_receipt;
+static pthread_mutex_t m=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv=PTHREAD_COND_INITIALIZER;
+static int phase;
+static void gow3_ios_checkpoint(void) {}
+static void gow3_ios_cancel_event_waits(void (*checkpoint)(void)) { (void)checkpoint; }
+#define TARGET_OS_IOS 0
+""" + block + r"""
+static const G3GnmStop pm4={.site=G3_GNM_PACKET,.hasPacket=true,.opcode=0x27,.packetWord=150420};
+static G3DepthAttachmentInfo depth={{960,540,2,260},{960,540,1,80},960,540,G3DepthOwnerValid,
+                                    {960,540,1,260},G3DepthBasesDifferent,1,true,false};
+static void stage(uint64_t job) {
+    g3_render_depth_begin_job(job);
+    g3_render_depth_attachment_failure(G3DepthAttachmentSampleCount,1,2,828,&depth);
+}
+static void *lose(void *unused) {
+    (void)unused;
+    stage(3123);
+    pthread_mutex_lock(&m);
+    phase=1; pthread_cond_broadcast(&cv);
+    while(phase<2) pthread_cond_wait(&cv,&m);
+    pthread_mutex_unlock(&m);
+    gow3_ios_post_packet_stop("Metal 4 indexed triangles",3123,&pm4);
+    return NULL;
+}
+int main(void) {
+    pthread_t t;
+    char out[512];
+    g3_render_shader_reset();
+    assert(!pthread_create(&t,NULL,lose,NULL));
+    pthread_mutex_lock(&m);
+    while(phase<1) pthread_cond_wait(&cv,&m);
+    gow3_ios_post_stop("Metal 4 scanout copy failed");
+    phase=2; pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&m);
+    assert(!pthread_join(t,NULL));
+    assert(!strcmp(worker_stop,"Metal 4 scanout copy failed"));
+    assert(!worker_indexed_depth_receipt);
+    g3_render_stop_report(out,sizeof(out),0);
+    assert(!out[0]);
+
+    g3_render_shader_reset();
+    atomic_store(&worker_state,0);
+    stage(3123);
+    g3_render_depth_begin_job(3124);  // another indexed error must not inherit that packet
+    gow3_ios_post_packet_stop("Metal 4 indexed triangles",3124,&pm4);
+    assert(!worker_indexed_depth_receipt);
+    assert(atomic_load(&worker_state)==2);
+
+    g3_render_shader_reset();
+    atomic_store(&worker_state,0);
+    stage(3123);
+    gow3_ios_post_packet_stop("Metal 4 indexed triangles",3123,&pm4);
+    uint64_t receipt=worker_indexed_depth_receipt;
+    assert(receipt);
+    gow3_ios_post_stop("Metal 4 scanout copy failed");
+    assert(worker_indexed_depth_receipt==receipt);
+    g3_render_stop_report(out,sizeof(out),receipt);
+    assert(strstr(out,"indexed-depth: reason=color-depth-samples"));
+    g3_render_shader_reset();
+    g3_render_stop_report(out,sizeof(out),receipt); assert(!out[0]);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"stop.c"
+            binary=Path(tmp)/"stop"
+            source.write_text(fixture)
+            subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", ios,
+                            source, ios/"RenderDiagnostic.c", "-o", binary], check=True)
+            subprocess.run([binary], check=True, timeout=10)
+
     def test_console_order_privacy_hang_fatal_and_rotation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
