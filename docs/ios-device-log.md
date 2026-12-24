@@ -174,6 +174,17 @@ With **性能诊断** on, `present-driver` records the chosen path and
 rate and distinct sources are still in `present-pacing` and come only from
 actual present feedback. A 30 Hz request is not a physical refresh guarantee.
 
+For one app process, run `python3 tools/ios_pacing_evidence.py log.txt`.
+Mode comes only from the recorded preplay cap. The driver-target rate is not a
+presented rate; actual p95/max are from deduplicated positive presentation
+timestamps, with no cross-window interval and an explicit unavailable marker.
+A rate of -1.0 is insufficient feedback, never a measured zero frame rate.
+Low-copy-supply and fixed-cap shortfall labels are descriptive: use repeated
+same-scene comparable windows before investigating scheduling causality.
+PSO overlap unions demand/warm intervals inside the accepted guest Flip gap,
+even if lines arrive out of order. Time overlap alone does not prove a stall's
+cause; limits, sub-threshold durations, and log rotation can hide work.
+
 ### B27 foreground audio diagnostics (Air recovery)
 With existing GOW3_AUDIO_STATS=1, source-window separates real and filled
 writes and includes a monotonic/uptime bracket. Source-sums reports API
