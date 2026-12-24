@@ -400,3 +400,18 @@ Fixtures cover 65,536 exact keys churning through the validated budget,
 hot-key residency, independent GPU-flight refs, repeated two-sided live
 token retirement, index bounds, demand priority, and byte-identical
 checked live output with warm archive plus bounded startup prewarm.
+
+The Metal preparation screen distinguishes two PSO operations after loading the
+shipped shader libraries. An optional **archive preparation** first checks the
+13 explicitly reviewed Build 25 expansion rows selected by exact content from
+the signed seed. It does not use a user TSV as expansion input or retain those
+temporary PSOs. Only misses are compiled for the current device archive; success
+requires publication through the existing archive trust path and an exact
+recipe lookup afterward. A warm or unavailable expansion needs no separate
+progress phase. Failure or a bounded persistence timeout falls through to the
+normal supported renderer, with no completion marker on disk claiming success.
+The ordinary **live PSO warmup** then uses the signed seed plus the device's own
+`pso_user.tsv`, loading archive hits into the resident cache and compiling
+remaining supported misses. Each phase shows its own measured completed/total
+count rather than guessing a global time percentage. The existing startup UI
+deadline still prevents a stalled native compiler from keeping the game closed.

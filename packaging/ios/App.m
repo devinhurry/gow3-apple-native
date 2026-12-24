@@ -819,6 +819,10 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
     if (!preview) [_screen observeStartupWarmup:^(NSUInteger done,NSUInteger total,NSUInteger failed){
         present(total ? @"正在预热管线" : @"正在准备管线",done,total,failed);
+    } archiveProgress:^(NSUInteger done,NSUInteger total,NSUInteger failed){
+        NSString *phase=done<total ? @"正在编译管线归档" :
+            (failed ? @"部分管线未归档，预热时继续" : @"管线归档完成");
+        present(phase,done,total,failed);
     }];
 #endif
     NSString *metal = [NSString stringWithFormat:@"Metal 4　%lu 个着色器", (unsigned long)[assets[@"programs"] count]];

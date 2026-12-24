@@ -646,6 +646,175 @@ static int archiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLi
     return 0;
 }
 
+@interface G3MetalPipelines (ArchivePreparationFixture)
+- (void)prepareOfflineArchiveRows:(NSArray *)rows;
+- (BOOL)admitOfflineArchiveUntil:(uint64_t)stop step:(unsigned)step;
+- (NSArray *)encode:(MTL4RenderPipelineDescriptor *)descriptor;
+- (NSArray *)encodeCompute:(MTL4ComputePipelineDescriptor *)descriptor;
+@end
+#if defined(G3_TEST_STARTUP_WARMUP)
+static dispatch_semaphore_t archiveStalled,archiveRelease;
+@interface StalledArchivePipelines : G3MetalPipelines
+@end
+@implementation StalledArchivePipelines
+- (void)prepareOfflineArchiveRows:(NSArray *)rows {
+    (void)rows;
+    dispatch_semaphore_signal(archiveStalled);
+    dispatch_semaphore_wait(archiveRelease,DISPATCH_TIME_FOREVER);
+}
+@end
+@interface DeadlineArchivePipelines : G3MetalPipelines
+@end
+static unsigned gatePause;
+static BOOL gateAdmitted;
+@implementation DeadlineArchivePipelines
+- (BOOL)admitOfflineArchiveUntil:(uint64_t)stop step:(unsigned)step {
+    const BOOL pause=step==gatePause;
+    BOOL allow=gateAdmitted && pause ? [super admitOfflineArchiveUntil:stop step:step] : NO;
+    if (pause) {
+        gatePause=0;
+        dispatch_semaphore_signal(archiveStalled);
+        dispatch_semaphore_wait(archiveRelease,DISPATCH_TIME_FOREVER);
+        if (gateAdmitted) return allow;
+    }
+    return [super admitOfflineArchiveUntil:stop step:step];
+}
+@end
+static int splitArchiveDeadline(NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
+    NSURL *manifest=[root URLByAppendingPathComponent:@"pso_user.tsv"];
+    id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
+    CHECK(compiler);
+    // A cold probe can stop before admitting an import; a capture lease can
+    // exist before compile admission; only an admitted compile may finish.
+    const unsigned checkpoints[]={1,2,2,3};
+    const unsigned expected[]={0,0,1,1};
+    for (unsigned i=0;i<4;i++) {
+        NSURL *one=[root URLByAppendingPathComponent:[NSString stringWithFormat:@"deadline-%u",i] isDirectory:YES];
+        CHECK([NSFileManager.defaultManager createDirectoryAtURL:one withIntermediateDirectories:YES attributes:nil error:nil]);
+        NSURL *docs=[one URLByAppendingPathComponent:@"Documents" isDirectory:YES];
+        CHECK([NSFileManager.defaultManager createDirectoryAtURL:docs withIntermediateDirectories:YES attributes:nil error:nil]);
+        NSURL *cache=[docs URLByAppendingPathComponent:@"shader-cache" isDirectory:YES];
+        manifest=[cache URLByAppendingPathComponent:@"pso_user.tsv"];
+        DeadlineArchivePipelines *p=[[DeadlineArchivePipelines alloc]initWithDevice:device compiler:compiler
+            guest:library supplement:nil guestData:bytes supplementData:nil manifestURL:manifest
+            archiveDirectory:[cache URLByAppendingPathComponent:@"pso_archive"]
+            trustedDirectory:[one URLByAppendingPathComponent:@"private" isDirectory:YES]];
+        [p waitUntilIdle];
+        NSArray *recipe=[p encode:makeDescriptor(library,16)];
+        CHECK(recipe);
+        gatePause=checkpoints[i]; gateAdmitted=(i==2);
+        archiveStalled=dispatch_semaphore_create(0);
+        archiveRelease=dispatch_semaphore_create(0);
+        dispatch_semaphore_t finished=dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            [p prepareOfflineArchiveRows:@[@[@"deadline-render",recipe]]];
+            dispatch_semaphore_signal(finished);
+        });
+        CHECK(WAIT(archiveStalled,5));
+        if (i&1) [p cancelSpeculation];
+        else {
+            dispatch_semaphore_t observer=dispatch_semaphore_create(0);
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+                [p observeStartupWarmup:^(NSUInteger a,NSUInteger b,NSUInteger c) {
+                    (void)a; (void)b; (void)c;
+                } deadline:clock_gettime_nsec_np(CLOCK_UPTIME_RAW)];
+                dispatch_semaphore_signal(observer);
+            });
+            CHECK(WAIT(observer,2));
+        }
+        dispatch_semaphore_signal(archiveRelease);
+        CHECK(WAIT(finished,5));
+        CHECK(p.archiveCounts.compiled==expected[i]);
+        CHECK(p.archiveCounts.renderHits==0);
+    }
+    puts("archive optional admissions stop before probe, compiler and reimport; admitted compile may finish");
+    return 0;
+}
+static int splitArchiveWriterRace(NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
+    NSURL *manifest=[root URLByAppendingPathComponent:@"pso_user.tsv"];
+    id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
+    CHECK(compiler);
+    @autoreleasepool {
+        G3MetalPipelines *old=cache(device,compiler,library,bytes,manifest);
+        CHECK([old pipelineForKey:@"before-stage" descriptor:makeDescriptor(library,16) error:nil]);
+        [old waitUntilIdle];
+    }
+    archiveStalled=dispatch_semaphore_create(0);
+    archiveRelease=dispatch_semaphore_create(0);
+    CountingCompiler *direct=[CountingCompiler new];
+    direct->realCompiler=compiler;
+    G3MetalPipelines *p=[[StalledArchivePipelines alloc]initWithDevice:device compiler:(id)direct
+        guest:library supplement:nil guestData:bytes supplementData:nil manifestURL:manifest];
+    CHECK(WAIT(archiveStalled,5)); // deterministically before stage-2 admissions
+    dispatch_semaphore_t observed=dispatch_semaphore_create(0);
+    __block NSUInteger invoked=0;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        uint64_t deadline=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+50*NSEC_PER_MSEC;
+        [p observeStartupWarmup:^(NSUInteger done,NSUInteger total,NSUInteger failed) {
+            if (done || total || failed) ++invoked;
+        } deadline:deadline];
+        dispatch_semaphore_signal(observed);
+    });
+    CHECK(WAIT(observed,2) && invoked==0 && atomic_load(&direct->count)==0);
+    CHECK([p pipelineForKey:@"demand-while-stalled" descriptor:makeDescriptor(library,32) error:nil]);
+    BOOL found=NO;
+    for (unsigned i=0;i<300;++i) {
+        NSString *tsv=[[NSString alloc]initWithContentsOfURL:manifest encoding:NSUTF8StringEncoding error:nil];
+        if ([tsv containsString:@"before-stage"] && [tsv containsString:@"demand-while-stalled"]) {
+            found=YES; break;
+        }
+        usleep(10000);
+    }
+    // Observe real atomic file contents while stage 1 is still blocked.
+    unsigned during=(unsigned)atomic_load(&direct->count);
+    CHECK(found && during==1);
+    dispatch_semaphore_signal(archiveRelease);
+    [p waitUntilIdle];
+    CHECK(atomic_load(&direct->count)==2); // retained prior row warmed after stage 1
+    printf("stalled archive: live writes before release, prior manifest preserved, stage-2 starts after release\n");
+    return 0;
+}
+#endif
+
+static int splitArchiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
+    CountingCompiler *direct=[CountingCompiler new];
+    direct->fail=YES; // A normal build cannot hide an unsuccessful stage-1 archive.
+    NSURL *documents=[root URLByAppendingPathComponent:@"Documents" isDirectory:YES];
+    CHECK([NSFileManager.defaultManager createDirectoryAtURL:documents withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSURL *cache=[documents URLByAppendingPathComponent:@"shader-cache" isDirectory:YES];
+    NSURL *manifest=[cache URLByAppendingPathComponent:@"pso_user.tsv"];
+    G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct
+        guest:library supplement:nil guestData:bytes supplementData:nil manifestURL:manifest
+        archiveDirectory:[cache URLByAppendingPathComponent:@"pso_archive"]
+        trustedDirectory:[root URLByAppendingPathComponent:@"private" isDirectory:YES]];
+    [p waitUntilIdle];
+    MTL4RenderPipelineDescriptor *r=makeDescriptor(library,16);
+    MTL4ComputePipelineDescriptor *c=[MTL4ComputePipelineDescriptor new];
+    c.computeFunctionDescriptor=function(library,@"g3_test_compute");
+    NSArray *rd=[p encode:r], *cd=[p encodeCompute:c];
+    CHECK(rd && cd);
+    [p prepareOfflineArchiveRows:@[@[@"archive-render",rd],@[@"archive-compute",cd,@"C"]]];
+    G3ArchiveCounts stage=p.archiveCounts;
+    CHECK([[p valueForKey:@"entries"] count]==0);
+    CHECK(![NSFileManager.defaultManager fileExistsAtPath:manifest.path]);
+    CHECK(stage.renderHits==1 && stage.computeHits==1);
+    const BOOL warm=[mode isEqual:@"split-warm"];
+    CHECK(stage.compiled==(warm ? 0 : 2) && stage.saved==(warm ? 0 : 1));
+    id<MTLRenderPipelineState> render=[p pipelineForKey:@"archive-render" descriptor:r error:nil];
+    id<MTLComputePipelineState> kernel=[p computeForKey:@"archive-compute" descriptor:c error:nil];
+    CHECK(render && kernel && atomic_load(&direct->count)==0 && atomic_load(&direct->computeCount)==0);
+    CHECK([[p valueForKey:@"entries"] count]==2);
+    CHECK(p.archiveCounts.renderHits==2 && p.archiveCounts.computeHits==2);
+    CHECK(!execute(device,render,kernel,[root URLByAppendingPathComponent:[mode stringByAppendingPathExtension:@"gpu"]]));
+    [p waitUntilIdle];
+    // Next process's archive-only stage must not start with a user warm list.
+    CHECK(![NSFileManager.defaultManager fileExistsAtPath:manifest.path] ||
+        [NSFileManager.defaultManager removeItemAtURL:manifest error:nil]);
+    printf("split %s archived=%llu persisted=%llu exact-reimports=2 no-stage1-residency live-count=2\n",
+           mode.UTF8String,stage.compiled,stage.saved);
+    return 0;
+}
+
 static int verifyPreparationAttempt(void) {
     G3PreparationAttempt state={0};
     CHECK(!g3PreparationMatches(state,0) && !g3PreparationFinish(&state,0));
@@ -684,6 +853,11 @@ int main(int argc, const char *argv[]) {
             NSString *mode=@(argv[3]);
             NSURL *root=[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES];
             if ([mode hasPrefix:@"seed-"]) return seedManifestRound(mode,root,device,library,bytes);
+#if defined(G3_TEST_STARTUP_WARMUP)
+            if ([mode isEqual:@"split-deadline"]) return splitArchiveDeadline(root,device,library,bytes);
+            if ([mode isEqual:@"split-writer-race"]) return splitArchiveWriterRace(root,device,library,bytes);
+#endif
+            if ([mode hasPrefix:@"split-"]) return splitArchiveRound(mode,root,device,library,bytes);
             if ([mode hasPrefix:@"mac-"]) return macArchiveRound([mode substringFromIndex:4],root,device,library,bytes);
             return archiveRound(mode,root,device,library,bytes);
         }

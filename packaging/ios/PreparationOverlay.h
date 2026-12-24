@@ -56,7 +56,7 @@
     _count.hidden=!total;
     _count.text=total ? [NSString stringWithFormat:@"%lu / %lu",(unsigned long)MIN(done,total),(unsigned long)total] : nil;
     _hint.text=failed
-        ? [NSString stringWithFormat:@"%lu 条未能预热，将在游戏需要时重新编译。",(unsigned long)failed]
+        ? [NSString stringWithFormat:@"%lu 条未完成，将在后续预热或游戏需要时重试。",(unsigned long)failed]
         : @"请保持 App 在前台完成准备，已保存的管线会保留。";
 }
 @end

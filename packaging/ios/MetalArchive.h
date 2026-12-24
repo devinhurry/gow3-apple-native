@@ -25,6 +25,8 @@ typedef struct {
               trustedDirectory:(NSURL *)trustedDirectory privateMacScope:(BOOL)privateMacScope;
 - (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor;
 - (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor;
+- (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor admit:(BOOL (^)(void))admit;
+- (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor admit:(BOOL (^)(void))admit;
 // A compile joins one epoch from start until its synchronous result returns.
 - (G3ArchiveEpoch *)beginCapture;
 // Exact accepted-runtime descriptor work set. It shares the same on-disk
@@ -34,6 +36,10 @@ typedef struct {
 - (void)flush; // asynchronous, including serialization; safe from scene callbacks
 - (void)reportAndFlush;
 - (void)waitUntilLoaded;
+// After prior synchronous captures returned: interruptible, bounded wait for
+// the normal archive writer to publish its verified snapshot. Does not prove
+// individual recipes persisted; callers must look them up again.
+- (BOOL)flushPreparationUntil:(dispatch_time_t)deadline;
 - (void)waitUntilIdle; // tests only; never from a renderer callback
 - (G3ArchiveCounts)counts;
 @end

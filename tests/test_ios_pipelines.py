@@ -1,6 +1,8 @@
 """Compile and exercise the isolated native Metal 4 pipeline cache."""
 from pathlib import Path
 import fcntl
+import hashlib
+import re
 import json
 import os
 import platform
@@ -73,6 +75,52 @@ class MetalPipelineCache(unittest.TestCase):
                         pair = (expected, default_now) if key.endswith("ARCHIVE") else (default_now, expected)
                         self.assertEqual(self.run_command(str(app), env=selected).stdout.splitlines(), list(pair))
 
+
+    def test_archive_expansion_is_only_reviewed_signed_seed_members(self):
+        plan=(HEADER_DIR/"PsoArchivePlan.h").read_text()
+        seed=(HEADER_DIR/"pso_manifest.tsv").read_bytes().splitlines()
+        target=re.search(r'G3_ARCHIVE_PLAN_SHADER_ID "([0-9a-f]{64})"',plan).group(1).encode()
+        members=set(re.findall(r'^    "([0-9a-f]{64})",',plan,re.M))
+        self.assertEqual(seed[0],b"# GOW3-PSO-SEED-1\t"+target)
+        self.assertEqual(len(members),13)
+        self.assertEqual(len(members & {hashlib.sha256(row).hexdigest() for row in seed if row.startswith(b"R\t")}),13)
+
+    @unittest.skipUnless(platform.machine() == "arm64", "requires native Apple Silicon")
+    def test_macos_split_archive_cold_warm_corrupt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base=Path(folder)
+            shader=base/"fixture.metal"; shader.write_text(SHADER)
+            air,lib,app=base/"fixture.air",base/"fixture.metallib",base/"fixture"
+            self.run_command("xcrun","-sdk","macosx","metal","-std=metal4.0","-c",str(shader),"-o",str(air))
+            self.run_command("xcrun","-sdk","macosx","metallib",str(air),"-o",str(lib))
+            self.run_command("xcrun","--sdk","macosx","clang","-fobjc-arc","-fblocks",
+                             "-Wall","-Wextra","-Werror","-arch","arm64","-mmacosx-version-min=26.0",
+                             "-DGOW3_IOS_PLAY=1","-DG3_TEST_STARTUP_WARMUP=1","-I",str(HEADER_DIR),
+                             str(HARNESS),str(SOURCE),str(ARCHIVE),
+                             "-framework","Foundation","-framework","Metal","-o",str(app))
+            cache=base/"isolated"
+            expected={"split-cold":"archived=2 persisted=1","split-warm":"archived=0 persisted=0",
+                      "split-corrupt":"archived=2 persisted=1"}
+            for mode,prefix in expected.items():
+                if mode=="split-corrupt":
+                    archive,=list((cache/"Documents/shader-cache/pso_archive").glob("*.mtl4a"))
+                    archive.write_bytes(b"damaged fixture bytes under original receipt")
+                env={**os.environ,"MTL_DEBUG_LAYER":"1"}
+                result=subprocess.run([app,lib,cache,mode],capture_output=True,text=True,timeout=30,env=env)
+                if result.returncode==77: self.skipTest("Metal 4 GPU unavailable")
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn(prefix+" exact-reimports=2 no-stage1-residency live-count=2",result.stdout)
+                print(result.stdout.strip())
+            self.assertEqual((cache/"split-cold.gpu").read_bytes(),(cache/"split-warm.gpu").read_bytes())
+            self.assertEqual((cache/"split-cold.gpu").read_bytes(),(cache/"split-corrupt.gpu").read_bytes())
+            root=base/"stalled-writer"
+            root.mkdir()
+            stopped=self.run_command(str(app),str(lib),str(root),"split-deadline")
+            self.assertIn("admitted compile may finish",stopped.stdout)
+            race=self.run_command(str(app),str(lib),str(root),"split-writer-race")
+            self.assertIn("live writes before release, prior manifest preserved, stage-2 starts after release",
+                          race.stdout)
+            print(race.stdout.strip())
 
     @unittest.skipUnless(platform.machine() == "arm64", "requires native Apple Silicon")
     def test_macos_checked_live_pipeline_identity(self):

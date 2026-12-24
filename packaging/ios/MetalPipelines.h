@@ -113,6 +113,8 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 // failures are retried on demand. This never waits for disk writes and must
 // only be called by the launch worker, never the main queue.
 - (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress;
+- (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress
+             archiveProgress:(void (^ _Nullable)(NSUInteger done, NSUInteger total, NSUInteger failed))archiveProgress;
 #endif
 
 // Wait for queued prewarm and manifest writes. Intended for tests/shutdown,

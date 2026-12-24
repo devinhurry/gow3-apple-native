@@ -27,6 +27,8 @@
 - (void)flushPipelineArchive;
 @property(nonatomic,copy) void (^shaderPreparation)(NSUInteger done, NSUInteger total);
 - (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress;
+- (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress
+             archiveProgress:(void (^ _Nullable)(NSUInteger done, NSUInteger total, NSUInteger failed))archiveProgress;
 @property(nonatomic) BOOL mobilePlayUsesSharedCore;
 @property(nonatomic) unsigned mobilePresentationFPSCap;
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)

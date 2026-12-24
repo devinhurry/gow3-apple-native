@@ -2,6 +2,7 @@
 #import "MetalPipelines.h"
 #include "PsoArchivePolicy.h"
 #include "PsoResident.h"
+#include "PsoArchivePlan.h"
 #import "PsoExactKey.h"
 #import "MobileLog.h"
 #include "NxTiming.h"
@@ -209,6 +210,9 @@ static _Thread_local BOOL g3BundledPrewarm;
     NSCondition *_startup;
     BOOL _startupPlanned, _startupCancelled;
     NSUInteger _startupDone, _startupTotal, _startupFailed;
+    NSUInteger _startupArchiveDone,_startupArchiveTotal,_startupArchiveFailed;
+    uint64_t _archiveObserverDeadline;
+    BOOL _archivePreparationAbandoned; // protected by _lock; stop admitting after UI deadline
 #endif
     BOOL _writeScheduled, _visible, _prewarmManifest, _cancelWarm;
     NSUInteger _runningDemand;
@@ -846,6 +850,118 @@ static _Thread_local BOOL g3BundledPrewarm;
     }
 }
 
+// The expansion is independent of user rows. Select signed seed lines by
+// their exact reviewed portable byte identity, not by a shader name.
+- (NSArray *)archiveExpansion {
+    if (!_archive || ![_seedShaderID isEqual:@G3_ARCHIVE_PLAN_SHADER_ID] || !_seedData.length) return @[];
+    NSString *header=[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",_seedShaderID];
+    NSString *text=[[NSString alloc] initWithData:_seedData encoding:NSUTF8StringEncoding];
+    if (![text hasPrefix:header]) return @[];
+    NSMutableSet *expected=[NSMutableSet set];
+    for (unsigned i=0;i<sizeof(g3ArchivePlanRows)/sizeof(*g3ArchivePlanRows);i++)
+        [expected addObject:@(g3ArchivePlanRows[i])];
+    NSMutableArray *rows=[NSMutableArray array];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        if (!expected.count) break;
+        if (![line hasPrefix:@"R\t"] && ![line hasPrefix:@"C\t"]) continue;
+        NSData *raw=[line dataUsingEncoding:NSUTF8StringEncoding];
+        uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256(raw.bytes,(CC_LONG)raw.length,digest);
+        char hex[65];
+        static const char digits[]="0123456789abcdef";
+        for(unsigned i=0;i<sizeof(digest);++i) { hex[i*2]=digits[digest[i]>>4]; hex[i*2+1]=digits[digest[i]&15]; }
+        hex[64]=0;
+        NSString *key=@(hex);
+        if (![expected containsObject:key]) continue;
+        NSString *one=[NSString stringWithFormat:@"%@%@\n",header,line];
+        NSArray *recipe=[self rowsFromData:[one dataUsingEncoding:NSUTF8StringEncoding] header:header];
+        if (recipe.count!=1) return @[];
+        [rows addObject:recipe.firstObject];
+        [expected removeObject:key];
+    }
+    return expected.count ? @[] : rows; // never complete a partial/changed plan
+}
+- (id)archiveDescriptor:(NSArray *)row {
+    const BOOL compute=row.count==3;
+    if (![self validBundledRecipe:row[1] compute:compute]) return nil;
+    return compute ? (id)[self decodeCompute:row[1]] : (id)[self decode:row[1]];
+}
+// A short, irreversible admission immediately before each optional native
+// operation. The observer never waits for Metal or an archive lock.
+- (BOOL)admitOfflineArchiveUntil:(uint64_t)stop step:(unsigned)step {
+    (void)step;
+    [_lock lock];
+    const uint64_t now=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    BOOL ready=!_cancelWarm && now<stop;
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+    ready=ready && !_archivePreparationAbandoned && (!_archiveObserverDeadline || now<_archiveObserverDeadline);
+#endif
+    [_lock unlock];
+    return ready;
+}
+- (BOOL)archiveHasRecipe:(NSArray *)row descriptor:(id)descriptor admit:(BOOL (^)(void))admit {
+    if (!descriptor || !admit()) return NO;
+    return row.count==3 ? [_archive compute:descriptor admit:admit]!=nil : [_archive render:descriptor admit:admit]!=nil;
+}
+// One bounded batch from immutable reviewed descriptors: no live residency,
+// user manifest, or accepted runtime source capture.
+- (void)prepareOfflineArchiveRows:(NSArray *)rows {
+    if (!rows.count || !_archive) return;
+    const uint64_t stop=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+8*NSEC_PER_SEC;
+    BOOL (^admit)(void)=^{ return [self admitOfflineArchiveUntil:stop step:1]; };
+    BOOL (^verify)(void)=^{ return [self admitOfflineArchiveUntil:stop step:3]; };
+    [_archive waitUntilLoaded];
+    NSMutableArray *missing=[NSMutableArray array];
+    for (NSArray *row in rows) @autoreleasepool {
+        if (!admit()) break;
+        id descriptor=[self archiveDescriptor:row];
+        if ([self archiveHasRecipe:row descriptor:descriptor admit:admit]) continue;
+        if (!admit()) break;
+        [missing addObject:row];
+    }
+    if (!missing.count) return;
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+    [_startup lock]; _startupArchiveTotal=missing.count; [_startup broadcast]; [_startup unlock];
+#endif
+    for (NSArray *row in missing) @autoreleasepool {
+        if (!admit()) break;
+        id descriptor=[self archiveDescriptor:row];
+        if (!admit()) break;
+        G3ArchiveEpoch *epoch=descriptor ? [_archive beginCapture] : nil;
+        if (!epoch) continue;
+        if (![self admitOfflineArchiveUntil:stop step:2]) { [_archive finishCapture:epoch success:NO]; break; }
+        const BOOL success=row.count==3 ?
+            [epoch.compiler newComputePipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:nil]!=nil :
+            [epoch.compiler newRenderPipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:nil]!=nil;
+        [_archive finishCapture:epoch success:success];
+    }
+    const BOOL published=admit() && [_archive flushPreparationUntil:dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)];
+    NSUInteger verified=0,done=0;
+    for (NSArray *row in missing) @autoreleasepool {
+        if (!published || !admit()) break;
+        id descriptor=[self archiveDescriptor:row];
+        BOOL ready=[self archiveHasRecipe:row descriptor:descriptor admit:verify];
+        if (!ready && !admit()) break; // unresolved, not a proven archive failure
+        verified+=ready; ++done;
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+        [_startup lock];
+        if (!_startupCancelled) {
+            _startupArchiveDone=done;
+            _startupArchiveFailed=done-verified;
+            [_startup broadcast];
+        }
+        [_startup unlock];
+#endif
+    }
+#if TARGET_OS_IOS
+    g3_mobile_log("pso-archive-prep required=%lu verified=%lu failed=%lu unresolved=%lu published=%d",
+                  (unsigned long)missing.count,(unsigned long)verified,(unsigned long)(done-verified),(unsigned long)(missing.count-done),published);
+#else
+    fprintf(stderr,"pso-archive-prep required=%lu verified=%lu failed=%lu unresolved=%lu published=%d\n",
+            (unsigned long)missing.count,(unsigned long)verified,(unsigned long)(done-verified),(unsigned long)(missing.count-done),published);
+#endif
+}
+
 #if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
 #if TARGET_OS_IOS
 #define g3StartupLog g3_mobile_log
@@ -855,27 +971,44 @@ static _Thread_local BOOL g3BundledPrewarm;
 // Only the startup observer waits. Real demand, archive persistence and
 // subsequent speculative work are independent of the UI.
 - (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress {
-    [self observeStartupWarmup:progress deadline:clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+20*NSEC_PER_SEC];
+    [self observeStartupWarmup:progress archiveProgress:nil];
+}
+- (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress
+             archiveProgress:(void (^)(NSUInteger, NSUInteger, NSUInteger))archiveProgress {
+    [self observeStartupWarmup:progress archiveProgress:archiveProgress deadline:clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+20*NSEC_PER_SEC];
 }
 - (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress deadline:(uint64_t)deadline {
+    [self observeStartupWarmup:progress archiveProgress:nil deadline:deadline];
+}
+- (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress
+             archiveProgress:(void (^)(NSUInteger, NSUInteger, NSUInteger))archiveProgress
+                    deadline:(uint64_t)deadline {
     NSAssert(!NSThread.isMainThread, @"PSO startup observation must stay off main");
     if (!_prewarmManifest || !_manifestURL || !progress) return;
+    [_lock lock];
+    if (!_archiveObserverDeadline || deadline<_archiveObserverDeadline) _archiveObserverDeadline=deadline;
+    [_lock unlock];
     NSUInteger reported=NSUIntegerMax;
-    BOOL reportedPlan=NO;
-    BOOL showingDiscovery=NO;
+    BOOL reportedPlan=NO,showingDiscovery=NO;
+    NSUInteger reportedArchive=NSUIntegerMax;
     for (;;) {
         [_startup lock];
-        BOOL planned=_startupPlanned, cancelled=_startupCancelled;
+        BOOL planned=_startupPlanned,cancelled=_startupCancelled;
         NSUInteger done=_startupDone,total=_startupTotal,failed=_startupFailed;
-        uint64_t now=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        if (!cancelled && (!planned || done<total) && done==reported && now<deadline) {
-            double interval=(double)MIN(deadline-now,125*NSEC_PER_MSEC)/NSEC_PER_SEC;
+        NSUInteger archiveDone=_startupArchiveDone,archiveTotal=_startupArchiveTotal,archiveFailed=_startupArchiveFailed;
+
+        const uint64_t now=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (!cancelled && (!planned || done<total) && done==reported && now<deadline &&
+            (!archiveTotal || reportedArchive==archiveDone)) {
+            const double interval=(double)MIN(deadline-now,125*NSEC_PER_MSEC)/NSEC_PER_SEC;
             [_startup waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:interval]];
-            planned=_startupPlanned; cancelled=_startupCancelled;
-            done=_startupDone; total=_startupTotal; failed=_startupFailed;
         }
         [_startup unlock];
         if (cancelled) return;
+        if (archiveTotal && reportedArchive!=archiveDone) {
+            if (archiveProgress) archiveProgress(archiveDone,archiveTotal,archiveFailed);
+            reportedArchive=archiveDone;
+        }
         if (planned && (!reportedPlan || done!=reported)) {
             if (total) progress(done,total,failed);
             reported=done; reportedPlan=YES;
@@ -885,13 +1018,15 @@ static _Thread_local BOOL g3BundledPrewarm;
                 (unsigned long)done,(unsigned long)total,(unsigned long)failed);
             return;
         }
-        if (!planned && !showingDiscovery) { progress(0,0,0); showingDiscovery=YES; }
+        if (!planned && !showingDiscovery && !archiveTotal) { progress(0,0,0); showingDiscovery=YES; }
         if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW)>=deadline) {
             g3StartupLog("pso-startup deadline, warm worker continues: completed=%lu total=%lu failed=%lu",
                 (unsigned long)done,(unsigned long)total,(unsigned long)failed);
-            return; // Never hold Play on a slow cache read or Metal compiler.
+            [_lock lock];
+            _archivePreparationAbandoned=YES; // an already in-flight Metal call is uninterruptible
+            [_lock unlock];
+            return; // Never hold Play on a hung archive write or Metal compiler.
         }
-        // While parsing the manifest the total is not a number yet.
         if (!planned && reported==NSUIntegerMax) reported=done;
     }
 }
@@ -943,6 +1078,11 @@ static _Thread_local BOOL g3BundledPrewarm;
     // Let successful demands persist as soon as the old rows have been merged,
     // without making them wait for all background compilations to finish.
     dispatch_group_leave(_loaded);
+    // Persistence waits only for the immutable previous TSV snapshot to be
+    // merged. Optional archive preparation can outlive the launch observer;
+    // it cannot hold successful gameplay writes behind that snapshot latch.
+    // Start the ordinary live prewarm plan only after this phase returns.
+    if (_prewarmManifest && _manifestURL) [self prepareOfflineArchiveRows:[self archiveExpansion]];
 #if TARGET_OS_IOS
     if (_prewarmManifest && _manifestURL) g3_mobile_log("pso-descriptor-prewarm records=%lu",(unsigned long)tasks.count);
 #endif

@@ -2202,6 +2202,11 @@ static int dmaGuest(void *context,G3Dma transfer) {
 - (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress {
     [_pipelineCache observeStartupWarmup:progress];
 }
+- (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress
+             archiveProgress:(void (^)(NSUInteger, NSUInteger, NSUInteger))archiveProgress {
+    [_pipelineCache observeStartupWarmup:progress archiveProgress:archiveProgress];
+}
+
 #endif
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {

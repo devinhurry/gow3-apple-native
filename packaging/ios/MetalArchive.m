@@ -449,11 +449,15 @@ static size_t archiveSize(NSURL *url) {
     return result;
 }
 - (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor {
+    return [self render:descriptor admit:nil];
+}
+- (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor admit:(BOOL (^)(void))admit {
     NSArray *archives=[self archives];
 #if G3_NX_AGGREGATES
     uint64_t t0=archives.count ? g3NxNow() : 0;
 #endif
     for (G3ArchiveFile *file in archives) {
+        if (admit && !admit()) return nil;
         id<MTLRenderPipelineState> p=[file.archive newRenderPipelineStateWithDescriptor:descriptor error:nil];
         if (!p || (descriptor.options.shaderReflection && !p.reflection)) continue;
         uint64_t previous=atomic_fetch_add_explicit(&_renderHits,1,memory_order_relaxed);
@@ -474,11 +478,15 @@ static size_t archiveSize(NSURL *url) {
     return nil;
 }
 - (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor {
+    return [self compute:descriptor admit:nil];
+}
+- (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor admit:(BOOL (^)(void))admit {
     NSArray *archives=[self archives];
 #if G3_NX_AGGREGATES
     uint64_t t0=archives.count ? g3NxNow() : 0;
 #endif
     for (G3ArchiveFile *file in archives) {
+        if (admit && !admit()) return nil;
         id<MTLComputePipelineState> p=[file.archive newComputePipelineStateWithDescriptor:descriptor error:nil];
         if (!p) continue;
         uint64_t previous=atomic_fetch_add_explicit(&_computeHits,1,memory_order_relaxed);
@@ -740,6 +748,16 @@ static size_t archiveSize(NSURL *url) {
 #endif
 }
 - (void)waitUntilLoaded { dispatch_sync(_io,^{}); }
+- (BOOL)flushPreparationUntil:(dispatch_time_t)deadline {
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    dispatch_async(_io,^{
+        [self seal];
+        dispatch_group_notify(self->_writes,self->_io,^{
+            dispatch_semaphore_signal(done);
+        });
+    });
+    return dispatch_semaphore_wait(done,deadline)==0;
+}
 - (void)waitUntilIdle {
     [self flush];
     [self flushLiveWorking];
