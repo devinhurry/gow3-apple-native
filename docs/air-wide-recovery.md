@@ -31,3 +31,19 @@ gate refuses late and duplicate packets, and has a bounded wait for an already
 admitted writer only. Its native ARM64 fixture verifies stop-first, admitted
 worker completion, duplicate rejection and timeout. No host producer or
 dispatch wiring is enabled on Air without the exact 1560 profile/inputs.
+
+## Air asset identity and stock fallback
+
+Available stock/handoff shader containers have byte-equal original Mini
+guest/display Metal libraries (b190249a… and f6841c43…). Whole-container
+and custom AOT seal remain unavailable; do not use stock 1280 AOT as 1560.
+The starter opening is 510,268,672 bytes, index 138a64d2…, with 57 logical
+files, not the 939,102,843-byte Mini extension with 157 logical files.
+Full backup contains the exact original EXEC ambient member (2,170,348
+bytes, f8f1ebe779eea850ef5193e3180b85ceccff1cbb9d9b8f3e1064aebeaa909f8f).
+The Mini 157-member manifest is absent. No new image or payload files.
+
+Native Build 27 source-derived fixture verified four configurations:
+1024×768 becomes 1024×576 with 96-pixel bars; 800×600 becomes 800×450 with
+75-pixel bars; both selections preserve full UV. Geometry only, no device
+or gameplay acceptance.
