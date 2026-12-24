@@ -335,6 +335,24 @@ runs per arm on the Mac mini (same image, no device/UI/GPU initialization)
 measured 49.13–49.64 ms for volume verification plus both table loads
 versus 379.83–408.19 ms for the legacy path. This is not iPhone boot time.
 
+### iPhone audio recovery without a game overlay
+
+Normal foreground return, completed interruptions with a resume signal,
+and temporary AudioQueue/device stalls don't require a button. Use the
+system resumption recommendation on iOS 27+, and the legacy interruption
+notification on iOS 26. The guest timer and AudioQueue recovery remain
+independent of video output. Actual app background deactivates the idle
+session and lets other audio apps resume; a notification from that
+deactivation is not a new interruption.
+
+After a private output disconnects, park game audio; never automatically
+continue on the speaker/receiver. Return only to the same confirmed
+private output, without overriding route or volume. A real OS hold, a
+declined resume, or media services loss is not a watchdog error. A media
+reset still requires explicit Play or Apple's system user-intent-to-unmute
+signal when eligible; ordinary game/controller touches do not release
+these holds. No extra on-screen recovery control is installed.
+
 ### Resident draw PSOs and demand-first prewarm
 
 The shared Metal 4 renderer uses the vendored nxnative exact byte-key hash
