@@ -75,3 +75,28 @@ A follow-up examined the real original-2c5209 log offline. Two same-program/same
 Source-only writer roster follow-up records bounded actual per-draw receiver predicates, stencil control, blend/mask and primary ownership after encoding, keyed to a serial render-pass marker. Capture actual color load/store at pass creation, producer pass end, and actual resolve load/store. Keep late invalidation visible and every row explicitly incomplete; no admission rule relaxed. The fixture distinguishes two exact state roles from mixed, alternate target/secondary, unknown load, clear, or generation cases; it does not treat even a compatible MIN packet as a proven writer cohort. No runtime or pixels.
 
 The one frozen original-image writer-roster host run (source 0ab13b982686f26d17a3602e52dd318b7be53cf9, executable SHA-256 8b11e2f07c83a9e001cb38f8296b4529929c847d13a69178d57da0a097c35270, unchanged original Air Pair 7ac50503...) hit host and guest output 4005 in 76.649s, pending End of bounded run. Four route inputs (outputs 1081, 1283, 1485 and 1604) and all their releases were returned as exact guest pad states without a physical controller. OPENINGCREDITS started, but no OPENINGINT or battle trigger followed in the retained text. This narrows the route block beyond simple host-to-guest pad delivery, not to a specific scene branch or content failure. Host emitted no-valid-controller-anchor. No roster entries, no qualified receiver or fresh shadow/depth determination. Route censored, no retry, no window, no captured pixels, no game audio; only local play.log and summary.json.
+
+### Opening transition preflight (metadata only)
+
+The sealed Air ROM index lists credits and intro video at
+`EXEC/CINEMATICS/OPENINGCREDITS.BSF` (353,014,603 bytes) and
+`EXEC/CINEMATICS/OPENINGINT.BSF` (266,535,860 bytes). Each matching
+language stream exists under both ENGLISH and JAPANESE (30,641,236
+and 22,395,220 bytes per credits and intro respectively). Neither stream
+is indexed under the corresponding EXEC sounds path printed in the
+guest's stream marker, including on the successful route. Those prints
+cannot identify actual open results, and index presence alone cannot
+attest successful reads.
+
+The shadow-only host build plus its existing census opt-in logs actual
+ROM image open and read/pread results for these eight exact path forms.
+Member IDs 1–2 are BSF credits/intro; 3–4 EXEC XVAG; 5–6 ENGLISH XVAG;
+7–8 JAPANESE XVAG. It records monotonic time, fd, offset, requested length and
+return code. Each member has eight open and normal-read rows each plus an
+independent eight read-error rows; row nine is a truncation marker. No
+buffers are touched by this audit, no samples are captured, and this is
+not a decoder probe: the decoder inputs have no source path, so they
+cannot be associated safely with a particular clip. Verified the exact
+path fixture and compiled the actual ARM64 file I/O object with the audit
+on and off; the off object contains no audit logging. No game run,
+runtime anchor, or outcome claimed.

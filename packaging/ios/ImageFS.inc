@@ -58,7 +58,24 @@ static Listing *image_list(const img_ent *dir) {
     l->count=dir->b;
     return l;
 }
-static int image_open(const char *guest,int flags) {
+#ifdef G3_SHADOW_METADATA_SCOUT
+#include "OpeningIOAudit.h"
+#include <time.h>
+static unsigned openingOpenRows[9], openingReadRows[9], openingErrorRows[9];
+static unsigned opening_audit_member(const char *path) {
+    const char *gate=getenv("G3_SHADOW_FEET_CENSUS");
+    return gate && !strcmp(gate,"1") ? g3OpeningIOMember(path) : 0;
+}
+/* Summarize bounded calls only; keep one independent non-EOF error budget. */
+static void opening_audit(unsigned member,const char *op,unsigned *counts,
+                          int fd,int64_t offset,uint64_t wanted,int64_t result) {
+    unsigned row=__atomic_fetch_add(&counts[member],1,__ATOMIC_RELAXED);
+    if (row>8) return;
+    fprintf(stderr,"opening-io mono_ns=%llu member=%u op=%s fd=%d off=%lld wanted=%llu rc=%lld truncated=%u\n",
+            (unsigned long long)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),member,op,fd,(long long)offset,(unsigned long long)wanted,(long long)result,row==8);
+}
+#endif
+static int image_open_inner(const char *guest,int flags) {
     const img_ent *e=image_lookup(guest);
     if (!e) return -ENOENT;
     if ((flags&0x20000) && e->type) return -ENOTDIR;
@@ -69,6 +86,9 @@ static int image_open(const char *guest,int flags) {
     while (fd<MAX_FILES && files[fd].used) ++fd;
     if (fd==MAX_FILES) { pthread_mutex_unlock(&lock); free_listing(dir); return -EMFILE; }
     files[fd]=(File){.used=1,.host=-1,.entry=e,.dir=dir};
+#ifdef G3_SHADOW_METADATA_SCOUT
+    files[fd].opening_member=opening_audit_member(guest);
+#endif
     ++opens;
     pthread_mutex_unlock(&lock);
 #ifdef G3_IOS_FIRST_BATTLE
@@ -76,7 +96,19 @@ static int image_open(const char *guest,int flags) {
 #endif
     return fd;
 }
+static int image_open(const char *guest,int flags) {
+    int result=image_open_inner(guest,flags);
+#ifdef G3_SHADOW_METADATA_SCOUT
+    unsigned member=opening_audit_member(guest);
+    if (member) opening_audit(member,"open",openingOpenRows,result>=0 ? result : -1,0,0,result);
+#endif
+    return result;
+}
 static int64_t image_read(int fd,void *buffer,uint64_t size,int64_t offset,int advance) {
+#ifdef G3_SHADOW_METADATA_SCOUT
+    uint64_t requested=size;
+    unsigned member=0;
+#endif
     pthread_mutex_lock(&lock);
     File *f=get(fd);
     int64_t n=-EBADF;
@@ -84,6 +116,9 @@ static int64_t image_read(int fd,void *buffer,uint64_t size,int64_t offset,int a
         const img_ent *e=f->entry;
         uint64_t length=G3BlocksSize(romBlocks,e);
         if (advance) offset=(int64_t)f->position;
+#ifdef G3_SHADOW_METADATA_SCOUT
+        member=f->opening_member;
+#endif
         if (f->dir) n=-EISDIR;
         else if (offset<0) n=-EINVAL;
         else if (!size || (uint64_t)offset>=length) n=0;
@@ -101,6 +136,10 @@ static int64_t image_read(int fd,void *buffer,uint64_t size,int64_t offset,int a
         }
     }
     pthread_mutex_unlock(&lock);
+#ifdef G3_SHADOW_METADATA_SCOUT
+    if (member) opening_audit(member,n<0 ? "read-error" : advance ? "read" : "pread",
+                             n<0 ? openingErrorRows : openingReadRows,fd,offset,requested,n);
+#endif
     return n;
 }
 static int64_t image_seek(int fd,int64_t offset,int whence) {

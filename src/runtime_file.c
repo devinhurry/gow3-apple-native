@@ -57,6 +57,9 @@ typedef struct {
     char path[512];
 #ifdef GOW3_IOS
     const img_ent *entry;
+#ifdef G3_SHADOW_METADATA_SCOUT
+    unsigned opening_member;
+#endif
 #endif
 } File;
 typedef struct { char guest[64]; char host[512]; } Mount;
