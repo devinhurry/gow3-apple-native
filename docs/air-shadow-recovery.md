@@ -552,3 +552,33 @@ same ownership independently. A synthetic fixture with the recorded
 generation 468 and submit 19090 rejects a different interval, submit or
 generation. This rules out a known false join without claiming v5
 runtime evidence.
+
+### v5 real latest-writer join, and bounded private reader lifetime
+
+On Air with original inputs, signed 8c7cb625 reached real Metal in
+1.655 seconds. Ordinary stock LOAD and actual battle preview 04 at 6200
+qualified the scene. At render label 6856, the actual order 407/pass 9
+sRGB Store became producer 8, with VM generation 468 and submit 20068.
+The actual resolve became event 9 with input and output 80 (UNorm),
+the same root and full range/generation/submit, and identity channels.
+Direct slot 4 (418–421) and resolved slot 3 (438) joined that same
+producer in the same render frame. The capture returned the old
+`unstable-or-unavailable` diagnostic; no value or same-frame image was
+emitted. A later same-root Store at order 818 cannot explain order
+438. The one run ended normally at 7799 flips, total 146.439 s.
+
+The old reader held the observed view weakly and the real argument-table
+identity uses unsafe-unretained entries. Closing/draining a replay batch
+can release a swizzled MSAA view although the registered root remains.
+The v5 log could not identify that as the actual failing stage. The
+private bench now temporarily owns the exact slot-4 binding in just
+its qualified render frame. The real host output boundary clears the
+cached view; a closed frame can neither add a pin nor qualify delayed
+values. At a paired draw, strong local views and their physical backing
+are owned solely by the synchronous sample operation and released on
+return; an operation whose frame closes never publishes sampled values.
+Neither this pin nor the phase logs are compiled into normal rendering.
+Weak-view loss, changed owner/stamp, close/drain, library/pipeline/
+allocation, GPU feedback and incomplete readbacks have distinct
+diagnostic stages now. This fixes a bench ownership defect, not an
+identified cause of missing game shadows; no v6 game run was performed.

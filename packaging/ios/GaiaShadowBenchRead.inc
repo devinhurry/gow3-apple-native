@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
 #include <simd/simd.h>
+#include <os/lock.h>
 #include "GaiaShadowSample.h"
 
 static BOOL g3GaiaBenchEnabled(void) {
@@ -24,9 +25,52 @@ static BOOL g3GaiaBenchArm(id<MTLDevice> device) {
     fprintf(stderr,"gaia-shadow-bench armed=0 reason=unqualified-mode-points-or-library\n");
     return NO;
 }
-static __weak id<MTLTexture> g3GaiaBenchSlot4,g3GaiaBenchDepth;
+// The real swizzled slot-4 view may have no other owner once its batch completes.
+static id<MTLTexture> g3GaiaBenchSlot4;
+static __weak id<MTLTexture> g3GaiaBenchDepth;
 static G3ShadowStamp g3GaiaBenchSlot4Stamp;
-static unsigned g3GaiaBenchSlot4Producer,g3GaiaBenchDepthFrame;
+static unsigned g3GaiaBenchSlot4Producer,g3GaiaBenchSlot4Frame,g3GaiaBenchDepthFrame,g3GaiaBenchClosedFrame;
+static os_unfair_lock g3GaiaBenchSlotLock=OS_UNFAIR_LOCK_INIT;
+
+// The headless bench host calls this at the actual output boundary, before it
+// publishes the next frame number. Do not keep the temporary owner across frames.
+void g3GaiaBenchOutputBoundary(unsigned finishedFrame) {
+    if(!g3GaiaBenchEnabled()) return;
+    os_unfair_lock_lock(&g3GaiaBenchSlotLock);
+    if(finishedFrame>g3GaiaBenchClosedFrame) g3GaiaBenchClosedFrame=finishedFrame;
+    if(g3GaiaBenchSlot4 && g3GaiaBenchSlot4Frame<=g3GaiaBenchClosedFrame) g3GaiaBenchSlot4=nil;
+    os_unfair_lock_unlock(&g3GaiaBenchSlotLock);
+}
+static void g3GaiaBenchRememberSlot4(id<MTLTexture> view,unsigned frame,unsigned producer,G3ShadowStamp source) {
+    os_unfair_lock_lock(&g3GaiaBenchSlotLock);
+    if(g3_gaia_reader_frame_open(frame,g3GaiaBenchClosedFrame)) {
+        g3GaiaBenchSlot4=view; g3GaiaBenchSlot4Producer=producer; g3GaiaBenchSlot4Frame=frame;
+        g3GaiaBenchSlot4Stamp=source;
+    }
+    os_unfair_lock_unlock(&g3GaiaBenchSlotLock);
+}
+static BOOL g3GaiaBenchFrameOpen(unsigned frame) {
+    os_unfair_lock_lock(&g3GaiaBenchSlotLock);
+    const BOOL open=g3_gaia_reader_frame_open(frame,g3GaiaBenchClosedFrame);
+    os_unfair_lock_unlock(&g3GaiaBenchSlotLock);
+    return open;
+}
+static void g3GaiaBenchForgetSlot4(unsigned frame) {
+    os_unfair_lock_lock(&g3GaiaBenchSlotLock);
+    if(g3GaiaBenchSlot4Frame==frame) g3GaiaBenchSlot4=nil;
+    os_unfair_lock_unlock(&g3GaiaBenchSlotLock);
+}
+typedef enum { G3GaiaViewMissing,G3GaiaViewChanged,G3GaiaViewPinned } G3GaiaPinState;
+static id<MTLTexture> g3GaiaBenchPinSlot4(unsigned frame,unsigned producer,G3ShadowStamp source,G3GaiaPinState *state) {
+    id<MTLTexture> view=nil;
+    os_unfair_lock_lock(&g3GaiaBenchSlotLock);
+    if(!g3GaiaBenchSlot4 || !g3_gaia_reader_frame_open(frame,g3GaiaBenchClosedFrame)) *state=G3GaiaViewMissing;
+    else if(g3GaiaBenchSlot4Frame!=frame || g3GaiaBenchSlot4Producer!=producer ||
+            !g3_shadow_stamp_equal(g3GaiaBenchSlot4Stamp,source)) *state=G3GaiaViewChanged;
+    else { view=g3GaiaBenchSlot4; *state=G3GaiaViewPinned; }
+    os_unfair_lock_unlock(&g3GaiaBenchSlotLock);
+    return view;
+}
 static G3GaiaTransfer g3GaiaBenchProducerTransfer,g3GaiaBenchResolveIn,g3GaiaBenchResolveOut;
 static BOOL g3GaiaBenchResolveIdentity;
 static G3GaiaTransfer g3GaiaBenchTransfer(MTLPixelFormat format) {
@@ -47,22 +91,31 @@ static G3GaiaTransferPair g3GaiaBenchSlotTransfers(id<MTLTexture> direct,id<MTLT
 static unsigned g3GaiaBenchFront,g3GaiaBenchBack,g3GaiaBenchControl;
 static BOOL g3GaiaBenchStencilChanged,g3GaiaBenchDone,g3GaiaBenchProduced;
 
+static BOOL g3GaiaBenchReject(const char *stage,NSError *failure) {
+    fprintf(stderr,"gaia-shadow-point status=unknown stage=%s domain=%s code=%ld\n",
+            stage,failure ? (failure.domain.UTF8String ?: "-") : "-",(long)failure.code);
+    return NO;
+}
+
 - (BOOL)gaiaBenchRead:(id<MTLTexture>)ms resolved:(id<MTLTexture>)resolved stencilOwner:(id<MTLTexture>)depth
                frame:(unsigned)frame producer:(unsigned)producer resolveEvent:(unsigned)resolveEvent
                 stamp:(G3ShadowStamp)stamp {
     if(!ms || !resolved || ms.width!=1280 || ms.height!=720 || resolved.width!=1280 || resolved.height!=720 ||
        ms.textureType!=MTLTextureType2DMultisample || resolved.textureType!=MTLTextureType2D ||
        ms.sampleCount!=2 || resolved.sampleCount!=1 || !producer || !resolveEvent || !stamp.mapping)
-        return NO;
+        return g3GaiaBenchReject("reader-shape-or-ids",nil);
     const G3GaiaTransferPair transfers=g3GaiaBenchSlotTransfers(ms,resolved);
-    if(!g3_gaia_accounted_slots(transfers)) return NO;
+    if(!g3_gaia_accounted_slots(transfers)) return g3GaiaBenchReject("reader-transfer",nil);
+    if(!g3GaiaBenchFrameOpen(frame)) return g3GaiaBenchReject("frame-closed-before-command",nil);
     const char *lib=getenv("G3_GAIA_SHADOW_SAMPLE_LIBRARY");
-    if(!lib || lib[0]!='/') return NO;
+    if(!lib || lib[0]!='/') return g3GaiaBenchReject("library-path",nil);
     NSError *failure=nil;
     id<MTLLibrary> library=[_device newLibraryWithURL:[NSURL fileURLWithPath:@(lib)] error:&failure];
+    if(!library) return g3GaiaBenchReject("library-open",failure);
     id<MTLFunction> sample=[library newFunctionWithName:@"gaia_shadow_color"];
-    if(!sample) return NO;
+    if(!sample) return g3GaiaBenchReject("library-color-entry",nil);
     id<MTLComputePipelineState> colorPipe=[_device newComputePipelineStateWithFunction:sample error:&failure];
+    if(!colorPipe) return g3GaiaBenchReject("color-pipeline",failure);
     const BOOL allowStencil=depth && !g3GaiaBenchStencilChanged &&
         g3GaiaBenchDepthFrame==frame && depth.textureType==MTLTextureType2DMultisample &&
         depth.sampleCount==2 && depth.width==1280 && depth.height==720 &&
@@ -86,11 +139,16 @@ static BOOL g3GaiaBenchStencilChanged,g3GaiaBenchDone,g3GaiaBenchProduced;
     MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
     layout.maxBufferBindCount=3;
     layout.maxTextureBindCount=2;
+    if(!points || !size || !values) return g3GaiaBenchReject("sample-buffers",nil);
+    if(!cmd || !allocator) return g3GaiaBenchReject("sample-command",nil);
+    if(!set) return g3GaiaBenchReject("sample-residency",failure);
     id<MTL4ArgumentTable> t=[_device newArgumentTableWithDescriptor:layout error:&failure];
     id<MTL4ArgumentTable> st=stencilValues ? [_device newArgumentTableWithDescriptor:layout error:nil] : nil;
-    if(!colorPipe || !points || !size || !values || !cmd || !allocator || !set || !t) return NO;
-    NSMutableArray *retained=[NSMutableArray arrayWithArray:@[ms,resolved,points,size,values,cmd,allocator,set,t,colorPipe]];
-    for(id<MTLAllocation> a in @[ms.parentTexture ?: ms,resolved.parentTexture ?: resolved,points,size,values])
+    if(!t) return g3GaiaBenchReject("sample-arguments",failure);
+    id<MTLTexture> msRoot=g3TextureRoot(ms),resolvedRoot=g3TextureRoot(resolved);
+    if(!msRoot || !resolvedRoot || msRoot==resolvedRoot) return g3GaiaBenchReject("sample-physical-residency",nil);
+    NSMutableArray *retained=[NSMutableArray arrayWithArray:@[ms,resolved,msRoot,resolvedRoot,points,size,values,cmd,allocator,set,t,colorPipe]];
+    for(id<MTLAllocation> a in @[msRoot,resolvedRoot,points,size,values])
         [set addAllocation:a];
     const BOOL readStencil=st && stencil && stencilPipe && stencilValues;
     if(readStencil) {
@@ -101,7 +159,7 @@ static BOOL g3GaiaBenchStencilChanged,g3GaiaBenchDone,g3GaiaBenchProduced;
     [cmd beginCommandBufferWithAllocator:allocator];
     [cmd useResidencySet:set];
     id<MTL4ComputeCommandEncoder> e=[cmd computeCommandEncoder];
-    if(!e) { [cmd endCommandBuffer]; return NO; }
+    if(!e) { [cmd endCommandBuffer]; return g3GaiaBenchReject("sample-encoder",nil); }
     orderedCompute(e);
     [t setAddress:points.gpuAddress atIndex:0];
     [t setAddress:values.gpuAddress atIndex:1];
@@ -119,7 +177,11 @@ static BOOL g3GaiaBenchStencilChanged,g3GaiaBenchDone,g3GaiaBenchProduced;
         [e dispatchThreads:MTLSizeMake(count,1,1) threadsPerThreadgroup:MTLSizeMake(count,1,1)];
     }
     [e endEncoding]; [cmd endCommandBuffer];
-    if(![self submit:cmd retaining:retained error:&failure]) return NO;
+    if(![self submit:cmd retaining:retained error:&failure])
+        return g3GaiaBenchReject("sample-gpu-feedback",failure);
+    if(!g3GaiaBenchFrameOpen(frame)) return g3GaiaBenchReject("frame-closed-after-command",nil);
+    fprintf(stderr,"gaia-shadow-point stage=sample-gpu-complete frame=%u producer=%u resolve=%u stencil_bound=%u\n",
+            frame,producer,resolveEvent,readStencil);
     const simd_float4 *p=values.contents;
     const simd_uint4 *z=readStencil ? stencilValues.contents : NULL;
     unsigned complete=0;

@@ -1467,6 +1467,10 @@ retryPipeline:
                 if(!g3ScoutSlotSeen[n] || g3ScoutSlotRows[n]>=8) continue;
                 ++g3ScoutSlotRows[n];
                 id<MTLTexture> view=n==0 ? g3ScoutSlot3View : g3ScoutSlot4View;
+#if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+                if(!view && g3GaiaBenchEnabled()) fprintf(stderr,
+                    "gaia-shadow-point status=unknown stage=weak-binding-view-gone frame=%u slot=%u\n",frame,n+3);
+#endif
                 id<MTLTexture> root=g3TextureRoot(view);
                 BOOL typedColor=view.pixelFormat==MTLPixelFormatBGRA8Unorm;
 #if TARGET_OS_OSX && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
@@ -1488,26 +1492,52 @@ retryPipeline:
 #if TARGET_OS_OSX && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
                 if(qualified==G3SlotOrderedCandidate && !g3GaiaBenchDone && g3GaiaBenchEnabled()) {
                     if(n==1) {
-                        g3GaiaBenchSlot4=view; g3GaiaBenchSlot4Producer=producer;
-                        g3GaiaBenchSlot4Stamp=source;
-                    } else if(g3GaiaBenchSlot4 && g3GaiaBenchSlot4Producer==producer &&
-                              g3_shadow_stamp_equal(g3GaiaBenchSlot4Stamp,source) &&
-                              g3_gaia_accounted_slots(g3GaiaBenchSlotTransfers(g3GaiaBenchSlot4,view))) {
-                        g3GaiaBenchDone=YES;
-                        if(![self finishGeometry:G3Readback error:error]) return g3DrawError(draw,__LINE__);
-                        G3TextureTargetStamp after={0};
-                        const BOOL stable=g3ScoutProducerEffect==producer &&
-                            [_replay shadowObservedStamp:&after address:g3ScoutNomination] &&
-                            g3_shadow_stamp_equal(source,g3ScoutStamp(after));
-                        if(stable && ![self drain:error]) return g3DrawError(draw,__LINE__);
-                        const BOOL completed=stable && g3ScoutProducerEffect==producer &&
-                            g3TextureRoot(G3_SURFACE_GET(g3ScoutNomination))==g3ScoutRoot &&
-                            [_replay shadowObservedStamp:&after address:g3ScoutNomination] &&
-                            g3_shadow_stamp_equal(source,g3ScoutStamp(after));
-                        g3GaiaBenchProduced=completed && [self gaiaBenchRead:g3GaiaBenchSlot4 resolved:view stencilOwner:g3GaiaBenchDepth
+                        g3GaiaBenchRememberSlot4(view,frame,producer,source);
+                    } else {
+                        // The table cache and scout only remember resource identities. Replay
+                        // may release the precise view at pass close/completion even if its
+                        // registered MSAA root survives. Keep these actual bindings alive.
+                        G3GaiaPinState pin=G3GaiaViewMissing;
+                        id<MTLTexture> __attribute__((objc_precise_lifetime)) pinnedMS=g3GaiaBenchPinSlot4(frame,producer,source,&pin);
+                        id<MTLTexture> __attribute__((objc_precise_lifetime)) pinnedResolve=view;
+                        id<MTLTexture> __attribute__((objc_precise_lifetime)) pinnedDepth=g3GaiaBenchDepth;
+                        if(!pinnedMS) fprintf(stderr,
+                            "gaia-shadow-point status=unknown stage=%s frame=%u producer=%u\n",
+                            pin==G3GaiaViewChanged ? "slot4-owner-mismatch" : "slot4-view-not-held",frame,producer);
+                        else if(g3_gaia_accounted_slots(g3GaiaBenchSlotTransfers(pinnedMS,pinnedResolve))) {
+                            g3GaiaBenchDone=YES;
+                            g3GaiaBenchForgetSlot4(frame);
+                            fprintf(stderr,"gaia-shadow-point stage=paired-bound frame=%u order=%u producer=%u resolve=%u pinned_views=2\n",
+                                    frame,order,producer,resolve);
+                            if(![self finishGeometry:G3Readback error:error]) {
+                                g3GaiaBenchReject("finish-consumer",error ? *error : nil);
+                                return g3DrawError(draw,__LINE__);
+                            }
+                            const BOOL beforeEffect=g3ScoutProducerEffect==producer;
+                            G3TextureTargetStamp before={0};
+                            const BOOL beforeKnown=[_replay shadowObservedStamp:&before address:g3ScoutNomination];
+                            const BOOL beforeStamp=beforeKnown && g3_shadow_stamp_equal(source,g3ScoutStamp(before));
+                            if(!beforeEffect || !beforeStamp) fprintf(stderr,
+                                "gaia-shadow-point status=unknown stage=before-drain producer_same=%u map_known=%u stamp_same=%u\n",
+                                beforeEffect,beforeKnown,beforeStamp);
+                            else if(![self drain:error]) {
+                                g3GaiaBenchReject("drain-consumer",error ? *error : nil);
+                                return g3DrawError(draw,__LINE__);
+                            } else {
+                                const BOOL afterEffect=g3ScoutProducerEffect==producer;
+                                const BOOL afterRoot=g3TextureRoot(G3_SURFACE_GET(g3ScoutNomination))==g3ScoutRoot &&
+                                    g3TextureRoot(pinnedMS)==g3ScoutRoot && g3TextureRoot(pinnedResolve)==g3ScoutResolved;
+                                G3TextureTargetStamp after={0};
+                                const BOOL afterKnown=[_replay shadowObservedStamp:&after address:g3ScoutNomination];
+                                const BOOL afterStamp=afterKnown && g3_shadow_stamp_equal(source,g3ScoutStamp(after));
+                                const BOOL frameOpen=g3GaiaBenchFrameOpen(frame);
+                                if(!afterEffect || !afterRoot || !afterStamp || !frameOpen) fprintf(stderr,
+                                    "gaia-shadow-point status=unknown stage=after-drain producer_same=%u root_same=%u map_known=%u stamp_same=%u frame_open=%u\n",
+                                    afterEffect,afterRoot,afterKnown,afterStamp,frameOpen);
+                                else g3GaiaBenchProduced=[self gaiaBenchRead:pinnedMS resolved:pinnedResolve stencilOwner:pinnedDepth
                                                     frame:frame producer:producer resolveEvent:resolve stamp:source];
-                        if(!g3GaiaBenchProduced)
-                            fprintf(stderr,"gaia-shadow-point status=unknown reason=unstable-or-unavailable\n");
+                            }
+                        }
                     }
                 }
 #endif

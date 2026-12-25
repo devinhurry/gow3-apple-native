@@ -48,6 +48,10 @@ int main(void) {
     atResolve.hi=0x3000; assert(!g3_shadow_stamp_equal(writer,atResolve));
     atResolve=writer; ++atResolve.write; assert(!g3_shadow_stamp_equal(writer,atResolve));
     atResolve=writer; atResolve.mapping=470; assert(!g3_shadow_stamp_equal(writer,atResolve));
+    assert(g3_gaia_reader_frame_open(6856,6855));
+    assert(!g3_gaia_reader_frame_open(6856,6856));
+    assert(!g3_gaia_reader_frame_open(6856,6857));
+    assert(!g3_gaia_reader_frame_open(0,0));
     const G3GaiaWorldPreview preview={7,8510};
     assert(g3_gaia_world_preview(preview,preview,6130,8520,true));
     assert(!g3_gaia_world_preview(preview,preview,6130,8520,false)); // Omega/unknown

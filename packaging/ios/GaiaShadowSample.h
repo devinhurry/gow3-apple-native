@@ -38,6 +38,10 @@ static inline bool g3_gaia_exact_store(G3GaiaExactStore s) {
 }
 
 
+static inline bool g3_gaia_reader_frame_open(unsigned frame,unsigned closed) {
+    return frame>0 && frame>closed;
+}
+
 typedef struct { unsigned id, frame; } G3GaiaWorldPreview;
 static inline bool g3_gaia_world_preview(G3GaiaWorldPreview requested,G3GaiaWorldPreview actual,
                                         unsigned loadedFrame,unsigned now,bool operatorWorld) {
