@@ -511,3 +511,33 @@ neither run reached it. The updated bench exposes a raw 1280×720 paired
 preview with separately logged receiver and output ordinals. A mismatch
 is not silently treated as the sampled frame. No production API is added
 and no new game run was performed for these offline changes.
+
+### v4 real world and the intervening typed Store
+
+The sole 720p original-input run used signed byte-identical internal
+executor 5e290e9d; real Metal ready in 1.859 s, stock LOAD read all
+278528 bytes, actual live Gaia preview 04 at 5864 was promoted, and
+the process ended normally at 7406 flips (153.262 s total). At 6377 the
+actual render encoder proved the registered BGRA8 sRGB base (81) and
+UNorm attachment (80) share the physical root and map generation 468.
+The known Stores at orders 1, 111, and 340 produced events 2/4/6.
+Order 372, pass 9, is another actual same-root Load/Store, but uses an
+sRGB attachment (81). Its map and submit are unchanged (468/19090);
+they cannot by themselves distinguish the new writer. The v4 bench
+properly discarded the old writer identity, then failed to admit the
+sRGB writer. The actual resolve and subsequent slot 4 and slot 3 bindings
+saw no accepted producer. No raw paired values or coverage were obtained.
+
+The updated bench tracks that ordered successor as a valid writer when
+the actual Store view and canonical physical backing agree even if its
+color transfer differs. That's an allocation/ordering proof, not a claim
+the pass touched a particular ground pixel or was erroneous. Capture
+requires two actual same-source bindings and a real intervening resolve
+with proven input/output format and channel identity. It compares the
+same shader-visible R component after the actual binding swizzles; the
+writer's sRGB encoding and the reader's format are recorded separately.
+Consistent sRGB reader views can yield reported sample values, but only
+an all-UNorm reader/resolve path is eligible for the linear mean check.
+Mixed format/swizzle, overwritten source, and incomplete point results
+are explicitly unverified. New native code was rebuilt offline, not
+signed or run.

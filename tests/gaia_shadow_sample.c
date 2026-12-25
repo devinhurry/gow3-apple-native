@@ -10,7 +10,7 @@ int main(void) {
     a.owner=true; a.store=false; assert(!g3_shadow_bench_receiver_arm(a));
     a.bench=false; assert(g3_shadow_bench_receiver_arm(a));
     a.base=false; assert(!g3_shadow_bench_receiver_arm(a));
-    G3GaiaExactStore e={.canonicalRoot=35,.registeredRoot=35,.writtenRoot=35,.attachedRoot=35,.typedAttachment=true,
+    G3GaiaExactStore e={.canonicalRoot=35,.registeredRoot=35,.writtenRoot=35,.attachedRoot=35,.typedAttachment=true,.attachmentTransfer=G3GaiaTransferUNorm,
         .lo=0x100,.hi=0x200,.generation=468,.order=289,.versionless=true,
         .encoderColorStore=true,.noAdaptiveToken=true};
     assert(g3_gaia_exact_store(e));
@@ -24,6 +24,22 @@ int main(void) {
     bad=e; bad.versionless=false; assert(!g3_gaia_exact_store(bad));
     bad=e; bad.noAdaptiveToken=false; assert(!g3_gaia_exact_store(bad));
     bad=e; bad.encoderColorStore=false; assert(!g3_gaia_exact_store(bad));
+    e.attachmentTransfer=G3GaiaTransferSRGB;
+    assert(g3_gaia_exact_store(e));
+    e.attachmentTransfer=G3GaiaTransferUnknown;
+    assert(!g3_gaia_exact_store(e));
+    G3GaiaTransferPair pair={.writer=G3GaiaTransferSRGB,.direct=G3GaiaTransferUNorm,
+        .resolveInput=G3GaiaTransferUNorm,.resolveOutput=G3GaiaTransferUNorm,.resolved=G3GaiaTransferUNorm,.sameShaderR=true,.identityResolveChannels=true};
+    assert(g3_gaia_linear_slots(pair));
+    pair.resolveInput=G3GaiaTransferSRGB; assert(!g3_gaia_linear_slots(pair));
+    pair.resolveInput=G3GaiaTransferUNorm; pair.resolved=G3GaiaTransferSRGB; assert(!g3_gaia_linear_slots(pair));
+    pair.resolved=G3GaiaTransferUNorm; pair.sameShaderR=false; assert(!g3_gaia_linear_slots(pair));
+    pair.sameShaderR=true; pair.identityResolveChannels=false;
+    assert(!g3_gaia_accounted_slots(pair));
+    pair.identityResolveChannels=true;
+    pair.direct=pair.resolveInput=pair.resolveOutput=pair.resolved=G3GaiaTransferSRGB;
+    assert(g3_gaia_accounted_slots(pair)); // actual shader-visible values only
+    assert(!g3_gaia_linear_slots(pair));
     const G3GaiaWorldPreview preview={7,8510};
     assert(g3_gaia_world_preview(preview,preview,6130,8520,true));
     assert(!g3_gaia_world_preview(preview,preview,6130,8520,false)); // Omega/unknown

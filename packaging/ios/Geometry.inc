@@ -550,8 +550,8 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
                 .registeredRoot=(uintptr_t)(__bridge void *)g3TextureRoot(G3_SURFACE_GET(batch->colorAddress)),
                 .writtenRoot=(uintptr_t)(__bridge void *)g3TextureRoot(batch.base),
                 .attachedRoot=(uintptr_t)(__bridge void *)g3TextureRoot(batch.targetView),
+                .attachmentTransfer=g3GaiaBenchTransfer(batch.targetView.pixelFormat),
                 .typedAttachment=batch.targetView.width==1280 && batch.targetView.height==720 &&
-                    batch.targetView.pixelFormat==MTLPixelFormatBGRA8Unorm &&
                     batch.targetView.textureType==MTLTextureType2DMultisample && batch.targetView.sampleCount==2,
                 .lo=stamp.lo,.hi=stamp.hi,.generation=stamp.map,.order=g3ScoutOrder,
                 .versionless=!stamp.content,
@@ -560,6 +560,7 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
             if(g3_gaia_exact_store(exact)) {
                 g3ScoutProducerEffect=g3ScoutEffectNext();
                 g3ScoutProducerStamp=g3ScoutStamp(stamp);
+                g3GaiaBenchProducerTransfer=exact.attachmentTransfer;
                 if(g3ScoutProducerEffect)
                     fprintf(stderr,"feet-effect id=%u kind=exact-color-producer frame=%u order=%u pass=%u "
                             "store=%u generation=%llu last_submit=%llu base_pf=%lu attachment_pf=%lu adaptive_token=not-applicable completeness=unknown\n",
@@ -1467,10 +1468,14 @@ retryPipeline:
                 ++g3ScoutSlotRows[n];
                 id<MTLTexture> view=n==0 ? g3ScoutSlot3View : g3ScoutSlot4View;
                 id<MTLTexture> root=g3TextureRoot(view);
+                BOOL typedColor=view.pixelFormat==MTLPixelFormatBGRA8Unorm;
+#if TARGET_OS_OSX && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+                if(g3GaiaBenchEnabled()) typedColor=g3GaiaBenchTransfer(view.pixelFormat)!=G3GaiaTransferUnknown;
+#endif
                 BOOL direct=root && root==g3ScoutRoot && view.textureType==MTLTextureType2DMultisample &&
-                    view.sampleCount==2 && view.pixelFormat==MTLPixelFormatBGRA8Unorm;
+                    view.sampleCount==2 && typedColor;
                 BOOL resolved=root && root==g3ScoutResolved && view.textureType==MTLTextureType2D &&
-                    view.sampleCount==1 && view.pixelFormat==MTLPixelFormatBGRA8Unorm;
+                    view.sampleCount==1 && typedColor;
                 G3TextureTargetStamp stamp={0};
                 const BOOL known=[_replay shadowObservedStamp:&stamp address:g3ScoutNomination];
                 const unsigned effect=g3ScoutEffectNext();
@@ -1486,7 +1491,8 @@ retryPipeline:
                         g3GaiaBenchSlot4=view; g3GaiaBenchSlot4Producer=producer;
                         g3GaiaBenchSlot4Stamp=source;
                     } else if(g3GaiaBenchSlot4 && g3GaiaBenchSlot4Producer==producer &&
-                              g3_shadow_stamp_equal(g3GaiaBenchSlot4Stamp,source)) {
+                              g3_shadow_stamp_equal(g3GaiaBenchSlot4Stamp,source) &&
+                              g3_gaia_accounted_slots(g3GaiaBenchSlotTransfers(g3GaiaBenchSlot4,view))) {
                         g3GaiaBenchDone=YES;
                         if(![self finishGeometry:G3Readback error:error]) return g3DrawError(draw,__LINE__);
                         G3TextureTargetStamp after={0};

@@ -46,6 +46,19 @@
             g3ScoutLineage.resolved=true;
             g3ScoutResolveFromEffect=g3ScoutProducerEffect;
             g3ScoutResolveFromStamp=g3ScoutProducerStamp;
+#if TARGET_OS_OSX && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+            if(g3GaiaBenchEnabled()) {
+                g3GaiaBenchResolveIn=g3GaiaBenchTransfer(view.pixelFormat);
+                g3GaiaBenchResolveOut=g3GaiaBenchTransfer(resolved.pixelFormat);
+                g3GaiaBenchResolveIdentity=view.swizzle.red==MTLTextureSwizzleRed && view.swizzle.blue==MTLTextureSwizzleBlue &&
+                    resolved.swizzle.red==MTLTextureSwizzleRed && resolved.swizzle.blue==MTLTextureSwizzleBlue;
+                fprintf(stderr,"gaia-bench-resolve producer=%u frame=%u order=%u input_pf=%lu output_pf=%lu same_source_root=%u identity_channels=%u\n",
+                        g3ScoutResolveFromEffect,g3ShadowScoutOutput(),g3ScoutOrder,
+                        (unsigned long)view.pixelFormat,(unsigned long)resolved.pixelFormat,g3TextureRoot(view)==g3ScoutRoot,
+                        g3GaiaBenchResolveIdentity);
+                if(g3TextureRoot(view)!=g3ScoutRoot) g3ScoutResolveFromEffect=0;
+            }
+#endif
             g3ScoutResolveEffect=g3ScoutEffectNext();
             if(g3ScoutResolveEffect)
                 fprintf(stderr,"feet-effect id=%u kind=resolve frame=%u order=%u load=%lu store=%lu "

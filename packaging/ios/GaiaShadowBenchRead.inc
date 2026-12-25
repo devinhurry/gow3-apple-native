@@ -27,6 +27,23 @@ static BOOL g3GaiaBenchArm(id<MTLDevice> device) {
 static __weak id<MTLTexture> g3GaiaBenchSlot4,g3GaiaBenchDepth;
 static G3ShadowStamp g3GaiaBenchSlot4Stamp;
 static unsigned g3GaiaBenchSlot4Producer,g3GaiaBenchDepthFrame;
+static G3GaiaTransfer g3GaiaBenchProducerTransfer,g3GaiaBenchResolveIn,g3GaiaBenchResolveOut;
+static BOOL g3GaiaBenchResolveIdentity;
+static G3GaiaTransfer g3GaiaBenchTransfer(MTLPixelFormat format) {
+    if(format==MTLPixelFormatBGRA8Unorm) return G3GaiaTransferUNorm;
+    if(format==MTLPixelFormatBGRA8Unorm_sRGB) return G3GaiaTransferSRGB;
+    return G3GaiaTransferUnknown;
+}
+static G3GaiaTransferPair g3GaiaBenchSlotTransfers(id<MTLTexture> direct,id<MTLTexture> resolved) {
+    const MTLTextureSwizzle r=direct.swizzle.red,s=resolved.swizzle.red;
+    return (G3GaiaTransferPair){
+        .writer=g3GaiaBenchProducerTransfer,.direct=g3GaiaBenchTransfer(direct.pixelFormat),
+        .resolveInput=g3GaiaBenchResolveIn,.resolveOutput=g3GaiaBenchResolveOut,
+        .resolved=g3GaiaBenchTransfer(resolved.pixelFormat),
+        .sameShaderR=(r==s) && (r==MTLTextureSwizzleRed || r==MTLTextureSwizzleBlue),
+        .identityResolveChannels=g3GaiaBenchResolveIdentity};
+}
+
 static unsigned g3GaiaBenchFront,g3GaiaBenchBack,g3GaiaBenchControl;
 static BOOL g3GaiaBenchStencilChanged,g3GaiaBenchDone,g3GaiaBenchProduced;
 
@@ -35,9 +52,10 @@ static BOOL g3GaiaBenchStencilChanged,g3GaiaBenchDone,g3GaiaBenchProduced;
                 stamp:(G3ShadowStamp)stamp {
     if(!ms || !resolved || ms.width!=1280 || ms.height!=720 || resolved.width!=1280 || resolved.height!=720 ||
        ms.textureType!=MTLTextureType2DMultisample || resolved.textureType!=MTLTextureType2D ||
-       ms.sampleCount!=2 || resolved.sampleCount!=1 || ms.pixelFormat!=MTLPixelFormatBGRA8Unorm ||
-       resolved.pixelFormat!=MTLPixelFormatBGRA8Unorm || !producer || !resolveEvent || !stamp.mapping)
+       ms.sampleCount!=2 || resolved.sampleCount!=1 || !producer || !resolveEvent || !stamp.mapping)
         return NO;
+    const G3GaiaTransferPair transfers=g3GaiaBenchSlotTransfers(ms,resolved);
+    if(!g3_gaia_accounted_slots(transfers)) return NO;
     const char *lib=getenv("G3_GAIA_SHADOW_SAMPLE_LIBRARY");
     if(!lib || lib[0]!='/') return NO;
     NSError *failure=nil;
@@ -104,14 +122,21 @@ static BOOL g3GaiaBenchStencilChanged,g3GaiaBenchDone,g3GaiaBenchProduced;
     if(![self submit:cmd retaining:retained error:&failure]) return NO;
     const simd_float4 *p=values.contents;
     const simd_uint4 *z=readStencil ? stencilValues.contents : NULL;
+    unsigned complete=0;
     for(unsigned i=0;i<count;++i)
-        if(p[i].w==1)
+        if(p[i].w==1) {
+            ++complete;
             fprintf(stderr,"gaia-shadow-point frame=%u x=%u y=%u map=%llu producer=%u resolve=%u "
                 "ms0=%.6f ms1=%.6f single=%.6f stencil_known=%u stencil0=%u stencil1=%u "
-                "front=%x back=%x control=%x stencil_phase=post-consumer roi_verified=0\n",
+                "front=%x back=%x control=%x stencil_phase=post-consumer writer_transfer=%u resolve_in=%u resolve_out=%u reader_transfer=%u shader_r_swizzle=%u linear_average_expected=%u roi_verified=0\n",
                 frame,xy[i].x,xy[i].y,(unsigned long long)stamp.mapping,producer,resolveEvent,
                 p[i].x,p[i].y,p[i].z,z && z[i].w==1,z ? z[i].x : 0,z ? z[i].y : 0,
-                g3GaiaBenchFront,g3GaiaBenchBack,g3GaiaBenchControl);
-    return YES;
+                g3GaiaBenchFront,g3GaiaBenchBack,g3GaiaBenchControl,
+                (unsigned)g3GaiaBenchProducerTransfer,(unsigned)g3GaiaBenchResolveIn,
+                (unsigned)g3GaiaBenchResolveOut,(unsigned)transfers.direct,(unsigned)ms.swizzle.red,
+                g3_gaia_linear_slots(transfers));
+        }
+    if(complete!=count) fprintf(stderr,"gaia-shadow-point status=unknown reason=incomplete count=%u expected=%u\n",complete,count);
+    return complete==count;
 }
 #endif
