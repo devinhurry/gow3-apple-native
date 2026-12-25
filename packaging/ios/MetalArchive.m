@@ -165,7 +165,7 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
     NSMutableDictionary<NSString *,G3ArchiveFile *> *_opened;
     NSArray<G3ArchiveFile *> *_snapshot;
     unsigned _sealed;
-    BOOL _timer, _flushQueued;
+    BOOL _timer, _flushQueued, _sealDeferred;
     BOOL _usable;
     _Atomic(uint64_t) _renderHits,_computeHits,_compiled,_saved,_renderMisses,_computeMisses;
 }
@@ -663,10 +663,18 @@ static size_t archiveSize(NSURL *url) {
     if (!_usable) return;
     [_lock lock];
     G3ArchiveEpoch *epoch=_current;
-    if (!epoch || !epoch->issued || _sealed>=EpochsPending) {
+    if (!epoch || !epoch->issued) {
         [_lock unlock];
         return;
     }
+    if (_sealed>=EpochsPending) {
+        // A timed/manual flush may target a partial epoch. Retry once a
+        // writer frees a slot, even if this epoch never receives more PSOs.
+        _sealDeferred=YES;
+        [_lock unlock];
+        return;
+    }
+    _sealDeferred=NO;
     _current=nil;
     ++_sealed;
     dispatch_group_enter(_writes);
@@ -675,12 +683,12 @@ static size_t archiveSize(NSURL *url) {
     [_lock lock]; _current=next; [_lock unlock];
     dispatch_group_notify(epoch->pending,_io,^{ @autoreleasepool {
         [self write:epoch];
-        [self->_lock lock]; --self->_sealed; [self->_lock unlock];
-        // If the next epoch filled while two were pending, free it now.
         [self->_lock lock];
-        BOOL full=self->_current && self->_current->issued==EpochEntries;
+        --self->_sealed;
+        BOOL pending=self->_sealDeferred ||
+            (self->_current && self->_current->issued==EpochEntries);
         [self->_lock unlock];
-        if (full) [self seal];
+        if (pending) [self seal];
         dispatch_group_leave(self->_writes);
     } });
 }
