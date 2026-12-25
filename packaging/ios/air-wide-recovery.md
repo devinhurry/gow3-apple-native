@@ -579,3 +579,19 @@ pixels, and actual objects/terrain must appear in newly visible left and
 right bands. Camera/animation discontinuities invalidate the comparison.
 Neither assertion is a substitute for observed stock render targets,
 ordered PM4, and a real eligible scene.
+
+The native 1280×960 Vert+ CPU observer completed in 1.048 seconds, with
+three independent guest slots, observed pitch 1280, and 4,915,200 bytes
+of mapped backing per slot; no GPU allocations, draws or flips. Its 37
+AOT objects used 32 source-identical sealed prior objects and five
+freshly compiled ones. No native 4:3 geometry has yet been rendered.
+
+The 1680×720 first stock PM4 observer completed in 17.416 seconds and
+admitted the three real Metal targets before the genuine non-indexed
+primitive 17 rectangle, three vertices, one instance, exact
+VS 2bde139b2d7fe5be and PS 2bde139bde4ef56e, generation 18. This
+observed 1792 pitch, tile count 1376256, format 0x28828 and attributes
+0x1ca, with no second color/depth attachment. There was no GPU draw,
+flip, EOP ACK or PNG. Actual worker stop reported the exact no-dispatch
+terminal; the original outer test receipt had an empty terminal, and
+offline replay recognizes the worker line only if it is unambiguous.

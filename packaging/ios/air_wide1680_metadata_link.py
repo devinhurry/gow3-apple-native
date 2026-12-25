@@ -8,6 +8,7 @@ import shlex
 import subprocess
 
 from air_wide_probe_link import sha
+from native import REPO
 
 FIXTURE_HOST="4aee6b3898abbb55bdb1acc70b170944c3158033af170f6abf19fe729f2e3695"
 OBS_HOST="7c49646c7cdfb9b96d0a0541eeacaad4bde74c0e385cb51a3ec795ebe49ba777"
@@ -16,7 +17,8 @@ REGISTER_HOST="4f58e60497ee1b52e91ad87bbd96d0f6e5ae706d0f5ca53ae2002aabcb72f534"
 def load(path):
     return json.loads((path/"link.json").read_text())
 
-def link(stock,registration,observer,out,typed_dual=False):
+def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False):
+    if first_stock_rect and not typed_dual:raise ValueError("first rect requires typed metadata")
     stock_seal=load(stock)
     reg=load(registration)
     obs=load(observer)
@@ -75,6 +77,9 @@ def link(stock,registration,observer,out,typed_dual=False):
     }
 }
 '''
+    if first_stock_rect:
+        source=source.replace('"read-only-first-stock-packet"','"exclusive-first-original-rect-no-ack"',1)
+        source=source.replace("d.drawGuest || d.flip","!d.drawGuest || d.flip",1)
     (out/"tests/ios_play.m").write_text(source)
 
     lines=(stock/"commands.txt").read_text().splitlines()
@@ -93,6 +98,48 @@ def link(stock,registration,observer,out,typed_dual=False):
         submit[-1]=str(out/"Submit.c.o")
         run(submit)
         scoped["Submit.c.o"]=out/"Submit.c.o"
+    if first_stock_rect:
+        original=REPO/"packaging/ios/Screen.m"
+        current=original.read_text()
+        target=out/"Screen.m"
+        screen=(stock/"packaging/ios/Screen.m").read_text()
+        feature="#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW"
+        def splice(start,end):
+            nonlocal screen
+            if screen.count(end)!=1 or current.count(start)!=1 or end not in current:
+                raise ValueError("changed stock renderer proof boundary")
+            i=current.index(start);j=current.index(end,i)
+            screen=screen.replace(end,current[i:j]+end,1)
+        splice(feature+"\n    BOOL _airWideStrictLoad","    BOOL _commonColorLoad;")
+        require_store="    pass.colorAttachments[0].storeAction = MTLStoreActionStore;\n"
+        encode="    id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];"
+        mark=feature+"\n    if (_airWideStrictLoad"
+        i,j=current.index(mark),current.index(encode,current.index(mark))
+        depth="        pass.depthAttachment.storeAction = pass.stencilAttachment.storeAction = MTLStoreActionStore;\n    }\n"
+        pattern=depth+require_store+encode
+        if screen.count(pattern)!=1:raise ValueError("ambiguous stock post load/store boundary")
+        screen=screen.replace(pattern,depth+require_store+current[i:j]+encode,1)
+        section=feature+"\nstatic uint32_t airWideSentinelWord"
+        end="#if G3_AIR_WIDE_FIRST_RECT\nstatic int airWideDrawOnly"
+        proof=current[current.index(section):current.index(end)]
+        adapter="#if TARGET_OS_OSX && G3_AIR_WIDE_1680_ADAPTER"
+        next_method="- (BOOL)airWide1680AllocationProof"
+        i,j=screen.index(adapter),screen.index(next_method,screen.index(adapter))
+        screen=screen[:i]+proof+current[current.index(adapter):current.index(next_method)]+screen[j:]
+        target.write_text(screen)
+        c=next(shlex.split(x) for x in lines if str(stock/"packaging/ios/Screen.m") in shlex.split(x))
+        c.insert(1,"-DG3_AIR_WIDE_1680_FIRST_DRAW=1")
+        c[-3:]=[str(target),"-o",str(out/"Screen.m.o")]
+        run(c)
+        scoped["Screen.m.o"]=out/"Screen.m.o"
+        for n in ("Bootstrap.c.o","Submit.c.o","runtime_memory.c.o"):
+            src=registration if n=="runtime_memory.c.o" else observer
+            cmds=[shlex.split(x) for x in (src/"commands.txt").read_text().splitlines()]
+            c=next(c for c in cmds if c[-1]==str(src/n))
+            c.insert(1,"-DG3_AIR_WIDE_1680_FIRST_DRAW=1")
+            c[-1]=str(out/n)
+            run(c)
+            scoped[n]=out/n
     count=0
     for i,arg in enumerate(old):
         p=Path(arg)
@@ -113,7 +160,7 @@ def link(stock,registration,observer,out,typed_dual=False):
     r=dict(host=sha(executable),stock=FIXTURE_HOST,metadata=OBS_HOST,registration=REGISTER_HOST,
            profile=1680,graphics=stock_seal["graphics"],boot=reg["boot"],patch=reg["patch"],
            aot=reg["aot"],runtime_override={k:sha(v) for k,v in scoped.items()},game_run=False,
-           actual_draw=False,actual_flip=False,actual_ack=False,typed_dual=typed_dual)
+           actual_draw=False,actual_flip=False,actual_ack=False,typed_dual=typed_dual,first_stock_rect=first_stock_rect)
     (out/"link.json").write_text(json.dumps(r,indent=2)+"\n")
     print(r["host"])
 
@@ -121,5 +168,6 @@ if __name__=="__main__":
     a=argparse.ArgumentParser(description=__doc__)
     for k in ("stock","registration","observer","out"):a.add_argument("--"+k,type=Path,required=True)
     a.add_argument("--typed-dual",action="store_true")
+    a.add_argument("--first-stock-rect",action="store_true")
     v=a.parse_args()
-    link(v.stock,v.registration,v.observer,v.out,v.typed_dual)
+    link(v.stock,v.registration,v.observer,v.out,v.typed_dual,v.first_stock_rect)

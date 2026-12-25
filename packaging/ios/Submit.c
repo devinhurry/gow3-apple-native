@@ -10,6 +10,12 @@
 #include "AirWide1680Metadata.h"
 #include "AirWideEopAudit.h"
 extern uint64_t g3AirWide1680Generation(void);
+#if G3_AIR_WIDE_1680_FIRST_DRAW
+#include "TileLayout.h"
+extern uint64_t runtime_memory_metal_generation(void);
+extern bool g3AirWideFragment(uintptr_t,void *);
+
+#endif
 #endif
 #if G3_AIR_WIDE_FIRST_RECT
 #include "AirWideRectangle.h"
@@ -24,6 +30,10 @@ extern uint64_t runtime_memory_metal_generation(void);
 #include <dispatch/dispatch.h>
 #include <stdatomic.h>
 #include "Bootstrap.h"
+#if G3_AIR_WIDE_1680_FIRST_DRAW
+extern bool g3AirWide1680SlotZero(const G3Draw *,uint64_t);
+extern bool g3AirWide1680DrawOnce(const G3Draw *,uint64_t);
+#endif
 #include "MobileEnv.h"
 #include "MobileLog.h"
 #include "RenderDiagnostic.h"
@@ -183,6 +193,25 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
                 "present=%u stock_encoding=%u stock_footprint=%zu lease=unverified\n",
                 t.width,t.height,t.pitch,t.format,t.has_source,t.known_encoding,footprint);
         }
+#if G3_AIR_WIDE_1680_FIRST_DRAW
+        unsigned rowBytes=0,tiledBytes=0;
+        const bool fixed=c[0x8f]==15 && !c[0xc] && !r->query && !(c[0x1e0]&0x40000000) && c[0]==3 &&
+            !c[0x31b] && !c[0x31f] && !c[0x321] && !c[0x325] && c[0x31e]==(1680u|(720u<<16));
+        if (!g3Air1680FirstRect(m,d.width,d.height,r->uconfig[0x242],vertices,r->instances,
+                 indices!=0,d.vs,d.ps,fixed) ||
+            !g3_tile_layout(10,1680,720,m.pitch,32,&rowBytes,&tiledBytes) ||
+            rowBytes!=7168 || tiledBytes!=5505024 || !g3AirWide1680SlotZero(&d,epoch))
+            return "Air 1680 exact stock rectangle descriptors/slot rejected";
+        const uint32_t *f=s+0x10;
+        const uintptr_t address=(uintptr_t)f[0]|((uintptr_t)(f[1]&0xfffu)<<32);
+        if ((f[1]>>16)!=16 || f[2]!=1 || !g3AirWideFragment(address,d.color) ||
+             runtime_memory_metal_generation()!=epoch)
+            return "Air 1680 exact live fragment binding rejected";
+        d.format=m.format;d.color_samples=1;
+        fprintf(stderr,"air-1680 stock-fragment bytes=16 verified_slot=0 generation=%llu\n",(unsigned long long)epoch);
+        if (!g3AirWide1680DrawOnce(&d,epoch)) return "Air 1680 exact stock Metal rectangle rejected";
+        return "Air 1680 exact first stock rectangle drained; no EOP or flip";
+#endif
     }
     return epoch ? "Air 1680 observed first stock draw; no dispatch" : "Air 1680 rejected draw without registration lease";
 #endif

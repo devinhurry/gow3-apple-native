@@ -28,3 +28,14 @@ static inline G3Air1680Source g3Air1680Source(const uint32_t s[static 0x15]) {
         .known_encoding=(t[1]>>20)==0x24a && t[3]==0xe4e10f2e,
     };
 }
+
+static inline bool g3Air1680FirstRect(G3Air1680Draw m,unsigned w,unsigned h,
+    unsigned primitive,unsigned vertices,unsigned instances,bool indexed,
+    uint64_t vs,uint64_t ps,bool stockFixedOnly) {
+    return stockFixedOnly && w==1680 && h==720 && !indexed && primitive==17 &&
+        vertices==3 && instances==1 && vs==UINT64_C(0x2bde139b2d7fe5be) &&
+        ps==UINT64_C(0x2bde139bde4ef56e) && m.pitch==1792 && m.tiles==1376256 &&
+        m.format==0x28828 && m.attrib==0x1ca && m.mask==15 && m.depth==0x772 &&
+        m.color && !m.color2 && !m.depth_read && !m.depth_write &&
+        !m.db_info && !m.db_pitch_rows && !m.stencil_info;
+}

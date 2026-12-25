@@ -60,6 +60,9 @@ static unsigned groups;
 static pthread_mutex_t air1680LeaseLock=PTHREAD_MUTEX_INITIALIZER;
 static uintptr_t air1680Slots[3];
 static bool air1680Live;
+#if G3_AIR_WIDE_1680_FIRST_DRAW
+static uint64_t air1680ClaimedEpoch;
+#endif
 #endif
 static atomic_uint_fast64_t draw_count;
 static dispatch_queue_t scanout;
@@ -225,6 +228,9 @@ static ABI int32_t close_output(int32_t handle) {
 #if G3_AIR_WIDE_1680_METADATA
     pthread_mutex_lock(&air1680LeaseLock);
     air1680Live=false;
+#if G3_AIR_WIDE_1680_FIRST_DRAW
+    air1680ClaimedEpoch=0;
+#endif
     pthread_mutex_unlock(&air1680LeaseLock);
 #endif
     display.resize(display.context,0,0);
@@ -334,9 +340,34 @@ uint64_t g3AirWide1680Generation(void) {
     const bool checked=air1680Live && epoch && !(epoch&1) && g3AirWideInspect(air1680Slots,5505024) &&
         runtime_memory_metal_generation()==epoch;
     air1680Live=false;
+#if G3_AIR_WIDE_1680_FIRST_DRAW
+    air1680ClaimedEpoch=checked ? epoch : 0;
+#endif
     pthread_mutex_unlock(&air1680LeaseLock);
     return checked ? epoch : 0;
 }
+#if G3_AIR_WIDE_1680_FIRST_DRAW
+bool g3AirWide1680SlotZero(const G3Draw *d,uint64_t epoch) {
+    pthread_mutex_lock(&air1680LeaseLock);
+    const bool exact=epoch && air1680ClaimedEpoch==epoch && d && d->address==air1680Slots[0] &&
+        runtime_memory_metal_generation()==epoch && g3AirWideInspect(air1680Slots,5505024) &&
+        runtime_memory_metal_generation()==epoch;
+    pthread_mutex_unlock(&air1680LeaseLock);
+    return exact;
+}
+bool g3AirWide1680DrawOnce(const G3Draw *d,uint64_t epoch) {
+    pthread_mutex_lock(&air1680LeaseLock);
+    const bool exact=epoch && air1680ClaimedEpoch==epoch && d && d->address==air1680Slots[0] &&
+        runtime_memory_metal_generation()==epoch && g3AirWideInspect(air1680Slots,5505024) &&
+        runtime_memory_metal_generation()==epoch && display.drawGuest;
+    air1680ClaimedEpoch=0;
+    const bool done=exact && display.drawGuest(display.context,0,d) &&
+        runtime_memory_metal_generation()==epoch;
+    if (done) atomic_fetch_add(&draw_count,1);
+    pthread_mutex_unlock(&air1680LeaseLock);
+    return done;
+}
+#endif
 #endif
 
 #if G3_AIR_WIDE_FIRST_RECT
@@ -676,13 +707,17 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
 #if G3_AIR_WIDE_REGISTRATION
 #if G3_AIR_WIDE_1680_METADATA
     const char *metadata=getenv("G3_AIR_WIDE_1680_METADATA");
+#if G3_AIR_WIDE_1680_FIRST_DRAW
+    if(!metadata || strcmp(metadata,"exclusive-first-original-rect-no-ack")) {
+#else
     if(!metadata || strcmp(metadata,"read-only-first-stock-packet")) {
+#endif
         snprintf(result->error,sizeof(result->error),"Air 1680 metadata requires explicit isolated opt-in");
         return -1;
     }
 #endif
     if(screen.width!=G3_AIR_WIDE_WIDTH || screen.height!=G3_AIR_WIDE_HEIGHT || screen.preview ||
-#if G3_AIR_WIDE_FIRST_RECT
+#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW
        !screen.drawGuest || !screen.context ||
 #else
        screen.drawGuest ||
