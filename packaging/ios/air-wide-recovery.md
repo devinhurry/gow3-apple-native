@@ -666,3 +666,15 @@ justify a layout change; 1792 display pitch does not establish native dual
 or depth pitch. Thus the stock through-LOAD pilot can progress in one
 bounded attempt or produce the real earliest rejection without relaxing
 render, interop, or GPU event semantics.
+
+The separately linked 4:3 genuine EOP candidate
+`fdf07702757a41c07eaa399082a10e1c2d57ea803186f4166d7ac773ae49e024`
+was not entered in this turn. Its strict codesign process was still in
+uninterruptible wait after 5:03; the launch shell was withdrawn and the
+verification process orphaned without force-killing it. No GPU process or
+run directory existed. This does not qualify genuine 4:3 EOP delivery.
+
+The ARM64 CPU test `air_native_world_profile.c` independently validates
+6912/5120-byte aligned Metal readback rows for the two actual active extents,
+and rejects absent, incorrect and cross-profile size/pitch contracts.
+These rows differ from guest tiling and are not screenshot evidence.
