@@ -1556,8 +1556,13 @@ retryPipeline:
                                 if(!afterEffect || !afterRoot || !afterStamp || !frameOpen) fprintf(stderr,
                                     "gaia-shadow-point status=unknown stage=after-drain producer_same=%u root_same=%u map_known=%u stamp_same=%u frame_open=%u\n",
                                     afterEffect,afterRoot,afterKnown,afterStamp,frameOpen);
-                                else g3GaiaBenchProduced=[self gaiaBenchRead:pinnedMS resolved:pinnedResolve stencilOwner:pinnedDepth
-                                                    frame:frame producer:producer resolveEvent:resolve stamp:source];
+                                else {
+                                    g3GaiaBenchProduced=[self gaiaBenchRead:pinnedMS resolved:pinnedResolve stencilOwner:pinnedDepth
+                                                                         frame:frame producer:producer resolveEvent:resolve stamp:source];
+                                    if(g3GaiaBenchProduced)
+                                        g3GaiaBenchNoteGroundConsumer(frame,order,producer,resolve,draw->vs,draw->ps,slot,mask,target,
+                                            color && slot<16 && target && g3TextureRoot(target)==g3TextureRoot(_targets[slot]));
+                                }
                             }
                         }
                     }
@@ -1646,8 +1651,13 @@ retryPipeline:
         if (_commonColorLoad) atomic_fetch_or(&_initializedVideoColor,1u<<slot);
         _texturedSlots|=1u<<slot;
 #if G3_TRACK_GUEST_EOP
-        if (g3EopTraceEnabled) g3MarkObservedSlot(slot,g3WorkerIngressJob(),&_renderedSlots);
-        else
+        if (g3EopTraceEnabled) {
+            g3MarkObservedSlot(slot,g3WorkerIngressJob(),&_renderedSlots);
+#if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+            if(g3GaiaGroundMarkFrame && g3GaiaGroundMarkFrame==g3ShadowScoutOutput() && g3GaiaGroundMarkOrder==g3ScoutOrder)
+                g3GaiaBenchNoteGroundWriter(g3GaiaGroundMarkFrame,g3GaiaGroundMarkOrder,g3CaptureObserved(g3WorkerIngressJob()));
+#endif
+        } else
 #endif
         _renderedSlots|=1u<<slot;
     }

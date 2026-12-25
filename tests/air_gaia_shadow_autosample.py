@@ -58,8 +58,10 @@ static unsigned airGaiaPayloadFirstOutput;
 static _Atomic bool gaiaShadowObserve;''')
     s=replace_once(s,'    ++frames;\n    airGaiaObserveFrame(image,rendered);',
         '''    extern void g3GaiaBenchOutputBoundary(unsigned);
+    extern void g3GaiaBenchGroundOutputObserved(unsigned);
     g3GaiaBenchOutputBoundary(frames);
     ++frames;
+    g3GaiaBenchGroundOutputObserved(frames);
     airGaiaObserveFrame(image,rendered);''')
     s=replace_once(s,'    return frame && atomic_load(&gaiaShadowObserve) && !atomic_load(&shadowScoutCenter);',
         '''    return frame && frame<=atomic_load(&airGaiaWorldUntil) &&

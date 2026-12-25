@@ -16,6 +16,10 @@ typedef struct {
 #include "MetalDisplayLink30.h"
 #include "DualColorLayout.h"
 #include "EopReceipt.h"
+#if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+#include "GaiaGroundLineage.h"
+static void g3GaiaBenchGroundScanout(G3GaiaGroundOutput output);
+#endif
 #include "FirstBattleReplay.h"
 #include "BattleD2Variant.h"
 #include "PerfPhases.h"
@@ -1010,6 +1014,17 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 #endif
     }
 #if TARGET_OS_OSX
+#if G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+    G3GaiaGroundOutput ground={.didRender=rendered,.native720=target.width==1280 && target.height==720 &&
+        output.width==1280 && output.height==720};
+#if G3_TRACK_GUEST_EOP
+    if(_readingEop && source==_readingEop->image) {
+        ground.actualSnapshot=YES;
+        ground.displayed=_readingEop->writer;
+    }
+#endif
+    g3GaiaBenchGroundScanout(ground);
+#endif
     extern void g3_host_frame(id<MTLTexture>,int);
     g3_host_frame(output,rendered);
 #elif defined(G3_IOS_FIRST_BATTLE)

@@ -3,6 +3,7 @@
 #include <simd/simd.h>
 #include <os/lock.h>
 #include "GaiaShadowSample.h"
+#include "GaiaGroundLineage.h"
 
 static BOOL g3GaiaBenchEnabled(void) {
     const char *mode=getenv("G3_GAIA_SHADOW_SAMPLE_BENCH");
@@ -91,6 +92,62 @@ static G3GaiaTransferPair g3GaiaBenchSlotTransfers(id<MTLTexture> direct,id<MTLT
 static unsigned g3GaiaBenchFront,g3GaiaBenchBack,g3GaiaBenchControl;
 static BOOL g3GaiaBenchStencilChanged,g3GaiaBenchDone,g3GaiaBenchProduced;
 
+static os_unfair_lock g3GaiaGroundLock=OS_UNFAIR_LOCK_INIT;
+static G3GaiaGroundDraw g3GaiaGroundDraw;
+#if G3_TRACK_GUEST_EOP
+// The GNM encoder alone writes/reads these gates; scanout reads only the guarded receipt.
+static unsigned g3GaiaGroundMarkFrame,g3GaiaGroundMarkOrder;
+#endif
+static void g3GaiaBenchNoteGroundConsumer(unsigned frame,unsigned order,unsigned producer,unsigned resolve,
+                                          uint64_t vs,uint64_t ps,unsigned slot,unsigned mask,id<MTLTexture> target,BOOL direct) {
+    os_unfair_lock_lock(&g3GaiaGroundLock);
+    g3GaiaGroundDraw=(G3GaiaGroundDraw){.frame=frame,.drawOrder=order,.producer=producer,.resolve=resolve,.directVideo=direct};
+#if G3_TRACK_GUEST_EOP
+    g3GaiaGroundMarkFrame=direct ? frame : 0; g3GaiaGroundMarkOrder=direct ? order : 0;
+#endif
+    os_unfair_lock_unlock(&g3GaiaGroundLock);
+    fprintf(stderr,"gaia-bench-consumer-target frame=%u order=%u producer=%u resolve=%u vs=%016llx ps=%016llx "
+            "slot=%u direct_video=%u mask=%x width=%lu height=%lu format=%lu roi_verified=0\n",
+            frame,order,producer,resolve,(unsigned long long)vs,(unsigned long long)ps,slot,direct,mask,
+            (unsigned long)target.width,(unsigned long)target.height,(unsigned long)target.pixelFormat);
+}
+#if G3_TRACK_GUEST_EOP
+static void g3GaiaBenchNoteGroundWriter(unsigned frame,unsigned order,G3ObservedWriter writer) {
+    g3GaiaGroundMarkFrame=g3GaiaGroundMarkOrder=0;
+    os_unfair_lock_lock(&g3GaiaGroundLock);
+    if(g3GaiaGroundDraw.frame==frame && g3GaiaGroundDraw.drawOrder==order && g3GaiaGroundDraw.directVideo)
+        g3GaiaGroundDraw.consumerTarget=writer;
+    os_unfair_lock_unlock(&g3GaiaGroundLock);
+}
+#endif
+static void g3GaiaBenchGroundChanged(void) {
+    os_unfair_lock_lock(&g3GaiaGroundLock);
+    if(g3GaiaGroundDraw.frame) g3GaiaGroundDraw.changedBeforeOutput=true;
+    os_unfair_lock_unlock(&g3GaiaGroundLock);
+}
+// scanout calls the host observer synchronously on this exact thread after
+// the copy completes; do not match this receipt to another callback by number.
+static _Thread_local G3GaiaGroundDraw g3GaiaGroundOutputDraw;
+static _Thread_local G3GaiaGroundOutput g3GaiaGroundOutputWriter;
+static void g3GaiaBenchGroundScanout(G3GaiaGroundOutput output) {
+    if(!g3GaiaBenchEnabled()) return;
+    os_unfair_lock_lock(&g3GaiaGroundLock);
+    g3GaiaGroundOutputDraw=g3GaiaGroundDraw;
+    g3GaiaGroundDraw=(G3GaiaGroundDraw){0};
+    os_unfair_lock_unlock(&g3GaiaGroundLock);
+    g3GaiaGroundOutputWriter=output;
+}
+void g3GaiaBenchGroundOutputObserved(unsigned absoluteOutput) {
+    const G3GaiaGroundDraw d=g3GaiaGroundOutputDraw;
+    const G3GaiaGroundOutput output=g3GaiaGroundOutputWriter;
+    g3GaiaGroundOutputDraw=(G3GaiaGroundDraw){0};
+    g3GaiaGroundOutputWriter=(G3GaiaGroundOutput){0};
+    if(d.frame) fprintf(stderr,"gaia-bench-ground-lineage sample_frame=%u sample_order=%u output_frame=%u status=%u actual_snapshot=%u "
+                        "slot=%u job=%llu storage=%llu write=%llu snapshot=%llu roi_verified=0\n",
+        d.frame,d.drawOrder,absoluteOutput,(unsigned)g3_gaia_ground_join(d,output),output.actualSnapshot,output.displayed.slot,
+        (unsigned long long)output.displayed.job,(unsigned long long)output.displayed.storage,
+        (unsigned long long)output.displayed.write,(unsigned long long)output.displayed.snapshot);
+}
 static BOOL g3GaiaBenchReject(const char *stage,NSError *failure) {
     fprintf(stderr,"gaia-shadow-point status=unknown stage=%s domain=%s code=%ld\n",
             stage,failure ? (failure.domain.UTF8String ?: "-") : "-",(long)failure.code);
@@ -151,6 +208,13 @@ static BOOL g3GaiaBenchReject(const char *stage,NSError *failure) {
     for(id<MTLAllocation> a in @[msRoot,resolvedRoot,points,size,values])
         [set addAllocation:a];
     const BOOL readStencil=st && stencil && stencilPipe && stencilValues;
+    const G3GaiaStencilFace front=g3_gaia_stencil_face(g3GaiaBenchControl,g3GaiaBenchFront,g3GaiaBenchBack,false);
+    const G3GaiaStencilFace back=g3_gaia_stencil_face(g3GaiaBenchControl,g3GaiaBenchFront,g3GaiaBenchBack,true);
+    fprintf(stderr,"gaia-bench-stencil frame=%u depth_frame=%u enabled=%u front_compare=%u front_ref=%u front_read=%u "
+            "front_write=%u back_compare=%u back_ref=%u back_read=%u back_write=%u possible_depth_root_write=%u "
+            "typed_plane=%u stencil_bound=%u coverage=unknown\n",frame,g3GaiaBenchDepthFrame,front.enabled,
+            front.compare,front.reference,front.readMask,front.writeMask,back.compare,back.reference,back.readMask,
+            back.writeMask,g3GaiaBenchStencilChanged,stencil!=nil,readStencil);
     if(readStencil) {
         [set addAllocation:depth]; [set addAllocation:stencilValues];
         [retained addObjectsFromArray:@[depth,stencil,stencilValues,st,stencilPipe]];

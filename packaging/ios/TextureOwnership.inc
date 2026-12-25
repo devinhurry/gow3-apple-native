@@ -56,8 +56,10 @@
     if (!texture || !address) return;
 #if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
     if(g3GaiaBenchEnabled() && g3ScoutNomination &&
-       (address==g3ScoutNomination || g3TextureRoot(texture)==g3ScoutRoot))
+       (address==g3ScoutNomination || g3TextureRoot(texture)==g3ScoutRoot)) {
         g3ScoutProducerEffect=0;
+        if(g3GaiaBenchProduced) g3GaiaBenchGroundChanged();
+    }
     if(g3GaiaBenchDepth && g3TextureRoot(texture)==g3TextureRoot(g3GaiaBenchDepth))
         g3GaiaBenchStencilChanged=YES;
 #endif

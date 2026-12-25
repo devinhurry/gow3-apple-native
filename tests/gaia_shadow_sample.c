@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../packaging/ios/GaiaShadowSample.h"
+#include "../packaging/ios/GaiaGroundLineage.h"
 #include "../packaging/ios/ShadowScoutLineage.h"
 #include <assert.h>
 
@@ -67,6 +68,33 @@ int main(void) {
     assert(!g3_gaia_world_preview((G3GaiaWorldPreview){6,7977},preview,6130,8520,true));
     assert(!g3_gaia_world_preview(preview,preview,8600,8601,true));
     assert(!g3_gaia_world_preview(preview,preview,6130,9231,true));
+    G3GaiaGroundDraw observed={.frame=7104,.drawOrder=381,.producer=8,.resolve=16,.directVideo=true,
+        .consumerTarget={.job=20,.storage=4,.write=8,.slot=1}};
+    G3GaiaGroundOutput shown={.didRender=true,.actualSnapshot=true,.native720=true,
+        .displayed={.job=20,.storage=4,.write=8,.slot=1,.snapshot=38}};
+    assert(g3_gaia_ground_join(observed,shown)==G3GaiaGroundDisplayCandidate);
+    observed.directVideo=false;
+    assert(g3_gaia_ground_join(observed,shown)==G3GaiaGroundIntermediate);
+    observed.directVideo=true; observed.changedBeforeOutput=true;
+    assert(g3_gaia_ground_join(observed,shown)==G3GaiaGroundSuperseded);
+    observed.changedBeforeOutput=false; shown.actualSnapshot=false;
+    assert(g3_gaia_ground_join(observed,shown)==G3GaiaGroundNoSnapshot);
+    shown.actualSnapshot=true; shown.native720=false;
+    assert(g3_gaia_ground_join(observed,shown)==G3GaiaGroundNoSnapshot);
+    shown.native720=true; ++shown.displayed.write;
+    assert(g3_gaia_ground_join(observed,shown)==G3GaiaGroundWrongWriter);
+    shown.displayed.write=8; ++shown.displayed.storage;
+    assert(g3_gaia_ground_join(observed,shown)==G3GaiaGroundWrongWriter);
+    shown.displayed.storage=4; shown.displayed.slot=0;
+    assert(g3_gaia_ground_join(observed,shown)==G3GaiaGroundWrongWriter);
+    shown.displayed.slot=1; observed.consumerTarget.snapshot=38;
+    assert(g3_gaia_ground_join(observed,shown)==G3GaiaGroundWrongWriter);
+    const G3GaiaStencilFace front=g3_gaia_stencil_face(0x4004b9,0x1005f5f,0x1005f5f,false);
+    const G3GaiaStencilFace back=g3_gaia_stencil_face(0x4004b9,0x1005f5f,0x1005f5f,true);
+    assert(front.enabled && back.enabled && front.compare==4 && back.compare==4);
+    assert(front.reference==0x5f && front.readMask==0x5f && front.writeMask==0);
+    assert(!g3_gaia_stencil_face(0,0,0,false).enabled);
+    assert(g3_gaia_stencil_face(0x400439,0x1005f5f,0xff,true).reference==0x5f);
     const G3GaiaShadowSample p={.x=539,.y=568,.width=1280,.height=720,.frame=6384,.observedFrame=6384,
         .slot4Producer=3,.slot3Producer=3,.slot3Resolve=5,.generation=468,.resolvedGeneration=468,
         .sourceSamples=2,.resolveSamples=1,.stencilKnown=true,.stencilRefKnown=true,

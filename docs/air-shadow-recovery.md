@@ -658,3 +658,39 @@ frame would also be wrong. A 1024×768 fit capture exists (16:9 input
 with bars; not native 4:3), and 7105 actual flips ended cleanly with
 129.968 s elapsed. No repeat was launched. v7 verifies the benchmark's
 post-drain queue handling; it does not establish the game-shadow cause.
+
+### Causal scanout gate for any future GroundROI
+
+The opt-in bench now records the real reader draw's VS/PS, color mask
+and actual destination slot/texture format. Slot 16 (or any render to
+an intermediate rather than the registered VideoOut root) remains
+unproven; a sampled mask binding alone says nothing about the final
+color. The v7 receipt did not log this reader destination or an EOP
+snapshot ticket, so no data survives today that can establish its
+GroundROI; retain the v7 image as scene evidence only.
+
+If a future reader really draws directly to a registered slot, the
+bench can observe its existing job, storage and write ordinal. An
+immutable, actually consumed guest EOP snapshot must match all those
+fields and the exact slot; no observed mask-root writes may supersede
+it and the actual native output must complete. The receipt is handed
+to that same synchronous output callback. It logs the actual published
+output number, not a presumed sample-frame-plus-one. If the optional
+EOP mechanism isn't built or active, the display link is unknown.
+This mechanism performs no new pixel readback and does not enable EOP
+snapshots or alter display mode. Even a direct matched result is only
+a picture candidate, not proof of foot coverage. A future proposed
+small contact patch and nearby control must be selected on that exact
+raw image after verifying clearly visible feet and floor; no earlier
+pixel coordinates are transferable, and an occluded picture is rejected.
+
+The v7 receiver configuration decodes to paired stencil compare 4
+(Metal Greater), ref and read mask both 0x5f, write mask zero, but its
+actual stencil plane was not bound and no per-sample reference test
+was measured. New bench rows record actual front/back comparison and
+masks, possible depth-root writer, eligible typed plane and whether
+it is bound, without claiming the stencil output or geometry coverage.
+Ordinary and EOP-enabled ARM64 observer variants compiled offline;
+fixtures reject intermediate outputs, adjacent unbound scanout,
+rebound/replaced writers, other slots, later writes and missing
+snapshot/geometry evidence. No new game run or production change.
