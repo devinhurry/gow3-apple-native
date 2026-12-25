@@ -1,0 +1,54 @@
+"""Build an isolated macOS bundle around the byte-identical test host; do not launch."""
+import argparse
+import json
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+
+from air_wide_probe_link import sha
+
+ID="org.gow3pc.air.gaia-isolated-test"
+TITLE="God of War III — Isolated Gaia Test"
+HOST="774f3faefdd984d61a7d2b0903eea4932062e19fcc4b038c1034048ea28d1050"
+
+def verify(bundle, executable_digest):
+    info=bundle/"Contents/Info.plist"
+    p=plistlib.loads(info.read_bytes())
+    exe=bundle/"Contents/MacOS/capture43"
+    if p.get("CFBundleIdentifier")!=ID or p.get("CFBundleExecutable")!="capture43" or sha(exe)!=executable_digest:
+        raise ValueError("not the exact isolated app")
+    return exe
+
+def stage(link,bundle):
+    binary=link/"capture43"
+    seal=json.loads((link/"link.json").read_text())
+    if not seal["checkpoint_reader"] or not seal["no_audio_device"] or sha(binary)!=HOST or seal["host"]!=HOST:
+        raise ValueError("not the sealed input")
+    if bundle.suffix!=".app" or bundle.exists() or bundle.is_symlink() or not str(bundle.parent.resolve()).startswith("/Volumes/Example/"):
+        raise ValueError("require a fresh external bundle")
+    bundle.mkdir(mode=0o700)
+    m=bundle/"Contents/MacOS"
+    m.mkdir(parents=True)
+    plist=dict(CFBundleIdentifier=ID,CFBundleName=TITLE,CFBundleDisplayName=TITLE,
+        CFBundleExecutable="capture43",CFBundleInfoDictionaryVersion="6.0",CFBundlePackageType="APPL",
+        CFBundleVersion="1",CFBundleShortVersionString="1.0",LSMinimumSystemVersion="26.0",
+        NSHighResolutionCapable=True)
+    (bundle/"Contents/Info.plist").write_bytes(plistlib.dumps(plist))
+    shutil.copy2(binary,m/"capture43")
+    exe=verify(bundle,HOST)
+    subprocess.run(["/usr/bin/plutil","-lint",bundle/"Contents/Info.plist"],check=True)
+    subprocess.run(["/usr/bin/codesign","--force","--sign","-","--identifier",ID,bundle],check=True)
+    subprocess.run(["/usr/bin/codesign","--verify","--strict",bundle],check=True)
+    signed_sha=sha(exe)
+    verify(bundle,signed_sha)
+    if sha(binary)!=HOST:raise ValueError("source executable changed")
+    r=dict(bundle_id=ID,source_sha256=HOST,exe_sha256=signed_sha,exe=str(exe),
+           plist_sha256=sha(bundle/"Contents/Info.plist"),live_target_verified=False,game_run=False)
+    (bundle.parent/"gaia-app-signing-receipt.json").write_text(json.dumps(r,indent=2)+"\n")
+    return r
+
+if __name__=="__main__":
+    a=argparse.ArgumentParser(description=__doc__)
+    a.add_argument("--link",required=True,type=Path);a.add_argument("--app",required=True,type=Path)
+    v=a.parse_args(); print(json.dumps(stage(v.link,v.app)))

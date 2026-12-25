@@ -14,6 +14,7 @@ from air_gaia_checkpoint import SOURCE, stage
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for n in ("link","bundle","rom","graphics","out"):p.add_argument("--"+n,type=Path,required=True)
+    p.add_argument("--signed-app",type=Path)
     p.add_argument("--authorize-isolated-visible-gaia",action="store_true")
     a=p.parse_args()
     if not a.authorize_isolated_visible_gaia:raise ValueError("explicit visible confirmation required")
@@ -21,6 +22,16 @@ def main():
     seal=json.loads((a.link/"link.json").read_text())
     if not seal.get("checkpoint_reader") or not seal["no_audio_device"] or seal["game_run"] or sha(binary)!=seal["host"]:
         raise ValueError("unqualified isolated window")
+    if a.signed_app:
+        from air_gaia_app import HOST,ID,verify
+        app=a.signed_app.resolve()
+        signed=json.loads((app.parent/"gaia-app-signing-receipt.json").read_text())
+        if signed["bundle_id"]!=ID or signed["source_sha256"]!=HOST or seal["host"]!=HOST or signed["game_run"]:
+            raise ValueError("invalid standard signing receipt")
+        binary=verify(app,signed["exe_sha256"])
+        if str(binary)!=signed["exe"] or sha(app/"Contents/Info.plist")!=signed["plist_sha256"]:
+            raise ValueError("signed app path or bundle metadata changed")
+        subprocess.run(["/usr/bin/codesign","--verify","--strict",app],check=True)
     pair=a.bundle/"Pair.plist"
     if sha(a.graphics)!=GRAPHICS or sha(pair)!=PAIR or shutil.disk_usage("/").free<20*2**30:
         raise ValueError("unqualified original assets or insufficient system disk headroom")

@@ -450,3 +450,24 @@ Before normal scene playback, the next bounded witness must independently
 capture exact 1680 draw/resolve/depth packets and registry provenance, then
 validate the stock release at a genuine completed producer and first real
 nonblank output. No callback, default, or gameplay admission changed here.
+
+The authorized one-off bare-process visible Gaia test reached the window and
+real VideoOut. Its last retained logs show opening credits and early F8
+requests rejected before any full AUTOSAVE read; no PNG. The Air execution
+transport disconnected before a terminal receipt was recorded. A later
+process check found no matching test process; this does not prove exactly
+when or why it exited. The bare host was not exposed to the app-targeted
+Mac controls. No global or other-app input was sent.
+
+An independent external macOS app was then staged offline for possible
+future exact bundle targeting. The unsigned-wrapper attempt failed strict
+verification without valid bundle resources; it was not launched or used
+as a workaround. A separate copy was signed with standard local ad-hoc
+signing, without entitlement, quarantine, privacy or Gatekeeper changes,
+and passed `codesign --verify --strict`. Bundle ID
+`org.gow3pc.air.gaia-isolated-test`, signed executable SHA-256
+`ee0a65248dad8337b56e169655c933680f43d50f29e8685f408985419679e1a8`.
+Original raw `774f3fae…` is unchanged. Signed copy has not been opened;
+live app targeting and input permissions still require verification in
+a separately approved session. Neither game assets nor save copies
+are included in the app wrapper or Git.
