@@ -92,7 +92,7 @@ def link(donor, source, deps, graphics, out):
     symbols=subprocess.check_output(["xcrun","nm","-u",binary],env=env,text=True)
     if any(x in symbols for x in ("_AudioQueue","_AudioDevice","_AudioUnit","_AudioOutput","_AVAudioEngine")):
         raise ValueError("unapproved audio device dependency")
-    (out/"link.json").write_text(json.dumps(dict(host=sha(binary),graphics=stock,objects=checks,no_audio_device=True,decoder_only_audio_converter="_AudioConverter" in symbols,game_run=False),indent=2)+"\n")
+    (out/"link.json").write_text(json.dumps(dict(host=sha(binary),graphics=stock,objects=checks,no_audio_device=True,decoder_only_audio_converter="_AudioConverter" in symbols,engine_scene_opt_in=True,game_run=False),indent=2)+"\n")
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)

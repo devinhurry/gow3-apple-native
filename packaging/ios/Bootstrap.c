@@ -11,7 +11,7 @@
 #if !TARGET_OS_OSX || G3_PAIRED_INTERNAL || defined(G3_IOS_FIRST_BATTLE)
 #error Registration is exclusive to the Air host diagnostic
 #endif
-#if G3_AIR_WIDE_WIDTH!=1440 && G3_AIR_WIDE_WIDTH!=1560
+#if G3_AIR_WIDE_WIDTH!=1440 && G3_AIR_WIDE_WIDTH!=1560 && G3_AIR_WIDE_WIDTH!=1680
 #error Registration must bind one separately verified AOT profile
 #endif
 #include "AirWideRegistration.h"

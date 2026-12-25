@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#if !G3_AIR_WIDE_REGISTRATION || (G3_AIR_WIDE_WIDTH!=1440 && G3_AIR_WIDE_WIDTH!=1560)
+#if !G3_AIR_WIDE_REGISTRATION || (G3_AIR_WIDE_WIDTH!=1440 && G3_AIR_WIDE_WIDTH!=1560 && G3_AIR_WIDE_WIDTH!=1680)
 #error Only the audited registration proof may link this entry
 #endif
 #if !G3_AIR_WIDE_FIRST_RECT

@@ -19,7 +19,7 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtua
     profile=profile.resolve(); runtime=runtime.resolve();out=out.resolve()
     receipt=json.loads((profile/"receipt.json").read_text())
     width=receipt["width"]
-    if width not in (1440,1560) or receipt["height"]!=720 or receipt["game_run"]:
+    if width not in (1440,1560,1680) or receipt["height"]!=720 or receipt["game_run"]:
         raise ValueError("unexpected resolution cohort")
     boot,patch=[sha(profile/n) for n in ("boot-linked.bin","patches.bin")]
     if (boot,patch)!=(receipt["boot_sha256"],receipt["patch_sha256"]):

@@ -12,7 +12,7 @@ import time
 from air_wide_probe_link import sha
 
 def receipt(status,log,width,pinned):
-    pitch={1440:1536,1560:1664}[width]
+    pitch={1440:1536,1560:1664,1680:1792}[width]
     good=f"air-wide-registration width={width} height=720 pitch={pitch} slots=3 span={pitch*768*4} render=0"
     final="air-wide-final draws=0 flips=0 targets=0 result=Air wide registration accepted; no dispatch"
     lines=log.splitlines()

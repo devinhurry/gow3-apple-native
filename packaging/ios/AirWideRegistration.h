@@ -4,7 +4,7 @@
 #include <stdint.h>
 typedef struct {uint64_t va,vlo,vhi,phys,plo,plen;} G3AirWideSpan;
 static inline uint64_t g3AirWideBytes(unsigned w,unsigned h,unsigned pitch) {
-    if (h!=720 || !((w==1440 && pitch==1536)||(w==1560 && pitch==1664))) return 0;
+    if (h!=720 || !((w==1440 && pitch==1536)||(w==1560 && pitch==1664)||(w==1680 && pitch==1792))) return 0;
     return (uint64_t)pitch*768*4;
 }
 static inline bool g3AirWideWithin(uint64_t lo,uint64_t size,uint64_t address,uint64_t span) {

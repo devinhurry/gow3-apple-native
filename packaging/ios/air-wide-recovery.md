@@ -306,3 +306,12 @@ first-battle anchor; the offscreen screenshot guard produced no PNG and
 did not exercise the 4:3 readback. Original input identities were unchanged;
 there was no physical display or audio output device. No retry was made.
 Private receipt: `capture43-real-first/capture43-receipt.json`.
+
+Alternate scene capture is opt-in and separate from the battle gate. It
+requires actual acknowledged intro progression plus three consecutive
+60-output native geometry windows, each averaging at least 100 draws and
+positive folded clears; the separate frame gate still requires an actual
+new scanout, nonblank stock fit readback and exact black borders. This is
+an in-engine candidate, not a claim that the scene is first battle. Any
+result still needs inspection to rule out menu/overlay content before
+sharing. No alternate live run has been made.

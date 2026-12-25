@@ -254,14 +254,15 @@ static void rasterProofOutput(id<MTLTexture> source,unsigned frame) {
 static BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
     static BOOL attempted;
     const char *opt=getenv("G3_AIR_CAPTURE_FIT43");
-    if (!opt || strcmp(opt,"one-confirmed-first-battle-fit")) return NO;
+    const BOOL engine=opt && !strcmp(opt,"one-verified-engine-scene-fit");
+    if (!engine && (!opt || strcmp(opt,"one-confirmed-first-battle-fit"))) return NO;
     if (attempted || !rendered || interactive || !benchmark) return NO;
-    FILE *f=fopen("g3-shadow-battle-anchor.txt","r");
+    FILE *f=fopen(engine?"g3-air-engine-scene-anchor.txt":"g3-shadow-battle-anchor.txt","r");
     if (!f) return NO;
     unsigned anchor=0; char nl=0;
     const BOOL exact=fscanf(f,"%u%c",&anchor,&nl)==2 && nl=='\n' && fgetc(f)==EOF;
     fclose(f);
-    if (!exact || anchor<1900 || frames<anchor || frames-anchor<60 || frames-anchor>240) return NO;
+    if (!exact || anchor<(engine?1500:1900) || frames<anchor || frames-anchor<(engine?8:60) || frames-anchor>240) return NO;
     attempted=YES;
     NSError *error=nil;
     NSData *pixels=[readbackScreen airCaptureStockFit43:image error:&error];
@@ -278,7 +279,7 @@ static BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
         gow3_ios_post_stop("Air stock 4:3 capture write failed");
         return YES;
     }
-    fprintf(stderr,"AIR_FIT43_PNG source_frame=%u battle_anchor=%u exact_fit=1\n",frames,anchor);
+    fprintf(stderr,"AIR_FIT43_PNG source_frame=%u %s_anchor=%u exact_fit=1\n",frames,engine?"engine":"battle",anchor);
     gow3_ios_post_stop("End of bounded run");
     return YES;
 }
