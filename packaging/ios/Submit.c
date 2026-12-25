@@ -175,6 +175,14 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
             d.width,d.height,m.pitch,m.tiles,m.format,m.attrib,m.mask,m.depth,m.db_info,m.db_pitch_rows,
             m.stencil_info,m.color,m.color2,m.depth_read,m.depth_write,r->uconfig[0x242],indices!=0,
             vertices,r->instances,(unsigned long long)d.vs,(unsigned long long)d.ps,(unsigned long long)epoch);
+        if (m.color2) {
+            const G3Air1680Source t=g3Air1680Source(s);
+            const size_t footprint=t.has_source && t.known_encoding && t.width==d.width && t.height==d.height
+                ? g3DualColorBytes(t.width,t.height,t.pitch,false) : 0;
+            fprintf(stderr,"air-1680 candidate-dual-source width=%u height=%u pitch=%u format=%#x "
+                "present=%u stock_encoding=%u stock_footprint=%zu lease=unverified\n",
+                t.width,t.height,t.pitch,t.format,t.has_source,t.known_encoding,footprint);
+        }
     }
     return epoch ? "Air 1680 observed first stock draw; no dispatch" : "Air 1680 rejected draw without registration lease";
 #endif

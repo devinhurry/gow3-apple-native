@@ -17,3 +17,14 @@ static inline G3Air1680Draw g3Air1680Draw(const uint32_t c[static 0x328]) {
         .depth_read=c[0x12]!=0 || c[0x13]!=0,.depth_write=c[0x14]!=0 || c[0x15]!=0
     };
 }
+
+typedef struct {unsigned width,height,pitch,format; bool has_source,known_encoding;} G3Air1680Source;
+static inline G3Air1680Source g3Air1680Source(const uint32_t s[static 0x15]) {
+    const uint32_t *t=s+0x10;  // Same stock texture location as the dual route.
+    return (G3Air1680Source){
+        .width=(t[2]&0x3fff)+1,.height=((t[2]>>14)&0x3fff)+1,
+        .pitch=((t[4]>>13)&0x3fff)+1,.format=t[1]>>20,
+        .has_source=t[0] || (t[1]&0xff),
+        .known_encoding=(t[1]>>20)==0x24a && t[3]==0xe4e10f2e,
+    };
+}
