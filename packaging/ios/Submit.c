@@ -7,6 +7,7 @@
 #include "AirWideRectangle.h"
 #if G3_AIR_WIDE_NEXT_BOUNDARY
 #include "AirWideBoundary.h"
+#include "AirWideEopAudit.h"
 #endif
 #include "TileLayout.h"
 extern uint64_t runtime_memory_metal_generation(void);
@@ -712,6 +713,9 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                     G3_PACKET_STOP("GNM EVENT_WRITE_EOS",op);
                 break;
             case 0x47:
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+                g3AirEopAuditPacket(g3AirEopAudit(op,length,p),runtime_memory_metal_generation());
+#endif
                 if (length!=6 || !finish_event(p)) G3_PACKET_STOP("GNM EVENT_WRITE_EOP",op);
                 break;
             default:

@@ -21,6 +21,9 @@
 #endif
 #include "AirWideRectangle.h"
 #include "WideRecoveryDrain.h"
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+#include "AirWideEopAudit.h"
+#endif
 static G3RecoveryDrain airWideDrain=G3_RECOVERY_DRAIN_INIT;
 #endif
 #endif
@@ -313,6 +316,30 @@ bool g3AirWideDrawOnce(const G3Draw *draw,uint64_t epoch) {
     return ok;
 }
 #endif
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+/* Serialized observations, not a claim that producer and consumer are ordered
+ * by the GPU. Saturates without changing guest release/flip semantics. */
+static pthread_mutex_t airEopAuditGuard=PTHREAD_MUTEX_INITIALIZER;
+static unsigned airEopAuditSequence;
+void g3AirEopAuditPacket(G3AirEopAudit a,uint64_t epoch) {
+    pthread_mutex_lock(&airEopAuditGuard);
+    if(airEopAuditSequence<8)
+        fprintf(stderr,"AIR_WIDE_SYNC seq=%u kind=eop generation=%llu drained=%u dwords=%u complete=%u "
+            "event=%u event_index=%u source=%u interrupt=%u shape=%u addr_present=%u addr_aligned8=%u ack=0\n",
+            ++airEopAuditSequence,(unsigned long long)epoch,(unsigned)(atomic_load(&draw_count)>0),
+            a.packet_dwords,(unsigned)a.complete,a.event_type,a.event_index,a.source,a.interrupt,
+            (unsigned)a.release_shape,(unsigned)a.address_present,(unsigned)a.address_aligned);
+    pthread_mutex_unlock(&airEopAuditGuard);
+}
+static void airEopAuditFlip(int slot,int mode) {
+    pthread_mutex_lock(&airEopAuditGuard);
+    if(airEopAuditSequence<8)
+        fprintf(stderr,"AIR_WIDE_SYNC seq=%u kind=flip generation=%llu drained=%u slot=%d mode=%d ack=0\n",
+            ++airEopAuditSequence,(unsigned long long)runtime_memory_metal_generation(),
+            (unsigned)(atomic_load(&draw_count)>0),slot,mode);
+    pthread_mutex_unlock(&airEopAuditGuard);
+}
+#endif
 unsigned gow3_ios_slot(uintptr_t address) {
     for (unsigned i=0;address && i<16;i++) if (buffers[i].address==(void *)address) return i;
     return 16;
@@ -469,6 +496,9 @@ static void scanout_frame(void *opaque) {
 
 static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
 #if G3_AIR_WIDE_FIRST_RECT
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    airEopAuditFlip(index,mode);
+#endif
     gow3_ios_stop("Air wide flip rejected; no presentation");
 #endif
     (void)mode;

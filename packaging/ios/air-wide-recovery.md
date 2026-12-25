@@ -88,3 +88,17 @@ EOP target. A later distinct plan must first observe the exact EOP fields and
 flip ordering, or use proven stock ordered end-of-pipe/consumer semantics in
 a sterile offscreen sink. No synthesized label write, flip acknowledgment,
 or additional rendering is justified by the present trace.
+
+The follow-up EOP audit is offline-linked only. It taps the production 0x47
+switch after packet bounds parsing; the typed decoder inspects no truncated
+or non-0x47 payload and preserves the existing handler's source/interrupt
+gate. The flip callback remains rejected and the EOP still cannot write an
+acknowledgment. Up to eight typed EOP/flip observations share a local sequence
+and record VM generation plus whether the first draw already completed,
+without guest address/value or guest-memory writes. Sequence records observer
+arrival, not GPU happens-before. ARM64 negative and positive decoder cases
+passed. The existing three Air depth/shadow first-battle logs had no positive
+ROMFS trace enabled. A separate small synthetic DMROMFS was read through the
+actual ARM64 ImageFS code: exact two positive read records appeared in order;
+missing, EOF, stale file descriptor and disabled logging produced none.
+This proves the collection plumbing, not any later gameplay route.
