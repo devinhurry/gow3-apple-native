@@ -56,6 +56,21 @@ def issue(out,action,preview=None):
         atomic_new(out/"gaia-ui-trace-armed.json",json.dumps(dict(preview=preview,world=world,natural_title=natural))+"\n")
         atomic_new(out/"gaia-ui-trace.request","")
         return
+    if action in ("focus-preview","highlight-load-gated","select-load-gated"):
+        if not marks or int(marks[-1][1])!=preview:
+            raise ValueError("focus requires actual newest nav frame")
+        ready=json.loads((out/"headless-control-ready.json").read_text())
+        width,height=ready.get("canvas",(0,0))
+        if height!=720 or width not in (1280,1680):
+            raise ValueError("focus only for stock/Hor+ sealed canvases")
+        from air_gaia_focus import verify
+        focus=verify(out/f"gaia-observe-{preview:02}.png",width)
+        print(json.dumps(focus))
+        if action=="focus-preview": return
+        expected="new-game" if action=="highlight-load-gated" else "load"
+        if focus["focus"]!=expected:
+            raise ValueError("did not verify the stock initial/selected LOAD focus; no input sent")
+        action="highlight-load" if expected=="new-game" else "select-load"
     if action not in ORDER or not marks or int(marks[-1][1])!=preview:
         raise ValueError("inspect and bind to the newest actual frame")
     if not (out/f"gaia-observe-{preview:02}.png").is_file():
@@ -84,7 +99,7 @@ def issue(out,action,preview=None):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("out",type=Path)
-    p.add_argument("action",choices=("preview","trace-menu","trace-natural-menu","trace-world","unmask-world",*ORDER))
+    p.add_argument("action",choices=("preview","trace-menu","trace-natural-menu","trace-world","unmask-world","focus-preview","highlight-load-gated","select-load-gated",*ORDER))
     p.add_argument("--visually-verified-preview",type=int)
     a=p.parse_args()
     issue(a.out,a.action,a.visually_verified_preview)

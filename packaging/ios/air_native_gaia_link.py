@@ -32,7 +32,7 @@ def compile_replay_probe(gaia_seal,commands,out,scoped,run,flags):
     scoped[donor.name]=out/donor.name
     run([*native_flags,*flags,"-c",str(REPO/"packaging/ios/MetalReplay.m"),"-o",str(scoped[donor.name])])
 
-def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_roles=False,vertplus_composite=False,hor_spots=False,glyph_roi=False):
+def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_roles=False,vertplus_composite=False,hor_spots=False,glyph_roi=False,glyph_ps_abi=False):
     g=json.loads((gaia/"link.json").read_text())
     n=json.loads((native/"link.json").read_text())
     w,h=n["profile"],n.get("height",720)
@@ -68,6 +68,10 @@ def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_ro
         if (w,h)!=(1680,720) or not ui_trace or not ui_bindings or hor_spots:
             raise ValueError("glyph proof must be its own native menu trace")
         proof.append("-DG3_AIR_GLYPH_ROI=1")
+    if glyph_ps_abi:
+        if (w,h)!=(1680,720) or not glyph_roi or not padded:
+            raise ValueError("fragment ABI candidate requires exact padded Hor+ glyph host")
+        proof.append("-DG3_AIR_GLYPH_PS_ABI=1")
     flow="-DG3_AIR_NATIVE_STOCK_FLOW=1"
     dims=[f"-DG3_AIR_WIDE_WIDTH={w}",f"-DG3_AIR_WIDE_HEIGHT={h}"]
     scoped={}
@@ -111,7 +115,7 @@ def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_ro
     run(cmd)
     receipt=dict(host=sha(output),gaia=GAIA,graphics=GRAPHICS,native=REGS[(w,h)],width=w,height=h,
                  boot=n["boot"],patch=n["patch"],aot=n["aot"],scoped={k:sha(v) for k,v in scoped.items()},
-                 game_run=False,no_audio_device=True,stock_full_provider=True,native_dual_padded=padded,ui_trace=ui_trace,ui_bindings=ui_bindings,world_roles=world_roles,vertplus_composite=vertplus_composite,hor_spots=hor_spots,glyph_roi=glyph_roi)
+                 game_run=False,no_audio_device=True,stock_full_provider=True,native_dual_padded=padded,ui_trace=ui_trace,ui_bindings=ui_bindings,world_roles=world_roles,vertplus_composite=vertplus_composite,hor_spots=hor_spots,glyph_roi=glyph_roi,glyph_ps_abi=glyph_ps_abi)
     (out/"link.json").write_text(json.dumps(receipt,indent=2)+"\n")
     print(receipt["host"])
 
@@ -174,12 +178,13 @@ if __name__=="__main__":
     a.add_argument("--vertplus-composite",action="store_true")
     a.add_argument("--hor-spots",action="store_true")
     a.add_argument("--glyph-roi",action="store_true")
+    a.add_argument("--glyph-ps-abi",action="store_true")
 
     o=a.parse_args()
     if o.glyph_roi and not o.ui_bindings: raise ValueError("glyph ROI requires authorized UI binding audit")
     if o.stock_ui_control:
-        if o.native or o.padded_dual:raise ValueError("stock UI control cannot select a native play profile")
+        if o.native or o.padded_dual or o.glyph_ps_abi:raise ValueError("stock UI control cannot select a native play profile")
         build_stock_ui(o.gaia.resolve(),o.out.resolve(),o.ui_bindings,o.glyph_roi)
     else:
         if not o.native:raise ValueError("native profile required")
-        build(o.gaia.resolve(),o.native.resolve(),o.out.resolve(),o.padded_dual,o.ui_trace,o.ui_bindings,o.world_roles,o.vertplus_composite,o.hor_spots,o.glyph_roi)
+        build(o.gaia.resolve(),o.native.resolve(),o.out.resolve(),o.padded_dual,o.ui_trace,o.ui_bindings,o.world_roles,o.vertplus_composite,o.hor_spots,o.glyph_roi,o.glyph_ps_abi)

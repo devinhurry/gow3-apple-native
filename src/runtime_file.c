@@ -355,8 +355,12 @@ static bool checkpoint_fd(int h) {
 #if G3_AIR_GAIA_HEADLESS
 bool g3AirCheckpointPinnedNow(void) {
     const char *path=getenv("G3_AIR_CHECKPOINT_EXPECTED");
-    static const char root[]="/Volumes/Example/GOW3/_wide-air-recovery/";
-    if(!path || strncmp(path,root,sizeof(root)-1) || !checkpoint_pinned)return false;
+    if(!g3AirCheckpointIsolatedPath(path) || !checkpoint_pinned)return false;
+    /* A full canonical pathname equality check excludes parent aliases in the
+     * test tree. The read-only nofollow open and identity check also reject
+     * any different leaf or a replacement between validation and opening. */
+    char resolved[PATH_MAX];
+    if(!realpath(path,resolved) || strcmp(path,resolved))return false;
     const int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if(fd<0)return false;
     const bool exact=checkpoint_fd(fd);

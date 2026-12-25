@@ -19,6 +19,10 @@ static uint64_t g3Word(const uint8_t *p) {
 
 #include "LiveShader.h"
 #include "VertexInput.h"
+#if G3_AIR_GLYPH_PS_ABI
+#include "AirTitleFragmentAux.h"
+static _Thread_local unsigned airTitleAuxRoute;
+#endif
 
 static inline BOOL g3LayoutRead(uintptr_t address,void *out,size_t length) {
     G3_PHASE_SCOPE(descTiming,GTLayoutRead);
@@ -556,6 +560,26 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         } else fprintf(stderr,"AIR_NATIVE_GLYPH_MATRIX pair=%u occurrence=%u unresolved=1 slot_seen=%u sizes2=%u\n",
                        airGlyphMatrixArm,airUiBindingCount[airGlyphMatrixArm-1],
                        glyphAlias<stage->buffers && !glyphAliasAmbiguous,sizes[2]);
+    }
+#endif
+#if G3_AIR_GLYPH_PS_ABI
+    if (airTitleAuxRoute && stageMask==MTLRenderStageFragment && !stage->flat && !stage->nativePS && stage->mapped) {
+        static unsigned ack[4];
+        const bool witness=++ack[airTitleAuxRoute]<=3;
+        uint32_t original[10];
+        if(witness) memcpy(original,words+29,sizeof(original));
+        const bool fixed=g3AirTitleFragmentAux(words,airTitleAuxRoute,(unsigned)base.width,(unsigned)base.height,
+                              stage->base,stage->buffers,stage->images,stage->samplers);
+        if (witness) {
+            static const char *aliases[]={NULL,"g3_eb50917148e7d775_1","g3_b82b5d27788ca516_1","g3_37a92f12625e805d_2"};
+            const unsigned half=airTitleAuxRoute==1 ? original[6] : airTitleAuxRoute==3 ? original[7] : 0;
+            fprintf(stderr,"AIR_NATIVE_TITLE_PS_AUX route=%u alias=%s map=G3L2 %u/%u/%u/%u half=%ux%u "
+                    "scene_word31=%#x logical_word32=%#x fixed=%u before29_38=",airTitleAuxRoute,aliases[airTitleAuxRoute],
+                    stage->base,stage->buffers,stage->images,stage->samplers,half&65535,half>>16,
+                    words[G3AirSceneWord],words[G3AirLogicalSceneWord],fixed);
+            for(unsigned i=0;i<10;++i) fprintf(stderr,"%s%08x",i?",":"",original[i]);
+            fputc('\n',stderr);
+        }
     }
 #endif
     G3Range aux=*block;
@@ -1383,9 +1407,22 @@ retryPipeline:
 #if G3_AIR_GLYPH_ROI
     airGlyphMatrixArm=0;
 #endif
+#if G3_AIR_GLYPH_PS_ABI
+    airTitleAuxRoute=0;
+    if (!livePS && !fragmentVariant && draw->width==1680 && draw->height==720 && slot==16 &&
+        control==0x700732 && mask==15 && draw->index_count==6 && draw->instances==1 &&
+        !draw->samples_passed && !draw->strip && !feedback && !second && target.sampleCount==1 &&
+        target.pixelFormat==MTLPixelFormatBGRA8Unorm && c[0x1e0]==0x61000504) {
+        NSString *alias=_variants[fs->name[0]];
+        airTitleAuxRoute=g3AirTitlePSRoute(draw->ps,alias.UTF8String);
+    }
+#endif
     BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]
         probe:probe
     ];
+#if G3_AIR_GLYPH_PS_ABI
+    airTitleAuxRoute=0;
+#endif
 #if G3_AIR_NATIVE_UI_BINDINGS
     airUiBindingKind=0;
 #endif

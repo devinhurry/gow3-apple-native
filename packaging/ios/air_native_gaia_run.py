@@ -24,7 +24,7 @@ DUAL_AUDIT_HOST="b99196950083be712ae141845ed80788553627aa514adbd4ad87b35e9e8c737
 DUAL_PADDED_HOST="d6487b7d30287476349151607330820526648c615611b69f5258731c79e62be4"
 MENU_TRACE_HOSTS={(1680,720):"c85dca8547b3cdbcbcd0a98f1c3c66277f3b470b5a8984bd05d0831204a2c675",
                   (1280,720):"b3012168523bafaf60e2a0417c910db40d2d4398f240dc200dca7ddab79eb53c"}
-GLYPH_ROI_HOSTS={(1280, 720): '5e82eb8a5f6c4a8118cb5dae25fe62c25aefc530b5a68d6b738ac4f827c7fa54', (1680, 720): '85af2a94496c220888415bb0941d4c21dc07992a78ea0f986fe18597af7cd410'}  # Exact signed witnesses only.
+GLYPH_ROI_HOSTS={(1280, 720): 'bd63e5f624627ab2a7ed37249e7a4afb6c1f5549a5c02fd0dcc65291c8aedcb2', (1680, 720): 'd521d6d9b7f405c183a2d904c0dc19cf183b23891724477a51cee743f7c462f3'}  # Exact signed witnesses only.
 HOR_UPSTREAM_HOST="b26f28a9ae47edc0401c51b021213d07c9256a3a06dcefafbb61bbe5be2c6a17"
 HOR_SPOT_HOST="86dc1adb1756137d8fb529f94e0fd9e1cc5f642ddcf25a75836ac9a16c7e2d13"
 VERTPLUS_COMPOSITE_HOST="1ea90fe61880e200dc6db12e0db7222b9cbbf78cf7ecb0d01367e7ef9d8304e3"
@@ -94,6 +94,8 @@ def run(a):
         if not a.trace_menu or a.hor_spots or (w,h) not in {(1280,720),(1680,720)}:
             raise ValueError("glyph ROI requires its own exact stock/Hor+ title host")
         pin=GLYPH_ROI_HOSTS.get((w,h))
+    if a.glyph_ps_abi!=bool(seal.get("glyph_ps_abi")) or (a.glyph_ps_abi and ((w,h)!=(1680,720) or not a.glyph_roi)):
+        raise ValueError("select only the exact sealed Hor+ glyph ABI candidate")
     if a.glyph_roi!=bool(seal.get("glyph_roi")):
         raise ValueError("selected witness does not match glyph ROI seal")
     if a.hor_spots:
@@ -148,7 +150,7 @@ def run(a):
              G3_PSO_ARCHIVE="0",G3_PSO_MANIFEST="0",DM_NVN_PROF="0")
     split=a.split_ready_budget
     (out/"headless-control-ready.json").write_text(json.dumps(dict(binary=pin,cap_seconds=450 if split else 240,
-        ready_timeout=210 if split else None,game_timeout=240,canvas=[w,h],menu_trace=a.trace_menu,world_trace=a.trace_world,vertplus_composite=a.vertplus_composite,glyph_roi=a.glyph_roi))+"\n")
+        ready_timeout=210 if split else None,game_timeout=240,canvas=[w,h],menu_trace=a.trace_menu,world_trace=a.trace_world,vertplus_composite=a.vertplus_composite,glyph_roi=a.glyph_roi,glyph_ps_abi=a.glyph_ps_abi))+"\n")
     code,elapsed,ready=bounded_host([binary,a.rom,a.graphics,pair,a.native,user],env,out,split,a.trace_menu or a.trace_world)
     log=(out/"play.log").read_text(errors="replace")
     png=out/"gow3-gaia-native.png"
@@ -195,9 +197,11 @@ def run(a):
     color_atlas_trace=bool(glyph_visibility_trace and len(color)==1 and len(atlas)==3 and
         {a[:2] for a in atlas}=={color[0][:2]} and {a[2] for a in atlas}=={"1","2","3"} and
         color[0][:2]==glyph_vis[0][:2])
+    title_fixes={int(k) for k in re.findall(r"^AIR_NATIVE_TITLE_PS_AUX route=([123]) .* fixed=1 before29_38=",log,re.M)}
+    title_abi_seen=bool(a.glyph_ps_abi and title_fixes=={1,2,3})
     world_ok=bool(a.trace_world and loaded and trace_ok and world_colors and world_full and world_ordered)
     (out/"receipt.json").write_text(json.dumps(dict(exit=code,seconds=elapsed,ready_seconds=ready,split_ready_budget=split,
-        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=world_ok,world_color_draws=world_colors if a.trace_world else None,world_fullscreen_draws=world_full if a.trace_world else None,world_ordered_scanout=world_ordered if a.trace_world else None,trace_records=len(draws),hor_strip_spot_records=ordered_hor_spots if a.hor_spots else None,hor_upstream_records=len(upstream) if a.hor_upstream else None,hor_joined_writers=len(joined["writers"]) if joined else None,glyph_roi_records=glyph_records if a.glyph_roi else None,glyph_matrix_records=glyph_matrices if a.glyph_roi else None,glyph_position_records=glyph_positions if a.glyph_roi else None,glyph_position_trace=glyph_position_trace,glyph_visibility_trace=glyph_visibility_trace,glyph_color_atlas_trace=color_atlas_trace,glyph_visibility_samples=[int(n) for _,_,_,n in sorted(glyph_vis,key=lambda r:r[2])] if glyph_visibility_trace else None,vertplus_composite_done=composite_done,candidate=png.name if candidate else None,
+        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=world_ok,world_color_draws=world_colors if a.trace_world else None,world_fullscreen_draws=world_full if a.trace_world else None,world_ordered_scanout=world_ordered if a.trace_world else None,trace_records=len(draws),hor_strip_spot_records=ordered_hor_spots if a.hor_spots else None,hor_upstream_records=len(upstream) if a.hor_upstream else None,hor_joined_writers=len(joined["writers"]) if joined else None,glyph_roi_records=glyph_records if a.glyph_roi else None,glyph_matrix_records=glyph_matrices if a.glyph_roi else None,glyph_position_records=glyph_positions if a.glyph_roi else None,glyph_position_trace=glyph_position_trace,glyph_visibility_trace=glyph_visibility_trace,glyph_color_atlas_trace=color_atlas_trace,glyph_title_abi_routes=sorted(title_fixes),glyph_title_abi_all_routes=title_abi_seen,glyph_visibility_samples=[int(n) for _,_,_,n in sorted(glyph_vis,key=lambda r:r[2])] if glyph_visibility_trace else None,vertplus_composite_done=composite_done,candidate=png.name if candidate else None,
         screenshot_qualified=False,requires_visual_comparison=bool(candidate),window=False))+"\n")
     return 0 if candidate or (trace_ok and a.trace_menu) or world_ok or glyph_position_trace else 5
 
@@ -215,5 +219,6 @@ if __name__=="__main__":
     p.add_argument("--hor-spots",action="store_true")
     p.add_argument("--hor-upstream",action="store_true")
     p.add_argument("--glyph-roi",action="store_true")
+    p.add_argument("--glyph-ps-abi",action="store_true")
     for n in ("link","native","bundle","rom","graphics","out"):p.add_argument("--"+n,type=Path,required=True)
     raise SystemExit(run(p.parse_args()))

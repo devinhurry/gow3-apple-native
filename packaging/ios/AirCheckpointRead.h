@@ -12,3 +12,19 @@ static inline bool g3CheckpointRead(G3CheckpointRead *s,uint64_t n,int64_t at,in
     s->complete=true;
     return true;
 }
+
+/* Keep the original narrow lab root; accept only a single dedicated
+ * capture directory under the new project build root. */
+#include <string.h>
+static inline bool g3AirCheckpointIsolatedPath(const char *path) {
+    static const char old[]="/Volumes/Example/GOW3/_wide-air-recovery/";
+    static const char build[]="/Volumes/Example/GOW3/_build/capture43-gaia-headless-native-";
+    static const char leaf[]="/User/savedata/1/CUSA01740/AUTOSAVE/SAVEDATA";
+    if(!path)return false;
+    if(!strncmp(path,old,sizeof(old)-1))return true;
+    if(strncmp(path,build,sizeof(build)-1))return false;
+    const char *suffix=path+sizeof(build)-1, *p=suffix;
+    for(;*p && *p!='/';p++)
+        if(!(*p=='-' || (*p>='0' && *p<='9') || (*p>='a' && *p<='z')))return false;
+    return p!=suffix && !strcmp(p,leaf);
+}
