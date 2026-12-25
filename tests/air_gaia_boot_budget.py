@@ -10,7 +10,8 @@ READY = re.compile(rb"^20\d{2}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ [^ ]+\[\d+:\d+\] Ma
 BOOT_SECONDS = 210
 PLAY_SECONDS = 240
 HARD_SECONDS = BOOT_SECONDS + PLAY_SECONDS
-SENTINEL = "gaia-shadow-native-roster2-sealed/capture43-signed"
+SENTINELS = ("gaia-shadow-native-roster2-sealed/capture43-signed",
+             "gaia-shadow-autosample-sealed/capture43-signed")
 
 
 def budget(start, now, ready):
@@ -25,7 +26,7 @@ def budget(start, now, ready):
 def wait_ready_then_gameplay(command, *, env, cwd, stdin, stdout, stderr, timeout):
     """Small scoped substitute only for the exact authorized lab subprocess."""
     binary=Path(command[0]).resolve()
-    if not str(binary).endswith(SENTINEL) or timeout!=PLAY_SECONDS:
+    if not str(binary).endswith(SENTINELS) or timeout!=PLAY_SECONDS:
         raise ValueError("Not the authorized exact isolated Gaia proof")
     if not (cwd/"headless-control-ready.json").is_file() or env.get("G3_MAC_WINDOW") or env.get("G3_AIR_GAIA_HEADLESS")!="exact-isolated-autosave-dialog-once":
         raise ValueError("Missing isolated Gaia controls")
@@ -73,7 +74,7 @@ def wait_ready_then_gameplay(command, *, env, cwd, stdin, stdout, stderr, timeou
         })+"\n")
 
 
-def install(base, out, unsigned, signed):
+def install(base, out, unsigned, signed, automatic=False):
     """Write a local copy of the existing verified harness; never edit wide."""
     code=base.read_text()
     old="try:code=subprocess.run([a.executable,a.rom,a.graphics,pair,a.bundle,user],env=env,cwd=a.out,"
@@ -84,8 +85,12 @@ def install(base, out, unsigned, signed):
     for name,value in (("UNSIGNED",unsigned),("SIGNED",signed)):
         code,n=re.subn(rf'^{name}="[0-9a-f]{{64}}"$',f'{name}="{value}"',code,flags=re.M)
         if n!=1:raise ValueError("Unexpected exact runner signature constants")
+    if automatic:
+        old = '(a.out/".gaia-action-3.json").is_file()'
+        assert code.count(old)==1
+        code=code.replace(old,'bool(re.search(r"^feet-pixels candidate_bound_frame=\\d+ source_frame=\\d+ coverage=unknown visual_review_required=1$",text,re.M))',1)
     out.write_text(code)
 
 
 if __name__=="__main__":
-    install(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3],sys.argv[4])
+    install(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3],sys.argv[4],len(sys.argv)==6 and sys.argv[5]=="--automatic")

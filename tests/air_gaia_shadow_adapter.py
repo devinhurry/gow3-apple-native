@@ -44,7 +44,7 @@ def patched(s):
     if (!shadowGaiaSampling && airCaptureFit43(image,rendered)) return;''',1)
 
 
-def build(donor,out):
+def build(donor,out,automatic=False):
     seal=json.loads((donor/"link.json").read_text())
     assert seal["host"]==UNSIGNED==sha(donor/"capture43") and seal["no_audio_device"]
     assert seal["checkpoint_reader"] and seal["gaia_headless"] and not seal["game_run"]
@@ -55,7 +55,12 @@ def build(donor,out):
     (out/"src").mkdir()
     (out/"src/runtime_pad_types.h").symlink_to(donor/"src/runtime_pad_types.h")
     source=out/"tests/ios_play.m"
-    source.write_text(patched((donor/"tests/ios_play.m").read_text()))
+    raw=(donor/"tests/ios_play.m").read_text()
+    if automatic:
+        from air_gaia_shadow_autosample import host,geometry
+        source.write_text(host(raw))
+    else:
+        source.write_text(patched(raw))
     cmds=[shlex.split(line) for line in (donor/"commands.txt").read_text().splitlines()]
     compile_obj=cmds[1]; link=cmds[-1]
     old_obj=donor/"ios_play.m.o"
@@ -70,7 +75,25 @@ def build(donor,out):
         if p.suffix==".o":
             assert sha(p)==seal["objects"][p.name],p.name
     binary=out/"capture43"
-    link=[str(new_obj) if q==str(old_obj) else str(binary) if q==str(donor/"capture43")
+    replacements={str(old_obj):str(new_obj)}
+    if automatic:
+        screen_src=out/"packaging/ios/Screen.m"
+        screen_src.parent.mkdir(parents=True)
+        shutil.copy2(donor/"packaging/ios/Screen.m",screen_src)
+        geom=Path(__file__).resolve().parent.parent/"packaging/ios/Geometry.inc"
+        stock_geom=subprocess.check_output(["git","show","74274fd:packaging/ios/Geometry.inc"],cwd=geom.parents[2])
+        if geom.read_bytes()!=stock_geom:
+            raise ValueError("Unexpected stock renderer geometry source")
+        (screen_src.parent/"Geometry.inc").write_text(geometry(stock_geom.decode()))
+        screen_cmd=cmds[0]
+        screen_cmd[1:1]=["-DG3_AIR_GAIA_SHADOW_AUTOSAMPLE=1"]
+        screen_cmd[screen_cmd.index("-c")+1]=str(screen_src)
+        screen_obj=out/"Screen.m.o"
+        screen_cmd[-1]=str(screen_obj)
+        subprocess.run(screen_cmd,env=env,check=True)
+        replacements[str(donor/"Screen.m.o")]=str(screen_obj)
+        seal["objects"][screen_obj.name]=sha(screen_obj)
+    link=[replacements[q] if q in replacements else str(binary) if q==str(donor/"capture43")
           else str(binary.with_suffix(".map")) if q==str(donor/"capture43.map") else q for q in link]
     subprocess.run(link,env=env,check=True)
     symbols=subprocess.check_output(["/usr/bin/nm","-u",binary],env=env,text=True)
@@ -88,4 +111,4 @@ def build(donor,out):
 
 
 if __name__=="__main__":
-    build(Path(sys.argv[1]),Path(sys.argv[2]))
+    build(Path(sys.argv[1]),Path(sys.argv[2]),len(sys.argv)==4 and sys.argv[3]=="--automatic")
