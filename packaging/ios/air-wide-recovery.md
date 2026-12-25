@@ -246,3 +246,20 @@ in the current bounded replay span. This does not rule out a consumer on
 another submission or CPU thread. EOP then blank request remained
 unacknowledged, with zero flips and no second draw; all inputs unchanged.
 Private receipt: `offscreen1560-eop-consumer-first/receipt.json`.
+
+**Later enqueued consumer audit (not run).** The existing native submit
+entry already validates and copies the DCB before returning to the guest.
+Under the isolated audit flag, a bounded observer assigns ranks in the
+existing serial queue's enqueue order and retains at most eight compact
+WAIT candidates per copied DCB (maximum 2048 DWORDs scanned). It can compare
+already-queued later DCBs and naturally accepted concurrent submissions
+against the exact first EOP address/value at the same VM generation without
+printing those guest fields. It does not inspect an indirect buffer through
+its guest pointer, follow CPU wait state, accept a rejected submission,
+execute a later packet, write a label, or ACK a flip. A missing receipt after
+EOP stop means no later body was observable in this capture, not that no
+consumer exists. The prior actual receipt has no same-span successor; no
+subsequent raw buffer is available to reconstruct. Production retains its
+existing after-GPU completion/write/event sequence. The ARM64 fixture checks
+complete copies, truncated/malformed/oversize copies, and exact stock
+comparison; no runtime validation or second packet acceptance is claimed.

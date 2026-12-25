@@ -93,6 +93,41 @@ static int read_buffer(const uint32_t *desc,unsigned stride,unsigned count,void 
 /* Published only after the exact stock draw has been drained successfully. */
 static atomic_bool airWideDrained;
 static atomic_flag airWideBoundaryClaimed=ATOMIC_FLAG_INIT;
+/* Audit only the actual host-owned DCB copy. No guest IB dereference.
+ * Interlock normal enqueue order with observer ranks; never enqueue a rejected job. */
+static pthread_mutex_t airIngressLock=PTHREAD_MUTEX_INITIALIZER;
+static uint64_t airIngressRank, airEopRank, airEopLabel, airEopEpoch;
+static uint32_t airEopValue;
+static unsigned airLaterReports;
+static _Thread_local uint64_t airWorkerRank;
+typedef struct {uint64_t rank,epoch; G3AirWaitCandidates snapshot;} AirIngressReceipt;
+static AirIngressReceipt airIngressHistory[8];
+static void airObserveLater(const AirIngressReceipt *s) {
+    if(!airEopRank || s->rank<=airEopRank || airLaterReports>=8)return;
+    unsigned matched=0,satisfied=0;
+    if(s->epoch==airEopEpoch) for(unsigned i=0;i<s->snapshot.count;i++) {
+        G3AirWaitProof w=g3AirWaitSuccessor(s->snapshot.wait[i],7,airEopLabel,airEopValue);
+        matched+=(w==G3AirWaitSameNotSatisfied || w==G3AirWaitSameSatisfied);
+        satisfied+=w==G3AirWaitSameSatisfied;
+    }
+    ++airLaterReports;
+    fprintf(stderr,"AIR_WIDE_LATER scope=dcb eop_rank=%llu job_rank=%llu epoch_match=%u scan_complete=%u candidates=%u matched=%u satisfied=%u executed=0\n",
+        (unsigned long long)airEopRank,(unsigned long long)s->rank,(unsigned)(s->epoch==airEopEpoch),
+        (unsigned)s->snapshot.complete,s->snapshot.count,matched,satisfied);
+}
+static void airRetainEopIdentity(uint64_t label,uint32_t written,uint64_t epoch) {
+    pthread_mutex_lock(&airIngressLock);
+    if(!airEopRank && airWorkerRank && epoch && !(epoch&1)) {
+        airEopRank=airWorkerRank;airEopLabel=label;airEopValue=written;airEopEpoch=epoch;
+        for(unsigned i=1;i<=8;i++) {
+            if(airEopRank>UINT64_MAX-i)break;
+            const uint64_t rank=airEopRank+i;
+            const AirIngressReceipt *r=&airIngressHistory[rank%8];
+            if(r->rank==rank)airObserveLater(r);
+        }
+    }
+    pthread_mutex_unlock(&airIngressLock);
+}
 static const char *airWideReportBoundary(G3WideBoundary b) {
     if(atomic_flag_test_and_set(&airWideBoundaryClaimed))return "Air wider boundary already owned";
     fprintf(stderr,"AIR_WIDE_NEXT role=%u extent=%ux%u pitch=%u tiles=%u format=%x attrib=%x cmask=%x/%x "
@@ -719,7 +754,10 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                     const uintptr_t label=a.complete ? p[1]|((uintptr_t)(p[2]&0xffff)<<32) : 0;
                     const G3AirWaitProof successor=g3AirEopExactShape(a) ?
                         g3AirWaitSuccessor(words+at+length,total-at-length,label,p[3]):G3AirWaitNone;
-                    g3AirEopAuditPacket(a,runtime_memory_metal_generation(),label,successor);
+                    const uint64_t epoch=runtime_memory_metal_generation();
+                    if(g3AirEopExactShape(a) && atomic_load_explicit(&airWideDrained,memory_order_acquire))
+                        airRetainEopIdentity(label,p[3],epoch);
+                    g3AirEopAuditPacket(a,epoch,label,successor);
                 }
 #endif
                 if (length!=6 || !finish_event(p)) G3_PACKET_STOP("GNM EVENT_WRITE_EOP",op);
@@ -739,6 +777,9 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
  * the preceding flip. A synchronous implementation deadlocks there. */
 typedef struct {
     uint32_t total;
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    uint64_t airRank;
+#endif
 #if G3_TRACK_GUEST_EOP
     uint64_t ingress;
 #endif
@@ -912,6 +953,9 @@ uint64_t g3WorkerIngressJob(void) { return currentIngress; }
 #endif
 static void process(void *opaque) {
     Submission *job=opaque;
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    airWorkerRank=job->airRank;
+#endif
 #if G3_TRACK_GUEST_EOP
     if (g3EopTraceEnabled) {
         currentIngress=job->ingress;
@@ -1076,7 +1120,19 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
         job->ingress=ingress<UINT64_MAX ? ++ingress : 0;
     }
 #endif
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    pthread_mutex_lock(&airIngressLock);
+    job->airRank=airIngressRank==UINT64_MAX ? 0:++airIngressRank;
+    if(job->airRank) {
+        AirIngressReceipt *r=&airIngressHistory[job->airRank%8];
+        *r=(AirIngressReceipt){job->airRank,runtime_memory_metal_generation(),g3AirWaitIngress(job->words,job->total)};
+        airObserveLater(r);
+    }
+#endif
     dispatch_async_f(ring,job,process);
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    pthread_mutex_unlock(&airIngressLock);
+#endif
 #if G3_TRACK_GUEST_EOP
     if (track) pthread_mutex_unlock(&admission);
 #endif

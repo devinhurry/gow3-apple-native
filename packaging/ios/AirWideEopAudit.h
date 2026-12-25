@@ -55,6 +55,26 @@ static inline G3AirWaitProof g3AirWaitSuccessor(const uint32_t *words,unsigned c
     if((p[1]|((uint64_t)p[2]<<32))!=label)return G3AirWaitDifferent;
     return (((written&p[4])==p[3])==(p[0]==0x13)) ? G3AirWaitSameSatisfied:G3AirWaitSameNotSatisfied;
 }
+enum { G3AirWaitMaxCandidates=8, G3AirWaitMaxScanWords=2048 };
+typedef struct { uint32_t wait[G3AirWaitMaxCandidates][7]; unsigned count; bool complete; } G3AirWaitCandidates;
+static inline G3AirWaitCandidates g3AirWaitIngress(const uint32_t *words,unsigned n) {
+    G3AirWaitCandidates r={0};
+    if(!words || n>G3AirWaitMaxScanWords)return r;
+    for(unsigned i=0;i<n;) {
+        const uint32_t h=words[i];
+        if(h>>30==2){++i;continue;}
+        const unsigned len=2+((h>>16)&0x3fff);
+        if(h>>30!=3 || len>n-i)return r;
+        if(((h>>8)&255)==0x3c && len==7) {
+            if(r.count==G3AirWaitMaxCandidates)return r;
+            for(unsigned j=0;j<7;j++)r.wait[r.count][j]=words[i+j];
+            ++r.count;
+        }
+        i+=len;
+    }
+    r.complete=true;
+    return r;
+}
 #if G3_AIR_WIDE_NEXT_BOUNDARY
 void g3AirEopAuditPacket(G3AirEopAudit audit,uint64_t epoch,uintptr_t label,G3AirWaitProof successor);
 G3AirLabelProof g3AirEopLabelProof(uintptr_t label,const uintptr_t slots[3],uint64_t epoch,G3AirLabelOwner *owner);

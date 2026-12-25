@@ -42,5 +42,11 @@ int main(void) {
     assert(g3AirWaitSuccessor(wait,7,0x100001000ull,0x44)==G3AirWaitSameNotSatisfied);
     wait[0]=0xc0051000u;
     assert(g3AirWaitSuccessor(wait,7,0x100001000ull,0x44)==G3AirWaitOther);
+    uint32_t copied[]={0x80000000u,0xc0053c00u,0x13,0x1000,1,0x44,0xff,0,0x80000000u};
+    G3AirWaitCandidates c=g3AirWaitIngress(copied,9);
+    assert(c.complete && c.count==1 && g3AirWaitSuccessor(c.wait[0],7,0x100001000ull,0x44)==G3AirWaitSameSatisfied);
+    assert(!g3AirWaitIngress(copied,7).complete && !g3AirWaitIngress(copied,2049).complete);
+    copied[0]=0;
+    assert(!g3AirWaitIngress(copied,9).complete);
     return 0;
 }

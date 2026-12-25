@@ -83,6 +83,7 @@ def main():
     observed=next((s for s in lines if re.fullmatch(r'AIR_WIDE_SENTINEL [a-z0-9_= ]+',s)),None)
     unchanged=before==ids()
     sync=[s for s in lines if re.fullmatch(r"AIR_WIDE_SYNC [a-z0-9_ =-]+ ack=0",s)]
+    later=[s for s in lines if re.fullmatch(r"AIR_WIDE_LATER [a-z0-9_ =-]+ executed=0",s)]
     typed=[s for s in lines if s.startswith("AIR_WIDE_NEXT ") and s.endswith(" admitted=0")]
     stop_events=[s for s in lines if s.startswith(("GNM worker stopped: ","iOS guest worker stopped: "))]
     stock_first=unchanged and lines.count(expected)==1 and bool(end and
@@ -95,7 +96,7 @@ def main():
                 requested_boundary_accepted=ok,stop_events=stop_events,gameplay_validated=False,
                 executable=seal['binary_sha256'],graphics=gfxsha,stock_guest_library=GUEST,
                 sentinel=observed,terminal=end,unsupported=unsupported,api=api,
-                virtual_pad=bool(seal.get("virtual_pad")),metadata_boundary=typed,sync_boundary=sync)
+                virtual_pad=bool(seal.get("virtual_pad")),metadata_boundary=typed,sync_boundary=sync,later_dcb=later)
     (v.out/'receipt.json').write_text(json.dumps(result,indent=2)+'\n')
     print(json.dumps(result))
     raise SystemExit(0 if ok else 5)
