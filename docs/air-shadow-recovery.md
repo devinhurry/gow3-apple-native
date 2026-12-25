@@ -383,3 +383,40 @@ unchanged. The optional source adapter now uses an atomic Gaia
 scout-scope flag for future links; the sealed currently authorized
 test executable was not modified. Offline timeout and adapter tests
 passed. No repeated run was made while writing this receipt.
+
+### Actual Gaia combat and two distinct typed consumers
+
+The same-signed timing retry reached Metal ready in 1.485s and ordinary
+LOAD selected and read all 278,528 bytes of the isolated autosave. It
+had advanced to the visibly confirmed death menu by sampled output
+8210. A real observed Restart action at 9130 led to a loading
+image 9145; no shadow qualified there.
+
+The later observation host `6b0d15bc18ece8225f995c569b496edac5318b7f15cbcb5281da66be276b9c15`
+used the same stock LOAD, with true rendered battle/HUD/tutorial at
+preview 6817. No exact historical frame 3905 is claimed. Output 6384
+has three exact shader/canonical stencil-and-MIN candidates, orders 1,
+289 and 397. Exact same-root primary bookkeeping at orders 289/397
+records Load/Store, mapping 468, submission 16889; order 1 predates the
+observer's pass numbering and its zero action fields are unknown, not
+a proven DontCare. The actual first binding is a typed direct 2×
+multisample view on slot 4 (order 400). The actual separate resolve is
+later, order 411, Load/StoreAndMultisampleResolve, same mapping and
+submission. One submission number does not join all writes. The
+former shared first-binding latch suppressed any later slot-3
+evidence in that run. The observed 6817 image has blood/foliage and
+rock obstruction, so it cannot establish absent contact shading;
+the preceding team's early 6338 world image has more visible feet
+and no HUD, not a reference-rendered shadow mask.
+
+The new opt-in benchmark separates both slots, requires the same
+actual producer event and stable generation before paired samples,
+and uses a private standalone 8-point Metal probe for two original
+sample values and the linear single-sample resolved shader-visible
+component. The stencil plane is sampled only if the typed existing
+depth/stencil owner and its epoch are usable; actual front/back
+reference words are retained separately from the optional
+post-consumer stencil samples. Coordinates are scene candidates
+until the same output proves they land on exposed ground by the
+feet. It leaves ordinary rendering untouched and no numerical
+result alone proves a visual repair.
