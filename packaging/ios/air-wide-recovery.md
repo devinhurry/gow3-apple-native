@@ -271,3 +271,11 @@ Executable SHA-256:
 The receipt rechecks 37 AOT objects, next-boundary scope, and no run;
 local `offscreen-link-eop-later-sealed/{link.json,commands.txt}`.
 No GPU/game acceptance is claimed.
+
+**Later-DCB live attempt:** final sealed host `52616c4e…` was invoked
+once and reached the fixed 80-second process limit (80.06 s). The run log
+was empty; no first-draw sentinel, EOP, accepted DCB, flip or terminal guest
+stage was observed. Input identities were unchanged. A later consumer
+was therefore unobservable in this attempt, not disproved. The data cannot
+localize the startup delay or attribute it to the audit. No retry was made.
+Raw receipt: `offscreen1560-eop-later-first/receipt.json`.
