@@ -10,7 +10,7 @@ from air_wide_probe_link import sha
 from native import REPO, compiler
 from play_deps import shader_libraries
 
-def link(donor, source, deps, graphics, out, checkpoint_reader=False):
+def link(donor, source, deps, graphics, out, checkpoint_reader=False, wide1680_fixture=False):
     stock="558866e16e01102c276ecf8040ab55cbf3739f40cb7e6eb441353250c4a5507b"
     assert sha(graphics)==stock
     receipt=json.loads((donor/"shader-image.json").read_text())
@@ -30,12 +30,18 @@ def link(donor, source, deps, graphics, out, checkpoint_reader=False):
         if name=="Screen.h":
             token="@property(nonatomic, readonly) G3Display display;"
             if old.count(token)!=1:raise ValueError("unknown donor Screen ABI")
-            return old.replace(token,token+"\n- (NSData *)airCaptureStockFit43:(id<MTLTexture>)source error:(NSError **)error;",1)
+            return old.replace(token,token+"\n- (NSData *)airCaptureStockFit43:(id<MTLTexture>)source error:(NSError **)error;" + ("\n- (BOOL)airWide1680AllocationProof;" if wide1680_fixture else ""),1)
         if name=="Screen.m":
             helper="static BOOL encodeVideoOutBlank("+own.split("static BOOL encodeVideoOutBlank(",1)[1].split("- (G3FlipResult)scanout:",1)[0]
             block="#if TARGET_OS_OSX && G3_AIR_CAPTURE_FIT43"+own.split("#if TARGET_OS_OSX && G3_AIR_CAPTURE_FIT43",1)[1].split("- (void)mtkView:",1)[0]
             token="- (void)mtkView:(MTKView *)view drawableSizeWillChange:"
-            return old.replace(token,helper+block+token,1)
+            old=old.replace(token,helper+block+token,1)
+            if wide1680_fixture:
+                start="#if TARGET_OS_OSX && G3_AIR_WIDE_1680_ADAPTER"
+                end="- (G3Display)display {"
+                if old.count(end)!=1 or own.count(start)!=1:raise ValueError("unknown stock allocation ABI")
+                old=old.replace(end,start+own.split(start,1)[1].split(end,1)[0]+end,1)
+            return old
         if name=="ios_play.m":
             block="#if G3_AIR_CAPTURE_FIT43\nstatic BOOL airCaptureFit43"+own.split("#if G3_AIR_CAPTURE_FIT43\nstatic BOOL airCaptureFit43",1)[1].split("void g3_host_frame(",1)[0]
             token="void g3_host_frame("
@@ -47,6 +53,20 @@ def link(donor, source, deps, graphics, out, checkpoint_reader=False):
             proof=start+own.split(start,1)[1].split('        airGaiaTiming("screen_ready");',1)[0]
             if old.count(stop)!=1:raise ValueError("donor does not expose expected startup boundary")
             old=old.replace(stop,proof+stop,1)
+            if wide1680_fixture:
+                # Require exactly the standalone no-guest fixture option.
+                # Unknown or omitted options must never fall into normal Play.
+                gate='        if (argc!=6) return 2;'
+                if old.count(gate)!=1:raise ValueError("unknown fixture main boundary")
+                old=old.replace(gate,gate+"""
+        const char *allocation=getenv("G3_AIR_1680_FIXED_TARGET_FIXTURE");
+        if (!allocation || strcmp(allocation,"exclusive-resource-allocation-no-guest") ||
+            getenv("G3_MAC_WINDOW") || getenv("G3_AIR_GAIA_VISIBLE") ||
+            getenv("G3_AIR_CAPTURE_FIT43") || getenv("G3_AIR_CAPTURE_FIT43_PREFLIGHT")) return 2;""",1)
+                old=old.replace(stop,"""        const BOOL allocated=[screen airWide1680AllocationProof];
+        fflush(NULL);
+        return allocated ? 0 : 6;
+"""+stop,1)
             if checkpoint_reader:
                 timing_begin="static void airGaiaTiming("
                 main_begin="int main("
@@ -101,6 +121,7 @@ def link(donor, source, deps, graphics, out, checkpoint_reader=False):
         else:
             dest.write_text(replace(Path(sub),name))
             extra=["-DG3_AIR_CAPTURE_FIT43=1","-I"+str(header.parent)]
+            if wide1680_fixture:extra.append("-DG3_AIR_WIDE_1680_ADAPTER=1")
         if name=="ios_play.m": extra+=["-include",str(header)] + (["-DG3_AIR_CHECKPOINT_READ=1"] if checkpoint_reader else [])
         obj=out/(meta_name+".o")
         run([flags[0],*extra,*flags[1:],"-c",dest,"-o",obj])
@@ -129,11 +150,12 @@ def link(donor, source, deps, graphics, out, checkpoint_reader=False):
     symbols=subprocess.check_output(["xcrun","nm","-u",binary],env=env,text=True)
     if any(x in symbols for x in ("_AudioQueue","_AudioDevice","_AudioUnit","_AudioOutput","_AVAudioEngine")):
         raise ValueError("unapproved audio device dependency")
-    (out/"link.json").write_text(json.dumps(dict(host=sha(binary),graphics=stock,objects=checks,no_audio_device=True,decoder_only_audio_converter="_AudioConverter" in symbols,engine_scene_opt_in=True,checkpoint_reader=checkpoint_reader,game_run=False),indent=2)+"\n")
+    (out/"link.json").write_text(json.dumps(dict(host=sha(binary),graphics=stock,objects=checks,no_audio_device=True,decoder_only_audio_converter="_AudioConverter" in symbols,engine_scene_opt_in=True,checkpoint_reader=checkpoint_reader,game_run=False,wide1680_fixture=wide1680_fixture),indent=2)+"\n")
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     for k in ("donor","source","deps","graphics","out"):parser.add_argument("--"+k,type=Path,required=True)
     parser.add_argument("--checkpoint-reader",action="store_true")
+    parser.add_argument("--wide1680-fixture",action="store_true")
     a=parser.parse_args()
-    link(a.donor,a.source,a.deps,a.graphics,a.out,a.checkpoint_reader)
+    link(a.donor,a.source,a.deps,a.graphics,a.out,a.checkpoint_reader,a.wide1680_fixture)

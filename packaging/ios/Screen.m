@@ -2277,6 +2277,40 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 }
 #endif
 
+#if TARGET_OS_OSX && G3_AIR_WIDE_1680_ADAPTER
+- (G3Display)airWide1680MetadataDisplay {
+    return (G3Display){.context=(__bridge void *)self,.width=1680,.height=720,
+        .resize=resizeOutput,.targets=registerTargets};
+}
+- (BOOL)airWide1680AllocationProof {
+    G3Display d=[self airWide1680MetadataDisplay];
+    if (!d.context || !d.resize || !d.targets || d.drawGuest || d.flip || d.release ||
+        d.flush || d.dma || d.query || _displayRing || _video) return NO;
+    for (unsigned i=0;i<16;++i) if (_targets[i]) return NO;
+    if (d.resize(d.context,d.width,d.height)!=G3_VIDEO_RESIZED || !_video ||
+        _video.width!=1680 || _video.height!=720 || _video.sampleCount!=1 ||
+        _video.pixelFormat!=MTLPixelFormatBGRA8Unorm) return NO;
+    const G3BufferAttribute exact={.format=0x80000000,.width=1680,.height=720,.pitch=1792};
+    G3BufferAttribute invalid=exact;
+    invalid.format=0;
+    if (d.targets(d.context,0,3,&invalid)) return NO;
+    for (unsigned i=0;i<16;++i) if (_targets[i]) return NO;
+    if (!d.targets(d.context,0,3,&exact)) return NO;
+    for (unsigned i=0;i<3;++i) {
+        id<MTLTexture> t=_targets[i];
+        if (!t || t==_video || t.width!=1680 || t.height!=720 || t.sampleCount!=1 ||
+            t.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB || t.parentTexture ||
+            (t.usage&(MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead))!=
+                      (MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead))
+            return NO;
+        for (unsigned j=0;j<i;++j) if (t==_targets[j]) return NO;
+    }
+    for (unsigned i=3;i<16;++i) if (_targets[i]) return NO;
+    fprintf(stderr,"AIR_1680_TARGETS width=1680 height=720 guest_pitch=1792 stock_textures=3 present=0 draw=0 ack=0 guest=0\n");
+    return YES;
+}
+#endif
+
 - (G3Display)display {
 #if G3_PAIRED_INTERNAL
     const BOOL smaller=self.selectedInternalHeight==540;

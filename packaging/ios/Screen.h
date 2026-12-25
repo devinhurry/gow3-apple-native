@@ -9,6 +9,10 @@
 @property(nonatomic) unsigned selectedInternalHeight;
 #endif
 @property(nonatomic, readonly) G3Display display;
+#if G3_AIR_WIDE_1680_ADAPTER
+- (G3Display)airWide1680MetadataDisplay;
+- (BOOL)airWide1680AllocationProof;
+#endif
 #if G3_AIR_CAPTURE_FIT43
 - (NSData *)airCaptureStockFit43:(id<MTLTexture>)source error:(NSError **)error;
 #endif
