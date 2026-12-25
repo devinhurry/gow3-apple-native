@@ -2,6 +2,9 @@
 #import <GameController/GameController.h>
 #include <stdatomic.h>
 #include <time.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "MobileLifecycle.h"
 #include "FirstBattleReplay.h"
 #include "../../src/runtime_pad_types.h"
@@ -16,10 +19,28 @@ static GCColor *originalColor;
 // One atomic snapshot prevents a multi-touch change from splitting across reads.
 static _Atomic uint64_t virtualState = UINT64_C(0x8080808000000000);
 static _Atomic uint32_t virtualTapButtons;
+#if G3_SHADOW_METADATA_SCOUT && !TARGET_OS_IOS
+static _Atomic unsigned padAuditVersion,padAuditPoll;
+static BOOL padAuditEnabled(void) {
+    const char *v=getenv("G3_PAD_DELIVERY_AUDIT");
+    const char *scout=getenv("G3_SHADOW_FEET_CENSUS");
+    return v && !strcmp(v,"1") && scout && !strcmp(scout,"1");
+}
+#endif
 void g3_queue_pad_tap(uint32_t button) { atomic_fetch_or(&virtualTapButtons,button); }
 void g3_clear_pad_taps(void) { atomic_store(&virtualTapButtons,0); }
 void g3_set_pad(uint32_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) {
+#if G3_SHADOW_METADATA_SCOUT && !TARGET_OS_IOS
+    const BOOL audit=padAuditEnabled();
+    if(audit) atomic_fetch_add(&padAuditVersion,1);
+#endif
     virtualState = buttons | (uint64_t)lx<<32 | (uint64_t)ly<<40 | (uint64_t)rx<<48 | (uint64_t)ry<<56;
+#if G3_SHADOW_METADATA_SCOUT && !TARGET_OS_IOS
+    if(audit) {
+        unsigned seq=(atomic_fetch_add(&padAuditVersion,1)+1)/2;
+        if(seq<=64) fprintf(stderr,"pad-audit publish ticket=%u buttons=%x\n",seq,buttons);
+    }
+#endif
 }
 #endif
 
@@ -141,6 +162,9 @@ static int32_t readState(int32_t handle, PadData *out) {
                          .right_x=axis(pad.rightThumbstick.xAxis.value), .right_y=axis(-pad.rightThumbstick.yAxis.value),
                          .timestamp=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000, .orientation={0,0,0,1}};
 #ifdef GOW3_IOS_PLAY
+#if G3_SHADOW_METADATA_SCOUT && !TARGET_OS_IOS
+        unsigned before=padAuditEnabled() ? atomic_load(&padAuditVersion) : 0;
+#endif
         uint64_t input = virtualState;
 #ifdef G3_IOS_FIRST_BATTLE
         uint64_t replay;
@@ -205,6 +229,15 @@ static int32_t readState(int32_t handle, PadData *out) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [NSNotificationCenter.defaultCenter postNotificationName:@"G3PhysicalPadActive" object:nil];
             });
+        }
+#endif
+#if G3_SHADOW_METADATA_SCOUT && !TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+        const unsigned after=before ? atomic_load(&padAuditVersion) : 0;
+        if(before && before==after && !(before&1) && before/2<=64) {
+            unsigned observed=atomic_load(&padAuditPoll);
+            if(observed<before && atomic_compare_exchange_strong(&padAuditPoll,&observed,before))
+                fprintf(stderr,"pad-audit delivered ticket=%u virtual=%x guest=%x physical=%d\n",
+                        before/2,(unsigned)input,(unsigned)out->buttons,pad!=nil);
         }
 #endif
     }
