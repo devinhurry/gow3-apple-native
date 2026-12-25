@@ -1,0 +1,101 @@
+"""Offline incremental 4:3 host; no normal Play changes and never launch it."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+
+from air_wide_probe_link import sha
+from native import REPO, compiler
+from play_deps import shader_libraries
+
+def link(donor, source, deps, graphics, out):
+    stock="558866e16e01102c276ecf8040ab55cbf3739f40cb7e6eb441353250c4a5507b"
+    assert sha(graphics)==stock
+    receipt=json.loads((donor/"shader-image.json").read_text())
+    assert receipt["sha256"]==stock and sha(donor/"play-test")==receipt["binary"]
+    out.mkdir(mode=0o700)
+    (out/"tmp").mkdir(mode=0o700)
+    for sub in ("src","packaging","tests"): (out/sub).mkdir()
+    (out/"packaging/ios").mkdir()
+    (out/"src/runtime_pad_types.h").symlink_to(source/"src/runtime_pad_types.h")
+    env=dict(os.environ,TMPDIR=str(out/"tmp"),CLANG_MODULE_CACHE_PATH=str(out/"tmp/modules"))
+    def run(cmd):
+        with (out/"commands.txt").open("a") as f:f.write(shlex.join(map(str,cmd))+"\n")
+        subprocess.run(cmd,env=env,check=True)
+    def replace(sub,name):
+        old=(source/sub/name).read_text()
+        own=(REPO/sub/name).read_text()
+        if name=="Screen.h":
+            token="@property(nonatomic, readonly) G3Display display;"
+            if old.count(token)!=1:raise ValueError("unknown donor Screen ABI")
+            return old.replace(token,token+"\n- (NSData *)airCaptureStockFit43:(id<MTLTexture>)source error:(NSError **)error;",1)
+        if name=="Screen.m":
+            helper="static BOOL encodeVideoOutBlank("+own.split("static BOOL encodeVideoOutBlank(",1)[1].split("- (G3FlipResult)scanout:",1)[0]
+            block="#if TARGET_OS_OSX && G3_AIR_CAPTURE_FIT43"+own.split("#if TARGET_OS_OSX && G3_AIR_CAPTURE_FIT43",1)[1].split("- (void)mtkView:",1)[0]
+            token="- (void)mtkView:(MTKView *)view drawableSizeWillChange:"
+            return old.replace(token,helper+block+token,1)
+        if name=="ios_play.m":
+            block="#if G3_AIR_CAPTURE_FIT43\nstatic BOOL airCaptureFit43"+own.split("#if G3_AIR_CAPTURE_FIT43\nstatic BOOL airCaptureFit43",1)[1].split("void g3_host_frame(",1)[0]
+            token="void g3_host_frame("
+            old=old.replace(token,block+token,1)
+            suffix=old.index(token)
+            return old[:suffix]+old[suffix:].replace("    ++frames;","    ++frames;\n    if (airCaptureFit43(image,rendered)) return;",1)
+        if name=="Controller.m":
+            start=old.index("static GCExtendedGamepad *currentPad(void)")
+            end=old.index("\n}",start)+2
+            return (old[:start]+"static GCExtendedGamepad *currentPad(void) { return nil; }"+old[end:]).replace("    (void)GCController.controllers;","    /* Private offscreen host never enumerates physical controllers. */")
+        raise ValueError(name)
+    header=out/"packaging/ios/Screen.h"
+    header.write_text(replace(Path("packaging/ios"),"Screen.h"))
+    altered={}
+    for kind,sub,name in (("renderer","packaging/ios","Screen.m"),("renderer","tests","ios_play.m"),
+                          ("renderer","packaging/ios","Controller.m"),("runtime","src","runtime_audio.c"),
+                          ("runtime","tests","air_wide_no_device.c")):
+        dest=out/sub/name
+        meta_name="Audio.c" if name=="air_wide_no_device.c" else name
+        meta=json.loads((donor/f"play-{kind}"/(meta_name+".inputs.json")).read_text())
+        flags=meta["inputs"]["flags"]
+        assert (donor/f"play-{kind}"/(meta_name+".o")).is_file()
+        if name in ("runtime_audio.c","air_wide_no_device.c"):
+            dest.write_text((REPO/sub/name).read_text())
+            extra=["-DG3_AIR_WIDE_FIRST_RECT=1","-I"+str(REPO/"packaging/ios")]
+        else:
+            dest.write_text(replace(Path(sub),name))
+            extra=["-DG3_AIR_CAPTURE_FIT43=1","-I"+str(header.parent)]
+        if name=="ios_play.m": extra+=["-include",str(header)]
+        obj=out/(meta_name+".o")
+        run([flags[0],*extra,*flags[1:],"-c",dest,"-o",obj])
+        altered[meta_name+".o"]=obj
+    objects=[]
+    checks={}
+    for dirname in ("play-renderer","play-runtime","aot-O3"):
+        entries=sorted((donor/dirname).glob("*.o"))
+        if dirname=="aot-O3" and len(entries)!=37:raise ValueError("unexpected AOT cohort")
+        for p in entries:
+            if p.name in altered:p=altered[p.name]
+            else:
+                side=p.with_suffix(".inputs.json")
+                if side.is_file() and json.loads(side.read_text())["object"]!=sha(p):
+                    raise ValueError(f"donor object mismatch: {p.name}")
+            checks[p.name]=sha(p)
+            objects.append(p)
+    libs=shader_libraries(deps,"macosx")
+    ff=deps/"ff-macosx/dist/lib"
+    frameworks=["Foundation","Metal","MetalKit","MetalFX","GameController","CoreHaptics","QuartzCore",
+                "CoreGraphics","IOSurface","CoreVideo","CoreFoundation","CoreMedia","AppKit","IOKit","AudioToolbox"]
+    binary=out/"capture43"
+    run([*compiler("macosx"),"-fobjc-arc","-fblocks",*objects,*libs,*(ff/f"lib{n}.a" for n in ("avcodec","swscale","avutil")),
+         *(x for n in frameworks for x in ("-framework",n)),"-lc++","-lcompression","-lz",
+         "-Wl,-dead_strip,-dead_strip_dylibs","-Xlinker","-map","-Xlinker",out/"capture43.map","-o",binary])
+    symbols=subprocess.check_output(["xcrun","nm","-u",binary],env=env,text=True)
+    if any(x in symbols for x in ("_AudioQueue","_AudioDevice","_AudioUnit","_AudioOutput","_AVAudioEngine")):
+        raise ValueError("unapproved audio device dependency")
+    (out/"link.json").write_text(json.dumps(dict(host=sha(binary),graphics=stock,objects=checks,no_audio_device=True,decoder_only_audio_converter="_AudioConverter" in symbols,game_run=False),indent=2)+"\n")
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    for k in ("donor","source","deps","graphics","out"):parser.add_argument("--"+k,type=Path,required=True)
+    a=parser.parse_args()
+    link(a.donor,a.source,a.deps,a.graphics,a.out)
