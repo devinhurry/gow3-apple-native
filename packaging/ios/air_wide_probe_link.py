@@ -60,6 +60,7 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtua
         subprocess.run(args,check=True)
     comp=[]
     sources=[header/'Bootstrap.c',header/'Submit.c',header/'RenderDiagnostic.c',REPO/'src/runtime_memory.c',REPO/'src/runtime_file.c',REPO/'src/runtime_audio.c',REPO/'tests/air_wide_boot.c']
+    if (width,height)==(1280,960):sources.append(REPO/'src/runtime_services.c')
     if graphics:sources += [REPO/'tests/air_wide_no_device.c']
     if virtual_pad:sources.append(REPO/"tests/air_wide_virtual_pad.c")
     for file in sources:
@@ -68,6 +69,7 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtua
         comp.append(obj)
     skip={'Audio.c.o','runtime_audio.c.o','runtime_ajm.c.o','runtime_mp3.c.o','runtime_videodec.c.o',
           'Mp3.c.o','Bootstrap.c.o','Submit.c.o','RenderDiagnostic.c.o','runtime_memory.c.o','runtime_file.c.o'}
+    if (width,height)==(1280,960):skip.add("runtime_services.c.o")
     # AudioOut itself is needed for the failure receipt; the provider in
     # the standalone entry terminates instead of opening a sound device.
     paths=[p for p in sorted(runtime.glob("*.o")) if p.name not in skip and not p.name.startswith("atrac-")]
