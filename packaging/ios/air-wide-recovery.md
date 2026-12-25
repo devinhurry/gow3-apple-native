@@ -556,3 +556,26 @@ Air without boot/input/audio/draw/flip/ACK, admitting three actual native
 sRGB targets. The separate headless metadata binary (stock 1680 provider
 plus sealed 37 native AOT, width 1680) is linked but has no live PM4,
 rendering, or screenshot evidence.
+
+### Native 4:3 Vert+ contract, separate from aspect-fit
+
+The 1024×768 PNG above represents a 16:9 aspect-fit reference, not
+completion of native 4:3. The independent native candidate changes the
+guest Full/Half render geometry to 1280×960 / 640×480 and changes the
+verified original aspect pair from 16/9 to 4/3. Its four checked camera
+sites leave the original focal quantity `f` unchanged. The stock
+projection path reads `f`, computes `f/aspect`, and consumes their
+reciprocals: with an otherwise identical camera, horizontal screen
+extent is preserved while vertical frustum tangent extent increases by
+4/3. The independent 1680×720 Hor+ profile instead preserves the vertical
+extent by scaling focal quantity and aspect together by 1.3125.
+
+Acceptance, still pending: use the same verified Gaia load and comparable
+camera pose and scene. Against a real 1280×720 reference, projected world
+anchors should retain X for Vert+ and translate Y about 120 pixels; actual
+game geometry must fill both newly visible bands, with no fit bars or
+stretch. For Hor+, anchors should retain Y and translate X about 200
+pixels, and actual objects/terrain must appear in newly visible left and
+right bands. Camera/animation discontinuities invalidate the comparison.
+Neither assertion is a substitute for observed stock render targets,
+ordered PM4, and a real eligible scene.
