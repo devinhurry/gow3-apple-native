@@ -12,7 +12,21 @@ int64_t runtime_file_close(int fd) { (void)fd; return 0; }
 static int choice_next=-1;
 int gow3gpu_choice_begin(const char *title, const char *const *items, const char *const *images, int count, int focus) { (void)title; (void)items; (void)images; (void)focus; return count>0; }
 int gow3gpu_choice_poll(void) { return choice_next; }
-int runtime_savedata_param(int32_t user, const char *dir, void *param) { (void)user; (void)dir; (void)param; return -1; }
+#if G3_AIR_GAIA_HEADLESS
+static bool test_pin;
+bool g3AirCheckpointPinnedNow(void) { return test_pin; }
+void g3_dialog_finish(int choice,const char *text) { (void)text; choice_next=choice; }
+#endif
+int runtime_savedata_param(int32_t user, const char *dir, void *param) {
+#if G3_AIR_GAIA_HEADLESS
+    if(user==1 && !strcmp(dir,"AUTOSAVE")) {
+        memset(param,0,RUNTIME_SAVE_PARAM_SIZE);
+        memcpy((unsigned char *)param+128,"(Auto Save) Gaia",sizeof("(Auto Save) Gaia"));
+        return 0;
+    }
+#endif
+    (void)user; (void)dir; (void)param; return -1;
+}
 int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size) { (void)user; (void)dir; (void)out; (void)size; return -1; }
 
 int main(void) {
@@ -66,6 +80,31 @@ int main(void) {
     assert(save_status()==DIALOG_FINISHED && save_result(out)==0);
     memcpy(&value,out+4,4); assert(value==SAVE_RESULT_CANCELED);
     assert(save_term()==0);
+
+#if G3_AIR_GAIA_HEADLESS
+    // Dedicated fixture answers only a genuine isolated Load request.
+    assert(setenv("G3_AIR_GAIA_HEADLESS","exact-isolated-autosave-dialog-once",1)==0);
+    new_title=NULL; name_count=1; strcpy(names[0],"AUTOSAVE");
+    memcpy(items+24,&name_count,4); memcpy(items+32,&new_title,8);
+    assert(save_init()==0);
+    assert(save_open(list)==0 && save_status()==DIALOG_FINISHED && save_result(out)==0);
+    memcpy(&value,out+4,4); assert(value==SAVE_RESULT_CANCELED); // stale/unverified
+    test_pin=true;
+    list[56]=1;
+    assert(save_open(list)==0 && save_status()==DIALOG_FINISHED && save_result(out)==0);
+    memcpy(&value,out+4,4); assert(value==SAVE_RESULT_CANCELED); // no auto-save writes
+    list[56]=2;
+    name_count=2; memcpy(items+24,&name_count,4);
+    assert(save_open(list)==0 && save_status()==DIALOG_FINISHED && save_result(out)==0);
+    memcpy(&value,out+4,4); assert(value==SAVE_RESULT_CANCELED); // no ambiguity
+    name_count=1; memcpy(items+24,&name_count,4);
+    assert(save_open(list)==0 && save_status()==DIALOG_FINISHED && save_result(out)==0);
+    memcpy(&value,out+8,4); assert(value==1 && !strcmp(chosen,"AUTOSAVE"));
+    assert(save_open(list)==0 && save_status()==DIALOG_FINISHED && save_result(out)==0);
+    memcpy(&value,out+4,4); assert(value==SAVE_RESULT_CANCELED); // no second selection
+    assert(save_term()==0);
+    unsetenv("G3_AIR_GAIA_HEADLESS");
+#endif
 
     /* PlayGo: installed, full speed, progress never divides by zero. */
     int32_t handle=0; uint64_t progress[2]; int32_t speed; uint16_t chunk=0;

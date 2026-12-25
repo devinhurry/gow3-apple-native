@@ -352,6 +352,18 @@ static bool checkpoint_fd(int h) {
         actual.st_ctimespec.tv_sec==checkpoint_identity.st_ctimespec.tv_sec &&
         actual.st_ctimespec.tv_nsec==checkpoint_identity.st_ctimespec.tv_nsec;
 }
+#if G3_AIR_GAIA_HEADLESS
+bool g3AirCheckpointPinnedNow(void) {
+    const char *path=getenv("G3_AIR_CHECKPOINT_EXPECTED");
+    static const char root[]="/Volumes/Example/GOW3/_wide-air-recovery/";
+    if(!path || strncmp(path,root,sizeof(root)-1) || !checkpoint_pinned)return false;
+    const int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return false;
+    const bool exact=checkpoint_fd(fd);
+    close(fd);
+    return exact; // No read accounting and no guest mount/result mutation.
+}
+#endif
 static void checkpoint_after_read(int h,int64_t offset,int64_t count,bool watched) {
     if(!watched || count<=0 || !checkpoint_fd(h))return;
     pthread_mutex_lock(&checkpoint_read_lock);
