@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 enum { G3GapBatch=1, G3GapAlreadyLate, G3GapRebase, G3GapOversleep, G3GapLow, G3GapCallback,
-       G3GapGuestMutex, G3GapGuestCond, G3GapGuestSema, G3GapGuestSleep,
+       G3GapGuestMutex, G3GapGuestCond, G3GapGuestSema, G3GapGuestSleep, G3GapGuestEqueue,
        G3GapGuestWaitUnknown, G3GapGuestWaitIncomplete };
 enum { G3GapSlots=48 };
 typedef struct {

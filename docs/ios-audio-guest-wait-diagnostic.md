@@ -4,8 +4,10 @@ audio buffer, gain, samples, deadlines, or callback. The drain running off
 the audio thread writes only numeric data. The default path does not read
 new clocks, take new locks, or allocate.
 After a successful AudioOut batch the calling thread may measure up to 16
-calls to the already-existing host mutex, condition, blocked semaphore
-and guest sleep paths. Nesting counts the outer covered call only. If the
+calls to the already-existing host mutex (including timed), condition, blocked semaphore,
+guest sleep and equeue paths. Equeue covers the host wait loop; it does
+not distinguish user, VideoOut or GNM deliveries. Nesting counts the outer
+covered call only. If the
 same thread enters another batch over 10 ms after the previous return
 (same epoch), report the covered call with most off-CPU time, of at least 1 ms
 off CPU, provided it fits entirely between the two endpoints. Limit the

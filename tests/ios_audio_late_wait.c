@@ -6,6 +6,8 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <time.h>
+#include <sys/event.h>
+#include "../packaging/ios/Bootstrap.h"
 #include <string.h>
 #include "../src/runtime.h"
 #include "../packaging/ios/Audio.h"
@@ -36,6 +38,16 @@ static int fake_clock(clockid_t clock,struct timespec *ts) {
 #undef clock_gettime
 static G3GapEvent events[32];
 static bool blocked;
+static bool equeueDelay;
+int gow3_ios_video_active(void) { abort(); } // not part of the CPU fixture
+uint64_t runtime_read_tsc(void) { abort(); }
+int fake_kevent(int fd,const struct kevent *in,int count,struct kevent *out,int capacity,const struct timespec *timeout) {
+    if(equeueDelay && !count && capacity>0) {
+        equeueDelay=false;
+        virtualWall+=28380000; virtualCpu+=1851875;
+    }
+    return kevent(fd,in,count,out,capacity,timeout);
+}
 static uint64_t mockWall=28380000,mockCpu=1851875;
 static unsigned emit_count(unsigned kind);
 int fake_pthread_mutex_lock(pthread_mutex_t *m) {
@@ -98,6 +110,30 @@ int main(int argc,char **argv) {
     int16_t quiet[512]={0};
     OutputParam slot={handle,quiet};
     assert(batch(&slot,1)==512);
+    if(!strcmp(mode,"equeue")) {
+        typedef struct {
+            uint64_t id; int16_t filter; uint16_t flags; uint32_t fflags; uint64_t data; void *user;
+        } TestEvent;
+        int32_t (*create)(int64_t *,const char *)=(void*)gow3_ios_event_resolve("sceKernelCreateEqueue");
+        int32_t (*delete)(int64_t)=(void*)gow3_ios_event_resolve("sceKernelDeleteEqueue");
+        int32_t (*add)(int64_t,uint32_t)=(void*)gow3_ios_event_resolve("sceKernelAddUserEvent");
+        int32_t (*trigger)(int64_t,uint32_t,void*)=(void*)gow3_ios_event_resolve("sceKernelTriggerUserEvent");
+        int32_t (*wait)(int64_t,TestEvent*,int,int*,const uint32_t*)=(void*)gow3_ios_event_resolve("sceKernelWaitEqueue");
+        assert(create && delete && add && trigger && wait);
+        int64_t queue=0;
+        assert(!create(&queue,"cpu-fixture") && !add(queue,7) && !trigger(queue,7,NULL));
+        int received=0;
+        TestEvent ev={0};
+        equeueDelay=true;
+        const uint32_t timeout=50000;
+        assert(!wait(queue,&ev,1,&received,&timeout) && !equeueDelay && received==1 && ev.id==7);
+        assert(batch(&slot,1)==512);
+        G3GapEvent e=event(G3GapGuestEqueue);
+        assert(e.kind && e.b==28380000 && e.c==1851875 && !event(G3GapGuestWaitUnknown).kind);
+        assert(!delete(queue) && !destroy(&mutex) && !audio_close(handle));
+        puts("matched resolved sceKernelWaitEqueue: real event delivery with virtual 28.380ms / 1.852ms");
+        return 0;
+    }
     if(!strcmp(mode,"sampled")) {
         virtualWall+=11000000;
         assert(batch(&slot,1)==512);
@@ -123,12 +159,15 @@ int main(int argc,char **argv) {
         puts("CPU-heavy 16ms call does not hide shorter 11.88ms off-CPU wait");
         return 0;
     }
-    if(!strcmp(mode,"known") || !strcmp(mode,"epoch") || !strcmp(mode,"bounds")) {
+    if(!strcmp(mode,"known") || !strcmp(mode,"timed") || !strcmp(mode,"epoch") || !strcmp(mode,"bounds")) {
         if(!strcmp(mode,"bounds"))
             for(unsigned i=0;i<G3WaitLimit;++i) assert(!lock(&mutex) && !unlock(&mutex));
         if(!strcmp(mode,"bounds")) assert(g3_audio_wait.attempts==G3WaitLimit && !g3_audio_wait.incomplete);
         blocked=strcmp(mode,"bounds")!=0;
-        assert(!lock(&mutex) && !unlock(&mutex));
+        if(!strcmp(mode,"timed")) {
+            int32_t (*timed)(void **,uint32_t)=(void*)runtime_mutex_resolve("IafI2PxcPnQ#libkernel");
+            assert(timed && !timed(&mutex,50000) && !unlock(&mutex));
+        } else assert(!lock(&mutex) && !unlock(&mutex));
         if(!strcmp(mode,"epoch")) epoch=3;
         if(!strcmp(mode,"bounds")) virtualWall+=28380000;
     } else if(!strcmp(mode,"invalid")) {
@@ -137,7 +176,7 @@ int main(int argc,char **argv) {
         virtualWall+=28380000;
     } else virtualWall+=28380000;
     assert(batch(&slot,1)==512 && writes==2);
-    if(!strcmp(mode,"known")) {
+    if(!strcmp(mode,"known") || !strcmp(mode,"timed")) {
         G3GapEvent e=event(G3GapGuestMutex);
         assert(e.kind && e.epoch==1 && e.port==0 && e.batch>0 && e.a+e.b<=e.uptime && e.b==28380000 && e.c==1851875);
         assert(!event(G3GapGuestWaitUnknown).kind && !event(G3GapGuestCond).kind);
@@ -155,7 +194,7 @@ int main(int argc,char **argv) {
     assert(!destroy(&mutex) && !audio_close(handle));
     return 0;
 }
-// The macOS fixture does not invoke this compatibility path.
+// Forward the host compatibility primitive to the fixture clock wrapper.
 int pthread_mutex_timedlock(pthread_mutex_t *mutex,const struct timespec *time) {
-    (void)mutex;(void)time;abort();
+    assert(time);return fake_pthread_mutex_lock(mutex);
 }

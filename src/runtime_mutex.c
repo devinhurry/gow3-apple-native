@@ -129,7 +129,9 @@ static ABI int32_t mutex_timedlock(GuestMutex **mutex, uint32_t usec) {
     if (e) return e;
     struct timespec end;
     if (deadline_after(&end, usec)) return orbis_error(EINVAL);
+    const uint64_t token=g3WaitBegin();
     e = timed_error(pthread_mutex_timedlock(&(*mutex)->native, &end));
+    g3WaitEnd(token,G3WaitMutex);
     if (!e) ++locks;
     return e;
 }

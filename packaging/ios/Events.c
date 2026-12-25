@@ -3,6 +3,7 @@
  * identifiers in separate namespaces even when both use event ID 6. */
 #include "EopReceipt.h"
 #include "runtime.h"
+#include "runtime_audio_wait.h"
 #include "Bootstrap.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -283,6 +284,7 @@ static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,c
     }
     struct kevent events[32];
     int n,error;
+    const uint64_t token=g3WaitBegin();
     for (;;) {
         // Normally the latched user event wakes immediately. A bounded
         // kernel wait also observes stop if triggering the event fails.
@@ -298,6 +300,7 @@ static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,c
         pthread_mutex_unlock(&guard);
         if (interrupted) break;
     }
+    g3WaitEnd(token,G3WaitEqueue);
     pthread_mutex_lock(&guard);
     int deleted=q->name!=name;
     cancelled=stopping;

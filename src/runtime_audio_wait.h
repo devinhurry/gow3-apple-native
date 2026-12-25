@@ -8,7 +8,7 @@
 #include <stdbool.h>
 #include <time.h>
 
-enum { G3WaitMutex=1, G3WaitCond, G3WaitSema, G3WaitSleep, G3WaitLimit=16 };
+enum { G3WaitMutex=1, G3WaitCond, G3WaitSema, G3WaitSleep, G3WaitEqueue, G3WaitLimit=16 };
 typedef struct {
     uint64_t generation, epoch, opened, begin, cpu, bestStart, bestWall, bestCpu;
     unsigned attempts, kind;
@@ -44,7 +44,7 @@ static inline void g3WaitEnd(uint64_t token,unsigned kind) {
     }
 }
 #else
-enum { G3WaitMutex=1, G3WaitCond, G3WaitSema, G3WaitSleep };
+enum { G3WaitMutex=1, G3WaitCond, G3WaitSema, G3WaitSleep, G3WaitEqueue };
 static inline uint64_t g3WaitBegin(void) {return 0;}
 static inline void g3WaitEnd(uint64_t token,unsigned kind) {(void)token;(void)kind;}
 #endif
