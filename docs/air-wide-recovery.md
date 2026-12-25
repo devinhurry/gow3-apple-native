@@ -155,3 +155,18 @@ only, not first-packet GPU correctness or later scene/render paths.
   then applies the signed-direction viewport clip helper. Do not simply
   scale XY or disable depth. The direct inputs or real owner of the tested
   depth are the next comparison boundary.
+* The natural-pass stock run `d553aa44…` reached real LOAD and stopped at
+  125.605 s, ready 1.394 s. It admitted no completed ROI. It did read 63
+  typed vertex-stream records (nine draws × seven actual GPU-bound streams):
+  attr0 is a small local 2D quad, attr2 normalized, attr3 a small distinct
+  atlas-window-like range. No CPU or GPU screen position was proved by that run.
+* A subsequently linked offline pair adds the real clip transform/Metal
+  viewport and a bounded reflection-driven witness for alias index 3,
+  declared size table index 2, VS constant words 16–31 after the actual
+  auxiliary offset. All three local selected-source VS variants reference
+  that matrix. Pair 1 alone also supports a CPU projected bounds witness
+  after read-only admission of six Float2 inputs and the actual matching
+  post-model and projection coefficients; the witness declines skinning,
+  mode 3, invalid/negative W, invalid inputs, or ambiguous/missing binding.
+  This is not fragment visibility, alpha survival, or a proof of a whole LOAD
+  string. No actual Hor+ menu was launched while shadow had the GPU.

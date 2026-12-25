@@ -128,6 +128,7 @@ static void requestDraw(MTKView *view) {
     G3Range auxiliary[2], clipTransform;
 #if G3_AIR_GLYPH_ROI
     unsigned airGlyphTag;
+    unsigned airGlyphCandidates[3];
 #endif
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
     unsigned airUpSerial,airUpLoad;
@@ -137,6 +138,7 @@ static void requestDraw(MTKView *view) {
 @property(nonatomic,strong) id<MTLBuffer> visibility;
 #if G3_AIR_GLYPH_ROI
 @property(nonatomic,strong) id<MTLBuffer> airGlyphSnapshot;
+@property(nonatomic,strong) id<MTLBuffer> airGlyphNaturalPass;
 #endif
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
 @property(nonatomic,strong) id<MTLBuffer> airUpSamples;
@@ -1614,6 +1616,12 @@ static bool airTraceTake(unsigned role) {
 #endif
 #if G3_AIR_NATIVE_UI_BINDINGS
 static _Thread_local unsigned airUiBindingKind,airUiBindingFrame,airUiBindingCount[3];
+#if G3_AIR_GLYPH_ROI
+static _Thread_local unsigned airGlyphMatrixArm;
+static _Thread_local bool airGlyphXYValid;
+static _Thread_local float airGlyphXY[6][2],airGlyphVP[4],airGlyphClip[4];
+#include "AirGlyphProject.h"
+#endif
 static unsigned g3AirUiGlyphPair(const G3Draw *d) {
     if (d->index_count!=6) return 0;
     if(d->vs==0xeb5091714ee8cbbfULL && d->ps==0xeb50917148e7d775ULL) return 1;
@@ -1814,6 +1822,18 @@ static unsigned airGlyphProbeTake(const G3Draw *d,id<MTLTexture> t) {
     const unsigned n=++count[pair-1];
     // Keep a bounded set of *individual* stock draws, not a generic trace.
     return n<=(pair==1 ? 20 : 8) ? pair*100+n : 0;
+}
+static unsigned airGlyphNaturalTake(id<MTLTexture> color,id<MTLTexture> depth,unsigned slot,
+                                   uint32_t control,NSUInteger load,NSUInteger store) {
+    static unsigned frame,used;
+    const unsigned anchor=atomic_load(&airUiTraceFrame);
+    if (!anchor || !atomic_load(&airUiTraceBudget) || slot!=16 || control!=0x700732 ||
+        !depth || depth.sampleCount!=1 || depth.width!=color.width || depth.height!=color.height ||
+        (color.width!=1280 && color.width!=1680) || color.height!=720 || color.sampleCount!=1 ||
+        color.pixelFormat!=MTLPixelFormatBGRA8Unorm || load!=MTLLoadActionLoad || store!=MTLStoreActionStore)
+        return 0;
+    if(frame!=anchor){frame=anchor;used=0;}
+    return used<8 ? 1000+(++used) : 0;
 }
 static bool airGlyphCopy(G3MetalReplay *r,id<MTLTexture> t,id<MTLBuffer> b,unsigned phase) {
     id<MTL4ComputeCommandEncoder> enc=[r.commands computeCommandEncoder];

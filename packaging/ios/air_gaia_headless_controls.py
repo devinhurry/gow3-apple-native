@@ -41,16 +41,19 @@ def issue(out,action,preview=None):
         atomic_new(out/"gaia-vertplus-before.json",json.dumps(dict(preview=preview))+"\n")
         atomic_new(out/"gaia-vertplus-world.request","")
         return
-    if action in ("trace-menu","trace-world"):
+    if action in ("trace-menu","trace-natural-menu","trace-world"):
         ready=json.loads((out/"headless-control-ready.json").read_text())
         world=action=="trace-world"
+        natural=action=="trace-natural-menu"
+        if natural and not ready.get("glyph_roi"):
+            raise ValueError("natural menu observation only admitted in isolated glyph audit")
         gate=ready.get("world_trace") if world else ready.get("menu_trace")
         if not gate or not marks or int(marks[-1][1])!=preview or not (
             out/f"gaia-observe-{preview:02}.png").is_file() or not (out/".gaia-action-0.json").is_file():
             raise ValueError("arm only from an actually inspected stock menu/world frame")
         if world and (CHECKPOINT not in log or not (out/".gaia-action-2.json").is_file()):
             raise ValueError("exact Gaia payload must already be read")
-        atomic_new(out/"gaia-ui-trace-armed.json",json.dumps(dict(preview=preview,world=world))+"\n")
+        atomic_new(out/"gaia-ui-trace-armed.json",json.dumps(dict(preview=preview,world=world,natural_title=natural))+"\n")
         atomic_new(out/"gaia-ui-trace.request","")
         return
     if action not in ORDER or not marks or int(marks[-1][1])!=preview:
@@ -81,7 +84,7 @@ def issue(out,action,preview=None):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("out",type=Path)
-    p.add_argument("action",choices=("preview","trace-menu","trace-world","unmask-world",*ORDER))
+    p.add_argument("action",choices=("preview","trace-menu","trace-natural-menu","trace-world","unmask-world",*ORDER))
     p.add_argument("--visually-verified-preview",type=int)
     a=p.parse_args()
     issue(a.out,a.action,a.visually_verified_preview)
