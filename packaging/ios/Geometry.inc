@@ -422,8 +422,8 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             }
 #if G3_SHADOW_METADATA_SCOUT
             uintptr_t observed=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
-            if(g3ScoutActive() && g3ScoutAnchorFrame==g3ShadowScoutOutput() && stageMask==MTLRenderStageFragment &&
-               observed==0x70bf200000ULL && (g3Tables[1].images & (1u<<index)) &&
+            if(g3ScoutActive() && stageMask==MTLRenderStageFragment &&
+               observed==G3_SHADOW_MASK_ADDRESS && (g3Tables[1].images & (1u<<index)) &&
                g3Tables[1].textureOwners[index]==texture &&
                g3Tables[1].textures[index]._impl==texture.gpuResourceID._impl) {
                 g3ScoutView=texture;g3ScoutSlot=(unsigned)index;++g3ScoutBindings;
@@ -1280,16 +1280,51 @@ retryPipeline:
     batch.draws++;
 #if G3_SHADOW_METADATA_SCOUT
     if(g3ScoutActive()) {
-        if(draw->address==0x70bf200000ULL && draw->vs==0x3af97853d381d0b6ULL &&
-           draw->ps==0x3af97853811d0c07ULL && draw->index_count==4 && target.width==1280 &&
-           target.height==720 && target.sampleCount==2 && target.pixelFormat==MTLPixelFormatBGRA8Unorm &&
-           depth && depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && depth.width==1280 &&
-           depth.height==720 && depth.sampleCount==2 && stencil && !second && mask==1 &&
-           control==0x4004b9 && c[0x1e0]==0x61410141) {
-            if(g3ScoutAnchorFrame!=g3ShadowScoutOutput()) fprintf(stderr,"feet-anchor frame=%u cohort=historical-packet-shape-only\n",g3ShadowScoutOutput());
-            g3ScoutAnchorFrame=g3ShadowScoutOutput();
+        const unsigned order=++g3ScoutOrder,frame=g3ShadowScoutOutput();
+        const G3ShadowReceiverMeta observed={
+            .vs=draw->vs,.ps=draw->ps,.destination=draw->address,.count=draw->index_count,
+            .mask=mask,.control=control,.blend=c[0x1e0],.stencil=stencil,.secondary=second!=nil,
+            .color=target.width==1280 && target.height==720 && target.sampleCount==2 &&
+                   target.pixelFormat==MTLPixelFormatBGRA8Unorm,
+            .depth=depth && depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 &&
+                   depth.width==1280 && depth.height==720 && depth.sampleCount==2,
+        };
+        if(g3_shadow_receiver_candidate(observed)) {
+            const unsigned reason=g3_shadow_receiver_reject(observed);
+            if(g3ScoutReasonRecords<48) {
+                ++g3ScoutReasonRecords;
+                fprintf(stderr,"feet-receiver-reason frame=%u order=%u reject=%x vs_match=%d ps_match=%d "
+                    "color_samples=%lu depth_samples=%lu stencil=%u mask=%x control=%x blend=%x "
+                    "coverage=unknown baseline=unknown\n",frame,order,reason,
+                    observed.vs==G3_SHADOW_RECEIVER_VS,observed.ps==G3_SHADOW_RECEIVER_PS,
+                    (unsigned long)target.sampleCount,(unsigned long)depth.sampleCount,
+                    observed.stencil,mask,control,c[0x1e0]);
+            } else if(g3ScoutReasonRecords==48) {
+                ++g3ScoutReasonRecords;fprintf(stderr,"feet-receiver-reason truncated=1 state=unknown\n");
+            }
+            if(!reason) {
+                if(g3ScoutAnchorFrame!=frame)
+                    fprintf(stderr,"feet-anchor frame=%u cohort=historical-packet-shape-only\n",frame);
+                g3ScoutAnchorFrame=frame;g3ScoutExactOrder=order;
+            }
         }
-        if(g3ScoutAnchorFrame==g3ShadowScoutOutput() && (draw->address==0x70ba910000ULL || batch->secondAddress==0x70ba910000ULL)) {
+        if(!g3ScoutApplicationPrinted && g3ScoutBindings &&
+           (draw->address==G3_SHADOW_COLOR_ADDRESS || batch->secondAddress==G3_SHADOW_COLOR_ADDRESS)) {
+            g3ScoutApplicationPrinted=YES;
+            G3ShadowBindingState state=g3_shadow_binding_state(g3ScoutBindings);
+            id<MTLTexture> bound=state==G3ShadowUnique ? g3ScoutView : nil;
+            id<MTLTexture> owner=G3_SURFACE_GET(G3_SHADOW_MASK_ADDRESS);
+            const BOOL sameOwner=bound && owner && g3TextureRoot(bound)==g3TextureRoot(owner);
+            G3TextureContent *content=sameOwner ? g3TextureContent(owner) : nil;
+            fprintf(stderr,"feet-fragment-application frame=%u order=%u state=%s prior_same_frame=%u "
+                "slot=%d type=%lu samples=%lu format=%lu owner_match=%d epoch_kind=%s owner_epoch=%llu "
+                "coverage=unknown baseline=unknown lineage=unknown\n",frame,order,
+                bound?"unique":state==G3ShadowAmbiguous?"ambiguous":"missing",g3ScoutAnchorFrame==frame && g3ScoutExactOrder<order?g3ScoutExactOrder:0,
+                bound?(int)g3ScoutSlot:-1,(unsigned long)bound.textureType,(unsigned long)bound.sampleCount,
+                (unsigned long)bound.pixelFormat,sameOwner,content?"owner-local":"unknown",
+                (unsigned long long)(content?content->epoch:0));
+        }
+        if(g3ScoutAnchorFrame==g3ShadowScoutOutput() && (draw->address==G3_SHADOW_COLOR_ADDRESS || batch->secondAddress==G3_SHADOW_COLOR_ADDRESS)) {
             unsigned seq=g3ScoutNext();
             if(seq) {
                 id<MTLTexture> view=g3ScoutBindings==1 ? g3ScoutView : nil;
