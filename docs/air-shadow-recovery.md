@@ -192,3 +192,25 @@ via the standard guest loader, and cannot be assumed to restore the
 earlier in-fight shadow anchor. Three prior 720 logs remained eligible
 before input; the same 4:3 log's pre-title input is excluded. No game
 launch or media opens were performed for this comparison.
+
+Fourth Circle is a separate issue even after the fresh start qualifies.
+In the original-image positive route, following the third Circle at
+1485, actual 41/42-DCB jobs were completed from guest flips 1549/1550
+and persisted through the fourth Circle at host 1605. The subsequent
+Pos050 allocation and OPENINGINT marker occurred at guest 1614.
+In the roster censor, Circle at host 1604 and release both reached
+the guest, while the observed stream stayed on the ~135 kB 34-DCB jobs
+through guest flip 1615. Its first completed 41-DCB job after the
+third Circle was guest 1618 and first completed 42-DCB job was guest
+1678. No OPENINGINT followed in that run. Thus the two one-frame-apart
+pulses were delivered under different command-stream states. That
+undermines a pure one-frame-timing explanation.
+
+A 41/42-DCB pair alone cannot attest that credits decoding and menu
+return completed: 41/42 jobs are also seen sporadically later in the
+censored route. The retained logs have decoder creation, but do not
+identify completion/deletion of the same active credits decoder or
+the guest menu activation. No fourth-pulse eligibility change is made;
+the missing proof is a real credits-session terminal/return joined to
+the menu phase. Do not replace it with another frame target/delay or
+apply the fresh route to the separate Gaia Continue/Load attempt.
