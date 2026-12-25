@@ -160,7 +160,8 @@ static unsigned frames, stopAfter, lastVisible;
 #if G3_SHADOW_METADATA_SCOUT
 #include "ShadowScoutWindow.h"
 static _Atomic unsigned shadowScoutFrame,shadowScoutCenter;
-static BOOL shadowScoutOnly,shadowScoutRelative;
+static BOOL shadowScoutOnly,shadowScoutRelative,shadowMenuObserve;
+static unsigned shadowMenuPictures;
 unsigned g3ShadowScoutOutput(void) { return atomic_load(&shadowScoutFrame); }
 unsigned g3ShadowScoutCenter(void) { return atomic_load(&shadowScoutCenter); }
 BOOL g3ShadowScoutRelative(void) { return shadowScoutRelative; }
@@ -171,7 +172,7 @@ static void g3ReadShadowAnchor(unsigned frames) {
     unsigned anchor=0;char nl=0;
     const BOOL exact=fscanf(f,"%u%c",&anchor,&nl)==2 && nl=='\n' && fgetc(f)==EOF;
     fclose(f);
-    const unsigned center=exact ? g3_shadow_scout_center(anchor) : 0;
+    const unsigned center=exact ? g3_shadow_scout_center_with_cap(anchor,stopAfter) : 0;
     if(center && frames<center-G3ShadowScoutRadius) {
         atomic_store(&shadowScoutCenter,center);
         fprintf(stderr,"feet-window battle_anchor=%u center=%u radius=%u source=confirmed-controller-trigger\n",
@@ -186,13 +187,13 @@ static unsigned interval = 60;
 static uint64_t last;
 static unsigned previous;
 static uint64_t previousFlips;
-static void snapshot(id<MTLTexture> image) {
+static BOOL snapshotAt(id<MTLTexture> image, NSString *path) {
     NSUInteger w = image.width, h = image.height;
     NSMutableData *pixels = [NSMutableData dataWithLength:w*h*4];
     if (![readbackScreen readTexture:image region:MTLRegionMake2D(0,0,w,h)
                      bytes:pixels.mutableBytes row:4*w]) {
         gow3_ios_post_stop("Mac snapshot pixel readback failed");
-        return;
+        return NO;
     }
     const uint8_t *src = pixels.bytes;
     NSBitmapImageRep *rgb = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
@@ -205,9 +206,12 @@ static void snapshot(id<MTLTexture> image) {
         for (unsigned c=0;c<3;c++) dst[k*3+c]=src[k*4+2-c];
     }
     NSData *png = [rgb representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-    NSString *path = [NSString stringWithFormat:@"frame-%06u.png",frames];
-    if (!png || ![png writeToFile:path atomically:YES]) gow3_ios_post_stop("GPU snapshot write failed");
+    if (!png || ![png writeToFile:path atomically:YES]) {
+        gow3_ios_post_stop("GPU snapshot write failed");
+        return NO;
+    }
     if (hi-lo>32) lastVisible=frames;
+    return YES;
     printf("Metal 4 output %u %lux%lu red=%u..%u\n",frames,w,h,lo,hi);
 }
 
@@ -347,7 +351,18 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
         last=now; previous=frames; previousFlips=flips;
     }
     if (!shadowScoutOnly && ((!interactive && !benchmark && (frames==1 || frames==stopAfter || (interval && !(frames%interval)))) || !unlink("snapshot")))
-        snapshot(image);
+        snapshotAt(image,[NSString stringWithFormat:@"frame-%06u.png",frames]);
+#if G3_SHADOW_METADATA_SCOUT
+    // Private lab commands only. Old snapshot files and all automatic
+    // screenshots remain disabled for the shadow scout.
+    if(shadowMenuObserve && rendered && shadowMenuPictures<12 && !g3ShadowScoutCenter() &&
+       !unlink("shadow-menu-picture.request")) {
+        const unsigned serial=++shadowMenuPictures;
+        NSString *path=[NSString stringWithFormat:@"shadow-menu-%02u.png",serial];
+        if(snapshotAt(image,path))
+            fprintf(stderr,"shadow-menu-picture id=%u output=%u\n",serial,frames);
+    }
+#endif
     if ((stopAfter && frames>=stopAfter) || !unlink("finish")) {
         if (benchmark && !finished) {
             unsigned first=frames>=PaceSamples ? frames-PaceSamples+1 : 2;
@@ -491,11 +506,15 @@ int main(int argc, const char **argv) {
         const char *relative=getenv("G3_SHADOW_SCOUT_RELATIVE");
         shadowScoutRelative=shadowScoutOnly && relative && !strcmp(relative,"1");
         if(shadowScoutOnly && interactive) return 2;
+        const char *menu=getenv("G3_SHADOW_MENU_OBSERVE");
+        shadowMenuObserve=menu && !strcmp(menu,"1");
+        if(shadowMenuObserve && (!shadowScoutRelative || !benchmark || interactive)) return 2;
         if(shadowScoutOnly && !shadowScoutRelative) atomic_store(&shadowScoutCenter,3920);
 #endif
         if (getenv("G3_HOST_FRAMES")) stopAfter=atoi(getenv("G3_HOST_FRAMES"));
 #if G3_SHADOW_METADATA_SCOUT
-        if(shadowScoutRelative && (!stopAfter || stopAfter>G3ShadowScoutHostCap)) return 2;
+        if(shadowScoutRelative &&
+           stopAfter!=(shadowMenuObserve ? G3ShadowScoutObservedHostCap : G3ShadowScoutHostCap)) return 2;
 #endif
         if (getenv("G3_CAPTURE_INTERVAL")) interval=atoi(getenv("G3_CAPTURE_INTERVAL"));
         NSDictionary *pins=[NSDictionary dictionaryWithContentsOfFile:@(argv[3])];

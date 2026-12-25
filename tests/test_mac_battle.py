@@ -86,6 +86,35 @@ class FreshOpeningPhase(unittest.TestCase):
                 self.assertIsNone(gate.ready_at)
 
 
+class ObservedMenu(unittest.TestCase):
+    def test_only_same_fresh_picture_and_role_allow_operator_input(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory=Path(temp)
+            c=battle.Controller(directory,credits_movie=True,shadow_menu_observe=True)
+            c.stage=1
+            c.credits=c.credits_skipped=True
+            c.previous=1200
+            req=directory/"shadow-menu-confirm.request"
+            with mock.patch.object(battle, "write_pad", return_value=True) as write:
+                c.feed("GNM flip 1500 index=0 arg=0")
+                write.assert_not_called()
+                c.feed("shadow-menu-picture id=1 output=1500")
+                for value in ("2 new-game","1 difficulty"):
+                    req.write_text(value)
+                    c.feed("GNM flip 1501 index=0 arg=0")
+                write.assert_not_called()
+                req.write_text("1 new-game")
+                c.feed("GNM flip 1502 index=0 arg=0")
+                write.assert_called_once()
+                c.feed("Pad at frame 1502: buttons=2000 left=128,128 hold=6")
+                c.feed("shadow-menu-picture id=2 output=1800")
+                req.write_text("1 difficulty")
+                c.feed("GNM flip 1800 index=0 arg=0")
+                self.assertEqual(write.call_count,1)
+                req.write_text("2 difficulty")
+                c.feed("GNM flip 1801 index=0 arg=0")
+                self.assertEqual(write.call_count,2)
+
 class EncoderTimestamps(unittest.TestCase):
     def test_timestamp_pairs_use_submit_window_and_segment_adjacency(self):
         def sample(job, next_index=7):

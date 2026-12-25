@@ -3,6 +3,10 @@
 #include <assert.h>
 #include <limits.h>
 int main(void) {
+    assert(!g3_shadow_scout_center_with_cap(3500,4005));
+    assert(g3_shadow_scout_center_with_cap(3500,4500)==4318);
+    assert(!g3_shadow_scout_center_with_cap(3500,4501));
+
     assert(g3_shadow_scout_center(0)==0);
     assert(g3_shadow_scout_center(1899)==0);
     assert(g3_shadow_scout_center(UINT_MAX)==0);

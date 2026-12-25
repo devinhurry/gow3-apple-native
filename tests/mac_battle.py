@@ -569,8 +569,11 @@ class OpeningPhaseGate:
 
 
 class Controller:
-    def __init__(self, directory, tolerance=0, *, credits_movie=False, opening_phase_gate=False):
+    def __init__(self, directory, tolerance=0, *, credits_movie=False, opening_phase_gate=False, shadow_menu_observe=False):
         self.credits_movie = credits_movie
+        self.shadow_menu_observe = shadow_menu_observe
+        self.menu_picture = None
+        self.menu_evidence = []
         self.opening_phase = OpeningPhaseGate() if opening_phase_gate else None
         self.credits_skipped = False
         self.directory, self.tolerance = directory, tolerance
@@ -673,8 +676,30 @@ class Controller:
                     self.skip_prelude_from(self.pre)
             else:
                 self.battle += 1
+        picture = re.fullmatch(r"shadow-menu-picture id=(\d+) output=(\d+)\s*",line)
+        if self.shadow_menu_observe and picture:
+            number, output = map(int,picture.groups())
+            if 1 <= number <= 12:
+                self.menu_picture = (number,output)
         action = self.action()
         if action and not self.pending and self.frame >= action[0] - 1:
+            if self.shadow_menu_observe and self.stage in (1,2) and action[2]=="intro":
+                # Explicit operator observation, not a title/time/DCB guess.
+                # Acknowledgement references this run's actual snapshot ID.
+                if not self.menu_picture:
+                    return
+                number, _ = self.menu_picture
+                path = self.directory / "shadow-menu-confirm.request"
+                try:
+                    value = path.read_text(encoding="ascii").strip()
+                    path.unlink()
+                except (OSError, UnicodeError):
+                    return
+                phase = "new-game" if self.stage==1 else "difficulty"
+                if value != f"{number} {phase}" or any(r["picture"]==number for r in self.menu_evidence):
+                    return
+                self.menu_evidence.append({"picture":number,"phase":phase})
+
             target, (buttons, hold, x, y), phase = action
             if write_pad(self.directory, f"{buttons} {hold} {x} {y} 128 128"):
                 self.pending = action
@@ -737,6 +762,9 @@ PS4_NATIVE_EXPERIMENT = {
 
 def run(args):
     opening_gate=getattr(args,"shadow_opening_phase_gate",False)
+    menu_observe=getattr(args,"shadow_menu_observe",False)
+    if menu_observe and not (opening_gate and getattr(args,"shadow_relative_census",False)):
+        raise ValueError("Menu observation requires the fresh relative shadow scout")
     if opening_gate and not args.credits_movie:
         raise ValueError("The opening phase gate requires the known fresh full-volume credits route")
     binary, rom, shaders, pair, bundle = [Path(x).resolve() for x in
@@ -768,6 +796,7 @@ def run(args):
         if args.window or args.capture_end or args.texture_readback or not 0 < args.timeout <= 260:
             raise ValueError("Relative shadow scout requires bounded headless/no-readback mode")
         env.update(G3_SHADOW_FEET_CENSUS="1",G3_SHADOW_SCOUT_RELATIVE="1",G3_HOST_FRAMES="4005")
+    if menu_observe: env.update(G3_SHADOW_MENU_OBSERVE="1",G3_HOST_FRAMES="4500")
     shadow_anchor_written=False
 
     if args.batch_query_post:
@@ -796,7 +825,7 @@ def run(args):
         env["DM_NVN_GPUPROF"] = f"every:{args.gpu_every}"
     command = [str(binary), str(rom), str(shaders), str(pair), str(bundle), str(user)]
     control = Controller(directory, args.frame_tolerance, credits_movie=args.credits_movie,
-                         opening_phase_gate=opening_gate)
+                         opening_phase_gate=opening_gate, shadow_menu_observe=menu_observe)
     started = time.monotonic()
     messages = queue.Queue()
     end_requested = False
@@ -882,6 +911,7 @@ def run(args):
     usage_selection=texture_stats["selection"] or {}
     usage_ok=args.texture_usage is None or (usage_selection.get("requested")==args.texture_usage and
         usage_selection.get("actual")==args.texture_usage and usage_selection.get("reason")=="none")
+    if menu_observe: result["observed_title_controls"] = control.menu_evidence
     if control.opening_phase:
         result["opening_phase_gate"] = control.opening_phase.receipt()
     result.update({"credits_movie": args.credits_movie, "rom_bytes": rom.stat().st_size, "run_note": args.note,
@@ -954,6 +984,8 @@ def main(argv=None):
         live.add_argument("--" + name, required=True)
     live.add_argument("--texture-readback", action="store_true",
                       help="use ordinary VideoOut textures and getBytes for a verification control run")
+    live.add_argument("--shadow-menu-observe", action="store_true",
+                      help="Allow bounded manual observation of the two real post-credits menu controls")
     live.add_argument("--shadow-opening-phase-gate", action="store_true",
                       help="Require the observed fresh title command-stream transition before the first press")
     live.add_argument("--credits-movie", action="store_true",
