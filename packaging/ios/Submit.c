@@ -1102,6 +1102,9 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
     Submission *job=malloc(sizeof(*job)+bytes);
     if (!job) gow3_ios_stop("GNM memory allocation");
     job->total=0;
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    const uint64_t airCopyEpoch=runtime_memory_metal_generation();
+#endif
     for (uint32_t i=0;i<count;i++) {
         runtime_memory_read_backing((uintptr_t)buffers[i],job->words+job->total,sizes[i]);
         job->total+=sizes[i]/4;
@@ -1125,7 +1128,9 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
     job->airRank=airIngressRank==UINT64_MAX ? 0:++airIngressRank;
     if(job->airRank) {
         AirIngressReceipt *r=&airIngressHistory[job->airRank%8];
-        *r=(AirIngressReceipt){job->airRank,runtime_memory_metal_generation(),g3AirWaitIngress(job->words,job->total)};
+        const uint64_t current=runtime_memory_metal_generation();
+        const uint64_t stable=!(airCopyEpoch&1) && airCopyEpoch==current ? current:0;
+        *r=(AirIngressReceipt){job->airRank,stable,g3AirWaitIngress(job->words,job->total)};
         airObserveLater(r);
     }
 #endif
