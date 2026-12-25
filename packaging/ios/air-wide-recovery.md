@@ -202,3 +202,12 @@ VideoOut state, physical window, flip/label acknowledgment or guest
 write. This validates the stock blank encoder and its completion/readback,
 not a paced guest blank flip or the still-unproven EOP label ownership.
 Private receipt: `offscreen1560-stock-blank-first/receipt.json`.
+
+The owner-observation variant additionally cross-checks the exact four-byte
+EOP target under the VMA lock against the live direct allocation table. It
+logs mapping category, protection, number of covering original allocations
+and a unique allocation's memory type, without reporting addresses, offsets
+or the event value. Zero or multiple owners and generic allocation types
+do not authenticate a dedicated label. The CPU fixture covers unallocated and
+out-of-range cells, exact endpoint fit and ambiguous coverage. Neither a
+guest write nor a blank flip is enabled by this batch.

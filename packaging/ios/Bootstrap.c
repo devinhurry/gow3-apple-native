@@ -332,14 +332,15 @@ void g3AirEopAuditPacket(G3AirEopAudit a,uint64_t epoch,uintptr_t label) {
     const uint64_t writer=atomic_load_explicit(&airWideDrainedEpoch,memory_order_acquire);
     const uintptr_t slots[3]={(uintptr_t)buffers[0].address,(uintptr_t)buffers[1].address,(uintptr_t)buffers[2].address};
     const bool eligible=g3AirEopEligible(a,active,drained,writer,epoch);
-    const G3AirLabelProof proof=eligible ? g3AirEopLabelProof(label,slots,epoch):G3AirLabelUnknown;
+    G3AirLabelOwner owner={0};
+    const G3AirLabelProof proof=eligible ? g3AirEopLabelProof(label,slots,epoch,&owner):G3AirLabelUnknown;
     if(airEopAuditSequence<8)
         fprintf(stderr,"AIR_WIDE_SYNC seq=%u kind=eop generation=%llu drained=%u dwords=%u complete=%u "
-            "event=%u event_index=%u source=%u interrupt=%u shape=%u addr_present=%u addr_aligned8=%u active=%u writer_match=%u label_proof=%u ack=0\n",
+            "event=%u event_index=%u source=%u interrupt=%u shape=%u addr_present=%u addr_aligned8=%u active=%u writer_match=%u label_proof=%u map_kind=%u protect=%u owner_type=%u owners=%u ack=0\n",
             ++airEopAuditSequence,(unsigned long long)epoch,(unsigned)(atomic_load(&draw_count)>0),
             a.packet_dwords,(unsigned)a.complete,a.event_type,a.event_index,a.source,a.interrupt,
             (unsigned)a.release_shape,(unsigned)a.address_present,(unsigned)a.address_aligned,
-            (unsigned)active,(unsigned)eligible,(unsigned)proof);
+            (unsigned)active,(unsigned)eligible,(unsigned)proof,owner.mapping,owner.protection,owner.owner_type,owner.owner_count);
     pthread_mutex_unlock(&airEopAuditGuard);
 }
 static void airEopAuditFlip(int handle,int slot,int mode) {

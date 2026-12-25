@@ -24,5 +24,14 @@ int main(void) {
     assert(g3AirBlankExact(1,-1,1,true,true,18,18));
     assert(!g3AirBlankExact(1,0,1,true,true,18,18) && !g3AirBlankExact(2,-1,1,true,true,18,18));
     assert(!g3AirBlankExact(1,-1,2,true,true,18,18) && !g3AirBlankExact(1,-1,1,true,true,18,20));
+    G3AirLabelOwner owner={0};
+    g3AirObserveOwner(&owner,false,16,0,64,3);
+    g3AirObserveOwner(&owner,true,62,0,64,3);
+    g3AirObserveOwner(&owner,true,0,1,64,3);
+    assert(!owner.owner_count);
+    g3AirObserveOwner(&owner,true,60,0,64,3);
+    assert(owner.owner_count==1 && owner.owner_type==3);
+    g3AirObserveOwner(&owner,true,60,60,4,2);
+    assert(owner.owner_count==2 && !owner.owner_type);
     return 0;
 }

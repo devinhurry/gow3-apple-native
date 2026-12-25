@@ -33,7 +33,13 @@ static inline bool g3AirBlankExact(int handle,int slot,int mode,bool active,bool
 static inline bool g3AirEopEligible(G3AirEopAudit a,bool active,bool drained,uint64_t e,uint64_t current) {
     return g3AirEopExactShape(a) && active && drained && e && !(e&1) && current==e;
 }
+typedef struct { unsigned mapping, protection, owner_type, owner_count; } G3AirLabelOwner;
+static inline void g3AirObserveOwner(G3AirLabelOwner *owner,bool used,uint64_t loc,uint64_t start,uint64_t size,unsigned type) {
+    if(!owner || !used || loc<start || loc-start>size || size-(loc-start)<4)return;
+    if(++owner->owner_count==1)owner->owner_type=type;
+    else owner->owner_type=0;
+}
 #if G3_AIR_WIDE_NEXT_BOUNDARY
 void g3AirEopAuditPacket(G3AirEopAudit audit,uint64_t epoch,uintptr_t label);
-G3AirLabelProof g3AirEopLabelProof(uintptr_t label,const uintptr_t slots[3],uint64_t epoch);
+G3AirLabelProof g3AirEopLabelProof(uintptr_t label,const uintptr_t slots[3],uint64_t epoch,G3AirLabelOwner *owner);
 #endif

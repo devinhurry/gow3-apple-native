@@ -1468,7 +1468,8 @@ done:
 #include "../packaging/ios/AirWideEopAudit.h"
 /* No mutation: a writable, non-overlapping VMA is not by itself a proven
  * label allocation. Physical overlap matters even when guest VAs differ. */
-G3AirLabelProof g3AirEopLabelProof(uintptr_t label,const uintptr_t slots[3],uint64_t epoch) {
+G3AirLabelProof g3AirEopLabelProof(uintptr_t label,const uintptr_t slots[3],uint64_t epoch,G3AirLabelOwner *owner) {
+    if(owner)*owner=(G3AirLabelOwner){0};
     const uint64_t span=5111808;
     if(!slots || !label || (label&7) || label>UINTPTR_MAX-4 || !epoch || (epoch&1))return G3AirLabelUnknown;
     G3AirLabelProof result=G3AirLabelAbsent;
@@ -1488,6 +1489,13 @@ G3AirLabelProof g3AirEopLabelProof(uintptr_t label,const uintptr_t slots[3],uint
         const uint64_t at=vmas[j].phys+va-vmas[j].start;
         if(at>UINT64_MAX-span)goto done;
         if(lo<at+span && at<lo+4){result=G3AirLabelScanoutOverlap;goto done;}
+    }
+    if(owner) {
+        owner->mapping=vmas[i].kind==KIND_DIRECT ? 1 : vmas[i].kind==KIND_FLEXIBLE ? 2 : 0;
+        owner->protection=(unsigned)vmas[i].prot&0x77u;
+        if(owner->mapping==1)
+            for(unsigned j=0;j<LIMIT;j++)
+                g3AirObserveOwner(owner,blocks[j].used,lo,blocks[j].start,blocks[j].size,(unsigned)blocks[j].type);
     }
     result=G3AirLabelMappedUnproven;
 done:
