@@ -22,7 +22,7 @@ def replace_compile(cmd, source, out, flags):
     assert cmd[-2]=="-o" and cmd[-4]=="-c"
     return [cmd[0],*flags,*cmd[1:-3],str(source),"-o",str(out)]
 
-def build(gaia,native,out,padded=False):
+def build(gaia,native,out,padded=False,ui_trace=False):
     g=json.loads((gaia/"link.json").read_text())
     n=json.loads((native/"link.json").read_text())
     w,h=n["profile"],n.get("height",720)
@@ -40,6 +40,7 @@ def build(gaia,native,out,padded=False):
     (out/"tmp").mkdir(mode=0o700)
     if padded and (w,h)!=(1680,720):raise ValueError("padded dual proved only for actual Hor+ 1680")
     proof=["-DG3_AIR_NATIVE_DUAL_PADDED_PROOF=1"] if padded else []
+    if ui_trace:proof.append("-DG3_AIR_NATIVE_UI_TRACE=1")
     flow="-DG3_AIR_NATIVE_STOCK_FLOW=1"
     dims=[f"-DG3_AIR_WIDE_WIDTH={w}",f"-DG3_AIR_WIDE_HEIGHT={h}"]
     scoped={}
@@ -81,7 +82,7 @@ def build(gaia,native,out,padded=False):
     run(cmd)
     receipt=dict(host=sha(output),gaia=GAIA,graphics=GRAPHICS,native=REGS[(w,h)],width=w,height=h,
                  boot=n["boot"],patch=n["patch"],aot=n["aot"],scoped={k:sha(v) for k,v in scoped.items()},
-                 game_run=False,no_audio_device=True,stock_full_provider=True,native_dual_padded=padded)
+                 game_run=False,no_audio_device=True,stock_full_provider=True,native_dual_padded=padded,ui_trace=ui_trace)
     (out/"link.json").write_text(json.dumps(receipt,indent=2)+"\n")
     print(receipt["host"])
 
@@ -89,5 +90,6 @@ if __name__=="__main__":
     a=argparse.ArgumentParser(description=__doc__)
     for k in ("gaia","native","out"):a.add_argument("--"+k,type=Path,required=True)
     a.add_argument("--padded-dual",action="store_true")
+    a.add_argument("--ui-trace",action="store_true")
     o=a.parse_args()
-    build(o.gaia.resolve(),o.native.resolve(),o.out.resolve(),o.padded_dual)
+    build(o.gaia.resolve(),o.native.resolve(),o.out.resolve(),o.padded_dual,o.ui_trace)

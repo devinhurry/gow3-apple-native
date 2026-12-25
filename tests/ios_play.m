@@ -416,6 +416,11 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
 #endif
     }
     ++frames;
+#if G3_AIR_NATIVE_UI_TRACE && G3_AIR_GAIA_HEADLESS
+    extern void g3AirNativeUiTraceFrame(unsigned,bool);
+    if (airGaiaHeadlessEnabled())
+        g3AirNativeUiTraceFrame(frames,rendered && !unlink("gaia-ui-trace.request"));
+#endif
 #if G3_AIR_CAPTURE_FIT43
 #if G3_AIR_GAIA_HEADLESS
     airGaiaObserveFrame(image,rendered);

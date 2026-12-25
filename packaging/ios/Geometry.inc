@@ -1240,6 +1240,10 @@ retryPipeline:
         enc_r_visibility(encoder,MTLVisibilityResultModeCounting,(batch->visibilityStart+batch.draws)*8);
     }
     MTLPrimitiveType primitive=draw->strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;
+#if G3_AIR_NATIVE_UI_TRACE
+    g3AirUiTraceDraw(draw,"geometry_encoded",slot,target,nil,vp,
+                     (vertex.flat?1u:0u)|(fragment.flat?2u:0u)|(ib.contents?4u:0u));
+#endif
     if (ib.contents) [encoder drawIndexedPrimitives:primitive indexCount:draw->index_count
             indexType:draw->index_size==2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
             indexBuffer:ib.gpuAddress indexBufferLength:length instanceCount:draw->instances

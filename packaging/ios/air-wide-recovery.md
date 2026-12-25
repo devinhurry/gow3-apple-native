@@ -779,3 +779,32 @@ actual live source exists, normal stock resolve and normal writes are
 used. This is a candidate until the real stock session passes its old
 boundary. The 4:3 live descriptor has not been captured; no 4:3
 render-path change is inferred from these results.
+
+### Fixed boundary; newly observed title composition
+
+The repaired d6487b7d… guest passed actual padded-source admission and
+stock geometry submission. It then presented at least 13,440 logical
+stock flips and reached the real animated title after an observed
+credit-scene action. Presenting logo, left rain and right character,
+and showing the Circle icon is not evidence of selectable text or
+gameplay. Three genuine title previews do not show New Game / Load /
+Options / Treasures or the Select label, while the existing actual
+16:9 title sandbox image shows them. Two recurring luma discontinuities
+are exactly at columns 198 and 1482 in those 1680-wide frames
+(median across rows: 14 and 11–12 luma units; neighboring columns
+mostly 0–1), consistent with a centered nominal 1280-wide layer
+boundary, not proof of whether a glyph draw was skipped or its
+composition clipped/filtered. We did not send Down, confirm, or any
+blind LOAD input. The standard 240-second post-ready bound expired
+(243.939 seconds including measured readiness and cleanup); no Gaia
+AUTOSAVE read, no gameplay candidate. Sole GPU lane released.
+
+The opt-in UI trace arms only when a dedicated headless request marker
+is consumed on a rendered frame. It logs limited stock renderer draw
+requests and actual encoded geometry/fullscreen operations for the next
+two frame intervals, source/declared and destination dimensions,
+viewport/clipping data, program IDs and renderer role flags. It logs no
+guest pointers or pixels. Compare same-stage stock 16:9 and native
+using the proof before changing a crop/viewport: neither the misplaced
+rectangle nor the exact point where font first vanishes is asserted
+from the screenshot alone.

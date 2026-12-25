@@ -1571,6 +1571,32 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
     }
 }
 #endif
+#if G3_AIR_NATIVE_UI_TRACE
+// Two actual completed frame intervals; neither permit nor alter a draw.
+// Scissor and viewport values come from the original packet/stock encoder.
+static _Atomic unsigned airUiTraceBudget,airUiTraceFrame;
+void g3AirNativeUiTraceFrame(unsigned frame,bool request) {
+    if (request) atomic_store(&airUiTraceBudget,768);
+    const unsigned prior=atomic_load(&airUiTraceFrame);
+    if (request) atomic_store(&airUiTraceFrame,frame);
+    else if (prior && frame-prior>2) atomic_store(&airUiTraceBudget,0);
+}
+static void g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
+                            id<MTLTexture> dest,id<MTLTexture> input,const float *vp,unsigned flags) {
+    unsigned left=atomic_load(&airUiTraceBudget);
+    while (left && !atomic_compare_exchange_weak(&airUiTraceBudget,&left,left-1)) {}
+    if (!left) return;
+    const uint32_t *c=d->context;
+    fprintf(stderr,"AIR_NATIVE_UI_DRAW anchor=%u kind=%s slot=%u draw=%ux%u dst=%lux%lu "
+        "src=%lux%lu declared_src=%ux%u fmt=%#x vs=%llx ps=%llx vc=%u ic=%u mask=%#x "
+        "scissor=%#x,%#x vp=%.3f,%.3f,%.3f,%.3f flags=%#x\n",
+        atomic_load(&airUiTraceFrame),path,slot,d->width,d->height,
+        (unsigned long)dest.width,(unsigned long)dest.height,(unsigned long)input.width,(unsigned long)input.height,d->tex_width,d->tex_height,
+        d->format,(unsigned long long)d->vs,(unsigned long long)d->ps,d->vertex_count,d->index_count,
+        c ? c[0x8e]&c[0x8f] : 0,c ? c[0xc] : 0,c ? c[0xd] : 0,
+        vp ? vp[0] : 0,vp ? vp[1] : 0,vp ? vp[2] : 0,vp ? vp[3] : 0,flags);
+}
+#endif
 #include "Geometry.inc"
 #ifdef GOW3_IOS_PLAY
 #include "Compute.inc"
@@ -1836,6 +1862,11 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
     g3RasterMetrics("fullscreen",target,z,slot,draw->width,draw->height,NULL,0,0);
 #endif
     [encoder setViewport:(MTLViewport){0,0,target.width,target.height,0,1}];
+#if G3_AIR_NATIVE_UI_TRACE
+    const float actualViewport[]={0,0,target.width,target.height};
+    g3AirUiTraceDraw(draw,"fullscreen_encoded",slot,target,image,actualViewport,
+                     (draw->second!=0)|((unsigned)draw->post_blend<<1));
+#endif
     // A GCN rect list supplies three corners. For this procedural VS,
     // vertex_id 3 generates the missing top-right corner.
     if (z) {
@@ -1985,6 +2016,10 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
             writing=(atomic_fetch_add_explicit(&pacing->writeSerial,1,memory_order_relaxed)+1)<<1 | 1;
             atomic_store_explicit(&pacing->slotWriter[slot],writing,memory_order_release);
         }
+#endif
+#if G3_AIR_NATIVE_UI_TRACE
+        if (!draw->cs && !draw->depth_sync)
+            g3AirUiTraceDraw(draw,"stock_draw_requested",slot,slot<16 ? screen->_targets[slot] : nil,nil,NULL,0);
 #endif
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
