@@ -10,7 +10,9 @@ from air_wide_probe_link import sha
 from native import REPO, compiler
 from play_deps import shader_libraries
 
-def link(donor, source, deps, graphics, out, checkpoint_reader=False, wide1680_fixture=False):
+def link(donor, source, deps, graphics, out, checkpoint_reader=False, wide1680_fixture=False,gaia_headless=False):
+    if gaia_headless and (not checkpoint_reader or wide1680_fixture):
+        raise ValueError("headless Gaia requires exclusive exact reader")
     stock="558866e16e01102c276ecf8040ab55cbf3739f40cb7e6eb441353250c4a5507b"
     assert sha(graphics)==stock
     receipt=json.loads((donor/"shader-image.json").read_text())
@@ -43,11 +45,13 @@ def link(donor, source, deps, graphics, out, checkpoint_reader=False, wide1680_f
                 old=old.replace(end,start+own.split(start,1)[1].split(end,1)[0]+end,1)
             return old
         if name=="ios_play.m":
-            block="#if G3_AIR_CAPTURE_FIT43\nstatic BOOL airCaptureFit43"+own.split("#if G3_AIR_CAPTURE_FIT43\nstatic BOOL airCaptureFit43",1)[1].split("void g3_host_frame(",1)[0]
+            start="#if G3_AIR_CAPTURE_FIT43\n#if G3_AIR_GAIA_HEADLESS"
+            block=start+own.split(start,1)[1].split("void g3_host_frame(",1)[0]
             token="void g3_host_frame("
             old=old.replace(token,'#include "AirFit43Pixels.h"\n'+block+token,1)
             suffix=old.index(token)
-            old=old[:suffix]+old[suffix:].replace("    ++frames;","    ++frames;\n    if (airCaptureFit43(image,rendered)) return;",1)
+            observer="\n    airGaiaObserveFrame(image,rendered);" if gaia_headless else ""
+            old=old[:suffix]+old[suffix:].replace("    ++frames;","    ++frames;"+observer+"\n    if (airCaptureFit43(image,rendered)) return;",1)
             start='#if G3_AIR_CAPTURE_FIT43\n        const char *preflight='
             stop='        NSLog(@"Mac Metal 4 ready'
             proof=start+own.split(start,1)[1].split('        airGaiaTiming("screen_ready");',1)[0]
@@ -67,6 +71,15 @@ def link(donor, source, deps, graphics, out, checkpoint_reader=False, wide1680_f
         fflush(NULL);
         return allocated ? 0 : 6;
 """+stop,1)
+            if gaia_headless:
+                gate='        if (argc!=6) return 2;'
+                if old.count(gate)!=1:raise ValueError("unknown headless Gaia main")
+                old=old.replace(gate,gate+"""
+        const char *gaiaHeadless=getenv("G3_AIR_GAIA_HEADLESS");
+        if (!gaiaHeadless || strcmp(gaiaHeadless,"exact-isolated-autosave-dialog-once") ||
+            getenv("G3_MAC_WINDOW") || getenv("G3_AIR_GAIA_VISIBLE") || !getenv("G3_BENCH_NO_AUTO_CAPTURE") ||
+            getenv("G3_AIR_CAPTURE_FIT43") || getenv("G3_AIR_CAPTURE_FIT43_PREFLIGHT") ||
+            !getenv("G3_AIR_CHECKPOINT_EXPECTED")) return 2;""",1)
             if checkpoint_reader:
                 timing_begin="static void airGaiaTiming("
                 main_begin="int main("
@@ -106,6 +119,7 @@ def link(donor, source, deps, graphics, out, checkpoint_reader=False, wide1680_f
                           ("renderer","packaging/ios","Controller.m"),("runtime","src","runtime_audio.c"),
                           ("runtime","tests","air_wide_no_device.c")]
     if checkpoint_reader:cohort.append(("runtime","src","runtime_file.c"))
+    if gaia_headless:cohort.append(("runtime","src","runtime_services.c"))
     for kind,sub,name in cohort:
         dest=out/sub/name
         meta_name="Audio.c" if name=="air_wide_no_device.c" else name
@@ -115,14 +129,16 @@ def link(donor, source, deps, graphics, out, checkpoint_reader=False, wide1680_f
         if name in ("runtime_audio.c","air_wide_no_device.c"):
             dest.write_text((REPO/sub/name).read_text())
             extra=["-DG3_AIR_WIDE_FIRST_RECT=1","-I"+str(REPO/"packaging/ios")]
-        elif name=="runtime_file.c":
+        elif name in ("runtime_file.c","runtime_services.c"):
             dest.write_text((REPO/sub/name).read_text())
             extra=["-DG3_AIR_CHECKPOINT_READ=1","-I"+str(REPO)]
+            if gaia_headless:extra.append("-DG3_AIR_GAIA_HEADLESS=1")
         else:
             dest.write_text(replace(Path(sub),name))
             extra=["-DG3_AIR_CAPTURE_FIT43=1","-I"+str(header.parent)]
             if wide1680_fixture:extra.append("-DG3_AIR_WIDE_1680_ADAPTER=1")
         if name=="ios_play.m": extra+=["-include",str(header)] + (["-DG3_AIR_CHECKPOINT_READ=1"] if checkpoint_reader else [])
+        if name=="ios_play.m" and gaia_headless:extra.append("-DG3_AIR_GAIA_HEADLESS=1")
         obj=out/(meta_name+".o")
         run([flags[0],*extra,*flags[1:],"-c",dest,"-o",obj])
         altered[meta_name+".o"]=obj
@@ -150,12 +166,13 @@ def link(donor, source, deps, graphics, out, checkpoint_reader=False, wide1680_f
     symbols=subprocess.check_output(["xcrun","nm","-u",binary],env=env,text=True)
     if any(x in symbols for x in ("_AudioQueue","_AudioDevice","_AudioUnit","_AudioOutput","_AVAudioEngine")):
         raise ValueError("unapproved audio device dependency")
-    (out/"link.json").write_text(json.dumps(dict(host=sha(binary),graphics=stock,objects=checks,no_audio_device=True,decoder_only_audio_converter="_AudioConverter" in symbols,engine_scene_opt_in=True,checkpoint_reader=checkpoint_reader,game_run=False,wide1680_fixture=wide1680_fixture),indent=2)+"\n")
+    (out/"link.json").write_text(json.dumps(dict(host=sha(binary),graphics=stock,objects=checks,no_audio_device=True,decoder_only_audio_converter="_AudioConverter" in symbols,engine_scene_opt_in=True,checkpoint_reader=checkpoint_reader,game_run=False,wide1680_fixture=wide1680_fixture,gaia_headless=gaia_headless),indent=2)+"\n")
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     for k in ("donor","source","deps","graphics","out"):parser.add_argument("--"+k,type=Path,required=True)
     parser.add_argument("--checkpoint-reader",action="store_true")
     parser.add_argument("--wide1680-fixture",action="store_true")
+    parser.add_argument("--gaia-headless",action="store_true")
     a=parser.parse_args()
-    link(a.donor,a.source,a.deps,a.graphics,a.out,a.checkpoint_reader,a.wide1680_fixture)
+    link(a.donor,a.source,a.deps,a.graphics,a.out,a.checkpoint_reader,a.wide1680_fixture,a.gaia_headless)

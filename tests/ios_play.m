@@ -266,12 +266,45 @@ static void rasterProofOutput(id<MTLTexture> source,unsigned frame) {
 #include "AirFit43Pixels.h"
 #endif
 #if G3_AIR_CAPTURE_FIT43
+#if G3_AIR_GAIA_HEADLESS
+static BOOL airGaiaHeadlessEnabled(void) {
+    const char *mode=getenv("G3_AIR_GAIA_HEADLESS");
+    return mode && !strcmp(mode,"exact-isolated-autosave-dialog-once") && !interactive && benchmark;
+}
+static void airGaiaObserveFrame(id<MTLTexture> image,int rendered) {
+    static unsigned sampled;
+    if(!airGaiaHeadlessEnabled() || !rendered || sampled>=8 ||
+       image.width!=1280 || image.height!=720 || unlink("gaia-menu-picture.request"))return;
+    NSUInteger w=image.width,h=image.height;
+    NSMutableData *pixels=[NSMutableData dataWithLength:w*h*4];
+    if (!pixels || ![readbackScreen readTexture:image region:MTLRegionMake2D(0,0,w,h)
+                           bytes:pixels.mutableBytes row:4*w]) {
+        gow3_ios_post_stop("Gaia preview readback failed"); return;
+    }
+    NSBitmapImageRep *rgb=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
+            bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+            bytesPerRow:w*3 bitsPerPixel:24];
+    const uint8_t *src=pixels.bytes; uint8_t *dst=rgb.bitmapData;
+    if(dst)for (NSUInteger i=0;i<w*h;++i) for (unsigned c=0;c<3;c++)dst[i*3+c]=src[i*4+2-c];
+    NSData *png=dst?[rgb representationUsingType:NSBitmapImageFileTypePNG properties:@{}]:nil;
+    NSString *where=[NSString stringWithFormat:@"gaia-observe-%02u.png",++sampled];
+    if (!png || ![png writeToFile:where options:NSDataWritingWithoutOverwriting error:nil]) {
+        gow3_ios_post_stop("Gaia preview write failed"); return;
+    }
+    fprintf(stderr,"AIR_GAIA_PREVIEW id=%u frame=%u diagnostic_only=1\n",sampled,frames);
+}
+#endif
 static BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
     static BOOL attempted;
     const char *opt=getenv("G3_AIR_CAPTURE_FIT43");
     const BOOL engine=opt && !strcmp(opt,"one-verified-engine-scene-fit");
 #if G3_AIR_CHECKPOINT_READ
-    const BOOL gaia=airGaiaManual && interactive && !benchmark;
+#if G3_AIR_GAIA_HEADLESS
+    const BOOL headless=airGaiaHeadlessEnabled();
+#else
+    const BOOL headless=NO;
+#endif
+    const BOOL gaia=headless || (airGaiaManual && interactive && !benchmark);
 #else
     const BOOL gaia=NO;
 #endif
@@ -283,7 +316,8 @@ static BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
         if(!g3AirCheckpointPayloadRead())return NO;
         if(!loadFrame)loadFrame=frames;
         if(attempted || !rendered || frames-loadFrame<60)return NO;
-        BOOL triggered=gaiaSearch.count?NO:atomic_exchange(&airGaiaShot,false);
+        BOOL triggered=gaiaSearch.count?NO:headless ? !unlink("gaia-fit43-after-scene.request") :
+                                                     atomic_exchange(&airGaiaShot,false);
         if (!g3Fit43Sample(&gaiaSearch,frames,rendered,triggered))return NO;
         anchor=loadFrame;
 #endif
@@ -339,6 +373,9 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
     }
     ++frames;
 #if G3_AIR_CAPTURE_FIT43
+#if G3_AIR_GAIA_HEADLESS
+    airGaiaObserveFrame(image,rendered);
+#endif
     if (airCaptureFit43(image,rendered)) return;
 #endif
     static unsigned duration;
