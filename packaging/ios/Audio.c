@@ -42,6 +42,8 @@ struct G3Audio {
     UInt32 bufferBytes;
     int diagPort;
     bool silentSink;
+    uint64_t gatedGeneration,gatedEpoch;
+    bool loggedGate;
     uint64_t generation, outputEpoch, retryAt, nextHealth, lastProgress, nextStats, retryWakeSeen, nextRecoveryCheck;
     uint32_t lastReturn, failures, rejectedFull, emptyBeforeWrite, accepted;
     bool startFailed, watchdogFailed, invalidated, stats, retryLogged;
@@ -326,7 +328,15 @@ static int write_kind(G3Audio *audio,const void *samples,int bytes,bool filler) 
     uint64_t epoch=audioEpoch();
     // The independent stopper handles pending audio without producer
     // traffic. A parked guest call has no device lock or API to wait for.
-    if(!scene.active || !(epoch&1)) return 0;
+    if(!scene.active || !(epoch&1)) {
+        if(audio->stats && (!audio->loggedGate || audio->gatedGeneration!=scene.generation || audio->gatedEpoch!=epoch)) {
+            audio->loggedGate=true;
+            audio->gatedGeneration=scene.generation; audio->gatedEpoch=epoch;
+            g3_mobile_log("audio-write-gated port=%d generation=%llu epoch=%llu sceneActive=%d outputReady=%d",
+                audio->diagPort,(unsigned long long)scene.generation,(unsigned long long)epoch,scene.active,(int)(epoch&1));
+        }
+        return 0;
+    }
     bool replaced=audio->generation!=scene.generation || audio->outputEpoch!=epoch;
     if(replaced) {
         retireDevice(audio);

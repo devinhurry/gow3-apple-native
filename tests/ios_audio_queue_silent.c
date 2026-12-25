@@ -23,7 +23,8 @@ static bool invalidatedDispose, invalidatedEnqueue, failedStop;
 static struct Queue *zombie;
 static G3MobileState scene={.active=true,.generation=1};
 G3MobileState g3_mobile_state(void) {return scene;}
-void g3_mobile_log(const char *fmt,...) {(void)fmt;}
+static unsigned gatedWrites;
+void g3_mobile_log(const char *fmt,...) { if(!strncmp(fmt,"audio-write-gated ",18)) ++gatedWrites; }
 static bool enableSilent;
 bool g3_mobile_env_flag(const char *name) {return !strcmp(name,"GOW3_AUDIO_STATS") || (enableSilent && !strcmp(name,"GOW3_AUDIO_SILENT"));}
 OSStatus AudioQueueNewOutput(const AudioStreamBasicDescription *format,OutputCallback cb,void *ctx,void *loop,void *mode,UInt32 flags,AudioQueueRef *out) {
@@ -84,6 +85,11 @@ int main(void) {
     assert(probe && probe->silentSink);
     g3_audio_close(probe);
     assert(a && !g3_audio_write(a,silent,sizeof silent) && !creates);
+    for (unsigned attempt=0;attempt<100;attempt++) assert(!g3_audio_write(a,silent,sizeof silent));
+    assert(gatedWrites==1);
+    scene.active=false; ++scene.generation;
+    assert(!g3_audio_write(a,silent,sizeof silent) && gatedWrites==2);
+    scene.active=true;
     g3_audio_set_output_ready(true);
     unsigned char nonzero[sizeof silent]; memset(nonzero,0x7f,sizeof nonzero);
     for(unsigned i=0;i<SLOTS;i++)
