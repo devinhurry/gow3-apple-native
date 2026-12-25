@@ -504,9 +504,74 @@ def write_pad(directory, command):
         os.unlink(temporary)
 
 
+class OpeningPhaseGate:
+    """Verified fresh-opening prerequisite, not evidence of menu acceptance."""
+    PREF_THREAD = re.compile(r"^Runtime: guest thread 'LoadUnlocksPrefs' created \(stack=\d+, prio=\d+\)$")
+    PREF_MOUNT = "Runtime: save data 'USERDATA' mounted at /savedata0 (existing, read-only)"
+    JOB = re.compile(r"^GNM submit (\d+) dcb=(\d+) bytes=(\d+)$")
+    DONE = re.compile(r"^GNM done (\d+) words=(\d+) ok$")
+    TRANSITION = ((1, 1080), (3, 17824), (3, 15888))
+
+    def __init__(self):
+        self.thread = False
+        self.mounted = False
+        self.jobs = []
+        self.received = set()
+        self.title_jobs = {}
+        self.title_done = set()
+        self.ready_at = None
+        self.blocked = None
+
+    def feed(self, line, frame):
+        line = line.rstrip("\r\n")
+        if self.blocked or self.ready_at is not None:
+            return
+        if self.PREF_THREAD.fullmatch(line):
+            self.thread = True
+        if line == self.PREF_MOUNT:
+            if not self.thread:
+                self.blocked = "prefs-mount-without-thread"
+            else:
+                self.mounted = True
+            return
+        if line.startswith("Starting video stream ") and ("OPENINGCREDITS.XVAG" in line or "OPENINGINT.XVAG" in line):
+            self.blocked = "movie-started-before-fresh-title"
+            return
+        if not self.mounted:
+            return
+        m = self.JOB.fullmatch(line)
+        if m:
+            job, buffers, count = map(int, m.groups())
+            if len(self.jobs) < len(self.TRANSITION):
+                if self.jobs and job!=self.jobs[-1][0]+1:
+                    self.blocked = "nonconsecutive-title-transition"
+                elif (buffers,count)!=self.TRANSITION[len(self.jobs)]:
+                    self.blocked = "wrong-title-transition"
+                else:
+                    self.jobs.append((job,count//4))
+            elif buffers in (41,42) and all(v[0]!=buffers for v in self.title_jobs.values()) and len(self.title_jobs)<2:
+                self.title_jobs[job] = (buffers, count//4)
+            return
+        m = self.DONE.fullmatch(line)
+        if m:
+            job, words = map(int, m.groups())
+            if (job,words) in self.jobs:
+                self.received.add(job)
+            if job in self.title_jobs and self.title_jobs[job][1]==words:
+                self.title_done.add(job)
+            if len(self.received)==len(self.TRANSITION) and len(self.title_done)==2:
+                self.ready_at = frame
+
+    def receipt(self):
+        return {"ready_at_guest_flip": self.ready_at, "blocked": self.blocked,
+                "prefs_mounted": self.mounted, "transition_submitted": len(self.jobs),
+                "transition_completed": len(self.received), "title_jobs_completed": len(self.title_done)}
+
+
 class Controller:
-    def __init__(self, directory, tolerance=0, *, credits_movie=False):
+    def __init__(self, directory, tolerance=0, *, credits_movie=False, opening_phase_gate=False):
         self.credits_movie = credits_movie
+        self.opening_phase = OpeningPhaseGate() if opening_phase_gate else None
         self.credits_skipped = False
         self.directory, self.tolerance = directory, tolerance
         self.frame = 0
@@ -530,6 +595,8 @@ class Controller:
 
     def action(self):
         if self.stage < 4:
+            if self.stage == 0 and self.opening_phase and self.opening_phase.ready_at is None:
+                return None
             offset, *command = INTRO[self.stage]
             if self.stage == 1 and not self.credits or self.stage == 3 and not self.opening:
                 return None
@@ -555,6 +622,8 @@ class Controller:
         m = FLIP.search(line)
         if m:
             self.frame = int(m.group(1))
+        if self.stage == 0 and self.opening_phase:
+            self.opening_phase.feed(line,self.frame)
         m = SUBMIT.search(line)
         if m and self.anchor is None and self.frame >= 1900 and int(m.group(1)) >= 1_000_000:
             self.anchor = self.frame
@@ -667,6 +736,9 @@ PS4_NATIVE_EXPERIMENT = {
 
 
 def run(args):
+    opening_gate=getattr(args,"shadow_opening_phase_gate",False)
+    if opening_gate and not args.credits_movie:
+        raise ValueError("The opening phase gate requires the known fresh full-volume credits route")
     binary, rom, shaders, pair, bundle = [Path(x).resolve() for x in
                                          (args.binary, args.rom, args.shaders, args.pair, args.bundle)]
     for p in (binary, rom, shaders, pair):
@@ -723,7 +795,8 @@ def run(args):
     if args.gpu_every:
         env["DM_NVN_GPUPROF"] = f"every:{args.gpu_every}"
     command = [str(binary), str(rom), str(shaders), str(pair), str(bundle), str(user)]
-    control = Controller(directory, args.frame_tolerance, credits_movie=args.credits_movie)
+    control = Controller(directory, args.frame_tolerance, credits_movie=args.credits_movie,
+                         opening_phase_gate=opening_gate)
     started = time.monotonic()
     messages = queue.Queue()
     end_requested = False
@@ -809,6 +882,8 @@ def run(args):
     usage_selection=texture_stats["selection"] or {}
     usage_ok=args.texture_usage is None or (usage_selection.get("requested")==args.texture_usage and
         usage_selection.get("actual")==args.texture_usage and usage_selection.get("reason")=="none")
+    if control.opening_phase:
+        result["opening_phase_gate"] = control.opening_phase.receipt()
     result.update({"credits_movie": args.credits_movie, "rom_bytes": rom.stat().st_size, "run_note": args.note,
                    "texture_usage_requested": args.texture_usage,
                    "texture_usage_actual": usage_selection.get("actual"),
@@ -879,6 +954,8 @@ def main(argv=None):
         live.add_argument("--" + name, required=True)
     live.add_argument("--texture-readback", action="store_true",
                       help="use ordinary VideoOut textures and getBytes for a verification control run")
+    live.add_argument("--shadow-opening-phase-gate", action="store_true",
+                      help="Require the observed fresh title command-stream transition before the first press")
     live.add_argument("--credits-movie", action="store_true",
                       help="dismiss OPENINGCREDITS.BSF before menu input on images containing the full movie")
     live.add_argument("--note", default="", help="describe this change in the local FPS ledger")

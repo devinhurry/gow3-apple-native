@@ -166,3 +166,29 @@ foreign or later writer falsifies the cohort. The retained run verifies
 only consumer resolve binding; it cannot join the candidate pass ends
 to the render attachments, so strict rejection and unknown coverage
 remain unchanged.
+
+### Compare the fresh title phase without moving a frame target
+
+The separately sealed 4:3 attempt's first Circle was delivered at host
+output 1116, while the guest still alternated two buffers with
+`dcb=1 bytes=1832`, before its read-only USERDATA mount. In each 720
+run with proven credits entry, the guest had already started
+`LoadUnlocksPrefs`, mounted existing USERDATA read-only, completed
+1/1080 → 3/17824 → 3/15888 in order, and completed both 41- and
+42-DCB title jobs before the first Circle. The same sequence is present
+later in the 4:3 log. Offline replay of the four actual text logs finds
+the matching milestone at guest flips 908, 904, 940 and 1230; first
+Circle host outputs were 1081, 1081, 1084 and 1116 respectively.
+
+`--shadow-opening-phase-gate` optionally requires that exact observed
+fresh full-volume phase before arming the first Circle. A partial,
+out-of-order or conflicting sequence cannot pass. This combines guest
+initialization with actual completed commands; it does not prove the
+menu accepted Circle and does not change the reference timing floor,
+durations, later inputs, wall limit, or any default. It is not a normal
+Continue/Load or Gaia checkpoint route: the isolated copied checkpoint
+comes from the positive lab fight near guest 4002, shall be loaded only
+via the standard guest loader, and cannot be assumed to restore the
+earlier in-fight shadow anchor. Three prior 720 logs remained eligible
+before input; the same 4:3 log's pre-title input is excluded. No game
+launch or media opens were performed for this comparison.

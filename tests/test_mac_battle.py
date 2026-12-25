@@ -51,6 +51,41 @@ class FullIntro(unittest.TestCase):
             self.assertIsNone(c.error)
 
 
+class FreshOpeningPhase(unittest.TestCase):
+    prefs = ("Runtime: guest thread 'LoadUnlocksPrefs' created (stack=65536, prio=700)",
+             "Runtime: save data 'USERDATA' mounted at /savedata0 (existing, read-only)")
+    good = ("GNM submit 1298 dcb=1 bytes=1080", "GNM done 1298 words=270 ok",
+            "GNM submit 1299 dcb=3 bytes=17824", "GNM done 1299 words=4456 ok",
+            "GNM submit 1300 dcb=3 bytes=15888", "GNM done 1300 words=3972 ok",
+            "GNM submit 1316 dcb=41 bytes=185136", "GNM done 1316 words=46284 ok",
+            "GNM submit 1317 dcb=42 bytes=184356", "GNM done 1317 words=46089 ok")
+
+    def test_incomplete_title_cannot_consume_first_press(self):
+        c = battle.Controller(Path("/unused"), credits_movie=True, opening_phase_gate=True)
+        with mock.patch.object(battle, "write_pad", return_value=True) as write:
+            for line in ("GNM flip 1116 index=0 arg=0", "GNM submit 1202 dcb=1 bytes=1832",
+                         *self.prefs, "GNM flip 1212 index=0 arg=0", *self.good[:-1]):
+                c.feed(line)
+            write.assert_not_called()
+            c.feed(self.good[-1])
+            write.assert_called_once()
+            self.assertEqual(c.pending[2], "intro")
+            self.assertEqual(c.opening_phase.receipt()["ready_at_guest_flip"], 1212)
+
+    def test_fails_closed_for_wrong_order_failed_job_or_other_route(self):
+        for seq in (
+            (*self.prefs[::-1], *self.good),
+            (*self.prefs, self.good[2], *self.good),
+            (*self.prefs, *self.good[:-1], "GNM done 1317 words=1 ok"),
+            (*self.prefs, "Starting video stream /OPENINGCREDITS.XVAG", *self.good),
+        ):
+            with self.subTest(seq=seq):
+                gate = battle.OpeningPhaseGate()
+                for line in seq:
+                    gate.feed(line, 1500)
+                self.assertIsNone(gate.ready_at)
+
+
 class EncoderTimestamps(unittest.TestCase):
     def test_timestamp_pairs_use_submit_window_and_segment_adjacency(self):
         def sample(job, next_index=7):
