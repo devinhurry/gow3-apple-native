@@ -20,6 +20,7 @@
 #if TARGET_OS_IOS
 #include "packaging/ios/MobileLog.h"
 #include <stdatomic.h>
+#include <pthread/qos.h>
 static atomic_uint tracing_ports;
 #define G3_AUDIO_GAP_RUNTIME 1
 #include "packaging/ios/AudioGapDiag.h"
@@ -28,6 +29,7 @@ _Thread_local G3AudioWaitWindow g3_audio_wait;
 static _Thread_local uint64_t gapWaitNext;
 static _Thread_local uint64_t gapBatch, gapReturnUptime, gapNextEntry;
 static _Thread_local uint64_t previous_end,previous_cpu,entry_cpu,previous_epoch;
+static _Thread_local bool producer_qos_raised;
 #endif
 typedef G3Audio OutputStream;
 #define stream_queued g3_audio_queued
@@ -427,9 +429,22 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
     pthread_mutex_unlock(&p->lock);
     return data ? (int32_t)samples : 0;
 }
-static ABI int32_t audio_output(int32_t handle, const void *data) { uint64_t e=entry_stamp(); int32_t r=output_port(handle,data,1,e,0); api_finished(e,false); return r; }
+/* Guest thread priorities are recorded, not enforced (runtime_thread.c), so
+ * FMOD's output thread competes at default QoS with the USER_INTERACTIVE
+ * submit/present queues and starves under GPU load (device log 2026-12-26:
+ * ~62% of realtime supply, 35% filler). Raise the producer thread once. */
+static void raise_producer_qos(void) {
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+    if(producer_qos_raised) return;
+    producer_qos_raised=true;
+    int e=pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
+    g3_mobile_log("audio-producer-qos class=user-interactive error=%d",e);
+#endif
+}
+static ABI int32_t audio_output(int32_t handle, const void *data) { raise_producer_qos(); uint64_t e=entry_stamp(); int32_t r=output_port(handle,data,1,e,0); api_finished(e,false); return r; }
 typedef struct { int32_t handle; const void *data; } OutputParam;
 static ABI int32_t audio_outputs(const OutputParam *params, uint32_t count) {
+    raise_producer_qos();
     uint64_t e=entry_stamp();
 #if defined(GOW3_IOS) && TARGET_OS_IOS
     const G3AudioWaitWindow wait=g3_audio_wait;
