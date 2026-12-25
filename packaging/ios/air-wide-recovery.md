@@ -422,3 +422,31 @@ The launch wrapper requires its explicit visible-test option, 20 GiB
 internal headroom and a fresh external user sandbox; it caps the single
 process at 240 seconds. This is a link receipt only, not launch or load
 evidence.
+
+### Native 21:9 ordering review (no graphics run)
+
+The known 1680×720 packet is VideoOut registration only. Its sealed
+renderless host stops inside `register_buffers` before any title draw,
+real EOP opcode or VideoOut flip packet. Consequently the 1560 observations
+(event 4/index 5, source 1/interrupt 2 and later blank -1/mode 1) are evidence
+for 1560 alone, not an admissible surrogate for 1680.
+
+Stock normal callbacks already implement the genuine ordering and must
+remain intact if proved for the exact native profile: `finish_event` →
+`display.release` → `releaseGuest` → MetalReplay ordered `afterGPU` →
+four-byte checked guest backing store + actual graphics event (for source
+1), and separately the stock serial VideoOut queue advances status only
+after a successful completed scanout. The renderless host deliberately has
+none of those callbacks. Adding a success stub, calling the publisher
+directly, accepting the bare registration span as a label or
+unconditionally overriding the default display width is not justified.
+
+The new ARM64 source-contract test preserved that boundary: 1680×720
+single-sample pitch 1792 yields 5,505,024 bytes, while passing that same
+pitch into stock two-sample dual-source arithmetic is rejected. Using 1680
+as pitch returns 10,321,920 bytes *arithmetically*; it is not an observed
+dual-source descriptor, footprint, valid tiled address, or writer lease.
+Before normal scene playback, the next bounded witness must independently
+capture exact 1680 draw/resolve/depth packets and registry provenance, then
+validate the stock release at a genuine completed producer and first real
+nonblank output. No callback, default, or gameplay admission changed here.
