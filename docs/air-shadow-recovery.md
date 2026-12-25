@@ -214,3 +214,35 @@ the guest menu activation. No fourth-pulse eligibility change is made;
 the missing proof is a real credits-session terminal/return joined to
 the menu phase. Do not replace it with another frame target/delay or
 apply the fresh route to the separate Gaia Continue/Load attempt.
+
+### Live fresh-title gate, original 2c5209
+
+The sealed Air ARM64 executable
+`a4dcfbe24a4d9abee588550be86c21668a62e55e4f71de4855cd5f2181503be4`
+(source 072f94a) passed its graphics/marker and file hashes, using the
+unchanged original 2c5209 shader, Air Pair 7ac505, original ROM/index and
+720p profile. Only the fresh-title phase gate and exact return-site
+probe were enabled in addition to the prior silent offscreen controls,
+opening I/O audit and writer roster. No pixel/audio capture or user
+state was used.
+
+The title gate completed at guest flip 1348, with all three transition
+jobs and both title jobs complete. It held the first Circle until host
+1349, against the old 1082 target. The guest then opened credits (actual
+BSF member 1 and ENGLISH XVAG member 5; no observed read errors). All
+four press/release pairs were delivered exactly to guest pad reads at
+host outputs 1349, 1551, 1753 and 1872 for the presses. The fourth press
+and release were still inside the 34-DCB movie-shaped sequence; later
+41/42 jobs do not prove a particular credits decoder terminated or that
+the guest activated the menu. No actual intro open, first-battle anchor,
+or shadow roster appeared. The exact dispatch probe emitted zero rows;
+its 850–1000 selection range did not include this run's title entry.
+
+The test reached its original logical host cap 4005 (queued guest drain
+4006) at 99.570 s, with clean game-side pending reason End of bounded
+run and scout exit 5/no valid anchor. No known GNM stop, no screenshot
+or pixel reads, zero-valued sound sink only, no retry. This validates
+the first-input guard under an actual delayed startup, not the fourth
+input, first battle, shadow, or depth behavior. Further work needs a
+positive same-session credits→menu witness or independently verified
+ordinary checkpoint/scene route.
