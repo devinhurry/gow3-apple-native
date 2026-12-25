@@ -849,3 +849,30 @@ The separate 1280×960 full stock host fe6ac53f… is now configured in
 the isolated runner. It does not enable the Hor+ dual-padding variant.
 Its own ordinary strict verification and opt-in actual world run are
 still required; neither 16:9 nor Hor+ menu behavior is assigned to it.
+
+### Native-sized 4:3 actually loads Gaia, but guest scene still letterboxes
+
+The independent Vert+ 1280x960 host fe6ac53f… completed normal strict
+verification of its byte-identical private staged executable. Real Metal
+ready at 1.452 seconds; live VideoOut registered 1280x960/1280,
+4,915,200 bytes per slot at generation 18. Visual original menus were
+readable unlike Hor+; we confirmed the actual LOAD highlight, stock
+SaveData selection and the exact read-only Gaia 278,528-byte AUTOSAVE.
+Real Gaia battle and HUD/tutorial frames were observed. A pixel-row
+census of the menu and two distinct world previews shows RGB nonzero
+only on rows 120–839, with exactly 120 completely black rows top and
+bottom. No native world image was accepted or uploaded. After 8,965
+stock flips the formal edge guard independently refused capture; the
+runner reached the planned game terminal at 182.319 s.
+
+In the successful stock scanout, source and destination are matched
+active extents and the host applies the full-texture copy/optional gamma
+without a fit compositor. Direct image readback is also uncropped.
+Thus the 720-line active content originates before that host output
+step. The candidate boot's camera intent/projection literals do not
+prove per-world-pass viewport and composition changed. No renderer
+change is made without that evidence. The fresh trace gate requires
+the exact read and visual battle preview, then records actual indexed
+viewport/scissor, sampled source sizes, real fullscreen XYZ/UV inputs
+and ordered scanout sizes for two frames. It does not claim that a
+measured crop always implies a wrong viewport rather than a late pass.

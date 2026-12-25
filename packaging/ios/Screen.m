@@ -836,6 +836,9 @@ static BOOL encodeVideoOutBlank(id<MTL4CommandBuffer> commands,id<MTLTexture> ou
     return YES;
 }
 
+#if G3_AIR_NATIVE_UI_TRACE
+static _Atomic unsigned airUiScanoutTraceBudget;
+#endif
 - (G3FlipResult)scanout:(int)index deadline:(uint64_t)deadline error:(NSError **)error {
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     G3ScreenPacing *pacing=atomic_load_explicit(&_pacing,memory_order_acquire);
@@ -967,6 +970,14 @@ static BOOL encodeVideoOutBlank(id<MTL4CommandBuffer> commands,id<MTLTexture> ou
         fprintf(stderr,"G3 scanout live compare job=%llu bytes=%lu equal=%d\n",
                 (unsigned long long)_readingEop->writer.job,(unsigned long)auditBytes[0].length,equal);
     }
+#endif
+#if G3_AIR_NATIVE_UI_TRACE
+    unsigned remain=atomic_load(&airUiScanoutTraceBudget);
+    while (remain && !atomic_compare_exchange_weak(&airUiScanoutTraceBudget,&remain,remain-1)) {}
+    if (remain) fprintf(stderr,"AIR_NATIVE_WORLD_SCANOUT slot=%d src=%lux%lu dst=%lux%lu "
+        "native_equal_extent=%u ring=%u completed=1\n",index,(unsigned long)source.width,(unsigned long)source.height,
+        (unsigned long)output.width,(unsigned long)output.height,
+        (unsigned)(source && source.width==output.width && source.height==output.height),(unsigned)(_displayRing!=nil));
 #endif
     // Copy and pacing overlap only when the sink supports delaying publication.
     // A delayed GPU has already used this budget.
@@ -1593,7 +1604,7 @@ static unsigned g3AirUiBindingBegin(const G3Draw *d) {
 }
 #endif
 void g3AirNativeUiTraceFrame(unsigned frame,bool request) {
-    if (request) atomic_store(&airUiTraceBudget,768);
+    if (request) { atomic_store(&airUiTraceBudget,768); atomic_store(&airUiScanoutTraceBudget,3); }
     const unsigned prior=atomic_load(&airUiTraceFrame);
     if (request) atomic_store(&airUiTraceFrame,frame);
     else if (prior && frame-prior>2) atomic_store(&airUiTraceBudget,0);
@@ -1881,6 +1892,14 @@ static void g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     [encoder setViewport:(MTLViewport){0,0,target.width,target.height,0,1}];
 #if G3_AIR_NATIVE_UI_TRACE
     const float actualViewport[]={0,0,target.width,target.height};
+    if (atomic_load(&airUiTraceBudget) && (draw->vertex_count==3 || draw->vertex_count==4)) {
+        fprintf(stderr,"AIR_NATIVE_WORLD_RECT anchor=%u dst=%lux%lu src=%lux%lu pos_xyz_uv=",
+                atomic_load(&airUiTraceFrame),(unsigned long)target.width,(unsigned long)target.height,
+                (unsigned long)image.width,(unsigned long)image.height);
+        for(unsigned i=0;i<draw->vertex_count;++i)
+            fprintf(stderr,"%s%.5g,%.5g,%.5g,%.5g,%.5g",i?"|":"",draw->vertices[5*i],draw->vertices[5*i+1],draw->vertices[5*i+2],draw->vertices[5*i+3],draw->vertices[5*i+4]);
+        fputc('\n',stderr);
+    }
     g3AirUiTraceDraw(draw,"fullscreen_encoded",slot,target,image,actualViewport,
                      (draw->second!=0)|((unsigned)draw->post_blend<<1));
 #endif

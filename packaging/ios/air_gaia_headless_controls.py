@@ -32,12 +32,16 @@ def issue(out,action,preview=None):
         if len(marks)>=8:raise ValueError("preview budget exhausted")
         atomic_new(out/"gaia-menu-picture.request","")
         return
-    if action=="trace-menu":
+    if action in ("trace-menu","trace-world"):
         ready=json.loads((out/"headless-control-ready.json").read_text())
-        if not ready.get("menu_trace") or not marks or int(marks[-1][1])!=preview or not (
+        world=action=="trace-world"
+        gate=ready.get("world_trace") if world else ready.get("menu_trace")
+        if not gate or not marks or int(marks[-1][1])!=preview or not (
             out/f"gaia-observe-{preview:02}.png").is_file() or not (out/".gaia-action-0.json").is_file():
-            raise ValueError("arm only from an actually inspected stock menu following credits")
-        atomic_new(out/"gaia-ui-trace-armed.json",json.dumps(dict(preview=preview))+"\n")
+            raise ValueError("arm only from an actually inspected stock menu/world frame")
+        if world and (CHECKPOINT not in log or not (out/".gaia-action-2.json").is_file()):
+            raise ValueError("exact Gaia payload must already be read")
+        atomic_new(out/"gaia-ui-trace-armed.json",json.dumps(dict(preview=preview,world=world))+"\n")
         atomic_new(out/"gaia-ui-trace.request","")
         return
     if action not in ORDER or not marks or int(marks[-1][1])!=preview:
@@ -63,7 +67,7 @@ def issue(out,action,preview=None):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("out",type=Path)
-    p.add_argument("action",choices=("preview","trace-menu",*ORDER))
+    p.add_argument("action",choices=("preview","trace-menu","trace-world",*ORDER))
     p.add_argument("--visually-verified-preview",type=int)
     a=p.parse_args()
     issue(a.out,a.action,a.visually_verified_preview)

@@ -23,6 +23,7 @@ DUAL_AUDIT_HOST="b99196950083be712ae141845ed80788553627aa514adbd4ad87b35e9e8c737
 DUAL_PADDED_HOST="d6487b7d30287476349151607330820526648c615611b69f5258731c79e62be4"
 MENU_TRACE_HOSTS={(1680,720):"c85dca8547b3cdbcbcd0a98f1c3c66277f3b470b5a8984bd05d0831204a2c675",
                   (1280,720):"b3012168523bafaf60e2a0417c910db40d2d4398f240dc200dca7ddab79eb53c"}
+WORLD_TRACE_HOSTS={}
 MENU_BASELINE=("cfe06e28a5822282b2e4b69d1cffc76fde5232339b08fcfcf5965e313b88bbfa",
                "ed2ac3d9904f8d8b71ac63d568c0fb1775f77976cc80de773798a9dfd5fd1a16")
 CONTENT="60fafb7ce3c56e0d209ad77657f42ace2c2159e06521ae23aa35cfff2de4fb3d"
@@ -79,14 +80,14 @@ def run(a):
         raise ValueError("outside dedicated isolated headless sandbox")
     seal=json.loads((a.link/"link.json").read_text())
     w,h,row=(1680,720,6912) if a.aspect=="horplus" else (1280,720,5120) if a.aspect=="stock16" else (1280,960,5120)
-    if sum((a.audit_dual,a.padded_dual,a.trace_menu))>1 or (a.aspect=="stock16" and not a.trace_menu):
+    if sum((a.audit_dual,a.padded_dual,a.trace_menu,a.trace_world))>1 or (a.aspect=="stock16" and not a.trace_menu):
         raise ValueError("select only one sealed host")
-    pin=MENU_TRACE_HOSTS.get((w,h)) if a.trace_menu else DUAL_PADDED_HOST if a.padded_dual else DUAL_AUDIT_HOST if a.audit_dual else HOSTS.get((w,h))
+    pin=WORLD_TRACE_HOSTS.get((w,h)) if a.trace_world else MENU_TRACE_HOSTS.get((w,h)) if a.trace_menu else DUAL_PADDED_HOST if a.padded_dual else DUAL_AUDIT_HOST if a.audit_dual else HOSTS.get((w,h))
     if (a.audit_dual or a.padded_dual) and (w,h)!=(1680,720):
         raise ValueError("separately sealed dual audit only exists for 1680")
     original=a.link/("stock-gaia-ui-trace" if a.aspect=="stock16" else "native-gaia")
     binary=original if a.same_byte_stage is None else a.same_byte_stage
-    if not a.authorize or not pin or bool(seal.get("ui_trace"))!=a.trace_menu or bool(seal.get("native_dual_padded"))!=(a.padded_dual or (a.trace_menu and a.aspect=="horplus")) or seal["host"]!=pin or sha(original)!=pin or sha(binary)!=pin or (
+    if not a.authorize or not pin or bool(seal.get("ui_trace"))!=(a.trace_menu or a.trace_world) or bool(seal.get("native_dual_padded"))!=(a.padded_dual or (a.trace_menu and a.aspect=="horplus")) or seal["host"]!=pin or sha(original)!=pin or sha(binary)!=pin or (
         seal["width"],seal["height"])!=(w,h) or seal["game_run"] or not (
         (a.aspect=="stock16" or seal["stock_full_provider"]) and seal["no_audio_device"] and len(seal["aot"])==37):
         raise ValueError("no exact stock native Gaia host authorized")
@@ -127,8 +128,8 @@ def run(a):
              G3_PSO_ARCHIVE="0",G3_PSO_MANIFEST="0",DM_NVN_PROF="0")
     split=a.split_ready_budget
     (out/"headless-control-ready.json").write_text(json.dumps(dict(binary=pin,cap_seconds=450 if split else 240,
-        ready_timeout=210 if split else None,game_timeout=240,canvas=[w,h],menu_trace=a.trace_menu))+"\n")
-    code,elapsed,ready=bounded_host([binary,a.rom,a.graphics,pair,a.native,user],env,out,split,a.trace_menu)
+        ready_timeout=210 if split else None,game_timeout=240,canvas=[w,h],menu_trace=a.trace_menu,world_trace=a.trace_world))+"\n")
+    code,elapsed,ready=bounded_host([binary,a.rom,a.graphics,pair,a.native,user],env,out,split,a.trace_menu or a.trace_world)
     log=(out/"play.log").read_text(errors="replace")
     png=out/"gow3-gaia-native.png"
     emitted=re.findall(rf"^AIR_NATIVE_GAIA_PNG frame=(\d+) anchor=(\d+) w={w} h={h} readback_row={row} stock_scanout=1 visual_review_required=1$",log,re.M)
@@ -140,12 +141,12 @@ def run(a):
     draws=re.findall(r"^AIR_NATIVE_UI_DRAW anchor=(\d+) kind=(\w+)",log,re.M)
     section={anchor for anchor,_ in draws}
     kinds={kind for _,kind in draws}
-    menu_ok=(a.trace_menu and code=="menu_trace_complete" and len(section)==1 and
+    trace_ok=((a.trace_menu or a.trace_world) and code=="menu_trace_complete" and len(section)==1 and
              "stock_draw_requested" in kinds and bool(kinds & {"geometry_encoded","fullscreen_encoded"}))
     (out/"receipt.json").write_text(json.dumps(dict(exit=code,seconds=elapsed,ready_seconds=ready,split_ready_budget=split,
-        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=menu_ok,trace_records=len(draws),candidate=png.name if candidate else None,
+        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=a.trace_world and loaded and trace_ok,trace_records=len(draws),candidate=png.name if candidate else None,
         screenshot_qualified=False,requires_visual_comparison=bool(candidate),window=False))+"\n")
-    return 0 if candidate or menu_ok else 5
+    return 0 if candidate or trace_ok and (not a.trace_world or loaded) else 5
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
@@ -156,5 +157,6 @@ if __name__=="__main__":
     p.add_argument("--audit-dual",action="store_true")
     p.add_argument("--padded-dual",action="store_true")
     p.add_argument("--trace-menu",action="store_true")
+    p.add_argument("--trace-world",action="store_true")
     for n in ("link","native","bundle","rom","graphics","out"):p.add_argument("--"+n,type=Path,required=True)
     raise SystemExit(run(p.parse_args()))
