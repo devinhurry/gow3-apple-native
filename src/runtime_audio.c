@@ -20,6 +20,10 @@
 #include "packaging/ios/MobileLog.h"
 #include <stdatomic.h>
 static atomic_uint tracing_ports;
+#define G3_AUDIO_GAP_RUNTIME 1
+#include "packaging/ios/AudioGapDiag.h"
+static _Atomic uint64_t gapSerial;
+static _Thread_local uint64_t gapBatch, gapReturnUptime, gapNextEntry;
 static _Thread_local uint64_t previous_end,previous_cpu,entry_cpu,previous_epoch;
 #endif
 typedef G3Audio OutputStream;
@@ -61,6 +65,7 @@ typedef struct {
     uint64_t stat_start_ns, stat_last_ns, stat_max_gap_ns; /* GOW3_AUDIO_STATS */
 #if defined(GOW3_IOS) && TARGET_OS_IOS
     struct { uint64_t epoch,start,idle,cpu,table,lock,pack,pace,wake,submit; unsigned real,null,sent,fill,fillSent,single,batch,matched; } ledger;
+    uint64_t gapNextPace[3],gapNextLow,gapEpoch;
 #endif
     unsigned stat_starved, stat_buffers; int stat_min_queued;
 } Port;
@@ -243,6 +248,8 @@ static inline void api_finished(uint64_t stamp) {
         previous_epoch=g3_audio_diag_epoch();
         previous_cpu=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
         previous_end=now_ns();
+        gapReturnUptime=g3_audio_gap_enabled() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+        gapBatch=0;
     }
 #else
     (void)stamp;
@@ -267,6 +274,9 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
 #if defined(GOW3_IOS) && TARGET_OS_IOS
     uint64_t locked=entry && p->stats ? now_ns() : 0;
     uint64_t ep=locked ? g3_audio_diag_epoch() : 0;
+    if(gapBatch && ep && ep!=p->gapEpoch) {
+        memset(p->gapNextPace,0,sizeof(p->gapNextPace));p->gapNextLow=0;p->gapEpoch=ep;
+    }
     if(ep!=p->ledger.epoch) { memset(&p->ledger,0,sizeof(p->ledger)); p->ledger.epoch=ep; }
     if(ep) {
         if(!p->ledger.start) p->ledger.start=entry;
@@ -322,6 +332,14 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
         }
         if (pace) {
             uint64_t now=now_ns();
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+            if(gapBatch && ep) {
+                unsigned kind=g3GapPaceBefore(now,p->next_deadline_ns,period);
+                if(kind && g3GapSample(now,&p->gapNextPace[kind-G3GapAlreadyLate],250000000u))
+                    g3_audio_gap_record((G3GapEvent){clock_gettime_nsec_np(CLOCK_UPTIME_RAW),ep,gapBatch,
+                        now-p->next_deadline_ns,period,0,kind,(int)(p-ports)});
+            }
+#endif
             if (!p->next_deadline_ns || now>p->next_deadline_ns+8*period) p->next_deadline_ns=now; /* start or stall: restart cadence */
             else {
                 sleep_until(p->next_deadline_ns);
@@ -329,6 +347,10 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
                 if(ep) {
                     uint64_t woke=now_ns(); p->ledger.pace+=woke-now;
                     if(now<p->next_deadline_ns && woke>p->next_deadline_ns) p->ledger.wake+=woke-p->next_deadline_ns;
+                    if(gapBatch && g3GapOverslept(now,p->next_deadline_ns,woke) &&
+                       g3GapSample(woke,&p->gapNextPace[G3GapOversleep-G3GapAlreadyLate],250000000u))
+                        g3_audio_gap_record((G3GapEvent){clock_gettime_nsec_np(CLOCK_UPTIME_RAW),ep,gapBatch,
+                            woke-p->next_deadline_ns,period,woke-now,G3GapOversleep,(int)(p-ports)});
                 }
 #endif
             }
@@ -341,6 +363,11 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
 #if defined(GOW3_IOS) && TARGET_OS_IOS
             static const unsigned char silence[2048*8*4];
             if(ep && queued<(int)bytes) ++p->ledger.fill;
+            if(gapBatch && ep && queued>=0 && queued<(int)bytes) {
+                uint64_t up=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                if(g3GapSample(up,&p->gapNextLow,250000000u))
+                    g3_audio_gap_record((G3GapEvent){up,ep,gapBatch,(uint64_t)queued,bytes,0,G3GapLow,(int)(p-ports)});
+            }
             bool filler=queued<(int)bytes && g3_audio_write_filler(p->stream,silence,(int)bytes);
             if(ep && filler) ++p->ledger.fillSent;
             queued=g3AudioPaceLevel(queued,(int)bytes,filler);
@@ -401,6 +428,18 @@ static ABI int32_t audio_outputs(const OutputParam *params, uint32_t count) {
     if (!params) return ERR_INVALID_POINTER;
     if (!count || count>PORTS) return ERR_PORT_FULL;
     int32_t result=0;
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+    if(e && g3_audio_gap_enabled()) {
+        gapBatch=atomic_fetch_add_explicit(&gapSerial,1,memory_order_relaxed)+1;
+        uint64_t ep=g3_audio_diag_epoch();
+        if(ep && gapReturnUptime && previous_end<=e && previous_epoch==ep && previous_cpu && previous_cpu<=entry_cpu) {
+            uint64_t up=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if(g3GapSample(up,&gapNextEntry,250000000u))
+                g3_audio_gap_record((G3GapEvent){up,ep,gapBatch,gapReturnUptime,e-previous_end,
+                    entry_cpu-previous_cpu,G3GapBatch,params[0].handle&0xff});
+        }
+    }
+#endif
     /* One period per call for all ports (FMOD feeds main and BGM together): pacing every
        port would halve the rate and starve both. */
     for (uint32_t i=0;i<count;++i) { result=output_port(params[i].handle,params[i].data,i==0,e,1); if(result<0) break; }

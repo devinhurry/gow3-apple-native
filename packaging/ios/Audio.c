@@ -11,6 +11,8 @@
 #if TARGET_OS_IOS
 #include <dispatch/dispatch.h>
 #include <pthread.h>
+#define G3_AUDIO_GAP_RUNTIME 1
+#include "AudioGapDiag.h"
 #endif
 
 enum { SLOTS=8 };
@@ -29,6 +31,9 @@ typedef struct {
 #if TARGET_OS_IOS
     atomic_uint callbacks,filled,real;
     bool stats;
+    int gapPort;
+    uint64_t gapPeriod;
+    _Atomic uint64_t gapLastReturn;
     atomic_bool claimed;
     pthread_mutex_t lifetime; // serialize start/enqueue/stop/dispose, never held by the callback
     uint64_t epoch;
@@ -53,6 +58,36 @@ struct G3Audio {
 
 #if TARGET_OS_IOS
 static _Atomic uint64_t outputEpoch,retryWake;
+static atomic_bool gapEnabled;
+static G3GapRing gapRing;
+static dispatch_source_t gapDrain;
+bool g3_audio_gap_enabled(void) { return atomic_load_explicit(&gapEnabled,memory_order_relaxed); }
+void g3_audio_gap_record(G3GapEvent e) { g3GapPut(&gapRing,e); }
+static void drainGap(void *unused) {
+    (void)unused;
+    const bool enabled=g3_audio_gap_enabled();
+    for(unsigned i=0;i<G3GapSlots;++i) {
+        G3GapEvent e;
+        if(!g3GapTake(&gapRing,i,&e) || !enabled) continue;
+        const char *const labels[]={NULL,"first-batch","already-late","deadline-rebase","oversleep","low-water","callback-gap"};
+        g3_mobile_log("audio-gap kind=%s uptime=%llu epoch=%llu batch=%llu port=%d a=%llu b=%llu c=%llu",
+            labels[e.kind],(unsigned long long)e.uptime,(unsigned long long)e.epoch,(unsigned long long)e.batch,
+            e.port,(unsigned long long)e.a,(unsigned long long)e.b,(unsigned long long)e.c);
+    }
+    unsigned drops=atomic_exchange_explicit(&gapRing.dropped,0,memory_order_relaxed);
+    if(enabled && drops) g3_mobile_log("audio-gap dropped=%u",drops);
+}
+void g3_audio_gap_configure(bool enabled) {
+    if(enabled && !gapDrain) {
+        gapDrain=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_global_queue(QOS_CLASS_UTILITY,0));
+        if(gapDrain) {
+            dispatch_source_set_event_handler_f(gapDrain,drainGap);
+            dispatch_source_set_timer(gapDrain,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),NSEC_PER_SEC,200*NSEC_PER_MSEC);
+            dispatch_resume(gapDrain);
+        }
+    }
+    atomic_store_explicit(&gapEnabled,enabled && gapDrain,memory_order_release);
+}
 static void parkOlderDevices(uint64_t closedEpoch);
 void g3_audio_wake_recovery(void) { atomic_fetch_add_explicit(&retryWake,1,memory_order_relaxed); }
 // Even epochs park the device. Scene state is independent from audio session
@@ -72,7 +107,8 @@ static void returned(void *context, AudioQueueRef queue, AudioQueueBufferRef buf
     (void)queue;
     G3AudioDevice *device=context;
     Slot *slot=buffer->mUserData;
-    atomic_fetch_sub(&device->queued,(int)buffer->mAudioDataByteSize);
+    const int returnedBytes=(int)buffer->mAudioDataByteSize;
+    int queuedBefore=atomic_fetch_sub(&device->queued,returnedBytes);
 #if TARGET_OS_IOS
     if(device->stats) atomic_fetch_add_explicit(atomic_load_explicit(&slot->filler,memory_order_relaxed) ?
         &device->filled : &device->real,1,memory_order_relaxed);
@@ -80,6 +116,16 @@ static void returned(void *context, AudioQueueRef queue, AudioQueueBufferRef buf
     atomic_store(&slot->busy,0);
 #if TARGET_OS_IOS
     atomic_fetch_add_explicit(&device->callbacks,1,memory_order_release);
+    if(device->stats && g3_audio_gap_enabled() && device->epoch==audioEpoch()) {
+        uint64_t now=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        uint64_t last;
+        if(g3GapAdvanceCallback(&device->gapLastReturn,now,&last) && g3GapLongCallback(last,now,device->gapPeriod))
+            g3_audio_gap_record((G3GapEvent){now,device->epoch,0,now-last,device->gapPeriod,
+                (uint64_t)(queuedBefore>returnedBytes ? queuedBefore-returnedBytes : 0),
+                G3GapCallback,device->gapPort});
+    }
+#else
+    (void)queuedBefore;
 #endif
 }
 
@@ -189,6 +235,9 @@ static OSStatus resetQueue(G3Audio *audio, uint64_t generation, uint64_t epoch) 
     pthread_mutex_lock(&device->lifetime);
     if(audioEpoch()!=epoch) { pthread_mutex_unlock(&device->lifetime); return -50; }
     device->stats=audio->stats;
+    device->gapPort=audio->diagPort;
+    device->gapPeriod=(uint64_t)(audio->bufferBytes/audio->pcm.mBytesPerFrame)*1000000000u/48000u;
+    atomic_store_explicit(&device->gapLastReturn,0,memory_order_relaxed);
     OSStatus status=AudioQueueNewOutput(&audio->pcm,returned,device,NULL,NULL,0,&device->queue);
     if(status) { pthread_mutex_unlock(&device->lifetime); return status; }
     for (int i=0;i<SLOTS;++i) {

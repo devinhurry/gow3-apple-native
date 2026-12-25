@@ -23,6 +23,8 @@
 #import "MobileEnv.h"
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
 #import "MobilePerformanceSettings.h"
+#define G3_AUDIO_GAP_RUNTIME 1
+#include "AudioGapDiag.h"
 static G3EnvSource g3LaunchStatsSource;
 #endif
 #include "MobilePlayDefaults.h"
@@ -667,7 +669,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     g3_mobile_log("preplay-graphics presentation-cap=%u drawable-width=%u",cap,_playOutputWidth);
     const int audioDiagnostics=_playButton ? g3AudioDiagnosticsChoice(NSUserDefaults.standardUserDefaults) : -1;
     const bool audioApplied=g3_mobile_env_apply_audio_choice(audioDiagnostics);
-    g3_mobile_log("preplay-audio-diagnostics enabled=%d settingsApplied=%d",g3_mobile_env_flag("GOW3_AUDIO_STATS"),audioApplied);
+    const bool audioEnabled=g3_mobile_env_flag("GOW3_AUDIO_STATS");
+    g3_audio_gap_configure(audioEnabled);
+    g3_mobile_log("preplay-audio-diagnostics enabled=%d settingsApplied=%d",audioEnabled,audioApplied);
     const int diagnostics=_playButton ? g3PerformanceDiagnosticsChoice(NSUserDefaults.standardUserDefaults) : -1;
     const bool applied=g3_mobile_env_apply_performance_choice(diagnostics);
     const bool enabled=g3_mobile_env_flag("G3_METAL_STATS");
