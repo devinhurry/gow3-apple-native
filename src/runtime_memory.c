@@ -1463,3 +1463,35 @@ done:
     return ok;
 }
 #endif
+
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+#include "../packaging/ios/AirWideEopAudit.h"
+/* No mutation: a writable, non-overlapping VMA is not by itself a proven
+ * label allocation. Physical overlap matters even when guest VAs differ. */
+G3AirLabelProof g3AirEopLabelProof(uintptr_t label,const uintptr_t slots[3],uint64_t epoch) {
+    const uint64_t span=5111808;
+    if(!slots || !label || (label&7) || label>UINTPTR_MAX-4 || !epoch || (epoch&1))return G3AirLabelUnknown;
+    G3AirLabelProof result=G3AirLabelAbsent;
+    read_lock();
+    if(__atomic_load_n(&table_generation,__ATOMIC_RELAXED)!=epoch){result=G3AirLabelStale;goto done;}
+    const size_t i=vma_index(label);
+    if(i==vma_count || vmas[i].kind==KIND_RESERVED || label<vmas[i].start ||
+       label>=vmas[i].end || vmas[i].end-label<4 || label-vmas[i].start>UINT64_MAX-vmas[i].phys)goto done;
+    if(!(host_prot(vmas[i].prot)&PROT_WRITE)){result=G3AirLabelReadOnly;goto done;}
+    const uint64_t lo=vmas[i].phys+label-vmas[i].start;
+    if(lo>UINT64_MAX-4)goto done;
+    for(unsigned k=0;k<3;k++) {
+        const uintptr_t va=slots[k];
+        const size_t j=vma_index(va);
+        if(j==vma_count || vmas[j].kind!=KIND_DIRECT || va<vmas[j].start ||
+           va>=vmas[j].end || vmas[j].end-va<span || va-vmas[j].start>UINT64_MAX-vmas[j].phys)goto done;
+        const uint64_t at=vmas[j].phys+va-vmas[j].start;
+        if(at>UINT64_MAX-span)goto done;
+        if(lo<at+span && at<lo+4){result=G3AirLabelScanoutOverlap;goto done;}
+    }
+    result=G3AirLabelMappedUnproven;
+done:
+    read_unlock();
+    return result;
+}
+#endif

@@ -116,3 +116,26 @@ was dispatched or observed; the harness reported the expected blocked
 metadata boundary. This resolves the packet shape and observer-arrival
 order, not a GPU presentation dependency or permission to emulate a
 write/flip. The private result directory is `offscreen1560-eop-audit-first`.
+
+**Ordered-action eligibility, offline only.** Stock `finish_event` decodes
+the observed source-1 EOP; the Metal replay's `afterGPU` action is the actual
+ordered publisher. Its four-byte store uses the guest backing, then raises
+the registered EOP event. The audit now checks the exact received shape,
+active port, first draw completion and same even VM generation. It checks
+the current locked VMA of the four-byte destination for write permission and
+physical overlap with all three registered scanout ranges, and logs only a
+classification. Even a valid disjoint mapped VMA is still unproven as a
+label allocation; the lab does not publish to it. A safe follow-up must
+authenticate the label's actual allocation/provenance and bind the eventual
+stock write to that same lease under the VM lock, not follow a recycled VA.
+
+Stock blank flip is an actual queued VideoOut operation: the scanout callback
+encodes a color clear into its output, completes that work, then the paced
+queue updates status and posts the event. A valid `handle=1, slot=-1, mode=1`
+and matched draw generation is not enough to publish a flip. The current
+headless sink deliberately has no paced blank-output callback, so it keeps
+rejecting the request instead of returning a fake success or emitting an
+event at submit time. The following work would require a separately
+authorized isolated stock blank output plus ordered completion, with no
+physical screen callbacks. This batch adds only eligibility receipts and
+cannot change the previously verified first rectangle or admit a second.

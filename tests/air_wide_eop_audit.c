@@ -16,5 +16,13 @@ int main(void) {
     assert(!g3AirEopAudit(0x47,6,p).release_shape);
     p[1]=1;
     assert(!g3AirEopAudit(0x47,6,p).address_aligned);
+    p[0]=0x504; p[1]=0x1000; p[2]=0x22000001;
+    a=g3AirEopAudit(0x47,6,p);
+    assert(g3AirEopEligible(a,true,true,18,18));
+    assert(!g3AirEopEligible(a,true,true,18,20) && !g3AirEopEligible(a,true,true,19,19));
+    assert(!g3AirEopEligible(a,false,true,18,18) && !g3AirEopEligible(a,true,false,18,18));
+    assert(g3AirBlankExact(1,-1,1,true,true,18,18));
+    assert(!g3AirBlankExact(1,0,1,true,true,18,18) && !g3AirBlankExact(2,-1,1,true,true,18,18));
+    assert(!g3AirBlankExact(1,-1,2,true,true,18,18) && !g3AirBlankExact(1,-1,1,true,true,18,20));
     return 0;
 }

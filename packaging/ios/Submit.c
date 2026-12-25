@@ -714,7 +714,11 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                 break;
             case 0x47:
 #if G3_AIR_WIDE_NEXT_BOUNDARY
-                g3AirEopAuditPacket(g3AirEopAudit(op,length,p),runtime_memory_metal_generation());
+                {
+                    const G3AirEopAudit a=g3AirEopAudit(op,length,p);
+                    const uintptr_t label=a.complete ? p[1]|((uintptr_t)(p[2]&0xffff)<<32) : 0;
+                    g3AirEopAuditPacket(a,runtime_memory_metal_generation(),label);
+                }
 #endif
                 if (length!=6 || !finish_event(p)) G3_PACKET_STOP("GNM EVENT_WRITE_EOP",op);
                 break;

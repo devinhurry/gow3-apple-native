@@ -21,6 +21,19 @@ static inline G3AirEopAudit g3AirEopAudit(unsigned opcode,unsigned length,const 
     a.address_aligned=!(p[1]&7);
     return a;
 }
+typedef enum {G3AirLabelUnknown,G3AirLabelStale,G3AirLabelAbsent,G3AirLabelReadOnly,
+              G3AirLabelScanoutOverlap,G3AirLabelMappedUnproven} G3AirLabelProof;
+static inline bool g3AirEopExactShape(G3AirEopAudit a) {
+    return a.complete && a.packet_dwords==6 && a.event_type==4 && a.event_index==5 &&
+           a.source==1 && a.interrupt==2 && a.release_shape && a.address_present && a.address_aligned;
+}
+static inline bool g3AirBlankExact(int handle,int slot,int mode,bool active,bool drained,uint64_t e,uint64_t current) {
+    return handle==1 && slot==-1 && mode==1 && active && drained && e && !(e&1) && current==e;
+}
+static inline bool g3AirEopEligible(G3AirEopAudit a,bool active,bool drained,uint64_t e,uint64_t current) {
+    return g3AirEopExactShape(a) && active && drained && e && !(e&1) && current==e;
+}
 #if G3_AIR_WIDE_NEXT_BOUNDARY
-void g3AirEopAuditPacket(G3AirEopAudit audit,uint64_t epoch);
+void g3AirEopAuditPacket(G3AirEopAudit audit,uint64_t epoch,uintptr_t label);
+G3AirLabelProof g3AirEopLabelProof(uintptr_t label,const uintptr_t slots[3],uint64_t epoch);
 #endif

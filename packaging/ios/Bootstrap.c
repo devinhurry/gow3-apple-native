@@ -23,6 +23,7 @@
 #include "WideRecoveryDrain.h"
 #if G3_AIR_WIDE_NEXT_BOUNDARY
 #include "AirWideEopAudit.h"
+static _Atomic uint64_t airWideDrainedEpoch;
 #endif
 static G3RecoveryDrain airWideDrain=G3_RECOVERY_DRAIN_INIT;
 #endif
@@ -310,6 +311,9 @@ bool g3AirWideDrawOnce(const G3Draw *draw,uint64_t epoch) {
         runtime_memory_metal_generation()==epoch && g3AirWideInspect(slots,5111808) &&
         runtime_memory_metal_generation()==epoch && display.drawGuest(display.context,0,draw) &&
         runtime_memory_metal_generation()==epoch) {
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+        atomic_store_explicit(&airWideDrainedEpoch,epoch,memory_order_release);
+#endif
         atomic_fetch_add(&draw_count,1);ok=true;
     }
     g3RecoveryFinish(&airWideDrain);
@@ -321,22 +325,32 @@ bool g3AirWideDrawOnce(const G3Draw *draw,uint64_t epoch) {
  * by the GPU. Saturates without changing guest release/flip semantics. */
 static pthread_mutex_t airEopAuditGuard=PTHREAD_MUTEX_INITIALIZER;
 static unsigned airEopAuditSequence;
-void g3AirEopAuditPacket(G3AirEopAudit a,uint64_t epoch) {
+void g3AirEopAuditPacket(G3AirEopAudit a,uint64_t epoch,uintptr_t label) {
     pthread_mutex_lock(&airEopAuditGuard);
+    const bool drained=atomic_load(&draw_count)==1;
+    const bool active=gow3_ios_video_active();
+    const uint64_t writer=atomic_load_explicit(&airWideDrainedEpoch,memory_order_acquire);
+    const uintptr_t slots[3]={(uintptr_t)buffers[0].address,(uintptr_t)buffers[1].address,(uintptr_t)buffers[2].address};
+    const bool eligible=g3AirEopEligible(a,active,drained,writer,epoch);
+    const G3AirLabelProof proof=eligible ? g3AirEopLabelProof(label,slots,epoch):G3AirLabelUnknown;
     if(airEopAuditSequence<8)
         fprintf(stderr,"AIR_WIDE_SYNC seq=%u kind=eop generation=%llu drained=%u dwords=%u complete=%u "
-            "event=%u event_index=%u source=%u interrupt=%u shape=%u addr_present=%u addr_aligned8=%u ack=0\n",
+            "event=%u event_index=%u source=%u interrupt=%u shape=%u addr_present=%u addr_aligned8=%u active=%u writer_match=%u label_proof=%u ack=0\n",
             ++airEopAuditSequence,(unsigned long long)epoch,(unsigned)(atomic_load(&draw_count)>0),
             a.packet_dwords,(unsigned)a.complete,a.event_type,a.event_index,a.source,a.interrupt,
-            (unsigned)a.release_shape,(unsigned)a.address_present,(unsigned)a.address_aligned);
+            (unsigned)a.release_shape,(unsigned)a.address_present,(unsigned)a.address_aligned,
+            (unsigned)active,(unsigned)eligible,(unsigned)proof);
     pthread_mutex_unlock(&airEopAuditGuard);
 }
-static void airEopAuditFlip(int slot,int mode) {
+static void airEopAuditFlip(int handle,int slot,int mode) {
     pthread_mutex_lock(&airEopAuditGuard);
+    const uint64_t e=runtime_memory_metal_generation();
+    const uint64_t writer=atomic_load_explicit(&airWideDrainedEpoch,memory_order_acquire);
+    const bool drained=atomic_load(&draw_count)==1;
     if(airEopAuditSequence<8)
-        fprintf(stderr,"AIR_WIDE_SYNC seq=%u kind=flip generation=%llu drained=%u slot=%d mode=%d ack=0\n",
-            ++airEopAuditSequence,(unsigned long long)runtime_memory_metal_generation(),
-            (unsigned)(atomic_load(&draw_count)>0),slot,mode);
+        fprintf(stderr,"AIR_WIDE_SYNC seq=%u kind=flip generation=%llu drained=%u slot=%d mode=%d blank_abi=%u ack=0\n",
+            ++airEopAuditSequence,(unsigned long long)e,(unsigned)drained,slot,mode,
+            (unsigned)g3AirBlankExact(handle,slot,mode,gow3_ios_video_active(),drained,writer,e));
     pthread_mutex_unlock(&airEopAuditGuard);
 }
 #endif
@@ -497,7 +511,7 @@ static void scanout_frame(void *opaque) {
 static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
 #if G3_AIR_WIDE_FIRST_RECT
 #if G3_AIR_WIDE_NEXT_BOUNDARY
-    airEopAuditFlip(index,mode);
+    airEopAuditFlip(handle,index,mode);
 #endif
     gow3_ios_stop("Air wide flip rejected; no presentation");
 #endif
