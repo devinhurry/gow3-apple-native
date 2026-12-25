@@ -325,8 +325,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     UIAction *performance=g3PerformanceDiagnosticsAction(NSUserDefaults.standardUserDefaults,^{
         [weakSelf refreshGraphicsMenu];
     });
+    UIAction *audio=g3AudioDiagnosticsAction(NSUserDefaults.standardUserDefaults,^{
+        [weakSelf refreshGraphicsMenu];
+    });
     [groups addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
-                                   children:@[performance]]];
+                                   children:@[performance,audio]]];
     _graphicsButton.menu=[UIMenu menuWithChildren:groups];
 }
 - (void)startPlay {
@@ -648,7 +651,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
     if(_playButton && !_playRequested) {
         _status.text=@"可以开始游戏";
-        _info.text=@"图形设置与性能诊断将在开始游戏时生效。";
+        _info.text=@"图形设置、性能诊断与掉音诊断将在开始游戏时生效。";
         [self.view setNeedsLayout];
         return;
     }
@@ -662,6 +665,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _screen.selectedInternalHeight=_playButton ? [self mobileInternalHeight] : 720;
 #endif
     g3_mobile_log("preplay-graphics presentation-cap=%u drawable-width=%u",cap,_playOutputWidth);
+    const int audioDiagnostics=_playButton ? g3AudioDiagnosticsChoice(NSUserDefaults.standardUserDefaults) : -1;
+    const bool audioApplied=g3_mobile_env_apply_audio_choice(audioDiagnostics);
+    g3_mobile_log("preplay-audio-diagnostics enabled=%d settingsApplied=%d",g3_mobile_env_flag("GOW3_AUDIO_STATS"),audioApplied);
     const int diagnostics=_playButton ? g3PerformanceDiagnosticsChoice(NSUserDefaults.standardUserDefaults) : -1;
     const bool applied=g3_mobile_env_apply_performance_choice(diagnostics);
     const bool enabled=g3_mobile_env_flag("G3_METAL_STATS");

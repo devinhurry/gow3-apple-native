@@ -17,6 +17,9 @@ enum { SLOTS=8 };
 typedef struct {
     AudioQueueBufferRef buffer;
     atomic_bool busy;
+#if TARGET_OS_IOS
+    atomic_bool filler;
+#endif
 } Slot;
 typedef struct {
     AudioQueueRef queue;
@@ -24,7 +27,8 @@ typedef struct {
     atomic_int queued;
     int started;
 #if TARGET_OS_IOS
-    atomic_uint callbacks;
+    atomic_uint callbacks,filled,real;
+    bool stats;
     atomic_bool claimed;
     pthread_mutex_t lifetime; // serialize start/enqueue/stop/dispose, never held by the callback
     uint64_t epoch;
@@ -36,6 +40,9 @@ struct G3Audio {
 #if TARGET_OS_IOS
     AudioStreamBasicDescription pcm;
     UInt32 bufferBytes;
+    int diagPort;
+    uint64_t gatedGeneration,gatedEpoch;
+    bool loggedGate;
     uint64_t generation, outputEpoch, retryAt, nextHealth, lastProgress, nextStats, retryWakeSeen, nextRecoveryCheck;
     uint32_t lastReturn, failures, rejectedFull, emptyBeforeWrite, accepted;
     bool startFailed, watchdogFailed, invalidated, stats, retryLogged;
@@ -66,6 +73,10 @@ static void returned(void *context, AudioQueueRef queue, AudioQueueBufferRef buf
     G3AudioDevice *device=context;
     Slot *slot=buffer->mUserData;
     atomic_fetch_sub(&device->queued,(int)buffer->mAudioDataByteSize);
+#if TARGET_OS_IOS
+    if(device->stats) atomic_fetch_add_explicit(atomic_load_explicit(&slot->filler,memory_order_relaxed) ?
+        &device->filled : &device->real,1,memory_order_relaxed);
+#endif
     atomic_store(&slot->busy,0);
 #if TARGET_OS_IOS
     atomic_fetch_add_explicit(&device->callbacks,1,memory_order_release);
@@ -123,6 +134,8 @@ static G3AudioDevice *acquireDevice(uint64_t epoch) {
         device->epoch=epoch;
         atomic_store(&device->queued,0);
         atomic_store(&device->callbacks,0);
+        atomic_store(&device->filled,0);
+        atomic_store(&device->real,0);
         for(unsigned j=0;j<SLOTS;++j) {
             device->slots[j].buffer=NULL;
             atomic_store(&device->slots[j].busy,0);
@@ -175,6 +188,7 @@ static OSStatus resetQueue(G3Audio *audio, uint64_t generation, uint64_t epoch) 
     if(!device) return -108; // no context can safely be reused
     pthread_mutex_lock(&device->lifetime);
     if(audioEpoch()!=epoch) { pthread_mutex_unlock(&device->lifetime); return -50; }
+    device->stats=audio->stats;
     OSStatus status=AudioQueueNewOutput(&audio->pcm,returned,device,NULL,NULL,0,&device->queue);
     if(status) { pthread_mutex_unlock(&device->lifetime); return status; }
     for (int i=0;i<SLOTS;++i) {
@@ -249,9 +263,9 @@ static void observeQueue(G3Audio *audio,uint64_t now) {
     }
     if(audio->device && audio->stats && now>=audio->nextStats) {
         audio->nextStats=now+5000000000;
-        g3_mobile_log("audio-queue-stats frames=%u accepted=%u empty=%u full=%u queuedBytes=%d callbacksTotal=%u",
+        g3_mobile_log("audio-queue-stats frames=%u accepted=%u empty=%u full=%u queuedBytes=%d callbacksTotal=%u fillerReturnsTotal=%u realReturnsTotal=%u epoch=%llu port=%d",
             audio->bufferBytes/audio->pcm.mBytesPerFrame,audio->accepted,audio->emptyBeforeWrite,
-            audio->rejectedFull,atomic_load(&device->queued),completion);
+            audio->rejectedFull,atomic_load(&device->queued),completion,atomic_load(&device->filled),atomic_load(&device->real),(unsigned long long)device->epoch,audio->diagPort);
         audio->accepted=audio->emptyBeforeWrite=audio->rejectedFull=0;
     }
 }
@@ -298,13 +312,24 @@ int g3_audio_queued(G3Audio *audio) {
     return audio->device ? atomic_load(&audio->device->queued) : 0;
 }
 
-int g3_audio_write(G3Audio *audio,const void *samples,int bytes) {
+static int write_kind(G3Audio *audio,const void *samples,int bytes,bool filler) {
+#if !TARGET_OS_IOS
+    (void)filler;
+#endif
 #if TARGET_OS_IOS
     G3MobileState scene=g3_mobile_state();
     uint64_t epoch=audioEpoch();
     // The independent stopper handles pending audio without producer
     // traffic. A parked guest call has no device lock or API to wait for.
-    if(!scene.active || !(epoch&1)) return 0;
+    if(!scene.active || !(epoch&1)) {
+        if(audio->stats && (!audio->loggedGate || audio->gatedGeneration!=scene.generation || audio->gatedEpoch!=epoch)) {
+            audio->loggedGate=true;
+            audio->gatedGeneration=scene.generation; audio->gatedEpoch=epoch;
+            g3_mobile_log("audio-write-gated port=%d generation=%llu epoch=%llu sceneActive=%d outputReady=%d",
+                audio->diagPort,(unsigned long long)scene.generation,(unsigned long long)epoch,scene.active,(int)(epoch&1));
+        }
+        return 0;
+    }
     bool replaced=audio->generation!=scene.generation || audio->outputEpoch!=epoch;
     if(replaced) {
         retireDevice(audio);
@@ -356,6 +381,9 @@ int g3_audio_write(G3Audio *audio,const void *samples,int bytes) {
             pthread_mutex_unlock(&device->lifetime); atomic_store(&slot->busy,0); return 0;
         }
 #endif
+#if TARGET_OS_IOS
+        if(device->stats) atomic_store_explicit(&slot->filler,filler,memory_order_relaxed);
+#endif
         memcpy(slot->buffer->mAudioData,samples,bytes);
         slot->buffer->mAudioDataByteSize=bytes;
         atomic_fetch_add(&device->queued,bytes);
@@ -395,3 +423,10 @@ int g3_audio_write(G3Audio *audio,const void *samples,int bytes) {
 #endif
     return 0;
 }
+
+int g3_audio_write(G3Audio *a,const void *p,int n) {return write_kind(a,p,n,false);}
+#if TARGET_OS_IOS
+int g3_audio_write_filler(G3Audio *a,const void *p,int n) {return write_kind(a,p,n,true);}
+void g3_audio_diag_port(G3Audio *a,int port) { if(a) a->diagPort=port; }
+uint64_t g3_audio_diag_epoch(void) { uint64_t e=audioEpoch(); return (e&1) && g3_mobile_state().active ? e : 0; }
+#endif

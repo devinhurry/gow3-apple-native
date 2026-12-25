@@ -27,3 +27,27 @@ static inline UIAction *g3PerformanceDiagnosticsAction(NSUserDefaults *defaults,
     entry.state=g3PerformanceDiagnosticsOn(defaults) ? UIMenuElementStateOn : UIMenuElementStateOff;
     return entry;
 }
+
+static NSString *const G3AudioDiagnosticsKey=@"G3PrePlayAudioDiagnostics";
+
+static inline int g3AudioDiagnosticsChoice(NSUserDefaults *defaults) {
+    id value=[defaults objectForKey:G3AudioDiagnosticsKey];
+    return [value isKindOfClass:NSNumber.class] &&
+        CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID() ? [value boolValue] : -1;
+}
+
+static inline bool g3AudioDiagnosticsOn(NSUserDefaults *defaults) {
+    int choice=g3AudioDiagnosticsChoice(defaults);
+    return choice<0 ? g3_mobile_env_flag("GOW3_AUDIO_STATS") : choice!=0;
+}
+static inline UIAction *g3AudioDiagnosticsAction(NSUserDefaults *defaults,void (^refresh)(void)) {
+    UIAction *entry=[UIAction actionWithTitle:@"掉音诊断" image:nil identifier:@"gow3.audio-diagnostics"
+                                    handler:^(__kindof UIAction *action) {
+        (void)action;
+        [defaults setBool:!g3AudioDiagnosticsOn(defaults) forKey:G3AudioDiagnosticsKey];
+        if (refresh) refresh();
+    }];
+    entry.subtitle=@"下次开始游戏时生效；只记录音频队列，不改变声音";
+    entry.state=g3AudioDiagnosticsOn(defaults) ? UIMenuElementStateOn : UIMenuElementStateOff;
+    return entry;
+}

@@ -10,5 +10,6 @@ G3EnvSource g3_mobile_env_load(const char *documents);
 // An explicit launcher choice wins; absent preferences retain the exact
 // allowlisted file/launch behavior. Call before preparing renderer/guest.
 bool g3_mobile_env_apply_performance_choice(int choice);
+bool g3_mobile_env_apply_audio_choice(int choice);
 bool g3_mobile_env_flag(const char *name);
 #endif

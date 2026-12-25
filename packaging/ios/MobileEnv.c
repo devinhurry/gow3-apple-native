@@ -22,6 +22,11 @@ bool g3_mobile_env_apply_performance_choice(int choice) {
     return setenv(keys[0],choice ? "1" : "0",1)==0;
 }
 
+bool g3_mobile_env_apply_audio_choice(int choice) {
+    if (choice!=0 && choice!=1) return true;
+    return setenv("GOW3_AUDIO_STATS",choice ? "1" : "0",1)==0;
+}
+
 static bool trimByte(char c) { return c==' ' || c=='\t'; }
 G3EnvSource g3_mobile_env_load(const char *documents) {
     bool statsFromLaunch=g3_mobile_env_flag(keys[0]);
