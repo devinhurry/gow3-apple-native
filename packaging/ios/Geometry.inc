@@ -528,6 +528,32 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
                      pass:batch->scoutPass load:batch->scoutLoad store:batch->scoutStore];
 #endif
     [self noteColorWrite:batch.base address:batch->colorAddress];
+#if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+    if(g3GaiaBenchEnabled() && _textureUsageMode==G3TextureExactColor && batch->scoutPass &&
+       g3ScoutNominationFrame==g3ShadowScoutOutput() && batch->colorAddress==g3ScoutNomination &&
+       batch.base.pixelFormat==MTLPixelFormatBGRA8Unorm && batch.base.sampleCount==2) {
+        G3TextureTargetStamp stamp={0};
+        if([_replay shadowObservedStamp:&stamp address:batch->colorAddress]) {
+            const G3GaiaExactStore exact={
+                .canonicalRoot=(uintptr_t)(__bridge void *)g3ScoutRoot,
+                .registeredRoot=(uintptr_t)(__bridge void *)g3TextureRoot(G3_SURFACE_GET(batch->colorAddress)),
+                .writtenRoot=(uintptr_t)(__bridge void *)g3TextureRoot(batch.base),
+                .lo=stamp.lo,.hi=stamp.hi,.generation=stamp.map,.order=g3ScoutOrder,
+                .versionless=!stamp.content,
+                .encoderColorStore=batch->scoutStore==MTLStoreActionStore || batch->scoutStore==MTLStoreActionStoreAndMultisampleResolve,
+                .noAdaptiveToken=g3TextureContent(batch.base)==nil};
+            if(g3_gaia_exact_store(exact)) {
+                g3ScoutProducerEffect=g3ScoutEffectNext();
+                g3ScoutProducerStamp=g3ScoutStamp(stamp);
+                if(g3ScoutProducerEffect)
+                    fprintf(stderr,"feet-effect id=%u kind=exact-color-producer frame=%u order=%u pass=%u "
+                            "store=%u generation=%llu last_submit=%llu adaptive_token=not-applicable completeness=unknown\n",
+                            g3ScoutProducerEffect,g3ShadowScoutOutput(),g3ScoutOrder,batch->scoutPass,batch->scoutStore,
+                            (unsigned long long)stamp.map,(unsigned long long)stamp.lastWrite);
+            }
+        }
+    }
+#endif
 #if G3_SHADOW_METADATA_SCOUT
     g3ScoutOwnedStore=NO;
     [self scoutAttachment:batch.secondary address:batch->secondAddress role:"indexed-secondary"
@@ -1196,6 +1222,12 @@ retryPipeline:
         plans=@[vp,fp];
         [_bindingPlans setObject:plans forKey:pipeline];
     }
+#if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+    if(g3GaiaBenchEnabled() && g3ScoutActive()) {
+        g3ScoutSlotSeen[0]=g3ScoutSlotSeen[1]=0;
+        g3ScoutSlot3View=g3ScoutSlot4View=nil;
+    }
+#endif
     BOOL vertexBound=[self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]
         probe:probe
     ];
@@ -1446,7 +1478,11 @@ retryPipeline:
                             [_replay shadowObservedStamp:&after address:g3ScoutNomination] &&
                             g3_shadow_stamp_equal(source,g3ScoutStamp(after));
                         if(stable && ![self drain:error]) return g3DrawError(draw,__LINE__);
-                        g3GaiaBenchProduced=stable && [self gaiaBenchRead:g3GaiaBenchSlot4 resolved:view stencilOwner:g3GaiaBenchDepth
+                        const BOOL completed=stable && g3ScoutProducerEffect==producer &&
+                            g3TextureRoot(G3_SURFACE_GET(g3ScoutNomination))==g3ScoutRoot &&
+                            [_replay shadowObservedStamp:&after address:g3ScoutNomination] &&
+                            g3_shadow_stamp_equal(source,g3ScoutStamp(after));
+                        g3GaiaBenchProduced=completed && [self gaiaBenchRead:g3GaiaBenchSlot4 resolved:view stencilOwner:g3GaiaBenchDepth
                                                     frame:frame producer:producer resolveEvent:resolve stamp:source];
                         if(!g3GaiaBenchProduced)
                             fprintf(stderr,"gaia-shadow-point status=unknown reason=unstable-or-unavailable\n");

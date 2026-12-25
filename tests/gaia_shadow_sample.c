@@ -10,6 +10,18 @@ int main(void) {
     a.owner=true; a.store=false; assert(!g3_shadow_bench_receiver_arm(a));
     a.bench=false; assert(g3_shadow_bench_receiver_arm(a));
     a.base=false; assert(!g3_shadow_bench_receiver_arm(a));
+    G3GaiaExactStore e={.canonicalRoot=35,.registeredRoot=35,.writtenRoot=35,
+        .lo=0x100,.hi=0x200,.generation=468,.order=289,.versionless=true,
+        .encoderColorStore=true,.noAdaptiveToken=true};
+    assert(g3_gaia_exact_store(e));
+    G3GaiaExactStore bad=e; bad.writtenRoot=36; assert(!g3_gaia_exact_store(bad));
+    bad=e; bad.registeredRoot=36; assert(!g3_gaia_exact_store(bad));
+    bad=e; bad.generation=469; assert(!g3_gaia_exact_store(bad));
+    bad=e; bad.hi=bad.lo; assert(!g3_gaia_exact_store(bad));
+    bad=e; bad.order=0; assert(!g3_gaia_exact_store(bad));
+    bad=e; bad.versionless=false; assert(!g3_gaia_exact_store(bad));
+    bad=e; bad.noAdaptiveToken=false; assert(!g3_gaia_exact_store(bad));
+    bad=e; bad.encoderColorStore=false; assert(!g3_gaia_exact_store(bad));
     const G3GaiaShadowSample p={.x=539,.y=568,.width=1280,.height=720,.frame=6384,.observedFrame=6384,
         .slot4Producer=3,.slot3Producer=3,.slot3Resolve=5,.generation=468,.resolvedGeneration=468,
         .sourceSamples=2,.resolveSamples=1,.stencilKnown=true,.stencilRefKnown=true,

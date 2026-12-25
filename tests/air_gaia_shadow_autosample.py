@@ -72,9 +72,12 @@ def geometry(s, independent=False):
         const BOOL base=!(g3_shadow_receiver_reject(gaia)&~G3ShadowWrongDestination) && batch.draws==1 &&
            g3TextureRoot(target) && g3TextureRoot(G3_SURFACE_GET(draw->address))==g3TextureRoot(target);
 #if TARGET_OS_OSX && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+        G3TextureTargetStamp snapshot={0};
+        const BOOL actualRoot=base && _textureUsageMode==G3TextureExactColor && !g3TextureContent(target) &&
+                             [_replay shadowObservedStamp:&snapshot address:draw->address];
         const G3ShadowBenchArm arm={.base=base,.bench=g3GaiaBenchEnabled(),.pass=batch->scoutPass,
             .store=batch->scoutStore==MTLStoreActionStore || batch->scoutStore==MTLStoreActionStoreAndMultisampleResolve,
-            .owner=g3TextureContent(target)!=nil};
+            .owner=actualRoot};
         if(g3_shadow_bench_receiver_arm(arm)) g3GaiaShadowArm(g3ShadowScoutOutput());
 #else
         if(base) g3GaiaShadowArm(g3ShadowScoutOutput());

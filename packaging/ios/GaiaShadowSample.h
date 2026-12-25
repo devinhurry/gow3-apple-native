@@ -8,6 +8,17 @@ static inline bool g3_shadow_bench_receiver_arm(G3ShadowBenchArm a) {
 
 #include <stdint.h>
 #include <math.h>
+typedef struct {
+    uintptr_t canonicalRoot, registeredRoot, writtenRoot;
+    uint64_t lo, hi, generation, order;
+    bool versionless, encoderColorStore, noAdaptiveToken;
+} G3GaiaExactStore;
+static inline bool g3_gaia_exact_store(G3GaiaExactStore s) {
+    return s.canonicalRoot && s.canonicalRoot==s.registeredRoot && s.canonicalRoot==s.writtenRoot &&
+           s.lo<s.hi && s.generation && !(s.generation&1) && s.order && s.versionless &&
+           s.encoderColorStore && s.noAdaptiveToken;
+}
+
 
 typedef enum {
     G3GaiaSampleUnknown, G3GaiaSampleEmptyAtRoot,
