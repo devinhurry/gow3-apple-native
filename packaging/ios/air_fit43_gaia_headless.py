@@ -14,8 +14,8 @@ from air_gaia_checkpoint import SOURCE,STAGE,stage
 from air_wide_probe_link import sha
 
 IDENTIFIER="org.gow3pc.air.gaia-headless-test"
-UNSIGNED="pending-offline-seal"
-SIGNED="pending-offline-seal"
+UNSIGNED="3ad265cf3dcadcbb63ffcfb82791a0f80de15b7638b787c03bf782a3c7492c9a"
+SIGNED="11bd051b36b0b58b3016ac0523401f42354e26813e3f1dc15b5f6104e53e31f4"
 
 def run(a):
     if not a.authorize or a.out.parent.resolve()!=STAGE or not a.out.name.startswith("capture43-gaia-headless-"):

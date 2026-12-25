@@ -529,3 +529,30 @@ cannot be reached there, and executing that host would only restate the
 known registration evidence. The next genuinely distinct prerequisite is
 an independently admitted 1680 stock target provider; until then no
 first-packet, release, or scene result is claimed.
+
+### Air verified Gaia 4:3, no-window headless route
+
+The sealed headless v2 host ran one 165.604-second bounded session.
+Verified rendered QA views showed Sony credits, title/New Game selected,
+then title/Load selected; the three in-engine test pad commands actually
+consumed were Circle at output 2081, Down at 2976, and Circle at 3712.
+The real guest Load dialog emitted one exact test-owned AUTOSAVE choice
+and performed 278,528 bytes of ordinary stock read (checkpoint anchor
+3736); Pos050 independently reported 341,946,576 bytes. A later observed
+rendered game frame contained Kratos, opponents and terrain, not a menu,
+movie, or Omega loader. The isolated capture request then sampled actual
+source frame 6486. The real GPU fitted the stock 1280×720 source to
+1024×576 inside 1024×768 with two 96-row, opaque-black bars. Exact
+interior equality and bar validation passed; 587,613/589,824 content pixels
+were nonzero. The saved PNG was manually verified as live Gaia combat
+with HUD. Its SHA-256 is
+`11a0d8f2ba30669bff0389a2876347d38e91ad39cfe475cbba7c1a8263dee874`.
+The other observed frames are private navigation aids, not deliverables.
+Only this 4:3 letterbox capture is validated; no native 21:9 scene follows
+from it.
+
+The independent stock 1680 allocation fixture did pass in 5.970 s on
+Air without boot/input/audio/draw/flip/ACK, admitting three actual native
+sRGB targets. The separate headless metadata binary (stock 1680 provider
+plus sealed 37 native AOT, width 1680) is linked but has no live PM4,
+rendering, or screenshot evidence.
