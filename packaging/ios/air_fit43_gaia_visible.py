@@ -23,10 +23,10 @@ def main():
     if not seal.get("checkpoint_reader") or not seal["no_audio_device"] or seal["game_run"] or sha(binary)!=seal["host"]:
         raise ValueError("unqualified isolated window")
     if a.signed_app:
-        from air_gaia_app import HOST,ID,verify
+        from air_gaia_app import SEALED_HOSTS,ID,verify
         app=a.signed_app.resolve()
         signed=json.loads((app.parent/"gaia-app-signing-receipt.json").read_text())
-        if signed["bundle_id"]!=ID or signed["source_sha256"]!=HOST or seal["host"]!=HOST or signed["game_run"]:
+        if signed["bundle_id"]!=ID or seal["host"] not in SEALED_HOSTS or signed["source_sha256"]!=seal["host"] or signed["game_run"]:
             raise ValueError("invalid standard signing receipt")
         binary=verify(app,signed["exe_sha256"])
         if str(binary)!=signed["exe"] or sha(app/"Contents/Info.plist")!=signed["plist_sha256"]:
