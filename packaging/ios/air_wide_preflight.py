@@ -21,7 +21,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 def wide_inputs(width,game,base,out):
-    if width not in (1440,1560) or p.game_title_id(game)!="CUSA01740":
+    if width not in (1440,1560,1680) or p.game_title_id(game)!="CUSA01740":
         raise ValueError("unreviewed title or geometry")
     _,xml,ver,_=p.game_profile_for(game)
     elf=p.module(game/'eboot.bin')['elf']
@@ -87,7 +87,7 @@ def generate(boot,width,base,recompiler,out):
 def main():
     a=argparse.ArgumentParser(description=__doc__)
     for x in ('game','baseline','out'):a.add_argument('--'+x,type=Path,required=True)
-    a.add_argument('--width',type=int,choices=(1440,1560),required=True)
+    a.add_argument('--width',type=int,choices=(1440,1560,1680),required=True)
     a.add_argument('--recompiler',type=Path)
     v=a.parse_args();v.out.mkdir(mode=0o700)
     data=wide_inputs(v.width,v.game,v.baseline,v.out)

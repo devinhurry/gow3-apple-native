@@ -2795,6 +2795,53 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #include "MetalDisplayLink30.inc"
 #endif
 
+#if TARGET_OS_OSX && G3_AIR_CAPTURE_FIT43
+- (NSData *)airCaptureStockFit43:(id<MTLTexture>)source error:(NSError **)error {
+    if (!source || _displayRing || source.width!=1280 || source.height!=720 || source.sampleCount!=1 ||
+        source.pixelFormat!=MTLPixelFormatBGRA8Unorm) return nil;
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                      width:1024 height:576 mipmapped:NO];
+    d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+    d.storageMode=MTLStorageModeShared;
+    id<MTLTexture> fit=[_device newTextureWithDescriptor:d];
+    d.height=768;
+    id<MTLTexture> result=[_device newTextureWithDescriptor:d];
+    if (!fit || !result) return nil;
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    __block NSError *drawError=nil;
+    if (![self renderSource:source target:fit drawable:nil completion:^(NSError *failure){
+        drawError=failure; dispatch_semaphore_signal(done);
+    } retire:nil accepted:NULL error:error] ||
+        dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)) || drawError) return nil;
+    id<MTL4CommandAllocator> allocator=[_device newCommandAllocator];
+    id<MTL4CommandBuffer> cb=[_device newCommandBuffer];
+    id<MTLResidencySet> set=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+    if (!allocator || !cb || !set) return nil;
+    [set addAllocation:fit]; [set addAllocation:result]; [set commit];
+    [cb beginCommandBufferWithAllocator:allocator]; [cb useResidencySet:set];
+    if (!encodeVideoOutBlank(cb,result)) { [cb endCommandBuffer]; return nil; }
+    id<MTL4ComputeCommandEncoder> blit=[cb computeCommandEncoder];
+    if (!blit) { [cb endCommandBuffer]; return nil; }
+    orderedCompute(blit);
+    [blit copyFromTexture:fit sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+          sourceSize:MTLSizeMake(1024,576,1) toTexture:result destinationSlice:0 destinationLevel:0
+          destinationOrigin:MTLOriginMake(0,96,0)];
+    [blit endEncoding]; [cb endCommandBuffer];
+    if (![self submit:cb retaining:@[allocator,cb,set,fit,result] error:error]) return nil;
+    NSMutableData *full=[NSMutableData dataWithLength:1024*768*4],*inner=[NSMutableData dataWithLength:1024*576*4];
+    if (!full || !inner || ![self readTexture:result region:MTLRegionMake2D(0,0,1024,768) bytes:full.mutableBytes row:4096] ||
+        ![self readTexture:fit region:MTLRegionMake2D(0,0,1024,576) bytes:inner.mutableBytes row:4096]) return nil;
+    const uint32_t *pixel=full.bytes;
+    if(memcmp(pixel+1024*96,inner.bytes,inner.length))return nil;
+    for (size_t i=0;i<1024*96;i++) if(pixel[i]!=0xff000000u || pixel[1024*672+i]!=0xff000000u)return nil;
+    size_t visible=0;
+    for(size_t i=1024*96;i<1024*672;i++) visible+=(pixel[i]&0xffffffu)!=0;
+    if(visible<1024*576/8)return nil;
+    fprintf(stderr,"AIR_FIT43 source=1280x720 output=1024x768 content=1024x576 bars=96+96 visible=%zu gpu=1\n",visible);
+    return full;
+}
+#endif
+
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     // A layer resize/rotation can leave old drawables in flight. The new

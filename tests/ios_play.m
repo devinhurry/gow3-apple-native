@@ -250,6 +250,39 @@ static void rasterProofOutput(id<MTLTexture> source,unsigned frame) {
 }
 #endif
 
+#if G3_AIR_CAPTURE_FIT43
+static BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
+    static BOOL attempted;
+    const char *opt=getenv("G3_AIR_CAPTURE_FIT43");
+    if (!opt || strcmp(opt,"one-confirmed-first-battle-fit")) return NO;
+    if (attempted || !rendered || interactive || !benchmark) return NO;
+    FILE *f=fopen("g3-shadow-battle-anchor.txt","r");
+    if (!f) return NO;
+    unsigned anchor=0; char nl=0;
+    const BOOL exact=fscanf(f,"%u%c",&anchor,&nl)==2 && nl=='\n' && fgetc(f)==EOF;
+    fclose(f);
+    if (!exact || anchor<1900 || frames<anchor || frames-anchor<60 || frames-anchor>240) return NO;
+    attempted=YES;
+    NSError *error=nil;
+    NSData *pixels=[readbackScreen airCaptureStockFit43:image error:&error];
+    if (!pixels || pixels.length!=1024*768*4 || access("gow3-first-battle-fit-4x3.png",F_OK)==0) {
+        gow3_ios_post_stop("Air stock 4:3 capture rejected");
+        return YES;
+    }
+    NSBitmapImageRep *rgb=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:1024 pixelsHigh:768
+         bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:3072 bitsPerPixel:24];
+    const uint8_t *src=pixels.bytes; uint8_t *dst=rgb.bitmapData;
+    if (dst) for (size_t i=0;i<1024*768;i++) for (unsigned c=0;c<3;c++)dst[3*i+c]=src[4*i+2-c];
+    NSData *png=dst?[rgb representationUsingType:NSBitmapImageFileTypePNG properties:@{}]:nil;
+    if (!png || ![png writeToFile:@"gow3-first-battle-fit-4x3.png" options:NSDataWritingWithoutOverwriting error:&error]) {
+        gow3_ios_post_stop("Air stock 4:3 capture write failed");
+        return YES;
+    }
+    fprintf(stderr,"AIR_FIT43_PNG source_frame=%u battle_anchor=%u exact_fit=1\n",frames,anchor);
+    gow3_ios_post_stop("End of bounded run");
+    return YES;
+}
+#endif
 void g3_host_frame(id<MTLTexture> image,int rendered) {
     // Volatile benchmark evidence only. Emit after the bounded run, not
     // during timing. The ring covers the whole selected 720-output window.
@@ -263,6 +296,9 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
 #endif
     }
     ++frames;
+#if G3_AIR_CAPTURE_FIT43
+    if (airCaptureFit43(image,rendered)) return;
+#endif
     static unsigned duration;
     if (interactive) {
         atomic_store(&currentOutput,frames);

@@ -279,3 +279,22 @@ stage was observed. Input identities were unchanged. A later consumer
 was therefore unobservable in this attempt, not disproved. The data cannot
 localize the startup delay or attribute it to the audit. No retry was made.
 Raw receipt: `offscreen1560-eop-later-first/receipt.json`.
+
+### Actual screenshot preparation (no runtime yet)
+
+The 4:3 capture is opt-in and accepts only a genuinely newly rendered
+1280×720 output after the current run records its qualified first-battle
+anchor. Stock display sampling first renders the full 16:9 content at
+1024×576. The stock GPU clear and a native byte-preserving copy place it
+at y=96 in an independent 1024×768 texture, mirroring the stock App fit
+geometry (not feeding 4:3 directly to the cropping shader). It requires
+Metal feedback, 96 opaque-black rows above and below, exact same pixels in
+the interior as the stock fit output, and nonblank content before a single
+PNG may be written. Required silent/no-device route is not yet linked or
+run. No scene screenshot is supplied here.
+
+1680×720 (exact 21:9) is a distinct local source-only boot/patch/AOT
+candidate from the authorized original retail profile, not an alias for
+1560×720 (19.5:9). It needs its own registration and pitch evidence,
+real rendered content, and resolve/depth checks; no 21:9 screenshot exists
+from this candidate.
