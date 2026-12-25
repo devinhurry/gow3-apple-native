@@ -727,3 +727,29 @@ service RPC or a diagnosed disk fault. No competing verifier was started.
 The optional launcher input supports a private internal executable-only
 copy if later needed; both SHA pins and normal strict verification remain
 mandatory. Original external executable, assets and save path remain pinned.
+
+### First full native Hor+ runtime, not just first packet
+
+The external exact original 63336d42… passed normal macOS strict
+verification (exit zero, valid on disk and designated requirement
+satisfied, 07:07:45 UTC). Its first 240-second run ended before main:
+zero-byte log, a 797-sample snapshot entirely at `_dyld_start+0`, no
+window and no image. A separate authorized test of one identical
+43,796,760-byte executable in a private internal temporary directory
+used normal strict verification under the same SHA, with all assets,
+checkpoint and writable scratch still external. Original and staged
+SHA (including signature bytes) remained exact after exit.
+
+The split-budget original game reached Metal in 2.848 seconds, truly
+registered 1680x720, pitch 1792, native extent 5,505,024 bytes and
+generation 18, performed 1,227 ordinary guest flips with no fabricated
+signal, and exited in 37.304 seconds on `GNM dual color descriptors`.
+The stock USERDATA title stage completed first; this is not Gaia
+AUTOSAVE actually loaded. One preview showed a studio logo only; no
+controller action was taken and there was no final PNG. Stock production
+format/pitch validation was unchanged. The new opt-in diagnostic
+separately classifies the real dual SRD/attachment failure bits and
+coherently snapshots all three backing ranges without accessing or
+writing their pixel/guest data. A 4:3 footprint of 9,830,400 B is valid
+under the existing stock contract only if its real 2x SRD independently
+reports the corresponding dimensions/format and pitch 1280.

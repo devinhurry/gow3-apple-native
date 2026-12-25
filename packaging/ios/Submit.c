@@ -49,6 +49,9 @@ extern int runtime_memory_write_backing_if_generation(uintptr_t,const void *,uin
 #include "Texture.h"
 #include "SubmitValidation.h"
 #include "DualColorLayout.h"
+#if G3_AIR_NATIVE_STOCK_FLOW
+#include "AirNativeDualAudit.h"
+#endif
 #include "GnmLabels.h"
 #include "GnmStop.h"
 #include "FirstBattleReplay.h"
@@ -358,6 +361,24 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         if ((t[1]>>20)!=0x24a || t[3]!=0xe4e10f2e || sourceWidth!=d.width ||
             sourceHeight!=d.height || !sourceBytes || !runtime_memory_is_mapped(d.second,d.width*d.height*4ull)) {
 #if TARGET_OS_OSX
+#if G3_AIR_NATIVE_STOCK_FLOW
+            const bool mapped=runtime_memory_is_mapped(d.second,d.width*d.height*4ull);
+            const unsigned reject=g3AirDualReject(t[1]>>20,t[3],d.width,d.height,sourceWidth,sourceHeight,sourceBytes,mapped);
+            G3AirNativeDualVM map[3];
+            const uint64_t epoch=g3AirNativeDualMappings(d.address,d.second,d.color_source,map);
+            fprintf(stderr,"AIR_NATIVE_DUAL_REJECT bits=%u generation=%llu draw=%ux%u source=%ux%u source_pitch=%u "
+                "source_format=%#x source_flags=%#x source_sizes=%#x source_layout=%#x stock_bytes=%zu dest_needed=%llu "
+                "cb0_format=%#x cb0_pitch_reg=%#x cb0_slice_reg=%#x cb0_attrib=%#x cb1_format=%#x "
+                "cb1_pitch_reg=%#x cb1_slice_reg=%#x cb1_attrib=%#x\n",
+                reject,(unsigned long long)epoch,d.width,d.height,sourceWidth,sourceHeight,sourcePitch,
+                t[1]>>20,t[3],t[2],t[4],sourceBytes,(unsigned long long)d.width*d.height*4,
+                c[0x31c],c[0x319],c[0x31a],c[0x31d],c[0x32b],c[0x328],c[0x329],c[0x32c]);
+            for (unsigned i=0;i<3;++i)
+                fprintf(stderr,"AIR_NATIVE_DUAL_VM role=%u kind=%u prot=%#x bytes_from_base=%llu "
+                    "owners=%u owner_type=%u owner_bytes_from_base=%llu\n",
+                    i,map[i].kind,map[i].protect,(unsigned long long)map[i].vm_bytes,
+                    map[i].owners,map[i].owner_type,(unsigned long long)map[i].owner_bytes);
+#endif
             if(getenv("G3_PROOF_OUTPUT_WIDTH")) fprintf(stderr,"raster-proof rejected dual draw=%ux%u source=%ux%u pitch=%u format_ok=%u layout_ok=%u mapped=%u\n",
                     d.width,d.height,sourceWidth,sourceHeight,sourcePitch,
                     (unsigned)((t[1]>>20)==0x24a),(unsigned)(t[3]==0xe4e10f2e),(unsigned)runtime_memory_is_mapped(d.second,d.width*d.height*4ull));

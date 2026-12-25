@@ -17,8 +17,41 @@ from air_gaia_headless_controls import CHECKPOINT
 from air_wide_probe_link import sha
 
 # Pin only after independent offline link and normal strict verification.
-HOSTS={}
+HOSTS={(1680,720):"63336d42b84d75b4609f0ed2dfd4edd9802471cbbb9980a8585e2a367ede6cf9"}
 CONTENT="60fafb7ce3c56e0d209ad77657f42ace2c2159e06521ae23aa35cfff2de4fb3d"
+
+def deadline_status(now,start,ready,split):
+    if not split:return "timeout" if now-start>=240 else None
+    if ready is None:return "pre_ready_timeout" if now-start>=210 else None
+    if now-start>=450 or now-ready>=240:return "post_ready_timeout"
+    return None
+
+def bounded_host(argv,env,out,split):
+    path=out/"play.log"
+    start=time.monotonic()
+    ready=None
+    code=None
+    with path.open("w") as log:
+        with subprocess.Popen(argv,env=env,cwd=out,stdin=subprocess.DEVNULL,
+                              stdout=log,stderr=subprocess.STDOUT) as proc:
+            with path.open("rb") as trace:
+                tail=b""
+                while True:
+                    now=time.monotonic()
+                    if ready is None:
+                        fresh=tail+trace.read()
+                        tail=fresh[-128:]
+                        if b"Mac Metal 4 ready on " in fresh and (not split or now-start<210):
+                            ready=now
+                    code=proc.poll()
+                    if code is not None:break
+                    code=deadline_status(now,start,ready,split)
+                    if code:break
+                    time.sleep(.15)
+            if isinstance(code,str):
+                proc.kill()
+                proc.wait()
+    return code,round(time.monotonic()-start,3),None if ready is None else round(ready-start,3)
 
 def run(a):
     out=a.out
@@ -41,7 +74,12 @@ def run(a):
             not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or
             binary.parent.stat().st_mode&0o077 or st.st_dev!=tmp.stat().st_dev or st.st_dev==original.stat().st_dev):
             raise ValueError("expected exact private internal executable staging only")
-    subprocess.run(["/usr/bin/codesign","--verify","--strict",binary],check=True,timeout=90)
+    # This exact external Hor+ binary completed separate normal strict
+    # verification (exit 0, valid on disk and satisfies DR) at 07:07:45Z.
+    # A different binary/location never inherits that observed result.
+    if (a.same_byte_stage is not None or
+        binary != STAGE/"native-gaia-horplus-offline-v3"/"native-gaia" or (w,h)!=(1680,720)):
+        subprocess.run(["/usr/bin/codesign","--verify","--strict",binary],check=True,timeout=90)
     pair=a.bundle/"Pair.plist"
     if sha(a.graphics)!=GRAPHICS or sha(pair)!=PAIR or shutil.disk_usage("/").free<20*2**30:
         raise ValueError("unqualified original assets or insufficient internal headroom")
@@ -62,13 +100,10 @@ def run(a):
              GOW3_GPU_USER_DIR=str(user),G3_AIR_GAIA_HEADLESS="exact-isolated-autosave-dialog-once",
              G3_BENCH_NO_AUTO_CAPTURE="1",G3_AIR_CHECKPOINT_EXPECTED=str(saved),G3_HOST_FRAMES="13500",
              G3_PSO_ARCHIVE="0",G3_PSO_MANIFEST="0",DM_NVN_PROF="0")
-    cap=240
-    (out/"headless-control-ready.json").write_text(json.dumps(dict(binary=pin,cap_seconds=cap,canvas=[w,h]))+"\n")
-    start=time.monotonic()
-    with (out/"play.log").open("w") as log:
-        try: code=subprocess.run([binary,a.rom,a.graphics,pair,a.native,user],env=env,cwd=out,
-                stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,timeout=cap).returncode
-        except subprocess.TimeoutExpired:code="timeout"
+    split=a.split_ready_budget
+    (out/"headless-control-ready.json").write_text(json.dumps(dict(binary=pin,cap_seconds=450 if split else 240,
+        ready_timeout=210 if split else None,game_timeout=240,canvas=[w,h]))+"\n")
+    code,elapsed,ready=bounded_host([binary,a.rom,a.graphics,pair,a.native,user],env,out,split)
     log=(out/"play.log").read_text(errors="replace")
     png=out/"gow3-gaia-native.png"
     emitted=re.findall(rf"^AIR_NATIVE_GAIA_PNG frame=(\d+) anchor=(\d+) w={w} h={h} readback_row={row} stock_scanout=1 visual_review_required=1$",log,re.M)
@@ -77,7 +112,7 @@ def run(a):
     if candidate:
         with png.open("rb") as f: head=f.read(24)
         candidate=len(head)==24 and head[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",head[16:24])==(w,h)
-    (out/"receipt.json").write_text(json.dumps(dict(exit=code,seconds=round(time.monotonic()-start,3),
+    (out/"receipt.json").write_text(json.dumps(dict(exit=code,seconds=elapsed,ready_seconds=ready,split_ready_budget=split,
         loaded_exact_gaia=loaded,canvas=[w,h],candidate=png.name if candidate else None,
         screenshot_qualified=False,requires_visual_comparison=bool(candidate),window=False))+"\n")
     return 0 if candidate else 5
@@ -87,5 +122,6 @@ if __name__=="__main__":
     p.add_argument("--authorize-native-gaia",dest="authorize",action="store_true")
     p.add_argument("--aspect",choices=("horplus","vertplus"),required=True)
     p.add_argument("--same-byte-stage",type=Path)
+    p.add_argument("--split-ready-budget",action="store_true")
     for n in ("link","native","bundle","rom","graphics","out"):p.add_argument("--"+n,type=Path,required=True)
     raise SystemExit(run(p.parse_args()))

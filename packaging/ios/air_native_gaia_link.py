@@ -46,7 +46,8 @@ def build(gaia,native,out):
         with (out/"commands.txt").open("a") as f:f.write(shlex.join(argv)+"\n")
         subprocess.run(argv,check=True,env=env,cwd=REPO)
     for name,src,recipe,flags in (
-        ("runtime_memory.c.o","src/runtime_memory.c",ng,[]),
+        ("runtime_memory.c.o","src/runtime_memory.c",ng,[flow]),
+        ("Submit.c.o","packaging/ios/Submit.c",ng,[flow]),
         ("Bootstrap.c.o","packaging/ios/Bootstrap.c",ng,[flow,"-DG3_AIR_GAIA_HEADLESS=1"]),
         ("Screen.m.o","packaging/ios/Screen.m",gg,[flow,*dims]),
         ("ios_play.m.o","tests/ios_play.m",gg,[flow,*dims]),

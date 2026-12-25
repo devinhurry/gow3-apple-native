@@ -1464,6 +1464,36 @@ done:
 }
 #endif
 
+#if G3_AIR_NATIVE_STOCK_FLOW
+#include "../packaging/ios/AirNativeDualAudit.h"
+uint64_t g3AirNativeDualMappings(uintptr_t cb0,uintptr_t cb1,uintptr_t source,G3AirNativeDualVM out[3]) {
+    const uintptr_t bases[]={cb0,cb1,source};
+    read_lock();
+    const uint64_t generation=__atomic_load_n(&table_generation,__ATOMIC_RELAXED);
+    for (unsigned k=0;k<3;++k) {
+        out[k]=(G3AirNativeDualVM){0};
+        const uintptr_t p=bases[k];
+        const size_t i=vma_index(p);
+        if (!p || i==vma_count || vmas[i].kind==KIND_RESERVED || p<vmas[i].start ||
+            p>=vmas[i].end || p-vmas[i].start>UINT64_MAX-vmas[i].phys) continue;
+        const Vma v=vmas[i];
+        const uint64_t phys=v.phys+p-v.start;
+        out[k].kind=v.kind==KIND_DIRECT ? 1 : v.kind==KIND_FLEXIBLE ? 2 : 3;
+        out[k].protect=(unsigned)v.prot&0x77u;
+        out[k].vm_bytes=v.end-p;
+        if(v.kind==KIND_DIRECT) for(unsigned j=0;j<LIMIT;++j) {
+            const Block b=blocks[j];
+            if(!b.used || phys<b.start || phys-b.start>=b.size)continue;
+            ++out[k].owners;
+            out[k].owner_type=(unsigned)b.type;
+            out[k].owner_bytes=b.size-(phys-b.start);
+        }
+    }
+    read_unlock();
+    return generation;
+}
+#endif
+
 #if G3_AIR_WIDE_NEXT_BOUNDARY || G3_AIR_WIDE_1680_AFTER_RECT || G3_AIR_NATIVE_43_AFTER_RECT
 #include "../packaging/ios/AirWideEopAudit.h"
 /* No mutation: a writable, non-overlapping VMA is not by itself a proven
