@@ -7,9 +7,10 @@ After a successful AudioOut batch the calling thread may measure up to 16
 calls to the already-existing host mutex, condition, blocked semaphore
 and guest sleep paths. Nesting counts the outer covered call only. If the
 same thread enters another batch over 10 ms after the previous return
-(same epoch), report the longest measured covered call of at least 1 ms
+(same epoch), report the covered call with most off-CPU time, of at least 1 ms
 off CPU, provided it fits entirely between the two endpoints. Limit the
-new late reports to one per 250 ms per producer thread. This is a
+new late reports to one per 250 ms per producer thread. A prior eligible
+gap can suppress a subsequent larger gap in that interval. This is a
 measurement, not a claim that the measured call caused the entire gap.
 Knowingly incomplete windows get a separate record, and ring contention
 is governed by the existing dropped counter. When there is no qualifying

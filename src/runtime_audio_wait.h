@@ -34,11 +34,12 @@ static inline void g3WaitEnd(uint64_t token,unsigned kind) {
     if(!g3_audio_gap_enabled()) { w->opened=0; return; }
     const uint64_t cpu=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
     const uint64_t end=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    if(w->begin<w->opened || end<=w->begin || cpu<w->cpu || cpu-w->cpu>end-w->begin) {
+    if(w->begin<w->opened || end<w->begin || cpu<w->cpu || cpu-w->cpu>end-w->begin) {
         w->incomplete=true;
         return;
     }
-    if(end-w->begin>w->bestWall) {
+    // Prefer time spent off CPU, not a longer call dominated by host CPU.
+    if((end-w->begin)-(cpu-w->cpu)>w->bestWall-w->bestCpu) {
         w->bestStart=w->begin; w->bestWall=end-w->begin; w->bestCpu=cpu-w->cpu; w->kind=kind;
     }
 }
