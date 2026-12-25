@@ -29,6 +29,21 @@ kernel void gaia_shadow_color_d2(texture2d_ms<float, access::read> msaa [[textur
     }
 }
 
+// Separate causal lane: only the actual D2 slot 3, never an earlier MSAA view.
+kernel void gaia_shadow_slot3_d2(texture2d<float, access::read> resolve [[texture(1)]],
+                                 constant uint4 *point [[buffer(0)]],
+                                 device float4 *result [[buffer(1)]],
+                                 constant uint &count [[buffer(2)]],
+                                 uint i [[thread_position_in_grid]]) {
+    if(i>=min(count,8u)) return;
+    result[i*2]=float4(0);
+    result[i*2+1]=float4(0);
+    uint2 q=point[i].zw;
+    if(q.x>=resolve.get_width() || q.y>=resolve.get_height()) return;
+    float4 ra=resolve.read(q);
+    result[i*2+1]=float4(ra.r,ra.a,0.f,1.f);
+}
+
 // Only bind when the selected depth/stencil owner legally exposes a typed
 // MSAA stencil plane. A missing/unsupported view is explicitly unknown.
 kernel void gaia_shadow_stencil(texture2d_ms<uint, access::read> stencil [[texture(0)]],

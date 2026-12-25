@@ -1528,6 +1528,25 @@ retryPipeline:
                 const G3ShadowSlotState qualified=g3_shadow_slot_source(n+3,g3ScoutSlotSeen[n],direct,resolved,
                                                     producer,resolve,effect,source,g3ScoutStamp(stamp));
 #if TARGET_OS_OSX && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+                const BOOL orderedSlot3=n==0 && qualified==G3SlotOrderedCandidate && known && g3ScoutSlotSeen[0]==1;
+                const BOOL exactBinding=orderedSlot3 && g3GaiaBenchD2Bound && g3ScoutSlot3View==view;
+                const BOOL open=orderedSlot3 && g3GaiaBenchEnabled() && g3GaiaBenchFrameOpen(frame);
+                const BOOL exactD2=g3_gaia_d2_can_observe(g3GaiaBenchEnabled(),orderedSlot3,exactBinding,open);
+                // An independent ABI witness is about this draw's actual slot 3.
+                // Neither the earlier MSAA slot-4 pin nor the GPU probe authorizes it.
+                BOOL independentRA=NO;
+                if(open && !g3GaiaBenchD2Reported && (exactD2 || g3GaiaBenchD2Attempts<8)) {
+                    ++g3GaiaBenchD2Attempts;
+                    fprintf(stderr,"gaia-bench-d2-input frame=%u order=%u slot=3 function=%s reason=%s "
+                        "producer=%u resolve=%u width=%lu height=%lu format=%lu slot4_required=0\n",
+                        frame,order,livePS ? "live" : d2Function.UTF8String ?: "missing",
+                        exactD2 ? "exact-bind" : "function-or-binding-unproven",producer,resolve,
+                        (unsigned long)view.width,(unsigned long)view.height,(unsigned long)view.pixelFormat);
+                    if(exactD2) {
+                        g3GaiaBenchD2Reported=YES;
+                        independentRA=g3GaiaBenchD2Describe(frame,order,view);
+                    }
+                }
                 if(qualified==G3SlotOrderedCandidate && !g3GaiaBenchDone && g3GaiaBenchEnabled()) {
                     if(n==1) {
                         g3GaiaBenchRememberSlot4(view,frame,producer,source);
@@ -1542,8 +1561,9 @@ retryPipeline:
                         if(!pinnedMS) fprintf(stderr,
                             "gaia-shadow-point status=unknown stage=%s frame=%u producer=%u\n",
                             pin==G3GaiaViewChanged ? "slot4-owner-mismatch" : "slot4-view-not-held",frame,producer);
-                        else if(g3_gaia_accounted_slots(g3GaiaBenchSlotTransfers(pinnedMS,pinnedResolve))) {
-                            const BOOL exactD2=g3GaiaBenchD2Bound && g3ScoutSlotSeen[0]==1 && g3ScoutSlot3View==pinnedResolve;
+                        if(pinnedMS && !g3_gaia_accounted_slots(g3GaiaBenchSlotTransfers(pinnedMS,pinnedResolve)))
+                            pinnedMS=nil;  // Do not let an incompatible earlier view block exact D2 slot 3.
+                        if(independentRA || pinnedMS) {
                             const BOOL intermediateStore=slot==16 && _pass==batch && batch->scoutPass &&
                                 batch->scoutStore==MTLStoreActionStore && batch->colorAddress==draw->address &&
                                 target && g3TextureRoot(target)==g3TextureRoot(batch.base);
@@ -1552,14 +1572,10 @@ retryPipeline:
                             G3TextureTargetStamp outputBefore={0};
                             const BOOL outputBeforeKnown=intermediateStore &&
                                 [_replay shadowObservedStamp:&outputBefore address:outputAddress];
-                            fprintf(stderr,"gaia-bench-d2-input frame=%u order=%u slot=3 same_resolved_view=%u function=%s reason=%s\n",
-                                frame,order,g3ScoutSlot3View==pinnedResolve,livePS ? "live" : d2Function.UTF8String ?: "missing",
-                                exactD2 ? "exact-bind" : "function-or-binding-unproven");
-                            if(exactD2) g3GaiaBenchD2Describe(frame,order,pinnedResolve);
                             g3GaiaBenchDone=YES;
                             g3GaiaBenchForgetSlot4(frame);
-                            fprintf(stderr,"gaia-shadow-point stage=paired-bound frame=%u order=%u producer=%u resolve=%u pinned_views=2\n",
-                                    frame,order,producer,resolve);
+                            fprintf(stderr,"gaia-shadow-point stage=%s frame=%u order=%u producer=%u resolve=%u pinned_views=%u\n",
+                                    pinnedMS ? "paired-bound" : "slot3-bound",frame,order,producer,resolve,pinnedMS ? 2u : 1u);
                             if(![self finishGeometry:G3Readback error:error]) {
                                 g3GaiaBenchReject("finish-consumer",error ? *error : nil);
                                 return g3DrawError(draw,__LINE__);
@@ -1577,7 +1593,7 @@ retryPipeline:
                             } else {
                                 BOOL afterEffect=g3ScoutProducerEffect==producer;
                                 BOOL afterRoot=g3TextureRoot(G3_SURFACE_GET(g3ScoutNomination))==g3ScoutRoot &&
-                                    g3TextureRoot(pinnedMS)==g3ScoutRoot && g3TextureRoot(pinnedResolve)==g3ScoutResolved;
+                                    (!pinnedMS || g3TextureRoot(pinnedMS)==g3ScoutRoot) && g3TextureRoot(pinnedResolve)==g3ScoutResolved;
                                 G3TextureTargetStamp after={0};
                                 BOOL afterKnown=[_replay shadowObservedStamp:&after address:g3ScoutNomination];
                                 BOOL afterStamp=afterKnown && g3_shadow_stamp_equal(source,g3ScoutStamp(after));
@@ -1595,7 +1611,7 @@ retryPipeline:
                                                                          afterKnown,g3ScoutStamp(after));
                                     afterEffect=g3ScoutProducerEffect==producer;
                                     afterRoot=g3TextureRoot(G3_SURFACE_GET(g3ScoutNomination))==g3ScoutRoot &&
-                                        g3TextureRoot(pinnedMS)==g3ScoutRoot && g3TextureRoot(pinnedResolve)==g3ScoutResolved;
+                                        (!pinnedMS || g3TextureRoot(pinnedMS)==g3ScoutRoot) && g3TextureRoot(pinnedResolve)==g3ScoutResolved;
                                     frameOpen=g3GaiaBenchFrameOpen(frame);
                                     fprintf(stderr,"gaia-shadow-point stage=post-drain-write-fold pending_before=%llu consumed=%llu pending_after=%llu "
                                             "overflow_before=%u overflow_after=%u folded_known=%u readonly_known=%u "

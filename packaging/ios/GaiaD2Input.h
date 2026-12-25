@@ -6,6 +6,11 @@
 #include <math.h>
 #include <string.h>
 
+// The prior MSAA slot-4 view is deliberately not a parameter.
+static inline bool g3_gaia_d2_can_observe(bool bench,bool orderedSlot3,bool exactBinding,bool frameOpen) {
+    return bench && orderedSlot3 && exactBinding && frameOpen;
+}
+
 typedef struct {
     uint32_t scene, logicalScene, logicalSlot3, sizeInBytes, offsetWord;
     uint32_t alias[40]; // Exact 10 x uint4 declaration in both original D2 shaders.

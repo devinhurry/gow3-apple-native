@@ -764,3 +764,25 @@ physical range, VM generation and before/after write version are reported
 independently, with unknown when the stable stamp cannot be read.
 Neither this sample nor Store witness says who next sampled the intermediate,
 that it reached VideoOut, or that the game was fixed.
+
+### Air Gaia v9 and slot-3 independence
+
+The one v9 test (`d9fcd0f`, linked `0b5c159b…`, signed `47d0f91d…`)
+loaded all 278528 bytes through the original stock LOAD and visually
+confirmed a live Gaia scene at output 6152. At frame 6480, slot 3 really
+bound resolve event 9 of producer 8 (map 468, submit/write 25164) at orders
+341–346 and 381/382. The distinct MSAA slot 4 first appeared *after* the
+resolve and did not qualify as the old ordered pair. V9 logged
+`slot4-view-not-held` and never reached its coupled D2 input logger.
+This censors the ABI/alpha question, not the slot-3 binding itself.
+Process 61098 exited after 162.959 s, 7253 frames, on the operator stop
+after the eligible window; no candidate screenshot or sample was emitted.
+
+In the next bench the first actual qualified slot 3 draw reports the
+selected function, real extent, and exact constants/aux ABI independently
+of earlier slot 4, even if coordinate mapping is invalid. A real R+A
+read without slot 4 can only use the unique verified single-sample
+resolve, exact draw ABI, at least one valid coordinate, and the same
+post-completion root/producer/stamp/intermediate lifetime checks. This
+does not substitute an MSAA pair, prove stencil coverage or certify
+a display/ground join.

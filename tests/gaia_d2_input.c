@@ -3,6 +3,11 @@
 #include <assert.h>
 static uint32_t bits(float n){uint32_t b;memcpy(&b,&n,sizeof b);return b;}
 int main(void) {
+    assert(g3_gaia_d2_can_observe(true,true,true,true));
+    assert(!g3_gaia_d2_can_observe(false,true,true,true));
+    assert(!g3_gaia_d2_can_observe(true,false,true,true));
+    assert(!g3_gaia_d2_can_observe(true,true,false,true));
+    assert(!g3_gaia_d2_can_observe(true,true,true,false));
     G3GaiaD2Input t={.scene=1280|(720u<<16),.logicalScene=1280|(720u<<16),.sizeInBytes=160};
     t.alias[4]=t.alias[5]=bits(1);
     unsigned x=99,y=99;
