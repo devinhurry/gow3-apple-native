@@ -16,12 +16,13 @@ PINS = {
 }
 SOURCE=Path("/Volumes/Example/ReferenceRun/User/savedata/1/CUSA01740")
 STAGE=Path("/Volumes/Example/GOW3/_wide-air-recovery")
+BUILD_STAGE=Path("/Volumes/Example/GOW3/_build")
 SOURCE_HOST="70d8450fa50e9ecd3a47a89eb7e807b1a4a04db7d9ecc1dce6500b2cbf2bfdda"
 def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 def stage(source,out):
-    if source!=SOURCE or source.resolve()!=source or out.parent.resolve()!=STAGE or out.exists() or out.is_symlink():
+    if source!=SOURCE or source.resolve()!=source or out.parent.resolve() not in (STAGE,BUILD_STAGE) or out.exists() or out.is_symlink():
         raise ValueError("fixed test source and fresh external sandbox only")
     summaries=source.parents[3]
     run=json.loads((summaries/"summary.json").read_text())

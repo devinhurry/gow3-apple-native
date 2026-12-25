@@ -206,3 +206,23 @@ only, not first-packet GPU correctness or later scene/render paths.
   boundary or depth/alpha overrides, and a result is read only after the
   stock GPU completion. A count differentiates sample survival, not
   actual color/alpha or later overwrite. Linked offline only.
+* **Visibility resolved:** both real menus completed all three original
+  LOAD counting operations and returned exactly 342 / 272 / 255 passing
+  samples, stock 105.430 s and Hor+ 90.070 s, ready 12.593/15.983 s.
+  The wide title still does not display its labels. No position or
+  whole-draw depth/stencil change is warranted by this evidence;
+  geometric sample survival says nothing about actual RGB.
+* Next offline witness reads actual single-level R8 binding slot 1 from
+  the three verified fragment invocations, at the admitted projected
+  quads' attr3 UV bounding boxes (the VS exports it in locn8.zw),
+  padded by one texel. It reports regional mask min/max/nonzero/hash
+  with no dump or reconstructed mask. It independently observes
+  actual BGRA before/after the same natural target pass at x148 vs
+  x348; no added pass split and no claims about individual PS alpha
+  or how far the sealed PS modifies incoming UV until verified.
+  Three atlas records and stock visibility witness with the same
+  frame/width are required before reporting a complete observation.
+* After asset relocation, the new shader path under the project
+  _build independently matched the original SHA256 558866e1….
+  New builds, signer copies, logs, sessions and TMPDIR remain in that
+  project _build; the live baseline evidence directories stay intact.

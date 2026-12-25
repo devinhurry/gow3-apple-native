@@ -131,6 +131,7 @@ static void requestDraw(MTKView *view) {
     unsigned airGlyphCandidates[3];
     unsigned airGlyphVisibilityCount,airGlyphVisibilityAnchor,airGlyphVisibilityWidth;
     unsigned airGlyphVisibilityTag[3];
+    float airGlyphAtlasUV[3][4];
 #endif
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
     unsigned airUpSerial,airUpLoad;
@@ -142,6 +143,8 @@ static void requestDraw(MTKView *view) {
 @property(nonatomic,strong) id<MTLBuffer> airGlyphSnapshot;
 @property(nonatomic,strong) id<MTLBuffer> airGlyphNaturalPass;
 @property(nonatomic,strong) id<MTLBuffer> airGlyphVisibility;
+@property(nonatomic,strong) id<MTLBuffer> airGlyphColorWitness;
+@property(nonatomic,strong) NSMutableArray<id<MTLTexture>> *airGlyphAtlases;
 #endif
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
 @property(nonatomic,strong) id<MTLBuffer> airUpSamples;
@@ -1623,6 +1626,9 @@ static _Thread_local unsigned airUiBindingKind,airUiBindingFrame,airUiBindingCou
 static _Thread_local unsigned airGlyphMatrixArm;
 static _Thread_local bool airGlyphXYValid;
 static _Thread_local unsigned airGlyphVisibleTag;
+static _Thread_local bool airGlyphUVValid;
+static _Thread_local float airGlyphUV[4];
+static _Thread_local __unsafe_unretained id<MTLTexture> airGlyphBoundAtlas;
 static _Thread_local float airGlyphXY[6][2],airGlyphVP[4],airGlyphClip[4];
 #include "AirGlyphProject.h"
 #endif
@@ -1826,6 +1832,75 @@ static unsigned airGlyphProbeTake(const G3Draw *d,id<MTLTexture> t) {
     const unsigned n=++count[pair-1];
     // Keep a bounded set of *individual* stock draws, not a generic trace.
     return n<=(pair==1 ? 20 : 8) ? pair*100+n : 0;
+}
+// Real primary attachment region is shifted, not stretched, between the
+// two observed projections. Atlas gathers use the exact admitted UV range
+// with one texel of support in each direction for the stock linear sampling.
+enum { G3GlyphColorW=64,G3GlyphColorH=32,G3GlyphPitch=256,
+       G3GlyphColorBytes=G3GlyphPitch*G3GlyphColorH,G3GlyphAtlasH=64,
+       G3GlyphAtlasBytes=G3GlyphPitch*G3GlyphAtlasH,G3GlyphWitnessBytes=2*G3GlyphColorBytes+3*G3GlyphAtlasBytes };
+static bool airGlyphWitnessCopy(G3MetalReplay *r,id<MTLTexture> texture,id<MTLBuffer> out,
+                                MTLRegion region,NSUInteger offset) {
+    id<MTL4ComputeCommandEncoder> enc=[r.commands computeCommandEncoder];
+    if(!enc) return false;
+    orderedCompute(enc);
+    [enc copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:region.origin sourceSize:region.size
+        toBuffer:out destinationOffset:offset destinationBytesPerRow:G3GlyphPitch
+        destinationBytesPerImage:region.size.height*G3GlyphPitch];
+    [enc endEncoding];
+    return true;
+}
+static MTLRegion airGlyphColorRegion(NSUInteger width) {
+    return MTLRegionMake2D(width==1680 ? 348 : 148,244,G3GlyphColorW,G3GlyphColorH);
+}
+static bool airGlyphAtlasRegion(const float uv[4],MTLRegion *r) {
+    if (!(uv[0]>=0 && uv[1]>=0 && uv[2]<=1 && uv[3]<=1 && uv[0]<uv[2] && uv[1]<uv[3])) return false;
+    const unsigned x0=MAX(0,(int)floorf(uv[0]*256)-1), y0=MAX(0,(int)floorf(uv[1]*256)-1);
+    const unsigned x1=MIN(256,(int)ceilf(uv[2]*256)+1), y1=MIN(256,(int)ceilf(uv[3]*256)+1);
+    if (x1<=x0 || y1<=y0 || y1-y0>G3GlyphAtlasH) return false;
+    *r=MTLRegionMake2D(x0,y0,x1-x0,y1-y0);return true;
+}
+static void airGlyphReadColorAndAtlas(G3MetalReplay *r,G3Pass *batch) {
+    id<MTLBuffer> buffer=batch.airGlyphColorWitness;
+    if (!buffer || batch.airGlyphAtlases.count!=3 || batch->airGlyphVisibilityCount!=3 ||
+        batch->airGlyphVisibilityTag[0]!=1 || batch->airGlyphVisibilityTag[1]!=2 ||
+        batch->airGlyphVisibilityTag[2]!=3) return;
+    const unsigned width=batch->airGlyphVisibilityWidth,anchor=batch->airGlyphVisibilityAnchor;
+    const MTLRegion color=airGlyphColorRegion(width);
+    if (!airGlyphWitnessCopy(r,batch.targetView,buffer,color,G3GlyphColorBytes)) return;
+    MTLRegion ranges[3];
+    for(unsigned i=0;i<3;++i) {
+        if(!airGlyphAtlasRegion(batch->airGlyphAtlasUV[i],ranges+i) ||
+           !airGlyphWitnessCopy(r,batch.airGlyphAtlases[i],buffer,ranges[i],2*G3GlyphColorBytes+i*G3GlyphAtlasBytes)) return;
+    }
+    const MTLRegion a=ranges[0],b=ranges[1],c=ranges[2];
+    [r onHorReadback:^{
+        const uint8_t *p=buffer.contents,*q=p+G3GlyphColorBytes;
+        unsigned redBefore=0,redAfter=0,alphaChanged=0,rgbChanged=0;
+        for(unsigned i=0;i<G3GlyphColorW*G3GlyphColorH;++i) {
+            const uint8_t *x=p+4*i,*y=q+4*i;
+            redBefore+=x[2]>=96 && x[2]>2*x[1] && x[2]>2*x[0];
+            redAfter+=y[2]>=96 && y[2]>2*y[1] && y[2]>2*y[0];
+            alphaChanged+=x[3]!=y[3];rgbChanged+=memcmp(x,y,3)!=0;
+        }
+        fprintf(stderr,"AIR_NATIVE_GLYPH_COLOR anchor=%u width=%u completed=1 natural_pass=1 "
+                "red_before=%u red_after=%u rgb_changed=%u alpha_changed=%u\n",
+                anchor,width,redBefore,redAfter,rgbChanged,alphaChanged);
+        const MTLRegion entries[]={a,b,c};
+        for(unsigned i=0;i<3;++i) {
+            unsigned active=0,lo=255,hi=0;uint64_t digest=14695981039346656037ULL;
+            const uint8_t *data=q+G3GlyphColorBytes+i*G3GlyphAtlasBytes;
+            for(unsigned y=0;y<entries[i].size.height;++y) for(unsigned x=0;x<entries[i].size.width;++x) {
+                const unsigned v=data[y*G3GlyphPitch+x];
+                active+=v!=0;lo=MIN(lo,v);hi=MAX(hi,v);digest=(digest^v)*1099511628211ULL;
+            }
+            fprintf(stderr,"AIR_NATIVE_GLYPH_ATLAS anchor=%u width=%u occurrence=%u completed=1 "
+                    "format=R8 region=%lu,%lu,%lu,%lu mask_min=%u mask_max=%u nonzero=%u fnv64=%016llx\n",
+                    anchor,width,i+1,(unsigned long)entries[i].origin.x,(unsigned long)entries[i].origin.y,
+                    (unsigned long)entries[i].size.width,(unsigned long)entries[i].size.height,lo,hi,active,
+                    (unsigned long long)digest);
+        }
+    }];
 }
 static bool airGlyphVisibilityTake(id<MTLTexture> color,id<MTLTexture> depth,unsigned slot) {
     static unsigned frame,used;

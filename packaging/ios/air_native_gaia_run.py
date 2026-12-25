@@ -12,7 +12,7 @@ import subprocess
 import time
 
 from air_fit43_run import GRAPHICS,PAIR,ROM_INDEX
-from air_gaia_checkpoint import SOURCE,STAGE,stage
+from air_gaia_checkpoint import BUILD_STAGE,SOURCE,STAGE,stage
 from air_gaia_headless_controls import CHECKPOINT
 from air_wide_probe_link import sha
 from air_horplus_lineage import join as join_hor_lineage
@@ -24,7 +24,7 @@ DUAL_AUDIT_HOST="b99196950083be712ae141845ed80788553627aa514adbd4ad87b35e9e8c737
 DUAL_PADDED_HOST="d6487b7d30287476349151607330820526648c615611b69f5258731c79e62be4"
 MENU_TRACE_HOSTS={(1680,720):"c85dca8547b3cdbcbcd0a98f1c3c66277f3b470b5a8984bd05d0831204a2c675",
                   (1280,720):"b3012168523bafaf60e2a0417c910db40d2d4398f240dc200dca7ddab79eb53c"}
-GLYPH_ROI_HOSTS={(1280, 720): '939aa2b19624627cccf971a5a8c82ea0dd59369a3e5ce7747d6cc8eecfd3f3a7', (1680, 720): '57d11110f79bb004b51badb49a526e8b86992332f885517f9a1db7e01151850d'}  # Exact signed witnesses only.
+GLYPH_ROI_HOSTS={(1280, 720): '5e82eb8a5f6c4a8118cb5dae25fe62c25aefc530b5a68d6b738ac4f827c7fa54', (1680, 720): '85af2a94496c220888415bb0941d4c21dc07992a78ea0f986fe18597af7cd410'}  # Exact signed witnesses only.
 HOR_UPSTREAM_HOST="b26f28a9ae47edc0401c51b021213d07c9256a3a06dcefafbb61bbe5be2c6a17"
 HOR_SPOT_HOST="86dc1adb1756137d8fb529f94e0fd9e1cc5f642ddcf25a75836ac9a16c7e2d13"
 VERTPLUS_COMPOSITE_HOST="1ea90fe61880e200dc6db12e0db7222b9cbbf78cf7ecb0d01367e7ef9d8304e3"
@@ -81,7 +81,7 @@ def bounded_host(argv,env,out,split,menu_trace=False):
 
 def run(a):
     out=a.out
-    if out.resolve()!=out or out.parent!=STAGE or not out.name.startswith("capture43-gaia-headless-native-"):
+    if out.resolve()!=out or out.parent not in (STAGE,BUILD_STAGE) or not out.name.startswith("capture43-gaia-headless-native-"):
         raise ValueError("outside dedicated isolated headless sandbox")
     seal=json.loads((a.link/"link.json").read_text())
     w,h,row=(1680,720,6912) if a.aspect=="horplus" else (1280,720,5120) if a.aspect=="stock16" else (1280,960,5120)
@@ -109,12 +109,16 @@ def run(a):
         raise ValueError("no exact stock native Gaia host authorized")
     if a.same_byte_stage is not None:
         st=binary.lstat()
-        tmp=Path("/private/var/tmp")
+        project_stage=out.parent==BUILD_STAGE
+        if project_stage and not a.glyph_roi:
+            raise ValueError("fresh external scratch is confined to the isolated glyph audit")
+        tmp=BUILD_STAGE if project_stage else Path("/private/var/tmp")
         if (binary!=binary.resolve() or binary.name!="native-gaia" or
             binary.parent.parent!=tmp or not binary.parent.name.startswith("gow3-native-gaia-") or
             not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or
-            binary.parent.stat().st_mode&0o077 or st.st_dev!=tmp.stat().st_dev or st.st_dev==original.stat().st_dev):
-            raise ValueError("expected exact private internal executable staging only")
+            binary.parent.stat().st_mode&0o077 or st.st_dev!=tmp.stat().st_dev or
+            (not project_stage and st.st_dev==original.stat().st_dev)):
+            raise ValueError("expected exact task-private executable staging")
     # This exact external Hor+ binary completed separate normal strict
     # verification (exit 0, valid on disk and satisfies DR) at 07:07:45Z.
     # A different binary/location never inherits that observed result.
@@ -183,9 +187,17 @@ def run(a):
     glyph_records=len(re.findall(r"^AIR_NATIVE_GLYPH_ROI anchor=\d+ width=\d+ tag=\d+ changed=",log,re.M))
     if a.glyph_roi:
         trace_ok=bool(trace_ok and glyph_records)
+    color=re.findall(r"^AIR_NATIVE_GLYPH_COLOR anchor=(\d+) width=(\d+) completed=1 natural_pass=1 "
+                     r"red_before=(\d+) red_after=(\d+) rgb_changed=(\d+) alpha_changed=(\d+)$",log,re.M)
+    atlas=re.findall(r"^AIR_NATIVE_GLYPH_ATLAS anchor=(\d+) width=(\d+) occurrence=([123]) "
+                     r"completed=1 format=R8 region=(\d+,\d+,\d+,\d+) mask_min=(\d+) mask_max=(\d+) "
+                     r"nonzero=(\d+) fnv64=([0-9a-f]{16})$",log,re.M)
+    color_atlas_trace=bool(glyph_visibility_trace and len(color)==1 and len(atlas)==3 and
+        {a[:2] for a in atlas}=={color[0][:2]} and {a[2] for a in atlas}=={"1","2","3"} and
+        color[0][:2]==glyph_vis[0][:2])
     world_ok=bool(a.trace_world and loaded and trace_ok and world_colors and world_full and world_ordered)
     (out/"receipt.json").write_text(json.dumps(dict(exit=code,seconds=elapsed,ready_seconds=ready,split_ready_budget=split,
-        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=world_ok,world_color_draws=world_colors if a.trace_world else None,world_fullscreen_draws=world_full if a.trace_world else None,world_ordered_scanout=world_ordered if a.trace_world else None,trace_records=len(draws),hor_strip_spot_records=ordered_hor_spots if a.hor_spots else None,hor_upstream_records=len(upstream) if a.hor_upstream else None,hor_joined_writers=len(joined["writers"]) if joined else None,glyph_roi_records=glyph_records if a.glyph_roi else None,glyph_matrix_records=glyph_matrices if a.glyph_roi else None,glyph_position_records=glyph_positions if a.glyph_roi else None,glyph_position_trace=glyph_position_trace,glyph_visibility_trace=glyph_visibility_trace,glyph_visibility_samples=[int(n) for _,_,_,n in sorted(glyph_vis,key=lambda r:r[2])] if glyph_visibility_trace else None,vertplus_composite_done=composite_done,candidate=png.name if candidate else None,
+        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=world_ok,world_color_draws=world_colors if a.trace_world else None,world_fullscreen_draws=world_full if a.trace_world else None,world_ordered_scanout=world_ordered if a.trace_world else None,trace_records=len(draws),hor_strip_spot_records=ordered_hor_spots if a.hor_spots else None,hor_upstream_records=len(upstream) if a.hor_upstream else None,hor_joined_writers=len(joined["writers"]) if joined else None,glyph_roi_records=glyph_records if a.glyph_roi else None,glyph_matrix_records=glyph_matrices if a.glyph_roi else None,glyph_position_records=glyph_positions if a.glyph_roi else None,glyph_position_trace=glyph_position_trace,glyph_visibility_trace=glyph_visibility_trace,glyph_color_atlas_trace=color_atlas_trace,glyph_visibility_samples=[int(n) for _,_,_,n in sorted(glyph_vis,key=lambda r:r[2])] if glyph_visibility_trace else None,vertplus_composite_done=composite_done,candidate=png.name if candidate else None,
         screenshot_qualified=False,requires_visual_comparison=bool(candidate),window=False))+"\n")
     return 0 if candidate or (trace_ok and a.trace_menu) or world_ok or glyph_position_trace else 5
 

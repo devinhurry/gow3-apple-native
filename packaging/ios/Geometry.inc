@@ -429,6 +429,12 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                     (unsigned long)texture.width,(unsigned long)texture.height,(unsigned long)texture.pixelFormat,
                     (unsigned long)texture.mipmapLevelCount,(unsigned)(texture.parentTexture!=nil),(unsigned long)texture.sampleCount);
 #endif
+#if G3_AIR_GLYPH_ROI
+            if(airGlyphVisibleTag && airUiBindingKind==1 && stageMask==MTLRenderStageFragment &&
+               index==1 && texture.pixelFormat==MTLPixelFormatR8Unorm && texture.width==256 &&
+               texture.height==256 && texture.sampleCount==1 && texture.mipmapLevelCount==1 &&
+               !texture.parentTexture) airGlyphBoundAtlas=texture;
+#endif
             if (g3TableImage(table,index,texture.gpuResourceID,NO,texture)) {
                 [objects addObject:texture];
                 [set addAllocation:texture.parentTexture ?: texture];
@@ -595,6 +601,7 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 #if G3_AIR_GLYPH_ROI
     if (batch.airGlyphSnapshot && batch.draws==1)
         airGlyphFinish(_replay,batch.targetView,batch.airGlyphSnapshot,batch->airGlyphTag);
+    airGlyphReadColorAndAtlas(_replay,batch);
     if (batch.airGlyphVisibility && batch->airGlyphVisibilityCount) {
         id<MTLBuffer> result=batch.airGlyphVisibility;
         unsigned n=batch->airGlyphVisibilityCount,anchor=batch->airGlyphVisibilityAnchor;
@@ -1158,6 +1165,8 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     // or uninterpreted payloads printed.
     airGlyphXYValid=false;
     airGlyphVisibleTag=0;
+    airGlyphUVValid=false;
+    airGlyphBoundAtlas=nil;
     const unsigned glyphStreamPair=g3AirUiGlyphPair(draw);
     const unsigned glyphFrame=atomic_load(&airUiTraceFrame);
     static unsigned glyphStreamAnchor,glyphStreamCounts[3];
@@ -1223,6 +1232,10 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                         for(unsigned j=0;j<6;++j) memcpy(airGlyphXY[j],
                             (const uint8_t *)data.contents+first+j*stride,sizeof(airGlyphXY[j]));
                         airGlyphXYValid=runtime_memory_metal_generation()==generation;
+                    }
+                    if (glyphStreamPair==1 && i==3 && type==MTLVertexFormatFloat2) {
+                        airGlyphUV[0]=lo[0];airGlyphUV[1]=lo[1];airGlyphUV[2]=hi[0];airGlyphUV[3]=hi[1];
+                        airGlyphUVValid=true;
                     }
                     fputc('\n',stderr);
                 }
@@ -1433,6 +1446,15 @@ retryPipeline:
                 batch->airGlyphVisibilityWidth=(unsigned)target.width;
                 pass.visibilityResultBuffer=witness;
                 pass.visibilityResultType=MTLVisibilityResultTypeReset;
+                // Before the existing render encoder, no change to its loads.
+                id<MTLBuffer> rgba=[_device newBufferWithLength:G3GlyphWitnessBytes options:MTLResourceStorageModeShared];
+                if (rgba) {
+                    [set addAllocation:rgba]; [objects addObject:rgba];
+                    if (airGlyphWitnessCopy(_replay,target,rgba,airGlyphColorRegion(target.width),0)) {
+                        batch.airGlyphColorWitness=rgba;
+                        batch.airGlyphAtlases=[NSMutableArray arrayWithCapacity:3];
+                    }
+                }
             }
         }
 #endif
@@ -1541,6 +1563,11 @@ retryPipeline:
     if (glyphVisibility) {
         unsigned k=batch->airGlyphVisibilityCount++;
         batch->airGlyphVisibilityTag[k]=airGlyphVisibleTag;
+        if(batch.airGlyphColorWitness && airGlyphBoundAtlas && airGlyphUVValid &&
+            batch.airGlyphAtlases.count==k) {
+            [batch.airGlyphAtlases addObject:airGlyphBoundAtlas];
+            memcpy(batch->airGlyphAtlasUV[k],airGlyphUV,sizeof(airGlyphUV));
+        }
         enc_r_visibility(encoder,MTLVisibilityResultModeCounting,k*sizeof(uint64_t));
     }
 #endif
