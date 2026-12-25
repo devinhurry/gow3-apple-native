@@ -170,3 +170,22 @@ only, not first-packet GPU correctness or later scene/render paths.
   mode 3, invalid/negative W, invalid inputs, or ambiguous/missing binding.
   This is not fragment visibility, alpha survival, or a proof of a whole LOAD
   string. No actual Hor+ menu was launched while shadow had the GPU.
+* **Paired exact matrix run:** stock signed `99d48222…`, 105.545 s
+  (ready 1.543 s), Hor+ signed `c960b337…`, 88.541 s (ready 1.719 s).
+  In each true menu there are nine equivalent bound matrices. All 63
+  typed input summaries, all 18 samplers and all nine draw guards match.
+  Native projection x scale changes 0.0625 → 0.0476190485 reciprocally
+  with half-width; both give about 40 screen pixels per model unit. The
+  projection X offset gives about +200 expected screen pixels after the
+  viewport change, while Y/Z/W and the clip helper agree. Six texture
+  descriptors differ only for the separate half-size surface in pairs 1
+  and 3, 640×360/pitch640 → 840×360/pitch896. Pair 2 does not bind that
+  surface. The stock title had LOAD text; Hor+ did not.
+* Both actual pair-1 traces had model flag 0 and mode 3; the then-linked
+  CPU witness declined that mode, so those observations do not prove
+  equivalent final model transforms, actual fragment survival, or a
+  glyph placement failure. Later offline code accounts for the exact
+  observed unskinned mode-3 XY input offsets from the selected shader
+  (constant word 40 times ±0.10000000149 through FMA), includes the actual
+  model transform/bias in its separate receipt, and passes three positive
+  and four negative CPU cases. No subsequent game run or fix is implied.

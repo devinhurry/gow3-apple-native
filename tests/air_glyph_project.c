@@ -18,6 +18,11 @@ int main(void) {
     words[36]=1;
     assert(!airGlyphProject(words,xy,vp,clip,box));
     words[36]=0;words[44]=3;
+    float offset=5;
+    memcpy(words+40,&offset,sizeof(offset));
+    assert(airGlyphProject(words,xy,vp,clip,box));
+    assert(box[0]==960 && box[1]==360 && box[2]==1600 && box[3]==720);
+    offset=NAN;memcpy(words+40,&offset,sizeof(offset));
     assert(!airGlyphProject(words,xy,vp,clip,box));
     words[44]=0; matrices[31]=0;
     memcpy(words,matrices,sizeof(matrices));
@@ -25,5 +30,5 @@ int main(void) {
     matrices[31]=1;matrices[0]=NAN;
     memcpy(words,matrices,sizeof(matrices));
     assert(!airGlyphProject(words,xy,vp,clip,box));
-    puts("Air glyph CPU projection: 2 positive and 4 negative cases");
+    puts("Air glyph CPU projection: 3 positive and 4 negative cases");
 }

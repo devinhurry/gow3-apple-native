@@ -526,6 +526,15 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                     memcpy(coefficients,(const uint8_t *)buffers[glyphAlias].contents+baseWord*sizeof(float),
                            sizeof(coefficients));
                     const bool projected=airGlyphProject(coefficients,airGlyphXY,airGlyphVP,airGlyphClip,box);
+                    if (projected) {
+                        float model[16],bias;
+                        memcpy(model,coefficients,sizeof(model));
+                        memcpy(&bias,coefficients+40,sizeof(bias));
+                        fprintf(stderr,"AIR_NATIVE_GLYPH_MODEL pair=1 occurrence=%u mode=%u bias=%.9g coefficients=",
+                                airUiBindingCount[0],coefficients[44],coefficients[44]==3 ? bias : 0.0f);
+                        for(unsigned k=0;k<16;++k) fprintf(stderr,"%s%.9g",k?",":"",model[k]);
+                        fputc('\n',stderr);
+                    }
                     fprintf(stderr,"AIR_NATIVE_GLYPH_CPU_POSITION pair=1 occurrence=%u result=%u model_flag=%u "
                             "mode=%u box=%.6g,%.6g,%.6g,%.6g fragment_unverified=1\n",airUiBindingCount[0],projected,
                             coefficients[36],coefficients[44],projected?box[0]:0,projected?box[1]:0,
