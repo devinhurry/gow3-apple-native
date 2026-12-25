@@ -86,10 +86,61 @@ def build(gaia,native,out,padded=False,ui_trace=False):
     (out/"link.json").write_text(json.dumps(receipt,indent=2)+"\n")
     print(receipt["host"])
 
+def build_stock_ui(gaia,out):
+    """Same real stock 16:9 Gaia comparison, changing only trace call sites."""
+    g=json.loads((gaia/"link.json").read_text())
+    if (g["host"]!=GAIA or sha(gaia/"capture43")!=GAIA or g["graphics"]!=GRAPHICS or
+        not g["gaia_headless"] or not g["checkpoint_reader"] or not g["no_audio_device"] or g["game_run"]):
+        raise ValueError("Unqualified exact stock Gaia donor")
+    gg=commands(gaia)
+    out.mkdir(mode=0o700)
+    (out/"tmp").mkdir(mode=0o700)
+    env=dict(os.environ,TMPDIR=str(out/"tmp"),CLANG_MODULE_CACHE_PATH=str(out/"tmp"/"clang-modules"))
+    def run(argv):
+        with (out/"commands.txt").open("a") as f:f.write(shlex.join(argv)+"\n")
+        subprocess.run(argv,check=True,env=env,cwd=REPO)
+    scoped={}
+    for name,source in (("Screen.m.o","packaging/ios/Screen.m"),("ios_play.m.o","tests/ios_play.m")):
+        recipe=next(c for c in gg[:-1] if Path(c[-1]).name==name)
+        scoped[name]=out/name
+        run(replace_compile(recipe,REPO/source,scoped[name],["-DG3_AIR_NATIVE_UI_TRACE=1"]))
+    binary=out/"stock-gaia-ui-trace"
+    aot={}
+    cmd=[]
+    for arg in gg[-1]:
+        name=Path(arg).name
+        if name in scoped:
+            arg=str(scoped[name])
+        elif name in g["objects"]:
+            digest=sha(Path(arg))
+            if digest!=g["objects"][name]:raise ValueError(f"Unsealed stock input: {name}")
+            if name.startswith("recomp"):aot[name]=digest
+        elif name=="capture43.map":
+            arg=str(out/"stock-gaia-ui-trace.map")
+        elif name=="capture43":
+            arg=str(binary)
+        elif arg.startswith("-Wl,-map,"):
+            arg=f"-Wl,-map,{out/'stock-gaia-ui-trace.map'}"
+        cmd.append(arg)
+    if len(aot)!=37 or any(str(gaia/"capture43.map") in arg for arg in cmd):
+        raise ValueError("Stock control provenance or path guard")
+    run(cmd)
+    r=dict(host=sha(binary),gaia=GAIA,graphics=GRAPHICS,width=1280,height=720,aot=aot,
+           scoped={k:sha(v) for k,v in scoped.items()},game_run=False,no_audio_device=True,ui_trace=True)
+    (out/"link.json").write_text(json.dumps(r,indent=2)+"\n")
+    print(r["host"])
+
 if __name__=="__main__":
     a=argparse.ArgumentParser(description=__doc__)
-    for k in ("gaia","native","out"):a.add_argument("--"+k,type=Path,required=True)
+    for k in ("gaia","out"):a.add_argument("--"+k,type=Path,required=True)
+    a.add_argument("--native",type=Path)
+    a.add_argument("--stock-ui-control",action="store_true")
     a.add_argument("--padded-dual",action="store_true")
     a.add_argument("--ui-trace",action="store_true")
     o=a.parse_args()
-    build(o.gaia.resolve(),o.native.resolve(),o.out.resolve(),o.padded_dual,o.ui_trace)
+    if o.stock_ui_control:
+        if o.native or o.padded_dual:raise ValueError("stock UI control cannot select a native play profile")
+        build_stock_ui(o.gaia.resolve(),o.out.resolve())
+    else:
+        if not o.native:raise ValueError("native profile required")
+        build(o.gaia.resolve(),o.native.resolve(),o.out.resolve(),o.padded_dual,o.ui_trace)

@@ -808,3 +808,10 @@ guest pointers or pixels. Compare same-stage stock 16:9 and native
 using the proof before changing a crop/viewport: neither the misplaced
 rectangle nor the exact point where font first vanishes is asserted
 from the screenshot alone.
+
+Both trace hosts have now linked offline: Hor+ with the proven dual
+pitch repair `c85dca8547b3cdbcbcd0a98f1c3c66277f3b470b5a8984bd05d0831204a2c675`;
+the exact stock 16:9 Gaia control with only the two trace-bearing
+objects rebuilt (37 original AOT members unchanged)
+`b3012168523bafaf60e2a0417c910db40d2d4398f240dc200dca7ddab79eb53c`.
+Neither trace was run or strictly verified in this offline batch.
