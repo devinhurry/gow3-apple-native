@@ -71,6 +71,15 @@ def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_ro
         old=next(c for c in recipe[:-1] if Path(c[-1]).name==name)
         scoped[name]=out/name
         run(replace_compile(old,REPO/src,scoped[name],[*flags,*proof]))
+    if hor_spots:
+        donor=next(Path(x) for x in gg[-1] if Path(x).name=="MetalReplay.m.o")
+        meta=json.loads(donor.with_name("MetalReplay.m.inputs.json").read_text())
+        if sha(donor)!=g["objects"][donor.name] or meta["object"]!=g["objects"][donor.name]:
+            raise ValueError("MetalReplay compile metadata does not describe the sealed provider")
+        flags=meta["inputs"]["flags"]
+        flags=["-I"+str(REPO/"packaging/ios") if f.startswith("-I") and f.endswith("/packaging/ios") else f for f in flags]
+        scoped[donor.name]=out/donor.name
+        run([*flags,*proof,"-c",str(REPO/"packaging/ios/MetalReplay.m"),"-o",str(scoped[donor.name])])
     cmd=[]
     seen=set()
     for arg in gg[-1]:

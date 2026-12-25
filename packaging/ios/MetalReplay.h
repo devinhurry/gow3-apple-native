@@ -66,6 +66,11 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner;
 - (void)storedTextureTarget:(uintptr_t)address owner:(id)owner;
 - (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address;
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+// Read only: never consumes pending EOP publications.
+- (BOOL)peekTextureTarget:(G3TextureTargetStamp *)stamp address:(uintptr_t)address;
+- (void)onHorReadback:(void (^)(void))readback;
+#endif
 - (void)advanceFrame;
 - (G3Range)zeroVertexRange:(NSUInteger)bytes;
 - (id<MTLBuffer>)visibilityBufferFrom:(unsigned *)first;

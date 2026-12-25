@@ -528,6 +528,10 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     g3ProfileEnd(batch.encoder,batch.draws,'R');
     [batch.encoder endEncoding];
     [self noteColorWrite:batch.base address:batch->colorAddress];
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+    airHorUpEnd(_replay,batch.airUpSamples,batch.targetView ?: batch.base,batch->colorAddress,
+                batch->airUpSerial,NO,"geometry-batch-first",batch->airUpFirstVS,batch->airUpFirstPS,batch->airUpLoad);
+#endif
     [self noteColorWrite:batch.secondary address:batch->secondAddress];
     if (!batch->discardDepth && !batch->stencilOnly)
         [self noteColorWrite:batch.depth address:batch->depthAddress];
@@ -1257,6 +1261,13 @@ retryPipeline:
                 _pendingDepth=nil;
             }
         }
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+        BOOL unusedInput=NO;
+        batch.airUpSamples=airHorUpStart(_replay,_device,target,batch->colorAddress,nil,
+                                         &batch->airUpSerial,&unusedInput,YES);
+        batch->airUpFirstVS=draw->vs; batch->airUpFirstPS=draw->ps;
+        batch->airUpLoad=(unsigned)pass.colorAttachments[0].loadAction;
+#endif
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,__LINE__);
         orderedRender(encoder);
@@ -1278,8 +1289,12 @@ retryPipeline:
     }
     MTLPrimitiveType primitive=draw->strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;
 #if G3_AIR_NATIVE_UI_TRACE
-    g3AirUiTraceDraw(draw,"geometry_encoded",slot,target,nil,vp,
-                     (vertex.flat?1u:0u)|(fragment.flat?2u:0u)|(ib.contents?4u:0u));
+    if (g3AirUiTraceDraw(draw,"geometry_encoded",slot,target,nil,vp,
+                         (vertex.flat?1u:0u)|(fragment.flat?2u:0u)|(ib.contents?4u:0u))) {
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+        airHorLineageDraw(_replay,draw,"geometry",target,nil,UINT_MAX);
+#endif
+    }
 #endif
     if (ib.contents) [encoder drawIndexedPrimitives:primitive indexCount:draw->index_count
             indexType:draw->index_size==2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32

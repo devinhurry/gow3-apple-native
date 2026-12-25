@@ -78,3 +78,29 @@ three 1664-pitch, 5,111,808-byte disjoint backing ranges in 1.267 s.
 Both returned 0, left the sealed inputs unchanged, and reported zero
 draws, flips and texture allocations. This closes real boot/registration
 only, not first-packet GPU correctness or later scene/render paths.
+
+### Air Hor+ title source boundary, native 1680×720
+
+* Exact signed host `86dc1adb…` ran for 76.198 s and exited at the
+  witnessed stock title. Final shader pair `6d2dc8a4d84593a1/6d2dc8a47f6d9c23`:
+  actual clip X/Y are ±1, UV covers all 1680×720, the target was zero before
+  the ordered draw, and all 30 observed luma samples after it exactly match
+  its input. At row 360 the input already has x197→198=21→8 and
+  x1481→1482=10→19. Final scanout did not create the seam.
+* Signed upstream host `17133a30…` exited at the same visually established
+  title after 89.796 s, with 36 completed before/after observations. Actual
+  offscreen root 2 / physical span 2 / mapping generation 318 had at least one
+  seam before `4add57aa8b1a1fbc/4add57aa5eec8eb1` dual: row 360
+  left x197→200=24→9, row 560=45→13. The pass changed those to
+  21→21 and 43→44: it removed that left seam within this witnessed native
+  root. The next half-size downsample and upsample use the same confirmed
+  root 2 (reads/writes, respectively); the exposure sample had a different
+  root 4, so extents are insufficient to join. The 768-record general
+  budget filled before the final strip; this run cannot prove which root
+  reached VideoOut. The offline successor gives final-spot observation its
+  own fixed stock frame window, independent of general trace overflow.
+* Candidate 256×256 R8 mask/atlas bindings existed
+  with normal descriptor/actual extents; not evidence of a particular LOAD
+  glyph, its vertex coverage, or a known menu focus. Stock controls were
+  deliberately not sent past the witnessed title. These diagnostics are
+  neither actual Gaia gameplay nor a shareable screenshot.

@@ -912,6 +912,25 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 // on remaps or writes; do not mutate the content epoch for a storage copy.
 - (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
     [self consumePostedWrites];
+    return [self snapshotTextureTarget:stamp address:address];
+}
+
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+// These actions do not publish guest state or change query coalescing.
+- (void)onHorReadback:(void (^)(void))readback {
+    [_active.post addObject:[^BOOL{ readback(); return YES; } copy]];
+}
+- (BOOL)peekTextureTarget:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
+    G3PostedWrites *q=_postedWrites;
+    const uint64_t tail=atomic_load_explicit(&q->tail,memory_order_acquire);
+    if (atomic_load_explicit(&q->head,memory_order_acquire)!=tail ||
+        atomic_load_explicit(&q->overflow,memory_order_acquire)) return NO;
+    return [self snapshotTextureTarget:stamp address:address] &&
+           atomic_load_explicit(&q->head,memory_order_acquire)==tail &&
+           !atomic_load_explicit(&q->overflow,memory_order_acquire);
+}
+#endif
+- (BOOL)snapshotTextureTarget:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
     G3Region *r=_regions[@(address)];
     if (!r || r->span.kind!=G3TargetRange || r->span.version) return NO;
     uint64_t generation,lo,capacity;

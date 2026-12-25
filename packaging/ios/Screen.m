@@ -126,8 +126,15 @@ static void requestDraw(MTKView *view) {
     BOOL skipSplit;
     BOOL cleared, discardDepth, stencilOnly;
     G3Range auxiliary[2], clipTransform;
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+    unsigned airUpSerial,airUpLoad;
+    uint64_t airUpFirstVS,airUpFirstPS;
+#endif
 }
 @property(nonatomic,strong) id<MTLBuffer> visibility;
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+@property(nonatomic,strong) id<MTLBuffer> airUpSamples;
+#endif
 @property(nonatomic,strong) id<MTL4CommandBuffer> commands;
 @property(nonatomic,strong) id<MTL4RenderCommandEncoder> encoder;
 @property(nonatomic,strong) id<MTLResidencySet> set;
@@ -1586,6 +1593,9 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
 // Two actual completed frame intervals; neither permit nor alter a draw.
 // Scissor and viewport values come from the original packet/stock encoder.
 static _Atomic unsigned airUiTraceBudget,airUiTraceFrame;
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+static _Atomic bool airHorWindow;
+#endif
 #if G3_AIR_NATIVE_WORLD_ROLES
 enum { AirTraceRequest,AirTraceDepth,AirTraceColor,AirTraceFullscreen,AirTraceRoleCount };
 static _Atomic unsigned airTraceRoles[AirTraceRoleCount],airTraceSerial;
@@ -1616,6 +1626,9 @@ static unsigned g3AirUiBindingBegin(const G3Draw *d) {
 void g3AirNativeUiTraceFrame(unsigned frame,bool request) {
     if (request) {
         atomic_store(&airUiTraceBudget,768); atomic_store(&airUiScanoutTraceBudget,3);
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+        atomic_store(&airHorWindow,true);
+#endif
 #if G3_AIR_NATIVE_WORLD_ROLES
         const unsigned limits[]={32,16,256,128};
         for(unsigned i=0;i<AirTraceRoleCount;++i) atomic_store(&airTraceRoles[i],limits[i]);
@@ -1624,10 +1637,57 @@ void g3AirNativeUiTraceFrame(unsigned frame,bool request) {
     }
     const unsigned prior=atomic_load(&airUiTraceFrame);
     if (request) atomic_store(&airUiTraceFrame,frame);
-    else if (prior && frame-prior>2) atomic_store(&airUiTraceBudget,0);
+    else if (prior && frame-prior>2) {
+        atomic_store(&airUiTraceBudget,0);
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+        atomic_store(&airHorWindow,false);
+#endif
+    }
 }
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
 static atomic_flag airHorPlusSpotsOnce=ATOMIC_FLAG_INIT;
+// Diagnostic join only. Compare the actual Metal root and the registered
+// backing stamp, not matching dimensions. Never emit guest or Metal addresses.
+typedef struct { unsigned root, span; uint64_t map, writer; bool mapped; } AirHorLineage;
+static AirHorLineage airHorLineage(G3MetalReplay *replay,id<MTLTexture> texture,uintptr_t guest) {
+    static id<MTLTexture> roots[16];
+    static G3TextureTargetStamp spans[16];
+    static unsigned count,spanCount,anchor;
+    const unsigned frame=atomic_load(&airUiTraceFrame);
+    if (!frame || !atomic_load(&airHorWindow) || !guest ||
+        texture.width!=1680 || texture.height!=720 || texture.sampleCount!=1 ||
+        gow3_ios_slot(guest)<16) return (AirHorLineage){0};
+    if (frame!=anchor) {
+        for(unsigned i=0;i<count;++i) roots[i]=nil;
+        count=spanCount=0; anchor=frame;
+    }
+    id<MTLTexture> root=g3TextureRoot(texture);
+    unsigned idRoot=0,idSpan=0;
+    for(unsigned i=0;i<count;++i) if(roots[i]==root) { idRoot=i+1; break; }
+    if (!idRoot && count<16) { roots[count++]=root; idRoot=count; }
+    G3TextureTargetStamp stamp;
+    if (!idRoot || ![replay peekTextureTarget:&stamp address:guest])
+        return (AirHorLineage){.root=idRoot};
+    for(unsigned i=0;i<spanCount;++i)
+        if(spans[i].lo==stamp.lo && spans[i].hi==stamp.hi && spans[i].map==stamp.map) { idSpan=i+1; break; }
+    if (!idSpan && spanCount<16) { spans[spanCount++]=stamp; idSpan=spanCount; }
+    return (AirHorLineage){idRoot,idSpan,stamp.map,stamp.lastWrite,idSpan!=0};
+}
+static void airHorLineageDraw(G3MetalReplay *replay,const G3Draw *draw,const char *stage,
+                              id<MTLTexture> dest,id<MTLTexture> input,unsigned load) {
+    const AirHorLineage a=airHorLineage(replay,dest,draw->address);
+    const AirHorLineage b=airHorLineage(replay,input,draw->color_source);
+    if (!(a.root || b.root)) return;
+    const uint32_t *c=draw->context;
+    fprintf(stderr,"AIR_NATIVE_HOR_LINEAGE anchor=%u stage=%s vs=%llx ps=%llx "
+            "dest=%u/%u/%llu/%llu/%u input=%u/%u/%llu/%llu/%u src=%lux%lu load=%u "
+            "scissor=%#x,%#x\n",atomic_load(&airUiTraceFrame),stage,
+            (unsigned long long)draw->vs,(unsigned long long)draw->ps,
+            a.root,a.span,(unsigned long long)a.map,(unsigned long long)a.writer,a.mapped,
+            b.root,b.span,(unsigned long long)b.map,(unsigned long long)b.writer,b.mapped,
+            (unsigned long)input.width,(unsigned long)input.height,load,c ? c[0xc] : 0,c ? c[0xd] : 0);
+}
+
 enum { AirHorSpotColumns=10,AirHorSpotRows=3,AirHorSpotPhase=3,AirHorSpotRowBytes=256 };
 static const unsigned airHorSpotX[AirHorSpotColumns]={0,197,198,199,200,1479,1480,1481,1482,1679};
 static const unsigned airHorSpotY[AirHorSpotRows]={160,360,560};
@@ -1647,6 +1707,74 @@ static bool airHorSpotCopy(id<MTL4CommandBuffer> commands,id<MTLTexture> texture
     }
     [encoder endEncoding];
     return true;
+}
+// A separate, smaller budget for producers. The CPU receipt can join
+// those copies to the final source by exact compact root/span/map tuple.
+enum { AirUpLimit=20,AirUpColumns=4,AirUpRows=2,AirUpBytes=AirUpColumns*AirUpRows*AirHorSpotRowBytes };
+static const unsigned airUpX[AirUpColumns]={197,200,1479,1482};
+static const unsigned airUpY[AirUpRows]={360,560};
+static bool airHorUpCopy(id<MTL4CommandBuffer> commands,id<MTLTexture> texture,
+                         id<MTLBuffer> destination,unsigned phase) {
+    if (!texture || !commands || texture.width!=1680 || texture.height!=720 || texture.sampleCount!=1 ||
+        (texture.pixelFormat!=MTLPixelFormatBGRA8Unorm && texture.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB)) return false;
+    id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
+    if(!encoder) return false;
+    orderedCompute(encoder);
+    for(unsigned y=0;y<AirUpRows;++y) for(unsigned x=0;x<AirUpColumns;++x) {
+        [encoder copyFromTexture:texture sourceSlice:0 sourceLevel:0
+            sourceOrigin:MTLOriginMake(airUpX[x],airUpY[y],0) sourceSize:MTLSizeMake(1,1,1)
+            toBuffer:destination destinationOffset:phase*AirUpBytes+(y*AirUpColumns+x)*AirHorSpotRowBytes
+            destinationBytesPerRow:AirHorSpotRowBytes destinationBytesPerImage:AirHorSpotRowBytes];
+    }
+    [encoder endEncoding];
+    return true;
+}
+static id<MTLBuffer> airHorUpStart(G3MetalReplay *r,id<MTLDevice> device,
+    id<MTLTexture> texture,uintptr_t address,id<MTLTexture> input,unsigned *idOut,BOOL *joinedInput,BOOL geometry) {
+    static unsigned anchor,seen,geometryCount,fullscreenCount;
+    const unsigned frame=atomic_load(&airUiTraceFrame);
+    if (!frame || !atomic_load(&airHorWindow) || !address || gow3_ios_slot(address)<16 ||
+        texture.width!=1680 || texture.height!=720 || texture.sampleCount!=1) return nil;
+    const AirHorLineage stamp=airHorLineage(r,texture,address);
+    if (!stamp.mapped) return nil;
+    if (anchor!=frame) { anchor=frame;seen=geometryCount=fullscreenCount=0; }
+    if (seen>=AirUpLimit || (geometry ? geometryCount>=12 : fullscreenCount>=8)) return nil;
+    if (geometry) ++geometryCount; else ++fullscreenCount;
+    const unsigned serial=++seen;
+    id<MTLBuffer> buffer=[device newBufferWithLength:3*AirUpBytes options:MTLResourceStorageModeShared];
+    if (!buffer) return nil;
+    [r.residency addAllocation:buffer];
+    [r.residency addAllocation:g3TextureRoot(texture)];
+    [r encoded:@[buffer,texture]];
+    if (!airHorUpCopy(r.commands,texture,buffer,0)) return nil;
+    *joinedInput=airHorUpCopy(r.commands,input,buffer,2);
+    *idOut=serial;
+    return buffer;
+}
+static void airHorUpEnd(G3MetalReplay *r,id<MTLBuffer> buffer,id<MTLTexture> texture,
+    uintptr_t address,unsigned serial,BOOL hasInput,const char *stage,uint64_t vertex,uint64_t fragment,unsigned load) {
+    if (!buffer || !airHorUpCopy(r.commands,texture,buffer,1)) return;
+    const AirHorLineage stamp=airHorLineage(r,texture,address);
+    const unsigned frame=atomic_load(&airUiTraceFrame);
+    if (!stamp.mapped) return;
+    [r onHorReadback:^{
+        const uint8_t *p=buffer.contents;
+        for(unsigned phase=0;phase<(hasInput ? 3 : 2);++phase) for(unsigned y=0;y<AirUpRows;++y) {
+            char line[430];
+            int n=snprintf(line,sizeof(line),
+                "AIR_NATIVE_HOR_UP anchor=%u writer=%u stage=%s vs=%llx ps=%llx "
+                "target=%u/%u/%llu/%llu load=%u phase=%u y=%u x197_200_1479_1482=",
+                frame,serial,stage,(unsigned long long)vertex,(unsigned long long)fragment,
+                stamp.root,stamp.span,(unsigned long long)stamp.map,(unsigned long long)stamp.writer,load,phase,airUpY[y]);
+            if (n<0 || (size_t)n>=sizeof(line)-24) continue;
+            for(unsigned x=0;x<AirUpColumns;++x) {
+                const uint8_t *q=p+phase*AirUpBytes+(y*AirUpColumns+x)*AirHorSpotRowBytes;
+                n+=snprintf(line+n,sizeof(line)-(size_t)n,"%s%u",x?",":"",
+                            (unsigned)(29*q[0]+150*q[1]+77*q[2]+128)>>8);
+            }
+            fprintf(stderr,"%s\n",line);
+        }
+    }];
 }
 static void airHorSpotReport(id<MTLBuffer> samples,unsigned slot) {
     const uint8_t *p=samples.contents;
@@ -1941,7 +2069,10 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #endif
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
     id<MTLBuffer> spotSamples=nil;
-    if (atomic_load(&airUiTraceBudget) && slot<3 && target==_targets[slot] && image!=target &&
+    unsigned upSerial=0;
+    BOOL upInput=NO;
+    id<MTLBuffer> upSamples=slot==16 ? airHorUpStart(_replay,_device,target,draw->address,image,&upSerial,&upInput,NO) : nil;
+    if (atomic_load(&airHorWindow) && slot<3 && target==_targets[slot] && image!=target &&
         target.width==1680 && target.height==720 && image.width==1680 && image.height==720 &&
         draw->width==1680 && draw->height==720 && draw->vertex_count==4 &&
         draw->vs==0x6d2dc8a4d84593a1ULL && draw->ps==0x6d2dc8a47f6d9c23ULL &&
@@ -1971,7 +2102,11 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     const float actualViewport[]={0,0,target.width,target.height};
     const bool traceRect=g3AirUiTraceDraw(draw,"fullscreen_encoded",slot,target,image,actualViewport,
                                          (draw->second!=0)|((unsigned)draw->post_blend<<1));
-    if (traceRect && (draw->vertex_count==3 || draw->vertex_count==4)) {
+    if ((traceRect
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+         || spotSamples
+#endif
+        ) && (draw->vertex_count==3 || draw->vertex_count==4)) {
         fprintf(stderr,"AIR_NATIVE_WORLD_RECT anchor=%u dst=%lux%lu src=%lux%lu pos_xyz_uv=",
                 atomic_load(&airUiTraceFrame),(unsigned long)target.width,(unsigned long)target.height,
                 (unsigned long)image.width,(unsigned long)image.height);
@@ -2003,6 +2138,15 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     else if (_commonColorLoad) atomic_fetch_or(&_initializedVideoColor,1u<<slot);
     [self noteColorWrite:second address:draw->second];
     [self noteColorWrite:z address:draw->output_z];
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+    airHorUpEnd(_replay,upSamples,target,draw->address,upSerial,upInput,"fullscreen",draw->vs,draw->ps,
+                (unsigned)pass.colorAttachments[0].loadAction);
+    if (traceRect || spotSamples) {
+        if (draw->post_inputs || draw->vertex_count || draw->second)
+            airHorLineageDraw(_replay,draw,"fullscreen",target,image,(unsigned)pass.colorAttachments[0].loadAction);
+        else airHorLineageDraw(_replay,draw,"fullscreen",target,nil,(unsigned)pass.colorAttachments[0].loadAction);
+    }
+#endif
     if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
         // Land the result before the following ordered EOP becomes visible.
         BOOL staged=NO;
