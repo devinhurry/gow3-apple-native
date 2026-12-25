@@ -190,3 +190,15 @@ It bypasses guest boot entirely, cannot acknowledge a flip or label, and
 never publishes to a display callback or guest VideoOut counter. The
 ordinary rectangle runner rejects this variant. It was linked offline only;
 no actual clear result or blank flip completion has been observed.
+
+**Standalone stock blank accepted on Air.** Sealed ARM64 host
+`5299bb57da30e09decf5b64ddc1b14fc05a032b642a5f5800375f840b4210046`
+started once and exited 0 after 1.087 s. Stock guest/display library and
+full local image identities remained unchanged. The isolated 1560×720
+BGRA8 texture had 1,123,200 verified nonzero pattern pixels before the
+shared Clear/Store encoder. After ordered Metal feedback, all 1,123,200
+were exact opaque black (alpha 255), zero unchanged. No guest boot,
+VideoOut state, physical window, flip/label acknowledgment or guest
+write. This validates the stock blank encoder and its completion/readback,
+not a paced guest blank flip or the still-unproven EOP label ownership.
+Private receipt: `offscreen1560-stock-blank-first/receipt.json`.
