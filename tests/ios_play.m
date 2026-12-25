@@ -158,9 +158,26 @@ void g3_show_dialog(const char *title, const char *text, const char *const *item
 
 static unsigned frames, stopAfter, lastVisible;
 #if G3_SHADOW_METADATA_SCOUT
-static _Atomic unsigned shadowScoutFrame;
-static BOOL shadowScoutOnly;
+#include "ShadowScoutWindow.h"
+static _Atomic unsigned shadowScoutFrame,shadowScoutCenter;
+static BOOL shadowScoutOnly,shadowScoutRelative;
 unsigned g3ShadowScoutOutput(void) { return atomic_load(&shadowScoutFrame); }
+unsigned g3ShadowScoutCenter(void) { return atomic_load(&shadowScoutCenter); }
+BOOL g3ShadowScoutRelative(void) { return shadowScoutRelative; }
+static void g3ReadShadowAnchor(unsigned frames) {
+    if(!shadowScoutRelative || g3ShadowScoutCenter() || frames<1900 || (frames&7)) return;
+    FILE *f=fopen("g3-shadow-battle-anchor.txt","r");
+    if(!f) return;
+    unsigned anchor=0;char nl=0;
+    const BOOL exact=fscanf(f,"%u%c",&anchor,&nl)==2 && nl=='\n' && fgetc(f)==EOF;
+    fclose(f);
+    const unsigned center=exact ? g3_shadow_scout_center(anchor) : 0;
+    if(center && frames<center-G3ShadowScoutRadius) {
+        atomic_store(&shadowScoutCenter,center);
+        fprintf(stderr,"feet-window battle_anchor=%u center=%u radius=%u source=confirmed-controller-trigger\n",
+                anchor,center,G3ShadowScoutRadius);
+    }
+}
 #else
 #define shadowScoutOnly NO
 #endif
@@ -273,8 +290,12 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
 #if G3_SHADOW_METADATA_SCOUT
     if(shadowScoutOnly) {
         atomic_store(&shadowScoutFrame,frames);
-        if(frames==3921)
-            fprintf(stderr,"feet-scout frame=3920 closed=1 roster_complete=0 coverage=unknown baseline=unknown\n");
+        g3ReadShadowAnchor(frames);
+        unsigned center=g3ShadowScoutCenter();
+        if(center && frames==center+(shadowScoutRelative ? G3ShadowScoutRadius : 0)+1)
+            fprintf(stderr,"feet-scout frame=%u closed=1 roster_complete=0 coverage=unknown baseline=unknown\n",center);
+        if(shadowScoutRelative && !center && frames==stopAfter)
+            fprintf(stderr,"feet-window state=unknown reason=no-valid-controller-anchor\n");
     }
 #endif
     static unsigned duration;
@@ -467,9 +488,15 @@ int main(int argc, const char **argv) {
 #if G3_SHADOW_METADATA_SCOUT
         const char *scout=getenv("G3_SHADOW_FEET_CENSUS");
         shadowScoutOnly=scout && !strcmp(scout,"1");
+        const char *relative=getenv("G3_SHADOW_SCOUT_RELATIVE");
+        shadowScoutRelative=shadowScoutOnly && relative && !strcmp(relative,"1");
         if(shadowScoutOnly && interactive) return 2;
+        if(shadowScoutOnly && !shadowScoutRelative) atomic_store(&shadowScoutCenter,3920);
 #endif
         if (getenv("G3_HOST_FRAMES")) stopAfter=atoi(getenv("G3_HOST_FRAMES"));
+#if G3_SHADOW_METADATA_SCOUT
+        if(shadowScoutRelative && (!stopAfter || stopAfter>G3ShadowScoutHostCap)) return 2;
+#endif
         if (getenv("G3_CAPTURE_INTERVAL")) interval=atoi(getenv("G3_CAPTURE_INTERVAL"));
         NSDictionary *pins=[NSDictionary dictionaryWithContentsOfFile:@(argv[3])];
         NSString *problem=nil;

@@ -422,7 +422,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             }
 #if G3_SHADOW_METADATA_SCOUT
             uintptr_t observed=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
-            if(g3ScoutActive() && g3ScoutAnchored && stageMask==MTLRenderStageFragment &&
+            if(g3ScoutActive() && g3ScoutAnchorFrame==g3ShadowScoutOutput() && stageMask==MTLRenderStageFragment &&
                observed==0x70bf200000ULL && (g3Tables[1].images & (1u<<index)) &&
                g3Tables[1].textureOwners[index]==texture &&
                g3Tables[1].textures[index]._impl==texture.gpuResourceID._impl) {
@@ -1282,19 +1282,21 @@ retryPipeline:
     if(g3ScoutActive()) {
         if(draw->address==0x70bf200000ULL && draw->vs==0x3af97853d381d0b6ULL &&
            draw->ps==0x3af97853811d0c07ULL && draw->index_count==4 && target.width==1280 &&
-           target.height==720 && target.sampleCount==2 && mask==1 &&
+           target.height==720 && target.sampleCount==2 && target.pixelFormat==MTLPixelFormatBGRA8Unorm &&
+           depth && depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && depth.width==1280 &&
+           depth.height==720 && depth.sampleCount==2 && stencil && !second && mask==1 &&
            control==0x4004b9 && c[0x1e0]==0x61410141) {
-            if(!g3ScoutAnchored) fprintf(stderr,"feet-anchor frame=3920 cohort=historical-packet-shape-only\n");
-            g3ScoutAnchored=YES;
+            if(g3ScoutAnchorFrame!=g3ShadowScoutOutput()) fprintf(stderr,"feet-anchor frame=%u cohort=historical-packet-shape-only\n",g3ShadowScoutOutput());
+            g3ScoutAnchorFrame=g3ShadowScoutOutput();
         }
-        if(g3ScoutAnchored && (draw->address==0x70ba910000ULL || batch->secondAddress==0x70ba910000ULL)) {
+        if(g3ScoutAnchorFrame==g3ShadowScoutOutput() && (draw->address==0x70ba910000ULL || batch->secondAddress==0x70ba910000ULL)) {
             unsigned seq=g3ScoutNext();
             if(seq) {
                 id<MTLTexture> view=g3ScoutBindings==1 ? g3ScoutView : nil;
-                fprintf(stderr,"feet-census seq=%u kind=geometry frame=3920 vs=%016llx ps=%016llx indices=%u "
+                fprintf(stderr,"feet-census seq=%u kind=geometry frame=%u vs=%016llx ps=%016llx indices=%u "
                     "boundSlot=%d view=%llu parent=%llu samples=%lu type=%lu format=%lu target=%llu depth=%llu "
                     "control=%x blend=%x clear=%d discard=%d scissor=%x,%x generation=unknown coverage=unknown baseline=unknown\n",
-                    seq,(unsigned long long)draw->vs,(unsigned long long)draw->ps,draw->index_count,
+                    seq,g3ShadowScoutOutput(),(unsigned long long)draw->vs,(unsigned long long)draw->ps,draw->index_count,
                     view?(int)g3ScoutSlot:-1,view.gpuResourceID._impl,view.parentTexture.gpuResourceID._impl,
                     (unsigned long)view.sampleCount,(unsigned long)view.textureType,(unsigned long)view.pixelFormat,
                     target.gpuResourceID._impl,depth.gpuResourceID._impl,control,c[0x1e0],

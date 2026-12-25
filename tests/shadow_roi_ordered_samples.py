@@ -62,9 +62,12 @@ def reduce_roi(roster, receipts, sample_count, expected_view, target_generation,
                 raise ValueError("unrecognized effect")
     return bytes(result)
 
-def read_metadata_scout(lines):
+def read_metadata_scout(lines, *, center=3920, radius=0):
     """Verify monotonic metadata syntax; scout results are never complete."""
+    if not (0<=radius<=24 and 1900<=center-radius<=center+radius<4005):
+        raise ValueError("invalid scout timing envelope")
     sequence=0
+    frame=center-radius
     truncated=False
     for line in lines:
         if not line.startswith("feet-census "):
@@ -77,7 +80,9 @@ def read_metadata_scout(lines):
                 raise ValueError("unexpected truncation marker")
             truncated=True
             continue
-        if truncated or fields.get("frame")!="3920" or int(fields["seq"])!=sequence+1:
+        current=int(fields["frame"])
+        if truncated or not frame<=current<=center+radius or int(fields["seq"])!=sequence+1:
             raise ValueError("invalid scout order")
+        frame=current
         sequence+=1
     return dict(records=sequence,truncated=truncated,complete=False)

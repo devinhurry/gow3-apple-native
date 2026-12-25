@@ -691,6 +691,13 @@ def run(args):
         env["G3_TEXTURE_USAGE_TRACE"] = "1"
     if args.window:
         env['G3_MAC_WINDOW'] = '1'
+    shadow_relative=getattr(args,"shadow_relative_census",False)
+    if shadow_relative:
+        if args.window or args.capture_end or args.texture_readback or not 0 < args.timeout <= 260:
+            raise ValueError("Relative shadow scout requires bounded headless/no-readback mode")
+        env.update(G3_SHADOW_FEET_CENSUS="1",G3_SHADOW_SCOUT_RELATIVE="1",G3_HOST_FRAMES="4005")
+    shadow_anchor_written=False
+
     if args.batch_query_post:
         env['G3_BATCH_QUERY_POST'] = '1'
     if args.optimize_materials:
@@ -747,6 +754,11 @@ def run(args):
                     break
                 log.write(line)
                 control.feed(line)
+                if shadow_relative and not shadow_anchor_written and control.anchor is not None and not control.error:
+                    stamp=directory/"g3-shadow-battle-anchor.tmp"
+                    stamp.write_text(f"{control.anchor}\n",encoding="ascii")
+                    stamp.replace(directory/"g3-shadow-battle-anchor.txt")
+                    shadow_anchor_written=True
                 if control.error:
                     reason = control.error
                     break
@@ -900,6 +912,8 @@ def main(argv=None):
     live.add_argument("--trace-texture-usage", action="store_true", help="bounded allocation/view diagnostics, not used for timing")
     live.add_argument("--single-sample", action="store_true",
                       help="use the optional 1x compatibility mode for guest 2x MSAA images on Mac")
+    live.add_argument("--shadow-relative-census",action="store_true",
+                      help="bounded metadata scout centered at exactly 818 outputs after the controller battle trigger")
     live.add_argument("--capture-missing", action="store_true",
                       help="save registers for the first unhandled shader in the local run directory")
     live.add_argument("--capture-end", action="store_true", help="request one final evidence image")

@@ -36,6 +36,12 @@ class Contract(unittest.TestCase):
         self.assertEqual(read_metadata_scout(metadata+[close]),
                          dict(records=192,truncated=True,complete=False))
         self.assertFalse(read_metadata_scout(metadata[:1])["complete"])
+        relative=[s.replace("3920",str(3925+i)) for i,s in enumerate(metadata[:2])]
+        self.assertEqual(read_metadata_scout(relative,center=3949,radius=24)["records"],2)
+        for invalid in ([relative[0].replace("3925","3924")],
+                        [relative[0],relative[1].replace("3926","3924")]):
+            with self.assertRaises(ValueError):
+                read_metadata_scout(invalid,center=3949,radius=24)
         for invalid in ([metadata[1]],metadata[:1]+[close],
                         [metadata[0].replace("coverage=unknown","coverage=all")]):
             with self.assertRaises(ValueError):

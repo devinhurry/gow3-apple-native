@@ -1566,9 +1566,9 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
 
 - (BOOL)drawGuest:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
 #if G3_SHADOW_METADATA_SCOUT
-    if(g3ScoutActive() && g3ScoutAnchored && !draw->context) {
+    if(g3ScoutActive() && g3ScoutAnchorFrame==g3ShadowScoutOutput() && !draw->context) {
         unsigned seq=g3ScoutNext();
-        if(seq) fprintf(stderr,"feet-census seq=%u kind=other frame=3920 coverage=unknown baseline=unknown\n",seq);
+        if(seq) fprintf(stderr,"feet-census seq=%u kind=other frame=%u coverage=unknown baseline=unknown\n",seq,g3ShadowScoutOutput());
     }
 #endif
     const BOOL continueCompute=_ps4ComputeEncoder && !_pass && !_pendingDepth && !_replay.shouldSubmit &&
