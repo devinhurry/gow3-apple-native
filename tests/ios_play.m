@@ -19,6 +19,11 @@ static _Atomic unsigned currentOutput;
 static _Atomic uint64_t hostDraws, hostVideoOutSize;
 static BOOL benchmark;
 static BOOL interactive;
+#if G3_AIR_CHECKPOINT_READ
+extern bool g3AirCheckpointPayloadRead(void);
+static BOOL airGaiaManual;
+static _Atomic bool airGaiaShot;
+#endif
 static _Atomic bool windowClosed;
 static __weak NSWindow *interactiveWindow;
 static uint64_t changed,previousChanged,compareNS;
@@ -57,6 +62,13 @@ static uint64_t changed,previousChanged,compareNS;
 - (void)releaseKeys { memset(_keys,0,sizeof(_keys)); [self sendKeys]; }
 - (void)keyDown:(NSEvent *)event {
     if ([self.fpsHUD consumeKeyDown:event]) return;
+#if G3_AIR_CHECKPOINT_READ
+    if (airGaiaManual && event.keyCode==kVK_F8) {
+        if(g3AirCheckpointPayloadRead()) atomic_store(&airGaiaShot,true);
+        else fprintf(stderr,"AIR_GAIA_MENU action=f8_before_load rejected=1\n");
+        return;
+    }
+#endif
     if ((event.modifierFlags & NSEventModifierFlagCommand) && event.keyCode==kVK_ANSI_W) {
         [self.window performClose:nil]; return;
     }
@@ -255,14 +267,30 @@ static BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
     static BOOL attempted;
     const char *opt=getenv("G3_AIR_CAPTURE_FIT43");
     const BOOL engine=opt && !strcmp(opt,"one-verified-engine-scene-fit");
-    if (!engine && (!opt || strcmp(opt,"one-confirmed-first-battle-fit"))) return NO;
-    if (attempted || !rendered || interactive || !benchmark) return NO;
+#if G3_AIR_CHECKPOINT_READ
+    const BOOL gaia=airGaiaManual && interactive && !benchmark;
+#else
+    const BOOL gaia=NO;
+#endif
+    unsigned anchor=0;
+    if(gaia) {
+#if G3_AIR_CHECKPOINT_READ
+        static unsigned loadFrame;
+        if(!g3AirCheckpointPayloadRead())return NO;
+        if(!loadFrame)loadFrame=frames;
+        if(attempted || !rendered || frames-loadFrame<60 || !atomic_exchange(&airGaiaShot,false))return NO;
+        anchor=loadFrame;
+#endif
+    } else {
+        if (!engine && (!opt || strcmp(opt,"one-confirmed-first-battle-fit"))) return NO;
+        if (attempted || !rendered || interactive || !benchmark) return NO;
     FILE *f=fopen(engine?"g3-air-engine-scene-anchor.txt":"g3-shadow-battle-anchor.txt","r");
     if (!f) return NO;
-    unsigned anchor=0; char nl=0;
+    char nl=0;
     const BOOL exact=fscanf(f,"%u%c",&anchor,&nl)==2 && nl=='\n' && fgetc(f)==EOF;
     fclose(f);
     if (!exact || anchor<(engine?1500:1900) || frames<anchor || frames-anchor<(engine?8:60) || frames-anchor>240) return NO;
+    }
     attempted=YES;
     NSError *error=nil;
     NSData *pixels=[readbackScreen airCaptureStockFit43:image error:&error];
@@ -279,7 +307,7 @@ static BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
         gow3_ios_post_stop("Air stock 4:3 capture write failed");
         return YES;
     }
-    fprintf(stderr,"AIR_FIT43_PNG source_frame=%u %s_anchor=%u exact_fit=1\n",frames,engine?"engine":"battle",anchor);
+    fprintf(stderr,"AIR_FIT43_PNG source_frame=%u %s_anchor=%u exact_fit=1\n",frames,gaia?"gaia_load":engine?"engine":"battle",anchor);
     gow3_ios_post_stop("End of bounded run");
     return YES;
 }
@@ -391,6 +419,9 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     host.view=[[G3HostView alloc] initWithFrame:bounds device:screen.device];
     if (!host.window || !host.view) return 5;
     host.window.title=@"God of War III — Metal 4";
+#if G3_AIR_CHECKPOINT_READ
+    if(airGaiaManual)host.window.title=@"God of War III — Isolated Gaia Test";
+#endif
     host.window.delegate=host;
     host.window.contentView=host.view;
     host.window.releasedWhenClosed=NO;
@@ -507,6 +538,17 @@ int main(int argc, const char **argv) {
 #endif
         readbackScreen=screen;
         screen.orderedPresentationSink=interactive;
+#if G3_AIR_CHECKPOINT_READ
+        const char *manual=getenv("G3_AIR_GAIA_VISIBLE");
+        if(manual) {
+            if(strcmp(manual,"explicit-isolated-owner-menu") || !interactive || benchmark ||
+               !getenv("G3_AIR_CHECKPOINT_EXPECTED")) return 2;
+            airGaiaManual=YES;
+            // Still an independent real scanout; retain the one input texture
+            // that can be composed synchronously without touching a UI drawable.
+            screen.orderedPresentationSink=NO;
+        }
+#endif
         // Replay caches the threshold during prepare. Both Play launchers
         // install the same host-independent default before that first read.
         if (!g3InstallNativePlayPassDefault()) {

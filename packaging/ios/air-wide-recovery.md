@@ -380,3 +380,37 @@ screenshot. No stock Continue/Load run has yet validated the copied files
 or exact spawn; a later authorized test must use the game's own load menu,
 observe an existing AUTOSAVE read and true post-load scene before capture.
 This small checkpoint cannot itself turn 1680 registration into rendering.
+
+The original port's `docs/macos-arm64.md` records a successful stock
+**Load Game** route into actual combat on its historical M3 Max/MoltenVK
+test. It does not specify the selected row, button sequence, or initial
+focus for the exact 2c5209 Air host with a seeded Gaia save. No approved
+automatic headless menu sequence is known. The independent host supports
+a later user-approved visible test window with a temporary external user
+root, but this needs explicit activation and a verified labeled Load Game
+selection; no change to the user's existing app or save is needed. It is
+not authorized or activated here.
+
+The optional reader pins the isolated input file's device/inode, size and
+timestamps before guest startup. After ordinary guest reads, it emits one
+bounded marker only for complete contiguous coverage of the same existing
+278,528-byte file, without logging contents. The exact copied payload
+triggered it through the actual ARM64 production file entry; an equal-size
+different inode did not. The ARM64 range fixture also rejected gaps, EOF and
+overflow. The receipt is only necessary evidence of loading, not proof of
+successful decoding or a post-load game scene. A future screenshot needs
+the observed stock Load Game route, this receipt, and independent genuine
+scene/Metal fit/visual gates. No live SaveData or GPU run was done.
+
+The prepared visible-only validation route uses a distinct window title
+**God of War III — Isolated Gaia Test**, a newly copied external user
+directory/HOME, and no AudioQueue or physical gamepad enumeration. No
+menu selection is automated: focus that window, use the existing arrow keys
+and K/Space to select stock **Load Game** and the **(Auto Save) Gaia** entry,
+then press F8 once the actual game scene is visible. F8 before the pinned
+copied payload is fully read is rejected. After the read, only a newly
+rendered frame after a 60-frame delay may enter the exact 16:9-in-4:3
+Metal composition and one-file gate. No existing app, personal save,
+global display settings or window positions are changed. The new isolated
+window is necessarily visible and needs specific permission before launch.
+No window/keyboard/game action has been taken in preparing this route.

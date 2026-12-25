@@ -10,7 +10,7 @@ from air_wide_probe_link import sha
 from native import REPO, compiler
 from play_deps import shader_libraries
 
-def link(donor, source, deps, graphics, out):
+def link(donor, source, deps, graphics, out, checkpoint_reader=False):
     stock="558866e16e01102c276ecf8040ab55cbf3739f40cb7e6eb441353250c4a5507b"
     assert sha(graphics)==stock
     receipt=json.loads((donor/"shader-image.json").read_text())
@@ -46,7 +46,18 @@ def link(donor, source, deps, graphics, out):
             stop='        NSLog(@"Mac Metal 4 ready'
             proof=start+own.split(start,1)[1].split(stop,1)[0]
             if old.count(stop)!=1:raise ValueError("donor does not expose expected startup boundary")
-            return old.replace(stop,proof+stop,1)
+            old=old.replace(stop,proof+stop,1)
+            if checkpoint_reader:
+                for first,last in (
+                    ("static BOOL interactive;","static _Atomic bool windowClosed;"),
+                    ("    if ([self.fpsHUD consumeKeyDown:event]) return;","    if ((event.modifierFlags"),
+                    ('    host.window.title=@"God of War III — Metal 4";',"    host.window.delegate="),
+                    ("        screen.orderedPresentationSink=interactive;","        // Replay caches")):
+                    fragment=first+own.split(first,1)[1].split(last,1)[0]
+                    if old.count(first)!=1:raise ValueError("unknown isolated menu host")
+                    end=old.index(last,old.index(first))
+                    old=old[:old.index(first)]+fragment+old[end:]
+            return old
         if name=="Controller.m":
             start=old.index("static GCExtendedGamepad *currentPad(void)")
             end=old.index("\n}",start)+2
@@ -56,9 +67,11 @@ def link(donor, source, deps, graphics, out):
     header=out/"packaging/ios/Screen.h"
     header.write_text(replace(Path("packaging/ios"),"Screen.h"))
     altered={}
-    for kind,sub,name in (("renderer","packaging/ios","Screen.m"),("renderer","tests","ios_play.m"),
+    cohort=[("renderer","packaging/ios","Screen.m"),("renderer","tests","ios_play.m"),
                           ("renderer","packaging/ios","Controller.m"),("runtime","src","runtime_audio.c"),
-                          ("runtime","tests","air_wide_no_device.c")):
+                          ("runtime","tests","air_wide_no_device.c")]
+    if checkpoint_reader:cohort.append(("runtime","src","runtime_file.c"))
+    for kind,sub,name in cohort:
         dest=out/sub/name
         meta_name="Audio.c" if name=="air_wide_no_device.c" else name
         meta=json.loads((donor/f"play-{kind}"/(meta_name+".inputs.json")).read_text())
@@ -67,10 +80,13 @@ def link(donor, source, deps, graphics, out):
         if name in ("runtime_audio.c","air_wide_no_device.c"):
             dest.write_text((REPO/sub/name).read_text())
             extra=["-DG3_AIR_WIDE_FIRST_RECT=1","-I"+str(REPO/"packaging/ios")]
+        elif name=="runtime_file.c":
+            dest.write_text((REPO/sub/name).read_text())
+            extra=["-DG3_AIR_CHECKPOINT_READ=1","-I"+str(REPO)]
         else:
             dest.write_text(replace(Path(sub),name))
             extra=["-DG3_AIR_CAPTURE_FIT43=1","-I"+str(header.parent)]
-        if name=="ios_play.m": extra+=["-include",str(header)]
+        if name=="ios_play.m": extra+=["-include",str(header)] + (["-DG3_AIR_CHECKPOINT_READ=1"] if checkpoint_reader else [])
         obj=out/(meta_name+".o")
         run([flags[0],*extra,*flags[1:],"-c",dest,"-o",obj])
         altered[meta_name+".o"]=obj
@@ -98,10 +114,11 @@ def link(donor, source, deps, graphics, out):
     symbols=subprocess.check_output(["xcrun","nm","-u",binary],env=env,text=True)
     if any(x in symbols for x in ("_AudioQueue","_AudioDevice","_AudioUnit","_AudioOutput","_AVAudioEngine")):
         raise ValueError("unapproved audio device dependency")
-    (out/"link.json").write_text(json.dumps(dict(host=sha(binary),graphics=stock,objects=checks,no_audio_device=True,decoder_only_audio_converter="_AudioConverter" in symbols,engine_scene_opt_in=True,game_run=False),indent=2)+"\n")
+    (out/"link.json").write_text(json.dumps(dict(host=sha(binary),graphics=stock,objects=checks,no_audio_device=True,decoder_only_audio_converter="_AudioConverter" in symbols,engine_scene_opt_in=True,checkpoint_reader=checkpoint_reader,game_run=False),indent=2)+"\n")
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     for k in ("donor","source","deps","graphics","out"):parser.add_argument("--"+k,type=Path,required=True)
+    parser.add_argument("--checkpoint-reader",action="store_true")
     a=parser.parse_args()
-    link(a.donor,a.source,a.deps,a.graphics,a.out)
+    link(a.donor,a.source,a.deps,a.graphics,a.out,a.checkpoint_reader)

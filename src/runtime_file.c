@@ -86,11 +86,26 @@ void runtime_file_unmount(const char *guest) {
     }
     pthread_mutex_unlock(&lock);
 }
+#if G3_AIR_CHECKPOINT_READ
+#include "packaging/ios/AirCheckpointRead.h"
+static HostStat checkpoint_identity;
+static bool checkpoint_pinned;
+static void pin_checkpoint(const char *root) {
+    char expected[640];
+    const char *path=getenv("G3_AIR_CHECKPOINT_EXPECTED");
+    int n=snprintf(expected,sizeof(expected),"%s/savedata/1/CUSA01740/AUTOSAVE/SAVEDATA",root);
+    checkpoint_pinned=path && root[0]=='/' && n>0 && (size_t)n<sizeof(expected) && !strcmp(path,expected) &&
+        !lstat(expected,&checkpoint_identity) && S_ISREG(checkpoint_identity.st_mode) && checkpoint_identity.st_size==278528;
+}
+#endif
 static char user_root[512]="user";
 const char *runtime_file_user_dir(void) { return user_root; }
 void runtime_file_configure(const char *app0,const char *user) {
     char path[600];
     snprintf(user_root,sizeof(user_root),"%s",user);
+#if G3_AIR_CHECKPOINT_READ
+    pin_checkpoint(user_root);
+#endif
     runtime_file_mount("/app0",app0);
     runtime_file_mount("/hostapp",app0);
     const char *writable[]={"temp0","download0","data"};
@@ -318,6 +333,33 @@ static void touch_for_write(void *buffer,uint64_t size) {
         *b=*b;
     }
 }
+#if G3_AIR_CHECKPOINT_READ
+static pthread_mutex_t checkpoint_read_lock=PTHREAD_MUTEX_INITIALIZER;
+static G3CheckpointRead checkpoint_read;
+bool g3AirCheckpointPayloadRead(void) {
+    pthread_mutex_lock(&checkpoint_read_lock);
+    const bool complete=checkpoint_read.complete;
+    pthread_mutex_unlock(&checkpoint_read_lock);
+    return complete;
+}
+static bool checkpoint_fd(int h) {
+    HostStat actual;
+    return checkpoint_pinned && h>=0 && !host_fstat(h,&actual) && S_ISREG(actual.st_mode) &&
+        actual.st_size==checkpoint_identity.st_size && actual.st_dev==checkpoint_identity.st_dev &&
+        actual.st_ino==checkpoint_identity.st_ino &&
+        actual.st_mtimespec.tv_sec==checkpoint_identity.st_mtimespec.tv_sec &&
+        actual.st_mtimespec.tv_nsec==checkpoint_identity.st_mtimespec.tv_nsec &&
+        actual.st_ctimespec.tv_sec==checkpoint_identity.st_ctimespec.tv_sec &&
+        actual.st_ctimespec.tv_nsec==checkpoint_identity.st_ctimespec.tv_nsec;
+}
+static void checkpoint_after_read(int h,int64_t offset,int64_t count,bool watched) {
+    if(!watched || count<=0 || !checkpoint_fd(h))return;
+    pthread_mutex_lock(&checkpoint_read_lock);
+    if(g3CheckpointRead(&checkpoint_read,278528,offset,count))
+        fprintf(stderr,"AIR_GAIA_CHECKPOINT source=existing-exact-inode positive_read_bytes=278528 complete=1\n");
+    pthread_mutex_unlock(&checkpoint_read_lock);
+}
+#endif
 static int64_t do_read(int fd,void *buffer,uint64_t size) {
     int h=host_fd(fd);
 #ifdef GOW3_IOS
@@ -325,7 +367,15 @@ static int64_t do_read(int fd,void *buffer,uint64_t size) {
 #endif
     if (h<0) return -EBADF;
     touch_for_write(buffer,size);
+#if G3_AIR_CHECKPOINT_READ
+    const bool watched=checkpoint_fd(h);
+    const int64_t at=watched?host_lseek(h,0,SEEK_CUR):-1;
+#endif
     ssize_t n=host_read(h,buffer,size);
+#if G3_AIR_CHECKPOINT_READ
+    if(n>0 && watched && at>=0 && at<=INT64_MAX-n && host_lseek(h,0,SEEK_CUR)==at+n)
+        checkpoint_after_read(h,at,n,true);
+#endif
     if (n<0) { if (audio_trace()) printf("Audio trace: read(fd %d, %llu) failed, errno %d\n",fd,(unsigned long long)size,errno); return -errno; }
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     return n;
@@ -337,7 +387,13 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
 #endif
     if (h<0) return -EBADF;
     touch_for_write(buffer,size);
+#if G3_AIR_CHECKPOINT_READ
+    const bool watched=checkpoint_fd(h);
+#endif
     ssize_t n=pread(h,buffer,size,offset);
+#if G3_AIR_CHECKPOINT_READ
+    if(n>0)checkpoint_after_read(h,offset,n,watched);
+#endif
     if (n<0) { if (audio_trace()) printf("Audio trace: pread(fd %d, %llu @%lld) failed, errno %d\n",fd,(unsigned long long)size,(long long)offset,errno); return -errno; }
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     return n;
