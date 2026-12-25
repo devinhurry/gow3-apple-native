@@ -17,9 +17,14 @@ from air_gaia_headless_controls import CHECKPOINT
 from air_wide_probe_link import sha
 
 # Pin only after independent offline link and normal strict verification.
-HOSTS={(1680,720):"63336d42b84d75b4609f0ed2dfd4edd9802471cbbb9980a8585e2a367ede6cf9"}
+HOSTS={(1680,720):"63336d42b84d75b4609f0ed2dfd4edd9802471cbbb9980a8585e2a367ede6cf9",
+       (1280,960):"fe6ac53f489f7d392162f45e49e47c9a06c5cf1ab7d9f38db2adf80ea246dc5b"}
 DUAL_AUDIT_HOST="b99196950083be712ae141845ed80788553627aa514adbd4ad87b35e9e8c737d"
 DUAL_PADDED_HOST="d6487b7d30287476349151607330820526648c615611b69f5258731c79e62be4"
+MENU_TRACE_HOSTS={(1680,720):"c85dca8547b3cdbcbcd0a98f1c3c66277f3b470b5a8984bd05d0831204a2c675",
+                  (1280,720):"b3012168523bafaf60e2a0417c910db40d2d4398f240dc200dca7ddab79eb53c"}
+MENU_BASELINE=("cfe06e28a5822282b2e4b69d1cffc76fde5232339b08fcfcf5965e313b88bbfa",
+               "ed2ac3d9904f8d8b71ac63d568c0fb1775f77976cc80de773798a9dfd5fd1a16")
 CONTENT="60fafb7ce3c56e0d209ad77657f42ace2c2159e06521ae23aa35cfff2de4fb3d"
 
 def deadline_status(now,start,ready,split):
@@ -28,11 +33,12 @@ def deadline_status(now,start,ready,split):
     if now-start>=450 or now-ready>=240:return "post_ready_timeout"
     return None
 
-def bounded_host(argv,env,out,split):
+def bounded_host(argv,env,out,split,menu_trace=False):
     path=out/"play.log"
     start=time.monotonic()
     ready=None
     code=None
+    last_menu_draw=None
     with path.open("w") as log:
         with subprocess.Popen(argv,env=env,cwd=out,stdin=subprocess.DEVNULL,
                               stdout=log,stderr=subprocess.STDOUT) as proc:
@@ -40,18 +46,30 @@ def bounded_host(argv,env,out,split):
                 tail=b""
                 while True:
                     now=time.monotonic()
+                    old_tail=tail
+                    delta=trace.read() if ready is None or menu_trace else b""
+                    fresh=old_tail+delta
+                    tail=fresh[-128:]
                     if ready is None:
-                        fresh=tail+trace.read()
-                        tail=fresh[-128:]
                         if b"Mac Metal 4 ready on " in fresh and (not split or now-start<210):
                             ready=now
                     code=proc.poll()
                     if code is not None:break
+                    if menu_trace and (out/"gaia-ui-trace-armed.json").is_file():
+                        if delta and b"AIR_NATIVE_UI_DRAW anchor=" in fresh:
+                            last_menu_draw=now
+                        if last_menu_draw is not None and now-last_menu_draw>=1.0:
+                            code="menu_trace_complete"
+                            proc.terminate()
+                            break
                     code=deadline_status(now,start,ready,split)
                     if code:break
                     time.sleep(.15)
             if isinstance(code,str):
-                proc.kill()
+                if code=="menu_trace_complete":
+                    try:proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:proc.kill()
+                else:proc.kill()
                 proc.wait()
     return code,round(time.monotonic()-start,3),None if ready is None else round(ready-start,3)
 
@@ -60,17 +78,17 @@ def run(a):
     if out.resolve()!=out or out.parent!=STAGE or not out.name.startswith("capture43-gaia-headless-native-"):
         raise ValueError("outside dedicated isolated headless sandbox")
     seal=json.loads((a.link/"link.json").read_text())
-    w,h,row=(1680,720,6912) if a.aspect=="horplus" else (1280,960,5120)
-    if a.audit_dual and a.padded_dual:
+    w,h,row=(1680,720,6912) if a.aspect=="horplus" else (1280,720,5120) if a.aspect=="stock16" else (1280,960,5120)
+    if sum((a.audit_dual,a.padded_dual,a.trace_menu))>1 or (a.aspect=="stock16" and not a.trace_menu):
         raise ValueError("select only one sealed host")
-    pin=DUAL_PADDED_HOST if a.padded_dual else DUAL_AUDIT_HOST if a.audit_dual else HOSTS.get((w,h))
+    pin=MENU_TRACE_HOSTS.get((w,h)) if a.trace_menu else DUAL_PADDED_HOST if a.padded_dual else DUAL_AUDIT_HOST if a.audit_dual else HOSTS.get((w,h))
     if (a.audit_dual or a.padded_dual) and (w,h)!=(1680,720):
         raise ValueError("separately sealed dual audit only exists for 1680")
-    original=a.link/"native-gaia"
+    original=a.link/("stock-gaia-ui-trace" if a.aspect=="stock16" else "native-gaia")
     binary=original if a.same_byte_stage is None else a.same_byte_stage
-    if not a.authorize or not pin or bool(seal.get("native_dual_padded"))!=a.padded_dual or seal["host"]!=pin or sha(original)!=pin or sha(binary)!=pin or (
+    if not a.authorize or not pin or bool(seal.get("ui_trace"))!=a.trace_menu or bool(seal.get("native_dual_padded"))!=(a.padded_dual or (a.trace_menu and a.aspect=="horplus")) or seal["host"]!=pin or sha(original)!=pin or sha(binary)!=pin or (
         seal["width"],seal["height"])!=(w,h) or seal["game_run"] or not (
-        seal["stock_full_provider"] and seal["no_audio_device"] and len(seal["aot"])==37):
+        (a.aspect=="stock16" or seal["stock_full_provider"]) and seal["no_audio_device"] and len(seal["aot"])==37):
         raise ValueError("no exact stock native Gaia host authorized")
     if a.same_byte_stage is not None:
         st=binary.lstat()
@@ -89,8 +107,9 @@ def run(a):
     pair=a.bundle/"Pair.plist"
     if sha(a.graphics)!=GRAPHICS or sha(pair)!=PAIR or shutil.disk_usage("/").free<20*2**30:
         raise ValueError("unqualified original assets or insufficient internal headroom")
+    boot,patch=MENU_BASELINE if a.aspect=="stock16" else (seal["boot"],seal["patch"])
     if (sha(a.native/"boot-linked.bin"),sha(a.native/"patches.bin"),sha(a.native/"content.bin"))!=(
-            seal["boot"],seal["patch"],CONTENT):
+            boot,patch,CONTENT):
         raise ValueError("native boot/patch/content mismatch")
     with a.rom.open("rb") as f:
         magic,off,count,n=struct.unpack("<8sQQQ",f.read(32))
@@ -108,8 +127,8 @@ def run(a):
              G3_PSO_ARCHIVE="0",G3_PSO_MANIFEST="0",DM_NVN_PROF="0")
     split=a.split_ready_budget
     (out/"headless-control-ready.json").write_text(json.dumps(dict(binary=pin,cap_seconds=450 if split else 240,
-        ready_timeout=210 if split else None,game_timeout=240,canvas=[w,h]))+"\n")
-    code,elapsed,ready=bounded_host([binary,a.rom,a.graphics,pair,a.native,user],env,out,split)
+        ready_timeout=210 if split else None,game_timeout=240,canvas=[w,h],menu_trace=a.trace_menu))+"\n")
+    code,elapsed,ready=bounded_host([binary,a.rom,a.graphics,pair,a.native,user],env,out,split,a.trace_menu)
     log=(out/"play.log").read_text(errors="replace")
     png=out/"gow3-gaia-native.png"
     emitted=re.findall(rf"^AIR_NATIVE_GAIA_PNG frame=(\d+) anchor=(\d+) w={w} h={h} readback_row={row} stock_scanout=1 visual_review_required=1$",log,re.M)
@@ -118,18 +137,24 @@ def run(a):
     if candidate:
         with png.open("rb") as f: head=f.read(24)
         candidate=len(head)==24 and head[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",head[16:24])==(w,h)
+    draws=re.findall(r"^AIR_NATIVE_UI_DRAW anchor=(\d+) kind=(\w+)",log,re.M)
+    section={anchor for anchor,_ in draws}
+    kinds={kind for _,kind in draws}
+    menu_ok=(a.trace_menu and code=="menu_trace_complete" and len(section)==1 and
+             "stock_draw_requested" in kinds and bool(kinds & {"geometry_encoded","fullscreen_encoded"}))
     (out/"receipt.json").write_text(json.dumps(dict(exit=code,seconds=elapsed,ready_seconds=ready,split_ready_budget=split,
-        loaded_exact_gaia=loaded,canvas=[w,h],candidate=png.name if candidate else None,
+        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=menu_ok,trace_records=len(draws),candidate=png.name if candidate else None,
         screenshot_qualified=False,requires_visual_comparison=bool(candidate),window=False))+"\n")
-    return 0 if candidate else 5
+    return 0 if candidate or menu_ok else 5
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--authorize-native-gaia",dest="authorize",action="store_true")
-    p.add_argument("--aspect",choices=("horplus","vertplus"),required=True)
+    p.add_argument("--aspect",choices=("horplus","vertplus","stock16"),required=True)
     p.add_argument("--same-byte-stage",type=Path)
     p.add_argument("--split-ready-budget",action="store_true")
     p.add_argument("--audit-dual",action="store_true")
     p.add_argument("--padded-dual",action="store_true")
+    p.add_argument("--trace-menu",action="store_true")
     for n in ("link","native","bundle","rom","graphics","out"):p.add_argument("--"+n,type=Path,required=True)
     raise SystemExit(run(p.parse_args()))

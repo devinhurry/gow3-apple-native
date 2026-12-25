@@ -1575,6 +1575,23 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
 // Two actual completed frame intervals; neither permit nor alter a draw.
 // Scissor and viewport values come from the original packet/stock encoder.
 static _Atomic unsigned airUiTraceBudget,airUiTraceFrame;
+#if G3_AIR_NATIVE_UI_BINDINGS
+static _Thread_local unsigned airUiBindingKind,airUiBindingFrame,airUiBindingCount[3];
+static unsigned g3AirUiBindingBegin(const G3Draw *d) {
+    const unsigned anchor=atomic_load(&airUiTraceFrame);
+    if (!anchor || !atomic_load(&airUiTraceBudget) || d->index_count!=6) return 0;
+    unsigned candidate=0;
+    if (d->vs==0xeb5091714ee8cbbfULL && d->ps==0xeb50917148e7d775ULL) candidate=1;
+    if (d->vs==0xb82b5d27290e5587ULL && d->ps==0xb82b5d27788ca516ULL) candidate=2;
+    if (d->vs==0x37a92f12f47d0810ULL && d->ps==0x37a92f12625e805dULL) candidate=3;
+    if (!candidate) return 0;
+    if (anchor!=airUiBindingFrame) {
+        airUiBindingFrame=anchor;
+        memset(airUiBindingCount,0,sizeof(airUiBindingCount));
+    }
+    return ++airUiBindingCount[candidate-1]<=3 ? candidate : 0;
+}
+#endif
 void g3AirNativeUiTraceFrame(unsigned frame,bool request) {
     if (request) atomic_store(&airUiTraceBudget,768);
     const unsigned prior=atomic_load(&airUiTraceFrame);

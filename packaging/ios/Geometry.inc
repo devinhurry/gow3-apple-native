@@ -416,6 +416,15 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                     t[3]>>28,(t[1]>>20)&63,texture==nil);
                 return NO;
             }
+#if G3_AIR_NATIVE_UI_BINDINGS
+            if (airUiBindingKind)
+                fprintf(stderr,"AIR_UI_TEX pair=%u occurrence=%u stage=%u slot=%lu declared=%ux%u pitch=%u format=%#x "
+                    "flags=%#x actual=%lux%lu fmt=%lu mips=%lu parent=%u samples=%lu\n",
+                    airUiBindingKind,airUiBindingCount[airUiBindingKind-1],(unsigned)stageMask,(unsigned long)index,
+                    (t[2]&0x3fff)+1,((t[2]>>14)&0x3fff)+1,((t[4]>>13)&0x3fff)+1,(t[1]>>20)&0x3ff,t[3],
+                    (unsigned long)texture.width,(unsigned long)texture.height,(unsigned long)texture.pixelFormat,
+                    (unsigned long)texture.mipmapLevelCount,(unsigned)(texture.parentTexture!=nil),(unsigned long)texture.sampleCount);
+#endif
             if (g3TableImage(table,index,texture.gpuResourceID,NO,texture)) {
                 [objects addObject:texture];
                 [set addAllocation:texture.parentTexture ?: texture];
@@ -431,6 +440,15 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         if (op->type==MTLBindingTypeSampler && index<stage->samplers) {
             if (probe) g3TextureProbeBytes(probe,stage->descriptors+stage->samplerAt[index],4*sizeof(uint32_t));
             id<MTLSamplerState> sampler=[self materialSampler:stage->descriptors+stage->samplerAt[index]];
+#if G3_AIR_NATIVE_UI_BINDINGS
+            if (airUiBindingKind) {
+                const uint32_t *d=stage->descriptors+stage->samplerAt[index];
+                fprintf(stderr,"AIR_UI_SAMP pair=%u occurrence=%u stage=%u slot=%lu addr=%u,%u,%u filters=%u,%u,%u "
+                    "cmp=%u lod=%u,%u\n",airUiBindingKind,airUiBindingCount[airUiBindingKind-1],
+                    (unsigned)stageMask,(unsigned long)index,d[0]&7,(d[0]>>3)&7,(d[0]>>6)&7,
+                    (d[2]>>20)&1,(d[2]>>22)&1,(d[2]>>26)&3,(d[0]>>12)&7,d[1]&0xfff,(d[1]>>12)&0xfff);
+            }
+#endif
             if (!sampler) return g3BindError(stage,__LINE__,index);
             if (g3TableImage(table,index,sampler.gpuResourceID,YES,sampler)) [objects addObject:sampler];
             continue;
@@ -462,6 +480,14 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             return g3BindError(stage,__LINE__,index);
         }
     }
+#if G3_AIR_NATIVE_UI_BINDINGS
+    if (airUiBindingKind)
+        fprintf(stderr,"AIR_UI_AUX pair=%u occurrence=%u stage=%u flat=%u native_ps=%u aux29=%ux%u aux30=%ux%u "
+            "base=%lux%lu bound=%u/%u/%u\n",airUiBindingKind,airUiBindingCount[airUiBindingKind-1],
+            (unsigned)stageMask,(unsigned)(stage->flat!=NULL),(unsigned)stage->nativePS,
+            words[29]&0xffff,words[29]>>16,words[30]&0xffff,words[30]>>16,
+            (unsigned long)base.width,(unsigned long)base.height,stage->buffers,stage->images,stage->samplers);
+#endif
     G3Range aux=*block;
     if (!aux.contents || memcmp(aux.contents,words,sizeof(words))) {
         aux=[self snapshot:0 bytes:sizeof(words)];
@@ -1145,12 +1171,23 @@ retryPipeline:
         plans=@[vp,fp];
         [_bindingPlans setObject:plans forKey:pipeline];
     }
+#if G3_AIR_NATIVE_UI_BINDINGS
+    airUiBindingKind=g3AirUiBindingBegin(draw);
+    if (airUiBindingKind)
+        fprintf(stderr,"AIR_UI_PSO pair=%u occurrence=%u target=%lux%lu alpha_state=%#x mask=%#x variant=%u,%u "
+            "clip=%u vp=%.3f,%.3f,%.3f,%.3f\n",airUiBindingKind,airUiBindingCount[airUiBindingKind-1],
+            (unsigned long)target.width,(unsigned long)target.height,c[0x1e0],mask,variantIndex,fragmentVariant,
+            (unsigned)adjusted,vp[0],vp[1],vp[2],vp[3]);
+#endif
     BOOL vertexBound=[self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]
         probe:probe
     ];
     BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]
         probe:probe
     ];
+#if G3_AIR_NATIVE_UI_BINDINGS
+    airUiBindingKind=0;
+#endif
     if (!fragmentBound) {
 #ifdef GOW3_IOS_PLAY
         if (vertexBound && fragment.textureMismatch && !livePS) {

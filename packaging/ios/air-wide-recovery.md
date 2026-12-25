@@ -815,3 +815,37 @@ the exact stock 16:9 Gaia control with only the two trace-bearing
 objects rebuilt (37 original AOT members unchanged)
 `b3012168523bafaf60e2a0417c910db40d2d4398f240dc200dca7ddab79eb53c`.
 Neither trace was run or strictly verified in this offline batch.
+
+### Matched native vs stock menu disposition
+
+On Air, the 16:9 menu witness completed in 69.117 s (ready 1.148 s);
+the Hor+ witness completed in 95.472 s (ready 1.152 s). Each has 768
+bounded records and was intentionally stopped once trace ended. The
+visually verified original title lists full LOAD/NEW GAME/etc. on 16:9,
+but the Hor+ title remains without all labels. Neither attempted LOAD.
+Both strict same-byte stages are genuine and no Game still was emitted.
+
+The 6-element geometry groups eb509171…/…48e7d775 (81 draws),
+b82b5d27…/…788ca516 (30), and 37a92f12…/…625e805d (21) were
+actually encoded in both and not skipped. Their visible-width
+scissor and viewport were 1280/640 versus 1680/840 as expected.
+The final sampled fullscreen Metal stage reads an equal-sized native
+source and destination on both, so neither the final macOS copy nor
+PNG export performs 16:9 stretching. Do not infer font identity from
+these counts or treat the central seam as proof of a particular shader.
+
+Two tighter diagnostic hosts additionally report the actual bound
+sampler, normalized descriptor fields, realized Metal image extent,
+alpha state/program variant and host-supplied logical/physical
+auxiliary dimensions for three draws from each candidate 2D group.
+No guest addresses/raw buffers are logged. The static Air rebuilt
+vertex sources for corresponding program IDs use bound transforms,
+not a demonstrated baked 1280 vertex constant. They don't establish
+the exact fragment program behavior of sealed 2c5209. Both bindings
+hosts linked offline only; stock SHA a9a4b5ec06236832068e30a0b6dbef377cc3cdc81ea2760dd284307c8ff86b60;
+Hor+ SHA 8cc18d33a0c23dc1b75e23a8843a86dd129e1ab6d102214aa4b82fe70eb21b41.
+
+The separate 1280×960 full stock host fe6ac53f… is now configured in
+the isolated runner. It does not enable the Hor+ dual-padding variant.
+Its own ordinary strict verification and opt-in actual world run are
+still required; neither 16:9 nor Hor+ menu behavior is assigned to it.
