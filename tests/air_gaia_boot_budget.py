@@ -1,6 +1,7 @@
 """Count the existing isolated host's pre-ready and real gameplay time separately."""
 from pathlib import Path
 import json
+import hashlib
 import re
 import subprocess
 import sys
@@ -11,7 +12,8 @@ BOOT_SECONDS = 210
 PLAY_SECONDS = 240
 HARD_SECONDS = BOOT_SECONDS + PLAY_SECONDS
 SENTINELS = ("gaia-shadow-native-roster2-sealed/capture43-signed",
-             "gaia-shadow-autosample-sealed/capture43-signed")
+             "gaia-shadow-autosample-sealed/capture43-signed",
+             "gaia-shadow-bench-sealed/capture43-signed")
 
 
 def budget(start, now, ready):
@@ -30,6 +32,13 @@ def wait_ready_then_gameplay(command, *, env, cwd, stdin, stdout, stderr, timeou
         raise ValueError("Not the authorized exact isolated Gaia proof")
     if not (cwd/"headless-control-ready.json").is_file() or env.get("G3_MAC_WINDOW") or env.get("G3_AIR_GAIA_HEADLESS")!="exact-isolated-autosave-dialog-once":
         raise ValueError("Missing isolated Gaia controls")
+    if binary.parent.name=="gaia-shadow-bench-sealed":
+        library=binary.parent/"GaiaShadowSample.metallib"
+        seal=json.loads((binary.parent/"link.json").read_text())
+        if hashlib.sha256(library.read_bytes()).hexdigest()!=seal["bench_library_sha256"]:
+            raise ValueError("Isolated sample library does not match its seal")
+        env=env | {"G3_GAIA_SHADOW_SAMPLE_BENCH":"exact-loaded-gaia-eight-ground-points",
+                   "G3_GAIA_SHADOW_SAMPLE_LIBRARY":str(library)}
     started=time.monotonic()
     ready=None
     state="startup"

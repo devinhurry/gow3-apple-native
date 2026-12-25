@@ -5,6 +5,7 @@
 #include "ShadowScoutPredicates.h"
 #include "ShadowScoutLineage.h"
 #include "ShadowScoutAttachment.h"
+#include "ShadowScoutSlots.h"
 extern unsigned g3ShadowScoutOutput(void);
 extern unsigned g3ShadowScoutCenter(void);
 extern BOOL g3ShadowScoutRelative(void);
@@ -21,6 +22,11 @@ static BOOL g3ScoutDynamicPrinted,g3ScoutOwnedStore;
 static unsigned g3ScoutWriterEvents,g3ScoutPasses,g3ScoutRosterCount;
 static unsigned g3ScoutEffectSequence;
 static unsigned g3ScoutResolveEffect;
+static unsigned g3ScoutProducerEffect,g3ScoutResolveFromEffect,g3ScoutSlotRows[2];
+static unsigned g3ScoutSlotSeen[2];
+static __weak id<MTLTexture> g3ScoutSlot3View,g3ScoutSlot4View;
+static G3ShadowStamp g3ScoutProducerStamp,g3ScoutResolveFromStamp;
+
 static unsigned g3ScoutEffectNext(void) {
     if(g3ScoutEffectSequence==96) {
         ++g3ScoutEffectSequence;

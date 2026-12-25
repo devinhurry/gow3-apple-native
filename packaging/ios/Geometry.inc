@@ -435,6 +435,9 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                g3Tables[1].textureOwners[index]==texture &&
                g3Tables[1].textures[index]._impl==texture.gpuResourceID._impl) {
                 g3ScoutDynamicView=texture;g3ScoutDynamicSlot=(unsigned)index;++g3ScoutDynamicBindings;
+                if(index==3) {g3ScoutSlot3View=texture;++g3ScoutSlotSeen[0];}
+                if(index==4) {g3ScoutSlot4View=texture;++g3ScoutSlotSeen[1];}
+
             }
 #endif
             if (!stage->nativePS) {
@@ -1198,6 +1201,8 @@ retryPipeline:
     ];
 #if G3_SHADOW_METADATA_SCOUT
     g3ScoutView=nil;g3ScoutBindings=0;g3ScoutDynamicView=nil;g3ScoutDynamicBindings=0;
+    g3ScoutSlot3View=nil;g3ScoutSlot4View=nil;
+    g3ScoutSlotSeen[0]=g3ScoutSlotSeen[1]=0;
 #endif
     BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]
         probe:probe
@@ -1347,11 +1352,25 @@ retryPipeline:
                 if(!g3ScoutNomination) {
                     g3ScoutNomination=draw->address;g3ScoutRoot=root;g3ScoutNominationFrame=frame;
                     g3ScoutNominatedPass=batch;g3ScoutLineage.unique=true;g3ScoutLineage.producerOrder=order;
+#if TARGET_OS_OSX && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+                    if(g3GaiaBenchEnabled()) {
+                        g3GaiaBenchDepth=depth; g3GaiaBenchDepthFrame=frame;
+                        g3GaiaBenchFront=c[0x10c]; g3GaiaBenchBack=c[0x10d];
+                        g3GaiaBenchControl=control; g3GaiaBenchStencilChanged=NO;
+                    }
+#endif
                     if(batch.draws!=1 || !root || g3TextureRoot(G3_SURFACE_GET(draw->address))!=root)
                         g3ScoutLineage.foreign=true;
                     fprintf(stderr,"feet-nomination frame=%u order=%u first_in_pass=%u role=candidate lineage=unknown\n",
                             frame,order,(unsigned)(batch.draws==1));
-                } else if(g3ScoutNomination!=draw->address || g3ScoutRoot!=root) {
+                }
+#if TARGET_OS_OSX && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+                else if(g3GaiaBenchDepth && frame==g3GaiaBenchDepthFrame &&
+                        (g3GaiaBenchDepth!=depth || g3GaiaBenchFront!=c[0x10c] ||
+                         g3GaiaBenchBack!=c[0x10d] || g3GaiaBenchControl!=control))
+                    g3GaiaBenchStencilChanged=YES;
+#endif
+                if(g3ScoutNomination!=draw->address || g3ScoutRoot!=root) {
                     if(!g3ScoutLineage.ambiguous)
                         fprintf(stderr,"feet-nomination frame=%u order=%u role=ambiguous lineage=rejected\n",frame,order);
                     g3ScoutLineage.ambiguous=true;
@@ -1387,6 +1406,52 @@ retryPipeline:
                 frame,order,batch->scoutPass,batch->scoutLoad,batch->scoutStore,
                 draw->address==g3ScoutNomination && g3TextureRoot(target)==g3ScoutRoot,
                 g3_shadow_receiver_reject(observed)&~G3ShadowWrongDestination,control,c[0x1e0],mask,second!=nil);
+        if(g3ScoutNominationFrame==frame && draw->address!=g3ScoutNomination) {
+            for(unsigned n=0;n<2;++n) {
+                if(!g3ScoutSlotSeen[n] || g3ScoutSlotRows[n]>=8) continue;
+                ++g3ScoutSlotRows[n];
+                id<MTLTexture> view=n==0 ? g3ScoutSlot3View : g3ScoutSlot4View;
+                id<MTLTexture> root=g3TextureRoot(view);
+                BOOL direct=root && root==g3ScoutRoot && view.textureType==MTLTextureType2DMultisample &&
+                    view.sampleCount==2 && view.pixelFormat==MTLPixelFormatBGRA8Unorm;
+                BOOL resolved=root && root==g3ScoutResolved && view.textureType==MTLTextureType2D &&
+                    view.sampleCount==1 && view.pixelFormat==MTLPixelFormatBGRA8Unorm;
+                G3TextureTargetStamp stamp={0};
+                const BOOL known=[_replay shadowObservedStamp:&stamp address:g3ScoutNomination];
+                const unsigned effect=g3ScoutEffectNext();
+                if(!effect) continue;
+                const unsigned producer=n==0 ? g3ScoutResolveFromEffect : g3ScoutProducerEffect;
+                const unsigned resolve=n==0 && resolved ? g3ScoutResolveEffect : 0;
+                const G3ShadowStamp source=n==0 ? g3ScoutResolveFromStamp : g3ScoutProducerStamp;
+                const G3ShadowSlotState qualified=g3_shadow_slot_source(n+3,g3ScoutSlotSeen[n],direct,resolved,
+                                                    producer,resolve,effect,source,g3ScoutStamp(stamp));
+#if TARGET_OS_OSX && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+                if(qualified==G3SlotOrderedCandidate && !g3GaiaBenchDone && g3GaiaBenchEnabled()) {
+                    if(n==1) {
+                        g3GaiaBenchSlot4=view; g3GaiaBenchSlot4Producer=producer;
+                        g3GaiaBenchSlot4Stamp=source;
+                    } else if(g3GaiaBenchSlot4 && g3GaiaBenchSlot4Producer==producer &&
+                              g3_shadow_stamp_equal(g3GaiaBenchSlot4Stamp,source)) {
+                        g3GaiaBenchDone=YES;
+                        if(![self finishGeometry:G3Readback error:error]) return g3DrawError(draw,__LINE__);
+                        G3TextureTargetStamp after={0};
+                        const BOOL stable=g3ScoutProducerEffect==producer &&
+                            [_replay shadowObservedStamp:&after address:g3ScoutNomination] &&
+                            g3_shadow_stamp_equal(source,g3ScoutStamp(after));
+                        if(stable && ![self drain:error]) return g3DrawError(draw,__LINE__);
+                        g3GaiaBenchProduced=stable && [self gaiaBenchRead:g3GaiaBenchSlot4 resolved:view stencilOwner:g3GaiaBenchDepth
+                                                    frame:frame producer:producer resolveEvent:resolve stamp:source];
+                        if(!g3GaiaBenchProduced)
+                            fprintf(stderr,"gaia-shadow-point status=unknown reason=unstable-or-unavailable\n");
+                    }
+                }
+#endif
+                fprintf(stderr,"feet-slot-chain id=%u frame=%u order=%u slot=%u producer=%u resolve=%u "
+                        "state=%u map_known=%u generation=%llu last_submit=%llu capture_visibility=unknown\n",
+                        effect,frame,order,n+3,producer,resolve,qualified,known,
+                        (unsigned long long)stamp.map,(unsigned long long)stamp.lastWrite);
+            }
+        }
         if(!g3ScoutDynamicPrinted && g3ScoutDynamicBindings && g3ScoutNominationFrame==frame &&
            draw->address!=g3ScoutNomination) {
             g3ScoutDynamicPrinted=YES;

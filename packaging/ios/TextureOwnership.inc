@@ -54,6 +54,10 @@
 // A video slot has its own lifetime and does not own a guest surface entry.
 - (void)noteColorWrite:(id<MTLTexture>)texture address:(uintptr_t)address {
     if (!texture || !address) return;
+#if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+    if(g3GaiaBenchDepth && g3TextureRoot(texture)==g3TextureRoot(g3GaiaBenchDepth))
+        g3GaiaBenchStencilChanged=YES;
+#endif
 #if G3_SHADOW_METADATA_SCOUT
     if(g3ScoutNomination && !g3ScoutOwnedStore &&
        (address==g3ScoutNomination || (g3ScoutRoot && g3TextureRoot(texture)==g3ScoutRoot)))
@@ -63,6 +67,24 @@
     G3TextureContent *content=g3TextureContent(texture);
     if (content) ++content->epoch;
     [_replay storedTextureTarget:address owner:content];
+#if G3_SHADOW_METADATA_SCOUT
+    if(g3ScoutNominationFrame && g3ScoutNominationFrame==g3ShadowScoutOutput() &&
+       g3ScoutRoot && g3TextureRoot(texture)==g3ScoutRoot) {
+        G3TextureTargetStamp stamp={0};
+        g3ScoutProducerEffect=0;
+        if(address==g3ScoutNomination && texture.pixelFormat==MTLPixelFormatBGRA8Unorm &&
+           texture.sampleCount==2 && [_replay shadowObservedStamp:&stamp address:address] &&
+           [_replay validTextureTarget:address owner:content]) {
+            g3ScoutProducerEffect=g3ScoutEffectNext();
+            g3ScoutProducerStamp=g3ScoutStamp(stamp);
+            if(g3ScoutProducerEffect)
+                fprintf(stderr,"feet-effect id=%u kind=producer frame=%u order=%u generation=%llu "
+                        "last_submit=%llu completeness=unknown\n",
+                        g3ScoutProducerEffect,g3ShadowScoutOutput(),g3ScoutOrder,
+                        (unsigned long long)stamp.map,(unsigned long long)stamp.lastWrite);
+        }
+    }
+#endif
 }
 - (BOOL)validColorSource:(id<MTLTexture>)source address:(uintptr_t)address {
     if (!source) return NO;

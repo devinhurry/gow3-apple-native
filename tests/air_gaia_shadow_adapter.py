@@ -44,7 +44,7 @@ def patched(s):
     if (!shadowGaiaSampling && airCaptureFit43(image,rendered)) return;''',1)
 
 
-def build(donor,out,automatic=False):
+def build(donor,out,automatic=False,bench=False):
     seal=json.loads((donor/"link.json").read_text())
     assert seal["host"]==UNSIGNED==sha(donor/"capture43") and seal["no_audio_device"]
     assert seal["checkpoint_reader"] and seal["gaia_headless"] and not seal["game_run"]
@@ -79,14 +79,21 @@ def build(donor,out,automatic=False):
     if automatic:
         screen_src=out/"packaging/ios/Screen.m"
         screen_src.parent.mkdir(parents=True)
-        shutil.copy2(donor/"packaging/ios/Screen.m",screen_src)
+        screen=(donor/"packaging/ios/Screen.m").read_text()
+        if bench:
+            token='#include "ShadowMetadataScout.inc"'
+            assert screen.count(token)==1
+            screen=screen.replace(token,token+'\n#include "GaiaShadowBenchRead.inc"',1)
+        screen_src.write_text(screen)
         geom=Path(__file__).resolve().parent.parent/"packaging/ios/Geometry.inc"
-        stock_geom=subprocess.check_output(["git","show","74274fd:packaging/ios/Geometry.inc"],cwd=geom.parents[2])
+        revision=subprocess.check_output(["git","rev-parse","HEAD"],cwd=geom.parents[2],text=True).strip() if bench else "74274fd"
+        stock_geom=subprocess.check_output(["git","show",revision+":packaging/ios/Geometry.inc"],cwd=geom.parents[2])
         if geom.read_bytes()!=stock_geom:
             raise ValueError("Unexpected stock renderer geometry source")
-        (screen_src.parent/"Geometry.inc").write_text(geometry(stock_geom.decode()))
+        (screen_src.parent/"Geometry.inc").write_text(geometry(stock_geom.decode(),independent=bench))
         screen_cmd=cmds[0]
         screen_cmd[1:1]=["-DG3_AIR_GAIA_SHADOW_AUTOSAMPLE=1"]
+        if bench: screen_cmd.insert(1,"-DG3_AIR_GAIA_SHADOW_SAMPLE_BENCH=1")
         screen_cmd[screen_cmd.index("-c")+1]=str(screen_src)
         screen_obj=out/"Screen.m.o"
         screen_cmd[-1]=str(screen_obj)
@@ -101,6 +108,13 @@ def build(donor,out,automatic=False):
     seal["host_parent"]=UNSIGNED
     seal["host"]=sha(binary)
     seal["objects"][new_obj.name]=sha(new_obj)
+    if bench:
+        source=Path(__file__).resolve().parent.parent/"packaging/ios/GaiaShadowSample.metal"
+        ir=out/"GaiaShadowSample.air"
+        library=out/"GaiaShadowSample.metallib"
+        subprocess.run(["/usr/bin/xcrun","-sdk","macosx","metal","-c",source,"-o",ir],env=env,check=True)
+        subprocess.run(["/usr/bin/xcrun","-sdk","macosx","metallib",ir,"-o",library],env=env,check=True)
+        seal["bench_library_sha256"]=sha(library)
     (out/"link.json").write_text(json.dumps(seal,indent=2)+"\n")
     signed=out/"capture43-signed"
     shutil.copy2(binary,signed)
@@ -111,4 +125,5 @@ def build(donor,out,automatic=False):
 
 
 if __name__=="__main__":
-    build(Path(sys.argv[1]),Path(sys.argv[2]),len(sys.argv)==4 and sys.argv[3]=="--automatic")
+    mode=sys.argv[3] if len(sys.argv)==4 else ""
+    build(Path(sys.argv[1]),Path(sys.argv[2]),mode in ("--automatic","--bench"),mode=="--bench")

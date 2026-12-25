@@ -49,7 +49,7 @@ void g3GaiaShadowBound(unsigned frame) {
 '''+before)
 
 
-def geometry(s):
+def geometry(s, independent=False):
     site="""    batch.draws++;
 #if G3_SHADOW_METADATA_SCOUT
     if(g3ScoutActive()) {"""
@@ -76,6 +76,17 @@ def geometry(s):
 #endif
     if(g3ScoutActive()) {"""
     s=replace_once(s,site,new)
+    if independent:
+        slot='                fprintf(stderr,"feet-slot-chain'
+        return replace_once(s,slot,'''#if G3_AIR_GAIA_SHADOW_AUTOSAMPLE
+                if(n==0 && qualified==G3SlotOrderedCandidate
+#if G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+                   && (!g3GaiaBenchEnabled() || g3GaiaBenchProduced)
+#endif
+                   )
+                    g3GaiaShadowBound(frame);
+#endif
+'''+slot)
     link="            g3ScoutLineage.consumer=g3ScoutStamp(stamp);"
     return replace_once(s,link,link+'''
 #if G3_AIR_GAIA_SHADOW_AUTOSAMPLE

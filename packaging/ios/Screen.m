@@ -1096,6 +1096,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
 }
 
 #include "ShadowMetadataScout.inc"
+#include "GaiaShadowBenchRead.inc"
 #include "TextureOwnership.inc"
 
 // At most one pending full depth/stencil clear. Keep only owned state,
