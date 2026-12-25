@@ -522,10 +522,22 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     return exitCode;
 }
 
+static void airGaiaTiming(const char *stage) {
+#if G3_AIR_CHECKPOINT_READ && TARGET_OS_OSX
+    const char *manual=getenv("G3_AIR_GAIA_VISIBLE");
+    if(manual && !strcmp(manual,"explicit-isolated-owner-menu"))
+        fprintf(stderr,"AIR_GAIA_TIMING stage=%s ns=%llu\n",stage,
+                (unsigned long long)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
+#else
+    (void)stage;
+#endif
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc!=6) return 2;
         setvbuf(stdout,NULL,_IOLBF,0);
+        airGaiaTiming("main_entry");
         // Preserve the established Mini harness QoS as an explicit host setting.
         setenv("PS4_GNM_CP_QOS",G3_NATIVE_PLAY_CP_QOS,0);
         benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
@@ -536,9 +548,11 @@ int main(int argc, const char **argv) {
         NSDictionary *pins=[NSDictionary dictionaryWithContentsOfFile:@(argv[3])];
         NSString *problem=nil;
         NSURL *sharedGame=[NSURL fileURLWithPath:@(argv[3])].URLByDeletingLastPathComponent;
+        airGaiaTiming("mount_begin");
         NSDictionary *assets=G3ReadVolumesWithBundle([NSURL fileURLWithPath:@(argv[1])],
             [NSURL fileURLWithPath:@(argv[2])],pins,sharedGame,&problem);
         if (!assets || ![pins[@"play"] boolValue]) { NSLog(@"Mount failed %@",problem); return 3; }
+        airGaiaTiming("mount_verified");
         G3Screen *screen=[G3Screen new];
 #if G3_PAIRED_INTERNAL
         const char *requested=getenv("G3_TEST_INTERNAL_HEIGHT");
@@ -569,6 +583,7 @@ int main(int argc, const char **argv) {
             return 4;
         }
         NSError *error=nil;
+        airGaiaTiming("screen_prepare_begin");
         if (![screen prepare:assets error:&error]) { NSLog(@"Metal 4: %@",error); return 4; }
 #if G3_AIR_CAPTURE_FIT43
         const char *preflight=getenv("G3_AIR_CAPTURE_FIT43_PREFLIGHT");
@@ -590,9 +605,11 @@ int main(int argc, const char **argv) {
             _Exit(pixels?0:6);
         }
 #endif
+        airGaiaTiming("screen_ready");
         NSLog(@"Mac Metal 4 ready on %@, split threshold %s",screen.device.name,
               getenv("DM_NVN_PASS_SPLIT") ?: "upstream");
         if (interactive) {
+            airGaiaTiming("window_dispatch");
             int result=runWindow(screen,pins,argv);
             if (getenv("G3_LIVE_PSO_TRACE")) [screen waitForTestPipelineArchive];
             fflush(NULL);

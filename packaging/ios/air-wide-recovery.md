@@ -483,3 +483,32 @@ only 35,077 of 589,824 interior pixels had nonzero RGB, below the unchanged
 eight real rendered samples at least 30 outputs apart, deferring only an
 otherwise verified dim frame. Other failures stop; success writes at most
 one PNG. The original wall cap still applies. No 21:9 scene was captured.
+
+### Air Gaia timing-only follow-up (no launch)
+
+The first signed test's log was created at roughly 12:57:00 local, Metal
+ready was 12:57:20.300, and first PS use was 12:57:42.223. It loaded the
+exact Gaia payload and reported the Pos050 341,946,576-byte WAD size
+before the first cluster of world shaders (12:59:21.538 onward) and
+the genuine in-game F8 refusal at guest flip 4836. The dim-defer variant
+was independently sampled with process start 13:07:29.007 and reached
+Metal ready 13:09:21.360 (+112.353 s) and the same first PS
+13:10:20.669 (+59.309 s from ready). Both runs used fresh isolated
+caches, archive/manifest off, original Pair and stock guest assets.
+The newer run selected the same read-only autosave and completed 278,528
+payload bytes, but only reached host output 3866, still at the Omega
+loading view. No Pos050 size witness, F8 or PNG was observed before timeout.
+No historical early sampling separates each component of the large
+pre-ready gap; no cause is inferred from the AMFI warning or storage alone.
+
+The instrumented runner keeps the same 240-second child cap, independent
+asset checks, and exact existing window activation path. It changes no
+gameplay or input. It records runner monotonic preflight and wait,
+host monotonic-raw main/mount/Screen/ready/window boundaries, and
+observer-only first matching stock load, exact checkpoint read, Pos050
+size witness and fit-PNG marks. Observer latency is not guest timing;
+the WAD size line is not a guarantee of complete I/O, and the fit-PNG
+mark never substitutes for manual visual acceptance of a real scene.
+Previous preflight already ran offscreen; the same engine only enters
+its ordinary AppKit window path after renderer readiness. No separate
+hidden game/window handoff or automatic key loop was added.

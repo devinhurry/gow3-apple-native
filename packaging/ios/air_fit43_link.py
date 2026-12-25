@@ -48,6 +48,21 @@ def link(donor, source, deps, graphics, out, checkpoint_reader=False):
             if old.count(stop)!=1:raise ValueError("donor does not expose expected startup boundary")
             old=old.replace(stop,proof+stop,1)
             if checkpoint_reader:
+                timing_begin="static void airGaiaTiming("
+                main_begin="int main("
+                helper=timing_begin+own.split(timing_begin,1)[1].split(main_begin,1)[0]
+                if old.count(main_begin)!=1:raise ValueError("unknown isolated main")
+                old=old.replace(main_begin,helper+main_begin,1)
+                for token,stage,after in (
+                    ("        setvbuf(stdout,NULL,_IOLBF,0);","main_entry",True),
+                    ("        NSDictionary *assets=G3ReadVolumesWithBundle","mount_begin",False),
+                    ("        G3Screen *screen=[G3Screen new];","mount_verified",False),
+                    ("        if (![screen prepare:assets error:&error])","screen_prepare_begin",False),
+                    ('        NSLog(@"Mac Metal 4 ready',"screen_ready",False),
+                    ("            int result=runWindow(screen,pins,argv);","window_dispatch",False)):
+                    if old.count(token)!=1:raise ValueError("unknown isolated timing boundary: "+stage)
+                    stamp=token[:len(token)-len(token.lstrip())]+f'airGaiaTiming("{stage}");'
+                    old=old.replace(token,token+"\n"+stamp if after else stamp+"\n"+token,1)
                 for first,last in (
                     ("static BOOL interactive;","static _Atomic bool windowClosed;"),
                     ("    if ([self.fpsHUD consumeKeyDown:event]) return;","    if ((event.modifierFlags"),
