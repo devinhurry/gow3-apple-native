@@ -1091,6 +1091,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     return YES;
 }
 
+#include "ShadowMetadataScout.inc"
 #include "TextureOwnership.inc"
 
 // At most one pending full depth/stencil clear. Keep only owned state,
@@ -1558,7 +1559,6 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
     }
 }
 #endif
-#include "ShadowMetadataScout.inc"
 #include "Geometry.inc"
 #ifdef GOW3_IOS_PLAY
 #include "Compute.inc"

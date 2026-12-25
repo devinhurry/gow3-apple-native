@@ -16,7 +16,19 @@ static unsigned g3ScoutSlot,g3ScoutBindings;
 static unsigned g3ScoutNominationFrame,g3ScoutDynamicBindings,g3ScoutDynamicSlot;
 static uintptr_t g3ScoutNomination;
 static G3ShadowLineage g3ScoutLineage;
-static BOOL g3ScoutDynamicPrinted;
+static BOOL g3ScoutDynamicPrinted,g3ScoutOwnedStore;
+static unsigned g3ScoutWriterEvents;
+static void g3ScoutWriter(const char *kind) {
+    g3ScoutLineage.foreign=true;
+    if(g3ScoutWriterEvents<24) {
+        ++g3ScoutWriterEvents;
+        fprintf(stderr,"feet-lineage-writer frame=%u order=%u kind=%s prior_application=%u lineage=rejected\n",
+                g3ShadowScoutOutput(),g3ScoutOrder,kind,(unsigned)g3ScoutDynamicPrinted);
+    } else if(g3ScoutWriterEvents==24) {
+        ++g3ScoutWriterEvents;
+        fprintf(stderr,"feet-lineage-writer truncated=1 lineage=unknown\n");
+    }
+}
 static __weak G3Pass *g3ScoutNominatedPass;
 static __weak id<MTLTexture> g3ScoutRoot,g3ScoutResolved,g3ScoutDynamicView;
 static G3ShadowStamp g3ScoutStamp(G3TextureTargetStamp s) {

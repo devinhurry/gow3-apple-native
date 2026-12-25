@@ -174,6 +174,10 @@ typedef struct {
         uint32_t runs[]={0,(uint32_t)outputBytes};
         [_replay wroteRuns:runs count:1 base:outputAddress generation:generation];
         [self invalidateColorResolveAt:outputAddress];
+#if G3_SHADOW_METADATA_SCOUT
+        if(g3ScoutNomination && outputAddress==g3ScoutNomination)
+            g3ScoutWriter("compute-storage-replaced");
+#endif
         G3_SURFACE_PUT(outputAddress,output);
         if (!_computeSyncedVolumes) _computeSyncedVolumes=[NSMutableDictionary dictionary];
         _computeSyncedVolumes[@(outputAddress)]=output;

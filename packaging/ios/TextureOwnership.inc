@@ -17,6 +17,10 @@
     if (content)
         objc_setAssociatedObject(texture,&g3TextureContentTag,content,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (![_replay registerTextureTarget:address bytes:extent owner:content]) return NO;
+#if G3_SHADOW_METADATA_SCOUT
+    if(g3ScoutNomination && address==g3ScoutNomination)
+        g3ScoutWriter("registration-replaced");
+#endif
     G3_SURFACE_PUT(address,texture);
     [self invalidateColorResolveAt:address];
     return YES;
@@ -26,6 +30,11 @@
 // A video slot has its own lifetime and does not own a guest surface entry.
 - (void)noteColorWrite:(id<MTLTexture>)texture address:(uintptr_t)address {
     if (!texture || !address) return;
+#if G3_SHADOW_METADATA_SCOUT
+    if(g3ScoutNomination && !g3ScoutOwnedStore &&
+       (address==g3ScoutNomination || (g3ScoutRoot && g3TextureRoot(texture)==g3ScoutRoot)))
+        g3ScoutWriter("color-or-depth-store");
+#endif
     [self invalidateColorResolveAt:address];
     G3TextureContent *content=g3TextureContent(texture);
     if (content) ++content->epoch;

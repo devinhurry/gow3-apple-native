@@ -518,14 +518,21 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
         g3TextureProbeEnd(batch.encoder,reason,batch.draws,batch->discardDepth);
     g3ProfileEnd(batch.encoder,batch.draws,'R');
     [batch.encoder endEncoding];
+#if G3_SHADOW_METADATA_SCOUT
+    g3ScoutOwnedStore=batch==g3ScoutNominatedPass && batch->colorAddress==g3ScoutNomination &&
+                      g3ScoutRoot && g3TextureRoot(batch.base)==g3ScoutRoot;
+#endif
     [self noteColorWrite:batch.base address:batch->colorAddress];
+#if G3_SHADOW_METADATA_SCOUT
+    g3ScoutOwnedStore=NO;
+#endif
     [self noteColorWrite:batch.secondary address:batch->secondAddress];
     if (!batch->discardDepth && !batch->stencilOnly)
         [self noteColorWrite:batch.depth address:batch->depthAddress];
 
 #if G3_SHADOW_METADATA_SCOUT
     if(g3ScoutNomination && (batch->colorAddress==g3ScoutNomination || batch->secondAddress==g3ScoutNomination)) {
-        if(batch!=g3ScoutNominatedPass || g3TextureRoot(batch.base)!=g3ScoutRoot) g3ScoutLineage.foreign=true;
+        if(batch!=g3ScoutNominatedPass || g3TextureRoot(batch.base)!=g3ScoutRoot) g3ScoutWriter("foreign-indexed-pass");
         else {
             G3TextureTargetStamp stamp={0};
             if([_replay shadowObservedStamp:&stamp address:g3ScoutNomination]) {
