@@ -69,6 +69,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
 // Read only: never consumes pending EOP publications.
 - (BOOL)peekTextureTarget:(G3TextureTargetStamp *)stamp address:(uintptr_t)address;
+#endif
+#if G3_AIR_NATIVE_HORPLUS_SPOTS || G3_AIR_GLYPH_ROI
 - (void)onHorReadback:(void (^)(void))readback;
 #endif
 - (void)advanceFrame;

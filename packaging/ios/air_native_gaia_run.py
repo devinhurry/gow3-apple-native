@@ -24,6 +24,7 @@ DUAL_AUDIT_HOST="b99196950083be712ae141845ed80788553627aa514adbd4ad87b35e9e8c737
 DUAL_PADDED_HOST="d6487b7d30287476349151607330820526648c615611b69f5258731c79e62be4"
 MENU_TRACE_HOSTS={(1680,720):"c85dca8547b3cdbcbcd0a98f1c3c66277f3b470b5a8984bd05d0831204a2c675",
                   (1280,720):"b3012168523bafaf60e2a0417c910db40d2d4398f240dc200dca7ddab79eb53c"}
+GLYPH_ROI_HOSTS={(1280,720):"5bc9db780141ce927f9bbed9aac8f593735ccbda3b4cb0f7895ac48d6a7346a7"}  # Exact signed witnesses only.
 HOR_UPSTREAM_HOST="b26f28a9ae47edc0401c51b021213d07c9256a3a06dcefafbb61bbe5be2c6a17"
 HOR_SPOT_HOST="86dc1adb1756137d8fb529f94e0fd9e1cc5f642ddcf25a75836ac9a16c7e2d13"
 VERTPLUS_COMPOSITE_HOST="1ea90fe61880e200dc6db12e0db7222b9cbbf78cf7ecb0d01367e7ef9d8304e3"
@@ -89,6 +90,12 @@ def run(a):
     pin=VERTPLUS_COMPOSITE_HOST if a.vertplus_composite and (w,h)==(1280,960) else WORLD_TRACE_HOSTS.get((w,h)) if a.trace_world else MENU_TRACE_HOSTS.get((w,h)) if a.trace_menu else DUAL_PADDED_HOST if a.padded_dual else DUAL_AUDIT_HOST if a.audit_dual else HOSTS.get((w,h))
     if (a.audit_dual or a.padded_dual) and (w,h)!=(1680,720):
         raise ValueError("separately sealed dual audit only exists for 1680")
+    if a.glyph_roi:
+        if not a.trace_menu or a.hor_spots or (w,h) not in {(1280,720),(1680,720)}:
+            raise ValueError("glyph ROI requires its own exact stock/Hor+ title host")
+        pin=GLYPH_ROI_HOSTS.get((w,h))
+    if a.glyph_roi!=bool(seal.get("glyph_roi")):
+        raise ValueError("selected witness does not match glyph ROI seal")
     if a.hor_spots:
         if not a.trace_menu or (w,h)!=(1680,720):raise ValueError("select Hor+ trace menu for paired spot probe")
         pin=HOR_UPSTREAM_HOST if a.hor_upstream else HOR_SPOT_HOST
@@ -165,9 +172,12 @@ def run(a):
     joined=join_hor_lineage(log.splitlines()) if a.hor_upstream else None
     if a.hor_upstream:
         trace_ok=bool(trace_ok and {phase for _,phase in upstream}=={"0","1"} and joined["writers"])
+    glyph_records=len(re.findall(r"^AIR_NATIVE_GLYPH_ROI anchor=\d+ width=\d+ tag=\d+ changed=",log,re.M))
+    if a.glyph_roi:
+        trace_ok=bool(trace_ok and glyph_records)
     world_ok=bool(a.trace_world and loaded and trace_ok and world_colors and world_full and world_ordered)
     (out/"receipt.json").write_text(json.dumps(dict(exit=code,seconds=elapsed,ready_seconds=ready,split_ready_budget=split,
-        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=world_ok,world_color_draws=world_colors if a.trace_world else None,world_fullscreen_draws=world_full if a.trace_world else None,world_ordered_scanout=world_ordered if a.trace_world else None,trace_records=len(draws),hor_strip_spot_records=ordered_hor_spots if a.hor_spots else None,hor_upstream_records=len(upstream) if a.hor_upstream else None,hor_joined_writers=len(joined["writers"]) if joined else None,vertplus_composite_done=composite_done,candidate=png.name if candidate else None,
+        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=world_ok,world_color_draws=world_colors if a.trace_world else None,world_fullscreen_draws=world_full if a.trace_world else None,world_ordered_scanout=world_ordered if a.trace_world else None,trace_records=len(draws),hor_strip_spot_records=ordered_hor_spots if a.hor_spots else None,hor_upstream_records=len(upstream) if a.hor_upstream else None,hor_joined_writers=len(joined["writers"]) if joined else None,glyph_roi_records=glyph_records if a.glyph_roi else None,vertplus_composite_done=composite_done,candidate=png.name if candidate else None,
         screenshot_qualified=False,requires_visual_comparison=bool(candidate),window=False))+"\n")
     return 0 if candidate or (trace_ok and a.trace_menu) or world_ok else 5
 
@@ -184,5 +194,6 @@ if __name__=="__main__":
     p.add_argument("--vertplus-composite",action="store_true")
     p.add_argument("--hor-spots",action="store_true")
     p.add_argument("--hor-upstream",action="store_true")
+    p.add_argument("--glyph-roi",action="store_true")
     for n in ("link","native","bundle","rom","graphics","out"):p.add_argument("--"+n,type=Path,required=True)
     raise SystemExit(run(p.parse_args()))

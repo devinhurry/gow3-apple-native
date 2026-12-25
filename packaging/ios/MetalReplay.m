@@ -915,11 +915,13 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     return [self snapshotTextureTarget:stamp address:address];
 }
 
-#if G3_AIR_NATIVE_HORPLUS_SPOTS
+#if G3_AIR_NATIVE_HORPLUS_SPOTS || G3_AIR_GLYPH_ROI
 // These actions do not publish guest state or change query coalescing.
 - (void)onHorReadback:(void (^)(void))readback {
     [_active.post addObject:[^BOOL{ readback(); return YES; } copy]];
 }
+#endif
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
 - (BOOL)peekTextureTarget:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
     G3PostedWrites *q=_postedWrites;
     const uint64_t tail=atomic_load_explicit(&q->tail,memory_order_acquire);

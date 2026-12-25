@@ -121,3 +121,23 @@ only, not first-packet GPU correctness or later scene/render paths.
   but no verified individual glyph ROI/quad or intended viewport mapping
   has been compared. Do not patch the batch's first program, assume the
   overlay ought to be full-width, or send menu input on this basis.
+
+### Air native LOAD glyph experiment
+
+* Ordinary 16:9 host `5bc9db78…` strict-signed same-byte executable,
+  106.972 s from process launch (Ready 2.165 s). The rendered title really
+  displays LOAD at approximately x149–209/y252–267 at 1280×720. All three
+  atlas-signature candidates were encoded from seq207, far before the 768
+  log cap; no candidate produced a completed ROI in this run (rc5).
+  Existing fields cannot diagnose the rejection: guest format, viewport,
+  slot, mask, PSO, and an atlas binding do not prove depth/query/feedback,
+  primitive and instancing, physical native sample count, or copy completion.
+* The opt-in probe observes only real pixels immediately before and after a
+  candidate with native BGRA, single sample, color-only Load/Store, with no
+  feedback/visibility/secondary/depth state. It emits only ROI metrics and a
+  sparse red mark mask, not image data. Next offline variant adds a bounded
+  exhaustive admission/copy receipt and actual vertex attribute selectors
+  without relaxing any predicate. When depth/query is present, keep the
+  normal pass and pursue actual attribute/constant/texture provenance.
+* Hor+ matching host linked, not run during the shadow handoff. No title
+  action beyond witnessed skip, no actual LOAD select/world PNG, no push.

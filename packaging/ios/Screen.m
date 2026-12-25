@@ -126,12 +126,18 @@ static void requestDraw(MTKView *view) {
     BOOL skipSplit;
     BOOL cleared, discardDepth, stencilOnly;
     G3Range auxiliary[2], clipTransform;
+#if G3_AIR_GLYPH_ROI
+    unsigned airGlyphTag;
+#endif
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
     unsigned airUpSerial,airUpLoad;
     uint64_t airUpFirstVS,airUpFirstPS;
 #endif
 }
 @property(nonatomic,strong) id<MTLBuffer> visibility;
+#if G3_AIR_GLYPH_ROI
+@property(nonatomic,strong) id<MTLBuffer> airGlyphSnapshot;
+#endif
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
 @property(nonatomic,strong) id<MTLBuffer> airUpSamples;
 #endif
@@ -1608,13 +1614,17 @@ static bool airTraceTake(unsigned role) {
 #endif
 #if G3_AIR_NATIVE_UI_BINDINGS
 static _Thread_local unsigned airUiBindingKind,airUiBindingFrame,airUiBindingCount[3];
+static unsigned g3AirUiGlyphPair(const G3Draw *d) {
+    if (d->index_count!=6) return 0;
+    if(d->vs==0xeb5091714ee8cbbfULL && d->ps==0xeb50917148e7d775ULL) return 1;
+    if(d->vs==0xb82b5d27290e5587ULL && d->ps==0xb82b5d27788ca516ULL) return 2;
+    if(d->vs==0x37a92f12f47d0810ULL && d->ps==0x37a92f12625e805dULL) return 3;
+    return 0;
+}
 static unsigned g3AirUiBindingBegin(const G3Draw *d) {
     const unsigned anchor=atomic_load(&airUiTraceFrame);
     if (!anchor || !atomic_load(&airUiTraceBudget) || d->index_count!=6) return 0;
-    unsigned candidate=0;
-    if (d->vs==0xeb5091714ee8cbbfULL && d->ps==0xeb50917148e7d775ULL) candidate=1;
-    if (d->vs==0xb82b5d27290e5587ULL && d->ps==0xb82b5d27788ca516ULL) candidate=2;
-    if (d->vs==0x37a92f12f47d0810ULL && d->ps==0x37a92f12625e805dULL) candidate=3;
+    const unsigned candidate=g3AirUiGlyphPair(d);
     if (!candidate) return 0;
     if (anchor!=airUiBindingFrame) {
         airUiBindingFrame=anchor;
@@ -1786,6 +1796,63 @@ static void airHorSpotReport(id<MTLBuffer> samples,unsigned slot) {
         }
         fputc('\n',stderr);
     }
+}
+#endif
+#if G3_AIR_GLYPH_ROI
+// Baseline actual LOAD occupies x149..209/y252..267. Profile-neutral
+// superset includes both staying at x149 and recentering by the extra 200.
+enum { AirGlyphX=128,AirGlyphY=242,AirGlyphW=352,AirGlyphH=40,
+       AirGlyphPitch=1536,AirGlyphBytes=AirGlyphPitch*AirGlyphH };
+static unsigned airGlyphProbeTake(const G3Draw *d,id<MTLTexture> t) {
+    static unsigned frame,count[3];
+    const unsigned anchor=atomic_load(&airUiTraceFrame);
+    if(!anchor || !atomic_load(&airUiTraceBudget) || (t.width!=1280 && t.width!=1680) ||
+       t.height!=720 || t.sampleCount!=1 || t.pixelFormat!=MTLPixelFormatBGRA8Unorm) return 0;
+    const unsigned pair=g3AirUiGlyphPair(d);
+    if(!pair) return 0;
+    if(frame!=anchor){frame=anchor;memset(count,0,sizeof(count));}
+    const unsigned n=++count[pair-1];
+    // Keep a bounded set of *individual* stock draws, not a generic trace.
+    return n<=(pair==1 ? 20 : 8) ? pair*100+n : 0;
+}
+static bool airGlyphCopy(G3MetalReplay *r,id<MTLTexture> t,id<MTLBuffer> b,unsigned phase) {
+    id<MTL4ComputeCommandEncoder> enc=[r.commands computeCommandEncoder];
+    if(!enc) return false;
+    orderedCompute(enc);
+    [enc copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(AirGlyphX,AirGlyphY,0)
+        sourceSize:MTLSizeMake(AirGlyphW,AirGlyphH,1) toBuffer:b destinationOffset:phase*AirGlyphBytes
+        destinationBytesPerRow:AirGlyphPitch destinationBytesPerImage:AirGlyphBytes];
+    [enc endEncoding];
+    return true;
+}
+static void airGlyphFinish(G3MetalReplay *r,id<MTLTexture> target,id<MTLBuffer> buffer,unsigned tag) {
+    const BOOL queued=airGlyphCopy(r,target,buffer,1);
+    fprintf(stderr,"AIR_NATIVE_GLYPH_COPY tag=%u stage=after result=%u\n",tag,queued);
+    if(!queued) return;
+    const unsigned anchor=atomic_load(&airUiTraceFrame),width=(unsigned)target.width;
+    [r onHorReadback:^{
+        const uint8_t *p=buffer.contents,*q=p+AirGlyphBytes;
+        unsigned minx=AirGlyphW,miny=AirGlyphH,maxx=0,maxy=0,n=0,red=0;
+        uint8_t rowRed[AirGlyphH][AirGlyphW]={0};
+        for(unsigned y=0;y<AirGlyphH;++y) for(unsigned x=0;x<AirGlyphW;++x) {
+            const size_t j=y*AirGlyphPitch+x*4;
+            int delta=0;for(unsigned c=0;c<3;++c) delta+=abs(q[j+c]-p[j+c]);
+            if(delta<30) continue;
+            minx=MIN(minx,x);maxx=MAX(maxx,x);miny=MIN(miny,y);maxy=MAX(maxy,y);++n;
+            if(q[j+2]>=96 && q[j+2]>2*q[j+1] && q[j+2]>2*q[j] && q[j+2]>=p[j+2]+24)
+                rowRed[y][x]=1,++red;
+        }
+        fprintf(stderr,"AIR_NATIVE_GLYPH_ROI anchor=%u width=%u tag=%u changed=%u red=%u box=%u,%u,%u,%u\n",
+            anchor,width,tag,n,red,n?AirGlyphX+minx:0,n?AirGlyphY+miny:0,n?AirGlyphX+maxx:0,n?AirGlyphY+maxy:0);
+        // Sparse red-ink mask only; not a screenshot or raw texel stream.
+        if(red && maxx-minx<128) for(unsigned y=miny;y<=maxy;++y) {
+            char bits[129];
+            for(unsigned x=minx;x<=maxx;++x) bits[x-minx]=rowRed[y][x] ? '#' : '.';
+            bits[maxx-minx+1]='\0';
+            if(strchr(bits,'#')) fprintf(stderr,"AIR_NATIVE_GLYPH_MASK anchor=%u tag=%u x=%u y=%u %s\n",
+                anchor,tag,AirGlyphX+minx,AirGlyphY+y,bits);
+        }
+    }];
 }
 #endif
 static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,

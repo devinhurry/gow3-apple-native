@@ -22,7 +22,17 @@ def replace_compile(cmd, source, out, flags):
     assert cmd[-2]=="-o" and cmd[-4]=="-c"
     return [cmd[0],*flags,*cmd[1:-3],str(source),"-o",str(out)]
 
-def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_roles=False,vertplus_composite=False,hor_spots=False):
+def compile_replay_probe(gaia_seal,commands,out,scoped,run,flags):
+    donor=next(Path(x) for x in commands[-1] if Path(x).name=="MetalReplay.m.o")
+    meta=json.loads(donor.with_name("MetalReplay.m.inputs.json").read_text())
+    if sha(donor)!=gaia_seal["objects"][donor.name] or meta["object"]!=gaia_seal["objects"][donor.name]:
+        raise ValueError("MetalReplay compile metadata does not describe the sealed provider")
+    native_flags=meta["inputs"]["flags"]
+    native_flags=["-I"+str(REPO/"packaging/ios") if f.startswith("-I") and f.endswith("/packaging/ios") else f for f in native_flags]
+    scoped[donor.name]=out/donor.name
+    run([*native_flags,*flags,"-c",str(REPO/"packaging/ios/MetalReplay.m"),"-o",str(scoped[donor.name])])
+
+def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_roles=False,vertplus_composite=False,hor_spots=False,glyph_roi=False):
     g=json.loads((gaia/"link.json").read_text())
     n=json.loads((native/"link.json").read_text())
     w,h=n["profile"],n.get("height",720)
@@ -54,6 +64,10 @@ def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_ro
         if (w,h)!=(1680,720) or not ui_trace or not ui_bindings:
             raise ValueError("spots need exact Hor+ requested menu geometry and bindings")
         proof.append("-DG3_AIR_NATIVE_HORPLUS_SPOTS=1")
+    if glyph_roi:
+        if (w,h)!=(1680,720) or not ui_trace or not ui_bindings or hor_spots:
+            raise ValueError("glyph proof must be its own native menu trace")
+        proof.append("-DG3_AIR_GLYPH_ROI=1")
     flow="-DG3_AIR_NATIVE_STOCK_FLOW=1"
     dims=[f"-DG3_AIR_WIDE_WIDTH={w}",f"-DG3_AIR_WIDE_HEIGHT={h}"]
     scoped={}
@@ -71,15 +85,8 @@ def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_ro
         old=next(c for c in recipe[:-1] if Path(c[-1]).name==name)
         scoped[name]=out/name
         run(replace_compile(old,REPO/src,scoped[name],[*flags,*proof]))
-    if hor_spots:
-        donor=next(Path(x) for x in gg[-1] if Path(x).name=="MetalReplay.m.o")
-        meta=json.loads(donor.with_name("MetalReplay.m.inputs.json").read_text())
-        if sha(donor)!=g["objects"][donor.name] or meta["object"]!=g["objects"][donor.name]:
-            raise ValueError("MetalReplay compile metadata does not describe the sealed provider")
-        flags=meta["inputs"]["flags"]
-        flags=["-I"+str(REPO/"packaging/ios") if f.startswith("-I") and f.endswith("/packaging/ios") else f for f in flags]
-        scoped[donor.name]=out/donor.name
-        run([*flags,*proof,"-c",str(REPO/"packaging/ios/MetalReplay.m"),"-o",str(scoped[donor.name])])
+    if hor_spots or glyph_roi:
+        compile_replay_probe(g,gg,out,scoped,run,proof)
     cmd=[]
     seen=set()
     for arg in gg[-1]:
@@ -104,11 +111,11 @@ def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_ro
     run(cmd)
     receipt=dict(host=sha(output),gaia=GAIA,graphics=GRAPHICS,native=REGS[(w,h)],width=w,height=h,
                  boot=n["boot"],patch=n["patch"],aot=n["aot"],scoped={k:sha(v) for k,v in scoped.items()},
-                 game_run=False,no_audio_device=True,stock_full_provider=True,native_dual_padded=padded,ui_trace=ui_trace,ui_bindings=ui_bindings,world_roles=world_roles,vertplus_composite=vertplus_composite,hor_spots=hor_spots)
+                 game_run=False,no_audio_device=True,stock_full_provider=True,native_dual_padded=padded,ui_trace=ui_trace,ui_bindings=ui_bindings,world_roles=world_roles,vertplus_composite=vertplus_composite,hor_spots=hor_spots,glyph_roi=glyph_roi)
     (out/"link.json").write_text(json.dumps(receipt,indent=2)+"\n")
     print(receipt["host"])
 
-def build_stock_ui(gaia,out,ui_bindings=False):
+def build_stock_ui(gaia,out,ui_bindings=False,glyph_roi=False):
     """Same real stock 16:9 Gaia comparison, changing only trace call sites."""
     g=json.loads((gaia/"link.json").read_text())
     if (g["host"]!=GAIA or sha(gaia/"capture43")!=GAIA or g["graphics"]!=GRAPHICS or
@@ -125,7 +132,10 @@ def build_stock_ui(gaia,out,ui_bindings=False):
     for name,source in (("Screen.m.o","packaging/ios/Screen.m"),("ios_play.m.o","tests/ios_play.m")):
         recipe=next(c for c in gg[:-1] if Path(c[-1]).name==name)
         scoped[name]=out/name
-        run(replace_compile(recipe,REPO/source,scoped[name],["-DG3_AIR_NATIVE_UI_TRACE=1",*(["-DG3_AIR_NATIVE_UI_BINDINGS=1"] if ui_bindings else [])]))
+        run(replace_compile(recipe,REPO/source,scoped[name],["-DG3_AIR_NATIVE_UI_TRACE=1",*(["-DG3_AIR_NATIVE_UI_BINDINGS=1"] if ui_bindings else []),
+            *(["-DG3_AIR_GLYPH_ROI=1"] if glyph_roi else [])]))
+    if glyph_roi:
+        compile_replay_probe(g,gg,out,scoped,run,["-DG3_AIR_GLYPH_ROI=1"])
     binary=out/"stock-gaia-ui-trace"
     aot={}
     cmd=[]
@@ -148,7 +158,7 @@ def build_stock_ui(gaia,out,ui_bindings=False):
         raise ValueError("Stock control provenance or path guard")
     run(cmd)
     r=dict(host=sha(binary),gaia=GAIA,graphics=GRAPHICS,width=1280,height=720,aot=aot,
-           scoped={k:sha(v) for k,v in scoped.items()},game_run=False,no_audio_device=True,ui_trace=True,ui_bindings=ui_bindings)
+           scoped={k:sha(v) for k,v in scoped.items()},game_run=False,no_audio_device=True,ui_trace=True,ui_bindings=ui_bindings,glyph_roi=glyph_roi)
     (out/"link.json").write_text(json.dumps(r,indent=2)+"\n")
     print(r["host"])
 
@@ -163,10 +173,13 @@ if __name__=="__main__":
     a.add_argument("--world-roles",action="store_true")
     a.add_argument("--vertplus-composite",action="store_true")
     a.add_argument("--hor-spots",action="store_true")
+    a.add_argument("--glyph-roi",action="store_true")
+
     o=a.parse_args()
+    if o.glyph_roi and not o.ui_bindings: raise ValueError("glyph ROI requires authorized UI binding audit")
     if o.stock_ui_control:
         if o.native or o.padded_dual:raise ValueError("stock UI control cannot select a native play profile")
-        build_stock_ui(o.gaia.resolve(),o.out.resolve(),o.ui_bindings)
+        build_stock_ui(o.gaia.resolve(),o.out.resolve(),o.ui_bindings,o.glyph_roi)
     else:
         if not o.native:raise ValueError("native profile required")
-        build(o.gaia.resolve(),o.native.resolve(),o.out.resolve(),o.padded_dual,o.ui_trace,o.ui_bindings,o.world_roles,o.vertplus_composite,o.hor_spots)
+        build(o.gaia.resolve(),o.native.resolve(),o.out.resolve(),o.padded_dual,o.ui_trace,o.ui_bindings,o.world_roles,o.vertplus_composite,o.hor_spots,o.glyph_roi)

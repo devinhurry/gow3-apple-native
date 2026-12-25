@@ -528,6 +528,10 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     g3ProfileEnd(batch.encoder,batch.draws,'R');
     [batch.encoder endEncoding];
     [self noteColorWrite:batch.base address:batch->colorAddress];
+#if G3_AIR_GLYPH_ROI
+    if (batch.airGlyphSnapshot && batch.draws==1)
+        airGlyphFinish(_replay,batch.targetView,batch.airGlyphSnapshot,batch->airGlyphTag);
+#endif
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
     airHorUpEnd(_replay,batch.airUpSamples,batch.targetView ?: batch.base,batch->colorAddress,
                 batch->airUpSerial,NO,"geometry-batch-first",batch->airUpFirstVS,batch->airUpFirstPS,batch->airUpLoad);
@@ -953,6 +957,16 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             }
         }
     }
+#if G3_AIR_GLYPH_ROI
+    unsigned glyphTag=0;
+    if (slot==16 && color && mask==15 && !depth && !second && !feedback && !_pendingDepth &&
+        !draw->samples_passed && draw->instances==1 && !draw->strip &&
+        (!_pass || (!_pass.depth && !_pass.secondary && !_pass.visibility))) {
+        glyphTag=airGlyphProbeTake(draw,target);
+        if (glyphTag && _pass && ![self finishGeometry:G3LongPass error:error])
+            return g3DrawError(draw,__LINE__);
+    }
+#endif
     G3Pass *batch=_pass;
     if (!batch) {
         batch=[G3Pass new];
@@ -1177,6 +1191,24 @@ retryPipeline:
     }
 #if G3_AIR_NATIVE_UI_BINDINGS
     airUiBindingKind=g3AirUiBindingBegin(draw);
+#if G3_AIR_GLYPH_ROI
+    if (airUiBindingKind) {
+        fprintf(stderr,"AIR_NATIVE_GLYPH_GUARD pair=%u occurrence=%u admitted=%u slot=%u mask=%#x "
+            "db=%#x depth=%u second=%u feedback=%u pending_depth=%u query=%u instances=%u strip=%u "
+            "previous_depth=%u previous_second=%u previous_query=%u metal_fmt=%lu samples=%lu "
+            "vertex_attrs=%u fetch_modes=%u,%u\n",
+            airUiBindingKind,airUiBindingCount[airUiBindingKind-1],glyphTag,slot,mask,control,
+            depth!=nil,second!=nil,feedback,_pendingDepth!=nil,draw->samples_passed!=0,draw->instances,draw->strip,
+            _pass.depth!=nil,_pass.secondary!=nil,_pass.visibility!=nil,
+            (unsigned long)target.pixelFormat,(unsigned long)target.sampleCount,vertex.attributeCount,
+            (unsigned)vertex.vertexSGPR,(unsigned)vertex.instanceSGPR);
+        for(unsigned j=0;j<MIN(vertex.attributeCount,8u);++j) {
+            const uint32_t *a=vertex.attributes[j];
+            fprintf(stderr,"AIR_NATIVE_GLYPH_VERTEX_LAYOUT pair=%u occurrence=%u binding=%u selector=%#x\n",
+                airUiBindingKind,airUiBindingCount[airUiBindingKind-1],j,a[3]&4095);
+        }
+    }
+#endif
     if (airUiBindingKind)
         fprintf(stderr,"AIR_UI_PSO pair=%u occurrence=%u target=%lux%lu alpha_state=%#x mask=%#x variant=%u,%u "
             "clip=%u vp=%.3f,%.3f,%.3f,%.3f\n",airUiBindingKind,airUiBindingCount[airUiBindingKind-1],
@@ -1268,6 +1300,26 @@ retryPipeline:
         batch->airUpFirstVS=draw->vs; batch->airUpFirstPS=draw->ps;
         batch->airUpLoad=(unsigned)pass.colorAttachments[0].loadAction;
 #endif
+#if G3_AIR_GLYPH_ROI
+        if(glyphTag && pass.colorAttachments[0].loadAction==MTLLoadActionLoad &&
+           pass.colorAttachments[0].storeAction==MTLStoreActionStore) {
+            id<MTLBuffer> roi=[_device newBufferWithLength:2*AirGlyphBytes options:MTLResourceStorageModeShared];
+            if(!roi) fprintf(stderr,"AIR_NATIVE_GLYPH_COPY tag=%u stage=allocate result=0\n",glyphTag);
+            if(roi) {
+                [set addAllocation:roi];
+                [objects addObject:roi];
+                if(airGlyphCopy(_replay,target,roi,0)) {
+                    batch.airGlyphSnapshot=roi;
+                    batch->airGlyphTag=glyphTag;
+                }
+                fprintf(stderr,"AIR_NATIVE_GLYPH_COPY tag=%u stage=before result=%u\n",
+                        glyphTag,batch.airGlyphSnapshot!=nil);
+            }
+        } else if(glyphTag) {
+            fprintf(stderr,"AIR_NATIVE_GLYPH_COPY tag=%u stage=load-store result=0 load=%lu store=%lu\n",
+                glyphTag,(unsigned long)pass.colorAttachments[0].loadAction,(unsigned long)pass.colorAttachments[0].storeAction);
+        }
+#endif
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,__LINE__);
         orderedRender(encoder);
@@ -1322,6 +1374,10 @@ retryPipeline:
     if (fragmentVariant==2) [_replay markBattleCalibrationDraw:YES];
 #endif
     batch.draws++;
+#if G3_AIR_GLYPH_ROI
+    if (batch.airGlyphSnapshot && ![self finishGeometry:G3LongPass error:error])
+        return g3DrawError(draw,__LINE__);
+#endif
     if (feedback && ![self finishGeometry:G3Hazard error:error]) return g3DrawError(draw,__LINE__);
 #ifdef GOW3_IOS_PLAY
     G3LiveLibrarySlot *used[]={vsLiveSlot,psLiveSlot};
