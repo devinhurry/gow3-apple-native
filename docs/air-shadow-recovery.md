@@ -694,3 +694,48 @@ Ordinary and EOP-enabled ARM64 observer variants compiled offline;
 fixtures reject intermediate outputs, adjacent unbound scanout,
 rebound/replaced writers, other slots, later writes and missing
 snapshot/geometry evidence. No new game run or production change.
+
+### Air Gaia v8: actual D2 consumer is intermediate; R-only probe incomplete
+
+One original 720p Gaia standard-load run used ARM64 EOP build from
+`edee65e` (`269fa81c7089914025d44b601e4f1b58fd63e1cdf05ff7fcac4231e7cd71e03c`,
+signed `71e02b16ea797856567027cca60b75d141a84949c6e9a4034abaa749e3377120`).
+Private evidence: `capture43-gaia-headless-shadow-ground-v8-first`.
+PID 53454 exited after 129.659 s, 6048 render labels. EOP snapshot requested;
+extra EOP pixel-validation and live-comparison oracles were disabled. The
+existing host pixel metric was active as before. No user window or audio
+device. Fit-only result status 5 does not invalidate the retained native
+preview and typed bench logs; no fit image was produced.
+
+The exact saved payload loaded completely. Actual output 5047 (preview 06)
+shows both feet with visible ground, but was not the sample frame.
+Sample 6048, indexed order 434, uses exact VS `3ea8243d8634f5c0` and PS
+`3ea8243dc299f63d`. The input event is fragment slot 3 (producer 18,
+resolve 19, source map 468 / write 26191). The logged separate output
+`slot=16` is the renderer sentinel for an intermediate target, NOT a
+fragment texture binding. Output was RGBA write mask f, 1280×720 BGRA8 sRGB
+(81), not a direct VideoOut target. The 6049 host callback reported
+intermediate/status 1 and `actual_snapshot=0`; that preview also has
+obstructed feet. Do not pair either image with the eight samples as a
+ground test. At those eight tested coordinates both original MSAA R samples
+and resolved R returned zero. Stencil, input alpha and geometry coverage
+were unmeasured. The later source-mask resolve at order 3001 is not
+the destination of order 434 and cannot establish its lineage.
+
+The exact local D2 fragment SPIR-V hashes match the original image
+`graphics/guest.json` for all four entries. Byte-matched variants 1 and 2
+both fetch resolved 2D fragment slot 3 with an integer coordinate derived
+from fragment position, constants and logical/physical texture dimensions.
+Both use its shader-visible R in the base RGB path and **A** in an
+angular/lighting modulation; both sample a separate RGB input at fragment
+slot 4. Output A is derived from output brightness compression, not a
+copy of slot 3 A. Variants 0 and 3 do not fetch slot 3. The v8 receipt
+did not report the actual selected function, actual per-draw fetch
+constants or destination root/range/mapping/write version. Therefore the
+prior raw R checks cannot establish this consumer's result. Next
+measurement should record the selected native function, actual slot 3
+R/A swizzle and derived read coordinates, the exact intermediate attachment
+Store root/physical extent/VM generation/write order, and the first
+subsequent actual texture binding (or resolve/copy) of that same version
+through to VideoOut. A later overwrite, wrong format/extent, missing
+edge, or occluded output is unknown, never a ground pass.
