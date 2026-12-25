@@ -44,7 +44,7 @@ def link(donor, source, deps, graphics, out, checkpoint_reader=False):
             old=old[:suffix]+old[suffix:].replace("    ++frames;","    ++frames;\n    if (airCaptureFit43(image,rendered)) return;",1)
             start='#if G3_AIR_CAPTURE_FIT43\n        const char *preflight='
             stop='        NSLog(@"Mac Metal 4 ready'
-            proof=start+own.split(start,1)[1].split(stop,1)[0]
+            proof=start+own.split(start,1)[1].split('        airGaiaTiming("screen_ready");',1)[0]
             if old.count(stop)!=1:raise ValueError("donor does not expose expected startup boundary")
             old=old.replace(stop,proof+stop,1)
             if checkpoint_reader:
