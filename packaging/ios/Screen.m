@@ -2217,6 +2217,9 @@ static int dmaGuest(void *context,G3Dma transfer) {
         atomic_init(&_pacing,NULL);
 #endif
         _device = MTLCreateSystemDefaultDevice();
+#if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+        if (!g3GaiaBenchArm(_device)) return nil;
+#endif
         if ([_device supportsFamily:MTLGPUFamilyMetal4]) _queue = [_device newMTL4CommandQueue];
     }
     return self;

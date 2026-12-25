@@ -420,3 +420,25 @@ post-consumer stencil samples. Coordinates are scene candidates
 until the same output proves they land on exposed ground by the
 feet. It leaves ordinary rendering untouched and no numerical
 result alone proves a visual repair.
+
+### Actual Gaia sample-bench run and startup qualification
+
+Signed prior bench d93aabfc: regular stock LOAD read all 278528 B,
+actual early unoccluded battle at preview 05/output 7931, clean exit
+at 8490 flips. The receiver opened the scout at output 7768, before
+the preview. The first indexed pass had bookkeeping but no observed
+pass descriptor (it began before the observation window), no known
+content epoch, no typed producer effect, no tracked slot-3/4 pair
+and no sample row. Later metadata was bounded/truncated. This is not
+a zero mask, and the preview is not a screen-space witness for 7768.
+The old supervisor implicitly set environment based on the executable
+directory; the receipt could not prove the host actually armed.
+
+The bench now requires explicit mode, sealed Metal library and exact
+point list; the real Metal host must validate the library entry points
+and emit the exact armed handshake before reporting Metal-ready.
+Bench-only pass metadata is saved at actual encoder creation for an
+eligible loaded-Gaia receiver. A receiver cannot lock the one-shot
+window without an actual recorded store and content owner. Non-bench
+selectors and the paired-view proof are unchanged. All points still
+need matching-frame visual qualification.

@@ -3,6 +3,13 @@
 #include <assert.h>
 
 int main(void) {
+    G3ShadowBenchArm a={.base=true,.bench=true,.pass=5,.store=true,.owner=true};
+    assert(g3_shadow_bench_receiver_arm(a));
+    a.pass=0; assert(!g3_shadow_bench_receiver_arm(a));
+    a.pass=5; a.owner=false; assert(!g3_shadow_bench_receiver_arm(a));
+    a.owner=true; a.store=false; assert(!g3_shadow_bench_receiver_arm(a));
+    a.bench=false; assert(g3_shadow_bench_receiver_arm(a));
+    a.base=false; assert(!g3_shadow_bench_receiver_arm(a));
     const G3GaiaShadowSample p={.x=539,.y=568,.width=1280,.height=720,.frame=6384,.observedFrame=6384,
         .slot4Producer=3,.slot3Producer=3,.slot3Resolve=5,.generation=468,.resolvedGeneration=468,
         .sourceSamples=2,.resolveSamples=1,.stencilKnown=true,.stencilRefKnown=true,

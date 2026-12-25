@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <stdbool.h>
+typedef struct { bool base, bench; unsigned pass; bool store, owner; } G3ShadowBenchArm;
+static inline bool g3_shadow_bench_receiver_arm(G3ShadowBenchArm a) {
+    return a.base && (!a.bench || (a.pass!=0 && a.store && a.owner));
+}
+
 #include <stdint.h>
 #include <math.h>
 

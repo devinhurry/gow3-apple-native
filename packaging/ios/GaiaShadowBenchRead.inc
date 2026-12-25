@@ -7,6 +7,23 @@ static BOOL g3GaiaBenchEnabled(void) {
     const char *mode=getenv("G3_GAIA_SHADOW_SAMPLE_BENCH");
     return mode && !strcmp(mode,"exact-loaded-gaia-eight-ground-points");
 }
+#define G3_GAIA_BENCH_POINTS "530:565,538:570,591:567,599:572,688:500,730:484,874:491,941:468"
+static const simd_uint2 g3GaiaBenchPoints[]={{530,565},{538,570},{591,567},{599,572},{688,500},{730,484},{874,491},{941,468}};
+static BOOL g3GaiaBenchArm(id<MTLDevice> device) {
+    if(!getenv("G3_GAIA_SHADOW_SAMPLE_BENCH") && !getenv("G3_GAIA_SHADOW_SAMPLE_LIBRARY") &&
+       !getenv("G3_GAIA_SHADOW_SAMPLE_POINTS")) return YES;
+    const char *lib=getenv("G3_GAIA_SHADOW_SAMPLE_LIBRARY");
+    const char *points=getenv("G3_GAIA_SHADOW_SAMPLE_POINTS");
+    if(g3GaiaBenchEnabled() && lib && lib[0]=='/' && points && !strcmp(points,G3_GAIA_BENCH_POINTS)) {
+        id<MTLLibrary> library=[device newLibraryWithURL:[NSURL fileURLWithPath:@(lib)] error:nil];
+        if([library newFunctionWithName:@"gaia_shadow_color"] && [library newFunctionWithName:@"gaia_shadow_stencil"]) {
+            fprintf(stderr,"gaia-shadow-bench armed=1 points=%s roi_verified=0\n",points);
+            return YES;
+        }
+    }
+    fprintf(stderr,"gaia-shadow-bench armed=0 reason=unqualified-mode-points-or-library\n");
+    return NO;
+}
 static __weak id<MTLTexture> g3GaiaBenchSlot4,g3GaiaBenchDepth;
 static G3ShadowStamp g3GaiaBenchSlot4Stamp;
 static unsigned g3GaiaBenchSlot4Producer,g3GaiaBenchDepthFrame;
@@ -38,9 +55,9 @@ static BOOL g3GaiaBenchStencilChanged,g3GaiaBenchDone,g3GaiaBenchProduced;
         [_device newComputePipelineStateWithFunction:stencilFunction error:nil] : nil;
     // Candidate ground landmarks from the authentic earlier Gaia frame;
     // these are not certified feet coordinates until the same output is reviewed.
-    const simd_uint2 xy[]={{530,565},{538,570},{591,567},{599,572},{688,500},{730,484},{874,491},{941,468}};
-    const uint32_t count=sizeof xy/sizeof *xy;
-    id<MTLBuffer> points=[_device newBufferWithBytes:xy length:sizeof(xy) options:MTLResourceStorageModeShared];
+    const simd_uint2 *xy=g3GaiaBenchPoints;
+    const uint32_t count=sizeof g3GaiaBenchPoints/sizeof *xy;
+    id<MTLBuffer> points=[_device newBufferWithBytes:xy length:sizeof(g3GaiaBenchPoints) options:MTLResourceStorageModeShared];
     id<MTLBuffer> size=[_device newBufferWithBytes:&count length:sizeof(count) options:MTLResourceStorageModeShared];
     id<MTLBuffer> values=[_device newBufferWithLength:sizeof(simd_float4)*count options:MTLResourceStorageModeShared];
     id<MTLBuffer> stencilValues=stencilPipe ?

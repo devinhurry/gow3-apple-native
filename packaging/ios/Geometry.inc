@@ -1285,7 +1285,14 @@ retryPipeline:
         [encoder setArgumentTable:f atStages:MTLRenderStageFragment];
         batch.commands=commands;
 #if G3_SHADOW_METADATA_SCOUT
-        if(g3ScoutActive()) {
+        BOOL captureScoutPass=g3ScoutActive();
+#if TARGET_OS_OSX && G3_AIR_GAIA_SHADOW_AUTOSAMPLE && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+        extern BOOL g3GaiaShadowCanArm(unsigned);
+        if(g3GaiaBenchEnabled() && draw->vs==G3_SHADOW_RECEIVER_VS && draw->ps==G3_SHADOW_RECEIVER_PS &&
+           g3GaiaShadowCanArm(g3ShadowScoutOutput()))
+            captureScoutPass=YES;
+#endif
+        if(captureScoutPass) {
             batch->scoutPass=++g3ScoutPasses;
             batch->scoutLoad=(unsigned)pass.colorAttachments[0].loadAction;
             batch->scoutStore=(unsigned)pass.colorAttachments[0].storeAction;

@@ -69,9 +69,16 @@ def geometry(s, independent=False):
             .depth=depth && depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 &&
                    depth.width==1280 && depth.height==720 && depth.sampleCount==2,
         };
-        if(!(g3_shadow_receiver_reject(gaia)&~G3ShadowWrongDestination) && batch.draws==1 &&
-           g3TextureRoot(target) && g3TextureRoot(G3_SURFACE_GET(draw->address))==g3TextureRoot(target))
-            g3GaiaShadowArm(g3ShadowScoutOutput());
+        const BOOL base=!(g3_shadow_receiver_reject(gaia)&~G3ShadowWrongDestination) && batch.draws==1 &&
+           g3TextureRoot(target) && g3TextureRoot(G3_SURFACE_GET(draw->address))==g3TextureRoot(target);
+#if TARGET_OS_OSX && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+        const G3ShadowBenchArm arm={.base=base,.bench=g3GaiaBenchEnabled(),.pass=batch->scoutPass,
+            .store=batch->scoutStore==MTLStoreActionStore || batch->scoutStore==MTLStoreActionStoreAndMultisampleResolve,
+            .owner=g3TextureContent(target)!=nil};
+        if(g3_shadow_bench_receiver_arm(arm)) g3GaiaShadowArm(g3ShadowScoutOutput());
+#else
+        if(base) g3GaiaShadowArm(g3ShadowScoutOutput());
+#endif
     }
 #endif
     if(g3ScoutActive()) {"""

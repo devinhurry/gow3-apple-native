@@ -1,7 +1,7 @@
 import unittest
 import tempfile
 from pathlib import Path
-from air_gaia_boot_budget import READY,budget,install
+from air_gaia_boot_budget import ARMED, READY,bench_env,budget,install,progress
 
 
 class GaiaBootBudget(unittest.TestCase):
@@ -33,3 +33,15 @@ class GaiaBootBudget(unittest.TestCase):
             self.assertIn("feet-pixels candidate_bound_frame=",a)
             self.assertIn("wait_ready_then_gameplay(",a)
             compile(a,str(o),"exec")
+
+
+    def test_bench_requires_exact_actual_arm_before_metal(self):
+        ready=b"2026-12-25 14:04:49.609 capture43-signed[31798:55374514] Mac Metal 4 ready on Apple M2, split threshold 64"
+        self.assertEqual(progress([ready],False,False),(False,True))
+        self.assertEqual(progress([ARMED],True,False),(True,False))
+        self.assertEqual(progress([ready],True,True),(True,True))
+        self.assertEqual(progress([ARMED,ready],True,False),(True,True))
+        for lines in ([ready,ARMED],[ARMED,ARMED],[ARMED+b" bad",ready],[b"gaia-shadow-bench armed=0",ready]):
+            with self.assertRaises(ValueError):
+                progress(lines,True,False)
+        self.assertIn("G3_GAIA_SHADOW_SAMPLE_POINTS",bench_env({},Path("/sample.metallib")))
