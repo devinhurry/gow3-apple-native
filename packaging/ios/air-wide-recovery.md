@@ -678,3 +678,27 @@ The ARM64 CPU test `air_native_world_profile.c` independently validates
 6912/5120-byte aligned Metal readback rows for the two actual active extents,
 and rejects absent, incorrect and cross-profile size/pitch contracts.
 These rows differ from guest tiling and are not screenshot evidence.
+
+### Full stock native Gaia offline link
+
+The Mac-only `G3_AIR_NATIVE_STOCK_FLOW` keeps the known matching native
+registration checked at first VideoOut publication; thereafter the host
+uses the entire normal stock display provider, not the one-packet
+diagnostic adapter. The original Gaia stock menu and read-only SaveData
+handler are shared. Final output reads only the true active dimensions
+with a Metal aligned row, no fit shader or resize. It requires a fresh
+rendered frame after the exact read and externally reviewed stock scene
+preview; a full-edge predicate rejects black-edged material before
+writing one final file. The PNG is still only a candidate for manual
+geometry comparison to the reference before delivery.
+
+Both full providers have been linked offline as ARM64 with 37 per-profile
+native AOT members and the previously successful headless Gaia donor:
+Hor+ `63336d42b84d75b4609f0ed2dfd4edd9802471cbbb9980a8585e2a367ede6cf9`,
+Vert+ `fe6ac53f489f7d392162f45e49e47c9a06c5cf1ab7d9f38db2adf80ea246dc5b`.
+Static symbol inspection finds no AudioQueue/AudioDevice/AudioUnit output
+hooks; inherited decoder-only AudioConverter remains as on the donor.
+No live run and neither candidate qualifies a screenshot. The separate
+launcher's host pins are deliberately closed until approved normal strict
+verification; do not bypass that gate. Sealed prior captures, assets,
+checkpoints and executables are unchanged.

@@ -2369,7 +2369,12 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #endif
 
 - (G3Display)display {
-#if G3_PAIRED_INTERNAL
+#if G3_AIR_NATIVE_STOCK_FLOW
+#if !TARGET_OS_OSX || G3_PAIRED_INTERNAL
+#error independently sealed native Gaia flow is Mac diagnostic only
+#endif
+    G3Display result={.context=(__bridge void *)self,.width=G3_AIR_WIDE_WIDTH,.height=G3_AIR_WIDE_HEIGHT,
+#elif G3_PAIRED_INTERNAL
     const BOOL smaller=self.selectedInternalHeight==540;
     G3Display result={.context=(__bridge void *)self,.width=smaller ? 960 : 1280,.height=smaller ? 540 : 720,
 #elif G3_INTERNAL_540_LOCAL_PROOF

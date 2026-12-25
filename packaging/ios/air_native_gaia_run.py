@@ -1,0 +1,79 @@
+"""Bounded fully stock native Gaia diagnostic. Will not run an unpinned host."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import time
+
+from air_fit43_run import GRAPHICS,PAIR,ROM_INDEX
+from air_gaia_checkpoint import SOURCE,STAGE,stage
+from air_gaia_headless_controls import CHECKPOINT
+from air_wide_probe_link import sha
+
+# Pin only after independent offline link and normal strict verification.
+HOSTS={}
+CONTENT="60fafb7ce3c56e0d209ad77657f42ace2c2159e06521ae23aa35cfff2de4fb3d"
+
+def run(a):
+    out=a.out
+    if out.resolve()!=out or out.parent!=STAGE or not out.name.startswith("capture43-gaia-headless-native-"):
+        raise ValueError("outside dedicated isolated headless sandbox")
+    seal=json.loads((a.link/"link.json").read_text())
+    w,h,row=(1680,720,6912) if a.aspect=="horplus" else (1280,960,5120)
+    pin=HOSTS.get((w,h))
+    binary=a.link/"native-gaia"
+    if not a.authorize or not pin or seal["host"]!=pin or sha(binary)!=pin or (
+        seal["width"],seal["height"])!=(w,h) or seal["game_run"] or not (
+        seal["stock_full_provider"] and seal["no_audio_device"] and len(seal["aot"])==37):
+        raise ValueError("no exact stock native Gaia host authorized")
+    subprocess.run(["/usr/bin/codesign","--verify","--strict",binary],check=True,timeout=90)
+    pair=a.bundle/"Pair.plist"
+    if sha(a.graphics)!=GRAPHICS or sha(pair)!=PAIR or shutil.disk_usage("/").free<20*2**30:
+        raise ValueError("unqualified original assets or insufficient internal headroom")
+    if (sha(a.native/"boot-linked.bin"),sha(a.native/"patches.bin"),sha(a.native/"content.bin"))!=(
+            seal["boot"],seal["patch"],CONTENT):
+        raise ValueError("native boot/patch/content mismatch")
+    with a.rom.open("rb") as f:
+        magic,off,count,n=struct.unpack("<8sQQQ",f.read(32))
+        if magic!=b"DMROMFS1" or count>8<<20 or n!=3928 or off+count!=a.rom.stat().st_size:
+            raise ValueError("unqualified ROM index")
+        f.seek(off)
+        if hashlib.sha256(f.read(count)).hexdigest()!=ROM_INDEX:raise ValueError("ROM index mismatch")
+    stage(SOURCE,out)
+    home=out/"home";tmp=out/"tmp";user=out/"User"
+    home.mkdir(mode=0o700);tmp.mkdir(mode=0o700)
+    saved=user/"savedata/1/CUSA01740/AUTOSAVE/SAVEDATA"
+    env=dict(PATH="/usr/bin:/bin",HOME=str(home),CFFIXED_USER_HOME=str(home),TMPDIR=str(tmp),
+             GOW3_GPU_USER_DIR=str(user),G3_AIR_GAIA_HEADLESS="exact-isolated-autosave-dialog-once",
+             G3_BENCH_NO_AUTO_CAPTURE="1",G3_AIR_CHECKPOINT_EXPECTED=str(saved),G3_HOST_FRAMES="13500",
+             G3_PSO_ARCHIVE="0",G3_PSO_MANIFEST="0",DM_NVN_PROF="0")
+    cap=240
+    (out/"headless-control-ready.json").write_text(json.dumps(dict(binary=pin,cap_seconds=cap,canvas=[w,h]))+"\n")
+    start=time.monotonic()
+    with (out/"play.log").open("w") as log:
+        try: code=subprocess.run([binary,a.rom,a.graphics,pair,a.native,user],env=env,cwd=out,
+                stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,timeout=cap).returncode
+        except subprocess.TimeoutExpired:code="timeout"
+    log=(out/"play.log").read_text(errors="replace")
+    png=out/"gow3-gaia-native.png"
+    emitted=re.findall(rf"^AIR_NATIVE_GAIA_PNG frame=(\d+) anchor=(\d+) w={w} h={h} readback_row={row} stock_scanout=1 visual_review_required=1$",log,re.M)
+    loaded=CHECKPOINT in log and "AIR_GAIA_HEADLESS_DIALOG stock_list=1 selected=1 payload_read=0" in log
+    candidate=loaded and (out/".gaia-action-3.json").is_file() and png.is_file() and len(emitted)==1
+    if candidate:
+        with png.open("rb") as f: head=f.read(24)
+        candidate=len(head)==24 and head[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",head[16:24])==(w,h)
+    (out/"receipt.json").write_text(json.dumps(dict(exit=code,seconds=round(time.monotonic()-start,3),
+        loaded_exact_gaia=loaded,canvas=[w,h],candidate=png.name if candidate else None,
+        screenshot_qualified=False,requires_visual_comparison=bool(candidate),window=False))+"\n")
+    return 0 if candidate else 5
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--authorize-native-gaia",dest="authorize",action="store_true")
+    p.add_argument("--aspect",choices=("horplus","vertplus"),required=True)
+    for n in ("link","native","bundle","rom","graphics","out"):p.add_argument("--"+n,type=Path,required=True)
+    raise SystemExit(run(p.parse_args()))

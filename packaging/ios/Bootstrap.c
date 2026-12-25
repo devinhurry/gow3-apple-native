@@ -19,7 +19,13 @@
 #endif
 #include "AirWideRegistration.h"
 #include "AirNativeMetadataProfile.h"
-#if G3_AIR_NATIVE_METADATA
+#if G3_AIR_NATIVE_STOCK_FLOW
+#if G3_AIR_NATIVE_METADATA || G3_AIR_WIDE_FIRST_RECT || !G3_AIR_GAIA_HEADLESS
+#error stock world flow is isolated from packet observers and needs the real headless Gaia path
+#endif
+#include "AirNativeWorldProfile.h"
+#endif
+#if G3_AIR_NATIVE_METADATA || G3_AIR_NATIVE_STOCK_FLOW
 extern uint64_t runtime_memory_metal_generation(void);
 #endif
 #if G3_AIR_WIDE_FIRST_RECT
@@ -325,11 +331,24 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
     if (span!=G3_AIR_NATIVE_SCOPE_BYTES)
         gow3_ios_stop("Native metadata registration no longer matches observed backing span");
 #endif
+#if G3_AIR_NATIVE_STOCK_FLOW
+    const G3AirNativeWorldProfile native=g3AirNativeWorldProfile(a->width,a->height);
+    const uint64_t vm=runtime_memory_metal_generation();
+    if (!native.width || a->pitch!=native.guestPitch || span!=native.slotSpan || !vm || (vm&1))
+        gow3_ios_stop("Native Gaia initial VideoOut descriptor rejected");
+#endif
     if(!g3AirWideInspect(va,span))
         gow3_ios_stop("Air wide registration rejected ranges; no dispatch");
+#if G3_AIR_NATIVE_STOCK_FLOW
+    if (runtime_memory_metal_generation()!=vm)
+        gow3_ios_stop("Native Gaia initial VideoOut changed VM");
+    fprintf(stderr,"AIR_NATIVE_GAIA_REGISTER %ux%u pitch=%u span=%llu generation=%llu\n",
+            a->width,a->height,a->pitch,(unsigned long long)span,(unsigned long long)vm);
+#else
     fprintf(stderr,"air-wide-registration width=%u height=%u pitch=%u slots=3 span=%llu render=0\n",
             a->width,a->height,a->pitch,(unsigned long long)span);
-#if !G3_AIR_WIDE_FIRST_RECT && !G3_AIR_NATIVE_METADATA
+#endif
+#if !G3_AIR_WIDE_FIRST_RECT && !G3_AIR_NATIVE_METADATA && !G3_AIR_NATIVE_STOCK_FLOW
     gow3_ios_stop("Air wide registration accepted; no dispatch");
 #endif
 #endif
@@ -863,7 +882,17 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
         return -1;
     }
 #endif
+#if G3_AIR_NATIVE_STOCK_FLOW
+    const char *mode=getenv("G3_AIR_GAIA_HEADLESS");
+    if (!mode || strcmp(mode,"exact-isolated-autosave-dialog-once") ||
+        getenv("G3_MAC_WINDOW") || !getenv("G3_BENCH_NO_AUTO_CAPTURE") ||
+        !g3AirNativeWorldProfile(screen.width,screen.height).width) return -1;
+#endif
     if(screen.width!=G3_AIR_WIDE_WIDTH || screen.height!=G3_AIR_WIDE_HEIGHT || screen.preview ||
+#if G3_AIR_NATIVE_STOCK_FLOW
+       !screen.context || !screen.drawGuest || !screen.flip || !screen.release ||
+       !screen.dma || !screen.flush || !screen.query || screen.delayedCopyPublication ||
+#else
 #if G3_AIR_WIDE_FIRST_RECT || G3_AIR_NATIVE_FIRST_DRAW
        !screen.drawGuest || !screen.context ||
 #else
@@ -879,6 +908,7 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
        !screen.release ||
 #else
        screen.release ||
+#endif
 #endif
        !g3ProfileDigest(bundle,"boot-linked.bin",G3_AIR_WIDE_BOOT_PIN) ||
        !g3ProfileDigest(bundle,"patches.bin",G3_AIR_WIDE_PATCH_PIN) ||

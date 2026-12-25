@@ -1,0 +1,89 @@
+"""Offline-only link of full-stock Air native Gaia diagnostics."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+
+from air_wide_probe_link import sha
+from native import REPO
+
+GAIA="3ad265cf3dcadcbb63ffcfb82791a0f80de15b7638b787c03bf782a3c7492c9a"
+REGS={(1680,720):"4f58e60497ee1b52e91ad87bbd96d0f6e5ae706d0f5ca53ae2002aabcb72f534",
+      (1280,960):"536c06264acb925489049c0f2cf2e5913add0a0cc44769b110b2f42cb87c0b32"}
+GRAPHICS="558866e16e01102c276ecf8040ab55cbf3739f40cb7e6eb441353250c4a5507b"
+
+def commands(path):
+    return [shlex.split(line) for line in (path/"commands.txt").read_text().splitlines()]
+
+def replace_compile(cmd, source, out, flags):
+    cmd=list(cmd)
+    assert cmd[-2]=="-o" and cmd[-4]=="-c"
+    return [cmd[0],*flags,*cmd[1:-3],str(source),"-o",str(out)]
+
+def build(gaia,native,out):
+    g=json.loads((gaia/"link.json").read_text())
+    n=json.loads((native/"link.json").read_text())
+    w,h=n["profile"],n.get("height",720)
+    if g["host"]!=GAIA or sha(gaia/"capture43")!=GAIA or g["graphics"]!=GRAPHICS or not (
+        g["gaia_headless"] and g["checkpoint_reader"] and g["no_audio_device"] and not g["game_run"]):
+        raise ValueError("Unqualified Gaia donor")
+    if n["binary_sha256"]!=REGS[(w,h)] or sha(native/"registration")!=REGS[(w,h)] or n["renderer_linked"]:
+        raise ValueError("Unqualified native registration donor")
+    ng,gg=commands(native),commands(gaia)
+    aot={Path(x).name:Path(x) for x in ng[-1] if Path(x).name in n["aot"]}
+    if len(aot)!=37 or any(sha(v)!=n["aot"][k] for k,v in aot.items()):
+        raise ValueError("Unsealed native AOT cohort")
+    output=(out/"native-gaia").resolve()
+    out.mkdir(mode=0o700)
+    (out/"tmp").mkdir(mode=0o700)
+    flow="-DG3_AIR_NATIVE_STOCK_FLOW=1"
+    dims=[f"-DG3_AIR_WIDE_WIDTH={w}",f"-DG3_AIR_WIDE_HEIGHT={h}"]
+    scoped={}
+    env=dict(os.environ,TMPDIR=str(out/"tmp"),CLANG_MODULE_CACHE_PATH=str(out/"tmp"/"clang-modules"))
+    def run(argv):
+        with (out/"commands.txt").open("a") as f:f.write(shlex.join(argv)+"\n")
+        subprocess.run(argv,check=True,env=env,cwd=REPO)
+    for name,src,recipe,flags in (
+        ("runtime_memory.c.o","src/runtime_memory.c",ng,[]),
+        ("Bootstrap.c.o","packaging/ios/Bootstrap.c",ng,[flow,"-DG3_AIR_GAIA_HEADLESS=1"]),
+        ("Screen.m.o","packaging/ios/Screen.m",gg,[flow,*dims]),
+        ("ios_play.m.o","tests/ios_play.m",gg,[flow,*dims]),
+    ):
+        old=next(c for c in recipe[:-1] if Path(c[-1]).name==name)
+        scoped[name]=out/name
+        run(replace_compile(old,REPO/src,scoped[name],flags))
+    cmd=[]
+    seen=set()
+    for arg in gg[-1]:
+        p=Path(arg)
+        name=p.name
+        if name in scoped:
+            arg=str(scoped[name])
+        elif name in aot:
+            arg=str(aot[name])
+            seen.add(name)
+        elif name in g["objects"]:
+            if sha(p)!=g["objects"][name]:raise ValueError(f"Unsealed stock provider: {name}")
+        elif name=="capture43.map":
+            arg=str(out/"native-gaia.map")
+        elif name=="capture43":
+            arg=str(output)
+        elif arg.startswith("-Wl,-map,"):
+            arg=f"-Wl,-map,{out/'native-gaia.map'}"
+        cmd.append(arg)
+    if seen!=set(aot):raise ValueError("Stock linker did not consume all 37 exact AOT inputs")
+    if any(str(gaia/"capture43.map") in a for a in cmd):raise ValueError("donor map is immutable")
+    run(cmd)
+    receipt=dict(host=sha(output),gaia=GAIA,graphics=GRAPHICS,native=REGS[(w,h)],width=w,height=h,
+                 boot=n["boot"],patch=n["patch"],aot=n["aot"],scoped={k:sha(v) for k,v in scoped.items()},
+                 game_run=False,no_audio_device=True,stock_full_provider=True)
+    (out/"link.json").write_text(json.dumps(receipt,indent=2)+"\n")
+    print(receipt["host"])
+
+if __name__=="__main__":
+    a=argparse.ArgumentParser(description=__doc__)
+    for k in ("gaia","native","out"):a.add_argument("--"+k,type=Path,required=True)
+    o=a.parse_args()
+    build(o.gaia.resolve(),o.native.resolve(),o.out.resolve())

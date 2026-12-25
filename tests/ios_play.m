@@ -267,34 +267,78 @@ static void rasterProofOutput(id<MTLTexture> source,unsigned frame) {
 #endif
 #if G3_AIR_CAPTURE_FIT43
 #if G3_AIR_GAIA_HEADLESS
+#if G3_AIR_NATIVE_STOCK_FLOW
+#if !G3_AIR_CHECKPOINT_READ || !G3_AIR_CAPTURE_FIT43
+#error native Gaia host must include the actual stock LOAD controls and read witness
+#endif
+#include "../packaging/ios/AirNativeWorldProfile.h"
+#endif
 static BOOL airGaiaHeadlessEnabled(void) {
     const char *mode=getenv("G3_AIR_GAIA_HEADLESS");
     return mode && !strcmp(mode,"exact-isolated-autosave-dialog-once") && !interactive && benchmark;
 }
-static void airGaiaObserveFrame(id<MTLTexture> image,int rendered) {
-    static unsigned sampled;
-    if(!airGaiaHeadlessEnabled() || !rendered || sampled>=8 ||
-       image.width!=1280 || image.height!=720 || unlink("gaia-menu-picture.request"))return;
+static BOOL airGaiaFrameRow(id<MTLTexture> image,size_t *row) {
+#if G3_AIR_NATIVE_STOCK_FLOW
+    return g3AirNativeWorldScanoutRow(g3AirNativeWorldProfile(G3_AIR_WIDE_WIDTH,G3_AIR_WIDE_HEIGHT),
+                                     (unsigned)image.width,(unsigned)image.height,row);
+#else
+    if (image.width!=1280 || image.height!=720) return NO;
+    *row=1280*4;
+    return YES;
+#endif
+}
+static BOOL airGaiaWriteRealFrame(id<MTLTexture> image,NSString *where,size_t row,BOOL final) {
     NSUInteger w=image.width,h=image.height;
-    NSMutableData *pixels=[NSMutableData dataWithLength:w*h*4];
+    NSMutableData *pixels=[NSMutableData dataWithLength:row*h];
     if (!pixels || ![readbackScreen readTexture:image region:MTLRegionMake2D(0,0,w,h)
-                           bytes:pixels.mutableBytes row:4*w]) {
-        gow3_ios_post_stop("Gaia preview readback failed"); return;
-    }
+                           bytes:pixels.mutableBytes row:row]) return NO;
     NSBitmapImageRep *rgb=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
             bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
             bytesPerRow:w*3 bitsPerPixel:24];
     const uint8_t *src=pixels.bytes; uint8_t *dst=rgb.bitmapData;
-    if(dst)for (NSUInteger i=0;i<w*h;++i) for (unsigned c=0;c<3;c++)dst[i*3+c]=src[i*4+2-c];
-    NSData *png=dst?[rgb representationUsingType:NSBitmapImageFileTypePNG properties:@{}]:nil;
-    NSString *where=[NSString stringWithFormat:@"gaia-observe-%02u.png",++sampled];
-    if (!png || ![png writeToFile:where options:NSDataWritingWithoutOverwriting error:nil]) {
-        gow3_ios_post_stop("Gaia preview write failed"); return;
+    unsigned nonblack[4]={0};
+    if(dst) for (NSUInteger y=0;y<h;y++) for (NSUInteger x=0;x<w;x++) {
+        const uint8_t *p=src+y*row+x*4;
+        for (unsigned c=0;c<3;c++) dst[(y*w+x)*3+c]=p[2-c];
+        if (final && (p[0]|p[1]|p[2])) {
+            nonblack[0]+=y<8; nonblack[1]+=y>=h-8;
+            nonblack[2]+=x<8; nonblack[3]+=x>=w-8;
+        }
     }
+    if(final && !(nonblack[0]&&nonblack[1]&&nonblack[2]&&nonblack[3])) return NO;
+    NSData *png=dst?[rgb representationUsingType:NSBitmapImageFileTypePNG properties:@{}]:nil;
+    return png && [png writeToFile:where options:NSDataWritingWithoutOverwriting error:nil];
+}
+static void airGaiaObserveFrame(id<MTLTexture> image,int rendered) {
+    static unsigned sampled;
+    size_t row=0;
+    if(!airGaiaHeadlessEnabled() || !rendered || sampled>=8 ||
+       !airGaiaFrameRow(image,&row) || unlink("gaia-menu-picture.request"))return;
+    NSString *where=[NSString stringWithFormat:@"gaia-observe-%02u.png",++sampled];
+    if (!airGaiaWriteRealFrame(image,where,row,NO)) { gow3_ios_post_stop("Gaia preview readback failed"); return; }
     fprintf(stderr,"AIR_GAIA_PREVIEW id=%u frame=%u diagnostic_only=1\n",sampled,frames);
 }
+#if G3_AIR_NATIVE_STOCK_FLOW
+static BOOL airGaiaCaptureNative(id<MTLTexture> image,int rendered) {
+    static unsigned anchor;
+    static BOOL sent;
+    size_t row=0;
+    if (!airGaiaHeadlessEnabled() || sent || !g3AirCheckpointPayloadRead()) return NO;
+    if (!anchor) anchor=frames;
+    // Only a visually reviewed real World preview may request the final still.
+    if (!rendered || frames-anchor<60 || !airGaiaFrameRow(image,&row) ||
+        unlink("gaia-fit43-after-scene.request")) return NO;
+    sent=YES;
+    const BOOL ok=airGaiaWriteRealFrame(image,@"gow3-gaia-native.png",row,YES);
+    if (ok)fprintf(stderr,"AIR_NATIVE_GAIA_PNG frame=%u anchor=%u w=%lu h=%lu readback_row=%zu stock_scanout=1 visual_review_required=1\n",
+        frames,anchor,(unsigned long)image.width,(unsigned long)image.height,row);
+    gow3_ios_post_stop(ok ? "End of bounded native Gaia run" : "Native Gaia scanout failed full-edge capture");
+    return YES;
+}
 #endif
-static BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
+
+#endif
+static __attribute__((unused)) BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
     static BOOL attempted;
     const char *opt=getenv("G3_AIR_CAPTURE_FIT43");
     const BOOL engine=opt && !strcmp(opt,"one-verified-engine-scene-fit");
@@ -376,7 +420,11 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
 #if G3_AIR_GAIA_HEADLESS
     airGaiaObserveFrame(image,rendered);
 #endif
+#if G3_AIR_NATIVE_STOCK_FLOW
+    if (airGaiaCaptureNative(image,rendered)) return;
+#else
     if (airCaptureFit43(image,rendered)) return;
+#endif
 #endif
     static unsigned duration;
     if (interactive) {
