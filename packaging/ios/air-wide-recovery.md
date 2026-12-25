@@ -237,3 +237,12 @@ dedicated allocation owner. A negative may simply mean the consumer lives
 in another submission or on the CPU. ARM64 positive and negative fixtures
 cover the exact predicate, wrong VA/value, inversion, truncation and
 different opcode. This variant was not launched.
+
+**Actual immediate consumer audit:** host
+`5268aad6b9ba12549b4f66a416ec285d7503615477b1f135d1b1edcd662ea95b`
+ran once (5.897 s). All 1,123,200 stock first-rectangle pixels passed.
+At the exact EOP, `wait_successor=0` (`G3AirWaitNone`): no following packet
+in the current bounded replay span. This does not rule out a consumer on
+another submission or CPU thread. EOP then blank request remained
+unacknowledged, with zero flips and no second draw; all inputs unchanged.
+Private receipt: `offscreen1560-eop-consumer-first/receipt.json`.
