@@ -56,6 +56,27 @@ def static_dispatch(cpu, out):
     if code.count(boundary) != 1:
         raise ValueError("Missing import boundary")
     code = code.replace(boundary, boundary + "\n    extern void gow3_ios_checkpoint(void);\n    gow3_ios_checkpoint();")
+    call = "static void rc_call(BbCpu *cpu, uint64_t target, uint64_t next) {"
+    after_call = "static void rc_tail(BbCpu *cpu) {"
+    if code.count(call) != 1 or code.count(after_call) != 1 or code.index(call) >= code.index(after_call):
+        raise ValueError("Missing exact guest dispatch boundary")
+    code = code.replace(call, """#if G3_SHADOW_METADATA_SCOUT
+#define rc_call g3_opening_original_rc_call
+#endif
+""" + call, 1)
+    code = code.replace(after_call, """#if G3_SHADOW_METADATA_SCOUT
+#undef rc_call
+#include "packaging/ios/OpeningDispatchAudit.inc"
+#endif
+""" + after_call, 1)
+    loader = "    recomp_image_base = image_base;"
+    if code.count(loader) != 1:
+        raise ValueError("Missing exact guest dispatch initialization")
+    code = code.replace(loader, loader + """
+#if G3_SHADOW_METADATA_SCOUT
+    g3_opening_dispatch_configure();
+#endif
+""", 1)
     path = out / "static_dispatch.c"
     if not path.exists() or path.read_text() != code:
         path.write_text(code)
@@ -130,7 +151,7 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None, internal_pr
     def compile_one(src):
         obj = out / (("atrac-" if atrac in src.parents else "") + src.name + ".o")
         command = [*comp, *flags]
-        if sdk=="macosx" and src.name in ("Audio.c", "runtime_file.c") and os.getenv("G3_SHADOW_METADATA_BUILD")=="1":
+        if sdk=="macosx" and playback and src.name in ("Audio.c", "runtime_file.c", "static_dispatch.c") and os.getenv("G3_SHADOW_METADATA_BUILD")=="1":
             command.append("-DG3_SHADOW_METADATA_SCOUT=1")
         if paired and src.name in ("Bootstrap.c","Submit.c","static_dispatch.c"):
             command.append("-DG3_PAIRED_INTERNAL=1")

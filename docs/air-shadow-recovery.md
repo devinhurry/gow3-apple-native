@@ -134,3 +134,35 @@ No GNM terminal was recorded. This is an earlier, independently censored
 route than the prior fourth-press censor. It proves the observed credits
 resource path and partial reads only; neither failed intro I/O nor a
 shadow or depth result can be inferred. There was no additional run.
+
+The sampled ARM64 return in f_1ea540 resolves to guest return site
+`image+0x1ea777`: the call uses the object field at +0x88 and virtual
+slot +0x18, and a sampled child is f_15d550. The exact two-sample receipt
+is not enough to call that site a wait or name the condition it services.
+A separate default-off shadow-host gate (`G3_SHADOW_OPENING_DISPATCH=1`)
+can record the exact return site's relative dispatch target, monotonic
+begin/return duration and host logical output in 850–1000. It leaves the
+original dispatch unchanged and prints at most eight begin/end pairs
+and eight later completed calls lasting at least 50 ms. The gate must
+only be used with the exact sealed profile above. The boundary fixture
+passed, and both default and instrumented generated dispatcher objects
+compiled for ARM64 on Air. No additional link, game run, or changed
+timing/graphics policy.
+
+Composition hypothesis for the original frame 3905 is still falsifiable:
+orders 1532, 1733 and 1958 match both programs and the receiver state,
+and actual register `0x61410141` decodes to MIN for both RGB and alpha,
+with guest write mask 1. Intervening entries `foreign-indexed-pass` at
+1592/1732/1957 do not assert incompatibility; that label also covers a
+different render-pass object pointing to the same root. Repeated
+`color-or-depth-store` at the same order is not independent evidence of
+two color writes; the hook admits matching guest address **or** root and
+is called at primary/secondary/depth store sites. A same-mask cohort
+would require every joining pass to have the same root/mapping, true
+Load (not Clear/DontCare), compatible primary mask writes only, no
+aliases/compute/unknown intervening writes, and a final typed resolve
+bound by the exact slot-3 consumer. A single clear, changed owner/epoch,
+foreign or later writer falsifies the cohort. The retained run verifies
+only consumer resolve binding; it cannot join the candidate pass ends
+to the render attachments, so strict rejection and unknown coverage
+remain unchanged.
