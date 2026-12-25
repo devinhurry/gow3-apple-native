@@ -512,3 +512,20 @@ mark never substitutes for manual visual acceptance of a real scene.
 Previous preflight already ran offscreen; the same engine only enters
 its ordinary AppKit window path after renderer readiness. No separate
 hidden game/window handoff or automatic key loop was added.
+
+### Exact 1680 read-only stock packet boundary (offline)
+
+An opt-in compile cohort records only the first actual stock draw,
+compute dispatch, or structurally complete EOP 0x47; logs contain typed
+register fields and resource-presence bits, not guest addresses or label
+values. It does not perform a draw, compute, EOP write or acknowledgement.
+The draw/compute/EOP observer consumes a scoped snapshot published only by
+successful real VideoOut target registration and verifies the three mapped
+pitch-1792 backing spans against a stable runtime generation. It does
+not reuse any 1560 packet values or interpret 1680 registration alone as
+backing for a real draw. In the existing no-Metal registration host the
+target provider deliberately refuses allocation. Thus the new boundary
+cannot be reached there, and executing that host would only restate the
+known registration evidence. The next genuinely distinct prerequisite is
+an independently admitted 1680 stock target provider; until then no
+first-packet, release, or scene result is claimed.

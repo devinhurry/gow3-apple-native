@@ -15,6 +15,12 @@
 #error Registration must bind one separately verified AOT profile
 #endif
 #include "AirWideRegistration.h"
+#if G3_AIR_WIDE_1680_METADATA
+#if G3_AIR_WIDE_WIDTH!=1680 || G3_AIR_WIDE_FIRST_RECT
+#error 1680 metadata is distinct from the 1560 rendering probe
+#endif
+extern uint64_t runtime_memory_metal_generation(void);
+#endif
 #if G3_AIR_WIDE_FIRST_RECT
 #if G3_AIR_WIDE_WIDTH!=1560
 #error First rectangle limited to the exact 1560 build
@@ -47,6 +53,11 @@ static G3Display display;
 static atomic_int output_active;
 static struct { void *address; G3BufferAttribute attr; unsigned group; } buffers[16];
 static unsigned groups;
+#if G3_AIR_WIDE_1680_METADATA
+static pthread_mutex_t air1680LeaseLock=PTHREAD_MUTEX_INITIALIZER;
+static uintptr_t air1680Slots[3];
+static bool air1680Live;
+#endif
 static atomic_uint_fast64_t draw_count;
 static dispatch_queue_t scanout;
 static atomic_int interval;
@@ -208,6 +219,11 @@ static ABI int32_t close_output(int32_t handle) {
     int busy=latest.pending;
     pthread_mutex_unlock(&flip_guard);
     if (busy) return (int32_t)0x80290009;
+#if G3_AIR_WIDE_1680_METADATA
+    pthread_mutex_lock(&air1680LeaseLock);
+    air1680Live=false;
+    pthread_mutex_unlock(&air1680LeaseLock);
+#endif
     display.resize(display.context,0,0);
     memset(buffers,0,sizeof(buffers));
     report->buffers=0;
@@ -275,7 +291,7 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
         gow3_ios_stop("Air wide registration rejected ranges; no dispatch");
     fprintf(stderr,"air-wide-registration width=%u height=%u pitch=%u slots=3 span=%llu render=0\n",
             a->width,a->height,a->pitch,(unsigned long long)span);
-#if !G3_AIR_WIDE_FIRST_RECT
+#if !G3_AIR_WIDE_FIRST_RECT && !G3_AIR_WIDE_1680_METADATA
     gow3_ios_stop("Air wide registration accepted; no dispatch");
 #endif
 #endif
@@ -298,8 +314,27 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
     printf("iOS VideoOut: %d render targets %ux%u, pitch %u, format %#x, tiling %u\n",
            count,a->width,a->height,a->pitch,a->format,a->tiling);
     report->buffers+=count;
+#if G3_AIR_WIDE_1680_METADATA
+    // Publish only after the genuine display provider accepted all targets.
+    pthread_mutex_lock(&air1680LeaseLock);
+    memcpy(air1680Slots,va,sizeof(va));
+    air1680Live=true;
+    pthread_mutex_unlock(&air1680LeaseLock);
+#endif
     return (int32_t)groups++;
 }
+
+#if G3_AIR_WIDE_1680_METADATA
+uint64_t g3AirWide1680Generation(void) {
+    pthread_mutex_lock(&air1680LeaseLock);
+    const uint64_t epoch=runtime_memory_metal_generation();
+    const bool checked=air1680Live && epoch && !(epoch&1) && g3AirWideInspect(air1680Slots,5505024) &&
+        runtime_memory_metal_generation()==epoch;
+    air1680Live=false;
+    pthread_mutex_unlock(&air1680LeaseLock);
+    return checked ? epoch : 0;
+}
+#endif
 
 #if G3_AIR_WIDE_FIRST_RECT
 extern uint64_t runtime_memory_metal_generation(void);
@@ -636,6 +671,13 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     if (!result || !bundle || !app0 || !user || !screen.resize || !screen.targets || !screen.width || !screen.height) return -1;
     memset(result,0,sizeof(*result));
 #if G3_AIR_WIDE_REGISTRATION
+#if G3_AIR_WIDE_1680_METADATA
+    const char *metadata=getenv("G3_AIR_WIDE_1680_METADATA");
+    if(!metadata || strcmp(metadata,"read-only-first-stock-packet")) {
+        snprintf(result->error,sizeof(result->error),"Air 1680 metadata requires explicit isolated opt-in");
+        return -1;
+    }
+#endif
     if(screen.width!=G3_AIR_WIDE_WIDTH || screen.height!=720 || screen.preview ||
 #if G3_AIR_WIDE_FIRST_RECT
        !screen.drawGuest || !screen.context ||
