@@ -365,3 +365,18 @@ fixture mode. It reached 4,005 guest flips and `End of bounded run` in
 new helper was never called: no phase rejection, success marker, or PNG.
 Original input identities did not change. This is a separate route-gate
 result, not a diagnosis of the earlier helper nil. No retry.
+
+### Recovered test-only stock Gaia checkpoint
+
+The actual original 2c5209 pad-audit host `70d8450f…` positively reached
+first battle (anchor 3110) and created AUTOSAVE after guest flip 4002.
+Its archived test save contains a complete 278,528-byte payload
+(SHA-256 `21eb0e18…`), accompanied by original `(Auto Save) Gaia`
+metadata and the existing app USERDATA. A six-file hash-checked plain
+copy into a new external test-only directory succeeded, with every original
+and destination SHA matching. No parser, save edit, owner settings access,
+or app start was used. The icon is save UI artwork, not a gameplay
+screenshot. No stock Continue/Load run has yet validated the copied files
+or exact spawn; a later authorized test must use the game's own load menu,
+observe an existing AUTOSAVE read and true post-load scene before capture.
+This small checkpoint cannot itself turn 1680 registration into rendering.
