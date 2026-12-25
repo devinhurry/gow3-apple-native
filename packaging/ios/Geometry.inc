@@ -530,14 +530,29 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     [self noteColorWrite:batch.base address:batch->colorAddress];
 #if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
     if(g3GaiaBenchEnabled() && _textureUsageMode==G3TextureExactColor && batch->scoutPass &&
-       g3ScoutNominationFrame==g3ShadowScoutOutput() && batch->colorAddress==g3ScoutNomination &&
-       batch.base.pixelFormat==MTLPixelFormatBGRA8Unorm && batch.base.sampleCount==2) {
+       g3ScoutNominationFrame==g3ShadowScoutOutput() && batch->colorAddress==g3ScoutNomination) {
         G3TextureTargetStamp stamp={0};
-        if([_replay shadowObservedStamp:&stamp address:batch->colorAddress]) {
+        const BOOL mapped=[_replay shadowObservedStamp:&stamp address:batch->colorAddress];
+        static unsigned attachmentRows;
+        if(attachmentRows<8) {
+            ++attachmentRows;
+            fprintf(stderr,"gaia-bench-attachment frame=%u order=%u pass=%u store=%u base_pf=%lu attachment_pf=%lu "
+                    "attached_samples=%lu attached_type=%lu same_root=%u canonical_root=%u mapped=%u roi_verified=0\n",
+                    g3ShadowScoutOutput(),g3ScoutOrder,batch->scoutPass,batch->scoutStore,
+                    (unsigned long)batch.base.pixelFormat,(unsigned long)batch.targetView.pixelFormat,
+                    (unsigned long)batch.targetView.sampleCount,(unsigned long)batch.targetView.textureType,
+                    g3TextureRoot(batch.base)==g3TextureRoot(batch.targetView),
+                    g3TextureRoot(batch.targetView)==g3ScoutRoot,mapped);
+        }
+        if(mapped) {
             const G3GaiaExactStore exact={
                 .canonicalRoot=(uintptr_t)(__bridge void *)g3ScoutRoot,
                 .registeredRoot=(uintptr_t)(__bridge void *)g3TextureRoot(G3_SURFACE_GET(batch->colorAddress)),
                 .writtenRoot=(uintptr_t)(__bridge void *)g3TextureRoot(batch.base),
+                .attachedRoot=(uintptr_t)(__bridge void *)g3TextureRoot(batch.targetView),
+                .typedAttachment=batch.targetView.width==1280 && batch.targetView.height==720 &&
+                    batch.targetView.pixelFormat==MTLPixelFormatBGRA8Unorm &&
+                    batch.targetView.textureType==MTLTextureType2DMultisample && batch.targetView.sampleCount==2,
                 .lo=stamp.lo,.hi=stamp.hi,.generation=stamp.map,.order=g3ScoutOrder,
                 .versionless=!stamp.content,
                 .encoderColorStore=batch->scoutStore==MTLStoreActionStore || batch->scoutStore==MTLStoreActionStoreAndMultisampleResolve,
@@ -547,9 +562,10 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
                 g3ScoutProducerStamp=g3ScoutStamp(stamp);
                 if(g3ScoutProducerEffect)
                     fprintf(stderr,"feet-effect id=%u kind=exact-color-producer frame=%u order=%u pass=%u "
-                            "store=%u generation=%llu last_submit=%llu adaptive_token=not-applicable completeness=unknown\n",
+                            "store=%u generation=%llu last_submit=%llu base_pf=%lu attachment_pf=%lu adaptive_token=not-applicable completeness=unknown\n",
                             g3ScoutProducerEffect,g3ShadowScoutOutput(),g3ScoutOrder,batch->scoutPass,batch->scoutStore,
-                            (unsigned long long)stamp.map,(unsigned long long)stamp.lastWrite);
+                            (unsigned long long)stamp.map,(unsigned long long)stamp.lastWrite,
+                            (unsigned long)batch.base.pixelFormat,(unsigned long)batch.targetView.pixelFormat);
             }
         }
     }

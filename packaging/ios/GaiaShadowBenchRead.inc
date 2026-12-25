@@ -7,8 +7,8 @@ static BOOL g3GaiaBenchEnabled(void) {
     const char *mode=getenv("G3_GAIA_SHADOW_SAMPLE_BENCH");
     return mode && !strcmp(mode,"exact-loaded-gaia-eight-ground-points");
 }
-#define G3_GAIA_BENCH_POINTS "530:565,538:570,591:567,599:572,688:500,730:484,874:491,941:468"
-static const simd_uint2 g3GaiaBenchPoints[]={{530,565},{538,570},{591,567},{599,572},{688,500},{730,484},{874,491},{941,468}};
+#define G3_GAIA_BENCH_POINTS "600:635,614:636,620:626,598:631,719:594,756:617,743:608,800:630"
+static const simd_uint2 g3GaiaBenchPoints[]={{600,635},{614,636},{620,626},{598,631},{719,594},{756,617},{743,608},{800,630}};
 static BOOL g3GaiaBenchArm(id<MTLDevice> device) {
     if(!getenv("G3_GAIA_SHADOW_SAMPLE_BENCH") && !getenv("G3_GAIA_SHADOW_SAMPLE_LIBRARY") &&
        !getenv("G3_GAIA_SHADOW_SAMPLE_POINTS")) return YES;
@@ -53,7 +53,7 @@ static BOOL g3GaiaBenchStencilChanged,g3GaiaBenchDone,g3GaiaBenchProduced;
     id<MTLFunction> stencilFunction=stencil ? [library newFunctionWithName:@"gaia_shadow_stencil"] : nil;
     id<MTLComputePipelineState> stencilPipe=stencilFunction ?
         [_device newComputePipelineStateWithFunction:stencilFunction error:nil] : nil;
-    // Candidate ground landmarks from the authentic earlier Gaia frame;
+    // Candidate placement from the authentic Gaia preview 8510;
     // these are not certified feet coordinates until the same output is reviewed.
     const simd_uint2 *xy=g3GaiaBenchPoints;
     const uint32_t count=sizeof g3GaiaBenchPoints/sizeof *xy;

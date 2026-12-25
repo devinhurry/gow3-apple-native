@@ -49,6 +49,77 @@ void g3GaiaShadowBound(unsigned frame) {
 '''+before)
 
 
+def bench_world_host(s):
+    '''Isolated bench only: scene admission needs a fresh human-reviewed runtime preview.'''
+    s=replace_once(s,'static _Atomic bool gaiaShadowObserve;', '''#include "GaiaShadowSample.h"
+static G3GaiaWorldPreview airGaiaActualPreview;
+static _Atomic unsigned airGaiaWorldUntil;
+static unsigned airGaiaPayloadFirstOutput;
+static _Atomic bool gaiaShadowObserve;''')
+    s=replace_once(s,'    return frame && atomic_load(&gaiaShadowObserve) && !atomic_load(&shadowScoutCenter);',
+        '''    return frame && frame<=atomic_load(&airGaiaWorldUntil) &&
+           atomic_load(&gaiaShadowObserve) && !atomic_load(&shadowScoutCenter);''')
+    s=replace_once(s,'    fprintf(stderr,"AIR_GAIA_PREVIEW id=%u frame=%u diagnostic_only=1\\n",sampled,frames);',
+        '''    airGaiaActualPreview=(G3GaiaWorldPreview){sampled,frames};
+    fprintf(stderr,"AIR_GAIA_PREVIEW id=%u frame=%u diagnostic_only=1\\n",sampled,frames);''')
+    s=replace_once(s,'        atomic_store(&gaiaShadowObserve,true);','''        if(!airGaiaPayloadFirstOutput) airGaiaPayloadFirstOutput=frames;
+        FILE *world=!atomic_load(&gaiaShadowObserve) && (frames&7)==0 ? fopen("gaia-bench-world.request","r") : NULL;
+        if(world) {
+            char line[80],kind[16],extra;
+            G3GaiaWorldPreview request={0};
+            const BOOL parsed=fgets(line,sizeof line,world) && fgetc(world)==EOF &&
+                sscanf(line,"%u %u %15s %c",&request.id,&request.frame,kind,&extra)==3;
+            fclose(world);
+            if(!unlink("gaia-bench-world.request") &&
+               parsed && !atomic_load(&gaiaShadowObserve) &&
+               g3_gaia_world_preview(request,airGaiaActualPreview,airGaiaPayloadFirstOutput,frames,
+                    !strcmp(kind,"world-not-omega"))) {
+                atomic_store(&airGaiaWorldUntil,request.frame+720);
+                atomic_store(&gaiaShadowObserve,true);
+                fprintf(stderr,"gaia-bench-world visual_operator=1 preview=%u preview_frame=%u "
+                        "roi_verified=0\\n",request.id,request.frame);
+            } else fprintf(stderr,"gaia-bench-world rejected stale-invalid-or-already-promoted\\n");
+        }''')
+
+    s=replace_once(s,'''    static unsigned sampled;
+    if(!airGaiaHeadlessEnabled() || !rendered || sampled>=8 ||
+       image.width!=1280 || image.height!=720 || unlink("gaia-menu-picture.request"))return;''',
+        '''    static unsigned sampled;
+    static bool pairedPreview;
+    const unsigned bound=atomic_load(&gaiaShadowBinding);
+    const BOOL paired=bound && !pairedPreview && frames>=bound && frames-bound<=3;
+    if(!airGaiaHeadlessEnabled() || !rendered || image.width!=1280 || image.height!=720 ||
+       (!paired && (sampled>=8 || unlink("gaia-menu-picture.request"))))return;''')
+    s=replace_once(s,'    NSString *where=[NSString stringWithFormat:@"gaia-observe-%02u.png",++sampled];',
+        '''    NSString *where=paired ? @"gaia-bench-paired-preview.png" :
+        [NSString stringWithFormat:@"gaia-observe-%02u.png",++sampled];''')
+    return replace_once(s,'    airGaiaActualPreview=(G3GaiaWorldPreview){sampled,frames};',
+        '''    if(paired) {
+        pairedPreview=true;
+        fprintf(stderr,"gaia-bench-paired-preview receiver_frame=%u output_frame=%u roi_verified=0\\n",bound,frames);
+        return;
+    }
+    airGaiaActualPreview=(G3GaiaWorldPreview){sampled,frames};''')
+
+
+def bench_fit_screen(s, donor):
+    '''Restore the isolated, previously sealed format-fit capture method.'''
+    start='#if TARGET_OS_OSX && G3_AIR_CAPTURE_FIT43\n#include "AirFit43Pixels.h"'
+    boundary='- (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {'
+    if donor.count(start)!=1 or donor.count(boundary)!=1 or start in s:
+        raise ValueError("Unknown or duplicate exact capture adapter")
+    section=donor[donor.index(start):donor.index(boundary)]
+    if section.count("- (NSData *)airCaptureStockFit43:")!=1 or not section.rstrip().endswith("#endif"):
+        raise ValueError("Missing sealed capture method")
+    blank="static BOOL encodeVideoOutBlank("
+    if donor.count(blank)!=1 or blank in s:
+        raise ValueError("Missing isolated blank helper")
+    helper=donor[donor.index(blank):donor.index(start)]
+    if not helper.rstrip().endswith("}"):
+        raise ValueError("Unexpected isolated blank helper")
+    return replace_once(s,boundary,"#if TARGET_OS_OSX && G3_AIR_CAPTURE_FIT43\n"+helper+"#endif\n"+section+boundary)
+
+
 def geometry(s, independent=False):
     site="""    batch.draws++;
 #if G3_SHADOW_METADATA_SCOUT
@@ -109,5 +180,5 @@ def geometry(s, independent=False):
 
 if __name__=="__main__":
     method,path,out=sys.argv[1:]
-    transform={"host":host,"geometry":geometry}[method]
+    transform={"host":host,"bench-world-host":bench_world_host,"geometry":geometry}[method]
     Path(out).write_text(transform(Path(path).read_text()))

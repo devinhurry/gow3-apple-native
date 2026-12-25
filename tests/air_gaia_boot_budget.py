@@ -9,7 +9,7 @@ import time
 
 READY = re.compile(rb"^20\d{2}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ [^ ]+\[\d+:\d+\] Mac Metal 4 ready on [^,]+, split threshold (?:\d+|upstream)$",re.M)
 BENCH_MODE="exact-loaded-gaia-eight-ground-points"
-BENCH_POINTS="530:565,538:570,591:567,599:572,688:500,730:484,874:491,941:468"
+BENCH_POINTS="600:635,614:636,620:626,598:631,719:594,756:617,743:608,800:630"
 ARMED=("gaia-shadow-bench armed=1 points="+BENCH_POINTS+" roi_verified=0").encode()
 def bench_env(env, library):
     return env | {"G3_GAIA_SHADOW_SAMPLE_BENCH":BENCH_MODE,

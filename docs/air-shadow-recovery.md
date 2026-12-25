@@ -479,3 +479,35 @@ the registered base. A root format test is not a substitute. These
 v3 logs do not establish the failing producer predicate by themselves.
 Any later player-foot comparison needs a true in-world output gate,
 not the first exact receiver while the loading surface is on screen.
+
+The private 1280×720 v3 preview 07 (output 8510) places the foreground
+planted boot approximately at (600,624). Proposed contact-neighborhood
+probes: (600,635), (614,636), (620,626), (598,631). Proposed bare-ground
+controls in that same image: (719,594), (756,617), (743,608), (800,630).
+The old y565–572 set could strike legs/enemies in that composition.
+These are placement proposals only; any new measured image needs its
+own output-correlated verification. The original sample reducer
+rejects unknown/wrong frames and every raw sample continues to label
+ROI as unverified.
+
+The optional bench-world host path now requires an operator-reviewed
+latest real in-process post-Load preview via the isolated helper:
+the live Gaia world must be visible and the Omega loading icon absent.
+An earlier or stale image, real Load alone, an exact receiver alone,
+menu/death/loading, and unconfirmed images do not admit the bench.
+Promotion is one-time, tied to the actual process preview ID/frame
+and bounded; later render evidence still needs fresh image alignment.
+Normal project behavior does not depend on this path. The producer
+checks the encoder attachment's actual typed view (not the base
+format), and requires both attachment and base to share the registered
+canonical Metal allocation and current physical mapping. Bounded
+bench rows separately identify both formats on an actual packet;
+the earlier 8510 receipt cannot prove an alias was used there.
+
+The isolated bridge also restores the previously tested capture selector
+and its original blank pass in the *bench-generated translation unit*.
+The earlier incremental v2/v3 build lacked that optional implementation;
+neither run reached it. The updated bench exposes a raw 1280×720 paired
+preview with separately logged receiver and output ordinals. A mismatch
+is not silently treated as the sampled frame. No production API is added
+and no new game run was performed for these offline changes.

@@ -9,16 +9,24 @@ static inline bool g3_shadow_bench_receiver_arm(G3ShadowBenchArm a) {
 #include <stdint.h>
 #include <math.h>
 typedef struct {
-    uintptr_t canonicalRoot, registeredRoot, writtenRoot;
+    uintptr_t canonicalRoot, registeredRoot, writtenRoot, attachedRoot;
     uint64_t lo, hi, generation, order;
-    bool versionless, encoderColorStore, noAdaptiveToken;
+    bool versionless, encoderColorStore, typedAttachment, noAdaptiveToken;
 } G3GaiaExactStore;
 static inline bool g3_gaia_exact_store(G3GaiaExactStore s) {
     return s.canonicalRoot && s.canonicalRoot==s.registeredRoot && s.canonicalRoot==s.writtenRoot &&
-           s.lo<s.hi && s.generation && !(s.generation&1) && s.order && s.versionless &&
+           s.canonicalRoot==s.attachedRoot && s.typedAttachment && s.lo<s.hi && s.generation && !(s.generation&1) && s.order && s.versionless &&
            s.encoderColorStore && s.noAdaptiveToken;
 }
 
+
+typedef struct { unsigned id, frame; } G3GaiaWorldPreview;
+static inline bool g3_gaia_world_preview(G3GaiaWorldPreview requested,G3GaiaWorldPreview actual,
+                                        unsigned loadedFrame,unsigned now,bool operatorWorld) {
+    return operatorWorld && loadedFrame && requested.id && requested.id==actual.id &&
+           requested.frame==actual.frame && requested.frame>=loadedFrame &&
+           now>=requested.frame && now-requested.frame<=720;
+}
 
 typedef enum {
     G3GaiaSampleUnknown, G3GaiaSampleEmptyAtRoot,
