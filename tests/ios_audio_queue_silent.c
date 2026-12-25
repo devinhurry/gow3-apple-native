@@ -5,6 +5,7 @@
 #include <time.h>
 #include <string.h>
 #include "../packaging/ios/MobileLifecycle.h"
+#include "../packaging/ios/AudioSessionPolicy.h"
 static uint64_t tick;
 static uint64_t silenceClock(int unused) { (void)unused;return tick; }
 #define clock_gettime_nsec_np silenceClock
@@ -84,11 +85,27 @@ int main(void) {
     for(unsigned i=0;i<SLOTS;i++) assert(g3_audio_write(a,silent,sizeof silent));
     assert(g3_audio_queued(a)==SLOTS*sizeof silent && starts==1 && creates==1);
     assert(!g3_audio_write(a,silent,sizeof silent) && a->rejectedFull==1);
-    g3_audio_set_output_ready(false);
+    // Normal production foreground policy can coexist with continued guest writes.
+    // Route visibility is not a sceneDidBecomeActive signal.
+    G3AudioIntent intent={0};
+    assert(g3AudioSetScene(&intent,true) && g3AudioSetPlaying(&intent,true));
+    assert(g3AudioSetScene(&intent,false)); scene.active=false; ++scene.generation;
+    assert(g3AudioObserveRoute(&intent,false,false,false,false,true) && !g3AudioWantsOutput(intent));
+    g3_audio_set_output_ready(g3AudioWantsOutput(intent));
     waitPark(); // No follow-up guest write: the existing output must stop.
     assert(stops==1 && last->pending==0);
     assert(!g3_audio_queued(a) && !g3_audio_write(a,silent,sizeof silent) && creates==1);
-    g3_audio_set_output_ready(true);
+    for(unsigned i=0;i<938;i++) {
+        assert(!g3_audio_queued(a) && !g3_audio_write(a,silent,sizeof silent));
+    }
+    assert(creates==1 && starts==1);
+    assert(g3AudioSetScene(&intent,true)); scene.active=true; ++scene.generation;
+    // An outstanding system interruption still vetoes normal scene resume.
+    assert(g3AudioBeginInterruption(&intent,G3AudioSystemInterruption));
+    g3_audio_set_output_ready(g3AudioWantsOutput(intent));
+    assert(!g3_audio_write(a,silent,sizeof silent));
+    assert(g3AudioEndInterruption(&intent,G3AudioSystemInterruption,true,false));
+    g3_audio_set_output_ready(g3AudioWantsOutput(intent));
     assert(g3_audio_write(a,silent,sizeof silent) && starts==2 && disposes==1);
     assert(g3_audio_queued(a)==sizeof silent);
     // No callbacks despite a running device: watchdog sets a backoff.
