@@ -263,3 +263,11 @@ subsequent raw buffer is available to reconstruct. Production retains its
 existing after-GPU completion/write/event sequence. The ARM64 fixture checks
 complete copies, truncated/malformed/oversize copies, and exact stock
 comparison; no runtime validation or second packet acceptance is claimed.
+
+The final later-ingress host from source
+`20270d36d6adc90a5944f2ff62cc70f087138290` completed its offline ARM64 link.
+Executable SHA-256:
+`52616c4ecec9ffbe0e1530114a170c9cf2589f7c20ce3a7cc1ff3c45c03749c6`.
+The receipt rechecks 37 AOT objects, next-boundary scope, and no run;
+local `offscreen-link-eop-later-sealed/{link.json,commands.txt}`.
+No GPU/game acceptance is claimed.
