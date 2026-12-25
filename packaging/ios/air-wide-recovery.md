@@ -595,3 +595,32 @@ observed 1792 pitch, tile count 1376256, format 0x28828 and attributes
 flip, EOP ACK or PNG. Actual worker stop reported the exact no-dispatch
 terminal; the original outer test receipt had an empty terminal, and
 offline replay recognizes the worker line only if it is unambiguous.
+
+The 1680 one-rectangle GPU witness then completed in 7.200 seconds:
+stock slot zero, exact 16-byte live fragment constant, generation 18,
+original shaders, Load/Store, submitted/drained, and 1,209,600/1,209,600
+nonzero sentinel pixels replaced by shader zeros. No flip or EOP was
+allowed. Its separately authorized post-rect observer took 6.672 seconds
+and saw real EOP 0x47 (length 6, event 4/index 5, source 1/IRQ 2) and a
+concurrent slot −1/mode 1 request, with no ACK. The actual EOP four-byte
+destination had one direct mapped owner and writable protections
+(0x33), physically separate from all three video slots. The next
+4:3 observer took 3.034 seconds and confirmed three actual stock Metal
+targets plus a real full-frame 1280×960 first rectangle (pitch 1280,
+tiles 1228800, independently matching shader IDs from the 1680 probe).
+It never dispatched, and no native gameplay frame of either ratio exists.
+
+The regular Play EOP compiler/renderer does not recognize a special
+label-allocation type. It binds stock `finish_event -> releaseGuest ->
+finishGeometry -> afterGPU -> publish`, validates actual writable backing
+at publication, and raises graphics event 0x40 only after a successful
+write. The independent 1680 signal candidate adds the observed shape,
+unique non-overlapping direct owner, live graphics subscription, and
+a same-generation restriction, without imposing an invented allocator
+type. The real stock publish remains ordered behind GPU completion.
+Read-only successor WAIT and actual blocked graphics waiter census are
+distinguished from eventual kernel event return. The observed type 3 is
+just an allocation type, and a waiter count is not consumption. Flip
+remains forbidden in this candidate; any future return to ordinary Play
+must keep genuine `submit_flip -> scanout_frame -> present completion ->
+guest flip event` intact, never inject success or fake labels.
