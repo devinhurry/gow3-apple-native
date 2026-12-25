@@ -102,3 +102,17 @@ ROMFS trace enabled. A separate small synthetic DMROMFS was read through the
 actual ARM64 ImageFS code: exact two positive read records appeared in order;
 missing, EOF, stale file descriptor and disabled logging produced none.
 This proves the collection plumbing, not any later gameplay route.
+
+**EOP audit run:** sealed host
+`db57b5d9819362e3c3ddd98afc263246a9f395ac3b401f64c0d8eded75f49e30`
+ran once (1.626 s) with unchanged inputs. Again one drained stock draw,
+1,123,200 exact expected pixels, three targets and zero flips. Observation
+sequence 1 was a complete six-DWORD 0x47 EOP (event 4, event index 5, data
+source 1, interrupt 2; stock release shape valid; address present and
+eight-byte aligned), after the draw had drained, VM generation 18.
+Sequence 2 was a flip request for slot -1, mode 1, same generation and
+drained state. Neither event was acknowledged. No second draw or compute
+was dispatched or observed; the harness reported the expected blocked
+metadata boundary. This resolves the packet shape and observer-arrival
+order, not a GPU presentation dependency or permission to emulate a
+write/flip. The private result directory is `offscreen1560-eop-audit-first`.
