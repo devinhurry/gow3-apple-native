@@ -4,6 +4,14 @@
 #include <os/lock.h>
 #include "GaiaShadowSample.h"
 #include "GaiaGroundLineage.h"
+#include "GaiaD2Input.h"
+
+// Existing serial render worker only; reset before every real fragment bind.
+static G3GaiaD2Input g3GaiaBenchD2Input;
+static BOOL g3GaiaBenchD2Capture,g3GaiaBenchD2Bound;
+static unsigned g3GaiaBenchD2AdapterWord;
+static uint32_t g3GaiaBenchD2Aux[10];
+
 
 static BOOL g3GaiaBenchEnabled(void) {
     const char *mode=getenv("G3_GAIA_SHADOW_SAMPLE_BENCH");
@@ -11,6 +19,25 @@ static BOOL g3GaiaBenchEnabled(void) {
 }
 #define G3_GAIA_BENCH_POINTS "600:635,614:636,620:626,598:631,719:594,756:617,743:608,800:630"
 static const simd_uint2 g3GaiaBenchPoints[]={{600,635},{614,636},{620,626},{598,631},{719,594},{756,617},{743,608},{800,630}};
+static void g3GaiaBenchD2Describe(unsigned frame,unsigned order,id<MTLTexture> view) {
+    const G3GaiaD2Input *s=&g3GaiaBenchD2Input;
+    fprintf(stderr,"gaia-bench-d2-abi frame=%u order=%u scene=%08x logical_scene=%08x logical_slot3=%08x size=%u offset=%u "
+        "scale=%a,%a origin=%a,%a width=%lu height=%lu r=%u a=%u\n",
+        frame,order,s->scene,s->logicalScene,s->logicalSlot3,s->sizeInBytes,s->offsetWord&255u,
+        g3_gaia_d2_constant(s,4),g3_gaia_d2_constant(s,5),g3_gaia_d2_constant(s,6),g3_gaia_d2_constant(s,7),
+        (unsigned long)view.width,(unsigned long)view.height,(unsigned)view.swizzle.red,(unsigned)view.swizzle.alpha);
+    fprintf(stderr,"gaia-bench-d2-aux frame=%u order=%u adapter_slot3=%u words29_to38=",frame,order,g3GaiaBenchD2AdapterWord);
+    for(unsigned i=0;i<10;++i) fprintf(stderr,"%s%08x",i ? "," : "",g3GaiaBenchD2Aux[i]);
+    fputc('\n',stderr);
+    for(unsigned i=0;i<sizeof g3GaiaBenchPoints/sizeof *g3GaiaBenchPoints;i++) {
+        const simd_uint2 probe=g3GaiaBenchPoints[i];
+        unsigned tx=0,ty=0;
+        const bool known=g3_gaia_d2_texel(s,probe.x+0.5f,probe.y+0.5f,(unsigned)view.width,(unsigned)view.height,&tx,&ty);
+        fprintf(stderr,"gaia-bench-d2-coord frame=%u order=%u frag=%u,%u texel=%u,%u known=%u raster_coverage=unknown roi_verified=0\n",
+                frame,order,probe.x,probe.y,tx,ty,known);
+    }
+}
+
 static BOOL g3GaiaBenchArm(id<MTLDevice> device) {
     if(!getenv("G3_GAIA_SHADOW_SAMPLE_BENCH") && !getenv("G3_GAIA_SHADOW_SAMPLE_LIBRARY") &&
        !getenv("G3_GAIA_SHADOW_SAMPLE_POINTS")) return YES;
@@ -18,7 +45,7 @@ static BOOL g3GaiaBenchArm(id<MTLDevice> device) {
     const char *points=getenv("G3_GAIA_SHADOW_SAMPLE_POINTS");
     if(g3GaiaBenchEnabled() && lib && lib[0]=='/' && points && !strcmp(points,G3_GAIA_BENCH_POINTS)) {
         id<MTLLibrary> library=[device newLibraryWithURL:[NSURL fileURLWithPath:@(lib)] error:nil];
-        if([library newFunctionWithName:@"gaia_shadow_color"] && [library newFunctionWithName:@"gaia_shadow_stencil"]) {
+        if([library newFunctionWithName:@"gaia_shadow_color_d2"] && [library newFunctionWithName:@"gaia_shadow_stencil"]) {
             fprintf(stderr,"gaia-shadow-bench armed=1 points=%s roi_verified=0\n",points);
             return YES;
         }
@@ -156,7 +183,7 @@ static BOOL g3GaiaBenchReject(const char *stage,NSError *failure) {
 
 - (BOOL)gaiaBenchRead:(id<MTLTexture>)ms resolved:(id<MTLTexture>)resolved stencilOwner:(id<MTLTexture>)depth
                frame:(unsigned)frame producer:(unsigned)producer resolveEvent:(unsigned)resolveEvent
-                stamp:(G3ShadowStamp)stamp {
+                stamp:(G3ShadowStamp)stamp d2Input:(const G3GaiaD2Input *)d2 {
     if(!ms || !resolved || ms.width!=1280 || ms.height!=720 || resolved.width!=1280 || resolved.height!=720 ||
        ms.textureType!=MTLTextureType2DMultisample || resolved.textureType!=MTLTextureType2D ||
        ms.sampleCount!=2 || resolved.sampleCount!=1 || !producer || !resolveEvent || !stamp.mapping)
@@ -169,7 +196,7 @@ static BOOL g3GaiaBenchReject(const char *stage,NSError *failure) {
     NSError *failure=nil;
     id<MTLLibrary> library=[_device newLibraryWithURL:[NSURL fileURLWithPath:@(lib)] error:&failure];
     if(!library) return g3GaiaBenchReject("library-open",failure);
-    id<MTLFunction> sample=[library newFunctionWithName:@"gaia_shadow_color"];
+    id<MTLFunction> sample=[library newFunctionWithName:@"gaia_shadow_color_d2"];
     if(!sample) return g3GaiaBenchReject("library-color-entry",nil);
     id<MTLComputePipelineState> colorPipe=[_device newComputePipelineStateWithFunction:sample error:&failure];
     if(!colorPipe) return g3GaiaBenchReject("color-pipeline",failure);
@@ -185,9 +212,15 @@ static BOOL g3GaiaBenchReject(const char *stage,NSError *failure) {
     // these are not certified feet coordinates until the same output is reviewed.
     const simd_uint2 *xy=g3GaiaBenchPoints;
     const uint32_t count=sizeof g3GaiaBenchPoints/sizeof *xy;
-    id<MTLBuffer> points=[_device newBufferWithBytes:xy length:sizeof(g3GaiaBenchPoints) options:MTLResourceStorageModeShared];
+    simd_uint4 probe[sizeof g3GaiaBenchPoints/sizeof *xy];
+    for(unsigned i=0;i<count;++i) {
+        unsigned x,y;
+        const BOOL known=g3_gaia_d2_texel(d2,xy[i].x+0.5f,xy[i].y+0.5f,(unsigned)resolved.width,(unsigned)resolved.height,&x,&y);
+        probe[i]=(simd_uint4){xy[i].x,xy[i].y,known ? x : UINT_MAX,known ? y : UINT_MAX};
+    }
+    id<MTLBuffer> points=[_device newBufferWithBytes:probe length:sizeof(probe) options:MTLResourceStorageModeShared];
     id<MTLBuffer> size=[_device newBufferWithBytes:&count length:sizeof(count) options:MTLResourceStorageModeShared];
-    id<MTLBuffer> values=[_device newBufferWithLength:sizeof(simd_float4)*count options:MTLResourceStorageModeShared];
+    id<MTLBuffer> values=[_device newBufferWithLength:2*sizeof(simd_float4)*count options:MTLResourceStorageModeShared];
     id<MTLBuffer> stencilValues=stencilPipe ?
         [_device newBufferWithLength:sizeof(simd_uint4)*count options:MTLResourceStorageModeShared] : nil;
     id<MTL4CommandBuffer> cmd=[_device newCommandBuffer];
@@ -250,13 +283,16 @@ static BOOL g3GaiaBenchReject(const char *stage,NSError *failure) {
     const simd_uint4 *z=readStencil ? stencilValues.contents : NULL;
     unsigned complete=0;
     for(unsigned i=0;i<count;++i)
-        if(p[i].w==1) {
+        if(p[i*2].w==1) {
+            const simd_float4 ra=p[i*2+1];
+            fprintf(stderr,"gaia-bench-d2-ra frame=%u producer=%u resolve=%u frag=%u,%u mapped=%u,%u r=%.6f a=%.6f known=%u coverage=unknown\n",
+                frame,producer,resolveEvent,xy[i].x,xy[i].y,probe[i].z,probe[i].w,ra.x,ra.y,ra.w==1);
             ++complete;
             fprintf(stderr,"gaia-shadow-point frame=%u x=%u y=%u map=%llu producer=%u resolve=%u "
                 "ms0=%.6f ms1=%.6f single=%.6f stencil_known=%u stencil0=%u stencil1=%u "
                 "front=%x back=%x control=%x stencil_phase=post-consumer writer_transfer=%u resolve_in=%u resolve_out=%u reader_transfer=%u shader_r_swizzle=%u linear_average_expected=%u roi_verified=0\n",
                 frame,xy[i].x,xy[i].y,(unsigned long long)stamp.mapping,producer,resolveEvent,
-                p[i].x,p[i].y,p[i].z,z && z[i].w==1,z ? z[i].x : 0,z ? z[i].y : 0,
+                p[i*2].x,p[i*2].y,p[i*2].z,z && z[i].w==1,z ? z[i].x : 0,z ? z[i].y : 0,
                 g3GaiaBenchFront,g3GaiaBenchBack,g3GaiaBenchControl,
                 (unsigned)g3GaiaBenchProducerTransfer,(unsigned)g3GaiaBenchResolveIn,
                 (unsigned)g3GaiaBenchResolveOut,(unsigned)transfers.direct,(unsigned)ms.swizzle.red,

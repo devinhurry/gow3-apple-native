@@ -739,3 +739,28 @@ Store root/physical extent/VM generation/write order, and the first
 subsequent actual texture binding (or resolve/copy) of that same version
 through to VideoOut. A later overwrite, wrong format/extent, missing
 edge, or occluded output is unknown, never a ground pass.
+
+### D2 auxiliary-layout discriminator (bench only; unrun)
+
+Both original byte-matched D2 variants compiled offline with the existing
+SPIRV-Cross recipe and Metal `offsetof` assertions. Native byte offsets
+are 80 (packed first buffer-offset word), 124/128 (physical/logical
+scene size), and 152 (the unified binding 5 entry used by fragment
+texture 3). The generic host fills scene dimensions at dwords 29/30;
+the separately calculated texture word is recorded along with actual aux
+dwords 29–38. This is a concrete ABI difference worth testing. It does not
+prove that the selected draw used either variant's ABI, that later bindings
+did not put legitimate data in dwords 31/32, or that it caused the symptom.
+The bench now requires the actual selected original function (resolved
+alias; exclude live/supplement), reflected constant buffer 2 / exact
+160-byte declaration, and the same unique real resolved fragment slot 3.
+It reports shader-side dimensions and R/A swizzles and computes candidate
+fragment-centre coordinates using the actual buffer-bounds and offsets.
+The new standalone kernel returns bounded mapped R+A from that same view;
+invalid mapping never reads a substituted pixel. Coordinates are still
+candidate pixel centres and do not assert actual fragment coverage.
+For an intermediate destination, real primary Store, registered root,
+physical range, VM generation and before/after write version are reported
+independently, with unknown when the stable stamp cannot be read.
+Neither this sample nor Store witness says who next sampled the intermediate,
+that it reached VideoOut, or that the game was fixed.

@@ -491,6 +491,32 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     }
     enc_r_args(nil,stageMask,aux.gpuAddress,0);
     enc_r_args(nil,stageMask,aux.gpuAddress+768,25);
+#if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+    if(g3GaiaBenchD2Capture && stageMask==MTLRenderStageFragment) {
+        unsigned n=0, word=0;
+        const void *alias=NULL;
+        for(NSUInteger k=0;k<count;k++) {
+            const G3BindingOp *op=ops+k;
+            if(!op->used || op->type!=MTLBindingTypeBuffer || op->index!=2) continue;
+            if(op->nameKind!=G3BindConstant || op->number<stage->base) { n+=2; continue; }
+            unsigned i=op->number-stage->base;
+            ++n;
+            if(i<stage->buffers && op->bufferSize==sizeof(g3GaiaBenchD2Input.alias) &&
+               buffers[i].length>=sizeof(g3GaiaBenchD2Input.alias)) alias=buffers[i].contents;
+        }
+        if(!stage->nativePS && n==1 && alias && g3AuxTextureWord(stage->base,stage->buffers,3,&word) ) {
+            // Proved by static offsetof asserts with the exact Metal translation
+            // of both byte-matched D2 variants. Keep renderer word separate.
+            g3GaiaBenchD2Input.scene=words[31]; g3GaiaBenchD2Input.logicalScene=words[32];
+            g3GaiaBenchD2Input.logicalSlot3=words[38];
+            g3GaiaBenchD2AdapterWord=word;
+            memcpy(g3GaiaBenchD2Aux,words+29,sizeof g3GaiaBenchD2Aux);
+            g3GaiaBenchD2Input.sizeInBytes=sizes[1]; g3GaiaBenchD2Input.offsetWord=words[20];
+            memcpy(g3GaiaBenchD2Input.alias,alias,sizeof g3GaiaBenchD2Input.alias);
+            g3GaiaBenchD2Bound=YES;
+        }
+    }
+#endif
     return YES;
 }
 
@@ -1253,9 +1279,21 @@ retryPipeline:
     g3ScoutSlot3View=nil;g3ScoutSlot4View=nil;
     g3ScoutSlotSeen[0]=g3ScoutSlotSeen[1]=0;
 #endif
+#if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+    NSString *d2Original=fs->name[fragmentVariant];
+    NSString *d2Alias=(fragmentVariant || !d2Original) ? nil : _variants[d2Original];
+    NSString *d2Function=d2Alias ?: d2Original;
+    g3GaiaBenchD2Bound=NO;
+    g3GaiaBenchD2Capture=g3GaiaBenchEnabled() && g3ScoutActive() && !livePS &&
+        !(!d2Alias && !fragmentVariant && [_supplementNames containsObject:d2Original]) &&
+        ([d2Function isEqualToString:@"g3_3ea8243dc299f63d_1"] || [d2Function isEqualToString:@"g3_3ea8243dc299f63d_2"]);
+#endif
     BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]
         probe:probe
     ];
+#if TARGET_OS_OSX && G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+    g3GaiaBenchD2Capture=NO;
+#endif
     if (!fragmentBound) {
 #ifdef GOW3_IOS_PLAY
         if (vertexBound && fragment.textureMismatch && !livePS) {
@@ -1505,6 +1543,19 @@ retryPipeline:
                             "gaia-shadow-point status=unknown stage=%s frame=%u producer=%u\n",
                             pin==G3GaiaViewChanged ? "slot4-owner-mismatch" : "slot4-view-not-held",frame,producer);
                         else if(g3_gaia_accounted_slots(g3GaiaBenchSlotTransfers(pinnedMS,pinnedResolve))) {
+                            const BOOL exactD2=g3GaiaBenchD2Bound && g3ScoutSlotSeen[0]==1 && g3ScoutSlot3View==pinnedResolve;
+                            const BOOL intermediateStore=slot==16 && _pass==batch && batch->scoutPass &&
+                                batch->scoutStore==MTLStoreActionStore && batch->colorAddress==draw->address &&
+                                target && g3TextureRoot(target)==g3TextureRoot(batch.base);
+                            const unsigned outputPass=batch->scoutPass;
+                            const uintptr_t outputAddress=draw->address;
+                            G3TextureTargetStamp outputBefore={0};
+                            const BOOL outputBeforeKnown=intermediateStore &&
+                                [_replay shadowObservedStamp:&outputBefore address:outputAddress];
+                            fprintf(stderr,"gaia-bench-d2-input frame=%u order=%u slot=3 same_resolved_view=%u function=%s reason=%s\n",
+                                frame,order,g3ScoutSlot3View==pinnedResolve,livePS ? "live" : d2Function.UTF8String ?: "missing",
+                                exactD2 ? "exact-bind" : "function-or-binding-unproven");
+                            if(exactD2) g3GaiaBenchD2Describe(frame,order,pinnedResolve);
                             g3GaiaBenchDone=YES;
                             g3GaiaBenchForgetSlot4(frame);
                             fprintf(stderr,"gaia-shadow-point stage=paired-bound frame=%u order=%u producer=%u resolve=%u pinned_views=2\n",
@@ -1553,12 +1604,29 @@ retryPipeline:
                                             (unsigned long long)writes.pendingAfter,writes.overflowBefore,writes.overflowAfter,
                                             foldedKnown,afterKnown,afterStamp,afterRoot,afterEffect,frameOpen);
                                 }
+                                if(intermediateStore) {
+                                    G3TextureTargetStamp saved={0};
+                                    id<MTLTexture> root=g3TextureRoot(target);
+                                    const BOOL same=root && g3TextureRoot(G3_SURFACE_GET(outputAddress))==root;
+                                    const BOOL known=same && [_replay shadowObservedStamp:&saved address:outputAddress];
+                                    const BOOL advanced=known && outputBeforeKnown && saved.lo==outputBefore.lo &&
+                                        saved.hi==outputBefore.hi && saved.map==outputBefore.map &&
+                                        saved.lastWrite>outputBefore.lastWrite;
+                                    fprintf(stderr,"gaia-bench-d2-intermediate frame=%u order=%u pass=%u root=%llu view=%llu "
+                                        "address=%llx lo=%llx hi=%llx generation=%llu before=%llu after=%llu "
+                                        "format=%lu stamp_known=%u same_root=%u write_advanced=%u store=1 lineage=unknown\n",
+                                        frame,order,outputPass,root.gpuResourceID._impl,target.gpuResourceID._impl,
+                                        (unsigned long long)outputAddress,(unsigned long long)saved.lo,(unsigned long long)saved.hi,
+                                        (unsigned long long)saved.map,(unsigned long long)outputBefore.lastWrite,(unsigned long long)saved.lastWrite,
+                                        (unsigned long)target.pixelFormat,known,same,advanced);
+                                }
                                 if(!afterEffect || !afterRoot || !afterStamp || !frameOpen) fprintf(stderr,
                                     "gaia-shadow-point status=unknown stage=after-drain producer_same=%u root_same=%u map_known=%u stamp_same=%u frame_open=%u\n",
                                     afterEffect,afterRoot,afterKnown,afterStamp,frameOpen);
                                 else {
                                     g3GaiaBenchProduced=[self gaiaBenchRead:pinnedMS resolved:pinnedResolve stencilOwner:pinnedDepth
-                                                                         frame:frame producer:producer resolveEvent:resolve stamp:source];
+                                                                         frame:frame producer:producer resolveEvent:resolve stamp:source
+                                                                          d2Input:exactD2 ? &g3GaiaBenchD2Input : NULL];
                                     if(g3GaiaBenchProduced)
                                         g3GaiaBenchNoteGroundConsumer(frame,order,producer,resolve,draw->vs,draw->ps,slot,mask,target,
                                             color && slot<16 && target && g3TextureRoot(target)==g3TextureRoot(_targets[slot]));
