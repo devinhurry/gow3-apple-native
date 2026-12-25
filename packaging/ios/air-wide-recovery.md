@@ -702,3 +702,15 @@ No live run and neither candidate qualifies a screenshot. The separate
 launcher's host pins are deliberately closed until approved normal strict
 verification; do not bypass that gate. Sealed prior captures, assets,
 checkpoints and executables are unchanged.
+
+For acceptance, pin the existing letterboxed Gaia reference by its exact
+SHA and compare only its active 1024x576 rectangle (y=96..671). The
+read-only `air_native_gaia_geometry.py` looks for near-exact central
+geometry across all four quadrants after accounting for the known 0.8
+reference capture scale. Inspect at least six static world landmarks and
+request genuinely new world details on both widened edges (or both
+vertically extended edges). Exclude moving actors, HUD and subtitles
+from landmark review. Crop/stretch, same-size but misframed shots and
+only one visibly new edge do not pass. The helper quantifies the supplied
+landmarks; human review still confirms matched world details, clear
+same-scene camera, and no bars. It never emits edited images.
