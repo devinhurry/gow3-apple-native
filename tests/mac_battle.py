@@ -30,6 +30,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import signal
 import statistics
 import subprocess
 import sys
@@ -568,6 +569,34 @@ class OpeningPhaseGate:
                 "transition_completed": len(self.received), "title_jobs_completed": len(self.title_done)}
 
 
+def observed_intro_may_extend(control, intro_stream, intro_file):
+    return (intro_stream and intro_file and control.stage>=3 and
+            [v["phase"] for v in control.menu_evidence]==["new-game","difficulty"])
+
+
+class ObservedMenuHold:
+    """Only the spawned offscreen test process may be paused."""
+    def __init__(self):
+        self.until = 0.0
+        self.used = set()
+
+    def begin(self, proc, number, now):
+        if self.until or number in self.used or len(self.used)>=3 or proc.poll() is not None:
+            return
+        proc.send_signal(signal.SIGSTOP)
+        self.used.add(number)
+        self.until = now+12.0
+
+    def resume(self, proc):
+        if self.until and proc.poll() is None:
+            proc.send_signal(signal.SIGCONT)
+        self.until = 0.0
+
+    def tick(self, proc, now, confirmed=False):
+        if self.until and (confirmed or now>=self.until):
+            self.resume(proc)
+
+
 class Controller:
     def __init__(self, directory, tolerance=0, *, credits_movie=False, opening_phase_gate=False, shadow_menu_observe=False):
         self.credits_movie = credits_movie
@@ -628,7 +657,8 @@ class Controller:
         if self.stage == 0 and self.opening_phase:
             self.opening_phase.feed(line,self.frame)
         m = SUBMIT.search(line)
-        if m and self.anchor is None and self.frame >= 1900 and int(m.group(1)) >= 1_000_000:
+        if (m and self.anchor is None and self.frame >= 1900 and int(m.group(1)) >= 1_000_000 and
+            (not self.shadow_menu_observe or (self.stage==4 and self.skip is not None))):
             self.anchor = self.frame
             if self.pre < len(PRELUDE):
                 # A command already visible to the guest cannot be safely
@@ -829,6 +859,8 @@ def run(args):
     started = time.monotonic()
     messages = queue.Queue()
     end_requested = False
+    menu_hold=ObservedMenuHold()
+    intro_stream=intro_file=extended=False
     reason = None
     proc = subprocess.Popen(command, cwd=directory, env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
@@ -851,11 +883,31 @@ def run(args):
                 except queue.Empty:
                     if proc.poll() is not None:
                         break
+                    if menu_hold.until:
+                        before=len(control.menu_evidence)
+                        control.feed("")
+                        menu_hold.tick(proc,time.monotonic(),confirmed=len(control.menu_evidence)>before)
                     continue
                 if line is None:
                     break
                 log.write(line)
+                before=len(control.menu_evidence)
                 control.feed(line)
+                if menu_observe:
+                    if control.menu_picture and line.startswith("shadow-menu-picture "):
+                        try:
+                            (directory/"shadow-menu-hold.request").unlink()
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            menu_hold.begin(proc,control.menu_picture[0],time.monotonic())
+                    menu_hold.tick(proc,time.monotonic(),confirmed=len(control.menu_evidence)>before)
+                    intro_stream |= line.startswith("Starting video stream /app0/EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/OPENINGINT.XVAG ")
+                    intro_file |= bool(re.fullmatch(r"opening-io mono_ns=\d+ member=2 op=open fd=\d+ off=0 wanted=0 rc=\d+ truncated=0\s*",line))
+                    if not extended and observed_intro_may_extend(control,intro_stream,intro_file):
+                        (directory/"shadow-observed-openingint.extend").touch()
+                        extended=True
+                        log.write("shadow-observed-extension approved=1 reason=both-menus-and-real-intro\n")
                 if shadow_relative and not shadow_anchor_written and control.anchor is not None and not control.error:
                     stamp=directory/"g3-shadow-battle-anchor.tmp"
                     stamp.write_text(f"{control.anchor}\n",encoding="ascii")
@@ -883,6 +935,7 @@ def run(args):
                     (directory / "finish").touch()
                     end_requested = True
         finally:
+            menu_hold.resume(proc)
             if proc.poll() is None and not end_requested:
                 proc.terminate()
             try:
@@ -911,7 +964,10 @@ def run(args):
     usage_selection=texture_stats["selection"] or {}
     usage_ok=args.texture_usage is None or (usage_selection.get("requested")==args.texture_usage and
         usage_selection.get("actual")==args.texture_usage and usage_selection.get("reason")=="none")
-    if menu_observe: result["observed_title_controls"] = control.menu_evidence
+    if menu_observe:
+        result["observed_title_controls"] = control.menu_evidence
+        result["menu_holds"] = sorted(menu_hold.used)
+        result["observed_openingint_extended"] = extended
     if control.opening_phase:
         result["opening_phase_gate"] = control.opening_phase.receipt()
     result.update({"credits_movie": args.credits_movie, "rom_bytes": rom.stat().st_size, "run_note": args.note,

@@ -172,7 +172,8 @@ static void g3ReadShadowAnchor(unsigned frames) {
     unsigned anchor=0;char nl=0;
     const BOOL exact=fscanf(f,"%u%c",&anchor,&nl)==2 && nl=='\n' && fgetc(f)==EOF;
     fclose(f);
-    const unsigned center=exact ? g3_shadow_scout_center_with_cap(anchor,stopAfter) : 0;
+    const unsigned center=exact ? (shadowMenuObserve ? g3_shadow_scout_center_with_cap(anchor,stopAfter)
+                                                     : g3_shadow_scout_center(anchor)) : 0;
     if(center && frames<center-G3ShadowScoutRadius) {
         atomic_store(&shadowScoutCenter,center);
         fprintf(stderr,"feet-window battle_anchor=%u center=%u radius=%u source=confirmed-controller-trigger\n",
@@ -294,6 +295,9 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
 #if G3_SHADOW_METADATA_SCOUT
     if(shadowScoutOnly) {
         atomic_store(&shadowScoutFrame,frames);
+        if(shadowMenuObserve && stopAfter==G3ShadowScoutObservedHostCap &&
+           !unlink("shadow-observed-openingint.extend"))
+            stopAfter=G3ShadowScoutExtendedHostCap;
         g3ReadShadowAnchor(frames);
         unsigned center=g3ShadowScoutCenter();
         if(center && frames==center+(shadowScoutRelative ? G3ShadowScoutRadius : 0)+1)
@@ -363,7 +367,12 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
             fprintf(stderr,"shadow-menu-picture id=%u output=%u\n",serial,frames);
     }
 #endif
-    if ((stopAfter && frames>=stopAfter) || !unlink("finish")) {
+    BOOL shadowObservedComplete=NO;
+#if G3_SHADOW_METADATA_SCOUT
+    const unsigned observedCenter=g3ShadowScoutCenter();
+    shadowObservedComplete=shadowMenuObserve && observedCenter && frames>=observedCenter+G3ShadowScoutRadius+1;
+#endif
+    if ((stopAfter && frames>=stopAfter) || shadowObservedComplete || !unlink("finish")) {
         if (benchmark && !finished) {
             unsigned first=frames>=PaceSamples ? frames-PaceSamples+1 : 2;
             for (unsigned i=first;i<=frames;++i) {
@@ -513,8 +522,8 @@ int main(int argc, const char **argv) {
 #endif
         if (getenv("G3_HOST_FRAMES")) stopAfter=atoi(getenv("G3_HOST_FRAMES"));
 #if G3_SHADOW_METADATA_SCOUT
-        if(shadowScoutRelative &&
-           stopAfter!=(shadowMenuObserve ? G3ShadowScoutObservedHostCap : G3ShadowScoutHostCap)) return 2;
+        if(shadowScoutRelative && (!stopAfter ||
+           (shadowMenuObserve ? stopAfter!=G3ShadowScoutObservedHostCap : stopAfter>G3ShadowScoutHostCap))) return 2;
 #endif
         if (getenv("G3_CAPTURE_INTERVAL")) interval=atoi(getenv("G3_CAPTURE_INTERVAL"));
         NSDictionary *pins=[NSDictionary dictionaryWithContentsOfFile:@(argv[3])];

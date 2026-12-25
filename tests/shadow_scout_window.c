@@ -6,6 +6,9 @@ int main(void) {
     assert(!g3_shadow_scout_center_with_cap(3500,4005));
     assert(g3_shadow_scout_center_with_cap(3500,4500)==4318);
     assert(!g3_shadow_scout_center_with_cap(3500,4501));
+    assert(g3_shadow_scout_center_with_cap(5200,6200)==6018);
+    assert(!g3_shadow_scout_center_with_cap(5400,6200));
+
 
     assert(g3_shadow_scout_center(0)==0);
     assert(g3_shadow_scout_center(1899)==0);

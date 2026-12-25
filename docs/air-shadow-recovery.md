@@ -318,3 +318,30 @@ separately authorized, a minimal offscreen observation sufficient for
 a human to identify that actual highlighted menu. A generic title string,
 cold splash, DCB count, pad report, or the other Gaia route cannot
 qualify it. None is wired into the reducer in this source-only pass.
+
+### Traced fresh-opening visual checkpoint
+
+The offscreen observed-menu host `804c1992db7e989aee8c6eac5cfb224e1c9028c7913b70bf7c973e9fd42cb8ac`
+at source `9781629` verified the original 2c5209 / Pair / 720 cohort.
+Title qualified at guest flip 1878, press at host 1879. Credits file
+ticket 1 opened/read/closed and the unique observed decoder ticket 3
+was created and deleted. Three explicitly requested private frames
+showed black (2429), white (3117) and the real highlighted New Game
+control (3380), respectively. Operator confirmed only the third.
+The exact stock Circle press/release reached the guest starting at host
+3787. No validated difficulty observation, introduction, or battle
+anchor followed by the 4500 logical cap: guest drain 4501, 125.052 s,
+diagnostic exit 5. No user window, audio playback, pixels outside the
+three explicit captures or renderer change. Do not claim shadow repair.
+
+A separately prepared opt-in experiment can pause only its own spawned
+test process when an actual requested menu frame is ready, for at most
+12 wall seconds per requested hold (three holds maximum) and resume
+on correct operator input or automatic timeout. Wall bound remains
+260 seconds, no clock values are fabricated, and cleanup always
+resumes the child before termination. The hard logical cap may grow
+from 4500 to 6200 only after both distinct observed menu actions are
+recorded along with actual OPENINGINT BSF open and stream beginning.
+This variant only recognizes a battle anchor after successful
+opening skip; it stops at that anchor +843 if reached before the
+ceiling. Normal caps, inputs and production rendering stay unchanged.

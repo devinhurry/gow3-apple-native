@@ -87,6 +87,35 @@ class FreshOpeningPhase(unittest.TestCase):
 
 
 class ObservedMenu(unittest.TestCase):
+    def test_hold_only_stops_spawned_process_then_resumes(self):
+        hold=battle.ObservedMenuHold()
+        proc=mock.Mock()
+        proc.poll.return_value=None
+        hold.begin(proc,1,100)
+        proc.send_signal.assert_called_once_with(battle.signal.SIGSTOP)
+        hold.tick(proc,111)
+        self.assertEqual(proc.send_signal.call_count,1)
+        hold.tick(proc,112)
+        proc.send_signal.assert_called_with(battle.signal.SIGCONT)
+        hold.begin(proc,1,113)
+        self.assertEqual(proc.send_signal.call_count,2)
+        hold.begin(proc,2,113)
+        hold.tick(proc,114,confirmed=True)
+        self.assertEqual(proc.send_signal.call_count,4)
+
+    def test_extension_requires_two_real_operator_roles_and_intro_signals(self):
+        c=battle.Controller(Path("/unused"),shadow_menu_observe=True)
+        c.stage=3
+        c.menu_evidence=[{"role":"irrelevant","phase":"new-game"}]
+        self.assertFalse(battle.observed_intro_may_extend(c,True,True))
+        c.menu_evidence.append({"phase":"difficulty"})
+        for flags in ((True,False),(False,True),(False,False)):
+            self.assertFalse(battle.observed_intro_may_extend(c,*flags))
+        self.assertTrue(battle.observed_intro_may_extend(c,True,True))
+        c.feed("GNM flip 3400 index=1 arg=0")
+        c.feed("GNM submit 10 dcb=100 bytes=2000000")
+        self.assertIsNone(c.anchor)
+
     def test_only_same_fresh_picture_and_role_allow_operator_input(self):
         with tempfile.TemporaryDirectory() as temp:
             directory=Path(temp)
