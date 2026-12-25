@@ -345,3 +345,14 @@ without weakening any checks. An ARM64 CPU fixture validated byte mismatch,
 bar corruption, dim/blank and positive cases. A separated synthetic source
 entry is available to exercise the same renderer and readback without
 guest boot or PNG, only upon a later explicit GPU authorization.
+
+**Non-game 4:3 GPU fixture:** sealed `54eb813b…` ran once, 5.127 s,
+exit 0. A synthetic in-memory 1280×720 BGRA8 texture passed the genuine
+stock Metal display sampling, ordered composition and readback with
+1024×576 content, 96+96 black rows, and all 589,824 interior pixels
+nonblack and exactly equal to the stock fit intermediate. No guest boot,
+PNG, playback, or visible window; input identities unchanged. This excludes
+a universal failure of the GPU composition helper for its proven source
+contract. It does not diagnose the earlier live source rejection or yield
+a screenshot; any future live attempt must expose its exact rejection
+stage instead of weakening qualification.
