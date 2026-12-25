@@ -1149,7 +1149,7 @@ static int dma_permits(uintptr_t at,uint64_t size,int access) {
     return 1;
 }
 
-#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
 bool g3AirWideFragment(uintptr_t addr,void *out) {
     read_lock();
     bool ok=dma_permits(addr,16,PROT_READ);
@@ -1464,7 +1464,7 @@ done:
 }
 #endif
 
-#if G3_AIR_WIDE_NEXT_BOUNDARY || G3_AIR_WIDE_1680_AFTER_RECT
+#if G3_AIR_WIDE_NEXT_BOUNDARY || G3_AIR_WIDE_1680_AFTER_RECT || G3_AIR_NATIVE_43_AFTER_RECT
 #include "../packaging/ios/AirWideEopAudit.h"
 /* No mutation: a writable, non-overlapping VMA is not by itself a proven
  * label allocation. Physical overlap matters even when guest VAs differ. */
@@ -1507,9 +1507,14 @@ G3AirLabelProof g3AirEopLabelProof(uintptr_t label,const uintptr_t slots[3],uint
     return observeLabel(label,slots,5111808,epoch,owner);
 }
 #endif
-#if G3_AIR_WIDE_1680_AFTER_RECT
-G3AirLabelProof g3Air1680LabelProof(uintptr_t label,const uintptr_t slots[3],uint64_t epoch,G3AirLabelOwner *owner) {
-    return observeLabel(label,slots,5505024,epoch,owner);
+#if G3_AIR_WIDE_1680_AFTER_RECT || G3_AIR_NATIVE_43_AFTER_RECT
+G3AirLabelProof g3AirNativeLabelProof(uintptr_t label,const uintptr_t slots[3],uint64_t epoch,G3AirLabelOwner *owner) {
+#if G3_AIR_NATIVE_43_AFTER_RECT
+    const uint64_t span=4915200;
+#else
+    const uint64_t span=5505024;
+#endif
+    return observeLabel(label,slots,span,epoch,owner);
 }
 #endif
 #endif

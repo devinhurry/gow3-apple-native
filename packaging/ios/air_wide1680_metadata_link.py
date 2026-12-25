@@ -18,11 +18,12 @@ REGISTER43_HOST="536c06264acb925489049c0f2cf2e5913add0a0cc44769b110b2f42cb87c0b3
 def load(path):
     return json.loads((path/"link.json").read_text())
 
-def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False,after_rect=False,native43=False):
-    if first_stock_rect and not typed_dual:raise ValueError("first rect requires typed metadata")
+def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False,after_rect=False,native43=False,stock_signal=False):
+    if first_stock_rect and not typed_dual and not native43:raise ValueError("first rect requires typed metadata")
     if after_rect and not first_stock_rect:raise ValueError("post-rect observer requires exact first draw")
-    if native43 and (after_rect or first_stock_rect or typed_dual):
-        raise ValueError("native 4:3 may observe only its own first packet")
+    if stock_signal and (not after_rect or native43):raise ValueError("stock signal requires independently proven 1680 EOP")
+    if native43 and typed_dual:
+        raise ValueError("native 4:3 may only use its own first packet")
     expected_registration=REGISTER43_HOST if native43 else REGISTER_HOST
     stock_seal=load(stock)
     reg=load(registration)
@@ -88,6 +89,9 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
         source=source.replace("d.drawGuest || d.flip","!d.drawGuest || d.flip",1)
     if after_rect:
         source=source.replace('"exclusive-first-original-rect-no-ack"','"exclusive-first-original-rect-readonly-after"',1)
+    if stock_signal:
+        source=source.replace('"exclusive-first-original-rect-readonly-after"','"exclusive-first-proven-stock-eop-signal"',1)
+        source=source.replace("d.release || d.dma","!d.release || d.dma",1)
     if native43:
         source=source.replace("airWide1680MetadataDisplay","airNative43MetadataDisplay")
         source=source.replace('getenv("G3_AIR_WIDE_1680_METADATA")','getenv("G3_AIR_NATIVE_43_METADATA")',1)
@@ -101,7 +105,7 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
          else str(out/"ios_play.m.o") if x==str(stock/"ios_play.m.o") else x for x in cmd]
     env=dict(os.environ,TMPDIR=str(out/"tmp"),CLANG_MODULE_CACHE_PATH=str(out/"tmp"/"modules"))
     def run(argv):
-        with (out/"commands.txt").open("a") as f:f.write(shlex.join(argv)+"\n")
+        with (out/"commands.txt").open("a") as f:f.write(shlex.join(map(str,argv))+"\n")
         subprocess.run(argv,check=True,env=env)
     run(cmd)
     if typed_dual and not first_stock_rect:
@@ -117,7 +121,7 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
         current=original.read_text()
         target=out/"Screen.m"
         screen=(stock/"packaging/ios/Screen.m").read_text()
-        feature="#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW"
+        feature="#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW"
         def splice(start,end):
             nonlocal screen
             if screen.count(end)!=1 or current.count(start)!=1 or end not in current:
@@ -140,22 +144,45 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
         next_method="- (BOOL)airWide1680AllocationProof"
         i,j=screen.index(adapter),screen.index(next_method,screen.index(adapter))
         screen=screen[:i]+proof+current[current.index(adapter):current.index(next_method)]+screen[j:]
+        if native43:
+            vert="#if TARGET_OS_OSX && G3_AIR_NATIVE_43_ADAPTER"
+            normal="- (G3Display)display {"
+            if screen.count(normal)!=1 or current.count(vert)!=1:raise ValueError("unknown stock 4:3 renderer")
+            screen=screen.replace(normal,vert+current.split(vert,1)[1].split(normal,1)[0]+normal,1)
+        if stock_signal:
+            release="static int releaseGuest("
+            stop="extern int runtime_memory_dma"
+            if screen.count(release)!=1 or current.count(release)!=1:raise ValueError("unknown stock release callback")
+            i,j=screen.index(release),screen.index(stop,screen.index(release))
+            a,b=current.index(release),current.index(stop,current.index(release))
+            screen=screen[:i]+current[a:b]+screen[j:]
         target.write_text(screen)
         c=next(shlex.split(x) for x in lines if str(stock/"packaging/ios/Screen.m") in shlex.split(x))
-        c.insert(1,"-DG3_AIR_WIDE_1680_FIRST_DRAW=1")
+        c.insert(1,"-DG3_AIR_NATIVE_43_FIRST_DRAW=1" if native43 else "-DG3_AIR_WIDE_1680_FIRST_DRAW=1")
+        if native43:c.insert(1,"-DG3_AIR_NATIVE_43_ADAPTER=1")
+        if stock_signal:c.insert(1,"-DG3_AIR_WIDE_1680_STOCK_SIGNAL=1")
         c[-3:]=[str(target),"-o",str(out/"Screen.m.o")]
         run(c)
         scoped["Screen.m.o"]=out/"Screen.m.o"
         for n in ("Bootstrap.c.o","Submit.c.o","runtime_memory.c.o"):
-            src=registration if n=="runtime_memory.c.o" else observer
+            src=registration if native43 or n=="runtime_memory.c.o" else observer
             cmds=[shlex.split(x) for x in (src/"commands.txt").read_text().splitlines()]
             c=next(c for c in cmds if c[-1]==str(src/n))
-            c.insert(1,"-DG3_AIR_WIDE_1680_FIRST_DRAW=1")
-            if after_rect:c.insert(1,"-DG3_AIR_WIDE_1680_AFTER_RECT=1")
+            c.insert(1,"-DG3_AIR_NATIVE_43_FIRST_DRAW=1" if native43 else "-DG3_AIR_WIDE_1680_FIRST_DRAW=1")
+            if native43:c.insert(1,"-DG3_AIR_NATIVE_43_METADATA=1")
+            if after_rect:c.insert(1,"-DG3_AIR_NATIVE_43_AFTER_RECT=1" if native43 else "-DG3_AIR_WIDE_1680_AFTER_RECT=1")
+            if stock_signal:c.insert(1,"-DG3_AIR_WIDE_1680_STOCK_SIGNAL=1")
             c[-1]=str(out/n)
             run(c)
             scoped[n]=out/n
-    if native43:
+    if after_rect:
+        info=Path(next(x for x in old if Path(x).name=="Events.c.o"))
+        flags=json.loads(info.with_suffix(".inputs.json").read_text())["inputs"]["flags"]
+        event=[flags[0],"-DG3_AIR_NATIVE_43_AFTER_RECT=1" if native43 else "-DG3_AIR_WIDE_1680_AFTER_RECT=1",*flags[1:],"-c",REPO/"packaging/ios/Events.c","-o",out/"Events.c.o"]
+        if stock_signal:event.insert(1,"-DG3_AIR_WIDE_1680_STOCK_SIGNAL=1")
+        run(event)
+        scoped["Events.c.o"]=out/"Events.c.o"
+    if native43 and not first_stock_rect:
         cmds=[shlex.split(x) for x in (registration/"commands.txt").read_text().splitlines()]
         for n in ("Bootstrap.c.o","Submit.c.o"):
             c=next(c for c in cmds if c[-1]==str(registration/n))
@@ -196,7 +223,7 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
     r=dict(host=sha(executable),stock=FIXTURE_HOST,metadata=OBS_HOST if not native43 else None,registration=expected_registration,
            profile=1280 if native43 else 1680,height=960 if native43 else 720,graphics=stock_seal["graphics"],boot=reg["boot"],patch=reg["patch"],
            aot=reg["aot"],runtime_override={k:sha(v) for k,v in scoped.items()},game_run=False,
-           actual_draw=False,actual_flip=False,actual_ack=False,typed_dual=typed_dual,first_stock_rect=first_stock_rect,after_rect=after_rect)
+           actual_draw=False,actual_flip=False,actual_ack=False,typed_dual=typed_dual,first_stock_rect=first_stock_rect,after_rect=after_rect,stock_signal=stock_signal)
     (out/"link.json").write_text(json.dumps(r,indent=2)+"\n")
     print(r["host"])
 
@@ -207,5 +234,6 @@ if __name__=="__main__":
     a.add_argument("--first-stock-rect",action="store_true")
     a.add_argument("--after-rect",action="store_true")
     a.add_argument("--native43",action="store_true")
+    a.add_argument("--stock-signal",action="store_true")
     v=a.parse_args()
-    link(v.stock,v.registration,v.observer,v.out,v.typed_dual,v.first_stock_rect,v.after_rect,v.native43)
+    link(v.stock,v.registration,v.observer,v.out,v.typed_dual,v.first_stock_rect,v.after_rect,v.native43,v.stock_signal)

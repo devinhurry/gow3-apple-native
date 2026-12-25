@@ -11,7 +11,7 @@
 #include "AirWide1680Metadata.h"
 #include "AirWideEopAudit.h"
 extern uint64_t g3AirNativeRegistrationEpoch(void);
-#if G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_NATIVE_FIRST_DRAW
 #include "TileLayout.h"
 extern uint64_t runtime_memory_metal_generation(void);
 extern bool g3AirWideFragment(uintptr_t,void *);
@@ -31,11 +31,16 @@ extern uint64_t runtime_memory_metal_generation(void);
 #include <dispatch/dispatch.h>
 #include <stdatomic.h>
 #include "Bootstrap.h"
-#if G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_NATIVE_FIRST_DRAW
 extern bool g3AirWide1680SlotZero(const G3Draw *,uint64_t);
 extern bool g3AirWide1680DrawOnce(const G3Draw *,uint64_t);
-#if G3_AIR_WIDE_1680_AFTER_RECT
-extern void g3Air1680BoundaryEop(G3AirEopAudit,uintptr_t);
+#if G3_AIR_NATIVE_AFTER_RECT
+extern uint64_t g3Air1680BoundaryEop(G3AirEopAudit,uintptr_t,G3AirWaitProof);
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+extern void g3Air1680DisarmStockSignal(void);
+extern void g3Air1680MarkActualSignal(void);
+extern int runtime_memory_write_backing_if_generation(uintptr_t,const void *,uint64_t,uint64_t,uint64_t *);
+#endif
 #endif
 #endif
 #include "MobileEnv.h"
@@ -197,27 +202,28 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
                 "present=%u stock_encoding=%u stock_footprint=%zu lease=unverified\n",
                 t.width,t.height,t.pitch,t.format,t.has_source,t.known_encoding,footprint);
         }
-#if G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_NATIVE_FIRST_DRAW
         unsigned rowBytes=0,tiledBytes=0;
         const bool fixed=c[0x8f]==15 && !c[0xc] && !r->query && !(c[0x1e0]&0x40000000) && c[0]==3 &&
-            !c[0x31b] && !c[0x31f] && !c[0x321] && !c[0x325] && c[0x31e]==(1680u|(720u<<16));
-        if (!g3Air1680FirstRect(m,d.width,d.height,r->uconfig[0x242],vertices,r->instances,
-                 indices!=0,d.vs,d.ps,fixed) ||
-            !g3_tile_layout(10,1680,720,m.pitch,32,&rowBytes,&tiledBytes) ||
-            rowBytes!=7168 || tiledBytes!=5505024 || !g3AirWide1680SlotZero(&d,epoch))
-            return "Air 1680 exact stock rectangle descriptors/slot rejected";
+            !c[0x31b] && !c[0x31f] && !c[0x321] && !c[0x325] && c[0x31e]==(G3_AIR_WIDE_WIDTH|(G3_AIR_WIDE_HEIGHT<<16));
+        const bool native43=G3_AIR_WIDE_HEIGHT==960;
+        if (!g3AirNativeFirstRect(m,d.width,d.height,r->uconfig[0x242],vertices,r->instances,
+                 indices!=0,d.vs,d.ps,fixed,native43) ||
+            !g3_tile_layout(10,d.width,d.height,m.pitch,32,&rowBytes,&tiledBytes) ||
+            rowBytes!=G3_AIR_NATIVE_RECT_ROW || tiledBytes!=G3_AIR_NATIVE_SCOPE_BYTES || !g3AirWide1680SlotZero(&d,epoch))
+            return G3_AIR_NATIVE_TAG " exact stock rectangle descriptors/slot rejected";
         const uint32_t *f=s+0x10;
         const uintptr_t address=(uintptr_t)f[0]|((uintptr_t)(f[1]&0xfffu)<<32);
         if ((f[1]>>16)!=16 || f[2]!=1 || !g3AirWideFragment(address,d.color) ||
              runtime_memory_metal_generation()!=epoch)
-            return "Air 1680 exact live fragment binding rejected";
+            return G3_AIR_NATIVE_TAG " exact live fragment binding rejected";
         d.format=m.format;d.color_samples=1;
-        fprintf(stderr,"air-1680 stock-fragment bytes=16 verified_slot=0 generation=%llu\n",(unsigned long long)epoch);
-        if (!g3AirWide1680DrawOnce(&d,epoch)) return "Air 1680 exact stock Metal rectangle rejected";
-#if G3_AIR_WIDE_1680_AFTER_RECT
+        fprintf(stderr,G3_AIR_NATIVE_TAG " stock-fragment bytes=16 verified_slot=0 generation=%llu\n",(unsigned long long)epoch);
+        if (!g3AirWide1680DrawOnce(&d,epoch)) return G3_AIR_NATIVE_TAG " exact stock Metal rectangle rejected";
+#if G3_AIR_NATIVE_AFTER_RECT
         return NULL; // One genuine drain; no later draw or flip is permitted.
 #else
-        return "Air 1680 exact first stock rectangle drained; no EOP or flip";
+        return G3_AIR_NATIVE_RECT_DONE;
 #endif
 #endif
     }
@@ -623,11 +629,19 @@ extern uint64_t runtime_read_tsc(void), runtime_tsc_frequency(void);
 
 // Capture the immediate payload, never a pointer into a retired DCB.
 // Timestamp values are sampled on completion, before the interrupt is raised.
-int gow3_ios_publish(G3Release event,uint64_t *physical) {
+static int publishStockRelease(G3Release event,uint64_t *physical,uint64_t exactEpoch) {
+#if !G3_AIR_WIDE_1680_STOCK_SIGNAL
+    (void)exactEpoch;
+#endif
     uint64_t value=event.value;
     if (event.source==3) value=clock_gettime_nsec_np(CLOCK_MONOTONIC);
     if (event.source==4) value=(__uint128_t)runtime_read_tsc()*800000000/runtime_tsc_frequency();
-    if (event.source && !runtime_memory_write_backing_tracked(event.address,&value,event.source==1 ? 4 : 8,physical)) {
+    const uint64_t bytes=event.source==1 ? 4 : 8;
+    if (event.source && !(
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+        exactEpoch ? runtime_memory_write_backing_if_generation(event.address,&value,bytes,exactEpoch,physical) :
+#endif
+        runtime_memory_write_backing_tracked(event.address,&value,bytes,physical))) {
         g3_submit_failed();
 #if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
         // Feedback may run off the serial PM4 worker; don't attach whatever
@@ -641,9 +655,23 @@ int gow3_ios_publish(G3Release event,uint64_t *physical) {
         gow3_ios_post_stop("GNM completion writeback");
         return 0;
     }
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+    if(exactEpoch) {
+        fprintf(stderr,"AIR_1680_STOCK_SIGNAL generation=%llu bytes=4 actual_write=1\n",(unsigned long long)exactEpoch);
+        g3Air1680MarkActualSignal();
+    }
+#endif
     if (event.interrupt) gow3_ios_eop();
     return 1;
 }
+int gow3_ios_publish(G3Release event,uint64_t *physical) {
+    return publishStockRelease(event,physical,0);
+}
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+int g3Air1680PublishProvenStock(G3Release event,uint64_t *physical,uint64_t epoch) {
+    return epoch && event.source==1 && event.interrupt==2 && publishStockRelease(event,physical,epoch);
+}
+#endif
 
 static int finish_event(const uint32_t *p) {
     G3Release event={p[1]|((uintptr_t)(p[2]&0xffff)<<32),
@@ -824,9 +852,21 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
 #if G3_AIR_NATIVE_METADATA
                 {
                     const G3AirEopAudit a=g3AirEopAudit(op,length,p);
-#if G3_AIR_WIDE_1680_AFTER_RECT
+#if G3_AIR_NATIVE_AFTER_RECT
                     const uintptr_t label=a.complete ? p[1]|((uintptr_t)(p[2]&0xffff)<<32) : 0;
-                    g3Air1680BoundaryEop(a,label);
+                    const G3AirWaitProof successor=a.complete && a.source==1 && a.address_present
+                        ? g3AirWaitSuccessor(words+at+length,total-at-length,label,p[3]) : G3AirWaitNone;
+                    const uint64_t authorized=g3Air1680BoundaryEop(a,label,successor);
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+                    if (authorized) {
+                        const int released=finish_event(p);
+                        g3Air1680DisarmStockSignal();
+                        if (released) break; // stock queue now owns this one genuine signal
+                        G3_PACKET_STOP("Air 1680 stock ordered signal rejected",op);
+                    }
+#else
+                    (void)authorized;
+#endif
 #else
                     const uint64_t epoch=g3AirNativeRegistrationEpoch();
                     if (epoch && a.complete)

@@ -355,7 +355,7 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     unsigned _renderImageProbeAttempts;
     id<MTLTexture> _targets[16];
     _Atomic(unsigned) _texturedSlots, _renderedSlots, _initializedVideoColor;
-#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
     BOOL _airWideStrictLoad, _airWideSawStockPass;
 #endif
     BOOL _commonColorLoad;
@@ -1806,7 +1806,7 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
         pass.depthAttachment.storeAction = pass.stencilAttachment.storeAction = MTLStoreActionStore;
     }
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
     if (_airWideStrictLoad && (slot!=0 || target!=_targets[0] || second || z ||
                               pass.colorAttachments[0].loadAction!=MTLLoadActionLoad)) return NO;
     if (_airWideStrictLoad) _airWideSawStockPass=YES;
@@ -2135,6 +2135,12 @@ static int releaseGuest(void *context,G3Release event) {
 #if defined(G3_HOST_EOP_PROBE)
         uint64_t auditJob=screen->_auditSnapshotPixels ? g3WorkerIngressJob() : 0;
 #endif
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+        extern uint64_t g3Air1680StockSignalEpoch(void);
+        extern int g3Air1680PublishProvenStock(G3Release,uint64_t *,uint64_t);
+        const uint64_t pinnedSignal=g3Air1680StockSignalEpoch();
+        if (!pinnedSignal) return 0;
+#endif
         G3LabelAction publish=^BOOL(uint64_t *physical){
 #if G3_TRACK_GUEST_EOP
 #if defined(G3_HOST_EOP_PROBE)
@@ -2149,7 +2155,11 @@ static int releaseGuest(void *context,G3Release event) {
             if (snap) [pool complete:snap key:origin.snapshot ok:YES];
             if (g3EopTraceEnabled && event.interrupt) g3EopPublishingWriter(origin);
 #endif
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+            BOOL ok=g3Air1680PublishProvenStock(event,physical,pinnedSignal)!=0;
+#else
             BOOL ok=gow3_ios_publish(event,physical)!=0;
+#endif
 #if defined(G3_HOST_EOP_PROBE)
             if (auditJob && !(auditJob%60) && !event.interrupt)
                 fprintf(stderr,"G3 EOP completion job=%llu src=%u irq=%u wrote=%d ok=%d\n",
@@ -2185,15 +2195,15 @@ static int dmaGuest(void *context,G3Dma transfer) {
     }
 }
 
-#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
 static uint32_t airWideSentinelWord(size_t i) {
     return 0x81010101u | ((((uint32_t)i*0x9e3779b9u)>>8)&0x007efefeu);
 }
-static int airWideDrawStockRect(void *context,unsigned slot,const G3Draw *draw,unsigned width) {
+static int airWideDrawStockRect(void *context,unsigned slot,const G3Draw *draw,unsigned width,unsigned height) {
     @autoreleasepool {
         G3Screen *screen=(__bridge G3Screen *)context;
         id<MTLTexture> target=screen->_targets[0];
-        if (slot || !draw || !target || target.width!=width || target.height!=720 ||
+        if (slot || !draw || !target || target.width!=width || target.height!=height ||
             target.sampleCount!=1 || target.storageMode!=MTLStorageModeShared ||
             target.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB || !screen->_commonColorLoad ||
             atomic_load(&screen->_initializedVideoColor)&1) return 0;
@@ -2201,13 +2211,13 @@ static int airWideDrawStockRect(void *context,unsigned slot,const G3Draw *draw,u
         if ([screen->_supplementNames containsObject:vs] || [screen->_supplementNames containsObject:ps] ||
             [screen->_guest newFunctionWithName:vs].functionType!=MTLFunctionTypeVertex ||
             [screen->_guest newFunctionWithName:ps].functionType!=MTLFunctionTypeFragment) return 0;
-        const size_t count=width*720;
+        const size_t count=width*height;
         NSMutableData *sentinel=[NSMutableData dataWithLength:count*4];
         NSMutableData *readback=[NSMutableData dataWithLength:count*4];
         if (!sentinel || !readback) return 0;
         uint32_t *initial=sentinel.mutableBytes,*pixels=readback.mutableBytes;
         for (size_t i=0;i<count;i++) initial[i]=airWideSentinelWord(i);
-        const MTLRegion region=MTLRegionMake2D(0,0,width,720);
+        const MTLRegion region=MTLRegionMake2D(0,0,width,height);
         [target replaceRegion:region mipmapLevel:0 withBytes:initial bytesPerRow:width*4];
         if (![screen readTexture:target region:region bytes:pixels row:width*4] ||
             memcmp(initial,pixels,count*4)) return 0;
@@ -2227,6 +2237,8 @@ static int airWideDrawStockRect(void *context,unsigned slot,const G3Draw *draw,u
         }
         if (width==1680) fprintf(stderr,"AIR_1680_SENTINEL before=%zu after_zero=%zu unchanged=%zu other=%zu queued=1 drained=1 load=1 store=1\n",
                                   count,zero,unchanged,count-zero-unchanged);
+        else if (height==960) fprintf(stderr,"AIR_NATIVE43_SENTINEL before=%zu after_zero=%zu unchanged=%zu other=%zu queued=1 drained=1 load=1 store=1\n",
+                                       count,zero,unchanged,count-zero-unchanged);
         else printf("AIR_WIDE_SENTINEL before=%zu after_zero=%zu unchanged=%zu other=%zu queued=1 drained=1 load=1 store=1\n",
                     count,zero,unchanged,count-zero-unchanged);
         return zero==count && !unchanged;
@@ -2234,14 +2246,19 @@ static int airWideDrawStockRect(void *context,unsigned slot,const G3Draw *draw,u
 }
 #if G3_AIR_WIDE_1680_FIRST_DRAW
 static int airWide1680Draw(void *context,unsigned slot,const G3Draw *draw) {
-    return airWideDrawStockRect(context,slot,draw,1680);
+    return airWideDrawStockRect(context,slot,draw,1680,720);
+}
+#endif
+#if G3_AIR_NATIVE_43_FIRST_DRAW
+static int airNative43Draw(void *context,unsigned slot,const G3Draw *draw) {
+    return airWideDrawStockRect(context,slot,draw,1280,960);
 }
 #endif
 #endif
 
 #if G3_AIR_WIDE_FIRST_RECT
 static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
-    return airWideDrawStockRect(context,slot,draw,1560);
+    return airWideDrawStockRect(context,slot,draw,1560,720);
 }
 #if G3_AIR_WIDE_BLANK_PROOF
 - (BOOL)airWideBlankProof:(NSError **)error {
@@ -2297,6 +2314,9 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #if G3_AIR_WIDE_1680_FIRST_DRAW
         .drawGuest=airWide1680Draw,
 #endif
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+        .release=releaseGuest,
+#endif
     };
 }
 - (BOOL)airWide1680AllocationProof {
@@ -2331,7 +2351,11 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #if TARGET_OS_OSX && G3_AIR_NATIVE_43_ADAPTER
 - (G3Display)airNative43MetadataDisplay {
     return (G3Display){.context=(__bridge void *)self,.width=1280,.height=960,
-        .resize=resizeOutput,.targets=registerTargets};
+        .resize=resizeOutput,.targets=registerTargets,
+#if G3_AIR_NATIVE_43_FIRST_DRAW
+        .drawGuest=airNative43Draw,
+#endif
+    };
 }
 #endif
 

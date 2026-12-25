@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Guest handles never name host file descriptors. Keep VideoOut and GNM
  * identifiers in separate namespaces even when both use event ID 6. */
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#include <stdio.h>
+#endif
 #include "EopReceipt.h"
 #include "runtime.h"
 #include "Bootstrap.h"
@@ -213,6 +216,28 @@ static ABI int32_t remove_graphics(int64_t name,uint64_t id) {
 
 /* NOTE_TRIGGER without EV_ADD only wakes queues subscribed to this key.
  * Darwin overwrites udata on changes. Keep the registration value. */
+#if G3_AIR_WIDE_1680_AFTER_RECT || G3_AIR_NATIVE_43_AFTER_RECT
+// Report only live subscriptions and blocked waiters, not queue IDs. A
+// waiter is eligible to consume a real signal, not proof that it did.
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+static bool air1680ActuallyPublished;
+static bool air1680ActuallyConsumed;
+void g3Air1680MarkActualSignal(void) {
+    pthread_mutex_lock(&guard);
+    air1680ActuallyPublished=true;
+    pthread_mutex_unlock(&guard);
+}
+#endif
+void g3Air1680GraphicsWaitCounts(unsigned *subscriptions,unsigned *waiting) {
+    unsigned n=0, pending=0;
+    pthread_mutex_lock(&guard);
+    if(!stopping) for (unsigned i=0;i<MAX_QUEUES;++i)
+        if(queues[i].name>0 && queues[i].eop) { ++n; pending+=queues[i].waiters; }
+    pthread_mutex_unlock(&guard);
+    *subscriptions=n;*waiting=pending;
+}
+#endif
+
 void gow3_ios_eop(void) {
     pthread_mutex_lock(&guard);
     for (int i=0;i<MAX_QUEUES;i++) if (queues[i].name>0 && queues[i].eop) {
@@ -310,6 +335,13 @@ static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,c
             tag==s->issued && tag==s->observed+1u) waited=s->writer;
         if (tag>s->observed && tag<=s->issued) s->observed=tag;
     }
+#endif
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+    for (int i=0;!deleted && !cancelled && air1680ActuallyPublished && !air1680ActuallyConsumed && i<n;++i)
+        if(q->eop && events[i].ident==(((uint64_t)(uint16_t)GRAPHICS<<32)|0x40)) {
+            air1680ActuallyConsumed=true;
+            fprintf(stderr,"AIR_1680_STOCK_CPU graphics_event_0x40_returned=1 synthetic=0\n");
+        }
 #endif
     uint64_t payload=q->payload;
     for (int i=0;i<n;i++) if ((int16_t)(events[i].ident>>32)==VIDEO) q->payload=0;

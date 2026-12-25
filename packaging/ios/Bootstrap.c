@@ -58,13 +58,18 @@ static unsigned groups;
 static pthread_mutex_t air1680LeaseLock=PTHREAD_MUTEX_INITIALIZER;
 static uintptr_t air1680Slots[3];
 static bool air1680Live;
-#if G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_NATIVE_FIRST_DRAW
 static uint64_t air1680ClaimedEpoch;
-#if G3_AIR_WIDE_1680_AFTER_RECT
+#if G3_AIR_NATIVE_AFTER_RECT
 #include "AirWideEopAudit.h"
 static uint64_t air1680CompletedEpoch;
 static bool air1680BoundaryTaken;
-extern G3AirLabelProof g3Air1680LabelProof(uintptr_t,const uintptr_t[3],uint64_t,G3AirLabelOwner *);
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+static _Thread_local uint64_t air1680SignalEpoch;
+static _Thread_local uintptr_t air1680SignalAddress;
+#endif
+extern G3AirLabelProof g3AirNativeLabelProof(uintptr_t,const uintptr_t[3],uint64_t,G3AirLabelOwner *);
+extern void g3Air1680GraphicsWaitCounts(unsigned *,unsigned *);
 #endif
 #endif
 #endif
@@ -232,9 +237,9 @@ static ABI int32_t close_output(int32_t handle) {
 #if G3_AIR_NATIVE_METADATA
     pthread_mutex_lock(&air1680LeaseLock);
     air1680Live=false;
-#if G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_NATIVE_FIRST_DRAW
     air1680ClaimedEpoch=0;
-#if G3_AIR_WIDE_1680_AFTER_RECT
+#if G3_AIR_NATIVE_AFTER_RECT
     air1680CompletedEpoch=0;
 #endif
 #endif
@@ -351,13 +356,13 @@ uint64_t g3AirNativeRegistrationEpoch(void) {
     const bool checked=air1680Live && epoch && !(epoch&1) && g3AirWideInspect(air1680Slots,G3_AIR_NATIVE_SCOPE_BYTES) &&
         runtime_memory_metal_generation()==epoch;
     air1680Live=false;
-#if G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_NATIVE_FIRST_DRAW
     air1680ClaimedEpoch=checked ? epoch : 0;
 #endif
     pthread_mutex_unlock(&air1680LeaseLock);
     return checked ? epoch : 0;
 }
-#if G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_NATIVE_FIRST_DRAW
 bool g3AirWide1680SlotZero(const G3Draw *d,uint64_t epoch) {
     pthread_mutex_lock(&air1680LeaseLock);
     const bool exact=epoch && air1680ClaimedEpoch==epoch && d && d->address==air1680Slots[0] &&
@@ -376,14 +381,14 @@ bool g3AirWide1680DrawOnce(const G3Draw *d,uint64_t epoch) {
         runtime_memory_metal_generation()==epoch;
     if (done) {
         atomic_fetch_add(&draw_count,1);
-#if G3_AIR_WIDE_1680_AFTER_RECT
+#if G3_AIR_NATIVE_AFTER_RECT
         air1680CompletedEpoch=epoch;
 #endif
     }
     pthread_mutex_unlock(&air1680LeaseLock);
     return done;
 }
-#if G3_AIR_WIDE_1680_AFTER_RECT
+#if G3_AIR_NATIVE_AFTER_RECT
 static uint64_t air1680BoundaryLocked(void) {
     const uint64_t e=runtime_memory_metal_generation();
     const bool observed=!air1680BoundaryTaken && e && !(e&1) && air1680CompletedEpoch==e &&
@@ -392,25 +397,47 @@ static uint64_t air1680BoundaryLocked(void) {
     air1680BoundaryTaken=true;
     return observed ? e : 0;
 }
-void g3Air1680BoundaryEop(G3AirEopAudit a,uintptr_t label) {
+uint64_t g3Air1680BoundaryEop(G3AirEopAudit a,uintptr_t label,G3AirWaitProof successor) {
     pthread_mutex_lock(&air1680LeaseLock);
     const uint64_t epoch=air1680BoundaryLocked();
     G3AirLabelOwner owner={0};
     // Record actual shape, don't require or infer the 1560 event/index.
     const G3AirLabelProof proof=g3AirEopMayInspect4(a,epoch)
-        ? g3Air1680LabelProof(label,air1680Slots,epoch,&owner):G3AirLabelUnknown;
-    fprintf(stderr,"AIR_1680_SYNC kind=eop generation=%llu words=%u valid=%u event=%u index=%u "
-        "source=%u interrupt=%u label_class=%u map_kind=%u protection=%u owner_type=%u owners=%u ack=0\n",
-        (unsigned long long)epoch,a.packet_dwords,a.complete,a.event_type,a.event_index,a.source,a.interrupt,
-        proof,owner.mapping,owner.protection,owner.owner_type,owner.owner_count);
+        ? g3AirNativeLabelProof(label,air1680Slots,epoch,&owner):G3AirLabelUnknown;
+    unsigned subscriptions=0,waiting=0;
+    g3Air1680GraphicsWaitCounts(&subscriptions,&waiting);
+    const char *syncTag=G3_AIR_WIDE_HEIGHT==960 ? "AIR_NATIVE43_SYNC" : "AIR_1680_SYNC";
+    fprintf(stderr,"%s kind=eop generation=%llu words=%u valid=%u event=%u index=%u "
+        "source=%u interrupt=%u label_class=%u map_kind=%u protection=%u owner_type=%u owners=%u "
+        "same_ib_next=%u graphics_subscriptions=%u graphics_waiting=%u consumed=0 ack=0\n",
+        syncTag,(unsigned long long)epoch,a.packet_dwords,a.complete,a.event_type,a.event_index,a.source,a.interrupt,
+        proof,owner.mapping,owner.protection,owner.owner_type,owner.owner_count,
+        (unsigned)successor,subscriptions,waiting);
     pthread_mutex_unlock(&air1680LeaseLock);
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+    // The normal ABI needs actual writeable backing, not a magic allocation
+    // type. The isolated pilot additionally pins the observed stock shape,
+    // exact non-overlapping direct owner and actual subscription.
+    if (epoch && g3AirEopExactShape(a) && proof==G3AirLabelMappedUnproven &&
+        owner.mapping==1 && owner.owner_count==1 && subscriptions) {
+        air1680SignalEpoch=epoch;
+        air1680SignalAddress=label;
+        return epoch;
+    }
+#endif
+    return 0;
 }
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+uint64_t g3Air1680StockSignalEpoch(void) { return air1680SignalEpoch; }
+void g3Air1680DisarmStockSignal(void) { air1680SignalEpoch=0;air1680SignalAddress=0; }
+#endif
 static void air1680BoundaryFlip(int handle,int index,int mode) {
     pthread_mutex_lock(&air1680LeaseLock);
     const uint64_t epoch=air1680BoundaryLocked();
     const bool slot_present=index>=0 && index<3 && air1680Slots[index]!=0;
-    fprintf(stderr,"AIR_1680_SYNC kind=flip generation=%llu handle_valid=%u slot=%d "
-        "mode=%d target_registered=%u ack=0\n",(unsigned long long)epoch,handle==1,index,mode,slot_present);
+    const char *syncTag=G3_AIR_WIDE_HEIGHT==960 ? "AIR_NATIVE43_SYNC" : "AIR_1680_SYNC";
+    fprintf(stderr,"%s kind=flip generation=%llu handle_valid=%u slot=%d "
+        "mode=%d target_registered=%u ack=0\n",syncTag,(unsigned long long)epoch,handle==1,index,mode,slot_present);
     pthread_mutex_unlock(&air1680LeaseLock);
 }
 #endif
@@ -488,6 +515,10 @@ int gow3_ios_dma(G3Dma transfer) {
 }
 
 int gow3_ios_release(G3Release event) {
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+    if (!air1680SignalEpoch || runtime_memory_metal_generation()!=air1680SignalEpoch ||
+        event.address!=air1680SignalAddress || event.source!=1 || event.interrupt!=2) return 0;
+#endif
     return display.release && display.release(display.context,event);
 }
 
@@ -627,7 +658,7 @@ static void scanout_frame(void *opaque) {
 
 static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
 #if G3_AIR_NATIVE_METADATA
-#if G3_AIR_WIDE_1680_AFTER_RECT
+#if G3_AIR_NATIVE_AFTER_RECT
     air1680BoundaryFlip(handle,index,mode);
 #endif
     gow3_ios_stop(G3_AIR_NATIVE_TAG " flip boundary; no ACK or queue");
@@ -764,8 +795,10 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
 #else
     const char *metadata=getenv("G3_AIR_WIDE_1680_METADATA");
 #endif
-#if G3_AIR_WIDE_1680_FIRST_DRAW
-#if G3_AIR_WIDE_1680_AFTER_RECT
+#if G3_AIR_NATIVE_FIRST_DRAW
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+    if(!metadata || strcmp(metadata,"exclusive-first-proven-stock-eop-signal")) {
+#elif G3_AIR_NATIVE_AFTER_RECT
     if(!metadata || strcmp(metadata,"exclusive-first-original-rect-readonly-after")) {
 #else
     if(!metadata || strcmp(metadata,"exclusive-first-original-rect-no-ack")) {
@@ -778,12 +811,17 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     }
 #endif
     if(screen.width!=G3_AIR_WIDE_WIDTH || screen.height!=G3_AIR_WIDE_HEIGHT || screen.preview ||
-#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_NATIVE_FIRST_DRAW
        !screen.drawGuest || !screen.context ||
 #else
        screen.drawGuest ||
 #endif
-       screen.flip || screen.dma || screen.release || screen.flush || screen.query ||
+       screen.flip || screen.dma || screen.flush || screen.query ||
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+       !screen.release ||
+#else
+       screen.release ||
+#endif
        !g3ProfileDigest(bundle,"boot-linked.bin",G3_AIR_WIDE_BOOT_PIN) ||
        !g3ProfileDigest(bundle,"patches.bin",G3_AIR_WIDE_PATCH_PIN) ||
        !g3ProfileDigest(bundle,"content.bin","60fafb7ce3c56e0d209ad77657f42ace2c2159e06521ae23aa35cfff2de4fb3d")) {
