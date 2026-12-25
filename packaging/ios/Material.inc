@@ -35,6 +35,19 @@
     [encoder endEncoding];
     [_replay encoded:@[commands,set,source,view,resolved]];
     _resolved[key]=resolved;
+#if G3_SHADOW_METADATA_SCOUT
+    if(g3ScoutActive() && g3ScoutNomination==address && g3ScoutNominationFrame==g3ShadowScoutOutput() &&
+       g3ScoutRoot && g3TextureRoot(source)==g3ScoutRoot) {
+        G3TextureTargetStamp stamp={0};
+        if([_replay shadowObservedStamp:&stamp address:address]) {
+            g3ScoutResolved=resolved;
+            g3ScoutLineage.resolve=g3ScoutStamp(stamp);
+            g3ScoutLineage.resolveOrder=g3ScoutOrder;
+            g3ScoutLineage.resolved=true;
+        }
+    }
+#endif
+
     if (_textureUsageMode==G3TextureAdaptive) {
         G3TextureContent *content=g3TextureContent(source);
         if (content) {

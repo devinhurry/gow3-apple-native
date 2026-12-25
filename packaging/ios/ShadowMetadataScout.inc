@@ -3,6 +3,7 @@
 #if G3_SHADOW_METADATA_SCOUT
 #include "ShadowScoutWindow.h"
 #include "ShadowScoutPredicates.h"
+#include "ShadowScoutLineage.h"
 extern unsigned g3ShadowScoutOutput(void);
 extern unsigned g3ShadowScoutCenter(void);
 extern BOOL g3ShadowScoutRelative(void);
@@ -12,6 +13,16 @@ static BOOL g3ScoutApplicationPrinted;
 static unsigned g3ScoutAnchorFrame;
 static __weak id<MTLTexture> g3ScoutView;
 static unsigned g3ScoutSlot,g3ScoutBindings;
+static unsigned g3ScoutNominationFrame,g3ScoutDynamicBindings,g3ScoutDynamicSlot;
+static uintptr_t g3ScoutNomination;
+static G3ShadowLineage g3ScoutLineage;
+static BOOL g3ScoutDynamicPrinted;
+static __weak G3Pass *g3ScoutNominatedPass;
+static __weak id<MTLTexture> g3ScoutRoot,g3ScoutResolved,g3ScoutDynamicView;
+static G3ShadowStamp g3ScoutStamp(G3TextureTargetStamp s) {
+    return (G3ShadowStamp){s.lo,s.hi,s.map,s.content,s.lastWrite};
+}
+
 static BOOL g3ScoutActive(void) {
     const unsigned frame=g3ShadowScoutOutput(),center=g3ShadowScoutCenter();
     return center && (g3ShadowScoutRelative() ? g3_shadow_scout_in_window(frame,center) : frame==center);

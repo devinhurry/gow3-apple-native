@@ -428,6 +428,14 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                g3Tables[1].textures[index]._impl==texture.gpuResourceID._impl) {
                 g3ScoutView=texture;g3ScoutSlot=(unsigned)index;++g3ScoutBindings;
             }
+            if(g3ScoutActive() && g3ScoutNomination && observed==g3ScoutNomination &&
+               (t[2]&16383)+1==1280 && ((t[2]>>14)&16383)+1==720 &&
+               ((t[1]>>20)&63)==10 && (t[3]>>28)==14 && (t[3]&4095)==0xf2e &&
+               stageMask==MTLRenderStageFragment && (g3Tables[1].images & (1u<<index)) &&
+               g3Tables[1].textureOwners[index]==texture &&
+               g3Tables[1].textures[index]._impl==texture.gpuResourceID._impl) {
+                g3ScoutDynamicView=texture;g3ScoutDynamicSlot=(unsigned)index;++g3ScoutDynamicBindings;
+            }
 #endif
             if (!stage->nativePS) {
                 unsigned word;
@@ -514,6 +522,18 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     [self noteColorWrite:batch.secondary address:batch->secondAddress];
     if (!batch->discardDepth && !batch->stencilOnly)
         [self noteColorWrite:batch.depth address:batch->depthAddress];
+
+#if G3_SHADOW_METADATA_SCOUT
+    if(g3ScoutNomination && (batch->colorAddress==g3ScoutNomination || batch->secondAddress==g3ScoutNomination)) {
+        if(batch!=g3ScoutNominatedPass || g3TextureRoot(batch.base)!=g3ScoutRoot) g3ScoutLineage.foreign=true;
+        else {
+            G3TextureTargetStamp stamp={0};
+            if([_replay shadowObservedStamp:&stamp address:g3ScoutNomination]) {
+                g3ScoutLineage.producer=g3ScoutStamp(stamp);g3ScoutLineage.stored=true;
+            }
+        }
+    }
+#endif
 
     // A query can span multiple passes or submissions. Add only the tail
     // not already attached to a ZPASS event in this encoder.
@@ -1158,7 +1178,7 @@ retryPipeline:
         probe:probe
     ];
 #if G3_SHADOW_METADATA_SCOUT
-    g3ScoutView=nil;g3ScoutBindings=0;
+    g3ScoutView=nil;g3ScoutBindings=0;g3ScoutDynamicView=nil;g3ScoutDynamicBindings=0;
 #endif
     BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]
         probe:probe
@@ -1291,6 +1311,23 @@ retryPipeline:
         };
         if(g3_shadow_receiver_candidate(observed)) {
             const unsigned reason=g3_shadow_receiver_reject(observed);
+            // Address-free nominations remain provisional unless the actual
+            // stored owner can be followed through its exact resolved binding.
+            if(!(reason & ~G3ShadowWrongDestination)) {
+                id<MTLTexture> root=g3TextureRoot(target);
+                if(!g3ScoutNomination) {
+                    g3ScoutNomination=draw->address;g3ScoutRoot=root;g3ScoutNominationFrame=frame;
+                    g3ScoutNominatedPass=batch;g3ScoutLineage.unique=true;g3ScoutLineage.producerOrder=order;
+                    if(batch.draws!=1 || !root || g3TextureRoot(G3_SURFACE_GET(draw->address))!=root)
+                        g3ScoutLineage.foreign=true;
+                    fprintf(stderr,"feet-nomination frame=%u order=%u first_in_pass=%u role=candidate lineage=unknown\n",
+                            frame,order,(unsigned)(batch.draws==1));
+                } else if(g3ScoutNomination!=draw->address || g3ScoutRoot!=root) {
+                    if(!g3ScoutLineage.ambiguous)
+                        fprintf(stderr,"feet-nomination frame=%u order=%u role=ambiguous lineage=rejected\n",frame,order);
+                    g3ScoutLineage.ambiguous=true;
+                }
+            }
             if(g3ScoutReasonRecords<48) {
                 ++g3ScoutReasonRecords;
                 fprintf(stderr,"feet-receiver-reason frame=%u order=%u reject=%x vs_match=%d ps_match=%d "
@@ -1307,6 +1344,32 @@ retryPipeline:
                     fprintf(stderr,"feet-anchor frame=%u cohort=historical-packet-shape-only\n",frame);
                 g3ScoutAnchorFrame=frame;g3ScoutExactOrder=order;
             }
+        }
+        if(g3ScoutNomination && (draw->address==g3ScoutNomination || batch->secondAddress==g3ScoutNomination) &&
+           (!g3_shadow_receiver_candidate(observed) ||
+            (g3_shadow_receiver_reject(observed) & ~G3ShadowWrongDestination) ||
+            batch!=g3ScoutNominatedPass || g3TextureRoot(target)!=g3ScoutRoot))
+            g3ScoutLineage.foreign=true;
+        if(!g3ScoutDynamicPrinted && g3ScoutDynamicBindings && g3ScoutNominationFrame==frame &&
+           draw->address!=g3ScoutNomination) {
+            g3ScoutDynamicPrinted=YES;
+            id<MTLTexture> view=g3ScoutDynamicBindings==1 ? g3ScoutDynamicView : nil;
+            id<MTLTexture> root=g3TextureRoot(view);
+            G3TextureTargetStamp stamp={0};
+            const BOOL known=[_replay shadowObservedStamp:&stamp address:g3ScoutNomination];
+            g3ScoutLineage.consumerOrder=order;
+            g3ScoutLineage.bindingUnique=view!=nil;
+            g3ScoutLineage.sameRoot=root && root==g3ScoutRoot;
+            g3ScoutLineage.sameResolve=root && root==g3ScoutResolved;
+            g3ScoutLineage.typedView=known && view && view.width==1280 && view.height==720 &&
+                view.pixelFormat==MTLPixelFormatBGRA8Unorm &&
+                ((g3ScoutLineage.sameRoot && view.textureType==MTLTextureType2DMultisample && view.sampleCount==2) ||
+                 (g3ScoutLineage.sameResolve && view.textureType==MTLTextureType2D && view.sampleCount==1));
+            g3ScoutLineage.consumer=g3ScoutStamp(stamp);
+            fprintf(stderr,"feet-linked-application frame=%u order=%u state=%u slot=%d mapping_known=%d "
+                "same_root=%d same_resolve=%d writes=%llu roster_complete=0 coverage=unknown baseline=unknown\n",
+                frame,order,(unsigned)g3_shadow_lineage(g3ScoutLineage),view?(int)g3ScoutDynamicSlot:-1,known,
+                g3ScoutLineage.sameRoot,g3ScoutLineage.sameResolve,(unsigned long long)stamp.lastWrite);
         }
         if(!g3ScoutApplicationPrinted && g3ScoutBindings &&
            (draw->address==G3_SHADOW_COLOR_ADDRESS || batch->secondAddress==G3_SHADOW_COLOR_ADDRESS)) {

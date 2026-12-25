@@ -912,6 +912,20 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 // on remaps or writes; do not mutate the content epoch for a storage copy.
 - (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
     [self consumePostedWrites];
+#if G3_SHADOW_METADATA_SCOUT
+    return [self shadowCurrentStamp:stamp address:address];
+}
+- (BOOL)shadowObservedStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
+    G3PostedWrites *q=_postedWrites;
+    const uint64_t tail=atomic_load_explicit(&q->tail,memory_order_relaxed);
+    if(atomic_load_explicit(&q->head,memory_order_acquire)!=tail ||
+       atomic_load_explicit(&q->overflow,memory_order_acquire)) return NO;
+    if(![self shadowCurrentStamp:stamp address:address]) return NO;
+    return atomic_load_explicit(&q->head,memory_order_acquire)==tail &&
+           !atomic_load_explicit(&q->overflow,memory_order_acquire);
+}
+- (BOOL)shadowCurrentStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
+#endif
     G3Region *r=_regions[@(address)];
     if (!r || r->span.kind!=G3TargetRange || r->span.version) return NO;
     uint64_t generation,lo,capacity;
