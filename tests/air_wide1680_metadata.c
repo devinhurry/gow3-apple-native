@@ -39,4 +39,13 @@ int main(void) {
     G3AirEopAudit a=g3AirEopAudit(0x47,6,p);
     assert(a.complete && a.event_type==35 && a.source==2 && a.interrupt==1);
     assert(!g3AirEopExactShape(a)); // 1560's prior case is not assumed.
+    assert(!g3AirEopMayInspect4(a,18)); // Source 2 is not a four-byte label.
+    p[2]=0x22000000;
+    a=g3AirEopAudit(0x47,6,p);
+    assert(g3AirEopMayInspect4(a,18) && !g3AirEopExactShape(a));
+    assert(!g3AirEopMayInspect4(a,19) && !g3AirEopMayInspect4(a,0));
+    p[1]=12;
+    assert(!g3AirEopMayInspect4(g3AirEopAudit(0x47,6,p),18));
+    assert(!g3AirEopMayInspect4(g3AirEopAudit(0x47,5,p),18));
+
 }

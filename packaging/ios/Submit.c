@@ -3,13 +3,14 @@
  * Read the physical backing, including for guest pages with GPU protection.
  * Never acknowledge a draw, wait or fence that hasn't actually completed. */
 #include "EopReceipt.h"
-#if G3_AIR_WIDE_1680_METADATA
-#if !G3_AIR_WIDE_REGISTRATION || G3_AIR_WIDE_WIDTH!=1680 || G3_AIR_WIDE_FIRST_RECT
-#error 1680 metadata requires the separately sealed registration profile
+#if G3_AIR_WIDE_REGISTRATION && !defined(G3_AIR_WIDE_HEIGHT)
+#define G3_AIR_WIDE_HEIGHT 720
 #endif
+#include "AirNativeMetadataProfile.h"
+#if G3_AIR_NATIVE_METADATA
 #include "AirWide1680Metadata.h"
 #include "AirWideEopAudit.h"
-extern uint64_t g3AirWide1680Generation(void);
+extern uint64_t g3AirNativeRegistrationEpoch(void);
 #if G3_AIR_WIDE_1680_FIRST_DRAW
 #include "TileLayout.h"
 extern uint64_t runtime_memory_metal_generation(void);
@@ -33,6 +34,9 @@ extern uint64_t runtime_memory_metal_generation(void);
 #if G3_AIR_WIDE_1680_FIRST_DRAW
 extern bool g3AirWide1680SlotZero(const G3Draw *,uint64_t);
 extern bool g3AirWide1680DrawOnce(const G3Draw *,uint64_t);
+#if G3_AIR_WIDE_1680_AFTER_RECT
+extern void g3Air1680BoundaryEop(G3AirEopAudit,uintptr_t);
+#endif
 #endif
 #include "MobileEnv.h"
 #include "MobileLog.h"
@@ -174,11 +178,11 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         d.width=c[0x31e]&0xffff;
         d.height=c[0x31e]>>16;
     }
-#if G3_AIR_WIDE_1680_METADATA
-    const uint64_t epoch=g3AirWide1680Generation();
+#if G3_AIR_NATIVE_METADATA
+    const uint64_t epoch=g3AirNativeRegistrationEpoch();
     if (epoch) {
         const G3Air1680Draw m=g3Air1680Draw(c);
-        fprintf(stderr,"air-1680 draw w=%u h=%u pitch=%u tiles=%u format=%#x attrib=%#x "
+        fprintf(stderr,G3_AIR_NATIVE_TAG " draw w=%u h=%u pitch=%u tiles=%u format=%#x attrib=%#x "
             "mask=%#x depth=%#x db_info=%#x db_pitch_rows=%#x stencil_info=%#x color_present=%u "
             "color2_present=%u depth_read_present=%u depth_write_present=%u primitive=%u indexed=%u "
             "vertices=%u instances=%u vs=%llx ps=%llx generation=%llu\n",
@@ -189,7 +193,7 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
             const G3Air1680Source t=g3Air1680Source(s);
             const size_t footprint=t.has_source && t.known_encoding && t.width==d.width && t.height==d.height
                 ? g3DualColorBytes(t.width,t.height,t.pitch,false) : 0;
-            fprintf(stderr,"air-1680 candidate-dual-source width=%u height=%u pitch=%u format=%#x "
+            fprintf(stderr,G3_AIR_NATIVE_TAG " candidate-dual-source width=%u height=%u pitch=%u format=%#x "
                 "present=%u stock_encoding=%u stock_footprint=%zu lease=unverified\n",
                 t.width,t.height,t.pitch,t.format,t.has_source,t.known_encoding,footprint);
         }
@@ -210,10 +214,14 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         d.format=m.format;d.color_samples=1;
         fprintf(stderr,"air-1680 stock-fragment bytes=16 verified_slot=0 generation=%llu\n",(unsigned long long)epoch);
         if (!g3AirWide1680DrawOnce(&d,epoch)) return "Air 1680 exact stock Metal rectangle rejected";
+#if G3_AIR_WIDE_1680_AFTER_RECT
+        return NULL; // One genuine drain; no later draw or flip is permitted.
+#else
         return "Air 1680 exact first stock rectangle drained; no EOP or flip";
 #endif
+#endif
     }
-    return epoch ? "Air 1680 observed first stock draw; no dispatch" : "Air 1680 rejected draw without registration lease";
+    return epoch ? G3_AIR_NATIVE_OBSERVED_DRAW : G3_AIR_NATIVE_TAG " rejected draw without registration lease";
 #endif
 #if G3_AIR_WIDE_FIRST_RECT
     d.format=c[0x31c];d.color_samples=1;
@@ -499,11 +507,11 @@ static const ComputeAdapter computeAdapters[]={
 };
 
 static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
-#if G3_AIR_WIDE_1680_METADATA
-    const uint64_t epoch=g3AirWide1680Generation();
-    if (epoch) fprintf(stderr,"air-1680 dispatch x=%u y=%u z=%u control=%#x cs=%llx generation=%llu\n",
+#if G3_AIR_NATIVE_METADATA
+    const uint64_t epoch=g3AirNativeRegistrationEpoch();
+    if (epoch) fprintf(stderr,G3_AIR_NATIVE_TAG " dispatch x=%u y=%u z=%u control=%#x cs=%llx generation=%llu\n",
         p[0],p[1],p[2],p[3],(unsigned long long)program(r->sh+0x20c),(unsigned long long)epoch);
-    return epoch ? "Air 1680 observed first stock dispatch; no dispatch" : "Air 1680 rejected compute without registration lease";
+    return epoch ? G3_AIR_NATIVE_OBSERVED_COMPUTE : G3_AIR_NATIVE_TAG " rejected compute without registration lease";
 #endif
 #if G3_AIR_WIDE_FIRST_RECT
 #if G3_AIR_WIDE_NEXT_BOUNDARY
@@ -813,14 +821,19 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                     G3_PACKET_STOP("GNM EVENT_WRITE_EOS",op);
                 break;
             case 0x47:
-#if G3_AIR_WIDE_1680_METADATA
+#if G3_AIR_NATIVE_METADATA
                 {
-                    const uint64_t epoch=g3AirWide1680Generation();
                     const G3AirEopAudit a=g3AirEopAudit(op,length,p);
+#if G3_AIR_WIDE_1680_AFTER_RECT
+                    const uintptr_t label=a.complete ? p[1]|((uintptr_t)(p[2]&0xffff)<<32) : 0;
+                    g3Air1680BoundaryEop(a,label);
+#else
+                    const uint64_t epoch=g3AirNativeRegistrationEpoch();
                     if (epoch && a.complete)
-                        fprintf(stderr,"air-1680 eop words=%u event=%u index=%u source=%u interrupt=%u generation=%llu\n",
+                        fprintf(stderr,G3_AIR_NATIVE_TAG " eop words=%u event=%u index=%u source=%u interrupt=%u generation=%llu\n",
                             a.packet_dwords,a.event_type,a.event_index,a.source,a.interrupt,(unsigned long long)epoch);
-                    G3_PACKET_STOP("Air 1680 EOP boundary; no write or ack",op);
+#endif
+                    G3_PACKET_STOP(G3_AIR_NATIVE_OBSERVED_EOP,op);
                 }
 #endif
 #if G3_AIR_WIDE_NEXT_BOUNDARY

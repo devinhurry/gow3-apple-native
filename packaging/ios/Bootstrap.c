@@ -18,10 +18,8 @@
 #error Registration must bind one separately verified AOT profile
 #endif
 #include "AirWideRegistration.h"
-#if G3_AIR_WIDE_1680_METADATA
-#if G3_AIR_WIDE_WIDTH!=1680 || G3_AIR_WIDE_FIRST_RECT
-#error 1680 metadata is distinct from the 1560 rendering probe
-#endif
+#include "AirNativeMetadataProfile.h"
+#if G3_AIR_NATIVE_METADATA
 extern uint64_t runtime_memory_metal_generation(void);
 #endif
 #if G3_AIR_WIDE_FIRST_RECT
@@ -56,12 +54,18 @@ static G3Display display;
 static atomic_int output_active;
 static struct { void *address; G3BufferAttribute attr; unsigned group; } buffers[16];
 static unsigned groups;
-#if G3_AIR_WIDE_1680_METADATA
+#if G3_AIR_NATIVE_METADATA
 static pthread_mutex_t air1680LeaseLock=PTHREAD_MUTEX_INITIALIZER;
 static uintptr_t air1680Slots[3];
 static bool air1680Live;
 #if G3_AIR_WIDE_1680_FIRST_DRAW
 static uint64_t air1680ClaimedEpoch;
+#if G3_AIR_WIDE_1680_AFTER_RECT
+#include "AirWideEopAudit.h"
+static uint64_t air1680CompletedEpoch;
+static bool air1680BoundaryTaken;
+extern G3AirLabelProof g3Air1680LabelProof(uintptr_t,const uintptr_t[3],uint64_t,G3AirLabelOwner *);
+#endif
 #endif
 #endif
 static atomic_uint_fast64_t draw_count;
@@ -225,11 +229,14 @@ static ABI int32_t close_output(int32_t handle) {
     int busy=latest.pending;
     pthread_mutex_unlock(&flip_guard);
     if (busy) return (int32_t)0x80290009;
-#if G3_AIR_WIDE_1680_METADATA
+#if G3_AIR_NATIVE_METADATA
     pthread_mutex_lock(&air1680LeaseLock);
     air1680Live=false;
 #if G3_AIR_WIDE_1680_FIRST_DRAW
     air1680ClaimedEpoch=0;
+#if G3_AIR_WIDE_1680_AFTER_RECT
+    air1680CompletedEpoch=0;
+#endif
 #endif
     pthread_mutex_unlock(&air1680LeaseLock);
 #endif
@@ -296,11 +303,15 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
         a->format!=0x80000000 || a->tiling)
         gow3_ios_stop("Air wide registration rejected shape; no dispatch");
     uintptr_t va[3]={(uintptr_t)addresses[0],(uintptr_t)addresses[1],(uintptr_t)addresses[2]};
+#if G3_AIR_NATIVE_METADATA
+    if (span!=G3_AIR_NATIVE_SCOPE_BYTES)
+        gow3_ios_stop("Native metadata registration no longer matches observed backing span");
+#endif
     if(!g3AirWideInspect(va,span))
         gow3_ios_stop("Air wide registration rejected ranges; no dispatch");
     fprintf(stderr,"air-wide-registration width=%u height=%u pitch=%u slots=3 span=%llu render=0\n",
             a->width,a->height,a->pitch,(unsigned long long)span);
-#if !G3_AIR_WIDE_FIRST_RECT && !G3_AIR_WIDE_1680_METADATA
+#if !G3_AIR_WIDE_FIRST_RECT && !G3_AIR_NATIVE_METADATA
     gow3_ios_stop("Air wide registration accepted; no dispatch");
 #endif
 #endif
@@ -323,7 +334,7 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
     printf("iOS VideoOut: %d render targets %ux%u, pitch %u, format %#x, tiling %u\n",
            count,a->width,a->height,a->pitch,a->format,a->tiling);
     report->buffers+=count;
-#if G3_AIR_WIDE_1680_METADATA
+#if G3_AIR_NATIVE_METADATA
     // Publish only after the genuine display provider accepted all targets.
     pthread_mutex_lock(&air1680LeaseLock);
     memcpy(air1680Slots,va,sizeof(va));
@@ -333,11 +344,11 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
     return (int32_t)groups++;
 }
 
-#if G3_AIR_WIDE_1680_METADATA
-uint64_t g3AirWide1680Generation(void) {
+#if G3_AIR_NATIVE_METADATA
+uint64_t g3AirNativeRegistrationEpoch(void) {
     pthread_mutex_lock(&air1680LeaseLock);
     const uint64_t epoch=runtime_memory_metal_generation();
-    const bool checked=air1680Live && epoch && !(epoch&1) && g3AirWideInspect(air1680Slots,5505024) &&
+    const bool checked=air1680Live && epoch && !(epoch&1) && g3AirWideInspect(air1680Slots,G3_AIR_NATIVE_SCOPE_BYTES) &&
         runtime_memory_metal_generation()==epoch;
     air1680Live=false;
 #if G3_AIR_WIDE_1680_FIRST_DRAW
@@ -350,7 +361,7 @@ uint64_t g3AirWide1680Generation(void) {
 bool g3AirWide1680SlotZero(const G3Draw *d,uint64_t epoch) {
     pthread_mutex_lock(&air1680LeaseLock);
     const bool exact=epoch && air1680ClaimedEpoch==epoch && d && d->address==air1680Slots[0] &&
-        runtime_memory_metal_generation()==epoch && g3AirWideInspect(air1680Slots,5505024) &&
+        runtime_memory_metal_generation()==epoch && g3AirWideInspect(air1680Slots,G3_AIR_NATIVE_SCOPE_BYTES) &&
         runtime_memory_metal_generation()==epoch;
     pthread_mutex_unlock(&air1680LeaseLock);
     return exact;
@@ -358,15 +369,51 @@ bool g3AirWide1680SlotZero(const G3Draw *d,uint64_t epoch) {
 bool g3AirWide1680DrawOnce(const G3Draw *d,uint64_t epoch) {
     pthread_mutex_lock(&air1680LeaseLock);
     const bool exact=epoch && air1680ClaimedEpoch==epoch && d && d->address==air1680Slots[0] &&
-        runtime_memory_metal_generation()==epoch && g3AirWideInspect(air1680Slots,5505024) &&
+        runtime_memory_metal_generation()==epoch && g3AirWideInspect(air1680Slots,G3_AIR_NATIVE_SCOPE_BYTES) &&
         runtime_memory_metal_generation()==epoch && display.drawGuest;
     air1680ClaimedEpoch=0;
     const bool done=exact && display.drawGuest(display.context,0,d) &&
         runtime_memory_metal_generation()==epoch;
-    if (done) atomic_fetch_add(&draw_count,1);
+    if (done) {
+        atomic_fetch_add(&draw_count,1);
+#if G3_AIR_WIDE_1680_AFTER_RECT
+        air1680CompletedEpoch=epoch;
+#endif
+    }
     pthread_mutex_unlock(&air1680LeaseLock);
     return done;
 }
+#if G3_AIR_WIDE_1680_AFTER_RECT
+static uint64_t air1680BoundaryLocked(void) {
+    const uint64_t e=runtime_memory_metal_generation();
+    const bool observed=!air1680BoundaryTaken && e && !(e&1) && air1680CompletedEpoch==e &&
+       atomic_load(&draw_count)==1 && g3AirWideInspect(air1680Slots,G3_AIR_NATIVE_SCOPE_BYTES) &&
+       runtime_memory_metal_generation()==e;
+    air1680BoundaryTaken=true;
+    return observed ? e : 0;
+}
+void g3Air1680BoundaryEop(G3AirEopAudit a,uintptr_t label) {
+    pthread_mutex_lock(&air1680LeaseLock);
+    const uint64_t epoch=air1680BoundaryLocked();
+    G3AirLabelOwner owner={0};
+    // Record actual shape, don't require or infer the 1560 event/index.
+    const G3AirLabelProof proof=g3AirEopMayInspect4(a,epoch)
+        ? g3Air1680LabelProof(label,air1680Slots,epoch,&owner):G3AirLabelUnknown;
+    fprintf(stderr,"AIR_1680_SYNC kind=eop generation=%llu words=%u valid=%u event=%u index=%u "
+        "source=%u interrupt=%u label_class=%u map_kind=%u protection=%u owner_type=%u owners=%u ack=0\n",
+        (unsigned long long)epoch,a.packet_dwords,a.complete,a.event_type,a.event_index,a.source,a.interrupt,
+        proof,owner.mapping,owner.protection,owner.owner_type,owner.owner_count);
+    pthread_mutex_unlock(&air1680LeaseLock);
+}
+static void air1680BoundaryFlip(int handle,int index,int mode) {
+    pthread_mutex_lock(&air1680LeaseLock);
+    const uint64_t epoch=air1680BoundaryLocked();
+    const bool slot_present=index>=0 && index<3 && air1680Slots[index]!=0;
+    fprintf(stderr,"AIR_1680_SYNC kind=flip generation=%llu handle_valid=%u slot=%d "
+        "mode=%d target_registered=%u ack=0\n",(unsigned long long)epoch,handle==1,index,mode,slot_present);
+    pthread_mutex_unlock(&air1680LeaseLock);
+}
+#endif
 #endif
 #endif
 
@@ -579,6 +626,12 @@ static void scanout_frame(void *opaque) {
 }
 
 static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
+#if G3_AIR_NATIVE_METADATA
+#if G3_AIR_WIDE_1680_AFTER_RECT
+    air1680BoundaryFlip(handle,index,mode);
+#endif
+    gow3_ios_stop(G3_AIR_NATIVE_TAG " flip boundary; no ACK or queue");
+#endif
 #if G3_AIR_WIDE_FIRST_RECT
 #if G3_AIR_WIDE_NEXT_BOUNDARY
     airEopAuditFlip(handle,index,mode);
@@ -705,10 +758,18 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     if (!result || !bundle || !app0 || !user || !screen.resize || !screen.targets || !screen.width || !screen.height) return -1;
     memset(result,0,sizeof(*result));
 #if G3_AIR_WIDE_REGISTRATION
-#if G3_AIR_WIDE_1680_METADATA
+#if G3_AIR_NATIVE_METADATA
+#if G3_AIR_NATIVE_43_METADATA
+    const char *metadata=getenv("G3_AIR_NATIVE_43_METADATA");
+#else
     const char *metadata=getenv("G3_AIR_WIDE_1680_METADATA");
+#endif
 #if G3_AIR_WIDE_1680_FIRST_DRAW
+#if G3_AIR_WIDE_1680_AFTER_RECT
+    if(!metadata || strcmp(metadata,"exclusive-first-original-rect-readonly-after")) {
+#else
     if(!metadata || strcmp(metadata,"exclusive-first-original-rect-no-ack")) {
+#endif
 #else
     if(!metadata || strcmp(metadata,"read-only-first-stock-packet")) {
 #endif

@@ -2328,6 +2328,13 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 }
 #endif
 
+#if TARGET_OS_OSX && G3_AIR_NATIVE_43_ADAPTER
+- (G3Display)airNative43MetadataDisplay {
+    return (G3Display){.context=(__bridge void *)self,.width=1280,.height=960,
+        .resize=resizeOutput,.targets=registerTargets};
+}
+#endif
+
 - (G3Display)display {
 #if G3_PAIRED_INTERNAL
     const BOOL smaller=self.selectedInternalHeight==540;

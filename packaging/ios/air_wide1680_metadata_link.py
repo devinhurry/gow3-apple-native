@@ -13,21 +13,26 @@ from native import REPO
 FIXTURE_HOST="4aee6b3898abbb55bdb1acc70b170944c3158033af170f6abf19fe729f2e3695"
 OBS_HOST="7c49646c7cdfb9b96d0a0541eeacaad4bde74c0e385cb51a3ec795ebe49ba777"
 REGISTER_HOST="4f58e60497ee1b52e91ad87bbd96d0f6e5ae706d0f5ca53ae2002aabcb72f534"
+REGISTER43_HOST="536c06264acb925489049c0f2cf2e5913add0a0cc44769b110b2f42cb87c0b32"
 
 def load(path):
     return json.loads((path/"link.json").read_text())
 
-def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False):
+def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False,after_rect=False,native43=False):
     if first_stock_rect and not typed_dual:raise ValueError("first rect requires typed metadata")
+    if after_rect and not first_stock_rect:raise ValueError("post-rect observer requires exact first draw")
+    if native43 and (after_rect or first_stock_rect or typed_dual):
+        raise ValueError("native 4:3 may observe only its own first packet")
+    expected_registration=REGISTER43_HOST if native43 else REGISTER_HOST
     stock_seal=load(stock)
     reg=load(registration)
     obs=load(observer)
     if (stock_seal.get("host"),sha(stock/"capture43"),obs.get("host"),sha(observer/"registration"),
         reg.get("binary_sha256"),sha(registration/"registration"))!=(
-            FIXTURE_HOST,FIXTURE_HOST,OBS_HOST,OBS_HOST,REGISTER_HOST,REGISTER_HOST):
+            FIXTURE_HOST,FIXTURE_HOST,OBS_HOST,OBS_HOST,expected_registration,expected_registration):
         raise ValueError("mismatched renderer, registration or metadata donor")
     if (not stock_seal["wide1680_fixture"] or not stock_seal["no_audio_device"] or
-        reg["profile"]!=1680 or reg["renderer_linked"] or len(reg["aot"])!=37):
+        reg["profile"]!=(1280 if native43 else 1680) or reg.get("height",720)!=(960 if native43 else 720) or reg["renderer_linked"] or len(reg["aot"])!=37):
         raise ValueError("wrong donor kind")
     old=shlex.split((stock/"commands.txt").read_text().splitlines()[-1])
     native=shlex.split((registration/"commands.txt").read_text().splitlines()[-1])
@@ -35,9 +40,10 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
     native_aot={Path(n).name:Path(n) for n in native if Path(n).name in reg["aot"]}
     if len(native_aot)!=37 or any(sha(p)!=reg["aot"][name] for name,p in native_aot.items()):
         raise ValueError("unsealed native AOT cohort")
-    scoped={"Bootstrap.c.o":observer/"Bootstrap.c.o","Submit.c.o":observer/"Submit.c.o",
+    core=registration if native43 else observer
+    scoped={"Bootstrap.c.o":core/"Bootstrap.c.o","Submit.c.o":core/"Submit.c.o",
             "runtime_memory.c.o":registration/"runtime_memory.c.o"}
-    if not all(str(p) in (native if n=="runtime_memory.c.o" else metadata_cmd)
+    if not all(str(p) in (native if native43 or n=="runtime_memory.c.o" else metadata_cmd)
                for n,p in scoped.items()):
         raise ValueError("unproven native callback input")
 
@@ -80,6 +86,13 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
     if first_stock_rect:
         source=source.replace('"read-only-first-stock-packet"','"exclusive-first-original-rect-no-ack"',1)
         source=source.replace("d.drawGuest || d.flip","!d.drawGuest || d.flip",1)
+    if after_rect:
+        source=source.replace('"exclusive-first-original-rect-no-ack"','"exclusive-first-original-rect-readonly-after"',1)
+    if native43:
+        source=source.replace("airWide1680MetadataDisplay","airNative43MetadataDisplay")
+        source=source.replace('getenv("G3_AIR_WIDE_1680_METADATA")','getenv("G3_AIR_NATIVE_43_METADATA")',1)
+        source=source.replace("d.width!=1680 || d.height!=720","d.width!=1280 || d.height!=960",1)
+        source=source.replace("AIR_1680_METADATA_DONE","AIR_NATIVE43_METADATA_DONE",1)
     (out/"tests/ios_play.m").write_text(source)
 
     lines=(stock/"commands.txt").read_text().splitlines()
@@ -91,13 +104,14 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
         with (out/"commands.txt").open("a") as f:f.write(shlex.join(argv)+"\n")
         subprocess.run(argv,check=True,env=env)
     run(cmd)
-    if typed_dual:
+    if typed_dual and not first_stock_rect:
         obs_lines=[shlex.split(line) for line in (observer/"commands.txt").read_text().splitlines()]
-        submit=next(c for c in obs_lines if str(observer/"Submit.c.o")==c[-1])
-        if "-DG3_AIR_WIDE_1680_METADATA=1" not in submit:raise ValueError("missing exact metadata mode")
-        submit[-1]=str(out/"Submit.c.o")
-        run(submit)
-        scoped["Submit.c.o"]=out/"Submit.c.o"
+        for n in ("Bootstrap.c.o","Submit.c.o"):
+            c=next(c for c in obs_lines if str(observer/n)==c[-1])
+            if "-DG3_AIR_WIDE_1680_METADATA=1" not in c:raise ValueError("missing exact metadata mode")
+            c[-1]=str(out/n)
+            run(c)
+            scoped[n]=out/n
     if first_stock_rect:
         original=REPO/"packaging/ios/Screen.m"
         current=original.read_text()
@@ -137,9 +151,31 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
             cmds=[shlex.split(x) for x in (src/"commands.txt").read_text().splitlines()]
             c=next(c for c in cmds if c[-1]==str(src/n))
             c.insert(1,"-DG3_AIR_WIDE_1680_FIRST_DRAW=1")
+            if after_rect:c.insert(1,"-DG3_AIR_WIDE_1680_AFTER_RECT=1")
             c[-1]=str(out/n)
             run(c)
             scoped[n]=out/n
+    if native43:
+        cmds=[shlex.split(x) for x in (registration/"commands.txt").read_text().splitlines()]
+        for n in ("Bootstrap.c.o","Submit.c.o"):
+            c=next(c for c in cmds if c[-1]==str(registration/n))
+            c.insert(1,"-DG3_AIR_NATIVE_43_METADATA=1")
+            c[-1]=str(out/n)
+            run(c)
+            scoped[n]=out/n
+        current=(REPO/"packaging/ios/Screen.m").read_text()
+        screen=(stock/"packaging/ios/Screen.m").read_text()
+        tag="#if TARGET_OS_OSX && G3_AIR_NATIVE_43_ADAPTER"
+        end="- (G3Display)display {"
+        if screen.count(end)!=1 or current.count(tag)!=1:raise ValueError("unknown stock 4:3 adapter scope")
+        screen=screen.replace(end,tag+current.split(tag,1)[1].split(end,1)[0]+end,1)
+        target=out/"Screen.m"
+        target.write_text(screen)
+        c=next(shlex.split(x) for x in lines if str(stock/"packaging/ios/Screen.m") in shlex.split(x))
+        c.insert(1,"-DG3_AIR_NATIVE_43_ADAPTER=1")
+        c[-3:]=[str(target),"-o",str(out/"Screen.m.o")]
+        run(c)
+        scoped["Screen.m.o"]=out/"Screen.m.o"
     count=0
     for i,arg in enumerate(old):
         p=Path(arg)
@@ -157,10 +193,10 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
     nm=subprocess.check_output(["xcrun","nm","-u",executable],text=True,env=env)
     if any(x in nm for x in ("_NSApplication","_AudioQueue","_AudioDevice","_AudioUnit","_AudioOutput","_AVAudioEngine")):
         raise ValueError("unapproved UI/audio output provider")
-    r=dict(host=sha(executable),stock=FIXTURE_HOST,metadata=OBS_HOST,registration=REGISTER_HOST,
-           profile=1680,graphics=stock_seal["graphics"],boot=reg["boot"],patch=reg["patch"],
+    r=dict(host=sha(executable),stock=FIXTURE_HOST,metadata=OBS_HOST if not native43 else None,registration=expected_registration,
+           profile=1280 if native43 else 1680,height=960 if native43 else 720,graphics=stock_seal["graphics"],boot=reg["boot"],patch=reg["patch"],
            aot=reg["aot"],runtime_override={k:sha(v) for k,v in scoped.items()},game_run=False,
-           actual_draw=False,actual_flip=False,actual_ack=False,typed_dual=typed_dual,first_stock_rect=first_stock_rect)
+           actual_draw=False,actual_flip=False,actual_ack=False,typed_dual=typed_dual,first_stock_rect=first_stock_rect,after_rect=after_rect)
     (out/"link.json").write_text(json.dumps(r,indent=2)+"\n")
     print(r["host"])
 
@@ -169,5 +205,7 @@ if __name__=="__main__":
     for k in ("stock","registration","observer","out"):a.add_argument("--"+k,type=Path,required=True)
     a.add_argument("--typed-dual",action="store_true")
     a.add_argument("--first-stock-rect",action="store_true")
+    a.add_argument("--after-rect",action="store_true")
+    a.add_argument("--native43",action="store_true")
     v=a.parse_args()
-    link(v.stock,v.registration,v.observer,v.out,v.typed_dual,v.first_stock_rect)
+    link(v.stock,v.registration,v.observer,v.out,v.typed_dual,v.first_stock_rect,v.after_rect,v.native43)

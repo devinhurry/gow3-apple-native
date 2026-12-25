@@ -21,6 +21,12 @@ static inline G3AirEopAudit g3AirEopAudit(unsigned opcode,unsigned length,const 
     a.address_aligned=!(p[1]&7);
     return a;
 }
+// A valid four-byte source is necessary, not label ownership. Capture
+// event/index without assuming a previously observed width's event shape.
+static inline bool g3AirEopMayInspect4(G3AirEopAudit a,uint64_t epoch) {
+    return epoch && !(epoch&1) && a.complete && a.release_shape &&
+        a.source==1 && a.address_present && a.address_aligned;
+}
 typedef enum {G3AirLabelUnknown,G3AirLabelStale,G3AirLabelAbsent,G3AirLabelReadOnly,
               G3AirLabelScanoutOverlap,G3AirLabelMappedUnproven} G3AirLabelProof;
 static inline bool g3AirEopExactShape(G3AirEopAudit a) {
