@@ -323,3 +323,25 @@ were recompiled. Registration-only binary SHA-256
 external `linked1680-registration-sealed`. It has no renderer.
 Pitch 1792 is the expected registration predicate, not yet a guest receipt.
 No native 21:9 rendered content has been observed.
+
+The exact 1680×720 CPU-only witness then ran once (1.609 s): three
+disjoint registered backings, pitch 1792, 5,505,024 bytes each, with zero
+GPU textures/draws/flips and unchanged inputs. Registration alone cannot
+validate native scene pixels. The stock dual-color gate currently accepts
+pitch equal to direct descriptor width for the ordinary profile (the only
+explicit padding exception is 960×540); the already proven 1792 tile-10
+VideoOut pitch cannot be copied to the different 2x tile-14 half/resolve or
+depth surfaces. A 1680 scene still needs those exact writer/reader receipts
+and genuine ordered guest lifecycle, plus actual content.
+
+The distinct early-engine 4:3 attempt reached a verified geometry anchor
+2280 and then stopped at guest flip 2287 after 107.948 s with
+`Air stock 4:3 capture rejected`; neither the stock fit success marker nor
+a PNG was emitted. Inputs remained unchanged. The old helper collapsed
+all failures to nil, so the log does not prove any precise substage.
+The new lab-only receipt separates source, texture allocation, Metal encode
+and feedback, blank/copy encoders, both readbacks and exact pixel gates
+without weakening any checks. An ARM64 CPU fixture validated byte mismatch,
+bar corruption, dim/blank and positive cases. A separated synthetic source
+entry is available to exercise the same renderer and readback without
+guest boot or PNG, only upon a later explicit GPU authorization.

@@ -515,6 +515,26 @@ int main(int argc, const char **argv) {
         }
         NSError *error=nil;
         if (![screen prepare:assets error:&error]) { NSLog(@"Metal 4: %@",error); return 4; }
+#if G3_AIR_CAPTURE_FIT43
+        const char *preflight=getenv("G3_AIR_CAPTURE_FIT43_PREFLIGHT");
+        if (preflight) {
+            if (strcmp(preflight,"fixture-no-guest") || interactive || getenv("G3_AIR_CAPTURE_FIT43")) return 2;
+            MTLTextureDescriptor *texture=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                        width:1280 height:720 mipmapped:NO];
+            texture.storageMode=MTLStorageModeShared; texture.usage=MTLTextureUsageShaderRead;
+            id<MTLTexture> fixture=[screen.device newTextureWithDescriptor:texture];
+            NSMutableData *pattern=[NSMutableData dataWithLength:1280*720*4];
+            if (!fixture || !pattern) return 4;
+            uint32_t *data=pattern.mutableBytes;
+            for (unsigned y=0;y<720;y++) for(unsigned x=0;x<1280;x++)
+                data[y*1280+x]=0xff400001u | ((y%127)<<8) | ((x%127)<<16);
+            [fixture replaceRegion:MTLRegionMake2D(0,0,1280,720) mipmapLevel:0 withBytes:data bytesPerRow:5120];
+            NSData *pixels=[screen airCaptureStockFit43:fixture error:&error];
+            fprintf(stderr,"AIR_FIT43_FIXTURE stock=%u guest=0 png=0\n",pixels!=nil);
+            fflush(NULL);
+            _Exit(pixels?0:6);
+        }
+#endif
         NSLog(@"Mac Metal 4 ready on %@, split threshold %s",screen.device.name,
               getenv("DM_NVN_PASS_SPLIT") ?: "upstream");
         if (interactive) {

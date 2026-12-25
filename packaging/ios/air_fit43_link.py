@@ -41,12 +41,18 @@ def link(donor, source, deps, graphics, out):
             token="void g3_host_frame("
             old=old.replace(token,block+token,1)
             suffix=old.index(token)
-            return old[:suffix]+old[suffix:].replace("    ++frames;","    ++frames;\n    if (airCaptureFit43(image,rendered)) return;",1)
+            old=old[:suffix]+old[suffix:].replace("    ++frames;","    ++frames;\n    if (airCaptureFit43(image,rendered)) return;",1)
+            start='#if G3_AIR_CAPTURE_FIT43\n        const char *preflight='
+            stop='        NSLog(@"Mac Metal 4 ready'
+            proof=start+own.split(start,1)[1].split(stop,1)[0]
+            if old.count(stop)!=1:raise ValueError("donor does not expose expected startup boundary")
+            return old.replace(stop,proof+stop,1)
         if name=="Controller.m":
             start=old.index("static GCExtendedGamepad *currentPad(void)")
             end=old.index("\n}",start)+2
             return (old[:start]+"static GCExtendedGamepad *currentPad(void) { return nil; }"+old[end:]).replace("    (void)GCController.controllers;","    /* Private offscreen host never enumerates physical controllers. */")
         raise ValueError(name)
+    (out/"packaging/ios/AirFit43Pixels.h").symlink_to(REPO/"packaging/ios/AirFit43Pixels.h")
     header=out/"packaging/ios/Screen.h"
     header.write_text(replace(Path("packaging/ios"),"Screen.h"))
     altered={}

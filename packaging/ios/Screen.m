@@ -2796,9 +2796,19 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #endif
 
 #if TARGET_OS_OSX && G3_AIR_CAPTURE_FIT43
+#include "AirFit43Pixels.h"
+static NSData *airFit43Reject(const char *stage) {
+    fprintf(stderr,"AIR_FIT43_REJECT stage=%s\n",stage);
+    return nil;
+}
 - (NSData *)airCaptureStockFit43:(id<MTLTexture>)source error:(NSError **)error {
     if (!source || _displayRing || source.width!=1280 || source.height!=720 || source.sampleCount!=1 ||
-        source.pixelFormat!=MTLPixelFormatBGRA8Unorm) return nil;
+        source.pixelFormat!=MTLPixelFormatBGRA8Unorm) {
+        fprintf(stderr,"AIR_FIT43_REJECT stage=source source=%u ring=%u width=%lu height=%lu samples=%lu format=%lu\n",
+            source!=nil,_displayRing!=nil,(unsigned long)source.width,(unsigned long)source.height,
+            (unsigned long)source.sampleCount,(unsigned long)source.pixelFormat);
+        return nil;
+    }
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                       width:1024 height:576 mipmapped:NO];
     d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
@@ -2806,37 +2816,45 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     id<MTLTexture> fit=[_device newTextureWithDescriptor:d];
     d.height=768;
     id<MTLTexture> result=[_device newTextureWithDescriptor:d];
-    if (!fit || !result) return nil;
+    if (!fit || !result) return airFit43Reject("offscreen-allocation");
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     __block NSError *drawError=nil;
     if (![self renderSource:source target:fit drawable:nil completion:^(NSError *failure){
         drawError=failure; dispatch_semaphore_signal(done);
-    } retire:nil accepted:NULL error:error] ||
-        dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)) || drawError) return nil;
+    } retire:nil accepted:NULL error:error]) return airFit43Reject("stock-encode");
+    if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)))
+        return airFit43Reject("stock-feedback-timeout");
+    if(drawError) {
+        fprintf(stderr,"AIR_FIT43_REJECT stage=stock-feedback-error code=%ld\n",(long)drawError.code);
+        return nil;
+    }
     id<MTL4CommandAllocator> allocator=[_device newCommandAllocator];
     id<MTL4CommandBuffer> cb=[_device newCommandBuffer];
     id<MTLResidencySet> set=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
-    if (!allocator || !cb || !set) return nil;
+    if (!allocator || !cb || !set) return airFit43Reject("compose-allocation");
     [set addAllocation:fit]; [set addAllocation:result]; [set commit];
     [cb beginCommandBufferWithAllocator:allocator]; [cb useResidencySet:set];
-    if (!encodeVideoOutBlank(cb,result)) { [cb endCommandBuffer]; return nil; }
+    if (!encodeVideoOutBlank(cb,result)) { [cb endCommandBuffer]; return airFit43Reject("blank-encoder"); }
     id<MTL4ComputeCommandEncoder> blit=[cb computeCommandEncoder];
-    if (!blit) { [cb endCommandBuffer]; return nil; }
+    if (!blit) { [cb endCommandBuffer]; return airFit43Reject("copy-encoder"); }
     orderedCompute(blit);
     [blit copyFromTexture:fit sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
           sourceSize:MTLSizeMake(1024,576,1) toTexture:result destinationSlice:0 destinationLevel:0
           destinationOrigin:MTLOriginMake(0,96,0)];
     [blit endEncoding]; [cb endCommandBuffer];
-    if (![self submit:cb retaining:@[allocator,cb,set,fit,result] error:error]) return nil;
+    if (![self submit:cb retaining:@[allocator,cb,set,fit,result] error:error]) return airFit43Reject("compose-feedback");
     NSMutableData *full=[NSMutableData dataWithLength:1024*768*4],*inner=[NSMutableData dataWithLength:1024*576*4];
-    if (!full || !inner || ![self readTexture:result region:MTLRegionMake2D(0,0,1024,768) bytes:full.mutableBytes row:4096] ||
-        ![self readTexture:fit region:MTLRegionMake2D(0,0,1024,576) bytes:inner.mutableBytes row:4096]) return nil;
-    const uint32_t *pixel=full.bytes;
-    if(memcmp(pixel+1024*96,inner.bytes,inner.length))return nil;
-    for (size_t i=0;i<1024*96;i++) if(pixel[i]!=0xff000000u || pixel[1024*672+i]!=0xff000000u)return nil;
+    if (!full || !inner) return airFit43Reject("readback-allocation");
+    if (![self readTexture:result region:MTLRegionMake2D(0,0,1024,768) bytes:full.mutableBytes row:4096])
+        return airFit43Reject("result-readback");
+    if (![self readTexture:fit region:MTLRegionMake2D(0,0,1024,576) bytes:inner.mutableBytes row:4096])
+        return airFit43Reject("fit-readback");
     size_t visible=0;
-    for(size_t i=1024*96;i<1024*672;i++) visible+=(pixel[i]&0xffffffu)!=0;
-    if(visible<1024*576/8)return nil;
+    G3Fit43Pixels proof=g3Fit43Pixels(full.bytes,inner.bytes,&visible);
+    if(proof!=G3Fit43OK) {
+        fprintf(stderr,"AIR_FIT43_REJECT stage=pixels proof=%u visible=%zu\n",(unsigned)proof,visible);
+        return nil;
+    }
     fprintf(stderr,"AIR_FIT43 source=1280x720 output=1024x768 content=1024x576 bars=96+96 visible=%zu gpu=1\n",visible);
     return full;
 }
