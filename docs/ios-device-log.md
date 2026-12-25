@@ -182,3 +182,10 @@ Oversleep is included in pace. Non-CPU time can be waits or scheduling.
 Return totals are asynchronously sampled per port and epoch; they are not
 a measure of audibility. No PCM logging, buffer size, cadence or QoS change.
 This Air reconstruction is not the original Mini commit.
+
+In Play, use **图形设置 → 掉音诊断**, then start the game. This control
+is independent of performance diagnostics, defaults off on a clean install
+and only enables numeric logs. Explicit on/off supersedes a developer
+GOW3_AUDIO_STATS launch or env.txt value for that Play session. Rejected
+writes log the scene and output gate once for each port/epoch/generation.
+These counters do not alter PCM, routing, or timing policy.

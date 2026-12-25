@@ -17,6 +17,13 @@ int main(int argc,char **argv) {
         assert(g3_mobile_env_apply_performance_choice(argv[2][0]-'0'));
     }
     bool stats=g3_mobile_env_flag("G3_METAL_STATS");
+    bool originalAudio=g3_mobile_env_flag("GOW3_AUDIO_STATS");
+    assert(g3_mobile_env_apply_audio_choice(-1));
+    assert(g3_mobile_env_flag("GOW3_AUDIO_STATS")==originalAudio);
+    assert(g3_mobile_env_apply_audio_choice(1));
+    assert(g3_mobile_env_flag("GOW3_AUDIO_STATS") && g3_mobile_env_flag("G3_METAL_STATS")==stats);
+    assert(g3_mobile_env_apply_audio_choice(0));
+    assert(!g3_mobile_env_flag("GOW3_AUDIO_STATS") && g3_mobile_env_flag("G3_METAL_STATS")==stats);
     fprintf(stdout,"source=%d stats=%d waits=%d barriers=%d trace=%d arbitrary=%d recorder=%d writer=%d snapshot=%d texture_storage=%s pso_archive=%d pso_manifest=%d readback_probe=%d color=%d single=%d\n",source,stats,
             g3_mobile_env_flag("G3_STRICT_WAITS"),g3_mobile_env_flag("G3_STRICT_BARRIERS"),
             getenv("G3_GNM_TRACE")!=NULL,getenv("G3_TEST_SECRET")!=NULL,g3ReadRenderOptions(0).recordRequested,
