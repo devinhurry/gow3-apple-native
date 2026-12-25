@@ -345,3 +345,41 @@ recorded along with actual OPENINGINT BSF open and stream beginning.
 This variant only recognizes a battle anchor after successful
 opening skip; it stops at that anchor +843 if reached before the
 ceiling. Normal caps, inputs and production rendering stay unchanged.
+
+### Verified ordinary-load route, startup time is not gameplay time
+
+The independent Air headless 4:3 team verified stock LOAD of the
+isolated Gaia autosave and captured real battle at source 6486,
+load anchor 3736. This is the same kind of first-battle gameplay,
+not the historical fresh-route frame 3905 or an isolated feet
+comparison. The screenshot contains moving enemies, blood,
+vegetation and pre-existing scene light; a single such frame cannot
+attribute a contact shadow.
+
+A sealed single-host-object derivative of that successful route,
+signed hash `423af92aeb18d04468b0edc0d239d551965a0491d8e72f41af349b3f712012e3`,
+retained the exact savedata backend, AOT/renderer, no-device
+sound backend, input evidence and original game resources. Its
+new 49-output scout can start only after exact Gaia payload reads
+and an operator's genuine scene capture request. The first run
+spent about 199 seconds from spawn to Metal ready, including
+a process-only sample entirely at pre-main dyld, then reached
+credits and output 1620 before the original 240s subprocess timeout
+(total wall receipt 257.568s with launch/cleanup). It performed no
+LOAD, exported no image and gave no shadow result. It inherited the
+stock wide runner's transient benchmark pixel comparisons; those
+are not persistent screenshots. Standard system logs reported the
+same ad-hoc AMFI advisory as the prior successful signed run,
+and the new process naturally proceeded with no approval interaction.
+
+The isolated retry harness keeps the exact same signed file and
+the stock LOAD/checkpoint/audio checks. Start-up may take up to 210
+seconds; the exact timestamped host Metal-ready line starts the
+unchanged 240-second gameplay deadline. A 450-second combined watchdog
+counts launch time, requests termination at the deadline, and records
+whether process cleanup completed. It neither prewarms nor starts
+a second process inside the run; production behavior remains
+unchanged. The optional source adapter now uses an atomic Gaia
+scout-scope flag for future links; the sealed currently authorized
+test executable was not modified. Offline timeout and adapter tests
+passed. No repeated run was made while writing this receipt.
