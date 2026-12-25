@@ -298,3 +298,11 @@ candidate from the authorized original retail profile, not an alias for
 1560×720 (19.5:9). It needs its own registration and pitch evidence,
 real rendered content, and resolve/depth checks; no 21:9 screenshot exists
 from this candidate.
+
+**Air screenshot attempt:** sealed original-graphics host `c782feb3…`
+ran once. It reached the preset 4,005 output limit and ended after 201.29 s
+(4,004 guest flips). The controlled route never reported a confirmed
+first-battle anchor; the offscreen screenshot guard produced no PNG and
+did not exercise the 4:3 readback. Original input identities were unchanged;
+there was no physical display or audio output device. No retry was made.
+Private receipt: `capture43-real-first/capture43-receipt.json`.
