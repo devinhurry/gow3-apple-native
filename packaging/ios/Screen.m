@@ -1626,6 +1626,40 @@ void g3AirNativeUiTraceFrame(unsigned frame,bool request) {
     if (request) atomic_store(&airUiTraceFrame,frame);
     else if (prior && frame-prior>2) atomic_store(&airUiTraceBudget,0);
 }
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+static atomic_flag airHorPlusSpotsOnce=ATOMIC_FLAG_INIT;
+enum { AirHorSpotColumns=10,AirHorSpotRows=3,AirHorSpotPhase=3,AirHorSpotRowBytes=256 };
+static const unsigned airHorSpotX[AirHorSpotColumns]={0,197,198,199,200,1479,1480,1481,1482,1679};
+static const unsigned airHorSpotY[AirHorSpotRows]={160,360,560};
+static bool airHorSpotCopy(id<MTL4CommandBuffer> commands,id<MTLTexture> texture,
+                           id<MTLBuffer> destination,unsigned phase) {
+    if (!texture || texture.width!=1680 || texture.height!=720 || texture.sampleCount!=1 ||
+        (texture.pixelFormat!=MTLPixelFormatBGRA8Unorm && texture.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB)) return false;
+    id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
+    if (!encoder) return false;
+    orderedCompute(encoder);
+    for(unsigned y=0;y<AirHorSpotRows;++y) for(unsigned x=0;x<AirHorSpotColumns;++x) {
+        const NSUInteger byte=(phase*AirHorSpotRows*AirHorSpotColumns+y*AirHorSpotColumns+x)*AirHorSpotRowBytes;
+        [encoder copyFromTexture:texture sourceSlice:0 sourceLevel:0
+            sourceOrigin:MTLOriginMake(airHorSpotX[x],airHorSpotY[y],0) sourceSize:MTLSizeMake(1,1,1)
+            toBuffer:destination destinationOffset:byte destinationBytesPerRow:AirHorSpotRowBytes
+            destinationBytesPerImage:AirHorSpotRowBytes];
+    }
+    [encoder endEncoding];
+    return true;
+}
+static void airHorSpotReport(id<MTLBuffer> samples,unsigned slot) {
+    const uint8_t *p=samples.contents;
+    for(unsigned phase=0;phase<AirHorSpotPhase;++phase) for(unsigned y=0;y<AirHorSpotRows;++y) {
+        fprintf(stderr,"AIR_NATIVE_HOR_STRIP_PIXELS slot=%u phase=%u y=%u x_0_197_198_199_200_1479_1480_1481_1482_1679=",slot,phase,airHorSpotY[y]);
+        for(unsigned x=0;x<AirHorSpotColumns;++x) {
+            const uint8_t *q=p+(phase*AirHorSpotRows*AirHorSpotColumns+y*AirHorSpotColumns+x)*AirHorSpotRowBytes;
+            fprintf(stderr,"%s%u",x?",":"",(unsigned)(29*q[0]+150*q[1]+77*q[2]+128)>>8);
+        }
+        fputc('\n',stderr);
+    }
+}
+#endif
 static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
                             id<MTLTexture> dest,id<MTLTexture> input,const float *vp,unsigned flags) {
 #if G3_AIR_NATIVE_WORLD_ROLES
@@ -1905,6 +1939,22 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
                               pass.colorAttachments[0].loadAction!=MTLLoadActionLoad)) return NO;
     if (_airWideStrictLoad) _airWideSawStockPass=YES;
 #endif
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+    id<MTLBuffer> spotSamples=nil;
+    if (atomic_load(&airUiTraceBudget) && slot<3 && target==_targets[slot] && image!=target &&
+        target.width==1680 && target.height==720 && image.width==1680 && image.height==720 &&
+        draw->width==1680 && draw->height==720 && draw->vertex_count==4 &&
+        draw->vs==0x6d2dc8a4d84593a1ULL && draw->ps==0x6d2dc8a47f6d9c23ULL &&
+        !atomic_flag_test_and_set(&airHorPlusSpotsOnce)) {
+        const NSUInteger size=AirHorSpotPhase*AirHorSpotRows*AirHorSpotColumns*AirHorSpotRowBytes;
+        spotSamples=[_device newBufferWithLength:size options:MTLResourceStorageModeShared];
+        if (spotSamples) {
+            [resources addAllocation:spotSamples];
+            if (!airHorSpotCopy(commands,image,spotSamples,0) ||
+                !airHorSpotCopy(commands,target,spotSamples,1)) spotSamples=nil;
+        }
+    }
+#endif
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return NO;
     orderedRender(encoder);
@@ -1941,6 +1991,11 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     else [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     g3ProfileEnd(encoder,1,'R');
     [encoder endEncoding];
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+    if (spotSamples && airHorSpotCopy(commands,target,spotSamples,2))
+        [_replay encoded:@[spotSamples,image,target]];
+    else spotSamples=nil;
+#endif
     NSArray *inFlight = @[commands,table,resources,target,pipeline,(id)sampler ?: pipeline,image ?: target,z ?: target,
                           mask ?: _maskPlane ?: target,second ?: target,vertexTable ?: table];
     [_replay encoded:inFlight];
@@ -1983,6 +2038,9 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         }
 #endif
         BOOL readback=probeImage || probeClear || _forceWriterDrain;
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+        readback=readback || spotSamples!=nil;
+#endif
 #if G3_TRACK_GUEST_EOP
         if (!_macWriterExperiment && !handoff &&
             (TARGET_OS_IOS || _eopSnapshots || _mobileDrainAudit)) readback=YES;
@@ -2000,6 +2058,9 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         }
 #endif
         if (readback ? ![self drain:error] : ![_replay submit:NO reason:G3Present error:error]) return NO;
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+        if (spotSamples) airHorSpotReport(spotSamples,slot);
+#endif
         if (_forceWriterDrain && !_confirmedManualWriterDrain) {
             _confirmedManualWriterDrain=YES;
             g3RenderLog("G3 registered writer manual drain completed slot=%u",slot);

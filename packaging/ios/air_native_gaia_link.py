@@ -22,7 +22,7 @@ def replace_compile(cmd, source, out, flags):
     assert cmd[-2]=="-o" and cmd[-4]=="-c"
     return [cmd[0],*flags,*cmd[1:-3],str(source),"-o",str(out)]
 
-def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_roles=False,vertplus_composite=False):
+def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_roles=False,vertplus_composite=False,hor_spots=False):
     g=json.loads((gaia/"link.json").read_text())
     n=json.loads((native/"link.json").read_text())
     w,h=n["profile"],n.get("height",720)
@@ -50,6 +50,10 @@ def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_ro
     if vertplus_composite:
         if (w,h)!=(1280,960) or padded:raise ValueError("only exact Vert+ composite has proof")
         proof.append("-DG3_AIR_NATIVE_VERTPLUS_COMPOSITE=1")
+    if hor_spots:
+        if (w,h)!=(1680,720) or not ui_trace or not ui_bindings:
+            raise ValueError("spots need exact Hor+ requested menu geometry and bindings")
+        proof.append("-DG3_AIR_NATIVE_HORPLUS_SPOTS=1")
     flow="-DG3_AIR_NATIVE_STOCK_FLOW=1"
     dims=[f"-DG3_AIR_WIDE_WIDTH={w}",f"-DG3_AIR_WIDE_HEIGHT={h}"]
     scoped={}
@@ -91,7 +95,7 @@ def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_ro
     run(cmd)
     receipt=dict(host=sha(output),gaia=GAIA,graphics=GRAPHICS,native=REGS[(w,h)],width=w,height=h,
                  boot=n["boot"],patch=n["patch"],aot=n["aot"],scoped={k:sha(v) for k,v in scoped.items()},
-                 game_run=False,no_audio_device=True,stock_full_provider=True,native_dual_padded=padded,ui_trace=ui_trace,ui_bindings=ui_bindings,world_roles=world_roles,vertplus_composite=vertplus_composite)
+                 game_run=False,no_audio_device=True,stock_full_provider=True,native_dual_padded=padded,ui_trace=ui_trace,ui_bindings=ui_bindings,world_roles=world_roles,vertplus_composite=vertplus_composite,hor_spots=hor_spots)
     (out/"link.json").write_text(json.dumps(receipt,indent=2)+"\n")
     print(receipt["host"])
 
@@ -149,10 +153,11 @@ if __name__=="__main__":
     a.add_argument("--ui-bindings",action="store_true")
     a.add_argument("--world-roles",action="store_true")
     a.add_argument("--vertplus-composite",action="store_true")
+    a.add_argument("--hor-spots",action="store_true")
     o=a.parse_args()
     if o.stock_ui_control:
         if o.native or o.padded_dual:raise ValueError("stock UI control cannot select a native play profile")
         build_stock_ui(o.gaia.resolve(),o.out.resolve(),o.ui_bindings)
     else:
         if not o.native:raise ValueError("native profile required")
-        build(o.gaia.resolve(),o.native.resolve(),o.out.resolve(),o.padded_dual,o.ui_trace,o.ui_bindings,o.world_roles,o.vertplus_composite)
+        build(o.gaia.resolve(),o.native.resolve(),o.out.resolve(),o.padded_dual,o.ui_trace,o.ui_bindings,o.world_roles,o.vertplus_composite,o.hor_spots)

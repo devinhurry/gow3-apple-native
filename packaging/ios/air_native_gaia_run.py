@@ -23,6 +23,7 @@ DUAL_AUDIT_HOST="b99196950083be712ae141845ed80788553627aa514adbd4ad87b35e9e8c737
 DUAL_PADDED_HOST="d6487b7d30287476349151607330820526648c615611b69f5258731c79e62be4"
 MENU_TRACE_HOSTS={(1680,720):"c85dca8547b3cdbcbcd0a98f1c3c66277f3b470b5a8984bd05d0831204a2c675",
                   (1280,720):"b3012168523bafaf60e2a0417c910db40d2d4398f240dc200dca7ddab79eb53c"}
+HOR_SPOT_HOST="86dc1adb1756137d8fb529f94e0fd9e1cc5f642ddcf25a75836ac9a16c7e2d13"
 VERTPLUS_COMPOSITE_HOST="1ea90fe61880e200dc6db12e0db7222b9cbbf78cf7ecb0d01367e7ef9d8304e3"
 WORLD_TRACE_HOSTS={(1280,960):"1bdcd5a0a470e488eefe6581f034857dfb0c1abde2a57966f9127468d8c69dab"}
 MENU_BASELINE=("cfe06e28a5822282b2e4b69d1cffc76fde5232339b08fcfcf5965e313b88bbfa",
@@ -86,9 +87,12 @@ def run(a):
     pin=VERTPLUS_COMPOSITE_HOST if a.vertplus_composite and (w,h)==(1280,960) else WORLD_TRACE_HOSTS.get((w,h)) if a.trace_world else MENU_TRACE_HOSTS.get((w,h)) if a.trace_menu else DUAL_PADDED_HOST if a.padded_dual else DUAL_AUDIT_HOST if a.audit_dual else HOSTS.get((w,h))
     if (a.audit_dual or a.padded_dual) and (w,h)!=(1680,720):
         raise ValueError("separately sealed dual audit only exists for 1680")
+    if a.hor_spots:
+        if not a.trace_menu or (w,h)!=(1680,720):raise ValueError("select Hor+ trace menu for paired spot probe")
+        pin=HOR_SPOT_HOST
     original=a.link/("stock-gaia-ui-trace" if a.aspect=="stock16" else "native-gaia")
     binary=original if a.same_byte_stage is None else a.same_byte_stage
-    if not a.authorize or not pin or bool(seal.get("ui_trace"))!=(a.trace_menu or a.trace_world) or bool(seal.get("native_dual_padded"))!=(a.padded_dual or (a.trace_menu and a.aspect=="horplus")) or bool(seal.get("vertplus_composite"))!=a.vertplus_composite or seal["host"]!=pin or sha(original)!=pin or sha(binary)!=pin or (
+    if not a.authorize or not pin or bool(seal.get("hor_spots"))!=a.hor_spots or bool(seal.get("ui_trace"))!=(a.trace_menu or a.trace_world) or bool(seal.get("native_dual_padded"))!=(a.padded_dual or (a.trace_menu and a.aspect=="horplus")) or bool(seal.get("vertplus_composite"))!=a.vertplus_composite or seal["host"]!=pin or sha(original)!=pin or sha(binary)!=pin or (
         seal["width"],seal["height"])!=(w,h) or seal["game_run"] or not (
         (a.aspect=="stock16" or seal["stock_full_provider"]) and seal["no_audio_device"] and len(seal["aot"])==37):
         raise ValueError("no exact stock native Gaia host authorized")
@@ -150,9 +154,12 @@ def run(a):
     world_full=sum("kind=fullscreen_encoded " in line for line in log.splitlines()
                    if line.startswith("AIR_NATIVE_UI_DRAW "))
     world_ordered=log.count("native_equal_extent=1 ring=0 completed=1")
+    ordered_hor_spots=len(re.findall(r"^AIR_NATIVE_HOR_STRIP_PIXELS slot=[0-2] phase=[0-2] y=", log,re.M))
+    if a.hor_spots:
+        trace_ok=trace_ok and ordered_hor_spots==9 and bool(re.search(r"^AIR_NATIVE_WORLD_RECT .+dst=1680x720 src=1680x720",log,re.M))
     world_ok=bool(a.trace_world and loaded and trace_ok and world_colors and world_full and world_ordered)
     (out/"receipt.json").write_text(json.dumps(dict(exit=code,seconds=elapsed,ready_seconds=ready,split_ready_budget=split,
-        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=world_ok,world_color_draws=world_colors if a.trace_world else None,world_fullscreen_draws=world_full if a.trace_world else None,world_ordered_scanout=world_ordered if a.trace_world else None,trace_records=len(draws),vertplus_composite_done=composite_done,candidate=png.name if candidate else None,
+        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=world_ok,world_color_draws=world_colors if a.trace_world else None,world_fullscreen_draws=world_full if a.trace_world else None,world_ordered_scanout=world_ordered if a.trace_world else None,trace_records=len(draws),hor_strip_spot_records=ordered_hor_spots if a.hor_spots else None,vertplus_composite_done=composite_done,candidate=png.name if candidate else None,
         screenshot_qualified=False,requires_visual_comparison=bool(candidate),window=False))+"\n")
     return 0 if candidate or (trace_ok and a.trace_menu) or world_ok else 5
 
@@ -167,5 +174,6 @@ if __name__=="__main__":
     p.add_argument("--trace-menu",action="store_true")
     p.add_argument("--trace-world",action="store_true")
     p.add_argument("--vertplus-composite",action="store_true")
+    p.add_argument("--hor-spots",action="store_true")
     for n in ("link","native","bundle","rom","graphics","out"):p.add_argument("--"+n,type=Path,required=True)
     raise SystemExit(run(p.parse_args()))
