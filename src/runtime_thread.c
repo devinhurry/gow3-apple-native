@@ -13,6 +13,12 @@
 #include <string.h>
 #include <pthread.h>
 #include <sched.h>
+#if defined(GOW3_IOS) && defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#include <pthread/qos.h>
+#endif
+#endif
 #include <setjmp.h>
 #include <errno.h>
 #include <unistd.h>
@@ -303,6 +309,13 @@ static void set_host_name(const char *name) {
 #endif
 static void *host_start(void *p) {
     GuestThread *t=p;
+#if defined(GOW3_IOS) && defined(__APPLE__) && TARGET_OS_IOS
+    /* nxnative default: every guest thread runs USER_INTERACTIVE (its
+     * DM_QOS_MAP priority mapping is opt-in). Guest priorities here were
+     * recorded, not enforced, so audio/game threads inherited a lower class
+     * than the USER_INTERACTIVE submit/present queues and starved. */
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
+#endif
     attach(t);
     set_host_name(t->name);
     if (!exit_setjmp(t)) {
