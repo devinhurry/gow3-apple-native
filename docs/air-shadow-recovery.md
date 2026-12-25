@@ -300,3 +300,21 @@ complete-but-unconfirmed session, a fixture-positive menu signal,
 overlapping descriptor/decoder sessions, wrong decoder ticket and
 early/out-of-order menu. No runtime, decode, playback or GPU work was
 performed.
+
+The existing Air fresh-opening build has no verifiable producer for
+`G3OpeningMenuActivated`. The exact linked guest image has no named
+menu symbols, and the retained positive and censored logs have no menu
+activation event. The AppKit `MTKView` presents guest-rendered output;
+the launcher/HUD accessibility labels are not semantic guest controls.
+The host SaveDataDialog list is a later native system dialog on a
+different action, not a proof of returning from credits. The real LOAD
+observed in a separate isolated Gaia launch does not prove the fresh
+opening's state.
+
+The smallest subsequent witness should be from the *same fresh session*
+after its identified credits decoder tears down: a positively identified
+guest UI state/actionable New Game or difficulty control, or, only when
+separately authorized, a minimal offscreen observation sufficient for
+a human to identify that actual highlighted menu. A generic title string,
+cold splash, DCB count, pad report, or the other Gaia route cannot
+qualify it. None is wired into the reducer in this source-only pass.
