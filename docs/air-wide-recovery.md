@@ -189,3 +189,20 @@ only, not first-packet GPU correctness or later scene/render paths.
   (constant word 40 times ±0.10000000149 through FMA), includes the actual
   model transform/bias in its separate receipt, and passes three positive
   and four negative CPU cases. No subsequent game run or fix is implied.
+* **Placement resolved:** stock signed `939aa2b1…` (133.849 s,
+  ready 1.868 s) and Hor+ signed `57d11110…` (85.284 s, ready
+  1.705 s) both reached the actual title. Three calculated bounding
+  boxes based on the actual validated GPU inputs match the visible stock
+  LOAD row and the equivalent Hor+ row. Their left positions are
+  149.595/164.780/179.298 vs 349.595/364.781/379.299; left and right
+  bounds shift 200 px within 0.001 px and vertical bounds all agree.
+  The model coefficients and bias 42.8125/53.515625/53.515625 are
+  identical. The Hor+ title text remains absent: evidence rejects the
+  wrong-layout explanation for these draws; it does not identify
+  the cause of lost fragments or unlock any blind Load path.
+* Offline follow-up uses Metal 4's native visibility result API on the
+  three same projected LOAD quads. Its result buffer is distinct from
+  guest queries, reset once per existing selected pass, no new pass
+  boundary or depth/alpha overrides, and a result is read only after the
+  stock GPU completion. A count differentiates sample survival, not
+  actual color/alpha or later overwrite. Linked offline only.

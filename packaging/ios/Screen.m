@@ -129,6 +129,8 @@ static void requestDraw(MTKView *view) {
 #if G3_AIR_GLYPH_ROI
     unsigned airGlyphTag;
     unsigned airGlyphCandidates[3];
+    unsigned airGlyphVisibilityCount,airGlyphVisibilityAnchor,airGlyphVisibilityWidth;
+    unsigned airGlyphVisibilityTag[3];
 #endif
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
     unsigned airUpSerial,airUpLoad;
@@ -139,6 +141,7 @@ static void requestDraw(MTKView *view) {
 #if G3_AIR_GLYPH_ROI
 @property(nonatomic,strong) id<MTLBuffer> airGlyphSnapshot;
 @property(nonatomic,strong) id<MTLBuffer> airGlyphNaturalPass;
+@property(nonatomic,strong) id<MTLBuffer> airGlyphVisibility;
 #endif
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
 @property(nonatomic,strong) id<MTLBuffer> airUpSamples;
@@ -1619,6 +1622,7 @@ static _Thread_local unsigned airUiBindingKind,airUiBindingFrame,airUiBindingCou
 #if G3_AIR_GLYPH_ROI
 static _Thread_local unsigned airGlyphMatrixArm;
 static _Thread_local bool airGlyphXYValid;
+static _Thread_local unsigned airGlyphVisibleTag;
 static _Thread_local float airGlyphXY[6][2],airGlyphVP[4],airGlyphClip[4];
 #include "AirGlyphProject.h"
 #endif
@@ -1822,6 +1826,17 @@ static unsigned airGlyphProbeTake(const G3Draw *d,id<MTLTexture> t) {
     const unsigned n=++count[pair-1];
     // Keep a bounded set of *individual* stock draws, not a generic trace.
     return n<=(pair==1 ? 20 : 8) ? pair*100+n : 0;
+}
+static bool airGlyphVisibilityTake(id<MTLTexture> color,id<MTLTexture> depth,unsigned slot) {
+    static unsigned frame,used;
+    const unsigned anchor=atomic_load(&airUiTraceFrame);
+    if (!anchor || !atomic_load(&airUiTraceBudget) || slot!=16 || !depth ||
+        depth.pixelFormat!=MTLPixelFormatDepth32Float_Stencil8 ||
+        depth.sampleCount!=1 || depth.width!=color.width || depth.height!=color.height ||
+        (color.width!=1280 && color.width!=1680) || color.height!=720 || color.sampleCount!=1 ||
+        color.pixelFormat!=MTLPixelFormatBGRA8Unorm) return false;
+    if(frame!=anchor){frame=anchor;used=0;}
+    return used<12 ? ++used!=0 : false;
 }
 static unsigned airGlyphNaturalTake(id<MTLTexture> color,id<MTLTexture> depth,unsigned slot,
                                    uint32_t control,NSUInteger load,NSUInteger store) {

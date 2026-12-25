@@ -24,7 +24,7 @@ DUAL_AUDIT_HOST="b99196950083be712ae141845ed80788553627aa514adbd4ad87b35e9e8c737
 DUAL_PADDED_HOST="d6487b7d30287476349151607330820526648c615611b69f5258731c79e62be4"
 MENU_TRACE_HOSTS={(1680,720):"c85dca8547b3cdbcbcd0a98f1c3c66277f3b470b5a8984bd05d0831204a2c675",
                   (1280,720):"b3012168523bafaf60e2a0417c910db40d2d4398f240dc200dca7ddab79eb53c"}
-GLYPH_ROI_HOSTS={(1280, 720): '99d482228bb12df3c04437aa161b2dba885d75684ebc262e4c63073862d7419d', (1680, 720): 'c960b337a96f97da683c84a3ef0d4a166c75d313411657793a3f4f61872db446'}  # Exact signed witnesses only.
+GLYPH_ROI_HOSTS={(1280, 720): '939aa2b19624627cccf971a5a8c82ea0dd59369a3e5ce7747d6cc8eecfd3f3a7', (1680, 720): '57d11110f79bb004b51badb49a526e8b86992332f885517f9a1db7e01151850d'}  # Exact signed witnesses only.
 HOR_UPSTREAM_HOST="b26f28a9ae47edc0401c51b021213d07c9256a3a06dcefafbb61bbe5be2c6a17"
 HOR_SPOT_HOST="86dc1adb1756137d8fb529f94e0fd9e1cc5f642ddcf25a75836ac9a16c7e2d13"
 VERTPLUS_COMPOSITE_HOST="1ea90fe61880e200dc6db12e0db7222b9cbbf78cf7ecb0d01367e7ef9d8304e3"
@@ -175,12 +175,17 @@ def run(a):
     glyph_matrices=len(re.findall(r"^AIR_NATIVE_GLYPH_MATRIX pair=\d+ occurrence=\d+ alias_slot=3 ",log,re.M))
     glyph_positions=len(re.findall(r"^AIR_NATIVE_GLYPH_CPU_POSITION pair=1 occurrence=\d+ result=1 ",log,re.M))
     glyph_position_trace=bool(a.glyph_roi and trace_ok and glyph_matrices and glyph_positions)
+    glyph_vis=re.findall(r"^AIR_NATIVE_GLYPH_VISIBILITY anchor=(\d+) width=(\d+) occurrence=([123]) "
+                         r"completed=1 samples=(\d+) color_unverified=1$",log,re.M)
+    glyph_visibility_trace=bool(glyph_position_trace and len(glyph_vis)==3 and
+        len({a for a,_,_,_ in glyph_vis})==1 and {i for _,_,i,_ in glyph_vis}=={"1","2","3"} and
+        all(int(width)==w for _,width,_,_ in glyph_vis))
     glyph_records=len(re.findall(r"^AIR_NATIVE_GLYPH_ROI anchor=\d+ width=\d+ tag=\d+ changed=",log,re.M))
     if a.glyph_roi:
         trace_ok=bool(trace_ok and glyph_records)
     world_ok=bool(a.trace_world and loaded and trace_ok and world_colors and world_full and world_ordered)
     (out/"receipt.json").write_text(json.dumps(dict(exit=code,seconds=elapsed,ready_seconds=ready,split_ready_budget=split,
-        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=world_ok,world_color_draws=world_colors if a.trace_world else None,world_fullscreen_draws=world_full if a.trace_world else None,world_ordered_scanout=world_ordered if a.trace_world else None,trace_records=len(draws),hor_strip_spot_records=ordered_hor_spots if a.hor_spots else None,hor_upstream_records=len(upstream) if a.hor_upstream else None,hor_joined_writers=len(joined["writers"]) if joined else None,glyph_roi_records=glyph_records if a.glyph_roi else None,glyph_matrix_records=glyph_matrices if a.glyph_roi else None,glyph_position_records=glyph_positions if a.glyph_roi else None,glyph_position_trace=glyph_position_trace,vertplus_composite_done=composite_done,candidate=png.name if candidate else None,
+        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=world_ok,world_color_draws=world_colors if a.trace_world else None,world_fullscreen_draws=world_full if a.trace_world else None,world_ordered_scanout=world_ordered if a.trace_world else None,trace_records=len(draws),hor_strip_spot_records=ordered_hor_spots if a.hor_spots else None,hor_upstream_records=len(upstream) if a.hor_upstream else None,hor_joined_writers=len(joined["writers"]) if joined else None,glyph_roi_records=glyph_records if a.glyph_roi else None,glyph_matrix_records=glyph_matrices if a.glyph_roi else None,glyph_position_records=glyph_positions if a.glyph_roi else None,glyph_position_trace=glyph_position_trace,glyph_visibility_trace=glyph_visibility_trace,glyph_visibility_samples=[int(n) for _,_,_,n in sorted(glyph_vis,key=lambda r:r[2])] if glyph_visibility_trace else None,vertplus_composite_done=composite_done,candidate=png.name if candidate else None,
         screenshot_qualified=False,requires_visual_comparison=bool(candidate),window=False))+"\n")
     return 0 if candidate or (trace_ok and a.trace_menu) or world_ok or glyph_position_trace else 5
 

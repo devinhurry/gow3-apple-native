@@ -527,6 +527,12 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                            sizeof(coefficients));
                     const bool projected=airGlyphProject(coefficients,airGlyphXY,airGlyphVP,airGlyphClip,box);
                     if (projected) {
+                        // Same verified LOAD line in both native canvases.
+                        // Outside this range this remains just a geometry receipt.
+                        const float offset=base.width==1680 ? 200.0f : 0.0f;
+                        if (coefficients[44]==3 && (base.width==1280 || base.width==1680) &&
+                            box[0]>=148+offset && box[2]<=200+offset &&
+                            box[1]>=251 && box[3]<=274) airGlyphVisibleTag=airUiBindingCount[0];
                         float model[16],bias;
                         memcpy(model,coefficients,sizeof(model));
                         memcpy(&bias,coefficients+40,sizeof(bias));
@@ -589,6 +595,19 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 #if G3_AIR_GLYPH_ROI
     if (batch.airGlyphSnapshot && batch.draws==1)
         airGlyphFinish(_replay,batch.targetView,batch.airGlyphSnapshot,batch->airGlyphTag);
+    if (batch.airGlyphVisibility && batch->airGlyphVisibilityCount) {
+        id<MTLBuffer> result=batch.airGlyphVisibility;
+        unsigned n=batch->airGlyphVisibilityCount,anchor=batch->airGlyphVisibilityAnchor;
+        unsigned width=batch->airGlyphVisibilityWidth,tag0=batch->airGlyphVisibilityTag[0],
+            tag1=batch->airGlyphVisibilityTag[1],tag2=batch->airGlyphVisibilityTag[2];
+        [_replay onHorReadback:^{
+            const uint64_t *values=result.contents;
+            const unsigned tags[]={tag0,tag1,tag2};
+            for(unsigned j=0;j<n;++j) fprintf(stderr,
+                "AIR_NATIVE_GLYPH_VISIBILITY anchor=%u width=%u occurrence=%u completed=1 samples=%llu color_unverified=1\n",
+                anchor,width,tags[j],(unsigned long long)values[j]);
+        }];
+    }
     if (batch.airGlyphNaturalPass &&
         (batch->airGlyphCandidates[0] || batch->airGlyphCandidates[1] || batch->airGlyphCandidates[2])) {
         fprintf(stderr,"AIR_NATIVE_GLYPH_NATURAL tag=%u draws=%u candidates=%u,%u,%u no_resplit=1\n",
@@ -1138,6 +1157,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     // No vertex positions inferred from descriptors, raw guest addresses
     // or uninterpreted payloads printed.
     airGlyphXYValid=false;
+    airGlyphVisibleTag=0;
     const unsigned glyphStreamPair=g3AirUiGlyphPair(draw);
     const unsigned glyphFrame=atomic_load(&airUiTraceFrame);
     static unsigned glyphStreamAnchor,glyphStreamCounts[3];
@@ -1398,6 +1418,24 @@ retryPipeline:
             batch->visibilityCount=(unsigned)(visibility.length/8)-batch->visibilityStart;
             pass.visibilityResultBuffer=visibility;
         }
+#if G3_AIR_GLYPH_ROI
+        // Never share Metal visibility storage with guest queries. This
+        // augments an existing pass and resets only the isolated host buffer.
+        if (!pass.visibilityResultBuffer && !second &&
+            airGlyphVisibilityTake(target,depth,slot)) {
+            id<MTLBuffer> witness=[_device newBufferWithLength:256 options:MTLResourceStorageModeShared];
+            if (witness) {
+                memset(witness.contents,0,256);
+                [set addAllocation:witness];
+                [objects addObject:witness];
+                batch.airGlyphVisibility=witness;
+                batch->airGlyphVisibilityAnchor=atomic_load(&airUiTraceFrame);
+                batch->airGlyphVisibilityWidth=(unsigned)target.width;
+                pass.visibilityResultBuffer=witness;
+                pass.visibilityResultType=MTLVisibilityResultTypeReset;
+            }
+        }
+#endif
         pass.colorAttachments[0].texture=target;
         pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
         if (_commonColorLoad && color && slot<16)
@@ -1496,12 +1534,25 @@ retryPipeline:
 #endif
     }
 #endif
+#if G3_AIR_GLYPH_ROI
+    const bool glyphVisibility=airGlyphVisibleTag && batch.airGlyphVisibility && !draw->samples_passed &&
+        !batch.visibility && !feedback && !second && control==0x700732 && batch->airGlyphVisibilityCount<3 &&
+        batch->airGlyphVisibilityAnchor==atomic_load(&airUiTraceFrame);
+    if (glyphVisibility) {
+        unsigned k=batch->airGlyphVisibilityCount++;
+        batch->airGlyphVisibilityTag[k]=airGlyphVisibleTag;
+        enc_r_visibility(encoder,MTLVisibilityResultModeCounting,k*sizeof(uint64_t));
+    }
+#endif
     if (ib.contents) [encoder drawIndexedPrimitives:primitive indexCount:draw->index_count
             indexType:draw->index_size==2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
             indexBuffer:ib.gpuAddress indexBufferLength:length instanceCount:draw->instances
             baseVertex:(int32_t)offsets.vertex baseInstance:offsets.instance];
     else [encoder drawPrimitives:primitive vertexStart:offsets.vertex vertexCount:draw->index_count
                     instanceCount:draw->instances baseInstance:offsets.instance];
+#if G3_AIR_GLYPH_ROI
+    if (glyphVisibility) enc_r_visibility(encoder,MTLVisibilityResultModeDisabled,0);
+#endif
 #if TARGET_OS_OSX
     if (incompleteExposure && _traceFetch) {
         static unsigned printed;
