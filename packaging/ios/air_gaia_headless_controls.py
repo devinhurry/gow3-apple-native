@@ -32,6 +32,15 @@ def issue(out,action,preview=None):
         if len(marks)>=8:raise ValueError("preview budget exhausted")
         atomic_new(out/"gaia-menu-picture.request","")
         return
+    if action=="unmask-world":
+        ready=json.loads((out/"headless-control-ready.json").read_text())
+        if not ready.get("vertplus_composite") or CHECKPOINT not in log or not marks or (
+            int(marks[-1][1])!=preview or not (out/f"gaia-observe-{preview:02}.png").is_file()
+            or not (out/".gaia-action-2.json").is_file()):
+            raise ValueError("exact witnessed world required before enabling the single final-pass correction")
+        atomic_new(out/"gaia-vertplus-before.json",json.dumps(dict(preview=preview))+"\n")
+        atomic_new(out/"gaia-vertplus-world.request","")
+        return
     if action in ("trace-menu","trace-world"):
         ready=json.loads((out/"headless-control-ready.json").read_text())
         world=action=="trace-world"
@@ -54,6 +63,11 @@ def issue(out,action,preview=None):
     if index and preview<=json.loads(required[index-1].read_text())["preview"]:
         raise ValueError("a new visual observation is required")
     if action=="capture-scene":
+        ready=json.loads((out/"headless-control-ready.json").read_text())
+        if ready.get("vertplus_composite"):
+            before=json.loads((out/"gaia-vertplus-before.json").read_text())["preview"]
+            if preview<=before or not re.search(r"^AIR_NATIVE_VERTPLUS_COMPOSITE .* stock_draw_queued=1$",log,re.M):
+                raise ValueError("fresh reviewed post-correction preview with actual draw required")
         if CHECKPOINT not in log:raise ValueError("exact stock payload has not been read")
         target=out/"gaia-fit43-after-scene.request"
     else:
@@ -67,7 +81,7 @@ def issue(out,action,preview=None):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("out",type=Path)
-    p.add_argument("action",choices=("preview","trace-menu","trace-world",*ORDER))
+    p.add_argument("action",choices=("preview","trace-menu","trace-world","unmask-world",*ORDER))
     p.add_argument("--visually-verified-preview",type=int)
     a=p.parse_args()
     issue(a.out,a.action,a.visually_verified_preview)

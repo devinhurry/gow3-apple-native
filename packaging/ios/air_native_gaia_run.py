@@ -23,7 +23,8 @@ DUAL_AUDIT_HOST="b99196950083be712ae141845ed80788553627aa514adbd4ad87b35e9e8c737
 DUAL_PADDED_HOST="d6487b7d30287476349151607330820526648c615611b69f5258731c79e62be4"
 MENU_TRACE_HOSTS={(1680,720):"c85dca8547b3cdbcbcd0a98f1c3c66277f3b470b5a8984bd05d0831204a2c675",
                   (1280,720):"b3012168523bafaf60e2a0417c910db40d2d4398f240dc200dca7ddab79eb53c"}
-WORLD_TRACE_HOSTS={(1280,960):"efc3d2424e2dc4191c75cc512098cf3e1d80558da04173d9c72d6abd1e7827a1"}
+VERTPLUS_COMPOSITE_HOST="1ea90fe61880e200dc6db12e0db7222b9cbbf78cf7ecb0d01367e7ef9d8304e3"
+WORLD_TRACE_HOSTS={(1280,960):"1bdcd5a0a470e488eefe6581f034857dfb0c1abde2a57966f9127468d8c69dab"}
 MENU_BASELINE=("cfe06e28a5822282b2e4b69d1cffc76fde5232339b08fcfcf5965e313b88bbfa",
                "ed2ac3d9904f8d8b71ac63d568c0fb1775f77976cc80de773798a9dfd5fd1a16")
 CONTENT="60fafb7ce3c56e0d209ad77657f42ace2c2159e06521ae23aa35cfff2de4fb3d"
@@ -80,14 +81,14 @@ def run(a):
         raise ValueError("outside dedicated isolated headless sandbox")
     seal=json.loads((a.link/"link.json").read_text())
     w,h,row=(1680,720,6912) if a.aspect=="horplus" else (1280,720,5120) if a.aspect=="stock16" else (1280,960,5120)
-    if sum((a.audit_dual,a.padded_dual,a.trace_menu,a.trace_world))>1 or (a.aspect=="stock16" and not a.trace_menu):
+    if sum((a.audit_dual,a.padded_dual,a.trace_menu,a.trace_world,a.vertplus_composite))>1 or (a.aspect=="stock16" and not a.trace_menu):
         raise ValueError("select only one sealed host")
-    pin=WORLD_TRACE_HOSTS.get((w,h)) if a.trace_world else MENU_TRACE_HOSTS.get((w,h)) if a.trace_menu else DUAL_PADDED_HOST if a.padded_dual else DUAL_AUDIT_HOST if a.audit_dual else HOSTS.get((w,h))
+    pin=VERTPLUS_COMPOSITE_HOST if a.vertplus_composite and (w,h)==(1280,960) else WORLD_TRACE_HOSTS.get((w,h)) if a.trace_world else MENU_TRACE_HOSTS.get((w,h)) if a.trace_menu else DUAL_PADDED_HOST if a.padded_dual else DUAL_AUDIT_HOST if a.audit_dual else HOSTS.get((w,h))
     if (a.audit_dual or a.padded_dual) and (w,h)!=(1680,720):
         raise ValueError("separately sealed dual audit only exists for 1680")
     original=a.link/("stock-gaia-ui-trace" if a.aspect=="stock16" else "native-gaia")
     binary=original if a.same_byte_stage is None else a.same_byte_stage
-    if not a.authorize or not pin or bool(seal.get("ui_trace"))!=(a.trace_menu or a.trace_world) or bool(seal.get("native_dual_padded"))!=(a.padded_dual or (a.trace_menu and a.aspect=="horplus")) or seal["host"]!=pin or sha(original)!=pin or sha(binary)!=pin or (
+    if not a.authorize or not pin or bool(seal.get("ui_trace"))!=(a.trace_menu or a.trace_world) or bool(seal.get("native_dual_padded"))!=(a.padded_dual or (a.trace_menu and a.aspect=="horplus")) or bool(seal.get("vertplus_composite"))!=a.vertplus_composite or seal["host"]!=pin or sha(original)!=pin or sha(binary)!=pin or (
         seal["width"],seal["height"])!=(w,h) or seal["game_run"] or not (
         (a.aspect=="stock16" or seal["stock_full_provider"]) and seal["no_audio_device"] and len(seal["aot"])==37):
         raise ValueError("no exact stock native Gaia host authorized")
@@ -128,13 +129,14 @@ def run(a):
              G3_PSO_ARCHIVE="0",G3_PSO_MANIFEST="0",DM_NVN_PROF="0")
     split=a.split_ready_budget
     (out/"headless-control-ready.json").write_text(json.dumps(dict(binary=pin,cap_seconds=450 if split else 240,
-        ready_timeout=210 if split else None,game_timeout=240,canvas=[w,h],menu_trace=a.trace_menu,world_trace=a.trace_world))+"\n")
+        ready_timeout=210 if split else None,game_timeout=240,canvas=[w,h],menu_trace=a.trace_menu,world_trace=a.trace_world,vertplus_composite=a.vertplus_composite))+"\n")
     code,elapsed,ready=bounded_host([binary,a.rom,a.graphics,pair,a.native,user],env,out,split,a.trace_menu or a.trace_world)
     log=(out/"play.log").read_text(errors="replace")
     png=out/"gow3-gaia-native.png"
     emitted=re.findall(rf"^AIR_NATIVE_GAIA_PNG frame=(\d+) anchor=(\d+) w={w} h={h} readback_row={row} stock_scanout=1 visual_review_required=1$",log,re.M)
     loaded=CHECKPOINT in log and "AIR_GAIA_HEADLESS_DIALOG stock_list=1 selected=1 payload_read=0" in log
-    candidate=loaded and (out/".gaia-action-3.json").is_file() and png.is_file() and len(emitted)==1
+    composite_done=bool(re.search(r"^AIR_NATIVE_VERTPLUS_COMPOSITE .* stock_draw_queued=1$",log,re.M))
+    candidate=(not a.vertplus_composite or composite_done) and loaded and (out/".gaia-action-3.json").is_file() and png.is_file() and len(emitted)==1
     if candidate:
         with png.open("rb") as f: head=f.read(24)
         candidate=len(head)==24 and head[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",head[16:24])==(w,h)
@@ -143,10 +145,16 @@ def run(a):
     kinds={kind for _,kind in draws}
     trace_ok=((a.trace_menu or a.trace_world) and code=="menu_trace_complete" and len(section)==1 and
              "stock_draw_requested" in kinds and bool(kinds & {"geometry_encoded","fullscreen_encoded"}))
+    world_colors=sum("kind=geometry_encoded " in line and " dst=0x0 " not in line
+                     for line in log.splitlines() if line.startswith("AIR_NATIVE_UI_DRAW "))
+    world_full=sum("kind=fullscreen_encoded " in line for line in log.splitlines()
+                   if line.startswith("AIR_NATIVE_UI_DRAW "))
+    world_ordered=log.count("native_equal_extent=1 ring=0 completed=1")
+    world_ok=bool(a.trace_world and loaded and trace_ok and world_colors and world_full and world_ordered)
     (out/"receipt.json").write_text(json.dumps(dict(exit=code,seconds=elapsed,ready_seconds=ready,split_ready_budget=split,
-        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=a.trace_world and loaded and trace_ok,trace_records=len(draws),candidate=png.name if candidate else None,
+        loaded_exact_gaia=loaded,canvas=[w,h],menu_trace_pass=a.trace_menu and trace_ok,world_trace_pass=world_ok,world_color_draws=world_colors if a.trace_world else None,world_fullscreen_draws=world_full if a.trace_world else None,world_ordered_scanout=world_ordered if a.trace_world else None,trace_records=len(draws),vertplus_composite_done=composite_done,candidate=png.name if candidate else None,
         screenshot_qualified=False,requires_visual_comparison=bool(candidate),window=False))+"\n")
-    return 0 if candidate or trace_ok and (not a.trace_world or loaded) else 5
+    return 0 if candidate or (trace_ok and a.trace_menu) or world_ok else 5
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
@@ -158,5 +166,6 @@ if __name__=="__main__":
     p.add_argument("--padded-dual",action="store_true")
     p.add_argument("--trace-menu",action="store_true")
     p.add_argument("--trace-world",action="store_true")
+    p.add_argument("--vertplus-composite",action="store_true")
     for n in ("link","native","bundle","rom","graphics","out"):p.add_argument("--"+n,type=Path,required=True)
     raise SystemExit(run(p.parse_args()))

@@ -319,6 +319,18 @@ static void airGaiaObserveFrame(id<MTLTexture> image,int rendered) {
     fprintf(stderr,"AIR_GAIA_PREVIEW id=%u frame=%u diagnostic_only=1\n",sampled,frames);
 }
 #if G3_AIR_NATIVE_STOCK_FLOW
+#if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
+static atomic_bool airVertPlusWorld;
+bool g3AirNativeVertPlusWorldAuthorized(void) {
+    return atomic_load_explicit(&airVertPlusWorld,memory_order_acquire);
+}
+static void airGaiaArmVertPlusWorld(id<MTLTexture> image,int rendered) {
+    if (!airGaiaHeadlessEnabled() || !rendered || !g3AirCheckpointPayloadRead() ||
+        image.width!=1280 || image.height!=960 || unlink("gaia-vertplus-world.request")) return;
+    atomic_store_explicit(&airVertPlusWorld,true,memory_order_release);
+    fprintf(stderr,"AIR_NATIVE_VERTPLUS_WORLD verified_trigger=1\n");
+}
+#endif
 static BOOL airGaiaCaptureNative(id<MTLTexture> image,int rendered) {
     static unsigned anchor;
     static BOOL sent;
@@ -426,6 +438,9 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
     airGaiaObserveFrame(image,rendered);
 #endif
 #if G3_AIR_NATIVE_STOCK_FLOW
+#if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
+    airGaiaArmVertPlusWorld(image,rendered);
+#endif
     if (airGaiaCaptureNative(image,rendered)) return;
 #else
     if (airCaptureFit43(image,rendered)) return;

@@ -876,3 +876,38 @@ the exact read and visual battle preview, then records actual indexed
 viewport/scissor, sampled source sizes, real fullscreen XYZ/UV inputs
 and ordered scanout sizes for two frames. It does not claim that a
 measured crop always implies a wrong viewport rather than a late pass.
+
+### Proven final Vert+ rectangle and first full-height real Gaia image
+
+The role-bounded world trace 1bdcd5a0… on Air saw 256 real color
+draws, 48 fullscreen operations and three contiguous completed stock
+scanouts, after the precise isolated Gaia AUTOSAVE read. The 960-line
+registered color and 480-line half color targets are native. For every
+VideoOut slot, the final scene strip 6d2dc8a4d84593a1 /
+6d2dc8a47f6d9c23 follows the clear, with same-sized 1280x960 source
+and target, actual viewport 1280x960, and UV (0,0) to (1280,960).
+Only the four clip-space destination Y coordinates are ±0.75. The
+native frame is squeezed into the middle 720 rows before host scanout.
+
+The separately gated 1ea90fe6… host only changes those exact destination
+coordinates to ±1 once the ordinary stock Gaia checkpoint read and
+visually observed world allow it. All shader code, source UV, camera and
+other draws are unchanged. Positive and negative ARM64 C fixtures
+cover exact shape, wrong shader, wrong source height, slot, auth,
+UV alteration and already-expanded shape. In the actual normal
+Gaia run it queued the matched stock draw, presented through frame
+10702, and read back one full 1280x960 stock frame. Candidate SHA
+e3169b0597669f7be3f4356562e41ffca4a2791d403898564a75ff90bb41eace.
+It is a raw live Gaia battle view with genuine continuous geometry to
+both outer edges; no black bars, post-crop or artificial fill.
+No normal or 21:9 renderer behavior was changed.
+
+Different combat frames move the stock camera. Existing 16:9 records
+have not matched the same camera pose in all quadrants. The closest
+available at this checkpoint has four centered patch matches all in
+one quadrant; do not claim exact 16:9-vs-4:3 camera comparison yet.
+For a paired rerun collect a small early burst at equal numbered
+rendered outputs after the proven original Gaia read and initial
+world-active marker, no gameplay input; then choose a pair only when
+several actual static features identify a common camera. Never use a
+crop of the native still as independent 16:9 evidence.

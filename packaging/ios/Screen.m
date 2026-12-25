@@ -1586,6 +1586,16 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
 // Two actual completed frame intervals; neither permit nor alter a draw.
 // Scissor and viewport values come from the original packet/stock encoder.
 static _Atomic unsigned airUiTraceBudget,airUiTraceFrame;
+#if G3_AIR_NATIVE_WORLD_ROLES
+enum { AirTraceRequest,AirTraceDepth,AirTraceColor,AirTraceFullscreen,AirTraceRoleCount };
+static _Atomic unsigned airTraceRoles[AirTraceRoleCount],airTraceSerial;
+static bool airTraceTake(unsigned role) {
+    if (!atomic_load(&airUiTraceBudget)) return false;
+    unsigned left=atomic_load(&airTraceRoles[role]);
+    while (left && !atomic_compare_exchange_weak(&airTraceRoles[role],&left,left-1)) {}
+    return left!=0;
+}
+#endif
 #if G3_AIR_NATIVE_UI_BINDINGS
 static _Thread_local unsigned airUiBindingKind,airUiBindingFrame,airUiBindingCount[3];
 static unsigned g3AirUiBindingBegin(const G3Draw *d) {
@@ -1604,25 +1614,42 @@ static unsigned g3AirUiBindingBegin(const G3Draw *d) {
 }
 #endif
 void g3AirNativeUiTraceFrame(unsigned frame,bool request) {
-    if (request) { atomic_store(&airUiTraceBudget,768); atomic_store(&airUiScanoutTraceBudget,3); }
+    if (request) {
+        atomic_store(&airUiTraceBudget,768); atomic_store(&airUiScanoutTraceBudget,3);
+#if G3_AIR_NATIVE_WORLD_ROLES
+        const unsigned limits[]={32,16,256,128};
+        for(unsigned i=0;i<AirTraceRoleCount;++i) atomic_store(&airTraceRoles[i],limits[i]);
+        atomic_store(&airTraceSerial,0);
+#endif
+    }
     const unsigned prior=atomic_load(&airUiTraceFrame);
     if (request) atomic_store(&airUiTraceFrame,frame);
     else if (prior && frame-prior>2) atomic_store(&airUiTraceBudget,0);
 }
-static void g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
+static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
                             id<MTLTexture> dest,id<MTLTexture> input,const float *vp,unsigned flags) {
+#if G3_AIR_NATIVE_WORLD_ROLES
+    const unsigned role=!strcmp(path,"fullscreen_encoded") ? AirTraceFullscreen :
+                        !strcmp(path,"stock_draw_requested") ? AirTraceRequest :
+                        dest ? AirTraceColor : AirTraceDepth;
+    if (!airTraceTake(role)) return false;
+    const unsigned sequence=atomic_fetch_add(&airTraceSerial,1)+1;
+#else
     unsigned left=atomic_load(&airUiTraceBudget);
     while (left && !atomic_compare_exchange_weak(&airUiTraceBudget,&left,left-1)) {}
-    if (!left) return;
+    if (!left) return false;
+    const unsigned sequence=768-left+1;
+#endif
     const uint32_t *c=d->context;
-    fprintf(stderr,"AIR_NATIVE_UI_DRAW anchor=%u kind=%s slot=%u draw=%ux%u dst=%lux%lu "
+    fprintf(stderr,"AIR_NATIVE_UI_DRAW anchor=%u kind=%s seq=%u slot=%u draw=%ux%u dst=%lux%lu "
         "src=%lux%lu declared_src=%ux%u fmt=%#x vs=%llx ps=%llx vc=%u ic=%u mask=%#x "
         "scissor=%#x,%#x vp=%.3f,%.3f,%.3f,%.3f flags=%#x\n",
-        atomic_load(&airUiTraceFrame),path,slot,d->width,d->height,
+        atomic_load(&airUiTraceFrame),path,sequence,slot,d->width,d->height,
         (unsigned long)dest.width,(unsigned long)dest.height,(unsigned long)input.width,(unsigned long)input.height,d->tex_width,d->tex_height,
         d->format,(unsigned long long)d->vs,(unsigned long long)d->ps,d->vertex_count,d->index_count,
         c ? c[0x8e]&c[0x8f] : 0,c ? c[0xc] : 0,c ? c[0xd] : 0,
         vp ? vp[0] : 0,vp ? vp[1] : 0,vp ? vp[2] : 0,vp ? vp[3] : 0,flags);
+    return true;
 }
 #endif
 #include "Geometry.inc"
@@ -1892,7 +1919,9 @@ static void g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     [encoder setViewport:(MTLViewport){0,0,target.width,target.height,0,1}];
 #if G3_AIR_NATIVE_UI_TRACE
     const float actualViewport[]={0,0,target.width,target.height};
-    if (atomic_load(&airUiTraceBudget) && (draw->vertex_count==3 || draw->vertex_count==4)) {
+    const bool traceRect=g3AirUiTraceDraw(draw,"fullscreen_encoded",slot,target,image,actualViewport,
+                                         (draw->second!=0)|((unsigned)draw->post_blend<<1));
+    if (traceRect && (draw->vertex_count==3 || draw->vertex_count==4)) {
         fprintf(stderr,"AIR_NATIVE_WORLD_RECT anchor=%u dst=%lux%lu src=%lux%lu pos_xyz_uv=",
                 atomic_load(&airUiTraceFrame),(unsigned long)target.width,(unsigned long)target.height,
                 (unsigned long)image.width,(unsigned long)image.height);
@@ -1900,8 +1929,7 @@ static void g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             fprintf(stderr,"%s%.5g,%.5g,%.5g,%.5g,%.5g",i?"|":"",draw->vertices[5*i],draw->vertices[5*i+1],draw->vertices[5*i+2],draw->vertices[5*i+3],draw->vertices[5*i+4]);
         fputc('\n',stderr);
     }
-    g3AirUiTraceDraw(draw,"fullscreen_encoded",slot,target,image,actualViewport,
-                     (draw->second!=0)|((unsigned)draw->post_blend<<1));
+
 #endif
     // A GCN rect list supplies three corners. For this procedural VS,
     // vertex_id 3 generates the missing top-right corner.

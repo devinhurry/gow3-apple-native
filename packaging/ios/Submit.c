@@ -53,6 +53,10 @@ extern int runtime_memory_write_backing_if_generation(uintptr_t,const void *,uin
 #include "AirNativeDualAudit.h"
 #include "AirNativeDualPadded.h"
 #endif
+#if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
+#include "AirNativeVertPlusComposite.h"
+extern bool g3AirNativeVertPlusWorldAuthorized(void);
+#endif
 #include "GnmLabels.h"
 #include "GnmStop.h"
 #include "FirstBattleReplay.h"
@@ -458,6 +462,19 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
                 if (read_buffer(params,16,1,d.fragment_params)) d.fragment_bytes=16;
             }
         }
+#if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
+        if (g3AirVertPlusExpandComposite((G3AirVertPlusComposite){
+                d.width,d.height,d.tex_width,d.tex_height,d.vertex_count,gow3_ios_slot(d.address),
+                d.format,d.tex_format,d.vs,d.ps,g3AirNativeVertPlusWorldAuthorized()
+            },d.vertices)) {
+            const int drawn=gow3_ios_draw(&d); // Stock Metal input bindings and encoder unchanged.
+            static atomic_flag logged=ATOMIC_FLAG_INIT;
+            if (!atomic_flag_test_and_set(&logged))
+                fprintf(stderr,"AIR_NATIVE_VERTPLUS_COMPOSITE width=1280 height=960 sampled_full_native=1 "
+                               "before_y=0.75 after_y=1 stock_draw_queued=%d\n",drawn);
+            return drawn ? NULL : "Metal 4 fullscreen pass";
+        }
+#endif
         return gow3_ios_draw(&d) ? NULL : "Metal 4 fullscreen pass";
     }
     if (c[0xc] || c[0x8e]!=15 || c[0x8f]!=15 ||

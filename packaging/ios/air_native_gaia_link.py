@@ -22,7 +22,7 @@ def replace_compile(cmd, source, out, flags):
     assert cmd[-2]=="-o" and cmd[-4]=="-c"
     return [cmd[0],*flags,*cmd[1:-3],str(source),"-o",str(out)]
 
-def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False):
+def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False,world_roles=False,vertplus_composite=False):
     g=json.loads((gaia/"link.json").read_text())
     n=json.loads((native/"link.json").read_text())
     w,h=n["profile"],n.get("height",720)
@@ -41,9 +41,15 @@ def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False):
     if padded and (w,h)!=(1680,720):raise ValueError("padded dual proved only for actual Hor+ 1680")
     proof=["-DG3_AIR_NATIVE_DUAL_PADDED_PROOF=1"] if padded else []
     if ui_trace:proof.append("-DG3_AIR_NATIVE_UI_TRACE=1")
+    if world_roles:
+        if not ui_trace or (w,h)!=(1280,960):raise ValueError("world roles use the loaded Vert+ witness only")
+        proof.append("-DG3_AIR_NATIVE_WORLD_ROLES=1")
     if ui_bindings:
         if not ui_trace:raise ValueError("binding capture needs reviewed title frame trace")
         proof.append("-DG3_AIR_NATIVE_UI_BINDINGS=1")
+    if vertplus_composite:
+        if (w,h)!=(1280,960) or padded:raise ValueError("only exact Vert+ composite has proof")
+        proof.append("-DG3_AIR_NATIVE_VERTPLUS_COMPOSITE=1")
     flow="-DG3_AIR_NATIVE_STOCK_FLOW=1"
     dims=[f"-DG3_AIR_WIDE_WIDTH={w}",f"-DG3_AIR_WIDE_HEIGHT={h}"]
     scoped={}
@@ -85,7 +91,7 @@ def build(gaia,native,out,padded=False,ui_trace=False,ui_bindings=False):
     run(cmd)
     receipt=dict(host=sha(output),gaia=GAIA,graphics=GRAPHICS,native=REGS[(w,h)],width=w,height=h,
                  boot=n["boot"],patch=n["patch"],aot=n["aot"],scoped={k:sha(v) for k,v in scoped.items()},
-                 game_run=False,no_audio_device=True,stock_full_provider=True,native_dual_padded=padded,ui_trace=ui_trace,ui_bindings=ui_bindings)
+                 game_run=False,no_audio_device=True,stock_full_provider=True,native_dual_padded=padded,ui_trace=ui_trace,ui_bindings=ui_bindings,world_roles=world_roles,vertplus_composite=vertplus_composite)
     (out/"link.json").write_text(json.dumps(receipt,indent=2)+"\n")
     print(receipt["host"])
 
@@ -141,10 +147,12 @@ if __name__=="__main__":
     a.add_argument("--padded-dual",action="store_true")
     a.add_argument("--ui-trace",action="store_true")
     a.add_argument("--ui-bindings",action="store_true")
+    a.add_argument("--world-roles",action="store_true")
+    a.add_argument("--vertplus-composite",action="store_true")
     o=a.parse_args()
     if o.stock_ui_control:
         if o.native or o.padded_dual:raise ValueError("stock UI control cannot select a native play profile")
         build_stock_ui(o.gaia.resolve(),o.out.resolve(),o.ui_bindings)
     else:
         if not o.native:raise ValueError("native profile required")
-        build(o.gaia.resolve(),o.native.resolve(),o.out.resolve(),o.padded_dual,o.ui_trace,o.ui_bindings)
+        build(o.gaia.resolve(),o.native.resolve(),o.out.resolve(),o.padded_dual,o.ui_trace,o.ui_bindings,o.world_roles,o.vertplus_composite)
