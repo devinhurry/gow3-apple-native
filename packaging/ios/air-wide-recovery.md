@@ -153,3 +153,26 @@ request ABI. Neither was acknowledged; no second draw/compute was reached.
 This removes an invalid VMA or scanout alias as the reason to reject this
 observed EOP, but does not establish allocation ownership or a blank output
 completion. Raw receipt stays external in `offscreen1560-eop-provenance-first`.
+
+**Offline ownership review:** the direct allocation table only preserves
+physical start, size, memory type and occupancy, and each VMA preserves
+mapping kind, permissions and physical offset. Neither records a graphics
+label owner; the stock pending-label table observes consumer ordering but
+does not establish allocation ownership. The actual audit did not retain an
+address and no separately authenticated guest label allocation/registration
+was found. A dynamic ticket from this evidence alone would certify the
+identity of a writable mapping, not the intended producer/owner. A future
+safe write would require a guest allocator/call-site or authentic label
+registration receipt that identifies the specific four-byte cell and pins its
+lifetime under the same VM lock used by the eventual stock release.
+
+The stock no-source branch in `-[G3Screen scanout:deadline:error:]` really
+encodes Metal `Clear/Store`, but there is no separately callable headless
+clear-and-completion helper. The stock method obtains its output from
+`_video` or a ring picture, retains the real submission resources, then
+invokes `g3_host_frame` on Mac. The lab currently rejects that presentation
+callback. A future distinct implementation could factor the same no-source
+encoder path onto separate offscreen output, drain and verify it, and only
+then connect it to the stock paced completion path. It would need separate
+authorization and verification. No speculative write or flip acknowledgment
+was added after this review.
