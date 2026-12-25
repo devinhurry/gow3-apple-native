@@ -19,6 +19,7 @@ from air_wide_probe_link import sha
 # Pin only after independent offline link and normal strict verification.
 HOSTS={(1680,720):"63336d42b84d75b4609f0ed2dfd4edd9802471cbbb9980a8585e2a367ede6cf9"}
 DUAL_AUDIT_HOST="b99196950083be712ae141845ed80788553627aa514adbd4ad87b35e9e8c737d"
+DUAL_PADDED_HOST="d6487b7d30287476349151607330820526648c615611b69f5258731c79e62be4"
 CONTENT="60fafb7ce3c56e0d209ad77657f42ace2c2159e06521ae23aa35cfff2de4fb3d"
 
 def deadline_status(now,start,ready,split):
@@ -60,12 +61,14 @@ def run(a):
         raise ValueError("outside dedicated isolated headless sandbox")
     seal=json.loads((a.link/"link.json").read_text())
     w,h,row=(1680,720,6912) if a.aspect=="horplus" else (1280,960,5120)
-    pin=DUAL_AUDIT_HOST if a.audit_dual and (w,h)==(1680,720) else HOSTS.get((w,h))
-    if a.audit_dual and (w,h)!=(1680,720):
+    if a.audit_dual and a.padded_dual:
+        raise ValueError("select only one sealed host")
+    pin=DUAL_PADDED_HOST if a.padded_dual else DUAL_AUDIT_HOST if a.audit_dual else HOSTS.get((w,h))
+    if (a.audit_dual or a.padded_dual) and (w,h)!=(1680,720):
         raise ValueError("separately sealed dual audit only exists for 1680")
     original=a.link/"native-gaia"
     binary=original if a.same_byte_stage is None else a.same_byte_stage
-    if not a.authorize or not pin or seal["host"]!=pin or sha(original)!=pin or sha(binary)!=pin or (
+    if not a.authorize or not pin or bool(seal.get("native_dual_padded"))!=a.padded_dual or seal["host"]!=pin or sha(original)!=pin or sha(binary)!=pin or (
         seal["width"],seal["height"])!=(w,h) or seal["game_run"] or not (
         seal["stock_full_provider"] and seal["no_audio_device"] and len(seal["aot"])==37):
         raise ValueError("no exact stock native Gaia host authorized")
@@ -127,5 +130,6 @@ if __name__=="__main__":
     p.add_argument("--same-byte-stage",type=Path)
     p.add_argument("--split-ready-budget",action="store_true")
     p.add_argument("--audit-dual",action="store_true")
+    p.add_argument("--padded-dual",action="store_true")
     for n in ("link","native","bundle","rom","graphics","out"):p.add_argument("--"+n,type=Path,required=True)
     raise SystemExit(run(p.parse_args()))
