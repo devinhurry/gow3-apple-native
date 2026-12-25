@@ -141,3 +141,17 @@ only, not first-packet GPU correctness or later scene/render paths.
   normal pass and pursue actual attribute/constant/texture provenance.
 * Hor+ matching host linked, not run during the shadow handoff. No title
   action beyond witnessed skip, no actual LOAD select/world PNG, no push.
+* Guard-complete signed stock `d76c6b13…` saw the ordinary LOAD menu
+  after credits naturally finished (no skip or menu input), 100.246 s,
+  ready 2.680 s. All nine typed records, three each, proved the same
+  blocker: DB control `0x700732`, current and previous depth attachments
+  present. Stock depth is tested (bit 1), no depth write (bit 2 clear) and
+  no stencil test (bit 0 clear) on these candidate draws. Their draw is
+  non-strip, one instance, native single-sample BGRA, no second color,
+  feedback, pending clear or visibility query. No copy commands were
+  admitted. Seven actual vertex selectors repeat `22c,3ac,22c,22c,3ac,200,200`;
+  selectors do not prove projective position/UV. The existing clip
+  shader calculates XYZW from live fetch plus vertex buffers and uniforms,
+  then applies the signed-direction viewport clip helper. Do not simply
+  scale XY or disable depth. The direct inputs or real owner of the tested
+  depth are the next comparison boundary.
