@@ -2,6 +2,7 @@
  * Priority-ordered semaphores are approximated by FIFO order. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_audio_wait.h"
 #include "runtime_registry.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -102,6 +103,7 @@ static int32_t wait_count(uint32_t id,int32_t need,uint32_t *timeout,int block) 
 #ifndef __APPLE__
         struct timespec end={.tv_sec=(time_t)(deadline/1000000000),.tv_nsec=(long)(deadline%1000000000)};
 #endif
+        const uint64_t token=g3WaitBegin();
         while (!w.done) {
 #ifdef __APPLE__
             int e;
@@ -122,6 +124,7 @@ static int32_t wait_count(uint32_t id,int32_t need,uint32_t *timeout,int block) 
                 *p=w.next; w.result=ERR(60); w.done=1; ++timed_out;
             } else if (e!=ETIMEDOUT) host_check(e);
         }
+        g3WaitEnd(token,G3WaitSema);
         result=w.result;
         if (!result) ++acquired;
         if (timeout) {

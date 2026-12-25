@@ -70,6 +70,15 @@ static void drainGap(void *unused) {
         G3GapEvent e;
         if(!g3GapTake(&gapRing,i,&e) || !enabled) continue;
         const char *const labels[]={NULL,"first-batch","already-late","deadline-rebase","oversleep","low-water","callback-gap"};
+        if(e.kind>=G3GapGuestMutex && e.kind<=G3GapGuestWaitIncomplete) {
+            const char *const waits[]={"mutex","cond","semaphore","sleep","unknown","incomplete"};
+            g3_mobile_log("audio-gap kind=guest-wait uptime=%llu epoch=%llu batch=%llu port=%d wait=%s caller=unknown start=%llu wallNs=%llu cpuNs=%llu",
+                (unsigned long long)e.uptime,(unsigned long long)e.epoch,(unsigned long long)e.batch,
+                e.port,waits[e.kind-G3GapGuestMutex],(unsigned long long)e.a,
+                (unsigned long long)e.b,(unsigned long long)e.c);
+            continue;
+        }
+        if(!e.kind || e.kind>=sizeof(labels)/sizeof(*labels)) continue;
         g3_mobile_log("audio-gap kind=%s uptime=%llu epoch=%llu batch=%llu port=%d a=%llu b=%llu c=%llu",
             labels[e.kind],(unsigned long long)e.uptime,(unsigned long long)e.epoch,(unsigned long long)e.batch,
             e.port,(unsigned long long)e.a,(unsigned long long)e.b,(unsigned long long)e.c);

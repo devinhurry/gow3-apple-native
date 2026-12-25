@@ -8,6 +8,7 @@
  * ports only follow the clock. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_audio_wait.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,8 @@ static atomic_uint tracing_ports;
 #define G3_AUDIO_GAP_RUNTIME 1
 #include "packaging/ios/AudioGapDiag.h"
 static _Atomic uint64_t gapSerial;
+_Thread_local G3AudioWaitWindow g3_audio_wait;
+static _Thread_local uint64_t gapWaitNext;
 static _Thread_local uint64_t gapBatch, gapReturnUptime, gapNextEntry;
 static _Thread_local uint64_t previous_end,previous_cpu,entry_cpu,previous_epoch;
 #endif
@@ -242,17 +245,20 @@ static inline uint64_t entry_stamp(void) {
 #endif
     return 0;
 }
-static inline void api_finished(uint64_t stamp) {
+static inline void api_finished(uint64_t stamp,bool fedBatch) {
 #if defined(GOW3_IOS) && TARGET_OS_IOS
     if(stamp) {
         previous_epoch=g3_audio_diag_epoch();
         previous_cpu=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
         previous_end=now_ns();
         gapReturnUptime=g3_audio_gap_enabled() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+        const uint64_t generation=g3_audio_wait.generation+1;
+        g3_audio_wait=(G3AudioWaitWindow){.generation=generation,.epoch=previous_epoch,
+            .opened=fedBatch && previous_epoch ? gapReturnUptime : 0};
         gapBatch=0;
     }
 #else
-    (void)stamp;
+    (void)stamp; (void)fedBatch;
 #endif
 }
 /* `pace`: wait for this port's next period. sceAudioOutOutputs waits once for all its ports. */
@@ -421,10 +427,14 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
     pthread_mutex_unlock(&p->lock);
     return data ? (int32_t)samples : 0;
 }
-static ABI int32_t audio_output(int32_t handle, const void *data) { uint64_t e=entry_stamp(); int32_t r=output_port(handle,data,1,e,0); api_finished(e); return r; }
+static ABI int32_t audio_output(int32_t handle, const void *data) { uint64_t e=entry_stamp(); int32_t r=output_port(handle,data,1,e,0); api_finished(e,false); return r; }
 typedef struct { int32_t handle; const void *data; } OutputParam;
 static ABI int32_t audio_outputs(const OutputParam *params, uint32_t count) {
     uint64_t e=entry_stamp();
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+    const G3AudioWaitWindow wait=g3_audio_wait;
+    g3_audio_wait.opened=0;
+#endif
     if (!params) return ERR_INVALID_POINTER;
     if (!count || count>PORTS) return ERR_PORT_FULL;
     int32_t result=0;
@@ -434,6 +444,20 @@ static ABI int32_t audio_outputs(const OutputParam *params, uint32_t count) {
         uint64_t ep=g3_audio_diag_epoch();
         if(ep && gapReturnUptime && previous_end<=e && previous_epoch==ep && previous_cpu && previous_cpu<=entry_cpu) {
             uint64_t up=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            // Only classify a long return-to-entry gap from the same live batch thread/epoch.
+            if(wait.opened && wait.epoch==ep && up>wait.opened && up-wait.opened>10000000u &&
+               g3GapSample(up,&gapWaitNext,250000000u)) {
+                const bool matched=!wait.busy && wait.kind && wait.bestWall-wait.bestCpu>=1000000u &&
+                    wait.bestStart>=wait.opened &&
+                    wait.bestStart<=up && wait.bestWall<=up-wait.bestStart;
+                const unsigned kind=matched ? G3GapGuestMutex+wait.kind-G3WaitMutex : G3GapGuestWaitUnknown;
+                g3_audio_gap_record((G3GapEvent){up,ep,gapBatch,matched ? wait.bestStart : 0,
+                    matched ? wait.bestWall : up-wait.opened,matched ? wait.bestCpu : entry_cpu-previous_cpu,
+                    kind,params[0].handle&0xff});
+                if(wait.incomplete || wait.busy)
+                    g3_audio_gap_record((G3GapEvent){up,ep,gapBatch,0,0,0,
+                        G3GapGuestWaitIncomplete,params[0].handle&0xff});
+            }
             if(g3GapSample(up,&gapNextEntry,250000000u))
                 g3_audio_gap_record((G3GapEvent){up,ep,gapBatch,gapReturnUptime,e-previous_end,
                     entry_cpu-previous_cpu,G3GapBatch,params[0].handle&0xff});
@@ -443,7 +467,7 @@ static ABI int32_t audio_outputs(const OutputParam *params, uint32_t count) {
     /* One period per call for all ports (FMOD feeds main and BGM together): pacing every
        port would halve the rate and starve both. */
     for (uint32_t i=0;i<count;++i) { result=output_port(params[i].handle,params[i].data,i==0,e,1); if(result<0) break; }
-    api_finished(e); return result;
+    api_finished(e,result>0); return result;
 }
 static ABI int32_t audio_volume(int32_t handle, int32_t flags, const int32_t *volume) {
     int32_t error=0;

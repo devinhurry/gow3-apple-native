@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// No AudioToolbox, guest code, media, or device: actual AudioOut + mutex exports.
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdatomic.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <time.h>
+#include <string.h>
+#include "../src/runtime.h"
+#include "../packaging/ios/Audio.h"
+#include "../src/runtime_audio_wait.h"
+static _Thread_local uint64_t virtualWall=1000000000,virtualCpu=200000000;
+static _Thread_local unsigned clocks;
+static unsigned writes;
+static unsigned n;
+static bool enabled=true;
+static uint64_t epoch=1;
+uint64_t fake_clockNS(clockid_t clock) {
+    ++clocks;
+    return clock==CLOCK_THREAD_CPUTIME_ID ? virtualCpu : virtualWall;
+}
+static int fake_nanosleep(const struct timespec *req,struct timespec *ignored) {
+    assert(!ignored);virtualWall+=req->tv_sec*UINT64_C(1000000000)+req->tv_nsec;
+    return 0;
+}
+static int fake_clock(clockid_t clock,struct timespec *ts) {
+    assert(clock==CLOCK_MONOTONIC);
+    *ts=(struct timespec){virtualWall/1000000000,virtualWall%1000000000};
+    return 0;
+}
+#define clock_gettime fake_clock
+#define nanosleep fake_nanosleep
+#include "../src/runtime_audio.c"
+#undef nanosleep
+#undef clock_gettime
+static G3GapEvent events[32];
+static bool blocked;
+int fake_pthread_mutex_lock(pthread_mutex_t *m) {
+    if(blocked) {
+        // Outermost exported guest mutex call remains the owner. Nested
+        // instrumentation cannot double-count or replace it.
+        const unsigned before=clocks;
+        uint64_t nested=g3WaitBegin();
+        assert(!nested && clocks==before);
+        virtualWall+=24000000;
+        virtualCpu+=1000000;
+        g3WaitEnd(nested,G3WaitCond);
+        blocked=false;
+    }
+    return pthread_mutex_lock(m);
+}
+struct G3Audio { int sink; };
+static G3Audio fake;
+G3Audio *g3_audio_open(int c,int f,int nframes) {assert(c==2 && !f && nframes==256);return &fake;}
+void g3_audio_close(G3Audio *s) {assert(s==&fake);}
+int g3_audio_queued(G3Audio *s) {assert(s==&fake);return 2048;}
+int g3_audio_write(G3Audio *s,const void *p,int bytes) {assert(s==&fake && p && bytes==1024);++writes;return 1;}
+int g3_audio_write_filler(G3Audio *s,const void *p,int bytes) {(void)s;(void)p;(void)bytes;assert(0);return 0;}
+uint64_t g3_audio_diag_epoch(void) {return epoch;}
+void g3_audio_diag_port(G3Audio *s,int port) {assert(s==&fake && port==0);}
+void g3_mobile_log(const char *text,...) {(void)text;}
+bool g3_audio_gap_enabled(void) {return enabled;}
+void g3_audio_gap_record(G3GapEvent e) {if(n<32) events[n++]=e;else abort();}
+uintptr_t runtime_lookup(const RuntimeExport *t,size_t count,const char *name) {
+    for(size_t i=0;i<count;++i) if(!strcmp(t[i].name,name)) return (uintptr_t)t[i].function;
+    return 0;
+}
+static G3GapEvent event(unsigned kind) {
+    for(unsigned i=0;i<n;i++) if(events[i].kind==kind) return events[i];
+    return (G3GapEvent){0};
+}
+int main(int argc,char **argv) {
+    assert(argc==2);
+    const char *mode=argv[1];
+    enabled=strcmp(mode,"off")!=0;
+    assert(!unsetenv("GOW3_AUDIO_DUMP"));
+    assert(!setenv("GOW3_AUDIO_STATS",enabled?"1":"0",1));
+    assert(audio_init()==0);
+    const int handle=audio_open(1,0,0,256,48000,1);
+    int32_t (*batch)(const OutputParam *,uint32_t)=(void*)runtime_audio_resolve("sceAudioOutOutputs");
+    int32_t (*init)(void **,void *,const char *)=(void*)runtime_mutex_resolve("cmo1RIYva9o#libkernel");
+    int32_t (*lock)(void **)=(void*)runtime_mutex_resolve("9UK1vLZQft4#libkernel");
+    int32_t (*unlock)(void **)=(void*)runtime_mutex_resolve("tn3VlD0hG60#libkernel");
+    int32_t (*destroy)(void **)=(void*)runtime_mutex_resolve("2Of0f+3mhhE#libkernel");
+    assert(batch && init && lock && unlock && destroy);
+    void *mutex=NULL;
+    assert(!init(&mutex,NULL,NULL));
+    // An exported wait outside any active producer window must take no clocks.
+    assert(!lock(&mutex) && !unlock(&mutex) && !clocks);
+    int16_t quiet[512]={0};
+    OutputParam slot={handle,quiet};
+    assert(batch(&slot,1)==512);
+    if(!strcmp(mode,"known") || !strcmp(mode,"epoch") || !strcmp(mode,"bounds")) {
+        if(!strcmp(mode,"bounds"))
+            for(unsigned i=0;i<G3WaitLimit;++i) assert(!lock(&mutex) && !unlock(&mutex));
+        blocked=strcmp(mode,"bounds")!=0;
+        assert(!lock(&mutex) && !unlock(&mutex));
+        if(!strcmp(mode,"epoch")) epoch=3;
+        if(!strcmp(mode,"bounds")) virtualWall+=24000000;
+    } else if(!strcmp(mode,"invalid")) {
+        assert(batch(NULL,1)<0);
+        assert(!lock(&mutex) && !unlock(&mutex));
+        virtualWall+=24000000;
+    } else virtualWall+=24000000;
+    assert(batch(&slot,1)==512 && writes==2);
+    if(!strcmp(mode,"known")) {
+        G3GapEvent e=event(G3GapGuestMutex);
+        assert(e.kind && e.epoch==1 && e.port==0 && e.batch>0 && e.a+e.b<=e.uptime && e.b==24000000 && e.c==1000000);
+        assert(!event(G3GapGuestWaitUnknown).kind && !event(G3GapGuestCond).kind);
+        puts("matched one outermost real mutex export: 24ms wall / 1ms CPU");
+    } else if(!strcmp(mode,"unknown") || !strcmp(mode,"bounds")) {
+        G3GapEvent e=event(G3GapGuestWaitUnknown);
+        assert(e.kind && e.a==0 && e.b==24000000 && !event(G3GapGuestMutex).kind);
+        assert(!!event(G3GapGuestWaitIncomplete).kind==!strcmp(mode,"bounds"));
+        puts("unmatched late input correctly unknown");
+    } else {
+        assert(!event(G3GapGuestMutex).kind && !event(G3GapGuestWaitUnknown).kind);
+        if(!enabled) assert(!clocks && !n);
+        puts("no stale/off diagnostic wait");
+    }
+    assert(!destroy(&mutex) && !audio_close(handle));
+    return 0;
+}
+// The macOS fixture does not invoke this compatibility path.
+int pthread_mutex_timedlock(pthread_mutex_t *mutex,const struct timespec *time) {
+    (void)mutex;(void)time;abort();
+}

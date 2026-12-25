@@ -3,6 +3,7 @@
  * use FreeBSD numbering; host errno values never reach the guest directly. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_audio_wait.h"
 #ifdef GOW3_IOS
 #include "packaging/ios/Bootstrap.h"
 #endif
@@ -112,7 +113,11 @@ static int sleep_ns(uint64_t ns) {
     compat_sleep_ns(ns);
 #else
     struct timespec t={.tv_sec=(time_t)(ns/1000000000),.tv_nsec=(long)(ns%1000000000)};
-    while (nanosleep(&t,&t)) if (errno!=EINTR) return errno;
+    const uint64_t token=g3WaitBegin();
+    int error=0;
+    while (nanosleep(&t,&t)) if(errno!=EINTR) {error=errno; break;}
+    g3WaitEnd(token,G3WaitSleep);
+    if(error) return error;
 #endif
     return 0;
 }
