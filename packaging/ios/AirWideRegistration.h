@@ -4,6 +4,10 @@
 #include <stdint.h>
 typedef struct {uint64_t va,vlo,vhi,phys,plo,plen;} G3AirWideSpan;
 static inline uint64_t g3AirWideBytes(unsigned w,unsigned h,unsigned pitch) {
+    // For the separate Vert+ candidate, read a real pitch from VideoOut.
+    // Bounds admit a checked observation, never assert a known stock pitch.
+    if (w==1280 && h==960) return pitch>=w && pitch<=1536 && !(pitch&7)
+        ? (uint64_t)pitch*h*4 : 0;
     if (h!=720 || !((w==1440 && pitch==1536)||(w==1560 && pitch==1664)||(w==1680 && pitch==1792))) return 0;
     return (uint64_t)pitch*768*4;
 }

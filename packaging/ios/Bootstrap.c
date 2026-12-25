@@ -11,7 +11,10 @@
 #if !TARGET_OS_OSX || G3_PAIRED_INTERNAL || defined(G3_IOS_FIRST_BATTLE)
 #error Registration is exclusive to the Air host diagnostic
 #endif
-#if G3_AIR_WIDE_WIDTH!=1440 && G3_AIR_WIDE_WIDTH!=1560 && G3_AIR_WIDE_WIDTH!=1680
+#ifndef G3_AIR_WIDE_HEIGHT
+#define G3_AIR_WIDE_HEIGHT 720
+#endif
+#if !((G3_AIR_WIDE_HEIGHT==720 && (G3_AIR_WIDE_WIDTH==1440 || G3_AIR_WIDE_WIDTH==1560 || G3_AIR_WIDE_WIDTH==1680)) ||       (G3_AIR_WIDE_HEIGHT==960 && G3_AIR_WIDE_WIDTH==1280))
 #error Registration must bind one separately verified AOT profile
 #endif
 #include "AirWideRegistration.h"
@@ -283,7 +286,7 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
     if (a->width>a->pitch) return (int32_t)0x80290004;
 #if G3_AIR_WIDE_REGISTRATION
     uint64_t span=g3AirWideBytes(a->width,a->height,a->pitch);
-    if (!span || a->width!=G3_AIR_WIDE_WIDTH || first || count!=3 || groups ||
+    if (!span || a->width!=G3_AIR_WIDE_WIDTH || a->height!=G3_AIR_WIDE_HEIGHT || first || count!=3 || groups ||
         a->format!=0x80000000 || a->tiling)
         gow3_ios_stop("Air wide registration rejected shape; no dispatch");
     uintptr_t va[3]={(uintptr_t)addresses[0],(uintptr_t)addresses[1],(uintptr_t)addresses[2]};
@@ -678,7 +681,7 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
         return -1;
     }
 #endif
-    if(screen.width!=G3_AIR_WIDE_WIDTH || screen.height!=720 || screen.preview ||
+    if(screen.width!=G3_AIR_WIDE_WIDTH || screen.height!=G3_AIR_WIDE_HEIGHT || screen.preview ||
 #if G3_AIR_WIDE_FIRST_RECT
        !screen.drawGuest || !screen.context ||
 #else

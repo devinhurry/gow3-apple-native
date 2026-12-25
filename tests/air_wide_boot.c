@@ -5,13 +5,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#if !G3_AIR_WIDE_REGISTRATION || (G3_AIR_WIDE_WIDTH!=1440 && G3_AIR_WIDE_WIDTH!=1560 && G3_AIR_WIDE_WIDTH!=1680)
+#ifndef G3_AIR_WIDE_HEIGHT
+#define G3_AIR_WIDE_HEIGHT 720
+#endif
+#if !G3_AIR_WIDE_REGISTRATION || !((G3_AIR_WIDE_HEIGHT==720 && (G3_AIR_WIDE_WIDTH==1440 || G3_AIR_WIDE_WIDTH==1560 || G3_AIR_WIDE_WIDTH==1680)) ||                                    (G3_AIR_WIDE_HEIGHT==960 && G3_AIR_WIDE_WIDTH==1280))
 #error Only the audited registration proof may link this entry
 #endif
 #if !G3_AIR_WIDE_FIRST_RECT
 static int resize(void *context,unsigned w,unsigned h) {
     (void)context;
-    return w==G3_AIR_WIDE_WIDTH && h==720;
+    return w==G3_AIR_WIDE_WIDTH && h==G3_AIR_WIDE_HEIGHT;
 }
 static int targets(void *context,unsigned a,unsigned b,const G3BufferAttribute *c) {
     (void)context;(void)a;(void)b;(void)c;
@@ -48,7 +51,7 @@ uintptr_t runtime_ajm_resolve(const char *n) {(void)n;return 0;}
 int main(int argc,char **argv) {
     const char *flag=getenv("G3_AIR_WIDE_REGISTRATION");
     if(argc!=4 || !flag || strcmp(flag,"exclusive-registration-only")) return 2;
-    G3Display d={.width=G3_AIR_WIDE_WIDTH,.height=720,.resize=resize,.targets=targets};
+    G3Display d={.width=G3_AIR_WIDE_WIDTH,.height=G3_AIR_WIDE_HEIGHT,.resize=resize,.targets=targets};
     G3BootReport r={0};
     const int ok=gow3_ios_boot(argv[1],argv[2],argv[3],d,&r);
     fprintf(stderr,"air-wide-final draws=%llu flips=%llu targets=%d result=%s\n",

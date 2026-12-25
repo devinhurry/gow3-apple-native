@@ -18,14 +18,18 @@ def sha(p):
 def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtual_pad=False,next_boundary=False,blank_proof=False):
     profile=profile.resolve(); runtime=runtime.resolve();out=out.resolve()
     receipt=json.loads((profile/"receipt.json").read_text())
-    width=receipt["width"]
-    if width not in (1440,1560,1680) or receipt["height"]!=720 or receipt["game_run"]:
+    width,height=receipt["width"],receipt["height"]
+    if (width,height) not in ((1440,720),(1560,720),(1680,720),(1280,960)) or receipt["game_run"]:
         raise ValueError("unexpected resolution cohort")
     boot,patch=[sha(profile/n) for n in ("boot-linked.bin","patches.bin")]
     if (boot,patch)!=(receipt["boot_sha256"],receipt["patch_sha256"]):
         raise ValueError("boot input pin mismatch")
     if width==1560 and boot!="2bcf375dc6f81f3a1ce23a28968dff936512705ae0d7f6c1bbda5d9c86fc8e5a":
         raise ValueError("1560 boot hash is not the authenticated recovery profile")
+    if (width,height)==(1280,960) and (boot,patch)!=(
+        "830d916a6f2e8efddf30f6f71638e95b7de2b8296592b433433eb5274231d93e",
+        "0bb27a678f4ce29e1f5989e43fc38cba36f4ffe9bd5df15687095e475cbd4b56"):
+        raise ValueError("1280x960 Vert+ exact source differs")
     cohort=json.loads((profile/"objects.json").read_text())
     compiled=cohort["object_pins"]
     directory=cohort.get("directory","obj")
@@ -46,7 +50,7 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtua
     includes=[REPO,REPO/'src',header,cpu,cpu.parent,atrac_root().parents[1],z/'include',
               z/'dependencies/zycore/include',touchnx/'core/resources']
     defs=['-DGOW3_ARM64=1','-DGOW3_IOS=1','-DGOW3_AOT_ONLY=1','-DGOW3_IOS_PLAY=1',
-            '-DG3_NATIVE_NX_TIMING=1','-DG3_AIR_WIDE_REGISTRATION=1',f'-DG3_AIR_WIDE_WIDTH={width}',
+            '-DG3_NATIVE_NX_TIMING=1','-DG3_AIR_WIDE_REGISTRATION=1',f'-DG3_AIR_WIDE_WIDTH={width}',f'-DG3_AIR_WIDE_HEIGHT={height}',
             f'-DG3_AIR_WIDE_BOOT_PIN="{boot}"',f'-DG3_AIR_WIDE_PATCH_PIN="{patch}"']
     if graphics:defs.append("-DG3_AIR_WIDE_FIRST_RECT=1")
     if virtual_pad:defs.append("-DG3_AIR_WIDE_VIRTUAL_PAD=1")
@@ -109,7 +113,7 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtua
     elif 'MTLCreateSystemDefaultDevice' not in symbols:raise ValueError('Metal device provider not linked')
     if any(name in symbols+frameworks for name in denied):raise ValueError("unapproved device or renderer dependency")
     if any(sha(p)!=audited[p.name] for p in paths):raise ValueError("donor changed during link")
-    result={"profile":width,"binary_sha256":sha(exe),"boot":boot,"patch":patch,
+    result={"profile":width,"height":height,"binary_sha256":sha(exe),"boot":boot,"patch":patch,
             "runtime_inputs":audited,"aot":compiled,
             "game_run":False,"renderer_linked":bool(graphics),"virtual_pad":virtual_pad,"next_boundary":next_boundary,"blank_proof":blank_proof}
     (out/'link.json').write_text(json.dumps(result,indent=2)+'\n')

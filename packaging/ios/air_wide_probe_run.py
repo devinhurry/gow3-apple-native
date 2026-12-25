@@ -11,14 +11,21 @@ import time
 
 from air_wide_probe_link import sha
 
-def receipt(status,log,width,pinned):
-    pitch={1440:1536,1560:1664,1680:1792}[width]
-    good=f"air-wide-registration width={width} height=720 pitch={pitch} slots=3 span={pitch*768*4} render=0"
+def receipt(status,log,width,pinned,height=720):
     final="air-wide-final draws=0 flips=0 targets=0 result=Air wide registration accepted; no dispatch"
     lines=log.splitlines()
-    return dict(status=status,width=width,input_unchanged=pinned,
-                registered=status==0 and pinned and lines.count(good)==1 and lines.count(final)==1,
-                observed=next((x for x in lines if re.fullmatch(r"air-wide-registration width=[0-9]+ height=[0-9]+ pitch=[0-9]+ slots=3 span=[0-9]+ render=0",x)),None),
+    observations=[(x,m) for x in lines if (m:=re.fullmatch(
+        r"air-wide-registration width=(\d+) height=(\d+) pitch=(\d+) slots=3 span=(\d+) render=0",x))]
+    accepted=False;pitch=None;span=None
+    if len(observations)==1:
+        w,h,pitch,span=map(int,observations[0][1].groups())
+        known={1440:1536,1560:1664,1680:1792}
+        accepted=(w,h)==(width,height) and (
+            height==720 and known.get(width)==pitch and span==pitch*768*4 or
+            (width,height)==(1280,960) and 1280<=pitch<=1536 and not pitch%8 and span==pitch*960*4)
+    return dict(status=status,width=width,height=height,pitch=pitch,span=span,input_unchanged=pinned,
+                registered=status==0 and pinned and accepted and lines.count(final)==1,
+                observed=observations[0][0] if len(observations)==1 else None,
                 terminal=next((x for x in lines if x.startswith("air-wide-final ")),None),
                 metal_draw_validated=False,gameplay_validated=False)
 
@@ -58,7 +65,7 @@ def main():
         try: status=subprocess.run([exe,v.profile,v.rom,v.out/'user'],env=env,cwd=v.out,
                stdin=subprocess.DEVNULL,stdout=f,stderr=subprocess.STDOUT,timeout=15).returncode
         except subprocess.TimeoutExpired: status="timeout"
-    out=receipt(status,path.read_text(errors='replace'),seal["profile"],before==ids())
+    out=receipt(status,path.read_text(errors='replace'),seal["profile"],before==ids(),seal.get("height",720))
     out.update(elapsed_seconds=round(time.monotonic()-start,3),link_sha256=seal['binary_sha256'])
     (v.out/'receipt.json').write_text(json.dumps(out,indent=2)+'\n')
     print(json.dumps(out))
