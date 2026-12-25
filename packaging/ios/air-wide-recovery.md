@@ -315,3 +315,11 @@ new scanout, nonblank stock fit readback and exact black borders. This is
 an in-engine candidate, not a claim that the scene is first battle. Any
 result still needs inspection to rule out menu/overlay content before
 sharing. No alternate live run has been made.
+
+The 1680×720 offline witness completed 37 O3 ARM64 objects, reusing 33
+only where the 1560 generated source and prior object hashes matched; four
+were recompiled. Registration-only binary SHA-256
+`4f58e60497ee1b52e91ad87bbd96d0f6e5ae706d0f5ca53ae2002aabcb72f534`,
+external `linked1680-registration-sealed`. It has no renderer.
+Pitch 1792 is the expected registration predicate, not yet a guest receipt.
+No native 21:9 rendered content has been observed.

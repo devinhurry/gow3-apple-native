@@ -55,8 +55,8 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtua
         with (out/"commands.txt").open('a') as log:log.write(shlex.join(map(str,args))+'\n')
         subprocess.run(args,check=True)
     comp=[]
-    sources=[header/'Bootstrap.c',header/'Submit.c',header/'RenderDiagnostic.c',REPO/'src/runtime_memory.c',REPO/'src/runtime_file.c',REPO/'tests/air_wide_boot.c']
-    if graphics:sources += [REPO/'src/runtime_audio.c',REPO/'tests/air_wide_no_device.c']
+    sources=[header/'Bootstrap.c',header/'Submit.c',header/'RenderDiagnostic.c',REPO/'src/runtime_memory.c',REPO/'src/runtime_file.c',REPO/'src/runtime_audio.c',REPO/'tests/air_wide_boot.c']
+    if graphics:sources += [REPO/'tests/air_wide_no_device.c']
     if virtual_pad:sources.append(REPO/"tests/air_wide_virtual_pad.c")
     for file in sources:
         obj=out/(file.name+'.o')
@@ -66,7 +66,6 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtua
           'Mp3.c.o','Bootstrap.c.o','Submit.c.o','RenderDiagnostic.c.o','runtime_memory.c.o','runtime_file.c.o'}
     # AudioOut itself is needed for the failure receipt; the provider in
     # the standalone entry terminates instead of opening a sound device.
-    if not graphics:skip.remove('runtime_audio.c.o')
     paths=[p for p in sorted(runtime.glob("*.o")) if p.name not in skip and not p.name.startswith("atrac-")]
     if len(paths)<40:raise ValueError("missing real runtime producer cohort")
     audited={}
