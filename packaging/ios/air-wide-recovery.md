@@ -211,3 +211,15 @@ or the event value. Zero or multiple owners and generic allocation types
 do not authenticate a dedicated label. The CPU fixture covers unallocated and
 out-of-range cells, exact endpoint fit and ambiguous coverage. Neither a
 guest write nor a blank flip is enabled by this batch.
+
+**Actual owner observation:** sealed Air host
+`770c34423988c432e2a96a809c4618dcc7f91e2b92d6a8fe107e18b1b58f3ee7`
+ran once in 1.532 s. The first rectangle again passed all 1,123,200 pixels
+at 1560×720; input identities were unchanged. With the registered writer
+drained at generation 18, the exact EOP cell had a directly mapped writable
+VMA (protection 0x33), and exactly one covering live direct allocation of
+memory type 3. The type is not an authenticated graphics label suballocation;
+the process has no evidence yet of its guest allocator owner or waiting
+consumer. The next observed request was still slot -1/mode 1, not a submitted
+flip. Both events remained unacknowledged, zero flips and no second draw.
+Raw evidence remains external at `offscreen1560-eop-owner-first`.
