@@ -626,3 +626,35 @@ transient and exposes concurrent posts. It uses the original
 `textureTargetStamp` invalidation path, never writes guest texels or
 changes owner identity, and still requires the subsequent strictly
 readonly stamp. Both native callers and replay were compiled offline.
+
+### v7 real values: resolve preserved the tested component, GroundROI still unknown
+
+The one v7 signed b77d71bf run reached real Metal in 1.828 s and used
+the same authorized 720p Gaia progression. Real admitted preview 04 was
+6407. At render label 7104, sRGB Store 372/pass 7 created producer 8
+(generation 468, submit 21543); event 16 resolved it at order 378
+through the actual UNorm 80→80 views with the same full range, backing
+and channel identity. The paired read at order 381 retained both
+actual views. Immediate post-drain verification saw seven queued
+notifications; normal folding consumed all seven, left zero pending
+and no overflow, and both exact ownership stamps re-matched. The
+actual GPU completed the eight-point command. Raw shader-visible
+`ms0,ms1,single`:
+
+* `(620,626)`: `1,1,1`.
+* `(600,635), (614,636), (598,631), (719,594), (756,617), (743,608), (800,630)`:
+  each `0,0,0`.
+
+Thus no change across the resolve was observed for shader R at these
+eight points. Stencil was unavailable and the points are not verified
+feet coverage. The actual world picture `gaia-bench-paired-preview.png`
+is output 7105, SHA256
+`e5f44a0d1be43ffe807773c5d9451fddbfcbb0954eb4e6be513a50a05d122e3e`.
+It shows active battle but the player is partly behind rocks/enemies;
+there is no valid GroundROI association. The same root had real
+intervening Store 2762 (producer 41, submit 21548) and resolve 2769
+before the callback for 7105, so interpreting +1 as an exact causal
+frame would also be wrong. A 1024×768 fit capture exists (16:9 input
+with bars; not native 4:3), and 7105 actual flips ended cleanly with
+129.968 s elapsed. No repeat was launched. v7 verifies the benchmark's
+post-drain queue handling; it does not establish the game-shadow cause.
