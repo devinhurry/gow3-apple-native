@@ -753,3 +753,29 @@ coherently snapshots all three backing ranges without accessing or
 writing their pixel/guest data. A 4:3 footprint of 9,830,400 B is valid
 under the existing stock contract only if its real 2x SRD independently
 reports the corresponding dimensions/format and pitch 1280.
+
+### Actual 1680 dual layout refusal and narrow independent repair
+
+The live diagnostic b9919695… completed normal strict validation through
+the identical internal executable-only staging. At 1,113 flips it took
+the normal first dual-color guard and rejected **only bit 8**. Actual
+source 1680x720, SRD pitch 1792, format 0x24a, mode/sample flags
+0xe4e10f2e are stock; CB0/1 format 0x28e28, pitch word 0xdf000df,
+slice 0x53ff and attrib 0x1ca/0x1ce. The three bases at VM generation 18
+had direct write/read backing, one owner of type 3 each and sufficient
+VM and owner bytes from the bases. No partial guest access or operation
+was used to infer the result. There was no valid gameplay PNG.
+
+The vendor tile14 BGRA32 two-sample calculation gives exactly
+1792x768, 11,010,048 bytes for the SRD, independently of VideoOut
+dimensions; each actual CB register footprint gives 5,505,024 bytes.
+Default stock acceptance of 1280 and all other modes stays unchanged.
+The independent padded proof only permits the live matched Hor+ dual
+shape and holds the VM read lock while checking real allocations,
+permissions and each padded physical range, rejecting aliases or missing
+owner coverage. The initial fallback actually reads all 11,010,048 bytes
+under the same lock and retains the stock uniform-data check. If an
+actual live source exists, normal stock resolve and normal writes are
+used. This is a candidate until the real stock session passes its old
+boundary. The 4:3 live descriptor has not been captured; no 4:3
+render-path change is inferred from these results.

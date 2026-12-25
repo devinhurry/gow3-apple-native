@@ -51,6 +51,7 @@ extern int runtime_memory_write_backing_if_generation(uintptr_t,const void *,uin
 #include "DualColorLayout.h"
 #if G3_AIR_NATIVE_STOCK_FLOW
 #include "AirNativeDualAudit.h"
+#include "AirNativeDualPadded.h"
 #endif
 #include "GnmLabels.h"
 #include "GnmStop.h"
@@ -356,7 +357,22 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
 #else
         const bool local540=false;
 #endif
-        const size_t sourceBytes=g3DualColorBytes(sourceWidth,sourceHeight,sourcePitch,local540);
+        size_t sourceBytes=g3DualColorBytes(sourceWidth,sourceHeight,sourcePitch,local540);
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+        bool exactPadded=false;
+        if (d.width==1680 && d.height==720 && sourceWidth==1680 && sourceHeight==720 && sourcePitch==1792 &&
+            (t[1]>>20)==0x24a && t[3]==0xe4e10f2e &&
+            c[0x319]==0xdf000df && c[0x328]==0xdf000df && c[0x31a]==0x53ff && c[0x329]==0x53ff &&
+            c[0x31d]==0x1ca && c[0x32c]==0x1ce) {
+            exactPadded=g3AirNativeDualLease(d.address,d.second,d.color_source,NULL);
+            if (exactPadded) {
+                sourceBytes=G3_AIR_DUAL_PADDED_SOURCE;
+                static atomic_flag logged=ATOMIC_FLAG_INIT;
+                if (!atomic_flag_test_and_set(&logged))
+                    fprintf(stderr,"AIR_NATIVE_DUAL_PADDED admit=1 sr_pitch=1792 source_bytes=11010048 cb_bytes=5505024\n");
+            }
+        }
+#endif
 
         if ((t[1]>>20)!=0x24a || t[3]!=0xe4e10f2e || sourceWidth!=d.width ||
             sourceHeight!=d.height || !sourceBytes || !runtime_memory_is_mapped(d.second,d.width*d.height*4ull)) {
@@ -390,6 +406,15 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         runtime_memory_read_backing(pointer(s+0x4e),vb,sizeof(vb));
         if (!read_buffer(vb,20,3,d.vertices) || !read_buffer(s+0x18,16,2,d.fragment_params) ||
             !read_buffer(s+0x54,16,1,d.vertex_params)) return "GNM dual color buffers";
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+        if (exactPadded) {
+            const int drawn=gow3_ios_draw(&d);
+            static atomic_flag logged=ATOMIC_FLAG_INIT;
+            if (!atomic_flag_test_and_set(&logged))
+                fprintf(stderr,"AIR_NATIVE_DUAL_PADDED stock_draw_queued=%d\n",drawn);
+            return drawn ? NULL : "Metal 4 dual color pass";
+        }
+#endif
         return gow3_ios_draw(&d) ? NULL : "Metal 4 dual color pass";
     }
     // The exposure chain alternates two RG16F surfaces, with each pass

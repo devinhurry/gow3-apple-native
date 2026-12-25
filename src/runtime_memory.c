@@ -1464,6 +1464,45 @@ done:
 }
 #endif
 
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+#include "../packaging/ios/AirNativeDualPadded.h"
+// The two stock CB bases describe 1792×768 at 4 B/px, and the 2× SRD
+// describes 1792×768 at 8 B/px. Never copy a shorter row or a partial slice.
+bool g3AirNativeDualLease(uintptr_t cb0,uintptr_t cb1,uintptr_t src,void *readPixels) {
+    const uintptr_t bases[]={cb0,cb1,src};
+    const uint64_t spans[]={G3_AIR_DUAL_PADDED_CB,G3_AIR_DUAL_PADDED_CB,G3_AIR_DUAL_PADDED_SOURCE};
+    uint64_t physical[3];
+    bool ok=false;
+    read_lock();
+    const uint64_t gen=__atomic_load_n(&table_generation,__ATOMIC_RELAXED);
+    if (!gen || (gen&1)) goto done;
+    for (unsigned k=0;k<3;++k) {
+        const uintptr_t at=bases[k];
+        const size_t i=vma_index(at);
+        if (!at || i==vma_count || vmas[i].kind!=KIND_DIRECT || at<vmas[i].start ||
+            at>=vmas[i].end || vmas[i].end-at<spans[k] ||
+            at-vmas[i].start>UINT64_MAX-vmas[i].phys ||
+            !(host_prot(vmas[i].prot)&(k==2 ? PROT_READ : PROT_WRITE))) goto done;
+        physical[k]=vmas[i].phys+at-vmas[i].start;
+        if (physical[k]>UINT64_MAX-spans[k]) goto done;
+        unsigned owners=0;
+        for (unsigned j=0;j<LIMIT;++j) {
+            const Block b=blocks[j];
+            if (b.used && b.type==3 && physical[k]>=b.start &&
+                physical[k]-b.start<b.size && spans[k]<=b.size-(physical[k]-b.start)) ++owners;
+        }
+        if (owners!=1) goto done;
+        for (unsigned j=0;j<k;++j)
+            if (physical[k]<physical[j]+spans[j] && physical[j]<physical[k]+spans[k]) goto done;
+    }
+    if (readPixels) read_backing_locked(src,readPixels,G3_AIR_DUAL_PADDED_SOURCE);
+    ok=true;
+done:
+    read_unlock();
+    return ok;
+}
+#endif
+
 #if G3_AIR_NATIVE_STOCK_FLOW
 #include "../packaging/ios/AirNativeDualAudit.h"
 uint64_t g3AirNativeDualMappings(uintptr_t cb0,uintptr_t cb1,uintptr_t source,G3AirNativeDualVM out[3]) {

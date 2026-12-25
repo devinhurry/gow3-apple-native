@@ -15,6 +15,9 @@ typedef struct {
 #include "PrePlayGraphics.h"
 #include "MetalDisplayLink30.h"
 #include "DualColorLayout.h"
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+#include "AirNativeDualPadded.h"
+#endif
 #include "EopReceipt.h"
 #include "FirstBattleReplay.h"
 #include "BattleD2Variant.h"
@@ -1690,11 +1693,21 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
 #else
             const BOOL local540=NO;
 #endif
-            const size_t length=g3DualColorBytes(draw->width,draw->height,draw->tex_pitch,local540);
+            size_t length=g3DualColorBytes(draw->width,draw->height,draw->tex_pitch,local540);
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+            const BOOL provedNative=draw->width==1680 && draw->height==720 && draw->tex_pitch==1792;
+            if (provedNative) length=G3_AIR_DUAL_PADDED_SOURCE;
+#endif
             if(!length) return NO;
             NSMutableData *bytes=[NSMutableData dataWithLength:length];
-            if (!g3Read(draw->color_source,bytes.mutableBytes,length) ||
-                memcmp(bytes.bytes,(const uint8_t *)bytes.bytes+4,length-4)) return NO;
+            if (!bytes) return NO;
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+            const BOOL copied=provedNative ? g3AirNativeDualLease(draw->address,draw->second,draw->color_source,bytes.mutableBytes)
+                                          : g3Read(draw->color_source,bytes.mutableBytes,length);
+#else
+            const BOOL copied=g3Read(draw->color_source,bytes.mutableBytes,length);
+#endif
+            if (!copied || memcmp(bytes.bytes,(const uint8_t *)bytes.bytes+4,length-4)) return NO;
             MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:target.pixelFormat
                                                             width:target.width height:target.height mipmapped:NO];
             desc.storageMode=MTLStorageModeShared;
