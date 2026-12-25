@@ -442,3 +442,20 @@ eligible loaded-Gaia receiver. A receiver cannot lock the one-shot
 window without an actual recorded store and content owner. Non-bench
 selectors and the paired-view proof are unchanged. All points still
 need matching-frame visual qualification.
+
+The rebuilt signed host 520a3b7cf46e actually emitted that handshake
+before Metal-ready, performed the same ordinary LOAD (all 278528 bytes,
+successful job), and rendered alive Gaia combat in preview 04 at output
+6437. The camera/foreground flora obscure the feet in that image. We
+ended at 6691 flips; no qualified scout, paired samples, or shadow verdict.
+
+Exact-color is confirmed in the run. Its surfaces deliberately register
+with nil adaptive content token, whereas the adaptive view-upgrade path
+optionally creates a G3TextureContent object. Comparing this to the
+prior 6384 trace (known map generation 468, both the bound MSAA root and
+actual resolve, but no epoch token or typed producer effect) shows why
+an adaptive-token requirement does not describe this production route.
+Don't switch modes or manufacture a token to get a positive fixture.
+The next bench proof needs physical range/generation plus the actual
+currently registered root, encoder store action, ordered draw/resolve/
+binding ordinals and rejection on a foreign root, write or remap.
