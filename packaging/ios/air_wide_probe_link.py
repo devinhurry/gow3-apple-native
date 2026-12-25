@@ -15,7 +15,7 @@ def sha(p):
         while b:=f.read(1<<20):h.update(b)
     return h.hexdigest()
 
-def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtual_pad=False,next_boundary=False):
+def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtual_pad=False,next_boundary=False,blank_proof=False):
     profile=profile.resolve(); runtime=runtime.resolve();out=out.resolve()
     receipt=json.loads((profile/"receipt.json").read_text())
     width=receipt["width"]
@@ -39,6 +39,7 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtua
     if graphics and width!=1560:raise ValueError("offscreen renderer only supports the exact 1560 cohort")
     if virtual_pad and not graphics:raise ValueError("virtual pad limited to the offscreen rectangle link")
     if next_boundary and not virtual_pad:raise ValueError("boundary probe requires the sealed no-device host")
+    if blank_proof and (not graphics or next_boundary):raise ValueError("blank output proof requires distinct offscreen host")
     out.mkdir(mode=0o700)
     cc=compiler("macosx")
     header=REPO/"packaging/ios";cpu=toolchain/"Source/src/cpu"; z=toolchain/"ZydisSource"
@@ -88,6 +89,7 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtua
         renderer_flags=['-O2','-DGOW3_IOS_PLAY=1','-DG3_NATIVE_NX_TIMING=1',
                         '-DG3_AIR_WIDE_FIRST_RECT=1','-DG3_AIR_WIDE_WIDTH=1560',
                         '-fobjc-arc','-fblocks','-I'+str(header),'-I'+str(touchnx/'core/resources')]
+        if blank_proof:renderer_flags.append("-DG3_AIR_WIDE_BLANK_PROOF=1")
         if next_boundary:renderer_flags.append("-DG3_AIR_WIDE_NEXT_BOUNDARY=1")
         sources=[p for p in renderer_sources() if p.name!='Controller.m']+[REPO/'tests/air_wide_offscreen.m']
         comp+=renderer_objects('macosx',out/'renderer',renderer_flags,sources)
@@ -110,7 +112,7 @@ def link(profile,runtime,toolchain,touchnx,donor_source,out,graphics=None,virtua
     if any(sha(p)!=audited[p.name] for p in paths):raise ValueError("donor changed during link")
     result={"profile":width,"binary_sha256":sha(exe),"boot":boot,"patch":patch,
             "runtime_inputs":audited,"aot":compiled,
-            "game_run":False,"renderer_linked":bool(graphics),"virtual_pad":virtual_pad,"next_boundary":next_boundary}
+            "game_run":False,"renderer_linked":bool(graphics),"virtual_pad":virtual_pad,"next_boundary":next_boundary,"blank_proof":blank_proof}
     (out/'link.json').write_text(json.dumps(result,indent=2)+'\n')
 
 if __name__=='__main__':
@@ -120,5 +122,6 @@ if __name__=='__main__':
     a.add_argument("--graphics",type=Path)
     a.add_argument("--virtual-pad",action="store_true")
     a.add_argument("--next-boundary",action="store_true")
+    a.add_argument("--blank-proof",action="store_true")
     v=a.parse_args()
-    link(v.profile,v.runtime,v.toolchain,v.touchnx,v.donor_source.resolve(),v.out,v.graphics,v.virtual_pad,v.next_boundary)
+    link(v.profile,v.runtime,v.toolchain,v.touchnx,v.donor_source.resolve(),v.out,v.graphics,v.virtual_pad,v.next_boundary,v.blank_proof)

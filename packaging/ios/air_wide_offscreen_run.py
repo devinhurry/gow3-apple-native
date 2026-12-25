@@ -33,6 +33,7 @@ def main():
     seal=json.loads((v.link/'link.json').read_text())
     if seal['profile']!=1560 or not seal['renderer_linked'] or sha(exe)!=seal['binary_sha256']:
         raise ValueError("not the sealed 1560 host")
+    if seal.get('blank_proof'):raise ValueError('standalone clear host requires separate authorization path')
     boundary=bool(seal.get('next_boundary'))
     if boundary!=v.authorize_next_metadata_boundary:
         raise ValueError("bounded next metadata authorization and host variant must match")

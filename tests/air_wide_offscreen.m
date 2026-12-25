@@ -13,6 +13,9 @@ int main(int argc,char **argv) {
     @autoreleasepool {
         if (argc!=6 || strcmp(getenv("G3_AIR_WIDE_REGISTRATION") ?: "","exclusive-registration-only") ||
             strcmp(getenv("G3_AIR_WIDE_FIRST_RECT") ?: "","1")) return 2;
+#if G3_AIR_WIDE_BLANK_PROOF
+        if (strcmp(getenv("G3_AIR_WIDE_BLANK_PROOF") ?: "","explicit-standalone-no-flip")) return 2;
+#endif
         NSString *errorText=nil;
         NSDictionary *pins=[NSDictionary dictionaryWithContentsOfFile:@(argv[3])];
         NSURL *shared=[NSURL fileURLWithPath:@(argv[3])].URLByDeletingLastPathComponent;
@@ -25,6 +28,13 @@ int main(int argc,char **argv) {
             NSLog(@"Air cold graphics rejected: %@ %@",errorText,error);
             return 4;
         }
+#if G3_AIR_WIDE_BLANK_PROOF
+        // A separately linked and explicitly authorized isolated GPU clear.
+        // This executable never boots a guest or dispatches a VideoOut flip.
+        int blank=[screen airWideBlankProof:&error] ? 0:6;
+        fflush(NULL);
+        _Exit(blank);
+#endif
         G3BootReport r={0};
         const int ok=gow3_ios_boot(argv[4],argv[1],argv[5],screen.airWideOffscreenDisplay,&r);
         fprintf(stderr,"air-wide-final draws=%llu flips=%llu targets=%d result=%s\n",

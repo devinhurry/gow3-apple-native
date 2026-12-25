@@ -176,3 +176,17 @@ encoder path onto separate offscreen output, drain and verify it, and only
 then connect it to the stock paced completion path. It would need separate
 authorization and verification. No speculative write or flip acknowledgment
 was added after this review.
+
+**Stock blank encoder extraction (offline).** The no-source branch now
+invokes the identical pass recorder shared with an independently linked
+`--blank-proof` host. Attachment, default clear color, Load/Store, encoder
+ordering and failure cleanup are unchanged in production; normal resource
+retention, submission, pacing and publication remain at the original sites.
+Three source parity checks verified those properties. The standalone branch
+requires an explicit runtime opt-in before Metal setup, selects a distinct
+1560×720 shared BGRA8 output, and compares a verified nonzero pre-clear
+sentinel against every pixel after the stock synchronous Metal feedback.
+It bypasses guest boot entirely, cannot acknowledge a flip or label, and
+never publishes to a display callback or guest VideoOut counter. The
+ordinary rectangle runner rejects this variant. It was linked offline only;
+no actual clear result or blank flip completion has been observed.

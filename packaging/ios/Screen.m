@@ -819,6 +819,20 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     return [_replay submit:YES reason:reason error:error];
 }
 
+/* Shared stock no-source encoder. This records the pass only; submission,
+ * completion, pacing and publication are still owned by the caller. */
+static BOOL encodeVideoOutBlank(id<MTL4CommandBuffer> commands,id<MTLTexture> output) {
+    MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
+    pass.colorAttachments[0].texture = output;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTL4RenderCommandEncoder> clear = [commands renderCommandEncoderWithDescriptor:pass];
+    if (!clear) return NO;
+    orderedRender(clear);
+    [clear endEncoding];
+    return YES;
+}
+
 - (G3FlipResult)scanout:(int)index deadline:(uint64_t)deadline error:(NSError **)error {
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     G3ScreenPacing *pacing=atomic_load_explicit(&_pacing,memory_order_acquire);
@@ -927,14 +941,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         } else [copy copyFromTexture:source toTexture:output];
         [copy endEncoding];
     } else {
-        MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
-        pass.colorAttachments[0].texture = output;
-        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTL4RenderCommandEncoder> clear = [commands renderCommandEncoderWithDescriptor:pass];
-        if (!clear) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
-        orderedRender(clear);
-        [clear endEncoding];
+        if (!encodeVideoOutBlank(commands,output)) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
     }
     [commands endCommandBuffer];
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
@@ -2223,6 +2230,47 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         return zero==count && !unchanged;
     }
 }
+#if G3_AIR_WIDE_BLANK_PROOF
+- (BOOL)airWideBlankProof:(NSError **)error {
+    // A separate texture, not a registered guest target, UI surface or ring slot.
+    MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                   width:1560 height:720 mipmapped:NO];
+    desc.storageMode=MTLStorageModeShared;
+    desc.usage=MTLTextureUsageRenderTarget;
+    id<MTLTexture> output=[_device newTextureWithDescriptor:desc];
+    id<MTL4CommandAllocator> allocator=[_device newCommandAllocator];
+    id<MTL4CommandBuffer> commands=[_device newCommandBuffer];
+    id<MTLResidencySet> resident=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+    if (!output || !allocator || !commands || !resident || output.storageMode!=MTLStorageModeShared ||
+        output.sampleCount!=1 || output.width!=1560 || output.height!=720 || output.parentTexture ||
+        _displayRing || output==_video) return NO;
+    const size_t count=1560*720;
+    NSMutableData *before=[NSMutableData dataWithLength:count*4];
+    NSMutableData *readback=[NSMutableData dataWithLength:count*4];
+    if (!before || !readback) return NO;
+    uint32_t *pattern=before.mutableBytes,*pixel=readback.mutableBytes;
+    for (size_t i=0;i<count;i++) pattern[i]=airWideSentinelWord(i);
+    MTLRegion region=MTLRegionMake2D(0,0,1560,720);
+    [output replaceRegion:region mipmapLevel:0 withBytes:pattern bytesPerRow:6240];
+    if (![self readTexture:output region:region bytes:pixel row:6240] || memcmp(pattern,pixel,count*4)) return NO;
+    MTLClearColor color=[MTL4RenderPassDescriptor new].colorAttachments[0].clearColor;
+    if (color.red || color.green || color.blue || (color.alpha!=0 && color.alpha!=1)) return NO;
+    const uint32_t expected=color.alpha==1 ? 0xff000000u:0;
+    [resident addAllocation:output];
+    [resident commit];
+    [commands beginCommandBufferWithAllocator:allocator];
+    [commands useResidencySet:resident];
+    BOOL encoded=encodeVideoOutBlank(commands,output);
+    [commands endCommandBuffer];
+    if (!encoded || ![self submit:commands retaining:@[allocator,commands,resident,output] error:error] ||
+        ![self readTexture:output region:region bytes:pixel row:6240]) return NO;
+    size_t equal=0,unchanged=0;
+    for (size_t i=0;i<count;i++) {equal+=pixel[i]==expected;unchanged+=pixel[i]==pattern[i];}
+    fprintf(stderr,"AIR_WIDE_BLANK pixels=%zu equal=%zu unchanged=%zu alpha=%u gpu_complete=1 ack=0\n",
+        count,equal,unchanged,(unsigned)(expected>>24));
+    return equal==count && !unchanged;
+}
+#endif
 - (G3Display)airWideOffscreenDisplay {
     return (G3Display){.context=(__bridge void *)self,.width=1560,.height=720,
         .resize=resizeOutput,.targets=registerTargets,.drawGuest=airWideDrawOnly};

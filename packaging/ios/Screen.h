@@ -11,6 +11,9 @@
 @property(nonatomic, readonly) G3Display display;
 #if G3_AIR_WIDE_FIRST_RECT
 - (G3Display)airWideOffscreenDisplay;
+#if G3_AIR_WIDE_BLANK_PROOF
+- (BOOL)airWideBlankProof:(NSError **)error;
+#endif
 #endif
 @property(nonatomic, copy) void (^presented)(BOOL);
 @property(atomic, copy) void (^frameAvailable)(BOOL textured);
