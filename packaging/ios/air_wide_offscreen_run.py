@@ -82,11 +82,15 @@ def main():
     observed=next((s for s in lines if re.fullmatch(r'AIR_WIDE_SENTINEL [a-z0-9_= ]+',s)),None)
     unchanged=before==ids()
     typed=[s for s in lines if s.startswith("AIR_WIDE_NEXT ") and s.endswith(" admitted=0")]
+    stop_events=[s for s in lines if s.startswith(("GNM worker stopped: ","iOS guest worker stopped: "))]
+    stock_first=unchanged and lines.count(expected)==1 and bool(end and
+        end.startswith("air-wide-final draws=1 flips=0 targets=3 "))
     tail="Air wide next typed boundary captured; no second dispatch" if boundary else "Air wide one rectangle complete"
     ok=status==0 and unchanged and lines.count(expected)==1 and end==(
         "air-wide-final draws=1 flips=0 targets=3 result="+tail) and len(typed)==int(boundary)
     result=dict(status=status,seconds=round(time.monotonic()-start,3),input_unchanged=unchanged,
-                width=1560,height=720,pitch=1664,draw_readback_accepted=ok,gameplay_validated=False,
+                width=1560,height=720,pitch=1664,draw_readback_accepted=stock_first,
+                requested_boundary_accepted=ok,stop_events=stop_events,gameplay_validated=False,
                 executable=seal['binary_sha256'],graphics=gfxsha,stock_guest_library=GUEST,
                 sentinel=observed,terminal=end,unsupported=unsupported,api=api,
                 virtual_pad=bool(seal.get("virtual_pad")),metadata_boundary=typed)

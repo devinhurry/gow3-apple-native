@@ -72,3 +72,19 @@ Only then run the local packer on the resulting manifest against the original
 compact base; all original member bytes must survive unchanged. No known Air
 checkpoint or qualifying route receipt was recovered and no new game image
 was produced.
+
+**Next-boundary run:** Air host
+`e572500582aef72a2f5442c0ad093f1282f878fb202f940d6584824ab8fe897c`
+ran exactly once for 1.570 s; inputs unchanged. The first stock rectangle
+again returned all 1,123,200 expected pixels after Metal drain (1 draw,
+0 flips, 3 targets). No later draw/compute metadata was reached. The raw log
+records `GNM worker stopped: GNM EVENT_WRITE_EOP` and
+`Air wide flip rejected; no presentation`; the harness exited 5 as the
+requested second metadata was absent. No AJM stop was observed. That host
+intentionally has neither a release callback nor a flip callback. At opcode
+0x47 the stock dispatcher can reject length/encoding or a failed release:
+the current log does not distinguish those subcases or prove a specific
+EOP target. A later distinct plan must first observe the exact EOP fields and
+flip ordering, or use proven stock ordered end-of-pipe/consumer semantics in
+a sterile offscreen sink. No synthesized label write, flip acknowledgment,
+or additional rendering is justified by the present trace.
