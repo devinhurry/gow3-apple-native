@@ -24,6 +24,7 @@
 #error The headless Gaia test backend requires the exact Mac test cohort
 #endif
 #include <stdatomic.h>
+#include <stdbool.h>
 extern bool g3AirCheckpointPinnedNow(void);
 extern void g3_dialog_finish(int choice,const char *text);
 static atomic_flag airGaiaTestChosen=ATOMIC_FLAG_INIT;
