@@ -41,6 +41,7 @@ struct G3Audio {
     AudioStreamBasicDescription pcm;
     UInt32 bufferBytes;
     int diagPort;
+    bool silentSink;
     uint64_t generation, outputEpoch, retryAt, nextHealth, lastProgress, nextStats, retryWakeSeen, nextRecoveryCheck;
     uint32_t lastReturn, failures, rejectedFull, emptyBeforeWrite, accepted;
     bool startFailed, watchdogFailed, invalidated, stats, retryLogged;
@@ -283,6 +284,12 @@ G3Audio *g3_audio_open(int channels, int floating, int frames) {
     audio->pcm=pcm;
     audio->bufferBytes=frames*pcm.mBytesPerFrame;
     audio->stats=g3_mobile_env_flag("GOW3_AUDIO_STATS");
+#if defined(G3_AUDIO_HARD_SILENT) && G3_AUDIO_HARD_SILENT
+    audio->silentSink=true;
+#else
+    audio->silentSink=g3_mobile_env_flag("GOW3_AUDIO_SILENT");
+#endif
+    if(audio->silentSink) g3_mobile_log("audio-sink-silent mode=zero-pcm");
     // Initial setup/recovery is lazy; don't open a new queue while inactive.
     return audio;
 #else
@@ -373,6 +380,10 @@ static int write_kind(G3Audio *audio,const void *samples,int bytes,bool filler) 
 #endif
 #if TARGET_OS_IOS
         if(device->stats) atomic_store_explicit(&slot->filler,filler,memory_order_relaxed);
+#endif
+#if TARGET_OS_IOS
+        if(audio->silentSink) memset(slot->buffer->mAudioData,0,bytes);
+        else
 #endif
         memcpy(slot->buffer->mAudioData,samples,bytes);
         slot->buffer->mAudioDataByteSize=bytes;

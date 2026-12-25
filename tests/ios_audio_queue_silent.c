@@ -24,7 +24,8 @@ static struct Queue *zombie;
 static G3MobileState scene={.active=true,.generation=1};
 G3MobileState g3_mobile_state(void) {return scene;}
 void g3_mobile_log(const char *fmt,...) {(void)fmt;}
-bool g3_mobile_env_flag(const char *name) {(void)name;return true;}
+static bool enableSilent;
+bool g3_mobile_env_flag(const char *name) {return !strcmp(name,"GOW3_AUDIO_STATS") || (enableSilent && !strcmp(name,"GOW3_AUDIO_SILENT"));}
 OSStatus AudioQueueNewOutput(const AudioStreamBasicDescription *format,OutputCallback cb,void *ctx,void *loop,void *mode,UInt32 flags,AudioQueueRef *out) {
     (void)loop;(void)mode;(void)flags;
     assert(format->mSampleRate==48000);
@@ -73,9 +74,20 @@ OSStatus AudioQueueGetProperty(AudioQueueRef q,UInt32 id,void *val,UInt32 *size)
 int main(void) {
     const unsigned char silent[1024]={0};
     G3Audio *a=g3_audio_open(2,0,256);
+#if defined(G3_AUDIO_HARD_SILENT) && G3_AUDIO_HARD_SILENT
+    assert(a->silentSink);
+#else
+    assert(!a->silentSink);
+#endif
+    enableSilent=true;
+    G3Audio *probe=g3_audio_open(2,0,256);
+    assert(probe && probe->silentSink);
+    g3_audio_close(probe);
     assert(a && !g3_audio_write(a,silent,sizeof silent) && !creates);
     g3_audio_set_output_ready(true);
-    for(unsigned i=0;i<SLOTS;i++) assert(g3_audio_write(a,silent,sizeof silent));
+    unsigned char nonzero[sizeof silent]; memset(nonzero,0x7f,sizeof nonzero);
+    for(unsigned i=0;i<SLOTS;i++)
+        assert(g3_audio_write(a,a->silentSink ? nonzero : silent,sizeof silent));
     assert(g3_audio_queued(a)==SLOTS*sizeof silent && starts==1 && creates==1);
     assert(!g3_audio_write(a,silent,sizeof silent) && a->rejectedFull==1);
     g3_audio_set_output_ready(false);
