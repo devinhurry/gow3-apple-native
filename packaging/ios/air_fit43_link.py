@@ -39,7 +39,7 @@ def link(donor, source, deps, graphics, out, checkpoint_reader=False):
         if name=="ios_play.m":
             block="#if G3_AIR_CAPTURE_FIT43\nstatic BOOL airCaptureFit43"+own.split("#if G3_AIR_CAPTURE_FIT43\nstatic BOOL airCaptureFit43",1)[1].split("void g3_host_frame(",1)[0]
             token="void g3_host_frame("
-            old=old.replace(token,block+token,1)
+            old=old.replace(token,'#include "AirFit43Pixels.h"\n'+block+token,1)
             suffix=old.index(token)
             old=old[:suffix]+old[suffix:].replace("    ++frames;","    ++frames;\n    if (airCaptureFit43(image,rendered)) return;",1)
             start='#if G3_AIR_CAPTURE_FIT43\n        const char *preflight='

@@ -2853,6 +2853,7 @@ static NSData *airFit43Reject(const char *stage) {
     G3Fit43Pixels proof=g3Fit43Pixels(full.bytes,inner.bytes,&visible);
     if(proof!=G3Fit43OK) {
         fprintf(stderr,"AIR_FIT43_REJECT stage=pixels proof=%u visible=%zu\n",(unsigned)proof,visible);
+        if (proof==G3Fit43Dim && error) *error=[NSError errorWithDomain:@G3_FIT43_PIXEL_ERROR code:proof userInfo:nil];
         return nil;
     }
     fprintf(stderr,"AIR_FIT43 source=1280x720 output=1024x768 content=1024x576 bars=96+96 visible=%zu gpu=1\n",visible);

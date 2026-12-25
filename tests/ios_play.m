@@ -263,6 +263,9 @@ static void rasterProofOutput(id<MTLTexture> source,unsigned frame) {
 #endif
 
 #if G3_AIR_CAPTURE_FIT43
+#include "AirFit43Pixels.h"
+#endif
+#if G3_AIR_CAPTURE_FIT43
 static BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
     static BOOL attempted;
     const char *opt=getenv("G3_AIR_CAPTURE_FIT43");
@@ -273,12 +276,15 @@ static BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
     const BOOL gaia=NO;
 #endif
     unsigned anchor=0;
+    static G3Fit43Search gaiaSearch;
     if(gaia) {
 #if G3_AIR_CHECKPOINT_READ
         static unsigned loadFrame;
         if(!g3AirCheckpointPayloadRead())return NO;
         if(!loadFrame)loadFrame=frames;
-        if(attempted || !rendered || frames-loadFrame<60 || !atomic_exchange(&airGaiaShot,false))return NO;
+        if(attempted || !rendered || frames-loadFrame<60)return NO;
+        BOOL triggered=gaiaSearch.count?NO:atomic_exchange(&airGaiaShot,false);
+        if (!g3Fit43Sample(&gaiaSearch,frames,rendered,triggered))return NO;
         anchor=loadFrame;
 #endif
     } else {
@@ -291,9 +297,16 @@ static BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
     fclose(f);
     if (!exact || anchor<(engine?1500:1900) || frames<anchor || frames-anchor<(engine?8:60) || frames-anchor>240) return NO;
     }
-    attempted=YES;
     NSError *error=nil;
     NSData *pixels=[readbackScreen airCaptureStockFit43:image error:&error];
+    // One F8 authorizes a bounded search through fresh game frames, not
+    // repeated output files. Only a verified-fit but dim image can retry.
+    if (gaia && !pixels && [error.domain isEqualToString:@G3_FIT43_PIXEL_ERROR] &&
+        g3Fit43Defer(&gaiaSearch,(G3Fit43Pixels)error.code)) {
+        fprintf(stderr,"AIR_GAIA_DIM_DEFER frame=%u sample=%u\n",frames,gaiaSearch.count);
+        return NO;
+    }
+    attempted=YES;
     if (!pixels || pixels.length!=1024*768*4 || access("gow3-first-battle-fit-4x3.png",F_OK)==0) {
         gow3_ios_post_stop("Air stock 4:3 capture rejected");
         return YES;

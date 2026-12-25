@@ -471,3 +471,15 @@ Original raw `774f3fae…` is unchanged. Signed copy has not been opened;
 live app targeting and input permissions still require verification in
 a separately approved session. Neither game assets nor save copies
 are included in the app wrapper or Git.
+
+### Air 4:3 Gaia signed-window capture
+
+Exact bundle-scoped operation reached stock Load and selected the single
+isolated Gaia autosave. The ordinary reader completed 278,528 bytes; a
+gameplay view appeared. The original single F8 reached flip 4836 (status
+5, no PNG). Exact interior compositing and opaque black bars passed, but
+only 35,077 of 589,824 interior pixels had nonzero RGB, below the unchanged
+73,728 minimum. The revised isolated path allows one F8 to test at most
+eight real rendered samples at least 30 outputs apart, deferring only an
+otherwise verified dim frame. Other failures stop; success writes at most
+one PNG. The original wall cap still applies. No 21:9 scene was captured.
