@@ -13,7 +13,8 @@ TITLE="God of War III — Isolated Gaia Test"
 HOST="774f3faefdd984d61a7d2b0903eea4932062e19fcc4b038c1034048ea28d1050"
 
 DIM_HOST="bf04143234945c876af391c20cb99cdfb847f60e4ed3c4650578e6211f77180b"
-SEALED_HOSTS=frozenset((HOST,DIM_HOST))
+TIMING_HOST="df85fcd3edb468824f9cfcb77b524471c0c2b901897c13f28fbaa31bd619d60f"
+SEALED_HOSTS=frozenset((HOST,DIM_HOST,TIMING_HOST))
 
 def verify(bundle, executable_digest):
     info=bundle/"Contents/Info.plist"
