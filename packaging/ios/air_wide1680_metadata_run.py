@@ -13,7 +13,7 @@ from air_fit43_run import GRAPHICS,PAIR,ROM_INDEX
 from air_gaia_checkpoint import SOURCE,STAGE,stage
 from air_wide_probe_link import sha
 
-HOST="3010a6fa368b6a98dce6475401f2bdf52c16f488e6445bcdb8e6f9a0d90329f1"
+HOST="d4dee2bef5a257f73635eaa48be03d48475fdaa2963c1800478682d8db7485c0"
 BOOT="162965332c28f16030641cc10382b96329b9fcf803f56e2d05d67f6cb7764ef1"
 PATCH="8d2fd5358e9fbcec1b899f3277f1227eef20e8f3d1514619ded27fd55ca32045"
 CONTENT="60fafb7ce3c56e0d209ad77657f42ace2c2159e06521ae23aa35cfff2de4fb3d"
@@ -34,7 +34,7 @@ def run(a):
         raise ValueError("explicit short 1680 metadata authorization required")
     seal=json.loads((a.link/"link.json").read_text())
     binary=a.link/"metadata1680"
-    if (seal["host"]!=HOST or sha(binary)!=HOST or seal["profile"]!=1680 or len(seal["aot"])!=37 or
+    if (seal["host"]!=HOST or sha(binary)!=HOST or seal["profile"]!=1680 or len(seal["aot"])!=37 or not seal.get("typed_dual") or
         seal["game_run"] or seal["actual_draw"] or seal["actual_flip"] or seal["actual_ack"] or
         sha(a.native/"boot-linked.bin")!=BOOT or sha(a.native/"patches.bin")!=PATCH or
         sha(a.native/"content.bin")!=CONTENT):

@@ -16,7 +16,7 @@ REGISTER_HOST="4f58e60497ee1b52e91ad87bbd96d0f6e5ae706d0f5ca53ae2002aabcb72f534"
 def load(path):
     return json.loads((path/"link.json").read_text())
 
-def link(stock,registration,observer,out):
+def link(stock,registration,observer,out,typed_dual=False):
     stock_seal=load(stock)
     reg=load(registration)
     obs=load(observer)
@@ -86,6 +86,13 @@ def link(stock,registration,observer,out):
         with (out/"commands.txt").open("a") as f:f.write(shlex.join(argv)+"\n")
         subprocess.run(argv,check=True,env=env)
     run(cmd)
+    if typed_dual:
+        obs_lines=[shlex.split(line) for line in (observer/"commands.txt").read_text().splitlines()]
+        submit=next(c for c in obs_lines if str(observer/"Submit.c.o")==c[-1])
+        if "-DG3_AIR_WIDE_1680_METADATA=1" not in submit:raise ValueError("missing exact metadata mode")
+        submit[-1]=str(out/"Submit.c.o")
+        run(submit)
+        scoped["Submit.c.o"]=out/"Submit.c.o"
     count=0
     for i,arg in enumerate(old):
         p=Path(arg)
@@ -106,12 +113,13 @@ def link(stock,registration,observer,out):
     r=dict(host=sha(executable),stock=FIXTURE_HOST,metadata=OBS_HOST,registration=REGISTER_HOST,
            profile=1680,graphics=stock_seal["graphics"],boot=reg["boot"],patch=reg["patch"],
            aot=reg["aot"],runtime_override={k:sha(v) for k,v in scoped.items()},game_run=False,
-           actual_draw=False,actual_flip=False,actual_ack=False)
+           actual_draw=False,actual_flip=False,actual_ack=False,typed_dual=typed_dual)
     (out/"link.json").write_text(json.dumps(r,indent=2)+"\n")
     print(r["host"])
 
 if __name__=="__main__":
     a=argparse.ArgumentParser(description=__doc__)
     for k in ("stock","registration","observer","out"):a.add_argument("--"+k,type=Path,required=True)
+    a.add_argument("--typed-dual",action="store_true")
     v=a.parse_args()
-    link(v.stock,v.registration,v.observer,v.out)
+    link(v.stock,v.registration,v.observer,v.out,v.typed_dual)
