@@ -582,3 +582,47 @@ Weak-view loss, changed owner/stamp, close/drain, library/pipeline/
 allocation, GPU feedback and incomplete readbacks have distinct
 diagnostic stages now. This fixes a bench ownership defect, not an
 identified cause of missing game shadows; no v6 game run was performed.
+
+### v6 real post-drain boundary and the canonical write fold
+
+The one v6 signed d014cf78 run used the same original 720p Gaia
+inputs. Its clean native 1280×720 preview 04 at output 7041 shows both
+boots and the ground; retained PNG SHA256
+`dd0b85932c6be3a50007ea58307bfc3a1d8ed9d5a75c99696e9bc0c0167096f6`.
+That is an admission image, not the later sample frame. At render
+label 7712, producer 8 and resolve 9 again joined the same allocation,
+physical range, epoch and submit; resolve was UNorm (80→80). The two
+exact bound views were alive at order 490. The failure is specifically
+after the synchronous drain: producer=unchanged, root=unchanged,
+frame=open, yet readonly map/ownership stamp unknown. The benchmark did
+not encode a sample command or release a paired image. Actual following
+slot-3 bindings at orders 491/492 have state=2 with that very same
+producer/resolve, which independently requires the same full physical
+range, versionless state, epoch 468 and last submit 23846. No permanent
+remap, replacement or zero pixel is proved. The host ended normally
+at 8219 flips (163.597 s total; Metal ready in 1.129 s).
+
+The actual typed slot-3 material path, even for its cached resolved
+view, calls `resolveColor → validColorSource → validTextureTarget →
+validRegion → consumePostedWrites` on the registered primary surface.
+By contrast, the drained bench checked the readonly stamp immediately.
+The normal wait can complete real CP post-actions before publishing
+done, and readonly stamp intentionally rejects a nonempty posted-write
+queue. The trace did not export its head/tail, so the exact transient
+subpredicate was not retroactively asserted. The narrow bench-only
+recovery uses the existing `textureTargetStamp` canonical fold once
+only when the first stamp is unknown, stable producer/root and frame
+remain, and then requires *both* the folded stamp and a fresh readonly
+stamp to exactly match the original physical range, version, epoch and
+submit. Real overlapping writes, raced new posts, changed roots or a
+closed frame still fail. The fold logs the observable outcome. No
+new gameplay or sample result is claimed for this offline change.
+
+The replay wrapper is built only with the isolated bench macro. It
+directly records pending entries before and after, actual consumer tail
+advance, and overflow on both sides of the existing canonical fold.
+This distinguishes draining queued notifications from a zero-pending
+transient and exposes concurrent posts. It uses the original
+`textureTargetStamp` invalidation path, never writes guest texels or
+changes owner identity, and still requires the subsequent strictly
+readonly stamp. Both native callers and replay were compiled offline.

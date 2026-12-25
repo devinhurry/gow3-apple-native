@@ -915,6 +915,25 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 #if G3_SHADOW_METADATA_SCOUT
     return [self shadowCurrentStamp:stamp address:address];
 }
+#if G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+- (BOOL)shadowBenchFoldStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address
+                 postedWrites:(G3ShadowPostedWrites *)writes {
+    G3PostedWrites *q=_postedWrites;
+    // Only the GNM encoder consumes the ring. The posting thread may append
+    // while this opt-in wrapper observes it; report both ends and the actual
+    // consumer delta, never assert that no later notification can race.
+    const uint64_t tailBefore=atomic_load_explicit(&q->tail,memory_order_relaxed);
+    const uint64_t headBefore=atomic_load_explicit(&q->head,memory_order_acquire);
+    const BOOL overflowBefore=atomic_load_explicit(&q->overflow,memory_order_acquire);
+    const BOOL known=[self textureTargetStamp:stamp address:address];
+    const uint64_t tailAfter=atomic_load_explicit(&q->tail,memory_order_relaxed);
+    const uint64_t headAfter=atomic_load_explicit(&q->head,memory_order_acquire);
+    const BOOL overflowAfter=atomic_load_explicit(&q->overflow,memory_order_acquire);
+    if(writes) *writes=(G3ShadowPostedWrites){headBefore-tailBefore,headAfter-tailAfter,tailAfter-tailBefore,
+                                            overflowBefore,overflowAfter};
+    return known;
+}
+#endif
 - (BOOL)shadowObservedStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
     G3PostedWrites *q=_postedWrites;
     const uint64_t tail=atomic_load_explicit(&q->tail,memory_order_relaxed);

@@ -19,6 +19,12 @@ typedef NS_ENUM(unsigned,G3Reason) {
 };
 
 typedef struct { uint64_t lo,hi,map,content,lastWrite; } G3TextureTargetStamp;
+#if G3_SHADOW_METADATA_SCOUT && G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+typedef struct {
+    uint64_t pendingBefore,pendingAfter,consumed;
+    bool overflowBefore,overflowAfter;
+} G3ShadowPostedWrites;
+#endif
 // Optional texture workload trace. Payloads do not leave the runtime, only
 // ordered descriptor/input summaries, never a claim of identical texture bytes.
 typedef struct { uint64_t key,input; unsigned bytes,omitted,images; } G3TextureDrawProbe;
@@ -68,6 +74,10 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address;
 #if G3_SHADOW_METADATA_SCOUT
 - (BOOL)shadowObservedStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address;
+#if G3_AIR_GAIA_SHADOW_SAMPLE_BENCH
+- (BOOL)shadowBenchFoldStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address
+                 postedWrites:(G3ShadowPostedWrites *)writes;
+#endif
 #endif
 - (void)advanceFrame;
 - (G3Range)zeroVertexRange:(NSUInteger)bytes;

@@ -8,6 +8,7 @@ static inline bool g3_shadow_bench_receiver_arm(G3ShadowBenchArm a) {
 
 #include <stdint.h>
 #include <math.h>
+#include "ShadowScoutLineage.h"
 typedef enum { G3GaiaTransferUnknown, G3GaiaTransferUNorm, G3GaiaTransferSRGB } G3GaiaTransfer;
 typedef struct {
     G3GaiaTransfer writer, direct, resolveInput, resolveOutput, resolved;
@@ -37,6 +38,12 @@ static inline bool g3_gaia_exact_store(G3GaiaExactStore s) {
            (s.attachmentTransfer==G3GaiaTransferUNorm || s.attachmentTransfer==G3GaiaTransferSRGB);
 }
 
+
+static inline bool g3_gaia_after_drain_recheck(G3ShadowStamp source,bool foldedKnown,G3ShadowStamp folded,
+                                              bool verifiedKnown,G3ShadowStamp verified) {
+    return foldedKnown && verifiedKnown && g3_shadow_stamp_equal(source,folded) &&
+           g3_shadow_stamp_equal(source,verified);
+}
 
 static inline bool g3_gaia_reader_frame_open(unsigned frame,unsigned closed) {
     return frame>0 && frame>closed;

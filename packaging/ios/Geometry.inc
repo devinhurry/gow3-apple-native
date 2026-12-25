@@ -1524,13 +1524,35 @@ retryPipeline:
                                 g3GaiaBenchReject("drain-consumer",error ? *error : nil);
                                 return g3DrawError(draw,__LINE__);
                             } else {
-                                const BOOL afterEffect=g3ScoutProducerEffect==producer;
-                                const BOOL afterRoot=g3TextureRoot(G3_SURFACE_GET(g3ScoutNomination))==g3ScoutRoot &&
+                                BOOL afterEffect=g3ScoutProducerEffect==producer;
+                                BOOL afterRoot=g3TextureRoot(G3_SURFACE_GET(g3ScoutNomination))==g3ScoutRoot &&
                                     g3TextureRoot(pinnedMS)==g3ScoutRoot && g3TextureRoot(pinnedResolve)==g3ScoutResolved;
                                 G3TextureTargetStamp after={0};
-                                const BOOL afterKnown=[_replay shadowObservedStamp:&after address:g3ScoutNomination];
-                                const BOOL afterStamp=afterKnown && g3_shadow_stamp_equal(source,g3ScoutStamp(after));
-                                const BOOL frameOpen=g3GaiaBenchFrameOpen(frame);
+                                BOOL afterKnown=[_replay shadowObservedStamp:&after address:g3ScoutNomination];
+                                BOOL afterStamp=afterKnown && g3_shadow_stamp_equal(source,g3ScoutStamp(after));
+                                BOOL frameOpen=g3GaiaBenchFrameOpen(frame);
+                                if(!afterKnown && afterEffect && afterRoot && frameOpen) {
+                                    // Waiting for GPU completion can publish normal CP writes.
+                                    // The next real material bind folds this same queue before
+                                    // checking validity. Do that once, then demand two exact stamps.
+                                    G3TextureTargetStamp folded={0};
+                                    G3ShadowPostedWrites writes={0};
+                                    const BOOL foldedKnown=[_replay shadowBenchFoldStamp:&folded address:g3ScoutNomination
+                                                                           postedWrites:&writes];
+                                    afterKnown=[_replay shadowObservedStamp:&after address:g3ScoutNomination];
+                                    afterStamp=g3_gaia_after_drain_recheck(source,foldedKnown,g3ScoutStamp(folded),
+                                                                         afterKnown,g3ScoutStamp(after));
+                                    afterEffect=g3ScoutProducerEffect==producer;
+                                    afterRoot=g3TextureRoot(G3_SURFACE_GET(g3ScoutNomination))==g3ScoutRoot &&
+                                        g3TextureRoot(pinnedMS)==g3ScoutRoot && g3TextureRoot(pinnedResolve)==g3ScoutResolved;
+                                    frameOpen=g3GaiaBenchFrameOpen(frame);
+                                    fprintf(stderr,"gaia-shadow-point stage=post-drain-write-fold pending_before=%llu consumed=%llu pending_after=%llu "
+                                            "overflow_before=%u overflow_after=%u folded_known=%u readonly_known=%u "
+                                            "stamp_same=%u root_same=%u producer_same=%u frame_open=%u\n",
+                                            (unsigned long long)writes.pendingBefore,(unsigned long long)writes.consumed,
+                                            (unsigned long long)writes.pendingAfter,writes.overflowBefore,writes.overflowAfter,
+                                            foldedKnown,afterKnown,afterStamp,afterRoot,afterEffect,frameOpen);
+                                }
                                 if(!afterEffect || !afterRoot || !afterStamp || !frameOpen) fprintf(stderr,
                                     "gaia-shadow-point status=unknown stage=after-drain producer_same=%u root_same=%u map_known=%u stamp_same=%u frame_open=%u\n",
                                     afterEffect,afterRoot,afterKnown,afterStamp,frameOpen);

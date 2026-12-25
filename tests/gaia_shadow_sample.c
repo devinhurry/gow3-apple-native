@@ -48,6 +48,15 @@ int main(void) {
     atResolve.hi=0x3000; assert(!g3_shadow_stamp_equal(writer,atResolve));
     atResolve=writer; ++atResolve.write; assert(!g3_shadow_stamp_equal(writer,atResolve));
     atResolve=writer; atResolve.mapping=470; assert(!g3_shadow_stamp_equal(writer,atResolve));
+    assert(g3_gaia_after_drain_recheck(writer,true,writer,true,writer));
+    assert(!g3_gaia_after_drain_recheck(writer,false,writer,true,writer));
+    assert(!g3_gaia_after_drain_recheck(writer,true,writer,false,writer));
+    atResolve=writer; ++atResolve.lo;
+    assert(!g3_gaia_after_drain_recheck(writer,true,atResolve,true,writer));
+    atResolve=writer; atResolve.version=1;
+    assert(!g3_gaia_after_drain_recheck(writer,true,writer,true,atResolve));
+    atResolve=writer; ++atResolve.write;
+    assert(!g3_gaia_after_drain_recheck(writer,true,writer,true,atResolve));
     assert(g3_gaia_reader_frame_open(6856,6855));
     assert(!g3_gaia_reader_frame_open(6856,6856));
     assert(!g3_gaia_reader_frame_open(6856,6857));
