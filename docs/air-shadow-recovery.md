@@ -459,3 +459,23 @@ Don't switch modes or manufacture a token to get a positive fixture.
 The next bench proof needs physical range/generation plus the actual
 currently registered root, encoder store action, ordered draw/resolve/
 binding ordinals and rejection on a foreign root, write or remap.
+
+The exact-color root/Store bench a9630db was actually run under signed
+host b4241891. It reached Metal after 157.155 seconds (a one-second
+earlier process-only sample was entirely in dyld), then took the same
+ordinary LOAD with all 278528 bytes. Actual metadata at output 7975
+contains exact receiver order 1, owned encoder pass 1, Load/Store,
+mapped generation 468. Critically, adjacent private preview 06 at 7977
+is still the black Omega loading screen. Preview 07 at 8510 is actual
+live Gaia combat with visible ground, not the receiver's output. The
+one-shot scout had already locked at 7975; there was no exact-color
+producer event, paired consumers or sampled value. Ended normally at
+9166 flips (361.461 seconds total); no game shadow result.
+
+The render encoder selects a typed `targetView` from the registered
+`base` when the requested UNorm/sRGB format differs. The bench must
+validate the *actual attachment view* and match its physical root to
+the registered base. A root format test is not a substitute. These
+v3 logs do not establish the failing producer predicate by themselves.
+Any later player-foot comparison needs a true in-world output gate,
+not the first exact receiver while the loading surface is on screen.
