@@ -139,3 +139,17 @@ event at submit time. The following work would require a separately
 authorized isolated stock blank output plus ordered completion, with no
 physical screen callbacks. This batch adds only eligibility receipts and
 cannot change the previously verified first rectangle or admit a second.
+
+**EOP destination proof run:** host
+`236befdfe6dc654ad897e71d4eb5136143f97df6399e9f8b7e0caa23e8ccabee`
+ran once in 1.317 s; first native rectangle again passed every one of the
+1,123,200 expected pixels, with one draw, three targets, zero flips and
+unchanged inputs. Observation 1 was the EOP after drain, active port, writer
+generation 18 matched: label proof 5 (the exact four-byte destination was
+mapped and writable, with no physical overlap with any of the three
+registered scanout slots; allocation purpose remains unproven). Observation
+2 was the same-generation slot -1/mode 1 flip, which matched the stock blank
+request ABI. Neither was acknowledged; no second draw/compute was reached.
+This removes an invalid VMA or scanout alias as the reason to reject this
+observed EOP, but does not establish allocation ownership or a blank output
+completion. Raw receipt stays external in `offscreen1560-eop-provenance-first`.
