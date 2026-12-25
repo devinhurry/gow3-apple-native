@@ -122,6 +122,9 @@ static void requestDraw(MTKView *view) {
     uintptr_t colorAddress, secondAddress, depthAddress;
     BOOL skipSplit;
     BOOL cleared, discardDepth, stencilOnly;
+#if G3_SHADOW_METADATA_SCOUT
+    unsigned scoutPass,scoutLoad,scoutStore;
+#endif
     G3Range auxiliary[2], clipTransform;
 }
 @property(nonatomic,strong) id<MTLBuffer> visibility;

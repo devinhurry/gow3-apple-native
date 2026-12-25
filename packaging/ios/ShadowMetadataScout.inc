@@ -17,7 +17,14 @@ static unsigned g3ScoutNominationFrame,g3ScoutDynamicBindings,g3ScoutDynamicSlot
 static uintptr_t g3ScoutNomination;
 static G3ShadowLineage g3ScoutLineage;
 static BOOL g3ScoutDynamicPrinted,g3ScoutOwnedStore;
-static unsigned g3ScoutWriterEvents;
+static unsigned g3ScoutWriterEvents,g3ScoutPasses,g3ScoutRosterCount;
+static BOOL g3ScoutRosterNext(void) {
+    if(g3ScoutRosterCount==96) {
+        ++g3ScoutRosterCount;
+        fprintf(stderr,"feet-roster truncated=1 roster_complete=0\n");
+    }
+    return g3ScoutRosterCount<96 ? ++g3ScoutRosterCount!=0 : NO;
+}
 static void g3ScoutWriter(const char *kind) {
     g3ScoutLineage.foreign=true;
     if(g3ScoutWriterEvents<24) {

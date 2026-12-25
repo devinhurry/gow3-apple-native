@@ -532,6 +532,11 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 
 #if G3_SHADOW_METADATA_SCOUT
     if(g3ScoutNomination && (batch->colorAddress==g3ScoutNomination || batch->secondAddress==g3ScoutNomination)) {
+        if(g3ScoutRosterNext()) fprintf(stderr,
+            "feet-roster kind=pass-end frame=%u order=%u pass=%u load=%u store=%u primary_owner=%d roster_complete=0\n",
+            g3ShadowScoutOutput(),g3ScoutOrder,batch->scoutPass,batch->scoutLoad,batch->scoutStore,
+            batch->colorAddress==g3ScoutNomination && g3TextureRoot(batch.base)==g3ScoutRoot);
+
         if(batch!=g3ScoutNominatedPass || g3TextureRoot(batch.base)!=g3ScoutRoot) g3ScoutWriter("foreign-indexed-pass");
         else {
             G3TextureTargetStamp stamp={0};
@@ -1267,6 +1272,13 @@ retryPipeline:
         [encoder setArgumentTable:v atStages:MTLRenderStageVertex];
         [encoder setArgumentTable:f atStages:MTLRenderStageFragment];
         batch.commands=commands;
+#if G3_SHADOW_METADATA_SCOUT
+        if(g3ScoutActive()) {
+            batch->scoutPass=++g3ScoutPasses;
+            batch->scoutLoad=(unsigned)pass.colorAttachments[0].loadAction;
+            batch->scoutStore=(unsigned)pass.colorAttachments[0].storeAction;
+        }
+#endif
         batch.encoder=encoder;
         _pass=batch;
     }
@@ -1357,6 +1369,14 @@ retryPipeline:
             (g3_shadow_receiver_reject(observed) & ~G3ShadowWrongDestination) ||
             batch!=g3ScoutNominatedPass || g3TextureRoot(target)!=g3ScoutRoot))
             g3ScoutLineage.foreign=true;
+        if(g3ScoutNomination && g3ScoutNominationFrame==frame &&
+           (draw->address==g3ScoutNomination || batch->secondAddress==g3ScoutNomination ||
+            (target && g3ScoutRoot && g3TextureRoot(target)==g3ScoutRoot)) && g3ScoutRosterNext())
+            fprintf(stderr,"feet-roster kind=draw frame=%u order=%u pass=%u load=%u store=%u "
+                "primary_owner=%d receiver_reject_without_address=%x control=%x blend=%x mask=%x secondary=%d roster_complete=0\n",
+                frame,order,batch->scoutPass,batch->scoutLoad,batch->scoutStore,
+                draw->address==g3ScoutNomination && g3TextureRoot(target)==g3ScoutRoot,
+                g3_shadow_receiver_reject(observed)&~G3ShadowWrongDestination,control,c[0x1e0],mask,second!=nil);
         if(!g3ScoutDynamicPrinted && g3ScoutDynamicBindings && g3ScoutNominationFrame==frame &&
            draw->address!=g3ScoutNomination) {
             g3ScoutDynamicPrinted=YES;
