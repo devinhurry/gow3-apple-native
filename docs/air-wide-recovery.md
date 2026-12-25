@@ -104,3 +104,20 @@ only, not first-packet GPU correctness or later scene/render paths.
   glyph, its vertex coverage, or a known menu focus. Stock controls were
   deliberately not sent past the witnessed title. These diagnostics are
   neither actual Gaia gameplay nor a shareable screenshot.
+* **Reserved final/source run:** signed `b26f28a9…`, 62.931 s (ready
+  3.562 s), exact final source is root 1 / span 1 / map 318 / writer fence
+  8314, 9 final and 72 upstream rows, 10 matching segments. The left jump
+  appears again during geometry batch 10, which begins with shader pair
+  `ca760bed187ed1d6/ca760bed20411aae`. Across x197/200/1479/1482,
+  y360 is (21,20,17,13) → (21,8,6,13), y560 is
+  (38,38,13,6) → (38,10,4,6); the strip source and output agree at all 30
+  observations. In the same texture, the earlier dual flattens the left
+  jump; the 840×360 upsample leaves all eight tested positions unchanged.
+  The geometry batch starts with three draws of 2154/2313/105 indices,
+  then mixes other programs; later 6/12/18-index candidates immediately
+  precede the first 6-index R8-texture group at sequence 234. All use a
+  full native viewport and screen scissor. The three candidate R8 groups
+  are actually drawn on this same texture/spatial generation (81/30/21),
+  but no verified individual glyph ROI/quad or intended viewport mapping
+  has been compared. Do not patch the batch's first program, assume the
+  overlay ought to be full-width, or send menu input on this basis.
