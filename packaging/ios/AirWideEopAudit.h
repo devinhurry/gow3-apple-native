@@ -39,7 +39,23 @@ static inline void g3AirObserveOwner(G3AirLabelOwner *owner,bool used,uint64_t l
     if(++owner->owner_count==1)owner->owner_type=type;
     else owner->owner_type=0;
 }
+/* Observation only: the exact immediately following packet from this
+ * already bounded replay span. No IB descent or guest memory access. */
+typedef enum {G3AirWaitNone,G3AirWaitOther,G3AirWaitMalformed,G3AirWaitDifferent,
+              G3AirWaitSameNotSatisfied,G3AirWaitSameSatisfied} G3AirWaitProof;
+static inline G3AirWaitProof g3AirWaitSuccessor(const uint32_t *words,unsigned count,
+                                               uint64_t label,uint32_t written) {
+    if(!words || !count)return G3AirWaitNone;
+    const uint32_t h=words[0];
+    if(h>>30!=3 || ((h>>8)&255)!=0x3c)return G3AirWaitOther;
+    if(count<7 || 2+((h>>16)&0x3fff)!=7)return G3AirWaitMalformed;
+    const uint32_t *p=words+1;
+    if((p[0]!=0x14 && p[0]!=0x13) || (p[1]&3) || (p[2]>>16) || !p[4])
+        return G3AirWaitMalformed;
+    if((p[1]|((uint64_t)p[2]<<32))!=label)return G3AirWaitDifferent;
+    return (((written&p[4])==p[3])==(p[0]==0x13)) ? G3AirWaitSameSatisfied:G3AirWaitSameNotSatisfied;
+}
 #if G3_AIR_WIDE_NEXT_BOUNDARY
-void g3AirEopAuditPacket(G3AirEopAudit audit,uint64_t epoch,uintptr_t label);
+void g3AirEopAuditPacket(G3AirEopAudit audit,uint64_t epoch,uintptr_t label,G3AirWaitProof successor);
 G3AirLabelProof g3AirEopLabelProof(uintptr_t label,const uintptr_t slots[3],uint64_t epoch,G3AirLabelOwner *owner);
 #endif

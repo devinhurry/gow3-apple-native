@@ -717,7 +717,9 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                 {
                     const G3AirEopAudit a=g3AirEopAudit(op,length,p);
                     const uintptr_t label=a.complete ? p[1]|((uintptr_t)(p[2]&0xffff)<<32) : 0;
-                    g3AirEopAuditPacket(a,runtime_memory_metal_generation(),label);
+                    const G3AirWaitProof successor=g3AirEopExactShape(a) ?
+                        g3AirWaitSuccessor(words+at+length,total-at-length,label,p[3]):G3AirWaitNone;
+                    g3AirEopAuditPacket(a,runtime_memory_metal_generation(),label,successor);
                 }
 #endif
                 if (length!=6 || !finish_event(p)) G3_PACKET_STOP("GNM EVENT_WRITE_EOP",op);

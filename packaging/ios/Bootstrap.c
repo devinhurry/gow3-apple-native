@@ -325,7 +325,7 @@ bool g3AirWideDrawOnce(const G3Draw *draw,uint64_t epoch) {
  * by the GPU. Saturates without changing guest release/flip semantics. */
 static pthread_mutex_t airEopAuditGuard=PTHREAD_MUTEX_INITIALIZER;
 static unsigned airEopAuditSequence;
-void g3AirEopAuditPacket(G3AirEopAudit a,uint64_t epoch,uintptr_t label) {
+void g3AirEopAuditPacket(G3AirEopAudit a,uint64_t epoch,uintptr_t label,G3AirWaitProof successor) {
     pthread_mutex_lock(&airEopAuditGuard);
     const bool drained=atomic_load(&draw_count)==1;
     const bool active=gow3_ios_video_active();
@@ -336,11 +336,11 @@ void g3AirEopAuditPacket(G3AirEopAudit a,uint64_t epoch,uintptr_t label) {
     const G3AirLabelProof proof=eligible ? g3AirEopLabelProof(label,slots,epoch,&owner):G3AirLabelUnknown;
     if(airEopAuditSequence<8)
         fprintf(stderr,"AIR_WIDE_SYNC seq=%u kind=eop generation=%llu drained=%u dwords=%u complete=%u "
-            "event=%u event_index=%u source=%u interrupt=%u shape=%u addr_present=%u addr_aligned8=%u active=%u writer_match=%u label_proof=%u map_kind=%u protect=%u owner_type=%u owners=%u ack=0\n",
+            "event=%u event_index=%u source=%u interrupt=%u shape=%u addr_present=%u addr_aligned8=%u active=%u writer_match=%u label_proof=%u map_kind=%u protect=%u owner_type=%u owners=%u wait_successor=%u ack=0\n",
             ++airEopAuditSequence,(unsigned long long)epoch,(unsigned)(atomic_load(&draw_count)>0),
             a.packet_dwords,(unsigned)a.complete,a.event_type,a.event_index,a.source,a.interrupt,
             (unsigned)a.release_shape,(unsigned)a.address_present,(unsigned)a.address_aligned,
-            (unsigned)active,(unsigned)eligible,(unsigned)proof,owner.mapping,owner.protection,owner.owner_type,owner.owner_count);
+            (unsigned)active,(unsigned)eligible,(unsigned)proof,owner.mapping,owner.protection,owner.owner_type,owner.owner_count,(unsigned)successor);
     pthread_mutex_unlock(&airEopAuditGuard);
 }
 static void airEopAuditFlip(int handle,int slot,int mode) {

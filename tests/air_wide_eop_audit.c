@@ -33,5 +33,14 @@ int main(void) {
     assert(owner.owner_count==1 && owner.owner_type==3);
     g3AirObserveOwner(&owner,true,60,60,4,2);
     assert(owner.owner_count==2 && !owner.owner_type);
+    uint32_t wait[7]={0xc0053c00u,0x13,0x1000,1,0x44,0xff,0};
+    assert(g3AirWaitSuccessor(wait,7,0x100001000ull,0x4444)==G3AirWaitSameSatisfied);
+    assert(g3AirWaitSuccessor(wait,7,0x100001000ull,0x43)==G3AirWaitSameNotSatisfied);
+    assert(g3AirWaitSuccessor(wait,7,0x100002000ull,0x44)==G3AirWaitDifferent);
+    assert(g3AirWaitSuccessor(wait,6,0x100001000ull,0x44)==G3AirWaitMalformed);
+    wait[1]=0x14;
+    assert(g3AirWaitSuccessor(wait,7,0x100001000ull,0x44)==G3AirWaitSameNotSatisfied);
+    wait[0]=0xc0051000u;
+    assert(g3AirWaitSuccessor(wait,7,0x100001000ull,0x44)==G3AirWaitOther);
     return 0;
 }

@@ -223,3 +223,17 @@ the process has no evidence yet of its guest allocator owner or waiting
 consumer. The next observed request was still slot -1/mode 1, not a submitted
 flip. Both events remained unacknowledged, zero flips and no second draw.
 Raw evidence remains external at `offscreen1560-eop-owner-first`.
+
+Stock `sceGnmAddEqEvent` registers graphics event ID 0x40 on a guest
+queue, not an EOP memory address; that subscription cannot authenticate the
+type-3 suballocation. The collected Air traces stopped at 0x47 before any
+consumer packet was retained. The offline consumer audit now reads only the
+immediately following packet from the same validated replay span and reports
+whether it is a complete `WAIT_REG_MEM` 0x3c whose exact address and stock
+mask/comparator would consume the observed EOP value. It logs only a class,
+never the address, mask or value; no indirect-buffer chase, VM write, event
+or flip ACK. Even a positive match proves a real same-span consumer, not a
+dedicated allocation owner. A negative may simply mean the consumer lives
+in another submission or on the CPU. ARM64 positive and negative fixtures
+cover the exact predicate, wrong VA/value, inversion, truncation and
+different opcode. This variant was not launched.
