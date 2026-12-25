@@ -100,3 +100,37 @@ cannot be associated safely with a particular clip. Verified the exact
 path fixture and compiled the actual ARM64 file I/O object with the audit
 on and off; the off object contains no audit logging. No game run,
 runtime anchor, or outcome claimed.
+
+### Original-image opening transition run
+
+The separately sealed Air ARM64 host `61d549e6efddd2ed4cbf9f9ac4203dbe7c982a71cff651a17c8f090372573caa`
+uses `7e95d08`, original 2c5209, unchanged Pair 7ac505, same checked ROM
+index/size and 720 profile boot/content/patch, and the same headless runner
+and controls as the earlier roster test. All corresponding input object
+hashes matched the roster build except the intended `runtime_file.c.o`.
+No pixels were requested or captured, and the timing sink received zero
+samples only. The test's private save directory contains the game's normal
+save metadata/icon, not a rendered screenshot.
+
+The run paused at guest flip 932 for a substantial interval and later
+resumed without intervention. One two-sample process stack taken during
+that pause showed guest AOT title-start work in `f_1ea540`/`f_15d550`, idle
+Metal encode, and idle Fios workers; no exact pending resource or branch
+condition is established. The positive `ca2d9ac` route and the earlier
+roster run both passed 932. The new run accepted its first scripted
+press/release and advanced to credits. The actual credits BSF (member 1,
+fd 4) and ENGLISH XVAG (member 5, fd 6) opened successfully; their first
+eight preads each returned the requested lengths. Both read logs then
+reported bounded truncation, and no read-error rows were observed. The
+guest display string for that *same* XVAG still printed the nonexistent
+EXEC path, proving it is not the effective file name. The guest started
+a decoder thread after the credits reads; this does not identify an
+individual decode result.
+
+At the 260 s wall cap the runner requested termination (elapsed 260.903 s,
+process exit -15), with guest flip 1180 last seen, only two pad audit
+tickets, no observed intro open/read, no combat anchor and no roster.
+No GNM terminal was recorded. This is an earlier, independently censored
+route than the prior fourth-press censor. It proves the observed credits
+resource path and partial reads only; neither failed intro I/O nor a
+shadow or depth result can be inferred. There was no additional run.
