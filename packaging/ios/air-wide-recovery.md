@@ -414,3 +414,11 @@ Metal composition and one-file gate. No existing app, personal save,
 global display settings or window positions are changed. The new isolated
 window is necessarily visible and needs specific permission before launch.
 No window/keyboard/game action has been taken in preparing this route.
+
+The isolated Load Game/F8 entry linked and rehashed successfully:
+`774f3faefdd984d61a7d2b0903eea4932062e19fcc4b038c1034048ea28d1050`,
+external `capture43-gaia-visible-sealed/{capture43,link.json,commands.txt}`.
+The launch wrapper requires its explicit visible-test option, 20 GiB
+internal headroom and a fresh external user sandbox; it caps the single
+process at 240 seconds. This is a link receipt only, not launch or load
+evidence.
