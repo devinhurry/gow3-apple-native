@@ -714,3 +714,16 @@ from landmark review. Crop/stretch, same-size but misframed shots and
 only one visibly new edge do not pass. The helper quantifies the supplied
 landmarks; human review still confirms matched world details, clear
 same-scene camera, and no bars. It never emits edited images.
+
+The earlier verifier exited while unattended; no outcome was recovered.
+The independent Hor+ strict verifier opened the same 43,796,760-byte
+regular external Mach-O on two read-only descriptors (inode 1967529,
+85,544 allocated 512-byte blocks). A one-second sample while the process
+was uninterruptibly waiting attributed 795/795 samples to
+`SecStaticCodeCheckValidityWithErrors → multipleHashFileData →
+scanFileData → FileDesc::read → read`. This is evidence for target-file
+read blocking during normal verification, not evidence of a signing
+service RPC or a diagnosed disk fault. No competing verifier was started.
+The optional launcher input supports a private internal executable-only
+copy if later needed; both SHA pins and normal strict verification remain
+mandatory. Original external executable, assets and save path remain pinned.

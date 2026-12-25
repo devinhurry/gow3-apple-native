@@ -2,6 +2,8 @@
 import argparse
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 import re
 import shutil
@@ -25,11 +27,20 @@ def run(a):
     seal=json.loads((a.link/"link.json").read_text())
     w,h,row=(1680,720,6912) if a.aspect=="horplus" else (1280,960,5120)
     pin=HOSTS.get((w,h))
-    binary=a.link/"native-gaia"
-    if not a.authorize or not pin or seal["host"]!=pin or sha(binary)!=pin or (
+    original=a.link/"native-gaia"
+    binary=original if a.same_byte_stage is None else a.same_byte_stage
+    if not a.authorize or not pin or seal["host"]!=pin or sha(original)!=pin or sha(binary)!=pin or (
         seal["width"],seal["height"])!=(w,h) or seal["game_run"] or not (
         seal["stock_full_provider"] and seal["no_audio_device"] and len(seal["aot"])==37):
         raise ValueError("no exact stock native Gaia host authorized")
+    if a.same_byte_stage is not None:
+        st=binary.lstat()
+        tmp=Path("/private/var/tmp")
+        if (binary!=binary.resolve() or binary.name!="native-gaia" or
+            binary.parent.parent!=tmp or not binary.parent.name.startswith("gow3-native-gaia-") or
+            not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or
+            binary.parent.stat().st_mode&0o077 or st.st_dev!=tmp.stat().st_dev or st.st_dev==original.stat().st_dev):
+            raise ValueError("expected exact private internal executable staging only")
     subprocess.run(["/usr/bin/codesign","--verify","--strict",binary],check=True,timeout=90)
     pair=a.bundle/"Pair.plist"
     if sha(a.graphics)!=GRAPHICS or sha(pair)!=PAIR or shutil.disk_usage("/").free<20*2**30:
@@ -75,5 +86,6 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--authorize-native-gaia",dest="authorize",action="store_true")
     p.add_argument("--aspect",choices=("horplus","vertplus"),required=True)
+    p.add_argument("--same-byte-stage",type=Path)
     for n in ("link","native","bundle","rom","graphics","out"):p.add_argument("--"+n,type=Path,required=True)
     raise SystemExit(run(p.parse_args()))
