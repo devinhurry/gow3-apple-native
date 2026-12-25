@@ -44,6 +44,13 @@
             g3ScoutLineage.resolve=g3ScoutStamp(stamp);
             g3ScoutLineage.resolveOrder=g3ScoutOrder;
             g3ScoutLineage.resolved=true;
+            g3ScoutResolveEffect=g3ScoutEffectNext();
+            if(g3ScoutResolveEffect)
+                fprintf(stderr,"feet-effect id=%u kind=resolve frame=%u order=%u load=%lu store=%lu "
+                        "generation=%llu last_submit=%llu completeness=unknown\n",
+                        g3ScoutResolveEffect,g3ShadowScoutOutput(),g3ScoutOrder,(unsigned long)pass.colorAttachments[0].loadAction,
+                        (unsigned long)pass.colorAttachments[0].storeAction,
+                        (unsigned long long)stamp.map,(unsigned long long)stamp.lastWrite);
             if(g3ScoutRosterNext()) fprintf(stderr,
                 "feet-roster kind=resolve frame=%u order=%u load=%lu store=%lu roster_complete=0\n",
                 g3ShadowScoutOutput(),g3ScoutOrder,(unsigned long)pass.colorAttachments[0].loadAction,

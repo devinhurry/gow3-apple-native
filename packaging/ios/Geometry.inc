@@ -521,10 +521,17 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 #if G3_SHADOW_METADATA_SCOUT
     g3ScoutOwnedStore=batch==g3ScoutNominatedPass && batch->colorAddress==g3ScoutNomination &&
                       g3ScoutRoot && g3TextureRoot(batch.base)==g3ScoutRoot;
+    [self scoutAttachment:batch.base address:batch->colorAddress role:"indexed-primary"
+                     pass:batch->scoutPass load:batch->scoutLoad store:batch->scoutStore];
 #endif
     [self noteColorWrite:batch.base address:batch->colorAddress];
 #if G3_SHADOW_METADATA_SCOUT
     g3ScoutOwnedStore=NO;
+    [self scoutAttachment:batch.secondary address:batch->secondAddress role:"indexed-secondary"
+                     pass:batch->scoutPass load:batch->scoutSecondaryLoad store:batch->scoutSecondaryStore];
+    if (!batch->discardDepth && !batch->stencilOnly)
+        [self scoutAttachment:batch.depth address:batch->depthAddress role:"indexed-depth"
+                         pass:batch->scoutPass load:-1 store:-1];
 #endif
     [self noteColorWrite:batch.secondary address:batch->secondAddress];
     if (!batch->discardDepth && !batch->stencilOnly)
@@ -1277,6 +1284,9 @@ retryPipeline:
             batch->scoutPass=++g3ScoutPasses;
             batch->scoutLoad=(unsigned)pass.colorAttachments[0].loadAction;
             batch->scoutStore=(unsigned)pass.colorAttachments[0].storeAction;
+            batch->scoutSecondaryLoad=second ? (int)pass.colorAttachments[1].loadAction : -1;
+            batch->scoutSecondaryStore=second ? (int)pass.colorAttachments[1].storeAction : -1;
+
         }
 #endif
         batch.encoder=encoder;
@@ -1393,6 +1403,13 @@ retryPipeline:
                 ((g3ScoutLineage.sameRoot && view.textureType==MTLTextureType2DMultisample && view.sampleCount==2) ||
                  (g3ScoutLineage.sameResolve && view.textureType==MTLTextureType2D && view.sampleCount==1));
             g3ScoutLineage.consumer=g3ScoutStamp(stamp);
+            const unsigned effect=g3ScoutEffectNext();
+            if(effect)
+                fprintf(stderr,"feet-effect id=%u kind=binding frame=%u order=%u resolve_event=%u typed=%u "
+                        "slot=%d map_known=%u generation=%llu last_submit=%llu completeness=unknown\n",
+                        effect,frame,order,g3ScoutLineage.sameResolve ? g3ScoutResolveEffect : 0,
+                        g3ScoutLineage.typedView,view ? (int)g3ScoutDynamicSlot : -1,known,
+                        (unsigned long long)stamp.map,(unsigned long long)stamp.lastWrite);
             fprintf(stderr,"feet-linked-application frame=%u order=%u state=%u slot=%d mapping_known=%d "
                 "same_root=%d same_resolve=%d writes=%llu roster_complete=0 coverage=unknown baseline=unknown\n",
                 frame,order,(unsigned)g3_shadow_lineage(g3ScoutLineage),view?(int)g3ScoutDynamicSlot:-1,known,

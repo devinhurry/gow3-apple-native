@@ -26,6 +26,30 @@
     return YES;
 }
 
+#if G3_SHADOW_METADATA_SCOUT
+/* Diagnostic wrapper for exact bookkeeping call sites, after encoder end.
+ * Does not turn a depth note into a claimed color/pixel write. */
+- (void)scoutAttachment:(id<MTLTexture>)texture address:(uintptr_t)address
+                  role:(const char *)role pass:(unsigned)pass load:(int)load store:(int)store {
+    if(!texture || !address || !g3ScoutNomination || g3ScoutNominationFrame!=g3ShadowScoutOutput()) return;
+    const BOOL sameAddress=address==g3ScoutNomination;
+    const BOOL sameRoot=g3ScoutRoot && g3TextureRoot(texture)==g3ScoutRoot;
+    const G3ShadowAttachmentMatch match=g3_shadow_attachment_match(sameAddress,sameRoot);
+    if(match==G3ShadowAttachNone) return;
+    const unsigned event=g3ScoutEffectNext();
+    if(!event) return;
+    const G3TextureTargetStamp zero={0};
+    G3TextureTargetStamp stamp=zero;
+    const BOOL known=[_replay shadowObservedStamp:&stamp address:address];
+    G3TextureContent *content=g3TextureContent(texture);
+    fprintf(stderr,"feet-effect id=%u kind=bookkeeping frame=%u order=%u pass=%u role=%s match=%u "
+            "load=%d store=%d map_known=%u generation=%llu last_submit=%llu epoch_known=%u epoch=%llu completeness=unknown\n",
+            event,g3ShadowScoutOutput(),g3ScoutOrder,pass,role,(unsigned)match,load,store,known,
+            (unsigned long long)stamp.map,(unsigned long long)stamp.lastWrite,content!=nil,
+            (unsigned long long)(content ? content->epoch : 0));
+}
+#endif
+
 // Store completion is independent of the optional view-upgrade feature.
 // A video slot has its own lifetime and does not own a guest surface entry.
 - (void)noteColorWrite:(id<MTLTexture>)texture address:(uintptr_t)address {

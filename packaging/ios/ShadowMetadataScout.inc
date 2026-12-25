@@ -4,6 +4,7 @@
 #include "ShadowScoutWindow.h"
 #include "ShadowScoutPredicates.h"
 #include "ShadowScoutLineage.h"
+#include "ShadowScoutAttachment.h"
 extern unsigned g3ShadowScoutOutput(void);
 extern unsigned g3ShadowScoutCenter(void);
 extern BOOL g3ShadowScoutRelative(void);
@@ -18,6 +19,16 @@ static uintptr_t g3ScoutNomination;
 static G3ShadowLineage g3ScoutLineage;
 static BOOL g3ScoutDynamicPrinted,g3ScoutOwnedStore;
 static unsigned g3ScoutWriterEvents,g3ScoutPasses,g3ScoutRosterCount;
+static unsigned g3ScoutEffectSequence;
+static unsigned g3ScoutResolveEffect;
+static unsigned g3ScoutEffectNext(void) {
+    if(g3ScoutEffectSequence==96) {
+        ++g3ScoutEffectSequence;
+        fprintf(stderr,"feet-effect truncated=1 completeness=unknown\n");
+    }
+    return g3ScoutEffectSequence<96 ? ++g3ScoutEffectSequence : 0;
+}
+
 static BOOL g3ScoutRosterNext(void) {
     if(g3ScoutRosterCount==96) {
         ++g3ScoutRosterCount;

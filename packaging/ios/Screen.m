@@ -124,6 +124,7 @@ static void requestDraw(MTKView *view) {
     BOOL cleared, discardDepth, stencilOnly;
 #if G3_SHADOW_METADATA_SCOUT
     unsigned scoutPass,scoutLoad,scoutStore;
+    int scoutSecondaryLoad,scoutSecondaryStore;
 #endif
     G3Range auxiliary[2], clipTransform;
 }
@@ -1115,6 +1116,10 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     g3ProfileEnd(encoder,0,'R');
     [encoder endEncoding];
     [_replay encoded:@[commands,set,target]];
+#if G3_SHADOW_METADATA_SCOUT
+    [self scoutAttachment:target address:_pendingDepthAddress role:"land-depth-clear" pass:0
+                     load:(int)pass.depthAttachment.loadAction store:(int)pass.depthAttachment.storeAction];
+#endif
     [self noteColorWrite:target address:_pendingDepthAddress];
     _pendingDepth=nil;
     return YES;
@@ -1831,6 +1836,14 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
     NSArray *inFlight = @[commands,table,resources,target,pipeline,(id)sampler ?: pipeline,image ?: target,z ?: target,
                           mask ?: _maskPlane ?: target,second ?: target,vertexTable ?: table];
     [_replay encoded:inFlight];
+#if G3_SHADOW_METADATA_SCOUT
+    if(slot==16) [self scoutAttachment:target address:draw->address role:"direct-primary" pass:0
+                                  load:(int)pass.colorAttachments[0].loadAction store:(int)pass.colorAttachments[0].storeAction];
+    [self scoutAttachment:second address:draw->second role:"direct-secondary" pass:0
+                     load:(int)pass.colorAttachments[1].loadAction store:(int)pass.colorAttachments[1].storeAction];
+    [self scoutAttachment:z address:draw->output_z role:"direct-depth" pass:0
+                     load:(int)pass.depthAttachment.loadAction store:(int)pass.depthAttachment.storeAction];
+#endif
     if (slot==16) [self noteColorWrite:target address:draw->address];
     else if (_commonColorLoad) atomic_fetch_or(&_initializedVideoColor,1u<<slot);
     [self noteColorWrite:second address:draw->second];

@@ -246,3 +246,28 @@ the first-input guard under an actual delayed startup, not the fourth
 input, first battle, shadow, or depth behavior. Further work needs a
 positive same-session credits→menu witness or independently verified
 ordinary checkpoint/scene route.
+
+### Exact attachment event roles
+
+For the default-off scout only, the selected-root receipt now separates
+indexed/direct primary color, secondary color, and depth bookkeeping
+from depth-clear bookkeeping. The events are at the actual successfully
+encoded write-notification sites; they are not assertions that a draw
+wrote pixels. Role identity, address/root match, real available load/store
+actions, a read-only pre-notification mapping stamp and available owner
+epoch are distinct fields; indexed late depth actions or absent pass
+IDs/epochs stay explicitly unknown. The physical stamp's last-write
+number stays in its own submission-level field. A separate 96-row event
+sequence makes actions in a single submission distinguishable. The
+typed binding references its exact observed resolve event, or zero for
+no proven resolve join. Larger/other workloads and unobserved paths
+stay incomplete; strict lineage/scout rejection and graphics are unchanged.
+
+The text-only reader accepts a clean typed resolve-to-binding observation
+without promoting it to a full roster or pixels; a later observed write
+within the same submission rejects that clean join. Missing, duplicated,
+truncated, stale or ambiguous events do not become a pass. ARM64 Screen
+objects compiled with and without the witness, default object has no
+effect logging, and C matching/lineage/predicate plus Python roster,
+ordered ROI and effect fixtures passed. No GPU or game/audio/media
+output was used.
