@@ -356,3 +356,12 @@ a universal failure of the GPU composition helper for its proven source
 contract. It does not diagnose the earlier live source rejection or yield
 a screenshot; any future live attempt must expose its exact rejection
 stage instead of weakening qualification.
+
+After the disk guard recovered (38.43 GiB free), the stage-instrumented
+real-scene host `54eb813b…` was invoked once in its engine mode, not in
+fixture mode. It reached 4,005 guest flips and `End of bounded run` in
+141.383 s. Only the first intro input was observed (target 1082, actual
+1116); the required opening/scene anchor never arrived. Consequently the
+new helper was never called: no phase rejection, success marker, or PNG.
+Original input identities did not change. This is a separate route-gate
+result, not a diagnosis of the earlier helper nil. No retry.
