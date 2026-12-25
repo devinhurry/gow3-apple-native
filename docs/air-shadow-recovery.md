@@ -541,3 +541,14 @@ an all-UNorm reader/resolve path is eligible for the linear mean check.
 Mixed format/swizzle, overwritten source, and incomplete point results
 are explicitly unverified. New native code was rebuilt offline, not
 signed or run.
+
+The v4 receipt did not export physical bounds, so equality of the full
+range across its order 372 and resolve is not claimed. The v5 resolve
+gate checks the exact pre-resolve writer stamp against the source
+observation acquired at the actual resolve: full half-open physical
+range, VM generation, versionless state and last write submission.
+Then the later actual shader reads and post-drain sample recheck the
+same ownership independently. A synthetic fixture with the recorded
+generation 468 and submit 19090 rejects a different interval, submit or
+generation. This rules out a known false join without claiming v5
+runtime evidence.

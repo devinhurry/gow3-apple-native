@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../packaging/ios/GaiaShadowSample.h"
+#include "../packaging/ios/ShadowScoutLineage.h"
 #include <assert.h>
 
 int main(void) {
@@ -40,6 +41,13 @@ int main(void) {
     pair.direct=pair.resolveInput=pair.resolveOutput=pair.resolved=G3GaiaTransferSRGB;
     assert(g3_gaia_accounted_slots(pair)); // actual shader-visible values only
     assert(!g3_gaia_linear_slots(pair));
+    // Synthetic range, with the recorded even generation and submit reused.
+    const G3ShadowStamp writer={0x1000,0x2000,468,0,19090};
+    G3ShadowStamp atResolve=writer;
+    assert(g3_shadow_stamp_equal(writer,atResolve));
+    atResolve.hi=0x3000; assert(!g3_shadow_stamp_equal(writer,atResolve));
+    atResolve=writer; ++atResolve.write; assert(!g3_shadow_stamp_equal(writer,atResolve));
+    atResolve=writer; atResolve.mapping=470; assert(!g3_shadow_stamp_equal(writer,atResolve));
     const G3GaiaWorldPreview preview={7,8510};
     assert(g3_gaia_world_preview(preview,preview,6130,8520,true));
     assert(!g3_gaia_world_preview(preview,preview,6130,8520,false)); // Omega/unknown

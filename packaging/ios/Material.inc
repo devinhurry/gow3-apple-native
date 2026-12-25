@@ -52,11 +52,13 @@
                 g3GaiaBenchResolveOut=g3GaiaBenchTransfer(resolved.pixelFormat);
                 g3GaiaBenchResolveIdentity=view.swizzle.red==MTLTextureSwizzleRed && view.swizzle.blue==MTLTextureSwizzleBlue &&
                     resolved.swizzle.red==MTLTextureSwizzleRed && resolved.swizzle.blue==MTLTextureSwizzleBlue;
-                fprintf(stderr,"gaia-bench-resolve producer=%u frame=%u order=%u input_pf=%lu output_pf=%lu same_source_root=%u identity_channels=%u\n",
+                const BOOL sameRoot=g3TextureRoot(view)==g3ScoutRoot;
+                const BOOL sameStamp=g3ScoutResolveFromEffect && g3_shadow_stamp_equal(g3ScoutResolveFromStamp,g3ScoutStamp(stamp));
+                fprintf(stderr,"gaia-bench-resolve producer=%u frame=%u order=%u input_pf=%lu output_pf=%lu same_source_root=%u same_range_generation_submit=%u identity_channels=%u\n",
                         g3ScoutResolveFromEffect,g3ShadowScoutOutput(),g3ScoutOrder,
-                        (unsigned long)view.pixelFormat,(unsigned long)resolved.pixelFormat,g3TextureRoot(view)==g3ScoutRoot,
+                        (unsigned long)view.pixelFormat,(unsigned long)resolved.pixelFormat,sameRoot,sameStamp,
                         g3GaiaBenchResolveIdentity);
-                if(g3TextureRoot(view)!=g3ScoutRoot) g3ScoutResolveFromEffect=0;
+                if(!sameRoot || !sameStamp) g3ScoutResolveFromEffect=0;
             }
 #endif
             g3ScoutResolveEffect=g3ScoutEffectNext();
