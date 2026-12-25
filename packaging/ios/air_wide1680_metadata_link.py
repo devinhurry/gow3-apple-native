@@ -18,10 +18,13 @@ REGISTER43_HOST="536c06264acb925489049c0f2cf2e5913add0a0cc44769b110b2f42cb87c0b3
 def load(path):
     return json.loads((path/"link.json").read_text())
 
-def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False,after_rect=False,native43=False,stock_signal=False):
+def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False,after_rect=False,native43=False,stock_signal=False,registered_flip=False):
     if first_stock_rect and not typed_dual and not native43:raise ValueError("first rect requires typed metadata")
     if after_rect and not first_stock_rect:raise ValueError("post-rect observer requires exact first draw")
-    if stock_signal and (not after_rect or native43):raise ValueError("stock signal requires independently proven 1680 EOP")
+    if stock_signal and not after_rect:raise ValueError("stock signal requires an independently observed native EOP")
+    if registered_flip and (native43 or not stock_signal):raise ValueError("only 1680 has an observed post-signal slot0 request")
+    signal_flag="-DG3_AIR_NATIVE_43_STOCK_SIGNAL=1" if native43 else "-DG3_AIR_WIDE_1680_STOCK_SIGNAL=1"
+    flip_flag="-DG3_AIR_NATIVE_REGISTERED_FLIP=1"
     if native43 and typed_dual:
         raise ValueError("native 4:3 may only use its own first packet")
     expected_registration=REGISTER43_HOST if native43 else REGISTER_HOST
@@ -92,6 +95,8 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
     if stock_signal:
         source=source.replace('"exclusive-first-original-rect-readonly-after"','"exclusive-first-proven-stock-eop-signal"',1)
         source=source.replace("d.release || d.dma","!d.release || d.dma",1)
+    if registered_flip:
+        source=source.replace("!d.drawGuest || d.flip","!d.drawGuest || !d.flip",1)
     if native43:
         source=source.replace("airWide1680MetadataDisplay","airNative43MetadataDisplay")
         source=source.replace('getenv("G3_AIR_WIDE_1680_METADATA")','getenv("G3_AIR_NATIVE_43_METADATA")',1)
@@ -160,7 +165,8 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
         c=next(shlex.split(x) for x in lines if str(stock/"packaging/ios/Screen.m") in shlex.split(x))
         c.insert(1,"-DG3_AIR_NATIVE_43_FIRST_DRAW=1" if native43 else "-DG3_AIR_WIDE_1680_FIRST_DRAW=1")
         if native43:c.insert(1,"-DG3_AIR_NATIVE_43_ADAPTER=1")
-        if stock_signal:c.insert(1,"-DG3_AIR_WIDE_1680_STOCK_SIGNAL=1")
+        if stock_signal:c.insert(1,signal_flag)
+        if registered_flip:c.insert(1,flip_flag)
         c[-3:]=[str(target),"-o",str(out/"Screen.m.o")]
         run(c)
         scoped["Screen.m.o"]=out/"Screen.m.o"
@@ -171,7 +177,8 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
             c.insert(1,"-DG3_AIR_NATIVE_43_FIRST_DRAW=1" if native43 else "-DG3_AIR_WIDE_1680_FIRST_DRAW=1")
             if native43:c.insert(1,"-DG3_AIR_NATIVE_43_METADATA=1")
             if after_rect:c.insert(1,"-DG3_AIR_NATIVE_43_AFTER_RECT=1" if native43 else "-DG3_AIR_WIDE_1680_AFTER_RECT=1")
-            if stock_signal:c.insert(1,"-DG3_AIR_WIDE_1680_STOCK_SIGNAL=1")
+            if stock_signal:c.insert(1,signal_flag)
+            if registered_flip:c.insert(1,flip_flag)
             c[-1]=str(out/n)
             run(c)
             scoped[n]=out/n
@@ -179,7 +186,7 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
         info=Path(next(x for x in old if Path(x).name=="Events.c.o"))
         flags=json.loads(info.with_suffix(".inputs.json").read_text())["inputs"]["flags"]
         event=[flags[0],"-DG3_AIR_NATIVE_43_AFTER_RECT=1" if native43 else "-DG3_AIR_WIDE_1680_AFTER_RECT=1",*flags[1:],"-c",REPO/"packaging/ios/Events.c","-o",out/"Events.c.o"]
-        if stock_signal:event.insert(1,"-DG3_AIR_WIDE_1680_STOCK_SIGNAL=1")
+        if stock_signal:event.insert(1,signal_flag)
         run(event)
         scoped["Events.c.o"]=out/"Events.c.o"
     if native43 and not first_stock_rect:
@@ -200,6 +207,7 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
         target.write_text(screen)
         c=next(shlex.split(x) for x in lines if str(stock/"packaging/ios/Screen.m") in shlex.split(x))
         c.insert(1,"-DG3_AIR_NATIVE_43_ADAPTER=1")
+        if registered_flip:c.insert(1,flip_flag)
         c[-3:]=[str(target),"-o",str(out/"Screen.m.o")]
         run(c)
         scoped["Screen.m.o"]=out/"Screen.m.o"
@@ -223,7 +231,7 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
     r=dict(host=sha(executable),stock=FIXTURE_HOST,metadata=OBS_HOST if not native43 else None,registration=expected_registration,
            profile=1280 if native43 else 1680,height=960 if native43 else 720,graphics=stock_seal["graphics"],boot=reg["boot"],patch=reg["patch"],
            aot=reg["aot"],runtime_override={k:sha(v) for k,v in scoped.items()},game_run=False,
-           actual_draw=False,actual_flip=False,actual_ack=False,typed_dual=typed_dual,first_stock_rect=first_stock_rect,after_rect=after_rect,stock_signal=stock_signal)
+           actual_draw=False,actual_flip=False,actual_ack=False,typed_dual=typed_dual,first_stock_rect=first_stock_rect,after_rect=after_rect,stock_signal=stock_signal,registered_flip=registered_flip)
     (out/"link.json").write_text(json.dumps(r,indent=2)+"\n")
     print(r["host"])
 
@@ -235,5 +243,6 @@ if __name__=="__main__":
     a.add_argument("--after-rect",action="store_true")
     a.add_argument("--native43",action="store_true")
     a.add_argument("--stock-signal",action="store_true")
+    a.add_argument("--registered-flip",action="store_true")
     v=a.parse_args()
-    link(v.stock,v.registration,v.observer,v.out,v.typed_dual,v.first_stock_rect,v.after_rect,v.native43,v.stock_signal)
+    link(v.stock,v.registration,v.observer,v.out,v.typed_dual,v.first_stock_rect,v.after_rect,v.native43,v.stock_signal,v.registered_flip)

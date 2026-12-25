@@ -36,7 +36,7 @@ extern bool g3AirWide1680SlotZero(const G3Draw *,uint64_t);
 extern bool g3AirWide1680DrawOnce(const G3Draw *,uint64_t);
 #if G3_AIR_NATIVE_AFTER_RECT
 extern uint64_t g3Air1680BoundaryEop(G3AirEopAudit,uintptr_t,G3AirWaitProof);
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_NATIVE_STOCK_SIGNAL
 extern void g3Air1680DisarmStockSignal(void);
 extern void g3Air1680MarkActualSignal(void);
 extern int runtime_memory_write_backing_if_generation(uintptr_t,const void *,uint64_t,uint64_t,uint64_t *);
@@ -227,6 +227,12 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
 #endif
 #endif
     }
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+    if (!epoch) {
+        extern void g3AirNativeWaitForFlip(void);
+        g3AirNativeWaitForFlip();
+    }
+#endif
     return epoch ? G3_AIR_NATIVE_OBSERVED_DRAW : G3_AIR_NATIVE_TAG " rejected draw without registration lease";
 #endif
 #if G3_AIR_WIDE_FIRST_RECT
@@ -630,7 +636,7 @@ extern uint64_t runtime_read_tsc(void), runtime_tsc_frequency(void);
 // Capture the immediate payload, never a pointer into a retired DCB.
 // Timestamp values are sampled on completion, before the interrupt is raised.
 static int publishStockRelease(G3Release event,uint64_t *physical,uint64_t exactEpoch) {
-#if !G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if !G3_AIR_NATIVE_STOCK_SIGNAL
     (void)exactEpoch;
 #endif
     uint64_t value=event.value;
@@ -638,7 +644,7 @@ static int publishStockRelease(G3Release event,uint64_t *physical,uint64_t exact
     if (event.source==4) value=(__uint128_t)runtime_read_tsc()*800000000/runtime_tsc_frequency();
     const uint64_t bytes=event.source==1 ? 4 : 8;
     if (event.source && !(
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_NATIVE_STOCK_SIGNAL
         exactEpoch ? runtime_memory_write_backing_if_generation(event.address,&value,bytes,exactEpoch,physical) :
 #endif
         runtime_memory_write_backing_tracked(event.address,&value,bytes,physical))) {
@@ -655,7 +661,7 @@ static int publishStockRelease(G3Release event,uint64_t *physical,uint64_t exact
         gow3_ios_post_stop("GNM completion writeback");
         return 0;
     }
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_NATIVE_STOCK_SIGNAL
     if(exactEpoch) {
         fprintf(stderr,"AIR_1680_STOCK_SIGNAL generation=%llu bytes=4 actual_write=1\n",(unsigned long long)exactEpoch);
         g3Air1680MarkActualSignal();
@@ -667,7 +673,7 @@ static int publishStockRelease(G3Release event,uint64_t *physical,uint64_t exact
 int gow3_ios_publish(G3Release event,uint64_t *physical) {
     return publishStockRelease(event,physical,0);
 }
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_NATIVE_STOCK_SIGNAL
 int g3Air1680PublishProvenStock(G3Release event,uint64_t *physical,uint64_t epoch) {
     return epoch && event.source==1 && event.interrupt==2 && publishStockRelease(event,physical,epoch);
 }
@@ -857,7 +863,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                     const G3AirWaitProof successor=a.complete && a.source==1 && a.address_present
                         ? g3AirWaitSuccessor(words+at+length,total-at-length,label,p[3]) : G3AirWaitNone;
                     const uint64_t authorized=g3Air1680BoundaryEop(a,label,successor);
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_NATIVE_STOCK_SIGNAL
                     if (authorized) {
                         const int released=finish_event(p);
                         g3Air1680DisarmStockSignal();

@@ -2135,7 +2135,7 @@ static int releaseGuest(void *context,G3Release event) {
 #if defined(G3_HOST_EOP_PROBE)
         uint64_t auditJob=screen->_auditSnapshotPixels ? g3WorkerIngressJob() : 0;
 #endif
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL
         extern uint64_t g3Air1680StockSignalEpoch(void);
         extern int g3Air1680PublishProvenStock(G3Release,uint64_t *,uint64_t);
         const uint64_t pinnedSignal=g3Air1680StockSignalEpoch();
@@ -2155,7 +2155,7 @@ static int releaseGuest(void *context,G3Release event) {
             if (snap) [pool complete:snap key:origin.snapshot ok:YES];
             if (g3EopTraceEnabled && event.interrupt) g3EopPublishingWriter(origin);
 #endif
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL
             BOOL ok=g3Air1680PublishProvenStock(event,physical,pinnedSignal)!=0;
 #else
             BOOL ok=gow3_ios_publish(event,physical)!=0;
@@ -2314,8 +2314,11 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #if G3_AIR_WIDE_1680_FIRST_DRAW
         .drawGuest=airWide1680Draw,
 #endif
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL
         .release=releaseGuest,
+#endif
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+        .flip=flip,
 #endif
     };
 }
@@ -2354,6 +2357,12 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         .resize=resizeOutput,.targets=registerTargets,
 #if G3_AIR_NATIVE_43_FIRST_DRAW
         .drawGuest=airNative43Draw,
+#endif
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL
+        .release=releaseGuest,
+#endif
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+        .flip=flip,
 #endif
     };
 }

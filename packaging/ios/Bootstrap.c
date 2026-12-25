@@ -64,7 +64,20 @@ static uint64_t air1680ClaimedEpoch;
 #include "AirWideEopAudit.h"
 static uint64_t air1680CompletedEpoch;
 static bool air1680BoundaryTaken;
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+static atomic_bool airNativeFlipDone;
+static bool airNativeFlipClaimed;
+extern bool g3AirNativeStockRecipient(void);
+void g3AirNativeWaitForFlip(void) {
+    // Do not cancel the real guest waiter while the admitted flip is draining.
+    // The later draw stays unexecuted, and an absent flip remains a typed stop.
+    for (unsigned i=0;i<1250 && !gow3_ios_stopping();++i) {
+        if (atomic_load_explicit(&airNativeFlipDone,memory_order_acquire)) return;
+        usleep(1000);
+    }
+}
+#endif
+#if G3_AIR_NATIVE_STOCK_SIGNAL
 static _Thread_local uint64_t air1680SignalEpoch;
 static _Thread_local uintptr_t air1680SignalAddress;
 #endif
@@ -414,7 +427,7 @@ uint64_t g3Air1680BoundaryEop(G3AirEopAudit a,uintptr_t label,G3AirWaitProof suc
         proof,owner.mapping,owner.protection,owner.owner_type,owner.owner_count,
         (unsigned)successor,subscriptions,waiting);
     pthread_mutex_unlock(&air1680LeaseLock);
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_NATIVE_STOCK_SIGNAL
     // The normal ABI needs actual writeable backing, not a magic allocation
     // type. The isolated pilot additionally pins the observed stock shape,
     // exact non-overlapping direct owner and actual subscription.
@@ -427,18 +440,32 @@ uint64_t g3Air1680BoundaryEop(G3AirEopAudit a,uintptr_t label,G3AirWaitProof suc
 #endif
     return 0;
 }
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_NATIVE_STOCK_SIGNAL
 uint64_t g3Air1680StockSignalEpoch(void) { return air1680SignalEpoch; }
 void g3Air1680DisarmStockSignal(void) { air1680SignalEpoch=0;air1680SignalAddress=0; }
 #endif
-static void air1680BoundaryFlip(int handle,int index,int mode) {
+static uint64_t air1680BoundaryFlip(int handle,int index,int mode) {
     pthread_mutex_lock(&air1680LeaseLock);
     const uint64_t epoch=air1680BoundaryLocked();
     const bool slot_present=index>=0 && index<3 && air1680Slots[index]!=0;
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+    const uint64_t current=runtime_memory_metal_generation();
+    const bool admit=!airNativeFlipClaimed && handle==1 && index==0 && mode==1 &&
+        slot_present && gow3_ios_video_active() && g3AirNativeStockRecipient() &&
+        current && !(current&1) && air1680CompletedEpoch==current &&
+        g3AirWideInspect(air1680Slots,G3_AIR_NATIVE_SCOPE_BYTES) &&
+        runtime_memory_metal_generation()==current;
+    if (admit) airNativeFlipClaimed=true;
+#endif
     const char *syncTag=G3_AIR_WIDE_HEIGHT==960 ? "AIR_NATIVE43_SYNC" : "AIR_1680_SYNC";
     fprintf(stderr,"%s kind=flip generation=%llu handle_valid=%u slot=%d "
         "mode=%d target_registered=%u ack=0\n",syncTag,(unsigned long long)epoch,handle==1,index,mode,slot_present);
     pthread_mutex_unlock(&air1680LeaseLock);
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+    return admit ? current : 0;
+#else
+    return 0;
+#endif
 }
 #endif
 #endif
@@ -515,7 +542,7 @@ int gow3_ios_dma(G3Dma transfer) {
 }
 
 int gow3_ios_release(G3Release event) {
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_NATIVE_STOCK_SIGNAL
     if (!air1680SignalEpoch || runtime_memory_metal_generation()!=air1680SignalEpoch ||
         event.address!=air1680SignalAddress || event.source!=1 || event.interrupt!=2) return 0;
 #endif
@@ -566,6 +593,9 @@ typedef struct { int index; int64_t arg; uint64_t first;
 #endif
 #if G3_TRACK_GUEST_EOP
     uint64_t ingressPrefix; G3ObservedWriter observed;
+#endif
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+    uint64_t nativeEpoch;
 #endif
 } Flip;
 
@@ -619,7 +649,17 @@ static void scanout_frame(void *opaque) {
 #undef G3_EOP_LOG
     }
 #endif
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+    if (request.nativeEpoch!=runtime_memory_metal_generation() || !g3AirNativeStockRecipient()) {
+        gow3_ios_post_stop("Air native registered flip stale before copy");
+        return;
+    }
+#endif
     G3FlipResult frame=display.flip ? display.flip(display.context,request.index,deadline) : G3_FLIP_FAILED;
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+    if (request.nativeEpoch!=runtime_memory_metal_generation())
+        frame=G3_FLIP_FAILED; // Never publish a stale scanout.
+#endif
 #if G3_TRACK_GUEST_EOP
     if (g3EopTraceEnabled) g3ScanoutWitness((G3ObservedWriter){0});
 #endif
@@ -640,6 +680,11 @@ static void scanout_frame(void *opaque) {
         if (latest.count<=3) printf("VideoOut flip %llu: slot %d arg=%lld\n",latest.count,request.index,request.arg);
         if (display.preview && frame==G3_FLIP_TEXTURE) atomic_store(&preview_ready,1);
         gow3_ios_flip_event(request.arg);
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+        fprintf(stderr,"AIR_NATIVE_REGISTERED_FLIP generation=%llu slot=0 stock_completed=1\n",
+                (unsigned long long)request.nativeEpoch);
+        atomic_store_explicit(&airNativeFlipDone,true,memory_order_release);
+#endif
     } else {
 #if TARGET_OS_IOS
         g3_mobile_log("metal-scanout-failed");
@@ -659,7 +704,12 @@ static void scanout_frame(void *opaque) {
 static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
 #if G3_AIR_NATIVE_METADATA
 #if G3_AIR_NATIVE_AFTER_RECT
-    air1680BoundaryFlip(handle,index,mode);
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+    const uint64_t nativeEpoch=air1680BoundaryFlip(handle,index,mode);
+    if (!nativeEpoch)
+#else
+    (void)air1680BoundaryFlip(handle,index,mode);
+#endif
 #endif
     gow3_ios_stop(G3_AIR_NATIVE_TAG " flip boundary; no ACK or queue");
 #endif
@@ -692,6 +742,9 @@ static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     request->hold=atomic_load(&interval);
 #endif
     latest.submitted=runtime_read_tsc();
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+    request->nativeEpoch=nativeEpoch;
+#endif
     ++latest.pending;
     dispatch_async_f(scanout,request,scanout_frame);
     pthread_mutex_unlock(&flip_guard);
@@ -796,7 +849,7 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     const char *metadata=getenv("G3_AIR_WIDE_1680_METADATA");
 #endif
 #if G3_AIR_NATIVE_FIRST_DRAW
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_NATIVE_STOCK_SIGNAL
     if(!metadata || strcmp(metadata,"exclusive-first-proven-stock-eop-signal")) {
 #elif G3_AIR_NATIVE_AFTER_RECT
     if(!metadata || strcmp(metadata,"exclusive-first-original-rect-readonly-after")) {
@@ -816,8 +869,13 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
 #else
        screen.drawGuest ||
 #endif
-       screen.flip || screen.dma || screen.flush || screen.query ||
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+       !screen.flip ||
+#else
+       screen.flip ||
+#endif
+       screen.dma || screen.flush || screen.query ||
+#if G3_AIR_NATIVE_STOCK_SIGNAL
        !screen.release ||
 #else
        screen.release ||

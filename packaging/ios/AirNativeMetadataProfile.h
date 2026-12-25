@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL
+#define G3_AIR_NATIVE_STOCK_SIGNAL 1
+#endif
+#if G3_AIR_NATIVE_43_STOCK_SIGNAL && !G3_AIR_NATIVE_43_AFTER_RECT
+#error 4:3 signal must follow the independently observed native EOP
+#endif
+#if G3_AIR_NATIVE_REGISTERED_FLIP && !G3_AIR_NATIVE_STOCK_SIGNAL
+#error native flip must follow a real stock EOP
+#endif
 #if G3_AIR_WIDE_1680_STOCK_SIGNAL && !G3_AIR_WIDE_1680_AFTER_RECT
 #error proven stock signal must follow the 1680 first-rectangle observer
 #endif

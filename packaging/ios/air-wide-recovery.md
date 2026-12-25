@@ -624,3 +624,45 @@ just an allocation type, and a waiter count is not consumption. Flip
 remains forbidden in this candidate; any future return to ordinary Play
 must keep genuine `submit_flip -> scanout_frame -> present completion ->
 guest flip event` intact, never inject success or fake labels.
+
+### Native stock handoff and the through-LOAD route
+
+The first registered 1680×720 handoff completed in 11.819 s (host
+`7cbb9a9a4ef921feb4d4d67be3712fa4004619315c816cc9f28ea485363975a6`):
+generation 18 real rect, full sentinel replacement, 4-byte genuine EOP,
+actual graphics 0x40 return, and one real stock complete slot 0 flip.
+The ordinary VideoOut pending/count/arg/event path ran only after the real
+Metal callback succeeded; the second request was refused. Observer final
+counters were one draw, one flip, three registered slots. This qualifies
+the handoff, not gameplay. The prior signal-only run that timed out stays
+censored even though a genuine write and CPU return were individually logged.
+
+Do not add another per-packet progression gate after this handoff. For a
+native Gaia diagnostic use the already demonstrated isolated ordinary
+Load Game path, replacing the fit-mode host with a separate full stock
+`Screen.display` provider sized from the exact boot/patch/AOT profile.
+Use the normal registered flip, release, render, flush, query and DMA
+callbacks and preserve production failure propagation. Keep only the
+native VideoOut's initial actual descriptor/range checks (1680x720,
+1792, 5505024 bytes; 1280x960, 1280, 4915200 bytes), not the metadata
+adapter which stops the first packet. Do not use the 16:9 Pair proof to
+override the native guest; keep the real graphics Pair as the graphics
+binding and independently seal the 37 native CPU AOT objects. No window.
+The headless navigation currently hard-rejects images other than 1280x720;
+parameterize by sealed native profile, use aligned Metal readback row for
+1680 and copy only active pixels. Keep visual preview IDs tied to stock
+LOAD menu actions and require the genuine existing read-only Gaia payload
+read before recording any game still. Native captures copy the stock
+completed scanout directly; do not use the aspect-fit compose path.
+
+Preserve normal positive/negative render checks as authored (not guessed
+from VideoOut). The first dual-color branch in Submit.c obtains width,
+height, pitch, and encoding from the actual SRD. DualColorLayout.h rejects
+a non-matching pitch except the previously verified 540p case; Screen.m
+accepts actual live resolved/readable Metal source or its existing checked
+uniform backing only. A failure should record the actual first dimensions,
+stride, format, descriptor, role and producer generations, and only then
+justify a layout change; 1792 display pitch does not establish native dual
+or depth pitch. Thus the stock through-LOAD pilot can progress in one
+bounded attempt or produce the real earliest rejection without relaxing
+render, interop, or GPU event semantics.

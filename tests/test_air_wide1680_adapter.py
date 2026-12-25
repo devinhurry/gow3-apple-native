@@ -12,7 +12,10 @@ class AirWide1680Adapter(unittest.TestCase):
             "- (BOOL)airWide1680AllocationProof",1)[0]
         self.assertIn(".width=1680,.height=720",section)
         self.assertIn(".resize=resizeOutput,.targets=registerTargets",section)
-        self.assertNotRegex(section,r"\.(drawGuest|flip|release|flush|dma|query)=")
+        self.assertNotRegex(section,r"\.(flush|dma|query)=")
+        self.assertIn("#if G3_AIR_WIDE_1680_FIRST_DRAW\n        .drawGuest=airWide1680Draw,\n#endif",section)
+        self.assertIn("#if G3_AIR_NATIVE_REGISTERED_FLIP\n        .flip=flip,\n#endif",section)
+        self.assertIn("#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL\n        .release=releaseGuest,\n#endif",section)
 
     def test_allocates_before_stock_publication(self):
         stock=SCREEN.split("static int registerTargets(",1)[1].split("// The bootstrap rectangle",1)[0]

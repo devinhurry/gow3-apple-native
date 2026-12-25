@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Guest handles never name host file descriptors. Keep VideoOut and GNM
  * identifiers in separate namespaces even when both use event ID 6. */
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL
 #include <stdio.h>
 #endif
 #include "EopReceipt.h"
@@ -219,9 +219,18 @@ static ABI int32_t remove_graphics(int64_t name,uint64_t id) {
 #if G3_AIR_WIDE_1680_AFTER_RECT || G3_AIR_NATIVE_43_AFTER_RECT
 // Report only live subscriptions and blocked waiters, not queue IDs. A
 // waiter is eligible to consume a real signal, not proof that it did.
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL
 static bool air1680ActuallyPublished;
 static bool air1680ActuallyConsumed;
+bool g3AirNativeStockRecipient(void) {
+    pthread_mutex_lock(&guard);
+    bool eligible=false;
+    if (!stopping && air1680ActuallyConsumed)
+        for (unsigned i=0;i<MAX_QUEUES;++i)
+            eligible |= queues[i].name>0 && queues[i].flip;
+    pthread_mutex_unlock(&guard);
+    return eligible;
+}
 void g3Air1680MarkActualSignal(void) {
     pthread_mutex_lock(&guard);
     air1680ActuallyPublished=true;
@@ -336,7 +345,7 @@ static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,c
         if (tag>s->observed && tag<=s->issued) s->observed=tag;
     }
 #endif
-#if G3_AIR_WIDE_1680_STOCK_SIGNAL
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL
     for (int i=0;!deleted && !cancelled && air1680ActuallyPublished && !air1680ActuallyConsumed && i<n;++i)
         if(q->eop && events[i].ident==(((uint64_t)(uint16_t)GRAPHICS<<32)|0x40)) {
             air1680ActuallyConsumed=true;
