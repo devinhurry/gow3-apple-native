@@ -271,3 +271,32 @@ objects compiled with and without the witness, default object has no
 effect logging, and C matching/lineage/predicate plus Python roster,
 ordered ROI and effect fixtures passed. No GPU or game/audio/media
 output was used.
+
+### Observation-only opening session eligibility
+
+The opt-in Air scout gate `G3_SHADOW_OPENING_LIFETIME=1` observes the
+successful exact OPENINGCREDITS.BSF image descriptor open, its first
+successful nonempty read and its actual close. Separate actual
+`sceVideodecCreateDecoder` / `sceVideodecDeleteDecoder` results record
+decoder instance tickets, never codec contents. A serialization lock
+covers only the metadata reduction, not codec/file operations; the file
+lifetime events are recorded while its descriptor still owns its ticket.
+An overlapping descriptor or decoder, stale ticket, or out-of-order
+event cannot qualify.
+
+The reducer has three outcomes (0 unknown, 1 confirmed, 2 conflict).
+Even complete file lifetime plus unique decoder teardown remains
+unknown without a verified guest menu-activation event. There is
+intentionally no production caller for the menu event: the retained
+records do not identify such a uniquely attributable signal and DCB
+shape/elapsed time cannot substitute. Logs say `menu_witness_bound=0`;
+no input is gated or generated. A fixture-only positive menu event
+tests the state contract, not any actual menu. Output is bounded to
+24 rows and one explicit truncation marker.
+
+ARM64 file/decoder objects compiled in both configurations, default
+object contains no new logging, and the lifetime fixture exercised a
+complete-but-unconfirmed session, a fixture-positive menu signal,
+overlapping descriptor/decoder sessions, wrong decoder ticket and
+early/out-of-order menu. No runtime, decode, playback or GPU work was
+performed.

@@ -9,6 +9,7 @@
 #endif
 #include "runtime.h"
 #include <stdio.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
@@ -59,6 +60,8 @@ typedef struct {
     const img_ent *entry;
 #ifdef G3_SHADOW_METADATA_SCOUT
     unsigned opening_member;
+    uint64_t opening_lifetime;
+    bool opening_read_noted;
 #endif
 #endif
 } File;
@@ -291,6 +294,10 @@ static int64_t do_close(int fd) {
     pthread_mutex_lock(&lock);
     File *f=get(fd);
     if (!f) { pthread_mutex_unlock(&lock); return -EBADF; }
+#if defined(GOW3_IOS) && defined(G3_SHADOW_METADATA_SCOUT)
+    if(f->opening_lifetime)
+        g3OpeningLifetimeNote(G3OpeningFileClose,f->opening_lifetime);
+#endif
     if (f->host>=0) close(f->host);
     free_listing(f->dir);
     *f=(File){0};

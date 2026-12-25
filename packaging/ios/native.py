@@ -151,7 +151,7 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None, internal_pr
     def compile_one(src):
         obj = out / (("atrac-" if atrac in src.parents else "") + src.name + ".o")
         command = [*comp, *flags]
-        if sdk=="macosx" and playback and src.name in ("Audio.c", "runtime_file.c", "static_dispatch.c") and os.getenv("G3_SHADOW_METADATA_BUILD")=="1":
+        if sdk=="macosx" and playback and src.name in ("Audio.c", "runtime_file.c", "runtime_videodec.c", "static_dispatch.c") and os.getenv("G3_SHADOW_METADATA_BUILD")=="1":
             command.append("-DG3_SHADOW_METADATA_SCOUT=1")
         if paired and src.name in ("Bootstrap.c","Submit.c","static_dispatch.c"):
             command.append("-DG3_PAIRED_INTERNAL=1")

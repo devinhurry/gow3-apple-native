@@ -8,6 +8,9 @@
 #include <string.h>
 #include <libavcodec/avcodec.h>
 #include <libswscale/swscale.h>
+#ifdef G3_SHADOW_METADATA_SCOUT
+#include "packaging/ios/OpeningLifetimeAudit.h"
+#endif
 
 #define ERR_API_FAIL ((int32_t)0x80C10000)
 #define ERR_STRUCT_SIZE ((int32_t)0x80C10002)
@@ -51,7 +54,11 @@ typedef struct { uint64_t this_size; void *au_data; uint64_t au_size, pts_data, 
 _Static_assert(sizeof(ConfigInfo)==40 && sizeof(ResourceInfo)==56 && sizeof(Ctrl)==24 && sizeof(FrameBuffer)==24 &&
                sizeof(PictureInfo)==112 && sizeof(InputData)==48,"Videodec guest layouts");
 
-typedef struct { AVCodecContext *codec; AVPacket *packet; AVFrame *frame, *nv12; struct SwsContext *sws; } Decoder;
+typedef struct { AVCodecContext *codec; AVPacket *packet; AVFrame *frame, *nv12; struct SwsContext *sws;
+#ifdef G3_SHADOW_METADATA_SCOUT
+    uint64_t openingTicket;
+#endif
+} Decoder;
 
 static uint32_t align(uint32_t value, uint32_t to) { return (value+to-1)&~(to-1); }
 
@@ -85,6 +92,9 @@ static ABI int32_t videodec_create(const ConfigInfo *config, const ResourceInfo 
         avcodec_free_context(&d->codec); av_packet_free(&d->packet); av_frame_free(&d->frame); av_frame_free(&d->nv12);
         free(d); return ERR_API_FAIL;
     }
+#ifdef G3_SHADOW_METADATA_SCOUT
+    d->openingTicket=g3OpeningLifetimeNew(G3OpeningDecoderCreate);
+#endif
     out->this_size=sizeof(*out); out->handle=d; out->version=1;
     return 0;
 }
@@ -176,6 +186,9 @@ static ABI int32_t videodec_delete(Ctrl *ctrl) {
     if (!d) return ERR_HANDLE;
     avcodec_free_context(&d->codec); av_packet_free(&d->packet); av_frame_free(&d->frame); av_frame_free(&d->nv12);
     sws_freeContext(d->sws);
+#ifdef G3_SHADOW_METADATA_SCOUT
+    g3OpeningLifetimeNote(G3OpeningDecoderDelete,d->openingTicket);
+#endif
     free(d);
     ctrl->handle=NULL;
     return 0;

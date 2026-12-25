@@ -60,8 +60,40 @@ static Listing *image_list(const img_ent *dir) {
 }
 #ifdef G3_SHADOW_METADATA_SCOUT
 #include "OpeningIOAudit.h"
+#include "OpeningLifetimeAudit.h"
 #include <time.h>
 static unsigned openingOpenRows[9], openingReadRows[9], openingErrorRows[9];
+static pthread_once_t openingLifetimeOnce=PTHREAD_ONCE_INIT;
+static pthread_mutex_t openingLifetimeLock=PTHREAD_MUTEX_INITIALIZER;
+static G3OpeningLifetime openingLifetime;
+static uint64_t openingLifetimeSeq;
+static bool openingLifetimeEnabled;
+static void opening_lifetime_configure(void) {
+    const char *scout=getenv("G3_SHADOW_FEET_CENSUS"), *audit=getenv("G3_SHADOW_OPENING_LIFETIME");
+    openingLifetimeEnabled=scout && audit && !strcmp(scout,"1") && !strcmp(audit,"1");
+}
+/* Serialize only lifetime metadata, never any file/codec operations.
+ * Event 5 is intentionally not produced: current Air logs have no genuine
+ * uniquely attributable post-credits menu activation event. */
+static uint64_t opening_lifetime(G3OpeningEvent event,uint64_t ticket,bool fresh) {
+    pthread_once(&openingLifetimeOnce,opening_lifetime_configure);
+    if(!openingLifetimeEnabled) return 0;
+    pthread_mutex_lock(&openingLifetimeLock);
+    const uint64_t seq=++openingLifetimeSeq;
+    if(fresh) ticket=seq;
+    const G3OpeningQualification q=g3_opening_observe(&openingLifetime,event,seq,ticket);
+    if(seq<=25)
+        fprintf(stderr,"opening-lifetime event=%u seq=%llu ticket=%llu state=%u "
+                "menu_witness_bound=0 truncated=%u\n",(unsigned)event,(unsigned long long)seq,
+                (unsigned long long)ticket,(unsigned)q,seq==25);
+    pthread_mutex_unlock(&openingLifetimeLock);
+    return ticket;
+}
+uint64_t g3OpeningLifetimeNew(G3OpeningEvent event) { return opening_lifetime(event,0,true); }
+void g3OpeningLifetimeNote(G3OpeningEvent event,uint64_t ticket) {
+    if(ticket && event!=G3OpeningMenuActivated) (void)opening_lifetime(event,ticket,false);
+}
+
 static unsigned opening_audit_member(const char *path) {
     const char *gate=getenv("G3_SHADOW_FEET_CENSUS");
     return gate && !strcmp(gate,"1") ? g3OpeningIOMember(path) : 0;
@@ -88,6 +120,8 @@ static int image_open_inner(const char *guest,int flags) {
     files[fd]=(File){.used=1,.host=-1,.entry=e,.dir=dir};
 #ifdef G3_SHADOW_METADATA_SCOUT
     files[fd].opening_member=opening_audit_member(guest);
+    if(files[fd].opening_member==1)
+        files[fd].opening_lifetime=g3OpeningLifetimeNew(G3OpeningFileOpen);
 #endif
     ++opens;
     pthread_mutex_unlock(&lock);
@@ -129,6 +163,12 @@ static int64_t image_read(int fd,void *buffer,uint64_t size,int64_t offset,int a
             touch_for_write(buffer,size);
             n=G3BlocksRead(rom,romBlocks,e,buffer,size,(uint64_t)offset);
             if (n>=0) {
+#ifdef G3_SHADOW_METADATA_SCOUT
+                if(n>0 && f->opening_lifetime && !f->opening_read_noted) {
+                    f->opening_read_noted=true;
+                    g3OpeningLifetimeNote(G3OpeningFileRead,f->opening_lifetime);
+                }
+#endif
                 if (advance) f->position+=(size_t)n;
                 __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED);
                 __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
