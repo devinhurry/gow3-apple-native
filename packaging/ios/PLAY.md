@@ -23,7 +23,8 @@ desktop application retains its separate renderer.
 
 Use iOS 26 or later with Metal 4 and BC texture support. Install the signed
 IPA for your device. Keep the game volume and the matching `shaders.img`
-outside the IPA. Select both in the app or copy them into its Files folder.
+outside the IPA. Tap the game image or graphics package in the bottom row to
+select files, or copy both into the app’s Files folder.
 When several game volumes are present, select one from the menu. Restart the
 app to switch packs. Use local files for random access during play.
 
@@ -86,6 +87,10 @@ Select the new volume in Play. Automatic language selection and the subtitle def
 require a rebuilt app. The same paired graphics image works with either volume.
 
 ## Build locally
+
+[Prepare the private launcher artwork](../../docs/ios-launcher-preview/README.md)
+once per build Mac before packaging Play. The three exported layers work
+across builds and game editions, including the short demo.
 
 Use an Apple Silicon Mac with macOS 26+, the full Xcode installation and
 Metal toolchain, ARM64 Python 3.12, CMake, Ninja and SPIRV-Cross. The build takes
@@ -269,9 +274,15 @@ python3.12 -B packaging/ios/sign_play.py --check-release "$OUT/iOS-Play/GOW3-CUS
 
 Keep the package, game-derived files, save data and provisioning profiles private.
 
+### 启动器
+
+- 首页底部的「游戏镜像」和「图形包」可打开文件选择器。发现多个镜像时，点「选择镜像」切换。资源就绪后可点「启动游戏」。
+- 「设置」左边显示内部渲染尺寸、输出短边和显示帧率上限。动态模式显示调整范围，自动帧率由游戏控制。运行中的实测帧率见性能浮窗。
+- 点「设置」进入独立页面。左侧切换「画面显示」和「诊断日志」，右侧可点箭头切换，或点数值打开选项列表。「恢复默认」只重置当前分区。
+
 ### 游戏中切换内部渲染尺寸
 
-- iPhone 可以在启动前的图形设置中选择尺寸，也可以在游戏中点屏幕上方的滑杆按钮。固定档位 720p（默认）、540p、432p 和 360p 会适配屏幕比例。选择「自定义尺寸」可直接输入像素宽高，例如 1099 × 637。iPhone 会记住选择。
+- iPhone 可以在「设置 → 画面显示」中选择尺寸，也可以在游戏中点屏幕上方的滑杆按钮。固定档位 720p（默认）、540p、432p 和 360p 会适配屏幕比例。选择「自定义尺寸」可直接输入像素宽高，例如 1099 × 637。iPhone 会记住选择。
 - 追求帧率时，把「显示帧率上限」设为「自动」，在「内部渲染」选「动态分辨率（目标 60 FPS）」。从 432p 起步，按实际新绘制速度与 Metal 4 的 GPU 耗时在 360p、432p、540p 间切换。保留 2× MSAA，低分辨率时场景和游戏内文字会变模糊。切换尺寸时可能短暂停顿。CPU、阴影等开销仍会影响帧率。选固定尺寸或自定义尺寸就会退出动态模式。
 - 动态模式独立于 HUD 和性能诊断。重载时每 6 次新绘制检查一次。连续两组平均帧间隔达到 22 ms 且 GPU 累计耗时达到 17 ms/帧就降一档。如果两组都达到 33 ms 和 25 ms/帧，就直接降到 360p，减少一次纹理迁移。
 - 轻度超时时仍按每 30 次新绘制检查，连续两组平均帧间隔超过 17.5 ms 且 GPU 累计耗时超过 14 ms/帧才降一档。连续八组平均帧间隔低于 17 ms 且 GPU 耗时低于 9.5 ms/帧才升一档，重载会清除升档计数。显示上限、输出宽度和游戏速度仍由原设置控制。
@@ -281,7 +292,7 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 - 启动时按屏幕确定相机投影和游戏的逻辑 VideoOut，游戏过程中更改像素数保留该投影。游戏读回仍使用逻辑布局。发布包只包含 `Game/` 下的一份启动镜像和一套 AOT，`Pair.plist` 的 `internal_profiles` 使用 schema 2。旧双镜像包需要重新打包。
 
 ### iPhone 性能诊断（默认关闭）
-从「启动前图形设置」点选「性能诊断」，再开始游戏。勾选状态会记住，所有信息写入「文件 → 我的 iPhone → 战神 III → log.txt」，无需创建或编辑 `env.txt`。显式开启或关闭优先；以前没有改过菜单选项时，仍兼容 `G3_METAL_STATS` 的旧启动设置。排查结束可取消勾选，下次启动游戏生效。此项不改变分辨率、帧率上限、着色器、存档或游戏输入。
+从「设置 → 诊断日志」点选「性能诊断」，再开始游戏。勾选状态会记住，所有信息写入「文件 → 我的 iPhone → 战神 III → log.txt」，无需创建或编辑 `env.txt`。显式开启或关闭优先；以前没有改过菜单选项时，仍兼容 `G3_METAL_STATS` 的旧启动设置。排查结束可取消勾选，下次启动游戏生效。此项不改变分辨率、帧率上限、着色器、存档或游戏输入。
 
 - `preplay-performance-diagnostics` 确认本次生效，`GNM worker CPU ... worker wall ...` 分开报告线程 CPU 时间与经过时间。
 - 性能诊断开启时，`pso-hitch` 也会记录现场着色器在管线创建前超过 2 ms 的阶段。`live-ps-resolve` 包含片元程序匹配、翻译和绑定，`live-ps-library` 包含创建或等待 Metal 库。顶点程序用 `live-vs-` 前缀。

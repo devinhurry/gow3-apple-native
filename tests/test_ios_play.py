@@ -10,7 +10,7 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/ios"))
-from build import IPA, archive, info, ipa_name
+from build import IPA, archive, info, ipa_name, launcher_art, stage_launcher
 import paired_profiles
 import play_deps
 from sign_play import PREFIX, check_release_ipa, entitlements, inspect_play_ipa, sign
@@ -36,6 +36,25 @@ class PlayBuild(unittest.TestCase):
                              "get-task-allow": True},
             "ExpirationDate": datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=2),
         }
+
+    def test_private_launcher_art_is_complete_and_only_exported_layers_are_staged(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", GOW3_LAUNCHER_ART=tmp):
+            root = Path(tmp)
+            app = root / "GOW3.app"
+            app.mkdir()
+            (root / "menu.png").write_bytes(b"private capture")
+            layers = {"Backdrop.jpg", "Title.png", "Stroke.png"}
+            for name in sorted(layers):
+                with self.assertRaisesRegex(ValueError, "Missing launcher artwork"):
+                    launcher_art()
+                (root / name).write_bytes(name.encode())
+            with patch("build.subprocess.check_output", return_value="bade123\n"):
+                stage_launcher(app, launcher_art())
+            staged = app / "Launcher"
+            self.assertEqual({f.name for f in staged.iterdir()}, layers | {"Build.plist"})
+            metadata = plistlib.loads((staged / "Build.plist").read_bytes())
+            self.assertEqual(metadata["revision"], "bade123")
+            datetime.strptime(metadata["date"], "%Y.%m.%d")
 
     def test_one_container_and_explicit_application_identifier(self):
         bundle = info(play=True)["CFBundleIdentifier"]
