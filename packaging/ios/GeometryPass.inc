@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "SceneTexture.h"
+// Draws targeting the same attachments can share a render pass until
+// a PM4 synchronization point. Retain everything referenced by GPU address.
+__attribute__((objc_direct_members))
+@interface G3Pass : NSObject {
+@public
+    unsigned counted,splits,visibilityStart,visibilityCount;
+    unsigned videoSlot;
+    uintptr_t colorAddress, secondAddress, depthAddress;
+    BOOL skipSplit;
+#if TARGET_OS_OSX
+    BOOL vertexImagesOrdered;
+    id<MTLTexture> bgrSource[4], bgrView[4];
+    MTLPixelFormat bgrFormat[4];
+    unsigned nextBGR;
+    id<MTLRenderPipelineState> plannedPipeline;
+    NSArray *plans;
+#endif
+    BOOL cleared, discardDepth, stencilOnly;
+    G3PlayExtent logicalColor, logicalDepth;
+    G3Range auxiliary[2], clipTransform;
+#if G3_AIR_GLYPH_ROI
+    unsigned airGlyphTag;
+    unsigned airGlyphCandidates[3];
+    unsigned airGlyphVisibilityCount,airGlyphVisibilityAnchor,airGlyphVisibilityWidth;
+    unsigned airGlyphVisibilityTag[3];
+    float airGlyphAtlasUV[3][4];
+#endif
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+    unsigned airUpSerial,airUpLoad;
+    uint64_t airUpFirstVS,airUpFirstPS;
+#endif
+}
+@property(nonatomic,strong) id<MTLBuffer> visibility;
+#if G3_AIR_GLYPH_ROI
+@property(nonatomic,strong) id<MTLBuffer> airGlyphSnapshot;
+@property(nonatomic,strong) id<MTLBuffer> airGlyphNaturalPass;
+@property(nonatomic,strong) id<MTLBuffer> airGlyphVisibility;
+@property(nonatomic,strong) id<MTLBuffer> airGlyphColorWitness;
+@property(nonatomic,strong) NSMutableArray<id<MTLTexture>> *airGlyphAtlases;
+#endif
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+@property(nonatomic,strong) id<MTLBuffer> airUpSamples;
+#endif
+@property(nonatomic,strong) id<MTL4CommandBuffer> commands;
+@property(nonatomic,strong) id<MTL4RenderCommandEncoder> encoder;
+@property(nonatomic,strong) id<MTLResidencySet> set;
+@property(nonatomic,strong) NSMutableArray *objects;
+@property(nonatomic,strong) id<MTLTexture> base, secondary, depth, targetView, secondView;
+@property(nonatomic) MTLPixelFormat format, format2;
+@property(nonatomic) BOOL stencil;
+@property(nonatomic) unsigned draws;
+@end
+@implementation G3Pass
+@end
+
+// A scene resize replaces the attachments. Reuse their immutable dimensions
+// only while the exact Metal objects are still bound to this encoder.
+static inline G3PlayExtent g3PassSize(G3Pass *pass,id<MTLTexture> texture) {
+    if (pass && texture) {
+        if (pass.base==texture) return pass->logicalColor;
+        if (pass.depth==texture) return pass->logicalDepth;
+    }
+    return g3LogicalSize(texture);
+}
+
+// A view describes component mapping, not a snapshot of the pixels. Only
+// use this after validating the live surface or resolving the current MSAA
+// contents. Bindings can name a new Metal object at the same guest address.
+static inline id<MTLTexture> g3PassBGR(G3Pass *pass,id<MTLTexture> texture,MTLPixelFormat format) {
+#if TARGET_OS_OSX
+    if (pass && texture) {
+        for (unsigned i=0;i<4;++i)
+            if (pass->bgrSource[i]==texture && pass->bgrFormat[i]==format) return pass->bgrView[i];
+        id<MTLTexture> view=g3BGR(texture,format);
+        if (view) {
+            unsigned i=pass->nextBGR++%4;
+            pass->bgrSource[i]=texture;
+            pass->bgrFormat[i]=format;
+            pass->bgrView[i]=view;
+        }
+        return view;
+    }
+#endif
+    return g3BGR(texture,format);
+}

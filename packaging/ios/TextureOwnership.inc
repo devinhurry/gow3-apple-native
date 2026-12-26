@@ -142,7 +142,7 @@
             return view;
         }
     }
-    return swizzle ? g3BGR(texture,format) : texture.pixelFormat==format ? texture :
+    return swizzle ? g3PassBGR(_pass,texture,format) : texture.pixelFormat==format ? texture :
         [texture newTextureViewWithPixelFormat:format];
 }
 

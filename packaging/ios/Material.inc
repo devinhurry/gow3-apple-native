@@ -140,7 +140,7 @@
             t[3]>>28==14 && surface.sampleCount==(1u<<((t[3]>>16)&15)))
             return [self colorView:surface address:address format:view swizzle:(t[3]&4095)==0xf2e];
         id<MTLTexture> resolved=[self resolveColor:surface address:address format:view];
-        return (t[3]&4095)==0xf2e ? g3BGR(resolved,view) : resolved;
+        return (t[3]&4095)==0xf2e ? g3PassBGR(_pass,resolved,view) : resolved;
     }
     if (surface && g3Matches(surface,w,h) && surface.sampleCount==1) {
         if (fmt==4 && num==7 && (surface.pixelFormat==MTLPixelFormatR32Float ||

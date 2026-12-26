@@ -47,14 +47,20 @@ typedef BOOL (^G3PixelReadback)(id<MTLTexture> image,void *bytes,NSUInteger row)
         pitch=row;
     }
     BOOL changed=!_previous || _width!=image.width || _height!=image.height || _previous.length!=bytes;
-    if (changed) _previous=[NSMutableData dataWithLength:bytes];
-    if (_previous.length!=bytes) return NO;
-    uint8_t *previous=_previous.mutableBytes;
-    if (pitch==row) {
-        if (!changed && memcmp(previous,source,bytes)) changed=YES;
-        memcpy(previous,source,bytes);
+    if (!usable) {
+        // getBytes and the staged reader already produced a private,
+        // tightly packed snapshot. Keep it instead of copying it again.
+        if (!changed && memcmp(_previous.bytes,source,bytes)) changed=YES;
+        NSMutableData *reuse=_previous;
+        _previous=_scratch;
+        _scratch=reuse;
     } else {
-        for (NSUInteger y=0;y<image.height;y++) {
+        if (changed) _previous=[NSMutableData dataWithLength:bytes];
+        if (_previous.length!=bytes) return NO;
+        uint8_t *previous=_previous.mutableBytes;
+        NSUInteger rows=pitch==row ? 1 : image.height;
+        if (rows==1) row=bytes;
+        for (NSUInteger y=0;y<rows;y++) {
             if (!changed && memcmp(previous+y*row,source+y*pitch,row)) changed=YES;
             memcpy(previous+y*row,source+y*pitch,row);
         }

@@ -38,9 +38,11 @@ static BOOL g3Read(uintptr_t address,void *out,size_t size) {
     return YES;
 }
 static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (void)format; return texture; }
+#include "GeometryPass.inc"
 
 @interface MaterialScreen : NSObject {
     id<MTLDevice> _device;
+    G3Pass *_pass;
     BOOL _ps4DetileGPU, _ps4DetileStats;
     NSMutableData *_materialScratch;
     G3MetalReplay *_replay;

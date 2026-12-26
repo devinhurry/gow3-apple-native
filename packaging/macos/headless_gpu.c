@@ -23,7 +23,9 @@ int gow3gpu_choice_poll(void) { return -2; }
 int gow3gpu_overlay_captures_input(void) { return 0; }
 #endif
 int gow3gpu_vibration_percent(void) { return 100; }
+#ifndef G3_MAC_PLAY_CLOCK
 void gow3gpu_movie_picture(void) { }
+#endif
 #ifndef GOW3_IOS
 int vulkan_smoke(void) { fputs("No Vulkan in CPU bootstrap\n",stderr);return 1; }
 #endif

@@ -27,6 +27,9 @@
 #include <sys/mman.h>
 #ifdef __APPLE__
 #include <TargetConditionals.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <mach/mach.h>
 #ifndef GOW3_IOS
 #include <mach/mach_vm.h>
@@ -1318,6 +1321,23 @@ int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size) {
     return valid;
 }
 
+/* Repeated Metal constant buffers usually match. Only equality matters:
+ * reduce four vectors to one mismatch test per 64 bytes, with no reads
+ * past either end of an unaligned guest span. */
+static inline int metal_bytes_equal(const uint8_t *a,const uint8_t *b,size_t bytes) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    while (bytes>=64) {
+        uint8x16_t d0=veorq_u8(vld1q_u8(a),vld1q_u8(b));
+        uint8x16_t d1=veorq_u8(vld1q_u8(a+16),vld1q_u8(b+16));
+        uint8x16_t d2=veorq_u8(vld1q_u8(a+32),vld1q_u8(b+32));
+        uint8x16_t d3=veorq_u8(vld1q_u8(a+48),vld1q_u8(b+48));
+        if (vmaxvq_u8(vorrq_u8(vorrq_u8(d0,d1),vorrq_u8(d2,d3)))) return 0;
+        a+=64; b+=64; bytes-=64;
+    }
+#endif
+    return !bytes || memcmp(a,b,bytes)==0;
+}
+
 /* Match only a known-readable guest range while its mapping is pinned. Unlike
  * snapshot, do not compare zero-filled protected pages: a miss simply makes
  * the caller take the existing snapshot path. expected is caller-owned memory
@@ -1345,7 +1365,7 @@ int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t
             readable=1;
         }
     }
-    if (readable) match=memcmp((const void *)address,expected,(size_t)size)==0;
+    if (readable) match=metal_bytes_equal((const uint8_t *)address,expected,(size_t)size);
     read_unlock();
     return match;
 }

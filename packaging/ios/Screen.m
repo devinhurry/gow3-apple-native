@@ -128,53 +128,7 @@ static void requestDraw(MTKView *view) {
 #endif
 }
 
-// Draws targeting the same attachments can share a render pass until
-// a PM4 synchronization point. Retain everything referenced by GPU address.
-@interface G3Pass : NSObject {
-@public
-    unsigned counted,splits,visibilityStart,visibilityCount;
-    unsigned videoSlot;
-    uintptr_t colorAddress, secondAddress, depthAddress;
-    BOOL skipSplit;
-#if TARGET_OS_OSX
-    BOOL vertexImagesOrdered;
-#endif
-    BOOL cleared, discardDepth, stencilOnly;
-    G3Range auxiliary[2], clipTransform;
-#if G3_AIR_GLYPH_ROI
-    unsigned airGlyphTag;
-    unsigned airGlyphCandidates[3];
-    unsigned airGlyphVisibilityCount,airGlyphVisibilityAnchor,airGlyphVisibilityWidth;
-    unsigned airGlyphVisibilityTag[3];
-    float airGlyphAtlasUV[3][4];
-#endif
-#if G3_AIR_NATIVE_HORPLUS_SPOTS
-    unsigned airUpSerial,airUpLoad;
-    uint64_t airUpFirstVS,airUpFirstPS;
-#endif
-}
-@property(nonatomic,strong) id<MTLBuffer> visibility;
-#if G3_AIR_GLYPH_ROI
-@property(nonatomic,strong) id<MTLBuffer> airGlyphSnapshot;
-@property(nonatomic,strong) id<MTLBuffer> airGlyphNaturalPass;
-@property(nonatomic,strong) id<MTLBuffer> airGlyphVisibility;
-@property(nonatomic,strong) id<MTLBuffer> airGlyphColorWitness;
-@property(nonatomic,strong) NSMutableArray<id<MTLTexture>> *airGlyphAtlases;
-#endif
-#if G3_AIR_NATIVE_HORPLUS_SPOTS
-@property(nonatomic,strong) id<MTLBuffer> airUpSamples;
-#endif
-@property(nonatomic,strong) id<MTL4CommandBuffer> commands;
-@property(nonatomic,strong) id<MTL4RenderCommandEncoder> encoder;
-@property(nonatomic,strong) id<MTLResidencySet> set;
-@property(nonatomic,strong) NSMutableArray *objects;
-@property(nonatomic,strong) id<MTLTexture> base, secondary, depth, targetView, secondView;
-@property(nonatomic) MTLPixelFormat format, format2;
-@property(nonatomic) BOOL stencil;
-@property(nonatomic) unsigned draws;
-@end
-@implementation G3Pass
-@end
+#include "GeometryPass.inc"
 #include "TextureOwnerState.h"
 
 // Index the immutable offline program library by its GCN id, using the

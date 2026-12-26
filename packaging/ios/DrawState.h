@@ -132,7 +132,8 @@ static void g3ApplyDepthBias(id<MTL4RenderCommandEncoder> en,const uint32_t *c) 
 }
 
 static BOOL g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineState> ps,
-                        id<MTLDepthStencilState> cur_ds,const G3Draw *draw,const float *vp,BOOL symmetric,id<MTLTexture> surface) {
+                        id<MTLDepthStencilState> cur_ds,const G3Draw *draw,const float *vp,BOOL symmetric,
+                        id<MTLTexture> surface,G3PlayExtent logical) {
     const uint32_t *c=draw->context;
     struct { uint32_t st_ref[2]; float blend_color[4]; } S;
     if (!g3StencilReferences(c,S.st_ref)) return NO;
@@ -142,7 +143,6 @@ static BOOL g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineStat
     unsigned x=c[0xc]&0x7fff,y=(c[0xc]>>16)&0x7fff;
     MTLScissorRect sc={x,y,draw->width-x,draw->height-y};
 #if G3_PLAY_ASPECT
-    G3PlayExtent logical=g3LogicalSize(surface);
     unsigned w=(unsigned)surface.width,h=(unsigned)surface.height;
     if (w!=logical.width || h!=logical.height) {
         if (x>draw->width || y>draw->height || !logical.width || !logical.height) return NO;

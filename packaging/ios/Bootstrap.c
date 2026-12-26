@@ -43,6 +43,9 @@ static G3RecoveryDrain airWideDrain=G3_RECOVERY_DRAIN_INIT;
 #endif
 
 #include "NxTiming.h"
+#if G3_MAC_PLAY_CLOCK
+#include "MacPlayTiming.h"
+#endif
 #include "third_party/nxnative/dm/gfx/nvn/nvn_pace.h"
 #include "cpu/trace.h"
 #include <limits.h>
@@ -101,6 +104,27 @@ static atomic_uint_fast64_t draw_count;
 static dispatch_queue_t scanout;
 static atomic_int interval;
 static _Atomic(float) output_gamma=1.0f;
+
+#if G3_MAC_PLAY_CLOCK
+static int macFPSLimit;
+static atomic_bool macUnlocked;
+static _Atomic uint64_t lastPicture;
+extern uint64_t runtime_tsc_frequency(void);
+
+void gow3gpu_movie_picture(void) {
+    atomic_store(&lastPicture,clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    atomic_store(&macUnlocked,false);
+}
+
+// Called once per simulation step by the qualified Mac Play AOT unit.
+float g3MacStep(float original,uint64_t ticks,int variable) {
+    static _Thread_local G3MacClock clock;
+    bool active=g3MacCanUnlock(macFPSLimit,atomic_load(&interval),variable,
+                               clock_gettime_nsec_np(CLOCK_UPTIME_RAW),atomic_load(&lastPicture));
+    atomic_store(&macUnlocked,active);
+    return g3MacVariableStep(&clock,original,(int64_t)ticks/(double)runtime_tsc_frequency(),active);
+}
+#endif
 
 float gow3_ios_gamma(void) { return atomic_load(&output_gamma); }
 
@@ -612,6 +636,9 @@ int gow3_ios_draw(const G3Draw *draw) {
 }
 
 typedef struct { int index; int64_t arg; uint64_t first;
+#if G3_MAC_PLAY_CLOCK
+    bool unlocked;
+#endif
 #if G3_NX_AGGREGATES
     uint64_t acceptedNs,scene; unsigned hold;
 #endif
@@ -638,8 +665,14 @@ static void scanout_frame(void *opaque) {
     // A new video port queues even its first flip for the next refresh.
     // Seed with submission time, so time already spent in the queue counts.
     if (request.first) nvn_pace_follow(&beat,request.first);
-    uint64_t ns=nvn_pace(&beat,clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),
-                        atomic_load(&interval)*1000000000ull/60);
+    unsigned hold=atomic_load(&interval);
+    uint64_t refresh=hold*1000000000ull/60;
+#if G3_MAC_PLAY_CLOCK
+    // A zero period follows submission. Keep all GPU completion, slot
+    // ownership and guest flip signalling on the existing serial queue.
+    if (request.unlocked && hold==1) refresh=0;
+#endif
+    uint64_t ns=nvn_pace(&beat,clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),refresh);
     // A ring slot can receive the GPU copy before the target refresh.
     // The consumer must not see that slot or a flip event until the beat.
     uint64_t deadline=ns && !display.preview && display.delayedCopyPublication ? beat.target : 0;
@@ -754,6 +787,9 @@ static ABI int32_t submit_flip(int32_t handle,int index,int mode,int64_t arg) {
     if (!request) { pthread_mutex_unlock(&flip_guard); return (int32_t)0x80290012; }
     if (getenv("G3_GNM_TRACE")) fprintf(stderr,"GNM flip %llu index=%d arg=%lld\n",latest.count+1,index,arg);
     *request=(Flip){index,arg,(!latest.pending && !latest.count) ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0};
+#if G3_MAC_PLAY_CLOCK
+    request->unlocked=atomic_load(&macUnlocked) && atomic_load(&interval)==1;
+#endif
 #if G3_TRACK_GUEST_EOP
     request->observed=observed;
     request->ingressPrefix=g3EopTraceEnabled ? g3CurrentIngress() : 0;
@@ -856,6 +892,13 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     char boot[PATH_MAX], patches[PATH_MAX], content[PATH_MAX];
     if (!result || !bundle || !app0 || !user || !screen.resize || !screen.targets || !screen.width || !screen.height) return -1;
     memset(result,0,sizeof(*result));
+#if G3_MAC_PLAY_CLOCK
+    int limit=g3MacFPSLimit(getenv("G3_MAC_FPS_LIMIT"));
+    if (limit<0) {
+        snprintf(result->error,sizeof(result->error),"G3_MAC_FPS_LIMIT must be 0 or 60");
+        return -1;
+    }
+#endif
 #if G3_AIR_WIDE_REGISTRATION
 #if G3_AIR_NATIVE_METADATA
 #if G3_AIR_NATIVE_43_METADATA
@@ -925,6 +968,10 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
         return -1;
     }
     g3_render_shader_reset();
+#if G3_MAC_PLAY_CLOCK
+    macFPSLimit=limit;
+    printf("Mac Play variable step: fps_limit=%d\n",limit);
+#endif
     report=result;
     display=screen;
     if (setjmp(stop)) {

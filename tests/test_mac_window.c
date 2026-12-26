@@ -155,6 +155,15 @@ static void real_mapping(void) {
     assert(cached(va,sizeof(out),(uint64_t)physical+32)==pool_fd);
     assert(runtime_memory_metal_matches(va,out,sizeof(out)));
     assert(runtime_memory_metal_matches(va,(const void *)va,sizeof(out)));
+    /* Unequal alignments, every vector lane and the scalar tail. */
+    uint8_t odd[261];
+    assert(runtime_memory_metal_snapshot(va+3,odd+1,259));
+    for (unsigned i=0;i<259;i++) {
+        odd[i+1]^=1;
+        assert(!runtime_memory_metal_matches(va+3,odd+1,259));
+        if (i) assert(runtime_memory_metal_matches(va+3,odd+1,i));
+        odd[i+1]^=1;
+    }
     out[127]^=0x80;
     assert(!runtime_memory_metal_matches(va,out,sizeof(out)));
     out[127]^=0x80;

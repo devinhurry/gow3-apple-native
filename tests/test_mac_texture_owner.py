@@ -27,8 +27,7 @@ class MacTextureOwner(unittest.TestCase):
             geo = (IOS / "Geometry.inc").read_text()
             submit = (IOS / "Submit.c").read_text()
             (temp / "OwnerHelpers.inc").write_text(
-                part(screen, "static id<MTLTexture> g3BGR(", "static void requestDraw(") +
-                part(screen, "@interface G3Pass", "#include \"TextureOwnerState.h\""))
+                part(screen, "static id<MTLTexture> g3BGR(", "static void requestDraw("))
             (temp / "OwnerFinish.inc").write_text(part(
                 geo, "- (BOOL)finishGeometry:(G3Reason)", "// Start a new encoder"))
             (temp / "OwnerPublish.inc").write_text(part(

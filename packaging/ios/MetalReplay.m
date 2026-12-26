@@ -446,6 +446,12 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 - (void)encoded:(NSArray *)objects {
     [_active.objects addObject:objects];
     _active.encoders++;
+#if TARGET_OS_OSX
+    // Let the worker encode a completed pass while the PM4 thread builds
+    // the next one. This publishes CPU records only. The existing cut and
+    // terminal paths still own residency, queue commits and guest signals.
+    if (_recording && g_rb_cur && g_rb_cur->n>=REC_BLK/4) rec_publish();
+#endif
 }
 
 - (void)onCompletion:(G3PostAction)action {

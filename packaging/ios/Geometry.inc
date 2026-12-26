@@ -264,7 +264,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     if (layout==G3_AUX_SCENE) {
         memcpy(args.guest.viewport,viewport,sizeof(viewport));
         // Depth-only passes also use the physical-to-logical ratio.
-        G3PlayExtent logical=base ? g3LogicalSize(base) : (G3PlayExtent){1,1};
+        G3PlayExtent logical=base ? g3PassSize(_pass,base) : (G3PlayExtent){1,1};
         if (!g3GuestDimensions(&args.guest,base ? base.width : 1,base ? base.height : 1,logical.width,logical.height))
             return g3BindError(stage,__LINE__,UINT_MAX);
     } else if (layout==G3_AUX_GCN) {
@@ -929,8 +929,12 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         id<MTLTexture> exposurePrior=incompleteExposure ? base : nil;
         if (incompleteExposure && base && (base.pixelFormat!=MTLPixelFormatRG16Float ||
             !g3Matches(base,draw->width,draw->height))) base=nil;
-        if ((!base || base.sampleCount!=samples || !g3Contains(base,draw->width,draw->height)) && slot==16 && !(c[0x1e0]&(1u<<30))) base=[self surface:draw];
-        if (!base || base.sampleCount!=samples || !g3Contains(base,draw->width,draw->height)) return g3DrawError(draw,__LINE__);
+        G3PlayExtent extent=g3PassSize(_pass,base);
+        if (!base || base.sampleCount!=samples || extent.width<draw->width || extent.height<draw->height) {
+            if (slot!=16 || (c[0x1e0]&(1u<<30))) return g3DrawError(draw,__LINE__);
+            base=[self surface:draw];
+            if (!base || base.sampleCount!=samples || !g3Contains(base,draw->width,draw->height)) return g3DrawError(draw,__LINE__);
+        }
         format=incompleteExposure ? MTLPixelFormatRG16Float :
             draw->format==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
         exposureInitialized=incompleteExposure && base==exposurePrior;
@@ -973,7 +977,8 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         G3DepthOwnerState owner=G3DepthOwnerUnchecked;
         const BOOL depthOwnerOK=depthTypeOK && [_replay valid:@(depthAddress) depthOwner:&owner];
         if(depthOwnerOK) owner=G3DepthOwnerValid;
-        if (!depthOwnerOK || !g3Contains(depth,draw->width,draw->height) ||
+        G3PlayExtent extent=depthOwnerOK ? g3PassSize(_pass,depth) : (G3PlayExtent){0};
+        if (!depthOwnerOK || extent.width<draw->width || extent.height<draw->height ||
             (color && (depth.width!=target.width || depth.height!=target.height || depth.sampleCount!=target.sampleCount))) {
             // An alternate Z read base is a witness, not a fallback. Do
             // not bind it, refresh validity, or expose either guest address.
@@ -1099,6 +1104,8 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         batch.targetView=target;
         batch.secondView=second;
         batch.depth=depth;
+        batch->logicalColor=g3LogicalSize(base);
+        batch->logicalDepth=g3LogicalSize(depth);
         batch.format=format;
         batch.format2=second.pixelFormat;
         batch.stencil=stencil;
@@ -1396,7 +1403,13 @@ retryPipeline:
     }
     if (!_bindingPlans) _bindingPlans=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality
                                                            valueOptions:NSPointerFunctionsStrongMemory];
-    NSArray *plans=[_bindingPlans objectForKey:pipeline];
+    // Consecutive draws with the same PSO have identical reflection.
+    // Only the plan is shared. Bindings and guest data are still read below.
+    NSArray *plans=nil;
+#if TARGET_OS_OSX
+    if (batch->plannedPipeline==pipeline) plans=batch->plans;
+#endif
+    if (!plans) plans=[_bindingPlans objectForKey:pipeline];
     if (!plans) {
         NSArray *vp=g3BindingStagePlan(pipeline.reflection.vertexBindings,vertexLayout);
         NSArray *fp=g3BindingStagePlan(pipeline.reflection.fragmentBindings,fragmentLayout);
@@ -1409,6 +1422,12 @@ retryPipeline:
         plans=@[vp,fp];
         [_bindingPlans setObject:plans forKey:pipeline];
     }
+#if TARGET_OS_OSX
+    if (batch->plannedPipeline!=pipeline) {
+        batch->plannedPipeline=pipeline;
+        batch->plans=plans;
+    }
+#endif
     if (incompleteExposure && !g3IncompleteVertexReadOnly(pipeline.reflection)) {
         g3_render_shader_failure(false,draw->vs,"layout-rejected","incomplete-list-vertex-access");
         return g3DrawError(draw,__LINE__);
@@ -1641,7 +1660,7 @@ retryPipeline:
 #endif
 #if G3_INTERNAL_RASTER_METRICS
     id<MTLTexture> raster=base ?: depth;
-    G3PlayExtent logical=g3LogicalSize(raster);
+    G3PlayExtent logical=base ? batch->logicalColor : batch->logicalDepth;
     float actualVP[4]={vp[0],vp[1],vp[2],vp[3]};
     unsigned sx=c[0xc]&0x7fff,sy=(c[0xc]>>16)&0x7fff;
     if (logical.width && logical.height) {
@@ -1657,7 +1676,8 @@ retryPipeline:
     // edges so the next ordinary draw restores its original viewport.
     if (overlay!=G3OverlayNone) g_ed.ok&=~ED_VP;
 #endif
-    if (!g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric,base ?: depth)) {
+    if (!g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric,base ?: depth,
+                     base ? batch->logicalColor : batch->logicalDepth)) {
         g3RenderLog("gnm-unsupported-stencil-reference control=%x ops=%x front=%x back=%x",
                     c[0x200],c[0x10b],c[0x10c],c[0x10d]);
         return g3DrawError(draw,__LINE__);

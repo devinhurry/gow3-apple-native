@@ -126,11 +126,11 @@ def build_objects(profile, resources, work, sdk, jobs, *, play=False, internal_p
         verify_profile(profile)
         src = adaptive_sources((profile/"boot-linked.bin").read_bytes(), aspect_base,
                                (resources/"Recompiler/bin/gow3-aot-recomp").resolve(), work)
-        return compile_units(src, resources, work, sdk, jobs, play)
+        return compile_units(src, resources, work, sdk, jobs, play, mac_clock=play and sdk=="macosx")
     return compile_units(profile/"aot",resources,work,sdk,jobs,play)
 
 
-def compile_units(src,resources,work,sdk,jobs,play):
+def compile_units(src,resources,work,sdk,jobs,play,*,mac_clock=False):
     sources = sorted(src.glob("recomp*.c"))
     if len(sources) < 2 or sources[0].name != "recomp.c":
         raise ValueError("Missing local guest C sources in " + str(src))
@@ -174,6 +174,14 @@ def compile_units(src,resources,work,sdk,jobs,play):
         half.parent.mkdir(exist_ok=True)
         half.write_bytes(particle_mode.enable_half_resolution(src/half.name))
         sources = [half if p.name == half.name else p for p in sources]
+
+    if mac_clock:
+        import mac_play_timing
+        clock = destination / "clock" / mac_play_timing.UNIT
+        unit, = (p for p in sources if p.name == clock.name)
+        clock.parent.mkdir(exist_ok=True)
+        clock.write_text(mac_play_timing.bind_clock(unit.read_text()))
+        sources = [clock if p == unit else p for p in sources]
 
     def compile_source(source):
         signature = inputs.copy()

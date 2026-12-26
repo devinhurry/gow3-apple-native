@@ -301,6 +301,8 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 - `present-pacing` 在每 300 次完成的 VideoOut 拷贝，或约 5–6 秒内仍有呈现/拷贝反馈时，分别统计显示机会、上限延迟、真正的正呈现时间、重复环形缓冲画面、已确认或未知的来源。低运动菜单不必等 300 次。来源只计已确认提交的来宾绘制代次，不能当作像素变化或用翻页数代替实际显示确认。每段含前后台代次，回调可以跨越统计边界。
 
 ### 游戏内 FPS（Mac / iPhone）
+- Mac Metal 4 Play 默认在可变步长的游戏画面中不限帧。用 `G3_MAC_FPS_LIMIT=60` 启动可恢复原来的 60 帧节奏，`0` 恢复不限帧。视频播放、固定步长和游戏指定的较低刷新率继续按原节奏运行。此设置只影响 Mac Play。
+- 和 [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked/tree/1b226a9) 一样，高帧率时用实际经过的时间推进游戏。Mac Play 对相邻两次计时取平均，遇到暂停或长时间卡顿时清除历史。VideoOut 使用 [nxnative](https://github.com/seedds/nxnative) 的零周期模式，仍等待真实 GPU 结果和画面复制完成。
 - Mac Metal 4 显示新绘制帧率与内部渲染尺寸，例如 `58.4 FPS · 1280×720`。按 **F** 隐藏或恢复；启动前可设 `G3_FPS_HUD=0`。无窗口与跑分模式不创建 HUD。
 - iPhone HUD 沿用 TouchNX nxnative 左上角的竖排样式（黑色半透底、等宽数字）。显示温度状态、实际已上屏 FPS、内部渲染短边和屏幕 drawable 短边（如 `540p➞1080p`）、进程 CPU 和内存。内部尺寸来自实际完成的游戏绘制；输出来自本次真正上屏的 drawable，未确认时只显示已知的内部一侧。普通输出和 30 上限都按真实呈现统计，没有足够确认时显示 `-- FPS`；30 上限只限屏幕输出，不限制游戏速度。系统指标每秒在后台队列取样，未开启 HUD 时停止取样。原设置开关、后台暂停行为与 Mac HUD 不变。
 

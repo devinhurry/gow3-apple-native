@@ -13,6 +13,10 @@
 
 extern bool g3TestPublished(uint64_t *buffers,uint64_t *held);
 
+@interface G3MetalReplay (RecordFixture)
+- (id<MTLResidencySet>)testRealResidency;
+@end
+
 enum { Pixels=64, DrawsPerSegment=16, Segments=Pixels/DrawsPerSegment,
        Dispatches=2053, Stride=256, RenderSlots=5 };
 static _Atomic unsigned gStops, gTimedOut, gCompleted[2];
@@ -110,6 +114,15 @@ static BOOL beginCase(G3RecordCase *c) {
     CHECK([c.replay begin:&error]);
     CHECK(c.replay.commands && c.replay.residency && c.replay.vertex && c.replay.fragment);
     CHECK(c.replay.vertex!=c.replay.fragment);
+    [c.replay.residency addAllocation:c.inputs];
+    [c.replay.residency addAllocation:c.inputs];
+    [c.replay.residency removeAllocation:c.inputs];
+    [c.replay.residency addAllocation:c.inputs];
+    [c.replay.residency commit];
+    CHECK([[c.replay testRealResidency] containsAllocation:c.inputs]);
+    [c.replay.residency removeAllocation:c.inputs];
+    [c.replay.residency commit];
+    CHECK(![[c.replay testRealResidency] containsAllocation:c.inputs]);
     [c.replay.residency addAllocation:c.inputs];
     [c.replay.residency addAllocation:c.output];
     [c.replay.residency addAllocation:c.image];

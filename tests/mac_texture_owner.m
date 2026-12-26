@@ -9,6 +9,7 @@
 #import "Bootstrap.h"
 #import "PassPlanner.h"
 #import "OwnerHelpers.inc"
+#include "GeometryPass.inc"
 #include <string.h>
 #include <time.h>
 
@@ -99,6 +100,21 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     id<MTLTexture> old=[device newTextureWithDescriptor:d], replacement=[device newTextureWithDescriptor:d];
     CHECK(old && replacement);
     CHECK([self installAdaptiveSurface:old address:0x1000 bytes:256 upgradeable:YES]);
+    _pass=[G3Pass new];
+    _pass.base=old;
+    _pass->logicalColor=(G3PlayExtent){16,12};
+    CHECK(g3PassSize(_pass,old).width==16 && g3PassSize(_pass,old).height==12);
+    CHECK(g3PassSize(_pass,replacement).width==8);
+    _pass.depth=replacement;
+    _pass->logicalDepth=(G3PlayExtent){32,24};
+    CHECK(g3PassSize(_pass,replacement).height==24);
+    _pass.depth=nil;
+    id<MTLTexture> firstView=[self colorView:old address:0x1000 format:old.pixelFormat swizzle:YES];
+    CHECK(firstView && firstView.parentTexture==old);
+    CHECK([self colorView:old address:0x1000 format:old.pixelFormat swizzle:YES]==firstView);
+    CHECK(g3PassBGR(_pass,replacement,old.pixelFormat).parentTexture==replacement);
+    CHECK(g3PassBGR(_pass,old,MTLPixelFormatRGBA8Unorm_sRGB).pixelFormat==MTLPixelFormatRGBA8Unorm_sRGB);
+    CHECK(g3PassBGR(_pass,old,old.pixelFormat)==firstView);
     _resolved[@0x1000]=old; _resolvedEpochs[@0x1000]=@1; [_resolvedSources setObject:old forKey:@0x1000];
     failMapping=YES;
     CHECK(![self installAdaptiveSurface:replacement address:0x1000 bytes:256 upgradeable:YES]);
@@ -111,6 +127,8 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     CHECK([self validColorSource:old address:0x1000] && !(generation&1));
     ++generation;
     CHECK(![self validColorSource:old address:0x1000]); // permanently odd
+    CHECK(![self colorView:old address:0x1000 format:old.pixelFormat swizzle:YES]);
+    _pass=nil;
     ++generation;
     CHECK([self validColorSource:old address:0x1000]);
     ++generation; finishMappingOnRead=1;

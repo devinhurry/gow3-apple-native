@@ -122,6 +122,8 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None, internal_pr
         command = [*comp, *flags]
         if adaptive and src.name in ("Bootstrap.c","Submit.c","probe.c","runtime_memory.c"):
             command.append("-DG3_PLAY_ASPECT=1")
+        if adaptive and playback and sdk=="macosx" and src.name in ("Bootstrap.c","headless_gpu.c"):
+            command.append("-DG3_MAC_PLAY_CLOCK=1")
         if internal_proof and src.name=="Submit.c":
             command.append("-DG3_INTERNAL_540_LOCAL_PROOF=1")
         if playback and src.name in ("Bootstrap.c","NxTiming.c"):

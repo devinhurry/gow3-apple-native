@@ -74,6 +74,8 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
     return texture;
 }
 
+#include "GeometryPass.inc"
+
 @interface ResidencySpy : NSObject
 @property(nonatomic,strong) NSMutableArray *allocations;
 - (void)addAllocation:(id)allocation;
@@ -91,6 +93,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
 @interface BindingScreen : NSObject {
     G3MaterialGroups *_materialGroups;
     NSMapTable *_bindingPlans;
+    G3Pass *_pass;
     G3Range _cached[2];
     G3Uniforms _uniform;
     BOOL _useUniformSnapshots;
@@ -139,6 +142,8 @@ static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line
     for (id<MTLBinding> b in pipeline.reflection.fragmentBindings)
         if ([b.name isEqual:@"push_data"])
             fragmentLayout=g3LiveAuxLayout(pipeline.reflection.fragmentBindings,@"fragment",@"binding_wide");
+    if (!_pass) _pass=[G3Pass new];
+    G3Pass *batch=_pass;
 #include "BindingCache.inc"
     *out=plans;
     return YES;
@@ -507,6 +512,7 @@ int main(int argc,const char *argv[]) {
                 CHECK([screen plansForPipeline:(id)key out:&fakePlans]);
                 CHECK([screen plansForPipeline:(id)key out:&fakeAgain] && fakeAgain==fakePlans);
             }
+            CHECK([screen plansForPipeline:other out:&otherPlans]); // end the run of draws using key
             CHECK(!weakKey);
             puts("PASS: pipeline plan cache");
 
