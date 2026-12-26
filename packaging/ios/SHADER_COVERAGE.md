@@ -366,8 +366,10 @@ the real binder. Neither check compares those offsets to each compiled
 function's members. A coverage pass alone cannot certify that match.
 
 [Issue #1](https://github.com/devinhurry/gow3-macos-arm64/issues/1) tracks
-that remaining check. The proposed approach is to derive field names,
-types, byte offsets and bounds from the compiled functions offline, share
+that remaining check. The [layout comparison and proposal](../../docs/metal4-aux-layout.md)
+records both layouts found in the same supplement library. The proposed
+approach is to derive field names, types, byte offsets and bounds from
+the compiled functions offline, share
 identical layouts, and bind by the selected library and function after
 alias resolution. Metal reports [member offsets in bytes](https://developer.apple.com/documentation/metal/mtlstructmember/offset).
 Check required fields against their writer once when building the binding
