@@ -134,3 +134,18 @@ M2 Air 16 GB，macOS 26.6.2，ARM64 无窗口 Metal 4，完整 CUSA01740 盖亚�
 - Mac 的 VideoOut 复制仍在原定截止时间之前进行。等待下一拍时使用 [Darwin 一次性定时器](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/event.h)的 `NOTE_CRITICAL` 减少系统合并唤醒。独立试验在相同交互优先级下交替等待 8–16 ms，各测 300 次，原休眠的额外等待中位数和 P99 为 1.581、6.956 ms，新方法为 0.028、1.053 ms。这个试验不涉及渲染。
 - 在启用按地址等待与一次性定时器、尚未加入唤醒提示的诊断轮 `readyWordTiming`，按输出时间对齐，+60 至 +479 内落在慢路径的 341 次翻转等待中，有 340 次在事件线程回到等待入口时已读到目标值。此前的按时轮询在这些入口后又用了 233.28 ms，中位数 0.68 ms。该统计包含线程调度时间，不能直接换算为 FPS。
 - 诊断可执行文件 `probe/macosx/play` 与 `latency/macosx/play` 的 SHA-256 分别为 `a0ce2b79818b700e4d4470427de1019b271142301a930d471330c7df7db30818`、`48481a0e17e04963a4a187957d3aec1a9fab1ae6bce9d8d1f97864cc3111a506`。本地诊断文件在上节测试根目录的 `mac-low/sync/`，包括 `events.py`、`align.py`、`wakes.py`、`arrival.py` 和 `refresh.c`。带额外计时的运行单独保存。
+
+### 同版热缓存的逐帧跟踪
+
+在上述 M2 Air 首战固定配置上，对 `1a29108` 增加临时逐次计时，按首个战斗大提交和输出序号对齐。这里的跟踪会影响调度，帧率对照见[主线记录](main-fps-ledger.md)。本地脚本在 `mac-low/sync/{detailed/instrument.py,align.py,late.py,producer.py,decoder.py}`，诊断程序 SHA-256 为 `13dfc63c1d2856ad857da38a5e03c36b395e7336d602419158780f4f1d871ae4`。
+
+- `readyWakeDetail` 是跨构建准备轮，启动期间另一进程也在运行游戏。+235 的 162.90 ms 间隔内出现现场片段着色器首次建库，随后管线归档命中。直接用该轮的缓存启动同一程序，`readyWakeDetailHot` 恢复 20 个变体，开战附近未见新建库。
+- 热缓存轮的 +60 至 +479 期间，按等待开始时刻归组，183 次遮挡查询等待平均 3.92 ms。将每次等待结束与对应提交的 GPU 结束时刻对齐，差值中位数 0.216 ms，P95 为 1.695 ms。这里包含回调、计数写回、资源释放和线程唤醒。最慢 5 个输出在 +60、+77、+62、+94、+65，其中 +77 从上次输出至进入 VideoOut 没有遮挡等待。VideoOut 准备、提交与等待复制共用 7.98 ms，下一批的 0.57 ms 遮挡等待落在该区间内。
+- 视频解码在 +269 至 +281 之间发起 23 次，送出 21 张 1920×1080 图像。该轮最慢 5 个输出均在这之前。[GOW3rehooked 的 WriteNV12](https://github.com/cuesta4/GOW3rehooked/blob/1b226a976735052fb9c6907d5c7dd65369c3fa5d/src/orbis/internals/videodec/videodec.cpp#L58-L71) 直接交织色度。合成帧交错测量 80 轮，直接写入平均 0.066 ms，原转换和复制为 0.192 ms，每轮核对全帧。该试验只测转换，保留在本地 `mac-low/sync/planar/bench.c`。
+- +60 的输出间隔为 36.45 ms。以上次输出为零点，一段 GPU 工作从 12.34 ms 到 27.37 ms。工作线程在 20.25 ms 开始等序号 15942 的遮挡结果，该序号的 GPU 工作在 32.58–33.75 ms 执行，等待到 34.15 ms 结束。此时 +60 的 VideoOut 从 32.62 ms 已开始。缩短线程等待对当前输出的帮助受两者重叠限制。
+
+### 提前提交已编码绘制的试验
+
+在查询依赖前一批命令、当前批已结束的绘制不少于 64 次时，尝试在等待前把现有命令提交到同一队列。保留原始查询、完成动作和逻辑序号，避开未完成的可见性、深度丢弃、计算与正在绘制的 VideoOut。临时程序 `mac-low/sync/ahead/macosx/play` 的 SHA-256 为 `29ff0cb4ead95d315ff358cb3954dc4372a400bcf01a479cdbabec25c61f127b`。脚本为同目录上一级的 `proto.py` 和 `link.py`，统计用 `mac-low/sync/analysis.py`。
+
+`readyPrefetchSeed` 取自 `readyWakeWarm`，`readyPrefetchWarm` 取自 `readyPrefetchSeed`。两次持续战斗的 6 组完整统计中，VideoOut 复制前排队均值为 1.303、1.599 ms，主线 `readyWakeRepeat`、`readyWakeFull` 为 0.365、0.512 ms。两轮试验中超过 20 ms 的输出分别有 54、56 个。准备轮开战附近新建 3 个库。热启动轮片头与另一进程重合，锚点推迟到 5598，+49 仍有一次现场建库。该试验未显示可重复的收益，保留原有分段提交策略。
