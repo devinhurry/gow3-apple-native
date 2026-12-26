@@ -15,31 +15,50 @@ body {
   font: 400 calc(3 * var(--unit))/1.4 "PingFang SC", sans-serif;
   text-shadow: 0 2px 5px #100502;
 }
-.backdrop, .backdrop::before, .backdrop::after {
-  position: fixed;
+.backdrop, .backdrop::before, .backdrop::after, .scene {
+  position: absolute;
   inset: 0;
   pointer-events: none;
 }
 .backdrop {
+  position: fixed;
   z-index: -1;
-  background: url(olympus.webp) left center / 76% 100% no-repeat;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 20% 63%, #452622, #120b0a 50%, #090505);
 }
 .backdrop::before {
   content: "";
-  background: url(../../packaging/macos/launcher/assets/GOW-3-Art.jpg) center / cover;
-  width: 65%;
-  left: 40%;
-  top: -34%;
-  bottom: -2%;
-  mask-image: linear-gradient(90deg, transparent 22%, #0002 35%, black 62%);
-  filter: sepia(.38) saturate(1.26) brightness(.74) contrast(1.09);
+  background: url(temples.png) left 32% / 88% 124% no-repeat;
+  mask-image: linear-gradient(90deg, black 18%, transparent 39%), linear-gradient(transparent 37%, black 49%);
+  mask-composite: intersect;
+  filter: brightness(1.35);
+}
+.scene {
+  background: url(throne.png) left center / auto 100% no-repeat;
+  left: calc(84% - 74dvh);
+  mask-image: linear-gradient(90deg, transparent 29%, black 64%);
 }
 .backdrop::after {
   content: "";
   background:
-    linear-gradient(0deg,#090404e8,transparent 29%,transparent 82%,#1005047a),
-    radial-gradient(ellipse 29% 81% at center, #090504eb 10%, #0b0504ab 48%,transparent 100%),
-    radial-gradient(ellipse 80% 89% at center,transparent 47%,#070304cd);
+    linear-gradient(0deg,#090404f8,transparent 29%,transparent 82%,#10050460),
+    radial-gradient(ellipse 31% 78% at center, #090504df 10%, #0b050482 48%,transparent),
+    radial-gradient(ellipse 68% 87% at center,transparent 44%,#070304bd);
+}
+#storm:target::before {
+  filter: none;
+  background: url(menu.png) left center / 160% 100% no-repeat;
+  mask-image: linear-gradient(90deg, black 10%, transparent 19%);
+}
+#storm:target .scene {
+  left: 0;
+  background: url(menu.png) left center / 113.5% 100% no-repeat;
+  mask-image:
+    linear-gradient(90deg, transparent 72%, black 79%),
+    linear-gradient(0deg, transparent 13%, black 22%, transparent 53%),
+    linear-gradient(90deg, transparent 14%, black 26%);
+  mask-composite: add, intersect;
+  filter: brightness(.92);
 }
 main { min-height: 100dvh }
 button {
@@ -62,13 +81,17 @@ button:active { filter: brightness(1.35) }
   align-items: center;
   flex-direction: column;
   justify-content: space-between;
-  padding: 5.4dvh 0 var(--bottom);
+  padding: 2.1dvh 0 var(--bottom);
 }
+/* Isolate the title strip above the menu text in the 1680 x 720 capture. */
 .title {
-  width: calc(82 * var(--unit));
-  display: block;
-  filter: drop-shadow(0 2px 4px #140404) drop-shadow(0 0 15px #a5200a70);
+  width: min(98vw, 113dvh);
+  aspect-ratio: 4.15;
+  background: url(menu.png) 32.5% 7.7% / 222.22% auto no-repeat;
+  mask-image: radial-gradient(ellipse 49% 52% at 50% 56%, black 70%, transparent);
+  filter: brightness(1.24);
 }
+
 .credit, .status, .rule, .menu button, #settings header, #settings nav button, .value, .row {
   display: flex;
   align-items: center;
@@ -87,6 +110,7 @@ button:active { filter: brightness(1.35) }
   background: var(--gold);
   transform: rotate(45deg);
 }
+.menu { margin-bottom: 2.5dvh }
 .menu button, #settings nav button, h1 {
   font-family: var(--serif);
   font-weight: 900;
@@ -258,8 +282,8 @@ h1 {
 }
 @media (max-aspect-ratio: 5/4) {
   :root { --unit: .92vw }
-  .backdrop { background-size: auto 80%; background-position: 18% bottom }
-  .backdrop::before { top: 0; bottom: 50%; left: 0; width: 100%; mask-image: linear-gradient(black,transparent) }
+  .backdrop { opacity: .55 }
+  .scene { left: calc(94% - 74dvh) }
   #home { padding-top: 13dvh }
   #settings { padding-inline: 6vw }
   #settings header { height: 13dvh }

@@ -116,3 +116,15 @@ document.querySelector("#back").onclick = goBack;
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") goBack();
 });
+
+// Game art stays outside Git. Report missing local frames on a fresh checkout.
+const artwork = location.hash === "#storm" ? ["menu.png"] : ["menu.png", "temples.png", "throne.png"];
+for (const file of artwork) {
+  const image = new Image();
+  image.onerror = () => {
+    home.hidden = true;
+    notice.textContent = "缺少原版画面 " + file + "，请参照 README.md 准备素材";
+    notice.hidden = false;
+  };
+  image.src = file;
+}
