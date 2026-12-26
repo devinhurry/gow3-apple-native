@@ -5,6 +5,7 @@ The legacy translator handles a provable depth-only subset.  Offline GCN
 candidates include draw-dependent state and must be matched at runtime.
 """
 from pathlib import Path
+from typing import NamedTuple, Optional
 import hashlib
 import re
 import shutil
@@ -169,6 +170,34 @@ HERO_MSAA = 'srgb-hero-msaa'
 _HERO_DEGAMMA = {2, 5, 6, 9}
 
 
+class CombatMaterial(NamedTuple):
+    degamma: tuple
+    multisample: Optional[int] = None
+
+
+# The two stages of a linked pair share a technique prefix. Either member
+# of a group can own the compiled object after deduplication. Only the
+# additional candidate gets these sampler and WhiteBuffer bindings.
+COMBAT_SRGB = 'srgb-combat-samplers'
+_COMBAT_MATERIALS = {
+    (prefix + ps, prefix + vs): material
+    for prefixes, ps, vs, material in (
+        (('7ad66156', 'ef55224a'), '444ed1ca', '8634f5c0', CombatMaterial((2, 5))),
+        (('b03a4e72', '1761ffe4'), '7e41777b', '8634f5c0', CombatMaterial((2, 5, 6))),
+        (('15734c2a', 'c62487b0'), '1f9c9782', '8634f5c0', CombatMaterial((2, 5))),
+        (('0674f5cf', '306d86e8'), '0c68fe72', '46a92be8', CombatMaterial((3, 4), 5)),
+        (('6587a853',), '353072d6', '46a92be8', CombatMaterial((2, 5, 6, 7, 8), 9)),
+        (('5174400a', '9da2a5c7'), 'c2f4dc38', 'e8b022b9', CombatMaterial((4, 5, 6), 7)),
+        (('ae6d8bae',), '7553883f', '8634f5c0', CombatMaterial((2, 5, 6), 7)),
+        (('626c063a', 'a43ce430'), '5d4f73fb', '8634f5c0', CombatMaterial((2, 6, 7), 8)),
+    ) for prefix in prefixes
+}
+
+
+def combat_material(job):
+    return _COMBAT_MATERIALS.get((job.get('id'), job['technique'].get('vertex')))
+
+
 def hero_msaa_pair(job):
     return (job.get('id') == '3e8ae3f5f3186ce0' and
             job['technique'].get('vertex') == '3e8ae3f5a3a4414c')
@@ -222,7 +251,7 @@ def _texture_words(shape):
 
 
 def _candidate_memory(pixel, technique, semantics, sampler='normal', candidate_shapes=None, *,
-                      hero_msaa=False):
+                      hero_msaa=False, combat=None):
     """Lay out the declared GNM usage into synthetic user-data tables."""
     if not isinstance(sampler, str):
         raise Unsupported('unknown sampler candidate')
@@ -251,11 +280,34 @@ def _candidate_memory(pixel, technique, semantics, sampler='normal', candidate_s
         textures[slot] = shape
 
     usage = [tuple(pixel[60+i*4:64+i*4]) for i in range(pixel[3])]
+    degamma_slots, msaa_slot = (), None
     if hero_msaa:
         if (textures.get(11) != 'texture2d' or candidate_shapes is not None or
                 [slot for kind, slot, _, _ in usage if kind == 0x13] != [0] or
                 not _HERO_DEGAMMA.issubset(slot for kind, slot, _, _ in usage if kind == 1)):
             raise Unsupported('unexpected hero multisample bindings')
+        degamma_slots, msaa_slot = _HERO_DEGAMMA, 11
+    elif combat:
+        degamma_slots, msaa_slot = combat
+        slots = {slot for kind, slot, _, _ in usage if kind == 1}
+        if (sampler != 'normal' or candidate_shapes is not None or
+                any(kind == 0x15 for kind, *_ in usage) or not set(degamma_slots).issubset(slots)):
+            raise Unsupported('unexpected combat sampler bindings')
+        if msaa_slot is not None:
+            direct = [s for kind, s, _, flags in usage if kind == 0 and flags & 1 and s == msaa_slot]
+            tables = [s for kind, s, _, _ in usage if kind == 0x13]
+            if (textures.get(msaa_slot) != 'texture2d' or
+                    [v for s, v in declarations if s == msaa_slot] != [38] or
+                    (direct, tables) not in (([msaa_slot], []), ([], [0]))):
+                raise Unsupported('unexpected combat multisample bindings')
+
+    def image_words(slot):
+        words = _texture_words(textures.get(slot, 'texture2d'))
+        if slot == msaa_slot:
+            # GNM Color2DMsaa, log2(2) samples, identity mapping.
+            words[3] = (14 << 28) | (1 << 16) | 0xfac
+        return words
+
     if candidate_shapes is not None:
         # Conditional candidates are deliberately not entered into the
         # executable's semantic table. Their actual view is checked on draw.
@@ -299,13 +351,13 @@ def _candidate_memory(pixel, technique, semantics, sampler='normal', candidate_s
     for kind, slot, reg, flags in usage:
         if kind == 0:
             if flags & 1:
-                place(reg, _texture_words(textures.get(slot, 'texture2d')))
+                place(reg, image_words(slot))
             else:
                 # A common 16-byte constant/typed buffer candidate. Its full
                 # specialization is rechecked against the real draw.
                 place(reg, [0x10000, 16 << 16, 256, 0x77fac])
         elif kind == 1:
-            bits = 1 << 20 if hero_msaa and slot in _HERO_DEGAMMA else sampler_bits
+            bits = 1 << 20 if slot in degamma_slots else sampler_bits
             place(reg, [bits, 0, 0, 0])
         elif kind == 2:
             place(reg, [0x10000, 16 << 16, 256, 0x77fac])
@@ -317,11 +369,7 @@ def _candidate_memory(pixel, technique, semantics, sampler='normal', candidate_s
             for index in range(64):
                 # Unspecified slots are a 2D candidate and only usable if
                 # the eventual live specialization independently agrees.
-                images[index*8:index*8+8] = _texture_words(
-                    textures.get(slot + index, 'texture2d'))
-            if hero_msaa:
-                # GNM Color2DMsaa, log2(2) samples, identity mapping.
-                images[11*8+3] = (14 << 28) | (1 << 16) | 0xfac
+                images[index*8:index*8+8] = image_words(slot + index)
         elif kind == 0x15:  # GNM PtrSamplerTable, separate four-word descriptors
             if sampler_table or flags != 16 or slot >= 64:
                 raise Unsupported('ambiguous or unsupported sampler table')
@@ -380,9 +428,15 @@ def prebake(compiler: Path, job: dict, destination: Path) -> bytes:
             raise Unsupported('shader bytes disagree with ' + name)
     mode = job.get('fragment_mode', {})
     hero_msaa = mode == HERO_MSAA
+    combat = None
     if hero_msaa:
         if not hero_msaa_pair(job):
             raise Unsupported('unexpected hero multisample program')
+        mode = 'srgb'
+    elif mode == COMBAT_SRGB:
+        combat = combat_material(job)
+        if not combat:
+            raise Unsupported('unexpected combat sampler program')
         mode = 'srgb'
     if isinstance(mode, str):
         mode = {'color': mode}
@@ -394,8 +448,9 @@ def prebake(compiler: Path, job: dict, destination: Path) -> bytes:
     if (not isinstance(color, str) or color not in colors or type(samples) is not int or
             samples not in (1, 2, 4, 8)):
         raise Unsupported('unknown color or multisample candidate')
-    user, eud, images, samplers = _candidate_memory(ps, tech, semantics, mode.get('sampler', 'normal'),
-                                                     job.get('fragment_texture_shapes'), hero_msaa=hero_msaa)
+    user, eud, images, samplers = _candidate_memory(
+        ps, tech, semantics, mode.get('sampler', 'normal'), job.get('fragment_texture_shapes'),
+        hero_msaa=hero_msaa, combat=combat)
     params = b'G3SF' + struct.pack('<III', 3, colors[color], samples.bit_length()-1)
     params += struct.pack('<16I', *user)
     params += struct.pack('<32I', *(inputs + [0]*(32-len(inputs))))

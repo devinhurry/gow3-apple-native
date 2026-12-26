@@ -113,6 +113,82 @@ static inline void g3CombatEffects(NSMutableArray *rows, NSArray *state) {
     }
 }
 
+// Programs sharing a linked specialization can have either object owner.
+// One material has two observed input layouts. An absent vertex name means
+// both stages come from the local prebake index (bank 3).
+typedef struct {
+    uint64_t owner,alias;
+    const char *vertex;
+    unsigned stride,uvStride;
+} G3CombatMaterial;
+static const G3CombatMaterial g3CombatMaterials[]={
+    {0x15734c2a1f9c9782ull,0xc62487b01f9c9782ull,"15734c2a8634f5c0_0",28,8},
+    {0x0674f5cf0c68fe72ull,0x306d86e80c68fe72ull,"0674f5cf46a92be8_0",40,8},
+    {0x6587a853353072d6ull,0,"6587a85346a92be8_0",28,8},
+    {0x5174400ac2f4dc38ull,0x9da2a5c7c2f4dc38ull,"9da2a5c7e8b022b9_0",28,8},
+    {0xae6d8bae7553883full,0,"ae6d8bae8634f5c0_0",28,16},
+    {0xae6d8bae7553883full,0,"ae6d8bae8634f5c0_1",40,16},
+    {0x626c063a5d4f73fbull,0xa43ce4305d4f73fbull,"a43ce4308634f5c0_0",28,8},
+    {0x7ad66156444ed1caull,0xef55224a444ed1caull,NULL,40,16},
+    {0x1761ffe47e41777bull,0xb03a4e727e41777bull,NULL,40,16},
+};
+enum { G3CombatMaterialCount=sizeof(g3CombatMaterials)/sizeof(g3CombatMaterials[0]) };
+
+static inline uint64_t g3CombatOwner(uint64_t program) {
+    for (unsigned i=0;i<G3CombatMaterialCount;i++) {
+        const G3CombatMaterial *m=&g3CombatMaterials[i];
+        if (program==m->owner || (m->alias && program==m->alias)) return m->owner;
+    }
+    return 0;
+}
+
+// The ordinary unorm/sRGB candidates share a library. Only predict when
+// the extra candidate is unambiguous, regardless of index ordering.
+static inline NSString *g3MixedSamplerLibrary(NSCountedSet<NSString *> *group) {
+    if (group.count!=2) return nil;
+    NSString *mixed=nil,*ordinary=nil;
+    for (NSString *key in group) {
+        if ([group countForObject:key]==1) mixed=key;
+        if ([group countForObject:key]==2) ordinary=key;
+    }
+    return ordinary ? mixed : nil;
+}
+
+// The linked vertex program also has a four-input variant. Only the six
+// active inputs below match the skinned draw.
+static inline BOOL g3CombatSamplerVertex(id<MTLFunction> fn) {
+    if (fn.functionType!=MTLFunctionTypeVertex) return NO;
+    unsigned mask=0;
+    for (MTLVertexAttribute *a in fn.vertexAttributes) {
+        if (!a.active) continue;
+        NSUInteger i=a.attributeIndex;
+        if (i>=6 || a.attributeType!=(i==5 ? MTLDataTypeInt4 : MTLDataTypeFloat4)) return NO;
+        mask|=1u<<i;
+    }
+    return mask==0x3f;
+}
+
+static inline NSArray *g3CombatSamplerRecipe(const G3CombatMaterial *m,NSString *vertex,NSString *fragment) {
+    BOOL skinned=m->stride==40;
+    const MTLVertexFormat format[9]={MTLVertexFormatFloat3,MTLVertexFormatFloat2,
+        MTLVertexFormatShort4Normalized,MTLVertexFormatShort4Normalized,
+        skinned ? MTLVertexFormatUChar4Normalized : MTLVertexFormatFloat4,
+        skinned ? MTLVertexFormatShort4 : MTLVertexFormatFloat4};
+    const unsigned stride[9]={m->stride,m->uvStride,m->stride,m->stride,m->stride,m->stride};
+    NSArray *misc=@[@2,@0,@0,@1,@1,@(MTLPrimitiveTopologyClassTriangle),@0,@0,@1,
+        @(MTL4ShaderReflectionBindingInfo|MTL4ShaderReflectionBufferTypeInfo),@0,@1];
+    NSArray *color=m->vertex ? @[@(MTLPixelFormatBGRA8Unorm_sRGB),@0,@1,@0,@0,@1,@0,@0,@15] :
+        @[@(MTLPixelFormatBGRA8Unorm_sRGB),@(MTL4BlendStateEnabled),@(MTLBlendFactorBlendColor),
+          @(MTLBlendFactorOneMinusBlendAlpha),@(MTLBlendOperationAdd),@(MTLBlendFactorOne),
+          @(MTLBlendFactorZero),@(MTLBlendOperationMin),@(MTLColorWriteMaskAll)];
+    NSMutableArray *colors=[NSMutableArray arrayWithObject:color];
+    while (colors.count<8) [colors addObject:@[@0,@0,@1,@0,@0,@1,@0,@0,@15]];
+    NSString *vs=m->vertex ? [NSString stringWithFormat:@"clip_g3_%s",m->vertex] : @"g3_live";
+    NSArray *bank=m->vertex ? @[@1,vs] : @[@3,vertex];
+    return @[[NSString stringWithFormat:@"indexed/%@/g3_live",vs],
+             g3CombatDescriptor(bank,@[@3,fragment],misc,colors,format,stride)];
+}
+
 // Two vertex layouts share the hero material. The unorm and sRGB candidates
 // use one library, the multisample input uses another. The package index
 // supplies their actual digests. Only an exact descriptor can hit the cache.

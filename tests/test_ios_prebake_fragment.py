@@ -104,6 +104,32 @@ class PrebakeFragmentTests(unittest.TestCase):
         j['ps_header'] = j['ps_header'][:28] + bytes(4) + j['ps_header'][32:]
         self.assertEqual(list(modes(j, [], {})), ['unorm'])
 
+    def test_combat_image_in_table_and_extended_user_data(self):
+        for direct in (True, False):
+            usage = [(0x1b, 1, 2, 0), (1, 2, 4, 0), (1, 3, 8, 0),
+                     (1, 4, 16, 0), (0, 5, 20, 3) if direct else (0x13, 0, 12, 16)]
+            j = job(usage)
+            j['id'] = j['technique']['fragment'] = '0674f5cf0c68fe72'
+            j['technique']['vertex'] = '0674f5cf46a92be8'
+            j['technique']['textures'].append([5, 38])
+            j['semantics']['38'] = {'shape': 'texture2d'}
+            material = fragment.combat_material(j)
+            self.assertEqual(material, ((3, 4), 5))
+            args = j['ps_header'], j['technique'], j['semantics']
+            user, eud, images, samplers = fragment._candidate_memory(*args)
+            user[8] = eud[0] = 1 << 20
+            if direct:
+                eud[7] = (14 << 28) | (1 << 16) | 0xfac
+            else:
+                images[5*8+3] = (14 << 28) | (1 << 16) | 0xfac
+            self.assertEqual(fragment._candidate_memory(*args, combat=material),
+                             (user, eud, images, samplers))
+            with self.assertRaisesRegex(fragment.Unsupported, 'combat multisample bindings'):
+                fragment._candidate_memory(headers(usage[:-1])[1], *args[1:], combat=material)
+            j['semantics']['38']['shape'] = 'texturecube'
+            with self.assertRaisesRegex(fragment.Unsupported, 'combat multisample bindings'):
+                fragment._candidate_memory(*args, combat=material)
+
     def test_hero_multisample_candidate(self):
         usage = [(0x1b, 1, 2, 0), (1, 2, 4, 0), (1, 3, 8, 0), (0x13, 0, 12, 16),
                  (1, 4, 16, 0), (1, 5, 20, 0), (1, 6, 24, 0), (1, 9, 28, 0)]
@@ -126,6 +152,38 @@ class PrebakeFragmentTests(unittest.TestCase):
         j['semantics']['38']['shape'] = 'texturecube'
         with self.assertRaisesRegex(fragment.Unsupported, 'multisample bindings'):
             fragment._candidate_memory(*args, hero_msaa=True)
+
+    def test_combat_sampler_candidates_preserve_linear_inputs(self):
+        with mock.patch.object(sys, 'path', [str(Path(fragment.__file__).parent), *sys.path]):
+            from prebake_shaders import modes
+        for owner, suffix, slots in (('7ad66156', '444ed1ca', (2, 5)),
+                                     ('ef55224a', '444ed1ca', (2, 5)),
+                                     ('b03a4e72', '7e41777b', (2, 5, 6)),
+                                     ('1761ffe4', '7e41777b', (2, 5, 6))):
+            usage = [(0x1b, 1, 2, 0), (1, 2, 4, 0), (1, 3, 8, 0),
+                     (1, 4, 16, 0), (1, 5, 20, 0)]
+            if 6 in slots:
+                usage.append((1, 6, 24, 0))
+            j = job(usage)
+            j['id'] = j['technique']['fragment'] = owner + suffix
+            self.assertEqual(list(modes(j, [], {})), ['unorm', 'srgb'])
+            with self.assertRaisesRegex(fragment.Unsupported, 'combat sampler program'):
+                fragment.prebake(None, dict(j, fragment_mode=fragment.COMBAT_SRGB), None)
+            j['technique']['vertex'] = owner + '8634f5c0'
+            self.assertEqual(list(modes(j, [], {})), ['unorm', 'srgb', fragment.COMBAT_SRGB])
+            material = fragment.combat_material(j)
+            self.assertEqual(material, (slots, None))
+            args = j['ps_header'], j['technique'], j['semantics']
+            user, eud, images, samplers = fragment._candidate_memory(*args)
+            user[4] = eud[4] = 1 << 20
+            if 6 in slots:
+                eud[8] = 1 << 20
+            self.assertEqual(fragment._candidate_memory(*args, combat=material),
+                             (user, eud, images, samplers))
+            with self.assertRaisesRegex(fragment.Unsupported, 'combat sampler bindings'):
+                fragment._candidate_memory(headers(usage[:-1])[1], *args[1:], combat=material)
+            j['ps_header'] = j['ps_header'][:28] + bytes(4) + j['ps_header'][32:]
+            self.assertEqual(list(modes(j, [], {})), ['unorm'])
 
     def test_reject_unsafe_or_ambiguous_resource_layout(self):
         bad = [

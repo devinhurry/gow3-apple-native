@@ -114,6 +114,8 @@ def modes(job, ids, mesh):
             yield "srgb"
             if static_fragment.hero_msaa_pair(job):
                 yield static_fragment.HERO_MSAA
+            if static_fragment.combat_material(job):
+                yield static_fragment.COMBAT_SRGB
 
 
 def run(args):

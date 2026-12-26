@@ -107,6 +107,44 @@ static int checkArchivedTasks(void) {
 }
 
 static int checkHeroState(void) {
+    NSCountedSet *group=[NSCountedSet set];
+    [group addObject:@"plain"];
+    [group addObject:@"plain"];
+    CHECK(!g3MixedSamplerLibrary(group));
+    [group addObject:@"mixed"];
+    CHECK([g3MixedSamplerLibrary(group) isEqual:@"mixed"]);
+    [group addObject:@"extra"];
+    CHECK(!g3MixedSamplerLibrary(group));
+    CHECK(!g3CombatOwner(0) && !g3CombatOwner(1));
+    const G3CombatMaterial *linked=NULL;
+    for (unsigned i=0;i<G3CombatMaterialCount;i++) {
+        const G3CombatMaterial *m=&g3CombatMaterials[i];
+        CHECK(g3CombatOwner(m->owner)==m->owner);
+        if (m->alias) CHECK(g3CombatOwner(m->alias)==m->owner);
+        if (!m->vertex) { linked=m; continue; }
+        NSArray *recipe=g3CombatSamplerRecipe(m,nil,@"fragment");
+        NSArray *state=recipe[1];
+        CHECK([state[0][0] isEqual:@1] && [state[0][1] hasPrefix:@"clip_g3_"]);
+        CHECK([state[1] isEqual:(@[@3,@"fragment"])]);
+        CHECK([state[3][0] isEqual:(@[@81,@0,@1,@0,@0,@1,@0,@0,@15])]);
+        CHECK([state[4][5][0] unsignedIntValue]==(m->stride==40 ? 18 : 31));
+        CHECK([state[5][16][0] unsignedIntValue]==m->stride);
+        CHECK([state[5][17][0] unsignedIntValue]==m->uvStride);
+    }
+    CHECK(linked);
+    NSArray *mixed=g3CombatSamplerRecipe(linked,@"vertex",@"fragment");
+    CHECK([mixed[0] isEqual:@"indexed/g3_live/g3_live"]);
+    NSArray *desc=mixed[1];
+    CHECK([desc[0] isEqual:(@[@3,@"vertex"])] && [desc[1] isEqual:(@[@3,@"fragment"])]);
+    CHECK([desc[2] isEqual:(@[@2,@0,@0,@1,@1,@3,@0,@0,@1,@3,@0,@1])]);
+    CHECK([desc[3][0] isEqual:(@[@81,@1,@11,@14,@0,@1,@0,@3,@15])]);
+    for (unsigned i=1;i<8;i++) CHECK([desc[3][i] isEqual:(@[@0,@0,@1,@0,@0,@1,@0,@0,@15])]);
+    const unsigned format[6]={30,29,24,24,9,18};
+    for (unsigned i=0;i<6;i++) {
+        CHECK([desc[4][i] isEqual:(@[@(format[i]),@0,@(16+i)])]);
+        CHECK([desc[5][16+i] isEqual:(@[@(i==1 ? 16 : 40),@1,@1])]);
+    }
+    CHECK([desc[4][6] isEqual:(@[@0,@0,@0])]);
     CHECK(g3HeroRecipes(nil).count==0);
     CHECK(g3HeroRecipes(@[@"only"]).count==0);
     CHECK(g3HeroRecipes((@[@"a",@"b",@"c"])).count==0);

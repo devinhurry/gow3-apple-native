@@ -72,6 +72,10 @@ static NSString *g3LibraryHash(const uint8_t *digest) {
     NSFileHandle *_file;
     NSMutableDictionary<NSString *,NSArray *> *_ranges;
     NSMutableOrderedSet<NSString *> *_heroFragments;
+#if TARGET_OS_OSX
+    NSMutableOrderedSet<NSString *> *_combatVertices;
+    NSMutableDictionary<NSNumber *,NSCountedSet<NSString *> *> *_combatFragments;
+#endif
     NSMapTable<id<MTLLibrary>,NSString *> *_names;
     NSMapTable<NSString *,id<MTLLibrary>> *_loaded;
 }
@@ -92,6 +96,20 @@ static NSString *g3LibraryHash(const uint8_t *digest) {
         if (!_heroFragments) _heroFragments=[NSMutableOrderedSet orderedSet];
         [_heroFragments addObject:key];
     }
+#if TARGET_OS_OSX
+    // Object owners are the representatives of linked program groups.
+    if (stage==1 && program==0x03c0554d8634f5c0ull) {
+        if (!_combatVertices) _combatVertices=[NSMutableOrderedSet orderedSet];
+        [_combatVertices addObject:key];
+    }
+    uint64_t owner=stage==0 ? g3CombatOwner(program) : 0;
+    if (owner) {
+        if (!_combatFragments) _combatFragments=[NSMutableDictionary dictionary];
+        NSCountedSet *group=_combatFragments[@(owner)];
+        if (!group) _combatFragments[@(owner)]=group=[NSCountedSet set];
+        [group addObject:key];
+    }
+#endif
 }
 - (NSArray<NSString *> *)heroFragments {
     return _heroFragments.array;
@@ -132,6 +150,28 @@ static NSString *g3LibraryHash(const uint8_t *digest) {
     if (![lib.functionNames containsObject:@"g3_live"] || ![self bind:lib key:key]) return nil;
     return lib;
 }
+#if TARGET_OS_OSX
+- (NSString *)combatVertex:(id<MTLDevice>)device {
+    NSString *vertex=nil;
+    for (NSString *key in _combatVertices) {
+        id<MTLLibrary> lib=[self library:key device:device];
+        if (!g3CombatSamplerVertex([lib newFunctionWithName:@"g3_live"])) continue;
+        if (vertex) return nil;
+        vertex=key;
+    }
+    return vertex;
+}
+- (void)appendCombatRecipes:(NSMutableArray *)rows device:(id<MTLDevice>)device {
+    NSString *vertex=nil;
+    for (unsigned i=0;i<G3CombatMaterialCount;i++) {
+        const G3CombatMaterial *m=&g3CombatMaterials[i];
+        NSString *mixed=g3MixedSamplerLibrary(_combatFragments[@(m->owner)]);
+        if (!mixed) continue;
+        if (!m->vertex && !vertex) vertex=[self combatVertex:device];
+        if (m->vertex || vertex) [rows addObject:g3CombatSamplerRecipe(m,vertex,mixed)];
+    }
+}
+#endif
 @end
 
 static NSData *g3Text(NSString *text) { return [text dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data]; }
@@ -1264,6 +1304,9 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
         // Don't record a prediction as user history or change a signed seed.
         if (sharedState) [predictions addObjectsFromArray:sharedState];
         [predictions addObjectsFromArray:g3HeroRecipes(_prebaked.heroFragments)];
+#if TARGET_OS_OSX
+        [_prebaked appendCombatRecipes:predictions device:_device];
+#endif
         for (NSArray *variant in predictions) {
             if (![self validDescription:variant[1]]) continue;
             NSString *key=[self cacheKey:variant[0] description:variant[1]];

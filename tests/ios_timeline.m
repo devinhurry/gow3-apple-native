@@ -7,6 +7,7 @@
 #import "Timeline.h"
 #include "Dma.h"
 #include "SubmitValidation.h"
+#include "GnmRegisters.h"
 #if TARGET_OS_OSX
 #include "Bootstrap.h"
 #include "PassLookahead.h"
@@ -364,6 +365,20 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     CHECK(atomic_load(&calls) == 1 && atomic_load(&correct) == 1);
     printf("GPU alias: %s Metal addresses, shared backing verified\n",
            first.gpuAddress + 1024 == second.gpuAddress ? "same" : "distinct");
+
+    // The register writer receives already validated PM4 spans. Exercise
+    // every length including misaligned pairs and the last word of a run.
+    uint32_t packet[1025],registers[1026];
+    for (unsigned i=0;i<1025;i++) packet[i]=0x80000000u+i;
+    for (unsigned n=1;n<=1024;n++) {
+        memset(registers,0,sizeof(registers));
+        CHECK(!g3WriteRegisters(registers+1,packet+1,n,0));
+        CHECK(!memcmp(registers+1,packet+1,n*4));
+        CHECK(!g3WriteRegisters(registers+1,packet+1,n,0x51));
+        registers[n]^=0x10;
+        CHECK(g3WriteRegisters(registers+1,packet+1,n,0x51)==0x51);
+        CHECK(!memcmp(registers+1,packet+1,n*4) && !registers[0] && !registers[n+1]);
+    }
 
     // Original driver bounds each DCB separately. The opening battle
     // submits 71 and 72 DCBs together, and later frames can be larger.
