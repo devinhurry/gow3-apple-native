@@ -257,6 +257,15 @@ class Metrics(unittest.TestCase):
 
 
 class Inputs(unittest.TestCase):
+    def test_mac_clock_control_and_log(self):
+        with mock.patch.dict(battle.os.environ, {"G3_MAC_FPS_LIMIT": "60"}):
+            for limit in (None, 0, 60):
+                with self.subTest(limit=limit):
+                    env = battle.benchmark_environment(Path("/run/User"), Path("/run"), fps_limit=limit)
+                    self.assertEqual(env.get("G3_MAC_FPS_LIMIT"), None if limit is None else str(limit))
+                    lines = [] if limit is None else [f"Mac Play variable step: fps_limit={limit}\n"]
+                    self.assertEqual(battle.summarize(lines, 3101)["fps_limit"], limit)
+
     def test_environment_excludes_external_replay_and_captures(self):
         with mock.patch.dict(battle.os.environ, {"GOW3_PAD_REPLAY": "/outside/pad",
                                                   "G3_CAPTURE_MISSING": "/outside/shaders",

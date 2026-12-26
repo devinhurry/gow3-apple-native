@@ -1,8 +1,41 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import unittest
-from mac_battle import raw_720_receipt
+from mac_battle import exact_draw_intervals, output_receipt, raw_720_receipt
 
 class VideoOut720(unittest.TestCase):
+    def test_explicit_range_counts_first_interval_only_after_confirmed_draw(self):
+        frames = [3840, 3900]
+        lines = list(self.lines())[:4]
+        for i in range(3780, 3901):
+            ns = 60000000 if i == 3781 else 10000000 if 3782 <= i <= 3785 else 20000000
+            lines.append(f"Mac exact output {i}: {ns} ns, drawn=1, changed={int(i % 60 != 0)}, generated=0")
+        result = output_receipt(lines, frames, require_previous=True)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["metal_outputs"], 120)
+        self.assertEqual(result["precise_intervals"]["new_draw_intervals"], 120)
+        self.assertEqual(result["precise_intervals"]["new_draw_low1_fps"], 25)
+        before = lines[4]
+        for invalid in ([], [before, before], [before.replace("drawn=1", "drawn=0")],
+                        [before.replace("generated=0", "generated=1")]):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(output_receipt(lines[:4]+invalid+lines[5:], frames,
+                                                require_previous=True)["complete"])
+        # Compensating errors leave the whole interval unchanged.
+        lines[0] = lines[0].replace("1200000000", "1200000001")
+        lines[2] = lines[2].replace("1200000000", "1199999999")
+        self.assertFalse(output_receipt(lines, frames, require_previous=True)["complete"])
+
+    def test_unlocked_budgets_count_intervals_between_fresh_draws(self):
+        # Alternate 10, 12, 15 and 20 ms. The first draw establishes the time origin.
+        ms = [20] + [10, 12, 15, 20] * 15
+        lines = [f"Mac exact output {i}: {t*1000000} ns, drawn=1, changed=1, generated=0"
+                 for i, t in enumerate(ms, 1)]
+        sample = exact_draw_intervals(lines, 1, len(ms), [sum(ms)*1000000, len(ms), len(ms)])
+        self.assertTrue(sample["complete"])
+        self.assertEqual(sample["fraction_above_60fps_budget"], .25)
+        self.assertEqual(sample["fraction_above_70fps_budget"], .50)
+        self.assertEqual(sample["fraction_above_90fps_budget"], .75)
+
     def lines(self):
         for frame in range(3840,4501,60):
             yield f"Mac raw outputs at {frame}: 60 new, 60 total, 1200000000 ns, 0 generated"

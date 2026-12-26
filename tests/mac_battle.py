@@ -5,6 +5,7 @@ Example (all paths are supplied by the operator):
   python3 tests/mac_battle.py run --binary PLAY_TEST --rom ROM --shaders SHADERS \
       --pair PAIR_PLIST --bundle BUNDLE --run-dir NEW_DIRECTORY
   python3 tests/mac_battle.py analyze --log replay13.log
+  python3 tests/mac_battle.py analyze --log play.log --outputs 5581 7020
 
 The pad sequence is transcribed from replay13.log. The first two attack presses
 precede the large-DCB anchor used by mirror_actions.py, so they are initially
@@ -75,6 +76,7 @@ PAD = re.compile(r"^Pad at frame (\d+): buttons=([0-9a-fA-F]+) left=(\d+),(\d+) 
 HOST = re.compile(r"^Host frame (\d+): rendered ([\d.]+) FPS, Metal output ([\d.]+)/s")
 CORE_SPLIT = re.compile(r"^G3 core policy .*?\bsplit=(\d+)\b")
 HOST_SPLIT = re.compile(r"Mac Metal 4 ready on (.+?), split threshold (\d+|upstream)\s*$")
+FPS_LIMIT = re.compile(r"^Mac Play variable step: fps_limit=(0|60)\s*$")
 PRESENTED = re.compile(r"^Mac presentation at (\d+): (\d+\.\d+)$")
 PIXEL = re.compile(r"^Mac pixel check at (\d+): (\d+) different, (\d+) outputs, ([\d.]+) FPS distinct, ([\d.]+) ms readback per output")
 REPLAY = re.compile(r"^Metal 4 replay at (\d+) \(60 outputs\): GPU ([\d.]+) ms, worker wait ([\d.]+) ms, ([\d.]+) passes, ([\d.]+) commits")
@@ -119,27 +121,35 @@ RAW_OUTPUTS = re.compile(r"^Mac raw outputs at (\d+): (\d+) new, (\d+) total, (\
 EXACT_OUTPUT = re.compile(r"^Mac exact output (\d+): (\d+) ns, drawn=([01]), changed=([01]), generated=(\d+)$")
 
 
-def exact_720_intervals(lines, first, last, raw):
+def exact_draw_intervals(lines, first, last, raw, *, require_previous=False, blocks=None):
     rows, duplicate = {}, False
+    start = first - 1 if require_previous else first
     for line in lines:
         m = EXACT_OUTPUT.fullmatch(line.rstrip())
         if not m:
             continue
         frame, duration, drawn, changed, generated = map(int,m.groups())
-        if first <= frame <= last:
+        if start <= frame <= last:
             if frame in rows:
                 duplicate=True
             rows[frame]=duration,drawn,changed,generated
-    if duplicate or rows.keys()!=set(range(first,last+1)) or any(not x[0] or x[3] for x in rows.values()):
+    if duplicate or rows.keys()!=set(range(start,last+1)) or any(not x[0] or x[3] for x in rows.values()):
         return {"complete": False, "reason": "missing, repeated or malformed per-output records"}
+    if require_previous and not rows[start][1]:
+        return {"complete": False, "reason": "the preceding output was not a fresh draw"}
     seq=[rows[n] for n in range(first,last+1)]
     if [sum(x[k] for x in seq) for k in range(3)]!=raw:
         return {"complete": False, "reason": "per-output and block records disagree"}
-    # Between new production flags, include any repetitions; the first frame
-    # cannot prove its preceding fresh event if it starts after a repetition.
+    if blocks is not None:
+        for frame, totals in blocks.items():
+            block = seq[frame-first-59:frame-first+1]
+            if [sum(x[k] for x in block) for k in range(3)] != totals:
+                return {"complete": False, "reason": f"per-output records disagree with block ending at {frame}"}
+    # Include repetitions between fresh draws. Only the explicit range mode
+    # verifies an extra preceding draw outside the measured window.
     draw_times = []
     pending = 0
-    seen = False
+    seen = require_previous
     for ns,drawn,_,_ in seq:
         pending+=ns
         if drawn:
@@ -158,16 +168,22 @@ def exact_720_intervals(lines, first, last, raw):
             "new_draw_low1_count":low_count,
             "new_draw_low1_fps":round(low_count*1e9/sum(order[-low_count:]),3) if low_count else None,
             "longest_new_draw_ms":round(max(order)/1e6,3) if order else None,
-            "fraction_above_60fps_budget":round(sum(n*60>1_000_000_000 for n in order)/len(order),5) if order else None,
+            **{f"fraction_above_{hz}fps_budget":round(sum(n*hz>1_000_000_000 for n in order)/len(order),5)
+               if order else None for hz in (60,70,90)},
             "worst_sliding_60_output_new_draws_per_second":round(min(sum(x[1] for x in w)*1e9/sum(x[0] for x in w) for w in windows),3),
             "note":"new-draw intervals on the existing VideoOut producer, not physical presented frames"}
 
 
 def raw_720_receipt(lines, anchor):
     """Separate exact rendered increments from changed pixels or drawable callbacks."""
-    lines=list(lines)
     historical = sorted(expected_frames(anchor)) if anchor is not None else []
     frames = [*historical, historical[-1] + 60] if len(historical) == 11 else []
+    return output_receipt(lines, frames)
+
+
+def output_receipt(lines, frames, *, require_previous=False):
+    """Analyze consecutive complete 60-output blocks by their ending frame."""
+    lines = list(lines)
     rows, differences, duplicate = {}, {}, set()
     for line in lines:
         m = RAW_OUTPUTS.fullmatch(line.rstrip())
@@ -185,7 +201,7 @@ def raw_720_receipt(lines, anchor):
                     duplicate.add(n)
                 differences[n] = (different,count)
     notes = []
-    if len(frames) != 12 or any(n not in rows for n in frames):
+    if not frames or any(n not in rows for n in frames):
         notes.append("raw Metal/new-draw interval missing")
     if any(n not in differences for n in frames):
         notes.append("pixel interval missing")
@@ -201,12 +217,16 @@ def raw_720_receipt(lines, anchor):
     elapsed = sum(j[2] for j in rows.values())
     different = sum(j[0] for j in differences.values())
     rates = [j[0]*1e9/j[2] for j in rows.values()]
-    return {"complete": True, "frames": frames, "raw_new_game_draws": fresh, "metal_outputs":720,
+    blocks = {n: [rows[n][2], rows[n][0], differences[n][0]] for n in frames}
+    precise = exact_draw_intervals(lines, frames[0]-59, frames[-1], [elapsed,fresh,different],
+                                   require_previous=require_previous, blocks=blocks)
+    return {"complete": not require_previous or precise["complete"],
+            "frames": frames, "raw_new_game_draws": fresh, "metal_outputs":60*len(frames),
             "generated":0, "pixel_changes":different, "elapsed_seconds":elapsed/1e9,
             "new_draws_per_second":round(fresh*1e9/elapsed,3),
             "slowest_60_output_new_draws_per_second":round(min(rates),3),
             "pixel_changes_per_second":round(different*1e9/elapsed,3),
-            "precise_intervals":exact_720_intervals(lines,frames[0]-59,frames[-1],[elapsed,fresh,different]),
+            "precise_intervals":precise,
             "note":"guest novel-render flags and image comparisons; not physical presentation"}
 
 def wait_statistics(records, expected):
@@ -376,6 +396,7 @@ def summarize(lines, anchor=None):
     frame = profile_frame = 0
     failures, pads, mobile_result = [], [], None
     policy = pass_split_policy(lines)
+    fps_limit = next((int(m[1]) for line in lines if (m := FPS_LIMIT.match(line))), None)
     if policy["match"] is False:
         failures.append({"last_flip_notice": 0,
                          "message": f"Pass split mismatch: host={policy['host']} replay={policy['effective']}"})
@@ -478,7 +499,7 @@ def summarize(lines, anchor=None):
                    "untracked_per_output": mean(x[4] for x in textures),
                    "evictions_per_output": mean(x[5] for x in textures),
                    "cached_mib": mean(x[6] for x in textures), "windows": len(textures), "frames": texture_frames}
-    return {"anchor": anchor, "pass_split_policy": policy,
+    return {"anchor": anchor, "pass_split_policy": policy, "fps_limit": fps_limit,
             "window": {"first_output": start, "last_output": end,
             "complete": profile_frame >= end},
             "rates": {"host_rendered_slot_flag_fps": round(host_drawn / host_seconds, 3) if host_seconds else None,
@@ -655,13 +676,15 @@ def binary_supports_no_auto_capture(binary):
     return False
 
 
-def benchmark_environment(user, directory):
+def benchmark_environment(user, directory, *, fps_limit=None):
     # In particular, inherited pad replay/record or shader capture settings
     # would add input or write artifacts outside the requested directory.
     prefixes = ("G3_", "GOW3_", "PS4_GNM_", "DM_", "DYLD_")
     env = {key: value for key, value in os.environ.items() if not key.startswith(prefixes)}
     env.update(G3_GNM_TRACE="1", G3_METAL_STATS="1", G3_CAPTURE_INTERVAL="0",
                G3_BENCH_NO_AUTO_CAPTURE="1", GOW3_GPU_USER_DIR=str(user), TMPDIR=str(directory))
+    if fps_limit is not None:
+        env["G3_MAC_FPS_LIMIT"] = str(fps_limit)
     return env
 
 
@@ -714,7 +737,7 @@ def run(args):
         raise ValueError("run directory must be empty; existing data was not changed")
     user = directory / "User"
     user.mkdir()
-    env = benchmark_environment(user, directory)
+    env = benchmark_environment(user, directory, fps_limit=args.fps_limit)
     for name in getattr(args, "ps4_native_feature", ()):
         env[PS4_NATIVE_EXPERIMENT[name]] = "1"
     if args.texture_usage is not None:
@@ -778,6 +801,11 @@ def run(args):
                 if line is None:
                     break
                 log.write(line)
+                if args.fps_limit is not None and line.startswith("Mac Play variable step:"):
+                    actual = FPS_LIMIT.match(line)
+                    if not actual or int(actual[1]) != args.fps_limit:
+                        reason = f"unexpected Mac FPS setting, requested {args.fps_limit}, got {line.strip()}"
+                        break
                 control.feed(line)
                 if control.error:
                     reason = control.error
@@ -835,10 +863,10 @@ def run(args):
                    "texture_usage_ok": usage_ok, "texture_usage_stats":texture_stats,
                    "trace_texture_usage":args.trace_texture_usage,
                    "gpu_encoder_sample_period": args.gpu_every, "encode_thread": args.encode_thread,
-                   "sub_merge": args.sub_merge,
+                   "sub_merge": args.sub_merge, "fps_limit_requested": args.fps_limit,
                    "diagnostic": bool(args.trace_texture_usage or args.gpu_every or args.capture_missing or args.cut_busy is not None
                                       or args.pass_split is not None or args.encode_thread is not None
-                                      or args.sub_merge is not None),
+                                      or args.sub_merge is not None or args.fps_limit is not None),
                    "capture_missing": args.capture_missing, "single_sample": args.single_sample,
                    "batch_query_post": args.batch_query_post,
                    "optimize_materials": args.optimize_materials,
@@ -862,7 +890,8 @@ def run(args):
                    "ps4_native_feature": list(getattr(args, "ps4_native_feature", ()))})
     result["expected_profile_windows"] = len(expected_frames(control.anchor)) if control.anchor is not None else 0
     result["measurement_complete"] = measurement_is_complete(result, control.anchor)
-    result["run_ok"] = bool(usage_ok and end_requested and proc.returncode == 0 and not reason and
+    result["fps_limit_ok"] = args.fps_limit is None or result.get("fps_limit") == args.fps_limit
+    result["run_ok"] = bool(result["fps_limit_ok"] and usage_ok and end_requested and proc.returncode == 0 and not reason and
                             result["measurement_complete"] and result.get("mobile_result") and
                             len(captures) == (1 if args.capture_end else 0) and
                             not result.get("failures_entire_log") and
@@ -902,6 +931,8 @@ def main(argv=None):
     live.add_argument("--credits-movie", action="store_true",
                       help="dismiss OPENINGCREDITS.BSF before menu input on images containing the full movie")
     live.add_argument("--note", default="", help="describe this change in the local FPS ledger")
+    live.add_argument("--fps-limit", type=int, choices=(0, 60),
+                      help="compare unlocked gameplay (0) and the original 60 FPS clock on the same Mac build")
     live.add_argument("--encode-thread", type=int, choices=(0, 1),
                       help="override nxnative encoder worker for a same-binary comparison")
     live.add_argument("--sub-merge", type=int, choices=(0, 1),
@@ -939,9 +970,18 @@ def main(argv=None):
     live.add_argument("--timeout", type=float, default=1800)
     offline = sub.add_parser("analyze", help="analyze an existing play-test log without launching it")
     offline.add_argument("--log", required=True)
+    offline.add_argument("--outputs", type=int, nargs=2, metavar=("FIRST", "LAST"),
+                         help="measure an inclusive range of complete 60-output blocks after a verified fresh draw")
     args = parser.parse_args(argv)
     if args.operation == "analyze":
         with open(args.log, encoding="utf-8", errors="replace") as f:
+            if args.outputs:
+                first, last = args.outputs
+                if first <= 1 or first > last or (first-1)%60 or last%60:
+                    parser.error("--outputs requires complete 60-output blocks with a preceding output")
+                receipt = output_receipt(f, list(range(first+59, last+1, 60)), require_previous=True)
+                print(json.dumps(receipt, ensure_ascii=False, indent=2))
+                return 0 if receipt["complete"] else 1
             print(json.dumps(summarize(f), ensure_ascii=False, indent=2))
         return 0
     if args.gpu_every < 0:

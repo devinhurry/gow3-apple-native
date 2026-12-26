@@ -200,3 +200,20 @@ M2 Air 16 GB，macOS 26.6.2，ARM64 无窗口 Metal 4，完整 CUSA01740 盖亚�
 [GOW3rehooked 的视频解码器](https://github.com/cuesta4/GOW3rehooked/blob/1b226a976735052fb9c6907d5c7dd65369c3fa5d/src/orbis/internals/videodec/videodec.cpp#L58-L90)直接交织色度，使用帧级并行。为保留客体逐次取帧的顺序，本机试验用 [FFmpeg 分片并行](https://www.ffmpeg.org/doxygen/trunk/avcodec_8h_source.html)和两个解码线程，对偶数尺寸 YUV420P 按实际行距直接写入 NV12。实际 H.264 测试流的 6 帧和 4 组不同尺寸、行距的合成图像均与原路径逐字节一致。证据在 `mac-low/display/movie/{check,compare,planes}.sh`。
 
 `readyDispMovieSeed` 从 `readyDispCutFull` 复制缓存，程序 `movie/macosx/play` 的 SHA-256 为 `5f6d7a781536b305a67d310f85188ba4307f808fb541becb03fbd161df636552`。片头第 901–960 个输出耗时约 46 秒，开战锚点 4413，最后记录到 flip 4518。约 122 秒时 `brbDriver` 在 `f_266910` 收到 SIGSEGV。未取得完整窗口，视频改动未合入。相同异常也出现在原解码器的主线复测。
+
+## 2026-12-26 · 解锁 Mac 帧率后的分辨率对照
+
+M2 Air 16 GB，macOS 26.6.2，原生 ARM64。使用 `130d492` 提交前带光栅统计的 Mac Metal 4 Play 开发程序，SHA-256 为 `84542fe34dd6568c9b78deca315c6de48ddc73cebc62ef675840d9c45d337ede`。两次均复制 `pending1` 的缓存。与[主线记录](main-fps-ledger.md)同期的盖亚首战输入和计时规则相同，输出 1560×720，2× MSAA、完整纹理、读回和像素比较，不插帧。每次取 1440 个新绘制间隔，全部像素变化，1% low 取最慢 15 帧。无窗口，未测显示反馈。
+
+| 热启动 | 场景 | 锚点 | 输出 | 绘制次数 / 输出 | GPU ms | 新绘制 FPS | 1% low FPS | P99 ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 23:38:00 `early1` | 936×432 | 3695 | 5521–6960 | 2497.1 | 11.57 | 77.035 | 57.943 | 16.203 |
+| 23:39:30 `early360` | 780×360 | 3755 | 5581–7020 | 2587.2 | 11.29 | 77.742 | 58.462 | 16.166 |
+
+两轮输入按帧触发，绘制负载不同。降低场景分辨率后，平均帧率和 1% low 均相差不到 1 FPS。保留原有画质设置。本机证据在 `~/.cache/gow3-mac70/` 对应目录的 `play.log`、`inputs.json` 和 `partial.txt`。
+
+### 2026-12-26 · M2 顶点索引扫描
+
+在 `130d492` 上临时用 `-O3 -mcpu=apple-m1` 编译 Screen、MetalReplay 和 Submit，并对非负基址的 16 位索引试用手写 NEON 最大值归约。程序 SHA-256 为 `d1fccbdd6ca33f525ec19fd2e1bd1063fadd8657ddd87898b28a5a4af89e3be8`。沿用上节 936×432 的条件，关闭光栅统计，每轮 1440 个新绘制间隔。两次热启动 `cputest1` 和 `cputest2` 的锚点为 3756、3696，平均 79.878、78.267 FPS，1% low 59.849、57.832 FPS。两轮同时更改了编译选项，无法单独估算索引扫描的整帧收益。
+
+另用 2,040 个 16 位索引做循环微测。Clang -O2 下按单线程 CPU 时间计算，原最小值和最大值扫描每次约 125 ns，手写 NEON 约 64 ns，只求最大值的 16 位 C 循环约 40 ns。保留原编译选项，非负基址改用 C 循环，负基址继续检查最小值。微测源码位于本机 `~/.cache/gow3-mac70/vertex.c`。
