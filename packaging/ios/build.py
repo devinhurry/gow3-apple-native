@@ -109,7 +109,7 @@ def shader_pins(touchnx, profile, shaders):
     return pins
 
 
-def bundled_play_pins(touchnx, profile, image, legacy_image=None):
+def bundled_play_pins(touchnx, profile, image, legacy_image=None, *, binding_cache=None):
     """Prepare signed application PSO and allow only the exact original paired image."""
     from shader_image import image_pins, resources, bundled_seed
     from graphics_integrity import runtime_pins, span_digest
@@ -123,6 +123,10 @@ def bundled_play_pins(touchnx, profile, image, legacy_image=None):
     from air_cache import AirCache
     with AirCache.local() as cache:
         pins["aux_layouts"]=from_entries(entries,pins,air_cache=cache)
+    from resource_bindings import from_entries as binding_plans
+    from shader_image import NATIVE, native_payload
+    extra = native_payload(b"".join(entries[NATIVE].chunks()))
+    pins["resource_bindings"] = binding_plans(entries, pins, extra, binding_cache)
     pins["graphics_integrity"]=runtime_pins(entries)
     seed=bundled_seed(touchnx,image,pins["shader_id"])
     pins["bundled_pso"]={"version":1,"bytes":len(seed),"sha256":hashlib.sha256(seed).digest()}
@@ -343,7 +347,13 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
     if play_deps:
         # Only the static program and Metal libraries belong to this build.
         # The game volume is interchangeable, including repacked test images.
-        pins,seed=bundled_play_pins(touchnx,profile,shaders,play_legacy_shaders)
+        # Prebuilt libraries predate embedded compiler records. Only import
+        # their own cache, never the independently numbered supplement.
+        base = game.parent.parent if game.parts[-2:] == ("GOW3", "GOW3") else work.parent
+        cache = Path(os.environ.get("GOW3_IOS_BINDING_CACHE", base / "GOW3-Data/User/cache/CUSA01740"))
+        if "GOW3_IOS_BINDING_CACHE" in os.environ and not cache.is_dir():
+            raise ValueError("Missing GOW3_IOS_BINDING_CACHE")
+        pins,seed=bundled_play_pins(touchnx,profile,shaders,play_legacy_shaders, binding_cache=cache)
     else:
         pins = pair(touchnx, game, profile, rom, rom.with_name("shaders.img"), compact_rom, part=bool(part))
         from aux_layout import from_entries

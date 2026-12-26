@@ -14,6 +14,7 @@ import zipfile
 import aux_layout
 import prebake_index
 import pso_seed
+import resource_bindings
 
 from build import SHADERS, check_target, pin
 from metal_exports import inspect_library
@@ -190,6 +191,7 @@ def inspect(ipa, image, touchnx, *, air_cache=None):
     for key in ("variants", "layouts", "fetches"):
         if not isinstance(extra.get(key, {}), dict):
             raise ValueError("Invalid supplement "+key)
+    bindings = resource_bindings.validate(pins, programs, recipes, extra["layouts"])
     identity["supplement"] = digest(extra["library"])
     with image.open("rb") as stream:
         identity["image"] = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -215,4 +217,4 @@ def inspect(ipa, image, touchnx, *, air_cache=None):
     return dict(internal_profiles=primary.get("internal_profiles"), prebake=prebake, prebake_span=(span.offset, span.size) if span else None,
                 routes=extra.get("routes"), identity=identity, banks=banks, programs=programs, recipes=recipes, catalog=catalog,
                 layouts=extra["layouts"], variants=extra["variants"], fetches=extra.get("fetches", {}),
-                compiled=extra.get("compiled"))
+                compiled=extra.get("compiled"), resource_bindings=bindings)

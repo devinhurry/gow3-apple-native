@@ -78,6 +78,12 @@ def compile_library(cache, work, jobs, sdk="iphoneos"):
             raise ValueError("Unexpected SPIR-V cache filename")
         result = dict(stage=stage, function=ident, source=path.name,
                       sha256=hashlib.sha256(source).hexdigest())
+        # Capture before the AIR cache check. An unchanged module can be
+        # paired with a different table walk or vertex specialization.
+        from resource_bindings import capture
+        bindings = capture(path, result)
+        if bindings is not None:
+            result["bindings"] = bindings
         receipt = out / (ident + ".key")
         args = cross_args(orig, ident, stage)
         key = entry_key(build_recipe, ident, {"spv":source}, {"cross":args,"final_msl":True})

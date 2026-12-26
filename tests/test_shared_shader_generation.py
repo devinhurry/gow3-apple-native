@@ -60,6 +60,9 @@ class SharedShaderGeneration(unittest.TestCase):
                 manifest = json.loads((base/"guest.json").read_text())
                 self.assertEqual(manifest["target"], sdk)
                 self.assertEqual(manifest["programs"][0]["function"], name)
+                binding = manifest["programs"][0]["bindings"]
+                self.assertEqual(bytes.fromhex(binding["layout"]), layout)
+                self.assertEqual(bytes.fromhex(binding["fetch"]), vertex_fetch(meta, shader, layout))
                 data = supplement.compile_extra(work, sdk, 1, cache)
                 payload = plistlib.loads(data.read_bytes())
                 self.assertEqual(payload["fetches"][name], vertex_fetch(meta, shader, layout))

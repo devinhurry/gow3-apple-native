@@ -79,8 +79,8 @@ def _gsr2(data, program, stage):
     if words < 16 or words > 128 or words % 4:
         raise ValueError("Invalid GSR2 descriptor length")
 
-    # These offsets and bounds are the GSR2 specialization fields read by
-    # g3Layout, not a parser for every trailing native-catalogue field.
+    # Reconstruct historical image routing only. The renderer accepts
+    # compiler maps and never reads descriptors from a GSR2 snapshot.
     offset = 48 + words * 4 + 16 + 12 + 288
     if len(data) < offset + 8 + 128 + 8 or _u64(data, offset) != 128:
         raise ValueError("Truncated GSR2 specialization")
@@ -99,8 +99,8 @@ def _gsr2(data, program, stage):
             raise ValueError("Truncated GSR2 attributes")
         _attributes(data, attr, count)
 
-    # Count only the neutral descriptor template, exactly as the static walk
-    # in g3Layout. These image types do not describe the live guest textures.
+    # Template types and positions reproduce the image builder's old checks.
+    # They cannot prove guest addresses or the compiled argument order.
     counts = [0, 0, 0]  # buffers, images, samplers
     template_types = {}
     image_sources = []

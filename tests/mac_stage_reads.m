@@ -85,33 +85,26 @@ static BOOL testDistortionOrder(void) {
     resetMemory();
     uint32_t ud[16];
     userData(ud);
-    // Synthetic GSR2: inline scene and sampler, then the displacement
-    // texture, its sampler and the effect constants in the extended table.
-    const uint64_t effect=UINT64_C(0x319ffaed2c57cdc8);
-    uint64_t header[]={UINT64_C(0x232525347), (352ull<<32)|288, effect, 0, 0, 32};
-    uint32_t flat[32]={[7]=0x90000000,[12]=2,[19]=0x90000000,[24]=3,[28]=1,[31]=4};
-    uint64_t spec[19]={128};
-    NSMutableData *data=[NSMutableData dataWithBytes:header length:sizeof(header)];
-    [data appendBytes:flat length:sizeof(flat)];
-    [data increaseLengthBy:16+12+288];
-    [data appendBytes:spec length:sizeof(spec)];
+    // Two equally typed images. The compiler samples the table first.
+    const Row order[]={{0,2,12},{1,2,0},{1,255,4},{2,2,8},{2,255,12}};
+    NSMutableData *data=recipe("G3L2",order,5,NULL,0);
     G3Stage stage={0};
-    CHECK(g3Layout(data,effect,ud,&stage,NULL,NULL));
+    CHECK(g3Layout(data,PROGRAM,ud,&stage,NULL,NULL));
     CHECK(stage.descriptors[stage.imageAt[0]]==memory[0].words[0]);
     CHECK(stage.descriptors[stage.samplerAt[0]]==memory[0].words[8]);
     CHECK(stage.descriptors[stage.imageAt[1]]==ud[4]);
     CHECK(stage.descriptors[stage.samplerAt[1]]==ud[12]);
     CHECK(stage.descriptors[stage.bufferAt[0]]==memory[0].words[12]);
 
-    // The same descriptor types do not imply the same shader access order.
-    ((uint64_t *)data.mutableBytes)[2]=PROGRAM;
+    // Sampler and image sources have independent orders.
+    const Row other[]={{1,255,4},{1,2,0},{2,2,8},{2,255,12}};
     stage=(G3Stage){0};
-    CHECK(g3Layout(data,PROGRAM,ud,&stage,NULL,NULL));
-    CHECK(stage.imageAt[0]==4 && stage.samplerAt[0]==12);
-    ((uint64_t *)data.mutableBytes)[2]=effect;
-    ((uint32_t *)data.mutableBytes)[sizeof(header)/4+24]=0;
+    CHECK(g3Layout(recipe("G3L2",other,4,NULL,0),PROGRAM,ud,&stage,NULL,NULL));
+    CHECK(stage.descriptors[stage.imageAt[0]]==ud[4]);
+    CHECK(stage.descriptors[stage.samplerAt[0]]==memory[0].words[8]);
+    memcpy(data.mutableBytes,"GSR2",4);
     stage=(G3Stage){0};
-    CHECK(!g3Layout(data,effect,ud,&stage,NULL,NULL));
+    CHECK(!g3Layout(data,PROGRAM,ud,&stage,NULL,NULL));
     return YES;
 }
 

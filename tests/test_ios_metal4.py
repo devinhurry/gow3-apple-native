@@ -71,6 +71,7 @@ class BindingLocations(unittest.TestCase):
         struct.pack_into("<Q", data, offset, program)
         struct.pack_into("<Q", data, offset+32, 140)
         start = offset+40+140*4+32
+        struct.pack_into("<Q", data, start-16, 8)
         data[start:start+4] = b"SRTB"
         self.assertEqual(layout(data, program)[12], 140)
 
@@ -86,6 +87,7 @@ class BindingLocations(unittest.TestCase):
         struct.pack_into("<4HB", data, offset-6480, 8, 9, 10, 11, 15)
         struct.pack_into("<4HB", data, offset-6480+44, 16, 17, 18, 19, 15)
         start = offset+40+20*4+32
+        struct.pack_into("<Q", data, start-16, 68)
         data[start:start+4] = b"SRTB"
         struct.pack_into("<16I", data, start+4, 1, 2, 4, 32, 16, 4, 33, 17,
                          4, 34, 18, 4, 35, 19, 3, 0)

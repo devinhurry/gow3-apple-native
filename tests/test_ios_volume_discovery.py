@@ -111,6 +111,8 @@ class VolumeDiscovery(unittest.TestCase):
             for key,path in dict(native="native.plist",library="guest.metallib",display="display.metallib",
                     programs="AssetIndex/programs.tsv",meta="guest.json").items():pins[key]=sha(entries["graphics/"+path])
             pins["aux_layouts"]=mock_layouts(pins)
+            pins["resource_bindings"]=dict(version=1,layouts={},fetches={},live=["g3_0102_0"],
+                **{key:pins[key] for key in ("library","native","meta")})
             info.write_bytes(plistlib.dumps(pins))
             variants=[]
             for n in (b"native-mock",b"recipe-mock",b"seed-mock"):
@@ -166,6 +168,8 @@ class VolumeDiscovery(unittest.TestCase):
             for key,path in dict(native="native.plist",library="guest.metallib",display="display.metallib",
                     programs="AssetIndex/programs.tsv",meta="guest.json").items(): pins[key]=sha(entries["graphics/"+path])
             pins["aux_layouts"]=mock_layouts(pins)
+            pins["resource_bindings"]=dict(version=1,layouts={},fetches={},live=["g3_0102_0"],
+                **{key:pins[key] for key in ("library","native","meta")})
             info.write_bytes(plistlib.dumps(pins))
             exe=d/"bundle-check"
             subprocess.run(["xcrun","clang","-Wno-deprecated-declarations","-fobjc-arc","-I",str(IOS),

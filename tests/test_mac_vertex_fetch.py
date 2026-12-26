@@ -17,6 +17,9 @@ def fixture(attrs):
     marker = 7200
     meta = bytearray(marker + 256)
     struct.pack_into("<II", meta, 0, 0x41520011, 33)
+    key = shader ^ ((0x9e3779b9 + (shader << 12) + (shader >> 4)) & 0xffffffffffffffff)
+    struct.pack_into("<Q", meta, 8, key)
+    struct.pack_into("<I", meta, 36, 3)
     meta[332:336] = b"0000"
     struct.pack_into("<Q", meta, marker, shader)
     struct.pack_into("<Q", meta, marker + 32, 16)

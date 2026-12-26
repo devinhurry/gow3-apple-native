@@ -406,7 +406,16 @@ NSDictionary *G3ReadVolumesWithBundle(NSURL *game, NSURL *graphics, NSDictionary
         *problem=@"着色器常量布局缺失或版本不匹配，请重新打包应用";
         return nil;
     }
-    return @{@"auxLayouts":aux, @"pairedShaderIdentity":native ? cacheIdentity : [NSData data],
+    NSDictionary *bindings=pins[@"resource_bindings"];
+    if (native && recipes.count &&
+        (![bindings isKindOfClass:NSDictionary.class] || ![bindings[@"version"] isEqual:@1] ||
+         ![bindings[@"library"] isEqual:pins[@"library"]] || ![bindings[@"meta"] isEqual:pins[@"meta"]] ||
+         ![bindings[@"native"] isEqual:pins[@"native"]] || ![bindings[@"layouts"] isKindOfClass:NSDictionary.class] ||
+         ![bindings[@"fetches"] isKindOfClass:NSDictionary.class] || ![bindings[@"live"] isKindOfClass:NSArray.class])) {
+        *problem=@"着色器资源绑定表缺失或版本不匹配，请重新打包应用";
+        return nil;
+    }
+    return @{@"resourceBindings":bindings ?: @{}, @"auxLayouts":aux, @"pairedShaderIdentity":native ? cacheIdentity : [NSData data],
              @"psoSeed":seed ?: [NSData data], @"psoShaderID":native ? (pins[@"shader_id"] ?: @"") : @"",
              @"prebake":prebake ?: @{}, @"native":native ?: [NSData data], @"testD2ShaderBank":@(exactD2Bank),@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
              @"programs":manifest[@"programs"], @"recipes":recipes, @"battleMovieMask":@(movieMask)};

@@ -3240,7 +3240,10 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     if (self.shaderPreparation) self.shaderPreparation(3,3);
 #endif
     _variants=extra[@"variants"];
-    _fetches=extra[@"fetches"];
+    NSDictionary *bindings=assets[@"resourceBindings"];
+    NSMutableDictionary *fetches=[extra[@"fetches"] mutableCopy];
+    [fetches addEntriesFromDictionary:bindings[@"fetches"]];
+    _fetches=fetches;
     _supplementNames=[NSSet setWithArray:_supplement.functionNames];
     NSMutableDictionary *records=[_catalog mutableCopy];
     [records addEntriesFromDictionary:extra[@"layouts"]];
@@ -3257,6 +3260,20 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         for (id name in routes[@"checked"]) {
             if (![name isKindOfClass:NSString.class] || !records[name]) return NO;
             [records removeObjectForKey:name];
+        }
+    }
+    // Keep checked routes inactive. A supplement layout belongs to its
+    // selected function, even when a guest function has the same name.
+    NSSet *live=[NSSet setWithArray:bindings[@"live"] ?: @[]];
+    for (NSString *name in _catalog) {
+        if (!records[name] || extra[@"layouts"][name]) continue;
+        NSData *plan=bindings[@"layouts"][name];
+        if ([live containsObject:name]) {
+            if (plan) return NO;
+            [records removeObjectForKey:name];
+        } else {
+            if (![plan isKindOfClass:NSData.class] || plan.length<16 || memcmp(plan.bytes,"G3L2",4)) return NO;
+            records[name]=plan;
         }
     }
     _recipes=records;

@@ -343,7 +343,7 @@ int main(int argc,const char *argv[]) {
             puts("PASS: versioned uniform snapshots");
             puts("PASS: live guest data");
 
-            // Inactive aliases still affect constant-buffer order, and a plan
+            // Inactive aliases must never reorder compiler slots. A plan
             // never observes later changes to the original reflection object.
             FakeBinding *inactive=[FakeBinding new];
             inactive.name=@"constant_alias_3"; inactive.index=4; inactive.type=MTLBindingTypeBuffer;
@@ -355,8 +355,8 @@ int main(int argc,const char *argv[]) {
             G3Stage reordered=stage;
             reordered.descriptors[3]=0; reordered.descriptors[7]=0x20077fac;
             CHECK([screen bindStage:&reordered plan:frozen table:g_vt objects:objects set:(id)residency output:base]);
-            CHECK(reordered.bufferAt[0]==4 && reordered.bufferAt[1]==0);
-            CHECK(!memcmp((void *)bound[0][1],guestB,16) && !memcmp((void *)bound[0][2],guestC,16));
+            CHECK(reordered.bufferAt[0]==0 && reordered.bufferAt[1]==4);
+            CHECK(!memcmp((void *)bound[0][1],guestC,16) && !memcmp((void *)bound[0][2],guestB,16));
             puts("PASS: inactive alias metadata");
 
             FakeBinding *spv=[FakeBinding new];

@@ -101,6 +101,27 @@ digest and the existing index and resource hashes. Compare the full digests
 for acceptance. Recompute them from the delivered image before signing.
 The six-character launcher label alone cannot establish compatibility.
 
+## Compiler resource order
+
+Run the coverage command above with
+`--binding-cache "$GOW3_IOS_BINDING_CACHE"` to independently read every
+base compiler input, including exports shadowed by the supplement. Use the
+original base compiler directory. The optional check compares each SPIR-V
+hash and stage, re-extracts the ordered resource map and vertex fetch, and
+compares them with the app's signed map. A swap between identical texture
+types fails this check even when the Metal argument signature is unchanged.
+Supplement inputs use their existing compiler receipts, alias targets and
+AIR argument bounds. Compute uses its dispatch-specific verification.
+
+The renderer reads the compact map for the selected function and obtains
+fresh descriptor values on each draw. Each resource kind has its own order.
+An image's binding number cannot determine its sampler number. The immutable
+image route exclusions apply before the app overlay. A guest record cannot
+replace a supplement or clip function's map. GSR2 snapshots are retained to
+reconstruct those exclusions and verify the original specialization. An
+absent source map selects GCN resolution with the current program and state.
+The runtime never reconstructs locations from neutral descriptor contents.
+
 ## Limits of a static result
 
 The scanner reuses the bounded OrbShdr v7 and WAD parsers in
@@ -114,7 +135,7 @@ executable digest must match the supported CUSA01740 profile before the
 
 For direct image descriptors, join the technique slot to the semantic
 dimension and GNM register. Follow its inline or extended descriptor
-address through the effective G3L2, G3P2 or GSR2 layout to the actual AIR
+address through the effective G3L2 or G3P2 layout to the actual AIR
 argument. Buffer aliases follow `BindingPlan.h`. The indexed path starts
 at recipe zero, prefers an available vertex clip function and respects the
 fragment alias and its library. A nonzero fragment candidate with compatible

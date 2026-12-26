@@ -101,6 +101,21 @@ precedence over the shader environment variables. With those unset, the
 builder uses the combined `$IN/shaders.img` by default. Both paths verify
 the image. An existing byte-identical output stays in place.
 
+### Guest resource maps
+
+New base conversions keep descriptor locations in `guest.json`. For a
+prebuilt image such as `21c732`, point `GOW3_IOS_BINDING_CACHE` at the
+original base directory containing paired `.spv` and v33 `.meta` files.
+This is separate from the supplement inputs in `GOW3_IOS_SHADER_CACHE`.
+The default for a standard dump is `GOW3-Data/User/cache/CUSA01740`
+beside the outer `GOW3` directory. This applies to app-only rebuilds too.
+
+Rebuild the app and its signed `Game/Pair.plist` together. The external
+image stays unchanged. Check the build's `Guest bindings` summary. Missing
+maps require the GCN resolver and can increase first-use compilation.
+Mismatched module hashes, specializations or walker fingerprints stop the
+build. See [the resource audit](SHADER_COVERAGE.md#compiler-resource-order).
+
 ### Game revisions and repeat builds
 
 `build.py --play-deps ... --profile ...` detects the game revision from

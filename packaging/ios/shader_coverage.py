@@ -286,6 +286,16 @@ def compare(required, product):
         if plan != expected:
             raise ValueError("Shader routes disagree with independent program bindings")
         routed_pairs = [[f"{v:016x}", f"{p:016x}"] for v, p in struct.iter_unpack("<QQ", plan["pairs"])]
+    # Reproduce the image route decision first. The signed app can supply
+    # additional compiler maps but cannot reactivate an excluded variant.
+    bindings = product.get("resource_bindings", {})
+    recipes.update(bindings.get("layouts", {}))
+    fetches = {**fetches, **bindings.get("fetches", {})}
+    for name in bindings.get("live", ()):
+        if name not in rejected:
+            rejected[name] = "missing compiler resource map"
+            if not product["identity"].get("indexed_first_use_linked"):
+                issues["missing-compiler-resolver"].append(name)
     variants = defaultdict(dict)
     for name in sorted(set(base) | set(compiled) | set(recipes) | set(guest) | set(mobile) | set(aliases)):
         if not (match := package.NAME.fullmatch(name)):
@@ -438,7 +448,56 @@ def compare(required, product):
                 inactive_recipes=rejected, checked_pairs=routed_pairs)
 
 
-def verify(ipa, image, touchnx, manifest, output, *, deps=None, air_cache=None):
+def audit_compiler_order(product, cache):
+    """Re-extract all original compiler inputs, including shadowed guest exports."""
+    import resource_bindings
+    from collections import Counter
+    from shaders import entry_point
+
+    plans = product["resource_bindings"]
+    checked = set((product.get("routes") or {}).get("checked", ()))
+    counts = Counter()
+    for name, row in product["programs"].items():
+        path = cache / row["source"]
+        source = path.read_bytes()
+        if package.digest(source) != row["sha256"] or entry_point(source)[0] != row["stage"]:
+            raise ValueError("Wrong compiler input for "+name)
+        record = resource_bindings.capture(path, row)
+        if not record or ("bindings" in row and record != row["bindings"]):
+            raise ValueError("Missing or different compiler output for "+name)
+        plan, fetch = bytes.fromhex(record["layout"]), bytes.fromhex(record["fetch"]) or None
+        stage = package.STAGES[row["stage"]]
+        signature = product["banks"]["guest"][name]
+        if stage != "compute":
+            check_argument_bounds(name, stage, signature, plan, fetch)
+        counts["guest_inputs"] += 1
+        if name in plans["layouts"]:
+            if (plan, fetch) != (plans["layouts"][name], plans["fetches"].get(name)):
+                raise ValueError("Signed plan differs from cache for "+name)
+            counts["checked" if name in checked else "indexed_guest"] += 1
+    for name, row in product["compiled"]["programs"].items():
+        stage = package.STAGES[row["stage"]]
+        if stage == "compute":
+            continue  # Dispatch-specific access and slots are checked in shader_dispatch.
+        target = product["variants"].get(name, name)
+        mobile = product["banks"]["supplement"]
+        signatures = [mobile.get(name) or product["banks"]["guest"][target]]
+        if "clip_"+name in mobile:
+            signatures.append(mobile["clip_"+name])
+        for signature in signatures:
+            check_argument_bounds(name, stage, signature, product["layouts"][name], product["fetches"].get(name))
+        counts["supplement_inputs"] += 1
+    return dict(counts)
+
+
+def check_argument_bounds(name, stage, signature, plan, fetch):
+    layout = describe(name, stage, plan, fetch)
+    for difference in mismatches({"textures": []}, layout, signature):
+        if difference["reason"].endswith("-outside-layout"):
+            raise ValueError(f"{name} AIR resource outside compiler plan: {difference}")
+
+
+def verify(ipa, image, touchnx, manifest, output, *, deps=None, air_cache=None, binding_cache=None):
     data = requirements.load(manifest, requirements.SCHEMA)
     product = package.inspect(ipa, image, touchnx, air_cache=air_cache)
     if product.get("internal_profiles") is not None:
@@ -446,6 +505,8 @@ def verify(ipa, image, touchnx, manifest, output, *, deps=None, air_cache=None):
         version = version_for_manifest(product["internal_profiles"])
         version.check(data["title"], data["version"], data["eboot_sha256"])
     result = compare(data, product)
+    if binding_cache:
+        result["compiler_order"] = audit_compiler_order(product, binding_cache)
     if product.get("prebake"):
         if deps is None:
             result["issues"]["unverified-gcn-objects"] = ["Pass --deps with the Play compiler dependencies"]
@@ -479,9 +540,11 @@ def main():
     for key in ("ipa", "shaders", "touchnx", "requirements", "output"):
         parser.add_argument("--"+key, type=Path, required=True)
     parser.add_argument("--deps", type=Path, help="Play compiler dependencies for GCN and AIR verification")
+    parser.add_argument("--binding-cache", type=Path, help="Re-extract every guest resource map from its compiler cache")
     args = parser.parse_args()
     try:
-        verify(args.ipa, args.shaders, args.touchnx, args.requirements, args.output, deps=args.deps)
+        verify(args.ipa, args.shaders, args.touchnx, args.requirements, args.output, deps=args.deps,
+               binding_cache=args.binding_cache)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, str(error)+"\n")
 

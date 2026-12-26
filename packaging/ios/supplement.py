@@ -19,7 +19,7 @@ from vertex_fetch import vertex_fetch
 def layout(meta, shader):
     """Export locations only. Drop guest addresses, walker code and raw cache entries."""
     offset = meta.find(struct.pack("<Q", shader), 512)
-    if (offset < 0 or len(meta) < offset + 40 or meta[:8] != struct.pack("<II", 0x41520011, 33)
+    if (offset < 6480 or len(meta) < offset + 40 or meta[:8] != struct.pack("<II", 0x41520011, 33)
             or meta[332:336] != b"0000"):
         raise ValueError("Unsupported local shader metadata")
     words, = struct.unpack_from("<Q", meta, offset+32)
@@ -33,28 +33,38 @@ def layout(meta, shader):
     locations = {i: (255, i) for i in range(16)}
     if words > 16:
         start = offset + 40 + words*4 + 32
-        if meta[start:start+4] != b"SRTB":
+        if start > len(meta):
+            raise ValueError("Truncated shader table")
+        length, = struct.unpack_from("<Q", meta, start-16)
+        end = start + length
+        if end > len(meta) or length > 65536 or length % 4 or meta[start:start+4] != b"SRTB":
             raise ValueError("Missing shader table mapping")
         table = None
         at = start + 4
-        while at + 4 <= len(meta):
+        while at + 4 <= end:
             op, = struct.unpack_from("<I", meta, at)
             at += 4
             if op == 0:
+                if at != end or table is not None:
+                    raise ValueError("Unbalanced shader table")
                 break
-            if op == 1 and table is None:
+            if op == 1 and table is None and at + 4 <= end:
                 table, = struct.unpack_from("<I", meta, at)
                 at += 4
-            elif op == 3:
+            elif op == 3 and table is not None:
                 table = None
-            elif op == 4 and table is not None:
+            elif op == 4 and table is not None and at + 8 <= end:
                 src, dst = struct.unpack_from("<II", meta, at)
                 at += 8
                 if table > 14 or dst >= words or src > 65535:
                     return None
+                if dst in locations:
+                    raise ValueError("Ambiguous shader descriptor location")
                 locations[dst] = (table, src)
             else:
                 return None
+        else:
+            raise ValueError("Unterminated shader table")
     descriptors = bytearray()
     for tag, index, stride, size_at, width in ((0, 6480, 44, 4736, 4), (1, 4696, 64, 632, 8),
                                               (2, 608, 36, 48, 4)):
