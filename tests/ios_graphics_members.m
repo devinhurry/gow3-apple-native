@@ -10,7 +10,17 @@ int main(int argc,const char **argv) { @autoreleasepool {
     NSString *problem=nil;
     NSURL *good=[NSURL fileURLWithPath:@(argv[3])];
     assert(G3VerifyGraphicsCandidate(good,pins));
-    assert(G3ReadVolumes(rom,good,pins,&problem));
+    NSDictionary *assets=G3ReadVolumes(rom,good,pins,&problem);
+    assert([assets[@"auxLayouts"] isEqual:pins[@"aux_layouts"]]);
+    NSMutableDictionary *changed=[pins mutableCopy];
+    [changed removeObjectForKey:@"aux_layouts"];
+    assert(!G3ReadVolumes(rom,good,changed,&problem) && [problem containsString:@"常量布局"]);
+    for (NSString *key in @[@"version",@"library",@"native"]) {
+        NSMutableDictionary *layout=[pins[@"aux_layouts"] mutableCopy];
+        layout[key]=[key isEqual:@"version"] ? @0 : pins[@"display"];
+        changed[@"aux_layouts"]=layout;
+        assert(!G3ReadVolumes(rom,good,changed,&problem) && [problem containsString:@"常量布局"]);
+    }
     // Corrupt native and recipe bytes preserve size, package index, and label.
     for(unsigned i=4;i<=5;i++) {
         NSURL *bad=[NSURL fileURLWithPath:@(argv[i])];

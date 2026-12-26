@@ -12,8 +12,14 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 IOS=ROOT/"packaging/ios"
 sys.path.insert(0,str(IOS))
+import aux_layout
 from build import pin
 from images import pack_image
+
+
+def mock_layouts(pins):
+    return aux_layout.catalog({"guest": {"g3_0102_0": {"stage": "fragment", "buffers": []}},
+                               "supplement": {}}, pins)
 
 
 class LauncherWiring(unittest.TestCase):
@@ -104,6 +110,7 @@ class VolumeDiscovery(unittest.TestCase):
               graphics_integrity=runtime_pins(dm_entries(good)))
             for key,path in dict(native="native.plist",library="guest.metallib",display="display.metallib",
                     programs="AssetIndex/programs.tsv",meta="guest.json").items():pins[key]=sha(entries["graphics/"+path])
+            pins["aux_layouts"]=mock_layouts(pins)
             info.write_bytes(plistlib.dumps(pins))
             variants=[]
             for n in (b"native-mock",b"recipe-mock",b"seed-mock"):
@@ -158,6 +165,7 @@ class VolumeDiscovery(unittest.TestCase):
                                      seed=sha(obsolete.read_bytes())))
             for key,path in dict(native="native.plist",library="guest.metallib",display="display.metallib",
                     programs="AssetIndex/programs.tsv",meta="guest.json").items(): pins[key]=sha(entries["graphics/"+path])
+            pins["aux_layouts"]=mock_layouts(pins)
             info.write_bytes(plistlib.dumps(pins))
             exe=d/"bundle-check"
             subprocess.run(["xcrun","clang","-Wno-deprecated-declarations","-fobjc-arc","-I",str(IOS),
