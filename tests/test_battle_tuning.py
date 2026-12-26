@@ -3,6 +3,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -23,7 +24,7 @@ from metal4_battle_ab import PAD, read_desktop, read_run
 class Tuning(unittest.TestCase):
     def test_particle_defaults(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(tune.enabled(), ["alpha"])
+            self.assertEqual(tune.enabled(), ["alpha", "skinning"])
         self.assertEqual(aot_options(True, {}), {"G3_AOT_HALF_PARTICLES": True,
                                                 "G3_AOT_WAD_BUDGET": False})
         self.assertFalse(aot_options(False, {})["G3_AOT_HALF_PARTICLES"])
@@ -65,7 +66,9 @@ int main(void) { f_198ba0(0); return stores; }
             self.assertEqual(tune.tune(b"unmodified", "g3_107d87f9d56574cf_0", []), b"unmodified")
             os.environ["G3_OFFLINE_TUNE"] = "filter,cse"
             self.assertEqual(tune.enabled(), ["cse", "filter"])
-            for bad in ["bogus", "cse,cse", "alpha,"]:
+            os.environ["G3_OFFLINE_TUNE"] = "matrix"
+            self.assertEqual(tune.enabled(), ["matrix"])
+            for bad in ["bogus", "cse,cse", "alpha,", "matrix,skinning"]:
                 os.environ["G3_OFFLINE_TUNE"] = bad
                 with self.assertRaises(ValueError):
                     tune.enabled()
@@ -73,7 +76,8 @@ int main(void) { f_198ba0(0); return stores; }
             with self.assertRaises(ValueError):
                 fn("unexpected\n")
 
-    def test_matrix(self):
+    @staticmethod
+    def triple():
         block = ""
         for n in range(3):
             if n:
@@ -88,7 +92,10 @@ int main(void) { f_198ba0(0); return stores; }
         _9{n} = 0.0;
     }}
 """
-        block += "    float4 _15 = float4(float3(_90, _91, _92), 0.0);\n"
+        return block + "    float4 _15 = float4(float3(_90, _91, _92), 0.0);\n"
+
+    def test_matrix(self):
+        block = self.triple()
         out = tune.matrix(block * 32)
         self.assertEqual(out.count("packed_float3"), 32)
         self.assertIn("g3_len_15 - _0 >= 3u", out)
@@ -96,6 +103,35 @@ int main(void) { f_198ba0(0); return stores; }
         self.assertNotIn("packed_float4", out)
         with self.assertRaises(ValueError):
             tune.matrix((block * 32).replace("ssbo_1.data", "ssbo_2.data", 1))
+
+    def test_skinning(self):
+        source = ("    int4 vs_in_attr4 [[attribute(4)]];\n"
+                  "    const device _7& ssbo_1 [[buffer(1)]]\n"
+                  "    uint buf0_dword_off = offset;\n    uint _500 = bone;\n")
+        for row in range(32):
+            expr = "_500 * 16u" if row % 4 == 0 else f"(_500 * 16u) + {4 * (row % 4)}u"
+            head = (f"    uint _18 = {expr};\n    uint _19 = _18 + buf0_dword_off;\n"
+                    "    uint _0 = (_19 < _18) ? 4294967295u : _19;\n")
+            source += re.sub(r"\b_(\d{1,2})\b", lambda m: f"_{1000 * row + int(m[1])}",
+                             head + self.triple())
+        name = "clip_g3_d0b03eeba10c6e6b_23"
+        options = ["alpha", "skinning"]
+        out = tune.tune(source.encode(), name, options).decode()
+        self.assertEqual(out.count(">= 15u"), 8)
+        self.assertEqual(out.count("packed_float3"), 32)
+        self.assertEqual(out.count("float4(0.0)"), 32)
+        self.assertEqual(out.count("if (g3_count_"), 96)
+        self.assertIn("> 14u) _3015.z = ssbo_1.data[_0 + 14u];", out)
+        self.assertNotIn(" + 15u]", out)
+        for variant in (name.removeprefix("clip_"), "clip_g3_d5294e7831e9cdf7_0"):
+            self.assertEqual(tune.tune(source.encode(), variant, options), source.encode())
+        other = source.replace("int4 vs_in_attr4", "uint4 vs_in_attr4")
+        self.assertEqual(tune.skinning(other), other)
+        for old, new in [("+ 4u", "+ 8u"), ("(_500 *", "(_501 *"),
+                         ("const device", "device"), ("_19 < _18", "_19 < _0"),
+                         ("uint _18", "_500 = index;\n    uint _18")]:
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                tune.skinning(source.replace(old, new, 1))
 
     def test_immutable_index(self):
         src = "    uint _1 = x;\n    uint _2 = _1 * 16u;\n    uint _3 = _1 * 16u;\n"

@@ -7,15 +7,18 @@ import re
 MATRICES = {"d0b03eeba10c6e6b", "d5294e7831e9cdf7"}
 PARTICLES = {"6641f8bcef756550", "c0fc9fb7dde36e11", "6bb8b90042c89056"}
 FILTER = "107d87f9d56574cf"
-PASSES = {"matrix": MATRICES, "cse": MATRICES, "filter": {FILTER}, "alpha": PARTICLES}
+PASSES = {"skinning": {"d0b03eeba10c6e6b"}, "matrix": MATRICES, "cse": MATRICES,
+          "filter": {FILTER}, "alpha": PARTICLES}
 
 
 def enabled():
     # A supplied list replaces the default. An empty list disables all passes.
-    value = os.environ.get("G3_OFFLINE_TUNE", "alpha")
+    value = os.environ.get("G3_OFFLINE_TUNE", "alpha,skinning")
     result = set(value.split(",")) if value else set()
     if result - PASSES.keys() or (value and len(result) != len(value.split(','))):
         raise ValueError("Unknown or repeated G3_OFFLINE_TUNE pass")
+    if {"skinning", "matrix"} <= result:
+        raise ValueError("Choose only one matrix load pass")
     return sorted(result)
 
 
@@ -65,6 +68,68 @@ def matrix(source):
     if count != 32:
         raise ValueError(f"Unexpected guarded matrix group count: {count}")
     return output
+
+
+# A bone occupies 16 words. The shader reads xyz of each row and supplies
+# its own zero w, so 15 words suffice even for a short final matrix.
+MATRIX_ROW = re.compile(
+    r'(?P<head>    uint (?P<row>_\d+) = (?:'
+    r'(?P<first>_\d+) \* 16u|\((?P<later>_\d+) \* 16u\) \+ (?P<step>4|8|12)u);\n'
+    r'    uint (?P<sum>_\d+) = (?P=row) \+ (?P<offset>buf\d+_dword_off);\n'
+    r'    uint (?P<base>_\d+) = \((?P=sum) < (?P=row)\) \? 4294967295u : (?P=sum);\n)'
+    + TRIPLE.pattern)
+
+
+def skinning(source):
+    # Different cache orders give the same vertex fetch different suffixes.
+    # Only the dynamic four-weight variant was measured.
+    if not re.search(r'\bint4 vs_in_attr4 \[\[attribute\(4\)\]\];', source):
+        return source
+    rows = list(MATRIX_ROW.finditer(source))
+    if len(rows) != 32:
+        raise ValueError(f"Unexpected bone matrix row count: {len(rows)}")
+    # Rows may be interspersed with arithmetic and other resource reads.
+    # Only hoist loads from read-only bindings with immutable inputs.
+    for buf in {m['buf'] for m in rows}:
+        if not re.search(rf'\bconst device _\d+& {buf} \[\[buffer\(\d+\)\]\]', source):
+            raise ValueError("Expected a read-only bone buffer")
+    indices = {m['first'] for m in rows if m['first']} | {m['offset'] for m in rows}
+    for var in indices:
+        if len(re.findall(rf'\b{var}\s*=(?!=)', source)) != 1:
+            raise ValueError("Non-SSA bone matrix index")
+    edits = []
+    for start in range(0, len(rows), 4):
+        group = rows[start:start + 4]
+        first = group[0]
+        buf, base = first['buf'], first['base']
+        if (any(m['base'] != m['i0'] for m in group) or
+                [int(m['step'] or 0) for m in group] != [0, 4, 8, 12] or
+                any(m['later'] != first['first'] or m['offset'] != first['offset'] or
+                    m['buf'] != buf for m in group[1:])):
+            raise ValueError("Inconsistent bone matrix rows")
+        count = 'g3_count' + base
+        # Even a wrapped index * 16 is a multiple of 16. Adding up to
+        # 14 cannot wrap it. Keep the original saturating buffer offset
+        # addition, then subtract only for an in-range base.
+        body = first['head']
+        body += f"    uint {count} = {buf}BufferSize / 4u;\n"
+        for m in group:
+            body += f"    float4 {m['dst']} = float4(0.0);\n"
+        body += f"    if ({base} < {count} && {count} - {base} >= 15u)\n    {{\n"
+        for j, m in enumerate(group):
+            body += (f"        {m['dst']}.xyz = float3(*reinterpret_cast<const device packed_float3*>("
+                     f"&{buf}.data[{base} + {4 * j}u]));\n")
+        body += f"    }}\n    else if ({base} < {count})\n    {{\n"
+        for j, m in enumerate(group):
+            for k, lane in enumerate('xyz'):
+                i = 4 * j + k
+                body += (f"        if ({count} - {base} > {i}u) "
+                         f"{m['dst']}.{lane} = {buf}.data[{base} + {i}u];\n")
+        for j, m in enumerate(group):
+            edits.append((m.start(), m.end(), body + '    }' if j == 0 else ''))
+    for a, b, text in reversed(edits):
+        source = source[:a] + text + source[b:]
+    return source
 
 
 def cse(source):
@@ -183,6 +248,8 @@ def tune(code, name, options):
     m = re.fullmatch(r'(?:clip_)?g3_([0-9a-f]{16})_[0-9]+', name)
     if not m:
         return code
+    if 'skinning' in options and name.startswith('clip_') and m[1] in PASSES['skinning']:
+        code = skinning(code.decode()).encode()
     for option, operation in [('matrix', matrix), ('cse', cse), ('filter', schedule), ('alpha', early_alpha)]:
         if option in options and m[1] in PASSES[option]:
             code = operation(code.decode()).encode()
