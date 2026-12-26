@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apple Silicon tests of the real g3Layout and vertex-bound code, without a game."""
+"""Apple Silicon tests of layout compilation, guest reads and vertex bounds, without a game."""
 
 from pathlib import Path
 import shutil
@@ -24,7 +24,7 @@ def apple_silicon():
 def extract(source):
     start, end = "static uintptr_t g3Address(", "static MTLVertexFormat g3VertexFormat"
     if source.count(start) != 1 or source.count(end) != 1:
-        raise AssertionError("Geometry.inc g3Layout extraction markers changed")
+        raise AssertionError("Geometry.inc layout extraction markers changed")
     return source[source.index(start):source.index(end)]
 
 

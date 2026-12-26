@@ -46,7 +46,7 @@ BACKEND = ("-[G3Screen liveStage:vertex:draw:token:error:]", "_g3LiveResolve",
 # Inline descriptor routines need not survive optimization as symbols.
 PREPROCESS = {"LiveShader.cpp": ("g3LiveResolve(", "gcn_shader_is_compatible(", "resolveResources("),
               "ComputeShader.cpp": ("g3ComputeResolve(", "gcn_shader_is_compatible(", "gcn_shader_deserialize("),
-              "Screen.m": ("g3BindingStagePlan(", "g3Layout("),
+              "Screen.m": ("g3BindingStagePlan(", "g3CompileLayout(", "g3LoadLayout("),
               "MetalReplay.m": ("enableRecording", "beginShared")}
 SOURCE_POLICY = ROOT / "tools/shared_metal_source_exceptions.json"
 MACRO = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif)\b\s*(.+)")

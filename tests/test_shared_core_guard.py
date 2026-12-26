@@ -117,7 +117,8 @@ class RealSDKReceipt(unittest.TestCase):
             screen.write_text('#include "LiveLibrary.h"\n#include "DrawState.h"\n#include "BindingPlan.h"\n#include "Geometry.inc"\n#include "Compute.inc"\n#include "Material.inc"\n'
                               '#include "TextureOwnership.inc"\n#include "TextureUpgrade.h"\n')
             (ios/"BindingPlan.h").write_text("int g3BindingStagePlan(void) { return 3; }\n")
-            (ios/"Geometry.inc").write_text("int g3Layout(void) { return 5; }\n")
+            (ios/"Geometry.inc").write_text("int g3CompileLayout(void) { return 4; }\n"
+                                            "int g3LoadLayout(void) { return 5; }\n")
             (ios/"Material.inc").write_text("int material(void) { return 7; }\n")
             (ios/"TextureOwnership.inc").write_text("int owner(void) { return 1; }\n")
             (ios/"TextureUpgrade.h").write_text('#include "TextureUsage.h"\n')
@@ -140,12 +141,12 @@ class RealSDKReceipt(unittest.TestCase):
                 guard.audit_object(root,"iphoneos",obj,tracked)
             (ios/"TextureUpgrade.h").write_text('#include "TextureUsage.h"\n')
             compile_object([*compiler("iphoneos"), "-DGOW3_IOS_PLAY=1"],screen,obj)
-            (ios/"Geometry.inc").write_text("int removed(void) { return 7; }\n")
+            (ios/"Geometry.inc").write_text("int g3CompileLayout(void) { return 4; }\n")
             obj = root / "iphoneos" / "Screen.m.o"
             with self.assertRaisesRegex(ValueError,"Stale compiler input"):
                 guard.audit_object(root,"iphoneos",obj,tracked,preprocess=True)
             compile_object([*compiler("iphoneos"), "-DGOW3_IOS_PLAY=1"],screen,obj)
-            with self.assertRaisesRegex(ValueError,"Missing preprocessed implementation"):
+            with self.assertRaisesRegex(ValueError,"Missing preprocessed implementation.*g3LoadLayout"):
                 guard.audit_object(root,"iphoneos",obj,tracked,preprocess=True)
 
 
