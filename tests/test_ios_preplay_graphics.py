@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import pathlib
+import re
 import subprocess
 import tempfile
 import unittest
@@ -146,7 +147,9 @@ int main(void) {
         self.assertIn("_screen.mobilePresentationFPSCap=cap",app)
         self.assertIn("_art.drawableSize=CGSizeMake(_playOutputWidth,height)",app)
         self.assertIn("_screen.playViewport=self.view.bounds.size",app)
-        self.assertIn("screen.playViewport=bounds.size",(IOS.parents[1]/"tests/ios_play.m").read_text())
+        host=(IOS.parents[1]/"tests/ios_play.m").read_text()
+        for viewport in ("bounds.size", "CGSizeMake(view.width,view.height)"):
+            self.assertRegex(host, r"screen\.playViewport="+re.escape(viewport)+r";\s*if \(!configureScene\(screen\)\)")
         self.assertIn("_art.autoResizeDrawable = !_screen.showVideo || !_playOutputWidth",app)
         draw=screen.split("- (void)drawInMTKView:",1)[1]
         self.assertLess(draw.index("if (_host30 || g3LayerLeased"),draw.index("view.currentDrawable"))

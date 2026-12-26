@@ -578,6 +578,17 @@ static int reportRun(int code,G3BootReport report,NSDictionary *pins) {
            (interactive || frames<1000 || (gameFrames*10>=frames*9 && (benchmark ? changed>0 : lastVisible>=700)));
 }
 
+#if G3_PLAY_ASPECT
+// The adaptive budget check needs the actual launch aspect ratio.
+static BOOL configureScene(G3Screen *screen) {
+    const char *scene=getenv("G3_SCENE_SIZE");
+    if (!scene) return YES;
+    if (!strcmp(scene,"auto60")) return [screen requestAdaptiveScene];
+    G3PlayExtent size;
+    return g3ParseScene(scene,&size) && [screen requestSceneSize:size];
+}
+#endif
+
 // AppKit and MTKView stay on the main thread; the guest entry point must not
 // block that run loop. The callback is delivered on main after a VideoOut flip.
 static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
@@ -591,6 +602,7 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     const CGFloat scale=MIN(1,MIN(1280/desktop.width,900/desktop.height));
     bounds.size=NSMakeSize(round(desktop.width*scale),round(desktop.height*scale));
     screen.playViewport=bounds.size;
+    if (!configureScene(screen)) return 2;
 #endif
     host.window=[[NSWindow alloc] initWithContentRect:bounds
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
@@ -726,14 +738,7 @@ int main(int argc, const char **argv) {
             G3PlayExtent view={1280,720};
             if (viewport && !g3ParseScene(viewport,&view)) return 2;
             screen.playViewport=CGSizeMake(view.width,view.height);
-        }
-        const char *scene=getenv("G3_SCENE_SIZE");
-        if (scene && !strcmp(scene,"auto60")) {
-            if (![screen requestAdaptiveScene]) return 2;
-        } else if (scene) {
-            G3PlayExtent size;
-            if (!g3ParseScene(scene,&size) ||
-                ![screen requestSceneSize:size]) return 2;
+            if (!configureScene(screen)) return 2;
         }
 #endif
         readbackScreen=screen;
