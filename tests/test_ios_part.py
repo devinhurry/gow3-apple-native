@@ -12,6 +12,14 @@ from build import info
 
 
 class Opening(unittest.TestCase):
+    def test_opening_prefers_extended_chinese_even_with_short_sample(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("rom-part.img", "rom-opening-extended.img", "rom-opening-extended-zh.img"):
+                image = root / name
+                image.touch()
+                self.assertEqual(part.opening_volume(root), image)
+
     def test_never_overwrite_an_existing_install(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

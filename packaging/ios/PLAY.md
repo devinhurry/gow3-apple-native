@@ -68,17 +68,21 @@ Traditional Chinese text and English audio. The game needs the Chinese
 language file in the selected volume. Subtitles start enabled. Existing
 in-game preferences take priority over these defaults.
 
-To add Chinese to an English-only BCAS25003 opening volume, use the full
-CUSA01740 volume as the source and choose a new output path. The packer
-checks each original file after decompression and adds only the Chinese WAD.
+For the Chinese demo, place the English BCAS25003 expansion
+`rom-opening-extended.img` in `$IN`. The packer checks for the Poseidon
+cinematic and later sea horse resources, verifies every original file after
+decompression and adds only the Chinese WAD from the full CUSA01740 volume.
 
 ```sh
 python3.12 -B packaging/ios/air_opening_extend.py --chinese \
-  --base "$IN/rom-part.img" --source "$BASE/iOS/romfs.img" \
-  --out "$IN/rom-part-zh.img" --touchnx "$TN"
+  --input "$IN" --source "$BASE/iOS/romfs.img" \
+  --out "$IN/rom-opening-extended-zh.img" --touchnx "$TN"
 ```
 
-Select the new volume in Play. Automatic selection and the subtitle default
+For a shorter sample, explicitly replace `--input "$IN"` with
+`--base "$IN/rom-part.img"` and choose a different output name.
+Distribute just the expanded Chinese volume as `rom-part.img` in the demo folder.
+Select the new volume in Play. Automatic language selection and the subtitle default
 require a rebuilt app. The same paired graphics image works with either volume.
 
 ## Build locally
@@ -115,6 +119,10 @@ python3.12 -B packaging/ios/part.py --input "$IN" --root "$OUT" \
   --app "$APP" --touchnx "$TN" --play "$DEPS" --jobs 3 --host --frames 1200
 GOW3_TEST_PLAY_DEPS="$DEPS" GOW3_TOUCHNX="$TN" python3.12 -B -m unittest discover -s tests -p 'test_ios_*.py'
 ```
+
+`part.py` selects the first available volume in `$IN` in this order —
+`rom-opening-extended-zh.img`, `rom-opening-extended.img`, then `rom-part.img`.
+Use `--rom PATH` for an explicit choice. A failed check stops the build.
 
 For an app-only rebuild, add `--shaders "/path/to/shaders.img"` to
 `part.py --play` to reuse a combined package from any folder. This takes

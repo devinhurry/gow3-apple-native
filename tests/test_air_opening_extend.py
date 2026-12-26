@@ -25,12 +25,24 @@ class Roundtrip(unittest.TestCase):
             for name,files in (("raw",start),("full",expected|{root+"OTHER.WAD":b"unrelated"})):
                 Path(dmromfs.write(compact.rows(files),str(d/name),lambda k,f:f.write(files[k]))).rename(d/name)
             compact.pack(d/"raw",d/"base",d/"work",tn)
+            with self.assertRaisesRegex(ValueError,"Extended opening missing"):
+                extend(d/"base",d/"full",None,None,d/"short",tn,chinese=True,require_extended=True)
+            self.assertFalse((d/"short").exists())
             result=extend(d/"base",d/"full",None,None,d/"out",tn,chinese=True)
             self.assertEqual(result["member_digests"],{k:hashlib.sha256(v).hexdigest() for k,v in expected.items()})
             with self.assertRaisesRegex(ValueError,"already includes"):
                 extend(d/"out",d/"full",None,None,d/"duplicate",tn,chinese=True)
             with self.assertRaisesRegex(ValueError,"Missing Chinese"):
                 extend(d/"base",d/"raw",None,None,d/"missing",tn,chinese=True)
+            later={root+"POS225.WAD":b"level",root+"R_POSHORSE20.WAD":b"horse",
+                   "romfs/EXEC/CINEMATICS/PSDNINT.BSF":b"cinematic"}
+            expanded=start|later
+            Path(dmromfs.write(compact.rows(expanded),str(d/"long"),lambda k,f:f.write(expanded[k]))).rename(d/"long")
+            compact.pack(d/"long",d/"rom-opening-extended.img",d/"work-long",tn)
+            result=extend(d/"rom-opening-extended.img",d/"full",None,None,d/"demo",tn,
+                          chinese=True,require_extended=True)
+            self.assertEqual(result["member_digests"],
+                             {k:hashlib.sha256(v).hexdigest() for k,v in (expected|later).items()})
 
     def test_originals_preserved(self):
         tn=Path(os.environ["GOW3_TOUCHNX"])

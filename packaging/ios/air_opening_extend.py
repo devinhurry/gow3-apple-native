@@ -7,10 +7,10 @@ import sys
 from types import SimpleNamespace
 import zlib
 import compact as c
-from part import block_index
+from part import EXTENDED, block_index
 from air_opening_route_manifest import derive
 
-def extend(base,source,trace,scene,out,touchnx,*,chinese=False):
+def extend(base,source,trace,scene,out,touchnx,*,chinese=False,require_extended=False):
     sys.path.insert(0,str(touchnx))
     from tools import dmromfs, resource_files
     base,source,out=map(Path,(base,source,out))
@@ -27,6 +27,11 @@ def extend(base,source,trace,scene,out,touchnx,*,chinese=False):
         if trace is not None or scene is not None or c.TABLE in stock:
             raise ValueError("Use a full source and no route inputs for Chinese")
         wad="EXEC/WAD/PS4_LE/"
+        if require_extended:
+            for name in ("EXEC/CINEMATICS/PSDNINT.BSF",wad+"POS225.WAD",wad+"R_POSHORSE20.WAD"):
+                member=keep.get("romfs/"+name)
+                if not member or not member.size:
+                    raise ValueError("Extended opening missing "+name)
         region=b"".join(keep["romfs/"+wad+"REGION.TXT"].chunks()).strip()
         languages=b"".join(keep["romfs/"+wad+"LANGS_BCAS25003.TXT"].chunks())
         if region!=b"BCAS25003" or b"10 zh CHINESE" not in languages.splitlines():
@@ -114,16 +119,21 @@ def extend(base,source,trace,scene,out,touchnx,*,chinese=False):
 if __name__=='__main__':
     import argparse
     a=argparse.ArgumentParser(description=__doc__)
-    for k in ('base','source','out','touchnx'):
+    for k in ('source','out','touchnx'):
         a.add_argument('--'+k,type=Path,required=True)
+    inputs=a.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--input',type=Path,help=f"Build the Chinese demo from {EXTENDED} in this folder")
+    inputs.add_argument('--base',type=Path,help="Use this exact image, including for a shorter sample")
     a.add_argument('--chinese',action='store_true',help='Add the Chinese language WAD only')
     a.add_argument('--trace',type=Path)
     a.add_argument('--scene',type=Path)
     v=a.parse_args()
     if v.chinese:
         if v.trace or v.scene:a.error("--chinese cannot be combined with a route")
-        result=extend(v.base,v.source,None,None,v.out,v.touchnx,chinese=True)
+        base=v.input/EXTENDED if v.input else v.base
+        result=extend(base,v.source,None,None,v.out,v.touchnx,chinese=True,require_extended=bool(v.input))
     else:
+        if not v.base:a.error("a route needs --base")
         if not v.trace or not v.scene:a.error("a route needs --trace and --scene")
         result=extend(v.base,v.source,v.trace.read_text(),json.loads(v.scene.read_text()),v.out,v.touchnx)
     print(json.dumps(result,indent=2))

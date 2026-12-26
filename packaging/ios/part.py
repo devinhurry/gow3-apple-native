@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and test the CUSA01740 opening from rom-part.img and shaders.img."""
+"""Build and test the CUSA01740 opening from a demo volume and shaders.img."""
 import argparse
 import hashlib
 import json
@@ -22,6 +22,18 @@ REQUIRED = {"eboot.bin", "sce_module/libc.prx", "sce_module/libSceFios2.prx",
             "sce_sys/param.sfo", "sce_sys/icon0.png", "sce_sys/pic1.png",
             "EXEC/WAD/PS4_LE/SHELL.WAD", "EXEC/WAD/PS4_LE/REGION.TXT",
             "EXEC/WAD/PS4_LE/DEPENDENCYGRAPH.IFF", "EXEC/INTRO/BOOT0_10.GNF", "EXEC/INTRO/BOOT1.GNF"}
+
+
+EXTENDED = "rom-opening-extended.img"
+
+
+def opening_volume(source):
+    """Prefer the localized expansion, then the expansion, then a standalone demo."""
+    for name in ("rom-opening-extended-zh.img", EXTENDED):
+        candidate = source / name
+        if candidate.exists() or candidate.is_symlink():
+            return candidate
+    return source / "rom-part.img"
 
 
 def workspace(root):
@@ -130,10 +142,10 @@ def extract(rom, destination, desktop):
     records, table = block_index(files)
     files.pop(compact.TABLE, None)
     if any(not name.startswith("romfs/") or not safe(name) for name in files):
-        raise ValueError("Unexpected path in rom-part.img")
+        raise ValueError(f"Unexpected path in {rom.name}")
     entries = {name.removeprefix("romfs/"): span for name, span in files.items()}
     if not REQUIRED <= entries.keys() or (desktop and "EXEC/WAD/PS4_LE/POS050.WAD" not in entries):
-        raise ValueError("This test needs a matching rom-part.img")
+        raise ValueError(f"Missing opening files in {rom.name}")
     codec = compact.Codec() if records else None
     with rom.open("rb") as src:
         for name, span in entries.items():
@@ -183,6 +195,7 @@ def main():
     for k in ("input", "app", "root", "touchnx"):
         parser.add_argument("--" + k, required=True, type=Path)
     parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--rom", type=Path, help="Use this exact opening image instead of the default in --input")
     parser.add_argument("--host", action="store_true", help="Run the iOS Metal 4 path on this Mac")
     parser.add_argument("--desktop", action="store_true", help="Play the opening with the separate Mac renderer")
     parser.add_argument("--extended", action="store_true", help="Continue iOS graphics diagnostics past the logo")
@@ -198,9 +211,11 @@ def main():
     if (args.shaders or args.legacy_shaders) and not args.play:
         parser.error("--shaders and --legacy-shaders require --play")
     ready = args.shaders.resolve() if args.shaders else None
-    rom, shaders = source / "rom-part.img", ready or source / "shaders.img"
+    rom = args.rom.resolve() if args.rom else opening_volume(source)
+    shaders = ready or source / "shaders.img"
     if args.jobs < 1 or not rom.is_file() or not shaders.is_file():
-        parser.error("Use a positive job count and provide rom-part.img and shaders.img")
+        parser.error(f"Use a positive job count and provide both {rom} and {shaders}")
+    print(f"Opening volume: {rom}", flush=True)
     if not (tn / "tools/resource_files.py").is_file():
         parser.error("Expected a TouchNX checkout")
     if args.play and (args.frames < 1 or args.extended or args.desktop):
