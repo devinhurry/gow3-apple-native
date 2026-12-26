@@ -124,6 +124,20 @@ static inline NSUInteger g3SampleSlot(NSData *key) {
 @implementation G3Window
 @end
 
+#if TARGET_OS_OSX
+// A view borrows a window retained by the active flight. The same physical
+// bytes must be made resident again when the next flight begins.
+enum { G3WindowSlots=64 };
+typedef struct { uint64_t base,fence; G3Range range; } G3BoundWindow;
+static inline NSUInteger g3WindowSlot(uint64_t base) {
+    return (base/WindowBytes)%G3WindowSlots;
+}
+#endif
+
+static inline G3Range g3WindowSlice(G3Range range,NSUInteger offset,NSUInteger bytes) {
+    return (G3Range){range.gpuAddress+offset,(uint8_t *)range.contents+offset,bytes};
+}
+
 static void dropWindow(void *object) { CFRelease(object); }
 
 @interface G3Occlusion : NSObject {
@@ -219,6 +233,9 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     NSMutableDictionary<id,G3Region *> *_regions;
     G3Region *_sampleSlots[G3SampleSlots];
     nvn_hmap _windows;  // physical base -> retained G3Window; only the PM4 worker mutates it
+#if TARGET_OS_OSX
+    G3BoundWindow _boundWindows[G3WindowSlots];
+#endif
     uint64_t _wired;
     ps4_gpumem_policy _memoryPolicy;
     ps4_gpumem_budget_state _pressure;
@@ -800,15 +817,27 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     G3_PHASE_SCOPE(arenaTiming,GTArenaAlloc);
     if (!_active || !bytes || bytes>32u*1024*1024) return (G3Range){0};
     NSUInteger size=(bytes+255)&~255ul;
-    g3Arena=&_arena;
-    const uint64_t madeBefore=_arena.made;
-    __strong id<MTLBuffer> buffer=nil;
-    size_t offset=arena_alloc(size,&buffer);
-    g3Arena=NULL;
-    if (!buffer) return (G3Range){0};
-    if (_arena.made!=madeBefore) {
-        G3_PHASE_COUNT(GPArenaPages,1);
-        G3_PHASE_COUNT(GPArenaPageBytes,buffer.length);
+    size_t offset;
+#if TARGET_OS_OSX
+    // The serial producer owns this page until arena_commit. Reserve the
+    // same aligned slice as arena_alloc without a Metal buffer handoff.
+    NvArena *__unsafe_unretained page=_arena.current;
+    if (page && page->used+size<=page->len) {
+        offset=page->used;
+        page->used+=size;
+    } else
+#endif
+    {
+        g3Arena=&_arena;
+        const uint64_t madeBefore=_arena.made;
+        __strong id<MTLBuffer> buffer=nil;
+        offset=arena_alloc(size,&buffer);
+        g3Arena=NULL;
+        if (!buffer) return (G3Range){0};
+        if (_arena.made!=madeBefore) {
+            G3_PHASE_COUNT(GPArenaPages,1);
+            G3_PHASE_COUNT(GPArenaPageBytes,buffer.length);
+        }
     }
     G3_PHASE_COUNT(GPArenaAlloc,1);
     G3_PHASE_COUNT(GPArenaAsked,bytes);
@@ -1174,6 +1203,16 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     if (fd<0) return (G3Range){0};
     uint64_t base=physical&~(uint64_t)(WindowBytes-1);
     NSUInteger offset=physical-base;
+#if TARGET_OS_OSX
+    // Translate every guest VA first, even when the last draw used it.
+    // Only the physical lookup and per-flight registration can be reused.
+    G3BoundWindow *bound=&_boundWindows[g3WindowSlot(base)];
+    if (bound->base==base && bound->fence==_issued+1 && offset+bytes<=bound->range.length) {
+        if (resolved) *resolved=physical;
+        if (_profile) _shared+=bytes;
+        return g3WindowSlice(bound->range,offset,bytes);
+    }
+#endif
     G3Window *window=(__bridge G3Window *)nvn_hm_get(&_windows,&base);
     if (!window || offset+bytes>window->range.length) {
         NSUInteger span=(offset+bytes+WindowBytes-1)&~(NSUInteger)(WindowBytes-1);
@@ -1201,6 +1240,9 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
             }
             G3Window *old=(__bridge_transfer G3Window *)nvn_hm_del(&_windows,&key);
             if (!old) return (G3Range){0};
+#if TARGET_OS_OSX
+            _boundWindows[g3WindowSlot(key)].range.length=0;
+#endif
             g3IndexUpdate(&_index,&old->span,0);
             _wired-=old->range.length;
         }
@@ -1216,7 +1258,10 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     }
     if (resolved) *resolved=physical;
     if (_profile) _shared+=bytes;
-    return (G3Range){window->range.gpuAddress+offset,(uint8_t *)window->range.contents+offset,bytes};
+#if TARGET_OS_OSX
+    *bound=(G3BoundWindow){base,window->span.lastRead,window->range};
+#endif
+    return g3WindowSlice(window->range,offset,bytes);
 }
 
 // PS4 Native OcclEventDone. Track the physical extent conservatively for

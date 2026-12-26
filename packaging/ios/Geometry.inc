@@ -929,10 +929,13 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
 #if TARGET_OS_OSX
     if (_traceFetch && !liveVS && !vs->reported[variantIndex]) {
         vs->reported[variantIndex]=YES;
-        fprintf(stderr,"Metal 4 fetch %016llx_%u attributes=%u VGT_INDX_OFFSET=%d selectors=",
-                draw->vs,variantIndex,vertex.attributeCount,(int32_t)c[0x102]);
-        for (unsigned i=0;i<vertex.attributeCount;i++) fprintf(stderr,"%s%03x",i ? "," : "",vertex.attributes[i][3]&4095);
-        fputc('\n',stderr);
+        // The benchmark merges stderr with pad acknowledgements on stdout.
+        // Write one line so a pad event can't split the selector list.
+        char selectors[4*(sizeof(vertex.attributes)/sizeof(vertex.attributes[0]))+1]={0};
+        for (unsigned i=0;i<vertex.attributeCount;i++)
+            snprintf(selectors+4*i,5,"%03x%s",vertex.attributes[i][3]&4095,i+1<vertex.attributeCount ? "," : "");
+        fprintf(stderr,"Metal 4 fetch %016llx_%u attributes=%u VGT_INDX_OFFSET=%d selectors=%s\n",
+                draw->vs,variantIndex,vertex.attributeCount,(int32_t)c[0x102],selectors);
     }
 #endif
     if (vertex.clipDisabled) {

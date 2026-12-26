@@ -479,6 +479,58 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
 }
 
 #if TARGET_OS_OSX
+static BOOL replayUploadPages(id<MTLDevice> device, id<MTLComputePipelineState> pipeline) {
+    NSError *error = nil;
+    __attribute__((objc_precise_lifetime)) G3MetalReplay *r =
+        [[G3MetalReplay alloc] initWithDevice:device queue:[device newMTL4CommandQueue] error:&error];
+    CHECK([r begin:&error]);
+    G3Range start = [r allocate:1];
+    G3Range body = [r allocate:4 * MiB - 3 * 256];
+    G3Range end = [r allocate:257];
+    G3Range next = [r allocate:512];
+    CHECK(start.contents && body.contents && end.contents && next.contents);
+    CHECK(start.length == 256 && end.length == 512 && next.length == 512);
+    CHECK(body.gpuAddress == start.gpuAddress + 256 && body.contents == (uint8_t *)start.contents + 256);
+    CHECK(end.gpuAddress == start.gpuAddress + 4 * MiB - 512);
+    CHECK(end.contents == (uint8_t *)start.contents + 4 * MiB - 512);
+    memset(start.contents, 0x15, start.length);
+    memset(end.contents, 0x72, end.length);
+    memset(next.contents, 0, next.length);
+    CHECK(encodeCopy(r, device, pipeline, end.gpuAddress, next.gpuAddress, end.length));
+    CHECK([r submit:YES error:&error]);
+    CHECK(*(uint8_t *)start.contents == 0x15 && !memcmp(end.contents, next.contents, end.length));
+    return YES;
+}
+
+static BOOL replayBoundWindows(id<MTLDevice> device, id<MTLComputePipelineState> pipeline) {
+    NSError *error = nil;
+    G3MetalReplay *r = [[G3MetalReplay alloc] initWithDevice:device queue:[device newMTL4CommandQueue] error:&error];
+    const NSUInteger offset = 128 * 1024, bytes = 2048;
+    for (unsigned i = 0; i < 2; ++i) {
+        CHECK([r begin:&error]);
+        G3Range a = [r guestRange:(uintptr_t)viewA + offset bytes:bytes];
+        G3Range b = [r guestRange:(uintptr_t)viewB + offset bytes:bytes];
+        CHECK(a.contents && a.gpuAddress && b.contents == a.contents && b.gpuAddress == a.gpuAddress);
+        CHECK(remapB(4 * MiB));
+        G3Range moved = [r guestRange:(uintptr_t)viewB + offset bytes:bytes];
+        CHECK(remapB(0));
+        G3Range back = [r guestRange:(uintptr_t)viewB + offset bytes:bytes];
+        CHECK(moved.contents && moved.gpuAddress && moved.gpuAddress != a.gpuAddress);
+        CHECK(back.contents == a.contents && back.gpuAddress == a.gpuAddress);
+        // The second flight must register both windows again, even if the
+        // physical mappings and their Metal addresses have stayed the same.
+        [r.residency commit];
+        CHECK(r.residency.allocationCount == 2);
+        memset(viewA + offset, 0x91 + i, bytes);
+        memset(viewA + 4 * MiB + offset, 0, bytes);
+        CHECK(encodeCopy(r, device, pipeline, back.gpuAddress, moved.gpuAddress, bytes));
+        CHECK([r submit:YES error:&error]);
+        CHECK(!memcmp(viewA + offset, viewA + 4 * MiB + offset, bytes));
+    }
+    puts("GPU windows verified across remaps and successive flights");
+    return YES;
+}
+
 @interface G3PredicateResult : NSObject {
 @public
     dispatch_semaphore_t entered, done;
@@ -1717,7 +1769,8 @@ int main(int argc, const char **argv) {
             !timelineErrors(device) || !timelineRaces(device) || !timelineSmallRing(device) ||
             !replayAliases(device, pipeline) || !replayLifetime(device, pipeline)) return 1;
 #if TARGET_OS_OSX
-        if (!exposurePost(device) || !segmentLifetime(device,pipeline) ||
+        if (!replayUploadPages(device,pipeline) || !replayBoundWindows(device,pipeline) ||
+            !exposurePost(device) || !segmentLifetime(device,pipeline) ||
             !predicateOrder(device,pipeline) || !predicateRemap(device) ||
             !visibilityPool(device,pipeline) || !visibilityLongPass(device,pipeline) ||
             !zeroVertices(device,pipeline)) return 1;
