@@ -834,13 +834,27 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     uint64_t program=vertex ? draw->vs : draw->ps;
     char why[512]={0};
     G3LiveResult live={0};
-    if (!g3LiveResolve(_liveShaders,G3LiveCompileIfMissing,vertex,program,draw->context,draw->shader,g3LiveRead,NULL,
-                       stage,&live,why,sizeof(why))) {
+#if TARGET_OS_IOS
+    const uint64_t resolveStart=g3HitchStart();
+#endif
+    const bool resolved=g3LiveResolve(_liveShaders,G3LiveCompileIfMissing,vertex,program,draw->context,draw->shader,
+                                      g3LiveRead,NULL,stage,&live,why,sizeof(why));
+#if TARGET_OS_IOS
+    if (resolveStart) g3HitchStage(resolveStart,vertex ? "live-vs-resolve" : "live-ps-resolve",false,resolved);
+#endif
+    if (!resolved) {
         NSLog(@"GNM translation failed %016llx %s",(unsigned long long)program,why);
         g3_render_shader_failure(!vertex,program,"translation-failed",NULL);
         return nil;
     }
+#if TARGET_OS_IOS
+    // The library can require a synchronous Metal compile before PSO timing starts.
+    const uint64_t libraryStart=resolveStart && live.slot<G3LiveCacheLimit && _liveLibraries[live.slot].token!=live.token ? g3NxNow() : 0;
+#endif
     id<MTLLibrary> library=[self registeredLiveLibrary:live error:error];
+#if TARGET_OS_IOS
+    if (libraryStart) g3HitchStage(libraryStart,vertex ? "live-vs-library" : "live-ps-library",false,library!=nil);
+#endif
     if (!library) {
         g3_render_shader_failure(!vertex,program,"metal-compile-failed",NULL);
         return nil;
