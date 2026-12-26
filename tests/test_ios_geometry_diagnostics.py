@@ -57,6 +57,7 @@ int main(void) { @autoreleasepool {
 
     p[13]=1;
     assert(g3CompileLayout([NSData dataWithBytes:p length:20],key,&plan));
+    assert(!g3SameLayoutReads(NULL,&plan) && !g3SameLayoutReads(&plan,NULL));
     assert(!g3LoadLayout(&plan,ud,&stage,NULL,&detail));
     assert(!strcmp(detail,"descriptor-unmapped") && reads==1);
     mapped=YES;

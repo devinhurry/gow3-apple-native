@@ -202,7 +202,30 @@ static BOOL testAttributes(void) {
     uint8_t fetch[5+2*9]={0}; fetch[4]=2;
     CHECK(g3Layout(recipe("G3L2",NULL,0,paired,2),PROGRAM,ud,&stage,fetch,NULL));
     CHECK(stage.incompatible && readCount==1);
-    memset(&stage,0,sizeof(stage)); fetch[4]=1; readCount=0;
+    G3LayoutPlan primary,variant;
+    CHECK(g3CompileLayout(recipe("G3L2",NULL,0,paired,2),PROGRAM,&primary));
+    variant=primary;
+    variant.classes[0]=2;
+    CHECK(g3SameLayoutReads(&primary,&variant));
+    CHECK(!g3InputsMatch(&variant,&stage,NULL));
+    CHECK(g3InputsMatch(&primary,&stage,NULL));
+    // Fetch selectors differ even though the two programs read the exact
+    // same descriptors. Compare against the snapshot without a second read.
+    fetch[10]=3;
+    fetch[19]=7;
+    CHECK(g3InputsMatch(&variant,&stage,fetch) && readCount==1);
+    memory[0].words[3]^=1;
+    CHECK(g3InputsMatch(&variant,&stage,fetch));
+    G3Stage fresh={0};
+    CHECK(g3LoadLayout(&variant,ud,&fresh,fetch,NULL) && fresh.incompatible && readCount==2);
+    variant.attribute[0].slot=4; // currently aliases slot 2
+    CHECK(!g3SameLayoutReads(&primary,&variant));
+    variant=primary;
+    variant.attribute[0].start++;
+    CHECK(!g3SameLayoutReads(&primary,&variant));
+    fetch[4]=1;
+    CHECK(!g3InputsMatch(&primary,&stage,fetch));
+    memset(&stage,0,sizeof(stage)); readCount=0;
     CHECK(!g3Layout(recipe("G3L2",NULL,0,paired,2),PROGRAM,ud,&stage,fetch,NULL));
     CHECK(readCount==0);
     puts("PASS: attributes");
@@ -264,6 +287,12 @@ static BOOL testFresh(void) {
     G3Stage first={0},second={0};
     G3LayoutPlan plan;
     CHECK(g3CompileLayout(data,PROGRAM,&plan));
+    G3LayoutPlan alternate=plan;
+    alternate.resource[0].start++;
+    CHECK(!g3SameLayoutReads(&plan,&alternate));
+    alternate=plan;
+    alternate.bufferAt[1]=0;
+    CHECK(!g3SameLayoutReads(&plan,&alternate));
     CHECK(g3LoadLayout(&plan,ud,&first,NULL,NULL) && readCount==1);
     memory[0].words[0]=0x12340001; memory[0].words[4]=0x12340002;
     CHECK(g3LoadLayout(&plan,ud,&second,NULL,NULL) && readCount==2);

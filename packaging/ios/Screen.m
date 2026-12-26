@@ -136,6 +136,7 @@ static void requestDraw(MTKView *view) {
 // Resource descriptors and fetch classes are still read at each PM4 draw.
 typedef struct {
     BOOL reported[32], checkLiveFragment;
+    uint32_t sameVertexReads;
     const uint8_t *fetch[32];
     const struct G3LayoutPlan *layout[32];
     __unsafe_unretained NSData *recipe[32];
@@ -3423,6 +3424,15 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
             (alias || ![_supplementNames containsObject:name])) record->recipe[k]=nil;
         if (record->recipe[k] && g3CompileLayout(record->recipe[k],program,&_layoutPlans[planned]))
             record->layout[k]=&_layoutPlans[planned++];
+    }
+    // Recipe iteration order is unspecified. Compare only linked variants
+    // after all of their plans, including variant zero, are available.
+    for (uint32_t i=0;i<_programs.cap;i++) {
+        G3ShaderRecord *record=_programs.vals[i];
+        if (!record || !record->layout[0]) continue;
+        for (unsigned k=1;k<32;k++)
+            if (g3SameLayoutReads(record->layout[0],record->layout[k]))
+                record->sameVertexReads|=1u<<k;
     }
     g3PsoResidentInit(&_drawPipelines,sizeof(G3PipelineKey),G3PsoResidentLimit);
     _drawLiveKeys=[NSMutableDictionary dictionary];

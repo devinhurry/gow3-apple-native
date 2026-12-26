@@ -88,6 +88,29 @@ static BOOL g3CompileLayout(NSData *recipe,uint64_t program,G3LayoutPlan *plan) 
     return YES;
 }
 
+// Compare the compiled reads once when indexing the shader library. The
+// format classes and fetch selectors are checked separately on every draw.
+static inline BOOL g3SameLayoutReads(const G3LayoutPlan *a,const G3LayoutPlan *b) {
+    return a && b && !memcmp(a,b,offsetof(G3LayoutPlan,classes)) &&
+        !memcmp(a->resource,b->resource,a->resourceReads*sizeof(G3LayoutSpan)) &&
+        !memcmp(a->attribute,b->attribute,a->attributeReads*sizeof(G3LayoutSpan));
+}
+
+static BOOL g3InputsMatch(const G3LayoutPlan *plan,const G3Stage *stage,const uint8_t *fetch) {
+    if (fetch && fetch[4]!=plan->attributes) return NO;
+    for (unsigned i=0;i<plan->attributes;i++) {
+        uint32_t word=stage->attributes[i][3];
+        if (fetch) {
+            if (!g3InputMatches(fetch+5+9*i,word)) return NO;
+        } else {
+            unsigned nf=(word>>12)&7;
+            unsigned actual=nf==4 ? 2 : nf==5 ? 1 : 0;
+            if (plan->classes[i]!=actual) return NO;
+        }
+    }
+    return YES;
+}
+
 static BOOL g3LoadLayout(const G3LayoutPlan *plan,const uint32_t *ud,G3Stage *stage,
                         const uint8_t *fetch,const char **failure) {
     G3_PHASE_SCOPE(layoutTiming,GTLayout);
@@ -119,15 +142,7 @@ static BOOL g3LoadLayout(const G3LayoutPlan *plan,const uint32_t *ud,G3Stage *st
             return g3LayoutReject(failure,"attribute-unmapped");
         index+=span.words/4;
     }
-    for (unsigned i=0;i<plan->attributes;i++) {
-        if (fetch) {
-            if (!g3InputMatches(fetch+5+9*i,stage->attributes[i][3])) stage->incompatible=1;
-            continue;
-        }
-        unsigned nf=(stage->attributes[i][3]>>12)&7;
-        unsigned actual=nf==4 ? 2 : nf==5 ? 1 : 0;
-        if (plan->classes[i]!=actual) stage->incompatible=1;
-    }
+    stage->incompatible=!g3InputsMatch(plan,stage,fetch);
     return YES;
 }
 
@@ -844,11 +859,17 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     unsigned variantIndex=0;
     if (vertexOK && vertex.incompatible) {
         for (unsigned k=1;k<32;k++) {
-            if (!vs->recipe[k]) continue;
-            G3Stage candidate={0};
-            if (!g3LoadLayout(vs->layout[k],draw->shader+0x4c,&candidate,vs->fetch[k],NULL) ||
-                candidate.incompatible) continue;
-            vertex=candidate;
+            if (!vs->layout[k]) continue;
+            if (vs->sameVertexReads & (1u<<k)) {
+                // Only reuse variant zero's snapshot within this PM4 draw.
+                if (!g3InputsMatch(vs->layout[k],&vertex,vs->fetch[k])) continue;
+                vertex.incompatible=0;
+            } else {
+                G3Stage candidate={0};
+                if (!g3LoadLayout(vs->layout[k],draw->shader+0x4c,&candidate,vs->fetch[k],NULL) ||
+                    candidate.incompatible) continue;
+                vertex=candidate;
+            }
             variantIndex=k;
             break;
         }

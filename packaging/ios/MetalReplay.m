@@ -97,12 +97,22 @@ extern uint64_t runtime_memory_metal_generation(void);
     G3Span span;
     uint64_t generation;
     id<MTLTexture> __strong sampled;
+    NSData *sampleKey;
     id __strong textureOwner; // logical storage metadata, never a GPU texture
     uint64_t last_ns, alloc_bytes;
 }
 @end
 @implementation G3Region
 @end
+
+// Screen interns immutable descriptors. Use identity for repeated binds only.
+// Equal descriptors from different objects still go through the region map.
+enum { G3SampleSlots=1024 };
+static inline NSUInteger g3SampleSlot(NSData *key) {
+    uintptr_t p=(uintptr_t)(__bridge void *)key;
+    return ((p>>4)^(p>>14)) & (G3SampleSlots-1);
+}
+
 @interface G3Window : G3Region {
 @public
     id<MTLBuffer> buffer;
@@ -205,6 +215,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     NSUInteger _flightCapacity;
     G3PhysicalIndex _index;
     NSMutableDictionary<id,G3Region *> *_regions;
+    G3Region *_sampleSlots[G3SampleSlots];
     nvn_hmap _windows;  // physical base -> retained G3Window; only the PM4 worker mutates it
     uint64_t _wired;
     ps4_gpumem_policy _memoryPolicy;
@@ -810,7 +821,12 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 - (void)forget:(id)key {
     G3Region *r=_regions[key];
     if (!r) return;
-    if (r->sampled) _textureBytes-=r->alloc_bytes;
+    if (r->sampled) {
+        // Eviction and replacement can arrive through an equal key.
+        NSUInteger slot=g3SampleSlot(r->sampleKey);
+        if (_sampleSlots[slot]==r) _sampleSlots[slot]=nil;
+        _textureBytes-=r->alloc_bytes;
+    }
     g3IndexUpdate(&_index,&r->span,0);
     [_regions removeObjectForKey:key];
 }
@@ -818,7 +834,8 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 // Called before checking a cached generation and before installing a new
 // one. A completed label must not invalidate an allocation created afterwards.
 - (void)consumePostedWrites {
-    G3PostedWrites *q=_postedWrites;
+    // This queue belongs to the replay for its entire lifetime.
+    G3PostedWrites *__unsafe_unretained q=_postedWrites;
     uint64_t tail=atomic_load_explicit(&q->tail,memory_order_relaxed);
     uint64_t head=atomic_load_explicit(&q->head,memory_order_acquire);
     if (head==tail && !atomic_load_explicit(&q->overflow,memory_order_acquire)) return;
@@ -982,14 +999,18 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 }
 
 
-// The GNM encoder is the only owner of _regions. Track the uploaded copy
-// in the same physical index as DMA and surface aliases. This keeps the
-// invalidation check and the cache hit down to one dictionary lookup.
+// The GNM encoder owns both indexes. The slot saves only the map lookup.
+// All hits must still check posted writes, aliases and the current VA mapping.
 - (id<MTLTexture>)sampled:(NSData *)key {
     return [self sampled:key wasTracked:NULL];
 }
 - (id<MTLTexture>)sampled:(NSData *)key wasTracked:(BOOL *)tracked {
-    G3Region *r=_regions[key];
+    NSUInteger slot=g3SampleSlot(key);
+    G3Region *r=_sampleSlots[slot];
+    if (!r || r->sampleKey!=key) {
+        r=_regions[key];
+        if (r && r->sampleKey==key) _sampleSlots[slot]=r;
+    }
     if (tracked) *tracked=r && r->sampled!=nil;
     if (r && r->sampled && [self validRegion:r depthOwner:NULL]) {
         r->last_ns=_useTime;
@@ -1011,6 +1032,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     }
     G3Region *r=_regions[key];
     r->last_ns=_useTime;
+    r->sampleKey=[key copy];
     r->sampled=image;
     if (_optimizeMaterials && _active && image.storageMode==MTLStorageModeShared &&
         image.usage==MTLTextureUsageShaderRead && image.allowGPUOptimizedContents)
