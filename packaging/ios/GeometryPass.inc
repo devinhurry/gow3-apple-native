@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "SceneTexture.h"
+
+// One resident entry owns the exact pipeline and its immutable reflection
+// plans. Guest addresses, textures and constants still belong to the draw.
+@interface G3DrawPipeline : NSObject {
+@public
+    id<MTLRenderPipelineState> state;
+    NSArray *vertexPlan, *fragmentPlan;
+}
+@end
+@implementation G3DrawPipeline
+@end
+
 // Draws targeting the same attachments can share a render pass until
 // a PM4 synchronization point. Retain everything referenced by GPU address.
 __attribute__((objc_direct_members))
@@ -14,8 +26,6 @@ __attribute__((objc_direct_members))
     id<MTLTexture> bgrSource[4], bgrView[4];
     MTLPixelFormat bgrFormat[4];
     unsigned nextBGR;
-    id<MTLRenderPipelineState> plannedPipeline;
-    NSArray *plans;
 #endif
     BOOL cleared, discardDepth, stencilOnly;
     G3PlayExtent logicalColor, logicalDepth;

@@ -247,6 +247,22 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
 }
 #include "BindingPlan.h"
 
+static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
+                                           int vertexLayout,int fragmentLayout,BOOL *failedFragment) {
+    MTLRenderPipelineReflection *reflection=state.reflection;
+    NSArray *vertex=g3BindingStagePlan(reflection.vertexBindings,vertexLayout);
+    NSArray *fragment=vertex ? g3BindingStagePlan(reflection.fragmentBindings,fragmentLayout) : nil;
+    if (!fragment) {
+        *failedFragment=vertex!=nil;
+        return nil;
+    }
+    G3DrawPipeline *entry=[G3DrawPipeline new];
+    entry->state=state;
+    entry->vertexPlan=vertex;
+    entry->fragmentPlan=fragment;
+    return entry;
+}
+
 // nxnative ub_snap, limited to small, reflected read-only uniforms. GNM
 // has no CPU dirtiness guarantee, so check every input byte on each hit.
 // Tail padding is immutable and was zeroed on the miss.
@@ -1355,8 +1371,8 @@ retryPipeline:
     key.livePS=psToken;
     key.variant=variantIndex|(fragmentVariant<<8);
     if (probe) probe->key=nvn_hm_hash(&key,sizeof(key));
-    id<MTLRenderPipelineState> pipeline=(__bridge id)g3PsoResidentGet(&_drawPipelines,&key);
-    int vertexLayout=G3AuxInvalid,fragmentLayout=G3AuxInvalid;
+    G3DrawPipeline *entry=(__bridge id)g3PsoResidentGet(&_drawPipelines,&key);
+    id<MTLRenderPipelineState> pipeline=entry ? entry->state : nil;
     if (pipeline) G3_PHASE_COUNT(GPPsoLocalHit,1);
     if (!pipeline) {
         MTLVertexDescriptor *desc=[MTLVertexDescriptor new];
@@ -1413,16 +1429,25 @@ retryPipeline:
 
         // Static catalogs are keyed by the final entry point, including
         // guest aliases and clip variants. Live libraries share entry names.
-        vertexLayout=liveVS ? g3LiveAuxLayout(pipeline.reflection.vertexBindings,@"vertex",vertexProgram)
-                            : g3AuxLayout(_auxLayouts,vsBank==_supplement,@"vertex",vertexProgram);
-        fragmentLayout=livePS ? g3LiveAuxLayout(pipeline.reflection.fragmentBindings,@"fragment",ps)
-                              : g3AuxLayout(_auxLayouts,psBank==_supplement,@"fragment",psAlias ?: ps);
+        int vertexLayout=liveVS ? g3LiveAuxLayout(pipeline.reflection.vertexBindings,@"vertex",vertexProgram)
+                                : g3AuxLayout(_auxLayouts,vsBank==_supplement,@"vertex",vertexProgram);
+        int fragmentLayout=livePS ? g3LiveAuxLayout(pipeline.reflection.fragmentBindings,@"fragment",ps)
+                                  : g3AuxLayout(_auxLayouts,psBank==_supplement,@"fragment",psAlias ?: ps);
         if (vertexLayout==G3AuxInvalid || fragmentLayout==G3AuxInvalid) {
             BOOL frag=vertexLayout!=G3AuxInvalid;
             g3_render_shader_failure(frag,frag ? draw->ps : draw->vs,"layout-rejected","aux-layout-mismatch");
             return g3DrawError(draw,__LINE__);
         }
-        void *owner=(__bridge_retained void *)pipeline;
+        // Publish only after both stages validate. The exact PSO key also
+        // controls eviction and retirement of live shader specializations.
+        BOOL frag=NO;
+        entry=g3MakeDrawPipeline(pipeline,vertexLayout,fragmentLayout,&frag);
+        if (!entry) {
+            g3_render_shader_failure(frag,frag ? draw->ps : draw->vs,"layout-rejected","reflection-layout-rejected");
+            g3_render_indexed_resource_failure(frag,draw->vs,draw->ps,frag ? fragmentVariant : variantIndex,__LINE__,4,0,-1,-1);
+            return g3DrawError(draw,__LINE__);
+        }
+        void *owner=(__bridge_retained void *)entry;
         if (g3PsoResidentPut(&_drawPipelines,&key,owner,g3DropPipeline,g3DrawPsoUnindex,
                             (__bridge void *)_drawLiveKeys))
             g3DrawPsoIndexKey(_drawLiveKeys,&key);
@@ -1442,33 +1467,6 @@ retryPipeline:
             if (valid) [_pipelineCache prewarmKey:name descriptor:future];
         }
     }
-    if (!_bindingPlans) _bindingPlans=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality
-                                                           valueOptions:NSPointerFunctionsStrongMemory];
-    // Consecutive draws with the same PSO have identical reflection.
-    // Only the plan is shared. Bindings and guest data are still read below.
-    NSArray *plans=nil;
-#if TARGET_OS_OSX
-    if (batch->plannedPipeline==pipeline) plans=batch->plans;
-#endif
-    if (!plans) plans=[_bindingPlans objectForKey:pipeline];
-    if (!plans) {
-        NSArray *vp=g3BindingStagePlan(pipeline.reflection.vertexBindings,vertexLayout);
-        NSArray *fp=g3BindingStagePlan(pipeline.reflection.fragmentBindings,fragmentLayout);
-        if (!vp || !fp) {
-            const bool frag=vp!=nil;
-            g3_render_shader_failure(frag,frag ? draw->ps : draw->vs,"layout-rejected","reflection-layout-rejected");
-            g3_render_indexed_resource_failure(frag,draw->vs,draw->ps,frag ? fragmentVariant : variantIndex,__LINE__,4,0,-1,-1);
-            return g3DrawError(draw,__LINE__);
-        }
-        plans=@[vp,fp];
-        [_bindingPlans setObject:plans forKey:pipeline];
-    }
-#if TARGET_OS_OSX
-    if (batch->plannedPipeline!=pipeline) {
-        batch->plannedPipeline=pipeline;
-        batch->plans=plans;
-    }
-#endif
     if (incompleteExposure && !g3IncompleteVertexReadOnly(pipeline.reflection)) {
         g3_render_shader_failure(false,draw->vs,"layout-rejected","incomplete-list-vertex-access");
         return g3DrawError(draw,__LINE__);
@@ -1514,7 +1512,7 @@ retryPipeline:
             (unsigned long)target.width,(unsigned long)target.height,c[0x1e0],mask,variantIndex,fragmentVariant,
             (unsigned)adjusted,vp[0],vp[1],vp[2],vp[3]);
 #endif
-    BOOL vertexBound=[self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[0]
+    BOOL vertexBound=[self bindStage:&vertex plan:entry->vertexPlan table:v objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[0]
         probe:probe
     ];
 #if G3_AIR_GLYPH_ROI
@@ -1530,7 +1528,7 @@ retryPipeline:
         airTitleAuxRoute=g3AirTitlePSRoute(draw->ps,alias.UTF8String);
     }
 #endif
-    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[1]
+    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:entry->fragmentPlan table:f objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[1]
         probe:probe
     ];
 #if G3_AIR_GLYPH_PS_ABI

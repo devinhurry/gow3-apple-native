@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Real Metal 4 pipeline reflection; fake guest memory and binding destinations.
-// BindingStage.inc, BindingMethod.inc and BindingCache.inc are extracted from
+// BindingStage.inc and BindingMethod.inc are extracted from
 // Geometry.inc by test_mac_binding.py so the production methods are tested.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -12,18 +12,13 @@
 #include "PerfPhases.h"
 #include "BindingStage.inc"
 #include "VertexInput.h"
+#include "DrawPsoKey.h"
+#include "PsoResident.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
 
 static struct { unsigned line, kind, index; int expected, actual; } g3IndexedDiagnostic;
 static void g3RenderLog(const char *format,...) { (void)format; }
-void g3_render_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail) {
-    (void)fragment; (void)program; (void)reason; (void)detail;
-}
-void g3_render_indexed_resource_failure(bool fragment,unsigned long long vs,unsigned long long ps,
-                                        unsigned variant,unsigned line,unsigned op,unsigned index,int expected,int actual) {
-    (void)fragment; (void)vs; (void)ps; (void)variant; (void)line; (void)op; (void)index; (void)expected; (void)actual;
-}
 static uint64_t generation=2;
 uint64_t runtime_memory_metal_generation(void) { return generation; }
 static uint8_t guestA[32], guestB[32], guestC[32];
@@ -256,7 +251,6 @@ static int checkCombatBlend(void) {
 
 @interface BindingScreen : NSObject {
     G3MaterialGroups *_materialGroups;
-    NSMapTable *_bindingPlans;
     G3Pass *_pass;
     G3Range _cached[2];
     G3Uniforms _uniform;
@@ -272,9 +266,8 @@ static int checkCombatBlend(void) {
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base;
 - (void)newPass;
-- (BOOL)plansForPipeline:(id<MTLRenderPipelineState>)pipeline out:(NSArray **)out;
 @end
-static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line; return NO; }
+static void dropDrawEntry(void *entry) { CFRelease(entry); }
 @implementation BindingScreen
 - (id<MTLTexture>)groupMaterial:(NSData *)key descriptor:(const uint32_t *)t {
     (void)key; (void)t; return _image;
@@ -302,19 +295,6 @@ static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
     return [self bindStage:stage plan:plan table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] probe:NULL];
-}
-- (BOOL)plansForPipeline:(id<MTLRenderPipelineState>)pipeline out:(NSArray **)out {
-    struct { uint64_t vs, ps; } sample={0}, *draw=&sample;
-    unsigned variantIndex=0,fragmentVariant=0;
-    int vertexLayout=G3_AUX_NONE,fragmentLayout=G3_AUX_SCENE;
-    for (id<MTLBinding> b in pipeline.reflection.fragmentBindings)
-        if ([b.name isEqual:@"push_data"])
-            fragmentLayout=g3LiveAuxLayout(pipeline.reflection.fragmentBindings,@"fragment",@"binding_wide");
-    if (!_pass) _pass=[G3Pass new];
-    G3Pass *batch=_pass;
-#include "BindingCache.inc"
-    *out=plans;
-    return YES;
 }
 @end
 
@@ -417,10 +397,12 @@ int main(int argc,const char *argv[]) {
             if (!pipeline) fprintf(stderr,"Pipeline: %s\n",error.localizedDescription.UTF8String);
             CHECK(pipeline && pipeline.reflection);
             BindingScreen *screen=[BindingScreen new];
-            NSArray *plans=nil,*again=nil;
-            CHECK([screen plansForPipeline:pipeline out:&plans]);
-            CHECK([screen plansForPipeline:pipeline out:&again] && again==plans);
-            NSArray *vertex=plans[0], *fragment=plans[1];
+            BOOL failedFragment=NO;
+            CHECK(!g3MakeDrawPipeline(pipeline,G3AuxInvalid,G3_AUX_SCENE,&failedFragment) && !failedFragment);
+            CHECK(!g3MakeDrawPipeline(pipeline,G3_AUX_NONE,G3AuxInvalid,&failedFragment) && failedFragment);
+            G3DrawPipeline *plans=g3MakeDrawPipeline(pipeline,G3_AUX_NONE,G3_AUX_SCENE,&failedFragment);
+            CHECK(plans && plans->state==pipeline);
+            NSArray *vertex=plans->vertexPlan, *fragment=plans->fragmentPlan;
             CHECK(vertex && fragment);
             const G3BindingOp *constant=findOp(vertex,@"constant_alias_3"), *ssbo=findOp(vertex,@"ssbo_5");
             const G3BindingOp *image=findOp(fragment,@"image"), *sampler=findOp(fragment,@"state");
@@ -649,9 +631,10 @@ int main(int argc,const char *argv[]) {
             d.fragmentFunctionDescriptor=function(library,@"binding_wide");
             id<MTLRenderPipelineState> widePipeline=[compiler newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:&error];
             CHECK(widePipeline && widePipeline.reflection);
-            NSArray *widePlans=nil;
-            CHECK([screen plansForPipeline:widePipeline out:&widePlans]);
-            NSArray *wideFragment=widePlans[1];
+            int wideLayout=g3LiveAuxLayout(widePipeline.reflection.fragmentBindings,@"fragment",@"binding_wide");
+            G3DrawPipeline *widePlans=g3MakeDrawPipeline(widePipeline,G3_AUX_NONE,wideLayout,&failedFragment);
+            CHECK(widePlans && widePlans->state==widePipeline);
+            NSArray *wideFragment=widePlans->fragmentPlan;
             CHECK(((const G3StagePlan *)[wideFragment[0] bytes])->auxLayout==G3_AUX_GCN);
             const G3BindingOp *i12=findOp(wideFragment,@"image12"), *i15=findOp(wideFragment,@"image15");
             const G3BindingOp *s12=findOp(wideFragment,@"sampler12"), *s15=findOp(wideFragment,@"sampler15");
@@ -681,23 +664,44 @@ int main(int argc,const char *argv[]) {
             puts("PASS: native wide texture and sampler slots");
             d.fragmentFunctionDescriptor=function(library,@"binding_fragment");
 
-            // A different real pipeline has a separate plan; fake reflection
-            // then proves that a cache entry does not retain its key.
+            // A different real pipeline has a separate plan. Verify an
+            // alternating lookup and the lifetime of an evicted entry.
             d.vertexFunctionDescriptor=function(library,@"binding_alternate");
             id<MTLRenderPipelineState> other=[compiler newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:&error];
             CHECK(other && other!=pipeline);
-            NSArray *otherPlans=nil;
-            CHECK([screen plansForPipeline:other out:&otherPlans] && otherPlans!=plans);
-            CHECK(findOp(otherPlans[0],@"constant_alias_7") && !findOp(otherPlans[0],@"constant_alias_3"));
+            G3DrawPipeline *otherPlans=g3MakeDrawPipeline(other,G3_AUX_NONE,G3_AUX_SCENE,&failedFragment);
+            CHECK(otherPlans && otherPlans->state==other);
+            CHECK(findOp(otherPlans->vertexPlan,@"constant_alias_7") && !findOp(otherPlans->vertexPlan,@"constant_alias_3"));
+            G3PsoResident resident;
+            g3PsoResidentInit(&resident,sizeof(G3PipelineKey),2);
+            G3PipelineKey a={.vs=1},b={.vs=2},live={.vs=1,.livePS=1};
+            CHECK(g3PsoResidentPut(&resident,&a,(__bridge_retained void *)plans,dropDrawEntry,NULL,NULL));
+            CHECK(g3PsoResidentPut(&resident,&b,(__bridge_retained void *)otherPlans,dropDrawEntry,NULL,NULL));
+            CHECK((__bridge G3DrawPipeline *)g3PsoResidentGet(&resident,&a)==plans);
+            CHECK((__bridge G3DrawPipeline *)g3PsoResidentGet(&resident,&b)==otherPlans);
+            CHECK(!g3PsoResidentGet(&resident,&live));
             __weak PipelineSpy *weakKey=nil;
+            __weak G3DrawPipeline *weakEntry=nil;
             @autoreleasepool {
-                PipelineSpy *key=[PipelineSpy new]; key.reflection=[ReflectionSpy new]; key.reflection.vertexBindings=@[]; key.reflection.fragmentBindings=@[]; weakKey=key;
-                NSArray *fakePlans=nil,*fakeAgain=nil;
-                CHECK([screen plansForPipeline:(id)key out:&fakePlans]);
-                CHECK([screen plansForPipeline:(id)key out:&fakeAgain] && fakeAgain==fakePlans);
+                PipelineSpy *key=[PipelineSpy new];
+                key.reflection=[ReflectionSpy new];
+                key.reflection.vertexBindings=@[];
+                key.reflection.fragmentBindings=@[];
+                weakKey=key;
+                G3DrawPipeline *owned=g3MakeDrawPipeline((id)key,G3_AUX_NONE,G3_AUX_NONE,&failedFragment);
+                weakEntry=owned;
+                CHECK(owned && g3PsoResidentPut(&resident,&live,(__bridge_retained void *)owned,dropDrawEntry,NULL,NULL));
             }
-            CHECK([screen plansForPipeline:other out:&otherPlans]); // end the run of draws using key
-            CHECK(!weakKey);
+            CHECK(!g3PsoResidentGet(&resident,&a) && g3PsoResidentGet(&resident,&b));
+            @autoreleasepool {
+                G3DrawPipeline *hit=(__bridge id)g3PsoResidentGet(&resident,&live);
+                CHECK(hit && hit==weakEntry && hit->state==(id)weakKey);
+            }
+            g3PsoResidentDelete(&resident,&live,dropDrawEntry,NULL,NULL);
+            CHECK(!weakEntry && !weakKey);
+            CHECK(g3PsoResidentPut(&resident,&a,(__bridge_retained void *)plans,dropDrawEntry,NULL,NULL));
+            CHECK((__bridge G3DrawPipeline *)g3PsoResidentGet(&resident,&a)==plans);
+            g3PsoResidentDestroy(&resident,dropDrawEntry);
             puts("PASS: pipeline plan cache");
 
             MTLTextureDescriptor *three=[MTLTextureDescriptor new];

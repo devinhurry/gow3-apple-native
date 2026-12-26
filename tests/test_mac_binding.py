@@ -112,12 +112,9 @@ class MacBindingPlan(unittest.TestCase):
             source = (IOS / "Geometry.inc").read_text()
             address = between(source, "static uintptr_t g3Address(", "static uint64_t g3Word(")
             method = between(source, "static BOOL g3BindError(", "static MTLStencilDescriptor *g3Stencil(")
-            cache = between(source, "    if (!_bindingPlans) _bindingPlans=",
-                            "    if (incompleteExposure && !g3IncompleteVertexReadOnly(")
             (temp / "BindingStage.inc").write_text(address)
             upload = between(source, "- (G3Range)payload:", "- (G3Range)stream:")
             (temp / "BindingMethod.inc").write_text(upload + method)
-            (temp / "BindingCache.inc").write_text(cache)
             (temp / "fixture.metal").write_text(SHADER)
 
             def run(*args):

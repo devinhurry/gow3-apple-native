@@ -307,7 +307,6 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3Clear _clear;
     G3MetalReplay *_replay;
     G3MetalPipelines *_pipelineCache;
-    NSMapTable *_bindingPlans;
     G3Uniforms _uniform;
 #if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
     unsigned _profileJobs;

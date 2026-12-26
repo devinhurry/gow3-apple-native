@@ -42,8 +42,8 @@ static inline BOOL g3IncompleteVertexReadOnly(MTLRenderPipelineReflection *refle
     return YES;
 }
 
-// The returned data and names are immutable. They retain neither the
-// reflection objects nor their pipeline, which remains a weak cache key.
+// The returned data and names are immutable and contain no references
+// to the reflection objects or their pipeline.
 static NSArray *g3BindingStagePlan(NSArray<id<MTLBinding>> *bindings, int layout) {
     NSUInteger count=bindings.count;
     if (!bindings || (!g3SceneCompatible(layout) && layout!=G3_AUX_GCN) ||
