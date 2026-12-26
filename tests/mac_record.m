@@ -121,7 +121,7 @@ static BOOL beginCase(G3RecordCase *c) {
 static BOOL prepareRender(G3RecordCase *c,id<MTL4RenderCommandEncoder> encoder,
                           id<MTLRenderPipelineState> pipeline) {
     CHECK(encoder);
-    orderedRender(encoder);
+    g3OrderDraw(encoder,YES);
     [encoder setRenderPipelineState:pipeline];
     [encoder setArgumentTable:c.replay.vertex atStages:MTLRenderStageVertex];
     [encoder setArgumentTable:c.replay.fragment atStages:MTLRenderStageFragment];
@@ -228,6 +228,7 @@ static BOOL checkCachedMaterial(G3RecordCase *c,id<MTLDevice> device,NSMutableDa
 }
 
 static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
+                     id<MTLRenderPipelineState> sample,
                      id<MTLComputePipelineState> compute,BOOL recording,BOOL merge,
                      NSString *outputPath) {
     NSError *error=nil;
@@ -302,10 +303,28 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
         CHECK((held>0)==merge && !gGate.signaledValue && !atomic_load(&gCompleted[0]));
     }
     for (G3RecordCase *c in @[a,b]) {
+        // The first draw reads only buffers. Later vertex invocations read
+        // the prior attachment, including writes across recorder segments.
+        pass.colorAttachments[0].texture=c.duplicate;
+        pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+        id<MTL4RenderCommandEncoder> reader=[c.replay.commands renderCommandEncoderWithDescriptor:pass];
+        CHECK(prepareRender(c,reader,render));
+        oneDraw(c,reader,0);
+        [reader setRenderPipelineState:sample];
+        [c.replay.vertex setTexture:c.image.gpuResourceID atIndex:0];
+        BOOL ordered=NO;
+        for (unsigned p=1;p<Pixels;p++) {
+            g3OrderVertexImages(reader,&ordered);
+            [c.replay.vertex setAddress:c.inputs.gpuAddress+renderOffset(2,p) atIndex:1];
+            oneDraw(c,reader,p);
+        }
+        CHECK(ordered);
+        [reader endEncoding];
+        [c.replay encoded:@[c.inputs,c.image,c.duplicate,c.replay.vertex,c.replay.fragment,render,sample]];
         id<MTL4ComputeCommandEncoder> copy=[c.replay.commands computeCommandEncoder];
         CHECK(copy);
         orderedCompute(copy);
-        [copy copyFromTexture:c.image toTexture:c.duplicate];
+        [copy copyFromTexture:c.duplicate toTexture:c.image];
         [copy endEncoding];
         [c.replay encoded:@[c.image,c.duplicate]];
     }
@@ -358,7 +377,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     CHECK([snapshot writeToFile:outputPath atomically:YES]);
     releaseGate();
     printf("PASS: Metal 4 record mode=%d merge=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",
-           recording,merge,Pixels,Dispatches,(unsigned long)snapshot.length);
+           recording,merge,2*Pixels,Dispatches,(unsigned long)snapshot.length);
     return YES;
 }
 
@@ -383,13 +402,16 @@ int main(int argc,const char **argv) {
         rd.inputPrimitiveTopology=MTLPrimitiveTopologyClassTriangle; rd.rasterSampleCount=1;
         rd.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA32Uint;
         id<MTLRenderPipelineState> rp=[compiler newRenderPipelineStateWithDescriptor:rd compilerTaskOptions:nil error:&error];
+        vertex.name=@"read_attachment";
+        rd.vertexFunctionDescriptor=vertex;
+        id<MTLRenderPipelineState> sample=[compiler newRenderPipelineStateWithDescriptor:rd compilerTaskOptions:nil error:&error];
         MTL4ComputePipelineDescriptor *cd=[MTL4ComputePipelineDescriptor new];
         cd.computeFunctionDescriptor=kernel;
         id<MTLComputePipelineState> cp=[compiler newComputePipelineStateWithDescriptor:cd compilerTaskOptions:nil error:&error];
-        if (!library || !compiler || !rp || !cp) {
+        if (!library || !compiler || !rp || !sample || !cp) {
             fprintf(stderr,"Metal 4 pipeline: %s\n",error.description.UTF8String ?: "unknown error");
             return 1;
         }
-        return exercise(device,rp,cp,argv[3][0]=='1',argv[4][0]=='1',@(argv[2])) ? 0 : 1;
+        return exercise(device,rp,sample,cp,argv[3][0]=='1',argv[4][0]=='1',@(argv[2])) ? 0 : 1;
     }
 }

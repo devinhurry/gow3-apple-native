@@ -1611,7 +1611,7 @@ retryPipeline:
 #endif
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,__LINE__);
-        orderedRender(encoder);
+        g3OrderDraw(encoder,YES);
         g3ProfileStart(encoder,'R',pass);
         g3ProfileProgram(encoder,"first-ps",draw->ps,draw->width,draw->height,1);
         [encoder setArgumentTable:v atStages:MTLRenderStageVertex];
@@ -1621,6 +1621,9 @@ retryPipeline:
         _pass=batch;
     }
     id<MTL4RenderCommandEncoder> encoder=batch.encoder;
+#if TARGET_OS_OSX
+    if (vertex.images) g3OrderVertexImages(encoder,&batch->vertexImagesOrdered);
+#endif
 #if G3_INTERNAL_RASTER_METRICS
     id<MTLTexture> raster=base ?: depth;
     G3PlayExtent logical=g3LogicalSize(raster);

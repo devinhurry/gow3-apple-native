@@ -1260,10 +1260,25 @@ static BOOL segmentLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pi
     CHECK(encodeCopy(r,device,pipeline,b.gpuAddress,c.gpuAddress,256));
     [r breakPass:G3Target draws:64];
     CHECK([r cutAfterEncoder] && r.commands==second);
+    // The GPU was busy so those 64 draws still belong to the second
+    // segment. One more encoder is enough once the first one completes.
+    id<MTLSharedEvent> caughtUp=[device newSharedEvent];
+    [queue signalEvent:caughtUp value:1];
+    gate.signaledValue=1;
+    CHECK([caughtUp waitUntilSignaledValue:1 timeoutMS:5000]);
+    [queue waitForEvent:gate value:2];
+    G3Range d=[r allocate:256];
+    CHECK(d.contents && encodeCopy(r,device,pipeline,c.gpuAddress,d.gpuAddress,256));
+    [r breakPass:G3Target draws:1];
+    CHECK([r cutAfterEncoder] && r.commands!=second && !published);
+    id<MTL4CommandBuffer> third=r.commands;
+    CHECK(encodeCopy(r,device,pipeline,d.gpuAddress,c.gpuAddress,256));
+    [r breakPass:G3Target draws:1];
+    CHECK([r cutAfterEncoder] && r.commands==third && !published);
     CHECK([r submit:NO error:&error]);
     CHECK([r afterGPU:^BOOL{ ++published; return YES; } defer:NO reason:G3Present error:&error]);
     CHECK(!published && !r.commands);
-    gate.signaledValue=1;
+    gate.signaledValue=2;
     CHECK([r submit:YES error:&error] && published==2);
     CHECK(!memcmp(a.contents,c.contents,256));
     CHECK([r afterGPU:^BOOL{ ++published; return YES; } defer:NO reason:G3Present error:&error]);

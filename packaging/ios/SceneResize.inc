@@ -111,7 +111,7 @@
     [_replay.residency addAllocation:dst];
     id<MTL4RenderCommandEncoder> enc=[_replay.commands renderCommandEncoderWithDescriptor:pass];
     if (!enc) return NO;
-    orderedRender(enc);
+    g3OrderDraw(enc,NO);
     [enc setRenderPipelineState:pipe];
     if (depth) [enc setDepthStencilState:_resizeDepth];
     [enc setArgumentTable:args atStages:MTLRenderStageFragment];
@@ -127,7 +127,17 @@
 // for subsequent loads and shader reads.
 - (BOOL)updateScanout:(unsigned)slot error:(NSError **)error {
     id<MTLTexture> target=_targets[slot];
-    if (target!=_scanoutTargets[slot] && ![self resizeTexture:target into:_scanoutTargets[slot] error:error]) return NO;
+    id<MTLTexture> logical=_scanoutTargets[slot];
+    if (target!=logical) {
+#if TARGET_OS_OSX
+        G3ScanoutWrites *writes=[G3ScanoutWrites forTexture:logical];
+        [writes beginWrite];
+#endif
+        if (![self resizeTexture:target into:logical error:error]) return NO;
+#if TARGET_OS_OSX
+        if (writes) [_replay onCompletion:^BOOL{ return [writes finishWrite]; }];
+#endif
+    }
     atomic_store_explicit(&_slotScene[slot],g3PackScene(_scene),memory_order_release);
     return YES;
 }
@@ -194,7 +204,15 @@
         if (!video[i]) return NO;
     }
     if (![self drain:error]) return NO;
-    for (unsigned i=0;i<16;i++) _targets[i]=video[i];
+    for (unsigned i=0;i<16;i++) {
+#if TARGET_OS_OSX
+        // At native size the game writes the logical texture directly.
+        // Revoke the completed resolve before installing any new writer.
+        G3ScanoutWrites *writes=[G3ScanoutWrites forTexture:_scanoutTargets[i]];
+        if (writes && ![writes invalidate]) return NO;
+#endif
+        _targets[i]=video[i];
+    }
     for (NSNumber *slot in pending) {
         uintptr_t address;
         uint32_t i=slot.unsignedIntValue;

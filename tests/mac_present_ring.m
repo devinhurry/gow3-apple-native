@@ -44,8 +44,10 @@ static BOOL copyOn(id<MTL4CommandQueue> queue, id<MTL4CommandBuffer> commands,
 static BOOL publish(G3PresentRing *ring, id<MTL4CommandQueue> game,
                     id<MTLResidencySet> residency, id<MTLTexture> source,
                     G3Picture **result) {
-    G3Picture *slot=[ring writeOn:game];
-    if (!slot || !copyOn(game,slot->cb,slot->allocator,residency,source,slot->tex)) return NO;
+    G3Picture *slot=[ring reserveWrite];
+    if (!slot) return NO;
+    [ring waitForReaders:slot on:game];
+    if (!copyOn(game,slot->cb,slot->allocator,residency,source,slot->tex)) return NO;
     [ring publishOn:game];
     *result=slot;
     return YES;
@@ -121,7 +123,7 @@ static BOOL resourceFailures(id<MTLDevice> device) {
     NSError *error=nil;
     REQUIRE(![ring resize:d device:[RingFailureDevice device:device deny:@selector(newCommandAllocator) at:2] error:&error]);
     REQUIRE([error.domain isEqualToString:G3PresentRingErrorDomain] && error.code==G3RingAllocator);
-    REQUIRE(![ring writeOn:game] && !ring->g_pring[0].tex && !ring->g_pring[0].allocator && !ring.current);
+    REQUIRE(![ring reserveWrite] && !ring->g_pring[0].tex && !ring->g_pring[0].allocator && !ring.current);
     REQUIRE([ring resize:d device:device]);
     [ring publishOn:game];
     id<MTLTexture> published=ring.current;
@@ -141,7 +143,7 @@ static BOOL exercise(id<MTLDevice> device) {
     id<MTLSharedEvent> gate=[device newSharedEvent];
 #define CHECK(expr) do { \
     if (!(expr)) { \
-        gate.signaledValue=MAX(gate.signaledValue,4); \
+        gate.signaledValue=MAX(gate.signaledValue,9); \
         fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); \
         return NO; \
     } \
@@ -289,8 +291,10 @@ static BOOL exercise(id<MTLDevice> device) {
 
     // A completed copy must be readable while later game work is blocked.
     // Publication is still delayed until the producer explicitly allows it.
-    G3Picture *ready=[ring writeOn:game];
-    CHECK(ready && copyOn(game,ready->cb,ready->allocator,residency,sources[2],ready->tex));
+    G3Picture *ready=[ring reserveWrite];
+    CHECK(ready);
+    [ring waitForReaders:ready on:game];
+    CHECK(copyOn(game,ready->cb,ready->allocator,residency,sources[2],ready->tex));
     [game signalEvent:gate value:5];
     [game waitForEvent:gate value:6];
     [game signalEvent:gate value:7];
@@ -305,11 +309,56 @@ static BOOL exercise(id<MTLDevice> device) {
     gate.signaledValue=6;
     CHECK([gate waitUntilSignaledValue:7 timeoutMS:5000]);
     CHECK(displayed && isFilled(outputs[1],values[2]) && ready->lastRead==readBefore+2);
-    id<MTLTexture> previous=ready->tex;
+    // Gate the game queue *before* the copy. Only the exact texture whose
+    // last resolve has completed may overtake that unrelated submission.
+    id<MTLTexture> resolved=sources[3];
+    G3ScanoutWrites *writes=[G3ScanoutWrites track:resolved];
+    G3Picture *next=[ring reserveWrite];
+    CHECK(writes && next && ![G3ScanoutWrites forTexture:sources[0]]);
+    BOOL (^onGame)(id<MTL4CommandQueue>)=^BOOL(id<MTL4CommandQueue> queue) { return queue==game; };
+    CHECK([ring copyFrom:resolved into:next gameQueue:game submitAndWait:onGame]);
+    [writes beginWrite];
+    [writes beginWrite];
+    CHECK([writes finishWrite]);
+    CHECK([ring copyFrom:resolved into:next gameQueue:game submitAndWait:onGame]);
+    CHECK([writes finishWrite] && ![writes finishWrite]);
+    CHECK([ring copyFrom:sources[0] into:next gameQueue:game submitAndWait:onGame]);
+    CHECK([ring copyFrom:nil into:next gameQueue:game submitAndWait:onGame]);
+    __block unsigned attempts=0;
+    CHECK(![ring copyFrom:resolved into:next gameQueue:game submitAndWait:^BOOL(id<MTL4CommandQueue> queue) {
+        ++attempts;
+        return queue==game;
+    }]);
+    CHECK(attempts==1);
+    [game waitForEvent:gate value:8];
+    [game signalEvent:gate value:9];
+    id<MTLSharedEvent> copied=[device newSharedEvent];
+    dispatch_semaphore_t started=dispatch_semaphore_create(0), entered=dispatch_semaphore_create(0);
+    CHECK(copied && [ring copyFrom:resolved into:next gameQueue:game submitAndWait:^BOOL(id<MTL4CommandQueue> queue) {
+        if (queue!=ring->g_pq4) return NO;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            dispatch_semaphore_signal(started);
+            [writes beginWrite];
+            dispatch_semaphore_signal(entered);
+        });
+        if (dispatch_semaphore_wait(started,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC))) return NO;
+        if (!copyOn(queue,next->cb,next->allocator,residency,resolved,next->tex)) return NO;
+        [queue signalEvent:copied value:1];
+        return [copied waitUntilSignaledValue:1 timeoutMS:1000] &&
+            dispatch_semaphore_wait(entered,DISPATCH_TIME_NOW)!=0;
+    }]);
+    CHECK(!dispatch_semaphore_wait(entered,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC)));
+    CHECK(gate.signaledValue==7 && ring.current==ready->tex && isFilled(next->tex,values[3]));
+    [ring publishCompleted];
+    gate.signaledValue=8;
+    CHECK([gate waitUntilSignaledValue:9 timeoutMS:5000]);
+    CHECK([writes finishWrite] && [writes invalidate]);
+    CHECK([ring copyFrom:resolved into:ready gameQueue:game submitAndWait:onGame]);
+    id<MTLTexture> previous=next->tex;
     CHECK([ring resize:nil device:device] && [ring current]==previous);
     CHECK(!first->view && !first->resident && !g3PictureBindings(first,sources[0],1.0f,&error));
     CHECK([ring resize:desc device:device] && [ring current]==previous);
-    CHECK([ring current]!=first->tex && isFilled([ring current],values[2]));
+    CHECK([ring current]!=first->tex && isFilled([ring current],values[3]));
     CHECK(g3PictureBindings(first,sources[0],1.5f,&error));
     CHECK(first->resident!=set && first->view==sources[0] && *(float *)first->exponent.contents==1.5f);
 #undef CHECK

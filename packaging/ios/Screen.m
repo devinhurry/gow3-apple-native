@@ -135,6 +135,9 @@ static void requestDraw(MTKView *view) {
     unsigned videoSlot;
     uintptr_t colorAddress, secondAddress, depthAddress;
     BOOL skipSplit;
+#if TARGET_OS_OSX
+    BOOL vertexImagesOrdered;
+#endif
     BOOL cleared, discardDepth, stencilOnly;
     G3Range auxiliary[2], clipTransform;
 #if G3_AIR_GLYPH_ROI
@@ -331,7 +334,7 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     BOOL _testOpeningD2;
 #endif
 #if TARGET_OS_OSX
-    unsigned _copyOutputs, _copyTimed;
+    unsigned _copyOutputs, _copyTimed, _copyIndependent;
     double _copyAhead, _copyRun, _copyLate;
 #endif
     NSMutableSet<NSNumber *> *_twoSampleSurfaces;
@@ -701,6 +704,9 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
         if (!pending[i]) return 0;
 #if G3_PLAY_ASPECT
         scanout[i]=pending[i];
+#if TARGET_OS_OSX
+        if (screen->_displayRing && ![G3ScanoutWrites track:scanout[i]]) return 0;
+#endif
         if (physical.width!=a->width || physical.height!=a->height) {
             pending[i]=[screen.device newTextureWithDescriptor:physical];
             if (!pending[i]) return 0;
@@ -827,11 +833,12 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 }
 
 - (BOOL)submit:(id<MTL4CommandBuffer>)commands retaining:(NSArray *)inFlight error:(NSError **)error {
-    const id<MTL4CommandBuffer> batch[] = {commands};
-    return [self commit:batch count:1 retaining:inFlight error:error];
+    return [self submit:commands retaining:inFlight queue:_queue error:error];
 }
 
-- (BOOL)commit:(const id<MTL4CommandBuffer> *)batch count:(NSUInteger)count retaining:(NSArray *)inFlight error:(NSError **)error {
+- (BOOL)submit:(id<MTL4CommandBuffer>)commands retaining:(NSArray *)inFlight
+         queue:(id<MTL4CommandQueue>)queue error:(NSError **)error {
+    const id<MTL4CommandBuffer> batch[] = {commands};
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
     __block NSError *failed = nil;
 #if TARGET_OS_OSX
@@ -853,7 +860,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 #if TARGET_OS_OSX
     double before=profile ? CACurrentMediaTime() : 0;
 #endif
-    if (!g3CommitMetal4(_queue,batch,count,options,YES,NULL,nil,nil)) return NO;
+    if (!g3CommitMetal4(queue,batch,1,options,YES,NULL,nil,nil)) return NO;
 #if TARGET_OS_IOS
     uint64_t deadline=g3_mobile_active_ns()+10*NSEC_PER_SEC;
     while (dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC))) {
@@ -881,10 +888,11 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
             _copyRun+=end-start;
             _copyLate+=after-end;
         }
+        if (queue!=_queue) ++_copyIndependent;
         if (!(++_copyOutputs%60)) {
-            if (_copyTimed) fprintf(stderr,"Metal 4 scanout at %u: %u samples, %.3f ms queued, %.3f ms GPU, %.3f ms wakeup\n",
-                 _copyOutputs,_copyTimed,_copyAhead*1000/_copyTimed,_copyRun*1000/_copyTimed,_copyLate*1000/_copyTimed);
-            _copyTimed=0;
+            if (_copyTimed) fprintf(stderr,"Metal 4 scanout at %u: %u samples, %.3f ms queued, %.3f ms GPU, %.3f ms wakeup, %u independent\n",
+                 _copyOutputs,_copyTimed,_copyAhead*1000/_copyTimed,_copyRun*1000/_copyTimed,_copyLate*1000/_copyTimed,_copyIndependent);
+            _copyTimed=_copyIndependent=0;
             _copyAhead=_copyRun=_copyLate=0;
         }
     }
@@ -974,7 +982,7 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     }
 #endif
     id<MTLTexture> output = _video;
-    G3Picture *picture=_displayRing ? [_displayRing writeOn:_queue] : NULL;
+    G3Picture *picture=_displayRing ? [_displayRing reserveWrite] : NULL;
     if (_displayRing && !picture) return G3_FLIP_FAILED;
     if (picture) output=picture->tex;
     if (!output || (index >= 0 && (!target || output.width != target.width || output.height != target.height ||
@@ -1068,11 +1076,25 @@ static _Atomic unsigned airUiScanoutTraceBudget;
 #endif
 #if defined(G3_HOST_EOP_PROBE)
     if (auditSet) {
+        if (picture) [_displayRing waitForReaders:picture on:_queue];
         if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,
                     (id)exponent ?: output,auditSet,auditLive,target,auditBytes[0],auditBytes[1]] error:error]) return G3_FLIP_FAILED;
     } else
 #endif
-    if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,(id)exponent ?: output] error:error]) return G3_FLIP_FAILED;
+    {
+        NSArray *pins=@[allocator,commands,set,output,source ?: output,(id)args ?: set,(id)exponent ?: output];
+        if (picture) {
+            __block NSError *failure=nil;
+            BOOL copied=[_displayRing copyFrom:target into:picture gameQueue:_queue
+                submitAndWait:^BOOL(id<MTL4CommandQueue> queue) {
+                    return [self submit:commands retaining:pins queue:queue error:&failure];
+                }];
+            if (!copied) {
+                if (error) *error=failure;
+                return G3_FLIP_FAILED;
+            }
+        } else if (![self submit:commands retaining:pins error:error]) return G3_FLIP_FAILED;
+    }
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     const uint64_t sourceAfter=trackSource ?
         atomic_load_explicit(&pacing->slotWriter[index],memory_order_acquire) : 0;
@@ -2467,7 +2489,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #endif
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return NO;
-    orderedRender(encoder);
+    g3OrderDraw(encoder,NO);
     g3ProfileStart(encoder,'R',pass);
     g3ProfileProgram(encoder,"fullscreen",draw->ps,draw->width,draw->height,1);
     [encoder setRenderPipelineState:pipeline];

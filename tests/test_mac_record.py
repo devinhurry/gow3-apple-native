@@ -29,6 +29,15 @@ vertex RecordVertex record_vertex(uint vertexID [[vertex_id]],
     return {float4(p[vertexID],0,1), v0[0] ^ v3[0]};
 }
 
+vertex RecordVertex read_attachment(uint vertexID [[vertex_id]],
+    device const uint *v0 [[buffer(0)]], device const uint *expected [[buffer(1)]],
+    texture2d<uint, access::read> prior [[texture(0)]]) {
+    const float2 p[] = {float2(-1,-1), float2(3,-1), float2(-1,3)};
+    // Slot zero's low byte is the one-based pixel number in both fixtures.
+    uint4 pixel=prior.read(uint2((v0[0] & 255u)-1u,0));
+    return {float4(p[vertexID],0,1), pixel.y==expected[0] ? pixel.x : 0u};
+}
+
 fragment uint4 record_fragment(RecordVertex in [[stage_in]],
     device const uint *f0 [[buffer(0)]], device const uint *f3 [[buffer(3)]],
     device const uint *f25 [[buffer(25)]]) {

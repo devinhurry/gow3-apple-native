@@ -565,7 +565,9 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 - (BOOL)cutAfterEncoder {
     if (!_active || !g3CutReady(&_cut)) return YES;
     int limit=cut_busy_limit();
+#if !TARGET_OS_OSX
     _cut.start=_cut.draws;
+#endif
     if (!_merge && !_cut.copy && limit>0) {
         uint64_t pending=_recording ? atomic_load_explicit(&g_rx_queued,memory_order_acquire)+rx_inflight()
                                     : _committed-_progress.signaledValue;
@@ -604,6 +606,11 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
         [next useResidencySet:f.residency];
         [next useResidencySet:_arena.resident];
     }
+#if TARGET_OS_OSX
+    // When the busy limit defers a segment, the recorded draws are still
+    // waiting. Keep the threshold reached until a real cut hands them off.
+    _cut.start=_cut.draws;
+#endif
     if (g3ProfileDevice) ++g_seg;
     if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[G3Segment]; }
     f.encoders=0;

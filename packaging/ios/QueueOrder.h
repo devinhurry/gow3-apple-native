@@ -15,3 +15,31 @@ static inline void orderedCompute(id<MTL4ComputeCommandEncoder> encoder) {
     struct { __unsafe_unretained id<MTL4ComputeCommandEncoder> cenc; } x={encoder};
 #include "third_party/ps4-native-mac/ordering_compute.inc"
 }
+
+// GOW3rehooked's draw hazards distinguish vertex sampling from attachment
+// loads. Metal 4 queue barriers apply to prior encoders. Maintain full guest
+// visibility at the fragment stage, including untracked physical aliases.
+// Fullscreen vertices use vertex_id or private uploads. Indexed draws also
+// read guest buffers that earlier compute/blit encoders may have written.
+static inline void g3OrderDraw(id<MTL4RenderCommandEncoder> encoder,BOOL indexed) {
+#if TARGET_OS_OSX
+    [encoder barrierAfterQueueStages:kAllStages beforeStages:MTLStageFragment
+                  visibilityOptions:kGuestVisibility];
+    if (indexed)
+        [encoder barrierAfterQueueStages:MTLStageDispatch|MTLStageBlit beforeStages:MTLStageVertex
+                      visibilityOptions:kGuestVisibility];
+#else
+    (void)indexed;
+    orderedRender(encoder);
+#endif
+}
+
+#if TARGET_OS_OSX
+// A later draw in the same batch may be the first vertex texture reader.
+static inline void g3OrderVertexImages(id<MTL4RenderCommandEncoder> encoder,BOOL *ordered) {
+    if (*ordered) return;
+    [encoder barrierAfterQueueStages:MTLStageVertex|MTLStageFragment beforeStages:MTLStageVertex
+                  visibilityOptions:kGuestVisibility];
+    *ordered=YES;
+}
+#endif

@@ -49,8 +49,9 @@ static void setPixels(id<MTLTexture> texture,const uint8_t *pixels) {
 
 static BOOL sendPixels(id<MTLDevice> device,G3PresentRing *ring,id<MTL4CommandQueue> queue,
                        id<MTLTexture> source,G3Picture **slot) {
-    *slot=[ring writeOn:queue];
+    *slot=[ring reserveWrite];
     if (!*slot) return NO;
+    [ring waitForReaders:*slot on:queue];
     NSError *error=nil;
     id<MTLResidencySet> set=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
     if (!set) return NO;
@@ -72,8 +73,9 @@ static BOOL sendPixels(id<MTLDevice> device,G3PresentRing *ring,id<MTL4CommandQu
 }
 
 static BOOL clearPicture(id<MTLDevice> device,G3PresentRing *ring,id<MTL4CommandQueue> queue,G3Picture **slot) {
-    *slot=[ring writeOn:queue];
+    *slot=[ring reserveWrite];
     if (!*slot) return NO;
+    [ring waitForReaders:*slot on:queue];
     NSError *error=nil;
     id<MTLResidencySet> set=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
     if (!set) return NO;

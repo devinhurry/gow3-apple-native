@@ -6,6 +6,57 @@
 #import "PresentRingError.h"
 #include <stdlib.h>
 
+#if TARGET_OS_OSX
+#import <objc/runtime.h>
+
+// Only a separate, scaled-to-logical VideoOut resolve has a closed set of
+// writers. Tie their state to the allocation, not the reusable guest index.
+// The replay worker marks each write before encoding. Ordered completion
+// accounts for every write, including several resolves in one submission.
+@interface G3ScanoutWrites : NSObject {
+    unsigned _pending;
+    BOOL _ready;
+}
++ (instancetype)track:(id<MTLTexture>)texture;
++ (instancetype)forTexture:(id<MTLTexture>)texture;
+- (void)beginWrite;
+- (BOOL)finishWrite;
+- (BOOL)invalidate;
+- (BOOL)ready;
+@end
+
+@implementation G3ScanoutWrites
+static const char g3ScanoutKey;
++ (instancetype)track:(id<MTLTexture>)texture {
+    G3ScanoutWrites *state=[self new];
+    objc_setAssociatedObject(texture,&g3ScanoutKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return state;
+}
++ (instancetype)forTexture:(id<MTLTexture>)texture {
+    return texture ? objc_getAssociatedObject(texture,&g3ScanoutKey) : nil;
+}
+- (void)beginWrite {
+    @synchronized(self) { ++_pending; _ready=NO; }
+}
+- (BOOL)finishWrite {
+    @synchronized(self) {
+        if (!_pending) return NO;
+        --_pending;
+        _ready=(_pending==0);
+        return YES;
+    }
+}
+- (BOOL)invalidate {
+    @synchronized(self) {
+        _ready=NO;
+        return !_pending;
+    }
+}
+// Caller holds this allocation's monitor through synchronous copy feedback.
+- (BOOL)ready { return _ready; }
+@end
+#endif
+
 // One serial VideoOut producer, one AppKit consumer. The display can redraw
 // the same picture multiple times, so each read needs a distinct ticket.
 typedef struct {
@@ -25,7 +76,7 @@ typedef struct {
 // nxnative present_copy (0c679a9:39329–39345). GNM applies a channel
 // swizzle and gamma on the way into the slot, so cache the input view.
 // Replace the residency set when the source changes. The previous copy
-// has completed before writeOn returns its allocator and arguments.
+// has completed before reserveWrite returns its allocator and arguments.
 static inline BOOL g3PictureBindings(G3Picture *slot,id<MTLTexture> view,float gamma,NSError **error) {
     id<MTLDevice> device=slot->tex.device;
     if (!view || !device) return NO;
@@ -91,7 +142,10 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 - (BOOL)open:(id<MTLDevice>)device error:(NSError **)error;
 - (BOOL)resize:(MTLTextureDescriptor *)descriptor device:(id<MTLDevice>)device;
 - (BOOL)resize:(MTLTextureDescriptor *)descriptor device:(id<MTLDevice>)device error:(NSError **)error;
-- (G3Picture *)writeOn:(id<MTL4CommandQueue>)queue;
+- (G3Picture *)reserveWrite;
+- (void)waitForReaders:(G3Picture *)slot on:(id<MTL4CommandQueue>)queue;
+- (BOOL)copyFrom:(id<MTLTexture>)source into:(G3Picture *)slot gameQueue:(id<MTL4CommandQueue>)game
+       submitAndWait:(BOOL (^)(id<MTL4CommandQueue>))copy;
 - (void)publishOn:(id<MTL4CommandQueue>)queue;
 - (void)publishCompleted;
 - (id<MTLTexture>)current;
@@ -168,16 +222,36 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     }
     return YES;
 }
-- (G3Picture *)writeOn:(id<MTL4CommandQueue>)queue {
+- (G3Picture *)reserveWrite {
     @synchronized(self) {
         G3Picture *next=&g_pring[(picture+1)%3];
         if (!next->tex) return NULL;
         // VideoOut waits for the previous copy's feedback before returning.
         // The separate display queue may still be sampling that copy.
         [next->allocator reset];
-        if (next->lastRead) [queue waitForEvent:g_pres_ev value:next->lastRead];
         return next;
     }
+}
+// The next slot cannot acquire new readers until publication. Enqueue the
+// wait on the actual copy queue, never on an unrelated game submission.
+- (void)waitForReaders:(G3Picture *)slot on:(id<MTL4CommandQueue>)queue {
+    if (slot->lastRead) [queue waitForEvent:g_pres_ev value:slot->lastRead];
+}
+- (BOOL)copyFrom:(id<MTLTexture>)source into:(G3Picture *)slot gameQueue:(id<MTL4CommandQueue>)game
+       submitAndWait:(BOOL (^)(id<MTL4CommandQueue>))copy {
+#if TARGET_OS_OSX
+    // Hold only this allocation until GPU feedback. Another slot can be
+    // written concurrently. No lock survives into refresh pacing.
+    G3ScanoutWrites *writes=[G3ScanoutWrites forTexture:source];
+    if (writes) @synchronized(writes) {
+        if (writes.ready) {
+            [self waitForReaders:slot on:g_pq4];
+            return copy(g_pq4);
+        }
+    }
+#endif
+    [self waitForReaders:slot on:game];
+    return copy(game);
 }
 - (void)publishOn:(id<MTL4CommandQueue>)queue {
     @synchronized(self) {
