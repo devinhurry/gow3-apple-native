@@ -34,6 +34,49 @@ static inline NSArray *g3CombatBlendRecipe(NSArray *row) {
     return @[row[0], [variant copy]];
 }
 
+// Three infrequent combat draws share the complete render state of this
+// common seven-attribute draw. Predict only the function pairs. The cache
+// validates both libraries and the full descriptor again before warmup.
+static inline NSArray<NSArray *> *g3CombatSharedStateRecipes(NSArray *row) {
+    if (row.count!=2 || ![row[0] hasPrefix:@"indexed/"]) return nil;
+    NSArray *state=row[1], *vs=state[0], *ps=state[1], *misc=state[2], *colors=state[3];
+    // The indexed label can name variant 0 even when the bound fragment
+    // function is variant 1. Only the descriptor identifies the functions.
+    if (![vs[1] isEqual:@"clip_g3_c4e5d7b8f47d0810_0"] ||
+        ![ps[1] isEqual:@"g3_c4e5d7b83a0ef05d_1"] ||
+        [vs[0] intValue]!=1 || [ps[0] intValue]!=0 || [misc[0] intValue]!=1 ||
+        [misc[5] intValue]!=MTLPrimitiveTopologyClassTriangle || ![misc[11] boolValue]) return nil;
+    if (![colors[0] isEqual:@[@(MTLPixelFormatBGRA8Unorm), @(MTL4BlendStateEnabled),
+                             @(MTLBlendFactorSourceAlpha), @(MTLBlendFactorOneMinusSourceAlpha),
+                             @(MTLBlendOperationAdd), @(MTLBlendFactorZero), @(MTLBlendFactorOne),
+                             @(MTLBlendOperationAdd), @(MTLColorWriteMaskAll)]]) return nil;
+    const MTLVertexFormat formats[]={MTLVertexFormatFloat2,MTLVertexFormatFloat3,
+        MTLVertexFormatFloat2,MTLVertexFormatFloat2,MTLVertexFormatFloat3,
+        MTLVertexFormatFloat4,MTLVertexFormatFloat4};
+    NSArray *attributes=state[4], *layouts=state[5];
+    if (attributes.count!=31 || layouts.count!=31) return nil;
+    for (NSUInteger i=0;i<attributes.count;i++) {
+        if (i<sizeof(formats)/sizeof(*formats)) {
+            if (![attributes[i] isEqual:@[@(formats[i]),@0,@(16+i)]] ||
+                ![layouts[16+i] isEqual:@[@48,@(MTLVertexStepFunctionPerVertex),@1]]) return nil;
+        } else if ([attributes[i][0] unsignedIntegerValue]!=MTLVertexFormatInvalid) return nil;
+    }
+    NSArray *pairs=@[
+        @[@"clip_g3_1dc8afeb6eadd7fc_0", @"g3_1dc8afebc52c1356_0"],
+        @[@"clip_g3_c917cddb4a6cdfe7_0", @"g3_c917cddb861c665f_0"],
+        @[@"clip_g3_429f26364ee8cbbf_0", @"g3_429f2636f0f92e7f_1"],
+    ];
+    NSMutableArray *rows=[NSMutableArray arrayWithCapacity:pairs.count];
+    for (NSArray *pair in pairs) {
+        NSMutableArray *variant=[state mutableCopy];
+        variant[0]=@[@1,pair[0]];
+        variant[1]=@[@0,pair[1]];
+        NSString *name=[NSString stringWithFormat:@"indexed/%@/%@",pair[0],pair[1]];
+        [rows addObject:@[name,[variant copy]]];
+    }
+    return [rows copy];
+}
+
 // Only validated, deduplicated tasks enter this ranking. Estimate demand
 // from the number of distinct past descriptors sharing a stage. A pair
 // seen on this device outranks a new pairing in the packaged seed.

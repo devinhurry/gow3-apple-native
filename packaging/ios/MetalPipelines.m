@@ -1208,6 +1208,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             [self rowsFromData:_seedData header:[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",_seedShaderID]] : @[];
         NSMutableSet<NSString *> *queued=[NSMutableSet set];
         NSMutableArray<NSArray *> *blends=[NSMutableArray arrayWithCapacity:4];
+        NSArray<NSArray *> *sharedState=nil;
         for (NSArray *rows in @[user,seed]) for (NSArray *row in rows) @autoreleasepool {
             [_lock lock]; BOOL canceled=_cancelWarm; [_lock unlock];
             if (canceled) break;
@@ -1227,6 +1228,8 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
                     NSArray *variant=g3CombatBlendRecipe(row);
                     if (variant) [blends addObject:variant];
                 }
+                if (!bundled && !compute && !sharedState)
+                    sharedState=g3CombatSharedStateRecipes(row);
             }
         }
         const char *priority=getenv("G3_PSO_PRIORITY");
@@ -1235,9 +1238,10 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             fprintf(stderr,"Metal 4 priority warmup: %lu/%lu tasks moved\n",
                     (unsigned long)moved,(unsigned long)tasks.count);
         }
-        // Append at most four new variants after real requests. In particular
-        // don't record a prediction as user history or change a signed seed.
-        for (NSArray *variant in blends) {
+        // Four blends and three static pairs at most, after real requests.
+        // Don't record a prediction as user history or change a signed seed.
+        NSArray *predictions=sharedState ? [blends arrayByAddingObjectsFromArray:sharedState] : blends;
+        for (NSArray *variant in predictions) {
             if (![self validDescription:variant[1]]) continue;
             NSString *key=[self cacheKey:variant[0] description:variant[1]];
             if (!key || [queued containsObject:key]) continue;
