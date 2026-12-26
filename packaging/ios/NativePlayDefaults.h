@@ -2,8 +2,17 @@
 #pragma once
 #include <stdbool.h>
 #include <stdlib.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #define G3_NATIVE_PLAY_TEXTURE_DEFAULT "exact-color"
+// Reopening a long render pass stores and reloads its attachments. Give
+// Mac Play more work per split without changing the regular submission cut.
+#if defined(__APPLE__) && TARGET_OS_OSX
+#define G3_NATIVE_PLAY_PASS_SPLIT "128"
+#else
 #define G3_NATIVE_PLAY_PASS_SPLIT "64"
+#endif
 #define G3_NATIVE_PLAY_CP_QOS "1"
 
 // Install before Replay initializes nxnative's process-cached split policy.

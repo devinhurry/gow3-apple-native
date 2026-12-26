@@ -14,7 +14,13 @@ static uint64_t g_stat_draw,g_cut_draw0;
 int main(int argc,char **argv) {
     assert(argc<=2);
     const char *override=argc==2 ? argv[1] : NULL;
-    const int first=override ? atoi(override) : 64;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    const char *expected="128";
+#else
+    const char *expected="64";
+#endif
+    if (override) expected=override;
+    const int first=atoi(expected);
     unsetenv("G3_TEXTURE_USAGE");
     unsetenv("DM_NVN_PASS_SPLIT");
     unsetenv("PS4_GNM_CP_QOS");
@@ -29,7 +35,7 @@ int main(int argc,char **argv) {
     assert(pass_split_draws()==first);
     assert(!sub_cut_ready() && cut_busy_limit()==1 && pass_split_max()==2);
     assert(!strcmp(getenv("G3_TEXTURE_USAGE"),"exact-color"));
-    assert(!strcmp(getenv("DM_NVN_PASS_SPLIT"),override ? override : "64"));
+    assert(!strcmp(getenv("DM_NVN_PASS_SPLIT"),expected));
     assert(!strcmp(getenv("PS4_GNM_CP_QOS"),"1"));
     assert(!setenv("G3_TEXTURE_USAGE","adaptive",1));
     assert(!setenv("DM_NVN_PASS_SPLIT","256",1));

@@ -15,6 +15,6 @@ class NativePlayDefaults(unittest.TestCase):
                             "-std=c11", "-I", src.parents[1] / "packaging/ios",
                             src, "-o", exe], check=True)
             subprocess.run([exe], check=True)
-            for threshold in ("0", "256"):
+            for threshold in ("0", "64", "128", "256"):
                 with self.subTest(threshold=threshold):
                     subprocess.run([exe, threshold], check=True)

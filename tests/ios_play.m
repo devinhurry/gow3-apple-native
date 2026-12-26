@@ -755,8 +755,7 @@ int main(int argc, const char **argv) {
             screen.orderedPresentationSink=NO;
         }
 #endif
-        // Replay caches the threshold during prepare. Both Play launchers
-        // install the same host-independent default before that first read.
+        // Install the Mac threshold before Replay caches it during prepare.
         if (!g3InstallNativePlayPassDefault()) {
             perror("DM_NVN_PASS_SPLIT");
             return 4;
