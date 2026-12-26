@@ -174,6 +174,15 @@ static inline NSArray<NSArray *> *g3CombatSharedStateRecipes(NSArray *row) {
     return [rows copy];
 }
 
+// An archive index saves compilation but not creation of the Metal object.
+// Realize these descriptors even when the archive already has their keys.
+static inline BOOL g3WarmArchivedTask(NSArray *task, NSUInteger admitted, NSSet<NSString *> *combatKeys) {
+    if (admitted<128 || [combatKeys containsObject:task[1]]) return YES;
+    NSArray *row=task[0], *d=row[1];
+    if (row.count==3) return [d[1][0] intValue]==3;
+    return [d[0][0] intValue]>=2 || [d[1][0] intValue]>=2;
+}
+
 // Only validated, deduplicated tasks enter this ranking. Estimate demand
 // from the number of distinct past descriptors sharing a stage. A pair
 // seen on this device outranks a new pairing in the packaged seed.

@@ -91,6 +91,21 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
 #import "MaterialGroup.h"
 #import "PsoPriority.h"
 
+static int checkArchivedTasks(void) {
+    NSArray *draw=@[@"same-label",@[@[@1,@"vertex"],@[@0,@"fragment"]]];
+    NSArray *other=@[draw,@"other"];
+    NSSet *keys=[NSSet setWithObject:@"combat"];
+    CHECK(g3WarmArchivedTask(other,127,keys));
+    CHECK(!g3WarmArchivedTask(other,128,keys));
+    CHECK(g3WarmArchivedTask(@[draw,@"combat"],128,keys));
+    CHECK(g3WarmArchivedTask(@[draw,@"combat"],400,keys));
+    NSArray *live=@[@"live",@[@[@1,@"vertex"],@[@2,@"runtime"]]];
+    NSArray *compute=@[@"kernel",@[@0,@[@3,@"offline"]],@"C"];
+    CHECK(g3WarmArchivedTask(@[live,@"live"],128,keys));
+    CHECK(g3WarmArchivedTask(@[compute,@"compute"],128,keys));
+    return 0;
+}
+
 static int checkHeroState(void) {
     CHECK(g3HeroRecipes(nil).count==0);
     CHECK(g3HeroRecipes(@[@"only"]).count==0);
@@ -530,6 +545,7 @@ int main(int argc,const char *argv[]) {
             fs.images=1;
 
             CHECK(checkCombatBlend()==0);
+            CHECK(checkArchivedTasks()==0);
             CHECK(checkHeroState()==0);
             CHECK(checkSharedCombatState()==0);
             NSArray *cold=@[@"cold",@[@"v1",@"a"]];

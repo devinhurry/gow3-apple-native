@@ -12,6 +12,7 @@
 #include <stdbool.h>
 
 extern bool g3TestPublished(uint64_t *buffers,uint64_t *held);
+extern unsigned g3TestLargestChunk(void);
 
 @interface G3MetalReplay (RecordFixture)
 - (id<MTLResidencySet>)testRealResidency;
@@ -365,7 +366,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     id<MTL4ComputeCommandEncoder> ac=[a.replay.commands computeCommandEncoder];
     id<MTL4ComputeCommandEncoder> bc=[b.replay.commands computeCommandEncoder];
     CHECK(prepareCompute(a,ac,compute) && prepareCompute(b,bc,compute));
-    // Three or more records per dispatch guarantee multiple 2048-record block
+    // Three or more records per dispatch guarantee multiple full chunk
     // boundaries, with both queues interleaved and each table rewritten.
     for (unsigned i=0;i<Dispatches;i++) { oneDispatch(a,ac,i); oneDispatch(b,bc,i); }
     [ac endEncoding];
@@ -408,6 +409,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     CHECK([a.replay submit:YES error:&error] && [b.replay submit:YES error:&error]);
     CHECK(atomic_load(&gCompleted[0])==1 && atomic_load(&gCompleted[1])==1);
     CHECK(checkCachedMaterial(a,device,snapshot) && checkCachedMaterial(b,device,snapshot));
+    if (recording) CHECK(g3TestLargestChunk()==768);
     CHECK([snapshot writeToFile:outputPath atomically:YES]);
     releaseGate();
     printf("PASS: Metal 4 record mode=%d merge=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",
