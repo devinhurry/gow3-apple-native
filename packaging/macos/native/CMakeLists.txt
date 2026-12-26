@@ -49,7 +49,7 @@ endif()
 target_compile_definitions(runtime PUBLIC GOW3_ARM64=1)
 target_include_directories(runtime PUBLIC "${ROOT}" "${ROOT}/src" "${FFMPEG_INCLUDE_DIR}" "${GOW3_RECOMP_SOURCE_DIRECTORY}/src")
 target_compile_options(runtime PRIVATE -Wall -Wextra -Werror -fno-omit-frame-pointer)
-target_link_libraries(runtime PUBLIC gow3_aot_cpu atrac9 SDL3::SDL3 ${FFMPEG_LIBRARIES})
+target_link_libraries(runtime PUBLIC gow3_aot_cpu atrac9 SDL3::SDL3 ${FFMPEG_LIBRARIES} "-framework CoreFoundation")
 set(NATIVE_HOST_SOURCES "${ROOT}/src/probe.c" "${ROOT}/src/isa_rewrite.c" "${ROOT}/src/isa_emulate.c")
 add_executable(gow3-probe-arm64 ${NATIVE_HOST_SOURCES})
 # Game Mode evaluates the actual game process. Keep the command-line host for

@@ -38,6 +38,7 @@ endfunction()
 
 host_test(content-test "${ROOT}/tests/test_content.c" "${ROOT}/src/runtime_content.c")
 host_test(services-test "${ROOT}/tests/test_services.c")
+target_link_libraries(services-test PRIVATE "-framework CoreFoundation")
 host_test(pad-map-test "${ROOT}/tests/test_pad_map.c")
 host_test(pad-test "${ROOT}/tests/test_pad.c")
 host_test(audio-downmix-test "${ROOT}/tests/test_audio_downmix.c")

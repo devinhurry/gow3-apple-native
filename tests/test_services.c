@@ -6,8 +6,22 @@
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *nid) { (void)table; (void)count; (void)nid; return 0; }
 int gow3gpu_text_input_begin(const char *text, const char *prompt) { (void)text; (void)prompt; return 0; }
 int gow3gpu_text_input_poll(char *text, uint64_t size) { (void)text; (void)size; return 0; }
-int64_t runtime_file_open(const char *path, int flags, int mode) { (void)path; (void)flags; (void)mode; return -1; }
-int64_t runtime_file_read(int fd, void *buffer, uint64_t size) { (void)fd; (void)buffer; (void)size; return -1; }
+static int has_chinese;
+int64_t runtime_file_open(const char *path, int flags, int mode) {
+    (void)flags; (void)mode;
+    if (!strcmp(path,"/app0/EXEC/WAD/PS4_LE/REGION.TXT")) return 3;
+    if (!strcmp(path,"/app0/EXEC/WAD/PS4_LE/LANGS_TEST.TXT")) return 4;
+    if (!strcmp(path,"/app0/EXEC/WAD/PS4_LE/R_LANG_EN.WAD")) return 5;
+    if (has_chinese && !strcmp(path,"/app0/EXEC/WAD/PS4_LE/R_LANG_ZH.WAD")) return 6;
+    return -1;
+}
+int64_t runtime_file_read(int fd, void *buffer, uint64_t size) {
+    const char *text=fd==3 ? "TEST \r\n" : "0 ja JAPANESE\r\n1 en ENGLISH\r\n10 zh CHINESE";
+    if (fd!=3 && fd!=4) return -1;
+    assert(strlen(text)<size);
+    memcpy(buffer,text,strlen(text));
+    return strlen(text);
+}
 int64_t runtime_file_close(int fd) { (void)fd; return 0; }
 static int choice_next=-1;
 int gow3gpu_choice_begin(const char *title, const char *const *items, const char *const *images, int count, int focus) { (void)title; (void)items; (void)images; (void)focus; return count>0; }
@@ -32,6 +46,29 @@ int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size)
 int main(void) {
     unsigned char param[128]={0}, result[64]={0}; /* the game zeroes the pointers it does not want */
     uint32_t value;
+
+#ifdef __APPLE__
+    const void *tags[]={CFSTR("ja-JP"),CFSTR("zh-Hans-CN"),CFSTR("en-US")};
+    CFArrayRef preferences=CFArrayCreate(NULL,tags,3,&kCFTypeArrayCallBacks);
+    assert(preferred_language(preferences)==1);
+    has_chinese=1;
+    assert(preferred_language(preferences)==10);
+    CFRelease(preferences);
+    tags[0]=CFSTR("zh-Hant-HK");
+    tags[1]=CFSTR("en-US");
+    preferences=CFArrayCreate(NULL,tags,2,&kCFTypeArrayCallBacks);
+    assert(preferred_language(preferences)==10);
+    CFRelease(preferences);
+    tags[0]=CFSTR("en-GB");
+    tags[1]=CFSTR("zh-TW");
+    preferences=CFArrayCreate(NULL,tags,2,&kCFTypeArrayCallBacks);
+    assert(preferred_language(preferences)==1);
+    CFRelease(preferences);
+    int32_t selected=-1;
+    assert(!setenv("GOW3_LANGUAGE","0",1));
+    assert(!system_param(1,&selected) && selected==0);
+    unsetenv("GOW3_LANGUAGE");
+#endif
 
     /* MsgDialog: a user message finishes with OK; a progress bar runs until closed. */
     assert(msg_init()==0);

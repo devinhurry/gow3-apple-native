@@ -60,6 +60,27 @@ The supplied opening sample contains only the start of the campaign and
 parts of the cinematics. Full and compact layouts can be exercised with
 repacked opening data. This does not establish full campaign compatibility.
 
+### Game language and subtitles
+
+On first use, Play follows the device's preferred languages in order.
+Both Simplified and Traditional Chinese preferences select the game's
+Traditional Chinese text and English audio. The game needs the Chinese
+language file in the selected volume. Subtitles start enabled. Existing
+in-game preferences take priority over these defaults.
+
+To add Chinese to an English-only BCAS25003 opening volume, use the full
+CUSA01740 volume as the source and choose a new output path. The packer
+checks each original file after decompression and adds only the Chinese WAD.
+
+```sh
+python3.12 -B packaging/ios/air_opening_extend.py --chinese \
+  --base "$IN/rom-part.img" --source "$BASE/iOS/romfs.img" \
+  --out "$IN/rom-part-zh.img" --touchnx "$TN"
+```
+
+Select the new volume in Play. Automatic selection and the subtitle default
+require a rebuilt app. The same paired graphics image works with either volume.
+
 ## Build locally
 
 Use an Apple Silicon Mac with macOS 26+, the full Xcode installation and

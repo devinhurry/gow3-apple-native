@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "macos/launcher"))
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 from build_community import SUPPORTED
-from community import digest, valid_cache
+from community import SUBTITLE_UNIT, digest, enable_default_subtitles, valid_cache
 
 SDKS = {"iphoneos": "arm64-apple-ios26.0", "macosx": "arm64-apple-macos26.0"}
 
@@ -153,6 +153,12 @@ def compile_units(src,resources,work,sdk,jobs,play):
     inputs.update(subprocess.check_output([flags[0], "--version"]))
     for header in sorted(include.rglob("*.h")):
         inputs.update(str(header.relative_to(include)).encode() + b"\0" + header.read_bytes())
+
+    if play:
+        options = destination / "options" / SUBTITLE_UNIT
+        options.parent.mkdir(exist_ok=True)
+        options.write_text(enable_default_subtitles((src / SUBTITLE_UNIT).read_text()))
+        sources = [options if p.name == SUBTITLE_UNIT else p for p in sources]
 
     if experiments["G3_AOT_WAD_BUDGET"]:
         import wad_budget

@@ -296,6 +296,23 @@ def generate_profile(resources, game, base, out, selection, commands):
             'vector_register_cache': {'policy': 'locals-v1', 'functions': vector_functions}}
 
 
+SUBTITLE_UNIT = 'recomp_00007.c'
+
+
+def enable_default_subtitles(source):
+    """CUSA01740 options constructor. Leave USERDATA load and menu writes alone."""
+    # subTitlesOn is byte 1 of the options initialized at this guest entry.
+    # Limit the change to the straight-line stores before the next address load.
+    start = source.index('L_f1d00: ')
+    end = source.index('r[14] = ((B + ', start)
+    init = source[start:end]
+    store = 'rc_st((0x1ull + r[3]), 1, (0x0ull));'
+    if (source.count('L_f1d00: ') != 1 or len(init) > 512 or
+            'r[3] = ((B + 0x44ebccull)' not in init or init.count(store) != 1):
+        raise ValueError('Unexpected CUSA01740 subtitle initializer')
+    return source[:start] + init.replace(store, store.replace('0x0ull', '0x1ull')) + source[end:]
+
+
 def ensure_profile(resources, support, game, selection):
     started = time.monotonic()
     if sys.platform != 'darwin' or platform.machine() != 'arm64':
@@ -335,6 +352,9 @@ def ensure_profile(resources, support, game, selection):
             seal(base, ['boot-linked.bin', 'analysis.json', 'link.json', 'aot/functions.tsv', 'aot/offsets.txt'], {'recipe': recipe})
         status(support, 'generating', .13)
         metadata = generate_profile(resources, game, base, out, selection, commands)
+        if expected['title_id'] == 'CUSA01740':
+            unit = out / 'aot' / SUBTITLE_UNIT
+            unit.write_text(enable_default_subtitles(unit.read_text()))
         files = sorted((out / 'aot').glob('recomp*.c'))
         if not files:
             raise PreparationError('prepare_failed', 'The recompiler did not generate source files.')

@@ -5,6 +5,9 @@
  *   - the whole package is installed (PlayGo reports every chunk local).
  * Every entry here is an explicit contract; unknown functions still stop. */
 #define _GNU_SOURCE
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 #include "runtime.h"
 #include "gpu/gow3gpu.h"
 #include <stdio.h>
@@ -82,7 +85,71 @@ static ABI int32_t user_event(int32_t *event) {
 }
 
 /* ---- SystemService ---- */
-static int language(void) { const char *v=getenv("GOW3_LANGUAGE"); return v ? atoi(v) : 1; }
+#ifdef __APPLE__
+#define WAD_ROOT "/app0/EXEC/WAD/PS4_LE/"
+static int language_text(const char *path,char *text,size_t size) {
+    int fd=(int)runtime_file_open(path,0,0);
+    if (fd<0) return 0;
+    int64_t n=runtime_file_read(fd,text,size);
+    runtime_file_close(fd);
+    if (n<=0 || (uint64_t)n>=size) return 0;
+    text[n]=0;
+    return 1;
+}
+
+/* The regional list can advertise languages omitted from an opening pack.
+ * Use the mounted files for both extracted dumps and compressed images. */
+static int preferred_language(CFArrayRef preferences) {
+    char region[32],path[96],list[1024];
+    if (!language_text(WAD_ROOT "REGION.TXT",region,sizeof region)) return 1;
+    region[strcspn(region," \t\r\n")]=0;
+    if (!*region || region[strspn(region,"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")]) return 1;
+    snprintf(path,sizeof path,WAD_ROOT "LANGS_%s.TXT",region);
+    if (!language_text(path,list,sizeof list)) return 1;
+
+    /* Indexed by the console language IDs in LANGS_*.TXT. Both Chinese
+     * scripts use the game's single ZH translation (ID 10). */
+    static const char *const codes[]={"ja","en","fr","es","de","it","nl","pt","ru","ko","zh",
+        NULL,NULL,NULL,NULL,NULL,"pl","br","uk","tr","la"};
+    unsigned available=0;
+    char *rest=list,*row;
+    while ((row=strsep(&rest,"\r\n"))) {
+        unsigned id;
+        char code[3];
+        if (sscanf(row,"%2u %2s",&id,code)==2 && id<sizeof codes/sizeof *codes &&
+            codes[id] && !strcmp(code,codes[id])) available|=1u<<id;
+    }
+    for (CFIndex i=0;i<CFArrayGetCount(preferences);i++) {
+        char tag[128];
+        if (!CFStringGetCString(CFArrayGetValueAtIndex(preferences,i),tag,sizeof tag,kCFStringEncodingUTF8)) continue;
+        tag[strcspn(tag,"-_")]=0;
+        for (unsigned id=0;id<sizeof codes/sizeof *codes;id++) {
+            if (!(available & (1u<<id))) continue;
+            const char *iso=id==17 ? "pt" : id==18 ? "en" : id==20 ? "es" : codes[id];
+            if (strcmp(tag,iso)) continue;
+            snprintf(path,sizeof path,WAD_ROOT "R_LANG_%c%c.WAD",codes[id][0]-'a'+'A',codes[id][1]-'a'+'A');
+            int fd=(int)runtime_file_open(path,0,0);
+            if (fd<0) continue;
+            runtime_file_close(fd);
+            return (int)id;
+        }
+    }
+    return 1;
+}
+#endif
+static int language(void) {
+    const char *v=getenv("GOW3_LANGUAGE");
+    if (v) return atoi(v);
+#ifdef __APPLE__
+    CFArrayRef preferences=CFLocaleCopyPreferredLanguages();
+    int id=preferred_language(preferences);
+    CFRelease(preferences);
+    printf("Runtime: preferred game language %d\n",id);
+    return id;
+#else
+    return 1;
+#endif
+}
 static ABI int32_t system_param(int32_t id,int32_t *value) {
     if (!value) return SYSTEM_PARAMETER;
     switch (id) {

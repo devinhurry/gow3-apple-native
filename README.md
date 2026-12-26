@@ -38,6 +38,10 @@ checks the title ID and SHA-256 of the executable and both modules.
 Only CUSA01623 offers **Continue anyway** for an unrecognized executable.
 On CUSA01740, press **Left Shift** for the Circle (○) prompt at the brightness
 screen and in the main menu. **Space** maps to Cross (×).
+On first use, the game follows the device's preferred languages where the
+regional game files support them. On CUSA01740, both Chinese script preferences
+select Traditional Chinese text, and subtitles default to on. Saved in-game
+choices take priority. The launcher has its own language setting.
 See the [matching builds and portable storage guide](packaging/macos/launcher/COMMUNITY.md).
 Full campaign compatibility remains unverified.
 

@@ -10,6 +10,28 @@ from air_opening_route_manifest import AMBIENT,HORSE
 
 @unittest.skipUnless(os.getenv("GOW3_TOUCHNX") and sys.platform=="darwin","needs local packer and Apple compression")
 class Roundtrip(unittest.TestCase):
+    def test_chinese_opening(self):
+        import hashlib
+        tn=Path(os.environ["GOW3_TOUCHNX"])
+        sys.path.insert(0,str(tn))
+        from tools import dmromfs
+        with tempfile.TemporaryDirectory() as path:
+            d=Path(path)
+            root="romfs/EXEC/WAD/PS4_LE/"
+            start={root+"REGION.TXT":b"BCAS25003 \r\n",
+                   root+"LANGS_BCAS25003.TXT":b"1 en ENGLISH\r\n10 zh CHINESE\r\n",
+                   root+"R_LANG_EN.WAD":b"e"*200000}
+            expected=start|{root+"R_LANG_ZH.WAD":b"z"*700000}
+            for name,files in (("raw",start),("full",expected|{root+"OTHER.WAD":b"unrelated"})):
+                Path(dmromfs.write(compact.rows(files),str(d/name),lambda k,f:f.write(files[k]))).rename(d/name)
+            compact.pack(d/"raw",d/"base",d/"work",tn)
+            result=extend(d/"base",d/"full",None,None,d/"out",tn,chinese=True)
+            self.assertEqual(result["member_digests"],{k:hashlib.sha256(v).hexdigest() for k,v in expected.items()})
+            with self.assertRaisesRegex(ValueError,"already includes"):
+                extend(d/"out",d/"full",None,None,d/"duplicate",tn,chinese=True)
+            with self.assertRaisesRegex(ValueError,"Missing Chinese"):
+                extend(d/"base",d/"raw",None,None,d/"missing",tn,chinese=True)
+
     def test_originals_preserved(self):
         tn=Path(os.environ["GOW3_TOUCHNX"])
         sys.path.insert(0,str(tn))

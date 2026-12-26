@@ -1,4 +1,4 @@
-"""Restore a route-qualified local opening archive without changing its original members."""
+"""Add Chinese text or route-qualified assets to a local compressed opening pack."""
 import hashlib
 import json
 from pathlib import Path
@@ -10,7 +10,7 @@ import compact as c
 from part import block_index
 from air_opening_route_manifest import derive
 
-def extend(base,source,trace,scene,out,touchnx):
+def extend(base,source,trace,scene,out,touchnx,*,chinese=False):
     sys.path.insert(0,str(touchnx))
     from tools import dmromfs, resource_files
     base,source,out=map(Path,(base,source,out))
@@ -23,8 +23,23 @@ def extend(base,source,trace,scene,out,touchnx):
     keep.pop(c.TABLE)
     identity=lambda p:(p.stat().st_dev,p.stat().st_ino,p.stat().st_size,p.stat().st_mtime_ns,p.stat().st_ctime_ns)
     before=(identity(base),identity(source))
-    sizes={k.removeprefix("romfs/"):s.size for k,s in stock.items()}
-    plan=derive(trace,sizes,[k.removeprefix("romfs/") for k in keep],scene)
+    if chinese:
+        if trace is not None or scene is not None or c.TABLE in stock:
+            raise ValueError("Use a full source and no route inputs for Chinese")
+        wad="EXEC/WAD/PS4_LE/"
+        region=b"".join(keep["romfs/"+wad+"REGION.TXT"].chunks()).strip()
+        languages=b"".join(keep["romfs/"+wad+"LANGS_BCAS25003.TXT"].chunks())
+        if region!=b"BCAS25003" or b"10 zh CHINESE" not in languages.splitlines():
+            raise ValueError("Opening region does not enable Chinese")
+        plan=[wad+"R_LANG_ZH.WAD"]
+        member="romfs/"+plan[0]
+        if member in keep:
+            raise ValueError("Opening already includes Chinese")
+        if member not in stock or not stock[member].size:
+            raise ValueError("Missing Chinese WAD in source")
+    else:
+        sizes={k.removeprefix("romfs/"):s.size for k,s in stock.items()}
+        plan=derive(trace,sizes,[k.removeprefix("romfs/") for k in keep],scene)
     additions={f"romfs/{k}":stock[f"romfs/{k}"] for k in plan}
     if not additions:raise ValueError("no new confirmed assets")
     if any(c.optional(k) for k in additions):raise ValueError("refusing optional bonus members")
@@ -99,8 +114,16 @@ def extend(base,source,trace,scene,out,touchnx):
 if __name__=='__main__':
     import argparse
     a=argparse.ArgumentParser(description=__doc__)
-    for k in ('base','source','trace','scene','out','touchnx'):
+    for k in ('base','source','out','touchnx'):
         a.add_argument('--'+k,type=Path,required=True)
+    a.add_argument('--chinese',action='store_true',help='Add the Chinese language WAD only')
+    a.add_argument('--trace',type=Path)
+    a.add_argument('--scene',type=Path)
     v=a.parse_args()
-    result=extend(v.base,v.source,v.trace.read_text(),json.loads(v.scene.read_text()),v.out,v.touchnx)
+    if v.chinese:
+        if v.trace or v.scene:a.error("--chinese cannot be combined with a route")
+        result=extend(v.base,v.source,None,None,v.out,v.touchnx,chinese=True)
+    else:
+        if not v.trace or not v.scene:a.error("a route needs --trace and --scene")
+        result=extend(v.base,v.source,v.trace.read_text(),json.loads(v.scene.read_text()),v.out,v.touchnx)
     print(json.dumps(result,indent=2))
