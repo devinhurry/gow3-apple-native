@@ -15,7 +15,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / "packaging/ios"
+sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(IOS))
+from bone_msl import bone_kernel, light_kernel
+import shader_tuning
 import supplement  # noqa: E402
 
 
@@ -61,6 +64,9 @@ class MacShaderMath(unittest.TestCase):
         optimized = supplement.final_msl(source)
         self.assertIn(b"[[clang::optnone]] ", source)
         self.assertNotIn(b"[[clang::optnone]] ", optimized)
+        self.compare_libraries(source, optimized, mode)
+
+    def compare_libraries(self, source, optimized, mode):
         self.assertNotEqual(source, optimized)
         with tempfile.TemporaryDirectory(prefix="g3-shader-math-") as folder:
             temp = Path(folder)
@@ -87,6 +93,18 @@ class MacShaderMath(unittest.TestCase):
 
     def test_synthetic_gpu_math(self):
         self.check_pair(SYNTHETIC, "synthetic")
+
+    def test_checked_bone_rows(self):
+        for motion, key in [(True, "d0b03eeba10c6e6b"), (False, "aed40011eb5259f3")]:
+            with self.subTest(motion=motion):
+                source = bone_kernel(motion=motion).encode()
+                optimized = shader_tuning.tune(source, f"clip_g3_{key}_0", ["skinning"])
+                self.compare_libraries(source, optimized, "bones")
+
+    def test_checked_light_vectors(self):
+        source = light_kernel().encode()
+        optimized = shader_tuning.tune(source, "clip_g3_3ea8243d8634f5c0_0", ["lighting"])
+        self.compare_libraries(source, optimized, "lights")
 
     def test_local_compute_shader(self):
         path = os.environ.get("G3_SHADER_MATH_REAL_MSL")

@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Synthetic scalar loads for the offline MSL optimizer and native Metal tests."""
+import re
+
+
+def triple():
+    block = ""
+    for n in range(3):
+        if n:
+            block += f"    uint _1{n} = _0 + {n}u;\n    uint _{n} = (_1{n} < _0) ? 4294967295u : _1{n};\n"
+        block += f"""    float _9{n};
+    if (_{n} < ((ssbo_1BufferSize - 0) / 4))
+    {{
+        _9{n} = ssbo_1.data[_{n}];
+    }}
+    else
+    {{
+        _9{n} = 0.0;
+    }}
+"""
+    return block + "    float4 _15 = float4(float3(_90, _91, _92), 0.0);\n"
+
+
+def bone_kernel(*, motion=True):
+    # Each thread returns one row. Vary the declared byte count independently
+    # of the actual allocation, including tails, misalignment and uint wrap.
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct _7 { float data[64]; };
+struct Attributes { int4 vs_in_attr4 [[attribute(4)]]; };
+kernel void g3_test_math(const device _7& ssbo_1 [[buffer(0)]],
+                         device uint4* output [[buffer(1)]],
+                         uint i [[thread_position_in_grid]]) {
+    uint ssbo_1BufferSize = (i >> 5u) & 255u;
+    uint scenario = i >> 13u;
+    uint buf0_dword_off = scenario >= 24u ? 32u : scenario & 7u;
+    uint bone = scenario >= 24u ? 0xffffffffu : (scenario >= 16u ? 0x10000000u : scenario >> 3u);
+"""
+    for joint in range(8 if motion else 4):
+        source += f"    uint _{500 + joint} = bone + {joint % 2}u;\n"
+    rows = range(32) if motion else [4 * j + lane for lane in (2, 1, 0, 3) for j in range(4)]
+    for row in rows:
+        index = 500 + row // 4
+        expr = f"_{index} * 16u"
+        if row % 4:
+            expr = f"({expr}) + {4 * (row % 4)}u"
+        head = (f"    uint _18 = {expr};\n    uint _19 = _18 + buf0_dword_off;\n"
+                "    uint _0 = (_19 < _18) ? 4294967295u : _19;\n")
+        source += re.sub(r"\b_(\d{1,2})\b", lambda m: f"_{1000 * row + int(m[1])}",
+                         head + triple())
+        source += f"    if ((i & {len(rows) - 1}u) == {row}u) output[i] = as_type<uint4>(_{1000 * row + 15});\n"
+    return source + "}\n"
+
+
+def light_kernel():
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct _7 { uint data[64]; };
+kernel void g3_test_math(const device _7& ssbo_1 [[buffer(0)]],
+                         device uint4* output [[buffer(1)]],
+                         uint i [[thread_position_in_grid]]) {
+    uint ssbo_1BufferSize = (i >> 3u) & 255u;
+    uint scenario = i >> 11u;
+    uint buf0_dword_off = scenario >= 120u ? 0xfffffffeu : scenario >> 3u;
+    uint _400 = (scenario & 7u) * 4u;
+"""
+    for row in range(8):
+        first = "_400" if row % 3 == 0 else f"(_400 + {16 * (row % 3)}u)"
+        source += f"    if ((i & 7u) == {row}u) {{\n"
+        for k in range(4):
+            expr = f"{first} >> 2u" if not k else f"_10 + {k}u"
+            source += f"""            uint _1{k} = {expr};
+            uint _2{k} = _1{k} + buf0_dword_off;
+            uint _3{k} = (_2{k} < _1{k}) ? 4294967295u : _2{k};
+            uint _4{k};
+            if (_3{k} < ((ssbo_1BufferSize - 0) / 4))
+            {{
+                _4{k} = ssbo_1.data[_3{k}];
+            }}
+            else
+            {{
+                _4{k} = 0u;
+            }}
+"""
+        source += "        output[i] = uint4(_40, _41, _42, _43);\n    }\n"
+    return source + "}\n"

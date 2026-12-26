@@ -7,13 +7,32 @@ import re
 MATRICES = {"d0b03eeba10c6e6b", "d5294e7831e9cdf7"}
 PARTICLES = {"6641f8bcef756550", "c0fc9fb7dde36e11", "6bb8b90042c89056"}
 FILTER = "107d87f9d56574cf"
-PASSES = {"skinning": {"d0b03eeba10c6e6b"}, "matrix": MATRICES, "cse": MATRICES,
-          "filter": {FILTER}, "alpha": PARTICLES}
+# Limit the grouped reads to programs profiled in the opening battle.
+# Variant numbers depend on the binding cache and are not stable.
+MOTION_BONES = {"d0b03eeba10c6e6b"}
+DEPTH_BONES = {
+    "71f89d932abf2a24", "aed40011eb5259f3", "c689a7682abf2a24", "e05348402abf2a24",
+}
+LIT_BONES = {
+    "04b45ffacfd0eb29", "14a95685d56cfc0c", "15b80f379ff9ec20", "1d6c4ac0e2d6eeda",
+    "2155ed7a10b611ad", "21c0cc0ae12dbbde", "22c4583e1669e875", "29f62844a3a4414c",
+    "346ea6b19ff9ec20", "3856738610b611ad", "3e8ae3f5a3a4414c", "3ea8243d8634f5c0",
+    "40e116e7ed6d92cd", "53949bccdadafb01", "74ea02f0e2d6eeda", "7535b27210b611ad",
+    "763c21dbd56cfc0c", "7b516c9ec5636fac", "7ee066d9c5636fac", "82c7aaf810b611ad",
+    "8e1861c036b7546b", "913f4fdfe2d6eeda", "9220797410b611ad", "96deebe38da3d3cb",
+    "97f3ebac071df2bd", "a08747899ff9ec20", "a3016e35e2d6eeda", "a43ce4308634f5c0",
+    "a6446ca2d56cfc0c", "ae6d8bae8634f5c0", "b189b53bd56cfc0c", "b244a394dadafb01",
+    "bc844fa1d56cfc0c", "c0b338c83356f8ae", "ccd66b14a73bc7d7", "d06158ff9ff9ec20",
+    "d4b4653946a92be8", "d5812ae810b611ad", "d8d54865a3a4414c", "ee67e28b10b611ad",
+    "f27debe4d56cfc0c", "f6a7b68d36b7546b", "fa174c1b36b7546b",
+}
+PASSES = {"skinning": MOTION_BONES | DEPTH_BONES | LIT_BONES, "lighting": LIT_BONES,
+          "matrix": MATRICES, "cse": MATRICES, "filter": {FILTER}, "alpha": PARTICLES}
 
 
 def enabled():
     # A supplied list replaces the default. An empty list disables all passes.
-    value = os.environ.get("G3_OFFLINE_TUNE", "alpha,skinning")
+    value = os.environ.get("G3_OFFLINE_TUNE", "alpha,lighting,skinning")
     result = set(value.split(",")) if value else set()
     if result - PASSES.keys() or (value and len(result) != len(value.split(','))):
         raise ValueError("Unknown or repeated G3_OFFLINE_TUNE pass")
@@ -80,32 +99,40 @@ MATRIX_ROW = re.compile(
     + TRIPLE.pattern)
 
 
-def skinning(source):
-    # Different cache orders give the same vertex fetch different suffixes.
-    # Only the dynamic four-weight variant was measured.
-    if not re.search(r'\bint4 vs_in_attr4 \[\[attribute\(4\)\]\];', source):
+def require_scalar_buffer(source, buf, scalar):
+    decl = re.search(rf'\bconst device (_\d+)& {buf} \[\[buffer\(\d+\)\]\]', source)
+    if not decl or not re.search(
+            rf'\bstruct {decl[1]}\s*\{{\s*{scalar} data\[\d+\];\s*\}};', source):
+        raise ValueError(f"Expected a read-only {scalar} array for {buf}")
+
+
+def skinning(source, *, motion):
+    # Only the four-weight motion variant with integer joint indices won.
+    if motion and not re.search(r'\bint4 vs_in_attr4 \[\[attribute\(4\)\]\];', source):
         return source
     rows = list(MATRIX_ROW.finditer(source))
-    if len(rows) != 32:
+    if len(rows) != (32 if motion else 16):
         raise ValueError(f"Unexpected bone matrix row count: {len(rows)}")
     # Rows may be interspersed with arithmetic and other resource reads.
     # Only hoist loads from read-only bindings with immutable inputs.
     for buf in {m['buf'] for m in rows}:
-        if not re.search(rf'\bconst device _\d+& {buf} \[\[buffer\(\d+\)\]\]', source):
-            raise ValueError("Expected a read-only bone buffer")
+        require_scalar_buffer(source, buf, 'float')
     indices = {m['first'] for m in rows if m['first']} | {m['offset'] for m in rows}
     for var in indices:
         if len(re.findall(rf'\b{var}\s*=(?!=)', source)) != 1:
             raise ValueError("Non-SSA bone matrix index")
+    # Lit and depth programs interleave rows of different bones. Use the
+    # row-zero address but insert all loads at the earliest use of each bone.
     edits = []
-    for start in range(0, len(rows), 4):
-        group = rows[start:start + 4]
+    groups = defaultdict(list)
+    for m in rows:
+        groups[m['buf'], m['offset'], m['first'] or m['later']].append(m)
+    for ordered in groups.values():
+        group = sorted(ordered, key=lambda m: int(m['step'] or 0))
         first = group[0]
         buf, base = first['buf'], first['base']
         if (any(m['base'] != m['i0'] for m in group) or
-                [int(m['step'] or 0) for m in group] != [0, 4, 8, 12] or
-                any(m['later'] != first['first'] or m['offset'] != first['offset'] or
-                    m['buf'] != buf for m in group[1:])):
+                [int(m['step'] or 0) for m in group] != [0, 4, 8, 12]):
             raise ValueError("Inconsistent bone matrix rows")
         count = 'g3_count' + base
         # Even a wrapped index * 16 is a multiple of 16. Adding up to
@@ -125,11 +152,74 @@ def skinning(source):
                 i = 4 * j + k
                 body += (f"        if ({count} - {base} > {i}u) "
                          f"{m['dst']}.{lane} = {buf}.data[{base} + {i}u];\n")
-        for j, m in enumerate(group):
+        for j, m in enumerate(ordered):
             edits.append((m.start(), m.end(), body + '    }' if j == 0 else ''))
-    for a, b, text in reversed(edits):
+    for a, b, text in sorted(edits, reverse=True):
         source = source[:a] + text + source[b:]
     return source
+
+
+# Four scalar light components in the inner vertex loops. The first
+# index is a byte address shifted right by two. Adding 1..3 to this
+# index cannot overflow, even when the original byte address wrapped.
+LIGHT_INDENT = ' ' * 12
+
+
+def light_lane(i):
+    first = (r'(?P<head>uint (?P<r0>_\d+) = (?:_\d+|\(_\d+ \+ (?:16|32)u\)) >> 2u;' if i == 0 else
+             rf'uint (?P<r{i}>_\d+) = (?P=r0) \+ {i}u;')
+    off = r'(?P<offset>buf\d+_dword_off)' if not i else r'(?P=offset)'
+    buf = r'(?P<buf>ssbo_\d+)' if not i else r'(?P=buf)'
+    addr = (first + rf'''
+uint (?P<s{i}>_\d+) = (?P=r{i}) \+ {off};
+uint (?P<i{i}>_\d+) = \((?P=s{i}) < (?P=r{i})\) \? 4294967295u : (?P=s{i});''')
+    return (addr + (')' if not i else '') + rf'''
+uint (?P<d{i}>_\d+);
+if \((?P=i{i}) < \(\({buf}BufferSize - 0\) / 4\)\)
+\{{
+    (?P=d{i}) = (?P=buf)\.data\[(?P=i{i})\];
+\}}
+else
+\{{
+    (?P=d{i}) = 0u;
+\}}''').replace('\n', '\n' + LIGHT_INDENT)
+
+
+LIGHT_WORDS = re.compile('^' + LIGHT_INDENT + ('\n' + LIGHT_INDENT).join(
+    light_lane(i) for i in range(4)), re.M)
+
+
+def lighting(source):
+    checked = set()
+
+    def replace(m):
+        buf, i = m['buf'], m['i0']
+        if buf not in checked:
+            require_scalar_buffer(source, buf, 'uint')
+            checked.add(buf)
+        count, v = 'g3_len' + i, 'g3_vec' + i
+        body = f'''{m['head']}
+uint {count} = {buf}BufferSize / 4u;
+uint4 {v} = uint4(0u);
+if ({i} < {count})
+{{
+    if ({count} - {i} >= 4u)
+        {v} = uint4(*reinterpret_cast<const device packed_uint4*>(&{buf}.data[{i}]));
+    else
+    {{
+        {v}.x = {buf}.data[{i}];
+        if ({count} - {i} > 1u) {v}.y = {buf}.data[{i} + 1u];
+        if ({count} - {i} > 2u) {v}.z = {buf}.data[{i} + 2u];
+    }}
+}}'''
+        for j, lane in enumerate('xyzw'):
+            body += f"\nuint {m['d' + str(j)]} = {v}.{lane};"
+        return LIGHT_INDENT + body.replace('\n', '\n' + LIGHT_INDENT)
+
+    output, count = LIGHT_WORDS.subn(replace, source)
+    if count != 8:
+        raise ValueError(f"Unexpected guarded light vector count: {count}")
+    return output
 
 
 def cse(source):
@@ -248,8 +338,11 @@ def tune(code, name, options):
     m = re.fullmatch(r'(?:clip_)?g3_([0-9a-f]{16})_[0-9]+', name)
     if not m:
         return code
-    if 'skinning' in options and name.startswith('clip_') and m[1] in PASSES['skinning']:
-        code = skinning(code.decode()).encode()
+    if name.startswith('clip_'):
+        if 'skinning' in options and m[1] in PASSES['skinning']:
+            code = skinning(code.decode(), motion=m[1] in MOTION_BONES).encode()
+        if 'lighting' in options and m[1] in PASSES['lighting']:
+            code = lighting(code.decode()).encode()
     for option, operation in [('matrix', matrix), ('cse', cse), ('filter', schedule), ('alpha', early_alpha)]:
         if option in options and m[1] in PASSES[option]:
             code = operation(code.decode()).encode()

@@ -3,7 +3,6 @@
 import hashlib
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -12,9 +11,11 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'packaging/ios'))
 sys.path.insert(0, str(ROOT / 'tools'))
 from aot import aot_options
+from bone_msl import bone_kernel, light_kernel, triple
 import particle_mode
 import shader_tuning as tune
 import wad_budget
@@ -24,7 +25,7 @@ from metal4_battle_ab import PAD, read_desktop, read_run
 class Tuning(unittest.TestCase):
     def test_particle_defaults(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(tune.enabled(), ["alpha", "skinning"])
+            self.assertEqual(tune.enabled(), ["alpha", "lighting", "skinning"])
         self.assertEqual(aot_options(True, {}), {"G3_AOT_HALF_PARTICLES": True,
                                                 "G3_AOT_WAD_BUDGET": False})
         self.assertFalse(aot_options(False, {})["G3_AOT_HALF_PARTICLES"])
@@ -76,26 +77,8 @@ int main(void) { f_198ba0(0); return stores; }
             with self.assertRaises(ValueError):
                 fn("unexpected\n")
 
-    @staticmethod
-    def triple():
-        block = ""
-        for n in range(3):
-            if n:
-                block += f"    uint _1{n} = _0 + {n}u;\n    uint _{n} = (_1{n} < _0) ? 4294967295u : _1{n};\n"
-            block += f"""    float _9{n};
-    if (_{n} < ((ssbo_1BufferSize - 0) / 4))
-    {{
-        _9{n} = ssbo_1.data[_{n}];
-    }}
-    else
-    {{
-        _9{n} = 0.0;
-    }}
-"""
-        return block + "    float4 _15 = float4(float3(_90, _91, _92), 0.0);\n"
-
     def test_matrix(self):
-        block = self.triple()
+        block = triple()
         out = tune.matrix(block * 32)
         self.assertEqual(out.count("packed_float3"), 32)
         self.assertIn("g3_len_15 - _0 >= 3u", out)
@@ -105,15 +88,7 @@ int main(void) { f_198ba0(0); return stores; }
             tune.matrix((block * 32).replace("ssbo_1.data", "ssbo_2.data", 1))
 
     def test_skinning(self):
-        source = ("    int4 vs_in_attr4 [[attribute(4)]];\n"
-                  "    const device _7& ssbo_1 [[buffer(1)]]\n"
-                  "    uint buf0_dword_off = offset;\n    uint _500 = bone;\n")
-        for row in range(32):
-            expr = "_500 * 16u" if row % 4 == 0 else f"(_500 * 16u) + {4 * (row % 4)}u"
-            head = (f"    uint _18 = {expr};\n    uint _19 = _18 + buf0_dword_off;\n"
-                    "    uint _0 = (_19 < _18) ? 4294967295u : _19;\n")
-            source += re.sub(r"\b_(\d{1,2})\b", lambda m: f"_{1000 * row + int(m[1])}",
-                             head + self.triple())
+        source = bone_kernel()
         name = "clip_g3_d0b03eeba10c6e6b_23"
         options = ["alpha", "skinning"]
         out = tune.tune(source.encode(), name, options).decode()
@@ -126,12 +101,35 @@ int main(void) { f_198ba0(0); return stores; }
         for variant in (name.removeprefix("clip_"), "clip_g3_d5294e7831e9cdf7_0"):
             self.assertEqual(tune.tune(source.encode(), variant, options), source.encode())
         other = source.replace("int4 vs_in_attr4", "uint4 vs_in_attr4")
-        self.assertEqual(tune.skinning(other), other)
+        self.assertEqual(tune.skinning(other, motion=True), other)
         for old, new in [("+ 4u", "+ 8u"), ("(_500 *", "(_501 *"),
                          ("const device", "device"), ("_19 < _18", "_19 < _0"),
                          ("uint _18", "_500 = index;\n    uint _18")]:
             with self.subTest(change=new), self.assertRaises(ValueError):
-                tune.skinning(source.replace(old, new, 1))
+                tune.skinning(source.replace(old, new, 1), motion=True)
+
+    def test_interleaved_bones(self):
+        source = bone_kernel(motion=False)
+        out = tune.tune(source.encode(), "clip_g3_aed40011eb5259f3_0", ["skinning"]).decode()
+        self.assertEqual(out.count(">= 15u"), 4)
+        self.assertIn("_2015.z = ssbo_1.data[_0 + 10u];", out)
+        self.assertLess(out.index("float4 _15 ="), out.index("output[i]"))
+        with self.assertRaises(ValueError):
+            tune.skinning(source.replace("(_500 *", "(_501 *", 1), motion=False)
+
+    def test_light_vectors(self):
+        code = light_kernel().encode()
+        name = "clip_g3_3ea8243d8634f5c0_0"
+        out = tune.tune(code, name, ["lighting"])
+        self.assertEqual(out.count(b"packed_uint4"), 8)
+        self.assertEqual(out.count(b">= 4u"), 8)
+        self.assertIn(b"> 2u) g3_vec_30.z = ssbo_1.data[_30 + 2u];", out)
+        self.assertEqual(tune.tune(code, name.removeprefix("clip_"), ["lighting"]), code)
+        for old, new in [(b"uint data", b"float data"), (b"const device", b"device"),
+                         (b"+ 3u", b"+ 4u"), (b"_22 < _12", b"_22 < _11"),
+                         (b"ssbo_1.data", b"ssbo_2.data"), (b">> 2u", b">> 0u")]:
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                tune.tune(code.replace(old, new, 1), name, ["lighting"])
 
     def test_immutable_index(self):
         src = "    uint _1 = x;\n    uint _2 = _1 * 16u;\n    uint _3 = _1 * 16u;\n"

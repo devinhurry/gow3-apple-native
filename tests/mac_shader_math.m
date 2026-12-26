@@ -58,7 +58,7 @@ static uint32_t random32(uint32_t *state) {
 static BOOL nan32(uint32_t bits) { return (bits&0x7f800000u)==0x7f800000u && (bits&0x007fffffu); }
 static BOOL nan16(uint16_t bits) { return (bits&0x7c00u)==0x7c00u && (bits&0x03ffu); }
 
-static BOOL synthetic(id<MTLDevice> device,id<MTLComputePipelineState> __strong pipeline[2]) {
+static BOOL synthetic(id<MTLDevice> device,id<MTLComputePipelineState> __strong pipeline[2],const char *mode) {
     enum { Samples=262144, InputWords=4, OutputWords=5 };
     NSError *error=nil;
     id<MTLBuffer> input=[device newBufferWithLength:(NSUInteger)Samples*InputWords*4 options:MTLResourceStorageModeShared];
@@ -109,6 +109,35 @@ static BOOL synthetic(id<MTLDevice> device,id<MTLComputePipelineState> __strong 
     }
     CHECK(dispatchPair(device,pipeline,table,residency,MTLSizeMake(Samples/64,1,1),MTLSizeMake(64,1,1)));
     const uint32_t *reference=output[0].contents,*optimized=output[1].contents;
+    if (!strcmp(mode,"lights")) {
+        for (uint32_t i=0;i<Samples;i++) {
+            uint32_t row=i%8,scenario=i/2048,words=(i/8%256)/4;
+            uint64_t offset=scenario>=120 ? 0xfffffffeu : scenario/8;
+            uint64_t address=offset+scenario%8+(row%3)*4;
+            for (unsigned lane=0;lane<4;lane++) {
+                uint32_t expected=address+lane<words ? in[address+lane] : 0;
+                CHECK(reference[4*i+lane]==expected && optimized[4*i+lane]==expected);
+            }
+        }
+        printf("PASS: lights %u vectors, 256 byte lengths, 128 index and offset combinations\n",Samples);
+        return YES;
+    }
+    if (!strcmp(mode,"bones")) {
+        // The shader returns one uint4 per thread. Calculate expected addresses
+        // independently, keeping the guest's wrapping multiply but widening adds.
+        for (uint32_t i=0;i<Samples;i++) {
+            uint32_t row=i%32,scenario=i/8192,words=(i/32%256)/4;
+            uint32_t bone=scenario>=24 ? UINT32_MAX : (scenario>=16 ? 0x10000000u : scenario/8);
+            uint32_t first=(bone+row/4%2)*16u;
+            uint64_t address=(uint64_t)first+row%4*4+(scenario>=24 ? 32 : scenario%8);
+            for (unsigned lane=0;lane<4;lane++) {
+                uint32_t expected=lane<3 && address+lane<words ? in[address+lane] : 0;
+                CHECK(reference[4*i+lane]==expected && optimized[4*i+lane]==expected);
+            }
+        }
+        printf("PASS: bones %u rows, 256 byte lengths, 32 index and offset combinations\n",Samples);
+        return YES;
+    }
     uint32_t payloads=0;
     for (size_t i=0;i<(size_t)Samples*OutputWords;i++) {
         if (reference[i]==optimized[i]) continue;
@@ -206,11 +235,12 @@ int main(int argc,const char **argv) {
                 fprintf(stderr,"Metal 4 GPU unavailable\n"); return 77;
             }
             BOOL isVolume=strcmp(argv[1],"volume")==0;
-            if (!isVolume && strcmp(argv[1],"synthetic")!=0) return 2;
+            if (!isVolume && strcmp(argv[1],"bones") && strcmp(argv[1],"lights") &&
+                strcmp(argv[1],"synthetic")) return 2;
             NSString *name=isVolume ? @"g3_40e31a6e2c3526e4_0" : @"g3_test_math";
             id<MTLComputePipelineState> pipelines[2]={makePipeline(device,@(argv[2]),name),makePipeline(device,@(argv[3]),name)};
             if (!pipelines[0] || !pipelines[1]) return 1;
-            return (isVolume ? volume(device,pipelines) : synthetic(device,pipelines)) ? 0 : 1;
+            return (isVolume ? volume(device,pipelines) : synthetic(device,pipelines,argv[1])) ? 0 : 1;
         }
         fprintf(stderr,"macOS 26 or newer required\n"); return 77;
     }
