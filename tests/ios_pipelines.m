@@ -739,7 +739,19 @@ static int overflowRound(BOOL warm,NSURL *root,id<MTLDevice> device,id<MTLLibrar
     CHECK(!stat(file.fileSystemRepresentation,&after) && before.st_ino==after.st_ino);
     CHECK([history isEqual:[NSData dataWithContentsOfURL:file]]);
     G3ArchiveCounts startup=p.archiveCounts;
-    CHECK(warm ? startup.renderHits==128 && !startup.compiled : startup.compiled==525);
+    const unsigned expected=TARGET_OS_OSX ? 160 : 128;
+    CHECK(warm ? startup.renderHits==expected && !startup.compiled : startup.compiled==525);
+#if TARGET_OS_OSX
+    if (warm) {
+        // The 32 newest local records, not the tail of the bundled seed.
+        for (unsigned i=493;i<525;i++)
+            CHECK([p pipelineForKey:@"recent" descriptor:overflowDescriptor(library,i) error:nil]);
+        CHECK(p.archiveCounts.renderHits==expected);
+        CHECK([p pipelineForKey:@"older" descriptor:overflowDescriptor(library,492) error:nil]);
+        CHECK([p pipelineForKey:@"seed" descriptor:overflowDescriptor(library,284) error:nil]);
+        CHECK(p.archiveCounts.renderHits==expected+2);
+    }
+#endif
     for (unsigned i=0;i<525;i++) @autoreleasepool {
         CHECK([p pipelineForKey:@"different-label" descriptor:overflowDescriptor(library,i) error:nil]);
     }

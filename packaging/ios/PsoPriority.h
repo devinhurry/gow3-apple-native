@@ -54,7 +54,7 @@ static inline NSArray *g3CombatDescriptor(NSArray *vs,NSArray *ps,NSArray *misc,
 // The Metal test checks every resulting descriptor against the reviewed
 // captures in pso_manifest.tsv, including the actual fragment variants.
 static inline void g3CombatEffects(NSMutableArray *rows, NSArray *state) {
-    enum { blueMin, opaque, alpha, additive, dualAlpha };
+    enum { blueMin, opaque, alpha, additive, dualAlpha, rgbMin };
     const MTLVertexFormat pos=MTLVertexFormatFloat3, uv=MTLVertexFormatFloat2,
         packed=MTLVertexFormatShort4Normalized, half4=MTLVertexFormatHalf4, vec=MTLVertexFormatFloat4;
     const struct {
@@ -71,6 +71,10 @@ static inline void g3CombatEffects(NSMutableArray *rows, NSArray *state) {
         {"69c26a5453d588d1_0","69c26a546dd871a8_1",dualAlpha,{pos,packed,uv,vec},{20,20,8,20}},
         {"bcc5c2b90234458f_0","bcc5c2b971b4e3f7_0",additive,{pos,packed,uv,half4,vec,vec},{20,20,16,16,20,20}},
         {"6cba1f93387c2dc6_0","6cba1f9312c8f982_1",additive,{pos,packed,uv,vec,vec},{20,20,8,20,20}},
+#if TARGET_OS_OSX
+        {"30e354c9bbe4f109_0","30e354c9fa8dbe71_1",rgbMin,
+         {pos,MTLVertexFormatHalf2,half4,MTLVertexFormatUChar4Normalized},{16,16,12,12}},
+#endif
         {"2b3ca54fa6600ae9_0","2b3ca54f5371257c_0",alpha,{pos,packed,uv,vec,vec},{20,20,8,20,20}},
         {"45ba1f549ca1c413_0","45ba1f5416e28ec2_0",alpha,{uv,pos,uv,uv,vec,vec,pos,vec,vec},{48,48,48,48,48,48,48,48,48}},
     };
@@ -93,6 +97,12 @@ static inline void g3CombatEffects(NSMutableArray *rows, NSArray *state) {
                 break;
             case additive: first[3]=@(MTLBlendFactorOne); break;
             case dualAlpha: colors[1]=colors[0]; break;
+            case rgbMin:
+                first[5]=@(MTLBlendFactorOne);
+                first[6]=@(MTLBlendFactorZero);
+                first[7]=@(MTLBlendOperationMin);
+                first[8]=@(MTLColorWriteMaskRed|MTLColorWriteMaskGreen|MTLColorWriteMaskBlue);
+                break;
             case alpha: break;
         }
         colors[0]=[first copy];
@@ -176,8 +186,8 @@ static inline NSArray<NSArray *> *g3CombatSharedStateRecipes(NSArray *row) {
 
 // An archive index saves compilation but not creation of the Metal object.
 // Realize these descriptors even when the archive already has their keys.
-static inline BOOL g3WarmArchivedTask(NSArray *task, NSUInteger admitted, NSSet<NSString *> *combatKeys) {
-    if (admitted<128 || [combatKeys containsObject:task[1]]) return YES;
+static inline BOOL g3WarmArchivedTask(NSArray *task, NSUInteger admitted, NSSet<NSString *> *warmKeys) {
+    if (admitted<128 || [warmKeys containsObject:task[1]]) return YES;
     NSArray *row=task[0], *d=row[1];
     if (row.count==3) return [d[1][0] intValue]==3;
     return [d[0][0] intValue]>=2 || [d[1][0] intValue]>=2;

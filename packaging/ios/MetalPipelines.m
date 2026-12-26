@@ -1210,7 +1210,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
 
 - (void)loadAndPrewarm {
     NSMutableArray<NSArray *> *tasks=[NSMutableArray array];
-    NSMutableSet<NSString *> *combatKeys=[NSMutableSet set];
+    NSMutableSet<NSString *> *warmKeys=[NSMutableSet set];
     if (_prewarmManifest && _manifestURL) {
         int folder=[self openManifestFolder:NO];
         NSArray *user=[self readRowsAt:folder];
@@ -1218,8 +1218,11 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
         NSArray *seed=_seedData && _seedShaderID ?
             [self rowsFromData:_seedData header:[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",_seedShaderID]] : @[];
         NSMutableSet<NSString *> *queued=[NSMutableSet set];
-        NSMutableArray<NSArray *> *predictions=[NSMutableArray arrayWithCapacity:21];
+        NSMutableArray<NSArray *> *predictions=[NSMutableArray arrayWithCapacity:22];
         NSArray<NSArray *> *sharedState=nil;
+#if TARGET_OS_OSX
+        NSUInteger historyEnd=0;
+#endif
         for (NSArray *rows in @[user,seed]) for (NSArray *row in rows) @autoreleasepool {
             [_lock lock]; BOOL canceled=_cancelWarm; [_lock unlock];
             if (canceled) break;
@@ -1235,6 +1238,9 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             if ([queued containsObject:key]) continue;
             [queued addObject:key];
             if (!alreadyDemanded) [tasks addObject:@[row,key]];
+#if TARGET_OS_OSX
+            if (!bundled) historyEnd=tasks.count;
+#endif
             if (!bundled && !compute && predictions.count<4) {
                 NSArray *variant=g3CombatBlendRecipe(row);
                 if (variant) [predictions addObject:variant];
@@ -1242,6 +1248,12 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             if (!bundled && !compute && !sharedState)
                 sharedState=g3CombatSharedStateRecipes(row);
         }
+#if TARGET_OS_OSX
+        // writeManifest appends recent demand last. Keep those exact PSOs
+        // alongside the startup prefix, before ranking can mix in seed rows.
+        for (NSUInteger i=historyEnd-MIN(historyEnd,32u);i<historyEnd;i++)
+            [warmKeys addObject:tasks[i][1]];
+#endif
         const char *priority=getenv("G3_PSO_PRIORITY");
         if (priority && !strcmp(priority,"1") && user.count) {
             NSUInteger moved=g3RankWarmTasks(tasks,[NSSet setWithArray:user]);
@@ -1260,7 +1272,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
                 ![self validBundledRecipe:variant[1] compute:NO]) continue;
             // A previous fight can put the same descriptor in user history.
             // Keep its position but still realize its archived PSO at startup.
-            [combatKeys addObject:key];
+            [warmKeys addObject:key];
             if ([queued containsObject:key]) continue;
             [queued addObject:key];
             [tasks addObject:@[variant,key]];
@@ -1271,12 +1283,12 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
     if (_prewarmManifest && _manifestURL) [self prepareOfflineArchiveRows:[self archiveExpansion]];
     [_archive waitUntilLoaded];
     // An archive hit still has to create a Metal pipeline. Keep the small
-    // combat set resident along with the hot prefix and runtime libraries.
+    // recent and predicted sets resident with the prefix and runtime libraries.
     NSMutableDictionary *recipes=[NSMutableDictionary dictionary];
     NSMutableArray *admitted=[NSMutableArray array];
     for (NSArray *task in tasks) {
         recipes[task[1]]=task[0];
-        if (g3WarmArchivedTask(task,admitted.count,combatKeys) ||
+        if (g3WarmArchivedTask(task,admitted.count,warmKeys) ||
             ![_archive containsKey:task[1]]) [admitted addObject:task];
     }
     NSUInteger indexed=tasks.count-admitted.count;

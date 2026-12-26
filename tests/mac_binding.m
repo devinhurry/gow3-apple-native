@@ -145,7 +145,8 @@ static int checkSharedCombatState(void) {
     NSString *key=@"indexed/clip_g3_c4e5d7b8f47d0810_0/g3_c4e5d7b83a0ef05d_0";
     NSArray *state=@[vs,ps,misc,colors,attrs,layouts];
     NSArray *variants=g3CombatSharedStateRecipes(@[key,state]);
-    CHECK(variants.count==13 && state[0]==vs && state[1]==ps);
+    const NSUInteger count=TARGET_OS_OSX ? 14 : 13;
+    CHECK(variants.count==count && state[0]==vs && state[1]==ps);
     NSString *tsv=[NSString stringWithContentsOfFile:@"packaging/ios/pso_manifest.tsv"
                                             encoding:NSUTF8StringEncoding error:NULL];
     NSMutableSet *captures=[NSMutableSet set];
@@ -165,7 +166,10 @@ static int checkSharedCombatState(void) {
         CHECK(!g3CombatSharedStateRecipes(row));
         [keys addObject:row[0]];
     }
-    CHECK(keys.count==13 && [keys containsObject:@"indexed/clip_g3_1dc8afeb6eadd7fc_0/g3_1dc8afebc52c1356_0"]);
+    CHECK(keys.count==count && [keys containsObject:@"indexed/clip_g3_1dc8afeb6eadd7fc_0/g3_1dc8afebc52c1356_0"]);
+#if TARGET_OS_OSX
+    CHECK([keys containsObject:@"indexed/clip_g3_30e354c9bbe4f109_0/g3_30e354c9fa8dbe71_1"]);
+#endif
     CHECK([keys containsObject:@"indexed/clip_g3_c917cddb4a6cdfe7_0/g3_c917cddb861c665f_0"]);
     CHECK([keys containsObject:@"indexed/clip_g3_429f26364ee8cbbf_0/g3_429f2636f0f92e7f_1"]);
     NSArray *wrong=@[@0,@"g3_c4e5d7b83a0ef05d_0"];
