@@ -195,7 +195,7 @@ static _Thread_local BOOL g3BundledPrewarm;
     NSString *_identity;
     NSString *_liveScope;
     NSURL *_liveFolder;
-    NSDictionary<NSString *,NSData *> *_liveInputs;
+    NSDictionary<NSString *,NSData *> *_liveInputs, *_liveWarmSources;
     NSMutableDictionary<NSString *,id<MTLLibrary>> *_liveBanks;
     NSMutableDictionary<NSString *,dispatch_group_t> *_liveBuilds;
     NSMapTable<id<MTLLibrary>,NSString *> *_liveNames;
@@ -423,11 +423,26 @@ static _Thread_local BOOL g3BundledPrewarm;
 }
 
 - (BOOL)acceptsLiveVariants { return _liveScope!=nil; }
-- (NSString *)liveName:(NSData *)record {
+- (NSString *)liveRecordName:(NSData *)record {
     return [@"g3_live_" stringByAppendingString:g3Digest(@[g3Text(_liveScope),record])];
+}
+
+// The symbol is itself part of the Metal compiler input. On Mac, identical
+// MSL must stay byte-identical across app relinks and fresh GCN serializations.
+// Only the library is shared. Each binding record still needs its own scoped
+// file, program check, specialization compatibility check and resource bind.
+- (NSString *)liveEntry:(NSData *)record shape:(G3LiveRecordView)shape {
+#if TARGET_OS_OSX
+    NSData *source=[NSData dataWithBytes:shape.source length:shape.sourceBytes];
+    NSString *stage=shape.vertex ? @"G3-Mac-vs-v1" : @"G3-Mac-ps-v1";
+    return [@"g3_live_" stringByAppendingString:g3Digest(@[g3Text(stage),source])];
+#else
+    return [self liveRecordName:record];
+#endif
 }
 - (NSDictionary<NSString *,NSData *> *)readLiveVariants {
     NSMutableDictionary *result=[NSMutableDictionary dictionary];
+    NSMutableDictionary *sources=[NSMutableDictionary dictionary];
     int fd=g3VariantFolder(_liveFolder,NO);
     size_t total=0;
     for (NSString *file in g3VariantNames(fd)) {
@@ -436,11 +451,13 @@ static _Thread_local BOOL g3BundledPrewarm;
         G3LiveRecordView shape;
         if (record.length>G3LiveRecordMemoryLimit-total ||
             !g3ParseLiveRecord(record.bytes,record.length,&shape)) continue;
-        NSString *name=[self liveName:record];
+        NSString *name=[self liveRecordName:record];
         if (![[name substringFromIndex:8] isEqual:[file substringWithRange:NSMakeRange(65,64)]]) continue;
+        sources[[self liveEntry:record shape:shape]]=record;
         result[name]=record; total+=record.length;
     }
     if (fd>=0) close(fd);
+    _liveWarmSources=[sources copy];
     return result;
 }
 - (NSArray<NSData *> *)acceptedLiveVariantRecords { return _liveInputs.allValues ?: @[]; }
@@ -448,7 +465,7 @@ static _Thread_local BOOL g3BundledPrewarm;
 - (id<MTLLibrary>)liveVariantLibraryForRecord:(NSData *)record entryName:(NSString **)entryName {
     G3LiveRecordView shape;
     if (!_liveScope || record.length>G3LiveDiskFile || !g3ParseLiveRecord(record.bytes,record.length,&shape)) return nil;
-    NSString *name=[self liveName:record];
+    NSString *name=[self liveEntry:record shape:shape];
     dispatch_group_t future=nil;
     BOOL build=NO;
     id<MTLLibrary> lib=nil;
@@ -509,10 +526,13 @@ static _Thread_local BOOL g3BundledPrewarm;
     return lib;
 }
 - (void)rememberAcceptedLiveVariant:(NSData *)record {
-    if (!_liveScope || !record.length) return;
-    NSString *name=[self liveName:record];
+    G3LiveRecordView shape;
+    if (!_liveScope || !g3ParseLiveRecord(record.bytes,record.length,&shape)) return;
+    NSString *name=[self liveRecordName:record];
+    NSString *entry=[self liveEntry:record shape:shape];
     @synchronized(_liveBanks) {
-        if (!_liveBanks[name] || _liveInputs[name] || [_acceptedLiveWrites containsObject:name]) return;
+        if (!_liveBanks[entry] || _liveInputs[name] || [_acceptedLiveWrites containsObject:name] ||
+            _acceptedLiveWrites.count>=G3LiveDiskRecords) return;
         [_acceptedLiveWrites addObject:name];
     }
     NSString *file=[NSString stringWithFormat:@"%@-%@.g3v",_liveScope,[name substringFromIndex:8]];
@@ -581,7 +601,7 @@ static _Thread_local BOOL g3BundledPrewarm;
     NSUInteger bank=[value[0] unsignedIntegerValue];
     if (bank==0) return [_guestNames containsObject:value[1]];
     if (bank==1) return [_supplementNames containsObject:value[1]];
-    @synchronized(_liveBanks) { return _liveInputs[value[1]] || _liveBanks[value[1]]; }
+    @synchronized(_liveBanks) { return _liveWarmSources[value[1]] || _liveBanks[value[1]]; }
 }
 
 - (BOOL)validDescription:(id)value {
@@ -617,7 +637,7 @@ static _Thread_local BOOL g3BundledPrewarm;
     if (bank<2) f.library=bank==0 ? _guest : _supplement;
     else {
         @synchronized(_liveBanks) { f.library=_liveBanks[info[1]]; }
-        if (!f.library) f.library=[self liveVariantLibraryForRecord:_liveInputs[info[1]] entryName:NULL];
+        if (!f.library) f.library=[self liveVariantLibraryForRecord:_liveWarmSources[info[1]] entryName:NULL];
     }
     f.name = info[1];
     return f;

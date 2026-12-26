@@ -324,6 +324,27 @@ static int testIndependentLiveLibraries(NSURL *root,id<MTLDevice> device,id<MTLL
     dispatch_semaphore_signal(c->releaseLibrary);
     CHECK(WAIT(doneA,5) && WAIT(joined,5));
     CHECK(first && first==same && first!=other && atomic_load(&c->libraryCount)==2);
+    // Different guest specializations can emit identical MSL. Share only
+    // the library. Both records must survive for independent revalidation.
+    NSData *alias=syntheticLiveRecord(@"#include <metal_stdlib>\nusing namespace metal;\nfragment float4 g3_live(){return float4(1); }",2);
+    NSString *entry=nil;
+    CHECK([p liveVariantLibraryForRecord:alias entryName:&entry]==first);
+    CHECK(entry && atomic_load(&c->libraryCount)==2);
+    [p rememberAcceptedLiveVariant:a];
+    [p rememberAcceptedLiveVariant:alias];
+    [p waitUntilIdle];
+    CHECK(![a isEqual:alias]);
+    // A different paired image can compile the same MSL under the same
+    // symbol, but must not import the other image's live binding records.
+    const uint8_t nextIdentity[32]={0xd1,0x0a};
+    G3MetalPipelines *next=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)c guest:guest
+        supplement:nil guestData:guestBytes supplementData:nil
+        caches:[root URLByAppendingPathComponent:@"Independent" isDirectory:YES] documents:nil
+        liveImageDigest:[NSData dataWithBytes:nextIdentity length:sizeof nextIdentity]];
+    CHECK(next.acceptsLiveVariants && !next.acceptedLiveVariantRecords.count);
+    NSString *relinked=nil;
+    CHECK([next liveVariantLibraryForRecord:a entryName:&relinked] && [entry isEqual:relinked]);
+    [next waitUntilIdle];
     return 0;
 }
 

@@ -153,6 +153,8 @@ class MetalPipelineCache(unittest.TestCase):
 
             companion_dir = root / "Caches/GOW3Metal4/live-variants-v1"
             cold0 = one("cold", 0)
+            aliases = root / "Independent/GOW3Metal4/live-variants-v1"
+            self.assertEqual(len(list(aliases.glob("*.g3v"))), 2)
             self.assertIn("hit=0 compiled=1", cold0)
             first_records = set(companion_dir.glob("*.g3v"))
             self.assertEqual(len(first_records), 1)
