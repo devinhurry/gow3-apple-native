@@ -366,7 +366,7 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     G3DrawPsoLiveIndex *_drawLiveKeys;
     nvn_hmap _programs;
     G3MaterialGroups *_materialGroups;
-    NSMutableData *_materialScratch;
+    NSMutableData *_materialScratch, *_transferScratch;
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
 #if G3_PLAY_ASPECT
@@ -1404,9 +1404,11 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         G3GuestAux aux;
         uint32_t sizes[64], params[64];
     } TransferData;
-    id<MTLBuffer> data=[_device newBufferWithLength:sizeof(TransferData) options:MTLResourceStorageModeShared];
+    // Replay owns each argument slice until its submission retires.
+    G3Range data=[_replay allocate:sizeof(TransferData)];
     TransferData *transfer=data.contents;
     if (!transfer) return NO;
+    memset(transfer,0,sizeof(*transfer));
     transfer->sizes[1]=32;
     memcpy(transfer->params,params,transfer->sizes[1]);
     MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
@@ -1419,10 +1421,10 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     [table setAddress:data.gpuAddress atIndex:0];
     [table setAddress:data.gpuAddress+offsetof(TransferData,params) atIndex:1];
     [table setAddress:data.gpuAddress+offsetof(TransferData,sizes) atIndex:25];
-    [set addAllocation:data];
-    NSMutableArray *objects=[NSMutableArray arrayWithObjects:data,table,set,commands,pipeline,nil];
+    NSMutableArray *objects=[NSMutableArray arrayWithObjects:table,set,commands,pipeline,nil];
     id<MTLTexture> output=nil;
-    NSMutableData *pixels=nil, *offsets=nil;
+    __attribute__((objc_precise_lifetime)) NSMutableData *pixels=_transferScratch;
+    NSMutableData *offsets=nil;
     unsigned stride=0, texel=0, row=0;
     unsigned width=MIN(params[4],draw->flat[32]*8u), height=MIN(params[5],draw->flat[33]*8u);
     MTLRegion region=MTLRegionMake2D(params[0],params[1],width,height);
@@ -1471,7 +1473,14 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         tDesc.usage=i ? MTLTextureUsageShaderWrite : MTLTextureUsageShaderRead;
         id<MTLTexture> image=[_device newTextureWithDescriptor:tDesc];
         if (!image) return NO;
-        pixels=[NSMutableData dataWithLength:(size_t)row*height];
+        // replaceRegion consumes the source synchronously. The serial PM4
+        // worker can use the same packed storage for the later getBytes.
+        const size_t packed=(size_t)row*height;
+        if (pixels.length<packed) {
+            pixels=[[NSMutableData alloc] initWithLength:packed];
+            if (!pixels) return NO;
+            if (packed<=4u*1024*1024) _transferScratch=pixels;
+        }
         unsigned slot=gow3_ios_slot(address);
         if (!i && row && height && mode==10 && slot<16) {
             if (![self copyDisplay:[self scanout:slot] region:MTLRegionMake2D(x,y,width,height)
@@ -1485,6 +1494,8 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
                     if (backing.contents) memcpy(data+j*texel,(const uint8_t *)backing.contents+map[j],texel);
                     else runtime_memory_read_backing(address+map[j],data+j*texel,texel);
                 }
+            } else if (row==stride || height==1) {
+                runtime_memory_read_backing(address+y*stride+x*texel,data,packed);
             } else {
                 for (unsigned j=0;j<height;j++)
                     runtime_memory_read_backing(address+(y+j)*stride+x*texel,data+j*row,row);
@@ -1511,37 +1522,32 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     if (![self drainFor:G3DispatchReadback error:error]) return NO;
     [output getBytes:pixels.mutableBytes bytesPerRow:row fromRegion:region mipmapLevel:0];
     const uint8_t *result=pixels.bytes;
-    if (offsets) {
-        const unsigned *map=offsets.bytes;
-        /* G3_TILED_WRITEBACK_BEGIN */
-        // Preserve the original row-major write order and exact byte ranges,
-        // while sharing the guest mapping lock and replay invalidation work.
-        for (size_t j=0,n=(size_t)width*height;j<n;) {
-            uint32_t runs[256*2];
-            size_t count=0,start=j;
-            while (j<n && count<256) {
-                size_t first=j++;
-                while (j<n && map[j]==map[j-1]+texel) j++;
-                runs[count*2]=map[first];
-                runs[count*2+1]=(uint32_t)((j-first)*texel);
-                count++;
-            }
-            size_t completed=0;
-            uint64_t generation=0;
-            int ok=runtime_memory_write_backing_runs(draw->address,runs,count,result+start*texel,
-                                                       (j-start)*texel,&completed,&generation);
-            if (completed>count) return NO;
-            if (completed) [_replay wroteRuns:runs count:completed base:draw->address generation:generation];
-            if (!ok || completed!=count) return NO;
+    const unsigned *map=offsets.bytes;
+    /* G3_TRANSFER_WRITEBACK_BEGIN */
+    // One logical run per linear row, or per consecutive set of tiled
+    // texels. Never write padding. Publish only the successfully stored
+    // prefix if a later row loses its mapping.
+    const size_t unit=map ? texel : row;
+    const size_t units=map ? (size_t)width*height : height;
+    for (size_t j=0;j<units;) {
+        uint32_t runs[256*2];
+        size_t count=0,start=j;
+        while (j<units && count<256) {
+            size_t first=j++;
+            if (map) while (j<units && map[j]==map[j-1]+texel) j++;
+            runs[count*2]=map ? map[first] : (params[1]+first)*stride+params[0]*texel;
+            runs[count*2+1]=(uint32_t)((j-first)*unit);
+            count++;
         }
-        /* G3_TILED_WRITEBACK_END */
-    } else {
-        for (unsigned j=0;j<height;j++) {
-            uintptr_t at=draw->address+(params[1]+j)*stride+params[0]*texel;
-            if (!runtime_memory_write_backing(at,result+j*row,row)) return NO;
-            [_replay wrote:at bytes:row];
-        }
+        size_t completed=0;
+        uint64_t generation=0;
+        int ok=runtime_memory_write_backing_runs(draw->address,runs,count,result+start*unit,
+                                                   (j-start)*unit,&completed,&generation);
+        if (completed>count) return NO;
+        if (completed) [_replay wroteRuns:runs count:completed base:draw->address generation:generation];
+        if (!ok || completed!=count) return NO;
     }
+    /* G3_TRANSFER_WRITEBACK_END */
 #ifdef G3_IOS_FIRST_BATTLE
     g3FirstBattleCalibrationTransfer();
 #endif

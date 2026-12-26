@@ -57,7 +57,9 @@ static int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs
 @end
 
 static BOOL actualLoop(const unsigned *map,unsigned width,unsigned height,unsigned texel,
+                       unsigned stride,const uint32_t *params,
                        const uint8_t *result,TestReplay *_replay,TestDraw *draw) {
+    unsigned row=width*texel;
 #include "RunBody.inc"
     return YES;
 }
@@ -97,7 +99,7 @@ static BOOL caseRun(unsigned mode,unsigned bpp,size_t failAt) {
     TestReplay *replay=[TestReplay new];
     TestDraw draw={.address=actual.base};
     current=&actual;
-    BOOL got=actualLoop(map,width,height,texel,source,replay,&draw);
+    BOOL got=actualLoop(map,width,height,texel,stride,NULL,source,replay,&draw);
     BOOL want=referenceLoop(map,n,texel,source,&reference);
     CHECK(!actual.bad && got==want && actual.eventCount==reference.eventCount);
     CHECK(memcmp(dest,expected,bytes)==0);
@@ -107,9 +109,39 @@ static BOOL caseRun(unsigned mode,unsigned bpp,size_t failAt) {
     return YES;
 }
 
+static BOOL linearRun(unsigned texel,unsigned padding,size_t failAt) {
+    enum { width=17,height=513 };
+    const uint32_t params[]={padding,3};
+    const unsigned row=width*texel,stride=(width+2*padding)*texel;
+    size_t bytes=(height+5)*stride,completed=MIN(failAt,(size_t)height);
+    uint8_t *source=malloc(row*height),*dest=malloc(bytes),*expected=malloc(bytes);
+    CHECK(source && dest && expected);
+    uint32_t events[height*2];
+    memset(dest,0xa5,bytes);
+    memset(expected,0xa5,bytes);
+    for (size_t i=0;i<row*height;i++) source[i]=(uint8_t)(i*53+7);
+    TestMemory m={.base=0x10000000,.dst=dest,.size=bytes,.failAt=failAt,
+                  .events=events,.eventCapacity=height};
+    TestDraw draw={.address=m.base};
+    current=&m;
+    BOOL ok=actualLoop(NULL,width,height,texel,stride,params,source,[TestReplay new],&draw);
+    CHECK(!m.bad && ok==(completed==height) && m.eventCount==completed);
+    CHECK(m.calls==(failAt<height ? failAt/256+1 : (height+255)/256));
+    for (size_t j=0;j<completed;j++) {
+        size_t offset=(3+j)*stride+padding*texel;
+        CHECK(events[2*j]==offset && events[2*j+1]==row);
+        memcpy(expected+offset,source+j*row,row);
+    }
+    CHECK(!memcmp(dest,expected,bytes));
+    free(source); free(dest); free(expected);
+    return YES;
+}
+
 int main(void) { @autoreleasepool {
     const unsigned modes[]={10,14},bits[]={8,16,32,64,128};
     const size_t failures[]={SIZE_MAX,0,1,254,255,256,257,512};
+    for (unsigned b=0;b<5;b++) for (unsigned f=0;f<sizeof(failures)/sizeof(failures[0]);f++)
+        if (!linearRun(bits[b]/8,0,failures[f]) || !linearRun(bits[b]/8,7,failures[f])) return 1;
     for (unsigned m=0;m<2;m++) for (unsigned b=0;b<5;b++)
         for (unsigned f=0;f<sizeof(failures)/sizeof(failures[0]);f++)
             if (!caseRun(modes[m],bits[b],failures[f])) return 1;

@@ -89,3 +89,23 @@
 ## 校验
 
 74 项相关测试全部通过，覆盖实际 Metal 4 绑定、材质写入与重映射、PSO 排序与清单、着色器生成和算术、拷贝区间、AOT 输入校验与计时日志。iPhoneOS ARM64 渲染单元及三个已修改的 AOT 单元通过语法检查。对 68 份本地试验 MSL 输入/输出重放最终的变换规则，结果逐字节相同。以上帧率均来自这台 Mac，未做 iPhone 真机测量。
+
+## 2026-12-26 · 固定画幅的首战耗时拆分
+
+参考 GOW3rehooked 的 [逐帧采样](https://github.com/cuesta4/GOW3rehooked/blob/1b226a9/src/debug/live_gpuprof.cpp) 和 [线性图像传输条件](https://github.com/cuesta4/GOW3rehooked/blob/1b226a9/src/gpu/textures.cpp#L3522)。在 `ea207f9` 的独立诊断构建上，记录每次 VideoOut 输出之间完成的工作，复用已有的等待和 GPU 反馈计数。CPU 方法按进入到返回的墙钟时间累计。工作线程、反馈和输出异步，跨界的调用记入结束时所在的区间。图像拷贝时间包含等待，与 GPU 时间有重叠，各列不可相加。
+
+M2 Air 16 GB，macOS 26.6.2，ARM64 无窗口 Metal 4，完整 CUSA01740 盖亚首战，1560×720 逻辑视口，936×432 固定场景，2× MSAA，完整纹理及逐帧读回，关闭插帧。flight 6、split 64、record、exact-color、归档与清单开启。独立运行 `readyProbeWarm` 取 `readyProbe2` 缓存，24 个现场绘制管线在启动阶段全部命中，锚点 4413。下表给出每个输出间隔的平均毫秒数，次数为各段合计。
+
+| 相对开战帧 | 拷贝次数 | 拷贝总耗时/帧 | 其中计算读回等待 | 材质未命中处理 | 谓词等待 | 内存等待 | GPU 反馈 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1–60 | 186 | 8.57 | 3.22 | 2.33 | 1.44 | 0.00 | 16.06 |
+| 61–120 | 6 | 0.35 | 0.14 | 0.04 | 6.39 | 0.00 | 18.93 |
+| 121–480 | 0 | 0.00 | 0.00 | 0.01 | 4.42 | 1.49 | 13.73 |
+
+- 转场时，16–18 帧分别记录约 26、34、33 MiB 材质上传，第 18 帧间隔 47.83 ms，该区间没有拷贝完成。第 43 帧则有 5 次拷贝，共 20.07 ms，其中计算读回等待 9.64 ms。后续应分别跟踪材质首次上传与 GPU 查询生产者。
+- [上游临时缓冲区](https://github.com/cuesta4/GOW3rehooked/blob/1b226a9/src/gpu/buffers.cpp#L763) 从按帧管理的大块内存中分配切片。这里用已有的 Metal 提交分配器存放拷贝参数，CPU 中转空间最多常驻 4 MiB。仅连续源行合并读取，写回每批最多 256 段，保留间距和部分成功时的失效范围。实际着色器、计算读回和可见性边界保持原样。
+- 诊断程序 SHA-256 为 `f706c633333631e6d7e5939b16ec58cdfb36605dd0efd1bae5517d9af59642df`。本地证据在 `~/.cache/gow3-battle-ab/iphone-6144b1e-1721/` 的 `mac-low/rehook/{profile.py,link.py,show.py}`、`readyProbeWarm/{play.log,summary.json}`。首次 `readyProbe` 未到达战斗，跨构建准备轮 `readyProbe2` 有 9 次现场编译。两者均排除。正式版本测量另见[主线帧率记录](main-fps-ledger.md)。
+
+持续战斗阶段的差异在于谁读取遮挡查询结果。GOW3rehooked [区分 CPU 读取与网格条件绘制](https://github.com/cuesta4/GOW3rehooked/blob/1b226a9/src/gpu/renderer_impl.h#L1224-L1241)，后者在首次使用前把已结束的查询[复制到 GPU 条件缓冲区](https://github.com/cuesta4/GOW3rehooked/blob/1b226a9/src/gpu/vk_gpu.cpp#L497-L511)。本项目的 `queryGuest` 会在 CPU 判断条件前通过 `waitPredicate` 等待对应提交。[此前的逐地址跟踪](mac-metal4-query-material-ab.md#producer-or-conservative-wait) 已找到确实依赖查询写入的案例。若在 Metal 4 试验 GPU 侧条件绘制，需先区分只影响绘制的查询和客体会读取的结果，验证别名、查询写回顺序及逐帧画面。本轮保留原有查询语义。
+
+本地 `mac-low/copyRuns/rowbench.c` 用真实映射测了 CPU 写回，1024 行、行距 4096 字节，逐行和每批 256 行交错，各测 20 次。每行 64、512、4096 字节时，逐行写入均值分别为 55.45、24.09、121.38 微秒，批量写入为 23.18、19.03、95.95 微秒。计时包含构造写入范围，不含缓存失效通知或 GPU 工作。这个环节每次只省几到几十微秒，无法单独解决转场长帧。

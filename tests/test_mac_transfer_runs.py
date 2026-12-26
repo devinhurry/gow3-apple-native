@@ -18,9 +18,9 @@ class TransferRuns(unittest.TestCase):
         source = (IOS / 'Screen.m').read_text()
         transfer = source.index('- (BOOL)transfer:')
         marker = source.index('    const uint8_t *result=pixels.bytes;', transfer)
-        begin_marker = '        /* G3_TILED_WRITEBACK_BEGIN */\n'
+        begin_marker = '    /* G3_TRANSFER_WRITEBACK_BEGIN */\n'
         start = source.index(begin_marker, marker) + len(begin_marker)
-        end = source.index('        /* G3_TILED_WRITEBACK_END */\n', start)
+        end = source.index('    /* G3_TRANSFER_WRITEBACK_END */\n', start)
         body = source[start:end]
         self.assertIn('runtime_memory_write_backing_runs', body)
         self.assertIn('wroteRuns:', body)
