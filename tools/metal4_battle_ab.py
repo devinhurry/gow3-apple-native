@@ -7,9 +7,9 @@ from pathlib import Path
 import re
 
 
-PAD = [(2000, 128, 128, 3), (40, 128, 128, 3), (2000, 128, 128, 3),
-       (0, 255, 98, 46), (4000, 255, 98, 36), (0, 28, 128, 43),
-       (4000, 28, 128, 24), (0, 128, 128, 24)]
+PAD = [(0x2000, 128, 128, 3), (0x40, 128, 128, 3), (0x2000, 128, 128, 3),
+       (0, 255, 98, 46), (0x4000, 255, 98, 36), (0, 28, 128, 43),
+       (0x4000, 28, 128, 24), (0, 128, 128, 24)]
 
 
 def read_run(text):
@@ -37,8 +37,9 @@ def read_run(text):
 
     begin, drawn, start = measure(260)
     end, final, stop = measure(520)
-    # Buttons are printed as hex. This particular route only uses digit masks.
-    route = rows(r"Pad at frame (\d+): buttons=(\d+) left=(\d+),(\d+) hold=(\d+)")
+    pad = r"Pad at frame (\d+): buttons=([0-9a-fA-F]+) left=(\d+),(\d+) hold=(\d+)"
+    route = [(int(fc), int(mask, 16), int(x), int(y), int(hold))
+             for fc, mask, x, y, hold in re.findall(pad, text)]
     if ([entry[1:] for entry in route] != PAD or [entry[0] for entry in route[:3]] != [1750, 2250, 2400]
             or route[-1][0] >= begin):
         raise ValueError("wrong first battle input sequence")
@@ -56,6 +57,10 @@ def read_run(text):
                   fps=round((final - drawn)*1e9/(stop - start), 3),
                   p95_output_ms=round(ms[math.ceil(len(ms)*0.95)-1], 3),
                   load_s=round(load_ns / 1e9, 3), repeats=text.count('WAD repeat:'))
+    pso = re.findall(r'pipelines through flip (\d+): on the submit thread pipelines ([\d.]+) ms', text)
+    startup = [(int(frame), float(ms)) for frame, ms in pso if int(frame) <= 2400]
+    if [frame for frame, _ in startup] == list(range(300, 2401, 300)):
+        result['submit_pso_ms'] = round(sum(ms for _, ms in startup), 1)
     for name, a, b in zip(('draws', 'fx', 'v1', 'v2'), stats(260), stats(520)):
         result[name] = b - a
     for keys, pattern in (
@@ -68,8 +73,32 @@ def read_run(text):
     return result
 
 
+def read_desktop(text):
+    """Desktop has a separate receiver anchor. Never compare it to D2 directly."""
+    markers = ("GAIA_HIDDEN_WINDOW hidden=1 input_focus=0 audio_init=0",
+               "GPU: guest multisampling on", "Test choice: confirm, dialog 'Load game'",
+               "GAIA_VULKAN_CHECKPOINT pinned_inode=1 bytes=278528 fixture_sha=1 complete=1 epoch=1",
+               "GAIA_VULKAN_RECEIVER exact_guest_vs_ps=1")
+    pos = 0
+    for marker in markers:
+        pos = text.index(marker, pos) + len(marker)
+    samples = re.findall(r"BATCHES fc=(260|520) count=(\d+) width=(\d+) height=(\d+)\s+"
+                         r"VKBENCH n=(\d+) fc=\1 time=(\d+) exact=([01])", text[pos:])
+    if len(samples) != 2:
+        raise ValueError("missing desktop measurement or ambiguous window")
+    a, b = [tuple(map(int, row)) for row in samples]
+    if (a[0] != 260 or b[0] != 520 or a[2:4] != b[2:4] or b[4] - a[4] != 260
+            or a[5] >= b[5] or a[6] != b[6] or b[1] <= a[1]):
+        raise ValueError("invalid desktop interval or no multi-range work")
+    return dict(exact=a[6], width=a[2], height=a[3], begin=a[4], end=b[4],
+                new=260, ns=b[5]-a[5], batches=b[1]-a[1], fps=round(260e9/(b[5]-a[5]), 3))
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('logs', nargs='+', type=Path)
-    for path in p.parse_args().logs:
-        print(path.parent.name, json.dumps(read_run(path.read_text(errors="replace"))))
+    p.add_argument('--desktop', action='store_true', help='Read the separate Vulkan timing log')
+    args = p.parse_args()
+    parse = read_desktop if args.desktop else read_run
+    for path in args.logs:
+        print(path.parent.name, json.dumps(parse(path.read_text(errors="replace"))))

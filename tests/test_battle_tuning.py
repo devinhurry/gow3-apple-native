@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import particle_mode
 import shader_tuning as tune
 import wad_budget
-from metal4_battle_ab import PAD, read_run
+from metal4_battle_ab import PAD, read_desktop, read_run
 
 
 class Tuning(unittest.TestCase):
@@ -128,6 +128,24 @@ class Tuning(unittest.TestCase):
                             ROOT/"tests/copy_ranges.cpp", "-o", binary], check=True)
             subprocess.run([binary], check=True)
 
+    def test_desktop_window(self):
+        text = """GAIA_HIDDEN_WINDOW hidden=1 input_focus=0 audio_init=0
+GPU: guest multisampling on
+Test choice: confirm, dialog 'Load game', selected 0
+GAIA_VULKAN_CHECKPOINT pinned_inode=1 bytes=278528 fixture_sha=1 complete=1 epoch=1
+GAIA_VULKAN_RECEIVER exact_guest_vs_ps=1
+BATCHES fc=260 count=15 width=1280 height=720
+VKBENCH n=3011 fc=260 time=1000 exact=1
+BATCHES fc=520 count=150 width=1280 height=720
+VKBENCH n=3271 fc=520 time=5200001000 exact=1
+"""
+        result = read_desktop(text)
+        self.assertEqual((result["fps"], result["batches"]), (50, 135))
+        for old, new in [("count=150", "count=15"), ("n=3271", "n=3272"),
+                         ("epoch=1", "epoch=0"), ("exact=1", "exact=0")]:
+            with self.assertRaises(ValueError):
+                read_desktop(text.replace(old, new, 1))
+
     def test_window(self):
         data = """AIR_GAIA_CHECKPOINT source=existing-exact-inode positive_read_bytes=278528 complete=1
 AIR_GAIA_PREVIEW id=8 frame=1
@@ -141,7 +159,7 @@ MEASURE fc=520 frames=3260 drawn=3259 time=5200001000
 End of bounded run
 """
         for frame, (mask, x, y, duration) in zip([1750, 2250, 2400, 2500, 2550, 2600, 2650, 2680], PAD):
-            data += f"Pad at frame {frame}: buttons={mask} left={x},{y} hold={duration}\n"
+            data += f"Pad at frame {frame}: buttons={mask:x} left={x},{y} hold={duration}\n"
         data += ''.join(f"Mac exact output {i}: 20000000 ns, drawn=1, changed=0, generated=0\n"
                         for i in range(3001, 3261))
         result = read_run(data)
