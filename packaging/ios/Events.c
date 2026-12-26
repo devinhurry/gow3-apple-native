@@ -10,7 +10,9 @@
 #include "Bootstrap.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <os/os_sync_wait_on_address.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <sys/event.h>
 #include <time.h>
@@ -296,7 +298,30 @@ typedef struct {
 } Event;
 _Static_assert(sizeof(Event)==32,"Guest event layout");
 
+// A flip event wakes the guest, which still has to store the new buffer
+// index. Its next equeue wait is a useful wakeup for the single CP worker.
+// Never sleep on a guest VA (the guest can remap it) or infer the value
+// from an event. The worker samples progress BEFORE reading the real word.
+static _Thread_local bool deliveredFlip;
+static _Atomic uint32_t flipProgress;
+uint32_t g3FlipProgress(void) {
+    return atomic_load_explicit(&flipProgress,memory_order_acquire);
+}
+int g3WaitForFlipProgress(uint32_t observed) {
+    // Keep the bounded poll for CPU stores without a VideoOut event.
+    return os_sync_wait_on_address_with_timeout(&flipProgress,observed,sizeof(flipProgress),
+               OS_SYNC_WAIT_ON_ADDRESS_NONE,OS_CLOCK_MACH_ABSOLUTE_TIME,1000000)>=0 ||
+           errno==ETIMEDOUT || errno==EINTR;
+}
+
 static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,const uint32_t *us) {
+    if (deliveredFlip) {
+        deliveredFlip=false;
+        atomic_fetch_add_explicit(&flipProgress,1,memory_order_release);
+        if (os_sync_wake_by_address_any(&flipProgress,sizeof(flipProgress),
+                                        OS_SYNC_WAKE_BY_ADDRESS_NONE)<0 && errno!=ENOENT)
+            return ERROR(errno);
+    }
 #if G3_TRACK_GUEST_EOP || defined(G3_TEST_EOP_ORDER)
     waited=(G3ObservedWriter){0};
 #endif
@@ -369,6 +394,7 @@ static ABI int32_t wait_events(int64_t name,Event *out,int count,int *received,c
     for (int i=0;i<n;++i) {
         int16_t filter=(int16_t)(events[i].ident>>32);
         uint32_t id=(uint32_t)events[i].ident;
+        if (filter==VIDEO && id==FLIP) deliveredFlip=true;
         uint64_t data=filter==GRAPHICS ? id : filter==VIDEO ? payload : 0;
         uint16_t flags=filter==USER_EVENT && (events[i].flags&EV_CLEAR) ? 0x21 : 1;
         out[i]=(Event){id,filter,flags,0,data,events[i].udata};

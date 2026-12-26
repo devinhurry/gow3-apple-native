@@ -39,11 +39,17 @@ static void check_events(void) {
     assert(!remove_graphics(q,0x40));
     gow3_ios_eop();
     assert(wait_events(q,&e,1,&n,&us)==ERROR(ETIMEDOUT));
+    uint32_t before=g3FlipProgress();
     gow3_ios_flip_event(-45);
     assert(!wait_events(q,&e,1,&n,&us));
     int64_t arg=0;
     assert(e.filter==VIDEO && !event_id(&e) && event_count(&e)==1 && e.user==(void *)7);
     assert(!event_data(&e,&arg) && arg==-45);
+    assert(g3FlipProgress()==before);
+    assert(wait_events(q,&e,1,&n,&us)==ERROR(ETIMEDOUT));
+    assert(g3FlipProgress()==before+1 && g3WaitForFlipProgress(before));
+    assert(g3WaitForFlipProgress(before+1)); // bounded timeout, no event
+    assert(wait_events(q,&e,1,&n,&us)==ERROR(ETIMEDOUT) && g3FlipProgress()==before+1);
     assert(!delete_queue(q) && !delete_queue(second));
     assert(wait_events(q,&e,1,&n,&us)==ERROR(EBADF));
 }

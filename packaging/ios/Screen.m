@@ -61,6 +61,11 @@ typedef struct {
 #include "GnmLabels.h"
 #include "TileLayout.h"
 #include <stdatomic.h>
+#if TARGET_OS_OSX
+#include <sys/event.h>
+#include <errno.h>
+#include <unistd.h>
+#endif
 // Same fixed-format renderer diagnostics; only the destination is host-specific.
 #if TARGET_OS_IOS
 #define g3RenderLog(...) g3_mobile_log(__VA_ARGS__)
@@ -297,6 +302,9 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
 #endif
 
 @implementation G3Screen {
+#if TARGET_OS_OSX
+    int _refreshQueue;
+#endif
     BOOL _macWriterExperiment, _forceWriterDrain, _confirmedManualWriterDrain;
 #if G3_TRACK_GUEST_EOP
     G3EopSnapshots *_eopSnapshots;
@@ -439,6 +447,9 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
 #endif
 
 - (void)dealloc {
+#if TARGET_OS_OSX
+    if (_refreshQueue>=0) close(_refreshQueue);
+#endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
     G3MetalDisplay30 *driver=_host30;
     if (driver) {
@@ -1088,8 +1099,24 @@ static _Atomic unsigned airUiScanoutTraceBudget;
         uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
         if (now>=deadline) break;
         uint64_t ns=deadline-now;
+#if TARGET_OS_OSX
+        // A late VideoOut wake also stalls the next WAIT_REG_MEM. Use the
+        // serial producer's one-shot timer with minimal kernel coalescing.
+        // Keep the original monotonic target, including after interruption.
+        struct kevent64_s timer={
+            .ident=1, .filter=EVFILT_TIMER, .flags=EV_ADD|EV_ONESHOT,
+            .fflags=NOTE_NSECONDS|NOTE_CRITICAL, .data=(int64_t)ns
+        }, event;
+        int n=kevent64(_refreshQueue,&timer,1,&event,1,0,NULL);
+        if (n<0 && errno==EINTR) continue;
+        if (n!=1 || (event.flags&EV_ERROR)) {
+            g3RenderLog("VideoOut timer failed: %d",n<0 ? errno : n ? (int)event.data : EIO);
+            return G3_FLIP_FAILED;
+        }
+#else
         struct timespec rest={(time_t)(ns/1000000000u),(long)(ns%1000000000u)};
         if (!nanosleep(&rest,NULL)) break;
+#endif
     }
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     uint64_t upcoming=0;
@@ -2730,19 +2757,25 @@ static int finishGeometry(void *context,int wait) {
     }
 }
 
-static int queryGuest(void *context,uintptr_t address,int predicate) {
+static int queryGuest(void *context,uintptr_t address,int operation) {
     @autoreleasepool {
         G3Screen *screen=(__bridge G3Screen *)context;
         G3MetalReplay *replay=screen->_replay;
-        if (predicate) {
+        NSError *error=nil;
+        if (operation==G3_WAIT_WORD) {
+            // Issue all prior stores, but only block the CP for a producer
+            // of this word. The interrupt still follows the entire GPU queue.
+            return [screen finishGeometry:G3WaitMemory error:&error] &&
+                   [replay submit:NO reason:G3WaitMemory error:&error] &&
+                   [replay waitLabel:address error:&error];
+        }
+        if (operation==G3_TEST_PREDICATE) {
             BOOL seal=NO;
-            NSError *error=nil;
             if (![replay waitPredicate:address needsSeal:&seal error:&error]) return 0;
             if (!seal) return 1;
             return finishGeometry(context,G3_PREDICATE);
         }
-        NSError *error=nil;
-        if (![replay begin:&error]) return 0;
+        if (operation!=G3_ZPASS_EVENT || ![replay begin:&error]) return 0;
         G3Pass *pass=screen->_pass;
         unsigned first=pass.visibility ? pass->visibilityStart+pass->counted : 0;
         unsigned end=pass.visibility ? pass->visibilityStart+pass.draws : 0;
@@ -3078,6 +3111,10 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 
 - (instancetype)init {
     if ((self = [super init])) {
+#if TARGET_OS_OSX
+        _refreshQueue=kqueue();
+        if (_refreshQueue<0) return nil;
+#endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
         atomic_init(&_pacing,NULL);
 #endif

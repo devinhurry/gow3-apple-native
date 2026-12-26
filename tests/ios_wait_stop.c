@@ -16,7 +16,14 @@ _Thread_local bool g3PS4ComputeEncoderOpen; /* Screen.m host state in the isolat
 
 static int stopping, cancel, stops, seals, reads, releases, flushFailure;
 static uint32_t memory;
-static int barrierTest,dependencyPaid;
+static int barrierTest,dependencyPaid,submits,drains,unlockAfterRead;
+static unsigned wakeups;
+uint32_t g3FlipProgress(void) { assert(submits==1); return reads; }
+int g3WaitForFlipProgress(uint32_t observed) {
+    assert(observed+1==(unsigned)reads && !releases);
+    ++wakeups;
+    return 1;
+}
 static const char *reason;
 int gow3_ios_stopping(void) { return stopping; }
 void gow3_ios_post_stop(const char *msg) { ++stops; reason=msg; stopping=1; }
@@ -28,17 +35,28 @@ void runtime_memory_read_backing(uintptr_t addr,void *dst,uint64_t size) {
     if (barrierTest) assert(dependencyPaid);
     memcpy(dst,&memory,4);
     if (++reads==2 && cancel) stopping=1;
+    if (reads==unlockAfterRead) memory=0;
 }
 int gow3_ios_flush(int mode) {
     if (mode==G3_SEAL) ++seals;
+    if (mode==G3_WAIT_LABEL) ++drains;
     if (barrierTest && mode==G3_WAIT_LABEL) { assert(!dependencyPaid); dependencyPaid=1; }
     if (flushFailure) { stopping=1; return 0; }
     return 1;
 }
-int gow3_ios_release(G3Release event) { assert(event.value==23); ++releases; return 1; }
+int gow3_ios_release(G3Release event) {
+    assert(event.value==23);
+    if (event.interrupt) assert(event.interrupt==2 && event.source==1 && memory==0);
+    ++releases;
+    return 1;
+}
 int gow3_ios_checked_pair(uint64_t vs,uint64_t ps) { (void)vs; (void)ps; abort(); }
 int gow3_ios_draw(const G3Draw *d) { (void)d; abort(); }
-int gow3_ios_query(uintptr_t a,int p) { (void)a; (void)p; abort(); }
+int gow3_ios_query(uintptr_t a,int op) {
+    assert(op==G3_WAIT_WORD && a==0x1000 && reads==1);
+    ++submits;
+    return !flushFailure;
+}
 int gow3_ios_dma(G3Dma t) { (void)t; abort(); }
 void gow3_ios_eop(void) { abort(); }
 uint64_t runtime_read_tsc(void) { abort(); }
@@ -77,8 +95,46 @@ static void exact_successor(void) {
     }
     barrierTest=dependencyPaid=0; currentIngress=0; assert(!g3CanDeferSlotDrain());
 }
+static void terminal_wait(void) {
+    uint32_t words[]={0xc0053c00,0x14,0x1000,0,2,UINT32_MAX,0,
+                      0xc0044700,0x504,0x2000,0x22000000,23,0,0x80000000};
+    Replay state={.jobEnd=words+13};
+    assert(finalLabelWait(&state,words,13,0,7));
+    assert(!finalLabelWait(&state,words,12,0,7));
+    assert(!finalLabelWait(&state,words,13,0,6));
+    uint32_t ib[13];
+    memcpy(ib,words,sizeof(ib));
+    assert(!finalLabelWait(&state,ib,13,0,7));
+    const unsigned changes[]={0,1,2,5,7,8,9,10};
+    for (unsigned k=0;k<sizeof(changes)/sizeof(changes[0]);++k) {
+        unsigned i=changes[k],mask=i==10 ? 0x02000000 : 1;
+        words[i]^=mask;
+        assert(!finalLabelWait(&state,words,13,0,7));
+        words[i]^=mask;
+    }
+    enum { delayed, strict, extraPacket, cancelled, failedSubmit, alreadyReady, spurious };
+    for (int test=delayed;test<=spurious;test++) {
+        int trailing=test==extraPacket;
+        strictWaits=test==strict;
+        cancel=test==cancelled;
+        flushFailure=test==failedSubmit;
+        memory=test==alreadyReady ? 0 : 2;
+        reads=releases=submits=drains=sleeps=wakeups=stopping=0;
+        unlockAfterRead=cancel ? 0 : test==spurious ? 4 : 2;
+        state.jobEnd=words+13+trailing;
+        const char *err=execute(&state,words,13+trailing);
+        assert(drains==(strictWaits || trailing));
+        assert(submits==(!strictWaits && !trailing && test!=alreadyReady));
+        assert(wakeups==(test==spurious ? 3 : test==delayed));
+        if (cancel) assert(err==waitCancelled && !releases);
+        else if (flushFailure) assert(err && !strcmp(err,"Metal 4 memory wait") && !releases && reads==1);
+        else assert(!err && releases==1 && reads==(test==alreadyReady ? 1 : unlockAfterRead+1));
+    }
+    unlockAfterRead=0;
+}
 int main(void) {
     exact_successor();
+    terminal_wait();
     run(0x1000,1,0,0);
     assert(stopping && reads==2 && sleeps==1 && !atomic_load(&failed));
     assert(!stops && !releases && !seals);

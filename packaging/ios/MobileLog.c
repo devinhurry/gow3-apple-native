@@ -116,7 +116,7 @@ const char *g3_mobile_known_stop(const char *s) {
         "GNM opcode","GNM depth target","GNM color mask","GNM indexed state","GNM index range",
         "GNM render state","GNM vertex buffer","GNM texture allocation","GNM texture format",
         "GNM post-processing","GNM RG16F reduction","GNM multiple render targets",
-        "Metal 4 render pass completion","Metal 4 indexed triangles","Metal 4 depth clear",
+        "Metal 4 render pass completion","Metal 4 memory wait","Metal 4 indexed triangles","Metal 4 depth clear",
         "Metal 4 ambient light","Metal 4 volume lighting","Metal 4 image transfer",
         "Metal 4 depth barrier","Metal depth barrier","Metal 4 draw failed","Metal 4 completion failed",
         "Metal 4 depth and stencil","Metal 4 dual color pass","Metal 4 fullscreen pass",

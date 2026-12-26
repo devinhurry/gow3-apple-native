@@ -17,6 +17,11 @@
     if (wait) ++_synchronousSubmits;
     return [super submit:wait reason:reason error:error];
 }
+// The native alias tests exercise the mapping lookup. No guest VM here.
+- (BOOL)waitLabel:(uintptr_t)address error:(NSError **)error {
+    (void)error;
+    return address==0x1000 && !self.commands;
+}
 @end
 
 void g3_host_video_closed(void) {}
@@ -50,6 +55,17 @@ static BOOL test(id<MTLDevice> device,G3Screen *screen) {
     CHECK(first && display.flush(display.context,G3_END_PASS));
     CHECK(replay.epochs==0 && currentAllocator(replay)==first);
     [replay onCompletion:^BOOL{ return atomic_fetch_add(&completed,1)==0; }];
+    // The terminal WAIT can poll its word with the GPU still blocked.
+    // Its following EOP must stay behind the same queue completion.
+    CHECK(display.query(display.context,0x1000,G3_WAIT_WORD));
+    CHECK(!currentAllocator(replay) && !replay.epochs && !replay.synchronousSubmits);
+    __block _Atomic unsigned interrupts=0;
+    CHECK([replay afterGPU:^BOOL{
+        if (atomic_load(&completed)!=1) return NO;
+        ++interrupts;
+        return YES;
+    } defer:NO reason:G3ReleaseLabel error:&error]);
+    CHECK(!atomic_load(&completed) && !atomic_load(&interrupts));
     CHECK(display.flush(display.context,G3_SEAL));
     CHECK(replay.epochs==1 && replay.synchronousSubmits==0);
     CHECK([replay begin:&error]);
@@ -67,6 +83,7 @@ static BOOL test(id<MTLDevice> device,G3Screen *screen) {
                    dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ gate.signaledValue=1; });
     CHECK(display.flush(display.context,G3_QUERY));
     CHECK(atomic_load(&completed)==3 && replay.epochs==3 && replay.synchronousSubmits==1);
+    CHECK(atomic_load(&interrupts)==1);
 
     // Explicit readbacks and guest waits remain synchronous, but are not jobs.
     const int middle[]={G3_READBACK,G3_PREDICATE,G3_WAIT_LABEL,G3_DMA_WAIT};

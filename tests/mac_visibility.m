@@ -34,18 +34,20 @@ static BOOL physicalRanges(void) {
     G3VisibilitySpans s={0};
     g3VisTrack(&s,4096);
     g3VisTrack(&s,8192);
-    CHECK(g3VisOverlaps(&s,4096-127) && !g3VisOverlaps(&s,4096-128));
-    CHECK(g3VisOverlaps(&s,4096+119) && !g3VisOverlaps(&s,4096+120));
-    CHECK(!g3VisOverlaps(&s,6144));
+    CHECK(g3VisOverlapsRange(&s,4096-127,128) && !g3VisOverlapsRange(&s,4096-128,128));
+    CHECK(g3VisOverlapsRange(&s,4096+119,128) && !g3VisOverlapsRange(&s,4096+120,128));
+    CHECK(!g3VisOverlapsRange(&s,6144,128));
+    CHECK(!g3VisOverlapsRange(&s,4092,4) && g3VisOverlapsRange(&s,4096,4));
+    CHECK(g3VisOverlapsRange(&s,4212,4) && !g3VisOverlapsRange(&s,4216,4));
     // Paired begin/end writes through VA aliases share physical offsets.
     g3VisTrack(&s,4104);
-    CHECK(s.n==2 && g3VisOverlaps(&s,4223) && !g3VisOverlaps(&s,4224));
+    CHECK(s.n==2 && g3VisOverlapsRange(&s,4223,128) && !g3VisOverlapsRange(&s,4224,128));
     for (unsigned i=0;i<32;i++) g3VisTrack(&s,16384+256*i);
-    CHECK(s.overflow && g3VisOverlaps(&s,6144));
+    CHECK(s.overflow && g3VisOverlapsRange(&s,6144,128));
     s=(G3VisibilitySpans){0};
-    CHECK(!g3VisOverlaps(&s,0));
+    CHECK(!g3VisOverlapsRange(&s,0,128));
     g3VisTrack(&s,UINT64_MAX-119);
-    CHECK(s.overflow && g3VisOverlaps(&s,0));
+    CHECK(s.overflow && g3VisOverlapsRange(&s,0,128));
     return YES;
 }
 static BOOL checkUntouchedPartners(unsigned base) {

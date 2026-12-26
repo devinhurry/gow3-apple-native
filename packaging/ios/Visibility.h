@@ -36,10 +36,10 @@ static inline void g3VisTrack(G3VisibilitySpans *s,uint64_t lo) {
     s->spans[s->n].lo=lo;
     s->spans[s->n++].hi=hi;
 }
-static inline int g3VisOverlaps(const G3VisibilitySpans *s,uint64_t lo) {
-    if (s->overflow || lo>UINT64_MAX-128) return 1;
+static inline int g3VisOverlapsRange(const G3VisibilitySpans *s,uint64_t lo,uint64_t bytes) {
+    if (s->overflow || lo>UINT64_MAX-bytes) return 1;
     for (unsigned i=0;i<s->n;++i)
-        if (lo<s->spans[i].hi && lo+128>s->spans[i].lo) return 1;
+        if (lo<s->spans[i].hi && lo+bytes>s->spans[i].lo) return 1;
     return 0;
 }
 

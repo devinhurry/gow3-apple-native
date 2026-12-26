@@ -583,7 +583,12 @@ static BOOL predicateOrder(id<MTLDevice> device, id<MTLComputePipelineState> pip
     PREDICATE_CHECK(checkPredicate(r,query,gate,NO,YES,NULL,0,0));
     PREDICATE_CHECK(checkPredicate(r,(uintptr_t)viewB+offset+256,gate,NO,NO,NULL,0,0));
     PREDICATE_CHECK(r.commands==active && __atomic_load_n(word,__ATOMIC_ACQUIRE)==before);
+    PREDICATE_CHECK(![r waitLabel:(uintptr_t)word error:&error]);
     PREDICATE_CHECK([r submit:NO error:&error]);
+    // The adjacent word does not depend on this eight-byte write.
+    PREDICATE_CHECK([r waitLabel:(uintptr_t)word-4 error:&error]);
+    PREDICATE_CHECK([r waitLabel:(uintptr_t)word+8 error:&error]);
+    PREDICATE_CHECK(!__atomic_load_n(unrelated,__ATOMIC_ACQUIRE));
     PREDICATE_CHECK(checkPredicate(r,(uintptr_t)viewB+offset+256,gate,NO,NO,NULL,0,0));
     PREDICATE_CHECK(checkPredicate(r,query,gate,YES,NO,word,before,value));
     PREDICATE_CHECK([r submit:YES error:&error]);
@@ -1336,7 +1341,10 @@ static BOOL exposurePost(id<MTLDevice> device) {
         return YES;
     }];
     CHECK([r submit:NO error:&error] && counters[0]==0 && counters[1]==0);
-    gate.signaledValue=2;
+    CHECK([r waitLabel:(uintptr_t)counters-4 error:&error] && !counters[0]);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ gate.signaledValue=2; });
+    CHECK([r waitLabel:(uintptr_t)counters+124 error:&error] && counters[1]==((1ull<<63)|34));
     CHECK(!dispatch_semaphore_wait(published,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)));
     CHECK([r submit:YES error:&error] && ![r pendingVisibility:query]);
     for (unsigned i=0;i<16;i++) CHECK(counters[i]==((1ull<<63)|(i==0 ? 3 : i==1 ? 34 : 0)));

@@ -1169,17 +1169,17 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 // PS4 Native OcclEventDone. Track the physical extent conservatively for
 // all pending generations. A predicate must see both words on every backend,
 // including writes through an alias from a preceding command buffer.
-- (uint64_t)predicateFence:(uintptr_t)address {
-    // nxnative rc_commit / rc_find order conditional reads by producer.
-    // All 8 PS4 backend counter pairs must have landed before the CPU read.
+- (uint64_t)producerFence:(uintptr_t)address bytes:(NSUInteger)bytes {
+    // Like GOW3rehooked's FlushDeferredFor, intersect just the bytes
+    // consumed by the CP. Predicates read 8 counter pairs, labels one word.
     uint64_t done=_timeline.done,latest=_issued+!!_active,lo,cap;
     if (latest<=done) return 0;
-    if (runtime_memory_metal_window(address,128,&lo,&cap)<0 || lo>UINT64_MAX-128) {
+    if (runtime_memory_metal_window(address,bytes,&lo,&cap)<0 || lo>UINT64_MAX-bytes) {
         if (_traceQueries && _allocatorFrame%60==0) printf("G3 predicate unmapped F%llu seq=%llu\n",(uint64_t)_allocatorFrame,latest);
         return latest;
     }
     __block uint64_t write=0;
-    g3IndexVisit(&_index,lo,128,^(G3Span *r) {
+    g3IndexVisit(&_index,lo,bytes,^(G3Span *r) {
         if (r->kind==G3WritebackRange && r->lastWrite>write) write=r->lastWrite;
     });
     uint64_t gen=runtime_memory_metal_generation();
@@ -1190,8 +1190,8 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
             return latest;
         }
         BOOL unmapped=f->untracked || (f->usesVA && f->mapping!=gen);
-        BOOL envelope=f.queryHi && lo<f.queryHi && lo+128>f.queryLo;
-        BOOL exact=envelope && (_exactQueries || _traceQueries ? g3VisOverlaps(&f->querySpans,lo) : YES);
+        BOOL envelope=f.queryHi && lo<f.queryHi && lo+bytes>f.queryLo;
+        BOOL exact=envelope && (_exactQueries || _traceQueries ? g3VisOverlapsRange(&f->querySpans,lo,bytes) : YES);
         if (unmapped || write==seq || envelope) {
             if (_traceQueries && _allocatorFrame%60==0)
                 printf("G3 predicate F%llu phys=%llx seq=%llu issued=%llu done=%llu unmapped=%d write=%d envelope=%d exact=%d overflow=%u\n",
@@ -1201,11 +1201,17 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     }
     return 0;
 }
-- (BOOL)pendingVisibility:(uintptr_t)address { return [self predicateFence:address]!=0; }
+- (BOOL)waitLabel:(uintptr_t)address error:(NSError **)error {
+    if (_active) return NO;
+    if (_timeline.failed) return [_timeline wait:_issued timeoutMS:0 error:error];
+    uint64_t producer=[self producerFence:address bytes:4];
+    return !producer || [self waitResult:producer reason:G3WaitMemory error:error];
+}
+- (BOOL)pendingVisibility:(uintptr_t)address { return [self producerFence:address bytes:128]!=0; }
 - (BOOL)waitPredicate:(uintptr_t)address needsSeal:(BOOL *)seal error:(NSError **)error {
     *seal=NO;
     if (_timeline.failed) return [_timeline wait:_issued timeoutMS:0 error:error];
-    uint64_t producer=[self predicateFence:address];
+    uint64_t producer=[self producerFence:address bytes:128];
     if (!producer) return YES;
     if (_profile && _allocatorFrame%60==0)
         printf("Metal 4 predicate at %llu jobs: active=%d, trailing=%llu, segment draws=%llu, encoders=%lu\n",

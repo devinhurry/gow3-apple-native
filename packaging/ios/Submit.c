@@ -692,16 +692,18 @@ static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
 // Suspend the entire DCB (including any enclosing IB) without acknowledging
 // the wait or replacing the original stop reason with a second failure.
 static const char waitCancelled[]="cancelled during guest shutdown";
-static const char *wait_memory(const uint32_t *p) {
+static const char *wait_memory(const uint32_t *p,bool flipWait) {
     uintptr_t addr=p[1]|((uintptr_t)p[2]<<32);
     if ((p[0]!=0x14 && p[0]!=0x13) || (p[1]&3) || (p[2]>>16) ||
         !runtime_memory_is_mapped(addr,4)) return "GNM WAIT_REG_MEM";
     uint32_t value=0;
     for (unsigned i=0;i<4500;i++) {
+        uint32_t observed=flipWait ? g3FlipProgress() : 0;
         runtime_memory_read_backing(addr,&value,4);
         if (((value&p[4])==p[3])==(p[0]==0x13)) return NULL;
         if (gow3_ios_stopping()) return waitCancelled;
-        usleep(1000);
+        if (!flipWait) usleep(1000);
+        else if (!g3WaitForFlipProgress(observed)) return "GNM WAIT_REG_MEM";
     }
     fprintf(stderr,"GNM timeout at 0x%llx cmd=%x value=%x mask=%x ref=%x\n",
             (unsigned long long)addr,p[0],value,p[4],p[3]);
@@ -775,7 +777,7 @@ static int zpass(Registers *r,uintptr_t address) {
         if (address!=r->query+8) return 0;
         r->query=0;
     }
-    return gow3_ios_query(address,0);
+    return gow3_ios_query(address,G3_ZPASS_EVENT);
 }
 
 static int predicate(Registers *r,const uint32_t *p) {
@@ -783,7 +785,7 @@ static int predicate(Registers *r,const uint32_t *p) {
     if ((p[1]&~0xffu)!=0x10100) return 0;
     uintptr_t address=p[0]|((uintptr_t)(p[1]&255)<<32);
     uint64_t counters[16],visible=0;
-    if (!runtime_memory_is_mapped(address,sizeof(counters)) || !gow3_ios_query(address,1)) return 0;
+    if (!runtime_memory_is_mapped(address,sizeof(counters)) || !gow3_ios_query(address,G3_TEST_PREDICATE)) return 0;
     runtime_memory_read_backing(address,counters,sizeof(counters));
     for (unsigned i=0;i<16;i+=2) {
         if (!(counters[i]&counters[i+1]&(1ull<<63))) return 0;
@@ -795,11 +797,24 @@ static int predicate(Registers *r,const uint32_t *p) {
 
 typedef struct {
     Registers registers;
+    const uint32_t *jobEnd;
     int queries;
 #if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
     G3GnmStop stop;
 #endif
 } Replay;
+
+// Only a terminal memory wait followed by a single, unconditional interrupt
+// EOP can overlap its polling with GPU execution. The CP still consumes the
+// actual word before scheduling the EOP. Never look across an IB boundary.
+static bool finalLabelWait(const Replay *state,const uint32_t *words,uint32_t total,
+                           uint32_t at,uint32_t length) {
+    if (length!=7 || total-at!=13 || words+total!=state->jobEnd) return false;
+    const uint32_t *w=words+at,*e=w+7;
+    return w[0]==0xc0053c00 && w[1]==0x14 && !(w[2]&3) && !(w[3]>>16) &&
+           w[5]==UINT32_MAX && e[0]==0xc0044700 && e[1]==0x504 &&
+           (e[3]&0xffff0000)==0x22000000 && !(e[2]&3);
+}
 
 #if G3_TRACK_GUEST_EOP
 // Only the single PM4 worker may create or consume this receipt. The caller
@@ -863,7 +878,11 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         if (paid && wait) wait=0; // no intervening guest operation since the guaranteed wait
 #endif
         const bool forcedBoundary=strictBarriers && boundary;
-        if ((wait || forcedBoundary) && !gow3_ios_flush(mode))
+        const bool flipWait=wait && mode==G3_WAIT_LABEL && !strictWaits && finalLabelWait(state,words,total,at,length);
+        if (flipWait) {
+            if (!gow3_ios_query(pointer(p+1),G3_WAIT_WORD))
+                G3_PACKET_STOP("Metal 4 memory wait",op);
+        } else if ((wait || forcedBoundary) && !gow3_ios_flush(mode))
             G3_PACKET_STOP("Metal 4 render pass completion",op);
         if (forcedBoundary && !wait && !strictBarrierObserved) {
             strictBarrierObserved=true;
@@ -910,7 +929,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                 break;
             case 0x3c: {
                 if (length!=7) G3_PACKET_STOP("GNM WAIT_REG_MEM",op);
-                const char *result=ready ? NULL : wait_memory(p);
+                const char *result=ready ? NULL : wait_memory(p,flipWait);
                 if (result) G3_PACKET_STOP(result,op);
                 break;
             }
@@ -1187,7 +1206,7 @@ static void process(void *opaque) {
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
         g3PhaseStartJob();
 #endif
-        Replay state={.registers.instances=1};
+        Replay state={.registers.instances=1,.jobEnd=job->words+job->total};
 #if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
         // This worker is serial. Count only jobs that enter the real executor,
         // independent of profiling or the diagnostic-only guest EOP ledger.

@@ -58,7 +58,8 @@ typedef struct {
 int gow3_ios_release(G3Release event);
 int gow3_ios_dma(G3Dma transfer);
 int gow3_ios_publish(G3Release event,uint64_t *physical);
-int gow3_ios_query(uintptr_t address,int predicate);
+enum { G3_ZPASS_EVENT, G3_TEST_PREDICATE, G3_WAIT_WORD };
+int gow3_ios_query(uintptr_t address,int operation);
 void g3_submit_failed(void);
 
 #if G3_PLAY_ASPECT
@@ -81,7 +82,7 @@ typedef struct {
     int (*flush)(void *context,int wait);
     int (*release)(void *context,G3Release event);
     int (*dma)(void *context,G3Dma transfer);
-    int (*query)(void *context,uintptr_t address,int predicate);
+    int (*query)(void *context,uintptr_t address,int operation);
     // This sink copies to unpublished storage. Single-image sinks must
     // wait before their copy to preserve visibility across redraws.
     int delayedCopyPublication;
@@ -104,6 +105,8 @@ enum { G3_END_PASS, G3_READBACK, G3_SEAL, G3_QUERY, G3_PREDICATE, G3_WAIT_LABEL,
 int gow3_ios_flush(int wait);
 void gow3_ios_eop(void);
 void gow3_ios_flip_event(int64_t arg);
+uint32_t g3FlipProgress(void);
+int g3WaitForFlipProgress(uint32_t observed);
 void gow3_ios_checkpoint(void);
 int gow3_ios_stopping(void);
 void gow3_ios_cancel_event_waits(void (*checkpoint)(void));
