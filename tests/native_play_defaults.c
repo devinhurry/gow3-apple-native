@@ -1,9 +1,46 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#else
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include "MobilePlayDefaults.h"
 #include "RenderOptions.h"
 #include <assert.h>
 #include <string.h>
+#if defined(__APPLE__) && TARGET_OS_OSX && defined(__aarch64__)
+#include "../src/mac_play_worker.h"
+
+static void *read_worker_qos(void *arg) {
+    *(qos_class_t *)arg=qos_class_self();
+    return NULL;
+}
+
+static void check_worker_qos(void) {
+    const char *jobs[]={"WorkerThread0", "WorkerThread1", "WorkerThread2"};
+    for (size_t i=0;i<sizeof(jobs)/sizeof(*jobs);i++) assert(mac_play_utility_worker(jobs[i]));
+    const char *other[]={"WorkerThread3", "WorkerThread4", "WorkerThread", "WorkerThread5", "WorkerThread00", "WorkerThread1a",
+                         "brbDriver", "my_decode_thread", "Game:Main", "guest"};
+    for (size_t i=0;i<sizeof(other)/sizeof(*other);i++) assert(!mac_play_utility_worker(other[i]));
+
+    pthread_attr_t attr;
+    assert(!pthread_attr_init(&attr));
+    qos_class_t qos;
+    int relative;
+    assert(!pthread_attr_set_qos_class_np(&attr,QOS_CLASS_DEFAULT,0));
+    assert(!mac_play_worker_attr(&attr,0));
+    assert(!mac_play_worker_attr(&attr,2));
+    assert(!mac_play_worker_attr(&attr,6));
+    assert(!pthread_attr_get_qos_class_np(&attr,&qos,&relative));
+    assert(qos==QOS_CLASS_DEFAULT && !relative);
+    assert(!mac_play_worker_attr(&attr,4));
+    pthread_t worker;
+    assert(!pthread_create(&worker,&attr,read_worker_qos,&qos));
+    assert(!pthread_join(worker,NULL));
+    assert(qos==QOS_CLASS_UTILITY);
+    assert(!pthread_attr_destroy(&attr));
+}
+#endif
 // Exercise the actual one-shot vendor reader used by Replay (unrelated
 // segment state is inert here), not just the environment string.
 #include <stdint.h>
@@ -13,6 +50,9 @@ static uint64_t g_stat_draw,g_cut_draw0;
 #include "third_party/nxnative/dm/gfx/nvn/cut_policy.inc"
 int main(int argc,char **argv) {
     assert(argc<=2);
+#if defined(__APPLE__) && TARGET_OS_OSX && defined(__aarch64__)
+    if (argc==1) check_worker_qos();
+#endif
     const char *override=argc==2 ? argv[1] : NULL;
 #if defined(__APPLE__) && TARGET_OS_OSX
     const char *expected="128";

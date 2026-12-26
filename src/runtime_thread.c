@@ -17,6 +17,9 @@
 #include <TargetConditionals.h>
 #if TARGET_OS_IOS
 #include <pthread/qos.h>
+#elif TARGET_OS_OSX && defined(GOW3_IOS_PLAY) && defined(__aarch64__)
+#include <sys/sysctl.h>
+#include "mac_play_worker.h"
 #endif
 #endif
 #include <setjmp.h>
@@ -343,6 +346,18 @@ static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,
     snprintf(t->name,sizeof(t->name),"%s",name ? name : "guest");
     pthread_attr_t host;
     pthread_attr_init(&host);
+#if defined(GOW3_IOS_PLAY) && defined(__APPLE__) && TARGET_OS_OSX && defined(__aarch64__)
+    if (mac_play_utility_worker(t->name)) {
+        int fast_cores=0;
+        size_t bytes=sizeof(fast_cores);
+        if (sysctlbyname("hw.perflevel0.physicalcpu_max",&fast_cores,&bytes,NULL,0)) {
+            perror("Mac Play: cannot determine performance cores, keeping inherited worker QoS");
+        } else {
+            int error=mac_play_worker_attr(&host,fast_cores);
+            if (error) { fprintf(stderr,"STOP: worker QoS failed: %d\n",error); exit(21); }
+        }
+    }
+#endif
     uint64_t stack=t->attr.stack<MIN_STACK ? MIN_STACK : t->attr.stack;
     /* Stacks below 1 TiB as on PS4; guest code may pack stack addresses. */
     size_t stack_bytes=(size_t)stack+STACK_MARGIN;
