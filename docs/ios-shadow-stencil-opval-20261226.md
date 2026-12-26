@@ -1,111 +1,105 @@
-# Gaia first-battle shadow loss: stencil Replace wrote TESTVAL instead of OPVAL
+# Gaia first-battle shadows on Metal 4
 
-Date: 2026-12-26. Branch: `exp/shadow-stencil-opval` (from main `a987175`).
-Status: root cause located and validated in the Mac experiment host by mask
-pixel counts; **not yet visually accepted** (no battle screenshot showing the
-projection moving with the character) and **not yet device-verified** on
-iOS 540p. Do not merge to main until both are done.
+The iPhone test of `68bb087` still lacked shadows. Disassembly of the locally
+signed IPA confirmed that its front/back OPVAL selection was present. The
+[earlier mask experiment](https://github.com/devinhurry/gow3-macos-arm64/blob/d7d5c4ee/docs/ios-shadow-stencil-opval-20261226.md)
+observed 38,999 dark pixels when changing the producer reference. It sampled
+one receiver during loading. Its preview still showed the loading emblem.
+That count could not establish what reached the ground in battle.
 
-## Root cause
+The new experiment is on `exp/shadow-stencil-opval` at `6b61574`. Mac
+gameplay and a controlled comparison of final output are recorded below.
+iPhone visual acceptance is pending.
 
-GCN stencil state carries two values per face in `c[0x10c]` (front) /
-`c[0x10d]` (back): `STENCILTESTVAL` in the low byte (compare operand) and
-`STENCILOPVAL` in the top byte (the value a Replace op writes).
+## What the material shaders read
 
-Metal has only one stencil reference value, used both as the compare
-operand and as the Replace write value. `g3ApplyDraw`
-(`packaging/ios/DrawState.h`) always set the reference to TESTVAL.
+For a converted fragment that uses screen coordinates the scale on each
+axis is `logical / (physical == 0 ? logical : physical)`. When both values
+are zero this is 0/0. See the [FragCoord emitter](../gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_context_get_set.cpp)
+and [DefinePushDataBlock](../gpu/shadps4/shader_recompiler/backend/spirv/spirv_emit_context.cpp).
 
-In the Gaia first battle the depth prepass marks the ground with
-TESTVAL=0xff (three producer classes: 0xff ×5 draws, 0x81 ×10, 0x01 ×81;
-OPVAL is 1 for all, pass op = Replace, compare = Always). The ground
-therefore ended up marked 0xff instead of 1. The shadow receiver
-(`3af97853811d0c07_0`) tests stencil `Greater, ref=95, mask=95`, which
-rejects exactly the 0xff class — every pixel the shadow should land on.
-The shadow mask stayed all-lit (255) and no contact shadow appeared.
+| Guest buffer 0 | Byte offset | 32-bit word |
+|---|---:|---:|
+| Last packed buffer offset | 116 | 29 |
+| Motion parameter | 120 | 30 |
+| Physical scene extent | 124 | 31 |
+| Logical scene extent | 128 | 32 |
+| First logical image extent | 132 | 33 |
 
-## Evidence chain (Mac experiment host, capture43 checkpoint)
+The old indexed path wrote the two extents to 29 and 30. Its image slot
+formula could then overwrite 32. Post draws also wrote the wrong fields
+and sometimes mixed in the input extent. The original experiment checked
+the atlas extent at 36, which is a separate field.
 
-Experiment directory on the Air:
-`/Volumes/Example/GOW3/_build/gaia-producer-evidence-offline/`
-(deterministic blind pad injection via `drive-blind.py`; no extra Store,
-no pass splitting, no full readback, no added GPU wait).
+Disassembly of the `21c732` guest library found 353 fragment entries reading
+both scene fields. They include `3ea8243dc299f63d` variants 1 and 2 and
+`afcf54ae8793e4b3` variants 0 and 1. The `2c5209` Mac test image has the
+same guest library, JSON and all six recipes for the D2 material and the
+`3af97853811d0c07` receiver. The final tests also mounted the actual
+`21c732` image with the IPA's pair and seed.
 
-1. Producer side is fine: before the receiver reads slot 1 (2048²
-   Depth32Float_Stencil8, root 13, generation 468, compare LessEqual),
-   2110 same-root depth writes had already landed, generation writes
-   growing (2→289→396→685→792). Atlas texel stats: ~2.8% caster depth in
-   (0, 0.44], 82% clear 1.0, 15% zero tiles.
-2. Channel mapping is fine: the shadow factor is written to mask B and
-   the D2 consumer reads B (`shader_r_swizzle=4`). Forcing compare=Never
-   blackens ~4% of B, so the sampling path reaches the mask.
-3. Receiver PS disassembly + compute-kernel reproduction of its UV/ref
-   math predicts ~39k shadow pixels; the real mask was all 255.
-   Constant perturbations (ref+10, pixX−500, pixY−500) changed nothing.
-4. Debug PS (same bindings/interpolation, t/pixX/pixY/ref encoded into
-   mask channels): t sampling, pix and constant base are all correct;
-   the predicted in-bounds pixels lie outside the stencil-covered area.
-   attr0 perspective interpolation is harmless here (attr.z/w are linear
-   in x/y for the fullscreen quad).
-5. A/B chain (same checkpoint, bench autosample):
+[GuestAux.h](../packaging/ios/GuestAux.h) fixes the layout for indexed and
+post draws. The 540p and 720p AOT profiles each use a 1:1 scale. Zero image
+overrides ask the shader for the actual view dimensions, including the
+2048² depth atlas. The unified descriptor index can include buffer aliases
+and cannot be inferred from the Metal texture slot alone. The separate
+native shader size table is unchanged.
 
-   | Experiment | Shadow mask pixels |
-   |---|---|
-   | Baseline | 0 (all 255) |
-   | Widen OOB limits c16/c17 | 0 |
-   | Mask clear to 0 | 0 (blend is MIN; clear 1 is correct) |
-   | Receiver stencil Always | 38,930 (reproduction: 38,954) |
-   | Receiver compare GreaterEqual | 42,730 (diagnostic only) |
-   | **Producer reference = OPVAL** | **38,999 (reproduction: 39,013)** |
+## Stencil and caster bias
 
-   The OPVAL row changes no receiver state; it is the fix.
+The [GCN opcode definitions](../gpu/shadps4/video_core/amdgpu/regs_depth.h)
+distinguish Ones (2), ReplaceTest (3) and ReplaceOp (4). These write 255,
+the low byte and the high byte respectively. The prepass uses 3. The old
+experiment collapsed different classes into 1. At both gameplay probes
+(60 and 119) each resolution showed three Equal/ref 0 and three Greater/ref
+95 receiver draws with mask 95. Changing every class affected their
+coverage. The new reference follows the front descriptor on both faces
+when backface control is disabled, consistent with the
+[upstream register translation](https://github.com/shadps4-emu/shadPS4/blob/main/src/video_core/renderer_vulkan/vk_rasterizer.cpp).
+Disjoint read and write bits can share one reference. Incompatible
+reachable requirements stop the draw with `gnm-unsupported-stencil-reference`.
 
-Also found and fixed in the experiment host only (separate, not the shadow
-cause): aux `logical_image_sizes` written 2 words early (word 34 vs the
-shader's word 36; zero fallback to physical size made it harmless here),
-and sampler border hard-mapped to ClampToZero ignoring guest
-ClampBorder/White. Both deserve their own main changes with regression;
-neither restored the shadow when fixed alone.
+The shadow casters also requested polygon offset (`0x1a42`, slope 256,
+units 20000 or 30000). The adapter now sends the guest units, slope / 16
+and clamp through [Metal 4 setDepthBias](https://developer.apple.com/documentation/metal/mtl4rendercommandencoder/setdepthbias%28_%3Aslopescale%3Aclamp%3A%29?language=objc)
+and resets them on the next unbiased draw. This follows the repository's
+register translation. The comparison below holds stencil and bias fixed,
+so it only isolates the effect of the scene fields. No blend mask, shader,
+attachment store action or sample count was overridden in the candidate.
 
-## Fix on this branch
+## Controlled 540p comparison
 
-`packaging/ios/DrawState.h`, `g3ApplyDraw`, per face:
+The private Mac test `allmask540` used the same game and `21c732` inputs as
+`active540`. It followed the receiver's color address through the existing
+MSAA resolve and matched the actual texture or its parent at fragment bind.
+Group 217 recorded 140 such binds from 19 different fragment program IDs
+at slots 1–4. All exposed blue as red. D2 accounted for 80 binds. A separate
+D2-only toggle on `2c5209` did not reproduce the broad ground change.
 
-- If any stencil op (fail/zpass/zfail) maps to Metal Replace (guest ops
-  2/3/4, see `g3Stencil` in `Geometry.inc`) **and** compare is Always,
-  the reference value is OPVAL (`c[0x10c]>>24` / `c[0x10d]>>24`).
-  TESTVAL is unused by an Always compare, so nothing is lost.
-- Otherwise the reference stays TESTVAL.
-- Conflict case (compare != Always, Replace present, TESTVAL != OPVAL)
-  cannot be expressed with one Metal reference. It keeps TESTVAL
-  (compare correct, write wrong) and logs a throttled census line
-  `stencil-replace-conflict census=N face=… compare=… test=… opval=…`
-  (powers of two). If the census ever fires in real scenes, revisit
-  (split pass or shader-side stencil write).
-- Back face only takes the OPVAL path when back-face state is enabled
-  (`control & 128`); otherwise previous behaviour is preserved.
-- The receiver compare is **not** changed. GreaterEqual would also admit
-  the 0xff class and destroy the guest's material classification.
+During two short intervals only the converted consumers of this resolved
+texture alternated the two scene fields between zero and `0x021c03c0`.
+These are adjacent outputs from a running game. The zero condition isolates
+the old missing fields, with the rest of the candidate kept intact.
+The comparison uses the original output PNGs and 45 rows of the resolved
+mask (y = 6 + 12i, i = 0…44). The sparse copy used the existing command
+buffer and was read after normal completion. No extra render pass, Store,
+GPU wait, replacement shader or full intermediate readback was needed.
 
-`Screen.m` `resolveDepth` / fullscreen transfer also uses a Replace
-stencil state with `setStencilReferenceValue:draw->stencil`; that is a
-host-internal transfer where the reference *is* the intended written
-value (guest stencil clear/transfer value), so OPVAL semantics do not
-apply there. No change.
+| Output frames | Mask groups | Points | Zero | Correct | Zero | Correct |
+|---|---|---:|---:|---:|---:|---:|
+| 3436–3439 | 158–161 shadow | 1,662 | 102.65 | 84.88 | 103.37 | 85.76 |
+| 3436–3439 | 158–161 lit | 3,951 | 101.44 | 99.21 | 99.30 | 97.21 |
+| 3496–3499 | 218–221 shadow | 2,399 | 105.72 | 85.14 | 100.05 | 83.43 |
+| 3496–3499 | 218–221 lit | 1,678 | 104.84 | 105.58 | 105.92 | 104.37 |
 
-Impact: every draw with stencil Replace + Always compare now writes OPVAL
-instead of TESTVAL (previously the wrong value). Mac and iOS share this
-path. Regression needs: first-battle mask count, normal gameplay
-screenshot, other stencil-heavy scenes, and the conflict census staying
-silent.
+Each cell is the mean of floor((R + 2G + B) / 4) on an 8-bit scale.
+Use the ground on either side of the actors, x in [0,285) or [745,910)
+and 300 ≤ y ≤ 458. Keep the same positions across each four-frame window,
+with mask B below 32 throughout for shadow or at least 224 throughout for
+lit. The large drop follows the mask while lit ground remains close to its
+previous brightness. In the second window the shadow reaches both sides of
+the group. The comparison measures the material response. Exact shadow
+length and placement still need a device check against the game in motion.
 
-## Not yet verified
-
-- Visual acceptance: same camera/action before/after screenshots with the
-  character projection visibly following movement/light. Bench autosample
-  captured a loading icon, not the battle.
-- iOS 540p device run (this branch's experimental IPA, shaders `21c732`
-  unchanged).
-- Whether the 0xff/0x81/0x01 classes have guest meaning beyond this scene
-  (inferred: producer writes 1 uniformly; TESTVAL only feeds the
-  producer's own compare, unused here).
+See the [handoff](ios-shadow-handoff-20261226.md) for private run locations,
+inputs and device checks. The control switches and probes stay outside the IPA.

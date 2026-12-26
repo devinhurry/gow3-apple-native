@@ -1,177 +1,90 @@
-# GOW3 首战阴影缺失 · 交接文档（2026-12-26 更新）
+# 盖亚首战阴影交接（2026-12-26）
 
-> 状态：**阴影未确认修复**。Mac 实验宿主已定位根因并验证 mask 恢复，
-> 但 iOS 真机实验包 `68bb087` Gary 反馈阴影好像仍未修复。
-> 本文档区分「已证实 / 推测 / 未验证」，接手者不要把实验结论当交付结论。
+实验分支 `exp/shadow-stencil-opval` 的渲染代码在 `6b61574`。
+Mac 使用 iPhone 配套的 `21c732` 图形包，540p 和 720p 均看到了随战斗变化的地面投影。
+**还需 iPhone 实测**，确认前保持在实验分支。
 
-## 1. 现状
+## 真机复测
 
-- 仓库 `devinhurry/gow3-macos-arm64`，Mac 本地 `$REPO`。
-- `main = a987175`：含音频 QoS 修复（`a3b31a5` producer 线程 USER_INTERACTIVE、
-  `a987175` 全部 guest 线程 USER_INTERACTIVE，对齐 nxnative）。
-  Gary 真机反馈音频好转（未量化，filler 占比待新日志对比，修复前 35–39%）。
-- 实验分支 `exp/shadow-stencil-opval`，提交 `68bb087`
-  「ios: stencil Replace reference uses OPVAL when compare is Always (exp)」，
-  从 main 建，含音频修复。已推 GitHub 并拉本地。
-- 实验包：`/Volumes/Example/GOW3/iOS/68bb087-exp-shadow-build28-21c732/`
-  `GOW3-CUSA01740-exp-shadow-68bb087.ipa`（未签名 39,515,179 字节，
-  SHA-256 `6e1926a106b367cc019f10d2cc822995a993e66e58d628178085754888f8a4eb`），
-  Gary 用 `$LOCAL_SIGN_SCRIPT` 签名（大内存权限）后传 pgyer
-  `[已移除测试包下载链接]`。
-  Build 28（build.py 硬编码，与主线同号同 bundle，覆盖安装），shaders `21c732` 不变。
-- **Gary 真机反馈（2026-12-26 11:08）：阴影好像还没有修复。**
-  具体场景/机位/分辨率（540p/720p）未记录，待确认。
-- 阴影根因文档（实验分支内）：`docs/ios-shadow-stencil-opval-20261226.md`。
+本地已签名实验包在 `/Volumes/Example/GOW3/iOS/6b61574-exp-shadow-build28-21c732/`
+下，文件名为 `GOW3-CUSA01740-exp-shadow-6b61574-Device.ipa`。版本仍为
+0.3.0 Build 28，与旧版共用 `org.gow3apple.ios`。按文件名区分，覆盖安装即可。
+SHA-256 为 `1ab8d3a63e4d80ad700fe7178c8740602c0a5c0cad6b449801ae5aae21e86dec`。
+本次没有上传分发平台。
 
-## 2. 完整证据链（Mac 实验宿主，已证实）
+沿用现有 ROM 和 `shaders-21c732.img`。先用 540p、原生宽高比、默认 2× MSAA，
+载入盖亚首战。出现 Basic Attacks 教程后，沿明亮石面跑向右侧着火的树，
+再往左跑并跳起。看奎托斯和敌人脚边向侧面延伸的影子是否跟随动作、
+跳起时是否与脚分开。风暴中地面会大范围变暗，最好连续录下几秒，
+包含亮处和转向。若仍缺影，保留分辨率、MSAA、机位和实际安装包名。
+如遇 Build 29 曾出现的 `depth-registration-invalid`，另记完整错误和配置。
 
-实验宿主：`/Volumes/Example/GOW3/_build/gaia-producer-evidence-offline/`
-（capture43 副本 + 环形记录 + drive-blind.py 盲按键进世界）。
-约束全程遵守：不额外 Store、不拆 pass、不全量读回、不加 GPU 等待，
-texel 统计在既有 drain 点做。
+## 上次为什么误判
 
-1. **Producer 无问题**：frame 10534，receiver 以 slot 1 读入 2048²
-   Depth32Float_Stencil8（root 13、generation 468、compare LessEqual）之前，
-   同 root 已有 2110 次深度写入（`gaia-producer-summary root_depth_writes=2110`，
-   root_gen_writes 持续增长）。四项判据（同轮/同物理区间和代次/早于读取/
-   确实深度写入）全过。角色确实往地面读的那张图集写了。
-   - 之前证据行不触发是探针谓词 bug（`ib.contents` 恒 null），与阴影无关。
-2. **图集有内容**：证据帧 drain 后统计，82% clear=1.0、15% 为 0（未用 tile）、
-   约 2.8%（~1850/65536 采样）是 (0, 0.44] 的 caster 深度，值域合理。
-   内容集中在左上约 768×768，与 cascade1 子矩形（约 552×885）吻合。
-3. **Mask 通道一致**：阴影因子写 B 通道，D2 消费者经
-   `shader_r_swizzle=4`（MTLTextureSwizzleBlue）读 B。compare 强制 Never 时
-   B 通道约 4% 覆盖区变黑，链路通。基线 mask 四通道全 255（恒全亮）。
-4. **Receiver PS 公式**（AIR 反汇编 `g3_3af97853811d0c07_0`）：
-   `t = texture(fs_img0, attr0.xy).r`（线性深度，量级几十）；
-   由 t、x_ndc、y_ndc 与常量 c0–c23 算 pixX/pixY/ref；
-   pix 越界输出 1.0，否则 `sample_compare(fs_img1, UV=(pixX/W, pixY/H), ref)`，
-   W/H = AuxData logical_image_sizes[3]（word36，2048）。
-5. **Compute 复现**：按公式复现预测约 38,924–40,098 in-bounds 像素应为阴影，
-   但实际 mask 全亮。常量扰动 A/B（ref+10、pixX−500、pixY−500、aux 改值）
-   全部无变化 → 嫌疑转到 PS 实际输入/stencil 覆盖。
-6. **Debug PS 实测**：t、pixX、pixY、ref 编码进 mask 四通道。
-   t 采样无误，pix 与手算一致；stencil 覆盖区内 pix 全部越界，
-   复现的 39k 阴影像素不在 stencil 覆盖区内——这解释了「复现预测有影、
-   实际全亮」。
-7. **Stencil 根因判定**：深度 prepass 三类标记 TESTVAL=0xff（5 draw）/
-   0x81（10）/0x01（81），OPVAL 恒为 1，pass op=3（host 映射 Replace），
-   compare=Always。GCN 的 Replace 写 OPVAL（`c[0x10c]` 最高字节），
-   Metal 的 Replace 写 reference，host 把 reference 设成了 TESTVAL
-   （最低字节）。地面被标 0xff，receiver stencil 测试
-   `Greater, ref=95, mask=95` 恰好排除 0xff 类，阴影落点全在该类区域。
-8. **A/B 验证**（每轮同 checkpoint，bench autosample）：
-   - 原始：mask 全 255，阴影 0
-   - 放宽 OOB 限值 / mask 清零：仍无阴影
-   - receiver 关 stencil（Always）：阴影 38,930 ≈ 复现 38,954
-   - receiver compare 改 GreaterEqual：42,730 ≈ 复现 42,746（诊断用，非修复）
-   - **producer reference 改 OPVAL：阴影 38,999 ≈ 复现 39,013，receiver 未改**
+Gary 已在 iPhone 上确认 `68bb087` 没解决阴影问题。反汇编本地已签名包，
+`g3ApplyDraw` 确实包含取 OPVAL 的路径。此前统计到的 38,999 个暗像素来自
+加载阶段的单次接收测试，预览仍是加载标志。进入战斗后，每组实测有三次
+Equal/ref 0 和三次 Greater/ref 95，地面还涉及多种材质。
 
-## 3. 已排除清单
+- 模板操作 3 写 TESTVAL，4 才写 OPVAL，2 写全 1。旧实验把不同类别都写成了 1。
+  在相同控制字 `0x7007b7` 和操作字 `0x30030` 下，本次取样看到旧版把
+  0、1、127 全写为 1，新版分别保留了 0、1、127。
+- 片元坐标换算要读第 31、32 个 32 位字（从 0 开始）。旧版写入 29、30，
+  可能造成 0/0。接收着色器用的图集尺寸在另一个字段。现在索引绘制和后处理
+  共用按实际字节偏移校验的布局。原生着色器保持自己的参数表。
+- 阴影绘制还漏传了多边形深度偏移。现在按寄存器设置，下一次关闭时重置。
+  未改混合写掩码、采样器边界、着色器、附件存储或读取策略。
 
-- producer 提交侧（2110 次写入实测）
-- compare 方向、filters（双线性无 mip）
-- stencil 翻译本身（front/back 4:95:95:0 解码正确）
-- aux 尺寸错位（见 §4，修后仍无影）
-- sampler border（见 §4，修后仍无影）
-- 通道映射 / writeMask BGR 交换（因子写 B、D2 读 B 一致；
-  **不要改 g3Blend writeMask 公式**，通用代码且与阴影无关）
-- attr0 插值（noperspective 嫌疑排除：attr.z/w 是 x/y 线性函数，
-  透视插值不扭曲；debug PS 实测梯度正常）
-- blend 公式（Min(src,dst)，不丢弃）
-- 常量缓冲基址/后半段（c24 后全零，base=0 实测）
+[详细数据与计算方式](ios-shadow-stencil-opval-20261226.md) 记录了两轮连续四帧的对照。
+[旧交接及原实验资产索引](https://github.com/devinhurry/gow3-macos-arm64/blob/d7d5c4ee/docs/ios-shadow-handoff-20261226.md)
+保留在历史提交，里面对操作 3 和场景尺寸的判断已更正。
 
-## 4. 附带 bug（真实存在，实验已修，未进 main）
+## Mac 实测与复现
 
-1. **Aux 错位 +2 word**：receiver PS 读 word36 做 slot1 尺寸除数，
-   宿主公式 `32+base+buffers+index`（`BindingPlan.h:13`）写到 word34。
-   差值 = 起始常数 32 vs 33 + constant alias 多占一个 unified 编号。
-   D2 变体同一布局（读 word31/32/38），与历史提交 `6eca0b1` 的
-   AUX 31/32 补丁吻合。shader 有零值回退到物理尺寸（2048²），
-   推测无害；实验补写 words[35/36] 后 `aux_slot1=08000800` 生效但仍无影。
-   通用修复方向：`33+base+buffers+alias数+index`，需评估无 alias shader
-   的 +1 偏差与 D2 补丁交互。
-2. **Sampler border 硬映射**：guest 描述符 clamp=ClampBorder、border=White
-   （d[3]=0x80000000），宿主 `materialSampler` 硬映射 ClampToZero 且不读 s[3]。
-   实验改 ClampToBorderColor+OpaqueWhite 后仍无影。修复本身正确，
-   防图集外误影，不决定图集内投影。
+2026-12-26，MacBook Air M2、16 GB、macOS 26.6.2，原生 ARM64 AOT，
+Metal 4，2× MSAA，关闭插帧、PSO 归档和清单。使用同一份隔离的 capture43
+自动存档，每次新建用户目录。四轮均通过 `AIR_GAIA_CHECKPOINT` 的
+278,528 字节完整读取检查，输出 8 张 PNG，正常到达 `End of bounded run`。
+Mac 宿主使用本地 AOT 对象与当前渲染代码，保留截图和日志探针。
+这些回放用于看画面，不能作为手机性能数据。
 
-两者值得进 main，但**不能宣称修阴影**。
+本地目录为 `/Volumes/Example/GOW3/_build/`，下表各目录统一加前缀
+`capture43-gaia-headless-native-dec26-`。每目录内有 `play.log` 和
+`gaia-observe-01.png` 至 `gaia-observe-08.png`。
 
-## 5. 真机未修复的可能原因（排序）与下一步验证
+| 目录后缀 | 内容 | 可核对的画面 |
+|---|---|---|
+| `control540` | `d7d5c4ee` 的旧渲染代码，960×540 | 第 4 张，输出 3408，向右跑时地面缺影 |
+| `active540` | `6b61574`，960×540 | 第 4 张，输出 2918，树旁地面出现长影。第 6 至 8 张转向并交战 |
+| `active720` | `6b61574`，1280×720 | 第 4、6、8 张，输出 3151、3224、3306 |
+| `allmask540` | `6b61574` 加仅限 Mac 的交替对照 | 第 1、3、5、7 张清零尺寸，第 2、4、6、8 张填入 960×540 |
 
-### 可能原因
+前三轮在宿主输出 1750、2250、2400 依次按圆圈、下、圆圈。
+读档后按首次出现 D2 绘制的不同输出计数，50 向右，96 跳跃，132 向左，175 再跳。
+在 3、32、60、90、120、160、200、238 请求截图。敌人位置、闪电和镜头随实时时序变化，
+跨轮比较对齐动作和场景，不作同帧像素差分。
 
-1. **exp 包增量链接未真正含修复（优先排查）**：打包只重编了 `Screen.m.o`，
-   增量链接 a987175 产物。`DrawState.h` 的 `g3ApplyDraw` 若被其他 .o 内联
-   （Geometry.inc 等包含方），那些 .o 没重编则修复不在包内或只部分生效。
-2. **iOS 540p 路径差异**：真机可能走 Game540 / 不同 shader 变体 /
-   不同 receiver，Mac 实验宿主是 1280×720 原生路径。540p 还有独立的
-   Build 29 `depth-registration-invalid` 问题（见原交接），与阴影分开。
-3. **Stencil 冲突情形**：compare≠Always + Replace + TESTVAL≠OPVAL 时
-   fallback 保留 TESTVAL（比较对、写入错）。真机场景若大量命中冲突，
-   阴影仍缺。census 日志 `stencil-replace-conflict` 可证。
-4. **D2 消费者 iOS swizzle 差异**：Mac 上因子写 B、D2 读 B 一致；
-   iOS 变体若 swizzle 不同，mask 有影也显示不出来。
-5. **观察场景/机位差异**：Gary 观察位置可能不在首战盖亚接触投影区，
-   或阴影很淡被忽略。需同机位截图确认。
+`allmask540` 在 62 向右、106 向左、170 回中。它只切换真正绑定本轮已解析阴影纹理的
+转换材质的两个尺寸字段，模板和深度偏移固定。输出 3496–3499 中，持续落在阴影里的
+2,399 个地面采样点，平均亮度依次为 105.72、85.14、100.05、83.43。
+持续受光的 1,678 点对应 104.84、105.58、105.92、104.37。阴影覆盖范围随动作与光照变化，
+仍需在手机上检查斜长投影的位置及长度。
 
-### 下一步验证步骤（按序）
+本地复测工具在同一构建目录的 `exp-6b61574-shadow/mac-check/`。在仓库根目录
+加载该目录的 `env.sh`，用 `python3 -B "$W/metrics.py"` 可重算上述数值。
+`control.py` 使用保留的旧宿主，`use21.py` 和 `all21.py` 分别重建常规宿主与对照宿主。
+新一轮另取未使用过的目录后缀，540p 后缀中须含 `540`。资产、存档、截图及探针未入库。
 
-1. 确认包内二进制含 OPVAL 逻辑：反汇编 exp 包主二进制 `g3ApplyDraw`
-   相关代码，或查字符串 `stencil-replace-conflict` 是否存在；
-   不存在/逻辑缺失 → 全量重编（所有包含 DrawState.h 的 .o）重新打包 A/B。
-2. 真机抓日志：开诊断，同场景记录 `stencil-replace-conflict` 计数、
-   receiver/mask 相关行，与 Mac 实验数值对照。
-3. 540p 与 720p（原生宽高比）各测一轮，确认是否路径差异；
-   记录 Gary 观察的场景、机位、分辨率。
-4. 若包内修复确认存在且日志无冲突：查 iOS receiver 变体与 D2 swizzle，
-   在 iOS 路径复现 mask 统计（或 Mac 宿主切 540p 配置复现）。
-5. 视觉验收：同机位同动作前后截图，投影随动作/移动变化才算修复。
+## 回归范围
 
-## 6. 实验资产位置
+从 `a987175` 的双分辨率链接清单核对依赖，重编了包含本次所有渲染改动的
+`Screen.m.o`，540p 和 720p 各保留 37 个 AOT 对象。独立覆盖检查通过
+97,567 个着色器 ID。已验证签名、大内存权限、归档完整性和双分辨率元数据。
+签名包的 ARM64 `__text` 与重新链接的二进制逐字节一致，配对清单和 PSO 种子
+与最终 Mac 回放使用的文件一致。详情在包目录的 `DEVICE-RECEIPT.json`、
+`PACKAGE-RECEIPT.json` 和 `independent-coverage.json`。
 
-- 实验宿主：`/Volumes/Example/GOW3/_build/gaia-producer-evidence-offline/`
-  （环形记录、debug PS、aux/border 修复、mask 四通道统计 `gaia-mask4`、
-  备份 `Geometry.inc.pre-debugps.bak` 等；A/B hack 开关在
-  `Geometry.inc` / `GaiaShadowBenchRead.inc`）
-- 确定性进世界 driver：同目录 `drive-blind.py`（pad.txt 盲按键，
-  frame 350 CIRCLE 跳片头 → DOWN+CIRCLE 选 LOAD，
-  以 `AIR_GAIA_CHECKPOINT` 为成功判据；菜单到达不再靠图像检测）
-- 各轮输出：`/Volumes/Example/GOW3/_build/capture43-gaia-headless-native-shadow-receiver-*/`
-  （producer 第 1–25 轮、witness、auxfix、stats、borderblack、comparenever、
-  stencilalways、debugps、attr、limit、maskclear、stencil、gequal、
-  stencillog、opval 等，play.log 含关键日志行）
-- 反汇编与 patch 脚本：Muse VM `$LOCAL_DIAGNOSTICS/`
-  （receiver PS/VS AIR、patch_*.py、本交接副本）
-- 原交接：`$LOCAL_HANDOFF/GOW3-______-2026-12-26.md`
-  （D2 AUX 31/32 修复、Build 29 540p depth 错误、Vulkan 参考状态）
-- iOS 包目录：`/Volumes/Example/GOW3/iOS/68bb087-exp-shadow-build28-21c732/`
-  （含 PACKAGE-RECEIPT.json，标 EXPERIMENT）
-
-## 7. 约束与验收标准
-
-- Mac 实验、iOS 发布候选、资产分开；阴影修复确认前不进 main
-  （Gary 指示先放实验分支）。
-- 实验约束：不额外 Store、不拆 pass、不全量读回、不加 GPU 等待；
-  texel 检查用既有同步点受限对比，不用强制拆 pass 冒充自然帧。
-- 不跑 Vulkan 参考（内存保护线：需 7104 MiB + 2 GiB headroom，
-  不绕过、不关 Gary 程序）；Metal 路线优先。
-- 签名：SSH 内 codesign 因登录钥匙串锁定失败，Gary 在 GUI 终端跑
-  `$LOCAL_SIGN_SCRIPT`（快）；避免 GOW3 `sign_play.py`
-  全量重审计。pgyer 上传从 Mac 用 nvm Node PATH，公开安装无密码。
-- 改完代码拉到 Mac 本地（Gary 要求 always）；打包回复注明 6 位 commit。
-- **验收**：同机位、同动作、同配置前后原始截图，角色投影随动作/光照
-  明显变化；证据链 角色写入 → 地面读取 → 最终呈现闭环；
-  Mac live-host、iOS 540p 真机、未验证范围分开报告。
-  参数验证、mask 像素数、包上传都不算阴影修复交付。
-- Build 29 540p `depth-registration-invalid` 是独立问题，
-  不要归因于阴影/AUX 修复，不要靠删 Store/跳检查/关 alias invalidation 绕过。
-
-## 8. 未验证项汇总
-
-- iOS 真机阴影视觉验收（exp 包反馈未修复，原因待 §5 排查）
-- exp 包二进制是否完整含 OPVAL 修复（增量链接嫌疑）
-- stencil 冲突情形真实发生率（census 未抓）
-- aux/border 通用修复的影响面（未进 main）
-- 音频 QoS 修复量化（filler 占比新日志未抓）
+Metal 4 实际绑定、着色器布局、模板和深度采样、后处理参数提交、iPhone SDK
+语法等合计 51 项通过。可选计算着色器测试缺原始 MSL，跳过 1 项。
+`test_real_metal4_queue` 在本机三提交容量下触发 `prepareLifetime:1399`，
+用 `d7d5c4ee` 的独立源码复跑也在同一行失败。未改队列或放宽断言。
