@@ -214,6 +214,8 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     NSMutableArray<NSData *> *_evictKeys;
     uint64_t _issued, _retired;
     BOOL _profile;
+    _Atomic bool _sceneTiming;
+    _Atomic uint64_t _sceneGPU, _sceneInvalid;
     _Atomic uint64_t _gpu, _wait, _commits, _passes, _copied, _shared;
     _Atomic uint64_t _breaks[G3PassCount], _seals[G3PassCount], _folds, _draws, _badTime;
     _Atomic uint64_t _waitSlot, _waitResult, _waitNS[G3PassCount], _waitCount[G3PassCount];
@@ -519,6 +521,29 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     return defer || [self submit:NO reason:reason error:error];
 }
 
+- (void)setSceneTiming:(BOOL)enabled {
+    atomic_store(&_sceneTiming,enabled);
+}
+
+- (uint64_t)sceneGPUTimeWithInvalidCount:(uint64_t *)invalid {
+    *invalid=atomic_load(&_sceneInvalid);
+    return atomic_load(&_sceneGPU);
+}
+
+- (void)recordGPUTime:(id<MTL4CommitFeedback>)feedback {
+    const bool timing=atomic_load_explicit(&_sceneTiming,memory_order_relaxed);
+    if (!timing && !_profile) return;
+    const double start=feedback.GPUStartTime,end=feedback.GPUEndTime;
+    if (start>0 && end>=start && isfinite(end)) {
+        const uint64_t ns=(uint64_t)((end-start)*1e9);
+        if (_profile) _gpu+=ns;
+        if (timing) _sceneGPU+=ns;
+    } else {
+        if (_profile) ++_badTime;
+        if (timing) ++_sceneInvalid;
+    }
+}
+
 - (void)breakPass:(G3Reason)reason draws:(NSUInteger)draws {
     if (_profile) { ++_breaks[reason]; _draws+=draws; }
     _cut.draws+=draws;
@@ -554,11 +579,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     [f.objects addObject:f.commands];
     MTL4CommitOptions *opt=[MTL4CommitOptions new];
     [opt addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
-        if (_profile) {
-            double start=feedback.GPUStartTime,end=feedback.GPUEndTime;
-            if (start>0 && end>=start && isfinite(end)) _gpu+=(uint64_t)((end-start)*1e9);
-            else ++_badTime;
-        }
+        [self recordGPUTime:feedback];
         if (feedback.error) {
             [_timeline fail:feedback.error];
             if (_onFailure) _onFailure(feedback.error);
@@ -653,11 +674,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 #endif
         // The callback owns only the immutable sequence, never the recyclable slot.
         [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
-            if (_profile) {
-                double begin=feedback.GPUStartTime,end=feedback.GPUEndTime;
-                if (begin>0 && end>=begin && isfinite(end)) _gpu+=(uint64_t)((end-begin)*1e9);
-                else ++_badTime;
-            }
+            [self recordGPUTime:feedback];
             [timeline feedback:sequence error:feedback.error];
 #ifdef G3_IOS_FIRST_BATTLE
             if (!feedback.error) g3FirstBattleCalibrationMetal(calibration,sequence,true);

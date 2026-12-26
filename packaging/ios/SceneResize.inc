@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Screen's serial PM4 producer owns all surfaces. UIKit/AppKit only publish
-// a packed pair. The game's VideoOut, CPU readback and drawable stay separate.
-- (BOOL)requestSceneSize:(G3PlayExtent)size {
+// a packed pair or an automatic request. The game's VideoOut, CPU readback and drawable stay separate.
+- (BOOL)canFitScene:(G3PlayExtent)size {
     if (!g3ValidScene(size)) return NO;
     // Reserve room for both generations of full/half color, depth and MSAA
     // during a switch. Never silently clamp a request to a different size.
     uint64_t budget=_device.recommendedMaxWorkingSetSize;
     if (budget && (uint64_t)size.width*size.height*128>budget) return NO;
+    return YES;
+}
+
+- (BOOL)requestAdaptiveScene {
+    if (![self canFitScene:g3AdaptiveExtent(540,self.playExtent)]) return NO;
+    atomic_store(&_requestedScene,G3_SCENE_AUTO60);
+    return YES;
+}
+
+- (BOOL)requestSceneSize:(G3PlayExtent)size {
+    if (![self canFitScene:size]) return NO;
     atomic_store(&_requestedScene,g3PackScene(size));
     return YES;
 }
@@ -135,7 +146,22 @@
 }
 
 - (BOOL)applySceneRequest:(NSError **)error {
-    G3PlayExtent next=g3UnpackScene(atomic_load(&_requestedScene));
+    const uint64_t request=atomic_load(&_requestedScene);
+    G3PlayExtent next;
+    if (request==G3_SCENE_AUTO60) {
+        if (!_guestSize.width) return YES;
+        if (!_adaptiveScene.preset) [_replay setSceneTiming:YES];
+        uint64_t invalid;
+        const uint64_t gpu=[_replay sceneGPUTimeWithInvalidCount:&invalid];
+        unsigned level=g3AdaptiveStep(&_adaptiveScene,clock_gettime_nsec_np(CLOCK_UPTIME_RAW),atomic_load(&_renderedFrames),gpu,invalid);
+        next=g3AdaptiveExtent(level,_guestSize);
+    } else {
+        if (_adaptiveScene.preset) {
+            [_replay setSceneTiming:NO];
+            _adaptiveScene=(G3AdaptiveScene){0};
+        }
+        next=g3UnpackScene(request);
+    }
     if (!next.width || g3SameSize(next,_scene)) return YES;
     if (_pass || _pendingDepth || _ps4ComputeEncoder) return NO;
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *pending=[NSMutableDictionary dictionary];

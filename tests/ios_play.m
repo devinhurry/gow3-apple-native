@@ -728,7 +728,9 @@ int main(int argc, const char **argv) {
             screen.playViewport=CGSizeMake(view.width,view.height);
         }
         const char *scene=getenv("G3_SCENE_SIZE");
-        if (scene) {
+        if (scene && !strcmp(scene,"auto60")) {
+            if (![screen requestAdaptiveScene]) return 2;
+        } else if (scene) {
             G3PlayExtent size;
             if (!g3ParseScene(scene,&size) ||
                 ![screen requestSceneSize:size]) return 2;

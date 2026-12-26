@@ -93,5 +93,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes;
 - (BOOL)visibility:(id<MTLBuffer>)slots from:(unsigned)first count:(unsigned)count event:(uintptr_t)address;
 - (BOOL)pendingVisibility:(uintptr_t)address;
+// Independent of the optional, resetting 60-output diagnostics.
+- (void)setSceneTiming:(BOOL)enabled;
+- (uint64_t)sceneGPUTimeWithInvalidCount:(uint64_t *)invalid;
 - (void)profileFrame;
 @end

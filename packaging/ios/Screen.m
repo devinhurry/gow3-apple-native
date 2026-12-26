@@ -13,6 +13,9 @@ typedef struct {
 } G3ScreenPacing;
 #endif
 #include "PrePlayGraphics.h"
+#if G3_PLAY_ASPECT
+#include "AdaptiveScene.h"
+#endif
 #include "MetalDisplayLink30.h"
 #include "DualColorLayout.h"
 #if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
@@ -367,6 +370,7 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     _Atomic(uint64_t) _slotScene[16];
     id<MTLTexture> _scanoutTargets[16];
     G3PlayExtent _guestSize, _scene;
+    G3AdaptiveScene _adaptiveScene;
     id<MTLLibrary> _resizeLibrary;
     NSMutableDictionary<NSNumber *,id<MTLRenderPipelineState>> *_resizePipelines;
     id<MTLDepthStencilState> _resizeDepth;
@@ -521,7 +525,8 @@ static BOOL g3PacingWindow(G3ScreenPacing *p,uint64_t scene) {
     os_unfair_lock_unlock(&p->guard);
     return report;
 }
-static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,double span,const char *reason) {
+static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,double span,const char *reason,
+                           uint64_t lastRender,unsigned samples) {
     const double rate=w.confirmed>1 && w.last>w.first ? (w.confirmed-1)/(w.last-w.first) : -1;
     g3_mobile_log("present-pacing scene=%llu picture=%llu window_ms=%.1f window=%s copied=%llu attributed_copies=%llu new_copied_sources=%llu "
                   "cap_deferrals=%llu opportunities=%llu nil_drawable=%llu submitted=%llu callbacks=%llu presented=%llu "
@@ -532,8 +537,10 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
                   w.newSource,w.repeatSource,w.unknownSource);
     double p95=0,max=0;
     const bool valid=g3PaceActualIntervals(&w,&p95,&max);
-    g3_mobile_log("present-actual-intervals scene=%llu picture=%llu timestamps=%u overflow=%d valid=%d p95_ms=%.2f max_ms=%.2f",
-                  scene,picture,w.actualCount,w.actualOverflow,valid,p95,max);
+    g3_mobile_log("present-actual-intervals scene=%llu picture=%llu timestamps=%u overflow=%d valid=%d p95_ms=%.2f max_ms=%.2f "
+                  "last_render=%ux%u host_samples=%u",
+                  scene,picture,w.actualCount,w.actualOverflow,valid,p95,max,
+                  (unsigned)(lastRender>>32),(unsigned)lastRender,samples);
 
 }
 - (void)pacingPresented:(double)shown picture:(uint64_t)picture scene:(uint64_t)scene {
@@ -558,7 +565,8 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
         p->windowStart=0;
     }
     os_unfair_lock_unlock(&p->guard);
-    if (elapsed) g3PacingReport(state.generation,picture,summary,elapsed/1e6,"time");
+    if (elapsed) g3PacingReport(state.generation,picture,summary,elapsed/1e6,"time",
+                                atomic_load(&_videoOutSize),_singleSample ? 1 : 2);
 }
 - (void)startPacingObservation {
     G3ScreenPacing *p=calloc(1,sizeof(*p));
@@ -618,7 +626,8 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
     if (!_queue || !_pipeline) return NO;
 #if G3_PLAY_ASPECT
     _guestSize=(G3PlayExtent){width,height};
-    _scene=g3UnpackScene(atomic_load(&_requestedScene));
+    const uint64_t request=atomic_load(&_requestedScene);
+    _scene=request==G3_SCENE_AUTO60 ? g3AdaptiveExtent(432,_guestSize) : g3UnpackScene(request);
     if (!_scene.width) _scene=_guestSize;
     atomic_store(&_publishedScene,g3PackScene(_scene));
 #endif
@@ -1092,7 +1101,8 @@ static _Atomic unsigned airUiScanoutTraceBudget;
 #endif
     if (_displayRing) [_displayRing publishOn:_queue];
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-    if (pacingReport) g3PacingReport(pacingScene,upcoming,pacingWindow,pacingSpan,"copies");
+    if (pacingReport) g3PacingReport(pacingScene,upcoming,pacingWindow,pacingSpan,"copies",
+                                     atomic_load(&_videoOutSize),_singleSample ? 1 : 2);
 #endif
     [_replay profileFrame];
     void (^callback)(BOOL) = self.frameAvailable;

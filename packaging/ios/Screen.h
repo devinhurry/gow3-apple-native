@@ -7,6 +7,7 @@
 @property(nonatomic, readonly) id<MTLDevice> device;
 #if G3_PLAY_ASPECT
 @property(nonatomic) CGSize playViewport;
+- (BOOL)requestAdaptiveScene;
 - (BOOL)requestSceneSize:(G3PlayExtent)size;
 @property(nonatomic, readonly) G3PlayExtent currentSceneSize;
 @property(nonatomic, readonly) G3PlayExtent playExtent;
