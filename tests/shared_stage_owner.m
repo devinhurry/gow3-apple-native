@@ -90,6 +90,14 @@ int main(void) { @autoreleasepool {
     assert(g3GuestScene(&data.aux,1280,720));
     assert(!g3GuestScene(&data.aux,0,720) && !g3GuestScene(&data.aux,960,65536));
     assert(data.aux.sceneSize==0x02d00500 && data.aux.logicalSceneSize==0x02d00500);
+    assert(g3GuestDimensions(&data.aux,960,540,1280,720));
+    assert(data.aux.sceneSize==0x021c03c0 && data.aux.logicalSceneSize==0x02d00500);
+    assert(!g3GuestDimensions(&data.aux,960,540,0,720));
+    assert(!g3GuestDimensions(&data.aux,960,540,1280,65536));
+    G3GcnAux gcn={0};
+    assert(g3GcnBufferSize(&gcn,55,1024));
+    assert(!g3GcnBufferSize(&gcn,56,512) && !g3GcnBufferSize(&gcn,55,UINT32_MAX+1ull));
+    assert(gcn.buf_sizes[55]==1024);
     a.width=128; a.height=64;
     assert(g3CanFoldDepth((id)a,(id)a,YES,NO,32,48));
     assert(!g3CanFoldDepth((id)a,(id)a,NO,NO,32,48));

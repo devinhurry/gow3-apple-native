@@ -29,7 +29,7 @@ static inline BOOL g3PostUpload(G3MetalReplay *replay,id<MTL4ArgumentTable> tabl
                                 const G3PostData *data,BOOL vertices) {
     if (!table) return NO;
     G3Range r=[replay allocate:sizeof(*data)];
-    if (!r.contents || !r.gpuAddress || r.length<sizeof(*data)) return NO;
+    if (!r.contents || !r.gpuAddress || r.gpuAddress%G3_AUX_ALIGNMENT || r.length<sizeof(*data)) return NO;
     memcpy(r.contents,data,sizeof(*data));
     g3PostBind(table,r.gpuAddress,vertices);
     return YES;

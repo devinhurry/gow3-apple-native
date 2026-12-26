@@ -38,8 +38,7 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
     const uint8_t *p=recipe.bytes;
     unsigned words,count,extended=2;
     const uint8_t *attributes,*descriptors,*classes=NULL;
-    stage->nativePS=recipe.length>=16 && !memcmp(p,"G3P2",4);
-    if (stage->nativePS || (recipe.length>=16 && !memcmp(p,"G3L2",4))) {
+    if (recipe.length>=16 && (!memcmp(p,"G3P2",4) || !memcmp(p,"G3L2",4))) {
         if (g3Word(p+4)!=program) return g3LayoutReject(failure,"malformed-layout");
         words=p[12]; stage->base=p[14]; count=p[15];
         unsigned resources=p[13], at=0;
@@ -290,22 +289,28 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     G3_PHASE_SCOPE(bindTiming,GTBind);
     G3_PHASE_COUNT(GPBind,1);
     NSData *data=plan[0];
-    const G3BindingOp *ops=data.bytes;
-    NSUInteger count=data.length/sizeof(*ops);
+    const G3StagePlan *bindings=data.bytes;
+    const G3BindingOp *ops=bindings->ops;
+    NSUInteger count=bindings->count;
+    const int layout=bindings->auxLayout;
     MTLRenderStages stageMask=table==g_vt ? MTLRenderStageVertex : MTLRenderStageFragment;
     // nxnative encode_args: reuse the immutable block for the same pass
     // and stage. GNM has no NVN binding generation: compare the generated
     // bytes, never skip a guest descriptor, uniform or resource read.
     struct {
-        union { G3GuestAux guest; uint32_t native[192]; };
+        union { G3GuestAux guest; G3GcnAux gcn; };
         uint32_t sizes[64];
     } args={0};
     const float viewport[4]={8192,8192,8192,8192};
-    if (stage->flat) memcpy(args.native,stage->viewport,sizeof(stage->viewport));
-    else memcpy(args.guest.viewport,viewport,sizeof(viewport));
-    // Depth-only draws have no color extent and still need a unit ratio.
-    if (!stage->nativePS && !g3GuestScene(&args.guest,base ? base.width : 1,base ? base.height : 1))
-        return g3BindError(stage,__LINE__,UINT_MAX);
+    if (layout==G3_AUX_SCENE) {
+        memcpy(args.guest.viewport,viewport,sizeof(viewport));
+        // Depth-only draws have no color extent and still need a unit ratio.
+        if (!g3GuestScene(&args.guest,base ? base.width : 1,base ? base.height : 1))
+            return g3BindError(stage,__LINE__,UINT_MAX);
+    } else if (layout==G3_AUX_GCN) {
+        if (stage->flat) memcpy(args.gcn.viewport,stage->viewport,sizeof(stage->viewport));
+        else memcpy(args.gcn.viewport,viewport,sizeof(viewport));
+    }
     uint32_t *sizes=args.sizes;
     G3Range buffers[12]={};
     unsigned byteCount[12]={};
@@ -340,7 +345,9 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             buffers[i]=[self snapshot:0 bytes:MAX(size,minLength[i])];
             if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
             memcpy(buffers[i].contents,planes ? stage->clipPlanes : stage->flat,size);
-            byteCount[i]=sizes[1+i]=args.native[14+i]=(uint32_t)size;
+            if (layout==G3_AUX_GCN && !g3GcnBufferSize(&args.gcn,i,size))
+                return g3BindError(stage,__LINE__,i);
+            byteCount[i]=sizes[1+i]=(uint32_t)size;
             enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
             continue;
         }
@@ -388,8 +395,8 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             else ++probe->omitted;
         }
         sizes[1+i]=size;
-        // gcn_recompiler.h gcn_push_data::buf_sizes begins at byte 56.
-        if (stage->nativePS) args.native[14+i]=limit;
+        if (layout==G3_AUX_GCN && !g3GcnBufferSize(&args.gcn,i,limit))
+            return g3BindError(stage,__LINE__,i);
         enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
     }
     for (NSUInteger k=0;k<count;k++) {
@@ -462,12 +469,13 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     G3Range aux=*block;
     if (!aux.contents || memcmp(aux.contents,&args,sizeof(args))) {
         aux=[self snapshot:0 bytes:sizeof(args)];
-        if (!aux.contents) return g3BindError(stage,__LINE__,UINT_MAX);
+        if (!aux.contents || aux.length<sizeof(args) || !aux.gpuAddress || aux.gpuAddress%G3_AUX_ALIGNMENT)
+            return g3BindError(stage,__LINE__,UINT_MAX);
         memcpy(aux.contents,&args,sizeof(args));
         *block=aux;
     }
     enc_r_args(nil,stageMask,aux.gpuAddress,0);
-    enc_r_args(nil,stageMask,aux.gpuAddress+sizeof(G3GuestAux),25);
+    enc_r_args(nil,stageMask,aux.gpuAddress+offsetof(__typeof__(args),sizes),25);
     return YES;
 }
 
@@ -1059,6 +1067,7 @@ retryPipeline:
     key.variant=variantIndex|(fragmentVariant<<8);
     if (probe) probe->key=nvn_hm_hash(&key,sizeof(key));
     id<MTLRenderPipelineState> pipeline=(__bridge id)g3PsoResidentGet(&_drawPipelines,&key);
+    int vertexLayout=G3AuxInvalid,fragmentLayout=G3AuxInvalid;
     if (pipeline) G3_PHASE_COUNT(GPPsoLocalHit,1);
     if (!pipeline) {
         MTLVertexDescriptor *desc=[MTLVertexDescriptor new];
@@ -1094,7 +1103,8 @@ retryPipeline:
             if (!g3Blend(state.colorAttachments[1],c[0x1e1],mask>>4)) return g3DrawError(draw,__LINE__);
         }
         MTL4PipelineOptions *options=[MTL4PipelineOptions new];
-        options.shaderReflection=MTL4ShaderReflectionBindingInfo;
+        options.shaderReflection=MTL4ShaderReflectionBindingInfo |
+            ((liveVS || livePS) ? MTL4ShaderReflectionBufferTypeInfo : 0);
         state.options=options;
         NSString *name=[NSString stringWithFormat:@"indexed/%@/%@",vertexProgram,ps];
 #if G3_NX_AGGREGATES
@@ -1114,25 +1124,29 @@ retryPipeline:
             return g3DrawError(draw,__LINE__);
         }
 
+        // Static catalogs are keyed by the final entry point, including
+        // guest aliases and clip variants. Live libraries share entry names.
+        vertexLayout=liveVS ? g3LiveAuxLayout(pipeline.reflection.vertexBindings,@"vertex",vertexProgram)
+                            : g3AuxLayout(_auxLayouts,vsBank==_supplement,@"vertex",vertexProgram);
+        fragmentLayout=livePS ? g3LiveAuxLayout(pipeline.reflection.fragmentBindings,@"fragment",ps)
+                              : g3AuxLayout(_auxLayouts,psBank==_supplement,@"fragment",psAlias ?: ps);
+        if (vertexLayout==G3AuxInvalid || fragmentLayout==G3AuxInvalid) {
+            BOOL frag=vertexLayout!=G3AuxInvalid;
+            g3_render_shader_failure(frag,frag ? draw->ps : draw->vs,"layout-rejected","aux-layout-mismatch");
+            return g3DrawError(draw,__LINE__);
+        }
         void *owner=(__bridge_retained void *)pipeline;
         if (g3PsoResidentPut(&_drawPipelines,&key,owner,g3DropPipeline,g3DrawPsoUnindex,
                             (__bridge void *)_drawLiveKeys))
             g3DrawPsoIndexKey(_drawLiveKeys,&key);
         else g3DropPipeline(owner);
     }
-    if (incompleteExposure && !g3IncompleteVertexReadOnly(pipeline.reflection)) {
-        g3_render_shader_failure(false,draw->vs,"layout-rejected","incomplete-list-vertex-access");
-        return g3DrawError(draw,__LINE__);
-    }
-    g3PrepareDraw(!batch.encoder,v,f,pipeline);
-    if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
-    for (unsigned i=0;i<vertex.attributeCount;i++) enc_r_vbuf_vb(nil,g3VertexSlot(i),streamAddress[i]);
     if (!_bindingPlans) _bindingPlans=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality
                                                            valueOptions:NSPointerFunctionsStrongMemory];
     NSArray *plans=[_bindingPlans objectForKey:pipeline];
     if (!plans) {
-        NSArray *vp=g3BindingStagePlan(pipeline.reflection.vertexBindings);
-        NSArray *fp=g3BindingStagePlan(pipeline.reflection.fragmentBindings);
+        NSArray *vp=g3BindingStagePlan(pipeline.reflection.vertexBindings,vertexLayout);
+        NSArray *fp=g3BindingStagePlan(pipeline.reflection.fragmentBindings,fragmentLayout);
         if (!vp || !fp) {
             const bool frag=vp!=nil;
             g3_render_shader_failure(frag,frag ? draw->ps : draw->vs,"layout-rejected","reflection-layout-rejected");
@@ -1142,6 +1156,13 @@ retryPipeline:
         plans=@[vp,fp];
         [_bindingPlans setObject:plans forKey:pipeline];
     }
+    if (incompleteExposure && !g3IncompleteVertexReadOnly(pipeline.reflection)) {
+        g3_render_shader_failure(false,draw->vs,"layout-rejected","incomplete-list-vertex-access");
+        return g3DrawError(draw,__LINE__);
+    }
+    g3PrepareDraw(!batch.encoder,v,f,pipeline);
+    if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
+    for (unsigned i=0;i<vertex.attributeCount;i++) enc_r_vbuf_vb(nil,g3VertexSlot(i),streamAddress[i]);
     BOOL vertexBound=[self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]
         probe:probe
     ];

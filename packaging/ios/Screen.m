@@ -30,6 +30,7 @@ typedef struct {
 #include "PS4NativeCopyChain.h"
 #include "PS4NativeComputePair.h"
 #import "PostArguments.h"
+#import "AuxBinding.h"
 #include "UniformSnapshot.h"
 #import "MetalPipelines.h"
 #import "DrawState.h"
@@ -317,6 +318,7 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     id<MTLTexture> _texture;
     id<MTLRenderPipelineState> _pipeline;
     id<MTLLibrary> _guest, _supplement;
+    NSDictionary *_auxLayouts;
     NSSet<NSString *> *_supplementNames;
     NSDictionary<NSString *,NSString *> *_variants;
     id<MTLComputePipelineState> _gamma, _ambient, _volume, _transfer, _unbound, _ps4DetilePipe;
@@ -632,7 +634,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         }
         if (binding.type != MTLBindingTypeBuffer || binding.index > 25 ||
             binding.access != MTLBindingAccessReadOnly) return NO;
-        NSUInteger capacity = binding.index == 0 ? 768 : binding.index == 2 ? 512 : 256;
+        NSUInteger capacity = binding.index == 0 ? sizeof(G3GuestAux) : binding.index == 2 ? 512 : 256;
         if (((id<MTLBufferBinding>)binding).bufferDataSize > capacity) return NO;
         mask |= 1u << binding.index;
     }
@@ -656,6 +658,11 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
                      samples,!!draw->second,draw->vertex_count,draw->post_blend,
                      !!draw->vertex_bytes,!!draw->texture];
     MTL4RenderPipelineDescriptor *desc = [MTL4RenderPipelineDescriptor new];
+    if (!g3SceneCompatible(g3AuxLayout(_auxLayouts,[_supplementNames containsObject:vs],@"vertex",vs)) ||
+        !g3SceneCompatible(g3AuxLayout(_auxLayouts,[_supplementNames containsObject:ps],@"fragment",ps))) {
+        NSLog(@"Incompatible post AUX layout %@",key);
+        return nil;
+    }
     desc.vertexFunctionDescriptor = function([_supplementNames containsObject:vs] ? _supplement : _guest,vs);
     desc.fragmentFunctionDescriptor = function([_supplementNames containsObject:ps] ? _supplement : _guest,ps);
     desc.colorAttachments[0].pixelFormat = format;
@@ -1250,7 +1257,9 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     if (!pipeline) {
         NSString *name=[NSString stringWithFormat:@"g3_%016llx_%d",draw->cs,unbound];
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
-        desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
+        BOOL extra=[_supplementNames containsObject:name];
+        if (!g3SceneCompatible(g3AuxLayout(_auxLayouts,extra,@"compute",name))) return NO;
+        desc.computeFunctionDescriptor=function(extra ? _supplement : _guest,name);
         if (_traceFetch) logComputeRequest(draw,unbound);
 #if G3_NX_AGGREGATES
         uint64_t lookupStart=g3NxNow();
@@ -1263,10 +1272,15 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         if (unbound) _unbound=pipeline;
         else _transfer=pipeline;
     }
-    id<MTLBuffer> data=[_device newBufferWithLength:1280 options:MTLResourceStorageModeShared];
-    if (!data) return NO;
-    ((uint32_t *)data.contents)[193]=32;
-    memcpy((uint8_t *)data.contents+1024,params,32);
+    typedef struct {
+        G3GuestAux aux;
+        uint32_t sizes[64], params[64];
+    } TransferData;
+    id<MTLBuffer> data=[_device newBufferWithLength:sizeof(TransferData) options:MTLResourceStorageModeShared];
+    TransferData *transfer=data.contents;
+    if (!transfer) return NO;
+    transfer->sizes[1]=32;
+    memcpy(transfer->params,params,transfer->sizes[1]);
     MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
     layout.maxBufferBindCount=26;
     layout.maxTextureBindCount=2;
@@ -1275,8 +1289,8 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     id<MTL4CommandBuffer> commands=_replay.commands;
     if (!table || !set || !commands) return NO;
     [table setAddress:data.gpuAddress atIndex:0];
-    [table setAddress:data.gpuAddress+1024 atIndex:1];
-    [table setAddress:data.gpuAddress+768 atIndex:25];
+    [table setAddress:data.gpuAddress+offsetof(TransferData,params) atIndex:1];
+    [table setAddress:data.gpuAddress+offsetof(TransferData,sizes) atIndex:25];
     [set addAllocation:data];
     NSMutableArray *objects=[NSMutableArray arrayWithObjects:data,table,set,commands,pipeline,nil];
     id<MTLTexture> output=nil;
@@ -1423,7 +1437,9 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     if (!pipeline) {
         NSString *name=[NSString stringWithFormat:@"g3_%016llx_0",draw->cs];
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
-        desc.computeFunctionDescriptor=function([_supplementNames containsObject:name] ? _supplement : _guest,name);
+        BOOL extra=[_supplementNames containsObject:name];
+        if (!g3SceneCompatible(g3AuxLayout(_auxLayouts,extra,@"compute",name))) return NO;
+        desc.computeFunctionDescriptor=function(extra ? _supplement : _guest,name);
         if (_traceFetch) logComputeRequest(draw,0);
 #if G3_NX_AGGREGATES
         uint64_t lookupStart=g3NxNow();
@@ -1467,7 +1483,13 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
                                                          levels:NSMakeRange(0,1) slices:NSMakeRange(0,6)];
     }
     size_t bytes=volume ? (size_t)draw->flat[8]*16 : 0;
-    id<MTLBuffer> data=[_device newBufferWithLength:1536+bytes options:MTLResourceStorageModeShared];
+    typedef struct {
+        G3GuestAux aux;
+        uint32_t flat[128], sizes[64];
+    } AmbientData;
+    _Static_assert(sizeof(draw->flat)<=sizeof(((AmbientData *)0)->flat),"compute constants");
+    if (bytes>UINT32_MAX) return NO;
+    id<MTLBuffer> data=[_device newBufferWithLength:sizeof(AmbientData)+bytes options:MTLResourceStorageModeShared];
     MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
     layout.maxBufferBindCount=volume ? 26 : 2;
     layout.maxTextureBindCount=1;
@@ -1475,19 +1497,19 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     id<MTLResidencySet> set=_replay.residency;
     id<MTL4CommandBuffer> commands=_replay.commands;
     if (!faces || !data || !table || !set || !commands) return NO;
-    memcpy((uint8_t *)data.contents+768,draw->flat,sizeof(draw->flat));
+    AmbientData *ambient=data.contents;
+    memcpy(ambient->flat,draw->flat,sizeof(draw->flat));
     [table setAddress:data.gpuAddress atIndex:0];
     if (volume) {
         uintptr_t lights=(uintptr_t)draw->flat[6]|((uintptr_t)(draw->flat[7]&255)<<32);
         if (!runtime_memory_is_mapped(lights,bytes)) return NO;
-        runtime_memory_read_backing(lights,(uint8_t *)data.contents+1536,bytes);
-        uint32_t *sizes=(uint32_t *)((uint8_t *)data.contents+1280);
-        sizes[1]=(uint32_t)bytes;
-        sizes[2]=sizeof(draw->flat);
-        [table setAddress:data.gpuAddress+1536 atIndex:1];
-        [table setAddress:data.gpuAddress+768 atIndex:2];
-        [table setAddress:data.gpuAddress+1280 atIndex:25];
-    } else [table setAddress:data.gpuAddress+768 atIndex:1];
+        runtime_memory_read_backing(lights,ambient+1,bytes);
+        ambient->sizes[1]=(uint32_t)bytes;
+        ambient->sizes[2]=sizeof(draw->flat);
+        [table setAddress:data.gpuAddress+sizeof(AmbientData) atIndex:1];
+        [table setAddress:data.gpuAddress+offsetof(AmbientData,flat) atIndex:2];
+        [table setAddress:data.gpuAddress+offsetof(AmbientData,sizes) atIndex:25];
+    } else [table setAddress:data.gpuAddress+offsetof(AmbientData,flat) atIndex:1];
     [table setTexture:faces.gpuResourceID atIndex:0];
     [set addAllocation:data];
     [set addAllocation:cube];
@@ -2267,6 +2289,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
 #if TARGET_OS_IOS
     if (self.shaderPreparation) self.shaderPreparation(0,3);
 #endif
+    _auxLayouts=assets[@"auxLayouts"];
     _guest = library(_device, assets[@"library"], error);
 #ifdef G3_IOS_FIRST_BATTLE
     // Both the compact ROM directory and signed iOS guest metadata were

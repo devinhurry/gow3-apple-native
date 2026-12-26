@@ -119,6 +119,8 @@ def bundled_play_pins(touchnx, profile, image, legacy_image=None):
     if MEMBER in entries:
         raise ValueError("New Play graphics must not contain a pipeline seed")
     pins=dict(shader_pins(touchnx,profile,image),play=True,**image_pins(touchnx,image))
+    from aux_layout import from_entries
+    pins["aux_layouts"]=from_entries(entries,pins)
     pins["graphics_integrity"]=runtime_pins(entries)
     seed=bundled_seed(touchnx,image,pins["shader_id"])
     pins["bundled_pso"]={"version":1,"bytes":len(seed),"sha256":hashlib.sha256(seed).digest()}
@@ -345,6 +347,9 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         pins,seed=bundled_play_pins(touchnx,profile,shaders,play_legacy_shaders)
     else:
         pins = pair(touchnx, game, profile, rom, rom.with_name("shaders.img"), compact_rom, part=bool(part))
+        from aux_layout import from_entries
+        from tools.resource_files import dm_entries
+        pins["aux_layouts"] = from_entries(dm_entries(rom.with_name("shaders.img")), pins)
         if part:
             pins.update(part=True, preview=preview)
     if paired_release:

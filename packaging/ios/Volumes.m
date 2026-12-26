@@ -2,6 +2,7 @@
 #import "Volumes.h"
 #import <CommonCrypto/CommonDigest.h>
 #include "Blocks.h"
+#include "GuestAux.h"
 
 static NSData *digest(NSData *bytes) {
     if (!bytes || bytes.length > UINT32_MAX) return nil;
@@ -397,7 +398,15 @@ NSDictionary *G3ReadVolumesWithBundle(NSURL *game, NSURL *graphics, NSDictionary
     static const unsigned char expectedMeta[]={0xdf,0x2d,0x05,0x78,0x72,0x15,0x45,0x3a,0x4c,0x1c,0x46,0xb8,0xc6,0x10,0xb7,0x00,0x23,0x10,0x64,0xb9,0xc0,0xee,0x32,0x93,0x9c,0x60,0xef,0x53,0x74,0xaa,0xb9,0x3f};
     exactD2Bank=[pins[@"meta"] isEqual:[NSData dataWithBytes:expectedMeta length:sizeof(expectedMeta)]];
 #endif
-    return @{@"pairedShaderIdentity":native ? cacheIdentity : [NSData data],
+    NSDictionary *aux=pins[@"aux_layouts"];
+    if (![aux isKindOfClass:NSDictionary.class] || ![aux[@"version"] isEqual:@(G3_AUX_VERSION)] ||
+        ![aux[@"library"] isEqual:pins[@"library"]] || ![aux[@"guest"] isKindOfClass:NSDictionary.class] ||
+        (native && (![aux[@"native"] isEqual:pins[@"native"]] ||
+                    ![aux[@"supplement"] isKindOfClass:NSDictionary.class]))) {
+        *problem=@"着色器常量布局缺失或版本不匹配，请重新打包应用";
+        return nil;
+    }
+    return @{@"auxLayouts":aux, @"pairedShaderIdentity":native ? cacheIdentity : [NSData data],
              @"psoSeed":seed ?: [NSData data], @"psoShaderID":native ? (pins[@"shader_id"] ?: @"") : @"",
              @"prebake":prebake ?: @{}, @"native":native ?: [NSData data], @"testD2ShaderBank":@(exactD2Bank),@"art":art, @"library":lib, @"display":display, @"compact":@(compact), @"part":@(part),
              @"programs":manifest[@"programs"], @"recipes":recipes, @"battleMovieMask":@(movieMask)};

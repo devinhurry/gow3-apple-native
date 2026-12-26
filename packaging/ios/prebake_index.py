@@ -8,6 +8,7 @@ import zlib
 
 from concurrent.futures import ThreadPoolExecutor
 from metal_exports import _records, inspect_library
+import aux_layout
 
 MEMBER = "graphics/prebake.bin"
 MAGIC = b"G3PREB01"
@@ -152,6 +153,8 @@ def inspect(path, start=0, size=None, *, reflect=False):
             if sha(payload) != expected:
                 raise ValueError("Prebake library changed during inspection")
             layout = inspect_library(payload)["g3_live"]
+            if 0 in layout["buffers"] and layout.get("aux") != aux_layout.schema()[0]["GCN"]:
+                raise ValueError(f"{stage}/g3_live {expected.hex()}: incompatible GCN AuxData")
             if (layout["stage"] != stage or any(i >= 16 for i in layout["textures"]) or
                     any(i >= 16 for i in layout["samplers"]) or
                     any(i > 12 and i not in (25, 28) for i in layout["buffers"])):

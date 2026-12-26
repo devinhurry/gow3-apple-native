@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "MetalPipelines.h"
 #include "PsoArchivePolicy.h"
+#include "GuestAux.h"
 #include "PsoResident.h"
 #include "PsoArchivePlan.h"
 #import "PsoExactKey.h"
@@ -358,6 +359,7 @@ static _Thread_local BOOL g3BundledPrewarm;
         NSProcessInfo.processInfo.operatingSystemVersionString];
     if (identityValid) {
         NSMutableArray *parts=[NSMutableArray arrayWithArray:@[g3Text(@"G3-Metal4-description-v1"),g3Text(machine),
+                                                               g3Text([NSString stringWithFormat:@"aux-%u",G3_AUX_VERSION]),
                                                                guestData,supplementData ?: [NSData data]]];
         // Salt the entire Mac opt-in scope, including its descriptor index.
         // No extra scope retains iOS and ordinary Mac identities exactly.

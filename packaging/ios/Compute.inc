@@ -26,13 +26,23 @@ typedef struct {
         g3_render_compute_rejection(draw->cs,G3ComputeLibrary);
         return NO;
     }
-    NSString *key=[NSString stringWithFormat:@"g3_compute_%016llx_%u",draw->cs,live.token];
-    MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
-    desc.computeFunctionDescriptor=function(library,@"g3_live");
-    id<MTLComputePipelineState> pipeline=[_pipelineCache computeForKey:key descriptor:desc error:error];
+    G3LiveLibrarySlot *slot=&_computeLibraries[live.slot];
+    id<MTLComputePipelineState> pipeline=slot->computePipeline;
     if (!pipeline) {
-        g3_render_compute_rejection(draw->cs,G3ComputePipeline);
-        return NO;
+        NSString *key=[NSString stringWithFormat:@"g3_compute_%016llx_%u",draw->cs,live.token];
+        MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
+        desc.computeFunctionDescriptor=function(library,@"g3_live");
+        MTL4PipelineOptions *options=[MTL4PipelineOptions new];
+        options.shaderReflection=MTL4ShaderReflectionBindingInfo | MTL4ShaderReflectionBufferTypeInfo;
+        desc.options=options;
+        pipeline=[_pipelineCache computeForKey:key descriptor:desc error:error];
+        int auxLayout=g3LiveAuxLayout(pipeline.reflection.bindings,@"compute",key);
+        if (!pipeline || auxLayout==G3AuxInvalid) {
+            g3_render_compute_rejection(draw->cs,G3ComputePipeline);
+            return NO;
+        }
+        slot->computeHasPush=auxLayout==G3_AUX_GCN;
+        slot->computePipeline=pipeline;
     }
     MTLSize deviceLimit=_device.maxThreadsPerThreadgroup;
     if (!stage.threads[0] || stage.threads[0]>deviceLimit.width ||
@@ -77,25 +87,29 @@ typedef struct {
         G3ComputeAllocation *a=&allocation[g3ComputeRoot(view,i)];
         if (!g3Read(view[i].address,(uint8_t *)a->data.contents+(view[i].physical-a->span.lo),view[i].bytes)) return NO;
     }
-    id<MTLBuffer> aux=[_device newBufferWithLength:512+4096 options:MTLResourceStorageModeShared];
+    enum { FlatStart=512, FlatCapacity=4096 };
+    _Static_assert(G3_AUX_GCN_SIZE<=FlatStart,"compute AUX overlaps flat buffer");
+    if (stage.flatWords>FlatCapacity/sizeof(uint32_t)) return NO;
+    id<MTLBuffer> aux=[_device newBufferWithLength:FlatStart+FlatCapacity options:MTLResourceStorageModeShared];
     id<MTLBuffer> dummy=[_device newBufferWithLength:256 options:MTLResourceStorageModeShared];
     MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
     layout.maxBufferBindCount=stage.buffers+1;
     layout.maxTextureBindCount=stage.images;
     id<MTL4ArgumentTable> table=[_device newArgumentTableWithDescriptor:layout error:error];
-    if (!aux.contents || !dummy.contents || !table) return NO;
+    if (!aux.contents || aux.gpuAddress%G3_AUX_ALIGNMENT || !dummy.contents || !table) return NO;
     memset(aux.contents,0,aux.length);memset(dummy.contents,0,dummy.length);
-    memcpy((uint8_t *)aux.contents+512,stage.flat,stage.flatWords*4);
+    memcpy((uint8_t *)aux.contents+FlatStart,stage.flat,stage.flatWords*4);
     [table setAddress:aux.gpuAddress atIndex:0];
-    uint32_t *push=aux.contents;
+    G3GcnAux *push=aux.contents;
     for (unsigned i=0;i<stage.buffers;i++) {
         MTLGPUAddress address=dummy.gpuAddress;
         if (stage.flatSlots&(1u<<i)) {
-            address=aux.gpuAddress+512;push[14+i]=stage.flatWords*4;
+            address=aux.gpuAddress+FlatStart;
+            if (slot->computeHasPush && !g3GcnBufferSize(push,i,stage.flatWords*4)) return NO;
         } else if (view[i].bytes) {
             G3ComputeAllocation *a=&allocation[g3ComputeRoot(view,i)];
             address=a->data.gpuAddress+(view[i].physical-a->span.lo);
-            push[14+i]=(uint32_t)view[i].bytes;
+            if (slot->computeHasPush && !g3GcnBufferSize(push,i,view[i].bytes)) return NO;
         }
         [table setAddress:address atIndex:i+1];
     }

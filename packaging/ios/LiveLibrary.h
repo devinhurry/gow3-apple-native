@@ -7,10 +7,11 @@
 // NSCache can discard it between two consecutive draws under memory pressure.
 typedef struct {
     __strong id<MTLLibrary> library;
+    __strong id<MTLComputePipelineState> computePipeline;
     __strong NSData *psoRecord;
     __strong NSString *psoEntry;
     uint32_t token;
-    BOOL psoRecordAccepted,psoRestored;
+    BOOL psoRecordAccepted,psoRestored,computeHasPush;
 } G3LiveLibrarySlot;
 
 // No executable CPU pages, generated guest code or platform shader fallback.
@@ -20,6 +21,7 @@ static inline id<MTLLibrary> g3LiveLibrary(id<MTL4Compiler> compiler, G3LiveLibr
     if (!result.token || result.slot>=G3LiveCacheLimit) return nil;
     G3LiveLibrarySlot *slot=libraries+result.slot;
     if (slot->token==result.token) return slot->library;
+    slot->computePipeline=nil;
     slot->psoRecord=nil;
     slot->psoEntry=nil;
     slot->psoRecordAccepted=slot->psoRestored=NO;

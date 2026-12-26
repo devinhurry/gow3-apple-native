@@ -7,7 +7,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdlib.h>
-#include "GuestAux.h"
+#include "AuxBinding.h"
 
 enum { G3BindOther, G3BindConstant, G3BindSSBO, G3BindSpvAlias };
 typedef struct {
@@ -18,6 +18,12 @@ typedef struct {
     unsigned number;
     uint8_t nameKind, used;
 } G3BindingOp;
+
+typedef struct {
+    NSUInteger count;
+    int auxLayout;
+    G3BindingOp ops[];
+} G3StagePlan;
 
 // Metal can elide vertex invocations that cannot assemble a primitive.
 // An incomplete list can only take that route when the selected Metal
@@ -37,20 +43,33 @@ static inline BOOL g3IncompleteVertexReadOnly(MTLRenderPipelineReflection *refle
 
 // The returned data and names are immutable. They retain neither the
 // reflection objects nor their pipeline, which remains a weak cache key.
-static NSArray *g3BindingStagePlan(NSArray<id<MTLBinding>> *bindings) {
+static NSArray *g3BindingStagePlan(NSArray<id<MTLBinding>> *bindings, int layout) {
     NSUInteger count=bindings.count;
-    if (count>SIZE_MAX/sizeof(G3BindingOp)) return nil;
-    G3BindingOp *ops=calloc(count ?: 1,sizeof(*ops));
-    if (!ops) return nil;
+    if (!bindings || (!g3SceneCompatible(layout) && layout!=G3_AUX_GCN) ||
+        count>(SIZE_MAX-sizeof(G3StagePlan))/sizeof(G3BindingOp)) return nil;
+    size_t bytes=sizeof(G3StagePlan)+count*sizeof(G3BindingOp);
+    G3StagePlan *plan=calloc(1,bytes);
+    if (!plan) return nil;
+    plan->count=count;
+    plan->auxLayout=layout;
     NSMutableArray<NSString *> *names=[NSMutableArray arrayWithCapacity:count];
     NSUInteger i=0;
     for (id<MTLBinding> binding in bindings) {
         NSString *name=binding.name ?: @"";
-        G3BindingOp *op=ops+i++;
+        G3BindingOp *op=plan->ops+i++;
         op->index=binding.index;
         op->type=binding.type;
         op->access=binding.access;
         op->used=binding.isUsed;
+        if (op->used && op->type==MTLBindingTypeBuffer && !op->index) {
+            NSUInteger expected=layout==G3_AUX_SCENE ? G3_AUX_SCENE_SIZE : G3_AUX_GCN_SIZE;
+            NSUInteger size=((id<MTLBufferBinding>)binding).bufferDataSize;
+            if (layout==G3_AUX_NONE || size!=expected) {
+                NSLog(@"Buffer 0 %@ has %lu bytes, AUX layout %d",name,(unsigned long)size,layout);
+                free(plan);
+                return nil;
+            }
+        }
         if ([name hasPrefix:@"constant_alias_"]) {
             op->nameKind=G3BindConstant;
             op->number=[[name substringFromIndex:15] intValue];
@@ -62,6 +81,6 @@ static NSArray *g3BindingStagePlan(NSArray<id<MTLBinding>> *bindings) {
         if (op->type==MTLBindingTypeTexture) op->textureType=((id<MTLTextureBinding>)binding).textureType;
         [names addObject:[name copy]];
     }
-    NSData *data=[NSData dataWithBytesNoCopy:ops length:count*sizeof(*ops) freeWhenDone:YES];
+    NSData *data=[NSData dataWithBytesNoCopy:plan length:bytes freeWhenDone:YES];
     return @[data,[names copy]];
 }

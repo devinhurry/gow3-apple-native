@@ -14,6 +14,7 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/ios"))
+import aux_layout
 from build import SHADERS, info, pin
 from images import pack_image
 from shader_image import image_pins, pack
@@ -113,6 +114,8 @@ class OfflineArtifactTest(unittest.TestCase):
             raise AssertionError("packing changed the source image")
         pair = dict(play=True, shaders=pin(image), **image_pins(cls.tn, image),
                     **{k: bytes.fromhex(digest(v)) for k, v in data.items()})
+        from tools.resource_files import dm_entries
+        pair["aux_layouts"] = aux_layout.from_entries(dm_entries(image), pair)
         ipa = root / "audit.ipa"
         with zipfile.ZipFile(ipa, "w") as z:
             z.write(binary, PREFIX + "GOW3")
@@ -143,6 +146,16 @@ class OfflineArtifactTest(unittest.TestCase):
             for member, data in additions:
                 new.writestr(member, data)
         return out
+
+    def test_reject_missing_or_incorrect_layout_table(self):
+        pair = self.good["pair"]
+        table = pair["aux_layouts"]
+        for i, wrong in enumerate(({}, dict(table, version=999), dict(table, guest={}),
+                                   dict(table, supplement=table["guest"]))):
+            changed = dict(pair, aux_layouts=wrong)
+            ipa = self.repack_ipa(f"wrong-aux-{i}.ipa", {PREFIX+"Game/Pair.plist": plistlib.dumps(changed)})
+            with self.assertRaisesRegex(ValueError, "AUX layouts"):
+                self.inspect(ipa, self.good["image"], self.tn)
 
     def test_real_rebuild_and_repin_cannot_hide_omission(self):
         reports = [compare(self.good["required"], self.inspect(case["ipa"], case["image"], self.tn))

@@ -17,7 +17,17 @@ IOS = ROOT / "packaging/ios"
 sys.path.insert(0, str(IOS))
 import compact
 import shader_image
+import aux_layout
 from build import IPA, pair, publish_companions, shader_pins
+
+
+def fixture_pair(pins):
+    # Volume-only fixture with dummy library bytes and no exported functions.
+    banks = {"guest": {}}
+    if pins.get("play"):
+        banks["supplement"] = {}
+    pins["aux_layouts"] = aux_layout.catalog(banks, pins)
+    return pins
 
 
 class Selection(unittest.TestCase):
@@ -117,7 +127,7 @@ class CompactVolume(unittest.TestCase):
         cls.play_shaders = root / "play/shaders.img"
         cls.extra = shader_image.pack(cls.tn, cls.shaders, native, cls.play_shaders)
         cls.pins = root / "Pair.plist"
-        cls.pins.write_bytes(plistlib.dumps(pair(cls.tn, cls.game, cls.profile, cls.full, cls.shaders, cls.lite),
+        cls.pins.write_bytes(plistlib.dumps(fixture_pair(pair(cls.tn, cls.game, cls.profile, cls.full, cls.shaders, cls.lite)),
                                            fmt=plistlib.FMT_BINARY))
 
     @contextmanager
@@ -143,7 +153,7 @@ class CompactVolume(unittest.TestCase):
     def test_archive_pins_and_delivery(self):
         subprocess.run([self.volumes, self.full, self.shaders, self.pins], check=True)
         subprocess.run([self.volumes, self.lite, self.shaders, self.pins, "--compact"], check=True)
-        plain = pair(self.tn, self.game, self.profile, self.full, self.shaders)
+        plain = fixture_pair(pair(self.tn, self.game, self.profile, self.full, self.shaders))
         self.assertNotIn("compact", plain)
         plain_path = self.root / "Full.plist"
         plain_path.write_bytes(plistlib.dumps(plain))
@@ -157,7 +167,7 @@ class CompactVolume(unittest.TestCase):
     def test_play_requires_the_paired_external_supplement(self):
         from tools.resource_files import dm_entries
         manifest = self.root / "play-test.plist"
-        pins = dict(shader_pins(self.tn, self.profile, self.play_shaders), play=True, **self.extra)
+        pins = fixture_pair(dict(shader_pins(self.tn, self.profile, self.play_shaders), play=True, **self.extra))
 
         def check(image, expected, **overrides):
             manifest.write_bytes(plistlib.dumps(dict(pins, **overrides)))
@@ -166,6 +176,9 @@ class CompactVolume(unittest.TestCase):
         check(self.play_shaders, "full")
         check(self.shaders, "reject")
         check(self.play_shaders, "reject", native=bytes(32))
+        check(self.play_shaders, "reject", aux_layouts={})
+        for wrong in (dict(version=999), dict(native=bytes(32)), dict(library=bytes(32))):
+            check(self.play_shaders, "reject", aux_layouts=dict(pins["aux_layouts"], **wrong))
         # Matching short numbers cannot substitute for the full fingerprint.
         check(self.play_shaders, "reject", seed_fingerprint=pins["seed_fingerprint"][:6]+"0"*58)
         for path in (shader_image.NATIVE, shader_image.FINGERPRINT, "graphics/guest.metallib"):
@@ -177,7 +190,7 @@ class CompactVolume(unittest.TestCase):
                 check(bad, "reject")
 
     def test_play_accepts_renamed_and_edited_images_without_build_time_game_pins(self):
-        pins = dict(shader_pins(self.tn, self.profile, self.play_shaders), play=True, **self.extra)
+        pins = fixture_pair(dict(shader_pins(self.tn, self.profile, self.play_shaders), play=True, **self.extra))
         self.assertFalse({"part", "romfs", "compact", "sfo", "shell", "art"} & pins.keys())
         manifest = self.root / "universal.plist"
 

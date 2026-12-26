@@ -91,7 +91,7 @@ class RouteTests(unittest.TestCase):
             inputs = []
             required = {"sha256": "a"*64, "programs": {}}
             for i, (stage, function) in enumerate([("fragment", "fragment float4 g3_live() {return 1;}"),
-                        ("compute", "kernel void g3_live(device uint *a [[buffer(0)]]) {a[0] = 7;}")]):
+                        ("compute", "kernel void g3_live(device uint *a [[buffer(1)]]) {a[0] = 7;}")]):
                 ident = f"{i+1:016x}"
                 lib = metal.compile(("#include <metal_stdlib>\nusing namespace metal;\n"+function).encode(), stage)
                 blob = root/(stage+".gcn")

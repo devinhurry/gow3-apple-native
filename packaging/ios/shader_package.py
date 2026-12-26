@@ -11,6 +11,7 @@ import sys
 import tempfile
 import zipfile
 
+import aux_layout
 import prebake_index
 import pso_seed
 
@@ -197,6 +198,8 @@ def inspect(ipa, image, touchnx):
     banks = {"guest": inspect_library(blobs["library"], with_access="compute"),
              "supplement": inspect_library(extra["library"], with_access="compute"),
              "display": inspect_library(blobs["display"])}
+    if pins.get("aux_layouts") != aux_layout.catalog(banks, pins):
+        raise ValueError("Signed AUX layouts differ from the actual Metal functions")
     prebake = None
     span = graphics.get(prebake_index.MEMBER)
     if span:

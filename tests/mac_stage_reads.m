@@ -96,7 +96,7 @@ static BOOL testContiguous(void) {
         G3Stage stage={0};
         NSData *data=recipe(pass ? "G3P2" : "G3L2",rows,36,NULL,0);
         CHECK(g3Layout(data,PROGRAM,ud,&stage,NULL,NULL));
-        CHECK(stage.mapped && stage.nativePS==(BOOL)pass && stage.base==3);
+        CHECK(stage.mapped && stage.base==3);
         CHECK(stage.buffers==12 && stage.images==12 && stage.samplers==12);
         CHECK(stage.vertexSGPR==-1 && stage.instanceSGPR==-1);
         CHECK(readCount==1 && reads[0].address==memory[0].base && reads[0].bytes==192*4);

@@ -232,6 +232,8 @@ def tool_identity(touchnx, deps):
     files += [("checker", HERE / "VerifyPrebake.cpp"),
               ("checker-index", HERE / "PrebakeIndex.h"),
               ("checker-live-abi", HERE / "LiveShader.h"),
+              ("aux-layout", HERE.parents[1] / "gpu/shadps4/shader_recompiler/aux_layout.h"),
+              ("aux-writers", HERE / "GuestAux.h"),
               ("native-launch", HERE.parents[1] / "scripts/native_launch.py"),
               ("requirements-source-reader", HERE.parents[1] / "scripts/prepare.py"),
               ("touch-reader", touchnx / "tools/resource_files.py"),

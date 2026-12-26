@@ -8,6 +8,7 @@ function-table name and stage must agree with its actual entry-point metadata.
 No Metal device, shader source or game assets are needed.
 """
 from concurrent.futures import ThreadPoolExecutor
+import aux_layout
 from functools import lru_cache
 import hashlib
 import os
@@ -267,6 +268,13 @@ def _reflect(ir, name, stage, with_bindings, with_access=False):
             names = re.findall(r'!"air\.arg_name", !"([^"]*)"', arg)
             if len(names) == 1:
                 result.setdefault("buffer_names", {})[slot] = names[0]
+            if "AuxData" in _ARG_TYPE.findall(arg) or "push_data" in names:
+                if _ARG_TYPE.findall(arg) != ["AuxData"]:
+                    _fail(f"{stage}/{name}: missing AuxData type")
+                try:
+                    result["aux"] = aux_layout.match_air(arg, nodes, slot, count)
+                except ValueError as exc:
+                    _fail(f"{stage}/{name}: {exc}")
         if kind == "texture":
             types = _ARG_TYPE.findall(arg)
             if len(types) != 1:

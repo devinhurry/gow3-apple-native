@@ -24,15 +24,27 @@ vertex float4 binding_vertex(uint id [[vertex_id]],
     device const float4 *ssbo_5 [[buffer(5)]]) {
     return float4(float(id), 0, 0, 1) + constant_alias_3 + ssbo_5[0];
 }
-fragment float4 binding_fragment(texture2d<float> image [[texture(0)]],
+struct SceneData {
+    float4 viewport; uint4 user[4]; uint4 offsets[2]; uint2 tail; uint motion;
+    uint scene_size; uint logical_scene_size; uint logical_image_sizes[128];
+};
+struct AuxData {
+    float xoffset, yoffset, xscale, yscale;
+    uint4 buf_offsets0, buf_offsets1;
+    uint2 buf_offsets2;
+    uint buf_sizes[56];
+};
+fragment float4 binding_fragment(constant SceneData &scene [[buffer(0)]],
+                                 texture2d<float> image [[texture(0)]],
                                  sampler state [[sampler(0)]]) {
-    return image.sample(state, float2(0.5));
+    return image.sample(state, float2(0.5)) + float(scene.scene_size);
 }
-fragment float4 binding_wide(texture2d<float> image12 [[texture(12)]],
+fragment float4 binding_wide(constant AuxData &push_data [[buffer(0)]],
+                             texture2d<float> image12 [[texture(12)]],
                              texture2d<float> image15 [[texture(15)]],
                              sampler sampler12 [[sampler(12)]],
                              sampler sampler15 [[sampler(15)]]) {
-    return image12.sample(sampler12, float2(0.5)) + image15.sample(sampler15, float2(0.5));
+    return float(push_data.buf_sizes[1]) + image12.sample(sampler12, float2(0.5)) + image15.sample(sampler15, float2(0.5));
 }
 vertex float4 binding_alternate(uint id [[vertex_id]],
                                constant float4 &constant_alias_7 [[buffer(3)]]) {
@@ -100,7 +112,7 @@ class MacBindingPlan(unittest.TestCase):
             address = between(source, "static uintptr_t g3Address(", "static uint64_t g3Word(")
             method = between(source, "static BOOL g3BindError(", "static MTLStencilDescriptor *g3Stencil(")
             cache = between(source, "    if (!_bindingPlans) _bindingPlans=",
-                            "    BOOL vertexBound=[self bindStage:")
+                            "    if (incompleteExposure && !g3IncompleteVertexReadOnly(")
             (temp / "BindingStage.inc").write_text(address)
             (temp / "BindingMethod.inc").write_text(method)
             (temp / "BindingCache.inc").write_text(cache)

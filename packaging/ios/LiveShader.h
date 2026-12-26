@@ -15,7 +15,7 @@ enum {
 // belong to one synchronous replay call and are never retained in the cache.
 typedef struct {
     uint32_t descriptors[G3LiveDescriptorWords];
-    bool mapped, nativePS, textureMismatch, clipDisabled;
+    bool mapped, textureMismatch, clipDisabled;
     uint32_t viewport[4];
     uint32_t attributes[12][4];
     unsigned attributeCount, buffers, images, samplers, base, incompatible;

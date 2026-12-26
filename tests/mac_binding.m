@@ -128,6 +128,10 @@ static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line
 - (BOOL)plansForPipeline:(id<MTLRenderPipelineState>)pipeline out:(NSArray **)out {
     struct { uint64_t vs, ps; } sample={0}, *draw=&sample;
     unsigned variantIndex=0,fragmentVariant=0;
+    int vertexLayout=G3_AUX_NONE,fragmentLayout=G3_AUX_SCENE;
+    for (id<MTLBinding> b in pipeline.reflection.fragmentBindings)
+        if ([b.name isEqual:@"push_data"])
+            fragmentLayout=g3LiveAuxLayout(pipeline.reflection.fragmentBindings,@"fragment",@"binding_wide");
 #include "BindingCache.inc"
     *out=plans;
     return YES;
@@ -166,7 +170,7 @@ static const G3BindingOp *findOp(NSArray *plan,NSString *name) {
     NSUInteger i=[plan[1] indexOfObject:name];
     if (i==NSNotFound) return NULL;
     NSData *data=plan[0];
-    return (const G3BindingOp *)data.bytes+i;
+    return ((const G3StagePlan *)data.bytes)->ops+i;
 }
 static id<MTLTexture> texture2D(id<MTLDevice> device) {
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -227,7 +231,7 @@ int main(int argc,const char *argv[]) {
             d.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA8Unorm;
             d.rasterSampleCount=1;
             MTL4PipelineOptions *options=[MTL4PipelineOptions new];
-            options.shaderReflection=MTL4ShaderReflectionBindingInfo;
+            options.shaderReflection=MTL4ShaderReflectionBindingInfo | MTL4ShaderReflectionBufferTypeInfo;
             d.options=options;
             id<MTLRenderPipelineState> pipeline=[compiler newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:&error];
             if (!pipeline) fprintf(stderr,"Pipeline: %s\n",error.localizedDescription.UTF8String);
@@ -248,6 +252,15 @@ int main(int argc,const char *argv[]) {
             CHECK(image && image->used && image->type==MTLBindingTypeTexture && image->index==0 &&
                   image->access==MTLBindingAccessReadOnly && image->textureType==MTLTextureType2D);
             CHECK(sampler && sampler->used && sampler->type==MTLBindingTypeSampler && sampler->index==0);
+            CHECK(g3LiveAuxLayout(pipeline.reflection.vertexBindings,@"vertex",@"binding_vertex")==G3_AUX_NONE);
+            CHECK(g3LiveAuxLayout(pipeline.reflection.fragmentBindings,@"fragment",@"binding_fragment")==G3AuxInvalid);
+            CHECK(!g3BindingStagePlan(pipeline.reflection.fragmentBindings,G3AuxInvalid));
+            NSDictionary *catalog=@{@"guest":@{@"fragment":@{@"chosen":@(G3_AUX_SCENE)}},
+                                     @"supplement":@{@"fragment":@{@"chosen":@(G3_AUX_GCN)}}};
+            CHECK(g3AuxLayout(catalog,NO,@"fragment",@"chosen")==G3_AUX_SCENE);
+            CHECK(g3AuxLayout(catalog,YES,@"fragment",@"chosen")==G3_AUX_GCN);
+            CHECK(g3AuxLayout(catalog,YES,@"vertex",@"chosen")==G3AuxInvalid);
+            CHECK(g3AuxLayout(catalog,NO,@"fragment",@"alias")==G3AuxInvalid);
             puts("PASS: real Metal 4 reflection");
 
             NSObject *table=[NSObject new];
@@ -278,15 +291,16 @@ int main(int argc,const char *argv[]) {
             guestB[0]^=1;
             CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(bound[0][0]==firstBlock && !memcmp((void *)bound[0][5],guestB,16));
-            stage.nativePS=YES;
             CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(bound[0][0]==firstBlock);
+            NSArray *gcnVertex=g3BindingStagePlan(pipeline.reflection.vertexBindings,G3_AUX_GCN);
+            CHECK([screen bindStage:&stage plan:gcnVertex table:g_vt objects:objects set:(id)residency output:base]);
             uint64_t changedBlock=bound[0][0];
             CHECK(changedBlock!=firstBlock && ((uint32_t *)changedBlock)[14]==16);
             CHECK(((uint32_t *)firstBlock)[14]==0);
             [screen newPass];
-            CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK([screen bindStage:&stage plan:gcnVertex table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(bound[0][0]!=changedBlock);
-            stage.nativePS=NO;
             puts("PASS: per-pass Metal argument block lifetime");
             [screen newPass];
             G3Range c1=[screen uniform:0x1000 bytes:8 need:16];
@@ -327,7 +341,7 @@ int main(int argc,const char *argv[]) {
             FakeBinding *inactive=[FakeBinding new];
             inactive.name=@"constant_alias_3"; inactive.index=4; inactive.type=MTLBindingTypeBuffer;
             inactive.access=MTLBindingAccessReadOnly; inactive.bufferDataSize=16; inactive.used=NO;
-            NSArray *frozen=g3BindingStagePlan(@[(id<MTLBinding>)(id)inactive]);
+            NSArray *frozen=g3BindingStagePlan(@[(id<MTLBinding>)(id)inactive],G3_AUX_NONE);
             inactive.name=@"changed"; inactive.index=12; inactive.used=YES;
             const G3BindingOp *saved=findOp(frozen,@"constant_alias_3");
             CHECK(saved && !saved->used && saved->index==4 && saved->bufferSize==16);
@@ -341,7 +355,7 @@ int main(int argc,const char *argv[]) {
             FakeBinding *spv=[FakeBinding new];
             spv.name=@"spvBufferAliasSet0Binding1"; spv.index=1; spv.type=MTLBindingTypeBuffer;
             spv.access=MTLBindingAccessReadWrite; spv.used=YES;
-            NSArray *spvPlan=g3BindingStagePlan(@[(id<MTLBinding>)(id)spv]);
+            NSArray *spvPlan=g3BindingStagePlan(@[(id<MTLBinding>)(id)spv],G3_AUX_NONE);
             G3Stage mapped=stage; mapped.mapped=YES;
             CHECK([screen bindStage:&mapped plan:spvPlan table:g_vt objects:objects set:(id)residency output:base]);
             uint64_t writable=bound[0][1],readOnly=bound[0][2];
@@ -403,11 +417,16 @@ int main(int argc,const char *argv[]) {
             NSArray *widePlans=nil;
             CHECK([screen plansForPipeline:widePipeline out:&widePlans]);
             NSArray *wideFragment=widePlans[1];
+            CHECK(((const G3StagePlan *)[wideFragment[0] bytes])->auxLayout==G3_AUX_GCN);
             const G3BindingOp *i12=findOp(wideFragment,@"image12"), *i15=findOp(wideFragment,@"image15");
             const G3BindingOp *s12=findOp(wideFragment,@"sampler12"), *s15=findOp(wideFragment,@"sampler15");
             CHECK(i12 && i15 && i12->index==12 && i15->index==15);
             CHECK(s12 && s15 && s12->index==12 && s15->index==15);
-            G3Stage wideStage={0}; wideStage.nativePS=YES;
+            G3Stage wideStage={0};
+            // The resolved plan selects the GCN length table at buffer 0.
+            wideStage.buffers=1;
+            descriptor(wideStage.descriptors+180,0x1000);
+            wideStage.bufferAt[0]=180;
             wideStage.images=wideStage.samplers=G3StageTextureLimit;
             for (unsigned i=0;i<G3StageTextureLimit;i++) {
                 wideStage.imageAt[i]=i*8;
@@ -417,7 +436,7 @@ int main(int argc,const char *argv[]) {
             screen.image=first; screen.sampler=s1; imageSlots=samplerSlots=0;
             CHECK([screen bindStage:&wideStage plan:wideFragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
             const uint32_t *native=(const uint32_t *)bound[1][0];
-            CHECK(native && !native[31] && !native[32] && bound[1][25]==bound[1][0]+768);
+            CHECK(native && native[14]==16 && !native[31] && !native[32] && bound[1][25]==bound[1][0]+768);
             CHECK((imageSlots & ((1u<<12)|(1u<<15)))==((1u<<12)|(1u<<15)));
             CHECK((samplerSlots & ((1u<<12)|(1u<<15)))==((1u<<12)|(1u<<15)));
             wideStage.images=15;
@@ -437,7 +456,7 @@ int main(int argc,const char *argv[]) {
             CHECK(findOp(otherPlans[0],@"constant_alias_7") && !findOp(otherPlans[0],@"constant_alias_3"));
             __weak PipelineSpy *weakKey=nil;
             @autoreleasepool {
-                PipelineSpy *key=[PipelineSpy new]; key.reflection=[ReflectionSpy new]; weakKey=key;
+                PipelineSpy *key=[PipelineSpy new]; key.reflection=[ReflectionSpy new]; key.reflection.vertexBindings=@[]; key.reflection.fragmentBindings=@[]; weakKey=key;
                 NSArray *fakePlans=nil,*fakeAgain=nil;
                 CHECK([screen plansForPipeline:(id)key out:&fakePlans]);
                 CHECK([screen plansForPipeline:(id)key out:&fakeAgain] && fakeAgain==fakePlans);
@@ -453,7 +472,7 @@ int main(int argc,const char *argv[]) {
             CHECK(![screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
             FakeBinding *bad=[FakeBinding new];
             bad.name=@"ssbo_5"; bad.index=5; bad.type=MTLBindingTypeBuffer; bad.access=MTLBindingAccessReadWrite; bad.used=YES;
-            NSArray *badPlan=g3BindingStagePlan(@[(id<MTLBinding>)(id)bad]);
+            NSArray *badPlan=g3BindingStagePlan(@[(id<MTLBinding>)(id)bad],G3_AUX_NONE);
             CHECK(![screen bindStage:&stage plan:badPlan table:g_vt objects:objects set:(id)residency output:base]);
             puts("PASS: invalid resources rejected");
             return 0;

@@ -112,6 +112,8 @@ def verify(root, touchnx, run_host, check_compact=False, *, bundle_suffix=None):
     compact_rom = lite / "romfs.img" if check_compact else None
     expected = pair(touchnx, game, profile, rom, gpu, compact_rom)
     from tools.resource_files import dm_entries
+    from aux_layout import from_entries
+    expected["aux_layouts"] = from_entries(dm_entries(gpu), expected)
     inventory = dm_entries(rom)
     if {name: path.stat().st_size for name, path in game_files(game)} != {
             name: span.size for name, span in inventory.items()}:

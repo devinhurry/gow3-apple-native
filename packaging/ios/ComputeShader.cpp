@@ -3,7 +3,7 @@
 // provided by PS4Recomp's GCN recompiler. A serial PM4 worker owns this cache.
 #include "ComputeShader.h"
 #include "PrebakeIndex.h"
-#include <gcn_recompiler.h>
+#include "GcnAux.h"
 #ifdef G3_COMPUTE_OFFLINE
 #include <spirv_msl.hpp>
 #endif
@@ -53,6 +53,7 @@ std::string sourceFor(const gcn_shader *shader,const gcn_shader_info &info) {
     size_t count=0; const uint32_t *spv=gcn_shader_spirv(shader,&count);
     need(spv && count,"empty compute SPIR-V");
     CompilerMSL cross(spv,count);
+    g3CheckGcnPush(cross);
     auto options=cross.get_msl_options();
     options.platform=CompilerMSL::Options::iOS;
     options.set_msl_version(4,0);

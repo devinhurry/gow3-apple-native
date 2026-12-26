@@ -6,7 +6,7 @@
 #include "LiveShader.h"
 #include "LiveRecord.h"
 #include "PrebakeIndex.h"
-#include <gcn_recompiler.h>
+#include "GcnAux.h"
 #include <spirv_msl.hpp>
 #include <algorithm>
 #include <array>
@@ -69,6 +69,7 @@ std::string metal(const Translation &entry) {
     auto *words = gcn_shader_spirv(sh, &count);
     check(words && count, "empty SPIR-V");
     CompilerMSL cross(words, count);
+    g3CheckGcnPush(cross);
     auto options = cross.get_msl_options();
     options.platform = CompilerMSL::Options::iOS;
     options.set_msl_version(4, 0);
@@ -137,7 +138,7 @@ void resolveResources(const Translation &entry, const gcn_compile_desc &d, G3Sta
     check(gcn_shader_build_flatbuf(sh, d.user_data, d.read_guest, d.read_ctx, flat.data(), flat.size()),
           "unmapped descriptor table");
     stage = {};
-    stage.mapped = stage.nativePS = true; // gcn_push_data ABI for both stages
+    stage.mapped = true;
     stage.vertexSGPR = stage.instanceSGPR = -1;
     stage.flat = flat.data();
     stage.flatWords = info.flatbuf_size_dw;
