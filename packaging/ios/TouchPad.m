@@ -154,6 +154,8 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     if (portrait) {
         KEY(left+86*s,top+88*s,20,BTN_L3,"L3");
         KEY(w-left-33*s,top+88*s,20,BTN_R3,"R3");
+    } else {
+        KEY(w*0.5,h-42*s,28,BTN_L3|BTN_R3,"L3+R3");
     }
 #undef KEY
 }
@@ -345,7 +347,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         CGPoint p=k.center;
         CGFloat r=k.radius;
         UIBezierPath *circle=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(p.x-r,p.y-r,r*2,r*2)];
-        BOOL down=(pressed & k.button)!=0;
+        BOOL down=k.button && (pressed & k.button)==k.button;
         [(down ? [UIColor colorWithRed:0.80 green:0.32 blue:0.13 alpha:0.8] :
                    [UIColor colorWithWhite:0.02 alpha:0.32]) setFill];
         [circle fill];
@@ -357,7 +359,8 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
             [[UIColor colorWithWhite:1 alpha:0.45] setFill];
             [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x-r*0.4,y-r*0.4,r*0.8,r*0.8)] fill];
         } else {
-            NSDictionary *attrs=@{NSFontAttributeName:[UIFont systemFontOfSize:r*(i<6 ? 1.23 : 0.74)
+            CGFloat fontScale=k.button==(BTN_L3|BTN_R3) ? .48 : (i<6 ? 1.23 : .74);
+            NSDictionary *attrs=@{NSFontAttributeName:[UIFont systemFontOfSize:r*fontScale
                                                                         weight:UIFontWeightSemibold],
                                    NSForegroundColorAttributeName:[UIColor colorWithWhite:1 alpha:0.9]};
             CGSize size=[k.title sizeWithAttributes:attrs];

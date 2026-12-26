@@ -53,7 +53,8 @@ from the build. Changing program code requires a new build. Use the matching
 Metal library for the selected build.
 
 On CUSA01740, press ○ at brightness, New Game and difficulty. Press × to
-skip the opening. Move with the left stick, strike with □ and △. A physical
+skip the opening. Move with the left stick, strike with □ and △. In landscape,
+tap **L3+R3** at the bottom center to press both stick buttons together. A physical
 gamepad button hides the overlay. Touch the screen to show it again.
 The supplied opening sample contains only the start of the campaign and
 parts of the cinematics. Full and compact layouts can be exercised with
