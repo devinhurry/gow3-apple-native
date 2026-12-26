@@ -101,14 +101,20 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
         flags.append("-DG3_INTERNAL_RASTER_METRICS=1")
     if device and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1":
         flags.append("-DG3_IOS_FIRST_BATTLE=1")
-    objects = renderer_objects(sdk, work/sdk/"play-renderer", flags, sources)
     libraries = shader_libraries(deps, sdk)
     if not all(path.is_file() for path in libraries):
         raise ValueError("Prepare the pinned GCN and SPIRV-Cross libraries with play_deps.py first")
     live_flags = ["-std=c++23", "-O2", "-DGOW3_IOS_PLAY=1", "-I" + str(deps/"ps4-native-mac/3rdparty/gcn-recompiler/include"),
                   "-I" + str(deps/"spirv-cross")]
-    objects += renderer_objects(sdk, work/sdk/"play-renderer", live_flags,
-                                [HERE/"LiveShader.cpp", HERE/"ComputeShader.cpp"])
+    live_objects = renderer_objects(sdk, work/sdk/"play-renderer", live_flags,
+                                    [HERE/"LiveShader.cpp", HERE/"ComputeShader.cpp"])
+    # Invalidate serialized translations on translator changes, not unrelated app relinks.
+    translator = hashlib.sha256()
+    for path in [live_objects[0], *libraries]:
+        with Path(path).open("rb") as stream:
+            translator.update(hashlib.file_digest(stream, "sha256").digest())
+    flags.append(f'-DG3_TRANSLATOR_ID="{translator.hexdigest()}"')
+    objects = renderer_objects(sdk, work/sdk/"play-renderer", flags, sources) + live_objects
     command = [*compiler(sdk), "-fobjc-arc", "-fblocks", *objects, *native, *aot, *libraries,
                     *(ff / "lib" / ("lib" + n + ".a")
                                                 for n in ("avcodec", "swscale", "avutil")),

@@ -344,7 +344,8 @@ Application Support；日志目录不会公开存档。
   普通管线每批最多 64 条，最多 24 份归档、合计 96 MiB，单份最多 24 MiB。
   App 私下保留校验记录，Metal 只打开通过校验的隔离副本；手动导入或修改的归档和
   符号链接不会使用。
-  默认搜游戏 render 和支持的 gameplay compute；固定封面、gamma 和 depth resolve
+  私有索引按完整描述定位文件，缺失时由 Metal 的实际命中重建。嵌入式绘制和
+  Compute 通过已验证的配对库摘要复用，恢复后仍检查反射。固定封面、gamma 和 depth resolve
   启动管线仍走原路径。缺失、过期或不兼容就用同一个 Metal 4 编译器重新创建。
 
 iPhone 普通 Play 点开始后，在黑色准备页显示实际完成的着色器库数量，再显示
@@ -360,6 +361,9 @@ iPhone 普通 Play 点开始后，在黑色准备页显示实际完成的着色�
 按成功编译的来源分别累计，`prep` 是启动归档准备，`warm` 是后台预热，
 `demand` 是按需编译，`unkeyed` 是没有可缓存描述的直接编译。
 归档缺失次数包含启动探测，定位战斗中现编要看对应时段的计数增量。
+`pso-archive-index` 记录实际查档次数 `probes`、索引指向但 Metal 拒绝的次数
+`rejected`、合并的旧文件数 `mergedFiles`、淘汰文件数 `evicted` 和合并时的后台
+编译次数 `rebuilds`。这部分后台编译单独计数。
 Metal 归档内容由系统管理，命中不
 代表已经识别档内是机器码还是 IR。Mac 普通 Play 使用独立本机归档，跑分默认不读写二进制。
 
@@ -370,7 +374,10 @@ Metal 归档内容由系统管理，命中不
 新生成的外置 `shaders.img` 不含管线清单。迁移时，启动器也接受配对中明确列出的
 旧镜像（旧布局与成员逐项认证），但仍只使用 App 内的 seed；已有合格旧镜像
 无需重下，也不会为了清单变动重建本机 PSO 缓存。正常 Play 用同一后台队列先读
-seed，再读本机 user TSV，按完整描述和调用键去重；`G3_PSO_MANIFEST=0` 同时跳过两者。
+本机 user TSV，再读 seed。两份各限 512 条，按完整描述去重，忽略调用标签。
+前 128 条、现场和嵌入式管线、缺少索引的条目进入预热队列。其余已有索引的
+静态管线首次使用时从归档加载，日志记为 `indexedDeferred`。只有实际请求
+成功才更新用户清单。`G3_PSO_MANIFEST=0` 同时跳过两份启动清单。
 seed 只是预热建议，实时绑定、着色器选择和归档校验照旧。它只接受两个固定 Metal
 库里的 R/C 描述，不能收录运行时生成的变体、代码、设备归档或缓存地址。
 
@@ -479,8 +486,12 @@ queued descriptor and builds on the demand path, or waits only for the
 same native compile that already started. New speculation yields to
 active demand. A verified draw may retry a failed speculative decode
 or compile once on the demand path, never as a second speculative job. Screen teardown cancels queued work without waiting on
-Metal. This path does not guess PM4 state, use stand-ins, skip draws,
-change compute rendering, or alter the persistent archive/TSV keys.
+Metal. On a static geometry cache miss the renderer may inspect the
+next draw in the same PM4 chunk (64 packets, 512 words at most). Only
+a blend or write-mask change with unchanged active attachments qualifies.
+The worker receives a copied Metal descriptor and no guest pointers.
+Indirect commands, predicates, barriers or changed shader registers stop
+the scan. The draw always resolves its own actual state.
 
 Fixtures cover 65,536 exact keys churning through the validated budget,
 hot-key residency, independent GPU-flight refs, repeated two-sided live

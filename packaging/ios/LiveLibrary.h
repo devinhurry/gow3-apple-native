@@ -11,7 +11,7 @@ typedef struct {
     __strong NSData *psoRecord;
     __strong NSString *psoEntry;
     uint32_t token;
-    BOOL psoRecordAccepted,psoRestored,computeHasPush;
+    BOOL psoRecordAccepted,psoRestored,computeHasPush,prebaked;
 } G3LiveLibrarySlot;
 
 // No executable CPU pages, generated guest code or platform shader fallback.
@@ -21,6 +21,7 @@ static inline id<MTLLibrary> g3LiveLibrary(id<MTL4Compiler> compiler, G3LiveLibr
     if (!result.token || result.slot>=G3LiveCacheLimit) return nil;
     G3LiveLibrarySlot *slot=libraries+result.slot;
     if (slot->token==result.token) return slot->library;
+    slot->prebaked=NO;
     slot->computePipeline=nil;
     slot->psoRecord=nil;
     slot->psoEntry=nil;
@@ -32,6 +33,7 @@ static inline id<MTLLibrary> g3LiveLibrary(id<MTL4Compiler> compiler, G3LiveLibr
         library=[compiler.device newLibraryWithData:data error:&rejection];
         if ([library.functionNames containsObject:@"g3_live"]) {
             NSLog(@"Metal 4 precompiled %016llx token=%u",(unsigned long long)result.program,result.token);
+            slot->prebaked=YES;
             slot->library=library;
             slot->token=result.token;
             return library;

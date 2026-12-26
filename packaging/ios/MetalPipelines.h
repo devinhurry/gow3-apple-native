@@ -9,6 +9,13 @@ NS_ASSUME_NONNULL_BEGIN
 extern NSErrorDomain const G3ComputeFunctionErrorDomain;
 enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 
+// Populate only from a verified paired image index before starting prewarm.
+// Recipes carry the payload digest, never a file offset or a process token.
+@interface G3PsoLibraries : NSObject
+- (instancetype)initWithFile:(NSFileHandle *)file;
+- (void)addHash:(const uint8_t *)digest offset:(uint64_t)offset size:(uint32_t)size stage:(unsigned)stage;
+@end
+
 // An exact Metal 4 pipeline cache. Native render and compute PSOs can use the
 // same device-local binary archive engine on normal iOS/macOS Play.
 // Missing, unavailable or rejected PSOs use the ordinary compiler.
@@ -42,7 +49,9 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
                      guestData:(NSData *)guestData supplementData:(nullable NSData *)supplementData
                         caches:(nullable NSURL *)caches documents:(nullable NSURL *)documents
                liveImageDigest:(nullable NSData *)image
-                      seedData:(nullable NSData *)seed shaderID:(nullable NSString *)shaderID;
+                      seedData:(nullable NSData *)seed shaderID:(nullable NSString *)shaderID
+                      prebaked:(nullable G3PsoLibraries *)prebaked;
+- (BOOL)registerPrebakedLibrary:(id<MTLLibrary>)library bytes:(const void *)bytes length:(size_t)length;
 @property(nonatomic,readonly) BOOL acceptsLiveVariants;
 - (NSArray<NSData *> *)acceptedLiveVariantRecords;
 - (nullable id<MTLLibrary>)liveVariantLibraryForRecord:(NSData *)record

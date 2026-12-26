@@ -4,6 +4,9 @@
 #import <Metal/Metal.h>
 #import <stdatomic.h>
 #import <sys/file.h>
+#import <sys/stat.h>
+#import <CommonCrypto/CommonDigest.h>
+#include "PsoLookahead.h"
 #import <fcntl.h>
 #import <unistd.h>
 #import <time.h>
@@ -537,7 +540,7 @@ static int seedManifestRound(NSString *phase,NSURL *root,id<MTLDevice> device,id
 #endif
     G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)compiler guest:library
         supplement:nil guestData:bytes supplementData:nil caches:caches documents:nil
-        liveImageDigest:nil seedData:seed shaderID:sid];
+        liveImageDigest:nil seedData:seed shaderID:sid prebaked:nil];
     CHECK(p);
 #if defined(G3_TEST_STARTUP_WARMUP)
     if (claim || cancel) return startupOwnerHandoff(p,compiler,library,cancel);
@@ -674,9 +677,129 @@ static int archiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLi
 - (NSArray *)encodeCompute:(MTL4ComputePipelineDescriptor *)descriptor;
 @end
 
+static int testNextBlend(void) {
+    uint32_t c[1024]={[0x8e]=15,[0x8f]=15},sh[1024]={0};
+    uint32_t packets[]={0x80000000,0xc0016900,0x8e,7,0xc0017600,0,0,0xc0042700,6,4,0,6,0};
+    G3Draw d={.following=packets,.remaining=13,.context=c,.shader=sh};
+    G3NextBlend b;
+    CHECK(g3NextBlend(&d,&b) && b.mask==7);
+    d.remaining=12;
+    CHECK(!g3NextBlend(&d,&b));
+    d.remaining=13;
+    packets[6]=42;
+    CHECK(!g3NextBlend(&d,&b));
+    packets[6]=0; packets[3]=0;
+    CHECK(!g3NextBlend(&d,&b));
+    packets[3]=7; packets[7]|=1;
+    CHECK(!g3NextBlend(&d,&b));
+    packets[7]=0xc0012d00; packets[9]=2;
+    CHECK(g3NextBlend(&d,&b));
+    packets[2]=0x318;
+    CHECK(!g3NextBlend(&d,&b));
+    packets[2]=0x1e0;
+    CHECK(g3NextBlend(&d,&b) && b.blend[0]==7);
+    packets[4]=0xc0012000;
+    CHECK(!g3NextBlend(&d,&b));
+    return 0;
+}
+
+static MTL4RenderPipelineDescriptor *overflowDescriptor(id<MTLLibrary> library,unsigned i) {
+    MTL4RenderPipelineDescriptor *d=makeDescriptor(library,16+(i%300)*4);
+    if (i>=300) d.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA8Unorm;
+    return d;
+}
+static int overflowRound(BOOL warm,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
+    CountingCompiler *direct=[CountingCompiler new];
+    direct->fail=YES;
+    setenv("G3_PSO_ARCHIVE","0",1); setenv("G3_PSO_MANIFEST","0",1);
+    G3MetalPipelines *encoder=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:library
+        supplement:nil guestData:bytes supplementData:nil caches:root documents:nil liveImageDigest:nil];
+    [encoder waitUntilIdle];
+    NSURL *file=[encoder valueForKey:@"manifestURL"];
+    CHECK(file && [NSFileManager.defaultManager createDirectoryAtURL:file.URLByDeletingLastPathComponent
+                                         withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *sid=[@"b" stringByPaddingToLength:64 withString:@"b" startingAtIndex:0];
+    NSMutableString *seed=[NSMutableString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",sid];
+    NSMutableString *user=[NSMutableString stringWithFormat:@"# GOW3-PSO-1\t%@\n",[encoder valueForKey:@"identity"]];
+    for (unsigned i=0;i<525;i++) @autoreleasepool {
+        NSArray *recipe=[encoder encode:overflowDescriptor(library,i)];
+        CHECK(recipe);
+        NSData *json=[NSJSONSerialization dataWithJSONObject:@[@"fixture",recipe] options:0 error:nil];
+        [(i<285 ? seed : user) appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]];
+    }
+    NSData *history=[user dataUsingEncoding:NSUTF8StringEncoding];
+    CHECK([history writeToURL:file atomically:YES]);
+    struct stat before,after;
+    CHECK(!stat(file.fileSystemRepresentation,&before));
+    setenv("G3_PSO_ARCHIVE","1",1); setenv("G3_PSO_MANIFEST","1",1);
+    G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:library
+        supplement:nil guestData:bytes supplementData:nil caches:root documents:nil liveImageDigest:nil
+        seedData:[seed dataUsingEncoding:NSUTF8StringEncoding] shaderID:sid prebaked:nil];
+    [p waitUntilIdle];
+    CHECK(!stat(file.fileSystemRepresentation,&after) && before.st_ino==after.st_ino);
+    CHECK([history isEqual:[NSData dataWithContentsOfURL:file]]);
+    G3ArchiveCounts startup=p.archiveCounts;
+    CHECK(warm ? startup.renderHits==128 && !startup.compiled : startup.compiled==525);
+    for (unsigned i=0;i<525;i++) @autoreleasepool {
+        CHECK([p pipelineForKey:@"different-label" descriptor:overflowDescriptor(library,i) error:nil]);
+    }
+    [p waitUntilIdle];
+    G3ArchiveCounts stats=p.archiveCounts;
+    CHECK(!atomic_load(&direct->count) && stats.compiled==startup.compiled);
+    CHECK(!warm || (stats.renderHits==525 && stats.probes==525));
+    printf("union startup=%llu captured=%llu hits=%llu probes=%llu unchanged-history\n",
+           startup.renderHits,stats.compiled,stats.renderHits,stats.probes);
+    return 0;
+}
+
+static int embeddedRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
+    BOOL damaged=[mode isEqual:@"embedded-damaged"],warm=[mode isEqual:@"embedded-warm"];
+    CHECK([NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSURL *payload=[root URLByAppendingPathComponent:@"payload"];
+    NSData *fragment=[NSData dataWithContentsOfURL:[root URLByAppendingPathComponent:@"fragment.metallib"]];
+    CHECK(fragment.length);
+    NSMutableData *packed=[bytes mutableCopy];
+    [packed appendData:fragment];
+    if (damaged) [packed resetBytesInRange:NSMakeRange(0,packed.length)];
+    CHECK([packed writeToURL:payload atomically:YES]);
+    G3PsoLibraries *bank=[[G3PsoLibraries alloc] initWithFile:[NSFileHandle fileHandleForReadingFromURL:payload error:nil]];
+    uint8_t digest[32];
+    [bank addHash:CC_SHA256(bytes.bytes,(CC_LONG)bytes.length,digest) offset:0 size:(uint32_t)bytes.length stage:2];
+    [bank addHash:CC_SHA256(fragment.bytes,(CC_LONG)fragment.length,digest) offset:bytes.length size:(uint32_t)fragment.length stage:0];
+    CountingCompiler *direct=[CountingCompiler new];
+    direct->fail=YES;
+    G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:library
+        supplement:nil guestData:bytes supplementData:nil caches:root documents:nil liveImageDigest:nil
+        seedData:nil shaderID:nil prebaked:bank];
+    [p waitUntilIdle];
+    G3ArchiveCounts startup=p.archiveCounts;
+    CHECK(startup.computeHits==warm && startup.renderHits==warm && !startup.compiled);
+    if (damaged) return 0;
+    id<MTLLibrary> ps=[device newLibraryWithData:dispatch_data_create(fragment.bytes,fragment.length,nil,
+                                          DISPATCH_DATA_DESTRUCTOR_DEFAULT) error:nil];
+    CHECK(ps && [p registerPrebakedLibrary:ps bytes:fragment.bytes length:fragment.length]);
+    CHECK([p registerPrebakedLibrary:library bytes:bytes.bytes length:bytes.length]);
+    MTL4ComputePipelineDescriptor *c=[MTL4ComputePipelineDescriptor new];
+    c.computeFunctionDescriptor=function(library,@"g3_live");
+    MTL4PipelineOptions *o=[MTL4PipelineOptions new];
+    o.shaderReflection=MTL4ShaderReflectionBindingInfo|MTL4ShaderReflectionBufferTypeInfo;
+    c.options=o;
+    MTL4RenderPipelineDescriptor *r=makeDescriptor(library,16);
+    r.fragmentFunctionDescriptor=function(ps,@"g3_live");
+    r.options=o;
+    id<MTLComputePipelineState> kernel=[p computeForKey:mode descriptor:c error:nil];
+    id<MTLRenderPipelineState> render=[p pipelineForKey:mode descriptor:r error:nil];
+    CHECK(kernel.reflection && render.reflection);
+    CHECK(!execute(device,render,kernel,[root URLByAppendingPathComponent:[mode stringByAppendingPathExtension:@"gpu"]]));
+    [p waitUntilIdle];
+    CHECK(!atomic_load(&direct->count) && !atomic_load(&direct->computeCount));
+    CHECK(p.archiveCounts.compiled==(warm ? 0u : 2u));
+    return 0;
+}
+
 // Exceed the old 12 x 24 ceiling with distinct real Metal descriptors,
 // then add short gameplay batches that used to evict the start of the list.
-static int largeArchiveRound(BOOL warm,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
+static int largeArchiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
     enum { SeedRows=300, ShortBatches=12 };
     CountingCompiler *direct=[CountingCompiler new];
     direct->fail=YES;
@@ -691,7 +814,7 @@ static int largeArchiveRound(BOOL warm,NSURL *root,id<MTLDevice> device,id<MTLLi
     }
     G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct
         guest:library supplement:nil guestData:bytes supplementData:nil caches:root documents:nil
-        liveImageDigest:nil seedData:[seed dataUsingEncoding:NSUTF8StringEncoding] shaderID:sid];
+        liveImageDigest:nil seedData:[seed dataUsingEncoding:NSUTF8StringEncoding] shaderID:sid prebaked:nil];
     [p waitUntilIdle];
     for (unsigned i=0;i<SeedRows+ShortBatches;++i) @autoreleasepool {
         id<MTLRenderPipelineState> pipe=[p pipelineForKey:@"large" descriptor:makeDescriptor(library,16+i*4) error:nil];
@@ -703,7 +826,12 @@ static int largeArchiveRound(BOOL warm,NSURL *root,id<MTLDevice> device,id<MTLLi
            stats.renderHits,stats.renderMisses,stats.compiled,stats.saved,atomic_load(&direct->count));
     CHECK(!atomic_load(&direct->count));
     CHECK(stats.renderHits+stats.compiled==SeedRows+ShortBatches);
-    if (warm) CHECK(!stats.renderMisses && !stats.compiled && !stats.saved);
+    if (![mode isEqual:@"large-cold"]) {
+        CHECK(!stats.renderMisses && !stats.compiled);
+        if ([mode isEqual:@"large-recover"]) CHECK(stats.probes>stats.renderHits);
+        else CHECK(stats.probes==stats.renderHits);
+        CHECK(stats.saved==(stats.compacted ? 1u : 0u));
+    }
     else CHECK(stats.compiled==SeedRows+ShortBatches && stats.saved>ShortBatches);
     return 0;
 }
@@ -933,6 +1061,7 @@ static int verifyPreparationAttempt(void) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         CHECK(!verifyPreparationAttempt());
+        CHECK(!testNextBlend());
         if (argc != 3 && argc != 4 && argc != 5) return 2;
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
@@ -954,8 +1083,10 @@ int main(int argc, const char *argv[]) {
         if (argc==4) {
             NSString *mode=@(argv[3]);
             NSURL *root=[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES];
-            if ([mode isEqual:@"large-cold"] || [mode isEqual:@"large-warm"])
-                return largeArchiveRound([mode isEqual:@"large-warm"],root,device,library,bytes);
+            if ([mode hasPrefix:@"overflow-"])
+                return overflowRound([mode isEqual:@"overflow-warm"],root,device,library,bytes);
+            if ([mode hasPrefix:@"embedded-"]) return embeddedRound(mode,root,device,library,bytes);
+            if ([mode hasPrefix:@"large-"]) return largeArchiveRound(mode,root,device,library,bytes);
             if ([mode hasPrefix:@"seed-"]) return seedManifestRound(mode,root,device,library,bytes);
 #if defined(G3_TEST_STARTUP_WARMUP)
             if ([mode isEqual:@"paused-writer"]) return testPausedWriter(root,device,library);
@@ -1021,8 +1152,8 @@ int main(int argc, const char *argv[]) {
         [parallel waitUntilIdle];
         CHECK(pa != nil && [parallel pipelineForKey:@"a" descriptor:a error:nil] == pa);
         CHECK(atomic_load(&pending->count) == 2); // b was taken, no stale compile
-        CHECK([parallel pipelineForKey:@"c" descriptor:a error:nil] != nil);
-        CHECK(atomic_load(&pending->count) == 3);
+        CHECK([parallel pipelineForKey:@"c" descriptor:a error:nil] == pa);
+        CHECK(atomic_load(&pending->count) == 2);
 
         CountingCompiler *priority=[CountingCompiler new]; priority->blockFirst=priority->blockSecond=YES;
         G3MetalPipelines *ordered=cache(device,(id)priority,library,bytes,nil);
@@ -1064,7 +1195,11 @@ int main(int argc, const char *argv[]) {
         CHECK([grow pipelineForKey:@"full-descriptor" descriptor:b error:nil]==other);
         for(unsigned i=0;i<1200;i++) @autoreleasepool {
             CHECK(([grow pipelineForKey:[NSString stringWithFormat:@"exact/%u",i]
-                           descriptor:(i&1) ? a : b error:nil]!=nil));
+                           descriptor:makeDescriptor(library,36+i) error:nil]!=nil));
+            if (!(i%32)) {
+                CHECK([grow pipelineForKey:@"alias" descriptor:a error:nil]==oldest);
+                CHECK([grow pipelineForKey:@"alias" descriptor:b error:nil]==other);
+            }
         }
         CHECK(atomic_load(&resident->count)==1202);
         CHECK([grow pipelineForKey:@"full-descriptor" descriptor:a error:nil]==oldest);
@@ -1098,6 +1233,8 @@ int main(int argc, const char *argv[]) {
         CHECK([reader pipelineForKey:@"layout" descriptor:b error:nil] != nil);
         CHECK([reader pipelineForKey:@"layout" descriptor:c error:nil] != nil);
         CHECK(atomic_load(&second->count) == 3);
+
+        [reader waitUntilIdle];
 
         // Device identity is part of the manifest stamp as well.
         OtherDevice *otherDevice = [OtherDevice new]; otherDevice.original = device;

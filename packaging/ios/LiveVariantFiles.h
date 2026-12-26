@@ -9,7 +9,7 @@
 #import <sys/file.h>
 #import <unistd.h>
 
-enum { G3LiveDiskRecords=96, G3LiveDiskFile=G3LiveRecordFileLimit, G3LiveDiskScan=1024 };
+enum { G3LiveDiskRecords=512, G3LiveDiskFile=G3LiveRecordFileLimit, G3LiveDiskScan=1024 };
 static BOOL g3LiveHex(NSString *s) {
     if (![s isKindOfClass:NSString.class] || s.length!=64) return NO;
     return [s rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:
@@ -91,7 +91,15 @@ static void g3VariantWrite(NSURL *dirURL,NSString *name,NSData *payload) {
     if (!fstatat(dir,destination,&st,AT_SYMLINK_NOFOLLOW))
         canWrite=S_ISREG(st.st_mode) && st.st_nlink==1 && st.st_uid==geteuid() && !(st.st_mode&077);
     else canWrite=errno==ENOENT;
-    if (canWrite && ![g3VariantRead(dir,name) isEqual:payload]) g3WriteCacheData(dir,name,payload);
+    if (canWrite) {
+        if ([g3VariantRead(dir,name) isEqual:payload]) {
+            utimensat(dir,destination,NULL,AT_SYMLINK_NOFOLLOW);
+            close(lease);
+            close(dir);
+            return;
+        }
+        g3WriteCacheData(dir,name,payload);
+    }
     NSArray *files=g3VariantNames(dir);
     for (NSUInteger i=G3LiveDiskRecords;i<files.count;i++) {
         NSString *old=files[i];

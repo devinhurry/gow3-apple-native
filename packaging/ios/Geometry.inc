@@ -768,7 +768,10 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             return lib;
         }
     }
-    return g3LiveLibrary(_compiler,_liveLibraries,live,error);
+    id<MTLLibrary> lib=g3LiveLibrary(_compiler,_liveLibraries,live,error);
+    if (lib && slot->prebaked && [_pipelineCache registerPrebakedLibrary:lib bytes:live.library length:live.librarySize])
+        slot->psoEntry=@"g3_live";
+    return lib;
 }
 
 // Called on the serial GNM worker, before issuing the draw. Do not retain a
@@ -1348,9 +1351,7 @@ retryPipeline:
 #if G3_NX_AGGREGATES
         uint64_t lookupStart=g3NxNow();
 #endif
-        // Untagged and immutable prebake fallbacks keep their old direct
-        // path. A runtime variant enters the shared archive only when its
-        // actual bound library was registered from an exact scoped record.
+        // Only the exact registered library may enter the shared cache.
         BOOL direct=(liveVS && !liveVertexEntry) || (livePS && !liveFragmentEntry);
         pipeline=direct ? [_pipelineCache compileDirectRenderDescriptor:state error:error] :
                           [_pipelineCache pipelineForKey:name descriptor:state error:error];
@@ -1378,6 +1379,20 @@ retryPipeline:
                             (__bridge void *)_drawLiveKeys))
             g3DrawPsoIndexKey(_drawLiveKeys,&key);
         else g3DropPipeline(owner);
+
+        G3NextBlend next;
+        if (!liveVS && !livePS && color && !incompleteExposure && g3NextBlend(draw,&next)) {
+            MTL4RenderPipelineDescriptor *future=[state copy];
+            BOOL valid=YES;
+            for (unsigned target=0;target<(second ? 2u : 1u);target++) {
+                // Recreate defaults when a following draw disables blending.
+                MTL4RenderPipelineColorAttachmentDescriptor *a=[MTL4RenderPipelineColorAttachmentDescriptor new];
+                a.pixelFormat=state.colorAttachments[target].pixelFormat;
+                if (!g3Blend(a,next.blend[target],next.mask>>(4*target))) { valid=NO; break; }
+                future.colorAttachments[target]=a;
+            }
+            if (valid) [_pipelineCache prewarmKey:name descriptor:future];
+        }
     }
     if (!_bindingPlans) _bindingPlans=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality
                                                            valueOptions:NSPointerFunctionsStrongMemory];

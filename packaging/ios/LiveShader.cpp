@@ -209,7 +209,8 @@ struct G3LiveCache {
     std::unique_ptr<G3PrebakeIndex> offline;
     bool recordCaching = false;
     struct Saved { Record bytes; G3LiveRecordView view; };
-    std::vector<Saved> saved;
+    std::unordered_map<uint64_t,std::vector<Saved>> saved;
+    size_t savedCount=0;
     size_t savedBytes = 0;
     size_t encodedBytes=0;
     uint32_t serial = 0;
@@ -232,18 +233,17 @@ void g3LiveRecordCaching(G3LiveCache *cache,bool enabled) {
 bool g3LiveAddRecord(G3LiveCache *cache,const void *data,size_t size) try {
     G3LiveRecordView view;
     if (!cache || !g3ParseLiveRecord(data,size,&view)) return false;
-    unsigned same=0;
-    for (const auto &r : cache->saved) {
-        if (r.view.program!=view.program || r.view.vertex!=view.vertex) continue;
+    auto prior=cache->saved.find(view.program);
+    if (prior!=cache->saved.end()) for (const auto &r : prior->second) {
         if (r.bytes->size()==size && !memcmp(r.bytes->data(),data,size)) return true;
-        ++same;
     }
-    if (same>=32 || cache->saved.size()>=G3LiveCacheLimit ||
-        size>G3LiveRecordMemoryLimit-cache->savedBytes) return false;
+    if (cache->savedCount>=G3LiveCacheLimit || size>G3LiveRecordMemoryLimit-cache->savedBytes) return false;
     const auto *p=static_cast<const uint8_t *>(data);
     auto bytes=std::make_shared<std::vector<uint8_t>>(p,p+size);
     if (!g3ParseLiveRecord(bytes->data(),size,&view)) return false;
-    cache->saved.push_back({bytes,view}); cache->savedBytes+=size;
+    cache->saved[view.program].push_back({bytes,view});
+    ++cache->savedCount;
+    cache->savedBytes+=size;
     return true;
 } catch (...) { return false; }
 
@@ -389,9 +389,10 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
     entry.vertex = vertex;
     entry.id = id;
     const bool baked = cache->offline && restore(*cache->offline, d, entry);
-    if (!baked && cache->recordCaching && !cache->saved.empty()) {
+    auto saved=cache->saved.find(id);
+    if (!baked && cache->recordCaching && saved!=cache->saved.end()) {
         const auto hash=G3PrebakeIndex::digest(d.code,uint32_t(d.code_size));
-        for (const auto &r : cache->saved) {
+        for (const auto &r : saved->second) {
             const auto &v=r.view;
             if (v.program!=id || v.vertex!=vertex || v.codeBytes!=d.code_size ||
                 memcmp(v.codeSHA,hash.data(),hash.size())) continue;
@@ -429,7 +430,6 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
         if (cache->recordCaching && cache->encodedBytes<G3LiveRecordMemoryLimit) {
             Record r=encodeRecord(entry,d);
             if (r && r->size()<=G3LiveRecordMemoryLimit-cache->encodedBytes) {
-                cache->encodedBytes+=r->size();
                 entry.record=std::move(r);
             }
         }
@@ -449,12 +449,15 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
         entries.pop_front();
         throw;
     }
+    if (entries.front().record && !entries.front().restoredFromDisk)
+        cache->encodedBytes+=entries.front().record->size();
     if (entries.size() > G3LiveCacheLimit) {
         auto last = std::prev(entries.end());
         auto [pos, stop] = cache->byProgram.equal_range(last->id);
         while (pos != stop && pos->second != last) ++pos;
         check(pos != stop, "inconsistent shader LRU");
         cache->byProgram.erase(pos);
+        if (last->record && !last->restoredFromDisk) cache->encodedBytes-=last->record->size();
         entries.erase(last);
     }
     *result = entries.front().result(!baked && !entries.front().restoredFromDisk);

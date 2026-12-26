@@ -39,6 +39,7 @@ typedef struct {
 #import "AuxBinding.h"
 #include "UniformSnapshot.h"
 #import "MetalPipelines.h"
+#include "PsoLookahead.h"
 #import "DrawState.h"
 #import "MaterialGroup.h"
 #import "DrawPsoLiveIndex.h"
@@ -302,6 +303,12 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     });
 }
 @end
+#endif
+
+#ifdef GOW3_IOS_PLAY
+static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uint32_t size,unsigned stage) {
+    [(__bridge G3PsoLibraries *)context addHash:hash offset:offset size:size stage:stage];
+}
 #endif
 
 @implementation G3Screen {
@@ -3330,6 +3337,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         gow3_ios_post_stop("Metal 4 queue feedback error");
     };
     nvn_hm_init(&_depthStates,4*sizeof(uint32_t));
+    G3PsoLibraries *prebakedLibraries=nil;
     NSData *supplementData=nil;
 #ifdef GOW3_IOS_PLAY
     NSDictionary *prebake=assets[@"prebake"];
@@ -3349,6 +3357,8 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
             NSLog(@"Invalid Metal 4 compute prebake index");
             return NO;
         }
+        prebakedLibraries=[[G3PsoLibraries alloc] initWithFile:file];
+        g3VisitPrebakedLibraries(_computeShaders,(__bridge void *)prebakedLibraries,g3IndexLibrary);
     }
     NSData *packed=assets[@"native"];
     if (!packed.length) return NO;
@@ -3408,7 +3418,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     _pipelineCache=[[G3MetalPipelines alloc] initWithDevice:_device compiler:_compiler
         guest:_guest supplement:_supplement guestData:assets[@"library"] supplementData:supplementData
         caches:nil documents:nil liveImageDigest:assets[@"pairedShaderIdentity"]
-        seedData:assets[@"psoSeed"] shaderID:assets[@"psoShaderID"]];
+        seedData:assets[@"psoSeed"] shaderID:assets[@"psoShaderID"] prebaked:prebakedLibraries];
     if (!_pipelineCache) return NO;
 #ifdef GOW3_IOS_PLAY
     if (_pipelineCache.acceptsLiveVariants) {

@@ -24,6 +24,9 @@ using namespace metal;
 struct VertexIn { float4 position [[attribute(0)]]; };
 vertex float4 g3_test_vertex(VertexIn v [[stage_in]]) { return v.position; }
 fragment float4 g3_test_fragment() { return float4(0.2, 0.4, 0.6, 1.0); }
+kernel void g3_live(device uint *out [[buffer(0)]], uint id [[thread_position_in_grid]]) {
+    out[id] = id + 7;
+}
 kernel void g3_test_compute(device uint *out [[buffer(0)]], uint id [[thread_position_in_grid]]) {
     out[id] = id + 7;
 }
@@ -39,7 +42,7 @@ class MetalPipelineCache(unittest.TestCase):
 
     def test_ios_arm64_sdk_build(self):
         with tempfile.TemporaryDirectory() as folder:
-            for mode in ((), ("-DG3_IOS_FIRST_BATTLE=1",)):
+            for mode in (('-DG3_TRANSLATOR_ID="' + 'a'*64 + '"',), ("-DG3_IOS_FIRST_BATTLE=1",)):
                 for source in (SOURCE, ARCHIVE, MOBILE_ENV):
                     self.run_command(
                         "xcrun", "--sdk", "iphoneos", "clang", "-fobjc-arc", "-fblocks",
@@ -115,10 +118,32 @@ class MetalPipelineCache(unittest.TestCase):
             self.assertEqual((cache/"split-cold.gpu").read_bytes(),(cache/"split-corrupt.gpu").read_bytes())
             self.run_command(str(app), str(lib), str(base / "paused"), "paused-writer", env=env)
             large = base / "large-archive"
+            generations = []
             for phase in ("large-cold", "large-warm", "large-warm"):
                 result = self.run_command(str(app), str(lib), str(large), phase,
                                           env={**env, "G3_PSO_ARCHIVE": "1", "G3_PSO_MANIFEST": "1"})
                 print(result.stdout.strip())
+                generations.append(len(list(large.rglob("*.mtl4a"))))
+            self.assertGreater(generations[0], generations[1])
+            self.assertEqual(generations[1], generations[2])
+            env = {**env, "G3_PSO_ARCHIVE": "1", "G3_PSO_MANIFEST": "1", "G3_PSO_PRIORITY": "1"}
+            for phase in ("overflow-cold", "overflow-warm"):
+                result = self.run_command(str(app), str(lib), str(base / "overflow"), phase, env=env)
+                print(result.stdout.strip())
+            # Losing private routing metadata cannot invalidate verified archives.
+            index, = large.rglob("pipeline-index.plist")
+            index.write_bytes(b"truncated directory")
+            self.run_command(str(app), str(lib), str(large), "large-recover", env=env)
+            self.run_command(str(app), str(lib), str(large), "large-warm", env=env)
+            embedded = base / "embedded"
+            embedded.mkdir()
+            shader.write_text("#include <metal_stdlib>\nusing namespace metal;\n"
+                              "fragment float4 g3_live() { return float4(0.2, 0.4, 0.6, 1.0); }")
+            self.run_command("xcrun","-sdk","macosx","metal","-std=metal4.0","-c",str(shader),"-o",str(air))
+            self.run_command("xcrun","-sdk","macosx","metallib",str(air),"-o",str(embedded/"fragment.metallib"))
+            for phase in ("embedded-cold", "embedded-warm", "embedded-damaged"):
+                self.run_command(str(app), str(lib), str(embedded), phase, env=env)
+            self.assertEqual((embedded/"embedded-cold.gpu").read_bytes(), (embedded/"embedded-warm.gpu").read_bytes())
             root=base/"stalled-writer"
             root.mkdir()
             stopped=self.run_command(str(app),str(lib),str(root),"split-deadline")
@@ -141,10 +166,13 @@ class MetalPipelineCache(unittest.TestCase):
                              str(shader), "-o", str(air))
             self.run_command("xcrun", "-sdk", "macosx", "metallib", str(air), "-o", str(library))
             app = temp / "checked-pipelines"
-            self.run_command("xcrun", "--sdk", "macosx", "clang", "-fobjc-arc", "-fblocks",
-                "-Wall", "-Wextra", "-Werror", "-arch", "arm64", "-mmacosx-version-min=26.0",
-                "-DGOW3_IOS_PLAY=1", "-I", str(HEADER_DIR), str(HARNESS), str(SOURCE), str(ARCHIVE),
-                "-framework", "Foundation", "-framework", "Metal", "-o", str(app))
+            def build(extra=()):
+                self.run_command("xcrun", "--sdk", "macosx", "clang", "-fobjc-arc", "-fblocks",
+                    "-Wall", "-Wextra", "-Werror", "-arch", "arm64", "-mmacosx-version-min=26.0",
+                    "-DGOW3_IOS_PLAY=1", '-DG3_TRANSLATOR_ID="' + 'a'*64 + '"', *extra,
+                    "-I", str(HEADER_DIR), str(HARNESS), str(SOURCE), str(ARCHIVE),
+                    "-framework", "Foundation", "-framework", "Metal", "-o", str(app))
+            build()
             env = {**os.environ, "G3_PSO_ARCHIVE": "1", "G3_PSO_MANIFEST": "0", "MTL_DEBUG_LAYER": "1"}
             root = temp / "isolated"
             def one(phase, variant):
@@ -169,6 +197,10 @@ class MetalPipelineCache(unittest.TestCase):
             self.assertIn("hit=0 compiled=1", cold1)
             self.assertNotEqual(cold0.rsplit("entry=", 1)[1].strip(), cold1.rsplit("entry=", 1)[1].strip())
             self.assertEqual(len(list(companion_dir.glob("*.g3v"))), 2)
+            # Relink different executable bytes with the same translator.
+            prior = app.read_bytes()
+            build(("-O2",))
+            self.assertNotEqual(prior, app.read_bytes())
             for i in range(2):
                 self.assertIn("hit=1 compiled=0", one("warm", i))
                 self.assertEqual((root / f"checked-cold-{i}.gpu").read_bytes(),
@@ -255,7 +287,9 @@ class MetalPipelineCache(unittest.TestCase):
                 seed_round(fresh, mode, seed_env)
             seed_round(fresh, "warm", seed_env)  # Works without a user TSV.
             self.assertEqual((seed_root / "seed-capture.gpu").read_bytes(), (fresh / "seed-warm.gpu").read_bytes())
-            self.assertFalse((fresh / "Caches/GOW3Metal4/mac-metal4-pso-v1/shader-cache/pso_user.tsv").exists())
+            # The two seed hits were demanded by the fixture, so retain both.
+            self.assertEqual(len((fresh / "Caches/GOW3Metal4/mac-metal4-pso-v1/shader-cache/pso_user.tsv")
+                                 .read_text().splitlines()), 3)
 
             archive = temp / "archive-test"
             outputs = {}
@@ -349,6 +383,7 @@ class MetalPipelineCache(unittest.TestCase):
             kind, body = row_r.split("\t", 1)
             unrelated = json.loads(body)
             unrelated[0] = "preserve-undemanded"
+            unrelated[1][5][16][0] = 32
             supplied = "\n".join((header_runtime, row_r, row_c, kind + "\t" + json.dumps(unrelated), ""))
             manifest.write_text(supplied)
             self.assertEqual(mac_round(local, "no-prewarm", choice="0", manifest_choice="0"), old)

@@ -129,7 +129,17 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
     return ok;
 }
 
-@interface G3ArchiveFile : NSObject
+@interface G3ArchiveFile : NSObject {
+@public
+    atomic_uint demands;
+    // A missing index can be rebuilt from confirmed hits. A learned list
+    // is never proof of full coverage and cannot authorize replacement.
+    NSMutableSet<NSString *> *learned; // protected by _lock
+}
+@property(nonatomic,copy) NSArray<NSString *> *keys;
+@property(nonatomic,copy) NSString *name;
+@property(nonatomic) unsigned history;
+
 @property(nonatomic,strong) id<MTL4Archive> archive;
 @property(nonatomic,strong) NSURL *snapshot;
 @end
@@ -144,6 +154,9 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
     unsigned issued;
     atomic_uint successes;
     BOOL liveWorking, timerArmed;
+    NSMutableSet<NSString *> *keys;
+    NSArray<G3ArchiveFile *> *replacing;
+    NSDictionary<NSString *,id> *verify;
 }
 @property(nonatomic,readwrite) id<MTL4Compiler> compiler;
 @end
@@ -167,7 +180,10 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
     // Initial load on _io precedes all seals. Only _writer mutates the
     // map and receipts thereafter. Readers use immutable snapshots.
     NSMutableDictionary<NSString *,G3ArchiveFile *> *_opened;
-    NSArray<G3ArchiveFile *> *_snapshot;
+    NSArray<G3ArchiveFile *> *_snapshot, *_unindexed;
+    NSMutableDictionary<NSString *,G3ArchiveFile *> *_byKey;
+    NSDictionary *_savedIndex;
+    _Atomic(uint64_t) _probes,_compacted,_evicted,_rejected,_compactionBuilds;
     unsigned _sealed;
     BOOL _flushQueued, _sealDeferred, _rotating, _turnoverWaited;
     BOOL _usable;
@@ -224,6 +240,7 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
     epoch.compiler=[_device newCompilerWithDescriptor:d error:nil];
     if (!epoch.compiler) return nil;
     epoch->pending=dispatch_group_create();
+    epoch->keys=[NSMutableSet set];
     return epoch;
 }
 
@@ -280,17 +297,80 @@ static size_t archiveSize(NSURL *url) {
     return record.archive ? record : nil;
 }
 
+// The index only routes lookups. Metal still receives the full descriptor
+// and only receipt-verified snapshots can enter the public cache lookup.
+static NSString *const IndexFile=@"pipeline-index.plist";
+static BOOL validIndexKey(id key) {
+    return [key isKindOfClass:NSString.class] && [key length]==64 &&
+        [key rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:
+                                       @"0123456789abcdef"] invertedSet]].location==NSNotFound;
+}
+- (void)readIndex {
+    int parent=_trustedDirectory ? _trustFD : open(_root.fileSystemRepresentation,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    int fd=openat(parent,IndexFile.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if (!_trustedDirectory && parent>=0) close(parent);
+    if (fd<0) return;
+    size_t size=safeArchiveFDSize(fd);
+    if (size && size<=512*1024) {
+        NSMutableData *data=[NSMutableData dataWithLength:size];
+        if (read(fd,data.mutableBytes,size)==(ssize_t)size) {
+            id saved=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil];
+            if ([saved isKindOfClass:NSDictionary.class] && [saved count]<=ReceiptTransactionMax) _savedIndex=saved;
+        }
+    }
+    close(fd);
+}
+- (void)restoreIndexFor:(G3ArchiveFile *)file name:(NSString *)name {
+    file.name=name;
+    id row=_savedIndex[name];
+    if (![row isKindOfClass:NSDictionary.class]) return;
+    id list=row[@"keys"];
+    if (![list isKindOfClass:NSArray.class] || [list count]>EpochEntries) return;
+    for (id key in list) if (!validIndexKey(key)) return;
+    if ([row[@"partial"] isEqual:@YES]) file->learned=[NSMutableSet setWithArray:list];
+    else file.keys=list;
+    if ([row[@"heat"] isKindOfClass:NSNumber.class])
+        file.history=MIN(1024u,[row[@"heat"] unsignedIntValue])/2;
+}
+static unsigned heat(G3ArchiveFile *file) {
+    return file ? file.history+atomic_load_explicit(&file->demands,memory_order_relaxed) : 0;
+}
+- (BOOL)saveIndex {
+    NSMutableDictionary *index=[NSMutableDictionary dictionary];
+    for (G3ArchiveFile *file in _opened.allValues) {
+        [_lock lock];
+        NSArray *keys=file.keys ?: file->learned.allObjects;
+        [_lock unlock];
+        if (keys.count) index[file.name]=@{@"keys":keys,@"heat":@(heat(file)),@"partial":@(!file.keys.count)};
+    }
+    if ([index isEqual:_savedIndex] || (!index.count && !_savedIndex)) return YES;
+    NSData *data=[NSPropertyListSerialization dataWithPropertyList:index format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    int parent=_trustedDirectory ? _trustFD : open(_root.fileSystemRepresentation,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    BOOL ok=data.length && data.length<=512*1024 && g3WriteCacheData(parent,IndexFile,data);
+    if (!_trustedDirectory && parent>=0) close(parent);
+    if (ok) _savedIndex=[index copy];
+    else {
+#if TARGET_OS_IOS
+        g3_mobile_log("pso-archive-index-write-failed");
+#else
+        fprintf(stderr,"pso-archive-index-write-failed\n");
+#endif
+    }
+    return ok;
+}
 - (void)refreshFiles {
     NSMutableArray<NSString *> *managed=[NSMutableArray array];
     for (NSString *name in [self fileNames]) if ([self isManagedName:name]) [managed addObject:name];
+    NSString *prefix=[_identity stringByAppendingString:@"."];
     [managed sortUsingComparator:^NSComparisonResult(NSString *left,NSString *right) {
+        if ([left hasPrefix:prefix]!=[right hasPrefix:prefix])
+            return [left hasPrefix:prefix] ? NSOrderedAscending : NSOrderedDescending;
         return [[right substringFromIndex:65] compare:[left substringFromIndex:65] options:NSLiteralSearch];
     }];
     size_t total=0;
     unsigned kept=0;
     NSMutableSet<NSString *> *opened=[NSMutableSet set], *retainedReceipts=[NSMutableSet set];
     NSMutableArray<G3ArchiveFile *> *snapshot=[NSMutableArray array];
-    NSString *prefix=[_identity stringByAppendingString:@"."];
     // Only verified, same-identity working files can displace ordinary files;
     // a bad/unreceipted .live name never takes a slot. At most two such
     // files get priority within the same file and byte limits.
@@ -308,6 +388,25 @@ static size_t archiveSize(NSURL *url) {
         firstVerified[name]=file;
         [first addObject:name];
     }
+    // Give the newest generation a chance. Then prefer previously used
+    // files over equally compatible cold files, retaining recency on ties.
+    NSString *newest=managed.firstObject;
+    NSMutableDictionary *scores=[NSMutableDictionary dictionary];
+    for (NSString *name in managed) {
+        G3ArchiveFile *file=_opened[name];
+        if (!file) {
+            file=[G3ArchiveFile new];
+            [self restoreIndexFor:file name:name];
+        }
+        scores[name]=@(heat(file));
+    }
+    [managed sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSString *a,NSString *b) {
+        if ([a hasPrefix:prefix]!=[b hasPrefix:prefix]) return [a hasPrefix:prefix] ? NSOrderedAscending : NSOrderedDescending;
+        if ([a isEqual:b]) return NSOrderedSame;
+        if ([a isEqual:newest] || [b isEqual:newest]) return [a isEqual:newest] ? NSOrderedAscending : NSOrderedDescending;
+        unsigned x=[scores[a] unsignedIntValue],y=[scores[b] unsignedIntValue];
+        return x==y ? NSOrderedSame : x>y ? NSOrderedAscending : NSOrderedDescending;
+    }];
     NSMutableArray<NSString *> *order=[first mutableCopy];
     for (NSString *name in managed) if (!firstVerified[name]) [order addObject:name];
     for (NSString *name in order) {
@@ -329,6 +428,7 @@ static size_t archiveSize(NSURL *url) {
             }
         } else bytes=archiveSize(file);
         if (!bytes || kept>=MaxFiles || total+bytes>MaxTotal) {
+            if (bytes && rightIdentity) atomic_fetch_add(&_evicted,1);
             if (_trustedDirectory) {
                 if (bytes) unlinkat(_publicFD,name.fileSystemRepresentation,0);
             } else {
@@ -347,6 +447,7 @@ static size_t archiveSize(NSURL *url) {
             if (!record.archive) unlink(file.fileSystemRepresentation);
         }
         if (record.archive) {
+            if (!record.name) [self restoreIndexFor:record name:name];
             _opened[name]=record;
             [opened addObject:name];
             [snapshot addObject:record];
@@ -360,7 +461,15 @@ static size_t archiveSize(NSURL *url) {
         }
         if (changed) [self saveReceipts];
     }
-    [_lock lock]; _snapshot=[snapshot copy]; [_lock unlock];
+    NSMutableDictionary *lookup=[NSMutableDictionary dictionary];
+    NSMutableArray *unknown=[NSMutableArray array];
+    [_lock lock];
+    for (G3ArchiveFile *file in snapshot) {
+        if (!file.keys.count) [unknown addObject:file];
+        for (NSString *key in file.keys ?: file->learned) if (!lookup[key]) lookup[key]=file;
+    }
+    _snapshot=[snapshot copy]; _unindexed=[unknown copy]; _byKey=lookup;
+    [_lock unlock];
 }
 
 - (void)load {
@@ -440,6 +549,7 @@ static size_t archiveSize(NSURL *url) {
                 unlink(file.fileSystemRepresentation);
         }
     }
+    [self readIndex];
     [self refreshFiles];
     G3ArchiveEpoch *epoch=[self newEpoch];
     [_lock lock]; _current=epoch; NSUInteger files=_snapshot.count; [_lock unlock];
@@ -450,22 +560,48 @@ static size_t archiveSize(NSURL *url) {
 #endif
 }
 
-- (NSArray<G3ArchiveFile *> *)archives {
-    [_lock lock]; NSArray *result=_snapshot; [_lock unlock];
-    return result;
+- (BOOL)containsKey:(NSString *)key {
+    [_lock lock]; BOOL known=_byKey[key]!=nil; [_lock unlock];
+    return known;
+}
+- (void)noteDemand:(NSString *)key {
+    [_lock lock]; G3ArchiveFile *file=_byKey[key]; [_lock unlock];
+    if (file) atomic_fetch_add_explicit(&file->demands,4,memory_order_relaxed);
+}
+- (void)learnHit:(NSString *)key file:(G3ArchiveFile *)file {
+    if (!key || file.keys.count) return;
+    [_lock lock];
+    if (!_byKey[key] && [_unindexed containsObject:file] && file->learned.count<EpochEntries) {
+        if (!file->learned) file->learned=[NSMutableSet set];
+        [file->learned addObject:key];
+        _byKey[key]=file;
+    }
+    [_lock unlock];
+}
+- (NSArray<G3ArchiveFile *> *)archivesFor:(NSString *)key {
+    [_lock lock];
+    G3ArchiveFile *named=key ? _byKey[key] : nil;
+    NSArray *others=key ? _unindexed : _snapshot;
+    [_lock unlock];
+    return named ? @[named] : others;
 }
 - (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor {
-    return [self render:descriptor admit:nil];
+    return [self render:descriptor key:nil admit:nil];
 }
-- (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor admit:(BOOL (^)(void))admit {
-    NSArray *archives=[self archives];
+- (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor key:(NSString *)key admit:(BOOL (^)(void))admit {
+    NSArray *archives=[self archivesFor:key];
 #if G3_NX_AGGREGATES
     uint64_t t0=archives.count ? g3NxNow() : 0;
 #endif
     for (G3ArchiveFile *file in archives) {
         if (admit && !admit()) return nil;
+        atomic_fetch_add_explicit(&_probes,1,memory_order_relaxed);
         id<MTLRenderPipelineState> p=[file.archive newRenderPipelineStateWithDescriptor:descriptor error:nil];
-        if (!p || (descriptor.options.shaderReflection && !p.reflection)) continue;
+        if (!p || (descriptor.options.shaderReflection && !p.reflection)) {
+            if (key && file.keys.count) atomic_fetch_add(&_rejected,1);
+            continue;
+        }
+        [self learnHit:key file:file];
         uint64_t previous=atomic_fetch_add_explicit(&_renderHits,1,memory_order_relaxed);
 #if G3_NX_AGGREGATES
         g3NxAdd(NxHit,1); g3NxAdd(NxHitNs,g3NxNow()-t0);
@@ -484,17 +620,22 @@ static size_t archiveSize(NSURL *url) {
     return nil;
 }
 - (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor {
-    return [self compute:descriptor admit:nil];
+    return [self compute:descriptor key:nil admit:nil];
 }
-- (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor admit:(BOOL (^)(void))admit {
-    NSArray *archives=[self archives];
+- (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor key:(NSString *)key admit:(BOOL (^)(void))admit {
+    NSArray *archives=[self archivesFor:key];
 #if G3_NX_AGGREGATES
     uint64_t t0=archives.count ? g3NxNow() : 0;
 #endif
     for (G3ArchiveFile *file in archives) {
         if (admit && !admit()) return nil;
+        atomic_fetch_add_explicit(&_probes,1,memory_order_relaxed);
         id<MTLComputePipelineState> p=[file.archive newComputePipelineStateWithDescriptor:descriptor error:nil];
-        if (!p) continue;
+        if (!p || (descriptor.options.shaderReflection && !p.reflection)) {
+            if (key && file.keys.count) atomic_fetch_add(&_rejected,1);
+            continue;
+        }
+        [self learnHit:key file:file];
         uint64_t previous=atomic_fetch_add_explicit(&_computeHits,1,memory_order_relaxed);
 #if G3_NX_AGGREGATES
         g3NxAdd(NxComputeHit,1); g3NxAdd(NxComputeLookNs,g3NxNow()-t0);
@@ -578,8 +719,12 @@ static size_t archiveSize(NSURL *url) {
 }
 
 - (void)finishCapture:(G3ArchiveEpoch *)epoch success:(BOOL)success {
+    [self finishCapture:epoch success:success key:nil];
+}
+- (void)finishCapture:(G3ArchiveEpoch *)epoch success:(BOOL)success key:(NSString *)key {
     if (!epoch) return;
     if (success) {
+        if (key) @synchronized(epoch) { [epoch->keys addObject:key]; }
         atomic_fetch_add_explicit(&epoch->successes,1,memory_order_relaxed);
         uint64_t previous=atomic_fetch_add_explicit(&_compiled,1,memory_order_relaxed);
 #if TARGET_OS_IOS
@@ -633,6 +778,22 @@ static size_t archiveSize(NSURL *url) {
     id<MTL4Archive> verified=bytes ? [_device newArchiveWithURL:temporary error:&error] : nil;
     G3ArchiveFile *record=[G3ArchiveFile new];
     record.archive=verified;
+    record.name=name;
+    if (epoch->keys.count==entries) record.keys=epoch->keys.allObjects;
+    if (verified && epoch->replacing) {
+        for (id d in epoch->verify.allValues) @autoreleasepool {
+            BOOL compute=[d isKindOfClass:MTL4ComputePipelineDescriptor.class];
+            if (compute) {
+                MTL4ComputePipelineDescriptor *c=d;
+                id<MTLComputePipelineState> p=[verified newComputePipelineStateWithDescriptor:c error:&error];
+                if (!p || (c.options.shaderReflection && !p.reflection)) { verified=nil; break; }
+            } else {
+                MTL4RenderPipelineDescriptor *r=d;
+                id<MTLRenderPipelineState> p=[verified newRenderPipelineStateWithDescriptor:r error:&error];
+                if (!p || (r.options.shaderReflection && !p.reflection)) { verified=nil; break; }
+            }
+        }
+    }
     BOOL published=NO;
     if (verified && _trustedDirectory) {
         int fd=open(temporary.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
@@ -663,7 +824,27 @@ static size_t archiveSize(NSURL *url) {
     }
     if (published) {
         _opened[name]=record;
+        if (epoch->replacing) {
+            for (G3ArchiveFile *old in epoch->replacing) record.history+=heat(old);
+            // All entries were reimported, and the receipt is durable.
+            // An interrupted replacement may leave duplicate files, never
+            // remove originals on a failed verification or index write.
+            if (![self saveIndex]) {
+                [_opened removeObjectForKey:name];
+                [_receipts removeObjectForKey:name];
+                unlinkat(_publicFD,name.fileSystemRepresentation,0);
+                [self saveReceipts];
+                return;
+            }
+            for (G3ArchiveFile *old in epoch->replacing) {
+                unlinkat(_publicFD,old.name.fileSystemRepresentation,0);
+                [_receipts removeObjectForKey:old.name];
+                [_opened removeObjectForKey:old.name];
+            }
+            atomic_fetch_add(&_compacted,epoch->replacing.count);
+        }
         [self refreshFiles];
+        [self saveIndex];
         if (_trustedDirectory) [self saveReceipts];
         if (_opened[name]) atomic_fetch_add_explicit(&_saved,1,memory_order_relaxed);
 #if TARGET_OS_IOS
@@ -677,6 +858,55 @@ static size_t archiveSize(NSURL *url) {
         g3_mobile_log("pso-archive-flush-failed entries=%u code=%ld",entries,(long)error.code);
 #endif
     }
+}
+
+// Select one size tier per launch. Small partial captures otherwise evict
+// whole working sets. Require every original recipe, a successful full
+// recapture and exact reimports before retiring any source file.
+- (void)compactWithRecipes:(NSDictionary<NSString *,NSArray *> *)recipes
+                descriptor:(id (^)(NSArray *))decode {
+    if (!_trustedDirectory || !recipes.count) return;
+    [_lock lock]; NSArray *files=_snapshot; [_lock unlock];
+    if (files.count<9) return;
+    NSMutableArray *selected=[NSMutableArray array];
+    for (NSUInteger limit=8;limit<=32;limit*=2) {
+        NSUInteger total=0;
+        [selected removeAllObjects];
+        for (G3ArchiveFile *file in files.reverseObjectEnumerator) {
+            if ([file.name hasSuffix:@".live.mtl4a"]) continue;
+            if (!file.keys.count || file.keys.count>limit || total+file.keys.count>EpochEntries) continue;
+            BOOL complete=YES;
+            for (NSString *key in file.keys) if (!recipes[key]) { complete=NO; break; }
+            if (!complete) continue;
+            [selected addObject:file]; total+=file.keys.count;
+        }
+        if (selected.count>=4 || (files.count>=MaxFiles-4 && selected.count>=2)) break;
+        [selected removeAllObjects];
+    }
+    if (!selected.count) return;
+    G3ArchiveEpoch *epoch=[self newEpoch];
+    if (!epoch) return;
+    NSMutableDictionary *descriptors=[NSMutableDictionary dictionary];
+    for (G3ArchiveFile *file in selected) for (NSString *key in file.keys) @autoreleasepool {
+        if (descriptors[key]) continue;
+        NSArray *row=recipes[key];
+        id d=decode(row);
+        if (!d) return;
+        id pipeline=row.count==3 ?
+            (id)[epoch.compiler newComputePipelineStateWithDescriptor:d compilerTaskOptions:nil error:nil] :
+            (id)[epoch.compiler newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:nil];
+        if (!pipeline) return;
+        atomic_fetch_add(&_compactionBuilds,1);
+        descriptors[key]=d;
+        [epoch->keys addObject:key];
+    }
+    atomic_store(&epoch->successes,(unsigned)descriptors.count);
+    epoch->verify=descriptors;
+    epoch->replacing=selected;
+    dispatch_async(_writer,^{ @autoreleasepool {
+        for (G3ArchiveFile *file in selected) if (self->_opened[file.name]!=file) return;
+        [self write:epoch];
+    }});
 }
 
 // Keep slow serialization and verification off the queue rotating epochs.
@@ -771,9 +1001,12 @@ static size_t archiveSize(NSURL *url) {
 - (void)reportAndFlush {
     [self flush];
     [self flushLiveWorking];
+    dispatch_async(_io,^{ dispatch_async(self->_writer,^{ [self saveIndex]; }); });
 #if TARGET_OS_IOS
     dispatch_async(_io,^{ @autoreleasepool {
         G3ArchiveCounts c=self.counts;
+        g3_mobile_log("pso-archive-index probes=%llu rejected=%llu mergedFiles=%llu evicted=%llu rebuilds=%llu",
+                      c.probes,c.rejected,c.compacted,c.evicted,c.compactionBuilds);
         g3_mobile_log("pso-archive-session renderHit=%llu renderMiss=%llu computeHit=%llu computeMiss=%llu captured=%llu filesWritten=%llu",
                       (unsigned long long)c.renderHits,(unsigned long long)c.renderMisses,
                       (unsigned long long)c.computeHits,(unsigned long long)c.computeMisses,
@@ -782,6 +1015,8 @@ static size_t archiveSize(NSURL *url) {
 #else
     if (_privateMacScope) dispatch_async(_io,^{ @autoreleasepool {
         G3ArchiveCounts c=self.counts;
+        fprintf(stderr,"g3-pso-archive index probes=%llu rejected=%llu mergedFiles=%llu evicted=%llu rebuilds=%llu\n",
+                c.probes,c.rejected,c.compacted,c.evicted,c.compactionBuilds);
         fprintf(stderr,"g3-pso-archive session renderHit=%llu renderMiss=%llu computeHit=%llu computeMiss=%llu captured=%llu filesWritten=%llu\n",
                 (unsigned long long)c.renderHits,(unsigned long long)c.renderMisses,
                 (unsigned long long)c.computeHits,(unsigned long long)c.computeMisses,
@@ -805,11 +1040,13 @@ static size_t archiveSize(NSURL *url) {
     [self flushLiveWorking];
     dispatch_sync(_io,^{});
     dispatch_group_wait(_writes,DISPATCH_TIME_FOREVER);
+    dispatch_sync(_writer,^{ [self saveIndex]; });
     dispatch_sync(_io,^{});
 }
 - (G3ArchiveCounts)counts {
     return (G3ArchiveCounts){atomic_load(&_renderHits),atomic_load(&_computeHits),
                              atomic_load(&_compiled),atomic_load(&_saved),
-                             atomic_load(&_renderMisses),atomic_load(&_computeMisses)};
+                             atomic_load(&_renderMisses),atomic_load(&_computeMisses),
+                             atomic_load(&_probes),atomic_load(&_compacted),atomic_load(&_evicted),atomic_load(&_rejected),atomic_load(&_compactionBuilds)};
 }
 @end

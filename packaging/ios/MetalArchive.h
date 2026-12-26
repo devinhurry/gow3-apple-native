@@ -8,6 +8,7 @@ BOOL g3WriteCacheData(int folder, NSString *name, NSData *data);
 
 typedef struct {
     uint64_t renderHits, computeHits, compiled, saved, renderMisses, computeMisses;
+    uint64_t probes, compacted, evicted, rejected, compactionBuilds;
 } G3ArchiveCounts;
 
 @interface G3ArchiveEpoch : NSObject
@@ -25,8 +26,12 @@ typedef struct {
               trustedDirectory:(NSURL *)trustedDirectory privateMacScope:(BOOL)privateMacScope;
 - (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor;
 - (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor;
-- (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor admit:(BOOL (^)(void))admit;
-- (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor admit:(BOOL (^)(void))admit;
+- (id<MTLRenderPipelineState>)render:(MTL4RenderPipelineDescriptor *)descriptor key:(NSString *)key admit:(BOOL (^)(void))admit;
+- (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor key:(NSString *)key admit:(BOOL (^)(void))admit;
+- (BOOL)containsKey:(NSString *)key;
+- (void)noteDemand:(NSString *)key;
+- (void)compactWithRecipes:(NSDictionary<NSString *,NSArray *> *)recipes
+                descriptor:(id (^)(NSArray *row))decode;
 // A compile joins one epoch from start until its synchronous result returns.
 - (G3ArchiveEpoch *)beginCapture;
 // Startup worker only, before claiming a queued PSO. Never wait on demand.
@@ -35,6 +40,7 @@ typedef struct {
 // archive, identity, receipts and total capacity as ordinary PSOs.
 - (G3ArchiveEpoch *)beginLiveWorkingCapture;
 - (void)finishCapture:(G3ArchiveEpoch *)epoch success:(BOOL)success;
+- (void)finishCapture:(G3ArchiveEpoch *)epoch success:(BOOL)success key:(NSString *)key;
 - (void)flush; // asynchronous, including serialization; safe from scene callbacks
 - (void)reportAndFlush;
 - (void)waitUntilLoaded;

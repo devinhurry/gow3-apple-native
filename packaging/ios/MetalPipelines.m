@@ -23,8 +23,10 @@
 #import <sys/sysctl.h>
 #import <sys/stat.h>
 #import <sys/file.h>
+#ifndef G3_TRANSLATOR_ID
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
+#endif
 #import <unistd.h>
 #import <time.h>
 #include "LiveRecord.h"
@@ -56,12 +58,80 @@ static NSString *g3Digest(NSArray<NSData *> *parts) {
     return hex;
 }
 
+static NSString *g3LibraryHash(const uint8_t *digest) {
+    static const char hex[]="0123456789abcdef";
+    char key[65]={0};
+    for (unsigned i=0;i<32;i++) {
+        key[i*2]=hex[digest[i]>>4];
+        key[i*2+1]=hex[digest[i]&15];
+    }
+    return [NSString stringWithUTF8String:key];
+}
+
+@implementation G3PsoLibraries {
+    NSFileHandle *_file;
+    NSMutableDictionary<NSString *,NSArray *> *_ranges;
+    NSMapTable<id<MTLLibrary>,NSString *> *_names;
+    NSMapTable<NSString *,id<MTLLibrary>> *_loaded;
+}
+- (instancetype)initWithFile:(NSFileHandle *)file {
+    if (!(self=[super init])) return nil;
+    _file=file;
+    _ranges=[NSMutableDictionary dictionary];
+    _names=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality|NSPointerFunctionsWeakMemory
+                                valueOptions:NSPointerFunctionsStrongMemory];
+    _loaded=[NSMapTable strongToWeakObjectsMapTable];
+    return self;
+}
+- (void)addHash:(const uint8_t *)digest offset:(uint64_t)offset size:(uint32_t)size stage:(unsigned)stage {
+    _ranges[g3LibraryHash(digest)]=@[@(offset),@(size),@(stage)];
+}
+- (BOOL)contains:(NSString *)key stage:(unsigned)stage {
+    NSArray *range=_ranges[key];
+    return range && [range[2] unsignedIntValue]==stage;
+}
+- (NSString *)nameForLibrary:(id<MTLLibrary>)library {
+    @synchronized(self) { return [_names objectForKey:library]; }
+}
+- (BOOL)bind:(id<MTLLibrary>)lib key:(NSString *)key {
+    if (!lib || !_ranges[key]) return NO;
+    @synchronized(self) {
+        [_names setObject:key forKey:lib];
+        [_loaded setObject:lib forKey:key];
+    }
+    return YES;
+}
+- (id<MTLLibrary>)library:(NSString *)key device:(id<MTLDevice>)device {
+    @synchronized(self) {
+        id<MTLLibrary> loaded=[_loaded objectForKey:key];
+        if (loaded) return loaded;
+    }
+    NSArray *range=_ranges[key];
+    if (!range) return nil;
+    uint32_t size=[range[1] unsignedIntValue];
+    void *data=malloc(size);
+    if (!data) return nil;
+    uint8_t hash[32];
+    if (pread(_file.fileDescriptor,data,size,[range[0] longLongValue])!=size ||
+        ![g3LibraryHash(CC_SHA256(data,size,hash)) isEqual:key]) {
+        free(data);
+        return nil;
+    }
+    dispatch_data_t payload=dispatch_data_create(data,size,nil,DISPATCH_DATA_DESTRUCTOR_FREE);
+    id<MTLLibrary> lib=[device newLibraryWithData:payload error:nil];
+    if (![lib.functionNames containsObject:@"g3_live"] || ![self bind:lib key:key]) return nil;
+    return lib;
+}
+@end
+
 static NSData *g3Text(NSString *text) { return [text dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data]; }
 
-// The paired image and serialization version need not change when the live
-// translation code changes. The loader-verified build identity prevents using
-// an old generated source under the same image after a host/app update.
-static NSData *g3LiveExecutableBuild(void) {
+// Play fingerprints the actual translator object and its linked libraries.
+// Standalone tools without those build inputs must stay executable-scoped.
+static NSData *g3LiveTranslatorBuild(void) {
+#ifdef G3_TRANSLATOR_ID
+    return g3Text(@G3_TRANSLATOR_ID);
+#else
     const struct mach_header_64 *h=(const struct mach_header_64 *)_dyld_get_image_header(0);
     if (!h || h->magic!=MH_MAGIC_64 || h->sizeofcmds>(1u<<20) || h->ncmds>4096) return nil;
     const uint8_t *p=(const uint8_t *)(h+1),*end=p+h->sizeofcmds;
@@ -77,6 +147,7 @@ static NSData *g3LiveExecutableBuild(void) {
         p+=c.cmdsize;
     }
     return nil;
+#endif
 }
 
 static BOOL g3String(id value, NSUInteger maxLength, BOOL identifier) {
@@ -161,7 +232,7 @@ static BOOL g3NoLinks(MTL4StaticLinkingDescriptor *links) {
 // Protected by the owning cache lock. A demanded build can claim a
 // queued descriptor before the utility worker gets it (nxnative 7385d9c7
 // pso_pend_take); a worker with the old token must then do nothing.
-@property(nonatomic) BOOL running, recent, failedSpeculation;
+@property(nonatomic) BOOL running, recent, failedSpeculation, demanded;
 #if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
 @property(nonatomic) BOOL startupTracked; // ownership follows the entry, not the speculative queue slot
 #endif
@@ -186,7 +257,7 @@ static NSString *g3MacBinaryABI(id<MTLDevice> device) {
 #endif
 
 static char g3PsoWarmQueueKey;
-static _Thread_local BOOL g3BundledPrewarm;
+
 
 @implementation G3MetalPipelines {
     id<MTLDevice> _device;
@@ -196,11 +267,14 @@ static _Thread_local BOOL g3BundledPrewarm;
     NSString *_identity;
     NSString *_liveScope;
     NSURL *_liveFolder;
-    NSDictionary<NSString *,NSData *> *_liveInputs, *_liveWarmSources;
-    NSMutableDictionary<NSString *,id<MTLLibrary>> *_liveBanks;
+    G3PsoLibraries *_prebaked;
+    NSArray<NSData *> *_liveInputs;
+    NSDictionary<NSString *,NSData *> *_liveWarmSources;
+    NSMapTable<NSString *,id<MTLLibrary>> *_liveBanks;
+    NSMutableArray<id<MTLLibrary>> *_recentLibraries;
     NSMutableDictionary<NSString *,dispatch_group_t> *_liveBuilds;
     NSMapTable<id<MTLLibrary>,NSString *> *_liveNames;
-    NSMutableSet<NSString *> *_acceptedLiveWrites;
+    NSMutableOrderedSet<NSString *> *_acceptedLiveWrites;
     NSHashTable<id<MTLRenderPipelineState>> *_liveArchiveHits;
     NSMapTable<id<MTLRenderPipelineState>,NSString *> *_livePipelineKeys;
     NSURL *_manifestURL;
@@ -261,14 +335,14 @@ static _Thread_local BOOL g3BundledPrewarm;
                         caches:(NSURL *)caches documents:(NSURL *)documents liveImageDigest:(NSData *)image {
     return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement
         guestData:guestData supplementData:supplementData caches:caches documents:documents
-        liveImageDigest:image seedData:nil shaderID:nil];
+        liveImageDigest:image seedData:nil shaderID:nil prebaked:nil];
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
                          guest:(id<MTLLibrary>)guest supplement:(id<MTLLibrary>)supplement
                      guestData:(NSData *)guestData supplementData:(NSData *)supplementData
                         caches:(NSURL *)caches documents:(NSURL *)documents liveImageDigest:(NSData *)image
-                      seedData:(NSData *)seed shaderID:(NSString *)shaderID {
+                      seedData:(NSData *)seed shaderID:(NSString *)shaderID prebaked:(G3PsoLibraries *)prebaked {
     caches=caches ?: [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     NSURL *privateFolder=[caches URLByAppendingPathComponent:@"GOW3Metal4" isDirectory:YES];
     NSURL *cacheParent=nil, *trust=nil, *url=nil, *archive=nil;
@@ -305,7 +379,7 @@ static _Thread_local BOOL g3BundledPrewarm;
                 archiveDirectory:archive trustedDirectory:trust macBinaryABI:macBinaryABI
                   prewarmManifest:prewarm liveImageDigest:image
                   liveFolder:[privateFolder URLByAppendingPathComponent:@"live-variants-v1" isDirectory:YES]
-                      seedData:seed shaderID:shaderID];
+                      seedData:seed shaderID:shaderID prebaked:prebaked];
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
@@ -332,7 +406,7 @@ static _Thread_local BOOL g3BundledPrewarm;
              trustedDirectory:(NSURL *)trustedDirectory {
     return [self initWithDevice:device compiler:compiler guest:guest supplement:supplement guestData:guestData
                   supplementData:supplementData manifestURL:manifestURL archiveDirectory:archiveDirectory
-                trustedDirectory:trustedDirectory macBinaryABI:nil prewarmManifest:YES liveImageDigest:nil liveFolder:nil seedData:nil shaderID:nil];
+                trustedDirectory:trustedDirectory macBinaryABI:nil prewarmManifest:YES liveImageDigest:nil liveFolder:nil seedData:nil shaderID:nil prebaked:nil];
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler
@@ -342,8 +416,9 @@ static _Thread_local BOOL g3BundledPrewarm;
              trustedDirectory:(NSURL *)trustedDirectory macBinaryABI:(NSString *)macBinaryABI
                  prewarmManifest:(BOOL)prewarmManifest liveImageDigest:(NSData *)liveImageDigest
                         liveFolder:(NSURL *)liveFolder
-                      seedData:(NSData *)seed shaderID:(NSString *)shaderID {
+                      seedData:(NSData *)seed shaderID:(NSString *)shaderID prebaked:(G3PsoLibraries *)prebaked {
     if (!(self = [super init])) return nil;
+    _prebaked=prebaked;
     _visible=trustedDirectory!=nil;
     _prewarmManifest=prewarmManifest;
     if (g3LiveHex(shaderID)) {
@@ -381,7 +456,7 @@ static _Thread_local BOOL g3BundledPrewarm;
     }
     if (_archive && [liveImageDigest isKindOfClass:NSData.class] && liveImageDigest.length==32 && liveFolder.isFileURL) {
         char driver[128]={0}; size_t bytes=sizeof(driver);
-        NSData *build=g3LiveExecutableBuild();
+        NSData *build=g3LiveTranslatorBuild();
         if (build && !sysctlbyname("kern.osversion",driver,&bytes,NULL,0) &&
             bytes>=2 && bytes<=sizeof(driver) && !driver[bytes-1]) {
 #if TARGET_OS_IOS
@@ -393,11 +468,12 @@ static _Thread_local BOOL g3BundledPrewarm;
                 sdk,(unsigned)__apple_build_version__,driver];
             _liveScope=g3Digest(@[g3Text(@"G3-GNM-validated-live-v2"),g3Text(_identity),g3Text(abi),liveImageDigest,build]);
             _liveFolder=liveFolder;
-            _liveBanks=[NSMutableDictionary dictionary];
+            _liveBanks=[NSMapTable strongToWeakObjectsMapTable];
+            _recentLibraries=[NSMutableArray array];
             _liveBuilds=[NSMutableDictionary dictionary];
             _liveNames=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality|NSPointerFunctionsWeakMemory
                                             valueOptions:NSPointerFunctionsStrongMemory];
-            _acceptedLiveWrites=[NSMutableSet set];
+            _acceptedLiveWrites=[NSMutableOrderedSet orderedSet];
             _liveArchiveHits=[NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality];
             _livePipelineKeys=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality
                                                   valueOptions:NSPointerFunctionsStrongMemory];
@@ -431,21 +507,21 @@ static _Thread_local BOOL g3BundledPrewarm;
     return [@"g3_live_" stringByAppendingString:g3Digest(@[g3Text(_liveScope),record])];
 }
 
-// The symbol is itself part of the Metal compiler input. On Mac, identical
+// The symbol is itself part of the Metal compiler input. Identical
 // MSL must stay byte-identical across app relinks and fresh GCN serializations.
 // Only the library is shared. Each binding record still needs its own scoped
 // file, program check, specialization compatibility check and resource bind.
-- (NSString *)liveEntry:(NSData *)record shape:(G3LiveRecordView)shape {
-#if TARGET_OS_OSX
+- (NSString *)liveEntry:(G3LiveRecordView)shape {
     NSData *source=[NSData dataWithBytes:shape.source length:shape.sourceBytes];
+#if TARGET_OS_OSX
     NSString *stage=shape.vertex ? @"G3-Mac-vs-v1" : @"G3-Mac-ps-v1";
-    return [@"g3_live_" stringByAppendingString:g3Digest(@[g3Text(stage),source])];
 #else
-    return [self liveRecordName:record];
+    NSString *stage=shape.vertex ? @"G3-iOS-vs-v1" : @"G3-iOS-ps-v1";
 #endif
+    return [@"g3_live_" stringByAppendingString:g3Digest(@[g3Text(stage),source])];
 }
-- (NSDictionary<NSString *,NSData *> *)readLiveVariants {
-    NSMutableDictionary *result=[NSMutableDictionary dictionary];
+- (NSArray<NSData *> *)readLiveVariants {
+    NSMutableArray *result=[NSMutableArray array];
     NSMutableDictionary *sources=[NSMutableDictionary dictionary];
     int fd=g3VariantFolder(_liveFolder,NO);
     size_t total=0;
@@ -457,27 +533,27 @@ static _Thread_local BOOL g3BundledPrewarm;
             !g3ParseLiveRecord(record.bytes,record.length,&shape)) continue;
         NSString *name=[self liveRecordName:record];
         if (![[name substringFromIndex:8] isEqual:[file substringWithRange:NSMakeRange(65,64)]]) continue;
-        sources[[self liveEntry:record shape:shape]]=record;
-        result[name]=record; total+=record.length;
+        sources[[self liveEntry:shape]]=record;
+        [result addObject:record]; total+=record.length;
     }
     if (fd>=0) close(fd);
     _liveWarmSources=[sources copy];
     return result;
 }
-- (NSArray<NSData *> *)acceptedLiveVariantRecords { return _liveInputs.allValues ?: @[]; }
+- (NSArray<NSData *> *)acceptedLiveVariantRecords { return _liveInputs ?: @[]; }
 
 - (id<MTLLibrary>)liveVariantLibraryForRecord:(NSData *)record entryName:(NSString **)entryName {
     G3LiveRecordView shape;
     if (!_liveScope || record.length>G3LiveDiskFile || !g3ParseLiveRecord(record.bytes,record.length,&shape)) return nil;
-    NSString *name=[self liveEntry:record shape:shape];
+    NSString *name=[self liveEntry:shape];
     dispatch_group_t future=nil;
     BOOL build=NO;
     id<MTLLibrary> lib=nil;
     @synchronized(_liveBanks) {
-        lib=_liveBanks[name];
+        lib=[_liveBanks objectForKey:name];
         if (!lib) {
             future=_liveBuilds[name];
-            if (!future && _liveBanks.count+_liveBuilds.count<G3LiveDiskRecords) {
+            if (!future) {
                 future=dispatch_group_create();
                 dispatch_group_enter(future);
                 _liveBuilds[name]=future;
@@ -490,7 +566,7 @@ static _Thread_local BOOL g3BundledPrewarm;
             // The same exact immutable live library has one publisher.
             // Unrelated draws never wait for this compiler under a bank lock.
             dispatch_group_wait(future,DISPATCH_TIME_FOREVER);
-            @synchronized(_liveBanks) { lib=_liveBanks[name]; }
+            @synchronized(_liveBanks) { lib=[_liveBanks objectForKey:name]; }
         } else {
             BOOL demand=!dispatch_get_specific(&g3PsoWarmQueueKey);
             if (demand) [self beginUnkeyedDemand];
@@ -510,7 +586,9 @@ static _Thread_local BOOL g3BundledPrewarm;
             }
             @synchronized(_liveBanks) {
                 if (lib) {
-                    _liveBanks[name]=lib;
+                    [_liveBanks setObject:lib forKey:name];
+                    if (_recentLibraries.count>=G3LiveDiskRecords) [_recentLibraries removeObjectAtIndex:0];
+                    [_recentLibraries addObject:lib];
                     [_liveNames setObject:name forKey:lib];
                 }
                 [_liveBuilds removeObjectForKey:name];
@@ -533,10 +611,10 @@ static _Thread_local BOOL g3BundledPrewarm;
     G3LiveRecordView shape;
     if (!_liveScope || !g3ParseLiveRecord(record.bytes,record.length,&shape)) return;
     NSString *name=[self liveRecordName:record];
-    NSString *entry=[self liveEntry:record shape:shape];
+    NSString *entry=[self liveEntry:shape];
     @synchronized(_liveBanks) {
-        if (!_liveBanks[entry] || _liveInputs[name] || [_acceptedLiveWrites containsObject:name] ||
-            _acceptedLiveWrites.count>=G3LiveDiskRecords) return;
+        if (![_liveBanks objectForKey:entry] || [_acceptedLiveWrites containsObject:name]) return;
+        if (_acceptedLiveWrites.count>=G3LiveDiskRecords) [_acceptedLiveWrites removeObjectAtIndex:0];
         [_acceptedLiveWrites addObject:name];
     }
     NSString *file=[NSString stringWithFormat:@"%@-%@.g3v",_liveScope,[name substringFromIndex:8]];
@@ -553,10 +631,20 @@ static _Thread_local BOOL g3BundledPrewarm;
 
 // Function descriptors with constants or linked functions deliberately take
 // the direct path: Metal does not expose enough public data to serialize them.
+- (BOOL)registerPrebakedLibrary:(id<MTLLibrary>)library bytes:(const void *)bytes length:(size_t)length {
+    if (!_prebaked || !bytes || !length || length>UINT32_MAX) return NO;
+    uint8_t hash[32];
+    return [_prebaked bind:library key:g3LibraryHash(CC_SHA256(bytes,(CC_LONG)length,hash))];
+}
+
 - (NSArray *)functionInfo:(MTL4FunctionDescriptor *)descriptor {
     if (![descriptor isKindOfClass:MTL4LibraryFunctionDescriptor.class]) return nil;
     MTL4LibraryFunctionDescriptor *f = (id)descriptor;
     if (!f.library || !g3String(f.name, 128, YES)) return nil;
+    if ([f.name isEqual:@"g3_live"]) {
+        NSString *key=[_prebaked nameForLibrary:f.library];
+        if (key) return @[@3,key];
+    }
     if (f.library == _guest && [_guestNames containsObject:f.name]) return @[@0, f.name];
     if (f.library == _supplement && [_supplementNames containsObject:f.name]) return @[@1, f.name];
     @synchronized(_liveBanks) {
@@ -600,16 +688,17 @@ static _Thread_local BOOL g3BundledPrewarm;
     return [self validDescription:result] ? result : nil;
 }
 
-- (BOOL)validFunction:(id)value {
-    if (!g3Array(value, 2) || !g3Number(value[0], 2) || !g3String(value[1], 128, YES)) return NO;
+- (BOOL)validFunction:(id)value stage:(unsigned)stage {
+    if (!g3Array(value, 2) || !g3Number(value[0], 3) || !g3String(value[1], 128, YES)) return NO;
     NSUInteger bank=[value[0] unsignedIntegerValue];
+    if (bank==3) return [_prebaked contains:value[1] stage:stage];
     if (bank==0) return [_guestNames containsObject:value[1]];
     if (bank==1) return [_supplementNames containsObject:value[1]];
-    @synchronized(_liveBanks) { return _liveWarmSources[value[1]] || _liveBanks[value[1]]; }
+    @synchronized(_liveBanks) { return _liveWarmSources[value[1]] || [_liveBanks objectForKey:value[1]]; }
 }
 
 - (BOOL)validDescription:(id)value {
-    if (!g3Array(value, 6) || ![self validFunction:value[0]] || ![self validFunction:value[1]]) return NO;
+    if (!g3Array(value, 6) || ![self validFunction:value[0] stage:1] || ![self validFunction:value[1] stage:0]) return NO;
     NSArray *m = value[2], *colors = value[3], *attributes = value[4], *layouts = value[5];
     if (!g3Array(m, 12) || !g3Array(colors, G3ColorSlots)) return NO;
     const uint64_t limits[] = {16, 1, 1, 1, 16, 3, 1, 1, 1, 3, 2, 1};
@@ -638,9 +727,14 @@ static _Thread_local BOOL g3BundledPrewarm;
 - (MTL4LibraryFunctionDescriptor *)makeFunction:(NSArray *)info {
     MTL4LibraryFunctionDescriptor *f = [MTL4LibraryFunctionDescriptor new];
     NSUInteger bank=[info[0] unsignedIntegerValue];
+    if (bank==3) {
+        f.library=[_prebaked library:info[1] device:_device];
+        f.name=@"g3_live";
+        return f;
+    }
     if (bank<2) f.library=bank==0 ? _guest : _supplement;
     else {
-        @synchronized(_liveBanks) { f.library=_liveBanks[info[1]]; }
+        @synchronized(_liveBanks) { f.library=[_liveBanks objectForKey:info[1]]; }
         if (!f.library) f.library=[self liveVariantLibraryForRecord:_liveWarmSources[info[1]] entryName:NULL];
     }
     f.name = info[1];
@@ -653,6 +747,11 @@ static _Thread_local BOOL g3BundledPrewarm;
     MTL4RenderPipelineDescriptor *d = [MTL4RenderPipelineDescriptor new];
     d.vertexFunctionDescriptor = [self makeFunction:value[0]];
     d.fragmentFunctionDescriptor = [self makeFunction:value[1]];
+    // The user manifest may have been edited, including swapping two
+    // valid exports. Never send a wrong-stage function to the compiler.
+    MTL4LibraryFunctionDescriptor *v=(id)d.vertexFunctionDescriptor,*f=(id)d.fragmentFunctionDescriptor;
+    if ([v.library newFunctionWithName:v.name].functionType!=MTLFunctionTypeVertex ||
+        [f.library newFunctionWithName:f.name].functionType!=MTLFunctionTypeFragment) return nil;
     d.rasterSampleCount = [m[0] unsignedIntegerValue];
     d.alphaToCoverageState = [m[1] unsignedIntegerValue];
     d.alphaToOneState = [m[2] unsignedIntegerValue];
@@ -688,10 +787,10 @@ static _Thread_local BOOL g3BundledPrewarm;
     return [[self encode:d] isEqual:value] ? d : nil;
 }
 
-// The GNM compute callsites request plain library entry points. Reject any
-// extra configuration so another caller cannot alias a different pipeline.
+// Static kernels have default options. Embedded kernels always require
+// binding and buffer reflection. Reject every other option combination.
 - (NSArray *)encodeCompute:(MTL4ComputePipelineDescriptor *)d {
-    if (!_identity || ![d isMemberOfClass:MTL4ComputePipelineDescriptor.class] || d.label || d.options ||
+    if (!_identity || ![d isMemberOfClass:MTL4ComputePipelineDescriptor.class] || d.label ||
         d.supportBinaryLinking || !g3NoLinks(d.staticLinkingDescriptor)) return nil;
     MTL4ComputePipelineDescriptor *plain=[MTL4ComputePipelineDescriptor new];
     MTLSize a=d.requiredThreadsPerThreadgroup,b=plain.requiredThreadsPerThreadgroup;
@@ -711,20 +810,36 @@ static _Thread_local BOOL g3BundledPrewarm;
          d.optimizeForPersistentKernel!=plain.optimizeForPersistentKernel)) return nil;
 #pragma clang diagnostic pop
     NSArray *f=[self functionInfo:d.computeFunctionDescriptor];
-    return f && [f[0] unsignedIntegerValue]<2 ? @[@"C",f] : nil;
+    if (!f) return nil;
+    if ([f[0] unsignedIntegerValue]==3) {
+        if (![_prebaked contains:f[1] stage:2] ||
+            d.options.shaderReflection!=(MTL4ShaderReflectionBindingInfo|MTL4ShaderReflectionBufferTypeInfo) ||
+            d.options.shaderValidation!=[MTL4PipelineOptions new].shaderValidation) return nil;
+    } else if (d.options || [f[0] unsignedIntegerValue]>=2) return nil;
+    return @[@"C",f];
+}
+
+- (BOOL)validComputeDescription:(NSArray *)value {
+    return g3Array(value,2) && [value[0] isEqual:@"C"] && [self validFunction:value[1] stage:2] &&
+           [value[1][0] unsignedIntegerValue]!=2;
 }
 
 - (MTL4ComputePipelineDescriptor *)decodeCompute:(NSArray *)value {
-    if (!g3Array(value,2) || ![value[0] isEqual:@"C"] || ![self validFunction:value[1]] ||
-        [value[1][0] unsignedIntegerValue]>=2) return nil;
+    if (![self validComputeDescription:value]) return nil;
     MTL4ComputePipelineDescriptor *d=[MTL4ComputePipelineDescriptor new];
+    if ([value[1][0] unsignedIntegerValue]==3) {
+        MTL4PipelineOptions *options=[MTL4PipelineOptions new];
+        options.shaderReflection=MTL4ShaderReflectionBindingInfo|MTL4ShaderReflectionBufferTypeInfo;
+        d.options=options;
+    }
     d.computeFunctionDescriptor=[self makeFunction:value[1]];
     return [[self encodeCompute:d] isEqual:value] ? d : nil;
 }
 
 - (NSData *)descriptorKey:(NSString *)key description:(NSArray *)description {
     if (!g3String(key, 256, NO) || !description) return nil;
-    return [NSJSONSerialization dataWithJSONObject:@[key, description] options:0 error:nil];
+    // Caller labels (including post draw counts) never change Metal state.
+    return [NSJSONSerialization dataWithJSONObject:description options:0 error:nil];
 }
 
 - (NSString *)cacheKey:(NSString *)key description:(NSArray *)description {
@@ -743,7 +858,7 @@ static _Thread_local BOOL g3BundledPrewarm;
         [_recordOrder removeObjectAtIndex:0];
         [_records removeObjectForKey:old];
     }
-    if (!_manifestURL || _writeScheduled) return;
+    if (_writeScheduled) return;
     _writeScheduled = YES;
     dispatch_async(_ioQueue, ^{ [self writeManifest]; });
 }
@@ -935,7 +1050,9 @@ static _Thread_local BOOL g3BundledPrewarm;
 }
 - (BOOL)archiveHasRecipe:(NSArray *)row descriptor:(id)descriptor admit:(BOOL (^)(void))admit {
     if (!descriptor || !admit()) return NO;
-    return row.count==3 ? [_archive compute:descriptor admit:admit]!=nil : [_archive render:descriptor admit:admit]!=nil;
+    NSString *key=[self cacheKey:row[0] description:row[1]];
+    return row.count==3 ? [_archive compute:descriptor key:key admit:admit]!=nil :
+                          [_archive render:descriptor key:key admit:admit]!=nil;
 }
 // One bounded batch from immutable reviewed descriptors: no live residency,
 // user manifest, or accepted runtime source capture.
@@ -968,7 +1085,7 @@ static _Thread_local BOOL g3BundledPrewarm;
             [epoch.compiler newComputePipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:nil]!=nil :
             [epoch.compiler newRenderPipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:nil]!=nil;
         if (success) atomic_fetch_add_explicit(&_prepBuilt,1,memory_order_relaxed);
-        [_archive finishCapture:epoch success:success];
+        [_archive finishCapture:epoch success:success key:[self cacheKey:row[0] description:row[1]]];
     }
     const BOOL published=admit() && [_archive flushPreparationUntil:dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)];
     NSUInteger verified=0,done=0;
@@ -1079,6 +1196,8 @@ static _Thread_local BOOL g3BundledPrewarm;
 }
 #endif
 
+static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **error);
+
 - (void)loadAndPrewarm {
     NSMutableArray<NSArray *> *tasks=[NSMutableArray array];
     if (_prewarmManifest && _manifestURL) {
@@ -1088,25 +1207,21 @@ static _Thread_local BOOL g3BundledPrewarm;
         NSArray *seed=_seedData && _seedShaderID ?
             [self rowsFromData:_seedData header:[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",_seedShaderID]] : @[];
         NSMutableSet<NSString *> *queued=[NSMutableSet set];
-        for (NSArray *rows in @[seed,user]) for (NSArray *row in rows) @autoreleasepool {
+        for (NSArray *rows in @[user,seed]) for (NSArray *row in rows) @autoreleasepool {
             [_lock lock]; BOOL canceled=_cancelWarm; [_lock unlock];
             if (canceled) break;
             BOOL bundled=rows==seed, compute=row.count==3;
             if (!g3String(row[0],256,NO)) continue;
             if (bundled && ![self validBundledRecipe:row[1] compute:compute]) continue;
-            BOOL valid=compute ? [self decodeCompute:row[1]]!=nil : [self validDescription:row[1]];
+            BOOL valid=compute ? [self validComputeDescription:row[1]] : [self validDescription:row[1]];
             NSString *key=valid ? [self cacheKey:row[0] description:row[1]] : nil;
             if (!key) continue;
             [_lock lock];
             BOOL alreadyDemanded=_records[key]!=nil;
-            if (!bundled && !alreadyDemanded && _recordOrder.count<G3MaxRecords) {
-                _records[key]=row;
-                [_recordOrder addObject:key];
-            }
             [_lock unlock];
-            if (!alreadyDemanded && ![queued containsObject:key] && queued.count<G3MaxRecords) {
+            if (!alreadyDemanded && ![queued containsObject:key]) {
                 [queued addObject:key];
-                [tasks addObject:@[row,@(bundled)]];
+                [tasks addObject:@[row,key]];
             }
         }
         const char *priority=getenv("G3_PSO_PRIORITY");
@@ -1116,16 +1231,25 @@ static _Thread_local BOOL g3BundledPrewarm;
                     (unsigned long)moved,(unsigned long)tasks.count);
         }
     }
-    // Let successful demands persist as soon as the old rows have been merged,
-    // without making them wait for all background compilations to finish.
+    // Release persistence after taking the previous manifest snapshot.
     dispatch_group_leave(_loaded);
-    // Persistence waits only for the immutable previous TSV snapshot to be
-    // merged. Optional archive preparation can outlive the launch observer;
-    // it cannot hold successful gameplay writes behind that snapshot latch.
-    // Start the ordinary live prewarm plan only after this phase returns.
     if (_prewarmManifest && _manifestURL) [self prepareOfflineArchiveRows:[self archiveExpansion]];
+    [_archive waitUntilLoaded];
+    // Check the entire union. Keep a hot prefix and all runtime libraries
+    // ready, but leave the indexed static tail on disk until its first use.
+    NSMutableDictionary *recipes=[NSMutableDictionary dictionary];
+    NSMutableArray *admitted=[NSMutableArray array];
+    for (NSArray *task in tasks) {
+        NSArray *row=task[0], *d=row[1];
+        recipes[task[1]]=row;
+        BOOL runtime=row.count==3 ? [d[1][0] intValue]==3 : ([d[0][0] intValue]>=2 || [d[1][0] intValue]>=2);
+        if (admitted.count<128 || runtime || ![_archive containsKey:task[1]]) [admitted addObject:task];
+    }
+    NSUInteger indexed=tasks.count-admitted.count;
+    tasks=admitted;
+    (void)indexed;
 #if TARGET_OS_IOS
-    if (_prewarmManifest && _manifestURL) g3_mobile_log("pso-descriptor-prewarm records=%lu",(unsigned long)tasks.count);
+    if (_prewarmManifest && _manifestURL) g3_mobile_log("pso-descriptor-prewarm records=%lu indexedDeferred=%lu",(unsigned long)tasks.count,(unsigned long)indexed);
 #endif
 #if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
     [_startup lock];
@@ -1134,7 +1258,6 @@ static _Thread_local BOOL g3BundledPrewarm;
     [_startup broadcast];
     [_startup unlock];
 #endif
-    [_archive waitUntilLoaded];
     for (NSArray *task in tasks) @autoreleasepool {
         [_lock lock]; BOOL canceled=_cancelWarm; [_lock unlock];
         if (canceled) break;
@@ -1143,11 +1266,26 @@ static _Thread_local BOOL g3BundledPrewarm;
         // Only a worker that claims a slot may decode a row and potentially
         // realize a checked live Metal library. Raw records remain bounded.
         [self enqueueWarm:row[0] snapshot:nil description:row[1] compute:compute
-                bundled:[task[1] boolValue] timeout:DISPATCH_TIME_FOREVER
+                timeout:DISPATCH_TIME_FOREVER
 #if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
                 startup:YES
 #endif
                 ];
+    }
+    if (_archive && recipes.count) {
+        // Run behind the startup jobs. Rebuild from the original checked
+        // functions only, never from a PSO loaded from a Metal archive.
+        dispatch_group_async(_warmJobs,_warmWorker,^{ @autoreleasepool {
+            [self->_archive compactWithRecipes:recipes descriptor:^id(NSArray *row) {
+                [self->_lock lock];
+                BOOL stop=self->_cancelWarm || self->_runningDemand;
+                [self->_lock unlock];
+                if (stop) return nil;
+                if (row.count!=3) return (id)[self decode:row[1]];
+                MTL4ComputePipelineDescriptor *d=[self decodeCompute:row[1]];
+                return d && validComputeKernel(d,NULL) ? (id)d : nil;
+            }];
+        }});
     }
 }
 
@@ -1275,14 +1413,21 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         [entry.condition unlock];
         if (retry) return [self pipeline:stableKey descriptor:snapshot description:description
                                       compute:compute worker:nil allowSpecRetry:NO error:error];
-        if (result && _seedCapture) {
+        if (result && !worker) {
             [_lock lock];
-            [self captureRecipe:compute ? @[stableKey,description,@"C"] : @[stableKey,description]];
+            if (!entry.demanded) {
+                entry.demanded=YES;
+                NSArray *row=compute ? @[stableKey,description,@"C"] : @[stableKey,description];
+                NSString *digest=g3Digest(@[exact.data]);
+                [self remember:row key:digest];
+                [_archive noteDemand:digest];
+                if (_seedCapture) [self captureRecipe:row];
+            }
             [_lock unlock];
         }
         return result;
     }
-    NSString *cacheKey=g3Digest(@[exact.data]); // persistent identity remains unchanged
+    NSString *cacheKey=g3Digest(@[exact.data]);
     G3_PHASE_COUNT(GPPsoMiss,1);
     NSError *failure=nil;
     if (!snapshot && worker)
@@ -1292,7 +1437,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     BOOL usable=snapshot && (!compute || validComputeKernel(snapshot,&failure));
     const BOOL runtime=!compute && ([description[0][0] unsignedIntegerValue]==2 || [description[1][0] unsignedIntegerValue]==2);
     TRACE_START(archiveStart);
-    id result=usable ? (compute ? (id)[_archive compute:snapshot] : (id)[_archive render:snapshot]) : nil;
+    id result=usable ? (compute ? (id)[_archive compute:snapshot key:cacheKey admit:nil] : (id)[_archive render:snapshot key:cacheKey admit:nil]) : nil;
     if (usable && _archive) TRACE_END(archiveStart,"archive",worker!=nil,result!=nil);
     if (result) G3_PHASE_COUNT(GPPsoArchiveHit,1);
     if (result && runtime) {
@@ -1313,7 +1458,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         TRACE_START(compilerStart);
         result=compile(epoch.compiler ?: _compiler,snapshot,compute,&failure);
         TRACE_END(compilerStart,"compiler",worker!=nil,result!=nil);
-        [_archive finishCapture:epoch success:result!=nil];
+        [_archive finishCapture:epoch success:result!=nil key:cacheKey];
         // Archive capture must remain optional even if Metal refuses it.
         if (!result && epoch) {
             TRACE_START(retry);
@@ -1345,8 +1490,12 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
             }
         }
         NSArray *row=compute ? @[stableKey,description,@"C"] : @[stableKey,description];
-        if (!g3BundledPrewarm) [self remember:row key:cacheKey];
-        if (_seedCapture) [self captureRecipe:row];
+        if (!worker) {
+            entry.demanded=YES;
+            [self remember:row key:cacheKey];
+            [_archive noteDemand:cacheKey];
+            if (_seedCapture) [self captureRecipe:row];
+        }
     } else {
         [_entries removeObjectForKey:exact];
     }
@@ -1371,11 +1520,11 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
 }
 
 // Bounded prediction of an immutable, already validated descriptor only:
-// the manifest loader follows its seed/user order; no live PM4 replay or
+// the manifest loader prioritizes local history; no live PM4 replay or
 // state guessing. Demand takes an exact queued token itself, like nxnative
 // 7385d9c7 pso_pend_slot/start/take, or waits only for that exact running job.
 - (void)enqueueWarm:(NSString *)key snapshot:(id)snapshot description:(NSArray *)description
-           compute:(BOOL)compute bundled:(BOOL)bundled timeout:(dispatch_time_t)timeout
+           compute:(BOOL)compute timeout:(dispatch_time_t)timeout
 #if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
          startup:(BOOL)startup
 #endif
@@ -1425,9 +1574,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         // Only the manifest loader submits with an infinite slot timeout.
         // Leave this token claimable by demand throughout archive rotation.
         if (timeout==DISPATCH_TIME_FOREVER) [self->_archive allowCaptureTurnover];
-        g3BundledPrewarm=bundled;
         [self pipeline:stableKey descriptor:snapshot description:description compute:compute worker:entry allowSpecRetry:NO error:nil];
-        g3BundledPrewarm=NO;
         dispatch_semaphore_signal(self->_warmSlots);
     } });
 }
@@ -1435,7 +1582,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
 - (void)prewarmKey:(NSString *)key descriptor:(MTL4RenderPipelineDescriptor *)descriptor {
     MTL4RenderPipelineDescriptor *snapshot=[descriptor copy];
     [self enqueueWarm:key snapshot:snapshot description:[self encode:snapshot] compute:NO
-              bundled:NO timeout:DISPATCH_TIME_NOW
+              timeout:DISPATCH_TIME_NOW
 #if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
               startup:NO
 #endif

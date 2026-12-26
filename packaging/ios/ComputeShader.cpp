@@ -169,6 +169,13 @@ struct G3ComputeCache {
     G3ComputeCache() {gcn_profile_default_metal(&profile);profile.supports_depth_clip_control=true;}
 };
 
+void g3VisitPrebakedLibraries(const G3ComputeCache *cache,void *context,
+    void (*visit)(void *,const uint8_t *,uint64_t,uint32_t,unsigned)) {
+    const auto &table=*cache->offline;
+    for (const auto &o:table.objects)
+        visit(context,o.libraryHash.data(),table.start+o.libraryOffset,o.libraryBytes,o.vertex);
+}
+
 G3ComputeCache *g3ComputeCreate(void) try {return new G3ComputeCache;} catch (...) {return nullptr;}
 void g3ComputeDestroy(G3ComputeCache *cache) {delete cache;}
 bool g3ComputePrebake(G3ComputeCache *cache,int fd,uint64_t offset,uint64_t size, const uint8_t *expectedIndex) try {

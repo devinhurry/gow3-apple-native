@@ -29,7 +29,9 @@ typedef struct {
     G3LiveLibrarySlot *slot=&_computeLibraries[live.slot];
     id<MTLComputePipelineState> pipeline=slot->computePipeline;
     if (!pipeline) {
-        NSString *key=[NSString stringWithFormat:@"g3_compute_%016llx_%u",draw->cs,live.token];
+        if (slot->prebaked)
+            [_pipelineCache registerPrebakedLibrary:library bytes:live.library length:live.librarySize];
+        NSString *key=[NSString stringWithFormat:@"g3_compute_%016llx",draw->cs];
         MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
         desc.computeFunctionDescriptor=function(library,@"g3_live");
         MTL4PipelineOptions *options=[MTL4PipelineOptions new];

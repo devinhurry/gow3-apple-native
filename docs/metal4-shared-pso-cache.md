@@ -17,7 +17,7 @@
 
 按 nxnative 的 manifest 做法，`G3_PSO_MANIFEST=0` 不从磁盘启动预热，但普通 Play 仍在运行时记录成功的描述。写入时在独立的非阻塞文件租约下合并 TSV 旧行和本轮新行，不截掉本轮没遇到的旧行（仍受原文件/条数预算限制），不因此编译旧行。默认关闭的跑分、首战诊断和独立探针如果两项均未开启，不读取或创建缓存目录；显式开启任一功能才使用对应的本机缓存。两项都关时，两端仍按需编译，成功的可编码 render/compute PSO 继续在进程内去重与使用；普通 Play 的运行时 TSV 记录不因两项都关而停止。
 
-归档开启用原有的本机存储和身份校验：Mac `~/Library/Caches/GOW3Metal4/mac-metal4-pso-v1`、iPhone `Documents/shader-cache` 与私有 Caches 收据。二进制关闭不读取或改写 `pso_archive` 和私有归档收据；同一份设备本地 `shader-cache/pso_user.tsv` 仍可执行独立预热。归档或 TSV 不可用时继续照原描述按需编译，互不作为开启条件。旧 Mac `pipeline-manifest-v1.json` 整文件读取、写入和迁移逻辑已删除。TSV 内原有的单行序列化与 key 保留，格式、库/设备身份与已存在的共享缓存均兼容。
+归档开启用原有的本机存储和身份校验：Mac `~/Library/Caches/GOW3Metal4/mac-metal4-pso-v1`、iPhone `Documents/shader-cache` 与私有 Caches 收据。二进制关闭不读取或改写 `pso_archive` 和私有归档收据；同一份设备本地 `shader-cache/pso_user.tsv` 仍可执行独立预热。归档或 TSV 不可用时继续照原描述按需编译，互不作为开启条件。旧 Mac `pipeline-manifest-v1.json` 整文件读取、写入和迁移逻辑已删除。TSV 保留调用标签以便诊断。共享缓存按完整描述和函数身份去重。
 
 两端实际复用同一描述符键/队列、局部 Metal 编译、二进制捕获/回读、大小上限和普通编译回退。Mac 单独按平台/SDK/Clang、系统确切 build（Apple GPU 驱动随系统发布）、Metal 设备架构/名称/registry ID、实际 guest/supplement metallib 的内容及描述符 ABI 匹配；系统、工具链、库或设备变了均可失效。仍要求 Metal 4 设备与 API 接受归档。禁止把归档作为跨平台拷贝或发布物，不把它与按 SDK 生成的 metallib 混淆。Apple 文档：[MTL4Archive](https://developer.apple.com/documentation/metal/mtl4archive)、[MTL4PipelineDataSetSerializer](https://developer.apple.com/documentation/metal/mtl4pipelinedatasetserializer)。
 
@@ -50,18 +50,17 @@ PSO 缓存。正式 Play 默认策略不变；关闭 `G3_PSO_ARCHIVE` 不启用�
 新伴随缓存只在系统私有 Caches 中保存当前 Play 已成功绑定资源并编码过
 draw 的 GCN 特化和 MSL 源码，不写入 Files 可见的目录或配套图形包。
 身份包含已验证配套图形包、原程序阶段与实际代码、序列化特化、源内容、
-设备、OS/驱动、SDK、编译链和可执行文件构建 UUID。相同装包重启可复用，
-更新或重建产生另一 UUID 时，仍然重新验证和翻译现场程序。
+设备、OS/驱动、SDK 和编译链。Play 对 LiveShader 目标文件及 GCN、
+SPIRV-Cross 库计算摘要。重新链接其他模块不再让现场记录全部失效。
+原先按可执行文件 UUID 隔离的记录会重新生成一次，无需手动清缓存。
+未提供翻译器摘要的独立工具仍按可执行文件隔离。
 
-Mac 把 Metal 导出名与绑定记录的文件名分开。导出名只取决于着色器阶段和
-完整 MSL 源码。重新链接应用或 GCN 序列化结果变化时，若新一轮翻译生成
-完全相同的源码，Metal 仍可复用编译结果。首次使用新源码仍可能同步编译。
-同一份 MSL 可对应多份绑定记录，分别保存和验证。预热只从当前构建已接受
-的记录解析导出名。旧版导出名不会匹配新请求，无需手工清缓存。
-iPhone 沿用原有导出名。管线复用还需完整描述、所在设备和库身份匹配，
-不能用进程 token 或程序 ID 单独命中。恢复变体仍走原代码检查、
-GCN 实时资源兼容判断、重新绑定、反射和 draw 检查。无效、损坏、没有可用记录
-时按原路径准备；普通离线和未被接纳的现场库仍使用原来的路径。
+两平台按阶段和完整 MSL 源码生成 Metal 导出名，分别验证每份绑定记录。
+私有目录最多保留 512 份，启动读取总量上限 8 MiB。按程序查找后逐项检查
+代码、GCN 兼容性、当前资源绑定和反射。实际使用会更新文件时间。
+配对包里的嵌入式绘制和 Compute 通过已验证索引中的库摘要定位，预热时
+重新校验载荷。Compute 还原完整绑定和缓冲区类型反射选项。进程内 token
+只用于追踪内存对象，不参与跨启动匹配。
 
 公开 Metal API 不能把普通运行时 `MTLLibrary` 任意回存成离线库。
 下一进程会从保存的 MSL 准备实际 Metal 库对象（清系统编译缓存后该
@@ -106,3 +105,22 @@ M2、macOS 26.6.2、Xcode 27.3，原生 ARM64 Metal 4 独立进程测试。
 
 `python3 tests/test_ios_pipelines.py` 使用合成 Metal 着色器，覆盖 300 条预热、
 12 次单条追加、两次跨进程重启，以及写盘暂停时继续切换批次、恢复后补写的情况。
+
+### 预热、索引与归档合并
+
+- 先读用户清单，再补内置 seed。每份各限 512 条，合并后按完整 Metal 描述去重。
+  标签和绘制顶点数不改变相同描述的身份。预热不会改写使用历史，实际请求
+  已预热成功的管线也会记录。内置 seed 的签名和 13 条归档准备清单保持原样。
+- 正常启动先加载前 128 条，同时处理所有现场、嵌入式和没有索引的条目。
+  其他有索引的静态管线留在磁盘。私有 `pipeline-index.plist` 只负责定位，
+  仍由收据、完整描述、Metal 回读和反射决定是否可用。索引缺失时从实际命中
+  补建；仅靠补建得到的部分目录不会作为删除原归档的依据。
+- 配额内保留最新批次，并按实际请求记录和上次启动的衰减权重选择普通文件。
+  参考 [nxnative 的 Metal 归档实现](https://github.com/seedds/nxnative/blob/60b79da0ef27e7b69deb1461237f8e3527c510f0/dm/gfx/nvn/nvn_mtl.m#L19792)，
+  文件达到 9 份时按每份 8、16、32 条分层选择小文件。仅在能找齐原始描述时
+  后台重建一批，逐条回读，写好收据和索引才移除旧文件。现场专用归档单独保留。
+  合并编译次数记入 `pso-archive-index rebuilds`。
+- 在 M2、macOS 26.6.2、Xcode 27.3 的 Metal 4 合成测试中，285 条 seed 与
+  240 条用户记录冷启动共捕获 525 条。重启先加载 128 条，逐条请求后累计
+  525 次归档命中、525 次探测、0 次按需编译。预热未改写用户文件。
+  另测 312 条、分 17 份的归档，合并重启后仍全部命中。未测 iPhone 首战。
