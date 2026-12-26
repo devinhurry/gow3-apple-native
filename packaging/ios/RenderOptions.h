@@ -5,6 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Recommended GPU working set, not installed system memory.
+#define G3ReplayMidBudget (10ull << 30)
+#define G3ReplayLargeBudget (12ull << 30)
+
 // All app environment sources (including the iOS allowlisted env.txt keys)
 // are established before Screen/Replay initialize. Never poll them on a draw.
 typedef struct {
@@ -38,7 +42,7 @@ static inline G3RenderOptions g3ReadRenderOptions(uint64_t workingSet) {
     return (G3RenderOptions){
         .profile=g3RenderFlag("G3_METAL_STATS"),
         .strictWaits=g3RenderFlag("G3_STRICT_WAITS"),
-        .uniformSnapshots=uniform ? !strcmp(uniform,"1") : workingSet>=12ull*1024*1024*1024,
+        .uniformSnapshots=uniform ? !strcmp(uniform,"1") : workingSet>=G3ReplayMidBudget,
         .uniformRequested=uniform!=NULL,
         .recordRequested=!record || strtol(record,NULL,10)>0,
         .merge=merge && strcmp(merge,"0"),

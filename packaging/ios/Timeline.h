@@ -3,12 +3,16 @@
 // Copyright (c) 2026 seedds. See third_party/nxnative/LICENSE.
 #pragma once
 #import <Metal/Metal.h>
+#include "RenderOptions.h"
 
 #include "third_party/nxnative/dm/gfx/nvn/allocator_limits.inc"
 enum { G3PostCount = SUB_FLIGHT_MAX }; // ceiling, not per-device allocation
 
 static inline NSUInteger g3FlightCapacity(uint64_t budget) {
-    return budget>=12ull*1024*1024*1024 ? G3PostCount : 3;
+    // A frame can seal several independent query and present submissions.
+    // Leave room for a second group without extending the display ring.
+    if (budget>=G3ReplayLargeBudget) return G3PostCount;
+    return budget>=G3ReplayMidBudget ? 6 : 3;
 }
 
 // A failed guest write must stop the sequence before any dependent notification.

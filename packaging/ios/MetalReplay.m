@@ -103,9 +103,12 @@ extern uint64_t runtime_memory_metal_generation(void);
 @end
 @implementation G3Region
 @end
-@interface G3Window : G3Region
-@property(nonatomic,strong) id<MTLBuffer> buffer;
-@property(nonatomic) uint64_t fence;
+@interface G3Window : G3Region {
+@public
+    id<MTLBuffer> buffer;
+    // Immutable for this independent mapping, even when a guest VA moves.
+    G3Range range;
+}
 @end
 @implementation G3Window
 @end
@@ -267,7 +270,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
                            options.budgetMB,options.windowIdle);
     if (budget) _memoryPolicy.budget=MIN(_memoryPolicy.budget,budget);
     const char *cacheLimit=options.textureMB;
-    if (!cacheLimit && _flightCapacity<=3) cacheLimit="192";
+    if (!cacheLimit && budget<G3ReplayLargeBudget) cacheLimit="192";
     ps4_texcache_policy_init(&_texturePolicy,&_memoryPolicy,cacheLimit,options.textureKeep);
     printf("G3 core policy flight=%lu gpu_budget=%llu texture_budget=%llu record_request=%d cut=%d busy=%d split=%d split_limit=%d merge_request=%d query_batch=%d query_exact=%d material_layout=%d\n",
            (unsigned long)_flightCapacity, (unsigned long long)_memoryPolicy.budget,
@@ -1119,15 +1122,16 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     uint64_t base=physical&~(uint64_t)(WindowBytes-1);
     NSUInteger offset=physical-base;
     G3Window *window=(__bridge G3Window *)nvn_hm_get(&_windows,&base);
-    if (!window || offset+bytes>window.buffer.length) {
+    if (!window || offset+bytes>window->range.length) {
         NSUInteger span=(offset+bytes+WindowBytes-1)&~(NSUInteger)(WindowBytes-1);
         span=MIN(span,capacity-base);
         void *p=mmap(NULL,span,PROT_READ|PROT_WRITE,MAP_SHARED,fd,(off_t)base);
         if (p==MAP_FAILED) return (G3Range){0};
         window=[G3Window new];
-        window.buffer=[_device newBufferWithBytesNoCopy:p length:span options:MTLResourceStorageModeShared
+        window->buffer=[_device newBufferWithBytesNoCopy:p length:span options:MTLResourceStorageModeShared
                               deallocator:^(void *data,NSUInteger size) { munmap(data,size); }];
-        if (!window.buffer) { munmap(p,span); return (G3Range){0}; }
+        if (!window->buffer) { munmap(p,span); return (G3Range){0}; }
+        window->range=(G3Range){window->buffer.gpuAddress,window->buffer.contents,window->buffer.length};
         if (!_index.capacity && !g3IndexInit(&_index,capacity)) return (G3Range){0};
         // Drop only cache references. The flight owns live window objects.
         while (nvn_hm_get(&_windows,&base) || (_windows.n && _wired+span>(192u<<20))) {
@@ -1136,8 +1140,8 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
                 uint64_t oldest=UINT64_MAX;
                 for (uint32_t i=0;i<_windows.cap;i++) {
                     G3Window *candidate=(__bridge G3Window *)_windows.vals[i];
-                    if (candidate && candidate.fence<oldest) {
-                        oldest=candidate.fence;
+                    if (candidate && candidate->span.lastRead<oldest) {
+                        oldest=candidate->span.lastRead;
                         key=candidate->span.lo;
                     }
                 }
@@ -1145,21 +1149,21 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
             G3Window *old=(__bridge_transfer G3Window *)nvn_hm_del(&_windows,&key);
             if (!old) return (G3Range){0};
             g3IndexUpdate(&_index,&old->span,0);
-            _wired-=old.buffer.length;
+            _wired-=old->range.length;
         }
         window->span=(G3Span){.lo=base,.hi=base+span,.kind=G3BufferRange};
         if (!g3IndexUpdate(&_index,&window->span,1)) return (G3Range){0};
         _wired+=span;
         nvn_hm_put(&_windows,&base,(__bridge_retained void *)window);
     }
-    if (window.fence!=_active.fence) {
-        [_active.residency addAllocation:window.buffer];
+    if (window->span.lastRead!=_active.fence) {
+        [_active.residency addAllocation:window->buffer];
         [_active.objects addObject:window];
-        window->span.lastRead=window.fence=_active.fence;
+        window->span.lastRead=_active.fence;
     }
     if (resolved) *resolved=physical;
     if (_profile) _shared+=bytes;
-    return (G3Range){window.buffer.gpuAddress+offset,(uint8_t *)window.buffer.contents+offset,bytes};
+    return (G3Range){window->range.gpuAddress+offset,(uint8_t *)window->range.contents+offset,bytes};
 }
 
 // PS4 Native OcclEventDone. Track the physical extent conservatively for

@@ -329,6 +329,12 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     G3Range first = [r guestRange:(uintptr_t)viewA + 4 * MiB - 1024 bytes:3072];
     G3Range reused = [r guestRange:(uintptr_t)viewB bytes:2048];
     CHECK(first.gpuAddress && reused.gpuAddress == first.gpuAddress - (4 * MiB - 1024));
+    // The wider mapping replaced the cache entry. Its CPU and GPU bases
+    // must agree at every offset, including requests through another VA.
+    G3Range slice = [r guestRange:(uintptr_t)viewB + 4 * MiB - 512 bytes:1536];
+    CHECK(slice.contents == (uint8_t *)first.contents + 512);
+    CHECK(slice.gpuAddress == first.gpuAddress + 512 && slice.length == 1536);
+    CHECK((uint8_t *)reused.contents + 4 * MiB - 1024 == first.contents);
     CHECK(small.gpuAddress != reused.gpuAddress);
     memset(small.contents, 0x37, 2048);
     CHECK(!memcmp(small.contents, reused.contents, 2048));
@@ -1586,6 +1592,10 @@ static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pip
 #endif
 
 static BOOL timelineSmallRing(id<MTLDevice> device) {
+    CHECK(g3FlightCapacity((10ull<<30)-1)==3);
+    CHECK(g3FlightCapacity(10ull<<30)==6);
+    CHECK(g3FlightCapacity((12ull<<30)-1)==6);
+    CHECK(g3FlightCapacity(12ull<<30)==G3PostCount);
     CHECK(![[G3Timeline alloc] initWithDevice:device capacity:0]);
     CHECK(![[G3Timeline alloc] initWithDevice:device capacity:G3PostCount+1]);
     G3Timeline *t=[[G3Timeline alloc] initWithDevice:device capacity:2];

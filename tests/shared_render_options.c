@@ -7,6 +7,10 @@ int main(void) {
     G3RenderOptions a=g3ReadRenderOptions(4*giB), b=g3ReadRenderOptions(18*giB);
     assert(!a.uniformSnapshots && b.uniformSnapshots && !a.uniformRequested && !b.uniformRequested);
     assert(a.recordRequested && !a.merge && !a.batchQueries && !a.optimizeMaterials);
+    assert(!g3ReadRenderOptions(10*giB-1).uniformSnapshots);
+    assert(g3ReadRenderOptions(10*giB).uniformSnapshots);
+    setenv("G3_UNIFORM_SNAPSHOTS","0",1);
+    assert(!g3ReadRenderOptions(10*giB).uniformSnapshots);
     setenv("G3_UNIFORM_SNAPSHOTS","1",1);
     setenv("DM_NVN_ENC_THREAD","0",1);
     setenv("DM_NVN_SUB_MERGE","1",1);
