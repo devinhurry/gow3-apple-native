@@ -455,7 +455,8 @@ static __attribute__((unused)) BOOL airCaptureFit43(id<MTLTexture> image,int ren
 void g3_host_frame(id<MTLTexture> image,int rendered) {
     // Volatile benchmark evidence only. Emit after the bounded run, not
     // during timing. The ring covers the whole selected 720-output window.
-    enum { PaceSamples=2048 };
+    // Keep the whole five-minute 60 Hz combat window, plus the opening.
+    enum { PaceSamples=32768 };
     static struct { unsigned frame; uint64_t ns; bool fresh, pixelChanged; } pace[PaceSamples];
     static uint64_t precedingOutput;
     if (rendered) {

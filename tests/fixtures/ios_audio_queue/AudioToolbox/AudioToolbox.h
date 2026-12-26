@@ -20,5 +20,6 @@ OSStatus AudioQueueAllocateBuffer(AudioQueueRef,UInt32,AudioQueueBufferRef *);
 OSStatus AudioQueueDispose(AudioQueueRef,int);
 OSStatus AudioQueueEnqueueBuffer(AudioQueueRef,AudioQueueBufferRef,UInt32,void *);
 OSStatus AudioQueueStart(AudioQueueRef,void *);
+OSStatus AudioQueueReset(AudioQueueRef);
 OSStatus AudioQueueStop(AudioQueueRef,int);
 OSStatus AudioQueueGetProperty(AudioQueueRef,UInt32,void *,UInt32 *);
