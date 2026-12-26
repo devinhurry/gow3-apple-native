@@ -1032,6 +1032,12 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         if (_pass.base!=base || _pass.secondary!=secondary || _pass.depth!=depth ||
             _pass.format!=format || _pass.format2!=second.pixelFormat || _pass.stencil!=stencil ||
             _pass->stencilOnly!=stencilOnly) reason=G3Target;
+#if G3_PLAY_ASPECT
+        // Start a pass for a potential movie so its color load can clear the
+        // bars. Only the verified full movie quad below enables the clear.
+        else if (g3PlayMoviePair(draw->vs,draw->ps) && (draw->width!=1280 || draw->height!=720))
+            reason=G3Target;
+#endif
         // The only fixed per-draw storage is the visibility query array.
         else if (_pass.visibility && _pass.draws>=_pass->visibilityCount) reason=G3Capacity;
         else if (!!draw->samples_passed!=!!_pass.visibility) reason=G3Query;
@@ -1177,7 +1183,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                       .blend=c[0x1e0],.blend2=c[0x1e1],.mask=mask};
     uint64_t streamAddress[12];
 #if G3_PLAY_ASPECT
-    bool coverOverlay=false;
+    G3PlayOverlay overlay=G3OverlayNone;
 #endif
 #if G3_AIR_GLYPH_ROI
     // Only the six sequential records actually used by the original draw.
@@ -1227,8 +1233,8 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         if (!i && stride==20 && type==MTLVertexFormatFloat3 && a[2]==4 && maxIndex==3 &&
             ib.contents && draw->index_count==6 && !draw->strip && draw->instances==1 &&
             base && !c[0xc] && draw->format==0x28828 && g3Matches(base,draw->width,draw->height))
-            coverOverlay=g3PlayCoverOverlay(draw->vs,draw->ps,(G3PlayExtent){draw->width,draw->height},
-                                            data.contents,vp);
+            overlay=g3PlayApplyOverlay(draw->vs,draw->ps,(G3PlayExtent){draw->width,draw->height},
+                                       data.contents,vp);
         if (!ib.contents && draw->index_count==3 && maxIndex==2 && i==1 &&
             type==MTLVertexFormatFloat2 && base && fragment.images) {
             G3PlayExtent logical=g3LogicalSize(base);
@@ -1533,6 +1539,12 @@ retryPipeline:
             g3CommonColorLoad(pass.colorAttachments[0],(atomic_load(&_initializedVideoColor)&(1u<<slot))!=0);
         else if (incompleteExposure)
             g3CommonColorLoad(pass.colorAttachments[0],exposureInitialized);
+#if G3_PLAY_ASPECT
+        if (overlay==G3OverlayMovie) {
+            pass.colorAttachments[0].loadAction=MTLLoadActionClear;
+            pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,1);
+        }
+#endif
         pass.colorAttachments[0].storeAction=MTLStoreActionStore;
         if (second) {
             [objects addObject:second];
@@ -1625,7 +1637,7 @@ retryPipeline:
 #if G3_PLAY_ASPECT
     // This viewport change has no guest register write. Invalidate both
     // edges so the next ordinary draw restores its original viewport.
-    if (coverOverlay) g_ed.ok&=~ED_VP;
+    if (overlay!=G3OverlayNone) g_ed.ok&=~ED_VP;
 #endif
     if (!g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric,base ?: depth)) {
         g3RenderLog("gnm-unsupported-stencil-reference control=%x ops=%x front=%x back=%x",
@@ -1633,7 +1645,7 @@ retryPipeline:
         return g3DrawError(draw,__LINE__);
     }
 #if G3_PLAY_ASPECT
-    if (coverOverlay) g_ed.ok&=~ED_VP;
+    if (overlay!=G3OverlayNone) g_ed.ok&=~ED_VP;
 #endif
     if (draw->samples_passed) {
         enc_r_visibility(encoder,MTLVisibilityResultModeCounting,(batch->visibilityStart+batch.draws)*8);
