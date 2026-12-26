@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 
+import shader_tuning
 from aot import HERE, configure, tool
 from shader_recipe import (TRIPLES, entry_key, linked_key, publish_receipt,
                            receipt_matches, recipe)
@@ -49,9 +50,13 @@ def shader_toolchain(sdk, stage, cross):
     flags = ["-target", TRIPLES[sdk], "-std=metal4.0", "-fno-fast-math", "-c"]
     sdk_path = Path(tool(sdk, "--show-sdk-path"))
     settings = next(p for p in (sdk_path/"SDKSettings.json", sdk_path/"SDKSettings.plist") if p.is_file())
-    return metal, linker, flags, recipe(HERE, sdk, stage, flags,
+    options = shader_tuning.enabled()
+    spec = recipe(HERE, sdk, stage, flags,
         {"metal":metal,"metallib":linker,**({"spirv-cross":cross} if cross else {})},
-        settings, uses_cross=bool(cross))
+        settings, extra_generators=("shader_tuning.py",) if options else (), uses_cross=bool(cross))
+    if options:
+        spec["tuning"] = options
+    return metal, linker, flags, spec
 
 
 def compile_library(cache, work, jobs, sdk="iphoneos"):
@@ -83,7 +88,7 @@ def compile_library(cache, work, jobs, sdk="iphoneos"):
         try:
             code = subprocess.run([cross, *args],
                                   input=source, capture_output=True, check=True).stdout
-            ms.write_bytes(final_msl(code))
+            ms.write_bytes(shader_tuning.tune(final_msl(code), ident, build_recipe.get("tuning", ())))
             subprocess.run([metal, *flags, ms.name, "-o", air.name],
                            cwd=out, capture_output=True, check=True)
             publish_receipt(receipt, key, (ms, air))

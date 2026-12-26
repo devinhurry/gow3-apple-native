@@ -68,6 +68,12 @@
     return copy;
 }
 
+- (id<MTLTexture>)groupMaterial:(NSData *)key descriptor:(const uint32_t *)t {
+    uintptr_t address=((uintptr_t)t[0] | ((uintptr_t)(t[1]&63)<<32))<<8;
+    if (gow3_ios_slot(address)<16 || G3_SURFACE_GET(address)) return nil;
+    return [_replay sampled:key wasTracked:NULL];
+}
+
 - (id<MTLTexture>)material:(const uint32_t *)t {
     return [self material:t multisample:NO];
 }

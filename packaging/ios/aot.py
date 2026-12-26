@@ -93,14 +93,35 @@ def compile_units(src,resources,work,sdk,jobs,play):
              "-isysroot", tool(sdk, "--show-sdk-path"), "-std=gnu11", "-O"+level,
              "-fno-strict-aliasing", "-ffp-contract=off", "-fvisibility=hidden",
              "-I" + str(include / "src"), "-I" + str(include / "decoder")]
+    experiments = {}
+    for key in ("G3_AOT_WAD_BUDGET", "G3_AOT_HALF_PARTICLES"):
+        setting = os.environ.get(key, "0")
+        if setting not in ("0", "1"):
+            raise ValueError(f"{key} must be 0 or 1")
+        experiments[key] = setting == "1"
     (destination / "aot-policy.json").write_text(json.dumps({
         "sdk": sdk, "target": SDKS[sdk], "level": level, "selection": selection,
-        "compiler_flags": flags, "compiler_version": subprocess.check_output(
+        "experiments": experiments, "compiler_flags": flags, "compiler_version": subprocess.check_output(
             [flags[0], "--version"], text=True).splitlines()[0]}, indent=2) + "\n")
     inputs = hashlib.sha256(json.dumps(flags).encode())
     inputs.update(subprocess.check_output([flags[0], "--version"]))
     for header in sorted(include.rglob("*.h")):
         inputs.update(str(header.relative_to(include)).encode() + b"\0" + header.read_bytes())
+
+    if experiments["G3_AOT_WAD_BUDGET"]:
+        import wad_budget
+        tuned = destination / "wad"
+        tuned.mkdir(exist_ok=True)
+        for name in wad_budget.UNITS:
+            (tuned/name).write_bytes(wad_budget.expand(src/name))
+        sources = [tuned/p.name if p.name in wad_budget.UNITS else p for p in sources]
+
+    if experiments["G3_AOT_HALF_PARTICLES"]:
+        import particle_mode
+        half = destination / "half" / particle_mode.UNIT
+        half.parent.mkdir(exist_ok=True)
+        half.write_bytes(particle_mode.enable_half_resolution(src/half.name))
+        sources = [half if p.name == half.name else p for p in sources]
 
     def compile_source(source):
         signature = inputs.copy()

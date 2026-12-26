@@ -85,7 +85,10 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
 - (void)addAllocation:(id)allocation { [_allocations addObject:allocation]; }
 @end
 
+#import "MaterialGroup.h"
+#import "PsoPriority.h"
 @interface BindingScreen : NSObject {
+    G3MaterialGroups *_materialGroups;
     NSMapTable *_bindingPlans;
     G3Range _cached[2];
     G3Uniforms _uniform;
@@ -106,6 +109,9 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
 @end
 static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line; return NO; }
 @implementation BindingScreen
+- (id<MTLTexture>)groupMaterial:(NSData *)key descriptor:(const uint32_t *)t {
+    (void)key; (void)t; return _image;
+}
 - (instancetype)init {
     if ((self=[super init])) { _snapshots=[NSMutableArray array]; _useUniformSnapshots=YES; }
     return self;
@@ -378,6 +384,28 @@ int main(int argc,const char *argv[]) {
             id<MTLSamplerState> s2=[device newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
             CHECK(first && second && s1 && s2);
             G3Stage fs={0}; fs.images=1; fs.samplers=1; fs.imageAt[0]=8; fs.samplerAt[0]=16;
+            G3MaterialGroups groups={0};
+            NSData *identity=[NSData data];
+            G3MaterialGroup *group=g3MaterialGroup(&groups,identity,&fs);
+            CHECK(group && !groups.hits);
+            group->states[0]=s1;
+            CHECK(g3MaterialGroup(&groups,identity,&fs)->states[0]==s1 && groups.hits==1);
+            fs.descriptors[19]=1;
+            CHECK(!g3MaterialGroup(&groups,identity,&fs)->states[0] && groups.hits==1);
+            fs.descriptors[19]=0;
+            fs.descriptors[15]=1;
+            CHECK(!g3MaterialGroup(&groups,identity,&fs)->states[0] && groups.hits==1);
+            fs.descriptors[15]=0;
+            fs.images=9;
+            CHECK(!g3MaterialGroup(&groups,identity,&fs));
+            fs.images=1;
+
+            NSArray *cold=@[@"cold",@[@"v1",@"a"]];
+            NSArray *rare=@[@"rare",@[@"v2",@"c"]];
+            NSArray *hot1=@[@"one",@[@"v1",@"a"]], *hot2=@[@"two",@[@"v1",@"b"]];
+            NSMutableArray *tasks=[@[@[cold],@[rare],@[hot1],@[hot2]] mutableCopy];
+            CHECK(g3RankWarmTasks(tasks,[NSSet setWithArray:(@[rare,hot1,hot2])])==4);
+            CHECK([tasks isEqual:(@[@[hot1],@[hot2],@[rare],@[cold]])]);
             NSObject *fragmentTable=[NSObject new];
             screen.image=first; screen.sampler=s1;
             CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);

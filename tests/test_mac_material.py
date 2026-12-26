@@ -32,7 +32,7 @@ class MacMaterialCache(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="g3-material-") as folder:
             temp = Path(folder)
             material = (IOS / "Material.inc").read_text()
-            marker = "- (id<MTLTexture>)material:(const uint32_t *)t {"
+            marker = "- (id<MTLTexture>)groupMaterial:(NSData *)key descriptor:(const uint32_t *)t {"
             if material.count(marker) != 1:
                 self.fail("Material.inc extraction marker changed")
             (temp / "MaterialMethods.inc").write_text(material[material.index(marker):])

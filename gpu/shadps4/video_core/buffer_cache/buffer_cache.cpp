@@ -351,6 +351,33 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     return {arena, arena->Offset(device_addr)};
 }
 
+std::pair<const Buffer*, u64> BufferCache::ObtainBufferRanges(
+    VAddr device_addr, u32 size, std::span<const CopyRange> requested, bool is_written) {
+    const auto normalized = NormalizeCopyRanges(size, requested);
+    ASSERT_MSG(normalized && !normalized->empty(), "Invalid HLE copy ranges");
+    if (normalized->size() == 1 && normalized->front() == CopyRange{0, size}) {
+        return ObtainBuffer(device_addr, size, is_written);
+    }
+    for (auto [offset, length] : *normalized) {
+        texture_cache.ResolveReadbacks(device_addr + offset, length, true,
+                                       ReadbackSource::BufferObtain);
+    }
+
+    // Keep one set of binding offsets for the whole dispatch on both dense and
+    // sparse devices. Use the normal upload, page protection and locking path.
+    const auto* arena = GetArena(device_addr >> block_shift, (device_addr + size - 1) >> block_shift);
+    ForEachCopyPageSpan(device_addr, TRACKER_BYTES_PER_PAGE, *normalized, [&](u64 at, u32 bytes) {
+        EnsureResident(arena, at >> block_shift, (at + bytes - 1) >> block_shift);
+        SynchronizeMemory(arena, at, bytes, is_written, false);
+    });
+    if (is_written) {
+        for (auto [offset, length] : *normalized) {
+            gpu_modified_ranges.Add(device_addr + offset, length);
+        }
+    }
+    return {arena, arena->Offset(device_addr)};
+}
+
 std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_addr, u32 size) {
     texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferForImage);
     if (IsRegionGpuModified(device_addr, size)) {

@@ -37,6 +37,7 @@ typedef struct {
 #include "UniformSnapshot.h"
 #import "MetalPipelines.h"
 #import "DrawState.h"
+#import "MaterialGroup.h"
 #import "DrawPsoLiveIndex.h"
 #import "LiveLibrary.h"
 #include "ComputeShader.h"
@@ -357,6 +358,7 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     G3PsoResident _drawPipelines, _postPipelines;
     G3DrawPsoLiveIndex *_drawLiveKeys;
     nvn_hmap _programs;
+    G3MaterialGroups *_materialGroups;
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
     G3TextureUsageMode _textureUsageMode;
@@ -435,6 +437,10 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     g3ComputeDestroy(_computeShaders);
 #endif
     g3SurfaceMapDestroy(&_surfaceMap);
+    if (_materialGroups) {
+        for (unsigned i=0;i<G3GroupCount;i++) _materialGroups->slots[i]=(G3MaterialGroup){0};
+        free(_materialGroups);
+    }
     nvn_hm_clear(&_materialKeys,g3DropPipeline);
     free(_materialKeys.keys);
     free(_materialKeys.vals);
@@ -3083,6 +3089,10 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #if TARGET_OS_IOS
     g3HitchEnable(_traceFetch);
 #endif
+    if (g3SwitchValue(getenv("G3_MATERIAL_GROUPS"))==1 && !_materialGroups) {
+        _materialGroups=calloc(1,sizeof(*_materialGroups));
+        if (!_materialGroups) return NO;
+    }
     _useUniformSnapshots=options.uniformSnapshots;
     const char *uniformSource=options.uniformRequested ? "request" : "device-budget";
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)

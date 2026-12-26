@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <string_view>
 #include "shader_recompiler/info.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
@@ -215,14 +216,31 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const AmdGpu::Compute
             dst_offset_max = new_dst_offset_max;
         }
 
-        // Obtain buffers for the total source and destination ranges.
-        const auto [src_buf, src_buf_offset] = buffer_cache.ObtainBuffer(
-            src_buf_sharp.base_address + src_offset_min, src_offset_max - src_offset_min, false);
-        const auto [dst_buf, dst_buf_offset] = buffer_cache.ObtainBuffer(
-            dst_buf_sharp.base_address + dst_offset_min, dst_offset_max - dst_offset_min, true);
+        const auto vk_copies = std::span{copies}.subspan(batch_start, batch_end - batch_start);
+        static const bool exact_ranges = [] {
+            const char* flag = std::getenv("GOW3_EXACT_COPY_RANGES");
+            return flag && std::string_view(flag) == "1";
+        }();
+        const auto obtain = [&](VAddr base, u64 low, u64 high, bool write) {
+            if (!exact_ranges || vk_copies.size() == 1) {
+                return buffer_cache.ObtainBuffer(base + low, high - low, write);
+            }
+            ASSERT(high - low <= UINT32_MAX);
+            static thread_local std::vector<VideoCore::CopyRange> ranges;
+            ranges.clear();
+            ranges.reserve(vk_copies.size());
+            for (const auto& region : vk_copies) {
+                const auto at = write ? region.dstOffset : region.srcOffset;
+                ranges.emplace_back(u32(at - low), u32(region.size));
+            }
+            return buffer_cache.ObtainBufferRanges(base + low, u32(high - low), ranges, write);
+        };
+        const auto [src_buf, src_buf_offset] =
+            obtain(src_buf_sharp.base_address, src_offset_min, src_offset_max, false);
+        const auto [dst_buf, dst_buf_offset] =
+            obtain(dst_buf_sharp.base_address, dst_offset_min, dst_offset_max, true);
 
         // Apply found buffer base.
-        const auto vk_copies = std::span{copies}.subspan(batch_start, batch_end - batch_start);
         for (auto& copy : vk_copies) {
             copy.srcOffset = copy.srcOffset - src_offset_min + src_buf_offset;
             copy.dstOffset = copy.dstOffset - dst_offset_min + dst_buf_offset;
