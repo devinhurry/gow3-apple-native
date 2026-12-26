@@ -20,7 +20,7 @@ static inline G3PlayExtent g3AdaptiveExtent(unsigned preset,G3PlayExtent guest) 
 // rate. GPU feedback can straddle a window, so require sustained pressure.
 // A switch drains outstanding work. Ignore its cost and long loading gaps.
 static inline unsigned g3AdaptiveStep(G3AdaptiveScene *s,uint64_t now,uint64_t renders,
-                                      uint64_t gpu,uint64_t invalid) {
+                                      uint64_t gpu,uint64_t invalid,bool fastTopStep) {
     const unsigned preset=s->preset ? s->preset : 432;
     if (!s->start || now<=s->last || now-s->last>250000000 || renders<s->shortRenders ||
         invalid!=s->invalid || gpu<s->shortGPU) {
@@ -34,8 +34,12 @@ static inline unsigned g3AdaptiveStep(G3AdaptiveScene *s,uint64_t now,uint64_t r
     const uint64_t n=renders-s->shortRenders;
     if (n>=6) {
         const uint64_t wallNs=(now-s->shortStart)/n, gpuNs=(gpu-s->shortGPU)/n;
+        // A light menu can promote the Mac to 540p. At ~50 FPS the first
+        // battle already consumes most of the GPU budget, but misses the
+        // 22 ms trigger. Recover the launch size without rushing to 360p.
+        const bool topHeavy=fastTopStep && preset==540 && wallNs>=19000000 && gpuNs>=14000000;
         const unsigned pressure=wallNs>=33000000 && gpuNs>=25000000 ? 2 :
-                                wallNs>=22000000 && gpuNs>=17000000 ? 1 : 0;
+                                (topHeavy || (wallNs>=22000000 && gpuNs>=17000000)) ? 1 : 0;
         if (pressure && s->pressure && preset>360) {
             // Skip a second drain and texture migration under severe load.
             unsigned next=preset==432 || (pressure==2 && s->pressure==2) ? 360 : 432;
