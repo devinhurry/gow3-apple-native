@@ -13,7 +13,10 @@
 #import <stdatomic.h>
 #import <unistd.h>
 
-enum { EpochEntries=24, EpochsPending=2, MaxFiles=12,
+// A full 512-row warm list takes eight ordinary files. Leave room for
+// short launches, the separate preparation batch and older partial files.
+// Bound the linear lookup as well as the bytes retained on disk.
+enum { EpochEntries=64, EpochsPending=2, MaxFiles=24,
        MaxFile=24*1024*1024, MaxTotal=96*1024*1024,
        LiveEpochEntries=64, LiveReservedFiles=2, MaxLiveFile=8*1024*1024,
        LiveIdleSeconds=20, ReceiptTransactionMax=MaxFiles+1 };
@@ -140,7 +143,7 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
     dispatch_group_t pending;
     unsigned issued;
     atomic_uint successes;
-    BOOL liveWorking;
+    BOOL liveWorking, timerArmed;
 }
 @property(nonatomic,readwrite) id<MTL4Compiler> compiler;
 @end
@@ -154,18 +157,19 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
     NSMutableDictionary<NSString *,NSData *> *_receipts;
     int _publicFD, _trustFD, _scopeLockFD;
     BOOL _privateMacScope;
-    NSLock *_lock;
+    NSCondition *_lock;
     NSRegularExpression *_archivePattern;
-    dispatch_queue_t _io;
+    dispatch_queue_t _io, _writer;
     dispatch_group_t _writes;
     G3ArchiveEpoch *_current,*_working;
     BOOL _workingStarting,_workingWriting,_workingPending,_workingTimer;
     uint64_t _workingGeneration;
-    // Only _io mutates this map; readers obtain an immutable snapshot below.
+    // Initial load on _io precedes all seals. Only _writer mutates the
+    // map and receipts thereafter. Readers use immutable snapshots.
     NSMutableDictionary<NSString *,G3ArchiveFile *> *_opened;
     NSArray<G3ArchiveFile *> *_snapshot;
     unsigned _sealed;
-    BOOL _timer, _flushQueued, _sealDeferred;
+    BOOL _flushQueued, _sealDeferred, _rotating, _turnoverWaited;
     BOOL _usable;
     _Atomic(uint64_t) _renderHits,_computeHits,_compiled,_saved,_renderMisses,_computeMisses;
 }
@@ -192,8 +196,10 @@ static BOOL copyArchive(int source,int folder,NSString *name) {
     _publicFD=_trustFD=_scopeLockFD=-1;
     _identity=[identity copy];
     _archivePattern=[NSRegularExpression regularExpressionWithPattern:@(archivePattern) options:0 error:nil];
-    _lock=[NSLock new];
+    _lock=[NSCondition new];
     _io=dispatch_queue_create("org.gow3.metal4.archive",dispatch_queue_attr_make_with_qos_class(
+        DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
+    _writer=dispatch_queue_create("org.gow3.metal4.archive.writer",dispatch_queue_attr_make_with_qos_class(
         DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
     _writes=dispatch_group_create();
     _opened=[NSMutableDictionary dictionary];
@@ -286,8 +292,8 @@ static size_t archiveSize(NSURL *url) {
     NSMutableArray<G3ArchiveFile *> *snapshot=[NSMutableArray array];
     NSString *prefix=[_identity stringByAppendingString:@"."];
     // Only verified, same-identity working files can displace ordinary files;
-    // a bad/unreceipted .live name never takes a slot. Keep at most two such
-    // files in the same twelve-file/96 MiB budget.
+    // a bad/unreceipted .live name never takes a slot. At most two such
+    // files get priority within the same file and byte limits.
     NSMutableArray<NSString *> *first=[NSMutableArray array];
     NSMutableDictionary<NSString *,G3ArchiveFile *> *firstVerified=[NSMutableDictionary dictionary];
     if (_trustedDirectory) for (NSString *name in managed) {
@@ -507,6 +513,19 @@ static size_t archiveSize(NSURL *url) {
     return nil;
 }
 
+- (void)allowCaptureTurnover {
+    // The serial prewarmer can otherwise compile dozens of uncaptured
+    // PSOs while the writer is still opening the next serializer. Allow
+    // one bounded wait per rotation, even if the writer never returns.
+    [_lock lock];
+    if (!_turnoverWaited && (_rotating || (_current && _current->issued==EpochEntries))) {
+        _turnoverWaited=YES;
+        NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:0.5];
+        while (_turnoverWaited && [_lock waitUntilDate:deadline]) {}
+    }
+    [_lock unlock];
+}
+
 - (G3ArchiveEpoch *)beginCapture {
     [_lock lock];
     G3ArchiveEpoch *epoch=_current;
@@ -580,16 +599,19 @@ static size_t archiveSize(NSURL *url) {
         return;
     }
     [_lock lock];
-    BOOL arm=!_timer;
-    if (arm) _timer=YES;
+    BOOL arm=epoch==_current && !epoch->timerArmed;
+    if (arm) epoch->timerArmed=YES;
     [_lock unlock];
     if (arm) {
         __weak G3MetalArchive *weak=self;
+        __weak G3ArchiveEpoch *scheduled=epoch;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),_io,^{ @autoreleasepool {
             G3MetalArchive *cache=weak;
             if (!cache) return;
-            [cache->_lock lock]; cache->_timer=NO; [cache->_lock unlock];
-            [cache seal];
+            // A full or explicitly flushed batch must not cut its
+            // successor short when this old timer eventually fires.
+            G3ArchiveEpoch *target=scheduled;
+            if (target && target==cache->_current) [cache seal];
         } });
     }
 }
@@ -657,6 +679,15 @@ static size_t archiveSize(NSURL *url) {
     }
 }
 
+// Keep slow serialization and verification off the queue rotating epochs.
+// Both kinds of capture still publish through one serial writer.
+- (void)writeWhenReady:(G3ArchiveEpoch *)epoch completion:(dispatch_block_t)completion {
+    dispatch_group_notify(epoch->pending,_writer,^{ @autoreleasepool {
+        [self write:epoch];
+        dispatch_async(self->_io,completion);
+    }});
+}
+
 // Detach the epoch on the IO queue. The serializer never sees another
 // compiler request. A hung compile holds only its epoch, not the game or IO.
 - (void)seal {
@@ -676,13 +707,17 @@ static size_t archiveSize(NSURL *url) {
     }
     _sealDeferred=NO;
     _current=nil;
+    _rotating=YES;
     ++_sealed;
     dispatch_group_enter(_writes);
     [_lock unlock];
     G3ArchiveEpoch *next=[self newEpoch];
-    [_lock lock]; _current=next; [_lock unlock];
-    dispatch_group_notify(epoch->pending,_io,^{ @autoreleasepool {
-        [self write:epoch];
+    [_lock lock];
+    _current=next;
+    _rotating=_turnoverWaited=NO;
+    [_lock broadcast];
+    [_lock unlock];
+    [self writeWhenReady:epoch completion:^{ @autoreleasepool {
         [self->_lock lock];
         --self->_sealed;
         BOOL pending=self->_sealDeferred ||
@@ -690,7 +725,7 @@ static size_t archiveSize(NSURL *url) {
         [self->_lock unlock];
         if (pending) [self seal];
         dispatch_group_leave(self->_writes);
-    } });
+    } }];
 }
 
 - (void)sealLiveWorking {
@@ -710,15 +745,14 @@ static size_t archiveSize(NSURL *url) {
     dispatch_group_enter(_writes);
     [_lock unlock];
     // Never reuse a serializer while any of its own requests is in flight.
-    dispatch_group_notify(epoch->pending,_io,^{ @autoreleasepool {
-        [self write:epoch];
+    [self writeWhenReady:epoch completion:^{ @autoreleasepool {
         [self->_lock lock];
         self->_workingWriting=NO;
         BOOL pending=self->_workingPending || (self->_working && self->_working->issued>=LiveEpochEntries);
         [self->_lock unlock];
         if (pending) [self sealLiveWorking];
         dispatch_group_leave(self->_writes);
-    }});
+    }}];
 }
 - (void)flushLiveWorking {
     dispatch_async(_io,^{ @autoreleasepool { [self sealLiveWorking]; } });

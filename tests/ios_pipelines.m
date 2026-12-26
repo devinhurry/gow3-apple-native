@@ -673,7 +673,88 @@ static int archiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLi
 - (NSArray *)encode:(MTL4RenderPipelineDescriptor *)descriptor;
 - (NSArray *)encodeCompute:(MTL4ComputePipelineDescriptor *)descriptor;
 @end
+
+// Exceed the old 12 x 24 ceiling with distinct real Metal descriptors,
+// then add short gameplay batches that used to evict the start of the list.
+static int largeArchiveRound(BOOL warm,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
+    enum { SeedRows=300, ShortBatches=12 };
+    CountingCompiler *direct=[CountingCompiler new];
+    direct->fail=YES;
+    G3MetalPipelines *encoder=cache(device,direct,library,bytes,nil);
+    NSString *sid=[@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    NSMutableString *seed=[NSMutableString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",sid];
+    for (unsigned i=0;i<SeedRows;++i) @autoreleasepool {
+        NSArray *recipe=[encoder encode:makeDescriptor(library,16+i*4)];
+        CHECK(recipe);
+        NSData *json=[NSJSONSerialization dataWithJSONObject:@[@"large",recipe] options:0 error:nil];
+        [seed appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]];
+    }
+    G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct
+        guest:library supplement:nil guestData:bytes supplementData:nil caches:root documents:nil
+        liveImageDigest:nil seedData:[seed dataUsingEncoding:NSUTF8StringEncoding] shaderID:sid];
+    [p waitUntilIdle];
+    for (unsigned i=0;i<SeedRows+ShortBatches;++i) @autoreleasepool {
+        id<MTLRenderPipelineState> pipe=[p pipelineForKey:@"large" descriptor:makeDescriptor(library,16+i*4) error:nil];
+        CHECK(pipe.reflection);
+        if (i>=SeedRows) [p waitUntilIdle];
+    }
+    G3ArchiveCounts stats=p.archiveCounts;
+    printf("large archive hits=%llu misses=%llu captured=%llu writes=%llu direct=%d\n",
+           stats.renderHits,stats.renderMisses,stats.compiled,stats.saved,atomic_load(&direct->count));
+    CHECK(!atomic_load(&direct->count));
+    CHECK(stats.renderHits+stats.compiled==SeedRows+ShortBatches);
+    if (warm) CHECK(!stats.renderMisses && !stats.compiled && !stats.saved);
+    else CHECK(stats.compiled==SeedRows+ShortBatches && stats.saved>ShortBatches);
+    return 0;
+}
+
 #if defined(G3_TEST_STARTUP_WARMUP)
+@interface G3MetalArchive (WriterFixture)
+- (void)write:(G3ArchiveEpoch *)epoch;
+@end
+@interface PausedArchiveWriter : G3MetalArchive
+@property(nonatomic,strong) dispatch_semaphore_t entered, resume;
+@end
+@implementation PausedArchiveWriter
+- (void)write:(G3ArchiveEpoch *)epoch {
+    if (self.entered) {
+        dispatch_semaphore_signal(self.entered);
+        if (!WAIT(self.resume,5)) abort();
+        self.entered=nil;
+    }
+    [super write:epoch];
+}
+@end
+
+static int testPausedWriter(NSURL *root,id<MTLDevice> device,id<MTLLibrary> library) {
+    NSString *identity=[@"b" stringByPaddingToLength:64 withString:@"b" startingAtIndex:0];
+    PausedArchiveWriter *store=[[PausedArchiveWriter alloc] initWithDevice:device root:root identity:identity];
+    store.entered=dispatch_semaphore_create(0);
+    store.resume=dispatch_semaphore_create(0);
+    [store waitUntilLoaded];
+    G3ArchiveEpoch *previous=nil;
+    for (unsigned i=0;i<3;++i) {
+        G3ArchiveEpoch *epoch=[store beginCapture];
+        CHECK(epoch && epoch!=previous);
+        previous=epoch;
+        MTL4RenderPipelineDescriptor *d=makeDescriptor(library,16+4*i);
+        CHECK([epoch.compiler newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:nil]);
+        [store finishCapture:epoch success:YES];
+        [store flush];
+        if (!i) CHECK(WAIT(store.entered,2));
+        [store waitUntilLoaded]; // Rotation barrier, independent of the writer.
+    }
+    // Two sealed batches are pending. The last partial batch has to be
+    // retried when the writer is released, without another flush request.
+    CHECK(store.counts.saved==0);
+    dispatch_semaphore_signal(store.resume);
+    for (unsigned i=0;i<500 && store.counts.saved<3;++i) usleep(10000);
+    CHECK(store.counts.saved==3);
+    for (unsigned i=0;i<3;++i) CHECK([store render:makeDescriptor(library,16+4*i)]);
+    [store waitUntilIdle];
+    return 0;
+}
+
 static dispatch_semaphore_t archiveStalled,archiveRelease;
 @interface StalledArchivePipelines : G3MetalPipelines
 @end
@@ -873,8 +954,11 @@ int main(int argc, const char *argv[]) {
         if (argc==4) {
             NSString *mode=@(argv[3]);
             NSURL *root=[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES];
+            if ([mode isEqual:@"large-cold"] || [mode isEqual:@"large-warm"])
+                return largeArchiveRound([mode isEqual:@"large-warm"],root,device,library,bytes);
             if ([mode hasPrefix:@"seed-"]) return seedManifestRound(mode,root,device,library,bytes);
 #if defined(G3_TEST_STARTUP_WARMUP)
+            if ([mode isEqual:@"paused-writer"]) return testPausedWriter(root,device,library);
             if ([mode isEqual:@"split-deadline"]) return splitArchiveDeadline(root,device,library,bytes);
             if ([mode isEqual:@"split-writer-race"]) return splitArchiveWriterRace(root,device,library,bytes);
 #endif

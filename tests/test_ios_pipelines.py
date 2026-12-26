@@ -113,6 +113,12 @@ class MetalPipelineCache(unittest.TestCase):
                 print(result.stdout.strip())
             self.assertEqual((cache/"split-cold.gpu").read_bytes(),(cache/"split-warm.gpu").read_bytes())
             self.assertEqual((cache/"split-cold.gpu").read_bytes(),(cache/"split-corrupt.gpu").read_bytes())
+            self.run_command(str(app), str(lib), str(base / "paused"), "paused-writer", env=env)
+            large = base / "large-archive"
+            for phase in ("large-cold", "large-warm", "large-warm"):
+                result = self.run_command(str(app), str(lib), str(large), phase,
+                                          env={**env, "G3_PSO_ARCHIVE": "1", "G3_PSO_MANIFEST": "1"})
+                print(result.stdout.strip())
             root=base/"stalled-writer"
             root.mkdir()
             stopped=self.run_command(str(app),str(lib),str(root),"split-deadline")

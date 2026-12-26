@@ -341,7 +341,7 @@ Application Support；日志目录不会公开存档。
   此 TSV 不兼容 nxnative 的 NVN 格式。旧私有缓存保留原状，不自动迁移。
 - `pso_archive/*.mtl4a`：Metal 4 CaptureBinaries 保存的原生归档。按 GPU、
   OS、着色器库和兼容版本分隔；直接用 Metal 4 archive 查找完整描述。
-  分代追加，最多 12 份、合计 96 MiB，单份最多 24 MiB；旧代只按缓存预算淘汰。
+  普通管线每批最多 64 条，最多 24 份归档、合计 96 MiB，单份最多 24 MiB。
   App 私下保留校验记录，Metal 只打开通过校验的隔离副本；手动导入或修改的归档和
   符号链接不会使用。
   默认搜游戏 render 和支持的 gameplay compute；固定封面、gamma 和 depth resolve
@@ -350,12 +350,17 @@ Application Support；日志目录不会公开存档。
 iPhone 普通 Play 点开始后，在黑色准备页显示实际完成的着色器库数量，再显示
 经校验、去重后的 PSO 预热处理数量。清单扫描期间数量未知，使用活动指示器，
 不显示估算百分比。后台任务读取归档并预热，不阻塞 UIKit；游戏启动线程至多
-额外观察预热 20 秒，不等待缓存落盘，仍未完成的任务继续在后台队列处理。
+额外观察预热 20 秒，仍未完成的任务继续在后台队列处理。切换归档批次时，
+清单预热线程每次最多等 0.5 秒让出写入位置，实际绘制可立即接手排队中的管线。
 可选管线预热失败会计入失败数并保留错误码，实际请求时照原逻辑按需重试。
 没接受任何条目或关闭 G3_PSO_MANIFEST 时不显示管线计数。Mac 启动行为不变。
 写盘与编译分代隔开；退后台仍只请求异步写盘，不假定 iOS 一定给足够时间完成。可手动删除 shader-cache 重建；不会涉及游戏存档。可以从
 `Documents/log.txt` 区分 `pso-descriptor-prewarm` 和 `pso-archive-hit`，
-以及 `pso-archive-session` 累计命中/缺失。Metal 归档内容由系统管理，命中不
+以及 `pso-archive-session` 累计命中/缺失。退后台记录的 `pso-compile-session`
+按成功编译的来源分别累计，`prep` 是启动归档准备，`warm` 是后台预热，
+`demand` 是按需编译，`unkeyed` 是没有可缓存描述的直接编译。
+归档缺失次数包含启动探测，定位战斗中现编要看对应时段的计数增量。
+Metal 归档内容由系统管理，命中不
 代表已经识别档内是机器码还是 IR。Mac 普通 Play 使用独立本机归档，跑分默认不读写二进制。
 
 ### 随 App 发的 PSO seed（Mac / iPhone）

@@ -29,6 +29,8 @@ typedef struct {
 - (id<MTLComputePipelineState>)compute:(MTL4ComputePipelineDescriptor *)descriptor admit:(BOOL (^)(void))admit;
 // A compile joins one epoch from start until its synchronous result returns.
 - (G3ArchiveEpoch *)beginCapture;
+// Startup worker only, before claiming a queued PSO. Never wait on demand.
+- (void)allowCaptureTurnover;
 // Exact accepted-runtime descriptor work set. It shares the same on-disk
 // archive, identity, receipts and total capacity as ordinary PSOs.
 - (G3ArchiveEpoch *)beginLiveWorkingCapture;

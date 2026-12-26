@@ -19,6 +19,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <fcntl.h>
+#import <stdatomic.h>
 #import <sys/sysctl.h>
 #import <sys/stat.h>
 #import <sys/file.h>
@@ -207,6 +208,9 @@ static _Thread_local BOOL g3BundledPrewarm;
     NSString *_seedShaderID;
     NSMutableOrderedSet<NSArray *> *_seedCapture;
     G3MetalArchive *_archive;
+    // Successful compiler results only. Archive probes, reimports and
+    // joins do not count. A failed capture retried directly counts once.
+    atomic_uint _prepBuilt, _warmBuilt, _demandBuilt, _unkeyedBuilt;
     NSCondition *_lock;
     NSMutableDictionary<G3PsoExactKey *, G3PipelineEntry *> *_entries;
     NSMutableOrderedSet<G3PsoExactKey *> *_completed;
@@ -963,6 +967,7 @@ static _Thread_local BOOL g3BundledPrewarm;
         const BOOL success=row.count==3 ?
             [epoch.compiler newComputePipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:nil]!=nil :
             [epoch.compiler newRenderPipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:nil]!=nil;
+        if (success) atomic_fetch_add_explicit(&_prepBuilt,1,memory_order_relaxed);
         [_archive finishCapture:epoch success:success];
     }
     const BOOL published=admit() && [_archive flushPreparationUntil:dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)];
@@ -1211,6 +1216,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     [self beginUnkeyedDemand];
     id<MTLRenderPipelineState> result=[_compiler newRenderPipelineStateWithDescriptor:descriptor
                                                                  compilerTaskOptions:nil error:error];
+    if (result) atomic_fetch_add_explicit(&_unkeyedBuilt,1,memory_order_relaxed);
     [self endUnkeyedDemand];
     return result;
 }
@@ -1225,6 +1231,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         if (compute && !validComputeKernel(snapshot,error)) return nil;
         [self beginUnkeyedDemand];
         id result=compile(_compiler,snapshot,compute,error);
+        if (result) atomic_fetch_add_explicit(&_unkeyedBuilt,1,memory_order_relaxed);
         [self endUnkeyedDemand];
         return result;
     }
@@ -1313,6 +1320,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
             result=compile(_compiler,snapshot,compute,&failure);
             TRACE_END(retry,"fallback",worker!=nil,result!=nil);
         }
+        if (result) atomic_fetch_add_explicit(worker ? &_warmBuilt : &_demandBuilt,1,memory_order_relaxed);
     }
     if (result && runtime) {
         @synchronized(_liveArchiveHits) { [_livePipelineKeys setObject:cacheKey forKey:result]; }
@@ -1414,6 +1422,9 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     _entries[exact]=entry;
     [_lock unlock];
     dispatch_group_async(_warmJobs,_warmWorker,^{ @autoreleasepool {
+        // Only the manifest loader submits with an infinite slot timeout.
+        // Leave this token claimable by demand throughout archive rotation.
+        if (timeout==DISPATCH_TIME_FOREVER) [self->_archive allowCaptureTurnover];
         g3BundledPrewarm=bundled;
         [self pipeline:stableKey descriptor:snapshot description:description compute:compute worker:entry allowSpecRetry:NO error:nil];
         g3BundledPrewarm=NO;
@@ -1446,7 +1457,14 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
 #endif
 }
 
-- (void)flushArchive { [_archive reportAndFlush]; }
+- (void)flushArchive {
+#if TARGET_OS_IOS
+    g3_mobile_log("pso-compile-session prep=%u warm=%u demand=%u unkeyed=%u",
+                  atomic_load(&_prepBuilt),atomic_load(&_warmBuilt),
+                  atomic_load(&_demandBuilt),atomic_load(&_unkeyedBuilt));
+#endif
+    [_archive reportAndFlush];
+}
 - (G3ArchiveCounts)archiveCounts { return _archive ? _archive.counts : (G3ArchiveCounts){0}; }
 - (void)waitUntilIdle {
     dispatch_sync(_warmQueue, ^{});
