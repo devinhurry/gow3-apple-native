@@ -2285,6 +2285,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     } else if (draw->input_z) {
         if (![self resolveDepth:draw error:error]) return NO;
         image = _depthPlane;
+        if (!g3PostDepthCoordinates(&data.aux,draw->input_stencil!=0,image.width,image.height)) return NO;
         sampler = _pointSampler;
         textures=samplers=2;
         G3Draw attachment = {.address=draw->output_z, .width=draw->width, .height=draw->height,

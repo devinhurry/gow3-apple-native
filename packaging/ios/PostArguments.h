@@ -17,6 +17,16 @@ typedef struct {
 _Static_assert(offsetof(G3PostData,color)==768 && offsetof(G3PostData,sizes)==1280 &&
                offsetof(G3PostData,vertices)==1536 && sizeof(G3PostData)==1616,"post constants ABI");
 
+// The single-input depth pass uses integer reads at the raster position.
+// Its resolved source and output must share a physical pixel grid. The
+// depth/stencil pass instead samples normalized UVs computed in guest space.
+static inline bool g3PostDepthCoordinates(G3GuestAux *aux,bool stencil,
+                                         size_t width,size_t height) {
+    if (stencil) return true;
+    if (width!=(aux->sceneSize&0xffffu) || height!=(aux->sceneSize>>16)) return false;
+    return g3GuestScene(aux,width,height);
+}
+
 static inline void g3PostBind(id<MTL4ArgumentTable> table,MTLGPUAddress gpu,BOOL vertices) {
     [table setAddress:gpu atIndex:0];
     [table setAddress:gpu+offsetof(G3PostData,color) atIndex:1];

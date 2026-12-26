@@ -94,6 +94,18 @@ int main(void) { @autoreleasepool {
     assert(data.aux.sceneSize==0x021c03c0 && data.aux.logicalSceneSize==0x02d00500);
     assert(!g3GuestDimensions(&data.aux,960,540,0,720));
     assert(!g3GuestDimensions(&data.aux,960,540,1280,65536));
+    // Integer reads at the right and bottom edges must stay in the
+    // resolved plane, including after a resize to an odd scene size.
+    assert(!g3PostDepthCoordinates(&data.aux,false,961,540));
+    assert(!g3PostDepthCoordinates(&data.aux,false,960,539));
+    assert(g3PostDepthCoordinates(&data.aux,false,960,540));
+    assert(data.aux.logicalSceneSize==data.aux.sceneSize);
+    assert(g3GuestDimensions(&data.aux,1173,541,1564,720));
+    assert(g3PostDepthCoordinates(&data.aux,false,1173,541));
+    assert(data.aux.logicalSceneSize==(1173u|(541u<<16)));
+    assert(g3GuestDimensions(&data.aux,586,270,782,360));
+    assert(g3PostDepthCoordinates(&data.aux,true,1172,540));
+    assert(data.aux.logicalSceneSize==(782u|(360u<<16)));
     G3GcnAux gcn={0};
     assert(g3GcnBufferSize(&gcn,55,1024));
     assert(!g3GcnBufferSize(&gcn,56,512) && !g3GcnBufferSize(&gcn,55,UINT32_MAX+1ull));
