@@ -1,7 +1,8 @@
-# Metal 4 着色器常量布局设计建议
+# Metal 4 着色器常量布局与校验
 
 2026-12-26，关联 [Issue #1](https://github.com/devinhurry/gow3-macos-arm64/issues/1)。
-本文记录对现有实现的核对和建议，自动校验及布局编号尚未接入。
+代码从 `0c88cc3` 起使用布局版本 1。已有 `shaders-21c732.img` 可直接复用。
+构建应用时从库中提取布局，生成新的 `Pair.plist` 并随应用签名。旧配对文件需要重新生成。
 
 **每种布局只定义一次。编译时核对字段，选定函数后确定写法，绘制时只填本次的值。**
 从 GNM 状态和渲染目标取得视口、尺寸及资源。布局由着色器生成方式和实际编译产物决定。
@@ -48,38 +49,46 @@ GCN 编译器公开 [gcn_push_data](https://github.com/manjarqo/ps4-native-mac/b
 直接写 `pd.buf_sizes[bb.buffer_slot]`。[编译期检查](https://github.com/manjarqo/ps4-native-mac/blob/40062a1a9fb4dfa06d14e2a4447f8800ec963181/3rdparty/gcn-recompiler/src/api/gcn_recompiler.cpp#L1671-L1672)
 确认长度表偏移，[提交前](https://github.com/manjarqo/ps4-native-mac/blob/40062a1a9fb4dfa06d14e2a4447f8800ec963181/pkg/runtime/modules/libSceGnmDriver/ps4_gnm_push_data.h)将 280 字节补齐到 288。
 
-本项目的[几何绘制](../packaging/ios/Geometry.inc)和[计算](../packaging/ios/Compute.inc)共四处写 `14+i`。
-当前 `14 × 4 = 56` 正确。[图形](../packaging/ios/LiveShader.cpp)和[计算](../packaging/ios/ComputeShader.cpp)转换时也检查了槽号与下标相等。
-把写入集中到 `buf_sizes[slot]` 后，调用方只需关心哪个缓冲区有多少字节。
+本项目的[几何绘制](../packaging/ios/Geometry.inc)和[计算](../packaging/ios/Compute.inc)
+原来有四处写 `14+i`。现在共用 `g3GcnBufferSize`，按 GCN 编号写入 `buf_sizes[slot]`，
+并检查下标和字节数。[图形](../packaging/ios/LiveShader.cpp)和[计算](../packaging/ios/ComputeShader.cpp)
+转换时还会确认槽号与下标相等。
 
 ### nxnative 让打包工具和宿主共用定义
 
 宿主包含 [dmsh_abi.h](https://github.com/seedds/nxnative/blob/0c679a982d70d043a5d824ca625557f18e237d4c/dm/gfx/nvn/dmsh_abi.h)，
 [离线工具](https://github.com/seedds/nxnative/blob/0c679a982d70d043a5d824ca625557f18e237d4c/dm/gfx/tools/dmsh_abi.py)严格读取同一份定义，修改布局会改变构建指纹。
 [着色器反射信息](https://github.com/seedds/nxnative/blob/0c679a982d70d043a5d824ca625557f18e237d4c/dm/gfx/nvn/nvn_refl.m)
-在加载时转成绑定记录。我们已有的 [BindingPlan](../packaging/ios/BindingPlan.h) 也会缓存资源绑定信息，可以把验证过的布局编号一并存进去。
+在加载时转成绑定记录。我们用 [BindingPlan](../packaging/ios/BindingPlan.h) 缓存资源绑定信息和验证过的布局编号。
 
 PS4 的寄存器和描述符继续按 GNM 解释。nxnative 的 NVN 驱动常量表无需引入。
 通用性来自共享布局规则和绑定流程。游戏专用的分辨率策略、图像尺寸和材质选择留在调用侧。
 
-## 建议的接入顺序
+## 从编译到绘制
 
-1. **先消除散落的偏移。** GCN 路径以固定版本的 `gcn_push_data` 为准。几何与计算共用具名写入和边界检查。
-   保留转换布局独立的场景参数写法。针对自有转换器，让 [SPIR-V 生成器](../gpu/shadps4/shader_recompiler/backend/spirv/spirv_emit_context.cpp)
-   和宿主从同一份字段定义取得偏移。接口只传宽高、长度等值，区分 GCN 缓冲区编号、统一描述符编号和 Metal 槽位。
-2. **在打包时核对最终产物。** [metal_exports.py](../packaging/ios/metal_exports.py) 已解析 AIR，
-   可在同一次解析中核对成员记录。将验证过的相同布局合并，每个函数只关联布局编号和所需资源。
-   把布局版本纳入着色器缓存和打包校验。缺失必需字段、重叠、类型或版本不符时停止打包，
-   报出库、阶段、函数、字段及期望值和实际值。只有明确未使用该块的函数才可标记为无此参数。
-   旧图形包可从原有编译产物离线提取并验证布局，再重新打包。运行时遇到缺少布局记录的旧包，明确提示需要重新打包。
-3. **在最终选定函数后绑定。** 先解析别名、变体与库，再以库的内容标识、阶段、实际入口和布局版本确定写法。
-   沿用已有的管线绑定计划缓存。现场编译在生成 SPIR-V 时可读出[成员偏移和数组步长](https://github.com/KhronosGroup/SPIRV-Cross/blob/aa217aeb6c9f0ace7a0ab233b28807edf45eb165/spirv_cross.hpp#L506-L507)，
-   创建 Metal 4 管线时核对最终可见的[成员字节偏移](https://developer.apple.com/documentation/metal/mtlstructmember/offset)。
-   新特化必须重新校验。绘制时仅刷新值，禁止按游戏名、着色器 ID 或结构体名字猜测布局。
+1. [字段表](../gpu/shadps4/shader_recompiler/aux_layout.h)给出成员名、类型、偏移、数组长度和宿主成员。
+   [SPIR-V 生成器](../gpu/shadps4/shader_recompiler/backend/spirv/spirv_emit_context.cpp)
+   从表中取场景布局的字段名和偏移。[GuestAux.h](../packaging/ios/GuestAux.h) 用编译期断言检查成员位置及容量。
+   [GcnAux.h](../packaging/ios/GcnAux.h) 还会核对外部编译器的 `gcn_push_data`。
+2. [打包工具](../packaging/ios/aux_layout.py)读取同一份定义，逐个核对 AIR 中的成员、类型、数组步长、对齐和大小。
+   `Pair.plist` 的 `aux_layouts` 保存版本、库摘要和按库、阶段、入口名索引的编号。
+   0 表示该函数无此块，1 表示场景布局，2 表示 GCN 布局。普通计算参数也能占用槽位 0。
+   [包校验](../packaging/ios/shader_package.py)从实际库独立重建并比较表，挂载时检查版本和库摘要。
+   缺少入口会在使用时失败，不能当作编号 0。布局版本参与管线缓存标识。
+3. [绘制代码](../packaging/ios/Geometry.inc)先选库、别名、裁剪和特化变体，再按实际入口取布局，
+   将编号写入管线的绑定计划。绘制时按计划填值，资源描述符格式不再决定常量布局。
+   固定后处理和计算路径各自检查所选入口，限制为能处理的布局。
+4. GCN 的预编译特化库、设备缓存和首次编译都可能使用 `g3_live` 入口。
+   新翻译先核对 SPIR-V [成员偏移和步长](https://github.com/KhronosGroup/SPIRV-Cross/blob/aa217aeb6c9f0ace7a0ab233b28807edf45eb165/spirv_cross.hpp#L506-L507)。
+   创建对应管线时，[宿主](../packaging/ios/AuxBinding.h)用 [Metal 4 类型反射](https://developer.apple.com/documentation/metal/mtl4shaderreflection)
+   核对最终布局，随管线或计算特化缓存结果。新特化需重新验证。完整离线审计还检查 `prebake.bin` 中的特化库。
 
-## 验收
+## 扩展和验证
 
-- 用无游戏资产的测试构造同名同槽、字段不同的两个函数，以及一个无此参数的函数。别名解析和缓存命中必须取对写法。
-- 故意把宿主写入位置从 124 改为 116，保持总大小不变，检查构建是否拒绝。另测数组步长错误、对齐不足、版本不符和缺失字段。
-- 同一管线连续切换尺寸，检查上一帧参数未被覆盖。用不同的物理和逻辑尺寸验证比例，避免把 1:1 当作所有游戏的规则。
-- 分别验证几何、后处理、计算和首次编译。保留真实游戏的[最终画面对照](ios-shadow-stencil-opval-20261226.md)，并另做真机回归。
+当前 AOT 配置使用相同的物理和逻辑尺寸，`g3GuestDimensions` 接受两组独立宽高。
+图像尺寸按统一描述符编号索引，GCN 长度按缓冲区编号索引。新增着色器若使用现有布局，无需增加游戏或材质 ID 分支。
+引入新布局时需更新字段表、版本、写入函数、打包与运行时验证，并重新生成配对文件。
+
+[AIR 单测](../tests/test_ios_aux_layout.py)覆盖同名同槽的不同布局、无参数、偏移回退、数组步长、类型和对齐错误。
+[Metal 绑定测试](../tests/mac_binding.m)检查写入的实际字节和参数生命周期。
+另见[首战阴影对照](ios-shadow-stencil-opval-20261226.md)和[重构后的 Mac 回归](metal4-aux-regression-20261226.md)。

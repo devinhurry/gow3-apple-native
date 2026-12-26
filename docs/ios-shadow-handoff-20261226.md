@@ -58,9 +58,11 @@ Equal/ref 0 和三次 Greater/ref 95，地面还涉及多种材质。
 场景宽高同时为零却会导致坐标换算出现 0/0。因此这次实验无法排除 31、32 的问题。
 本次实战在同一组阴影纹理绑定中记录到 19 个片元程序，单独修 D2 无法覆盖其他材质。
 
-[Issue #1](https://github.com/devinhurry/gow3-macos-arm64/issues/1) 继续跟踪按实际选中函数
-校验布局的方案。当前结构体断言约束 CPU 侧的写入位置。若着色器生成器或图形包改变了字段，
-仍需核对编译产物。见[现有打包检查的范围](../packaging/ios/SHADER_COVERAGE.md#guest-buffer-0-field-layout)。
+`0c88cc3` 已接入 [Issue #1](https://github.com/devinhurry/gow3-macos-arm64/issues/1)
+讨论的[按实际函数校验布局](metal4-aux-layout.md)。打包时核对编译产物并生成布局表，
+绘制时使用选定管线的绑定计划。上面的 Build 28 是重构前的包。新应用要重新生成并签名
+`Pair.plist`，沿用 `shaders-21c732.img`。见[打包检查](../packaging/ios/SHADER_COVERAGE.md#guest-buffer-0-field-layout)
+和[重构后的 Mac 回归](metal4-aux-regression-20261226.md)。
 
 ## Mac 实测与复现
 

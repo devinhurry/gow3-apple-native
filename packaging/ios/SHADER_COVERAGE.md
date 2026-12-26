@@ -360,22 +360,26 @@ value in the wrong member. In the [Gaia shadow incident](../../docs/ios-shadow-s
 both scene dimensions fit in the allocation at words 29/30 while the
 compiled shader read words 31/32.
 
-[GuestAux.h](GuestAux.h) checks the CPU offsets at compile time.
-[The binding tests](../../tests/mac_binding.m) inspect bytes produced by
-the real binder. Neither check compares those offsets to each compiled
-function's members. A coverage pass alone cannot certify that match.
+The [shared field table](../../gpu/shadps4/shader_recompiler/aux_layout.h)
+drives the scene emitter and the CPU offset assertions in [GuestAux.h](GuestAux.h).
+[The binding tests](../../tests/mac_binding.m) inspect bytes produced by the real binder.
+[The AIR reader](aux_layout.py) compares names, offsets, types, strides, lengths,
+alignment and size against both the scene and GCN definitions. A missing member
+table or a mismatched field fails the audit. Compute functions can have ordinary
+parameters in slot 0, so the reader distinguishes those from GCN push data.
 
-[Issue #1](https://github.com/devinhurry/gow3-macos-arm64/issues/1) tracks
-that remaining check. The [layout comparison and proposal](../../docs/metal4-aux-layout.md)
-records both layouts found in the same supplement library. The proposed
-approach is to derive field names, types, byte offsets and bounds from
-the compiled functions offline, share
-identical layouts, and bind by the selected library and function after
-alias resolution. Metal reports [member offsets in bytes](https://developer.apple.com/documentation/metal/mtlstructmember/offset).
-Check required fields against their writer once when building the binding
-plan, including first-use compilations. Report the function and mismatched
-field before drawing. Functions without AuxData and native layouts need
-their own binding rules.
+The signed `Pair.plist` contains `aux_layouts` with a version, content digests
+and a layout ID per library, stage and function. Rebuild the application to
+regenerate this table from an existing matching graphics image. The package
+audit independently rebuilds it and rejects stale or missing entries.
+The host resolves aliases and variants before caching the selected layout
+in the pipeline plan. GCN specializations from the precompiled bank,
+device cache or a new translation share the [Metal 4 type check](AuxBinding.h).
+It runs once per new plan or compute specialization. An absent catalog
+entry is an error, while ID zero explicitly records a function without AuxData.
+See [Issue #1](https://github.com/devinhurry/gow3-macos-arm64/issues/1),
+the [implementation notes](../../docs/metal4-aux-layout.md)
+and the [Mac regression](../../docs/metal4-aux-regression-20261226.md).
 
 ## First use on the Metal 4 worker
 
