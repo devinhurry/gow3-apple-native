@@ -15,8 +15,18 @@ static inline int g3_touch_lane(double x, double width, bool button,
     return rightOccupied ? G3TouchIgnored : G3TouchRight;
 }
 
-// TouchNX v2.1.5-totk: left 123.2 pt diameter/.07/.71/.30;
-// hidden right stick 60 pt/.10/.80/linear, reanchored beyond one radius.
+// At unit scale the floating right stick reaches full tilt after 32 pt
+// on phones and 48 pt on tablets. The left stick keeps its original travel.
+static inline double g3_touch_radius(bool right, bool phone) {
+    if (!right) return 61.6;
+    return phone ? 40 : 60;
+}
+
+static inline double g3_touch_dead_fraction(bool right) {
+    return right ? .10 : .07;
+}
+
+// TouchNX v2.1.5-totk response curves and floating right anchor.
 static inline G3StickPoint g3_touch_stick(G3StickPoint *anchor, G3StickPoint touch,
                                          double radius, bool right) {
     double dx=touch.x-anchor->x, dy=touch.y-anchor->y;
@@ -26,7 +36,7 @@ static inline G3StickPoint g3_touch_stick(G3StickPoint *anchor, G3StickPoint tou
         anchor->x=touch.x-dx*radius/d;
         anchor->y=touch.y-dy*radius/d;
     }
-    double dead=right ? .10 : .07, full=right ? .80 : .71;
+    double dead=g3_touch_dead_fraction(right), full=right ? .80 : .71;
     if (d<=radius*dead) return (G3StickPoint){0,0};
     double strength=pow(fmin((d/radius-dead)/(full-dead),1),right ? 1 : .30);
     return (G3StickPoint){dx/d*strength,dy/d*strength};
