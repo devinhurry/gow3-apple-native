@@ -120,19 +120,21 @@ def profiled_bone_variant(source, program):
 
 
 def snapshot_offsets(source, program):
-    # Geometry.inc binds snapshots at the first descriptor byte. Specialize
-    # only the shared transform and light offsets. The per-vertex bone
-    # indices, descriptor lengths and all load guards stay dynamic.
+    # Geometry.inc binds snapshots at the first descriptor byte. This also
+    # holds for bone tables. Joint indices, descriptor lengths and load
+    # guards remain dynamic even when Metal drops the unused push_data.
     if not profiled_bone_variant(source, program):
         return source
     # Use the guest offset slots, independent of whether SPIRV-Cross emits
     # a separate constant alias or a shared spvBufferAliasSet argument.
     if program in LIT_BONES:
-        slots = (2, 3)
-    elif program in MOTION_BONES or program in SHADOW_BONES or program == "aed40011eb5259f3":
-        slots = (1,)
+        slots = (1, 2, 3)
+    elif program in MOTION_BONES:
+        slots = (0, 1, 2)
+    elif program in SHADOW_BONES or program == "aed40011eb5259f3":
+        slots = (0, 1)
     else:
-        slots = (2,)
+        slots = (1, 2)
     for slot in slots:
         read = f'extract_bits(push_data.buf_offsets0.x, {slot * 8}u, 8u)'
         assignment = rf'^    uint buf{slot}_(?:dword_)?off = {re.escape(read)}(?: >> 2u)?;$'

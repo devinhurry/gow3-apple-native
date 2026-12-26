@@ -139,31 +139,41 @@ int main(void) { f_198ba0(0); return stores; }
     uint buf3_dword_off = extract_bits(push_data.buf_offsets0.x, 24u, 8u) >> 2u;
     if (index < ssbo_4BufferSize / 4u) word = ssbo_4.data[index];
 """
-        expected = source.replace(b'extract_bits(push_data.buf_offsets0.x, 16u, 8u)', b'0u')
+        expected = source.replace(b'extract_bits(push_data.buf_offsets0.x, 8u, 8u)', b'0u')
+        expected = expected.replace(b'extract_bits(push_data.buf_offsets0.x, 16u, 8u)', b'0u')
         expected = expected.replace(b'extract_bits(push_data.buf_offsets0.x, 24u, 8u)', b'0u')
         self.assertEqual(tune.tune(source, name, ["offsets"]), expected)
         self.assertEqual(tune.tune(source, name[5:], ["offsets"]), source)
         self.assertEqual(tune.tune(source, name, []), source)
         for change in [source + source, source.replace(b"buf_offsets0.x", b"buf_offsets0.y"),
-                       source.replace(b"24u", b"16u"), source.replace(b"buf2_off", b"buf1_off")]:
+                       source.replace(b"24u", b"16u"), source.replace(b"buf2_off", b"buf1_off"),
+                       source.replace(b"buf1_off", b"buf0_off")]:
             with self.assertRaises(ValueError):
                 tune.tune(change, name, ["offsets"])
 
     def test_motion_and_depth_offsets(self):
         source = b"""constant _20& constant_alias_1 [[buffer(3)]]
+    uint buf0_off = extract_bits(push_data.buf_offsets0.x, 0u, 8u);
     uint buf1_dword_off = extract_bits(push_data.buf_offsets0.x, 8u, 8u) >> 2u;
     uint buf2_off = extract_bits(push_data.buf_offsets0.x, 16u, 8u);
 """
         expected = source.replace(b'extract_bits(push_data.buf_offsets0.x, 8u, 8u)', b'0u')
+        first = expected.replace(b'extract_bits(push_data.buf_offsets0.x, 0u, 8u)', b'0u')
+        last = expected.replace(b'extract_bits(push_data.buf_offsets0.x, 16u, 8u)', b'0u')
+        both = first.replace(b'extract_bits(push_data.buf_offsets0.x, 16u, 8u)', b'0u')
         depth = "clip_g3_aed40011eb5259f3_0"
         motion = "clip_g3_d0b03eeba10c6e6b_1"
-        self.assertEqual(tune.tune(source, depth, ["offsets"]), expected)
+        self.assertEqual(tune.tune(source, depth, ["offsets"]), first)
+        self.assertEqual(tune.tune(source, "clip_g3_e05348402abf2a24_0", ["offsets"]), last)
         self.assertEqual(tune.tune(source, motion, ["offsets"]), source)
         decl = b"    int4 vs_in_attr4 [[attribute(4)]];\n"
-        self.assertEqual(tune.tune(decl + source, motion, ["offsets"]), decl + expected)
+        self.assertEqual(tune.tune(decl + source, motion, ["offsets"]), decl + both)
+        for slot in (b"buf0_off", b"buf2_off"):
+            with self.assertRaises(ValueError):
+                tune.tune(decl + source.replace(slot, b"index"), motion, ["offsets"])
         shadow = "clip_g3_a80c854a2e2637ea_1"
         decl = b"    int4 vs_in_attr2 [[attribute(2)]];\n"
-        self.assertEqual(tune.tune(decl + source, shadow, ["offsets"]), decl + expected)
+        self.assertEqual(tune.tune(decl + source, shadow, ["offsets"]), decl + first)
 
     def test_light_vectors(self):
         code = light_kernel().encode()
