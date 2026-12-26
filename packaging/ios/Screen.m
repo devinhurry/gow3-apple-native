@@ -15,7 +15,7 @@ typedef struct {
 #include "PrePlayGraphics.h"
 #include "MetalDisplayLink30.h"
 #include "DualColorLayout.h"
-#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+#if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
 #include "AirNativeDualPadded.h"
 #endif
 #include "EopReceipt.h"
@@ -2138,16 +2138,16 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             const BOOL local540=NO;
 #endif
             size_t length=g3DualColorBytes(draw->width,draw->height,draw->tex_pitch,local540);
-#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
-            const BOOL provedNative=draw->width==1680 && draw->height==720 && draw->tex_pitch==1792;
-            if (provedNative) length=G3_AIR_DUAL_PADDED_SOURCE;
+#if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
+            const size_t padded=g3PlayPaddedSource(draw->width,draw->height,draw->tex_pitch);
+            if (padded) length=padded;
 #endif
             if(!length) return NO;
             NSMutableData *bytes=[NSMutableData dataWithLength:length];
             if (!bytes) return NO;
-#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
-            const BOOL copied=provedNative ? g3AirNativeDualLease(draw->address,draw->second,draw->color_source,bytes.mutableBytes)
-                                          : g3Read(draw->color_source,bytes.mutableBytes,length);
+#if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
+            const BOOL copied=padded ? g3PlayDualLease(draw->address,draw->second,draw->color_source,length,bytes.mutableBytes)
+                                     : g3Read(draw->color_source,bytes.mutableBytes,length);
 #else
             const BOOL copied=g3Read(draw->color_source,bytes.mutableBytes,length);
 #endif
@@ -2886,8 +2886,23 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 }
 #endif
 
+#if G3_PLAY_ASPECT
+- (G3PlayExtent)playExtent {
+#if G3_PAIRED_INTERNAL
+    const unsigned baseHeight=self.selectedInternalHeight==540 ? 540 : 720;
+#else
+    const unsigned baseHeight=720;
+#endif
+    const CGSize viewport=self.playViewport;
+    return g3PlayExtent(baseHeight,viewport.width,viewport.height);
+}
+#endif
+
 - (G3Display)display {
-#if G3_AIR_NATIVE_STOCK_FLOW
+#if G3_PLAY_ASPECT
+    const G3PlayExtent extent=self.playExtent;
+    G3Display result={.context=(__bridge void *)self,.width=extent.width,.height=extent.height,
+#elif G3_AIR_NATIVE_STOCK_FLOW
 #if !TARGET_OS_OSX || G3_PAIRED_INTERNAL
 #error independently sealed native Gaia flow is Mac diagnostic only
 #endif

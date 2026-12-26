@@ -26,10 +26,10 @@ class Paired(unittest.TestCase):
         source=(IOS/"native.py").read_text()
         self.assertIn('if([self alternateInternalAvailable])',app)
         self.assertIn('&& [self alternateInternalAvailable] ? 540 : 720',app)
-        self.assertIn('CGSizeMake(_playOutputWidth,g3PrePlayOutputHeight(_playOutputWidth))',app)
+        self.assertIn('g3PlayOutputHeight(_playOutputWidth,video.size.width,video.size.height)',app)
         entry=boot.split('int gow3_ios_boot(',1)[1]
-        steps=[entry.index(k) for k in ('g3PairedProfileValid(bundle,screen.height)',
-            'atomic_flag_test_and_set','g3BootProfileHeight=screen.height','gow3_ios_probe(')]
+        steps=[entry.index(k) for k in ('g3PairedProfileValid(bundle,baseHeight)',
+            'atomic_flag_test_and_set','g3BootProfileHeight=baseHeight','gow3_ios_probe(')]
         self.assertEqual(steps,sorted(steps))
         self.assertIn('height == 540 ? g3_540_bb_recomp_init : g3_720_bb_recomp_init',source)
         self.assertIn('if (height != 720 && height != 540) abort();',source)

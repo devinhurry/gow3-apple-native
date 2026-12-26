@@ -1,7 +1,9 @@
 # Air recovery, source only
 
-Base 5bb1f24 (Build 27); independent branch, no release change. The original
-Mini-only commits and sealed 1560 AOT inputs were not present on Air; the
+This is the historical recovery record for base 5bb1f24 (Build 27).
+See [current shared Play behavior](../packaging/ios/air-wide-recovery.md).
+
+The original Mini-only commits and sealed 1560 AOT inputs were not present on Air; the
 executable, game payload and graphics libraries are not part of this branch.
 This branch reconstructs only the address/slot and first-packet evidence gate
 as an offline CPU fixture, never as dispatch admission.

@@ -8,6 +8,10 @@
 #if G3_PAIRED_INTERNAL
 @property(nonatomic) unsigned selectedInternalHeight;
 #endif
+#if G3_PLAY_ASPECT
+@property(nonatomic) CGSize playViewport;
+@property(nonatomic, readonly) G3PlayExtent playExtent;
+#endif
 @property(nonatomic, readonly) G3Display display;
 #if G3_AIR_WIDE_1680_ADAPTER
 - (G3Display)airWide1680MetadataDisplay;

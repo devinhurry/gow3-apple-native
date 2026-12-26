@@ -19,7 +19,27 @@ static inline size_t g3AirDualPaddedCandidate(unsigned width,unsigned height,
     return (size_t)required;
 }
 
-#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
-enum { G3_AIR_DUAL_PADDED_SOURCE=11010048, G3_AIR_DUAL_PADDED_CB=5505024 };
-bool g3AirNativeDualLease(uintptr_t,uintptr_t,uintptr_t,void *);
+#if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
+#include "PlayAspect.h"
+
+static inline size_t g3PlayPaddedSource(unsigned width,unsigned height,unsigned pitch) {
+#if G3_PLAY_ASPECT
+    const G3PlayExtent live=g3PlayBoundExtent();
+    if (width!=live.width || height!=live.height) return 0;
+#else
+    if (width!=1680 || height!=720) return 0;
+#endif
+    if (width==pitch || pitch!=g3PlayPitch(width) || width*9==height*16) return 0;
+    return (size_t)pitch*((height+63u)&~63u)*8u;
+}
+
+static inline bool g3PlayDualAttachments(const uint32_t *c,unsigned pitch,size_t bytes) {
+    if (!bytes || !pitch) return false;
+    const uint32_t pitchWord=(pitch/8u-1u)*0x10001u;
+    const uint32_t slice=(uint32_t)(bytes/(8u*64u)-1u);
+    return c[0x319]==pitchWord && c[0x328]==pitchWord &&
+           c[0x31a]==slice && c[0x329]==slice && c[0x31d]==0x1ca && c[0x32c]==0x1ce;
+}
+
+bool g3PlayDualLease(uintptr_t,uintptr_t,uintptr_t,size_t,void *);
 #endif

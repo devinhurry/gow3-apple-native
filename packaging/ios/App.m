@@ -6,6 +6,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Bootstrap.h"
 #include "PrePlayGraphics.h"
+#include "PlayAspect.h"
 #import "Volumes.h"
 #import "Screen.h"
 #import "PresentRingError.h"
@@ -272,7 +273,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 - (void)refreshGraphicsMenu {
     unsigned cap=[self mobileFPSCap];
     unsigned output=[self mobileOutputWidth];
-    NSString *outputLabel=output ? [NSString stringWithFormat:@"%u×%u",output,g3PrePlayOutputHeight(output)] : @"自动输出";
+    NSString *outputLabel=output ? [NSString stringWithFormat:@"输出宽度 %u",output] : @"自动输出";
     NSString *title=[NSString stringWithFormat:@"%@ · %@",cap ? @"显示上限 30 FPS" : @"自动帧率",outputLabel];
     [_graphicsButton setTitle:title forState:UIControlStateNormal];
     _graphicsButton.accessibilityLabel=@"启动前图形设置";
@@ -293,7 +294,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     NSMutableArray<UIAction *> *sizes=[NSMutableArray array];
     for(NSNumber *value in @[@0,@1280,@960]) {
         unsigned width=value.unsignedIntValue;
-        NSString *name=width ? [NSString stringWithFormat:@"%u×%u",width,g3PrePlayOutputHeight(width)] : @"自动（原有行为）";
+        NSString *name=width ? [NSString stringWithFormat:@"宽度 %u 像素",width] : @"自动（匹配屏幕）";
         UIAction *size=[UIAction actionWithTitle:name image:nil identifier:nil handler:^(__kindof UIAction *action){
             if(width) [NSUserDefaults.standardUserDefaults setObject:value forKey:@"G3PrePlayOutputWidth"];
             else [NSUserDefaults.standardUserDefaults removeObjectForKey:@"G3PrePlayOutputWidth"];
@@ -312,7 +313,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         unsigned selected=[self mobileInternalHeight];
         for(NSNumber *value in @[@720,@540]) {
             unsigned height=value.unsignedIntValue;
-            NSString *title=height==540 ? @"960×540" : @"1280×720（默认）";
+            NSString *title=height==540 ? @"540p（适配屏幕）" : @"720p（默认，适配屏幕）";
             UIAction *entry=[UIAction actionWithTitle:title image:nil identifier:nil handler:^(__kindof UIAction *action) {
                 if(height==540) [NSUserDefaults.standardUserDefaults setObject:value forKey:@"G3PrePlayInternalHeight"];
                 else [NSUserDefaults.standardUserDefaults removeObjectForKey:@"G3PrePlayInternalHeight"];
@@ -385,12 +386,25 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #ifdef GOW3_IOS_PLAY
     if (_screen.showVideo) {
         CGRect bounds = self.view.bounds;
-        CGFloat size = MIN(bounds.size.width/16, bounds.size.height/9);
-        CGFloat top = bounds.size.height > bounds.size.width ?
-            self.view.safeAreaInsets.top : (bounds.size.height-size*9)*0.5;
-        _art.frame = CGRectMake((bounds.size.width-size*16)*0.5,top,size*16,size*9);
+        if (CGRectIsEmpty(bounds)) return;
+        // In portrait keep the landscape game above the controls.
+        CGRect video=bounds;
+        if (bounds.size.height>bounds.size.width) {
+#if G3_PLAY_ASPECT
+            G3PlayExtent display=_screen.playExtent;
+#else
+            G3Display display=_screen.display;
+#endif
+            if (!display.width) return;
+            video.origin.y=self.view.safeAreaInsets.top;
+            video.size.height=bounds.size.width*display.height/display.width;
+        }
+        _art.frame=video;
 #if !defined(G3_IOS_FIRST_BATTLE)
-        if(_playOutputWidth) _art.drawableSize=CGSizeMake(_playOutputWidth,g3PrePlayOutputHeight(_playOutputWidth));
+        if (_playOutputWidth) {
+            unsigned height=g3PlayOutputHeight(_playOutputWidth,video.size.width,video.size.height);
+            _art.drawableSize=CGSizeMake(_playOutputWidth,height);
+        }
 #endif
         _pad.frame = self.view.safeAreaLayoutGuide.layoutFrame;
         [_fpsHUD layoutInPad:_pad];
@@ -430,13 +444,12 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _pad.hidden = !_screen.showVideo;
 #if !defined(G3_IOS_FIRST_BATTLE)
     _art.autoResizeDrawable = !_screen.showVideo || !_playOutputWidth;
-    if(_screen.showVideo && _playOutputWidth)
-        _art.drawableSize=CGSizeMake(_playOutputWidth,g3PrePlayOutputHeight(_playOutputWidth));
 #endif
     [self syncFPSHUD];
     _art.layer.cornerRadius = _screen.showVideo ? 0 : 10;
     UIApplication.sharedApplication.idleTimerDisabled = _screen.showVideo && g3_mobile_state().active;
     [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
 #endif
     _art.accessibilityLabel = _screen.showVideo ? @"游戏视频缓冲区" : @"从游戏镜像读取的封面";
     [_switchView setTitle:_screen.showVideo ? @"查看游戏封面" : @"查看 Metal 4 输出" forState:UIControlStateNormal];
@@ -663,6 +676,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     const unsigned cap=_playButton ? [self mobileFPSCap] : 0;
     _playOutputWidth=_playButton ? g3PrePlayOutput([self mobileOutputWidth]) : 0;
     _screen.mobilePresentationFPSCap=cap;
+#if G3_PLAY_ASPECT
+    _screen.playViewport=self.view.bounds.size;
+#endif
 #if G3_PAIRED_INTERNAL
     _screen.selectedInternalHeight=_playButton ? [self mobileInternalHeight] : 720;
 #endif

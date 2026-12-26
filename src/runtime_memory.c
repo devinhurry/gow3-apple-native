@@ -1464,13 +1464,14 @@ done:
 }
 #endif
 
-#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+#if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
 #include "../packaging/ios/AirNativeDualPadded.h"
-// The two stock CB bases describe 1792×768 at 4 B/px, and the 2× SRD
-// describes 1792×768 at 8 B/px. Never copy a shorter row or a partial slice.
-bool g3AirNativeDualLease(uintptr_t cb0,uintptr_t cb1,uintptr_t src,void *readPixels) {
+// Both color attachments and the multisample source have the same padded
+// geometry. Validate their ownership under the same lock as the readback.
+bool g3PlayDualLease(uintptr_t cb0,uintptr_t cb1,uintptr_t src,size_t sourceBytes,void *readPixels) {
+    if (!sourceBytes || sourceBytes%8) return false;
     const uintptr_t bases[]={cb0,cb1,src};
-    const uint64_t spans[]={G3_AIR_DUAL_PADDED_CB,G3_AIR_DUAL_PADDED_CB,G3_AIR_DUAL_PADDED_SOURCE};
+    const uint64_t spans[]={sourceBytes/2,sourceBytes/2,sourceBytes};
     uint64_t physical[3];
     bool ok=false;
     read_lock();
@@ -1495,7 +1496,7 @@ bool g3AirNativeDualLease(uintptr_t cb0,uintptr_t cb1,uintptr_t src,void *readPi
         for (unsigned j=0;j<k;++j)
             if (physical[k]<physical[j]+spans[j] && physical[j]<physical[k]+spans[k]) goto done;
     }
-    if (readPixels) read_backing_locked(src,readPixels,G3_AIR_DUAL_PADDED_SOURCE);
+    if (readPixels) read_backing_locked(src,readPixels,sourceBytes);
     ok=true;
 done:
     read_unlock();

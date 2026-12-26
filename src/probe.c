@@ -586,6 +586,30 @@ static void install_stat_multipliers(Segment *segments, uint64_t count, uint64_t
     printf("Multipliers: damage %s, green/blue/gold orbs %s\n", damage ? "ready" : "unavailable",
            pickup ? "ready" : "unavailable");
 }
+#if G3_PLAY_ASPECT
+// Bind only the private mapped image, after the sealed profile's patches
+// and before guest threads start. The host ARM64 code stays fully AOT.
+float gow3PlayFocalScale;
+static void bind_play_aspect(Segment *segments,uint64_t ns) {
+    const G3PlayExtent size=g3PlayBoundExtent();
+    const uint32_t width=size.width,height=size.height,halfWidth=width/2,halfHeight=height/2;
+    if (!g3PlayBaseHeight(width,height)) fail("Invalid Play render extent");
+    gow3PlayFocalScale=g3PlayFocalScale(width,height);
+    if (width*9==height*16) return;
+    const float aspect=(float)width/height;
+    uint32_t bits;
+    memcpy(&bits,&aspect,sizeof(bits));
+    const uint64_t aspectPair=bits|((uint64_t)bits<<32);
+#define G3_ASPECT(pc,offset,bytes,value) do { \
+        _Static_assert(sizeof(value)>=bytes,"Play operand width"); \
+        if (!mapped(segments,ns,offset,bytes)) fail("Unmapped Play display operand"); \
+        memcpy(image+offset,&value,bytes); \
+    } while (0);
+#include "packaging/ios/PlayAspect.def"
+#undef G3_ASPECT
+}
+#endif
+
 /* G3PATCH2 (patches.py): the patches' image base, then byte writes at image offsets, applied
  * after relocation. A write may replace a whole base-relative pointer slot (60/90 FPS++ swap
  * function pointers): the patch holds the address at the patches' base, rebased here. */
@@ -1083,6 +1107,9 @@ int main(int argc, char **argv) {
         _exit(missing ? 1 : 0); /* no destructors: GPU threads are running */
     }
     if (patch_file) apply_patches(patch_file, segments, ns, relocs, nr);
+#if G3_PLAY_ASPECT
+    bind_play_aspect(segments,ns);
+#endif
 #ifndef GOW3_ARM64
     if (gpu_enabled) install_orb_multiplier(segments, ns, size);
     if (gpu_enabled) install_cheats(segments, ns, size);

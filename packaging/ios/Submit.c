@@ -51,10 +51,14 @@ extern int runtime_memory_write_backing_if_generation(uintptr_t,const void *,uin
 #include "DualColorLayout.h"
 #if G3_AIR_NATIVE_STOCK_FLOW
 #include "AirNativeDualAudit.h"
+#endif
+#if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF || G3_AIR_NATIVE_STOCK_FLOW
 #include "AirNativeDualPadded.h"
 #endif
-#if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
+#if G3_PLAY_ASPECT || G3_AIR_NATIVE_VERTPLUS_COMPOSITE
 #include "AirNativeVertPlusComposite.h"
+#endif
+#if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
 extern bool g3AirNativeVertPlusWorldAuthorized(void);
 #endif
 #include "GnmLabels.h"
@@ -354,6 +358,11 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         d.color_source=(pointer(t)&0x3fffffffffULL)<<8;
         const unsigned sourceWidth=(t[2]&0x3fff)+1, sourceHeight=((t[2]>>14)&0x3fff)+1;
         const unsigned sourcePitch=((t[4]>>13)&0x3fff)+1;
+#if G3_PLAY_ASPECT
+        const G3PlayExtent live=g3PlayBoundExtent();
+        if (sourceWidth==live.width && sourceHeight==live.height && sourcePitch!=g3PlayPitch(sourceWidth))
+            return "GNM dual color pitch";
+#endif
 #if G3_PAIRED_INTERNAL
         const bool local540=g3BoundInternalHeight()==540;
 #elif G3_INTERNAL_540_LOCAL_PROOF
@@ -362,22 +371,21 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         const bool local540=false;
 #endif
         size_t sourceBytes=g3DualColorBytes(sourceWidth,sourceHeight,sourcePitch,local540);
-#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
-        bool exactPadded=false;
-        if (d.width==1680 && d.height==720 && sourceWidth==1680 && sourceHeight==720 && sourcePitch==1792 &&
+#if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
+        const size_t padded=g3PlayPaddedSource(sourceWidth,sourceHeight,sourcePitch);
+        if (padded && sourceWidth==d.width && sourceHeight==d.height &&
             (t[1]>>20)==0x24a && t[3]==0xe4e10f2e &&
-            c[0x319]==0xdf000df && c[0x328]==0xdf000df && c[0x31a]==0x53ff && c[0x329]==0x53ff &&
-            c[0x31d]==0x1ca && c[0x32c]==0x1ce) {
-            exactPadded=g3AirNativeDualLease(d.address,d.second,d.color_source,NULL);
-            if (exactPadded) {
-                sourceBytes=G3_AIR_DUAL_PADDED_SOURCE;
-                static atomic_flag logged=ATOMIC_FLAG_INIT;
-                if (!atomic_flag_test_and_set(&logged))
-                    fprintf(stderr,"AIR_NATIVE_DUAL_PADDED admit=1 sr_pitch=1792 source_bytes=11010048 cb_bytes=5505024\n");
-            }
+            g3PlayDualAttachments(c,sourcePitch,padded) &&
+            g3PlayDualLease(d.address,d.second,d.color_source,padded,NULL)) {
+            sourceBytes=padded;
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+            static atomic_flag logged=ATOMIC_FLAG_INIT;
+            if (!atomic_flag_test_and_set(&logged))
+                fprintf(stderr,"AIR_NATIVE_DUAL_PADDED admit=1 sr_pitch=%u source_bytes=%zu cb_bytes=%zu\n",
+                        sourcePitch,padded,padded/2);
+#endif
         }
 #endif
-
         if ((t[1]>>20)!=0x24a || t[3]!=0xe4e10f2e || sourceWidth!=d.width ||
             sourceHeight!=d.height || !sourceBytes || !runtime_memory_is_mapped(d.second,d.width*d.height*4ull)) {
 #if TARGET_OS_OSX
@@ -411,7 +419,7 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         if (!read_buffer(vb,20,3,d.vertices) || !read_buffer(s+0x18,16,2,d.fragment_params) ||
             !read_buffer(s+0x54,16,1,d.vertex_params)) return "GNM dual color buffers";
 #if G3_AIR_NATIVE_DUAL_PADDED_PROOF
-        if (exactPadded) {
+        if (padded) {
             const int drawn=gow3_ios_draw(&d);
             static atomic_flag logged=ATOMIC_FLAG_INIT;
             if (!atomic_flag_test_and_set(&logged))
@@ -462,16 +470,24 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
                 if (read_buffer(params,16,1,d.fragment_params)) d.fragment_bytes=16;
             }
         }
-#if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
+#if G3_PLAY_ASPECT || G3_AIR_NATIVE_VERTPLUS_COMPOSITE
+#if G3_PLAY_ASPECT
+        const G3PlayExtent live=g3PlayBoundExtent();
+        const bool world=d.width==live.width && d.height==live.height;
+#else
+        const bool world=g3AirNativeVertPlusWorldAuthorized();
+#endif
         if (g3AirVertPlusExpandComposite((G3AirVertPlusComposite){
                 d.width,d.height,d.tex_width,d.tex_height,d.vertex_count,gow3_ios_slot(d.address),
-                d.format,d.tex_format,d.vs,d.ps,g3AirNativeVertPlusWorldAuthorized()
+                d.format,d.tex_format,d.vs,d.ps,world
             },d.vertices)) {
             const int drawn=gow3_ios_draw(&d); // Stock Metal input bindings and encoder unchanged.
+#if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
             static atomic_flag logged=ATOMIC_FLAG_INIT;
             if (!atomic_flag_test_and_set(&logged))
                 fprintf(stderr,"AIR_NATIVE_VERTPLUS_COMPOSITE width=1280 height=960 sampled_full_native=1 "
                                "before_y=0.75 after_y=1 stock_draw_queued=%d\n",drawn);
+#endif
             return drawn ? NULL : "Metal 4 fullscreen pass";
         }
 #endif

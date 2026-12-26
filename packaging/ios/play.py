@@ -73,13 +73,18 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     if not shaders:
         raise ValueError("Play builds require a combined shaders.img")
     pins = image_pins(touchnx, shaders)
-    native = runtime(resources, work, sdk, touchnx, jobs, playback=ff,internal_proof=internal_proof,paired=paired_profile is not None)
-    aot = build_objects(profile, resources, work, sdk, jobs, play=True, internal_proof=internal_proof)
+    # Both Play hosts bind the projection once at boot. Fixed diagnostic
+    # executables keep their original, separately identified AOT inputs.
+    adaptive = not internal_proof and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")!="1"
+    aspect_base = profile if adaptive else None
+    native = runtime(resources, work, sdk, touchnx, jobs, playback=ff,internal_proof=internal_proof,
+                     paired=paired_profile is not None,adaptive=adaptive)
+    aot = build_objects(profile, resources, work, sdk, jobs, play=True, internal_proof=internal_proof,aspect_base=aspect_base)
     if paired_profile is not None:
         if internal_proof or os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1":
             raise ValueError("Paired local link cannot use fixed-proof or phone battle macros")
         from aot_namespaces import namespace
-        smaller=build_objects(paired_profile,resources,work/"paired-alternate",sdk,jobs,play=True,internal_proof=True)
+        smaller=build_objects(paired_profile,resources,work/"paired-alternate",sdk,jobs,play=True,internal_proof=True,aspect_base=aspect_base)
         aot=namespace(aot,work/sdk/"aot720",720)+namespace(smaller,work/sdk/"aot540",540)
     frameworks = ["Foundation", "Metal", "MetalKit", "MetalFX", "GameController", "CoreHaptics", "AudioToolbox",
                   "QuartzCore", "CoreGraphics", "IOSurface", "CoreVideo", "CoreFoundation", "CoreMedia"]
@@ -89,6 +94,8 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     sources = [*renderer_sources(), *([HERE / "App.m", HERE / "TouchPad.m"] if device else [REPO / "tests/ios_play.m"])]
     flags = ["-O2", "-DGOW3_IOS_PLAY=1", "-DG3_NATIVE_NX_TIMING=1", "-fobjc-arc", "-fblocks", "-I" + str(HERE),
              "-I" + str(touchnx / "core/resources"), *eop_probe_flags(sdk)]
+    if adaptive:
+        flags.append("-DG3_PLAY_ASPECT=1")
     if paired_profile is not None:
         flags.append("-DG3_PAIRED_INTERNAL=1")
     if internal_proof:

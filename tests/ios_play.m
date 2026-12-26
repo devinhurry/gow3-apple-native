@@ -531,6 +531,13 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     [app setActivationPolicy:NSApplicationActivationPolicyRegular];
     G3HostWindow *host=[G3HostWindow new];
     NSRect bounds=NSMakeRect(0,0,1280,720);
+#if G3_PLAY_ASPECT
+    NSSize desktop=NSScreen.mainScreen.frame.size;
+    if (desktop.width<=0 || desktop.height<=0) return 5;
+    const CGFloat scale=MIN(1,MIN(1280/desktop.width,900/desktop.height));
+    bounds.size=NSMakeSize(round(desktop.width*scale),round(desktop.height*scale));
+    screen.playViewport=bounds.size;
+#endif
     host.window=[[NSWindow alloc] initWithContentRect:bounds
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO];
@@ -659,6 +666,10 @@ int main(int argc, const char **argv) {
         if (!assets || ![pins[@"play"] boolValue]) { NSLog(@"Mount failed %@",problem); return 3; }
         airGaiaTiming("mount_verified");
         G3Screen *screen=[G3Screen new];
+#if G3_PLAY_ASPECT
+        // Headless runs have no desktop. Use the original reference canvas.
+        if (!interactive) screen.playViewport=CGSizeMake(1280,720);
+#endif
 #if G3_PAIRED_INTERNAL
         const char *requested=getenv("G3_TEST_INTERNAL_HEIGHT");
         unsigned height=requested && !strcmp(requested,"540") ? 540 : 720;

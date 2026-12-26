@@ -86,7 +86,7 @@ def renderer_objects(sdk, out, flags, sources):
                            [Path(__file__).resolve()]) for src in sources]
 
 
-def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None, internal_proof=False, paired=False):
+def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None, internal_proof=False, paired=False, adaptive=False):
     first_battle = bool(sdk == "iphoneos" and playback and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1")
     out = work / sdk / ("play-runtime-first-battle" if first_battle else "play-runtime" if playback else "native")
     out.mkdir(parents=True, exist_ok=True)
@@ -130,6 +130,8 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None, internal_pr
     def compile_one(src):
         obj = out / (("atrac-" if atrac in src.parents else "") + src.name + ".o")
         command = [*comp, *flags]
+        if adaptive and src.name in ("Bootstrap.c","Submit.c","probe.c","runtime_memory.c"):
+            command.append("-DG3_PLAY_ASPECT=1")
         if paired and src.name in ("Bootstrap.c","Submit.c","static_dispatch.c"):
             command.append("-DG3_PAIRED_INTERNAL=1")
         if internal_proof and src.name=="Submit.c":

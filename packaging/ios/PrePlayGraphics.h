@@ -3,7 +3,6 @@
 #include <stdint.h>
 static inline unsigned g3PrePlayCap(unsigned value) { return value==30 ? 30 : 0; }
 static inline unsigned g3PrePlayOutput(unsigned width) { return width==960 || width==1280 ? width : 0; }
-static inline unsigned g3PrePlayOutputHeight(unsigned width) { return g3PrePlayOutput(width)*9/16; }
 static inline uint64_t g3PrePlayPresentDelay(uint64_t last,uint64_t now,unsigned selected) {
     unsigned cap=g3PrePlayCap(selected);
     if(!cap || !last || now<last) return 0;

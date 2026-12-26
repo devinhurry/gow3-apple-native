@@ -61,8 +61,13 @@ int gow3_ios_publish(G3Release event,uint64_t *physical);
 int gow3_ios_query(uintptr_t address,int predicate);
 void g3_submit_failed(void);
 
-#if G3_PAIRED_INTERNAL
+#if G3_PLAY_ASPECT
+#include "PlayAspect.h"
+#endif
+#if G3_PAIRED_INTERNAL || G3_PLAY_ASPECT
 int g3PairedProfileValid(const char *directory, unsigned height);
+#endif
+#if G3_PAIRED_INTERNAL
 unsigned g3BoundInternalHeight(void);
 #endif
 

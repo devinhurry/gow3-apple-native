@@ -1,8 +1,19 @@
-# Native aspect ratio diagnostics on Apple Silicon
+# Native aspect ratio on Apple Silicon
 
-The Mac replay targets include 1680×720 Hor+ and 1280×960 Vert+ experiments.
-Normal iOS Play retains its existing display policy. The Vert+ correction
-requires a verified Gaia checkpoint and a matching full-resolution composite.
+iOS Play and the Mac Metal 4 replay use the same launch-time projection.
+The game takes the landscape aspect of the initial viewport, limited to
+4:3 through 21:9. Wider screens add horizontal field of view (Hor+).
+Taller screens add vertical field of view (Vert+). The 720p and 540p
+settings select the original 16:9 base before either axis expands.
+Manual output width controls presentation separately from game resolution.
+
+Both hosts compile the same display operands and camera sites offline.
+At startup the loader binds dimensions in the private mapped image, leaving
+the packaged profiles unchanged. Changing the game aspect requires a restart.
+
+## Historical diagnostics
+
+The isolated Mac targets retain their fixed profiles and checkpoint gates.
 The Hor+ title audit checks the scene dimensions for three selected fragment
 aliases using the shared per-function AUX layout. It never writes dimensions
 itself. The old raw-word logs cannot satisfy this check.

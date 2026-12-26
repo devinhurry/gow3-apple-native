@@ -2,21 +2,15 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
-import re
 import shutil
 import struct
-import subprocess
-import sys
 
 import internal_profile_preflight as p
+from play_aspect import LITERAL, emit
 
 BASE_PIN="cfe06e28a5822282b2e4b69d1cffc76fde5232339b08fcfcf5965e313b88bbfa"
 WIDE_1560_PIN="2bcf375dc6f81f3a1ce23a28968dff936512705ae0d7f6c1bbda5d9c86fc8e5a"
-CAMERA={0x1cbeef:1,0x1cbc59:0,0x1cc979:0,0x1cc0df:0}
-LITERAL=0x1f0b47
-
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -59,42 +53,9 @@ def wide_inputs(width,game,base,out,height=720):
     return candidate
 
 def generate(boot,width,base,recompiler,out,height=720):
-    mode,focal_scale=geometry(width,height)
-    build=out/'aot'
-    build.mkdir()
-    spans,image=p.read_boot_linked(boot)
-    entry=struct.unpack_from("<Q",boot,16)[0]
-    header=struct.pack("<16sHHIQQQIHHHHHH",b"\x7fELF\x02\x01\x01".ljust(16,b"\0"),
-                       3,62,1,entry,64,0,0,64,56,len(spans),0,0,0)
-    programs=b"".join(struct.pack("<II6Q",1,flags,16384+at,at,0,n,n,16384) for at,n,flags in spans)
-    linked=build/'linked.elf';linked.write_bytes((header+programs).ljust(16384,b"\0")+image)
-    for name in ('functions.tsv','offsets.txt'):shutil.copyfile(base/'aot'/name,build/name)
-    env=os.environ|{'BB_JIT':'0','BB_RECOMP_TRACE':'1','GOW3_AOT_INCLUDE_STUBS':'1','GOW3_AOT_GUARDED_TABLES':'1'}
-    with (out/'aot.log').open('w') as log:
-        subprocess.run([str(recompiler),str(linked),str(build/'functions.tsv'),str(build/'recomp.c'),
-                        '@'+str(build/'offsets.txt')],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
-    sites={}
-    def adjust(m):
-        at=int(m[1],16);line=m[2]
-        if at not in CAMERA:return line
-        i=CAMERA[at]
-        if f'rc_vset(&c->v[{i}]' not in line or 'rc->step' in line or 'rc->bail' in line:
-            raise ValueError(f"wrong traced camera operation at {at:#x}")
-        if at in sites: raise ValueError("duplicate camera instruction boundary")
-        sites[at]=True
-        if mode=="vert-plus":return line
-        return line+f' c->v[{i}].f[0] *= {focal_scale:.8g}f; /* CUSA01740 Hor+ */'
-    from aot_vector_cache import transform
-    pins={}
-    for path in sorted(build.glob('recomp*.c')):
-        raw=path.read_text()
-        x=re.sub(r'rc->trace\(0x([0-9a-f]+), r, c\); ([^\n]*)',adjust,raw)
-        x=x.replace('    unsigned poll_spins = 0;\n','')
-        x=re.sub(r' \{ rc_poll_wait\(&poll_spins\); goto (L_[0-9a-f]+); \} else \{ poll_spins = 0; \}',r' goto \1;',x)
-        if 'rc->trace(' in x or 'poll_spins' in x:raise ValueError("unknown trace normalization")
-        x,_=transform(x);path.write_text(x);pins[path.name]=sha(x.encode())
-    if len(pins)!=37 or set(sites)!=set(CAMERA):raise ValueError(f"incomplete codegen: {len(pins)} files, {list(map(hex,sites))}")
-    return pins
+    mode,scale=geometry(width,height)
+    return emit(boot,base,recompiler,out,None if mode=="vert-plus" else f"{scale:.8g}f")
+
 
 def main():
     a=argparse.ArgumentParser(description=__doc__)

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "macos/launcher"))
@@ -63,9 +64,22 @@ def optimization(sdk, env=None, *, play=False):
     return level, source
 
 
-def build_objects(profile, resources, work, sdk, jobs, *, play=False, internal_proof=False):
+def build_objects(profile, resources, work, sdk, jobs, *, play=False, internal_proof=False, aspect_base=None):
     checked_profile(profile, resources, internal_proof=internal_proof)
-    src = profile / "aot"
+    if aspect_base is not None:
+        from paired_profiles import verify_profile
+        from play_aspect import emit
+        verify_profile(profile,540 if internal_proof else 720)
+        work.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work,prefix="aspect-") as tmp:
+            emit((profile/"boot-linked.bin").read_bytes(),aspect_base,
+                 (resources/"Recompiler/bin/gow3-aot-recomp").resolve(),Path(tmp),
+                 "gow3PlayFocalScale",adaptive=True)
+            return compile_units(Path(tmp)/"aot",resources,work,sdk,jobs,play)
+    return compile_units(profile/"aot",resources,work,sdk,jobs,play)
+
+
+def compile_units(src,resources,work,sdk,jobs,play):
     sources = sorted(src.glob("recomp*.c"))
     if len(sources) < 2 or sources[0].name != "recomp.c":
         raise ValueError("Missing local guest C sources in " + str(src))
