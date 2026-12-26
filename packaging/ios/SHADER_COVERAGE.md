@@ -351,6 +351,30 @@ No device-specific override exists.
   requires the same mapping generation under the backing memory lock.
   Unsupported work stops with a diagnostic.
 
+### Guest buffer 0 field layout
+
+The resource audit checks how functions reach their buffers. Its
+`mismatches` loop for guest descriptors skips buffer 0, which the host
+fills itself. A valid binding and sufficient capacity can still put a
+value in the wrong member. In the [Gaia shadow incident](../../docs/ios-shadow-stencil-opval-20261226.md),
+both scene dimensions fit in the allocation at words 29/30 while the
+compiled shader read words 31/32.
+
+[GuestAux.h](GuestAux.h) checks the CPU offsets at compile time.
+[The binding tests](../../tests/mac_binding.m) inspect bytes produced by
+the real binder. Neither check compares those offsets to each compiled
+function's members. A coverage pass alone cannot certify that match.
+
+[Issue #1](https://github.com/devinhurry/gow3-macos-arm64/issues/1) tracks
+that remaining check. The proposed approach is to derive field names,
+types, byte offsets and bounds from the compiled functions offline, share
+identical layouts, and bind by the selected library and function after
+alias resolution. Metal reports [member offsets in bytes](https://developer.apple.com/documentation/metal/mtlstructmember/offset).
+Check required fields against their writer once when building the binding
+plan, including first-use compilations. Report the function and mismatched
+field before drawing. Functions without AuxData and native layouts need
+their own binding rules.
+
 ## First use on the Metal 4 worker
 
 `Geometry.inc` first looks for a suitable offline recipe. On missing or

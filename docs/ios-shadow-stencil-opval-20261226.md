@@ -33,7 +33,10 @@ the atlas extent at 36, which is a separate field.
 
 Disassembly of the `21c732` guest library found 353 fragment entries reading
 both scene fields. They include `3ea8243dc299f63d` variants 1 and 2 and
-`afcf54ae8793e4b3` variants 0 and 1. The `2c5209` Mac test image has the
+`afcf54ae8793e4b3` variants 0 and 1. Of 1,363 exported entries, 1,249
+declare the same three offsets (124, 128, 132) and 114 have no AuxData.
+This scan found no scene fields at words 29/30 in that library. The
+`2c5209` Mac test image has the
 same guest library, JSON and all six recipes for the D2 material and the
 `3af97853811d0c07` receiver. The final tests also mounted the actual
 `21c732` image with the IPA's pair and seed.
@@ -44,6 +47,14 @@ overrides ask the shader for the actual view dimensions, including the
 2048² depth atlas. The unified descriptor index can include buffer aliases
 and cannot be inferred from the Metal texture slot alone. The separate
 native shader size table is unchanged.
+
+The earlier Mac patch (`6eca0b1`) and iOS Build 29 test (`0f0ca0b`,
+`5261a7f`) populated empty words 31/32 only for the original D2 `_2`
+entry with matching reflection. The Build 28 stencil experiment
+(`68bb087`) branched from `a987175` without that patch.
+[Issue #1](https://github.com/devinhurry/gow3-macos-arm64/issues/1) tracks
+the remaining [field layout validation](../packaging/ios/SHADER_COVERAGE.md#guest-buffer-0-field-layout)
+across shader builds and resolved variants.
 
 ## Stencil and caster bias
 
