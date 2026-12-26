@@ -7,18 +7,28 @@ import tempfile
 ios = Path(__file__).resolve().parents[1] / "packaging/ios"
 source = r"""
 #include <assert.h>
-#include "PlayAspect.h"
+#define G3_PLAY_ASPECT 1
+#include "SceneSize.h"
+#include "AirNativeDualPadded.h"
+G3PlayExtent g3PlayBoundExtent(void) { return (G3PlayExtent){1560,720}; }
 
 static void check(unsigned base, double w, double h, unsigned width, unsigned height, unsigned pitch) {
     G3PlayExtent landscape=g3PlayExtent(base,w,h);
     G3PlayExtent portrait=g3PlayExtent(base,h,w);
     assert(landscape.width==width && landscape.height==height);
     assert(portrait.width==width && portrait.height==height);
-    assert(g3PlayBaseHeight(width,height)==base);
+    assert(g3PlayBaseHeight(width,height)==(base==720 ? 720 : 0));
     assert(g3PlayPitch(width)==pitch);
     assert(g3PlayOutputHeight(width,w,h)==height);
 }
 int main(void) {
+    const size_t bytes=g3PlayPaddedSource(1560,720,1664);
+    assert(bytes==1664*768*8);
+    uint32_t c[0x330]={[0x319]=0xcf000cf,[0x328]=0xcf000cf,[0x31a]=0x4dff,
+        [0x329]=0x4dff,[0x31d]=0x1ca,[0x32c]=0x1ce};
+    assert(g3PlayDualAttachments(c,1664,bytes));
+    c[0x319]=0xcf00cf;
+    assert(!g3PlayDualAttachments(c,1664,bytes));
     check(720,4,3,1280,960,1280);
     check(720,16,10,1280,800,1280);
     check(720,16,9,1280,720,1280);
@@ -31,7 +41,28 @@ int main(void) {
     assert(g3PlayFocalScale(1280,960)==1.0f);
     assert(g3PlayExtent(720,32,9).width==1680);
     assert(g3PlayExtent(720,1,1).height==960);
-    assert(!g3PlayExtent(720,0,9).width && !g3PlayExtent(900,16,9).width);
+    assert(!g3PlayExtent(720,0,9).width && g3PlayExtent(900,16,9).width==1600);
+    G3PlayExtent guest={1280,720}, scene={1099,637}, shadow={2048,2048};
+    assert(g3SameSize(g3SceneTarget(guest,scene,guest),scene));
+    assert(g3SameSize(g3SceneTarget(guest,scene,shadow),shadow));
+    assert(g3SameSize(g3SceneTarget(guest,scene,(G3PlayExtent){640,360}),(G3PlayExtent){550,319}));
+    assert(g3SameSize(g3UnpackScene(g3PackScene(scene)),scene));
+    assert(g3SceneEdge(1280,1280,1099)==1099 && g3SceneEdge(640,1280,1099)==550);
+    assert(g3ValidScene(scene) && !g3ValidScene((G3PlayExtent){0,1}));
+    assert(g3ScenePixels("16384")==16384 && !g3ScenePixels("16385") && !g3ScenePixels("-1"));
+    float strip[]={-1,-1,0,0,720, 1,1,0,1280,0};
+    g3ScalePixelUV(strip,2,guest,scene);
+    assert(strip[0]==-1 && strip[4]==637 && strip[5]==1 && strip[8]==1099);
+    float triangle[]={-1,3,0,0,-720, 3,-1,0,2560,720, -1,-1,0,0,720};
+    assert(g3PixelTriangle(triangle+3,20,guest));
+    assert(!g3PixelTriangle(triangle+3,20,scene));
+    g3ScalePixelUV(triangle,3,guest,scene);
+    assert(g3PixelTriangle(triangle+3,20,scene));
+    assert(triangle[4]==-637 && triangle[8]==2198 && triangle[14]==637);
+    G3PlayExtent parsed;
+    assert(g3ParseScene("1099x637",&parsed) && g3SameSize(scene,parsed));
+    assert(!g3ParseScene("1x4294967297",&parsed) && !g3ParseScene("1x-1",&parsed));
+    assert(!g3ParseScene("1x2x3",&parsed) && !g3ParseScene("0x720",&parsed));
     assert(!g3PlayBaseHeight(1280,540) && !g3PlayBaseHeight(1282,720));
 }
 """

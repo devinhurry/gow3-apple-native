@@ -363,9 +363,7 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         if (sourceWidth==live.width && sourceHeight==live.height && sourcePitch!=g3PlayPitch(sourceWidth))
             return "GNM dual color pitch";
 #endif
-#if G3_PAIRED_INTERNAL
-        const bool local540=g3BoundInternalHeight()==540;
-#elif G3_INTERNAL_540_LOCAL_PROOF
+#if G3_INTERNAL_540_LOCAL_PROOF
         const bool local540=true;
 #else
         const bool local540=false;
@@ -1282,7 +1280,15 @@ static void process(void *opaque) {
 #endif
 }
 
-static void drained(void *unused) { (void)unused; }
+static void drained(void *unused) {
+    (void)unused;
+#if G3_PLAY_ASPECT
+    // Ordered after every PM4 submission of the previous frame and before
+    // any of the next. Scanout runs independently on the fixed VideoOut.
+    if (!atomic_load(&failed) && !gow3_ios_flush(G3_FRAME_START))
+        gow3_ios_post_stop("Metal 4 scene resize failed");
+#endif
+}
 
 int32_t g3_submit_done(void) {
     atomic_store(&boundary,1);

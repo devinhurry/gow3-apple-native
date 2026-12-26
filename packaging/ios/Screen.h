@@ -5,11 +5,10 @@
 
 @interface G3Screen : NSObject <MTKViewDelegate>
 @property(nonatomic, readonly) id<MTLDevice> device;
-#if G3_PAIRED_INTERNAL
-@property(nonatomic) unsigned selectedInternalHeight;
-#endif
 #if G3_PLAY_ASPECT
 @property(nonatomic) CGSize playViewport;
+- (BOOL)requestSceneSize:(G3PlayExtent)size;
+@property(nonatomic, readonly) G3PlayExtent currentSceneSize;
 @property(nonatomic, readonly) G3PlayExtent playExtent;
 #endif
 @property(nonatomic, readonly) G3Display display;

@@ -5,6 +5,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import "MetalReplay.h"
+#import "SceneTexture.h"
 #include "UniformSnapshot.h"
 #include "LiveShader.h"
 #include <string.h>
@@ -426,6 +427,23 @@ int main(int argc,const char *argv[]) {
             CHECK(scene && scene!=aux && scene[31]==0x021c03c0 && scene[32]==0x021c03c0);
             CHECK(aux[31]==0x40004 && aux[32]==0x40004);
             for (unsigned i=0;i<128;i++) CHECK(!scene[33+i]);
+            // A tagged output and a tagged sampled view have independent
+            // dimensions. Both must invalidate a warm auxiliary upload.
+            g3TagScene(output,(G3PlayExtent){1280,720});
+            g3TagScene(first,(G3PlayExtent){8,8});
+            fs.descriptors[fs.imageAt[0]+2]=7|(7<<14);
+            CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:output]);
+            const uint32_t *scaled=(const uint32_t *)bound[1][0];
+            CHECK(scaled && scaled!=scene && scaled[31]==0x021c03c0 && scaled[32]==0x02d00500);
+            CHECK(scaled[33]==0x00080008 && !scene[33]);
+            // A multisampled guest source can be exposed through a resolved
+            // 2D view. Its pixel coordinates must stay in physical space.
+            fs.descriptors[fs.imageAt[0]+3]=14u<<28;
+            CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:output]);
+            const uint32_t *ms=(const uint32_t *)bound[1][0];
+            CHECK(ms && ms[31]==0x021c03c0 && ms[32]==ms[31] && !ms[33]);
+            fs.descriptors[fs.imageAt[0]+3]=0;
+            fs.descriptors[fs.imageAt[0]+2]=0;
             reuseBinding=NO;
             [objects removeAllObjects]; [residency.allocations removeAllObjects];
             screen.image=second; screen.sampler=s2;

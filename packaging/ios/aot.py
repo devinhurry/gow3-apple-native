@@ -80,7 +80,7 @@ def build_objects(profile, resources, work, sdk, jobs, *, play=False, internal_p
     if aspect_base is not None:
         from paired_profiles import verify_profile
         from play_aspect import emit
-        verify_profile(profile,540 if internal_proof else 720)
+        verify_profile(profile)
         work.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=work,prefix="aspect-") as tmp:
             emit((profile/"boot-linked.bin").read_bytes(),aspect_base,

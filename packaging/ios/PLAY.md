@@ -199,6 +199,13 @@ python3.12 -B packaging/ios/sign_play.py --check-release "$OUT/iOS-Play/GOW3-CUS
 
 Keep the package, game-derived files, save data and provisioning profiles private.
 
+### 游戏中切换内部渲染尺寸
+
+- iPhone 可以在启动前的图形设置中选择尺寸，也可以在游戏中点屏幕上方的滑杆按钮。720p（默认）和 540p 会适配屏幕比例。选择「自定义尺寸」可直接输入像素宽高，例如 1099 × 637。iPhone 会记住选择。
+- Mac Play 窗口按 **⌘R**。无窗口回放可用 `G3_SCENE_SIZE=1099x637` 启动，运行中将含有 `宽x高` 的文本文件原子移入工作目录并命名为 `scene-size`。回放读取后会删除文件。测试屏幕比例可以另设 `G3_TEST_VIEWPORT=1560x720`。
+- 尺寸以整像素为单位，每边 1 至 16384，还受设备显存预算限制。切换在帧边界生效，保留颜色、深度和模板内容。全尺寸目标使用输入的宽高，半尺寸目标各自向上取整。阴影、素材和屏幕输出尺寸独立。游戏内 UI 随场景一起绘制，触摸控件和系统菜单使用屏幕坐标。
+- 启动时按屏幕确定相机投影和游戏的逻辑 VideoOut，游戏过程中更改像素数保留该投影。游戏读回仍使用逻辑布局。发布包只包含 `Game/` 下的一份启动镜像和一套 AOT，`Pair.plist` 的 `internal_profiles` 使用 schema 2。旧双镜像包需要重新打包。
+
 ### iPhone 性能诊断（默认关闭）
 从「启动前图形设置」点选「性能诊断」，再开始游戏。勾选状态会记住，所有信息写入「文件 → 我的 iPhone → 战神 III → log.txt」，无需创建或编辑 `env.txt`。显式开启或关闭优先；以前没有改过菜单选项时，仍兼容 `G3_METAL_STATS` 的旧启动设置。排查结束可取消勾选，下次启动游戏生效。此项不改变分辨率、帧率上限、着色器、存档或游戏输入。
 
@@ -206,7 +213,7 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 - `present-pacing` 在每 300 次完成的 VideoOut 拷贝，或约 5–6 秒内仍有呈现/拷贝反馈时，分别统计显示机会、上限延迟、真正的正呈现时间、重复环形缓冲画面、已确认或未知的来源。低运动菜单不必等 300 次。来源只计已确认提交的来宾绘制代次，不能当作像素变化或用翻页数代替实际显示确认。每段含前后台代次，回调可以跨越统计边界。
 
 ### 游戏内 FPS（Mac / iPhone）
-- Mac Metal 4 仍显示新绘制帧率与 VideoOut 尺寸，例如 `58.4 FPS · 1280×720`。按 **F** 隐藏或恢复；启动前可设 `G3_FPS_HUD=0`。无窗口与跑分模式不创建 HUD。
+- Mac Metal 4 显示新绘制帧率与内部渲染尺寸，例如 `58.4 FPS · 1280×720`。按 **F** 隐藏或恢复；启动前可设 `G3_FPS_HUD=0`。无窗口与跑分模式不创建 HUD。
 - iPhone HUD 沿用 TouchNX nxnative 左上角的竖排样式（黑色半透底、等宽数字）。显示温度状态、实际已上屏 FPS、内部渲染短边和屏幕 drawable 短边（如 `540p➞1080p`）、进程 CPU 和内存。内部尺寸来自实际完成的游戏绘制；输出来自本次真正上屏的 drawable，未确认时只显示已知的内部一侧。普通输出和 30 上限都按真实呈现统计，没有足够确认时显示 `-- FPS`；30 上限只限屏幕输出，不限制游戏速度。系统指标每秒在后台队列取样，未开启 HUD 时停止取样。原设置开关、后台暂停行为与 Mac HUD 不变。
 
 ### 退后台、返回游戏与日志（iPhone）
@@ -277,7 +284,7 @@ iPhone 普通 Play 点开始后，在黑色准备页显示实际完成的着色�
 ### 随 App 发的 PSO seed（Mac / iPhone）
 
 源文件是 `packaging/ios/pso_manifest.tsv`，随签名 App 放入 `Game/pso_manifest.tsv`，
-720p 和 540p 共用一份，由同目录 `Pair.plist` 固定长度、SHA-256 和着色器 ID。
+所有内部渲染尺寸共用一份，由同目录 `Pair.plist` 固定长度、SHA-256 和着色器 ID。
 新生成的外置 `shaders.img` 不含管线清单。迁移时，启动器也接受配对中明确列出的
 旧镜像（旧布局与成员逐项认证），但仍只使用 App 内的 seed；已有合格旧镜像
 无需重下，也不会为了清单变动重建本机 PSO 缓存。正常 Play 用同一后台队列先读

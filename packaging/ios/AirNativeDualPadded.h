@@ -35,7 +35,8 @@ static inline size_t g3PlayPaddedSource(unsigned width,unsigned height,unsigned 
 
 static inline bool g3PlayDualAttachments(const uint32_t *c,unsigned pitch,size_t bytes) {
     if (!bytes || !pitch) return false;
-    const uint32_t pitchWord=(pitch/8u-1u)*0x10001u;
+    const uint32_t tileMax=pitch/8u-1u;
+    const uint32_t pitchWord=tileMax|(tileMax<<20); // CB_COLOR_PITCH and FMASK_TILE_MAX
     const uint32_t slice=(uint32_t)(bytes/(8u*64u)-1u);
     return c[0x319]==pitchWord && c[0x328]==pitchWord &&
            c[0x31a]==slice && c[0x329]==slice && c[0x31d]==0x1ca && c[0x32c]==0x1ce;

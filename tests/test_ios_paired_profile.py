@@ -1,35 +1,34 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-import importlib.util
 from pathlib import Path
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 IOS=Path(__file__).resolve().parents[1]/"packaging/ios"
-spec=importlib.util.spec_from_file_location("namespace",IOS/"aot_namespaces.py")
-N=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(N)
+sys.path.insert(0,str(IOS))
+import play
+import paired_profiles
 
-class Paired(unittest.TestCase):
-    def test_symbol_classification_and_disjoint_tables(self):
-        keys={"_f_00a","_d_f0","_bb_recomp_init","_rc"}
-        normal=N.mapping(keys,720)
-        alternate=N.mapping(keys,540)
-        self.assertTrue(set(normal.values()).isdisjoint(alternate.values()))
-        self.assertEqual(alternate["_rc"],"_g3_540_rc")
-        for bad in ("_d_f0_BAD","_CFHost","_g3_720_rc"):
-            with self.subTest(bad=bad),self.assertRaises(ValueError):
-                N.mapping(keys|{bad},540)
-        with self.assertRaises(ValueError): N.mapping(keys-{"_rc"},540)
-
-    def test_boot_default_gate_and_independent_drawable_configuration(self):
-        app=(IOS/"App.m").read_text()
-        boot=(IOS/"Bootstrap.c").read_text()
-        source=(IOS/"native.py").read_text()
-        self.assertIn('if([self alternateInternalAvailable])',app)
-        self.assertIn('&& [self alternateInternalAvailable] ? 540 : 720',app)
-        self.assertIn('g3PlayOutputHeight(_playOutputWidth,video.size.width,video.size.height)',app)
-        entry=boot.split('int gow3_ios_boot(',1)[1]
-        steps=[entry.index(k) for k in ('g3PairedProfileValid(bundle,baseHeight)',
-            'atomic_flag_test_and_set','g3BootProfileHeight=baseHeight','gow3_ios_probe(')]
-        self.assertEqual(steps,sorted(steps))
-        self.assertIn('height == 540 ? g3_540_bb_recomp_init : g3_720_bb_recomp_init',source)
-        self.assertIn('if (height != 720 && height != 540) abort();',source)
+class PlayImage(unittest.TestCase):
+    def test_only_one_image_and_aot_build(self):
+        self.assertEqual(list(paired_profiles.ROWS),["play"])
+        with tempfile.TemporaryDirectory() as directory:
+            work=Path(directory)
+            decoder=work/"ff-iphoneos/dist/lib/libavcodec.a"
+            decoder.parent.mkdir(parents=True)
+            decoder.touch()
+            (work/"iphoneos").mkdir()
+            (work/"iphoneos/play-linked").touch()
+            pins=dict(shader_image_sha256=bytes(32),shader_id="id",seed_fingerprint="seed")
+            profile=work/"profile"
+            with patch.multiple(play, image_pins=lambda *_:pins, runtime=lambda *a,**k:[],
+                                renderer_objects=lambda *_:[], shader_libraries=lambda *_:[],
+                                compiler=lambda *_:[], check_graphics=lambda *_:None), \
+                 patch.object(play.subprocess,"run") as link, \
+                 patch.object(play,"build_objects",return_value=["game.o"]) as build, \
+                 patch.dict(play.os.environ,{"G3_INCREMENTAL_COVERAGE_STORE":"","G3_IOS_FIRST_BATTLE_BUILD":""}):
+                play.link("iphoneos",work,profile,work,work,1,work,work/"gfx.img")
+                build.assert_called_once_with(profile,work,work,"iphoneos",1,play=True,
+                                              internal_proof=False,aspect_base=profile)
+                self.assertEqual(link.call_args.args[0].count("game.o"),1)

@@ -124,6 +124,7 @@ static void requestDraw(MTKView *view) {
 @interface G3Pass : NSObject {
 @public
     unsigned counted,splits,visibilityStart,visibilityCount;
+    unsigned videoSlot;
     uintptr_t colorAddress, secondAddress, depthAddress;
     BOOL skipSplit;
     BOOL cleared, discardDepth, stencilOnly;
@@ -361,6 +362,15 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     G3MaterialGroups *_materialGroups;
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
+#if G3_PLAY_ASPECT
+    _Atomic(uint64_t) _requestedScene, _publishedScene;
+    _Atomic(uint64_t) _slotScene[16];
+    id<MTLTexture> _scanoutTargets[16];
+    G3PlayExtent _guestSize, _scene;
+    id<MTLLibrary> _resizeLibrary;
+    NSMutableDictionary<NSNumber *,id<MTLRenderPipelineState>> *_resizePipelines;
+    id<MTLDepthStencilState> _resizeDepth;
+#endif
     G3TextureUsageMode _textureUsageMode;
     BOOL _textureApple5, _textureUsageTrace;
     uint64_t _textureAllocated, _textureMinimal, _textureReused, _textureUpgrades,
@@ -597,10 +607,21 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
         if (atomic_load_explicit(&_pacing,memory_order_acquire) && _displayRing) [self pacingResetSlots:0 count:16];
 #endif
-        for (unsigned i=0; i<16; i++) _targets[i] = nil;
+        for (unsigned i=0; i<16; i++) {
+            _targets[i] = nil;
+#if G3_PLAY_ASPECT
+            _scanoutTargets[i]=nil;
+#endif
+        }
         return YES;
     }
     if (!_queue || !_pipeline) return NO;
+#if G3_PLAY_ASPECT
+    _guestSize=(G3PlayExtent){width,height};
+    _scene=g3UnpackScene(atomic_load(&_requestedScene));
+    if (!_scene.width) _scene=_guestSize;
+    atomic_store(&_publishedScene,g3PackScene(_scene));
+#endif
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                   width:width height:height mipmapped:NO];
     desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
@@ -619,6 +640,14 @@ static int resizeOutput(void *context, uint32_t width, uint32_t height) {
     return [(__bridge G3Screen *)context resizeOutput:width height:height];
 }
 
+- (id<MTLTexture>)scanout:(unsigned)slot {
+#if G3_PLAY_ASPECT
+    return _scanoutTargets[slot];
+#else
+    return _targets[slot];
+#endif
+}
+
 static int registerTargets(void *context, unsigned first, unsigned count, const G3BufferAttribute *a) {
     G3Screen *screen = (__bridge G3Screen *)context;
     MTLPixelFormat format;
@@ -635,9 +664,24 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
     desc.storageMode = screen->_gpuTextureStorage;
     desc.usage |= MTLTextureUsagePixelFormatView;
     id<MTLTexture> pending[16] = {};
+#if G3_PLAY_ASPECT
+    id<MTLTexture> scanout[16]={};
+    MTLTextureDescriptor *physical=[desc copy];
+    if (!screen->_scene.width || !screen->_scene.height) return 0;
+    physical.width=screen->_scene.width;
+    physical.height=screen->_scene.height;
+#endif
     for (unsigned i=0; i<count; i++) {
         pending[i] = [screen.device newTextureWithDescriptor:desc];
         if (!pending[i]) return 0;
+#if G3_PLAY_ASPECT
+        scanout[i]=pending[i];
+        if (physical.width!=a->width || physical.height!=a->height) {
+            pending[i]=[screen.device newTextureWithDescriptor:physical];
+            if (!pending[i]) return 0;
+            g3TagScene(pending[i],(G3PlayExtent){a->width,a->height});
+        }
+#endif
         pending[i].label = [NSString stringWithFormat:@"GOW3 frame buffer %u",first+i];
     }
 #if G3_TRACK_GUEST_EOP
@@ -650,7 +694,12 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     if (screen->_pacing && screen->_displayRing) [screen pacingResetSlots:first count:count];
 #endif
-    for (unsigned i=0; i<count; i++) screen->_targets[first+i] = pending[i];
+    for (unsigned i=0; i<count; i++) {
+#if G3_PLAY_ASPECT
+        screen->_scanoutTargets[first+i]=scanout[i];
+#endif
+        screen->_targets[first+i]=pending[i];
+    }
     return 1;
 }
 
@@ -886,7 +935,7 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     const uint64_t sourceBefore=trackSource ?
         atomic_load_explicit(&pacing->slotWriter[index],memory_order_acquire) : 0;
 #endif
-    id<MTLTexture> target = index >= 0 ? _targets[index] : nil;
+    id<MTLTexture> target = index >= 0 ? [self scanout:index] : nil;
 #if defined(G3_HOST_EOP_PROBE)
     id<MTLTexture> auditLive=(_auditScanoutLive && _readingEop &&
                             _readingEop->writer.job%60==0) ? target : nil;
@@ -1059,9 +1108,13 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     BOOL rendered=g3TakeRenderedSlot(&_renderedSlots,index);
 #endif
     if (rendered) {
-        // The copied VideoOut surface is checked against the source target
-        // dimensions above; never report the view's drawable or a blank flip.
+        // Use the dimensions of the writer, even when the logical scanout
+        // has a different extent or a new size request is already queued.
         uint64_t size=g3VideoOutSize((uint32_t)target.width,(uint32_t)target.height);
+#if G3_PLAY_ASPECT
+        uint64_t scene=atomic_load_explicit(&_slotScene[index],memory_order_acquire);
+        if (scene) size=scene;
+#endif
         atomic_store_explicit(&_videoOutSize,size,memory_order_relaxed);
         atomic_fetch_add_explicit(&_renderedFrames,1,memory_order_release);
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
@@ -1155,6 +1208,9 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
 }
 
 #include "TextureOwnership.inc"
+#if G3_PLAY_ASPECT
+#include "SceneResize.inc"
+#endif
 
 // At most one pending full depth/stencil clear. Keep only owned state,
 // never pointers into the submitting thread's register shadow.
@@ -1190,14 +1246,16 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
 - (BOOL)resolveDepth:(const G3Draw *)draw error:(NSError **)error {
     id<MTLTexture> source = G3_SURFACE_GET(draw->input_z);
     if (!source || ![_replay valid:@(draw->input_z)] || source.sampleCount != hostSamples(2,_singleSample) ||
-        (_singleSample && ![_twoSampleSurfaces containsObject:@(draw->input_z)]) || source.width != draw->tex_width ||
-        source.height != draw->tex_height || source.pixelFormat != MTLPixelFormatDepth32Float_Stencil8 ||
+        (_singleSample && ![_twoSampleSurfaces containsObject:@(draw->input_z)]) || !g3Matches(source,draw->tex_width,draw->tex_height) || source.pixelFormat != MTLPixelFormatDepth32Float_Stencil8 ||
         (draw->input_stencil && ![_stencilAddresses[@(draw->input_z)] isEqual:@(draw->input_stencil)])) return NO;
     id<MTLTexture> stencil = [source newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
     if (!stencil) return NO;
     if (!_maskPlane || _depthPlane.width != source.width || _depthPlane.height != source.height) {
         _depthPlane = [self plane:MTLPixelFormatR32Float source:source];
         _maskPlane = [self plane:MTLPixelFormatR8Unorm source:source];
+        if (!_depthPlane || !_maskPlane) return NO;
+        g3TagScene(_depthPlane,g3LogicalSize(source));
+        g3TagScene(_maskPlane,g3LogicalSize(source));
     }
     if (!_pointSampler) {
         MTLSamplerDescriptor *point = [MTLSamplerDescriptor new];
@@ -1397,7 +1455,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         pixels=[NSMutableData dataWithLength:(size_t)row*height];
         unsigned slot=gow3_ios_slot(address);
         if (!i && row && height && mode==10 && slot<16) {
-            if (![self copyDisplay:_targets[slot] region:MTLRegionMake2D(x,y,width,height)
+            if (![self copyDisplay:[self scanout:slot] region:MTLRegionMake2D(x,y,width,height)
                            into:image objects:objects]) return NO;
         } else if (!i && row && height) {
             uint8_t *data=pixels.mutableBytes;
@@ -2037,7 +2095,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         G3Reason reason=draw->cs ? G3Compute : draw->depth_sync ? G3Barrier :
                         draw->depth_samples ? G3Target : draw->texture ? G3Upload : G3PostProcess;
         if (_pass && draw->depth_samples && _pass.depth && _pass.depth==G3_SURFACE_GET(draw->address) &&
-            _pass.depth.width==draw->width && _pass.depth.height==draw->height &&
+            g3Matches(_pass.depth,draw->width,draw->height) &&
             _pass.depth.sampleCount==hostSamples(draw->depth_samples,_singleSample) && [_replay valid:@(draw->address)])
             _pass->discardDepth=YES;
         if (![self finishGeometry:reason error:error]) return NO;
@@ -2049,7 +2107,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         [self invalidateColorResolveAt:draw->address];
     if (draw->depth_sync) {
         id<MTLTexture> z=G3_SURFACE_GET(draw->address);
-        return z.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && [_replay valid:@(draw->address)] && z.width>=draw->width && z.height>=draw->height;
+        return z.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && [_replay valid:@(draw->address)] && g3Contains(z,draw->width,draw->height);
     }
     if (draw->compute_path==G3CSCopy) return [self transfer:draw error:error];
     if (draw->compute_path==G3CSPrebaked) {
@@ -2069,7 +2127,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     if (draw->post_inputs == 2) {
         mask = G3_SURFACE_GET(draw->address);
         if (!mask || mask.pixelFormat != MTLPixelFormatBGRA8Unorm ||
-            mask.width != draw->width || mask.height != draw->height || mask.sampleCount != 1) return NO;
+            !g3Matches(mask,draw->width,draw->height) || mask.sampleCount != 1) return NO;
         mask=[self colorView:mask address:draw->address format:MTLPixelFormatBGRA8Unorm swizzle:YES];
         if (!mask) return NO;
     }
@@ -2095,7 +2153,11 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     G3PostData data = {.aux.viewport={8192,8192,8192,8192}};
     if (draw->fragment_bytes>sizeof(draw->fragment_params) ||
         draw->vertex_bytes>sizeof(draw->vertex_params)) return NO;
-    if (!g3GuestScene(&data.aux,draw->width,draw->height)) return NO;
+    // Dual-output resolve reads one source texel at the raster position.
+    // Both attachments and the resolved input have identical physical sizes.
+    if (draw->second) {
+        if (!g3GuestScene(&data.aux,target.width,target.height)) return NO;
+    } else if (!g3GuestDimensions(&data.aux,target.width,target.height,draw->width,draw->height)) return NO;
     memcpy(data.color,draw->color,sizeof(draw->color));
     data.sizes[1] = sizeof(draw->color);
     if (draw->input_z) {
@@ -2136,9 +2198,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             // During initial loading the guest binds a uniform tiled MSAA
             // image before the first scene pass. Prove uniformity over the
             // entire allocation, including padding and both samples.
-#if G3_PAIRED_INTERNAL
-            const BOOL local540=g3BoundInternalHeight()==540;
-#elif G3_INTERNAL_540_LOCAL_PROOF
+#if G3_INTERNAL_540_LOCAL_PROOF
             const BOOL local540=YES;
 #else
             const BOOL local540=NO;
@@ -2163,6 +2223,14 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             desc.storageMode=MTLStorageModeShared;
             desc.usage=MTLTextureUsageShaderRead;
             image=[_device newTextureWithDescriptor:desc];
+            // The uniform source was proved over guest storage. A larger
+            // physical surface needs its own complete upload.
+            if (target.width*target.height*4>length) {
+                uint32_t pixel;
+                memcpy(&pixel,bytes.bytes,4);
+                bytes.length=target.width*target.height*4;
+                memset_pattern4(bytes.mutableBytes,&pixel,bytes.length);
+            }
             [image replaceRegion:MTLRegionMake2D(0,0,target.width,target.height) mipmapLevel:0
                        withBytes:bytes.bytes bytesPerRow:target.width*4];
         }
@@ -2170,8 +2238,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     } else if (draw->vertex_count) {
         unsigned input=gow3_ios_slot(draw->color_source);
         id<MTLTexture> previous = input<16 ? _targets[input] : G3_SURFACE_GET(draw->color_source);
-        if (!previous || previous==target || previous.width != draw->tex_width ||
-            previous.height != draw->tex_height || previous.sampleCount != 1) {
+        if (!previous || previous==target || !g3Matches(previous,draw->tex_width,draw->tex_height) || previous.sampleCount != 1) {
             NSLog(@"Missing input %lx (%u x %u), found %@",draw->color_source,draw->tex_width,draw->tex_height,previous);
             return NO;
         }
@@ -2193,7 +2260,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         unsigned input=gow3_ios_slot(draw->color_source);
         id<MTLTexture> previous = input<16 ? _targets[input] : G3_SURFACE_GET(draw->color_source);
         if (!previous || previous.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB ||
-            previous.width != draw->tex_width || previous.height != draw->tex_height ||
+            !g3Matches(previous,draw->tex_width,draw->tex_height) ||
             previous.sampleCount != 1 || !_sampler || (mask && !_pointSampler)) return NO;
         // Source descriptors request unorm. The guest shader performs its own transfer function.
         image = [self colorView:previous address:draw->color_source format:MTLPixelFormatBGRA8Unorm swizzle:YES];
@@ -2222,9 +2289,25 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     if (!resources || !commands) return NO;
     if (textures>12 || samplers>12) return NO;
     id<MTL4ArgumentTable> table=_replay.fragment;
+#if G3_PLAY_ASPECT
+    // The dual resolve triangle and final strip supply UVs in source
+    // pixels. Convert once in the private upload, never in guest memory.
+    if (draw->second || draw->vertex_count==4) {
+        G3PlayExtent logical=draw->second ? (G3PlayExtent){draw->width,draw->height}
+                                          : (G3PlayExtent){draw->tex_width,draw->tex_height};
+        if (!logical.width || !logical.height) return NO;
+        g3ScalePixelUV(data.vertices,draw->second ? 3 : 4,logical,(G3PlayExtent){image.width,image.height});
+    }
+#endif
     if (!g3PostUpload(_replay,table,&data,image!=nil)) return NO;
     if (separateVertex) {
         memcpy(data.color,draw->vertex_params,sizeof(draw->vertex_params));
+#if G3_PLAY_ASPECT
+        if (draw->second && (image.width!=draw->width || image.height!=draw->height)) {
+            float inverse[2]={1.0f/image.width,1.0f/image.height};
+            memcpy(data.color,inverse,sizeof(inverse));
+        }
+#endif
         data.sizes[1] = draw->vertex_bytes ?: 16;
         vertexTable=_replay.vertex;
         if (!g3PostUpload(_replay,vertexTable,&data,YES)) return NO;
@@ -2373,6 +2456,9 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         !draw->vertex_count && !_verifiedClear[slot] &&
         !(draw->color[0] | draw->color[1] | draw->color[2] | draw->color[3]);
     if (slot<16) {
+#if G3_PLAY_ASPECT
+        if (![self updateScanout:slot error:error]) return NO;
+#endif
 #if G3_TRACK_GUEST_EOP
         if (_eopSnapshots && _traceFetch) fprintf(stderr,"G3 EOP draw-order job=%llu slot=%u linear=%d words=%u\n",
             (unsigned long long)g3WorkerIngressJob(),slot,g3LinearEop(draw->following,draw->remaining),draw->remaining);
@@ -2528,6 +2614,13 @@ static int finishGeometry(void *context,int wait) {
     @autoreleasepool {
         G3Screen *screen=(__bridge G3Screen *)context;
         NSError *error=nil;
+#if G3_PLAY_ASPECT
+        if (wait==G3_FRAME_START) {
+            BOOL ok=[screen applySceneRequest:&error];
+            if (!ok) NSLog(@"Metal scene resize failed: %@",error);
+            return ok;
+        }
+#endif
         if (screen->_ps4ComputeEncoder) [screen finishPS4Compute];
         if (wait==G3_END_COMPUTE) return 1;
         G3Reason reason=wait==G3_END_PASS ? G3Barrier : wait==G3_SEAL ? G3Submit :
@@ -2619,7 +2712,7 @@ static int releaseGuest(void *context,G3Release event) {
         id<MTLBuffer> beforeCopy=nil,afterCopy=nil;
 #endif
         if (pool && origin.job && origin.slot<16) {
-            id<MTLTexture> source=screen->_targets[origin.slot];
+            id<MTLTexture> source=[screen scanout:origin.slot];
             snap=[pool reserve:origin source:source];
             if (snap) {
                 if (![replay begin:&error]) { [pool complete:snap key:snap->writer.snapshot ok:NO]; return 0; }
@@ -2894,13 +2987,8 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 
 #if G3_PLAY_ASPECT
 - (G3PlayExtent)playExtent {
-#if G3_PAIRED_INTERNAL
-    const unsigned baseHeight=self.selectedInternalHeight==540 ? 540 : 720;
-#else
-    const unsigned baseHeight=720;
-#endif
     const CGSize viewport=self.playViewport;
-    return g3PlayExtent(baseHeight,viewport.width,viewport.height);
+    return g3PlayExtent(720,viewport.width,viewport.height);
 }
 #endif
 
@@ -2909,13 +2997,10 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     const G3PlayExtent extent=self.playExtent;
     G3Display result={.context=(__bridge void *)self,.width=extent.width,.height=extent.height,
 #elif G3_AIR_NATIVE_STOCK_FLOW
-#if !TARGET_OS_OSX || G3_PAIRED_INTERNAL
+#if !TARGET_OS_OSX
 #error independently sealed native Gaia flow is Mac diagnostic only
 #endif
     G3Display result={.context=(__bridge void *)self,.width=G3_AIR_WIDE_WIDTH,.height=G3_AIR_WIDE_HEIGHT,
-#elif G3_PAIRED_INTERNAL
-    const BOOL smaller=self.selectedInternalHeight==540;
-    G3Display result={.context=(__bridge void *)self,.width=smaller ? 960 : 1280,.height=smaller ? 540 : 720,
 #elif G3_INTERNAL_540_LOCAL_PROOF
     G3Display result={.context=(__bridge void *)self,.width=960,.height=540,
 #else

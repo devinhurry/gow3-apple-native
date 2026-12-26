@@ -64,12 +64,6 @@ void g3_submit_failed(void);
 #if G3_PLAY_ASPECT
 #include "PlayAspect.h"
 #endif
-#if G3_PAIRED_INTERNAL || G3_PLAY_ASPECT
-int g3PairedProfileValid(const char *directory, unsigned height);
-#endif
-#if G3_PAIRED_INTERNAL
-unsigned g3BoundInternalHeight(void);
-#endif
 
 typedef enum { G3_FLIP_FAILED, G3_FLIP_CLEAR, G3_FLIP_TEXTURE } G3FlipResult;
 enum { G3_VIDEO_RESIZED=1, G3_VIDEO_RING_TEXTURE_FAILED=-1, G3_VIDEO_RING_ALLOCATOR_FAILED=-2 };
@@ -106,7 +100,7 @@ int gow3_ios_checked_pair(uint64_t vs,uint64_t ps);
 float gow3_ios_gamma(void);
 int gow3_ios_draw(const G3Draw *draw);
 unsigned gow3_ios_slot(uintptr_t address);
-enum { G3_END_PASS, G3_READBACK, G3_SEAL, G3_QUERY, G3_PREDICATE, G3_WAIT_LABEL, G3_DMA_WAIT, G3_END_COMPUTE };
+enum { G3_END_PASS, G3_READBACK, G3_SEAL, G3_QUERY, G3_PREDICATE, G3_WAIT_LABEL, G3_DMA_WAIT, G3_END_COMPUTE, G3_FRAME_START };
 int gow3_ios_flush(int wait);
 void gow3_ios_eop(void);
 void gow3_ios_flip_event(int64_t arg);

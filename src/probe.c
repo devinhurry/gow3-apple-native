@@ -587,23 +587,28 @@ static void install_stat_multipliers(Segment *segments, uint64_t count, uint64_t
            pickup ? "ready" : "unavailable");
 }
 #if G3_PLAY_ASPECT
-// Bind only the private mapped image, after the sealed profile's patches
-// and before guest threads start. The host ARM64 code stays fully AOT.
+#include "packaging/ios/PlayAspect.h"
+// Generated instructions read these launch constants. Only data operands
+// are written into the mapped image. Leave every hashed instruction intact.
+unsigned long long gow3Play_width, gow3Play_height, gow3Play_aspectPair;
 float gow3PlayFocalScale;
 static void bind_play_aspect(Segment *segments,uint64_t ns) {
     const G3PlayExtent size=g3PlayBoundExtent();
     const uint32_t width=size.width,height=size.height,halfWidth=width/2,halfHeight=height/2;
     if (!g3PlayBaseHeight(width,height)) fail("Invalid Play render extent");
     gow3PlayFocalScale=g3PlayFocalScale(width,height);
-    if (width*9==height*16) return;
+
     const float aspect=(float)width/height;
     uint32_t bits;
     memcpy(&bits,&aspect,sizeof(bits));
     const uint64_t aspectPair=bits|((uint64_t)bits<<32);
+    gow3Play_width=width;
+    gow3Play_height=height;
+    gow3Play_aspectPair=aspectPair;
 #define G3_ASPECT(pc,offset,bytes,value) do { \
         _Static_assert(sizeof(value)>=bytes,"Play operand width"); \
         if (!mapped(segments,ns,offset,bytes)) fail("Unmapped Play display operand"); \
-        memcpy(image+offset,&value,bytes); \
+        if (!(pc)) memcpy(image+offset,&value,bytes); \
     } while (0);
 #include "packaging/ios/PlayAspect.def"
 #undef G3_ASPECT

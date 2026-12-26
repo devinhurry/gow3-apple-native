@@ -34,6 +34,7 @@
     g3ProfileEnd(encoder,0,'R');
     [encoder endEncoding];
     [_replay encoded:@[commands,set,source,view,resolved]];
+    g3TagScene(resolved,g3LogicalSize(source));
     _resolved[key]=resolved;
     if (_textureUsageMode==G3TextureAdaptive) {
         G3TextureContent *content=g3TextureContent(source);
@@ -65,6 +66,7 @@
     g3ProfileEnd(encoder,0,'B');
     [encoder endEncoding];
     [_replay encoded:@[source,copy,commands,set]];
+    g3TagScene(copy,g3LogicalSize(source.parentTexture ?: source));
     return copy;
 }
 
@@ -118,7 +120,7 @@
     if (t[1]>>20==0x1c5 && t[3]==0x94e00225) {
         return multisample || slot!=16 ? nil : [self exposureView:surface address:address width:w height:h];
     }
-    if (surface && surface.width==w && surface.height==h && surface.sampleCount==2 && fmt==4 && num==7) {
+    if (surface && g3Matches(surface,w,h) && surface.sampleCount==2 && fmt==4 && num==7) {
         if (multisample && t[3]>>28==14 && ((t[3]>>16)&15)==1 &&
             surface.textureType==MTLTextureType2DMultisample &&
             surface.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && [_replay valid:@(address)])
@@ -128,7 +130,7 @@
         if (![self resolveDepth:&depth error:&error]) return nil;
         return _depthPlane;
     }
-    if (surface && surface.width==w && surface.height==h && surface.sampleCount>1 && fmt==10) {
+    if (surface && g3Matches(surface,w,h) && surface.sampleCount>1 && fmt==10) {
         // resolveColor has checked the original owner. Its single-sample
         // derivative is not itself the owner at this guest address.
         MTLPixelFormat view=num==9 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
@@ -140,7 +142,7 @@
         id<MTLTexture> resolved=[self resolveColor:surface address:address format:view];
         return (t[3]&4095)==0xf2e ? g3BGR(resolved,view) : resolved;
     }
-    if (surface && surface.width==w && surface.height==h && surface.sampleCount==1) {
+    if (surface && g3Matches(surface,w,h) && surface.sampleCount==1) {
         if (fmt==4 && num==7 && (surface.pixelFormat==MTLPixelFormatR32Float ||
                                   surface.pixelFormat==MTLPixelFormatDepth32Float_Stencil8))
             return slot<16 || [_replay valid:@(address)] ? surface : nil;
@@ -148,7 +150,7 @@
             return [surface newTextureViewWithPixelFormat:surface.pixelFormat textureType:MTLTextureType2DArray
                                                   levels:NSMakeRange(0,1) slices:NSMakeRange(0,6)];
     }
-    if (surface && surface.width==w && surface.height==h && surface.sampleCount==1 && fmt==10) {
+    if (surface && g3Matches(surface,w,h) && surface.sampleCount==1 && fmt==10) {
         MTLPixelFormat view=num==9 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
         if (surface.pixelFormat!=MTLPixelFormatBGRA8Unorm && surface.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB) return nil;
         return [self colorView:surface address:address format:view swizzle:(t[3]&4095)==0xf2e];

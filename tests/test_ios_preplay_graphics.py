@@ -138,7 +138,6 @@ int main(void) {
         self.assertIn("_art.drawableSize=CGSizeMake(_playOutputWidth,height)",app)
         self.assertIn("_screen.playViewport=self.view.bounds.size",app)
         self.assertIn("screen.playViewport=bounds.size",(IOS.parents[1]/"tests/ios_play.m").read_text())
-        self.assertIn("g3PlayExtent(baseHeight,viewport.width,viewport.height)",screen)
         self.assertIn("_art.autoResizeDrawable = !_screen.showVideo || !_playOutputWidth",app)
         draw=screen.split("- (void)drawInMTKView:",1)[1]
         self.assertLess(draw.index("if (_host30 || g3LayerLeased"),draw.index("view.currentDrawable"))
@@ -168,4 +167,7 @@ int main(void) {
         self.assertIn("if (accepted) *accepted=committed",screen)
         self.assertNotIn("g3PrePlayPresentDelay",draw)
         self.assertIn("scene.generation",draw)
+        self.assertIn("g3PlayExtent(720,viewport.width,viewport.height)",screen)
+        self.assertIn("_sceneButton.menu=scene",app)
+        self.assertIn("[_screen requestSceneSize:size]",app)
         self.assertIn(".width=1280,.height=720",screen)

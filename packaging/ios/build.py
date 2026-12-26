@@ -311,17 +311,7 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         raise ValueError("Only the unsuffixed build can be shared across compact and full volumes")
     app_info = info(bool(part), play=bool(play_deps), bundle_suffix=bundle_suffix)
     configure(work)
-    paired_profile=None
-    paired_release=bool(play_deps and sdk=="iphoneos" and not preview and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")!="1")
-    if paired_release:
-        from paired_profiles import verify_profile
-        from internal_profile_preflight import preflight
-        verify_profile(profile,720)
-        work.mkdir(parents=True,exist_ok=True)
-        paired_profile=Path(tempfile.mkdtemp(prefix="immutable-540-",dir=work))/"profile"
-        receipt=preflight(game,profile,resources/"Recompiler/bin/gow3-aot-recomp",paired_profile)
-        verify_profile(paired_profile,540)
-        (paired_profile.parent/"receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
+    play_release=bool(play_deps and sdk=="iphoneos" and not preview and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")!="1")
     if play_deps:
         import play
         from shader_image import has_legacy_seed
@@ -332,13 +322,13 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
             if source.resolve()==shaders.resolve():
                 shaders=release/"shaders-seedless.img" # retain the original, never strip it in place
         play.prepare_shaders(work, touchnx, jobs, source, shaders, prebuilt=play_shaders is not None)
-        binary = play.link(sdk, resources, profile, work, touchnx, jobs, play_deps, shaders,paired_profile=paired_profile)
+        binary = play.link(sdk, resources, profile, work, touchnx, jobs, play_deps, shaders)
     else:
         binary = link(sdk, resources, profile, work, touchnx, jobs)
     check_target(binary)
     if play_deps:
         from paired_profiles import verify_symbols
-        verify_symbols(binary,paired_release)
+        verify_symbols(binary,play_release)
     validate_writes((profile / "boot-linked.bin").read_bytes(), profile / "patches.bin")
     rom = part if part else release / "romfs.img"
     if play_deps:
@@ -352,7 +342,7 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         pins["aux_layouts"] = from_entries(dm_entries(rom.with_name("shaders.img")), pins)
         if part:
             pins.update(part=True, preview=preview)
-    if paired_release:
+    if play_release:
         from paired_profiles import MANIFEST
         pins["internal_profiles"]=MANIFEST
     with tempfile.TemporaryDirectory(dir=work / sdk) as staging:
@@ -363,10 +353,6 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
             shutil.copytree(HERE / "Settings.bundle", app / "Settings.bundle")
         for name in GAME_DATA:
             shutil.copyfile(profile / name, app / "Game" / name)
-        if paired_release:
-            (app/"Game540").mkdir()
-            for name in GAME_DATA:
-                shutil.copyfile(paired_profile/name,app/"Game540"/name)
         if play_deps:
             (app / "Game/pso_manifest.tsv").write_bytes(seed)
         (app / "Game/Pair.plist").write_bytes(plistlib.dumps(pins, fmt=plistlib.FMT_BINARY))

@@ -173,11 +173,11 @@ def attest_link(store_path, binary, objects, frameworks):
     """Called by play.link, after the normal linked graphics verification.
 
     Only the separately compiled TouchPad UI is outside the render cohort.
-    App.m, shaders, compiler libraries, native runtime and both AOTs stay pinned.
+    App.m, shaders, compiler libraries, native runtime and the single AOT stay pinned.
     """
     rows = [[p.name, file_digest(p)] for p in map(Path, objects) if p.name != "TouchPad.m.o"]
     context = {"cohort": digest(canonical({"objects": rows, "frameworks": frameworks,
-                                               "abi": "ordinary-paired-iphoneos26-v1"}))}
+                                               "abi": "ordinary-single-iphoneos26-v2"}))}
     executable = file_digest(binary)
     with ProofStore(store_path) as store:
         store._put_verified({"building_binary": executable}, {"runtime": context})
@@ -329,6 +329,8 @@ def extract_ipa(source, stage, expected, *, signed=False, historical=False):
             raise NeedFullAudit("Invalid bundled PSO seed: "+str(e)) from e
     elif APP_SEED in hashes or "legacy_graphics" in pair:
         raise NeedFullAudit("Missing signed bundled PSO pins")
+    if any(n.startswith(PREFIX+"Game540/") for n in names):
+        raise NeedFullAudit("Changed sealed loader assets")
     for row in MANIFEST["profiles"].values():
         anchor = PREFIX + row["directory"] + "/"
         wanted = {anchor + n for n in NAMES}

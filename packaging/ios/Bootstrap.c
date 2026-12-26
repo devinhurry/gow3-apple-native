@@ -8,7 +8,7 @@
 #include "MobileLog.h"
 #include "RenderDiagnostic.h"
 #if G3_AIR_WIDE_REGISTRATION
-#if !TARGET_OS_OSX || G3_PAIRED_INTERNAL || defined(G3_IOS_FIRST_BATTLE)
+#if !TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
 #error Registration is exclusive to the Air host diagnostic
 #endif
 #ifndef G3_AIR_WIDE_HEIGHT
@@ -361,9 +361,6 @@ static ABI int32_t register_buffers(int32_t handle,int32_t first,void *const *ad
 #if G3_PLAY_ASPECT
     if (a->width!=display.width || a->height!=display.height || a->pitch!=g3PlayPitch(display.width))
         return (int32_t)0x80290005;
-#elif G3_PAIRED_INTERNAL
-    if(a->width!=display.width || a->height!=display.height ||
-       a->pitch!=(display.height==540 ? 1024 : 1280)) return (int32_t)0x80290005;
 #endif
     if (a->tiling>1) return (int32_t)0x80290007;
     for (int i=0;i<count;i++) {
@@ -823,12 +820,8 @@ void gow3_ios_modules_ready(uint64_t modules, uint64_t entry, uint64_t base) {
     report->functions=bbcpu_recomp_count;
 }
 
-#if G3_PAIRED_INTERNAL || G3_AIR_WIDE_REGISTRATION || G3_PLAY_ASPECT
+#if G3_AIR_WIDE_REGISTRATION || G3_PLAY_ASPECT
 #include <CommonCrypto/CommonDigest.h>
-#if G3_PAIRED_INTERNAL
-static unsigned g3BootProfileHeight;
-unsigned g3BoundInternalHeight(void) { return g3BootProfileHeight; }
-#endif
 static int g3ProfileDigest(const char *dir,const char *name,const char *expected) {
     char path[PATH_MAX], hex[65];
     if(!dir || snprintf(path,sizeof(path),"%s/%s",dir,name)>=PATH_MAX) return 0;
@@ -849,15 +842,10 @@ static int g3ProfileDigest(const char *dir,const char *name,const char *expected
     for(unsigned i=0;i<sizeof(digest);i++) snprintf(hex+2*i,3,"%02x",digest[i]);
     return ok && strcmp(hex,expected)==0;
 }
-#if G3_PAIRED_INTERNAL || G3_PLAY_ASPECT
-int g3PairedProfileValid(const char *dir,unsigned height) {
-    if(height!=720 && height!=540) return 0;
-    return g3ProfileDigest(dir,"boot-linked.bin",height==540
-        ? "4f55ba80b4d5db7336dbfef46e4b7e7b47fca00170561691ebb391a1787d3b49"
-        : "cfe06e28a5822282b2e4b69d1cffc76fde5232339b08fcfcf5965e313b88bbfa")
-        && g3ProfileDigest(dir,"patches.bin",height==540
-        ? "aa6520437a108f859128c69d41bd10b4d2c81a72b0d19afbcfb5e2c1ea5331d2"
-        : "ed2ac3d9904f8d8b71ac63d568c0fb1775f77976cc80de773798a9dfd5fd1a16")
+#if G3_PLAY_ASPECT
+static int g3PlayProfileValid(const char *dir) {
+    return g3ProfileDigest(dir,"boot-linked.bin","cfe06e28a5822282b2e4b69d1cffc76fde5232339b08fcfcf5965e313b88bbfa")
+        && g3ProfileDigest(dir,"patches.bin","ed2ac3d9904f8d8b71ac63d568c0fb1775f77976cc80de773798a9dfd5fd1a16")
         && g3ProfileDigest(dir,"content.bin","60fafb7ce3c56e0d209ad77657f42ace2c2159e06521ae23aa35cfff2de4fb3d");
 }
 #endif
@@ -926,14 +914,9 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     }
 #endif
 
-#if G3_PLAY_ASPECT || G3_PAIRED_INTERNAL
 #if G3_PLAY_ASPECT
-    const unsigned baseHeight=g3PlayBaseHeight(screen.width,screen.height);
-#else
-    const unsigned baseHeight=screen.width==(screen.height==540 ? 960 : 1280) ? screen.height : 0;
-#endif
-    if (!baseHeight || !g3PairedProfileValid(bundle,baseHeight)) {
-        snprintf(result->error,sizeof(result->error),"Internal profile does not match its AOT pair");
+    if (!g3PlayBaseHeight(screen.width,screen.height) || !g3PlayProfileValid(bundle)) {
+        snprintf(result->error,sizeof(result->error),"Invalid Play viewport or loader image");
         return -1;
     }
 #endif
@@ -941,9 +924,6 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
         snprintf(result->error,sizeof(result->error),"Runtime already started");
         return -1;
     }
-#if G3_PAIRED_INTERNAL
-    g3BootProfileHeight=baseHeight;
-#endif
     g3_render_shader_reset();
     report=result;
     display=screen;

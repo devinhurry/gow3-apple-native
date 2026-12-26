@@ -55,7 +55,7 @@ static inline bool g3GuestDimensions(G3GuestAux *aux, size_t width, size_t heigh
     return true;
 }
 
-// Current AOT profiles render at their own guest dimensions.
+// Unit-ratio helper for unscaled targets.
 static inline bool g3GuestScene(G3GuestAux *aux, size_t width, size_t height) {
     return g3GuestDimensions(aux,width,height,width,height);
 }

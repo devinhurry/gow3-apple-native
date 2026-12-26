@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #import "TextureUpgrade.h"
+#import "SceneTexture.h"
 #import <objc/runtime.h>
 
 enum { G3SurfacePreserve=0, G3SurfaceDiscardStale=1, G3SurfaceReplace=2 };

@@ -28,7 +28,7 @@ def instruction_operands(image):
         if pc in entries or not pc<offset<pc+15 or offset+size>len(image):
             raise ValueError(f"Invalid Play operand at {pc:#x}")
         value=int.from_bytes(image[offset:offset+size],"little")
-        entries[pc]=(offset,size,f"{value:#x}ull")
+        entries[pc]=(match[4],size,f"{value:#x}ull")
     if len(entries)!=11:raise ValueError("Incomplete Play display bindings")
     return entries
 
@@ -55,11 +55,11 @@ def emit(boot,base,recompiler,out,focal_scale,*,adaptive=False):
         if at in sites:raise ValueError(f"duplicate guest operation at {at:#x}")
         sites.add(at)
         if at in operands:
-            offset,size,literal=operands[at]
+            field,size,literal=operands[at]
             if line.count(literal)!=1 or "rc->step" in line or "rc->bail" in line:
                 raise ValueError(f"unexpected display instruction at {at:#x}")
-            # Read the immutable launch value from the same image as the game.
-            return line.replace(literal,f"rc_ld((rc->image_base + {offset:#x}ull), {size})")
+            # Keep the sealed code bytes intact for the runtime function hashes.
+            return line.replace(literal,f"((uint64_t)(uint{8*size}_t)gow3Play_{field})")
         i=CAMERA[at]
         if f'rc_vset(&c->v[{i}]' not in line or 'rc->step' in line or 'rc->bail' in line:
             raise ValueError(f"wrong traced camera operation at {at:#x}")
@@ -73,6 +73,8 @@ def emit(boot,base,recompiler,out,focal_scale,*,adaptive=False):
         x=x.replace('    unsigned poll_spins = 0;\n','')
         x=re.sub(r' \{ rc_poll_wait\(&poll_spins\); goto (L_[0-9a-f]+); \} else \{ poll_spins = 0; \}',r' goto \1;',x)
         if 'rc->trace(' in x or 'poll_spins' in x:raise ValueError("unknown trace normalization")
+        if adaptive and "gow3Play_" in x:
+            x="extern unsigned long long gow3Play_width, gow3Play_height, gow3Play_aspectPair;\n"+x
         if adaptive and "gow3PlayFocalScale" in x:
             x="extern float gow3PlayFocalScale;\n"+x
         x,_=transform(x);path.write_text(x);pins[path.name]=sha(x.encode())

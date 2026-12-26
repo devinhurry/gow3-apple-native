@@ -65,7 +65,7 @@ def graphics_filename_alias(image, pins):
     return alias
 
 
-def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, internal_proof=False, raster_metrics=False, paired_profile=None):
+def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, internal_proof=False, raster_metrics=False):
     device = sdk == "iphoneos"
     ff = deps / ("ff-" + sdk) / "dist"
     if not (ff / "lib/libavcodec.a").is_file():
@@ -78,14 +78,8 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     adaptive = not internal_proof and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")!="1"
     aspect_base = profile if adaptive else None
     native = runtime(resources, work, sdk, touchnx, jobs, playback=ff,internal_proof=internal_proof,
-                     paired=paired_profile is not None,adaptive=adaptive)
+                     adaptive=adaptive)
     aot = build_objects(profile, resources, work, sdk, jobs, play=True, internal_proof=internal_proof,aspect_base=aspect_base)
-    if paired_profile is not None:
-        if internal_proof or os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1":
-            raise ValueError("Paired local link cannot use fixed-proof or phone battle macros")
-        from aot_namespaces import namespace
-        smaller=build_objects(paired_profile,resources,work/"paired-alternate",sdk,jobs,play=True,internal_proof=True,aspect_base=aspect_base)
-        aot=namespace(aot,work/sdk/"aot720",720)+namespace(smaller,work/sdk/"aot540",540)
     frameworks = ["Foundation", "Metal", "MetalKit", "MetalFX", "GameController", "CoreHaptics", "AudioToolbox",
                   "QuartzCore", "CoreGraphics", "IOSurface", "CoreVideo", "CoreFoundation", "CoreMedia"]
     frameworks += ["UIKit", "UniformTypeIdentifiers", "AVFAudio"] if device else ["AppKit", "IOKit"]
@@ -96,8 +90,6 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
              "-I" + str(touchnx / "core/resources"), *eop_probe_flags(sdk)]
     if adaptive:
         flags.append("-DG3_PLAY_ASPECT=1")
-    if paired_profile is not None:
-        flags.append("-DG3_PAIRED_INTERNAL=1")
     if internal_proof:
         flags.append("-DG3_INTERNAL_540_LOCAL_PROOF=1")
     if raster_metrics:
@@ -122,7 +114,7 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     subprocess.run(command, check=True)
     check_graphics(binary, link_map)
     proof_store = os.environ.get("G3_INCREMENTAL_COVERAGE_STORE")
-    if (proof_store and device and paired_profile is not None and
+    if (proof_store and device and adaptive and
             not internal_proof and not raster_metrics and os.getenv("G3_IOS_FIRST_BATTLE_BUILD") != "1"):
         from incremental_coverage import attest_link
         attest_link(proof_store, binary, [*objects, *native, *aot, *libraries,

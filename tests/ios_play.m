@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import "Screen.h"
+#include "SceneSize.h"
 #include "RenderDiagnostic.h"
 #include "NativePlayDefaults.h"
 #import "FPSHUD.h"
@@ -15,6 +16,7 @@
 #include <unistd.h>
 extern void g3_set_pad(uint32_t, uint8_t, uint8_t, uint8_t, uint8_t);
 static uint64_t gameFrames;
+static __weak G3Screen *readbackScreen;
 static _Atomic unsigned currentOutput;
 static _Atomic uint64_t hostDraws, hostVideoOutSize;
 static BOOL benchmark;
@@ -62,6 +64,42 @@ static uint64_t changed,previousChanged,compareNS;
 - (void)releaseKeys { memset(_keys,0,sizeof(_keys)); [self sendKeys]; }
 - (void)keyDown:(NSEvent *)event {
     if ([self.fpsHUD consumeKeyDown:event]) return;
+#if G3_PLAY_ASPECT
+    if ((event.modifierFlags & NSEventModifierFlagCommand) && event.keyCode==kVK_ANSI_R) {
+        if (event.isARepeat) return;
+        G3Screen *screen=readbackScreen;
+        G3PlayExtent current=screen.currentSceneSize;
+        NSAlert *alert=[NSAlert new];
+        alert.messageText=@"内部渲染尺寸";
+        alert.informativeText=@"输入宽度 × 高度（像素）。";
+        NSTextField *field=[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,230,26)];
+        field.stringValue=[NSString stringWithFormat:@"%ux%u",current.width,current.height];
+        alert.accessoryView=field;
+        [alert addButtonWithTitle:@"应用"];
+        [alert addButtonWithTitle:@"取消"];
+        [alert addButtonWithTitle:@"540p"];
+        [alert addButtonWithTitle:@"720p"];
+        [self releaseKeys];
+        [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse choice) {
+            if (choice==NSAlertSecondButtonReturn || choice<NSAlertFirstButtonReturn) return;
+            G3PlayExtent next={0};
+            if (choice==NSAlertFirstButtonReturn) {
+                NSString *input=[field.stringValue.lowercaseString stringByReplacingOccurrencesOfString:@"×" withString:@"x"];
+                NSArray<NSString *> *parts=[input componentsSeparatedByString:@"x"];
+                if (parts.count==2) {
+                    NSCharacterSet *ws=NSCharacterSet.whitespaceCharacterSet;
+                    next.width=g3ScenePixels([parts[0] stringByTrimmingCharactersInSet:ws].UTF8String);
+                    next.height=g3ScenePixels([parts[1] stringByTrimmingCharactersInSet:ws].UTF8String);
+                }
+            } else {
+                CGSize view=screen.playViewport;
+                next=g3PlayExtent(choice==NSAlertThirdButtonReturn ? 540 : 720,view.width,view.height);
+            }
+            if (![screen requestSceneSize:next]) NSBeep();
+        }];
+        return;
+    }
+#endif
 #if G3_AIR_CHECKPOINT_READ
     if (airGaiaManual && event.keyCode==kVK_F8) {
         if(g3AirCheckpointPayloadRead()) atomic_store(&airGaiaShot,true);
@@ -101,7 +139,6 @@ static uint64_t changed,previousChanged,compareNS;
 // A flip can reuse a previously drawn frame. In benchmark mode only,
 // compare the complete scanout pixels after GPU completion. Keep two
 // reusable buffers. No compression, screenshots or disk I/O in the window.
-static __weak G3Screen *readbackScreen;
 static void compareOutput(id<MTLTexture> image, int rendered) {
     static G3PixelCompare *comparison;
     static BOOL loggedDirect,loggedFallback;
@@ -428,6 +465,20 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
 #endif
     }
     ++frames;
+#if G3_PLAY_ASPECT
+    if (!interactive && !access("scene-size",F_OK)) {
+        FILE *request=fopen("scene-size","r");
+        G3PlayExtent size;
+        char input[32]={};
+        size_t length=request ? fread(input,1,sizeof(input),request) : 0;
+        BOOL ok=request && feof(request);
+        if (request && fclose(request)) ok=NO;
+        if (length && input[length-1]=='\n') input[--length]=0;
+        if (!ok || length!=strlen(input) || !g3ParseScene(input,&size) ||
+            unlink("scene-size") || ![readbackScreen requestSceneSize:size])
+            gow3_ios_post_stop("Invalid scene-size request");
+    }
+#endif
 #if G3_AIR_NATIVE_UI_TRACE && G3_AIR_GAIA_HEADLESS
     extern void g3AirNativeUiTraceFrame(unsigned,bool);
     if (airGaiaHeadlessEnabled())
@@ -453,6 +504,9 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
             // Screen has verified that this scanout copy and the game target
             // have identical dimensions. AppKit's output drawable may differ.
             uint64_t size=g3VideoOutSize((uint32_t)image.width,(uint32_t)image.height);
+#if G3_PLAY_ASPECT
+            size=g3PackScene(readbackScreen.currentSceneSize);
+#endif
             atomic_store_explicit(&hostVideoOutSize,size,memory_order_relaxed);
         }
         atomic_store(&hostDraws,gameFrames);
@@ -599,7 +653,7 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     else [host.window makeKeyAndOrderFront:nil];
     [host.window makeFirstResponder:host.view];
     if (!benchmark) [app activate];
-    puts("Mac controls: WASD left stick; arrows D-pad; I/J/K/L triangle/square/cross/circle; Q/E L1/R1; U/O L2/R2; Z/X L3/R3; Return or Escape Options; Tab touchpad; keypad 8/2/4/6 right stick; F toggles FPS HUD; Cmd-W closes.");
+    puts("Mac controls: WASD left stick; arrows D-pad; I/J/K/L triangle/square/cross/circle; Q/E L1/R1; U/O L2/R2; Z/X L3/R3; Return or Escape Options; Tab touchpad; keypad 8/2/4/6 right stick; F toggles FPS HUD; Cmd-R changes scene size; Cmd-W closes.");
     __block int exitCode=5;
     NSThread *guest=[[NSThread alloc] initWithBlock:^{
         @autoreleasepool {
@@ -667,17 +721,18 @@ int main(int argc, const char **argv) {
         airGaiaTiming("mount_verified");
         G3Screen *screen=[G3Screen new];
 #if G3_PLAY_ASPECT
-        // Headless runs have no desktop. Use the original reference canvas.
-        if (!interactive) screen.playViewport=CGSizeMake(1280,720);
-#endif
-#if G3_PAIRED_INTERNAL
-        const char *requested=getenv("G3_TEST_INTERNAL_HEIGHT");
-        unsigned height=requested && !strcmp(requested,"540") ? 540 : 720;
-        if(!g3PairedProfileValid(argv[4],height)) {
-            fprintf(stderr,"Internal profile does not match its AOT pair\n");
-            return 3;
+        if (!interactive) {
+            const char *viewport=getenv("G3_TEST_VIEWPORT");
+            G3PlayExtent view={1280,720};
+            if (viewport && !g3ParseScene(viewport,&view)) return 2;
+            screen.playViewport=CGSizeMake(view.width,view.height);
         }
-        screen.selectedInternalHeight=height;
+        const char *scene=getenv("G3_SCENE_SIZE");
+        if (scene) {
+            G3PlayExtent size;
+            if (!g3ParseScene(scene,&size) ||
+                ![screen requestSceneSize:size]) return 2;
+        }
 #endif
         readbackScreen=screen;
         screen.orderedPresentationSink=interactive;

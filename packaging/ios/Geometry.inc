@@ -308,8 +308,9 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     const float viewport[4]={8192,8192,8192,8192};
     if (layout==G3_AUX_SCENE) {
         memcpy(args.guest.viewport,viewport,sizeof(viewport));
-        // Depth-only draws have no color extent and still need a unit ratio.
-        if (!g3GuestScene(&args.guest,base ? base.width : 1,base ? base.height : 1))
+        // Depth-only passes also use the physical-to-logical ratio.
+        G3PlayExtent logical=base ? g3LogicalSize(base) : (G3PlayExtent){1,1};
+        if (!g3GuestDimensions(&args.guest,base ? base.width : 1,base ? base.height : 1,logical.width,logical.height))
             return g3BindError(stage,__LINE__,UINT_MAX);
     } else if (layout==G3_AUX_GCN) {
         if (stage->flat) memcpy(args.gcn.viewport,stage->viewport,sizeof(stage->viewport));
@@ -431,6 +432,22 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                 texture=[self readableCopy:texture];
                 if ((t[3]&4095)==0xf2e) texture=g3BGR(texture,texture.pixelFormat);
             }
+#if G3_PLAY_ASPECT
+            if (layout==G3_AUX_SCENE && texture) {
+                unsigned w=(t[2]&16383)+1, h=((t[2]>>14)&16383)+1;
+                if ((texture.width!=w || texture.height!=h) && g3Matches(texture.parentTexture ?: texture,w,h)) {
+                    if (t[3]>>28==14) {
+                        // MSAA fetches address physical samples directly.
+                        // The translated integer-fetch remap only covers 2D.
+                        args.guest.logicalSceneSize=args.guest.sceneSize;
+                    } else if (texture.textureType==MTLTextureType2D) {
+                        NSUInteger binding=stage->base+stage->buffers+index;
+                        if (binding>=128) return g3BindError(stage,__LINE__,index);
+                        args.guest.logicalImageSizes[binding]=w|(h<<16);
+                    }
+                }
+            }
+#endif
             if (!texture || texture.textureType!=op->textureType) {
                 stage->textureMismatch=texture!=nil;
                 g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,1,(unsigned)index,(int)op->textureType,
@@ -674,6 +691,9 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
         ![_replay visibility:batch.visibility from:batch->visibilityStart+batch->counted
             count:batch.draws-batch->counted event:0]) return NO;
     [_replay encoded:batch.objects];
+#if G3_PLAY_ASPECT
+    if (batch.base && batch->videoSlot<16 && ![self updateScanout:batch->videoSlot error:error]) return NO;
+#endif
     // A long-pass cut continues the same query, arena and queue generation.
     // Keep its partial counts in the ordered post stream. Only a real pass
     // boundary may publish the pending ZPASS words to the guest.
@@ -939,15 +959,14 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         base=slot<16 ? _targets[slot] : G3_SURFACE_GET(draw->address);
         if (slot==16 && base && !draw->index_address && draw->index_count==3 &&
             c[0x31e]==(draw->width|(draw->height<<16)) && !(c[0x1e0]&(1u<<30)) &&
-            (base.width!=draw->width || base.height!=draw->height)) base=nil;
+            (!g3Matches(base,draw->width,draw->height))) base=nil;
         unsigned samples=hostSamples(draw->color_samples,_singleSample);
         if (_singleSample && slot==16 && [_twoSampleSurfaces containsObject:@(draw->address)]!=(draw->color_samples==2)) base=nil;
         id<MTLTexture> exposurePrior=incompleteExposure ? base : nil;
         if (incompleteExposure && base && (base.pixelFormat!=MTLPixelFormatRG16Float ||
-            base.width!=draw->width || base.height!=draw->height)) base=nil;
-        if ((!base || base.sampleCount!=samples || base.width<draw->width ||
-             base.height<draw->height) && slot==16 && !(c[0x1e0]&(1u<<30))) base=[self surface:draw];
-        if (!base || base.sampleCount!=samples || base.width<draw->width || base.height<draw->height) return g3DrawError(draw,__LINE__);
+            !g3Matches(base,draw->width,draw->height))) base=nil;
+        if ((!base || base.sampleCount!=samples || !g3Contains(base,draw->width,draw->height)) && slot==16 && !(c[0x1e0]&(1u<<30))) base=[self surface:draw];
+        if (!base || base.sampleCount!=samples || !g3Contains(base,draw->width,draw->height)) return g3DrawError(draw,__LINE__);
         format=incompleteExposure ? MTLPixelFormatRG16Float :
             draw->format==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
         exposureInitialized=incompleteExposure && base==exposurePrior;
@@ -990,7 +1009,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         G3DepthOwnerState owner=G3DepthOwnerUnchecked;
         const BOOL depthOwnerOK=depthTypeOK && [_replay valid:@(depthAddress) depthOwner:&owner];
         if(depthOwnerOK) owner=G3DepthOwnerValid;
-        if (!depthOwnerOK || depth.width<draw->width || depth.height<draw->height ||
+        if (!depthOwnerOK || !g3Contains(depth,draw->width,draw->height) ||
             (color && (depth.width!=target.width || depth.height!=target.height || depth.sampleCount!=target.sampleCount))) {
             // An alternate Z read base is a witness, not a fallback. Do
             // not bind it, refresh validity, or expose either guest address.
@@ -1102,6 +1121,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         batch.objects=[NSMutableArray array];
         batch.set=_replay.residency;
         batch.base=base;
+        batch->videoSlot=slot;
         batch.secondary=secondary;
         batch->colorAddress=slot==16 ? draw->address : 0;
         batch->secondAddress=(uintptr_t)c[0x327]<<8;
@@ -1239,6 +1259,24 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         }
         G3Range data=[self stream:address bytes:(maxIndex+1)*stride];
         if (!data.contents) return g3DrawError(draw,__LINE__);
+#if G3_PLAY_ASPECT
+        if (!ib.contents && draw->index_count==3 && maxIndex==2 && i==1 &&
+            type==MTLVertexFormatFloat2 && base && fragment.images) {
+            G3PlayExtent logical=g3LogicalSize(base);
+            G3PlayExtent size={(unsigned)base.width,(unsigned)base.height};
+            if (!g3SameSize(logical,size) && g3PixelTriangle(data.contents,stride,logical)) {
+                // The shared vertex stream can outlive a resize. Only change
+                // the private copy bound to this encoder.
+                G3Range scaled=[self snapshot:0 bytes:stride*3];
+                if (!scaled.contents) return g3DrawError(draw,__LINE__);
+                const float w=size.width,h=size.height;
+                const float uv[][2]={{0,-h},{2*w,h},{0,h}};
+                for (unsigned k=0;k<3;++k)
+                    memcpy((uint8_t *)scaled.contents+k*stride,uv[k],sizeof(uv[k]));
+                data=scaled;
+            }
+        }
+#endif
         streamAddress[i]=data.gpuAddress;
 #if G3_AIR_GLYPH_ROI
         if (glyphStreamOccurrence && glyphStreamOccurrence<=3) {
@@ -1426,7 +1464,7 @@ retryPipeline:
             (unsigned long)target.width,(unsigned long)target.height,c[0x1e0],mask,variantIndex,fragmentVariant,
             (unsigned)adjusted,vp[0],vp[1],vp[2],vp[3]);
 #endif
-    BOOL vertexBound=[self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:base cached:&batch->auxiliary[0]
+    BOOL vertexBound=[self bindStage:&vertex plan:plans[0] table:v objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[0]
         probe:probe
     ];
 #if G3_AIR_GLYPH_ROI
@@ -1442,7 +1480,7 @@ retryPipeline:
         airTitleAuxRoute=g3AirTitlePSRoute(draw->ps,alias.UTF8String);
     }
 #endif
-    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:base cached:&batch->auxiliary[1]
+    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:plans[1] table:f objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[1]
         probe:probe
     ];
 #if G3_AIR_GLYPH_PS_ABI
@@ -1603,9 +1641,19 @@ retryPipeline:
     }
     id<MTL4RenderCommandEncoder> encoder=batch.encoder;
 #if G3_INTERNAL_RASTER_METRICS
-    g3RasterMetrics("indexed",target,depth,slot,draw->width,draw->height,vp,c[0xc]&0x7fff,(c[0xc]>>16)&0x7fff);
+    id<MTLTexture> raster=base ?: depth;
+    G3PlayExtent logical=g3LogicalSize(raster);
+    float actualVP[4]={vp[0],vp[1],vp[2],vp[3]};
+    unsigned sx=c[0xc]&0x7fff,sy=(c[0xc]>>16)&0x7fff;
+    if (logical.width && logical.height) {
+        actualVP[0]*=(float)raster.width/logical.width;
+        actualVP[2]*=(float)raster.height/logical.height;
+        sx=g3SceneEdge(sx,logical.width,(unsigned)raster.width);
+        sy=g3SceneEdge(sy,logical.height,(unsigned)raster.height);
+    }
+    g3RasterMetrics("indexed",target,depth,slot,draw->width,draw->height,actualVP,sx,sy);
 #endif
-    if (!g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric)) {
+    if (!g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric,base ?: depth)) {
         g3RenderLog("gnm-unsupported-stencil-reference control=%x ops=%x front=%x back=%x",
                     c[0x200],c[0x10b],c[0x10c],c[0x10d]);
         return g3DrawError(draw,__LINE__);

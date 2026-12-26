@@ -110,6 +110,7 @@
         if (![self->_replay begin:&error]) return NO;
         id<MTL4CommandBuffer> cmds=self->_replay.commands;
         id<MTLResidencySet> residency=self->_replay.residency;
+        g3TagScene(after,g3LogicalSize(before));
         objc_setAssociatedObject(after,&g3TextureContentTag,g3TextureContent(before),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!g3TextureCopyUsageUpgrade(cmds,residency,before,after)) return NO;
         // Even an aborted publication has encoded a copy. This flight keeps
@@ -148,7 +149,7 @@
 - (id<MTLTexture>)exposureView:(id<MTLTexture>)source address:(uintptr_t)address
                          width:(unsigned)width height:(unsigned)height {
     if (source.pixelFormat!=MTLPixelFormatRG16Float || source.textureType!=MTLTextureType2D ||
-        source.width!=width || source.height!=height || source.sampleCount!=1 ||
+        !g3Matches(source,width,height) || source.sampleCount!=1 ||
         ![self validColorSource:source address:address]) return nil;
     return [source newTextureViewWithPixelFormat:MTLPixelFormatRG16Float textureType:MTLTextureType2D
                      levels:NSMakeRange(0,1) slices:NSMakeRange(0,1)
@@ -171,7 +172,7 @@
         if (!valid || (policy&G3SurfaceReplace)) target=nil;
     }
     if (_singleSample && [_twoSampleSurfaces containsObject:@(draw->address)]!=(guest==2)) target=nil;
-    if (target.width == draw->width && target.height == draw->height &&
+    if (target && g3Matches(target,draw->width,draw->height) &&
         target.pixelFormat == format && target.sampleCount == samples) {
         if (_traceFetch) ++_textureReused;
         if (draw->depth_samples) _stencilAddresses[@(draw->address)] = @(draw->stencil_address);
@@ -179,8 +180,12 @@
     }
     BOOL occupied=prior!=nil;
     if (![_device supportsTextureSampleCount:samples] || (!occupied && G3_SURFACE_COUNT >= 96)) return nil;
+    G3PlayExtent logical={draw->width,draw->height},size=logical;
+#if G3_PLAY_ASPECT
+    size=g3SceneTarget(_guestSize,_scene,logical);
+#endif
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
-                                                                            width:draw->width height:draw->height mipmapped:NO];
+                                                        width:size.width height:size.height mipmapped:NO];
     desc.storageMode = MTLStorageModePrivate;
     desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
     desc.usage |= MTLTextureUsagePixelFormatView;
@@ -195,6 +200,7 @@
     desc.usage=g3TextureUsageForSurface(_textureUsageMode,_textureApple5,desc,draw->depth_samples!=0);
     target = [_device newTextureWithDescriptor:desc];
     if (target) {
+        g3TagScene(target,logical);
         BOOL minimal=!(target.usage&MTLTextureUsagePixelFormatView);
         if (_textureUsageMode==G3TextureAdaptive) {
             if (![self installAdaptiveSurface:target address:draw->address bytes:extent upgradeable:minimal])

@@ -4,6 +4,7 @@
 #pragma once
 #import <Metal/Metal.h>
 #include "Bootstrap.h"
+#import "SceneTexture.h"
 #include "LiveShader.h"
 #include "DrawPsoKey.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_hmap.h"
@@ -131,7 +132,7 @@ static void g3ApplyDepthBias(id<MTL4RenderCommandEncoder> en,const uint32_t *c) 
 }
 
 static BOOL g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineState> ps,
-                        id<MTLDepthStencilState> cur_ds,const G3Draw *draw,const float *vp,BOOL symmetric) {
+                        id<MTLDepthStencilState> cur_ds,const G3Draw *draw,const float *vp,BOOL symmetric,id<MTLTexture> surface) {
     const uint32_t *c=draw->context;
     struct { uint32_t st_ref[2]; float blend_color[4]; } S;
     if (!g3StencilReferences(c,S.st_ref)) return NO;
@@ -140,6 +141,20 @@ static BOOL g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineStat
                    vp[5]-(symmetric ? vp[4] : 0),vp[5]+vp[4]};
     unsigned x=c[0xc]&0x7fff,y=(c[0xc]>>16)&0x7fff;
     MTLScissorRect sc={x,y,draw->width-x,draw->height-y};
+#if G3_PLAY_ASPECT
+    G3PlayExtent logical=g3LogicalSize(surface);
+    unsigned w=(unsigned)surface.width,h=(unsigned)surface.height;
+    if (w!=logical.width || h!=logical.height) {
+        if (x>draw->width || y>draw->height || !logical.width || !logical.height) return NO;
+        double sx=(double)w/logical.width,sy=(double)h/logical.height;
+        v.originX*=sx; v.width*=sx;
+        v.originY*=sy; v.height*=sy;
+        sc.x=g3SceneEdge(x,logical.width,w);
+        sc.y=g3SceneEdge(y,logical.height,h);
+        sc.width=g3SceneEdge(draw->width,logical.width,w)-sc.x;
+        sc.height=g3SceneEdge(draw->height,logical.height,h)-sc.y;
+    }
+#endif
     int wi=c[0x205]&4 ? MTLWindingClockwise : MTLWindingCounterClockwise;
     int cu=c[0x205]&1 ? MTLCullModeFront : c[0x205]&2 ? MTLCullModeBack : MTLCullModeNone;
     int cl=!(c[0x204]&(3u<<26));

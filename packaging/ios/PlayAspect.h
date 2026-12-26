@@ -9,10 +9,10 @@ typedef struct { unsigned width, height; } G3PlayExtent;
 G3PlayExtent g3PlayBoundExtent(void);
 #endif
 
-// Choose once before guest startup. Preserve the short axis of the original
-// frustum and keep both full and half-resolution guest surfaces integral.
+// Fit a preset to the launch camera. Exact custom scene sizes bypass this
+// calculation and retain the same projection and UI layout.
 static inline G3PlayExtent g3PlayExtent(unsigned baseHeight, double w, double h) {
-    if ((baseHeight!=540 && baseHeight!=720) || !isfinite(w) || !isfinite(h) || w<=0 || h<=0)
+    if (!baseHeight || baseHeight>16384 || !isfinite(w) || !isfinite(h) || w<=0 || h<=0)
         return (G3PlayExtent){0};
     const double aspect=fmin(21.0/9.0,fmax(4.0/3.0,w>=h ? w/h : h/w));
     const unsigned baseWidth=baseHeight*16/9;
@@ -22,8 +22,8 @@ static inline G3PlayExtent g3PlayExtent(unsigned baseHeight, double w, double h)
 }
 
 static inline unsigned g3PlayBaseHeight(unsigned w,unsigned h) {
+    // This checks the fixed logical VideoOut only, never a Metal scene size.
     if ((w|h)&3) return 0;
-    if ((w==960 && h>=540 && h<=720) || (h==540 && w>=960 && w<=1260)) return 540;
     if ((w==1280 && h>=720 && h<=960) || (h==720 && w>=1280 && w<=1680)) return 720;
     return 0;
 }

@@ -6,7 +6,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Bootstrap.h"
 #include "PrePlayGraphics.h"
-#include "PlayAspect.h"
+#include "SceneSize.h"
 #import "Volumes.h"
 #import "Screen.h"
 #import "PresentRingError.h"
@@ -136,7 +136,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     G3FPSHUD *_fpsHUD;
     UIButton *_editions;
 #if !defined(G3_IOS_FIRST_BATTLE)
-    UIButton *_playButton, *_graphicsButton;
+    UIButton *_playButton, *_graphicsButton, *_sceneButton;
     BOOL _playRequested;
     unsigned _playOutputWidth;
 #endif
@@ -232,6 +232,19 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _pad = [[G3TouchPad alloc] initWithFrame:CGRectZero];
     _pad.hidden = YES;
     [self.view addSubview:_pad];
+#if G3_PLAY_ASPECT
+    if (_graphicsButton) {
+        _sceneButton=[UIButton buttonWithType:UIButtonTypeSystem];
+        [_sceneButton setImage:[UIImage systemImageNamed:@"slider.horizontal.3"] forState:UIControlStateNormal];
+        _sceneButton.tintColor=UIColor.whiteColor;
+        _sceneButton.backgroundColor=[UIColor colorWithWhite:0 alpha:.35];
+        _sceneButton.layer.cornerRadius=22;
+        _sceneButton.showsMenuAsPrimaryAction=YES;
+        _sceneButton.accessibilityLabel=@"调整内部渲染尺寸";
+        _sceneButton.hidden=YES;
+        [self.view addSubview:_sceneButton];
+    }
+#endif
     __weak G3Screen *screen=_screen;
     _fpsHUD=[[G3FPSHUD alloc] initWithSample:^G3HUDFrame {
         G3Screen *current=screen;
@@ -256,18 +269,81 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     if([raw isEqual:@960]) return 960;
     return [raw isEqual:@1280] ? 1280 : 0;
 }
-#if G3_PAIRED_INTERNAL
-- (NSString *)pairedGameBundle:(unsigned)height {
-    return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:height==540 ? @"Game540" : @"Game"];
+#if G3_PLAY_ASPECT
+- (G3PlayExtent)sceneChoice {
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    NSNumber *custom=[defaults objectForKey:@"G3CustomSceneSize"];
+    if (custom) return g3UnpackScene(custom.unsignedLongLongValue);
+    unsigned preset=[defaults integerForKey:@"G3ScenePreset"] ?: 720;
+    CGSize view=_screen.playViewport;
+    if (view.width<=0 || view.height<=0) view=self.view.bounds.size;
+    return g3PlayExtent(preset,view.width,view.height);
 }
-- (BOOL)alternateInternalAvailable {
-    NSDictionary *pair=[_pins[@"internal_profiles"] isKindOfClass:NSDictionary.class] ? _pins[@"internal_profiles"] : nil;
-    return [pair[@"schema"] isEqual:@1] && [pair[@"default"] isEqual:@720] &&
-        g3PairedProfileValid([self pairedGameBundle:540].fileSystemRepresentation,540);
+
+- (void)selectScene:(G3PlayExtent)size preset:(unsigned)preset {
+    if (![_screen requestSceneSize:size]) {
+        UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"无法应用这个尺寸"
+            message:@"请输入有效的像素宽高，或选择较小的尺寸以减少显存占用。" preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    if (preset) {
+        [defaults removeObjectForKey:@"G3CustomSceneSize"];
+        [defaults setInteger:preset forKey:@"G3ScenePreset"];
+    } else {
+        [defaults setObject:@(g3PackScene(size)) forKey:@"G3CustomSceneSize"];
+    }
+    [self refreshGraphicsMenu];
 }
-- (unsigned)mobileInternalHeight {
-    id value=[NSUserDefaults.standardUserDefaults objectForKey:@"G3PrePlayInternalHeight"];
-    return [value isKindOfClass:NSNumber.class] && [value isEqual:@540] && [self alternateInternalAvailable] ? 540 : 720;
+
+- (void)editScene {
+    G3PlayExtent size=[self sceneChoice];
+    UIAlertController *editor=[UIAlertController alertControllerWithTitle:@"自定义内部渲染尺寸"
+        message:@"输入场景的宽和高（像素）。画面会按屏幕比例显示，游戏进度保持不变。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    for (unsigned i=0;i<2;i++) {
+        [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
+            field.keyboardType=UIKeyboardTypeNumberPad;
+            field.placeholder=i ? @"高度" : @"宽度";
+            field.accessibilityLabel=field.placeholder;
+            field.text=[NSString stringWithFormat:@"%u",i ? size.height : size.width];
+            field.clearButtonMode=UITextFieldViewModeAlways;
+        }];
+    }
+    __weak G3Controller *owner=self;
+    __weak UIAlertController *form=editor;
+    [editor addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [editor addAction:[UIAlertAction actionWithTitle:@"应用" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSArray<UITextField *> *fields=form.textFields;
+        G3PlayExtent next={g3ScenePixels(fields.firstObject.text.UTF8String),g3ScenePixels(fields.lastObject.text.UTF8String)};
+        [owner selectScene:next preset:0];
+    }]];
+    [self presentViewController:editor animated:YES completion:nil];
+}
+
+- (UIMenu *)sceneMenu {
+    G3PlayExtent selected=[self sceneChoice];
+    NSMutableArray *items=[NSMutableArray array];
+    __weak G3Controller *owner=self;
+    for (NSNumber *value in @[@720,@540]) {
+        unsigned preset=value.unsignedIntValue;
+        CGSize view=_screen.playViewport;
+        if (view.width<=0 || view.height<=0) view=self.view.bounds.size;
+        G3PlayExtent size=g3PlayExtent(preset,view.width,view.height);
+        NSString *label=[NSString stringWithFormat:@"%up  ·  %u × %u",preset,size.width,size.height];
+        UIAction *action=[UIAction actionWithTitle:label image:nil identifier:nil handler:^(UIAction *action) {
+            [owner selectScene:size preset:preset];
+        }];
+        if (g3SameSize(selected,size)) action.state=UIMenuElementStateOn;
+        [items addObject:action];
+    }
+    [items addObject:[UIAction actionWithTitle:@"自定义尺寸…" image:nil identifier:nil handler:^(UIAction *action) {
+        [owner editScene];
+    }]];
+    NSString *title=[NSString stringWithFormat:@"内部渲染  ·  %u × %u",selected.width,selected.height];
+    return [UIMenu menuWithTitle:title children:items];
 }
 #endif
 - (void)refreshGraphicsMenu {
@@ -307,23 +383,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         [UIMenu menuWithTitle:@"显示帧率上限" children:@[autoRate,limit]],
         [UIMenu menuWithTitle:@"输出分辨率（不改变内部渲染）" children:sizes]
     ]];
-#if G3_PAIRED_INTERNAL
-    if([self alternateInternalAvailable]) {
-        NSMutableArray<UIAction *> *choices=[NSMutableArray array];
-        unsigned selected=[self mobileInternalHeight];
-        for(NSNumber *value in @[@720,@540]) {
-            unsigned height=value.unsignedIntValue;
-            NSString *title=height==540 ? @"540p（适配屏幕）" : @"720p（默认，适配屏幕）";
-            UIAction *entry=[UIAction actionWithTitle:title image:nil identifier:nil handler:^(__kindof UIAction *action) {
-                if(height==540) [NSUserDefaults.standardUserDefaults setObject:value forKey:@"G3PrePlayInternalHeight"];
-                else [NSUserDefaults.standardUserDefaults removeObjectForKey:@"G3PrePlayInternalHeight"];
-                [weakSelf refreshGraphicsMenu];
-            }];
-            entry.state=selected==height ? UIMenuElementStateOn : UIMenuElementStateOff;
-            [choices addObject:entry];
-        }
-        [groups insertObject:[UIMenu menuWithTitle:@"内部渲染分辨率（含游戏内 UI）" children:choices] atIndex:1];
-    }
+#if G3_PLAY_ASPECT
+    UIMenu *scene=[self sceneMenu];
+    [groups insertObject:scene atIndex:1];
+    _sceneButton.menu=scene;
+    _sceneButton.accessibilityValue=scene.title;
 #endif
     UIAction *performance=g3PerformanceDiagnosticsAction(NSUserDefaults.standardUserDefaults,^{
         [weakSelf refreshGraphicsMenu];
@@ -408,6 +472,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #endif
         _pad.frame = self.view.safeAreaLayoutGuide.layoutFrame;
         [_fpsHUD layoutInPad:_pad];
+#if G3_PLAY_ASPECT
+        CGRect safe=_pad.frame;
+        CGFloat x=CGRectGetMinX(safe)+safe.size.width*.68;
+        _sceneButton.frame=CGRectMake(round(x)-22,CGRectGetMinY(safe)+6,44,44);
+#endif
         return;
     }
 #endif
@@ -442,6 +511,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #ifdef GOW3_IOS_PLAY
     _stack.hidden = _screen.showVideo;
     _pad.hidden = !_screen.showVideo;
+#if G3_PLAY_ASPECT
+    _sceneButton.hidden=!_screen.showVideo;
+#endif
 #if !defined(G3_IOS_FIRST_BATTLE)
     _art.autoResizeDrawable = !_screen.showVideo || !_playOutputWidth;
 #endif
@@ -678,9 +750,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _screen.mobilePresentationFPSCap=cap;
 #if G3_PLAY_ASPECT
     _screen.playViewport=self.view.bounds.size;
-#endif
-#if G3_PAIRED_INTERNAL
-    _screen.selectedInternalHeight=_playButton ? [self mobileInternalHeight] : 720;
+    if (![_screen requestSceneSize:[self sceneChoice]]) {
+        [self error:@"请在图形设置中选择较小的内部渲染尺寸。" retry:YES];
+        return;
+    }
+    [self refreshGraphicsMenu];
 #endif
     g3_mobile_log("preplay-graphics presentation-cap=%u drawable-width=%u",cap,_playOutputWidth);
     const int audioDiagnostics=_playButton ? g3AudioDiagnosticsChoice(NSUserDefaults.standardUserDefaults) : -1;
@@ -778,11 +852,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 }
 
 - (void)load:(NSURL *)rom shaders:(NSURL *)shaders attempt:(uint64_t)attempt {
-#if G3_PAIRED_INTERNAL
-    NSString *bundle=[self pairedGameBundle:_screen.selectedInternalHeight==540 ? 540 : 720];
-#else
     NSString *bundle = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Game"];
-#endif
     NSDictionary *pins = _pins;
     BOOL preview = [pins[@"preview"] boolValue];
 #ifdef G3_IOS_FIRST_BATTLE

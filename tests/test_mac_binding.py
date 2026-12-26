@@ -131,7 +131,7 @@ class MacBindingPlan(unittest.TestCase):
             run("xcrun", "--sdk", "macosx", "clang", "-arch", "arm64",
                 "-mmacosx-version-min=26.0", "-fobjc-arc", "-fblocks",
                 "-Wall", "-Wextra", "-Werror", "-I", IOS, "-I", temp,
-                HARNESS, "-framework", "Foundation", "-framework", "Metal",
+                "-DG3_PLAY_ASPECT=1", HARNESS, "-framework", "Foundation", "-framework", "Metal",
                 "-o", temp / "binding")
             result = subprocess.run([temp / "binding", temp / "fixture.metallib"],
                                     cwd=ROOT, text=True, capture_output=True, timeout=45)
