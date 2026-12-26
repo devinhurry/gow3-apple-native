@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#import "PsoPriority.h"
 #import "MetalPipelines.h"
 #include "PsoArchivePolicy.h"
 #include "GuestAux.h"
@@ -1082,6 +1083,12 @@ static _Thread_local BOOL g3BundledPrewarm;
                 [queued addObject:key];
                 [tasks addObject:@[row,@(bundled)]];
             }
+        }
+        const char *priority=getenv("G3_PSO_PRIORITY");
+        if (priority && !strcmp(priority,"1") && user.count) {
+            NSUInteger moved=g3RankWarmTasks(tasks,[NSSet setWithArray:user]);
+            fprintf(stderr,"Metal 4 priority warmup: %lu/%lu tasks moved\n",
+                    (unsigned long)moved,(unsigned long)tasks.count);
         }
     }
     // Let successful demands persist as soon as the old rows have been merged,

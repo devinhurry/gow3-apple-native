@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 
+import shader_tuning
 from aot import HERE
 from shaders import cross_args, entry_point, final_msl, shader_toolchain
 from shader_recipe import entry_key, linked_key, publish_receipt, receipt_matches
@@ -318,6 +319,7 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
                 source = source[:start] + b"constant float4& g3_view [[buffer(28)]]" + delimiter + source[start:]
                 source = source.replace(b"return out;", b"out.gl_Position.xy *= g3_view.xy; "
                                         b"out.gl_Position.z = dot(out.gl_Position.zw, g3_view.zw); return out;")
+            source = shader_tuning.tune(source, name, build_recipe.get("tuning", ()))
         ms.write_bytes(source)
         subprocess.run([metal, *flags, ms, "-o", air], cwd=out, check=True)
         publish_receipt(stamp, key, (ms, air))

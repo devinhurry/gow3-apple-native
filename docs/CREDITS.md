@@ -81,3 +81,12 @@ FPS" by kvicken, including its swing-energy correction. The XML definition and
 attribution remain intact. Native preparation bakes both changes into the boot
 image and scanner input before generating C; it does not invent a second timing
 patch or change the original 60 FPS profile.
+
+The opt-in desktop copy-range experiment adapts
+[Daedalus 239b7df](https://github.com/erickmendes22/gow3_android_daedalus_fork/commit/239b7df8145e5716e18102a3d74de41ecc65dc1f)
+to the existing page tracker. The Metal and AOT experiments were informed by
+[GOW3rehooked](https://github.com/cuesta4/GOW3rehooked/tree/1b226a9),
+including its [loader budget](https://github.com/cuesta4/GOW3rehooked/commit/a511732)
+and [particle options](https://github.com/cuesta4/GOW3rehooked/commit/98f6c0a).
+The Mac measurements and implementation differences are described in
+[the first-battle report](metal4-battle-ab.md).

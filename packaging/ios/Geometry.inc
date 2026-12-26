@@ -399,6 +399,8 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             return g3BindError(stage,__LINE__,i);
         enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
     }
+    G3MaterialGroup *group=_materialGroups && !probe && stageMask==MTLRenderStageFragment ?
+        g3MaterialGroup(_materialGroups,data,stage) : NULL;
     for (NSUInteger k=0;k<count;k++) {
         const G3BindingOp *op=ops+k;
         if (!op->used) continue;
@@ -412,7 +414,11 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
                 g3TextureProbeBytes(probe,normalized,sizeof(normalized));
                 ++probe->images; // GPU pixels were not read or attested
             }
-            id<MTLTexture> texture=[self material:t multisample:op->textureType==MTLTextureType2DMultisample];
+            id<MTLTexture> texture=nil;
+            if (group && group->keys[index] && op->textureType==MTLTextureType2D)
+                texture=[self groupMaterial:group->keys[index] descriptor:t];
+            if (texture) ++_materialGroups->reused;
+            else texture=[self material:t multisample:op->textureType==MTLTextureType2DMultisample];
             if (base && (texture.parentTexture ?: texture)==base) {
                 texture=[self readableCopy:texture];
                 if ((t[3]&4095)==0xf2e) texture=g3BGR(texture,texture.pixelFormat);
@@ -434,7 +440,11 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         }
         if (op->type==MTLBindingTypeSampler && index<stage->samplers) {
             if (probe) g3TextureProbeBytes(probe,stage->descriptors+stage->samplerAt[index],4*sizeof(uint32_t));
-            id<MTLSamplerState> sampler=[self materialSampler:stage->descriptors+stage->samplerAt[index]];
+            id<MTLSamplerState> sampler=group ? group->states[index] : nil;
+            if (!sampler) {
+                sampler=[self materialSampler:stage->descriptors+stage->samplerAt[index]];
+                if (group) group->states[index]=sampler;
+            }
             if (!sampler) return g3BindError(stage,__LINE__,index);
             if (g3TableImage(table,index,sampler.gpuResourceID,YES,sampler)) [objects addObject:sampler];
             continue;

@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Structural and accounting tests. Does not need game files."""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'packaging/ios'))
+sys.path.insert(0, str(ROOT / 'tools'))
+import particle_mode
+import shader_tuning as tune
+import wad_budget
+from metal4_battle_ab import PAD, read_run
+
+
+class Tuning(unittest.TestCase):
+    def test_options(self):
+        with patch.dict(os.environ, G3_OFFLINE_TUNE=""):
+            self.assertEqual(tune.enabled(), [])
+            self.assertEqual(tune.tune(b"unmodified", "g3_107d87f9d56574cf_0", []), b"unmodified")
+            os.environ["G3_OFFLINE_TUNE"] = "filter,cse"
+            self.assertEqual(tune.enabled(), ["cse", "filter"])
+            for bad in ["bogus", "cse,cse", "alpha,"]:
+                os.environ["G3_OFFLINE_TUNE"] = bad
+                with self.assertRaises(ValueError):
+                    tune.enabled()
+        for fn in [tune.early_alpha, tune.matrix, tune.schedule, tune.cse]:
+            with self.assertRaises(ValueError):
+                fn("unexpected\n")
+
+    def test_matrix(self):
+        block = ""
+        for n in range(3):
+            if n:
+                block += f"    uint _1{n} = _0 + {n}u;\n    uint _{n} = (_1{n} < _0) ? 4294967295u : _1{n};\n"
+            block += f"""    float _9{n};
+    if (_{n} < ((ssbo_1BufferSize - 0) / 4))
+    {{
+        _9{n} = ssbo_1.data[_{n}];
+    }}
+    else
+    {{
+        _9{n} = 0.0;
+    }}
+"""
+        block += "    float4 _15 = float4(float3(_90, _91, _92), 0.0);\n"
+        out = tune.matrix(block * 32)
+        self.assertEqual(out.count("packed_float3"), 32)
+        self.assertIn("g3_len_15 - _0 >= 3u", out)
+        self.assertIn("g3_len_15 - _0 > 1u", out)
+        self.assertNotIn("packed_float4", out)
+        with self.assertRaises(ValueError):
+            tune.matrix((block * 32).replace("ssbo_1.data", "ssbo_2.data", 1))
+
+    def test_immutable_index(self):
+        src = "    uint _1 = x;\n    uint _2 = _1 * 16u;\n    uint _3 = _1 * 16u;\n"
+        self.assertIn("_3 = _2;", tune.cse(src))
+        with self.assertRaises(ValueError):
+            tune.cse(src + "    _1 = y;\n")
+        with self.assertRaises(ValueError):
+            tune.cse(src + "    _2 = y;\n")
+
+    def test_ordered_sum(self):
+        src = "".join(f"    float _{i} = t.sample(s, uv).x;\n" for i in range(33))
+        expr = "_0"
+        for i in range(1, 32):
+            expr = f"fma(1.0, {expr}, _{i})"
+        for component in "xyz":
+            src += f"    out.frag_color0.{component} = fma(0.03125, {expr}, _32);\n"
+        out = tune.schedule(src)
+        self.assertEqual(out.count(".sample("), 33)
+        self.assertEqual(out.count("fma("), src.count("fma("))
+        self.assertLess(out.index("g3sum1 = fma(1.0, _0, _1)"), out.index("float _2 ="))
+        self.assertIn("g3sum31 = fma(1.0, g3sum30, _31);", out)
+
+    def test_early_alpha(self):
+        source = """    float4 _1 = fs_img0.sample(s, uv);
+    float _2 = precise::log2(_1.x);
+    float _3 = fma(1.0, fma(in.fs_in_attr0.w, _1.w, 0.0), in.fs_in_attr1.w);
+    bool _4 = 0.0 > fma(1.0, -0.00999999977648258209228515625, _3);
+    if (!_4)
+    {
+        float4 _5 = fs_img1.sample(s, uv);
+    }
+    if (_4)
+    {
+        discard_fragment();
+    }
+"""
+        value = tune.early_alpha(source)
+        self.assertLess(value.index("discard_fragment"), value.index("log2"))
+        self.assertEqual(value.count("discard_fragment"), 1)
+        self.assertEqual(value.count(".sample("), 2)
+        with self.assertRaises(ValueError):
+            tune.early_alpha(source.replace("_1.w", "_2.w"))
+
+    def test_aot_qualification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / particle_mode.UNIT
+            f.write_text('void f_198ba0(BbCpu *c) {\nr[0] = ((B + 0x476304ull));\nL_198bdb: return;\n}')
+            with self.assertRaises(ValueError):
+                particle_mode.enable_half_resolution(f)
+            with patch.object(particle_mode, "DIGEST", hashlib.sha256(f.read_bytes()).hexdigest()):
+                source = particle_mode.enable_half_resolution(f)
+                self.assertIn(b'getenv("G3_HALF_PARTICLES")', source)
+                self.assertNotIn(b'rc_st', f.read_bytes())
+            g = Path(tmp) / next(iter(wad_budget.UNITS))
+            g.write_text('L_45: { extern RcFn d_1f3a80; call(); }\n')
+            with self.assertRaises(ValueError):
+                wad_budget.expand(g)
+            with patch.dict(wad_budget.UNITS, {g.name: (hashlib.sha256(g.read_bytes()).hexdigest(), 1)}):
+                value = wad_budget.expand(g)
+                self.assertEqual(value.count(b"call();"), 1)
+                self.assertIn(b"12000000", value)
+                self.assertIn(b"!= 3", value)
+
+    @unittest.skipUnless(shutil.which("c++"), "C++ compiler required")
+    def test_copy_ranges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "copy"
+            subprocess.run(["c++", "-std=c++20", "-I", ROOT/"gpu/shadps4", "-x", "c++",
+                            ROOT/"tests/copy_ranges.cpp", "-o", binary], check=True)
+            subprocess.run([binary], check=True)
+
+    def test_window(self):
+        data = """AIR_GAIA_CHECKPOINT source=existing-exact-inode positive_read_bytes=278528 complete=1
+AIR_GAIA_PREVIEW id=8 frame=1
+G3 guest 2x surfaces use 2 host samples
+LOAD0 time=10
+STATS fc=1 draws=3 fx=2 v1=0 v2=0 time=20
+STATS fc=260 draws=6 fx=3 v1=1 v2=1 time=30
+STATS fc=520 draws=8 fx=4 v1=1 v2=2 time=40
+MEASURE fc=260 frames=3000 drawn=2999 time=1000
+MEASURE fc=520 frames=3260 drawn=3259 time=5200001000
+End of bounded run
+"""
+        for frame, (mask, x, y, duration) in zip([1750, 2250, 2400, 2500, 2550, 2600, 2650, 2680], PAD):
+            data += f"Pad at frame {frame}: buttons={mask} left={x},{y} hold={duration}\n"
+        data += ''.join(f"Mac exact output {i}: 20000000 ns, drawn=1, changed=0, generated=0\n"
+                        for i in range(3001, 3261))
+        result = read_run(data)
+        self.assertEqual((result["fps"], result["p95_output_ms"], result["new"]), (50, 20, 260))
+        for old, new in [("generated=0", "generated=1"), ("3001:", "3002:"), ("drawn=3259", "drawn=3200"),
+                         ("buttons=40 ", "buttons=0 "),
+                         ("End of bounded run", ""), ("fc=520", "fc=519")]:
+            with self.assertRaises(ValueError):
+                read_run(data.replace(old, new, 1))

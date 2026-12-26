@@ -80,6 +80,11 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
 - (id<MTLTexture>)resolveColor:(id<MTLTexture>)source address:(uintptr_t)address format:(MTLPixelFormat)format {
     (void)source; (void)address; (void)format; return nil;
 }
+- (id<MTLTexture>)exposureView:(id<MTLTexture>)texture address:(uintptr_t)address
+                        width:(unsigned)width height:(unsigned)height {
+    (void)texture; (void)address; (void)width; (void)height;
+    return nil;
+}
 // This fixture isolates the ordinary material path, without an adaptive surface owner.
 - (id<MTLTexture>)colorView:(id<MTLTexture>)texture address:(uintptr_t)address format:(MTLPixelFormat)format swizzle:(BOOL)swizzle {
     (void)address;
@@ -195,11 +200,17 @@ int main(void) {
             uint32_t t[8]; fillDescriptor(t,10,13);
             id<MTLTexture> first=[screen material:t];
             CHECK(pixelIs(first,0x11,YES));
+            NSData *groupKey=[NSData dataWithBytes:t length:sizeof(t)];
+            CHECK([screen groupMaterial:groupKey descriptor:t]==first);
+            [screen setSurface:liveB at:GuestAddress];
+            CHECK(![screen groupMaterial:groupKey descriptor:t]);
+            [screen setSurface:nil at:GuestAddress];
             CHECK([screen material:t]==first);
             [screen rotateKeys]; // evict the interned NSData, not Replay's region
             CHECK([screen material:t]==first);
             memset(guestA,0x22,sizeof(guestA));
             [screen.replay wrote:GuestAddress bytes:256];
+            CHECK(![screen groupMaterial:groupKey descriptor:t]);
             id<MTLTexture> changed=[screen material:t];
             CHECK(changed && changed!=first && pixelIs(changed,0x22,YES));
             guestMapped=NO; generation+=2;
@@ -208,6 +219,7 @@ int main(void) {
             id<MTLTexture> remapped=[screen material:t];
             CHECK(remapped && remapped!=changed && pixelIs(remapped,0x55,YES));
             CHECK([screen material:t]==remapped);
+            CHECK([screen groupMaterial:groupKey descriptor:t]==remapped);
             puts("PASS: texture hits and invalidation");
 
             // These decoder planes must snapshot live guest bytes every time,
