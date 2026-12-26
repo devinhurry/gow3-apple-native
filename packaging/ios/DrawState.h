@@ -77,7 +77,34 @@ static BOOL g3TableImage(id<MTL4ArgumentTable> table,NSUInteger i,MTLResourceID 
 static void g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineState> ps,
                         id<MTLDepthStencilState> cur_ds,const G3Draw *draw,const float *vp,BOOL symmetric) {
     const uint32_t *c=draw->context;
-    struct { uint32_t st_ref[2]; float blend_color[4]; } S={{c[0x10c]&255,c[0x10d]&255},{}};
+    // GCN stencil Replace writes STENCILOPVAL (top byte of 0x10c/0x10d);
+    // Metal Replace writes the reference value, which is also the compare
+    // operand (STENCILTESTVAL, low byte). When compare is Always the test
+    // value is unused, so the reference must carry OPVAL or producers mark
+    // the surface with TESTVAL (Gaia first battle: ground marked 0xff, the
+    // shadow receiver Greater/ref=95 test then rejects every shadow pixel).
+    // Conflict case (compare!=Always + Replace + TESTVAL!=OPVAL) cannot be
+    // expressed with one Metal reference: keep TESTVAL and census it.
+    // See docs/ios-shadow-stencil-opval-20261226.md.
+    uint32_t st_ref[2];
+    for (int face=0;face<2;face++) {
+        uint32_t word=c[0x10c+face], test=word&255, opval=word>>24;
+        unsigned ops=(c[0x10b]>>(face?12:0))&0xfff;
+        unsigned compare=(c[0x200]>>(face?20:8))&7;
+        BOOL replace=NO;
+        for (int i=0;i<3;i++) { unsigned op=(ops>>(4*i))&15; replace|=op>=2&&op<=4; }
+        if (replace&&compare==MTLCompareFunctionAlways&&(!face||(c[0x200]&128))) st_ref[face]=opval;
+        else {
+            st_ref[face]=test;
+            if (replace&&test!=opval) {
+                static uint64_t census;
+                if (!(++census&(census-1)))
+                    NSLog(@"stencil-replace-conflict census=%llu face=%d compare=%u test=%u opval=%u",
+                          census,face,compare,test,opval);
+            }
+        }
+    }
+    struct { uint32_t st_ref[2]; float blend_color[4]; } S={{st_ref[0],st_ref[1]},{}};
     memcpy(S.blend_color,c+0x105,sizeof S.blend_color);
     MTLViewport v={vp[1]-fabs(vp[0]),vp[3]-fabs(vp[2]),2*fabs(vp[0]),2*fabs(vp[2]),
                    vp[5]-(symmetric ? vp[4] : 0),vp[5]+vp[4]};
