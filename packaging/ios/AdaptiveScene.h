@@ -8,7 +8,8 @@
 
 typedef struct {
     uint64_t start, last, renders, gpu, invalid;
-    unsigned slow, fast, preset;
+    uint64_t shortStart, shortRenders, shortGPU;
+    unsigned pressure, slow, fast, preset;
 } G3AdaptiveScene;
 
 static inline G3PlayExtent g3AdaptiveExtent(unsigned preset,G3PlayExtent guest) {
@@ -21,12 +22,32 @@ static inline G3PlayExtent g3AdaptiveExtent(unsigned preset,G3PlayExtent guest) 
 static inline unsigned g3AdaptiveStep(G3AdaptiveScene *s,uint64_t now,uint64_t renders,
                                       uint64_t gpu,uint64_t invalid) {
     const unsigned preset=s->preset ? s->preset : 432;
-    if (!s->start || now<=s->last || now-s->last>250000000 || renders<s->renders ||
-        invalid!=s->invalid || gpu<s->gpu) {
-        *s=(G3AdaptiveScene){.start=now,.last=now,.renders=renders,.gpu=gpu,.invalid=invalid,.preset=preset};
+    if (!s->start || now<=s->last || now-s->last>250000000 || renders<s->shortRenders ||
+        invalid!=s->invalid || gpu<s->shortGPU) {
+        *s=(G3AdaptiveScene){.start=now,.last=now,.renders=renders,.gpu=gpu,.invalid=invalid,.preset=preset,
+                             .shortStart=now,.shortRenders=renders,.shortGPU=gpu};
         return preset;
     }
     s->last=now;
+    // At 20 FPS two full windows would keep a heavy scene over budget for
+    // three seconds. Require two separate bursts so a lone hitch can't resize.
+    const uint64_t n=renders-s->shortRenders;
+    if (n>=6) {
+        const uint64_t wallNs=(now-s->shortStart)/n, gpuNs=(gpu-s->shortGPU)/n;
+        const unsigned pressure=wallNs>=33000000 && gpuNs>=25000000 ? 2 :
+                                wallNs>=22000000 && gpuNs>=17000000 ? 1 : 0;
+        if (pressure && s->pressure && preset>360) {
+            // Skip a second drain and texture migration under severe load.
+            unsigned next=preset==432 || (pressure==2 && s->pressure==2) ? 360 : 432;
+            *s=(G3AdaptiveScene){.preset=next};
+            return next;
+        }
+        if (pressure) s->fast=0;
+        s->pressure=pressure;
+        s->shortStart=now;
+        s->shortRenders=renders;
+        s->shortGPU=gpu;
+    }
     const uint64_t count=renders-s->renders;
     if (count<30 && now-s->start<2000000000) return preset;
     unsigned next=preset;
@@ -38,7 +59,10 @@ static inline unsigned g3AdaptiveStep(G3AdaptiveScene *s,uint64_t now,uint64_t r
         s->fast=wallNs<17000000 && gpuNs && gpuNs<9500000 ? (s->fast<8 ? s->fast+1 : 8) : 0;
         if (s->slow>=2 && preset>360) next=preset==540 ? 432 : 360;
         if (s->fast>=8 && preset<540) next=preset==360 ? 432 : 540;
-    } else s->slow=s->fast=0;
+    } else {
+        *s=(G3AdaptiveScene){.preset=preset};
+        return preset;
+    }
     if (next!=preset) *s=(G3AdaptiveScene){.preset=next};
     else { s->start=now; s->renders=renders; s->gpu=gpu; }
     return next;

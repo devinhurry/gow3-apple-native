@@ -14,7 +14,7 @@ typedef struct {
     uint64_t copies, attributedCopies, generated, cap, offered, unavailable, submits, callbacks;
     uint64_t confirmed, zeroTime, duplicateTime, newPicture, repeatPicture, unknownPicture;
     uint64_t newSource, repeatSource, unknownSource;
-    double first, last, actualTimes[G3PaceDeltaMax];
+    double first, last, previous, actualTimes[G3PaceDeltaMax];
     unsigned actualCount;
     bool actualOverflow;
 } G3PaceWindowStats;
@@ -62,7 +62,10 @@ static inline bool g3PaceWindowActive(const G3PaceObservation *p) {
 static inline bool g3PaceTake(G3PaceObservation *p,G3PaceWindowStats *summary) {
     if (!g3PaceWindowActive(p)) return false;
     *summary=p->window;
-    p->window=(G3PaceWindowStats){0};
+    // Include the interval across reports once, without counting an extra
+    // callback or carrying feedback across a scene reset.
+    const double last=fmax(summary->last,summary->previous);
+    p->window=(G3PaceWindowStats){.previous=summary->actualOverflow ? 0 : last};
     return true;
 }
 
@@ -86,22 +89,37 @@ static inline bool g3PaceCopy(G3PaceObservation *p,uint64_t scene,uint64_t pictu
     return g3PaceTake(p,summary);
 }
 
-static inline bool g3PaceActualIntervals(G3PaceWindowStats *w,double *p95,double *max) {
-    const unsigned n=w->actualCount;
-    if (n<2 || w->actualOverflow) return false;
-    double deltas[G3PaceDeltaMax-1];
-    unsigned count=0;
-    for (unsigned i=1;i<n;++i) {
-        double d=w->actualTimes[i]-w->actualTimes[i-1];
-        if (!(d>0)) continue;
-        unsigned j=count++;
-        while (j && deltas[j-1]>d) { deltas[j]=deltas[j-1]; --j; }
-        deltas[j]=d;
+typedef struct {
+    unsigned count, lowCount;
+    double p95Ms, p99Ms, maxMs, lowFPS;
+} G3PaceIntervals;
+
+static inline G3PaceIntervals g3PaceActualIntervals(const G3PaceWindowStats *w) {
+    G3PaceIntervals r={.p95Ms=-1,.p99Ms=-1,.maxMs=-1,.lowFPS=-1};
+    if (w->actualOverflow) return r;
+    double deltas[G3PaceDeltaMax];
+    double previous=w->previous;
+    for (unsigned i=0;i<w->actualCount;++i) {
+        const double when=w->actualTimes[i];
+        if (when<=previous) continue; // late callback from a closed window
+        if (previous>0) {
+            const double d=when-previous;
+            unsigned j=r.count++;
+            while (j && deltas[j-1]>d) { deltas[j]=deltas[j-1]; --j; }
+            deltas[j]=d;
+        }
+        previous=when;
     }
-    if (!count) return false;
-    *p95=deltas[(95*count+99)/100-1]*1000;
-    *max=deltas[count-1]*1000;
-    return true;
+    if (!r.count) return r;
+    r.p95Ms=deltas[(95*r.count+99)/100-1]*1000;
+    r.p99Ms=deltas[(99*r.count+99)/100-1]*1000;
+    r.maxMs=deltas[r.count-1]*1000;
+    // Reciprocal of the mean duration of the slowest ceil(N / 100) intervals.
+    r.lowCount=(r.count+99)/100;
+    double seconds=0;
+    for (unsigned i=0;i<r.lowCount;++i) seconds+=deltas[r.count-1-i];
+    r.lowFPS=r.lowCount/seconds;
+    return r;
 }
 
 static inline void g3PacePresented(G3PaceObservation *p,uint64_t scene,uint64_t picture,double when) {

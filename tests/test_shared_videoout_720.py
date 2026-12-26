@@ -32,5 +32,12 @@ class VideoOut720(unittest.TestCase):
         self.assertTrue(receipt["precise_intervals"]["complete"])
         self.assertEqual(receipt["precise_intervals"]["new_draw_p99_ms"],20)
         self.assertEqual(receipt["precise_intervals"]["worst_sliding_60_output_new_draws_per_second"],50)
-        lines[-1]=lines[-1].replace("20000000","20000001")
+        self.assertEqual(receipt["precise_intervals"]["new_draw_low1_count"],8)
+        self.assertEqual(receipt["precise_intervals"]["new_draw_low1_fps"],50)
+        # Slowest eight total 200 ms. Keep totals per block unchanged.
+        lines[-1]=lines[-1].replace("20000000","60000000")
+        for i in range(2,6):
+            lines[-i]=lines[-i].replace("20000000","10000000")
+        self.assertEqual(raw_720_receipt(lines,3101)["precise_intervals"]["new_draw_low1_fps"],40)
+        lines[-1]=lines[-1].replace("60000000","60000001")
         self.assertFalse(raw_720_receipt(lines,3101)["precise_intervals"]["complete"])

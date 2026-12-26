@@ -23,9 +23,10 @@ int main(void) {
     assert(g3AdaptiveStep(&state,now,draws,gpu,invalid)==432);
     // A slow CPU alone cannot lower resolution. One GPU spike can't either.
     assert(frames(90,52070,8000)==432);
-    assert(frames(30,52070,48020)==432);
-    assert(frames(30,16667,14500)==432);
-    assert(frames(59,52070,48020)==432);
+    assert(frames(1,160000,150000)==432);
+    assert(frames(29,16667,10000)==432);
+    // Same load as the phone log. No three-second wait to drop one level.
+    assert(frames(11,52070,48020)==432);
     assert(frames(1,52070,48020)==360);
     assert(frames(61,60000,42000)==360);
     assert(frames(239,16667,9000)==360);
@@ -33,17 +34,22 @@ int main(void) {
     assert(frames(241,16667,9000)==540);
     assert(frames(241,16667,9000)==540);
     // Discard partial windows on pause, missing timestamps and repeat flips.
-    assert(frames(30,44000,39000)==540);
+    assert(frames(6,44000,39000)==540);
     now+=5000000000ull;
-    assert(frames(31,44000,39000)==540);
+    assert(frames(7,44000,39000)==540);
     ++invalid;
-    assert(frames(31,44000,39000)==540);
+    assert(frames(7,44000,39000)==540);
     for (unsigned i=0;i<100;i++) {
         now+=20000000;
         assert(g3AdaptiveStep(&state,now,draws,gpu,invalid)==540);
     }
-    assert(frames(59,44000,39000)==540);
-    assert(frames(1,44000,39000)==432);
-    assert(frames(61,44000,39000)==360);
+    assert(frames(11,44000,39000)==540);
+    assert(frames(1,44000,39000)==360);
+    // A mixed pair only steps once. Mild pressure still uses long windows.
+    assert(frames(482,16667,9000)==540);
+    assert(frames(7,44000,39000)==540);
+    assert(frames(6,23000,18000)==432);
+    assert(frames(60,19000,15000)==432);
+    assert(frames(1,19000,15000)==360);
     return 0;
 }

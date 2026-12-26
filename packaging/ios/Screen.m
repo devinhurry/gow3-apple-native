@@ -535,11 +535,11 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
                   scene,picture,span,reason,w.copies,w.attributedCopies,w.generated,w.cap,w.offered,w.unavailable,w.submits,w.callbacks,
                   w.confirmed,rate,w.zeroTime,w.duplicateTime,w.newPicture,w.repeatPicture,w.unknownPicture,
                   w.newSource,w.repeatSource,w.unknownSource);
-    double p95=0,max=0;
-    const bool valid=g3PaceActualIntervals(&w,&p95,&max);
+    const G3PaceIntervals d=g3PaceActualIntervals(&w);
     g3_mobile_log("present-actual-intervals scene=%llu picture=%llu timestamps=%u overflow=%d valid=%d p95_ms=%.2f max_ms=%.2f "
-                  "last_render=%ux%u host_samples=%u",
-                  scene,picture,w.actualCount,w.actualOverflow,valid,p95,max,
+                  "intervals=%u p99_ms=%.2f low1_fps=%.2f low1_count=%u last_render=%ux%u host_samples=%u",
+                  scene,picture,w.actualCount,w.actualOverflow,d.count!=0,d.p95Ms,d.maxMs,
+                  d.count,d.p99Ms,d.lowFPS,d.lowCount,
                   (unsigned)(lastRender>>32),(unsigned)lastRender,samples);
 
 }

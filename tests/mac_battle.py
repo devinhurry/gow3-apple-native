@@ -146,12 +146,15 @@ def exact_720_intervals(lines, first, last, raw):
             pending=0
             seen=True
     order=sorted(draw_times)
+    low_count=(len(order)+99)//100
     pct=lambda p: round(order[max(1, math.ceil(p*len(order)))-1]/1e6,3)
     windows=[seq[i:i+60] for i in range(len(seq)-59)]
     return {"complete": bool(order), "new_draw_intervals":len(order),
             "new_draw_p50_ms":pct(.50) if order else None,
             "new_draw_p95_ms":pct(.95) if order else None,
             "new_draw_p99_ms":pct(.99) if order else None,
+            "new_draw_low1_count":low_count,
+            "new_draw_low1_fps":round(low_count*1e9/sum(order[-low_count:]),3) if low_count else None,
             "longest_new_draw_ms":round(max(order)/1e6,3) if order else None,
             "fraction_above_60fps_budget":round(sum(n*60>1_000_000_000 for n in order)/len(order),5) if order else None,
             "worst_sliding_60_output_new_draws_per_second":round(min(sum(x[1] for x in w)*1e9/sum(x[0] for x in w) for w in windows),3),
