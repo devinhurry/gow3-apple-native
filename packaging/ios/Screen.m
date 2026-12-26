@@ -367,6 +367,7 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     nvn_hmap _programs;
     G3MaterialGroups *_materialGroups;
     NSMutableData *_materialScratch, *_transferScratch;
+    id<MTLBuffer> _transferBuffers[2];
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
 #if G3_PLAY_ASPECT
@@ -1373,6 +1374,20 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     return YES;
 }
 
+// The serial worker waits for each bound transfer before returning. Use
+// separate shared allocations so the shader can read and write concurrently.
+static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *desc,
+                                     id<MTLBuffer> __strong *storage,NSUInteger row) {
+    NSUInteger bytes=row*desc.height;
+    if ((*storage).length<bytes) {
+        NSUInteger capacity=65536;
+        while (capacity<bytes) capacity*=2;
+        *storage=[device newBufferWithLength:capacity options:MTLResourceStorageModeShared];
+        if (!(*storage).contents) return nil;
+    }
+    return [*storage newTextureWithDescriptor:desc offset:0 bytesPerRow:row];
+}
+
 // The CS reads exactly the requested subrectangle and writes one integer
 // texel per invocation. Keep the original coordinates, dimensions and CS.
 // Transfer only that rectangle, preserving guest writes to all other bytes.
@@ -1423,6 +1438,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     [table setAddress:data.gpuAddress+offsetof(TransferData,sizes) atIndex:25];
     NSMutableArray *objects=[NSMutableArray arrayWithObjects:table,set,commands,pipeline,nil];
     id<MTLTexture> output=nil;
+    const uint8_t *result=NULL;
     __attribute__((objc_precise_lifetime)) NSMutableData *pixels=_transferScratch;
     NSMutableData *offsets=nil;
     unsigned stride=0, texel=0, row=0;
@@ -1471,11 +1487,29 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
                                                                             width:w height:h mipmapped:NO];
         tDesc.storageMode=MTLStorageModeShared;
         tDesc.usage=i ? MTLTextureUsageShaderWrite : MTLTextureUsageShaderRead;
+        // Full, tightly packed integer copies need no texture conversion.
+        // Keep subrectangles and tiled surfaces on the region path below.
+        const size_t packed=(size_t)row*height;
+        if (mode==8 && width==w && height==h && row==stride &&
+            format==MTLPixelFormatRGBA32Uint && packed<=16u*1024*1024) {
+            NSUInteger align=[_device minimumLinearTextureAlignmentForPixelFormat:format];
+            if (align && row%align==0) {
+                id<MTLTexture> view=g3TransferView(_device,tDesc,&_transferBuffers[i],row);
+                if (!view) return NO;
+                id<MTLBuffer> buffer=_transferBuffers[i];
+                if (i) result=buffer.contents;
+                else runtime_memory_read_backing(address,buffer.contents,packed);
+                [set addAllocation:buffer];
+                [objects addObject:buffer];
+                [objects addObject:view];
+                [table setTexture:view.gpuResourceID atIndex:i];
+                continue;
+            }
+        }
         id<MTLTexture> image=[_device newTextureWithDescriptor:tDesc];
         if (!image) return NO;
         // replaceRegion consumes the source synchronously. The serial PM4
         // worker can use the same packed storage for the later getBytes.
-        const size_t packed=(size_t)row*height;
         if (pixels.length<packed) {
             pixels=[[NSMutableData alloc] initWithLength:packed];
             if (!pixels) return NO;
@@ -1520,8 +1554,10 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     [_replay encoded:objects];
     if (unbound || !row || !height) return YES;
     if (![self drainFor:G3DispatchReadback error:error]) return NO;
-    [output getBytes:pixels.mutableBytes bytesPerRow:row fromRegion:region mipmapLevel:0];
-    const uint8_t *result=pixels.bytes;
+    if (!result) {
+        [output getBytes:pixels.mutableBytes bytesPerRow:row fromRegion:region mipmapLevel:0];
+        result=pixels.bytes;
+    }
     const unsigned *map=offsets.bytes;
     /* G3_TRANSFER_WRITEBACK_BEGIN */
     // One logical run per linear row, or per consecutive set of tiled

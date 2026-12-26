@@ -109,3 +109,16 @@ M2 Air 16 GB，macOS 26.6.2，ARM64 无窗口 Metal 4，完整 CUSA01740 盖亚�
 持续战斗阶段的差异在于谁读取遮挡查询结果。GOW3rehooked [区分 CPU 读取与网格条件绘制](https://github.com/cuesta4/GOW3rehooked/blob/1b226a9/src/gpu/renderer_impl.h#L1224-L1241)，后者在首次使用前把已结束的查询[复制到 GPU 条件缓冲区](https://github.com/cuesta4/GOW3rehooked/blob/1b226a9/src/gpu/vk_gpu.cpp#L497-L511)。本项目的 `queryGuest` 会在 CPU 判断条件前通过 `waitPredicate` 等待对应提交。[此前的逐地址跟踪](mac-metal4-query-material-ab.md#producer-or-conservative-wait) 已找到确实依赖查询写入的案例。若在 Metal 4 试验 GPU 侧条件绘制，需先区分只影响绘制的查询和客体会读取的结果，验证别名、查询写回顺序及逐帧画面。本轮保留原有查询语义。
 
 本地 `mac-low/copyRuns/rowbench.c` 用真实映射测了 CPU 写回，1024 行、行距 4096 字节，逐行和每批 256 行交错，各测 20 次。每行 64、512、4096 字节时，逐行写入均值分别为 55.45、24.09、121.38 微秒，批量写入为 23.18、19.03、95.95 微秒。计时包含构造写入范围，不含缓存失效通知或 GPU 工作。这个环节每次只省几到几十微秒，无法单独解决转场长帧。
+
+## 2026-12-26 · 首战大纹理往返
+
+在上节相同的 M2 Air 和场景上，用 `91ad38b` 加分段计时，独立运行 `readyStreamProbe`，锚点 4414。复制 `readyCopySeed` 的缓存。诊断程序 SHA-256 为 `06269846e6bbca62d30100a28aafb7881db4dea6a8d6ced9fdd83a0b5f24c29a`。证据在同一测试根目录的 `mac-low/stream/{probe/profile.py,probe/link.py,diag.py}` 和该轮的 `play.log`、`summary.json`。
+
+全程有 237 次带纹理的拷贝，共 388.55 MiB，另有 1 次无纹理调用。宽 4096 的 39 次占 380 MiB。按调用内部的墙钟时间累计，读取源数据并上传花了 83.44 ms，提交并等待完成 345.73 ms，取回纹理 63.37 ms，发布客体写入 34.82 ms。等待包含同批或之前排队的 GPU 工作。这一轮有 23 次现场管线归档命中，开战附近仍有从源码创建 Metal 库的记录。归档命中数不能代替库创建计数。
+
+- 对完整、行距紧密且满足设备对齐要求的线性 RGBA32Uint 图像，使用[共享缓冲区上的纹理视图](https://developer.apple.com/documentation/metal/mtlbuffer/maketexture%28descriptor%3Aoffset%3Abytesperrow%3A%29?language=objc)。源和目标分开，单侧最多保留 16 MiB。仍由原始计算着色器执行，等提交成功后从目标缓冲区按原顺序写回。局部区域、带间距或分块图像仍走原区域处理。
+- `tests/test_mac_transfer_runs.py` 在开启 API 验证的 Metal 4 设备上执行离线编译的合成整数拷贝，交替使用 16×8、4096×248、64×8、4096×208、4096×248，检查每个字节、缓冲区复用和写入范围外的哨兵。
+
+本地 `mac-low/stream/bench.{py,m,log}` 用同一合成内核做 4096×208 对照。两种方式各热身一次、交错测量 20 次，每次核对 13 MiB 输出。计入 CPU 拷贝、创建纹理、编码、等待和取回，原方式平均 5.323 ms，共享视图平均 1.307 ms，其中提交至信号分别为 1.093、0.593 ms。这里没有其他游戏指令排队，不能直接换算成游戏帧率。
+
+另一次试验将 Thin1D 材质从锁定的可读页直接重排。在本地 `mac-low/stream/rows.c` 的 1456 组尺寸上，每轮预热一次再交错测六次。四轮逐字节相同，但直接重排均值为 9.20–9.80 ms，原先复制再重排为 8.13–8.57 ms。已撤掉材质试验，保留原快照路径。包含该试验的 `readyStreamSeed`、`readyStreamWarm` 和 `readyStreamRepeat` 不计入主线结果。

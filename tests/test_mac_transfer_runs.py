@@ -1,4 +1,5 @@
-"""Check Screen.m's real batched-write loop against its previous semantics."""
+"""Check the Metal 4 transfer views and exact guest writeback ranges."""
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -14,10 +15,40 @@ IOS = ROOT / 'packaging/ios'
 @unittest.skipUnless(sys.platform == 'darwin' and platform.machine() == 'arm64' and shutil.which('xcrun'),
                      'requires native Apple Silicon and Xcode')
 class TransferRuns(unittest.TestCase):
+    def test_shared_integer_views(self):
+        source = (IOS / 'Screen.m').read_text()
+        start = source.index('static id<MTLTexture> g3TransferView(')
+        end = source.index('\n}', start) + 2
+        with tempfile.TemporaryDirectory(prefix='transfer-view-') as folder:
+            tmp = Path(folder)
+            (tmp / 'TransferView.inc').write_text(source[start:end])
+            (tmp / 'copy.metal').write_text("""
+#include <metal_stdlib>
+using namespace metal;
+kernel void transfer(texture2d<uint, access::read> a [[texture(0)]],
+                     texture2d<uint, access::write> b [[texture(1)]],
+                     uint2 pos [[thread_position_in_grid]]) {
+    b.write(a.read(pos), pos);
+}
+""")
+            def build(*args):
+                subprocess.run(['xcrun', '--sdk', 'macosx', *args], cwd=tmp, check=True, timeout=60)
+            build('metal', '-target', 'air64-apple-macos26.0', '-std=metal4.0',
+                  '-c', 'copy.metal', '-o', 'copy.air')
+            build('metallib', 'copy.air', '-o', 'copy.metallib')
+            build('clang', '-arch', 'arm64', '-mmacosx-version-min=26.0', '-fobjc-arc',
+                  '-Wall', '-Wextra', '-Werror', '-I', tmp, ROOT / 'tests/mac_transfer_views.m',
+                  '-framework', 'Foundation', '-framework', 'Metal', '-o', 'views')
+            result = subprocess.run([tmp / 'views', tmp / 'copy.metallib'], timeout=30,
+                                    env=dict(os.environ, MTL_DEBUG_LAYER='1'))
+            if result.returncode == 77:
+                self.skipTest('Metal 4 device required')
+            self.assertEqual(result.returncode, 0)
+
     def test_production_loop_byte_ranges_and_failure_prefix(self):
         source = (IOS / 'Screen.m').read_text()
         transfer = source.index('- (BOOL)transfer:')
-        marker = source.index('    const uint8_t *result=pixels.bytes;', transfer)
+        marker = source.index('    if (![self drainFor:G3DispatchReadback error:error]) return NO;', transfer)
         begin_marker = '    /* G3_TRANSFER_WRITEBACK_BEGIN */\n'
         start = source.index(begin_marker, marker) + len(begin_marker)
         end = source.index('    /* G3_TRANSFER_WRITEBACK_END */\n', start)
