@@ -2,12 +2,49 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* Thin1DThin stores 8 by 8 blocks in Morton order within each microtile.
  * Decode unsigned BC4 to R8. One block covers 4 by 4 texels, including the
  * partial blocks at the right and bottom of non-aligned textures. */
 static inline unsigned g3_spread(unsigned x) {
     return (x&1) | ((x&2)<<1) | ((x&4)<<2);
+}
+
+// Thin1DThin elements are texels or entire BC blocks. The four horizontal
+// pairs in a tile row start at Morton offsets 0, 4, 16 and 20. Keep the
+// pair size constant so the compiler can use fixed-width loads and stores.
+static inline __attribute__((always_inline)) void g3UnswizzleRows(
+        uint8_t *dst,const uint8_t *src,unsigned cols,unsigned rows,
+        unsigned tileColumns,unsigned bytes) {
+    const unsigned full=cols&~7u;
+    for (unsigned y=0;y<rows;y++) {
+        const uint8_t *row=src+((size_t)(y/8)*tileColumns*64+2*g3_spread(y))*bytes;
+        uint8_t *linear=dst+(size_t)y*cols*bytes;
+        for (unsigned x=0;x<full;x+=8) {
+            const uint8_t *in=row+x*8*bytes;
+            uint8_t *out=linear+x*bytes;
+            memcpy(out,        in,         2*bytes);
+            memcpy(out+2*bytes,in+4*bytes, 2*bytes);
+            memcpy(out+4*bytes,in+16*bytes,2*bytes);
+            memcpy(out+6*bytes,in+20*bytes,2*bytes);
+        }
+        for (unsigned x=full;x<cols;x++)
+            memcpy(linear+x*bytes,row+(full*8+g3_spread(x))*bytes,bytes);
+    }
+}
+
+static inline int g3UnswizzleMaterial(uint8_t *dst,const uint8_t *src,unsigned cols,
+                                      unsigned rows,unsigned tileColumns,unsigned bytes) {
+    switch (bytes) {
+        case 1: g3UnswizzleRows(dst,src,cols,rows,tileColumns,1); break;
+        case 2: g3UnswizzleRows(dst,src,cols,rows,tileColumns,2); break;
+        case 4: g3UnswizzleRows(dst,src,cols,rows,tileColumns,4); break;
+        case 8: g3UnswizzleRows(dst,src,cols,rows,tileColumns,8); break;
+        case 16: g3UnswizzleRows(dst,src,cols,rows,tileColumns,16); break;
+        default: return 0;
+    }
+    return 1;
 }
 
 static inline size_t g3_bc_size(unsigned pitch, unsigned height) {

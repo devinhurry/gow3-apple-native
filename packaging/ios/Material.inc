@@ -275,27 +275,30 @@
         unsigned tileColumns=(pitch+8*block-1)/(8*block);
         size_t size=(size_t)tileColumns*((rows+7)/8)*64*bytes;
         if (size>64u*1024*1024) return nil;
+        // The serial PM4 producer owns both halves until replaceRegion
+        // returns. Reuse only storage, never a previous guest snapshot.
+        const size_t linearSize=(size_t)cols*rows*bytes;
+        __attribute__((objc_precise_lifetime)) NSMutableData *scratch=_materialScratch;
+        if (scratch.length<size+linearSize) {
+            scratch=[[NSMutableData alloc] initWithLength:size+linearSize];
+            if (!scratch) return nil;
+            if (size+linearSize<=8u*1024*1024) _materialScratch=scratch;
+        }
+        uint8_t *src=scratch.mutableBytes;
+        uint8_t *dst=src+size;
         for (unsigned layer=0;layer<layers;layer++) {
-            NSMutableData *tiled=[NSMutableData dataWithLength:size];
-            if (!g3Read(address,tiled.mutableBytes,size)) return nil;
-            NSMutableData *linear=[NSMutableData dataWithLength:cols*rows*bytes];
-            const uint8_t *src=tiled.bytes;
-            uint8_t *dst=linear.mutableBytes;
+            if (!g3Read(address,src,size)) return nil;
             {
                 G3_PHASE_SCOPE(detileTiming,GTDetile);
-                for (unsigned y=0;y<rows;y++) for (unsigned x=0;x<cols;x++) {
-                unsigned tileIndex=(y/8)*tileColumns+x/8;
-                unsigned element=64*tileIndex+g3_spread(x)+(g3_spread(y)<<1);
-                memcpy(dst+(y*cols+x)*bytes,src+element*bytes,bytes);
-                }
+                if (!g3UnswizzleMaterial(dst,src,cols,rows,tileColumns,bytes)) return nil;
             }
             {
                 G3_PHASE_SCOPE(uploadTiming,GTUpload);
                 [image replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:level slice:layer
-                                 withBytes:dst bytesPerRow:cols*bytes bytesPerImage:linear.length];
+                                 withBytes:dst bytesPerRow:cols*bytes bytesPerImage:linearSize];
             }
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
-            if (phaseMeasure) phasePayload+=linear.length;
+            if (phaseMeasure) phasePayload+=linearSize;
 #endif
             address+=size;
         }

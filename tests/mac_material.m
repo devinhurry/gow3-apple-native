@@ -10,6 +10,7 @@
 #include "PerfPhases.h"
 #import "SurfaceMap.h"
 #import "Texture.h"
+#import "SceneTexture.h"
 #import "TileLayout.h"
 #include <string.h>
 
@@ -41,6 +42,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
 @interface MaterialScreen : NSObject {
     id<MTLDevice> _device;
     BOOL _ps4DetileGPU, _ps4DetileStats;
+    NSMutableData *_materialScratch;
     G3MetalReplay *_replay;
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
@@ -142,13 +144,65 @@ static void freeMap(nvn_hmap *map) {
     *map=(nvn_hmap){0};
 }
 
+// Compare the full destination with the original element-wise Morton map.
+// Include all tail widths, padded pitches and the smallest mip levels.
+static int checkMaterialRows(void) {
+    uint8_t src[4*3*64*16],dst[19*17*16+1];
+    for (size_t i=0;i<sizeof(src);i++) src[i]=(uint8_t)(i*37+(i>>6)*11);
+    for (unsigned b=1;b<=16;b*=2)
+    for (unsigned h=1;h<=17;h++)
+    for (unsigned w=1;w<=19;w++)
+    for (unsigned pad=0;pad<=1;pad++) {
+        const unsigned tiles=(w+7)/8+pad;
+        memset(dst,0xa5,sizeof(dst));
+        CHECK(g3UnswizzleMaterial(dst,src,w,h,tiles,b));
+        for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
+            unsigned idx=64*((y/8)*tiles+x/8)+g3_spread(x)+2*g3_spread(y);
+            CHECK(!memcmp(dst+(y*w+x)*b,src+idx*b,b));
+        }
+        CHECK(dst[w*h*b]==0xa5);
+    }
+    CHECK(!g3UnswizzleMaterial(dst,src,1,1,1,3));
+    puts("PASS: exact material rows with padded tiles and partial mips");
+    return 0;
+}
+
+static int checkMaterialArray(id<MTLDevice> device) {
+    MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+    uint32_t t[8]; fillDescriptor(t,10,13);
+    t[2]=12|(8u<<14);
+    t[3]=(13u<<28)|(13u<<20)|(2u<<16)|0xfac;
+    t[4]=(15u<<13)|1;
+    for (size_t i=0;i<sizeof(guestA);i++) guestA[i]=(uint8_t)(i*23+(i>>6)*13);
+    id<MTLTexture> image=[screen material:t];
+    CHECK(image.arrayLength==2 && image.mipmapLevelCount==3);
+    unsigned offset=0;
+    for (unsigned level=0;level<3;level++) {
+        unsigned w=13>>level,h=9>>level,tiles=(w+7)/8;
+        for (unsigned layer=0;layer<2;layer++) {
+            uint8_t pixels[13*9*4];
+            [image getBytes:pixels bytesPerRow:w*4 bytesPerImage:w*h*4
+                 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:level slice:layer];
+            for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
+                unsigned idx=64*((y/8)*tiles+x/8)+g3_spread(x)+2*g3_spread(y);
+                CHECK(!memcmp(pixels+4*(y*w+x),guestA+offset+4*idx,4));
+            }
+            offset+=tiles*((h+7)/8)*256;
+        }
+    }
+    puts("PASS: Metal readback across reused mip and array storage");
+    return 0;
+}
+
 int main(void) {
+    CHECK(checkMaterialRows()==0);
     @autoreleasepool {
         if (@available(macOS 26.0,*)) {
             id<MTLDevice> device=MTLCreateSystemDefaultDevice();
             if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
                 fprintf(stderr,"Metal 4 device unavailable\n"); return 77;
             }
+            CHECK(checkMaterialArray(device)==0);
             MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
             CHECK(screen.replay);
             memset(guestA,0x11,sizeof(guestA)); memset(guestB,0x55,sizeof(guestB));

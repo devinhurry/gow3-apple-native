@@ -366,6 +366,7 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     G3DrawPsoLiveIndex *_drawLiveKeys;
     nvn_hmap _programs;
     G3MaterialGroups *_materialGroups;
+    NSMutableData *_materialScratch;
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
 #if G3_PLAY_ASPECT
