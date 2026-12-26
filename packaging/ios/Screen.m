@@ -343,6 +343,9 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     uint64_t _testReadbackNs[3];
 #endif
     nvn_hmap _depthStates;
+#if TARGET_OS_OSX
+    dispatch_queue_t _gameFeedback;
+#endif
     id<MTL4CommandQueue> _queue;
     id<MTLTexture> _texture;
     id<MTLRenderPipelineState> _pipeline;
@@ -1099,7 +1102,12 @@ static _Atomic unsigned airUiScanoutTraceBudget;
                                summary:&pacingWindow span:&pacingSpan];
     }
 #endif
+#if TARGET_OS_OSX
+    // submit: has already waited for this copy's successful feedback.
+    if (_displayRing) [_displayRing publishCompleted];
+#else
     if (_displayRing) [_displayRing publishOn:_queue];
+#endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     if (pacingReport) g3PacingReport(pacingScene,upcoming,pacingWindow,pacingSpan,"copies",
                                      atomic_load(&_videoOutSize),_singleSample ? 1 : 2);
@@ -3031,7 +3039,20 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         atomic_init(&_pacing,NULL);
 #endif
         _device = MTLCreateSystemDefaultDevice();
-        if ([_device supportsFamily:MTLGPUFamilyMetal4]) _queue = [_device newMTL4CommandQueue];
+        if ([_device supportsFamily:MTLGPUFamilyMetal4]) {
+#if TARGET_OS_OSX
+            // The serial VideoOut producer and GNM flight retirement both
+            // wait for these callbacks. Keep them off the default queue.
+            _gameFeedback=dispatch_queue_create("org.gow3.metal4.game-feedback",
+                dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0));
+            MTL4CommandQueueDescriptor *desc=[MTL4CommandQueueDescriptor new];
+            desc.feedbackQueue=_gameFeedback;
+            _queue=[_device newMTL4CommandQueueWithDescriptor:desc error:nil];
+            desc.feedbackQueue=nil;
+#else
+            _queue=[_device newMTL4CommandQueue];
+#endif
+        }
     }
     return self;
 }

@@ -33,6 +33,14 @@ class GraphicsPath(unittest.TestCase):
     def test_direct(self):
         audit(self.symbols, "/System/Library/Frameworks/Metal.framework/Metal", self.selectors)
 
+    def test_configured_metal4_queue(self):
+        configured = self.selectors.replace(b"newMTL4CommandQueue",
+                                            b"newMTL4CommandQueueWithDescriptor:error:\0setFeedbackQueue:")
+        audit(self.symbols, "", configured)
+        for missing in (b"newMTL4CommandQueueWithDescriptor:error:", b"setFeedbackQueue:"):
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                audit(self.symbols, "", configured.replace(missing, b"other"))
+
     def test_forbidden_renderers(self):
         for symbol, path, selector in (
             ("0 T _vkCmdDraw", "", b""), ("", "obj/libMoltenVK.a(private.o)", b""),

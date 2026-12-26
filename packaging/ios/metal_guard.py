@@ -15,7 +15,11 @@ def audit(symbols, dependencies, selectors):
                    "-[G3Timeline feedback:error:]", "-[G3MetalPipelines pipelineForKey:descriptor:error:]"):
         if symbol not in linked:
             raise ValueError(f"Missing native GNM implementation {symbol}")
-    for selector in (b"newMTL4CommandQueue", b"setArgumentTable:atStages:", b"useResidencySet:",
+    if (b"newMTL4CommandQueue\0" not in selectors and
+            not (b"newMTL4CommandQueueWithDescriptor:error:\0" in selectors and
+                 b"setFeedbackQueue:\0" in selectors)):
+        raise ValueError("Missing Metal 4 operation newMTL4CommandQueue")
+    for selector in (b"setArgumentTable:atStages:", b"useResidencySet:",
                      b"newCommandAllocator", b"beginCommandBufferWithAllocator:", b"addFeedbackHandler:",
                      b"newSharedEvent", b"signalEvent:value:", b"barrierAfterQueueStages:beforeStages:visibilityOptions:"):
         if selector + b"\0" not in selectors:

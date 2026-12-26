@@ -93,6 +93,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 - (BOOL)resize:(MTLTextureDescriptor *)descriptor device:(id<MTLDevice>)device error:(NSError **)error;
 - (G3Picture *)writeOn:(id<MTL4CommandQueue>)queue;
 - (void)publishOn:(id<MTL4CommandQueue>)queue;
+- (void)publishCompleted;
 - (id<MTLTexture>)current;
 - (void)beginRead;
 - (void)finishRead;
@@ -181,6 +182,15 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 - (void)publishOn:(id<MTL4CommandQueue>)queue {
     @synchronized(self) {
         [queue signalEvent:g_pring_ev value:++picture];
+        published=g_pring[picture%3].tex;
+    }
+}
+// Only after successful GPU feedback for this copy. Signaling on the
+// game queue at the publication deadline would put this ready picture
+// behind unrelated work that was submitted while waiting for the beat.
+- (void)publishCompleted {
+    @synchronized(self) {
+        g_pring_ev.signaledValue=++picture;
         published=g_pring[picture%3].tex;
     }
 }

@@ -286,11 +286,30 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK(publish(ring,game,residency,live,&afterOverwrite));
     CHECK([ring->g_pring_ev waitUntilSignaledValue:6 timeoutMS:5000]);
     CHECK(isFilled(afterOverwrite->tex,values[1]) && isFilled(saved->tex,values[0]));
-    id<MTLTexture> previous=afterOverwrite->tex;
+
+    // A completed copy must be readable while later game work is blocked.
+    // Publication is still delayed until the producer explicitly allows it.
+    G3Picture *ready=[ring writeOn:game];
+    CHECK(ready && copyOn(game,ready->cb,ready->allocator,residency,sources[2],ready->tex));
+    [game signalEvent:gate value:5];
+    [game waitForEvent:gate value:6];
+    [game signalEvent:gate value:7];
+    CHECK([gate waitUntilSignaledValue:5 timeoutMS:5000]);
+    CHECK([ring current]==afterOverwrite->tex && ring->picture==6);
+    [ring publishCompleted];
+    CHECK(ring->picture==7 && ring->g_pring_ev.signaledValue==7);
+    [alloc1 reset];
+    CHECK(readPicture(ring,read1,alloc1,residency,ready->tex,outputs[1]));
+    BOOL displayed=[ring->g_pres_ev waitUntilSignaledValue:readBefore+2 timeoutMS:1000];
+    CHECK(gate.signaledValue==5);
+    gate.signaledValue=6;
+    CHECK([gate waitUntilSignaledValue:7 timeoutMS:5000]);
+    CHECK(displayed && isFilled(outputs[1],values[2]) && ready->lastRead==readBefore+2);
+    id<MTLTexture> previous=ready->tex;
     CHECK([ring resize:nil device:device] && [ring current]==previous);
     CHECK(!first->view && !first->resident && !g3PictureBindings(first,sources[0],1.0f,&error));
     CHECK([ring resize:desc device:device] && [ring current]==previous);
-    CHECK([ring current]!=first->tex && isFilled([ring current],values[1]));
+    CHECK([ring current]!=first->tex && isFilled([ring current],values[2]));
     CHECK(g3PictureBindings(first,sources[0],1.5f,&error));
     CHECK(first->resident!=set && first->view==sources[0] && *(float *)first->exponent.contents==1.5f);
 #undef CHECK

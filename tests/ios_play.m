@@ -737,7 +737,8 @@ int main(int argc, const char **argv) {
         }
 #endif
         readbackScreen=screen;
-        screen.orderedPresentationSink=interactive;
+        // Benchmark the same copy-before-deadline path as the Mac window.
+        screen.orderedPresentationSink=interactive || benchmark;
 #if G3_AIR_CHECKPOINT_READ
         const char *manual=getenv("G3_AIR_GAIA_VISIBLE");
         if(manual) {
