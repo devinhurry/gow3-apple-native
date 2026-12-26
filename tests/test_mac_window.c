@@ -139,8 +139,11 @@ static void lifetime(void) {
 }
 
 static void real_mapping(void) {
+    /* Mac Play must work without the mobile temporary directory. */
+    assert(!unsetenv("TMPDIR"));
     int64_t physical=-1;
     assert(!direct_allocate(0,(int64_t)POOL_SIZE,8*PAGE,PAGE,0,&physical));
+    assert(fcntl(pool_fd,F_GETFD)==FD_CLOEXEC);
     void *p=NULL,*a=NULL;
     assert(!direct_map(&p,4*PAGE,3,0,physical,0));
     assert(!direct_map(&a,2*PAGE,3,0,physical,0));
@@ -283,6 +286,31 @@ static void real_mapping(void) {
     assert(!direct_release((uint64_t)physical,8*PAGE));
 }
 
+static void recycle(void) {
+    /* Keep an independent Metal-style alias across release and reuse,
+     * above the 32-bit offset range and adjacent to the flexible pool. */
+    int64_t offset=-1, top=(int64_t)POOL_SIZE;
+    assert(!direct_allocate(top-2*PAGE,top,2*PAGE,PAGE,0,&offset));
+    assert(offset==top-2*(int64_t)PAGE);
+    uint8_t *window=mmap(NULL,3*PAGE,PROT_READ|PROT_WRITE,MAP_SHARED,pool_fd,offset);
+    assert(window!=MAP_FAILED);
+    memset(window,0x5a,3*PAGE);
+    assert(!direct_release(offset+PAGE,PAGE));
+    for (size_t i=0;i<3*PAGE;++i)
+        assert(window[i]==((i>=PAGE && i<2*PAGE) ? 0 : 0x5a));
+    int64_t next=-1;
+    assert(!direct_allocate(offset+PAGE,top,PAGE,PAGE,0,&next));
+    assert(next==offset+(int64_t)PAGE);
+    void *p=NULL;
+    assert(!direct_map(&p,PAGE,3,0,next,0));
+    assert(((uint8_t *)p)[0]==0);
+    ((uint8_t *)p)[0]=0xc7;
+    assert(window[PAGE]==0xc7);
+    assert(!direct_unmap(p,PAGE));
+    assert(!direct_release(offset,2*PAGE));
+    assert(!munmap(window,3*PAGE));
+}
+
 enum { THREADS=4, REMAPS=12000 };
 static atomic_uint ready,finished;
 static void *reader(void *unused) {
@@ -314,6 +342,7 @@ int main(int argc,char **argv) {
     assert(argc==2);
     if (!strcmp(argv[1],"real")) {
         real_mapping();
+        recycle();
         if (pool_fd>=0) close(pool_fd);
         free(vmas);
         puts("PASS: Mac Metal window real");

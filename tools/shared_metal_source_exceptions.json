@@ -65,6 +65,7 @@
   {"file": "src/runtime_kernel.c", "condition": "#ifdef __APPLE__", "max": 3, "reason": "Existing host runtime ABI/OS adaptation; not Mac versus iPhone Metal selection."},
   {"file": "src/runtime_kernel.c", "condition": "#ifndef __APPLE__", "max": 1, "reason": "Existing host runtime ABI/OS adaptation; not Mac versus iPhone Metal selection."},
   {"file": "src/runtime_memory.c", "condition": "#elif defined(__APPLE__)", "max": 2, "reason": "Existing host runtime ABI/OS adaptation; not Mac versus iPhone Metal selection."},
+  {"file": "src/runtime_memory.c", "condition": "#if defined(GOW3_IOS) && !TARGET_OS_OSX", "max": 1, "reason": "Guest allocation adapter only. The mobile container uses an unlinked temporary file. Mac Play uses unlinked POSIX shared memory with the same physical offsets and Metal mappings."},
   {"file": "src/runtime_memory.c", "condition": "#if defined(__APPLE__)", "max": 5, "reason": "Existing host runtime ABI/OS adaptation; not Mac versus iPhone Metal selection."},
   {"file": "src/runtime_memory.c", "condition": "#ifdef __APPLE__", "max": 5, "reason": "Existing host runtime ABI/OS adaptation; not Mac versus iPhone Metal selection."},
   {"file": "src/runtime_pad.c", "condition": "#elif defined(__APPLE__)", "max": 1, "reason": "Existing host runtime ABI/OS adaptation; not Mac versus iPhone Metal selection."},

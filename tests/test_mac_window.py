@@ -47,6 +47,13 @@ class MacMetalWindow(unittest.TestCase):
                                 "-I", ROOT, "-I", ROOT / "src", "-c",
                                 ROOT / "src/runtime_memory.c", "-o", obj], check=True)
                 nm = subprocess.check_output(["xcrun", "nm", obj], text=True)
+                if sdk == "macosx":
+                    self.assertIn(" U _shm_open\n", nm)
+                    self.assertIn(" U _shm_unlink\n", nm)
+                    self.assertNotIn(" U _mkstemp\n", nm)
+                else:
+                    self.assertIn(" U _mkstemp\n", nm)
+                    self.assertNotIn(" U _shm_open\n", nm)
                 for name in ("window", "snapshot", "matches", "generation"):
                     self.assertIn(" T _runtime_memory_metal_" + name + "\n", nm)
                 for name in ("get", "put"):

@@ -276,10 +276,18 @@ static int pool(void) {
     return backing_base ? 0 : -1;
 }
 #else
-/* Direct memory occupies [0,POOL_SIZE) of the memfd, flexible memory [POOL_SIZE,+FLEX_SPAN). */
+/* GOW3_IOS also builds Mac Play. Keep that target on the Mac shared
+ * memory object: flushing a file-backed pool can stall unrelated guest
+ * stores together. Only the mobile container needs a temporary file. */
+#if defined(GOW3_IOS) && !TARGET_OS_OSX
+#define G3_CONTAINER_POOL 1
+#else
+#define G3_CONTAINER_POOL 0
+#endif
+/* Direct memory occupies [0,POOL_SIZE), flexible memory [POOL_SIZE,+FLEX_SPAN). */
 static int pool(void) {
     if (pool_fd>=0) return 0;
-#ifdef GOW3_IOS
+#if G3_CONTAINER_POOL
     /* Anonymous file backing in the app container, without a global shm name. */
     const char *tmp=getenv("TMPDIR");
     char name[PATH_MAX];
@@ -290,7 +298,11 @@ static int pool(void) {
     char name[96];
     snprintf(name,sizeof(name),"/gow3-%d-%08x",getpid(),arc4random());
     pool_fd=shm_open(name,O_CREAT|O_EXCL|O_RDWR,0600);
-    if (pool_fd>=0) { shm_unlink(name); fcntl(pool_fd,F_SETFD,FD_CLOEXEC); }
+    if (pool_fd>=0 && (shm_unlink(name) || fcntl(pool_fd,F_SETFD,FD_CLOEXEC)<0)) {
+        close(pool_fd);
+        pool_fd=-1;
+        return -1;
+    }
 #else
     pool_fd=memfd_create("gow3-guest-memory", MFD_CLOEXEC);
 #endif
@@ -300,7 +312,7 @@ static int pool(void) {
         pool_fd=-1;
         return -1;
     }
-#ifndef GOW3_IOS
+#if !G3_CONTAINER_POOL
     void *view=mmap(NULL,POOL_SIZE+FLEX_SPAN,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_NORESERVE,pool_fd,0);
     if (view==MAP_FAILED) { close(pool_fd); pool_fd=-1; return -1; }
     backing_base=view;
@@ -349,7 +361,7 @@ static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, ui
 static int host_unmap(uintptr_t address, uint64_t size) { return munmap((void *)address,size); }
 static int host_protect(uintptr_t address, uint64_t size, int prot) { return mprotect((void *)address,size,prot); }
 static void host_discard(uint64_t phys, uint64_t size) {
-#ifdef GOW3_IOS
+#if G3_CONTAINER_POOL
     /* No whole-pool alias on mobile. Zero released regions in bounded chunks
      * through the shared file, so any surviving aliases see the same bytes. */
     static const uint8_t zero[65536]={0};
