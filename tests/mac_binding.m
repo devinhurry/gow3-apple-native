@@ -90,6 +90,36 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
 
 #import "MaterialGroup.h"
 #import "PsoPriority.h"
+
+static int checkCombatBlend(void) {
+    NSArray *misc=@[@2,@0,@0,@1,@1,@3,@0,@0,@1,@3,@0,@1];
+    NSArray *opaque=@[@81,@0,@1,@0,@0,@1,@0,@0,@15];
+    NSArray *expected=@[@81,@1,@11,@14,@0,@1,@0,@3,@15];
+    NSArray *other=@[@0,@0,@1,@0,@0,@1,@0,@0,@15];
+    NSArray *names=@[@"clip_g3_3ea8243d8634f5c0_0", @"clip_g3_ae6d8bae8634f5c0_0",
+                     @"clip_g3_ae6d8bae8634f5c0_1", @"clip_g3_a43ce4308634f5c0_0"];
+    for (NSString *name in names) {
+        NSArray *vs=@[@1,name];
+        NSArray *ps=[name isEqual:names.firstObject] ? @[@0,@"g3_3ea8243dc299f63d_0"] : @[@2,@"g3_live_test"];
+        NSString *key=[NSString stringWithFormat:@"indexed/%@/%@",name,ps[1]];
+        NSArray *state=@[vs,ps,misc,@[opaque,other],@[],@[]];
+        NSArray *row=@[key,state];
+        NSArray *blend=g3CombatBlendRecipe(row);
+        CHECK([blend isEqual:(@[key,@[vs,ps,misc,@[expected,other],@[],@[]]])]);
+        CHECK([state[3][0] isEqual:opaque] && !g3CombatBlendRecipe(blend));
+        NSMutableArray *different=[state mutableCopy];
+        different[0]=@[@1,@"clip_g3_0000000000000000_0"];
+        CHECK(!g3CombatBlendRecipe(@[key,different]));
+        different[0]=vs;
+        different[1]=@[@0,@"g3_other"];
+        CHECK(!g3CombatBlendRecipe(@[key,different]));
+        different[1]=ps;
+        different[3]=@[@[@80,@0,@1,@0,@0,@1,@0,@0,@15],other];
+        CHECK(!g3CombatBlendRecipe(@[key,different]));
+    }
+    return 0;
+}
+
 @interface BindingScreen : NSObject {
     G3MaterialGroups *_materialGroups;
     NSMapTable *_bindingPlans;
@@ -422,6 +452,7 @@ int main(int argc,const char *argv[]) {
             CHECK(!g3MaterialGroup(&groups,identity,&fs));
             fs.images=1;
 
+            CHECK(checkCombatBlend()==0);
             NSArray *cold=@[@"cold",@[@"v1",@"a"]];
             NSArray *rare=@[@"rare",@[@"v2",@"c"]];
             NSArray *hot1=@[@"one",@[@"v1",@"a"]], *hot2=@[@"two",@[@"v1",@"b"]];

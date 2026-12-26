@@ -1207,6 +1207,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
         NSArray *seed=_seedData && _seedShaderID ?
             [self rowsFromData:_seedData header:[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",_seedShaderID]] : @[];
         NSMutableSet<NSString *> *queued=[NSMutableSet set];
+        NSMutableArray<NSArray *> *blends=[NSMutableArray arrayWithCapacity:4];
         for (NSArray *rows in @[user,seed]) for (NSArray *row in rows) @autoreleasepool {
             [_lock lock]; BOOL canceled=_cancelWarm; [_lock unlock];
             if (canceled) break;
@@ -1222,6 +1223,10 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             if (!alreadyDemanded && ![queued containsObject:key]) {
                 [queued addObject:key];
                 [tasks addObject:@[row,key]];
+                if (!bundled && !compute && blends.count<4) {
+                    NSArray *variant=g3CombatBlendRecipe(row);
+                    if (variant) [blends addObject:variant];
+                }
             }
         }
         const char *priority=getenv("G3_PSO_PRIORITY");
@@ -1229,6 +1234,15 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             NSUInteger moved=g3RankWarmTasks(tasks,[NSSet setWithArray:user]);
             fprintf(stderr,"Metal 4 priority warmup: %lu/%lu tasks moved\n",
                     (unsigned long)moved,(unsigned long)tasks.count);
+        }
+        // Append at most four new variants after real requests. In particular
+        // don't record a prediction as user history or change a signed seed.
+        for (NSArray *variant in blends) {
+            if (![self validDescription:variant[1]]) continue;
+            NSString *key=[self cacheKey:variant[0] description:variant[1]];
+            if (!key || [queued containsObject:key]) continue;
+            [queued addObject:key];
+            [tasks addObject:@[variant,key]];
         }
     }
     // Release persistence after taking the previous manifest snapshot.
