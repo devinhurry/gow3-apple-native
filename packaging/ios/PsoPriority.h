@@ -34,6 +34,21 @@ static inline NSArray *g3CombatBlendRecipe(NSArray *row) {
     return @[row[0], [variant copy]];
 }
 
+// Both sets of predictions use the ordinary indexed draw slots.
+static inline NSArray *g3CombatDescriptor(NSArray *vs,NSArray *ps,NSArray *misc,NSArray *colors,
+                                         const MTLVertexFormat format[9],const unsigned stride[9]) {
+    NSMutableArray *attributes=[NSMutableArray array], *layouts=[NSMutableArray array];
+    for (NSUInteger j=0;j<31;j++) {
+        [attributes addObject:@[@(MTLVertexFormatInvalid),@0,@0]];
+        [layouts addObject:@[@0,@(MTLVertexStepFunctionPerVertex),@1]];
+    }
+    for (NSUInteger j=0;j<9 && format[j];j++) {
+        attributes[j]=@[@(format[j]),@0,@(16+j)];
+        layouts[16+j]=@[@(stride[j]),@(MTLVertexStepFunctionPerVertex),@1];
+    }
+    return @[vs,ps,[misc copy],[colors copy],[attributes copy],[layouts copy]];
+}
+
 // Three groups of effects first appear together in combat. Express their
 // changes relative to the local draw, never reuse a foreign archive or seed.
 // The Metal test checks every resulting descriptor against the reviewed
@@ -81,19 +96,38 @@ static inline void g3CombatEffects(NSMutableArray *rows, NSArray *state) {
             case alpha: break;
         }
         colors[0]=[first copy];
-        NSMutableArray *attributes=[NSMutableArray array], *layouts=[NSMutableArray array];
-        for (NSUInteger j=0;j<31;j++) {
-            [attributes addObject:@[@(MTLVertexFormatInvalid),@0,@0]];
-            [layouts addObject:@[@0,@(MTLVertexStepFunctionPerVertex),@1]];
-        }
-        for (NSUInteger j=0;j<sizeof(effects[i].format)/sizeof(*effects[i].format) && effects[i].format[j];j++) {
-            attributes[j]=@[@(effects[i].format[j]),@0,@(16+j)];
-            layouts[16+j]=@[@(effects[i].stride[j]),@(MTLVertexStepFunctionPerVertex),@1];
-        }
-        NSArray *desc=@[@[@1,vs],@[@(effects[i].blend==blueMin || effects[i].blend==opaque ? 1 : 0),ps],
-                        [misc copy],[colors copy],[attributes copy],[layouts copy]];
+        unsigned bank=effects[i].blend==blueMin || effects[i].blend==opaque ? 1 : 0;
+        NSArray *desc=g3CombatDescriptor(@[@1,vs],@[@(bank),ps],misc,colors,
+                                         effects[i].format,effects[i].stride);
         [rows addObject:@[[NSString stringWithFormat:@"indexed/%@/%@",vs,ps],desc]];
     }
+}
+
+// Two vertex layouts share the hero material. The unorm and sRGB candidates
+// use one library, the multisample input uses another. The package index
+// supplies their actual digests. Only an exact descriptor can hit the cache.
+static inline NSArray<NSArray *> *g3HeroRecipes(NSArray<NSString *> *fragments) {
+    if (fragments.count!=2) return @[];
+    NSMutableArray *rows=[NSMutableArray arrayWithCapacity:4];
+    NSArray *misc=@[@2,@0,@0,@1,@1,@(MTLPrimitiveTopologyClassTriangle),@0,@0,@1,
+        @(MTL4ShaderReflectionBindingInfo|MTL4ShaderReflectionBufferTypeInfo),@0,@1];
+    NSMutableArray *colors=[NSMutableArray arrayWithCapacity:8];
+    for (unsigned i=0;i<8;++i)
+        [colors addObject:@[@(i ? MTLPixelFormatInvalid : MTLPixelFormatBGRA8Unorm_sRGB),
+                            @0,@1,@0,@0,@1,@0,@0,@(MTLColorWriteMaskAll)]];
+    for (unsigned variant=0;variant<2;++variant) {
+        NSString *vs=[NSString stringWithFormat:@"clip_g3_3e8ae3f5a3a4414c_%u",variant];
+        const MTLVertexFormat format[9]={MTLVertexFormatFloat3,MTLVertexFormatFloat2,
+            MTLVertexFormatShort4Normalized,MTLVertexFormatShort4Normalized,
+            variant ? MTLVertexFormatFloat4 : MTLVertexFormatFloat3,
+            MTLVertexFormatUChar4Normalized,MTLVertexFormatShort4};
+        const unsigned stride[9]={40,variant ? 8 : 20,40,40,variant ? 40 : 20,40,40};
+        for (NSString *digest in fragments) {
+            NSArray *desc=g3CombatDescriptor(@[@1,vs],@[@3,digest],misc,colors,format,stride);
+            [rows addObject:@[[NSString stringWithFormat:@"indexed/%@/g3_live",vs],desc]];
+        }
+    }
+    return rows;
 }
 
 // Require a known local seven-attribute draw before predicting any effects.

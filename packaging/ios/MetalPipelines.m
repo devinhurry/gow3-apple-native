@@ -71,6 +71,7 @@ static NSString *g3LibraryHash(const uint8_t *digest) {
 @implementation G3PsoLibraries {
     NSFileHandle *_file;
     NSMutableDictionary<NSString *,NSArray *> *_ranges;
+    NSMutableOrderedSet<NSString *> *_heroFragments;
     NSMapTable<id<MTLLibrary>,NSString *> *_names;
     NSMapTable<NSString *,id<MTLLibrary>> *_loaded;
 }
@@ -83,8 +84,17 @@ static NSString *g3LibraryHash(const uint8_t *digest) {
     _loaded=[NSMapTable strongToWeakObjectsMapTable];
     return self;
 }
-- (void)addHash:(const uint8_t *)digest offset:(uint64_t)offset size:(uint32_t)size stage:(unsigned)stage {
-    _ranges[g3LibraryHash(digest)]=@[@(offset),@(size),@(stage)];
+- (void)addHash:(const uint8_t *)digest offset:(uint64_t)offset size:(uint32_t)size stage:(unsigned)stage
+         program:(uint64_t)program {
+    NSString *key=g3LibraryHash(digest);
+    _ranges[key]=@[@(offset),@(size),@(stage)];
+    if (stage==0 && program==0x3e8ae3f5f3186ce0ull) {
+        if (!_heroFragments) _heroFragments=[NSMutableOrderedSet orderedSet];
+        [_heroFragments addObject:key];
+    }
+}
+- (NSArray<NSString *> *)heroFragments {
+    return _heroFragments.array;
 }
 - (BOOL)contains:(NSString *)key stage:(unsigned)stage {
     NSArray *range=_ranges[key];
@@ -1207,7 +1217,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
         NSArray *seed=_seedData && _seedShaderID ?
             [self rowsFromData:_seedData header:[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",_seedShaderID]] : @[];
         NSMutableSet<NSString *> *queued=[NSMutableSet set];
-        NSMutableArray<NSArray *> *blends=[NSMutableArray arrayWithCapacity:4];
+        NSMutableArray<NSArray *> *predictions=[NSMutableArray arrayWithCapacity:21];
         NSArray<NSArray *> *sharedState=nil;
         for (NSArray *rows in @[user,seed]) for (NSArray *row in rows) @autoreleasepool {
             [_lock lock]; BOOL canceled=_cancelWarm; [_lock unlock];
@@ -1224,9 +1234,9 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             if (!alreadyDemanded && ![queued containsObject:key]) {
                 [queued addObject:key];
                 [tasks addObject:@[row,key]];
-                if (!bundled && !compute && blends.count<4) {
+                if (!bundled && !compute && predictions.count<4) {
                     NSArray *variant=g3CombatBlendRecipe(row);
-                    if (variant) [blends addObject:variant];
+                    if (variant) [predictions addObject:variant];
                 }
                 if (!bundled && !compute && !sharedState)
                     sharedState=g3CombatSharedStateRecipes(row);
@@ -1238,9 +1248,10 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             fprintf(stderr,"Metal 4 priority warmup: %lu/%lu tasks moved\n",
                     (unsigned long)moved,(unsigned long)tasks.count);
         }
-        // Four blends and thirteen static pairs at most, after real requests.
+        // Predictions follow real requests and use the same descriptor keys.
         // Don't record a prediction as user history or change a signed seed.
-        NSArray *predictions=sharedState ? [blends arrayByAddingObjectsFromArray:sharedState] : blends;
+        if (sharedState) [predictions addObjectsFromArray:sharedState];
+        [predictions addObjectsFromArray:g3HeroRecipes(_prebaked.heroFragments)];
         for (NSArray *variant in predictions) {
             if (![self validDescription:variant[1]]) continue;
             NSString *key=[self cacheKey:variant[0] description:variant[1]];

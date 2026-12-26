@@ -91,6 +91,42 @@ class PrebakeFragmentTests(unittest.TestCase):
         self.assertEqual(images[2*8+3] >> 28, 11)
         self.assertEqual(samplers, [1 << 20, 0, 0, 0] * 64)
 
+    def test_hero_mode_needs_the_linked_pair_and_a_color_export(self):
+        with mock.patch.object(sys, 'path', [str(Path(fragment.__file__).parent), *sys.path]):
+            from prebake_shaders import modes
+        j = job()
+        normal = ['unorm', 'srgb']
+        self.assertEqual(list(modes(j, [], {})), normal)
+        j['id'] = j['technique']['fragment'] = '3e8ae3f5f3186ce0'
+        self.assertEqual(list(modes(j, [], {})), normal)
+        j['technique']['vertex'] = '3e8ae3f5a3a4414c'
+        self.assertEqual(list(modes(j, [], {})), normal + [fragment.HERO_MSAA])
+        j['ps_header'] = j['ps_header'][:28] + bytes(4) + j['ps_header'][32:]
+        self.assertEqual(list(modes(j, [], {})), ['unorm'])
+
+    def test_hero_multisample_candidate(self):
+        usage = [(0x1b, 1, 2, 0), (1, 2, 4, 0), (1, 3, 8, 0), (0x13, 0, 12, 16),
+                 (1, 4, 16, 0), (1, 5, 20, 0), (1, 6, 24, 0), (1, 9, 28, 0)]
+        j = job(usage)
+        j['technique']['textures'].append([11, 38])
+        j['semantics']['38'] = {'shape': 'texture2d'}
+        args = j['ps_header'], j['technique'], j['semantics']
+        user, eud, images, samplers = fragment._candidate_memory(*args)
+        self.assertEqual(images[11*8+3] >> 28, 9)
+        images[11*8+3] = (14 << 28) | (1 << 16) | 0xfac
+        user[4] = eud[4] = eud[8] = eud[12] = 1 << 20
+        self.assertEqual(fragment._candidate_memory(*args, hero_msaa=True),
+                         (user, eud, images, samplers))
+        self.assertEqual(j['semantics']['38']['shape'], 'texture2d')
+        with self.assertRaisesRegex(fragment.Unsupported, 'multisample program'):
+            fragment.prebake(None, dict(j, fragment_mode=fragment.HERO_MSAA), None)
+        for bad in (usage[:-1], usage[:3]+usage[4:]):
+            with self.assertRaisesRegex(fragment.Unsupported, 'multisample bindings'):
+                fragment._candidate_memory(headers(bad)[1], *args[1:], hero_msaa=True)
+        j['semantics']['38']['shape'] = 'texturecube'
+        with self.assertRaisesRegex(fragment.Unsupported, 'multisample bindings'):
+            fragment._candidate_memory(*args, hero_msaa=True)
+
     def test_reject_unsafe_or_ambiguous_resource_layout(self):
         bad = [
             [(0x1b, 1, 2, 0), (0, 2, 4, 3), (1, 3, 8, 0)],

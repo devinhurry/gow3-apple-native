@@ -262,8 +262,9 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
 #endif
 
 #ifdef GOW3_IOS_PLAY
-static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uint32_t size,unsigned stage) {
-    [(__bridge G3PsoLibraries *)context addHash:hash offset:offset size:size stage:stage];
+static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uint32_t size,unsigned stage,
+                           uint64_t program) {
+    [(__bridge G3PsoLibraries *)context addHash:hash offset:offset size:size stage:stage program:program];
 }
 #endif
 

@@ -162,6 +162,17 @@ _IMAGES = 0x200000
 _SAMPLERS = 0x300000
 _TABLE_WORDS = 1024
 
+# One linked hero material samples a multisample surface through a 2D
+# semantic. This is a separate candidate, never a change to the WAD's
+# declarations. LiveShader still checks every specialization before use.
+HERO_MSAA = 'srgb-hero-msaa'
+_HERO_DEGAMMA = {2, 5, 6, 9}
+
+
+def hero_msaa_pair(job):
+    return (job.get('id') == '3e8ae3f5f3186ce0' and
+            job['technique'].get('vertex') == '3e8ae3f5a3a4414c')
+
 
 def _pixel_inputs(vertex, pixel):
     """Derive SPI_PS_INPUT_CNTL from the linked GNM semantic declarations.
@@ -210,7 +221,8 @@ def _texture_words(shape):
     return [0x4000, 10 << 20, 0, (image_type << 28) | 0xfac, 0, 0, 0, 0]
 
 
-def _candidate_memory(pixel, technique, semantics, sampler='normal', candidate_shapes=None):
+def _candidate_memory(pixel, technique, semantics, sampler='normal', candidate_shapes=None, *,
+                      hero_msaa=False):
     """Lay out the declared GNM usage into synthetic user-data tables."""
     if not isinstance(sampler, str):
         raise Unsupported('unknown sampler candidate')
@@ -239,6 +251,11 @@ def _candidate_memory(pixel, technique, semantics, sampler='normal', candidate_s
         textures[slot] = shape
 
     usage = [tuple(pixel[60+i*4:64+i*4]) for i in range(pixel[3])]
+    if hero_msaa:
+        if (textures.get(11) != 'texture2d' or candidate_shapes is not None or
+                [slot for kind, slot, _, _ in usage if kind == 0x13] != [0] or
+                not _HERO_DEGAMMA.issubset(slot for kind, slot, _, _ in usage if kind == 1)):
+            raise Unsupported('unexpected hero multisample bindings')
     if candidate_shapes is not None:
         # Conditional candidates are deliberately not entered into the
         # executable's semantic table. Their actual view is checked on draw.
@@ -288,7 +305,8 @@ def _candidate_memory(pixel, technique, semantics, sampler='normal', candidate_s
                 # specialization is rechecked against the real draw.
                 place(reg, [0x10000, 16 << 16, 256, 0x77fac])
         elif kind == 1:
-            place(reg, [sampler_bits, 0, 0, 0])
+            bits = 1 << 20 if hero_msaa and slot in _HERO_DEGAMMA else sampler_bits
+            place(reg, [bits, 0, 0, 0])
         elif kind == 2:
             place(reg, [0x10000, 16 << 16, 256, 0x77fac])
         elif kind == 0x13:
@@ -301,6 +319,9 @@ def _candidate_memory(pixel, technique, semantics, sampler='normal', candidate_s
                 # the eventual live specialization independently agrees.
                 images[index*8:index*8+8] = _texture_words(
                     textures.get(slot + index, 'texture2d'))
+            if hero_msaa:
+                # GNM Color2DMsaa, log2(2) samples, identity mapping.
+                images[11*8+3] = (14 << 28) | (1 << 16) | 0xfac
         elif kind == 0x15:  # GNM PtrSamplerTable, separate four-word descriptors
             if sampler_table or flags != 16 or slot >= 64:
                 raise Unsupported('ambiguous or unsupported sampler table')
@@ -358,6 +379,11 @@ def prebake(compiler: Path, job: dict, destination: Path) -> bytes:
                 hashlib.sha256(data).hexdigest() != expected):
             raise Unsupported('shader bytes disagree with ' + name)
     mode = job.get('fragment_mode', {})
+    hero_msaa = mode == HERO_MSAA
+    if hero_msaa:
+        if not hero_msaa_pair(job):
+            raise Unsupported('unexpected hero multisample program')
+        mode = 'srgb'
     if isinstance(mode, str):
         mode = {'color': mode}
     if not isinstance(mode, dict) or set(mode) - {'color', 'sampler', 'samples'}:
@@ -369,7 +395,7 @@ def prebake(compiler: Path, job: dict, destination: Path) -> bytes:
             samples not in (1, 2, 4, 8)):
         raise Unsupported('unknown color or multisample candidate')
     user, eud, images, samplers = _candidate_memory(ps, tech, semantics, mode.get('sampler', 'normal'),
-                                                     job.get('fragment_texture_shapes'))
+                                                     job.get('fragment_texture_shapes'), hero_msaa=hero_msaa)
     params = b'G3SF' + struct.pack('<III', 3, colors[color], samples.bit_length()-1)
     params += struct.pack('<16I', *user)
     params += struct.pack('<32I', *(inputs + [0]*(32-len(inputs))))

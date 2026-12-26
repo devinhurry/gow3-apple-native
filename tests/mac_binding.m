@@ -91,6 +91,29 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
 #import "MaterialGroup.h"
 #import "PsoPriority.h"
 
+static int checkHeroState(void) {
+    CHECK(g3HeroRecipes(nil).count==0);
+    CHECK(g3HeroRecipes(@[@"only"]).count==0);
+    CHECK(g3HeroRecipes((@[@"a",@"b",@"c"])).count==0);
+    NSArray *digests=@[@"a",@"b"];
+    NSArray *rows=g3HeroRecipes(digests);
+    CHECK(rows.count==4);
+    for (unsigned i=0;i<4;i++) {
+        unsigned variant=i/2;
+        NSString *vs=[NSString stringWithFormat:@"clip_g3_3e8ae3f5a3a4414c_%u",variant];
+        NSArray *state=rows[i][1];
+        CHECK([state[0] isEqual:(@[@1,vs])] && [state[1] isEqual:(@[@3,digests[i%2]])]);
+        CHECK([state[2] isEqual:(@[@2,@0,@0,@1,@1,@3,@0,@0,@1,@3,@0,@1])]);
+        CHECK([state[3][0] isEqual:(@[@81,@0,@1,@0,@0,@1,@0,@0,@15])]);
+        NSArray *attributes=state[4], *layouts=state[5];
+        CHECK(attributes.count==31 && layouts.count==31);
+        CHECK([attributes[4] isEqual:(@[@(variant ? 31 : 30),@0,@20])]);
+        CHECK([layouts[17] isEqual:(@[@(variant ? 8 : 20),@1,@1])]);
+        CHECK([layouts[20] isEqual:(@[@(variant ? 40 : 20),@1,@1])]);
+    }
+    return 0;
+}
+
 static int checkSharedCombatState(void) {
     NSArray *vs=@[@1,@"clip_g3_c4e5d7b8f47d0810_0"], *ps=@[@0,@"g3_c4e5d7b83a0ef05d_1"];
     NSArray *misc=@[@1,@0,@0,@1,@1,@3,@0,@0,@1,@1,@0,@1];
@@ -507,6 +530,7 @@ int main(int argc,const char *argv[]) {
             fs.images=1;
 
             CHECK(checkCombatBlend()==0);
+            CHECK(checkHeroState()==0);
             CHECK(checkSharedCombatState()==0);
             NSArray *cold=@[@"cold",@[@"v1",@"a"]];
             NSArray *rare=@[@"rare",@[@"v2",@"c"]];

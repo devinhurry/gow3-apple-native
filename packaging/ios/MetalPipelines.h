@@ -13,7 +13,8 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 // Recipes carry the payload digest, never a file offset or a process token.
 @interface G3PsoLibraries : NSObject
 - (instancetype)initWithFile:(NSFileHandle *)file;
-- (void)addHash:(const uint8_t *)digest offset:(uint64_t)offset size:(uint32_t)size stage:(unsigned)stage;
+- (void)addHash:(const uint8_t *)digest offset:(uint64_t)offset size:(uint32_t)size stage:(unsigned)stage
+         program:(uint64_t)program;
 @end
 
 // An exact Metal 4 pipeline cache. Native render and compute PSOs can use the

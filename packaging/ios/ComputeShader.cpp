@@ -170,10 +170,10 @@ struct G3ComputeCache {
 };
 
 void g3VisitPrebakedLibraries(const G3ComputeCache *cache,void *context,
-    void (*visit)(void *,const uint8_t *,uint64_t,uint32_t,unsigned)) {
+    void (*visit)(void *,const uint8_t *,uint64_t,uint32_t,unsigned,uint64_t)) {
     const auto &table=*cache->offline;
     for (const auto &o:table.objects)
-        visit(context,o.libraryHash.data(),table.start+o.libraryOffset,o.libraryBytes,o.vertex);
+        visit(context,o.libraryHash.data(),table.start+o.libraryOffset,o.libraryBytes,o.vertex,o.owner);
 }
 
 G3ComputeCache *g3ComputeCreate(void) try {return new G3ComputeCache;} catch (...) {return nullptr;}

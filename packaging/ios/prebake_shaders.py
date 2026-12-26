@@ -22,6 +22,7 @@ import complete_shaders as batch
 from play_deps import shader_libraries
 import prebake_index as index
 from prebake_metal import PrebakeMetal
+import static_fragment
 import static_mesh
 
 HERE = Path(__file__).resolve().parent
@@ -111,6 +112,8 @@ def modes(job, ids, mesh):
         yield "unorm"
         if struct.unpack_from("<I", job["ps_header"], 28)[0]:
             yield "srgb"
+            if static_fragment.hero_msaa_pair(job):
+                yield static_fragment.HERO_MSAA
 
 
 def run(args):

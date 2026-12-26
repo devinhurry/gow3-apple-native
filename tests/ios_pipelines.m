@@ -764,8 +764,8 @@ static int embeddedRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLL
     CHECK([packed writeToURL:payload atomically:YES]);
     G3PsoLibraries *bank=[[G3PsoLibraries alloc] initWithFile:[NSFileHandle fileHandleForReadingFromURL:payload error:nil]];
     uint8_t digest[32];
-    [bank addHash:CC_SHA256(bytes.bytes,(CC_LONG)bytes.length,digest) offset:0 size:(uint32_t)bytes.length stage:2];
-    [bank addHash:CC_SHA256(fragment.bytes,(CC_LONG)fragment.length,digest) offset:bytes.length size:(uint32_t)fragment.length stage:0];
+    [bank addHash:CC_SHA256(bytes.bytes,(CC_LONG)bytes.length,digest) offset:0 size:(uint32_t)bytes.length stage:2 program:1];
+    [bank addHash:CC_SHA256(fragment.bytes,(CC_LONG)fragment.length,digest) offset:bytes.length size:(uint32_t)fragment.length stage:0 program:2];
     CountingCompiler *direct=[CountingCompiler new];
     direct->fail=YES;
     G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:library
