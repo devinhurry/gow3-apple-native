@@ -113,6 +113,10 @@ static BOOL synthetic(id<MTLDevice> device,id<MTLComputePipelineState> __strong 
         for (uint32_t i=0;i<Samples;i++) {
             uint32_t row=i%8,scenario=i/2048,words=(i/8%256)/4;
             uint64_t offset=scenario>=120 ? 0xfffffffeu : scenario/8;
+            if (scenario>=112 && scenario<120) {
+                words+=16384;
+                offset+=16384;
+            }
             uint64_t address=offset+scenario%8+(row%3)*4;
             for (unsigned lane=0;lane<4;lane++) {
                 uint32_t expected=address+lane<words ? in[address+lane] : 0;

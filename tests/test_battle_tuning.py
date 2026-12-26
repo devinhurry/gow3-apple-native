@@ -153,7 +153,8 @@ int main(void) { f_198ba0(0); return stores; }
         code = light_kernel().encode()
         name = "clip_g3_3ea8243d8634f5c0_0"
         out = tune.tune(code, name, ["lighting"])
-        self.assertEqual(out.count(b"packed_uint4"), 8)
+        self.assertIn(b"constant _7& ssbo_1 [[buffer(0)]]", out)
+        self.assertEqual(out.count(b"reinterpret_cast<constant packed_uint4*>"), 8)
         self.assertEqual(out.count(b">= 4u"), 8)
         self.assertIn(b"> 2u) g3_vec_30.z = ssbo_1.data[_30 + 2u];", out)
         self.assertEqual(tune.tune(code, name.removeprefix("clip_"), ["lighting"]), code)
@@ -162,6 +163,20 @@ int main(void) { f_198ba0(0); return stores; }
                          (b"ssbo_1.data", b"ssbo_2.data"), (b">> 2u", b">> 0u")]:
             with self.subTest(change=new), self.assertRaises(ValueError):
                 tune.tune(code.replace(old, new, 1), name, ["lighting"])
+
+    def test_light_buffer_binding(self):
+        source = light_kernel().replace("ssbo_1", "ssbo_4")
+        for index in [3, 4]:
+            code = source.replace("buffer(0)", f"buffer({index})")
+            with self.subTest(index=index):
+                out = tune.lighting(code)
+                self.assertIn(f"constant _7& ssbo_4 [[buffer({index})]]", out)
+                self.assertIn("device uint4* output [[buffer(1)]]", out)
+        with self.assertRaisesRegex(ValueError, "Ambiguous light buffer"):
+            tune.lighting(source + source)
+        first, rest = source.split("    if ((i & 7u) == 1u)", 1)
+        with self.assertRaisesRegex(ValueError, "single light buffer"):
+            tune.lighting(first.replace("ssbo_4", "ssbo_2") + "    if ((i & 7u) == 1u)" + rest)
 
     def test_immutable_index(self):
         src = "    uint _1 = x;\n    uint _2 = _1 * 16u;\n    uint _3 = _1 * 16u;\n"

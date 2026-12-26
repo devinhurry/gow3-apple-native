@@ -53,16 +53,19 @@ kernel void g3_test_math(const device _7& ssbo_1 [[buffer(0)]],
 
 
 def light_kernel():
+    # Match the runtime-sized SSBO declaration from SPIRV-Cross. Exercise a
+    # second group of records starting 64 KiB into the bound Metal buffer.
     source = """#include <metal_stdlib>
 using namespace metal;
-struct _7 { uint data[64]; };
+struct _7 { uint data[1]; };
 kernel void g3_test_math(const device _7& ssbo_1 [[buffer(0)]],
                          device uint4* output [[buffer(1)]],
                          uint i [[thread_position_in_grid]]) {
-    uint ssbo_1BufferSize = (i >> 3u) & 255u;
     uint scenario = i >> 11u;
+    uint start = (scenario >= 112u && scenario < 120u) ? 65536u : 0u;
+    uint ssbo_1BufferSize = start + ((i >> 3u) & 255u);
     uint buf0_dword_off = scenario >= 120u ? 0xfffffffeu : scenario >> 3u;
-    uint _400 = (scenario & 7u) * 4u;
+    uint _400 = start + (scenario & 7u) * 4u;
 """
     for row in range(8):
         first = "_400" if row % 3 == 0 else f"(_400 + {16 * (row % 3)}u)"

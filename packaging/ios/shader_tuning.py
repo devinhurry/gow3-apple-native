@@ -105,6 +105,7 @@ def require_scalar_buffer(source, buf, scalar):
     if not decl or not re.search(
             rf'\bstruct {decl[1]}\s*\{{\s*{scalar} data\[\d+\];\s*\}};', source):
         raise ValueError(f"Expected a read-only {scalar} array for {buf}")
+    return decl
 
 
 def motion_variant(source):
@@ -218,13 +219,20 @@ LIGHT_WORDS = re.compile('^' + LIGHT_INDENT + ('\n' + LIGHT_INDENT).join(
 
 
 def lighting(source):
-    checked = set()
+    # All vertices use the same list of lights. Keep its binding and the
+    # reflected byte count, but use the constant address space for both
+    # vector and scalar reads. Bone indices still vary per vertex.
+    buffers = {m['buf'] for m in LIGHT_WORDS.finditer(source)}
+    if len(buffers) != 1:
+        raise ValueError("Expected a single light buffer")
+    buf, = buffers
+    decl = require_scalar_buffer(source, buf, 'uint')
+    if source.count(decl[0]) != 1:
+        raise ValueError("Ambiguous light buffer declaration")
+    source = source.replace(decl[0], decl[0].replace('const device ', 'constant ', 1))
 
     def replace(m):
-        buf, i = m['buf'], m['i0']
-        if buf not in checked:
-            require_scalar_buffer(source, buf, 'uint')
-            checked.add(buf)
+        i = m['i0']
         count, v = 'g3_len' + i, 'g3_vec' + i
         body = f'''{m['head']}
 uint {count} = {buf}BufferSize / 4u;
@@ -232,7 +240,7 @@ uint4 {v} = uint4(0u);
 if ({i} < {count})
 {{
     if ({count} - {i} >= 4u)
-        {v} = uint4(*reinterpret_cast<const device packed_uint4*>(&{buf}.data[{i}]));
+        {v} = uint4(*reinterpret_cast<constant packed_uint4*>(&{buf}.data[{i}]));
     else
     {{
         {v}.x = {buf}.data[{i}];
