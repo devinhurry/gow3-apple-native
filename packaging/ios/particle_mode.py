@@ -19,7 +19,7 @@ def enable_half_resolution(path):
         raise ValueError("Particle mode lock check moved")
     selector = b"""{
     const char *half = getenv("G3_HALF_PARTICLES");
-    if (half && half[0] == '1' && !half[1]) {
+    if (!half || (half[0] == '1' && !half[1])) {
         rc_st(B + 0x476300ull, 4, 1);
         rc_st(B + 0x476304ull, 4, 1);
     }

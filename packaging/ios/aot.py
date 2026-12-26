@@ -64,6 +64,17 @@ def optimization(sdk, env=None, *, play=False):
     return level, source
 
 
+def aot_options(play, env=os.environ):
+    experiments = {}
+    for key in ("G3_AOT_WAD_BUDGET", "G3_AOT_HALF_PARTICLES"):
+        default = "1" if play and key == "G3_AOT_HALF_PARTICLES" else "0"
+        setting = env.get(key, default)
+        if setting not in ("0", "1"):
+            raise ValueError(f"{key} must be 0 or 1")
+        experiments[key] = setting == "1"
+    return experiments
+
+
 def build_objects(profile, resources, work, sdk, jobs, *, play=False, internal_proof=False, aspect_base=None):
     checked_profile(profile, resources, internal_proof=internal_proof)
     if aspect_base is not None:
@@ -93,12 +104,7 @@ def compile_units(src,resources,work,sdk,jobs,play):
              "-isysroot", tool(sdk, "--show-sdk-path"), "-std=gnu11", "-O"+level,
              "-fno-strict-aliasing", "-ffp-contract=off", "-fvisibility=hidden",
              "-I" + str(include / "src"), "-I" + str(include / "decoder")]
-    experiments = {}
-    for key in ("G3_AOT_WAD_BUDGET", "G3_AOT_HALF_PARTICLES"):
-        setting = os.environ.get(key, "0")
-        if setting not in ("0", "1"):
-            raise ValueError(f"{key} must be 0 or 1")
-        experiments[key] = setting == "1"
+    experiments = aot_options(play)
     (destination / "aot-policy.json").write_text(json.dumps({
         "sdk": sdk, "target": SDKS[sdk], "level": level, "selection": selection,
         "experiments": experiments, "compiler_flags": flags, "compiler_version": subprocess.check_output(

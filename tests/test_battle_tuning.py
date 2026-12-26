@@ -13,6 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'packaging/ios'))
 sys.path.insert(0, str(ROOT / 'tools'))
+from aot import aot_options
 import particle_mode
 import shader_tuning as tune
 import wad_budget
@@ -20,6 +21,44 @@ from metal4_battle_ab import PAD, read_desktop, read_run
 
 
 class Tuning(unittest.TestCase):
+    def test_particle_defaults(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(tune.enabled(), ["alpha"])
+        self.assertEqual(aot_options(True, {}), {"G3_AOT_HALF_PARTICLES": True,
+                                                "G3_AOT_WAD_BUDGET": False})
+        self.assertFalse(aot_options(False, {})["G3_AOT_HALF_PARTICLES"])
+        self.assertFalse(aot_options(True, {"G3_AOT_HALF_PARTICLES": "0"})["G3_AOT_HALF_PARTICLES"])
+        with self.assertRaises(ValueError):
+            aot_options(True, {"G3_AOT_HALF_PARTICLES": "auto"})
+
+    @unittest.skipUnless(shutil.which('cc'), 'C compiler required')
+    def test_half_particle_launch_override(self):
+        fixture = b"""typedef int BbCpu;
+static unsigned stores;
+static void rc_st(unsigned long at, int size, int value) {
+    if (at == 0x476300 + 4 * stores && size == 4 && value == 1) ++stores;
+}
+void f_198ba0(BbCpu *c) {
+    unsigned long r[1], B=0;
+    r[0] = ((B + 0x476304ull));
+L_198bdb: return;
+}
+int main(void) { f_198ba0(0); return stores; }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / particle_mode.UNIT
+            path.write_bytes(fixture)
+            with patch.object(particle_mode, 'DIGEST', hashlib.sha256(fixture).hexdigest()):
+                source = particle_mode.enable_half_resolution(path)
+            binary = Path(tmp) / 'particle'
+            subprocess.run(['cc', '-x', 'c', '-', '-o', binary], input=source, check=True)
+            for setting, expected in [(None, 2), ('1', 2), ('0', 0), ('10', 0)]:
+                env = os.environ.copy()
+                env.pop('G3_HALF_PARTICLES', None)
+                if setting is not None:
+                    env['G3_HALF_PARTICLES'] = setting
+                self.assertEqual(subprocess.run([binary], env=env).returncode, expected)
+
     def test_options(self):
         with patch.dict(os.environ, G3_OFFLINE_TUNE=""):
             self.assertEqual(tune.enabled(), [])
@@ -114,7 +153,7 @@ class Tuning(unittest.TestCase):
             g.write_text('L_45: { extern RcFn d_1f3a80; call(); }\n')
             with self.assertRaises(ValueError):
                 wad_budget.expand(g)
-            with patch.dict(wad_budget.UNITS, {g.name: (hashlib.sha256(g.read_bytes()).hexdigest(), 1)}):
+            with patch.dict(wad_budget.UNITS, {g.name: ({hashlib.sha256(g.read_bytes()).hexdigest()}, 1)}):
                 value = wad_budget.expand(g)
                 self.assertEqual(value.count(b"call();"), 1)
                 self.assertIn(b"12000000", value)

@@ -3,9 +3,9 @@
 2026-12-26，独立分支 `perf/metal4-battle-ab`，起点 `aa5dfbd25e3a5829e8cdc1c206fc84028f8d0681`。
 参考 [Daedalus](https://github.com/erickmendes22/gow3_android_daedalus_fork/tree/c09b82f)、
 [3.0.0](https://github.com/erickmendes22/gow3_android_daedalus_fork/tree/ab63209f) 和
-[GOW3rehooked](https://github.com/cuesta4/GOW3rehooked/tree/1b226a9)。所有新增选项默认关闭。
+[GOW3rehooked](https://github.com/cuesta4/GOW3rehooked/tree/1b226a9)。以下 A/B 数据采自默认关闭新增选项的实验版本。
 
-**建议继续默认关闭。** 粒子提前剔除值得单独多测，整组开启的结果在前后对照之间。半分辨率粒子会让火焰边缘变粗。读档和 PSO 排序应看对应的等待和编译耗时。
+**合入 main 后，Play 默认开启粒子提前剔除和半分辨率粒子，其余实验选项保持关闭。** 半分辨率会让火焰边缘变粗。要恢复游戏原有的动态选择，在启动环境或 iOS 的 `env.txt` 中设 `G3_HALF_PARTICLES=0` 并重启。默认值在重新构建 AOT 和图形包后生效。
 
 ## 启用方式
 
@@ -14,14 +14,14 @@
 | 顶点矩阵 | 构建着色器时 `G3_OFFLINE_TUNE=matrix` | 对两种顶点程序中的 32 组三标量读取使用 4 字节对齐的 packed_float3。剩余不足 3 个标量时按原边界补零。 |
 | 消除重复计算 | 构建时 `G3_OFFLINE_TUNE=cse` | 复用不变的顶点数组索引。保留所有内存读取和浮点运算。 |
 | RGB 滤波 | 构建时 `G3_OFFLINE_TUNE=filter` | 在输入就绪时提前执行 32 抽头 RGB 累加。保留全部 33 次采样和 93 个累加 FMA 的顺序。 |
-| 粒子透明测试 | 构建时 `G3_OFFLINE_TUNE=alpha` | 针对三个像素程序，把原有阈值判断移到首次采样后，透明像素跳过后续颜色运算。 |
+| 粒子透明测试 | 构建时默认 `G3_OFFLINE_TUNE=alpha` | 针对三个像素程序，把原有阈值判断移到首次采样后，透明像素跳过后续颜色运算。 |
 | 材质整组缓存 | 启动时 `G3_MATERIAL_GROUPS=1` | 64 槽，按绑定计划和完整图像、采样器描述符比对。复用描述符键和采样器，逐次检查实时渲染目标与物理写入。超出 8 张图或 8 个采样器的阶段按原流程处理。 |
 | PSO 预热顺序 | 启动时 `G3_PSO_MANIFEST=1 G3_PSO_PRIORITY=1` | 优先排本机历史记录，再按共享同一顶点或片元程序的历史描述数排序。同分保序。它估计的是不同管线共享程度，清单不含逐帧调用频次。 |
 | WAD 读档 | 构建 AOT 时 `G3_AOT_WAD_BUDGET=1` | 仅加载状态 3、上次工作用完原时间片且仍有工作时重入，单轮软上限 12 ms。关卡内状态 5、提前返回和完成均停止。 |
-| **半分辨率粒子** | 构建 AOT 时 `G3_AOT_HALF_PARTICLES=1`，再在启动时设 `G3_HALF_PARTICLES=1` | 使用游戏已有的 640×360 特效目标与合成器。启动值设回 0 并重启后，恢复原始动态选择。火焰和烟雾边缘可能变粗。 |
+| **半分辨率粒子** | Play 构建默认 `G3_AOT_HALF_PARTICLES=1`，启动默认 `G3_HALF_PARTICLES=1` | 使用游戏已有的 640×360 特效目标与合成器。启动值设回 0 并重启后，恢复原始动态选择。火焰和烟雾边缘可能变粗。 |
 | 桌面批量拷贝 | 桌面 Vulkan 进程启动时 `GOW3_EXACT_COPY_RANGES=1` | 保持 64 KiB 分批，对实际读写区间排序、合并。页跟踪仍按页，标记 GPU 修改时使用实际字节区间。仅桌面后端。 |
 
-四个离线选项可以用逗号组合，如 `G3_OFFLINE_TUNE=matrix,cse,filter,alpha`。
+显式指定 `G3_OFFLINE_TUNE` 会覆盖默认列表，设为空字符串可关闭全部离线优化。四个离线选项可以用逗号组合，如 `G3_OFFLINE_TUNE=matrix,cse,filter,alpha`。
 在标准离线生成流程中重建主库、补充库和匹配的图形包。选项与生成脚本进入缓存签名。
 两项 AOT 试验只接受验证过摘要的 CUSA01740 本地翻译单元，重新生成的文件保存在构建目录；
 输入不符即报错。启动选项可用进程环境配置，iOS 的 `env.txt` 也接受新增的三个 Metal／粒子选项。

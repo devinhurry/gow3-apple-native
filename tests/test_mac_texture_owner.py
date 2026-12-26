@@ -32,7 +32,7 @@ class MacTextureOwner(unittest.TestCase):
             (temp / "OwnerFinish.inc").write_text(part(
                 geo, "- (BOOL)finishGeometry:(G3Reason)", "// Start a new encoder"))
             (temp / "OwnerPublish.inc").write_text(part(
-                submit, "int gow3_ios_publish(G3Release event,uint64_t *physical) {", "static int finish_event("))
+                submit, "static int publishStockRelease(G3Release event,uint64_t *physical,uint64_t exactEpoch) {", "static int finish_event("))
             binary = temp / "owner"
             cmd = ["xcrun","--sdk","macosx","clang","-arch","arm64","-mmacosx-version-min=26.0",
                    "-fobjc-arc","-fblocks","-I",IOS,"-I",temp,"-I",ROOT, FIXTURE,

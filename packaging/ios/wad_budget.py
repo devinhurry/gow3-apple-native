@@ -7,8 +7,14 @@ import re
 # Both units include direct calls. Pin the entire translations (including
 # caller conventions, state address and frame-rate loads), not a prologue.
 UNITS = {
-    'recomp_00008.c': ('fe8500e0a75a3ed758a2fe77c4cc08b47bd5dc9c493ad45e6e2a3d961a382a9a', 7),
-    'recomp_0000f.c': ('c359f9bf8521dda726f1e4c0267458eba3f1b4bf9e98d49682025b81a7f9c2fa', 1),
+    'recomp_00008.c': ({'fe8500e0a75a3ed758a2fe77c4cc08b47bd5dc9c493ad45e6e2a3d961a382a9a'}, 7),
+    'recomp_0000f.c': ({
+        # Fixed 720p, fixed 540p and adaptive Play. Only display operands
+        # differ between these translations. The loader call is identical.
+        'c359f9bf8521dda726f1e4c0267458eba3f1b4bf9e98d49682025b81a7f9c2fa',
+        '3035f1ce6554233993e5a0f4b2bb94fc6121c81cf564d4794e971bf380bb6cef',
+        '019047e930477dbb2d2772aa5f1fa3d7786a85a08770c6330453127a27b3f1d1',
+    }, 1),
 }
 
 # Repeat the original complete generated call, including register spills,
@@ -35,8 +41,8 @@ LOOP = r'''{
 
 def expand(path):
     data = path.read_bytes()
-    digest, count = UNITS[path.name]
-    if hashlib.sha256(data).hexdigest() != digest:
+    digests, count = UNITS[path.name]
+    if hashlib.sha256(data).hexdigest() not in digests:
         raise ValueError(f"Unqualified WAD loader translation: {path.name}")
     source, actual = re.subn(r'(?m)^L_[a-f0-9]+: (\{ extern RcFn d_1f3a80; .*? \})$',
         lambda match: match[0].split(': ', 1)[0] + ': ' + LOOP.replace('@CALL@', match[1]),
