@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>战神 III · iOS 启动器预览</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="preview.js" defer></script>
+</head>
+<body>
+  <div class="backdrop" aria-hidden="true"></div>
+  <main id="home">
+    <header>
+      <img class="title" src="title.svg" alt="God of War III Remastered">
+      <div class="credit">iOS v0.3.0 <i></i> Metal 4 <i></i> @南方</div>
+    </header>
+    <nav class="menu" aria-label="主菜单">
+      <button id="play">启动游戏</button>
+      <button data-open="display">设置</button>
+      <button data-open="resources">资源管理</button>
+    </nav>
+    <footer>
+      <div class="rule" aria-hidden="true"><span>Ω</span></div>
+      <div class="status">
+        <span><b>✓</b> 游戏镜像</span>
+        <span><b>✓</b> 图形包</span>
+        <span>可用内存&nbsp; 2.75 GB</span>
+      </div>
+      <div class="build">CUSA01740　·　构建 28　·　2f4bd3f　·　2026.12.26</div>
+    </footer>
+  </main>
+
+  <main id="settings" hidden>
+    <header>
+      <button id="back"><span class="arrow"></span>返回</button>
+      <h1>设置</h1>
+      <button id="reset">恢复默认</button>
+    </header>
+    <div class="columns">
+      <nav aria-label="设置分类">
+        <button data-open="display">
+          <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="1"/><path d="M12 18v3m-5 0h10M5 14l4-4 3 3 4-5 3 4"/></svg>
+          画面显示
+        </button>
+        <button data-open="diagnostics">
+          <svg viewBox="0 0 24 24"><path d="M1 12h5l3-8 5 16 3-8h6"/></svg>
+          诊断日志
+        </button>
+        <button data-open="resources">
+          <svg viewBox="0 0 24 24"><path d="M12 2L2 7v10l10 5 10-5V7ZM2 7l10 5 10-5M12 12v10M7 4.5l10 5"/></svg>
+          资源管理
+        </button>
+      </nav>
+      <section id="options"></section>
+    </div>
+    <footer>更改将在下次启动游戏时生效</footer>
+  </main>
+  <div id="notice" role="status" hidden></div>
+</body>
+</html>
