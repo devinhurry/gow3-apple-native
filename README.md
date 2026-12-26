@@ -133,9 +133,14 @@ memory captures. Logs can contain local paths; review them before sharing.
 
 ## Credits and license
 
-See [source bases, pinned revisions and credits](docs/CREDITS.md). Thanks to
-Felipe Prado, deadinside28/bbport, Supermedo, cuesta4, shadPS4, bloodborne-native,
-Khronos/MoltenVK and the authors of the retained runtime, codec and shader libraries.
-[GPL-2.0-or-later](LICENSE); third-party components retain their own licenses.
+- [Felipe Prado’s gow3_pc](https://github.com/FelipePrado0/gow3_pc), [bbport](https://github.com/deadinside28/bloodborne_pc) and [shadPS4](https://github.com/shadps4-emu/shadPS4) — port and runtime foundations.
+- [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked) and [OlympusPort](https://github.com/KaueSantosOFC/OlympusPort) — shader tools and game-specific optimizations.
+- [nxnative](https://github.com/seedds/nxnative) and [ps4-native-mac](https://github.com/manjarqo/ps4-native-mac) — Metal command recording and GCN translation.
+- [Daedalus](https://github.com/erickmendes22/gow3_android_daedalus_fork) — buffer copy optimizations.
+
+Thanks to Supermedo, cuesta4, bloodborne-native, Khronos/MoltenVK and the runtime,
+codec and shader library authors. [Full credits and revisions](docs/CREDITS.md).
+
+[GPL-2.0-or-later](LICENSE). Third-party components retain their own licenses.
 This project is not affiliated with Sony Interactive Entertainment or Santa Monica
 Studio. No game assets, dump, saves or prepared game code are distributed.

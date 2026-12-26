@@ -104,6 +104,12 @@ para reproduzir. O botão **Abrir logs** do launcher abre os diagnósticos da se
 Revise caminhos locais antes de compartilhar. Não publique dumps, saves, texturas,
 código gerado do jogo ou capturas de memória.
 
+## Créditos e licença
+
+- [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked) e [OlympusPort](https://github.com/KaueSantosOFC/OlympusPort) — ferramentas de shaders e otimizações do jogo.
+- [nxnative](https://github.com/seedds/nxnative) e [ps4-native-mac](https://github.com/manjarqo/ps4-native-mac) — gravação de comandos Metal e tradução de GCN.
+- [Daedalus](https://github.com/erickmendes22/gow3_android_daedalus_fork) — otimização de cópias de buffers.
+
 [Créditos e origem do código](docs/CREDITS.md) · [GPL-2.0-ou-posterior](LICENSE).
 As dependências preservam suas licenças. Projeto sem vínculo com Sony Interactive
 Entertainment ou Santa Monica Studio. Não distribui arquivos ou código preparado
