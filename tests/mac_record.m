@@ -289,7 +289,9 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     // Repeat identical writes to exercise large batches with the same image.
     BOOL large=!getenv("DM_NVN_CUT");
     BOOL ahead=large && !getenv("DM_NVN_CUT_BUSY");
-    unsigned repeats=large ? 320/DrawsPerSegment : 1;
+    enum { AheadDraws=224 };
+    _Static_assert(AheadDraws%DrawsPerSegment==0,"exercise the exact handoff threshold");
+    unsigned repeats=large ? AheadDraws/DrawsPerSegment : 1;
     for (unsigned segment=0;segment<Segments;segment++) {
         pass.colorAttachments[0].texture=a.image;
         pass.colorAttachments[0].loadAction=segment ? MTLLoadActionLoad : MTLLoadActionClear;
@@ -318,13 +320,13 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
         CHECK((a.replay.commands!=before)==expectCut);
         if (large && segment==0) {
             CHECK(published(1,NO));
-            CHECK(![a.replay splitThreshold:319 splits:0]);
-            CHECK([a.replay splitThreshold:320 splits:0]==(ahead ? 128u : 0u));
-            CHECK(![a.replay splitThreshold:320 splits:2]);
+            CHECK(![a.replay splitThreshold:AheadDraws-1 splits:0]);
+            CHECK([a.replay splitThreshold:AheadDraws splits:0]==(ahead ? 128u : 0u));
+            CHECK(![a.replay splitThreshold:AheadDraws splits:2]);
         }
         if (ahead && segment==1) {
             CHECK(published(2,NO));
-            CHECK(![a.replay splitThreshold:320 splits:0]);
+            CHECK(![a.replay splitThreshold:AheadDraws splits:0]);
         }
         CHECK(!atomic_load(&gCompleted[0]));
     }

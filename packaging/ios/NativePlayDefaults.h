@@ -10,7 +10,9 @@
 // Mac Play more work per split without changing the regular submission cut.
 #if defined(__APPLE__) && TARGET_OS_OSX
 #define G3_NATIVE_PLAY_PASS_SPLIT "128"
-#define G3_NATIVE_PLAY_AHEAD_DRAWS 320u
+// Hand off a batch before the GPU runs dry during combat. The recorder
+// still admits at most one extra batch behind an executing submission.
+#define G3_NATIVE_PLAY_AHEAD_DRAWS 224u
 #else
 #define G3_NATIVE_PLAY_PASS_SPLIT "64"
 #define G3_NATIVE_PLAY_AHEAD_DRAWS 0u
