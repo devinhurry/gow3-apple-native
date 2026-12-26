@@ -19,6 +19,9 @@ static uint64_t g3Word(const uint8_t *p) {
 
 #include "LiveShader.h"
 #include "VertexInput.h"
+#if G3_PLAY_ASPECT
+#include "PlayOverlay.h"
+#endif
 #if G3_AIR_GLYPH_PS_ABI
 #include "AirTitleFragmentAux.h"
 static _Thread_local unsigned airTitleAuxRoute;
@@ -1173,6 +1176,9 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                       .format=(uint32_t)format,.second=(uint32_t)second.pixelFormat,.samples=(uint32_t)samples,
                       .blend=c[0x1e0],.blend2=c[0x1e1],.mask=mask};
     uint64_t streamAddress[12];
+#if G3_PLAY_ASPECT
+    bool coverOverlay=false;
+#endif
 #if G3_AIR_GLYPH_ROI
     // Only the six sequential records actually used by the original draw.
     // No vertex positions inferred from descriptors, raw guest addresses
@@ -1218,6 +1224,11 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         G3Range data=[self stream:address bytes:(maxIndex+1)*stride];
         if (!data.contents) return g3DrawError(draw,__LINE__);
 #if G3_PLAY_ASPECT
+        if (!i && stride==20 && type==MTLVertexFormatFloat3 && a[2]==4 && maxIndex==3 &&
+            ib.contents && draw->index_count==6 && !draw->strip && draw->instances==1 &&
+            base && !c[0xc] && draw->format==0x28828 && g3Matches(base,draw->width,draw->height))
+            coverOverlay=g3PlayCoverOverlay(draw->vs,draw->ps,(G3PlayExtent){draw->width,draw->height},
+                                            data.contents,vp);
         if (!ib.contents && draw->index_count==3 && maxIndex==2 && i==1 &&
             type==MTLVertexFormatFloat2 && base && fragment.images) {
             G3PlayExtent logical=g3LogicalSize(base);
@@ -1611,11 +1622,19 @@ retryPipeline:
     }
     g3RasterMetrics("indexed",target,depth,slot,draw->width,draw->height,actualVP,sx,sy);
 #endif
+#if G3_PLAY_ASPECT
+    // This viewport change has no guest register write. Invalidate both
+    // edges so the next ordinary draw restores its original viewport.
+    if (coverOverlay) g_ed.ok&=~ED_VP;
+#endif
     if (!g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric,base ?: depth)) {
         g3RenderLog("gnm-unsupported-stencil-reference control=%x ops=%x front=%x back=%x",
                     c[0x200],c[0x10b],c[0x10c],c[0x10d]);
         return g3DrawError(draw,__LINE__);
     }
+#if G3_PLAY_ASPECT
+    if (coverOverlay) g_ed.ok&=~ED_VP;
+#endif
     if (draw->samples_passed) {
         enc_r_visibility(encoder,MTLVisibilityResultModeCounting,(batch->visibilityStart+batch.draws)*8);
     }

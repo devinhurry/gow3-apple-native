@@ -9,6 +9,7 @@ source = r"""
 #include <assert.h>
 #define G3_PLAY_ASPECT 1
 #include "SceneSize.h"
+#include "PlayOverlay.h"
 #include "AirNativeDualPadded.h"
 G3PlayExtent g3PlayBoundExtent(void) { return (G3PlayExtent){1560,720}; }
 
@@ -21,7 +22,44 @@ static void check(unsigned base, double w, double h, unsigned width, unsigned he
     assert(g3PlayPitch(width)==pitch);
     assert(g3PlayOutputHeight(width,w,h)==height);
 }
+
+static void checkOverlays(void) {
+    const uint64_t movieVS=UINT64_C(0x389ff359a6600ae9), moviePS=UINT64_C(0x389ff35920ae10eb);
+    const G3PlayExtent phone=g3PlayExtent(720,2736,1260);
+    float quad[4][5]={{384,-9},{416,9},{416,-9},{384,9}};
+    float vp[]={782,782,-360,360,0.5f,0.5f};
+    assert(!g3PlayCoverOverlay(movieVS,0,phone,quad,vp));
+    quad[3][0]=390;
+    assert(!g3PlayCoverOverlay(movieVS,moviePS,phone,quad,vp));
+    quad[3][0]=384;
+    vp[1]=700;
+    assert(!g3PlayCoverOverlay(movieVS,moviePS,phone,quad,vp));
+    vp[1]=782;
+    assert(g3PlayCoverOverlay(movieVS,moviePS,phone,quad,vp));
+    assert(fabsf(vp[0]-782*1564.f/1280)<0.001f && fabsf(vp[2]+360*1564.f/1280)<0.001f);
+    assert(vp[1]==782 && vp[3]==360 && vp[4]==0.5f && vp[5]==0.5f);
+    assert(!g3PlayCoverOverlay(movieVS,moviePS,phone,quad,vp));
+
+    float stock[]={640,640,-360,360,1,0};
+    assert(!g3PlayCoverOverlay(movieVS,moviePS,(G3PlayExtent){1280,720},quad,stock));
+    assert(stock[0]==640 && stock[2]==-360);
+    float tablet[]={640,640,-480,480,1,0};
+    assert(g3PlayCoverOverlay(0x042f13b5d3f8b18c,0x042f13b53cf97b6a,
+                              (G3PlayExtent){1280,960},quad,tablet));
+    assert(fabsf(tablet[0]-640*4.f/3)<0.001f && tablet[2]==-640);
+    float wide[]={840,840,-360,360,1,0};
+    assert(g3PlayCoverOverlay(0x4aec30af299c282c,0x4aec30af92955845,
+                              (G3PlayExtent){1680,720},quad,wide));
+    assert(wide[0]==840*21.f/16 && wide[2]==-360*21.f/16);
+    float reveal[4][5]={{-8.6245f,-4.8513f},{8.6245f,4.8513f},
+                        {8.6245f,-4.8513f},{-8.6245f,4.8513f}};
+    float title[]={782,782,-360,360,1,0};
+    assert(!g3PlayCoverOverlay(0x076e84f91d7d292e,0x076e84f998e69113,phone,quad,title));
+    assert(g3PlayCoverOverlay(0x076e84f91d7d292e,0x076e84f998e69113,phone,reveal,title));
+    assert(title[0]==vp[0] && title[2]==vp[2]);
+}
 int main(void) {
+    checkOverlays();
     const size_t bytes=g3PlayPaddedSource(1560,720,1664);
     assert(bytes==1664*768*8);
     uint32_t c[0x330]={[0x319]=0xcf000cf,[0x328]=0xcf000cf,[0x31a]=0x4dff,
