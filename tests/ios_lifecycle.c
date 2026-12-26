@@ -50,24 +50,25 @@ int main(int argc,char **argv) {
     assert(!holding && frozen==g3_mobile_active_ns());
     g3_mobile_end_gpu(); // old feedback drains only its own ticket
     assert(!g3_mobile_state().gpuPending && !holding);
-    g3_mobile_presented(first); // inactive/stale timestamps are ignored
+    assert(!g3_mobile_presented(first,1.0)); // inactive
     assert(!g3_mobile_state().firstFrame);
     assert(g3_mobile_set_active(true));
     assert(!pthread_join(thread,NULL));
     assert(holding && ticket!=first && g3_mobile_state().gpuPending==1);
-    g3_mobile_presented(first);
+    assert(!g3_mobile_presented(first,1.1)); // stale scene
+    assert(!g3_mobile_presented(ticket,0.0)); // dropped first drawable
     assert(!g3_mobile_state().firstFrame);
-    g3_mobile_presented(ticket);
-    g3_mobile_presented(ticket);
+    assert(g3_mobile_presented(ticket,1.2));
+    assert(!g3_mobile_presented(ticket,1.3));
     assert(g3_mobile_state().firstFrame==ticket);
     assert(g3_mobile_set_active(false));
     g3_mobile_end_gpu();
     assert(g3_mobile_set_active(true));
     uint64_t next;
     assert(admit_and_enqueue(false,&next) && next!=ticket);
-    g3_mobile_presented(ticket);
+    assert(!g3_mobile_presented(ticket,1.4));
     assert(g3_mobile_state().firstFrame==ticket);
-    g3_mobile_presented(next);
+    assert(g3_mobile_presented(next,1.5));
     assert(g3_mobile_state().firstFrame==next);
     g3_mobile_end_gpu();
     assert(!g3_mobile_state().gpuPending);

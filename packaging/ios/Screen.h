@@ -41,6 +41,8 @@
 - (void)waitForTestPipelineArchive;
 #endif
 #if TARGET_OS_IOS
+// Main queue, after the first game drawable reaches the display.
+@property(nonatomic,copy) dispatch_block_t firstVideoPresented;
 - (void)flushPipelineArchive;
 @property(nonatomic,copy) void (^shaderPreparation)(NSUInteger done, NSUInteger total);
 - (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress;

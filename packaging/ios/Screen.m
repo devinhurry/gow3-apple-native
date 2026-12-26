@@ -3636,6 +3636,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #if TARGET_OS_IOS
             // Stop attaching confirmations after the first real display timestamp.
             BOOL first=self.showVideo && g3_mobile_state().firstFrame!=generation;
+            dispatch_block_t ready=first ? self.firstVideoPresented : nil;
 #else
             BOOL first=NO;
 #endif
@@ -3652,7 +3653,12 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
                 __weak G3Screen *weakSelf = self;
                 [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
 #if TARGET_OS_IOS
-                    if (first && shown.presentedTime>0) g3_mobile_presented(generation);
+                    if (first && g3_mobile_presented(generation,shown.presentedTime) && ready) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            // A pause may have invalidated the drawable en route to UIKit.
+                            if (g3_mobile_state().generation==generation) ready();
+                        });
+                    }
 #endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
                     if(hudTracking) [weakSelf recordHUDPresent:shown.presentedTime ticket:hud drawableSize:hudDrawable];

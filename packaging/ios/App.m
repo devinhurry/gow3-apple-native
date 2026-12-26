@@ -526,6 +526,10 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 
 - (void)switchOutput {
     _screen.showVideo = !_screen.showVideo;
+    if (_art.hidden && _screen.showVideo) {
+        _art.delegate = _screen;
+        _art.hidden = NO;
+    }
 #ifdef GOW3_IOS_PLAY
     _stack.hidden = _screen.showVideo;
     _pad.hidden = !_screen.showVideo;
@@ -816,6 +820,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 - (void)finishPreparation:(uint64_t)attempt {
     // Invalidate callbacks already queued before an error or handoff.
     if (!g3PreparationFinish(&_preparationAttempt,attempt)) return;
+    _screen.firstVideoPresented=nil;
     [_preparation removeFromSuperview];
     _preparation=nil;
 }
@@ -966,12 +971,22 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         NSString *edition = preview ? @"片头测试" : [assets[@"part"] boolValue] ? @"开场版" :
             [assets[@"compact"] boolValue] ? @"精简版 · 按块读取" : @"完整版 · 直接读取";
         self->_rom.text = [NSString stringWithFormat:@"%@　%@",rom.lastPathComponent,edition];
-        self->_art.hidden = NO;
-        self->_art.delegate = self->_screen;
-        self->_screen.presented = ^(BOOL ok) {
-            if (!ok) [weakSelf error:@"Metal 4 无法绘制封面" retry:NO];
-        };
-        [self->_art setNeedsDisplay];
+        if (self->_preparation) {
+            // Play goes straight to video. Keep the progress view above the
+            // launcher while ARM64 boots and switchOutput lays out the game.
+            self->_screen.firstVideoPresented = ^{
+                [weakSelf finishPreparation:attempt];
+            };
+        } else {
+            // Preview and diagnostic builds still display the cover.
+            self->_art.hidden = NO;
+            self->_art.delegate = self->_screen;
+            self->_screen.presented = ^(BOOL ok) {
+                if (!ok) [weakSelf error:@"Metal 4 无法绘制封面" retry:NO];
+            };
+            [self->_art setNeedsDisplay];
+            [self finishPreparation:attempt];
+        }
 #ifdef GOW3_IOS_PLAY
         self->_shaders.text = [NSString stringWithFormat:@"%@ · %@", [NSString stringWithFormat:@"%@　编号 %@",shaders.lastPathComponent,shortShaderFingerprint(pins[@"seed_fingerprint"])], metal];
 #else
@@ -979,7 +994,6 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #endif
         self->_status.text = @"正在初始化 ARM64 模块";
         self->_cpu.text = @"正在核对游戏函数";
-        [self finishPreparation:attempt];
         [self.view setNeedsLayout];
     });
     NSString *saveFolder = @"User";

@@ -24,5 +24,6 @@ void g3_mobile_wait_active(void);
 bool g3_mobile_lock_gpu_commit(bool wait, uint64_t *generation);
 void g3_mobile_unlock_gpu_commit(void);
 void g3_mobile_end_gpu(void);
-void g3_mobile_presented(uint64_t generation);
+// Only the first displayed frame in the current foreground scene returns true.
+bool g3_mobile_presented(uint64_t generation, double presentedTime);
 #endif

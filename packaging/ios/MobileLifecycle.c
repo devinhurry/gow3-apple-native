@@ -89,11 +89,13 @@ void g3_mobile_end_gpu(void) {
     if (drained) g3_mobile_log("metal-drained generation=%llu",(unsigned long long)generation);
 }
 
-void g3_mobile_presented(uint64_t generation) {
+bool g3_mobile_presented(uint64_t generation, double presentedTime) {
+    if (!(presentedTime>0)) return false; // Metal reports zero for dropped frames.
     pthread_mutex_lock(&lock);
     bool first=state.active && state.generation==generation && state.firstFrame!=generation;
     if (first) state.firstFrame=generation;
     pthread_mutex_unlock(&lock);
     if (first) g3_mobile_log("first-presented-frame generation=%llu",(unsigned long long)generation);
+    return first;
 }
 #endif
