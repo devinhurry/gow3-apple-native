@@ -4,12 +4,12 @@
 // These byte offsets are the existing GNM post-shader ABI.
 #pragma once
 #import "MetalReplay.h"
+#include "GuestAux.h"
 #include <stddef.h>
 #include <string.h>
 
 typedef struct {
-    float viewport[4];
-    uint32_t aux[188];
+    G3GuestAux aux;
     uint32_t color[128], sizes[64];
     float vertices[20];
 } G3PostData;

@@ -1631,16 +1631,15 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
     if (!pipeline) return NO;
     // Leave the translated 16384x16384 viewport in normalized coordinates.
     // The Metal viewport below maps the full viewport into this VideoOut slot.
-    G3PostData data = {.viewport={8192,8192,8192,8192}};
+    G3PostData data = {.aux.viewport={8192,8192,8192,8192}};
     if (draw->fragment_bytes>sizeof(draw->fragment_params) ||
         draw->vertex_bytes>sizeof(draw->vertex_params)) return NO;
-    data.aux[25]=data.aux[26]=draw->width | (draw->height<<16);
+    if (!g3GuestScene(&data.aux,draw->width,draw->height)) return NO;
     memcpy(data.color,draw->color,sizeof(draw->color));
     data.sizes[1] = sizeof(draw->color);
     if (draw->input_z) {
         memcpy(data.color,draw->depth_params,sizeof(draw->depth_params));
         data.sizes[1] = draw->input_stencil ? sizeof(draw->depth_params) : 16;
-        data.aux[27] = data.aux[28] = draw->tex_width | (draw->tex_height<<16);
     }
     if (draw->second) {
         memcpy(data.color,draw->fragment_params,sizeof(draw->fragment_params));
@@ -1649,12 +1648,10 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
     if (draw->vertex_count) {
         memcpy(data.color,draw->fragment_params,draw->fragment_bytes);
         data.sizes[1] = draw->fragment_bytes;
-        data.aux[27] = draw->tex_width | (draw->tex_height<<16);
     }
     if (draw->post_inputs) {
         memcpy(data.color,draw->fragment_params,sizeof(draw->fragment_params));
         data.sizes[1] = draw->post_inputs * 16;
-        data.aux[27] = data.aux[28] = draw->width | (draw->height<<16);
     }
     memcpy(data.vertices,draw->vertices,sizeof(draw->vertices));
     BOOL separateVertex=draw->second || draw->vertex_bytes;

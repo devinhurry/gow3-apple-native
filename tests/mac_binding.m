@@ -16,8 +16,13 @@
 
 static struct { unsigned line, kind, index; int expected, actual; } g3IndexedDiagnostic;
 static void g3RenderLog(const char *format,...) { (void)format; }
-static void g3_render_shader_failure(bool fragment,...) { (void)fragment; }
-static void g3_render_indexed_resource_failure(bool fragment,...) { (void)fragment; }
+void g3_render_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail) {
+    (void)fragment; (void)program; (void)reason; (void)detail;
+}
+void g3_render_indexed_resource_failure(bool fragment,unsigned long long vs,unsigned long long ps,
+                                        unsigned variant,unsigned line,unsigned op,unsigned index,int expected,int actual) {
+    (void)fragment; (void)vs; (void)ps; (void)variant; (void)line; (void)op; (void)index; (void)expected; (void)actual;
+}
 static uint64_t generation=2;
 uint64_t runtime_memory_metal_generation(void) { return generation; }
 static uint8_t guestA[32], guestB[32], guestC[32];
@@ -362,11 +367,23 @@ int main(int argc,const char *argv[]) {
             NSObject *fragmentTable=[NSObject new];
             screen.image=first; screen.sampler=s1;
             CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
+            const uint32_t *aux=(const uint32_t *)bound[1][0];
+            CHECK(aux && aux[29]==0 && aux[30]==0 && aux[31]==0x40004 && aux[32]==0x40004);
             CHECK([objects containsObject:first] && [objects containsObject:s1] && [residency.allocations containsObject:first]);
             NSUInteger held=objects.count, registered=residency.allocations.count;
             reuseBinding=YES;
             CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
             CHECK(held==objects.count && registered==residency.allocations.count);
+            // A bound 4x4 image cannot override the screen-space coordinate
+            // ratio, even with no preceding buffers and a warm table.
+            MTLTextureDescriptor *target=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                width:960 height:540 mipmapped:NO];
+            id<MTLTexture> output=[device newTextureWithDescriptor:target];
+            CHECK(output && [screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:output]);
+            const uint32_t *scene=(const uint32_t *)bound[1][0];
+            CHECK(scene && scene!=aux && scene[31]==0x021c03c0 && scene[32]==0x021c03c0);
+            CHECK(aux[31]==0x40004 && aux[32]==0x40004);
+            for (unsigned i=0;i<128;i++) CHECK(!scene[33+i]);
             reuseBinding=NO;
             [objects removeAllObjects]; [residency.allocations removeAllObjects];
             screen.image=second; screen.sampler=s2;
@@ -399,6 +416,8 @@ int main(int argc,const char *argv[]) {
             CHECK(G3StageTextureLimit==16 && wideStage.samplerAt[15]+4<=G3LiveDescriptorWords);
             screen.image=first; screen.sampler=s1; imageSlots=samplerSlots=0;
             CHECK([screen bindStage:&wideStage plan:wideFragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
+            const uint32_t *native=(const uint32_t *)bound[1][0];
+            CHECK(native && !native[31] && !native[32] && bound[1][25]==bound[1][0]+768);
             CHECK((imageSlots & ((1u<<12)|(1u<<15)))==((1u<<12)|(1u<<15)));
             CHECK((samplerSlots & ((1u<<12)|(1u<<15)))==((1u<<12)|(1u<<15)));
             wideStage.images=15;

@@ -10,12 +10,68 @@ static uint64_t gen=2;
 uint64_t runtime_memory_metal_generation(void) { return gen; }
 @interface Spy:NSObject
 @property NSUInteger writes,width,height;
+@property float units,slope,clamp;
 @end
 @implementation Spy
 - (void)setTexture:(MTLResourceID)value atIndex:(NSUInteger)index { (void)value; (void)index; _writes++; }
 - (void)setSamplerState:(MTLResourceID)value atIndex:(NSUInteger)index { [self setTexture:value atIndex:index]; }
+- (void)setDepthBias:(float)units slopeScale:(float)slope clamp:(float)clamp {
+    _units=units; _slope=slope; _clamp=clamp; _writes++;
+}
 @end
+
+static void testStencil(void) {
+    uint32_t c[1024]={0},refs[2];
+    c[0x200]=0x700737; // Always, LessEqual, front applies to both faces.
+    c[0x10b]=0x30030;
+    c[0x10d]=0x01ffff00;
+    for (unsigned i=0;i<256;i++) {
+        c[0x10c]=0x01ffff00|i;
+        assert(g3StencilReferences(c,refs) && refs[0]==i && refs[1]==i);
+    }
+    c[0x200]|=128;
+    c[0x10b]=0x20040;
+    assert(g3StencilReferences(c,refs) && refs[0]==1 && refs[1]==255);
+    c[0x200]=0x4004b9; // Gaia receiver, read only.
+    c[0x10b]=0;
+    c[0x10c]=c[0x10d]=0x01005f5f;
+    assert(g3StencilReferences(c,refs) && refs[0]==95 && refs[1]==95);
+    c[0x200]=0x201; // Equal, depth disabled. Z-fail is unreachable.
+    c[0x10b]=0x240;
+    c[0x10c]=0xaaf00f05;
+    assert(g3StencilReferences(c,refs) && refs[0]==0xa5);
+    c[0x10c]=0xaaffff05;
+    assert(!g3StencilReferences(c,refs)); // Compare and write disagree.
+    c[0x200]=0x733;
+    assert(!g3StencilReferences(c,refs)); // Z-pass and Z-fail disagree.
+    c[0x200]=0;
+    assert(g3StencilReferences(c,refs));
+}
+
+static void testDepthBias(void) {
+    Spy *en=[Spy new];
+    uint32_t c[1024]={0};
+    float offset[]={0.25f,256.f,20000.f,32.f,30.f};
+    memcpy(c+0x2df,offset,sizeof(offset));
+    c[0x205]=0x1a42;
+    g3PrepareDraw(YES,nil,nil,nil);
+    g3ApplyDepthBias((id)en,c);
+    g3ApplyDepthBias((id)en,c);
+    assert(en.writes==1 && en.units==20000 && en.slope==16 && en.clamp==0.25f);
+    c[0x205]=0x1000;
+    g3ApplyDepthBias((id)en,c);
+    assert(en.writes==2 && en.units==30 && en.slope==2);
+    c[0x205]=0x246;
+    g3ApplyDepthBias((id)en,c);
+    assert(en.writes==3 && !en.units && !en.slope && !en.clamp);
+    g3PrepareDraw(YES,nil,nil,nil);
+    g3ApplyDepthBias((id)en,c);
+    assert(en.writes==4);
+}
+
 int main(void) { @autoreleasepool {
+    testStencil();
+    testDepthBias();
     Spy *v=[Spy new],*f=[Spy new],*a=[Spy new],*b=[Spy new];
     id<MTL4ArgumentTable> vt=(id)v,ft=(id)f;
     MTLResourceID rid={42};
@@ -28,11 +84,12 @@ int main(void) { @autoreleasepool {
     assert(g3TableImage(vt,1,rid,NO,b) && v.writes==3);
     g3PrepareDraw(YES,vt,ft,nil);
     assert(g3TableImage(vt,1,rid,NO,b) && v.writes==4);
-    unsigned word=0;
-    assert(g3AuxTextureWord(0,4,2,&word) && word==38);
-    assert(g3AuxTextureWord(144,12,3,&word) && word==191);
-    assert(!g3AuxTextureWord(144,12,4,&word) && word==191);
-    assert(!g3AuxTextureWord(UINT32_MAX,0,0,&word));
+    G3PostData data={0};
+    assert(g3GuestScene(&data.aux,960,540));
+    assert(data.aux.sceneSize==0x021c03c0 && data.aux.logicalSceneSize==0x021c03c0);
+    assert(g3GuestScene(&data.aux,1280,720));
+    assert(!g3GuestScene(&data.aux,0,720) && !g3GuestScene(&data.aux,960,65536));
+    assert(data.aux.sceneSize==0x02d00500 && data.aux.logicalSceneSize==0x02d00500);
     a.width=128; a.height=64;
     assert(g3CanFoldDepth((id)a,(id)a,YES,NO,32,48));
     assert(!g3CanFoldDepth((id)a,(id)a,NO,NO,32,48));

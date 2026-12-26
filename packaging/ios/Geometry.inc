@@ -296,14 +296,17 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     // nxnative encode_args: reuse the immutable block for the same pass
     // and stage. GNM has no NVN binding generation: compare the generated
     // bytes, never skip a guest descriptor, uniform or resource read.
-    uint32_t words[256]={0};
+    struct {
+        union { G3GuestAux guest; uint32_t native[192]; };
+        uint32_t sizes[64];
+    } args={0};
     const float viewport[4]={8192,8192,8192,8192};
-    if (stage->flat) memcpy(words,stage->viewport,sizeof(stage->viewport));
-    else memcpy(words,viewport,sizeof(viewport));
-    // Equal physical and logical sizes give a 1:1 fragment-coordinate
-    // transform. The compiled shader divides these fields directly.
-    if (!stage->nativePS) words[29]=words[30]=(uint32_t)(base.width | (base.height<<16)) ?: 0x10001;
-    uint32_t *sizes=words+192;
+    if (stage->flat) memcpy(args.native,stage->viewport,sizeof(stage->viewport));
+    else memcpy(args.guest.viewport,viewport,sizeof(viewport));
+    // Depth-only draws have no color extent and still need a unit ratio.
+    if (!stage->nativePS && !g3GuestScene(&args.guest,base ? base.width : 1,base ? base.height : 1))
+        return g3BindError(stage,__LINE__,UINT_MAX);
+    uint32_t *sizes=args.sizes;
     G3Range buffers[12]={};
     unsigned byteCount[12]={};
     NSUInteger minLength[12]={};
@@ -337,7 +340,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             buffers[i]=[self snapshot:0 bytes:MAX(size,minLength[i])];
             if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
             memcpy(buffers[i].contents,planes ? stage->clipPlanes : stage->flat,size);
-            byteCount[i]=sizes[1+i]=words[14+i]=(uint32_t)size;
+            byteCount[i]=sizes[1+i]=args.native[14+i]=(uint32_t)size;
             enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
             continue;
         }
@@ -386,7 +389,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         }
         sizes[1+i]=size;
         // gcn_recompiler.h gcn_push_data::buf_sizes begins at byte 56.
-        if (stage->nativePS) words[14+i]=limit;
+        if (stage->nativePS) args.native[14+i]=limit;
         enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
     }
     for (NSUInteger k=0;k<count;k++) {
@@ -419,12 +422,6 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             if (g3TableImage(table,index,texture.gpuResourceID,NO,texture)) {
                 [objects addObject:texture];
                 [set addAllocation:texture.parentTexture ?: texture];
-            }
-            if (!stage->nativePS) {
-                unsigned word;
-                if (!g3AuxTextureWord(stage->base,stage->buffers,index,&word))
-                    return g3BindError(stage,__LINE__,index);
-                words[word]=texture.width|(texture.height<<16);
             }
             continue;
         }
@@ -463,14 +460,14 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         }
     }
     G3Range aux=*block;
-    if (!aux.contents || memcmp(aux.contents,words,sizeof(words))) {
-        aux=[self snapshot:0 bytes:sizeof(words)];
+    if (!aux.contents || memcmp(aux.contents,&args,sizeof(args))) {
+        aux=[self snapshot:0 bytes:sizeof(args)];
         if (!aux.contents) return g3BindError(stage,__LINE__,UINT_MAX);
-        memcpy(aux.contents,words,sizeof(words));
+        memcpy(aux.contents,&args,sizeof(args));
         *block=aux;
     }
     enc_r_args(nil,stageMask,aux.gpuAddress,0);
-    enc_r_args(nil,stageMask,aux.gpuAddress+768,25);
+    enc_r_args(nil,stageMask,aux.gpuAddress+sizeof(G3GuestAux),25);
     return YES;
 }
 
@@ -1235,7 +1232,11 @@ retryPipeline:
 #if G3_INTERNAL_RASTER_METRICS
     g3RasterMetrics("indexed",target,depth,slot,draw->width,draw->height,vp,c[0xc]&0x7fff,(c[0xc]>>16)&0x7fff);
 #endif
-    g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric);
+    if (!g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric)) {
+        g3RenderLog("gnm-unsupported-stencil-reference control=%x ops=%x front=%x back=%x",
+                    c[0x200],c[0x10b],c[0x10c],c[0x10d]);
+        return g3DrawError(draw,__LINE__);
+    }
     if (draw->samples_passed) {
         enc_r_visibility(encoder,MTLVisibilityResultModeCounting,(batch->visibilityStart+batch.draws)*8);
     }

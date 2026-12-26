@@ -814,7 +814,7 @@ static id<MTLRenderPipelineState> makePostPipeline(id<MTLDevice> device,NSString
 static void postData(G3PostData *data,uint32_t seed,uint32_t digest[2]) {
     memset(data,0,sizeof(*data));
     uint32_t a=seed+1,b=seed+23,c=seed+59,d=seed+101,e=seed+173;
-    memcpy(&data->viewport[0],&a,sizeof(a));
+    memcpy(&data->aux.viewport[0],&a,sizeof(a));
     data->color[0]=b;
     data->color[1]=c;
     data->sizes[0]=d;

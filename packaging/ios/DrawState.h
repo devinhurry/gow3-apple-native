@@ -74,37 +74,67 @@ static BOOL g3TableImage(id<MTL4ArgumentTable> table,NSUInteger i,MTLResourceID 
     return YES;
 }
 
-static void g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineState> ps,
+// DB_STENCIL_CONTROL has three distinct operations that use Metal Replace.
+// A single Metal reference supplies both the comparison and every reachable
+// write. Merge disjoint bits, and reject incompatible requirements.
+static BOOL g3StencilReference(uint32_t control,uint32_t ops,uint32_t word,
+                               unsigned compare,uint32_t *ref) {
+    uint32_t test=word&255, write=(word>>16)&255;
+    *ref=test;
+    if (!write || !(ops&0xfff)) return YES;
+    unsigned depth=control&2 ? (control>>4)&7 : MTLCompareFunctionAlways;
+    BOOL fail=compare!=MTLCompareFunctionAlways, pass=compare!=MTLCompareFunctionNever;
+    BOOL reachable[]={fail,pass && depth!=MTLCompareFunctionNever,pass && depth!=MTLCompareFunctionAlways};
+    uint32_t used=(fail && pass) ? (word>>8)&255 : 0;
+    for (unsigned i=0;i<3;i++,ops>>=4) {
+        if (!reachable[i]) continue;
+        uint32_t value;
+        switch (ops&15) {
+        case 2: value=255; break;      // Ones
+        case 3: value=test; break;     // ReplaceTest
+        case 4: value=word>>24; break; // ReplaceOp
+        default: continue;
+        }
+        if ((*ref^value)&used&write) return NO;
+        *ref=(*ref&~write)|(value&write);
+        used|=write;
+    }
+    return YES;
+}
+
+static BOOL g3StencilReferences(const uint32_t *c,uint32_t refs[2]) {
+    uint32_t control=c[0x200],ops=c[0x10b];
+    refs[0]=refs[1]=0;
+    if (!(control&1)) return YES;
+    if (!g3StencilReference(control,ops,c[0x10c],(control>>8)&7,&refs[0])) return NO;
+    refs[1]=refs[0];
+    return !(control&128) || g3StencilReference(control,ops>>12,c[0x10d],(control>>20)&7,&refs[1]);
+}
+
+// PA_SU_SC_MODE_CNTL and PA_SU_POLY_OFFSET_CLAMP through BACK_OFFSET.
+// GCN stores the slope factor scaled by 16. Reset it on the next unbiased
+// draw even if it shares the shadow caster's encoder.
+static void g3ApplyDepthBias(id<MTL4RenderCommandEncoder> en,const uint32_t *c) {
+    float bias[3]={0};
+    if (c[0x205]&0x3800) {
+        unsigned scale=c[0x205]&0x800 ? 0x2e0 : 0x2e2;
+        memcpy(&bias[0],c+scale+1,sizeof(float));
+        memcpy(&bias[1],c+scale,sizeof(float));
+        memcpy(&bias[2],c+0x2df,sizeof(float));
+        bias[1]/=16.f;
+    }
+    if (!(g_ed.ok&ED_BIAS) || memcmp(g_ed.bias,bias,sizeof(bias))) {
+        enc_r_depth_bias(en,bias[0],bias[1],bias[2]);
+        memcpy(g_ed.bias,bias,sizeof(bias));
+        g_ed.ok|=ED_BIAS;
+    }
+}
+
+static BOOL g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineState> ps,
                         id<MTLDepthStencilState> cur_ds,const G3Draw *draw,const float *vp,BOOL symmetric) {
     const uint32_t *c=draw->context;
-    // GCN stencil Replace writes STENCILOPVAL (top byte of 0x10c/0x10d);
-    // Metal Replace writes the reference value, which is also the compare
-    // operand (STENCILTESTVAL, low byte). When compare is Always the test
-    // value is unused, so the reference must carry OPVAL or producers mark
-    // the surface with TESTVAL (Gaia first battle: ground marked 0xff, the
-    // shadow receiver Greater/ref=95 test then rejects every shadow pixel).
-    // Conflict case (compare!=Always + Replace + TESTVAL!=OPVAL) cannot be
-    // expressed with one Metal reference: keep TESTVAL and census it.
-    // See docs/ios-shadow-stencil-opval-20261226.md.
-    uint32_t st_ref[2];
-    for (int face=0;face<2;face++) {
-        uint32_t word=c[0x10c+face], test=word&255, opval=word>>24;
-        unsigned ops=(c[0x10b]>>(face?12:0))&0xfff;
-        unsigned compare=(c[0x200]>>(face?20:8))&7;
-        BOOL replace=NO;
-        for (int i=0;i<3;i++) { unsigned op=(ops>>(4*i))&15; replace|=op>=2&&op<=4; }
-        if (replace&&compare==MTLCompareFunctionAlways&&(!face||(c[0x200]&128))) st_ref[face]=opval;
-        else {
-            st_ref[face]=test;
-            if (replace&&test!=opval) {
-                static uint64_t census;
-                if (!(++census&(census-1)))
-                    NSLog(@"stencil-replace-conflict census=%llu face=%d compare=%u test=%u opval=%u",
-                          census,face,compare,test,opval);
-            }
-        }
-    }
-    struct { uint32_t st_ref[2]; float blend_color[4]; } S={{st_ref[0],st_ref[1]},{}};
+    struct { uint32_t st_ref[2]; float blend_color[4]; } S;
+    if (!g3StencilReferences(c,S.st_ref)) return NO;
     memcpy(S.blend_color,c+0x105,sizeof S.blend_color);
     MTLViewport v={vp[1]-fabs(vp[0]),vp[3]-fabs(vp[2]),2*fabs(vp[0]),2*fabs(vp[2]),
                    vp[5]-(symmetric ? vp[4] : 0),vp[5]+vp[4]};
@@ -113,8 +143,11 @@ static void g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineStat
     int wi=c[0x205]&4 ? MTLWindingClockwise : MTLWindingCounterClockwise;
     int cu=c[0x205]&1 ? MTLCullModeFront : c[0x205]&2 ? MTLCullModeBack : MTLCullModeNone;
     int cl=!(c[0x204]&(3u<<26));
-    g_ed_dirty=draw->dirty;
+    // The reference also depends on the opcodes and the back-face enable.
+    g_ed_dirty=draw->dirty|ED_SREF;
 #include "third_party/nxnative/dm/gfx/nvn/apply.inc"
+    g3ApplyDepthBias(en,c);
+    return YES;
 }
 
 static inline void g3DropPipeline(void *value) { CFRelease(value); }

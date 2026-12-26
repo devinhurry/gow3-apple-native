@@ -7,15 +7,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdlib.h>
-
-// Words [192,256) belong to the independent bound-buffer-size table. Reject
-// bad guest layouts before writing either its length words or the stack past it.
-static inline BOOL g3AuxTextureWord(unsigned base,unsigned buffers,NSUInteger index,unsigned *word) {
-    uint64_t start=32ull+base+buffers;
-    if (start>=192 || index>=192-start) return NO;
-    *word=(unsigned)(start+index);
-    return YES;
-}
+#include "GuestAux.h"
 
 enum { G3BindOther, G3BindConstant, G3BindSSBO, G3BindSpvAlias };
 typedef struct {
