@@ -80,6 +80,8 @@ PIXEL = re.compile(r"^Mac pixel check at (\d+): (\d+) different, (\d+) outputs, 
 REPLAY = re.compile(r"^Metal 4 replay at (\d+) \(60 outputs\): GPU ([\d.]+) ms, worker wait ([\d.]+) ms, ([\d.]+) passes, ([\d.]+) commits")
 GEOMETRY = re.compile(r"^Metal 4 geometry ([\d.]+) draws, [\d.]+ folded clears, waits slot=([\d.]+) result=([\d.]+), missing GPU samples=(\d+)")
 WAIT_LINE = re.compile(r"^Metal 4 result waits at (\d+) \(count/ms per output\)(.*)$")
+SCANOUT_LINE = re.compile(r"^Metal 4 scanout at (\d+): (.*)$")
+SCANOUT_BLOCK = re.compile(r"60 samples, (\d+\.\d+) ms queued, (\d+\.\d+) ms GPU, (\d+\.\d+) ms wakeup, (\d+) independent")
 WAIT_ITEM = re.compile(r"([A-Za-z_][\w-]*)=(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)$")
 CPU = re.compile(r"^GNM worker CPU ([\d.]+) ms/job over last 60 submissions")
 TEXTURES = re.compile(r"^Metal 4 sampled textures at (\d+): ([\d.]+) hits, ([\d.]+) uploads \(([\d.]+) MiB\), ([\d.]+) stale, ([\d.]+) untracked, ([\d.]+) evictions per output, ([\d.]+) MiB cached")
@@ -249,6 +251,32 @@ def measurement_is_complete(result, anchor):
                 result.get("gnm_cpu_ms_per_job") is not None and covers(texture.get("frames", [])) and
                 covers(pixels.get("full_window_frames", [])) and pixels.get("outputs_compared") == 60 * len(expected) and
                 result.get("result_waits", {}).get("complete"))
+
+
+def scanout_statistics(lines, expected):
+    """Measure the VideoOut copy separately from replay and drawable feedback."""
+    records = {}
+    for line in lines:
+        header = SCANOUT_LINE.match(line)
+        if not header or int(header[1]) not in expected:
+            continue
+        frame = int(header[1])
+        block = SCANOUT_BLOCK.fullmatch(header[2])
+        # A queue choice is counted even if GPU timestamps are unavailable.
+        # Require all 60 timings so the counts and averages cover the same copies.
+        if frame in records or not block or int(block[4]) > 60:
+            records[frame] = None
+        else:
+            records[frame] = (float(block[1]), float(block[2]), float(block[3]), int(block[4]))
+    valid = [r for r in records.values() if r is not None]
+    return {"complete": bool(expected and len(valid) == len(expected)),
+            "missing_windows": sorted(expected - records.keys()),
+            "invalid_windows": sorted(frame for frame, r in records.items() if r is None),
+            "copies": 60 * len(valid),
+            "independent_copies": sum(r[3] for r in valid) if valid else None,
+            "queued_ms_per_copy": mean(r[0] for r in valid),
+            "gpu_ms_per_copy": mean(r[1] for r in valid),
+            "wakeup_ms_per_copy": mean(r[2] for r in valid)}
 
 
 def presentation_statistics(lines, expected):
@@ -463,6 +491,7 @@ def summarize(lines, anchor=None):
                             "full_window_frames": pixel_full_frames,
                             "readback_and_compare_ms_per_output": round(pixel_readback_ms / pixel_outputs, 3) if pixel_outputs else None,
                             "note": "pixel differences are not game-draw FPS; comparison overhead is included in the measured run"},
+            "scanout": scanout_statistics(lines, expected),
             "display": presentation_statistics(lines, expected),
             "raw_720": raw_720_receipt(lines,anchor),
             "replay": {"gpu_feedback_ms_per_output": mean(x[0] for x in replay),

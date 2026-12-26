@@ -51,6 +51,36 @@ class FullIntro(unittest.TestCase):
             self.assertIsNone(c.error)
 
 
+class ScanoutStatistics(unittest.TestCase):
+    def test_only_complete_copy_intervals_inside_battle(self):
+        frames = sorted(battle.expected_frames(4413))
+        lines = [f"Metal 4 scanout at {n}: 60 samples, 0.120 ms queued, 0.140 ms GPU, 0.180 ms wakeup, 60 independent\n"
+                 for n in frames]
+        lines[0] = lines[0].replace("60 independent", "4 independent").replace("0.120", "0.450")
+        lines.append("Metal 4 scanout at 60: 60 samples, 9.000 ms queued, 8.000 ms GPU, 7.000 ms wakeup, 0 independent")
+        report = battle.summarize(lines, 4413)
+        stats = report["scanout"]
+        self.assertTrue(stats["complete"])
+        self.assertEqual(stats["copies"], 60 * len(frames))
+        self.assertEqual(stats["independent_copies"], stats["copies"] - 56)
+        self.assertEqual(stats["queued_ms_per_copy"], round(.120 + .330 / len(frames), 3))
+        self.assertEqual(stats["gpu_ms_per_copy"], .140)
+        self.assertEqual(stats["wakeup_ms_per_copy"], .180)
+        self.assertIsNone(report["display"])
+
+    def test_partial_timestamps_duplicates_and_bad_counts_are_not_zero_waits(self):
+        line = "Metal 4 scanout at 120: 60 samples, 0.120 ms queued, 0.140 ms GPU, 0.180 ms wakeup, 60 independent"
+        for rows in ([line, line], [line.replace("60 samples", "59 samples")],
+                     [line.replace("60 independent", "61 independent")], [line.split(", 60 independent")[0]]):
+            with self.subTest(rows=rows):
+                stats = battle.scanout_statistics(rows, {120, 180})
+                self.assertFalse(stats["complete"])
+                self.assertEqual(stats["invalid_windows"], [120])
+                self.assertEqual(stats["missing_windows"], [180])
+                self.assertIsNone(stats["queued_ms_per_copy"])
+                self.assertIsNone(stats["independent_copies"])
+
+
 class EncoderTimestamps(unittest.TestCase):
     def test_timestamp_pairs_use_submit_window_and_segment_adjacency(self):
         def sample(job, next_index=7):
