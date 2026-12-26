@@ -95,6 +95,8 @@ static int checkSharedCombatState(void) {
     NSArray *vs=@[@1,@"clip_g3_c4e5d7b8f47d0810_0"], *ps=@[@0,@"g3_c4e5d7b83a0ef05d_1"];
     NSArray *misc=@[@1,@0,@0,@1,@1,@3,@0,@0,@1,@1,@0,@1];
     NSArray *color=@[@80,@1,@4,@5,@0,@0,@1,@0,@15];
+    NSMutableArray *colors=[NSMutableArray arrayWithObject:color];
+    while (colors.count<8) [colors addObject:@[@0,@0,@1,@0,@0,@1,@0,@0,@15]];
     NSMutableArray *attrs=[NSMutableArray array], *layouts=[NSMutableArray array];
     NSArray *formats=@[@29,@30,@29,@29,@30,@31,@31];
     for (unsigned i=0;i<31;i++) {
@@ -103,25 +105,38 @@ static int checkSharedCombatState(void) {
     }
     for (unsigned i=0;i<formats.count;i++) layouts[16+i]=@[@48,@1,@1];
     NSString *key=@"indexed/clip_g3_c4e5d7b8f47d0810_0/g3_c4e5d7b83a0ef05d_0";
-    NSArray *state=@[vs,ps,misc,@[color],attrs,layouts];
+    NSArray *state=@[vs,ps,misc,colors,attrs,layouts];
     NSArray *variants=g3CombatSharedStateRecipes(@[key,state]);
-    CHECK(variants.count==3 && state[0]==vs && state[1]==ps);
+    CHECK(variants.count==13 && state[0]==vs && state[1]==ps);
+    NSString *tsv=[NSString stringWithContentsOfFile:@"packaging/ios/pso_manifest.tsv"
+                                            encoding:NSUTF8StringEncoding error:NULL];
+    NSMutableSet *captures=[NSMutableSet set];
+    for (NSString *line in [tsv componentsSeparatedByString:@"\n"]) if ([line hasPrefix:@"R\t"]) {
+        NSData *data=[[line substringFromIndex:2] dataUsingEncoding:NSUTF8StringEncoding];
+        NSArray *record=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+        CHECK(record.count==2);
+        [captures addObject:record[1]];
+    }
+    CHECK([captures containsObject:state]);
     NSMutableSet *keys=[NSMutableSet set];
     for (NSArray *row in variants) {
         NSArray *result=row[1], *vertex=result[0], *fragment=result[1];
-        CHECK([vertex[0] intValue]==1 && [fragment[0] intValue]==0);
+        CHECK([captures containsObject:result]);
         CHECK([row[0] isEqual:([NSString stringWithFormat:@"indexed/%@/%@",vertex[1],fragment[1]])]);
-        for (unsigned i=2;i<6;i++) CHECK(result[i]==state[i]);
+        if (keys.count<3) for (unsigned i=2;i<6;i++) CHECK(result[i]==state[i]);
         CHECK(!g3CombatSharedStateRecipes(row));
         [keys addObject:row[0]];
     }
-    CHECK(keys.count==3 && [keys containsObject:@"indexed/clip_g3_1dc8afeb6eadd7fc_0/g3_1dc8afebc52c1356_0"]);
+    CHECK(keys.count==13 && [keys containsObject:@"indexed/clip_g3_1dc8afeb6eadd7fc_0/g3_1dc8afebc52c1356_0"]);
     CHECK([keys containsObject:@"indexed/clip_g3_c917cddb4a6cdfe7_0/g3_c917cddb861c665f_0"]);
     CHECK([keys containsObject:@"indexed/clip_g3_429f26364ee8cbbf_0/g3_429f2636f0f92e7f_1"]);
     NSArray *wrong=@[@0,@"g3_c4e5d7b83a0ef05d_0"];
-    CHECK(!g3CombatSharedStateRecipes((@[key,@[vs,wrong,misc,@[color],attrs,layouts]])));
+    CHECK(!g3CombatSharedStateRecipes((@[key,@[vs,wrong,misc,colors,attrs,layouts]])));
     CHECK(!g3CombatSharedStateRecipes((@[@"compute",state])));
-    CHECK(!g3CombatSharedStateRecipes((@[key,@[ps,vs,misc,@[color],attrs,layouts]])));
+    CHECK(!g3CombatSharedStateRecipes((@[key,@[ps,vs,misc,colors,attrs,layouts]])));
+    colors[1]=color;
+    CHECK(!g3CombatSharedStateRecipes((@[key,state])));
+    colors[1]=colors[2];
     attrs[7]=@[@29,@0,@23];
     CHECK(!g3CombatSharedStateRecipes((@[key,state])));
     attrs[7]=@[@0,@0,@0];

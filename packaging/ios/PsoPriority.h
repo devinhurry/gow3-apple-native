@@ -34,9 +34,69 @@ static inline NSArray *g3CombatBlendRecipe(NSArray *row) {
     return @[row[0], [variant copy]];
 }
 
-// Three infrequent combat draws share the complete render state of this
-// common seven-attribute draw. Predict only the function pairs. The cache
-// validates both libraries and the full descriptor again before warmup.
+// Three groups of effects first appear together in combat. Express their
+// changes relative to the local draw, never reuse a foreign archive or seed.
+// The Metal test checks every resulting descriptor against the reviewed
+// captures in pso_manifest.tsv, including the actual fragment variants.
+static inline void g3CombatEffects(NSMutableArray *rows, NSArray *state) {
+    enum { blueMin, opaque, alpha, additive, dualAlpha };
+    const MTLVertexFormat pos=MTLVertexFormatFloat3, uv=MTLVertexFormatFloat2,
+        packed=MTLVertexFormatShort4Normalized, half4=MTLVertexFormatHalf4, vec=MTLVertexFormatFloat4;
+    const struct {
+        const char *vertex, *fragment;
+        unsigned blend;
+        MTLVertexFormat format[9];
+        unsigned stride[9];
+    } effects[]={
+        {"78458896d381d0b6_0","78458896aae103da_0",blueMin,{uv},{8}},
+        {"3edcadc3d381d0b6_0","3edcadc394cfdbf7_0",blueMin,{uv},{8}},
+        {"b9cf55ed46a92be8_0","b9cf55ed29e6ae57_0",opaque,{pos,uv,packed,packed,vec,vec},{28,8,28,28,28,28}},
+        {"7ccdb9c93b2ab6a5_0","7ccdb9c935dbd59c_0",opaque,{pos,packed,vec,vec},{20,20,20,20}},
+        {"415316f2d3f8b18c_0","415316f257862c61_0",opaque,{pos,packed,uv,vec,vec},{20,20,8,20,20}},
+        {"69c26a5453d588d1_0","69c26a546dd871a8_1",dualAlpha,{pos,packed,uv,vec},{20,20,8,20}},
+        {"bcc5c2b90234458f_0","bcc5c2b971b4e3f7_0",additive,{pos,packed,uv,half4,vec,vec},{20,20,16,16,20,20}},
+        {"6cba1f93387c2dc6_0","6cba1f9312c8f982_1",additive,{pos,packed,uv,vec,vec},{20,20,8,20,20}},
+        {"2b3ca54fa6600ae9_0","2b3ca54f5371257c_0",alpha,{pos,packed,uv,vec,vec},{20,20,8,20,20}},
+        {"45ba1f549ca1c413_0","45ba1f5416e28ec2_0",alpha,{uv,pos,uv,uv,vec,vec,pos,vec,vec},{48,48,48,48,48,48,48,48,48}},
+    };
+    for (NSUInteger i=0;i<sizeof(effects)/sizeof(*effects);i++) {
+        NSString *vs=[NSString stringWithFormat:@"clip_g3_%s",effects[i].vertex];
+        NSString *ps=[NSString stringWithFormat:@"g3_%s",effects[i].fragment];
+        NSMutableArray *misc=[state[2] mutableCopy], *colors=[state[3] mutableCopy];
+        NSMutableArray *first=[colors[0] mutableCopy];
+        switch (effects[i].blend) {
+            case blueMin:
+                misc[0]=@2;
+                first[2]=first[3]=first[5]=first[6]=@(MTLBlendFactorOne);
+                first[4]=first[7]=@(MTLBlendOperationMin);
+                first[8]=@(MTLColorWriteMaskBlue);
+                break;
+            case opaque:
+                first[1]=@(MTL4BlendStateDisabled);
+                first[2]=first[5]=@(MTLBlendFactorOne);
+                first[3]=first[6]=@(MTLBlendFactorZero);
+                break;
+            case additive: first[3]=@(MTLBlendFactorOne); break;
+            case dualAlpha: colors[1]=colors[0]; break;
+            case alpha: break;
+        }
+        colors[0]=[first copy];
+        NSMutableArray *attributes=[NSMutableArray array], *layouts=[NSMutableArray array];
+        for (NSUInteger j=0;j<31;j++) {
+            [attributes addObject:@[@(MTLVertexFormatInvalid),@0,@0]];
+            [layouts addObject:@[@0,@(MTLVertexStepFunctionPerVertex),@1]];
+        }
+        for (NSUInteger j=0;j<sizeof(effects[i].format)/sizeof(*effects[i].format) && effects[i].format[j];j++) {
+            attributes[j]=@[@(effects[i].format[j]),@0,@(16+j)];
+            layouts[16+j]=@[@(effects[i].stride[j]),@(MTLVertexStepFunctionPerVertex),@1];
+        }
+        NSArray *desc=@[@[@1,vs],@[@(effects[i].blend==blueMin || effects[i].blend==opaque ? 1 : 0),ps],
+                        [misc copy],[colors copy],[attributes copy],[layouts copy]];
+        [rows addObject:@[[NSString stringWithFormat:@"indexed/%@/%@",vs,ps],desc]];
+    }
+}
+
+// Require a known local seven-attribute draw before predicting any effects.
 static inline NSArray<NSArray *> *g3CombatSharedStateRecipes(NSArray *row) {
     if (row.count!=2 || ![row[0] hasPrefix:@"indexed/"]) return nil;
     NSArray *state=row[1], *vs=state[0], *ps=state[1], *misc=state[2], *colors=state[3];
@@ -44,8 +104,10 @@ static inline NSArray<NSArray *> *g3CombatSharedStateRecipes(NSArray *row) {
     // function is variant 1. Only the descriptor identifies the functions.
     if (![vs[1] isEqual:@"clip_g3_c4e5d7b8f47d0810_0"] ||
         ![ps[1] isEqual:@"g3_c4e5d7b83a0ef05d_1"] ||
-        [vs[0] intValue]!=1 || [ps[0] intValue]!=0 || [misc[0] intValue]!=1 ||
-        [misc[5] intValue]!=MTLPrimitiveTopologyClassTriangle || ![misc[11] boolValue]) return nil;
+        [vs[0] intValue]!=1 || [ps[0] intValue]!=0 || colors.count!=8 ||
+        ![misc isEqual:@[@1,@0,@0,@1,@1,@(MTLPrimitiveTopologyClassTriangle),@0,@0,@1,@1,@0,@1]]) return nil;
+    for (NSUInteger i=1;i<colors.count;i++)
+        if (![colors[i] isEqual:@[@0,@0,@1,@0,@0,@1,@0,@0,@15]]) return nil;
     if (![colors[0] isEqual:@[@(MTLPixelFormatBGRA8Unorm), @(MTL4BlendStateEnabled),
                              @(MTLBlendFactorSourceAlpha), @(MTLBlendFactorOneMinusSourceAlpha),
                              @(MTLBlendOperationAdd), @(MTLBlendFactorZero), @(MTLBlendFactorOne),
@@ -66,7 +128,7 @@ static inline NSArray<NSArray *> *g3CombatSharedStateRecipes(NSArray *row) {
         @[@"clip_g3_c917cddb4a6cdfe7_0", @"g3_c917cddb861c665f_0"],
         @[@"clip_g3_429f26364ee8cbbf_0", @"g3_429f2636f0f92e7f_1"],
     ];
-    NSMutableArray *rows=[NSMutableArray arrayWithCapacity:pairs.count];
+    NSMutableArray *rows=[NSMutableArray arrayWithCapacity:pairs.count+10];
     for (NSArray *pair in pairs) {
         NSMutableArray *variant=[state mutableCopy];
         variant[0]=@[@1,pair[0]];
@@ -74,6 +136,7 @@ static inline NSArray<NSArray *> *g3CombatSharedStateRecipes(NSArray *row) {
         NSString *name=[NSString stringWithFormat:@"indexed/%@/%@",pair[0],pair[1]];
         [rows addObject:@[name,[variant copy]]];
     }
+    g3CombatEffects(rows,state);
     return [rows copy];
 }
 

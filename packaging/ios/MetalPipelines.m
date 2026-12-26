@@ -1238,13 +1238,15 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             fprintf(stderr,"Metal 4 priority warmup: %lu/%lu tasks moved\n",
                     (unsigned long)moved,(unsigned long)tasks.count);
         }
-        // Four blends and three static pairs at most, after real requests.
+        // Four blends and thirteen static pairs at most, after real requests.
         // Don't record a prediction as user history or change a signed seed.
         NSArray *predictions=sharedState ? [blends arrayByAddingObjectsFromArray:sharedState] : blends;
         for (NSArray *variant in predictions) {
             if (![self validDescription:variant[1]]) continue;
             NSString *key=[self cacheKey:variant[0] description:variant[1]];
             if (!key || [queued containsObject:key]) continue;
+            if ([variant[1][1][0] unsignedIntegerValue]<2 &&
+                ![self validBundledRecipe:variant[1] compute:NO]) continue;
             [queued addObject:key];
             [tasks addObject:@[variant,key]];
         }
