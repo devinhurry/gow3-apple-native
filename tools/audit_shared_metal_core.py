@@ -35,7 +35,7 @@ REPLAY = ("-[G3MetalReplay submit:reason:error:]", "-[G3MetalReplay enableRecord
           "-[G3MetalReplay zeroVertexRange:]", "-[G3MetalReplay cacheSampled:key:address:bytes:generation:]",
           "-[G3MetalReplay storedTextureTarget:owner:]", "-[G3MetalReplay consumePostedWrites]",
           "-[G3Timeline early:]", "-[G3Timeline feedback:error:]")
-BACKEND = ("-[G3Screen liveStage:vertex:draw:token:error:]", "_g3LiveResolve",
+BACKEND = ("-[G3Screen liveStage:vertex:draw:token:liveSlot:error:]", "_g3LiveResolve",
            "-[G3Screen embeddedCompute:error:]", "_g3ComputeResolve", "_g3ComputePrebake",
            "_gow3_ios_checked_pair",
            "_gcn_compile", "_gcn_shader_is_compatible", "_g3LivePrebake", "_gcn_shader_deserialize",

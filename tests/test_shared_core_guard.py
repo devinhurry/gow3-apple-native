@@ -34,6 +34,13 @@ def manifest(sdk):
 
 
 class SharedGuard(unittest.TestCase):
+    def test_current_live_shader_entry_point_is_required(self):
+        symbols = set(guard.REPLAY + guard.BACKEND)
+        symbols.discard("-[G3Screen liveStage:vertex:draw:token:liveSlot:error:]")
+        symbols.add("-[G3Screen liveStage:vertex:draw:token:error:]")
+        with self.assertRaisesRegex(ValueError, "Missing linked common implementation.*liveSlot"):
+            guard.require_symbols(symbols)
+
     def test_product_omissions_fail_closed(self):
         mac, ios = manifest("macosx"),manifest("iphoneos")
         self.assertEqual(guard.compare(mac,ios,[NAME])["g3v1_count"],1)
