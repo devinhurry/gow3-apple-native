@@ -149,3 +149,54 @@ M2 Air 16 GB，macOS 26.6.2，ARM64 无窗口 Metal 4，完整 CUSA01740 盖亚�
 在查询依赖前一批命令、当前批已结束的绘制不少于 64 次时，尝试在等待前把现有命令提交到同一队列。保留原始查询、完成动作和逻辑序号，避开未完成的可见性、深度丢弃、计算与正在绘制的 VideoOut。临时程序 `mac-low/sync/ahead/macosx/play` 的 SHA-256 为 `29ff0cb4ead95d315ff358cb3954dc4372a400bcf01a479cdbabec25c61f127b`。脚本为同目录上一级的 `proto.py` 和 `link.py`，统计用 `mac-low/sync/analysis.py`。
 
 `readyPrefetchSeed` 取自 `readyWakeWarm`，`readyPrefetchWarm` 取自 `readyPrefetchSeed`。两次持续战斗的 6 组完整统计中，VideoOut 复制前排队均值为 1.303、1.599 ms，主线 `readyWakeRepeat`、`readyWakeFull` 为 0.365、0.512 ms。两轮试验中超过 20 ms 的输出分别有 54、56 个。准备轮开战附近新建 3 个库。热启动轮片头与另一进程重合，锚点推迟到 5598，+49 仍有一次现场建库。该试验未显示可重复的收益，保留原有分段提交策略。
+
+## 2026-12-26 · Mac GPU 绘制和 VideoOut 复制
+
+同[主线实测](main-fps-ledger.md)的 M2 Air 盖亚首战，固定 936×432、逻辑 1560×720、2× MSAA、完整纹理和读回，无插帧。本小节的采样和原型在 `ec0e590` 的独立副本上运行，证据在主线记录列出的各轮目录及 `mac-low/display/`。
+
+- `readyDispProfile` 每 7 个作业采样。按相邻 flip 的 +55 到 +480 分组，61 个采样作业有 514 个 2048×2048 纯深度通道，合计 92.1 ms。468×216 的一组带深度通道合计 66.5 ms。936×432 的带深度通道单次最长 6.56 ms。按通道首个像素程序归组，时间包含同一通道的其他绘制。采样有额外开销。
+- 参考 [GOW3rehooked 的顶点资源依赖](https://github.com/cuesta4/GOW3rehooked/blob/1b226a976735052fb9c6907d5c7dd65369c3fa5d/src/gpu/vk_gpu.cpp#L734-L772) 和 [Metal 4 队列屏障](https://developer.apple.com/documentation/metal/mtl4commandencoder/barrierafterqueuestages%3Abeforestages%3Avisibilityoptions%3A?language=objc)，试验让只读缓冲区的顶点处理与上一通道的片段处理重叠。保留片段、计算写入、拷贝及别名可见性。批内第一次顶点采样纹理时，在该次绘制前补齐依赖。
+- [GOW3rehooked 提交翻转时记录当前工作](https://github.com/cuesta4/GOW3rehooked/blob/1b226a976735052fb9c6907d5c7dd65369c3fa5d/src/orbis/internals/videoout/driver.cpp#L294-L318)，[显示端用这份记录排序](https://github.com/cuesta4/GOW3rehooked/blob/1b226a976735052fb9c6907d5c7dd65369c3fa5d/src/present/presenter.cpp#L850-L867)。Mac 以逻辑纹理的最后一次缩放写入完成为准。复制期间只锁定该纹理，目的槽仍等上次读取，等到成功反馈和原刷新时刻后才发布。原生尺寸的直接写入、空白和仍有写入的纹理走游戏队列。
+
+仅改屏障的试验构建为 `stage/macosx/play`，SHA-256 为 `8e57255ee37a92ef87042e69f64d137de0f139498ab400f2be474402f44a0c76`。以下均取 +60 至 +479 的 420 个真实新绘制和像素变化，1% low 取最慢五个间隔的平均值倒数。
+
+| 时间与目录 | 锚点 | 秒 | 像素变化 | 新绘制 FPS | 1% low FPS | P99 ms | 最长 ms | >25 ms | >1/60 秒 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 21:45:36 readyDispStageSeed | 4413 | 7.859588 | 420 | 53.438 | 19.759 | 42.895 | 67.286 | 40 | 247 |
+| 21:47:19 readyDispStageWarm | 4415 | 10.951241 | 420 | 38.352 | 9.055 | 78.173 | 157.421 | 152 | 344 |
+| 21:57:13 readyDispStageRetry | 4413 | 7.268782 | 420 | 57.781 | 28.329 | 27.590 | 44.994 | 12 | 220 |
+
+`readyDispStageSeed` 是跨构建准备，开战附近有 8 次建库。`readyDispStageWarm` 和 `readyDispStageRetry` 顺次承接前一轮缓存。前者与其他游戏进程重叠。后者 6 组 GPU 均值 12.525 ms，同期独立对照 `readyDispControlRetry` 为 12.473 ms，单独缩小屏障范围没有测出稳定收益。
+
+早期分队列原型 `solo/macosx/play` 的 SHA-256 为 `b1c745992982a0fc807735f2e002223f01a0493bb2a13add393aa4b0418642bf`。`readyDispSoloSeed` 同时有其他游戏进程，锚点 4675，+83 附近在一批内存映射期间触发主颜色附件失效检查，未完成。该原型按槽号记录写入。正式测试版按实际分配的纹理记录，每次场景尺寸迁移都会撤销可独立读取的状态。附件有效性检查保持开启，原型失效的具体原因未定位。
+
+### 同一版片头上的分队列与提交对照
+
+以下对照以 `e03b8d0` 为底，使用上面的 M2 Air、固定场景、读回和输入。除 `readyDispBaseWarm` 外，显示队列均使用按纹理记录的写入状态。每轮开独立进程，表中取持续战斗的 420 个真实新绘制，逐帧像素均变化，未生成帧。排队、唤醒和查询等待取窗口内 6 个完整的 60 输出统计块，彼此可能重叠。锚点为战斗首次大提交。
+
+- `readyDispRelease*` 同时缩小顶点屏障并启用独立复制，未改分段提交。构建 `release/macosx/play` 的 SHA-256 为 `57f7bbfd18ba7c204a392f1a87808665a53e41a1ac82ae27ec37a24b1a4ac4ed`。准备轮从 `readyDispControlRetry` 复制缓存，首次热启动承接准备轮，其余两轮均承接首次热启动。
+- `readyDispQueue*` 只启用独立复制，保留完整绘制屏障和原分段提交。构建 `queue/macosx/play` 的 SHA-256 为 `1ff4888dbc40862675dafd5a1943973e0156bc866b280b46e5e2ab91fcc027e6`。准备轮从 `readyDispBaseWarm` 复制缓存，同版热启动承接准备轮。
+- `readyDispCut*` 为主线 `8010912`。Mac 在 GPU 忙时保留已达到的 64 次绘制阈值。等到下一个可提交的编码器边界就重新检查，实际提交后才重新计数。查询、读回和完成动作仍服从同一条时间线。三轮热启动每个输出平均提交 7.47、8.10、7.70 次，直接对照为 6.72 次。表内开战附近建库按相邻 GNM flip 的 −10 至 +480 计。
+
+| 时间与目录 | 锚点 | 新绘制 FPS | 1% low FPS | P95 ms | >20 ms | GPU ms | 谓词等待 ms | 复制排队 ms | 唤醒 ms | 开战附近建库 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 22:07:37 readyDispBaseWarm | 4413 | 59.595 | 30.331 | 18.787 | 12 | 12.733 | 1.775 | 0.503 | 0.603 | 0 |
+| 22:00:28 readyDispReleaseSeed | 4413 | 56.554 | 13.173 | 20.945 | 24 | 12.280 | 0.978 | 0.156 | 0.228 | 4 |
+| 22:01:56 readyDispReleaseWarm | 4413 | 58.482 | 36.684 | 21.553 | 33 | 12.935 | 2.270 | 0.204 | 0.274 | 4 |
+| 22:03:20 readyDispReleaseRepeat | 4413 | 59.435 | 41.714 | 19.081 | 15 | 12.728 | 2.618 | 0.149 | 0.219 | 0 |
+| 22:04:44 readyDispReleaseFull | 4413 | 59.220 | 38.165 | 19.415 | 17 | 12.873 | 1.952 | 0.260 | 0.280 | 0 |
+| 22:13:46 readyDispQueueSeed | 4414 | 59.718 | 42.752 | 17.432 | 8 | 13.340 | 0.663 | 0.117 | 0.190 | 4 |
+| 22:15:11 readyDispQueueWarm | 4413 | 58.818 | 27.995 | 19.304 | 17 | 13.313 | 0.685 | 0.125 | 0.180 | 4 |
+| 22:10:42 readyDispCutWarm | 4541 | 59.511 | 38.366 | 18.289 | 13 | 13.230 | 1.018 | 0.120 | 0.184 | 0 |
+| 22:12:20 readyDispCutRepeat | 4413 | 59.848 | 45.481 | 16.877 | 6 | 13.150 | 0.672 | 0.148 | 0.162 | 0 |
+| 22:16:36 readyDispCutFull | 4413 | 59.781 | 43.221 | 16.928 | 5 | 12.717 | 0.447 | 0.147 | 0.183 | 0 |
+
+完整的 6 组统计中，三次 `readyDispCut` 热启动各有 360/360 次复制走显示队列。与单次 `readyDispBaseWarm` 的 0.503 ms 相比，排队降到 0.120–0.148 ms。复制本身从 0.109 ms 增至 0.140–0.147 ms。只换队列的 `readyDispQueueWarm` 仍有一个 73 ms 的长帧，且开战附近有 4 次建库。较短的排队时间无法保证 1% low。
+
+`readyDispCutWarm` 的 +277 附近连续映射了 24 块 4 MiB 的内存，+277、+287、+288、+289 在最慢 5 帧中。`readyDispCutRepeat` 在 +274 附近映射，+280 和 +282 进入最慢 5 帧。`readyDispCutFull` 的映射在 +297，而最慢的 5 帧全在 +60 至 +104。日志只给出事件位置，无法据此归因。新版测试脚本 `tests/mac_battle.py` 的 `scanout` 字段独立统计排队、复制和线程唤醒。缺失、重复或不足 60 个有效时间戳的整组记录无法通过完整性检查。
+
+### 视频写入试验
+
+[GOW3rehooked 的视频解码器](https://github.com/cuesta4/GOW3rehooked/blob/1b226a976735052fb9c6907d5c7dd65369c3fa5d/src/orbis/internals/videodec/videodec.cpp#L58-L90)直接交织色度，使用帧级并行。为保留客体逐次取帧的顺序，本机试验用 [FFmpeg 分片并行](https://www.ffmpeg.org/doxygen/trunk/avcodec_8h_source.html)和两个解码线程，对偶数尺寸 YUV420P 按实际行距直接写入 NV12。实际 H.264 测试流的 6 帧和 4 组不同尺寸、行距的合成图像均与原路径逐字节一致。证据在 `mac-low/display/movie/{check,compare,planes}.sh`。
+
+`readyDispMovieSeed` 从 `readyDispCutFull` 复制缓存，程序 `movie/macosx/play` 的 SHA-256 为 `5f6d7a781536b305a67d310f85188ba4307f808fb541becb03fbd161df636552`。片头第 901–960 个输出耗时约 46 秒，开战锚点 4413，最后记录到 flip 4518。约 122 秒时 `brbDriver` 在 `f_266910` 收到 SIGSEGV。未取得完整窗口，视频改动未合入。相同异常也出现在原解码器的主线复测。
