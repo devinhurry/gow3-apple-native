@@ -347,21 +347,18 @@ versus 379.83–408.19 ms for the legacy path. This is not iPhone boot time.
 
 ### iPhone audio recovery without a game overlay
 
-Normal foreground return, completed interruptions with a resume signal,
-and temporary AudioQueue/device stalls don't require a button. Use the
-system resumption recommendation on iOS 27+, and the legacy interruption
-notification on iOS 26. The guest timer and AudioQueue recovery remain
-independent of video output. Actual app background deactivates the idle
-session and lets other audio apps resume; a notification from that
-deactivation is not a new interruption.
+Game audio mixes with music from other apps. Starting or stopping music
+should leave the game audible. After a system interruption ends, a running
+game resumes audio when its scene is active, even if iOS recommends against
+resuming media playback. The game listens for resumption recommendations
+on iOS 27+ and interruption notifications on iOS 26. Duplicate notifications
+do not mute the game. Entering the background deactivates the session.
 
-After a private output disconnects, park game audio; never automatically
-continue on the speaker/receiver. Return only to the same confirmed
-private output, without overriding route or volume. A real OS hold, a
-declined resume, or media services loss is not a watchdog error. A media
-reset still requires explicit Play or Apple's system user-intent-to-unmute
-signal when eligible; ordinary game/controller touches do not release
-these holds. No extra on-screen recovery control is installed.
+After a private output disconnects, park game audio until the same device
+returns. Never automatically switch to the speaker or override the volume.
+A current system interruption or media services loss still blocks output.
+After a media reset, use Play or the system unmute gesture to restore sound.
+Ordinary game and controller input does not release these holds.
 
 ### Resident draw PSOs and demand-first prewarm
 

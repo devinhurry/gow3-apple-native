@@ -7,7 +7,7 @@
 // independent: scene activation alone cannot clear any of them.
 typedef struct {
     bool scene, playing, interrupted, routeInterrupted, privateRouteLost;
-    bool denied, mediaLost, mediaReset, awaitingSystem;
+    bool mediaLost, mediaReset, awaitingSystem;
     uint64_t revision;
 } G3AudioIntent;
 
@@ -15,7 +15,7 @@ typedef enum { G3AudioSystemInterruption, G3AudioRouteInterruption, G3AudioAppSu
 
 static inline bool g3AudioWantsOutput(G3AudioIntent s) {
     return s.scene && s.playing && !s.interrupted && !s.routeInterrupted &&
-           !s.privateRouteLost && !s.denied && !s.mediaLost && !s.mediaReset && !s.awaitingSystem;
+           !s.privateRouteLost && !s.mediaLost && !s.mediaReset && !s.awaitingSystem;
 }
 static inline bool g3AudioSetScene(G3AudioIntent *s,bool active) {
     if(s->scene==active) return false;
@@ -29,7 +29,7 @@ static inline bool g3AudioSetPlaying(G3AudioIntent *s,bool playing) {
     if(playing) {
         // An actual new Play is user intent, but cannot override a current
         // system interruption or a failed media server.
-        s->denied=s->mediaReset=s->privateRouteLost=s->awaitingSystem=false;
+        s->mediaReset=s->privateRouteLost=s->awaitingSystem=false;
         s->routeInterrupted=false;
     }
     ++s->revision;
@@ -43,18 +43,23 @@ static inline bool g3AudioBeginInterruption(G3AudioIntent *s,G3AudioInterruption
     ++s->revision;
     return true;
 }
-// A legacy Ended is meaningful only for an interruption we received. A
-// newer authoritative OS recommendation also handles activation rejection.
+// A running game can resume after an interruption even without ShouldResume.
+// An unmatched recommendation must not mute a running game or invalidate
+// its pending retry. A route disconnect still needs a safe return.
 static inline bool g3AudioEndInterruption(G3AudioIntent *s,G3AudioInterruption reason,
                                          bool shouldResume,bool authoritative) {
-    bool *flag=reason==G3AudioRouteInterruption ? &s->routeInterrupted : &s->interrupted;
-    if (reason==G3AudioAppSuspended || (!authoritative && !*flag)) return false;
-    *flag=false;
-    s->awaitingSystem=false;
-    if (!shouldResume) s->denied=true;
-    // This positive recommendation supersedes a denial from the same OS
-    // eligibility stream; it never clears the private route or reset hold.
-    else if (authoritative) s->denied=false;
+    if (reason==G3AudioAppSuspended) return false;
+    if (reason==G3AudioRouteInterruption) {
+        if (!s->routeInterrupted || !shouldResume) return false;
+        s->routeInterrupted=false;
+    } else {
+        // After a priority rejection we may receive a recommendation or
+        // a positive legacy Ended without a corresponding Began.
+        bool eligible=s->awaitingSystem && (authoritative || shouldResume);
+        if (!s->interrupted && !eligible) return false;
+        s->interrupted=false;
+        s->awaitingSystem=false;
+    }
     ++s->revision;
     return true;
 }
@@ -100,9 +105,9 @@ static inline bool g3AudioExplicitUnmute(G3AudioIntent *s) {
     // A system-generated explicit user intent is not a normal game touch
     // and can't change the route or interrupt another session.
     if (!s->scene || !s->playing || s->interrupted || s->routeInterrupted ||
-        s->privateRouteLost || s->mediaLost || s->awaitingSystem || (!s->denied && !s->mediaReset))
+        s->privateRouteLost || s->mediaLost || s->awaitingSystem || !s->mediaReset)
         return false;
-    s->denied=s->mediaReset=false;
+    s->mediaReset=false;
     ++s->revision;
     return true;
 }

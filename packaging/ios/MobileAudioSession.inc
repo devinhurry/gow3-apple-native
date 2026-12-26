@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Session category/preference and silent pacing follow nxnative 7385d9c7.
+// Mix game audio with other apps while retaining Playback silent-switch behavior.
 // Resume policy separates OS eligibility from private-route and reset holds.
 #import <AVFAudio/AVFAudio.h>
 #include "Audio.h"
@@ -44,6 +44,17 @@ static void g3AudioReady(BOOL ready) {
     g3_audio_set_output_ready(ready);
 }
 
+static void g3RetryAudioSession(unsigned attempt) {
+    // Retry transient failures after 0.5, 1 and 2 seconds, then every 30 seconds.
+    uint64_t revision=g3AudioIntent.revision;
+    uint64_t delay=attempt<3 ? ((NSEC_PER_SEC/2)<<attempt) : 30*NSEC_PER_SEC;
+    unsigned next=attempt<3 ? attempt+1 : attempt;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay),dispatch_get_main_queue(),^{
+        if(revision==g3AudioIntent.revision && !g3AudioSessionReady && g3AudioWantsOutput(g3AudioIntent))
+            g3ApplyAudioSession(next);
+    });
+}
+
 static void g3ApplyAudioSessionOnce(unsigned attempt) {
     AVAudioSession *session=AVAudioSession.sharedInstance;
     BOOL route=session.currentRoute.outputs.count!=0;
@@ -54,7 +65,7 @@ static void g3ApplyAudioSessionOnce(unsigned attempt) {
         // Official session-only mute supplies a system user-intent event.
         // No app CTA, system volume changes, or speaker-route override.
         if(g3AudioIntent.scene && g3AudioIntent.playing && !g3AudioIntent.mediaLost &&
-           (g3AudioIntent.denied || g3AudioIntent.mediaReset) && !g3SessionMutedByUs && !session.outputMuted)
+           g3AudioIntent.mediaReset && !g3SessionMutedByUs && !session.outputMuted)
             g3SessionMutedByUs=[session setOutputMuted:YES error:nil];
         return;
     }
@@ -63,8 +74,13 @@ static void g3ApplyAudioSessionOnce(unsigned attempt) {
     // inactive session can expose a provisional route before activation.
     g3AudioReady(NO);
     NSError *error=nil;
-    BOOL category=[session setCategory:AVAudioSessionCategoryPlayback error:&error];
-    if(!category) g3_mobile_log("audio-session-category-error code=%ld",(long)error.code);
+    if(![session setCategory:AVAudioSessionCategoryPlayback
+                 withOptions:AVAudioSessionCategoryOptionMixWithOthers error:&error]) {
+        g3_mobile_log("audio-session-category-error code=%ld",(long)error.code);
+        // Retry configuration without activating an exclusive session.
+        g3RetryAudioSession(attempt);
+        return;
+    }
     error=nil;
     if(![session setPreferredSampleRate:48000 error:&error])
         g3_mobile_log("audio-session-rate-preference-error code=%ld",(long)error.code);
@@ -85,8 +101,10 @@ static void g3ApplyAudioSessionOnce(unsigned attempt) {
         }
         g3AudioReady(ready);
         if(ready) g3PrivateOutput=g3PrivateRoute(session.currentRoute);
-        g3_mobile_log("audio-session-active ready=%d categoryPlayback=%d sampleRate=%.0f ioMs=%.2f outputs=%lu",
-                      ready,category,session.sampleRate,session.IOBufferDuration*1000,
+        g3_mobile_log("audio-session-active ready=%d categoryPlayback=%d mixWithOthers=%d sampleRate=%.0f ioMs=%.2f outputs=%lu",
+                      ready,[session.category isEqualToString:AVAudioSessionCategoryPlayback],
+                      (session.categoryOptions & AVAudioSessionCategoryOptionMixWithOthers)!=0,
+                      session.sampleRate,session.IOBufferDuration*1000,
                       (unsigned long)session.currentRoute.outputs.count);
         if(ready || !g3AudioWantsOutput(g3AudioIntent)) return;
     } else {
@@ -99,14 +117,7 @@ static void g3ApplyAudioSessionOnce(unsigned attempt) {
             return;
         }
     }
-    // Transient device failures only: short retries then bounded half-open.
-    uint64_t revision=g3AudioIntent.revision;
-    uint64_t delay=attempt<3 ? ((NSEC_PER_SEC/2)<<attempt) : 30*NSEC_PER_SEC;
-    unsigned next=attempt<3 ? attempt+1 : attempt;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay),dispatch_get_main_queue(),^{
-        if(revision==g3AudioIntent.revision && !g3AudioSessionReady && g3AudioWantsOutput(g3AudioIntent))
-            g3ApplyAudioSession(next);
-    });
+    g3RetryAudioSession(attempt);
 }
 
 static void g3ApplyAudioSession(unsigned attempt) {
@@ -135,7 +146,7 @@ static void g3AudioInterruption(G3AudioInterruption reason,BOOL began,BOOL resum
         if(reason==G3AudioAppSuspended) {
             g3_mobile_log("audio-session-suspension-notice");
             // A delayed suspension notice isn't an ongoing call. Don't
-            // clear a separate interruption, denial, route, or reset hold.
+            // clear a separate interruption, route, or reset hold.
             ++g3AudioIntent.revision;
             g3ApplyAudioSession(0);
         } else if(g3AudioBeginInterruption(&g3AudioIntent,reason)) {
@@ -143,14 +154,7 @@ static void g3AudioInterruption(G3AudioInterruption reason,BOOL began,BOOL resum
         }
         return;
     }
-    if(!authoritative && resume && g3AudioIntent.awaitingSystem && !g3AudioIntent.interrupted &&
-       !g3AudioIntent.routeInterrupted) {
-        // A positive legacy Ended can release a previous priority rejection,
-        // but must not undo an independent explicit denial or media reset.
-        g3AudioIntent.awaitingSystem=false;
-        ++g3AudioIntent.revision;
-        g3ApplyAudioSession(0);
-    } else if(g3AudioEndInterruption(&g3AudioIntent,reason,resume,authoritative)) {
+    if(g3AudioEndInterruption(&g3AudioIntent,reason,resume,authoritative)) {
         g3_mobile_log("audio-interruption-ended shouldResume=%d source=%s",resume,authoritative?"recommendation":"legacy");
         g3ApplyAudioSession(0);
     }

@@ -36,22 +36,40 @@ int main(void) {
     assert(g3AudioObserveRoute(&s,true,true,true,true,true) && !g3AudioWantsOutput(s)); // exact return preserves call
     assert(g3AudioEndInterruption(&s,G3AudioSystemInterruption,true,true) && g3AudioWantsOutput(s));
     assert(g3AudioPrivateRoute(&s,true));
-    assert(g3AudioEndInterruption(&s,G3AudioRouteInterruption,true,true) && !g3AudioWantsOutput(s));
+    assert(!g3AudioEndInterruption(&s,G3AudioRouteInterruption,true,true) && !g3AudioWantsOutput(s));
     assert(g3AudioPrivateRoute(&s,false) && g3AudioWantsOutput(s));
 
-    assert(g3AudioEndInterruption(&s,G3AudioSystemInterruption,false,true) && s.denied);
-    assert(g3AudioSetScene(&s,false) && g3AudioSetScene(&s,true) && !g3AudioWantsOutput(s));
-    assert(!g3AudioEndInterruption(&s,G3AudioSystemInterruption,true,false)); // old duplicate can't clear denial
-    assert(g3AudioExplicitUnmute(&s) && g3AudioWantsOutput(s)); // actual OS scope gesture
+    // iOS 27: music interrupted play, then two negative recommendations
+    // arrived just before the game became active again.
+    assert(g3AudioBeginInterruption(&s,G3AudioSystemInterruption));
+    assert(g3AudioSetScene(&s,false));
+    assert(g3AudioEndInterruption(&s,G3AudioSystemInterruption,false,true));
+    uint64_t ended=s.revision;
+    assert(!g3AudioEndInterruption(&s,G3AudioSystemInterruption,false,true) && s.revision==ended);
+    assert(!g3AudioWantsOutput(s));
+    assert(g3AudioSetScene(&s,true) && g3AudioWantsOutput(s));
+    // iOS 26: a matching Ended without ShouldResume also releases game audio.
+    assert(g3AudioBeginInterruption(&s,G3AudioSystemInterruption));
+    assert(g3AudioEndInterruption(&s,G3AudioSystemInterruption,false,false) && g3AudioWantsOutput(s));
+    assert(!g3AudioEndInterruption(&s,G3AudioSystemInterruption,false,true) && g3AudioWantsOutput(s));
+
+    assert(g3AudioBeginInterruption(&s,G3AudioRouteInterruption));
+    assert(!g3AudioEndInterruption(&s,G3AudioRouteInterruption,false,true) && !g3AudioWantsOutput(s));
+    assert(g3AudioObserveRoute(&s,true,true,true,true,true) && g3AudioWantsOutput(s));
     assert(g3AudioWaitingForEligibility(&s) && !g3AudioWantsOutput(s));
     assert(!g3AudioExplicitUnmute(&s));
     assert(g3AudioEndInterruption(&s,G3AudioSystemInterruption,true,true) && g3AudioWantsOutput(s));
+
+    assert(g3AudioWaitingForEligibility(&s));
+    assert(!g3AudioEndInterruption(&s,G3AudioSystemInterruption,false,false) && !g3AudioWantsOutput(s));
+    assert(g3AudioEndInterruption(&s,G3AudioSystemInterruption,true,false) && g3AudioWantsOutput(s));
 
     g3AudioMediaLost(&s);
     assert(!g3AudioExplicitUnmute(&s) && !g3AudioWantsOutput(s));
     g3AudioMediaReset(&s);
     assert(!g3AudioWantsOutput(s) && s.mediaReset);
-    assert(g3AudioEndInterruption(&s,G3AudioSystemInterruption,true,true) && !g3AudioWantsOutput(s));
+    assert(g3AudioBeginInterruption(&s,G3AudioSystemInterruption));
+    assert(g3AudioEndInterruption(&s,G3AudioSystemInterruption,false,true) && !g3AudioWantsOutput(s));
     assert(g3AudioPrivateRoute(&s,true) && !g3AudioExplicitUnmute(&s));
     assert(g3AudioPrivateRoute(&s,false) && !g3AudioWantsOutput(s));
     assert(g3AudioExplicitUnmute(&s) && g3AudioWantsOutput(s));
