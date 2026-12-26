@@ -95,7 +95,8 @@ class MacBindingPlan(unittest.TestCase):
             temp = Path(folder)
             source = (IOS / "Geometry.inc").read_text()
             method = between(source, "- (G3Range)uniform:", "- (BOOL)bindStage:")
-            (temp / "UniformMethod.inc").write_text(method)
+            upload = between(source, "- (G3Range)payload:", "- (G3Range)stream:")
+            (temp / "UniformMethod.inc").write_text(upload + method)
             fixture = ROOT / "tests/shared_uniform.m"
             args = ["-fobjc-arc", "-fblocks", "-Wall", "-Wextra", "-Werror",
                     "-I", IOS, "-I", temp, fixture]
@@ -114,7 +115,8 @@ class MacBindingPlan(unittest.TestCase):
             cache = between(source, "    if (!_bindingPlans) _bindingPlans=",
                             "    if (incompleteExposure && !g3IncompleteVertexReadOnly(")
             (temp / "BindingStage.inc").write_text(address)
-            (temp / "BindingMethod.inc").write_text(method)
+            upload = between(source, "- (G3Range)payload:", "- (G3Range)stream:")
+            (temp / "BindingMethod.inc").write_text(upload + method)
             (temp / "BindingCache.inc").write_text(cache)
             (temp / "fixture.metal").write_text(SHADER)
 

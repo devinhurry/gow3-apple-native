@@ -35,16 +35,16 @@ typedef struct {
 _Static_assert(G3StageTextureLimit <= 32,"texture and sampler validity masks must fit");
 static G3TableShadow g3Tables[2];
 static uint64_t g3Generation;
-static void g3PrepareDraw(BOOL newEncoder,id<MTL4ArgumentTable> v,id<MTL4ArgumentTable> f,
-                          id<MTLRenderPipelineState> pipeline) {
+static void g3PrepareDraw(BOOL newEncoder,id<MTL4ArgumentTable> v,id<MTL4ArgumentTable> f) {
     uint64_t generation=runtime_memory_metal_generation();
     if (newEncoder) {
         g_ed.ok=0;
         g_enc_pso=nil;
         g_enc_dss=nil;
     }
-    if (newEncoder || g_vt!=v || g_ft!=f || g_enc_pso!=pipeline ||
-        (generation&1) || generation!=g3Generation) {
+    // Metal snapshots table contents per draw. Switching pipelines in this
+    // encoder leaves the same slots, owners and residency intact.
+    if (newEncoder || g_vt!=v || g_ft!=f || (generation&1) || generation!=g3Generation) {
         g_vt=v;
         g_ft=f;
         g_vt_valid=g_vt_stride_valid=g_ft_valid=g_vbuf_dirty=0;

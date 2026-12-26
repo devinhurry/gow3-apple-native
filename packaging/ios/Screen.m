@@ -137,6 +137,7 @@ static void requestDraw(MTKView *view) {
 typedef struct {
     BOOL reported[32], checkLiveFragment;
     const uint8_t *fetch[32];
+    const struct G3LayoutPlan *layout[32];
     __unsafe_unretained NSData *recipe[32];
     __unsafe_unretained NSString *name[32], *clip[32];
 } G3ShaderRecord;
@@ -337,6 +338,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3PsoResident _drawPipelines, _postPipelines;
     G3DrawPsoLiveIndex *_drawLiveKeys;
     nvn_hmap _programs;
+    struct G3LayoutPlan *_layoutPlans;
     G3MaterialGroups *_materialGroups;
     NSMutableData *_materialScratch, *_transferScratch;
     id<MTLBuffer> _transferBuffers[2];
@@ -445,6 +447,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     nvn_hm_clear(&_programs,free);
     free(_programs.keys);
     free(_programs.vals);
+    free(_layoutPlans);
     nvn_hm_clear(&_depthStates,g3DropPipeline);
     free(_depthStates.keys);
     free(_depthStates.vals);
@@ -3387,6 +3390,9 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #endif
     g3PsoResidentInit(&_postPipelines,sizeof(G3PostKey),G3PsoResidentLimit);
     nvn_hm_init(&_programs,sizeof(uint64_t));
+    _layoutPlans=calloc(_recipes.count,sizeof(*_layoutPlans));
+    if (_recipes.count && !_layoutPlans) return NO;
+    NSUInteger planned=0;
     NSSet *guestExports=[NSSet setWithArray:_guest.functionNames];
     for (NSString *name in _recipes) {
         unsigned long long program;
@@ -3415,6 +3421,8 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         NSString *alias=_variants[name];
         if (!record->clip[k] && ![guestExports containsObject:alias ?: name] &&
             (alias || ![_supplementNames containsObject:name])) record->recipe[k]=nil;
+        if (record->recipe[k] && g3CompileLayout(record->recipe[k],program,&_layoutPlans[planned]))
+            record->layout[k]=&_layoutPlans[planned++];
     }
     g3PsoResidentInit(&_drawPipelines,sizeof(G3PipelineKey),G3PsoResidentLimit);
     _drawLiveKeys=[NSMutableDictionary dictionary];

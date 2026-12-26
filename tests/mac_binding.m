@@ -102,7 +102,6 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) {
 @property(nonatomic,strong) id<MTLTexture> image, feedbackCopy;
 @property(nonatomic,strong) id<MTLSamplerState> sampler;
 @property(nonatomic) unsigned copies;
-- (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (id<MTLTexture>)material:(const uint32_t *)descriptor multisample:(BOOL)multisample;
 - (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor;
 - (id<MTLTexture>)readableCopy:(id<MTLTexture>)texture;
@@ -120,16 +119,21 @@ static BOOL g3DrawError(const void *draw,unsigned line) { (void)draw; (void)line
     if ((self=[super init])) { _snapshots=[NSMutableArray array]; _useUniformSnapshots=YES; }
     return self;
 }
-- (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)bytes {
-    NSMutableData *data=[NSMutableData dataWithLength:bytes];
-    if (address && !g3Read(address,data.mutableBytes,bytes)) return (G3Range){0};
-    [_snapshots addObject:data];
-    return (G3Range){(MTLGPUAddress)data.mutableBytes,data.mutableBytes,data.length};
+- (G3Range)allocate:(NSUInteger)length {
+    // Poison both the payload and the alignment padding so the production
+    // upload path must initialize every byte the shader can inspect.
+    NSUInteger aligned=(length+255)&~255ul;
+    NSMutableData *v=[NSMutableData dataWithLength:aligned];
+    memset(v.mutableBytes,0xa5,aligned);
+    [_snapshots addObject:v];
+    return (G3Range){(uintptr_t)v.mutableBytes,v.mutableBytes,aligned};
 }
 - (id<MTLTexture>)material:(const uint32_t *)descriptor multisample:(BOOL)multisample { (void)descriptor; (void)multisample; return _image; }
 - (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor { (void)descriptor; return _sampler; }
 - (id<MTLTexture>)readableCopy:(id<MTLTexture>)texture { (void)texture; _copies++; return _feedbackCopy; }
+#define _replay self
 #include "BindingMethod.inc"
+#undef _replay
 - (void)newPass { g3UniformBegin(&_uniform); memset(_cached,0,sizeof(_cached)); }
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
@@ -362,6 +366,18 @@ int main(int argc,const char *argv[]) {
             CHECK([screen bindStage:&reordered plan:frozen table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(reordered.bufferAt[0]==0 && reordered.bufferAt[1]==4);
             CHECK(!memcmp((void *)bound[0][1],guestC,16) && !memcmp((void *)bound[0][2],guestB,16));
+            FakeBinding *secondAlias=[FakeBinding new];
+            secondAlias.name=@"constant_alias_4"; secondAlias.index=5; secondAlias.type=MTLBindingTypeBuffer;
+            secondAlias.bufferDataSize=48; secondAlias.used=NO;
+            inactive.name=@"constant_alias_3"; inactive.used=NO;
+            NSArray *multiple=g3BindingStagePlan(@[(id)secondAlias,(id)[FakeBinding new],(id)inactive],G3_AUX_NONE);
+            const G3StagePlan *slots=[multiple[0] bytes];
+            CHECK(slots && slots->firstConstant==0 && slots->ops[0].nextConstant==2 &&
+                  slots->ops[2].nextConstant==slots->count);
+            CHECK([screen bindStage:&reordered plan:multiple table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(!memcmp((void *)bound[0][2],guestB,16) && !((uint8_t *)bound[0][2])[47]);
+            reordered.base=4; // the last alias now underflows the live base
+            CHECK(![screen bindStage:&reordered plan:multiple table:g_vt objects:objects set:(id)residency output:base]);
             puts("PASS: inactive alias metadata");
 
             FakeBinding *spv=[FakeBinding new];

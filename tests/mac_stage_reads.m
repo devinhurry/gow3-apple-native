@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The production g3Address through g3Layout is extracted into StageLayout.inc.
+// The production g3Address through g3LoadLayout is extracted into StageLayout.inc.
 // Only g3Read is simulated: all recipes, batching and vertex bounds are real.
 #import <Foundation/Foundation.h>
 #include "PerfPhases.h"
@@ -48,6 +48,12 @@ static BOOL g3Read(uintptr_t address,void *out,size_t bytes) {
 }
 
 #include "StageLayout.inc"
+static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage *stage,
+                     const uint8_t *fetch,const char **failure) {
+    G3LayoutPlan plan;
+    BOOL ok=g3CompileLayout(recipe,program,&plan);
+    return g3LoadLayout(ok ? &plan : NULL,ud,stage,fetch,failure);
+}
 
 typedef struct { uint8_t kind,slot; uint16_t start; } Row;
 typedef struct { uint8_t slot,start; } Attr;
@@ -227,6 +233,9 @@ static BOOL testInvalid(void) {
         unsigned kind=i%3; large[i]=(Row){(uint8_t)kind,2,(uint16_t)start};
         start+=kind==1 ? 8 : 4;
     }
+    G3LayoutPlan full;
+    CHECK(g3CompileLayout(recipe("G3P2",large,36,NULL,0),PROGRAM,&full));
+    CHECK(full.resourceReads==1 && full.resource[0].words==192);
     CHECK(rejected(recipe("G3P2",large,37,NULL,0),ud,PROGRAM));
     resetMemory(); memory[0].mappedBytes=32; userData(ud);
     CHECK(rejected(recipe("G3L2",row,2,NULL,0),ud,PROGRAM));
@@ -253,9 +262,11 @@ static BOOL testFresh(void) {
     Row rows[]={{0,2,0},{0,2,4}};
     NSData *data=recipe("G3L2",rows,2,NULL,0);
     G3Stage first={0},second={0};
-    CHECK(g3Layout(data,PROGRAM,ud,&first,NULL,NULL) && readCount==1);
+    G3LayoutPlan plan;
+    CHECK(g3CompileLayout(data,PROGRAM,&plan));
+    CHECK(g3LoadLayout(&plan,ud,&first,NULL,NULL) && readCount==1);
     memory[0].words[0]=0x12340001; memory[0].words[4]=0x12340002;
-    CHECK(g3Layout(data,PROGRAM,ud,&second,NULL,NULL) && readCount==2);
+    CHECK(g3LoadLayout(&plan,ud,&second,NULL,NULL) && readCount==2);
     CHECK(first.descriptors[0]!=second.descriptors[0] && first.descriptors[4]!=second.descriptors[4]);
     CHECK(second.descriptors[0]==0x12340001 && second.descriptors[4]==0x12340002);
     CHECK(reads[0].bytes==32 && reads[1].bytes==32);
@@ -264,9 +275,10 @@ static BOOL testFresh(void) {
     Attr attrs[]={{2,0},{2,4}};
     data=recipe("G3L2",NULL,0,attrs,2);
     memset(&first,0,sizeof(first)); memset(&second,0,sizeof(second));
-    CHECK(g3Layout(data,PROGRAM,ud,&first,NULL,NULL) && readCount==1);
+    CHECK(g3CompileLayout(data,PROGRAM,&plan));
+    CHECK(g3LoadLayout(&plan,ud,&first,NULL,NULL) && readCount==1);
     memory[0].words[0]=0x23450001; memory[0].words[4]=0x23450002;
-    CHECK(g3Layout(data,PROGRAM,ud,&second,NULL,NULL) && readCount==2);
+    CHECK(g3LoadLayout(&plan,ud,&second,NULL,NULL) && readCount==2);
     CHECK(first.attributes[0][0]!=second.attributes[0][0] && first.attributes[1][0]!=second.attributes[1][0]);
     CHECK(second.attributes[0][0]==0x23450001 && second.attributes[1][0]==0x23450002);
     CHECK(reads[0].bytes==32 && reads[1].bytes==32);

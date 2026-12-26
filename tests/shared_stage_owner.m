@@ -13,6 +13,7 @@ uint64_t runtime_memory_metal_generation(void) { return gen; }
 @property float units,slope,clamp;
 @end
 @implementation Spy
+- (void)setAddress:(MTLGPUAddress)address atIndex:(NSUInteger)index { (void)address; (void)index; _writes++; }
 - (void)setTexture:(MTLResourceID)value atIndex:(NSUInteger)index { (void)value; (void)index; _writes++; }
 - (void)setSamplerState:(MTLResourceID)value atIndex:(NSUInteger)index { [self setTexture:value atIndex:index]; }
 - (void)setDepthBias:(float)units slopeScale:(float)slope clamp:(float)clamp {
@@ -54,7 +55,7 @@ static void testDepthBias(void) {
     float offset[]={0.25f,256.f,20000.f,32.f,30.f};
     memcpy(c+0x2df,offset,sizeof(offset));
     c[0x205]=0x1a42;
-    g3PrepareDraw(YES,nil,nil,nil);
+    g3PrepareDraw(YES,nil,nil);
     g3ApplyDepthBias((id)en,c);
     g3ApplyDepthBias((id)en,c);
     assert(en.writes==1 && en.units==20000 && en.slope==16 && en.clamp==0.25f);
@@ -64,7 +65,7 @@ static void testDepthBias(void) {
     c[0x205]=0x246;
     g3ApplyDepthBias((id)en,c);
     assert(en.writes==3 && !en.units && !en.slope && !en.clamp);
-    g3PrepareDraw(YES,nil,nil,nil);
+    g3PrepareDraw(YES,nil,nil);
     g3ApplyDepthBias((id)en,c);
     assert(en.writes==4);
 }
@@ -75,15 +76,30 @@ int main(void) { @autoreleasepool {
     Spy *v=[Spy new],*f=[Spy new],*a=[Spy new],*b=[Spy new];
     id<MTL4ArgumentTable> vt=(id)v,ft=(id)f;
     MTLResourceID rid={42};
-    g3PrepareDraw(YES,vt,ft,nil);
+    g3PrepareDraw(YES,vt,ft);
     assert(g3TableImage(vt,1,rid,NO,a) && !g3TableImage(vt,1,rid,NO,a));
+    g_enc_pso=(id)a;
+    g3PrepareDraw(NO,vt,ft);
+    assert(!g3TableImage(vt,1,rid,NO,a) && v.writes==1);
     assert(g3TableImage(vt,1,rid,NO,b) && v.writes==1);
     assert(g3TableImage(ft,1,rid,NO,a) && f.writes==1);
     assert(g3TableImage(vt,1,rid,YES,a) && v.writes==2);
-    gen+=2; g3PrepareDraw(NO,vt,ft,nil);
+    gen+=2; g3PrepareDraw(NO,vt,ft);
     assert(g3TableImage(vt,1,rid,NO,b) && v.writes==3);
-    g3PrepareDraw(YES,vt,ft,nil);
+    g3PrepareDraw(YES,vt,ft);
     assert(g3TableImage(vt,1,rid,NO,b) && v.writes==4);
+    enc_r_args(nil,MTLRenderStageVertex,0x3000,2);
+    enc_r_args(nil,MTLRenderStageFragment,0x4000,2);
+    g_enc_pso=(id)b;
+    g3PrepareDraw(NO,vt,ft);
+    enc_r_args(nil,MTLRenderStageVertex,0x3000,2);
+    enc_r_args(nil,MTLRenderStageFragment,0x4000,2);
+    assert(v.writes==5 && f.writes==2);
+    enc_r_args(nil,MTLRenderStageFragment,0x5000,2);
+    assert(f.writes==3);
+    g3PrepareDraw(NO,(id)a,ft);
+    enc_r_args(nil,MTLRenderStageVertex,0x3000,2);
+    assert(a.writes==1);
     G3PostData data={0};
     assert(g3GuestScene(&data.aux,960,540));
     assert(data.aux.sceneSize==0x021c03c0 && data.aux.logicalSceneSize==0x021c03c0);

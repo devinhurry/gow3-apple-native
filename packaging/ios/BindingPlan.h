@@ -11,7 +11,7 @@
 
 enum { G3BindOther, G3BindConstant, G3BindSSBO, G3BindSpvAlias };
 typedef struct {
-    NSUInteger index, bufferSize;
+    NSUInteger index, bufferSize, nextConstant;
     MTLBindingType type;
     MTLBindingAccess access;
     MTLTextureType textureType;
@@ -20,7 +20,8 @@ typedef struct {
 } G3BindingOp;
 
 typedef struct {
-    NSUInteger count;
+    NSUInteger count, firstConstant;
+    uint32_t unsafeSlots;
     int auxLayout;
     G3BindingOp ops[];
 } G3StagePlan;
@@ -53,6 +54,9 @@ static NSArray *g3BindingStagePlan(NSArray<id<MTLBinding>> *bindings, int layout
     plan->count=count;
     plan->auxLayout=layout;
     NSMutableArray<NSString *> *names=[NSMutableArray arrayWithCapacity:count];
+    // Link constant aliases in reflection order, including inactive aliases
+    // that still determine the size of an allocation. count ends the list.
+    NSUInteger *next=&plan->firstConstant;
     NSUInteger i=0;
     for (id<MTLBinding> binding in bindings) {
         NSString *name=binding.name ?: @"";
@@ -70,7 +74,13 @@ static NSArray *g3BindingStagePlan(NSArray<id<MTLBinding>> *bindings, int layout
                 return nil;
             }
         }
+        // A writable SPIRV-Cross alias must always get a private snapshot.
+        if (op->used && op->type==MTLBindingTypeBuffer && op->access!=MTLBindingAccessReadOnly &&
+            op->index && op->index<=12)
+            plan->unsafeSlots|=1u<<(op->index-1);
         if ([name hasPrefix:@"constant_alias_"]) {
+            *next=i-1;
+            next=&op->nextConstant;
             op->nameKind=G3BindConstant;
             op->number=[[name substringFromIndex:15] intValue];
             op->bufferSize=((id<MTLBufferBinding>)binding).bufferDataSize;
@@ -81,6 +91,7 @@ static NSArray *g3BindingStagePlan(NSArray<id<MTLBinding>> *bindings, int layout
         if (op->type==MTLBindingTypeTexture) op->textureType=((id<MTLTextureBinding>)binding).textureType;
         [names addObject:[name copy]];
     }
+    *next=count;
     NSData *data=[NSData dataWithBytesNoCopy:plan length:bytes freeWhenDone:YES];
     return @[data,[names copy]];
 }

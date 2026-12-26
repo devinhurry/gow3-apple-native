@@ -37,76 +37,96 @@ static inline BOOL g3LayoutReject(const char **failure,const char *detail) {
     if (failure) *failure=detail;
     return NO;
 }
-static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage *stage,
-                     const uint8_t *fetch,const char **failure) {
-    G3_PHASE_SCOPE(layoutTiming,GTLayout);
-    G3_PHASE_COUNT(GPLayout,1);
-    stage->vertexSGPR=stage->instanceSGPR=-1;
+// Only the program recipe is immutable. Compile the ranges once, then read
+// the current SGPRs, guest descriptors and fetch classes for every draw.
+typedef struct {
+    uint16_t start;
+    uint8_t slot,words;
+} G3LayoutSpan;
+
+typedef struct G3LayoutPlan {
+    uint8_t base, buffers, images, samplers, attributes;
+    uint8_t resourceReads, attributeReads;
+    uint8_t bufferAt[12], imageAt[12], samplerAt[12], classes[12];
+    G3LayoutSpan resource[36], attribute[12];
+} G3LayoutPlan;
+
+static void g3ExtendLayout(G3LayoutSpan *spans,uint8_t *count,unsigned slot,unsigned start,unsigned words) {
+    G3LayoutSpan *last=*count ? spans+*count-1 : NULL;
+    if (last && last->slot==slot && last->start+last->words==start && slot!=255)
+        last->words+=words;
+    else
+        spans[(*count)++]=(G3LayoutSpan){start,slot,words};
+}
+
+static BOOL g3CompileLayout(NSData *recipe,uint64_t program,G3LayoutPlan *plan) {
     const uint8_t *p=recipe.bytes;
     if (recipe.length<16 || (memcmp(p,"G3P2",4) && memcmp(p,"G3L2",4)) ||
         g3Word(p+4)!=program || p[12]<16 || p[15]>12)
-        return g3LayoutReject(failure,"malformed-layout");
-    unsigned count=p[15], resources=p[13], at=0;
-    stage->base=p[14];
-    if (recipe.length!=16+resources*4+count*10) return g3LayoutReject(failure,"malformed-layout");
-    unsigned loaded=0;
+        return NO;
+    unsigned count=p[15],resources=p[13],at=0;
+    if (recipe.length!=16+resources*4+count*10) return NO;
+    *plan=(G3LayoutPlan){.base=p[14],.attributes=count};
     for (unsigned i=0;i<resources;i++) {
         const uint8_t *row=p+16+i*4;
-        unsigned slot=row[1], start=row[2]|(row[3]<<8), size=row[0]==1 ? 8 : 4;
-        if (at+size>192) return g3LayoutReject(failure,"malformed-layout");
-        if (slot==255) {
-            if (start+size>16) return g3LayoutReject(failure,"malformed-layout");
-            memcpy(stage->descriptors+at,ud+start,size*4);
-        } else {
-            // A G3L2/G3P2 table can interleave 4- and 8-word descriptors.
-            // Snapshot only consecutive words in the same guest table.
-            // A gap, inline descriptor or different base ends the read.
-            if (slot>14) return g3LayoutReject(failure,"malformed-layout");
-            if (i>=loaded) {
-                unsigned span=size;
-                for (loaded=i+1;loaded<resources;loaded++) {
-                    const uint8_t *next=p+16+loaded*4;
-                    if (next[1]!=slot || (unsigned)(next[2]|(next[3]<<8))!=start+span) break;
-                    span+=next[0]==1 ? 8 : 4;
-                }
-                if (at+span>192) return g3LayoutReject(failure,"malformed-layout");
-                if (!g3LayoutRead(g3Address(ud+slot)+start*4,stage->descriptors+at,span*4)) {
-                    return g3LayoutReject(failure,"descriptor-unmapped");
-                }
-            }
-        }
-        if (!row[0] && stage->buffers<12) stage->bufferAt[stage->buffers++]=at;
-        else if (row[0]==1 && stage->images<12) stage->imageAt[stage->images++]=at;
-        else if (row[0]==2 && stage->samplers<12) stage->samplerAt[stage->samplers++]=at;
-        else return g3LayoutReject(failure,"malformed-layout");
-        at+=size;
+        unsigned kind=row[0],slot=row[1],start=row[2]|(row[3]<<8),words=kind==1 ? 8 : 4;
+        if (at+words>192 || (slot==255 ? start+words>16 : slot>14)) return NO;
+        if (kind==0 && plan->buffers<12) plan->bufferAt[plan->buffers++]=at;
+        else if (kind==1 && plan->images<12) plan->imageAt[plan->images++]=at;
+        else if (kind==2 && plan->samplers<12) plan->samplerAt[plan->samplers++]=at;
+        else return NO;
+        g3ExtendLayout(plan->resource,&plan->resourceReads,slot,start,words);
+        at+=words;
     }
-    stage->mapped=YES;
-    const uint8_t *attributes=p+16+resources*4, *classes=attributes+count*9;
-    if (fetch && fetch[4]!=count) return g3LayoutReject(failure,"malformed-layout");
-    stage->attributeCount=count;
-    unsigned fetched=0;
+    const uint8_t *attributes=p+16+resources*4;
     for (unsigned i=0;i<count;i++) {
         const uint8_t *attr=attributes+i*9;
-        if (attr[0]!=i || attr[3]>14 || attr[5] || attr[6] || attr[7] || attr[8]) return g3LayoutReject(failure,"malformed-layout");
-        if (i>=fetched) {
-            for (fetched=i+1;fetched<count;fetched++) {
-                const uint8_t *next=attributes+fetched*9;
-                if (next[3]!=attr[3] || next[4]!=attr[4]+4*(fetched-i) ||
-                    next[5] || next[6] || next[7] || next[8]) break;
-            }
-            if (!g3LayoutRead(g3Address(ud+attr[3])+4*attr[4],stage->attributes+i,
-                        sizeof(stage->attributes[0])*(fetched-i))) {
-                return g3LayoutReject(failure,"attribute-unmapped");
-            }
-        }
+        if (attr[0]!=i || attr[3]>14 || attr[5] || attr[6] || attr[7] || attr[8]) return NO;
+        g3ExtendLayout(plan->attribute,&plan->attributeReads,attr[3],attr[4],4);
+    }
+    memcpy(plan->classes,attributes+count*9,count);
+    return YES;
+}
+
+static BOOL g3LoadLayout(const G3LayoutPlan *plan,const uint32_t *ud,G3Stage *stage,
+                        const uint8_t *fetch,const char **failure) {
+    G3_PHASE_SCOPE(layoutTiming,GTLayout);
+    G3_PHASE_COUNT(GPLayout,1);
+    if (!plan || (fetch && fetch[4]!=plan->attributes)) return g3LayoutReject(failure,"malformed-layout");
+    stage->vertexSGPR=stage->instanceSGPR=-1;
+    stage->base=plan->base;
+    stage->buffers=plan->buffers;
+    stage->images=plan->images;
+    stage->samplers=plan->samplers;
+    for (unsigned i=0;i<plan->buffers;i++) stage->bufferAt[i]=plan->bufferAt[i];
+    for (unsigned i=0;i<plan->images;i++) stage->imageAt[i]=plan->imageAt[i];
+    for (unsigned i=0;i<plan->samplers;i++) stage->samplerAt[i]=plan->samplerAt[i];
+    unsigned at=0;
+    for (unsigned i=0;i<plan->resourceReads;i++) {
+        G3LayoutSpan span=plan->resource[i];
+        if (span.slot==255)
+            memcpy(stage->descriptors+at,ud+span.start,span.words*4);
+        else if (!g3LayoutRead(g3Address(ud+span.slot)+span.start*4,stage->descriptors+at,span.words*4))
+            return g3LayoutReject(failure,"descriptor-unmapped");
+        at+=span.words;
+    }
+    stage->mapped=YES;
+    stage->attributeCount=plan->attributes;
+    unsigned index=0;
+    for (unsigned i=0;i<plan->attributeReads;i++) {
+        G3LayoutSpan span=plan->attribute[i];
+        if (!g3LayoutRead(g3Address(ud+span.slot)+span.start*4,stage->attributes+index,span.words*4))
+            return g3LayoutReject(failure,"attribute-unmapped");
+        index+=span.words/4;
+    }
+    for (unsigned i=0;i<plan->attributes;i++) {
         if (fetch) {
             if (!g3InputMatches(fetch+5+9*i,stage->attributes[i][3])) stage->incompatible=1;
             continue;
         }
         unsigned nf=(stage->attributes[i][3]>>12)&7;
         unsigned actual=nf==4 ? 2 : nf==5 ? 1 : 0;
-        if (classes[i]!=actual) stage->incompatible=1;
+        if (plan->classes[i]!=actual) stage->incompatible=1;
     }
     return YES;
 }
@@ -175,17 +195,22 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
 // Constants and mutable descriptors are snapshots at replay. Large vertex
 // and index streams can refer directly to the guest's shared backing until
 // its completion event. Fragmented and unaligned ranges use the slot arena.
-- (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)bytes {
-    G3Range view=[_replay allocate:bytes];
+// The caller fills the payload before binding. Clear the reflected tail and
+// allocator alignment once, including the entire range for unbound slots.
+- (G3Range)payload:(NSUInteger)bytes minimum:(NSUInteger)minimum {
+    NSUInteger need=MAX(bytes,minimum);
+    G3Range view=[_replay allocate:need];
+    if (!view.contents || view.length<need) return (G3Range){0};
+    G3_PHASE_COUNT(GPZeroBytes,view.length-bytes);
+    if (view.length>bytes) memset((uint8_t *)view.contents+bytes,0,view.length-bytes);
+    return view;
+}
+- (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)bytes minimum:(NSUInteger)minimum {
+    G3Range view=[self payload:bytes minimum:minimum];
     if (!view.contents) return view;
-    if (address) {
-        G3_PHASE_COUNT(GPSnapshotRead,1);
-        G3_PHASE_COUNT(GPSnapshotBytes,bytes);
-        if (!g3Read(address,view.contents,bytes)) return (G3Range){0};
-    }
-    G3_PHASE_COUNT(GPZeroBytes,address ? (view.length>bytes ? view.length-bytes : 0) : view.length);
-    if (!address) memset(view.contents,0,view.length);
-    else if (view.length>bytes) memset((uint8_t *)view.contents+bytes,0,view.length-bytes);
+    G3_PHASE_COUNT(GPSnapshotRead,1);
+    G3_PHASE_COUNT(GPSnapshotBytes,bytes);
+    if (!g3Read(address,view.contents,bytes)) return (G3Range){0};
     return view;
 }
 - (G3Range)stream:(uintptr_t)address bytes:(NSUInteger)bytes {
@@ -193,7 +218,7 @@ static BOOL g3Blend(MTL4RenderPipelineColorAttachmentDescriptor *a,uint32_t cont
     // and padded snapshots must continue to use distinct allocations.
     if (!address) return [_replay zeroVertexRange:bytes];
     G3Range view=[_replay guestRange:address bytes:bytes];
-    return view.contents ? view : [self snapshot:address bytes:bytes];
+    return view.contents ? view : [self snapshot:address bytes:bytes minimum:0];
 }
 
 static _Thread_local struct { unsigned line,op,index; int expected,actual; } g3IndexedDiagnostic;
@@ -209,7 +234,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
 
 // nxnative ub_snap, limited to small, reflected read-only uniforms. GNM
 // has no CPU dirtiness guarantee, so check every input byte on each hit.
-// Tail padding is immutable and was zeroed by snapshot:bytes: on the miss.
+// Tail padding is immutable and was zeroed on the miss.
 - (G3Range)uniform:(uintptr_t)address bytes:(NSUInteger)size need:(NSUInteger)need {
     G3UniformSlot *u=&_uniform.slots[g3UniformIndex(address,need)];
     uint64_t generation=runtime_memory_metal_generation();
@@ -231,8 +256,8 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     G3_PHASE_SCOPE(uniformTiming,GTUniformCopy);
     G3_PHASE_COUNT(GPUniformCopy,1);
     G3_PHASE_COUNT(GPUniformCopyBytes,size);
-    G3Range view=[self snapshot:size==need ? address : 0 bytes:need];
-    if (!view.contents || (size<need && !g3Read(address,view.contents,size))) return (G3Range){0};
+    G3Range view=[self snapshot:address bytes:size minimum:need];
+    if (!view.contents) return view;
     // A remap concurrent with a snapshot is never cached under either map.
     if (!(generation&1) && generation==runtime_memory_metal_generation())
         *u=(G3UniformSlot){address,need,size,_uniform.epoch,generation,view};
@@ -275,19 +300,13 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
     G3Range buffers[12]={};
     unsigned byteCount[12]={};
     NSUInteger minLength[12]={};
-    uint32_t unsafeSlots=0;
+    const uint32_t unsafeSlots=bindings->unsafeSlots;
 #if G3_AIR_GLYPH_ROI
     unsigned glyphAlias=UINT_MAX;
     bool glyphAliasAmbiguous=false;
 #endif
-    for (NSUInteger k=0;k<count;k++) {
+    for (NSUInteger k=bindings->firstConstant;k<count;k=ops[k].nextConstant) {
         const G3BindingOp *op=ops+k;
-        // Reflection may lose constness for a SPIRV-Cross alias. Never
-        // share its backing across draws unless the compiler confirms it.
-        if (op->used && op->type==MTLBindingTypeBuffer && op->access!=MTLBindingAccessReadOnly &&
-            op->index && op->index<=stage->buffers)
-            unsafeSlots|=1u<<(op->index-1);
-        if (op->nameKind!=G3BindConstant) continue;
         unsigned i=op->number-stage->base;
         if (i>=stage->buffers) return g3BindError(stage,__LINE__,i);
         minLength[i]=op->bufferSize;
@@ -298,7 +317,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             // produced this draw's flattened user data, not a guest V#.
             BOOL planes=(stage->planeSlots&(1u<<i))!=0;
             NSUInteger size=(planes ? 24 : stage->flatWords)*sizeof(uint32_t);
-            buffers[i]=[self snapshot:0 bytes:MAX(size,minLength[i])];
+            buffers[i]=[self payload:size minimum:minLength[i]];
             if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
             memcpy(buffers[i].contents,planes ? stage->clipPlanes : stage->flat,size);
             if (layout==G3_AUX_GCN && !g3GcnBufferSize(&args.gcn,i,size))
@@ -315,7 +334,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         // zero records as unbound. Constant aliases still require full
         // allocation size, with zero guest bounds for typed storage reads.
         if (!address || !size) {
-            buffers[i]=[self snapshot:0 bytes:MAX(minLength[i],256ul)];
+            buffers[i]=[self payload:0 minimum:MAX(minLength[i],256ul)];
             if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
             enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
             continue;
@@ -336,13 +355,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
             G3_PHASE_SCOPE(uniformCopyTiming,GTUniformCopy);
             G3_PHASE_COUNT(GPUniformCopy,1);
             G3_PHASE_COUNT(GPUniformCopyBytes,size);
-            if (minLength[i]>size) {
-                buffers[i]=[self snapshot:0 bytes:minLength[i]];
-                if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
-                G3_PHASE_COUNT(GPSnapshotRead,1);
-                G3_PHASE_COUNT(GPSnapshotBytes,size);
-                if (!g3Read(address,buffers[i].contents,size)) return g3BindError(stage,__LINE__,i);
-            } else buffers[i]=[self snapshot:address bytes:size];
+            buffers[i]=[self snapshot:address bytes:size minimum:minLength[i]];
         }
         if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
         byteCount[i]=size;
@@ -559,7 +572,7 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
 #endif
     G3Range aux=*block;
     if (!aux.contents || memcmp(aux.contents,&args,sizeof(args))) {
-        aux=[self snapshot:0 bytes:sizeof(args)];
+        aux=[self payload:sizeof(args) minimum:0];
         if (!aux.contents || aux.length<sizeof(args) || !aux.gpuAddress || aux.gpuAddress%G3_AUX_ALIGNMENT)
             return g3BindError(stage,__LINE__,UINT_MAX);
         memcpy(aux.contents,&args,sizeof(args));
@@ -827,13 +840,13 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     id<MTLLibrary> liveVS=nil,livePS=nil;
     uint32_t vsToken=0,psToken=0;
     G3LiveLibrarySlot *vsLiveSlot=NULL,*psLiveSlot=NULL;
-    BOOL vertexOK=vs && g3Layout(vs->recipe[0],draw->vs,draw->shader+0x4c,&vertex,vs->fetch[0],vsDetail);
+    BOOL vertexOK=vs && g3LoadLayout(vs->layout[0],draw->shader+0x4c,&vertex,vs->fetch[0],vsDetail);
     unsigned variantIndex=0;
     if (vertexOK && vertex.incompatible) {
         for (unsigned k=1;k<32;k++) {
             if (!vs->recipe[k]) continue;
             G3Stage candidate={0};
-            if (!g3Layout(vs->recipe[k],draw->vs,draw->shader+0x4c,&candidate,vs->fetch[k],NULL) ||
+            if (!g3LoadLayout(vs->layout[k],draw->shader+0x4c,&candidate,vs->fetch[k],NULL) ||
                 candidate.incompatible) continue;
             vertex=candidate;
             variantIndex=k;
@@ -870,7 +883,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         }
     }
 #endif
-    BOOL fragmentOK=livePS || (vertexOK && fs && g3Layout(fs->recipe[0],draw->ps,draw->shader+0xc,&fragment,NULL,fsDetail));
+    BOOL fragmentOK=livePS || (vertexOK && fs && g3LoadLayout(fs->layout[0],draw->shader+0xc,&fragment,NULL,fsDetail));
 #ifdef GOW3_IOS_PLAY
     if (vertexOK && !fragmentOK) {
         livePS=[self liveStage:&fragment vertex:NO draw:draw token:&psToken liveSlot:&psLiveSlot error:error];
@@ -1122,7 +1135,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         transform=batch->clipTransform;
         if (!transform.contents || memcmp(transform.contents,value,sizeof(value)))
         {
-            transform=[self snapshot:0 bytes:sizeof(value)];
+            transform=[self payload:sizeof(value) minimum:0];
             if (!transform.contents) return g3DrawError(draw,__LINE__);
             memcpy(transform.contents,value,sizeof(value));
             batch->clipTransform=transform;
@@ -1136,7 +1149,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         if (!ib.contents) {
             // Same pre-existing stream fallback; never change when live
             // zero-copy index buffers are read by actual GPU execution.
-            ib=[self snapshot:draw->index_address bytes:length];
+            ib=[self snapshot:draw->index_address bytes:length minimum:0];
             frozen=_ps4IndexMemo && length<=G3_INDEX_MEMO_BYTES;
         }
     }
@@ -1169,7 +1182,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && fs->recipe[2] &&
         [fs->name[2] isEqualToString:@"g3_3ea8243dc299f63d_2"]) {
         G3Stage captured={0};
-        if (g3Layout(fs->recipe[2],draw->ps,draw->shader+0xc,&captured,NULL,NULL) &&
+        if (g3LoadLayout(fs->layout[2],draw->shader+0xc,&captured,NULL,NULL) &&
             !captured.incompatible && captured.images>=5 && captured.samplers>=4) {
             BOOL all2D=YES;
             for (unsigned image=0;all2D && image<5;image++) {
@@ -1252,7 +1265,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             if (!g3SameSize(logical,size) && g3PixelTriangle(data.contents,stride,logical)) {
                 // The shared vertex stream can outlive a resize. Only change
                 // the private copy bound to this encoder.
-                G3Range scaled=[self snapshot:0 bytes:stride*3];
+                G3Range scaled=[self payload:0 minimum:stride*3];
                 if (!scaled.contents) return g3DrawError(draw,__LINE__);
                 const float w=size.width,h=size.height;
                 const float uv[][2]={{0,-h},{2*w,h},{0,h}};
@@ -1432,7 +1445,7 @@ retryPipeline:
         g3_render_shader_failure(false,draw->vs,"layout-rejected","incomplete-list-vertex-access");
         return g3DrawError(draw,__LINE__);
     }
-    g3PrepareDraw(!batch.encoder,v,f,pipeline);
+    g3PrepareDraw(!batch.encoder,v,f);
     if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
     for (unsigned i=0;i<vertex.attributeCount;i++) enc_r_vbuf_vb(nil,g3VertexSlot(i),streamAddress[i]);
 #if G3_AIR_NATIVE_UI_BINDINGS

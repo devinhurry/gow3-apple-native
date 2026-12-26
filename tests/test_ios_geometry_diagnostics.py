@@ -50,26 +50,31 @@ int main(void) { @autoreleasepool {
     p[12]=16;
     G3Stage stage={0};
     const char *detail=NULL;
-    assert(!g3Layout([NSData dataWithBytes:p length:16],key+1,ud,&stage,NULL,&detail));
+    G3LayoutPlan plan;
+    assert(!g3CompileLayout([NSData dataWithBytes:p length:16],key+1,&plan));
+    assert(!g3LoadLayout(NULL,ud,&stage,NULL,&detail));
     assert(!strcmp(detail,"malformed-layout") && reads==0);
 
     p[13]=1;
-    assert(!g3Layout([NSData dataWithBytes:p length:20],key,ud,&stage,NULL,&detail));
+    assert(g3CompileLayout([NSData dataWithBytes:p length:20],key,&plan));
+    assert(!g3LoadLayout(&plan,ud,&stage,NULL,&detail));
     assert(!strcmp(detail,"descriptor-unmapped") && reads==1);
     mapped=YES;
     stage=(G3Stage){0};
     detail="unmodified";
-    assert(g3Layout([NSData dataWithBytes:p length:20],key,ud,&stage,NULL,&detail));
+    assert(g3LoadLayout(&plan,ud,&stage,NULL,&detail));
     assert(!strcmp(detail,"unmodified") && stage.buffers==1 && reads==2);
 
     p[17]=255; p[18]=16;  // corrupt inline descriptor: no guest read
-    assert(!g3Layout([NSData dataWithBytes:p length:20],key,ud,&stage,NULL,&detail));
+    assert(!g3CompileLayout([NSData dataWithBytes:p length:20],key,&plan));
+    assert(!g3LoadLayout(NULL,ud,&stage,NULL,&detail));
     assert(!strcmp(detail,"malformed-layout") && reads==2);
 
     p[13]=0; p[15]=1; p[17]=0; p[18]=0; p[20]=4;
     p[19]=0; mapped=NO;
     stage=(G3Stage){0};
-    assert(!g3Layout([NSData dataWithBytes:p length:26],key,ud,&stage,NULL,&detail));
+    assert(g3CompileLayout([NSData dataWithBytes:p length:26],key,&plan));
+    assert(!g3LoadLayout(&plan,ud,&stage,NULL,&detail));
     assert(!strcmp(detail,"attribute-unmapped") && reads==3);
     return 0;
 } }

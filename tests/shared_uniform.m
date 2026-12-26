@@ -26,16 +26,28 @@ int runtime_memory_metal_matches(uintptr_t address,const void *out,uint64_t size
 - (void)run;
 @end
 @implementation Fixture
-- (G3Range)snapshot:(uintptr_t)address bytes:(NSUInteger)length {
-    NSMutableData *v=[NSMutableData dataWithLength:length];
-    if (address && !g3Read(address,v.mutableBytes,length)) return (G3Range){0};
+- (G3Range)allocate:(NSUInteger)length {
+    // Poison both the payload and the alignment padding so the production
+    // upload path must initialize every byte the shader can inspect.
+    NSUInteger aligned=(length+255)&~255ul;
+    NSMutableData *v=[NSMutableData dataWithLength:aligned];
+    memset(v.mutableBytes,0xa5,aligned);
     [_arena addObject:v];
-    return (G3Range){(uintptr_t)v.mutableBytes,v.mutableBytes,length};
+    return (G3Range){(uintptr_t)v.mutableBytes,v.mutableBytes,aligned};
 }
+#define _replay self
 #include "UniformMethod.inc"
+#undef _replay
 - (void)run {
     _arena=[NSMutableArray array];
     g3UniformBegin(&_uniform);
+    G3Range unbound=[self payload:0 minimum:45];
+    assert(unbound.contents && unbound.length==256);
+    for (NSUInteger i=0;i<256;i++) assert(!((uint8_t *)unbound.contents)[i]);
+    G3Range shortView=[self snapshot:0x1000 bytes:13 minimum:65];
+    assert(shortView.contents && shortView.length==256);
+    for (NSUInteger i=0;i<256;i++) assert(!((uint8_t *)shortView.contents)[i]);
+    assert(![self snapshot:0x2000 bytes:1 minimum:32].contents);
     bytes[63]=7;
     G3Range a=[self uniform:0x1000 bytes:64 need:G3UniformMax];
     assert(a.contents && ((uint8_t*)a.contents)[63]==7 && ((uint8_t*)a.contents)[G3UniformMax-1]==0);
