@@ -549,7 +549,7 @@ static BOOL predicateOrder(id<MTLDevice> device, id<MTLComputePipelineState> pip
     [queue waitForEvent:gate value:1];
 #define PREDICATE_CHECK(expr) do { \
     if (!(expr)) { \
-        gate.signaledValue=1; \
+        gate.signaledValue=3; \
         fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); \
         return NO; \
     } \
@@ -594,6 +594,29 @@ static BOOL predicateOrder(id<MTLDevice> device, id<MTLComputePipelineState> pip
     PREDICATE_CHECK([r submit:YES error:&error]);
     PREDICATE_CHECK(__atomic_load_n(unrelated,__ATOMIC_ACQUIRE)==1);
     for (unsigned i=0;i<256;i++) PREDICATE_CHECK(((uint8_t *)out.contents)[i]==0x6b);
+    // Wait on the high word through the other mapping. A second, blocked
+    // submission must neither hide this producer nor join its wait.
+    [queue waitForEvent:gate value:2];
+    PREDICATE_CHECK([r begin:&error]);
+    PREDICATE_CHECK([r afterGPU:^BOOL(uint64_t *physical){
+        uint64_t cap;
+        if (runtime_memory_metal_window(label,8,physical,&cap)<0) return NO;
+        __atomic_store_n(word,~value,__ATOMIC_RELEASE);
+        return YES;
+    } defer:YES reason:G3ReleaseLabel write:label bytes:8 error:&error]);
+    PREDICATE_CHECK([r submit:NO error:&error]);
+    [queue waitForEvent:gate value:3];
+    PREDICATE_CHECK([r begin:&error]);
+    [r onCompletion:^BOOL{ __atomic_store_n(unrelated,2,__ATOMIC_RELEASE); return YES; }];
+    PREDICATE_CHECK([r submit:NO error:&error]);
+    PREDICATE_CHECK(__atomic_load_n(word,__ATOMIC_ACQUIRE)==value);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ gate.signaledValue=2; });
+    PREDICATE_CHECK([r waitLabel:query+68 error:&error]);
+    PREDICATE_CHECK(__atomic_load_n(word,__ATOMIC_ACQUIRE)==~value);
+    PREDICATE_CHECK(__atomic_load_n(unrelated,__ATOMIC_ACQUIRE)==1);
+    gate.signaledValue=3;
+    PREDICATE_CHECK([r submit:YES error:&error] && __atomic_load_n(unrelated,__ATOMIC_ACQUIRE)==2);
 #undef PREDICATE_CHECK
     puts("GPU predicate: completed ZPASS, unrelated work, active seal and aliased later label verified");
     return YES;
