@@ -585,6 +585,11 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
         }
     }
 #endif
+    // The offline offsets pass specializes buf_offsets0.x bytes 1..3.
+    // Vertex snapshots must start at the descriptor, even for short views.
+    if (stageMask==MTLRenderStageVertex && layout==G3_AUX_SCENE &&
+        (args.guest.bufferOffsets[0]&0xffffff00u))
+        return g3BindError(stage,__LINE__,UINT_MAX);
     G3Range aux=*block;
     if (!aux.contents || memcmp(aux.contents,&args,sizeof(args))) {
         aux=[self payload:sizeof(args) minimum:0];

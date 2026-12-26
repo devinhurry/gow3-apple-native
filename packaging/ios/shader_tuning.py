@@ -26,13 +26,14 @@ LIT_BONES = {
     "d4b4653946a92be8", "d5812ae810b611ad", "d8d54865a3a4414c", "ee67e28b10b611ad",
     "f27debe4d56cfc0c", "f6a7b68d36b7546b", "fa174c1b36b7546b",
 }
-PASSES = {"skinning": MOTION_BONES | DEPTH_BONES | LIT_BONES, "lighting": LIT_BONES,
+BONE_PROGRAMS = MOTION_BONES | DEPTH_BONES | LIT_BONES
+PASSES = {"skinning": BONE_PROGRAMS, "offsets": BONE_PROGRAMS, "lighting": LIT_BONES,
           "matrix": MATRICES, "cse": MATRICES, "filter": {FILTER}, "alpha": PARTICLES}
 
 
 def enabled():
     # A supplied list replaces the default. An empty list disables all passes.
-    value = os.environ.get("G3_OFFLINE_TUNE", "alpha,lighting,skinning")
+    value = os.environ.get("G3_OFFLINE_TUNE", "alpha,lighting,offsets,skinning")
     result = set(value.split(",")) if value else set()
     if result - PASSES.keys() or (value and len(result) != len(value.split(','))):
         raise ValueError("Unknown or repeated G3_OFFLINE_TUNE pass")
@@ -106,9 +107,36 @@ def require_scalar_buffer(source, buf, scalar):
         raise ValueError(f"Expected a read-only {scalar} array for {buf}")
 
 
+def motion_variant(source):
+    return re.search(r'\bint4 vs_in_attr4 \[\[attribute\(4\)\]\];', source) is not None
+
+
+def snapshot_offsets(source, program):
+    # Geometry.inc binds snapshots at the first descriptor byte. Specialize
+    # only the shared transform and light offsets. The per-vertex bone
+    # indices, descriptor lengths and all load guards stay dynamic.
+    if program in MOTION_BONES and not motion_variant(source):
+        return source
+    # Use the guest offset slots, independent of whether SPIRV-Cross emits
+    # a separate constant alias or a shared spvBufferAliasSet argument.
+    if program in LIT_BONES:
+        slots = (2, 3)
+    elif program in MOTION_BONES or program == "aed40011eb5259f3":
+        slots = (1,)
+    else:
+        slots = (2,)
+    for slot in slots:
+        read = f'extract_bits(push_data.buf_offsets0.x, {slot * 8}u, 8u)'
+        assignment = rf'^    uint buf{slot}_(?:dword_)?off = {re.escape(read)}(?: >> 2u)?;$'
+        if source.count(read) != 1 or not re.search(assignment, source, re.M):
+            raise ValueError(f"Unexpected snapshot offset for buffer {slot}")
+        source = source.replace(read, '0u')
+    return source
+
+
 def skinning(source, *, motion):
     # Only the four-weight motion variant with integer joint indices won.
-    if motion and not re.search(r'\bint4 vs_in_attr4 \[\[attribute\(4\)\]\];', source):
+    if motion and not motion_variant(source):
         return source
     rows = list(MATRIX_ROW.finditer(source))
     if len(rows) != (32 if motion else 16):
@@ -343,6 +371,8 @@ def tune(code, name, options):
             code = skinning(code.decode(), motion=m[1] in MOTION_BONES).encode()
         if 'lighting' in options and m[1] in PASSES['lighting']:
             code = lighting(code.decode()).encode()
+        if 'offsets' in options and m[1] in PASSES['offsets']:
+            code = snapshot_offsets(code.decode(), m[1]).encode()
     for option, operation in [('matrix', matrix), ('cse', cse), ('filter', schedule), ('alpha', early_alpha)]:
         if option in options and m[1] in PASSES[option]:
             code = operation(code.decode()).encode()
