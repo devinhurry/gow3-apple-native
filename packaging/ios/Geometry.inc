@@ -153,6 +153,19 @@ static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage 
             stage->samplerAt[stage->samplers++]=i;
         }
     }
+    // GSR2 lists descriptors in guest word order. The distortion fragment
+    // samples the displacement map first, then the scene at the offset UV.
+    // Both are float 2D textures, so Metal reflection cannot detect a swap.
+    if (program==0x319ffaed2c57cdc8ULL) {
+        if (words!=32 || stage->images!=2 || stage->samplers!=2 || stage->buffers!=1 ||
+            stage->imageAt[0]!=4 || stage->samplerAt[0]!=12 ||
+            stage->imageAt[1]!=16 || stage->samplerAt[1]!=24 || stage->bufferAt[0]!=28)
+            return g3LayoutReject(failure,"malformed-layout");
+        stage->imageAt[0]=16;
+        stage->samplerAt[0]=24;
+        stage->imageAt[1]=4;
+        stage->samplerAt[1]=12;
+    }
     return YES;
 }
 

@@ -81,6 +81,40 @@ static void userData(uint32_t *ud) {
     ud[12]=0x12345601; ud[13]=0x12345602; ud[14]=0x12345603; ud[15]=0x12345604;
 }
 
+static BOOL testDistortionOrder(void) {
+    resetMemory();
+    uint32_t ud[16];
+    userData(ud);
+    // Synthetic GSR2: inline scene and sampler, then the displacement
+    // texture, its sampler and the effect constants in the extended table.
+    const uint64_t effect=UINT64_C(0x319ffaed2c57cdc8);
+    uint64_t header[]={UINT64_C(0x232525347), (352ull<<32)|288, effect, 0, 0, 32};
+    uint32_t flat[32]={[7]=0x90000000,[12]=2,[19]=0x90000000,[24]=3,[28]=1,[31]=4};
+    uint64_t spec[19]={128};
+    NSMutableData *data=[NSMutableData dataWithBytes:header length:sizeof(header)];
+    [data appendBytes:flat length:sizeof(flat)];
+    [data increaseLengthBy:16+12+288];
+    [data appendBytes:spec length:sizeof(spec)];
+    G3Stage stage={0};
+    CHECK(g3Layout(data,effect,ud,&stage,NULL,NULL));
+    CHECK(stage.descriptors[stage.imageAt[0]]==memory[0].words[0]);
+    CHECK(stage.descriptors[stage.samplerAt[0]]==memory[0].words[8]);
+    CHECK(stage.descriptors[stage.imageAt[1]]==ud[4]);
+    CHECK(stage.descriptors[stage.samplerAt[1]]==ud[12]);
+    CHECK(stage.descriptors[stage.bufferAt[0]]==memory[0].words[12]);
+
+    // The same descriptor types do not imply the same shader access order.
+    ((uint64_t *)data.mutableBytes)[2]=PROGRAM;
+    stage=(G3Stage){0};
+    CHECK(g3Layout(data,PROGRAM,ud,&stage,NULL,NULL));
+    CHECK(stage.imageAt[0]==4 && stage.samplerAt[0]==12);
+    ((uint64_t *)data.mutableBytes)[2]=effect;
+    ((uint32_t *)data.mutableBytes)[sizeof(header)/4+24]=0;
+    stage=(G3Stage){0};
+    CHECK(!g3Layout(data,effect,ud,&stage,NULL,NULL));
+    return YES;
+}
+
 static BOOL testContiguous(void) {
     Row rows[36];
     unsigned start=0;
@@ -314,7 +348,7 @@ static BOOL testVertex(void) {
 
 int main(void) {
     @autoreleasepool {
-        return testContiguous() && testBoundaries() && testAttributes() && testInvalid() &&
+        return testDistortionOrder() && testContiguous() && testBoundaries() && testAttributes() && testInvalid() &&
                testFresh() && testVertex() ? 0 : 1;
     }
 }
