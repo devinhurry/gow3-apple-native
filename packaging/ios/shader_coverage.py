@@ -438,9 +438,13 @@ def compare(required, product):
                 inactive_recipes=rejected, checked_pairs=routed_pairs)
 
 
-def verify(ipa, image, touchnx, manifest, output, *, deps=None):
+def verify(ipa, image, touchnx, manifest, output, *, deps=None, air_cache=None):
     data = requirements.load(manifest, requirements.SCHEMA)
-    product = package.inspect(ipa, image, touchnx)
+    product = package.inspect(ipa, image, touchnx, air_cache=air_cache)
+    if product.get("internal_profiles") is not None:
+        from paired_profiles import version_for_manifest
+        version = version_for_manifest(product["internal_profiles"])
+        version.check(data["title"], data["version"], data["eboot_sha256"])
     result = compare(data, product)
     if product.get("prebake"):
         if deps is None:

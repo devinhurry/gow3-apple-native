@@ -462,6 +462,25 @@ first-battle measurement with 720 pixel changes, zero generated frames,
 earlier runs. This is a functional sample on Mac. Other gameplay,
 specializations and iPhone execution still require device testing.
 
+## Reuse of Metal reflection
+
+Ordinary Play builds and signing share a private authenticated cache under
+`~/Library/Caches/gow3-ios-air`. Only Metal resource layouts are cached.
+The keys include the actual library bytes (ordered full digests for the
+prebake set), bank, Apple disassembler, Xcode version, Python interpreter
+version, reader code and AUX contract. A changed bank or tool requires
+fresh reflection for that bank. The signing log reports each bank and
+elapsed time. Keep the directory private to this Mac and account. A
+damaged record aborts the build. Delete the cache directory to rebuild it.
+
+Every ordinary signature still checks the current IPA and loader revision,
+independent requirements, full image digest, all GCN payloads and routes,
+layout compatibility, executable and signed archive. The signed loader
+manifest must identify the same game revision as the shader requirements.
+`sign_play.py --fresh-air` and `--record-coverage` force fresh disassembly.
+Standalone `shader_coverage.py` also runs without the cache. The separate
+incremental signing mode below still requires its own enrolled proof.
+
 ## Explicit five-second incremental verifier
 
 Incremental signing is opt-in. Do not copy a coverage JSON from another

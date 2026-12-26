@@ -137,7 +137,7 @@ def link_identity(linked, binary, headers, pair_hash, diagnostic):
                 prebake_linked=first_use and {"_g3LivePrebake", "_gcn_shader_deserialize"}.issubset(linked))
 
 
-def inspect(ipa, image, touchnx):
+def inspect(ipa, image, touchnx, *, air_cache=None):
     sys.path.insert(0, str(touchnx.resolve()))
     from tools.resource_files import dm_entries
     pins, identity = archive(ipa)
@@ -195,9 +195,15 @@ def inspect(ipa, image, touchnx):
         identity["image"] = hashlib.file_digest(stream, "sha256").hexdigest()
     if bytes.fromhex(identity["image"]) != pins["shader_image_sha256"]:
         raise ValueError("shaders.img changed during inspection")
-    banks = {"guest": inspect_library(blobs["library"], with_access="compute"),
-             "supplement": inspect_library(extra["library"], with_access="compute"),
-             "display": inspect_library(blobs["display"])}
+
+    def reflect(bank, data):
+        if air_cache is not None:
+            return air_cache.library(bank, data)
+        return inspect_library(data, with_access="compute" if bank != "display" else False)
+
+    banks = {"guest": reflect("guest", blobs["library"]),
+             "supplement": reflect("supplement", extra["library"]),
+             "display": reflect("display", blobs["display"])}
     if pins.get("aux_layouts") != aux_layout.catalog(banks, pins):
         raise ValueError("Signed AUX layouts differ from the actual Metal functions")
     prebake = None
@@ -205,8 +211,8 @@ def inspect(ipa, image, touchnx):
     if span:
         if not identity["prebake_linked"]:
             raise ValueError("Precompiled shader index has no runtime loader")
-        prebake = prebake_index.inspect(image, span.offset, span.size, reflect=True)
-    return dict(prebake=prebake, prebake_span=(span.offset, span.size) if span else None,
+        prebake = prebake_index.inspect(image, span.offset, span.size, reflect=True, air_cache=air_cache)
+    return dict(internal_profiles=primary.get("internal_profiles"), prebake=prebake, prebake_span=(span.offset, span.size) if span else None,
                 routes=extra.get("routes"), identity=identity, banks=banks, programs=programs, recipes=recipes, catalog=catalog,
                 layouts=extra["layouts"], variants=extra["variants"], fetches=extra.get("fetches", {}),
                 compiled=extra.get("compiled"))

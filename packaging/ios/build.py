@@ -120,7 +120,9 @@ def bundled_play_pins(touchnx, profile, image, legacy_image=None):
         raise ValueError("New Play graphics must not contain a pipeline seed")
     pins=dict(shader_pins(touchnx,profile,image),play=True,**image_pins(touchnx,image))
     from aux_layout import from_entries
-    pins["aux_layouts"]=from_entries(entries,pins)
+    from air_cache import AirCache
+    with AirCache.local() as cache:
+        pins["aux_layouts"]=from_entries(entries,pins,air_cache=cache)
     pins["graphics_integrity"]=runtime_pins(entries)
     seed=bundled_seed(touchnx,image,pins["shader_id"])
     pins["bundled_pso"]={"version":1,"bytes":len(seed),"sha256":hashlib.sha256(seed).digest()}
@@ -269,6 +271,9 @@ def main():
     p.add_argument("--touchnx", type=Path, required=True)
     p.add_argument("--profile", type=Path)
     p.add_argument("--resources", type=Path, help="Use the exact local prepared recompiler toolchain")
+    from paired_profiles import game_versions
+    p.add_argument("--game-version", choices=[v.key for v in game_versions()],
+                   help="Require this Play revision (default: detect from the prepared profile)")
     p.add_argument("--game", type=Path, help="Use the exact authorized local CUSA01740 game folder")
     p.add_argument("--play-deps", type=Path, help="Native Play dependency tree")
     p.add_argument("--play-shaders", type=Path, help="Verified paired native Play shaders.img")
@@ -284,6 +289,8 @@ def main():
         p.error("Native Play requires --play-deps and --play-shaders together")
     if args.play_deps and (args.compact or not args.profile):
         p.error("Native Play requires the verified --profile; game volumes stay external")
+    if args.game_version and not args.play_deps:
+        p.error("--game-version requires Native Play")
     if args.play_legacy_shaders and not args.play_shaders:
         p.error("--play-legacy-shaders requires Native Play")
     if args.compact and args.bundle_suffix:
@@ -300,11 +307,11 @@ def main():
     touchnx = args.touchnx.resolve()
     build_app(resources, profile, work, touchnx, game, release, args.jobs,
               compact_rom=compact_rom, sdk=sdk, bundle_suffix=args.bundle_suffix,
-              play_deps=args.play_deps,play_shaders=args.play_shaders,play_legacy_shaders=args.play_legacy_shaders)
+              game_version=args.game_version, play_deps=args.play_deps,play_shaders=args.play_shaders,play_legacy_shaders=args.play_legacy_shaders)
 
 
 def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact_rom=None,
-              sdk="iphoneos", part=None, preview=False, play_deps=None, bundle_suffix=None, play_shaders=None, play_legacy_shaders=None):
+              sdk="iphoneos", part=None, preview=False, play_deps=None, bundle_suffix=None, play_shaders=None, play_legacy_shaders=None, game_version=None):
     if os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1" and (not play_deps or sdk!="iphoneos" or bundle_suffix not in (None,"battle-replay")):
         raise ValueError("First-battle diagnostics require a dedicated iOS play build")
     if compact_rom is not None and bundle_suffix is not None:
@@ -314,6 +321,8 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
     play_release=bool(play_deps and sdk=="iphoneos" and not preview and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")!="1")
     if play_deps:
         import play
+        from paired_profiles import build_version
+        version = build_version(profile, game, game_version)
         from shader_image import has_legacy_seed
         shaders = release / "shaders.img"
         source = play_shaders or (part.with_name("shaders.img") if part else shaders)
@@ -343,8 +352,7 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         if part:
             pins.update(part=True, preview=preview)
     if play_release:
-        from paired_profiles import MANIFEST
-        pins["internal_profiles"]=MANIFEST
+        pins["internal_profiles"]=version.manifest
     with tempfile.TemporaryDirectory(dir=work / sdk) as staging:
         app = Path(staging) / "GOW3.app"
         (app / "Game").mkdir(parents=True)

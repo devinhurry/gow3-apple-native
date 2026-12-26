@@ -89,7 +89,7 @@ class OfflineArtifactTest(unittest.TestCase):
         binary = root / "GOW3"
         subprocess.run(["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64-apple-ios26.0",
                         "-Wl,-no_adhoc_codesign", "-x", "c", "-", "-o", binary],
-                       input=b"int main(void) {return 0;}", check=True)
+                       input=b"void bb_recomp_init(void) {} int main(void) {return 0;}", check=True)
         meta = dict(target="iphoneos", title="CUSA01740", metal="4.0", minimum_os="26.0", deferred=[],
                     programs=[dict(function=k, **v) for k, v in model["programs"].items()],
                     sha256=digest(guest), display_sha256=digest(display))
@@ -266,7 +266,7 @@ class OfflineArtifactTest(unittest.TestCase):
                                 "-Wl,-no_adhoc_codesign",
                                 "-Wl,-sectcreate," + segment + ",__g3metal," + str(self.good["native"]),
                                 "-x", "c", "-", "-o", binary],
-                               input=b"int main(void) {return 0;}", check=True)
+                               input=b"void bb_recomp_init(void) {} int main(void) {return 0;}", check=True)
                 with self.assertRaisesRegex(ValueError, "__g3metal"):
                     reject_embedded(binary)
                 ipa = self.repack_ipa(segment + ".ipa", {PREFIX + "GOW3": binary.read_bytes()})

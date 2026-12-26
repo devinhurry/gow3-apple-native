@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Sorted, seekable Metal/GCN pairs. No guest addresses or CPU executables."""
 import hashlib
+import os
 from pathlib import Path
 import struct
 import tempfile
@@ -88,7 +89,7 @@ def write(path, requirements, objects):
         stage.replace(path)
 
 
-def inspect(path, start=0, size=None, *, reflect=False):
+def inspect(path, start=0, size=None, *, reflect=False, air_cache=None):
     """Inspect the delivered ranges including every distinct iPhoneOS AIR export."""
     size = Path(path).stat().st_size-start if size is None else size
     with Path(path).open("rb") as f:
@@ -145,11 +146,9 @@ def inspect(path, start=0, size=None, *, reflect=False):
     if reflect:
         # The signing gate verifies the actual AIR resource layout, not just
         # function names. Load one bounded library per worker.
-        def bindings(offset):
+        def bindings(stream, offset):
             nbytes, expected, stage = libraries[offset]
-            with Path(path).open("rb") as stream:
-                stream.seek(start+offset)
-                payload = stream.read(nbytes)
+            payload = os.pread(stream.fileno(), nbytes, start+offset)
             if sha(payload) != expected:
                 raise ValueError("Prebake library changed during inspection")
             layout = inspect_library(payload)["g3_live"]
@@ -160,6 +159,16 @@ def inspect(path, start=0, size=None, *, reflect=False):
                     any(i > 12 and i not in (25, 28) for i in layout["buffers"])):
                 raise ValueError("Unsupported prebake argument layout")
             return expected.hex(), layout
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            result["bindings"] = dict(pool.map(bindings, libraries))
+
+        def reflect_all():
+            with Path(path).open("rb") as stream, ThreadPoolExecutor(max_workers=6) as pool:
+                return dict(pool.map(lambda offset: bindings(stream, offset), libraries))
+
+        # Each digest and its entry stage have just been checked against
+        # actual MTLB bytes. Routes and GCN payloads are never cached.
+        if air_cache is None:
+            result["bindings"] = reflect_all()
+        else:
+            content = sha(b"".join(h for _, h, _ in libraries.values())).hex()
+            result["bindings"] = air_cache.reflect("prebake", content, len(libraries), reflect_all)
     return result

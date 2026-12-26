@@ -144,6 +144,11 @@ class ShaderImage(unittest.TestCase):
             copied = self.root/"from-elsewhere/shaders.img"
             self.assertEqual(pins, play.prepare_shaders(self.root, self.tn, 3, self.output, copied, prebuilt=True))
             self.assertEqual(copied.read_bytes(), self.output.read_bytes())
+            with patch.object(play.shutil, "copyfile", side_effect=AssertionError("redundant image copy")):
+                play.prepare_shaders(self.root, self.tn, 3, self.output, copied, prebuilt=True)
+            copied.write_bytes(b"X" + copied.read_bytes()[1:])
+            play.prepare_shaders(self.root, self.tn, 3, self.output, copied, prebuilt=True)
+            self.assertEqual(copied.read_bytes(), self.output.read_bytes())
             compiler.assert_called_once_with(self.root, "iphoneos", 3, "test-cache", {})
         with patch.dict(os.environ, GOW3_IOS_SHADER_CACHE=""), \
              patch.object(play, "compile_extra", side_effect=AssertionError("unexpected compilation")):

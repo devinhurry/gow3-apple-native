@@ -98,7 +98,32 @@ For an app-only rebuild, add `--shaders "/path/to/shaders.img"` to
 `part.py --play` to reuse a combined package from any folder. This takes
 precedence over the shader environment variables. With those unset, the
 builder uses the combined `$IN/shaders.img` by default. Both paths verify
-and copy the external image byte for byte.
+the image. An existing byte-identical output stays in place.
+
+### Game revisions and repeat builds
+
+`build.py --play-deps ... --profile ...` detects the game revision from
+the prepared profile and checks it against the local dump's title ID,
+`APP_VER` and full `eboot.bin` digest. Add `--game-version CUSA01740@01.00`
+to require that revision explicitly. This is currently the only supported
+Play revision. The SFO field `VERSION` and the app's iOS build number
+are independent of `APP_VER`.
+
+Register another verified revision in `paired_profiles.game_versions()`
+with a unique executable digest, loader manifest and the correct texture
+semantics address. Check the preparation recipe, game patches, guest
+instruction offsets, static inventory and renderer bindings for that
+revision before enabling it. Use a separate output root for each revision.
+Each IPA contains one loader and AOT entry. Neither the presets nor a
+custom scene size selects a game revision.
+
+Keep `_ios-arm64-build` on local storage across builds. The private
+`play-sources` directory holds generated C keyed by boot bytes, function
+and offset tables, recompiler, transformation code and environment.
+The builder checks every source digest before use. Object reuse separately
+checks target flags, compiler, headers, source and object bytes. Keep these
+artifacts out of Git. A damaged source cache stops the build. Remove the
+reported cache directory and rebuild to regenerate it.
 
 To add candidates from the full game, follow the
 [offline precompilation steps](SHADER_COVERAGE.md#precompile-the-linked-wad-programs).

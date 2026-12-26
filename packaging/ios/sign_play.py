@@ -85,7 +85,7 @@ def check_release_ipa(ipa):
 
 def sign(root, profile, identity, device=None, *, bundle_suffix=None,
          shader_requirements=None, shaders=None, touchnx=None, deps=None,
-         coverage_store=None, incremental=False, record_coverage=False):
+         coverage_store=None, incremental=False, record_coverage=False, fresh_air=False):
     verification_start = time.perf_counter()
     release = root / "iOS-Play"
     binary = root / "_ios-arm64-build/iphoneos/play-linked"
@@ -125,11 +125,23 @@ def sign(root, profile, identity, device=None, *, bundle_suffix=None,
             fast.prepare(source, stage, actual, linked_exe=binary)
             fast.require()
         else:
-            coverage = CoverageTransaction(stage, source, shaders, touchnx, shader_requirements, report, deps=deps)
+            # Keep repeated reads on the Mac even if the final IPA lives on
+            # an external disk. Only the signed IPA needs same-volume rename.
+            snapshots = Path(lifetime.enter_context(tempfile.TemporaryDirectory(
+                prefix="g3-coverage-", dir=Path.home() / "Library/Caches")))
+            cache = None
+            if not (record_coverage or fresh_air):
+                from air_cache import AirCache
+                cache = lifetime.enter_context(AirCache.local())
+            coverage = CoverageTransaction(snapshots, source, shaders, touchnx, shader_requirements, report,
+                                           deps=deps, air_cache=cache)
+            audit_start = time.perf_counter()
+            print(f"Signing preflight and snapshots: {audit_start-verification_start:.2f}s", flush=True)
             with zipfile.ZipFile(coverage.unsigned) as z:
                 if inspect_play_ipa(z, bundle_suffix=bundle_suffix) != actual:
                     raise ValueError("Unsigned metadata changed during signing")
                 coverage.preverify()
+                print(f"Shader coverage: {time.perf_counter()-audit_start:.2f}s", flush=True)
                 z.extractall(stage)
         exe = app / "GOW3"
         if not incremental and exe.read_bytes() != binary.read_bytes():
@@ -176,6 +188,8 @@ def sign(root, profile, identity, device=None, *, bundle_suffix=None,
                 fast.seed(coverage.product)
                 print("Recorded private proof of the completed full coverage and signature audit")
         ipa.replace(release / signed_name)
+        elapsed = time.perf_counter() - verification_start
+        print(f"Sign, package and verify: {elapsed-verification_before:.2f}s (total {elapsed:.2f}s)")
     print("Verified device package", release / signed_name)
 
 
@@ -189,6 +203,7 @@ def main():
     parser.add_argument("--deps", type=Path, help="Play compiler dependencies for GCN and AIR verification")
     parser.add_argument("--coverage-store", type=Path, help="Private local audited coverage proof store")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fresh-air", action="store_true", help="Disassemble every AIR module without the local cache")
     mode.add_argument("--incremental", action="store_true", help="Require a trusted exact prior full audit")
     mode.add_argument("--record-coverage", action="store_true", help="Run a full audit and record a private proof")
     mode.add_argument("--init-coverage-store", type=Path, help="Initialize only a private local proof authority")
@@ -199,7 +214,7 @@ def main():
     add_bundle_suffix(parser)
     args = parser.parse_args()
     if args.init_coverage_store:
-        if any((args.check_release, args.root, args.profile, args.identity, args.device, args.bundle_suffix,
+        if any((args.fresh_air, args.check_release, args.root, args.profile, args.identity, args.device, args.bundle_suffix,
                 args.shader_requirements, args.shaders, args.touchnx, args.deps, args.coverage_store)):
             parser.error("--init-coverage-store is a stand-alone local action")
         from incremental_coverage import ProofStore
@@ -209,7 +224,7 @@ def main():
     if args.check_release:
         if any((args.root, args.profile, args.identity, args.device, args.bundle_suffix,
                 args.shader_requirements, args.shaders, args.touchnx, args.deps,
-                args.coverage_store, args.incremental, args.record_coverage)):
+                args.coverage_store, args.incremental, args.record_coverage, args.fresh_air)):
             parser.error("--check-release does not accept signing or test build options")
         try:
             print("Verified release metadata:", check_release_ipa(args.check_release))
@@ -222,7 +237,7 @@ def main():
         parser.error("signing requires --shader-requirements, --shaders and --touchnx")
     sign(args.root.resolve(), args.profile.resolve(), args.identity, args.device, bundle_suffix=args.bundle_suffix,
          shader_requirements=args.shader_requirements, shaders=args.shaders, touchnx=args.touchnx, deps=args.deps,
-         coverage_store=args.coverage_store, incremental=args.incremental, record_coverage=args.record_coverage)
+         coverage_store=args.coverage_store, incremental=args.incremental, record_coverage=args.record_coverage, fresh_air=args.fresh_air)
 
 
 if __name__ == "__main__":

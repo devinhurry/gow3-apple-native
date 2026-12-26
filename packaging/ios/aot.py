@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "macos/launcher"))
@@ -30,8 +31,9 @@ def checked_profile(profile, resources, *, internal_proof=False):
     report = json.loads((profile / "analysis.json").read_text())
     title = report["sfo"]["TITLE_ID"]
     settings = json.loads((profile / "profile.json").read_text())
-    if (title != "CUSA01740" or report["source_sha256"] != SUPPORTED["regional_executables"][title]
-            or settings["title_id"] != title or settings.get("dmem_mb") != 7104
+    from paired_profiles import select_version
+    select_version(report)
+    if (settings["title_id"] != title or settings.get("dmem_mb") != 7104
             or settings["input"] != ([960,540] if internal_proof else [1280,720]) or settings["engine"] != 60):
         raise ValueError("Expected the CUSA01740 mobile profile")
     if internal_proof:
@@ -75,18 +77,56 @@ def aot_options(play, env=os.environ):
     return experiments
 
 
+def adaptive_sources(boot, base, recompiler, work):
+    """Reuse normalized guest C across Play targets. Compiler policy stays per target."""
+    import aot_vector_cache
+    import isa_rewrite
+    import play_aspect
+
+    start = time.monotonic()
+    files = (base/"aot/functions.tsv", base/"aot/offsets.txt", recompiler,
+             HERE/"PlayAspect.def", Path(play_aspect.__file__), Path(isa_rewrite.__file__),
+             Path(aot_vector_cache.__file__), Path(__file__))
+
+    def inputs():
+        env = {k: v for k, v in os.environ.items() if k.startswith(("BB_", "GOW3_AOT_"))}
+        recipe = [hashlib.sha256(boot).hexdigest(), [digest(p) for p in files], env, sys.version]
+        return hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
+
+    key = inputs()
+    cache = work / "play-sources" / key
+    if cache.is_dir():
+        expected = json.loads((cache/"sources.json").read_text())
+        actual = {p.name: digest(p) for p in cache.glob("recomp*.c")}
+        if len(actual) != 37 or actual != expected:
+            raise ValueError(f"Invalid cached Play sources: {cache}")
+        action = "reused"
+    else:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache.parent) as temp:
+            stage = Path(temp)
+            pins = play_aspect.emit(boot, base, recompiler, stage, "gow3PlayFocalScale", adaptive=True)
+            if inputs() != key:
+                raise ValueError("Play source inputs changed during generation")
+            ready = stage/"sources"
+            ready.mkdir()
+            for name in pins:
+                (stage/"aot"/name).rename(ready/name)
+            (ready/"sources.json").write_text(json.dumps(pins, sort_keys=True))
+            ready.rename(cache)
+        action = "generated"
+    print(f"Play AOT: {action} 37 sources in {time.monotonic()-start:.2f}s", flush=True)
+    return cache
+
+
 def build_objects(profile, resources, work, sdk, jobs, *, play=False, internal_proof=False, aspect_base=None):
     checked_profile(profile, resources, internal_proof=internal_proof)
     if aspect_base is not None:
         from paired_profiles import verify_profile
-        from play_aspect import emit
         verify_profile(profile)
-        work.mkdir(parents=True,exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=work,prefix="aspect-") as tmp:
-            emit((profile/"boot-linked.bin").read_bytes(),aspect_base,
-                 (resources/"Recompiler/bin/gow3-aot-recomp").resolve(),Path(tmp),
-                 "gow3PlayFocalScale",adaptive=True)
-            return compile_units(Path(tmp)/"aot",resources,work,sdk,jobs,play)
+        src = adaptive_sources((profile/"boot-linked.bin").read_bytes(), aspect_base,
+                               (resources/"Recompiler/bin/gow3-aot-recomp").resolve(), work)
+        return compile_units(src, resources, work, sdk, jobs, play)
     return compile_units(profile/"aot",resources,work,sdk,jobs,play)
 
 

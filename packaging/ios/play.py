@@ -31,6 +31,11 @@ def prepare_shaders(work, touchnx, jobs, source, output, *, prebuilt=False):
         if has_legacy_seed(touchnx, source):
             return pack(touchnx, source, None, output)
         if output.resolve() != source.resolve():
+            if not output.is_symlink() and output.is_file() and output.stat().st_size == source.stat().st_size:
+                with output.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").digest() == pins["shader_image_sha256"]:
+                        print(f"Verified existing shaders.img [{pins['seed_fingerprint'][:6]}] {output}", flush=True)
+                        return pins
             output.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
                 stage = Path(tmp) / "shaders.img"

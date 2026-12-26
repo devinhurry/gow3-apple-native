@@ -107,6 +107,7 @@ class PlayBuild(unittest.TestCase):
                 (root / name).write_bytes(b"fixture")
             with patch("sign_play.subprocess.check_output", return_value=plistlib.dumps(self.profile)), \
                  patch("sign_play.subprocess.run") as commands, \
+                 patch("air_cache.AirCache.local"), \
                  patch("shader_coverage.verify", side_effect=ValueError("incomplete shader coverage")) as gate:
                 with self.assertRaisesRegex(ValueError, "requires --shader-requirements"):
                     sign(root, root / "profile", self.identity, "test-device")

@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 import shader_inventory as inventory
-from aot import SUPPORTED
+from paired_profiles import version_for_executable
 from prepare import parse_self
 
 SCHEMA = "g3-static-contracts-v1"
@@ -22,10 +22,9 @@ def semantics(eboot):
     Only read declared texture dimensions. Do not import a foreign edition's
     render-pass overrides, sample count, default images or permutation filters.
     """
-    if hashlib.sha256(eboot).hexdigest() != SUPPORTED["regional_executables"][inventory.TITLE]:
-        raise ValueError("Unsupported CUSA01740 executable for the texture semantic table")
+    version = version_for_executable(hashlib.sha256(eboot).hexdigest())
     elf, _, segments, _, _ = parse_self(eboot)
-    rva, length = 0x3cc880, 49*0x4e
+    rva, length = version.semantics_rva, 49*0x4e
     offsets = [p["offset"]+rva-p["vaddr"] for p in segments if p["type"] == 1 and
                p["vaddr"] <= rva and rva+length <= p["vaddr"]+p["filesz"]]
     if len(offsets) != 1:
@@ -106,8 +105,9 @@ def load(path, schema):
         original["schema"] = inventory.SCHEMA
         original["programs"] = {k: {n: v for n, v in record.items() if n != "contract"}
                                 for k, record in document["programs"].items()}
-        if (document["eboot_sha256"] != SUPPORTED["regional_executables"][inventory.TITLE] or
-                inventory.canonical(original) != document["inventory_sha256"]):
+        version = version_for_executable(document["eboot_sha256"])
+        version.check(document["title"], document["version"], document["eboot_sha256"])
+        if inventory.canonical(original) != document["inventory_sha256"]:
             raise ValueError("Requirements do not match the original inventory")
         validate_contracts(document)
     return dict(document, sha256=fingerprint)

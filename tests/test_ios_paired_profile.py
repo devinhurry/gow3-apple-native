@@ -32,3 +32,24 @@ class PlayImage(unittest.TestCase):
                 build.assert_called_once_with(profile,work,work,"iphoneos",1,play=True,
                                               internal_proof=False,aspect_base=profile)
                 self.assertEqual(link.call_args.args[0].count("game.o"),1)
+
+    def test_version_selects_one_loader_independently_of_scene_size(self):
+        current = paired_profiles.game_versions()[0]
+        row = dict(current.manifest["profiles"]["play"])
+        row["boot-linked.bin"] = "a"*64
+        second = paired_profiles.GameVersion(current.title, "09.99", "b"*64,
+                                             {"schema": 2, "profiles": {"play": row}}, 42)
+        report = {"source_sha256": second.executable,
+                  "sfo": {"TITLE_ID": second.title, "APP_VER": second.app_ver, "VERSION": "01.01"}}
+        with patch.object(paired_profiles, "game_versions", return_value=(current, second)):
+            self.assertEqual(paired_profiles.select_version(report), second)
+            self.assertEqual(paired_profiles.select_version(report, second.key), second)
+            self.assertEqual(paired_profiles.version_for_manifest(second.manifest), second)
+            with self.assertRaisesRegex(ValueError, "Requested"):
+                paired_profiles.select_version(report, current.key)
+            with self.assertRaisesRegex(ValueError, "do not match"):
+                paired_profiles.select_version(dict(report, source_sha256=current.executable))
+            with self.assertRaisesRegex(ValueError, "Unknown"):
+                paired_profiles.select_version(dict(report, source_sha256="c"*64))
+            with self.assertRaisesRegex(ValueError, "do not match"):
+                current.check(second.title, second.app_ver, second.executable)

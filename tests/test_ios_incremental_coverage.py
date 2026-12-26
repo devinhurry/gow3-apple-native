@@ -14,6 +14,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/ios"))
 import incremental_coverage as inc
+import paired_profiles
 import pso_seed
 from build import info
 from test_ios_sign_coverage import archive, executable
@@ -29,13 +30,13 @@ class IncrementalCoverage(unittest.TestCase):
         self.required.write_bytes(b"independent")
         self.expected = info(play=True)
         self.paths = {row["directory"] + "/" + n: (row["directory"]+n).encode()
-                      for row in inc.MANIFEST["profiles"].values() for n in inc.NAMES}
+                      for row in paired_profiles.MANIFEST["profiles"].values() for n in inc.NAMES}
         rows = {mode: {**row, **{n: inc.digest(self.paths[row["directory"] + "/" + n]) for n in inc.NAMES}}
-                for mode, row in inc.MANIFEST["profiles"].items()}
-        manifest = dict(inc.MANIFEST, profiles=rows)
+                for mode, row in paired_profiles.MANIFEST["profiles"].items()}
+        manifest = dict(paired_profiles.MANIFEST, profiles=rows)
         pair = dict(play=True, internal_profiles=manifest, graphics_integrity={"version":1},
                     shader_image_sha256=bytes.fromhex(inc.file_digest(self.image)))
-        self.enterContext(patch("incremental_coverage.MANIFEST", manifest))
+        self.enterContext(patch("paired_profiles.MANIFEST", manifest))
         self.entries = {inc.PREFIX+n: body for n,body in self.paths.items()}
         self.entries.update({inc.EXEC: executable(), inc.PREFIX+"Info.plist": plistlib.dumps(self.expected),
                              inc.PREFIX+"Game/Pair.plist":plistlib.dumps(pair)})

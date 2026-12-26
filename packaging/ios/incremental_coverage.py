@@ -21,7 +21,7 @@ import zipfile
 
 from build import BUNDLE, info
 from metal_guard import audit as graphics_audit
-from paired_profiles import MANIFEST, NAMES, verify_symbol_names
+from paired_profiles import NAMES, verify_symbol_names, version_for_manifest
 import shader_package as package
 import pso_seed
 from sign_coverage import _only_appended_signature, file_digest
@@ -85,6 +85,8 @@ class ProofStore:
     trusted. Private local paths protect against untrusted package/receipt
     input, not malicious code already executing as this account.
     """
+    record_limit = PROOF_LIMIT
+
     def __init__(self, directory, *, create=False):
         self.directory, self.create = Path(directory).absolute(), create
         if self.directory.resolve().is_relative_to(HERE.parents[1]):
@@ -136,7 +138,7 @@ class ProofStore:
 
     def get(self, bindings):
         try:
-            record = json.loads(_private(self.path(bindings), PROOF_LIMIT))
+            record = json.loads(_private(self.path(bindings), self.record_limit))
             body = record["body"]
             if (body["schema"] != RESULT or body["bindings"] != bindings or
                     not hmac.compare_digest(self._mac(body), record["mac"])):
@@ -159,7 +161,7 @@ class ProofStore:
     def _put_verified(self, bindings, audit):
         body = dict(schema=RESULT, bindings=bindings, audit=audit)
         record = canonical(dict(body=body, mac=self._mac(body)))
-        if len(record)>PROOF_LIMIT:
+        if len(record) > self.record_limit:
             raise NeedFullAudit("The authenticated proof exceeds its bounded size")
         tmp = self.directory / (".stage-" + secrets.token_hex(12))
         _new(tmp, record)
@@ -313,7 +315,11 @@ def extract_ipa(source, stage, expected, *, signed=False, historical=False):
         raise NeedFullAudit("Wrong Play build metadata")
     raw_pair=(stage / PAIR).read_bytes()
     pair=plistlib.loads(raw_pair)
-    if pair.get("play") is not True or pair.get("internal_profiles") != MANIFEST:
+    try:
+        manifest = version_for_manifest(pair.get("internal_profiles")).manifest
+    except ValueError as exc:
+        raise NeedFullAudit("Missing exact Play profile seal") from exc
+    if pair.get("play") is not True:
         raise NeedFullAudit("Missing exact Play profile seal")
     bundled="bundled_pso" in pair
     if any(n.rsplit("/",1)[-1].lower()=="pso_manifest.tsv" and n!=APP_SEED for n in names):
@@ -331,7 +337,7 @@ def extract_ipa(source, stage, expected, *, signed=False, historical=False):
         raise NeedFullAudit("Missing signed bundled PSO pins")
     if any(n.startswith(PREFIX+"Game540/") for n in names):
         raise NeedFullAudit("Changed sealed loader assets")
-    for row in MANIFEST["profiles"].values():
+    for row in manifest["profiles"].values():
         anchor = PREFIX + row["directory"] + "/"
         wanted = {anchor + n for n in NAMES}
         if row["directory"] == "Game":

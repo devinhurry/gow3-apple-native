@@ -102,7 +102,7 @@ def catalog(banks, pins):
     return result
 
 
-def from_entries(entries, pins):
+def from_entries(entries, pins, *, air_cache=None):
     from metal_exports import inspect_library
     from shader_image import native_payload
     import hashlib
@@ -122,7 +122,7 @@ def from_entries(entries, pins):
     banks = {}
     for key, blob in blobs.items():
         try:
-            banks[key] = inspect_library(blob)
+            banks[key] = inspect_library(blob) if air_cache is None else air_cache.library(key, blob)
         except ValueError as exc:
             raise ValueError(f"{key}: {exc}") from exc
     return catalog(banks, pins)

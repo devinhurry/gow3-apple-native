@@ -132,11 +132,12 @@ def _same_archive_payload(unsigned, signed):
 
 
 class CoverageTransaction:
-    """No cross-transaction cache or report JSON is ever trusted for reuse."""
+    """Each transaction audits its own private inputs, never a previous report."""
 
-    def __init__(self, work, source, image, touchnx, requirements, report, *, deps=None):
+    def __init__(self, work, source, image, touchnx, requirements, report, *, deps=None, air_cache=None):
         from shader_coverage import verify
         self.verify = verify
+        self.air_cache = air_cache
         self.source, self.image, self.requirements = source, image, requirements
         self.touchnx, self.report, self.deps = touchnx, report, deps
         self.unsigned = _snapshot(source, work / "unsigned.ipa")
@@ -148,7 +149,7 @@ class CoverageTransaction:
 
     def preverify(self):
         self.product = self.verify(self.unsigned, self.audited_image, self.touchnx,
-                                   self.audited_requirements, self.report, deps=self.deps)
+                                   self.audited_requirements, self.report, deps=self.deps, air_cache=self.air_cache)
 
     def postverify(self, signed, *, signed_sha256):
         # The caller pins this ZIP before unpacking and checking its real
@@ -166,7 +167,7 @@ class CoverageTransaction:
             mode = "same audited image and signing-only executable delta"
         else:
             product = self.verify(signed, self.audited_image, self.touchnx,
-                                  self.audited_requirements, self.report, deps=self.deps)
+                                  self.audited_requirements, self.report, deps=self.deps, air_cache=self.air_cache)
             if product != self.product:
                 raise ValueError("Shader payload or pairing changed while signing")
             mode = "full post-sign audit for an unrecognized executable signing layout"
