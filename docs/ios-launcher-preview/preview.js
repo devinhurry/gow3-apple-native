@@ -10,10 +10,6 @@ const pages = {
     { name: "性能诊断", description: "将渲染耗时等信息写入 log.txt" },
     { name: "掉音诊断", description: "记录音频队列状态" },
   ],
-  resources: [
-    { name: "游戏镜像", description: "完整版 · CUSA01740", file: "romfs.img" },
-    { name: "图形包", description: "与当前构建匹配", file: "shaders.img" },
-  ],
 };
 
 const home = document.querySelector("#home");
@@ -57,8 +53,6 @@ function optionRow(item) {
       return button;
     }
     value.append(step(-1), result, step(1));
-  } else if (item.file) {
-    value.textContent = item.file + "　✓";
   } else {
     const toggle = document.createElement("button");
     toggle.className = "switch";
@@ -88,10 +82,6 @@ function openPage(page) {
     else button.removeAttribute("aria-current");
   }
   options.replaceChildren(...pages[page].map(optionRow));
-  const resources = page === "resources";
-  reset.hidden = resources;
-  settings.querySelector("footer").textContent = resources
-    ? "游戏镜像和图形包已就绪" : "更改将在下次启动游戏时生效";
   reset.onclick = () => {
     for (const item of pages[page]) {
       delete item.index;
@@ -105,9 +95,15 @@ function openPage(page) {
 function goBack() {
   notice.hidden = true;
   settings.hidden = true;
+  const [scene, , rate] = pages.display.map(item => item.choices?.[item.index ?? 0]);
+  const width = [0, 1280, 960][pages.display[1].index ?? 0];
+  const size = width ? Math.round(width * innerHeight / innerWidth) : Math.round(innerHeight * devicePixelRatio);
+  document.querySelector("#summary").textContent =
+    (scene === "动态" ? "动态 360–540p" : scene) + " / " + size + "p　" + (rate === "自动" ? "帧率自动" : rate);
   home.hidden = false;
 }
 
+goBack();
 for (const button of document.querySelectorAll("[data-open]")) {
   button.onclick = () => openPage(button.dataset.open);
 }
@@ -118,7 +114,7 @@ document.addEventListener("keydown", event => {
 });
 
 // Game art stays outside Git. Report missing local frames on a fresh checkout.
-const artwork = location.hash === "#storm" ? ["menu.png"] : ["menu.png", "temples.png", "throne.png"];
+const artwork = location.hash !== "#throne" ? ["menu.png"] : ["menu.png", "temples.png", "throne.png"];
 for (const file of artwork) {
   const image = new Image();
   image.onerror = () => {

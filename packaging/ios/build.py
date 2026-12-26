@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a local CUSA01740 ARM64 app and pair it with two TouchNX volumes."""
 import argparse
+from datetime import date
 import os
 import hashlib
 import json
@@ -237,6 +238,26 @@ def check_target(binary):
     check_graphics(binary)
 
 
+def launcher_art():
+    # The short playable volumes omit the opening credits. Use the same
+    # local export for full, compact and part builds, including worktrees.
+    root = Path(os.environ.get("GOW3_LAUNCHER_ART", Path.home() / "Library/Application Support/GOW3/Launcher"))
+    assets = [root / name for name in ("Backdrop.jpg", "Title.png", "Stroke.png")]
+    if not all(path.is_file() and path.stat().st_size for path in assets):
+        raise ValueError(f"Missing launcher artwork in {root}. See docs/ios-launcher-preview/README.md")
+    return assets
+
+
+def stage_launcher(app, assets):
+    target = app / "Launcher"
+    target.mkdir()
+    for path in assets:
+        shutil.copyfile(path, target / path.name)
+    revision = subprocess.check_output(["git", "rev-parse", "--short=7", "HEAD"], cwd=REPO, text=True).strip()
+    metadata = {"revision": revision, "date": date.today().strftime("%Y.%m.%d")}
+    (target / "Build.plist").write_bytes(plistlib.dumps(metadata))
+
+
 def archive(app, release, *, bundle_suffix=None):
     output = release / ipa_name(bundle_suffix=bundle_suffix)
     temporary = app.parent / output.name
@@ -323,6 +344,7 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
     app_info = info(bool(part), play=bool(play_deps), bundle_suffix=bundle_suffix)
     configure(work)
     play_release=bool(play_deps and sdk=="iphoneos" and not preview and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")!="1")
+    artwork = launcher_art() if play_release else None
     if play_deps:
         import play
         from paired_profiles import build_version
@@ -367,6 +389,8 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         app = Path(staging) / "GOW3.app"
         (app / "Game").mkdir(parents=True)
         (app / "Licenses").mkdir()
+        if artwork:
+            stage_launcher(app, artwork)
         if play_deps:
             shutil.copytree(HERE / "Settings.bundle", app / "Settings.bundle")
         for name in GAME_DATA:

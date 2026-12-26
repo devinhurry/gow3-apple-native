@@ -45,12 +45,12 @@ body {
     radial-gradient(ellipse 31% 78% at center, #090504df 10%, #0b050482 48%,transparent),
     radial-gradient(ellipse 68% 87% at center,transparent 44%,#070304bd);
 }
-#storm:target::before {
+#throne:not(:target)::before {
   filter: none;
   background: url(menu.png) left center / 160% 100% no-repeat;
   mask-image: linear-gradient(90deg, black 10%, transparent 19%);
 }
-#storm:target .scene {
+#throne:not(:target) .scene {
   left: 0;
   background: url(menu.png) left center / 113.5% 100% no-repeat;
   mask-image:
@@ -104,13 +104,14 @@ button:active { filter: brightness(1.35) }
   color: #f1d7ad;
   margin-top: 1.2dvh;
 }
-.credit i, .rule span::before, .rule span::after {
+.rule span::before, .rule span::after {
   width: .27em;
   height: .27em;
   background: var(--gold);
   transform: rotate(45deg);
 }
 .menu { margin-bottom: 2.5dvh }
+#summary { letter-spacing: .04em; font: 400 max(13px, 3.3 * var(--unit)) Georgia, sans-serif; margin-right: 1em }
 .menu button, #settings nav button, h1 {
   font-family: var(--serif);
   font-weight: 900;
