@@ -240,6 +240,14 @@ static BOOL checkCachedMaterial(G3RecordCase *c,id<MTLDevice> device,NSMutableDa
     return YES;
 }
 
+static BOOL published(uint64_t expected,BOOL merged) {
+    uint64_t buffers=0,held=0;
+    uint64_t until=dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC);
+    while (!g3TestPublished(&buffers,&held) && dispatch_time(DISPATCH_TIME_NOW,0)<until)
+        [NSThread sleepForTimeInterval:0.001];
+    return buffers==expected && (held>0)==merged;
+}
+
 static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
                      id<MTLRenderPipelineState> sample,
                      id<MTLComputePipelineState> compute,BOOL recording,BOOL merge,
@@ -278,6 +286,10 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
         dispatch_semaphore_signal(completionA);
         return YES;
     }];
+    // Repeat identical writes to exercise large batches with the same image.
+    BOOL large=!getenv("DM_NVN_CUT");
+    BOOL ahead=large && !getenv("DM_NVN_CUT_BUSY");
+    unsigned repeats=large ? 320/DrawsPerSegment : 1;
     for (unsigned segment=0;segment<Segments;segment++) {
         pass.colorAttachments[0].texture=a.image;
         pass.colorAttachments[0].loadAction=segment ? MTLLoadActionLoad : MTLLoadActionClear;
@@ -290,30 +302,37 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
         pass.colorAttachments[0].clearColor=MTLClearColorMake(1,0,1,1);
         CHECK(prepareRender(a,ar,render) && prepareRender(b,br,render));
         unsigned first=segment*DrawsPerSegment;
-        for (unsigned p=first;p<first+DrawsPerSegment;p++) { oneDraw(a,ar,p); oneDraw(b,br,p); }
+        for (unsigned j=0;j<repeats;j++)
+            for (unsigned p=first;p<first+DrawsPerSegment;p++) { oneDraw(a,ar,p); oneDraw(b,br,p); }
         [ar endEncoding];
         [br endEncoding];
         [a.replay encoded:@[a.inputs,a.image,a.untouched,a.replay.vertex,a.replay.fragment,render]];
         [b.replay encoded:@[b.inputs,b.image,b.untouched,b.replay.vertex,b.replay.fragment,render]];
 
-        // A busy GPU suppresses later cuts except in the merged recording
-        // mode, where each threshold must start a new real buffer.
+        // The gate holds the first commit in flight. A default large batch
+        // may follow it exactly once, even if more draws accumulate.
         id<MTL4CommandBuffer> before=a.replay.commands;
-        [a.replay breakPass:G3Target draws:DrawsPerSegment];
+        [a.replay breakPass:G3Target draws:DrawsPerSegment*repeats];
         CHECK([a.replay cutAfterEncoder]);
-        BOOL expectCut=segment==0 || (recording && merge);
+        BOOL expectCut=segment==0 || (recording && merge) || (ahead && segment==1);
         CHECK((a.replay.commands!=before)==expectCut);
+        if (large && segment==0) {
+            CHECK(published(1,NO));
+            CHECK(![a.replay splitThreshold:319 splits:0]);
+            CHECK([a.replay splitThreshold:320 splits:0]==(ahead ? 128u : 0u));
+            CHECK(![a.replay splitThreshold:320 splits:2]);
+        }
+        if (ahead && segment==1) {
+            CHECK(published(2,NO));
+            CHECK(![a.replay splitThreshold:320 splits:0]);
+        }
         CHECK(!atomic_load(&gCompleted[0]));
     }
     if (recording) {
         // Neither the GPU nor the producer can advance. The encoder worker
         // must deliver even its last held segment without a submit or drain.
-        uint64_t buffers=0,held=0;
-        uint64_t until=dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC);
-        while (!g3TestPublished(&buffers,&held) && dispatch_time(DISPATCH_TIME_NOW,0)<until)
-            [NSThread sleepForTimeInterval:0.001];
-        CHECK(buffers==(merge ? Pixels/DrawsPerSegment : 1));
-        CHECK((held>0)==merge && !gGate.signaledValue && !atomic_load(&gCompleted[0]));
+        CHECK(published(merge ? Segments : ahead ? 2 : 1,merge));
+        CHECK(!gGate.signaledValue && !atomic_load(&gCompleted[0]));
     }
     for (G3RecordCase *c in @[a,b]) {
         // The first draw reads only buffers. Later vertex invocations read
@@ -390,7 +409,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     CHECK([snapshot writeToFile:outputPath atomically:YES]);
     releaseGate();
     printf("PASS: Metal 4 record mode=%d merge=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",
-           recording,merge,2*Pixels,Dispatches,(unsigned long)snapshot.length);
+           recording,merge,(repeats+1)*Pixels,Dispatches,(unsigned long)snapshot.length);
     return YES;
 }
 

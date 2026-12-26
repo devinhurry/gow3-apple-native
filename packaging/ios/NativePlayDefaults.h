@@ -10,8 +10,10 @@
 // Mac Play more work per split without changing the regular submission cut.
 #if defined(__APPLE__) && TARGET_OS_OSX
 #define G3_NATIVE_PLAY_PASS_SPLIT "128"
+#define G3_NATIVE_PLAY_AHEAD_DRAWS 320u
 #else
 #define G3_NATIVE_PLAY_PASS_SPLIT "64"
+#define G3_NATIVE_PLAY_AHEAD_DRAWS 0u
 #endif
 #define G3_NATIVE_PLAY_CP_QOS "1"
 

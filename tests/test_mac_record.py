@@ -77,15 +77,22 @@ class MacRecord(unittest.TestCase):
             ], cwd=ROOT, check=True, timeout=60)
 
             snapshots = []
-            for mode, merge in (("0", "0"), ("0", "1"), ("1", "0"), ("1", "1")):
-                output = tmp / f"output-{mode}-{merge}.bin"
+            for mode, merge, policy in (("0", "0", "small"), ("0", "1", "small"),
+                                        ("1", "0", "small"), ("1", "1", "small"),
+                                        ("1", "0", "default"), ("1", "0", "bounded")):
+                output = tmp / f"output-{mode}-{merge}-{policy}.bin"
                 env = os.environ.copy()
                 env["G3_OPTIMIZE_MATERIALS"] = mode
                 env["G3_METAL_STATS"] = "1"
                 env["DM_NVN_ENC_THREAD"] = mode
                 env["DM_NVN_SUB_MERGE"] = merge
-                env["DM_NVN_CUT"] = "16"
-                env["DM_NVN_CUT_BUSY"] = "1"
+                for key in ("DM_NVN_CUT", "DM_NVN_CUT_BUSY", "DM_NVN_PASS_SPLIT_MAX"):
+                    env.pop(key, None)
+                env["DM_NVN_PASS_SPLIT"] = "128"
+                if policy == "small":
+                    env["DM_NVN_CUT"] = "16"
+                if policy != "default":
+                    env["DM_NVN_CUT_BUSY"] = "1"
                 # This test measures results, not the optional GPU diagnostics.
                 env.pop("DM_NVN_GPUPROF", None)
                 result = subprocess.run([binary, library, output, mode, merge], cwd=ROOT,

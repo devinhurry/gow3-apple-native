@@ -1089,7 +1089,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     }
     unsigned splits=0;
     // nxnative pass_split_try: only store and reopen a live pass when the
-    // queue is idle and enough draws remain to cover the extra store/load.
+    // queue has capacity and enough draws remain to cover the store/load.
     // The PM4 scanner cannot look through as-yet-unfetched indirect chunks.
     // Never introduce a new partial-output interval on a live VideoOut
     // slot until the independent flip queue has an exact producer ticket.

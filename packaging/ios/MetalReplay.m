@@ -19,6 +19,7 @@
 #include "third_party/ps4-native-mac/gpu_cache_policy.inc"
 #include <pthread.h>
 #include "SegmentPolicy.h"
+#include "NativePlayDefaults.h"
 #include "UploadArena.h"
 #include "VisibilityPool.h"
 #include "GPUProfile.h"
@@ -195,6 +196,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     uint64_t g_alloc_frame, g_alloc_shared, g_alloc_shares;
     _Atomic uint64_t _allocatorFrame;
     G3Cut _cut;
+    unsigned _aheadDraws;
     BOOL _recording, _recordRequested, _mergeRequested, _merge, _exactQueries, _traceQueries, _optimizeMaterials, _batchQueries;
     NSMutableArray<id<MTLTexture>> *_newMaterials;
     _Atomic uint64_t _optimizedMaterials,_queryEvents,_queryGroups;
@@ -263,6 +265,10 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     // encoder begins. Runtime controls require a clean process restart.
     const int cut=cut_draws(), busy=cut_busy_limit();
     const int split=pass_split_draws(), limit=pass_split_max();
+    // Keep the original busy limit for explicit cut settings and merging.
+    if (_recordRequested && !_mergeRequested && !getenv("DM_NVN_CUT_BUSY") &&
+        !getenv("DM_NVN_CUT") && split==atoi(G3_NATIVE_PLAY_PASS_SPLIT) && !getenv("DM_NVN_PASS_SPLIT_MAX"))
+        _aheadDraws=G3_NATIVE_PLAY_AHEAD_DRAWS;
     if (pthread_mutex_init(&_arena.lock,NULL)) return nil;
     _arenaInitialized=YES;
     _arena.device=device;
@@ -283,10 +289,10 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     const char *cacheLimit=options.textureMB;
     if (!cacheLimit && budget<G3ReplayLargeBudget) cacheLimit="192";
     ps4_texcache_policy_init(&_texturePolicy,&_memoryPolicy,cacheLimit,options.textureKeep);
-    printf("G3 core policy flight=%lu gpu_budget=%llu texture_budget=%llu record_request=%d cut=%d busy=%d split=%d split_limit=%d merge_request=%d query_batch=%d query_exact=%d material_layout=%d\n",
+    printf("G3 core policy flight=%lu gpu_budget=%llu texture_budget=%llu record_request=%d cut=%d busy=%d split=%d split_limit=%d merge_request=%d query_batch=%d query_exact=%d material_layout=%d ahead_draws=%u\n",
            (unsigned long)_flightCapacity, (unsigned long long)_memoryPolicy.budget,
            (unsigned long long)_texturePolicy.budget, _recordRequested, cut, busy, split, limit,
-           _mergeRequested, _batchQueries, _exactQueries, _optimizeMaterials);
+           _mergeRequested, _batchQueries, _exactQueries, _optimizeMaterials, _aheadDraws);
     _evictItems=[NSMutableData data];
     _evictKeys=[NSMutableArray array];
     MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
@@ -568,6 +574,14 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     if (_profile) { ++_breaks[reason]; _draws+=draws; }
     _cut.draws+=draws;
 }
+// A large batch can overlap the last running commit. Never stack another
+// batch behind a queued recorder commit. Read queued before in-flight, as
+// the recorder publishes the GPU sequence before decrementing queued.
+static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
+    return minimum && draws>=minimum &&
+        !atomic_load_explicit(&g_rx_queued,memory_order_acquire) && rx_inflight()<=1;
+}
+
 // nxnative sub_cut_ and rx_inflight. All segments share this generation's
 // allocator and resident pages. Only the final command advances the guest
 // timeline, releases references and allows the allocator to be reset.
@@ -577,7 +591,10 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
         _cut.draws+draws-_cut.start<(unsigned)n) return 0;
     G3Cut future=_cut;
     future.draws+=draws;
-    return g3CutReady(&future) && (_recording ? !rx_work_pending() : _progress.signaledValue>=_committed) ? (unsigned)n : 0;
+    if (!g3CutReady(&future)) return 0;
+    BOOL ready=_recording ? !rx_work_pending() || g3CanQueueAhead(_aheadDraws,future.draws-future.start)
+                          : _progress.signaledValue>=_committed;
+    return ready ? (unsigned)n : 0;
 }
 - (BOOL)cutAfterEncoder {
     if (!_active || !g3CutReady(&_cut)) return YES;
@@ -588,7 +605,8 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     if (!_merge && !_cut.copy && limit>0) {
         uint64_t pending=_recording ? atomic_load_explicit(&g_rx_queued,memory_order_acquire)+rx_inflight()
                                     : _committed-_progress.signaledValue;
-        if (pending>=(unsigned)limit) return YES;
+        if (pending>=(unsigned)limit &&
+            !(_recording && pending==1 && g3CanQueueAhead(_aheadDraws,_cut.draws-_cut.start))) return YES;
     }
     BOOL forceCopy=_cut.copy;
     _cut.copy=0;
