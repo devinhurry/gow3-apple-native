@@ -7,6 +7,10 @@
 #include "third_party/nxnative/dm/gfx/nvn/allocator_limits.inc"
 enum { G3PostCount = SUB_FLIGHT_MAX }; // ceiling, not per-device allocation
 
+static inline NSUInteger g3FlightCapacity(uint64_t budget) {
+    return budget>=12ull*1024*1024*1024 ? G3PostCount : 3;
+}
+
 // A failed guest write must stop the sequence before any dependent notification.
 typedef BOOL (^G3PostAction)(void);
 

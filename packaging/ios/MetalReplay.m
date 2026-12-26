@@ -228,7 +228,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     // GPU/device capacity, not the host OS, gates the amount of work that
     // can stand outstanding; all heavy slot resources are allocated lazily.
     uint64_t budget=device.recommendedMaxWorkingSetSize;
-    _flightCapacity=budget>=12ull*1024*1024*1024 ? G3PostCount : 3;
+    _flightCapacity=g3FlightCapacity(budget);
     _timeline=[[G3Timeline alloc] initWithDevice:device capacity:MAX(_flightCapacity,16u)];
     if (!_timeline) return nil;
     nvn_hm_init(&_windows,sizeof(uint64_t));
@@ -912,6 +912,27 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 // on remaps or writes; do not mutate the content epoch for a storage copy.
 - (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
     [self consumePostedWrites];
+    return [self snapshotTextureTarget:stamp address:address];
+}
+
+#if G3_AIR_NATIVE_HORPLUS_SPOTS || G3_AIR_GLYPH_ROI
+// These actions do not publish guest state or change query coalescing.
+- (void)onHorReadback:(void (^)(void))readback {
+    [_active.post addObject:[^BOOL{ readback(); return YES; } copy]];
+}
+#endif
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+- (BOOL)peekTextureTarget:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
+    G3PostedWrites *q=_postedWrites;
+    const uint64_t tail=atomic_load_explicit(&q->tail,memory_order_acquire);
+    if (atomic_load_explicit(&q->head,memory_order_acquire)!=tail ||
+        atomic_load_explicit(&q->overflow,memory_order_acquire)) return NO;
+    return [self snapshotTextureTarget:stamp address:address] &&
+           atomic_load_explicit(&q->head,memory_order_acquire)==tail &&
+           !atomic_load_explicit(&q->overflow,memory_order_acquire);
+}
+#endif
+- (BOOL)snapshotTextureTarget:(G3TextureTargetStamp *)stamp address:(uintptr_t)address {
     G3Region *r=_regions[@(address)];
     if (!r || r->span.kind!=G3TargetRange || r->span.version) return NO;
     uint64_t generation,lo,capacity;

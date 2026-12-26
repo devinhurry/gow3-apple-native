@@ -19,6 +19,17 @@
 #include <arpa/inet.h>
 #endif
 
+#if G3_AIR_GAIA_HEADLESS
+#if !defined(__APPLE__) || !G3_AIR_CHECKPOINT_READ || !defined(GOW3_IOS_PLAY)
+#error The headless Gaia test backend requires the exact Mac test cohort
+#endif
+#include <stdatomic.h>
+#include <stdbool.h>
+extern bool g3AirCheckpointPinnedNow(void);
+extern void g3_dialog_finish(int choice,const char *text);
+static atomic_flag airGaiaTestChosen=ATOMIC_FLAG_INIT;
+#endif
+
 #define USER_ID 1
 #define USER_NAME "Player"
 #define ORBIS_OK 0
@@ -305,6 +316,27 @@ static ABI int32_t save_open(const unsigned char *p) {
     }
     uint32_t type; memcpy(&type,p+56,4);
     const char *title=type==1 ? "Save game" : type==2 ? "Load game" : "Delete save";
+#if G3_AIR_GAIA_HEADLESS
+    const char *gaia=getenv("G3_AIR_GAIA_HEADLESS");
+    if (gaia) {
+        unsigned char param[RUNTIME_SAVE_PARAM_SIZE];
+        const bool choose=!strcmp(gaia,"exact-isolated-autosave-dialog-once") &&
+            !getenv("G3_MAC_WINDOW") && type==2 && !save_dialog.has_new && n==1 &&
+            save_dialog.dir_count==1 && !strcmp(save_dialog.dirs[0],"AUTOSAVE") &&
+            !runtime_savedata_param(USER_ID,save_dialog.dirs[0],param) &&
+            !strncmp((const char *)param+128,"(Auto Save) Gaia",sizeof("(Auto Save) Gaia")) &&
+            g3AirCheckpointPinnedNow() &&
+            !atomic_flag_test_and_set_explicit(&airGaiaTestChosen,memory_order_acq_rel);
+        // This answers a genuine guest Load dialog only. save_status still
+        // consumes the result, and stock guest must independently open/read.
+        g3_dialog_finish(choose?0:-2,NULL);
+        save_dialog.choosing=1;
+        dialogs[2].status=DIALOG_RUNNING;
+        fprintf(stderr,"AIR_GAIA_HEADLESS_DIALOG stock_list=%u selected=%u payload_read=0\n",
+                type==2,choose);
+        return 0;
+    }
+#endif
     if (!n || !gow3gpu_choice_begin(title,labels,icons,n,0)) {
         printf("Runtime: SaveDataDialog list (%s): %s\n",title,n ? "no window, cancelled" : "no saves, cancelled");
         save_dialog.result=SAVE_RESULT_CANCELED;

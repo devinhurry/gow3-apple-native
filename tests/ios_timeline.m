@@ -1358,14 +1358,12 @@ static _Atomic unsigned probesDropped;
 @end
 
 #if TARGET_OS_OSX
-enum { LifetimeFrames = 8, LifetimeFirstFrameSubmits = 4,
-       LifetimePending = LifetimeFirstFrameSubmits + LifetimeFrames - 1,
-       LifetimeBytes = 256 };
+enum { LifetimeMaxPending = 11, LifetimeBytes = 256 };
 
 @interface G3LifetimeState : NSObject {
 @public
-    G3Range ranges[LifetimePending];
-    _Atomic unsigned completed, finished[LifetimePending];
+    G3Range ranges[LifetimeMaxPending];
+    _Atomic unsigned completed, finished[LifetimeMaxPending];
     __weak G3TestProbe *probe;
 }
 @end
@@ -1379,17 +1377,16 @@ static BOOL lifetimeSeparate(uint64_t a, uint64_t b) {
 static BOOL prepareLifetime(G3LifetimeState *state, G3MetalReplay *r,
                             id<MTL4CommandQueue> queue, id<MTLSharedEvent> gate,
                             id<MTLDevice> device, id<MTLComputePipelineState> pipeline,
-                            id<MTLBuffer> output) {
+                            id<MTLBuffer> output, unsigned frames, unsigned firstSubmits) {
     NSError *error = nil;
     unsigned n = 0;
-    for (unsigned frame = 0; frame < LifetimeFrames; ++frame) {
+    for (unsigned frame = 0; frame < frames; ++frame) {
         if (frame) {
-            // Once gate 1 opens, only the four submissions in frame 1 may
-            // complete. The other seven remain live behind gate 2.
+            // Gate 1 releases the first frame. All other frames remain live behind gate 2.
             if (frame == 1) [queue waitForEvent:gate value:2];
             [r advanceFrame];
         }
-        unsigned submits = frame ? 1 : LifetimeFirstFrameSubmits;
+        unsigned submits = frame ? 1 : firstSubmits;
         for (unsigned j = 0; j < submits; ++j, ++n) {
             @autoreleasepool {
                 CHECK([r begin:&error]);
@@ -1419,8 +1416,8 @@ static BOOL prepareLifetime(G3LifetimeState *state, G3MetalReplay *r,
             }
         }
     }
-    CHECK(n == LifetimePending);
-    [r advanceFrame]; // The next begin starts frame 9.
+    CHECK(n == firstSubmits + frames - 1);
+    [r advanceFrame]; // The next begin must wait for space.
     return YES;
 }
 
@@ -1429,7 +1426,13 @@ static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pip
     id<MTL4CommandQueue> queue = [device newMTL4CommandQueue];
     id<MTLSharedEvent> gate = [device newSharedEvent];
     G3MetalReplay *r = [[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
-    id<MTLBuffer> output = [device newBufferWithLength:(LifetimePending + 1) * LifetimeBytes
+    // The replay ring can be smaller than the allocator pool on a Mac.
+    // Fill the smaller limit without forcing retirement behind a closed gate.
+    const NSUInteger capacity = g3FlightCapacity(device.recommendedMaxWorkingSetSize);
+    const unsigned firstSubmits = capacity < LifetimeMaxPending ? 1 : 4;
+    const unsigned frames = capacity < LifetimeMaxPending ? (unsigned)capacity : 8;
+    const unsigned pending = firstSubmits + frames - 1;
+    id<MTLBuffer> output = [device newBufferWithLength:(pending + 1) * LifetimeBytes
                                                options:MTLResourceStorageModeShared];
     G3LifetimeState *state = [G3LifetimeState new];
     CHECK(queue && gate && r && output && state);
@@ -1450,7 +1453,7 @@ static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pip
     __block BOOL prepareOK = NO;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
-            prepareOK = prepareLifetime(state, r, queue, gate, device, pipeline, output);
+            prepareOK = prepareLifetime(state, r, queue, gate, device, pipeline, output, frames, firstSubmits);
             dispatch_semaphore_signal(prepared);
         }
     });
@@ -1465,7 +1468,7 @@ static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pip
         CHECK_GATE(state->probe && atomic_load(&probesDropped) == dropped &&
                    atomic_load(&state->completed) == 0);
     }
-    for (unsigned n = 0; n < LifetimePending; ++n) {
+    for (unsigned n = 0; n < pending; ++n) {
         CHECK_GATE(!atomic_load(&state->finished[n]));
         for (unsigned i = 0; i < LifetimeBytes; ++i)
             CHECK_GATE(((uint8_t *)state->ranges[n].contents)[i] == (uint8_t)(0x31 + n));
@@ -1488,16 +1491,16 @@ static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pip
 
     gate.signaledValue = 1;
     CHECK_GATE(!dispatch_semaphore_wait(begun, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
-    CHECK_GATE(beginOK && !beginError && atomic_load(&state->completed) == LifetimeFirstFrameSubmits);
+    CHECK_GATE(beginOK && !beginError && atomic_load(&state->completed) == firstSubmits);
     CHECK_GATE(!state->probe && atomic_load(&probesDropped) == dropped + 1);
-    for (unsigned n = 0; n < LifetimePending; ++n)
-        CHECK_GATE(atomic_load(&state->finished[n]) == (n < LifetimeFirstFrameSubmits));
+    for (unsigned n = 0; n < pending; ++n)
+        CHECK_GATE(atomic_load(&state->finished[n]) == (n < firstSubmits));
 
     // The first frame may now be recycled. All later frames are still
     // gated, so the new range must not overlap any of their live ranges.
     G3Range next = [r allocate:LifetimeBytes];
     CHECK_GATE(next.contents && next.gpuAddress && next.length == LifetimeBytes);
-    for (unsigned n = LifetimeFirstFrameSubmits; n < LifetimePending; ++n) {
+    for (unsigned n = firstSubmits; n < pending; ++n) {
         CHECK_GATE(lifetimeSeparate((uintptr_t)next.contents, (uintptr_t)state->ranges[n].contents));
         CHECK_GATE(lifetimeSeparate(next.gpuAddress, state->ranges[n].gpuAddress));
         for (unsigned i = 0; i < LifetimeBytes; ++i)
@@ -1506,14 +1509,14 @@ static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pip
     memset(next.contents, 0x44, LifetimeBytes);
     [r.residency addAllocation:output];
     CHECK_GATE(encodeCopy(r, device, pipeline, next.gpuAddress,
-                          output.gpuAddress + LifetimePending * LifetimeBytes, LifetimeBytes));
+                          output.gpuAddress + pending * LifetimeBytes, LifetimeBytes));
     CHECK_GATE([r submit:NO error:&error]);
-    CHECK_GATE(atomic_load(&state->completed) == LifetimeFirstFrameSubmits);
+    CHECK_GATE(atomic_load(&state->completed) == firstSubmits);
     gate.signaledValue = 2;
     CHECK_GATE([r submit:YES error:&error]);
-    CHECK_GATE(atomic_load(&state->completed) == LifetimePending);
-    for (unsigned n = 0; n <= LifetimePending; ++n) {
-        uint8_t expected = n == LifetimePending ? 0x44 : (uint8_t)(0x31 + n);
+    CHECK_GATE(atomic_load(&state->completed) == pending);
+    for (unsigned n = 0; n <= pending; ++n) {
+        uint8_t expected = n == pending ? 0x44 : (uint8_t)(0x31 + n);
         for (unsigned i = 0; i < LifetimeBytes; ++i)
             CHECK_GATE(((uint8_t *)output.contents)[n * LifetimeBytes + i] == expected);
     }

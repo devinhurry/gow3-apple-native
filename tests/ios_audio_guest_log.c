@@ -19,6 +19,8 @@ int g3_audio_write(G3Audio *audio,const void *data,int bytes) {
     assert(audio==&fake && data && bytes==1024);
     return 1;
 }
+bool g3_audio_gap_enabled(void) { return false; }
+void g3_audio_gap_record(G3GapEvent event) { (void)event; assert(0 && "gap tracing disabled"); }
 uint64_t g3_audio_diag_epoch(void) {return 1;}
 void g3_audio_diag_port(G3Audio *a,int port) {assert(a==&fake && port==0);}
 int g3_audio_write_filler(G3Audio *a,const void *v,int n) {return g3_audio_write(a,v,n);}

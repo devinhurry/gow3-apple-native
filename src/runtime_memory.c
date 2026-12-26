@@ -1149,6 +1149,16 @@ static int dma_permits(uintptr_t at,uint64_t size,int access) {
     return 1;
 }
 
+#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
+bool g3AirWideFragment(uintptr_t addr,void *out) {
+    read_lock();
+    bool ok=dma_permits(addr,16,PROT_READ);
+    if(ok) read_backing_locked(addr,out,16);
+    read_unlock();
+    return ok;
+}
+#endif
+
 int runtime_memory_dma(uintptr_t dst, uintptr_t src, uint32_t size,void *opaque,
                        void (*apply)(void *,uint8_t *,const uint8_t *)) {
     if (!size || !apply) return 0;
@@ -1427,3 +1437,153 @@ void runtime_memory_report(void) {
     printf("Runtime: fixed maps over mapped memory=%zu\n", fixed_replaced);
 }
 
+
+#if G3_AIR_WIDE_REGISTRATION
+#include "../packaging/ios/AirWideRegistration.h"
+bool g3AirWideInspect(const uintptr_t addresses[3],uint64_t span) {
+    G3AirWideSpan s[3]={0};
+    bool ok=false;
+    if(!addresses || !span) return false;
+    read_lock();
+    for(unsigned k=0;k<3;++k) {
+        const uintptr_t p=addresses[k];
+        size_t i=vma_index(p);
+        if(i==vma_count || vmas[i].kind!=KIND_DIRECT || p<vmas[i].start || p>=vmas[i].end ||
+            p-vmas[i].start>UINT64_MAX-vmas[i].phys) goto done;
+        uint64_t phys=vmas[i].phys+p-vmas[i].start;
+        unsigned j=0;
+        for(;j<LIMIT;++j) if(blocks[j].used &&
+            g3AirWideWithin(blocks[j].start,blocks[j].size,phys,span)) break;
+        if(j==LIMIT) goto done;
+        s[k]=(G3AirWideSpan){p,vmas[i].start,vmas[i].end,phys,blocks[j].start,blocks[j].size};
+    }
+    ok=g3AirWideSpans(s,span,POOL_SIZE);
+done:
+    read_unlock();
+    return ok;
+}
+#endif
+
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+#include "../packaging/ios/AirNativeDualPadded.h"
+// The two stock CB bases describe 1792×768 at 4 B/px, and the 2× SRD
+// describes 1792×768 at 8 B/px. Never copy a shorter row or a partial slice.
+bool g3AirNativeDualLease(uintptr_t cb0,uintptr_t cb1,uintptr_t src,void *readPixels) {
+    const uintptr_t bases[]={cb0,cb1,src};
+    const uint64_t spans[]={G3_AIR_DUAL_PADDED_CB,G3_AIR_DUAL_PADDED_CB,G3_AIR_DUAL_PADDED_SOURCE};
+    uint64_t physical[3];
+    bool ok=false;
+    read_lock();
+    const uint64_t gen=__atomic_load_n(&table_generation,__ATOMIC_RELAXED);
+    if (!gen || (gen&1)) goto done;
+    for (unsigned k=0;k<3;++k) {
+        const uintptr_t at=bases[k];
+        const size_t i=vma_index(at);
+        if (!at || i==vma_count || vmas[i].kind!=KIND_DIRECT || at<vmas[i].start ||
+            at>=vmas[i].end || vmas[i].end-at<spans[k] ||
+            at-vmas[i].start>UINT64_MAX-vmas[i].phys ||
+            !(host_prot(vmas[i].prot)&(k==2 ? PROT_READ : PROT_WRITE))) goto done;
+        physical[k]=vmas[i].phys+at-vmas[i].start;
+        if (physical[k]>UINT64_MAX-spans[k]) goto done;
+        unsigned owners=0;
+        for (unsigned j=0;j<LIMIT;++j) {
+            const Block b=blocks[j];
+            if (b.used && b.type==3 && physical[k]>=b.start &&
+                physical[k]-b.start<b.size && spans[k]<=b.size-(physical[k]-b.start)) ++owners;
+        }
+        if (owners!=1) goto done;
+        for (unsigned j=0;j<k;++j)
+            if (physical[k]<physical[j]+spans[j] && physical[j]<physical[k]+spans[k]) goto done;
+    }
+    if (readPixels) read_backing_locked(src,readPixels,G3_AIR_DUAL_PADDED_SOURCE);
+    ok=true;
+done:
+    read_unlock();
+    return ok;
+}
+#endif
+
+#if G3_AIR_NATIVE_STOCK_FLOW
+#include "../packaging/ios/AirNativeDualAudit.h"
+uint64_t g3AirNativeDualMappings(uintptr_t cb0,uintptr_t cb1,uintptr_t source,G3AirNativeDualVM out[3]) {
+    const uintptr_t bases[]={cb0,cb1,source};
+    read_lock();
+    const uint64_t generation=__atomic_load_n(&table_generation,__ATOMIC_RELAXED);
+    for (unsigned k=0;k<3;++k) {
+        out[k]=(G3AirNativeDualVM){0};
+        const uintptr_t p=bases[k];
+        const size_t i=vma_index(p);
+        if (!p || i==vma_count || vmas[i].kind==KIND_RESERVED || p<vmas[i].start ||
+            p>=vmas[i].end || p-vmas[i].start>UINT64_MAX-vmas[i].phys) continue;
+        const Vma v=vmas[i];
+        const uint64_t phys=v.phys+p-v.start;
+        out[k].kind=v.kind==KIND_DIRECT ? 1 : v.kind==KIND_FLEXIBLE ? 2 : 3;
+        out[k].protect=(unsigned)v.prot&0x77u;
+        out[k].vm_bytes=v.end-p;
+        if(v.kind==KIND_DIRECT) for(unsigned j=0;j<LIMIT;++j) {
+            const Block b=blocks[j];
+            if(!b.used || phys<b.start || phys-b.start>=b.size)continue;
+            ++out[k].owners;
+            out[k].owner_type=(unsigned)b.type;
+            out[k].owner_bytes=b.size-(phys-b.start);
+        }
+    }
+    read_unlock();
+    return generation;
+}
+#endif
+
+#if G3_AIR_WIDE_NEXT_BOUNDARY || G3_AIR_WIDE_1680_AFTER_RECT || G3_AIR_NATIVE_43_AFTER_RECT
+#include "../packaging/ios/AirWideEopAudit.h"
+/* No mutation: a writable, non-overlapping VMA is not by itself a proven
+ * label allocation. Physical overlap matters even when guest VAs differ. */
+static G3AirLabelProof observeLabel(uintptr_t label,const uintptr_t slots[3],uint64_t span,
+    uint64_t epoch,G3AirLabelOwner *owner) {
+    if(owner)*owner=(G3AirLabelOwner){0};
+    if(!slots || !label || (label&7) || label>UINTPTR_MAX-4 || !epoch || (epoch&1))return G3AirLabelUnknown;
+    G3AirLabelProof result=G3AirLabelAbsent;
+    read_lock();
+    if(__atomic_load_n(&table_generation,__ATOMIC_RELAXED)!=epoch){result=G3AirLabelStale;goto done;}
+    const size_t i=vma_index(label);
+    if(i==vma_count || vmas[i].kind==KIND_RESERVED || label<vmas[i].start ||
+       label>=vmas[i].end || vmas[i].end-label<4 || label-vmas[i].start>UINT64_MAX-vmas[i].phys)goto done;
+    if(!(host_prot(vmas[i].prot)&PROT_WRITE)){result=G3AirLabelReadOnly;goto done;}
+    const uint64_t lo=vmas[i].phys+label-vmas[i].start;
+    if(lo>UINT64_MAX-4)goto done;
+    for(unsigned k=0;k<3;k++) {
+        const uintptr_t va=slots[k];
+        const size_t j=vma_index(va);
+        if(j==vma_count || vmas[j].kind!=KIND_DIRECT || va<vmas[j].start ||
+           va>=vmas[j].end || vmas[j].end-va<span || va-vmas[j].start>UINT64_MAX-vmas[j].phys)goto done;
+        const uint64_t at=vmas[j].phys+va-vmas[j].start;
+        if(at>UINT64_MAX-span)goto done;
+        if(lo<at+span && at<lo+4){result=G3AirLabelScanoutOverlap;goto done;}
+    }
+    if(owner) {
+        owner->mapping=vmas[i].kind==KIND_DIRECT ? 1 : vmas[i].kind==KIND_FLEXIBLE ? 2 : 0;
+        owner->protection=(unsigned)vmas[i].prot&0x77u;
+        if(owner->mapping==1)
+            for(unsigned j=0;j<LIMIT;j++)
+                g3AirObserveOwner(owner,blocks[j].used,lo,blocks[j].start,blocks[j].size,(unsigned)blocks[j].type);
+    }
+    result=G3AirLabelMappedUnproven;
+done:
+    read_unlock();
+    return result;
+}
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+G3AirLabelProof g3AirEopLabelProof(uintptr_t label,const uintptr_t slots[3],uint64_t epoch,G3AirLabelOwner *owner) {
+    return observeLabel(label,slots,5111808,epoch,owner);
+}
+#endif
+#if G3_AIR_WIDE_1680_AFTER_RECT || G3_AIR_NATIVE_43_AFTER_RECT
+G3AirLabelProof g3AirNativeLabelProof(uintptr_t label,const uintptr_t slots[3],uint64_t epoch,G3AirLabelOwner *owner) {
+#if G3_AIR_NATIVE_43_AFTER_RECT
+    const uint64_t span=4915200;
+#else
+    const uint64_t span=5505024;
+#endif
+    return observeLabel(label,slots,span,epoch,owner);
+}
+#endif
+#endif

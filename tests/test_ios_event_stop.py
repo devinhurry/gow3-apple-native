@@ -26,7 +26,7 @@ class IosEventStop(unittest.TestCase):
         cls.flags = ["-std=gnu11", "-fblocks", "-Wall", "-Wextra", "-Werror",
                      "-I", ROOT, "-I", ROOT / "src", "-I", tmp]
         subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64",
-                        *cls.flags, SOURCE, "-Wl,-dead_strip", "-o", cls.binary],
+                        *cls.flags, SOURCE, ROOT / "packaging/ios/RenderDiagnostic.c", "-Wl,-dead_strip", "-o", cls.binary],
                        check=True, timeout=60)
 
     @classmethod

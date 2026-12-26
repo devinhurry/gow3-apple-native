@@ -209,7 +209,11 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
 #else
     p->stats=getenv("GOW3_AUDIO_STATS")!=NULL;
 #endif
+#if G3_AIR_WIDE_FIRST_RECT
+    const char *dump=NULL;
+#else
     const char *dump=getenv("GOW3_AUDIO_DUMP");
+#endif
     if (dump) {
         char path[4096];
         snprintf(path,sizeof(path),"%s.port%d.%dch.%s",dump,id,p->downmix ? 2 : p->channels,p->is_float ? "f32" : "s16");
@@ -299,6 +303,11 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
     size_t samples=(size_t)p->frames*(size_t)p->channels, bytes=samples*(size_t)p->sample_bytes;
     uint64_t period=(uint64_t)p->frames*1000000000u/48000u;
     if (data) {
+#if G3_AIR_WIDE_FIRST_RECT
+        /* Metadata only. Keep the stock ABI and cadence, never read or create PCM. */
+        static const unsigned char converted[2048*8*4]={0};
+        if (p->downmix) bytes=(size_t)p->frames*2u*(size_t)p->sample_bytes;
+#else
         /* Apply per-channel volume and map PS4 8ch (L R C LFE SL SR BL BR) to SDL 7.1 order. */
         unsigned char converted[2048*8*4];
         static const int remap[8]={0,1,2,3,6,7,4,5};
@@ -311,6 +320,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
         }
         if (p->downmix) bytes=downmix_stereo(converted,(size_t)p->frames,p->is_float);
         if (p->dump) fwrite(converted,1,bytes,p->dump);
+#endif
         if (p->stats) {
             uint64_t now=now_ns();
 #if defined(GOW3_IOS) && TARGET_OS_IOS

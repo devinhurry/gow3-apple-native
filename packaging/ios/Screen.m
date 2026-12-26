@@ -15,6 +15,9 @@ typedef struct {
 #include "PrePlayGraphics.h"
 #include "MetalDisplayLink30.h"
 #include "DualColorLayout.h"
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+#include "AirNativeDualPadded.h"
+#endif
 #include "EopReceipt.h"
 #include "FirstBattleReplay.h"
 #include "BattleD2Variant.h"
@@ -124,8 +127,29 @@ static void requestDraw(MTKView *view) {
     BOOL skipSplit;
     BOOL cleared, discardDepth, stencilOnly;
     G3Range auxiliary[2], clipTransform;
+#if G3_AIR_GLYPH_ROI
+    unsigned airGlyphTag;
+    unsigned airGlyphCandidates[3];
+    unsigned airGlyphVisibilityCount,airGlyphVisibilityAnchor,airGlyphVisibilityWidth;
+    unsigned airGlyphVisibilityTag[3];
+    float airGlyphAtlasUV[3][4];
+#endif
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+    unsigned airUpSerial,airUpLoad;
+    uint64_t airUpFirstVS,airUpFirstPS;
+#endif
 }
 @property(nonatomic,strong) id<MTLBuffer> visibility;
+#if G3_AIR_GLYPH_ROI
+@property(nonatomic,strong) id<MTLBuffer> airGlyphSnapshot;
+@property(nonatomic,strong) id<MTLBuffer> airGlyphNaturalPass;
+@property(nonatomic,strong) id<MTLBuffer> airGlyphVisibility;
+@property(nonatomic,strong) id<MTLBuffer> airGlyphColorWitness;
+@property(nonatomic,strong) NSMutableArray<id<MTLTexture>> *airGlyphAtlases;
+#endif
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+@property(nonatomic,strong) id<MTLBuffer> airUpSamples;
+#endif
 @property(nonatomic,strong) id<MTL4CommandBuffer> commands;
 @property(nonatomic,strong) id<MTL4RenderCommandEncoder> encoder;
 @property(nonatomic,strong) id<MTLResidencySet> set;
@@ -357,6 +381,9 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
     unsigned _renderImageProbeAttempts;
     id<MTLTexture> _targets[16];
     _Atomic(unsigned) _texturedSlots, _renderedSlots, _initializedVideoColor;
+#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
+    BOOL _airWideStrictLoad, _airWideSawStockPass;
+#endif
     BOOL _commonColorLoad;
     MTLStorageMode _gpuTextureStorage;
 #ifdef GOW3_IOS_PLAY
@@ -828,6 +855,23 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     return [_replay submit:YES reason:reason error:error];
 }
 
+/* Shared stock no-source encoder. This records the pass only; submission,
+ * completion, pacing and publication are still owned by the caller. */
+static BOOL encodeVideoOutBlank(id<MTL4CommandBuffer> commands,id<MTLTexture> output) {
+    MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
+    pass.colorAttachments[0].texture = output;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTL4RenderCommandEncoder> clear = [commands renderCommandEncoderWithDescriptor:pass];
+    if (!clear) return NO;
+    orderedRender(clear);
+    [clear endEncoding];
+    return YES;
+}
+
+#if G3_AIR_NATIVE_UI_TRACE
+static _Atomic unsigned airUiScanoutTraceBudget;
+#endif
 - (G3FlipResult)scanout:(int)index deadline:(uint64_t)deadline error:(NSError **)error {
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     G3ScreenPacing *pacing=atomic_load_explicit(&_pacing,memory_order_acquire);
@@ -936,14 +980,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         } else [copy copyFromTexture:source toTexture:output];
         [copy endEncoding];
     } else {
-        MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
-        pass.colorAttachments[0].texture = output;
-        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTL4RenderCommandEncoder> clear = [commands renderCommandEncoderWithDescriptor:pass];
-        if (!clear) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
-        orderedRender(clear);
-        [clear endEncoding];
+        if (!encodeVideoOutBlank(commands,output)) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
     }
     [commands endCommandBuffer];
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
@@ -966,6 +1003,14 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         fprintf(stderr,"G3 scanout live compare job=%llu bytes=%lu equal=%d\n",
                 (unsigned long long)_readingEop->writer.job,(unsigned long)auditBytes[0].length,equal);
     }
+#endif
+#if G3_AIR_NATIVE_UI_TRACE
+    unsigned remain=atomic_load(&airUiScanoutTraceBudget);
+    while (remain && !atomic_compare_exchange_weak(&airUiScanoutTraceBudget,&remain,remain-1)) {}
+    if (remain) fprintf(stderr,"AIR_NATIVE_WORLD_SCANOUT slot=%d src=%lux%lu dst=%lux%lu "
+        "native_equal_extent=%u ring=%u completed=1\n",index,(unsigned long)source.width,(unsigned long)source.height,
+        (unsigned long)output.width,(unsigned long)output.height,
+        (unsigned)(source && source.width==output.width && source.height==output.height),(unsigned)(_displayRing!=nil));
 #endif
     // Copy and pacing overlap only when the sink supports delaying publication.
     // A delayed GPU has already used this budget.
@@ -1585,6 +1630,394 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
     }
 }
 #endif
+#if G3_AIR_NATIVE_UI_TRACE
+// Two actual completed frame intervals; neither permit nor alter a draw.
+// Scissor and viewport values come from the original packet/stock encoder.
+static _Atomic unsigned airUiTraceBudget,airUiTraceFrame;
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+static _Atomic bool airHorWindow;
+#endif
+#if G3_AIR_NATIVE_WORLD_ROLES
+enum { AirTraceRequest,AirTraceDepth,AirTraceColor,AirTraceFullscreen,AirTraceRoleCount };
+static _Atomic unsigned airTraceRoles[AirTraceRoleCount],airTraceSerial;
+static bool airTraceTake(unsigned role) {
+    if (!atomic_load(&airUiTraceBudget)) return false;
+    unsigned left=atomic_load(&airTraceRoles[role]);
+    while (left && !atomic_compare_exchange_weak(&airTraceRoles[role],&left,left-1)) {}
+    return left!=0;
+}
+#endif
+#if G3_AIR_NATIVE_UI_BINDINGS
+static _Thread_local unsigned airUiBindingKind,airUiBindingFrame,airUiBindingCount[3];
+#if G3_AIR_GLYPH_ROI
+static _Thread_local unsigned airGlyphMatrixArm;
+static _Thread_local bool airGlyphXYValid;
+static _Thread_local unsigned airGlyphVisibleTag;
+static _Thread_local bool airGlyphUVValid;
+static _Thread_local float airGlyphUV[4];
+static _Thread_local __unsafe_unretained id<MTLTexture> airGlyphBoundAtlas;
+static _Thread_local float airGlyphXY[6][2],airGlyphVP[4],airGlyphClip[4];
+#include "AirGlyphProject.h"
+#endif
+static unsigned g3AirUiGlyphPair(const G3Draw *d) {
+    if (d->index_count!=6) return 0;
+    if(d->vs==0xeb5091714ee8cbbfULL && d->ps==0xeb50917148e7d775ULL) return 1;
+    if(d->vs==0xb82b5d27290e5587ULL && d->ps==0xb82b5d27788ca516ULL) return 2;
+    if(d->vs==0x37a92f12f47d0810ULL && d->ps==0x37a92f12625e805dULL) return 3;
+    return 0;
+}
+static unsigned g3AirUiBindingBegin(const G3Draw *d) {
+    const unsigned anchor=atomic_load(&airUiTraceFrame);
+    if (!anchor || !atomic_load(&airUiTraceBudget) || d->index_count!=6) return 0;
+    const unsigned candidate=g3AirUiGlyphPair(d);
+    if (!candidate) return 0;
+    if (anchor!=airUiBindingFrame) {
+        airUiBindingFrame=anchor;
+        memset(airUiBindingCount,0,sizeof(airUiBindingCount));
+    }
+    return ++airUiBindingCount[candidate-1]<=3 ? candidate : 0;
+}
+#endif
+void g3AirNativeUiTraceFrame(unsigned frame,bool request) {
+    if (request) {
+        atomic_store(&airUiTraceBudget,768); atomic_store(&airUiScanoutTraceBudget,3);
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+        atomic_store(&airHorWindow,true);
+#endif
+#if G3_AIR_NATIVE_WORLD_ROLES
+        const unsigned limits[]={32,16,256,128};
+        for(unsigned i=0;i<AirTraceRoleCount;++i) atomic_store(&airTraceRoles[i],limits[i]);
+        atomic_store(&airTraceSerial,0);
+#endif
+    }
+    const unsigned prior=atomic_load(&airUiTraceFrame);
+    if (request) atomic_store(&airUiTraceFrame,frame);
+    else if (prior && frame-prior>2) {
+        atomic_store(&airUiTraceBudget,0);
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+        atomic_store(&airHorWindow,false);
+#endif
+    }
+}
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+static atomic_flag airHorPlusSpotsOnce=ATOMIC_FLAG_INIT;
+// Diagnostic join only. Compare the actual Metal root and the registered
+// backing stamp, not matching dimensions. Never emit guest or Metal addresses.
+typedef struct { unsigned root, span; uint64_t map, writer; bool mapped; } AirHorLineage;
+static AirHorLineage airHorLineage(G3MetalReplay *replay,id<MTLTexture> texture,uintptr_t guest) {
+    static id<MTLTexture> roots[16];
+    static G3TextureTargetStamp spans[16];
+    static unsigned count,spanCount,anchor;
+    const unsigned frame=atomic_load(&airUiTraceFrame);
+    if (!frame || !atomic_load(&airHorWindow) || !guest ||
+        texture.width!=1680 || texture.height!=720 || texture.sampleCount!=1 ||
+        gow3_ios_slot(guest)<16) return (AirHorLineage){0};
+    if (frame!=anchor) {
+        for(unsigned i=0;i<count;++i) roots[i]=nil;
+        count=spanCount=0; anchor=frame;
+    }
+    id<MTLTexture> root=g3TextureRoot(texture);
+    unsigned idRoot=0,idSpan=0;
+    for(unsigned i=0;i<count;++i) if(roots[i]==root) { idRoot=i+1; break; }
+    if (!idRoot && count<16) { roots[count++]=root; idRoot=count; }
+    G3TextureTargetStamp stamp;
+    if (!idRoot || ![replay peekTextureTarget:&stamp address:guest])
+        return (AirHorLineage){.root=idRoot};
+    for(unsigned i=0;i<spanCount;++i)
+        if(spans[i].lo==stamp.lo && spans[i].hi==stamp.hi && spans[i].map==stamp.map) { idSpan=i+1; break; }
+    if (!idSpan && spanCount<16) { spans[spanCount++]=stamp; idSpan=spanCount; }
+    return (AirHorLineage){idRoot,idSpan,stamp.map,stamp.lastWrite,idSpan!=0};
+}
+static void airHorLineageDraw(G3MetalReplay *replay,const G3Draw *draw,const char *stage,
+                              id<MTLTexture> dest,id<MTLTexture> input,unsigned load) {
+    const AirHorLineage a=airHorLineage(replay,dest,draw->address);
+    const AirHorLineage b=airHorLineage(replay,input,draw->color_source);
+    if (!(a.root || b.root)) return;
+    const uint32_t *c=draw->context;
+    fprintf(stderr,"AIR_NATIVE_HOR_LINEAGE anchor=%u stage=%s vs=%llx ps=%llx "
+            "dest=%u/%u/%llu/%llu/%u input=%u/%u/%llu/%llu/%u src=%lux%lu load=%u "
+            "scissor=%#x,%#x\n",atomic_load(&airUiTraceFrame),stage,
+            (unsigned long long)draw->vs,(unsigned long long)draw->ps,
+            a.root,a.span,(unsigned long long)a.map,(unsigned long long)a.writer,a.mapped,
+            b.root,b.span,(unsigned long long)b.map,(unsigned long long)b.writer,b.mapped,
+            (unsigned long)input.width,(unsigned long)input.height,load,c ? c[0xc] : 0,c ? c[0xd] : 0);
+}
+
+enum { AirHorSpotColumns=10,AirHorSpotRows=3,AirHorSpotPhase=3,AirHorSpotRowBytes=256 };
+static const unsigned airHorSpotX[AirHorSpotColumns]={0,197,198,199,200,1479,1480,1481,1482,1679};
+static const unsigned airHorSpotY[AirHorSpotRows]={160,360,560};
+static bool airHorSpotCopy(id<MTL4CommandBuffer> commands,id<MTLTexture> texture,
+                           id<MTLBuffer> destination,unsigned phase) {
+    if (!texture || texture.width!=1680 || texture.height!=720 || texture.sampleCount!=1 ||
+        (texture.pixelFormat!=MTLPixelFormatBGRA8Unorm && texture.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB)) return false;
+    id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
+    if (!encoder) return false;
+    orderedCompute(encoder);
+    for(unsigned y=0;y<AirHorSpotRows;++y) for(unsigned x=0;x<AirHorSpotColumns;++x) {
+        const NSUInteger byte=(phase*AirHorSpotRows*AirHorSpotColumns+y*AirHorSpotColumns+x)*AirHorSpotRowBytes;
+        [encoder copyFromTexture:texture sourceSlice:0 sourceLevel:0
+            sourceOrigin:MTLOriginMake(airHorSpotX[x],airHorSpotY[y],0) sourceSize:MTLSizeMake(1,1,1)
+            toBuffer:destination destinationOffset:byte destinationBytesPerRow:AirHorSpotRowBytes
+            destinationBytesPerImage:AirHorSpotRowBytes];
+    }
+    [encoder endEncoding];
+    return true;
+}
+// A separate, smaller budget for producers. The CPU receipt can join
+// those copies to the final source by exact compact root/span/map tuple.
+enum { AirUpLimit=20,AirUpColumns=4,AirUpRows=2,AirUpBytes=AirUpColumns*AirUpRows*AirHorSpotRowBytes };
+static const unsigned airUpX[AirUpColumns]={197,200,1479,1482};
+static const unsigned airUpY[AirUpRows]={360,560};
+static bool airHorUpCopy(id<MTL4CommandBuffer> commands,id<MTLTexture> texture,
+                         id<MTLBuffer> destination,unsigned phase) {
+    if (!texture || !commands || texture.width!=1680 || texture.height!=720 || texture.sampleCount!=1 ||
+        (texture.pixelFormat!=MTLPixelFormatBGRA8Unorm && texture.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB)) return false;
+    id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
+    if(!encoder) return false;
+    orderedCompute(encoder);
+    for(unsigned y=0;y<AirUpRows;++y) for(unsigned x=0;x<AirUpColumns;++x) {
+        [encoder copyFromTexture:texture sourceSlice:0 sourceLevel:0
+            sourceOrigin:MTLOriginMake(airUpX[x],airUpY[y],0) sourceSize:MTLSizeMake(1,1,1)
+            toBuffer:destination destinationOffset:phase*AirUpBytes+(y*AirUpColumns+x)*AirHorSpotRowBytes
+            destinationBytesPerRow:AirHorSpotRowBytes destinationBytesPerImage:AirHorSpotRowBytes];
+    }
+    [encoder endEncoding];
+    return true;
+}
+static id<MTLBuffer> airHorUpStart(G3MetalReplay *r,id<MTLDevice> device,
+    id<MTLTexture> texture,uintptr_t address,id<MTLTexture> input,unsigned *idOut,BOOL *joinedInput,BOOL geometry) {
+    static unsigned anchor,seen,geometryCount,fullscreenCount;
+    const unsigned frame=atomic_load(&airUiTraceFrame);
+    if (!frame || !atomic_load(&airHorWindow) || !address || gow3_ios_slot(address)<16 ||
+        texture.width!=1680 || texture.height!=720 || texture.sampleCount!=1) return nil;
+    const AirHorLineage stamp=airHorLineage(r,texture,address);
+    if (!stamp.mapped) return nil;
+    if (anchor!=frame) { anchor=frame;seen=geometryCount=fullscreenCount=0; }
+    if (seen>=AirUpLimit || (geometry ? geometryCount>=12 : fullscreenCount>=8)) return nil;
+    if (geometry) ++geometryCount; else ++fullscreenCount;
+    const unsigned serial=++seen;
+    id<MTLBuffer> buffer=[device newBufferWithLength:3*AirUpBytes options:MTLResourceStorageModeShared];
+    if (!buffer) return nil;
+    [r.residency addAllocation:buffer];
+    [r.residency addAllocation:g3TextureRoot(texture)];
+    [r encoded:@[buffer,texture]];
+    if (!airHorUpCopy(r.commands,texture,buffer,0)) return nil;
+    *joinedInput=airHorUpCopy(r.commands,input,buffer,2);
+    *idOut=serial;
+    return buffer;
+}
+static void airHorUpEnd(G3MetalReplay *r,id<MTLBuffer> buffer,id<MTLTexture> texture,
+    uintptr_t address,unsigned serial,BOOL hasInput,const char *stage,uint64_t vertex,uint64_t fragment,unsigned load) {
+    if (!buffer || !airHorUpCopy(r.commands,texture,buffer,1)) return;
+    const AirHorLineage stamp=airHorLineage(r,texture,address);
+    const unsigned frame=atomic_load(&airUiTraceFrame);
+    if (!stamp.mapped) return;
+    [r onHorReadback:^{
+        const uint8_t *p=buffer.contents;
+        for(unsigned phase=0;phase<(hasInput ? 3 : 2);++phase) for(unsigned y=0;y<AirUpRows;++y) {
+            char line[430];
+            int n=snprintf(line,sizeof(line),
+                "AIR_NATIVE_HOR_UP anchor=%u writer=%u stage=%s vs=%llx ps=%llx "
+                "target=%u/%u/%llu/%llu load=%u phase=%u y=%u x197_200_1479_1482=",
+                frame,serial,stage,(unsigned long long)vertex,(unsigned long long)fragment,
+                stamp.root,stamp.span,(unsigned long long)stamp.map,(unsigned long long)stamp.writer,load,phase,airUpY[y]);
+            if (n<0 || (size_t)n>=sizeof(line)-24) continue;
+            for(unsigned x=0;x<AirUpColumns;++x) {
+                const uint8_t *q=p+phase*AirUpBytes+(y*AirUpColumns+x)*AirHorSpotRowBytes;
+                n+=snprintf(line+n,sizeof(line)-(size_t)n,"%s%u",x?",":"",
+                            (unsigned)(29*q[0]+150*q[1]+77*q[2]+128)>>8);
+            }
+            fprintf(stderr,"%s\n",line);
+        }
+    }];
+}
+static void airHorSpotReport(id<MTLBuffer> samples,unsigned slot) {
+    const uint8_t *p=samples.contents;
+    for(unsigned phase=0;phase<AirHorSpotPhase;++phase) for(unsigned y=0;y<AirHorSpotRows;++y) {
+        fprintf(stderr,"AIR_NATIVE_HOR_STRIP_PIXELS slot=%u phase=%u y=%u x_0_197_198_199_200_1479_1480_1481_1482_1679=",slot,phase,airHorSpotY[y]);
+        for(unsigned x=0;x<AirHorSpotColumns;++x) {
+            const uint8_t *q=p+(phase*AirHorSpotRows*AirHorSpotColumns+y*AirHorSpotColumns+x)*AirHorSpotRowBytes;
+            fprintf(stderr,"%s%u",x?",":"",(unsigned)(29*q[0]+150*q[1]+77*q[2]+128)>>8);
+        }
+        fputc('\n',stderr);
+    }
+}
+#endif
+#if G3_AIR_GLYPH_ROI
+// Baseline actual LOAD occupies x149..209/y252..267. Profile-neutral
+// superset includes both staying at x149 and recentering by the extra 200.
+enum { AirGlyphX=128,AirGlyphY=242,AirGlyphW=352,AirGlyphH=40,
+       AirGlyphPitch=1536,AirGlyphBytes=AirGlyphPitch*AirGlyphH };
+static unsigned airGlyphProbeTake(const G3Draw *d,id<MTLTexture> t) {
+    static unsigned frame,count[3];
+    const unsigned anchor=atomic_load(&airUiTraceFrame);
+    if(!anchor || !atomic_load(&airUiTraceBudget) || (t.width!=1280 && t.width!=1680) ||
+       t.height!=720 || t.sampleCount!=1 || t.pixelFormat!=MTLPixelFormatBGRA8Unorm) return 0;
+    const unsigned pair=g3AirUiGlyphPair(d);
+    if(!pair) return 0;
+    if(frame!=anchor){frame=anchor;memset(count,0,sizeof(count));}
+    const unsigned n=++count[pair-1];
+    // Keep a bounded set of *individual* stock draws, not a generic trace.
+    return n<=(pair==1 ? 20 : 8) ? pair*100+n : 0;
+}
+// Real primary attachment region is shifted, not stretched, between the
+// two observed projections. Atlas gathers use the exact admitted UV range
+// with one texel of support in each direction for the stock linear sampling.
+enum { G3GlyphColorW=64,G3GlyphColorH=32,G3GlyphPitch=256,
+       G3GlyphColorBytes=G3GlyphPitch*G3GlyphColorH,G3GlyphAtlasH=64,
+       G3GlyphAtlasBytes=G3GlyphPitch*G3GlyphAtlasH,G3GlyphWitnessBytes=2*G3GlyphColorBytes+3*G3GlyphAtlasBytes };
+static bool airGlyphWitnessCopy(G3MetalReplay *r,id<MTLTexture> texture,id<MTLBuffer> out,
+                                MTLRegion region,NSUInteger offset) {
+    id<MTL4ComputeCommandEncoder> enc=[r.commands computeCommandEncoder];
+    if(!enc) return false;
+    orderedCompute(enc);
+    [enc copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:region.origin sourceSize:region.size
+        toBuffer:out destinationOffset:offset destinationBytesPerRow:G3GlyphPitch
+        destinationBytesPerImage:region.size.height*G3GlyphPitch];
+    [enc endEncoding];
+    return true;
+}
+static MTLRegion airGlyphColorRegion(NSUInteger width) {
+    return MTLRegionMake2D(width==1680 ? 348 : 148,244,G3GlyphColorW,G3GlyphColorH);
+}
+static bool airGlyphAtlasRegion(const float uv[4],MTLRegion *r) {
+    if (!(uv[0]>=0 && uv[1]>=0 && uv[2]<=1 && uv[3]<=1 && uv[0]<uv[2] && uv[1]<uv[3])) return false;
+    const unsigned x0=MAX(0,(int)floorf(uv[0]*256)-1), y0=MAX(0,(int)floorf(uv[1]*256)-1);
+    const unsigned x1=MIN(256,(int)ceilf(uv[2]*256)+1), y1=MIN(256,(int)ceilf(uv[3]*256)+1);
+    if (x1<=x0 || y1<=y0 || y1-y0>G3GlyphAtlasH) return false;
+    *r=MTLRegionMake2D(x0,y0,x1-x0,y1-y0);return true;
+}
+static void airGlyphReadColorAndAtlas(G3MetalReplay *r,G3Pass *batch) {
+    id<MTLBuffer> buffer=batch.airGlyphColorWitness;
+    if (!buffer || batch.airGlyphAtlases.count!=3 || batch->airGlyphVisibilityCount!=3 ||
+        batch->airGlyphVisibilityTag[0]!=1 || batch->airGlyphVisibilityTag[1]!=2 ||
+        batch->airGlyphVisibilityTag[2]!=3) return;
+    const unsigned width=batch->airGlyphVisibilityWidth,anchor=batch->airGlyphVisibilityAnchor;
+    const MTLRegion color=airGlyphColorRegion(width);
+    if (!airGlyphWitnessCopy(r,batch.targetView,buffer,color,G3GlyphColorBytes)) return;
+    MTLRegion ranges[3];
+    for(unsigned i=0;i<3;++i) {
+        if(!airGlyphAtlasRegion(batch->airGlyphAtlasUV[i],ranges+i) ||
+           !airGlyphWitnessCopy(r,batch.airGlyphAtlases[i],buffer,ranges[i],2*G3GlyphColorBytes+i*G3GlyphAtlasBytes)) return;
+    }
+    const MTLRegion a=ranges[0],b=ranges[1],c=ranges[2];
+    [r onHorReadback:^{
+        const uint8_t *p=buffer.contents,*q=p+G3GlyphColorBytes;
+        unsigned redBefore=0,redAfter=0,alphaChanged=0,rgbChanged=0;
+        for(unsigned i=0;i<G3GlyphColorW*G3GlyphColorH;++i) {
+            const uint8_t *x=p+4*i,*y=q+4*i;
+            redBefore+=x[2]>=96 && x[2]>2*x[1] && x[2]>2*x[0];
+            redAfter+=y[2]>=96 && y[2]>2*y[1] && y[2]>2*y[0];
+            alphaChanged+=x[3]!=y[3];rgbChanged+=memcmp(x,y,3)!=0;
+        }
+        fprintf(stderr,"AIR_NATIVE_GLYPH_COLOR anchor=%u width=%u completed=1 natural_pass=1 "
+                "red_before=%u red_after=%u rgb_changed=%u alpha_changed=%u\n",
+                anchor,width,redBefore,redAfter,rgbChanged,alphaChanged);
+        const MTLRegion entries[]={a,b,c};
+        for(unsigned i=0;i<3;++i) {
+            unsigned active=0,lo=255,hi=0;uint64_t digest=14695981039346656037ULL;
+            const uint8_t *data=q+G3GlyphColorBytes+i*G3GlyphAtlasBytes;
+            for(unsigned y=0;y<entries[i].size.height;++y) for(unsigned x=0;x<entries[i].size.width;++x) {
+                const unsigned v=data[y*G3GlyphPitch+x];
+                active+=v!=0;lo=MIN(lo,v);hi=MAX(hi,v);digest=(digest^v)*1099511628211ULL;
+            }
+            fprintf(stderr,"AIR_NATIVE_GLYPH_ATLAS anchor=%u width=%u occurrence=%u completed=1 "
+                    "format=R8 region=%lu,%lu,%lu,%lu mask_min=%u mask_max=%u nonzero=%u fnv64=%016llx\n",
+                    anchor,width,i+1,(unsigned long)entries[i].origin.x,(unsigned long)entries[i].origin.y,
+                    (unsigned long)entries[i].size.width,(unsigned long)entries[i].size.height,lo,hi,active,
+                    (unsigned long long)digest);
+        }
+    }];
+}
+static bool airGlyphVisibilityTake(id<MTLTexture> color,id<MTLTexture> depth,unsigned slot) {
+    static unsigned frame,used;
+    const unsigned anchor=atomic_load(&airUiTraceFrame);
+    if (!anchor || !atomic_load(&airUiTraceBudget) || slot!=16 || !depth ||
+        depth.pixelFormat!=MTLPixelFormatDepth32Float_Stencil8 ||
+        depth.sampleCount!=1 || depth.width!=color.width || depth.height!=color.height ||
+        (color.width!=1280 && color.width!=1680) || color.height!=720 || color.sampleCount!=1 ||
+        color.pixelFormat!=MTLPixelFormatBGRA8Unorm) return false;
+    if(frame!=anchor){frame=anchor;used=0;}
+    return used<12 ? ++used!=0 : false;
+}
+static unsigned airGlyphNaturalTake(id<MTLTexture> color,id<MTLTexture> depth,unsigned slot,
+                                   uint32_t control,NSUInteger load,NSUInteger store) {
+    static unsigned frame,used;
+    const unsigned anchor=atomic_load(&airUiTraceFrame);
+    if (!anchor || !atomic_load(&airUiTraceBudget) || slot!=16 || control!=0x700732 ||
+        !depth || depth.sampleCount!=1 || depth.width!=color.width || depth.height!=color.height ||
+        (color.width!=1280 && color.width!=1680) || color.height!=720 || color.sampleCount!=1 ||
+        color.pixelFormat!=MTLPixelFormatBGRA8Unorm || load!=MTLLoadActionLoad || store!=MTLStoreActionStore)
+        return 0;
+    if(frame!=anchor){frame=anchor;used=0;}
+    return used<8 ? 1000+(++used) : 0;
+}
+static bool airGlyphCopy(G3MetalReplay *r,id<MTLTexture> t,id<MTLBuffer> b,unsigned phase) {
+    id<MTL4ComputeCommandEncoder> enc=[r.commands computeCommandEncoder];
+    if(!enc) return false;
+    orderedCompute(enc);
+    [enc copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(AirGlyphX,AirGlyphY,0)
+        sourceSize:MTLSizeMake(AirGlyphW,AirGlyphH,1) toBuffer:b destinationOffset:phase*AirGlyphBytes
+        destinationBytesPerRow:AirGlyphPitch destinationBytesPerImage:AirGlyphBytes];
+    [enc endEncoding];
+    return true;
+}
+static void airGlyphFinish(G3MetalReplay *r,id<MTLTexture> target,id<MTLBuffer> buffer,unsigned tag) {
+    const BOOL queued=airGlyphCopy(r,target,buffer,1);
+    fprintf(stderr,"AIR_NATIVE_GLYPH_COPY tag=%u stage=after result=%u\n",tag,queued);
+    if(!queued) return;
+    const unsigned anchor=atomic_load(&airUiTraceFrame),width=(unsigned)target.width;
+    [r onHorReadback:^{
+        const uint8_t *p=buffer.contents,*q=p+AirGlyphBytes;
+        unsigned minx=AirGlyphW,miny=AirGlyphH,maxx=0,maxy=0,n=0,red=0;
+        uint8_t rowRed[AirGlyphH][AirGlyphW]={0};
+        for(unsigned y=0;y<AirGlyphH;++y) for(unsigned x=0;x<AirGlyphW;++x) {
+            const size_t j=y*AirGlyphPitch+x*4;
+            int delta=0;for(unsigned c=0;c<3;++c) delta+=abs(q[j+c]-p[j+c]);
+            if(delta<30) continue;
+            minx=MIN(minx,x);maxx=MAX(maxx,x);miny=MIN(miny,y);maxy=MAX(maxy,y);++n;
+            if(q[j+2]>=96 && q[j+2]>2*q[j+1] && q[j+2]>2*q[j] && q[j+2]>=p[j+2]+24)
+                rowRed[y][x]=1,++red;
+        }
+        fprintf(stderr,"AIR_NATIVE_GLYPH_ROI anchor=%u width=%u tag=%u changed=%u red=%u box=%u,%u,%u,%u\n",
+            anchor,width,tag,n,red,n?AirGlyphX+minx:0,n?AirGlyphY+miny:0,n?AirGlyphX+maxx:0,n?AirGlyphY+maxy:0);
+        // Sparse red-ink mask only; not a screenshot or raw texel stream.
+        if(red && maxx-minx<128) for(unsigned y=miny;y<=maxy;++y) {
+            char bits[129];
+            for(unsigned x=minx;x<=maxx;++x) bits[x-minx]=rowRed[y][x] ? '#' : '.';
+            bits[maxx-minx+1]='\0';
+            if(strchr(bits,'#')) fprintf(stderr,"AIR_NATIVE_GLYPH_MASK anchor=%u tag=%u x=%u y=%u %s\n",
+                anchor,tag,AirGlyphX+minx,AirGlyphY+y,bits);
+        }
+    }];
+}
+#endif
+static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
+                            id<MTLTexture> dest,id<MTLTexture> input,const float *vp,unsigned flags) {
+#if G3_AIR_NATIVE_WORLD_ROLES
+    const unsigned role=!strcmp(path,"fullscreen_encoded") ? AirTraceFullscreen :
+                        !strcmp(path,"stock_draw_requested") ? AirTraceRequest :
+                        dest ? AirTraceColor : AirTraceDepth;
+    if (!airTraceTake(role)) return false;
+    const unsigned sequence=atomic_fetch_add(&airTraceSerial,1)+1;
+#else
+    unsigned left=atomic_load(&airUiTraceBudget);
+    while (left && !atomic_compare_exchange_weak(&airUiTraceBudget,&left,left-1)) {}
+    if (!left) return false;
+    const unsigned sequence=768-left+1;
+#endif
+    const uint32_t *c=d->context;
+    fprintf(stderr,"AIR_NATIVE_UI_DRAW anchor=%u kind=%s seq=%u slot=%u draw=%ux%u dst=%lux%lu "
+        "src=%lux%lu declared_src=%ux%u fmt=%#x vs=%llx ps=%llx vc=%u ic=%u mask=%#x "
+        "scissor=%#x,%#x vp=%.3f,%.3f,%.3f,%.3f flags=%#x\n",
+        atomic_load(&airUiTraceFrame),path,sequence,slot,d->width,d->height,
+        (unsigned long)dest.width,(unsigned long)dest.height,(unsigned long)input.width,(unsigned long)input.height,d->tex_width,d->tex_height,
+        d->format,(unsigned long long)d->vs,(unsigned long long)d->ps,d->vertex_count,d->index_count,
+        c ? c[0x8e]&c[0x8f] : 0,c ? c[0xc] : 0,c ? c[0xd] : 0,
+        vp ? vp[0] : 0,vp ? vp[1] : 0,vp ? vp[2] : 0,vp ? vp[3] : 0,flags);
+    return true;
+}
+#endif
 #include "Geometry.inc"
 #ifdef GOW3_IOS_PLAY
 #include "Compute.inc"
@@ -1704,11 +2137,21 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
 #else
             const BOOL local540=NO;
 #endif
-            const size_t length=g3DualColorBytes(draw->width,draw->height,draw->tex_pitch,local540);
+            size_t length=g3DualColorBytes(draw->width,draw->height,draw->tex_pitch,local540);
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+            const BOOL provedNative=draw->width==1680 && draw->height==720 && draw->tex_pitch==1792;
+            if (provedNative) length=G3_AIR_DUAL_PADDED_SOURCE;
+#endif
             if(!length) return NO;
             NSMutableData *bytes=[NSMutableData dataWithLength:length];
-            if (!g3Read(draw->color_source,bytes.mutableBytes,length) ||
-                memcmp(bytes.bytes,(const uint8_t *)bytes.bytes+4,length-4)) return NO;
+            if (!bytes) return NO;
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+            const BOOL copied=provedNative ? g3AirNativeDualLease(draw->address,draw->second,draw->color_source,bytes.mutableBytes)
+                                          : g3Read(draw->color_source,bytes.mutableBytes,length);
+#else
+            const BOOL copied=g3Read(draw->color_source,bytes.mutableBytes,length);
+#endif
+            if (!copied || memcmp(bytes.bytes,(const uint8_t *)bytes.bytes+4,length-4)) return NO;
             MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:target.pixelFormat
                                                             width:target.width height:target.height mipmapped:NO];
             desc.storageMode=MTLStorageModeShared;
@@ -1820,6 +2263,30 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
         pass.depthAttachment.storeAction = pass.stencilAttachment.storeAction = MTLStoreActionStore;
     }
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
+    if (_airWideStrictLoad && (slot!=0 || target!=_targets[0] || second || z ||
+                              pass.colorAttachments[0].loadAction!=MTLLoadActionLoad)) return NO;
+    if (_airWideStrictLoad) _airWideSawStockPass=YES;
+#endif
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+    id<MTLBuffer> spotSamples=nil;
+    unsigned upSerial=0;
+    BOOL upInput=NO;
+    id<MTLBuffer> upSamples=slot==16 ? airHorUpStart(_replay,_device,target,draw->address,image,&upSerial,&upInput,NO) : nil;
+    if (atomic_load(&airHorWindow) && slot<3 && target==_targets[slot] && image!=target &&
+        target.width==1680 && target.height==720 && image.width==1680 && image.height==720 &&
+        draw->width==1680 && draw->height==720 && draw->vertex_count==4 &&
+        draw->vs==0x6d2dc8a4d84593a1ULL && draw->ps==0x6d2dc8a47f6d9c23ULL &&
+        !atomic_flag_test_and_set(&airHorPlusSpotsOnce)) {
+        const NSUInteger size=AirHorSpotPhase*AirHorSpotRows*AirHorSpotColumns*AirHorSpotRowBytes;
+        spotSamples=[_device newBufferWithLength:size options:MTLResourceStorageModeShared];
+        if (spotSamples) {
+            [resources addAllocation:spotSamples];
+            if (!airHorSpotCopy(commands,image,spotSamples,0) ||
+                !airHorSpotCopy(commands,target,spotSamples,1)) spotSamples=nil;
+        }
+    }
+#endif
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return NO;
     orderedRender(encoder);
@@ -1832,6 +2299,24 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
     g3RasterMetrics("fullscreen",target,z,slot,draw->width,draw->height,NULL,0,0);
 #endif
     [encoder setViewport:(MTLViewport){0,0,target.width,target.height,0,1}];
+#if G3_AIR_NATIVE_UI_TRACE
+    const float actualViewport[]={0,0,target.width,target.height};
+    const bool traceRect=g3AirUiTraceDraw(draw,"fullscreen_encoded",slot,target,image,actualViewport,
+                                         (draw->second!=0)|((unsigned)draw->post_blend<<1));
+    if ((traceRect
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+         || spotSamples
+#endif
+        ) && (draw->vertex_count==3 || draw->vertex_count==4)) {
+        fprintf(stderr,"AIR_NATIVE_WORLD_RECT anchor=%u dst=%lux%lu src=%lux%lu pos_xyz_uv=",
+                atomic_load(&airUiTraceFrame),(unsigned long)target.width,(unsigned long)target.height,
+                (unsigned long)image.width,(unsigned long)image.height);
+        for(unsigned i=0;i<draw->vertex_count;++i)
+            fprintf(stderr,"%s%.5g,%.5g,%.5g,%.5g,%.5g",i?"|":"",draw->vertices[5*i],draw->vertices[5*i+1],draw->vertices[5*i+2],draw->vertices[5*i+3],draw->vertices[5*i+4]);
+        fputc('\n',stderr);
+    }
+
+#endif
     // A GCN rect list supplies three corners. For this procedural VS,
     // vertex_id 3 generates the missing top-right corner.
     if (z) {
@@ -1842,6 +2327,11 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
     else [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     g3ProfileEnd(encoder,1,'R');
     [encoder endEncoding];
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+    if (spotSamples && airHorSpotCopy(commands,target,spotSamples,2))
+        [_replay encoded:@[spotSamples,image,target]];
+    else spotSamples=nil;
+#endif
     NSArray *inFlight = @[commands,table,resources,target,pipeline,(id)sampler ?: pipeline,image ?: target,z ?: target,
                           mask ?: _maskPlane ?: target,second ?: target,vertexTable ?: table];
     [_replay encoded:inFlight];
@@ -1849,6 +2339,15 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
     else if (_commonColorLoad) atomic_fetch_or(&_initializedVideoColor,1u<<slot);
     [self noteColorWrite:second address:draw->second];
     [self noteColorWrite:z address:draw->output_z];
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+    airHorUpEnd(_replay,upSamples,target,draw->address,upSerial,upInput,"fullscreen",draw->vs,draw->ps,
+                (unsigned)pass.colorAttachments[0].loadAction);
+    if (traceRect || spotSamples) {
+        if (draw->post_inputs || draw->vertex_count || draw->second)
+            airHorLineageDraw(_replay,draw,"fullscreen",target,image,(unsigned)pass.colorAttachments[0].loadAction);
+        else airHorLineageDraw(_replay,draw,"fullscreen",target,nil,(unsigned)pass.colorAttachments[0].loadAction);
+    }
+#endif
     if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
         // Land the result before the following ordered EOP becomes visible.
         BOOL staged=NO;
@@ -1884,6 +2383,9 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
         }
 #endif
         BOOL readback=probeImage || probeClear || _forceWriterDrain;
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+        readback=readback || spotSamples!=nil;
+#endif
 #if G3_TRACK_GUEST_EOP
         if (!_macWriterExperiment && !handoff &&
             (TARGET_OS_IOS || _eopSnapshots || _mobileDrainAudit)) readback=YES;
@@ -1901,6 +2403,9 @@ static void g3RasterMetrics(const char *phase,id<MTLTexture> color,id<MTLTexture
         }
 #endif
         if (readback ? ![self drain:error] : ![_replay submit:NO reason:G3Present error:error]) return NO;
+#if G3_AIR_NATIVE_HORPLUS_SPOTS
+        if (spotSamples) airHorSpotReport(spotSamples,slot);
+#endif
         if (_forceWriterDrain && !_confirmedManualWriterDrain) {
             _confirmedManualWriterDrain=YES;
             g3RenderLog("G3 registered writer manual drain completed slot=%u",slot);
@@ -1981,6 +2486,10 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
             writing=(atomic_fetch_add_explicit(&pacing->writeSerial,1,memory_order_relaxed)+1)<<1 | 1;
             atomic_store_explicit(&pacing->slotWriter[slot],writing,memory_order_release);
         }
+#endif
+#if G3_AIR_NATIVE_UI_TRACE
+        if (!draw->cs && !draw->depth_sync)
+            g3AirUiTraceDraw(draw,"stock_draw_requested",slot,slot<16 ? screen->_targets[slot] : nil,nil,NULL,0);
 #endif
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
@@ -2144,6 +2653,12 @@ static int releaseGuest(void *context,G3Release event) {
 #if defined(G3_HOST_EOP_PROBE)
         uint64_t auditJob=screen->_auditSnapshotPixels ? g3WorkerIngressJob() : 0;
 #endif
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL
+        extern uint64_t g3Air1680StockSignalEpoch(void);
+        extern int g3Air1680PublishProvenStock(G3Release,uint64_t *,uint64_t);
+        const uint64_t pinnedSignal=g3Air1680StockSignalEpoch();
+        if (!pinnedSignal) return 0;
+#endif
         G3LabelAction publish=^BOOL(uint64_t *physical){
 #if G3_TRACK_GUEST_EOP
 #if defined(G3_HOST_EOP_PROBE)
@@ -2158,7 +2673,11 @@ static int releaseGuest(void *context,G3Release event) {
             if (snap) [pool complete:snap key:origin.snapshot ok:YES];
             if (g3EopTraceEnabled && event.interrupt) g3EopPublishingWriter(origin);
 #endif
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL
+            BOOL ok=g3Air1680PublishProvenStock(event,physical,pinnedSignal)!=0;
+#else
             BOOL ok=gow3_ios_publish(event,physical)!=0;
+#endif
 #if defined(G3_HOST_EOP_PROBE)
             if (auditJob && !(auditJob%60) && !event.interrupt)
                 fprintf(stderr,"G3 EOP completion job=%llu src=%u irq=%u wrote=%d ok=%d\n",
@@ -2194,8 +2713,186 @@ static int dmaGuest(void *context,G3Dma transfer) {
     }
 }
 
+#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
+static uint32_t airWideSentinelWord(size_t i) {
+    return 0x81010101u | ((((uint32_t)i*0x9e3779b9u)>>8)&0x007efefeu);
+}
+static int airWideDrawStockRect(void *context,unsigned slot,const G3Draw *draw,unsigned width,unsigned height) {
+    @autoreleasepool {
+        G3Screen *screen=(__bridge G3Screen *)context;
+        id<MTLTexture> target=screen->_targets[0];
+        if (slot || !draw || !target || target.width!=width || target.height!=height ||
+            target.sampleCount!=1 || target.storageMode!=MTLStorageModeShared ||
+            target.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB || !screen->_commonColorLoad ||
+            atomic_load(&screen->_initializedVideoColor)&1) return 0;
+        NSString *vs=@"g3_2bde139b2d7fe5be_0",*ps=@"g3_2bde139bde4ef56e_0";
+        if ([screen->_supplementNames containsObject:vs] || [screen->_supplementNames containsObject:ps] ||
+            [screen->_guest newFunctionWithName:vs].functionType!=MTLFunctionTypeVertex ||
+            [screen->_guest newFunctionWithName:ps].functionType!=MTLFunctionTypeFragment) return 0;
+        const size_t count=width*height;
+        NSMutableData *sentinel=[NSMutableData dataWithLength:count*4];
+        NSMutableData *readback=[NSMutableData dataWithLength:count*4];
+        if (!sentinel || !readback) return 0;
+        uint32_t *initial=sentinel.mutableBytes,*pixels=readback.mutableBytes;
+        for (size_t i=0;i<count;i++) initial[i]=airWideSentinelWord(i);
+        const MTLRegion region=MTLRegionMake2D(0,0,width,height);
+        [target replaceRegion:region mipmapLevel:0 withBytes:initial bytesPerRow:width*4];
+        if (![screen readTexture:target region:region bytes:pixels row:width*4] ||
+            memcmp(initial,pixels,count*4)) return 0;
+        atomic_fetch_or(&screen->_initializedVideoColor,1);
+        screen->_airWideSawStockPass=NO;
+        screen->_airWideStrictLoad=YES;
+        NSError *error=nil;
+        BOOL queued=[screen drawGuest:draw slot:slot error:&error];
+        screen->_airWideStrictLoad=NO;
+        BOOL drained=[screen drain:&error];
+        if (!queued || !drained || !screen->_airWideSawStockPass ||
+            ![screen readTexture:target region:region bytes:pixels row:width*4]) return 0;
+        size_t zero=0,unchanged=0;
+        for (size_t i=0;i<count;i++) {
+            zero+=(pixels[i]==0);
+            unchanged+=(pixels[i]==initial[i]);
+        }
+        if (width==1680) fprintf(stderr,"AIR_1680_SENTINEL before=%zu after_zero=%zu unchanged=%zu other=%zu queued=1 drained=1 load=1 store=1\n",
+                                  count,zero,unchanged,count-zero-unchanged);
+        else if (height==960) fprintf(stderr,"AIR_NATIVE43_SENTINEL before=%zu after_zero=%zu unchanged=%zu other=%zu queued=1 drained=1 load=1 store=1\n",
+                                       count,zero,unchanged,count-zero-unchanged);
+        else printf("AIR_WIDE_SENTINEL before=%zu after_zero=%zu unchanged=%zu other=%zu queued=1 drained=1 load=1 store=1\n",
+                    count,zero,unchanged,count-zero-unchanged);
+        return zero==count && !unchanged;
+    }
+}
+#if G3_AIR_WIDE_1680_FIRST_DRAW
+static int airWide1680Draw(void *context,unsigned slot,const G3Draw *draw) {
+    return airWideDrawStockRect(context,slot,draw,1680,720);
+}
+#endif
+#if G3_AIR_NATIVE_43_FIRST_DRAW
+static int airNative43Draw(void *context,unsigned slot,const G3Draw *draw) {
+    return airWideDrawStockRect(context,slot,draw,1280,960);
+}
+#endif
+#endif
+
+#if G3_AIR_WIDE_FIRST_RECT
+static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
+    return airWideDrawStockRect(context,slot,draw,1560,720);
+}
+#if G3_AIR_WIDE_BLANK_PROOF
+- (BOOL)airWideBlankProof:(NSError **)error {
+    // A separate texture, not a registered guest target, UI surface or ring slot.
+    MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                   width:1560 height:720 mipmapped:NO];
+    desc.storageMode=MTLStorageModeShared;
+    desc.usage=MTLTextureUsageRenderTarget;
+    id<MTLTexture> output=[_device newTextureWithDescriptor:desc];
+    id<MTL4CommandAllocator> allocator=[_device newCommandAllocator];
+    id<MTL4CommandBuffer> commands=[_device newCommandBuffer];
+    id<MTLResidencySet> resident=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+    if (!output || !allocator || !commands || !resident || output.storageMode!=MTLStorageModeShared ||
+        output.sampleCount!=1 || output.width!=1560 || output.height!=720 || output.parentTexture ||
+        _displayRing || output==_video) return NO;
+    const size_t count=1560*720;
+    NSMutableData *before=[NSMutableData dataWithLength:count*4];
+    NSMutableData *readback=[NSMutableData dataWithLength:count*4];
+    if (!before || !readback) return NO;
+    uint32_t *pattern=before.mutableBytes,*pixel=readback.mutableBytes;
+    for (size_t i=0;i<count;i++) pattern[i]=airWideSentinelWord(i);
+    MTLRegion region=MTLRegionMake2D(0,0,1560,720);
+    [output replaceRegion:region mipmapLevel:0 withBytes:pattern bytesPerRow:6240];
+    if (![self readTexture:output region:region bytes:pixel row:6240] || memcmp(pattern,pixel,count*4)) return NO;
+    MTLClearColor color=[MTL4RenderPassDescriptor new].colorAttachments[0].clearColor;
+    if (color.red || color.green || color.blue || (color.alpha!=0 && color.alpha!=1)) return NO;
+    const uint32_t expected=color.alpha==1 ? 0xff000000u:0;
+    [resident addAllocation:output];
+    [resident commit];
+    [commands beginCommandBufferWithAllocator:allocator];
+    [commands useResidencySet:resident];
+    BOOL encoded=encodeVideoOutBlank(commands,output);
+    [commands endCommandBuffer];
+    if (!encoded || ![self submit:commands retaining:@[allocator,commands,resident,output] error:error] ||
+        ![self readTexture:output region:region bytes:pixel row:6240]) return NO;
+    size_t equal=0,unchanged=0;
+    for (size_t i=0;i<count;i++) {equal+=pixel[i]==expected;unchanged+=pixel[i]==pattern[i];}
+    fprintf(stderr,"AIR_WIDE_BLANK pixels=%zu equal=%zu unchanged=%zu alpha=%u gpu_complete=1 ack=0\n",
+        count,equal,unchanged,(unsigned)(expected>>24));
+    return equal==count && !unchanged;
+}
+#endif
+- (G3Display)airWideOffscreenDisplay {
+    return (G3Display){.context=(__bridge void *)self,.width=1560,.height=720,
+        .resize=resizeOutput,.targets=registerTargets,.drawGuest=airWideDrawOnly};
+}
+#endif
+
+#if TARGET_OS_OSX && G3_AIR_WIDE_1680_ADAPTER
+- (G3Display)airWide1680MetadataDisplay {
+    return (G3Display){.context=(__bridge void *)self,.width=1680,.height=720,
+        .resize=resizeOutput,.targets=registerTargets,
+#if G3_AIR_WIDE_1680_FIRST_DRAW
+        .drawGuest=airWide1680Draw,
+#endif
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL
+        .release=releaseGuest,
+#endif
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+        .flip=flip,
+#endif
+    };
+}
+- (BOOL)airWide1680AllocationProof {
+    G3Display d=[self airWide1680MetadataDisplay];
+    if (!d.context || !d.resize || !d.targets || d.drawGuest || d.flip || d.release ||
+        d.flush || d.dma || d.query || _displayRing || _video) return NO;
+    for (unsigned i=0;i<16;++i) if (_targets[i]) return NO;
+    if (d.resize(d.context,d.width,d.height)!=G3_VIDEO_RESIZED || !_video ||
+        _video.width!=1680 || _video.height!=720 || _video.sampleCount!=1 ||
+        _video.pixelFormat!=MTLPixelFormatBGRA8Unorm) return NO;
+    const G3BufferAttribute exact={.format=0x80000000,.width=1680,.height=720,.pitch=1792};
+    G3BufferAttribute invalid=exact;
+    invalid.format=0;
+    if (d.targets(d.context,0,3,&invalid)) return NO;
+    for (unsigned i=0;i<16;++i) if (_targets[i]) return NO;
+    if (!d.targets(d.context,0,3,&exact)) return NO;
+    for (unsigned i=0;i<3;++i) {
+        id<MTLTexture> t=_targets[i];
+        if (!t || t==_video || t.width!=1680 || t.height!=720 || t.sampleCount!=1 ||
+            t.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB || t.parentTexture ||
+            (t.usage&(MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead))!=
+                      (MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead))
+            return NO;
+        for (unsigned j=0;j<i;++j) if (t==_targets[j]) return NO;
+    }
+    for (unsigned i=3;i<16;++i) if (_targets[i]) return NO;
+    fprintf(stderr,"AIR_1680_TARGETS width=1680 height=720 guest_pitch=1792 stock_textures=3 present=0 draw=0 ack=0 guest=0\n");
+    return YES;
+}
+#endif
+
+#if TARGET_OS_OSX && G3_AIR_NATIVE_43_ADAPTER
+- (G3Display)airNative43MetadataDisplay {
+    return (G3Display){.context=(__bridge void *)self,.width=1280,.height=960,
+        .resize=resizeOutput,.targets=registerTargets,
+#if G3_AIR_NATIVE_43_FIRST_DRAW
+        .drawGuest=airNative43Draw,
+#endif
+#if G3_AIR_WIDE_1680_STOCK_SIGNAL || G3_AIR_NATIVE_43_STOCK_SIGNAL
+        .release=releaseGuest,
+#endif
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+        .flip=flip,
+#endif
+    };
+}
+#endif
+
 - (G3Display)display {
-#if G3_PAIRED_INTERNAL
+#if G3_AIR_NATIVE_STOCK_FLOW
+#if !TARGET_OS_OSX || G3_PAIRED_INTERNAL
+#error independently sealed native Gaia flow is Mac diagnostic only
+#endif
+    G3Display result={.context=(__bridge void *)self,.width=G3_AIR_WIDE_WIDTH,.height=G3_AIR_WIDE_HEIGHT,
+#elif G3_PAIRED_INTERNAL
     const BOOL smaller=self.selectedInternalHeight==540;
     G3Display result={.context=(__bridge void *)self,.width=smaller ? 960 : 1280,.height=smaller ? 540 : 720,
 #elif G3_INTERNAL_540_LOCAL_PROOF
@@ -2714,6 +3411,72 @@ static int dmaGuest(void *context,G3Dma transfer) {
 
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
 #include "MetalDisplayLink30.inc"
+#endif
+
+#if TARGET_OS_OSX && G3_AIR_CAPTURE_FIT43
+#include "AirFit43Pixels.h"
+static NSData *airFit43Reject(const char *stage) {
+    fprintf(stderr,"AIR_FIT43_REJECT stage=%s\n",stage);
+    return nil;
+}
+- (NSData *)airCaptureStockFit43:(id<MTLTexture>)source error:(NSError **)error {
+    if (!source || _displayRing || source.width!=1280 || source.height!=720 || source.sampleCount!=1 ||
+        source.pixelFormat!=MTLPixelFormatBGRA8Unorm) {
+        fprintf(stderr,"AIR_FIT43_REJECT stage=source source=%u ring=%u width=%lu height=%lu samples=%lu format=%lu\n",
+            source!=nil,_displayRing!=nil,(unsigned long)source.width,(unsigned long)source.height,
+            (unsigned long)source.sampleCount,(unsigned long)source.pixelFormat);
+        return nil;
+    }
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                      width:1024 height:576 mipmapped:NO];
+    d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+    d.storageMode=MTLStorageModeShared;
+    id<MTLTexture> fit=[_device newTextureWithDescriptor:d];
+    d.height=768;
+    id<MTLTexture> result=[_device newTextureWithDescriptor:d];
+    if (!fit || !result) return airFit43Reject("offscreen-allocation");
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    __block NSError *drawError=nil;
+    if (![self renderSource:source target:fit drawable:nil completion:^(NSError *failure){
+        drawError=failure; dispatch_semaphore_signal(done);
+    } retire:nil accepted:NULL error:error]) return airFit43Reject("stock-encode");
+    if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)))
+        return airFit43Reject("stock-feedback-timeout");
+    if(drawError) {
+        fprintf(stderr,"AIR_FIT43_REJECT stage=stock-feedback-error code=%ld\n",(long)drawError.code);
+        return nil;
+    }
+    id<MTL4CommandAllocator> allocator=[_device newCommandAllocator];
+    id<MTL4CommandBuffer> cb=[_device newCommandBuffer];
+    id<MTLResidencySet> set=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+    if (!allocator || !cb || !set) return airFit43Reject("compose-allocation");
+    [set addAllocation:fit]; [set addAllocation:result]; [set commit];
+    [cb beginCommandBufferWithAllocator:allocator]; [cb useResidencySet:set];
+    if (!encodeVideoOutBlank(cb,result)) { [cb endCommandBuffer]; return airFit43Reject("blank-encoder"); }
+    id<MTL4ComputeCommandEncoder> blit=[cb computeCommandEncoder];
+    if (!blit) { [cb endCommandBuffer]; return airFit43Reject("copy-encoder"); }
+    orderedCompute(blit);
+    [blit copyFromTexture:fit sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+          sourceSize:MTLSizeMake(1024,576,1) toTexture:result destinationSlice:0 destinationLevel:0
+          destinationOrigin:MTLOriginMake(0,96,0)];
+    [blit endEncoding]; [cb endCommandBuffer];
+    if (![self submit:cb retaining:@[allocator,cb,set,fit,result] error:error]) return airFit43Reject("compose-feedback");
+    NSMutableData *full=[NSMutableData dataWithLength:1024*768*4],*inner=[NSMutableData dataWithLength:1024*576*4];
+    if (!full || !inner) return airFit43Reject("readback-allocation");
+    if (![self readTexture:result region:MTLRegionMake2D(0,0,1024,768) bytes:full.mutableBytes row:4096])
+        return airFit43Reject("result-readback");
+    if (![self readTexture:fit region:MTLRegionMake2D(0,0,1024,576) bytes:inner.mutableBytes row:4096])
+        return airFit43Reject("fit-readback");
+    size_t visible=0;
+    G3Fit43Pixels proof=g3Fit43Pixels(full.bytes,inner.bytes,&visible);
+    if(proof!=G3Fit43OK) {
+        fprintf(stderr,"AIR_FIT43_REJECT stage=pixels proof=%u visible=%zu\n",(unsigned)proof,visible);
+        if (proof==G3Fit43Dim && error) *error=[NSError errorWithDomain:@G3_FIT43_PIXEL_ERROR code:proof userInfo:nil];
+        return nil;
+    }
+    fprintf(stderr,"AIR_FIT43 source=1280x720 output=1024x768 content=1024x576 bars=96+96 visible=%zu gpu=1\n",visible);
+    return full;
+}
 #endif
 
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {

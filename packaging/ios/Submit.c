@@ -3,16 +3,60 @@
  * Read the physical backing, including for guest pages with GPU protection.
  * Never acknowledge a draw, wait or fence that hasn't actually completed. */
 #include "EopReceipt.h"
+#if G3_AIR_WIDE_REGISTRATION && !defined(G3_AIR_WIDE_HEIGHT)
+#define G3_AIR_WIDE_HEIGHT 720
+#endif
+#include "AirNativeMetadataProfile.h"
+#if G3_AIR_NATIVE_METADATA
+#include "AirWide1680Metadata.h"
+#include "AirWideEopAudit.h"
+extern uint64_t g3AirNativeRegistrationEpoch(void);
+#if G3_AIR_NATIVE_FIRST_DRAW
+#include "TileLayout.h"
+extern uint64_t runtime_memory_metal_generation(void);
+extern bool g3AirWideFragment(uintptr_t,void *);
+
+#endif
+#endif
+#if G3_AIR_WIDE_FIRST_RECT
+#include "AirWideRectangle.h"
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+#include "AirWideBoundary.h"
+#include "AirWideEopAudit.h"
+#endif
+#include "TileLayout.h"
+extern uint64_t runtime_memory_metal_generation(void);
+#endif
 #include "RenderOptions.h"
 #include <dispatch/dispatch.h>
 #include <stdatomic.h>
 #include "Bootstrap.h"
+#if G3_AIR_NATIVE_FIRST_DRAW
+extern bool g3AirWide1680SlotZero(const G3Draw *,uint64_t);
+extern bool g3AirWide1680DrawOnce(const G3Draw *,uint64_t);
+#if G3_AIR_NATIVE_AFTER_RECT
+extern uint64_t g3Air1680BoundaryEop(G3AirEopAudit,uintptr_t,G3AirWaitProof);
+#if G3_AIR_NATIVE_STOCK_SIGNAL
+extern void g3Air1680DisarmStockSignal(void);
+extern void g3Air1680MarkActualSignal(void);
+extern int runtime_memory_write_backing_if_generation(uintptr_t,const void *,uint64_t,uint64_t,uint64_t *);
+#endif
+#endif
+#endif
 #include "MobileEnv.h"
 #include "MobileLog.h"
 #include "RenderDiagnostic.h"
 #include "Texture.h"
 #include "SubmitValidation.h"
 #include "DualColorLayout.h"
+#if G3_AIR_NATIVE_STOCK_FLOW
+#include "AirNativeDualAudit.h"
+#include "AirNativeDualPadded.h"
+#endif
+#if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
+#include "AirNativeVertPlusComposite.h"
+extern bool g3AirNativeVertPlusWorldAuthorized(void);
+#endif
 #include "GnmLabels.h"
 #include "GnmStop.h"
 #include "FirstBattleReplay.h"
@@ -80,6 +124,59 @@ static int read_buffer(const uint32_t *desc,unsigned stride,unsigned count,void 
     return 1;
 }
 
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+/* Published only after the exact stock draw has been drained successfully. */
+static atomic_bool airWideDrained;
+static atomic_flag airWideBoundaryClaimed=ATOMIC_FLAG_INIT;
+/* Audit only the actual host-owned DCB copy. No guest IB dereference.
+ * Interlock normal enqueue order with observer ranks; never enqueue a rejected job. */
+static pthread_mutex_t airIngressLock=PTHREAD_MUTEX_INITIALIZER;
+static uint64_t airIngressRank, airEopRank, airEopLabel, airEopEpoch;
+static uint32_t airEopValue;
+static unsigned airLaterReports;
+static _Thread_local uint64_t airWorkerRank;
+typedef struct {uint64_t rank,epoch; G3AirWaitCandidates snapshot;} AirIngressReceipt;
+static AirIngressReceipt airIngressHistory[8];
+static void airObserveLater(const AirIngressReceipt *s) {
+    if(!airEopRank || s->rank<=airEopRank || airLaterReports>=8)return;
+    unsigned matched=0,satisfied=0;
+    if(s->epoch==airEopEpoch) for(unsigned i=0;i<s->snapshot.count;i++) {
+        G3AirWaitProof w=g3AirWaitSuccessor(s->snapshot.wait[i],7,airEopLabel,airEopValue);
+        matched+=(w==G3AirWaitSameNotSatisfied || w==G3AirWaitSameSatisfied);
+        satisfied+=w==G3AirWaitSameSatisfied;
+    }
+    ++airLaterReports;
+    fprintf(stderr,"AIR_WIDE_LATER scope=dcb eop_rank=%llu job_rank=%llu epoch_match=%u scan_complete=%u candidates=%u matched=%u satisfied=%u executed=0\n",
+        (unsigned long long)airEopRank,(unsigned long long)s->rank,(unsigned)(s->epoch==airEopEpoch),
+        (unsigned)s->snapshot.complete,s->snapshot.count,matched,satisfied);
+}
+static void airRetainEopIdentity(uint64_t label,uint32_t written,uint64_t epoch) {
+    pthread_mutex_lock(&airIngressLock);
+    if(!airEopRank && airWorkerRank && epoch && !(epoch&1)) {
+        airEopRank=airWorkerRank;airEopLabel=label;airEopValue=written;airEopEpoch=epoch;
+        for(unsigned i=1;i<=8;i++) {
+            if(airEopRank>UINT64_MAX-i)break;
+            const uint64_t rank=airEopRank+i;
+            const AirIngressReceipt *r=&airIngressHistory[rank%8];
+            if(r->rank==rank)airObserveLater(r);
+        }
+    }
+    pthread_mutex_unlock(&airIngressLock);
+}
+static const char *airWideReportBoundary(G3WideBoundary b) {
+    if(atomic_flag_test_and_set(&airWideBoundaryClaimed))return "Air wider boundary already owned";
+    fprintf(stderr,"AIR_WIDE_NEXT role=%u extent=%ux%u pitch=%u tiles=%u format=%x attrib=%x cmask=%x/%x "
+        "db=%x clear=%x dbinfo=%x dbsize=%x topology=%u vertices=%u instances=%u indexed=%u "
+        "color=%llx color2=%llx depth_r=%llx stencil_r=%llx depth_w=%llx stencil_w=%llx "
+        "vs=%llx ps=%llx cs=%llx epoch=%llu admitted=0\n",
+        (unsigned)g3WideBoundaryRole(b),b.width,b.height,b.pitch,b.tiles,b.format,b.attrib,b.mask,b.mask2,
+        b.depth_control,b.clear,b.db_info,b.db_pitch_rows,b.primitive,b.vertices,b.instances,b.indexed,
+        b.color,b.color2,b.depth_read,b.stencil_read,b.depth_write,b.stencil_write,b.vs,b.ps,b.cs,
+        (unsigned long long)runtime_memory_metal_generation());
+    return "Air wide next typed boundary captured; no second dispatch";
+}
+#endif
+
 static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const uint32_t *next,uint32_t left) {
     const uint32_t *c=r->context, *s=r->sh;
     G3Draw d={.vs=program(s+0x48),.ps=program(s+8),.address=(uintptr_t)c[0x318]<<8,
@@ -94,6 +191,97 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         d.width=c[0x31e]&0xffff;
         d.height=c[0x31e]>>16;
     }
+#if G3_AIR_NATIVE_METADATA
+    const uint64_t epoch=g3AirNativeRegistrationEpoch();
+    if (epoch) {
+        const G3Air1680Draw m=g3Air1680Draw(c);
+        fprintf(stderr,G3_AIR_NATIVE_TAG " draw w=%u h=%u pitch=%u tiles=%u format=%#x attrib=%#x "
+            "mask=%#x depth=%#x db_info=%#x db_pitch_rows=%#x stencil_info=%#x color_present=%u "
+            "color2_present=%u depth_read_present=%u depth_write_present=%u primitive=%u indexed=%u "
+            "vertices=%u instances=%u vs=%llx ps=%llx generation=%llu\n",
+            d.width,d.height,m.pitch,m.tiles,m.format,m.attrib,m.mask,m.depth,m.db_info,m.db_pitch_rows,
+            m.stencil_info,m.color,m.color2,m.depth_read,m.depth_write,r->uconfig[0x242],indices!=0,
+            vertices,r->instances,(unsigned long long)d.vs,(unsigned long long)d.ps,(unsigned long long)epoch);
+        if (m.color2) {
+            const G3Air1680Source t=g3Air1680Source(s);
+            const size_t footprint=t.has_source && t.known_encoding && t.width==d.width && t.height==d.height
+                ? g3DualColorBytes(t.width,t.height,t.pitch,false) : 0;
+            fprintf(stderr,G3_AIR_NATIVE_TAG " candidate-dual-source width=%u height=%u pitch=%u format=%#x "
+                "present=%u stock_encoding=%u stock_footprint=%zu lease=unverified\n",
+                t.width,t.height,t.pitch,t.format,t.has_source,t.known_encoding,footprint);
+        }
+#if G3_AIR_NATIVE_FIRST_DRAW
+        unsigned rowBytes=0,tiledBytes=0;
+        const bool fixed=c[0x8f]==15 && !c[0xc] && !r->query && !(c[0x1e0]&0x40000000) && c[0]==3 &&
+            !c[0x31b] && !c[0x31f] && !c[0x321] && !c[0x325] && c[0x31e]==(G3_AIR_WIDE_WIDTH|(G3_AIR_WIDE_HEIGHT<<16));
+        const bool native43=G3_AIR_WIDE_HEIGHT==960;
+        if (!g3AirNativeFirstRect(m,d.width,d.height,r->uconfig[0x242],vertices,r->instances,
+                 indices!=0,d.vs,d.ps,fixed,native43) ||
+            !g3_tile_layout(10,d.width,d.height,m.pitch,32,&rowBytes,&tiledBytes) ||
+            rowBytes!=G3_AIR_NATIVE_RECT_ROW || tiledBytes!=G3_AIR_NATIVE_SCOPE_BYTES || !g3AirWide1680SlotZero(&d,epoch))
+            return G3_AIR_NATIVE_TAG " exact stock rectangle descriptors/slot rejected";
+        const uint32_t *f=s+0x10;
+        const uintptr_t address=(uintptr_t)f[0]|((uintptr_t)(f[1]&0xfffu)<<32);
+        if ((f[1]>>16)!=16 || f[2]!=1 || !g3AirWideFragment(address,d.color) ||
+             runtime_memory_metal_generation()!=epoch)
+            return G3_AIR_NATIVE_TAG " exact live fragment binding rejected";
+        d.format=m.format;d.color_samples=1;
+        fprintf(stderr,G3_AIR_NATIVE_TAG " stock-fragment bytes=16 verified_slot=0 generation=%llu\n",(unsigned long long)epoch);
+        if (!g3AirWide1680DrawOnce(&d,epoch)) return G3_AIR_NATIVE_TAG " exact stock Metal rectangle rejected";
+#if G3_AIR_NATIVE_AFTER_RECT
+        return NULL; // One genuine drain; no later draw or flip is permitted.
+#else
+        return G3_AIR_NATIVE_RECT_DONE;
+#endif
+#endif
+    }
+#if G3_AIR_NATIVE_REGISTERED_FLIP
+    if (!epoch) {
+        extern void g3AirNativeWaitForFlip(void);
+        g3AirNativeWaitForFlip();
+    }
+#endif
+    return epoch ? G3_AIR_NATIVE_OBSERVED_DRAW : G3_AIR_NATIVE_TAG " rejected draw without registration lease";
+#endif
+#if G3_AIR_WIDE_FIRST_RECT
+    d.format=c[0x31c];d.color_samples=1;
+    unsigned pitch=((c[0x319]&2047u)+1)*8u,pixels=((c[0x31a]&0x3fffffu)+1)*64u;
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    if(atomic_load_explicit(&airWideDrained,memory_order_acquire)) {
+        const uint32_t *t=s+0x10;
+        return airWideReportBoundary((G3WideBoundary){
+            .width=d.width,.height=d.height,.pitch=pitch,.tiles=pixels,.format=d.format,.attrib=c[0x31d],
+            .mask=c[0x8e],.mask2=c[0x8f],.depth_control=c[0x200],.clear=c[0],.db_info=c[0x10],
+            .db_pitch_rows=c[0x16],.stencil_info=c[0x11],.primitive=r->uconfig[0x242],.vertices=vertices,
+            .instances=r->instances,.indexed=indices!=0,.scissor=c[0xc],.user_blend=c[0x1e0],
+            .texture_format=t[1]>>20,.texture_word=t[3],.texture_word8=t[8],.texture_word10=t[10],
+            .color=d.address,.color2=(uintptr_t)c[0x327]<<8,.depth_read=(uintptr_t)c[0x12]<<8,
+            .stencil_read=(uintptr_t)c[0x13]<<8,.depth_write=(uintptr_t)c[0x14]<<8,
+            .stencil_write=(uintptr_t)c[0x15]<<8,.vs=d.vs,.ps=d.ps});
+    }
+#endif
+    unsigned rowBytes=0,tiledBytes=0;
+    const uint64_t generation=runtime_memory_metal_generation();
+    if (!g3AirRectGate(&d,vertices,r->instances,r->uconfig[0x242],indices!=0,c[0x8e],c[0x8f],
+                      pitch,pixels,c[0x31d],c[0x200],c[0x12]||c[0x13]||c[0x14]||c[0x15],
+                      c[0xc]||r->query||(c[0x1e0]&0x40000000)||c[0]!=3||
+                      c[0x31b]||c[0x31f]||c[0x321]||c[0x325]||
+                      c[0x31e]!=(1560u|(720u<<16))) ||
+        !g3_tile_layout(10,1560,720,pitch,32,&rowBytes,&tiledBytes) ||
+        rowBytes!=6656 || tiledBytes!=5111808 || !generation || (generation&1))
+        return "Air wide exact rectangle descriptors rejected";
+    const uint32_t *f=s+0x10;
+    const uintptr_t addr=(uintptr_t)f[0]|((uintptr_t)(f[1]&0xfffu)<<32);
+    if((f[1]>>16)!=16 || f[2]!=1 || !g3AirWideFragment(addr,d.color) ||
+       runtime_memory_metal_generation()!=generation) return "Air wide exact fragment binding rejected";
+    if(!g3AirWideDrawOnce(&d,generation))return "Air wide rectangle dispatch failed";
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    atomic_store_explicit(&airWideDrained,true,memory_order_release);
+    return NULL; /* the existing submission now owns a completed, real stock draw */
+#else
+    return "Air wide one rectangle complete";
+#endif
+#endif
     if (!c[0x8e] && !s[8] && c[0]==0x60 && vertices==3 && r->uconfig[0x242]==0x11) {
         // In-place DB decompress. The native depth attachment has no separate HTILE representation.
         d.address=(uintptr_t)c[0x14]<<8;
@@ -173,11 +361,44 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
 #else
         const bool local540=false;
 #endif
-        const size_t sourceBytes=g3DualColorBytes(sourceWidth,sourceHeight,sourcePitch,local540);
+        size_t sourceBytes=g3DualColorBytes(sourceWidth,sourceHeight,sourcePitch,local540);
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+        bool exactPadded=false;
+        if (d.width==1680 && d.height==720 && sourceWidth==1680 && sourceHeight==720 && sourcePitch==1792 &&
+            (t[1]>>20)==0x24a && t[3]==0xe4e10f2e &&
+            c[0x319]==0xdf000df && c[0x328]==0xdf000df && c[0x31a]==0x53ff && c[0x329]==0x53ff &&
+            c[0x31d]==0x1ca && c[0x32c]==0x1ce) {
+            exactPadded=g3AirNativeDualLease(d.address,d.second,d.color_source,NULL);
+            if (exactPadded) {
+                sourceBytes=G3_AIR_DUAL_PADDED_SOURCE;
+                static atomic_flag logged=ATOMIC_FLAG_INIT;
+                if (!atomic_flag_test_and_set(&logged))
+                    fprintf(stderr,"AIR_NATIVE_DUAL_PADDED admit=1 sr_pitch=1792 source_bytes=11010048 cb_bytes=5505024\n");
+            }
+        }
+#endif
 
         if ((t[1]>>20)!=0x24a || t[3]!=0xe4e10f2e || sourceWidth!=d.width ||
             sourceHeight!=d.height || !sourceBytes || !runtime_memory_is_mapped(d.second,d.width*d.height*4ull)) {
 #if TARGET_OS_OSX
+#if G3_AIR_NATIVE_STOCK_FLOW
+            const bool mapped=runtime_memory_is_mapped(d.second,d.width*d.height*4ull);
+            const unsigned reject=g3AirDualReject(t[1]>>20,t[3],d.width,d.height,sourceWidth,sourceHeight,sourceBytes,mapped);
+            G3AirNativeDualVM map[3];
+            const uint64_t epoch=g3AirNativeDualMappings(d.address,d.second,d.color_source,map);
+            fprintf(stderr,"AIR_NATIVE_DUAL_REJECT bits=%u generation=%llu draw=%ux%u source=%ux%u source_pitch=%u "
+                "source_format=%#x source_flags=%#x source_sizes=%#x source_layout=%#x stock_bytes=%zu dest_needed=%llu "
+                "cb0_format=%#x cb0_pitch_reg=%#x cb0_slice_reg=%#x cb0_attrib=%#x cb1_format=%#x "
+                "cb1_pitch_reg=%#x cb1_slice_reg=%#x cb1_attrib=%#x\n",
+                reject,(unsigned long long)epoch,d.width,d.height,sourceWidth,sourceHeight,sourcePitch,
+                t[1]>>20,t[3],t[2],t[4],sourceBytes,(unsigned long long)d.width*d.height*4,
+                c[0x31c],c[0x319],c[0x31a],c[0x31d],c[0x32b],c[0x328],c[0x329],c[0x32c]);
+            for (unsigned i=0;i<3;++i)
+                fprintf(stderr,"AIR_NATIVE_DUAL_VM role=%u kind=%u prot=%#x bytes_from_base=%llu "
+                    "owners=%u owner_type=%u owner_bytes_from_base=%llu\n",
+                    i,map[i].kind,map[i].protect,(unsigned long long)map[i].vm_bytes,
+                    map[i].owners,map[i].owner_type,(unsigned long long)map[i].owner_bytes);
+#endif
             if(getenv("G3_PROOF_OUTPUT_WIDTH")) fprintf(stderr,"raster-proof rejected dual draw=%ux%u source=%ux%u pitch=%u format_ok=%u layout_ok=%u mapped=%u\n",
                     d.width,d.height,sourceWidth,sourceHeight,sourcePitch,
                     (unsigned)((t[1]>>20)==0x24a),(unsigned)(t[3]==0xe4e10f2e),(unsigned)runtime_memory_is_mapped(d.second,d.width*d.height*4ull));
@@ -189,6 +410,15 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         runtime_memory_read_backing(pointer(s+0x4e),vb,sizeof(vb));
         if (!read_buffer(vb,20,3,d.vertices) || !read_buffer(s+0x18,16,2,d.fragment_params) ||
             !read_buffer(s+0x54,16,1,d.vertex_params)) return "GNM dual color buffers";
+#if G3_AIR_NATIVE_DUAL_PADDED_PROOF
+        if (exactPadded) {
+            const int drawn=gow3_ios_draw(&d);
+            static atomic_flag logged=ATOMIC_FLAG_INIT;
+            if (!atomic_flag_test_and_set(&logged))
+                fprintf(stderr,"AIR_NATIVE_DUAL_PADDED stock_draw_queued=%d\n",drawn);
+            return drawn ? NULL : "Metal 4 dual color pass";
+        }
+#endif
         return gow3_ios_draw(&d) ? NULL : "Metal 4 dual color pass";
     }
     // The exposure chain alternates two RG16F surfaces, with each pass
@@ -232,6 +462,19 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
                 if (read_buffer(params,16,1,d.fragment_params)) d.fragment_bytes=16;
             }
         }
+#if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
+        if (g3AirVertPlusExpandComposite((G3AirVertPlusComposite){
+                d.width,d.height,d.tex_width,d.tex_height,d.vertex_count,gow3_ios_slot(d.address),
+                d.format,d.tex_format,d.vs,d.ps,g3AirNativeVertPlusWorldAuthorized()
+            },d.vertices)) {
+            const int drawn=gow3_ios_draw(&d); // Stock Metal input bindings and encoder unchanged.
+            static atomic_flag logged=ATOMIC_FLAG_INIT;
+            if (!atomic_flag_test_and_set(&logged))
+                fprintf(stderr,"AIR_NATIVE_VERTPLUS_COMPOSITE width=1280 height=960 sampled_full_native=1 "
+                               "before_y=0.75 after_y=1 stock_draw_queued=%d\n",drawn);
+            return drawn ? NULL : "Metal 4 fullscreen pass";
+        }
+#endif
         return gow3_ios_draw(&d) ? NULL : "Metal 4 fullscreen pass";
     }
     if (c[0xc] || c[0x8e]!=15 || c[0x8f]!=15 ||
@@ -339,6 +582,20 @@ static const ComputeAdapter computeAdapters[]={
 };
 
 static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
+#if G3_AIR_NATIVE_METADATA
+    const uint64_t epoch=g3AirNativeRegistrationEpoch();
+    if (epoch) fprintf(stderr,G3_AIR_NATIVE_TAG " dispatch x=%u y=%u z=%u control=%#x cs=%llx generation=%llu\n",
+        p[0],p[1],p[2],p[3],(unsigned long long)program(r->sh+0x20c),(unsigned long long)epoch);
+    return epoch ? G3_AIR_NATIVE_OBSERVED_COMPUTE : G3_AIR_NATIVE_TAG " rejected compute without registration lease";
+#endif
+#if G3_AIR_WIDE_FIRST_RECT
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    if(atomic_load_explicit(&airWideDrained,memory_order_acquire))
+        return airWideReportBoundary((G3WideBoundary){.cs=program(r->sh+0x20c),
+            .width=p[0],.height=p[1],.vertices=p[2]});
+#endif
+    return "Air wide compute rejected before completion";
+#endif
     const uint32_t *s=r->sh;
     G3Draw d={.cs=program(s+0x20c)};
     for (unsigned i=0;i<sizeof(computeAdapters)/sizeof(computeAdapters[0]);i++)
@@ -441,11 +698,19 @@ extern uint64_t runtime_read_tsc(void), runtime_tsc_frequency(void);
 
 // Capture the immediate payload, never a pointer into a retired DCB.
 // Timestamp values are sampled on completion, before the interrupt is raised.
-int gow3_ios_publish(G3Release event,uint64_t *physical) {
+static int publishStockRelease(G3Release event,uint64_t *physical,uint64_t exactEpoch) {
+#if !G3_AIR_NATIVE_STOCK_SIGNAL
+    (void)exactEpoch;
+#endif
     uint64_t value=event.value;
     if (event.source==3) value=clock_gettime_nsec_np(CLOCK_MONOTONIC);
     if (event.source==4) value=(__uint128_t)runtime_read_tsc()*800000000/runtime_tsc_frequency();
-    if (event.source && !runtime_memory_write_backing_tracked(event.address,&value,event.source==1 ? 4 : 8,physical)) {
+    const uint64_t bytes=event.source==1 ? 4 : 8;
+    if (event.source && !(
+#if G3_AIR_NATIVE_STOCK_SIGNAL
+        exactEpoch ? runtime_memory_write_backing_if_generation(event.address,&value,bytes,exactEpoch,physical) :
+#endif
+        runtime_memory_write_backing_tracked(event.address,&value,bytes,physical))) {
         g3_submit_failed();
 #if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
         // Feedback may run off the serial PM4 worker; don't attach whatever
@@ -459,9 +724,23 @@ int gow3_ios_publish(G3Release event,uint64_t *physical) {
         gow3_ios_post_stop("GNM completion writeback");
         return 0;
     }
+#if G3_AIR_NATIVE_STOCK_SIGNAL
+    if(exactEpoch) {
+        fprintf(stderr,"AIR_1680_STOCK_SIGNAL generation=%llu bytes=4 actual_write=1\n",(unsigned long long)exactEpoch);
+        g3Air1680MarkActualSignal();
+    }
+#endif
     if (event.interrupt) gow3_ios_eop();
     return 1;
 }
+int gow3_ios_publish(G3Release event,uint64_t *physical) {
+    return publishStockRelease(event,physical,0);
+}
+#if G3_AIR_NATIVE_STOCK_SIGNAL
+int g3Air1680PublishProvenStock(G3Release event,uint64_t *physical,uint64_t epoch) {
+    return epoch && event.source==1 && event.interrupt==2 && publishStockRelease(event,physical,epoch);
+}
+#endif
 
 static int finish_event(const uint32_t *p) {
     G3Release event={p[1]|((uintptr_t)(p[2]&0xffff)<<32),
@@ -639,6 +918,45 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                     G3_PACKET_STOP("GNM EVENT_WRITE_EOS",op);
                 break;
             case 0x47:
+#if G3_AIR_NATIVE_METADATA
+                {
+                    const G3AirEopAudit a=g3AirEopAudit(op,length,p);
+#if G3_AIR_NATIVE_AFTER_RECT
+                    const uintptr_t label=a.complete ? p[1]|((uintptr_t)(p[2]&0xffff)<<32) : 0;
+                    const G3AirWaitProof successor=a.complete && a.source==1 && a.address_present
+                        ? g3AirWaitSuccessor(words+at+length,total-at-length,label,p[3]) : G3AirWaitNone;
+                    const uint64_t authorized=g3Air1680BoundaryEop(a,label,successor);
+#if G3_AIR_NATIVE_STOCK_SIGNAL
+                    if (authorized) {
+                        const int released=finish_event(p);
+                        g3Air1680DisarmStockSignal();
+                        if (released) break; // stock queue now owns this one genuine signal
+                        G3_PACKET_STOP("Air 1680 stock ordered signal rejected",op);
+                    }
+#else
+                    (void)authorized;
+#endif
+#else
+                    const uint64_t epoch=g3AirNativeRegistrationEpoch();
+                    if (epoch && a.complete)
+                        fprintf(stderr,G3_AIR_NATIVE_TAG " eop words=%u event=%u index=%u source=%u interrupt=%u generation=%llu\n",
+                            a.packet_dwords,a.event_type,a.event_index,a.source,a.interrupt,(unsigned long long)epoch);
+#endif
+                    G3_PACKET_STOP(G3_AIR_NATIVE_OBSERVED_EOP,op);
+                }
+#endif
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+                {
+                    const G3AirEopAudit a=g3AirEopAudit(op,length,p);
+                    const uintptr_t label=a.complete ? p[1]|((uintptr_t)(p[2]&0xffff)<<32) : 0;
+                    const G3AirWaitProof successor=g3AirEopExactShape(a) ?
+                        g3AirWaitSuccessor(words+at+length,total-at-length,label,p[3]):G3AirWaitNone;
+                    const uint64_t epoch=runtime_memory_metal_generation();
+                    if(g3AirEopExactShape(a) && atomic_load_explicit(&airWideDrained,memory_order_acquire))
+                        airRetainEopIdentity(label,p[3],epoch);
+                    g3AirEopAuditPacket(a,epoch,label,successor);
+                }
+#endif
                 if (length!=6 || !finish_event(p)) G3_PACKET_STOP("GNM EVENT_WRITE_EOP",op);
                 break;
             default:
@@ -656,6 +974,9 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
  * the preceding flip. A synchronous implementation deadlocks there. */
 typedef struct {
     uint32_t total;
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    uint64_t airRank;
+#endif
 #if G3_TRACK_GUEST_EOP
     uint64_t ingress;
 #endif
@@ -829,6 +1150,9 @@ uint64_t g3WorkerIngressJob(void) { return currentIngress; }
 #endif
 static void process(void *opaque) {
     Submission *job=opaque;
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    airWorkerRank=job->airRank;
+#endif
 #if G3_TRACK_GUEST_EOP
     if (g3EopTraceEnabled) {
         currentIngress=job->ingress;
@@ -975,6 +1299,9 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
     Submission *job=malloc(sizeof(*job)+bytes);
     if (!job) gow3_ios_stop("GNM memory allocation");
     job->total=0;
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    const uint64_t airCopyEpoch=runtime_memory_metal_generation();
+#endif
     for (uint32_t i=0;i<count;i++) {
         runtime_memory_read_backing((uintptr_t)buffers[i],job->words+job->total,sizes[i]);
         job->total+=sizes[i]/4;
@@ -993,7 +1320,21 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
         job->ingress=ingress<UINT64_MAX ? ++ingress : 0;
     }
 #endif
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    pthread_mutex_lock(&airIngressLock);
+    job->airRank=airIngressRank==UINT64_MAX ? 0:++airIngressRank;
+    if(job->airRank) {
+        AirIngressReceipt *r=&airIngressHistory[job->airRank%8];
+        const uint64_t current=runtime_memory_metal_generation();
+        const uint64_t stable=!(airCopyEpoch&1) && airCopyEpoch==current ? current:0;
+        *r=(AirIngressReceipt){job->airRank,stable,g3AirWaitIngress(job->words,job->total)};
+        airObserveLater(r);
+    }
+#endif
     dispatch_async_f(ring,job,process);
+#if G3_AIR_WIDE_NEXT_BOUNDARY
+    pthread_mutex_unlock(&airIngressLock);
+#endif
 #if G3_TRACK_GUEST_EOP
     if (track) pthread_mutex_unlock(&admission);
 #endif

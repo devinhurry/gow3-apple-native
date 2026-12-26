@@ -19,6 +19,11 @@ static _Atomic unsigned currentOutput;
 static _Atomic uint64_t hostDraws, hostVideoOutSize;
 static BOOL benchmark;
 static BOOL interactive;
+#if G3_AIR_CHECKPOINT_READ
+extern bool g3AirCheckpointPayloadRead(void);
+static BOOL airGaiaManual;
+static _Atomic bool airGaiaShot;
+#endif
 static _Atomic bool windowClosed;
 static __weak NSWindow *interactiveWindow;
 static uint64_t changed,previousChanged,compareNS;
@@ -57,6 +62,13 @@ static uint64_t changed,previousChanged,compareNS;
 - (void)releaseKeys { memset(_keys,0,sizeof(_keys)); [self sendKeys]; }
 - (void)keyDown:(NSEvent *)event {
     if ([self.fpsHUD consumeKeyDown:event]) return;
+#if G3_AIR_CHECKPOINT_READ
+    if (airGaiaManual && event.keyCode==kVK_F8) {
+        if(g3AirCheckpointPayloadRead()) atomic_store(&airGaiaShot,true);
+        else fprintf(stderr,"AIR_GAIA_MENU action=f8_before_load rejected=1\n");
+        return;
+    }
+#endif
     if ((event.modifierFlags & NSEventModifierFlagCommand) && event.keyCode==kVK_ANSI_W) {
         [self.window performClose:nil]; return;
     }
@@ -250,6 +262,159 @@ static void rasterProofOutput(id<MTLTexture> source,unsigned frame) {
 }
 #endif
 
+#if G3_AIR_CAPTURE_FIT43
+#include "AirFit43Pixels.h"
+#endif
+#if G3_AIR_CAPTURE_FIT43
+#if G3_AIR_GAIA_HEADLESS
+#if G3_AIR_NATIVE_STOCK_FLOW
+#if !G3_AIR_CHECKPOINT_READ || !G3_AIR_CAPTURE_FIT43
+#error native Gaia host must include the actual stock LOAD controls and read witness
+#endif
+#include "../packaging/ios/AirNativeWorldProfile.h"
+#endif
+static BOOL airGaiaHeadlessEnabled(void) {
+    const char *mode=getenv("G3_AIR_GAIA_HEADLESS");
+    return mode && !strcmp(mode,"exact-isolated-autosave-dialog-once") && !interactive && benchmark;
+}
+static BOOL airGaiaFrameRow(id<MTLTexture> image,size_t *row) {
+#if G3_AIR_NATIVE_STOCK_FLOW
+    return g3AirNativeWorldScanoutRow(g3AirNativeWorldProfile(G3_AIR_WIDE_WIDTH,G3_AIR_WIDE_HEIGHT),
+                                     (unsigned)image.width,(unsigned)image.height,row);
+#else
+    if (image.width!=1280 || image.height!=720) return NO;
+    *row=1280*4;
+    return YES;
+#endif
+}
+static BOOL airGaiaWriteRealFrame(id<MTLTexture> image,NSString *where,size_t row,BOOL final) {
+    NSUInteger w=image.width,h=image.height;
+    NSMutableData *pixels=[NSMutableData dataWithLength:row*h];
+    if (!pixels || ![readbackScreen readTexture:image region:MTLRegionMake2D(0,0,w,h)
+                           bytes:pixels.mutableBytes row:row]) return NO;
+    NSBitmapImageRep *rgb=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
+            bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+            bytesPerRow:w*3 bitsPerPixel:24];
+    const uint8_t *src=pixels.bytes; uint8_t *dst=rgb.bitmapData;
+    unsigned nonblack[4]={0};
+    if(dst) for (NSUInteger y=0;y<h;y++) for (NSUInteger x=0;x<w;x++) {
+        const uint8_t *p=src+y*row+x*4;
+        for (unsigned c=0;c<3;c++) dst[(y*w+x)*3+c]=p[2-c];
+        if (final && (p[0]|p[1]|p[2])) {
+            nonblack[0]+=y<8; nonblack[1]+=y>=h-8;
+            nonblack[2]+=x<8; nonblack[3]+=x>=w-8;
+        }
+    }
+    if(final && !(nonblack[0]&&nonblack[1]&&nonblack[2]&&nonblack[3])) return NO;
+    NSData *png=dst?[rgb representationUsingType:NSBitmapImageFileTypePNG properties:@{}]:nil;
+    return png && [png writeToFile:where options:NSDataWritingWithoutOverwriting error:nil];
+}
+static void airGaiaObserveFrame(id<MTLTexture> image,int rendered) {
+    static unsigned sampled;
+    size_t row=0;
+    if(!airGaiaHeadlessEnabled() || !rendered || sampled>=8 ||
+       !airGaiaFrameRow(image,&row) || unlink("gaia-menu-picture.request"))return;
+    NSString *where=[NSString stringWithFormat:@"gaia-observe-%02u.png",++sampled];
+    if (!airGaiaWriteRealFrame(image,where,row,NO)) { gow3_ios_post_stop("Gaia preview readback failed"); return; }
+    fprintf(stderr,"AIR_GAIA_PREVIEW id=%u frame=%u diagnostic_only=1\n",sampled,frames);
+}
+#if G3_AIR_NATIVE_STOCK_FLOW
+#if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
+static atomic_bool airVertPlusWorld;
+bool g3AirNativeVertPlusWorldAuthorized(void) {
+    return atomic_load_explicit(&airVertPlusWorld,memory_order_acquire);
+}
+static void airGaiaArmVertPlusWorld(id<MTLTexture> image,int rendered) {
+    if (!airGaiaHeadlessEnabled() || !rendered || !g3AirCheckpointPayloadRead() ||
+        image.width!=1280 || image.height!=960 || unlink("gaia-vertplus-world.request")) return;
+    atomic_store_explicit(&airVertPlusWorld,true,memory_order_release);
+    fprintf(stderr,"AIR_NATIVE_VERTPLUS_WORLD verified_trigger=1\n");
+}
+#endif
+static BOOL airGaiaCaptureNative(id<MTLTexture> image,int rendered) {
+    static unsigned anchor;
+    static BOOL sent;
+    size_t row=0;
+    if (!airGaiaHeadlessEnabled() || sent || !g3AirCheckpointPayloadRead()) return NO;
+    if (!anchor) anchor=frames;
+    // Only a visually reviewed real World preview may request the final still.
+    if (!rendered || frames-anchor<60 || !airGaiaFrameRow(image,&row) ||
+        unlink("gaia-fit43-after-scene.request")) return NO;
+    sent=YES;
+    const BOOL ok=airGaiaWriteRealFrame(image,@"gow3-gaia-native.png",row,YES);
+    if (ok)fprintf(stderr,"AIR_NATIVE_GAIA_PNG frame=%u anchor=%u w=%lu h=%lu readback_row=%zu stock_scanout=1 visual_review_required=1\n",
+        frames,anchor,(unsigned long)image.width,(unsigned long)image.height,row);
+    gow3_ios_post_stop(ok ? "End of bounded native Gaia run" : "Native Gaia scanout failed full-edge capture");
+    return YES;
+}
+#endif
+
+#endif
+static __attribute__((unused)) BOOL airCaptureFit43(id<MTLTexture> image,int rendered) {
+    static BOOL attempted;
+    const char *opt=getenv("G3_AIR_CAPTURE_FIT43");
+    const BOOL engine=opt && !strcmp(opt,"one-verified-engine-scene-fit");
+#if G3_AIR_CHECKPOINT_READ
+#if G3_AIR_GAIA_HEADLESS
+    const BOOL headless=airGaiaHeadlessEnabled();
+#else
+    const BOOL headless=NO;
+#endif
+    const BOOL gaia=headless || (airGaiaManual && interactive && !benchmark);
+#else
+    const BOOL gaia=NO;
+#endif
+    unsigned anchor=0;
+    static G3Fit43Search gaiaSearch;
+    if(gaia) {
+#if G3_AIR_CHECKPOINT_READ
+        static unsigned loadFrame;
+        if(!g3AirCheckpointPayloadRead())return NO;
+        if(!loadFrame)loadFrame=frames;
+        if(attempted || !rendered || frames-loadFrame<60)return NO;
+        BOOL triggered=gaiaSearch.count?NO:headless ? !unlink("gaia-fit43-after-scene.request") :
+                                                     atomic_exchange(&airGaiaShot,false);
+        if (!g3Fit43Sample(&gaiaSearch,frames,rendered,triggered))return NO;
+        anchor=loadFrame;
+#endif
+    } else {
+        if (!engine && (!opt || strcmp(opt,"one-confirmed-first-battle-fit"))) return NO;
+        if (attempted || !rendered || interactive || !benchmark) return NO;
+    FILE *f=fopen(engine?"g3-air-engine-scene-anchor.txt":"g3-shadow-battle-anchor.txt","r");
+    if (!f) return NO;
+    char nl=0;
+    const BOOL exact=fscanf(f,"%u%c",&anchor,&nl)==2 && nl=='\n' && fgetc(f)==EOF;
+    fclose(f);
+    if (!exact || anchor<(engine?1500:1900) || frames<anchor || frames-anchor<(engine?8:60) || frames-anchor>240) return NO;
+    }
+    NSError *error=nil;
+    NSData *pixels=[readbackScreen airCaptureStockFit43:image error:&error];
+    // One F8 authorizes a bounded search through fresh game frames, not
+    // repeated output files. Only a verified-fit but dim image can retry.
+    if (gaia && !pixels && [error.domain isEqualToString:@G3_FIT43_PIXEL_ERROR] &&
+        g3Fit43Defer(&gaiaSearch,(G3Fit43Pixels)error.code)) {
+        fprintf(stderr,"AIR_GAIA_DIM_DEFER frame=%u sample=%u\n",frames,gaiaSearch.count);
+        return NO;
+    }
+    attempted=YES;
+    if (!pixels || pixels.length!=1024*768*4 || access("gow3-first-battle-fit-4x3.png",F_OK)==0) {
+        gow3_ios_post_stop("Air stock 4:3 capture rejected");
+        return YES;
+    }
+    NSBitmapImageRep *rgb=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:1024 pixelsHigh:768
+         bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:3072 bitsPerPixel:24];
+    const uint8_t *src=pixels.bytes; uint8_t *dst=rgb.bitmapData;
+    if (dst) for (size_t i=0;i<1024*768;i++) for (unsigned c=0;c<3;c++)dst[3*i+c]=src[4*i+2-c];
+    NSData *png=dst?[rgb representationUsingType:NSBitmapImageFileTypePNG properties:@{}]:nil;
+    if (!png || ![png writeToFile:@"gow3-first-battle-fit-4x3.png" options:NSDataWritingWithoutOverwriting error:&error]) {
+        gow3_ios_post_stop("Air stock 4:3 capture write failed");
+        return YES;
+    }
+    fprintf(stderr,"AIR_FIT43_PNG source_frame=%u %s_anchor=%u exact_fit=1\n",frames,gaia?"gaia_load":engine?"engine":"battle",anchor);
+    gow3_ios_post_stop("End of bounded run");
+    return YES;
+}
+#endif
 void g3_host_frame(id<MTLTexture> image,int rendered) {
     // Volatile benchmark evidence only. Emit after the bounded run, not
     // during timing. The ring covers the whole selected 720-output window.
@@ -263,6 +428,24 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
 #endif
     }
     ++frames;
+#if G3_AIR_NATIVE_UI_TRACE && G3_AIR_GAIA_HEADLESS
+    extern void g3AirNativeUiTraceFrame(unsigned,bool);
+    if (airGaiaHeadlessEnabled())
+        g3AirNativeUiTraceFrame(frames,rendered && !unlink("gaia-ui-trace.request"));
+#endif
+#if G3_AIR_CAPTURE_FIT43
+#if G3_AIR_GAIA_HEADLESS
+    airGaiaObserveFrame(image,rendered);
+#endif
+#if G3_AIR_NATIVE_STOCK_FLOW
+#if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
+    airGaiaArmVertPlusWorld(image,rendered);
+#endif
+    if (airGaiaCaptureNative(image,rendered)) return;
+#else
+    if (airCaptureFit43(image,rendered)) return;
+#endif
+#endif
     static unsigned duration;
     if (interactive) {
         atomic_store(&currentOutput,frames);
@@ -354,6 +537,9 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     host.view=[[G3HostView alloc] initWithFrame:bounds device:screen.device];
     if (!host.window || !host.view) return 5;
     host.window.title=@"God of War III — Metal 4";
+#if G3_AIR_CHECKPOINT_READ
+    if(airGaiaManual)host.window.title=@"God of War III — Isolated Gaia Test";
+#endif
     host.window.delegate=host;
     host.window.contentView=host.view;
     host.window.releasedWhenClosed=NO;
@@ -441,10 +627,22 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     return exitCode;
 }
 
+static void airGaiaTiming(const char *stage) {
+#if G3_AIR_CHECKPOINT_READ && TARGET_OS_OSX
+    const char *manual=getenv("G3_AIR_GAIA_VISIBLE");
+    if(manual && !strcmp(manual,"explicit-isolated-owner-menu"))
+        fprintf(stderr,"AIR_GAIA_TIMING stage=%s ns=%llu\n",stage,
+                (unsigned long long)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
+#else
+    (void)stage;
+#endif
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc!=6) return 2;
         setvbuf(stdout,NULL,_IOLBF,0);
+        airGaiaTiming("main_entry");
         // Preserve the established Mini harness QoS as an explicit host setting.
         setenv("PS4_GNM_CP_QOS",G3_NATIVE_PLAY_CP_QOS,0);
         benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
@@ -455,9 +653,11 @@ int main(int argc, const char **argv) {
         NSDictionary *pins=[NSDictionary dictionaryWithContentsOfFile:@(argv[3])];
         NSString *problem=nil;
         NSURL *sharedGame=[NSURL fileURLWithPath:@(argv[3])].URLByDeletingLastPathComponent;
+        airGaiaTiming("mount_begin");
         NSDictionary *assets=G3ReadVolumesWithBundle([NSURL fileURLWithPath:@(argv[1])],
             [NSURL fileURLWithPath:@(argv[2])],pins,sharedGame,&problem);
         if (!assets || ![pins[@"play"] boolValue]) { NSLog(@"Mount failed %@",problem); return 3; }
+        airGaiaTiming("mount_verified");
         G3Screen *screen=[G3Screen new];
 #if G3_PAIRED_INTERNAL
         const char *requested=getenv("G3_TEST_INTERNAL_HEIGHT");
@@ -470,6 +670,17 @@ int main(int argc, const char **argv) {
 #endif
         readbackScreen=screen;
         screen.orderedPresentationSink=interactive;
+#if G3_AIR_CHECKPOINT_READ
+        const char *manual=getenv("G3_AIR_GAIA_VISIBLE");
+        if(manual) {
+            if(strcmp(manual,"explicit-isolated-owner-menu") || !interactive || benchmark ||
+               !getenv("G3_AIR_CHECKPOINT_EXPECTED")) return 2;
+            airGaiaManual=YES;
+            // Still an independent real scanout; retain the one input texture
+            // that can be composed synchronously without touching a UI drawable.
+            screen.orderedPresentationSink=NO;
+        }
+#endif
         // Replay caches the threshold during prepare. Both Play launchers
         // install the same host-independent default before that first read.
         if (!g3InstallNativePlayPassDefault()) {
@@ -477,10 +688,33 @@ int main(int argc, const char **argv) {
             return 4;
         }
         NSError *error=nil;
+        airGaiaTiming("screen_prepare_begin");
         if (![screen prepare:assets error:&error]) { NSLog(@"Metal 4: %@",error); return 4; }
+#if G3_AIR_CAPTURE_FIT43
+        const char *preflight=getenv("G3_AIR_CAPTURE_FIT43_PREFLIGHT");
+        if (preflight) {
+            if (strcmp(preflight,"fixture-no-guest") || interactive || getenv("G3_AIR_CAPTURE_FIT43")) return 2;
+            MTLTextureDescriptor *texture=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                        width:1280 height:720 mipmapped:NO];
+            texture.storageMode=MTLStorageModeShared; texture.usage=MTLTextureUsageShaderRead;
+            id<MTLTexture> fixture=[screen.device newTextureWithDescriptor:texture];
+            NSMutableData *pattern=[NSMutableData dataWithLength:1280*720*4];
+            if (!fixture || !pattern) return 4;
+            uint32_t *data=pattern.mutableBytes;
+            for (unsigned y=0;y<720;y++) for(unsigned x=0;x<1280;x++)
+                data[y*1280+x]=0xff400001u | ((y%127)<<8) | ((x%127)<<16);
+            [fixture replaceRegion:MTLRegionMake2D(0,0,1280,720) mipmapLevel:0 withBytes:data bytesPerRow:5120];
+            NSData *pixels=[screen airCaptureStockFit43:fixture error:&error];
+            fprintf(stderr,"AIR_FIT43_FIXTURE stock=%u guest=0 png=0\n",pixels!=nil);
+            fflush(NULL);
+            _Exit(pixels?0:6);
+        }
+#endif
+        airGaiaTiming("screen_ready");
         NSLog(@"Mac Metal 4 ready on %@, split threshold %s",screen.device.name,
               getenv("DM_NVN_PASS_SPLIT") ?: "upstream");
         if (interactive) {
+            airGaiaTiming("window_dispatch");
             int result=runWindow(screen,pins,argv);
             if (getenv("G3_LIVE_PSO_TRACE")) [screen waitForTestPipelineArchive];
             fflush(NULL);

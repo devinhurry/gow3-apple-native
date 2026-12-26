@@ -9,6 +9,19 @@
 @property(nonatomic) unsigned selectedInternalHeight;
 #endif
 @property(nonatomic, readonly) G3Display display;
+#if G3_AIR_WIDE_1680_ADAPTER
+- (G3Display)airWide1680MetadataDisplay;
+- (BOOL)airWide1680AllocationProof;
+#endif
+#if G3_AIR_CAPTURE_FIT43
+- (NSData *)airCaptureStockFit43:(id<MTLTexture>)source error:(NSError **)error;
+#endif
+#if G3_AIR_WIDE_FIRST_RECT
+- (G3Display)airWideOffscreenDisplay;
+#if G3_AIR_WIDE_BLANK_PROOF
+- (BOOL)airWideBlankProof:(NSError **)error;
+#endif
+#endif
 @property(nonatomic, copy) void (^presented)(BOOL);
 @property(atomic, copy) void (^frameAvailable)(BOOL textured);
 // Shared startup probe results; not populated during ordinary Play.
