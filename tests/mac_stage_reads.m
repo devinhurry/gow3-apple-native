@@ -322,6 +322,19 @@ static BOOL testVertex(void) {
     }
     const uint32_t high[]={0x80000000u,0x80000003u};
     uint32_t result=99;
+    // The last partial vector must see live index updates and ignore the
+    // element just beyond count. Use addresses offset by one element.
+    uint16_t narrowTail[68]={0};
+    narrowTail[66]=UINT16_MAX;
+    CHECK(g3LastVertex(narrowTail+1,2,65,17,&result) && result==17);
+    narrowTail[65]=UINT16_MAX;
+    CHECK(g3LastVertex(narrowTail+1,2,65,17,&result) && result==UINT16_MAX+17u);
+    uint32_t wideTail[68]={0};
+    wideTail[66]=UINT32_MAX;
+    wideTail[65]=0xffffe;
+    CHECK(g3LastVertex(wideTail+1,4,65,1,&result) && result==0xfffff);
+    wideTail[65]=UINT32_MAX;
+    CHECK(!g3LastVertex(wideTail+1,4,65,1,&result));
     CHECK(g3LastVertex(high,4,2,0x80000000u,&result) && result==3);
     CHECK(!g3LastVertex(high,4,2,0x7fffffffu,&result));
     const uint32_t negativeBase[]={6,7,65536};

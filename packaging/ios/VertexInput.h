@@ -27,12 +27,24 @@ static inline int g3LastVertex(const void *indices,uint32_t size,uint32_t count,
     int64_t end;
     if (indices) {
         if (size!=2 && size!=4) return 0;
-        uint32_t hi=0,lo=UINT32_MAX;
-        // Scan the live index stream once. Keep the two width-specific
-        // loops from nxnative so clang can reduce min and max in parallel.
         if (count>INT32_MAX) return 0;
-        ix_minmax(indices,(int)size,(int32_t)count,&lo,&hi);
-        if ((int64_t)lo+(int32_t)offset<0) return 0;
+        uint32_t hi=0;
+        // Unsigned indices cannot underflow a nonnegative base. Keep the
+        // common 16-bit reduction narrow so each SIMD lane holds one index.
+        // Scan live bytes on every draw, including reused guest addresses.
+        if ((int32_t)offset<0) {
+            uint32_t lo;
+            ix_minmax(indices,(int)size,(int32_t)count,&lo,&hi);
+            if ((int64_t)lo+(int32_t)offset<0) return 0;
+        } else if (size==2) {
+            const uint16_t *p=(const uint16_t *)indices;
+            uint16_t peak=0;
+            for (uint32_t i=0;i<count;i++) if (p[i]>peak) peak=p[i];
+            hi=peak;
+        } else {
+            const uint32_t *p=(const uint32_t *)indices;
+            for (uint32_t i=0;i<count;i++) if (p[i]>hi) hi=p[i];
+        }
         end=(int64_t)hi+(int32_t)offset;
     } else end=(int64_t)offset+count-1;
     if (end>=0x100000) return 0;
