@@ -122,3 +122,15 @@ M2 Air 16 GB，macOS 26.6.2，ARM64 无窗口 Metal 4，完整 CUSA01740 盖亚�
 本地 `mac-low/stream/bench.{py,m,log}` 用同一合成内核做 4096×208 对照。两种方式各热身一次、交错测量 20 次，每次核对 13 MiB 输出。计入 CPU 拷贝、创建纹理、编码、等待和取回，原方式平均 5.323 ms，共享视图平均 1.307 ms，其中提交至信号分别为 1.093、0.593 ms。这里没有其他游戏指令排队，不能直接换算成游戏帧率。
 
 另一次试验将 Thin1D 材质从锁定的可读页直接重排。在本地 `mac-low/stream/rows.c` 的 1456 组尺寸上，每轮预热一次再交错测六次。四轮逐字节相同，但直接重排均值为 9.20–9.80 ms，原先复制再重排为 8.13–8.57 ms。已撤掉材质试验，保留原快照路径。包含该试验的 `readyStreamSeed`、`readyStreamWarm` 和 `readyStreamRepeat` 不计入主线结果。
+
+## 2026-12-26 · 翻转标记与遮挡查询
+
+参考 [GOW3rehooked 的 GPU 线程](https://github.com/cuesta4/GOW3rehooked/blob/1b226a976735052fb9c6907d5c7dd65369c3fa5d/src/gpu/gpu_thread.cpp#L168-L177)。`FlushDeferredFor` 只处理与等待字重叠的延迟写入。[网格查询](https://github.com/cuesta4/GOW3rehooked/blob/1b226a976735052fb9c6907d5c7dd65369c3fa5d/src/gpu/vk_gpu.cpp#L497-L511)则由 GPU 生成条件绘制所需的结果。这里保留 Metal 4 的逐次样本计数和客体回写，CPU 读谓词时仍等八对计数器全部就绪。
+
+- 原版加计时的 `readySyncProbe` 按相邻 GNM flip 归组。开战 +60 至 +479 附近，5,222 次 WAIT 中有 217 次先等整批 GPU 工作，平均 8.57 ms。这些都在主命令末尾，后面只有一个带中断的 EOP。其余已满足的 WAIT 保持原路径。
+- 只对该末尾序列先提交前面的工作，按 4 字节的物理范围查找未完成的写入，包括别名和遮挡结果。无法证明无关时保留等待。CPU 仍需读到符合条件的标记，完成中断仍排在整条队列的工作之后。严格等待、间接缓冲、其他后继指令以及已委托的输出同步仍执行原有约束。
+- 日志中的 `memory` 只累计 Metal 等待。CPU 另有等待客体写标记的时间，与 GPU 执行可重叠。按 flip 归组的诊断与逐帧输出独立，不能把两项直接相加或把等待缩短量当成整帧收益。
+- [上游翻转通知](https://github.com/cuesta4/GOW3rehooked/blob/1b226a976735052fb9c6907d5c7dd65369c3fa5d/src/patches/frame_hooks.cpp#L272-L279)在写标记后直接唤醒等待者。这里由接收翻转事件的线程在再次进入事件等待时发出提示。[原子比较并等待](https://developer.apple.com/documentation/os/os_sync_wait_on_address)使用独立的进度计数，保留 1 ms 超时复查。提前通知、迟到通知和无通知都不能代替实际读值。
+- Mac 的 VideoOut 复制仍在原定截止时间之前进行。等待下一拍时使用 [Darwin 一次性定时器](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/event.h)的 `NOTE_CRITICAL` 减少系统合并唤醒。独立试验在相同交互优先级下交替等待 8–16 ms，各测 300 次，原休眠的额外等待中位数和 P99 为 1.581、6.956 ms，新方法为 0.028、1.053 ms。这个试验不涉及渲染。
+- 在启用按地址等待与一次性定时器、尚未加入唤醒提示的诊断轮 `readyWordTiming`，按输出时间对齐，+60 至 +479 内落在慢路径的 341 次翻转等待中，有 340 次在事件线程回到等待入口时已读到目标值。此前的按时轮询在这些入口后又用了 233.28 ms，中位数 0.68 ms。该统计包含线程调度时间，不能直接换算为 FPS。
+- 诊断可执行文件 `probe/macosx/play` 与 `latency/macosx/play` 的 SHA-256 分别为 `a0ce2b79818b700e4d4470427de1019b271142301a930d471330c7df7db30818`、`48481a0e17e04963a4a187957d3aec1a9fab1ae6bce9d8d1f97864cc3111a506`。本地诊断文件在上节测试根目录的 `mac-low/sync/`，包括 `events.py`、`align.py`、`wakes.py`、`arrival.py` 和 `refresh.c`。带额外计时的运行单独保存。
