@@ -126,7 +126,8 @@ static BOOL synthetic(id<MTLDevice> device,id<MTLComputePipelineState> __strong 
         printf("PASS: lights %u vectors, 256 byte lengths, 128 index and offset combinations\n",Samples);
         return YES;
     }
-    if (!strcmp(mode,"bones")) {
+    if (!strcmp(mode,"bones") || !strcmp(mode,"shadow")) {
+        const unsigned width=!strcmp(mode,"shadow") ? 4 : 3;
         // The shader returns one uint4 per thread. Calculate expected addresses
         // independently, keeping the guest's wrapping multiply but widening adds.
         for (uint32_t i=0;i<Samples;i++) {
@@ -135,11 +136,11 @@ static BOOL synthetic(id<MTLDevice> device,id<MTLComputePipelineState> __strong 
             uint32_t first=(bone+row/4%2)*16u;
             uint64_t address=(uint64_t)first+row%4*4+(scenario>=24 ? 32 : scenario%8);
             for (unsigned lane=0;lane<4;lane++) {
-                uint32_t expected=lane<3 && address+lane<words ? in[address+lane] : 0;
+                uint32_t expected=lane<width && address+lane<words ? in[address+lane] : 0;
                 CHECK(reference[4*i+lane]==expected && optimized[4*i+lane]==expected);
             }
         }
-        printf("PASS: bones %u rows, 256 byte lengths, 32 index and offset combinations\n",Samples);
+        printf("PASS: %s %u rows, 256 byte lengths, 32 index and offset combinations\n",mode,Samples);
         return YES;
     }
     uint32_t payloads=0;
@@ -239,7 +240,7 @@ int main(int argc,const char **argv) {
                 fprintf(stderr,"Metal 4 GPU unavailable\n"); return 77;
             }
             BOOL isVolume=strcmp(argv[1],"volume")==0;
-            if (!isVolume && strcmp(argv[1],"bones") && strcmp(argv[1],"lights") &&
+            if (!isVolume && strcmp(argv[1],"bones") && strcmp(argv[1],"shadow") && strcmp(argv[1],"lights") &&
                 strcmp(argv[1],"synthetic")) return 2;
             NSString *name=isVolume ? @"g3_40e31a6e2c3526e4_0" : @"g3_test_math";
             id<MTLComputePipelineState> pipelines[2]={makePipeline(device,@(argv[2]),name),makePipeline(device,@(argv[3]),name)};

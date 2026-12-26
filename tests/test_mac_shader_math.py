@@ -95,11 +95,13 @@ class MacShaderMath(unittest.TestCase):
         self.check_pair(SYNTHETIC, "synthetic")
 
     def test_checked_bone_rows(self):
-        for motion, key in [(True, "d0b03eeba10c6e6b"), (False, "aed40011eb5259f3")]:
-            with self.subTest(motion=motion):
-                source = bone_kernel(motion=motion).encode()
+        for key, options in [("d0b03eeba10c6e6b", dict(motion=True)),
+                             ("aed40011eb5259f3", dict(motion=False)),
+                             ("a80c854a2e2637ea", dict(motion=False, shadow=True))]:
+            with self.subTest(program=key):
+                source = bone_kernel(**options).encode()
                 optimized = shader_tuning.tune(source, f"clip_g3_{key}_0", ["skinning"])
-                self.compare_libraries(source, optimized, "bones")
+                self.compare_libraries(source, optimized, "shadow" if options.get("shadow") else "bones")
 
     def test_checked_light_vectors(self):
         source = light_kernel().encode()

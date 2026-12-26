@@ -10,6 +10,7 @@ FILTER = "107d87f9d56574cf"
 # Limit the grouped reads to programs profiled in the opening battle.
 # Variant numbers depend on the binding cache and are not stable.
 MOTION_BONES = {"d0b03eeba10c6e6b"}
+SHADOW_BONES = {"a80c854a2e2637ea"}
 DEPTH_BONES = {
     "71f89d932abf2a24", "aed40011eb5259f3", "c689a7682abf2a24", "e05348402abf2a24",
 }
@@ -26,7 +27,7 @@ LIT_BONES = {
     "d4b4653946a92be8", "d5812ae810b611ad", "d8d54865a3a4414c", "ee67e28b10b611ad",
     "f27debe4d56cfc0c", "f6a7b68d36b7546b", "fa174c1b36b7546b",
 }
-BONE_PROGRAMS = MOTION_BONES | DEPTH_BONES | LIT_BONES
+BONE_PROGRAMS = MOTION_BONES | DEPTH_BONES | LIT_BONES | SHADOW_BONES
 PASSES = {"skinning": BONE_PROGRAMS, "offsets": BONE_PROGRAMS, "lighting": LIT_BONES,
           "matrix": MATRICES, "cse": MATRICES, "filter": {FILTER}, "alpha": PARTICLES}
 
@@ -90,14 +91,16 @@ def matrix(source):
     return output
 
 
-# A bone occupies 16 words. The shader reads xyz of each row and supplies
-# its own zero w, so 15 words suffice even for a short final matrix.
-MATRIX_ROW = re.compile(
+# Most programs synthesize w=0. The shadow projection uses all four words.
+ROW_ADDRESS = (
     r'(?P<head>    uint (?P<row>_\d+) = (?:'
     r'(?P<first>_\d+) \* 16u|\((?P<later>_\d+) \* 16u\) \+ (?P<step>4|8|12)u);\n'
     r'    uint (?P<sum>_\d+) = (?P=row) \+ (?P<offset>buf\d+_dword_off);\n'
-    r'    uint (?P<base>_\d+) = \((?P=sum) < (?P=row)\) \? 4294967295u : (?P=sum);\n)'
-    + TRIPLE.pattern)
+    r'    uint (?P<base>_\d+) = \((?P=sum) < (?P=row)\) \? 4294967295u : (?P=sum);\n)')
+MATRIX_ROW = re.compile(ROW_ADDRESS + TRIPLE.pattern)
+SHADOW_ROW = re.compile(
+    ROW_ADDRESS + "".join(lane(i) for i in range(4)) +
+    r"    float4 (?P<dst>_\d+) = float4\(float4\((?P=t0), (?P=t1), (?P=t2), (?P=t3)\)\);")
 
 
 def require_scalar_buffer(source, buf, scalar):
@@ -108,21 +111,25 @@ def require_scalar_buffer(source, buf, scalar):
     return decl
 
 
-def motion_variant(source):
-    return re.search(r'\bint4 vs_in_attr4 \[\[attribute\(4\)\]\];', source) is not None
+def profiled_bone_variant(source, program):
+    if program in MOTION_BONES:
+        return re.search(r'\bint4 vs_in_attr4 \[\[attribute\(4\)\]\];', source) is not None
+    if program in SHADOW_BONES:
+        return re.search(r'\bint4 vs_in_attr2 \[\[attribute\(2\)\]\];', source) is not None
+    return program in DEPTH_BONES or program in LIT_BONES
 
 
 def snapshot_offsets(source, program):
     # Geometry.inc binds snapshots at the first descriptor byte. Specialize
     # only the shared transform and light offsets. The per-vertex bone
     # indices, descriptor lengths and all load guards stay dynamic.
-    if program in MOTION_BONES and not motion_variant(source):
+    if not profiled_bone_variant(source, program):
         return source
     # Use the guest offset slots, independent of whether SPIRV-Cross emits
     # a separate constant alias or a shared spvBufferAliasSet argument.
     if program in LIT_BONES:
         slots = (2, 3)
-    elif program in MOTION_BONES or program == "aed40011eb5259f3":
+    elif program in MOTION_BONES or program in SHADOW_BONES or program == "aed40011eb5259f3":
         slots = (1,)
     else:
         slots = (2,)
@@ -135,12 +142,16 @@ def snapshot_offsets(source, program):
     return source
 
 
-def skinning(source, *, motion):
-    # Only the four-weight motion variant with integer joint indices won.
-    if motion and not motion_variant(source):
+def skinning(source, program):
+    if not profiled_bone_variant(source, program):
         return source
-    rows = list(MATRIX_ROW.finditer(source))
-    if len(rows) != (32 if motion else 16):
+    shadow = program in SHADOW_BONES
+    pattern = SHADOW_ROW if shadow else MATRIX_ROW
+    lanes = 'xyzw' if shadow else 'xyz'
+    width = len(lanes)
+    suffix = '' if shadow else '.xyz'
+    rows = list(pattern.finditer(source))
+    if len(rows) != (32 if program in MOTION_BONES else 16):
         raise ValueError(f"Unexpected bone matrix row count: {len(rows)}")
     # Rows may be interspersed with arithmetic and other resource reads.
     # Only hoist loads from read-only bindings with immutable inputs.
@@ -165,19 +176,19 @@ def skinning(source, *, motion):
             raise ValueError("Inconsistent bone matrix rows")
         count = 'g3_count' + base
         # Even a wrapped index * 16 is a multiple of 16. Adding up to
-        # 14 cannot wrap it. Keep the original saturating buffer offset
+        # 15 cannot wrap it. Keep the original saturating buffer offset
         # addition, then subtract only for an in-range base.
         body = first['head']
         body += f"    uint {count} = {buf}BufferSize / 4u;\n"
         for m in group:
             body += f"    float4 {m['dst']} = float4(0.0);\n"
-        body += f"    if ({base} < {count} && {count} - {base} >= 15u)\n    {{\n"
+        body += f"    if ({base} < {count} && {count} - {base} >= {12 + width}u)\n    {{\n"
         for j, m in enumerate(group):
-            body += (f"        {m['dst']}.xyz = float3(*reinterpret_cast<const device packed_float3*>("
+            body += (f"        {m['dst']}{suffix} = float{width}(*reinterpret_cast<const device packed_float{width}*>("
                      f"&{buf}.data[{base} + {4 * j}u]));\n")
         body += f"    }}\n    else if ({base} < {count})\n    {{\n"
         for j, m in enumerate(group):
-            for k, lane in enumerate('xyz'):
+            for k, lane in enumerate(lanes):
                 i = 4 * j + k
                 body += (f"        if ({count} - {base} > {i}u) "
                          f"{m['dst']}.{lane} = {buf}.data[{base} + {i}u];\n")
@@ -376,7 +387,7 @@ def tune(code, name, options):
         return code
     if name.startswith('clip_'):
         if 'skinning' in options and m[1] in PASSES['skinning']:
-            code = skinning(code.decode(), motion=m[1] in MOTION_BONES).encode()
+            code = skinning(code.decode(), m[1]).encode()
         if 'lighting' in options and m[1] in PASSES['lighting']:
             code = lighting(code.decode()).encode()
         if 'offsets' in options and m[1] in PASSES['offsets']:

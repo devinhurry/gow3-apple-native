@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'packaging/ios'))
 sys.path.insert(0, str(ROOT / 'tools'))
 from aot import aot_options
-from bone_msl import bone_kernel, light_kernel, triple
+from bone_msl import bone_kernel, light_kernel, scalar_row
 import particle_mode
 import shader_tuning as tune
 import wad_budget
@@ -78,7 +78,7 @@ int main(void) { f_198ba0(0); return stores; }
                 fn("unexpected\n")
 
     def test_matrix(self):
-        block = triple()
+        block = scalar_row(3)
         out = tune.matrix(block * 32)
         self.assertEqual(out.count("packed_float3"), 32)
         self.assertIn("g3_len_15 - _0 >= 3u", out)
@@ -101,12 +101,12 @@ int main(void) { f_198ba0(0); return stores; }
         for variant in (name.removeprefix("clip_"), "clip_g3_d5294e7831e9cdf7_0"):
             self.assertEqual(tune.tune(source.encode(), variant, options), source.encode())
         other = source.replace("int4 vs_in_attr4", "uint4 vs_in_attr4")
-        self.assertEqual(tune.skinning(other, motion=True), other)
+        self.assertEqual(tune.skinning(other, "d0b03eeba10c6e6b"), other)
         for old, new in [("+ 4u", "+ 8u"), ("(_500 *", "(_501 *"),
                          ("const device", "device"), ("_19 < _18", "_19 < _0"),
                          ("uint _18", "_500 = index;\n    uint _18")]:
             with self.subTest(change=new), self.assertRaises(ValueError):
-                tune.skinning(source.replace(old, new, 1), motion=True)
+                tune.skinning(source.replace(old, new, 1), "d0b03eeba10c6e6b")
 
     def test_interleaved_bones(self):
         source = bone_kernel(motion=False)
@@ -115,7 +115,20 @@ int main(void) { f_198ba0(0); return stores; }
         self.assertIn("_2015.z = ssbo_1.data[_0 + 10u];", out)
         self.assertLess(out.index("float4 _15 ="), out.index("output[i]"))
         with self.assertRaises(ValueError):
-            tune.skinning(source.replace("(_500 *", "(_501 *", 1), motion=False)
+            tune.skinning(source.replace("(_500 *", "(_501 *", 1), "aed40011eb5259f3")
+
+    def test_shadow_rows(self):
+        name = "clip_g3_a80c854a2e2637ea_7"
+        source = bone_kernel(motion=False, shadow=True).encode()
+        out = tune.tune(source, name, ["skinning"])
+        self.assertEqual(out.count(b" >= 16u)\n    {"), 4)
+        self.assertEqual(out.count(b"packed_float4"), 16)
+        self.assertEqual(out.count(b".w = ssbo_1.data["), 16)
+        self.assertIn(b"> 15u) _3015.w = ssbo_1.data[_0 + 15u];", out)
+        other = source.replace(b"int4 vs_in_attr2", b"uint4 vs_in_attr2")
+        self.assertEqual(tune.tune(other, name, ["skinning", "offsets"]), other)
+        with self.assertRaises(ValueError):
+            tune.tune(source.replace(b"_92, _93", b"_92, _92", 1), name, ["skinning"])
 
     def test_snapshot_offsets(self):
         name = "clip_g3_3ea8243d8634f5c0_7"
@@ -148,6 +161,9 @@ int main(void) { f_198ba0(0); return stores; }
         self.assertEqual(tune.tune(source, motion, ["offsets"]), source)
         decl = b"    int4 vs_in_attr4 [[attribute(4)]];\n"
         self.assertEqual(tune.tune(decl + source, motion, ["offsets"]), decl + expected)
+        shadow = "clip_g3_a80c854a2e2637ea_1"
+        decl = b"    int4 vs_in_attr2 [[attribute(2)]];\n"
+        self.assertEqual(tune.tune(decl + source, shadow, ["offsets"]), decl + expected)
 
     def test_light_vectors(self):
         code = light_kernel().encode()
