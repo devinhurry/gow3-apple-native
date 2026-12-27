@@ -5,6 +5,7 @@
 #import "SurfaceMap.h"
 #import "TextureUsage.h"
 #import "TextureUpgrade.h"
+#import "DepthResolve.h"
 #import "TextureOwnerState.h"
 #import "Bootstrap.h"
 #import "PassPlanner.h"
@@ -69,6 +70,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *_resolved;
     NSMutableSet *_twoSampleSurfaces;
     G3Pass *_pass;
+    G3DepthResolve _depthResolve;
 }
 - (BOOL)exercise:(id<MTLDevice>)device recording:(BOOL)recording;
 - (BOOL)ownership:(id<MTLDevice>)device mode:(G3TextureUsageMode)mode recording:(BOOL)recording;
@@ -266,6 +268,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     }
     _pass=[G3Pass new];
     if (depth) {
+        _depthResolve=(G3DepthResolve){texture,YES};
         _pass.depth=texture;
         _pass->depthAddress=address;
         _pass->discardDepth=NO;
@@ -282,6 +285,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     BOOL finished=[self finishGeometry:G3Hazard error:error];
     movingMapping=NO;
     CHECK(finished);
+    if (depth) CHECK(!g3DepthResolved(&_depthResolve,texture,NO));
     return [_replay submit:YES error:error];
 }
 
