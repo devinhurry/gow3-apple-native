@@ -2192,7 +2192,12 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     if (draw->cs)
         return (draw->compute_path==G3CSAmbient || draw->compute_path==G3CSVolume) &&
                [self ambient:draw error:error];
-    if (draw->context) return [self geometry:draw slot:slot error:error];
+    if (draw->context) {
+#if G3_PLAY_ASPECT
+        if (g3PlayMoviePair(draw->vs,draw->ps)) [_replay markMovie];
+#endif
+        return [self geometry:draw slot:slot error:error];
+    }
     // Preserve the mask when its guest memory is reused as the next color
     // target. It must remain readable until the new render pass completes.
     id<MTLTexture> mask = nil;
@@ -2567,7 +2572,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
                         (unsigned long long)_auditSlotDrain,(unsigned long long)_auditSlotSubmit);
         }
 #endif
-        if (readback ? ![self drain:error] : ![_replay submit:NO reason:G3Present error:error]) return NO;
+        if (readback ? ![self drain:error] : ![_replay submitVideoSlot:slot error:error]) return NO;
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
         if (spotSamples) airHorSpotReport(spotSamples,slot);
 #endif

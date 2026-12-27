@@ -286,7 +286,7 @@ static BOOL checkReplayTiming(void) {
     return YES;
 }
 
-static BOOL drawQueryBatch(G3RecordCase *c,id<MTLRenderPipelineState> render,unsigned draws) {
+static BOOL drawBatch(G3RecordCase *c,id<MTLRenderPipelineState> render,unsigned draws) {
     G3MetalReplay *r=c.replay;
     [r.residency addAllocation:c.inputs];
     [r.residency addAllocation:c.image];
@@ -300,6 +300,44 @@ static BOOL drawQueryBatch(G3RecordCase *c,id<MTLRenderPipelineState> render,uns
     [e endEncoding];
     [r encoded:@[c.image,c.inputs,render]];
     [r breakPass:G3Target draws:draws];
+    return YES;
+}
+
+static BOOL checkMovieWriters(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipelineState> render) {
+    G3MetalReplay *r=c.replay;
+    NSError *error=nil;
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+    CHECK(gate);
+    __block _Atomic unsigned posted=0;
+    [r advanceFrame];
+    [c.queue waitForEvent:gate value:1];
+    CHECK([r begin:&error] && drawBatch(c,render,6));
+    [r markMovie];
+    [r onCompletion:^BOOL{ ++posted; return YES; }];
+    CHECK([r submitVideoSlot:2 error:&error]);
+
+    // A different slot can be submitted while the first write is gated.
+    // It must not become the dependency of the composite for slot 2.
+    [c.queue waitForEvent:gate value:2];
+    CHECK([r begin:&error]);
+    [r onCompletion:^BOOL{ ++posted; return YES; }];
+    CHECK([r submitVideoSlot:1 error:&error] && posted==0);
+    CHECK([r begin:&error] && drawBatch(c,render,1));
+    [r onCompletion:^BOOL{ ++posted; return YES; }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_MSEC),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ gate.signaledValue=1; });
+    CHECK([r submitVideoSlot:2 error:&error] && posted==1);
+
+    // No movie in the following job. Even consecutive writers to the
+    // same slot must still enqueue asynchronously behind the second gate.
+    [r advanceFrame];
+    for (unsigned i=0;i<2;i++) {
+        CHECK([r begin:&error] && drawBatch(c,render,1));
+        [r onCompletion:^BOOL{ ++posted; return YES; }];
+        CHECK([r submitVideoSlot:2 error:&error] && posted==1);
+    }
+    gate.signaledValue=2;
+    CHECK([r submit:YES error:&error] && posted==5);
     return YES;
 }
 
@@ -320,7 +358,7 @@ static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipe
     [c.queue waitForEvent:gate value:1];
     CHECK([r begin:&error] && [r visibility:counts from:0 count:1 event:0x200000]);
     CHECK([r sealVisibility:&error]);
-    CHECK(drawQueryBatch(c,render,672));
+    CHECK(drawBatch(c,render,672));
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_MSEC),
                    dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ gate.signaledValue=1; });
     BOOL seal=YES;
@@ -337,7 +375,7 @@ static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipe
     // batch is too early and a third batch must stay behind the lead.
     for (unsigned i=0;i<3;++i) {
         id<MTL4CommandBuffer> before=r.commands;
-        CHECK(drawQueryBatch(c,render,224));
+        CHECK(drawBatch(c,render,224));
         CHECK(![r splitThreshold:224 splits:0]);
         CHECK([r cutAfterEncoder]);
         CHECK((r.commands!=before)==(ahead && i==1));
@@ -522,6 +560,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     for (unsigned i=0;i<60;++i) [a.replay profileFrame];
     if (recording) CHECK(g3TestLargestChunk()==768);
     if (large && recording && !merge) CHECK(checkQueryLead(a,device,render,ahead));
+    CHECK(checkMovieWriters(a,device,render));
     CHECK([snapshot writeToFile:outputPath atomically:YES]);
     releaseGate();
     printf("PASS: Metal 4 record mode=%d merge=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",

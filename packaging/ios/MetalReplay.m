@@ -204,6 +204,30 @@ static void g3ReplaySummary(const char *line) {
 #endif
 }
 
+static const char *const labels[]={"target","dispatch","upload","hazard","readback","query","submit","present",
+                                   "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","compute","segment","longpass"};
+_Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
+
+#if TARGET_OS_IOS
+// Feedback can arrive after the producer has recycled its slot. Capture
+// numbers at submission, never a G3Flight, guest data or NSError text.
+typedef struct {
+    uint64_t job,fence,draws;
+    NSUInteger encoders;
+    G3Reason reason;
+    int slot;
+    BOOL movie;
+} G3CommitInfo;
+
+static void logCommitFailure(G3CommitInfo info,NSError *error) {
+    const char *domain=[error.domain isEqualToString:MTL4CommandQueueErrorDomain] ? "queue4" :
+                       [error.domain isEqualToString:MTLCommandBufferErrorDomain] ? "buffer" : "other";
+    g3_mobile_log("metal-guest-feedback-error code=%ld domain=%s job=%llu fence=%llu seal=%s slot=%d movie=%d encoders=%lu draws=%llu",
+        (long)error.code,domain,info.job,info.fence,labels[info.reason],info.slot,info.movie,
+        (unsigned long)info.encoders,info.draws);
+}
+#endif
+
 @implementation G3MetalReplay {
     G3PostedWrites *_postedWrites;
     uint64_t _lastLabelFence;
@@ -216,6 +240,9 @@ static void g3ReplaySummary(const char *line) {
     uint64_t g_alloc_fence[ALLOC_MAX], g_alloc_waits, g_alloc_grown;
     uint64_t g_alloc_frame, g_alloc_shared, g_alloc_shares;
     _Atomic uint64_t _allocatorFrame;
+    BOOL _movieJob;
+    uint64_t _movieWriters[16];
+    int _videoSlot;
     G3Cut _cut;
     unsigned _aheadDraws;
     uint64_t _visibilityFence, _leadFrame, _leadThreshold;
@@ -427,6 +454,10 @@ static void g3ReplaySummary(const char *line) {
 }
 
 - (void)advanceFrame {
+    if (_movieJob) {
+        memset(_movieWriters,0,sizeof(_movieWriters));
+        _movieJob=NO;
+    }
     uint64_t frame=++_allocatorFrame;
     if (_profile && frame%60==0) {
         printf("Metal 4 allocator at %llu jobs: %d live, %llu shared, %llu grown, %llu waits total\n",
@@ -480,6 +511,7 @@ static void g3ReplaySummary(const char *line) {
     g3VisBegin(&_visibilityPool);
     g3Arena=NULL;
     _cut=(G3Cut){.open=1};
+    _videoSlot=-1;
     _ledQuery=NO;
     _useTime=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     _active.encoders=0;
@@ -664,10 +696,16 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     if (!_recording) [f.commands endCommandBuffer];
     [f.objects addObject:f.commands];
     MTL4CommitOptions *opt=[MTL4CommitOptions new];
+#if TARGET_OS_IOS
+    const G3CommitInfo info={_allocatorFrame+1,f.fence,_cut.draws-_cut.start,f.encoders,G3Segment,_videoSlot,_movieJob};
+#endif
     [opt addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         [self recordGPUTime:feedback seal:G3Segment];
         if (feedback.error) {
             [_timeline fail:feedback.error];
+#if TARGET_OS_IOS
+            logCommitFailure(info,feedback.error);
+#endif
             if (_onFailure) _onFailure(feedback.error);
         }
     }];
@@ -718,6 +756,23 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     if (!*flip) *flip=g3FirstBattleCalibrationMark(d2);
 }
 #endif
+- (void)markMovie { _movieJob=YES; }
+
+- (BOOL)submitVideoSlot:(unsigned)slot error:(NSError **)error {
+    if (!_active || slot>=16) return NO;
+    // A movie can clear and composite into the same registered surface
+    // in two consecutive submissions before its interrupt EOP. Complete
+    // the first writer before committing the second. Leave other slots
+    // and ordinary gameplay asynchronous.
+    if (_movieJob) {
+        uint64_t prior=_movieWriters[slot];
+        if (prior && ![self waitResult:prior reason:G3Present error:error]) return NO;
+        _movieWriters[slot]=_active.fence;
+    }
+    _videoSlot=(int)slot;
+    return [self submit:NO reason:G3Present error:error];
+}
+
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error {
     if (_active) {
         G3Flight *f=_active;
@@ -763,6 +818,9 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         [_arena.resident commit];
         [f.residency commit];
         MTL4CommitOptions *options=[MTL4CommitOptions new];
+#if TARGET_OS_IOS
+        const G3CommitInfo info={_allocatorFrame+1,sequence,_cut.draws-_cut.start,f.encoders,reason,_videoSlot,_movieJob};
+#endif
 #ifdef G3_IOS_FIRST_BATTLE
         const G3BattleC1Flight calibration=f->c1Flight;
 #endif
@@ -774,7 +832,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
             if (!feedback.error) g3FirstBattleCalibrationMetal(calibration,sequence,true);
 #endif
 #if TARGET_OS_IOS
-            if (feedback.error) g3_mobile_log("metal-guest-feedback-error code=%ld",(long)feedback.error.code);
+            if (feedback.error) logCommitFailure(info,feedback.error);
 #endif
             if (feedback.error) {
                 NSLog(@"Metal 4 submission %llu failed: %@",sequence,feedback.error);
@@ -1521,9 +1579,6 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         atomic_exchange(&_passes,0)/60.,commits/60.,
         atomic_exchange(&_shared,0)/62914560.,atomic_exchange(&_copied,0)/62914560.);
 #undef ReplayFormat
-    static const char *labels[]={"target","dispatch","upload","hazard","readback","query","submit","present",
-                                 "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","compute","segment","longpass"};
-    _Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
     if (_merge) printf("Metal 4 batches at %u: %.2f buffers, %.2f commits, %.2f saved, %.2f held per output\n",
         _frames,buffers/60.,commits/60.,(buffers-commits)/60.,held/60.);
     if (_recording) printf("Metal 4 record at %u: %.1f calls, %.3f ms encode CPU, %.3f ms drain, %.1f drains, %.2f backpressure stalls per output\n",

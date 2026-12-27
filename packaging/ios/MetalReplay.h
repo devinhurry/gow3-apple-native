@@ -53,6 +53,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
     write:(uintptr_t)address bytes:(NSUInteger)bytes error:(NSError **)error;
 - (BOOL)submit:(BOOL)wait error:(NSError **)error;
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error;
+- (void)markMovie;
+- (BOOL)submitVideoSlot:(unsigned)slot error:(NSError **)error;
 - (void)breakPass:(G3Reason)reason draws:(NSUInteger)draws;
 - (void)foldedClear;
 - (G3Range)allocate:(NSUInteger)bytes;

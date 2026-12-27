@@ -60,6 +60,22 @@ than misattribute an older completion. Unknown reasons use the constant
 privacy and recovery policy. If they display `unclassified`, use the
 preceding `gnm-stop` line for the stable native failure classification.
 
+For a queue failure, check the first `metal-guest-feedback-error` line.
+It records the error domain (`queue4`, `buffer` or `other`) and numeric
+code. Interpret them together. Code 1 in the Metal 4 queue domain means a
+timeout. An older log with only a number cannot identify the domain.
+The commit captures the replay job ordinal, fence, submission reason
+(`seal`), direct VideoOut slot (-1 if absent), movie flag, encoder count
+and geometry draw count before the callback runs. Segments can share a
+terminal fence. A later `gnm-stop` identifies where the CPU detected the
+stop. It can refer to a different job than the failing GPU submission.
+
+For a movie job, the second direct write to the same VideoOut slot waits
+for the preceding writer's completion before submission. With performance
+logging on, `present` in `Metal 4 result waits` includes this wait. The
+dependency ends at the job boundary. The setting for display FPS has no
+effect on this ordering.
+
 Complete lines are written synchronously to the file before returning,
 so a later blocked thread or abrupt app stop does not depend on flushing
 an asynchronous collector. The explicit lifecycle and native uncaught
