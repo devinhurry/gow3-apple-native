@@ -59,9 +59,9 @@ static BOOL readPicture(G3PresentRing *ring, id<MTL4CommandBuffer> commands,
     @synchronized(ring) {
         id<MTLTexture> current=[ring current];
         if (current!=expected) return NO;
-        [ring beginRead];
+        [ring beginRead:ring->picture];
         if (!copyOn(ring->g_pq4,commands,allocator,residency,current,output)) return NO;
-        [ring finishRead];
+        [ring finishRead:ring->picture presenting:NO];
     }
     return YES;
 }
@@ -258,8 +258,9 @@ static BOOL exercise(id<MTLDevice> device) {
     id<MTL4CommandBuffer> denied[]={read0};
     uint64_t readBefore=ring->read;
     CHECK(!g3CommitMetal4(ring->g_pq4,denied,1,[MTL4CommitOptions new],NO,NULL,
-                          ^{ [ring beginRead]; },^{ [ring finishRead]; }));
-    CHECK(ring->read==readBefore && g3_mobile_state().gpuPending==0);
+                          ^{ [ring beginRead:ring->picture]; },^{ [ring finishRead:ring->picture presenting:YES]; }));
+    CHECK(ring->read==readBefore && !ring->admitted && g3_mobile_state().gpuPending==0);
+    CHECK([ring nextPicture:YES]==4 && [ring nextPicture:NO]==5);
     CHECK(g3_mobile_set_active(true));
     [alloc0 reset];
     [read0 beginCommandBufferWithAllocator:alloc0];
@@ -277,11 +278,12 @@ static BOOL exercise(id<MTLDevice> device) {
     }];
     @synchronized(ring) {
         CHECK(g3CommitMetal4(ring->g_pq4,denied,1,options,NO,NULL,
-                             ^{ [ring beginRead]; },^{ [ring finishRead]; }));
+                             ^{ [ring beginRead:ring->picture]; },^{ [ring finishRead:ring->picture presenting:YES]; }));
     }
     CHECK([ring->g_pres_ev waitUntilSignaledValue:readBefore+1 timeoutMS:5000]);
     CHECK(!dispatch_semaphore_wait(feedback,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)));
     CHECK(!readError && isFilled(outputs[0],values[0]));
+    CHECK(ring->admitted==5 && [ring nextPicture:YES]==5);
     // If a newer write to the very same storage really precedes a later
     // scanout, the live Mac path must read that newer content.
     G3Picture *afterOverwrite=NULL;
@@ -354,10 +356,32 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK([gate waitUntilSignaledValue:9 timeoutMS:5000]);
     CHECK([writes finishWrite] && [writes invalidate]);
     CHECK([ring copyFrom:resolved into:ready gameQueue:game submitAndWait:onGame]);
-    id<MTLTexture> previous=next->tex;
+    // Three copies after ticket 5. Select 7, hold its GPU read back, then
+    // write 9 without blocking. Only 10 reuses the selected slot.
+    CHECK([ring nextPicture:YES]==7 && [ring nextPicture:NO]==8);
+    CHECK([ring textureForPicture:7]==ready->tex && ring.current==next->tex);
+    [alloc0 reset];
+    [ring->g_pq4 waitForEvent:gate value:10];
+    [ring beginRead:7];
+    CHECK(copyOn(ring->g_pq4,read0,alloc0,residency,ready->tex,outputs[0]));
+    [ring finishRead:7 presenting:YES];
+    CHECK(ready->lastRead==ring->read && next->lastRead<ring->read);
+    CHECK([ring nextPicture:YES]==8);
+    G3Picture *ninth=NULL,*tenth=NULL;
+    CHECK(publish(ring,game,residency,sources[1],&ninth));
+    CHECK([ring->g_pring_ev waitUntilSignaledValue:9 timeoutMS:5000]);
+    CHECK([ring nextPicture:YES]==8 && [ring nextPicture:NO]==9);
+    CHECK(publish(ring,game,residency,sources[3],&tenth) && tenth==ready);
+    CHECK(![ring->g_pring_ev waitUntilSignaledValue:10 timeoutMS:50]);
+    gate.signaledValue=10;
+    CHECK([ring->g_pring_ev waitUntilSignaledValue:10 timeoutMS:5000]);
+    CHECK(isFilled(outputs[0],values[2]) && isFilled(tenth->tex,values[3]));
+    CHECK([ring nextPicture:YES]==9);
+    id<MTLTexture> previous=tenth->tex;
     CHECK([ring resize:nil device:device] && [ring current]==previous);
     CHECK(!first->view && !first->resident && !g3PictureBindings(first,sources[0],1.0f,&error));
     CHECK([ring resize:desc device:device] && [ring current]==previous);
+    CHECK([ring nextPicture:YES]==10 && [ring textureForPicture:10]==previous);
     CHECK([ring current]!=first->tex && isFilled([ring current],values[3]));
     CHECK(g3PictureBindings(first,sources[0],1.5f,&error));
     CHECK(first->resident!=set && first->view==sources[0] && *(float *)first->exponent.contents==1.5f);

@@ -955,6 +955,12 @@ int main(int argc, const char **argv) {
             fprintf(stderr,"Invalid G3_MAC_FPS_LIMIT or G3_FRAMEGEN\n");
             return 2;
         }
+        const char *buffering=getenv("G3_FRAME_BUFFERING");
+        if (buffering && strcmp(buffering,"1") && strcmp(buffering,"0")) {
+            fprintf(stderr,"Invalid G3_FRAME_BUFFERING\n");
+            return 2;
+        }
+        screen.frameBuffering=!buffering || !strcmp(buffering,"1");
         screen.mobilePresentationFPSCap=limit;
         screen.frameGeneration=fg && !strcmp(fg,"1");
         if (screen.frameGeneration && (!interactive || !g3CanGenerate(limit))) {

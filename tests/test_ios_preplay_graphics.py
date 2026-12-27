@@ -72,6 +72,16 @@ int main(void) {
 #include <assert.h>
 #include "MetalDisplayLink30.h"
 int main(void) {
+    G3Link30Phase primed={0};
+    assert(!g3Link30Prime(&primed,false,false,1));
+    assert(!g3Link30Prime(&primed,true,true,1));
+    assert(g3Link30Prime(&primed,true,false,1));
+    assert(!g3Link30Prime(&primed,true,false,1+1./60));
+    assert(!g3Link30Due(primed,1+1./60));
+    assert(g3Link30Due(primed,1+1./30));
+    g3Link30Admit(&primed,1,1+1./30);
+    assert(!g3Link30Prime(&primed,true,false,1+2./30));
+    assert(g3Link30Due(primed,1+2./30+1e-9));
     const unsigned rates[]={30,40,48,50,60,80,90,120};
     for (unsigned r=0;r<sizeof rates/sizeof rates[0];r++) {
         const unsigned hz=rates[r];

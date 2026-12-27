@@ -133,7 +133,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     id<MTLSharedEvent> g_pring_ev, g_pres_ev;
     dispatch_queue_t _presentFeedback;
     id<MTL4CommandQueue> g_pq4;
-    uint64_t picture, read;
+    uint64_t picture, read, admitted;
     double publishedAt;
     // Keep the last confirmed frame available during VideoOut reconfiguration.
     id<MTLTexture> published;
@@ -149,8 +149,10 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 - (void)publishOn:(id<MTL4CommandQueue>)queue;
 - (void)publishCompleted;
 - (id<MTLTexture>)current;
-- (void)beginRead;
-- (void)finishRead;
+- (uint64_t)nextPicture:(BOOL)buffered;
+- (id<MTLTexture>)textureForPicture:(uint64_t)ticket;
+- (void)beginRead:(uint64_t)ticket;
+- (void)finishRead:(uint64_t)ticket presenting:(BOOL)presenting;
 @end
 
 @implementation G3PresentRing
@@ -211,6 +213,9 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
                 if (!allocators[i]) return g3RingFailure(error,G3RingAllocator,@"显示命令分配器",nil);
             }
         }
+        // Retain the last published image, never select a newly allocated
+        // slot as the previous image of the old size.
+        admitted=picture;
         for (unsigned i=0;i<3;i++) {
             G3Picture *p=&g_pring[i];
             p->tex=textures[i];
@@ -271,9 +276,23 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 // The caller holds the ring monitor from source selection to finishRead.
 // No CPU-side GPU wait or drawable acquisition occurs under that monitor.
 - (id<MTLTexture>)current { return published; }
-- (void)beginRead { if (picture) [g_pq4 waitForEvent:g_pring_ev value:picture]; }
-- (void)finishRead {
-    g_pring[picture%3].lastRead=++read;
+// nxnative present FIFO: consume the older of two pending snapshots.
+// A longer backlog drops everything before that pair. Neither slot is
+// (picture+1)%3, which the producer may already be writing without the lock.
+- (uint64_t)nextPicture:(BOOL)buffered {
+    return buffered && picture-admitted>1 ? picture-1 : picture;
+}
+- (id<MTLTexture>)textureForPicture:(uint64_t)ticket {
+    return ticket==picture ? published : g_pring[ticket%3].tex;
+}
+- (void)beginRead:(uint64_t)ticket {
+    if (ticket) [g_pq4 waitForEvent:g_pring_ev value:ticket];
+}
+- (void)finishRead:(uint64_t)ticket presenting:(BOOL)presenting {
+    // Only a committed display submission consumes the snapshot. Readback
+    // always sees the newest image without draining the display FIFO.
+    if (presenting) admitted=ticket;
+    g_pring[ticket%3].lastRead=++read;
     [g_pq4 signalEvent:g_pres_ev value:read];
 }
 @end

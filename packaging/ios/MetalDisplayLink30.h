@@ -26,6 +26,15 @@ static inline bool g3Link30Observe(G3Link30Phase *state,double target,double int
     state->lastCallback=target;
     return true;
 }
+// Give the first lone snapshot one source period to build a reserve.
+// The display clock drains it even if no further game frame arrives.
+static inline bool g3Link30Prime(G3Link30Phase *state,bool buffered,bool pair,double target) {
+    if (state->lastTarget>0) return false;
+    if (!buffered || pair) { state->nextTarget=0; return false; }
+    if (state->nextTarget>0) return false;
+    state->nextTarget=target+1.0/30.0;
+    return true;
+}
 static inline bool g3Link30Due(G3Link30Phase state,double target) {
     if (!isfinite(target) || target<=0 || target<=state.lastTarget) return false;
     // Use the nearest physical tick to the independent 30Hz phase; on

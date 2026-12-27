@@ -177,7 +177,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 @interface G3Launcher : UIView
 @property(nonatomic,readonly) UIButton *play, *choose, *editions;
 @property(nonatomic,readonly) G3LauncherChoice *aspect, *scene, *output, *rate;
-@property(nonatomic,readonly) UISwitch *hud, *frameGen, *adaptive, *metalFX, *performance, *audio;
+@property(nonatomic,readonly) UISwitch *hud, *frameGen, *frameBuffer, *adaptive, *metalFX, *performance, *audio;
 @property(nonatomic,copy) void (^resetPage)(BOOL diagnostics);
 @property(nonatomic,copy) void (^returnToGame)(void);
 - (void)openSettings;
@@ -268,15 +268,18 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _rate=[[G3LauncherChoice alloc] initWithName:@"原始帧率"];
     for (UIView *row in @[_aspect,_scene,_output,_rate]) [_display addSubview:row];
     _frameGen=[UISwitch new]; _hud=[UISwitch new]; _metalFX=[UISwitch new]; _performance=[UISwitch new]; _audio=[UISwitch new];
+    _frameBuffer=[UISwitch new];
+    _frameBuffer.accessibilityHint=@"最多延迟一帧，缓解画面卡顿";
     _adaptive=[UISwitch new];
     _adaptive.accessibilityHint=@"开启后以渲染分辨率为上限，按负载自动调整";
     _captions=@[g3Text(_display,@"MetalFX 放大"),g3Text(_display,@"性能浮窗"),
                 g3Text(_display,@"动态分辨率"),g3Text(_display,@"补帧"),
+                g3Text(_display,@"帧缓冲（最多延迟一帧）"),
                 g3Text(_logs,@"性能诊断"),g3Text(_logs,@"掉音诊断")];
-    _displayRules=@[g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display)];
+    _displayRules=@[g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display)];
     _logRule=g3Rule(_logs);
     NSUInteger i=0;
-    for (UISwitch *control in @[_metalFX,_hud,_adaptive,_frameGen,_performance,_audio]) {
+    for (UISwitch *control in @[_metalFX,_hud,_adaptive,_frameGen,_frameBuffer,_performance,_audio]) {
         UILabel *caption=_captions[i++];
         caption.textAlignment=NSTextAlignmentLeft;
         control.accessibilityLabel=caption.text;
@@ -317,7 +320,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
         button.selected=button==sender;
         [button setBackgroundImage:button.selected ? _stroke : nil forState:UIControlStateNormal];
     }
-    if (sender==_graphics && self.returnToGame) _foot.text=@"画面比例、分辨率、帧率和补帧设置立即生效。";
+    if (sender==_graphics && self.returnToGame) _foot.text=@"画面设置立即生效。补帧开启时使用独立缓冲。";
     else if (sender==_input) _foot.text=@"未连接手柄时手机震动，连接后只震动手柄。";
     else if (sender==_effects) _foot.text=@"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。";
     else if (sender==_diagnostics) _foot.text=@"下次启动游戏时记录到 log.txt";
@@ -455,10 +458,10 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     CGFloat span=right-inset;
     _quality.frame=_controls.frame=_logs.frame=CGRectMake(inset,origin,span,4*row);
     _logRule.frame=CGRectMake(0,row,span,.5);
-    // Keep all six rows visible on phones. Very short windows can scroll
+    // Fit the display rows on phones when possible. Very short windows can scroll
     // without compressing the switches or their neighbouring touch targets.
     NSArray<G3LauncherChoice *> *choices=_aspect.hidden ? @[_output,_rate] : @[_aspect,_scene,_output,_rate];
-    NSUInteger count=choices.count+2;
+    NSUInteger count=choices.count+3;
     CGFloat available=CGRectGetMinY(_bottom.frame)-CGRectGetMaxY(_top.frame)-6;
     CGFloat displayHeight=compact ? 4*row : MIN(available,MAX(4*row,44*count));
     CGFloat displayRow=MAX(38,displayHeight/count);
@@ -470,9 +473,9 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
         _displayRules[i].frame=CGRectMake(0,displayRow*(i+1),span,.5);
     }
     NSUInteger i=0;
-    for (UISwitch *control in @[_metalFX,_hud,_adaptive,_frameGen,_performance,_audio]) {
-        CGFloat height=i<4 ? displayRow : row;
-        CGFloat center=(i<4 ? count-.5-i/2 : i-3.5)*height;
+    for (UISwitch *control in @[_metalFX,_hud,_adaptive,_frameGen,_frameBuffer,_performance,_audio]) {
+        CGFloat height=i<5 ? displayRow : row;
+        CGFloat center=(i<4 ? count-1.5-i/2 : i==4 ? count-.5 : i-4.5)*height;
         CGFloat cell=i<4 ? span*.4625 : span;
         CGFloat x=i<4 && (i&1) ? span-cell : 0;
         UILabel *caption=_captions[i++];

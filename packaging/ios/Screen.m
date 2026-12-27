@@ -3277,6 +3277,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 
 - (instancetype)init {
     if ((self = [super init])) {
+        _frameBuffering=YES;
 #if G3_PLAY_ASPECT
         _playQuality=g3LaunchQuality();
 #endif
@@ -3759,6 +3760,13 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     plan:(G3FGPresent *)plan error:(NSError **)error {
     if (!_pipeline || !source || !target.width || !target.height) return NO;
     BOOL ringRead=(!plan || !drawable) && _displayRing && self.showVideo;
+    // Selection and commit share the ring monitor. A drawable can sample
+    // the previous snapshot while readback and interpolation use the latest.
+    uint64_t ticket=ringRead ? _displayRing->picture : 0;
+    if (ringRead && source!=_displayRing.current) {
+        ticket=[_displayRing nextPicture:YES];
+        if (source!=[_displayRing textureForPicture:ticket]) return NO;
+    }
     double presentAt=0;
     uint64_t sourcePicture=0;
     void (^shownCallback)(double)=nil;
@@ -3773,7 +3781,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     // The render: caller holds the ring monitor while selecting and encoding.
     // Keep this exact ring generation with its drawable even if newer copies publish.
     const BOOL pacingDisplay=_pacing && drawable && self.showVideo && _displayRing;
-    const uint64_t pacingPicture=pacingDisplay ? (plan ? sourcePicture : _displayRing->picture) : 0;
+    const uint64_t pacingPicture=pacingDisplay ? (plan ? sourcePicture : ticket) : 0;
 #endif
     float aspect = ((float)target.width / target.height) * (float)source.height / source.width;
 #if G3_PLAY_ASPECT
@@ -3901,10 +3909,10 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     if (!queue || !options) return NO;
     const id<MTL4CommandBuffer> batch[]={commands};
     const BOOL committed=g3CommitMetal4(queue,batch,1,options,!drawable && !plan,&generation,^{
-        if (ringRead) [_displayRing beginRead];
+        if (ringRead) [_displayRing beginRead:ticket];
         if (drawable) [queue waitForDrawable:drawable];
     },^{
-        if (ringRead) [_displayRing finishRead];
+        if (ringRead) [_displayRing finishRead:ticket presenting:drawable!=nil || plan!=nil];
         if (drawable) {
             [queue signalDrawable:drawable];
             BOOL report=_traceFetch;
@@ -4103,6 +4111,24 @@ static NSData *airFit43Reject(const char *stage) {
 #if TARGET_OS_IOS
     _drawableRetries=0;
 #endif
+    if (_displayRing && self.showVideo) {
+        BOOL more=NO;
+        @synchronized(_displayRing) {
+            uint64_t ticket=[_displayRing nextPicture:self.frameBuffering && !self.frameGeneration];
+            id<MTLTexture> source=[_displayRing textureForPicture:ticket];
+            if (source && [self submitViewDrawable:drawable explicitSource:source retire:nil])
+                more=ticket<_displayRing->picture;
+        }
+        // MTKView coalesces notifications. Drain the last queued image even
+        // when the game pauses immediately after a burst of two flips.
+        if (more) dispatch_async(dispatch_get_main_queue(),^{
+            @synchronized(self->_displayRing) {
+                if (self->_displayRing->admitted==self->_displayRing->picture) return;
+            }
+            requestDraw(view);
+        });
+        return;
+    }
     [self submitViewDrawable:drawable explicitSource:nil retire:nil];
 }
 

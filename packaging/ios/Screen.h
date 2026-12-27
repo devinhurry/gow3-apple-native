@@ -59,6 +59,7 @@
 #endif
 @property(nonatomic) unsigned mobilePresentationFPSCap;
 @property(nonatomic) BOOL frameGeneration;
+@property(nonatomic) BOOL frameBuffering;
 #if G3_PLAY_ASPECT
 - (BOOL)applySourceFPS:(unsigned)rate frameGeneration:(BOOL)generate;
 - (BOOL)requestFrameGeneration:(MTKView *)view;

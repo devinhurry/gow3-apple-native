@@ -210,6 +210,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         [_launcher.frameGen addAction:[UIAction actionWithHandler:^(UIAction *action) {
             [owner selectSourceFPS:[owner mobileFPSCap] frameGeneration:((UISwitch *)action.sender).on];
         }] forControlEvents:UIControlEventValueChanged];
+        [_launcher.frameBuffer addAction:[UIAction actionWithHandler:^(UIAction *action) {
+            BOOL enabled=((UISwitch *)action.sender).on;
+            [defaults setBool:enabled forKey:@"G3FrameBuffering"];
+            [owner refreshGraphicsMenu];
+        }] forControlEvents:UIControlEventValueChanged];
         _launcher.resetPage=^(BOOL logs) { [owner resetSettings:logs]; };
         [_launcher.hud addAction:[UIAction actionWithHandler:^(UIAction *action) {
             [defaults setBool:((UISwitch *)action.sender).on forKey:@"ShowGameFPS"];
@@ -470,7 +475,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     NSArray *keys=logs ? @[G3PerformanceDiagnosticsKey,G3AudioDiagnosticsKey] :
         @[G3OutputHeightKey,G3PictureAspectKey,G3MetalFXKey,
-          @"G3ScenePreset",@"G3CustomSceneSize",@"G3AdaptiveScene",@"ShowGameFPS"];
+          @"G3ScenePreset",@"G3CustomSceneSize",@"G3AdaptiveScene",@"ShowGameFPS",@"G3FrameBuffering"];
     for (NSString *key in keys) [defaults removeObjectForKey:key];
     if (!logs) {
         [self selectSourceFPS:0 frameGeneration:NO];
@@ -497,6 +502,16 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     __weak G3Controller *weakSelf=self;
     _launcher.frameGen.enabled=g3CanGenerate(cap);
     _launcher.frameGen.on=_launcher.frameGen.enabled && [defaults boolForKey:@"G3FrameGeneration"];
+    NSNumber *buffering=[defaults objectForKey:@"G3FrameBuffering"];
+    _launcher.frameBuffer.enabled=!_launcher.frameGen.on;
+    _launcher.frameBuffer.on=!buffering || buffering.boolValue;
+    if (_screen.frameBuffering!=_launcher.frameBuffer.on) {
+        _screen.frameBuffering=_launcher.frameBuffer.on;
+        if (_screen.showVideo && !_screen.frameGeneration) {
+            [_screen stopMobileCappedPresentation];
+            [self requestGamePresentation:YES];
+        }
+    }
     NSMutableArray *rates=[NSMutableArray array];
     for (unsigned i=0;i<=sizeof g3SourceRates/sizeof *g3SourceRates;i++) {
         unsigned rate=i ? g3SourceRates[i-1] : 0;
@@ -945,7 +960,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     g3_mobile_log("preplay-picture aspect=%s video=%ux%u",g3AspectLabel([self pictureAspect]).UTF8String,
                   logical.width,logical.height);
 #endif
-    g3_mobile_log("preplay-graphics presentation-cap=%u output-height=%u metalfx=%d framegen=%d",cap,_playOutputHeight,_launcher.metalFX.on,_screen.frameGeneration);
+    g3_mobile_log("preplay-graphics presentation-cap=%u output-height=%u metalfx=%d framegen=%d buffering=%d",cap,_playOutputHeight,_launcher.metalFX.on,_screen.frameGeneration,_screen.frameBuffering);
     const int audioDiagnostics=_playButton ? g3AudioDiagnosticsChoice(NSUserDefaults.standardUserDefaults) : -1;
     const bool audioApplied=g3_mobile_env_apply_audio_choice(audioDiagnostics);
     const bool audioEnabled=g3_mobile_env_flag("GOW3_AUDIO_STATS");

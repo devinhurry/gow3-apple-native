@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Imported inside G3Screen's iOS Play implementation. Only main accesses
-// link ownership/phase. The ring monitor binds the exact ready latest source
+// link ownership/phase. The ring monitor binds the exact selected snapshot
 // through existing GPU event waits; never fetch a drawable under that lock.
 - (BOOL)wantsHost30:(MTKView *)view scene:(G3MobileState)scene {
     return scene.active && self.showVideo && self.mobilePresentationFPSCap==30 && !self.frameGeneration &&
@@ -110,6 +110,12 @@
     if (!g3Link30Observe(&_host30Phase,target,interval)) return;
     if (![self host30Pending]) { driver.fallbackDrawable=nil; return; }
     if (!drawable) [self prefetchHost30:driver];
+    if (!_host30Phase.lastTarget) {
+        @synchronized(_displayRing) {
+            BOOL pair=[_displayRing nextPicture:self.frameBuffering]<_displayRing->picture;
+            if (g3Link30Prime(&_host30Phase,self.frameBuffering,pair,target)) return;
+        }
+    }
     if (!g3Link30Due(_host30Phase,target)) {
         if (_pacing) [self pacingEvent:G3PaceCap scene:scene.generation];
         return;
@@ -124,8 +130,8 @@
     driver.fallbackDrawable=nil;
     unsigned requestHz=0;
     @synchronized(_displayRing) {
-        const uint64_t picture=_displayRing->picture;
-        id<MTLTexture> source=_displayRing.current;
+        const uint64_t picture=[_displayRing nextPicture:self.frameBuffering];
+        id<MTLTexture> source=[_displayRing textureForPicture:picture];
         if (!source || !g3Link30Pending(_host30Phase,picture)) return;
         ++_host30InFlight;
         __weak G3Screen *weak=self;
