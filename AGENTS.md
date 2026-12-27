@@ -38,3 +38,63 @@ bindings through Metal 4. Keep guest CPU execution AOT. Preserve the draw
 and report unsupported work without substituting or skipping shaders.
 Do not publish a diagnostic build as playable. Use public installation with
 no installation password for requested Pgyer releases.
+
+## Storage and directory management
+
+Apply these rules to Mac and iPhone builds, worktrees, experiments, diagnostics
+and scripts run outside the checkout. Preserve the [launcher's data paths](packaging/macos/launcher/COMMUNITY.md),
+including portable `GOW3-Data/`. Never use player data as scratch space.
+
+### Directory layout
+
+- Record the absolute game root for each dump/version in local configuration
+  outside Git. Prefer the existing external volume. Before writing, verify the
+  resolved path, mounted volume identity, write access and free space including
+  working headroom. Stop on failure. Never silently switch disks, recreate a
+  missing mount point or put outputs in iCloud Desktop or Documents.
+- Reuse existing directories under the game root. Keep originals, extracted
+  inputs, mods, saves and releases separate from disposable outputs. Reuse the
+  main build roots (`_macos-arm64-build/`, `_ios-arm64-build/`) where applicable.
+  Follow the [Play build layout](packaging/ios/PLAY.md) for Mac replay too.
+  Keep AOT objects, Metal libraries and compiler caches separate by target SDK.
+  Share verified inputs only when game version, hashes and build receipts match.
+- Keep new worktrees together outside the checkout. Use Git to find and reuse
+  an existing worktree first. Put branch outputs under `_build/<branch-id>/`
+  and one-off runs under `_build/experiments/<task-id>/`. Explicitly direct
+  temporary extraction, signing, DerivedData, tool caches and logs to the
+  intended directories. Keep local configuration, keys and generated files
+  out of Git.
+- Record each experiment's purpose, process, directory identity, start time,
+  status and expiry. Keep baselines, variants, isolated test saves and captures
+  together. Do not duplicate a game, shader library or cache for A/B tests.
+  Limit raw captures to 120 seconds by default and retain only the relevant
+  sample. Never archive an entire rolling capture stream. Save logs, concise
+  results and reproducibility details outside the scratch directory before cleanup.
+
+### Migration and cleanup
+
+- Preview moves, copies and deletions first. Stop affected writers. Move within
+  a volume. Across volumes, keep the source until content hashes and updated
+  references verify. Resume interrupted migrations from the recorded plan.
+  Remove verified obsolete paths without leaving compatibility symlinks or
+  duplicate caches.
+- Clean only confirmed task-owned files. Never follow symlinks or delete a
+  tree based on its name or age alone. Protect saves, keys, unique caches,
+  active inputs, published assets and referenced dependencies. Leave unknown
+  ownership or references for review. Count hard links once by device and inode
+  and check actual freed space with `df` on APFS.
+- Remove successful experiment scratch data immediately. Retain failed,
+  cancelled or interrupted scratch data for at most 48 hours. Keep successful
+  build and run logs for 3 days, failure logs for 7, performance logs for 14
+  and crash logs for 30. Reclaim reproducible intermediates after 7 idle days.
+  Keep the two latest verified deliveries per version and platform with their
+  graphics dependencies, plus pinned or referenced builds. Preserve reports
+  and verification receipts.
+- After merging into `main`, remove completed worktrees and their isolated
+  outputs. Require 7 idle days for historical worktrees. Skip unmerged, active,
+  locked or dirty trees, pending Git operations, untracked files and unreviewed
+  ignored files. Use only non-forced `git worktree remove`. Keep branches and
+  commits.
+- Test storage changes against reruns, failure, cancellation, concurrent use,
+  offline volumes, shared hard links and live references. Report what was
+  retained, removed or left for review.
