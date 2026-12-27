@@ -26,7 +26,7 @@ class Metal4Planes(unittest.TestCase):
                 ["metal", "-std=metal4.0", "-c", "planes.metal", "-o", "planes.air"],
                 ["metallib", "planes.air", "-o", "planes.metallib"],
                 ["clang", "-mmacosx-version-min=26.0", "-fobjc-arc", "-fblocks",
-                 "-Wall", "-Wextra", "-Werror", "-I", ROOT / "packaging/ios",
+                 "-DG3_PLAY_ASPECT=1", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "packaging/ios",
                  ROOT / "tests/metal4_planes.m", "-framework", "Metal",
                  "-framework", "Foundation", "-o", "probe"],
             ]:

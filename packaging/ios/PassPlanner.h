@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Adapter for the unmodified nxnative pass state and load/store decisions.
+// Adapter for nxnative clear state and Metal 4 attachment lifetimes.
 #pragma once
 #import <Metal/Metal.h>
+#import "SceneTexture.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_depth_clear.h"
-#include "third_party/nxnative/dm/gfx/nvn/store_state.inc"
 
 typedef struct {
 #include "third_party/nxnative/dm/gfx/nvn/pass_clear.inc"
@@ -31,14 +31,14 @@ static inline BOOL g3StencilOnly(uint32_t control,uint32_t render,uint32_t overr
 // nxnative rp_begin / rp_flush: a pending clear belongs to the attachment,
 // not the first primitive's scissor. With only a depth/stencil attachment
 // and no explicit renderTargetWidth/Height the Metal pass covers the full
-// texture. Keep the original restrictions for mixed attachments and any
-// sampled inputs that might require the cleared contents first.
+// texture. Draw bounds are guest pixels, including when the backing store
+// has been scaled. Mixed attachments must also match physically (checked
+// by geometry before calling this helper).
 static inline BOOL g3CanFoldDepth(id<MTLTexture> pending,id<MTLTexture> depth,
-                                  BOOL depthOnly,BOOL samplesImages,
+                                  BOOL depthOnly,BOOL samplesDepth,
                                   unsigned width,unsigned height) {
-    if (!pending || depth!=pending || samplesImages || !width || !height) return NO;
-    if (depthOnly) return width<=depth.width && height<=depth.height;
-    return width==depth.width && height==depth.height;
+    if (!pending || depth!=pending || samplesDepth || !width || !height) return NO;
+    return depthOnly ? g3Contains(depth,width,height) : g3Matches(depth,width,height);
 }
 
 static inline void g3LoadPlanes(MTL4RenderPassDescriptor *pd,id<MTLTexture> t,BOOL depth,BOOL stencil,G3Clear R) {
@@ -51,11 +51,20 @@ static inline void g3LoadDepth(MTL4RenderPassDescriptor *pd,id<MTLTexture> t,BOO
     g3LoadPlanes(pd,t,YES,stencil,R);
 }
 
-// We can prove the loaded contents dead only when the very next operation
-// replaces both planes in full. Otherwise guest aliases may still read them.
-static inline void g3EndDepth(id<MTL4RenderCommandEncoder> g_enc,BOOL depth,BOOL stencil,BOOL loaded,BOOL discard) {
-    int g_nsd=depth+stencil;
-    sd_att planes[]={{.depth=1,.load=loaded,.wrote=!discard},{.depth=2,.load=loaded,.wrote=!discard}};
-    sd_att *g_sd=planes+!depth;
-#include "third_party/nxnative/dm/gfx/nvn/pass_store.inc"
+// Splitting a multisampled pass spills every sample. Avoid paying for a
+// short prefix (earlier passes in the segment also count toward the cut)
+// or a short tail. Keep visibility and single-sample scheduling unchanged.
+static inline unsigned g3SplitTail(unsigned threshold,unsigned draws,NSUInteger samples,BOOL query) {
+    if (!threshold) return 0;
+    if (samples<=1 || query) return MAX(threshold/4,16u);
+    return draws<threshold ? 0 : MAX(threshold/2,16u);
+}
+
+// A verified full replacement immediately follows this encoder. That kills
+// both planes even when this encoder itself began with a clear. Otherwise
+// store every bound plane, including read-only data needed by guest aliases.
+static inline void g3EndDepth(id<MTL4RenderCommandEncoder> encoder,BOOL depth,BOOL stencil,BOOL replaced) {
+    MTLStoreAction action=replaced ? MTLStoreActionDontCare : MTLStoreActionStore;
+    if (depth) [encoder setDepthStoreAction:action];
+    if (stencil) [encoder setStencilStoreAction:action];
 }

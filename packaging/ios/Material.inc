@@ -115,6 +115,10 @@
     if (!address || pitch<w || pitch>8192 || h>8192 || (t[3]>>28!=9 && t[3]>>28!=11 && t[3]>>28!=13 && t[3]>>28!=14) || ((t[3]>>12)&15)) return nil;
     unsigned slot=gow3_ios_slot(address);
     id<MTLTexture> surface=slot<16 ? _targets[slot] : G3_SURFACE_GET(address);
+    // An alias or a late shader variant can still reference the pending
+    // attachment. Materialize the clear before any resolve or feedback copy.
+    if (_pendingDepth && surface && g3TextureRoot(surface)==g3TextureRoot(_pendingDepth) &&
+        ![self landClear:NULL]) return nil;
     // Same exact layout and G/R/0/1 mapping as the specialized exposure
     // pass. This is a view of the live producer, not a CPU texture upload.
     if (t[1]>>20==0x1c5 && t[3]==0x94e00225) {

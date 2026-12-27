@@ -643,7 +643,7 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     if (!batch) return YES;
     _pass=nil;
     [_replay breakPass:reason draws:batch.draws];
-    if (batch.depth) g3EndDepth(batch.encoder,!batch->stencilOnly,batch.stencil || batch->cleared,!batch->cleared,batch->discardDepth);
+    if (batch.depth) g3EndDepth(batch.encoder,!batch->stencilOnly,batch.stencil || batch->cleared,batch->discardDepth);
     if (_textureUsageTrace)
         g3TextureProbeEnd(batch.encoder,reason,batch.draws,batch->discardDepth);
     g3ProfileEnd(batch.encoder,batch.draws,'R');
@@ -1105,9 +1105,15 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     // The specialized exposure path already requires a distinct producer.
     // Its G/R view cannot use the generic BGRA attachment-feedback copy.
     if (incompleteExposure && feedback) return g3DrawError(draw,__LINE__);
-    if (_pendingDepth && !g3CanFoldDepth(_pendingDepth,depth,!target && !second,
-        vertex.images || fragment.images,draw->width,draw->height) && ![self landClear:error])
-        return g3DrawError(draw,__LINE__);
+    if (_pendingDepth) {
+        // An unrelated material does not consume a pending Z clear. Check
+        // both guest planes here and the actual bound view in Material.inc.
+        uintptr_t z=_pendingDepthAddress, s=[_stencilAddresses[@(z)] unsignedLongLongValue];
+        BOOL reads=g3ReadsOutput(&vertex,z) || g3ReadsOutput(&fragment,z) ||
+                   (s && (g3ReadsOutput(&vertex,s) || g3ReadsOutput(&fragment,s)));
+        if (!g3CanFoldDepth(_pendingDepth,depth,!target && !second,reads,draw->width,draw->height) &&
+            ![self landClear:error]) return g3DrawError(draw,__LINE__);
+    }
 
     BOOL stencilOnly=stencil && color && g3StencilOnly(control,c[0],c[3],_boundsSupported,_pendingDepth!=nil);
     if (_pass) {
@@ -1136,9 +1142,10 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     // slot until the independent flip queue has an exact producer ticket.
     if (slot==16 && _pass && !_pass->skipSplit && (!_pass.visibility || !_strictWaits) && !_pendingDepth) {
         unsigned n=[_replay splitThreshold:_pass.draws splits:_pass->splits];
-        if (n) {
+        unsigned tail=n ? g3SplitTail(n,_pass.draws,samples,_pass.visibility!=nil) : 0;
+        if (tail) {
             G3Lookahead stop;
-            if (!g3InspectPass(draw,MAX(n/4,16u),&stop)) {
+            if (!g3InspectPass(draw,tail,&stop)) {
                 _pass->skipSplit=YES;
                 if (_traceFetch) {
                     static unsigned skips[256]; // serial PM4 worker
@@ -1653,7 +1660,7 @@ retryPipeline:
             [set addAllocation:depth];
             batch->cleared=!!_pendingDepth;
             g3LoadPlanes(pass,depth,!stencilOnly,stencil || batch->cleared,batch->cleared ? _clear : (G3Clear){0});
-            // sd_finish chooses the final store only when the pass ends.
+            // The next operation determines whether these planes must survive.
             if (!stencilOnly) pass.depthAttachment.storeAction=MTLStoreActionUnknown;
             if (stencil || batch->cleared) pass.stencilAttachment.storeAction=MTLStoreActionUnknown;
             if (batch->cleared) {

@@ -83,6 +83,25 @@ int main(int argc,char **argv) { @autoreleasepool {
     assert(!g3CanFoldDepth(depth,depth,YES,NO,w+1,h));
     assert(!g3CanFoldDepth(depth,depth,YES,NO,0,h));
     assert(g3CanFoldDepth(depth,depth,NO,NO,w,h));
+    assert(!g3SplitTail(0,128,2,NO));
+    assert(!g3SplitTail(128,127,2,NO));
+    assert(g3SplitTail(128,128,2,NO)==64);
+    assert(g3SplitTail(128,12,1,NO)==32);
+    assert(g3SplitTail(128,12,2,YES)==32);
+    g3TagScene(depth,(G3PlayExtent){128,96});
+    assert(g3CanFoldDepth(depth,depth,NO,NO,128,96));
+    assert(!g3CanFoldDepth(depth,depth,NO,YES,128,96));
+    assert(!g3CanFoldDepth(depth,depth,NO,NO,w,h));
+    assert(g3CanFoldDepth(depth,depth,YES,NO,128,48));
+    // A clear followed by a full replacement may drop both stores. The
+    // replacement is folded into the masked pass below, including its holes.
+    g3LoadDepth(pass,depth,YES,g3ClearValues(.125f,0x77));
+    pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=MTLStoreActionUnknown;
+    id<MTL4RenderCommandEncoder> first=[cmd renderCommandEncoderWithDescriptor:pass];
+    orderedRender(first);
+    g3EndDepth(first,YES,YES,YES);
+    [first endEncoding];
+    pass=[MTL4RenderPassDescriptor new];
     g3LoadDepth(pass,depth,YES,g3ClearValues(.618f,0x12));
     id<MTL4RenderCommandEncoder> encoder=[cmd renderCommandEncoderWithDescriptor:pass];
     orderedRender(encoder);
@@ -108,7 +127,7 @@ int main(int argc,char **argv) { @autoreleasepool {
         [encoder setDepthStencilState:test_state];
         [encoder setStencilReferenceValue:0x12];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        g3EndDepth(encoder,!i,YES,YES,NO);
+        g3EndDepth(encoder,!i,YES,NO);
         [encoder endEncoding];
         __auto_type blit=[cmd computeCommandEncoder]; orderedCompute(blit);
         [blit copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:(MTLOrigin){0,0,0} sourceSize:(MTLSize){w,h,1} toBuffer:colors[i] destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row*h];[blit endEncoding];
