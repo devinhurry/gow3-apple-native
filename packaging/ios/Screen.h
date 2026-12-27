@@ -8,6 +8,7 @@
 @property(nonatomic, readonly) id<MTLDevice> device;
 #if G3_PLAY_ASPECT
 @property(nonatomic) G3PlayQuality playQuality;
+@property(nonatomic) BOOL metalFXEnabled;
 @property(nonatomic) CGSize playViewport;
 - (BOOL)requestAdaptiveScene;
 - (BOOL)requestSceneSize:(G3PlayExtent)size;

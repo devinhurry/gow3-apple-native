@@ -24,6 +24,8 @@
 #import "MobileEnv.h"
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
 #import "MobilePerformanceSettings.h"
+#import "MobileOutputSettings.h"
+#import <MetalFX/MetalFX.h>
 #import "Launcher.h"
 #import "QuickMenu.h"
 #define G3_AUDIO_GAP_RUNTIME 1
@@ -145,7 +147,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     UIButton *_playButton, *_sceneButton;
     G3QuickMenu *_quickMenu;
     BOOL _playRequested;
-    unsigned _playOutputWidth;
+    unsigned _playOutputHeight;
 #endif
     NSURL *_selectedGraphicsURL, *_readyGraphicsURL;
     NSDictionary<NSString *,NSURL *> *_discoveredGames;
@@ -191,6 +193,14 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         [_playButton addTarget:self action:@selector(startPlay) forControlEvents:UIControlEventTouchUpInside];
         NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
         __weak G3Controller *owner=self;
+#if G3_PLAY_ASPECT
+        _launcher.metalFX.enabled=[MTLFXSpatialScalerDescriptor supportsMetal4FX:_screen.device];
+        [_launcher.metalFX addAction:[UIAction actionWithHandler:^(UIAction *action) {
+            [owner selectMetalFX:((UISwitch *)action.sender).on];
+        }] forControlEvents:UIControlEventValueChanged];
+#else
+        _launcher.metalFX.enabled=NO;
+#endif
         _launcher.resetPage=^(BOOL logs) { [owner resetSettings:logs]; };
         [_launcher.hud addAction:[UIAction actionWithHandler:^(UIAction *action) {
             [defaults setBool:((UISwitch *)action.sender).on forKey:@"ShowGameFPS"];
@@ -279,13 +289,25 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     id raw=[NSUserDefaults.standardUserDefaults objectForKey:@"G3PrePlayFPSCap"];
     return [raw isKindOfClass:NSNumber.class] && [raw isEqual:@30] ? g3PrePlayCap(30) : 0;
 }
-- (unsigned)mobileOutputWidth {
-    id raw=[NSUserDefaults.standardUserDefaults objectForKey:@"G3PrePlayOutputWidth"];
-    if(![raw isKindOfClass:NSNumber.class]) return 0;
-    if([raw isEqual:@960]) return 960;
-    return [raw isEqual:@1280] ? 1280 : 0;
+- (void)selectOutput:(unsigned)height {
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    if (height) [defaults setInteger:height forKey:G3OutputHeightKey];
+    else [defaults removeObjectForKey:G3OutputHeightKey];
+    if (_screen.showVideo) {
+        _playOutputHeight=height;
+        g3ApplyOutput(_art,height);
+        g3_mobile_log("play-output drawable=%.0fx%.0f",_art.drawableSize.width,_art.drawableSize.height);
+    }
+    [self refreshGraphicsMenu];
 }
 #if G3_PLAY_ASPECT
+- (void)selectMetalFX:(BOOL)enabled {
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:G3MetalFXKey];
+    _screen.metalFXEnabled=enabled;
+    [self refreshGraphicsMenu];
+    if (_screen.showVideo) [self requestGamePresentation:YES];
+}
+
 - (BOOL)adaptiveSceneSelected {
     return [NSUserDefaults.standardUserDefaults boolForKey:@"G3AdaptiveScene"];
 }
@@ -383,13 +405,13 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 - (void)resetSettings:(BOOL)logs {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     NSArray *keys=logs ? @[G3PerformanceDiagnosticsKey,G3AudioDiagnosticsKey] :
-        @[@"G3PrePlayFPSCap",@"G3PrePlayOutputWidth",@"G3ScenePreset",@"G3CustomSceneSize",@"G3AdaptiveScene",@"ShowGameFPS"];
+        @[@"G3PrePlayFPSCap",G3OutputHeightKey,G3MetalFXKey,@"G3ScenePreset",@"G3CustomSceneSize",@"G3AdaptiveScene",@"ShowGameFPS"];
     for (NSString *key in keys) [defaults removeObjectForKey:key];
     [self refreshGraphicsMenu];
 }
 
 - (void)refreshGraphicsMenu {
-    unsigned cap=[self mobileFPSCap],output=[self mobileOutputWidth];
+    unsigned cap=[self mobileFPSCap];
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     _launcher.hud.on=[defaults boolForKey:@"ShowGameFPS"];
     _launcher.performance.on=g3PerformanceDiagnosticsOn(defaults);
@@ -407,27 +429,25 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     }];
     autoRate.state=cap ? UIMenuElementStateOff : UIMenuElementStateOn;
     limit.state=cap ? UIMenuElementStateOn : UIMenuElementStateOff;
-    NSMutableArray<UIAction *> *sizes=[NSMutableArray array];
-    for(NSNumber *value in @[@0,@1280,@960]) {
-        unsigned width=value.unsignedIntValue;
-        NSString *name=width ? [NSString stringWithFormat:@"宽度 %u 像素",width] : @"自动（匹配屏幕）";
-        UIAction *size=[UIAction actionWithTitle:name image:nil identifier:nil handler:^(__kindof UIAction *action){
-            if(width) [NSUserDefaults.standardUserDefaults setObject:value forKey:@"G3PrePlayOutputWidth"];
-            else [NSUserDefaults.standardUserDefaults removeObjectForKey:@"G3PrePlayOutputWidth"];
-            [weakSelf refreshGraphicsMenu];
-        }];
-        size.state=output==width ? UIMenuElementStateOn : UIMenuElementStateOff;
-        [sizes addObject:size];
-    }
+    unsigned output=g3MobileOutput(defaults);
+    UIMenu *outputs=g3MobileOutputMenu(output,^(unsigned height) {
+        [weakSelf selectOutput:height];
+    });
+    _launcher.metalFX.on=_launcher.metalFX.enabled && [defaults boolForKey:G3MetalFXKey];
     [_launcher.rate show:cap ? @"30 FPS" : @"自动"
                    menu:[UIMenu menuWithTitle:@"显示帧率上限" children:@[autoRate,limit]]];
-    [_launcher.output show:output ? [NSString stringWithFormat:@"宽 %u px",output] : @"匹配屏幕"
-                     menu:[UIMenu menuWithTitle:@"输出分辨率" children:sizes]];
+    [_launcher.output show:g3OutputLabel(output) menu:outputs];
     NSString *resolution=@"720p";
 #if G3_PLAY_ASPECT
     UIMenu *scene=[self sceneMenu];
-    _sceneButton.menu=scene;
-    _sceneButton.accessibilityValue=scene.title;
+    UIAction *fx=[UIAction actionWithTitle:@"MetalFX 放大" image:nil identifier:nil handler:^(UIAction *action) {
+        [weakSelf selectMetalFX:![NSUserDefaults.standardUserDefaults boolForKey:G3MetalFXKey]];
+    }];
+    fx.state=_launcher.metalFX.on ? UIMenuElementStateOn : UIMenuElementStateOff;
+    fx.subtitle=_launcher.metalFX.enabled ? @"仅在输出大于游戏视频缓冲时生效" : @"此设备不支持 MetalFX";
+    if (!_launcher.metalFX.enabled) fx.attributes=UIMenuElementAttributesDisabled;
+    _sceneButton.menu=[UIMenu menuWithTitle:@"画面设置" children:@[scene,outputs,fx]];
+    _sceneButton.accessibilityValue=[NSString stringWithFormat:@"%@，%@",scene.title,outputs.title];
     G3PlayExtent size=[self sceneChoice];
     if ([self adaptiveSceneSelected]) resolution=@"动态 360–540p";
     else if ([defaults objectForKey:@"G3CustomSceneSize"])
@@ -437,7 +457,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #else
     _launcher.scene.hidden=YES;
 #endif
-    [_launcher summary:resolution outputWidth:output cap:cap];
+    [_launcher summary:resolution outputHeight:output cap:cap];
 }
 - (void)startPlay {
     if(_busy) return;
@@ -505,10 +525,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         }
         _art.frame=video;
 #if !defined(G3_IOS_FIRST_BATTLE)
-        if (_playOutputWidth) {
-            unsigned height=g3PlayOutputHeight(_playOutputWidth,video.size.width,video.size.height);
-            _art.drawableSize=CGSizeMake(_playOutputWidth,height);
-        }
+        g3ApplyOutput(_art,_playOutputHeight);
 #endif
         _pad.frame = self.view.safeAreaLayoutGuide.layoutFrame;
         [_fpsHUD layoutInPad:_pad];
@@ -565,7 +582,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #if !defined(G3_IOS_FIRST_BATTLE)
     [_quickMenu place];
     _launcher.hidden=_screen.showVideo;
-    _art.autoResizeDrawable = !_screen.showVideo || !_playOutputWidth;
+    _art.autoResizeDrawable = !_screen.showVideo || !_playOutputHeight;
 #endif
     [self syncFPSHUD];
     _art.layer.cornerRadius = _screen.showVideo ? 0 : 10;
@@ -801,18 +818,21 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _playRequested=NO;
     [_launcher discovery:@"正在校验镜像"];
     const unsigned cap=_playButton ? [self mobileFPSCap] : 0;
-    _playOutputWidth=_playButton ? g3PrePlayOutput([self mobileOutputWidth]) : 0;
+    _playOutputHeight=_playButton ? g3MobileOutput(NSUserDefaults.standardUserDefaults) : 0;
     _screen.mobilePresentationFPSCap=cap;
 #if G3_PLAY_ASPECT
     _screen.playViewport=self.view.bounds.size;
-    if (_launcher) _screen.playQuality=g3MobileQuality(NSUserDefaults.standardUserDefaults);
+    if (_launcher) {
+        _screen.playQuality=g3MobileQuality(NSUserDefaults.standardUserDefaults);
+        _screen.metalFXEnabled=_launcher.metalFX.on;
+    }
     if (!([self adaptiveSceneSelected] ? [_screen requestAdaptiveScene] : [_screen requestSceneSize:[self sceneChoice]])) {
         [self error:@"请在图形设置中选择较小的内部渲染尺寸。" retry:YES];
         return;
     }
     [self refreshGraphicsMenu];
 #endif
-    g3_mobile_log("preplay-graphics presentation-cap=%u drawable-width=%u",cap,_playOutputWidth);
+    g3_mobile_log("preplay-graphics presentation-cap=%u output-height=%u metalfx=%d",cap,_playOutputHeight,_launcher.metalFX.on);
     const int audioDiagnostics=_playButton ? g3AudioDiagnosticsChoice(NSUserDefaults.standardUserDefaults) : -1;
     const bool audioApplied=g3_mobile_env_apply_audio_choice(audioDiagnostics);
     const bool audioEnabled=g3_mobile_env_flag("GOW3_AUDIO_STATS");

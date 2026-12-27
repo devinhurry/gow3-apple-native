@@ -4,6 +4,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <os/proc.h>
 #import "PlayAspect.h"
+#import "PlayOutput.h"
 
 // Keep the same UIActions for menu selection and the adjacent step buttons.
 @interface G3LauncherChoice : UIView
@@ -173,9 +174,9 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 @interface G3Launcher : UIView
 @property(nonatomic,readonly) UIButton *play, *choose, *editions;
 @property(nonatomic,readonly) G3LauncherChoice *scene, *output, *rate;
-@property(nonatomic,readonly) UISwitch *hud, *performance, *audio;
+@property(nonatomic,readonly) UISwitch *hud, *metalFX, *performance, *audio;
 @property(nonatomic,copy) void (^resetPage)(BOOL diagnostics);
-- (void)summary:(NSString *)scene outputWidth:(unsigned)width cap:(unsigned)cap;
+- (void)summary:(NSString *)scene outputHeight:(unsigned)height cap:(unsigned)cap;
 - (void)discovery:(NSString *)status;
 - (void)game:(NSString *)rom shader:(G3ShaderStatus)status fingerprint:(NSString *)number issue:(NSString *)issue;
 @end
@@ -191,7 +192,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     NSArray<UILabel *> *_captions;
     NSArray<UIView *> *_rules;
     NSString *_resolution;
-    unsigned _width, _cap;
+    unsigned _outputHeight, _cap;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
@@ -252,11 +253,12 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _output=[[G3LauncherChoice alloc] initWithName:@"输出分辨率"];
     _rate=[[G3LauncherChoice alloc] initWithName:@"帧率上限"];
     for (UIView *row in @[_scene,_output,_rate]) [_display addSubview:row];
-    _hud=[UISwitch new]; _performance=[UISwitch new]; _audio=[UISwitch new];
-    _captions=@[g3Text(_display,@"性能浮窗"),g3Text(_logs,@"性能诊断"),g3Text(_logs,@"掉音诊断")];
+    _hud=[UISwitch new]; _metalFX=[UISwitch new]; _performance=[UISwitch new]; _audio=[UISwitch new];
+    _captions=@[g3Text(_display,@"MetalFX 放大"),g3Text(_display,@"性能浮窗"),
+                g3Text(_logs,@"性能诊断"),g3Text(_logs,@"掉音诊断")];
     _rules=@[g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_logs)];
     NSUInteger i=0;
-    for (UISwitch *control in @[_hud,_performance,_audio]) {
+    for (UISwitch *control in @[_metalFX,_hud,_performance,_audio]) {
         UILabel *caption=_captions[i++];
         caption.textAlignment=NSTextAlignmentLeft;
         control.accessibilityLabel=caption.text;
@@ -290,7 +292,9 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
         [button setBackgroundImage:button.selected ? _stroke : nil forState:UIControlStateNormal];
     }
     _foot.text=sender==_effects ? @"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。" :
-        _logs.hidden ? @"更改将在下次启动游戏时生效" : @"下次启动游戏时记录到 log.txt";
+        _logs.hidden ? (_metalFX.enabled ? @"MetalFX 只在放大时生效。游戏中也可切换输出分辨率。" :
+                                       @"此设备不支持 MetalFX。游戏中也可切换输出分辨率。") :
+                       @"下次启动游戏时记录到 log.txt";
 }
 - (void)reset {
     if (!_quality.hidden) [_quality reset];
@@ -331,8 +335,8 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _choose.accessibilityHint=_rom.accessibilityHint=@"选择本地游戏镜像或着色器";
     [self setNeedsLayout];
 }
-- (void)summary:(NSString *)scene outputWidth:(unsigned)width cap:(unsigned)cap {
-    _resolution=scene; _width=width; _cap=cap;
+- (void)summary:(NSString *)scene outputHeight:(unsigned)height cap:(unsigned)cap {
+    _resolution=scene; _outputHeight=height; _cap=cap;
     [self setNeedsLayout];
 }
 - (void)layoutSubviews {
@@ -353,10 +357,8 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _play.titleLabel.font=g3TitleFont(MAX(18,5.7*u));
     _play.frame=CGRectMake(mid-menuWidth/2,y+.53*h-row,menuWidth,row);
     _open.frame=CGRectOffset(_play.frame,0,row);
-    CGFloat output=_width ? g3PlayOutputHeight(_width,MAX(self.bounds.size.width,self.bounds.size.height),MIN(self.bounds.size.width,self.bounds.size.height)) :
-        MIN(self.bounds.size.width,self.bounds.size.height)*self.contentScaleFactor;
-    NSString *summary=[NSString stringWithFormat:@"%@ / %.0fp   %@",
-        _resolution,output,_cap ? @"30 FPS" : @"帧率自动"];
+    NSString *summary=[NSString stringWithFormat:@"渲染 %@  输出 %@  %@",
+        _resolution,g3OutputLabel(_outputHeight),_cap ? @"30 FPS" : @"帧率自动"];
     _open.accessibilityValue=summary;
     NSMutableAttributedString *title=[[NSMutableAttributedString alloc] initWithString:summary attributes:@{
         NSFontAttributeName:[UIFont systemFontOfSize:MAX(13,3.45*u) weight:UIFontWeightMedium],
@@ -422,12 +424,14 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _rate.frame=CGRectOffset(_scene.frame,0,row*2);
     for (NSUInteger i=0;i<_rules.count;i++) _rules[i].frame=CGRectMake(0,row*(i%3+1),span,.5);
     NSUInteger i=0;
-    for (UISwitch *control in @[_hud,_performance,_audio]) {
-        CGFloat center=(i==0 ? 3.5 : i-.5)*row;
+    for (UISwitch *control in @[_metalFX,_hud,_performance,_audio]) {
+        CGFloat center=(i<2 ? 3.5 : i-1.5)*row;
+        CGFloat cell=i<2 ? span*.4625 : span;
+        CGFloat x=i==1 ? span-cell : 0;
         UILabel *caption=_captions[i++];
         caption.font=[UIFont systemFontOfSize:MIN(23,MAX(14,row*.28)) weight:UIFontWeightMedium];
-        caption.frame=CGRectMake(0,center-row/2,span-64,row);
-        control.center=CGPointMake(span-control.bounds.size.width/2-12,center);
+        caption.frame=CGRectMake(x,center-row/2,MAX(0,cell-control.bounds.size.width-9),row);
+        control.center=CGPointMake(x+cell-control.bounds.size.width/2-4,center);
     }
 }
 @end

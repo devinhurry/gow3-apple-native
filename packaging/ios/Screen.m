@@ -15,6 +15,7 @@ typedef struct {
 #include "PrePlayGraphics.h"
 #if G3_PLAY_ASPECT
 #include "AdaptiveScene.h"
+#import "SpatialOutput.h"
 G3PlayQuality g3ActiveQuality;
 #endif
 #include "MetalDisplayLink30.h"
@@ -329,6 +330,9 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     NSDictionary<NSString *,NSData *> *_recipes, *_catalog, *_fetches;
     NSData *_checkedPairs;
     id<MTL4Compiler> _compiler;
+#if G3_PLAY_ASPECT
+    id<MTL4FXSpatialScaler> _spatialScaler;
+#endif
     G3LiveCache *_liveShaders;
     _Atomic(unsigned) _translatedVS, _translatedPS;
     G3LiveLibrarySlot _liveLibraries[G3LiveCacheLimit];
@@ -3575,13 +3579,34 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     id<MTL4ArgumentTable> table = [_device newArgumentTableWithDescriptor:layout error:error];
     if (!table) return NO;
     [table setAddress:uv.gpuAddress atIndex:0];
-    [table setTexture:source.gpuResourceID atIndex:0];
+    id<MTLTexture> sampled=source;
+#if G3_PLAY_ASPECT
+    id<MTL4FXSpatialScaler> fx=nil;
+    if (drawable && self.showVideo) {
+        G3PlayExtent size=self.metalFXEnabled ?
+            g3SpatialExtent(source.width,source.height,target.width,target.height) : (G3PlayExtent){0};
+        if (size.width) {
+            fx=g3SpatialScaler(_spatialScaler,_compiler,source,size,error);
+            if (!fx) return NO;
+            if (fx!=_spatialScaler)
+                g3RenderLog("Metal 4 MetalFX spatial %lux%lu -> %ux%u",(unsigned long)source.width,
+                            (unsigned long)source.height,size.width,size.height);
+            sampled=fx.outputTexture;
+        } else if (_spatialScaler) {
+            g3RenderLog("Metal 4 output linear %lux%lu -> %lux%lu",(unsigned long)source.width,
+                (unsigned long)source.height,(unsigned long)target.width,(unsigned long)target.height);
+        }
+        _spatialScaler=fx;
+    }
+#endif
+    [table setTexture:sampled.gpuResourceID atIndex:0];
 
     id<MTLResidencySet> resources = [_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new]
                                                                     error:error];
     if (!resources) return NO;
     [resources addAllocation:uv];
     [resources addAllocation:source];
+    if (sampled!=source) [resources addAllocation:sampled];
     if (!drawable) [resources addAllocation:target];
     [resources commit];
     id<MTL4CommandAllocator> allocator = [_device newCommandAllocator];
@@ -3590,6 +3615,12 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     [commands beginCommandBufferWithAllocator:allocator];
     [commands useResidencySet:resources];
     if (drawable) [commands useResidencySet:drawable.layer.residencySet];
+#if G3_PLAY_ASPECT
+    if (fx) {
+        fx.colorTexture=source;
+        [fx encodeToCommandBuffer:commands];
+    }
+#endif
     MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
     pass.colorAttachments[0].texture = target;
     pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
@@ -3604,11 +3635,20 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     [encoder setArgumentTable:table atStages:MTLRenderStageVertex | MTLRenderStageFragment];
     [encoder setViewport:(MTLViewport){0, 0, target.width, target.height, 0, 1}];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+#if G3_PLAY_ASPECT
+    // orderedRender made the scaler's writes visible to this read. Finish
+    // sampling before the next frame on this queue reuses its private output.
+    if (fx) [encoder barrierAfterStages:MTLStageFragment beforeQueueStages:MTLStageAll
+                      visibilityOptions:MTL4VisibilityOptionDevice];
+#endif
     [encoder endEncoding];
     [commands endCommandBuffer];
 
     MTL4CommitOptions *options = [MTL4CommitOptions new];
     NSArray *inFlight = @[allocator, commands, table, resources, uv, source, target, _pipeline];
+#if G3_PLAY_ASPECT
+    if (fx) inFlight=[inFlight arrayByAddingObject:fx];
+#endif
     __block uint64_t generation=0;
 #if TARGET_OS_IOS
     BOOL presenting=drawable!=nil;
@@ -3772,6 +3812,9 @@ static NSData *airFit43Reject(const char *stage) {
     os_unfair_lock_unlock(&_hudDisplayLock);
 #endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    // The staged drawable was acquired for the previous output size. Drop
+    // it before prefetch so the 30 Hz driver can immediately get a new one.
+    if (_host30.view==view) _host30.fallbackDrawable=nil;
     [self requestMobilePresentation:view retained:YES];
 #else
     requestDraw(view);

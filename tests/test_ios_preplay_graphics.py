@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import os
 import pathlib
+import platform
+import sys
 import re
 import subprocess
 import tempfile
@@ -27,9 +30,9 @@ class PrePlay(unittest.TestCase):
 #include "PrePlayGraphics.h"
 #include "PlayAspect.h"
 int main(void) {
-    assert(g3PrePlayOutput(960)==960 && g3PlayOutputHeight(960,16,9)==540);
-    assert(g3PrePlayOutput(1280)==1280 && g3PlayOutputHeight(1280,16,9)==720);
-    assert(g3PrePlayOutput(1920)==0 && g3PlayOutputHeight(0,16,9)==0);
+    assert(g3PlayOutputHeight(960,16,9)==540);
+    assert(g3PlayOutputHeight(1280,16,9)==720);
+    assert(g3PlayOutputHeight(0,16,9)==0);
     assert(g3PrePlayPresentDelay(1,2,0)==0 && g3PrePlayPresentDelay(1,2,60)==0);
     assert(g3PrePlayPresentDelay(0,1,30)==0 && g3PrePlayPresentDelay(2,1,30)==0);
     assert(g3PrePlayPresentDelay(1,33333334,30)==1);
@@ -181,6 +184,18 @@ int main(void) {
 ''', text=True, check=True)
             subprocess.run([out], check=True)
 
+    @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64" and
+                         int(platform.mac_ver()[0].split(".")[0]) >= 26, "requires macOS 26 and Apple Silicon")
+    def test_output_and_spatial_scaler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "output"
+            subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64",
+                            "-mmacosx-version-min=26.0", "-fobjc-arc", "-fblocks", "-Wall", "-Wextra",
+                            "-Werror", "-I", IOS, pathlib.Path(__file__).with_name("ios_play_output.m"),
+                            "-framework", "Foundation", "-framework", "AppKit", "-framework", "MetalKit",
+                            "-framework", "Metal", "-framework", "MetalFX", "-o", out], check=True)
+            subprocess.run([out], env=dict(os.environ, MTL_DEBUG_LAYER="1"), check=True)
+
     def test_actual_launcher_and_drawable_wiring(self):
         app=(IOS/"App.m").read_text()
         screen=(IOS/"Screen.m").read_text()
@@ -188,12 +203,15 @@ int main(void) {
         self.assertIn("if(![_pins[@\"preview\"] boolValue])",app)
         self.assertIn("!defined(G3_IOS_FIRST_BATTLE)",app)
         self.assertIn("_screen.mobilePresentationFPSCap=cap",app)
-        self.assertIn("_art.drawableSize=CGSizeMake(_playOutputWidth,height)",app)
+        self.assertIn("g3ApplyOutput(_art,_playOutputHeight)",app)
+        self.assertIn("g3ApplyOutput(_art,height)",app)
+        self.assertIn("[fx encodeToCommandBuffer:commands]",screen)
+        self.assertIn("_host30.fallbackDrawable=nil",screen)
         self.assertIn("_screen.playViewport=self.view.bounds.size",app)
         host=(IOS.parents[1]/"tests/ios_play.m").read_text()
         for viewport in ("bounds.size", "CGSizeMake(view.width,view.height)"):
             self.assertRegex(host, r"screen\.playViewport="+re.escape(viewport)+r";\s*if \(!configureScene\(screen\)\)")
-        self.assertIn("_art.autoResizeDrawable = !_screen.showVideo || !_playOutputWidth",app)
+        self.assertIn("_art.autoResizeDrawable = !_screen.showVideo || !_playOutputHeight",app)
         draw=screen.split("- (void)drawInMTKView:",1)[1]
         self.assertLess(draw.index("if (_host30 || g3LayerLeased"),draw.index("view.currentDrawable"))
         driver=(IOS/"MetalDisplayLink30.inc").read_text()
@@ -225,6 +243,6 @@ int main(void) {
         self.assertNotIn("g3PrePlayPresentDelay",draw)
         self.assertIn("scene.generation",draw)
         self.assertIn("g3PlayExtent(720,viewport.width,viewport.height)",screen)
-        self.assertIn("_sceneButton.menu=scene",app)
+        self.assertIn("children:@[scene,outputs,fx]",app)
         self.assertIn("[_screen requestSceneSize:size]",app)
         self.assertIn(".width=1280,.height=720",screen)
