@@ -333,6 +333,8 @@ static int testIndependentLiveLibraries(NSURL *root,id<MTLDevice> device,id<MTLL
     NSString *entry=nil;
     CHECK([p liveVariantLibraryForRecord:alias entryName:&entry]==first);
     CHECK(entry && atomic_load(&c->libraryCount)==2);
+    G3LiveLibraryCounts built=p.liveLibraryCounts;
+    CHECK(!built.warm && built.demand==2 && !built.knownSource);
     [p rememberAcceptedLiveVariant:a];
     [p rememberAcceptedLiveVariant:alias];
     [p waitUntilIdle];
@@ -405,6 +407,10 @@ static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<
     [p rememberAcceptedLiveVariant:record];
     [p waitUntilIdle];
     G3ArchiveCounts stats=p.archiveCounts;
+    G3LiveLibraryCounts libraries=p.liveLibraryCounts;
+    CHECK(libraries.warm==(unsigned)before);
+    CHECK(libraries.warm+libraries.demand==(unsigned)atomic_load(&direct->libraryCount));
+    CHECK(libraries.knownSource==libraries.warm+(warm && !predictive));
     CHECK(!atomic_load(&direct->count));
     if (warm) {
         CHECK(stats.renderHits>=1 && stats.renderHits<=(predictive ? 2u : 1u) && !stats.compiled && !stats.saved);

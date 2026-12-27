@@ -380,6 +380,12 @@ iPhone 普通 Play 点开始后，在黑色准备页显示实际完成的着色�
 按成功编译的来源分别累计，`prep` 是启动归档准备，`warm` 是后台预热，
 `demand` 是按需编译，`unkeyed` 是没有可缓存描述的直接编译。
 归档缺失次数包含启动探测，定位战斗中现编要看对应时段的计数增量。
+同次退后台的 `shader-live-session` 把绘制着色器和管线分开统计。Mac 回放
+在等待测试归档完成时也输出这一行。`translatedVS` 和 `translatedPS` 是本次运行
+新翻译的顶点和片段程序次数。`libraryWarm`、`libraryDemand` 分别统计在预热
+和实际请求时，由已校验的现场记录成功创建的 Metal 库。`knownSource` 是两者中
+启动时已有相同源码的次数。复用内存中的库、合并并发请求不会增加这些计数。
+重启后可用已保存的源码重新创建库，同时命中原有管线归档。
 `pso-archive-index` 记录实际查档次数 `probes`、索引指向但 Metal 拒绝的次数
 `rejected`、合并的旧文件数 `mergedFiles`、淘汰文件数 `evicted` 和合并时的后台
 编译次数 `rebuilds`。这部分后台编译单独计数。

@@ -845,6 +845,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         g3_render_shader_failure(!vertex,program,"translation-failed",NULL);
         return nil;
     }
+    if (live.translated) atomic_fetch_add_explicit(vertex ? &_translatedVS : &_translatedPS,1,memory_order_relaxed);
 #if TARGET_OS_IOS
     // The library can require a synchronous Metal compile before PSO timing starts.
     const uint64_t libraryStart=resolveStart && live.slot<G3LiveCacheLimit && _liveLibraries[live.slot].token!=live.token ? g3NxNow() : 0;

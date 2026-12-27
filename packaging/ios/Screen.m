@@ -329,6 +329,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     NSData *_checkedPairs;
     id<MTL4Compiler> _compiler;
     G3LiveCache *_liveShaders;
+    _Atomic(unsigned) _translatedVS, _translatedPS;
     G3LiveLibrarySlot _liveLibraries[G3LiveCacheLimit];
     G3ComputeCache *_computeShaders;
     G3LiveLibrarySlot _computeLibraries[G3LiveCacheLimit];
@@ -404,10 +405,23 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     CFTimeInterval _firstShown, _lastShown;
 }
 
+- (void)reportLiveShaders:(G3MetalPipelines *)cache {
+    if (!cache) return;
+    const G3LiveLibraryCounts built=cache.liveLibraryCounts;
+    g3RenderLog("shader-live-session translatedVS=%u translatedPS=%u libraryWarm=%u libraryDemand=%u knownSource=%u",
+                atomic_load(&_translatedVS),atomic_load(&_translatedPS),built.warm,built.demand,built.knownSource);
+}
 #if TARGET_OS_IOS
-- (void)flushPipelineArchive { [self.pipelineCacheForFlush flushArchive]; }
+- (void)flushPipelineArchive {
+    G3MetalPipelines *cache=self.pipelineCacheForFlush;
+    [self reportLiveShaders:cache];
+    [cache flushArchive];
+}
 #elif TARGET_OS_OSX
-- (void)waitForTestPipelineArchive { [_pipelineCache waitUntilIdle]; }
+- (void)waitForTestPipelineArchive {
+    [_pipelineCache waitUntilIdle];
+    [self reportLiveShaders:_pipelineCache];
+}
 #endif
 
 - (void)dealloc {

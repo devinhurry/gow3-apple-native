@@ -329,6 +329,7 @@ static char g3PsoWarmQueueKey;
     // Successful compiler results only. Archive probes, reimports and
     // joins do not count. A failed capture retried directly counts once.
     atomic_uint _prepBuilt, _warmBuilt, _demandBuilt, _unkeyedBuilt;
+    atomic_uint _liveWarmBuilt, _liveDemandBuilt, _liveKnownBuilt;
     NSCondition *_lock;
     NSMutableDictionary<G3PsoExactKey *, G3PipelineEntry *> *_entries;
     NSMutableOrderedSet<G3PsoExactKey *> *_completed;
@@ -630,6 +631,10 @@ static char g3PsoWarmQueueKey;
             }
             @synchronized(_liveBanks) {
                 if (lib) {
+                    // Only the publishing worker created a library. A join,
+                    // token alias or in-memory hit must not count again.
+                    atomic_fetch_add_explicit(demand ? &_liveDemandBuilt : &_liveWarmBuilt,1,memory_order_relaxed);
+                    if (_liveWarmSources[name]) atomic_fetch_add_explicit(&_liveKnownBuilt,1,memory_order_relaxed);
                     [_liveBanks setObject:lib forKey:name];
                     if (_recentLibraries.count>=G3LiveDiskRecords) [_recentLibraries removeObjectAtIndex:0];
                     [_recentLibraries addObject:lib];
@@ -1688,6 +1693,10 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     [_archive reportAndFlush];
 }
 - (G3ArchiveCounts)archiveCounts { return _archive ? _archive.counts : (G3ArchiveCounts){0}; }
+- (G3LiveLibraryCounts)liveLibraryCounts {
+    return (G3LiveLibraryCounts){.knownSource=atomic_load(&_liveKnownBuilt),
+        .warm=atomic_load(&_liveWarmBuilt),.demand=atomic_load(&_liveDemandBuilt)};
+}
 - (void)waitUntilIdle {
     dispatch_sync(_warmQueue, ^{});
     dispatch_group_wait(_warmJobs,DISPATCH_TIME_FOREVER);

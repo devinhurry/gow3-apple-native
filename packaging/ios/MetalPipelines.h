@@ -9,6 +9,10 @@ NS_ASSUME_NONNULL_BEGIN
 extern NSErrorDomain const G3ComputeFunctionErrorDomain;
 enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 
+// Successful Metal library builds from validated live draw records. A
+// source available at launch can be built on either path, even on a PSO hit.
+typedef struct { unsigned warm, demand, knownSource; } G3LiveLibraryCounts;
+
 // Populate only from a verified paired image index before starting prewarm.
 // Recipes carry the payload digest, never a file offset or a process token.
 @interface G3PsoLibraries : NSObject
@@ -109,6 +113,7 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
                                                              error:(NSError * _Nullable * _Nullable)error;
 - (void)flushArchive;
 - (G3ArchiveCounts)archiveCounts;
+- (G3LiveLibraryCounts)liveLibraryCounts;
 
 // Optional look-ahead when the caller already knows an upcoming descriptor.
 // The descriptor is copied; unsupported descriptors and work beyond the
