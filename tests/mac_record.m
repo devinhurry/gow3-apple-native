@@ -372,6 +372,47 @@ static BOOL checkScanoutWrites(G3RecordCase *c,id<MTLRenderPipelineState> render
     return YES;
 }
 
+// Stall the recorder before the slot commit. The CP can prepare its next
+// pass, but a job boundary (even an empty one) must join the enqueue. A
+// separate GPU gate proves the join does not depend on fence completion.
+static BOOL checkVideoHandoff(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipelineState> render) {
+    G3MetalReplay *r=c.replay;
+    NSError *error=nil;
+    __block _Atomic unsigned posted=0;
+    for (unsigned successor=0;successor<2;successor++) {
+        [r advanceFrame];
+        id<MTLSharedEvent> gate=[device newSharedEvent];
+        CHECK(gate);
+        [c.queue waitForEvent:gate value:1];
+        dispatch_semaphore_t entered=dispatch_semaphore_create(0);
+        dispatch_semaphore_t release=dispatch_semaphore_create(0);
+        __block _Atomic bool resumed=false, expired=false;
+        CHECK([r begin:&error] && drawBatch(c,render,2));
+        [r testEncoderBlock:^{
+            dispatch_semaphore_signal(entered);
+            if (dispatch_semaphore_wait(release,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)))
+                expired=true;
+            resumed=true;
+        }];
+        [r onCompletion:^BOOL{ ++posted; return YES; }];
+        CHECK([r submitVideoSlot:1 error:&error]);
+        CHECK(!dispatch_semaphore_wait(entered,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC)));
+        if (successor) {
+            CHECK([r begin:&error] && drawBatch(c,render,3));
+            [r onCompletion:^BOOL{ ++posted; return YES; }];
+        }
+        CHECK(!expired && !resumed);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC),
+                       dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            dispatch_semaphore_signal(release);
+        });
+        CHECK([r submit:NO error:&error] && resumed && !expired && posted==successor);
+        gate.signaledValue=1;
+        CHECK([r submit:YES error:&error] && posted==1+2*successor);
+    }
+    return YES;
+}
+
 static BOOL checkMovieWriters(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipelineState> render) {
     G3MetalReplay *r=c.replay;
     NSError *error=nil;
@@ -785,6 +826,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     for (unsigned i=0;i<60;++i) [a.replay profileFrame];
     if (recording) CHECK(g3TestLargestChunk()==768);
     if (large && recording && !merge) CHECK(checkQueryLead(a,device,render,ahead));
+    if (ahead && recording && !merge) CHECK(checkVideoHandoff(a,device,render));
     CHECK(checkMovieWriters(a,device,render));
     CHECK(checkScanoutWrites(a,render));
     CHECK(checkMeshPredicate(a,device,render,predicate));

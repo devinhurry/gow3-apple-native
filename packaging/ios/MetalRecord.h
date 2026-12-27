@@ -193,34 +193,37 @@ static void g3RecordSegment(id proxy,MTL4CommitOptions *options,BOOL copy,
     g3RecordBegin(proxy,next,allocator,set,arena);
 }
 
-// Enqueue the GPU signal immediately behind the terminal commit. A busy
-// producer no longer needs to wake up first. Keep its submission barrier
-// before scanout or cross-queue use. Only query prefixes run ahead.
+// A note acknowledges queue submission including the timeline signal.
+// Waiting on it never waits for GPU completion.
+static BOOL g3WaitForRecordedCommit(uint64_t sequence) {
+    uint64_t start=g3RecStats ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+    rec_note_wait(&g_sub_cmt,sequence);
+    if (g3RecStats) { ++g3RecDrains; g3RecWait+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start; }
+    return !g3RecFailed;
+}
+
+typedef enum { G3RecordSync, G3RecordQuery, G3RecordVideo } G3TerminalMode;
 static BOOL g3RecordTerminal(id proxy,MTL4CommitOptions *options,id<MTLResidencySet> set,
-                             G3Timeline *timeline,uint64_t sequence,BOOL asyncQuery) {
+                             G3Timeline *timeline,uint64_t sequence,G3TerminalMode mode) {
     g3RecordClose(proxy,options,REC_CMT_NOW,set);
     rec_cb_block(proxy,^(id<MTL4CommandBuffer> unused) {
         (void)unused;
         if (g3RecFailed) {
-            if (asyncQuery) [timeline fail:[NSError errorWithDomain:@"G3Record" code:2
-                userInfo:@{NSLocalizedDescriptionKey:@"Metal 4 query submission failed"}]];
+            if (mode!=G3RecordSync) [timeline fail:[NSError errorWithDomain:@"G3Record" code:2
+                userInfo:@{NSLocalizedDescriptionKey:@"Metal 4 deferred submission failed"}]];
         } else {
             [g_q4 signalEvent:timeline.signal value:sequence];
         }
     });
-    if (asyncQuery) {
-        rec_publish();
-        return YES;
+    // Query prefixes immediately begin a successor. A registered writer
+    // may be the last work in the job, so always provide its own note.
+    if (mode!=G3RecordQuery) {
+        rec_t *r=rec_put(RO_NOTE,0);
+        r->a[0]=(uintptr_t)&g_sub_cmt;
+        r->a[1]=sequence;
     }
-    // nxnative sub_commit_wait. This waits for enqueue, never GPU completion.
-    rec_t *r=rec_put(RO_NOTE,0);
-    r->a[0]=(uintptr_t)&g_sub_cmt;
-    r->a[1]=sequence;
-    uint64_t start=g3RecStats ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
     rec_publish();
-    rec_note_wait(&g_sub_cmt,sequence);
-    if (g3RecStats) { ++g3RecDrains; g3RecWait+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start; }
-    return !g3RecFailed;
+    return mode!=G3RecordSync || g3WaitForRecordedCommit(sequence);
 }
 
 #undef MDIE

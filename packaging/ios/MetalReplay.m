@@ -91,7 +91,7 @@ enum { G3QueryBatchMax=64 };
 @end
 @implementation G3Flight
 // Adapter for allocator_begin.inc. Its choice of allocator is unchanged.
-// Only the worker can begin a new borrower behind an unacknowledged query.
+// Only the worker can begin a new borrower behind an unacknowledged terminal.
 - (void)beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)allocator {
     _allocator=allocator;
     if (!deferBegin) [_commands beginCommandBufferWithAllocator:allocator];
@@ -255,8 +255,10 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     _Atomic uint64_t _scanoutResizes, _scanoutMerged;
     G3Cut _cut;
     unsigned _aheadDraws;
-    BOOL _queueQueries, _pendingQuery;
-    _Atomic uint64_t _queuedQueries, _earlyPasses;
+    BOOL _queueQueries, _deferBegin;
+    // Highest VideoOut fence without a producer-side enqueue barrier.
+    uint64_t _videoEnqueue;
+    _Atomic uint64_t _queuedQueries, _queuedVideos, _earlyPasses;
     BOOL _passPublished;
     uint64_t _visibilityFence, _leadFrame, _leadThreshold;
     BOOL _ledQuery;
@@ -492,7 +494,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
 #define g_dev _device
 #define g_done (_timeline.done)
 #define g_cur_frame _allocatorFrame
-    f->deferBegin=_pendingQuery;
+    f->deferBegin=_deferBegin;
 #define g_cb f
 #define allocprof_level() 0
 #define MDIE(...) do { if (error) *error=ae; return NO; } while (0)
@@ -541,9 +543,9 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     _active.queryLo=UINT64_MAX;
     _active.queryHi=0;
     if (_recording) _record=(id)[DmRecCB new];
-    if (_pendingQuery) {
+    if (_deferBegin) {
         g3RecordBegin(_record,_active.commands,_active.allocator,_active.residency,_arena.resident);
-        _pendingQuery=NO;
+        _deferBegin=NO;
     } else {
         [_active.commands useResidencySet:g3RealSet(_active.residency)];
         [_active.commands useResidencySet:g3RealSet(_arena.resident)];
@@ -866,6 +868,16 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
 }
 
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error {
+    // A final slot write need not have a successor. Preserve the enqueue
+    // barrier even for an empty job seal, memory wait or readback.
+    if (!_active && _videoEnqueue) {
+        if (!g3WaitForRecordedCommit(_videoEnqueue)) {
+            if (error) *error=[NSError errorWithDomain:@"G3Record" code:2 userInfo:nil];
+            return NO;
+        }
+        _videoEnqueue=0;
+        _deferBegin=NO;
+    }
     if (_active) {
         if (![self flushScanout:error]) return NO;
         G3Flight *f=_active;
@@ -932,22 +944,33 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
                 if (_onFailure) _onFailure(feedback.error);
             }
         }];
-        // GOW3rehooked RecordBlocks: hand off closed work in walk order
-        // while the producer prepares the next block. Only sealVisibility
-        // immediately begins a successor with no intervening queue access.
+        // Like GOW3rehooked RecordBlocks, prepare the next passes while the recorder enqueues
+        // the registered writer. Keep every commit and EOP in order. Allow
+        // at most one unacknowledged video writer before a synchronous join.
         if (_recording) {
-            BOOL asyncQuery=_queueQueries && !wait && reason==G3Query && f.queryHi && !_movieJob && _videoSlot<0;
-            if (!g3RecordTerminal(_record,options,f.residency,timeline,sequence,asyncQuery)) {
+            G3TerminalMode mode=G3RecordSync;
+            if (!wait && !_movieJob) {
+                if (_queueQueries && reason==G3Query && f.queryHi && _videoSlot<0)
+                    mode=G3RecordQuery;
+                else if (_aheadDraws && !_strictWaits && reason==G3Present && _videoSlot>=0 &&
+                         !f.queryHi && atomic_load_explicit(&g_sub_cmt,memory_order_acquire)>=_videoEnqueue)
+                    mode=G3RecordVideo;
+            }
+            if (!g3RecordTerminal(_record,options,f.residency,timeline,sequence,mode)) {
                 NSError *failure=[NSError errorWithDomain:@"G3Record" code:2
                     userInfo:@{NSLocalizedDescriptionKey:@"Metal 4 segment encoding failed"}];
                 [timeline fail:failure];
                 if (error) *error=failure;
                 return NO;
             }
-            if (asyncQuery) {
-                _pendingQuery=YES;
-                if (_profile) ++_queuedQueries;
-            }
+            _deferBegin=mode!=G3RecordSync;
+            if (mode==G3RecordVideo) {
+                _videoEnqueue=sequence;
+                if (_profile) ++_queuedVideos;
+            } else if (mode==G3RecordSync) {
+                // This note also covers every earlier writer on the queue.
+                _videoEnqueue=0;
+            } else if (_profile) ++_queuedQueries;
         } else {
             [f.commands endCommandBuffer];
             id<MTL4CommandBuffer> batch[]={f.commands};
@@ -1718,9 +1741,9 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         snprintf(record,sizeof(record),"Metal 4 flight residency at %u: %.1f adds, %.2f commits, %.3f ms commit wall per output",
                  _frames,adds/60.,updates/60.,resTime/6e7);
         g3ReplaySummary(record);
-        snprintf(record,sizeof(record),"Metal 4 handoff at %u: %.2f async queries, %.1f records saved per output, %.2f early pass handoffs",
+        snprintf(record,sizeof(record),"Metal 4 handoff at %u: %.2f async queries, %.1f records saved per output, %.2f early pass handoffs, %.2f async video writers",
                  _frames,atomic_exchange(&_queuedQueries,0)/60.,atomic_exchange(&g3RecSavings,0)/60.,
-                 atomic_exchange(&_earlyPasses,0)/60.);
+                 atomic_exchange(&_earlyPasses,0)/60.,atomic_exchange(&_queuedVideos,0)/60.);
         g3ReplaySummary(record);
     }
     uint64_t nullInputs=atomic_exchange(&_zeroBinds,0);
