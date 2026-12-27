@@ -3,6 +3,7 @@
 // third_party/nxnative/README.md for the exact MIT-licensed source ranges.
 #pragma once
 #import <Metal/Metal.h>
+#include <time.h>
 #import "PresentRingError.h"
 #include <stdlib.h>
 
@@ -133,6 +134,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     dispatch_queue_t _presentFeedback;
     id<MTL4CommandQueue> g_pq4;
     uint64_t picture, read;
+    double publishedAt;
     // Keep the last confirmed frame available during VideoOut reconfiguration.
     id<MTLTexture> published;
 }
@@ -252,6 +254,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 - (void)publishOn:(id<MTL4CommandQueue>)queue {
     @synchronized(self) {
         [queue signalEvent:g_pring_ev value:++picture];
+        publishedAt=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1e-9;
         published=g_pring[picture%3].tex;
     }
 }
@@ -261,6 +264,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 - (void)publishCompleted {
     @synchronized(self) {
         g_pring_ev.signaledValue=++picture;
+        publishedAt=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1e-9;
         published=g_pring[picture%3].tex;
     }
 }

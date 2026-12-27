@@ -37,6 +37,7 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
 #if TARGET_OS_OSX
     G3FPSSample _previous;
 #else
+    G3FPSSample _drawn, _generated;
     __weak G3TouchPad *_pad;
     G3HUDSystemSampler *_system;
 #endif
@@ -115,7 +116,11 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
             owner.queued=NO;
             // Hide/background starts a new identity; never apply old results.
             if (hud && hud->_system==owner) {
-                [hud->_label setFrameSample:sample system:metrics];
+                G3HUDFrame measured=sample;
+                double now=CACurrentMediaTime();
+                measured.renderRate=g3GameFPS(&hud->_drawn,sample.count,now);
+                measured.generatedRate=g3GameFPS(&hud->_generated,sample.generated,now);
+                [hud->_label setFrameSample:measured system:metrics];
                 [hud layoutInPad:hud->_pad];
             }
         });
@@ -135,7 +140,12 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
     [self setRate:-1 frame:starting];
     _previous=(G3FPSSample){starting.count,CACurrentMediaTime()};
 #else
-    [_label setFrameSample:_sample() system:(G3HUDSystemMetrics){.cpu=-1,.memoryGiB=-1,.thermal=NSProcessInfo.processInfo.thermalState}];
+    G3HUDFrame starting=_sample();
+    double now=CACurrentMediaTime();
+    _drawn=(G3FPSSample){starting.count,now};
+    _generated=(G3FPSSample){starting.generated,now};
+    starting.renderRate=starting.generatedRate=-1;
+    [_label setFrameSample:starting system:(G3HUDSystemMetrics){.cpu=-1,.memoryGiB=-1,.thermal=NSProcessInfo.processInfo.thermalState}];
     [self layoutInPad:_pad];
     [self refreshHUD];
 #endif

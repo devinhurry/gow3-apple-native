@@ -4,7 +4,7 @@ The iPhone app and Mac test run the same statically recompiled ARM64 game.
 The graphics path goes from GNM calls through PM4 packets to native
 [Metal 4](https://developer.apple.com/documentation/metal/understanding-the-metal-4-core-api)
 render and compute encoders. The video decoder supplies image planes to this
-path. VideoOut presents the completed game frame. Frame generation is off.
+path. VideoOut presents the completed game frame. Optional optical-flow frame generation runs after VideoOut and defaults to off.
 
 The renderer reads live registers and guest memory. It resolves shader
 variants using the vertex format, binds resources using Metal 4 argument
@@ -287,13 +287,20 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 ### 启动器
 
 - 首页底部的「游戏镜像」和「着色器」可打开文件选择器。发现多个镜像时，点「选择镜像」切换。着色器不匹配时，点红叉旁的「导入着色器」，选择报错条中指定编号的文件。资源就绪后可点「启动游戏」。
-- 「设置」左边显示内部渲染尺寸、输出档位和显示帧率上限。动态模式显示调整范围，自动帧率由游戏控制。运行中的实测帧率见性能浮窗。
+- 「设置」左边显示内部渲染尺寸、输出档位和原始帧率。动态模式显示调整范围，自动帧率由游戏控制。运行中的实测帧率见性能浮窗。
 - 点「设置」可切换「画面显示」「画面特效」「操控」和「诊断日志」。点箭头切换选项，或点数值打开列表。「恢复默认」只重置当前分区。
 
 ### 操控
 
 - 在「设置 → 操控」里开关「游戏震动」，拖动「震动强度」滑杆调节强度（0–100%）。默认开启，强度 100%。关闭后保留原来的强度，重启后仍会记住这两项设置。
 - 没连手柄时，支持触感反馈的 iPhone 会震动。连接后只让当前手柄震动，手柄不支持震动时手机也保持安静。切换手柄或退到后台会停止当前震动。触屏按键的轻触反馈独立生效。
+
+### 原始帧率和光流补帧
+
+- 在「设置 → 画面显示」中选择「原始帧率」，下次启动游戏生效。默认「自动」沿用游戏节奏，固定上限有 **24、30、40、48、60、80、120 FPS**。原来的 30 FPS 设置现在也会限制游戏出帧。过场和固定步长场景仍受游戏自身限制。
+- 选择 24、30、40、48 或 60 FPS 后可以打开「光流补帧」。切换到自动、80 或 120 FPS 会关闭补帧。实际帧率取决于屏幕刷新率、游戏负载和系统限制。
+- 补帧会增加显示延迟。低于 60 FPS 时按时间成对提交，60 FPS 时用显示回调安排中间帧。每两张连续原始画面最多生成一张中间帧，遇到停顿会重建历史。原始帧率已接近显示目标时不插帧。比如 120 Hz 屏幕上的 48 FPS 档最多送出 96 张不同时间点的画面。
+- 光流按 nxnative 的画面尺寸上限缩放输入，短边小于 1080 时最多用 720p 的像素量，达到 1080 时最多用 1080p 的像素量。最后再按输出设置显示原帧和中间帧。游戏纹理、读回和截图仍取原始画面。
 
 ### 输出分辨率和 MetalFX
 
@@ -318,7 +325,7 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 ### 游戏中切换内部渲染尺寸
 
 - iPhone 可以在「设置 → 画面显示」中选择尺寸，也可以在游戏中点悬浮齿轮 →「画面设置」。固定档位 720p（默认）、540p、432p 和 360p 会适配屏幕比例。选择「自定义尺寸」可直接输入像素宽高，例如 1099 × 637。iPhone 会记住选择。
-- 追求帧率时，把「显示帧率上限」设为「自动」，在「内部渲染」选「动态分辨率（目标 60 FPS）」。从 432p 起步，按实际新绘制速度与 Metal 4 的 GPU 耗时在 360p、432p、540p 间切换。MSAA 沿用「画面特效」中的选择。低分辨率时场景和游戏内文字会变模糊。切换尺寸时可能短暂停顿。CPU、阴影等开销仍会影响帧率。选固定尺寸或自定义尺寸就会退出动态模式。
+- 追求帧率时，把「原始帧率」设为「自动」，在「内部渲染」选「动态分辨率（目标 60 FPS）」。从 432p 起步，按实际新绘制速度与 Metal 4 的 GPU 耗时在 360p、432p、540p 间切换。MSAA 沿用「画面特效」中的选择。低分辨率时场景和游戏内文字会变模糊。切换尺寸时可能短暂停顿。CPU、阴影等开销仍会影响帧率。选固定尺寸或自定义尺寸就会退出动态模式。
 - 动态模式独立于 HUD 和性能诊断。重载时每 6 次新绘制检查一次。连续两组平均帧间隔达到 22 ms 且 GPU 累计耗时达到 17 ms/帧就降一档。如果两组都达到 33 ms 和 25 ms/帧，就直接降到 360p，减少一次纹理迁移。
 - 轻度超时时仍按每 30 次新绘制检查，连续两组平均帧间隔超过 17.5 ms 且 GPU 累计耗时超过 14 ms/帧才降一档。连续八组平均帧间隔低于 17 ms 且 GPU 耗时低于 9.5 ms/帧才升一档，重载会清除升档计数。显示上限、输出档位和游戏速度仍由原设置控制。
 - Mac Play 窗口和无窗口回放都可设 `G3_SCENE_SIZE=auto60` 启动。Mac 在 540p 档额外检查连续两组各 6 次新绘制，若每组平均帧间隔达到 19 ms 且 GPU 耗时达到 14 ms/帧，就提前回到 432p。严重超时仍优先直接降到 360p。
@@ -341,12 +348,12 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 - `present-pacing` 在每 300 次完成的 VideoOut 拷贝，或约 5–6 秒内仍有呈现/拷贝反馈时，分别统计显示机会、上限延迟、真正的正呈现时间、重复环形缓冲画面、已确认或未知的来源。低运动菜单不必等 300 次。来源只计已确认提交的来宾绘制代次，不能当作像素变化或用翻页数代替实际显示确认。每段含前后台代次，回调可以跨越统计边界。
 
 ### 游戏内 FPS（Mac / iPhone）
-- Mac Metal 4 Play 默认在可变步长的游戏画面中不限帧。用 `G3_MAC_FPS_LIMIT=60` 启动可恢复原来的 60 帧节奏，`0` 恢复不限帧。视频播放、固定步长和游戏指定的较低刷新率继续按原节奏运行。此设置只影响 Mac Play。
-- 用 `tests/mac_battle.py run` 对照同一程序时，传 `--fps-limit 0` 或 `--fps-limit 60`。脚本会核对启动日志中的实际设置，忽略外部环境里的帧率上限。
+- Mac Metal 4 Play 用 `G3_MAC_FPS_LIMIT` 选同一组固定帧率，默认值 `0` 允许可变步长场景不限帧。窗口模式可设 `G3_MAC_WINDOW=1 G3_MAC_FPS_LIMIT=30 G3_FRAMEGEN=1` 试用补帧。无窗口和不支持的帧率组合会拒绝开启。
+- 用 `tests/mac_battle.py run` 对照同一程序时，传 `--fps-limit` 加所选帧率或 0。脚本会核对启动日志中的实际设置，忽略外部环境里的帧率上限和补帧开关。
 - 用 `python3 tests/mac_battle.py analyze --log play.log --outputs 5581 7020` 复算指定战斗段。起止编号包含在内，须覆盖完整的 60 帧统计组，且前一帧有新绘制记录。报告分开列出新绘制 FPS、1% low、像素变化，以及帧间隔超过 60、70、90 FPS 各自时间预算的比例。
-- 和 [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked/tree/1b226a9) 一样，高帧率时用实际经过的时间推进游戏。Mac Play 对相邻两次计时取平均，遇到暂停或长时间卡顿时清除历史。VideoOut 使用 [nxnative](https://github.com/seedds/nxnative) 的零周期模式，仍等待真实 GPU 结果和画面复制完成。
+- 和 [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked/tree/1b226a9) 一样，高帧率时用实际经过的时间推进游戏。两个平台都对相邻两次计时取平均，遇到暂停或长时间卡顿时清除历史。VideoOut 使用 [nxnative](https://github.com/seedds/nxnative) 的帧调度器，不限帧时使用零周期，仍等待真实 GPU 结果和画面复制完成。
 - Mac Metal 4 显示新绘制帧率与内部渲染尺寸，例如 `58.4 FPS · 1280×720`。按 **F** 隐藏或恢复；启动前可设 `G3_FPS_HUD=0`。无窗口与跑分模式不创建 HUD。
-- iPhone HUD 沿用 TouchNX nxnative 左上角的竖排样式（黑色半透底、等宽数字）。显示温度状态、实际已上屏 FPS、内部渲染短边和屏幕 drawable 短边（如 `540p➞1080p`）、进程 CPU 和内存。内部尺寸来自实际完成的游戏绘制；输出来自本次真正上屏的 drawable，未确认时只显示已知的内部一侧。普通输出和 30 上限都按真实呈现统计，没有足够确认时显示 `-- FPS`；30 上限只限屏幕输出，不限制游戏速度。系统指标每秒在后台队列取样，未开启 HUD 时停止取样。原设置开关、后台暂停行为与 Mac HUD 不变。
+- iPhone HUD 沿用 TouchNX nxnative 左上角的竖排样式（黑色半透底、等宽数字）。显示温度状态、实际已上屏 FPS、内部渲染短边和屏幕 drawable 短边（如 `540p➞1080p`）、进程 CPU 和内存。内部尺寸来自实际完成的游戏绘制；输出来自本次真正上屏的 drawable，未确认时只显示已知的内部一侧。上屏确认不足时显示 `-- FPS`。开启补帧时，浮窗另列每秒新绘制帧数和已确认上屏的补帧数。系统指标每秒在后台队列取样，未开启 HUD 时停止取样。原设置开关、后台暂停行为与 Mac HUD 不变。
 
 ### 退后台、返回游戏与日志（iPhone）
 离开活动场景时，停止获取 drawable 和接收新 GPU 提交；已提交的工作继续由

@@ -259,7 +259,7 @@ class Metrics(unittest.TestCase):
 class Inputs(unittest.TestCase):
     def test_mac_clock_control_and_log(self):
         with mock.patch.dict(battle.os.environ, {"G3_MAC_FPS_LIMIT": "60"}):
-            for limit in (None, 0, 60):
+            for limit in (None, 0, 24, 30, 40, 48, 60, 80, 120):
                 with self.subTest(limit=limit):
                     env = battle.benchmark_environment(Path("/run/User"), Path("/run"), fps_limit=limit)
                     self.assertEqual(env.get("G3_MAC_FPS_LIMIT"), None if limit is None else str(limit))

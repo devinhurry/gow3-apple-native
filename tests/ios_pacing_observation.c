@@ -52,5 +52,7 @@ int main(void) {
     assert(g3PaceTimedTake(&p,2,1000,5000001000ull,&w));
     assert(w.copies==0 && w.confirmed==100 && w.repeatSource==100 && w.repeatPicture==100 && w.offered==100);
     assert(!g3PaceTimedTake(&p,2,1000,5000001000ull,&w)); // no empty log burst
+    g3PacePresented(&p,2,0,10.0);
+    assert(p.window.interpolated==1 && p.window.confirmed==1 && !p.window.newSource && !p.window.repeatPicture);
     puts("pacing observation: exact picture and source, bounded scenes, low-motion window without new copies OK");
 }

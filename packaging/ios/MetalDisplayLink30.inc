@@ -3,12 +3,15 @@
 // link ownership/phase. The ring monitor binds the exact ready latest source
 // through existing GPU event waits; never fetch a drawable under that lock.
 - (BOOL)wantsHost30:(MTKView *)view scene:(G3MobileState)scene {
-    return scene.active && self.showVideo && g3PrePlayCap(self.mobilePresentationFPSCap) &&
+    return scene.active && self.showVideo && self.mobilePresentationFPSCap==30 && !self.frameGeneration &&
            view.window && view.drawableSize.width>0 && view.drawableSize.height>0 &&
            [view.layer isKindOfClass:CAMetalLayer.class] && _displayRing;
 }
 
 - (void)stopMobileCappedPresentation {
+#if G3_PLAY_ASPECT
+    [self stopFrameGeneration];
+#endif
     [_host30 invalidate];
     _host30=nil;
     _host30Phase=(G3Link30Phase){0};
@@ -58,6 +61,9 @@
 }
 - (void)requestMobilePresentation:(MTKView *)view retained:(BOOL)retained {
     const G3MobileState scene=g3_mobile_state();
+#if G3_PLAY_ASPECT
+    if (self.frameGeneration && [self requestFrameGeneration:view]) return;
+#endif
     const BOOL wanted=[self wantsHost30:view scene:scene];
     if (_host30 && (!wanted || _host30.view!=view || _host30.layer!=view.layer || _host30.generation!=scene.generation))
         [self stopMobileCappedPresentation];

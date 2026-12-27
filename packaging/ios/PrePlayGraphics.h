@@ -2,6 +2,7 @@
 #pragma once
 #include <stdint.h>
 #include "PlayQuality.h"
+#include "PlayFrameRate.h"
 #include "RenderOptions.h"
 
 static const char *const g3EffectKeys[G3EffectCount]={
@@ -28,13 +29,4 @@ static inline bool g3DisableFocus(void *bytes,size_t size) {
     memset(bytes,0,2*sizeof(float));
     memset((unsigned char *)bytes+4*sizeof(float),0,4*sizeof(float));
     return true;
-}
-
-static inline unsigned g3PrePlayCap(unsigned value) { return value==30 ? 30 : 0; }
-static inline uint64_t g3PrePlayPresentDelay(uint64_t last,uint64_t now,unsigned selected) {
-    unsigned cap=g3PrePlayCap(selected);
-    if(!cap || !last || now<last) return 0;
-    // Round up so the requested maximum cannot be exceeded.
-    const uint64_t interval=(1000000000ull+cap-1)/cap;
-    return now-last<interval ? interval-(now-last) : 0;
 }

@@ -101,6 +101,12 @@ static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     NSString *thermal=(_chinese ? @[@"正常",@"温热",@"过热",@"严重过热"]
         : @[@"Normal",@"Thermal warm",@"Overheated",@"Critical"])[state];
     NSString *resolution=g3HUDResolutionText(frame), *fps=g3HUDFPSText(frame);
+    if (frame.frameGen) {
+        NSString *rates=frame.renderRate>=0 && frame.generatedRate>=0 ?
+            [NSString stringWithFormat:_chinese ? @"绘制 %.1f\n补帧 %.1f" : @"Draw %.1f\nGen %.1f",
+             frame.renderRate,frame.generatedRate] : @"--";
+        fps=[NSString stringWithFormat:@"%@\n%@",fps,rates];
+    }
     NSString *cpu=metrics.cpu>=0 ? [NSString stringWithFormat:@"%.0f%%",metrics.cpu] : @"--";
     NSString *memory=metrics.memoryGiB>=0 ? [NSString stringWithFormat:@"%.2f GB",metrics.memoryGiB] : @"--";
     NSString *thermalRow=[@" " stringByAppendingString:thermal];

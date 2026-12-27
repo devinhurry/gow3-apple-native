@@ -109,7 +109,7 @@ window uses the same separate Metal 4 queue, feedback thread, shared
 events and three command buffers. The omitted dispatch-specific marker
 belongs to the NVN diagnostics. `present_copy.inc` (39313–39368) is the
 unchanged copy reference. GNM uses its existing byte-preserving swizzle
-and gamma compute pass in place of the NVN blit. Frame generation is off.
+and gamma compute pass in place of the NVN blit. Frame generation has its own optional presenter described below.
 
 The visibility pool uses the same blob. `visibility_types.inc` is lines
 3128–3135, `visibility_take.inc` is 3139–3140 and 5519–5531,
@@ -269,3 +269,27 @@ VideoOut/backing, X32_Stencil8/depth, exposed shared readback, integer
 transfer, explicit shader writes and unsupported shapes retain their original
 usage. True MSAA copying is not attempted; the supported 2× BGRA views are
 same-layout only. No texture asset conversion is performed.
+
+## Optical-flow presentation
+
+Source revision `198b0b1154266e245a800e6afc4fd4ebd415c59c` of the local
+nxnative-private checkout, MIT. The shader and its license in `dm/gfx/msl`
+are byte-exact imports. The Metal 4 port uses these inputs.
+
+| Source | Blob | Play implementation |
+| --- | --- | --- |
+| `dm/gfx/msl/fgwarp.metal` | `e3c4b7819da444cd913b152d9c4d9658d180956e` | Offline Metal 4 library embedded in the Play executable |
+| `dm/gfx/nvn/nvn_fg_flow.inc` | `29893b0f63256bd1abb05d54032818e246e933e0` | `FrameFlow.h` preserves the three-frame history, pyramid, search parameters and dispatch order |
+| `dm/gfx/nvn/nvn_fg.inc` | `671403142a660f4c5d577b98b1f9d356369d19d5` | `FrameSchedule.h`, `FrameGeneration.h` and `FrameGeneration.inc` adapt the fixed-rate paired timeline and display-link midpoint clock |
+
+Both hosts use the gamma-corrected VideoOut ring, existing crop and spatial
+output pass, and the same lifecycle-aware Metal 4 commit gate. The serial
+worker receives completed captures from the ring feedback queue. Each of
+three slots owns an original and a generated texture through GPU feedback.
+Separate Metal 4 compute and display queues let an original meet its deadline
+while an optional midpoint is still running. Session replacement discards
+pending jobs. A gap in source tickets or a time gap over 1/15 s resets history.
+The phone can request 48/80 Hz on ProMotion as in `front_ios.m`. The Mac
+requests the current screen clock for those rates on fixed-refresh displays.
+The automatic source mode, experimental scheduling overrides and MetalFX
+interpolator are excluded from this port. Spatial MetalFX remains independent.

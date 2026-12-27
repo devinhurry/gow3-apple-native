@@ -116,7 +116,7 @@ void gow3gpu_movie_picture(void) {
     atomic_store(&macUnlocked,false);
 }
 
-// Called once per simulation step by the qualified Mac Play AOT unit.
+// Called once per simulation step by the qualified Play AOT unit.
 float g3MacStep(float original,uint64_t ticks,int variable) {
     static _Thread_local G3MacClock clock;
     bool active=g3MacCanUnlock(macFPSLimit,atomic_load(&interval),variable,
@@ -125,6 +125,11 @@ float g3MacStep(float original,uint64_t ticks,int variable) {
     return g3MacVariableStep(&clock,original,(int64_t)ticks/(double)runtime_tsc_frequency(),active);
 }
 #endif
+
+unsigned gow3_ios_video_rate(void) {
+    unsigned hold=atomic_load(&interval);
+    return hold ? 60/hold : 60;
+}
 
 float gow3_ios_gamma(void) { return atomic_load(&output_gamma); }
 
@@ -670,7 +675,7 @@ static void scanout_frame(void *opaque) {
 #if G3_MAC_PLAY_CLOCK
     // A zero period follows submission. Keep all GPU completion, slot
     // ownership and guest flip signalling on the existing serial queue.
-    if (request.unlocked && hold==1) refresh=0;
+    refresh=g3SourcePeriod(macFPSLimit,hold,request.unlocked);
 #endif
     uint64_t ns=nvn_pace(&beat,clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),refresh);
     // A ring slot can receive the GPU copy before the target refresh.
@@ -893,9 +898,13 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     if (!result || !bundle || !app0 || !user || !screen.resize || !screen.targets || !screen.width || !screen.height) return -1;
     memset(result,0,sizeof(*result));
 #if G3_MAC_PLAY_CLOCK
-    int limit=g3MacFPSLimit(getenv("G3_MAC_FPS_LIMIT"));
-    if (limit<0) {
-        snprintf(result->error,sizeof(result->error),"G3_MAC_FPS_LIMIT must be 0 or 60");
+    int limit=screen.sourceFPS;
+#if TARGET_OS_IOS
+    // Auto keeps the stock mobile clock. Mac replay's 0 is unlocked.
+    if (!limit) limit=60;
+#endif
+    if (limit && !g3PrePlayCap(limit)) {
+        snprintf(result->error,sizeof(result->error),"Invalid Play source FPS");
         return -1;
     }
 #endif
@@ -970,7 +979,9 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     g3_render_shader_reset();
 #if G3_MAC_PLAY_CLOCK
     macFPSLimit=limit;
+#if TARGET_OS_OSX
     printf("Mac Play variable step: fps_limit=%d\n",limit);
+#endif
 #endif
     report=result;
     display=screen;

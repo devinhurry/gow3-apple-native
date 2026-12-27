@@ -28,15 +28,38 @@ class PrePlay(unittest.TestCase):
                             "-I", str(IOS), "-x", "c", "-", "-o", str(out)], input=r'''
 #include <assert.h>
 #include "PrePlayGraphics.h"
+#include "FrameSchedule.h"
 #include "PlayAspect.h"
 int main(void) {
     assert(g3PlayOutputHeight(960,16,9)==540);
     assert(g3PlayOutputHeight(1280,16,9)==720);
     assert(g3PlayOutputHeight(0,16,9)==0);
-    assert(g3PrePlayPresentDelay(1,2,0)==0 && g3PrePlayPresentDelay(1,2,60)==0);
-    assert(g3PrePlayPresentDelay(0,1,30)==0 && g3PrePlayPresentDelay(2,1,30)==0);
-    assert(g3PrePlayPresentDelay(1,33333334,30)==1);
-    assert(g3PrePlayPresentDelay(1,33333335,30)==0);
+    const unsigned rates[]={24,30,40,48,60,80,120};
+    const int targets[]={48,60,80,120,120};
+    assert(!g3CanGenerate(0) && !g3CanGenerate(25) && !g3PrePlayCap(90));
+    for (unsigned i=0;i<7;i++) {
+        unsigned rate=rates[i];
+        assert(g3PrePlayCap(rate)==rate && g3CanGenerate(rate)==(rate<=60));
+        assert(g3SourcePeriod(rate,1,rate>60)==1000000000ull/rate);
+        if (rate>60) continue;
+        G3FGCadence cadence={0};
+        for (int j=0;j<9;j++) fg_observe(&cadence,10.+j/(double)rate,120,rate);
+        assert(cadence.mode==3 && cadence.target==targets[i]);
+        fg_observe(&cadence,10.+9./rate,60,rate);
+        assert(cadence.target==(rate==24 ? 48 : 60));
+        assert(cadence.mode==(rate==60 ? 1 : 3));
+    }
+    assert(g3SourcePeriod(120,1,false)==1000000000ull/60);
+    assert(g3SourcePeriod(120,2,true)==1000000000ull/30);
+    assert(g3SourcePeriod(0,1,true)==0);
+    const double dt=1./120, original=1+2*dt, mid=1+dt;
+    assert(fg_frame_for_update(mid,dt,original,mid,1,1)==FG_TICK_GENERATED);
+    assert(fg_frame_for_update(mid,dt,original,mid,1,0)==FG_TICK_EMPTY);
+    assert(fg_frame_for_update(original,dt,original,mid,1,1)==FG_TICK_ORIGINAL);
+    assert(fg_frame_for_update(original,dt,original,mid,0,1)==FG_TICK_EMPTY);
+    assert(g3PairTime(10,48,1,dt)==10-.5/48);
+    assert(g3PairTime(10,80,1,dt)==10-.5/80);
+    assert(g3PairTime(10,60,1,dt)==10-dt/2);
 }
 ''', text=True, check=True)
             subprocess.run([out], check=True)
@@ -195,6 +218,23 @@ int main(void) {
                             "-framework", "Foundation", "-framework", "AppKit", "-framework", "MetalKit",
                             "-framework", "Metal", "-framework", "MetalFX", "-o", out], check=True)
             subprocess.run([out], env=dict(os.environ, MTL_DEBUG_LAYER="1"), check=True)
+
+    @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64" and
+                         int(platform.mac_ver()[0].split(".")[0]) >= 26, "requires macOS 26 and Apple Silicon")
+    def test_metal4_optical_flow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = pathlib.Path(tmp)
+            library = directory / "fgwarp.metallib"
+            binary = directory / "flow"
+            subprocess.run(["xcrun", "--sdk", "macosx", "metal", "-target", "air64-apple-macos26.0",
+                            "-std=metal4.0", IOS / "third_party/nxnative/dm/gfx/msl/fgwarp.metal",
+                            "-o", library], check=True)
+            subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64",
+                            "-mmacosx-version-min=26.0", "-fobjc-arc", "-fblocks", "-Wall", "-Wextra",
+                            "-Werror", "-I", IOS, pathlib.Path(__file__).with_name("ios_frame_flow.m"),
+                            f"-Wl,-sectcreate,__TEXT,__g3flow,{library}", "-framework", "Foundation",
+                            "-framework", "Metal", "-o", binary], check=True)
+            subprocess.run([binary], env=dict(os.environ, MTL_DEBUG_LAYER="1"), check=True)
 
     def test_actual_launcher_and_drawable_wiring(self):
         app=(IOS/"App.m").read_text()

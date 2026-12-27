@@ -4,15 +4,11 @@
 #include <stdint.h>
 #include <string.h>
 
-static inline int g3MacFPSLimit(const char *value) {
-    if (!value || !strcmp(value,"0")) return 0;
-    if (!strcmp(value,"60")) return 60;
-    return -1;
-}
+#include "PlayFrameRate.h"
 
 // Match the desktop movie detector's 250 ms hold across decoded pictures.
 static inline bool g3MacCanUnlock(int limit,unsigned hold,bool variable,uint64_t now,uint64_t picture) {
-    return !limit && hold==1 && variable &&
+    return (!limit || limit>60) && hold==1 && variable &&
            (!picture || (now>picture && now-picture>250000000ull));
 }
 

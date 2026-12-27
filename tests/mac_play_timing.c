@@ -6,6 +6,11 @@
 int main(void) {
     assert(g3MacFPSLimit(NULL)==0 && g3MacFPSLimit("0")==0 && g3MacFPSLimit("60")==60);
     assert(g3MacFPSLimit("")<0 && g3MacFPSLimit("60fps")<0 && g3MacFPSLimit("70")<0);
+    assert(g3MacFPSLimit("24")==24 && g3MacFPSLimit("30")==30 && g3MacFPSLimit("40")==40);
+    assert(g3MacFPSLimit("48")==48 && g3MacFPSLimit("80")==80 && g3MacFPSLimit("120")==120);
+    assert(g3MacFPSLimit("060")<0 && g3MacFPSLimit("1200")<0);
+    assert(g3MacCanUnlock(80,1,true,1,0) && g3MacCanUnlock(120,1,true,1,0));
+    assert(!g3MacCanUnlock(40,1,true,1,0) && !g3MacCanUnlock(120,2,true,1,0));
     assert(g3MacCanUnlock(0,1,true,1,0));
     assert(!g3MacCanUnlock(60,1,true,1,0));
     assert(!g3MacCanUnlock(0,2,true,1,0));

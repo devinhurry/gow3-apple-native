@@ -7,6 +7,7 @@
 #include "SceneSize.h"
 #if G3_PLAY_ASPECT
 #import "PlayOutput.h"
+#include "PlayFrameRate.h"
 #import <MetalFX/MetalFX.h>
 #endif
 #include "RenderDiagnostic.h"
@@ -581,6 +582,15 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
     }
     if (!last || (benchmark ? frames%60==0 : now-last>=5000000000ull)) {
         uint64_t flips = gameFrames;
+#if G3_PLAY_ASPECT
+        static uint64_t previousGenerated;
+        uint64_t generated=readbackScreen.generatedPresented;
+        if (last && readbackScreen.frameGeneration)
+            printf("Host frame %u: rendered %.2f FPS, Metal output %.2f/s, generated shown %.2f/s\n",
+                   frames,(flips-previousFlips)*1e9/(now-last),(frames-previous)*1e9/(now-last),
+                   (generated-previousGenerated)*1e9/(now-last));
+        else
+#endif
         if (last) printf("Host frame %u: rendered %.2f FPS, Metal output %.2f/s, generated 0\n",
                          frames,(flips-previousFlips)*1e9/(now-last),(frames-previous)*1e9/(now-last));
         if (last && benchmark) {
@@ -590,6 +600,9 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
             printf("Mac raw outputs at %u: %llu new, %u total, %llu ns, 0 generated\n",
                 frames,(unsigned long long)(flips-previousFlips),frames-previous,(unsigned long long)(now-last));
         }
+#if G3_PLAY_ASPECT
+        previousGenerated=generated;
+#endif
         previousChanged=changed;
         compareNS=0;
         last=now; previous=frames; previousFlips=flips;
@@ -697,6 +710,9 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
         if (!view || !display || !view.window.isVisible) return;
         // Before the first flip there is no VideoOut texture to present.
         if (!view.delegate) view.delegate=display;
+#if G3_PLAY_ASPECT
+        if (display.frameGeneration && [display requestFrameGeneration:view]) return;
+#endif
         [view setNeedsDisplay:YES];
     };
     [host.window center];
@@ -720,6 +736,9 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
             int ok=reportRun(code,report,pins);
             dispatch_async(dispatch_get_main_queue(), ^{
                 exitCode=ok ? 0 : 5;
+#if G3_PLAY_ASPECT
+                [screen stopFrameGeneration];
+#endif
                 screen.frameAvailable=nil;
                 host.view.delegate=nil;
                 [host.view releaseKeys];
@@ -779,6 +798,18 @@ int main(int argc, const char **argv) {
         airGaiaTiming("mount_verified");
         G3Screen *screen=[G3Screen new];
 #if G3_PLAY_ASPECT
+        int limit=g3MacFPSLimit(getenv("G3_MAC_FPS_LIMIT"));
+        const char *fg=getenv("G3_FRAMEGEN");
+        if (limit<0 || (fg && strcmp(fg,"1") && strcmp(fg,"0"))) {
+            fprintf(stderr,"Invalid G3_MAC_FPS_LIMIT or G3_FRAMEGEN\n");
+            return 2;
+        }
+        screen.mobilePresentationFPSCap=limit;
+        screen.frameGeneration=fg && !strcmp(fg,"1");
+        if (screen.frameGeneration && (!interactive || !g3CanGenerate(limit))) {
+            fprintf(stderr,"Frame generation requires a window and a 24/30/40/48/60 source rate\n");
+            return 2;
+        }
         if (!interactive) {
             const char *viewport=getenv("G3_TEST_VIEWPORT");
             G3PlayExtent view={1280,720};

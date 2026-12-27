@@ -127,7 +127,7 @@ def build_objects(profile, resources, work, sdk, jobs, *, play=False, internal_p
         src = adaptive_sources((profile/"boot-linked.bin").read_bytes(), aspect_base,
                                (resources/"Recompiler/bin/gow3-aot-recomp").resolve(), work)
         return compile_units(src, resources, work, sdk, jobs, play, effects=play,
-                             mac_clock=play and sdk=="macosx")
+                             mac_clock=play)
     return compile_units(profile/"aot",resources,work,sdk,jobs,play)
 
 

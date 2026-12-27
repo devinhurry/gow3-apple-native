@@ -77,6 +77,11 @@ G3PlayQuality g3ActiveQuality;
 #endif
 
 
+@class G3FGPresent;
+#if G3_PLAY_ASPECT
+#import "FrameGeneration.h"
+#endif
+
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
 extern int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size);
 extern uint64_t runtime_memory_metal_generation(void);
@@ -332,6 +337,11 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     id<MTL4Compiler> _compiler;
 #if G3_PLAY_ASPECT
     id<MTL4FXSpatialScaler> _spatialScaler;
+    id<MTLLibrary> _flowLibrary;
+    G3FrameGeneration *_fg;
+    G3FGCadence _fgCadence;
+    uint64_t _fgPicture;
+    _Atomic uint64_t _generatedPresented;
 #endif
     G3LiveCache *_liveShaders;
     _Atomic(unsigned) _translatedVS, _translatedPS;
@@ -430,6 +440,13 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 #endif
 
 - (void)dealloc {
+#if G3_PLAY_ASPECT
+    G3FrameGeneration *session=_fg;
+    if (session) {
+        if (NSThread.isMainThread) [session stop];
+        else dispatch_async(dispatch_get_main_queue(),^{ [session stop]; });
+    }
+#endif
 #if TARGET_OS_OSX
     if (_refreshQueue>=0) close(_refreshQueue);
 #endif
@@ -531,10 +548,10 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
     g3_mobile_log("present-pacing scene=%llu picture=%llu window_ms=%.1f window=%s copied=%llu attributed_copies=%llu new_copied_sources=%llu "
                   "cap_deferrals=%llu opportunities=%llu nil_drawable=%llu submitted=%llu callbacks=%llu presented=%llu "
                   "rate=%.1f invalid_time=%llu duplicate_time=%llu new_picture=%llu repeat_picture=%llu unknown_picture=%llu "
-                  "new_source=%llu repeat_source=%llu unknown_source=%llu",
+                  "new_source=%llu repeat_source=%llu unknown_source=%llu generated_shown=%llu",
                   scene,picture,span,reason,w.copies,w.attributedCopies,w.generated,w.cap,w.offered,w.unavailable,w.submits,w.callbacks,
                   w.confirmed,rate,w.zeroTime,w.duplicateTime,w.newPicture,w.repeatPicture,w.unknownPicture,
-                  w.newSource,w.repeatSource,w.unknownSource);
+                  w.newSource,w.repeatSource,w.unknownSource,w.interpolated);
     const G3PaceIntervals d=g3PaceActualIntervals(&w);
     g3_mobile_log("present-actual-intervals scene=%llu picture=%llu timestamps=%u overflow=%d valid=%d p95_ms=%.2f max_ms=%.2f "
                   "intervals=%u p99_ms=%.2f low1_fps=%.2f low1_count=%u last_render=%ux%u host_samples=%u",
@@ -592,6 +609,9 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
     os_unfair_lock_unlock(&_hudDisplayLock);
     return (G3HUDFrame){.count=atomic_load_explicit(&_renderedFrames,memory_order_acquire),
                         .size=atomic_load_explicit(&_videoOutSize,memory_order_relaxed),
+#if G3_PLAY_ASPECT
+                        .frameGen=self.frameGeneration,.generated=atomic_load(&_generatedPresented),
+#endif
                         .displayPrimary=showDisplay,.displayFPS=display,.drawableSize=drawable};
 }
 #endif
@@ -3107,6 +3127,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         .resize=resizeOutput,.targets=registerTargets,.drawGuest=drawGuest,.flip=flip,
         .flush=finishGeometry,.release=releaseGuest,.dma=dmaGuest,.query=queryGuest};
     result.delayedCopyPublication=_displayRing!=nil;
+    result.sourceFPS=self.mobilePresentationFPSCap;
     result.checkedPairs=_checkedPairs.bytes;
     result.checkedPairCount=(unsigned)(_checkedPairs.length/sizeof(G3EmbeddedPair));
     return result;
@@ -3260,6 +3281,13 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     id<MTL4Compiler> compiler = [_device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:error];
     if (!compiler) return NO;
     _compiler = compiler;
+#if G3_PLAY_ASPECT
+    if (self.frameGeneration) {
+        if (!self.orderedPresentationSink || !g3CanGenerate(self.mobilePresentationFPSCap)) return NO;
+        _flowLibrary=g3FlowLibrary(_device,error);
+        if (!_flowLibrary) return NO;
+    }
+#endif
     _replay=[[G3MetalReplay alloc] initWithDevice:_device queue:_queue error:error];
     if (!_replay) return NO;
 #if G3_PLAY_ASPECT
@@ -3563,13 +3591,32 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 
 - (BOOL)renderSource:(id<MTLTexture>)source target:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
     completion:(void (^)(NSError *))completion retire:(void (^)(void))retire accepted:(BOOL *)accepted error:(NSError **)error {
+    return [self renderSource:source target:target drawable:drawable completion:completion
+                        retire:retire accepted:accepted plan:nil error:error];
+}
+- (BOOL)renderSource:(id<MTLTexture>)source target:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
+    completion:(void (^)(NSError *))completion retire:(void (^)(void))retire accepted:(BOOL *)accepted
+    plan:(G3FGPresent *)plan error:(NSError **)error {
     if (!_pipeline || !source || !target.width || !target.height) return NO;
+    BOOL ringRead=(!plan || !drawable) && _displayRing && self.showVideo;
+    double presentAt=0;
+    uint64_t sourcePicture=0;
+    void (^shownCallback)(double)=nil;
+#if G3_PLAY_ASPECT
+    if (plan) {
+        presentAt=plan.at;
+        sourcePicture=plan.picture;
+        shownCallback=plan.shown;
+    }
+#endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     // The render: caller holds the ring monitor while selecting and encoding.
     // Keep this exact ring generation with its drawable even if newer copies publish.
-    const uint64_t pacingPicture=_pacing && drawable && self.showVideo && _displayRing ? _displayRing->picture : 0;
+    const BOOL pacingDisplay=_pacing && drawable && self.showVideo && _displayRing;
+    const uint64_t pacingPicture=pacingDisplay ? (plan ? sourcePicture : _displayRing->picture) : 0;
 #endif
     float aspect = ((float)target.width / target.height) * (float)source.height / source.width;
+    if (plan && !drawable) aspect=1; // Preserve the entire picture when rounding the flow extent.
     float crop[] = {fminf(1,aspect), fminf(1,1/aspect)};
     id<MTLBuffer> uv = [_device newBufferWithBytes:crop length:sizeof(crop) options:MTLResourceStorageModeShared];
     if (!uv) return NO;
@@ -3582,21 +3629,23 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     id<MTLTexture> sampled=source;
 #if G3_PLAY_ASPECT
     id<MTL4FXSpatialScaler> fx=nil;
-    if (drawable && self.showVideo) {
+    if (drawable && (plan || self.showVideo)) {
+        id<MTL4FXSpatialScaler> cached=plan ? plan.owner->scaler : _spatialScaler;
         G3PlayExtent size=self.metalFXEnabled ?
             g3SpatialExtent(source.width,source.height,target.width,target.height) : (G3PlayExtent){0};
         if (size.width) {
-            fx=g3SpatialScaler(_spatialScaler,_compiler,source,size,error);
+            fx=g3SpatialScaler(cached,_compiler,source,size,error);
             if (!fx) return NO;
-            if (fx!=_spatialScaler)
+            if (fx!=cached)
                 g3RenderLog("Metal 4 MetalFX spatial %lux%lu -> %ux%u",(unsigned long)source.width,
                             (unsigned long)source.height,size.width,size.height);
             sampled=fx.outputTexture;
-        } else if (_spatialScaler) {
+        } else if (cached) {
             g3RenderLog("Metal 4 output linear %lux%lu -> %lux%lu",(unsigned long)source.width,
                 (unsigned long)source.height,(unsigned long)target.width,(unsigned long)target.height);
         }
-        _spatialScaler=fx;
+        if (plan) plan.owner->scaler=fx;
+        else _spatialScaler=fx;
     }
 #endif
     [table setTexture:sampled.gpuResourceID atIndex:0];
@@ -3678,14 +3727,20 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         completion(feedback.error);
     }];
     id<MTL4CommandQueue> queue=_queue;
-    if (_displayRing && self.showVideo) queue=_displayRing->g_pq4;
+    if (ringRead) queue=_displayRing->g_pq4;
+#if G3_PLAY_ASPECT
+    if (plan) {
+        if (plan.owner.stopped || CACurrentMediaTime()>=plan.deadline) return YES;
+        queue=plan.queue;
+    }
+#endif
     if (!queue || !options) return NO;
     const id<MTL4CommandBuffer> batch[]={commands};
-    const BOOL committed=g3CommitMetal4(queue,batch,1,options,!drawable,&generation,^{
-        if (queue!=_queue) [_displayRing beginRead];
+    const BOOL committed=g3CommitMetal4(queue,batch,1,options,!drawable && !plan,&generation,^{
+        if (ringRead) [_displayRing beginRead];
         if (drawable) [queue waitForDrawable:drawable];
     },^{
-        if (queue!=_queue) [_displayRing finishRead];
+        if (ringRead) [_displayRing finishRead];
         if (drawable) {
             [queue signalDrawable:drawable];
             BOOL report=_traceFetch;
@@ -3702,7 +3757,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
                 [self issueHUDPresentTicket] : (G3DisplayTicket){0};
             const BOOL hudTracking=hud.number!=0;
             const uint64_t hudDrawable=hudTracking ? g3VideoOutSize((uint32_t)target.width,(uint32_t)target.height) : 0;
-            if (pacingPicture) [self pacingEvent:G3PaceSubmit scene:generation];
+            if (pacingDisplay) [self pacingEvent:G3PaceSubmit scene:generation];
 #else
             const BOOL hudTracking=NO;
 #endif
@@ -3719,12 +3774,20 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
                     if(hudTracking) [weakSelf recordHUDPresent:shown.presentedTime ticket:hud drawableSize:hudDrawable];
-                    if(pacingPicture) [weakSelf pacingPresented:shown.presentedTime picture:pacingPicture scene:generation];
+                    if(pacingDisplay) [weakSelf pacingPresented:shown.presentedTime picture:pacingPicture scene:generation];
+#endif
+                    if (shownCallback) shownCallback(shown.presentedTime);
+#if G3_PLAY_ASPECT
+                    if (shownCallback && !sourcePicture && isfinite(shown.presentedTime) && shown.presentedTime>0) {
+                        G3Screen *owner=weakSelf;
+                        if (owner) atomic_fetch_add(&owner->_generatedPresented,1);
+                    }
 #endif
                     if (report) [weakSelf recordPresentedTime:shown.presentedTime];
                 }];
             }
-            [drawable present];
+            if (presentAt>0) [drawable presentAtTime:presentAt];
+            else [drawable present];
         }
     });
     // Scene inactive: drop this drawable without waiting or signaling.
@@ -3735,6 +3798,9 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
 #include "MetalDisplayLink30.inc"
+#endif
+#if G3_PLAY_ASPECT
+#include "FrameGeneration.inc"
 #endif
 
 #if TARGET_OS_OSX && G3_AIR_CAPTURE_FIT43
@@ -3827,6 +3893,9 @@ static NSData *airFit43Reject(const char *stage) {
     if (!scene.active) return;
 #endif
     if (view.drawableSize.height < 1 || view.drawableSize.width < 1) return;
+#if G3_PLAY_ASPECT
+    if (self.frameGeneration && [self requestFrameGeneration:view]) return;
+#endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
     if (_host30 || g3LayerLeased((CAMetalLayer *)view.layer)) return; // sole layer owner
     if ([self wantsHost30:view scene:scene]) {

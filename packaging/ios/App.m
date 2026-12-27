@@ -203,6 +203,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #else
         _launcher.metalFX.enabled=NO;
 #endif
+        [_launcher.frameGen addAction:[UIAction actionWithHandler:^(UIAction *action) {
+            BOOL on=((UISwitch *)action.sender).on && g3CanGenerate([owner mobileFPSCap]);
+            [defaults setBool:on forKey:@"G3FrameGeneration"];
+            [owner refreshGraphicsMenu];
+        }] forControlEvents:UIControlEventValueChanged];
         _launcher.resetPage=^(BOOL logs) { [owner resetSettings:logs]; };
         [_launcher.hud addAction:[UIAction actionWithHandler:^(UIAction *action) {
             [defaults setBool:((UISwitch *)action.sender).on forKey:@"ShowGameFPS"];
@@ -289,7 +294,8 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #if !defined(G3_IOS_FIRST_BATTLE)
 - (unsigned)mobileFPSCap {
     id raw=[NSUserDefaults.standardUserDefaults objectForKey:@"G3PrePlayFPSCap"];
-    return [raw isKindOfClass:NSNumber.class] && [raw isEqual:@30] ? g3PrePlayCap(30) : 0;
+    return [raw isKindOfClass:NSNumber.class] && [raw isEqual:@([raw unsignedIntValue])] ?
+        g3PrePlayCap([raw unsignedIntValue]) : 0;
 }
 - (void)selectOutput:(unsigned)height {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
@@ -382,7 +388,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         handler:^(UIAction *action) {
             [owner selectScene:(G3PlayExtent){0} preset:0 adaptive:YES];
         }];
-    automatic.subtitle=[self mobileFPSCap] ? @"360p–540p，当前显示上限仍为 30 FPS" : @"按 GPU 负载在 360p、432p 和 540p 间调整";
+    automatic.subtitle=@"按 GPU 负载在 360p、432p 和 540p 间调整";
     automatic.state=adaptive ? UIMenuElementStateOn : UIMenuElementStateOff;
     [items addObject:automatic];
     for (NSNumber *value in @[@720,@540,@432,@360]) {
@@ -407,7 +413,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 - (void)resetSettings:(BOOL)logs {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     NSArray *keys=logs ? @[G3PerformanceDiagnosticsKey,G3AudioDiagnosticsKey] :
-        @[@"G3PrePlayFPSCap",G3OutputHeightKey,G3MetalFXKey,@"G3ScenePreset",@"G3CustomSceneSize",@"G3AdaptiveScene",@"ShowGameFPS"];
+        @[@"G3PrePlayFPSCap",@"G3FrameGeneration",G3OutputHeightKey,G3MetalFXKey,@"G3ScenePreset",@"G3CustomSceneSize",@"G3AdaptiveScene",@"ShowGameFPS"];
     for (NSString *key in keys) [defaults removeObjectForKey:key];
     [self refreshGraphicsMenu];
 }
@@ -419,25 +425,27 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _launcher.performance.on=g3PerformanceDiagnosticsOn(defaults);
     _launcher.audio.on=g3AudioDiagnosticsOn(defaults);
     __weak G3Controller *weakSelf=self;
-    UIAction *autoRate=[UIAction actionWithTitle:@"自动（游戏默认）" image:nil identifier:nil
-       handler:^(__kindof UIAction *action) {
-        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"G3PrePlayFPSCap"];
-        [weakSelf refreshGraphicsMenu];
-    }];
-    UIAction *limit=[UIAction actionWithTitle:@"上限 30 FPS" image:nil identifier:nil
-       handler:^(__kindof UIAction *action) {
-        [NSUserDefaults.standardUserDefaults setObject:@30 forKey:@"G3PrePlayFPSCap"];
-        [weakSelf refreshGraphicsMenu];
-    }];
-    autoRate.state=cap ? UIMenuElementStateOff : UIMenuElementStateOn;
-    limit.state=cap ? UIMenuElementStateOn : UIMenuElementStateOff;
+    _launcher.frameGen.enabled=g3CanGenerate(cap);
+    _launcher.frameGen.on=_launcher.frameGen.enabled && [defaults boolForKey:@"G3FrameGeneration"];
+    NSMutableArray *rates=[NSMutableArray array];
+    for (unsigned i=0;i<=sizeof g3SourceRates/sizeof *g3SourceRates;i++) {
+        unsigned rate=i ? g3SourceRates[i-1] : 0;
+        NSString *title=rate ? [NSString stringWithFormat:@"%u FPS",rate] : @"自动（游戏默认）";
+        UIAction *item=[UIAction actionWithTitle:title image:nil identifier:nil handler:^(__kindof UIAction *action) {
+            [defaults setObject:@(rate) forKey:@"G3PrePlayFPSCap"];
+            if (!g3CanGenerate(rate)) [defaults removeObjectForKey:@"G3FrameGeneration"];
+            [weakSelf refreshGraphicsMenu];
+        }];
+        item.state=rate==cap ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [rates addObject:item];
+    }
     unsigned output=g3MobileOutput(defaults);
     UIMenu *outputs=g3MobileOutputMenu(output,^(unsigned height) {
         [weakSelf selectOutput:height];
     });
     _launcher.metalFX.on=_launcher.metalFX.enabled && [defaults boolForKey:G3MetalFXKey];
-    [_launcher.rate show:cap ? @"30 FPS" : @"自动"
-                   menu:[UIMenu menuWithTitle:@"显示帧率上限" children:@[autoRate,limit]]];
+    [_launcher.rate show:cap ? [NSString stringWithFormat:@"%u FPS",cap] : @"自动"
+                   menu:[UIMenu menuWithTitle:@"原始帧率" children:rates]];
     [_launcher.output show:g3OutputLabel(output) menu:outputs];
     NSString *resolution=@"720p";
 #if G3_PLAY_ASPECT
@@ -823,6 +831,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     const unsigned cap=_playButton ? [self mobileFPSCap] : 0;
     _playOutputHeight=_playButton ? g3MobileOutput(NSUserDefaults.standardUserDefaults) : 0;
     _screen.mobilePresentationFPSCap=cap;
+    _screen.frameGeneration=g3CanGenerate(cap) && _launcher.frameGen.on;
 #if G3_PLAY_ASPECT
     _screen.playViewport=self.view.bounds.size;
     if (_launcher) {
@@ -835,7 +844,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     }
     [self refreshGraphicsMenu];
 #endif
-    g3_mobile_log("preplay-graphics presentation-cap=%u output-height=%u metalfx=%d",cap,_playOutputHeight,_launcher.metalFX.on);
+    g3_mobile_log("preplay-graphics presentation-cap=%u output-height=%u metalfx=%d framegen=%d",cap,_playOutputHeight,_launcher.metalFX.on,_screen.frameGeneration);
     const int audioDiagnostics=_playButton ? g3AudioDiagnosticsChoice(NSUserDefaults.standardUserDefaults) : -1;
     const bool audioApplied=g3_mobile_env_apply_audio_choice(audioDiagnostics);
     const bool audioEnabled=g3_mobile_env_flag("GOW3_AUDIO_STATS");

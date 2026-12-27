@@ -76,7 +76,7 @@ PAD = re.compile(r"^Pad at frame (\d+): buttons=([0-9a-fA-F]+) left=(\d+),(\d+) 
 HOST = re.compile(r"^Host frame (\d+): rendered ([\d.]+) FPS, Metal output ([\d.]+)/s")
 CORE_SPLIT = re.compile(r"^G3 core policy .*?\bsplit=(\d+)\b")
 HOST_SPLIT = re.compile(r"Mac Metal 4 ready on (.+?), split threshold (\d+|upstream)\s*$")
-FPS_LIMIT = re.compile(r"^Mac Play variable step: fps_limit=(0|60)\s*$")
+FPS_LIMIT = re.compile(r"^Mac Play variable step: fps_limit=(0|24|30|40|48|60|80|120)\s*$")
 PRESENTED = re.compile(r"^Mac presentation at (\d+): (\d+\.\d+)$")
 PIXEL = re.compile(r"^Mac pixel check at (\d+): (\d+) different, (\d+) outputs, ([\d.]+) FPS distinct, ([\d.]+) ms readback per output")
 REPLAY = re.compile(r"^Metal 4 replay at (\d+) \(60 outputs\): GPU ([\d.]+) ms, worker wait ([\d.]+) ms, ([\d.]+) passes, ([\d.]+) commits")
@@ -931,8 +931,8 @@ def main(argv=None):
     live.add_argument("--credits-movie", action="store_true",
                       help="dismiss OPENINGCREDITS.BSF before menu input on images containing the full movie")
     live.add_argument("--note", default="", help="describe this change in the local FPS ledger")
-    live.add_argument("--fps-limit", type=int, choices=(0, 60),
-                      help="compare unlocked gameplay (0) and the original 60 FPS clock on the same Mac build")
+    live.add_argument("--fps-limit", type=int, choices=(0, 24, 30, 40, 48, 60, 80, 120),
+                      help="set the Play source FPS ceiling, or 0 for unlocked gameplay")
     live.add_argument("--encode-thread", type=int, choices=(0, 1),
                       help="override nxnative encoder worker for a same-binary comparison")
     live.add_argument("--sub-merge", type=int, choices=(0, 1),

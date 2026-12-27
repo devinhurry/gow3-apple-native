@@ -12,7 +12,7 @@ enum { G3PaceSources=512, G3PaceInstants=128, G3PaceWindow=300, G3PaceDeltaMax=7
 typedef struct { uint64_t picture, source; } G3PacePicture;
 typedef struct {
     uint64_t copies, attributedCopies, generated, cap, offered, unavailable, submits, callbacks;
-    uint64_t confirmed, zeroTime, duplicateTime, newPicture, repeatPicture, unknownPicture;
+    uint64_t confirmed, interpolated, zeroTime, duplicateTime, newPicture, repeatPicture, unknownPicture;
     uint64_t newSource, repeatSource, unknownSource;
     double first, last, previous, actualTimes[G3PaceDeltaMax];
     unsigned actualCount;
@@ -139,8 +139,11 @@ static inline void g3PacePresented(G3PaceObservation *p,uint64_t scene,uint64_t 
         }
         p->window.actualTimes[i]=when;
     } else p->window.actualOverflow=true;
+    // Framegen uses no guest picture ticket. Include its presentation
+    // interval but never credit it to an original or a guest draw.
+    if (!picture) { ++p->window.interpolated; return; }
     const G3PacePicture item=p->pictures[picture%G3PaceSources];
-    if (!picture || item.picture!=picture) {
+    if (item.picture!=picture) {
         ++p->window.unknownPicture;
         ++p->window.unknownSource;
         return;

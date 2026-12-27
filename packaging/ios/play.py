@@ -70,6 +70,16 @@ def graphics_filename_alias(image, pins):
     return alias
 
 
+def build_flow(sdk, out):
+    # Host presentation code travels with the app, independent of shaders.img.
+    from shader_recipe import TRIPLES
+    source = HERE / "third_party/nxnative/dm/gfx/msl/fgwarp.metal"
+    library = out / "fgwarp.metallib"
+    subprocess.run(["xcrun", "--sdk", sdk, "metal", "-target", TRIPLES[sdk], "-std=metal4.0",
+                    source, "-o", library], check=True)
+    return library
+
+
 def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, internal_proof=False, raster_metrics=False):
     device = sdk == "iphoneos"
     ff = deps / ("ff-" + sdk) / "dist"
@@ -120,6 +130,10 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
                                                 for n in ("avcodec", "swscale", "avutil")),
                     *(arg for name in frameworks for arg in ("-framework", name)),
                     "-lc++", "-lcompression", "-lz", "-Wl,-dead_strip", "-Xlinker", "-map", "-Xlinker", link_map, "-o", binary]
+    if adaptive:
+        flow = build_flow(sdk, work / sdk)
+        command += ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__g3flow",
+                    "-Xlinker", flow]
     if device:
         command += ["-Wl,-no_adhoc_codesign"]
     subprocess.run(command, check=True)
@@ -128,9 +142,9 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     if (proof_store and device and adaptive and
             not internal_proof and not raster_metrics and os.getenv("G3_IOS_FIRST_BATTLE_BUILD") != "1"):
         from incremental_coverage import attest_link
-        attest_link(proof_store, binary, [*objects, *native, *aot, *libraries,
+        attest_link(proof_store, binary, [*objects, *native, *aot, *libraries, flow,
                     *(ff / "lib" / ("lib" + n + ".a") for n in ("avcodec", "swscale", "avutil"))], frameworks)
-    # Keep the build receipt local. The executable has no shader payload.
+    # Keep the build receipt local. Guest shaders remain external.
     (work/sdk/"shader-image.json").write_text(json.dumps(dict(
         binary=hashlib.sha256(binary.read_bytes()).hexdigest(),
         image=str(shaders.resolve()), touchnx=str(touchnx.resolve()),

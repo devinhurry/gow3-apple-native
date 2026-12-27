@@ -184,7 +184,7 @@ def info(part=False, *, play=False, bundle_suffix=None):
                 CFBundleShortVersionString="0.3.0" if play else "0.1.0", CFBundleVersion=("17" if os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1" else "28") if play else "1",
                 CFBundleDevelopmentRegion="zh_CN",
                 CFBundleSupportedPlatforms=["iPhoneOS"],
-                **({"LSSupportsGameMode": True} if play else {}),
+                **({"LSSupportsGameMode": True, "CADisableMinimumFrameDurationOnPhone": True} if play else {}),
                 CFBundleIconFiles=["Icon.png"], UILaunchScreen={}, MinimumOSVersion="26.0",
                 UIDeviceFamily=[1, 2], LSRequiresIPhoneOS=True, UIRequiredDeviceCapabilities=["arm64", "metal"],
                 UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True,
@@ -393,6 +393,7 @@ def build_app(resources, profile, work, touchnx, game, release, jobs, *, compact
         if artwork:
             stage_launcher(app, artwork)
         if play_deps:
+            shutil.copyfile(HERE / "third_party/nxnative/dm/gfx/msl/fgwarp.LICENSE", app / "Licenses/fgwarp.txt")
             shutil.copytree(HERE / "Settings.bundle", app / "Settings.bundle")
         for name in GAME_DATA:
             shutil.copyfile(profile / name, app / "Game" / name)
