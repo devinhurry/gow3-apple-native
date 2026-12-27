@@ -402,11 +402,13 @@ static BOOL checkVideoHandoff(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderP
             [r onCompletion:^BOOL{ ++posted; return YES; }];
         }
         CHECK(!expired && !resumed);
+        CHECK(![r videoSlotEnqueued:1] && [r videoSlotEnqueued:2] && ![r videoSlotEnqueued:16]);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC),
                        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
             dispatch_semaphore_signal(release);
         });
         CHECK([r submit:NO error:&error] && resumed && !expired && posted==successor);
+        CHECK([r videoSlotEnqueued:1]);
         gate.signaledValue=1;
         CHECK([r submit:YES error:&error] && posted==1+2*successor);
     }

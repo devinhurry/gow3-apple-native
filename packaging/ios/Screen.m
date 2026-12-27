@@ -1019,6 +1019,9 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     BOOL trackSource=pacingScene && index>=0 && index<16;
     const uint64_t sourceBefore=trackSource ?
         atomic_load_explicit(&pacing->slotWriter[index],memory_order_acquire) : 0;
+    // Read the note after acquiring the producer's stamp. Exclude a copy
+    // that starts before the registered writer reaches the Metal queue.
+    if (sourceBefore && ![_replay videoSlotEnqueued:(unsigned)index]) trackSource=NO;
 #endif
     id<MTLTexture> target = index >= 0 ? [self scanout:index] : nil;
 #if defined(G3_HOST_EOP_PROBE)
@@ -2794,7 +2797,7 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
 #endif
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-        // The non-indexed registered-color path submits before returning.
+        // A registered writer has published its enqueue note by now.
         // Geometry can still be buffered; invalidate rather than infer it.
         // Do not publish a writer that raced slot replacement.
         if (writing && ok && !draw->context)

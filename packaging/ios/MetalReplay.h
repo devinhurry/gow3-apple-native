@@ -55,6 +55,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error;
 - (void)markMovie;
 - (BOOL)submitVideoSlot:(unsigned)slot error:(NSError **)error;
+// Nonblocking diagnostic for the presentation thread, not a GPU fence.
+- (BOOL)videoSlotEnqueued:(unsigned)slot;
 @property(nonatomic,copy) BOOL (^encodeScanout)(id<MTLTexture>,id<MTLTexture>,NSError **);
 - (BOOL)deferScanoutFrom:(id<MTLTexture>)source into:(id<MTLTexture>)output error:(NSError **)error;
 - (BOOL)flushScanout:(NSError **)error;

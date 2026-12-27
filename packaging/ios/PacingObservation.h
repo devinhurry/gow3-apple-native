@@ -51,7 +51,7 @@ static inline void g3PaceObserveEvent(G3PaceObservation *p,G3PaceEvent event,uin
 // stayed stable across the actual GPU copy. Zero marks running/replaced
 // writers, clears, or a source that has not been proven.
 static inline uint64_t g3PaceStableSource(uint64_t before,uint64_t after) {
-    // The low bit is set until its registered color writer is submitted.
+    // An odd stamp is still being recorded. The caller also checks enqueue.
     return before==after && !(before&1) ? before>>1 : 0;
 }
 

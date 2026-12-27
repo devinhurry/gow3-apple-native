@@ -258,6 +258,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     BOOL _queueQueries, _deferBegin;
     // Highest VideoOut fence without a producer-side enqueue barrier.
     uint64_t _videoEnqueue;
+    _Atomic uint64_t _videoNotes[16];
     _Atomic uint64_t _queuedQueries, _queuedVideos, _earlyPasses;
     BOOL _passPublished;
     uint64_t _visibilityFence, _leadFrame, _leadThreshold;
@@ -852,6 +853,12 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     return YES;
 }
 
+- (BOOL)videoSlotEnqueued:(unsigned)slot {
+    if (slot>=16) return NO;
+    uint64_t note=atomic_load_explicit(&_videoNotes[slot],memory_order_acquire);
+    return !note || atomic_load_explicit(&g_sub_cmt,memory_order_acquire)>=note;
+}
+
 - (BOOL)submitVideoSlot:(unsigned)slot error:(NSError **)error {
     if (!_active || slot>=16) return NO;
     // A movie can clear and composite into the same registered surface
@@ -966,6 +973,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
             _deferBegin=mode!=G3RecordSync;
             if (mode==G3RecordVideo) {
                 _videoEnqueue=sequence;
+                atomic_store_explicit(&_videoNotes[_videoSlot],sequence,memory_order_release);
                 if (_profile) ++_queuedVideos;
             } else if (mode==G3RecordSync) {
                 // This note also covers every earlier writer on the queue.
