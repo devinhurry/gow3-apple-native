@@ -41,6 +41,7 @@ static G3EnvSource g3LaunchStatsSource;
 #import <GameController/GameController.h>
 
 static __weak UIViewController *dialogOwner;
+extern void g3_pad_stop_vibration(void);
 extern void g3_dialog_finish(int choice, const char *text);
 void g3_show_dialog(const char *title, const char *text, const char *const *items,
                     unsigned count, int focus) {
@@ -481,6 +482,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 }
 - (void)setSceneActive:(BOOL)active {
 #ifdef GOW3_IOS_PLAY
+    if (!active) g3_pad_stop_vibration();
     [_pad reset];
     _pad.userInteractionEnabled=active;
     [self syncFPSHUD];

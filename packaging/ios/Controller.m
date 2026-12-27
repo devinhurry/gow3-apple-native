@@ -13,6 +13,10 @@ static GCColor *originalColor;
 
 #ifdef GOW3_IOS_PLAY
 #import <CoreHaptics/CoreHaptics.h>
+#if TARGET_OS_IOS
+#import <AVFAudio/AVFAudio.h>
+#endif
+#include "PadRumble.h"
 // One atomic snapshot prevents a multi-touch change from splitting across reads.
 static _Atomic uint64_t virtualState = UINT64_C(0x8080808000000000);
 static _Atomic uint32_t virtualTapButtons;
@@ -32,8 +36,15 @@ static GCExtendedGamepad *currentPad(void) {
     return nil;
 }
 
+#ifdef GOW3_IOS_PLAY
+static void initRumble(void);
+#endif
+
 static int32_t initPad(void) {
     (void)GCController.controllers;
+#ifdef GOW3_IOS_PLAY
+    initRumble();
+#endif
     initialized = true;
     return 0;
 }
@@ -73,52 +84,178 @@ static int32_t setLight(int32_t handle, const uint8_t *rgb) {
 }
 
 #ifdef GOW3_IOS_PLAY
+// One serial queue owns the engine and player. Invalidate pending reports before
+// switching hardware, closing the port or leaving the foreground.
+static dispatch_queue_t rumbleQueue;
+static atomic_uint_fast64_t rumbleGeneration;
+static bool phoneHaptics;
+static GCController *rumbleController;
+static CHHapticEngine *rumbleEngine;
+static id<CHHapticPatternPlayer> rumblePlayer;
+static uint64_t pulseEnd;
+static G3Rumble rumble;
+
+static NSArray<CHHapticDynamicParameter *> *rumbleParameters(G3Rumble level) {
+    return @[
+        [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl
+                                                        value:level.intensity relativeTime:0],
+        [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl
+                                                        value:level.sharpness - .5f relativeTime:0]];
+}
+
+static void discardRumbleEngine(void) {
+    rumblePlayer = nil;
+    rumbleEngine = nil;
+    rumbleController = nil;
+    rumble = (G3Rumble){0};
+}
+
+static void stopRumble(bool releaseEngine) {
+    if (!rumbleEngine) return;
+    rumble = (G3Rumble){0};
+    @try {
+        // Silence the motors first. Some controller drivers retain the last
+        // nonzero level when a continuous event is stopped mid-pulse.
+        if (rumbleController && rumblePlayer)
+            [rumblePlayer sendParameters:rumbleParameters(rumble) atTime:CHHapticTimeImmediate error:NULL];
+        [rumblePlayer stopAtTime:CHHapticTimeImmediate error:NULL];
+        if (releaseEngine) [rumbleEngine stopWithCompletionHandler:nil];
+    } @catch (NSException *exception) {
+        // An interrupted engine can raise instead of returning an NSError.
+        releaseEngine = true;
+    }
+    rumblePlayer = nil;
+    if (releaseEngine) discardRumbleEngine();
+}
+
+void g3_pad_stop_vibration(void) {
+    if (!initialized) return;
+    atomic_fetch_add(&rumbleGeneration,1);
+    dispatch_async(rumbleQueue, ^{ stopRumble(true); });
+}
+
+static void initRumble(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        rumbleQueue = dispatch_queue_create("gow3.pad.rumble",dispatch_queue_attr_make_with_autorelease_frequency(
+            DISPATCH_QUEUE_SERIAL,DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM));
+#if TARGET_OS_IOS
+        phoneHaptics = CHHapticEngine.capabilitiesForHardware.supportsHaptics;
+#endif
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        for (NSNotificationName name in @[GCControllerDidConnectNotification, GCControllerDidDisconnectNotification,
+                                          GCControllerDidBecomeCurrentNotification, GCControllerDidStopBeingCurrentNotification]) {
+            [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+                (void)note;
+                g3_pad_stop_vibration();
+            }];
+        }
+    });
+}
+
+static bool startRumbleEngine(GCController *controller, G3RumbleTarget target) {
+    if (!rumbleEngine) {
+        if (target == G3RumbleController)
+            rumbleEngine = [controller.haptics createEngineWithLocality:GCHapticsLocalityDefault];
+#if TARGET_OS_IOS
+        else if (target == G3RumblePhone)
+            rumbleEngine = [[CHHapticEngine alloc] initWithAudioSession:AVAudioSession.sharedInstance error:NULL];
+#endif
+        if (!rumbleEngine) return false;
+        rumbleController = controller;
+        rumbleEngine.playsHapticsOnly = YES;
+        rumbleEngine.autoShutdownEnabled = YES;
+        // A service reset invalidates all players. A late callback for the
+        // previous controller must not tear down the new controller's engine.
+        __weak CHHapticEngine *source = rumbleEngine;
+        void (^reset)(void) = ^{
+            dispatch_async(rumbleQueue, ^{
+                if (rumbleEngine && source == rumbleEngine) discardRumbleEngine();
+            });
+        };
+        rumbleEngine.resetHandler = reset;
+        rumbleEngine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) { (void)reason; reset(); };
+    }
+    return [rumbleEngine startAndReturnError:NULL];
+}
+
+static void playRumble(GCController *controller, G3Rumble request, uint64_t generation) {
+    if (generation != rumbleGeneration || !opened) return;
+    if (controller != rumbleController) stopRumble(true);
+    if (request.target == G3RumbleOff) { stopRumble(false); return; }
+    @try {
+        // The hardware can finish before the queue delivers its timer.
+        if (rumblePlayer && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= pulseEnd) rumblePlayer = nil;
+        if (rumblePlayer) {
+            // Frame-by-frame motor updates need not restart a running pulse.
+            if ((request.intensity != rumble.intensity || request.sharpness != rumble.sharpness) &&
+                ![rumblePlayer sendParameters:rumbleParameters(request) atTime:CHHapticTimeImmediate error:NULL]) {
+                stopRumble(true);
+                return;
+            }
+            rumble = request;
+            return;
+        }
+        if (!startRumbleEngine(controller,request.target)) { stopRumble(true); return; }
+        double duration = g3RumbleRemaining(request,clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+        if (duration <= 0 || generation != rumbleGeneration) return;
+        CHHapticEvent *event = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[
+            [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1],
+            [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:.5f]]
+            relativeTime:0 duration:duration];
+        CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[event]
+            parameters:rumbleParameters(request) error:NULL];
+        id<CHHapticPatternPlayer> pulse = pattern ? [rumbleEngine createPlayerWithPattern:pattern error:NULL] : nil;
+        if (![pulse startAtTime:CHHapticTimeImmediate error:NULL]) { stopRumble(true); return; }
+        rumblePlayer = pulse;
+        pulseEnd = request.deadline;
+        rumble = request;
+        // Use finite events even if the game never sends a stop. Only a newer
+        // motor report can extend playback beyond this pulse.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(duration * NSEC_PER_SEC)),rumbleQueue,^{
+            if (rumblePlayer != pulse) return;
+            rumblePlayer = nil;
+            if (rumble.deadline > clock_gettime_nsec_np(CLOCK_UPTIME_RAW) && currentPad().controller == controller)
+                playRumble(controller,rumble,generation);
+        });
+    } @catch (NSException *exception) {
+        discardRumbleEngine();
+    }
+}
+
 static int32_t vibrate(int32_t handle, const uint8_t *motors) {
+    uint64_t generation = rumbleGeneration;
     if (handle != PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
     if (!motors) return ERR_INVALID_ARG;
-    @autoreleasepool {
-        static __weak GCDeviceHaptics *active;
-        static CHHapticEngine *engine;
-        static id<CHHapticPatternPlayer> player;
-        @synchronized (GCController.class) {
-            GCDeviceHaptics *device = currentPad().controller.haptics;
-            [player stopAtTime:CHHapticTimeImmediate error:nil];
-            player = nil;
-            if (!device || !(motors[0] | motors[1])) return 0;
-            if (active != device || !engine) {
-                active = device;
-                engine = [device createEngineWithLocality:GCHapticsLocalityDefault];
-            }
-            if ([engine startAndReturnError:nil]) {
-                float power = MAX(motors[0], motors[1]);
-                NSArray *params = @[
-                    [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity
-                                                                  value:power/255.f],
-                    [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness
-                                                                  value:motors[1]/power]];
-                CHHapticEvent *event = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
-                    parameters:params relativeTime:0 duration:1];
-                CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[event] parameters:@[] error:nil];
-                if (pattern) player = [engine createPlayerWithPattern:pattern error:nil];
-                [player startAtTime:CHHapticTimeImmediate error:nil];
-            }
-        }
-    }
+#if TARGET_OS_IOS
+    if (!g3_mobile_state().active) return 0;
+#endif
+    uint8_t large = motors[0], small = motors[1];
+    uint64_t sent = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    dispatch_async(rumbleQueue, ^{
+        if (generation != rumbleGeneration || !opened) return;
+        if (!(large | small)) { stopRumble(false); return; }
+        GCController *controller = currentPad().controller;
+        G3Rumble request = g3RumbleRequest(large,small,sent,controller != nil,controller.haptics != nil,phoneHaptics);
+        playRumble(controller,request,generation);
+    });
     return 0;
 }
 #endif
 
-void g3_pad_restore(void) {
-#ifdef GOW3_IOS_PLAY
-    vibrate(PAD_HANDLE,(const uint8_t[]){0,0});
-#endif
-    resetLight(PAD_HANDLE);
-}
-
 static int32_t closePad(int32_t handle) {
     int32_t error = resetLight(handle);
-    if (!error) opened = false;
+    if (!error) {
+        opened = false;
+#ifdef GOW3_IOS_PLAY
+        g3_pad_stop_vibration();
+#endif
+    }
     return error;
+}
+
+void g3_pad_restore(void) {
+    closePad(PAD_HANDLE);
 }
 
 static uint8_t axis(float value) {

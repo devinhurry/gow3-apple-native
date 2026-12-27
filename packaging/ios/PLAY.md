@@ -57,6 +57,13 @@ On CUSA01740, press ○ at brightness, New Game and difficulty. Press × to
 skip the opening. Move with the left stick, strike with □ and △. In landscape,
 tap **L3+R3** at the bottom center to press both stick buttons together. A physical
 gamepad button hides the overlay. Touch the screen to show it again.
+
+Game rumble follows the active gamepad, even when you use the touch controls.
+With no gamepad connected, Play uses the iPhone's built-in haptics. A connected
+gamepad without vibration support stays silent. The Mac Play test and devices
+without built-in haptics need a compatible gamepad. Changing controllers or
+leaving the iPhone app stops the current effect. Touch button feedback is separate.
+
 The supplied opening sample contains only the start of the campaign and
 parts of the cinematics. Full and compact layouts can be exercised with
 repacked opening data. This does not establish full campaign compatibility.
@@ -295,6 +302,7 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 
 ### 游戏内快捷菜单和按键编辑
 
+- 游戏震动会自动切换。没连实体手柄时，支持触感反馈的 iPhone 会震动。连接后只让当前手柄震动，手柄不支持震动时手机也保持安静。切换手柄或退到后台会停止当前震动。触屏按键的轻触反馈独立生效。
 - 点悬浮齿轮打开快捷菜单。拖动齿轮可调整位置，重启后保留。菜单里可以开关虚拟手柄和性能浮窗、调整齿轮不透明度。隐藏齿轮后，三指双击屏幕可重新显示。
 - 选「编辑当前按键布局」，直接拖动按键，或从面板顶部的列表选键。金色实线标出按键大小，虚线标出触控范围。点眼睛隐藏或显示所选按键，隐藏的键仍可从列表找回。面板可拖动或收起。
 - 横屏和竖屏分别保存。点「还原」可恢复单键或当前方向的默认布局，点「保存」应用修改，点「取消」放弃本次修改。编辑时触屏操作不会发送给游戏，游戏仍在运行，建议先在游戏内暂停。
