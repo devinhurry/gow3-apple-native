@@ -71,7 +71,7 @@ class MacRecord(unittest.TestCase):
             subprocess.run([
                 "xcrun", "--sdk", "macosx", "clang", "-arch", "arm64",
                 "-mmacosx-version-min=26.0", "-fobjc-arc", "-fblocks",
-                "-Wall", "-Wextra", "-Werror", "-DG3_RECORD_TEST", "-I", IOS,
+                "-Wall", "-Wextra", "-Werror", "-DG3_RECORD_TEST", "-DGOW3_IOS_PLAY=1", "-I", IOS,
                 ROOT / "tests/mac_record.m", IOS / "MetalReplay.m", IOS / "Timeline.m",
                 "-framework", "Foundation", "-framework", "Metal", "-o", binary,
             ], cwd=ROOT, check=True, timeout=60)
@@ -86,9 +86,8 @@ class MacRecord(unittest.TestCase):
                 env["G3_METAL_STATS"] = "1"
                 env["DM_NVN_ENC_THREAD"] = mode
                 env["DM_NVN_SUB_MERGE"] = merge
-                for key in ("DM_NVN_CUT", "DM_NVN_CUT_BUSY", "DM_NVN_PASS_SPLIT_MAX"):
+                for key in ("DM_NVN_CUT", "DM_NVN_CUT_BUSY", "DM_NVN_PASS_SPLIT", "DM_NVN_PASS_SPLIT_MAX"):
                     env.pop(key, None)
-                env["DM_NVN_PASS_SPLIT"] = "128"
                 if policy == "small":
                     env["DM_NVN_CUT"] = "16"
                 if policy != "default":

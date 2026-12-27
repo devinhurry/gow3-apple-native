@@ -4,6 +4,8 @@
 #import <Metal/Metal.h>
 #import "MetalReplay.h"
 #import "QueueOrder.h"
+#import "MobilePlayDefaults.h"
+#import "Timeline.h"
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -291,9 +293,14 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     BOOL large=!getenv("DM_NVN_CUT");
     BOOL ahead=large && !getenv("DM_NVN_CUT_BUSY");
     enum { AheadDraws=224 };
-    _Static_assert(AheadDraws%DrawsPerSegment==0,"exercise the exact handoff threshold");
-    unsigned repeats=large ? AheadDraws/DrawsPerSegment : 1;
+    _Static_assert(AheadDraws%(2*DrawsPerSegment)==0,"exercise the exact handoff threshold");
+    unsigned rendered=0;
     for (unsigned segment=0;segment<Segments;segment++) {
+        // A busy queue must retain the count across two 112-draw passes.
+        // Neither pass alone qualifies for the 224-draw handoff.
+        unsigned repeats=large ? AheadDraws/DrawsPerSegment : 1;
+        if (large && (segment==1 || segment==2)) repeats/=2;
+        rendered+=DrawsPerSegment*repeats;
         pass.colorAttachments[0].texture=a.image;
         pass.colorAttachments[0].loadAction=segment ? MTLLoadActionLoad : MTLLoadActionClear;
         pass.colorAttachments[0].storeAction=MTLStoreActionStore;
@@ -317,7 +324,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
         id<MTL4CommandBuffer> before=a.replay.commands;
         [a.replay breakPass:G3Target draws:DrawsPerSegment*repeats];
         CHECK([a.replay cutAfterEncoder]);
-        BOOL expectCut=segment==0 || (recording && merge) || (ahead && segment==1);
+        BOOL expectCut=segment==0 || (recording && merge) || (ahead && segment==2);
         CHECK((a.replay.commands!=before)==expectCut);
         if (large && segment==0) {
             CHECK(published(1,NO));
@@ -325,7 +332,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
             CHECK([a.replay splitThreshold:AheadDraws splits:0]==(ahead ? 128u : 0u));
             CHECK(![a.replay splitThreshold:AheadDraws splits:2]);
         }
-        if (ahead && segment==1) {
+        if (ahead && segment==2) {
             CHECK(published(2,NO));
             CHECK(![a.replay splitThreshold:AheadDraws splits:0]);
         }
@@ -413,7 +420,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     CHECK([snapshot writeToFile:outputPath atomically:YES]);
     releaseGate();
     printf("PASS: Metal 4 record mode=%d merge=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",
-           recording,merge,(repeats+1)*Pixels,Dispatches,(unsigned long)snapshot.length);
+           recording,merge,rendered+Pixels,Dispatches,(unsigned long)snapshot.length);
     return YES;
 }
 
@@ -421,6 +428,9 @@ int main(int argc,const char **argv) {
     @autoreleasepool {
         if (argc!=5 || (strcmp(argv[3],"0") && strcmp(argv[3],"1")) ||
             (strcmp(argv[4],"0") && strcmp(argv[4],"1"))) return 2;
+        // Install the actual phone defaults before the vendor policy's first read.
+        if (!g3InstallMobilePlayDefaults() || g3FlightCapacity(4ull<<30)!=6 ||
+            g3FlightCapacity(12ull<<30)!=G3PostCount) return 1;
         id<MTLDevice> device=MTLCreateSystemDefaultDevice();
         if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
             fprintf(stderr,"A Metal 4 device is required\n"); return 77;

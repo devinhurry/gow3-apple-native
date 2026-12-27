@@ -308,9 +308,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3MetalReplay *_replay;
     G3MetalPipelines *_pipelineCache;
     G3Uniforms _uniform;
-#if TARGET_OS_OSX || defined(G3_IOS_FIRST_BATTLE)
     unsigned _profileJobs;
-#endif
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     BOOL _testUniformSnapshots;
     unsigned _testReadbackOutputs, _testReadbackCount[3];
@@ -2708,9 +2706,10 @@ static int finishGeometry(void *context,int wait) {
         // Only a completed GNM job boundary starts a new allocator epoch.
         if (ok && (wait==G3_SEAL || wait==G3_QUERY)) {
             [screen->_replay advanceFrame];
-#if TARGET_OS_OSX
+#if !defined(G3_IOS_FIRST_BATTLE)
             if (screen->_traceFetch && !(++screen->_profileJobs%60)) {
                 G3Uniforms *u=&screen->_uniform;
+#if TARGET_OS_OSX
                 const NSUInteger allocation=screen->_device.currentAllocatedSize;
                 screen->_texturePeakAllocated=MAX(screen->_texturePeakAllocated,allocation);
                 printf("G3 texuse stats alloc=%llu minimal=%llu reuse=%llu upgrades=%llu copybytes=%llu aliases=%llu rejected=%llu device_alloc=%lu device_peak=%lu\n",
@@ -2724,6 +2723,10 @@ static int finishGeometry(void *context,int wait) {
                 if (screen->_ps4ComputePair)
                     printf("G3 PS4 compute pair first=%llu pairs=%llu rejected=%llu\n",
                            screen->_ps4ComputeFirst,screen->_ps4ComputePairs,screen->_ps4ComputeRejected);
+#else
+                g3_mobile_log("Metal 4 uniform snapshots at %u jobs: %.1f reused, %.1f copied, %.2f MiB avoided per job enabled=%d",
+                    screen->_profileJobs,u->hits/60.,u->misses/60.,u->avoided/62914560.,screen->_useUniformSnapshots);
+#endif
                 u->hits=u->misses=u->avoided=0;
             }
 #endif
@@ -3278,7 +3281,8 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         if (!_materialGroups) return NO;
     }
     _useUniformSnapshots=options.uniformSnapshots;
-    const char *uniformSource=options.uniformRequested ? "request" : "device-budget";
+    const char *uniformSource=options.uniformRequested ? "request" :
+                              G3PlayReplayDefaults ? "play" : "device-budget";
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     if (_testUniformSnapshots) {
         _useUniformSnapshots=YES;

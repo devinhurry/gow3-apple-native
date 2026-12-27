@@ -54,12 +54,8 @@ int main(int argc,char **argv) {
     if (argc==1) check_worker_qos();
 #endif
     const char *override=argc==2 ? argv[1] : NULL;
-#if defined(__APPLE__) && TARGET_OS_OSX
-    const char *expected="128";
-#else
-    const char *expected="64";
-#endif
-    if (override) expected=override;
+    _Static_assert(G3_NATIVE_PLAY_AHEAD_DRAWS==224,"Play must share the same recorder threshold");
+    const char *expected=override ? override : "128";
     const int first=atoi(expected);
     unsetenv("G3_TEXTURE_USAGE");
     unsetenv("DM_NVN_PASS_SPLIT");

@@ -12,7 +12,7 @@ static inline NSUInteger g3FlightCapacity(uint64_t budget) {
     // A frame can seal several independent query and present submissions.
     // Leave room for a second group without extending the display ring.
     if (budget>=G3ReplayLargeBudget) return G3PostCount;
-    return budget>=G3ReplayMidBudget ? 6 : 3;
+    return g3StandardReplay(budget) ? 6 : 3;
 }
 
 // A failed guest write must stop the sequence before any dependent notification.

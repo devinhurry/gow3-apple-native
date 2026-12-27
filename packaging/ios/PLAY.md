@@ -295,6 +295,7 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 从「设置 → 诊断日志」点选「性能诊断」，再开始游戏。勾选状态会记住，所有信息写入「文件 → 我的 iPhone → 战神 III → log.txt」，无需创建或编辑 `env.txt`。显式开启或关闭优先；以前没有改过菜单选项时，仍兼容 `G3_METAL_STATS` 的旧启动设置。排查结束可取消勾选，下次启动游戏生效。此项不改变分辨率、帧率上限、着色器、存档或游戏输入。
 
 - `preplay-performance-diagnostics` 确认本次生效，`GNM worker CPU ... worker wall ...` 分开报告线程 CPU 时间与经过时间。
+- `Metal 4 policy` 每 60 次输出记录当前提交槽位上限、长通道拆分阈值、提前提交阈值和编码线程每批命令上限。`Metal 4 uniform snapshots` 每 60 个 GNM 作业记录常量复用开关、命中次数和节省的临时缓冲大小。两组数据的统计区间可能不同。
 - 性能诊断开启时，`pso-hitch` 也会记录现场着色器在管线创建前超过 2 ms 的阶段。`live-ps-resolve` 包含片元程序匹配、翻译和绑定，`live-ps-library` 包含创建或等待 Metal 库。顶点程序用 `live-vs-` 前缀。
 - `present-actual-intervals` 的 `last_render` 是报告时最近一次已记录的新绘制尺寸（未知时为 0x0），`host_samples` 是客体 2× 表面对应的宿主采样数。窗口内可能发生过切换。
 - 看卡顿时读 `present-actual-intervals` 的 `p99_ms`、`max_ms` 和 `low1_fps`。在同一前台会话中，按有效上屏时间去重、排序，保留跨窗口的间隔。`intervals` 是间隔总数，`low1_count` 是最慢 1% 的数量（向上取整），`low1_fps` 是这些间隔平均秒数的倒数。窗口小于等于 100 个间隔时只看最慢一次。`valid=0` 时不读这些数值。这些数据只反映该窗口的上屏节奏，可能包含重复画面。
@@ -324,8 +325,9 @@ Application Support；日志目录不会公开存档。
 ### Metal 4 手动对照（Mac / iPhone）
 
 两端都只认精确的 `0` / `1`，未设置或无效值保留默认。iPhone 可写入
-`Documents/env.txt` 后重启。正常画质和提交默认不变。
+`Documents/env.txt` 后重启。两端普通 Play 使用[相同的提交和内存复用设置](../../docs/metal4-strict-native-play-defaults.md)。
 
+- `G3_UNIFORM_SNAPSHOTS=0` 关闭只读常量复用，用于对照。默认开启，仅在同一编码器中复用映射和内容均未改变的常量。
 - `G3_STRICT_BARRIERS=1` 在额外的客体边界结束渲染 pass；`0` 不增加等待。
 - `G3_COMMON_COLOR_LOAD=0` 切到两端同一旧版诊断：需保留的目标继续 Load，
   否则清成洋红以标出没画到的像素。

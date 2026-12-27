@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Mac adapter for seedds/nxnative nvn_rec.h. See third_party/nxnative/README.md.
+// Metal 4 adapter for seedds/nxnative nvn_rec.h. See third_party/nxnative/README.md.
 // A single PM4 producer snapshots the Metal calls. Mutable guest memory is
 // still read on the original path. Only Metal execution moves to rec_thread.
 #pragma once
@@ -51,18 +51,16 @@ static inline void g3ExecuteRecorded(const rec_t *r) {
 }
 
 #define rec_exec g3ExecuteRecorded
-#if TARGET_OS_OSX
 // Keep nxnative's storage and the pass-boundary flush threshold intact.
-// Hand full chunks to the encoder sooner during long runs of Mac draws.
+// Hand full chunks to the encoder sooner during long runs of draws.
 enum { G3PublishCalls=768 };
 _Static_assert(G3PublishCalls<=REC_BLK,"published chunk must fit the recorder block");
 #ifdef G3_RECORD_TEST
 static _Atomic unsigned g3LargestChunk;
 unsigned g3TestLargestChunk(void) { return atomic_load(&g3LargestChunk); }
 #endif
-#endif
 #include "third_party/nxnative/dm/gfx/nvn/rec_worker.inc"
-#if TARGET_OS_OSX && defined(G3_RECORD_TEST)
+#ifdef G3_RECORD_TEST
         if ((unsigned)b->n>atomic_load(&g3LargestChunk)) atomic_store(&g3LargestChunk,b->n);
 #endif
         uint64_t cpu=g3RecStats ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
@@ -71,9 +69,7 @@ unsigned g3TestLargestChunk(void) { return atomic_load(&g3LargestChunk); }
 #include "third_party/nxnative/dm/gfx/nvn/rec_execute.inc"
         if (g3RecStats) g3RecCPU+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-cpu;
 // The slow allocation path and fast append path must agree on fullness.
-#if TARGET_OS_OSX
 #define REC_BLK G3PublishCalls
-#endif
 #include "third_party/nxnative/dm/gfx/nvn/rec_blocks.inc"
 #undef rec_exec
         // Bound producer lead even if a single guest job never seals. Only
@@ -87,9 +83,7 @@ unsigned g3TestLargestChunk(void) { return atomic_load(&g3LargestChunk); }
 #define ws_t0() (g3RecStats ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0)
 #define ws_put(kind,start,blocked) do { ++g3RecDrains; if (blocked) g3RecWait+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-(start); } while (0)
 #include "third_party/nxnative/dm/gfx/nvn/rec_producer.inc"
-#if TARGET_OS_OSX
 #undef REC_BLK
-#endif
 #undef ws_put
 #undef ws_t0
 #undef ws_on

@@ -124,7 +124,6 @@ static inline NSUInteger g3SampleSlot(NSData *key) {
 @implementation G3Window
 @end
 
-#if TARGET_OS_OSX
 // A view borrows a window retained by the active flight. The same physical
 // bytes must be made resident again when the next flight begins.
 enum { G3WindowSlots=64 };
@@ -132,7 +131,6 @@ typedef struct { uint64_t base,fence; G3Range range; } G3BoundWindow;
 static inline NSUInteger g3WindowSlot(uint64_t base) {
     return (base/WindowBytes)%G3WindowSlots;
 }
-#endif
 
 static inline G3Range g3WindowSlice(G3Range range,NSUInteger offset,NSUInteger bytes) {
     return (G3Range){range.gpuAddress+offset,(uint8_t *)range.contents+offset,bytes};
@@ -233,9 +231,7 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     NSMutableDictionary<id,G3Region *> *_regions;
     G3Region *_sampleSlots[G3SampleSlots];
     nvn_hmap _windows;  // physical base -> retained G3Window; only the PM4 worker mutates it
-#if TARGET_OS_OSX
     G3BoundWindow _boundWindows[G3WindowSlots];
-#endif
     uint64_t _wired;
     ps4_gpumem_policy _memoryPolicy;
     ps4_gpumem_budget_state _pressure;
@@ -480,12 +476,10 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
 - (void)encoded:(NSArray *)objects {
     [_active.objects addObject:objects];
     _active.encoders++;
-#if TARGET_OS_OSX
     // Let the worker encode a completed pass while the PM4 thread builds
     // the next one. This publishes CPU records only. The existing cut and
     // terminal paths still own residency, queue commits and guest signals.
     if (_recording && g_rb_cur && g_rb_cur->n>=REC_BLK/4) rec_publish();
-#endif
 }
 
 - (void)onCompletion:(G3PostAction)action {
@@ -616,9 +610,6 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
 - (BOOL)cutAfterEncoder {
     if (!_active || !g3CutReady(&_cut)) return YES;
     int limit=cut_busy_limit();
-#if !TARGET_OS_OSX
-    _cut.start=_cut.draws;
-#endif
     if (!_merge && !_cut.copy && limit>0) {
         uint64_t pending=_recording ? atomic_load_explicit(&g_rx_queued,memory_order_acquire)+rx_inflight()
                                     : _committed-_progress.signaledValue;
@@ -658,11 +649,9 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         [next useResidencySet:f.residency];
         [next useResidencySet:_arena.resident];
     }
-#if TARGET_OS_OSX
     // When the busy limit defers a segment, the recorded draws are still
     // waiting. Keep the threshold reached until a real cut hands them off.
     _cut.start=_cut.draws;
-#endif
     if (g3ProfileDevice) ++g_seg;
     if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[G3Segment]; }
     f.encoders=0;
@@ -818,16 +807,13 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     if (!_active || !bytes || bytes>32u*1024*1024) return (G3Range){0};
     NSUInteger size=(bytes+255)&~255ul;
     size_t offset;
-#if TARGET_OS_OSX
     // The serial producer owns this page until arena_commit. Reserve the
     // same aligned slice as arena_alloc without a Metal buffer handoff.
     NvArena *__unsafe_unretained page=_arena.current;
     if (page && page->used+size<=page->len) {
         offset=page->used;
         page->used+=size;
-    } else
-#endif
-    {
+    } else {
         g3Arena=&_arena;
         const uint64_t madeBefore=_arena.made;
         __strong id<MTLBuffer> buffer=nil;
@@ -1203,7 +1189,6 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     if (fd<0) return (G3Range){0};
     uint64_t base=physical&~(uint64_t)(WindowBytes-1);
     NSUInteger offset=physical-base;
-#if TARGET_OS_OSX
     // Translate every guest VA first, even when the last draw used it.
     // Only the physical lookup and per-flight registration can be reused.
     G3BoundWindow *bound=&_boundWindows[g3WindowSlot(base)];
@@ -1212,7 +1197,6 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         if (_profile) _shared+=bytes;
         return g3WindowSlice(bound->range,offset,bytes);
     }
-#endif
     G3Window *window=(__bridge G3Window *)nvn_hm_get(&_windows,&base);
     if (!window || offset+bytes>window->range.length) {
         NSUInteger span=(offset+bytes+WindowBytes-1)&~(NSUInteger)(WindowBytes-1);
@@ -1240,9 +1224,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
             }
             G3Window *old=(__bridge_transfer G3Window *)nvn_hm_del(&_windows,&key);
             if (!old) return (G3Range){0};
-#if TARGET_OS_OSX
             _boundWindows[g3WindowSlot(key)].range.length=0;
-#endif
             g3IndexUpdate(&_index,&old->span,0);
             _wired-=old->range.length;
         }
@@ -1258,9 +1240,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     }
     if (resolved) *resolved=physical;
     if (_profile) _shared+=bytes;
-#if TARGET_OS_OSX
     *bound=(G3BoundWindow){base,window->span.lastRead,window->range};
-#endif
     return g3WindowSlice(window->range,offset,bytes);
 }
 
@@ -1466,6 +1446,11 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     }
 #define ReplayFormat "Metal 4 replay at %u (60 outputs): GPU %.2f ms, worker wait %.2f ms, %.1f passes, %.1f commits, %.1f MiB shared, %.1f MiB staged per output"
 #if TARGET_OS_IOS
+    // Repeat the effective policy so a rotated device log still describes
+    // the measured window. A requested recorder may not own this queue.
+    g3_mobile_log("Metal 4 policy at %u flight=%lu split=%d ahead_draws=%u publish_calls=%u",
+        _frames,(unsigned long)_flightCapacity,pass_split_draws(),_recording ? _aheadDraws : 0,
+        _recording ? (unsigned)G3PublishCalls : 0);
     g3_mobile_log(ReplayFormat,
 #else
     printf(ReplayFormat "\n",

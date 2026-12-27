@@ -24,11 +24,11 @@ class MobileEnv(unittest.TestCase):
             opt = doc / "env.txt"
             base = {k: v for k, v in os.environ.items() if not k.startswith("G3_") and k not in ("DM_NVN_ENC_THREAD", "GOW3_NO_MSAA")}
 
-            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", pso_archive=0, pso_manifest=0, readback_probe=0, color=1, single=0, choice=None, **overrides):
+            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", pso_archive=0, pso_manifest=0, readback_probe=0, color=1, single=0, uniform=-1, choice=None, **overrides):
                 args = [fixture, doc] + ([] if choice is None else [str(choice)])
                 result = subprocess.run(args, env=base | overrides, capture_output=True,
                                         text=True, timeout=3, check=True)
-                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot} texture_storage={texture_storage} pso_archive={pso_archive} pso_manifest={pso_manifest} readback_probe={readback_probe} color={color} single={single}")
+                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot} texture_storage={texture_storage} pso_archive={pso_archive} pso_manifest={pso_manifest} readback_probe={readback_probe} color={color} single={single} uniform={uniform}")
                 log = (doc / "log.txt").read_text()
                 if origin:
                     self.assertIn(f"Metal 4 replay diagnostics enabled ({origin})", log)
@@ -41,6 +41,11 @@ class MobileEnv(unittest.TestCase):
                     self.assertNotIn(suppressed, log)
 
             off = "source=0 stats=0 waits=0 barriers=0 trace=0 arbitrary=0"
+            run(off)
+            opt.write_text("G3_UNIFORM_SNAPSHOTS=0\n")
+            run(off, uniform=0)
+            run(off, uniform=1, G3_UNIFORM_SNAPSHOTS="1")
+            opt.write_text("G3_UNIFORM_SNAPSHOTS=01\n")
             run(off)
             opt.write_text("DM_NVN_ENC_THREAD=0\nG3_EOP_SNAPSHOT=0\nG3_MAC_WRITER_EXPERIMENT=0\n")
             run(off, recorder=0, writer=0, snapshot=0)

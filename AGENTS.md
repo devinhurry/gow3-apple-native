@@ -10,6 +10,11 @@ Keep game-derived data, generated game C/libraries and user saves out of Git.
 Test native ARM64 execution, preserve textures/readback and record rendered FPS
 separately from generated/presented FPS.
 
+Keep Mac and iPhone Play logic and defaults as consistent as possible. Share
+the implementation and apply optimizations to both targets. When an OS API,
+device capability or measured resource limit requires different behavior,
+isolate the difference, document why and verify both paths.
+
 When FPS is actually measured on a `main` version, append the result to
 [the main FPS ledger](docs/main-fps-ledger.md). This is a record of measurements,
 not a requirement to test every commit or release or to schedule a test. Keep
