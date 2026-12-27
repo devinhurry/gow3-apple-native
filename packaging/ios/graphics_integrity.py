@@ -2,6 +2,7 @@
 """Signed Play Pair trust anchors derived from the offline-audited volume."""
 import hashlib
 import struct
+import pso_seed
 
 SEED="graphics/pso_manifest.tsv"
 PREBAKE="graphics/prebake.bin"
@@ -35,5 +36,5 @@ def runtime_pins(entries):
     recipes={name[len(PREFIX):]:span_digest(span,16384) for name,span in entries.items()
              if name.startswith(PREFIX) and name.endswith(".recipe")}
     return {"version":1,"recipes":recipes,
-            "seed":span_digest(entries[SEED],2<<20) if SEED in entries else b"",
+            "seed":span_digest(entries[SEED],pso_seed.LIMIT) if SEED in entries else b"",
             "prebake_index":prebake_prefix(entries[PREBAKE]) if PREBAKE in entries else b""}

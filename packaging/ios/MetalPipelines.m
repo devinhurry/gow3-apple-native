@@ -8,6 +8,7 @@
 #include "PsoArchivePolicy.h"
 #include "GuestAux.h"
 #include "PsoResident.h"
+#include "PsoLimits.h"
 #include "PsoArchivePlan.h"
 #import "PsoExactKey.h"
 #import "MobileLog.h"
@@ -36,9 +37,9 @@
 #include "LiveRecord.h"
 #import "LiveVariantFiles.h"
 
-// Descriptions, not game code or compiled binaries. Limit both the local file
-// and the number of records so a bad cache cannot cause unbounded startup work.
-enum { G3MaxRecords = 512, G3MaxManifest = 2 * 1024 * 1024,
+// Keep launch predictions below the resident budget, with room for actual
+// demand. A campaign-sized seed must not turn into a blocking compile list.
+enum { G3StartupRows = 768, G3VertexBatch = 6,
        G3PsoPendingMax = 2, G3VertexSlots = 31, G3ColorSlots = 8 };
 
 static NSString *g3Digest(NSArray<NSData *> *parts) {
@@ -328,7 +329,11 @@ static char g3PsoWarmQueueKey;
     NSURL *_manifestURL;
     NSData *_seedData;
     NSString *_seedShaderID;
-    NSMutableOrderedSet<NSArray *> *_seedCapture;
+    NSMutableOrderedSet<NSData *> *_seedCapture;
+    // The loader and predictor share _warmQueue. Only byte ranges in the
+    // signed seed survive indexing, never thousands of decoded descriptors.
+    NSMutableDictionary<NSArray *, NSMutableArray<NSValue *> *> *_byVertex;
+    NSMutableSet<NSArray *> *_pendingVertices;
     G3MetalArchive *_archive;
     // Successful compiler results only. Archive probes, reimports and
     // joins do not count. A failed capture retried directly counts once.
@@ -337,8 +342,11 @@ static char g3PsoWarmQueueKey;
     NSCondition *_lock;
     NSMutableDictionary<G3PsoExactKey *, G3PipelineEntry *> *_entries;
     NSMutableOrderedSet<G3PsoExactKey *> *_completed;
-    NSMutableDictionary<NSString *, NSArray *> *_records;
+    NSMutableDictionary<NSString *, NSData *> *_records;
     NSMutableArray<NSString *> *_recordOrder;
+    NSData *_lastWritten;
+    NSMutableDictionary<NSString *,NSData *> *_history;
+    NSMutableOrderedSet<NSString *> *_historyOrder;
     dispatch_queue_t _warmQueue, _warmWorker, _ioQueue;
     dispatch_group_t _loaded, _warmJobs;
     dispatch_semaphore_t _warmSlots;
@@ -350,7 +358,7 @@ static char g3PsoWarmQueueKey;
     uint64_t _archiveObserverDeadline;
     BOOL _archivePreparationAbandoned; // protected by _lock; stop admitting after UI deadline
 #endif
-    BOOL _writeScheduled, _visible, _prewarmManifest, _cancelWarm;
+    BOOL _writeScheduled, _batchWrites, _visible, _prewarmManifest, _cancelWarm;
     NSUInteger _runningDemand;
 }
 
@@ -908,20 +916,55 @@ static char g3PsoWarmQueueKey;
     return data ? g3Digest(@[data]) : nil;
 }
 
-- (void)remember:(NSArray *)record key:(NSString *)cacheKey {
-    // Caller holds _lock. Keep the most recently successful unique descriptors.
+// The exact descriptor is already JSON. Keep a compact TSV line in history
+// and capture instead of holding all 62 vertex arrays per draw indefinitely.
+static NSData *g3RecordLine(NSArray *row,NSData *descriptor) {
+    NSData *label=[NSJSONSerialization dataWithJSONObject:@[row[0]] options:0 error:nil];
+    if (label.length<2 || !descriptor.length) return nil;
+    BOOL compute=row.count==3;
+    NSMutableData *line=[NSMutableData dataWithBytes:compute ? "C\t" : "R\t" length:2];
+    [line appendBytes:label.bytes length:label.length-1];
+    [line appendBytes:"," length:1];
+    [line appendData:descriptor];
+    if (compute) [line appendBytes:",\"C\"" length:4];
+    [line appendBytes:"]\n" length:2];
+    return line;
+}
+
+- (void)remember:(NSArray *)record key:(NSString *)cacheKey descriptor:(NSData *)descriptor {
+    // Caller holds _lock. Only a successful demand reaches this method.
     if (!_manifestURL) return;
+    NSData *line=g3RecordLine(record,descriptor);
+    if (!line) return;
     if (_records[cacheKey]) [_recordOrder removeObject:cacheKey];
-    _records[cacheKey] = record;
+    _records[cacheKey]=line;
     [_recordOrder addObject:cacheKey];
-    while (_recordOrder.count > G3MaxRecords) {
-        NSString *old = _recordOrder.firstObject;
+    if (_recordOrder.count>G3MaxRecords) {
+        [_records removeObjectForKey:_recordOrder.firstObject];
         [_recordOrder removeObjectAtIndex:0];
-        [_records removeObjectForKey:old];
+    }
+    BOOL compute=record.count==3;
+    NSArray *d=record[1];
+    if (_seedCapture && _seedCapture.count<G3MaxRecords &&
+        [d[1][0] unsignedIntegerValue]!=2 && (compute || [d[0][0] unsignedIntegerValue]!=2))
+        [_seedCapture addObject:line];
+    if (!compute && _pendingVertices && !_cancelWarm && _pendingVertices.count<8 &&
+        ![_pendingVertices containsObject:d[0]]) {
+        NSArray *vertex=d[0];
+        [_pendingVertices addObject:vertex];
+        dispatch_async(_warmQueue, ^{ @autoreleasepool {
+            [self warmNextForVertex:vertex];
+            [self->_lock lock];
+            [self->_pendingVertices removeObject:vertex];
+            [self->_lock unlock];
+        } });
     }
     if (_writeScheduled) return;
-    _writeScheduled = YES;
-    dispatch_async(_ioQueue, ^{ [self writeManifest]; });
+    _writeScheduled=YES;
+    // Coalesce bursts once the device has accumulated a large history.
+    // Explicit background/exit flushes bypass the delay.
+    dispatch_time_t when=_batchWrites ? dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC) : DISPATCH_TIME_NOW;
+    dispatch_after(when,_ioQueue, ^{ [self writeManifest]; });
 }
 
 - (int)openManifestFolder:(BOOL)create {
@@ -942,52 +985,79 @@ static char g3PsoWarmQueueKey;
     return open(folder.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 }
 
-- (NSArray *)readRowsAt:(int)folder {
-    if (folder<0) return @[];
+- (NSData *)historyDataAt:(int)folder {
+    if (folder<0) return nil;
     int fd=openat(folder,_manifestURL.lastPathComponent.fileSystemRepresentation,
                   O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
-    if (fd<0) return @[];
+    if (fd<0) return nil;
     struct stat st;
     if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_nlink!=1 ||
-        st.st_size<=0 || st.st_size>G3MaxManifest) { close(fd); return @[]; }
+        st.st_size<=0 || st.st_size>G3MaxManifest) { close(fd); return nil; }
     NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)st.st_size];
     size_t done=0;
     while (done<data.length) {
         ssize_t n=read(fd,(uint8_t *)data.mutableBytes+done,data.length-done);
         if (n<0 && errno==EINTR) continue;
-        if (n<=0) { close(fd); return @[]; }
+        if (n<=0) { close(fd); return nil; }
         done+=(size_t)n;
     }
     close(fd);
-    return [self rowsFromData:data header:[NSString stringWithFormat:@"# GOW3-PSO-1\t%@\n",_identity]];
+    return data;
 }
 
-- (NSArray *)rowsFromData:(NSData *)data header:(NSString *)header {
-    NSString *text=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    if (![text hasPrefix:header]) return @[];
+// Record offsets only. The cold tail is decoded after launch work has
+// been scheduled, one row per autorelease pool. Never split a 64 MiB string.
+static NSArray<NSValue *> *g3RowRanges(NSData *data,NSString *header) {
+    NSData *h=g3Text(header);
+    if (!data || data.length<h.length || memcmp(data.bytes,h.bytes,h.length)) return @[];
+    const uint8_t *base=data.bytes, *end=base+data.length;
+    NSMutableArray *ranges=[NSMutableArray array];
+    for (const uint8_t *p=base+h.length;p<end;) {
+        const uint8_t *nl=memchr(p,'\n',end-p);
+        if (!nl) nl=end;
+        if (nl-p>2 && (p[0]=='R' || p[0]=='C') && p[1]=='\t') {
+            if (ranges.count==G3MaxRecords) return @[];
+            [ranges addObject:[NSValue valueWithRange:NSMakeRange(p-base,nl-p)]];
+        }
+        p=nl<end ? nl+1 : end;
+    }
+    return ranges;
+}
+
+static NSArray *g3ReadRow(NSData *data,NSRange range) {
+    BOOL compute=((const uint8_t *)data.bytes)[range.location]=='C';
+    NSData *json=[data subdataWithRange:NSMakeRange(range.location+2,range.length-2)];
+    id row=[NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
+    return g3Array(row,compute ? 3 : 2) && g3Array(row[1],compute ? 2 : 6) &&
+           (!compute || [row[2] isEqual:@"C"]) ? row : nil;
+}
+
+static NSArray *g3ReadRows(NSData *data,NSArray<NSValue *> *ranges,NSRange portion) {
     NSMutableArray *rows=[NSMutableArray array];
-    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
-        BOOL compute=[line hasPrefix:@"C\t"];
-        if (!compute && ![line hasPrefix:@"R\t"]) continue;
-        if (rows.count==G3MaxRecords) break;
-        NSData *json=[[line substringFromIndex:2] dataUsingEncoding:NSUTF8StringEncoding];
-        id row=[NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
-        if (g3Array(row,compute ? 3 : 2) && (!compute || [row[2] isEqual:@"C"])) [rows addObject:row];
+    for (NSUInteger i=portion.location;i<NSMaxRange(portion);i++) @autoreleasepool {
+        NSArray *row=g3ReadRow(data,ranges[i].rangeValue);
+        if (row) [rows addObject:row];
     }
     return rows;
+}
+
+- (NSString *)historyHeader {
+    return [NSString stringWithFormat:@"# GOW3-PSO-1\t%@\n",_identity];
 }
 
 - (void)writeManifest {
     dispatch_group_wait(_loaded, DISPATCH_TIME_FOREVER);
     [_lock lock];
-    NSArray *recent=[_records objectsForKeys:_recordOrder notFoundMarker:@[]];
+    if (!_writeScheduled) { [_lock unlock]; return; }
+    NSArray *keys=[_recordOrder copy];
+    NSArray *recent=[_records objectsForKeys:keys notFoundMarker:NSData.data];
     NSArray *capture=_seedCapture.array;
     _writeScheduled=NO;
     [_lock unlock];
     int folder=[self openManifestFolder:YES];
     if (folder<0) return;
-    // A separate manifest writer lease. It never opens the Metal archive
-    // or its receipts, and avoids replacing another process's TSV addition.
+    // Writers cooperate on the existing lease. Re-read foreign changes even
+    // when prewarm is off, but do not reparse our whole history per new PSO.
     int lease=openat(folder,".pso-manifest-lease",O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0600);
     struct stat st;
     if (lease<0 || fstat(lease,&st) || !S_ISREG(st.st_mode) || st.st_nlink!=1 || flock(lease,LOCK_EX|LOCK_NB)) {
@@ -995,47 +1065,64 @@ static char g3PsoWarmQueueKey;
         close(folder);
         return;
     }
-    // Even without prewarm, merge on write so undispatched previous rows
-    // survive. This read does not launch a compiler task.
-    NSMutableDictionary<NSString *,NSArray *> *merged=[NSMutableDictionary dictionary];
-    NSMutableOrderedSet<NSString *> *order=[NSMutableOrderedSet orderedSet];
-    for (NSArray *rows in @[[self readRowsAt:folder],recent]) for (id row in rows) {
-        if ((!g3Array(row,2) && !g3Array(row,3)) || !g3String(row[0],256,NO)) continue;
-        NSString *key=[self cacheKey:row[0] description:row[1]];
-        if (!key) continue;
-        [order removeObject:key]; [order addObject:key]; merged[key]=row;
-    }
-    NSMutableString *text=[NSMutableString stringWithFormat:@"# GOW3-PSO-1\t%@\n",_identity];
-    for (NSUInteger i=order.count>G3MaxRecords ? order.count-G3MaxRecords : 0; i<order.count; ++i) {
-        NSArray *row=merged[order[i]];
-        NSData *json=[NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
-        NSString *line=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-        if (line) [text appendFormat:@"%@\t%@\n",row.count==3 ? @"C" : @"R",line];
-    }
-    NSData *data=[text dataUsingEncoding:NSUTF8StringEncoding];
-    if (data.length && data.length<=G3MaxManifest) g3WriteCacheData(folder,_manifestURL.lastPathComponent,data);
-    if (capture.count) {
-        NSMutableString *out=[NSMutableString stringWithFormat:@"# GOW3-PSO-CAPTURE-1\t%@\n",_seedShaderID];
-        for (NSArray *row in capture) {
-            NSData *json=[NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
-            NSString *line=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-            if (line) [out appendFormat:@"%@\t%@\n",row.count==3 ? @"C" : @"R",line];
+    NSData *prior=[self historyDataAt:folder];
+    NSString *header=[self historyHeader];
+    if (![_lastWritten isEqual:prior]) {
+        _history=[NSMutableDictionary dictionary];
+        _historyOrder=[NSMutableOrderedSet orderedSet];
+        for (NSValue *range in g3RowRanges(prior,header)) @autoreleasepool {
+            NSArray *row=g3ReadRow(prior,range.rangeValue);
+            if (!row || !g3String(row[0],256,NO)) continue;
+            NSData *desc=[self descriptorKey:row[0] description:row[1]];
+            if (!desc) continue;
+            NSString *key=g3Digest(@[desc]);
+            [_historyOrder removeObject:key];
+            [_historyOrder addObject:key];
+            _history[key]=g3RecordLine(row,desc);
         }
-        NSData *payload=g3Text(out);
-        if (payload.length<=G3MaxManifest) g3WriteCacheData(folder,@"pso_seed_capture.tsv",payload);
+        _lastWritten=nil;
+    }
+    // Session rows already have last-use order and overwrite prior entries.
+    for (NSString *key in keys) {
+        if (!_history[key]) continue;
+        [_history removeObjectForKey:key];
+        [_historyOrder removeObject:key];
+    }
+    NSMutableData *data=[g3Text(header) mutableCopy];
+    NSUInteger total=_historyOrder.count+keys.count;
+    for (NSUInteger i=total>G3MaxRecords ? total-G3MaxRecords : 0;i<_historyOrder.count;i++)
+        [data appendData:_history[_historyOrder[i]]];
+    for (NSData *line in recent) [data appendData:line];
+    if (data.length<=G3MaxManifest && g3WriteCacheData(folder,_manifestURL.lastPathComponent,data))
+        _lastWritten=data;
+    if (data.length>=(1u<<20)) {
+        [_lock lock];
+        _batchWrites=YES;
+        [_lock unlock];
+    }
+    if (capture.count) {
+        NSMutableData *out=[g3Text([NSString stringWithFormat:@"# GOW3-PSO-CAPTURE-1\t%@\n",_seedShaderID]) mutableCopy];
+        for (NSData *line in capture) [out appendData:line];
+        if (out.length<=G3MaxManifest) g3WriteCacheData(folder,@"pso_seed_capture.tsv",out);
     }
     close(lease);
     close(folder);
 }
 
-// Bundled seeds are portable recipes for the two immutable banks only.
+// Bundled seeds can address static exports and the paired immutable
+// prebake index. Process-local translations (bank 2) are never portable.
 // Resolve the actual Metal export and stage before using the shared decoder.
 - (BOOL)validBundledRecipe:(NSArray *)value compute:(BOOL)compute {
     if (!(compute ? g3Array(value,2) && [value[0] isEqual:@"C"] : g3Array(value,6))) return NO;
     NSArray *functions=compute ? @[value[1]] : @[value[0],value[1]];
     for (NSUInteger i=0;i<functions.count;i++) {
         NSArray *fn=functions[i];
-        if (!g3Array(fn,2) || !g3Number(fn[0],1) || !g3String(fn[1],128,YES)) return NO;
+        if (!g3Array(fn,2) || !g3Number(fn[0],3) || !g3String(fn[1],128,YES)) return NO;
+        if ([fn[0] unsignedIntegerValue]==2) return NO;
+        if ([fn[0] unsignedIntegerValue]==3) {
+            if (![_prebaked contains:fn[1] stage:compute ? 2 : i==0 ? 1 : 0]) return NO;
+            continue;
+        }
         id<MTLLibrary> lib=[fn[0] unsignedIntegerValue]==0 ? _guest : _supplement;
         id<MTLFunction> f=[lib newFunctionWithName:fn[1]];
         MTLFunctionType stage=compute ? MTLFunctionTypeKernel : i==0 ? MTLFunctionTypeVertex : MTLFunctionTypeFragment;
@@ -1044,19 +1131,39 @@ static char g3PsoWarmQueueKey;
     return YES;
 }
 
-// Caller holds _lock. Never promote retained user TSV rows or tasks
-// only compiled by prewarm; the capture reflects demand from this run.
-- (void)captureRecipe:(NSArray *)row {
-    if (!_seedCapture || _seedCapture.count>=G3MaxRecords ||
-        dispatch_get_specific(&g3PsoWarmQueueKey) || [_seedCapture containsObject:row]) return;
-    BOOL compute=row.count==3;
-    NSArray *d=row[1];
-    if ([d[compute ? 1 : 0][0] unsignedIntegerValue]>=2 ||
-        (!compute && [d[1][0] unsignedIntegerValue]>=2)) return;
-    [_seedCapture addObject:row];
-    if (!_writeScheduled) {
-        _writeScheduled=YES;
-        dispatch_async(_ioQueue, ^{ [self writeManifest]; });
+// Index by the complete vertex function (bank and name/digest). This is
+// only a prediction hint. The exact PSO key and stage checks still apply
+// when a row gets a worker slot. Preserve source order within each group.
+- (void)indexDeferred:(NSArray<NSValue *> *)ranges start:(NSUInteger)start {
+    if (ranges.count<=start) return;
+    _byVertex=[NSMutableDictionary dictionary];
+    for (NSUInteger i=ranges.count;i>start;i--) @autoreleasepool {
+        if (!(i%128)) {
+            [_lock lock]; BOOL stop=_cancelWarm; [_lock unlock];
+            if (stop) return;
+        }
+        NSArray *row=g3ReadRow(_seedData,ranges[i-1].rangeValue);
+        if (row.count!=2 || !g3Array(row[1],6) || ![self validFunction:row[1][0] stage:1]) continue;
+        NSArray *vertex=row[1][0];
+        if (!_byVertex[vertex]) _byVertex[vertex]=[NSMutableArray array];
+        [_byVertex[vertex] addObject:ranges[i-1]];
+    }
+}
+
+- (void)warmNextForVertex:(NSArray *)vertex {
+    NSMutableArray<NSValue *> *ranges=_byVertex[vertex];
+    for (unsigned i=0;i<G3VertexBatch && ranges.count;i++) @autoreleasepool {
+        [_lock lock]; BOOL stop=_cancelWarm; [_lock unlock];
+        if (stop) break;
+        NSArray *row=g3ReadRow(_seedData,ranges.lastObject.rangeValue);
+        [ranges removeLastObject];
+        if (!g3String(row[0],256,NO) || ![self validBundledRecipe:row[1] compute:NO] ||
+            ![self validDescription:row[1]]) continue;
+        [self enqueueWarm:row[0] snapshot:nil description:row[1] compute:NO timeout:DISPATCH_TIME_FOREVER
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+                  startup:NO
+#endif
+                  ];
     }
 }
 
@@ -1065,16 +1172,13 @@ static char g3PsoWarmQueueKey;
 - (NSArray *)archiveExpansion {
     if (!_archive || ![_seedShaderID isEqual:@G3_ARCHIVE_PLAN_SHADER_ID] || !_seedData.length) return @[];
     NSString *header=[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",_seedShaderID];
-    NSString *text=[[NSString alloc] initWithData:_seedData encoding:NSUTF8StringEncoding];
-    if (![text hasPrefix:header]) return @[];
     NSMutableSet *expected=[NSMutableSet set];
     for (unsigned i=0;i<sizeof(g3ArchivePlanRows)/sizeof(*g3ArchivePlanRows);i++)
         [expected addObject:@(g3ArchivePlanRows[i])];
     NSMutableArray *rows=[NSMutableArray array];
-    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+    for (NSValue *range in g3RowRanges(_seedData,header)) @autoreleasepool {
         if (!expected.count) break;
-        if (![line hasPrefix:@"R\t"] && ![line hasPrefix:@"C\t"]) continue;
-        NSData *raw=[line dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *raw=[_seedData subdataWithRange:range.rangeValue];
         uint8_t digest[CC_SHA256_DIGEST_LENGTH];
         CC_SHA256(raw.bytes,(CC_LONG)raw.length,digest);
         char hex[65];
@@ -1083,10 +1187,9 @@ static char g3PsoWarmQueueKey;
         hex[64]=0;
         NSString *key=@(hex);
         if (![expected containsObject:key]) continue;
-        NSString *one=[NSString stringWithFormat:@"%@%@\n",header,line];
-        NSArray *recipe=[self rowsFromData:[one dataUsingEncoding:NSUTF8StringEncoding] header:header];
-        if (recipe.count!=1) return @[];
-        [rows addObject:recipe.firstObject];
+        NSArray *recipe=g3ReadRow(_seedData,range.rangeValue);
+        if (!recipe) return @[];
+        [rows addObject:recipe];
         [expected removeObject:key];
     }
     return expected.count ? @[] : rows; // never complete a partial/changed plan
@@ -1262,12 +1365,23 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
 - (void)loadAndPrewarm {
     NSMutableArray<NSArray *> *tasks=[NSMutableArray array];
     NSMutableSet<NSString *> *warmKeys=[NSMutableSet set];
+    NSArray<NSValue *> *seedRanges=nil;
+    NSUInteger prefix=0;
     if (_prewarmManifest && _manifestURL) {
         int folder=[self openManifestFolder:NO];
-        NSArray *user=[self readRowsAt:folder];
+        NSData *history=[self historyDataAt:folder];
         if (folder>=0) close(folder);
-        NSArray *seed=_seedData && _seedShaderID ?
-            [self rowsFromData:_seedData header:[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",_seedShaderID]] : @[];
+        NSArray *userRanges=g3RowRanges(history,[self historyHeader]);
+        seedRanges=g3RowRanges(_seedData,[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",_seedShaderID]);
+        NSUInteger recent=MIN(userRanges.count,G3StartupRows-MIN(seedRanges.count,G3StartupRows/2));
+        NSArray *user=g3ReadRows(history,userRanges,NSMakeRange(userRanges.count-recent,recent));
+        prefix=MIN(seedRanges.count,G3StartupRows-recent);
+        NSArray *seed=g3ReadRows(_seedData,seedRanges,NSMakeRange(0,prefix));
+        if (prefix<seedRanges.count) {
+            [_lock lock];
+            _pendingVertices=[NSMutableSet set];
+            [_lock unlock];
+        }
         NSMutableSet<NSString *> *queued=[NSMutableSet set];
         NSMutableArray<NSArray *> *predictions=[NSMutableArray arrayWithCapacity:22];
         NSArray<NSArray *> *sharedState=nil;
@@ -1364,6 +1478,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
 #endif
                 ];
     }
+    [self indexDeferred:seedRanges start:prefix];
     if (_archive && recipes.count) {
         // Run behind the startup jobs. Rebuild from the original checked
         // functions only, never from a PSO loaded from a Metal archive.
@@ -1511,9 +1626,8 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
                 entry.demanded=YES;
                 NSArray *row=compute ? @[stableKey,description,@"C"] : @[stableKey,description];
                 NSString *digest=g3Digest(@[exact.data]);
-                [self remember:row key:digest];
+                [self remember:row key:digest descriptor:exact.data];
                 [_archive noteDemand:digest];
-                if (_seedCapture) [self captureRecipe:row];
             }
             [_lock unlock];
         }
@@ -1584,9 +1698,8 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         NSArray *row=compute ? @[stableKey,description,@"C"] : @[stableKey,description];
         if (!worker) {
             entry.demanded=YES;
-            [self remember:row key:cacheKey];
+            [self remember:row key:cacheKey descriptor:exact.data];
             [_archive noteDemand:cacheKey];
-            if (_seedCapture) [self captureRecipe:row];
         }
     } else {
         [_entries removeObjectForKey:exact];
@@ -1697,6 +1810,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
 }
 
 - (void)flushArchive {
+    dispatch_async(_ioQueue, ^{ [self writeManifest]; });
 #if TARGET_OS_IOS
     g3_mobile_log("pso-compile-session prep=%u warm=%u demand=%u unkeyed=%u",
                   atomic_load(&_prepBuilt),atomic_load(&_warmBuilt),
@@ -1712,7 +1826,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
 - (void)waitUntilIdle {
     dispatch_sync(_warmQueue, ^{});
     dispatch_group_wait(_warmJobs,DISPATCH_TIME_FOREVER);
-    dispatch_sync(_ioQueue, ^{});
+    dispatch_sync(_ioQueue, ^{ [self writeManifest]; });
     [_archive waitUntilIdle];
 }
 @end

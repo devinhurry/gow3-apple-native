@@ -560,8 +560,10 @@ After enrollment, the only PSO-specific audit-key projection is
 in the otherwise canonical binary Pair. Every new table is bounded by the
 runtime size and row limits, independently checked against the exact Pair
 digest and shader ID, and each descriptor function and stage must be in the
-locally authenticated full audit of the paired device Metal libraries. A legacy
-proof without those stage tables cannot authorize a PSO-only update. The audit
+locally authenticated full audit of the paired device Metal libraries. The v2
+projection includes the SHA-256 and reflected stage of each immutable prebaked
+library alongside guest and supplement exports. Re-enroll with a full audit
+when moving from v1. A proof without those tables cannot authorize a PSO-only update. The audit
 key still pins all other Pair fields and fixed members, the actual executable or
 eligible verified object cohort, and all other audit inputs. It never accepts a
 previous release's raw PSO hash in place of the new one.

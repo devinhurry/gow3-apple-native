@@ -770,8 +770,50 @@ static int overflowRound(BOOL warm,NSURL *root,id<MTLDevice> device,id<MTLLibrar
     return 0;
 }
 
+static MTL4RenderPipelineDescriptor *campaignDescriptor(id<MTLLibrary> lib,unsigned i) {
+    MTL4RenderPipelineDescriptor *d=makeDescriptor(lib,16+(i%400)*4);
+    if (i>=400) d.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA8Unorm;
+    return d;
+}
+
+static int campaignRound(NSURL *root,id<MTLDevice> device,id<MTLLibrary> lib,NSData *bytes) {
+    CountingCompiler *direct=[CountingCompiler new];
+    G3MetalPipelines *encoder=cache(device,direct,lib,bytes,nil);
+    NSString *sid=[@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    NSMutableString *seed=[NSMutableString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",sid];
+    [seed appendString:[@"#" stringByPaddingToLength:2<<20 withString:@"x" startingAtIndex:0]];
+    [seed appendString:@"\n"];
+    for (unsigned i=0;i<778;i++) @autoreleasepool {
+        NSArray *d=[encoder encode:campaignDescriptor(lib,i)];
+        CHECK(d);
+        NSData *line=[NSJSONSerialization dataWithJSONObject:@[@"campaign",d] options:0 error:nil];
+        [seed appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding]];
+    }
+    G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:lib
+        supplement:nil guestData:bytes supplementData:nil caches:root documents:nil liveImageDigest:nil
+        seedData:[seed dataUsingEncoding:NSUTF8StringEncoding] shaderID:sid prebaked:nil];
+    [p waitUntilIdle];
+    CHECK(atomic_load(&direct->count)==768);
+    CHECK([p pipelineForKey:@"real" descriptor:campaignDescriptor(lib,0) error:nil]);
+    [p waitUntilIdle];
+    CHECK(atomic_load(&direct->count)==774);
+    CHECK([p pipelineForKey:@"deferred" descriptor:campaignDescriptor(lib,773) error:nil]);
+    [p waitUntilIdle];
+    CHECK(atomic_load(&direct->count)==778);
+    for (unsigned i=1;i<=550;i++) @autoreleasepool {
+        CHECK([p pipelineForKey:@"real" descriptor:campaignDescriptor(lib,i) error:nil]);
+    }
+    [p waitUntilIdle];
+    CHECK(atomic_load(&direct->count)==778);
+    return 0;
+}
+
 static int embeddedRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
     BOOL damaged=[mode isEqual:@"embedded-damaged"],warm=[mode isEqual:@"embedded-warm"];
+    BOOL bundled=[mode isEqual:@"embedded-seed"];
+    NSString *sid=[@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    NSData *seed=bundled ? [NSData dataWithContentsOfURL:[root URLByAppendingPathComponent:@"seed.tsv"]] : nil;
+    CHECK(!bundled || seed.length);
     CHECK([NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nil]);
     NSURL *payload=[root URLByAppendingPathComponent:@"payload"];
     NSData *fragment=[NSData dataWithContentsOfURL:[root URLByAppendingPathComponent:@"fragment.metallib"]];
@@ -787,11 +829,12 @@ static int embeddedRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLL
     CountingCompiler *direct=[CountingCompiler new];
     direct->fail=YES;
     G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:library
-        supplement:nil guestData:bytes supplementData:nil caches:root documents:nil liveImageDigest:nil
-        seedData:nil shaderID:nil prebaked:bank];
+        supplement:nil guestData:bytes supplementData:nil
+        caches:bundled ? [root URLByAppendingPathComponent:@"seed-cache"] : root documents:nil liveImageDigest:nil
+        seedData:seed shaderID:sid prebaked:bank];
     [p waitUntilIdle];
     G3ArchiveCounts startup=p.archiveCounts;
-    CHECK(startup.computeHits==warm && startup.renderHits==warm && !startup.compiled);
+    CHECK(startup.computeHits==warm && startup.renderHits==warm && startup.compiled==(bundled ? 2u : 0u));
     if (damaged) return 0;
     id<MTLLibrary> ps=[device newLibraryWithData:dispatch_data_create(fragment.bytes,fragment.length,nil,
                                           DISPATCH_DATA_DESTRUCTOR_DEFAULT) error:nil];
@@ -1101,6 +1144,7 @@ int main(int argc, const char *argv[]) {
         if (argc==4) {
             NSString *mode=@(argv[3]);
             NSURL *root=[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES];
+            if ([mode isEqual:@"campaign"]) return campaignRound(root,device,library,bytes);
             if ([mode hasPrefix:@"overflow-"])
                 return overflowRound([mode isEqual:@"overflow-warm"],root,device,library,bytes);
             if ([mode hasPrefix:@"embedded-"]) return embeddedRound(mode,root,device,library,bytes);

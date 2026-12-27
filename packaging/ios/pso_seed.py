@@ -4,8 +4,8 @@ import hashlib
 import json
 import re
 
-LIMIT = 2 << 20
-MAX_ROWS = 512
+LIMIT = 64 << 20
+MAX_ROWS = 32768
 MEMBER = "graphics/pso_manifest.tsv"
 SEED_MAGIC = "# GOW3-PSO-SEED-1"
 CAPTURE_MAGIC = "# GOW3-PSO-CAPTURE-1"
@@ -28,10 +28,13 @@ def integers(values, limits):
 
 
 def function(value, stage, exports):
-    if not (type(value) is list and len(value) == 2 and integers(value[:1], (1,))
-            and isinstance(value[1], str) and FUNCTION.fullmatch(value[1])):
+    if not (type(value) is list and len(value) == 2 and type(value[0]) is int
+            and value[0] in (0, 1, 3) and isinstance(value[1], str)
+            and (HEX if value[0] == 3 else FUNCTION).fullmatch(value[1])):
         raise ValueError("function must be from one of the immutable package shader banks")
-    if exports is not None and exports[value[0]].get(value[1]) != stage:
+    # 2 is process-local. The third authenticated catalogue holds bank 3.
+    index = 2 if value[0] == 3 else value[0]
+    if exports is not None and (index >= len(exports) or exports[index].get(value[1]) != stage):
         raise ValueError(f"unknown or wrong-stage {stage} shader {value[0]}:{value[1]}")
 
 
@@ -67,6 +70,11 @@ def validate(kind, row, exports):
 
 
 def parse(data, magic, expected, exports=None):
+    return list(iter_rows(data, magic, expected, exports))
+
+
+def iter_rows(data, magic, expected, exports=None):
+    """Yield validated rows without retaining every vertex array during signing."""
     if len(data) > LIMIT or not HEX.fullmatch(expected):
         raise ValueError("invalid manifest size or shader id")
     if not data.endswith(b"\n") or b"\r" in data:
@@ -76,20 +84,20 @@ def parse(data, magic, expected, exports=None):
     unbound = magic == SEED_MAGIC and head == magic + "\t-"
     if head != magic + "\t" + expected and not unbound:
         raise ValueError("manifest has no exact matching shader-image identity")
-    rows = []
+    count = 0
     for lineno, line in enumerate(lines, 2):
         if not line or line.startswith("#"):
             continue
         try:
             kind, value = line.split("\t", 1)
-            if unbound or kind not in ("R", "C") or len(rows) >= MAX_ROWS:
+            if unbound or kind not in ("R", "C") or count >= MAX_ROWS:
                 raise ValueError("unsupported row, too many rows, or unbound nonempty seed")
             row = json.loads(value)
             validate(kind, row, exports)
-            rows.append((kind, row))
+            count += 1
+            yield kind, row
         except (ValueError, RecursionError) as e:
             raise ValueError(f"line {lineno}: {e}") from e
-    return rows
 
 
 def skip_unrelated_default(data, expected):
@@ -137,8 +145,8 @@ def encode(lines, shader_id):
     return data
 
 
-def bundled_bytes(value,pins,exports=None):
-    """Authenticate the independent app seed without treating it as shader code."""
+def authenticate(value, pins):
+    """Verify the entire resource against Pair before checking its descriptors."""
     spec=pins.get("bundled_pso")
     if (not isinstance(spec,dict) or set(spec)!={"version","bytes","sha256"} or
         type(spec["version"]) is not int or spec["version"]!=1 or type(spec["bytes"]) is not int or
@@ -151,8 +159,13 @@ def bundled_bytes(value,pins,exports=None):
     if (not isinstance(shader_id,str) or not HEX.fullmatch(shader_id) or
         value.partition(b"\n")[0]!=(SEED_MAGIC+"\t"+shader_id).encode("ascii")):
         raise ValueError("Bundled PSO seed lacks the exact paired shader ID")
-    result=parse(value,SEED_MAGIC,shader_id,exports)
-    return {"sha256":actual.hexdigest(),"rows":len(result),"bytes":len(value)}
+    return actual.hexdigest()
+
+
+def bundled_bytes(value,pins,exports=None):
+    digest = authenticate(value, pins)
+    count = sum(1 for _ in iter_rows(value, SEED_MAGIC, pins["shader_id"], exports))
+    return {"sha256":digest,"rows":count,"bytes":len(value)}
 
 
 def bundled_archive(z,prefix,pins):

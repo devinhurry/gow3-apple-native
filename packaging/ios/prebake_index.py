@@ -23,6 +23,35 @@ MAX_PAYLOAD = 16 << 20
 STAGES = ("fragment", "vertex", "compute")
 
 
+def tables(span):
+    """Bounded index-only read for paired PSO selection. Never loads library payloads."""
+    from graphics_integrity import INDEX_LIMIT
+    with span.path.open("rb") as stream:
+        stream.seek(span.offset)
+        magic, _, nr, no = HEADER.unpack(stream.read(HEADER.size))
+        size = nr * ROUTE.size + no * OBJECT.size
+        if (magic != MAGIC or not 0 < no <= nr <= MAX_RECORDS or
+                HEADER.size + size > min(INDEX_LIMIT, span.size)):
+            raise ValueError("Invalid paired PSO index size")
+        raw = stream.read(size)
+    if len(raw) != size:
+        raise ValueError("Truncated paired PSO index")
+    return ROUTE.iter_unpack(memoryview(raw)[:nr * ROUTE.size]), list(OBJECT.iter_unpack(raw[nr * ROUTE.size:]))
+
+
+def library_stages(objects):
+    result = {}
+    for obj in objects:
+        stage, digest = obj[6], obj[-1].hex()
+        if stage >= len(STAGES) or result.setdefault(digest, STAGES[stage]) != STAGES[stage]:
+            raise ValueError("Invalid or conflicting prebaked Metal stage")
+    return result
+
+
+def pso_exports(entries):
+    return library_stages(tables(entries[MEMBER])[1]) if MEMBER in entries else {}
+
+
 def sha(data):
     return hashlib.sha256(data).digest()
 

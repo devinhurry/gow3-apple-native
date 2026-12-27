@@ -12,6 +12,7 @@ import tempfile
 from metal_exports import exports
 import pso_seed
 import shader_image
+import prebake_index
 
 
 def update(touchnx, image, pair, base, captures, output=None):
@@ -25,10 +26,11 @@ def update(touchnx, image, pair, base, captures, output=None):
         pins=graphics_pins_for_inspection(pins,image)
     native = shader_image.native_payload(shader_image.read_native(touchnx, image, pins))
     sid = pins["shader_id"]
-    guest = shader_image.resources(touchnx).dm_entries(image)["graphics/guest.metallib"]
+    entries = shader_image.resources(touchnx).dm_entries(image)
+    guest = entries["graphics/guest.metallib"]
     if not 0 < guest.size <= 256 << 20:
         raise ValueError("invalid paired guest Metal library")
-    banks = (exports(b"".join(guest.chunks())), exports(native["library"]))
+    banks = (exports(b"".join(guest.chunks())), exports(native["library"]), prebake_index.pso_exports(entries))
     with image.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").digest() != pins["shader_image_sha256"]:
             raise ValueError("shader image changed while deriving export metadata")

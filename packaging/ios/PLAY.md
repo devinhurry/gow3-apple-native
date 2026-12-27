@@ -423,7 +423,7 @@ Mac 回放和首战诊断仍使用各自的独立目录。
 游戏仍使用离线 Metal 着色器库；第一次遇到新管线才在设备上创建。
 在「文件 → 我的 iPhone → 战神 III → shader-cache」可见两部分（不纳入 iCloud 备份）：
 
-- `pso_user.tsv`：已用 GOW3 render / compute 描述，最多 512 条、2 MiB；
+- `pso_user.tsv` 保存已用的 GOW3 render / compute 描述，最多 32,768 条、64 MiB。
   此 TSV 不兼容 nxnative 的 NVN 格式。旧私有缓存保留原状，不自动迁移。
 - `pso_archive/*.mtl4a`：Metal 4 CaptureBinaries 保存的原生归档。按 GPU、
   OS、着色器库和兼容版本分隔；直接用 Metal 4 archive 查找完整描述。
@@ -469,18 +469,49 @@ Metal 归档内容由系统管理，命中不
 新生成的外置 `shaders.img` 不含管线清单。迁移时，启动器也接受配对中明确列出的
 旧镜像（旧布局与成员逐项认证），但仍只使用 App 内的 seed；已有合格旧镜像
 无需重下，也不会为了清单变动重建本机 PSO 缓存。正常 Play 用同一后台队列先读
-本机 user TSV，再读 seed。两份各限 512 条，按完整描述去重，忽略调用标签。
+本机 user TSV，再读 seed。两份各限 32,768 条、64 MiB，按完整描述去重，忽略调用标签。
+启动时最多取 768 行，先取最近的本机记录，为 seed 留出最多 384 行，再用 seed 补足。
+其余内置绘制描述按顶点函数索引。游戏实际请求同一顶点函数后，后台每批最多
+预热 6 条。常驻上限仍为 1,024 个 PSO，后台最多两项在途。
 前 128 条、本机历史末尾最多 32 条、现场和嵌入式管线、战斗材质预测项、
 缺少索引的条目进入预热队列。其余已有索引的
 静态管线首次使用时从归档加载，日志记为 `indexedDeferred`。只有实际请求
 成功才更新用户清单。`G3_PSO_MANIFEST=0` 同时跳过两份启动清单。
-seed 只是预热建议，实时绑定、着色器选择和归档校验照旧。它只接受两个固定 Metal
-库里的 R/C 描述，不能收录运行时生成的变体、代码、设备归档或缓存地址。
+seed 只是预热建议，实时绑定、着色器选择和归档校验照旧。它接受 guest、supplement
+的固定导出和配对 `prebake.bin` 内以 SHA-256 定位的库（bank 3）。每次都检查阶段。
+运行时生成的变体（bank 2）、代码、设备归档和缓存地址不能写入 seed。
+
+#### 导入 SpartanPort 战役清单
+
+在支持 Metal 4 的 Apple Silicon Mac 上使用
+[CUSA01623.spm 固定版本](https://github.com/FelipePrado0/SpartanPort/blob/e5a68b43f692023cdc3ad9fb59a5b39b2d480358/shaders/CUSA01623.spm)
+和 CUSA01740 的 `9ff786` 配对图形包。工具会验证输入文件的 SHA-256、完整
+`shader_id` 和 Pair。源端的二进制结构跟随构建变化，其他版本需要先核对结构和程序。
+使用构建该图形包的 Play 依赖目录，包含 macOS 的 `libgcn_recompiler.a`。
+
+```sh
+python3.12 -B packaging/ios/spartan_pso.py \
+  --spm /path/to/CUSA01623.spm --touchnx "$TN" --deps "$DEPS" \
+  --image /path/to/shaders-9ff786.img --pair /path/to/Game/Pair.plist \
+  --work /path/to/existing/mac-build-directory \
+  --capture /path/to/pso_seed_capture.tsv --install
+```
+
+`--capture` 可省略或重复，只用于比对完整描述。省略 `--install` 只统计。
+脚本读取源管线的采样数、颜色格式、写掩码、混合状态和顶点输入，从本机 Metal
+图形包选择函数。遇到多种可能的预编译库、缺少阶段或不支持的图元会分别计数。
+每个唯一候选都经过 Play 解码、重新编码和 Mac 原生 MTL4Compiler 编译。
+结果按源记录和不同的 Metal 描述分别统计，编译通过的数量不能预测真机命中率。
+
+安装后，构建系统从本机 `packaging/ios/pso_seeds/local/<完整 shader_id>.tsv`
+读取预测项，排在实际采集记录之后，再统一去重、签入 App。Mac Play 读取同一份
+`Game/Pair.plist` 和 `Game/pso_manifest.tsv`。该目录由 Git 忽略，换构建机需重新生成。
+已安装的 App 需要重新构建，外置图形包不变。两端仍在各自的设备上编译管线。
 
 需要收集时，Mac 启动环境或 iPhone 的 `Documents/env.txt` 设
 `G3_PSO_CAPTURE_SEED=1`。从运行所用的 `shader-cache` 取
 `pso_seed_capture.tsv`（iPhone 在“文件”可见；Mac 在既有私有缓存路径）。
-这是本次会话成功请求的静态 PSO，保留首次遇到顺序，不把后台预热、历史
+这是本次会话成功请求的固定库和预编译库 PSO，保留首次遇到顺序，不把后台预热、历史
 `pso_user.tsv` 和 live 描述混进来，也不声称每个请求都已绘制。每次采样后把捕获
 文件另存再跑下一轮；用文件修改时间和图形包身份核对来源。捕获默认关。
 

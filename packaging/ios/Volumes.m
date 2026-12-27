@@ -3,6 +3,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #include "Blocks.h"
 #include "GuestAux.h"
+#include "PsoLimits.h"
 
 static NSData *digest(NSData *bytes) {
     if (!bytes || bytes.length > UINT32_MAX) return nil;
@@ -178,7 +179,7 @@ static BOOL requiredMember(romfs_img *gpu,const char *name,uint64_t limit,NSData
 static BOOL pairCandidate(romfs_img *gpu,NSDictionary *pins,NSDictionary *trust,NSData **seed) {
     if(![fingerprint(gpu) isEqual:pins[@"seed_fingerprint"]]) return NO;
     if(!pins[@"graphics_integrity"]) return YES; // legacy full scan runs once, at launch
-    return trust && requiredMember(gpu,"graphics/pso_manifest.tsv",2ull<<20,trust[@"seed"],seed) &&
+    return trust && requiredMember(gpu,"graphics/pso_manifest.tsv",G3MaxManifest,trust[@"seed"],seed) &&
         ((romfs_image_find(gpu,"graphics/prebake.bin")>=0)==([trust[@"prebake_index"] length]==32));
 }
 static BOOL sameOpenedFile(const struct stat *a,const struct stat *b) {
@@ -214,7 +215,7 @@ static NSData *signedBundleSeed(NSURL *directory,NSDictionary *pins) {
         ![spec[@"version"] isEqual:@1] || ![spec[@"bytes"] isKindOfClass:NSNumber.class] ||
         !hashField(spec[@"sha256"],NO) || ![shader isKindOfClass:NSString.class] || shader.length!=64) return nil;
     const uint64_t size=[spec[@"bytes"] unsignedLongLongValue];
-    if (!size || size>(2ull<<20)) return nil;
+    if (!size || size>G3MaxManifest) return nil;
     NSURL *path=[directory URLByAppendingPathComponent:@"pso_manifest.tsv"];
     int fd=open(path.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     if (fd<0) return nil;
@@ -328,7 +329,7 @@ NSDictionary *G3ReadVolumesWithBundle(NSURL *game, NSURL *graphics, NSDictionary
             *problem=@"shaders.img 校验失败，请选择与当前版本匹配的完整着色器";
             return nil;
         }
-        if(!trust && !bundled) seed=readEntry(gpu,"graphics/pso_manifest.tsv",2ull<<20);
+        if(!trust && !bundled) seed=readEntry(gpu,"graphics/pso_manifest.tsv",G3MaxManifest);
         // Keep the verified descriptor, not a mutable file name. Only the
         // route table is read at launch. GCN and Metal bytes are paged in
         // together on the first compatible draw.

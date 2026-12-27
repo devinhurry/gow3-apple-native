@@ -130,6 +130,15 @@ class MetalPipelineCache(unittest.TestCase):
             for phase in ("overflow-cold", "overflow-warm"):
                 result = self.run_command(str(app), str(lib), str(base / "overflow"), phase, env=env)
                 print(result.stdout.strip())
+            campaign = base / "campaign"
+            self.run_command(str(app), str(lib), str(campaign), "campaign",
+                             env={**env, "G3_PSO_CAPTURE_SEED": "1", "G3_PSO_ARCHIVE": "0"})
+            for name in ("pso_user.tsv", "pso_seed_capture.tsv"):
+                manifest, = campaign.rglob(name)
+                rows = [json.loads(line[2:]) for line in manifest.read_text().splitlines()[1:]]
+                self.assertEqual(len(rows), 552)
+                self.assertEqual([r[0] for r in rows[:2]], ["real", "deferred"])
+                self.assertNotIn("campaign", [r[0] for r in rows])
             # Losing private routing metadata cannot invalidate verified archives.
             index, = large.rglob("pipeline-index.plist")
             index.write_bytes(b"truncated directory")
@@ -141,8 +150,15 @@ class MetalPipelineCache(unittest.TestCase):
                               "fragment float4 g3_live() { return float4(0.2, 0.4, 0.6, 1.0); }")
             self.run_command("xcrun","-sdk","macosx","metal","-std=metal4.0","-c",str(shader),"-o",str(air))
             self.run_command("xcrun","-sdk","macosx","metallib",str(air),"-o",str(embedded/"fragment.metallib"))
-            for phase in ("embedded-cold", "embedded-warm", "embedded-damaged"):
-                self.run_command(str(app), str(lib), str(embedded), phase, env=env)
+            for phase in ("embedded-cold", "embedded-seed", "embedded-warm", "embedded-damaged"):
+                self.run_command(str(app), str(lib), str(embedded), phase,
+                                 env={**env, "G3_PSO_CAPTURE_SEED": "1" if phase == "embedded-cold" else "0"})
+                if phase == "embedded-cold":
+                    captured, = embedded.rglob("pso_seed_capture.tsv")
+                    data = captured.read_bytes()
+                    self.assertEqual(data.count(b'[3,"'), 2)
+                    (embedded/"seed.tsv").write_bytes(data.replace(b"PSO-CAPTURE-1", b"PSO-SEED-1"))
+            self.assertEqual((embedded/"embedded-cold.gpu").read_bytes(), (embedded/"embedded-seed.gpu").read_bytes())
             self.assertEqual((embedded/"embedded-cold.gpu").read_bytes(), (embedded/"embedded-warm.gpu").read_bytes())
             root=base/"stalled-writer"
             root.mkdir()

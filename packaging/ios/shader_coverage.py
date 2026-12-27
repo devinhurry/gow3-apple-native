@@ -528,10 +528,8 @@ def verify(ipa, image, touchnx, manifest, output, *, deps=None, air_cache=None, 
     if identity.get("bundled_pso") is not None:
         # Keep the exported stage catalogue out of the public report. The
         # local signing transaction can seal it after a full coverage pass.
-        import pso_seed
-        identity=dict(identity,pso_exports=[
-            {name:record["stage"] for name,record in product["banks"][bank].items()
-             if pso_seed.FUNCTION.fullmatch(name)} for bank in ("guest","supplement")])
+        from shader_package import pso_exports
+        identity=dict(identity,pso_exports=pso_exports(product["banks"],product.get("prebake")))
     return identity
 
 

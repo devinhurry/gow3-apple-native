@@ -42,3 +42,4 @@ shaders.img
 *.img.part
 *.img.inputs.json
 _ios-arm64-build/
+/packaging/ios/pso_seeds/local/

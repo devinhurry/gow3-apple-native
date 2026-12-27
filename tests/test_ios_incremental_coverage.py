@@ -154,7 +154,7 @@ with ProofStore(Path(sys.argv[1])) as p: print(json.dumps(p.get(json.loads(sys.a
             return self.links|{"pair":receipt}
         self.enterContext(patch("incremental_coverage._linked",side_effect=real_pair_receipt))
         prod=self.product|{"pair":inc.digest(entries[inc.PAIR]),"bundled_pso":pso_seed.bundled_bytes(entries[inc.APP_SEED],pair),
-                           "pso_exports":[{"compute_ok":"compute","fragment_only":"fragment"},{}]}
+                           "pso_exports":[{"compute_ok":"compute","fragment_only":"fragment"},{},{}]}
         with inc.ProofStore(self.store,create=True) as store,self.start(store) as t:
             binding=t.prepare(picked,self.root/"seed-bundle",self.expected)
             t.seed(prod)

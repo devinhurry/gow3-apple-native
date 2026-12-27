@@ -32,9 +32,9 @@ PROVISION = PREFIX + "embedded.mobileprovision"
 CODE_RESOURCES = PREFIX + "_CodeSignature/CodeResources"
 PAIR = PREFIX + "Game/Pair.plist"
 APP_SEED = PREFIX + "Game/pso_manifest.tsv"
-SEED_POLICY = "verified-bundled-pso-projection-v1"
-# The authenticated full audit may include both device library export tables.
-PROOF_LIMIT = 512 << 10
+SEED_POLICY = "verified-bundled-pso-projection-v2"
+# Static exports plus the authenticated digest -> stage map for prebaked libraries.
+PROOF_LIMIT = 8 << 20
 PAIR_LIMIT = 4 << 20
 SIG = {PROVISION, CODE_RESOURCES}
 RESULT = "g3-authenticated-incremental-coverage-v1"
@@ -330,7 +330,10 @@ def extract_ipa(source, stage, expected, *, signed=False, historical=False):
         if raw_pair!=plistlib.dumps(pair,fmt=plistlib.FMT_BINARY) or APP_SEED not in hashes:
             raise NeedFullAudit("Expected the canonical Pair and its bundled PSO resource")
         try:
-            pso_seed.bundled_bytes((stage/APP_SEED).read_bytes(),pair)
+            # Check Pair, bytes and full SHA on both extractions. require()
+            # or seed() validates every descriptor against the authenticated
+            # stage catalogue once. finish() also requires identical bytes.
+            pso_seed.authenticate((stage/APP_SEED).read_bytes(),pair)
         except (ValueError,UnicodeError,TypeError) as e:
             raise NeedFullAudit("Invalid bundled PSO seed: "+str(e)) from e
     elif APP_SEED in hashes or "legacy_graphics" in pair:
@@ -402,10 +405,10 @@ def verify_pso_seed_in_audit(seed,pair,product):
     banks=product.get("pso_exports")
     # Stage names come only from the locally authenticated, fully audited
     # device-library banks. Never use TSV function names as an authority.
-    if (not isinstance(banks,list) or len(banks)!=2 or
-        any(not isinstance(m,dict) or len(m)>8192 or not all(
-            pso_seed.FUNCTION.fullmatch(n) and stage in ("vertex","fragment","compute")
-            for n,stage in m.items()) for m in banks)):
+    if (not isinstance(banks,list) or len(banks)!=3 or
+        any(not isinstance(m,dict) or len(m)>(65536 if i==2 else 8192) or not all(
+            (pso_seed.HEX if i==2 else pso_seed.FUNCTION).fullmatch(n) and stage in ("vertex","fragment","compute")
+            for n,stage in m.items()) for i,m in enumerate(banks))):
         raise NeedFullAudit("No complete shader-bank stage proof for bundled PSO")
     try:
         return pso_seed.bundled_bytes(seed,pair,banks)

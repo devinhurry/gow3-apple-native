@@ -138,6 +138,16 @@ def link_identity(linked, binary, headers, pair_hash, diagnostic):
                 prebake_linked=first_use and {"_g3LivePrebake", "_gcn_shader_deserialize"}.issubset(linked))
 
 
+def pso_exports(banks, prebake):
+    result = [{name: record["stage"] for name, record in banks[bank].items()
+               if pso_seed.FUNCTION.fullmatch(name)} for bank in ("guest", "supplement")]
+    libraries = {}
+    for obj in prebake["objects"] if prebake else ():
+        if libraries.setdefault(obj["library"], obj["stage"]) != obj["stage"]:
+            raise ValueError("Ambiguous prebake PSO library stage")
+    return result + [libraries]
+
+
 def inspect(ipa, image, touchnx, *, air_cache=None):
     sys.path.insert(0, str(touchnx.resolve()))
     from tools.resource_files import dm_entries
@@ -214,6 +224,9 @@ def inspect(ipa, image, touchnx, *, air_cache=None):
         if not identity["prebake_linked"]:
             raise ValueError("Precompiled shader index has no runtime loader")
         prebake = prebake_index.inspect(image, span.offset, span.size, reflect=True, air_cache=air_cache)
+    if identity.get("bundled_pso"):
+        with zipfile.ZipFile(ipa) as z:
+            pso_seed.bundled_bytes(z.read(PREFIX+"Game/pso_manifest.tsv"), primary, pso_exports(banks, prebake))
     return dict(internal_profiles=primary.get("internal_profiles"), prebake=prebake, prebake_span=(span.offset, span.size) if span else None,
                 routes=extra.get("routes"), identity=identity, banks=banks, programs=programs, recipes=recipes, catalog=catalog,
                 layouts=extra["layouts"], variants=extra["variants"], fetches=extra.get("fetches", {}),

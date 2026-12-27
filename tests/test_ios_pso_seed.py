@@ -25,6 +25,23 @@ def capture(*rows, sid=SID):
 
 
 class PsoSeed(unittest.TestCase):
+    def test_large_envelope_and_stage_bound_immutable_prebake(self):
+        key = "a"*64
+        row = ["kernel", ["C", [3, key]], "C"]
+        banks = (*BANKS, {key: "compute"})
+        data = capture(("C", row))
+        self.assertEqual(pso_seed.parse(data, pso_seed.CAPTURE_MAGIC, SID, banks), [("C", row)])
+        for exports in (BANKS, (*BANKS, {}), (*BANKS, {key: "fragment"})):
+            with self.assertRaises(ValueError):
+                pso_seed.parse(data, pso_seed.CAPTURE_MAGIC, SID, exports)
+        with self.assertRaises(ValueError):
+            pso_seed.parse(data.replace(key.encode(), b"A"*64), pso_seed.CAPTURE_MAGIC, SID)
+        line = pso_seed.canonical("C", row)
+        encoded = pso_seed.encode([line]*16341, SID)
+        self.assertEqual(len(pso_seed.parse(encoded, pso_seed.SEED_MAGIC, SID, banks)), 16341)
+        with self.assertRaisesRegex(ValueError, "row limit"):
+            pso_seed.encode([line]*(pso_seed.MAX_ROWS+1), SID)
+
     def test_merge_uses_full_descriptor_and_keeps_first_label(self):
         variant = deepcopy(R)
         variant[1][2][0] = 2  # Same label, different sample count.

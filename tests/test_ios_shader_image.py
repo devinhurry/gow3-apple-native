@@ -100,6 +100,18 @@ class ShaderImage(unittest.TestCase):
             with patch("metal_exports.exports", return_value={"known_compute":"vertex"}):
                 with self.assertRaisesRegex(ValueError, "wrong-stage"):
                     image.bundled_seed(self.tn,output,original["shader_id"])
+            sid = original["shader_id"]
+            local = image.local_seed(sid)
+            local.parent.mkdir()
+            predicted = pso_seed.canonical("C", ["predicted", ["C", [3, "a"*64]], "C"])
+            local.write_bytes(pso_seed.encode([row.replace("fixture-compute", "duplicate"), predicted], sid))
+            with self.assertRaisesRegex(ValueError, "wrong-stage"):
+                image.bundled_seed(self.tn, output, sid)
+            with patch.object(prebake_index, "pso_exports", return_value={"a"*64: "compute"}):
+                self.assertEqual(image.bundled_seed(self.tn, output, sid), pso_seed.encode([row, predicted], sid))
+            local.write_bytes(pso_seed.encode([row], "2"*64))
+            with self.assertRaisesRegex(ValueError, "matching shader-image identity"):
+                image.bundled_seed(self.tn, output, sid)
         self.assertEqual(output.read_bytes(),self.output.read_bytes())
 
     def test_changed_layout_gets_new_number_and_stale_pair_fails(self):

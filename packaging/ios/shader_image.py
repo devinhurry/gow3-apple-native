@@ -149,26 +149,45 @@ def repository_seed(shader_id):
     return pso_seed.skip_unrelated_default(pso_seed.read_bounded(SOURCE_SEED), shader_id)
 
 
+def local_seed(shader_id):
+    if not pso_seed.HEX.fullmatch(shader_id):
+        raise ValueError("Invalid local seed image ID")
+    return SOURCE_SEED.parent / "pso_seeds" / "local" / (shader_id + ".tsv")
+
+
 def bundled_seed(touchnx, image, shader_id):
-    """Validate the repo seed against the exact static library banks in a Play release."""
+    """Play signs real captures first, then optional host-verified predictions."""
+    from metal_exports import exports
+    from prebake_index import pso_exports
     seed = repository_seed(shader_id)
-    if not pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id):
+    local = local_seed(shader_id)
+    if local.is_symlink() or local.parent.is_symlink():
+        raise ValueError("Unexpected local PSO seed symlink")
+    predictions = pso_seed.read_bounded(local) if local.exists() else None
+    if predictions is None and not pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id):
         # Even the empty app resource is explicitly paired; no cross-bank seed.
         print(f"Warning: no bundled PSO warmup rows for shader_id {shader_id}", file=sys.stderr)
         return (pso_seed.SEED_MAGIC+"\t"+shader_id+"\n").encode("ascii")
-    else:
-        from metal_exports import exports
-        entries = resources(touchnx).dm_entries(image)
+    entries = resources(touchnx).dm_entries(image)
 
-        def read_bank(name):
-            entry = entries["graphics/" + name]
-            if not 0 < entry.size <= NATIVE_LIMIT:
-                raise ValueError("Invalid bundled PSO seed Metal bank size")
-            return b"".join(entry.chunks())
-        banks = (exports(read_bank("guest.metallib")), exports(native_payload(read_bank("native.plist"))["library"]))
-        rows = pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id, banks)
-        print(f"Verified {len(rows)} bundled PSO warmup rows for shader_id {shader_id}", file=sys.stderr)
-    return seed
+    def read_bank(name):
+        entry = entries["graphics/" + name]
+        if not 0 < entry.size <= NATIVE_LIMIT:
+            raise ValueError("Invalid bundled PSO seed Metal bank size")
+        return b"".join(entry.chunks())
+    banks = (exports(read_bank("guest.metallib")), exports(native_payload(read_bank("native.plist"))["library"]),
+             pso_exports(entries))
+    groups = [pso_seed.iter_rows(seed, pso_seed.SEED_MAGIC, shader_id, banks)]
+    if predictions is not None:
+        from itertools import chain
+        extra = pso_seed.iter_rows(predictions, pso_seed.SEED_MAGIC, shader_id, banks)
+        first = next(extra, None)
+        if first is None:
+            raise ValueError("Empty local PSO seed")
+        groups.append(chain([first], extra))
+    rows = pso_seed.merge_rows(groups)
+    print(f"Verified {len(rows)} bundled PSO warmup rows for shader_id {shader_id}", file=sys.stderr)
+    return pso_seed.encode(rows, shader_id)
 
 
 def has_legacy_seed(touchnx, image):
