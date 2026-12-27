@@ -80,6 +80,14 @@
     return [self material:t multisample:NO];
 }
 
+static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
+    static const MTLTextureSwizzle channels[]={MTLTextureSwizzleZero,MTLTextureSwizzleOne,
+        MTLTextureSwizzleZero,MTLTextureSwizzleZero,MTLTextureSwizzleRed,MTLTextureSwizzleGreen,
+        MTLTextureSwizzleBlue,MTLTextureSwizzleAlpha};
+    return MTLTextureSwizzleChannelsMake(channels[word&7],channels[(word>>3)&7],
+                                         channels[(word>>6)&7],channels[(word>>9)&7]);
+}
+
 - (id<MTLTexture>)material:(const uint32_t *)t multisample:(BOOL)multisample {
     uintptr_t address=((uintptr_t)t[0] | ((uintptr_t)(t[1]&63)<<32))<<8;
     unsigned w=(t[2]&16383)+1,h=((t[2]>>14)&16383)+1,pitch=((t[4]>>13)&16383)+1;
@@ -155,20 +163,24 @@
         if (surface.pixelFormat!=MTLPixelFormatBGRA8Unorm && surface.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB) return nil;
         return [self colorView:surface address:address format:view swizzle:(t[3]&4095)==0xf2e];
     }
-    if (tile==8 && (fmt==1 || fmt==3) && num==0 && (t[3]>>28)==9) {
-        // The decoder reuses linear luma and interleaved chroma planes.
-        // Always take a fresh snapshot before the guest signals them free.
-        unsigned channels=fmt==3 ? 2 : 1;
+    if (tile==8 && (t[3]>>28)==9 && (((fmt==1 || fmt==3) && num==0) ||
+        (fmt==10 && (num==0 || num==9) && !(t[3]&0xff000)))) {
+        // Linear decoder planes and single-level RGBA8 images can be
+        // rewritten in place. Read the current rows, including guest pitch.
+        unsigned channels=fmt==10 ? 4 : fmt==3 ? 2 : 1;
         NSUInteger length=(NSUInteger)pitch*channels*h;
         if (length>32u*1024*1024) return nil;
+        if (fmt==10 && ![_replay backingCurrent:address bytes:length]) return nil;
         NSMutableData *bytes=[NSMutableData dataWithLength:length];
         if (!g3Read(address,bytes.mutableBytes,length)) return nil;
-        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
-            channels==2 ? MTLPixelFormatRG8Unorm : MTLPixelFormatR8Unorm width:w height:h mipmapped:NO];
+        MTLPixelFormat format=channels==4 ? (num==9 ? MTLPixelFormatRGBA8Unorm_sRGB : MTLPixelFormatRGBA8Unorm) :
+            channels==2 ? MTLPixelFormatRG8Unorm : MTLPixelFormatR8Unorm;
+        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
         d.storageMode=MTLStorageModeShared;
         d.usage=MTLTextureUsageShaderRead;
         if (channels==1) d.swizzle=MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleRed,
                                                                  MTLTextureSwizzleRed, MTLTextureSwizzleRed);
+        if (channels==4) d.swizzle=g3MaterialChannels(t[3]);
         id<MTLTexture> plane=[_device newTextureWithDescriptor:d];
         [plane replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:bytes.bytes bytesPerRow:pitch*channels];
         return plane;
@@ -230,11 +242,7 @@
     desc.mipmapLevelCount=mips;
     desc.storageMode=MTLStorageModeShared;
     desc.usage=MTLTextureUsageShaderRead;
-    static const MTLTextureSwizzle channels[]={MTLTextureSwizzleZero,MTLTextureSwizzleOne,
-        MTLTextureSwizzleZero,MTLTextureSwizzleZero,MTLTextureSwizzleRed,MTLTextureSwizzleGreen,
-        MTLTextureSwizzleBlue,MTLTextureSwizzleAlpha};
-    desc.swizzle=MTLTextureSwizzleChannelsMake(channels[t[3]&7],channels[(t[3]>>3)&7],
-                                              channels[(t[3]>>6)&7],channels[(t[3]>>9)&7]);
+    desc.swizzle=g3MaterialChannels(t[3]);
     image=[_device newTextureWithDescriptor:desc];
     if (!image) return nil;
     const unsigned tiles=(pitch+7)/8;

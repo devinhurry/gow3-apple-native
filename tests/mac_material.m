@@ -290,6 +290,28 @@ int main(void) {
             memset(guestB,0x69,sizeof(guestB));
             id<MTLTexture> p2=[screen material:plane];
             CHECK(p2 && p2!=p1 && pixelIs(p2,0x69,NO));
+            // Linear RGBA8 can have padding between rows and can change
+            // without a mapping event. Check both the bytes and the view.
+            uint32_t rgba[8]; fillDescriptor(rgba,10,8);
+            rgba[4]=15u<<13;
+            rgba[3]=(rgba[3]&~4095u)|0xf2e;
+            memset(guestB+16*4,0x2a,8*4);
+            id<MTLTexture> rowImage=[screen material:rgba];
+            CHECK(rowImage.pixelFormat==MTLPixelFormatRGBA8Unorm &&
+                  rowImage.swizzle.red==MTLTextureSwizzleBlue && rowImage.swizzle.blue==MTLTextureSwizzleRed);
+            uint8_t rowPixel[4]={0};
+            [rowImage getBytes:rowPixel bytesPerRow:4 fromRegion:MTLRegionMake2D(7,1,1,1) mipmapLevel:0];
+            CHECK(rowPixel[0]==0x2a && rowPixel[3]==0x2a);
+            memset(guestB,0x96,sizeof(guestB));
+            CHECK(pixelIs([screen material:rgba],0x96,YES));
+            rgba[1]|=9u<<26;
+            CHECK([screen material:rgba].pixelFormat==MTLPixelFormatRGBA8Unorm_sRGB);
+            rgba[3]|=1u<<16;
+            CHECK(![screen material:rgba]);
+            rgba[3]&=~(1u<<16);
+            guestMapped=NO;
+            CHECK(![screen material:rgba]);
+            guestMapped=YES;
             uint32_t volume[8]; fillDescriptor(volume,10,8);
             volume[3]=(10u<<28)|(8u<<20)|0xfac;
             volume[4]|=1; // depth 2
