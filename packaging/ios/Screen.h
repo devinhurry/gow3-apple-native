@@ -11,8 +11,7 @@
 @property(atomic) BOOL metalFXEnabled;
 @property(atomic) CGSize playViewport;
 - (BOOL)requestViewport:(CGSize)viewport scene:(G3PlayExtent)size adaptive:(BOOL)adaptive;
-- (BOOL)requestAdaptiveScene;
-- (BOOL)requestSceneSize:(G3PlayExtent)size;
+@property(nonatomic, readonly) G3PlayExtent requestedSceneSize;
 @property(nonatomic, readonly) G3PlayExtent currentSceneSize;
 @property(nonatomic, readonly) G3PlayExtent playExtent;
 #endif

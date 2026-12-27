@@ -197,6 +197,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
         __weak G3Controller *owner=self;
 #if G3_PLAY_ASPECT
+        [_launcher.adaptive addAction:[UIAction actionWithHandler:^(UIAction *action) {
+            [owner selectAdaptiveScene:((UISwitch *)action.sender).on];
+        }] forControlEvents:UIControlEventValueChanged];
         _launcher.metalFX.enabled=[MTLFXSpatialScalerDescriptor supportsMetal4FX:_screen.device];
         [_launcher.metalFX addAction:[UIAction actionWithHandler:^(UIAction *action) {
             [owner selectMetalFX:((UISwitch *)action.sender).on];
@@ -348,21 +351,15 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     return [NSUserDefaults.standardUserDefaults boolForKey:@"G3AdaptiveScene"];
 }
 
-- (G3PlayExtent)sceneForViewport:(CGSize)view {
+- (G3PlayExtent)sceneForAspect:(G3PictureAspect)aspect {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     NSNumber *custom=[defaults objectForKey:@"G3CustomSceneSize"];
     if (custom) return g3UnpackScene(custom.unsignedLongLongValue);
-    unsigned preset=[defaults integerForKey:@"G3ScenePreset"] ?: 720;
-    if ([self adaptiveSceneSelected]) {
-        if (_screen.showVideo && CGSizeEqualToSize(view,_screen.playViewport) && _screen.currentSceneSize.width)
-            return _screen.currentSceneSize;
-        preset=432;
-    }
-    return g3PlayExtent(preset,view.width,view.height);
+    return g3MobileSceneSize(self.view,aspect,g3MobileScenePreset(defaults));
 }
 
 - (G3PlayExtent)sceneChoice {
-    return [self sceneForViewport:[self pictureViewport]];
+    return [self sceneForAspect:[self pictureAspect]];
 }
 
 - (BOOL)applyViewport:(CGSize)view scene:(G3PlayExtent)size adaptive:(BOOL)adaptive {
@@ -376,18 +373,23 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 
 - (void)selectAspect:(G3PictureAspect)aspect {
     CGSize view=g3PictureViewport(self.view.bounds.size,aspect);
-    if (_screen.showVideo && ![self applyViewport:view scene:[self sceneForViewport:view]
+    if (_screen.showVideo && ![self applyViewport:view scene:[self sceneForAspect:aspect]
                                            adaptive:[self adaptiveSceneSelected]]) return;
     [NSUserDefaults.standardUserDefaults setInteger:aspect forKey:G3PictureAspectKey];
     if (_screen.showVideo) [self.view setNeedsLayout];
     [self refreshGraphicsMenu];
 }
 
-- (void)selectScene:(G3PlayExtent)size preset:(unsigned)preset adaptive:(BOOL)adaptive {
-    if (![self applyViewport:[self pictureViewport] scene:size adaptive:adaptive]) return;
+- (void)selectAdaptiveScene:(BOOL)adaptive {
+    if ([self applyViewport:[self pictureViewport] scene:[self sceneChoice] adaptive:adaptive])
+        [NSUserDefaults.standardUserDefaults setBool:adaptive forKey:@"G3AdaptiveScene"];
+    [self refreshGraphicsMenu];
+}
+
+- (void)selectScene:(G3PlayExtent)size preset:(NSInteger)preset {
+    if (![self applyViewport:[self pictureViewport] scene:size adaptive:[self adaptiveSceneSelected]]) return;
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-    [defaults setBool:adaptive forKey:@"G3AdaptiveScene"];
-    if (adaptive || preset) {
+    if (preset!=G3SceneCustom) {
         [defaults removeObjectForKey:@"G3CustomSceneSize"];
         [defaults setInteger:preset forKey:@"G3ScenePreset"];
     } else {
@@ -398,8 +400,8 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 
 - (void)editScene {
     G3PlayExtent size=[self sceneChoice];
-    UIAlertController *editor=[UIAlertController alertControllerWithTitle:@"自定义内部渲染尺寸"
-        message:@"输入场景的宽和高（像素）。画面会按所选比例显示，游戏进度保持不变。"
+    UIAlertController *editor=[UIAlertController alertControllerWithTitle:@"自定义渲染分辨率"
+        message:@"输入宽和高（像素）。开启动态分辨率时，这个尺寸为渲染上限。"
         preferredStyle:UIAlertControllerStyleAlert];
     for (unsigned i=0;i<2;i++) {
         [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
@@ -416,38 +418,31 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     [editor addAction:[UIAlertAction actionWithTitle:@"应用" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         NSArray<UITextField *> *fields=form.textFields;
         G3PlayExtent next={g3ScenePixels(fields.firstObject.text.UTF8String),g3ScenePixels(fields.lastObject.text.UTF8String)};
-        [owner selectScene:next preset:0 adaptive:NO];
+        [owner selectScene:next preset:G3SceneCustom];
     }]];
     [(self.presentedViewController ?: self) presentViewController:editor animated:YES completion:nil];
 }
 
 - (UIMenu *)sceneMenu {
-    G3PlayExtent selected=[self sceneChoice];
+    NSInteger selected=g3MobileScenePreset(NSUserDefaults.standardUserDefaults);
     NSMutableArray *items=[NSMutableArray array];
     __weak G3Controller *owner=self;
-    BOOL adaptive=[self adaptiveSceneSelected];
-    UIAction *automatic=[UIAction actionWithTitle:@"动态分辨率（目标 60 FPS）" image:nil identifier:nil
-        handler:^(UIAction *action) {
-            [owner selectScene:(G3PlayExtent){0} preset:0 adaptive:YES];
-        }];
-    automatic.subtitle=@"按 GPU 负载在 360p、432p 和 540p 间调整";
-    automatic.state=adaptive ? UIMenuElementStateOn : UIMenuElementStateOff;
-    [items addObject:automatic];
-    CGSize view=[self pictureViewport];
-    for (NSNumber *value in @[@720,@540,@432,@360]) {
-        unsigned preset=value.unsignedIntValue;
-        G3PlayExtent size=g3PlayExtent(preset,view.width,view.height);
-        NSString *label=[NSString stringWithFormat:@"%up  ·  %u × %u",preset,size.width,size.height];
+    for (NSNumber *value in g3ScenePresets()) {
+        NSInteger preset=value.integerValue;
+        G3PlayExtent size=g3MobileSceneSize(self.view,[self pictureAspect],preset);
+        NSString *label=[NSString stringWithFormat:@"%@  ·  %u × %u",g3SceneLabel(preset,size),size.width,size.height];
         UIAction *action=[UIAction actionWithTitle:label image:nil identifier:nil handler:^(UIAction *action) {
-            [owner selectScene:size preset:preset adaptive:NO];
+            [owner selectScene:g3MobileSceneSize(owner.view,[owner pictureAspect],preset) preset:preset];
         }];
-        if (!adaptive && g3SameSize(selected,size)) action.state=UIMenuElementStateOn;
+        if (selected==preset) action.state=UIMenuElementStateOn;
         [items addObject:action];
     }
-    [items addObject:[UIAction actionWithTitle:@"自定义尺寸…" image:nil identifier:nil handler:^(UIAction *action) {
+    UIAction *custom=[UIAction actionWithTitle:@"自定义尺寸…" image:nil identifier:nil handler:^(UIAction *action) {
         [owner editScene];
-    }]];
-    NSString *title=adaptive ? @"内部渲染  ·  动态 360p–540p" : [NSString stringWithFormat:@"内部渲染  ·  %u × %u",selected.width,selected.height];
+    }];
+    if (selected==G3SceneCustom) custom.state=UIMenuElementStateOn;
+    [items addObject:custom];
+    NSString *title=[@"渲染分辨率  ·  " stringByAppendingString:g3SceneLabel(selected,[self sceneChoice])];
     return [UIMenu menuWithTitle:title children:items];
 }
 #endif
@@ -486,7 +481,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
             [self.view setNeedsLayout];
             [self selectOutput:0];
             [self selectMetalFX:NO];
-            [self selectScene:[self sceneChoice] preset:720 adaptive:NO];
+            [self selectScene:[self sceneChoice] preset:G3SceneDefault];
         }
 #endif
     }
@@ -528,19 +523,22 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     });
     [_launcher.aspect show:g3AspectLabel(aspect) menu:aspects];
     UIMenu *scene=[self sceneMenu];
+    _launcher.adaptive.on=[self adaptiveSceneSelected];
+    UIAction *dynamic=[UIAction actionWithTitle:@"动态分辨率" image:nil identifier:nil handler:^(UIAction *action) {
+        [weakSelf selectAdaptiveScene:((UISwitch *)action.sender).on];
+    }];
+    dynamic.state=_launcher.adaptive.on ? UIMenuElementStateOn : UIMenuElementStateOff;
+    dynamic.subtitle=_launcher.adaptive.accessibilityHint;
     UIAction *fx=[UIAction actionWithTitle:@"MetalFX 放大" image:nil identifier:nil handler:^(UIAction *action) {
         [weakSelf selectMetalFX:![NSUserDefaults.standardUserDefaults boolForKey:G3MetalFXKey]];
     }];
     fx.state=_launcher.metalFX.on ? UIMenuElementStateOn : UIMenuElementStateOff;
     fx.subtitle=_launcher.metalFX.enabled ? @"仅在输出大于游戏视频缓冲时生效" : @"此设备不支持 MetalFX";
     if (!_launcher.metalFX.enabled) fx.attributes=UIMenuElementAttributesDisabled;
-    _quickMenu.graphics=[UIMenu menuWithTitle:@"分辨率" children:@[aspects,scene,outputs,fx]];
-    G3PlayExtent size=[self sceneChoice];
-    if ([self adaptiveSceneSelected]) resolution=@"动态 360–540p";
-    else if ([defaults objectForKey:@"G3CustomSceneSize"])
-        resolution=[NSString stringWithFormat:@"%u×%u",size.width,size.height];
-    else resolution=[NSString stringWithFormat:@"%ldp",(long)([defaults integerForKey:@"G3ScenePreset"] ?: 720)];
+    _quickMenu.graphics=[UIMenu menuWithTitle:@"分辨率" children:@[aspects,scene,dynamic,outputs,fx]];
+    resolution=g3SceneLabel(g3MobileScenePreset(defaults),[self sceneChoice]);
     [_launcher.scene show:resolution menu:scene];
+    if (_launcher.adaptive.on) resolution=[@"动态 ≤ " stringByAppendingString:resolution];
 #else
     _launcher.aspect.hidden=_launcher.scene.hidden=YES;
 #endif
@@ -611,8 +609,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         if (CGRectIsEmpty(bounds)) return;
 #if G3_PLAY_ASPECT && !defined(G3_IOS_FIRST_BATTLE)
         CGSize view=[self pictureViewport];
-        if (_launcher && !CGSizeEqualToSize(view,_screen.playViewport)) {
-            if (![self applyViewport:view scene:[self sceneForViewport:view] adaptive:[self adaptiveSceneSelected]]) return;
+        if (_launcher && (!CGSizeEqualToSize(view,_screen.playViewport) ||
+                          !g3SameSize([self sceneChoice],_screen.requestedSceneSize))) {
+            if (![self applyViewport:view scene:[self sceneChoice] adaptive:[self adaptiveSceneSelected]]) return;
             [self refreshGraphicsMenu];
         }
         CGRect video=g3PictureFrame(bounds,self.view.safeAreaInsets,[self pictureAspect]);
@@ -937,7 +936,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         _screen.playQuality=g3MobileQuality(NSUserDefaults.standardUserDefaults);
         _screen.metalFXEnabled=_launcher.metalFX.on;
     }
-    if (!([self adaptiveSceneSelected] ? [_screen requestAdaptiveScene] : [_screen requestSceneSize:[self sceneChoice]])) {
+    if (![_screen requestViewport:_screen.playViewport scene:[self sceneChoice] adaptive:[self adaptiveSceneSelected]]) {
         [self error:@"请在图形设置中选择较小的内部渲染尺寸。" retry:YES];
         return;
     }

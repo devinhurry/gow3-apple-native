@@ -12,8 +12,8 @@
 
 - (BOOL)requestViewport:(CGSize)viewport scene:(G3PlayExtent)size adaptive:(BOOL)adaptive {
     G3PlayExtent picture=g3PlayExtent(720,viewport.width,viewport.height);
-    if (!picture.width || ![self canFitScene:adaptive ? g3AdaptiveExtent(540,picture) : size]) return NO;
-    G3SceneRequest request={adaptive ? G3_SCENE_AUTO60 : g3PackScene(size),picture};
+    if (!picture.width || ![self canFitScene:size]) return NO;
+    G3SceneRequest request={picture,size.width,size.height,adaptive};
     // Never interpolate across two different projections.
     if (self.frameGeneration && !g3SameSize(self.playExtent,picture)) [self stopFrameGeneration];
     self.playViewport=viewport;
@@ -21,12 +21,8 @@
     return YES;
 }
 
-- (BOOL)requestAdaptiveScene {
-    return [self requestViewport:self.playViewport scene:(G3PlayExtent){0} adaptive:YES];
-}
-
-- (BOOL)requestSceneSize:(G3PlayExtent)size {
-    return [self requestViewport:self.playViewport scene:size adaptive:NO];
+- (G3PlayExtent)requestedSceneSize {
+    return sceneLimit(atomic_load(&_requestedScene));
 }
 
 - (G3PlayExtent)currentSceneSize {
@@ -163,8 +159,8 @@
 
 - (BOOL)applySceneRequest:(NSError **)error {
     const G3SceneRequest pendingRequest=atomic_load(&_requestedScene);
-    const uint64_t request=pendingRequest.scene;
-    if (!request || !_guestSize.width) return YES;
+    const G3PlayExtent limit=sceneLimit(pendingRequest);
+    if (!limit.width || !_guestSize.width) return YES;
     if (!g3SameSize(_picture,pendingRequest.picture)) {
         _picture=pendingRequest.picture;
         g3PublishProjection(_picture);
@@ -172,19 +168,19 @@
                     _guestSize.width,_guestSize.height);
     }
     G3PlayExtent next;
-    if (request==G3_SCENE_AUTO60) {
+    if (pendingRequest.adaptive) {
         if (!_adaptiveScene.preset) [_replay setSceneTiming:YES];
         uint64_t invalid;
         const uint64_t gpu=[_replay sceneGPUTimeWithInvalidCount:&invalid];
-        unsigned level=g3AdaptiveStep(&_adaptiveScene,clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
+        unsigned level=g3AdaptiveStep(&_adaptiveScene,g3AdaptiveCeiling(limit),clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
                                       atomic_load(&_renderedFrames),gpu,invalid,TARGET_OS_OSX);
-        next=g3AdaptiveExtent(level,_picture);
+        next=g3AdaptiveExtent(level,limit);
     } else {
         if (_adaptiveScene.preset) {
             [_replay setSceneTiming:NO];
             _adaptiveScene=(G3AdaptiveScene){0};
         }
-        next=g3UnpackScene(request);
+        next=limit;
     }
     if (!next.width || g3SameSize(next,_scene)) return YES;
     if (_pass || _pendingDepth || _ps4ComputeEncoder) return NO;

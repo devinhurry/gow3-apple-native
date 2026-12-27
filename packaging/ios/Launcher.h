@@ -177,7 +177,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 @interface G3Launcher : UIView
 @property(nonatomic,readonly) UIButton *play, *choose, *editions;
 @property(nonatomic,readonly) G3LauncherChoice *aspect, *scene, *output, *rate;
-@property(nonatomic,readonly) UISwitch *hud, *frameGen, *metalFX, *performance, *audio;
+@property(nonatomic,readonly) UISwitch *hud, *frameGen, *adaptive, *metalFX, *performance, *audio;
 @property(nonatomic,copy) void (^resetPage)(BOOL diagnostics);
 @property(nonatomic,copy) void (^returnToGame)(void);
 - (void)openSettings;
@@ -263,17 +263,20 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _controls=[[G3LauncherControls alloc] initWithFrame:CGRectZero]; [_settings addSubview:_controls];
     _logs=[UIView new]; [_settings addSubview:_logs];
     _aspect=[[G3LauncherChoice alloc] initWithName:@"画面比例"];
-    _scene=[[G3LauncherChoice alloc] initWithName:@"内部渲染"];
+    _scene=[[G3LauncherChoice alloc] initWithName:@"渲染分辨率"];
     _output=[[G3LauncherChoice alloc] initWithName:@"输出分辨率"];
     _rate=[[G3LauncherChoice alloc] initWithName:@"原始帧率"];
     for (UIView *row in @[_aspect,_scene,_output,_rate]) [_display addSubview:row];
     _frameGen=[UISwitch new]; _hud=[UISwitch new]; _metalFX=[UISwitch new]; _performance=[UISwitch new]; _audio=[UISwitch new];
-    _captions=@[g3Text(_display,@"MetalFX 放大"),g3Text(_display,@"性能浮窗"),g3Text(_display,@"补帧"),
+    _adaptive=[UISwitch new];
+    _adaptive.accessibilityHint=@"开启后以渲染分辨率为上限，按负载自动调整";
+    _captions=@[g3Text(_display,@"MetalFX 放大"),g3Text(_display,@"性能浮窗"),
+                g3Text(_display,@"动态分辨率"),g3Text(_display,@"补帧"),
                 g3Text(_logs,@"性能诊断"),g3Text(_logs,@"掉音诊断")];
     _displayRules=@[g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display)];
     _logRule=g3Rule(_logs);
     NSUInteger i=0;
-    for (UISwitch *control in @[_metalFX,_hud,_frameGen,_performance,_audio]) {
+    for (UISwitch *control in @[_metalFX,_hud,_adaptive,_frameGen,_performance,_audio]) {
         UILabel *caption=_captions[i++];
         caption.textAlignment=NSTextAlignmentLeft;
         control.accessibilityLabel=caption.text;
@@ -467,12 +470,13 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
         _displayRules[i].frame=CGRectMake(0,displayRow*(i+1),span,.5);
     }
     NSUInteger i=0;
-    for (UISwitch *control in @[_metalFX,_hud,_frameGen,_performance,_audio]) {
-        CGFloat height=i<3 ? displayRow : row;
-        CGFloat center=(i<2 ? count-.5 : i==2 ? count-1.5 : i-2.5)*height;
-        CGFloat cell=i<2 ? span*.4625 : span;
-        CGFloat x=i==1 ? span-cell : 0;
+    for (UISwitch *control in @[_metalFX,_hud,_adaptive,_frameGen,_performance,_audio]) {
+        CGFloat height=i<4 ? displayRow : row;
+        CGFloat center=(i<4 ? count-.5-i/2 : i-3.5)*height;
+        CGFloat cell=i<4 ? span*.4625 : span;
+        CGFloat x=i<4 && (i&1) ? span-cell : 0;
         UILabel *caption=_captions[i++];
+        if (control==_adaptive) caption.hidden=control.hidden=_scene.hidden;
         caption.font=[UIFont systemFontOfSize:MIN(23,MAX(14,height*.28)) weight:UIFontWeightMedium];
         caption.frame=CGRectMake(x,center-height/2,MAX(0,cell-control.bounds.size.width-9),height);
         control.center=CGPointMake(x+cell-control.bounds.size.width/2-4,center);

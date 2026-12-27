@@ -274,7 +274,7 @@ int main(void) {
         self.assertIn("[_screen requestViewport:view scene:size adaptive:adaptive]",app)
         aspect=app.split("- (void)selectAspect:",1)[1].split("- (void)selectScene:",1)[0]
         self.assertLess(aspect.index("applyViewport:"),aspect.index("setInteger:aspect"))
-        self.assertIn("scene:[self sceneForViewport:view]",aspect)
+        self.assertIn("scene:[self sceneForAspect:aspect]",aspect)
         self.assertIn("[_launcher.aspect show:g3AspectLabel(aspect) menu:aspects]",app)
         reset=app.split("- (void)resetSettings:",1)[1].split("- (void)refreshGraphicsMenu",1)[0]
         self.assertIn("G3PictureAspectKey",reset)
@@ -313,6 +313,22 @@ int main(void) {
         self.assertNotIn("g3PrePlayPresentDelay",draw)
         self.assertIn("scene.generation",draw)
         self.assertIn("g3PlayExtent(720,viewport.width,viewport.height)",screen)
-        self.assertIn("children:@[aspects,scene,outputs,fx]",app)
-        self.assertIn("[self applyViewport:[self pictureViewport] scene:size adaptive:adaptive]",app)
+        self.assertIn("children:@[aspects,scene,dynamic,outputs,fx]",app)
+        self.assertIn("[self applyViewport:[self pictureViewport] scene:size adaptive:[self adaptiveSceneSelected]]",app)
         self.assertIn(".width=1280,.height=720",screen)
+
+    def test_independent_render_limit_and_dynamic_switch(self):
+        app=(IOS/"App.m").read_text()
+        switch=app.split("- (void)selectAdaptiveScene:",1)[1].split("- (void)selectScene:",1)[0]
+        self.assertIn("scene:[self sceneChoice] adaptive:adaptive",switch)
+        self.assertLess(switch.index("applyViewport:"),switch.index("setBool:adaptive"))
+        self.assertNotIn("G3CustomSceneSize",switch)
+        self.assertNotIn("G3ScenePreset",switch)
+        select=app.split("- (void)selectScene:",1)[1].split("- (void)editScene",1)[0]
+        self.assertNotIn('forKey:@"G3AdaptiveScene"',select)
+        self.assertIn("adaptive:[self adaptiveSceneSelected]",select)
+        self.assertIn("_launcher.adaptive.on=[self adaptiveSceneSelected]",app)
+        self.assertIn("[weakSelf selectAdaptiveScene:",app)
+        self.assertIn("[owner selectAdaptiveScene:",app)
+        self.assertIn("scene:[self sceneChoice] adaptive:[self adaptiveSceneSelected]",app)
+        self.assertIn("g3AdaptiveCeiling(limit)",(IOS/"SceneResize.inc").read_text())

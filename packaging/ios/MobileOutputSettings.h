@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 #import "PlayAspect.h"
 #import "PlayOutput.h"
+#import "PlaySceneSettings.h"
 #import "TouchPad.h"
 
 static NSString *const G3OutputHeightKey=@"G3PrePlayOutputHeight";
@@ -64,6 +65,17 @@ static inline unsigned g3MobileOutput(NSUserDefaults *defaults) {
     for (unsigned i=1;i<G3OutputModeCount;++i)
         if ([@(g3OutputHeights[i]) isEqual:height]) return g3OutputHeights[i];
     return 0;
+}
+
+static inline NSInteger g3MobileScenePreset(NSUserDefaults *defaults) {
+    if ([defaults objectForKey:@"G3CustomSceneSize"]) return G3SceneCustom;
+    return [defaults integerForKey:@"G3ScenePreset"] ?: G3SceneDefault;
+}
+
+static inline G3PlayExtent g3MobileSceneSize(UIView *view,G3PictureAspect aspect,NSInteger preset) {
+    CGSize area=preset==G3SceneNative ? g3PictureFrame(view.bounds,view.safeAreaInsets,aspect).size :
+                                       g3PictureViewport(view.bounds.size,aspect);
+    return g3ScenePresetSize(preset,area,view.traitCollection.displayScale);
 }
 
 static inline UIMenu *g3MobileOutputMenu(unsigned selected,void (^selectHeight)(unsigned)) {

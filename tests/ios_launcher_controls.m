@@ -73,6 +73,21 @@ static void checkPictureAspect(NSUserDefaults *prefs) {
     assert(fabs(video.size.width/video.size.height-4./3.)<.001);
     assert(CGRectGetMaxY(video)<=840-g3PortraitPadHeight(800));
 
+    assert(g3MobileScenePreset(prefs)==G3SceneDefault);
+    assert([g3ScenePresets() containsObject:@1080] && [g3ScenePresets() containsObject:@(G3SceneNative)]);
+    [prefs setInteger:G3SceneNative forKey:@"G3ScenePreset"];
+    [prefs setBool:YES forKey:@"G3AdaptiveScene"];
+    assert(g3MobileScenePreset(prefs)==G3SceneNative);
+    CGSize area=CGSizeMake(912,420);
+    assert(g3SameSize(g3ScenePresetSize(G3SceneNative,area,3),(G3PlayExtent){2736,1260}));
+    assert(g3SameSize(g3ScenePresetSize(G3SceneNative,g3PictureViewport(area,G3Picture4x3),3),(G3PlayExtent){1680,1260}));
+    assert(g3SameSize(g3ScenePresetSize(1080,g3PictureViewport(area,G3Picture16x9),3),(G3PlayExtent){1920,1080}));
+    [prefs setObject:@(g3PackScene((G3PlayExtent){941,539})) forKey:@"G3CustomSceneSize"];
+    assert(g3MobileScenePreset(prefs)==G3SceneCustom);
+    [prefs removeObjectForKey:@"G3CustomSceneSize"];
+    [prefs removeObjectForKey:@"G3ScenePreset"];
+    [prefs removeObjectForKey:@"G3AdaptiveScene"];
+
     for (NSValue *value in @[[NSValue valueWithCGSize:CGSizeMake(320,568)],
                              [NSValue valueWithCGSize:CGSizeMake(568,320)],
                              [NSValue valueWithCGSize:CGSizeMake(568,270)],
@@ -89,6 +104,10 @@ static void checkPictureAspect(NSUserDefaults *prefs) {
         assert([[launcher.aspect valueForKeyPath:@"value.accessibilityValue"] isEqual:@"4:3"]);
         assert(fabs(CGRectGetMinY(launcher.scene.frame)-CGRectGetMaxY(launcher.aspect.frame))<.01);
         assert(!CGRectIntersectsRect(launcher.rate.frame,launcher.frameGen.frame));
+        assert(!launcher.adaptive.hidden && [launcher.adaptive.accessibilityLabel isEqual:@"动态分辨率"]);
+        assert(!CGRectIntersectsRect(launcher.rate.frame,launcher.adaptive.frame));
+        assert(!CGRectIntersectsRect(launcher.adaptive.frame,launcher.frameGen.frame));
+        assert(!CGRectIntersectsRect(launcher.adaptive.frame,launcher.metalFX.frame));
         assert(!CGRectIntersectsRect(launcher.frameGen.frame,launcher.hud.frame));
         assert(CGRectGetMaxY(launcher.hud.frame)<=display.contentSize.height);
         if (size.height>=320) assert(CGRectGetMaxY(launcher.hud.frame)<=display.bounds.size.height);

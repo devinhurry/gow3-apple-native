@@ -60,7 +60,7 @@ class PairedPackage(unittest.TestCase):
 
     def test_binary_has_one_entry_and_live_resize_bindings(self):
         names={"_bb_recomp_init","_g3PlayBoundExtent","_gow3Play_width","_gow3Play_height","_gow3Play_aspectPair",
-               "-[G3Screen applySceneRequest:]","-[G3Screen requestSceneSize:]"}
+               "-[G3Screen applySceneRequest:]","-[G3Screen requestViewport:scene:adaptive:]"}
         P.verify_symbol_names(names,True)
         for missing in names:
             with self.subTest(missing=missing),self.assertRaises(ValueError):

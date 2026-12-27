@@ -123,5 +123,5 @@ def verify_symbol_names(names,release):
     if "_bb_recomp_init" not in names or any(n.endswith("_bb_recomp_init") and n!="_bb_recomp_init" for n in names):
         raise ValueError("Expected exactly one Play AOT entrypoint")
     if release and not {"_g3PlayBoundExtent","_gow3Play_width","_gow3Play_height","_gow3Play_aspectPair",
-                        "-[G3Screen applySceneRequest:]","-[G3Screen requestSceneSize:]"} <= names:
+                        "-[G3Screen applySceneRequest:]","-[G3Screen requestViewport:scene:adaptive:]"} <= names:
         raise ValueError("Missing Play bindings")

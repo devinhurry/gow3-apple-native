@@ -15,7 +15,12 @@ typedef struct {
 #include "PrePlayGraphics.h"
 #if G3_PLAY_ASPECT
 #include "AdaptiveScene.h"
-typedef struct { uint64_t scene; G3PlayExtent picture; } G3SceneRequest;
+// One atomic request carries the camera, validated render limit (1..16384)
+// and dynamic toggle across the UI and PM4 threads.
+typedef struct { G3PlayExtent picture; uint16_t width,height; bool adaptive; } G3SceneRequest;
+static G3PlayExtent sceneLimit(G3SceneRequest request) {
+    return (G3PlayExtent){request.width,request.height};
+}
 #import "SpatialOutput.h"
 #import <mach-o/getsect.h>
 #import <mach-o/ldsyms.h>
@@ -698,7 +703,7 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
     // The boot loader published the registered size. A viewport request
     // received during startup still needs to reach the first frame boundary.
     _picture=_guestSize;
-    _scene=request.scene==G3_SCENE_AUTO60 ? g3AdaptiveExtent(432,_picture) : g3UnpackScene(request.scene);
+    _scene=request.adaptive ? g3AdaptiveExtent(432,sceneLimit(request)) : sceneLimit(request);
     if (!_scene.width) _scene=_guestSize;
     atomic_store(&_publishedScene,g3PackScene(_scene));
 #endif

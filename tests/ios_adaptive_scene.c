@@ -5,12 +5,13 @@
 static G3AdaptiveScene state;
 static uint64_t now=1, draws, gpu, invalid;
 static bool fastTopStep;
+static unsigned ceiling=540;
 
 static unsigned frames(unsigned n,unsigned wallUs,unsigned gpuUs) {
     for (unsigned i=0;i<n;i++) {
         now+=wallUs*1000ull;
         gpu+=gpuUs*1000ull;
-        g3AdaptiveStep(&state,now,++draws,gpu,invalid,fastTopStep);
+        g3AdaptiveStep(&state,ceiling,now,++draws,gpu,invalid,fastTopStep);
     }
     return state.preset;
 }
@@ -19,9 +20,8 @@ int main(void) {
     G3PlayExtent wide={1560,720}, tablet={1280,960};
     assert(g3SameSize(g3AdaptiveExtent(432,wide),(G3PlayExtent){936,432}));
     assert(g3SameSize(g3AdaptiveExtent(360,tablet),(G3PlayExtent){640,480}));
-    assert(g3SameSize(g3AdaptiveExtent(540,wide),(G3PlayExtent){1172,540}));
-    assert(!g3ValidScene(g3UnpackScene(G3_SCENE_AUTO60)));
-    assert(g3AdaptiveStep(&state,now,draws,gpu,invalid,fastTopStep)==432);
+    assert(g3SameSize(g3AdaptiveExtent(540,wide),(G3PlayExtent){1170,540}));
+    assert(g3AdaptiveStep(&state,ceiling,now,draws,gpu,invalid,fastTopStep)==432);
     // A slow CPU alone cannot lower resolution. One GPU spike can't either.
     assert(frames(90,52070,8000)==432);
     assert(frames(1,160000,150000)==432);
@@ -42,7 +42,7 @@ int main(void) {
     assert(frames(7,44000,39000)==540);
     for (unsigned i=0;i<100;i++) {
         now+=20000000;
-        assert(g3AdaptiveStep(&state,now,draws,gpu,invalid,fastTopStep)==540);
+        assert(g3AdaptiveStep(&state,ceiling,now,draws,gpu,invalid,fastTopStep)==540);
     }
     assert(frames(11,44000,39000)==540);
     assert(frames(1,44000,39000)==360);
@@ -63,5 +63,40 @@ int main(void) {
     assert(frames(11,20000,14500)==540);
     assert(frames(1,20000,14500)==432);
     assert(frames(13,20000,14500)==432);
+    // A larger cap permits further promotions. A lower cap takes effect
+    // even before enough new GPU samples have accumulated.
+    state=(G3AdaptiveScene){0};
+    ceiling=1080;
+    assert(frames(241,16667,9000)==540);
+    assert(frames(241,16667,9000)==720);
+    assert(frames(241,16667,9000)==900);
+    assert(frames(241,16667,9000)==1080);
+    assert(frames(241,16667,9000)==1080);
+    assert(frames(13,44000,39000)==720);
+    ceiling=360;
+    assert(frames(1,16667,9000)==360);
+    assert(frames(241,16667,9000)==360);
+    ceiling=180;
+    assert(frames(1,16667,9000)==180);
+    ceiling=1080;
+    assert(frames(1,16667,9000)==432);
+    G3PlayExtent fullHD=g3PlayExtent(1080,16,9), tall=g3PlayExtent(1080,4,3);
+    assert(g3SameSize(fullHD,(G3PlayExtent){1920,1080}));
+    assert(g3SameSize(tall,(G3PlayExtent){1920,1440}));
+    assert(g3AdaptiveCeiling(tall)==1080);
+    G3PlayExtent limits[]={fullHD,tall,{2736,1260},{941,539},{1358,736},{319,178},{1,1},{16384,16384}};
+    for (unsigned i=0;i<sizeof(limits)/sizeof(*limits);i++) {
+        G3PlayExtent limit=limits[i];
+        unsigned max=g3AdaptiveCeiling(limit);
+        unsigned level=max<360 ? max : 360;
+        for (;;) {
+            G3PlayExtent size=g3AdaptiveExtent(level,limit);
+            assert(g3ValidScene(size) && size.width<=limit.width && size.height<=limit.height);
+            if (level==max) { assert(g3SameSize(size,limit)); break; }
+            unsigned up=g3AdaptiveLevel(level,max,true);
+            assert(up>level && up<=max && g3AdaptiveLevel(up,max,false)==level);
+            level=up;
+        }
+    }
     return 0;
 }

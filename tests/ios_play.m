@@ -7,6 +7,7 @@
 #include "SceneSize.h"
 #if G3_PLAY_ASPECT
 #import "PlayOutput.h"
+#import "PlaySceneSettings.h"
 #include "PlayFrameRate.h"
 #import <MetalFX/MetalFX.h>
 #endif
@@ -36,13 +37,36 @@ static __weak NSWindow *interactiveWindow;
 static uint64_t changed,previousChanged,compareNS;
 
 #if G3_PLAY_ASPECT
-static unsigned scenePreset=720;
-static BOOL adaptiveScene;
-static G3PlayExtent customScene;
+typedef struct {
+    NSInteger preset;
+    G3PlayExtent custom;
+    BOOL adaptive;
+} G3HostScene;
 
-static BOOL changePicture(G3Screen *screen,CGSize view) {
-    G3PlayExtent size=scenePreset ? g3PlayExtent(scenePreset,view.width,view.height) : customScene;
-    return [screen requestViewport:view scene:size adaptive:adaptiveScene];
+static G3HostScene hostScene={.preset=G3SceneDefault};
+
+static G3PlayExtent hostSceneSize(G3HostScene choice,CGSize view) {
+    if (choice.preset==G3SceneCustom) return choice.custom;
+    CGFloat scale=interactive ? (interactiveWindow ? interactiveWindow.backingScaleFactor : NSScreen.mainScreen.backingScaleFactor) : 1;
+    return g3ScenePresetSize(choice.preset,view,scale);
+}
+
+static BOOL changeScene(G3Screen *screen,CGSize view,G3HostScene choice) {
+    if (![screen requestViewport:view scene:hostSceneSize(choice,view) adaptive:choice.adaptive]) return NO;
+    hostScene=choice;
+    return YES;
+}
+
+static BOOL parseHostScene(const char *text,G3HostScene *choice) {
+    if (!strcmp(text,"native")) { choice->preset=G3SceneNative; return YES; }
+    for (NSNumber *value in g3ScenePresets()) {
+        if (!strcmp(text,g3SceneLabel(value.integerValue,(G3PlayExtent){0}).UTF8String)) {
+            choice->preset=value.integerValue;
+            return YES;
+        }
+    }
+    choice->preset=G3SceneCustom;
+    return g3ParseScene(text,&choice->custom);
 }
 #endif
 
@@ -64,9 +88,15 @@ static BOOL changePicture(G3Screen *screen,CGSize view) {
     [super layout];
     G3Screen *screen=readbackScreen;
     if (screen.showVideo && !self.inLiveResize && !NSIsEmptyRect(self.bounds) &&
-        !CGSizeEqualToSize(screen.playViewport,self.bounds.size) && !changePicture(screen,self.bounds.size))
+        (!CGSizeEqualToSize(screen.playViewport,self.bounds.size) ||
+         !g3SameSize(screen.requestedSceneSize,hostSceneSize(hostScene,self.bounds.size))) &&
+        !changeScene(screen,self.bounds.size,hostScene))
         NSBeep();
     if (_outputHeight) g3ApplyOutput(self,_outputHeight);
+}
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    if (hostScene.preset==G3SceneNative) self.needsLayout=YES;
 }
 - (void)viewDidEndLiveResize {
     [super viewDidEndLiveResize];
@@ -133,37 +163,29 @@ static BOOL changePicture(G3Screen *screen,CGSize view) {
     if ((event.modifierFlags & NSEventModifierFlagCommand) && event.keyCode==kVK_ANSI_R) {
         if (event.isARepeat) return;
         G3Screen *screen=readbackScreen;
-        G3PlayExtent current=screen.currentSceneSize;
+        G3PlayExtent limit=hostSceneSize(hostScene,self.bounds.size);
         NSAlert *alert=[NSAlert new];
-        alert.messageText=@"内部渲染尺寸";
-        alert.informativeText=@"输入宽度 × 高度（像素）。";
-        NSTextField *field=[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,230,26)];
-        field.stringValue=[NSString stringWithFormat:@"%ux%u",current.width,current.height];
-        alert.accessoryView=field;
+        alert.messageText=@"渲染分辨率";
+        alert.informativeText=@"选择档位或输入宽×高。开启动态分辨率时，所选尺寸为上限。";
+        NSView *options=[[NSView alloc] initWithFrame:NSMakeRect(0,0,260,60)];
+        NSComboBox *sizes=[[NSComboBox alloc] initWithFrame:NSMakeRect(0,34,260,26)];
+        for (NSNumber *value in g3ScenePresets()) [sizes addItemWithObjectValue:g3SceneLabel(value.integerValue,limit)];
+        sizes.stringValue=g3SceneLabel(hostScene.preset,limit);
+        NSButton *dynamic=[NSButton checkboxWithTitle:@"动态分辨率" target:nil action:NULL];
+        dynamic.state=hostScene.adaptive ? NSControlStateValueOn : NSControlStateValueOff;
+        [dynamic sizeToFit];
+        [options addSubview:sizes];
+        [options addSubview:dynamic];
+        alert.accessoryView=options;
         [alert addButtonWithTitle:@"应用"];
         [alert addButtonWithTitle:@"取消"];
-        [alert addButtonWithTitle:@"540p"];
-        [alert addButtonWithTitle:@"720p"];
         [self releaseKeys];
         [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse choice) {
-            if (choice==NSAlertSecondButtonReturn || choice<NSAlertFirstButtonReturn) return;
-            G3PlayExtent next={0};
-            if (choice==NSAlertFirstButtonReturn) {
-                NSString *input=[field.stringValue.lowercaseString stringByReplacingOccurrencesOfString:@"×" withString:@"x"];
-                NSArray<NSString *> *parts=[input componentsSeparatedByString:@"x"];
-                if (parts.count==2) {
-                    NSCharacterSet *ws=NSCharacterSet.whitespaceCharacterSet;
-                    next.width=g3ScenePixels([parts[0] stringByTrimmingCharactersInSet:ws].UTF8String);
-                    next.height=g3ScenePixels([parts[1] stringByTrimmingCharactersInSet:ws].UTF8String);
-                }
-            } else {
-                CGSize view=screen.playViewport;
-                next=g3PlayExtent(choice==NSAlertThirdButtonReturn ? 540 : 720,view.width,view.height);
-            }
-            if (![screen requestSceneSize:next]) { NSBeep(); return; }
-            adaptiveScene=NO;
-            scenePreset=choice==NSAlertFirstButtonReturn ? 0 : choice==NSAlertThirdButtonReturn ? 540 : 720;
-            customScene=next;
+            if (choice!=NSAlertFirstButtonReturn) return;
+            G3HostScene next={.adaptive=dynamic.state==NSControlStateValueOn};
+            NSString *input=[sizes.stringValue.lowercaseString stringByReplacingOccurrencesOfString:@"×" withString:@"x"];
+            input=[input stringByReplacingOccurrencesOfString:@" " withString:@""];
+            if (!parseHostScene(input.UTF8String,&next) || !changeScene(screen,self.bounds.size,next)) NSBeep();
         }];
         return;
     }
@@ -547,6 +569,33 @@ static __attribute__((unused)) BOOL airCaptureFit43(id<MTLTexture> image,int ren
     return YES;
 }
 #endif
+#if G3_PLAY_ASPECT
+static BOOL hostSceneRequest(const char *path) {
+    FILE *request=fopen(path,"r");
+    if (!request) return NO;
+    char input[32]={};
+    size_t length=fread(input,1,sizeof(input),request);
+    BOOL ok=feof(request);
+    if (fclose(request) || !ok) return NO;
+    if (length && input[length-1]=='\n') input[--length]=0;
+    if (!length || length!=strlen(input) || unlink(path)) return NO;
+    G3HostScene next=hostScene;
+    CGSize view=readbackScreen.playViewport;
+    if (!strcmp(path,"picture-size")) {
+        G3PlayExtent size;
+        if (!g3ParseScene(input,&size)) return NO;
+        view=CGSizeMake(size.width,size.height);
+    } else if (!strcmp(path,"scene-dynamic")) {
+        if (strcmp(input,"0") && strcmp(input,"1")) return NO;
+        next.adaptive=input[0]=='1';
+    } else if (!parseHostScene(input,&next)) return NO;
+    if (!changeScene(readbackScreen,view,next)) return NO;
+    G3PlayExtent limit=readbackScreen.requestedSceneSize;
+    printf("Play %s=%s limit=%ux%u dynamic=%d\n",path,input,limit.width,limit.height,next.adaptive);
+    return YES;
+}
+#endif
+
 void g3_host_frame(id<MTLTexture> image,int rendered) {
     // Volatile benchmark evidence only. Emit after the bounded run, not
     // during timing. The ring covers the whole selected 720-output window.
@@ -562,25 +611,11 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
     }
     ++frames;
 #if G3_PLAY_ASPECT
-    BOOL picture=!interactive && !access("picture-size",F_OK);
-    if (!interactive && (picture || !access("scene-size",F_OK))) {
-        const char *path=picture ? "picture-size" : "scene-size";
-        FILE *request=fopen(path,"r");
-        G3PlayExtent size;
-        char input[32]={};
-        size_t length=request ? fread(input,1,sizeof(input),request) : 0;
-        BOOL ok=request && feof(request);
-        if (request && fclose(request)) ok=NO;
-        if (length && input[length-1]=='\n') input[--length]=0;
-        if (!ok || length!=strlen(input) || !g3ParseScene(input,&size) || unlink(path))
-            gow3_ios_post_stop("Invalid picture or scene request");
-        else if (picture) {
-            CGSize view=CGSizeMake(size.width,size.height);
-            if (!changePicture(readbackScreen,view))
-                gow3_ios_post_stop("Rejected picture-size request");
-            printf("Picture at output %u: %ux%u\n",frames,size.width,size.height);
-        } else if (![readbackScreen requestSceneSize:size]) gow3_ios_post_stop("Rejected scene-size request");
-        else { scenePreset=0; adaptiveScene=NO; customScene=size; }
+    if (!interactive) {
+        const char *path=!access("picture-size",F_OK) ? "picture-size" :
+                         !access("scene-size",F_OK) ? "scene-size" :
+                         !access("scene-dynamic",F_OK) ? "scene-dynamic" : NULL;
+        if (path && !hostSceneRequest(path)) gow3_ios_post_stop("Invalid or rejected picture or scene request");
     }
 #endif
 #if G3_AIR_NATIVE_UI_TRACE && G3_AIR_GAIA_HEADLESS
@@ -698,11 +733,12 @@ static int reportRun(int code,G3BootReport report,NSDictionary *pins) {
 // The adaptive budget check needs the actual launch aspect ratio.
 static BOOL configureScene(G3Screen *screen) {
     const char *scene=getenv("G3_SCENE_SIZE");
-    if (!scene) return YES;
-    scenePreset=0;
-    adaptiveScene=!strcmp(scene,"auto60");
-    if (adaptiveScene) return [screen requestAdaptiveScene];
-    return g3ParseScene(scene,&customScene) && [screen requestSceneSize:customScene];
+    const char *dynamic=getenv("G3_SCENE_DYNAMIC");
+    if (scene && !strcmp(scene,"auto60")) hostScene.adaptive=YES;
+    else if (scene && !parseHostScene(scene,&hostScene)) return NO;
+    if (dynamic && strcmp(dynamic,"0") && strcmp(dynamic,"1")) return NO;
+    if (dynamic) hostScene.adaptive=dynamic[0]=='1';
+    return changeScene(screen,screen.playViewport,hostScene);
 }
 #endif
 
