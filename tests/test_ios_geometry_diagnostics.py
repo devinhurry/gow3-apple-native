@@ -35,6 +35,12 @@ static BOOL g3Read(uintptr_t ptr,void *out,size_t len) {
     memset(out,0,len);
     return YES;
 }
+#include "MetalStageReads.h"
+unsigned runtime_memory_metal_stage(const G3StageRead *spans,unsigned count) {
+    for (unsigned i=0;i<count;i++)
+        if (!g3Read(spans[i].address,spans[i].out,spans[i].bytes)) return i;
+    return count;
+}
 """ + layout + classifier + r"""
 int main(void) { @autoreleasepool {
     assert(!strcmp(g3GeometryShaderReason(NO,NO,NO),"missing-program"));

@@ -30,6 +30,7 @@
 #include <sys/mman.h>
 #ifdef __APPLE__
 #include <TargetConditionals.h>
+#include "../packaging/ios/MetalStageReads.h"
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -1231,17 +1232,25 @@ static unsigned metal_cache_slot(uintptr_t address) {
 static int metal_cache_fits(const MetalTranslation *entry,uintptr_t address,uint64_t size) {
     return entry->hi && address>=entry->lo && address<entry->hi && size<=entry->hi-address;
 }
-static int metal_cache_get(uintptr_t address,uint64_t size,uint64_t *physical,uint64_t *capacity) {
-    uint64_t generation=__atomic_load_n(&table_generation,__ATOMIC_ACQUIRE);
-    if ((generation&1) || metal_cache.generation!=generation) return -1;
+// A snapshot holds the read lock throughout the copy and only needs
+// readability. Only the unlocked Metal window path needs a second
+// generation check and translation to physical addresses.
+static inline const MetalTranslation *metal_cache_find(uintptr_t address,uint64_t size,uint64_t generation) {
+    if ((generation&1) || metal_cache.generation!=generation) return NULL;
     MetalTranslation *entry=&metal_cache.page[metal_cache_slot(address)];
     if (!metal_cache_fits(entry,address,size)) {
         const MetalTranslation *found=NULL;
         for (unsigned i=0;i<METAL_CACHE_RECENT;++i)
             if (metal_cache_fits(&metal_cache.recent[i],address,size)) { found=&metal_cache.recent[i]; break; }
-        if (!found) return -1;
+        if (!found) return NULL;
         *entry=*found;
     }
+    return entry;
+}
+static int metal_cache_get(uintptr_t address,uint64_t size,uint64_t *physical,uint64_t *capacity) {
+    uint64_t generation=__atomic_load_n(&table_generation,__ATOMIC_ACQUIRE);
+    const MetalTranslation *entry=metal_cache_find(address,size,generation);
+    if (!entry) return -1;
     /* A writer may have started while the entry was being examined. */
     if (__atomic_load_n(&table_generation,__ATOMIC_ACQUIRE)!=generation) return -1;
     *physical=entry->physical+(address-entry->lo);
@@ -1317,38 +1326,62 @@ int runtime_memory_metal_window(uintptr_t address, uint64_t size,
 }
 
 #if defined(__APPLE__)
-/* Validate and copy under the same lock as DMA. Reuse the per-thread
- * address translations from the shared vertex/index buffer path, never
- * the contents. All live descriptors are sampled again on every draw. */
-int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size) {
-    if (!address || !out || !size || size>UINTPTR_MAX-address) return 0;
-    int cache=!(__atomic_load_n(&runtime_disabled_optimizations,__ATOMIC_ACQUIRE)&1);
-    uint64_t physical,capacity;
-    int valid=1;
-    read_lock();
-    if (cache && metal_cache_get(address,size,&physical,&capacity)>=0) {
+// Pin only the VM table while copying. Never retain a guest pointer
+// across a remap. The odd generation covers a reentrant exclusive owner.
+static inline uint64_t metal_read_generation(void) {
+    return (__atomic_load_n(&runtime_disabled_optimizations,__ATOMIC_ACQUIRE)&1)
+        ? UINT64_MAX : __atomic_load_n(&table_generation,__ATOMIC_RELAXED);
+}
+
+static inline int metal_readable_locked(uintptr_t address,uint64_t size,uint64_t generation) {
+    if (metal_cache_find(address,size,generation)) return 1;
+    size_t i=vma_index(address);
+    if (i>=vma_count) return 0;
+    Vma *v=&vmas[i];
+    if (address<v->start || v->kind==KIND_RESERVED || address+size>v->end ||
+        !(host_prot(v->prot)&PROT_READ)) return 0;
+    uint64_t capacity=POOL_SIZE+FLEX_SPAN;
+    if (!(generation&1) && pool_fd>=0 && v->phys<=capacity && v->end-v->start<=capacity-v->phys) {
+        MetalTranslation t={v->start,v->end,v->phys,capacity,pool_fd};
+        metal_cache_put(generation,t,address);
+    }
+    return 1;
+}
+
+static inline int metal_snapshot_locked(uintptr_t address,void *out,uint64_t size,uint64_t generation) {
+    if (metal_readable_locked(address,size,generation)) {
         memcpy(out,(const void *)address,size);
     } else {
-        uintptr_t end=address+size;
-        size_t i=vma_index(address);
-        if (i==vma_count || address<vmas[i].start || vmas[i].kind==KIND_RESERVED) valid=0;
-        else if (end<=vmas[i].end && (host_prot(vmas[i].prot)&PROT_READ)) {
-            Vma *v=&vmas[i];
-            capacity=POOL_SIZE+FLEX_SPAN;
-            if (cache && pool_fd>=0 && v->phys<=capacity && v->end-v->start<=capacity-v->phys) {
-                MetalTranslation t={v->start,v->end,v->phys,capacity,pool_fd};
-                metal_cache_put(__atomic_load_n(&table_generation,__ATOMIC_RELAXED),t,address);
-            }
-            memcpy(out,(const void *)address,size);
-        } else {
-            // Allow multiple VMAs and preserve zero-fill on protected spans.
-            // Reject holes before modifying any output.
-            valid=covered(address,end,0);
-            if (valid) read_backing_locked(address,out,size);
-        }
+        // Reject holes before writing. Preserve zero-fill on protected spans.
+        if (!covered(address,address+size,0)) return 0;
+        read_backing_locked(address,out,size);
     }
+    return 1;
+}
+
+int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size) {
+    if (!address || !out || !size || size>UINTPTR_MAX-address) return 0;
+    read_lock();
+    int valid=metal_snapshot_locked(address,out,size,metal_read_generation());
     read_unlock();
     return valid;
+}
+
+// A stage's descriptors and attributes share one mapping generation. Keep
+// reads in compiler order and never touch gaps, even within a single VMA.
+unsigned runtime_memory_metal_stage(const G3StageRead *reads,unsigned count) {
+    if (!reads || !count || count>G3StageReadLimit) return 0;
+    read_lock();
+    uint64_t generation=metal_read_generation();
+    unsigned i=0;
+    for (;i<count;++i) {
+        const G3StageRead *r=reads+i;
+        if (!r->address || !r->out || !r->bytes || r->bytes>G3StageReadBytes ||
+            r->bytes>UINTPTR_MAX-r->address ||
+            !metal_snapshot_locked(r->address,r->out,r->bytes,generation)) break;
+    }
+    read_unlock();
+    return i;
 }
 
 /* Repeated Metal constant buffers usually match. Only equality matters:
@@ -1375,27 +1408,9 @@ static inline int metal_bytes_equal(const uint8_t *a,const uint8_t *b,size_t byt
 int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t size) {
     if (!address || !expected || !size || size>UINTPTR_MAX-address ||
         size>UINTPTR_MAX-(uintptr_t)expected) return 0;
-    int cache=!(__atomic_load_n(&runtime_disabled_optimizations,__ATOMIC_ACQUIRE)&1);
-    uint64_t physical,capacity;
-    int readable=0,match=0;
     read_lock();
-    if (cache && metal_cache_get(address,size,&physical,&capacity)>=0) {
-        readable=1;
-    } else {
-        uintptr_t end=address+size;
-        size_t i=vma_index(address);
-        if (i<vma_count && address>=vmas[i].start && vmas[i].kind!=KIND_RESERVED &&
-            end<=vmas[i].end && (host_prot(vmas[i].prot)&PROT_READ)) {
-            Vma *v=&vmas[i];
-            capacity=POOL_SIZE+FLEX_SPAN;
-            if (cache && pool_fd>=0 && v->phys<=capacity && v->end-v->start<=capacity-v->phys) {
-                MetalTranslation t={v->start,v->end,v->phys,capacity,pool_fd};
-                metal_cache_put(__atomic_load_n(&table_generation,__ATOMIC_RELAXED),t,address);
-            }
-            readable=1;
-        }
-    }
-    if (readable) match=metal_bytes_equal((const uint8_t *)address,expected,(size_t)size);
+    int match=metal_readable_locked(address,size,metal_read_generation()) &&
+        metal_bytes_equal((const uint8_t *)address,expected,(size_t)size);
     read_unlock();
     return match;
 }

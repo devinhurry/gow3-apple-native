@@ -158,6 +158,20 @@ static void real_mapping(void) {
     assert(cached(va,sizeof(out),(uint64_t)physical+32)==pool_fd);
     assert(runtime_memory_metal_matches(va,out,sizeof(out)));
     assert(runtime_memory_metal_matches(va,(const void *)va,sizeof(out)));
+    // Read disjoint spans through two aliases. Stop on an invalid span
+    // without touching the later destination, and resample on every batch.
+    uint8_t got[3]={0,0,0};
+    G3StageRead spans[]={{va,got,1},{(uintptr_t)a+32,got+1,1},{va,got+2,1}};
+    assert(runtime_memory_metal_stage(spans,3)==3 && !memcmp(got,"EEE",3));
+    ((uint8_t *)a)[32]=0x32;
+    spans[1].address=UINTPTR_MAX;
+    assert(runtime_memory_metal_stage(spans,3)==1 && !memcmp(got,"2EE",3));
+    spans[1].address=va;
+    spans[1].bytes=G3StageReadBytes+1;
+    assert(runtime_memory_metal_stage(spans,3)==1 && !memcmp(got,"2EE",3));
+    assert(!runtime_memory_metal_stage(spans,G3StageReadLimit+1));
+    assert(!runtime_memory_metal_stage(NULL,1));
+    ((uint8_t *)a)[32]=0x45;
     /* Unequal alignments, every vector lane and the scalar tail. */
     uint8_t odd[261];
     assert(runtime_memory_metal_snapshot(va+3,odd+1,259));
@@ -243,6 +257,8 @@ static void real_mapping(void) {
     assert(!kernel_mprotect((uint8_t *)p+2*PAGE,PAGE,0));
     assert(runtime_memory_metal_snapshot((uintptr_t)p+2*PAGE-64,out,sizeof(out)));
     for (size_t i=0;i<128;i++) assert(out[i]==(i<64 ? 0x77 : 0));
+    G3StageRead split[]={{(uintptr_t)p+2*PAGE-1,got,1},{(uintptr_t)p+2*PAGE,got+1,1}};
+    assert(runtime_memory_metal_stage(split,2)==2 && got[0]==0x77 && !got[1]);
     /* Snapshot zero-fills protected pages, but matches must not accept them. */
     assert(!runtime_memory_metal_matches((uintptr_t)p+2*PAGE-64,out,sizeof(out)));
     assert(!runtime_memory_metal_matches((uintptr_t)p+2*PAGE,out+64,1));

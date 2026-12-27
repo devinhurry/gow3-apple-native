@@ -27,11 +27,12 @@ static uint64_t g3Word(const uint8_t *p) {
 static _Thread_local unsigned airTitleAuxRoute;
 #endif
 
-static inline BOOL g3LayoutRead(uintptr_t address,void *out,size_t length) {
+#include "MetalStageReads.h"
+static inline unsigned g3LayoutReads(const G3StageRead *reads,unsigned count) {
     G3_PHASE_SCOPE(descTiming,GTLayoutRead);
-    G3_PHASE_COUNT(GPLayoutRead,1);
-    G3_PHASE_COUNT(GPLayoutBytes,length);
-    return g3Read(address,out,length);
+    G3_PHASE_COUNT(GPLayoutRead,count);
+    if (count==1) return g3Read(reads->address,reads->out,reads->bytes);
+    return runtime_memory_metal_stage(reads,count);
 }
 static inline BOOL g3LayoutReject(const char **failure,const char *detail) {
     if (failure) *failure=detail;
@@ -124,24 +125,32 @@ static BOOL g3LoadLayout(const G3LayoutPlan *plan,const uint32_t *ud,G3Stage *st
     for (unsigned i=0;i<plan->buffers;i++) stage->bufferAt[i]=plan->bufferAt[i];
     for (unsigned i=0;i<plan->images;i++) stage->imageAt[i]=plan->imageAt[i];
     for (unsigned i=0;i<plan->samplers;i++) stage->samplerAt[i]=plan->samplerAt[i];
-    unsigned at=0;
+    // Keep inline SGPR copies local. Gather the remaining ranges in
+    // compiler order so the VM can pin their mappings once per stage.
+    G3StageRead reads[G3StageReadLimit];
+    unsigned at=0,count=0;
     for (unsigned i=0;i<plan->resourceReads;i++) {
         G3LayoutSpan span=plan->resource[i];
         if (span.slot==255)
             memcpy(stage->descriptors+at,ud+span.start,span.words*4);
-        else if (!g3LayoutRead(g3Address(ud+span.slot)+span.start*4,stage->descriptors+at,span.words*4))
-            return g3LayoutReject(failure,"descriptor-unmapped");
+        else {
+            reads[count++]=(G3StageRead){g3Address(ud+span.slot)+span.start*4,stage->descriptors+at,span.words*4u};
+            G3_PHASE_COUNT(GPLayoutBytes,span.words*4u);
+        }
         at+=span.words;
     }
-    stage->mapped=YES;
-    stage->attributeCount=plan->attributes;
-    unsigned index=0;
+    unsigned resources=count,index=0;
     for (unsigned i=0;i<plan->attributeReads;i++) {
         G3LayoutSpan span=plan->attribute[i];
-        if (!g3LayoutRead(g3Address(ud+span.slot)+span.start*4,stage->attributes+index,span.words*4))
-            return g3LayoutReject(failure,"attribute-unmapped");
+        reads[count++]=(G3StageRead){g3Address(ud+span.slot)+span.start*4,stage->attributes+index,span.words*4u};
+        G3_PHASE_COUNT(GPLayoutBytes,span.words*4u);
         index+=span.words/4;
     }
+    unsigned done=count ? g3LayoutReads(reads,count) : 0;
+    if (done<resources) return g3LayoutReject(failure,"descriptor-unmapped");
+    stage->mapped=YES;
+    stage->attributeCount=plan->attributes;
+    if (done<count) return g3LayoutReject(failure,"attribute-unmapped");
     stage->incompatible=!g3InputsMatch(plan,stage,fetch);
     return YES;
 }
