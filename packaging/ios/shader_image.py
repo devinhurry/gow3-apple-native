@@ -15,6 +15,7 @@ import pso_seed
 NATIVE = "graphics/native.plist"
 FINGERPRINT = "graphics/fingerprint.txt"
 SOURCE_SEED = Path(__file__).with_name("pso_manifest.tsv")
+SPARTAN_SHADER_ID = "69191d7a2a4b137f53fa017dd0dbd2340e3cfba07e6be0d1f423a9f7c12c858d"
 NATIVE_LIMIT = 512 << 20
 LIMIT = 8 << 30  # Includes the seekable specialization bank. Never read it into a plist.
 COMPATIBILITY = dict(title="CUSA01740", target="iphoneos", minimum_os="26.0",
@@ -141,6 +142,8 @@ def repository_seed(shader_id):
     if not pso_seed.HEX.fullmatch(shader_id):
         raise ValueError("Invalid shader id for PSO seed")
     path = SOURCE_SEED.parent / "pso_seeds" / (shader_id + ".tsv")
+    if shader_id == SPARTAN_SHADER_ID and not path.is_file():
+        raise ValueError(f"Missing required captured PSO seed: {path}")
     if path.exists():
         data = pso_seed.read_bounded(path)
         if not pso_seed.parse(data, pso_seed.SEED_MAGIC, shader_id):
@@ -149,21 +152,21 @@ def repository_seed(shader_id):
     return pso_seed.skip_unrelated_default(pso_seed.read_bounded(SOURCE_SEED), shader_id)
 
 
-def local_seed(shader_id):
-    if not pso_seed.HEX.fullmatch(shader_id):
-        raise ValueError("Invalid local seed image ID")
-    return SOURCE_SEED.parent / "pso_seeds" / "local" / (shader_id + ".tsv")
+def spartan_seed_path():
+    return SOURCE_SEED.parent / "pso_seeds" / "spartan" / (SPARTAN_SHADER_ID + ".tsv")
 
 
 def bundled_seed(touchnx, image, shader_id):
-    """Play signs real captures first, then optional host-verified predictions."""
+    """Sign demand captures first, followed by the paired SpartanPort predictions."""
     from metal_exports import exports
     from prebake_index import pso_exports
     seed = repository_seed(shader_id)
-    local = local_seed(shader_id)
-    if local.is_symlink() or local.parent.is_symlink():
-        raise ValueError("Unexpected local PSO seed symlink")
-    predictions = pso_seed.read_bounded(local) if local.exists() else None
+    predictions = None
+    if shader_id == SPARTAN_SHADER_ID:
+        path = spartan_seed_path()
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+            raise ValueError(f"Missing or unsafe required SpartanPort PSO seed: {path}")
+        predictions = pso_seed.read_bounded(path)
     if predictions is None and not pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id):
         # Even the empty app resource is explicitly paired; no cross-bank seed.
         print(f"Warning: no bundled PSO warmup rows for shader_id {shader_id}", file=sys.stderr)
@@ -183,7 +186,7 @@ def bundled_seed(touchnx, image, shader_id):
         extra = pso_seed.iter_rows(predictions, pso_seed.SEED_MAGIC, shader_id, banks)
         first = next(extra, None)
         if first is None:
-            raise ValueError("Empty local PSO seed")
+            raise ValueError("Empty SpartanPort PSO seed")
         groups.append(chain([first], extra))
     rows = pso_seed.merge_rows(groups)
     print(f"Verified {len(rows)} bundled PSO warmup rows for shader_id {shader_id}", file=sys.stderr)

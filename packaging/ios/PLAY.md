@@ -493,8 +493,10 @@ Metal 归档内容由系统管理，命中不
 ### 随 App 发的 PSO seed（Mac / iPhone）
 
 打包与采集审核先查 `packaging/ios/pso_seeds/<完整 shader_id>.tsv`。该文件存在时，
-编号不匹配、清单为空或条目无效都会报错。未找到时才检查 `packaging/ios/pso_manifest.tsv`
-的完整编号。构建日志会显示通过验证的条数，缺少匹配清单时会显示警告。
+编号不匹配、清单为空或条目无效都会报错。`9ff786` 图形包要求 Git 中的实采清单和
+下方的 SpartanPort 预测清单都在，缺任一份就停止打包。其他图形包缺少实采清单时
+才检查 `packaging/ios/pso_manifest.tsv` 的完整编号。构建日志会显示通过验证的条数，
+缺少匹配清单时会显示警告。
 签名 App 将所选清单放在 `Game/pso_manifest.tsv`，所有内部渲染尺寸共用一份。
 同目录 `Pair.plist` 固定长度、SHA-256 和着色器 ID。
 新生成的外置 `shaders.img` 不含管线清单。迁移时，启动器也接受配对中明确列出的
@@ -514,7 +516,13 @@ seed 只是预热建议，实时绑定、着色器选择和归档校验照旧。
 
 #### 导入 SpartanPort 战役清单
 
-在支持 Metal 4 的 Apple Silicon Mac 上使用
+Git 已收录 `packaging/ios/pso_seeds/spartan/<完整 shader_id>.tsv` 中的 13,643 条
+Metal 描述。新工作区直接构建即可。打包时按完整 `shader_id` 配对，保留实采记录的
+顺序，再追加去重后的预测项。Mac 和 iPhone Play 共用 `Game/Pair.plist` 和
+`Game/pso_manifest.tsv`，各自在设备上编译管线。更新清单后需重新构建 App，
+外置图形包不变。
+
+仅在重新转换时，才需要在支持 Metal 4 的 Apple Silicon Mac 上使用
 [CUSA01623.spm 固定版本](https://github.com/FelipePrado0/SpartanPort/blob/e5a68b43f692023cdc3ad9fb59a5b39b2d480358/shaders/CUSA01623.spm)
 和 CUSA01740 的 `9ff786` 配对图形包。工具会验证输入文件的 SHA-256、完整
 `shader_id` 和 Pair。源端的二进制结构跟随构建变化，其他版本需要先核对结构和程序。
@@ -534,10 +542,9 @@ python3.12 -B packaging/ios/spartan_pso.py \
 每个唯一候选都经过 Play 解码、重新编码和 Mac 原生 MTL4Compiler 编译。
 结果按源记录和不同的 Metal 描述分别统计，编译通过的数量不能预测真机命中率。
 
-安装后，构建系统从本机 `packaging/ios/pso_seeds/local/<完整 shader_id>.tsv`
-读取预测项，排在实际采集记录之后，再统一去重、签入 App。Mac Play 读取同一份
-`Game/Pair.plist` 和 `Game/pso_manifest.tsv`。该目录由 Git 忽略，换构建机需重新生成。
-已安装的 App 需要重新构建，外置图形包不变。两端仍在各自的设备上编译管线。
+`--install` 更新仓库中的预测清单。核对转换报告和差异后，连同
+`tests/test_ios_spartan_pso.py` 中的校验值和条数一起提交。原始 `.spm`、
+着色器库和设备缓存留在本机。
 
 需要收集时，Mac 启动环境或 iPhone 的 `Documents/env.txt` 设
 `G3_PSO_CAPTURE_SEED=1`。从运行所用的 `shader-cache` 取

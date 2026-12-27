@@ -101,16 +101,25 @@ class ShaderImage(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "wrong-stage"):
                     image.bundled_seed(self.tn,output,original["shader_id"])
             sid = original["shader_id"]
-            local = image.local_seed(sid)
-            local.parent.mkdir()
+            self.enterContext(patch.object(image, "SPARTAN_SHADER_ID", sid))
+            with self.assertRaisesRegex(ValueError, "required SpartanPort"):
+                image.bundled_seed(self.tn, output, sid)
+            spartan = image.spartan_seed_path()
+            spartan.parent.mkdir()
+            spartan.write_bytes(pso_seed.encode([], sid))
+            with self.assertRaisesRegex(ValueError, "Empty SpartanPort"):
+                image.bundled_seed(self.tn, output, sid)
             predicted = pso_seed.canonical("C", ["predicted", ["C", [3, "a"*64]], "C"])
-            local.write_bytes(pso_seed.encode([row.replace("fixture-compute", "duplicate"), predicted], sid))
+            spartan.write_bytes(pso_seed.encode([row.replace("fixture-compute", "duplicate"), predicted], sid))
             with self.assertRaisesRegex(ValueError, "wrong-stage"):
                 image.bundled_seed(self.tn, output, sid)
             with patch.object(prebake_index, "pso_exports", return_value={"a"*64: "compute"}):
                 self.assertEqual(image.bundled_seed(self.tn, output, sid), pso_seed.encode([row, predicted], sid))
-            local.write_bytes(pso_seed.encode([row], "2"*64))
+            spartan.write_bytes(pso_seed.encode([row], "2"*64))
             with self.assertRaisesRegex(ValueError, "matching shader-image identity"):
+                image.bundled_seed(self.tn, output, sid)
+            keyed.unlink()
+            with self.assertRaisesRegex(ValueError, "required captured"):
                 image.bundled_seed(self.tn, output, sid)
         self.assertEqual(output.read_bytes(),self.output.read_bytes())
 

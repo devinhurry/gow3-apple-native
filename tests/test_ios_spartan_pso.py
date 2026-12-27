@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 from collections import Counter
+import hashlib
 from pathlib import Path
 import struct
 import sys
@@ -22,6 +23,16 @@ def key(mask=15, blend=0, samples=1):
 
 
 class SpartanPSO(unittest.TestCase):
+    def test_checked_in_spartan_predictions(self):
+        data = pso_seed.read_bounded(sp.shader_image.spartan_seed_path())
+        self.assertEqual(hashlib.sha256(data).hexdigest(),
+                         "acf4581443b393d8096557541ade5390f955f1c01a545185931f34d53cc9db41")
+        kinds = Counter()
+        for kind, row in pso_seed.iter_rows(data, pso_seed.SEED_MAGIC, sp.TARGET):
+            self.assertRegex(row[0], r"^sp/[0-9]+/[0-9]+$")
+            kinds[kind] += 1
+        self.assertEqual(kinds, {"R": 13640, "C": 3})
+
     def test_reject_truncation_and_unknown_abi_before_decoding(self):
         with tempfile.TemporaryDirectory() as temp:
             p = Path(temp)/"test.spm"

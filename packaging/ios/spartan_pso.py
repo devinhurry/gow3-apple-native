@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 # are build-dependent. This pair was checked against the local CUSA01740
 # catalogue and eboot (26,416 matching stage, length and XXH3 code hashes).
 SOURCE = "afb6011620e5c0972d79097a75e63e766cc069881b7deb408c183b059d398158"
-TARGET = "69191d7a2a4b137f53fa017dd0dbd2340e3cfba07e6be0d1f423a9f7c12c858d"
+TARGET = shader_image.SPARTAN_SHADER_ID
 EMPTY = 0xffffffff
 STAGES = {(0, 0): "fragment", (1, 3): "vertex", (6, 5): "compute"}
 
@@ -376,16 +376,16 @@ def main():
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--capture", type=Path, action="append", default=[],
                         help="Compare exact descriptors with demand captures, without adding them to the predictions")
-    parser.add_argument("--install", action="store_true", help="Enable the local seed for Mac and iPhone Play packaging")
+    parser.add_argument("--install", action="store_true", help="Update the tracked SpartanPort seed for Mac and iPhone Play")
     a = parser.parse_args()
     if not a.work.is_dir():
         parser.error("--work must be an existing disposable Mac build directory")
     with tempfile.TemporaryDirectory(dir=a.work) as tmp:
         data, report = convert(a, Path(tmp))
     if a.install:
-        dest = shader_image.local_seed(TARGET)
+        dest = shader_image.spartan_seed_path()
         if dest.is_symlink() or dest.parent.is_symlink():
-            raise ValueError("Unexpected local PSO seed symlink")
+            raise ValueError("Unexpected SpartanPort PSO seed symlink")
         dest.parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
             new = Path(tmp) / "seed.tsv"
