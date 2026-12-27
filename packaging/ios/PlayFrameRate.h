@@ -13,6 +13,9 @@ static inline unsigned g3PrePlayCap(unsigned value) {
 static inline bool g3CanGenerate(unsigned rate) {
     return rate<=60 && g3PrePlayCap(rate);
 }
+static inline unsigned g3PlayClockLimit(unsigned rate,bool mobile) {
+    return !rate && mobile ? 60 : rate;
+}
 static inline int g3MacFPSLimit(const char *value) {
     if (!value || !strcmp(value,"0")) return 0;
     unsigned rate=0;

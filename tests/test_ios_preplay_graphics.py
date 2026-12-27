@@ -236,6 +236,27 @@ int main(void) {
                             "-framework", "Metal", "-o", binary], check=True)
             subprocess.run([binary], env=dict(os.environ, MTL_DEBUG_LAYER="1"), check=True)
 
+    def test_live_rate_and_flow_switch(self):
+        app=(IOS/"App.m").read_text()
+        menu=(IOS/"QuickMenu.h").read_text()
+        self.assertNotIn("帧率 · 下次启动生效",menu)
+        self.assertIn("_quickMenu.rates=_launcher.rate.menu",app)
+        self.assertIn("[weakSelf selectSourceFPS:rate frameGeneration:",app)
+        self.assertIn("[owner selectSourceFPS:[owner mobileFPSCap] frameGeneration:",app)
+        self.assertIn("[self selectSourceFPS:0 frameGeneration:NO]",app)
+        select=app.split("- (void)selectSourceFPS:",1)[1].split("- (void)selectOutput:",1)[0]
+        self.assertLess(select.index("g3CanGenerate(rate)"),select.index("[_screen applySourceFPS:"))
+        self.assertLess(select.index("[_screen applySourceFPS:"),select.index("setInteger:rate"))
+        self.assertIn("[self requestGamePresentation:YES]",select)
+        flow=(IOS/"FrameGeneration.inc").read_text()
+        apply=flow.split("- (BOOL)applySourceFPS:",1)[1].split("- (BOOL)requestFrameGeneration:",1)[0]
+        self.assertLess(apply.index("g3FlowLibrary("),apply.index("gow3_ios_set_source_fps(rate)"))
+        self.assertIn("[self stopMobileCappedPresentation]",apply)
+        self.assertIn("g3DisplayFPSReset",apply)
+        self.assertIn("self.frameGeneration=generate",apply)
+        self.assertIn("self.mobilePresentationFPSCap=rate",apply)
+        self.assertIn("if (_fgRetiring) return;",(IOS/"MetalDisplayLink30.inc").read_text())
+
     def test_actual_launcher_and_drawable_wiring(self):
         app=(IOS/"App.m").read_text()
         screen=(IOS/"Screen.m").read_text()

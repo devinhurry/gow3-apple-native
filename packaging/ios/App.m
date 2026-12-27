@@ -205,9 +205,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         _launcher.metalFX.enabled=NO;
 #endif
         [_launcher.frameGen addAction:[UIAction actionWithHandler:^(UIAction *action) {
-            BOOL on=((UISwitch *)action.sender).on && g3CanGenerate([owner mobileFPSCap]);
-            [defaults setBool:on forKey:@"G3FrameGeneration"];
-            [owner refreshGraphicsMenu];
+            [owner selectSourceFPS:[owner mobileFPSCap] frameGeneration:((UISwitch *)action.sender).on];
         }] forControlEvents:UIControlEventValueChanged];
         _launcher.resetPage=^(BOOL logs) { [owner resetSettings:logs]; };
         [_launcher.hud addAction:[UIAction actionWithHandler:^(UIAction *action) {
@@ -298,6 +296,28 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     id raw=[NSUserDefaults.standardUserDefaults objectForKey:@"G3PrePlayFPSCap"];
     return [raw isKindOfClass:NSNumber.class] && [raw isEqual:@([raw unsignedIntValue])] ?
         g3PrePlayCap([raw unsignedIntValue]) : 0;
+}
+- (void)selectSourceFPS:(unsigned)rate frameGeneration:(BOOL)generate {
+    generate=generate && g3CanGenerate(rate);
+#if G3_PLAY_ASPECT
+    if (_screen.showVideo) {
+        if (![_screen applySourceFPS:rate frameGeneration:generate]) {
+            [self refreshGraphicsMenu];
+            UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"无法切换帧率"
+                message:@"已保留当前帧率和补帧设置。" preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+            [(self.presentedViewController ?: self) presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        [self requestGamePresentation:YES];
+    }
+#endif
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    if (rate) [defaults setInteger:rate forKey:@"G3PrePlayFPSCap"];
+    else [defaults removeObjectForKey:@"G3PrePlayFPSCap"];
+    if (generate) [defaults setBool:YES forKey:@"G3FrameGeneration"];
+    else [defaults removeObjectForKey:@"G3FrameGeneration"];
+    [self refreshGraphicsMenu];
 }
 - (void)selectOutput:(unsigned)height {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
@@ -454,10 +474,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 - (void)resetSettings:(BOOL)logs {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     NSArray *keys=logs ? @[G3PerformanceDiagnosticsKey,G3AudioDiagnosticsKey] :
-        @[@"G3PrePlayFPSCap",@"G3FrameGeneration",G3OutputHeightKey,G3PictureAspectKey,G3MetalFXKey,
+        @[G3OutputHeightKey,G3PictureAspectKey,G3MetalFXKey,
           @"G3ScenePreset",@"G3CustomSceneSize",@"G3AdaptiveScene",@"ShowGameFPS"];
     for (NSString *key in keys) [defaults removeObjectForKey:key];
     if (!logs) {
+        [self selectSourceFPS:0 frameGeneration:NO];
         [defaults removeObjectForKey:G3FPSOnlyKey];
         [defaults removeObjectForKey:G3MetalHUDKey];
 #if G3_PLAY_ASPECT
@@ -486,9 +507,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         unsigned rate=i ? g3SourceRates[i-1] : 0;
         NSString *title=rate ? [NSString stringWithFormat:@"%u FPS",rate] : @"自动（游戏默认）";
         UIAction *item=[UIAction actionWithTitle:title image:nil identifier:nil handler:^(__kindof UIAction *action) {
-            [defaults setObject:@(rate) forKey:@"G3PrePlayFPSCap"];
-            if (!g3CanGenerate(rate)) [defaults removeObjectForKey:@"G3FrameGeneration"];
-            [weakSelf refreshGraphicsMenu];
+            [weakSelf selectSourceFPS:rate frameGeneration:[defaults boolForKey:@"G3FrameGeneration"]];
         }];
         item.state=rate==cap ? UIMenuElementStateOn : UIMenuElementStateOff;
         [rates addObject:item];

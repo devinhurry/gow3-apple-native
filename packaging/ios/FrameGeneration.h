@@ -80,6 +80,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
 - (void)fail:(NSString *)message;
 - (BOOL)stopped;
 - (void)stop;
+- (void)stopWithCompletion:(dispatch_block_t)completion;
 @end
 
 @implementation G3FrameGeneration {
@@ -104,13 +105,15 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
 }
 
 - (BOOL)stopped { return atomic_load(&_stopped); }
-- (void)stop {
+- (void)stop { [self stopWithCompletion:nil]; }
+- (void)stopWithCompletion:(dispatch_block_t)completion {
     atomic_store(&_stopped,true);
     [_metal invalidate]; _metal=nil;
     [_clock invalidate]; _clock=nil;
     if (_worker) dispatch_async(_worker, ^{
         self->_held=nil;
         [self->_jobs removeAllObjects];
+        if (completion) dispatch_async(dispatch_get_main_queue(),completion);
     });
 }
 

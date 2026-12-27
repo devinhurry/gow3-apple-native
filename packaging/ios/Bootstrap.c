@@ -106,7 +106,9 @@ static atomic_int interval;
 static _Atomic(float) output_gamma=1.0f;
 
 #if G3_MAC_PLAY_CLOCK
-static int macFPSLimit;
+// Main writes the selected rate. The simulation, VideoOut and HUD read it
+// independently without draining the guest's pending flips.
+static atomic_uint sourceLimit;
 static atomic_bool macUnlocked;
 static _Atomic uint64_t lastPicture;
 extern uint64_t runtime_tsc_frequency(void);
@@ -119,7 +121,7 @@ void gow3gpu_movie_picture(void) {
 // Called once per simulation step by the qualified Play AOT unit.
 float g3MacStep(float original,uint64_t ticks,int variable) {
     static _Thread_local G3MacClock clock;
-    bool active=g3MacCanUnlock(macFPSLimit,atomic_load(&interval),variable,
+    bool active=g3MacCanUnlock(atomic_load(&sourceLimit),atomic_load(&interval),variable,
                                clock_gettime_nsec_np(CLOCK_UPTIME_RAW),atomic_load(&lastPicture));
     atomic_store(&macUnlocked,active);
     return g3MacVariableStep(&clock,original,(int64_t)ticks/(double)runtime_tsc_frequency(),active);
@@ -131,11 +133,21 @@ unsigned gow3_ios_video_rate(void) {
     return hold ? 60/hold : 60;
 }
 
-// The running clock can differ from both the next-launch preference and
-// the nominal cap (stock movies, fixed steps, unlocked gameplay).
+int gow3_ios_set_source_fps(unsigned rate) {
+#if G3_MAC_PLAY_CLOCK
+    if (rate && !g3PrePlayCap(rate)) return 0;
+    // Auto keeps the stock mobile clock. Mac replay's 0 is unlocked.
+    atomic_store(&sourceLimit,g3PlayClockLimit(rate,TARGET_OS_IOS));
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+// Stock movies and fixed steps can still run below the selected cap.
 unsigned gow3_ios_hud_target(void) {
 #if G3_MAC_PLAY_CLOCK
-    uint64_t ns=g3SourcePeriod(macFPSLimit,atomic_load(&interval),atomic_load(&macUnlocked));
+    uint64_t ns=g3SourcePeriod(atomic_load(&sourceLimit),atomic_load(&interval),atomic_load(&macUnlocked));
     return ns ? (unsigned)((1000000000ull+ns/2)/ns) : 0;
 #else
     return gow3_ios_video_rate();
@@ -686,7 +698,7 @@ static void scanout_frame(void *opaque) {
 #if G3_MAC_PLAY_CLOCK
     // A zero period follows submission. Keep all GPU completion, slot
     // ownership and guest flip signalling on the existing serial queue.
-    refresh=g3SourcePeriod(macFPSLimit,hold,request.unlocked);
+    refresh=g3SourcePeriod(atomic_load(&sourceLimit),hold,request.unlocked);
 #endif
     uint64_t ns=nvn_pace(&beat,clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),refresh);
     // A ring slot can receive the GPU copy before the target refresh.
@@ -908,17 +920,6 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
     char boot[PATH_MAX], patches[PATH_MAX], content[PATH_MAX];
     if (!result || !bundle || !app0 || !user || !screen.resize || !screen.targets || !screen.width || !screen.height) return -1;
     memset(result,0,sizeof(*result));
-#if G3_MAC_PLAY_CLOCK
-    int limit=screen.sourceFPS;
-#if TARGET_OS_IOS
-    // Auto keeps the stock mobile clock. Mac replay's 0 is unlocked.
-    if (!limit) limit=60;
-#endif
-    if (limit && !g3PrePlayCap(limit)) {
-        snprintf(result->error,sizeof(result->error),"Invalid Play source FPS");
-        return -1;
-    }
-#endif
 #if G3_AIR_WIDE_REGISTRATION
 #if G3_AIR_NATIVE_METADATA
 #if G3_AIR_NATIVE_43_METADATA
@@ -987,13 +988,17 @@ int gow3_ios_boot(const char *bundle, const char *app0, const char *user, G3Disp
         snprintf(result->error,sizeof(result->error),"Runtime already started");
         return -1;
     }
-    g3_render_shader_reset();
 #if G3_MAC_PLAY_CLOCK
-    macFPSLimit=limit;
+    if (!gow3_ios_set_source_fps(screen.sourceFPS)) {
+        atomic_flag_clear(&started);
+        snprintf(result->error,sizeof(result->error),"Invalid Play source FPS");
+        return -1;
+    }
 #if TARGET_OS_OSX
-    printf("Mac Play variable step: fps_limit=%d\n",limit);
+    printf("Mac Play variable step: fps_limit=%u\n",screen.sourceFPS);
 #endif
 #endif
+    g3_render_shader_reset();
     report=result;
     display=screen;
     if (setjmp(stop)) {

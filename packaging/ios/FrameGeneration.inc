@@ -3,11 +3,57 @@
 // framegen worker exclusive ownership of this layer until invalidated.
 - (uint64_t)generatedPresented { return atomic_load(&_generatedPresented); }
 - (void)stopFrameGeneration {
-    [_fg stop]; _fg=nil;
+    if (_fg) {
+        // A paired present may still be inside nextDrawable on the serial
+        // worker. Hand the layer back asynchronously before starting a link.
+        _fgRetiring=YES;
+        __weak MTKView *view=_fgView;
+        [_fg stopWithCompletion:^{
+            self->_fgRetiring=NO;
+            if (self.showVideo) requestDraw(view);
+        }];
+        _fg=nil;
+        _fgView=nil;
+    }
     _fgPicture=0;
     _fgCadence=(G3FGCadence){0};
 }
+- (BOOL)applySourceFPS:(unsigned)rate frameGeneration:(BOOL)generate {
+    NSAssert(NSThread.isMainThread,@"Change presentation on the main thread");
+    if (rate==self.mobilePresentationFPSCap && generate==self.frameGeneration) return YES;
+    if (generate) {
+        if (!_displayRing || !g3CanGenerate(rate)) return NO;
+        // A game launched without interpolation has not loaded the embedded
+        // library yet. Keep the old presenter running if loading fails.
+        if (!_flowLibrary) {
+            NSError *error=nil;
+            _flowLibrary=g3FlowLibrary(_device,&error);
+            if (!_flowLibrary) {
+                g3RenderLog("framegen library unavailable: %s",error.description.UTF8String ?: "missing __g3flow");
+                return NO;
+            }
+        }
+    }
+    if (!gow3_ios_set_source_fps(rate)) return NO;
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    [self stopMobileCappedPresentation]; // Also ends the previous flow session.
+    os_unfair_lock_lock(&_hudDisplayLock);
+    if (_hudDisplayFPS.enabled) g3DisplayFPSReset(&_hudDisplayFPS,true);
+    [self resetHUDMetricsLocked];
+    os_unfair_lock_unlock(&_hudDisplayLock);
+#else
+    [self stopFrameGeneration];
+#endif
+    self.mobilePresentationFPSCap=rate;
+    self.frameGeneration=generate;
+    g3RenderLog("play-rate source=%u framegen=%d",rate,generate);
+    return YES;
+}
 - (BOOL)requestFrameGeneration:(MTKView *)view {
+    if (_fgRetiring) return YES;
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    if (g3LayerLeased((CAMetalLayer *)view.layer)) return YES;
+#endif
     uint64_t scene=0;
 #if TARGET_OS_IOS
     G3MobileState state=g3_mobile_state();
@@ -40,7 +86,10 @@
     // 30 Hz movie) without switching modes on brief GPU slowdowns.
     unsigned cap=MIN(self.mobilePresentationFPSCap,gow3_ios_video_rate());
     if (_fg && (_fg->layer!=layer || _fg->generation!=scene || _fg->screenRate!=screenRate ||
-                _fg->width!=width || _fg->height!=height || _fg->sourceRate!=cap)) [self stopFrameGeneration];
+                _fg->width!=width || _fg->height!=height || _fg->sourceRate!=cap)) {
+        [self stopFrameGeneration];
+        return YES;
+    }
     if (_fgPicture==picture) return _fg!=nil;
     _fgPicture=picture;
     fg_observe(&_fgCadence,time,screenRate,cap);
@@ -82,6 +131,7 @@
             return YES;
         }
         _fg=session;
+        _fgView=view;
     }
     @synchronized(_displayRing) {
         // Creation can overlap new VideoOut copies. A later notification

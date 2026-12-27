@@ -348,6 +348,8 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     id<MTL4FXSpatialScaler> _spatialScaler;
     id<MTLLibrary> _flowLibrary;
     G3FrameGeneration *_fg;
+    __weak MTKView *_fgView;
+    BOOL _fgRetiring;
     G3FGCadence _fgCadence;
     uint64_t _fgPicture;
     _Atomic uint64_t _generatedPresented;
@@ -4026,6 +4028,7 @@ static NSData *airFit43Reject(const char *stage) {
 #endif
     if (view.drawableSize.height < 1 || view.drawableSize.width < 1) return;
 #if G3_PLAY_ASPECT
+    if (_fgRetiring) return;
     if (self.frameGeneration && [self requestFrameGeneration:view]) return;
 #endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)

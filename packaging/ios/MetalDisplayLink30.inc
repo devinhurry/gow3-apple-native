@@ -62,6 +62,7 @@
 - (void)requestMobilePresentation:(MTKView *)view retained:(BOOL)retained {
     const G3MobileState scene=g3_mobile_state();
 #if G3_PLAY_ASPECT
+    if (_fgRetiring) return;
     if (self.frameGeneration && [self requestFrameGeneration:view]) return;
 #endif
     const BOOL wanted=[self wantsHost30:view scene:scene];

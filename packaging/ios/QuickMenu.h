@@ -293,7 +293,7 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
             }
             break;
         case G3QuickRate: {
-            [self addTitle:@"帧率 · 下次启动生效"];
+            [self addTitle:@"帧率"];
             UISwitch *generation=[self addSwitch:@"光流补帧" on:_frameGeneration.on action:@selector(changeGeneration:)];
             generation.enabled=_frameGeneration.enabled;
             generation.accessibilityHint=@"选择 60 FPS 或以下的固定帧率即可开启";
