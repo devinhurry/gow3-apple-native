@@ -187,7 +187,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     lastTapEnded=0;
 }
 - (void)emitButtonFeedback {
-    [feedback impactOccurredWithIntensity:.32];
+    [feedback impactOccurredWithIntensity:.416];
     [feedback prepare];
 }
 - (void)updateTapForTouches:(NSSet<UITouch *> *)touches {
