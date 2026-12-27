@@ -297,6 +297,7 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 - `preplay-performance-diagnostics` 确认本次生效，`GNM worker CPU ... worker wall ...` 分开报告线程 CPU 时间与经过时间。
 - `Metal 4 policy` 每 60 次输出记录当前提交槽位上限、长通道拆分阈值、提前提交阈值和编码线程每批命令上限。`Metal 4 uniform snapshots` 每 60 个 GNM 作业记录常量复用开关、命中次数和节省的临时缓冲大小。两组数据的统计区间可能不同。
 - `Metal 4 GPU spans` 合并本组收到的游戏队列 GPU 执行区间。每次输出平均覆盖 `covered_ms` 毫秒，区间之间平均空档合计 `gap_ms` 毫秒，其中紧跟查询提交的部分为 `after_query_ms`。整组最长空档为 `max_gap_ms` 毫秒。无有效区间、时间戳异常或区间表溢出时省略这四项。显示队列可以利用这些空档。各类提交按结束原因分组，`query` 可能包含此前的几百次绘制。
+- 同一行的 `resizes` 和 `merged_resizes` 分别统计本组实际编码的 VideoOut 缩放次数和省下的重复次数。只有同一批命令中源、目标纹理都相同的连续更新才能合并。读回、拍快照、换纹理或提交前先完成缩放。游戏绘制仍使用原场景纹理。
 - Mac 和 iPhone 共用同一规则。若一个 GNM 作业等待已提交的遮挡查询至少 4 ms，下一个作业可以在另一个尚未完成的查询后提前提交一批绘制。阈值取上次等待前的绘制数减 224，最低为 224。只用已结束的通道，此后队列忙时不再提前提交。查询写回和完成通知顺序不变。`query_leads` 和 `lead_draws` 分别统计本组提前提交的批次和绘制总数。
 - `Metal 4 scanout` 每 60 次 VideoOut 复制报告提交到 GPU 开始的时间、GPU 执行时间、完成到线程唤醒的时间及走独立队列的次数。看 `Metal 4 result waits` 时，注意提交线程等查询结果的时间会与 GPU 绘制重叠。
 - 性能诊断开启时，`pso-hitch` 也会记录现场着色器在管线创建前超过 2 ms 的阶段。`live-ps-resolve` 包含片元程序匹配、翻译和绑定，`live-ps-library` 包含创建或等待 Metal 库。顶点程序用 `live-vs-` 前缀。

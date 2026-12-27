@@ -303,6 +303,66 @@ static BOOL drawBatch(G3RecordCase *c,id<MTLRenderPipelineState> render,unsigned
     return YES;
 }
 
+static BOOL checkScanoutWrites(G3RecordCase *c,id<MTLRenderPipelineState> render) {
+    G3MetalReplay *r=c.replay;
+    NSError *error=nil;
+    __block unsigned copies=0;
+    __weak G3MetalReplay *weak=r;
+    r.encodeScanout=^BOOL(id<MTLTexture> source,id<MTLTexture> output,NSError **failure) {
+        (void)failure;
+        G3MetalReplay *replay=weak;
+        id<MTL4ComputeCommandEncoder> e=[replay.commands computeCommandEncoder];
+        if (!e) return NO;
+        orderedCompute(e);
+        [replay.residency addAllocation:source];
+        [replay.residency addAllocation:output];
+        [e copyFromTexture:source toTexture:output];
+        [e endEncoding];
+        [replay encoded:@[source,output]];
+        ++copies;
+        return YES;
+    };
+    // Keep the intermediate image for an explicit guest read. A later
+    // write to the same allocation must still reach the output on submit.
+    CHECK([r begin:&error]);
+    for (unsigned i=0;i<3;i++) {
+        MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
+        pass.colorAttachments[0].texture=c.image;
+        pass.colorAttachments[0].loadAction=MTLLoadActionClear;
+        pass.colorAttachments[0].clearColor=MTLClearColorMake(i,1,2,3);
+        pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+        [r.residency addAllocation:c.image];
+        id<MTL4RenderCommandEncoder> e=[r.commands renderCommandEncoderWithDescriptor:pass];
+        CHECK(e);
+        g3OrderDraw(e,NO);
+        [e endEncoding];
+        [r encoded:@[c.image]];
+        CHECK([r deferScanoutFrom:c.image into:c.duplicate error:&error]);
+        if (i==1) {
+            CHECK(copies==0 && [r flushScanout:&error] && copies==1);
+            CHECK([r deferScanoutFrom:c.duplicate into:c.untouched error:&error]);
+        }
+    }
+    CHECK(copies==2 && [r submit:YES error:&error] && copies==3);
+    uint32_t pixels[Pixels][4];
+    for (unsigned i=1;i<=2;i++) {
+        id<MTLTexture> t=i==1 ? c.untouched : c.duplicate;
+        [t getBytes:pixels bytesPerRow:sizeof(pixels) fromRegion:MTLRegionMake2D(0,0,Pixels,1) mipmapLevel:0];
+        const uint32_t expected[]={i,1,2,3};
+        for (unsigned j=0;j<Pixels;j++) CHECK(!memcmp(pixels[j],expected,sizeof(expected)));
+    }
+    // A physical segment must also carry its pending resize. Rebinding
+    // only the destination or only the source preserves both requests.
+    CHECK([r begin:&error] && drawBatch(c,render,224));
+    CHECK([r deferScanoutFrom:c.image into:c.duplicate error:&error]);
+    CHECK([r deferScanoutFrom:c.image into:c.untouched error:&error] && copies==4);
+    CHECK([r deferScanoutFrom:c.duplicate into:c.untouched error:&error] && copies==5);
+    CHECK([r cutAfterEncoder] && copies==6);
+    CHECK([r submit:YES error:&error] && copies==6);
+    r.encodeScanout=nil;
+    return YES;
+}
+
 static BOOL checkMovieWriters(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipelineState> render) {
     G3MetalReplay *r=c.replay;
     NSError *error=nil;
@@ -561,6 +621,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     if (recording) CHECK(g3TestLargestChunk()==768);
     if (large && recording && !merge) CHECK(checkQueryLead(a,device,render,ahead));
     CHECK(checkMovieWriters(a,device,render));
+    CHECK(checkScanoutWrites(a,render));
     CHECK([snapshot writeToFile:outputPath atomically:YES]);
     releaseGate();
     printf("PASS: Metal 4 record mode=%d merge=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",

@@ -243,6 +243,8 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     BOOL _movieJob;
     uint64_t _movieWriters[16];
     int _videoSlot;
+    id<MTLTexture> _scanoutSource, _scanoutOutput;
+    _Atomic uint64_t _scanoutResizes, _scanoutMerged;
     G3Cut _cut;
     unsigned _aheadDraws;
     uint64_t _visibilityFence, _leadFrame, _leadThreshold;
@@ -687,6 +689,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         }
     }
     BOOL forceCopy=_cut.copy;
+    if (![self flushScanout:NULL]) return NO;
     _cut.copy=0;
     G3Flight *f=_active;
     id<MTL4CommandBuffer> next=[_device newCommandBuffer];
@@ -758,6 +761,30 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
 #endif
 - (void)markMovie { _movieJob=YES; }
 
+// Guest draws sample the scene texture. Only the fixed-size VideoOut copy
+// can be deferred. Compare actual allocations so a rebound slot cannot
+// absorb an earlier write. Keep both textures alive until encoding.
+- (BOOL)deferScanoutFrom:(id<MTLTexture>)source into:(id<MTLTexture>)output error:(NSError **)error {
+    if (!_active || !source || !output || source==output || !_encodeScanout) return NO;
+    if (_scanoutSource==source && _scanoutOutput==output) {
+        if (_profile) ++_scanoutMerged;
+        return YES;
+    }
+    if (![self flushScanout:error]) return NO;
+    _scanoutSource=source;
+    _scanoutOutput=output;
+    return YES;
+}
+
+- (BOOL)flushScanout:(NSError **)error {
+    if (!_scanoutSource) return YES;
+    if (!_active || !_encodeScanout || !_encodeScanout(_scanoutSource,_scanoutOutput,error)) return NO;
+    _scanoutSource=nil;
+    _scanoutOutput=nil;
+    if (_profile) ++_scanoutResizes;
+    return YES;
+}
+
 - (BOOL)submitVideoSlot:(unsigned)slot error:(NSError **)error {
     if (!_active || slot>=16) return NO;
     // A movie can clear and composite into the same registered surface
@@ -775,6 +802,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
 
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error {
     if (_active) {
+        if (![self flushScanout:error]) return NO;
         G3Flight *f=_active;
         // Material.inc finished every replaceRegion on these immutable
         // CPU-uploaded textures before caching them. Submit is a true
@@ -1609,6 +1637,8 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
                     gpu.covered*1000/60,gpu.gaps*1000/60,gpu.longestGap*1000,gpu.afterQuery*1000/60);
     n+=snprintf(line+n,sizeof(line)-n," query_leads=%llu lead_draws=%llu",
                 atomic_exchange(&_queryLeads,0),atomic_exchange(&_queryLeadDraws,0));
+    n+=snprintf(line+n,sizeof(line)-n," resizes=%llu merged_resizes=%llu",
+                atomic_exchange(&_scanoutResizes,0),atomic_exchange(&_scanoutMerged,0));
     n+=snprintf(line+n,sizeof(line)-n," (ms per output by seal)");
     for (unsigned i=0;i<G3PassCount && n<sizeof(line);i++)
         if (bySeal[i]) n+=snprintf(line+n,sizeof(line)-n," %s=%.3f",labels[i],bySeal[i]/6e7);

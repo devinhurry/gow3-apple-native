@@ -112,11 +112,14 @@
     id<MTL4RenderCommandEncoder> enc=[_replay.commands renderCommandEncoderWithDescriptor:pass];
     if (!enc) return NO;
     g3OrderDraw(enc,NO);
+    g3ProfileStart(enc,'R',pass);
+    g3ProfileProgram(enc,"resize",0,src.width,src.height,1);
     [enc setRenderPipelineState:pipe];
     if (depth) [enc setDepthStencilState:_resizeDepth];
     [enc setArgumentTable:args atStages:MTLRenderStageFragment];
     [enc setViewport:(MTLViewport){0,0,dst.width,dst.height,0,1}];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    g3ProfileEnd(enc,1,'R');
     [enc endEncoding];
     [_replay encoded:pins];
     return YES;
@@ -131,7 +134,7 @@
     if (target!=logical) {
         G3ScanoutWrites *writes=[G3ScanoutWrites forTexture:logical];
         [writes beginWrite];
-        if (![self resizeTexture:target into:logical error:error]) return NO;
+        if (![_replay deferScanoutFrom:target into:logical error:error]) return NO;
         if (writes) [_replay onCompletion:^BOOL{ return [writes finishWrite]; }];
     }
     atomic_store_explicit(&_slotScene[slot],g3PackScene(_scene),memory_order_release);

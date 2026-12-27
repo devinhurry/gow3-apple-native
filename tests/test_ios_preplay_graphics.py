@@ -121,7 +121,10 @@ int main(void) {
         // the next tick. Keep 60 Hz until there's sustained headroom.
         for (unsigned i=0;i<90;i++) assert(!g3Link30Request(&cadence,1./30,1));
         for (unsigned i=0;i<90;i++) assert(!g3Link30Request(&cadence,1./30,i%30 ? 1 : 5));
-        for (unsigned i=0;i<89;i++) assert(!g3Link30Request(&cadence,1./30,i%10 ? 1 : 2));
+        for (unsigned i=0;i<90;i++) assert(!g3Link30Request(&cadence,1./30,i%10 ? 1 : 2));
+        for (unsigned i=0;i<90;i++) assert(!g3Link30Request(&cadence,1./30,i%30<9 ? 2 : 1));
+        for (unsigned i=0;i<60;i++) assert(!g3Link30Request(&cadence,2./30,1));
+        for (unsigned i=0;i<89;i++) assert(!g3Link30Request(&cadence,1./30,i%3 ? 1 : 2));
         assert(g3Link30Request(&cadence,1./30,1)==30 && !cadence.fine);
     }
     G3Link30Cadence cadence={0};

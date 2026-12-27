@@ -1528,6 +1528,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         }
         unsigned slot=gow3_ios_slot(address);
         if (!i && row && height && mode==10 && slot<16) {
+            if (![_replay flushScanout:error]) return NO;
             if (![self copyDisplay:[self scanout:slot] region:MTLRegionMake2D(x,y,width,height)
                            into:image objects:objects]) return NO;
         } else if (!i && row && height) {
@@ -2804,7 +2805,10 @@ static int releaseGuest(void *context,G3Release event) {
             id<MTLTexture> source=[screen scanout:origin.slot];
             snap=[pool reserve:origin source:source];
             if (snap) {
-                if (![replay begin:&error]) { [pool complete:snap key:snap->writer.snapshot ok:NO]; return 0; }
+                if (![replay begin:&error] || ![replay flushScanout:&error]) {
+                    [pool complete:snap key:snap->writer.snapshot ok:NO];
+                    return 0;
+                }
                 id<MTL4ComputeCommandEncoder> copy=[replay.commands computeCommandEncoder];
                 if (!copy) { [pool complete:snap key:snap->writer.snapshot ok:NO]; return 0; }
                 orderedCompute(copy);
@@ -3245,6 +3249,12 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     _compiler = compiler;
     _replay=[[G3MetalReplay alloc] initWithDevice:_device queue:_queue error:error];
     if (!_replay) return NO;
+#if G3_PLAY_ASPECT
+    __weak G3Screen *resizeOwner=self;
+    _replay.encodeScanout=^BOOL(id<MTLTexture> source,id<MTLTexture> output,NSError **failure) {
+        return [resizeOwner resizeTexture:source into:output error:failure];
+    };
+#endif
 #if defined(GOW3_IOS_PLAY)
     [_replay enableRecording];
 #endif

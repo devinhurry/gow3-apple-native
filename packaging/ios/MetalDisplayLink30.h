@@ -59,7 +59,7 @@ static inline void g3Link30Invalidate(G3Link30Phase *state) { state->retained=tr
 typedef struct {
     double elapsed;
     unsigned intervals,stable,spare;
-    bool fine;
+    bool fine,slow;
 } G3Link30Cadence;
 static inline unsigned g3Link30Request(G3Link30Cadence *s,double gap,uint64_t copies) {
     if (!copies || !isfinite(gap) || gap<=0 || gap>.1) {
@@ -81,10 +81,14 @@ static inline unsigned g3Link30Request(G3Link30Cadence *s,double gap,uint64_t co
         s->fine=true;
         return 60;
     }
-    // Thirty successful presents can depend on the intermediate tick.
-    // Require recurring surplus publications before removing it. One
-    // burst after a stall is only one observation, regardless of its size.
-    if (elapsed<1.60 && (elapsed>1.025 || spare<3)) { s->stable=0; return 0; }
+    // A 33 FPS burst can still be followed by 25 FPS combat. Keep the
+    // intermediate tick until at least one in three intervals has an
+    // extra source (40 or more copies per 30 presents). A stalled scene
+    // can back off independently, never by adding fast and slow windows.
+    const bool slow=elapsed>=1.60;
+    if (!slow && (elapsed>1.025 || spare<10)) { s->stable=0; return 0; }
+    if (slow!=s->slow) s->stable=0;
+    s->slow=slow;
     if (++s->stable<3) return 0;
     *s=(G3Link30Cadence){0};
     return 30;
