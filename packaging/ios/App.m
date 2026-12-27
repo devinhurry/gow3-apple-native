@@ -40,6 +40,7 @@ static G3EnvSource g3LaunchStatsSource;
 #include "PadRumble.h"
 #import "TouchPad.h"
 #import "FPSHUD.h"
+#import "OverlaySettings.h"
 #import <GameController/GameController.h>
 
 static __weak UIViewController *dialogOwner;
@@ -146,7 +147,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     UIButton *_editions;
 #if !defined(G3_IOS_FIRST_BATTLE)
     G3Launcher *_launcher;
-    UIButton *_playButton, *_sceneButton;
+    UIButton *_playButton;
     G3QuickMenu *_quickMenu;
     BOOL _playRequested;
     unsigned _playOutputHeight;
@@ -230,8 +231,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #if !defined(G3_IOS_FIRST_BATTLE)
     if (_launcher) {
         _quickMenu=[[G3QuickMenu alloc] initWithOwner:self pad:_pad];
-        _sceneButton=_quickMenu.graphics;
         __weak G3Controller *owner=self;
+        _quickMenu.frameGeneration=_launcher.frameGen;
+        _quickMenu.openSettings=^{ [owner showGameSettings]; };
         _quickMenu.updateHUD=^{
             [owner syncFPSHUD];
             [owner refreshGraphicsMenu];
@@ -410,11 +412,42 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     return [UIMenu menuWithTitle:title children:items];
 }
 #endif
+- (void)showGameSettings {
+    if (!_screen.showVideo || _launcher.returnToGame) return;
+    [_pad reset];
+    _pad.hidden=YES;
+    [_quickMenu place];
+    [self syncFPSHUD];
+    [self refreshGraphicsMenu];
+    _launcher.frame=self.view.bounds;
+    __weak G3Controller *owner=self;
+    _launcher.returnToGame=^{ [owner resumeFromSettings]; };
+    [_launcher openSettings];
+    _launcher.hidden=NO;
+}
+- (void)resumeFromSettings {
+    _launcher.hidden=_screen.showVideo;
+    _pad.hidden=!_screen.showVideo;
+    [_quickMenu place];
+    [self syncFPSHUD];
+    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,_quickMenu);
+}
 - (void)resetSettings:(BOOL)logs {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     NSArray *keys=logs ? @[G3PerformanceDiagnosticsKey,G3AudioDiagnosticsKey] :
         @[@"G3PrePlayFPSCap",@"G3FrameGeneration",G3OutputHeightKey,G3MetalFXKey,@"G3ScenePreset",@"G3CustomSceneSize",@"G3AdaptiveScene",@"ShowGameFPS"];
     for (NSString *key in keys) [defaults removeObjectForKey:key];
+    if (!logs) {
+        [defaults removeObjectForKey:G3FPSOnlyKey];
+        [defaults removeObjectForKey:G3MetalHUDKey];
+#if G3_PLAY_ASPECT
+        if (_screen.showVideo) {
+            [self selectOutput:0];
+            [self selectMetalFX:NO];
+            [self selectScene:[self sceneChoice] preset:720 adaptive:NO];
+        }
+#endif
+    }
     [self refreshGraphicsMenu];
 }
 
@@ -456,8 +489,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     fx.state=_launcher.metalFX.on ? UIMenuElementStateOn : UIMenuElementStateOff;
     fx.subtitle=_launcher.metalFX.enabled ? @"仅在输出大于游戏视频缓冲时生效" : @"此设备不支持 MetalFX";
     if (!_launcher.metalFX.enabled) fx.attributes=UIMenuElementAttributesDisabled;
-    _sceneButton.menu=[UIMenu menuWithTitle:@"画面设置" children:@[scene,outputs,fx]];
-    _sceneButton.accessibilityValue=[NSString stringWithFormat:@"%@，%@",scene.title,outputs.title];
+    _quickMenu.graphics=[UIMenu menuWithTitle:@"分辨率" children:@[scene,outputs,fx]];
     G3PlayExtent size=[self sceneChoice];
     if ([self adaptiveSceneSelected]) resolution=@"动态 360–540p";
     else if ([defaults objectForKey:@"G3CustomSceneSize"])
@@ -467,6 +499,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #else
     _launcher.scene.hidden=YES;
 #endif
+    _quickMenu.resolution=[NSString stringWithFormat:@"%@ → %@",resolution,g3OutputLabel(output)];
+    _quickMenu.rates=_launcher.rate.menu;
+    [_quickMenu reload];
     [_launcher summary:resolution outputHeight:output cap:cap];
 }
 - (void)startPlay {
@@ -476,8 +511,14 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 }
 #endif
 - (void)syncFPSHUD {
-    BOOL visible=_screen.showVideo && !_pad.editingLayout && g3_mobile_state().active &&
-        [NSUserDefaults.standardUserDefaults boolForKey:@"ShowGameFPS"];
+    NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    BOOL active=_screen.showVideo && !_pad.hidden && !_pad.editingLayout && g3_mobile_state().active;
+    G3OverlayMode mode=g3OverlayMode(prefs);
+    BOOL visible=active && mode!=G3OverlayOff;
+    CAMetalLayer *layer=(CAMetalLayer *)_art.layer;
+    BOOL metal=active && [prefs boolForKey:G3MetalHUDKey];
+    layer.developerHUDProperties=@{@"mode":metal ? @"default" : @"disabled",@"logging":@"disabled"};
+    if (visible) [_fpsHUD setFPSOnly:mode==G3OverlayFPS];
     [_screen setFPSHUDVisible:visible];
     [_fpsHUD setVisible:visible];
 }
@@ -536,6 +577,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         }
         _art.frame=video;
 #if !defined(G3_IOS_FIRST_BATTLE)
+        if (_launcher.returnToGame) _launcher.frame=bounds;
         g3ApplyOutput(_art,_playOutputHeight);
 #endif
         _pad.frame = self.view.safeAreaLayoutGuide.layoutFrame;
@@ -592,6 +634,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _pad.hidden = !_screen.showVideo;
 #if !defined(G3_IOS_FIRST_BATTLE)
     [_quickMenu place];
+    if (!_screen.showVideo && _launcher.returnToGame) [_launcher goBack];
     _launcher.hidden=_screen.showVideo;
     _art.autoResizeDrawable = !_screen.showVideo || !_playOutputHeight;
 #endif

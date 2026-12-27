@@ -8,6 +8,7 @@
 
 // Keep the same UIActions for menu selection and the adjacent step buttons.
 @interface G3LauncherChoice : UIView
+@property(nonatomic,readonly) UIMenu *menu;
 - (instancetype)initWithName:(NSString *)name;
 - (void)show:(NSString *)value menu:(UIMenu *)menu;
 @end
@@ -65,6 +66,7 @@ static UIView *g3Rule(UIView *parent) {
     _value.showsMenuAsPrimaryAction=YES;
     return self;
 }
+- (UIMenu *)menu { return _value.menu; }
 - (void)show:(NSString *)value menu:(UIMenu *)menu {
     _value.menu=menu;
     _value.accessibilityValue=value;
@@ -177,6 +179,9 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 @property(nonatomic,readonly) G3LauncherChoice *scene, *output, *rate;
 @property(nonatomic,readonly) UISwitch *hud, *frameGen, *metalFX, *performance, *audio;
 @property(nonatomic,copy) void (^resetPage)(BOOL diagnostics);
+@property(nonatomic,copy) void (^returnToGame)(void);
+- (void)openSettings;
+- (void)goBack;
 - (void)summary:(NSString *)scene outputHeight:(unsigned)height cap:(unsigned)cap;
 - (void)discovery:(NSString *)status;
 - (void)game:(NSString *)rom shader:(G3ShaderStatus)status fingerprint:(NSString *)number issue:(NSString *)issue;
@@ -279,6 +284,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 }
 - (void)importFile { [_choose sendActionsForControlEvents:UIControlEventTouchUpInside]; }
 - (void)openSettings {
+    [_back setTitle:self.returnToGame ? @"‹ 返回游戏" : @"‹  返回" forState:UIControlStateNormal];
     [self showTab:_graphics];
     _settings.hidden=NO; _home.hidden=YES;
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,_heading);
@@ -286,6 +292,12 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 - (void)goBack {
     _settings.hidden=YES; _home.hidden=NO;
     [self setNeedsLayout];
+    if (self.returnToGame) {
+        void (^done)(void)=self.returnToGame;
+        self.returnToGame=nil;
+        done();
+        return;
+    }
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,_open);
 }
 - (void)showTab:(UIButton *)sender {
@@ -297,7 +309,8 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
         button.selected=button==sender;
         [button setBackgroundImage:button.selected ? _stroke : nil forState:UIControlStateNormal];
     }
-    if (sender==_input) _foot.text=@"未连接手柄时手机震动，连接后只震动手柄。";
+    if (sender==_graphics && self.returnToGame) _foot.text=@"分辨率和浮窗返回游戏后生效，帧率设置下次启动生效。";
+    else if (sender==_input) _foot.text=@"未连接手柄时手机震动，连接后只震动手柄。";
     else if (sender==_effects) _foot.text=@"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。";
     else if (sender==_diagnostics) _foot.text=@"下次启动游戏时记录到 log.txt";
     else _foot.text=@"选择 60 FPS 或以下的固定帧率即可开启光流补帧。";

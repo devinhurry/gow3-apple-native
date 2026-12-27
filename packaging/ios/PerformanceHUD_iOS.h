@@ -48,12 +48,16 @@ static inline NSString *g3HUDResolutionText(G3HUDFrame frame) {
     if (!output) return [NSString stringWithFormat:@"%up",scene];
     return [NSString stringWithFormat:@"%up➞%up",scene,output];
 }
-static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
+static inline NSString *g3HUDFPSValue(G3HUDFrame frame) {
     return frame.displayPrimary && isfinite(frame.displayFPS) && frame.displayFPS>=0
-        ? [NSString stringWithFormat:@"%.1f FPS",frame.displayFPS] : @"-- FPS";
+        ? [NSString stringWithFormat:@"%.1f",frame.displayFPS] : @"--";
+}
+static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
+    return [g3HUDFPSValue(frame) stringByAppendingString:@" FPS"];
 }
 
 @interface G3PerformanceHUDView : UIView
+@property(nonatomic) BOOL fpsOnly;
 - (void)setFrameSample:(G3HUDFrame)frame system:(G3HUDSystemMetrics)metrics;
 @end
 @implementation G3PerformanceHUDView {
@@ -97,6 +101,13 @@ static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     _metrics.frame=CGRectInset(self.bounds,8,5);
 }
 - (void)setFrameSample:(G3HUDFrame)frame system:(G3HUDSystemMetrics)metrics {
+    if (self.fpsOnly) {
+        _metrics.text=g3HUDFPSValue(frame);
+        self.accessibilityIdentifier=@"game.fpsOverlay";
+        self.accessibilityLabel=g3HUDFPSText(frame);
+        return;
+    }
+    self.accessibilityIdentifier=@"game.performanceOverlay";
     const NSInteger state=MIN(3,MAX(0,(NSInteger)metrics.thermal));
     NSString *thermal=(_chinese ? @[@"正常",@"温热",@"过热",@"严重过热"]
         : @[@"Normal",@"Thermal warm",@"Overheated",@"Critical"])[state];

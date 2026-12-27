@@ -25,6 +25,7 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
 - (BOOL)consumeKeyDown:(NSEvent *)event;
 #else
 @property(nonatomic,readonly) G3PerformanceHUDView *label;
+- (void)setFPSOnly:(BOOL)fpsOnly;
 - (void)layoutInPad:(G3TouchPad *)pad;
 #endif
 - (instancetype)initWithSample:(G3HUDFrame (^)(void))sample;
@@ -102,7 +103,20 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
         _label.frame=CGRectIntegral(gap);
     }
 }
+- (void)setFPSOnly:(BOOL)fpsOnly {
+    if (_label.fpsOnly==fpsOnly) return;
+    _label.fpsOnly=fpsOnly;
+    if (!_timer) return;
+    // Discard a pending system sample when switching between overlay modes.
+    _system=fpsOnly ? nil : [G3HUDSystemSampler new];
+    [self refreshHUD];
+}
 - (void)refreshHUD {
+    if (_label.fpsOnly) {
+        [_label setFrameSample:_sample() system:(G3HUDSystemMetrics){0}];
+        [self layoutInPad:_pad];
+        return;
+    }
     G3HUDSystemSampler *owner=_system;
     if (!owner || owner.queued) return;
     owner.queued=YES;
@@ -132,7 +146,7 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
     [_timer invalidate]; _timer=nil;
     _label.hidden=!visible;
 #if !TARGET_OS_OSX
-    _system=visible ? [G3HUDSystemSampler new] : nil;
+    _system=visible && !_label.fpsOnly ? [G3HUDSystemSampler new] : nil;
 #endif
     if (!visible) return;
 #if TARGET_OS_OSX
@@ -147,7 +161,7 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
     starting.renderRate=starting.generatedRate=-1;
     [_label setFrameSample:starting system:(G3HUDSystemMetrics){.cpu=-1,.memoryGiB=-1,.thermal=NSProcessInfo.processInfo.thermalState}];
     [self layoutInPad:_pad];
-    [self refreshHUD];
+    if (!_label.fpsOnly) [self refreshHUD];
 #endif
     __weak G3FPSHUD *weakSelf=self;
     _timer=[NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {

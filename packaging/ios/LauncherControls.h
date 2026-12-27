@@ -15,7 +15,8 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     UISwitch *_rumble;
     UIView *_rule;
     UILabel *_strength, *_percent;
-    UISlider *_slider;
+    UISlider *_slider, *_opacity;
+    UILabel *_opacityLabel, *_opacityPercent;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
@@ -45,7 +46,18 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     _slider.accessibilityIdentifier=G3RumbleStrengthKey;
     [_slider addTarget:self action:@selector(changeStrength) forControlEvents:UIControlEventValueChanged];
     [self addSubview:_slider];
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{
+    _opacityLabel=g3Text(self,@"悬浮按钮不透明度");
+    _opacityLabel.textAlignment=NSTextAlignmentLeft;
+    _opacityPercent=g3Text(self,nil);
+    _opacityPercent.textColor=g3Gold();
+    _opacity=[UISlider new];
+    _opacity.minimumValue=.2;
+    _opacity.minimumTrackTintColor=g3Gold();
+    _opacity.maximumTrackTintColor=_slider.maximumTrackTintColor;
+    _opacity.accessibilityLabel=_opacityLabel.text;
+    [_opacity addTarget:self action:@selector(changeOpacity) forControlEvents:UIControlEventValueChanged];
+    [self addSubview:_opacity];
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"G3QuickOpacity":@.75,
         G3RumbleEnabledKey:@YES, G3RumbleStrengthKey:@(G3RumbleFullStrength)}];
     [self reload];
     return self;
@@ -60,9 +72,15 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
 }
 - (void)reload {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    _opacity.value=[defaults floatForKey:@"G3QuickOpacity"];
+    _opacityPercent.text=[NSString stringWithFormat:@"%.0f%%",_opacity.value*100];
     _rumble.on=[defaults boolForKey:G3RumbleEnabledKey];
     _slider.value=[defaults integerForKey:G3RumbleStrengthKey];
     [self apply];
+}
+- (void)changeOpacity {
+    [NSUserDefaults.standardUserDefaults setFloat:_opacity.value forKey:@"G3QuickOpacity"];
+    _opacityPercent.text=[NSString stringWithFormat:@"%.0f%%",_opacity.value*100];
 }
 - (void)toggle {
     [_rumble setOn:!_rumble.on animated:YES];
@@ -79,6 +97,7 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
 }
 - (void)reset {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    [defaults removeObjectForKey:@"G3QuickOpacity"];
     [defaults removeObjectForKey:G3RumbleEnabledKey];
     [defaults removeObjectForKey:G3RumbleStrengthKey];
     [self reload];
@@ -93,10 +112,16 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     _rumble.center=CGPointMake(width-sw/2-4,row/2);
     _rule.frame=CGRectMake(0,row,width,.5);
     CGFloat valueWidth=size*3.25,labelWidth=size*4.5;
-    _strength.frame=CGRectMake(0,row,labelWidth,row);
-    _percent.frame=CGRectMake(width-valueWidth-4,row,valueWidth,row);
-    CGFloat track=width-labelWidth-valueWidth-24;
-    _slider.frame=track>=150 ? CGRectMake(labelWidth+8,row,track,row) :
-                              CGRectMake(0,2*row,width,row);
+    _opacityLabel.font=_strength.font;
+    _opacityPercent.font=_percent.font;
+    CGFloat labelSpace=MIN(width*.5,size*8.5), offset=labelSpace+8;
+    BOOL narrow=width-offset-valueWidth<115;
+    _strength.frame=CGRectMake(0,row,labelWidth,narrow ? row*.6 : row);
+    _percent.frame=CGRectMake(width-valueWidth,row,valueWidth,_strength.frame.size.height);
+    _slider.frame=narrow ? CGRectMake(0,row*1.6,width,row*.8) : CGRectMake(offset,row,width-offset-valueWidth-12,row);
+    CGFloat bottom=narrow ? row*2.5 : row*2;
+    _opacityLabel.frame=CGRectMake(0,bottom,narrow ? width-valueWidth : labelSpace,_strength.frame.size.height);
+    _opacityPercent.frame=CGRectMake(width-valueWidth,bottom,valueWidth,_strength.frame.size.height);
+    _opacity.frame=CGRectOffset(_slider.frame,0,bottom-row);
 }
 @end

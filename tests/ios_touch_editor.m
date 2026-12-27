@@ -4,6 +4,7 @@
 // xcrun simctl spawn booted /tmp/g3-pad-test
 #import "../packaging/ios/QuickMenu.h"
 #import "../packaging/ios/TouchPad.m"
+#import "../packaging/ios/FPSHUD.h"
 #include <assert.h>
 
 static uint32_t buttons;
@@ -31,6 +32,34 @@ void g3_set_pad(uint32_t mask,uint8_t lx,uint8_t ly,uint8_t rx,uint8_t ry) {
 - (CGPoint)translationInView:(UIView *)view { return _delta; }
 @end
 
+static void checkOverlay(void) {
+    NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    [prefs registerDefaults:@{@"ShowGameFPS":@YES}];
+    for (NSString *key in @[@"ShowGameFPS",G3FPSOnlyKey,G3MetalHUDKey]) [prefs removeObjectForKey:key];
+    assert(g3OverlayMode(prefs)==G3OverlayPerformance);
+    [prefs setBool:YES forKey:G3MetalHUDKey];
+    g3SelectOverlay(prefs,G3OverlayFPS);
+    assert([prefs boolForKey:@"ShowGameFPS"] && g3OverlayMode(prefs)==G3OverlayFPS);
+    g3SelectOverlay(prefs,G3OverlayOff);
+    assert(![prefs boolForKey:@"ShowGameFPS"] && [prefs boolForKey:G3MetalHUDKey]);
+    [prefs setBool:YES forKey:@"ShowGameFPS"];
+    assert(g3OverlayMode(prefs)==G3OverlayFPS);
+    G3FPSHUD *hud=[[G3FPSHUD alloc] initWithSample:^G3HUDFrame {
+        return (G3HUDFrame){.displayPrimary=true,.displayFPS=42.5};
+    }];
+    [hud setFPSOnly:YES];
+    [hud setVisible:YES];
+    assert(!hud.label.hidden && [hud.label.accessibilityLabel isEqual:@"42.5 FPS"]);
+    assert([[hud.label valueForKeyPath:@"metrics.text"] isEqual:@"42.5"]);
+    assert(![hud valueForKey:@"system"]);
+    [hud setFPSOnly:NO];
+    assert([hud valueForKey:@"system"]);
+    [hud setVisible:NO];
+    assert(hud.label.hidden && ![hud valueForKey:@"system"]);
+    g3SelectOverlay(prefs,G3OverlayPerformance);
+    assert(g3OverlayMode(prefs)==G3OverlayPerformance);
+    [prefs removeObjectForKey:G3MetalHUDKey];
+}
 static void checkGear(G3TouchPad *pad) {
     UIViewController *owner=[UIViewController new];
     owner.view.frame=CGRectMake(0,0,800,360);
@@ -59,6 +88,7 @@ int main(void) { @autoreleasepool {
     G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:landscape];
     [pad setNeedsLayout]; [pad layoutIfNeeded];
     checkGear(pad);
+    checkOverlay();
     CGPoint cross=CGPointMake(800-97*1.125,360-47*1.125);
     assert([pad buttonAt:cross]==BTN_CROSS);
     [pad editLayoutWithCompletion:^{}];

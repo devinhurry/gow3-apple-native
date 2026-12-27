@@ -1,36 +1,108 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #import "TouchPad.h"
+#import "OverlaySettings.h"
+#import <GameController/GameController.h>
 
 // Game dialogs may still arrive while the menu is open.
-@interface G3QuickPanel : UIViewController @end
-@implementation G3QuickPanel @end
+typedef NS_ENUM(NSInteger, G3QuickPage) {
+    G3QuickRoot, G3QuickOverlay, G3QuickResolution, G3QuickRate, G3QuickControls
+};
+
+@interface G3QuickPanel : UIViewController
+@property(nonatomic) G3QuickPage page;
+@property(nonatomic,readonly) UIStackView *rows;
+@end
+@implementation G3QuickPanel
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    UIScrollView *scroll=[[UIScrollView alloc] initWithFrame:self.view.bounds];
+    scroll.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    scroll.accessibilityIdentifier=@"game.quickMenu.list";
+    [self.view addSubview:scroll];
+    _rows=[UIStackView new];
+    _rows.axis=UILayoutConstraintAxisVertical;
+    _rows.translatesAutoresizingMaskIntoConstraints=NO;
+    [scroll addSubview:_rows];
+    [NSLayoutConstraint activateConstraints:@[
+        [_rows.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-20],
+        [_rows.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:10],
+        [_rows.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-10],
+        [_rows.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:8],
+        [_rows.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-8]
+    ]];
+}
+@end
 
 // TouchNX-style floating gear. Keep it outside the pad so a hardware controller
 // or a hidden pad never removes the way back to the touch layout.
 @interface G3QuickMenu : UIButton <UIPopoverPresentationControllerDelegate>
-@property(nonatomic,readonly) UIButton *graphics;
+@property(nonatomic,strong) UIMenu *graphics, *rates;
+@property(nonatomic,weak) UISwitch *frameGeneration;
+@property(nonatomic,copy) NSString *resolution;
+@property(nonatomic,copy) void (^openSettings)(void);
+- (void)reload;
 @property(nonatomic,copy) void (^updateHUD)(void);
 - (instancetype)initWithOwner:(UIViewController *)owner pad:(G3TouchPad *)pad;
 - (void)place;
 @end
 
 @implementation G3QuickMenu {
-    __weak UIViewController *_owner, *_panel;
+    __weak UIViewController *_owner;
+    __weak G3QuickPanel *_panel;
     __weak G3TouchPad *_pad;
     UITapGestureRecognizer *_recover;
     CGPoint _position, _start;
 }
-static UIButton *g3QuickRow(NSString *name, NSString *symbol) {
-    UIButtonConfiguration *config=[UIButtonConfiguration plainButtonConfiguration];
-    config.image=[UIImage systemImageNamed:symbol];
-    config.imagePadding=12;
-    config.title=name;
-    config.baseForegroundColor=UIColor.labelColor;
-    config.contentInsets=NSDirectionalEdgeInsetsMake(0,12,0,8);
-    UIButton *button=[UIButton buttonWithConfiguration:config primaryAction:nil];
-    button.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeading;
+static UIButton *g3QuickRow(NSString *name, NSString *symbol, NSString *value, BOOL disclosure) {
+    UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
+    UIListContentConfiguration *config=[UIListContentConfiguration valueCellConfiguration];
+    config.text=name;
+    config.secondaryText=value;
+    config.textProperties.color=UIColor.labelColor;
+    config.secondaryTextProperties.color=UIColor.secondaryLabelColor;
+    config.secondaryTextProperties.font=[UIFont systemFontOfSize:15];
+    config.image=symbol ? [UIImage systemImageNamed:symbol] : nil;
+    config.imageProperties.tintColor=UIColor.labelColor;
+    config.imageProperties.reservedLayoutSize=CGSizeMake(symbol ? 26 : 0,0);
+    config.imageToTextPadding=10;
+    config.directionalLayoutMargins=NSDirectionalEdgeInsetsMake(0,8,0,disclosure ? 28 : 8);
+    UIListContentView *content=[[UIListContentView alloc] initWithConfiguration:config];
+    content.userInteractionEnabled=NO;
+    content.frame=button.bounds;
+    content.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    [button addSubview:content];
+    button.accessibilityLabel=name;
+    button.accessibilityValue=value;
+    if (disclosure) {
+        UIImageView *arrow=[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"
+            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold]]];
+        arrow.tintColor=UIColor.tertiaryLabelColor;
+        arrow.translatesAutoresizingMaskIntoConstraints=NO;
+        [button addSubview:arrow];
+        [arrow.centerYAnchor constraintEqualToAnchor:button.centerYAnchor].active=YES;
+        [arrow.trailingAnchor constraintEqualToAnchor:button.trailingAnchor constant:-8].active=YES;
+    }
     [button.heightAnchor constraintEqualToConstant:44].active=YES;
+    return button;
+}
+static void g3QuickDivider(UIStackView *rows) {
+    UIView *line=[UIView new];
+    line.backgroundColor=UIColor.separatorColor;
+    [line.heightAnchor constraintEqualToConstant:1].active=YES;
+    [rows addArrangedSubview:line];
+}
+static UIButton *g3QuickOption(NSString *name, BOOL selected) {
+    UIButton *button=g3QuickRow(name,nil,nil,NO);
+    if (selected) {
+        button.accessibilityTraits|=UIAccessibilityTraitSelected;
+        UIImageView *tick=[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"checkmark"]];
+        tick.tintColor=UIColor.systemBlueColor;
+        tick.translatesAutoresizingMaskIntoConstraints=NO;
+        [button addSubview:tick];
+        [tick.centerYAnchor constraintEqualToAnchor:button.centerYAnchor].active=YES;
+        [tick.trailingAnchor constraintEqualToAnchor:button.trailingAnchor constant:-10].active=YES;
+    }
     return button;
 }
 - (instancetype)initWithOwner:(UIViewController *)owner pad:(G3TouchPad *)pad {
@@ -40,7 +112,6 @@ static UIButton *g3QuickRow(NSString *name, NSString *symbol) {
     NSArray *point=[prefs arrayForKey:@"G3QuickPosition"];
     // TouchNX defaults to the top centre. Here that would cover Options and the touchpad.
     _position=point.count==2 ? CGPointMake([point[0] doubleValue],[point[1] doubleValue]) : CGPointMake(.68,.02);
-    self.alpha=[prefs objectForKey:@"G3QuickOpacity"] ? [prefs floatForKey:@"G3QuickOpacity"] : .75;
     [self setImage:[UIImage systemImageNamed:@"gearshape.fill"] forState:UIControlStateNormal];
     self.tintColor=UIColor.whiteColor;
     self.backgroundColor=[UIColor colorWithWhite:.12 alpha:.6];
@@ -52,8 +123,9 @@ static UIButton *g3QuickRow(NSString *name, NSString *symbol) {
     self.accessibilityIdentifier=@"game.quickMenu";
     [self addTarget:self action:@selector(openMenu) forControlEvents:UIControlEventTouchUpInside];
     [self addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
-    _graphics=g3QuickRow(@"画面设置",@"slider.horizontal.3");
-    _graphics.showsMenuAsPrimaryAction=YES;
+    NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(controllerChanged:) name:GCControllerDidConnectNotification object:nil];
+    [center addObserver:self selector:@selector(controllerChanged:) name:GCControllerDidDisconnectNotification object:nil];
     _recover=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(showGear)];
     _recover.numberOfTouchesRequired=3;
     _recover.numberOfTapsRequired=2;
@@ -71,6 +143,7 @@ static UIButton *g3QuickRow(NSString *name, NSString *symbol) {
                       MAX(0,parent.bounds.size.height-insets.top-insets.bottom-44));
 }
 - (void)place {
+    self.alpha=[NSUserDefaults.standardUserDefaults floatForKey:@"G3QuickOpacity"] ?: .75;
     CGRect travel=self.travel;
     self.center=CGPointMake(travel.origin.x+travel.size.width*_position.x,
                             travel.origin.y+travel.size.height*_position.y);
@@ -114,71 +187,162 @@ static UIButton *g3QuickRow(NSString *name, NSString *symbol) {
     popover.sourceRect=self.frame;
     popover.permittedArrowDirections=UIPopoverArrowDirectionAny;
     popover.delegate=self;
-    UIButton *edit=g3QuickRow(@"编辑当前按键布局",@"hand.draw");
-    edit.accessibilityIdentifier=@"game.quickMenu.layout";
-    [edit addTarget:self action:@selector(editLayout) forControlEvents:UIControlEventTouchUpInside];
-    UIButton *hide=g3QuickRow(@"隐藏悬浮按钮",@"eye.slash");
-    [hide addTarget:self action:@selector(hideGear) forControlEvents:UIControlEventTouchUpInside];
-    _graphics.hidden=!_graphics.menu;
-    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[
-        [self toggle:@"虚拟手柄" icon:@"gamecontroller" on:!_pad.controlsHidden action:@selector(changePad:)],
-        edit,
-        [self toggle:@"性能浮窗" icon:@"chart.bar" on:[NSUserDefaults.standardUserDefaults boolForKey:@"ShowGameFPS"]
-               action:@selector(changeHUD:)],
-        _graphics, [self opacityRow], hide]];
-    stack.axis=UILayoutConstraintAxisVertical;
-    UIScrollView *scroll=[[UIScrollView alloc] initWithFrame:panel.view.bounds];
-    scroll.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-    [panel.view addSubview:scroll];
-    stack.translatesAutoresizingMaskIntoConstraints=NO;
-    [scroll addSubview:stack];
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-16],
-        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:8],
-        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:8],
-        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-8]
-    ]];
-    panel.preferredContentSize=CGSizeMake(280,_graphics.hidden ? 236 : 280);
+    [panel loadViewIfNeeded];
+    [self reload];
     [_owner presentViewController:panel animated:YES completion:nil];
 }
-- (UIStackView *)toggle:(NSString *)name icon:(NSString *)icon on:(BOOL)on action:(SEL)action {
-    UIButton *label=g3QuickRow(name,icon);
-    label.userInteractionEnabled=NO;
+- (void)controllerChanged:(NSNotification *)notice {
+    if (_panel.page==G3QuickControls) _panel.page=G3QuickRoot;
+    [self reload];
+}
+- (void)navigate:(UIButton *)sender {
+    _panel.page=sender.tag;
+    [self reload];
+    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,_panel.rows.arrangedSubviews.firstObject);
+}
+- (void)addRow:(NSString *)name icon:(NSString *)icon value:(NSString *)value page:(G3QuickPage)page action:(SEL)action {
+    UIButton *button=g3QuickRow(name,icon,value,page!=G3QuickRoot);
+    button.tag=page;
+    [button addTarget:self action:action ?: @selector(navigate:) forControlEvents:UIControlEventTouchUpInside];
+    if (action==@selector(editLayout)) button.accessibilityIdentifier=@"game.quickMenu.layout";
+    [_panel.rows addArrangedSubview:button];
+}
+- (void)addTitle:(NSString *)title {
+    UIButton *back=g3QuickRow(title,@"chevron.left",nil,NO);
+    back.accessibilityLabel=@"返回快捷菜单";
+    back.accessibilityValue=title;
+    back.accessibilityIdentifier=@"game.quickMenu.back";
+    [back addTarget:self action:@selector(navigate:) forControlEvents:UIControlEventTouchUpInside];
+    [_panel.rows addArrangedSubview:back];
+    g3QuickDivider(_panel.rows);
+}
+- (UISwitch *)addSwitch:(NSString *)title on:(BOOL)on action:(SEL)action {
+    UILabel *label=[UILabel new];
+    label.text=title;
     label.isAccessibilityElement=NO;
     UISwitch *toggle=[UISwitch new];
-    toggle.accessibilityLabel=name;
+    toggle.accessibilityLabel=title;
     toggle.on=on;
-    [toggle addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    if (action) [toggle addTarget:self action:action forControlEvents:UIControlEventValueChanged];
     UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[label,toggle]];
     row.alignment=UIStackViewAlignmentCenter;
-    return row;
-}
-- (UIStackView *)opacityRow {
-    UILabel *label=[UILabel new];
-    label.text=@"齿轮不透明度";
-    label.font=[UIFont systemFontOfSize:14];
-    [label setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    UISlider *slider=[UISlider new];
-    slider.minimumValue=.2;
-    slider.value=self.alpha;
-    slider.accessibilityLabel=label.text;
-    [slider addTarget:self action:@selector(opacity:) forControlEvents:UIControlEventValueChanged];
-    UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[label,slider]];
-    row.spacing=12;
     row.layoutMarginsRelativeArrangement=YES;
-    row.layoutMargins=UIEdgeInsetsMake(0,12,0,4);
-    [row.heightAnchor constraintEqualToConstant:44].active=YES;
-    return row;
+    row.layoutMargins=UIEdgeInsetsMake(0,8,0,6);
+    [row.heightAnchor constraintEqualToConstant:48].active=YES;
+    [_panel.rows addArrangedSubview:row];
+    return toggle;
 }
-- (void)changePad:(UISwitch *)sender { _pad.controlsHidden=!sender.on; }
-- (void)changeHUD:(UISwitch *)sender {
-    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"ShowGameFPS"];
+- (void)reload {
+    G3QuickPanel *panel=_panel;
+    if (!panel) return;
+    UIStackView *rows=panel.rows;
+    for (UIView *item in rows.arrangedSubviews) [item removeFromSuperview];
+    NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    NSArray *modes=@[@"关闭",@"FPS",@"性能"];
+    G3OverlayMode mode=g3OverlayMode(prefs);
+    switch (panel.page) {
+        case G3QuickRoot: {
+            if (_pad.controllerConnected)
+                [self addRow:@"操控方式" icon:@"gamecontroller" value:_pad.usingController ? @"手柄" : @"虚拟手柄"
+                        page:G3QuickControls action:NULL];
+            else
+                [self addRow:@"虚拟手柄" icon:@"gamecontroller" value:_pad.controlsHidden ? @"关闭" : @"开启"
+                        page:G3QuickRoot action:@selector(togglePad)];
+            [self addRow:@"性能浮窗" icon:@"chart.bar" value:modes[mode] page:G3QuickOverlay action:NULL];
+            if (_graphics) [self addRow:@"分辨率" icon:@"arrow.up.left.and.arrow.down.right"
+                                 value:_resolution page:G3QuickResolution action:NULL];
+            if (_rates) {
+                NSString *rate=@"自动";
+                for (UIAction *item in _rates.children)
+                    if (item.state==UIMenuElementStateOn) rate=item.title;
+                if (_frameGeneration.on) rate=[rate stringByAppendingString:@" + 补帧"];
+                [self addRow:@"帧率" icon:@"speedometer" value:rate page:G3QuickRate action:NULL];
+            }
+            g3QuickDivider(rows);
+            [self addRow:@"编辑当前按键布局" icon:@"hand.draw" value:nil page:G3QuickRoot action:@selector(editLayout)];
+            [self addRow:@"完整设置" icon:@"gearshape" value:nil page:G3QuickRoot action:@selector(allSettings)];
+            [self addRow:@"隐藏悬浮按钮" icon:@"eye.slash" value:nil page:G3QuickRoot action:@selector(hideGear)];
+            break;
+        }
+        case G3QuickOverlay:
+            [self addTitle:@"性能浮窗"];
+            [self addSwitch:@"Metal 性能信息" on:[prefs boolForKey:G3MetalHUDKey] action:@selector(metalHUD:)];
+            g3QuickDivider(rows);
+            for (NSInteger i=0;i<modes.count;i++) {
+                UIButton *item=g3QuickOption(modes[i],mode==i);
+                item.tag=i;
+                [item addTarget:self action:@selector(overlay:) forControlEvents:UIControlEventTouchUpInside];
+                [rows addArrangedSubview:item];
+            }
+            break;
+        case G3QuickResolution:
+            [self addTitle:@"分辨率"];
+            for (UIMenuElement *element in _graphics.children) {
+                if ([element isKindOfClass:UIMenu.class]) {
+                    UIButton *choice=g3QuickRow(element.title,nil,nil,YES);
+                    choice.menu=(UIMenu *)element;
+                    choice.showsMenuAsPrimaryAction=YES;
+                    [rows addArrangedSubview:choice];
+                } else {
+                    UIAction *action=(UIAction *)element;
+                    UISwitch *toggle=[self addSwitch:action.title on:action.state==UIMenuElementStateOn action:NULL];
+                    [toggle addAction:action forControlEvents:UIControlEventValueChanged];
+                    toggle.enabled=!(action.attributes&UIMenuElementAttributesDisabled);
+                    toggle.accessibilityHint=action.subtitle;
+                }
+            }
+            break;
+        case G3QuickRate: {
+            [self addTitle:@"帧率 · 下次启动生效"];
+            UISwitch *generation=[self addSwitch:@"光流补帧" on:_frameGeneration.on action:@selector(changeGeneration:)];
+            generation.enabled=_frameGeneration.enabled;
+            generation.accessibilityHint=@"选择 60 FPS 或以下的固定帧率即可开启";
+            g3QuickDivider(rows);
+            for (UIAction *action in _rates.children) {
+                UIButton *choice=g3QuickOption(action.title,action.state==UIMenuElementStateOn);
+                [choice addAction:action forControlEvents:UIControlEventTouchUpInside];
+                [rows addArrangedSubview:choice];
+            }
+            break;
+        }
+        case G3QuickControls:
+            [self addTitle:@"操控方式"];
+            for (NSInteger i=0;i<2;i++) {
+                UIButton *item=g3QuickOption(i ? @"虚拟手柄" : @"手柄",_pad.usingController==(i==0));
+                item.tag=i;
+                [item addTarget:self action:@selector(controlMode:) forControlEvents:UIControlEventTouchUpInside];
+                [rows addArrangedSubview:item];
+            }
+            break;
+    }
+    CGFloat width=MIN(324,MAX(240,_owner.view.safeAreaLayoutGuide.layoutFrame.size.width-24));
+    CGFloat height=[rows systemLayoutSizeFittingSize:CGSizeMake(width-20,0)
+        withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel].height;
+    panel.preferredContentSize=CGSizeMake(width,MIN(height+16,MAX(160,_owner.view.safeAreaLayoutGuide.layoutFrame.size.height-24)));
+}
+- (void)changeGeneration:(UISwitch *)sender {
+    _frameGeneration.on=sender.on;
+    [_frameGeneration sendActionsForControlEvents:UIControlEventValueChanged];
+}
+- (void)togglePad {
+    _pad.controlsHidden=!_pad.controlsHidden;
+    [_panel dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)controlMode:(UIButton *)sender {
+    [_pad useController:sender.tag==0];
+    [_panel dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)overlay:(UIButton *)sender {
+    g3SelectOverlay(NSUserDefaults.standardUserDefaults,sender.tag);
+    [self refreshHUD];
+}
+- (void)metalHUD:(UISwitch *)sender {
+    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:G3MetalHUDKey];
     [self refreshHUD];
 }
 - (void)refreshHUD { self.updateHUD(); }
-- (void)opacity:(UISlider *)slider {
-    self.alpha=slider.value;
-    [NSUserDefaults.standardUserDefaults setFloat:slider.value forKey:@"G3QuickOpacity"];
+- (void)allSettings {
+    [_panel dismissViewControllerAnimated:YES completion:self.openSettings];
 }
 - (void)hideGear {
     [_panel dismissViewControllerAnimated:YES completion:^{

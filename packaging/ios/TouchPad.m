@@ -53,6 +53,7 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
     UIInterfaceOrientation layoutOrientation;
     uint32_t pressed;
     BOOL compact;
+    enum { G3PadAuto, G3PadController, G3PadVirtual } inputMode;
     NSMutableDictionary *layouts;
     G3PadEditor *editor;
     NSUInteger selection;
@@ -80,15 +81,28 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
     return self;
 }
 
+- (BOOL)controllerConnected {
+    for (GCController *device in GCController.controllers) if (device.extendedGamepad) return YES;
+    return NO;
+}
+- (BOOL)usingController { return inputMode==G3PadController || compact || _controlsHidden; }
+- (void)useController:(BOOL)physical {
+    if (!self.controllerConnected) return;
+    inputMode=physical ? G3PadController : G3PadVirtual;
+    if (physical) [self reset];
+    else self.controlsHidden=NO;
+}
 - (void)controllerChanged:(NSNotification *)notice {
     // A keyboard or Simulator can advertise a controller with no gamepad in use.
-    if (editor) return;
+    if ([notice.name isEqualToString:GCControllerDidDisconnectNotification])
+        inputMode=G3PadAuto;
+    if (editor || inputMode==G3PadVirtual) return;
     compact=[notice.name isEqualToString:@"G3PhysicalPadActive"];
     [self reset];
 }
 
 - (void)physicalStickActive:(NSNotification *)notice {
-    if (landscape && !editor) {
+    if (landscape && !editor && inputMode!=G3PadVirtual) {
         compact=YES;
         [self reset];
     }
@@ -385,7 +399,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         }
         return;
     }
-    if (_controlsHidden) return;
+    if (_controlsHidden || inputMode==G3PadController) return;
     compact=NO;
     BOOL solo=landscape && landscapeTouches.count==0 && touches.count==1;
     if (landscape && !solo) [self invalidateTap];
@@ -437,12 +451,12 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         }
         return;
     }
-    if (_controlsHidden) return;
+    if (_controlsHidden || inputMode==G3PadController) return;
     if (landscape) [self updateTapForTouches:touches];
     [self updatePad];
 }
 - (void)finishTouches:(NSSet<UITouch *> *)touches cancelled:(BOOL)cancelled {
-    if (editor || _controlsHidden) {
+    if (editor || _controlsHidden || inputMode==G3PadController) {
         if (dragTouch && [touches containsObject:dragTouch]) dragTouch=nil;
         return;
     }
@@ -476,7 +490,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
 }
 
 - (void)drawRect:(CGRect)rect {
-    if (!editor && (compact || _controlsHidden)) return;
+    if (!editor && self.usingController) return;
     CGContextRef context=UIGraphicsGetCurrentContext();
     if (editor) {
         [[UIColor colorWithWhite:0 alpha:.38] setFill];
