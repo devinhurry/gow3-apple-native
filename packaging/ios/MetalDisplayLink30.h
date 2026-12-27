@@ -35,9 +35,13 @@ static inline bool g3Link30Due(G3Link30Phase state,double target) {
 static inline void g3Link30Admit(G3Link30Phase *state,uint64_t picture,double target) {
     const double period=1.0/30.0;
     state->picture=picture; state->retained=false; state->lastTarget=target;
+    // A late source can use the intermediate 60 Hz tick. Start the next
+    // 30 FPS slot there instead of catching up just one tick later.
+    const bool halfStep=fabs(state->callbackInterval-period*.5)<.001 &&
+                        target-state->nextTarget>period*.25;
     // Do not accumulate debt during a stalled display or an idle guest.
     // For a short missed tick, skip elapsed slots rather than issuing a burst.
-    if (state->nextTarget<=0 || target-state->nextTarget>2*period)
+    if (state->nextTarget<=0 || halfStep || target-state->nextTarget>2*period)
         state->nextTarget=target+period;
     else {
         state->nextTarget+=period;
@@ -48,6 +52,38 @@ static inline void g3Link30Admit(G3Link30Phase *state,uint64_t picture,double ta
         state->nextTarget=target+period;
 }
 static inline void g3Link30Invalidate(G3Link30Phase *state) { state->retained=true; }
+
+// Only count successful, distinct submissions. When pictures arrive just
+// after a 30 Hz callback, ask for an intermediate opportunity, keeping the
+// same admission limit. Avoid switching for isolated hitches or idle scenes.
+typedef struct {
+    double elapsed;
+    unsigned intervals,stable;
+    bool fine;
+} G3Link30Cadence;
+static inline unsigned g3Link30Request(G3Link30Cadence *s,double gap) {
+    if (!isfinite(gap) || gap<=0 || gap>.1) {
+        s->elapsed=0;
+        s->intervals=s->stable=0;
+        return 0;
+    }
+    // Count time, not missed callbacks. A 20 FPS source has alternating
+    // 33/67 ms gaps at 30 Hz, but uniform 50 ms gaps at 60 Hz.
+    s->elapsed+=gap;
+    if (++s->intervals<30) return 0;
+    double elapsed=s->elapsed;
+    s->elapsed=0;
+    s->intervals=0;
+    if (!s->fine) {
+        if (elapsed<1.05 || elapsed>1.52) return 0;
+        s->fine=true;
+        return 60;
+    }
+    if (elapsed>1.025 && elapsed<1.60) { s->stable=0; return 0; }
+    if (++s->stable<3) return 0;
+    *s=(G3Link30Cadence){0};
+    return 30;
+}
 
 // Diagnostics only: request cadence and real presented cadence are separate.
 typedef struct { double first,last,maxGap; unsigned count; } G3Link30Targets;

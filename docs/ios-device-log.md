@@ -159,20 +159,32 @@ unchanged.
 
 ### iPhone 30 FPS output mode
 
-Only the explicit 30 FPS pre-play output mode requests a 30 Hz
+Only the explicit 30 FPS pre-play output mode starts with a 30 Hz
 `CAMetalDisplayLink` from Core Animation. It feeds the existing Metal 4 scanout
 path with the callback's drawable, timing admission by that callback's target
 presentation timestamp. The guest and Auto still use their existing pacing.
 The latest ready ring image is used once, except an explicit retained redraw
-for a viewport change, return from the cover, or foreground resume. If the
-Metal link cannot initialize or stops offering usable drawables while there is
+for a viewport change, return from the cover, or foreground resume.
+
+When 30 intervals between new picture submissions span 1.05 to 1.52
+seconds, the Metal link requests 60 Hz callbacks. A picture
+that misses a 30 Hz slot can then use the intermediate tick. Its next slot
+starts a full 30 FPS period later. The output cap stays at 30 FPS. After
+three consecutive windows outside the wider 1.025 to 1.60 second range,
+the link requests 30 Hz again. Gaps over 100 ms reset sampling.
+The change applies only to the iOS display link. It leaves the guest flip
+interval, Auto mode and Mac replay unchanged.
+
+If the Metal link cannot initialize or stops offering usable drawables while there is
 a pending request, it is invalidated before a 60 Hz `CADisplayLink` fallback
 uses the same 30 FPS phase admission. No separate interval retry timer
 submits frames. Two presentation requests at most may await Metal GPU feedback.
 With **性能诊断** on, `present-driver` records the chosen path and
+`present-driver-cadence` records a change in requested frequency.
 `present-driver-targets` reports the callback target cadence. Real displayed
 rate and distinct sources are still in `present-pacing` and come only from
-actual present feedback. A 30 Hz request is not a physical refresh guarantee.
+actual present feedback. Core Animation can [vary callback frequency](https://developer.apple.com/documentation/quartzcore/cametaldisplaylink/preferredframeraterange)
+according to device and system policies.
 
 For one app process, run `python3 tools/ios_pacing_evidence.py log.txt`.
 Mode comes only from the recorded preplay cap. The driver-target rate is not a

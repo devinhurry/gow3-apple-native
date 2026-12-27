@@ -93,6 +93,39 @@ int main(void) {
     assert(admitted>=718 && admitted<=722);
     assert(!g3Link30Observe(&variable,NAN,0) && !g3Link30Observe(&variable,-1,0));
     assert(!g3Link30Observe(&variable,t-.01,1./30));
+    // At 60 Hz preserve every 20–28 FPS source with 2 or 3 ticks per
+    // picture. A steadier cadence at the same rate must not cause flapping.
+    for (unsigned fps=20;fps<=28;fps++) {
+        G3Link30Phase fight={0};
+        G3Link30Cadence cadence={0};
+        unsigned count=0,changes=0;
+        for (unsigned i=0;i<600;i++) {
+            if (!cadence.fine && i%2) continue;
+            double tick=5+i/60.;
+            uint64_t serial=1+i*fps/60;
+            assert(g3Link30Observe(&fight,tick,0));
+            if (!g3Link30Pending(fight,serial) || !g3Link30Due(fight,tick)) continue;
+            assert(serial==count+1);
+            if (count) {
+                double gap=tick-fight.lastTarget;
+                if (cadence.fine) assert(gap>.032 && gap<.051);
+                unsigned request=g3Link30Request(&cadence,gap);
+                if (request) { assert(request==60); ++changes; }
+            }
+            g3Link30Admit(&fight,serial,tick);
+            ++count;
+        }
+        assert(count==10*fps && changes==1 && cadence.fine);
+        assert(!g3Link30Request(&cadence,NAN));
+        for (unsigned i=0;i<89;i++) assert(!g3Link30Request(&cadence,1./30));
+        assert(g3Link30Request(&cadence,1./30)==30 && !cadence.fine);
+    }
+    G3Link30Cadence cadence={0};
+    for (unsigned i=0;i<90;i++) {
+        assert(!g3Link30Request(&cadence,i%30 ? 1./30 : 2./30));
+    }
+    for (unsigned i=0;i<90;i++) assert(!g3Link30Request(&cadence,2./30));
+    assert(!cadence.fine);
     // Model independent game publications between callbacks and immediate
     // async acquisition completion there. The old tick-only pull halves the
     // fallback cadence at 30, even though its virtual phase is correct.
@@ -155,6 +188,8 @@ int main(void) {
         self.assertLess(draw.index("if (_host30 || g3LayerLeased"),draw.index("view.currentDrawable"))
         driver=(IOS/"MetalDisplayLink30.inc").read_text()
         self.assertIn("CAFrameRateRangeMake(30,30,30)",screen)
+        self.assertIn("g3Link30Request(&cadence",driver)
+        self.assertIn("driver.metal.preferredFrameRateRange",driver)
         self.assertIn("target:update.targetPresentationTimestamp",screen)
         self.assertIn("drawable:update.drawable",screen)
         self.assertLess(screen.index("- (void)startFallback {"),screen.index("displayLinkWithTarget:self selector:@selector(fallbackTick:)"))

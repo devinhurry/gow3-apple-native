@@ -115,6 +115,7 @@
         return;
     }
     driver.fallbackDrawable=nil;
+    unsigned requestHz=0;
     @synchronized(_displayRing) {
         const uint64_t picture=_displayRing->picture;
         id<MTLTexture> source=_displayRing.current;
@@ -127,7 +128,20 @@
                 if (owner && owner->_host30InFlight) --owner->_host30InFlight;
                 if (owner) [owner prefetchHost30:owner->_host30];
             });
-        }]) g3Link30Admit(&_host30Phase,picture,target);
+        }]) {
+            if (driver.metal && picture!=_host30Phase.picture && _host30Phase.lastTarget>0) {
+                G3Link30Cadence cadence=driver.cadence;
+                requestHz=g3Link30Request(&cadence,target-_host30Phase.lastTarget);
+                driver.cadence=cadence;
+            }
+            g3Link30Admit(&_host30Phase,picture,target);
+        }
+    }
+    if (requestHz) {
+        driver.metal.preferredFrameRateRange=CAFrameRateRangeMake(requestHz,requestHz,requestHz);
+        driver.targets=(G3Link30Targets){0};
+        if (_pacing) g3_mobile_log("present-driver-cadence scene=%llu request_hz=%u cap=30",
+                                  (unsigned long long)scene.generation,requestHz);
     }
     [self prefetchHost30:driver];
 }

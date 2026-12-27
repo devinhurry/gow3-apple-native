@@ -179,6 +179,7 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
 @property(nonatomic,strong) id<CAMetalDrawable> fallbackDrawable;
 @property(nonatomic) CFTimeInterval fallbackReadyUntil, fallbackRetryAt;
 @property(nonatomic) G3Link30Targets targets;
+@property(nonatomic) G3Link30Cadence cadence;
 - (void)invalidate;
 - (BOOL)startMetal;
 - (void)startFallback;
