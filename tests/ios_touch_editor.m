@@ -9,8 +9,8 @@
 
 static uint32_t buttons;
 static unsigned inputs;
-void g3_queue_pad_tap(uint32_t mask) { assert(0 && "unexpected tap"); }
-void g3_clear_pad_taps(void) {}
+void g3_queue_pad_tap(uint32_t mask) { assert(mask==BTN_CROSS); }
+void g3_clear_pad_taps(uint32_t mask) {}
 void g3_queue_pad_swipe(uint8_t x,uint8_t y) { assert(0 && "unexpected swipe"); }
 void g3_clear_pad_swipe(void) {}
 void g3_set_pad(uint32_t mask,uint8_t lx,uint8_t ly,uint8_t rx,uint8_t ry) {
@@ -146,6 +146,7 @@ int main(void) { @autoreleasepool {
     NSDictionary *stored=[prefs dictionaryForKey:layoutKey];
     assert([stored[@"portrait"][controlID((Key){.button=BTN_TRIANGLE},4)][@"opacity"] doubleValue]==.75);
     [pad touchesBegan:touches withEvent:nil];
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
     assert(buttons==BTN_CROSS);
     [pad touchesEnded:touches withEvent:nil];
     assert(!buttons);

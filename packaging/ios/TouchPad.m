@@ -7,7 +7,7 @@
 #import <GameController/GameController.h>
 #include "../../src/runtime_pad_types.h"
 extern void g3_queue_pad_tap(uint32_t);
-extern void g3_clear_pad_taps(void);
+extern void g3_clear_pad_taps(uint32_t);
 extern void g3_set_pad(uint32_t, uint8_t, uint8_t, uint8_t, uint8_t);
 
 typedef struct {
@@ -44,6 +44,7 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
     CGFloat landscapeScale;
     G3StickTravel stickTravel[2];
     NSMutableSet<UITouch *> *landscapeTouches;
+    NSMapTable<UITouch *,NSValue *> *rightButtonOrigins;
     __weak UITouch *tapCandidate;
     int tapSide, lastTapSide;
     CGPoint tapOrigin, lastTapPoint;
@@ -72,6 +73,7 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
         _controlsHidden=[NSUserDefaults.standardUserDefaults boolForKey:@"G3PadHidden"];
         contacts=[NSMutableSet set];
         landscapeTouches=[NSMutableSet set];
+        rightButtonOrigins=[NSMapTable strongToStrongObjectsMapTable];
         feedback=[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
         NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
         [center addObserver:self selector:@selector(controllerChanged:) name:@"G3PhysicalPadActive" object:nil];
@@ -201,9 +203,10 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
     dragTouch=nil;
     [contacts removeAllObjects];
     [landscapeTouches removeAllObjects];
+    [rightButtonOrigins removeAllObjects];
     tapCandidate=nil;
     lastTapEnded=0;
-    g3_clear_pad_taps();
+    g3_clear_pad_taps(UINT32_MAX);
     g3_clear_pad_swipe();
     sticks[0]=sticks[1]=nil;
     axes[0]=axes[1]=CGPointZero;
@@ -311,6 +314,19 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     [self setNeedsDisplay];
 }
 
+// Keep the artwork in the safe area, but split input at the screen midpoint.
+- (CGRect)playBounds {
+    UIView *parent=self.superview;
+    if (!landscape || !stickTravel[G3TouchRight].phone || !parent) return self.bounds;
+    return [self convertRect:parent.bounds fromView:parent];
+}
+- (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)event {
+    if ([super pointInside:p withEvent:event]) return YES;
+    if (editor || _controlsHidden || inputMode==G3PadController) return NO;
+    CGRect area=self.playBounds;
+    return p.x>=CGRectGetMidX(area) && CGRectContainsPoint(area,p);
+}
+
 - (uint32_t)buttonAt:(CGPoint)p {
     CGFloat best=CGFLOAT_MAX;
     uint32_t bit=0;
@@ -323,8 +339,9 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
 }
 
 - (BOOL)tapPointAllowed:(CGPoint)p side:(int)side {
+    CGRect area=self.playBounds;
     if (!CGRectContainsPoint(self.bounds,p) ||
-        g3_touch_lane(p.x,self.bounds.size.width,[self buttonAt:p]!=0,NO,NO)!=side) return NO;
+        g3_touch_lane(p.x-CGRectGetMinX(area),area.size.width,[self buttonAt:p]!=0,NO,NO)!=side) return NO;
     if (side==G3TouchRight) {
         for (unsigned i=2;i<count;++i) {
             Key k=keys[i];
@@ -350,22 +367,60 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     if (!g3_touch_short_tap(touch.timestamp-tapStarted,drift,maxDrift) ||
         ![self tapPointAllowed:p side:tapSide]) [self invalidateTap];
 }
+- (void)pressRightButton:(UITouch *)touch {
+    if ([contacts containsObject:touch]) return;
+    [contacts addObject:touch];
+    // A short press may end between the hold decision and the next pad read.
+    CGPoint origin=[rightButtonOrigins objectForKey:touch].CGPointValue;
+    g3_queue_pad_tap([self buttonAt:origin]);
+}
+- (void)beginRightStick:(UITouch *)touch at:(CGPoint)p {
+    g3_clear_pad_swipe();
+    sticks[G3TouchRight]=touch;
+    anchors[G3TouchRight]=(G3StickPoint){p.x,p.y};
+    if ([contacts containsObject:touch]) {
+        g3_clear_pad_taps([self buttonAt:p]);
+        [contacts removeObject:touch];
+    }
+    // Other fingers can keep pressing buttons while this one owns the stick.
+    for (UITouch *button in rightButtonOrigins)
+        if (button!=touch) [self pressRightButton:button];
+    [rightButtonOrigins removeAllObjects];
+}
+- (void)beginRightButton:(UITouch *)touch at:(CGPoint)p {
+    // Give an initial swipe a chance to take over before sending an attack.
+    // A tap ending sooner is emitted on lift. A hold remains swipeable.
+    g3_clear_pad_swipe();
+    NSValue *origin=[NSValue valueWithCGPoint:p];
+    [rightButtonOrigins setObject:origin forKey:touch];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,24*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if ([self->rightButtonOrigins objectForKey:touch]!=origin) return;
+        [self pressRightButton:touch];
+        [self updatePadForTouches:[NSSet setWithObject:touch]];
+    });
+}
 - (void)trackSwipe:(NSSet<UITouch *> *)touches event:(UIEvent *)event {
-    UITouch *right=sticks[G3TouchRight];
     G3StickTravel travel=stickTravel[G3TouchRight];
-    if (!right || !travel.phone || ![touches containsObject:right]) return;
-    // Inspect the stroke against one center. Only the delivered position
-    // moves that center, so a peak and return in one event can't flip it.
-    NSArray<UITouch *> *samples=[event coalescedTouchesForTouch:right];
-    if (!samples.count) samples=@[right];
-    for (UITouch *sample in samples.reverseObjectEnumerator) {
-        CGPoint p=[sample locationInView:self];
-        G3StickPoint origin=anchors[G3TouchRight];
-        G3StickPoint out=g3_touch_stick(&origin,(G3StickPoint){p.x,p.y},travel);
-        if (!out.x && !out.y) continue;
-        [self invalidateTap];
-        g3_queue_pad_swipe(g3_touch_axis(out.x),g3_touch_axis(out.y));
-        break;
+    if (!travel.phone) return;
+    UITouch *right=sticks[G3TouchRight];
+    for (UITouch *touch in touches) {
+        NSValue *start=[rightButtonOrigins objectForKey:touch];
+        if (touch!=right && !start) continue;
+        G3StickPoint anchor=anchors[G3TouchRight];
+        if (start) anchor=(G3StickPoint){start.CGPointValue.x,start.CGPointValue.y};
+        // Inspect one center even when the peak and return arrive together.
+        NSArray<UITouch *> *samples=[event coalescedTouchesForTouch:touch];
+        if (!samples.count) samples=@[touch];
+        for (UITouch *sample in samples.reverseObjectEnumerator) {
+            CGPoint location=[sample locationInView:self];
+            G3StickPoint origin=anchor;
+            G3StickPoint out=g3_touch_stick(&origin,(G3StickPoint){location.x,location.y},travel);
+            if (!out.x && !out.y) continue;
+            if (start) [self beginRightStick:touch at:start.CGPointValue];
+            [self invalidateTap];
+            g3_queue_pad_swipe(g3_touch_axis(out.x),g3_touch_axis(out.y));
+            return;
+        }
     }
 }
 - (void)updatePadForTouches:(NSSet<UITouch *> *)touches {
@@ -395,7 +450,8 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     }
     for (UITouch *touch in contacts) {
         if (touch==sticks[0] || touch==sticks[1]) continue;
-        pressed|=[self buttonAt:[touch locationInView:self]];
+        NSValue *origin=[rightButtonOrigins objectForKey:touch];
+        pressed|=[self buttonAt:origin ? origin.CGPointValue : [touch locationInView:self]];
     }
     g3_set_pad(pressed,values[0],values[1],values[2],values[3]);
     if (landscape && (pressed & ~previousPressed)) [self emitButtonFeedback];
@@ -432,20 +488,26 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     BOOL solo=landscape && landscapeTouches.count==0 && touches.count==1;
     if (landscape && !solo) [self invalidateTap];
     if (landscape) [landscapeTouches unionSet:touches];
+    CGRect area=self.playBounds;
     for (UITouch *touch in touches) {
         CGPoint p=[touch locationInView:self];
         if (landscape) {
-            if (!CGRectContainsPoint(self.bounds,p)) continue;
-            int lane=g3_touch_lane(p.x,self.bounds.size.width,[self buttonAt:p]!=0,
+            if (![self pointInside:p withEvent:event]) continue;
+            BOOL button=CGRectContainsPoint(self.bounds,p) && [self buttonAt:p]!=0;
+            int lane=g3_touch_lane(p.x-CGRectGetMinX(area),area.size.width,button,
                                   sticks[0]!=nil,sticks[1]!=nil);
             if (lane==G3TouchButton) {
-                [contacts addObject:touch];
+                if (stickTravel[G3TouchRight].phone && p.x>=CGRectGetMidX(area) && !sticks[G3TouchRight])
+                    [self beginRightButton:touch at:p];
+                else [contacts addObject:touch];
                 [self invalidateTap];
             }
             else if (lane==G3TouchLeft || lane==G3TouchRight) {
-                if (lane==G3TouchRight) g3_clear_pad_swipe();
-                sticks[lane]=touch;
-                anchors[lane]=(G3StickPoint){p.x,p.y};
+                if (lane==G3TouchRight) [self beginRightStick:touch at:p];
+                else {
+                    sticks[lane]=touch;
+                    anchors[lane]=(G3StickPoint){p.x,p.y};
+                }
                 if (solo && [self tapPointAllowed:p side:lane]) {
                     if (lastTapEnded && (lastTapSide!=lane ||
                         !g3_touch_double(touch.timestamp-lastTapEnded,
@@ -499,6 +561,17 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         } else {
             [self trackSwipe:touches event:event];
             [self updateTapForTouches:touches];
+        }
+        for (UITouch *button in touches) {
+            NSValue *origin=[rightButtonOrigins objectForKey:button];
+            if (!origin) continue;
+            if (cancelled && [contacts containsObject:button]) {
+                g3_clear_pad_taps([self buttonAt:origin.CGPointValue]);
+            } else if (!cancelled && ![contacts containsObject:button]) {
+                g3_queue_pad_tap([self buttonAt:origin.CGPointValue]);
+                [self emitButtonFeedback];
+            }
+            [rightButtonOrigins removeObjectForKey:button];
         }
         UITouch *touch=tapCandidate;
         if (touch && [touches containsObject:touch]) {

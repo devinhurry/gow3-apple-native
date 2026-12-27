@@ -21,7 +21,7 @@ static GCColor *originalColor;
 static _Atomic uint64_t virtualState = UINT64_C(0x8080808000000000);
 static _Atomic uint32_t virtualTapButtons;
 void g3_queue_pad_tap(uint32_t button) { atomic_fetch_or(&virtualTapButtons,button); }
-void g3_clear_pad_taps(void) { atomic_store(&virtualTapButtons,0); }
+void g3_clear_pad_taps(uint32_t mask) { atomic_fetch_and(&virtualTapButtons,~mask); }
 void g3_set_pad(uint32_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) {
     virtualState = buttons | (uint64_t)lx<<32 | (uint64_t)ly<<40 | (uint64_t)rx<<48 | (uint64_t)ry<<56;
 }

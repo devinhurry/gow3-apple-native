@@ -55,11 +55,14 @@ Metal library for the selected build.
 
 On CUSA01740, press ○ at brightness, New Game and difficulty. Press × to
 skip the opening. Move with the left stick, strike with □ and △. On iPhone
-in landscape, slide from an empty spot on the right half to dodge. Moving
-more than 4 points gives full tilt, even after resting your thumb. A short
-swipe stays active for up to 120 ms from the first tilt. Reversing, centering
-the stick or touching down again takes effect immediately. On the left
-half, the center follows long drags so you can shake the stick back
+in landscape, slide anywhere in the right half of the gameplay area to
+dodge, including over game buttons and outside the safe area. Moving more
+than 4 points gives full tilt. A right-side game button waits 24 ms for a
+swipe or registers a tap on earlier release. Sliding after a hold releases
+the button and moves the stick. The floating gear keeps its menu and drag
+gestures. A short swipe stays active for up to 120 ms from the first tilt.
+Reversing, centering the stick or touching down again takes effect immediately.
+On the left half, the center follows long drags so you can shake the stick back
 and forth without lifting your thumb when grabbed. Tap **L3+R3** at
 the bottom center to press both stick buttons together. A physical
 gamepad button hides the overlay. Touch the screen to show it again.
@@ -331,7 +334,7 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 - 点「完整设置」进入启动器设置页，点「返回游戏」继续当前游戏。齿轮不透明度在「操控」页调整。
 - 选「编辑当前按键布局」，直接拖动按键，或从面板顶部的列表选键。金色实线标出按键大小，虚线标出触控范围。点眼睛隐藏或显示所选按键，隐藏的键仍可从列表找回。面板可拖动或收起。
 - 横屏和竖屏分别保存。点「还原」可恢复单键或当前方向的默认布局，点「保存」应用修改，点「取消」放弃本次修改。编辑时触屏操作不会发送给游戏，游戏仍在运行，建议先在游戏内暂停。
-- iPhone 横屏时，从右半屏空白处向想闪避的方向滑动，超过 4 点就推满右摇杆。可以先按住再滑，不用抬手。按键范围内起滑仍算按键。
+- iPhone 横屏时，右半屏的游戏按键和屏幕边缘都能起滑，超过 4 点就推满右摇杆。空白处起滑不用等。按键会留出 24 毫秒识别滑动，提前抬手算点按，长按后滑动会松开按键并转为右摇杆。悬浮齿轮仍可点击和拖动。
 - iPhone 横屏时，拖远后左摇杆的中心会跟着手指移动。被抓住时，拇指按住左半屏空白处，左右来回短滑就能连续换向。
 - 横屏左摇杆可以调整静止位置、大小和不透明度，右摇杆没有固定位置。竖屏可分别调整两个摇杆。
 

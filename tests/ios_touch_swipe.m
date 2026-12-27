@@ -52,18 +52,46 @@ int main(void) { @autoreleasepool {
     assert(pad.traitCollection.userInterfaceIdiom==UIUserInterfaceIdiomPhone);
     Finger *r=[Finger new], *l=[Finger new], *button=[Finger new];
 
-    // Start throughout the right half, including the R3 exclusion zone
-    // next to buttons. A 5 pt stroke works even after resting a thumb.
-    for (int y=15;y<360;y+=30) for (int x=405;x<800;x+=30) {
-        if ([pad buttonAt:CGPointMake(x,y)]) continue;
+    // Use asymmetric insets so the screen midpoint differs from the pad's.
+    // Include the first and last screen columns, bottom inset and buttons.
+    UIView *host=[[UIView alloc] initWithFrame:CGRectMake(0,0,908,388)];
+    [host addSubview:pad];
+    pad.frame=CGRectMake(58,6,800,360);
+    [pad layoutIfNeeded];
+    assert([host hitTest:CGPointMake(453,387) withEvent:nil]!=pad);
+    int starts=0, buttons=0;
+    for (int sy=0;sy<=390;sy+=30) for (int sx=454;sx<=934;sx+=30) {
+        CGPoint screen=CGPointMake(MIN(sx,907),MIN(sy,387));
+        assert([host hitTest:screen withEvent:nil]==pad);
+        CGPoint p=[pad convertPoint:screen fromView:host];
+        double x=p.x,y=p.y;
+        BOOL buttonStart=[pad buttonAt:p]!=0;
+        starts++;
+        buttons+=buttonStart;
         [pad touchesBegan:at(r,x,y) withEvent:nil];
-        poll(128,128);
-        nowMS+=250;
+        assert(!poll(128,128).buttons);
+        nowMS+=buttonStart ? 10 : 250;
         [pad touchesMoved:at(r,x-5,y) withEvent:nil];
         assert(!poll(0,128).buttons);
         [pad touchesEnded:at(r,x-5,y) withEvent:nil];
-        poll(0,128);
+        assert(!poll(0,128).buttons);
     }
+    assert(buttons>0);
+    printf("Right half: %d swipe starts including %d on buttons\n",starts,buttons);
+    [pad reset];
+    [pad touchesBegan:at(l,395,140) withEvent:nil];
+    [pad touchesMoved:at(l,425,140) withEvent:nil];
+    assert(poll(128,128).left_x==255);
+    [pad reset];
+    pad.controlsHidden=YES;
+    assert([host hitTest:CGPointMake(907,387) withEvent:nil]!=pad);
+    pad.controlsHidden=NO;
+    [pad editLayoutWithCompletion:^{}];
+    assert([host hitTest:CGPointMake(907,387) withEvent:nil]!=pad);
+    [pad finishEditing:NO];
+    [pad removeFromSuperview];
+    pad.frame=CGRectMake(0,0,800,360);
+    [pad layoutIfNeeded];
 
     // No lift or frame callback is needed.
     [pad touchesBegan:at(r,500,145) withEvent:nil];
@@ -208,11 +236,53 @@ int main(void) { @autoreleasepool {
     assert(poll(128,128).left_x==128);
     pad.hidden=NO;
 
-    // A contact owned by a button doesn't become a dodge when dragged off it.
+    // Tap and hold still work. A swipe can start inside a button, move
+    // only 5 pt within it and lift before the next game poll.
     [pad touchesBegan:at(button,691,307) withEvent:nil];
-    [pad touchesMoved:at(button,500,145) withEvent:nil];
-    [pad touchesEnded:at(button,500,145) withEvent:nil];
-    poll(128,128);
+    [pad touchesEnded:at(button,694,307) withEvent:nil];
+    assert(poll(128,128).buttons==BTN_CROSS);
+    assert(!poll(128,128).buttons);
+    [pad touchesBegan:at(button,691,307) withEvent:nil];
+    [pad touchesEnded:at(button,691,302) withEvent:nil];
+    assert(!poll(128,0).buttons);
+    [pad touchesBegan:at(button,691,307) withEvent:nil];
+    [pad touchesCancelled:at(button,691,307) withEvent:nil];
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
+    assert(!poll(128,128).buttons);
+    [pad touchesBegan:at(button,691,307) withEvent:nil];
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
+    assert(poll(128,128).buttons==BTN_CROSS);
+    [pad touchesMoved:at(button,686,307) withEvent:nil];
+    assert(!poll(0,128).buttons);
+    [pad touchesEnded:at(button,686,307) withEvent:nil];
+    [pad reset];
+    // A button released just before a late poll must still be sampled.
+    [pad touchesBegan:at(button,691,307) withEvent:nil];
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
+    [pad touchesEnded:at(button,691,307) withEvent:nil];
+    assert(poll(128,128).buttons==BTN_CROSS);
+    assert(!poll(128,128).buttons);
+
+    // Taking over a held button only withdraws that button's unread press.
+    [pad touchesBegan:at(r,631,248) withEvent:nil];
+    [pad touchesEnded:at(r,631,248) withEvent:nil];
+    [pad touchesBegan:at(button,691,307) withEvent:nil];
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
+    [pad touchesMoved:at(button,696,307) withEvent:nil];
+    assert(poll(255,128).buttons==BTN_SQUARE);
+    [pad touchesEnded:at(button,696,307) withEvent:nil];
+    [pad reset];
+
+    // A coalesced peak over a button must not also fire a tap.
+    [pad touchesBegan:at(button,691,307) withEvent:nil];
+    at(peak,696,307);
+    stroke.samples=@[peak,button];
+    [pad touchesEnded:at(button,691,307) withEvent:stroke];
+    assert(!poll(255,128).buttons);
+    [pad touchesBegan:at(button,691,307) withEvent:nil];
+    pad.hidden=YES;
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
+    assert(!poll(128,128).buttons);
     puts("iPhone swipe to guest pad tests passed");
     return 0;
 } }
