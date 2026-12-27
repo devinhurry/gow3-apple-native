@@ -176,7 +176,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 
 @interface G3Launcher : UIView
 @property(nonatomic,readonly) UIButton *play, *choose, *editions;
-@property(nonatomic,readonly) G3LauncherChoice *scene, *output, *rate;
+@property(nonatomic,readonly) G3LauncherChoice *aspect, *scene, *output, *rate;
 @property(nonatomic,readonly) UISwitch *hud, *frameGen, *metalFX, *performance, *audio;
 @property(nonatomic,copy) void (^resetPage)(BOOL diagnostics);
 @property(nonatomic,copy) void (^returnToGame)(void);
@@ -190,7 +190,8 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 @implementation G3Launcher {
     UIImageView *_background, *_title;
     UIImage *_stroke;
-    UIView *_home, *_settings, *_display, *_logs, *_top, *_bottom, *_divider;
+    UIView *_home, *_settings, *_logs, *_top, *_bottom, *_divider, *_logRule;
+    UIScrollView *_display;
     UILabel *_credit, *_build, *_ornament, *_memory, *_message, *_heading, *_foot;
     G3ShaderWarning *_warning;
     UIButton *_open, *_back, *_reset, *_graphics, *_effects, *_input, *_diagnostics, *_rom;
@@ -198,7 +199,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     G3LauncherQuality *_quality;
     G3LauncherControls *_controls;
     NSArray<UILabel *> *_captions;
-    NSArray<UIView *> *_rules;
+    NSArray<UIView *> *_displayRules;
     NSString *_resolution;
     unsigned _outputHeight, _cap;
 }
@@ -255,18 +256,22 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _diagnostics=g3Button(_settings,@" 诊断日志",self,@selector(showTab:));
     _tabs=@[_graphics,_effects,_input,_diagnostics];
     _top=g3Rule(_settings); _bottom=g3Rule(_settings); _divider=g3Rule(_settings);
-    _display=[UIView new]; [_settings addSubview:_display];
+    _display=[UIScrollView new];
+    _display.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;
+    [_settings addSubview:_display];
     _quality=[[G3LauncherQuality alloc] initWithFrame:CGRectZero]; [_settings addSubview:_quality];
     _controls=[[G3LauncherControls alloc] initWithFrame:CGRectZero]; [_settings addSubview:_controls];
     _logs=[UIView new]; [_settings addSubview:_logs];
+    _aspect=[[G3LauncherChoice alloc] initWithName:@"画面比例"];
     _scene=[[G3LauncherChoice alloc] initWithName:@"内部渲染"];
     _output=[[G3LauncherChoice alloc] initWithName:@"输出分辨率"];
     _rate=[[G3LauncherChoice alloc] initWithName:@"原始帧率"];
-    for (UIView *row in @[_scene,_output,_rate]) [_display addSubview:row];
+    for (UIView *row in @[_aspect,_scene,_output,_rate]) [_display addSubview:row];
     _frameGen=[UISwitch new]; _hud=[UISwitch new]; _metalFX=[UISwitch new]; _performance=[UISwitch new]; _audio=[UISwitch new];
     _captions=@[g3Text(_display,@"MetalFX 放大"),g3Text(_display,@"性能浮窗"),g3Text(_display,@"光流补帧"),
                 g3Text(_logs,@"性能诊断"),g3Text(_logs,@"掉音诊断")];
-    _rules=@[g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_logs)];
+    _displayRules=@[g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display)];
+    _logRule=g3Rule(_logs);
     NSUInteger i=0;
     for (UISwitch *control in @[_metalFX,_hud,_frameGen,_performance,_audio]) {
         UILabel *caption=_captions[i++];
@@ -309,7 +314,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
         button.selected=button==sender;
         [button setBackgroundImage:button.selected ? _stroke : nil forState:UIControlStateNormal];
     }
-    if (sender==_graphics && self.returnToGame) _foot.text=@"分辨率和浮窗返回游戏后生效，帧率设置下次启动生效。";
+    if (sender==_graphics && self.returnToGame) _foot.text=@"切换比例后先居中裁切，视野和帧率下次启动生效。";
     else if (sender==_input) _foot.text=@"未连接手柄时手机震动，连接后只震动手柄。";
     else if (sender==_effects) _foot.text=@"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。";
     else if (sender==_diagnostics) _foot.text=@"下次启动游戏时记录到 log.txt";
@@ -412,20 +417,21 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     CGFloat left=safe.origin.x+w*.045, top=safe.origin.y;
     CGFloat right=CGRectGetMaxX(safe)-w*.045;
     _heading.font=g3TitleFont(6*u);
-    _heading.frame=CGRectMake(left,top,w*.91,h*.19);
-    _back.frame=CGRectMake(left,top,90,h*.19);
-    _reset.frame=CGRectMake(right-105,top,105,h*.19);
+    CGFloat header=h*(h<420 ? .15 : .19),footer=h*(h<420 ? .11 : .15);
+    _heading.frame=CGRectMake(left,top,w*.91,header);
+    _back.frame=CGRectMake(left,top,90,header);
+    _reset.frame=CGRectMake(right-105,top,105,header);
     _back.titleLabel.font=_reset.titleLabel.font=[UIFont systemFontOfSize:MAX(14,3.4*u)];
-    _top.frame=CGRectMake(left,top+h*.19,w*.91,1);
-    _bottom.frame=CGRectMake(left,top+h*.85,w*.91,1);
-    _foot.frame=CGRectMake(left,CGRectGetMaxY(_bottom.frame),w*.91,h*.14);
+    _top.frame=CGRectMake(left,top+header,w*.91,1);
+    _bottom.frame=CGRectMake(left,top+h-footer,w*.91,1);
+    _foot.frame=CGRectMake(left,CGRectGetMaxY(_bottom.frame),w*.91,footer-1);
     _foot.font=[UIFont systemFontOfSize:MAX(12,3*u)];
     CGFloat row=MIN(94,MAX(44,h*.135)),origin=top+.52*h-row*2;
     CGFloat split=left+w*.28;
     _divider.frame=CGRectMake(split,origin,1,row*4);
     BOOL compact=w<560;
     if (compact) {
-        // Fit the tab strip and all four rows between the two rules.
+        // Stack the tabs above the settings on narrow screens.
         row=MIN(78,h*.128);
         origin=top+h*.52-row*1.5;
         split=left-w*.045;
@@ -443,21 +449,31 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
         if (!compact && !tab.currentImage) [tab setImage:[UIImage systemImageNamed:symbols[i]] forState:UIControlStateNormal];
     }
     CGFloat inset=split+w*.045;
-    _display.frame=_quality.frame=_controls.frame=_logs.frame=CGRectMake(inset,origin,right-inset,4*row);
     CGFloat span=right-inset;
-    CGFloat displayRow=4*row/5;
-    _scene.frame=CGRectMake(0,0,span,displayRow);
-    _output.frame=CGRectOffset(_scene.frame,0,displayRow);
-    _rate.frame=CGRectOffset(_scene.frame,0,displayRow*2);
-    for (NSUInteger i=0;i<_rules.count;i++) _rules[i].frame=CGRectMake(0,i<4 ? displayRow*(i+1) : row,span,.5);
+    _quality.frame=_controls.frame=_logs.frame=CGRectMake(inset,origin,span,4*row);
+    _logRule.frame=CGRectMake(0,row,span,.5);
+    // Keep all six rows visible on phones. Very short windows can scroll
+    // without compressing the switches or their neighbouring touch targets.
+    NSArray<G3LauncherChoice *> *choices=_aspect.hidden ? @[_output,_rate] : @[_aspect,_scene,_output,_rate];
+    NSUInteger count=choices.count+2;
+    CGFloat available=CGRectGetMinY(_bottom.frame)-CGRectGetMaxY(_top.frame)-6;
+    CGFloat displayHeight=compact ? 4*row : MIN(available,MAX(4*row,44*count));
+    CGFloat displayRow=MAX(38,displayHeight/count);
+    _display.frame=CGRectMake(inset,origin+(4*row-displayHeight)/2,span,displayHeight);
+    _display.contentSize=CGSizeMake(span,displayRow*count);
+    for (NSUInteger i=0;i<choices.count;++i) choices[i].frame=CGRectMake(0,i*displayRow,span,displayRow);
+    for (NSUInteger i=0;i<_displayRules.count;++i) {
+        _displayRules[i].hidden=i+1>=count;
+        _displayRules[i].frame=CGRectMake(0,displayRow*(i+1),span,.5);
+    }
     NSUInteger i=0;
     for (UISwitch *control in @[_metalFX,_hud,_frameGen,_performance,_audio]) {
         CGFloat height=i<3 ? displayRow : row;
-        CGFloat center=(i<2 ? 4.5 : i==2 ? 3.5 : i-2.5)*height;
+        CGFloat center=(i<2 ? count-.5 : i==2 ? count-1.5 : i-2.5)*height;
         CGFloat cell=i<2 ? span*.4625 : span;
         CGFloat x=i==1 ? span-cell : 0;
         UILabel *caption=_captions[i++];
-        caption.font=[UIFont systemFontOfSize:MIN(23,MAX(14,row*.28)) weight:UIFontWeightMedium];
+        caption.font=[UIFont systemFontOfSize:MIN(23,MAX(14,height*.28)) weight:UIFontWeightMedium];
         caption.frame=CGRectMake(x,center-height/2,MAX(0,cell-control.bounds.size.width-9),height);
         control.center=CGPointMake(x+cell-control.bounds.size.width/2-4,center);
     }

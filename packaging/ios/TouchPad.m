@@ -213,7 +213,7 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
 }
 
 static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
-    CGFloat area=portrait ? MIN(height*0.52,350) : height;
+    CGFloat area=portrait ? g3PortraitPadHeight(height) : height;
     return MIN(1.24, MIN(area/320,width/(portrait ? 370 : 645)));
 }
 
@@ -255,7 +255,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     // are sibling views, and the portrait overlay keeps its original opacity.
     self.alpha=(editor || portrait) ? 1 : .8;
     if (geometryChanged || (portrait && !editor)) [self reset];
-    CGFloat area=portrait ? MIN(h*0.52,350) : h;
+    CGFloat area=portrait ? g3PortraitPadHeight(h) : h;
     CGFloat s=padScale(w,h,portrait);
     landscapeScale=s;
     BOOL phone=self.traitCollection.userInterfaceIdiom==UIUserInterfaceIdiomPhone;

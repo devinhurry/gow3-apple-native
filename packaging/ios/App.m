@@ -311,6 +311,19 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     [self refreshGraphicsMenu];
 }
 #if G3_PLAY_ASPECT
+- (G3PictureAspect)pictureAspect {
+    return _launcher ? g3MobileAspect(NSUserDefaults.standardUserDefaults) : G3PictureFill;
+}
+- (CGSize)launchViewport {
+    return g3PictureViewport(self.view.bounds.size,[self pictureAspect]);
+}
+- (void)selectAspect:(G3PictureAspect)aspect {
+    [NSUserDefaults.standardUserDefaults setInteger:aspect forKey:G3PictureAspectKey];
+    // The active guest owns its launch projection and VideoOut buffers.
+    // Resize the presentation view only until the next game launch.
+    if (_screen.showVideo) [self.view setNeedsLayout];
+    [self refreshGraphicsMenu];
+}
 - (void)selectMetalFX:(BOOL)enabled {
     [NSUserDefaults.standardUserDefaults setBool:enabled forKey:G3MetalFXKey];
     _screen.metalFXEnabled=enabled;
@@ -331,13 +344,12 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         if (_screen.currentSceneSize.width) return _screen.currentSceneSize;
         preset=432;
     }
-    CGSize view=_screen.showVideo ? _screen.playViewport : self.view.bounds.size;
-    if (view.width<=0 || view.height<=0) view=self.view.bounds.size;
+    CGSize view=_screen.showVideo ? _screen.playViewport : [self launchViewport];
     return g3PlayExtent(preset,view.width,view.height);
 }
 
 - (void)selectScene:(G3PlayExtent)size preset:(unsigned)preset adaptive:(BOOL)adaptive {
-    if (!_screen.showVideo) _screen.playViewport=self.view.bounds.size;
+    if (!_screen.showVideo) _screen.playViewport=[self launchViewport];
     if (!(adaptive ? [_screen requestAdaptiveScene] : [_screen requestSceneSize:size])) {
         UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"无法应用这个尺寸"
             message:@"请输入有效的像素宽高，或选择较小的尺寸以减少显存占用。" preferredStyle:UIAlertControllerStyleAlert];
@@ -359,7 +371,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 - (void)editScene {
     G3PlayExtent size=[self sceneChoice];
     UIAlertController *editor=[UIAlertController alertControllerWithTitle:@"自定义内部渲染尺寸"
-        message:@"输入场景的宽和高（像素）。画面会按屏幕比例显示，游戏进度保持不变。"
+        message:@"输入场景的宽和高（像素）。画面会按所选比例显示，游戏进度保持不变。"
         preferredStyle:UIAlertControllerStyleAlert];
     for (unsigned i=0;i<2;i++) {
         [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
@@ -393,10 +405,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     automatic.subtitle=@"按 GPU 负载在 360p、432p 和 540p 间调整";
     automatic.state=adaptive ? UIMenuElementStateOn : UIMenuElementStateOff;
     [items addObject:automatic];
+    CGSize view=_screen.showVideo ? _screen.playViewport : [self launchViewport];
     for (NSNumber *value in @[@720,@540,@432,@360]) {
         unsigned preset=value.unsignedIntValue;
-        CGSize view=_screen.showVideo ? _screen.playViewport : self.view.bounds.size;
-        if (view.width<=0 || view.height<=0) view=self.view.bounds.size;
         G3PlayExtent size=g3PlayExtent(preset,view.width,view.height);
         NSString *label=[NSString stringWithFormat:@"%up  ·  %u × %u",preset,size.width,size.height];
         UIAction *action=[UIAction actionWithTitle:label image:nil identifier:nil handler:^(UIAction *action) {
@@ -435,13 +446,15 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 - (void)resetSettings:(BOOL)logs {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     NSArray *keys=logs ? @[G3PerformanceDiagnosticsKey,G3AudioDiagnosticsKey] :
-        @[@"G3PrePlayFPSCap",@"G3FrameGeneration",G3OutputHeightKey,G3MetalFXKey,@"G3ScenePreset",@"G3CustomSceneSize",@"G3AdaptiveScene",@"ShowGameFPS"];
+        @[@"G3PrePlayFPSCap",@"G3FrameGeneration",G3OutputHeightKey,G3PictureAspectKey,G3MetalFXKey,
+          @"G3ScenePreset",@"G3CustomSceneSize",@"G3AdaptiveScene",@"ShowGameFPS"];
     for (NSString *key in keys) [defaults removeObjectForKey:key];
     if (!logs) {
         [defaults removeObjectForKey:G3FPSOnlyKey];
         [defaults removeObjectForKey:G3MetalHUDKey];
 #if G3_PLAY_ASPECT
         if (_screen.showVideo) {
+            [self.view setNeedsLayout];
             [self selectOutput:0];
             [self selectMetalFX:NO];
             [self selectScene:[self sceneChoice] preset:720 adaptive:NO];
@@ -482,6 +495,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     [_launcher.output show:g3OutputLabel(output) menu:outputs];
     NSString *resolution=@"720p";
 #if G3_PLAY_ASPECT
+    G3PictureAspect aspect=[self pictureAspect];
+    UIMenu *aspects=g3MobileAspectMenu(aspect,^(G3PictureAspect choice) {
+        [weakSelf selectAspect:choice];
+    });
+    [_launcher.aspect show:g3AspectLabel(aspect) menu:aspects];
     UIMenu *scene=[self sceneMenu];
     UIAction *fx=[UIAction actionWithTitle:@"MetalFX 放大" image:nil identifier:nil handler:^(UIAction *action) {
         [weakSelf selectMetalFX:![NSUserDefaults.standardUserDefaults boolForKey:G3MetalFXKey]];
@@ -489,15 +507,15 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     fx.state=_launcher.metalFX.on ? UIMenuElementStateOn : UIMenuElementStateOff;
     fx.subtitle=_launcher.metalFX.enabled ? @"仅在输出大于游戏视频缓冲时生效" : @"此设备不支持 MetalFX";
     if (!_launcher.metalFX.enabled) fx.attributes=UIMenuElementAttributesDisabled;
-    _quickMenu.graphics=[UIMenu menuWithTitle:@"分辨率" children:@[scene,outputs,fx]];
+    _quickMenu.graphics=[UIMenu menuWithTitle:@"分辨率" children:@[aspects,scene,outputs,fx]];
     G3PlayExtent size=[self sceneChoice];
     if ([self adaptiveSceneSelected]) resolution=@"动态 360–540p";
     else if ([defaults objectForKey:@"G3CustomSceneSize"])
         resolution=[NSString stringWithFormat:@"%u×%u",size.width,size.height];
-    else resolution=[NSString stringWithFormat:@"%up",size.height];
+    else resolution=[NSString stringWithFormat:@"%ldp",(long)([defaults integerForKey:@"G3ScenePreset"] ?: 720)];
     [_launcher.scene show:resolution menu:scene];
 #else
-    _launcher.scene.hidden=YES;
+    _launcher.aspect.hidden=_launcher.scene.hidden=YES;
 #endif
     _quickMenu.resolution=[NSString stringWithFormat:@"%@ → %@",resolution,g3OutputLabel(output)];
     _quickMenu.rates=_launcher.rate.menu;
@@ -564,6 +582,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     if (_screen.showVideo) {
         CGRect bounds = self.view.bounds;
         if (CGRectIsEmpty(bounds)) return;
+#if G3_PLAY_ASPECT && !defined(G3_IOS_FIRST_BATTLE)
+        CGRect video=g3PictureFrame(bounds,self.view.safeAreaInsets,[self pictureAspect]);
+#else
         // In portrait keep the landscape game above the controls.
         CGRect video=bounds;
         if (bounds.size.height>bounds.size.width) {
@@ -576,6 +597,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
             video.origin.y=self.view.safeAreaInsets.top;
             video.size.height=bounds.size.width*display.height/display.width;
         }
+#endif
         _art.frame=video;
 #if !defined(G3_IOS_FIRST_BATTLE)
         if (_launcher.returnToGame) _launcher.frame=bounds;
@@ -632,6 +654,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     }
 #ifdef GOW3_IOS_PLAY
     _stack.hidden = _screen.showVideo;
+    self.view.backgroundColor=_screen.showVideo ? UIColor.blackColor : [UIColor colorWithWhite:.045 alpha:1];
     _pad.hidden = !_screen.showVideo;
 #if !defined(G3_IOS_FIRST_BATTLE)
     [_quickMenu place];
@@ -877,7 +900,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _screen.mobilePresentationFPSCap=cap;
     _screen.frameGeneration=g3CanGenerate(cap) && _launcher.frameGen.on;
 #if G3_PLAY_ASPECT
-    _screen.playViewport=self.view.bounds.size;
+    _screen.playViewport=[self launchViewport];
     if (_launcher) {
         _screen.playQuality=g3MobileQuality(NSUserDefaults.standardUserDefaults);
         _screen.metalFXEnabled=_launcher.metalFX.on;
@@ -887,6 +910,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         return;
     }
     [self refreshGraphicsMenu];
+    G3PlayExtent logical=_screen.playExtent;
+    g3_mobile_log("preplay-picture aspect=%s video=%ux%u",g3AspectLabel([self pictureAspect]).UTF8String,
+                  logical.width,logical.height);
 #endif
     g3_mobile_log("preplay-graphics presentation-cap=%u output-height=%u metalfx=%d framegen=%d",cap,_playOutputHeight,_launcher.metalFX.on,_screen.frameGeneration);
     const int audioDiagnostics=_playButton ? g3AudioDiagnosticsChoice(NSUserDefaults.standardUserDefaults) : -1;

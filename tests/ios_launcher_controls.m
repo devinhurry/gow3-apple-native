@@ -3,6 +3,7 @@
 // xcrun -sdk iphonesimulator clang -target arm64-apple-ios26.0-simulator -fobjc-arc -fblocks tests/ios_launcher_controls.m -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework MetalKit -o /tmp/g3-controls-test
 // xcrun simctl spawn booted /tmp/g3-controls-test
 #import "../packaging/ios/Launcher.h"
+#import "../packaging/ios/MobileOutputSettings.h"
 #include <assert.h>
 
 static unsigned strength;
@@ -38,8 +39,66 @@ static G3Launcher *openControls(CGRect frame) {
     return launcher;
 }
 
+static void checkPictureAspect(NSUserDefaults *prefs) {
+    [prefs removeObjectForKey:G3PictureAspectKey];
+    assert(g3MobileAspect(prefs)==G3PictureFill);
+    [prefs setInteger:G3Picture4x3 forKey:G3PictureAspectKey];
+    UIMenu *menu=g3MobileAspectMenu(g3MobileAspect(prefs),^(G3PictureAspect aspect) {});
+    NSArray *labels=@[@"铺满",@"16:9",@"4:3"];
+    assert(menu.children.count==labels.count);
+    for (NSUInteger i=0;i<labels.count;i++) {
+        UIAction *item=(UIAction *)menu.children[i];
+        assert([labels[i] isEqual:item.title]);
+        assert((item.state==UIMenuElementStateOn)==(i==G3Picture4x3));
+    }
+    [prefs removeObjectForKey:G3PictureAspectKey];
+
+    CGRect phone=CGRectMake(10,12,912,420);
+    assert(CGRectEqualToRect(g3PictureFrame(phone,UIEdgeInsetsZero,G3PictureFill),phone));
+    for (G3PictureAspect aspect=G3Picture16x9;aspect<=G3Picture4x3;aspect++) {
+        CGSize view=g3PictureViewport(phone.size,aspect);
+        G3PlayExtent game=g3PlayExtent(720,view.width,view.height);
+        assert(game.width==1280 && game.height==(aspect==G3Picture16x9 ? 720 : 960));
+        CGRect video=g3PictureFrame(phone,UIEdgeInsetsZero,aspect);
+        assert(fabs(CGRectGetMidX(video)-CGRectGetMidX(phone))<.01);
+        assert(video.origin.y==phone.origin.y && video.size.height==phone.size.height);
+        assert(fabs(video.size.width*game.height/game.width-video.size.height)<.01);
+    }
+    CGRect tablet=CGRectMake(0,0,1024,768);
+    assert(CGRectEqualToRect(g3PictureFrame(tablet,UIEdgeInsetsZero,G3Picture16x9),CGRectMake(0,96,1024,576)));
+    CGRect portrait=CGRectMake(0,0,768,860);
+    UIEdgeInsets insets=UIEdgeInsetsMake(40,0,20,0);
+    CGRect video=g3PictureFrame(portrait,insets,G3Picture4x3);
+    assert(video.origin.y==40 && CGRectGetMidX(video)==384);
+    assert(fabs(video.size.width/video.size.height-4./3.)<.001);
+    assert(CGRectGetMaxY(video)<=840-g3PortraitPadHeight(800));
+
+    for (NSValue *value in @[[NSValue valueWithCGSize:CGSizeMake(320,568)],
+                             [NSValue valueWithCGSize:CGSizeMake(568,320)],
+                             [NSValue valueWithCGSize:CGSizeMake(568,270)],
+                             [NSValue valueWithCGSize:CGSizeMake(844,390)],
+                             [NSValue valueWithCGSize:CGSizeMake(1024,768)]]) {
+        CGSize size=value.CGSizeValue;
+        CGRect frame=(CGRect){CGPointZero,size};
+        G3Launcher *launcher=[[G3Launcher alloc] initWithFrame:frame];
+        [launcher openSettings];
+        [launcher.aspect show:@"4:3" menu:menu];
+        [launcher layoutSettings:frame unit:MIN(7,MIN(size.height/100,size.width/120))];
+        UIScrollView *display=(UIScrollView *)launcher.aspect.superview;
+        assert(!display.hidden && !launcher.aspect.hidden);
+        assert([[launcher.aspect valueForKeyPath:@"value.accessibilityValue"] isEqual:@"4:3"]);
+        assert(fabs(CGRectGetMinY(launcher.scene.frame)-CGRectGetMaxY(launcher.aspect.frame))<.01);
+        assert(!CGRectIntersectsRect(launcher.rate.frame,launcher.frameGen.frame));
+        assert(!CGRectIntersectsRect(launcher.frameGen.frame,launcher.hud.frame));
+        assert(CGRectGetMaxY(launcher.hud.frame)<=display.contentSize.height);
+        if (size.height>=320) assert(CGRectGetMaxY(launcher.hud.frame)<=display.bounds.size.height);
+        else assert(display.contentSize.height>display.bounds.size.height);
+    }
+}
+
 int main(void) { @autoreleasepool {
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    checkPictureAspect(prefs);
     [prefs removeObjectForKey:@"G3QuickOpacity"];
     [prefs removeObjectForKey:G3RumbleEnabledKey];
     [prefs removeObjectForKey:G3RumbleStrengthKey];

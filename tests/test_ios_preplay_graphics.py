@@ -247,7 +247,13 @@ int main(void) {
         self.assertIn("g3ApplyOutput(_art,height)",app)
         self.assertIn("[fx encodeToCommandBuffer:commands]",screen)
         self.assertIn("_host30.fallbackDrawable=nil",screen)
-        self.assertIn("_screen.playViewport=self.view.bounds.size",app)
+        self.assertIn("_screen.playViewport=[self launchViewport]",app)
+        self.assertIn("g3PictureViewport(self.view.bounds.size,[self pictureAspect])",app)
+        self.assertIn("g3PictureFrame(bounds,self.view.safeAreaInsets,[self pictureAspect])",app)
+        self.assertIn("_screen.showVideo ? _screen.playViewport : [self launchViewport]",app)
+        self.assertIn("[_launcher.aspect show:g3AspectLabel(aspect) menu:aspects]",app)
+        reset=app.split("- (void)resetSettings:",1)[1].split("- (void)refreshGraphicsMenu",1)[0]
+        self.assertIn("G3PictureAspectKey",reset)
         host=(IOS.parents[1]/"tests/ios_play.m").read_text()
         for viewport in ("bounds.size", "CGSizeMake(view.width,view.height)"):
             self.assertRegex(host, r"screen\.playViewport="+re.escape(viewport)+r";\s*if \(!configureScene\(screen\)\)")
@@ -283,6 +289,6 @@ int main(void) {
         self.assertNotIn("g3PrePlayPresentDelay",draw)
         self.assertIn("scene.generation",draw)
         self.assertIn("g3PlayExtent(720,viewport.width,viewport.height)",screen)
-        self.assertIn("children:@[scene,outputs,fx]",app)
+        self.assertIn("children:@[aspects,scene,outputs,fx]",app)
         self.assertIn("[_screen requestSceneSize:size]",app)
         self.assertIn(".width=1280,.height=720",screen)
