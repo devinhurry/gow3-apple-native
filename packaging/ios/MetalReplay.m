@@ -79,7 +79,7 @@ enum { G3QueryBatchMax=64 };
     G3Span writes[32];
     unsigned writeCount;
     uint64_t mapping;
-    BOOL untracked, usesVA;
+    BOOL untracked, usesVA, deferBegin;
 }
 @property(nonatomic,strong) id<MTL4CommandAllocator> allocator;
 @property(nonatomic,strong) id<MTL4CommandBuffer> commands;
@@ -90,6 +90,12 @@ enum { G3QueryBatchMax=64 };
 @property(nonatomic) NSUInteger encoders;
 @end
 @implementation G3Flight
+// Adapter for allocator_begin.inc. Its choice of allocator is unchanged.
+// Only the worker can begin a new borrower behind an unacknowledged query.
+- (void)beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)allocator {
+    _allocator=allocator;
+    if (!deferBegin) [_commands beginCommandBufferWithAllocator:allocator];
+}
 @end
 
 // A range can be bound through multiple guest VAs. Key the Metal window
@@ -249,6 +255,8 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     _Atomic uint64_t _scanoutResizes, _scanoutMerged;
     G3Cut _cut;
     unsigned _aheadDraws;
+    BOOL _queueQueries, _pendingQuery;
+    _Atomic uint64_t _queuedQueries;
     uint64_t _visibilityFence, _leadFrame, _leadThreshold;
     BOOL _ledQuery;
     _Atomic uint64_t _queryLeads, _queryLeadDraws;
@@ -326,6 +334,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     _traceQueries=options.traceQueries;
     _recordRequested=options.recordRequested;
     _mergeRequested=options.merge;
+    _queueQueries=!_strictWaits && !_mergeRequested && g3RenderSwitch("G3_QUEUE_QUERIES",true);
     // Read the vendored cut policy once at initialization, before any
     // encoder begins. Runtime controls require a clean process restart.
     const int cut=cut_draws(), busy=cut_busy_limit();
@@ -417,8 +426,9 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     g3Buffers=g3Commits=g3Held=0;
     _arena.resident=g3PendingSet(_arena.resident);
     _visibilityPool.resident=_arena.resident;
-    _vertex=rec_table(_vertex);
-    _fragment=rec_table(_fragment);
+    BOOL pack=g3RenderSwitch("G3_PACK_BINDINGS",true);
+    _vertex=g3RecordingTable(_vertex,pack);
+    _fragment=g3RecordingTable(_fragment,pack);
     return YES;
 }
 
@@ -427,6 +437,9 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     return _active.commands;
 }
 #if defined(G3_RECORD_TEST)
+- (void)testEncoderBlock:(dispatch_block_t)block {
+    rec_cb_block(_record,^(id<MTL4CommandBuffer> cb) { (void)cb; block(); });
+}
 - (id<MTLResidencySet>)testRealResidency { return g3RealSet(_active.residency); }
 #endif
 - (id<MTLResidencySet>)residency { return _active.residency; }
@@ -477,7 +490,8 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
 #define g_dev _device
 #define g_done (_timeline.done)
 #define g_cur_frame _allocatorFrame
-#define g_cb (f.commands)
+    f->deferBegin=_pendingQuery;
+#define g_cb f
 #define allocprof_level() 0
 #define MDIE(...) do { if (error) *error=ae; return NO; } while (0)
 #define mtl_wait_at(F,T,W) do { if (_profile) ++_waitSlot; if (![self waitFor:(F) error:error]) return NO; } while (0)
@@ -489,7 +503,6 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
 #undef g_cur_frame
 #undef g_done
 #undef g_dev
-    f.allocator=g_alloc4[g_alloc_cur];
     return YES;
 }
 
@@ -524,11 +537,14 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     _active.encoders=0;
     _active.queryLo=UINT64_MAX;
     _active.queryHi=0;
-    [_active.commands useResidencySet:g3RealSet(_active.residency)];
-    [_active.commands useResidencySet:g3RealSet(_arena.resident)];
-    if (_recording) {
-        g_rx_cb=_active.commands;
-        _record=(id)[DmRecCB new];
+    if (_recording) _record=(id)[DmRecCB new];
+    if (_pendingQuery) {
+        g3RecordBegin(_record,_active.commands,_active.allocator,_active.residency,_arena.resident);
+        _pendingQuery=NO;
+    } else {
+        [_active.commands useResidencySet:g3RealSet(_active.residency)];
+        [_active.commands useResidencySet:g3RealSet(_arena.resident)];
+        if (_recording) g_rx_cb=_active.commands;
     }
     return YES;
 }
@@ -695,7 +711,9 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
             if (!_leadFrame || _leadFrame!=_allocatorFrame || !_visibilityFence ||
                 _visibilityFence!=_issued || _cut.start || _cut.draws<_leadThreshold ||
                 !_active.encoders || _active.queryHi ||
-                atomic_load_explicit(&g_rx_queued,memory_order_acquire) ||
+                // The predecessor itself may still be in the recorder.
+                // No segment of this new flight has been handed off yet.
+                atomic_load_explicit(&g_rx_queued,memory_order_acquire)>(unsigned)_active->deferBegin ||
                 _timeline.signal.signaledValue>=_issued) return YES;
             lead=YES;
         }
@@ -879,7 +897,14 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
                 if (_onFailure) _onFailure(feedback.error);
             }
         }];
-        if (_recording) {
+        // GOW3rehooked RecordBlocks: hand off closed work in walk order
+        // while the producer prepares the next block. Only sealVisibility
+        // immediately begins a successor with no intervening queue access.
+        if (_recording && _queueQueries && !wait && reason==G3Query && f.queryHi && !_movieJob && _videoSlot<0) {
+            g3RecordQuery(_record,options,timeline,sequence);
+            _pendingQuery=YES;
+            if (_profile) ++_queuedQueries;
+        } else if (_recording) {
             if (!g3RecordTerminal(_record,options,sequence)) {
                 NSError *failure=[NSError errorWithDomain:@"G3Record" code:2
                     userInfo:@{NSLocalizedDescriptionKey:@"Metal 4 segment encoding failed"}];
@@ -1649,10 +1674,17 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
 #undef ReplayFormat
     if (_merge) printf("Metal 4 batches at %u: %.2f buffers, %.2f commits, %.2f saved, %.2f held per output\n",
         _frames,buffers/60.,commits/60.,(buffers-commits)/60.,held/60.);
-    if (_recording) printf("Metal 4 record at %u: %.1f calls, %.3f ms encode CPU, %.3f ms drain, %.1f drains, %.2f backpressure stalls per output\n",
-        _frames,atomic_exchange(&g3RecCalls,0)/60.,atomic_exchange(&g3RecCPU,0)/6e7,
-        atomic_exchange(&g3RecWait,0)/6e7,atomic_exchange(&g3RecDrains,0)/60.,
-        atomic_exchange(&g3RecStalls,0)/60.);
+    if (_recording) {
+        char record[256];
+        snprintf(record,sizeof(record),"Metal 4 record at %u: %.1f calls, %.3f ms encode CPU, %.3f ms drain, %.1f drains, %.2f backpressure stalls per output",
+            _frames,atomic_exchange(&g3RecCalls,0)/60.,atomic_exchange(&g3RecCPU,0)/6e7,
+            atomic_exchange(&g3RecWait,0)/6e7,atomic_exchange(&g3RecDrains,0)/60.,
+            atomic_exchange(&g3RecStalls,0)/60.);
+        g3ReplaySummary(record);
+        snprintf(record,sizeof(record),"Metal 4 handoff at %u: %.2f async queries, %.1f records saved per output",
+                 _frames,atomic_exchange(&_queuedQueries,0)/60.,atomic_exchange(&g3RecSavings,0)/60.);
+        g3ReplaySummary(record);
+    }
     uint64_t nullInputs=atomic_exchange(&_zeroBinds,0);
     if (nullInputs) printf("Metal 4 null vertex inputs at %u: %.1f bindings, %.3f MiB reused per output\n",
          _frames,nullInputs/60.,atomic_exchange(&_zeroBytes,0)/(60.*1048576.));

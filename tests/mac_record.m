@@ -22,6 +22,7 @@ extern unsigned g3TestLargestChunk(void);
 
 @interface G3MetalReplay (RecordFixture)
 - (id<MTLResidencySet>)testRealResidency;
+- (void)testEncoderBlock:(dispatch_block_t)block;
 @end
 
 enum { Pixels=64, DrawsPerSegment=16, Segments=Pixels/DrawsPerSegment,
@@ -171,7 +172,12 @@ static BOOL prepareCompute(G3RecordCase *c,id<MTL4ComputeCommandEncoder> encoder
                            id<MTLComputePipelineState> pipeline) {
     CHECK(encoder);
     orderedCompute(encoder);
-    [c.replay.fragment setTexture:c.duplicate.gpuResourceID atIndex:0];
+    // One mixed run spans the compact record boundary. Standalone and
+    // packed paths must see the identical final texture and address.
+    for (unsigned i=0;i<4;i++) {
+        [c.replay.fragment setAddress:c.inputs.gpuAddress atIndex:0];
+        [c.replay.fragment setTexture:(i==3 ? c.duplicate : c.image).gpuResourceID atIndex:0];
+    }
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:c.replay.fragment];
     return YES;
@@ -431,6 +437,15 @@ static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipe
     [c.queue waitForEvent:gate value:2];
     CHECK([r begin:&error] && [r submit:NO reason:G3Present error:&error]);
     CHECK([r begin:&error] && [r visibility:counts from:0 count:1 event:0x200080]);
+    // In the default mode, hold the encode thread *before* its commit.
+    // The CP must still be able to close this query and prepare the next
+    // two batches without reusing the open Metal allocator on this thread.
+    dispatch_semaphore_t release=dispatch_semaphore_create(0);
+    __block _Atomic bool stalled=false;
+    if (ahead) [r testEncoderBlock:^{
+        if (dispatch_semaphore_wait(release,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)))
+            stalled=true;
+    }];
     CHECK([r sealVisibility:&error] && [r pendingVisibility:0x200080]);
     __block _Atomic unsigned posted=0;
     [r onCompletion:^BOOL{ ++posted; return YES; }];
@@ -443,6 +458,8 @@ static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipe
         CHECK([r cutAfterEncoder]);
         CHECK((r.commands!=before)==(ahead && i==1));
     }
+    dispatch_semaphore_signal(release);
+    CHECK(!stalled);
     uint64_t word=0;
     CHECK(pread(queryFD,&word,8,16384+128)==8 && !word && !posted);
     gate.signaledValue=2;

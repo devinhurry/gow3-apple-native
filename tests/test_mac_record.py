@@ -84,6 +84,8 @@ class MacRecord(unittest.TestCase):
                 env = os.environ.copy()
                 env["G3_OPTIMIZE_MATERIALS"] = mode
                 env["G3_METAL_STATS"] = "1"
+                env["G3_PACK_BINDINGS"] = "0" if policy == "bounded" else "1"
+                env["G3_QUEUE_QUERIES"] = "0" if policy == "bounded" else "1"
                 env["DM_NVN_ENC_THREAD"] = mode
                 env["DM_NVN_SUB_MERGE"] = merge
                 for key in ("DM_NVN_CUT", "DM_NVN_CUT_BUSY", "DM_NVN_PASS_SPLIT", "DM_NVN_PASS_SPLIT_MAX"):
@@ -102,6 +104,9 @@ class MacRecord(unittest.TestCase):
                 self.assertIn(f"PASS: Metal 4 record mode={mode} merge={merge}", result.stdout)
                 self.assertRegex(result.stdout, r"Metal 4 GPU spans at 60 samples=[1-9]\d* invalid=0 overflow=0 "
                                                 r"covered_ms=[\d.]+ gap_ms=[\d.]+ max_gap_ms=[\d.]+")
+                if mode == "1":
+                    saved = "0[.]0" if policy == "bounded" else "[1-9][0-9]*[.][0-9]"
+                    self.assertRegex(result.stdout, rf"Metal 4 handoff at 60: .* {saved} records saved")
                 self.assertTrue(output.is_file(), result.stdout + result.stderr)
                 snapshots.append(output.read_bytes())
                 print(result.stdout, end="")
