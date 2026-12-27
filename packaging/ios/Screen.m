@@ -297,10 +297,8 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 #ifdef G3_IOS_FIRST_BATTLE
     BOOL _testOpeningD2;
 #endif
-#if TARGET_OS_OSX
     unsigned _copyOutputs, _copyTimed, _copyIndependent;
     double _copyAhead, _copyRun, _copyLate;
-#endif
     NSMutableSet<NSNumber *> *_twoSampleSurfaces;
     id<MTLTexture> _pendingDepth;
     uintptr_t _pendingDepthAddress;
@@ -667,9 +665,7 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
         if (!pending[i]) return 0;
 #if G3_PLAY_ASPECT
         scanout[i]=pending[i];
-#if TARGET_OS_OSX
         if (screen->_displayRing && ![G3ScanoutWrites track:scanout[i]]) return 0;
-#endif
         if (physical.width!=a->width || physical.height!=a->height) {
             pending[i]=[screen.device newTextureWithDescriptor:physical];
             if (!pending[i]) return 0;
@@ -804,25 +800,19 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     const id<MTL4CommandBuffer> batch[] = {commands};
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
     __block NSError *failed = nil;
-#if TARGET_OS_OSX
     const BOOL profile=_traceFetch;
     __block double start=0,end=0;
-#endif
     MTL4CommitOptions *options = [MTL4CommitOptions new];
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         (void)inFlight;
         failed = feedback.error;
-#if TARGET_OS_OSX
         if (profile) { start=feedback.GPUStartTime; end=feedback.GPUEndTime; }
-#endif
 #if TARGET_OS_IOS
         if (failed) g3_mobile_log("metal-scanout-feedback-error code=%ld",(long)failed.code);
 #endif
         dispatch_semaphore_signal(ready);
     }];
-#if TARGET_OS_OSX
     double before=profile ? CACurrentMediaTime() : 0;
-#endif
     if (!g3CommitMetal4(queue,batch,1,options,YES,NULL,nil,nil)) return NO;
 #if TARGET_OS_IOS
     uint64_t deadline=g3_mobile_active_ns()+10*NSEC_PER_SEC;
@@ -840,7 +830,6 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     if (dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC))) return NO;
 #endif
     if (failed) { *error = failed; return NO; }
-#if TARGET_OS_OSX
     if (profile) {
         // The serial VideoOut producer waits for GPU completion before the
         // CPU reads pixels. This interval can overlap replay of another job.
@@ -853,13 +842,12 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         }
         if (queue!=_queue) ++_copyIndependent;
         if (!(++_copyOutputs%60)) {
-            if (_copyTimed) fprintf(stderr,"Metal 4 scanout at %u: %u samples, %.3f ms queued, %.3f ms GPU, %.3f ms wakeup, %u independent\n",
+            if (_copyTimed) g3RenderLog("Metal 4 scanout at %u: %u samples, %.3f ms queued, %.3f ms GPU, %.3f ms wakeup, %u independent",
                  _copyOutputs,_copyTimed,_copyAhead*1000/_copyTimed,_copyRun*1000/_copyTimed,_copyLate*1000/_copyTimed,_copyIndependent);
             _copyTimed=_copyIndependent=0;
             _copyAhead=_copyRun=_copyLate=0;
         }
     }
-#endif
     return YES;
 }
 
@@ -1109,19 +1097,15 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     G3PaceWindowStats pacingWindow;
     double pacingSpan=0;
     if (pacingScene) {
-        // This serial producer is the only caller of publishOn:. The exact
+        // This serial producer is the only caller of publishCompleted. The
         // picture is not visible until that call below.
         @synchronized(_displayRing) { upcoming=_displayRing->picture+1; }
         pacingReport=[self pacingCopy:upcoming scene:pacingScene source:g3PaceStableSource(sourceBefore,sourceAfter)
                                summary:&pacingWindow span:&pacingSpan];
     }
 #endif
-#if TARGET_OS_OSX
     // submit: has already waited for this copy's successful feedback.
     if (_displayRing) [_displayRing publishCompleted];
-#else
-    if (_displayRing) [_displayRing publishOn:_queue];
-#endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     if (pacingReport) g3PacingReport(pacingScene,upcoming,pacingWindow,pacingSpan,"copies",
                                      atomic_load(&_videoOutSize),_singleSample ? 1 : 2);

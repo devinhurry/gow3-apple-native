@@ -184,6 +184,7 @@ def info(part=False, *, play=False, bundle_suffix=None):
                 CFBundleShortVersionString="0.3.0" if play else "0.1.0", CFBundleVersion=("17" if os.getenv("G3_IOS_FIRST_BATTLE_BUILD")=="1" else "28") if play else "1",
                 CFBundleDevelopmentRegion="zh_CN",
                 CFBundleSupportedPlatforms=["iPhoneOS"],
+                **({"LSSupportsGameMode": True} if play else {}),
                 CFBundleIconFiles=["Icon.png"], UILaunchScreen={}, MinimumOSVersion="26.0",
                 UIDeviceFamily=[1, 2], LSRequiresIPhoneOS=True, UIRequiredDeviceCapabilities=["arm64", "metal"],
                 UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True,

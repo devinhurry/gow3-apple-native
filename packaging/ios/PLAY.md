@@ -296,6 +296,8 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 
 - `preplay-performance-diagnostics` 确认本次生效，`GNM worker CPU ... worker wall ...` 分开报告线程 CPU 时间与经过时间。
 - `Metal 4 policy` 每 60 次输出记录当前提交槽位上限、长通道拆分阈值、提前提交阈值和编码线程每批命令上限。`Metal 4 uniform snapshots` 每 60 个 GNM 作业记录常量复用开关、命中次数和节省的临时缓冲大小。两组数据的统计区间可能不同。
+- `Metal 4 GPU spans` 合并本组收到的游戏队列 GPU 执行区间。每次输出平均覆盖 `covered_ms` 毫秒，区间之间平均空档合计 `gap_ms` 毫秒，整组最长空档为 `max_gap_ms` 毫秒。无有效区间、时间戳异常或区间表溢出时省略这三项。显示队列可以利用这些空档。各类提交按结束原因分组，`query` 可能包含此前的几百次绘制。
+- `Metal 4 scanout` 每 60 次 VideoOut 复制报告提交到 GPU 开始的时间、GPU 执行时间、完成到线程唤醒的时间及走独立队列的次数。看 `Metal 4 result waits` 时，注意提交线程等查询结果的时间会与 GPU 绘制重叠。
 - 性能诊断开启时，`pso-hitch` 也会记录现场着色器在管线创建前超过 2 ms 的阶段。`live-ps-resolve` 包含片元程序匹配、翻译和绑定，`live-ps-library` 包含创建或等待 Metal 库。顶点程序用 `live-vs-` 前缀。
 - `present-actual-intervals` 的 `last_render` 是报告时最近一次已记录的新绘制尺寸（未知时为 0x0），`host_samples` 是客体 2× 表面对应的宿主采样数。窗口内可能发生过切换。
 - 看卡顿时读 `present-actual-intervals` 的 `p99_ms`、`max_ms` 和 `low1_fps`。在同一前台会话中，按有效上屏时间去重、排序，保留跨窗口的间隔。`intervals` 是间隔总数，`low1_count` 是最慢 1% 的数量（向上取整），`low1_fps` 是这些间隔平均秒数的倒数。窗口小于等于 100 个间隔时只看最慢一次。`valid=0` 时不读这些数值。这些数据只反映该窗口的上屏节奏，可能包含重复画面。

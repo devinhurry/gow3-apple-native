@@ -21,12 +21,10 @@ __attribute__((objc_direct_members))
     unsigned videoSlot;
     uintptr_t colorAddress, secondAddress, depthAddress;
     BOOL skipSplit;
-#if TARGET_OS_OSX
     BOOL vertexImagesOrdered;
     id<MTLTexture> bgrSource[4], bgrView[4];
     MTLPixelFormat bgrFormat[4];
     unsigned nextBGR;
-#endif
     BOOL cleared, discardDepth, stencilOnly;
     G3PlayExtent logicalColor, logicalDepth;
     G3Range auxiliary[2], clipTransform;
@@ -79,7 +77,6 @@ static inline G3PlayExtent g3PassSize(G3Pass *pass,id<MTLTexture> texture) {
 // use this after validating the live surface or resolving the current MSAA
 // contents. Bindings can name a new Metal object at the same guest address.
 static inline id<MTLTexture> g3PassBGR(G3Pass *pass,id<MTLTexture> texture,MTLPixelFormat format) {
-#if TARGET_OS_OSX
     if (pass && texture) {
         for (unsigned i=0;i<4;++i)
             if (pass->bgrSource[i]==texture && pass->bgrFormat[i]==format) return pass->bgrView[i];
@@ -92,6 +89,5 @@ static inline id<MTLTexture> g3PassBGR(G3Pass *pass,id<MTLTexture> texture,MTLPi
         }
         return view;
     }
-#endif
     return g3BGR(texture,format);
 }

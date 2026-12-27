@@ -1694,9 +1694,7 @@ retryPipeline:
         _pass=batch;
     }
     id<MTL4RenderCommandEncoder> encoder=batch.encoder;
-#if TARGET_OS_OSX
     if (vertex.images) g3OrderVertexImages(encoder,&batch->vertexImagesOrdered);
-#endif
 #if G3_INTERNAL_RASTER_METRICS
     id<MTLTexture> raster=base ?: depth;
     G3PlayExtent logical=base ? batch->logicalColor : batch->logicalDepth;

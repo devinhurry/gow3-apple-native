@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Mac adaptation of nxnative's DM_PRESENT_QUEUE and present_copy. See
+// Apple adaptation of nxnative's DM_PRESENT_QUEUE and present_copy. See
 // third_party/nxnative/README.md for the exact MIT-licensed source ranges.
 #pragma once
 #import <Metal/Metal.h>
 #import "PresentRingError.h"
 #include <stdlib.h>
 
-#if TARGET_OS_OSX
 #import <objc/runtime.h>
 
 // Only a separate, scaled-to-logical VideoOut resolve has a closed set of
@@ -55,9 +54,8 @@ static const char g3ScanoutKey;
 // Caller holds this allocation's monitor through synchronous copy feedback.
 - (BOOL)ready { return _ready; }
 @end
-#endif
 
-// One serial VideoOut producer, one AppKit consumer. The display can redraw
+// One serial VideoOut producer, one display consumer. The display can redraw
 // the same picture multiple times, so each read needs a distinct ticket.
 typedef struct {
     id<MTLTexture> tex;
@@ -239,7 +237,6 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 }
 - (BOOL)copyFrom:(id<MTLTexture>)source into:(G3Picture *)slot gameQueue:(id<MTL4CommandQueue>)game
        submitAndWait:(BOOL (^)(id<MTL4CommandQueue>))copy {
-#if TARGET_OS_OSX
     // Hold only this allocation until GPU feedback. Another slot can be
     // written concurrently. No lock survives into refresh pacing.
     G3ScanoutWrites *writes=[G3ScanoutWrites forTexture:source];
@@ -249,7 +246,6 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
             return copy(g_pq4);
         }
     }
-#endif
     [self waitForReaders:slot on:game];
     return copy(game);
 }

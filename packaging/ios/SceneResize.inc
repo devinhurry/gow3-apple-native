@@ -129,14 +129,10 @@
     id<MTLTexture> target=_targets[slot];
     id<MTLTexture> logical=_scanoutTargets[slot];
     if (target!=logical) {
-#if TARGET_OS_OSX
         G3ScanoutWrites *writes=[G3ScanoutWrites forTexture:logical];
         [writes beginWrite];
-#endif
         if (![self resizeTexture:target into:logical error:error]) return NO;
-#if TARGET_OS_OSX
         if (writes) [_replay onCompletion:^BOOL{ return [writes finishWrite]; }];
-#endif
     }
     atomic_store_explicit(&_slotScene[slot],g3PackScene(_scene),memory_order_release);
     return YES;
@@ -205,12 +201,10 @@
     }
     if (![self drain:error]) return NO;
     for (unsigned i=0;i<16;i++) {
-#if TARGET_OS_OSX
         // At native size the game writes the logical texture directly.
         // Revoke the completed resolve before installing any new writer.
         G3ScanoutWrites *writes=[G3ScanoutWrites forTexture:_scanoutTargets[i]];
         if (writes && ![writes invalidate]) return NO;
-#endif
         _targets[i]=video[i];
     }
     for (NSNumber *slot in pending) {

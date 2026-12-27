@@ -56,6 +56,12 @@ class PlayBuild(unittest.TestCase):
             self.assertEqual(metadata["revision"], "bade123")
             datetime.strptime(metadata["date"], "%Y.%m.%d")
 
+    def test_game_mode_is_available_in_play(self):
+        for suffix in (None, "v2-perf"):
+            metadata = info(play=True, bundle_suffix=suffix)
+            self.assertIs(metadata["LSSupportsGameMode"], True)
+        self.assertNotIn("LSSupportsGameMode", info())
+
     def test_one_container_and_explicit_application_identifier(self):
         bundle = info(play=True)["CFBundleIdentifier"]
         self.assertEqual(info(True, play=True), info(play=True))

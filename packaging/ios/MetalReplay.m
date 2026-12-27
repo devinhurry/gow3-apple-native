@@ -5,6 +5,7 @@
 #include "LiveShader.h"
 #include "NxTiming.h"
 #include "RenderOptions.h"
+#include "ReplayTiming.h"
 #include "FirstBattleReplay.h"
 #include "PerfPhases.h"
 #import "MobileLifecycle.h"
@@ -195,6 +196,14 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     atomic_store_explicit(&q->head,head+1,memory_order_release);
 }
 
+static void g3ReplaySummary(const char *line) {
+#if TARGET_OS_IOS
+    g3_mobile_log_summary(line);
+#else
+    puts(line);
+#endif
+}
+
 @implementation G3MetalReplay {
     G3PostedWrites *_postedWrites;
     uint64_t _lastLabelFence;
@@ -245,8 +254,11 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     BOOL _profile;
     _Atomic bool _sceneTiming;
     _Atomic uint64_t _sceneGPU, _sceneInvalid;
-    _Atomic uint64_t _gpu, _wait, _commits, _passes, _copied, _shared;
-    _Atomic uint64_t _breaks[G3PassCount], _seals[G3PassCount], _folds, _draws, _badTime;
+    os_unfair_lock _timingLock;
+    G3ReplayTiming *_timing;
+    uint64_t _gpuBySeal[G3PassCount];
+    _Atomic uint64_t _wait, _commits, _passes, _copied, _shared;
+    _Atomic uint64_t _breaks[G3PassCount], _seals[G3PassCount], _folds, _draws;
     _Atomic uint64_t _waitSlot, _waitResult, _waitNS[G3PassCount], _waitCount[G3PassCount];
     unsigned _frames;
 }
@@ -267,6 +279,11 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     _postedWrites=[G3PostedWrites new];
     const G3RenderOptions options=g3ReadRenderOptions(budget);
     _profile=options.profile;
+    if (_profile) {
+        _timingLock=(os_unfair_lock)OS_UNFAIR_LOCK_INIT;
+        _timing=calloc(1,sizeof(*_timing));
+        if (!_timing) return nil;
+    }
     _batchQueries=options.batchQueries;
     _optimizeMaterials=options.optimizeMaterials;
     if (_optimizeMaterials) _newMaterials=[NSMutableArray array];
@@ -567,17 +584,22 @@ static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     return atomic_load(&_sceneGPU);
 }
 
-- (void)recordGPUTime:(id<MTL4CommitFeedback>)feedback {
+- (void)recordGPUTime:(id<MTL4CommitFeedback>)feedback seal:(G3Reason)reason {
     const bool timing=atomic_load_explicit(&_sceneTiming,memory_order_relaxed);
     if (!timing && !_profile) return;
     const double start=feedback.GPUStartTime,end=feedback.GPUEndTime;
-    if (start>0 && end>=start && isfinite(end)) {
-        const uint64_t ns=(uint64_t)((end-start)*1e9);
-        if (_profile) _gpu+=ns;
-        if (timing) _sceneGPU+=ns;
-    } else {
-        if (_profile) ++_badTime;
-        if (timing) ++_sceneInvalid;
+    if (_profile) {
+        // One feedback span per physical commit, including merged buffers.
+        // The seal names the last boundary, not a shader or a single pass.
+        os_unfair_lock_lock(&_timingLock);
+        uint64_t before=_timing->stats.totalNS;
+        g3ReplayInterval(_timing,start,end);
+        _gpuBySeal[reason]+=_timing->stats.totalNS-before;
+        os_unfair_lock_unlock(&_timingLock);
+    }
+    if (timing) {
+        if (start>0 && end>=start && isfinite(end)) _sceneGPU+=(uint64_t)((end-start)*1e9);
+        else ++_sceneInvalid;
     }
 }
 
@@ -627,7 +649,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     [f.objects addObject:f.commands];
     MTL4CommitOptions *opt=[MTL4CommitOptions new];
     [opt addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
-        [self recordGPUTime:feedback];
+        [self recordGPUTime:feedback seal:G3Segment];
         if (feedback.error) {
             [_timeline fail:feedback.error];
             if (_onFailure) _onFailure(feedback.error);
@@ -725,7 +747,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
 #endif
         // The callback owns only the immutable sequence, never the recyclable slot.
         [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
-            [self recordGPUTime:feedback];
+            [self recordGPUTime:feedback seal:reason];
             [timeline feedback:sequence error:feedback.error];
 #ifdef G3_IOS_FIRST_BATTLE
             if (!feedback.error) g3FirstBattleCalibrationMetal(calibration,sequence,true);
@@ -845,6 +867,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         atomic_store(&g3RecordClaimed,false);
     }
     if (_arenaInitialized) pthread_mutex_destroy(&_arena.lock);
+    free(_timing);
     g3IndexDestroy(&_index);
     nvn_hm_clear(&_windows,dropWindow);
     free(_windows.keys);
@@ -1444,6 +1467,12 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         g3Commits=g3Buffers=g3Held=0;
         os_unfair_lock_unlock(&g_res_commit_mu);
     }
+    uint64_t bySeal[G3PassCount];
+    os_unfair_lock_lock(&_timingLock);
+    G3ReplayStats gpu=g3TakeReplayTiming(_timing);
+    memcpy(bySeal,_gpuBySeal,sizeof(bySeal));
+    memset(_gpuBySeal,0,sizeof(_gpuBySeal));
+    os_unfair_lock_unlock(&_timingLock);
 #define ReplayFormat "Metal 4 replay at %u (60 outputs): GPU %.2f ms, worker wait %.2f ms, %.1f passes, %.1f commits, %.1f MiB shared, %.1f MiB staged per output"
 #if TARGET_OS_IOS
     // Repeat the effective policy so a rotated device log still describes
@@ -1455,7 +1484,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
 #else
     printf(ReplayFormat "\n",
 #endif
-        _frames,atomic_exchange(&_gpu,0)/6e7,atomic_exchange(&_wait,0)/6e7,
+        _frames,gpu.totalNS/6e7,atomic_exchange(&_wait,0)/6e7,
         atomic_exchange(&_passes,0)/60.,commits/60.,
         atomic_exchange(&_shared,0)/62914560.,atomic_exchange(&_copied,0)/62914560.);
 #undef ReplayFormat
@@ -1479,25 +1508,26 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     size_t n=snprintf(line,sizeof(line),
         "Metal 4 geometry %.1f draws, %.1f folded clears, waits slot=%.1f result=%.1f, missing GPU samples=%llu. Breaks/commits per output",
         atomic_exchange(&_draws,0)/60.,atomic_exchange(&_folds,0)/60.,
-        atomic_exchange(&_waitSlot,0)/60.,atomic_exchange(&_waitResult,0)/60.,atomic_exchange(&_badTime,0));
+        atomic_exchange(&_waitSlot,0)/60.,atomic_exchange(&_waitResult,0)/60.,(uint64_t)gpu.invalid);
     for (unsigned i=0;i<G3PassCount && n<sizeof(line);i++) {
         uint64_t b=atomic_exchange(&_breaks[i],0),s=atomic_exchange(&_seals[i],0);
         if (b||s) n+=snprintf(line+n,sizeof(line)-n," %s=%.1f/%.1f",labels[i],b/60.,s/60.);
     }
-#if TARGET_OS_IOS
-    g3_mobile_log_summary(line);
-#else
-    puts(line);
-#endif
+    g3ReplaySummary(line);
+    n=snprintf(line,sizeof(line),"Metal 4 GPU spans at %u samples=%u invalid=%u overflow=%u",
+               _frames,gpu.samples,gpu.invalid,gpu.overflow);
+    if (gpu.covered>=0)
+        n+=snprintf(line+n,sizeof(line)-n," covered_ms=%.3f gap_ms=%.3f max_gap_ms=%.3f",
+                    gpu.covered*1000/60,gpu.gaps*1000/60,gpu.longestGap*1000);
+    n+=snprintf(line+n,sizeof(line)-n," (ms per output by seal)");
+    for (unsigned i=0;i<G3PassCount && n<sizeof(line);i++)
+        if (bySeal[i]) n+=snprintf(line+n,sizeof(line)-n," %s=%.3f",labels[i],bySeal[i]/6e7);
+    g3ReplaySummary(line);
     n=snprintf(line,sizeof(line),"Metal 4 result waits at %u (count/ms per output)",_frames);
     for (unsigned i=0;i<G3PassCount && n<sizeof(line);i++) {
         uint64_t count=atomic_exchange(&_waitCount[i],0),ns=atomic_exchange(&_waitNS[i],0);
         if (count||ns) n+=snprintf(line+n,sizeof(line)-n," %s=%.1f/%.2f",labels[i],count/60.,ns/6e7);
     }
-#if TARGET_OS_IOS
-    g3_mobile_log_summary(line);
-#else
-    puts(line);
-#endif
+    g3ReplaySummary(line);
 }
 @end

@@ -100,6 +100,8 @@ class MacRecord(unittest.TestCase):
                     self.skipTest(result.stderr.strip() or "Metal 4 device unavailable")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f"PASS: Metal 4 record mode={mode} merge={merge}", result.stdout)
+                self.assertRegex(result.stdout, r"Metal 4 GPU spans at 60 samples=[1-9]\d* invalid=0 overflow=0 "
+                                                r"covered_ms=[\d.]+ gap_ms=[\d.]+ max_gap_ms=[\d.]+")
                 self.assertTrue(output.is_file(), result.stdout + result.stderr)
                 snapshots.append(output.read_bytes())
                 print(result.stdout, end="")

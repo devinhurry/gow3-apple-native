@@ -900,14 +900,8 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
             case 0x69: case 0x76: case 0x79: {
                 uint32_t *regs=op==0x69 ? r->context : op==0x76 ? r->sh : r->uconfig;
                 if (p[0]>=0x400 || length<3 || length-2>0x400-p[0]) G3_PACKET_STOP("GNM register range",op);
-#if TARGET_OS_OSX
                 unsigned dirty=op==0x69 ? changed_state(p[0],length-2) : 0;
                 r->dirty|=g3WriteRegisters(regs+p[0],p+1,length-2,dirty);
-#else
-                if (!memcmp(regs+p[0],p+1,(length-2)*4)) break;
-                if (op==0x69) r->dirty|=changed_state(p[0],length-2);
-                memcpy(regs+p[0],p+1,(length-2)*4);
-#endif
                 break;
             }
             case 0x20:

@@ -4,6 +4,7 @@
 #import <Metal/Metal.h>
 #import "MetalReplay.h"
 #import "QueueOrder.h"
+#include "ReplayTiming.h"
 #import "MobilePlayDefaults.h"
 #import "Timeline.h"
 #include <stdatomic.h>
@@ -251,10 +252,39 @@ static BOOL published(uint64_t expected,BOOL merged) {
     return buffers==expected && (held>0)==merged;
 }
 
+static BOOL checkReplayTiming(void) {
+    G3ReplayTiming t={0};
+    // Out-of-order callbacks, a contained interval and a bridge between
+    // two ranges. The final intervals are [1,6], [8,9] and [12,14].
+    g3ReplayInterval(&t,12,14);
+    g3ReplayInterval(&t,1,3);
+    g3ReplayInterval(&t,8,9);
+    g3ReplayInterval(&t,4,6);
+    g3ReplayInterval(&t,2,4);
+    g3ReplayInterval(&t,2,3);
+    G3ReplayStats s=g3TakeReplayTiming(&t);
+    CHECK(s.samples==6 && !s.invalid && !s.overflow && s.totalNS==10000000000ull);
+    CHECK(s.covered==8 && s.gaps==5 && s.longestGap==3);
+    g3ReplayInterval(&t,1,2);
+    g3ReplayInterval(&t,3,2);
+    g3ReplayInterval(&t,0,1);
+    g3ReplayInterval(&t,1,INFINITY);
+    s=g3TakeReplayTiming(&t);
+    CHECK(s.invalid==3 && s.samples==1 && s.covered<0 && s.gaps<0);
+    for (unsigned i=0;i<=G3ReplaySpanLimit;++i) g3ReplayInterval(&t,2*i+1,2*i+2);
+    s=g3TakeReplayTiming(&t);
+    CHECK(s.samples==G3ReplaySpanLimit+1 && s.overflow && s.covered<0);
+    g3ReplayInterval(&t,4,5);
+    s=g3TakeReplayTiming(&t);
+    CHECK(s.covered==1 && s.gaps==0 && !s.invalid && !s.overflow);
+    return YES;
+}
+
 static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
                      id<MTLRenderPipelineState> sample,
                      id<MTLComputePipelineState> compute,BOOL recording,BOOL merge,
                      NSString *outputPath) {
+    CHECK(checkReplayTiming());
     NSError *error=nil;
     G3RecordCase *a=makeCase(device,0x12340000u,recording);
     // The original recorder admits one producer. A second independent replay
@@ -416,6 +446,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     CHECK([a.replay submit:YES error:&error] && [b.replay submit:YES error:&error]);
     CHECK(atomic_load(&gCompleted[0])==1 && atomic_load(&gCompleted[1])==1);
     CHECK(checkCachedMaterial(a,device,snapshot) && checkCachedMaterial(b,device,snapshot));
+    for (unsigned i=0;i<60;++i) [a.replay profileFrame];
     if (recording) CHECK(g3TestLargestChunk()==768);
     CHECK([snapshot writeToFile:outputPath atomically:YES]);
     releaseGate();
