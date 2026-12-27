@@ -70,7 +70,6 @@ G3Audio *g3_audio_open(int c,int f,int nframes) {assert(c==2 && !f && nframes==2
 void g3_audio_close(G3Audio *s) {assert(s==&fake);}
 int g3_audio_queued(G3Audio *s) {assert(s==&fake);return 2048;}
 int g3_audio_write(G3Audio *s,const void *p,int bytes) {assert(s==&fake && p && bytes==1024);++writes;return 1;}
-int g3_audio_write_filler(G3Audio *s,const void *p,int bytes) {(void)s;(void)p;(void)bytes;assert(0);return 0;}
 uint64_t g3_audio_diag_epoch(void) {return epoch;}
 void g3_audio_diag_port(G3Audio *s,int port) {assert(s==&fake && port==0);}
 void g3_mobile_log(const char *text,...) {(void)text;}

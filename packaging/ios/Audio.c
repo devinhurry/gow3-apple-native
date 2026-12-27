@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "Audio.h"
+#include "AudioPacePolicy.h"
 #include "MobileLifecycle.h"
 #include "MobileLog.h"
 #include "MobileEnv.h"
@@ -17,13 +18,11 @@
 #include <stdio.h>
 #endif
 
-enum { SLOTS=8 };
+enum { SLOTS=G3AudioReserveFrames/256+4 };
 typedef struct {
     AudioQueueBufferRef buffer;
     atomic_bool busy;
-#if TARGET_OS_IOS
-    atomic_bool filler;
-#else
+#if !TARGET_OS_IOS
     G3Audio *owner;
     uint64_t expires;
 #endif
@@ -32,12 +31,18 @@ typedef struct {
     AudioQueueRef queue;
     Slot slots[SLOTS];
     atomic_int queued;
+    // Only the serial submitter touches the prefill list. Callback-owned
+    // slots are never edited, even when the device returns a burst.
+    Slot *pending[SLOTS];
+    unsigned count, reserve;
+    uint64_t lastSubmit, period;
+    int channels;
+    bool floating, priming;
 #if TARGET_OS_IOS
     int started;
-    atomic_uint callbacks,filled,real;
+    atomic_uint callbacks;
     bool stats;
     int gapPort;
-    uint64_t gapPeriod;
     _Atomic uint64_t gapLastReturn;
     atomic_bool claimed;
     pthread_mutex_t lifetime; // serialize start/enqueue/stop/dispose, never held by the callback
@@ -129,24 +134,72 @@ static void returned(void *context, AudioQueueRef queue, AudioQueueBufferRef buf
     Slot *slot=buffer->mUserData;
     const int returnedBytes=(int)buffer->mAudioDataByteSize;
     int queuedBefore=atomic_fetch_sub(&device->queued,returnedBytes);
-#if TARGET_OS_IOS
-    if(device->stats) atomic_fetch_add_explicit(atomic_load_explicit(&slot->filler,memory_order_relaxed) ?
-        &device->filled : &device->real,1,memory_order_relaxed);
-#endif
     atomic_store(&slot->busy,0);
 #if TARGET_OS_IOS
     atomic_fetch_add_explicit(&device->callbacks,1,memory_order_release);
     if(device->stats && g3_audio_gap_enabled() && device->epoch==audioEpoch()) {
         uint64_t now=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         uint64_t last;
-        if(g3GapAdvanceCallback(&device->gapLastReturn,now,&last) && g3GapLongCallback(last,now,device->gapPeriod))
-            g3_audio_gap_record((G3GapEvent){now,device->epoch,0,now-last,device->gapPeriod,
+        if(g3GapAdvanceCallback(&device->gapLastReturn,now,&last) && g3GapLongCallback(last,now,device->period))
+            g3_audio_gap_record((G3GapEvent){now,device->epoch,0,now-last,device->period,
                 (uint64_t)(queuedBefore>returnedBytes ? queuedBefore-returnedBytes : 0),
                 G3GapCallback,device->gapPort});
     }
 #else
     (void)queuedBefore;
 #endif
+}
+
+static void configurePCM(G3AudioDevice *device,const AudioStreamBasicDescription *pcm,int frames) {
+    device->priming=true;
+    device->reserve=g3AudioReserve(frames);
+    device->period=(uint64_t)frames*NSEC_PER_SEC/48000;
+    device->channels=pcm->mChannelsPerFrame;
+    device->floating=(pcm->mFormatFlags & kAudioFormatFlagIsFloat)!=0;
+}
+
+static void fadeIn(G3AudioDevice *device,AudioQueueBufferRef buffer) {
+    const int channels=device->channels;
+    int frames=buffer->mAudioDataByteSize/(channels*(device->floating ? 4 : 2));
+    if(frames>G3AudioFadeFrames) frames=G3AudioFadeFrames;
+    for(int f=0;f<frames;f++) for(int c=0;c<channels;c++) {
+        int i=f*channels+c;
+        if(device->floating) ((float *)buffer->mAudioData)[i]*=(float)f/G3AudioFadeFrames;
+        else {
+            int16_t *pcm=buffer->mAudioData;
+            pcm[i]=(int16_t)(pcm[i]*f/G3AudioFadeFrames);
+        }
+    }
+}
+
+// AudioQueue returns buffers once copied, potentially before playback.
+// Only re-prime after both a drain and a missed period. Never splice a
+// silent block into contiguous PCM just because a callback ran early.
+static OSStatus enqueuePCM(G3AudioDevice *device,Slot *slot) {
+    uint64_t now=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if(now-device->lastSubmit>=2*device->period && !atomic_load(&device->queued))
+        device->priming=true;
+    device->lastSubmit=now;
+    device->pending[device->count++]=slot;
+    if(device->priming) {
+        if(device->count<device->reserve) return 0;
+        fadeIn(device,device->pending[0]->buffer);
+        device->priming=false;
+    }
+    unsigned count=device->count;
+    device->count=0;
+    for(unsigned i=0;i<count;i++) {
+        AudioQueueBufferRef buffer=device->pending[i]->buffer;
+        int bytes=(int)buffer->mAudioDataByteSize;
+        atomic_fetch_add(&device->queued,bytes);
+        OSStatus status=AudioQueueEnqueueBuffer(device->queue,buffer,0,NULL);
+        if(status) {
+            atomic_fetch_sub(&device->queued,bytes);
+            for(;i<count;i++) atomic_store(&device->pending[i]->busy,false);
+            return status;
+        }
+    }
+    return 0;
 }
 
 #if TARGET_OS_IOS
@@ -200,8 +253,8 @@ static G3AudioDevice *acquireDevice(uint64_t epoch) {
         device->epoch=epoch;
         atomic_store(&device->queued,0);
         atomic_store(&device->callbacks,0);
-        atomic_store(&device->filled,0);
-        atomic_store(&device->real,0);
+        device->count=0;
+        device->lastSubmit=0;
         for(unsigned j=0;j<SLOTS;++j) {
             device->slots[j].buffer=NULL;
             atomic_store(&device->slots[j].busy,0);
@@ -250,16 +303,21 @@ static void submitMacBuffer(void *context) {
         atomic_store(&slot->busy,false);
         return;
     }
-    // Only buffers handed to Core Audio contribute to the guest's clock
-    // correction. Pending work behind a stalled start isn't playback.
-    int bytes=(int)slot->buffer->mAudioDataByteSize;
-    atomic_fetch_add(&device->queued,bytes);
-    OSStatus status=AudioQueueEnqueueBuffer(device->queue,slot->buffer,0,NULL);
+    // A stall can also split a prefill. Discard expired copies before
+    // joining new PCM to them, just as for work behind a blocked start.
+    unsigned expired=0;
+    while(expired<device->count && now>=device->pending[expired]->expires) {
+        atomic_store(&device->pending[expired]->busy,false);
+        ++expired;
+    }
+    if(expired) {
+        device->count-=expired;
+        memmove(device->pending,device->pending+expired,device->count*sizeof(*device->pending));
+    }
+    OSStatus status=enqueuePCM(device,slot);
     if(status) {
-        atomic_fetch_sub(&device->queued,bytes);
-        atomic_store(&slot->busy,false);
         fprintf(stderr,"Mac AudioQueue enqueue failed (%d)\n",(int)status);
-    } else if(!atomic_load(&device->started) && !atomic_load(&audio->closing)) {
+    } else if(!device->count && !atomic_load(&device->started) && !atomic_load(&audio->closing)) {
         status=AudioQueueStart(device->queue,NULL);
         if(!status) {
             atomic_store(&device->started,true);
@@ -276,8 +334,10 @@ static void submitMacBuffer(void *context) {
             }
         }
     }
-    if(status) atomic_store(&audio->retryAt,clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+NSEC_PER_SEC);
-    else if(retry) atomic_store(&audio->retryAt,0);
+    if(status) {
+        device->priming=true;
+        atomic_store(&audio->retryAt,clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+NSEC_PER_SEC);
+    } else if(retry) atomic_store(&audio->retryAt,0);
 }
 
 static void disposeMacAudio(void *context) {
@@ -316,7 +376,7 @@ static OSStatus resetQueue(G3Audio *audio, uint64_t generation, uint64_t epoch) 
     if(audioEpoch()!=epoch) { pthread_mutex_unlock(&device->lifetime); return -50; }
     device->stats=audio->stats;
     device->gapPort=audio->diagPort;
-    device->gapPeriod=(uint64_t)(audio->bufferBytes/audio->pcm.mBytesPerFrame)*1000000000u/48000u;
+    configurePCM(device,&audio->pcm,audio->bufferBytes/audio->pcm.mBytesPerFrame);
     atomic_store_explicit(&device->gapLastReturn,0,memory_order_relaxed);
     OSStatus status=AudioQueueNewOutput(&audio->pcm,returned,device,NULL,NULL,0,&device->queue);
     if(status) { pthread_mutex_unlock(&device->lifetime); return status; }
@@ -392,15 +452,16 @@ static void observeQueue(G3Audio *audio,uint64_t now) {
     }
     if(audio->device && audio->stats && now>=audio->nextStats) {
         audio->nextStats=now+5000000000;
-        g3_mobile_log("audio-queue-stats frames=%u accepted=%u empty=%u full=%u queuedBytes=%d callbacksTotal=%u fillerReturnsTotal=%u realReturnsTotal=%u epoch=%llu port=%d",
+        g3_mobile_log("audio-queue-stats frames=%u accepted=%u empty=%u full=%u queuedBytes=%d callbacksTotal=%u priming=%u epoch=%llu port=%d",
             audio->bufferBytes/audio->pcm.mBytesPerFrame,audio->accepted,audio->emptyBeforeWrite,
-            audio->rejectedFull,atomic_load(&device->queued),completion,atomic_load(&device->filled),atomic_load(&device->real),(unsigned long long)device->epoch,audio->diagPort);
+            audio->rejectedFull,atomic_load(&device->queued),completion,device->count,(unsigned long long)device->epoch,audio->diagPort);
         audio->accepted=audio->emptyBeforeWrite=audio->rejectedFull=0;
     }
 }
 #endif
 
 G3Audio *g3_audio_open(int channels, int floating, int frames) {
+    if(frames<256 || frames>2048 || frames%256 || channels<1 || channels>2) return NULL;
     G3Audio *audio=calloc(1,sizeof(*audio));
     if (!audio) return NULL;
     UInt32 width=floating ? 4 : 2;
@@ -418,6 +479,7 @@ G3Audio *g3_audio_open(int channels, int floating, int frames) {
     return audio;
 #else
     G3AudioDevice *device=audio->device=&audio->macDevice;
+    configurePCM(device,&pcm,frames);
     audio->output=dispatch_queue_create("org.gow3apple.audio.output",DISPATCH_QUEUE_SERIAL);
     if(!audio->output) { free(audio); return NULL; }
     audio->bufferWindow=(uint64_t)SLOTS*frames*NSEC_PER_SEC/48000;
@@ -442,17 +504,13 @@ int g3_audio_queued(G3Audio *audio) {
     if (!scene.active || !(epoch&1) || audio->startFailed || audio->generation!=scene.generation ||
         audio->outputEpoch!=epoch) return 0;
 #else
-    // A single priming buffer on a stopped device must not accelerate the
-    // guest clock as if a running device were continuously underrunning.
+    // Pending work behind a stalled start is not playback.
     if(!atomic_load(&audio->device->started)) return 0;
 #endif
     return audio->device ? atomic_load(&audio->device->queued) : 0;
 }
 
-static int write_kind(G3Audio *audio,const void *samples,int bytes,bool filler) {
-#if !TARGET_OS_IOS
-    (void)filler;
-#endif
+int g3_audio_write(G3Audio *audio,const void *samples,int bytes) {
 #if TARGET_OS_IOS
     G3MobileState scene=g3_mobile_state();
     uint64_t epoch=audioEpoch();
@@ -471,6 +529,8 @@ static int write_kind(G3Audio *audio,const void *samples,int bytes,bool filler) 
     if(replaced) {
         retireDevice(audio);
         audio->failures=0;
+        audio->accepted=audio->emptyBeforeWrite=audio->rejectedFull=0;
+        audio->nextStats=0;
         audio->retryLogged=audio->watchdogFailed=audio->invalidated=false;
         audio->generation=scene.generation;
         audio->outputEpoch=epoch;
@@ -499,7 +559,7 @@ static int write_kind(G3Audio *audio,const void *samples,int bytes,bool filler) 
     if(!current.active || current.generation!=scene.generation || audioEpoch()!=epoch) return 0;
     observeQueue(audio,now);
     if(audio->startFailed) return 0;
-    if(audio->stats && !atomic_load(&audio->device->queued)) ++audio->emptyBeforeWrite;
+    if(audio->stats && audio->device->started && !audio->device->count && !atomic_load(&audio->device->queued)) ++audio->emptyBeforeWrite;
 #endif
     G3AudioDevice *device=audio->device;
 #if TARGET_OS_IOS
@@ -520,9 +580,6 @@ static int write_kind(G3Audio *audio,const void *samples,int bytes,bool filler) 
             pthread_mutex_unlock(&device->lifetime); atomic_store(&slot->busy,0); return 0;
         }
 #endif
-#if TARGET_OS_IOS
-        if(device->stats) atomic_store_explicit(&slot->filler,filler,memory_order_relaxed);
-#endif
         memcpy(slot->buffer->mAudioData,samples,bytes);
         slot->buffer->mAudioDataByteSize=bytes;
 #if !TARGET_OS_IOS
@@ -530,17 +587,13 @@ static int write_kind(G3Audio *audio,const void *samples,int bytes,bool filler) 
         dispatch_async_f(audio->output,slot,submitMacBuffer);
         return 1;
 #else
-        atomic_fetch_add(&device->queued,bytes);
-        OSStatus enqueue=AudioQueueEnqueueBuffer(device->queue,slot->buffer,0,NULL);
+        OSStatus enqueue=enqueuePCM(device,slot);
         if (enqueue) {
-            // No device callback occurs for a rejected enqueue.
-            atomic_fetch_sub(&device->queued,(int)slot->buffer->mAudioDataByteSize);
-            atomic_store(&slot->busy,0);
             pthread_mutex_unlock(&device->lifetime);
             retryQueue(audio,enqueue,"enqueue",now,false);
             return 0;
         }
-        if (!device->started) {
+        if (!device->started && !device->count) {
             if(audioEpoch()!=epoch || !g3_mobile_state().active) {
                 pthread_mutex_unlock(&device->lifetime); return 0;
             }
@@ -551,8 +604,8 @@ static int write_kind(G3Audio *audio,const void *samples,int bytes,bool filler) 
                 audio->bufferBytes/audio->pcm.mBytesPerFrame,(unsigned long long)epoch);
         }
         pthread_mutex_unlock(&device->lifetime);
-        if(audio->stats && device->started) ++audio->accepted;
-        return device->started;
+        if(audio->stats) ++audio->accepted;
+        return 1;
 #endif
     }
 #if TARGET_OS_IOS
@@ -561,9 +614,7 @@ static int write_kind(G3Audio *audio,const void *samples,int bytes,bool filler) 
     return 0;
 }
 
-int g3_audio_write(G3Audio *a,const void *p,int n) {return write_kind(a,p,n,false);}
 #if TARGET_OS_IOS
-int g3_audio_write_filler(G3Audio *a,const void *p,int n) {return write_kind(a,p,n,true);}
 void g3_audio_diag_port(G3Audio *a,int port) { if(a) a->diagPort=port; }
 uint64_t g3_audio_diag_epoch(void) { uint64_t e=audioEpoch(); return (e&1) && g3_mobile_state().active ? e : 0; }
 #endif

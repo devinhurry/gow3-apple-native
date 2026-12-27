@@ -78,7 +78,8 @@ int main(void) {
     assert(g3AudioSetPlaying(&s,true) && !g3AudioWantsOutput(s));
     assert(g3AudioEndInterruption(&s,G3AudioSystemInterruption,true,true) && g3AudioWantsOutput(s));
 
-    assert(g3AudioPaceLevel(0,1024,true)==2048); // successful filler is cadence-neutral
-    assert(g3AudioPaceLevel(0,1024,false)==-1); // parked/failure resets instead of accelerating
-    assert(g3AudioPaceLevel(3072,1024,false)==3072);
+    assert(g3AudioReserve(256)==8 && g3AudioReserve(2048)==1);
+    assert(g3AudioWake(100,0,100)==100);
+    assert(g3AudioWake(100,95,100)==180);
+    assert(g3AudioWake(200,95,100)==200);
 }

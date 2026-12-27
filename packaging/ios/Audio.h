@@ -17,5 +17,4 @@ int g3_audio_write(G3Audio *audio, const void *samples, int bytes);
 #if TARGET_OS_IOS
 uint64_t g3_audio_diag_epoch(void);
 void g3_audio_diag_port(G3Audio *,int);
-int g3_audio_write_filler(G3Audio *,const void *,int);
 #endif

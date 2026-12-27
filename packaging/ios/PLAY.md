@@ -531,6 +531,22 @@ runs per arm on the Mac mini (same image, no device/UI/GPU initialization)
 measured 49.13–49.64 ms for volume verification plus both table loads
 versus 379.83–408.19 ms for the legacy path. This is not iPhone boot time.
 
+### Play audio during slow frames
+
+Mac Play and iPhone use the same per-port FIFO. At 48 kHz and 256 frames
+per block, playback starts with eight real blocks (42.7 ms of audio, about
+37 ms to collect after the first block). After an empty queue and a gap of
+at least two periods, Play refills and fades in over 96 frames (2 ms).
+A longer stall can still be audible. A buffer return alone does not prove
+that the device has run out of samples.
+
+The dedicated `brbDriver` thread requests a preemptible 2.5 ms CPU budget
+per guest period. The `audio-deadline` line reports the kernel status and
+actual budget. Late batches catch up with at least 85% of a period between
+wakes. Other guest threads retain their usual scheduling. The device callback
+only releases buffers and updates counters. Audio statistics omit inactive
+iPhone sessions and report pending prefill blocks as `priming`.
+
 ### iPhone audio recovery without a game overlay
 
 Game audio mixes with music from other apps. Starting or stopping music

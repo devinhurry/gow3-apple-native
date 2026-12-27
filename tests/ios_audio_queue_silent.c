@@ -89,8 +89,13 @@ int main(void) {
     assert(stops==1 && last->pending==0);
     assert(!g3_audio_queued(a) && !g3_audio_write(a,silent,sizeof silent) && creates==1);
     g3_audio_set_output_ready(true);
+    const unsigned reserve=g3AudioReserve(256);
+    for(unsigned i=1;i<reserve;i++) {
+        assert(g3_audio_write(a,silent,sizeof silent));
+        assert(starts==1 && !g3_audio_queued(a));
+    }
     assert(g3_audio_write(a,silent,sizeof silent) && starts==2 && disposes==1);
-    assert(g3_audio_queued(a)==sizeof silent);
+    assert(g3_audio_queued(a)==(int)(reserve*sizeof silent));
     // No callbacks despite a running device: watchdog sets a backoff.
     tick=100000000;assert(g3_audio_write(a,silent,sizeof silent));
     tick=500000000;assert(g3_audio_write(a,silent,sizeof silent));
@@ -111,10 +116,11 @@ int main(void) {
     assert(g3_audio_write(a,silent,sizeof silent) && last->ctx!=oldContext && zombie);
     invalidatedDispose=false;
     zombie->callback(zombie->ctx,zombie,zombie->ready[--zombie->pending]);
-    assert(g3_audio_queued(a)==sizeof silent);
+    assert(!g3_audio_queued(a) && a->device->count==1);
     assert(!AudioQueueDispose(zombie,true)); // mock drops the old buffers afterwards
     zombie=NULL;
     // QueueInvalidated cannot trap us attempting to reuse a stale handle.
+    for(unsigned i=1;i<reserve;i++) assert(g3_audio_write(a,silent,sizeof silent));
     invalidatedDispose=invalidatedEnqueue=true;
     tick=1900000000;assert(!g3_audio_write(a,silent,sizeof silent) && !a->device && zombie);
     invalidatedDispose=invalidatedEnqueue=false;
@@ -141,7 +147,7 @@ int main(void) {
     assert(disposes==disposedBefore+1 && !g3_audio_write(a,silent,sizeof silent));
     failedStop=false;
     g3_audio_set_output_ready(true);
-    assert(g3_audio_write(a,silent,sizeof silent) && last && last->pending==1);
+    assert(g3_audio_write(a,silent,sizeof silent) && last && last->pending==0 && a->device->count==1);
     g3_audio_set_output_ready(false);waitPark();
     g3_audio_close(a);
 }

@@ -2,7 +2,8 @@
  * buffer period on a steady clock, like PS4 hardware: FMOD's output thread
  * reads 256-frame slots out of its mixer's 512-frame ring, and returning in
  * bursts (whenever the device pulls a quantum) lets it overtake the mixer and
- * play stale halves - a click every 10.7 ms. The lowest SDL queue level of
+ * play stale halves - a click every 10.7 ms. Play keeps an ordered reserve
+ * of real PCM in AudioQueue. The lowest SDL queue level of
  * each window is steered to two buffers (silence prefill on underrun, ±3%
  * cadence corrections), which also absorbs device clock drift. Without an audio device (headless runs, GOW3_AUDIO=none)
  * ports only follow the clock. */
@@ -17,10 +18,12 @@
 #ifdef GOW3_IOS
 #include "packaging/ios/Audio.h"
 #include "packaging/ios/AudioPacePolicy.h"
+#ifdef GOW3_IOS_PLAY
+#include "packaging/ios/AudioDeadline.h"
+#endif
 #if TARGET_OS_IOS
 #include "packaging/ios/MobileLog.h"
 #include <stdatomic.h>
-#include <pthread/qos.h>
 static atomic_uint tracing_ports;
 #define G3_AUDIO_GAP_RUNTIME 1
 #include "packaging/ios/AudioGapDiag.h"
@@ -29,7 +32,6 @@ _Thread_local G3AudioWaitWindow g3_audio_wait;
 static _Thread_local uint64_t gapWaitNext;
 static _Thread_local uint64_t gapBatch, gapReturnUptime, gapNextEntry;
 static _Thread_local uint64_t previous_end,previous_cpu,entry_cpu,previous_epoch;
-static _Thread_local bool producer_qos_raised;
 #endif
 typedef G3Audio OutputStream;
 #define stream_queued g3_audio_queued
@@ -62,14 +64,18 @@ typedef struct {
     int32_t volume[8];
     OutputStream *stream;
     uint64_t next_deadline_ns; /* next return of sceAudioOutOutput */
-    int64_t adjust_ns; int window_min, window_count; /* queue level control */
+#ifdef GOW3_IOS
+    uint64_t last_wake_ns;
+#else
+    int64_t adjust_ns; int window_min, window_count; /* SDL queue level control */
+#endif
     uint64_t last_output_us;
     pthread_mutex_t lock;
     FILE *dump;                     /* GOW3_AUDIO_DUMP: raw converted PCM per port */
     int stats;
     uint64_t stat_start_ns, stat_last_ns, stat_max_gap_ns; /* GOW3_AUDIO_STATS */
 #if defined(GOW3_IOS) && TARGET_OS_IOS
-    struct { uint64_t epoch,start,idle,cpu,table,lock,pack,pace,wake,submit; unsigned real,null,sent,fill,fillSent,single,batch,matched; } ledger;
+    struct { uint64_t epoch,start,idle,cpu,table,lock,pack,pace,wake,submit; unsigned real,null,sent,single,batch,matched; } ledger;
     uint64_t gapNextPace[3],gapNextLow,gapEpoch;
 #endif
     unsigned stat_starved, stat_buffers; int stat_min_queued;
@@ -267,6 +273,27 @@ static inline void api_finished(uint64_t stamp,bool fedBatch) {
     (void)stamp; (void)fedBatch;
 #endif
 }
+#if defined(GOW3_IOS) && defined(GOW3_IOS_PLAY)
+// Guest threads already inherit interactive QoS on iPhone. Request a
+// preemptible budget once the dedicated driver's first output has returned.
+// Its pthread exits with the driver and is never reused for other work.
+static void schedule_driver(uint64_t period) {
+    static _Thread_local bool configured;
+    if(configured) return;
+    configured=true;
+    if(!g3AudioDriverThread()) return;
+    uint64_t budget=0;
+    kern_return_t status=g3AudioDeadline(period,&budget);
+#if TARGET_OS_IOS
+    g3_mobile_log("audio-deadline status=%d periodNs=%llu budgetNs=%llu",status,
+                  (unsigned long long)period,(unsigned long long)budget);
+#else
+    if(status || getenv("GOW3_AUDIO_STATS"))
+        fprintf(stderr,"Mac audio deadline status=%d periodNs=%llu budgetNs=%llu\n",status,
+                (unsigned long long)period,(unsigned long long)budget);
+#endif
+}
+#endif
 /* `pace`: wait for this port's next period. sceAudioOutOutputs waits once for all its ports. */
 static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t entry,int batch) {
 #if defined(GOW3_IOS) && TARGET_OS_IOS
@@ -289,7 +316,11 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
     if(gapBatch && ep && ep!=p->gapEpoch) {
         memset(p->gapNextPace,0,sizeof(p->gapNextPace));p->gapNextLow=0;p->gapEpoch=ep;
     }
-    if(ep!=p->ledger.epoch) { memset(&p->ledger,0,sizeof(p->ledger)); p->ledger.epoch=ep; }
+    if(ep!=p->ledger.epoch) {
+        memset(&p->ledger,0,sizeof(p->ledger));
+        p->ledger.epoch=ep;
+        p->stat_start_ns=p->stat_max_gap_ns=p->stat_starved=p->stat_buffers=0;
+    }
     if(ep) {
         if(!p->ledger.start) p->ledger.start=entry;
         if(data) ++p->ledger.real; else ++p->ledger.null;
@@ -321,10 +352,13 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
         if (p->downmix) bytes=downmix_stereo(converted,(size_t)p->frames,p->is_float);
         if (p->dump) fwrite(converted,1,bytes,p->dump);
 #endif
+#if defined(GOW3_IOS) && TARGET_OS_IOS
+        if (ep) {
+            uint64_t now=now_ns();
+            p->ledger.pack+=now-locked;
+#else
         if (p->stats) {
             uint64_t now=now_ns();
-#if defined(GOW3_IOS) && TARGET_OS_IOS
-            if(ep) p->ledger.pack+=now-locked;
 #endif
             if (!p->stat_start_ns) { p->stat_start_ns=now; p->stat_min_queued=1<<30; }
             else if (now-p->stat_last_ns>p->stat_max_gap_ns) p->stat_max_gap_ns=now-p->stat_last_ns;
@@ -360,54 +394,64 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
 #endif
             if (!p->next_deadline_ns || now>p->next_deadline_ns+8*period) p->next_deadline_ns=now; /* start or stall: restart cadence */
             else {
-                sleep_until(p->next_deadline_ns);
+                uint64_t wake=p->next_deadline_ns;
+#ifdef GOW3_IOS
+                wake=g3AudioWake(wake,p->last_wake_ns,period);
+#endif
+                sleep_until(wake);
 #if defined(GOW3_IOS) && TARGET_OS_IOS
                 if(ep) {
                     uint64_t woke=now_ns(); p->ledger.pace+=woke-now;
-                    if(now<p->next_deadline_ns && woke>p->next_deadline_ns) p->ledger.wake+=woke-p->next_deadline_ns;
-                    if(gapBatch && g3GapOverslept(now,p->next_deadline_ns,woke) &&
+                    if(now<wake && woke>wake) p->ledger.wake+=woke-wake;
+                    if(gapBatch && g3GapOverslept(now,wake,woke) &&
                        g3GapSample(woke,&p->gapNextPace[G3GapOversleep-G3GapAlreadyLate],250000000u))
                         g3_audio_gap_record((G3GapEvent){clock_gettime_nsec_np(CLOCK_UPTIME_RAW),ep,gapBatch,
-                            woke-p->next_deadline_ns,period,woke-now,G3GapOversleep,(int)(p-ports)});
+                            woke-wake,period,woke-now,G3GapOversleep,(int)(p-ports)});
                 }
 #endif
             }
+#ifdef GOW3_IOS
+            p->last_wake_ns=now_ns();
+#endif
             p->next_deadline_ns+=period;
         }
         if (p->stream) {
-            /* The device drains the queue in quanta (21 ms on PipeWire), so the level
-               is a sawtooth: its minimum over ~32 buffers is what gets controlled. */
-            int low=2*(int)bytes, queued=stream_queued(p->stream);
+            int queued=stream_queued(p->stream);
 #if defined(GOW3_IOS) && TARGET_OS_IOS
-            static const unsigned char silence[2048*8*4];
-            if(ep && queued<(int)bytes) ++p->ledger.fill;
             if(gapBatch && ep && queued>=0 && queued<(int)bytes) {
                 uint64_t up=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
                 if(g3GapSample(up,&p->gapNextLow,250000000u))
                     g3_audio_gap_record((G3GapEvent){up,ep,gapBatch,(uint64_t)queued,bytes,0,G3GapLow,(int)(p-ports)});
             }
-            bool filler=queued<(int)bytes && g3_audio_write_filler(p->stream,silence,(int)bytes);
-            if(ep && filler) ++p->ledger.fillSent;
-            queued=g3AudioPaceLevel(queued,(int)bytes,filler);
-            if(queued<0) {
-                p->window_count=0;
-                p->adjust_ns=0;
-            } else {
+#endif
+#ifdef GOW3_IOS
+            // Do not speed up twice for the same late wake. First repay
+            // missed deadlines, then correct persistent device-clock drift.
+            if(pace) {
+                int level=queued/(int)bytes;
+                int target=g3AudioReserve(p->frames);
+                uint64_t next=p->last_wake_ns+period;
+                if(!level) {
+                    if(p->next_deadline_ns<p->last_wake_ns) p->next_deadline_ns=next;
+                } else if(level>target) p->next_deadline_ns=next+period/32;
+                else if(level<target-1 && p->next_deadline_ns+period/4>=next)
+                    p->next_deadline_ns-=period/32;
+            }
 #else
+            int low=2*(int)bytes;
             if (queued<(int)bytes) {
                 static const unsigned char silence[2048*8*4];
                 stream_write(p->stream,silence,low-queued<(int)bytes ? low-queued : (int)bytes);
                 queued=low;
             }
-#endif
+            // SDL devices may drain several blocks at once. Control the
+            // minimum over a window to account for the sawtooth.
             if (!p->window_count || queued<p->window_min) p->window_min=queued;
             if (++p->window_count==32) {
                 p->adjust_ns=p->window_min>low+2*(int)bytes ? (int64_t)(period/32) : p->window_min<low ? -(int64_t)(period/32) : 0;
                 p->window_count=0;
             }
             p->next_deadline_ns+=(uint64_t)p->adjust_ns;
-#if defined(GOW3_IOS) && TARGET_OS_IOS
-            }
 #endif
 #if defined(GOW3_IOS) && TARGET_OS_IOS
             uint64_t submitted=ep ? now_ns() : 0;
@@ -424,9 +468,9 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
 #if defined(GOW3_IOS) && TARGET_OS_IOS
     if(ep && returned-p->ledger.start>=5000000000ull && ep==g3_audio_diag_epoch()) {
         uint64_t lo=now_ns(), up=clock_gettime_nsec_np(CLOCK_UPTIME_RAW), hi=now_ns();
-        g3_mobile_log("audio-source-window port=%d epoch=%llu startNs=%llu endNs=%llu real=%u null=%u realAccepted=%u filler=%u fillerAccepted=%u monoLo=%llu uptime=%llu monoHi=%llu",
+        g3_mobile_log("audio-source-window port=%d epoch=%llu startNs=%llu endNs=%llu real=%u null=%u realAccepted=%u monoLo=%llu uptime=%llu monoHi=%llu",
             (int)(p-ports),(unsigned long long)ep,(unsigned long long)p->ledger.start,(unsigned long long)returned,
-            p->ledger.real,p->ledger.null,p->ledger.sent,p->ledger.fill,p->ledger.fillSent,
+            p->ledger.real,p->ledger.null,p->ledger.sent,
             (unsigned long long)lo,(unsigned long long)up,(unsigned long long)hi);
         g3_mobile_log("audio-source-sums port=%d endNs=%llu single=%u batch=%u sameThreadCalls=%u outsideWallNs=%llu outsideCpuNs=%llu tableNs=%llu lockNs=%llu packNs=%llu paceNs=%llu wakeLateNs=%llu realSubmitNs=%llu",
             (int)(p-ports),(unsigned long long)returned,p->ledger.single,p->ledger.batch,p->ledger.matched,
@@ -437,24 +481,14 @@ static int32_t output_port(int32_t handle, const void *data, int pace, uint64_t 
     }
 #endif
     pthread_mutex_unlock(&p->lock);
+#if defined(GOW3_IOS) && defined(GOW3_IOS_PLAY)
+    if(pace && data) schedule_driver(period);
+#endif
     return data ? (int32_t)samples : 0;
 }
-/* Guest thread priorities are recorded, not enforced (runtime_thread.c), so
- * FMOD's output thread competes at default QoS with the USER_INTERACTIVE
- * submit/present queues and starves under GPU load (device log 2026-12-26:
- * ~62% of realtime supply, 35% filler). Raise the producer thread once. */
-static void raise_producer_qos(void) {
-#if defined(GOW3_IOS) && TARGET_OS_IOS
-    if(producer_qos_raised) return;
-    producer_qos_raised=true;
-    int e=pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
-    g3_mobile_log("audio-producer-qos class=user-interactive error=%d",e);
-#endif
-}
-static ABI int32_t audio_output(int32_t handle, const void *data) { raise_producer_qos(); uint64_t e=entry_stamp(); int32_t r=output_port(handle,data,1,e,0); api_finished(e,false); return r; }
+static ABI int32_t audio_output(int32_t handle, const void *data) { uint64_t e=entry_stamp(); int32_t r=output_port(handle,data,1,e,0); api_finished(e,false); return r; }
 typedef struct { int32_t handle; const void *data; } OutputParam;
 static ABI int32_t audio_outputs(const OutputParam *params, uint32_t count) {
-    raise_producer_qos();
     uint64_t e=entry_stamp();
 #if defined(GOW3_IOS) && TARGET_OS_IOS
     const G3AudioWaitWindow wait=g3_audio_wait;

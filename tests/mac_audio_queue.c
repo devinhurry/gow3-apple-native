@@ -79,10 +79,14 @@ OSStatus AudioQueueDispose(AudioQueueRef q,int immediate) {
 static void barrier(void *unused) { (void)unused; }
 static void drain(G3Audio *a) { dispatch_sync_f(a->output,NULL,barrier); }
 static int writeBuffer(G3Audio *a,int16_t value) {
-    samples[0]=value;
+    for(unsigned i=0;i<512;i++) samples[i]=value;
     return g3_audio_write(a,samples,sizeof(samples));
 }
+static void prime(G3Audio *a,int16_t first) {
+    for(int i=0;i<g3AudioReserve(256);i++) assert(writeBuffer(a,first+i));
+}
 int main(void) {
+    const unsigned reserve=g3AudioReserve(256);
     entered=dispatch_semaphore_create(0);
     resume=dispatch_semaphore_create(0);
     disposed=dispatch_semaphore_create(0);
@@ -91,24 +95,33 @@ int main(void) {
     G3Audio *a=g3_audio_open(2,0,256);
     assert(a);
     blockStart=failStart=true;
-    assert(writeBuffer(a,1));
+    prime(a,1);
     waitSignal(entered);
-    for(int i=1;i<SLOTS;++i) assert(writeBuffer(a,i+1));
+    for(unsigned i=reserve;i<SLOTS;++i) assert(writeBuffer(a,i+1));
     assert(!writeBuffer(a,9) && !g3_audio_queued(a));
     fakeTime+=15*NSEC_PER_SEC;
     dispatch_semaphore_signal(resume);
     drain(a);
-    assert(starts==1 && resets==1 && enqueues==1 && !atomic_load(&a->device->queued));
+    assert(starts==1 && resets==1 && enqueues==reserve && !atomic_load(&a->device->queued));
     assert(!writeBuffer(a,10));
 
     // Recovery uses new PCM only. Return every slot, then test enqueue rejection.
     fakeTime+=NSEC_PER_SEC;
     blockStart=failStart=false;
-    for(int i=0;i<SLOTS;++i) assert(writeBuffer(a,i+10));
+    assert(writeBuffer(a,99));
+    drain(a);
+    assert(!g3_audio_queued(a) && !a->device->queue->queued);
+    fakeTime+=NSEC_PER_SEC;
+    prime(a,10);
+    drain(a);
+    for(int i=reserve;i<SLOTS;++i) assert(writeBuffer(a,i+10));
     drain(a);
     AudioQueueRef q=a->device->queue;
     assert(starts==2 && q->queued==SLOTS && g3_audio_queued(a)==SLOTS*sizeof(samples));
-    for(int i=0;i<SLOTS;++i) assert(*(int16_t *)q->pending[i]->mAudioData==i+10);
+    for(int i=0;i<SLOTS;++i) {
+        int16_t *pcm=q->pending[i]->mAudioData;
+        assert(pcm[0]==(i ? i+10 : 0) && pcm[2*G3AudioFadeFrames]==i+10);
+    }
     returnBuffers(q);
     assert(!g3_audio_queued(a));
     failEnqueue=true;
@@ -117,9 +130,9 @@ int main(void) {
     assert(!g3_audio_queued(a) && !writeBuffer(a,21));
     failEnqueue=false;
     fakeTime+=NSEC_PER_SEC;
-    assert(writeBuffer(a,22));
+    prime(a,22);
     drain(a);
-    assert(g3_audio_queued(a)==sizeof(samples) && starts==2);
+    assert(g3_audio_queued(a)==(int)(reserve*sizeof(samples)) && starts==2);
     g3_audio_close(a);
     waitSignal(disposed);
 
@@ -127,29 +140,29 @@ int main(void) {
     // The first callback can arrive before AudioQueueStart returns.
     blockStart=true;
     a=g3_audio_open(2,0,256);
-    assert(a && writeBuffer(a,23));
+    assert(a); prime(a,23);
     waitSignal(entered);
     returnBuffers(a->device->queue);
     assert(writeBuffer(a,24));
     fakeTime+=NSEC_PER_SEC;
-    assert(writeBuffer(a,25));
+    prime(a,25);
     dispatch_semaphore_signal(resume);
     drain(a);
-    assert(g3_audio_queued(a)==sizeof(samples));
-    assert(*(int16_t *)a->device->queue->pending[0]->mAudioData==25);
+    assert(g3_audio_queued(a)==(int)(reserve*sizeof(samples)));
+    assert(((int16_t *)a->device->queue->pending[0]->mAudioData)[200]==25);
     g3_audio_close(a);
     waitSignal(disposed);
 
     // Close returns while start is in flight. Disposal owns the last callback.
     a=g3_audio_open(2,0,256);
-    assert(a && writeBuffer(a,30));
+    assert(a); prime(a,30);
     waitSignal(entered);
     assert(writeBuffer(a,31));
     g3_audio_close(a);
     assert(disposals==2);
     dispatch_semaphore_signal(resume);
     waitSignal(disposed);
-    assert(disposals==3 && starts==4 && enqueues==SLOTS+5);
+    assert(disposals==3 && starts==4 && enqueues==SLOTS+5*reserve);
     dispatch_release(entered);
     dispatch_release(resume);
     dispatch_release(disposed);
