@@ -31,8 +31,6 @@ typedef struct {
     G3HUDGPU gpu;
     uint64_t drawableSize;
     bool frameGen;
-    uint64_t generated;
-    double renderRate, generatedRate;
 } G3HUDFrame;
 static inline uint64_t g3VideoOutSize(uint32_t width,uint32_t height) {
     return width && height ? (uint64_t)width<<32 | height : 0;

@@ -6,7 +6,7 @@
 #include <sys/resource.h>
 #include "GameFPS.h"
 
-// TouchNX 390c2b35 ui/apple/ios/PerformanceOverlay.m (default NX layout):
+// TouchNX ca18ff15 ui/apple/ios/PerformanceOverlay.m (default NX layout):
 // metric rows, .45 black, radius 6, monospaced digits 11 Medium, 8/5 insets.
 // Scene and drawable metrics in GOW3 come from the native Metal 4 pipeline.
 typedef struct {
@@ -44,15 +44,16 @@ typedef struct {
 
 static inline NSString *g3HUDResolutionText(G3HUDFrame frame) {
     uint32_t scene=g3HudShortEdge(frame.size), output=g3HudShortEdge(frame.drawableSize);
-    if (!scene) return @"--";
-    if (!output) return [NSString stringWithFormat:@"%up",scene];
+    if (!scene || !output) return @"--";
     return [NSString stringWithFormat:@"%up➞%up",scene,output];
 }
 static inline NSString *g3HUDFPSValue(G3HUDFrame frame) {
     if (!frame.displayPrimary || !isfinite(frame.displayFPS) || frame.displayFPS<0) return @"--";
-    if (frame.frameGen && frame.originalFPS>0 && frame.originalFPS<frame.displayFPS)
-        return [NSString stringWithFormat:@"%.0f➞%.0f",frame.originalFPS,frame.displayFPS];
-    return [NSString stringWithFormat:@"%.1f",frame.displayFPS];
+    if (frame.frameGen && frame.originalFPS>0 && frame.originalFPS<frame.displayFPS) {
+        double base=round(frame.originalFPS), generated=round(frame.displayFPS-frame.originalFPS);
+        return [NSString stringWithFormat:@"%.0f➞%.0f",base,base+generated];
+    }
+    return [NSString stringWithFormat:@"%.0f",frame.displayFPS];
 }
 static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     return [g3HUDFPSValue(frame) stringByAppendingString:@" FPS"];
@@ -122,12 +123,6 @@ static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     NSString *draw=frame.gpu.drawMS>0 ? [NSString stringWithFormat:@"%.2f ms",frame.gpu.drawMS] : @"--";
     NSString *thermalRow=[@" " stringByAppendingString:thermal];
     NSMutableArray *rows=[NSMutableArray arrayWithObjects:thermalRow,fps,nil];
-    if (frame.frameGen) {
-        NSString *rates=frame.renderRate>=0 && frame.generatedRate>=0 ?
-            [NSString stringWithFormat:_chinese ? @"绘制 %.1f · 补 %.1f" : @"Draw %.1f · Gen %.1f",
-                frame.renderRate,frame.generatedRate] : (_chinese ? @"绘制 -- · 补 --" : @"Draw -- · Gen --");
-        [rows addObject:rates];
-    }
     [rows addObject:[NSString stringWithFormat:@"%@ %@",_chinese ? @"慢帧" : @"Slow frames",slow]];
     NSUInteger resolutionRow=rows.count;
     [rows addObject:resolution];

@@ -644,7 +644,7 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
     return (G3HUDFrame){.count=draws,.originalFPS=original,.slowPercent=slow,.gpu=gpu,
                         .size=atomic_load_explicit(&_videoOutSize,memory_order_relaxed),
 #if G3_PLAY_ASPECT
-                        .frameGen=self.frameGeneration,.generated=atomic_load(&_generatedPresented),
+                        .frameGen=self.frameGeneration,
 #endif
                         .displayPrimary=showDisplay,.displayFPS=display,.drawableSize=drawable};
 }
