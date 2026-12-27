@@ -246,6 +246,24 @@ int main(void) {
                             "-framework", "Metal", "-o", binary], check=True)
             subprocess.run([binary], env=dict(os.environ, MTL_DEBUG_LAYER="1"), check=True)
 
+    @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64" and
+                         int(platform.mac_ver()[0].split(".")[0]) >= 26, "requires macOS 26 and Apple Silicon")
+    def test_temporal_and_hybrid_scalers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = pathlib.Path(tmp)
+            flow, depth = directory / "flow.metallib", directory / "depth.metallib"
+            binary = directory / "temporal"
+            for source, target in ((IOS / "third_party/nxnative/dm/gfx/msl/fgwarp.metal", flow),
+                                   (IOS / "DepthOnly.metal", depth)):
+                subprocess.run(["xcrun", "--sdk", "macosx", "metal", "-target", "air64-apple-macos26.0",
+                                "-std=metal4.0", source, "-o", target], check=True)
+            subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64",
+                            "-mmacosx-version-min=26.0", "-fobjc-arc", "-fblocks", "-Wall", "-Wextra",
+                            "-Werror", "-I", IOS, pathlib.Path(__file__).with_name("ios_temporal_output.m"),
+                            f"-Wl,-sectcreate,__TEXT,__g3flow,{flow}", "-framework", "Foundation",
+                            "-framework", "Metal", "-framework", "MetalFX", "-o", binary], check=True)
+            subprocess.run([binary, depth], env=dict(os.environ, MTL_DEBUG_LAYER="1"), check=True)
+
     def test_live_rate_and_flow_switch(self):
         app=(IOS/"App.m").read_text()
         menu=(IOS/"QuickMenu.h").read_text()

@@ -65,6 +65,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     uint64_t generation;
     int screenRate;
     unsigned sourceRate;
+    BOOL spatial,temporal;
     id<MTL4FXSpatialScaler> scaler;
     NSUInteger width, height;
 #if TARGET_OS_OSX

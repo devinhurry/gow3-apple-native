@@ -62,6 +62,8 @@
 - (void)requestMobilePresentation:(MTKView *)view retained:(BOOL)retained {
     const G3MobileState scene=g3_mobile_state();
 #if G3_PLAY_ASPECT
+    CGSize pixels=view.drawableSize;
+    atomic_store(&_outputPixels,g3PackScene((G3PlayExtent){(unsigned)pixels.width,(unsigned)pixels.height}));
     if (_fgRetiring) return;
     if (self.frameGeneration && [self requestFrameGeneration:view]) return;
 #endif

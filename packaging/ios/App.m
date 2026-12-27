@@ -200,12 +200,8 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         [_launcher.adaptive addAction:[UIAction actionWithHandler:^(UIAction *action) {
             [owner selectAdaptiveScene:((UISwitch *)action.sender).on];
         }] forControlEvents:UIControlEventValueChanged];
-        _launcher.metalFX.enabled=[MTLFXSpatialScalerDescriptor supportsMetal4FX:_screen.device];
-        [_launcher.metalFX addAction:[UIAction actionWithHandler:^(UIAction *action) {
-            [owner selectMetalFX:((UISwitch *)action.sender).on];
-        }] forControlEvents:UIControlEventValueChanged];
 #else
-        _launcher.metalFX.enabled=NO;
+        _launcher.metalFX.hidden=YES;
 #endif
         [_launcher.frameGen addAction:[UIAction actionWithHandler:^(UIAction *action) {
             [owner selectSourceFPS:[owner mobileFPSCap] frameGeneration:((UISwitch *)action.sender).on];
@@ -345,9 +341,13 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 - (CGSize)pictureViewport {
     return g3PictureViewport(self.view.bounds.size,[self pictureAspect]);
 }
-- (void)selectMetalFX:(BOOL)enabled {
-    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:G3MetalFXKey];
-    _screen.metalFXEnabled=enabled;
+- (G3UpscaleMode)selectedUpscale {
+    G3UpscaleMode mode=(G3UpscaleMode)[NSUserDefaults.standardUserDefaults integerForKey:G3MetalFXKey];
+    return g3SupportsUpscale(_screen.device,mode) ? mode : G3UpscaleOff;
+}
+- (void)selectMetalFX:(G3UpscaleMode)mode {
+    [NSUserDefaults.standardUserDefaults setInteger:mode forKey:G3MetalFXKey];
+    _screen.upscaleMode=mode;
     [self refreshGraphicsMenu];
     if (_screen.showVideo) [self requestGamePresentation:YES];
 }
@@ -485,7 +485,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         if (_screen.showVideo) {
             [self.view setNeedsLayout];
             [self selectOutput:0];
-            [self selectMetalFX:NO];
+            [self selectMetalFX:G3UpscaleOff];
             [self selectScene:[self sceneChoice] preset:G3SceneDefault];
         }
 #endif
@@ -526,7 +526,6 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     UIMenu *outputs=g3MobileOutputMenu(output,^(unsigned height) {
         [weakSelf selectOutput:height];
     });
-    _launcher.metalFX.on=_launcher.metalFX.enabled && [defaults boolForKey:G3MetalFXKey];
     [_launcher.rate show:cap ? [NSString stringWithFormat:@"%u FPS",cap] : @"自动"
                    menu:[UIMenu menuWithTitle:@"原始帧率" children:rates]];
     [_launcher.output show:g3OutputLabel(output) menu:outputs];
@@ -544,12 +543,22 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     }];
     dynamic.state=_launcher.adaptive.on ? UIMenuElementStateOn : UIMenuElementStateOff;
     dynamic.subtitle=_launcher.adaptive.accessibilityHint;
-    UIAction *fx=[UIAction actionWithTitle:@"MetalFX 放大" image:nil identifier:nil handler:^(UIAction *action) {
-        [weakSelf selectMetalFX:![NSUserDefaults.standardUserDefaults boolForKey:G3MetalFXKey]];
-    }];
-    fx.state=_launcher.metalFX.on ? UIMenuElementStateOn : UIMenuElementStateOff;
-    fx.subtitle=_launcher.metalFX.enabled ? @"仅在输出大于游戏视频缓冲时生效" : @"此设备不支持 MetalFX";
-    if (!_launcher.metalFX.enabled) fx.attributes=UIMenuElementAttributesDisabled;
+    G3UpscaleMode selected=[self selectedUpscale];
+    NSMutableArray *modes=[NSMutableArray array];
+    for (G3UpscaleMode mode=G3UpscaleOff;mode<=G3UpscaleHybrid;mode++) {
+        UIAction *item=[UIAction actionWithTitle:g3UpscaleLabel(mode) image:nil identifier:nil handler:^(UIAction *action) {
+            [weakSelf selectMetalFX:mode];
+        }];
+        item.state=mode==selected ? UIMenuElementStateOn : UIMenuElementStateOff;
+        if (mode==G3UpscaleHybrid) item.subtitle=@"放大超过 2 倍时，先时域再空间";
+        if (!g3SupportsUpscale(_screen.device,mode)) {
+            item.attributes=UIMenuElementAttributesDisabled;
+            item.subtitle=@"此设备不支持";
+        }
+        [modes addObject:item];
+    }
+    UIMenu *fx=[UIMenu menuWithTitle:[@"MetalFX 超分  ·  " stringByAppendingString:g3UpscaleLabel(selected)] children:modes];
+    [_launcher.metalFX show:g3UpscaleLabel(selected) menu:fx];
     _quickMenu.graphics=[UIMenu menuWithTitle:@"分辨率" children:@[aspects,scene,dynamic,outputs,fx]];
     resolution=g3SceneLabel(g3MobileScenePreset(defaults),[self sceneChoice]);
     [_launcher.scene show:resolution menu:scene];
@@ -949,7 +958,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _screen.playViewport=[self pictureViewport];
     if (_launcher) {
         _screen.playQuality=g3MobileQuality(NSUserDefaults.standardUserDefaults);
-        _screen.metalFXEnabled=_launcher.metalFX.on;
+        _screen.upscaleMode=[self selectedUpscale];
     }
     if (![_screen requestViewport:_screen.playViewport scene:[self sceneChoice] adaptive:[self adaptiveSceneSelected]]) {
         [self error:@"请在图形设置中选择较小的内部渲染尺寸。" retry:YES];
@@ -960,7 +969,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     g3_mobile_log("preplay-picture aspect=%s video=%ux%u",g3AspectLabel([self pictureAspect]).UTF8String,
                   logical.width,logical.height);
 #endif
-    g3_mobile_log("preplay-graphics presentation-cap=%u output-height=%u metalfx=%d framegen=%d buffering=%d",cap,_playOutputHeight,_launcher.metalFX.on,_screen.frameGeneration,_screen.frameBuffering);
+    g3_mobile_log("preplay-graphics presentation-cap=%u output-height=%u metalfx=%d framegen=%d buffering=%d",cap,_playOutputHeight,(int)[NSUserDefaults.standardUserDefaults integerForKey:G3MetalFXKey],_screen.frameGeneration,_screen.frameBuffering);
     const int audioDiagnostics=_playButton ? g3AudioDiagnosticsChoice(NSUserDefaults.standardUserDefaults) : -1;
     const bool audioApplied=g3_mobile_env_apply_audio_choice(audioDiagnostics);
     const bool audioEnabled=g3_mobile_env_flag("GOW3_AUDIO_STATS");

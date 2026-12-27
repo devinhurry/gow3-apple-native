@@ -134,8 +134,9 @@
 - (BOOL)updateScanout:(unsigned)slot error:(NSError **)error {
     id<MTLTexture> target=_targets[slot];
     id<MTLTexture> logical=_scanoutTargets[slot];
+    G3ScanoutWrites *writes=[G3ScanoutWrites forTexture:logical];
+    if (writes && ![self recordTemporalSource:target logical:logical writes:writes error:error]) return NO;
     if (target!=logical) {
-        G3ScanoutWrites *writes=[G3ScanoutWrites forTexture:logical];
         [writes beginWrite];
         if (![_replay deferScanoutFrom:target into:logical error:error]) return NO;
         if (writes) [_replay onCompletion:^BOOL{ return [writes finishWrite]; }];

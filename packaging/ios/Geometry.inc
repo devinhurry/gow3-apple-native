@@ -1778,7 +1778,20 @@ retryPipeline:
 #if G3_PLAY_ASPECT
     // This viewport change has no guest register write. Invalidate both
     // edges so the next ordinary draw restores its original viewport.
-    if (overlay!=G3OverlayNone) g_ed.ok&=~ED_VP;
+    BOOL jitter=_temporalActive && overlay==G3OverlayNone && !vertex.clipDisabled &&
+        depth && depth.width==_scene.width && depth.height==_scene.height &&
+        depth.sampleCount==hostSamples(2,_singleSample) && (control&2) && !batch->discardDepth;
+    if (jitter) {
+        vp[1]+=_jitterX*batch->logicalDepth.width/_scene.width;
+        vp[3]+=_jitterY*batch->logicalDepth.height/_scene.height;
+        unsigned compare=(control>>4)&7;
+        if ((control&4) && (compare==MTLCompareFunctionLess || compare==MTLCompareFunctionLessEqual ||
+                            compare==MTLCompareFunctionGreater || compare==MTLCompareFunctionGreaterEqual)) {
+            _temporalZ=depth;
+            _temporalReversed=compare==MTLCompareFunctionGreater || compare==MTLCompareFunctionGreaterEqual;
+        }
+    }
+    if (jitter || overlay!=G3OverlayNone) g_ed.ok&=~ED_VP;
 #endif
     if (!g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric,base ?: depth,
                      base ? batch->logicalColor : batch->logicalDepth)) {
@@ -1787,7 +1800,7 @@ retryPipeline:
         return g3DrawError(draw,__LINE__);
     }
 #if G3_PLAY_ASPECT
-    if (overlay!=G3OverlayNone) g_ed.ok&=~ED_VP;
+    if (jitter || overlay!=G3OverlayNone) g_ed.ok&=~ED_VP;
 #endif
     if (_traceFetch) {
         G3Scissor r=g3DrawScissor(c,draw->width,draw->height);

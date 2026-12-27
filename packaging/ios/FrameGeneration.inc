@@ -74,19 +74,26 @@
     uint64_t picture;
     id<MTLTexture> source;
     double time;
+    BOOL enhanced,spatial;
     @synchronized(_displayRing) {
         source=_displayRing.current;
         picture=_displayRing->picture;
         time=_displayRing->publishedAt;
+        G3Picture *slot=&_displayRing->g_pring[picture%3];
+        enhanced=slot->enhanced==source;
+        spatial=enhanced ? slot->spatialAfterTemporal : self.upscaleMode==G3UpscaleSpatial;
     }
     if (!source) return NO;
     NSUInteger width,height;
-    fg_extent(source.width,source.height,&width,&height);
+    // Temporal history only sees real frames. Preserve the reconstructed
+    // image through interpolation, then spatially scale both outputs alike.
+    if (enhanced) { width=source.width; height=source.height; }
+    else fg_extent(source.width,source.height,&width,&height);
     // Like nxnative's applied cap, follow explicit guest holds (e.g. a
     // 30 Hz movie) without switching modes on brief GPU slowdowns.
     unsigned cap=MIN(self.mobilePresentationFPSCap,gow3_ios_video_rate());
     if (_fg && (_fg->layer!=layer || _fg->generation!=scene || _fg->screenRate!=screenRate ||
-                _fg->width!=width || _fg->height!=height || _fg->sourceRate!=cap)) {
+                _fg->temporal!=enhanced || _fg->spatial!=spatial || _fg->width!=width || _fg->height!=height || _fg->sourceRate!=cap)) {
         [self stopFrameGeneration];
         return YES;
     }
@@ -99,7 +106,7 @@
         if (_fgCadence.stable<8 || time-_fgCadence.stable_since<.5) return NO;
         G3FrameGeneration *session=[G3FrameGeneration new];
         session->layer=layer; session->generation=scene; session->screenRate=screenRate;
-        session->width=width; session->height=height;
+        session->width=width; session->height=height; session->spatial=spatial; session->temporal=enhanced;
 #if TARGET_OS_OSX
         session->screen=view.window.screen;
 #endif

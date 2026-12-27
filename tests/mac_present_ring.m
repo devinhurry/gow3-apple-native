@@ -385,6 +385,20 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK([ring current]!=first->tex && isFilled([ring current],values[3]));
     CHECK(g3PictureBindings(first,sources[0],1.5f,&error));
     CHECK(first->resident!=set && first->view==sources[0] && *(float *)first->exponent.contents==1.5f);
+    // Enhanced snapshots participate in FIFO selection. Readback still
+    // binds the raw texture of the newest picture, including across resize.
+    G3Picture *eleven=[ring reserveWrite];
+    eleven->enhanced=sources[1];
+    [ring publishCompleted];
+    CHECK(ring.current==sources[1] && ring->publishedRaw==eleven->tex);
+    G3Picture *twelve=[ring reserveWrite];
+    twelve->enhanced=sources[2];
+    [ring publishCompleted];
+    CHECK([ring textureForPicture:[ring nextPicture:YES]]==sources[1]);
+    CHECK(ring.current==sources[2] && ring->publishedRaw==twelve->tex);
+    id<MTLTexture> raw=twelve->tex;
+    CHECK([ring resize:nil device:device] && !eleven->enhanced && !twelve->enhanced);
+    CHECK(ring.current==sources[2] && ring->publishedRaw==raw);
 #undef CHECK
     puts("PASS: Metal 4 presentation ring gated reuse, ordered live overwrite, mobile rejection and resume");
     return YES;

@@ -139,10 +139,13 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
         [sizes addItemWithTitle:g3OutputLabel(g3OutputHeights[i])];
         if (g3OutputHeights[i]==_outputHeight) [sizes selectItemAtIndex:i];
     }
-    NSButton *fx=[NSButton checkboxWithTitle:@"MetalFX 放大" target:nil action:NULL];
-    fx.enabled=[MTLFXSpatialScalerDescriptor supportsMetal4FX:self.device];
-    fx.state=readbackScreen.metalFXEnabled ? NSControlStateValueOn : NSControlStateValueOff;
-    [fx sizeToFit];
+    NSPopUpButton *fx=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,260,26) pullsDown:NO];
+    fx.autoenablesItems=NO;
+    for (G3UpscaleMode mode=G3UpscaleOff;mode<=G3UpscaleHybrid;mode++) {
+        [fx addItemWithTitle:[@"MetalFX  ·  " stringByAppendingString:g3UpscaleLabel(mode)]];
+        fx.lastItem.enabled=g3SupportsUpscale(self.device,mode);
+    }
+    [fx selectItemAtIndex:readbackScreen.upscaleMode];
     [options addSubview:sizes];
     [options addSubview:fx];
     alert.accessoryView=options;
@@ -152,7 +155,7 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse choice) {
         if (choice!=NSAlertFirstButtonReturn) return;
         self->_outputHeight=g3OutputHeights[sizes.indexOfSelectedItem];
-        readbackScreen.metalFXEnabled=fx.state==NSControlStateValueOn;
+        readbackScreen.upscaleMode=(G3UpscaleMode)fx.indexOfSelectedItem;
         g3ApplyOutput(self,self->_outputHeight);
         [self setNeedsDisplay:YES];
     }];

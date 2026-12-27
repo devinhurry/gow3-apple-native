@@ -91,6 +91,7 @@ G3PlayQuality g3ActiveQuality;
 @class G3FGPresent;
 #if G3_PLAY_ASPECT
 #import "FrameGeneration.h"
+#import "TemporalOutput.h"
 #endif
 
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
@@ -352,6 +353,14 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     id<MTL4Compiler> _compiler;
 #if G3_PLAY_ASPECT
     id<MTL4FXSpatialScaler> _spatialScaler;
+    id<MTLLibrary> _temporalLibrary;
+    G3TemporalOutput *_temporal;
+    _Atomic(uint64_t) _outputPixels;
+    // PM4 thread only. Latch the viewport offset once for the entire scene.
+    uint64_t _sceneFrame;
+    BOOL _temporalActive,_temporalReversed;
+    float _jitterX,_jitterY;
+    id<MTLTexture> _temporalZ;
     id<MTLLibrary> _flowLibrary;
     G3FrameGeneration *_fg;
     __weak MTKView *_fgView;
@@ -1015,6 +1024,9 @@ static BOOL encodeVideoOutBlank(id<MTL4CommandBuffer> commands,id<MTLTexture> ou
 #if G3_AIR_NATIVE_UI_TRACE
 static _Atomic unsigned airUiScanoutTraceBudget;
 #endif
+#if G3_PLAY_ASPECT
+#include "TemporalScanout.inc"
+#endif
 - (G3FlipResult)scanout:(int)index deadline:(uint64_t)deadline error:(NSError **)error {
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     G3ScreenPacing *pacing=atomic_load_explicit(&_pacing,memory_order_acquire);
@@ -1128,6 +1140,15 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     } else {
         if (!encodeVideoOutBlank(commands,output)) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
     }
+#if G3_PLAY_ASPECT
+    G3TemporalSource *scene=picture && target ? [G3ScanoutWrites forTexture:target].temporal : nil;
+    id<MTLTexture> sceneView=nil;
+    if (picture && ![self encodeTemporal:scene logical:target picture:picture commands:commands
+                                  gamma:gamma view:&sceneView error:error]) {
+        [commands endCommandBuffer];
+        return G3_FLIP_FAILED;
+    }
+#endif
     [commands endCommandBuffer];
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     trackSource=trackSource && source && sourceBefore && !(sourceBefore&1);
@@ -1141,6 +1162,15 @@ static _Atomic unsigned airUiScanoutTraceBudget;
 #endif
     {
         NSArray *pins=@[allocator,commands,set,output,source ?: output,(id)args ?: set,(id)exponent ?: output];
+#if G3_PLAY_ASPECT
+        if (sceneView) {
+            // The physical color and depth are game queue writes. Wait on
+            // this slot's display readers before replacing its enhanced image.
+            [_displayRing waitForReaders:picture on:_queue];
+            pins=[pins arrayByAddingObjectsFromArray:@[scene,sceneView,_temporal,picture->enhanced]];
+            if (![self submit:commands retaining:pins error:error]) return G3_FLIP_FAILED;
+        } else
+#endif
         if (picture) {
             __block NSError *failure=nil;
             BOOL copied=[_displayRing copyFrom:target into:picture gameQueue:_queue
@@ -1235,8 +1265,8 @@ static _Atomic unsigned airUiScanoutTraceBudget;
         // has a different extent or a new size request is already queued.
         uint64_t size=g3VideoOutSize((uint32_t)target.width,(uint32_t)target.height);
 #if G3_PLAY_ASPECT
-        uint64_t scene=atomic_load_explicit(&_slotScene[index],memory_order_acquire);
-        if (scene) size=scene;
+        uint64_t writerSize=atomic_load_explicit(&_slotScene[index],memory_order_acquire);
+        if (writerSize) size=writerSize;
 #endif
         atomic_store_explicit(&_videoOutSize,size,memory_order_relaxed);
         atomic_fetch_add_explicit(&_renderedFrames,1,memory_order_release);
@@ -2842,6 +2872,7 @@ static int finishGeometry(void *context,int wait) {
                 screen->_textureCapture=nil;
             }
             BOOL ok=[screen applySceneRequest:&error];
+            if (ok) [screen beginTemporalScene];
             if (!ok) NSLog(@"Metal scene resize failed: %@",error);
             if (ok && atomic_load_explicit(&g3TraceActive,memory_order_relaxed) && g3TraceClaim())
                 screen->_textureCapture=[G3TextureCapture new];
@@ -3680,6 +3711,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     if (!depthBytes || !depthSize) return NO;
     id<MTLLibrary> depthLibrary=library(_device,[NSData dataWithBytes:depthBytes length:depthSize],error);
     if (!depthLibrary) return NO;
+    _temporalLibrary=depthLibrary;
     compute.computeFunctionDescriptor=function(depthLibrary,_singleSample ? @"g3_depth_only_single" : @"g3_depth_only_msaa");
     _resolveDepthOnly=[compiler newComputePipelineStateWithDescriptor:compute compilerTaskOptions:nil error:error];
     if (!_resolveDepthOnly) return NO;
@@ -3743,7 +3775,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     completion:(void (^)(NSError *))completion error:(NSError **)error {
     if (_displayRing && self.showVideo) {
         @synchronized(_displayRing) {
-            return [self renderSource:_displayRing.current target:target drawable:drawable completion:completion retire:nil accepted:NULL error:error];
+            return [self renderSource:drawable ? _displayRing.current : _displayRing->publishedRaw target:target drawable:drawable completion:completion retire:nil accepted:NULL error:error];
         }
     }
     id<MTLTexture> source = self.showVideo ? _video : _texture;
@@ -3763,7 +3795,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     // Selection and commit share the ring monitor. A drawable can sample
     // the previous snapshot while readback and interpolation use the latest.
     uint64_t ticket=ringRead ? _displayRing->picture : 0;
-    if (ringRead && source!=_displayRing.current) {
+    if (ringRead && source!=_displayRing.current && source!=_displayRing->publishedRaw) {
         ticket=[_displayRing nextPicture:YES];
         if (source!=[_displayRing textureForPicture:ticket]) return NO;
     }
@@ -3803,8 +3835,19 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     id<MTL4FXSpatialScaler> fx=nil;
     if (drawable && (plan || self.showVideo)) {
         id<MTL4FXSpatialScaler> cached=plan ? plan.owner->scaler : _spatialScaler;
-        G3PlayExtent size=self.metalFXEnabled ?
+        BOOL hybrid=plan && plan.owner->spatial && plan.owner->temporal;
+        BOOL spatial=plan ? plan.owner->spatial : self.upscaleMode==G3UpscaleSpatial;
+        if (!plan && _displayRing) {
+            G3Picture *slot=&_displayRing->g_pring[ticket%3];
+            if (slot->enhanced==source) hybrid=spatial=slot->spatialAfterTemporal;
+        }
+        G3PlayExtent size=spatial ?
             g3SpatialExtent(source.width,source.height,target.width,target.height) : (G3PlayExtent){0};
+        // Rounding or a custom scene aspect can make the second step
+        // wider but no taller. The hybrid threshold is width-only.
+        if (hybrid && target.width>source.width && !size.width)
+            size=(G3PlayExtent){(unsigned)target.width,MAX((unsigned)source.height+1,
+                  (unsigned)round((double)source.height*target.width/source.width))};
         if (size.width) {
             fx=g3SpatialScaler(cached,_compiler,source,size,error);
             if (!fx) return NO;
@@ -4043,6 +4086,9 @@ static NSData *airFit43Reject(const char *stage) {
 #endif
 
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {
+#if G3_PLAY_ASPECT
+    atomic_store(&_outputPixels,g3PackScene((G3PlayExtent){(unsigned)size.width,(unsigned)size.height}));
+#endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     // A layer resize/rotation can leave old drawables in flight. The new
     // layer always starts a new measurement, never a timestamp bridge.
@@ -4062,6 +4108,10 @@ static NSData *airFit43Reject(const char *stage) {
 }
 
 - (void)drawInMTKView:(MTKView *)view {
+#if G3_PLAY_ASPECT
+    CGSize pixels=view.drawableSize;
+    atomic_store(&_outputPixels,g3PackScene((G3PlayExtent){(unsigned)pixels.width,(unsigned)pixels.height}));
+#endif
 #if TARGET_OS_IOS
     G3MobileState scene=g3_mobile_state();
     if (!scene.active) return;

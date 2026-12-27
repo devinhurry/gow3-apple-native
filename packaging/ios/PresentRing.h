@@ -13,10 +13,12 @@
 // writers. Tie their state to the allocation, not the reusable guest index.
 // The replay worker marks each write before encoding. Ordered completion
 // accounts for every write, including several resolves in one submission.
+@class G3TemporalSource;
 @interface G3ScanoutWrites : NSObject {
     unsigned _pending;
     BOOL _ready;
 }
+@property(atomic,strong) G3TemporalSource *temporal;
 + (instancetype)track:(id<MTLTexture>)texture;
 + (instancetype)forTexture:(id<MTLTexture>)texture;
 - (void)beginWrite;
@@ -60,6 +62,9 @@ static const char g3ScanoutKey;
 // the same picture multiple times, so each read needs a distinct ticket.
 typedef struct {
     id<MTLTexture> tex;
+    // The logical copy remains intact for screenshots, guest reads and tests.
+    id<MTLTexture> enhanced;
+    BOOL spatialAfterTemporal;
     id<MTLBuffer> backing;
     id<MTL4CommandBuffer> cb;
     id<MTL4CommandAllocator> allocator;
@@ -136,7 +141,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     uint64_t picture, read, admitted;
     double publishedAt;
     // Keep the last confirmed frame available during VideoOut reconfiguration.
-    id<MTLTexture> published;
+    id<MTLTexture> published, publishedRaw;
 }
 - (BOOL)open:(id<MTLDevice>)device;
 - (BOOL)open:(id<MTLDevice>)device error:(NSError **)error;
@@ -219,6 +224,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
         for (unsigned i=0;i<3;i++) {
             G3Picture *p=&g_pring[i];
             p->tex=textures[i];
+            p->enhanced=nil;
             p->backing=buffers[i];
             if (descriptor) p->allocator=allocators[i];
             p->view=nil;
@@ -260,7 +266,8 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     @synchronized(self) {
         [queue signalEvent:g_pring_ev value:++picture];
         publishedAt=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1e-9;
-        published=g_pring[picture%3].tex;
+        publishedRaw=g_pring[picture%3].tex;
+        published=g_pring[picture%3].enhanced ?: publishedRaw;
     }
 }
 // Only after successful GPU feedback for this copy. Signaling on the
@@ -270,7 +277,8 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     @synchronized(self) {
         g_pring_ev.signaledValue=++picture;
         publishedAt=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1e-9;
-        published=g_pring[picture%3].tex;
+        publishedRaw=g_pring[picture%3].tex;
+        published=g_pring[picture%3].enhanced ?: publishedRaw;
     }
 }
 // The caller holds the ring monitor from source selection to finishRead.
@@ -283,7 +291,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     return buffered && picture-admitted>1 ? picture-1 : picture;
 }
 - (id<MTLTexture>)textureForPicture:(uint64_t)ticket {
-    return ticket==picture ? published : g_pring[ticket%3].tex;
+    return ticket==picture ? published : (g_pring[ticket%3].enhanced ?: g_pring[ticket%3].tex);
 }
 - (void)beginRead:(uint64_t)ticket {
     if (ticket) [g_pq4 waitForEvent:g_pring_ev value:ticket];

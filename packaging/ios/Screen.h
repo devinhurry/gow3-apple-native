@@ -3,12 +3,15 @@
 #include "Bootstrap.h"
 #include "GameFPS.h"
 #include "PlayQuality.h"
+#if G3_PLAY_ASPECT
+#import "Upscale.h"
+#endif
 
 @interface G3Screen : NSObject <MTKViewDelegate>
 @property(nonatomic, readonly) id<MTLDevice> device;
 #if G3_PLAY_ASPECT
 @property(nonatomic) G3PlayQuality playQuality;
-@property(atomic) BOOL metalFXEnabled;
+@property(atomic) G3UpscaleMode upscaleMode;
 @property(atomic) CGSize playViewport;
 - (BOOL)requestViewport:(CGSize)viewport scene:(G3PlayExtent)size adaptive:(BOOL)adaptive;
 @property(nonatomic, readonly) G3PlayExtent requestedSceneSize;

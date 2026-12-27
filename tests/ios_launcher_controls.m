@@ -110,7 +110,9 @@ static void checkPictureAspect(NSUserDefaults *prefs) {
         assert(!CGRectIntersectsRect(launcher.adaptive.frame,launcher.metalFX.frame));
         assert(!CGRectIntersectsRect(launcher.frameGen.frame,launcher.hud.frame));
         assert(CGRectGetMaxY(launcher.hud.frame)<=display.contentSize.height);
-        if (size.height>=320) assert(CGRectGetMaxY(launcher.hud.frame)<=display.bounds.size.height);
+        assert(CGRectGetMinY(launcher.metalFX.frame)>=CGRectGetMaxY(launcher.output.frame)-.01);
+        assert(CGRectGetMinY(launcher.rate.frame)>=CGRectGetMaxY(launcher.metalFX.frame)-.01);
+        if (size.height>=390) assert(CGRectGetMaxY(launcher.hud.frame)<=display.bounds.size.height);
         else assert(display.contentSize.height>display.bounds.size.height);
     }
 }
