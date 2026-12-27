@@ -104,6 +104,7 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
              "-I" + str(touchnx / "core/resources"), *eop_probe_flags(sdk)]
     if adaptive:
         flags.append("-DG3_PLAY_ASPECT=1")
+        sources.append(HERE / "TextureCapture.m")
     if internal_proof:
         flags.append("-DG3_INTERNAL_540_LOCAL_PROOF=1")
     if raster_metrics:

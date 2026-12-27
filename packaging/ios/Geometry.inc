@@ -421,6 +421,9 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
                 ++probe->images; // GPU pixels were not read or attested
             }
             id<MTLTexture> texture=nil;
+#if G3_PLAY_ASPECT
+            _traceRejectedColor=NO;
+#endif
             if (group && group->keys[index] && op->textureType==MTLTextureType2D)
                 texture=[self groupMaterial:group->keys[index] descriptor:t];
             if (texture) ++_materialGroups->reused;
@@ -446,6 +449,16 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
             }
 #endif
             if (!texture || texture.textureType!=op->textureType) {
+#if G3_PLAY_ASPECT
+                if (atomic_load_explicit(&g3TraceActive,memory_order_relaxed)) {
+                    uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
+                    unsigned slot=gow3_ios_slot(address);
+                    id<MTLTexture> surface=slot<16 ? _targets[slot] : G3_SURFACE_GET(address);
+                    g3TraceBindingFailure(t,stageMask==MTLRenderStageFragment,index,op->textureType,
+                                          texture ? (NSInteger)texture.textureType : -1,surface,_traceRejectedColor);
+                    _textureCapture=nil;
+                }
+#endif
                 stage->textureMismatch=texture!=nil;
                 g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,1,(unsigned)index,(int)op->textureType,
                     texture ? (int)texture.textureType : -1};
@@ -454,6 +467,10 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
                     t[3]>>28,(t[1]>>20)&63,texture==nil);
                 return NO;
             }
+#if G3_PLAY_ASPECT
+            if (_textureCapture)
+                [_textureCapture observe:texture descriptor:t fragment:stageMask==MTLRenderStageFragment slot:index];
+#endif
 #if G3_AIR_NATIVE_UI_BINDINGS
             if (airUiBindingKind)
                 fprintf(stderr,"AIR_UI_TEX pair=%u occurrence=%u stage=%u slot=%lu declared=%ux%u pitch=%u format=%#x "

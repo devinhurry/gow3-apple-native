@@ -5,13 +5,14 @@
 #import <GameController/GameController.h>
 #if G3_PLAY_ASPECT
 #import "PlayCheats.h"
+#import "TextureTraceUI.h"
 #endif
 
 // Game dialogs may still arrive while the menu is open.
 typedef NS_ENUM(NSInteger, G3QuickPage) {
     G3QuickRoot, G3QuickOverlay, G3QuickResolution, G3QuickRate, G3QuickControls,
 #if G3_PLAY_ASPECT
-    G3QuickCheats,
+    G3QuickCheats, G3QuickTrace,
 #endif
 };
 
@@ -269,6 +270,8 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
             [self addRow:@"金手指" icon:@"wand.and.stars"
                    value:count ? [NSString stringWithFormat:@"已开 %d 项",count] : @"关闭"
                     page:G3QuickCheats action:NULL];
+            [self addRow:@"纹理溯源" icon:@"square.stack.3d.up" value:g3TraceLabel(g3TraceState())
+                    page:G3QuickTrace action:NULL];
 #endif
             g3QuickDivider(rows);
             [self addRow:@"编辑当前按键布局" icon:@"hand.draw" value:nil page:G3QuickRoot action:@selector(editLayout)];
@@ -318,6 +321,26 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
             break;
         }
 #if G3_PLAY_ASPECT
+        case G3QuickTrace: {
+            [self addTitle:@"纹理溯源"];
+            G3TraceState state=g3TraceState();
+            UILabel *notice=[UILabel new];
+            notice.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+            notice.textColor=UIColor.secondaryLabelColor;
+            notice.numberOfLines=0;
+            notice.text=[NSString stringWithFormat:@"%@\n%@\n文件 → 我的 iPhone → 战神 III → TextureTrace.json",
+                         g3TraceLabel(state),g3TraceHelp];
+            [rows addArrangedSubview:notice];
+            if (state==G3TraceRecording) {
+                [self addRow:@"抓取下一帧" icon:@"camera" value:nil page:G3QuickRoot action:@selector(captureTextures)];
+                [self addRow:@"停止记录" icon:@"stop" value:nil page:G3QuickRoot action:@selector(stopTrace)];
+            } else if (state!=G3TraceRequested && state!=G3TraceCapturing) {
+                [self addRow:@"开始记录" icon:@"record.circle" value:@"120 秒" page:G3QuickRoot action:@selector(startTrace)];
+            }
+            if ([NSFileManager.defaultManager fileExistsAtPath:g3TraceReportURL().path])
+                [self addRow:@"分享上次报告" icon:@"square.and.arrow.up" value:nil page:G3QuickRoot action:@selector(shareTrace:)];
+            break;
+        }
         case G3QuickCheats: {
             [self addTitle:@"金手指"];
             UILabel *notice=[UILabel new];
@@ -351,6 +374,25 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
     panel.preferredContentSize=CGSizeMake(width,MIN(height+16,MAX(160,_owner.view.safeAreaLayoutGuide.layoutFrame.size.height-24)));
 }
 #if G3_PLAY_ASPECT
+- (void)startTrace {
+    if (g3TraceStart()) [_panel dismissViewControllerAnimated:YES completion:nil];
+    else [self reload];
+}
+- (void)stopTrace {
+    g3TraceStop();
+    [self reload];
+}
+- (void)captureTextures {
+    if (g3TraceRequest()) [_panel dismissViewControllerAnimated:YES completion:nil];
+    else [self reload];
+}
+- (void)shareTrace:(UIButton *)sender {
+    UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:@[g3TraceReportURL()]
+        applicationActivities:nil];
+    share.popoverPresentationController.sourceView=sender;
+    share.popoverPresentationController.sourceRect=sender.bounds;
+    [_panel presentViewController:share animated:YES completion:nil];
+}
 - (void)changeCheat:(UISwitch *)sender {
     g3SetCheat((G3Cheat)sender.tag,sender.on);
 }

@@ -357,6 +357,26 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 - 尺寸以整像素为单位，每边 1 至 16384，还受设备显存预算限制。切换在帧边界生效，保留颜色、深度和模板内容。全尺寸目标使用输入的宽高，半尺寸目标各自向上取整。阴影、素材和屏幕输出尺寸独立。游戏内 UI 随场景一起绘制，触摸控件和系统菜单使用屏幕坐标。
 - 游戏的逻辑 VideoOut 和读回布局在启动时确定。切换比例会更新相机投影，单独更改渲染像素数会保留当前视野。发布包只包含 `Game/` 下的一份启动镜像和一套 AOT，`Pair.plist` 的 `internal_profiles` 使用 schema 2。旧双镜像包需要重新打包。
 
+### 纹理溯源（iPhone 和 Mac Play）
+
+用于排查贴图花屏、错位和纹理绑定失败。默认关闭。请先记下存档和复现场景。
+
+1. 在读档或进入目标区域**之前**，打开 iPhone 的悬浮齿轮 → 纹理溯源 → 开始记录。Mac Play 按 **⌘T** 选择「开始记录」。
+2. 两分钟内看到异常时，再打开同一菜单选「抓取下一帧」。抓取会等待 Metal 完成工作，可能暂停片刻。若纹理槽绑定失败，记录期间会直接保存错误信息，不用手动按抓取。可以选「停止记录」取消。
+3. 重新打开菜单查看结果。iPhone 可点「分享上次报告」，或到「文件 → 我的 iPhone → 战神 III」取 `TextureTrace.json`。Mac 菜单会显示本次 User 目录下的完整路径。每次成功导出都会覆盖上一份，失败、取消或超时会保留旧文件。请核对 `timeUTC`。报告只包含描述信息和校验值，不含纹理像素、游戏内存、存档或截图。
+
+| 报告内容 | 如何判断 |
+| --- | --- |
+| `kind=bindingFailure` | 查看 `failure.stage`、`slot`（从 0 开始）、`format`、`tile`、尺寸和 Metal 类型。`actualMetalType=null` 表示未取得纹理。这类报告不读取尚未完成的 GPU 工作。 |
+| `kind=frame` | `compared` 是实际比对的纹理数。为 0 时换一帧重试。先看 `guestMetalDifferences` 和 `wadGuestDifferences`，再在 `textures` 里找对应材质。 |
+| `guestVsMetal=false` | 绑定时的游戏内存按独立算法还原后，与 Metal 纹理不同。查看 `firstDifferentBlockXY`（4×4 像素块坐标），检查上传、排列和缓存失效。 |
+| `source=wadRange` | `wad` 和 `offset` 是最近一次覆盖排列输入的文件区间。`wadVsGuest=false` 时检查读取后对数据的处理。地址可能复用，差异本身不足以认定文件损坏。 |
+| `source=unknown/partial/unmatched` | 缺少完整的读取或排列历史，例如在记录前就已加载。没有来源的纹理不计入 WAD 比对。`lastObservedWrite` 只追踪已接入的 DMA、内存写回和 GPU 读回，不覆盖所有 CPU 指令。 |
+
+仅抓取一帧里首次绑定的共享只读 2D BC1–5、BC7 材质（tile 13，mip 0）。不抓渲染目标和深度。每次最多 256 项、单项 8 MiB、游戏内存快照合计 24 MiB。报告分别统计不支持、超预算和读取失败。全部比对一致时，可继续检查其他纹理、采样器和着色器。
+
+无窗口 Mac 回放在隔离的测试目录中设置 `G3_TEXTURE_TRACE=1` 启动，看到问题时在该进程的工作目录创建空文件 `trace-textures`。回放会消费这个文件，报告写到传入的 User 目录。
+
 ### iPhone 性能诊断（默认关闭）
 从「设置 → 诊断日志」点选「性能诊断」，再开始游戏。勾选状态会记住，所有信息写入「文件 → 我的 iPhone → 战神 III → log.txt」，无需创建或编辑 `env.txt`。显式开启或关闭优先；以前没有改过菜单选项时，仍兼容 `G3_METAL_STATS` 的旧启动设置。排查结束可取消勾选，下次启动游戏生效。此项不改变分辨率、帧率上限、着色器、存档或游戏输入。
 

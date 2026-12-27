@@ -59,5 +59,20 @@ int main(void) {
         trigger(findButton(panel,@"返回快捷菜单"),UIControlEventTouchUpInside);
         assert([findButton(panel,@"金手指").accessibilityValue isEqual:@"关闭"]);
         puts("Quick menu: seven switches, session state, back and reset OK");
+        trigger(findButton(panel,@"纹理溯源"),UIControlEventTouchUpInside);
+        assert(panel.page==G3QuickTrace && g3TraceState()==G3TraceOff);
+        trigger(findButton(panel,@"开始记录"),UIControlEventTouchUpInside);
+        assert(g3TraceState()==G3TraceRecording);
+        [menu reload];
+        trigger(findButton(panel,@"停止记录"),UIControlEventTouchUpInside);
+        assert(g3TraceState()==G3TraceOff);
+        trigger(findButton(panel,@"开始记录"),UIControlEventTouchUpInside);
+        [menu reload];
+        trigger(findButton(panel,@"抓取下一帧"),UIControlEventTouchUpInside);
+        assert(g3TraceClaim());
+        g3TraceFinish(G3TraceSaved);
+        trigger(findButton(panel,@"返回快捷菜单"),UIControlEventTouchUpInside);
+        assert([findButton(panel,@"纹理溯源").accessibilityValue isEqual:@"报告已保存"]);
+        puts("Quick menu: texture record, stop, capture, result OK");
     }
 }

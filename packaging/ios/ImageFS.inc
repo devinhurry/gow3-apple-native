@@ -17,6 +17,27 @@ static int g3AirRouteAdmit(void) {
 #endif
 static romfs_img *rom;
 static G3Blocks *romBlocks;
+#if G3_PLAY_ASPECT
+#include "TextureTrace.h"
+static bool g3IsWad(const img_ent *e) {
+    return e->nlen>4 && !strncasecmp((const char *)rom->names+e->name+e->nlen-4,".wad",4);
+}
+bool g3TraceWad(const void *entry,uint64_t offset,void *out,size_t size,char *name,size_t capacity) {
+    const img_ent *e=entry;
+    if (!e || !g3IsWad(e) || e->nlen>=capacity || size>INT_MAX) return false;
+    // The image index is immutable. Serialize decoding with game reads,
+    // without changing any file position or observing this diagnostic read.
+    pthread_mutex_lock(&lock);
+    uint64_t length=G3BlocksSize(romBlocks,e);
+    bool ok=offset<=length && size<=length-offset &&
+        G3BlocksRead(rom,romBlocks,e,out,size,offset)==(int64_t)size;
+    pthread_mutex_unlock(&lock);
+    if (!ok) return false;
+    memcpy(name,rom->names+e->name,e->nlen);
+    name[e->nlen]=0;
+    return true;
+}
+#endif
 
 int runtime_file_attach_romfs(const char *path) {
     if (rom) return -EBUSY;
@@ -117,6 +138,10 @@ static int64_t image_read(int fd,void *buffer,uint64_t size,int64_t offset,int a
             touch_for_write(buffer,size);
             n=G3BlocksRead(rom,romBlocks,e,buffer,size,(uint64_t)offset);
             if (n>=0) {
+#if G3_PLAY_ASPECT
+                if (n && atomic_load_explicit(&g3TraceActive,memory_order_relaxed))
+                    g3TraceRead(g3IsWad(e) ? e : NULL,(uintptr_t)buffer,n,offset);
+#endif
 #if G3_AIR_OPENING_ROUTE_TRACE
                 if(n>0 && f->path[0] && g3AirRouteAdmit())
                     fprintf(stderr,"DIAG ROMFS read %s offset=%llu result=%llu logical=%llu\n",f->path,

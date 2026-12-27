@@ -8,6 +8,9 @@
 #if G3_PLAY_ASPECT
 #import "PlayOutput.h"
 #import "PlayCheats.h"
+#import "TextureTraceUI.h"
+static NSURL *traceReport;
+NSURL *g3TraceReportURL(void) { return traceReport; }
 #import "PlaySceneSettings.h"
 #include "PlayFrameRate.h"
 #import <MetalFX/MetalFX.h>
@@ -180,6 +183,23 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
 - (void)keyDown:(NSEvent *)event {
     if ([self.fpsHUD consumeKeyDown:event]) return;
 #if G3_PLAY_ASPECT
+    if ((event.modifierFlags & NSEventModifierFlagCommand) && event.keyCode==kVK_ANSI_T) {
+        if (event.isARepeat) return;
+        G3TraceState state=g3TraceState();
+        NSAlert *alert=[NSAlert new];
+        alert.messageText=[@"纹理溯源 · " stringByAppendingString:g3TraceLabel(state)];
+        alert.informativeText=[NSString stringWithFormat:@"%@\n%@",g3TraceHelp,traceReport.path];
+        BOOL busy=state==G3TraceRequested || state==G3TraceCapturing;
+        if (!busy) [alert addButtonWithTitle:state==G3TraceRecording ? @"抓取下一帧" : @"开始记录"];
+        [alert addButtonWithTitle:@"返回"];
+        if (state==G3TraceRecording) [alert addButtonWithTitle:@"停止记录"];
+        NSModalResponse choice=[alert runModal];
+        if (!busy && choice==NSAlertFirstButtonReturn) {
+            if (state==G3TraceRecording) g3TraceRequest();
+            else g3TraceStart();
+        } else if (choice==NSAlertThirdButtonReturn) g3TraceStop();
+        return;
+    }
     if ((event.modifierFlags & NSEventModifierFlagCommand) && event.keyCode==kVK_ANSI_G) {
         if (!event.isARepeat) [self chooseCheats];
         return;
@@ -727,6 +747,10 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
         compareNS=0;
         last=now; previous=frames; previousFlips=flips;
     }
+#if G3_PLAY_ASPECT
+    if (!interactive && atomic_load_explicit(&g3TraceActive,memory_order_relaxed) && !unlink("trace-textures"))
+        g3TraceRequest();
+#endif
     if ((!interactive && !benchmark && (frames==1 || frames==stopAfter || (interval && !(frames%interval)))) || !unlink("snapshot"))
         snapshot(image);
     if ((stopAfter && frames>=stopAfter) || !unlink("finish")) {
@@ -908,6 +932,11 @@ int main(int argc, const char **argv) {
         benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
         const char *window=getenv("G3_MAC_WINDOW");
         interactive=window && !strcmp(window,"1");
+#if G3_PLAY_ASPECT
+        traceReport=[[NSURL fileURLWithPath:@(argv[5]) isDirectory:YES] URLByAppendingPathComponent:@"TextureTrace.json"];
+        const char *trace=getenv("G3_TEXTURE_TRACE");
+        if (!interactive && trace && !strcmp(trace,"1")) g3TraceStart();
+#endif
         if (getenv("G3_HOST_FRAMES")) stopAfter=atoi(getenv("G3_HOST_FRAMES"));
         if (getenv("G3_CAPTURE_INTERVAL")) interval=atoi(getenv("G3_CAPTURE_INTERVAL"));
         NSDictionary *pins=[NSDictionary dictionaryWithContentsOfFile:@(argv[3])];

@@ -9,6 +9,9 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "runtime_store.h"
+#if G3_PLAY_ASPECT
+#include "packaging/ios/TextureTrace.h"
+#endif
 #ifdef GOW3_IOS
 #include "packaging/ios/Bootstrap.h"
 #endif
@@ -1062,6 +1065,10 @@ int runtime_memory_write_backing_tracked(uintptr_t address, const void *data, ui
     read_lock();
     int ok=write_backing_locked(address,data,size,physical);
     read_unlock();
+#if G3_PLAY_ASPECT
+    if (ok && atomic_load_explicit(&g3TraceActive,memory_order_relaxed))
+        g3TraceWrite(address,size,G3TraceBacking);
+#endif
     return ok;
 }
 int runtime_memory_write_backing_if_generation(uintptr_t address, const void *data, uint64_t size,
@@ -1072,6 +1079,10 @@ int runtime_memory_write_backing_if_generation(uintptr_t address, const void *da
     int ok=__atomic_load_n(&table_generation,__ATOMIC_RELAXED)==expected &&
            write_backing_locked(address,data,size,physical);
     read_unlock();
+#if G3_PLAY_ASPECT
+    if (ok && atomic_load_explicit(&g3TraceActive,memory_order_relaxed))
+        g3TraceWrite(address,size,G3TraceReadback);
+#endif
     return ok;
 }
 
@@ -1112,6 +1123,10 @@ int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t
     }
     read_unlock();
     *completed=i;
+#if G3_PLAY_ASPECT
+    if (atomic_load_explicit(&g3TraceActive,memory_order_relaxed))
+        for (size_t j=0;j<i;j++) g3TraceWrite(base+runs[2*j],runs[2*j+1],G3TraceReadback);
+#endif
     return i==count;
 }
 #endif
@@ -1188,6 +1203,9 @@ int runtime_memory_dma(uintptr_t dst, uintptr_t src, uint32_t size,void *opaque,
     }
     read_unlock();
     if (snapshot!=local) free(snapshot);
+#if G3_PLAY_ASPECT
+    if (valid && atomic_load_explicit(&g3TraceActive,memory_order_relaxed)) g3TraceWrite(dst,size,G3TraceDMA);
+#endif
     return valid;
 }
 

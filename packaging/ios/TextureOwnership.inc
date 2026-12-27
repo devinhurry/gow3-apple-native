@@ -36,8 +36,12 @@
     unsigned slot=gow3_ios_slot(address);
     if (slot<16) return source==_targets[slot];
     id<MTLTexture> entry=G3_SURFACE_GET(address);
-    return entry && g3TextureRoot(entry)==g3TextureRoot(source) &&
+    BOOL valid=entry && g3TextureRoot(entry)==g3TextureRoot(source) &&
         [_replay validTextureTarget:address owner:g3TextureContent(source)];
+#if G3_PLAY_ASPECT
+    if (!valid) _traceRejectedColor=YES;
+#endif
+    return valid;
 }
 - (BOOL)validColorResolve:(NSNumber *)key source:(id<MTLTexture>)source {
     if (_textureUsageMode!=G3TextureAdaptive || !g3TextureContent(source)) return YES;

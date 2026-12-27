@@ -15,6 +15,7 @@ typedef struct {
 #include "PrePlayGraphics.h"
 #if G3_PLAY_ASPECT
 #include "AdaptiveScene.h"
+#import "TextureCapture.h"
 // One atomic request carries the camera, validated render limit (1..16384)
 // and dynamic toggle across the UI and PM4 threads.
 typedef struct { G3PlayExtent picture; uint16_t width,height; bool adaptive; } G3SceneRequest;
@@ -370,6 +371,10 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     nvn_hmap _programs;
     struct G3LayoutPlan *_layoutPlans;
     G3MaterialGroups *_materialGroups;
+#if G3_PLAY_ASPECT
+    G3TextureCapture *_textureCapture;
+    BOOL _traceRejectedColor;
+#endif
     NSMutableData *_materialScratch, *_transferScratch;
     id<MTLBuffer> _transferBuffers[2];
     nvn_hmap _materialKeys, _samplerStates;
@@ -2818,8 +2823,20 @@ static int finishGeometry(void *context,int wait) {
         NSError *error=nil;
 #if G3_PLAY_ASPECT
         if (wait==G3_FRAME_START) {
+            if (screen->_textureCapture) {
+                if (![screen drainFor:G3Readback error:&error]) {
+                    screen->_textureCapture=nil;
+                    g3TraceFinish(G3TraceFailed);
+                    NSLog(@"Metal texture capture drain failed: %@",error);
+                    return NO;
+                }
+                [screen->_textureCapture exportAfterDrain];
+                screen->_textureCapture=nil;
+            }
             BOOL ok=[screen applySceneRequest:&error];
             if (!ok) NSLog(@"Metal scene resize failed: %@",error);
+            if (ok && atomic_load_explicit(&g3TraceActive,memory_order_relaxed) && g3TraceClaim())
+                screen->_textureCapture=[G3TextureCapture new];
             return ok;
         }
 #endif

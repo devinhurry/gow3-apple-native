@@ -104,6 +104,8 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None, internal_pr
     sources += [HERE / "Events.c", HERE / "Gnm.cpp", HERE / "CommandStream.cpp", HERE / "TileLayout.mm", HERE / "Submit.c",
                     HERE.parent / "macos/headless_gpu.c"]
     sources += [HERE / "Blocks.c"]
+    if adaptive:
+        sources += [HERE / "TextureTrace.c"]
     if first_battle:
         flags += ["-DG3_IOS_FIRST_BATTLE=1"]
         sources += [HERE / "FirstBattleReplay.c"]
@@ -120,7 +122,7 @@ def runtime(resources, work, sdk, touchnx, jobs=3, *, playback=None, internal_pr
     def compile_one(src):
         obj = out / (("atrac-" if atrac in src.parents else "") + src.name + ".o")
         command = [*comp, *flags]
-        if adaptive and src.name in ("Bootstrap.c","Submit.c","probe.c","runtime_memory.c"):
+        if adaptive and src.name in ("Bootstrap.c","Submit.c","probe.c","runtime_memory.c","runtime_file.c"):
             command.append("-DG3_PLAY_ASPECT=1")
         if adaptive and playback and src.name in ("Bootstrap.c","headless_gpu.c"):
             command.append("-DG3_MAC_PLAY_CLOCK=1")
