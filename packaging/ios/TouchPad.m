@@ -23,7 +23,7 @@ typedef struct {
     CGPoint axes[2];
     G3StickPoint anchors[2];
     CGFloat landscapeScale;
-    CGFloat stickRadii[2];
+    G3StickTravel stickTravel[2];
     NSMutableSet<UITouch *> *landscapeTouches;
     __weak UITouch *tapCandidate;
     int tapSide, lastTapSide;
@@ -129,7 +129,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     CGFloat s=padScale(w,h,portrait);
     landscapeScale=s;
     BOOL phone=self.traitCollection.userInterfaceIdiom==UIUserInterfaceIdiomPhone;
-    for (unsigned i=0;i<2;i++) stickRadii[i]=g3_touch_radius(i==G3TouchRight,phone)*s;
+    for (unsigned i=0;i<2;i++) stickTravel[i]=g3_touch_travel(i==G3TouchRight,phone,s);
     CGFloat top=h-area+28*s, row=h-92*s, side=32*s;
     CGFloat x=w-97*s, y=row-8*s, gap=53*s;
     CGFloat left=88*s;
@@ -195,7 +195,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     if (!touch || ![touches containsObject:touch]) return;
     CGPoint p=[touch locationInView:self];
     CGFloat drift=hypot(p.x-tapOrigin.x,p.y-tapOrigin.y);
-    CGFloat maxDrift=stickRadii[tapSide]*g3_touch_dead_fraction(tapSide==G3TouchRight);
+    CGFloat maxDrift=stickTravel[tapSide].dead;
     if (!g3_touch_short_tap(touch.timestamp-tapStarted,drift,maxDrift) ||
         ![self tapPointAllowed:p side:tapSide]) [self invalidateTap];
 }
@@ -210,7 +210,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         CGPoint p=[sticks[i] locationInView:self];
         if (landscape) {
             G3StickPoint out=g3_touch_stick(&anchors[i],(G3StickPoint){p.x,p.y},
-                                           stickRadii[i],i==G3TouchRight);
+                                           stickTravel[i]);
             axes[i]=CGPointMake(out.x,out.y);
             values[i*2]=g3_touch_axis(out.x);
             values[i*2+1]=g3_touch_axis(out.y);

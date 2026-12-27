@@ -15,30 +15,31 @@ static inline int g3_touch_lane(double x, double width, bool button,
     return rightOccupied ? G3TouchIgnored : G3TouchRight;
 }
 
-// At unit scale the floating right stick reaches full tilt after 32 pt
-// on phones and 48 pt on tablets. The left stick keeps its original travel.
-static inline double g3_touch_radius(bool right, bool phone) {
-    if (!right) return 61.6;
-    return phone ? 40 : 60;
-}
+typedef struct {
+    double dead, full, radius;
+    bool right;
+} G3StickTravel;
 
-static inline double g3_touch_dead_fraction(bool right) {
-    return right ? .10 : .07;
+static inline G3StickTravel g3_touch_travel(bool right, bool phone, double scale) {
+    // Short phone swipes should reach full tilt without shrinking the R3 tap zone.
+    if (right && phone) return (G3StickTravel){4*scale,12*scale,15*scale,true};
+    if (right) return (G3StickTravel){6*scale,48*scale,60*scale,true};
+    double radius=61.6*scale;
+    return (G3StickTravel){.07*radius,.71*radius,radius,false};
 }
 
 // TouchNX v2.1.5-totk response curves and floating right anchor.
 static inline G3StickPoint g3_touch_stick(G3StickPoint *anchor, G3StickPoint touch,
-                                         double radius, bool right) {
+                                         G3StickTravel travel) {
     double dx=touch.x-anchor->x, dy=touch.y-anchor->y;
     double d=hypot(dx,dy);
-    if (radius<=0) return (G3StickPoint){0,0};
-    if (right && d>radius) {
-        anchor->x=touch.x-dx*radius/d;
-        anchor->y=touch.y-dy*radius/d;
+    if (travel.radius<=0 || d<=travel.dead) return (G3StickPoint){0,0};
+    if (travel.right && d>travel.radius) {
+        anchor->x=touch.x-dx*travel.radius/d;
+        anchor->y=touch.y-dy*travel.radius/d;
     }
-    double dead=g3_touch_dead_fraction(right), full=right ? .80 : .71;
-    if (d<=radius*dead) return (G3StickPoint){0,0};
-    double strength=pow(fmin((d/radius-dead)/(full-dead),1),right ? 1 : .30);
+    double strength=fmin((d-travel.dead)/(travel.full-travel.dead),1);
+    if (!travel.right) strength=pow(strength,.30);
     return (G3StickPoint){dx/d*strength,dy/d*strength};
 }
 
