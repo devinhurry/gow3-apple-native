@@ -119,10 +119,11 @@ def merge_rows(groups):
     seen, merged = set(), []
     for rows in groups:
         for kind, row in rows:
-            key = canonical(kind, row)
+            # MetalPipelines.m keys the descriptor independently of the caller label.
+            key = canonical(kind, row[1])
             if key not in seen:
                 seen.add(key)
-                merged.append(key)
+                merged.append(canonical(kind, row))
     return merged
 
 

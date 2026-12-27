@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+from copy import deepcopy
 import hashlib
 from pathlib import Path
 import plistlib
@@ -24,6 +25,14 @@ def capture(*rows, sid=SID):
 
 
 class PsoSeed(unittest.TestCase):
+    def test_merge_uses_full_descriptor_and_keeps_first_label(self):
+        variant = deepcopy(R)
+        variant[1][2][0] = 2  # Same label, different sample count.
+        original = [("R", R), ("C", C)]
+        later = [("R", ["renamed", R[1]]), ("C", ["another", C[1], "C"]), ("R", variant)]
+        self.assertEqual(pso_seed.merge_rows([original, later]),
+                         [pso_seed.canonical(k, row) for k, row in original + [("R", variant)]])
+
     def test_image_specific_seeds_are_bound_nonempty_and_unique(self):
         manifests = sorted((shader_image.SOURCE_SEED.parent / "pso_seeds").glob("*.tsv"))
         self.assertTrue(manifests)

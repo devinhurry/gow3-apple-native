@@ -490,7 +490,9 @@ python3 packaging/ios/update_pso_manifest.py \
   --pair /path/to/Game/Pair.plist --capture /path/to/pso_seed_capture.tsv
 ```
 
-按首次遇到顺序重复 `--capture`。审核通过后用工具输出的 64 位 `shader_id` 命名文件，
+按首次遇到顺序重复 `--capture`。合并时先保留原清单，再按完整管线描述去重，
+相同描述只保留首次出现的调用标签。同一着色器组合的采样数、混合状态或顶点布局
+不同，仍会分别收录。审核通过后用工具输出的 64 位 `shader_id` 命名文件，
 加 `--output packaging/ios/pso_seeds/<完整 shader_id>.tsv` 原子更新对应清单。
 不要用图形包文件名中的六位短编号。工具需要原配图形包和
 `Pair.plist`，核对整个图形镜像、`shader_id`、静态库导出及阶段，再检查
