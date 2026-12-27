@@ -223,22 +223,24 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     CGRect safe=self.frame;
     CGFloat w=safe.size.width, h=safe.size.height;
     if (w<=16 || h<height+6) return CGRectZero;
-    CGFloat left=8, right=w-8, top=6;
-    if (h<=w) {
-        CGFloat scale=padScale(w,h,NO);
-        // Space between the left shoulder pair and the centre pad keys.
-        left=111*scale+6;
-        right=w/2-48*scale-6;
-        if (right-left<width*0.76) {
-            // In a narrow landscape window the upper gap cannot fit the
-            // text. Drop below the centre buttons, away from side controls.
-            left=w*0.25; right=w*0.75;
-            top=51*scale+6;
-        }
+    if (self.usingController) return CGRectMake(safe.origin.x+8,safe.origin.y+6,MIN(width,w-16),height);
+    [self layoutIfNeeded];
+    // A tall HUD reaches the right arrow below L2. Use the visible keys'
+    // edited positions and radii, and keep short FPS labels above the D-pad.
+    CGFloat top=6, left=8, right=w-8;
+    for (NSUInteger i=2;i<count;++i) {
+        Key k=keys[i];
+        if (k.hidden || k.center.y-k.radius>top+height) continue;
+        if (k.center.x<w/3) left=MAX(left,k.center.x+k.radius+5);
+        else right=MIN(right,k.center.x-k.radius-5);
+    }
+    if (right-left<width*.8) {
+        // In a narrow window use the space below the centre keys.
+        top=MIN(51*padScale(w,h,NO)+6,h-height);
+        left=w*.25; right=w*.75;
     }
     CGFloat fitted=MIN(width,right-left);
-    top=MIN(top,h-height);
-    return CGRectMake(safe.origin.x+(left+right-fitted)*0.5,safe.origin.y+top,fitted,height);
+    return CGRectMake(safe.origin.x+(left+right-fitted)*.5,safe.origin.y+top,fitted,height);
 }
 
 - (void)layoutSubviews {

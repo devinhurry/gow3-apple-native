@@ -101,6 +101,7 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)pendingVisibility:(uintptr_t)address;
 // Independent of the optional, resetting 60-output diagnostics.
 - (void)setSceneTiming:(BOOL)enabled;
+- (void)setHUDTiming:(BOOL)enabled;
 - (uint64_t)sceneGPUTimeWithInvalidCount:(uint64_t *)invalid;
 - (void)profileFrame;
 @end

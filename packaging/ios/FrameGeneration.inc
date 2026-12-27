@@ -60,6 +60,11 @@
             gow3_ios_post_stop("Metal 4 frame generation failed");
         };
         __weak G3Screen *weak=self;
+#if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
+        session->flowCompleted=^(id<MTL4CommitFeedback> feedback) {
+            [weak recordHUDFlow:feedback];
+        };
+#endif
         session->submit=^BOOL(id<MTLTexture> image,id<MTLTexture> output,id<CAMetalDrawable> drawable,G3FGPresent *plan) {
             NSError *error=nil;
             BOOL accepted=NO;

@@ -71,6 +71,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     NSScreen *screen;
 #endif
     G3FGSubmit submit;
+    void (^flowCompleted)(id<MTL4CommitFeedback>);
     void (^failure)(NSString *);
 }
 - (BOOL)start:(id<MTL4Compiler>)compiler library:(id<MTLLibrary>)library
@@ -242,6 +243,8 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     MTL4CommitOptions *options=[MTL4CommitOptions new];
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         NSError *error=feedback.error;
+        if (!error && result>0 && self->flowCompleted)
+            self->flowCompleted(feedback);
         dispatch_async(self->_worker, ^{
             job->processing=NO;
             if (error) [self fail:error.description];

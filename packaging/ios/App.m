@@ -518,8 +518,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     CAMetalLayer *layer=(CAMetalLayer *)_art.layer;
     BOOL metal=active && [prefs boolForKey:G3MetalHUDKey];
     layer.developerHUDProperties=@{@"mode":metal ? @"default" : @"disabled",@"logging":@"disabled"};
+    [_screen setFPSHUDVisible:visible performance:visible && mode==G3OverlayPerformance
+                    refreshHz:(unsigned)self.view.window.windowScene.screen.maximumFramesPerSecond];
     if (visible) [_fpsHUD setFPSOnly:mode==G3OverlayFPS];
-    [_screen setFPSHUDVisible:visible];
     [_fpsHUD setVisible:visible];
 }
 #endif

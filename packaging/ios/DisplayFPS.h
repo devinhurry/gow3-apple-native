@@ -8,7 +8,7 @@
 
 enum { G3DisplayHistory=128 };
 typedef struct { uint64_t epoch, number; } G3DisplayTicket;
-typedef struct { uint64_t number; double shown; } G3DisplaySample;
+typedef struct { uint64_t number; double shown; bool generated; } G3DisplaySample;
 typedef struct {
     bool enabled;
     uint64_t epoch, issued, drawableSize;
@@ -37,28 +37,35 @@ static inline bool g3DisplayFPSRecord(G3DisplayFPS *state,G3DisplayTicket ticket
     // Two notifications for the same display instant are one visible update.
     for(unsigned i=0;i<G3DisplayHistory;++i)
         if(state->history[i].shown==shown) return false;
-    *sample=(G3DisplaySample){ticket.number,shown};
+    *sample=(G3DisplaySample){ticket.number,shown,false};
     return true;
 }
-static inline bool g3DisplayFPSRecordDrawable(G3DisplayFPS *state,G3DisplayTicket ticket,double shown,uint64_t size) {
+static inline bool g3DisplayFPSRecordDrawable(G3DisplayFPS *state,G3DisplayTicket ticket,double shown,uint64_t size,bool generated) {
     if (!g3DisplayFPSRecord(state,ticket,shown)) return false;
+    state->history[ticket.number%G3DisplayHistory].generated=generated;
     if (size && shown>=state->drawableShown) {
         state->drawableSize=size;
         state->drawableShown=shown;
     }
     return true;
 }
-static inline double g3DisplayFPSRate(const G3DisplayFPS *state,double now) {
+static inline double g3DisplayFPSRate(const G3DisplayFPS *state,double now,double *originalFPS) {
+    if (originalFPS) *originalFPS=-1;
     if(!state->enabled || !isfinite(now)) return -1;
-    double first=now,last=0; unsigned count=0;
+    double first=now,last=0; unsigned count=0,originals=0;
     for(unsigned i=0;i<G3DisplayHistory;++i) {
         double shown=state->history[i].shown;
         if(shown<=0 || now-shown>1.0 || shown>now) continue;
         if(shown<first) first=shown;
         if(shown>last) last=shown;
         ++count;
+        originals+=!state->history[i].generated;
     }
     // No fake cap rate or stale 30 after the stream stops. A fresh pair
     // alone is also not a useful average; wait for a quarter-second span.
-    return count>1 && last-first>=.24 && now-last<=.25 ? (count-1)/(last-first) : -1;
+    if (count<2 || last-first<.24 || now-last>.25) return -1;
+    double fps=(count-1)/(last-first);
+    // Split the same display window by confirmed original/generated share.
+    if (originalFPS && originals && originals<count) *originalFPS=fps*originals/count;
+    return fps;
 }

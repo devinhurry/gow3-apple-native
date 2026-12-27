@@ -131,6 +131,17 @@ unsigned gow3_ios_video_rate(void) {
     return hold ? 60/hold : 60;
 }
 
+// The running clock can differ from both the next-launch preference and
+// the nominal cap (stock movies, fixed steps, unlocked gameplay).
+unsigned gow3_ios_hud_target(void) {
+#if G3_MAC_PLAY_CLOCK
+    uint64_t ns=g3SourcePeriod(macFPSLimit,atomic_load(&interval),atomic_load(&macUnlocked));
+    return ns ? (unsigned)((1000000000ull+ns/2)/ns) : 0;
+#else
+    return gow3_ios_video_rate();
+#endif
+}
+
 float gow3_ios_gamma(void) { return atomic_load(&output_gamma); }
 
 static ABI int32_t set_gamma(float *settings,float gamma) {

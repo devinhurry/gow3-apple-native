@@ -284,7 +284,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     NSMutableArray<NSData *> *_evictKeys;
     uint64_t _issued, _retired;
     BOOL _profile;
-    _Atomic bool _sceneTiming;
+    _Atomic bool _sceneTiming, _hudTiming;
     _Atomic uint64_t _sceneGPU, _sceneInvalid;
     os_unfair_lock _timingLock;
     G3ReplayTiming *_timing;
@@ -613,6 +613,10 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     return defer || [self submit:NO reason:reason error:error];
 }
 
+- (void)setHUDTiming:(BOOL)enabled {
+    atomic_store(&_hudTiming,enabled);
+}
+
 - (void)setSceneTiming:(BOOL)enabled {
     atomic_store(&_sceneTiming,enabled);
 }
@@ -623,7 +627,10 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
 }
 
 - (void)recordGPUTime:(id<MTL4CommitFeedback>)feedback seal:(G3Reason)reason {
-    const bool timing=atomic_load_explicit(&_sceneTiming,memory_order_relaxed);
+    // The HUD and adaptive resolution can independently consume the same
+    // monotonic feedback totals. Neither consumer resets the other's clock.
+    const bool timing=atomic_load_explicit(&_sceneTiming,memory_order_relaxed) ||
+                      atomic_load_explicit(&_hudTiming,memory_order_relaxed);
     if (!timing && !_profile) return;
     const double start=feedback.GPUStartTime,end=feedback.GPUEndTime;
     if (_profile) {

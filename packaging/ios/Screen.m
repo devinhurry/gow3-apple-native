@@ -401,6 +401,11 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 #if TARGET_OS_IOS
 #if defined(GOW3_IOS_PLAY)
     G3DisplayFPS _hudDisplayFPS;
+    G3HUDHistoryWindow _hudOriginals;
+    G3HUDGPUCounters _hudPrevious;
+    uint64_t _hudFlows, _hudFlowNS;
+    unsigned _hudHz;
+    _Atomic(bool) _hudPerformance;
     _Atomic(bool) _hudPresentEnabled;
     os_unfair_lock _hudDisplayLock;
     // Allocate only when G3_METAL_STATS is enabled.
@@ -489,10 +494,18 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 }
 
 #if defined(GOW3_IOS_PLAY) && !TARGET_OS_OSX
-- (void)setFPSHUDVisible:(BOOL)visible {
+- (void)resetHUDMetricsLocked {
+    _hudOriginals.count=0;
+    _hudPrevious=(G3HUDGPUCounters){0};
+}
+- (void)setFPSHUDVisible:(BOOL)visible performance:(BOOL)performance refreshHz:(unsigned)hz {
     BOOL track=visible;
     os_unfair_lock_lock(&_hudDisplayLock);
-    if(_hudDisplayFPS.enabled!=track) g3DisplayFPSReset(&_hudDisplayFPS,track);
+    if (_hudDisplayFPS.enabled!=track || _hudHz!=hz) g3DisplayFPSReset(&_hudDisplayFPS,track);
+    if (_hudPerformance!=performance || _hudHz!=hz) [self resetHUDMetricsLocked];
+    _hudHz=hz;
+    if (_hudPerformance!=performance) [_replay setHUDTiming:performance];
+    _hudPerformance=performance;
     atomic_store_explicit(&_hudPresentEnabled,track,memory_order_relaxed);
     os_unfair_lock_unlock(&_hudDisplayLock);
 }
@@ -502,10 +515,22 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     os_unfair_lock_unlock(&_hudDisplayLock);
     return ticket;
 }
-- (void)recordHUDPresent:(double)time ticket:(G3DisplayTicket)ticket drawableSize:(uint64_t)size {
+- (void)recordHUDFlow:(id<MTL4CommitFeedback>)feedback {
+    if (!atomic_load_explicit(&_hudPerformance,memory_order_relaxed)) return;
+    double start=feedback.GPUStartTime,end=feedback.GPUEndTime;
+    if (!(start>0 && end>start && isfinite(end))) return;
+    os_unfair_lock_lock(&_hudDisplayLock);
+    if (_hudPerformance) {
+        ++_hudFlows;
+        _hudFlowNS+=(uint64_t)((end-start)*1e9);
+    }
+    os_unfair_lock_unlock(&_hudDisplayLock);
+}
+- (void)recordHUDPresent:(double)time ticket:(G3DisplayTicket)ticket drawableSize:(uint64_t)size generated:(BOOL)generated {
     if(time<=0 || !isfinite(time)) return;
     os_unfair_lock_lock(&_hudDisplayLock);
-    g3DisplayFPSRecordDrawable(&_hudDisplayFPS,ticket,time,size);
+    if (g3DisplayFPSRecordDrawable(&_hudDisplayFPS,ticket,time,size,generated) && _hudPerformance && !generated)
+        g3HUDOriginal(&_hudOriginals,time,gow3_ios_hud_target());
     os_unfair_lock_unlock(&_hudDisplayLock);
 }
 static BOOL g3PacingWindow(G3ScreenPacing *p,uint64_t scene) {
@@ -604,10 +629,19 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
     double now=CACurrentMediaTime();
     os_unfair_lock_lock(&_hudDisplayLock);
     BOOL showDisplay=_hudDisplayFPS.enabled;
-    double display=g3DisplayFPSRate(&_hudDisplayFPS,now);
+    double original=-1,slow=-1;
+    double display=g3DisplayFPSRate(&_hudDisplayFPS,now,&original);
+    uint64_t draws=atomic_load_explicit(&_renderedFrames,memory_order_acquire);
+    G3HUDGPU gpu={-1,-1,-1};
+    if (_hudPerformance) {
+        slow=g3HUDSlowPercent(&_hudOriginals,now,_hudHz);
+        G3HUDGPUCounters counters={.time=now,.draws=draws,.flows=_hudFlows,.flowNS=_hudFlowNS};
+        counters.replayNS=[_replay sceneGPUTimeWithInvalidCount:&counters.invalid];
+        gpu=g3HUDGPURead(&_hudPrevious,counters);
+    }
     uint64_t drawable=_hudDisplayFPS.drawableSize;
     os_unfair_lock_unlock(&_hudDisplayLock);
-    return (G3HUDFrame){.count=atomic_load_explicit(&_renderedFrames,memory_order_acquire),
+    return (G3HUDFrame){.count=draws,.originalFPS=original,.slowPercent=slow,.gpu=gpu,
                         .size=atomic_load_explicit(&_videoOutSize,memory_order_relaxed),
 #if G3_PLAY_ASPECT
                         .frameGen=self.frameGeneration,.generated=atomic_load(&_generatedPresented),
@@ -3773,7 +3807,8 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
                     }
 #endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
-                    if(hudTracking) [weakSelf recordHUDPresent:shown.presentedTime ticket:hud drawableSize:hudDrawable];
+                    if(hudTracking) [weakSelf recordHUDPresent:shown.presentedTime ticket:hud drawableSize:hudDrawable
+                                                   generated:shownCallback && !sourcePicture];
                     if(pacingDisplay) [weakSelf pacingPresented:shown.presentedTime picture:pacingPicture scene:generation];
 #endif
                     if (shownCallback) shownCallback(shown.presentedTime);
@@ -3875,6 +3910,7 @@ static NSData *airFit43Reject(const char *stage) {
     // layer always starts a new measurement, never a timestamp bridge.
     os_unfair_lock_lock(&_hudDisplayLock);
     if(_hudDisplayFPS.enabled) g3DisplayFPSReset(&_hudDisplayFPS,true);
+    [self resetHUDMetricsLocked];
     os_unfair_lock_unlock(&_hudDisplayLock);
 #endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)

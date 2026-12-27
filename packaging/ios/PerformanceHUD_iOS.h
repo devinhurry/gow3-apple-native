@@ -49,8 +49,10 @@ static inline NSString *g3HUDResolutionText(G3HUDFrame frame) {
     return [NSString stringWithFormat:@"%up➞%up",scene,output];
 }
 static inline NSString *g3HUDFPSValue(G3HUDFrame frame) {
-    return frame.displayPrimary && isfinite(frame.displayFPS) && frame.displayFPS>=0
-        ? [NSString stringWithFormat:@"%.1f",frame.displayFPS] : @"--";
+    if (!frame.displayPrimary || !isfinite(frame.displayFPS) || frame.displayFPS<0) return @"--";
+    if (frame.frameGen && frame.originalFPS>0 && frame.originalFPS<frame.displayFPS)
+        return [NSString stringWithFormat:@"%.0f➞%.0f",frame.originalFPS,frame.displayFPS];
+    return [NSString stringWithFormat:@"%.1f",frame.displayFPS];
 }
 static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     return [g3HUDFPSValue(frame) stringByAppendingString:@" FPS"];
@@ -112,17 +114,27 @@ static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     NSString *thermal=(_chinese ? @[@"正常",@"温热",@"过热",@"严重过热"]
         : @[@"Normal",@"Thermal warm",@"Overheated",@"Critical"])[state];
     NSString *resolution=g3HUDResolutionText(frame), *fps=g3HUDFPSText(frame);
-    if (frame.frameGen) {
-        NSString *rates=frame.renderRate>=0 && frame.generatedRate>=0 ?
-            [NSString stringWithFormat:_chinese ? @"绘制 %.1f\n补帧 %.1f" : @"Draw %.1f\nGen %.1f",
-             frame.renderRate,frame.generatedRate] : @"--";
-        fps=[NSString stringWithFormat:@"%@\n%@",fps,rates];
-    }
     NSString *cpu=metrics.cpu>=0 ? [NSString stringWithFormat:@"%.0f%%",metrics.cpu] : @"--";
     NSString *memory=metrics.memoryGiB>=0 ? [NSString stringWithFormat:@"%.2f GB",metrics.memoryGiB] : @"--";
+    NSString *load=frame.gpu.load>=0 ? [NSString stringWithFormat:@"%.0f%%",frame.gpu.load] : @"--";
+    NSString *slow=frame.slowPercent>=0 ? [NSString stringWithFormat:@"%.1f%%",frame.slowPercent] : @"--";
+    NSString *flow=frame.gpu.flowMS>0 ? [NSString stringWithFormat:@"%.2f ms",frame.gpu.flowMS] : @"--";
+    NSString *draw=frame.gpu.drawMS>0 ? [NSString stringWithFormat:@"%.2f ms",frame.gpu.drawMS] : @"--";
     NSString *thermalRow=[@" " stringByAppendingString:thermal];
-    NSArray *rows=@[thermalRow,fps,resolution,[@"CPU " stringByAppendingString:cpu],
-        [NSString stringWithFormat:@"%@ %@",_chinese ? @"内存" : @"MEM",memory]];
+    NSMutableArray *rows=[NSMutableArray arrayWithObjects:thermalRow,fps,nil];
+    if (frame.frameGen) {
+        NSString *rates=frame.renderRate>=0 && frame.generatedRate>=0 ?
+            [NSString stringWithFormat:_chinese ? @"绘制 %.1f · 补 %.1f" : @"Draw %.1f · Gen %.1f",
+                frame.renderRate,frame.generatedRate] : (_chinese ? @"绘制 -- · 补 --" : @"Draw -- · Gen --");
+        [rows addObject:rates];
+    }
+    [rows addObject:[NSString stringWithFormat:@"%@ %@",_chinese ? @"慢帧" : @"Slow frames",slow]];
+    NSUInteger resolutionRow=rows.count;
+    [rows addObject:resolution];
+    [rows addObject:[NSString stringWithFormat:@"CPU %@  GPU %@",cpu,load]];
+    [rows addObject:[NSString stringWithFormat:@"%@ %@",_chinese ? @"内存" : @"MEM",memory]];
+    [rows addObject:[NSString stringWithFormat:@"%@ %@",_chinese ? @"补帧" : @"Frame gen",flow]];
+    [rows addObject:[@"GPU " stringByAppendingString:draw]];
     NSMutableAttributedString *text=[NSMutableAttributedString new];
     [text appendAttributedString:_thermometer ?: [[NSAttributedString alloc] initWithString:@""]];
     NSUInteger titleStart=text.length;
@@ -134,9 +146,9 @@ static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     _metrics.attributedText=text;
     NSString *internal=frame.size ? [NSString stringWithFormat:@"%u×%u",(uint32_t)(frame.size>>32),(uint32_t)frame.size] : @"--";
     NSString *output=frame.drawableSize ? [NSString stringWithFormat:@"%u×%u",(uint32_t)(frame.drawableSize>>32),(uint32_t)frame.drawableSize] : @"--";
-    self.accessibilityLabel=[NSString stringWithFormat:_chinese
-        ? @"%@, %@, 渲染分辨率 %@, 输出分辨率 %@, CPU %@, 内存 %@"
-        : @"%@, %@, Render resolution %@, Drawable resolution %@, CPU %@, MEM %@",
-        thermal,fps,internal,output,cpu,memory];
+    rows[0]=thermal;
+    rows[resolutionRow]=[NSString stringWithFormat:_chinese ?
+        @"渲染分辨率 %@, 输出分辨率 %@" : @"Render resolution %@, Drawable resolution %@",internal,output];
+    self.accessibilityLabel=[rows componentsJoinedByString:@", "];
 }
 @end

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "HUDMetrics.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -26,7 +27,8 @@ static inline double g3GameFPS(G3FPSSample *previous,uint64_t count,double now) 
 typedef struct {
     uint64_t count, size;
     bool displayPrimary;
-    double displayFPS;
+    double displayFPS, originalFPS, slowPercent;
+    G3HUDGPU gpu;
     uint64_t drawableSize;
     bool frameGen;
     uint64_t generated;

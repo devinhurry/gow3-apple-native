@@ -99,6 +99,7 @@ uintptr_t gow3_ios_video_resolve(const char *name);
 uintptr_t gow3_ios_event_resolve(const char *name);
 int gow3_ios_video_active(void);
 unsigned gow3_ios_video_rate(void);
+unsigned gow3_ios_hud_target(void);
 int gow3_ios_checked_pair(uint64_t vs,uint64_t ps);
 float gow3_ios_gamma(void);
 int gow3_ios_draw(const G3Draw *draw);

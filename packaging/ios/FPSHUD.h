@@ -90,17 +90,18 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
     UIEdgeInsets safe=parent.safeAreaInsets;
     CGFloat available=MAX(1,parent.bounds.size.width-safe.left-safe.right-16);
     CGSize size=[_label sizeThatFits:CGSizeMake(available,CGFLOAT_MAX)];
+    _label.transform=CGAffineTransformIdentity;
     if (parent.bounds.size.height>parent.bounds.size.width) {
         _label.frame=CGRectIntegral(CGRectMake(CGRectGetMinX(parent.bounds)+safe.left+8,
             CGRectGetMinY(parent.bounds)+safe.top+8,size.width,size.height));
     } else {
         // The original GOW3 pad owns its safe, control-free top-left gap.
         CGRect gap=[pad performanceHUDFrameWithWidth:size.width height:size.height];
-        if (gap.size.width>0 && gap.size.width<size.width) {
-            CGSize fitted=[_label sizeThatFits:CGSizeMake(gap.size.width,CGFLOAT_MAX)];
-            gap=[pad performanceHUDFrameWithWidth:gap.size.width height:fitted.height];
-        }
-        _label.frame=CGRectIntegral(gap);
+        if (CGRectIsEmpty(gap)) { _label.frame=CGRectZero; return; }
+        CGFloat scale=MIN(1,gap.size.width/size.width);
+        _label.bounds=(CGRect){CGPointZero,size};
+        _label.center=CGPointMake(CGRectGetMidX(gap),gap.origin.y+scale*size.height/2);
+        _label.transform=CGAffineTransformMakeScale(scale,scale);
     }
 }
 - (void)setFPSOnly:(BOOL)fpsOnly {
@@ -109,6 +110,7 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
     if (!_timer) return;
     // Discard a pending system sample when switching between overlay modes.
     _system=fpsOnly ? nil : [G3HUDSystemSampler new];
+    _drawn=_generated=(G3FPSSample){0};
     [self refreshHUD];
 }
 - (void)refreshHUD {
@@ -132,8 +134,10 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
             if (hud && hud->_system==owner) {
                 G3HUDFrame measured=sample;
                 double now=CACurrentMediaTime();
+                BOOL ready=hud->_drawn.time>0 && now-hud->_drawn.time>=.25;
                 measured.renderRate=g3GameFPS(&hud->_drawn,sample.count,now);
                 measured.generatedRate=g3GameFPS(&hud->_generated,sample.generated,now);
+                if (!ready) measured.renderRate=measured.generatedRate=-1;
                 [hud->_label setFrameSample:measured system:metrics];
                 [hud layoutInPad:hud->_pad];
             }

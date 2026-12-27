@@ -35,6 +35,20 @@ void g3_set_pad(uint32_t mask,uint8_t lx,uint8_t ly,uint8_t rx,uint8_t ry) {
 @end
 
 static void checkOverlay(void) {
+    G3PerformanceHUDView *view=[G3PerformanceHUDView new];
+    G3HUDFrame frame={.displayPrimary=true,.displayFPS=59.9,.originalFPS=30,.frameGen=true,
+        .slowPercent=1.2,.renderRate=30,.generatedRate=29.9,.gpu={56,15.25,3.5},
+        .size=g3VideoOutSize(960,540),.drawableSize=g3VideoOutSize(1920,1080)};
+    G3HUDSystemMetrics metrics={.cpu=22,.memoryGiB=1.25};
+    [view setFrameSample:frame system:metrics];
+    NSString *body=[view valueForKeyPath:@"metrics.text"];
+    for (NSString *part in @[@"30➞60 FPS",@"1.2%",@"CPU 22%  GPU 56%",@"3.50 ms",@"GPU 15.25 ms"]) {
+        assert([body containsString:part] && [view.accessibilityLabel containsString:part]);
+    }
+    assert([body containsString:@"540p➞1080p"]);
+    view.fpsOnly=YES;
+    [view setFrameSample:frame system:metrics];
+    assert([[view valueForKeyPath:@"metrics.text"] isEqual:@"30➞60"]);
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
     [prefs registerDefaults:@{@"ShowGameFPS":@YES}];
     for (NSString *key in @[@"ShowGameFPS",G3FPSOnlyKey,G3MetalHUDKey]) [prefs removeObjectForKey:key];
@@ -89,6 +103,8 @@ int main(void) { @autoreleasepool {
     CGRect landscape=CGRectMake(0,0,800,360);
     G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:landscape];
     [pad setNeedsLayout]; [pad layoutIfNeeded];
+    CGRect full=[pad performanceHUDFrameWithWidth:134 height:136];
+    assert(CGRectGetMinX(full)>145*1.125 && CGRectGetMaxX(full)<400-48*1.125);
     checkGear(pad);
     checkOverlay();
     CGPoint cross=CGPointMake(800-97*1.125,360-47*1.125);
