@@ -25,6 +25,7 @@
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
 #import "MobilePerformanceSettings.h"
 #import "Launcher.h"
+#import "QuickMenu.h"
 #define G3_AUDIO_GAP_RUNTIME 1
 #include "AudioGapDiag.h"
 static G3EnvSource g3LaunchStatsSource;
@@ -47,6 +48,9 @@ void g3_show_dialog(const char *title, const char *text, const char *const *item
     for (unsigned i=0; i<count; ++i) [choices addObject:@(items[i])];
     dispatch_async(dispatch_get_main_queue(), ^{
         UIViewController *owner = dialogOwner;
+#if !defined(G3_IOS_FIRST_BATTLE)
+        if ([owner.presentedViewController isKindOfClass:G3QuickPanel.class]) owner=owner.presentedViewController;
+#endif
         if (!owner || owner.presentedViewController) { g3_dialog_finish(-2,NULL); return; }
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:heading message:nil
                                                                preferredStyle:UIAlertControllerStyleAlert];
@@ -139,6 +143,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #if !defined(G3_IOS_FIRST_BATTLE)
     G3Launcher *_launcher;
     UIButton *_playButton, *_sceneButton;
+    G3QuickMenu *_quickMenu;
     BOOL _playRequested;
     unsigned _playOutputWidth;
 #endif
@@ -205,17 +210,15 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _pad = [[G3TouchPad alloc] initWithFrame:CGRectZero];
     _pad.hidden = YES;
     [self.view addSubview:_pad];
-#if G3_PLAY_ASPECT
+#if !defined(G3_IOS_FIRST_BATTLE)
     if (_launcher) {
-        _sceneButton=[UIButton buttonWithType:UIButtonTypeSystem];
-        [_sceneButton setImage:[UIImage systemImageNamed:@"slider.horizontal.3"] forState:UIControlStateNormal];
-        _sceneButton.tintColor=UIColor.whiteColor;
-        _sceneButton.backgroundColor=[UIColor colorWithWhite:0 alpha:.35];
-        _sceneButton.layer.cornerRadius=22;
-        _sceneButton.showsMenuAsPrimaryAction=YES;
-        _sceneButton.accessibilityLabel=@"调整内部渲染尺寸";
-        _sceneButton.hidden=YES;
-        [self.view addSubview:_sceneButton];
+        _quickMenu=[[G3QuickMenu alloc] initWithOwner:self pad:_pad];
+        _sceneButton=_quickMenu.graphics;
+        __weak G3Controller *owner=self;
+        _quickMenu.updateHUD=^{
+            [owner syncFPSHUD];
+            [owner refreshGraphicsMenu];
+        };
     }
 #endif
     __weak G3Screen *screen=_screen;
@@ -307,7 +310,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"无法应用这个尺寸"
             message:@"请输入有效的像素宽高，或选择较小的尺寸以减少显存占用。" preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
+        [(self.presentedViewController ?: self) presentViewController:alert animated:YES completion:nil];
         return;
     }
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
@@ -343,7 +346,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         G3PlayExtent next={g3ScenePixels(fields.firstObject.text.UTF8String),g3ScenePixels(fields.lastObject.text.UTF8String)};
         [owner selectScene:next preset:0 adaptive:NO];
     }]];
-    [self presentViewController:editor animated:YES completion:nil];
+    [(self.presentedViewController ?: self) presentViewController:editor animated:YES completion:nil];
 }
 
 - (UIMenu *)sceneMenu {
@@ -443,7 +446,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 }
 #endif
 - (void)syncFPSHUD {
-    BOOL visible=_screen.showVideo && g3_mobile_state().active &&
+    BOOL visible=_screen.showVideo && !_pad.editingLayout && g3_mobile_state().active &&
         [NSUserDefaults.standardUserDefaults boolForKey:@"ShowGameFPS"];
     [_screen setFPSHUDVisible:visible];
     [_fpsHUD setVisible:visible];
@@ -509,10 +512,8 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #endif
         _pad.frame = self.view.safeAreaLayoutGuide.layoutFrame;
         [_fpsHUD layoutInPad:_pad];
-#if G3_PLAY_ASPECT
-        CGRect safe=_pad.frame;
-        CGFloat x=CGRectGetMinX(safe)+safe.size.width*.68;
-        _sceneButton.frame=CGRectMake(round(x)-22,CGRectGetMinY(safe)+6,44,44);
+#if !defined(G3_IOS_FIRST_BATTLE)
+        [_quickMenu place];
 #endif
         return;
     }
@@ -561,10 +562,8 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #ifdef GOW3_IOS_PLAY
     _stack.hidden = _screen.showVideo;
     _pad.hidden = !_screen.showVideo;
-#if G3_PLAY_ASPECT
-    _sceneButton.hidden=!_screen.showVideo;
-#endif
 #if !defined(G3_IOS_FIRST_BATTLE)
+    [_quickMenu place];
     _launcher.hidden=_screen.showVideo;
     _art.autoResizeDrawable = !_screen.showVideo || !_playOutputWidth;
 #endif

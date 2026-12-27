@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "TouchPad.h"
+#import "PadEditor.h"
 #include "TouchStick.h"
 #include "StickDrawing.h"
 #import <GameController/GameController.h>
@@ -13,7 +14,24 @@ typedef struct {
     CGFloat radius;
     uint32_t button;
     __unsafe_unretained NSString *title;
+    CGFloat hitRadius, opacity, scale;
+    BOOL hidden;
 } Key;
+
+static NSString *const layoutKey=@"G3TouchLayouts";
+static NSString *controlID(Key key, NSUInteger index) {
+    if (index<2) return index ? @"rightStick" : @"leftStick";
+    return [NSString stringWithFormat:@"%u",key.button];
+}
+static NSString *controlName(Key key, NSUInteger index) {
+    if (index<2) return index ? @"右摇杆" : @"左摇杆";
+    if (key.button==BTN_TOUCHPAD) return @"触摸板";
+    if (key.button==BTN_OPTIONS) return @"选项";
+    return key.title;
+}
+static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
+    return MAX(low, MIN(value,high));
+}
 
 @implementation G3TouchPad {
     Key keys[20];
@@ -35,6 +53,12 @@ typedef struct {
     UIInterfaceOrientation layoutOrientation;
     uint32_t pressed;
     BOOL compact;
+    NSMutableDictionary *layouts;
+    G3PadEditor *editor;
+    NSUInteger selection;
+    __weak UITouch *dragTouch;
+    CGPoint dragOffset;
+    void (^editingDone)(void);
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -42,6 +66,8 @@ typedef struct {
         self.multipleTouchEnabled=YES;
         self.opaque=NO;
         self.contentMode=UIViewContentModeRedraw;
+        layouts=[NSMutableDictionary dictionaryWithDictionary:[NSUserDefaults.standardUserDefaults dictionaryForKey:layoutKey]];
+        _controlsHidden=[NSUserDefaults.standardUserDefaults boolForKey:@"G3PadHidden"];
         contacts=[NSMutableSet set];
         landscapeTouches=[NSMutableSet set];
         feedback=[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
@@ -56,23 +82,108 @@ typedef struct {
 
 - (void)controllerChanged:(NSNotification *)notice {
     // A keyboard or Simulator can advertise a controller with no gamepad in use.
+    if (editor) return;
     compact=[notice.name isEqualToString:@"G3PhysicalPadActive"];
     [self reset];
 }
 
 - (void)physicalStickActive:(NSNotification *)notice {
-    if (landscape) {
+    if (landscape && !editor) {
         compact=YES;
         [self reset];
     }
 }
 
 - (void)setHidden:(BOOL)hidden {
-    if (landscape && hidden && !self.hidden) [self reset];
+    if (hidden && !self.hidden) {
+        if (editor) [self finishEditing:NO];
+        [self reset];
+    }
     [super setHidden:hidden];
 }
 
+- (void)setControlsHidden:(BOOL)hidden {
+    _controlsHidden=hidden;
+    [NSUserDefaults.standardUserDefaults setBool:hidden forKey:@"G3PadHidden"];
+    compact=NO;
+    [self reset];
+}
+
+- (BOOL)editingLayout { return editor!=nil; }
+- (NSString *)layoutName { return landscape ? @"landscape" : @"portrait"; }
+
+- (void)editLayoutWithCompletion:(void (^)(void))completion {
+    [self layoutIfNeeded];
+    if (editor || !count || self.hidden) return;
+    [self reset];
+    compact=NO;
+    selection=5; // Cross
+    editingDone=[completion copy];
+    editor=[G3PadEditor new];
+    __weak G3TouchPad *owner=self;
+    editor.finish=^(BOOL save){ [owner finishEditing:save]; };
+    editor.change=^(NSString *key, NSNumber *value){ [owner changeSelection:@{key:value}]; };
+    editor.restore=^(BOOL all){ [owner restoreSelection:all]; };
+    [self addSubview:editor];
+    [self refreshEditor];
+    [self setNeedsLayout];
+}
+- (void)finishEditing:(BOOL)save {
+    if (save) [NSUserDefaults.standardUserDefaults setObject:layouts forKey:layoutKey];
+    else layouts=[NSMutableDictionary dictionaryWithDictionary:[NSUserDefaults.standardUserDefaults dictionaryForKey:layoutKey]];
+    [editor removeFromSuperview];
+    editor=nil;
+    [self reset];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+    editingDone();
+    editingDone=nil;
+}
+- (void)selectControl:(NSUInteger)index {
+    if (!editor || index>=count || (landscape && index==1)) return;
+    selection=index;
+    [self refreshEditor];
+    [self setNeedsDisplay];
+}
+- (void)refreshEditor {
+    NSMutableArray *items=[NSMutableArray array];
+    __weak G3TouchPad *owner=self;
+    for (NSUInteger i=0;i<count;i++) {
+        if (landscape && i==1) continue; // Looking uses the entire right half, with no fixed control.
+        UIAction *item=[UIAction actionWithTitle:controlName(keys[i],i)
+             image:keys[i].hidden ? [UIImage systemImageNamed:@"eye.slash"] : nil identifier:nil
+             handler:^(UIAction *action){ [owner selectControl:i]; }];
+        if (i==selection) item.state=UIMenuElementStateOn;
+        [items addObject:item];
+    }
+    NSDictionary *values=layouts[self.layoutName][controlID(keys[selection],selection)];
+    [editor showKey:controlName(keys[selection],selection)
+               menu:[UIMenu menuWithTitle:landscape ? @"横屏按键" : @"竖屏按键" children:items]
+             values:values floating:landscape && selection==0];
+}
+- (void)changeSelection:(NSDictionary *)changes {
+    NSMutableDictionary *layout=[NSMutableDictionary dictionaryWithDictionary:layouts[self.layoutName]];
+    NSString *name=controlID(keys[selection],selection);
+    NSMutableDictionary *values=[NSMutableDictionary dictionaryWithDictionary:layout[name]];
+    [values addEntriesFromDictionary:changes];
+    layout[name]=values;
+    layouts[self.layoutName]=layout;
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+    if (changes[@"hidden"]) [self refreshEditor];
+}
+- (void)restoreSelection:(BOOL)all {
+    NSMutableDictionary *layout=[NSMutableDictionary dictionaryWithDictionary:layouts[self.layoutName]];
+    if (all) [layout removeAllObjects];
+    else [layout removeObjectForKey:controlID(keys[selection],selection)];
+    layouts[self.layoutName]=layout;
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+    [self refreshEditor];
+}
+
 - (void)reset {
+    dragTouch=nil;
     [contacts removeAllObjects];
     [landscapeTouches removeAllObjects];
     tapCandidate=nil;
@@ -120,11 +231,12 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     layoutFrame=self.frame;
     CGFloat w=self.bounds.size.width, h=self.bounds.size.height;
     BOOL portrait=h>w;
+    BOOL wasLandscape=landscape;
     landscape=!portrait;
     // Composite the entire landscape control overlay once; the game and HUD
     // are sibling views, and the portrait overlay keeps its original opacity.
-    self.alpha=portrait ? 1 : .8;
-    if (portrait || geometryChanged) [self reset];
+    self.alpha=(editor || portrait) ? 1 : .8;
+    if (geometryChanged || (portrait && !editor)) [self reset];
     CGFloat area=portrait ? MIN(h*0.52,350) : h;
     CGFloat s=padScale(w,h,portrait);
     landscapeScale=s;
@@ -158,6 +270,27 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         KEY(w*0.5,h-42*s,28,BTN_L3|BTN_R3,"L3+R3");
     }
 #undef KEY
+    NSDictionary *layout=layouts[self.layoutName];
+    for (NSUInteger i=0;i<count;i++) {
+        Key *k=&keys[i];
+        NSDictionary *values=layout[controlID(*k,i)];
+        k->scale=[values[@"size"] ?: @1 doubleValue];
+        k->opacity=[values[@"opacity"] ?: @1 doubleValue];
+        k->hidden=[values[@"hidden"] boolValue];
+        k->hitRadius=(k->radius+(i<2 ? 5 : 7))*[values[@"hit"] ?: @1 doubleValue];
+        k->radius*=k->scale;
+        if (values[@"x"]) k->center=CGPointMake([values[@"x"] doubleValue]*w,[values[@"y"] doubleValue]*h);
+        if (values) {
+            CGFloat r=MIN(landscape && !i ? 61.6*k->scale : k->radius,MIN(w,h)/2);
+            k->center.x=bounded(k->center.x,r,landscape && !i ? w/2 : w-r);
+            k->center.y=bounded(k->center.y,r,h-r);
+        }
+    }
+    if (editor) {
+        if (landscape!=wasLandscape) { selection=5; [self refreshEditor]; }
+        [editor placeIn:self.bounds.size];
+    }
+    [self setNeedsDisplay];
 }
 
 - (uint32_t)buttonAt:(CGPoint)p {
@@ -166,7 +299,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     for (unsigned i=2;i<count;++i) {
         Key k=keys[i];
         CGFloat d=hypot(p.x-k.center.x,p.y-k.center.y);
-        if (d<=k.radius+7 && d<best) { best=d; bit=k.button; }
+        if (!k.hidden && d<=k.hitRadius && d<best) { best=d; bit=k.button; }
     }
     return bit;
 }
@@ -177,7 +310,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     if (side==G3TouchRight) {
         for (unsigned i=2;i<count;++i) {
             Key k=keys[i];
-            if (g3_touch_near_button(hypot(p.x-k.center.x,p.y-k.center.y),k.radius)) return NO;
+            if (!k.hidden && g3_touch_near_button(hypot(p.x-k.center.x,p.y-k.center.y),k.radius)) return NO;
         }
     }
     return YES;
@@ -232,6 +365,27 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (editor) {
+        if (dragTouch) return;
+        UITouch *touch=touches.anyObject;
+        CGPoint p=[touch locationInView:self];
+        CGFloat closest=CGFLOAT_MAX;
+        for (NSUInteger i=0;i<count;i++) {
+            if ((landscape && i==1) || (keys[i].hidden && i!=selection)) continue;
+            CGFloat d=hypot(p.x-keys[i].center.x,p.y-keys[i].center.y);
+            if (d<=MAX(22,landscape && !i ? 61.6*keys[0].scale : keys[i].radius)+5 && d<closest) {
+                closest=d;
+                selection=i;
+            }
+        }
+        if (closest<CGFLOAT_MAX) {
+            dragTouch=touch;
+            dragOffset=CGPointMake(keys[selection].center.x-p.x,keys[selection].center.y-p.y);
+            [self selectControl:selection];
+        }
+        return;
+    }
+    if (_controlsHidden) return;
     compact=NO;
     BOOL solo=landscape && landscapeTouches.count==0 && touches.count==1;
     if (landscape && !solo) [self invalidateTap];
@@ -265,7 +419,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         [contacts addObject:touch];
         for (unsigned i=0;i<2;i++) {
             Key k=keys[i];
-            if (!sticks[i] && hypot(p.x-k.center.x,p.y-k.center.y)<=k.radius+5) {
+            if (!k.hidden && !sticks[i] && hypot(p.x-k.center.x,p.y-k.center.y)<=k.hitRadius) {
                 sticks[i]=touch;
                 break;
             }
@@ -274,10 +428,24 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     [self updatePad];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (editor) {
+        if (dragTouch && [touches containsObject:dragTouch]) {
+            CGPoint p=[dragTouch locationInView:self];
+            CGSize size=self.bounds.size;
+            [self changeSelection:@{@"x":@(bounded((p.x+dragOffset.x)/size.width,0,landscape && !selection ? .5 : 1)),
+                                    @"y":@(bounded((p.y+dragOffset.y)/size.height,0,1))}];
+        }
+        return;
+    }
+    if (_controlsHidden) return;
     if (landscape) [self updateTapForTouches:touches];
     [self updatePad];
 }
 - (void)finishTouches:(NSSet<UITouch *> *)touches cancelled:(BOOL)cancelled {
+    if (editor || _controlsHidden) {
+        if (dragTouch && [touches containsObject:dragTouch]) dragTouch=nil;
+        return;
+    }
     if (landscape) {
         if (cancelled) [self invalidateTap];
         else [self updateTapForTouches:touches];
@@ -308,23 +476,30 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
 }
 
 - (void)drawRect:(CGRect)rect {
-    if (compact) return;
-    if (landscape && count>=2) {
+    if (!editor && (compact || _controlsHidden)) return;
+    CGContextRef context=UIGraphicsGetCurrentContext();
+    if (editor) {
+        [[UIColor colorWithWhite:0 alpha:.38] setFill];
+        UIRectFill(rect);
+    }
+    if (landscape && count>=2 && (!keys[0].hidden || (editor && !selection))) {
+        CGContextSaveGState(context);
+        CGContextSetAlpha(context,keys[0].opacity);
         // TouchNX BOTW main 390c2b35: DmGamepad.m / botw_touch_layout.h.
         // Default BOTW layout unit is 1 and movement size is 123.2/154.
         // Keep GOW3's home position and input geometry; this is appearance only.
-        const CGFloat radius=61.6, unit=.8, lineWidth=1.8;
+        const CGFloat radius=61.6*keys[0].scale, unit=.8*keys[0].scale, lineWidth=1.8;
         UITouch *left=sticks[0];
         CGPoint home=keys[0].center;
         CGPoint h=left ? CGPointMake(anchors[0].x,anchors[0].y) : home;
-        if (left) {
+        if (left || editor) {
             UIBezierPath *ring=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(h.x-radius,h.y-radius,2*radius,2*radius)];
-            [[UIColor colorWithWhite:.78 alpha:.10] setStroke];
+            [[UIColor colorWithWhite:.78 alpha:editor ? .55 : .10] setStroke];
             ring.lineWidth=lineWidth;
             [ring stroke];
         }
         CGFloat k=30*unit;
-        UIColor *faint=[UIColor colorWithWhite:1 alpha:.15];
+        UIColor *faint=[UIColor colorWithWhite:1 alpha:editor ? .7 : .15];
         UIBezierPath *knob=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(h.x-k,h.y-k,2*k,2*k)];
         [faint setStroke];
         knob.lineWidth=1.5;
@@ -341,9 +516,13 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
                 CGPathRelease(direction);
             }
         }
+        CGContextRestoreGState(context);
     }
     for (unsigned i=landscape ? 2 : 0;i<count;i++) {
         Key k=keys[i];
+        if (k.hidden && !(editor && selection==i)) continue;
+        CGContextSaveGState(context);
+        CGContextSetAlpha(context,k.opacity);
         CGPoint p=k.center;
         CGFloat r=k.radius;
         UIBezierPath *circle=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(p.x-r,p.y-r,r*2,r*2)];
@@ -365,6 +544,22 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
                                    NSForegroundColorAttributeName:[UIColor colorWithWhite:1 alpha:0.9]};
             CGSize size=[k.title sizeWithAttributes:attrs];
             [k.title drawAtPoint:CGPointMake(p.x-size.width*0.5,p.y-size.height*0.5) withAttributes:attrs];
+        }
+        CGContextRestoreGState(context);
+    }
+    if (editor) {
+        Key k=keys[selection];
+        CGPoint c=k.center;
+        CGFloat r=landscape && !selection ? 61.6*k.scale : k.radius;
+        [[UIColor colorWithRed:1 green:.78 blue:.4 alpha:1] setStroke];
+        UIBezierPath *ring=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(c.x-r,c.y-r,2*r,2*r)];
+        ring.lineWidth=2;
+        [ring stroke];
+        if (!landscape || selection) {
+            CGFloat hit=k.hitRadius;
+            UIBezierPath *zone=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(c.x-hit,c.y-hit,2*hit,2*hit)];
+            [zone setLineDash:(CGFloat[]){4,3} count:2 phase:0];
+            [zone stroke];
         }
     }
 }

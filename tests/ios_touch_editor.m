@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// With an iOS simulator booted, from the repository root:
+// xcrun -sdk iphonesimulator clang -target arm64-apple-ios26.0-simulator -fobjc-arc -fblocks tests/ios_touch_editor.m -framework UIKit -framework CoreGraphics -framework QuartzCore -framework Foundation -framework GameController -o /tmp/g3-pad-test
+// xcrun simctl spawn booted /tmp/g3-pad-test
+#import "../packaging/ios/QuickMenu.h"
+#import "../packaging/ios/TouchPad.m"
+#include <assert.h>
+
+static uint32_t buttons;
+static unsigned inputs;
+void g3_queue_pad_tap(uint32_t mask) { assert(0 && "unexpected tap"); }
+void g3_clear_pad_taps(void) {}
+void g3_set_pad(uint32_t mask,uint8_t lx,uint8_t ly,uint8_t rx,uint8_t ry) {
+    buttons=mask;
+    if (mask || lx!=128 || ly!=128 || rx!=128 || ry!=128) inputs++;
+}
+
+@interface TestFinger : UITouch
+@property(nonatomic) CGPoint point;
+@end
+@implementation TestFinger
+- (CGPoint)locationInView:(UIView *)view { return self.point; }
+@end
+
+@interface TestDrag : UIPanGestureRecognizer
+@property(nonatomic) UIGestureRecognizerState phase;
+@property(nonatomic) CGPoint delta;
+@end
+@implementation TestDrag
+- (UIGestureRecognizerState)state { return _phase; }
+- (CGPoint)translationInView:(UIView *)view { return _delta; }
+@end
+
+static void checkGear(G3TouchPad *pad) {
+    UIViewController *owner=[UIViewController new];
+    owner.view.frame=CGRectMake(0,0,800,360);
+    G3QuickMenu *gear=[[G3QuickMenu alloc] initWithOwner:owner pad:pad];
+    TestDrag *drag=[TestDrag new];
+    drag.phase=UIGestureRecognizerStateBegan;
+    [gear drag:drag];
+    drag.delta=CGPointMake(-1000,1000);
+    drag.phase=UIGestureRecognizerStateEnded;
+    [gear drag:drag];
+    assert(CGPointEqualToPoint(gear.center,CGPointMake(22,338)));
+    owner.view.frame=CGRectMake(0,0,390,800);
+    gear=[[G3QuickMenu alloc] initWithOwner:owner pad:pad];
+    assert(CGPointEqualToPoint(gear.center,CGPointMake(22,778)));
+    pad.hidden=YES;
+    [gear place];
+    assert(gear.hidden);
+    pad.hidden=NO;
+}
+
+int main(void) { @autoreleasepool {
+    NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    for (NSString *key in @[layoutKey,@"G3PadHidden",@"G3QuickPosition",@"G3QuickHidden"])
+        [prefs removeObjectForKey:key];
+    CGRect landscape=CGRectMake(0,0,800,360);
+    G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:landscape];
+    [pad setNeedsLayout]; [pad layoutIfNeeded];
+    checkGear(pad);
+    CGPoint cross=CGPointMake(800-97*1.125,360-47*1.125);
+    assert([pad buttonAt:cross]==BTN_CROSS);
+    [pad editLayoutWithCompletion:^{}];
+    G3PadEditor *editor=[pad valueForKey:@"editor"];
+    TestFinger *finger=[TestFinger new];
+    finger.point=cross;
+    NSSet *touches=[NSSet setWithObject:finger];
+    [pad touchesBegan:touches withEvent:nil];
+    finger.point=CGPointMake(600,300);
+    [pad touchesMoved:touches withEvent:nil];
+    [pad touchesEnded:touches withEvent:nil];
+    assert(!inputs && [pad buttonAt:finger.point]==BTN_CROSS && [pad buttonAt:cross]!=BTN_CROSS);
+    CGPoint edge=CGPointMake(557,300);
+    editor.change(@"size",@1.45);
+    assert([pad buttonAt:edge]!=BTN_CROSS);
+    editor.change(@"hit",@1.45);
+    assert([pad buttonAt:edge]==BTN_CROSS);
+    editor.change(@"hidden",@YES);
+    assert([pad buttonAt:finger.point]!=BTN_CROSS);
+    editor.change(@"hidden",@NO);
+    pad.frame=CGRectMake(0,0,390,800);
+    [pad layoutIfNeeded];
+    [pad selectControl:4];
+    editor.change(@"opacity",@.75);
+    pad.frame=landscape;
+    [pad layoutIfNeeded];
+    assert([pad buttonAt:finger.point]==BTN_CROSS);
+    editor.finish(YES);
+    NSDictionary *stored=[prefs dictionaryForKey:layoutKey];
+    assert([stored[@"portrait"][controlID((Key){.button=BTN_TRIANGLE},4)][@"opacity"] doubleValue]==.75);
+    [pad touchesBegan:touches withEvent:nil];
+    assert(buttons==BTN_CROSS);
+    [pad touchesEnded:touches withEvent:nil];
+    assert(!buttons);
+    pad=[[G3TouchPad alloc] initWithFrame:landscape];
+    [pad setNeedsLayout]; [pad layoutIfNeeded];
+    assert([pad buttonAt:finger.point]==BTN_CROSS);
+    [pad editLayoutWithCompletion:^{}];
+    editor=[pad valueForKey:@"editor"];
+    editor.restore(NO);
+    assert([pad buttonAt:cross]==BTN_CROSS);
+    editor.finish(NO);
+    assert([pad buttonAt:finger.point]==BTN_CROSS);
+    [pad editLayoutWithCompletion:^{}];
+    editor=[pad valueForKey:@"editor"];
+    editor.restore(YES);
+    editor.finish(YES);
+    assert([pad buttonAt:cross]==BTN_CROSS);
+    assert([[prefs dictionaryForKey:layoutKey][@"portrait"] isEqual:stored[@"portrait"]]);
+    pad.controlsHidden=YES;
+    finger.point=cross;
+    [pad touchesBegan:touches withEvent:nil];
+    assert(!buttons);
+    puts("Touch layout and quick menu tests passed");
+    return 0;
+} }
