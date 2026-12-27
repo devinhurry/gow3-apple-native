@@ -136,11 +136,25 @@ def route_native(entries, manifest, bank, destination):
     print("Checked recipes", len(plan["checked"]), "embedded draw pairs", len(plan["pairs"])//16, flush=True)
 
 
+def repository_seed(shader_id):
+    """Select portable descriptors by full image identity for packaging and review."""
+    if not pso_seed.HEX.fullmatch(shader_id):
+        raise ValueError("Invalid shader id for PSO seed")
+    path = SOURCE_SEED.parent / "pso_seeds" / (shader_id + ".tsv")
+    if path.exists():
+        data = pso_seed.read_bounded(path)
+        if not pso_seed.parse(data, pso_seed.SEED_MAGIC, shader_id):
+            raise ValueError(f"{path}: empty image-specific PSO seed")
+        return data
+    return pso_seed.skip_unrelated_default(pso_seed.read_bounded(SOURCE_SEED), shader_id)
+
+
 def bundled_seed(touchnx, image, shader_id):
     """Validate the repo seed against the exact static library banks in a Play release."""
-    seed = pso_seed.skip_unrelated_default(SOURCE_SEED.read_bytes(), shader_id)
+    seed = repository_seed(shader_id)
     if not pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id):
         # Even the empty app resource is explicitly paired; no cross-bank seed.
+        print(f"Warning: no bundled PSO warmup rows for shader_id {shader_id}", file=sys.stderr)
         return (pso_seed.SEED_MAGIC+"\t"+shader_id+"\n").encode("ascii")
     else:
         from metal_exports import exports
@@ -152,7 +166,8 @@ def bundled_seed(touchnx, image, shader_id):
                 raise ValueError("Invalid bundled PSO seed Metal bank size")
             return b"".join(entry.chunks())
         banks = (exports(read_bank("guest.metallib")), exports(native_payload(read_bank("native.plist"))["library"]))
-        pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id, banks)
+        rows = pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id, banks)
+        print(f"Verified {len(rows)} bundled PSO warmup rows for shader_id {shader_id}", file=sys.stderr)
     return seed
 
 

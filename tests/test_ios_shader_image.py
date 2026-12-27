@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Content identities and deterministic packing of synthetic Play shader images."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -86,10 +87,19 @@ class ShaderImage(unittest.TestCase):
         with patch.object(image,"SOURCE_SEED",seed),patch("metal_exports.exports", return_value={"known_compute":"compute"}):
             self.assertEqual(image.bundled_seed(self.tn,output,original["shader_id"]),seed.read_bytes())
             seed.write_bytes(pso_seed.encode([row],"2"*64))
-            other=image.bundled_seed(self.tn,output,original["shader_id"])
+            with patch("sys.stderr",new_callable=io.StringIO) as log:
+                other=image.bundled_seed(self.tn,output,original["shader_id"])
+                self.assertIn("no bundled PSO warmup rows for shader_id "+original["shader_id"],log.getvalue())
             self.assertNotEqual(other,seed.read_bytes())
             self.assertFalse(pso_seed.parse(other,pso_seed.SEED_MAGIC,original["shader_id"]))
             self.assertIn(original["shader_id"].encode(),other)
+            keyed = seed.parent / "pso_seeds" / (original["shader_id"] + ".tsv")
+            keyed.parent.mkdir()
+            keyed.write_bytes(pso_seed.encode([row], original["shader_id"]))
+            self.assertEqual(image.bundled_seed(self.tn,output,original["shader_id"]),keyed.read_bytes())
+            with patch("metal_exports.exports", return_value={"known_compute":"vertex"}):
+                with self.assertRaisesRegex(ValueError, "wrong-stage"):
+                    image.bundled_seed(self.tn,output,original["shader_id"])
         self.assertEqual(output.read_bytes(),self.output.read_bytes())
 
     def test_changed_layout_gets_new_number_and_stale_pair_fails(self):

@@ -24,6 +24,35 @@ def capture(*rows, sid=SID):
 
 
 class PsoSeed(unittest.TestCase):
+    def test_image_specific_seeds_are_bound_nonempty_and_unique(self):
+        manifests = sorted((shader_image.SOURCE_SEED.parent / "pso_seeds").glob("*.tsv"))
+        self.assertTrue(manifests)
+        for path in manifests:
+            with self.subTest(image=path.stem):
+                data = shader_image.repository_seed(path.stem)
+                rows = pso_seed.parse(data, pso_seed.SEED_MAGIC, path.stem)
+                self.assertTrue(rows)
+                self.assertEqual(pso_seed.encode(pso_seed.merge_rows([rows]), path.stem), data)
+
+    def test_repository_seed_requires_exact_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp) / "pso_manifest.tsv"
+            keyed = base.parent / "pso_seeds" / (SID + ".tsv")
+            keyed.parent.mkdir()
+            rows = [pso_seed.canonical("C", C)]
+            base.write_bytes(pso_seed.encode(rows, "2"*64))
+            with patch.object(shader_image, "SOURCE_SEED", base):
+                keyed.write_bytes(pso_seed.encode(rows, SID))
+                self.assertEqual(shader_image.repository_seed(SID), keyed.read_bytes())
+                self.assertEqual(shader_image.repository_seed("2"*64), base.read_bytes())
+                self.assertEqual(shader_image.repository_seed("3"*64), pso_seed.encode([], SID))
+                with self.assertRaises(ValueError):
+                    shader_image.repository_seed("../" + SID)
+                for bad in (base.read_bytes(), pso_seed.encode([], SID), b"x" * (pso_seed.LIMIT + 1)):
+                    keyed.write_bytes(bad)
+                    with self.assertRaises(ValueError):
+                        shader_image.repository_seed(SID)
+
     def test_checked_in_seed_and_strict_rows(self):
         data = shader_image.SOURCE_SEED.read_bytes()
         header = data.splitlines()[0].decode().split("\t")
@@ -76,6 +105,10 @@ class PsoSeed(unittest.TestCase):
                 updater.update(*args, output=out)
                 before = out.read_bytes()
                 self.assertEqual(pso_seed.parse(before, pso_seed.SEED_MAGIC, SID, BANKS), [("C", C), ("R", R)])
+                keyed = d / "pso_seeds" / (SID + ".tsv")
+                keyed.parent.mkdir()
+                keyed.write_bytes(before)
+                self.assertEqual(updater.update(*args)["duplicates"], 3)
                 run2.write_bytes(capture(("R", R), sid="3"*64))
                 with self.assertRaises(ValueError):
                     updater.update(*args, output=out)

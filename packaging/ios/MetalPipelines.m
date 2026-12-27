@@ -72,10 +72,8 @@ static NSString *g3LibraryHash(const uint8_t *digest) {
     NSFileHandle *_file;
     NSMutableDictionary<NSString *,NSArray *> *_ranges;
     NSMutableOrderedSet<NSString *> *_heroFragments;
-#if TARGET_OS_OSX
     NSMutableOrderedSet<NSString *> *_combatVertices;
     NSMutableDictionary<NSNumber *,NSCountedSet<NSString *> *> *_combatFragments;
-#endif
     NSMapTable<id<MTLLibrary>,NSString *> *_names;
     NSMapTable<NSString *,id<MTLLibrary>> *_loaded;
 }
@@ -96,7 +94,6 @@ static NSString *g3LibraryHash(const uint8_t *digest) {
         if (!_heroFragments) _heroFragments=[NSMutableOrderedSet orderedSet];
         [_heroFragments addObject:key];
     }
-#if TARGET_OS_OSX
     // Object owners are the representatives of linked program groups.
     if (stage==1 && program==0x03c0554d8634f5c0ull) {
         if (!_combatVertices) _combatVertices=[NSMutableOrderedSet orderedSet];
@@ -109,7 +106,6 @@ static NSString *g3LibraryHash(const uint8_t *digest) {
         if (!group) _combatFragments[@(owner)]=group=[NSCountedSet set];
         [group addObject:key];
     }
-#endif
 }
 - (NSArray<NSString *> *)heroFragments {
     return _heroFragments.array;
@@ -150,7 +146,6 @@ static NSString *g3LibraryHash(const uint8_t *digest) {
     if (![lib.functionNames containsObject:@"g3_live"] || ![self bind:lib key:key]) return nil;
     return lib;
 }
-#if TARGET_OS_OSX
 - (NSString *)combatVertex:(id<MTLDevice>)device {
     NSString *vertex=nil;
     for (NSString *key in _combatVertices) {
@@ -171,7 +166,6 @@ static NSString *g3LibraryHash(const uint8_t *digest) {
         if (m->vertex || vertex) [rows addObject:g3CombatSamplerRecipe(m,vertex,mixed)];
     }
 }
-#endif
 @end
 
 static NSData *g3Text(NSString *text) { return [text dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data]; }
@@ -1260,9 +1254,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
         NSMutableSet<NSString *> *queued=[NSMutableSet set];
         NSMutableArray<NSArray *> *predictions=[NSMutableArray arrayWithCapacity:22];
         NSArray<NSArray *> *sharedState=nil;
-#if TARGET_OS_OSX
         NSUInteger historyEnd=0;
-#endif
         for (NSArray *rows in @[user,seed]) for (NSArray *row in rows) @autoreleasepool {
             [_lock lock]; BOOL canceled=_cancelWarm; [_lock unlock];
             if (canceled) break;
@@ -1278,9 +1270,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             if ([queued containsObject:key]) continue;
             [queued addObject:key];
             if (!alreadyDemanded) [tasks addObject:@[row,key]];
-#if TARGET_OS_OSX
             if (!bundled) historyEnd=tasks.count;
-#endif
             if (!bundled && !compute && predictions.count<4) {
                 NSArray *variant=g3CombatBlendRecipe(row);
                 if (variant) [predictions addObject:variant];
@@ -1288,12 +1278,10 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             if (!bundled && !compute && !sharedState)
                 sharedState=g3CombatSharedStateRecipes(row);
         }
-#if TARGET_OS_OSX
         // writeManifest appends recent demand last. Keep those exact PSOs
         // alongside the startup prefix, before ranking can mix in seed rows.
         for (NSUInteger i=historyEnd-MIN(historyEnd,32u);i<historyEnd;i++)
             [warmKeys addObject:tasks[i][1]];
-#endif
         const char *priority=getenv("G3_PSO_PRIORITY");
         if (priority && !strcmp(priority,"1") && user.count) {
             NSUInteger moved=g3RankWarmTasks(tasks,[NSSet setWithArray:user]);
@@ -1304,9 +1292,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
         // Don't record a prediction as user history or change a signed seed.
         if (sharedState) [predictions addObjectsFromArray:sharedState];
         [predictions addObjectsFromArray:g3HeroRecipes(_prebaked.heroFragments)];
-#if TARGET_OS_OSX
         [_prebaked appendCombatRecipes:predictions device:_device];
-#endif
         for (NSArray *variant in predictions) {
             if (![self validDescription:variant[1]]) continue;
             NSString *key=[self cacheKey:variant[0] description:variant[1]];

@@ -19,11 +19,9 @@ static void *realloc_or_die(void *p,size_t n,const char *tag) {
     id<MTLResidencySet> real;
     res_op *ops;
     size_t used,capacity;
-#if TARGET_OS_OSX
     // Entries borrow their identity from the retained pending operations.
     // A collision only causes another add, never a missing allocation.
     const void *pendingAdds[256];
-#endif
 }
 @end
 static void g3SetPut(G3QueuedSet *s,id<MTLAllocation> obj,int adding);
@@ -43,26 +41,20 @@ static inline unsigned g3AllocationSlot(id<MTLAllocation> r) {
     return ((bits>>4)^(bits>>12))&255;
 }
 - (void)addAllocation:(id<MTLAllocation>)r {
-#if TARGET_OS_OSX
     unsigned i=g3AllocationSlot(r);
     if (r && pendingAdds[i]==(__bridge void *)r) return;
     pendingAdds[i]=(__bridge void *)r;
-#endif
     g3SetPut(self,r,1);
 }
 - (void)removeAllocation:(id<MTLAllocation>)r {
-#if TARGET_OS_OSX
     pendingAdds[g3AllocationSlot(r)]=NULL;
-#endif
     g3SetPut(self,r,0);
 }
 - (void)discardPending {
     res_op *q=ops;
     size_t n=used;
     used=0;
-#if TARGET_OS_OSX
     memset(pendingAdds,0,sizeof pendingAdds);
-#endif
 #include "third_party/nxnative/dm/gfx/nvn/rx_res_drop.inc"
 }
 - (void)removeAllAllocations {

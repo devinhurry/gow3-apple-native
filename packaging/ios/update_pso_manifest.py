@@ -14,14 +14,6 @@ import pso_seed
 import shader_image
 
 
-def bounded(path):
-    with path.open("rb") as stream:
-        data = stream.read(pso_seed.LIMIT + 1)
-    if len(data) > pso_seed.LIMIT:
-        raise ValueError(f"{path}: exceeds runtime byte limit")
-    return data
-
-
 def update(touchnx, image, pair, base, captures, output=None):
     if pair.stat().st_size > 1 << 20:
         raise ValueError("unexpected size of paired build receipt")
@@ -41,15 +33,12 @@ def update(touchnx, image, pair, base, captures, output=None):
         if hashlib.file_digest(stream, "sha256").digest() != pins["shader_image_sha256"]:
             raise ValueError("shader image changed while deriving export metadata")
     groups = []
-    base_path = shader_image.SOURCE_SEED if base is None else base
-    for path, magic in [(base_path, pso_seed.SEED_MAGIC), *((p, pso_seed.CAPTURE_MAGIC) for p in captures)]:
+    for path, magic in [(base, pso_seed.SEED_MAGIC), *((p, pso_seed.CAPTURE_MAGIC) for p in captures)]:
         try:
-            data = bounded(path)
-            if base is None and magic == pso_seed.SEED_MAGIC:
-                data = pso_seed.skip_unrelated_default(data, sid)
+            data = shader_image.repository_seed(sid) if path is None else pso_seed.read_bounded(path)
             groups.append(pso_seed.parse(data, magic, sid, banks))
         except (UnicodeError, ValueError) as e:
-            raise ValueError(f"{path}: {e}") from e
+            raise ValueError(f"{path or 'repository seed'}: {e}") from e
     rows = pso_seed.merge_rows(groups)
     result = pso_seed.encode(rows, sid)
     if output is not None:

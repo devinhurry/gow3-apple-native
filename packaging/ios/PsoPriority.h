@@ -71,10 +71,8 @@ static inline void g3CombatEffects(NSMutableArray *rows, NSArray *state) {
         {"69c26a5453d588d1_0","69c26a546dd871a8_1",dualAlpha,{pos,packed,uv,vec},{20,20,8,20}},
         {"bcc5c2b90234458f_0","bcc5c2b971b4e3f7_0",additive,{pos,packed,uv,half4,vec,vec},{20,20,16,16,20,20}},
         {"6cba1f93387c2dc6_0","6cba1f9312c8f982_1",additive,{pos,packed,uv,vec,vec},{20,20,8,20,20}},
-#if TARGET_OS_OSX
         {"30e354c9bbe4f109_0","30e354c9fa8dbe71_1",rgbMin,
          {pos,MTLVertexFormatHalf2,half4,MTLVertexFormatUChar4Normalized},{16,16,12,12}},
-#endif
         {"2b3ca54fa6600ae9_0","2b3ca54f5371257c_0",alpha,{pos,packed,uv,vec,vec},{20,20,8,20,20}},
         {"45ba1f549ca1c413_0","45ba1f5416e28ec2_0",alpha,{uv,pos,uv,uv,vec,vec,pos,vec,vec},{48,48,48,48,48,48,48,48,48}},
     };

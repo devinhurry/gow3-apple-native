@@ -14,6 +14,14 @@ FUNCTION = re.compile(r"[0-9a-zA-Z_]{1,128}")
 COLORS = {0, 10, 13, 25, 30, 55, 65, 70, 71, 80, 81, 90, 105, 115, 125}
 
 
+def read_bounded(path):
+    with path.open("rb") as stream:
+        data = stream.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise ValueError(f"{path}: exceeds runtime byte limit")
+    return data
+
+
 def integers(values, limits):
     return (type(values) is list and len(values) == len(limits)
             and all(type(n) is int and 0 <= n <= cap for n, cap in zip(values, limits)))

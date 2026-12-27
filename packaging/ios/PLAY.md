@@ -388,13 +388,17 @@ Metal 归档内容由系统管理，命中不
 
 ### 随 App 发的 PSO seed（Mac / iPhone）
 
-源文件是 `packaging/ios/pso_manifest.tsv`，随签名 App 放入 `Game/pso_manifest.tsv`，
-所有内部渲染尺寸共用一份，由同目录 `Pair.plist` 固定长度、SHA-256 和着色器 ID。
+打包与采集审核先查 `packaging/ios/pso_seeds/<完整 shader_id>.tsv`。该文件存在时，
+编号不匹配、清单为空或条目无效都会报错。未找到时才检查 `packaging/ios/pso_manifest.tsv`
+的完整编号。构建日志会显示通过验证的条数，缺少匹配清单时会显示警告。
+签名 App 将所选清单放在 `Game/pso_manifest.tsv`，所有内部渲染尺寸共用一份。
+同目录 `Pair.plist` 固定长度、SHA-256 和着色器 ID。
 新生成的外置 `shaders.img` 不含管线清单。迁移时，启动器也接受配对中明确列出的
 旧镜像（旧布局与成员逐项认证），但仍只使用 App 内的 seed；已有合格旧镜像
 无需重下，也不会为了清单变动重建本机 PSO 缓存。正常 Play 用同一后台队列先读
 本机 user TSV，再读 seed。两份各限 512 条，按完整描述去重，忽略调用标签。
-前 128 条、现场和嵌入式管线、缺少索引的条目进入预热队列。其余已有索引的
+前 128 条、本机历史末尾最多 32 条、现场和嵌入式管线、战斗材质预测项、
+缺少索引的条目进入预热队列。其余已有索引的
 静态管线首次使用时从归档加载，日志记为 `indexedDeferred`。只有实际请求
 成功才更新用户清单。`G3_PSO_MANIFEST=0` 同时跳过两份启动清单。
 seed 只是预热建议，实时绑定、着色器选择和归档校验照旧。它只接受两个固定 Metal
@@ -415,8 +419,9 @@ python3 packaging/ios/update_pso_manifest.py \
   --pair /path/to/Game/Pair.plist --capture /path/to/pso_seed_capture.tsv
 ```
 
-按首次遇到顺序重复 `--capture`。审核通过后显式加
-`--output packaging/ios/pso_manifest.tsv` 才原子更新。工具需要原配图形包和
+按首次遇到顺序重复 `--capture`。审核通过后用工具输出的 64 位 `shader_id` 命名文件，
+加 `--output packaging/ios/pso_seeds/<完整 shader_id>.tsv` 原子更新对应清单。
+不要用图形包文件名中的六位短编号。工具需要原配图形包和
 `Pair.plist`，核对整个图形镜像、`shader_id`、静态库导出及阶段，再检查
 描述字段；旧 `pso_user.tsv` 的设备标识不足以证明来源，不能直接转入。
 捕获文件可编辑，不是不可伪造的运行证明。运行时仍用正式 Metal 描述解析器
