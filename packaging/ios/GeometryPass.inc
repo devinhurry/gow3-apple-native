@@ -19,6 +19,7 @@ __attribute__((objc_direct_members))
 @public
     unsigned splits,visibilityStart,visibilityCount,visibilityUsed,visibilityReported;
     unsigned videoSlot;
+    G3Range predicateArgs;
     uintptr_t colorAddress, secondAddress, depthAddress;
     BOOL skipSplit;
     BOOL vertexImagesOrdered;
@@ -40,7 +41,7 @@ __attribute__((objc_direct_members))
     uint64_t airUpFirstVS,airUpFirstPS;
 #endif
 }
-@property(nonatomic,strong) id<MTLBuffer> visibility;
+@property(nonatomic,strong) id<MTLBuffer> visibility, predicateCounts;
 #if G3_AIR_GLYPH_ROI
 @property(nonatomic,strong) id<MTLBuffer> airGlyphSnapshot;
 @property(nonatomic,strong) id<MTLBuffer> airGlyphNaturalPass;

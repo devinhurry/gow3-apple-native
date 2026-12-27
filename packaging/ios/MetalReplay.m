@@ -12,6 +12,7 @@
 #import "MobileLog.h"
 #include "MobileEnv.h"
 #import "Timeline.h"
+#import "MeshQueries.h"
 #include "Visibility.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_hmap.h"
 #include <stdatomic.h>
@@ -74,6 +75,7 @@ enum { G3QueryBatchMax=64 };
     // and buffers. Overflow and remapping force a conservative wait.
     G3VisibilitySpans querySpans;
     G3QueryBatch *pendingQueries;
+    G3MeshQueries *mesh;
     G3Span writes[32];
     unsigned writeCount;
     uint64_t mapping;
@@ -446,6 +448,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     // A later submission can share this allocator. Only the allocator
     // selector may reset it after the *last* borrower has completed.
     for (unsigned i=0;i<f->writeCount;i++) g3IndexUpdate(&_index,&f->writes[i],0);
+    f->mesh=nil;
     f->writeCount=0;
     f->mapping=0;
     f->untracked=f->usesVA=NO;
@@ -457,6 +460,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
 }
 
 - (void)advanceFrame {
+    g3VisReleaseReaders(&_visibilityPool,_issued+!!_active);
     if (_movieJob) {
         memset(_movieWriters,0,sizeof(_movieWriters));
         _movieJob=NO;
@@ -1438,6 +1442,27 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     return !producer || [self waitResult:producer reason:G3WaitMemory error:error];
 }
 - (BOOL)pendingVisibility:(uintptr_t)address { return [self producerFence:address bytes:128]!=0; }
+- (id<MTLBuffer>)meshPredicate:(uintptr_t)address slot:(unsigned *)slot {
+    if (!_gpuPredicates || _strictWaits || !slot || _timeline.failed) return nil;
+    uint64_t before=runtime_memory_metal_generation();
+    uint64_t seq=[self producerFence:address bytes:128];
+    if (!seq || seq>_issued || seq<=_timeline.done) return nil;
+    G3Flight *f=_slots[(seq-1)%_flightCapacity];
+    if (!f || f.fence!=seq || f->untracked || !f->mesh) return nil;
+    G3MeshQueries *m=f->mesh;
+    uint64_t lo,cap,gen;
+    if (m->invalid || !m->source || before!=m->generation || !g3StableResourceWindow(address,128,&lo,&cap,&gen) ||
+        gen!=m->generation || (f->usesVA && gen!=f->mapping)) return nil;
+    for (unsigned k=0;k<f->writeCount;++k)
+        if (lo<f->writes[k].hi && lo+128>f->writes[k].lo) return nil;
+    unsigned i=g3MeshIndex(lo);
+    if (!m->entries[i].slotPlusOne || m->entries[i].physical!=lo) return nil;
+    *slot=m->entries[i].slotPlusOne-1;
+    // A later commit may retire this producer while the same predicate
+    // is still live. Keep its slots out of vis_take through the last reader.
+    g3VisHoldReader(&_visibilityPool,m->source);
+    return m->source;
+}
 - (BOOL)waitPredicate:(uintptr_t)address needsSeal:(BOOL *)seal error:(NSError **)error {
     *seal=NO;
     if (_timeline.failed) return [_timeline wait:_issued timeoutMS:0 error:error];
@@ -1495,9 +1520,9 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
 - (BOOL)visibility:(id<MTLBuffer>)slots from:(unsigned)first count:(unsigned)count event:(uintptr_t)address {
     if (!_active || (count && ((uint64_t)first+count>slots.length/8 || !slots.contents))) return NO;
     uintptr_t dst=0;
+    uint64_t lo=0,gen=_gpuPredicates ? runtime_memory_metal_generation() : 0;
     if (address) {
         if (!g3VisibilityEventValid(address,8)) return NO;
-        uint64_t lo;
         G3Range range=[self sharedWindow:address bytes:120 physical:&lo];
         if (!range.contents || ((uintptr_t)range.contents&7)) return NO;
         dst=(uintptr_t)range.contents;
@@ -1510,6 +1535,11 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         if (_profile && _allocatorFrame%60==0 && _active.queryLo==lo && _active.queryHi==lo+120)
             printf("Metal 4 first ZPASS at %llu jobs: generation=%llu, segment draws=%llu, encoders=%lu\n",
                    (uint64_t)_allocatorFrame,_active.fence,_cut.draws,_active.encoders);
+    }
+    if (_gpuPredicates && !_strictWaits) {
+        if (!_active->mesh) _active->mesh=[G3MeshQueries new];
+        if (gen!=runtime_memory_metal_generation()) _active->mesh->invalid=YES;
+        g3MeshEvent(_active->mesh,address!=0,lo,gen,slots,first,count);
     }
     G3Occlusion *owner=_occlusion;
     if (_batchQueries) {

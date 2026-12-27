@@ -1135,6 +1135,8 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         else if (_pass.visibility && _pass->visibilityUsed==_pass->visibilityReported &&
                  _pass->visibilityUsed>=_pass->visibilityCount) reason=G3Capacity;
         else if (!!draw->samples_passed!=!!_pass.visibility) reason=G3Query;
+        else if (draw->gpu_predicate && (!_pass->predicateArgs.contents || _pass.predicateCounts!=_predicateCounts ||
+                 ((G3PredicateDraws *)_pass->predicateArgs.contents)->used>=G3PredicateLimit)) reason=G3Query;
         else if (feedback || g3NeedsResolve(self,&vertex,_resolved,_twoSampleSurfaces) ||
                  g3NeedsResolve(self,&fragment,_resolved,_twoSampleSurfaces)) reason=G3Hazard;
         if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,__LINE__);
@@ -1716,6 +1718,11 @@ retryPipeline:
                 glyphTag,(unsigned long)pass.colorAttachments[0].loadAction,(unsigned long)pass.colorAttachments[0].storeAction);
         }
 #endif
+        if (draw->gpu_predicate) {
+            batch.predicateCounts=_predicateCounts;
+            if (!g3BeginPredicateDraws(_replay,_device,_predicatePipeline,_predicateCounts,
+                                       &batch->predicateArgs,error)) return g3DrawError(draw,__LINE__);
+        }
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,__LINE__);
         g3OrderDraw(encoder,YES);
@@ -1791,7 +1798,16 @@ retryPipeline:
         enc_r_visibility(encoder,MTLVisibilityResultModeCounting,k*sizeof(uint64_t));
     }
 #endif
-    if (ib.contents) [encoder drawIndexedPrimitives:primitive indexCount:draw->index_count
+    if (draw->gpu_predicate) {
+        if (!ib.contents || !batch.predicateCounts || batch.predicateCounts!=_predicateCounts ||
+            _predicateSlot>=_predicateCounts.length/8) return g3DrawError(draw,__LINE__);
+        MTLGPUAddress args=g3AppendPredicate(batch->predicateArgs,_predicateSlot,draw->index_count,
+                                            draw->instances,(int32_t)offsets.vertex,offsets.instance);
+        if (!args) return g3DrawError(draw,__LINE__);
+        [encoder drawIndexedPrimitives:primitive indexType:draw->index_size==2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
+            indexBuffer:ib.gpuAddress indexBufferLength:length indirectBuffer:args];
+        if (_traceFetch) ++_indirectDraws;
+    } else if (ib.contents) [encoder drawIndexedPrimitives:primitive indexCount:draw->index_count
             indexType:draw->index_size==2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
             indexBuffer:ib.gpuAddress indexBufferLength:length instanceCount:draw->instances
             baseVertex:(int32_t)offsets.vertex baseInstance:offsets.instance];

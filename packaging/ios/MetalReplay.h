@@ -82,6 +82,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (G3Range)zeroVertexRange:(NSUInteger)bytes;
 - (id<MTLBuffer>)visibilityBufferFrom:(unsigned *)first;
 - (BOOL)consumeVisibility:(unsigned)slots;
+@property(nonatomic) BOOL gpuPredicates;
+- (id<MTLBuffer>)meshPredicate:(uintptr_t)address slot:(unsigned *)slot;
 - (BOOL)sealVisibility:(NSError **)error;
 - (BOOL)waitPredicate:(uintptr_t)address needsSeal:(BOOL *)seal error:(NSError **)error;
 - (BOOL)waitLabel:(uintptr_t)address error:(NSError **)error;

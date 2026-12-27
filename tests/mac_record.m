@@ -4,6 +4,8 @@
 #import <Metal/Metal.h>
 #import "MetalReplay.h"
 #import "QueueOrder.h"
+#import "PredicateDraw.h"
+#include "MeshPredicate.h"
 #include "ReplayTiming.h"
 #import "MobilePlayDefaults.h"
 #import "Timeline.h"
@@ -32,13 +34,14 @@ static int queryFD=-1;
 // A single synthetic page for the immutable texture cache; no game memory.
 int runtime_memory_metal_window(uintptr_t address,uint64_t size,uint64_t *physical,uint64_t *capacity) {
     if (address==0x100000 && size==4096) { *physical=4096; *capacity=32768; return 0; }
-    if ((address==0x200000 || address==0x200080) && (size==120 || size==128)) {
+    if ((address==0x200000 || address==0x200080 || address==0x200008 || address==0x200088) && (size==120 || size==128 || size==1024)) {
         *physical=16384+address-0x200000; *capacity=32768;
         return queryFD;
     }
     return -1;
 }
-uint64_t runtime_memory_metal_generation(void) { return 2; }
+static uint64_t mapping=2;
+uint64_t runtime_memory_metal_generation(void) { return mapping; }
 void gow3_ios_post_stop(const char *reason) {
     atomic_fetch_add(&gStops,1);
     fprintf(stderr,"Unexpected replay stop: %s\n",reason ?: "(no reason)");
@@ -451,10 +454,107 @@ static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipe
     return YES;
 }
 
+// Keep the producer blocked until *after* submitting the consumer. Both
+// visibility slots and both indexed draws run on the actual Metal queue.
+static BOOL checkMeshPredicate(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipelineState> render,
+                               id<MTLComputePipelineState> kernel) {
+    uint32_t packets[]={0xc0042701,3,1,0,3,0,0xc0012000,0,0};
+    CHECK(g3IndexedPredicateRun(packets,9) && !g3IndexedPredicateRun(packets,8));
+    packets[0]=0xc0042700;
+    CHECK(!g3IndexedPredicateRun(packets,9));
+    packets[0]=0xc0042d01;
+    CHECK(!g3IndexedPredicateRun(packets,9));
+    NSError *error=nil;
+    G3MetalReplay *r=c.replay;
+    FILE *file=tmpfile();
+    CHECK(file && !ftruncate(fileno(file),32768));
+    queryFD=fileno(file);
+    r.gpuPredicates=YES;
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+    CHECK(gate && kernel);
+    [c.queue waitForEvent:gate value:1];
+    CHECK([r begin:&error]);
+    G3Range guest=[r guestRange:0x200000 bytes:1024];
+    CHECK(guest.contents);
+    unsigned slots[2]={0};
+    id<MTLBuffer> snapshot=nil;
+    for (unsigned consumer=0;consumer<2;consumer++) {
+        [r.residency addAllocation:c.inputs];
+        [r.residency addAllocation:c.image];
+        unsigned base=0;
+        id<MTLBuffer> counts=[r visibilityBufferFrom:&base];
+        CHECK(counts && (base+2)*8<=counts.length);
+        G3Range args={0},ib={0};
+        if (consumer) {
+            CHECK(g3BeginPredicateDraws(r,device,kernel,snapshot,&args,&error));
+            ib=[r allocate:8];
+            CHECK(ib.contents);
+            uint16_t indices[]={0,1,2};
+            memcpy(ib.contents,indices,sizeof(indices));
+        }
+        MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
+        pass.colorAttachments[0].texture=c.image;
+        pass.colorAttachments[0].loadAction=MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+        pass.visibilityResultBuffer=counts;
+        id<MTL4RenderCommandEncoder> enc=[r.commands renderCommandEncoderWithDescriptor:pass];
+        CHECK(prepareRender(c,enc,render));
+        oneDraw(c,enc,2);
+        for (unsigned i=0;i<2;i++) {
+            [enc setVisibilityResultMode:MTLVisibilityResultModeCounting offset:(base+i)*8];
+            if (consumer) {
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt16
+                    indexBuffer:ib.gpuAddress indexBufferLength:8 indirectBuffer:g3AppendPredicate(args,slots[i],3,1,0,0)];
+            } else {
+                [enc setScissorRect:(MTLScissorRect){0,0,1-i,1}];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            }
+        }
+        [enc endEncoding];
+        [r encoded:@[counts,c.image,c.inputs,render]];
+        CHECK([r consumeVisibility:2]);
+        if (!consumer) {
+            for (unsigned i=0;i<2;i++) {
+                CHECK([r visibility:nil from:0 count:0 event:0x200000+128*i]);
+                CHECK([r visibility:counts from:base+i count:1 event:0x200008+128*i]);
+            }
+            CHECK(![r meshPredicate:0x200000 slot:slots]);
+            CHECK([r sealVisibility:&error]);
+            mapping=4;
+            CHECK(![r meshPredicate:0x200000 slot:slots]);
+            mapping=2;
+            snapshot=[r meshPredicate:0x200000 slot:slots];
+            CHECK(snapshot==counts && snapshot==[r meshPredicate:0x200080 slot:slots+1]);
+            CHECK(slots[0]==base && slots[1]==base+1);
+        } else {
+            CHECK([r submit:NO error:&error] && !gate.signaledValue);
+            gate.signaledValue=1;
+            CHECK([r submit:YES error:&error]);
+            uint64_t *result=(uint64_t *)counts.contents+base;
+            CHECK(result[0]==1 && result[1]==0);
+            const uint64_t *words=guest.contents;
+            CHECK((words[0]&words[1]&(1ull<<63)) && words[1]-words[0]==1);
+            for (unsigned i=2;i<16;i++) CHECK(words[i]==(1ull<<63));
+            CHECK(![r meshPredicate:0x200000 slot:slots]);
+        }
+    }
+    // The producer is retired, but the CP may still reference its slots.
+    unsigned base=0;
+    CHECK([r begin:&error] && [r visibilityBufferFrom:&base]!=snapshot);
+    CHECK([r submit:YES error:&error]);
+    [r advanceFrame];
+    CHECK([r begin:&error] && [r visibilityBufferFrom:&base]==snapshot);
+    CHECK([r submit:YES error:&error]);
+    r.gpuPredicates=NO;
+    queryFD=-1;
+    fclose(file);
+    return YES;
+}
+
 static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
                      id<MTLRenderPipelineState> sample,
                      id<MTLComputePipelineState> compute,BOOL recording,BOOL merge,
-                     NSString *outputPath) {
+                     NSString *outputPath,id<MTLComputePipelineState> predicate) {
     CHECK(checkReplayTiming());
     NSError *error=nil;
     G3RecordCase *a=makeCase(device,0x12340000u,recording);
@@ -622,6 +722,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     if (large && recording && !merge) CHECK(checkQueryLead(a,device,render,ahead));
     CHECK(checkMovieWriters(a,device,render));
     CHECK(checkScanoutWrites(a,render));
+    CHECK(checkMeshPredicate(a,device,render,predicate));
     CHECK([snapshot writeToFile:outputPath atomically:YES]);
     releaseGate();
     printf("PASS: Metal 4 record mode=%d merge=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",
@@ -659,10 +760,13 @@ int main(int argc,const char **argv) {
         MTL4ComputePipelineDescriptor *cd=[MTL4ComputePipelineDescriptor new];
         cd.computeFunctionDescriptor=kernel;
         id<MTLComputePipelineState> cp=[compiler newComputePipelineStateWithDescriptor:cd compilerTaskOptions:nil error:&error];
-        if (!library || !compiler || !rp || !sample || !cp) {
+        kernel.name=@"g3_predicate_indexed";
+        cd.computeFunctionDescriptor=kernel;
+        id<MTLComputePipelineState> predicate=[compiler newComputePipelineStateWithDescriptor:cd compilerTaskOptions:nil error:&error];
+        if (!library || !compiler || !rp || !sample || !cp || !predicate) {
             fprintf(stderr,"Metal 4 pipeline: %s\n",error.description.UTF8String ?: "unknown error");
             return 1;
         }
-        return exercise(device,rp,sample,cp,argv[3][0]=='1',argv[4][0]=='1',@(argv[2])) ? 0 : 1;
+        return exercise(device,rp,sample,cp,argv[3][0]=='1',argv[4][0]=='1',@(argv[2]),predicate) ? 0 : 1;
     }
 }

@@ -37,6 +37,7 @@ G3PlayQuality g3ActiveQuality;
 #include "RenderOptions.h"
 #include "NxTiming.h"
 #import "MetalReplay.h"
+#import "PredicateDraw.h"
 #include "PS4NativeCopyChain.h"
 #include "PS4NativeComputePair.h"
 #import "PostArguments.h"
@@ -296,6 +297,10 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3EopSnapshot *_readingEop; // only serial VideoOut consumes this slot
 #endif
     G3Pass *_pass;
+    id<MTLComputePipelineState> _predicatePipeline;
+    id<MTLBuffer> _predicateCounts;
+    unsigned _predicateSlot;
+    uint64_t _gpuPredicates, _cpuPredicates, _indirectDraws;
     BOOL _strictWaits, _singleSample, _traceFetch, _boundsSupported, _useUniformSnapshots;
     BOOL _ps4CopyChain, _ps4IndexMemo, _ps4IndexStats, _ps4DetileGPU, _ps4DetileStats;
     uint64_t _ps4CopyChains, _ps4CopyChainBytes;
@@ -2805,11 +2810,15 @@ static int finishGeometry(void *context,int wait) {
         else if (ok && wait!=G3_END_PASS) ok=[screen drainFor:reason error:&error];
         // Only a completed GNM job boundary starts a new allocator epoch.
         if (ok && (wait==G3_SEAL || wait==G3_QUERY)) {
+            screen->_predicateCounts=nil;
             screen->_depthResolve.source=nil;
             [screen->_replay advanceFrame];
 #if !defined(G3_IOS_FIRST_BATTLE)
             if (screen->_traceFetch && !(++screen->_profileJobs%60)) {
                 G3Uniforms *u=&screen->_uniform;
+                g3RenderLog("Metal 4 predicates at %u jobs: GPU %.1f CPU %.1f indirect draws %.1f per job",
+                    screen->_profileJobs,screen->_gpuPredicates/60.,screen->_cpuPredicates/60.,screen->_indirectDraws/60.);
+                screen->_gpuPredicates=screen->_cpuPredicates=screen->_indirectDraws=0;
                 g3RenderLog("Metal 4 depth at %u jobs: %.2f resolves, %.2f reused, %.2f MiB plane writes avoided, %.1f tighter scissors per job",
                     screen->_profileJobs,screen->_depthPasses/60.,screen->_depthHits/60.,screen->_depthBytesAvoided/62914560.,screen->_tightScissors/60.);
                 screen->_tightScissors=0;
@@ -2864,7 +2873,17 @@ static int queryGuest(void *context,uintptr_t address,int operation) {
                    [replay submit:NO reason:G3WaitMemory error:&error] &&
                    [replay waitLabel:address error:&error];
         }
+        if (operation==G3_TRY_GPU_PREDICATE) {
+            if (!replay.gpuPredicates) return 0;
+            // The next draw is outside ZPASS and already needs a new pass.
+            // Submit its completed producer before resolving the dependency.
+            if (screen->_pass.visibility && ![screen finishGeometry:G3Query error:&error]) return -1;
+            screen->_predicateCounts=[replay meshPredicate:address slot:&screen->_predicateSlot];
+            if (screen->_traceFetch && screen->_predicateCounts) ++screen->_gpuPredicates;
+            return screen->_predicateCounts!=nil;
+        }
         if (operation==G3_TEST_PREDICATE) {
+            if (screen->_traceFetch) ++screen->_cpuPredicates;
             BOOL seal=NO;
             if (![replay waitPredicate:address needsSeal:&seal error:&error]) return 0;
             if (!seal) return 1;
@@ -3613,6 +3632,12 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     compute.computeFunctionDescriptor=function(depthLibrary,_singleSample ? @"g3_depth_only_single" : @"g3_depth_only_msaa");
     _resolveDepthOnly=[compiler newComputePipelineStateWithDescriptor:compute compilerTaskOptions:nil error:error];
     if (!_resolveDepthOnly) return NO;
+    if (!_strictWaits && g3RenderSwitch("G3_GPU_PREDICATES",true)) {
+        compute.computeFunctionDescriptor=function(depthLibrary,@"g3_predicate_indexed");
+        _predicatePipeline=[compiler newComputePipelineStateWithDescriptor:compute compilerTaskOptions:nil error:error];
+        if (!_predicatePipeline) return NO;
+        _replay.gpuPredicates=YES;
+    }
 #endif
     MTL4RenderPipelineDescriptor *desc = [MTL4RenderPipelineDescriptor new];
     desc.vertexFunctionDescriptor = function(screen, @"g3_screen_vertex");

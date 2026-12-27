@@ -25,7 +25,7 @@ typedef struct {
     uint64_t vs, ps, cs;
     uint32_t flat[78], depth_sync, strip;
     uint32_t compute_path, compute_groups[3];
-    unsigned samples_passed;
+    unsigned samples_passed, gpu_predicate;
     uint32_t width, height, color[4], format;
     uint32_t color_samples, depth_samples, stencil;
     float depth;
@@ -58,7 +58,8 @@ typedef struct {
 int gow3_ios_release(G3Release event);
 int gow3_ios_dma(G3Dma transfer);
 int gow3_ios_publish(G3Release event,uint64_t *physical);
-enum { G3_ZPASS_EVENT, G3_TEST_PREDICATE, G3_WAIT_WORD };
+// G3_TRY_GPU_PREDICATE returns -1 on encoder error, 0 on a miss, 1 on a hit.
+enum { G3_ZPASS_EVENT, G3_TEST_PREDICATE, G3_WAIT_WORD, G3_TRY_GPU_PREDICATE };
 int gow3_ios_query(uintptr_t address,int operation);
 void g3_submit_failed(void);
 

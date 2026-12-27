@@ -64,6 +64,7 @@ extern bool g3AirNativeVertPlusWorldAuthorized(void);
 #include "GnmLabels.h"
 #include "GnmRegisters.h"
 #include "DrawScissor.h"
+#include "MeshPredicate.h"
 #include "GnmStop.h"
 #include "FirstBattleReplay.h"
 #include "GnmProvenance.h"
@@ -103,6 +104,7 @@ typedef struct {
     uint32_t instances, index_type;
     uintptr_t query;
     int culled;
+    bool gpuPredicate;
 } Registers;
 
 static uint64_t program(const uint32_t *regs) {
@@ -183,7 +185,7 @@ static const char *airWideReportBoundary(G3WideBoundary b) {
 }
 #endif
 
-static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const uint32_t *next,uint32_t left) {
+static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const uint32_t *next,uint32_t left,bool conditional) {
     const uint32_t *c=r->context, *s=r->sh;
     G3Draw d={.vs=program(s+0x48),.ps=program(s+8),.address=(uintptr_t)c[0x318]<<8,
               .width=c[0xd]&0x7fff,.height=(c[0xd]>>16)&0x7fff};
@@ -315,6 +317,7 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         ((r->uconfig[0x242]==4 || r->uconfig[0x242]==6) && gow3_ios_checked_pair(d.vs,d.ps))) {
         // PS4 Native OcclBeforeDraw: DB_COUNT_CONTROL.ZPASS_INCREMENT_DISABLE.
         d.samples_passed=r->query!=0 && !(c[1]&1);
+        d.gpu_predicate=conditional && r->gpuPredicate;
         d.following=next;
         d.remaining=left;
         d.strip=r->uconfig[0x242]==6;
@@ -782,12 +785,23 @@ static int zpass(Registers *r,uintptr_t address) {
     return gow3_ios_query(address,G3_ZPASS_EVENT);
 }
 
-static int predicate(Registers *r,const uint32_t *p) {
+static int predicate(Registers *r,const uint32_t *p,const uint32_t *next,unsigned left) {
+    r->gpuPredicate=false;
     if (!p[0] && !p[1]) { r->culled=0; return 1; }
     if ((p[1]&~0xffu)!=0x10100) return 0;
     uintptr_t address=p[0]|((uintptr_t)(p[1]&255)<<32);
     uint64_t counters[16],visible=0;
-    if (!runtime_memory_is_mapped(address,sizeof(counters)) || !gow3_ios_query(address,G3_TEST_PREDICATE)) return 0;
+    if (!runtime_memory_is_mapped(address,sizeof(counters))) return 0;
+    if (!r->query && g3IndexedPredicateRun(next,left)) {
+        int hit=gow3_ios_query(address,G3_TRY_GPU_PREDICATE);
+        if (hit<0) return 0;
+        if (hit) {
+            r->gpuPredicate=true;
+            r->culled=0;
+            return 1;
+        }
+    }
+    if (!gow3_ios_query(address,G3_TEST_PREDICATE)) return 0;
     runtime_memory_read_backing(address,counters,sizeof(counters));
     for (unsigned i=0;i<16;i+=2) {
         if (!(counters[i]&counters[i+1]&(1ull<<63))) return 0;
@@ -911,7 +925,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                 break;
             }
             case 0x20:
-                if (length!=3 || !predicate(r,p)) G3_PACKET_STOP("GNM SET_PREDICATION",op);
+                if (length!=3 || !predicate(r,p,words+at+length,total-at-length)) G3_PACKET_STOP("GNM SET_PREDICATION",op);
                 break;
             case 0x27: case 0x2d: {
                 if ((header&1) && r->culled) break;
@@ -920,7 +934,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                     if (length!=6 || !pointer(p+1) || p[3]>p[0] || p[4]!=0) G3_PACKET_STOP("GNM DRAW_INDEX_2",op);
                 } else if (length!=3 || p[1]!=2) G3_PACKET_STOP("GNM DRAW_INDEX_AUTO",op);
                 const char *err=draw(r,indexed ? p[3] : p[0],indexed ? pointer(p+1) : 0,
-                                     words+at+length,total-at-length);
+                                     words+at+length,total-at-length,(header&1)!=0);
                 if (err) G3_PACKET_STOP(err,op);
                 break;
             }

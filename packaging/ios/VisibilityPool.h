@@ -9,6 +9,7 @@ typedef struct {
     int n, current;
     __strong id<MTLBuffer> buf;
     uint32_t used, dirty[VIS_RING];
+    BOOL readers[VIS_RING];
     uint64_t done;
     __strong id<MTLDevice> device;
     __strong id<MTLResidencySet> resident;
@@ -65,6 +66,24 @@ static BOOL g3VisConsume(G3VisibilityPool *pool,unsigned slots) {
     if (pool->current>=0 && pool->ring[pool->current].buf==pool->buf)
         pool->dirty[pool->current]=pool->used;
     return YES;
+}
+
+// The serial CP only borrows sealed results. No other thread chooses or
+// clears ring entries. Overflow buffers are retained by the consuming
+// batch and are never selected by vis_take.
+static inline void g3VisHoldReader(G3VisibilityPool *pool,id<MTLBuffer> counts) {
+    for (int i=0;i<pool->n;i++) if (pool->ring[i].buf==counts) {
+        pool->readers[i]=YES;
+        pool->ring[i].fence=UINT64_MAX;
+        return;
+    }
+}
+
+static inline void g3VisReleaseReaders(G3VisibilityPool *pool,uint64_t last) {
+    for (int i=0;i<pool->n;i++) if (pool->readers[i]) {
+        pool->ring[i].fence=last;
+        pool->readers[i]=NO;
+    }
 }
 
 static void g3VisSeal(G3VisibilityPool *pool,uint64_t fence) {

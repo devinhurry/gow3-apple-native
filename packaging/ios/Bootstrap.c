@@ -595,7 +595,7 @@ unsigned gow3_ios_slot(uintptr_t address) {
 }
 
 int gow3_ios_query(uintptr_t address,int operation) {
-    return display.query && display.query(display.context,address,operation);
+    return display.query ? display.query(display.context,address,operation) : 0;
 }
 
 int gow3_ios_dma(G3Dma transfer) {

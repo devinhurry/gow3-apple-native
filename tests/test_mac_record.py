@@ -60,7 +60,7 @@ class MacRecord(unittest.TestCase):
             tmp = Path(folder)
             source, air = tmp / "record.metal", tmp / "record.air"
             library, binary = tmp / "record.metallib", tmp / "record-test"
-            source.write_text(SHADER)
+            source.write_text(SHADER + "\n" + (IOS / "DepthOnly.metal").read_text())
             subprocess.run([
                 "xcrun", "--sdk", "macosx", "metal", "-target", "air64-apple-macos26.0",
                 "-std=metal4.0", "-c", source, "-o", air,
