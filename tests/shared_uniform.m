@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // CPU-only production uniform: exercise alias-map version, byte validation and
-// fence-independent pass epochs. NSData stands in for the live Metal arena.
+// upload epochs across pass boundaries. NSData stands in for the live Metal arena.
 #import <Foundation/Foundation.h>
 #import "UniformSnapshot.h"
 #import "PerfPhases.h"
@@ -40,7 +40,8 @@ int runtime_memory_metal_matches(uintptr_t address,const void *out,uint64_t size
 #undef _replay
 - (void)run {
     _arena=[NSMutableArray array];
-    g3UniformBegin(&_uniform);
+    assert(!g3UniformBegin(&_uniform,0));
+    assert(g3UniformBegin(&_uniform,1));
     G3Range unbound=[self payload:0 minimum:45];
     assert(unbound.contents && unbound.length==256);
     for (NSUInteger i=0;i<256;i++) assert(!((uint8_t *)unbound.contents)[i]);
@@ -58,7 +59,9 @@ int runtime_memory_metal_matches(uintptr_t address,const void *out,uint64_t size
     gen+=2;
     G3Range c=[self uniform:0x1000 bytes:64 need:G3UniformMax];
     assert(c.contents!=b.contents);
-    g3UniformBegin(&_uniform);
+    assert(g3UniformBegin(&_uniform,1));
+    assert([self uniform:0x1000 bytes:64 need:G3UniformMax].contents==c.contents);
+    assert(g3UniformBegin(&_uniform,2));
     G3Range d=[self uniform:0x1000 bytes:64 need:G3UniformMax];
     assert(d.contents!=c.contents);
     bytes[0]=1; movedDuringCopy=YES;

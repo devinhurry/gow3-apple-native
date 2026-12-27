@@ -7,7 +7,7 @@
 #import "MetalReplay.h"
 #include "PerfPhases.h"
 #import "MaterialCache.h"
-#include "PerfPhases.h"
+#import "TextureUpgrade.h"
 #import "SurfaceMap.h"
 #import "Texture.h"
 #import "SceneTexture.h"
@@ -49,7 +49,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *_resolved;
-    id<MTLTexture> _targets[16], _depthPlane;
+    id<MTLTexture> _targets[16], _depthPlane, _pendingDepth;
 }
 @property(nonatomic,readonly) G3MetalReplay *replay;
 - (instancetype)initWithDevice:(id<MTLDevice>)device;
@@ -65,6 +65,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
 - (instancetype)initWithDevice:(id<MTLDevice>)device {
     if ((self=[super init])) {
         _device=device;
+        _pass=[G3Pass new];
         g3SurfaceMapReset(&_surfaceMap);
         _resolved=[NSMutableDictionary dictionary];
         NSError *error=nil;
@@ -73,6 +74,7 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
     }
     return self;
 }
+- (BOOL)landClear:(NSError **)error { (void)error; abort(); } // no pending clears in this fixture
 - (G3MetalReplay *)replay { return _replay; }
 - (void)dealloc {
     g3SurfaceMapDestroy(&_surfaceMap);
@@ -248,7 +250,8 @@ int main(void) {
             live3D[4]|=1;
             CHECK(liveVolume);
             [screen setSurface:liveVolume at:GuestAddress];
-            CHECK([screen material:live3D].parentTexture==liveVolume);
+            id<MTLTexture> mapped=[screen material:live3D];
+            CHECK(mapped.parentTexture==liveVolume && [screen material:live3D]==mapped);
             [screen setSurface:nil at:GuestAddress];
             CHECK(![screen material:live3D]);
             puts("PASS: live surface lookup and replacement");

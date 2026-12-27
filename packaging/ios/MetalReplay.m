@@ -982,6 +982,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     return YES;
 }
 
+- (uint64_t)uploadEpoch { return _active ? _arena.epoch : 0; }
 - (G3Range)allocate:(NSUInteger)bytes {
     G3_PHASE_SCOPE(arenaTiming,GTArenaAlloc);
     if (!_active || !bytes || bytes>32u*1024*1024) return (G3Range){0};

@@ -78,7 +78,7 @@ git grep -nE 'macosx|iphoneos|G3_MAC_|GOW3_MAC' af7384b -- 'packaging/ios/*.py'
 | 完成与生命周期 · `Timeline.h/.m`、`MobileLifecycle.c`、`MetalReplay.m::retire/begin` | 同一完成队列支持反馈、共享事件监听、等待者提前处理、按序领取及去重。两端都分清客体完成、资源释放和分配器复用。手机活跃时间、场景代和提交计数接入公共提交适配层 |
 | 上传与驻留 · `UploadArena.h`、`MetalReplay.m::flight/beginShared/allocate`、`MetalBatches.h` | 共用按 fence 回收的上传区、共享命令分配器、驻留增删与在途引用。预算限制同时看字节数、提交数及待编码量。复用前等待最后使用者。避免把编译期上界当成手机应预分配的资源量 |
 | 纹理与材质 · `Material.inc`、`MaterialCache.h`、`MetalReplay.m::sampled/cacheSampled/evictSampled`、`Screen.m::surface` | 共用描述符键、采样器、物理有效性、按成本淘汰和内存压力处理，替换手机独立的 `NSCache` 查找路径。保留现有 BC、分块、mip、数组、反馈读取和 resolve 规则。测相同内容反复解平铺及上传次数、活跃集和在途峰值 |
-| 几何与参数 · `Geometry.inc::g3Layout/stream/snapshot/uniform/bindStage`、`UniformSnapshot.h`、`VertexInput.h` | 批读连续描述符和顶点属性，统一索引 min/max、顶点基址、零顶点、可直绑窗口及必要快照。保留 4096 槽、64 KiB 上限和逐字节复核。排除可写别名，验证补零及最后一字节变化。换 pass、映射或存储代后不得误命中 |
+| 几何与参数 · `Geometry.inc::g3Layout/stream/snapshot/uniform/bindStage`、`UniformSnapshot.h`、`VertexInput.h` | 批读连续描述符和顶点属性，统一索引 min/max、顶点基址、零顶点、可直绑窗口及必要快照。保留 4096 槽、64 KiB 上限和逐字节复核。排除可写别名，验证补零及最后一字节变化。按上传内存代际复用只读快照，每个 pass 重新绑定，映射或存储代变化后失效 |
 | 绘制与后处理 · `BindingPlan.h`、`DrawState.h`、`PostArguments.h`、`Screen.m::drawGuest` | 复用参数表、纹理与采样器绑定、每阶段 1024 字节辅助块、裁剪变换及后处理上传。新编码器、布局或绑定改变时正确失效。缓存命中仍保证资源存活和驻留，录制的旧命令不可读取后来覆盖的参数 |
 | Pass 与查询 · `PassPlanner.h`、`PassLookahead.h`、`Geometry.inc::finishGeometry`、`Visibility.h`、`VisibilityPool.h` | 对齐 clear 折叠、Load/Store、仅模板附件、深度边界能力判断和中断原因。统一可见性池、切段累加、查询写回及谓词等待。验证连续查询、池满回退、读者跨段、ZPASS 写入全部计数。未证明可丢弃的内容必须存储 |
 | 离线程序与 PSO · `shaders.py`、`supplement.py`、`vertex_fetch.py`、`MetalPipelines.m`、`MetalArchive.m` | 共用程序选择优先级、精确 G3V1、布局和变体校验、严格数学处理、PSO 键、预热及失败诊断。按目标 SDK 编译离线库。设备本地归档按设备、工具链、库及布局版本隔离。核对基础库命中和补充库命中，避免只改未使用的程序 |

@@ -446,7 +446,10 @@ static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipe
         if (dispatch_semaphore_wait(release,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)))
             stalled=true;
     }];
-    CHECK([r sealVisibility:&error] && [r pendingVisibility:0x200080]);
+    uint64_t upload=r.uploadEpoch;
+    CHECK(upload && [r sealVisibility:&error] && [r pendingVisibility:0x200080]);
+    CHECK(r.uploadEpoch && r.uploadEpoch!=upload);
+    upload=r.uploadEpoch;
     __block _Atomic unsigned posted=0;
     [r onCompletion:^BOOL{ ++posted; return YES; }];
     // The prior 672 draws put the threshold at 448. One 224-draw
@@ -457,6 +460,7 @@ static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipe
         CHECK(![r splitThreshold:224 splits:0]);
         CHECK([r cutAfterEncoder]);
         CHECK((r.commands!=before)==(ahead && i==1));
+        CHECK(r.uploadEpoch==upload);
     }
     dispatch_semaphore_signal(release);
     CHECK(!stalled);

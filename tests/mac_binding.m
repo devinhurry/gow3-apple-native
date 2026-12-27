@@ -25,6 +25,7 @@ uint64_t runtime_memory_metal_generation(void) { return generation; }
 static uint8_t guestA[32], guestB[32], guestC[32];
 static uint8_t guestWide[65536];
 static uint64_t bound[2][32];
+static unsigned addressWrites[32];
 static unsigned imageCalls, samplerCalls, imageSlots, samplerSlots;
 static __unsafe_unretained id<MTL4ArgumentTable> g_vt;
 void g3TextureProbeBytes(G3TextureDrawProbe *probe,const void *data,size_t size) {
@@ -54,6 +55,7 @@ int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t
 static void enc_r_args(id<MTL4RenderCommandEncoder> encoder,MTLRenderStages stage,
                        MTLGPUAddress address,NSUInteger index) {
     (void)encoder;
+    if (index<32) ++addressWrites[index];
     if (index<32) bound[stage==MTLRenderStageVertex ? 0 : 1][index]=address;
 }
 static BOOL reuseBinding;
@@ -292,7 +294,7 @@ static void dropDrawEntry(void *entry) { CFRelease(entry); }
 #define _replay self
 #include "BindingMethod.inc"
 #undef _replay
-- (void)newPass { g3UniformBegin(&_uniform); memset(_cached,0,sizeof(_cached)); }
+- (void)newPass { g3UniformBegin(&_uniform,_uniform.epoch+1); memset(_cached,0,sizeof(_cached)); }
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
     return [self bindStage:stage plan:plan disableFocus:NO table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] probe:NULL];
@@ -475,9 +477,10 @@ int main(int argc,const char *argv[]) {
             CHECK(memcmp(c1.contents,guestA,8));
             G3Range c4=[screen uniform:0x1000 bytes:16 need:16];
             CHECK(c4.contents!=c3.contents && !memcmp(c4.contents,guestA,16));
-            CHECK(g3UniformIndex(0x1000,16)==g3UniformIndex(0x1010,16));
+            CHECK(g3UniformIndex(0x1000,16)!=g3UniformIndex(0x1010,16));
             G3Range c5=[screen uniform:0x1010 bytes:16 need:16];
             CHECK(c5.contents!=c4.contents && !memcmp(c5.contents,guestA+16,16));
+            CHECK([screen uniform:0x1000 bytes:16 need:16].contents==c4.contents);
             [screen newPass];
             G3Range c6=[screen uniform:0x1010 bytes:16 need:16];
             CHECK(c6.contents!=c5.contents);
@@ -545,6 +548,18 @@ int main(int argc,const char *argv[]) {
                   slots->ops[2].nextConstant==slots->count);
             CHECK([screen bindStage:&reordered plan:multiple table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(!memcmp((void *)bound[0][2],guestB,16) && !((uint8_t *)bound[0][2])[47]);
+            secondAlias.index=1;
+            secondAlias.used=YES;
+            secondAlias.access=MTLBindingAccessReadOnly;
+            NSArray *remap=g3BindingStagePlan(@[(id)secondAlias],G3_AUX_NONE);
+            memset(addressWrites,0,sizeof(addressWrites));
+            CHECK([screen bindStage:&reordered plan:remap table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(addressWrites[1]==1 && bound[0][1]==bound[0][2] && !memcmp((void *)bound[0][1],guestB,16));
+            uint32_t flatWords[16]={0};
+            reordered.flat=flatWords;
+            CHECK([screen bindStage:&reordered plan:remap table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(addressWrites[1]==2 && !memcmp((void *)bound[0][1],guestC,16));
+            reordered.flat=NULL;
             reordered.base=4; // the last alias now underflows the live base
             CHECK(![screen bindStage:&reordered plan:multiple table:g_vt objects:objects set:(id)residency output:base]);
             puts("PASS: inactive alias metadata");

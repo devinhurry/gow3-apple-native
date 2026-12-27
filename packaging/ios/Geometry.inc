@@ -333,6 +333,9 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
     unsigned byteCount[12]={};
     NSUInteger minLength[12]={};
     const uint32_t unsafeSlots=bindings->unsafeSlots;
+    // Only skip provisional table writes. Always read and validate each
+    // resource. Live GCN binds slot i+1 directly, even for alias names.
+    const uint32_t aliasSlots=stage->flat ? 0 : bindings->aliasSlots;
 #if G3_AIR_GLYPH_ROI
     unsigned glyphAlias=UINT_MAX;
     bool glyphAliasAmbiguous=false;
@@ -355,7 +358,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
             if (layout==G3_AUX_GCN && !g3GcnBufferSize(&args.gcn,i,size))
                 return g3BindError(stage,__LINE__,i);
             byteCount[i]=sizes[1+i]=(uint32_t)size;
-            enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
+            if (!(aliasSlots&(1u<<i))) enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
             continue;
         }
         const uint32_t *d=stage->descriptors+stage->bufferAt[i];
@@ -368,7 +371,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
         if (!address || !size) {
             buffers[i]=[self payload:0 minimum:MAX(minLength[i],256ul)];
             if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
-            enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
+            if (!(aliasSlots&(1u<<i))) enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
             continue;
         }
         if (d[1]>>31) return g3BindError(stage,__LINE__,i);
@@ -400,7 +403,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
         sizes[1+i]=size;
         if (layout==G3_AUX_GCN && !g3GcnBufferSize(&args.gcn,i,limit))
             return g3BindError(stage,__LINE__,i);
-        enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
+        if (!(aliasSlots&(1u<<i))) enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
     }
     G3MaterialGroup *group=_materialGroups && !probe && stageMask==MTLRenderStageFragment ?
         g3MaterialGroup(_materialGroups,data,stage) : NULL;
@@ -1180,7 +1183,8 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     G3Pass *batch=_pass;
     if (!batch) {
         batch=[G3Pass new];
-        if (_useUniformSnapshots) g3UniformBegin(&_uniform);
+        if (_useUniformSnapshots && !g3UniformBegin(&_uniform,_replay.uploadEpoch))
+            return g3DrawError(draw,__LINE__);
         batch->splits=splits;
         batch.objects=[NSMutableArray array];
         batch.set=_replay.residency;

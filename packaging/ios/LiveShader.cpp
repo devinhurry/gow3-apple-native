@@ -135,8 +135,6 @@ using Scratch = std::array<uint32_t, 1024>;
 void resolveResources(const Translation &entry, const gcn_compile_desc &d, G3Stage &stage, Scratch &flat) {
     auto *sh = entry.shader.get();
     const auto &info = entry.info;
-    check(gcn_shader_build_flatbuf(sh, d.user_data, d.read_guest, d.read_ctx, flat.data(), flat.size()),
-          "unmapped descriptor table");
     stage = {};
     stage.mapped = true;
     stage.vertexSGPR = stage.instanceSGPR = -1;
@@ -360,8 +358,15 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
     d.code = code.data();
     d.hash = id;
     d.flags = GCN_COMPILE_ALLOW_NO_FOOTER;
-    auto bind = [&](const Translation &entry) {
-        resolveResources(entry, d, *stage, cache->scratch[vertex]);
+    // Like GOW3rehooked's Prepared state, share descriptor work only inside
+    // this resolution. Vertex and fragment retain independent scratch.
+    auto &flat = cache->scratch[vertex];
+    auto buildFlat = [&](const gcn_shader *sh) {
+        return gcn_shader_build_flatbuf(sh, d.user_data, read, opaque, flat.data(), flat.size());
+    };
+    auto bind = [&](const Translation &entry, bool prepared = false) {
+        if (!prepared) check(buildFlat(entry.shader.get()), "unmapped descriptor table");
+        resolveResources(entry, d, *stage, flat);
         stage->clipPlanes = context + 0x16f;
         stage->clipDisabled = vertex && rt.vs.clip_disable;
         // MakePushData in ps4_gnm_draw.mm. Bit patterns are IEEE floats.
@@ -374,12 +379,22 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
     auto &entries = cache->entries;
     // The guest ID narrows the search only. Revalidate the exact code,
     // runtime info, fetch shader and resource specialization on every hit.
+    const gcn_shader *prepared = nullptr;
     auto [first, end] = cache->byProgram.equal_range(id);
     for (; first != end; ++first) {
         auto it = first->second;
-        if (it->vertex != vertex || it->code != code ||
-            !gcn_shader_is_compatible(it->shader.get(), d.user_data, &rt, read, opaque)) continue;
-        bind(*it);
+        if (it->vertex != vertex || it->code != code) continue;
+        const gcn_shader *sh = it->shader.get();
+        if (!prepared || !gcn_shader_same_srt(prepared, sh)) {
+            // A failed walk may overwrite part of flat. Discard it even
+            // when the next candidate matches the previous SRT.
+            prepared = nullptr;
+            if (!buildFlat(sh)) continue;
+            prepared = sh;
+        }
+        if (gcn_shader_find_compatible_flat(&sh, 1, d.user_data, flat.data(), it->info.flatbuf_size_dw,
+                                            &rt, read, opaque) != 0) continue;
+        bind(*it, true);
         entries.splice(entries.begin(), entries, it);
         *result = it->result(false);
         return true;

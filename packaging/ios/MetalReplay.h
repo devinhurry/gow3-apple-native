@@ -60,6 +60,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)flushScanout:(NSError **)error;
 - (void)breakPass:(G3Reason)reason draws:(NSUInteger)draws;
 - (void)foldedClear;
+// Stable over encoder/segment cuts. Zero outside an active submission.
+@property(nonatomic,readonly) uint64_t uploadEpoch;
 - (G3Range)allocate:(NSUInteger)bytes;
 - (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;

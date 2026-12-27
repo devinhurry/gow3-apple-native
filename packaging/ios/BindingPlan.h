@@ -21,7 +21,7 @@ typedef struct {
 
 typedef struct {
     NSUInteger count, firstConstant;
-    uint32_t unsafeSlots;
+    uint32_t unsafeSlots, aliasSlots;
     int auxLayout;
     G3BindingOp ops[];
 } G3StagePlan;
@@ -88,6 +88,11 @@ static NSArray *g3BindingStagePlan(NSArray<id<MTLBinding>> *bindings, int layout
             op->nameKind=G3BindSSBO;
             op->number=[[name substringFromIndex:5] intValue];
         } else if ([name hasPrefix:@"spvBufferAliasSet0Binding"]) op->nameKind=G3BindSpvAlias;
+        // An active reflected alias will replace the default address before
+        // this stage draws. Keep inactive aliases for allocation sizing only.
+        if (op->used && op->type==MTLBindingTypeBuffer && op->access==MTLBindingAccessReadOnly &&
+            op->index && op->index<=12 && (op->nameKind==G3BindConstant || op->nameKind==G3BindSSBO))
+            plan->aliasSlots|=1u<<(op->index-1);
         if (op->type==MTLBindingTypeTexture) op->textureType=((id<MTLTextureBinding>)binding).textureType;
         [names addObject:[name copy]];
     }

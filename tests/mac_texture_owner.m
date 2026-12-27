@@ -117,6 +117,22 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     CHECK(g3PassBGR(_pass,replacement,old.pixelFormat).parentTexture==replacement);
     CHECK(g3PassBGR(_pass,old,MTLPixelFormatRGBA8Unorm_sRGB).pixelFormat==MTLPixelFormatRGBA8Unorm_sRGB);
     CHECK(g3PassBGR(_pass,old,old.pixelFormat)==firstView);
+    MTLTextureDescriptor *cubeDesc=[MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:old.pixelFormat
+                                                                                         size:8 mipmapped:NO];
+    cubeDesc.usage=MTLTextureUsageShaderRead|MTLTextureUsagePixelFormatView;
+    id<MTLTexture> cube=[device newTextureWithDescriptor:cubeDesc],otherCube=[device newTextureWithDescriptor:cubeDesc];
+    id<MTLTexture> array=g3PassCubeArray(_pass,cube);
+    CHECK(array && array.textureType==MTLTextureType2DArray && array.arrayLength==6);
+    CHECK(g3PassCubeArray(_pass,cube)==array && g3PassCubeArray(_pass,otherCube).parentTexture==otherCube);
+    CHECK(array.parentTexture==cube && g3PassCubeArray(nil,cube).parentTexture==cube);
+    MTLTextureDescriptor *volumeDesc=[cubeDesc copy];
+    volumeDesc.textureType=MTLTextureType3D;
+    volumeDesc.depth=4;
+    id<MTLTexture> volume=[device newTextureWithDescriptor:volumeDesc];
+    id<MTLTexture> abgr=g3PassVolumeABGR(_pass,volume);
+    CHECK(abgr && abgr.parentTexture==volume && abgr.swizzle.red==MTLTextureSwizzleAlpha &&
+          abgr.swizzle.alpha==MTLTextureSwizzleRed && g3PassVolumeABGR(_pass,volume)==abgr);
+    CHECK(g3PassVolumeABGR([G3Pass new],volume)!=abgr);
     _resolved[@0x1000]=old; _resolvedEpochs[@0x1000]=@1; [_resolvedSources setObject:old forKey:@0x1000];
     failMapping=YES;
     CHECK(![self installAdaptiveSurface:replacement address:0x1000 bytes:256 upgradeable:YES]);

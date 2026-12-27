@@ -26,6 +26,7 @@ __attribute__((objc_direct_members))
     id<MTLTexture> bgrSource[4], bgrView[4];
     MTLPixelFormat bgrFormat[4];
     unsigned nextBGR;
+    id<MTLTexture> cubeArray, volumeABGR;
     BOOL cleared, discardDepth, stencilOnly;
     G3PlayExtent logicalColor, logicalDepth;
     G3Range auxiliary[2], clipTransform;
@@ -91,4 +92,25 @@ static inline id<MTLTexture> g3PassBGR(G3Pass *pass,id<MTLTexture> texture,MTLPi
         return view;
     }
     return g3BGR(texture,format);
+}
+
+// Only the view is cached. Each source has already passed the current
+// descriptor checks. A Metal view retains its exact parent and sees writes
+// to the same allocation, even when later draws change the sampled pixels.
+static inline id<MTLTexture> g3PassCubeArray(G3Pass *pass,id<MTLTexture> source) {
+    if (pass && pass->cubeArray.parentTexture==source) return pass->cubeArray;
+    id<MTLTexture> view=[source newTextureViewWithPixelFormat:source.pixelFormat
+        textureType:MTLTextureType2DArray levels:NSMakeRange(0,1) slices:NSMakeRange(0,6)];
+    if (pass) pass->cubeArray=view;
+    return view;
+}
+
+static inline id<MTLTexture> g3PassVolumeABGR(G3Pass *pass,id<MTLTexture> source) {
+    if (pass && pass->volumeABGR.parentTexture==source) return pass->volumeABGR;
+    id<MTLTexture> view=[source newTextureViewWithPixelFormat:source.pixelFormat
+        textureType:MTLTextureType3D levels:NSMakeRange(0,1) slices:NSMakeRange(0,1)
+        swizzle:MTLTextureSwizzleChannelsMake(MTLTextureSwizzleAlpha,MTLTextureSwizzleBlue,
+                                              MTLTextureSwizzleGreen,MTLTextureSwizzleRed)];
+    if (pass) pass->volumeABGR=view;
+    return view;
 }

@@ -107,10 +107,7 @@
         id<MTLTexture> volume=G3_SURFACE_GET(address);
         if (volume.textureType!=MTLTextureType3D || volume.width!=w || volume.height!=h ||
             volume.depth!=(t[4]&8191)+1) return nil;
-        return [volume newTextureViewWithPixelFormat:volume.pixelFormat textureType:MTLTextureType3D
-                   levels:NSMakeRange(0,1) slices:NSMakeRange(0,1)
-                   swizzle:MTLTextureSwizzleChannelsMake(MTLTextureSwizzleAlpha,MTLTextureSwizzleBlue,
-                                                         MTLTextureSwizzleGreen,MTLTextureSwizzleRed)];
+        return g3PassVolumeABGR(_pass,volume);
     }
     if (!address || pitch<w || pitch>8192 || h>8192 || (t[3]>>28!=9 && t[3]>>28!=11 && t[3]>>28!=13 && t[3]>>28!=14) || ((t[3]>>12)&15)) return nil;
     unsigned slot=gow3_ios_slot(address);
@@ -151,8 +148,7 @@
                                   surface.pixelFormat==MTLPixelFormatDepth32Float_Stencil8))
             return slot<16 || [_replay valid:@(address)] ? surface : nil;
         if (surface.textureType==MTLTextureTypeCube && fmt==10)
-            return [surface newTextureViewWithPixelFormat:surface.pixelFormat textureType:MTLTextureType2DArray
-                                                  levels:NSMakeRange(0,1) slices:NSMakeRange(0,6)];
+            return g3PassCubeArray(_pass,surface);
     }
     if (surface && g3Matches(surface,w,h) && surface.sampleCount==1 && fmt==10) {
         MTLPixelFormat view=num==9 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
