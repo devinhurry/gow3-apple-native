@@ -169,9 +169,12 @@ for a viewport change, return from the cover, or foreground resume.
 When 30 intervals between new picture submissions span 1.05 to 1.52
 seconds, the Metal link requests 60 Hz callbacks. A picture
 that misses a 30 Hz slot can then use the intermediate tick. Its next slot
-starts a full 30 FPS period later. The output cap stays at 30 FPS. After
-three consecutive windows outside the wider 1.025 to 1.60 second range,
-the link requests 30 Hz again. Gaps over 100 ms reset sampling.
+starts a full 30 FPS period later. The output cap stays at 30 FPS. Returning
+to 30 Hz takes three consecutive qualifying windows. A window qualifies
+when it takes at least 1.60 seconds, or when it takes at most 1.025 seconds
+and at least three intervals each include multiple VideoOut publications.
+This keeps intermediate ticks available when the game only just reaches
+the cap. Gaps over 100 ms reset sampling.
 The change applies only to the iOS display link. It leaves the guest flip
 interval, Auto mode and Mac replay unchanged.
 

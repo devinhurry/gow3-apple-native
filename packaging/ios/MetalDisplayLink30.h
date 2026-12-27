@@ -58,28 +58,33 @@ static inline void g3Link30Invalidate(G3Link30Phase *state) { state->retained=tr
 // same admission limit. Avoid switching for isolated hitches or idle scenes.
 typedef struct {
     double elapsed;
-    unsigned intervals,stable;
+    unsigned intervals,stable,spare;
     bool fine;
 } G3Link30Cadence;
-static inline unsigned g3Link30Request(G3Link30Cadence *s,double gap) {
-    if (!isfinite(gap) || gap<=0 || gap>.1) {
+static inline unsigned g3Link30Request(G3Link30Cadence *s,double gap,uint64_t copies) {
+    if (!copies || !isfinite(gap) || gap<=0 || gap>.1) {
         s->elapsed=0;
-        s->intervals=s->stable=0;
+        s->intervals=s->stable=s->spare=0;
         return 0;
     }
     // Count time, not missed callbacks. A 20 FPS source has alternating
     // 33/67 ms gaps at 30 Hz, but uniform 50 ms gaps at 60 Hz.
     s->elapsed+=gap;
+    if (copies>1) ++s->spare;
     if (++s->intervals<30) return 0;
     double elapsed=s->elapsed;
+    unsigned spare=s->spare;
     s->elapsed=0;
-    s->intervals=0;
+    s->intervals=s->spare=0;
     if (!s->fine) {
         if (elapsed<1.05 || elapsed>1.52) return 0;
         s->fine=true;
         return 60;
     }
-    if (elapsed>1.025 && elapsed<1.60) { s->stable=0; return 0; }
+    // Thirty successful presents can depend on the intermediate tick.
+    // Require recurring surplus publications before removing it. One
+    // burst after a stall is only one observation, regardless of its size.
+    if (elapsed<1.60 && (elapsed>1.025 || spare<3)) { s->stable=0; return 0; }
     if (++s->stable<3) return 0;
     *s=(G3Link30Cadence){0};
     return 30;

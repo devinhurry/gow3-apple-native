@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <unistd.h>
 
 extern bool g3TestPublished(uint64_t *buffers,uint64_t *held);
 extern unsigned g3TestLargestChunk(void);
@@ -26,10 +27,15 @@ enum { Pixels=64, DrawsPerSegment=16, Segments=Pixels/DrawsPerSegment,
 static _Atomic unsigned gStops, gTimedOut, gCompleted[2];
 static id<MTLSharedEvent> gGate, gTailGate;
 static dispatch_source_t gWatchdog;
+static int queryFD=-1;
 
 // A single synthetic page for the immutable texture cache; no game memory.
 int runtime_memory_metal_window(uintptr_t address,uint64_t size,uint64_t *physical,uint64_t *capacity) {
     if (address==0x100000 && size==4096) { *physical=4096; *capacity=32768; return 0; }
+    if ((address==0x200000 || address==0x200080) && (size==120 || size==128)) {
+        *physical=16384+address-0x200000; *capacity=32768;
+        return queryFD;
+    }
     return -1;
 }
 uint64_t runtime_memory_metal_generation(void) { return 2; }
@@ -256,27 +262,94 @@ static BOOL checkReplayTiming(void) {
     G3ReplayTiming t={0};
     // Out-of-order callbacks, a contained interval and a bridge between
     // two ranges. The final intervals are [1,6], [8,9] and [12,14].
-    g3ReplayInterval(&t,12,14);
-    g3ReplayInterval(&t,1,3);
-    g3ReplayInterval(&t,8,9);
-    g3ReplayInterval(&t,4,6);
-    g3ReplayInterval(&t,2,4);
-    g3ReplayInterval(&t,2,3);
+    g3ReplayInterval(&t,12,14,false);
+    g3ReplayInterval(&t,1,3,false);
+    g3ReplayInterval(&t,8,9,false);
+    g3ReplayInterval(&t,4,6,true);
+    g3ReplayInterval(&t,2,4,false);
+    g3ReplayInterval(&t,2,3,false);
     G3ReplayStats s=g3TakeReplayTiming(&t);
     CHECK(s.samples==6 && !s.invalid && !s.overflow && s.totalNS==10000000000ull);
-    CHECK(s.covered==8 && s.gaps==5 && s.longestGap==3);
-    g3ReplayInterval(&t,1,2);
-    g3ReplayInterval(&t,3,2);
-    g3ReplayInterval(&t,0,1);
-    g3ReplayInterval(&t,1,INFINITY);
+    CHECK(s.covered==8 && s.gaps==5 && s.longestGap==3 && s.afterQuery==2);
+    g3ReplayInterval(&t,1,2,false);
+    g3ReplayInterval(&t,3,2,false);
+    g3ReplayInterval(&t,0,1,false);
+    g3ReplayInterval(&t,1,INFINITY,false);
     s=g3TakeReplayTiming(&t);
-    CHECK(s.invalid==3 && s.samples==1 && s.covered<0 && s.gaps<0);
-    for (unsigned i=0;i<=G3ReplaySpanLimit;++i) g3ReplayInterval(&t,2*i+1,2*i+2);
+    CHECK(s.invalid==3 && s.samples==1 && s.covered<0 && s.gaps<0 && s.afterQuery<0);
+    for (unsigned i=0;i<=G3ReplaySpanLimit;++i) g3ReplayInterval(&t,2*i+1,2*i+2,false);
     s=g3TakeReplayTiming(&t);
     CHECK(s.samples==G3ReplaySpanLimit+1 && s.overflow && s.covered<0);
-    g3ReplayInterval(&t,4,5);
+    g3ReplayInterval(&t,4,5,false);
     s=g3TakeReplayTiming(&t);
     CHECK(s.covered==1 && s.gaps==0 && !s.invalid && !s.overflow);
+    return YES;
+}
+
+static BOOL drawQueryBatch(G3RecordCase *c,id<MTLRenderPipelineState> render,unsigned draws) {
+    G3MetalReplay *r=c.replay;
+    [r.residency addAllocation:c.inputs];
+    [r.residency addAllocation:c.image];
+    MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
+    pass.colorAttachments[0].texture=c.image;
+    pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
+    pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+    id<MTL4RenderCommandEncoder> e=[r.commands renderCommandEncoderWithDescriptor:pass];
+    CHECK(prepareRender(c,e,render));
+    for (unsigned j=0;j<draws;j++) oneDraw(c,e,j%Pixels);
+    [e endEncoding];
+    [r encoded:@[c.image,c.inputs,render]];
+    [r breakPass:G3Target draws:draws];
+    return YES;
+}
+
+static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipelineState> render,BOOL ahead) {
+    NSError *error=nil;
+    G3MetalReplay *r=c.replay;
+    FILE *file=tmpfile();
+    CHECK(file && !ftruncate(fileno(file),32768));
+    queryFD=fileno(file);
+    id<MTLBuffer> counts=[device newBufferWithLength:8 options:MTLResourceStorageModeShared];
+    CHECK(counts);
+    *(uint64_t *)counts.contents=13;
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+    CHECK(gate);
+
+    // Real producer wait in one job. The next job has an earlier terminal
+    // and a pending ZPASS behind a second gate, both already committed.
+    [c.queue waitForEvent:gate value:1];
+    CHECK([r begin:&error] && [r visibility:counts from:0 count:1 event:0x200000]);
+    CHECK([r sealVisibility:&error]);
+    CHECK(drawQueryBatch(c,render,672));
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_MSEC),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ gate.signaledValue=1; });
+    BOOL seal=YES;
+    CHECK([r waitPredicate:0x200000 needsSeal:&seal error:&error] && !seal);
+    CHECK([r submit:YES error:&error]);
+    [r advanceFrame];
+    [c.queue waitForEvent:gate value:2];
+    CHECK([r begin:&error] && [r submit:NO reason:G3Present error:&error]);
+    CHECK([r begin:&error] && [r visibility:counts from:0 count:1 event:0x200080]);
+    CHECK([r sealVisibility:&error] && [r pendingVisibility:0x200080]);
+    __block _Atomic unsigned posted=0;
+    [r onCompletion:^BOOL{ ++posted; return YES; }];
+    // The prior 672 draws put the threshold at 448. One 224-draw
+    // batch is too early and a third batch must stay behind the lead.
+    for (unsigned i=0;i<3;++i) {
+        id<MTL4CommandBuffer> before=r.commands;
+        CHECK(drawQueryBatch(c,render,224));
+        CHECK(![r splitThreshold:224 splits:0]);
+        CHECK([r cutAfterEncoder]);
+        CHECK((r.commands!=before)==(ahead && i==1));
+    }
+    uint64_t word=0;
+    CHECK(pread(queryFD,&word,8,16384+128)==8 && !word && !posted);
+    gate.signaledValue=2;
+    CHECK([r waitPredicate:0x200080 needsSeal:&seal error:&error] && !seal);
+    CHECK(pread(queryFD,&word,8,16384+128)==8 && word==((1ull<<63)|26) && !posted);
+    CHECK([r submit:YES error:&error] && posted==1);
+    queryFD=-1;
+    fclose(file);
     return YES;
 }
 
@@ -448,6 +521,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     CHECK(checkCachedMaterial(a,device,snapshot) && checkCachedMaterial(b,device,snapshot));
     for (unsigned i=0;i<60;++i) [a.replay profileFrame];
     if (recording) CHECK(g3TestLargestChunk()==768);
+    if (large && recording && !merge) CHECK(checkQueryLead(a,device,render,ahead));
     CHECK([snapshot writeToFile:outputPath atomically:YES]);
     releaseGate();
     printf("PASS: Metal 4 record mode=%d merge=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",

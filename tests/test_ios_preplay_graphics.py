@@ -109,23 +109,30 @@ int main(void) {
             if (count) {
                 double gap=tick-fight.lastTarget;
                 if (cadence.fine) assert(gap>.032 && gap<.051);
-                unsigned request=g3Link30Request(&cadence,gap);
+                unsigned request=g3Link30Request(&cadence,gap,serial-fight.picture);
                 if (request) { assert(request==60); ++changes; }
             }
             g3Link30Admit(&fight,serial,tick);
             ++count;
         }
         assert(count==10*fps && changes==1 && cadence.fine);
-        assert(!g3Link30Request(&cadence,NAN));
-        for (unsigned i=0;i<89;i++) assert(!g3Link30Request(&cadence,1./30));
-        assert(g3Link30Request(&cadence,1./30)==30 && !cadence.fine);
+        assert(!g3Link30Request(&cadence,NAN,1));
+        // The phone can just reach 30 for three seconds and then miss
+        // the next tick. Keep 60 Hz until there's sustained headroom.
+        for (unsigned i=0;i<90;i++) assert(!g3Link30Request(&cadence,1./30,1));
+        for (unsigned i=0;i<90;i++) assert(!g3Link30Request(&cadence,1./30,i%30 ? 1 : 5));
+        for (unsigned i=0;i<89;i++) assert(!g3Link30Request(&cadence,1./30,i%10 ? 1 : 2));
+        assert(g3Link30Request(&cadence,1./30,1)==30 && !cadence.fine);
     }
     G3Link30Cadence cadence={0};
     for (unsigned i=0;i<90;i++) {
-        assert(!g3Link30Request(&cadence,i%30 ? 1./30 : 2./30));
+        assert(!g3Link30Request(&cadence,i%30 ? 1./30 : 2./30,1));
     }
-    for (unsigned i=0;i<90;i++) assert(!g3Link30Request(&cadence,2./30));
+    for (unsigned i=0;i<90;i++) assert(!g3Link30Request(&cadence,2./30,1));
     assert(!cadence.fine);
+    cadence.fine=true;
+    for (unsigned i=0;i<89;i++) assert(!g3Link30Request(&cadence,2./30,1));
+    assert(g3Link30Request(&cadence,2./30,1)==30 && !cadence.fine);
     // Model independent game publications between callbacks and immediate
     // async acquisition completion there. The old tick-only pull halves the
     // fallback cadence at 30, even though its virtual phase is correct.

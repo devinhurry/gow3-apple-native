@@ -131,7 +131,8 @@
         }]) {
             if (driver.metal && picture!=_host30Phase.picture && _host30Phase.lastTarget>0) {
                 G3Link30Cadence cadence=driver.cadence;
-                requestHz=g3Link30Request(&cadence,target-_host30Phase.lastTarget);
+                const uint64_t copies=picture>_host30Phase.picture ? picture-_host30Phase.picture : 0;
+                requestHz=g3Link30Request(&cadence,target-_host30Phase.lastTarget,copies);
                 driver.cadence=cadence;
             }
             g3Link30Admit(&_host30Phase,picture,target);

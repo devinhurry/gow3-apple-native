@@ -218,6 +218,9 @@ static void g3ReplaySummary(const char *line) {
     _Atomic uint64_t _allocatorFrame;
     G3Cut _cut;
     unsigned _aheadDraws;
+    uint64_t _visibilityFence, _leadFrame, _leadThreshold;
+    BOOL _ledQuery;
+    _Atomic uint64_t _queryLeads, _queryLeadDraws;
     BOOL _recording, _recordRequested, _mergeRequested, _merge, _exactQueries, _traceQueries, _optimizeMaterials, _batchQueries;
     NSMutableArray<id<MTLTexture>> *_newMaterials;
     _Atomic uint64_t _optimizedMaterials,_queryEvents,_queryGroups;
@@ -477,6 +480,7 @@ static void g3ReplaySummary(const char *line) {
     g3VisBegin(&_visibilityPool);
     g3Arena=NULL;
     _cut=(G3Cut){.open=1};
+    _ledQuery=NO;
     _useTime=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     _active.encoders=0;
     _active.queryLo=UINT64_MAX;
@@ -593,7 +597,7 @@ static void g3ReplaySummary(const char *line) {
         // The seal names the last boundary, not a shader or a single pass.
         os_unfair_lock_lock(&_timingLock);
         uint64_t before=_timing->stats.totalNS;
-        g3ReplayInterval(_timing,start,end);
+        g3ReplayInterval(_timing,start,end,reason==G3Query);
         _gpuBySeal[reason]+=_timing->stats.totalNS-before;
         os_unfair_lock_unlock(&_timingLock);
     }
@@ -625,18 +629,30 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     G3Cut future=_cut;
     future.draws+=draws;
     if (!g3CutReady(&future)) return 0;
-    BOOL ready=_recording ? !rx_work_pending() || g3CanQueueAhead(_aheadDraws,future.draws-future.start)
+    BOOL ready=_recording ? !rx_work_pending() || (!_ledQuery && g3CanQueueAhead(_aheadDraws,future.draws-future.start))
                           : _progress.signaledValue>=_committed;
     return ready ? (unsigned)n : 0;
 }
 - (BOOL)cutAfterEncoder {
     if (!_active || !g3CutReady(&_cut)) return YES;
     int limit=cut_busy_limit();
+    BOOL lead=NO;
     if (!_merge && !_cut.copy && limit>0) {
         uint64_t pending=_recording ? atomic_load_explicit(&g_rx_queued,memory_order_acquire)+rx_inflight()
                                     : _committed-_progress.signaledValue;
         if (pending>=(unsigned)limit &&
-            !(_recording && pending==1 && g3CanQueueAhead(_aheadDraws,_cut.draws-_cut.start))) return YES;
+            !(_recording && !_ledQuery && pending==1 && g3CanQueueAhead(_aheadDraws,_cut.draws-_cut.start))) {
+            // The last job blocked on an already submitted ZPASS. Queue
+            // one closed, independent batch immediately behind this job's
+            // query, even if older commits are still executing. Never
+            // split an open pass for this or wait for the recorder here.
+            if (!_leadFrame || _leadFrame!=_allocatorFrame || !_visibilityFence ||
+                _visibilityFence!=_issued || _cut.start || _cut.draws<_leadThreshold ||
+                !_active.encoders || _active.queryHi ||
+                atomic_load_explicit(&g_rx_queued,memory_order_acquire) ||
+                _timeline.signal.signaledValue>=_issued) return YES;
+            lead=YES;
+        }
     }
     BOOL forceCopy=_cut.copy;
     _cut.copy=0;
@@ -673,6 +689,11 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     }
     // When the busy limit defers a segment, the recorded draws are still
     // waiting. Keep the threshold reached until a real cut hands them off.
+    if (lead) {
+        _leadFrame=0;
+        _ledQuery=YES;
+        if (_profile) { ++_queryLeads; _queryLeadDraws+=_cut.draws; }
+    }
     _cut.start=_cut.draws;
     if (g3ProfileDevice) ++g_seg;
     if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[G3Segment]; }
@@ -801,16 +822,26 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
 }
 - (BOOL)waitResult:(uint64_t)fence reason:(G3Reason)reason error:(NSError **)error {
     if (_retired<fence) {
+        const BOOL trailingQuery=reason==G3Predicate && _recording && _aheadDraws &&
+            _active && fence==_issued && fence==_visibilityFence;
         const BOOL measure=
 #if G3_NX_AGGREGATES
             YES;
 #else
-            _profile;
+            _profile || trailingQuery;
 #endif
         uint64_t start=measure && _timeline.done<fence ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
         if (![self waitFor:fence error:error]) return NO;
         if (start) {
             uint64_t elapsed=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
+            // Expire at the next job boundary. Fast queries, strict waits
+            // and explicit segmentation policies keep normal queue depth.
+            if (trailingQuery && elapsed>=4*NSEC_PER_MSEC) {
+                // Aim for the last large batch before the predicate. Leave
+                // one batch of slack for changes in the next job's draw count.
+                _leadFrame=_allocatorFrame+1;
+                _leadThreshold=MAX(_cut.draws,_aheadDraws*2ull)-_aheadDraws;
+            }
 #if G3_NX_AGGREGATES
             g3NxResultWait(elapsed);
 #endif
@@ -1360,7 +1391,9 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     // Keep partial counts in the ordered post stream. A later predicate can
     // now wait for just this query group without closing a newer encoder.
     if (!_active.queryHi) return [self cutAfterEncoder];
-    return [self submit:NO reason:G3Query error:error] && [self begin:error];
+    if (![self submit:NO reason:G3Query error:error]) return NO;
+    _visibilityFence=_issued;
+    return [self begin:error];
 }
 
 - (BOOL)visibility:(id<MTLBuffer>)slots from:(unsigned)first count:(unsigned)count event:(uintptr_t)address {
@@ -1517,8 +1550,10 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     n=snprintf(line,sizeof(line),"Metal 4 GPU spans at %u samples=%u invalid=%u overflow=%u",
                _frames,gpu.samples,gpu.invalid,gpu.overflow);
     if (gpu.covered>=0)
-        n+=snprintf(line+n,sizeof(line)-n," covered_ms=%.3f gap_ms=%.3f max_gap_ms=%.3f",
-                    gpu.covered*1000/60,gpu.gaps*1000/60,gpu.longestGap*1000);
+        n+=snprintf(line+n,sizeof(line)-n," covered_ms=%.3f gap_ms=%.3f max_gap_ms=%.3f after_query_ms=%.3f",
+                    gpu.covered*1000/60,gpu.gaps*1000/60,gpu.longestGap*1000,gpu.afterQuery*1000/60);
+    n+=snprintf(line+n,sizeof(line)-n," query_leads=%llu lead_draws=%llu",
+                atomic_exchange(&_queryLeads,0),atomic_exchange(&_queryLeadDraws,0));
     n+=snprintf(line+n,sizeof(line)-n," (ms per output by seal)");
     for (unsigned i=0;i<G3PassCount && n<sizeof(line);i++)
         if (bySeal[i]) n+=snprintf(line+n,sizeof(line)-n," %s=%.3f",labels[i],bySeal[i]/6e7);
