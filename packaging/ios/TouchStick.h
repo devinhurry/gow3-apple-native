@@ -17,40 +17,31 @@ static inline int g3_touch_lane(double x, double width, bool button,
 
 typedef struct {
     double dead, full, radius;
-    bool right;
-    double flick;
+    bool right, phone;
 } G3StickTravel;
 
 static inline G3StickTravel g3_touch_travel(bool right, bool phone, double scale) {
-    // Only the phone's floating right stick needs the short dodge gesture.
-    if (right && phone) return (G3StickTravel){4*scale,12*scale,15*scale,true,6*scale};
-    if (right) return (G3StickTravel){6*scale,48*scale,60*scale,true,0};
+    // Phone travel is in UIKit points, independent of the button layout.
+    // Leave a 4 pt tap zone. A 32 pt left-thumb stroke can reach both ends.
+    if (phone && right) return (G3StickTravel){4,4,6,true,true};
+    if (phone) return (G3StickTravel){4,.71*18,18,false,true};
+    if (right) return (G3StickTravel){6*scale,48*scale,60*scale,true,false};
     double radius=61.6*scale;
-    return (G3StickTravel){.07*radius,.71*radius,radius,false,0};
+    return (G3StickTravel){.07*radius,.71*radius,radius,false,false};
 }
 
-// A quick stroke gets full tilt before the normal analog ramp finishes.
-// A slower drag must reach normal full tilt to qualify for release protection.
-static inline bool g3_touch_flick(G3StickPoint origin, G3StickPoint touch,
-                                  G3StickTravel travel, double elapsed, G3StickPoint *direction) {
-    if (!travel.flick || elapsed<0) return false;
-    double dx=touch.x-origin.x, dy=touch.y-origin.y, d=hypot(dx,dy);
-    if (d<(elapsed<=.100 ? travel.flick : travel.full)) return false;
-    *direction=(G3StickPoint){dx/d,dy/d};
-    return true;
-}
-
-// TouchNX v2.1.5-totk response curves and floating right anchor.
+// TouchNX StickMotion: slide the center only by the excess travel. A reversal
+// then crosses center in at most one radius, even after a long drag.
 static inline G3StickPoint g3_touch_stick(G3StickPoint *anchor, G3StickPoint touch,
                                          G3StickTravel travel) {
     double dx=touch.x-anchor->x, dy=touch.y-anchor->y;
     double d=hypot(dx,dy);
     if (travel.radius<=0 || d<=travel.dead) return (G3StickPoint){0,0};
-    if (travel.right && d>travel.radius) {
+    if ((travel.right || travel.phone) && d>travel.radius) {
         anchor->x=touch.x-dx*travel.radius/d;
         anchor->y=touch.y-dy*travel.radius/d;
     }
-    double strength=fmin((d-travel.dead)/(travel.full-travel.dead),1);
+    double strength=d>=travel.full ? 1 : (d-travel.dead)/(travel.full-travel.dead);
     if (!travel.right) strength=pow(strength,.30);
     return (G3StickPoint){dx/d*strength,dy/d*strength};
 }

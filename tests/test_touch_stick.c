@@ -10,9 +10,9 @@ int main(void) {
     assert(g3_touch_lane(750,800,true,true,true)==G3TouchButton);
     assert(g3_touch_lane(750,800,false,true,true)==G3TouchIgnored);
     assert(g3_touch_lane(-1,800,false,false,false)==G3TouchIgnored);
-    G3StickTravel movement=g3_touch_travel(false,true,1);
+    G3StickTravel movement=g3_touch_travel(false,false,1);
     G3StickTravel tablet=g3_touch_travel(true,false,1);
-    assert(movement.radius==61.6 && g3_touch_travel(false,false,1).radius==61.6);
+    assert(movement.radius==61.6);
     assert(tablet.radius==60 && tablet.full==48 && tablet.dead==6);
     G3StickPoint left={5,150}, right={795,150};
     G3StickPoint out=g3_touch_stick(&left,left,movement);
@@ -31,35 +31,36 @@ int main(void) {
     assert(out.y==1 && right.y==160 && g3_touch_axis(out.y)==255);
     out=g3_touch_stick(&right,(G3StickPoint){825,190},tablet);
     assert(out.x>0 && out.y>0 && fabs(out.x-out.y)<1e-12);
-    G3StickPoint phone={600,100};
-    G3StickTravel swipe=g3_touch_travel(true,true,1);
-    out=g3_touch_stick(&phone,(G3StickPoint){604,100},swipe);
-    assert(out.x==0 && g3_touch_short_tap(.15,4,swipe.dead));
-    out=g3_touch_stick(&phone,(G3StickPoint){605,100},swipe);
-    assert(out.x>0 && !g3_touch_short_tap(.15,5,swipe.dead));
-    out=g3_touch_stick(&phone,(G3StickPoint){608,100},swipe);
-    assert(fabs(out.x-.5)<1e-12);
-    out=g3_touch_stick(&phone,(G3StickPoint){612,100},swipe);
-    assert(out.x==1 && g3_touch_axis(out.x)==255 && phone.x==600);
-    out=g3_touch_stick(&phone,(G3StickPoint){660,100},swipe);
-    assert(out.x==1 && phone.x==645);
-    out=g3_touch_stick(&phone,(G3StickPoint){633,100},swipe);
-    assert(out.x==-1 && g3_touch_axis(out.x)==0);
-    G3StickPoint origin={0,0};
-    out=g3_touch_stick(&origin,(G3StickPoint){9,12},g3_touch_travel(true,true,1.24));
-    assert(fabs(out.x-.6)<1e-12 && fabs(out.y-.8)<1e-12);
-    assert(!g3_touch_flick(origin,(G3StickPoint){60,0},movement,.02,&out));
-    assert(!g3_touch_flick(origin,(G3StickPoint){60,0},tablet,.02,&out));
-    assert(!g3_touch_flick(origin,(G3StickPoint){5.99,0},swipe,.01,&out));
-    assert(g3_touch_flick(origin,(G3StickPoint){-6,0},swipe,.100,&out) && out.x==-1);
-    assert(!g3_touch_flick(origin,(G3StickPoint){6,0},swipe,.101,&out));
-    assert(g3_touch_flick(origin,(G3StickPoint){0,12},swipe,.3,&out) && out.y==1);
-    assert(g3_touch_flick(origin,(G3StickPoint){6,-8},g3_touch_travel(true,true,1.24),.05,&out));
-    assert(fabs(out.x-.6)<1e-12 && fabs(out.y+.8)<1e-12);
+    // The same short thumb stroke should work on differently sized phones.
+    for (int i=0;i<2;i++) {
+        double scale=i ? 1.24 : 1;
+        G3StickTravel walk=g3_touch_travel(false,true,scale);
+        G3StickTravel dodge=g3_touch_travel(true,true,scale);
+        G3StickPoint finger={100,100};
+        out=g3_touch_stick(&finger,(G3StickPoint){104,100},walk);
+        assert(!out.x && !out.y);
+        out=g3_touch_stick(&finger,(G3StickPoint){108,100},walk);
+        assert(out.x>0 && out.x<1 && finger.x==100);
+        for (int n=0;n<6;n++) {
+            out=g3_touch_stick(&finger,(G3StickPoint){132,100},walk);
+            assert(out.x==1 && finger.x==132-walk.radius);
+            out=g3_touch_stick(&finger,(G3StickPoint){100,100},walk);
+            assert(out.x==-1 && !out.y);
+        }
+        finger=(G3StickPoint){600,100};
+        out=g3_touch_stick(&finger,(G3StickPoint){604,100},dodge);
+        assert(!out.x && g3_touch_short_tap(.15,4,dodge.dead));
+        out=g3_touch_stick(&finger,(G3StickPoint){605,100},dodge);
+        assert(out.x==1 && !g3_touch_short_tap(.15,5,dodge.dead));
+        out=g3_touch_stick(&finger,(G3StickPoint){660,100},dodge);
+        assert(out.x==1 && finger.x==660-dodge.radius);
+        out=g3_touch_stick(&finger,(G3StickPoint){648,100},dodge);
+        assert(out.x==-1 && g3_touch_axis(out.x)==0);
+        out=g3_touch_stick(&finger,(G3StickPoint){finger.x+6,finger.y-8},dodge);
+        assert(fabs(out.x-.6)<1e-12 && fabs(out.y+.8)<1e-12);
+    }
     G3PadSwipe flick={.startedMS=UINT32_MAX-19,.active=true};
     assert(g3_pad_swipe_live(flick,99) && !g3_pad_swipe_live(flick,100));
-    flick.seen=true;
-    assert(g3_pad_swipe_live(flick,29) && !g3_pad_swipe_live(flick,30));
     assert(g3_touch_near_button(96,26) && !g3_touch_near_button(96.01,26));
     assert(g3_touch_short_tap(.35,4.2,4.3));
     assert(!g3_touch_short_tap(.351,0,4.3));

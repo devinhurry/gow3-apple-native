@@ -11,11 +11,11 @@ void g3_clear_pad_swipe(void);
 typedef struct {
     uint32_t startedMS;
     uint8_t x, y;
-    bool active, seen;
+    bool active;
 } G3PadSwipe;
 
 static inline bool g3_pad_swipe_live(G3PadSwipe swipe, uint32_t nowMS) {
-    // Cover one 24 Hz frame. Allow a late first poll, but never replay an
-    // old swipe after a stall. Unsigned subtraction also handles clock wrap.
-    return swipe.active && nowMS-swipe.startedMS < (swipe.seen ? 50u : 120u);
+    // A quick release must span several game reads. Count from the first
+    // tilt so holding the stick longer adds no delay on release.
+    return swipe.active && nowMS-swipe.startedMS<120u;
 }

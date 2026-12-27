@@ -43,8 +43,6 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
     G3StickPoint anchors[2];
     CGFloat landscapeScale;
     G3StickTravel stickTravel[2];
-    NSTimeInterval rightStarted;
-    BOOL swipeSent;
     NSMutableSet<UITouch *> *landscapeTouches;
     __weak UITouch *tapCandidate;
     int tapSide, lastTapSide;
@@ -355,34 +353,35 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
 - (void)trackSwipe:(NSSet<UITouch *> *)touches event:(UIEvent *)event {
     UITouch *right=sticks[G3TouchRight];
     G3StickTravel travel=stickTravel[G3TouchRight];
-    if (!right || !travel.flick || swipeSent || ![touches containsObject:right]) return;
-    // Inspect the whole stroke, including a peak between deliveries and the
-    // last location on lift. Before the first crossing the anchor is fixed.
+    if (!right || !travel.phone || ![touches containsObject:right]) return;
+    // Inspect the stroke against one center. Only the delivered position
+    // moves that center, so a peak and return in one event can't flip it.
     NSArray<UITouch *> *samples=[event coalescedTouchesForTouch:right];
     if (!samples.count) samples=@[right];
-    for (UITouch *sample in samples) {
+    for (UITouch *sample in samples.reverseObjectEnumerator) {
         CGPoint p=[sample locationInView:self];
-        G3StickPoint direction;
-        if (!g3_touch_flick(anchors[G3TouchRight],(G3StickPoint){p.x,p.y},travel,
-                            sample.timestamp-rightStarted,&direction)) continue;
-        swipeSent=YES;
+        G3StickPoint origin=anchors[G3TouchRight];
+        G3StickPoint out=g3_touch_stick(&origin,(G3StickPoint){p.x,p.y},travel);
+        if (!out.x && !out.y) continue;
         [self invalidateTap];
-        g3_queue_pad_swipe(g3_touch_axis(direction.x),g3_touch_axis(direction.y));
+        g3_queue_pad_swipe(g3_touch_axis(out.x),g3_touch_axis(out.y));
         break;
     }
 }
-- (void)updatePad {
+- (void)updatePadForTouches:(NSSet<UITouch *> *)touches {
     if (count<2) return;
     uint8_t values[4]={128,128,128,128};
     uint32_t previousPressed=pressed;
     pressed=0;
     for (unsigned i=0;i<2;i++) {
-        axes[i]=CGPointZero;
-        if (!sticks[i]) continue;
+        if (!sticks[i]) { axes[i]=CGPointZero; continue; }
         CGPoint p=[sticks[i] locationInView:self];
         if (landscape) {
             G3StickPoint out=g3_touch_stick(&anchors[i],(G3StickPoint){p.x,p.y},
                                            stickTravel[i]);
+            // Returning to center while still touching re-arms the stick.
+            if (i==G3TouchRight && !out.x && !out.y && (axes[i].x || axes[i].y))
+                g3_clear_pad_swipe();
             axes[i]=CGPointMake(out.x,out.y);
             values[i*2]=g3_touch_axis(out.x);
             values[i*2+1]=g3_touch_axis(out.y);
@@ -398,9 +397,12 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         if (touch==sticks[0] || touch==sticks[1]) continue;
         pressed|=[self buttonAt:[touch locationInView:self]];
     }
-    if (landscape && (pressed & ~previousPressed)) [self emitButtonFeedback];
     g3_set_pad(pressed,values[0],values[1],values[2],values[3]);
-    [self setNeedsDisplay];
+    if (landscape && (pressed & ~previousPressed)) [self emitButtonFeedback];
+    // The floating right stick has no artwork. A swipe shouldn't redraw the
+    // whole overlay, even while the other thumb is holding the left stick.
+    if (!landscape || pressed!=previousPressed || (sticks[0] && [touches containsObject:sticks[0]]))
+        [self setNeedsDisplay];
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -425,6 +427,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         return;
     }
     if (_controlsHidden || inputMode==G3PadController) return;
+    if (compact) [self setNeedsDisplay];
     compact=NO;
     BOOL solo=landscape && landscapeTouches.count==0 && touches.count==1;
     if (landscape && !solo) [self invalidateTap];
@@ -440,12 +443,9 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
                 [self invalidateTap];
             }
             else if (lane==G3TouchLeft || lane==G3TouchRight) {
+                if (lane==G3TouchRight) g3_clear_pad_swipe();
                 sticks[lane]=touch;
                 anchors[lane]=(G3StickPoint){p.x,p.y};
-                if (lane==G3TouchRight) {
-                    rightStarted=touch.timestamp;
-                    swipeSent=NO;
-                }
                 if (solo && [self tapPointAllowed:p side:lane]) {
                     if (lastTapEnded && (lastTapSide!=lane ||
                         !g3_touch_double(touch.timestamp-lastTapEnded,
@@ -468,7 +468,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
             }
         }
     }
-    [self updatePad];
+    [self updatePadForTouches:touches];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (editor) {
@@ -485,7 +485,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         [self trackSwipe:touches event:event];
         [self updateTapForTouches:touches];
     }
-    [self updatePad];
+    [self updatePadForTouches:touches];
 }
 - (void)finishTouches:(NSSet<UITouch *> *)touches event:(UIEvent *)event cancelled:(BOOL)cancelled {
     if (editor || _controlsHidden || inputMode==G3PadController) {
@@ -515,9 +515,12 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         }
         [landscapeTouches minusSet:touches];
     }
-    for (unsigned i=0;i<2;i++) if (sticks[i] && [touches containsObject:sticks[i]]) sticks[i]=nil;
+    for (unsigned i=0;i<2;i++) if (sticks[i] && [touches containsObject:sticks[i]]) {
+        if (i==G3TouchLeft) [self setNeedsDisplay];
+        sticks[i]=nil;
+    }
     [contacts minusSet:touches];
-    [self updatePad];
+    [self updatePadForTouches:touches];
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [self finishTouches:touches event:event cancelled:NO];

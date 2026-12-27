@@ -52,13 +52,27 @@ int main(void) { @autoreleasepool {
     assert(pad.traitCollection.userInterfaceIdiom==UIUserInterfaceIdiomPhone);
     Finger *r=[Finger new], *l=[Finger new], *button=[Finger new];
 
-    // At this layout scale 7 pt is enough. No lift or frame callback is needed.
+    // Start throughout the right half, including the R3 exclusion zone
+    // next to buttons. A 5 pt stroke works even after resting a thumb.
+    for (int y=15;y<360;y+=30) for (int x=405;x<800;x+=30) {
+        if ([pad buttonAt:CGPointMake(x,y)]) continue;
+        [pad touchesBegan:at(r,x,y) withEvent:nil];
+        poll(128,128);
+        nowMS+=250;
+        [pad touchesMoved:at(r,x-5,y) withEvent:nil];
+        assert(!poll(0,128).buttons);
+        [pad touchesEnded:at(r,x-5,y) withEvent:nil];
+        poll(0,128);
+    }
+
+    // No lift or frame callback is needed.
     [pad touchesBegan:at(r,500,145) withEvent:nil];
     nowMS+=12;
     [pad touchesMoved:at(r,507,145) withEvent:nil];
     poll(255,128);
+    nowMS+=18;
     [pad touchesEnded:at(r,508,145) withEvent:nil];
-    nowMS+=49;
+    nowMS+=101;
     poll(255,128);
     nowMS++;
     poll(128,128);
@@ -69,6 +83,7 @@ int main(void) { @autoreleasepool {
     [pad touchesEnded:at(r,500,125) withEvent:nil];
     nowMS+=85;
     poll(128,0);
+    nowMS+=35;
     poll(128,128);
     [pad touchesBegan:at(r,500,145) withEvent:nil];
     [pad touchesEnded:at(r,500,165) withEvent:nil];
@@ -85,23 +100,66 @@ int main(void) { @autoreleasepool {
         PadData samples[2];
         assert(readPad(PAD_HANDLE,samples,2)==1);
         assert(samples[0].right_x==255 && samples[0].right_y==128);
-        nowMS+=50-delay;
+        nowMS+=42;
+        poll(255,128);
+        nowMS+=78-delay;
         poll(128,128);
     }
 
-    // Slow movement keeps analog precision. A long hold must not enqueue
-    // another stroke on each move or start a new pulse on release.
+    // Resting a thumb before a swipe must not weaken it. Reverse in less
+    // than 50 ms, with neither thumb lifted and each staying on its own side.
     [pad touchesBegan:at(r,500,145) withEvent:nil];
-    nowMS+=150;
-    [pad touchesMoved:at(r,509,145) withEvent:nil];
-    poll(192,128);
-    [pad touchesMoved:at(r,520,145) withEvent:nil];
+    [pad touchesBegan:at(l,150,220) withEvent:nil];
+    nowMS+=300;
+    for (int i=0;i<8;i++) {
+        nowMS+=20;
+        [pad touchesMoved:at(r,i%2 ? 493 : 507,145) withEvent:nil];
+        [pad touchesMoved:at(l,i%2 ? 150 : 182,220) withEvent:nil];
+        uint8_t x=i%2 ? 0 : 255;
+        PadData current=poll(x,128);
+        assert(current.left_x==x && current.left_y==128 && !current.buttons);
+    }
+    [pad touchesEnded:at(r,493,145) withEvent:nil];
+    [pad touchesEnded:at(l,150,220) withEvent:nil];
+    assert(poll(0,128).left_x==128);
+    nowMS+=120;
+
+    // Rotate the left stick twice without lifting or crossing its dead zone.
+    [pad touchesBegan:at(l,150,220) withEvent:nil];
+    for (int i=0;i<32;i++) {
+        nowMS+=16;
+        double angle=i*M_PI/8, dx=cos(angle), dy=sin(angle);
+        [pad touchesMoved:at(l,150+16*dx,220+16*dy) withEvent:nil];
+        PadData current=poll(128,128);
+        assert(current.left_x==g3_touch_axis(dx) && current.left_y==g3_touch_axis(dy));
+    }
+    [pad touchesEnded:at(l,166,220) withEvent:nil];
+    assert(poll(128,128).left_y==128);
+
+    // A long drag follows the finger. Neither a held tilt nor its release
+    // should replay a stale direction.
+    [pad touchesBegan:at(r,500,145) withEvent:nil];
+    [pad touchesMoved:at(r,610,145) withEvent:nil];
     poll(255,128);
-    nowMS+=80;
-    [pad touchesMoved:at(r,480,145) withEvent:nil];
+    nowMS+=150;
+    poll(255,128);
+    [pad touchesMoved:at(r,598,145) withEvent:nil];
     poll(0,128);
-    [pad touchesEnded:at(r,480,145) withEvent:nil];
+    nowMS+=150;
+    [pad touchesEnded:at(r,598,145) withEvent:nil];
     poll(128,128);
+
+    // An explicit return to center or a new touch cuts the pulse short.
+    [pad touchesBegan:at(r,500,145) withEvent:nil];
+    [pad touchesMoved:at(r,505,145) withEvent:nil];
+    poll(255,128);
+    [pad touchesMoved:at(r,500,145) withEvent:nil];
+    poll(128,128);
+    [pad touchesEnded:at(r,495,145) withEvent:nil];
+    poll(0,128);
+    [pad touchesBegan:at(r,500,145) withEvent:nil];
+    poll(128,128);
+    [pad touchesCancelled:at(r,500,145) withEvent:nil];
 
     // A diagonal peak coalesced into a return to center is not the second R3 tap.
     [pad touchesBegan:at(r,500,145) withEvent:nil];
@@ -110,7 +168,7 @@ int main(void) { @autoreleasepool {
     [pad touchesBegan:at(r,500,145) withEvent:nil];
     Finger *peak=[Finger new];
     nowMS+=10;
-    at(peak,506,153);
+    at(peak,524,177);
     nowMS+=10;
     Stroke *stroke=[Stroke new];
     stroke.samples=@[peak,r];
