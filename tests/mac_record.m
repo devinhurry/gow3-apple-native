@@ -628,6 +628,15 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     [b.queue waitForEvent:gGate value:1];
     CHECK(beginCase(a) && beginCase(b));
     if (recording) {
+        // One record reaches the encoder during a PSO stall, even before
+        // a pass boundary. An empty second publication is harmless.
+        dispatch_semaphore_t tail=dispatch_semaphore_create(0);
+        [a.replay testEncoderBlock:^{ dispatch_semaphore_signal(tail); }];
+        [a.replay publishBeforePipelineWait];
+        [a.replay publishBeforePipelineWait];
+        CHECK(!dispatch_semaphore_wait(tail,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
+        CHECK(published(0,NO) && !gGate.signaledValue);
+
         // A closed group below the usual 512-record watermark can reach
         // the CPU worker without committing any work ahead of the gate.
         dispatch_semaphore_t started=dispatch_semaphore_create(0);

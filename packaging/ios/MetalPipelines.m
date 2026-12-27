@@ -1152,18 +1152,22 @@ static NSArray *g3ReadRows(NSData *data,NSArray<NSValue *> *ranges,NSRange porti
 
 - (void)warmNextForVertex:(NSArray *)vertex {
     NSMutableArray<NSValue *> *ranges=_byVertex[vertex];
-    for (unsigned i=0;i<G3VertexBatch && ranges.count;i++) @autoreleasepool {
+    // Already requested, in-flight and invalid rows do not spend compile
+    // slots. Also cap the scan so a duplicate-heavy vertex cannot monopolize
+    // the serial loader.
+    unsigned admitted=0;
+    for (unsigned i=0;i<G3VertexBatch*3 && admitted<G3VertexBatch && ranges.count;i++) @autoreleasepool {
         [_lock lock]; BOOL stop=_cancelWarm; [_lock unlock];
         if (stop) break;
         NSArray *row=g3ReadRow(_seedData,ranges.lastObject.rangeValue);
         [ranges removeLastObject];
         if (!g3String(row[0],256,NO) || ![self validBundledRecipe:row[1] compute:NO] ||
             ![self validDescription:row[1]]) continue;
-        [self enqueueWarm:row[0] snapshot:nil description:row[1] compute:NO timeout:DISPATCH_TIME_FOREVER
+        if ([self enqueueWarm:row[0] snapshot:nil description:row[1] compute:NO timeout:DISPATCH_TIME_FOREVER
 #if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
                   startup:NO
 #endif
-                  ];
+                  ]) ++admitted;
     }
 }
 
@@ -1385,6 +1389,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
         NSMutableSet<NSString *> *queued=[NSMutableSet set];
         NSMutableArray<NSArray *> *predictions=[NSMutableArray arrayWithCapacity:22];
         NSArray<NSArray *> *sharedState=nil;
+        NSMutableSet<NSString *> *localKeys=[NSMutableSet set];
         NSUInteger historyEnd=0;
         for (NSArray *rows in @[user,seed]) for (NSArray *row in rows) @autoreleasepool {
             [_lock lock]; BOOL canceled=_cancelWarm; [_lock unlock];
@@ -1398,15 +1403,20 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             [_lock lock];
             BOOL alreadyDemanded=_records[key]!=nil;
             [_lock unlock];
+            // A disk hit still needs a Metal object. Realize the intersection
+            // of validated local demand and the bundled prefix before play.
+            // Match the entire descriptor across labels, never a shader name.
+            if (!bundled) [localKeys addObject:key];
+            else if ([localKeys containsObject:key]) [warmKeys addObject:key];
             if ([queued containsObject:key]) continue;
             [queued addObject:key];
             if (!alreadyDemanded) [tasks addObject:@[row,key]];
             if (!bundled) historyEnd=tasks.count;
-            if (!bundled && !compute && predictions.count<4) {
+            if (!compute && predictions.count<4) {
                 NSArray *variant=g3CombatBlendRecipe(row);
                 if (variant) [predictions addObject:variant];
             }
-            if (!bundled && !compute && !sharedState)
+            if (!compute && !sharedState)
                 sharedState=g3CombatSharedStateRecipes(row);
         }
         // writeManifest appends recent demand last. Keep those exact PSOs
@@ -1546,6 +1556,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     [_lock lock];
     ++_runningDemand;
     [_lock unlock];
+    if (_beforeDemandWait) _beforeDemandWait();
 }
 
 - (void)endUnkeyedDemand {
@@ -1604,7 +1615,11 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         entry.running=YES;
         if (!worker) ++_runningDemand;
     } else if (!worker) entry.recent=YES;
+    // Completion publishes done under both locks. Snapshot here so the
+    // recorder never hands off a block while holding either cache lock.
+    BOOL pending=!worker && !entry.done;
     [_lock unlock];
+    if (pending && _beforeDemandWait) _beforeDemandWait();
     if (!build) {
         [entry.condition lock];
         if (!entry.done) {
@@ -1728,7 +1743,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
 // the manifest loader prioritizes local history; no live PM4 replay or
 // state guessing. Demand takes an exact queued token itself, like nxnative
 // 7385d9c7 pso_pend_slot/start/take, or waits only for that exact running job.
-- (void)enqueueWarm:(NSString *)key snapshot:(id)snapshot description:(NSArray *)description
+- (BOOL)enqueueWarm:(NSString *)key snapshot:(id)snapshot description:(NSArray *)description
            compute:(BOOL)compute timeout:(dispatch_time_t)timeout
 #if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
          startup:(BOOL)startup
@@ -1740,16 +1755,27 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
 #if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
         if (startup) [self finishStartupRecipeReady:NO error:nil];
 #endif
-        return;
+        return NO;
     }
     if (timeout==DISPATCH_TIME_FOREVER) {
+        // A deferred prediction needs no startup accounting. Skip a known
+        // token before waiting for either slot, then recheck after the wait.
+#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
+        if (!startup)
+#endif
+        {
+            [_lock lock];
+            BOOL skip=_cancelWarm || _entries[exact]!=nil;
+            [_lock unlock];
+            if (skip) return NO;
+        }
         // The loader must be able to release its raw plan if canceled while
         // the worker is in an uninterruptible Metal compiler call.
         while (dispatch_semaphore_wait(_warmSlots,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC))) {
             [_lock lock]; BOOL canceled=_cancelWarm; [_lock unlock];
-            if (canceled) return;
+            if (canceled) return NO;
         }
-    } else if (dispatch_semaphore_wait(_warmSlots,timeout)) return;
+    } else if (dispatch_semaphore_wait(_warmSlots,timeout)) return NO;
     [_lock lock];
     G3PipelineEntry *entry=_entries[exact];
     if (_cancelWarm || entry) {
@@ -1766,7 +1792,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
 #if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
         if (terminal) [self finishStartupRecipeReady:ready error:failure];
 #endif
-        return;
+        return NO;
     }
     entry=[G3PipelineEntry new];
     entry.condition=[NSCondition new];
@@ -1782,6 +1808,7 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         [self pipeline:stableKey descriptor:snapshot description:description compute:compute worker:entry allowSpecRetry:NO error:nil];
         dispatch_semaphore_signal(self->_warmSlots);
     } });
+    return YES;
 }
 
 - (void)prewarmKey:(NSString *)key descriptor:(MTL4RenderPipelineDescriptor *)descriptor {

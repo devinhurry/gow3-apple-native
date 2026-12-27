@@ -731,6 +731,12 @@ static int overflowRound(BOOL warm,NSURL *root,id<MTLDevice> device,id<MTLLibrar
         NSArray *recipe=[encoder encode:overflowDescriptor(library,i)];
         CHECK(recipe);
         NSData *json=[NSJSONSerialization dataWithJSONObject:@[@"fixture",recipe] options:0 error:nil];
+        // Outside both the first 128 tasks and the most recent 32. Only
+        // the exact overlap should be resident on a warm launch.
+        if (i==491) {
+            NSData *shared=[NSJSONSerialization dataWithJSONObject:@[@"other-label",recipe] options:0 error:nil];
+            [seed appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:shared encoding:NSUTF8StringEncoding]];
+        }
         [(i<285 ? seed : user) appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]];
     }
     NSData *history=[user dataUsingEncoding:NSUTF8StringEncoding];
@@ -745,13 +751,14 @@ static int overflowRound(BOOL warm,NSURL *root,id<MTLDevice> device,id<MTLLibrar
     CHECK(!stat(file.fileSystemRepresentation,&after) && before.st_ino==after.st_ino);
     CHECK([history isEqual:[NSData dataWithContentsOfURL:file]]);
     G3ArchiveCounts startup=p.archiveCounts;
-    const unsigned expected=TARGET_OS_OSX ? 160 : 128;
+    const unsigned expected=TARGET_OS_OSX ? 161 : 129;
     CHECK(warm ? startup.renderHits==expected && !startup.compiled : startup.compiled==525);
 #if TARGET_OS_OSX
     if (warm) {
         // The 32 newest local records, not the tail of the bundled seed.
         for (unsigned i=493;i<525;i++)
             CHECK([p pipelineForKey:@"recent" descriptor:overflowDescriptor(library,i) error:nil]);
+        CHECK([p pipelineForKey:@"overlap" descriptor:overflowDescriptor(library,491) error:nil]);
         CHECK(p.archiveCounts.renderHits==expected);
         CHECK([p pipelineForKey:@"older" descriptor:overflowDescriptor(library,492) error:nil]);
         CHECK([p pipelineForKey:@"seed" descriptor:overflowDescriptor(library,284) error:nil]);
@@ -784,6 +791,13 @@ static int campaignRound(NSURL *root,id<MTLDevice> device,id<MTLLibrary> lib,NSD
     [seed appendString:[@"#" stringByPaddingToLength:2<<20 withString:@"x" startingAtIndex:0]];
     [seed appendString:@"\n"];
     for (unsigned i=0;i<778;i++) @autoreleasepool {
+        if (i==768) {
+            // Already resident at launch. Repeated hints should leave all
+            // six slots available for actual new states in this batch.
+            NSArray *hit=[encoder encode:campaignDescriptor(lib,0)];
+            NSData *repeat=[NSJSONSerialization dataWithJSONObject:@[@"duplicate",hit] options:0 error:nil];
+            [seed appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:repeat encoding:NSUTF8StringEncoding]];
+        }
         NSArray *d=[encoder encode:campaignDescriptor(lib,i)];
         CHECK(d);
         NSData *line=[NSJSONSerialization dataWithJSONObject:@[@"campaign",d] options:0 error:nil];
@@ -1192,6 +1206,12 @@ int main(int argc, const char *argv[]) {
         CountingCompiler *pending = [CountingCompiler new];
         pending->blockFirst = YES;
         G3MetalPipelines *parallel = cache(device, (id)pending, library, bytes, nil);
+        __block _Atomic unsigned handoffs=0;
+        dispatch_semaphore_t handed=dispatch_semaphore_create(0);
+        parallel.beforeDemandWait=^{
+            atomic_fetch_add(&handoffs,1);
+            dispatch_semaphore_signal(handed);
+        };
         [parallel prewarmKey:@"a" descriptor:a];
         CHECK(WAIT(pending->started, 5));
         [parallel prewarmKey:@"b" descriptor:b]; // queued, blocked behind a
@@ -1206,6 +1226,7 @@ int main(int argc, const char *argv[]) {
             pb = [parallel pipelineForKey:@"b" descriptor:b error:nil];
             dispatch_semaphore_signal(bDone);
         });
+        CHECK(WAIT(handed,5) && WAIT(handed,5));
         CHECK(WAIT(bDone, 5));
         CHECK(pb != nil && atomic_load(&pending->count) == 2);
         CHECK(dispatch_semaphore_wait(aDone, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC)) != 0);
@@ -1214,6 +1235,7 @@ int main(int argc, const char *argv[]) {
         [parallel waitUntilIdle];
         CHECK(pa != nil && [parallel pipelineForKey:@"a" descriptor:a error:nil] == pa);
         CHECK(atomic_load(&pending->count) == 2); // b was taken, no stale compile
+        CHECK(atomic_load(&handoffs)==2); // join a + claim b, no hit or worker
         CHECK([parallel pipelineForKey:@"c" descriptor:a error:nil] == pa);
         CHECK(atomic_load(&pending->count) == 2);
 

@@ -3573,6 +3573,8 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         caches:nil documents:nil liveImageDigest:assets[@"pairedShaderIdentity"]
         seedData:assets[@"psoSeed"] shaderID:assets[@"psoShaderID"] prebaked:prebakedLibraries];
     if (!_pipelineCache) return NO;
+    G3MetalReplay *replay=_replay;
+    _pipelineCache.beforeDemandWait=^{ [replay publishBeforePipelineWait]; };
 #ifdef GOW3_IOS_PLAY
     if (_pipelineCache.acceptsLiveVariants) {
         if (!_liveShaders) _liveShaders=g3LiveCreate();

@@ -563,12 +563,27 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     // prepares the rest. Bound small handoffs to one per command buffer.
     // A queued predecessor or an imminent cut already wakes the worker.
     if (g_rb_cur->n<REC_BLK/4) {
-        if (_passPublished || g_rb_cur->n<G3PublishCalls/4 ||
-            atomic_load_explicit(&g_rx_queued,memory_order_acquire) || g3CutReady(&_cut)) return;
-        if (_profile) ++_earlyPasses;
+        if (_passPublished || g_rb_cur->n<G3PublishCalls/4 || g3CutReady(&_cut)) return;
+        [self publishShortPass];
+        return;
     }
     _passPublished=YES;
     rec_publish();
+}
+
+- (void)publishShortPass {
+    if (_passPublished || !g_rb_cur || g_rb_cur->n<G3PublishCalls/4 ||
+        atomic_load_explicit(&g_rx_queued,memory_order_acquire)) return;
+    if (_profile) ++_earlyPasses;
+    _passPublished=YES;
+    rec_publish();
+}
+
+// A synchronous PSO lookup can leave the encoder idle even in the middle
+// of a long pass. Transfer the producer's tail exactly like a full block.
+// No encoder end, residency commit, guest signal or wait on the consumer.
+- (void)publishBeforePipelineWait {
+    if (_recording && _active && g_rb_cur && g_rb_cur->n) rec_publish();
 }
 
 - (void)onCompletion:(G3PostAction)action {
@@ -727,7 +742,13 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
                 // The predecessor itself may still be in the recorder.
                 // No segment of this new flight has been handed off yet.
                 atomic_load_explicit(&g_rx_queued,memory_order_acquire)>(unsigned)_active->deferBegin ||
-                _timeline.signal.signaledValue>=_issued) return YES;
+                _timeline.signal.signaledValue>=_issued) {
+                // encoded: expected this cut to publish. While an older
+                // commit keeps the GPU busy, let the worker encode the
+                // next closed pass without advancing the segment boundary.
+                if (_recording && _active.encoders) [self publishShortPass];
+                return YES;
+            }
             lead=YES;
         }
     }

@@ -26,6 +26,10 @@ typedef struct { unsigned warm, demand, knownSource; } G3LiveLibraryCounts;
 // Missing, unavailable or rejected PSOs use the ordinary compiler.
 @interface G3MetalPipelines : NSObject
 
+// Set before the first draw. Runs on the requesting thread, outside cache
+// locks, only for synchronous builds and joins. Never called by prewarm.
+@property(nonatomic,copy,nullable) dispatch_block_t beforeDemandWait;
+
 // Supply the actual metallib bytes so changing shader code invalidates the
 // device-specific manifest. A nil supplementary library has nil bytes.
 // G3_PSO_ARCHIVE=0/1 controls local Metal binary archives;

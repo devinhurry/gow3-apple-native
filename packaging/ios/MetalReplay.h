@@ -89,6 +89,7 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)sealVisibility:(NSError **)error;
 - (BOOL)waitPredicate:(uintptr_t)address needsSeal:(BOOL *)seal error:(NSError **)error;
 - (BOOL)waitLabel:(uintptr_t)address error:(NSError **)error;
+- (void)publishBeforePipelineWait;
 - (BOOL)cutAfterEncoder;
 - (unsigned)splitThreshold:(unsigned)draws splits:(unsigned)splits;
 - (BOOL)mirrorExposure:(id<MTLTexture>)source address:(uintptr_t)address;
