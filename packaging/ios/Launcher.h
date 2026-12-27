@@ -268,7 +268,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _rate=[[G3LauncherChoice alloc] initWithName:@"原始帧率"];
     for (UIView *row in @[_aspect,_scene,_output,_rate]) [_display addSubview:row];
     _frameGen=[UISwitch new]; _hud=[UISwitch new]; _metalFX=[UISwitch new]; _performance=[UISwitch new]; _audio=[UISwitch new];
-    _captions=@[g3Text(_display,@"MetalFX 放大"),g3Text(_display,@"性能浮窗"),g3Text(_display,@"光流补帧"),
+    _captions=@[g3Text(_display,@"MetalFX 放大"),g3Text(_display,@"性能浮窗"),g3Text(_display,@"补帧"),
                 g3Text(_logs,@"性能诊断"),g3Text(_logs,@"掉音诊断")];
     _displayRules=@[g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display)];
     _logRule=g3Rule(_logs);
@@ -318,7 +318,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     else if (sender==_input) _foot.text=@"未连接手柄时手机震动，连接后只震动手柄。";
     else if (sender==_effects) _foot.text=@"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。";
     else if (sender==_diagnostics) _foot.text=@"下次启动游戏时记录到 log.txt";
-    else _foot.text=@"选择 60 FPS 或以下的固定帧率即可开启光流补帧。";
+    else _foot.text=@"选择 60 FPS 或以下的固定帧率即可开启补帧。";
 }
 - (void)reset {
     if (!_quality.hidden) [_quality reset];
