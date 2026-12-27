@@ -42,6 +42,23 @@ static PadData poll(uint8_t x, uint8_t y) {
     return data;
 }
 
+static void checkLeftBase(G3TouchPad *pad, Finger *l, double radius) {
+    [pad touchesBegan:at(l,150,220) withEvent:nil];
+    [pad touchesMoved:at(l,190,220) withEvent:nil];
+    assert(poll(128,128).left_x==255);
+    // A full push inside the ring must return to neutral at the landing point.
+    [pad touchesMoved:at(l,150,220) withEvent:nil];
+    assert(poll(128,128).left_x==128);
+    [pad touchesMoved:at(l,250,220) withEvent:nil];
+    assert(poll(128,128).left_x==255);
+    [pad touchesMoved:at(l,250-radius,220) withEvent:nil];
+    assert(poll(128,128).left_x==128);
+    [pad touchesMoved:at(l,250-radius-16,220) withEvent:nil];
+    assert(poll(128,128).left_x==0);
+    [pad touchesEnded:at(l,250-radius-16,220) withEvent:nil];
+    assert(poll(128,128).left_x==128);
+}
+
 int main(void) { @autoreleasepool {
     opened=true;
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
@@ -134,21 +151,32 @@ int main(void) { @autoreleasepool {
         poll(128,128);
     }
 
-    // Resting a thumb before a swipe must not weaken it. Reverse in less
-    // than 50 ms, with neither thumb lifted and each staying on its own side.
+    checkLeftBase(pad,l,61.6);
+    [pad editLayoutWithCompletion:^{}];
+    [pad selectControl:G3TouchLeft];
+    [pad changeSelection:@{@"size":@1.45}];
+    [pad finishEditing:YES];
+    checkLeftBase(pad,l,61.6*1.45);
+    [pad editLayoutWithCompletion:^{}];
+    [pad selectControl:G3TouchLeft];
+    [pad restoreSelection:NO];
+    [pad finishEditing:YES];
+    checkLeftBase(pad,l,61.6);
+
+    // Alternate across the landing point without lifting either thumb.
     [pad touchesBegan:at(r,500,145) withEvent:nil];
     [pad touchesBegan:at(l,150,220) withEvent:nil];
     nowMS+=300;
     for (int i=0;i<8;i++) {
         nowMS+=20;
         [pad touchesMoved:at(r,i%2 ? 493 : 507,145) withEvent:nil];
-        [pad touchesMoved:at(l,i%2 ? 150 : 182,220) withEvent:nil];
+        [pad touchesMoved:at(l,i%2 ? 134 : 166,220) withEvent:nil];
         uint8_t x=i%2 ? 0 : 255;
         PadData current=poll(x,128);
         assert(current.left_x==x && current.left_y==128 && !current.buttons);
     }
     [pad touchesEnded:at(r,493,145) withEvent:nil];
-    [pad touchesEnded:at(l,150,220) withEvent:nil];
+    [pad touchesEnded:at(l,134,220) withEvent:nil];
     assert(poll(0,128).left_x==128);
     nowMS+=120;
 

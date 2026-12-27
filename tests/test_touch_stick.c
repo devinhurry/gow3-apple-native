@@ -31,23 +31,38 @@ int main(void) {
     assert(out.y==1 && right.y==160 && g3_touch_axis(out.y)==255);
     out=g3_touch_stick(&right,(G3StickPoint){825,190},tablet);
     assert(out.x>0 && out.y>0 && fabs(out.x-out.y)<1e-12);
-    // The same short thumb stroke should work on differently sized phones.
+    // Full tilt, the visible ring and travel back to neutral are distinct.
     for (int i=0;i<2;i++) {
-        double scale=i ? 1.24 : 1;
+        double scale=i ? 1.45 : 1;
         G3StickTravel walk=g3_touch_travel(false,true,scale);
         G3StickTravel dodge=g3_touch_travel(true,true,scale);
-        G3StickPoint finger={100,100};
-        out=g3_touch_stick(&finger,(G3StickPoint){104,100},walk);
+        assert(walk.radius==61.6*scale);
+        G3StickPoint center={100,100};
+        out=g3_touch_stick(&center,(G3StickPoint){104,100},walk);
         assert(!out.x && !out.y);
-        out=g3_touch_stick(&finger,(G3StickPoint){108,100},walk);
-        assert(out.x>0 && out.x<1 && finger.x==100);
+        out=g3_touch_stick(&center,(G3StickPoint){108,100},walk);
+        assert(out.x>0 && out.x<1 && center.x==100);
+        out=g3_touch_stick(&center,(G3StickPoint){140,100},walk);
+        assert(out.x==1 && center.x==100);
+        out=g3_touch_stick(&center,(G3StickPoint){100,100},walk);
+        assert(!out.x && !out.y);
         for (int n=0;n<6;n++) {
-            out=g3_touch_stick(&finger,(G3StickPoint){132,100},walk);
-            assert(out.x==1 && finger.x==132-walk.radius);
-            out=g3_touch_stick(&finger,(G3StickPoint){100,100},walk);
-            assert(out.x==-1 && !out.y);
+            out=g3_touch_stick(&center,(G3StickPoint){116,100},walk);
+            assert(out.x==1 && center.x==100);
+            out=g3_touch_stick(&center,(G3StickPoint){84,100},walk);
+            assert(out.x==-1 && center.x==100);
         }
-        finger=(G3StickPoint){600,100};
+        // Move 25 pt past the ring along a 3:4 diagonal, then pull back.
+        double d=walk.radius+25;
+        out=g3_touch_stick(&center,(G3StickPoint){100+.6*d,100+.8*d},walk);
+        assert(fabs(center.x-115)<1e-9 && fabs(center.y-120)<1e-9);
+        assert(fabs(out.x-.6)<1e-9 && fabs(out.y-.8)<1e-9);
+        out=g3_touch_stick(&center,(G3StickPoint){115,120},walk);
+        assert(!out.x && !out.y);
+        out=g3_touch_stick(&center,(G3StickPoint){99,120},walk);
+        assert(g3_touch_axis(out.x)==0 && g3_touch_axis(out.y)==128);
+
+        G3StickPoint finger={600,100};
         out=g3_touch_stick(&finger,(G3StickPoint){604,100},dodge);
         assert(!out.x && g3_touch_short_tap(.15,4,dodge.dead));
         out=g3_touch_stick(&finger,(G3StickPoint){605,100},dodge);

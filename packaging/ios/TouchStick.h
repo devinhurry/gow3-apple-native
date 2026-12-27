@@ -20,13 +20,16 @@ typedef struct {
     bool right, phone;
 } G3StickTravel;
 
+// TouchNX's default landscape movement ring is 123.2 UIKit points across.
+static inline double g3_touch_left_radius(double size) { return 61.6*size; }
+
 static inline G3StickTravel g3_touch_travel(bool right, bool phone, double scale) {
-    // Phone travel is in UIKit points, independent of the button layout.
-    // Leave a 4 pt tap zone. A 32 pt left-thumb stroke can reach both ends.
     if (phone && right) return (G3StickTravel){4,4,6,true,true};
-    if (phone) return (G3StickTravel){4,.71*18,18,false,true};
     if (right) return (G3StickTravel){6*scale,48*scale,60*scale,true,false};
-    double radius=61.6*scale;
+    // Keep the short iPhone tilt distance independent of the visible ring.
+    // Only crossing the ring moves the base, even at full tilt.
+    double radius=g3_touch_left_radius(scale);
+    if (phone) return (G3StickTravel){4,12.78,radius,false,true};
     return (G3StickTravel){.07*radius,.71*radius,radius,false,false};
 }
 

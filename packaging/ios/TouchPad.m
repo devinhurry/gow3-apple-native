@@ -262,7 +262,6 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     CGFloat s=padScale(w,h,portrait);
     landscapeScale=s;
     BOOL phone=self.traitCollection.userInterfaceIdiom==UIUserInterfaceIdiomPhone;
-    for (unsigned i=0;i<2;i++) stickTravel[i]=g3_touch_travel(i==G3TouchRight,phone,s);
     CGFloat top=h-area+28*s, row=h-92*s, side=32*s;
     CGFloat x=w-97*s, y=row-8*s, gap=53*s;
     CGFloat left=88*s;
@@ -299,14 +298,18 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         k->opacity=[values[@"opacity"] ?: @1 doubleValue];
         k->hidden=[values[@"hidden"] boolValue];
         k->hitRadius=(k->radius+(i<2 ? 5 : 7))*[values[@"hit"] ?: @1 doubleValue];
-        k->radius*=k->scale;
+        k->radius=landscape && i==G3TouchLeft ? g3_touch_left_radius(k->scale) : k->radius*k->scale;
         if (values[@"x"]) k->center=CGPointMake([values[@"x"] doubleValue]*w,[values[@"y"] doubleValue]*h);
         if (values) {
-            CGFloat r=MIN(landscape && !i ? 61.6*k->scale : k->radius,MIN(w,h)/2);
+            CGFloat r=MIN(k->radius,MIN(w,h)/2);
             k->center.x=bounded(k->center.x,r,landscape && !i ? w/2 : w-r);
             k->center.y=bounded(k->center.y,r,h-r);
         }
     }
+    // Phone movement follows the edited ring. The tablet uses a fixed base
+    // with its existing layout-scaled response.
+    stickTravel[G3TouchLeft]=g3_touch_travel(false,phone,phone ? keys[G3TouchLeft].scale : s);
+    stickTravel[G3TouchRight]=g3_touch_travel(true,phone,s);
     if (editor) {
         if (landscape!=wasLandscape) { selection=5; [self refreshEditor]; }
         [editor placeIn:self.bounds.size];
@@ -470,7 +473,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         for (NSUInteger i=0;i<count;i++) {
             if ((landscape && i==1) || (keys[i].hidden && i!=selection)) continue;
             CGFloat d=hypot(p.x-keys[i].center.x,p.y-keys[i].center.y);
-            if (d<=MAX(22,landscape && !i ? 61.6*keys[0].scale : keys[i].radius)+5 && d<closest) {
+            if (d<=MAX(22,keys[i].radius)+5 && d<closest) {
                 closest=d;
                 selection=i;
             }
@@ -614,8 +617,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         CGContextSetAlpha(context,keys[0].opacity);
         // TouchNX BOTW main 390c2b35: DmGamepad.m / botw_touch_layout.h.
         // Default BOTW layout unit is 1 and movement size is 123.2/154.
-        // Keep GOW3's home position and input geometry; this is appearance only.
-        const CGFloat radius=61.6*keys[0].scale, unit=.8*keys[0].scale, lineWidth=1.8;
+        const CGFloat radius=keys[0].radius, unit=.8*keys[0].scale, lineWidth=1.8;
         UITouch *left=sticks[0];
         CGPoint home=keys[0].center;
         CGPoint h=left ? CGPointMake(anchors[0].x,anchors[0].y) : home;
@@ -677,7 +679,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     if (editor) {
         Key k=keys[selection];
         CGPoint c=k.center;
-        CGFloat r=landscape && !selection ? 61.6*k.scale : k.radius;
+        CGFloat r=k.radius;
         [[UIColor colorWithRed:1 green:.78 blue:.4 alpha:1] setStroke];
         UIBezierPath *ring=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(c.x-r,c.y-r,2*r,2*r)];
         ring.lineWidth=2;
