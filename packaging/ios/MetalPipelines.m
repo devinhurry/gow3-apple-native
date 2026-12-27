@@ -39,7 +39,7 @@
 
 // Keep launch predictions below the resident budget, with room for actual
 // demand. A campaign-sized seed must not turn into a blocking compile list.
-enum { G3StartupRows = 768, G3VertexBatch = 6,
+enum { G3StartupRows = 768, G3DeferredBudget = 16, G3DeferredScan = 18,
        G3PsoPendingMax = 2, G3VertexSlots = 31, G3ColorSlots = 8 };
 
 static NSString *g3Digest(NSArray<NSData *> *parts) {
@@ -332,12 +332,13 @@ static char g3PsoWarmQueueKey;
     NSMutableOrderedSet<NSData *> *_seedCapture;
     // The loader and predictor share _warmQueue. Only byte ranges in the
     // signed seed survive indexing, never thousands of decoded descriptors.
-    NSMutableDictionary<NSArray *, NSMutableArray<NSValue *> *> *_byVertex;
-    NSMutableSet<NSArray *> *_pendingVertices;
+    NSMutableDictionary<NSString *, NSMutableArray<NSValue *> *> *_byPair;
+    NSMutableSet<NSString *> *_pendingPairs;
+    unsigned _deferredAdmitted;
     G3MetalArchive *_archive;
     // Successful compiler results only. Archive probes, reimports and
     // joins do not count. A failed capture retried directly counts once.
-    atomic_uint _prepBuilt, _warmBuilt, _demandBuilt, _unkeyedBuilt;
+    atomic_uint _prepBuilt, _warmBuilt, _demandBuilt, _unkeyedBuilt, _spartanBuilt;
     atomic_uint _liveWarmBuilt, _liveDemandBuilt, _liveKnownBuilt;
     NSCondition *_lock;
     NSMutableDictionary<G3PsoExactKey *, G3PipelineEntry *> *_entries;
@@ -931,6 +932,28 @@ static NSData *g3RecordLine(NSArray *row,NSData *descriptor) {
     return line;
 }
 
+static BOOL g3SpartanLabel(id label) {
+    return [label isKindOfClass:NSString.class] && [label hasPrefix:@"sp/"];
+}
+
+// A prediction hint only. Valid function identifiers cannot contain '/'.
+// Avoid NSArray keys here: thousands of equal-length tuples collide.
+static NSString *g3PredictionPair(NSArray *d) {
+    return [NSString stringWithFormat:@"%@/%@/%@/%@/%@/%@",
+            d[0][0],d[0][1],d[1][0],d[1][1],d[2][0],d[3][0][0]];
+}
+
+// Mirror hostSamples in Screen.m. A 2x screen still draws 1x passes,
+// but a 1x screen never requests a 2x render target.
+static BOOL g3WarmSamples(NSArray *d) {
+#if G3_PLAY_ASPECT
+    if (g3ActiveQuality.singleSample && [d[2][0] unsignedIntegerValue]==2) return NO;
+#else
+    (void)d;
+#endif
+    return YES;
+}
+
 - (void)remember:(NSArray *)record key:(NSString *)cacheKey descriptor:(NSData *)descriptor {
     // Caller holds _lock. Only a successful demand reaches this method.
     if (!_manifestURL) return;
@@ -948,14 +971,13 @@ static NSData *g3RecordLine(NSArray *row,NSData *descriptor) {
     if (_seedCapture && _seedCapture.count<G3MaxRecords &&
         [d[1][0] unsignedIntegerValue]!=2 && (compute || [d[0][0] unsignedIntegerValue]!=2))
         [_seedCapture addObject:line];
-    if (!compute && _pendingVertices && !_cancelWarm && _pendingVertices.count<8 &&
-        ![_pendingVertices containsObject:d[0]]) {
-        NSArray *vertex=d[0];
-        [_pendingVertices addObject:vertex];
+    NSString *pair=!compute && _pendingPairs && !_cancelWarm && _pendingPairs.count<8 ? g3PredictionPair(d) : nil;
+    if (pair && ![_pendingPairs containsObject:pair]) {
+        [_pendingPairs addObject:pair];
         dispatch_async(_warmQueue, ^{ @autoreleasepool {
-            [self warmNextForVertex:vertex];
+            [self warmNextForPair:pair];
             [self->_lock lock];
-            [self->_pendingVertices removeObject:vertex];
+            [self->_pendingPairs removeObject:pair];
             [self->_lock unlock];
         } });
     }
@@ -1131,43 +1153,50 @@ static NSArray *g3ReadRows(NSData *data,NSArray<NSValue *> *ranges,NSRange porti
     return YES;
 }
 
-// Index by the complete vertex function (bank and name/digest). This is
-// only a prediction hint. The exact PSO key and stage checks still apply
-// when a row gets a worker slot. Preserve source order within each group.
+// Require both shader stages, sample count and first color format to have
+// actually been used together. Keep source order within each group.
 - (void)indexDeferred:(NSArray<NSValue *> *)ranges start:(NSUInteger)start {
     if (ranges.count<=start) return;
-    _byVertex=[NSMutableDictionary dictionary];
+    _byPair=[NSMutableDictionary dictionary];
     for (NSUInteger i=ranges.count;i>start;i--) @autoreleasepool {
         if (!(i%128)) {
             [_lock lock]; BOOL stop=_cancelWarm; [_lock unlock];
             if (stop) return;
         }
         NSArray *row=g3ReadRow(_seedData,ranges[i-1].rangeValue);
-        if (row.count!=2 || !g3Array(row[1],6) || ![self validFunction:row[1][0] stage:1]) continue;
-        NSArray *vertex=row[1][0];
-        if (!_byVertex[vertex]) _byVertex[vertex]=[NSMutableArray array];
-        [_byVertex[vertex] addObject:ranges[i-1]];
+        if (row.count!=2) continue;
+        NSArray *d=row[1];
+        if (![self validFunction:d[0] stage:1] || ![self validFunction:d[1] stage:0] ||
+            !g3Array(d[2],12) || !g3Number(d[2][0],16) || !g3Array(d[3],G3ColorSlots) ||
+            !g3Array(d[3][0],9) || !g3Number(d[3][0][0],1024) || !g3WarmSamples(d)) continue;
+        NSString *pair=g3PredictionPair(d);
+        NSMutableArray *bucket=_byPair[pair];
+        if (!bucket) _byPair[pair]=bucket=[NSMutableArray array];
+        [bucket addObject:ranges[i-1]];
     }
 }
 
-- (void)warmNextForVertex:(NSArray *)vertex {
-    NSMutableArray<NSValue *> *ranges=_byVertex[vertex];
-    // Already requested, in-flight and invalid rows do not spend compile
-    // slots. Also cap the scan so a duplicate-heavy vertex cannot monopolize
-    // the serial loader.
-    unsigned admitted=0;
-    for (unsigned i=0;i<G3VertexBatch*3 && admitted<G3VertexBatch && ranges.count;i++) @autoreleasepool {
+- (void)warmNextForPair:(NSString *)pair {
+    // Consume each group once. Duplicates and invalid rows cost no budget.
+    NSArray<NSValue *> *ranges=_byPair[pair];
+    [_byPair removeObjectForKey:pair];
+    for (NSUInteger i=0;i<MIN(G3DeferredScan,ranges.count);i++) @autoreleasepool {
         [_lock lock]; BOOL stop=_cancelWarm; [_lock unlock];
         if (stop) break;
-        NSArray *row=g3ReadRow(_seedData,ranges.lastObject.rangeValue);
-        [ranges removeLastObject];
+        NSArray *row=g3ReadRow(_seedData,ranges[ranges.count-1-i].rangeValue);
         if (!g3String(row[0],256,NO) || ![self validBundledRecipe:row[1] compute:NO] ||
             ![self validDescription:row[1]]) continue;
         if ([self enqueueWarm:row[0] snapshot:nil description:row[1] compute:NO timeout:DISPATCH_TIME_FOREVER
 #if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
                   startup:NO
 #endif
-                  ]) ++admitted;
+                  ]) {
+            if (++_deferredAdmitted==G3DeferredBudget) {
+                _byPair=nil;
+                [_lock lock]; _pendingPairs=nil; [_lock unlock];
+            }
+            break;
+        }
     }
 }
 
@@ -1175,6 +1204,10 @@ static NSArray *g3ReadRows(NSData *data,NSArray<NSValue *> *ranges,NSRange porti
 // their exact reviewed portable byte identity, not by a shader name.
 - (NSArray *)archiveExpansion {
     if (!_archive || ![_seedShaderID isEqual:@G3_ARCHIVE_PLAN_SHADER_ID] || !_seedData.length) return @[];
+#if G3_PLAY_ASPECT
+    // The reviewed plan is an indivisible batch of 2x descriptors.
+    if (g3ActiveQuality.singleSample) return @[];
+#endif
     NSString *header=[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",_seedShaderID];
     NSMutableSet *expected=[NSMutableSet set];
     for (unsigned i=0;i<sizeof(g3ArchivePlanRows)/sizeof(*g3ArchivePlanRows);i++)
@@ -1378,12 +1411,20 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
         NSArray *userRanges=g3RowRanges(history,[self historyHeader]);
         seedRanges=g3RowRanges(_seedData,[NSString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",_seedShaderID]);
         NSUInteger recent=MIN(userRanges.count,G3StartupRows-MIN(seedRanges.count,G3StartupRows/2));
+        // The packer appends sp/ predictions after all demand captures. Never
+        // fill unused startup slots with those guesses, even on a fresh install.
+        NSUInteger limit=MIN(seedRanges.count,G3StartupRows-recent);
+        NSMutableArray *seed=[NSMutableArray arrayWithCapacity:limit];
+        for (;prefix<limit;++prefix) {
+            NSArray *row=g3ReadRow(_seedData,seedRanges[prefix].rangeValue);
+            if (g3SpartanLabel(row[0])) break;
+            if (row) [seed addObject:row];
+        }
+        recent=MIN(userRanges.count,G3StartupRows-prefix);
         NSArray *user=g3ReadRows(history,userRanges,NSMakeRange(userRanges.count-recent,recent));
-        prefix=MIN(seedRanges.count,G3StartupRows-recent);
-        NSArray *seed=g3ReadRows(_seedData,seedRanges,NSMakeRange(0,prefix));
         if (prefix<seedRanges.count) {
             [_lock lock];
-            _pendingVertices=[NSMutableSet set];
+            _pendingPairs=[NSMutableSet set];
             [_lock unlock];
         }
         NSMutableSet<NSString *> *queued=[NSMutableSet set];
@@ -1398,7 +1439,8 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             if (!g3String(row[0],256,NO)) continue;
             if (bundled && ![self validBundledRecipe:row[1] compute:compute]) continue;
             BOOL valid=compute ? [self validComputeDescription:row[1]] : [self validDescription:row[1]];
-            NSString *key=valid ? [self cacheKey:row[0] description:row[1]] : nil;
+            if (!valid || (!compute && !g3WarmSamples(row[1]))) continue;
+            NSString *key=[self cacheKey:row[0] description:row[1]];
             if (!key) continue;
             [_lock lock];
             BOOL alreadyDemanded=_records[key]!=nil;
@@ -1435,7 +1477,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
         [predictions addObjectsFromArray:g3HeroRecipes(_prebaked.heroFragments)];
         [_prebaked appendCombatRecipes:predictions device:_device];
         for (NSArray *variant in predictions) {
-            if (![self validDescription:variant[1]]) continue;
+            if (![self validDescription:variant[1]] || !g3WarmSamples(variant[1])) continue;
             NSString *key=[self cacheKey:variant[0] description:variant[1]];
             if (!key) continue;
             if ([variant[1][1][0] unsignedIntegerValue]<2 &&
@@ -1686,7 +1728,11 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
             result=compile(_compiler,snapshot,compute,&failure);
             TRACE_END(retry,"fallback",worker!=nil,result!=nil);
         }
-        if (result) atomic_fetch_add_explicit(worker ? &_warmBuilt : &_demandBuilt,1,memory_order_relaxed);
+        if (result) {
+            atomic_fetch_add_explicit(worker ? &_warmBuilt : &_demandBuilt,1,memory_order_relaxed);
+            if (worker && g3SpartanLabel(stableKey))
+                atomic_fetch_add_explicit(&_spartanBuilt,1,memory_order_relaxed);
+        }
     }
     if (result && runtime) {
         @synchronized(_liveArchiveHits) { [_livePipelineKeys setObject:cacheKey forKey:result]; }
@@ -1838,12 +1884,11 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
 
 - (void)flushArchive {
     dispatch_async(_ioQueue, ^{ [self writeManifest]; });
-#if TARGET_OS_IOS
-    g3_mobile_log("pso-compile-session prep=%u warm=%u demand=%u unkeyed=%u",
-                  atomic_load(&_prepBuilt),atomic_load(&_warmBuilt),
-                  atomic_load(&_demandBuilt),atomic_load(&_unkeyedBuilt));
-#endif
     [_archive reportAndFlush];
+}
+- (G3PsoCompileCounts)compileCounts {
+    return (G3PsoCompileCounts){.prep=atomic_load(&_prepBuilt),.spWarm=atomic_load(&_spartanBuilt),
+        .warm=atomic_load(&_warmBuilt),.demand=atomic_load(&_demandBuilt),.unkeyed=atomic_load(&_unkeyedBuilt)};
 }
 - (G3ArchiveCounts)archiveCounts { return _archive ? _archive.counts : (G3ArchiveCounts){0}; }
 - (G3LiveLibraryCounts)liveLibraryCounts {

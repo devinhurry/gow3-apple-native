@@ -14,6 +14,10 @@
 #include "PreparationAttempt.h"
 #include "LiveRecord.h"
 #include "DrawPsoLiveIndex.h"
+#if G3_PLAY_ASPECT
+#include "PlayQuality.h"
+G3PlayQuality g3ActiveQuality;
+#endif
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
 #define WAIT(s, sec) (dispatch_semaphore_wait((s), dispatch_time(DISPATCH_TIME_NOW, (sec) * NSEC_PER_SEC)) == 0)
@@ -792,9 +796,9 @@ static int campaignRound(NSURL *root,id<MTLDevice> device,id<MTLLibrary> lib,NSD
     [seed appendString:@"\n"];
     for (unsigned i=0;i<778;i++) @autoreleasepool {
         if (i==768) {
-            // Already resident at launch. Repeated hints should leave all
-            // six slots available for actual new states in this batch.
-            NSArray *hit=[encoder encode:campaignDescriptor(lib,0)];
+            // Already resident at launch. A duplicate must not consume the
+            // one prediction available for this shader pair and format.
+            NSArray *hit=[encoder encode:campaignDescriptor(lib,400)];
             NSData *repeat=[NSJSONSerialization dataWithJSONObject:@[@"duplicate",hit] options:0 error:nil];
             [seed appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:repeat encoding:NSUTF8StringEncoding]];
         }
@@ -810,15 +814,87 @@ static int campaignRound(NSURL *root,id<MTLDevice> device,id<MTLLibrary> lib,NSD
     CHECK(atomic_load(&direct->count)==768);
     CHECK([p pipelineForKey:@"real" descriptor:campaignDescriptor(lib,0) error:nil]);
     [p waitUntilIdle];
-    CHECK(atomic_load(&direct->count)==774);
+    CHECK(atomic_load(&direct->count)==768); // Different color format.
     CHECK([p pipelineForKey:@"deferred" descriptor:campaignDescriptor(lib,773) error:nil]);
     [p waitUntilIdle];
-    CHECK(atomic_load(&direct->count)==778);
+    CHECK(atomic_load(&direct->count)==770); // One demand and one prediction.
     for (unsigned i=1;i<=550;i++) @autoreleasepool {
         CHECK([p pipelineForKey:@"real" descriptor:campaignDescriptor(lib,i) error:nil]);
     }
     [p waitUntilIdle];
-    CHECK(atomic_load(&direct->count)==778);
+    CHECK(atomic_load(&direct->count)==770);
+    return 0;
+}
+
+#if G3_PLAY_ASPECT
+static int sampleRound(NSURL *root,id<MTLDevice> device,id<MTLLibrary> lib,NSData *bytes) {
+    CountingCompiler *direct=[CountingCompiler new];
+    G3MetalPipelines *encoder=cache(device,direct,lib,bytes,nil);
+    NSString *sid=[@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    NSMutableString *seed=[NSMutableString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",sid];
+    for (unsigned i=0;i<3;i++) {
+        MTL4RenderPipelineDescriptor *d=makeDescriptor(lib,16+i*4);
+        d.rasterSampleCount=i ? 1 : 2;
+        NSData *line=[NSJSONSerialization dataWithJSONObject:@[i==2 ? @"sp/1" : @"real",[encoder encode:d]]
+                                                     options:0 error:nil];
+        [seed appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding]];
+    }
+    for (unsigned single=0;single<2;single++) {
+        g3ActiveQuality.singleSample=single;
+        G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:lib
+            supplement:nil guestData:bytes supplementData:nil caches:root documents:nil liveImageDigest:nil
+            seedData:[seed dataUsingEncoding:NSUTF8StringEncoding] shaderID:sid prebaked:nil];
+        [p waitUntilIdle];
+        CHECK(atomic_load(&direct->count)==(single ? 3 : 2));
+    }
+    return 0;
+}
+#endif
+
+static int spartanRound(NSURL *root,id<MTLDevice> device,id<MTLLibrary> lib,NSData *bytes) {
+    CountingCompiler *direct=[CountingCompiler new];
+    G3MetalPipelines *encoder=cache(device,direct,lib,bytes,nil);
+    NSString *sid=[@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    NSMutableString *seed=[NSMutableString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",sid];
+    static const MTLPixelFormat formats[]={MTLPixelFormatBGRA8Unorm,MTLPixelFormatRGBA8Unorm,
+        MTLPixelFormatR8Unorm,MTLPixelFormatRG8Unorm,MTLPixelFormatR16Float,MTLPixelFormatRG16Float,
+        MTLPixelFormatRGBA16Float,MTLPixelFormatR32Float,MTLPixelFormatRG32Float};
+    MTL4RenderPipelineDescriptor *(^descriptor)(unsigned,unsigned)=^(unsigned group,unsigned stride) {
+        MTL4RenderPipelineDescriptor *d=makeDescriptor(lib,stride);
+        d.colorAttachments[0].pixelFormat=formats[group/2];
+        d.rasterSampleCount=1+group%2;
+        return d;
+    };
+    for (unsigned i=0;i<18;++i) for (unsigned j=0;j<3;++j) {
+        NSArray *d=[encoder encode:descriptor(i,16+j*4)];
+        CHECK(d);
+        NSString *label=[NSString stringWithFormat:@"sp/%u/%u",i,j];
+        NSData *line=[NSJSONSerialization dataWithJSONObject:@[label,d] options:0 error:nil];
+        [seed appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding]];
+    }
+    G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:lib
+        supplement:nil guestData:bytes supplementData:nil caches:root documents:nil liveImageDigest:nil
+        seedData:[seed dataUsingEncoding:NSUTF8StringEncoding] shaderID:sid prebaked:nil];
+    [p waitUntilIdle];
+    CHECK(!atomic_load(&direct->count));
+    MTL4RenderPipelineDescriptor *other=descriptor(0,16);
+    other.fragmentFunctionDescriptor=function(lib,@"g3_test_other");
+    CHECK([p pipelineForKey:@"other" descriptor:other error:nil]);
+    [p waitUntilIdle];
+    CHECK(atomic_load(&direct->count)==1);
+    for (unsigned i=0;i<18;++i) {
+        CHECK([p pipelineForKey:@"real" descriptor:descriptor(i,16) error:nil]);
+        [p waitUntilIdle];
+        CHECK(atomic_load(&direct->count)==(int)(2+i+MIN(i+1,16u)));
+    }
+    CHECK([p pipelineForKey:@"predicted" descriptor:descriptor(0,20) error:nil]);
+    [p waitUntilIdle];
+    CHECK(atomic_load(&direct->count)==35);
+    CHECK([p pipelineForKey:@"beyond-budget" descriptor:descriptor(17,20) error:nil]);
+    CHECK(atomic_load(&direct->count)==36);
+    [p waitUntilIdle];
+    G3PsoCompileCounts built=p.compileCounts;
+    CHECK(built.warm==16 && built.spWarm==16 && built.demand==20 && !built.unkeyed);
     return 0;
 }
 
@@ -875,7 +951,7 @@ static int embeddedRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLL
 // Exceed the old 12 x 24 ceiling with distinct real Metal descriptors,
 // then add short gameplay batches that used to evict the start of the list.
 static int largeArchiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
-    enum { SeedRows=300, ShortBatches=12 };
+    enum { SeedRows=300, ShortBatches=24 };
     CountingCompiler *direct=[CountingCompiler new];
     direct->fail=YES;
     G3MetalPipelines *encoder=cache(device,direct,library,bytes,nil);
@@ -892,7 +968,11 @@ static int largeArchiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<
         liveImageDigest:nil seedData:[seed dataUsingEncoding:NSUTF8StringEncoding] shaderID:sid prebaked:nil];
     [p waitUntilIdle];
     for (unsigned i=0;i<SeedRows+ShortBatches;++i) @autoreleasepool {
-        id<MTLRenderPipelineState> pipe=[p pipelineForKey:@"large" descriptor:makeDescriptor(library,16+i*4) error:nil];
+        NSError *error=nil;
+        id<MTLRenderPipelineState> pipe=[p pipelineForKey:@"large" descriptor:makeDescriptor(library,16+i*4) error:&error];
+        if (!pipe.reflection)
+            fprintf(stderr,"large row=%u captures=%llu writes=%llu direct=%d error=%s\n",i,p.archiveCounts.compiled,
+                    p.archiveCounts.saved,atomic_load(&direct->count),error.description.UTF8String ?: "none");
         CHECK(pipe.reflection);
         if (i>=SeedRows) [p waitUntilIdle];
     }
@@ -1159,6 +1239,10 @@ int main(int argc, const char *argv[]) {
             NSString *mode=@(argv[3]);
             NSURL *root=[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES];
             if ([mode isEqual:@"campaign"]) return campaignRound(root,device,library,bytes);
+            if ([mode isEqual:@"spartan"]) return spartanRound(root,device,library,bytes);
+#if G3_PLAY_ASPECT
+            if ([mode isEqual:@"samples"]) return sampleRound(root,device,library,bytes);
+#endif
             if ([mode hasPrefix:@"overflow-"])
                 return overflowRound([mode isEqual:@"overflow-warm"],root,device,library,bytes);
             if ([mode hasPrefix:@"embedded-"]) return embeddedRound(mode,root,device,library,bytes);

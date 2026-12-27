@@ -454,6 +454,9 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     const G3LiveLibraryCounts built=cache.liveLibraryCounts;
     g3RenderLog("shader-live-session translatedVS=%u translatedPS=%u libraryWarm=%u libraryDemand=%u knownSource=%u",
                 atomic_load(&_translatedVS),atomic_load(&_translatedPS),built.warm,built.demand,built.knownSource);
+    const G3PsoCompileCounts pso=cache.compileCounts;
+    g3RenderLog("pso-compile-session prep=%u warm=%u demand=%u unkeyed=%u spWarm=%u",
+                pso.prep,pso.warm,pso.demand,pso.unkeyed,pso.spWarm);
 }
 #if TARGET_OS_IOS
 - (void)flushPipelineArchive {

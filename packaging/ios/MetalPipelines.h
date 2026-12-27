@@ -12,6 +12,8 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 // Successful Metal library builds from validated live draw records. A
 // source available at launch can be built on either path, even on a PSO hit.
 typedef struct { unsigned warm, demand, knownSource; } G3LiveLibraryCounts;
+// spWarm counts the SpartanPort subset of warm. Archive hits are excluded.
+typedef struct { unsigned prep, warm, demand, unkeyed, spWarm; } G3PsoCompileCounts;
 
 // Populate only from a verified paired image index before starting prewarm.
 // Recipes carry the payload digest, never a file offset or a process token.
@@ -117,6 +119,7 @@ typedef struct { unsigned warm, demand, knownSource; } G3LiveLibraryCounts;
                                                              error:(NSError * _Nullable * _Nullable)error;
 - (void)flushArchive;
 - (G3ArchiveCounts)archiveCounts;
+- (G3PsoCompileCounts)compileCounts;
 - (G3LiveLibraryCounts)liveLibraryCounts;
 
 // Optional look-ahead when the caller already knows an upcoming descriptor.

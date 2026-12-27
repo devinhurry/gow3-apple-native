@@ -13,10 +13,10 @@
 #import <stdatomic.h>
 #import <unistd.h>
 
-// A full 512-row warm list takes eight ordinary files. Leave room for
-// short launches, the separate preparation batch and older partial files.
-// Bound the linear lookup as well as the bytes retained on disk.
-enum { EpochEntries=64, EpochsPending=2, MaxFiles=24,
+// Indexed lookups go directly to a file. Leave room for sparse live and
+// idle flushes while bounding open files and unindexed probes independently
+// of the 96 MiB disk budget.
+enum { EpochEntries=64, EpochsPending=2, MaxFiles=64,
        MaxFile=24*1024*1024, MaxTotal=96*1024*1024,
        LiveEpochEntries=64, LiveReservedFiles=2, MaxLiveFile=8*1024*1024,
        LiveIdleSeconds=20, ReceiptTransactionMax=MaxFiles+1 };

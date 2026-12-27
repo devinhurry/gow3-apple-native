@@ -245,7 +245,7 @@ bool g3LiveAddRecord(G3LiveCache *cache,const void *data,size_t size) try {
     return true;
 } catch (...) { return false; }
 
-static Record encodeRecord(const Translation &entry,const gcn_compile_desc &d) try {
+static Record encodeRecord(const Translation &entry) try {
     if (entry.source.empty() || entry.source.size()>G3LiveRecordPartLimit) return {};
     void *raw=nullptr; size_t n=0;
     auto status=gcn_shader_serialize(entry.shader.get(),&raw,&n);
@@ -260,12 +260,19 @@ static Record encodeRecord(const Translation &entry,const gcn_compile_desc &d) t
         for (unsigned i=0;i<4;i++) p[off+i]=uint8_t(v>>(8*i));
     };
     memcpy(p,"G3LREC01",8); le32(8,uint32_t(entry.id)); le32(12,uint32_t(entry.id>>32));
-    le32(16,entry.vertex); le32(20,uint32_t(d.code_size)); le32(24,uint32_t(n)); le32(28,uint32_t(s));
-    CC_SHA256(d.code,(CC_LONG)d.code_size,p+32);
+    const uint32_t codeBytes=uint32_t(entry.code.size()*sizeof(uint32_t));
+    le32(16,entry.vertex); le32(20,codeBytes); le32(24,uint32_t(n)); le32(28,uint32_t(s));
+    CC_SHA256(entry.code.data(),codeBytes,p+32);
     memcpy(p+G3LiveRecordHeader,raw,n); memcpy(p+G3LiveRecordHeader+n,entry.source.data(),s);
     CC_SHA256(p,(CC_LONG)(out->size()-G3LiveRecordDigest),p+out->size()-G3LiveRecordDigest);
     return out;
 } catch (...) { return {}; }
+
+static void prepareRecord(const G3LiveCache *cache,Translation &entry) {
+    if (!cache->recordCaching || cache->encodedBytes>=G3LiveRecordMemoryLimit) return;
+    Record r=encodeRecord(entry);
+    if (r && r->size()<=G3LiveRecordMemoryLimit-cache->encodedBytes) entry.record=std::move(r);
+}
 
 bool g3LivePrebake(G3LiveCache *cache, int fd, uint64_t fileOffset, uint64_t size, const uint8_t *expectedIndex) try {
     if (!cache || cache->offline || !cache->entries.empty()) return false;
@@ -284,6 +291,22 @@ const char *g3LiveFallbackSource(G3LiveResult result) try {
     entry.library.clear();
     return entry.source.c_str();
 } catch (...) { return nullptr; }
+
+// The paired library has fixed multisample arguments. Give its re-emitted
+// fragment the same source-based identity as other validated live programs.
+// Only the just-resolved specialization may be replaced on this serial worker.
+bool g3LiveReemitForSingleSample(G3LiveCache *cache,G3LiveResult *live) {
+    if (!cache || !live || cache->entries.empty()) return false;
+    auto &entry=cache->entries.front();
+    if (live->entry!=&entry || live->token!=entry.token || entry.library.empty() ||
+        !g3LiveFallbackSource(*live)) return false;
+    if (!entry.vertex) {
+        prepareRecord(cache,entry);
+        if (entry.record) cache->encodedBytes+=entry.record->size();
+    }
+    *live=entry.result(false);
+    return true;
+}
 
 // PS4Recomp ps4_gnm_shader_cache.mm Lookup. A route narrows the search,
 // it never proves compatibility. ID aliases share a verified code family.
@@ -442,12 +465,6 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
         gcn_shader_get_info(raw, &info);
         checkSupported(info);
         entry.source = metal(entry);
-        if (cache->recordCaching && cache->encodedBytes<G3LiveRecordMemoryLimit) {
-            Record r=encodeRecord(entry,d);
-            if (r && r->size()<=G3LiveRecordMemoryLimit-cache->encodedBytes) {
-                entry.record=std::move(r);
-            }
-        }
     }
     if (!entry.restoredFromDisk) bind(entry);
     // Never recycle a token while a pipeline from this screen can still exist.
@@ -457,6 +474,7 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
     // Slot reuse never implies token reuse or a compatible pipeline.
     entry.slot = entries.size() < G3LiveCacheLimit ? unsigned(entries.size()) : entries.back().slot;
     entry.code = std::move(code);
+    if (!baked && !entry.restoredFromDisk) prepareRecord(cache,entry);
     entries.push_front(std::move(entry));
     try {
         cache->byProgram.emplace(id, entries.begin());

@@ -24,6 +24,7 @@ using namespace metal;
 struct VertexIn { float4 position [[attribute(0)]]; };
 vertex float4 g3_test_vertex(VertexIn v [[stage_in]]) { return v.position; }
 fragment float4 g3_test_fragment() { return float4(0.2, 0.4, 0.6, 1.0); }
+fragment float4 g3_test_other() { return float4(0.6, 0.4, 0.2, 1.0); }
 kernel void g3_live(device uint *out [[buffer(0)]], uint id [[thread_position_in_grid]]) {
     out[id] = id + 7;
 }
@@ -86,7 +87,9 @@ class MetalPipelineCache(unittest.TestCase):
         members=set(re.findall(r'^    "([0-9a-f]{64})",',plan,re.M))
         self.assertEqual(seed[0],b"# GOW3-PSO-SEED-1\t"+target)
         self.assertEqual(len(members),13)
-        self.assertEqual(len(members & {hashlib.sha256(row).hexdigest() for row in seed if row.startswith(b"R\t")}),13)
+        samples=[json.loads(row[2:])[1][2][0] for row in seed if row.startswith(b"R\t")
+                 and hashlib.sha256(row).hexdigest() in members]
+        self.assertEqual(samples, [2]*13)
 
     @unittest.skipUnless(platform.machine() == "arm64", "requires native Apple Silicon")
     def test_macos_split_archive_cold_warm_corrupt(self):
@@ -98,7 +101,7 @@ class MetalPipelineCache(unittest.TestCase):
             self.run_command("xcrun","-sdk","macosx","metallib",str(air),"-o",str(lib))
             self.run_command("xcrun","--sdk","macosx","clang","-fobjc-arc","-fblocks",
                              "-Wall","-Wextra","-Werror","-arch","arm64","-mmacosx-version-min=26.0",
-                             "-DGOW3_IOS_PLAY=1","-DG3_TEST_STARTUP_WARMUP=1","-I",str(HEADER_DIR),
+                             "-DGOW3_IOS_PLAY=1","-DG3_TEST_STARTUP_WARMUP=1","-DG3_PLAY_ASPECT=1","-I",str(HEADER_DIR),
                              str(HARNESS),str(SOURCE),str(ARCHIVE),
                              "-framework","Foundation","-framework","Metal","-o",str(app))
             cache=base/"isolated"
@@ -124,6 +127,7 @@ class MetalPipelineCache(unittest.TestCase):
                                           env={**env, "G3_PSO_ARCHIVE": "1", "G3_PSO_MANIFEST": "1"})
                 print(result.stdout.strip())
                 generations.append(len(list(large.rglob("*.mtl4a"))))
+            self.assertGreater(generations[0], 24)
             self.assertGreater(generations[0], generations[1])
             self.assertEqual(generations[1], generations[2])
             env = {**env, "G3_PSO_ARCHIVE": "1", "G3_PSO_MANIFEST": "1", "G3_PSO_PRIORITY": "1"}
@@ -131,6 +135,10 @@ class MetalPipelineCache(unittest.TestCase):
                 result = self.run_command(str(app), str(lib), str(base / "overflow"), phase, env=env)
                 print(result.stdout.strip())
             campaign = base / "campaign"
+            self.run_command(str(app), str(lib), str(base / "spartan"), "spartan",
+                             env={**env, "G3_PSO_ARCHIVE": "0"})
+            self.run_command(str(app), str(lib), str(base / "samples"), "samples",
+                             env={**env, "G3_PSO_ARCHIVE": "0"})
             self.run_command(str(app), str(lib), str(campaign), "campaign",
                              env={**env, "G3_PSO_CAPTURE_SEED": "1", "G3_PSO_ARCHIVE": "0"})
             for name in ("pso_user.tsv", "pso_seed_capture.tsv"):

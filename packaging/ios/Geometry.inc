@@ -838,11 +838,21 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     // draw can reach an old exact key, whether on vertex or fragment side.
     // Metal batches independently own their in-flight pipeline states.
     g3DrawPsoRetireToken(_drawLiveKeys,&_drawPipelines,slot->token,g3DropPipeline);
+#if G3_PLAY_ASPECT
+    if (_singleSample && live.librarySize) {
+        for (unsigned i=0;i<stage->images;++i) {
+            if (stage->descriptors[stage->imageAt[i]+3]>>28!=14) continue;
+            if (!g3LiveReemitForSingleSample(_liveShaders,&live)) return nil;
+            break;
+        }
+    }
+#endif
     if (_pipelineCache.acceptsLiveVariants && live.record && live.recordSize) {
         NSData *record=[NSData dataWithBytes:live.record length:live.recordSize];
         NSString *entry=nil;
         id<MTLLibrary> lib=[_pipelineCache liveVariantLibraryForRecord:record entryName:&entry];
         if (lib && entry) {
+            slot->prebaked=NO;
             slot->token=live.token;
             slot->library=lib;
             slot->psoEntry=entry;
@@ -852,20 +862,6 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             return lib;
         }
     }
-#if G3_PLAY_ASPECT
-    if (_singleSample && live.librarySize) {
-        // A paired 2x metallib has a fixed argument type. Re-emit from its
-        // validated specialization only for stages with multisample inputs.
-        for (unsigned i=0;i<stage->images;++i) {
-            if (stage->descriptors[stage->imageAt[i]+3]>>28!=14) continue;
-            live.source=g3LiveFallbackSource(live);
-            if (!live.source) return nil;
-            live.library=NULL;
-            live.librarySize=0;
-            break;
-        }
-    }
-#endif
     id<MTLLibrary> lib=g3LiveLibrary(_compiler,_liveLibraries,live,error);
     if (lib && slot->prebaked && [_pipelineCache registerPrebakedLibrary:lib bytes:live.library length:live.librarySize])
         slot->psoEntry=@"g3_live";

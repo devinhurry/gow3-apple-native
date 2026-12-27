@@ -199,6 +199,25 @@ int main(int argc, char **argv) { @autoreleasepool {
         mem.data[21]=uint32_t(program>>32);
         assert(!probe(&again));
         assert(resolve(&again) && again.library && !again.translated && again.token!=token);
+        // Single-sample re-emission keeps the checked specialization, makes
+        // a live record and never changes the object behind a stale token.
+        g3LiveRecordCaching(cache,true);
+        assert(!g3LiveReemitForSingleSample(cache,&first));
+        assert(g3LiveReemitForSingleSample(cache,&again));
+        assert(!again.library && again.source && again.record && again.recordSize);
+        G3LiveRecordView view{};
+        assert(g3ParseLiveRecord(again.record,again.recordSize,&view));
+        assert(view.program==program && !view.vertex && view.codeBytes==64);
+        assert(view.sourceBytes==strlen(again.source) && !memcmp(view.source,again.source,view.sourceBytes));
+        uint8_t codeHash[32]; CC_SHA256(mem.data.data(),64,codeHash);
+        assert(!memcmp(view.codeSHA,codeHash,32));
+        assert(!g3LiveReemitForSingleSample(cache,&again));
+        assert(probe(&other) && other.token==again.token && other.record==again.record);
+        g3LiveDestroy(cache);
+        cache=g3LiveCreate(); assert(cache);
+        fd=open(argv[2],O_RDONLY); assert(fd>=0);
+        assert(g3LivePrebake(cache,fd,0,length,nullptr)); close(fd);
+        assert(resolve(&again) && again.library && !again.translated);
         // If the driver rejects the paired library, regenerate source from
         // the restored plan. Subsequent probes must retain this exact token.
         const uint32_t restored=again.token;
