@@ -15,6 +15,7 @@ typedef struct {
 #include "PrePlayGraphics.h"
 #if G3_PLAY_ASPECT
 #include "AdaptiveScene.h"
+typedef struct { uint64_t scene; G3PlayExtent picture; } G3SceneRequest;
 #import "SpatialOutput.h"
 #import <mach-o/getsect.h>
 #import <mach-o/ldsyms.h>
@@ -367,10 +368,11 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
 #if G3_PLAY_ASPECT
-    _Atomic(uint64_t) _requestedScene, _publishedScene;
+    _Atomic(G3SceneRequest) _requestedScene;
+    _Atomic(uint64_t) _publishedScene;
     _Atomic(uint64_t) _slotScene[16];
     id<MTLTexture> _scanoutTargets[16];
-    G3PlayExtent _guestSize, _scene;
+    G3PlayExtent _guestSize, _scene, _picture;
     G3AdaptiveScene _adaptiveScene;
     id<MTLLibrary> _resizeLibrary;
     NSMutableDictionary<NSNumber *,id<MTLRenderPipelineState>> *_resizePipelines;
@@ -690,8 +692,11 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
     if (!_queue || !_pipeline) return NO;
 #if G3_PLAY_ASPECT
     _guestSize=(G3PlayExtent){width,height};
-    const uint64_t request=atomic_load(&_requestedScene);
-    _scene=request==G3_SCENE_AUTO60 ? g3AdaptiveExtent(432,_guestSize) : g3UnpackScene(request);
+    const G3SceneRequest request=atomic_load(&_requestedScene);
+    // The boot loader published the registered size. A viewport request
+    // received during startup still needs to reach the first frame boundary.
+    _picture=_guestSize;
+    _scene=request.scene==G3_SCENE_AUTO60 ? g3AdaptiveExtent(432,_picture) : g3UnpackScene(request.scene);
     if (!_scene.width) _scene=_guestSize;
     atomic_store(&_publishedScene,g3PackScene(_scene));
 #endif
@@ -2566,9 +2571,20 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #if G3_INTERNAL_RASTER_METRICS
     g3RasterMetrics("fullscreen",target,z,slot,draw->width,draw->height,NULL,0,0);
 #endif
-    [encoder setViewport:(MTLViewport){0,0,target.width,target.height,0,1}];
+    MTLViewport postViewport={0,0,target.width,target.height,0,1};
+#if G3_PLAY_ASPECT
+    // Opening cards use a direct 16:9 textured triangle, before the game
+    // has a camera. Fit just that layer over its full-screen black clear.
+    if (slot<16 && draw->texture && !draw->vertex_count) {
+        postViewport.width=target.width*1280.0/_picture.width;
+        postViewport.height=target.height*720.0/_picture.height;
+        postViewport.originX=(target.width-postViewport.width)*.5;
+        postViewport.originY=(target.height-postViewport.height)*.5;
+    }
+#endif
+    [encoder setViewport:postViewport];
 #if G3_AIR_NATIVE_UI_TRACE
-    const float actualViewport[]={0,0,target.width,target.height};
+    const float actualViewport[]={postViewport.originX,postViewport.originY,postViewport.width,postViewport.height};
     const bool traceRect=g3AirUiTraceDraw(draw,"fullscreen_encoded",slot,target,image,actualViewport,
                                          (draw->second!=0)|((unsigned)draw->post_blend<<1));
     if ((traceRect
@@ -3726,7 +3742,11 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     const uint64_t pacingPicture=pacingDisplay ? (plan ? sourcePicture : _displayRing->picture) : 0;
 #endif
     float aspect = ((float)target.width / target.height) * (float)source.height / source.width;
-    if (plan && !drawable) aspect=1; // Preserve the entire picture when rounding the flow extent.
+#if G3_PLAY_ASPECT
+    // Play projects into the complete registered surface. Its storage size
+    // no longer describes the camera or the output view after a live switch.
+    if (self.showVideo || plan || !drawable) aspect=1;
+#endif
     float crop[] = {fminf(1,aspect), fminf(1,1/aspect)};
     id<MTLBuffer> uv = [_device newBufferWithBytes:crop length:sizeof(crop) options:MTLResourceStorageModeShared];
     if (!uv) return NO;

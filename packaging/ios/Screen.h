@@ -9,7 +9,8 @@
 #if G3_PLAY_ASPECT
 @property(nonatomic) G3PlayQuality playQuality;
 @property(atomic) BOOL metalFXEnabled;
-@property(nonatomic) CGSize playViewport;
+@property(atomic) CGSize playViewport;
+- (BOOL)requestViewport:(CGSize)viewport scene:(G3PlayExtent)size adaptive:(BOOL)adaptive;
 - (BOOL)requestAdaptiveScene;
 - (BOOL)requestSceneSize:(G3PlayExtent)size;
 @property(nonatomic, readonly) G3PlayExtent currentSceneSize;

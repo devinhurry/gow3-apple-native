@@ -28,40 +28,48 @@ static void checkOverlays(void) {
     const G3PlayExtent phone=g3PlayExtent(720,2736,1260);
     float quad[4][5]={{384,-9},{416,9},{416,-9},{384,9}};
     float vp[]={782,782,-360,360,0.5f,0.5f};
-    assert(!g3PlayApplyOverlay(movieVS,0,phone,quad,vp));
+    assert(!g3PlayApplyOverlay(movieVS,0,phone,phone,quad,vp));
     quad[3][0]=390;
-    assert(!g3PlayApplyOverlay(movieVS,moviePS,phone,quad,vp));
+    assert(!g3PlayApplyOverlay(movieVS,moviePS,phone,phone,quad,vp));
     quad[3][0]=384;
     vp[1]=700;
-    assert(!g3PlayApplyOverlay(movieVS,moviePS,phone,quad,vp));
+    assert(!g3PlayApplyOverlay(movieVS,moviePS,phone,phone,quad,vp));
     vp[1]=782;
     const float original[]={782,782,-360,360,0.5f,0.5f};
-    assert(g3PlayApplyOverlay(movieVS,moviePS,phone,quad,vp)==G3OverlayMovie);
+    assert(g3PlayApplyOverlay(movieVS,moviePS,phone,phone,quad,vp)==G3OverlayMovie);
     assert(!memcmp(original,vp,sizeof(vp)));
 
     float stock[]={640,640,-360,360,1,0};
-    assert(!g3PlayApplyOverlay(movieVS,moviePS,(G3PlayExtent){1280,720},quad,stock));
+    assert(!g3PlayApplyOverlay(movieVS,moviePS,(G3PlayExtent){1280,720},(G3PlayExtent){1280,720},quad,stock));
     assert(stock[0]==640 && stock[2]==-360);
+    // A 16:9 allocation can present a tall movie or a wide menu without
+    // changing its logical viewport, center or scissor.
+    const G3PlayExtent storage={1280,720},tall={1280,960};
+    assert(g3PlayApplyOverlay(movieVS,moviePS,storage,tall,quad,stock)==G3OverlayMovie);
+    assert(stock[0]==640 && stock[2]==-270 && stock[3]==360);
+    stock[2]=-360;
+    assert(g3PlayApplyOverlay(0x4aec30af299c282c,0x4aec30af92955845,storage,phone,quad,stock)==G3OverlayCover);
+    assert(stock[0]==782 && stock[1]==640 && stock[3]==360);
     float tablet[]={640,640,-480,480,1,0};
-    assert(g3PlayApplyOverlay(movieVS,moviePS,(G3PlayExtent){1280,960},quad,tablet)==G3OverlayMovie);
+    assert(g3PlayApplyOverlay(movieVS,moviePS,(G3PlayExtent){1280,960},(G3PlayExtent){1280,960},quad,tablet)==G3OverlayMovie);
     assert(tablet[0]==640 && tablet[1]==640 && tablet[2]==-360 && tablet[3]==480);
     assert(tablet[3]+tablet[2]==120 && tablet[3]-tablet[2]==840);
     tablet[2]=-480;
     assert(g3PlayApplyOverlay(0x042f13b5d3f8b18c,0x042f13b53cf97b6a,
-                              (G3PlayExtent){1280,960},quad,tablet)==G3OverlayCover);
+                              (G3PlayExtent){1280,960},(G3PlayExtent){1280,960},quad,tablet)==G3OverlayCover);
     assert(fabsf(tablet[0]-640*4.f/3)<0.001f && tablet[2]==-640);
     float wide[]={840,840,-360,360,1,0};
     assert(g3PlayApplyOverlay(0x4aec30af299c282c,0x4aec30af92955845,
-                              (G3PlayExtent){1680,720},quad,wide)==G3OverlayCover);
+                              (G3PlayExtent){1680,720},(G3PlayExtent){1680,720},quad,wide)==G3OverlayCover);
     assert(wide[0]==840*21.f/16 && wide[2]==-360*21.f/16);
     float reveal[4][5]={{-8.6245f,-4.8513f},{8.6245f,4.8513f},
                         {8.6245f,-4.8513f},{-8.6245f,4.8513f}};
     float title[]={782,782,-360,360,1,0};
-    assert(!g3PlayApplyOverlay(0x076e84f91d7d292e,0x076e84f998e69113,phone,quad,title));
-    assert(g3PlayApplyOverlay(0x076e84f91d7d292e,0x076e84f998e69113,phone,reveal,title)==G3OverlayCover);
+    assert(!g3PlayApplyOverlay(0x076e84f91d7d292e,0x076e84f998e69113,phone,phone,quad,title));
+    assert(g3PlayApplyOverlay(0x076e84f91d7d292e,0x076e84f998e69113,phone,phone,reveal,title)==G3OverlayCover);
     assert(fabsf(title[0]-782*1564.f/1280)<0.001f && fabsf(title[2]+360*1564.f/1280)<0.001f);
     assert(title[1]==782 && title[3]==360 && title[4]==1 && title[5]==0);
-    assert(!g3PlayApplyOverlay(0x076e84f91d7d292e,0x076e84f998e69113,phone,reveal,title));
+    assert(!g3PlayApplyOverlay(0x076e84f91d7d292e,0x076e84f998e69113,phone,phone,reveal,title));
 }
 int main(void) {
     checkOverlays();

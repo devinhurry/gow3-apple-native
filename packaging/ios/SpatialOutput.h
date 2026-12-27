@@ -3,8 +3,8 @@
 #import <MetalFX/MetalFX.h>
 #include "PlayAspect.h"
 
-// Keep the full VideoOut aspect. The final display triangle still applies
-// the same center crop as the linear path when the window has changed shape.
+// Scale both axes uniformly for MetalFX. The final display triangle maps
+// the entire intermediate texture to the live picture, just as for linear.
 static inline G3PlayExtent g3SpatialExtent(unsigned iw,unsigned ih,unsigned w,unsigned h) {
     if (!iw || !ih || w<=iw || h<=ih) return (G3PlayExtent){0};
     double scale=fmax((double)w/iw,(double)h/ih);

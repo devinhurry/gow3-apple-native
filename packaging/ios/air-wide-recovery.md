@@ -1,7 +1,7 @@
 # Native aspect ratio on Apple Silicon
 
-iOS Play and the Mac Metal 4 replay use the same launch-time projection.
-The game takes the landscape aspect of the initial viewport, limited to
+iOS Play and the Mac Metal 4 replay share a live camera projection.
+The game takes the landscape aspect of the current viewport, limited to
 4:3 through 21:9. Wider screens add horizontal field of view (Hor+).
 Taller screens add vertical field of view (Vert+). The 720p and 540p
 settings select the original 16:9 base before either axis expands.
@@ -9,7 +9,11 @@ Manual output width controls presentation separately from game resolution.
 
 Both hosts compile the same display operands and camera sites offline.
 At startup the loader binds dimensions in the private mapped image, leaving
-the packaged profiles unchanged. Changing the game aspect requires a restart.
+the packaged profiles unchanged. The logical VideoOut and CPU readback
+layout stay fixed. A frame boundary publishes the new projection and adjusts
+the scene preset. Each camera function samples aspect and focal scale together.
+The final display pass samples the complete surface, including when a custom
+scene keeps its original pixel dimensions.
 
 ## Historical diagnostics
 

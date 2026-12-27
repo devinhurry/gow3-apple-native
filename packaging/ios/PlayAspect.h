@@ -7,9 +7,11 @@ typedef struct { unsigned width, height; } G3PlayExtent;
 
 #if G3_PLAY_ASPECT
 G3PlayExtent g3PlayBoundExtent(void);
+void g3PublishProjection(G3PlayExtent picture);
+float g3CameraProjection(float *focalScale);
 #endif
 
-// Fit a preset to the launch camera. Exact custom scene sizes bypass this
+// Fit a preset to the current camera. Exact custom scene sizes bypass this
 // calculation and retain the same projection and UI layout.
 static inline G3PlayExtent g3PlayExtent(unsigned baseHeight, double w, double h) {
     if (!baseHeight || baseHeight>16384 || !isfinite(w) || !isfinite(h) || w<=0 || h<=0)

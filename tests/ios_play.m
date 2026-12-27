@@ -35,6 +35,17 @@ static _Atomic bool windowClosed;
 static __weak NSWindow *interactiveWindow;
 static uint64_t changed,previousChanged,compareNS;
 
+#if G3_PLAY_ASPECT
+static unsigned scenePreset=720;
+static BOOL adaptiveScene;
+static G3PlayExtent customScene;
+
+static BOOL changePicture(G3Screen *screen,CGSize view) {
+    G3PlayExtent size=scenePreset ? g3PlayExtent(scenePreset,view.width,view.height) : customScene;
+    return [screen requestViewport:view scene:size adaptive:adaptiveScene];
+}
+#endif
+
 // Key state lives on the AppKit thread. Controller.m atomically combines this
 // virtual pad with a connected GameController when the guest reads it.
 @interface G3HostView : MTKView
@@ -51,7 +62,15 @@ static uint64_t changed,previousChanged,compareNS;
 #if G3_PLAY_ASPECT
 - (void)layout {
     [super layout];
+    G3Screen *screen=readbackScreen;
+    if (screen.showVideo && !self.inLiveResize && !NSIsEmptyRect(self.bounds) &&
+        !CGSizeEqualToSize(screen.playViewport,self.bounds.size) && !changePicture(screen,self.bounds.size))
+        NSBeep();
     if (_outputHeight) g3ApplyOutput(self,_outputHeight);
+}
+- (void)viewDidEndLiveResize {
+    [super viewDidEndLiveResize];
+    self.needsLayout=YES;
 }
 - (void)chooseOutput {
     NSAlert *alert=[NSAlert new];
@@ -141,7 +160,10 @@ static uint64_t changed,previousChanged,compareNS;
                 CGSize view=screen.playViewport;
                 next=g3PlayExtent(choice==NSAlertThirdButtonReturn ? 540 : 720,view.width,view.height);
             }
-            if (![screen requestSceneSize:next]) NSBeep();
+            if (![screen requestSceneSize:next]) { NSBeep(); return; }
+            adaptiveScene=NO;
+            scenePreset=choice==NSAlertFirstButtonReturn ? 0 : choice==NSAlertThirdButtonReturn ? 540 : 720;
+            customScene=next;
         }];
         return;
     }
@@ -257,7 +279,38 @@ static unsigned interval = 60;
 static uint64_t last;
 static unsigned previous;
 static uint64_t previousFlips;
+#if G3_PLAY_ASPECT || G3_INTERNAL_RASTER_METRICS
+@interface G3Screen (PictureTest)
+- (BOOL)renderSource:(id<MTLTexture>)source target:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
+          completion:(void (^)(NSError *))completion retire:(void (^)(void))retire accepted:(BOOL *)accepted error:(NSError **)error;
+@end
+#endif
+
+#if G3_PLAY_ASPECT
+// Exercise the final Metal pass for a live viewport change. Keep the raw
+// VideoOut readback used by normal captures and timing checks unchanged.
+static id<MTLTexture> pictureOutput(id<MTLTexture> source) {
+    G3PlayExtent picture=readbackScreen.playExtent;
+    if (source.width==picture.width && source.height==picture.height) return source;
+    MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:picture.width height:picture.height mipmapped:NO];
+    desc.usage=MTLTextureUsageRenderTarget;
+    id<MTLTexture> result=[readbackScreen.device newTextureWithDescriptor:desc];
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    __block NSError *failure=nil;
+    if (!result || ![readbackScreen renderSource:source target:result drawable:nil completion:^(NSError *error) {
+        failure=error;
+        dispatch_semaphore_signal(done);
+    } retire:nil accepted:NULL error:NULL] || dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)) || failure)
+        return nil;
+    return result;
+}
+#endif
 static void snapshot(id<MTLTexture> image) {
+#if G3_PLAY_ASPECT
+    image=pictureOutput(image);
+    if (!image) { gow3_ios_post_stop("Metal picture capture failed"); return; }
+#endif
     NSUInteger w = image.width, h = image.height;
     NSMutableData *pixels = [NSMutableData dataWithLength:w*h*4];
     if (![readbackScreen readTexture:image region:MTLRegionMake2D(0,0,w,h)
@@ -320,10 +373,6 @@ void g3_host_video_closed(void) {
 }
 
 #if G3_INTERNAL_RASTER_METRICS
-@interface G3Screen (Proof)
-- (BOOL)renderSource:(id<MTLTexture>)source target:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
-          completion:(void (^)(NSError *))completion error:(NSError **)error;
-@end
 static void rasterProofOutput(id<MTLTexture> source,unsigned frame) {
     const char *setting=getenv("G3_PROOF_OUTPUT_WIDTH");
     if(!setting || (frame!=30 && frame!=300)) return;
@@ -338,7 +387,7 @@ static void rasterProofOutput(id<MTLTexture> source,unsigned frame) {
     BOOL started=[readbackScreen renderSource:source target:texture drawable:nil completion:^(NSError *error){
         failure=error;
         dispatch_semaphore_signal(done);
-    } error:nil];
+    } retire:nil accepted:NULL error:NULL];
     BOOL ok=started && !dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)) && !failure;
     printf("raster-proof final-offscreen frame=%u input=%lux%lu target=%lux%lu ok=%u\n",
            frame,source.width,source.height,texture.width,texture.height,(unsigned)ok);
@@ -513,17 +562,25 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
     }
     ++frames;
 #if G3_PLAY_ASPECT
-    if (!interactive && !access("scene-size",F_OK)) {
-        FILE *request=fopen("scene-size","r");
+    BOOL picture=!interactive && !access("picture-size",F_OK);
+    if (!interactive && (picture || !access("scene-size",F_OK))) {
+        const char *path=picture ? "picture-size" : "scene-size";
+        FILE *request=fopen(path,"r");
         G3PlayExtent size;
         char input[32]={};
         size_t length=request ? fread(input,1,sizeof(input),request) : 0;
         BOOL ok=request && feof(request);
         if (request && fclose(request)) ok=NO;
         if (length && input[length-1]=='\n') input[--length]=0;
-        if (!ok || length!=strlen(input) || !g3ParseScene(input,&size) ||
-            unlink("scene-size") || ![readbackScreen requestSceneSize:size])
-            gow3_ios_post_stop("Invalid scene-size request");
+        if (!ok || length!=strlen(input) || !g3ParseScene(input,&size) || unlink(path))
+            gow3_ios_post_stop("Invalid picture or scene request");
+        else if (picture) {
+            CGSize view=CGSizeMake(size.width,size.height);
+            if (!changePicture(readbackScreen,view))
+                gow3_ios_post_stop("Rejected picture-size request");
+            printf("Picture at output %u: %ux%u\n",frames,size.width,size.height);
+        } else if (![readbackScreen requestSceneSize:size]) gow3_ios_post_stop("Rejected scene-size request");
+        else { scenePreset=0; adaptiveScene=NO; customScene=size; }
     }
 #endif
 #if G3_AIR_NATIVE_UI_TRACE && G3_AIR_GAIA_HEADLESS
@@ -642,9 +699,10 @@ static int reportRun(int code,G3BootReport report,NSDictionary *pins) {
 static BOOL configureScene(G3Screen *screen) {
     const char *scene=getenv("G3_SCENE_SIZE");
     if (!scene) return YES;
-    if (!strcmp(scene,"auto60")) return [screen requestAdaptiveScene];
-    G3PlayExtent size;
-    return g3ParseScene(scene,&size) && [screen requestSceneSize:size];
+    scenePreset=0;
+    adaptiveScene=!strcmp(scene,"auto60");
+    if (adaptiveScene) return [screen requestAdaptiveScene];
+    return g3ParseScene(scene,&customScene) && [screen requestSceneSize:customScene];
 }
 #endif
 

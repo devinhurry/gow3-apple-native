@@ -33,7 +33,8 @@ static inline UIMenu *g3MobileAspectMenu(G3PictureAspect selected,void (^selectA
     return [UIMenu menuWithTitle:[@"画面比例  ·  " stringByAppendingString:g3AspectLabel(selected)] children:items];
 }
 
-// The launch viewport sets the camera, logical VideoOut and scene presets.
+// The current viewport drives the live camera and scene presets. Only the
+// launch value also determines the registered VideoOut allocation.
 static inline CGSize g3PictureViewport(CGSize bounds,G3PictureAspect aspect) {
     if (aspect==G3PictureFill) return bounds;
     CGFloat ratio=aspect==G3Picture16x9 ? 16./9. : 4./3.;

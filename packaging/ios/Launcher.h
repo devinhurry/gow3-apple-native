@@ -314,7 +314,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
         button.selected=button==sender;
         [button setBackgroundImage:button.selected ? _stroke : nil forState:UIControlStateNormal];
     }
-    if (sender==_graphics && self.returnToGame) _foot.text=@"切换比例后先居中裁切，视野和帧率下次启动生效。";
+    if (sender==_graphics && self.returnToGame) _foot.text=@"画面比例和分辨率立即生效，帧率设置下次启动生效。";
     else if (sender==_input) _foot.text=@"未连接手柄时手机震动，连接后只震动手柄。";
     else if (sender==_effects) _foot.text=@"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。";
     else if (sender==_diagnostics) _foot.text=@"下次启动游戏时记录到 log.txt";

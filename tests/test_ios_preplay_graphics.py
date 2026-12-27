@@ -247,10 +247,13 @@ int main(void) {
         self.assertIn("g3ApplyOutput(_art,height)",app)
         self.assertIn("[fx encodeToCommandBuffer:commands]",screen)
         self.assertIn("_host30.fallbackDrawable=nil",screen)
-        self.assertIn("_screen.playViewport=[self launchViewport]",app)
+        self.assertIn("_screen.playViewport=[self pictureViewport]",app)
         self.assertIn("g3PictureViewport(self.view.bounds.size,[self pictureAspect])",app)
         self.assertIn("g3PictureFrame(bounds,self.view.safeAreaInsets,[self pictureAspect])",app)
-        self.assertIn("_screen.showVideo ? _screen.playViewport : [self launchViewport]",app)
+        self.assertIn("[_screen requestViewport:view scene:size adaptive:adaptive]",app)
+        aspect=app.split("- (void)selectAspect:",1)[1].split("- (void)selectScene:",1)[0]
+        self.assertLess(aspect.index("applyViewport:"),aspect.index("setInteger:aspect"))
+        self.assertIn("scene:[self sceneForViewport:view]",aspect)
         self.assertIn("[_launcher.aspect show:g3AspectLabel(aspect) menu:aspects]",app)
         reset=app.split("- (void)resetSettings:",1)[1].split("- (void)refreshGraphicsMenu",1)[0]
         self.assertIn("G3PictureAspectKey",reset)
@@ -290,5 +293,5 @@ int main(void) {
         self.assertIn("scene.generation",draw)
         self.assertIn("g3PlayExtent(720,viewport.width,viewport.height)",screen)
         self.assertIn("children:@[aspects,scene,outputs,fx]",app)
-        self.assertIn("[_screen requestSceneSize:size]",app)
+        self.assertIn("[self applyViewport:[self pictureViewport] scene:size adaptive:adaptive]",app)
         self.assertIn(".width=1280,.height=720",screen)

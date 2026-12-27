@@ -19,6 +19,48 @@ class PackagingCache(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
+    def test_live_projection_reads_one_lens_per_camera_call(self):
+        base = self.root / "aot"
+        base.mkdir()
+        for name in ("functions.tsv", "offsets.txt"):
+            (base / name).touch()
+
+        # Exercise both paths in the middle camera function. Keep this
+        # fixture independent of the game's generated code and assets.
+        def camera(entry, *branches):
+            lines = [f"void f_{entry}(BbCpu *c) {{", "uint64_t r[16];", "memcpy(r, c->r, sizeof(r));"]
+            for focal, vector, ratio, register in branches:
+                lines.extend([
+                    f"rc->trace(0x{focal}, r, c); rc_vset(&c->v[{vector}], value, 16, 1);",
+                    f"rc->trace(0x{ratio}, r, c); use(rc_vld((0x0ull + r[{register}]), 4));",
+                ])
+            return "\n".join([*lines, "memcpy(c->r, r, sizeof(r));", "}", ""])
+
+        code = (camera("1cbc30", ("1cbc59", 0, "1cbc68", 0)) +
+                camera("1cbde0", ("1cbeef", 1, "1cbf05", 0), ("1cc0df", 0, "1cc144", 0)) +
+                camera("1cc340", ("1cc979", 0, "1cc981", 12)))
+
+        def emit(stage, source):
+            stage.mkdir()
+            def compile_fixture(argv, **kwargs):
+                out = Path(argv[3])
+                out.write_text(source)
+                for i in range(36):
+                    (out.parent / f"recomp_{i:05}.c").touch()
+            with patch.object(play_aspect, "read_boot_linked", return_value=([], b"")), \
+                 patch.object(play_aspect, "instruction_operands", return_value={}), \
+                 patch.object(play_aspect.subprocess, "run", side_effect=compile_fixture):
+                play_aspect.emit(bytes(24), self.root, "compiler", stage, "lensScale", adaptive=True)
+            return (stage / "aot/recomp.c").read_text()
+
+        result = emit(self.root / "ok", code)
+        self.assertEqual(result.count("g3CameraProjection(&lensScale)"), 3)
+        self.assertEqual(result.count(".f={playRatio}"), 4)
+        self.assertEqual(result.count("*= lensScale"), 4)
+        self.assertNotIn("rc_vld(", result)
+        with self.assertRaisesRegex(ValueError, "unexpected camera aspect load at 0x1cc981"):
+            emit(self.root / "bad", code.replace("r[12]", "r[9]"))
+
     def test_adaptive_emit_inputs_and_source_integrity(self):
         base = self.root / "aot"
         base.mkdir()

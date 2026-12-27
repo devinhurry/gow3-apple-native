@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Screen's serial PM4 producer owns all surfaces. UIKit/AppKit only publish
-// a packed pair or an automatic request. The game's VideoOut, CPU readback and drawable stay separate.
+// the projection and scene together. VideoOut and CPU readback stay fixed.
 - (BOOL)canFitScene:(G3PlayExtent)size {
     if (!g3ValidScene(size)) return NO;
     // Reserve room for both generations of full/half color, depth and MSAA
@@ -10,16 +10,23 @@
     return YES;
 }
 
-- (BOOL)requestAdaptiveScene {
-    if (![self canFitScene:g3AdaptiveExtent(540,self.playExtent)]) return NO;
-    atomic_store(&_requestedScene,G3_SCENE_AUTO60);
+- (BOOL)requestViewport:(CGSize)viewport scene:(G3PlayExtent)size adaptive:(BOOL)adaptive {
+    G3PlayExtent picture=g3PlayExtent(720,viewport.width,viewport.height);
+    if (!picture.width || ![self canFitScene:adaptive ? g3AdaptiveExtent(540,picture) : size]) return NO;
+    G3SceneRequest request={adaptive ? G3_SCENE_AUTO60 : g3PackScene(size),picture};
+    // Never interpolate across two different projections.
+    if (self.frameGeneration && !g3SameSize(self.playExtent,picture)) [self stopFrameGeneration];
+    self.playViewport=viewport;
+    atomic_store(&_requestedScene,request);
     return YES;
 }
 
+- (BOOL)requestAdaptiveScene {
+    return [self requestViewport:self.playViewport scene:(G3PlayExtent){0} adaptive:YES];
+}
+
 - (BOOL)requestSceneSize:(G3PlayExtent)size {
-    if (![self canFitScene:size]) return NO;
-    atomic_store(&_requestedScene,g3PackScene(size));
-    return YES;
+    return [self requestViewport:self.playViewport scene:size adaptive:NO];
 }
 
 - (G3PlayExtent)currentSceneSize {
@@ -155,16 +162,23 @@
 }
 
 - (BOOL)applySceneRequest:(NSError **)error {
-    const uint64_t request=atomic_load(&_requestedScene);
+    const G3SceneRequest pendingRequest=atomic_load(&_requestedScene);
+    const uint64_t request=pendingRequest.scene;
+    if (!request || !_guestSize.width) return YES;
+    if (!g3SameSize(_picture,pendingRequest.picture)) {
+        _picture=pendingRequest.picture;
+        g3PublishProjection(_picture);
+        g3RenderLog("Play projection %ux%u VideoOut %ux%u",_picture.width,_picture.height,
+                    _guestSize.width,_guestSize.height);
+    }
     G3PlayExtent next;
     if (request==G3_SCENE_AUTO60) {
-        if (!_guestSize.width) return YES;
         if (!_adaptiveScene.preset) [_replay setSceneTiming:YES];
         uint64_t invalid;
         const uint64_t gpu=[_replay sceneGPUTimeWithInvalidCount:&invalid];
         unsigned level=g3AdaptiveStep(&_adaptiveScene,clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
                                       atomic_load(&_renderedFrames),gpu,invalid,TARGET_OS_OSX);
-        next=g3AdaptiveExtent(level,_guestSize);
+        next=g3AdaptiveExtent(level,_picture);
     } else {
         if (_adaptiveScene.preset) {
             [_replay setSceneTiming:NO];

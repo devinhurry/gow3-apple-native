@@ -1128,7 +1128,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
 #if G3_PLAY_ASPECT
         // Start a pass for a potential movie so its color load can clear the
         // bars. Only the verified full movie quad below enables the clear.
-        else if (g3PlayMoviePair(draw->vs,draw->ps) && (draw->width!=1280 || draw->height!=720))
+        else if (g3PlayMoviePair(draw->vs,draw->ps) && (_picture.width!=1280 || _picture.height!=720))
             reason=G3Target;
 #endif
         // Only a new interval needs a free visibility slot.
@@ -1332,7 +1332,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         if (!i && stride==20 && type==MTLVertexFormatFloat3 && a[2]==4 && maxIndex==3 &&
             ib.contents && draw->index_count==6 && !draw->strip && draw->instances==1 &&
             base && !c[0xc] && draw->format==0x28828 && g3Matches(base,draw->width,draw->height))
-            overlay=g3PlayApplyOverlay(draw->vs,draw->ps,(G3PlayExtent){draw->width,draw->height},
+            overlay=g3PlayApplyOverlay(draw->vs,draw->ps,(G3PlayExtent){draw->width,draw->height},_picture,
                                        data.contents,vp);
         if (!ib.contents && draw->index_count==3 && maxIndex==2 && i==1 &&
             type==MTLVertexFormatFloat2 && base && fragment.images) {

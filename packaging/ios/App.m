@@ -314,15 +314,8 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 - (G3PictureAspect)pictureAspect {
     return _launcher ? g3MobileAspect(NSUserDefaults.standardUserDefaults) : G3PictureFill;
 }
-- (CGSize)launchViewport {
+- (CGSize)pictureViewport {
     return g3PictureViewport(self.view.bounds.size,[self pictureAspect]);
-}
-- (void)selectAspect:(G3PictureAspect)aspect {
-    [NSUserDefaults.standardUserDefaults setInteger:aspect forKey:G3PictureAspectKey];
-    // The active guest owns its launch projection and VideoOut buffers.
-    // Resize the presentation view only until the next game launch.
-    if (_screen.showVideo) [self.view setNeedsLayout];
-    [self refreshGraphicsMenu];
 }
 - (void)selectMetalFX:(BOOL)enabled {
     [NSUserDefaults.standardUserDefaults setBool:enabled forKey:G3MetalFXKey];
@@ -335,28 +328,43 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     return [NSUserDefaults.standardUserDefaults boolForKey:@"G3AdaptiveScene"];
 }
 
-- (G3PlayExtent)sceneChoice {
+- (G3PlayExtent)sceneForViewport:(CGSize)view {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     NSNumber *custom=[defaults objectForKey:@"G3CustomSceneSize"];
     if (custom) return g3UnpackScene(custom.unsignedLongLongValue);
     unsigned preset=[defaults integerForKey:@"G3ScenePreset"] ?: 720;
     if ([self adaptiveSceneSelected]) {
-        if (_screen.currentSceneSize.width) return _screen.currentSceneSize;
+        if (_screen.showVideo && CGSizeEqualToSize(view,_screen.playViewport) && _screen.currentSceneSize.width)
+            return _screen.currentSceneSize;
         preset=432;
     }
-    CGSize view=_screen.showVideo ? _screen.playViewport : [self launchViewport];
     return g3PlayExtent(preset,view.width,view.height);
 }
 
+- (G3PlayExtent)sceneChoice {
+    return [self sceneForViewport:[self pictureViewport]];
+}
+
+- (BOOL)applyViewport:(CGSize)view scene:(G3PlayExtent)size adaptive:(BOOL)adaptive {
+    if ([_screen requestViewport:view scene:size adaptive:adaptive]) return YES;
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"无法应用这个尺寸"
+        message:@"请输入有效的像素宽高，或选择较小的尺寸以减少显存占用。" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+    [(self.presentedViewController ?: self) presentViewController:alert animated:YES completion:nil];
+    return NO;
+}
+
+- (void)selectAspect:(G3PictureAspect)aspect {
+    CGSize view=g3PictureViewport(self.view.bounds.size,aspect);
+    if (_screen.showVideo && ![self applyViewport:view scene:[self sceneForViewport:view]
+                                           adaptive:[self adaptiveSceneSelected]]) return;
+    [NSUserDefaults.standardUserDefaults setInteger:aspect forKey:G3PictureAspectKey];
+    if (_screen.showVideo) [self.view setNeedsLayout];
+    [self refreshGraphicsMenu];
+}
+
 - (void)selectScene:(G3PlayExtent)size preset:(unsigned)preset adaptive:(BOOL)adaptive {
-    if (!_screen.showVideo) _screen.playViewport=[self launchViewport];
-    if (!(adaptive ? [_screen requestAdaptiveScene] : [_screen requestSceneSize:size])) {
-        UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"无法应用这个尺寸"
-            message:@"请输入有效的像素宽高，或选择较小的尺寸以减少显存占用。" preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
-        [(self.presentedViewController ?: self) presentViewController:alert animated:YES completion:nil];
-        return;
-    }
+    if (![self applyViewport:[self pictureViewport] scene:size adaptive:adaptive]) return;
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     [defaults setBool:adaptive forKey:@"G3AdaptiveScene"];
     if (adaptive || preset) {
@@ -405,7 +413,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     automatic.subtitle=@"按 GPU 负载在 360p、432p 和 540p 间调整";
     automatic.state=adaptive ? UIMenuElementStateOn : UIMenuElementStateOff;
     [items addObject:automatic];
-    CGSize view=_screen.showVideo ? _screen.playViewport : [self launchViewport];
+    CGSize view=[self pictureViewport];
     for (NSNumber *value in @[@720,@540,@432,@360]) {
         unsigned preset=value.unsignedIntValue;
         G3PlayExtent size=g3PlayExtent(preset,view.width,view.height);
@@ -583,6 +591,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         CGRect bounds = self.view.bounds;
         if (CGRectIsEmpty(bounds)) return;
 #if G3_PLAY_ASPECT && !defined(G3_IOS_FIRST_BATTLE)
+        CGSize view=[self pictureViewport];
+        if (_launcher && !CGSizeEqualToSize(view,_screen.playViewport)) {
+            if (![self applyViewport:view scene:[self sceneForViewport:view] adaptive:[self adaptiveSceneSelected]]) return;
+            [self refreshGraphicsMenu];
+        }
         CGRect video=g3PictureFrame(bounds,self.view.safeAreaInsets,[self pictureAspect]);
 #else
         // In portrait keep the landscape game above the controls.
@@ -900,7 +913,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _screen.mobilePresentationFPSCap=cap;
     _screen.frameGeneration=g3CanGenerate(cap) && _launcher.frameGen.on;
 #if G3_PLAY_ASPECT
-    _screen.playViewport=[self launchViewport];
+    _screen.playViewport=[self pictureViewport];
     if (_launcher) {
         _screen.playQuality=g3MobileQuality(NSUserDefaults.standardUserDefaults);
         _screen.metalFXEnabled=_launcher.metalFX.on;

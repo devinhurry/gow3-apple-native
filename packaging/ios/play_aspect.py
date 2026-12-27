@@ -11,6 +11,11 @@ import subprocess
 from isa_rewrite import read_boot_linked
 
 CAMERA={0x1cbeef:1,0x1cbc59:0,0x1cc979:0,0x1cc0df:0}
+# The two branches of the same projection function share a lens snapshot.
+# Only replace the four scalar camera loads. The original display struct
+# remains the source of the registered surfaces and their pitch.
+RATIO_LOADS={0x1cbc68:0,0x1cbf05:0,0x1cc144:0,0x1cc981:12}
+CAMERA_FUNCTIONS=(0x1cbc30,0x1cbde0,0x1cc340)
 LITERAL=0x1f0b47
 
 def sha(data):
@@ -51,9 +56,13 @@ def emit(boot,base,recompiler,out,focal_scale,*,adaptive=False):
     sites=set()
     def adjust(m):
         at=int(m[1],16);line=m[2]
-        if at not in CAMERA and at not in operands:return line
+        if at not in CAMERA and at not in operands and not (adaptive and at in RATIO_LOADS):return line
         if at in sites:raise ValueError(f"duplicate guest operation at {at:#x}")
         sites.add(at)
+        if at in RATIO_LOADS:
+            load=f"rc_vld((0x0ull + r[{RATIO_LOADS[at]}]), 4)"
+            if line.count(load)!=1:raise ValueError(f"unexpected camera aspect load at {at:#x}")
+            return line.replace(load,"((BbVec){.f={playRatio}})")
         if at in operands:
             field,size,literal=operands[at]
             if line.count(literal)!=1 or "rc->step" in line or "rc->bail" in line:
@@ -75,8 +84,13 @@ def emit(boot,base,recompiler,out,focal_scale,*,adaptive=False):
         if 'rc->trace(' in x or 'poll_spins' in x:raise ValueError("unknown trace normalization")
         if adaptive and "gow3Play_" in x:
             x="extern unsigned long long gow3Play_width, gow3Play_height, gow3Play_aspectPair;\n"+x
-        if adaptive and "gow3PlayFocalScale" in x:
-            x="extern float gow3PlayFocalScale;\n"+x
+        if adaptive and "playRatio" in x:
+            for pc in CAMERA_FUNCTIONS:
+                start=f"void f_{pc:x}(BbCpu *c) {{\n"
+                if x.count(start)!=1:raise ValueError(f"missing camera function at {pc:#x}")
+                x=x.replace(start,start+f"    float {focal_scale};\n    const float playRatio=g3CameraProjection(&{focal_scale});\n")
+            x="extern float g3CameraProjection(float *);\n"+x
         x,_=transform(x);path.write_text(x);pins[path.name]=sha(x.encode())
-    if len(pins)!=37 or sites!=(set(CAMERA)|set(operands)):raise ValueError(f"incomplete codegen: {len(pins)} files, {list(map(hex,sites))}")
+    expected=set(CAMERA)|set(operands)|(set(RATIO_LOADS) if adaptive else set())
+    if len(pins)!=37 or sites!=expected:raise ValueError(f"incomplete codegen: {len(pins)} files, {list(map(hex,sites))}")
     return pins

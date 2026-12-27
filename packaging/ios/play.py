@@ -87,7 +87,7 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     if not shaders:
         raise ValueError("Play builds require a combined shaders.img")
     pins = image_pins(touchnx, shaders)
-    # Both Play hosts bind the projection once at boot. Fixed diagnostic
+    # Both Play hosts share the live camera bindings. Fixed diagnostic
     # executables keep their original, separately identified AOT inputs.
     adaptive = not internal_proof and os.getenv("G3_IOS_FIRST_BATTLE_BUILD")!="1"
     aspect_base = profile if adaptive else None

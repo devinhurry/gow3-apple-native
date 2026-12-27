@@ -587,16 +587,30 @@ static void install_stat_multipliers(Segment *segments, uint64_t count, uint64_t
            pickup ? "ready" : "unavailable");
 }
 #if G3_PLAY_ASPECT
+#include <stdatomic.h>
 #include "packaging/ios/PlayAspect.h"
 // Generated instructions read these launch constants. Only data operands
 // are written into the mapped image. Leave every hashed instruction intact.
 unsigned long long gow3Play_width, gow3Play_height, gow3Play_aspectPair;
-float gow3PlayFocalScale;
+// The camera may be reading a projection while Metal starts a new frame.
+// Each projection function takes one coherent snapshot of both lens values.
+typedef struct { float aspect, focal; } G3Projection;
+static _Atomic(G3Projection) playProjection;
+void g3PublishProjection(G3PlayExtent picture) {
+    G3Projection lens={(float)picture.width/picture.height,
+                       g3PlayFocalScale(picture.width,picture.height)};
+    atomic_store(&playProjection,lens);
+}
+float g3CameraProjection(float *focalScale) {
+    G3Projection lens=atomic_load(&playProjection);
+    *focalScale=lens.focal;
+    return lens.aspect;
+}
 static void bind_play_aspect(Segment *segments,uint64_t ns) {
     const G3PlayExtent size=g3PlayBoundExtent();
     const uint32_t width=size.width,height=size.height,halfWidth=width/2,halfHeight=height/2;
     if (!g3PlayBaseHeight(width,height)) fail("Invalid Play render extent");
-    gow3PlayFocalScale=g3PlayFocalScale(width,height);
+    g3PublishProjection(size);
 
     const float aspect=(float)width/height;
     uint32_t bits;
