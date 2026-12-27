@@ -8,7 +8,7 @@ typedef struct {
     vis_buf ring[VIS_RING];
     int n, current;
     __strong id<MTLBuffer> buf;
-    uint32_t used;
+    uint32_t used, dirty[VIS_RING];
     uint64_t done;
     __strong id<MTLDevice> device;
     __strong id<MTLResidencySet> resident;
@@ -46,9 +46,25 @@ static id<MTLBuffer> g3VisBuffer(G3VisibilityPool *pool, unsigned *first,
 #undef res_add
     g3Vis=NULL;
     if (!pool->buf.contents) return nil;
-    if (!pool->used) memset(pool->buf.contents,0,VIS_SLOTS*sizeof(uint64_t));
+    // Only the contiguous prefix consumed by the previous owner can
+    // contain GPU counts. New and overflow buffers get a full first clear.
+    if (!pool->used) {
+        unsigned n=VIS_SLOTS;
+        if (pool->current>=0 && pool->ring[pool->current].buf==pool->buf)
+            n=pool->dirty[pool->current] ?: VIS_SLOTS;
+        memset(pool->buf.contents,0,n*sizeof(uint64_t));
+    }
     *first=pool->used;
     return pool->buf;
+}
+
+static BOOL g3VisConsume(G3VisibilityPool *pool,unsigned slots) {
+    if (!pool->buf || slots>VIS_SLOTS-pool->used) return NO;
+    pool->used+=slots;
+    // A transient overflow buffer must not shrink the full ring prefix.
+    if (pool->current>=0 && pool->ring[pool->current].buf==pool->buf)
+        pool->dirty[pool->current]=pool->used;
+    return YES;
 }
 
 static void g3VisSeal(G3VisibilityPool *pool,uint64_t fence) {

@@ -5,6 +5,9 @@
 #import <Metal/Metal.h>
 #import "MetalReplay.h"
 #import "Timeline.h"
+@interface G3MetalReplay (RetirementTest)
+- (BOOL)waitFor:(uint64_t)fence error:(NSError **)error;
+@end
 #include "Dma.h"
 #include "SubmitValidation.h"
 #include "GnmRegisters.h"
@@ -1134,6 +1137,8 @@ static BOOL visibilityPool(id<MTLDevice> device, id<MTLComputePipelineState> pip
 
     POOL_CHECK([r begin:&error]);
     first=UINT32_MAX;
+    // Recycling requires full retirement even after the predicate is ready.
+    POOL_CHECK([r waitFor:1 error:&error]);
     id<MTLBuffer> recycled=[r visibilityBufferFrom:&first];
     POOL_CHECK(recycled==initial && first==0 && visibilityBytes(recycled,0));
     POOL_CHECK(visibilityBytes(second,0x29) && visibilityBytes(independent,0xc3));
@@ -1719,6 +1724,30 @@ static BOOL replayLifetime(id<MTLDevice> device, id<MTLComputePipelineState> pip
 }
 #endif
 
+static BOOL timelineWritesBeforeRetirement(id<MTLDevice> device) {
+    G3Timeline *t=[[G3Timeline alloc] initWithDevice:device capacity:1];
+    dispatch_semaphore_t entered=dispatch_semaphore_create(0), release=dispatch_semaphore_create(0);
+    __block unsigned writes=0;
+    CHECK(([t registerFence:1 actions:@[^BOOL{ ++writes; return YES; },^BOOL{ ++writes; return YES; }]
+                  retirement:^{
+        dispatch_semaphore_signal(entered);
+        dispatch_semaphore_wait(release,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC));
+    }]));
+    NSError *error=nil;
+    CHECK(![t waitForWrites:1 timeoutMS:0 error:&error] && writes==0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ [t feedback:1 error:nil]; });
+    CHECK(!dispatch_semaphore_wait(entered,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
+    CHECK([t waitForWrites:1 timeoutMS:50 error:NULL] && writes==2);
+    CHECK(!t.done && ![t wait:1 timeoutMS:0 error:NULL] && ![t registerFence:2 actions:@[]]);
+    dispatch_semaphore_signal(release);
+    CHECK([t wait:1 timeoutMS:2000 error:NULL] && t.done==1);
+    CHECK([t registerFence:2 actions:@[^BOOL{ return NO; }]]);
+    [t feedback:2 error:nil];
+    CHECK(t.failed && ![t waitForWrites:2 timeoutMS:0 error:NULL] && t.done==1);
+    puts("Predicate writes visible before cleanup, failure and slot reuse guarded");
+    return YES;
+}
+
 static BOOL timelineSmallRing(id<MTLDevice> device) {
     CHECK(g3FlightCapacity((10ull<<30)-1)==3);
     CHECK(g3FlightCapacity(10ull<<30)==6);
@@ -1781,7 +1810,7 @@ int main(int argc, const char **argv) {
         if (!makeBacking()) return 1;
         id<MTLComputePipelineState> pipeline = makePipeline(device, @(argv[1]));
         if (!pipeline || !timelineReordering(device) || !timelineQueueEvent(device) ||
-            !timelineErrors(device) || !timelineRaces(device) || !timelineSmallRing(device) ||
+            !timelineErrors(device) || !timelineRaces(device) || !timelineSmallRing(device) || !timelineWritesBeforeRetirement(device) ||
             !replayAliases(device, pipeline) || !replayLifetime(device, pipeline)) return 1;
 #if TARGET_OS_OSX
         if (!replayUploadPages(device,pipeline) || !replayBoundWindows(device,pipeline) ||

@@ -217,6 +217,7 @@
         g3SurfaceMapReplaceSlot(&_surfaceMap,i,pending[slot]);
         [self invalidateColorResolveAt:address];
     }
+    _depthResolve.source=nil;
     _depthPlane=nil;
     _maskPlane=nil;
     _scene=next;

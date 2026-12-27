@@ -36,5 +36,8 @@ typedef BOOL (^G3PostAction)(void);
 - (void)fail:(NSError *)error;
 - (void)feedback:(uint64_t)fence error:(NSError *)error;
 - (BOOL)early:(uint64_t)fence;
+// A predicate consumes guest writes only. This does not permit reuse of
+// the submission, its visibility slots, allocations or residency set.
+- (BOOL)waitForWrites:(uint64_t)fence timeoutMS:(uint64_t)ms error:(NSError **)error;
 - (BOOL)wait:(uint64_t)fence timeoutMS:(uint64_t)ms error:(NSError **)error;
 @end

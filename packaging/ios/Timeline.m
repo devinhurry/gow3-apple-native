@@ -26,7 +26,8 @@ typedef struct {
     post_rec *_post;
     NSUInteger _capacity;
     _Atomic bool _failed;
-    uint64_t _issued;
+    uint64_t _issued, _published; // protected by _lock
+    unsigned _writeWaiters;
     _Atomic uint64_t _done;
     NSError *_error;
     MTLSharedEventListener *_listener;
@@ -237,6 +238,10 @@ typedef struct {
                 return;
             }
         } else head->actions=nil;
+        // All guest writes, including labels and all counter pairs, have
+        // succeeded in order. Only host resource cleanup is still pending.
+        _published=next;
+        if (_writeWaiters) pthread_cond_broadcast(&_progress);
         // The claim keeps the record live and prevents append/reuse while
         // references and resident allocations are released outside the lock.
         if (head->retirement) {
@@ -280,7 +285,7 @@ typedef struct {
     [self complete:fence prefix:YES error:nil];
     return self.done>=fence && !_failed;
 }
-- (BOOL)wait:(uint64_t)fence timeoutMS:(uint64_t)ms error:(NSError **)error {
+- (BOOL)wait:(uint64_t)fence writesOnly:(BOOL)writes timeoutMS:(uint64_t)ms error:(NSError **)error {
     if (self.done>=fence && !_failed) return YES;
 #if TARGET_OS_IOS
     uint64_t deadline=g3_mobile_active_ns()+ms*1000000;
@@ -289,11 +294,14 @@ typedef struct {
 #endif
     // Only the real queue signals this event. A callback never advances it
     // on the CPU. A timeout and a failed commit cannot authorize an early run.
-    if (_signal.signaledValue>=fence ||
-        (ms && [_signal waitUntilSignaledValue:fence timeoutMS:MIN(ms,2ull)]))
+    // Predicate waiters prefer the existing queue listener, so retirement
+    // stays on the completion thread. Keep the signal check on timed wakes.
+    if ((!writes || !ms) && (_signal.signaledValue>=fence ||
+        (ms && [_signal waitUntilSignaledValue:fence timeoutMS:MIN(ms,2ull)])))
         if ([self early:fence]) return YES;
     pthread_mutex_lock(&_lock);
-    while (!_error && _done<fence) {
+    if (writes) ++_writeWaiters;
+    while (!_error && (writes ? _published : _done)<fence) {
 #if TARGET_OS_IOS
         if (ms && !g3_mobile_state().active) {
             pthread_mutex_unlock(&_lock);
@@ -309,13 +317,14 @@ typedef struct {
         uint64_t ns=MIN(deadline-now,2000000ull);
         struct timespec timeout={0,(long)ns};
         pthread_cond_timedwait_relative_np(&_progress,&_lock,&timeout);
-        if (!_error && _done<fence && _signal.signaledValue>=fence) {
+        if (!_error && (writes ? _published : _done)<fence && _signal.signaledValue>=fence) {
             pthread_mutex_unlock(&_lock);
-            if ([self early:fence]) return YES;
+            [self early:fence];
             pthread_mutex_lock(&_lock);
         }
     }
-    BOOL ok=!_error && _done>=fence;
+    if (writes) --_writeWaiters;
+    BOOL ok=!_error && (writes ? _published : _done)>=fence;
     if (!ok && error) *error=_error ?: [NSError errorWithDomain:@"G3Timeline" code:1 userInfo:@{
         NSLocalizedDescriptionKey:@"Metal 4 queue did not complete the requested fence"}];
 #if TARGET_OS_IOS
@@ -326,5 +335,11 @@ typedef struct {
     if (timedOut) g3_mobile_log("metal-fence-active-timeout limitMS=%llu",(unsigned long long)ms);
 #endif
     return ok;
+}
+- (BOOL)waitForWrites:(uint64_t)fence timeoutMS:(uint64_t)ms error:(NSError **)error {
+    return [self wait:fence writesOnly:YES timeoutMS:ms error:error];
+}
+- (BOOL)wait:(uint64_t)fence timeoutMS:(uint64_t)ms error:(NSError **)error {
+    return [self wait:fence writesOnly:NO timeoutMS:ms error:error];
 }
 @end

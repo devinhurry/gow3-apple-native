@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <Foundation/Foundation.h>
 #import "QueueOrder.h"
+#import "DepthResolve.h"
 #include <stdio.h>
 
 #define NEED(x) do { if (!(x)) { fprintf(stderr,"depth fixture line %u: %s\n",__LINE__,#x); return NO; } } while (0)
@@ -47,6 +48,15 @@ static BOOL depthCase(id<MTLDevice> dev,id<MTLLibrary> library,unsigned samples)
     [resources addAllocation:onlyOut];
     NEED(source && stencil && depthOut && maskOut && q && cmd && alloc && resources && args);
     NEED(source.sampleCount==samples && stencil.sampleCount==samples);
+    G3DepthResolve cache={source,YES};
+    NEED(g3DepthResolved(&cache,source,YES) && g3DepthResolved(&cache,source,NO));
+    NEED(!g3DepthResolved(&cache,stencil,NO) && !g3DepthResolved(&cache,depthOut,NO));
+    g3DepthWritten(&cache,depthOut,NO);
+    NEED(g3DepthResolved(&cache,source,YES));
+    g3DepthWritten(&cache,stencil,YES);
+    NEED(g3DepthResolved(&cache,source,NO) && !g3DepthResolved(&cache,source,YES));
+    g3DepthWritten(&cache,source,NO);
+    NEED(!g3DepthResolved(&cache,source,NO));
     [resources addAllocation:source]; [resources addAllocation:depthOut]; [resources addAllocation:maskOut];
     [resources commit];
     [cmd beginCommandBufferWithAllocator:alloc]; [cmd useResidencySet:resources];

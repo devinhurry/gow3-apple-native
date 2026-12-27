@@ -643,7 +643,10 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     if (!batch) return YES;
     _pass=nil;
     [_replay breakPass:reason draws:batch.draws];
-    if (batch.depth) g3EndDepth(batch.encoder,!batch->stencilOnly,batch.stencil || batch->cleared,batch->discardDepth);
+    if (batch.depth) {
+        g3DepthWritten(&_depthResolve,batch.depth,batch->stencilOnly);
+        g3EndDepth(batch.encoder,!batch->stencilOnly,batch.stencil || batch->cleared,batch->discardDepth);
+    }
     if (_textureUsageTrace)
         g3TextureProbeEnd(batch.encoder,reason,batch.draws,batch->discardDepth);
     g3ProfileEnd(batch.encoder,batch.draws,'R');

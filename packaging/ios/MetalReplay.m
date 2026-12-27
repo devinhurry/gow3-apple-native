@@ -250,7 +250,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     uint64_t _visibilityFence, _leadFrame, _leadThreshold;
     BOOL _ledQuery;
     _Atomic uint64_t _queryLeads, _queryLeadDraws;
-    BOOL _recording, _recordRequested, _mergeRequested, _merge, _exactQueries, _traceQueries, _optimizeMaterials, _batchQueries;
+    BOOL _strictWaits, _recording, _recordRequested, _mergeRequested, _merge, _exactQueries, _traceQueries, _optimizeMaterials, _batchQueries;
     NSMutableArray<id<MTLTexture>> *_newMaterials;
     _Atomic uint64_t _optimizedMaterials,_queryEvents,_queryGroups;
     id<MTL4CommandBuffer> _record;
@@ -310,6 +310,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     _regions=[NSMutableDictionary dictionary];
     _postedWrites=[G3PostedWrites new];
     const G3RenderOptions options=g3ReadRenderOptions(budget);
+    _strictWaits=options.strictWaits;
     _profile=options.profile;
     if (_profile) {
         _timingLock=(os_unfair_lock)OS_UNFAIR_LOCK_INIT;
@@ -924,7 +925,11 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
             _profile || trailingQuery;
 #endif
         uint64_t start=measure && _timeline.done<fence ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
-        if (![self waitFor:fence error:error]) return NO;
+        if (reason==G3Predicate && !_strictWaits) {
+            BOOL ok=[_timeline waitForWrites:fence timeoutMS:10000 error:error];
+            if (_profile && start) _wait+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
+            if (!ok) return NO;
+        } else if (![self waitFor:fence error:error]) return NO;
         if (start) {
             uint64_t elapsed=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
             // Expire at the next job boundary. Fast queries, strict waits
@@ -1476,9 +1481,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     return g3VisBuffer(&_visibilityPool,first,_active.residency,_active.objects);
 }
 - (BOOL)consumeVisibility:(unsigned)slots {
-    if (!_active || !_visibilityPool.buf || slots>VIS_SLOTS-_visibilityPool.used) return NO;
-    _visibilityPool.used+=slots;
-    return YES;
+    return _active && g3VisConsume(&_visibilityPool,slots);
 }
 - (BOOL)sealVisibility:(NSError **)error {
     // Keep partial counts in the ordered post stream. A later predicate can

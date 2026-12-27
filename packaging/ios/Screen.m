@@ -57,6 +57,7 @@ G3PlayQuality g3ActiveQuality;
 #import <QuartzCore/CAMediaTiming.h>
 #import "SurfaceMap.h"
 #import "TextureUpgrade.h"
+#import "DepthResolve.h"
 #import <objc/runtime.h>
 #define G3_SURFACE_GET(address) g3SurfaceMapGet(&_surfaceMap,(uintptr_t)(address))
 #define G3_SURFACE_PUT(address,texture) g3SurfaceMapPut(&_surfaceMap,(uintptr_t)(address),(texture))
@@ -385,6 +386,8 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     id<MTLComputePipelineState> _resolve, _resolveDepthOnly;
     id<MTLDepthStencilState> _writeDepth, _writeDepthOnly;
     id<MTLTexture> _depthPlane, _maskPlane;
+    G3DepthResolve _depthResolve;
+    uint64_t _depthPasses, _depthHits, _depthBytesAvoided;
     NSMutableDictionary<NSNumber *, NSNumber *> *_stencilAddresses;
     NSData *_imageBytes[2];
     uint32_t _imagePitch[2];
@@ -1346,6 +1349,17 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
 #else
     const BOOL needsMask = YES;
 #endif
+    // The source validation above still runs for every fetch. The consuming
+    // render pass binds the planes and orders its reads after compute.
+    if (!probe && g3DepthResolved(&_depthResolve,source,needsMask)) {
+        if (_traceFetch) {
+            ++_depthHits;
+            // Logical R32Float and optional R8Unorm writes, not DRAM traffic.
+            _depthBytesAvoided+=source.width*source.height*(needsMask ? 5 : 4);
+        }
+        return YES;
+    }
+    _depthResolve.source=nil;
     id<MTLTexture> stencil = nil;
     if (!_depthPlane || _depthPlane.width != source.width || _depthPlane.height != source.height) {
         _depthPlane = [self plane:MTLPixelFormatR32Float source:source];
@@ -1407,6 +1421,8 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     NSArray *inFlight = needsMask ? @[source,stencil,_depthPlane,_maskPlane,table,set,commands,_resolve]
                                   : @[source,_depthPlane,table,set,commands,_resolveDepthOnly];
     [_replay encoded:inFlight];
+    if (_traceFetch) ++_depthPasses;
+    if (!probe) _depthResolve=(G3DepthResolve){source,needsMask};
     // At most two diagnostic reads; never gate true guest CPU consumers.
     // These first two passes both sample the preceding Z=1, S=255 clear.
     if (probe) {
@@ -2294,6 +2310,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     if (!target || (!draw->depth_samples && target.sampleCount != hostSamples(draw->color_samples,_singleSample))) return NO;
     if (draw->depth_samples) {
         if (slot!=16) return NO;
+        g3DepthWritten(&_depthResolve,target,NO);
         _pendingDepth=target;
         _pendingDepthAddress=draw->address;
         _clear=g3ClearValues(draw->depth,draw->stencil);
@@ -2502,6 +2519,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         pass.colorAttachments[1].storeAction = MTLStoreActionStore;
     }
     if (z) {
+        g3DepthWritten(&_depthResolve,z,NO);
         pass.depthAttachment.texture = pass.stencilAttachment.texture = z;
         pass.depthAttachment.loadAction = MTLLoadActionDontCare;
         pass.stencilAttachment.loadAction = draw->input_stencil ? MTLLoadActionDontCare : MTLLoadActionLoad;
@@ -2787,10 +2805,14 @@ static int finishGeometry(void *context,int wait) {
         else if (ok && wait!=G3_END_PASS) ok=[screen drainFor:reason error:&error];
         // Only a completed GNM job boundary starts a new allocator epoch.
         if (ok && (wait==G3_SEAL || wait==G3_QUERY)) {
+            screen->_depthResolve.source=nil;
             [screen->_replay advanceFrame];
 #if !defined(G3_IOS_FIRST_BATTLE)
             if (screen->_traceFetch && !(++screen->_profileJobs%60)) {
                 G3Uniforms *u=&screen->_uniform;
+                g3RenderLog("Metal 4 depth at %u jobs: %.2f resolves, %.2f reused, %.2f MiB plane writes avoided per job",
+                    screen->_profileJobs,screen->_depthPasses/60.,screen->_depthHits/60.,screen->_depthBytesAvoided/62914560.);
+                screen->_depthPasses=screen->_depthHits=screen->_depthBytesAvoided=0;
 #if TARGET_OS_OSX
                 const NSUInteger allocation=screen->_device.currentAllocatedSize;
                 screen->_texturePeakAllocated=MAX(screen->_texturePeakAllocated,allocation);
