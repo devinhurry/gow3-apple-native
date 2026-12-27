@@ -140,6 +140,7 @@ int gow3_ios_set_source_fps(unsigned rate) {
     atomic_store(&sourceLimit,g3PlayClockLimit(rate,TARGET_OS_IOS));
     return 1;
 #else
+    (void)rate;
     return 0;
 #endif
 }

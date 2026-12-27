@@ -55,7 +55,9 @@ int main(void) {
         self.assertIn("g3PhaseRendered();",screen[i:j])
         replay=(ios/"MetalReplay.m").read_text()
         self.assertIn("g3PhaseEvicted();",replay)
-        self.assertIn('if (!cacheLimit && _flightCapacity<=3) cacheLimit="192";',replay)
+        # ea207f9 decoupled the cache budget from the number of in-flight jobs.
+        self.assertIn('const char *cacheLimit=options.textureMB;',replay)
+        self.assertIn('if (!cacheLimit && budget<G3ReplayLargeBudget) cacheLimit="192";',replay)
         self.assertNotIn("_materialImages",screen)
         vendor=ios/"third_party/ps4-native-mac"
         expected=b"".join((vendor/"ps4_gnm_membudget.c").read_bytes().splitlines(keepends=True)[13:150])
