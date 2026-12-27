@@ -12,6 +12,11 @@ int main(void) {
     G3Rumble pad = g3RumbleRequest(255,128,start,true,true,true);
     assert(pad.target == G3RumbleController);
     assert(pad.intensity == phone.intensity && pad.sharpness == phone.sharpness);
+    G3Rumble reduced = g3RumbleAtStrength(pad,35);
+    assert(reduced.target == G3RumbleController && reduced.intensity == .35f);
+    assert(reduced.sharpness == pad.sharpness && reduced.deadline == pad.deadline);
+    assert(g3RumbleAtStrength(pad,0).target == G3RumbleOff);
+    assert(g3RumbleAtStrength(pad,150).intensity == 1);
     assert(g3RumbleRequest(255,128,start,true,false,true).target == G3RumbleOff);
     assert(g3RumbleRequest(255,128,start,false,false,true).target == G3RumblePhone);
 
@@ -22,6 +27,10 @@ int main(void) {
     assert(fabsf(pad.intensity - .251f) < .001f);
     phone = g3RumbleRequest(0,128,start,false,false,true);
     assert(phone.sharpness == 1 && fabsf(phone.intensity - .502f) < .001f);
+    reduced = g3RumbleAtStrength(phone,50);
+    assert(reduced.target == G3RumblePhone && reduced.intensity == phone.intensity / 2);
+    assert(g3RumbleAtStrength(phone,100).intensity == phone.intensity);
+    assert(g3RumbleAtStrength(phone,0).target == G3RumbleOff);
 
     // Late delivery consumes the safety window. Only another report extends it.
     assert(g3RumbleRemaining(phone,start + 250000000) == .75);

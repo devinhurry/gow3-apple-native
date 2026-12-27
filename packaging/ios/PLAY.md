@@ -58,7 +58,10 @@ skip the opening. Move with the left stick, strike with □ and △. In landscap
 tap **L3+R3** at the bottom center to press both stick buttons together. A physical
 gamepad button hides the overlay. Touch the screen to show it again.
 
-Game rumble follows the active gamepad, even when you use the touch controls.
+In **设置 → 操控**, **游戏震动** turns game rumble on or off and **震动强度**
+sets its strength from 0 to 100%. Rumble starts enabled at 100%. Turning it off
+preserves the selected strength. Game rumble follows the active gamepad,
+even when you use the touch controls.
 With no gamepad connected, Play uses the iPhone's built-in haptics. A connected
 gamepad without vibration support stays silent. The Mac Play test and devices
 without built-in haptics need a compatible gamepad. Changing controllers or
@@ -285,7 +288,12 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 
 - 首页底部的「游戏镜像」和「着色器」可打开文件选择器。发现多个镜像时，点「选择镜像」切换。着色器不匹配时，点红叉旁的「导入着色器」，选择报错条中指定编号的文件。资源就绪后可点「启动游戏」。
 - 「设置」左边显示内部渲染尺寸、输出档位和显示帧率上限。动态模式显示调整范围，自动帧率由游戏控制。运行中的实测帧率见性能浮窗。
-- 点「设置」可切换「画面显示」「画面特效」和「诊断日志」。点箭头切换选项，或点数值打开列表。「恢复默认」只重置当前分区。
+- 点「设置」可切换「画面显示」「画面特效」「操控」和「诊断日志」。点箭头切换选项，或点数值打开列表。「恢复默认」只重置当前分区。
+
+### 操控
+
+- 在「设置 → 操控」里开关「游戏震动」，拖动「震动强度」滑杆调节强度（0–100%）。默认开启，强度 100%。关闭后保留原来的强度，重启后仍会记住这两项设置。
+- 没连手柄时，支持触感反馈的 iPhone 会震动。连接后只让当前手柄震动，手柄不支持震动时手机也保持安静。切换手柄或退到后台会停止当前震动。触屏按键的轻触反馈独立生效。
 
 ### 输出分辨率和 MetalFX
 
@@ -302,7 +310,6 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 
 ### 游戏内快捷菜单和按键编辑
 
-- 游戏震动会自动切换。没连实体手柄时，支持触感反馈的 iPhone 会震动。连接后只让当前手柄震动，手柄不支持震动时手机也保持安静。切换手柄或退到后台会停止当前震动。触屏按键的轻触反馈独立生效。
 - 点悬浮齿轮打开快捷菜单。拖动齿轮可调整位置，重启后保留。菜单里可以开关虚拟手柄和性能浮窗、调整齿轮不透明度。隐藏齿轮后，三指双击屏幕可重新显示。
 - 选「编辑当前按键布局」，直接拖动按键，或从面板顶部的列表选键。金色实线标出按键大小，虚线标出触控范围。点眼睛隐藏或显示所选按键，隐藏的键仍可从列表找回。面板可拖动或收起。
 - 横屏和竖屏分别保存。点「还原」可恢复单键或当前方向的默认布局，点「保存」应用修改，点「取消」放弃本次修改。编辑时触屏操作不会发送给游戏，游戏仍在运行，建议先在游戏内暂停。

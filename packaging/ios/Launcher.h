@@ -170,6 +170,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 @end
 
 #import "LauncherQuality.h"
+#import "LauncherControls.h"
 
 @interface G3Launcher : UIView
 @property(nonatomic,readonly) UIButton *play, *choose, *editions;
@@ -187,8 +188,10 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     UIView *_home, *_settings, *_display, *_logs, *_top, *_bottom, *_divider;
     UILabel *_credit, *_build, *_ornament, *_memory, *_message, *_heading, *_foot;
     G3ShaderWarning *_warning;
-    UIButton *_open, *_back, *_reset, *_graphics, *_effects, *_diagnostics, *_rom;
+    UIButton *_open, *_back, *_reset, *_graphics, *_effects, *_input, *_diagnostics, *_rom;
+    NSArray<UIButton *> *_tabs;
     G3LauncherQuality *_quality;
+    G3LauncherControls *_controls;
     NSArray<UILabel *> *_captions;
     NSArray<UIView *> *_rules;
     NSString *_resolution;
@@ -241,13 +244,15 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _reset=g3Button(_settings,@"恢复默认",self,@selector(reset));
     _graphics=g3Button(_settings,@" 画面显示",self,@selector(showTab:));
     _effects=g3Button(_settings,@" 画面特效",self,@selector(showTab:));
+    _input=g3Button(_settings,@" 操控",self,@selector(showTab:));
+    _input.accessibilityLabel=@"操控";
+    _input.accessibilityIdentifier=@"launcher.controls";
     _diagnostics=g3Button(_settings,@" 诊断日志",self,@selector(showTab:));
-    [_graphics setImage:[UIImage systemImageNamed:@"display"] forState:UIControlStateNormal];
-    [_effects setImage:[UIImage systemImageNamed:@"sparkles"] forState:UIControlStateNormal];
-    [_diagnostics setImage:[UIImage systemImageNamed:@"waveform.path.ecg"] forState:UIControlStateNormal];
+    _tabs=@[_graphics,_effects,_input,_diagnostics];
     _top=g3Rule(_settings); _bottom=g3Rule(_settings); _divider=g3Rule(_settings);
     _display=[UIView new]; [_settings addSubview:_display];
     _quality=[[G3LauncherQuality alloc] initWithFrame:CGRectZero]; [_settings addSubview:_quality];
+    _controls=[[G3LauncherControls alloc] initWithFrame:CGRectZero]; [_settings addSubview:_controls];
     _logs=[UIView new]; [_settings addSubview:_logs];
     _scene=[[G3LauncherChoice alloc] initWithName:@"内部渲染"];
     _output=[[G3LauncherChoice alloc] initWithName:@"输出分辨率"];
@@ -286,18 +291,21 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 - (void)showTab:(UIButton *)sender {
     _display.hidden=sender!=_graphics;
     _quality.hidden=sender!=_effects;
+    _controls.hidden=sender!=_input;
     _logs.hidden=sender!=_diagnostics;
-    for (UIButton *button in @[_graphics,_effects,_diagnostics]) {
+    for (UIButton *button in _tabs) {
         button.selected=button==sender;
         [button setBackgroundImage:button.selected ? _stroke : nil forState:UIControlStateNormal];
     }
-    _foot.text=sender==_effects ? @"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。" :
-        _logs.hidden ? (_metalFX.enabled ? @"MetalFX 只在放大时生效。游戏中也可切换输出分辨率。" :
-                                       @"此设备不支持 MetalFX。游戏中也可切换输出分辨率。") :
-                       @"下次启动游戏时记录到 log.txt";
+    if (sender==_input) _foot.text=@"未连接手柄时手机震动，连接后只震动手柄。";
+    else if (sender==_effects) _foot.text=@"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。";
+    else if (sender==_diagnostics) _foot.text=@"下次启动游戏时记录到 log.txt";
+    else _foot.text=_metalFX.enabled ? @"MetalFX 只在放大时生效。游戏中也可切换输出分辨率。" :
+                                       @"此设备不支持 MetalFX。游戏中也可切换输出分辨率。";
 }
 - (void)reset {
     if (!_quality.hidden) [_quality reset];
+    else if (!_controls.hidden) [_controls reset];
     else self.resetPage(!_logs.hidden);
 }
 - (void)discovery:(NSString *)status {
@@ -411,13 +419,19 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
         split=left-w*.045;
     }
     _divider.hidden=compact;
-    _graphics.frame=compact ? CGRectMake(left,origin-row,w*.29,row) :
-        CGRectMake(left,origin,split-left-w*.02,row);
-    _effects.frame=compact ? CGRectOffset(_graphics.frame,w*.31,0) : CGRectOffset(_graphics.frame,0,row);
-    _diagnostics.frame=compact ? CGRectOffset(_effects.frame,w*.31,0) : CGRectOffset(_effects.frame,0,row);
-    _graphics.titleLabel.font=_effects.titleLabel.font=_diagnostics.titleLabel.font=g3TitleFont(MAX(14,u*4.1));
+    CGFloat tabWidth=compact ? (right-left)/_tabs.count : split-left-w*.02;
+    NSArray *symbols=@[@"display",@"sparkles",@"gamecontroller",@"waveform.path.ecg"];
+    for (NSUInteger i=0;i<_tabs.count;++i) {
+        UIButton *tab=_tabs[i];
+        tab.frame=compact ? CGRectMake(left+i*tabWidth,origin-row,tabWidth,row) :
+                            CGRectMake(left,origin+i*row,tabWidth,row);
+        tab.titleLabel.font=g3TitleFont(MAX(14,u*4.1));
+        // Keep all four titles readable in the portrait tab strip.
+        if (compact && tab.currentImage) [tab setImage:nil forState:UIControlStateNormal];
+        if (!compact && !tab.currentImage) [tab setImage:[UIImage systemImageNamed:symbols[i]] forState:UIControlStateNormal];
+    }
     CGFloat inset=split+w*.045;
-    _display.frame=_quality.frame=_logs.frame=CGRectMake(inset,origin,right-inset,4*row);
+    _display.frame=_quality.frame=_controls.frame=_logs.frame=CGRectMake(inset,origin,right-inset,4*row);
     CGFloat span=right-inset;
     _scene.frame=CGRectMake(0,0,span,row);
     _output.frame=CGRectOffset(_scene.frame,0,row);

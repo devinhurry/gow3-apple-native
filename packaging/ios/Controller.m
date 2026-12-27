@@ -88,6 +88,7 @@ static int32_t setLight(int32_t handle, const uint8_t *rgb) {
 // switching hardware, closing the port or leaving the foreground.
 static dispatch_queue_t rumbleQueue;
 static atomic_uint_fast64_t rumbleGeneration;
+static atomic_uint rumblePercent = G3RumbleFullStrength;
 static bool phoneHaptics;
 static GCController *rumbleController;
 static CHHapticEngine *rumbleEngine;
@@ -132,6 +133,11 @@ void g3_pad_stop_vibration(void) {
     if (!initialized) return;
     atomic_fetch_add(&rumbleGeneration,1);
     dispatch_async(rumbleQueue, ^{ stopRumble(true); });
+}
+
+void g3_pad_set_vibration_percent(unsigned percent) {
+    unsigned previous = atomic_exchange(&rumblePercent,percent);
+    if (previous && !percent) g3_pad_stop_vibration();
 }
 
 static void initRumble(void) {
@@ -227,6 +233,7 @@ static int32_t vibrate(int32_t handle, const uint8_t *motors) {
     uint64_t generation = rumbleGeneration;
     if (handle != PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
     if (!motors) return ERR_INVALID_ARG;
+    if (!rumblePercent) return 0;
 #if TARGET_OS_IOS
     if (!g3_mobile_state().active) return 0;
 #endif
@@ -237,7 +244,7 @@ static int32_t vibrate(int32_t handle, const uint8_t *motors) {
         if (!(large | small)) { stopRumble(false); return; }
         GCController *controller = currentPad().controller;
         G3Rumble request = g3RumbleRequest(large,small,sent,controller != nil,controller.haptics != nil,phoneHaptics);
-        playRumble(controller,request,generation);
+        playRumble(controller,g3RumbleAtStrength(request,rumblePercent),generation);
     });
     return 0;
 }

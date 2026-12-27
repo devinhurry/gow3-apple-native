@@ -36,12 +36,12 @@ static G3EnvSource g3LaunchStatsSource;
 #import "ErrorPanel.h"
 #include "NxTiming.h"
 #ifdef GOW3_IOS_PLAY
+#include "PadRumble.h"
 #import "TouchPad.h"
 #import "FPSHUD.h"
 #import <GameController/GameController.h>
 
 static __weak UIViewController *dialogOwner;
-extern void g3_pad_stop_vibration(void);
 extern void g3_dialog_finish(int choice, const char *text);
 void g3_show_dialog(const char *title, const char *text, const char *const *items,
                     unsigned count, int focus) {
