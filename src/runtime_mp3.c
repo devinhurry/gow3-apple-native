@@ -54,8 +54,8 @@ static void parse_extended(const unsigned char *begin, uint32_t size, uint32_t h
         if (field+0x18<=end && !memcmp(field,"LAME",4)) {
             uint32_t delay=(uint32_t)field[0x15]<<4|field[0x16]>>4, padding=(uint32_t)(field[0x16]&15)<<8|field[0x17];
             if ((flags&1) && frames) f->total_samples=frames*f->samples_per_channel-(delay+padding);
-            /* The tag frame itself decodes to silence; 529 is the decoder delay. */
-            f->encoder_delay=f->samples_per_channel+delay+529;
+            /* The tag frame itself decodes to silence. */
+            f->encoder_delay=f->samples_per_channel+delay+MP3_DECODER_DELAY;
             f->ofl_type=OFL_LAME;
         }
     } else if (p+26<=end && !memcmp(p,"VBRI",4)) {

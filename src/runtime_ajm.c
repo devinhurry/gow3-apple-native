@@ -2,8 +2,8 @@
  * builder functions are imports, but games may also build chunks inline), and
  * run synchronously at submission: decoding a batch takes well under a
  * millisecond, so waiting always finds it complete. ATRAC9 is decoded by
- * LibAtrac9 (MIT, third_party/LibAtrac9), MP3 by FFmpeg (runtime_mp3.c). AAC instances
- * stop explicitly. */
+ * LibAtrac9 (MIT, third_party/LibAtrac9), MP3 by AudioToolbox on Play or
+ * FFmpeg on desktop. AAC instances stop explicitly. */
 #define _GNU_SOURCE
 #include "runtime.h"
 #include <stdio.h>
@@ -451,7 +451,12 @@ static ABI int32_t ajm_initialize(int64_t reserved, uint32_t *out) {
         contexts[i]=calloc(1,sizeof(Context));
         pthread_mutex_unlock(&lock);
         if (!contexts[i]) return ERR_OUT_OF_RESOURCES;
-        *out=i; puts("Runtime: Ajm context initialized (ATRAC9 via LibAtrac9, MP3 via FFmpeg)");
+        *out=i;
+#ifdef GOW3_IOS
+        puts("Runtime: Ajm context initialized (ATRAC9 via LibAtrac9, MP3 via AudioToolbox)");
+#else
+        puts("Runtime: Ajm context initialized (ATRAC9 via LibAtrac9, MP3 via FFmpeg)");
+#endif
         return 0;
     }
     pthread_mutex_unlock(&lock);

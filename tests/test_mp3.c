@@ -35,6 +35,34 @@ static int32_t run(uint32_t ctx, uint32_t instance, const void *in, uint64_t in_
     return r.result;
 }
 
+static void reset(uint32_t ctx, uint32_t instance) {
+    unsigned char batch[128];
+    SidebandResult result;
+    unsigned char *end=job_control(batch,instance,UINT64_C(1)<<13,NULL,0,&result,sizeof(result),NULL);
+    uint32_t id;
+    assert(ajm_batch_start(ctx,batch,(uint32_t)(end-batch),0,NULL,&id)==0);
+    assert(ajm_batch_wait(ctx,id,0,NULL)==0 && result.result==0);
+}
+
+/* Cinematics interleave independent 48 kHz, 192 kb/s mono streams. Even a
+ * silent packet must advance the guest by a full frame on every submission. */
+static void check_movie_stream(uint32_t ctx) {
+    static const unsigned char packet[576]={0xff,0xfb,0xb4,0xc0};
+    uint32_t instance;
+    assert(ajm_instance_create(ctx,CODEC_MP3,1|(FORMAT_FLOAT<<7),&instance)==0);
+    for (int pass=0;pass<2;++pass) {
+        if (pass) reset(ctx,instance);
+        for (int i=0;i<25;++i) {
+            float pcm[1152];
+            SidebandStream stream;
+            assert(run(ctx,instance,packet,sizeof(packet),pcm,sizeof(pcm),UINT64_C(1)<<47,&stream,NULL)==0);
+            assert(stream.input_consumed==sizeof(packet) && stream.output_written==sizeof(pcm));
+            assert(stream.total_decoded_samples==(uint64_t)(i+1)*1152);
+        }
+    }
+    assert(ajm_instance_destroy(ctx,instance)==0);
+}
+
 int main(int argc, char **argv) {
     uint32_t size;
     const unsigned char *mp3=load(argc>1 ? argv[1] : "tests/data/sine.mp3",&size);
@@ -48,6 +76,7 @@ int main(int argc, char **argv) {
 
     uint32_t ctx, instance;
     assert(ajm_initialize(0,&ctx)==0 && ajm_module_register(ctx,0,0)==0);
+    check_movie_stream(ctx);
     assert(ajm_instance_create(ctx,0,1|(FORMAT_S16<<7),&instance)==0 && ajm_instance_codec(instance)==0);
 
     /* The whole stream in one multi-frame job: exactly the gapless samples come out. */
@@ -65,10 +94,7 @@ int main(int argc, char **argv) {
     assert(peak>=2759 && peak<=2763 && abs(pcm[0]-10)<=1 && abs(pcm[1000]+196)<=1);
 
     /* Reset, then a small output: the skipped tag frame fits, the next frame does not. */
-    unsigned char control[8];
-    unsigned char batch[128];
-    unsigned char *end=job_control(batch,instance,UINT64_C(1)<<13,control,0,control,sizeof(control),NULL);
-    uint32_t id; assert(ajm_batch_start(ctx,batch,(uint32_t)(end-batch),0,NULL,&id)==0 && ajm_batch_wait(ctx,id,0,NULL)==0);
+    reset(ctx,instance);
     int16_t small[16];
     r=run(ctx,instance,mp3,size,small,sizeof(small),multi,&stream,NULL);
     assert(r==RESULT_NOT_ENOUGH_ROOM && stream.output_written==0 && stream.input_consumed==(int32_t)frame_size_of(mp3));
