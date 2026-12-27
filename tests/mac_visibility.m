@@ -215,7 +215,7 @@ static BOOL realGpu(id<MTLDevice> device,NSString *path) {
     td.storageMode=MTLStorageModePrivate;
     td.usage=MTLTextureUsageRenderTarget;
     id<MTLTexture> color=[device newTextureWithDescriptor:td];
-    id<MTLBuffer> buffer=[device newBufferWithLength:16 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> buffer=[device newBufferWithLength:24 options:MTLResourceStorageModeShared];
     id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
     id<MTLSharedEvent> gate=[device newSharedEvent];
     id<MTL4CommandAllocator> allocator=[device newCommandAllocator];
@@ -243,6 +243,11 @@ static BOOL realGpu(id<MTLDevice> device,NSString *path) {
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc setVisibilityResultMode:MTLVisibilityResultModeCounting offset:8];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:3 vertexCount:3];
+    // One ZPASS interval with two visible draws and one clipped draw.
+    [enc setVisibilityResultMode:MTLVisibilityResultModeCounting offset:16];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:3 vertexCount:3];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
     [commands endCommandBuffer];
     uintptr_t address=(uintptr_t)guest;
@@ -262,6 +267,7 @@ static BOOL realGpu(id<MTLDevice> device,NSString *path) {
     CHECK([timeline early:1] && timeline.done==1);
     uint64_t *samples=buffer.contents;
     CHECK(samples[0]>0 && samples[1]==0 && owner->state.total==samples[0]);
+    CHECK(samples[2]==2*samples[0]+samples[1]);
     CHECK(guest[0]==(UINT64_C(1)<<63) && guest[1]==((UINT64_C(1)<<63)|samples[0]));
     CHECK(calls==16);
     [timeline feedback:1 error:nil];

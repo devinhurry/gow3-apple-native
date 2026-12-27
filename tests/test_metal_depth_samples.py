@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Use the actual two production depth resolve kernels on Mini."""
+"""Compare production depth-only and depth/stencil kernels on Apple Silicon."""
 from pathlib import Path
 import platform
 import subprocess
@@ -17,7 +17,7 @@ class MetalDepthSamples(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             objects = []
-            for name in ("Display", "Video"):
+            for name in ("Display", "Video", "DepthOnly"):
                 air = out / (name + ".air")
                 subprocess.run(["xcrun", "--sdk", "macosx", "metal", "-std=metal4.0",
                                 "-c", IOS / (name + ".metal"), "-o", air], check=True, timeout=30)

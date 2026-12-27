@@ -15,6 +15,10 @@ static BOOL depthCase(id<MTLDevice> dev,id<MTLLibrary> library,unsigned samples)
     id<MTLComputePipelineState> cs=[compiler newComputePipelineStateWithDescriptor:p compilerTaskOptions:nil error:&error];
     if (!cs) NSLog(@"%@",error);
     NEED(cs);
+    fd.name=samples==1 ? @"g3_depth_only_single" : @"g3_depth_only_msaa";
+    p.computeFunctionDescriptor=fd;
+    id<MTLComputePipelineState> only=[compiler newComputePipelineStateWithDescriptor:p compilerTaskOptions:nil error:&error];
+    NEED(only);
     MTLTextureDescriptor *z=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
                                                                              width:4 height:4 mipmapped:NO];
     z.sampleCount=samples; z.textureType=samples==1 ? MTLTextureType2D : MTLTextureType2DMultisample;
@@ -27,6 +31,7 @@ static BOOL depthCase(id<MTLDevice> dev,id<MTLLibrary> library,unsigned samples)
     out.storageMode=MTLStorageModeShared;
     out.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
     id<MTLTexture> depthOut=[dev newTextureWithDescriptor:out];
+    id<MTLTexture> onlyOut=[dev newTextureWithDescriptor:out];
     out.pixelFormat=MTLPixelFormatR8Unorm;
     id<MTLTexture> maskOut=[dev newTextureWithDescriptor:out];
     id<MTL4CommandQueue> q=[dev newMTL4CommandQueue];
@@ -36,6 +41,10 @@ static BOOL depthCase(id<MTLDevice> dev,id<MTLLibrary> library,unsigned samples)
     MTL4ArgumentTableDescriptor *tableDesc=[MTL4ArgumentTableDescriptor new];
     tableDesc.maxTextureBindCount=4;
     id<MTL4ArgumentTable> args=[dev newArgumentTableWithDescriptor:tableDesc error:&error];
+    tableDesc.maxTextureBindCount=2;
+    id<MTL4ArgumentTable> onlyArgs=[dev newArgumentTableWithDescriptor:tableDesc error:&error];
+    NEED(onlyArgs && onlyOut);
+    [resources addAllocation:onlyOut];
     NEED(source && stencil && depthOut && maskOut && q && cmd && alloc && resources && args);
     NEED(source.sampleCount==samples && stencil.sampleCount==samples);
     [resources addAllocation:source]; [resources addAllocation:depthOut]; [resources addAllocation:maskOut];
@@ -55,6 +64,13 @@ static BOOL depthCase(id<MTLDevice> dev,id<MTLLibrary> library,unsigned samples)
     NEED(encoder); orderedCompute(encoder);
     [encoder setComputePipelineState:cs]; [encoder setArgumentTable:args];
     [encoder dispatchThreads:MTLSizeMake(4,4,1) threadsPerThreadgroup:MTLSizeMake(4,4,1)];
+    [encoder endEncoding];
+    [onlyArgs setTexture:source.gpuResourceID atIndex:0];
+    [onlyArgs setTexture:onlyOut.gpuResourceID atIndex:1];
+    encoder=[cmd computeCommandEncoder];
+    NEED(encoder); orderedCompute(encoder);
+    [encoder setComputePipelineState:only]; [encoder setArgumentTable:onlyArgs];
+    [encoder dispatchThreads:MTLSizeMake(4,4,1) threadsPerThreadgroup:MTLSizeMake(4,4,1)];
     [encoder endEncoding]; [cmd endCommandBuffer];
     MTL4CommitOptions *options=[MTL4CommitOptions new];
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
@@ -67,6 +83,9 @@ static BOOL depthCase(id<MTLDevice> dev,id<MTLLibrary> library,unsigned samples)
     float depths[16]; uint8_t masks[16];
     [depthOut getBytes:depths bytesPerRow:4*sizeof(float) fromRegion:MTLRegionMake2D(0,0,4,4) mipmapLevel:0];
     [maskOut getBytes:masks bytesPerRow:4 fromRegion:MTLRegionMake2D(0,0,4,4) mipmapLevel:0];
+    float resolved[16];
+    [onlyOut getBytes:resolved bytesPerRow:4*sizeof(float) fromRegion:MTLRegionMake2D(0,0,4,4) mipmapLevel:0];
+    NEED(!memcmp(depths,resolved,sizeof(depths)));
     for (unsigned i=0;i<16;i++) NEED(depths[i]==0.625f && masks[i]==91);
     printf("PASS real %ux depth/stencil 16 pixels (0.625, 91)\n",samples);
     return YES;

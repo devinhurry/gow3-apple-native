@@ -17,7 +17,7 @@
 __attribute__((objc_direct_members))
 @interface G3Pass : NSObject {
 @public
-    unsigned counted,splits,visibilityStart,visibilityCount;
+    unsigned splits,visibilityStart,visibilityCount,visibilityUsed,visibilityReported;
     unsigned videoSlot;
     uintptr_t colorAddress, secondAddress, depthAddress;
     BOOL skipSplit;

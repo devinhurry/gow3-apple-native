@@ -684,10 +684,10 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 
     // A query can span multiple passes or submissions. Add only the tail
     // not already attached to a ZPASS event in this encoder.
-    if (batch.visibility && ![_replay consumeVisibility:batch.draws]) return NO;
-    if (batch.visibility && batch.draws>batch->counted &&
-        ![_replay visibility:batch.visibility from:batch->visibilityStart+batch->counted
-            count:batch.draws-batch->counted event:0]) return NO;
+    if (batch.visibility && ![_replay consumeVisibility:batch->visibilityUsed]) return NO;
+    if (batch.visibility && batch->visibilityUsed>batch->visibilityReported &&
+        ![_replay visibility:batch.visibility from:batch->visibilityStart+batch->visibilityReported
+            count:batch->visibilityUsed-batch->visibilityReported event:0]) return NO;
     [_replay encoded:batch.objects];
 #if G3_PLAY_ASPECT
     if (batch.base && batch->videoSlot<16 && ![self updateScanout:batch->videoSlot error:error]) return NO;
@@ -1127,8 +1127,9 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         else if (g3PlayMoviePair(draw->vs,draw->ps) && (draw->width!=1280 || draw->height!=720))
             reason=G3Target;
 #endif
-        // The only fixed per-draw storage is the visibility query array.
-        else if (_pass.visibility && _pass.draws>=_pass->visibilityCount) reason=G3Capacity;
+        // Only a new interval needs a free visibility slot.
+        else if (_pass.visibility && _pass->visibilityUsed==_pass->visibilityReported &&
+                 _pass->visibilityUsed>=_pass->visibilityCount) reason=G3Capacity;
         else if (!!draw->samples_passed!=!!_pass.visibility) reason=G3Query;
         else if (feedback || g3NeedsResolve(self,&vertex,_resolved,_twoSampleSurfaces) ||
                  g3NeedsResolve(self,&fragment,_resolved,_twoSampleSurfaces)) reason=G3Hazard;
@@ -1751,8 +1752,11 @@ retryPipeline:
 #if G3_PLAY_ASPECT
     if (overlay!=G3OverlayNone) g_ed.ok&=~ED_VP;
 #endif
-    if (draw->samples_passed) {
-        enc_r_visibility(encoder,MTLVisibilityResultModeCounting,(batch->visibilityStart+batch.draws)*8);
+    // Metal accumulates all consecutive draws at this offset. Only a ZPASS
+    // snapshot or a new encoder needs a fresh counter, never a PSO change.
+    if (draw->samples_passed && batch->visibilityUsed==batch->visibilityReported) {
+        unsigned slot=batch->visibilityStart+batch->visibilityUsed++;
+        enc_r_visibility(encoder,MTLVisibilityResultModeCounting,slot*sizeof(uint64_t));
     }
     MTLPrimitiveType primitive=draw->strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;
 #if G3_AIR_NATIVE_UI_TRACE

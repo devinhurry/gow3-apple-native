@@ -16,6 +16,8 @@ typedef struct {
 #if G3_PLAY_ASPECT
 #include "AdaptiveScene.h"
 #import "SpatialOutput.h"
+#import <mach-o/getsect.h>
+#import <mach-o/ldsyms.h>
 G3PlayQuality g3ActiveQuality;
 #endif
 #include "MetalDisplayLink30.h"
@@ -380,7 +382,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3PresentRing *_displayRing;
     id<MTLTexture> _images[2];
     id<MTLSamplerState> _sampler, _pointSampler;
-    id<MTLComputePipelineState> _resolve;
+    id<MTLComputePipelineState> _resolve, _resolveDepthOnly;
     id<MTLDepthStencilState> _writeDepth, _writeDepthOnly;
     id<MTLTexture> _depthPlane, _maskPlane;
     NSMutableDictionary<NSNumber *, NSNumber *> *_stencilAddresses;
@@ -1338,14 +1340,27 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     if (!source || ![_replay valid:@(draw->input_z)] || source.sampleCount != hostSamples(2,_singleSample) ||
         (_singleSample && ![_twoSampleSurfaces containsObject:@(draw->input_z)]) || !g3Matches(source,draw->tex_width,draw->tex_height) || source.pixelFormat != MTLPixelFormatDepth32Float_Stencil8 ||
         (draw->input_stencil && ![_stencilAddresses[@(draw->input_z)] isEqual:@(draw->input_stencil)])) return NO;
-    id<MTLTexture> stencil = [source newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
-    if (!stencil) return NO;
-    if (!_maskPlane || _depthPlane.width != source.width || _depthPlane.height != source.height) {
+    const BOOL probe = _renderReadbackProbe && self.depthChecks<2;
+#if G3_PLAY_ASPECT
+    const BOOL needsMask = draw->input_stencil || probe;
+#else
+    const BOOL needsMask = YES;
+#endif
+    id<MTLTexture> stencil = nil;
+    if (!_depthPlane || _depthPlane.width != source.width || _depthPlane.height != source.height) {
         _depthPlane = [self plane:MTLPixelFormatR32Float source:source];
-        _maskPlane = [self plane:MTLPixelFormatR8Unorm source:source];
-        if (!_depthPlane || !_maskPlane) return NO;
+        if (!_depthPlane) return NO;
+        _maskPlane = nil;
         g3TagScene(_depthPlane,g3LogicalSize(source));
-        g3TagScene(_maskPlane,g3LogicalSize(source));
+    }
+    if (needsMask) {
+        stencil = [source newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
+        if (!stencil) return NO;
+        if (!_maskPlane) {
+            _maskPlane = [self plane:MTLPixelFormatR8Unorm source:source];
+            if (!_maskPlane) return NO;
+            g3TagScene(_maskPlane,g3LogicalSize(source));
+        }
     }
     if (!_pointSampler) {
         MTLSamplerDescriptor *point = [MTLSamplerDescriptor new];
@@ -1363,35 +1378,38 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         depth.frontFaceStencil = depth.backFaceStencil = replace;
         _writeDepth = [_device newDepthStencilStateWithDescriptor:depth];
     }
-    if (!_pointSampler || !_writeDepthOnly || !_writeDepth || !_maskPlane || !_depthPlane) return NO;
+    if (!_pointSampler || !_writeDepthOnly || !_writeDepth) return NO;
     MTL4ArgumentTableDescriptor *layout = [MTL4ArgumentTableDescriptor new];
-    layout.maxTextureBindCount = 4;
+    layout.maxTextureBindCount = needsMask ? 4 : 2;
     id<MTL4ArgumentTable> table = [_device newArgumentTableWithDescriptor:layout error:error];
     id<MTLResidencySet> set = _replay.residency;
     id<MTL4CommandBuffer> commands = _replay.commands;
     if (!table || !set || !commands) return NO;
     [table setTexture:source.gpuResourceID atIndex:0];
-    [table setTexture:stencil.gpuResourceID atIndex:1];
-    [table setTexture:_depthPlane.gpuResourceID atIndex:2];
-    [table setTexture:_maskPlane.gpuResourceID atIndex:3];
+    [table setTexture:_depthPlane.gpuResourceID atIndex:needsMask ? 2 : 1];
+    if (needsMask) {
+        [table setTexture:stencil.gpuResourceID atIndex:1];
+        [table setTexture:_maskPlane.gpuResourceID atIndex:3];
+        [set addAllocation:_maskPlane];
+    }
     [set addAllocation:source];
     [set addAllocation:_depthPlane];
-    [set addAllocation:_maskPlane];
     id<MTL4ComputeCommandEncoder> encoder = [commands computeCommandEncoder];
     if (!encoder) return NO;
     orderedCompute(encoder);
     g3ProfileStart(encoder,'C',nil);
-    g3ProfileProgram(encoder,"depth-stencil",0,draw->tex_width,draw->tex_height,_singleSample ? 1 : 2);
-    [encoder setComputePipelineState:_resolve];
+    g3ProfileProgram(encoder,needsMask ? "depth-stencil" : "depth-only",0,draw->tex_width,draw->tex_height,_singleSample ? 1 : 2);
+    [encoder setComputePipelineState:needsMask ? _resolve : _resolveDepthOnly];
     [encoder setArgumentTable:table];
     [encoder dispatchThreads:MTLSizeMake(source.width,source.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
-    NSArray *inFlight = @[source,stencil,_depthPlane,_maskPlane,table,set,commands,_resolve];
+    NSArray *inFlight = needsMask ? @[source,stencil,_depthPlane,_maskPlane,table,set,commands,_resolve]
+                                  : @[source,_depthPlane,table,set,commands,_resolveDepthOnly];
     [_replay encoded:inFlight];
     // At most two diagnostic reads; never gate true guest CPU consumers.
     // These first two passes both sample the preceding Z=1, S=255 clear.
-    if (_renderReadbackProbe && self.depthChecks<2) {
+    if (probe) {
         if (![self drain:error]) return NO;
         float z=0;
         uint8_t stencilValue=0;
@@ -2414,7 +2432,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         image = _depthPlane;
         if (!g3PostDepthCoordinates(&data.aux,draw->input_stencil!=0,image.width,image.height)) return NO;
         sampler = _pointSampler;
-        textures=samplers=2;
+        textures=samplers=draw->input_stencil ? 2 : 1;
         G3Draw attachment = {.address=draw->output_z, .width=draw->width, .height=draw->height,
                              .depth_samples=1, .stencil_address=draw->stencil_address};
         z = [self surface:&attachment];
@@ -2462,12 +2480,12 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         }
 
         if (second) [resources addAllocation:second];
-        if (z) {
+        if (draw->input_stencil) {
             [table setTexture:_maskPlane.gpuResourceID atIndex:1];
             [table setSamplerState:sampler.gpuResourceID atIndex:1];
             [resources addAllocation:_maskPlane];
-            [resources addAllocation:z];
         }
+        if (z) [resources addAllocation:z];
         [resources addAllocation:image.parentTexture ?: image];
     }
     [resources addAllocation:target.parentTexture ?: target];
@@ -2831,10 +2849,10 @@ static int queryGuest(void *context,uintptr_t address,int operation) {
         }
         if (operation!=G3_ZPASS_EVENT || ![replay begin:&error]) return 0;
         G3Pass *pass=screen->_pass;
-        unsigned first=pass.visibility ? pass->visibilityStart+pass->counted : 0;
-        unsigned end=pass.visibility ? pass->visibilityStart+pass.draws : 0;
+        unsigned first=pass.visibility ? pass->visibilityStart+pass->visibilityReported : 0;
+        unsigned end=pass.visibility ? pass->visibilityStart+pass->visibilityUsed : 0;
         if (![replay visibility:pass.visibility from:first count:end-first event:address]) return 0;
-        if (pass.visibility) pass->counted=pass.draws;
+        if (pass.visibility) pass->visibilityReported=pass->visibilityUsed;
         return 1;
     }
 }
@@ -3563,6 +3581,16 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
                                                        function(screen,@"g3_read_depth");
     _resolve = [compiler newComputePipelineStateWithDescriptor:compute compilerTaskOptions:nil error:error];
     if (!_resolve) return NO;
+#if G3_PLAY_ASPECT
+    unsigned long depthSize=0;
+    const void *depthBytes=getsectiondata(&_mh_execute_header,"__TEXT","__g3depth",&depthSize);
+    if (!depthBytes || !depthSize) return NO;
+    id<MTLLibrary> depthLibrary=library(_device,[NSData dataWithBytes:depthBytes length:depthSize],error);
+    if (!depthLibrary) return NO;
+    compute.computeFunctionDescriptor=function(depthLibrary,_singleSample ? @"g3_depth_only_single" : @"g3_depth_only_msaa");
+    _resolveDepthOnly=[compiler newComputePipelineStateWithDescriptor:compute compilerTaskOptions:nil error:error];
+    if (!_resolveDepthOnly) return NO;
+#endif
     MTL4RenderPipelineDescriptor *desc = [MTL4RenderPipelineDescriptor new];
     desc.vertexFunctionDescriptor = function(screen, @"g3_screen_vertex");
     desc.fragmentFunctionDescriptor = function(screen, @"g3_screen_fragment");
