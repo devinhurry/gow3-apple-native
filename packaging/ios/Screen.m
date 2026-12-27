@@ -1711,6 +1711,8 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         if (!ok || completed!=count) return NO;
     }
     /* G3_TRANSFER_WRITEBACK_END */
+    if (texel==4 && dst[3]>>28==9 && ((dst[3]>>20)&31)==14 && gow3_ios_slot(draw->address)==16)
+        [self retireTransferredColor:draw->address];
 #ifdef G3_IOS_FIRST_BATTLE
     g3FirstBattleCalibrationTransfer();
 #endif

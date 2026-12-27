@@ -8,6 +8,19 @@
     [_resolvedEpochs removeObjectForKey:key];
 }
 
+// A transfer can reuse a former MSAA allocation as a single-sample
+// tiled image. Once its rows are in guest memory, a resolve of the old
+// render target would hide them. Retire just that address and its views.
+- (void)retireTransferredColor:(uintptr_t)address {
+    id<MTLTexture> prior=G3_SURFACE_GET(address);
+    if (!prior || !g3BGRAColor(prior.pixelFormat) ||
+        (prior.sampleCount==1 && ![_twoSampleSurfaces containsObject:@(address)])) return;
+    [self invalidateColorResolveAt:address];
+    [_twoSampleSurfaces removeObject:@(address)];
+    G3_SURFACE_REMOVE(address);
+    [_replay forget:@(address)];
+}
+
 - (BOOL)installAdaptiveSurface:(id<MTLTexture>)texture address:(uintptr_t)address bytes:(NSUInteger)extent
                        upgradeable:(BOOL)upgradeable {
     if (!texture || (!G3_SURFACE_GET(address) && G3_SURFACE_COUNT>=96)) return NO;

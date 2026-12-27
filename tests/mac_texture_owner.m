@@ -327,6 +327,31 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     CHECK([self surface:&base policy:G3SurfacePreserve]==watched);
     CHECK([self surface:&unrelated policy:G3SurfacePreserve]==untouched);
 
+    // A subrectangle transfer invalidates a previous multisample target.
+    // Its resolve must not shadow the new single-sample guest image. This
+    // also applies when the host maps a two-sample guest to one sample.
+    G3Draw reused={.address=0x1800,.width=8,.height=8,.color_samples=2};
+    for (unsigned single=0;single<=1;single++) {
+        _singleSample=single;
+        id<MTLTexture> previous=[self surface:&reused policy:G3SurfaceDiscardStale];
+        CHECK(previous && previous.sampleCount==(single ? 1 : 2));
+        _resolved[@0x1800]=previous;
+        [_resolvedSources setObject:previous forKey:@0x1800];
+        _resolvedEpochs[@0x1800]=@1;
+        uint32_t row[]={12,4};
+        [_replay wroteRuns:row count:1 base:reused.address generation:generation];
+        CHECK(![self validColorSource:previous address:reused.address]);
+        [self retireTransferredColor:reused.address];
+        CHECK(!G3_SURFACE_GET(reused.address) && !_resolved[@0x1800]);
+        CHECK(![_resolvedSources objectForKey:@0x1800] && !_resolvedEpochs[@0x1800]);
+        CHECK(![_twoSampleSurfaces containsObject:@0x1800]);
+        CHECK([_replay backingCurrent:reused.address bytes:256]);
+        [self retireTransferredColor:unrelated.address];
+        CHECK([self surface:&unrelated policy:G3SurfacePreserve]==untouched);
+        CHECK([self surface:&base policy:G3SurfacePreserve]==watched);
+    }
+    _singleSample=NO;
+
     // The label VA 0x2000 aliases the first 8 bytes at 0x1000. Gate the
     // queue so this is an actual deferred Metal completion, then exercise
     // the real publisher. In particular there is no artificial wrote: call.
