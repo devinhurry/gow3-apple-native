@@ -113,7 +113,7 @@ if (location.hash === "#mismatch") {
   document.querySelector("#play").disabled = true;
   document.querySelector(".status span:last-child").textContent = "可用内存 5.97 GB";
   document.querySelector(".build").textContent = "v0.3.0　·　构建 28　·　b938ad8　·　2026.12.27";
-  document.querySelector("#import").onclick = () => notify("界面预览 · 请选择编号为 9ff786 的图形包");
+  document.querySelector("#import").onclick = () => notify("界面预览 · 请选择编号为 9ff786 的着色器");
 }
 window.addEventListener("hashchange", () => location.reload());
 goBack();

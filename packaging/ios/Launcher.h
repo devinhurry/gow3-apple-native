@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <os/proc.h>
 #import "PlayAspect.h"
 
@@ -94,6 +95,79 @@ static UIView *g3Rule(UIView *parent) {
 }
 @end
 
+typedef NS_ENUM(NSInteger, G3ShaderStatus) {
+    G3ShaderMissing, G3ShaderMismatch, G3ShaderReady
+};
+
+static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloat inset) {
+    CAGradientLayer *gradient=[CAGradientLayer layer];
+    gradient.startPoint=CGPointMake(0,.5);
+    gradient.endPoint=CGPointMake(1,.5);
+    UIColor *clear=[side colorWithAlphaComponent:0];
+    gradient.colors=@[(id)clear.CGColor,(id)side.CGColor,(id)center.CGColor,(id)side.CGColor,(id)clear.CGColor];
+    gradient.locations=@[@0,@(inset),@.5,@(1-inset),@1];
+    return gradient;
+}
+
+@interface G3ShaderWarning : UIView
+@property(nonatomic,copy) NSString *number;
+@end
+
+@implementation G3ShaderWarning {
+    CAGradientLayer *_fill, *_top, *_bottom;
+    UILabel *_label;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self=[super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled=NO;
+    self.isAccessibilityElement=YES;
+    self.accessibilityTraits=UIAccessibilityTraitStaticText;
+    _fill=g3WarningGradient([UIColor colorWithRed:.34 green:.02 blue:.03 alpha:.93],
+                            [UIColor colorWithRed:.22 green:.01 blue:.02 alpha:.98],.18);
+    UIColor *red=[UIColor colorWithRed:.94 green:.25 blue:.19 alpha:1];
+    UIColor *highlight=[UIColor colorWithRed:1 green:.56 blue:.45 alpha:1];
+    _top=g3WarningGradient(red,highlight,.28);
+    _bottom=g3WarningGradient(red,highlight,.28);
+    for (CALayer *layer in @[_fill,_top,_bottom]) [self.layer addSublayer:layer];
+    _label=g3Text(self,nil);
+    return self;
+}
+- (void)setNumber:(NSString *)number {
+    _number=[number copy];
+    self.accessibilityLabel=[NSString stringWithFormat:@"着色器不匹配，请导入编号为 %@ 的着色器",number];
+    [self setNeedsLayout];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w=self.bounds.size.width,h=self.bounds.size.height;
+    if (!_number || h<=0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _fill.frame=self.bounds;
+    _top.frame=CGRectMake(0,0,w,1);
+    _bottom.frame=CGRectMake(0,h-1,w,1);
+    [CATransaction commit];
+    _label.frame=CGRectInset(self.bounds,w*.055,0);
+    CGFloat size=MIN(h*.39,w/32);
+    UIFont *font=[UIFont systemFontOfSize:size weight:UIFontWeightMedium];
+    UIColor *red=[UIColor colorWithRed:1 green:.38 blue:.31 alpha:1];
+    UIImageSymbolConfiguration *config=[UIImageSymbolConfiguration configurationWithPointSize:size*1.2 weight:UIImageSymbolWeightBold];
+    NSTextAttachment *icon=[NSTextAttachment new];
+    icon.image=[[UIImage systemImageNamed:@"exclamationmark.triangle.fill" withConfiguration:config]
+        imageWithTintColor:red renderingMode:UIImageRenderingModeAlwaysOriginal];
+    NSMutableAttributedString *text=[[NSAttributedString attributedStringWithAttachment:icon] mutableCopy];
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:@"  着色器不匹配" attributes:@{
+        NSFontAttributeName:[UIFont systemFontOfSize:size*1.17 weight:UIFontWeightHeavy],NSForegroundColorAttributeName:red}]];
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:@"   │   " attributes:@{
+        NSFontAttributeName:font,NSForegroundColorAttributeName:[red colorWithAlphaComponent:.65]}]];
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:@"请导入编号为 " attributes:@{NSFontAttributeName:font}]];
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:_number attributes:@{
+        NSFontAttributeName:[UIFont boldSystemFontOfSize:size],NSForegroundColorAttributeName:g3Gold()}]];
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:@" 的着色器" attributes:@{NSFontAttributeName:font}]];
+    _label.attributedText=text;
+}
+@end
+
 @interface G3Launcher : UIView
 @property(nonatomic,readonly) UIButton *play, *choose, *editions;
 @property(nonatomic,readonly) G3LauncherChoice *scene, *output, *rate;
@@ -101,7 +175,7 @@ static UIView *g3Rule(UIView *parent) {
 @property(nonatomic,copy) void (^resetPage)(BOOL diagnostics);
 - (void)summary:(NSString *)scene outputWidth:(unsigned)width cap:(unsigned)cap;
 - (void)discovery:(NSString *)status;
-- (void)game:(NSString *)rom graphics:(BOOL)found fingerprint:(NSString *)number issue:(NSString *)issue;
+- (void)game:(NSString *)rom shader:(G3ShaderStatus)status fingerprint:(NSString *)number issue:(NSString *)issue;
 @end
 
 @implementation G3Launcher {
@@ -109,6 +183,7 @@ static UIView *g3Rule(UIView *parent) {
     UIImage *_stroke;
     UIView *_home, *_settings, *_display, *_logs, *_top, *_bottom, *_divider;
     UILabel *_credit, *_build, *_ornament, *_memory, *_message, *_heading, *_foot;
+    G3ShaderWarning *_warning;
     UIButton *_open, *_back, *_reset, *_graphics, *_diagnostics, *_rom;
     NSArray<UILabel *> *_captions;
     NSArray<UIView *> *_rules;
@@ -140,12 +215,15 @@ static UIView *g3Rule(UIView *parent) {
     _open.accessibilityIdentifier=@"launcher.settings";
     _message=g3Text(_home,nil);
     _message.numberOfLines=2;
+    _warning=[G3ShaderWarning new];
+    _warning.hidden=YES;
+    [_home addSubview:_warning];
     _ornament=g3Text(_home,@"──────  ◆  Ω  ◆  ──────");
     _ornament.textColor=g3Gold();
     _rom=g3Button(_home,@"游戏镜像",self,@selector(importFile));
     _editions=g3Button(_home,@"选择镜像 ▾",nil,NULL);
     _editions.showsMenuAsPrimaryAction=YES;
-    _choose=g3Button(_home,@"图形包",nil,NULL);
+    _choose=g3Button(_home,@"着色器",nil,NULL);
     _editions.hidden=YES;
     _memory=g3Text(_home,nil);
     _build=g3Text(_home,[NSString stringWithFormat:@"v%@　·　构建 %@　·　%@　·　%@",
@@ -208,20 +286,38 @@ static UIView *g3Rule(UIView *parent) {
 }
 - (void)reset { self.resetPage(!_logs.hidden); }
 - (void)discovery:(NSString *)status {
+    _warning.hidden=YES;
+    _message.hidden=NO;
     _message.text=status;
+    [_choose setImage:nil forState:UIControlStateNormal];
+    [_choose setTitle:@"着色器" forState:UIControlStateNormal];
+    _choose.accessibilityValue=nil;
     _play.enabled=_choose.enabled=_editions.enabled=_rom.enabled=NO;
     _open.enabled=NO;
 }
-- (void)game:(NSString *)rom graphics:(BOOL)found fingerprint:(NSString *)number issue:(NSString *)issue {
+- (void)game:(NSString *)rom shader:(G3ShaderStatus)status fingerprint:(NSString *)number issue:(NSString *)issue {
+    BOOL found=status==G3ShaderReady, mismatch=status==G3ShaderMismatch;
     _open.enabled=_choose.enabled=_editions.enabled=_rom.enabled=YES;
     _play.enabled=rom && found;
+    _warning.hidden=!mismatch;
+    if (mismatch) {
+        _warning.number=number;
+        _warning.accessibilityHint=issue;
+    }
+    _message.hidden=mismatch;
     _message.text=issue;
     _rom.hidden=!_editions.hidden;
     [_rom setTitle:rom ? @"✓ 游戏镜像" : @"导入游戏镜像" forState:UIControlStateNormal];
     [_editions setTitle:rom ? @"✓ 游戏镜像 ▾" : @"选择镜像 ▾" forState:UIControlStateNormal];
     _rom.accessibilityValue=_editions.accessibilityValue=rom;
-    [_choose setTitle:[NSString stringWithFormat:@"%@图形包 %@",found ? @"✓ " : @"导入",number] forState:UIControlStateNormal];
-    _choose.accessibilityHint=_rom.accessibilityHint=@"选择本地游戏镜像或图形包";
+    NSString *prefix=found ? @"✓ " : mismatch ? @"  导入" : @"导入";
+    [_choose setTitle:[NSString stringWithFormat:@"%@着色器 %@",prefix,number] forState:UIControlStateNormal];
+    [_choose setImage:mismatch ? [UIImage systemImageNamed:@"xmark"] : nil forState:UIControlStateNormal];
+    _choose.tintColor=[UIColor colorWithRed:1 green:.22 blue:.18 alpha:1];
+    [_choose setTitleColor:mismatch ? [UIColor colorWithRed:1 green:.51 blue:.45 alpha:1] : g3Gold()
+                  forState:UIControlStateNormal];
+    _choose.accessibilityValue=mismatch ? @"着色器不匹配" : nil;
+    _choose.accessibilityHint=_rom.accessibilityHint=@"选择本地游戏镜像或着色器";
     [self setNeedsLayout];
 }
 - (void)summary:(NSString *)scene outputWidth:(unsigned)width cap:(unsigned)cap {
@@ -259,6 +355,10 @@ static UIView *g3Rule(UIView *parent) {
     [_open setAttributedTitle:title forState:UIControlStateNormal];
     _message.frame=CGRectMake(x,CGRectGetMaxY(_open.frame),w,MAX(32,h*.103));
     _message.font=[UIFont systemFontOfSize:MAX(12,3*u)];
+    CGFloat warningWidth=MIN(w,116*u),warningHeight=MIN(8.5*u,CGRectGetHeight(_message.frame));
+    _warning.frame=CGRectMake(mid-warningWidth/2,CGRectGetMidY(_message.frame)-warningHeight/2,warningWidth,warningHeight);
+    [_choose setPreferredSymbolConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:MAX(13,3.3*u)
+                                             weight:UIImageSymbolWeightHeavy] forImageInState:UIControlStateNormal];
     CGFloat footer=MIN(w,MAX(356,u*94)),start=mid-footer/2;
     _ornament.frame=CGRectMake(start,y+.763*h,footer,.06*h);
     _ornament.font=g3TitleFont(3.6*u);

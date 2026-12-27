@@ -318,14 +318,14 @@ NSDictionary *G3ReadVolumesWithBundle(NSURL *game, NSURL *graphics, NSDictionary
     pins=samePair;
     NSDictionary *trust=integrity(pins);
     struct stat before={},after={};
-    if(fstat(gpu->fd,&before)!=0) { romfs_image_close(gpu); *problem=@"无法检查图形包"; return nil; }
+    if(fstat(gpu->fd,&before)!=0) { romfs_image_close(gpu); *problem=@"无法检查着色器"; return nil; }
     NSDictionary *prebake=nil;
     if ([pins[@"play"] boolValue]) {
         if (pairCandidate(gpu,pins,trust,bundled ? NULL : &seed) && (trust || pairedShaderImage(gpu,pins)))
             native=readEntry(gpu,"graphics/native.plist",512ull<<20);
         if (!native || ![digest(native) isEqual:pins[@"native"]]) {
             romfs_image_close(gpu);
-            *problem=@"shaders.img 校验失败，请选择与当前版本匹配的完整图形包";
+            *problem=@"shaders.img 校验失败，请选择与当前版本匹配的完整着色器";
             return nil;
         }
         if(!trust && !bundled) seed=readEntry(gpu,"graphics/pso_manifest.tsv",2ull<<20);
@@ -370,7 +370,7 @@ NSDictionary *G3ReadVolumesWithBundle(NSURL *game, NSURL *graphics, NSDictionary
             if(trust) {
                 if(!requiredMember(gpu,path.UTF8String,16384,trust[@"recipes"][path.lastPathComponent],&layout)) {
                     romfs_image_close(gpu);
-                    *problem=@"图形包绑定描述校验失败";
+                    *problem=@"着色器绑定描述校验失败";
                     return nil;
                 }
             } else layout=readEntry(gpu,path.UTF8String,16384);
@@ -379,7 +379,7 @@ NSDictionary *G3ReadVolumesWithBundle(NSURL *game, NSURL *graphics, NSDictionary
     }
     const BOOL stable=fstat(gpu->fd,&after)==0 && sameOpenedFile(&before,&after);
     romfs_image_close(gpu);
-    if(!stable) { *problem=@"校验时图形包发生变化，请重新选择"; return nil; }
+    if(!stable) { *problem=@"校验时着色器发生变化，请重新选择"; return nil; }
     if (![digest(lib) isEqual:pins[@"library"]] || ![digest(display) isEqual:pins[@"display"]] ||
         ![digest(meta) isEqual:pins[@"meta"]] ||
         ![digest(programs) isEqual:pins[@"programs"]]) {

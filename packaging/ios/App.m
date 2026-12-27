@@ -145,7 +145,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     NSURL *_selectedGraphicsURL, *_readyGraphicsURL;
     NSDictionary<NSString *,NSURL *> *_discoveredGames;
     NSMutableSet<NSURL *> *_scopedFiles;
-    BOOL _foundUnmatchedGraphics;
+    BOOL _foundUnmatchedGraphics, _pickedUnmatchedGraphics;
     NSString *_explicitGraphicsProblem;
 #endif
 }
@@ -607,6 +607,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         NSURL *chosenGraphics=nil;
         NSMutableDictionary *games=[NSMutableDictionary dictionary];
         NSString *problem=nil;
+        BOOL mismatched=NO;
         for(NSURL *url in picked) {
             G3VolumeKind kind=G3ProbeVolume(url,self->_pins);
             if(kind==G3VolumeGame && [url.pathExtension.lowercaseString isEqual:@"img"] && !games[url.lastPathComponent])
@@ -614,10 +615,12 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
             else if(kind==G3VolumeMatchingGraphics || kind==G3VolumeGraphics) {
                 if(!chosenGraphics && kind==G3VolumeMatchingGraphics && G3VerifyGraphicsCandidate(url,self->_pins))
                     chosenGraphics=url;
-                else if(!chosenGraphics && !problem)
+                else if(!chosenGraphics && !mismatched) {
+                    mismatched=YES;
                     problem=[NSString stringWithFormat:@"%@　编号 %@（不匹配）",
                          url.lastPathComponent,shortShaderFingerprint(G3ShaderFingerprint(url))];
-            } else if(!problem) problem=@"所选文件不是可识别的图形包或游戏镜像";
+                }
+            } else if(!problem) problem=@"所选文件不是可识别的着色器或游戏镜像";
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             if(!self->_scopedFiles) self->_scopedFiles=[NSMutableSet set];
@@ -638,6 +641,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
                 [self->_scopedFiles removeObject:url];
             }
             self->_busy=NO;
+            self->_pickedUnmatchedGraphics=!chosenGraphics && mismatched;
             self->_explicitGraphicsProblem=chosenGraphics ? nil : problem;
             [self check];
         });
@@ -758,8 +762,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     NSURL *rom=_romName ? _discoveredGames[_romName] : nil;
     NSURL *shaders=_readyGraphicsURL;
     NSString *expected=shortShaderFingerprint(_pins[@"seed_fingerprint"]);
+    BOOL mismatch=!shaders && (_foundUnmatchedGraphics || _pickedUnmatchedGraphics);
     _shaders.text=shaders ? [NSString stringWithFormat:@"%@　已找到 (%@)",shaders.lastPathComponent,expected] :
-        [NSString stringWithFormat:@"图形包　%@ %@%@",_foundUnmatchedGraphics || _explicitGraphicsProblem ? @"不匹配，需要" : @"需要",
+        [NSString stringWithFormat:@"着色器　%@ %@%@",mismatch ? @"不匹配，需要" : @"需要",
               expected,_explicitGraphicsProblem ? [@"\n" stringByAppendingString:_explicitGraphicsProblem] : @""];
     if(shaders && _explicitGraphicsProblem) {
         _shaders.text=[_shaders.text stringByAppendingFormat:@"\n未采用：%@",_explicitGraphicsProblem];
@@ -774,16 +779,16 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _choose.hidden = NO;
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
     NSString *issue=_explicitGraphicsProblem;
-    if (!issue && !shaders && _foundUnmatchedGraphics) issue=@"图形包不匹配，请选择下方编号对应的图形包";
-    if (!issue && (!rom || !shaders)) issue=@"点按下方项目选择游戏镜像和匹配的图形包";
-    [_launcher game:_romName graphics:shaders!=nil fingerprint:expected issue:issue];
+    if (!issue && !mismatch && (!rom || !shaders)) issue=@"点按下方项目选择游戏镜像和匹配的着色器";
+    G3ShaderStatus status=shaders ? G3ShaderReady : mismatch ? G3ShaderMismatch : G3ShaderMissing;
+    [_launcher game:_romName shader:status fingerprint:expected issue:issue];
     if (_launcher && !_playRequested) [self refreshGraphicsMenu];
 #endif
     if (!rom || !shaders) {
         _status.text = @"载入本地资源";
 #ifdef GOW3_IOS_PLAY
-        NSString *hint = !_editions.hidden && !rom ? @"请选择一份游戏镜像，并提供匹配的图形包。" :
-            @"请选择图形包和游戏 .img，或放进「文件」中的游戏目录。按内容识别，文件名可自定。";
+        NSString *hint = !_editions.hidden && !rom ? @"请选择一份游戏镜像，并提供匹配的着色器。" :
+            @"请选择着色器和游戏 .img，或放进「文件」中的游戏目录。按内容识别，文件名可自定。";
 #else
         NSString *hint = @"请选择两份 .img 文件。也可把它们放入「文件」中本应用的文件夹，之后会自动读取。";
 #endif
@@ -893,7 +898,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         self->_busy = !retry;
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
         if (retry) {
-            [self->_launcher game:nil graphics:self->_readyGraphicsURL!=nil
+            [self->_launcher game:nil shader:self->_readyGraphicsURL ? G3ShaderReady : G3ShaderMissing
                      fingerprint:shortShaderFingerprint(self->_pins[@"seed_fingerprint"]) issue:@"请重新选择镜像"];
         } else [self->_launcher discovery:@"游戏已停止"];
 #endif
