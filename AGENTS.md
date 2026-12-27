@@ -58,8 +58,12 @@ including portable `GOW3-Data/`. Never use player data as scratch space.
   Follow the [Play build layout](packaging/ios/PLAY.md) for Mac replay too.
   Keep AOT objects, Metal libraries and compiler caches separate by target SDK.
   Share verified inputs only when game version, hashes and build receipts match.
-- Keep new worktrees together outside the checkout. Use Git to find and reuse
-  an existing worktree first. Put branch outputs under `_build/<branch-id>/`
+- Keep only the primary checkout under `~/projects/`. Never create linked
+  worktrees for this repository anywhere under `~/projects/`, including hidden
+  directories and temporary build checkouts. Check `git worktree list` first.
+  Reuse a suitable worktree or create one in `~/Worktrees/gow3-macos-arm64/`.
+  Use `git worktree move` to relocate idle worktrees that must be kept.
+  Put branch outputs under `_build/<branch-id>/`
   and one-off runs under `_build/experiments/<task-id>/`. Explicitly direct
   temporary extraction, signing, DerivedData, tool caches and logs to the
   intended directories. Keep local configuration, keys and generated files
@@ -90,11 +94,13 @@ including portable `GOW3-Data/`. Never use player data as scratch space.
   Keep the two latest verified deliveries per version and platform with their
   graphics dependencies, plus pinned or referenced builds. Preserve reports
   and verification receipts.
-- After merging into `main`, remove completed worktrees and their isolated
-  outputs. Require 7 idle days for historical worktrees. Skip unmerged, active,
-  locked or dirty trees, pending Git operations, untracked files and unreviewed
-  ignored files. Use only non-forced `git worktree remove`. Keep branches and
-  commits.
+- Remove idle linked worktrees as soon as their HEAD is an ancestor of `main`,
+  including historical and detached build checkouts. No waiting period applies.
+  Verify ancestry with `git merge-base --is-ancestor <commit> main` and check
+  for active processes and dependencies. Skip unmerged, active, locked or dirty
+  trees, pending Git operations, untracked files and unreviewed ignored files.
+  Use only non-forced `git worktree remove`. Keep branches and commits.
+  Remove isolated outputs once their references and retention rules allow.
 - Test storage changes against reruns, failure, cancellation, concurrent use,
   offline volumes, shared hard links and live references. Report what was
   retained, removed or left for review.
