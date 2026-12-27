@@ -168,6 +168,8 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 }
 @end
 
+#import "LauncherQuality.h"
+
 @interface G3Launcher : UIView
 @property(nonatomic,readonly) UIButton *play, *choose, *editions;
 @property(nonatomic,readonly) G3LauncherChoice *scene, *output, *rate;
@@ -184,7 +186,8 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     UIView *_home, *_settings, *_display, *_logs, *_top, *_bottom, *_divider;
     UILabel *_credit, *_build, *_ornament, *_memory, *_message, *_heading, *_foot;
     G3ShaderWarning *_warning;
-    UIButton *_open, *_back, *_reset, *_graphics, *_diagnostics, *_rom;
+    UIButton *_open, *_back, *_reset, *_graphics, *_effects, *_diagnostics, *_rom;
+    G3LauncherQuality *_quality;
     NSArray<UILabel *> *_captions;
     NSArray<UIView *> *_rules;
     NSString *_resolution;
@@ -236,11 +239,14 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _back=g3Button(_settings,@"‹  返回",self,@selector(goBack));
     _reset=g3Button(_settings,@"恢复默认",self,@selector(reset));
     _graphics=g3Button(_settings,@" 画面显示",self,@selector(showTab:));
+    _effects=g3Button(_settings,@" 画面特效",self,@selector(showTab:));
     _diagnostics=g3Button(_settings,@" 诊断日志",self,@selector(showTab:));
     [_graphics setImage:[UIImage systemImageNamed:@"display"] forState:UIControlStateNormal];
+    [_effects setImage:[UIImage systemImageNamed:@"sparkles"] forState:UIControlStateNormal];
     [_diagnostics setImage:[UIImage systemImageNamed:@"waveform.path.ecg"] forState:UIControlStateNormal];
     _top=g3Rule(_settings); _bottom=g3Rule(_settings); _divider=g3Rule(_settings);
     _display=[UIView new]; [_settings addSubview:_display];
+    _quality=[[G3LauncherQuality alloc] initWithFrame:CGRectZero]; [_settings addSubview:_quality];
     _logs=[UIView new]; [_settings addSubview:_logs];
     _scene=[[G3LauncherChoice alloc] initWithName:@"内部渲染"];
     _output=[[G3LauncherChoice alloc] initWithName:@"输出分辨率"];
@@ -277,14 +283,19 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 }
 - (void)showTab:(UIButton *)sender {
     _display.hidden=sender!=_graphics;
-    _logs.hidden=!_display.hidden;
-    for (UIButton *button in @[_graphics,_diagnostics]) {
+    _quality.hidden=sender!=_effects;
+    _logs.hidden=sender!=_diagnostics;
+    for (UIButton *button in @[_graphics,_effects,_diagnostics]) {
         button.selected=button==sender;
         [button setBackgroundImage:button.selected ? _stroke : nil forState:UIControlStateNormal];
     }
-    _foot.text=_logs.hidden ? @"更改将在下次启动游戏时生效" : @"下次启动游戏时记录到 log.txt";
+    _foot.text=sender==_effects ? @"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。" :
+        _logs.hidden ? @"更改将在下次启动游戏时生效" : @"下次启动游戏时记录到 log.txt";
 }
-- (void)reset { self.resetPage(!_logs.hidden); }
+- (void)reset {
+    if (!_quality.hidden) [_quality reset];
+    else self.resetPage(!_logs.hidden);
+}
 - (void)discovery:(NSString *)status {
     _warning.hidden=YES;
     _message.hidden=NO;
@@ -392,17 +403,19 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _divider.frame=CGRectMake(split,origin,1,row*4);
     BOOL compact=w<560;
     if (compact) {
-        row=MIN(78,MAX(44,h*.112));
-        origin=top+h*.36;
+        // Fit the tab strip and all four rows between the two rules.
+        row=MIN(78,h*.128);
+        origin=top+h*.52-row*1.5;
         split=left-w*.045;
     }
     _divider.hidden=compact;
-    _graphics.frame=compact ? CGRectMake(left,top+h*.205,w*.44,row) :
+    _graphics.frame=compact ? CGRectMake(left,origin-row,w*.29,row) :
         CGRectMake(left,origin,split-left-w*.02,row);
-    _diagnostics.frame=compact ? CGRectOffset(_graphics.frame,w*.47,0) : CGRectOffset(_graphics.frame,0,row);
-    _graphics.titleLabel.font=_diagnostics.titleLabel.font=g3TitleFont(MAX(14,u*4.1));
+    _effects.frame=compact ? CGRectOffset(_graphics.frame,w*.31,0) : CGRectOffset(_graphics.frame,0,row);
+    _diagnostics.frame=compact ? CGRectOffset(_effects.frame,w*.31,0) : CGRectOffset(_effects.frame,0,row);
+    _graphics.titleLabel.font=_effects.titleLabel.font=_diagnostics.titleLabel.font=g3TitleFont(MAX(14,u*4.1));
     CGFloat inset=split+w*.045;
-    _display.frame=_logs.frame=CGRectMake(inset,origin,right-inset,4*row);
+    _display.frame=_quality.frame=_logs.frame=CGRectMake(inset,origin,right-inset,4*row);
     CGFloat span=right-inset;
     _scene.frame=CGRectMake(0,0,span,row);
     _output.frame=CGRectOffset(_scene.frame,0,row);

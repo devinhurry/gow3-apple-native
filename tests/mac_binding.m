@@ -7,6 +7,7 @@
 #import "MetalReplay.h"
 #import "SceneTexture.h"
 #include "UniformSnapshot.h"
+#include "PrePlayGraphics.h"
 #include "LiveShader.h"
 #include <string.h>
 #include "PerfPhases.h"
@@ -294,7 +295,7 @@ static void dropDrawEntry(void *entry) { CFRelease(entry); }
 - (void)newPass { g3UniformBegin(&_uniform); memset(_cached,0,sizeof(_cached)); }
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
-    return [self bindStage:stage plan:plan table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] probe:NULL];
+    return [self bindStage:stage plan:plan disableFocus:NO table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] probe:NULL];
 }
 @end
 
@@ -507,6 +508,28 @@ int main(int argc,const char *argv[]) {
             inactive.name=@"changed"; inactive.index=12; inactive.used=YES;
             const G3BindingOp *saved=findOp(frozen,@"constant_alias_3");
             CHECK(saved && !saved->used && saved->index==4 && saved->bufferSize==16);
+            // A DoF composite and another draw can read exactly the same guest constants.
+            // The composite must edit a private copy even inside one encoder.
+            float focus[20]={1,2,3,4,-1,-2,-3,5,1,6};
+            memcpy(guestWide,focus,sizeof(focus));
+            G3Stage composite={0};
+            composite.base=3; composite.buffers=1;
+            descriptor(composite.descriptors,0x80000);
+            composite.descriptors[2]=20;
+            id<MTL4ArgumentTable> focusTable=(id)[NSObject new];
+            [screen newPass];
+            CHECK([screen bindStage:&composite plan:frozen table:focusTable objects:objects set:(id)residency output:base]);
+            const float *original=(const float *)bound[1][1];
+            CHECK(original && !memcmp(original,focus,sizeof(focus)));
+            G3Range auxBlock={0};
+            CHECK([screen bindStage:&composite plan:frozen disableFocus:YES table:focusTable objects:objects
+                               set:(id)residency output:base cached:&auxBlock probe:NULL]);
+            const float *neutral=(const float *)bound[1][1];
+            CHECK(neutral && neutral!=original && neutral[0]==0 && neutral[4]==0 && neutral[8]==1);
+            CHECK(!memcmp(original,focus,sizeof(focus)) && !memcmp(guestWide,focus,sizeof(focus)));
+            CHECK([screen bindStage:&composite plan:frozen table:focusTable objects:objects set:(id)residency output:base]);
+            CHECK((const float *)bound[1][1]==original);
+            [screen newPass];
             G3Stage reordered=stage;
             reordered.descriptors[3]=0; reordered.descriptors[7]=0x20077fac;
             CHECK([screen bindStage:&reordered plan:frozen table:g_vt objects:objects set:(id)residency output:base]);

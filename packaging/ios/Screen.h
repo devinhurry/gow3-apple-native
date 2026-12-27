@@ -2,10 +2,12 @@
 #import <MetalKit/MetalKit.h>
 #include "Bootstrap.h"
 #include "GameFPS.h"
+#include "PlayQuality.h"
 
 @interface G3Screen : NSObject <MTKViewDelegate>
 @property(nonatomic, readonly) id<MTLDevice> device;
 #if G3_PLAY_ASPECT
+@property(nonatomic) G3PlayQuality playQuality;
 @property(nonatomic) CGSize playViewport;
 - (BOOL)requestAdaptiveScene;
 - (BOOL)requestSceneSize:(G3PlayExtent)size;

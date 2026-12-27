@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#import "MobileQualitySettings.h"
+
+@interface G3LauncherQuality : UIView
+- (void)reset;
+@end
+
+@implementation G3LauncherQuality {
+    G3LauncherChoice *_samples;
+    UISwitch *_switches[G3EffectCount];
+    UIButton *_labels[G3EffectCount];
+    UIView *_rules[3];
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self=[super initWithFrame:frame])) return nil;
+    _samples=[[G3LauncherChoice alloc] initWithName:@"抗锯齿 (MSAA)"];
+    [self addSubview:_samples];
+    NSString *const names[G3EffectCount]={
+        [G3Shadows]=@"动态阴影", [G3SSAO]=@"环境光遮蔽",
+        [G3MotionBlur]=@"动态模糊", [G3DepthOfField]=@"景深",
+        [G3Bloom]=@"泛光", [G3SoftParticles]=@"软粒子"
+    };
+    for (unsigned i=0;i<G3EffectCount;++i) {
+        UIButton *label=g3Button(self,names[i],self,@selector(toggle:));
+        _labels[i]=label;
+        label.tag=i;
+        label.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
+        [label setTitleColor:g3Ivory() forState:UIControlStateNormal];
+        label.isAccessibilityElement=NO;
+        UISwitch *control=[UISwitch new];
+        _switches[i]=control;
+        control.tag=i;
+        control.accessibilityLabel=names[i];
+        control.accessibilityIdentifier=@(g3EffectKeys[i]);
+        control.onTintColor=[UIColor colorWithRed:.63 green:.13 blue:.07 alpha:1];
+        [control addTarget:self action:@selector(save:) forControlEvents:UIControlEventValueChanged];
+        [control sizeToFit];
+        [self addSubview:control];
+    }
+    for (unsigned i=0;i<3;++i) _rules[i]=g3Rule(self);
+    [self reload];
+    return self;
+}
+- (void)toggle:(UIButton *)sender {
+    UISwitch *control=_switches[sender.tag];
+    [control setOn:!control.on animated:YES];
+    [self save:control];
+}
+- (void)save:(UISwitch *)control {
+    [NSUserDefaults.standardUserDefaults setBool:control.on forKey:@(g3EffectKeys[control.tag])];
+}
+- (void)reset {
+    g3ResetMobileQuality(NSUserDefaults.standardUserDefaults);
+    [self reload];
+}
+- (void)reload {
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    G3PlayQuality quality=g3MobileQuality(defaults);
+    __weak G3LauncherQuality *owner=self;
+    NSMutableArray<UIAction *> *items=[NSMutableArray array];
+    for (NSNumber *samples in @[@2,@1]) {
+        NSString *title=samples.intValue==1 ? @"1×（关闭）" : @"2×（默认）";
+        UIAction *item=[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
+            [defaults setObject:samples forKey:G3SamplesKey];
+            [owner reload];
+        }];
+        item.state=quality.singleSample==(samples.intValue==1) ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [items addObject:item];
+    }
+    [_samples show:items[quality.singleSample ? 1 : 0].title
+              menu:[UIMenu menuWithTitle:@"抗锯齿 (MSAA)" children:items]];
+    for (unsigned i=0;i<G3EffectCount;++i) _switches[i].on=quality.enabled[i];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat width=self.bounds.size.width,row=self.bounds.size.height/4;
+    _samples.frame=CGRectMake(0,0,width,row);
+    CGFloat gap=width*.075,cell=(width-gap)/2;
+    for (unsigned i=0;i<3;++i) _rules[i].frame=CGRectMake(0,(i+1)*row,width,.5);
+    for (unsigned i=0;i<G3EffectCount;++i) {
+        CGFloat x=(i%2)*(cell+gap),y=(1+i/2)*row;
+        CGFloat sw=_switches[i].bounds.size.width;
+        _switches[i].center=CGPointMake(x+cell-sw/2-4,y+row/2);
+        _labels[i].frame=CGRectMake(x,y,MAX(0,cell-sw-9),row);
+        _labels[i].titleLabel.font=[UIFont systemFontOfSize:MIN(23,MAX(14,row*.28)) weight:UIFontWeightMedium];
+    }
+}
+@end

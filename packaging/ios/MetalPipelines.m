@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "PsoPriority.h"
 #import "MetalPipelines.h"
+#if G3_PLAY_ASPECT
+#import "SingleSampleMSL.h"
+#include "PlayQuality.h"
+#endif
 #include "PsoArchivePolicy.h"
 #include "GuestAux.h"
 #include "PsoResident.h"
@@ -563,6 +567,11 @@ static char g3PsoWarmQueueKey;
 #else
     NSString *stage=shape.vertex ? @"G3-iOS-vs-v1" : @"G3-iOS-ps-v1";
 #endif
+#if G3_PLAY_ASPECT
+    if (g3ActiveQuality.singleSample && !shape.vertex &&
+        [source rangeOfData:g3Text(@"texture2d_ms<") options:0 range:NSMakeRange(0,source.length)].location!=NSNotFound)
+        stage=[stage stringByAppendingString:@"-1x-v1"];
+#endif
     return [@"g3_live_" stringByAppendingString:g3Digest(@[g3Text(stage),source])];
 }
 - (NSArray<NSData *> *)readLiveVariants {
@@ -616,6 +625,9 @@ static char g3PsoWarmQueueKey;
             BOOL demand=!dispatch_get_specific(&g3PsoWarmQueueKey);
             if (demand) [self beginUnkeyedDemand];
             NSString *source=[[NSString alloc] initWithBytes:shape.source length:shape.sourceBytes encoding:NSUTF8StringEncoding];
+#if G3_PLAY_ASPECT
+            if (g3ActiveQuality.singleSample && !shape.vertex) source=g3SingleSampleMSL(source);
+#endif
             NSRegularExpression *entry=[NSRegularExpression regularExpressionWithPattern:@"\\bg3_live\\b" options:0 error:nil];
             if (source && [entry numberOfMatchesInString:source options:0 range:NSMakeRange(0,source.length)]==1) {
                 MTL4LibraryDescriptor *d=[MTL4LibraryDescriptor new];

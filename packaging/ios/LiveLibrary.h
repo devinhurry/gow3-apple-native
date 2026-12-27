@@ -2,6 +2,10 @@
 #pragma once
 #import <Metal/Metal.h>
 #include "LiveShader.h"
+#if G3_PLAY_ASPECT
+#import "SingleSampleMSL.h"
+#include "PlayQuality.h"
+#endif
 
 // Keep the Metal object for the lifetime of its GCN entry. An independent
 // NSCache can discard it between two consecutive draws under memory pressure.
@@ -50,6 +54,13 @@ static inline id<MTLLibrary> g3LiveLibrary(id<MTL4Compiler> compiler, G3LiveLibr
     if (!result.source) return nil;
     MTL4LibraryDescriptor *desc=[MTL4LibraryDescriptor new];
     desc.source=[NSString stringWithUTF8String:result.source];
+#if G3_PLAY_ASPECT
+    if (g3ActiveQuality.singleSample) {
+        NSString *specialized=g3SingleSampleMSL(desc.source);
+        if (!specialized) return nil;
+        desc.source=specialized;
+    }
+#endif
     MTLCompileOptions *options=[MTLCompileOptions new];
     options.languageVersion=MTLLanguageVersion4_0;
     options.mathMode=MTLMathModeSafe;

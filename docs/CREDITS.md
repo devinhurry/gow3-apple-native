@@ -90,3 +90,6 @@ including its [loader budget](https://github.com/cuesta4/GOW3rehooked/commit/a51
 and [particle options](https://github.com/cuesta4/GOW3rehooked/commit/98f6c0a).
 The Mac measurements and implementation differences are described in
 [the first-battle report](metal4-battle-ab.md).
+
+Play's effect controls reference [erickmendes22's Daedalus patches](https://github.com/erickmendes22/gow3_android_daedalus_fork/blob/ab63209f53442e7e7f025fd09d06198e0c46e102/patches/God_of_War_III_Remastered.xml)
+and [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked/tree/1b226a9) for menu bloom and depth-of-field constants.

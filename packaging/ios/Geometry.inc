@@ -296,6 +296,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
 }
 
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan
+     disableFocus:(BOOL)disableFocus
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base
            cached:(G3Range *)block
@@ -379,7 +380,8 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
         }
         // The compiled constant alias may be larger than this draw's
         // descriptor. Zero the tail and keep the guest bounds for SSBO reads.
-        if (_useUniformSnapshots &&
+        const BOOL focus=disableFocus && !i && size==80;
+        if (!focus && _useUniformSnapshots &&
             !(unsafeSlots&(1u<<i)) && MAX(size,minLength[i])<=G3UniformMax) {
             buffers[i]=[self uniform:address bytes:size need:MAX(size,minLength[i])];
         } else {
@@ -389,6 +391,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
             buffers[i]=[self snapshot:address bytes:size minimum:minLength[i]];
         }
         if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
+        if (focus) g3DisableFocus(buffers[i].contents,size);
         byteCount[i]=size;
         if (probe) {
             if (!(unsafeSlots&(1u<<i))) g3TextureProbeBytes(probe,buffers[i].contents,size);
@@ -794,7 +797,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
 
 // Same validated stage as before. A persistent entry uses the full accepted
 // record identity, never a process-local token as the Metal export name.
-- (id<MTLLibrary>)registeredLiveLibrary:(G3LiveResult)live error:(NSError **)error {
+- (id<MTLLibrary>)registeredLiveLibrary:(G3LiveResult)live stage:(const G3Stage *)stage error:(NSError **)error {
     if (!live.token || live.slot>=G3LiveCacheLimit) return nil;
     G3LiveLibrarySlot *slot=_liveLibraries+live.slot;
     if (slot->token==live.token) return slot->library;
@@ -816,6 +819,20 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             return lib;
         }
     }
+#if G3_PLAY_ASPECT
+    if (_singleSample && live.librarySize) {
+        // A paired 2x metallib has a fixed argument type. Re-emit from its
+        // validated specialization only for stages with multisample inputs.
+        for (unsigned i=0;i<stage->images;++i) {
+            if (stage->descriptors[stage->imageAt[i]+3]>>28!=14) continue;
+            live.source=g3LiveFallbackSource(live);
+            if (!live.source) return nil;
+            live.library=NULL;
+            live.librarySize=0;
+            break;
+        }
+    }
+#endif
     id<MTLLibrary> lib=g3LiveLibrary(_compiler,_liveLibraries,live,error);
     if (lib && slot->prebaked && [_pipelineCache registerPrebakedLibrary:lib bytes:live.library length:live.librarySize])
         slot->psoEntry=@"g3_live";
@@ -850,7 +867,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     // The library can require a synchronous Metal compile before PSO timing starts.
     const uint64_t libraryStart=resolveStart && live.slot<G3LiveCacheLimit && _liveLibraries[live.slot].token!=live.token ? g3NxNow() : 0;
 #endif
-    id<MTLLibrary> library=[self registeredLiveLibrary:live error:error];
+    id<MTLLibrary> library=[self registeredLiveLibrary:live stage:stage error:error];
 #if TARGET_OS_IOS
     if (libraryStart) g3HitchStage(libraryStart,vertex ? "live-vs-library" : "live-ps-library",false,library!=nil);
 #endif
@@ -916,7 +933,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         G3Stage candidate={0};
         if (g3LiveResolve(_liveShaders,G3LiveLookupOnly,false,draw->ps,draw->context,draw->shader,
                          g3LiveRead,NULL,&candidate,&hit,NULL,0)) {
-            livePS=[self registeredLiveLibrary:hit error:NULL];
+            livePS=[self registeredLiveLibrary:hit stage:&candidate error:NULL];
             if (livePS) {
                 fragment=candidate;
                 psToken=hit.token;
@@ -1513,7 +1530,7 @@ retryPipeline:
             (unsigned long)target.width,(unsigned long)target.height,c[0x1e0],mask,variantIndex,fragmentVariant,
             (unsigned)adjusted,vp[0],vp[1],vp[2],vp[3]);
 #endif
-    BOOL vertexBound=[self bindStage:&vertex plan:entry->vertexPlan table:v objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[0]
+    BOOL vertexBound=[self bindStage:&vertex plan:entry->vertexPlan disableFocus:NO table:v objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[0]
         probe:probe
     ];
 #if G3_AIR_GLYPH_ROI
@@ -1529,7 +1546,11 @@ retryPipeline:
         airTitleAuxRoute=g3AirTitlePSRoute(draw->ps,alias.UTF8String);
     }
 #endif
-    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:entry->fragmentPlan table:f objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[1]
+    BOOL disableFocus=NO;
+#if G3_PLAY_ASPECT
+    disableFocus=draw->ps==0x1b4f84d1cc5f5f9eULL && !_playQuality.enabled[G3DepthOfField];
+#endif
+    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:entry->fragmentPlan disableFocus:disableFocus table:f objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[1]
         probe:probe
     ];
 #if G3_AIR_GLYPH_PS_ABI

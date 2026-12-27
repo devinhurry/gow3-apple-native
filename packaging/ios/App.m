@@ -806,6 +806,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _screen.mobilePresentationFPSCap=cap;
 #if G3_PLAY_ASPECT
     _screen.playViewport=self.view.bounds.size;
+    if (_launcher) _screen.playQuality=g3MobileQuality(NSUserDefaults.standardUserDefaults);
     if (!([self adaptiveSceneSelected] ? [_screen requestAdaptiveScene] : [_screen requestSceneSize:[self sceneChoice]])) {
         [self error:@"请在图形设置中选择较小的内部渲染尺寸。" retry:YES];
         return;

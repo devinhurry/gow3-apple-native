@@ -15,6 +15,7 @@ typedef struct {
 #include "PrePlayGraphics.h"
 #if G3_PLAY_ASPECT
 #include "AdaptiveScene.h"
+G3PlayQuality g3ActiveQuality;
 #endif
 #include "MetalDisplayLink30.h"
 #include "DualColorLayout.h"
@@ -3109,6 +3110,9 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 
 - (instancetype)init {
     if ((self = [super init])) {
+#if G3_PLAY_ASPECT
+        _playQuality=g3LaunchQuality();
+#endif
 #if TARGET_OS_OSX
         _refreshQueue=kqueue();
         if (_refreshQueue<0) return nil;
@@ -3147,6 +3151,11 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #endif
 
 - (BOOL)prepare:(NSDictionary *)assets error:(NSError **)error {
+#if G3_PLAY_ASPECT
+    // Both prewarming and on-demand shader creation need the same policy.
+    // The guest and the pipeline workers start after this launch snapshot.
+    g3ActiveQuality=_playQuality;
+#endif
     _renderReadbackProbe=g3_render_readback_enabled(getenv("G3_RENDER_READBACK_PROBE"));
     g3RenderLog("G3 startup CPU readback probes=%s",_renderReadbackProbe ? "on" : "off");
     _gpuTextureStorage=g3GPUTextureStorage(getenv("G3_PRIVATE_GPU_SURFACES"));
@@ -3463,6 +3472,13 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     _stencilAddresses = [NSMutableDictionary dictionary];
     MTL4ComputePipelineDescriptor *compute = [MTL4ComputePipelineDescriptor new];
 #ifdef GOW3_IOS_PLAY
+#if G3_PLAY_ASPECT
+    _singleSample=_playQuality.singleSample;
+    const bool *fx=_playQuality.enabled;
+    g3RenderLog("G3 Play quality msaa=%u shadows=%d ssao=%d motion_blur=%d dof=%d bloom=%d soft_particles=%d",
+                _singleSample ? 1u : 2u,fx[G3Shadows],fx[G3SSAO],fx[G3MotionBlur],
+                fx[G3DepthOfField],fx[G3Bloom],fx[G3SoftParticles]);
+#else
     const char *single=getenv("GOW3_NO_MSAA");
     const BOOL pinnedTwoSample=
 #ifdef G3_IOS_FIRST_BATTLE
@@ -3473,6 +3489,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     _singleSample=g3OneSampleRequested(single,pinnedTwoSample);
     if (pinnedTwoSample && g3SwitchValue(single)==1)
         g3RenderLog("G3 single-sample request ignored by pinned 2x first-battle diagnostic");
+#endif
     if (_singleSample) _twoSampleSurfaces=[NSMutableSet set];
     g3RenderLog("G3 guest 2x surfaces use %u host samples",_singleSample ? 1u : 2u);
 #endif
