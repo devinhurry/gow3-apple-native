@@ -358,8 +358,15 @@ Metal 的真实反馈结束，游戏 fence 不会被提前置为完成。UIKit �
 `log.prev.txt` 保留上一段。每份最多 256 KiB。记录启动、后台/前台、在途
 GPU、首帧，以及筛选后的 ARM64、GNM、Metal 与 VideoOut 实际诊断；
 不保存任意客体文本、逐帧数据、存档、路径或凭据。详见
-[日志格式和边界](../../docs/ios-device-log.md)。游戏存档仍在 App 私有的
-Application Support；日志目录不会公开存档。
+[日志格式和边界](../../docs/ios-device-log.md)。
+
+在「文件 → 我的 iPhone → 战神 III」中，完整版和精简版使用 `save/`，
+开场版使用 `opening/save/`。自动存档在对应目录的 `AUTOSAVE/SAVEDATA`。
+退出游戏后再复制整个 `save` 文件夹，以保留各存档的元数据。
+
+更新后首次启动对应版本时，应用会把旧存档从私有的 Application Support
+移到上述目录。如果目标目录已存在，应用会提示先将其改名，避免覆盖。
+Mac 回放和首战诊断仍使用各自的独立目录。
 
 ### Metal 4 手动对照（Mac / iPhone）
 

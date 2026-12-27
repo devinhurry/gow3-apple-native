@@ -23,6 +23,7 @@
 #include "RenderDiagnostic.h"
 #import "MobileEnv.h"
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+#import "PlaySaves.h"
 #import "MobilePerformanceSettings.h"
 #import "MobileOutputSettings.h"
 #import <MetalFX/MetalFX.h>
@@ -1056,11 +1057,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         self->_cpu.text = @"正在核对游戏函数";
         [self.view setNeedsLayout];
     });
-    NSString *saveFolder = @"User";
-#ifdef GOW3_IOS_PLAY
-    if ([assets[@"part"] boolValue]) saveFolder = @"OpeningUser";
-#endif
-    NSString *user = [directory(NSApplicationSupportDirectory).path stringByAppendingPathComponent:saveFolder];
+    NSString *user;
 #ifdef G3_IOS_FIRST_BATTLE
     // The app can read its already-installed game files, but never reuses a
     // user's save tree. mkdirat is exclusive even in the event of a collision.
@@ -1080,7 +1077,19 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         ![NSProcessInfo.processInfo.arguments containsObject:@"--g3-first-battle-nx-ub-snap-v1"] &&
         !g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED"));
 #else
-    [NSFileManager.defaultManager createDirectoryAtPath:user withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *folder=@"User";
+#ifdef GOW3_IOS_PLAY
+    BOOL opening=[assets[@"part"] boolValue];
+    if (opening) folder=@"OpeningUser";
+#endif
+    user=[directory(NSApplicationSupportDirectory).path stringByAppendingPathComponent:folder];
+    if (!user || ![NSFileManager.defaultManager createDirectoryAtPath:user withIntermediateDirectories:YES attributes:nil error:&error]) {
+        [self error:@"无法创建游戏数据目录" retry:NO]; return;
+    }
+#ifdef GOW3_IOS_PLAY
+    NSString *saveError=g3PreparePlaySaves(user,directory(NSDocumentDirectory).path,opening);
+    if (saveError) { [self error:saveError retry:NO]; return; }
+#endif
 #endif
     G3BootReport report = {0};
     G3Display display = _screen.display;

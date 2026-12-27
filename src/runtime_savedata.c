@@ -65,6 +65,7 @@ _Static_assert(sizeof(SearchCond)==64 && sizeof(SearchResult)==56,"dir name sear
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int initialized;
 static char title_id[16]="UNKNOWN";
+static char primary_directory[512-sizeof(DirName)]; /* Reserve /<slot> in the host mount. */
 static struct { int used; char host[700], meta[700]; } slots[SLOTS];
 static char memory_path[720];
 static uint64_t memory_size;
@@ -74,6 +75,14 @@ void runtime_savedata_configure(const char *title) {
     if (title && *title) snprintf(title_id,sizeof(title_id),"%s",title);
 }
 
+/* Set before guest boot. The iPhone exposes only the active title's slots
+ * for player 1. Other hosts keep the per-user, per-title layout. */
+int runtime_savedata_set_primary_directory(const char *path) {
+    if (!path || path[0]!='/' || strlen(path)>=sizeof(primary_directory)) return -1;
+    strcpy(primary_directory,path);
+    return 0;
+}
+
 static int make_dirs(const char *path) {
     char buffer[700];
     snprintf(buffer,sizeof(buffer),"%s",path);
@@ -81,7 +90,11 @@ static int make_dirs(const char *path) {
     return mkdir(buffer,0755) && errno!=EEXIST ? -1 : 0;
 }
 static void root(int32_t user, const char *title, char *out, size_t size) {
-    snprintf(out,size,"%s/savedata/%d/%s",runtime_file_user_dir(),user,title && *title ? title : title_id);
+    const char *id=title && *title ? title : title_id;
+    if (*primary_directory && user==1 && !strcmp(id,title_id))
+        snprintf(out,size,"%s",primary_directory);
+    else
+        snprintf(out,size,"%s/savedata/%d/%s",runtime_file_user_dir(),user,id);
 }
 static int valid_name(const char *name, size_t max) {
     size_t n=strnlen(name,max);
@@ -294,7 +307,7 @@ static ABI int32_t memory_setup(int32_t user, uint64_t size, const Param *param)
     if (!size) return ERR_PARAMETER;
     char base[600], dir[640];
     root(user,NULL,base,sizeof(base));
-    snprintf(dir,sizeof(dir),"%s.memory",base);
+    snprintf(dir,sizeof(dir),"%s%s",base,(*primary_directory && user==1) ? "/.memory" : ".memory");
     if (make_dirs(dir)) return ERR_INTERNAL;
     pthread_mutex_lock(&lock);
     snprintf(memory_path,sizeof(memory_path),"%s/memory.dat",dir);

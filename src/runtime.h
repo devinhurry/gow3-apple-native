@@ -125,6 +125,7 @@ int runtime_pad_describe(void);
 uintptr_t runtime_rtc_resolve(const char *name);
 const char *runtime_file_user_dir(void);
 void runtime_savedata_configure(const char *title);
+int runtime_savedata_set_primary_directory(const char *path);
 uintptr_t runtime_savedata_resolve(const char *name);
 void runtime_savedata_report(void);
 /* OrbisSaveDataParam (1328 bytes) of a save directory of the current title. */
