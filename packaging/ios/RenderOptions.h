@@ -50,18 +50,19 @@ static inline bool g3RenderIntegerFlag(const char *key) {
 }
 static inline G3RenderOptions g3ReadRenderOptions(uint64_t workingSet) {
     const int uniform=g3SwitchValue(getenv("G3_UNIFORM_SNAPSHOTS"));
+    const bool strict=g3RenderFlag("G3_STRICT_WAITS");
     const char *record=getenv("DM_NVN_ENC_THREAD");
     const char *merge=getenv("DM_NVN_SUB_MERGE");
     return (G3RenderOptions){
         .profile=g3RenderFlag("G3_METAL_STATS"),
-        .strictWaits=g3RenderFlag("G3_STRICT_WAITS"),
+        .strictWaits=strict,
         .uniformSnapshots=uniform>=0 ? uniform!=0 : g3StandardReplay(workingSet),
         .uniformRequested=uniform>=0,
         .recordRequested=!record || strtol(record,NULL,10)>0,
         .merge=merge && strcmp(merge,"0"),
         .batchQueries=g3RenderIntegerFlag("G3_BATCH_QUERY_POST"),
         .optimizeMaterials=g3RenderIntegerFlag("G3_OPTIMIZE_MATERIALS"),
-        .exactQueries=g3RenderIntegerFlag("G3_EXACT_QUERY_SPANS"),
+        .exactQueries=g3RenderSwitch("G3_EXACT_QUERY_SPANS",!strict),
         .traceQueries=g3RenderIntegerFlag("G3_TRACE_QUERY_SPANS"),
         .budgetPct=getenv("PS4_GNM_GPU_BUDGET_PCT"), .budgetMB=getenv("PS4_GNM_GPU_BUDGET_MB"),
         .windowIdle=getenv("PS4_GNM_GPU_WINDOW_IDLE_S"), .textureMB=getenv("PS4_GNM_TEX_CACHE_MB"),

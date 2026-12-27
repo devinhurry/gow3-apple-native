@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #import "Timeline.h"
 #include "Visibility.h"
+#include "DrawScissor.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -215,7 +216,7 @@ static BOOL realGpu(id<MTLDevice> device,NSString *path) {
     td.storageMode=MTLStorageModePrivate;
     td.usage=MTLTextureUsageRenderTarget;
     id<MTLTexture> color=[device newTextureWithDescriptor:td];
-    id<MTLBuffer> buffer=[device newBufferWithLength:24 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> buffer=[device newBufferWithLength:48 options:MTLResourceStorageModeShared];
     id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
     id<MTLSharedEvent> gate=[device newSharedEvent];
     id<MTL4CommandAllocator> allocator=[device newCommandAllocator];
@@ -248,6 +249,31 @@ static BOOL realGpu(id<MTLDevice> device,NSString *path) {
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:3 vertexCount:3];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    // Full-screen triangle, three independent guest clips, then a disjoint
+    // clip and a reset on the same encoder. No draw may be dropped.
+    uint32_t c[0x400]={0};
+    g3ResetDrawScissors(c);
+    c[0xc]=2u<<16|4;
+    c[0x81]=0x80000000u|8;
+    c[0x82]=60u<<16|50;
+    c[0x90]=12u<<16;
+    c[0x91]=48u<<16|62;
+    c[0x94]=0x80000000u|6;
+    c[0x95]=58u<<16|40;
+    CHECK(g3ScissorRegisters(0x7f,0x81) && g3ScissorRegisters(0x82,0x83));
+    CHECK(g3ScissorRegisters(0x90,0x91) && g3ScissorRegisters(0x95,0x96));
+    CHECK(!g3ScissorRegisters(0x83,0x90) && !g3ScissorRegisters(0x92,0x94));
+    c[0x80]=5;
+    CHECK(g3DrawScissor(c,64,64).top==2);
+    c[0x80]=0;
+    for (unsigned i=0;i<3;i++) {
+        if (i==1) c[0x94]=0x80000000u|55;
+        if (i==2) g3ResetDrawScissors(c);
+        G3Scissor r=g3DrawScissor(c,64,64);
+        [enc setScissorRect:(MTLScissorRect){r.left,r.top,r.right-r.left,r.bottom-r.top}];
+        [enc setVisibilityResultMode:MTLVisibilityResultModeCounting offset:(3+i)*8];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
     [enc endEncoding];
     [commands endCommandBuffer];
     uintptr_t address=(uintptr_t)guest;
@@ -268,6 +294,7 @@ static BOOL realGpu(id<MTLDevice> device,NSString *path) {
     uint64_t *samples=buffer.contents;
     CHECK(samples[0]>0 && samples[1]==0 && owner->state.total==samples[0]);
     CHECK(samples[2]==2*samples[0]+samples[1]);
+    CHECK(samples[3]==32*36 && samples[4]==0 && samples[5]==60*62);
     CHECK(guest[0]==(UINT64_C(1)<<63) && guest[1]==((UINT64_C(1)<<63)|samples[0]));
     CHECK(calls==16);
     [timeline feedback:1 error:nil];

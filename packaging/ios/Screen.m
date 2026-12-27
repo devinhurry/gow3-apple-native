@@ -387,7 +387,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     id<MTLDepthStencilState> _writeDepth, _writeDepthOnly;
     id<MTLTexture> _depthPlane, _maskPlane;
     G3DepthResolve _depthResolve;
-    uint64_t _depthPasses, _depthHits, _depthBytesAvoided;
+    uint64_t _depthPasses, _depthHits, _depthBytesAvoided, _tightScissors;
     NSMutableDictionary<NSNumber *, NSNumber *> *_stencilAddresses;
     NSData *_imageBytes[2];
     uint32_t _imagePitch[2];
@@ -2810,8 +2810,9 @@ static int finishGeometry(void *context,int wait) {
 #if !defined(G3_IOS_FIRST_BATTLE)
             if (screen->_traceFetch && !(++screen->_profileJobs%60)) {
                 G3Uniforms *u=&screen->_uniform;
-                g3RenderLog("Metal 4 depth at %u jobs: %.2f resolves, %.2f reused, %.2f MiB plane writes avoided per job",
-                    screen->_profileJobs,screen->_depthPasses/60.,screen->_depthHits/60.,screen->_depthBytesAvoided/62914560.);
+                g3RenderLog("Metal 4 depth at %u jobs: %.2f resolves, %.2f reused, %.2f MiB plane writes avoided, %.1f tighter scissors per job",
+                    screen->_profileJobs,screen->_depthPasses/60.,screen->_depthHits/60.,screen->_depthBytesAvoided/62914560.,screen->_tightScissors/60.);
+                screen->_tightScissors=0;
                 screen->_depthPasses=screen->_depthHits=screen->_depthBytesAvoided=0;
 #if TARGET_OS_OSX
                 const NSUInteger allocation=screen->_device.currentAllocatedSize;

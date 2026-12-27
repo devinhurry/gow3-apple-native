@@ -83,6 +83,9 @@ int main(int argc,char **argv) { @autoreleasepool {
     assert(!g3CanFoldDepth(depth,depth,YES,NO,w+1,h));
     assert(!g3CanFoldDepth(depth,depth,YES,NO,0,h));
     assert(g3CanFoldDepth(depth,depth,NO,NO,w,h));
+    assert(g3SealQueryPrefix(0,64,64));
+    assert(!g3SealQueryPrefix(0,63,63) && !g3SealQueryPrefix(0,65,64));
+    assert(!g3SealQueryPrefix(1,128,128));
     assert(!g3SplitTail(0,128,2,NO));
     assert(!g3SplitTail(128,127,2,NO));
     assert(g3SplitTail(128,128,2,NO)==64);

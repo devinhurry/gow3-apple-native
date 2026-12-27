@@ -63,6 +63,7 @@ extern bool g3AirNativeVertPlusWorldAuthorized(void);
 #endif
 #include "GnmLabels.h"
 #include "GnmRegisters.h"
+#include "DrawScissor.h"
 #include "GnmStop.h"
 #include "FirstBattleReplay.h"
 #include "GnmProvenance.h"
@@ -87,7 +88,7 @@ extern bool g3AirNativeVertPlusWorldAuthorized(void);
 // A missing screen scissor falls back to the color extent hint.
 static unsigned changed_state(unsigned first,unsigned n) {
     unsigned end=first+n, bits=0;
-    if ((first<0xe && end>0xc) || (first<=0x31e && end>0x31e)) bits|=ED_SC;
+    if (g3ScissorRegisters(first,end)) bits|=ED_SC;
     if (first<0x109 && end>0x105) bits|=ED_BLEND;
     if (first<0x10e && end>0x10c) bits|=ED_SREF;
     if (first<0x115 && end>0x10f) bits|=ED_VP;
@@ -891,7 +892,12 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         }
         switch (op) {
             case 0x10: case 0x28: case 0x58: break; /* NOP, context, acquire */
-            case 0x12: memset(r,0,sizeof(*r)); r->instances=1; r->dirty=ED_ALL_DYN; break;
+            case 0x12:
+                memset(r,0,sizeof(*r));
+                g3ResetDrawScissors(r->context);
+                r->instances=1;
+                r->dirty=ED_ALL_DYN;
+                break;
             case 0x2a:
                 if (length!=2) G3_PACKET_STOP("GNM INDEX_TYPE",op);
                 r->index_type=p[0];
@@ -1207,6 +1213,7 @@ static void process(void *opaque) {
         g3PhaseStartJob();
 #endif
         Replay state={.registers.instances=1,.jobEnd=job->words+job->total};
+        g3ResetDrawScissors(state.registers.context);
 #if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
         // This worker is serial. Count only jobs that enter the real executor,
         // independent of profiling or the diagnostic-only guest EOP ledger.

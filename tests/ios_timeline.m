@@ -650,6 +650,11 @@ static BOOL predicateOrder(id<MTLDevice> device, id<MTLComputePipelineState> pip
     id<MTL4CommandBuffer> active=r.commands;
     PREDICATE_CHECK(active && !__atomic_load_n(unrelated,__ATOMIC_ACQUIRE));
 
+    // Disjoint physical ZPASS ranges in the open flight surround the old
+    // query. A real alias still requires a seal, but the gap does not.
+    PREDICATE_CHECK([r visibility:nil from:0 count:0 event:query-256]);
+    PREDICATE_CHECK([r visibility:nil from:0 count:0 event:query+1024]);
+    PREDICATE_CHECK(checkPredicate(r,(uintptr_t)counter-256,gate,NO,YES,NULL,0,0));
     // The old ZPASS is ready even though a newer unrelated submission is
     // blocked and another command buffer is open. Do not seal that buffer.
     PREDICATE_CHECK(checkPredicate(r,(uintptr_t)counter,gate,NO,NO,NULL,0,0));

@@ -695,10 +695,11 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 #if G3_PLAY_ASPECT
     if (batch.base && batch->videoSlot<16 && ![self updateScanout:batch->videoSlot error:error]) return NO;
 #endif
-    // A long-pass cut continues the same query, arena and queue generation.
-    // Keep its partial counts in the ordered post stream. Only a real pass
-    // boundary may publish the pending ZPASS words to the guest.
-    if (!_pendingDepth && batch.visibility && !_strictWaits && reason!=G3LongPass)
+    // At the first existing long-pass split, give a completed group of
+    // ZPASS counters its own fence. Predicates on that prefix need not wait
+    // for the remaining draws. Never introduce a render pass just to seal.
+    if (!_pendingDepth && batch.visibility && !_strictWaits &&
+        (reason!=G3LongPass || g3SealQueryPrefix(batch->splits,batch->visibilityUsed,batch->visibilityReported)))
         return [_replay sealVisibility:error];
     if (!_pendingDepth && ![_replay cutAfterEncoder]) return NO;
     return YES;
@@ -1755,6 +1756,11 @@ retryPipeline:
 #if G3_PLAY_ASPECT
     if (overlay!=G3OverlayNone) g_ed.ok&=~ED_VP;
 #endif
+    if (_traceFetch) {
+        G3Scissor r=g3DrawScissor(c,draw->width,draw->height);
+        if (r.left!=(c[0xc]&0x7fff) || r.top!=((c[0xc]>>16)&0x7fff) ||
+            r.right!=draw->width || r.bottom!=draw->height) ++_tightScissors;
+    }
     // Metal accumulates all consecutive draws at this offset. Only a ZPASS
     // snapshot or a new encoder needs a fresh counter, never a PSO change.
     if (draw->samples_passed && batch->visibilityUsed==batch->visibilityReported) {

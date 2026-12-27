@@ -7,6 +7,7 @@
 #import "SceneTexture.h"
 #include "LiveShader.h"
 #include "DrawPsoKey.h"
+#include "DrawScissor.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_hmap.h"
 #include "third_party/nxnative/dm/gfx/nvn/encoder.inc"
 
@@ -140,19 +141,27 @@ static BOOL g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineStat
     memcpy(S.blend_color,c+0x105,sizeof S.blend_color);
     MTLViewport v={vp[1]-fabs(vp[0]),vp[3]-fabs(vp[2]),2*fabs(vp[0]),2*fabs(vp[2]),
                    vp[5]-(symmetric ? vp[4] : 0),vp[5]+vp[4]};
-    unsigned x=c[0xc]&0x7fff,y=(c[0xc]>>16)&0x7fff;
-    MTLScissorRect sc={x,y,draw->width-x,draw->height-y};
+    MTLScissorRect sc=g_ed.sc;
+    const BOOL updateScissor=!(g_ed.ok&ED_SC) || (draw->dirty&ED_SC);
+    if (updateScissor) {
+        G3Scissor rect=g3DrawScissor(c,draw->width,draw->height);
+        sc=(MTLScissorRect){rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top};
+    }
 #if G3_PLAY_ASPECT
     unsigned w=(unsigned)surface.width,h=(unsigned)surface.height;
     if (w!=logical.width || h!=logical.height) {
-        if (x>draw->width || y>draw->height || !logical.width || !logical.height) return NO;
+        if (!logical.width || !logical.height) return NO;
         double sx=(double)w/logical.width,sy=(double)h/logical.height;
         v.originX*=sx; v.width*=sx;
         v.originY*=sy; v.height*=sy;
-        sc.x=g3SceneEdge(x,logical.width,w);
-        sc.y=g3SceneEdge(y,logical.height,h);
-        sc.width=g3SceneEdge(draw->width,logical.width,w)-sc.x;
-        sc.height=g3SceneEdge(draw->height,logical.height,h)-sc.y;
+        if (updateScissor) {
+            unsigned right=g3SceneEdge(sc.x+sc.width,logical.width,w);
+            unsigned bottom=g3SceneEdge(sc.y+sc.height,logical.height,h);
+            sc.x=g3SceneEdge(sc.x,logical.width,w);
+            sc.y=g3SceneEdge(sc.y,logical.height,h);
+            sc.width=right-sc.x;
+            sc.height=bottom-sc.y;
+        }
     }
 #endif
     int wi=c[0x205]&4 ? MTLWindingClockwise : MTLWindingCounterClockwise;

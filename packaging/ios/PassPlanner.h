@@ -60,6 +60,12 @@ static inline unsigned g3SplitTail(unsigned threshold,unsigned draws,NSUInteger 
     return draws<threshold ? 0 : MAX(threshold/2,16u);
 }
 
+// Amortize a terminal command over at least one normal 64-draw segment.
+// An interval without its closing snapshot stays with the original flight.
+static inline BOOL g3SealQueryPrefix(unsigned splits,unsigned used,unsigned reported) {
+    return !splits && used>=64 && used==reported;
+}
+
 // A verified full replacement immediately follows this encoder. That kills
 // both planes even when this encoder itself began with a clear. Otherwise
 // store every bound plane, including read-only data needed by guest aliases.
