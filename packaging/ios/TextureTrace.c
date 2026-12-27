@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "TextureTrace.h"
 #include <pthread.h>
-#include <string.h>
 #include <time.h>
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 
 // Keep ranges, never copies of an entire WAD or a rolling stream of pixels.
 enum { FileCount=4096, TileCount=16384, WriteCount=8192 };
@@ -102,8 +100,8 @@ void g3TraceWrite(uintptr_t dst,uint64_t size,G3TraceWriter writer) {
 // The tiler can use a guest stack outside the Metal allocation map. Inspect
 // only these two small arguments, without faulting on an invalid guest call.
 static bool arguments(uintptr_t from,void *out,size_t size) {
-    mach_vm_size_t copied=0;
-    return mach_vm_read_overwrite(mach_task_self(),from,size,(mach_vm_address_t)out,&copied)==KERN_SUCCESS &&
+    vm_size_t copied=0;
+    return vm_read_overwrite(mach_task_self(),from,size,(vm_address_t)out,&copied)==KERN_SUCCESS &&
            copied==size;
 }
 // CUSA01740 Tiler1d::tileSurfaceRegion, at the authenticated call entry.
