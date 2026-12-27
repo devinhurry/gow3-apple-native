@@ -25,6 +25,34 @@ void g3_clear_pad_taps(void) { atomic_store(&virtualTapButtons,0); }
 void g3_set_pad(uint32_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) {
     virtualState = buttons | (uint64_t)lx<<32 | (uint64_t)ly<<40 | (uint64_t)rx<<48 | (uint64_t)ry<<56;
 }
+
+#if TARGET_OS_IOS
+#include "PadSwipe.h"
+static _Atomic(G3PadSwipe) virtualSwipe;
+static uint32_t swipeTimeMS(void) {
+    return (uint32_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/NSEC_PER_MSEC);
+}
+void g3_queue_pad_swipe(uint8_t x, uint8_t y) {
+    virtualSwipe=(G3PadSwipe){.startedMS=swipeTimeMS(),.x=x,.y=y,.active=true};
+}
+void g3_clear_pad_swipe(void) {
+    virtualSwipe=(G3PadSwipe){0};
+}
+static uint64_t applySwipe(uint64_t input) {
+    G3PadSwipe swipe=atomic_load(&virtualSwipe);
+    if (!swipe.active) return input;
+    bool live=g3_pad_swipe_live(swipe,swipeTimeMS());
+    if (!live || !swipe.seen) {
+        // A concurrent new stroke or reset must win over this acknowledgement.
+        G3PadSwipe next=swipe;
+        next.active=live;
+        next.seen=true;
+        if (!atomic_compare_exchange_strong(&virtualSwipe,&swipe,next)) return input;
+    }
+    if (!live) return input;
+    return (input & UINT64_C(0x0000ffffffffffff)) | (uint64_t)swipe.x<<48 | (uint64_t)swipe.y<<56;
+}
+#endif
 #endif
 
 static GCExtendedGamepad *currentPad(void) {
@@ -286,6 +314,9 @@ static int32_t readState(int32_t handle, PadData *out) {
                          .timestamp=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000, .orientation={0,0,0,1}};
 #ifdef GOW3_IOS_PLAY
         uint64_t input = virtualState;
+#if TARGET_OS_IOS
+        input=applySwipe(input);
+#endif
 #ifdef G3_IOS_FIRST_BATTLE
         uint64_t replay;
         if (g3FirstBattleRead(pad!=nil || input!=G3_BATTLE_NEUTRAL,&replay)) {

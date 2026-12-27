@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../packaging/ios/TouchStick.h"
+#include "../packaging/ios/PadSwipe.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -47,6 +48,18 @@ int main(void) {
     G3StickPoint origin={0,0};
     out=g3_touch_stick(&origin,(G3StickPoint){9,12},g3_touch_travel(true,true,1.24));
     assert(fabs(out.x-.6)<1e-12 && fabs(out.y-.8)<1e-12);
+    assert(!g3_touch_flick(origin,(G3StickPoint){60,0},movement,.02,&out));
+    assert(!g3_touch_flick(origin,(G3StickPoint){60,0},tablet,.02,&out));
+    assert(!g3_touch_flick(origin,(G3StickPoint){5.99,0},swipe,.01,&out));
+    assert(g3_touch_flick(origin,(G3StickPoint){-6,0},swipe,.100,&out) && out.x==-1);
+    assert(!g3_touch_flick(origin,(G3StickPoint){6,0},swipe,.101,&out));
+    assert(g3_touch_flick(origin,(G3StickPoint){0,12},swipe,.3,&out) && out.y==1);
+    assert(g3_touch_flick(origin,(G3StickPoint){6,-8},g3_touch_travel(true,true,1.24),.05,&out));
+    assert(fabs(out.x-.6)<1e-12 && fabs(out.y+.8)<1e-12);
+    G3PadSwipe flick={.startedMS=UINT32_MAX-19,.active=true};
+    assert(g3_pad_swipe_live(flick,99) && !g3_pad_swipe_live(flick,100));
+    flick.seen=true;
+    assert(g3_pad_swipe_live(flick,29) && !g3_pad_swipe_live(flick,30));
     assert(g3_touch_near_button(96,26) && !g3_touch_near_button(96.01,26));
     assert(g3_touch_short_tap(.35,4.2,4.3));
     assert(!g3_touch_short_tap(.351,0,4.3));

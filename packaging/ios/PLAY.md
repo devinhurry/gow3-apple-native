@@ -55,7 +55,9 @@ Metal library for the selected build.
 
 On CUSA01740, press ○ at brightness, New Game and difficulty. Press × to
 skip the opening. Move with the left stick, strike with □ and △. In landscape,
-tap **L3+R3** at the bottom center to press both stick buttons together. A physical
+flick from an empty spot on the right half of the iPhone screen to dodge in
+that direction. You can keep moving with your left thumb. Tap **L3+R3** at
+the bottom center to press both stick buttons together. A physical
 gamepad button hides the overlay. Touch the screen to show it again.
 
 In **设置 → 操控**, **游戏震动** turns game rumble on or off and **震动强度**
@@ -323,7 +325,8 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 - 点「完整设置」进入启动器设置页，点「返回游戏」继续当前游戏。齿轮不透明度在「操控」页调整。
 - 选「编辑当前按键布局」，直接拖动按键，或从面板顶部的列表选键。金色实线标出按键大小，虚线标出触控范围。点眼睛隐藏或显示所选按键，隐藏的键仍可从列表找回。面板可拖动或收起。
 - 横屏和竖屏分别保存。点「还原」可恢复单键或当前方向的默认布局，点「保存」应用修改，点「取消」放弃本次修改。编辑时触屏操作不会发送给游戏，游戏仍在运行，建议先在游戏内暂停。
-- 横屏保留原有左右半屏滑动操作。左摇杆可以调整静止位置、大小和不透明度，右侧视角没有固定按键。竖屏可分别调整两个摇杆。
+- iPhone 横屏时，从右半屏空白处向想闪避的方向快速短滑，滑到位就会触发右摇杆，无需等到抬手。左手可以同时控制走位。从按键上起滑仍按按键处理。
+- 横屏左摇杆可以调整静止位置、大小和不透明度，右摇杆没有固定位置。竖屏可分别调整两个摇杆。
 
 ### 游戏中切换内部渲染尺寸
 

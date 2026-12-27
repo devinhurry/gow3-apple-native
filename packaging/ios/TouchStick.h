@@ -18,14 +18,26 @@ static inline int g3_touch_lane(double x, double width, bool button,
 typedef struct {
     double dead, full, radius;
     bool right;
+    double flick;
 } G3StickTravel;
 
 static inline G3StickTravel g3_touch_travel(bool right, bool phone, double scale) {
-    // Short phone swipes should reach full tilt without shrinking the R3 tap zone.
-    if (right && phone) return (G3StickTravel){4*scale,12*scale,15*scale,true};
-    if (right) return (G3StickTravel){6*scale,48*scale,60*scale,true};
+    // Only the phone's floating right stick needs the short dodge gesture.
+    if (right && phone) return (G3StickTravel){4*scale,12*scale,15*scale,true,6*scale};
+    if (right) return (G3StickTravel){6*scale,48*scale,60*scale,true,0};
     double radius=61.6*scale;
-    return (G3StickTravel){.07*radius,.71*radius,radius,false};
+    return (G3StickTravel){.07*radius,.71*radius,radius,false,0};
+}
+
+// A quick stroke gets full tilt before the normal analog ramp finishes.
+// A slower drag must reach normal full tilt to qualify for release protection.
+static inline bool g3_touch_flick(G3StickPoint origin, G3StickPoint touch,
+                                  G3StickTravel travel, double elapsed, G3StickPoint *direction) {
+    if (!travel.flick || elapsed<0) return false;
+    double dx=touch.x-origin.x, dy=touch.y-origin.y, d=hypot(dx,dy);
+    if (d<(elapsed<=.100 ? travel.flick : travel.full)) return false;
+    *direction=(G3StickPoint){dx/d,dy/d};
+    return true;
 }
 
 // TouchNX v2.1.5-totk response curves and floating right anchor.

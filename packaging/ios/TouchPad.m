@@ -2,6 +2,7 @@
 #import "TouchPad.h"
 #import "PadEditor.h"
 #include "TouchStick.h"
+#include "PadSwipe.h"
 #include "StickDrawing.h"
 #import <GameController/GameController.h>
 #include "../../src/runtime_pad_types.h"
@@ -42,6 +43,8 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
     G3StickPoint anchors[2];
     CGFloat landscapeScale;
     G3StickTravel stickTravel[2];
+    NSTimeInterval rightStarted;
+    BOOL swipeSent;
     NSMutableSet<UITouch *> *landscapeTouches;
     __weak UITouch *tapCandidate;
     int tapSide, lastTapSide;
@@ -203,6 +206,7 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
     tapCandidate=nil;
     lastTapEnded=0;
     g3_clear_pad_taps();
+    g3_clear_pad_swipe();
     sticks[0]=sticks[1]=nil;
     axes[0]=axes[1]=CGPointZero;
     pressed=0;
@@ -346,6 +350,25 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     if (!g3_touch_short_tap(touch.timestamp-tapStarted,drift,maxDrift) ||
         ![self tapPointAllowed:p side:tapSide]) [self invalidateTap];
 }
+- (void)trackSwipe:(NSSet<UITouch *> *)touches event:(UIEvent *)event {
+    UITouch *right=sticks[G3TouchRight];
+    G3StickTravel travel=stickTravel[G3TouchRight];
+    if (!right || !travel.flick || swipeSent || ![touches containsObject:right]) return;
+    // Inspect the whole stroke, including a peak between deliveries and the
+    // last location on lift. Before the first crossing the anchor is fixed.
+    NSArray<UITouch *> *samples=[event coalescedTouchesForTouch:right];
+    if (!samples.count) samples=@[right];
+    for (UITouch *sample in samples) {
+        CGPoint p=[sample locationInView:self];
+        G3StickPoint direction;
+        if (!g3_touch_flick(anchors[G3TouchRight],(G3StickPoint){p.x,p.y},travel,
+                            sample.timestamp-rightStarted,&direction)) continue;
+        swipeSent=YES;
+        [self invalidateTap];
+        g3_queue_pad_swipe(g3_touch_axis(direction.x),g3_touch_axis(direction.y));
+        break;
+    }
+}
 - (void)updatePad {
     if (count<2) return;
     uint8_t values[4]={128,128,128,128};
@@ -417,6 +440,10 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
             else if (lane==G3TouchLeft || lane==G3TouchRight) {
                 sticks[lane]=touch;
                 anchors[lane]=(G3StickPoint){p.x,p.y};
+                if (lane==G3TouchRight) {
+                    rightStarted=touch.timestamp;
+                    swipeSent=NO;
+                }
                 if (solo && [self tapPointAllowed:p side:lane]) {
                     if (lastTapEnded && (lastTapSide!=lane ||
                         !g3_touch_double(touch.timestamp-lastTapEnded,
@@ -452,17 +479,25 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         return;
     }
     if (_controlsHidden || inputMode==G3PadController) return;
-    if (landscape) [self updateTapForTouches:touches];
+    if (landscape) {
+        [self trackSwipe:touches event:event];
+        [self updateTapForTouches:touches];
+    }
     [self updatePad];
 }
-- (void)finishTouches:(NSSet<UITouch *> *)touches cancelled:(BOOL)cancelled {
+- (void)finishTouches:(NSSet<UITouch *> *)touches event:(UIEvent *)event cancelled:(BOOL)cancelled {
     if (editor || _controlsHidden || inputMode==G3PadController) {
         if (dragTouch && [touches containsObject:dragTouch]) dragTouch=nil;
         return;
     }
     if (landscape) {
-        if (cancelled) [self invalidateTap];
-        else [self updateTapForTouches:touches];
+        if (cancelled) {
+            [self invalidateTap];
+            if (sticks[G3TouchRight] && [touches containsObject:sticks[G3TouchRight]]) g3_clear_pad_swipe();
+        } else {
+            [self trackSwipe:touches event:event];
+            [self updateTapForTouches:touches];
+        }
         UITouch *touch=tapCandidate;
         if (touch && [touches containsObject:touch]) {
             if (lastTapEnded) {
@@ -483,10 +518,10 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     [self updatePad];
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [self finishTouches:touches cancelled:NO];
+    [self finishTouches:touches event:event cancelled:NO];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [self finishTouches:touches cancelled:YES];
+    [self finishTouches:touches event:event cancelled:YES];
 }
 
 - (void)drawRect:(CGRect)rect {
