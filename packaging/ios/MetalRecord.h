@@ -21,7 +21,7 @@ static __attribute__((noreturn,format(printf,1,2))) void g3RecordFatal(const cha
 #undef MLOG
 
 // The PS4 queue owns the real command buffer, allocator, events and feedback.
-// A terminal note follows each real submission. Only teardown drains the worker.
+// A terminal note follows the queue signal for synchronous handoffs. Only teardown drains the worker.
 static _Atomic int g_rx_drain, g_rx_held;
 static _Atomic bool g3RecordClaimed;
 static bool g3RecFailed, g3RecStats;
@@ -151,10 +151,21 @@ static id g3RecordingTable(id table,BOOL pack) {
 }
 #undef ubc_head
 
-static void g3RecordClose(id proxy,MTL4CommitOptions *options,int mode) {
+static void g3RecordClose(id proxy,MTL4CommitOptions *options,int mode,id<MTLResidencySet> set) {
+    G3QueuedSet *flight=(G3QueuedSet *)set;
+    NSData *adds=g3FlightAdditions(flight);
     rec_cb_block(proxy,^(id<MTL4CommandBuffer> cb) {
         if (!cb || g_rx_enc) g3RecFailed=true;
         if (!g_rx_enc) [cb endCommandBuffer];
+        if (adds) {
+            if (g3DirtyFlight && g3DirtyFlight!=flight->real) MDIE("merged different Metal flights");
+            g3DirtyFlight=flight->real;
+            NSUInteger count=adds.length/sizeof(id);
+            os_unfair_lock_lock(&g_res_commit_mu);
+            [g3DirtyFlight addAllocations:(const __unsafe_unretained id<MTLAllocation> *)adds.bytes count:count];
+            if (g3RecStats) g3ResAdds+=count;
+            os_unfair_lock_unlock(&g_res_commit_mu);
+        }
     });
     rec_commit(proxy,options,mode);
 }
@@ -177,32 +188,31 @@ static void g3RecordBegin(id proxy,id<MTL4CommandBuffer> next,id<MTL4CommandAllo
 static void g3RecordSegment(id proxy,MTL4CommitOptions *options,BOOL copy,
                             id<MTL4CommandBuffer> next,id<MTL4CommandAllocator> allocator,
                             id<MTLResidencySet> set,id<MTLResidencySet> arena) {
-    g3RecordClose(proxy,options,copy ? REC_CMT_NOW : REC_CMT_SEG);
+    g3RecordClose(proxy,options,copy ? REC_CMT_NOW : REC_CMT_SEG,set);
     rec_publish();
     g3RecordBegin(proxy,next,allocator,set,arena);
 }
 
-// A query prefix and its successor are on one queue. Order the actual
-// commit, signal, then the successor's allocator begin on the same worker.
-// Never publish a successful signal if recording or lifecycle admission fails.
-static void g3RecordQuery(id proxy,MTL4CommitOptions *options,G3Timeline *timeline,uint64_t sequence) {
-    g3RecordClose(proxy,options,REC_CMT_NOW);
+// Enqueue the GPU signal immediately behind the terminal commit. A busy
+// producer no longer needs to wake up first. Keep its submission barrier
+// before scanout or cross-queue use. Only query prefixes run ahead.
+static BOOL g3RecordTerminal(id proxy,MTL4CommitOptions *options,id<MTLResidencySet> set,
+                             G3Timeline *timeline,uint64_t sequence,BOOL asyncQuery) {
+    g3RecordClose(proxy,options,REC_CMT_NOW,set);
     rec_cb_block(proxy,^(id<MTL4CommandBuffer> unused) {
         (void)unused;
         if (g3RecFailed) {
-            [timeline fail:[NSError errorWithDomain:@"G3Record" code:2
+            if (asyncQuery) [timeline fail:[NSError errorWithDomain:@"G3Record" code:2
                 userInfo:@{NSLocalizedDescriptionKey:@"Metal 4 query submission failed"}]];
         } else {
             [g_q4 signalEvent:timeline.signal value:sequence];
         }
     });
-    rec_publish();
-}
-
-static BOOL g3RecordTerminal(id proxy,MTL4CommitOptions *options,uint64_t sequence) {
-    g3RecordClose(proxy,options,REC_CMT_NOW);
-    // nxnative sub_commit_wait. Wait for actual submission before the
-    // producer signals the guest timeline or another queue reads this frame.
+    if (asyncQuery) {
+        rec_publish();
+        return YES;
+    }
+    // nxnative sub_commit_wait. This waits for enqueue, never GPU completion.
     rec_t *r=rec_put(RO_NOTE,0);
     r->a[0]=(uintptr_t)&g_sub_cmt;
     r->a[1]=sequence;

@@ -193,14 +193,17 @@ limit, shared event progress check, immediate copy cuts, FIFO, timed idle
 flush and RO_NOTE handoff. The application owns one Metal 4 queue progress
 event per replay. Only intermediate command buffers from the same guest
 generation can wait in the batch. The final command buffer forces submission.
-The producer waits for a note confirming entry into the Metal queue before
-signalling the generation or allowing scanout. It drains the worker at teardown.
+The worker enqueues the generation signal after a successful terminal commit.
+The producer waits for the resulting note before scanout. A query prefix can
+instead proceed directly to its same-queue successor. Teardown drains the worker.
 
-Mac sets have separate operation vectors using the original res_q_put.
-Each set has one producer. Its vector can be reused after the operation
-references are released. The real residency changes and queue submission
-share the upstream commit lock. A fresh command buffer begins on the
-encoding worker after its predecessor ends, preserving allocator order.
+Mac and iPhone use the original res_q_put for each set. The producer retains
+flight additions through retirement and records an immutable pointer list
+for each new range. The worker bulk-adds those allocations and commits the
+changed flight set once per physical submission, including idle flushes.
+Persistent arena changes still run in producer order. Real residency changes
+and queue submission share the upstream commit lock. The worker begins
+each command buffer after its predecessor ends, preserving allocator order.
 
 One physical commit supplies one GPU feedback span. Intermediate segments
 have no PM4 completion effects, so the last member's options handle errors

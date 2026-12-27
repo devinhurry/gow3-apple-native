@@ -18,7 +18,9 @@ static void *realloc_or_die(void *p,size_t n,const char *tag) {
 @public
     id<MTLResidencySet> real;
     res_op *ops;
-    size_t used,capacity;
+    size_t used,capacity,published;
+    // A flight only grows until its terminal fence. Keep the retained
+    // prefix (and thus the identity cache) across all its segment cuts.
     // Entries borrow their identity from the retained pending operations.
     // A collision only causes another add, never a missing allocation.
     const void *pendingAdds[256];
@@ -47,13 +49,14 @@ static inline unsigned g3AllocationSlot(id<MTLAllocation> r) {
     g3SetPut(self,r,1);
 }
 - (void)removeAllocation:(id<MTLAllocation>)r {
+    if (published) MDIE("removing an allocation from a published Metal flight");
     pendingAdds[g3AllocationSlot(r)]=NULL;
     g3SetPut(self,r,0);
 }
 - (void)discardPending {
     res_op *q=ops;
     size_t n=used;
-    used=0;
+    published=used=0;
     memset(pendingAdds,0,sizeof pendingAdds);
 #include "third_party/nxnative/dm/gfx/nvn/rx_res_drop.inc"
 }
@@ -65,7 +68,8 @@ static inline unsigned g3AllocationSlot(id<MTLAllocation> r) {
     os_unfair_lock_unlock(&g_res_commit_mu);
 }
 - (void)commit {
-    if (!used) return;
+    if (used==published) return;
+    if (published) MDIE("synchronous mutation of a published Metal flight");
     res_op *q=ops;
     size_t n=used;
     id<MTLResidencySet> g_res=real;
@@ -83,6 +87,29 @@ static id<MTLResidencySet> g3PendingSet(id<MTLResidencySet> set) {
 }
 static id<MTLResidencySet> g3RealSet(id<MTLResidencySet> set) {
     return [set isKindOfClass:G3QueuedSet.class] ? ((G3QueuedSet *)set)->real : set;
+}
+
+// Only rec_thread touches this pointer. The scheduler may hold intermediate
+// buffers, but never a terminal buffer, so every merged batch has one flight.
+static id<MTLResidencySet> g3DirtyFlight;
+static uint64_t g3ResAdds,g3ResUpdates,g3ResTime;
+
+// The producer can grow/realloc ops immediately after recording the cut.
+// Snapshot only new pointers. Their +1s stay in ops until fence retirement.
+// Persistent arena additions/removals still use the ordered synchronous path.
+static NSData *g3FlightAdditions(G3QueuedSet *s) {
+    size_t count=s->used-s->published;
+    if (!count) return nil;
+    NSMutableData *data=[NSMutableData dataWithLength:count*sizeof(id)];
+    if (!data) MDIE("out of memory for Metal flight residency");
+    __unsafe_unretained id<MTLAllocation> *items=(__unsafe_unretained id<MTLAllocation> *)data.mutableBytes;
+    for (size_t i=0;i<count;i++) {
+        res_op op=s->ops[s->published+i];
+        if (!op.add) MDIE("expected append-only Metal flight residency");
+        items[i]=(__bridge id<MTLAllocation>)op.o;
+    }
+    s->published=s->used;
+    return data;
 }
 
 // GNM allocation writes are synchronous. No NVN shadow-copy queue.
@@ -113,6 +140,18 @@ static const uint64_t hold=0;
     if (cur) buffers[n]=g_rx_cb;
 #include "third_party/nxnative/dm/gfx/nvn/rx_seal.inc"
     if (ubc) MDIE("unexpected asynchronous GNM upload");
+    if (g3DirtyFlight) {
+        // Includes a timed idle flush with no current command buffer.
+        uint64_t start=g3RecStats ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+        os_unfair_lock_lock(&g_res_commit_mu);
+        [g3DirtyFlight commit];
+        if (g3RecStats) {
+            ++g3ResUpdates;
+            g3ResTime+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
+        }
+        os_unfair_lock_unlock(&g_res_commit_mu);
+        g3DirtyFlight=nil;
+    }
     if (!g3RecFailed) {
         if (!g3CommitMetal4(g_q4,buffers,(NSUInteger)cnt,options,YES,NULL,^{
                 os_unfair_lock_lock(&g_res_commit_mu);

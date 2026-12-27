@@ -446,12 +446,16 @@ static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipe
         if (dispatch_semaphore_wait(release,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)))
             stalled=true;
     }];
+    id<MTLResidencySet> prefix=[r testRealResidency];
+    [r.residency addAllocation:c.output];
     uint64_t upload=r.uploadEpoch;
     CHECK(upload && [r sealVisibility:&error] && [r pendingVisibility:0x200080]);
     CHECK(r.uploadEpoch && r.uploadEpoch!=upload);
     upload=r.uploadEpoch;
     __block _Atomic unsigned posted=0;
     [r onCompletion:^BOOL{ ++posted; return YES; }];
+    id<MTLResidencySet> successor=[r testRealResidency];
+    CHECK(prefix!=successor);
     // The prior 672 draws put the threshold at 448. One 224-draw
     // batch is too early and a third batch must stay behind the lead.
     for (unsigned i=0;i<3;++i) {
@@ -462,14 +466,35 @@ static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipe
         CHECK((r.commands!=before)==(ahead && i==1));
         CHECK(r.uploadEpoch==upload);
     }
+    if (ahead) {
+        CHECK(![prefix containsAllocation:c.output] && ![successor containsAllocation:c.inputs]);
+        // Force the producer vector to grow while the cut still waits on
+        // the worker. Only the terminal buffer should see these additions.
+        for (unsigned i=0;i<300;i++) {
+            id<MTLBuffer> b=[device newBufferWithLength:16 options:MTLResourceStorageModeShared];
+            CHECK(b);
+            [r.residency addAllocation:b];
+        }
+    }
     dispatch_semaphore_signal(release);
     CHECK(!stalled);
     uint64_t word=0;
     CHECK(pread(queryFD,&word,8,16384+128)==8 && !word && !posted);
+    if (ahead) {
+        // Both submissions must reach Metal before the GPU gate opens.
+        uint64_t buffers,held;
+        uint64_t until=dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC);
+        while (!g3TestPublished(&buffers,&held) && dispatch_time(DISPATCH_TIME_NOW,0)<until)
+            [NSThread sleepForTimeInterval:0.001];
+        CHECK(g3TestPublished(&buffers,&held));
+        CHECK([prefix containsAllocation:c.output] && [successor containsAllocation:c.inputs]);
+        CHECK(successor.allocationCount<300);
+    }
     gate.signaledValue=2;
     CHECK([r waitPredicate:0x200080 needsSeal:&seal error:&error] && !seal);
     CHECK(pread(queryFD,&word,8,16384+128)==8 && word==((1ull<<63)|26) && !posted);
     CHECK([r submit:YES error:&error] && posted==1);
+    CHECK(!prefix.allocationCount && !successor.allocationCount);
     queryFD=-1;
     fclose(file);
     return YES;

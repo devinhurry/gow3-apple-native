@@ -424,6 +424,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     g_rx_ev=_progress;
     g_rx_seq=g_rx_queued=g_rx_need_fence=g_sub_cmt=0;
     g3Buffers=g3Commits=g3Held=0;
+    g3ResAdds=g3ResUpdates=g3ResTime=0;
     _arena.resident=g3PendingSet(_arena.resident);
     _visibilityPool.resident=_arena.resident;
     BOOL pack=g3RenderSwitch("G3_PACK_BINDINGS",true);
@@ -724,7 +725,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     G3Flight *f=_active;
     id<MTL4CommandBuffer> next=[_device newCommandBuffer];
     if (!next) return NO;
-    [f.residency commit];
+    if (!_recording) [f.residency commit];
     [_arena.resident commit];
     if (!_recording) [f.commands endCommandBuffer];
     [f.objects addObject:f.commands];
@@ -874,7 +875,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         g3VisSeal(&_visibilityPool,sequence);
         g3Arena=NULL;
         [_arena.resident commit];
-        [f.residency commit];
+        if (!_recording) [f.residency commit];
         MTL4CommitOptions *options=[MTL4CommitOptions new];
 #if TARGET_OS_IOS
         const G3CommitInfo info={_allocatorFrame+1,sequence,_cut.draws-_cut.start,f.encoders,reason,_videoSlot,_movieJob};
@@ -900,24 +901,20 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         // GOW3rehooked RecordBlocks: hand off closed work in walk order
         // while the producer prepares the next block. Only sealVisibility
         // immediately begins a successor with no intervening queue access.
-        if (_recording && _queueQueries && !wait && reason==G3Query && f.queryHi && !_movieJob && _videoSlot<0) {
-            g3RecordQuery(_record,options,timeline,sequence);
-            _pendingQuery=YES;
-            if (_profile) ++_queuedQueries;
-        } else if (_recording) {
-            if (!g3RecordTerminal(_record,options,sequence)) {
+        if (_recording) {
+            BOOL asyncQuery=_queueQueries && !wait && reason==G3Query && f.queryHi && !_movieJob && _videoSlot<0;
+            if (!g3RecordTerminal(_record,options,f.residency,timeline,sequence,asyncQuery)) {
                 NSError *failure=[NSError errorWithDomain:@"G3Record" code:2
                     userInfo:@{NSLocalizedDescriptionKey:@"Metal 4 segment encoding failed"}];
                 [timeline fail:failure];
                 if (error) *error=failure;
                 return NO;
             }
-            // The existing recorder waits for a real terminal enqueue
-            // before returning to this producer. This does not wait for
-            // GPU execution or expose a guest EOP before completion.
-            [_queue signalEvent:timeline.signal value:sequence];
-        } else
-        {
+            if (asyncQuery) {
+                _pendingQuery=YES;
+                if (_profile) ++_queuedQueries;
+            }
+        } else {
             [f.commands endCommandBuffer];
             id<MTL4CommandBuffer> batch[]={f.commands};
             if (!g3CommitMetal4(_queue,batch,1,options,YES,NULL,nil,^{
@@ -1645,11 +1642,13 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
             _frames,atomic_exchange(&_queryEvents,0),atomic_exchange(&_queryGroups,0));
     if (_optimizeMaterials) printf("Metal 4 GPU material layouts at %u: %llu new textures\n",_frames,atomic_exchange(&_optimizedMaterials,0));
     uint64_t commits=atomic_exchange(&_commits,0);
-    uint64_t buffers=0,held=0;
+    uint64_t buffers=0,held=0,adds=0,updates=0,resTime=0;
     if (_recording) {
         os_unfair_lock_lock(&g_res_commit_mu);
         commits=g3Commits; buffers=g3Buffers; held=g3Held;
         g3Commits=g3Buffers=g3Held=0;
+        adds=g3ResAdds; updates=g3ResUpdates; resTime=g3ResTime;
+        g3ResAdds=g3ResUpdates=g3ResTime=0;
         os_unfair_lock_unlock(&g_res_commit_mu);
     }
     uint64_t bySeal[G3PassCount];
@@ -1681,6 +1680,9 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
             _frames,atomic_exchange(&g3RecCalls,0)/60.,atomic_exchange(&g3RecCPU,0)/6e7,
             atomic_exchange(&g3RecWait,0)/6e7,atomic_exchange(&g3RecDrains,0)/60.,
             atomic_exchange(&g3RecStalls,0)/60.);
+        g3ReplaySummary(record);
+        snprintf(record,sizeof(record),"Metal 4 flight residency at %u: %.1f adds, %.2f commits, %.3f ms commit wall per output",
+                 _frames,adds/60.,updates/60.,resTime/6e7);
         g3ReplaySummary(record);
         snprintf(record,sizeof(record),"Metal 4 handoff at %u: %.2f async queries, %.1f records saved per output",
                  _frames,atomic_exchange(&_queuedQueries,0)/60.,atomic_exchange(&g3RecSavings,0)/60.);
