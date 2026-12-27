@@ -162,6 +162,59 @@ button:active { filter: brightness(1.35) }
 .status b { color: var(--gold); margin-right: .14em }
 .build { color: #c6b09a; font-size: max(11px, 2.5 * var(--unit)); letter-spacing: .035em; margin-top: 1.08dvh }
 
+/* Graphics mismatch preview at index.html#mismatch. */
+#mismatch, #import { display: none }
+#mismatch:target {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .5em;
+  width: min(98vw, 116dvh);
+  padding: .46em 0;
+  position: relative;
+  background: linear-gradient(90deg, transparent, #560607ed 18%, #380304fa 52%, #540607ed 82%, transparent);
+  color: #ffede4;
+  font-size: max(13px, 3.3 * var(--unit));
+  font-weight: 500;
+}
+#mismatch::before, #mismatch::after {
+  content: "";
+  position: absolute;
+  width: 100%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent 3%, #f04130 28%, #ff9072, #f04130 72%, transparent 97%);
+}
+#mismatch::before { top: 0 }
+#mismatch::after { bottom: 0 }
+#mismatch svg { width: 1.42em; color: #ff4a3d }
+#mismatch strong { font-size: 1.17em; color: #ff6453; font-weight: 800 }
+#mismatch span { border-left: 1px solid #ff806f85; padding-left: .8em; margin-left: .3em }
+#mismatch b { color: #ffda89; letter-spacing: .035em }
+#mismatch:target ~ footer .ready { display: none }
+#mismatch:target ~ footer #import {
+  display: flex;
+  align-items: center;
+  gap: .42em;
+  color: #ff8172;
+  font-weight: 600;
+}
+#import svg { width: 1.21em; color: #ff382f }
+#home:has(#mismatch:target) { padding-bottom: max(clamp(8px, 13dvh - 25px, 7dvh), env(safe-area-inset-bottom)) }
+#home:has(#mismatch:target) .menu { margin-bottom: 0 }
+#mismatch:target ~ footer .rule { margin-bottom: 2.6dvh }
+#mismatch:target ~ footer .rule::before, #mismatch:target ~ footer .rule::after { width: calc(23 * var(--unit)) }
+#mismatch:target ~ footer .build { margin-top: 3.1dvh }
+#home:has(#mismatch:target) #summary { font-family: "PingFang SC", sans-serif; font-weight: 500; color: var(--ivory) }
+#import { position: relative }
+#import::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; transform: translateY(-50%) }
+#home:has(#mismatch:target) .menu button { font-family: "PingFang SC", sans-serif; font-weight: 600 }
+#play:disabled { opacity: .48; cursor: default; filter: none }
+@media (max-aspect-ratio: 5/4) {
+  #mismatch:target { flex-wrap: wrap; gap: .2em .5em }
+  #mismatch span { width: 100%; border: none; margin: 0; padding: 0 }
+  #home:has(#mismatch:target) .status { gap: .5em; font-size: 11px }
+}
+
 /* Settings keeps the same scenery under a darker wash. */
 #settings {
   background: linear-gradient(90deg,#0b0504ab,#0d0807eb 38%,#0e0807df);

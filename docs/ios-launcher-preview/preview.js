@@ -97,12 +97,25 @@ function goBack() {
   settings.hidden = true;
   const [scene, , rate] = pages.display.map(item => item.choices?.[item.index ?? 0]);
   const width = [0, 1280, 960][pages.display[1].index ?? 0];
-  const size = width ? Math.round(width * innerHeight / innerWidth) : Math.round(innerHeight * devicePixelRatio);
+  const shortEdge = Math.min(innerWidth, innerHeight);
+  const aspect = location.hash === "#mismatch" ? 960 / 420 : Math.max(innerWidth, innerHeight) / shortEdge;
+  const size = width ? Math.round(width / aspect) : Math.round(shortEdge * devicePixelRatio);
   document.querySelector("#summary").textContent =
     (scene === "动态" ? "动态 360–540p" : scene) + " / " + size + "p　" + (rate === "自动" ? "帧率自动" : rate);
   home.hidden = false;
 }
 
+if (location.hash === "#mismatch") {
+  // Match the reported screen, including the required package number.
+  pages.display[0].index = 1;
+  pages.display[1].index = 2;
+  pages.display[2].index = 1;
+  document.querySelector("#play").disabled = true;
+  document.querySelector(".status span:last-child").textContent = "可用内存 5.97 GB";
+  document.querySelector(".build").textContent = "v0.3.0　·　构建 28　·　b938ad8　·　2026.12.27";
+  document.querySelector("#import").onclick = () => notify("界面预览 · 请选择编号为 9ff786 的图形包");
+}
+window.addEventListener("hashchange", () => location.reload());
 goBack();
 for (const button of document.querySelectorAll("[data-open]")) {
   button.onclick = () => openPage(button.dataset.open);

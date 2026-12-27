@@ -2,7 +2,8 @@
 
 The native Play app uses the storm composition from `index.html`. The HTML
 controls are for layout review. UIKit handles settings, file selection and
-launch in the app.
+launch in the app. Open `index.html#mismatch` to preview the graphics package
+error with a disabled launch button and the required package number.
 
 ## Prepare the local artwork once
 
