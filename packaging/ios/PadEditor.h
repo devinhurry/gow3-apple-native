@@ -2,12 +2,15 @@
 #pragma once
 #import <UIKit/UIKit.h>
 
+static NSString *const G3PadGlobalOpacity=@"globalOpacity";
+
 // Only the inspector consumes touches. The surrounding canvas is the live pad.
 @interface G3PadEditor : UIView <UIGestureRecognizerDelegate>
 @property(nonatomic,copy) void (^change)(NSString *key, NSNumber *value);
 @property(nonatomic,copy) void (^restore)(BOOL all);
 @property(nonatomic,copy) void (^finish)(BOOL save);
-- (void)showKey:(NSString *)name menu:(UIMenu *)menu values:(NSDictionary *)values floating:(BOOL)floating;
+- (void)showKey:(NSString *)name menu:(UIMenu *)menu values:(NSDictionary *)values
+    globalOpacity:(CGFloat)opacity floating:(BOOL)floating;
 - (void)placeIn:(CGSize)area;
 @end
 
@@ -61,8 +64,8 @@ static UIStackView *g3EditorRow(NSArray<UIView *> *items, CGFloat height) {
     _rows.spacing=2;
     [self addSubview:_rows];
     [_rows addArrangedSubview:g3EditorRow(@[cancel,_selector,_visibility,save],38)];
-    NSArray *names=@[@"按键大小",@"触控范围",@"不透明度"];
-    NSArray *keys=@[@"size",@"hit",@"opacity"];
+    NSArray *names=@[@"按键大小",@"触控范围",@"单键不透明度",@"整体不透明度"];
+    NSArray *keys=@[@"size",@"hit",@"opacity",G3PadGlobalOpacity];
     NSMutableArray *sliders=[NSMutableArray array], *numbers=[NSMutableArray array];
     for (NSUInteger i=0;i<keys.count;i++) {
         UILabel *title=[UILabel new], *number=[UILabel new];
@@ -71,13 +74,15 @@ static UIStackView *g3EditorRow(NSArray<UIView *> *items, CGFloat height) {
         title.font=[UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
         number.font=[UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
         number.textAlignment=NSTextAlignmentRight;
-        [title.widthAnchor constraintEqualToConstant:58].active=YES;
+        [title.widthAnchor constraintEqualToConstant:82].active=YES;
         [number.widthAnchor constraintEqualToConstant:44].active=YES;
         UISlider *slider=[UISlider new];
         slider.accessibilityLabel=names[i];
         slider.accessibilityIdentifier=keys[i];
-        slider.minimumValue=i==2 ? .1 : .5;
-        slider.maximumValue=i==2 ? 1 : 2;
+        BOOL global=[keys[i] isEqual:G3PadGlobalOpacity];
+        BOOL single=[keys[i] isEqual:@"opacity"];
+        slider.minimumValue=global ? 0 : single ? .1 : .5;
+        slider.maximumValue=global || single ? 1 : 2;
         slider.minimumTrackTintColor=save.tintColor;
         slider.maximumTrackTintColor=[UIColor colorWithWhite:1 alpha:.26];
         [slider addTarget:self action:@selector(slide:) forControlEvents:UIControlEventValueChanged];
@@ -128,20 +133,25 @@ static UIStackView *g3EditorRow(NSArray<UIView *> *items, CGFloat height) {
 }
 - (void)placeIn:(CGSize)area {
     if (area.width<16 || area.height<16) return;
-    CGFloat width=MIN(area.width-8,_collapsed ? 60 : 350), height=_collapsed ? 40 : 192;
+    CGFloat width=MIN(area.width-8,_collapsed ? 60 : 350), height=_collapsed ? 40 : 220;
     CGFloat x=_moved ? self.center.x-width/2 : (area.width-width)/2;
-    CGFloat y=_moved ? self.frame.origin.y : area.width<area.height || _collapsed ? 8 : 66;
+    // Leave room for L3+R3 below the panel on shorter landscape screens.
+    CGFloat top=MIN(66,(area.height-height)/2-12);
+    CGFloat y=_moved ? self.frame.origin.y : area.width<area.height || _collapsed ? 8 : top;
     self.frame=CGRectMake(MAX(0,MIN(area.width-width,x)),MAX(0,MIN(area.height-height,y)),width,height);
-    if (!_collapsed) _rows.frame=CGRectInset(self.bounds,12,8);
+    if (!_collapsed) _rows.frame=CGRectInset(self.bounds,12,5);
     _collapse.frame=_collapsed ? self.bounds : CGRectMake(width-60,height-46,48,42);
 }
 - (void)toggleKey { self.change(@"hidden",@(!_visibility.selected)); }
 - (void)slide:(UISlider *)slider {
     NSUInteger index=[_sliders indexOfObject:slider];
+    if ([slider.accessibilityIdentifier isEqual:G3PadGlobalOpacity])
+        slider.value=roundf(slider.value*100)/100;
     _numbers[index].text=[NSString stringWithFormat:@"%.0f%%",slider.value*100];
     self.change(slider.accessibilityIdentifier,@(slider.value));
 }
-- (void)showKey:(NSString *)name menu:(UIMenu *)menu values:(NSDictionary *)values floating:(BOOL)floating {
+- (void)showKey:(NSString *)name menu:(UIMenu *)menu values:(NSDictionary *)values
+    globalOpacity:(CGFloat)opacity floating:(BOOL)floating {
     [_selector setTitle:[name stringByAppendingString:@"  "] forState:UIControlStateNormal];
     _selector.menu=menu;
     _selector.accessibilityValue=name;
@@ -150,8 +160,9 @@ static UIStackView *g3EditorRow(NSArray<UIView *> *items, CGFloat height) {
     _visibility.accessibilityLabel=_visibility.selected ? @"显示按键" : @"隐藏按键";
     for (NSUInteger i=0;i<_sliders.count;i++) {
         UISlider *slider=_sliders[i];
-        slider.value=[values[slider.accessibilityIdentifier] ?: @1 floatValue];
-        slider.enabled=!(floating && i==1);
+        NSString *key=slider.accessibilityIdentifier;
+        slider.value=[key isEqual:G3PadGlobalOpacity] ? opacity : [values[key] ?: @1 floatValue];
+        slider.enabled=!(floating && [key isEqual:@"hit"]);
         _numbers[i].text=slider.enabled ? [NSString stringWithFormat:@"%.0f%%",slider.value*100] : @"浮动";
     }
 }

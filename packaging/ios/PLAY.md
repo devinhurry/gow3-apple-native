@@ -69,6 +69,11 @@ across the center without lifting your thumb. Tap **L3+R3** at
 the bottom center to press both stick buttons together. A physical
 gamepad button hides the overlay. Touch the screen to show it again.
 
+Open the floating gear → **编辑当前按键布局** and drag **整体不透明度**
+to preview the opacity of all buttons and sticks together. **单键不透明度**
+adjusts just the selected control. At 0% overall opacity the controls still
+respond to touch. Landscape and portrait save separately.
+
 In **设置 → 操控**, **游戏震动** turns game rumble on or off and **震动强度**
 sets its strength from 0 to 100%. Rumble starts enabled at 100%. Turning it off
 preserves the selected strength. Game rumble follows the active gamepad,
@@ -335,6 +340,7 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 - 在「分辨率」里切换画面比例、选择渲染分辨率、开关动态分辨率，或调整输出分辨率和 MetalFX。「帧率」里可以即时调整原始帧率和开关补帧。开启补帧或更换档位后，会先显示原帧，等帧间隔稳定后再插入中间帧。
 - 点「完整设置」进入启动器设置页，点「返回游戏」继续当前游戏。齿轮不透明度在「操控」页调整。
 - 选「编辑当前按键布局」，直接拖动按键，或从面板顶部的列表选键。金色实线标出按键大小，虚线标出触控范围。点眼睛隐藏或显示所选按键，隐藏的键仍可从列表找回。面板可拖动或收起。
+- 拖动「整体不透明度」可同时调整所有按键和摇杆，实时预览效果。横屏默认 80%，竖屏默认 100%，调到 0% 仍可触控。「单键不透明度」只调整选中的按键或摇杆。
 - 横屏和竖屏分别保存。点「还原」可恢复单键或当前方向的默认布局，点「保存」应用修改，点「取消」放弃本次修改。编辑时触屏操作不会发送给游戏，游戏仍在运行，建议先在游戏内暂停。
 - iPhone 横屏时，右半屏的游戏按键和屏幕边缘都能起滑，超过 4 点就推满右摇杆。空白处起滑不用等。按键会留出 24 毫秒识别滑动，提前抬手算点按，长按后滑动会松开按键并转为右摇杆。悬浮齿轮仍可点击和拖动。
 - iPhone 横屏时，左摇杆以手指落点为圆心。手指在外圈内移动时，即使推满，圆心也保持不动。滑出外圈后，圆心只移动超出的距离。被抓住时，拇指左右滑过圆心就能连续换向。

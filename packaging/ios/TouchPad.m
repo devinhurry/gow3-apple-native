@@ -58,6 +58,7 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
     enum { G3PadAuto, G3PadController, G3PadVirtual } inputMode;
     NSMutableDictionary *layouts;
     G3PadEditor *editor;
+    CGFloat artworkOpacity;
     NSUInteger selection;
     __weak UITouch *dragTouch;
     CGPoint dragOffset;
@@ -128,6 +129,10 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
 
 - (BOOL)editingLayout { return editor!=nil; }
 - (NSString *)layoutName { return landscape ? @"landscape" : @"portrait"; }
+- (CGFloat)globalOpacity {
+    NSNumber *value=layouts[self.layoutName][G3PadGlobalOpacity];
+    return value ? value.doubleValue : (landscape ? .8 : 1);
+}
 
 - (void)editLayoutWithCompletion:(void (^)(void))completion {
     [self layoutIfNeeded];
@@ -176,14 +181,18 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
     NSDictionary *values=layouts[self.layoutName][controlID(keys[selection],selection)];
     [editor showKey:controlName(keys[selection],selection)
                menu:[UIMenu menuWithTitle:landscape ? @"横屏按键" : @"竖屏按键" children:items]
-             values:values floating:landscape && selection==0];
+             values:values globalOpacity:self.globalOpacity floating:landscape && selection==0];
 }
 - (void)changeSelection:(NSDictionary *)changes {
     NSMutableDictionary *layout=[NSMutableDictionary dictionaryWithDictionary:layouts[self.layoutName]];
-    NSString *name=controlID(keys[selection],selection);
-    NSMutableDictionary *values=[NSMutableDictionary dictionaryWithDictionary:layout[name]];
-    [values addEntriesFromDictionary:changes];
-    layout[name]=values;
+    if (changes[G3PadGlobalOpacity]) {
+        layout[G3PadGlobalOpacity]=changes[G3PadGlobalOpacity];
+    } else {
+        NSString *name=controlID(keys[selection],selection);
+        NSMutableDictionary *values=[NSMutableDictionary dictionaryWithDictionary:layout[name]];
+        [values addEntriesFromDictionary:changes];
+        layout[name]=values;
+    }
     layouts[self.layoutName]=layout;
     [self setNeedsLayout];
     [self layoutIfNeeded];
@@ -254,9 +263,12 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     BOOL portrait=h>w;
     BOOL wasLandscape=landscape;
     landscape=!portrait;
-    // Composite the entire landscape control overlay once; the game and HUD
-    // are sibling views, and the portrait overlay keeps its original opacity.
-    self.alpha=(editor || portrait) ? 1 : .8;
+    // Use the view compositor during play. At very low opacity UIKit stops
+    // hit-testing the view, and in the editor the inspector must stay visible.
+    CGFloat opacity=self.globalOpacity;
+    BOOL artworkOnly=editor || opacity<=.01;
+    self.alpha=artworkOnly ? 1 : opacity;
+    artworkOpacity=artworkOnly ? opacity : 1;
     if (geometryChanged || (portrait && !editor)) [self reset];
     CGFloat area=portrait ? g3PortraitPadHeight(h) : h;
     CGFloat s=padScale(w,h,portrait);
@@ -606,11 +618,18 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
 }
 
 - (void)drawRect:(CGRect)rect {
-    if (!editor && self.usingController) return;
+    if (!editor && (self.usingController || artworkOpacity==0)) return;
     CGContextRef context=UIGraphicsGetCurrentContext();
     if (editor) {
         [[UIColor colorWithWhite:0 alpha:.38] setFill];
         UIRectFill(rect);
+    }
+    // Fade the finished controls as a group. Keep the backdrop and selection
+    // guides outside the group, including when the slider is at zero.
+    if (artworkOpacity<1) {
+        CGContextSaveGState(context);
+        CGContextSetAlpha(context,artworkOpacity);
+        CGContextBeginTransparencyLayer(context,NULL);
     }
     if (landscape && count>=2 && (!keys[0].hidden || (editor && !selection))) {
         CGContextSaveGState(context);
@@ -674,6 +693,10 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
             CGSize size=[k.title sizeWithAttributes:attrs];
             [k.title drawAtPoint:CGPointMake(p.x-size.width*0.5,p.y-size.height*0.5) withAttributes:attrs];
         }
+        CGContextRestoreGState(context);
+    }
+    if (artworkOpacity<1) {
+        CGContextEndTransparencyLayer(context);
         CGContextRestoreGState(context);
     }
     if (editor) {

@@ -104,6 +104,105 @@ static void checkGear(G3TouchPad *pad) {
     pad.hidden=NO;
 }
 
+static UISlider *sliderFor(G3PadEditor *editor, NSString *key) {
+    for (UISlider *slider in [editor valueForKey:@"sliders"])
+        if ([slider.accessibilityIdentifier isEqual:key]) return slider;
+    assert(0 && "missing editor slider");
+}
+
+static void slide(G3PadEditor *editor, UISlider *slider, float value) {
+    assert(slider.enabled);
+    slider.value=value;
+    // simctl spawn runs without UIApplication to dispatch UIControl actions.
+    assert([[slider actionsForTarget:editor forControlEvent:UIControlEventValueChanged] containsObject:@"slide:"]);
+    [editor slide:slider];
+}
+
+// Sample the pad's drawing independently of the inspector and UIView alpha.
+static int padAlpha(G3TouchPad *pad, CGPoint point) {
+    uint8_t rgba[4]={0};
+    CGColorSpaceRef rgb=CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx=CGBitmapContextCreate(rgba,1,1,8,4,rgb,(CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(rgb);
+    assert(ctx);
+    CGContextTranslateCTM(ctx,-point.x,-point.y);
+    UIGraphicsPushContext(ctx);
+    [pad drawRect:pad.bounds];
+    UIGraphicsPopContext();
+    CGContextRelease(ctx);
+    return rgba[3];
+}
+
+static void checkGlobalOpacity(NSUserDefaults *prefs, CGRect landscape, CGPoint cross) {
+    [prefs removeObjectForKey:layoutKey];
+    [prefs removeObjectForKey:@"G3PadHidden"];
+    G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:landscape];
+    [pad setNeedsLayout]; [pad layoutIfNeeded];
+    assert(fabs(pad.alpha-.8)<.001);
+    [pad editLayoutWithCompletion:^{}];
+    [pad layoutIfNeeded];
+    G3PadEditor *editor=[pad valueForKey:@"editor"];
+    UISlider *global=sliderFor(editor,G3PadGlobalOpacity), *single=sliderFor(editor,@"opacity");
+    assert(global.value==.8f && single.value==1);
+    CGPoint fill=CGPointMake(cross.x+19,cross.y), ring=CGPointMake(cross.x+29,cross.y);
+    slide(editor,global,0);
+    int backdrop=padAlpha(pad,fill);
+    assert(backdrop==padAlpha(pad,CGPointMake(200,200)));
+    assert(pad.alpha==1 && editor.alpha==1 && padAlpha(pad,ring)>240);
+    [editor layoutIfNeeded];
+    CGPoint track=[global convertPoint:CGPointMake(CGRectGetMidX(global.bounds),CGRectGetMidY(global.bounds)) toView:pad];
+    assert([[pad hitTest:track withEvent:nil] isDescendantOfView:global]);
+    slide(editor,global,1);
+    int full=padAlpha(pad,fill)-backdrop;
+    assert(full>0);
+    slide(editor,single,.5);
+    slide(editor,global,.404);
+    assert(global.value==.4f && fabs(padAlpha(pad,fill)-backdrop-full*.2)<2);
+    [pad selectControl:0];
+    assert(global.enabled && global.value==.4f && single.value==1);
+    editor.restore(NO);
+    assert(global.value==.4f);
+    pad.frame=CGRectMake(0,0,390,800);
+    [pad layoutIfNeeded];
+    assert(global.value==1);
+    slide(editor,global,.7);
+    pad.frame=landscape;
+    [pad layoutIfNeeded];
+    assert(global.value==.4f && single.value==.5f);
+    editor.finish(YES);
+
+    pad=[[G3TouchPad alloc] initWithFrame:landscape];
+    [pad setNeedsLayout]; [pad layoutIfNeeded];
+    assert(fabs(pad.alpha-.4)<.001);
+    [pad editLayoutWithCompletion:^{}];
+    editor=[pad valueForKey:@"editor"];
+    assert(sliderFor(editor,@"opacity").value==.5f);
+    editor.restore(YES);
+    assert(sliderFor(editor,G3PadGlobalOpacity).value==.8f);
+    editor.finish(NO);
+    assert(fabs(pad.alpha-.4)<.001);
+
+    TestFinger *finger=[TestFinger new];
+    finger.point=cross;
+    NSSet *touches=[NSSet setWithObject:finger];
+    for (NSNumber *opacity in @[@.01,@0]) {
+        [pad editLayoutWithCompletion:^{}];
+        editor=[pad valueForKey:@"editor"];
+        slide(editor,sliderFor(editor,G3PadGlobalOpacity),opacity.floatValue);
+        editor.finish(YES);
+        assert([pad hitTest:cross withEvent:nil]==pad);
+        if (!opacity.floatValue) assert(padAlpha(pad,fill)==0);
+        [pad touchesBegan:touches withEvent:nil];
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
+        assert(buttons==BTN_CROSS);
+        [pad touchesEnded:touches withEvent:nil];
+        assert(!buttons);
+    }
+    pad.frame=CGRectMake(0,0,390,800);
+    [pad layoutIfNeeded];
+    assert(fabs(pad.alpha-.7)<.001);
+}
+
 int main(void) { @autoreleasepool {
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
     for (NSString *key in @[layoutKey,@"G3PadHidden",@"G3QuickPosition",@"G3QuickHidden"])
@@ -169,6 +268,7 @@ int main(void) { @autoreleasepool {
     finger.point=cross;
     [pad touchesBegan:touches withEvent:nil];
     assert(!buttons);
+    checkGlobalOpacity(prefs,landscape,cross);
     puts("Touch layout and quick menu tests passed");
     return 0;
 } }
