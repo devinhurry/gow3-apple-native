@@ -6,6 +6,7 @@
 #import <Metal/Metal.h>
 #import "MetalReplay.h"
 #import "SceneTexture.h"
+#import "TextureCapture.h"
 #include "UniformSnapshot.h"
 #include "PrePlayGraphics.h"
 #include "LiveShader.h"
@@ -252,7 +253,21 @@ static int checkCombatBlend(void) {
     return 0;
 }
 
+// These tests exercise regular bindings with optional capture off.
+// A diagnostic lookup or report on this path is a test failure.
+_Atomic bool g3TraceActive=false;
+unsigned gow3_ios_slot(uintptr_t address) { (void)address; abort(); }
+#define G3_SURFACE_GET(address) ((id<MTLTexture>)nil)
+void g3TraceBindingFailure(const uint32_t *t,BOOL fragment,NSUInteger slot,NSInteger expected,NSInteger actual,
+                           id<MTLTexture> surface,BOOL rejectedOwner) {
+    (void)t; (void)fragment; (void)slot; (void)expected; (void)actual;
+    (void)surface; (void)rejectedOwner;
+    abort();
+}
 @interface BindingScreen : NSObject {
+    G3TextureCapture *_textureCapture;
+    BOOL _traceRejectedColor;
+    id<MTLTexture> _targets[16];
     G3MaterialGroups *_materialGroups;
     G3Pass *_pass;
     G3Range _cached[2];

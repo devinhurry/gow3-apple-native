@@ -627,6 +627,16 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     [a.queue waitForEvent:gGate value:1];
     [b.queue waitForEvent:gGate value:1];
     CHECK(beginCase(a) && beginCase(b));
+    if (recording) {
+        // A closed group below the usual 512-record watermark can reach
+        // the CPU worker without committing any work ahead of the gate.
+        dispatch_semaphore_t started=dispatch_semaphore_create(0);
+        for (unsigned i=0;i<191;++i) [a.replay testEncoderBlock:^{}];
+        [a.replay testEncoderBlock:^{ dispatch_semaphore_signal(started); }];
+        [a.replay encoded:@[]];
+        CHECK(!dispatch_semaphore_wait(started,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
+        CHECK(published(0,NO) && !gGate.signaledValue);
+    }
 
     // Reuse the descriptor across both queues and mutate it after creation.
     // Every pass after the first loads pixels produced by earlier segments.

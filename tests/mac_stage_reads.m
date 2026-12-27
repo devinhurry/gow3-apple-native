@@ -19,7 +19,7 @@ typedef struct { uintptr_t base; uint32_t words[WORDS]; size_t mappedBytes; } Gu
 typedef struct { uintptr_t address; size_t bytes; } Read;
 static Guest memory[3];
 static Read reads[128];
-static unsigned readCount;
+static unsigned readCount,batches;
 
 static void resetMemory(void) {
     memset(memory,0,sizeof(memory));
@@ -30,7 +30,7 @@ static void resetMemory(void) {
         for (unsigned i=0;i<WORDS;i++) memory[j].words[i]=0xa0000000u+(j<<20)+i;
     }
     memset(reads,0,sizeof(reads));
-    readCount=0;
+    readCount=batches=0;
 }
 
 static BOOL g3Read(uintptr_t address,void *out,size_t bytes) {
@@ -47,6 +47,13 @@ static BOOL g3Read(uintptr_t address,void *out,size_t bytes) {
     return NO;
 }
 
+#include "MetalStageReads.h"
+unsigned runtime_memory_metal_stage(const G3StageRead *spans,unsigned count) {
+    ++batches;
+    for (unsigned i=0;i<count;i++)
+        if (!g3Read(spans[i].address,spans[i].out,spans[i].bytes)) return i;
+    return count;
+}
 #include "StageLayout.inc"
 static BOOL g3Layout(NSData *recipe,uint64_t program,const uint32_t *ud,G3Stage *stage,
                      const uint8_t *fetch,const char **failure) {
@@ -148,7 +155,7 @@ static BOOL testBoundaries(void) {
     Row rows[]={{0,2,0},{1,2,4},{2,2,12},{0,2,20},{0,4,24},{0,255,8},{2,4,28}};
     G3Stage stage={0};
     CHECK(g3Layout(recipe("G3L2",rows,7,NULL,0),PROGRAM,ud,&stage,NULL,NULL));
-    CHECK(readCount==4);
+    CHECK(readCount==4 && batches==1);
     CHECK(reads[0].address==memory[0].base && reads[0].bytes==64);
     CHECK(reads[1].address==memory[0].base+80 && reads[1].bytes==16);
     CHECK(reads[2].address==memory[0].base+96 && reads[2].bytes==16);
@@ -169,6 +176,15 @@ static BOOL testBoundaries(void) {
     CHECK(reads[2].address==memory[0].base+16 && reads[3].address==memory[2].base);
     CHECK(!memcmp(stage.descriptors+12,ud+8,32));
     CHECK(!memcmp(stage.descriptors+20,memory[2].words,16));
+    Attr attr={6,8};
+    const char *detail=NULL;
+    memory[2].mappedBytes=16;
+    unsigned prior=batches;
+    CHECK(!g3Layout(recipe("G3P2",reversed,5,&attr,1),PROGRAM,ud,&stage,NULL,&detail));
+    CHECK(batches==prior+1 && detail && !strcmp(detail,"attribute-unmapped"));
+    memory[2].mappedBytes=0;
+    CHECK(!g3Layout(recipe("G3P2",reversed,5,&attr,1),PROGRAM,ud,&stage,NULL,&detail));
+    CHECK(detail && !strcmp(detail,"descriptor-unmapped"));
     puts("PASS: boundaries and inline descriptors");
     return YES;
 }

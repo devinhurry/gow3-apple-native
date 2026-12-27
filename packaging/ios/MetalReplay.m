@@ -256,7 +256,8 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     G3Cut _cut;
     unsigned _aheadDraws;
     BOOL _queueQueries, _pendingQuery;
-    _Atomic uint64_t _queuedQueries;
+    _Atomic uint64_t _queuedQueries, _earlyPasses;
+    BOOL _passPublished;
     uint64_t _visibilityFence, _leadFrame, _leadThreshold;
     BOOL _ledQuery;
     _Atomic uint64_t _queryLeads, _queryLeadDraws;
@@ -536,6 +537,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     _ledQuery=NO;
     _useTime=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     _active.encoders=0;
+    _passPublished=NO;
     _active.queryLo=UINT64_MAX;
     _active.queryHi=0;
     if (_recording) _record=(id)[DmRecCB new];
@@ -556,7 +558,17 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     // Let the worker encode a completed pass while the PM4 thread builds
     // the next one. This publishes CPU records only. The existing cut and
     // terminal paths still own residency, queue commits and guest signals.
-    if (_recording && g_rb_cur && g_rb_cur->n>=REC_BLK/4) rec_publish();
+    if (!_recording || !g_rb_cur) return;
+    // Start encoding the first group of short passes while the producer
+    // prepares the rest. Bound small handoffs to one per command buffer.
+    // A queued predecessor or an imminent cut already wakes the worker.
+    if (g_rb_cur->n<REC_BLK/4) {
+        if (_passPublished || g_rb_cur->n<G3PublishCalls/4 ||
+            atomic_load_explicit(&g_rx_queued,memory_order_acquire) || g3CutReady(&_cut)) return;
+        if (_profile) ++_earlyPasses;
+    }
+    _passPublished=YES;
+    rec_publish();
 }
 
 - (void)onCompletion:(G3PostAction)action {
@@ -770,6 +782,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     if (g3ProfileDevice) ++g_seg;
     if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[G3Segment]; }
     f.encoders=0;
+    _passPublished=NO;
     f.commands=next;
     if (_recording) {
         // A real cut changes command-buffer identity, a busy skip does not.
@@ -1684,8 +1697,9 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         snprintf(record,sizeof(record),"Metal 4 flight residency at %u: %.1f adds, %.2f commits, %.3f ms commit wall per output",
                  _frames,adds/60.,updates/60.,resTime/6e7);
         g3ReplaySummary(record);
-        snprintf(record,sizeof(record),"Metal 4 handoff at %u: %.2f async queries, %.1f records saved per output",
-                 _frames,atomic_exchange(&_queuedQueries,0)/60.,atomic_exchange(&g3RecSavings,0)/60.);
+        snprintf(record,sizeof(record),"Metal 4 handoff at %u: %.2f async queries, %.1f records saved per output, %.2f early pass handoffs",
+                 _frames,atomic_exchange(&_queuedQueries,0)/60.,atomic_exchange(&g3RecSavings,0)/60.,
+                 atomic_exchange(&_earlyPasses,0)/60.);
         g3ReplaySummary(record);
     }
     uint64_t nullInputs=atomic_exchange(&_zeroBinds,0);

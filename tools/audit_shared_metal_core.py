@@ -41,7 +41,7 @@ BACKEND = ("-[G3Screen liveStage:vertex:draw:token:liveSlot:error:]", "_g3LiveRe
            "_gcn_compile", "_gcn_shader_is_compatible", "_g3LivePrebake", "_gcn_shader_deserialize",
            "-[G3Screen drawGuest:slot:error:]", "-[G3MetalPipelines pipelineForKey:descriptor:error:]",
            "-[G3MetalPipelines computeForKey:descriptor:error:]",
-           "_runtime_memory_dma", "_runtime_memory_metal_snapshot", "_runtime_memory_metal_matches",
+           "_runtime_memory_dma", "_runtime_memory_metal_snapshot", "_runtime_memory_metal_matches", "_runtime_memory_metal_stage",
            "_runtime_memory_write_backing_runs", "_runtime_memory_write_backing_tracked")
 # Inline descriptor routines need not survive optimization as symbols.
 PREPROCESS = {"LiveShader.cpp": ("g3LiveResolve(", "gcn_shader_is_compatible(", "resolveResources("),
