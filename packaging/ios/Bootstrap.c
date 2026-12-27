@@ -61,6 +61,9 @@ static _Thread_local jmp_buf stop;
 static _Thread_local G3BootReport *report;
 static G3Display display;
 #if G3_PLAY_ASPECT
+#include "PlayCheats.h"
+_Atomic unsigned g3PlayCheats;
+
 G3PlayExtent g3PlayBoundExtent(void) {
     return (G3PlayExtent){display.width,display.height};
 }

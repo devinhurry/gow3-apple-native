@@ -20,10 +20,14 @@ class PlayImage(unittest.TestCase):
             decoder.touch()
             (work/"iphoneos").mkdir()
             (work/"iphoneos/play-linked").touch()
+            # The real linker hashes the live translator object before linking the AOT image.
+            translator=work/"LiveShader.cpp.o"
+            translator.write_bytes(b"test translator")
             pins=dict(shader_image_sha256=bytes(32),shader_id="id",seed_fingerprint="seed")
             profile=work/"profile"
             with patch.multiple(play, image_pins=lambda *_:pins, runtime=lambda *a,**k:[],
-                                renderer_objects=lambda *_:[], shader_libraries=lambda *_:[],
+                                renderer_objects=lambda *args:[translator] if IOS/"LiveShader.cpp" in args[-1] else [],
+                                shader_libraries=lambda *_:[],
                                 compiler=lambda *_:[], check_graphics=lambda *_:None), \
                  patch.object(play.subprocess,"run") as link, \
                  patch.object(play,"build_objects",return_value=["game.o"]) as build, \
@@ -32,6 +36,7 @@ class PlayImage(unittest.TestCase):
                 build.assert_called_once_with(profile,work,work,"iphoneos",1,play=True,
                                               internal_proof=False,aspect_base=profile)
                 self.assertEqual(link.call_args.args[0].count("game.o"),1)
+                self.assertEqual(link.call_args.args[0].count(translator),1)
 
     def test_version_selects_one_loader_independently_of_scene_size(self):
         current = paired_profiles.game_versions()[0]

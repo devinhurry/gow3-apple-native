@@ -7,6 +7,7 @@
 #include "SceneSize.h"
 #if G3_PLAY_ASPECT
 #import "PlayOutput.h"
+#import "PlayCheats.h"
 #import "PlaySceneSettings.h"
 #include "PlayFrameRate.h"
 #import <MetalFX/MetalFX.h>
@@ -102,6 +103,29 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
     [super viewDidEndLiveResize];
     self.needsLayout=YES;
 }
+- (void)changeCheat:(NSButton *)sender {
+    g3SetCheat((G3Cheat)sender.tag,sender.state==NSControlStateValueOn);
+}
+- (void)chooseCheats {
+    NSAlert *alert=[NSAlert new];
+    alert.messageText=@"金手指";
+    alert.informativeText=g3CheatNotice;
+    NSView *options=[[NSView alloc] initWithFrame:NSMakeRect(0,0,260,G3CheatCount*26)];
+    for (unsigned i=0;i<G3CheatCount;++i) {
+        NSButton *toggle=[NSButton checkboxWithTitle:g3CheatNames[i] target:self action:@selector(changeCheat:)];
+        toggle.tag=i;
+        toggle.state=g3CheatEnabled(i) ? NSControlStateValueOn : NSControlStateValueOff;
+        toggle.frame=NSMakeRect(0,(G3CheatCount-1-i)*26,260,24);
+        [options addSubview:toggle];
+    }
+    alert.accessoryView=options;
+    [alert addButtonWithTitle:@"完成"];
+    [alert addButtonWithTitle:@"全部关闭"];
+    [self releaseKeys];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse choice) {
+        if (choice==NSAlertSecondButtonReturn) g3DisableCheats();
+    }];
+}
 - (void)chooseOutput {
     NSAlert *alert=[NSAlert new];
     alert.messageText=@"输出分辨率";
@@ -156,6 +180,10 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
 - (void)keyDown:(NSEvent *)event {
     if ([self.fpsHUD consumeKeyDown:event]) return;
 #if G3_PLAY_ASPECT
+    if ((event.modifierFlags & NSEventModifierFlagCommand) && event.keyCode==kVK_ANSI_G) {
+        if (!event.isARepeat) [self chooseCheats];
+        return;
+    }
     if ((event.modifierFlags & NSEventModifierFlagCommand) && event.keyCode==kVK_ANSI_O) {
         if (!event.isARepeat) [self chooseOutput];
         return;

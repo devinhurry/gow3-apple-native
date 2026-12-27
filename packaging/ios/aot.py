@@ -126,12 +126,12 @@ def build_objects(profile, resources, work, sdk, jobs, *, play=False, internal_p
         verify_profile(profile)
         src = adaptive_sources((profile/"boot-linked.bin").read_bytes(), aspect_base,
                                (resources/"Recompiler/bin/gow3-aot-recomp").resolve(), work)
-        return compile_units(src, resources, work, sdk, jobs, play, effects=play,
+        return compile_units(src, resources, work, sdk, jobs, play, play_options=play,
                              mac_clock=play)
     return compile_units(profile/"aot",resources,work,sdk,jobs,play)
 
 
-def compile_units(src,resources,work,sdk,jobs,play,*,mac_clock=False,effects=False):
+def compile_units(src,resources,work,sdk,jobs,play,*,mac_clock=False,play_options=False):
     sources = sorted(src.glob("recomp*.c"))
     if len(sources) < 2 or sources[0].name != "recomp.c":
         raise ValueError("Missing local guest C sources in " + str(src))
@@ -176,8 +176,10 @@ def compile_units(src,resources,work,sdk,jobs,play,*,mac_clock=False,effects=Fal
         half.write_bytes(particle_mode.enable_half_resolution(src/half.name))
         sources = [half if p.name == half.name else p for p in sources]
 
-    if effects:
+    if play_options:
+        import play_cheats
         import play_effects
+        sources = play_cheats.bind_sources(sources, destination / "cheats")
         sources = play_effects.bind_sources(sources, destination / "effects")
 
     if mac_clock:

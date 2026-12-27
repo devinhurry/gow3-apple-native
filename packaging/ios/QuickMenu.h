@@ -3,10 +3,16 @@
 #import "TouchPad.h"
 #import "OverlaySettings.h"
 #import <GameController/GameController.h>
+#if G3_PLAY_ASPECT
+#import "PlayCheats.h"
+#endif
 
 // Game dialogs may still arrive while the menu is open.
 typedef NS_ENUM(NSInteger, G3QuickPage) {
-    G3QuickRoot, G3QuickOverlay, G3QuickResolution, G3QuickRate, G3QuickControls
+    G3QuickRoot, G3QuickOverlay, G3QuickResolution, G3QuickRate, G3QuickControls,
+#if G3_PLAY_ASPECT
+    G3QuickCheats,
+#endif
 };
 
 @interface G3QuickPanel : UIViewController
@@ -258,6 +264,12 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
                 if (_frameGeneration.on) rate=[rate stringByAppendingString:@" + 补帧"];
                 [self addRow:@"帧率" icon:@"speedometer" value:rate page:G3QuickRate action:NULL];
             }
+#if G3_PLAY_ASPECT
+            int count=__builtin_popcount(atomic_load(&g3PlayCheats));
+            [self addRow:@"金手指" icon:@"wand.and.stars"
+                   value:count ? [NSString stringWithFormat:@"已开 %d 项",count] : @"关闭"
+                    page:G3QuickCheats action:NULL];
+#endif
             g3QuickDivider(rows);
             [self addRow:@"编辑当前按键布局" icon:@"hand.draw" value:nil page:G3QuickRoot action:@selector(editLayout)];
             [self addRow:@"完整设置" icon:@"gearshape" value:nil page:G3QuickRoot action:@selector(allSettings)];
@@ -305,6 +317,24 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
             }
             break;
         }
+#if G3_PLAY_ASPECT
+        case G3QuickCheats: {
+            [self addTitle:@"金手指"];
+            UILabel *notice=[UILabel new];
+            notice.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+            notice.textColor=UIColor.secondaryLabelColor;
+            notice.text=g3CheatNotice;
+            notice.numberOfLines=0;
+            [rows addArrangedSubview:notice];
+            for (unsigned i=0;i<G3CheatCount;++i) {
+                UISwitch *toggle=[self addSwitch:g3CheatNames[i] on:g3CheatEnabled(i) action:@selector(changeCheat:)];
+                toggle.tag=i;
+            }
+            g3QuickDivider(rows);
+            [self addRow:@"全部关闭" icon:@"power" value:nil page:G3QuickRoot action:@selector(disableCheats)];
+            break;
+        }
+#endif
         case G3QuickControls:
             [self addTitle:@"操控方式"];
             for (NSInteger i=0;i<2;i++) {
@@ -320,6 +350,15 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
         withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel].height;
     panel.preferredContentSize=CGSizeMake(width,MIN(height+16,MAX(160,_owner.view.safeAreaLayoutGuide.layoutFrame.size.height-24)));
 }
+#if G3_PLAY_ASPECT
+- (void)changeCheat:(UISwitch *)sender {
+    g3SetCheat((G3Cheat)sender.tag,sender.on);
+}
+- (void)disableCheats {
+    g3DisableCheats();
+    [self reload];
+}
+#endif
 - (void)changeGeneration:(UISwitch *)sender {
     _frameGeneration.on=sender.on;
     [_frameGeneration sendActionsForControlEvents:UIControlEventValueChanged];
