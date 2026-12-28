@@ -88,11 +88,11 @@ enum { G3FPSHUDWidth=156, G3FPSHUDHeight=20 };
     if (!parent) return;
     UIEdgeInsets safe=parent.safeAreaInsets;
     CGFloat available=MAX(1,parent.bounds.size.width-safe.left-safe.right-16);
-    CGSize size=[_label sizeThatFits:CGSizeMake(available,CGFLOAT_MAX)];
+    CGSize size=[_label fitWithinWidth:available];
     _label.transform=CGAffineTransformIdentity;
     if (!_label.fpsOnly) {
         _label.frame=CGRectIntegral(CGRectMake(CGRectGetMinX(parent.bounds)+safe.left+8,
-            CGRectGetMinY(parent.bounds)+safe.top+4,available,size.height));
+            CGRectGetMinY(parent.bounds)+safe.top+4,size.width,size.height));
     } else if (parent.bounds.size.height>parent.bounds.size.width) {
         _label.frame=CGRectIntegral(CGRectMake(CGRectGetMinX(parent.bounds)+safe.left+8,
             CGRectGetMinY(parent.bounds)+safe.top+8,size.width,size.height));

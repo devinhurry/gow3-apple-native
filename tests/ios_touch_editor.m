@@ -35,17 +35,20 @@ void g3_set_pad(uint32_t mask,uint8_t lx,uint8_t ly,uint8_t rx,uint8_t ry) {
 - (CGPoint)translationInView:(UIView *)view { return _delta; }
 @end
 
-static void checkOverlayIcon(NSTextAttachment *icon,UIFont *font) {
-    UILabel *probe=[[UILabel alloc] initWithFrame:CGRectMake(0,0,80,24)];
-    NSMutableAttributedString *sample=[[NSAttributedString attributedStringWithAttachment:icon] mutableCopy];
-    [sample appendAttributedString:[[NSAttributedString alloc] initWithString:@" o"]];
-    [sample addAttributes:@{NSFontAttributeName:font,NSForegroundColorAttributeName:UIColor.whiteColor}
-                    range:NSMakeRange(0,sample.length)];
-    probe.attributedText=sample;
-    UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:probe.bounds.size];
+static void checkOverlayIcon(G3PerformanceHUDView *view,CGFloat scale) {
+    UILabel *label=[view valueForKey:@"metrics"];
+    NSTextAttachment *icon=[label.attributedText attribute:NSAttachmentAttributeName atIndex:0 effectiveRange:NULL];
+    assert(icon);
+    // Render the actual row, including its narrow-screen transform, without the dark backing.
+    UIColor *background=view.backgroundColor;
+    view.backgroundColor=nil;
+    UIGraphicsImageRendererFormat *format=[UIGraphicsImageRendererFormat defaultFormat];
+    format.scale=scale;
+    UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:view.bounds.size format:format];
     UIImage *image=[renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        [probe.layer renderInContext:context.CGContext];
+        [view.layer renderInContext:context.CGContext];
     }];
+    view.backgroundColor=background;
     size_t width=CGImageGetWidth(image.CGImage),height=CGImageGetHeight(image.CGImage);
     CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();
     CGContextRef bitmap=CGBitmapContextCreate(NULL,width,height,8,width*4,color,
@@ -54,9 +57,13 @@ static void checkOverlayIcon(NSTextAttachment *icon,UIFont *font) {
     CGContextDrawImage(bitmap,CGRectMake(0,0,width,height),image.CGImage);
     const uint8_t *pixels=CGBitmapContextGetData(bitmap);
     size_t top[]={height,height},bottom[]={0,0};
-    CGFloat space=[@" " sizeWithAttributes:@{NSFontAttributeName:font}].width;
-    CGFloat split=(icon.bounds.size.width+space/2)*image.scale;
-    for (size_t y=0;y<height;y++) for (size_t x=0;x<width;x++) {
+    CGFloat space=[@" " sizeWithAttributes:@{NSFontAttributeName:label.font}].width;
+    CGFloat split=[label convertPoint:CGPointMake(icon.bounds.size.width+space/2,0) toView:view].x*image.scale;
+    NSRange thermal=NSMakeRange(0,[label.text rangeOfString:@"  "].location);
+    CGFloat end=[[label.attributedText attributedSubstringFromRange:thermal] size].width;
+    CGFloat limit=[label convertPoint:CGPointMake(end,0) toView:view].x*image.scale;
+    assert(limit<width);
+    for (size_t y=0;y<height;y++) for (size_t x=0;x<limit;x++) {
         if (pixels[(y*width+x)*4+3]<128) continue;
         NSUInteger part=x<split ? 0 : 1;
         top[part]=MIN(top[part],y); bottom[part]=MAX(bottom[part],y+1);
@@ -65,7 +72,7 @@ static void checkOverlayIcon(NSTextAttachment *icon,UIFont *font) {
     // Compare visible pixels, including baseline, rather than attachment boxes.
     assert(labs((long)top[0]-(long)top[1])<=1);
     assert(labs((long)bottom[0]-(long)bottom[1])<=1);
-    assert(bottom[0]-top[0]<=bottom[1]-top[1]+1);
+    assert(labs((long)(bottom[0]-top[0])-(long)(bottom[1]-top[1]))<=1);
     CGContextRelease(bitmap); CGColorSpaceRelease(color);
 }
 
@@ -77,17 +84,14 @@ static void checkOverlay(void) {
         .size=g3VideoOutSize(960,540),.drawableSize=g3VideoOutSize(1920,1080)};
     G3HUDSystemMetrics metrics={.cpu=22,.memoryGiB=1.25};
     [view setFrameSample:frame system:metrics];
+    CGSize size=[view fitWithinWidth:700];
+    assert(size.height<=30);
     NSString *body=[view valueForKeyPath:@"metrics.text"];
     for (NSString *part in @[@"30➞60 FPS",@"1.2%",@"CPU 22%  GPU 56%",@"3.50 ms",@"GPU 15.25 ms"]) {
         assert([body containsString:part] && [view.accessibilityLabel containsString:part]);
     }
     assert(![body containsString:@"\n"] && [body containsString:@"540p➞1080p"]);
     assert(((UILabel *)[view valueForKey:@"metrics"]).numberOfLines==1);
-    UILabel *metricsLabel=[view valueForKey:@"metrics"];
-    NSTextAttachment *icon=[metricsLabel.attributedText attribute:NSAttachmentAttributeName atIndex:0 effectiveRange:NULL];
-    assert(icon && icon.bounds.origin.y==0);
-    checkOverlayIcon(icon,metricsLabel.font);
-    assert([view sizeThatFits:CGSizeMake(700,100)].height<=30);
     G3HUDFrame partial=frame;
     partial.drawableSize=0;
     assert([g3HUDResolutionText(partial) isEqual:@"--"]);
@@ -119,21 +123,42 @@ static void checkOverlay(void) {
     [hud setFPSOnly:NO];
     assert([hud valueForKey:@"system"]);
     for (NSValue *value in @[[NSValue valueWithCGSize:CGSizeMake(320,568)],
+                             [NSValue valueWithCGSize:CGSizeMake(390,844)],
                              [NSValue valueWithCGSize:CGSizeMake(568,320)],
+                             [NSValue valueWithCGSize:CGSizeMake(635,390)],
+                             [NSValue valueWithCGSize:CGSizeMake(636,390)],
                              [NSValue valueWithCGSize:CGSizeMake(844,390)],
                              [NSValue valueWithCGSize:CGSizeMake(1024,768)]]) {
         UIView *parent=[[UIView alloc] initWithFrame:(CGRect){CGPointZero,value.CGSizeValue}];
         G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:parent.bounds];
         [parent addSubview:pad]; [parent addSubview:hud.label];
-        [hud.label setFrameSample:frame system:metrics];
-        [hud layoutInPad:pad];
-        [hud.label layoutIfNeeded];
-        assert(CGRectContainsRect(parent.bounds,hud.label.frame));
-        assert(hud.label.frame.origin.y==4 && hud.label.frame.size.height<=30);
-        assert(hud.label.frame.size.width==parent.bounds.size.width-16);
-        UILabel *metricsLabel=[hud.label valueForKey:@"metrics"];
-        CGFloat natural=[metricsLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX)].width;
-        assert(natural*metricsLabel.minimumScaleFactor<=metricsLabel.bounds.size.width);
+        CGFloat available=parent.bounds.size.width-16;
+        UILabel *label=[hud.label valueForKey:@"metrics"];
+        for (NSNumber *chinese in @[@NO,@YES]) {
+            [hud.label setValue:chinese forKey:@"chinese"];
+            for (NSInteger state=0;state<=NSProcessInfoThermalStateCritical;state++) {
+                metrics.thermal=state;
+                [hud.label setFrameSample:frame system:metrics];
+                [hud layoutInPad:pad];
+                [hud.label layoutIfNeeded];
+                assert(CGRectContainsRect(parent.bounds,hud.label.frame));
+                assert(hud.label.frame.origin.y==4 && hud.label.frame.size.height<=30);
+                assert([label.text containsString:@"  ·  "]==(available>=620));
+                CGFloat natural=[label sizeThatFits:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX)].width;
+                assert(hud.label.frame.size.width==MIN(available,ceil(natural)+16));
+                assert(fabs(label.frame.size.width+16-hud.label.frame.size.width)<.01);
+                checkOverlayIcon(hud.label,2);
+                checkOverlayIcon(hud.label,3);
+            }
+        }
+        if (available>=620) {
+            CGFloat previous=hud.label.frame.size.width;
+            [hud.label setFrameSample:(G3HUDFrame){0} system:(G3HUDSystemMetrics){.cpu=-1,.memoryGiB=-1}];
+            [hud layoutInPad:pad];
+            assert(hud.label.frame.size.width<previous && hud.label.frame.size.width<620);
+            [hud layoutInPad:pad];
+            assert([label.text containsString:@"  ·  "]);
+        }
     }
     [hud setVisible:NO];
     assert(hud.label.hidden && ![hud valueForKey:@"system"]);

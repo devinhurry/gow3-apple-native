@@ -58,8 +58,7 @@ static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     return [g3HUDFPSValue(frame) stringByAppendingString:@" FPS"];
 }
 
-// SF Symbols include transparent padding. Size the visible mark against the
-// adjacent lowercase thermal label, then place its bottom on the text baseline.
+// Trim transparent SF Symbol padding before fitting it to the thermal label.
 static UIImage *g3HUDTightSymbol(UIImage *symbol) {
     UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:symbol.size];
     UIImage *raster=[renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
@@ -88,11 +87,12 @@ static UIImage *g3HUDTightSymbol(UIImage *symbol) {
 
 @interface G3PerformanceHUDView : UIView
 @property(nonatomic) BOOL fpsOnly;
+- (CGSize)fitWithinWidth:(CGFloat)available;
 - (void)setFrameSample:(G3HUDFrame)frame system:(G3HUDSystemMetrics)metrics;
 @end
 @implementation G3PerformanceHUDView {
     UILabel *_metrics;
-    NSAttributedString *_thermometer;
+    UIImage *_thermometer;
     NSAttributedString *_fullText, *_compactText;
     BOOL _chinese;
 }
@@ -108,35 +108,46 @@ static UIImage *g3HUDTightSymbol(UIImage *symbol) {
     _metrics.textColor=UIColor.whiteColor;
     _metrics.font=[UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
     _metrics.textAlignment=NSTextAlignmentLeft;
-    _metrics.adjustsFontSizeToFitWidth=YES;
-    _metrics.minimumScaleFactor=.55;
     _metrics.numberOfLines=1;
     [self addSubview:_metrics];
+    // Rasterize once at a larger size to keep antialiased edges subpixel at HUD scale.
     UIImage *image=[UIImage systemImageNamed:@"thermometer.medium"
-        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightMedium]];
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:_metrics.font.pointSize*2
+            weight:UIImageSymbolWeightMedium scale:UIImageSymbolScaleSmall]];
     image=[image imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
-    if (image) {
-        NSTextAttachment *attachment=[NSTextAttachment new];
-        image=g3HUDTightSymbol(image);
-        attachment.image=image;
-        // Allow antialiased edges plus one pixel of optical size correction.
-        CGFloat height=(_chinese ? _metrics.font.capHeight : _metrics.font.xHeight)+3/image.scale;
-        attachment.bounds=CGRectMake(0,0,height*image.size.width/image.size.height,height);
-        _thermometer=[NSAttributedString attributedStringWithAttachment:attachment];
-    }
+    _thermometer=g3HUDTightSymbol(image);
     return self;
 }
-- (CGSize)sizeThatFits:(CGSize)size {
-    CGSize body=[_metrics sizeThatFits:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX)];
-    return CGSizeMake(MIN(size.width,ceil(body.width)+16),ceil(_metrics.font.lineHeight)+8);
-}
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    _metrics.frame=CGRectInset(self.bounds,8,4);
-    if (!self.fpsOnly && _fullText) {
-        NSAttributedString *text=self.bounds.size.width<620 ? _compactText : _fullText;
-        if (![_metrics.attributedText isEqualToAttributedString:text]) _metrics.attributedText=text;
+- (NSAttributedString *)row:(NSString *)row thermal:(NSString *)thermal state:(NSInteger)state {
+    NSDictionary *attributes=@{NSFontAttributeName:_metrics.font};
+    // Device metrics include the actual glyphs above and below the baseline.
+    CGRect ink=[thermal boundingRectWithSize:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX)
+        options:NSStringDrawingUsesDeviceMetrics attributes:attributes context:nil];
+    NSTextAttachment *icon=[NSTextAttachment new];
+    icon.image=_thermometer;
+    CGFloat width=ink.size.height*_thermometer.size.width/_thermometer.size.height;
+    icon.bounds=CGRectMake(0,ink.origin.y,width,ink.size.height);
+    NSMutableAttributedString *text=[[NSAttributedString attributedStringWithAttachment:icon] mutableCopy];
+    NSUInteger start=text.length+1; // Space between the symbol and the thermal label.
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:row]];
+    [text addAttributes:attributes range:NSMakeRange(0,text.length)];
+    if (state>=NSProcessInfoThermalStateFair) {
+        UIColor *color=state>=NSProcessInfoThermalStateSerious ? UIColor.systemRedColor : UIColor.systemOrangeColor;
+        [text addAttribute:NSForegroundColorAttributeName value:color range:NSMakeRange(start,thermal.length)];
     }
+    return text;
+}
+- (CGSize)fitWithinWidth:(CGFloat)available {
+    // Choose the format from the safe area, independent of the previous background width.
+    if (!self.fpsOnly) _metrics.attributedText=available<620 ? _compactText : _fullText;
+    CGFloat natural=ceil([_metrics sizeThatFits:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX)].width);
+    CGSize size=CGSizeMake(MIN(available,natural+16),ceil(_metrics.font.lineHeight)+8);
+    // UILabel's font autoshrink leaves attachments at their original size.
+    CGFloat scale=natural>0 ? MIN(1,MAX(1,available-16)/natural) : 1;
+    _metrics.bounds=CGRectMake(0,0,natural,size.height-8);
+    _metrics.center=CGPointMake(size.width/2,size.height/2);
+    _metrics.transform=CGAffineTransformMakeScale(scale,scale);
+    return size;
 }
 - (void)setFrameSample:(G3HUDFrame)frame system:(G3HUDSystemMetrics)metrics {
     if (self.fpsOnly) {
@@ -164,34 +175,14 @@ static UIImage *g3HUDTightSymbol(UIImage *symbol) {
     [rows addObject:[NSString stringWithFormat:@"%@ %@",_chinese ? @"内存" : @"MEM",memory]];
     [rows addObject:[NSString stringWithFormat:@"%@ %@",_chinese ? @"补帧" : @"FG",flow]];
     [rows addObject:[@"GPU " stringByAppendingString:draw]];
-    NSMutableAttributedString *text=[NSMutableAttributedString new];
-    [text appendAttributedString:_thermometer ?: [[NSAttributedString alloc] initWithString:@""]];
-    NSUInteger titleStart=text.length;
-    [text appendAttributedString:[[NSAttributedString alloc] initWithString:[rows componentsJoinedByString:@"  ·  "]]];
-    if (state>=NSProcessInfoThermalStateFair) {
-        UIColor *color=state>=NSProcessInfoThermalStateSerious ? UIColor.systemRedColor : UIColor.systemOrangeColor;
-        [text addAttribute:NSForegroundColorAttributeName value:color range:NSMakeRange(titleStart,thermalRow.length)];
-    }
-    [text addAttribute:NSFontAttributeName value:_metrics.font range:NSMakeRange(0,text.length)];
-    _fullText=[text copy];
+    _fullText=[self row:[rows componentsJoinedByString:@"  ·  "] thermal:thermal state:state];
     // Short labels keep every metric on one line on portrait phones too.
     NSString *level=(_chinese ? @[@"常",@"热",@"烫",@"危"] : @[@"N",@"W",@"H",@"!"])[state];
     NSString *compact=[NSString stringWithFormat:@" %@  %@FPS  %@  CPU%@  GPU%@/%@  %@  %@%@  FG%@",
         level,g3HUDFPSValue(frame),resolution,cpu,load,[draw stringByReplacingOccurrencesOfString:@" " withString:@""],
         [memory stringByReplacingOccurrencesOfString:@" " withString:@""],_chinese ? @"慢" : @"S",slow,
         [flow stringByReplacingOccurrencesOfString:@" " withString:@""]];
-    NSMutableAttributedString *shortText=[NSMutableAttributedString new];
-    [shortText appendAttributedString:_thermometer ?: [[NSAttributedString alloc] initWithString:@""]];
-    NSUInteger levelStart=shortText.length;
-    [shortText appendAttributedString:[[NSAttributedString alloc] initWithString:compact]];
-    if (state>=NSProcessInfoThermalStateFair) {
-        UIColor *color=state>=NSProcessInfoThermalStateSerious ? UIColor.systemRedColor : UIColor.systemOrangeColor;
-        [shortText addAttribute:NSForegroundColorAttributeName value:color range:NSMakeRange(levelStart+1,level.length)];
-    }
-    [shortText addAttribute:NSFontAttributeName value:_metrics.font range:NSMakeRange(0,shortText.length)];
-    _compactText=[shortText copy];
-    _metrics.attributedText=self.bounds.size.width>0 && self.bounds.size.width<620 ? _compactText : _fullText;
-    [self setNeedsLayout];
+    _compactText=[self row:compact thermal:level state:state];
     NSString *internal=frame.size ? [NSString stringWithFormat:@"%u×%u",(uint32_t)(frame.size>>32),(uint32_t)frame.size] : @"--";
     NSString *output=frame.drawableSize ? [NSString stringWithFormat:@"%u×%u",(uint32_t)(frame.drawableSize>>32),(uint32_t)frame.drawableSize] : @"--";
     rows[0]=thermal;
