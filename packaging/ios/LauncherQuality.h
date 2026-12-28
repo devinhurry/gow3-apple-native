@@ -59,8 +59,8 @@
     G3PlayQuality quality=g3MobileQuality(defaults);
     __weak G3LauncherQuality *owner=self;
     NSMutableArray<UIAction *> *items=[NSMutableArray array];
-    for (NSNumber *samples in @[@2,@1]) {
-        NSString *title=samples.intValue==1 ? @"1×（关闭）" : @"2×（默认）";
+    for (NSNumber *samples in @[@1,@2]) {
+        NSString *title=samples.intValue==1 ? @"1×（默认）" : @"2×";
         UIAction *item=[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
             [defaults setObject:samples forKey:G3SamplesKey];
             [owner reload];
@@ -68,7 +68,7 @@
         item.state=quality.singleSample==(samples.intValue==1) ? UIMenuElementStateOn : UIMenuElementStateOff;
         [items addObject:item];
     }
-    [_samples show:items[quality.singleSample ? 1 : 0].title
+    [_samples show:items[quality.singleSample ? 0 : 1].title
               menu:[UIMenu menuWithTitle:@"抗锯齿 (MSAA)" children:items]];
     for (unsigned i=0;i<G3EffectCount;++i) _switches[i].on=quality.enabled[i];
 }

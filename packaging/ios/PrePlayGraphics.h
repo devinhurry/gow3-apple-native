@@ -12,9 +12,9 @@ static const char *const g3EffectKeys[G3EffectCount]={
 };
 
 static inline G3PlayQuality g3LaunchQuality(void) {
-    G3PlayQuality quality={.singleSample=g3OneSampleRequested(getenv("GOW3_NO_MSAA"),false)};
+    G3PlayQuality quality={.singleSample=g3RenderSwitch("GOW3_NO_MSAA",true)};
     for (unsigned i=0;i<G3EffectCount;++i)
-        quality.enabled[i]=g3RenderSwitch(g3EffectKeys[i],true);
+        quality.enabled[i]=g3RenderSwitch(g3EffectKeys[i],i==G3Shadows || i==G3SSAO);
     return quality;
 }
 
