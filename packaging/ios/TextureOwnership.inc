@@ -24,7 +24,7 @@
 
 - (BOOL)installAdaptiveSurface:(id<MTLTexture>)texture address:(uintptr_t)address bytes:(NSUInteger)extent
                        upgradeable:(BOOL)upgradeable {
-    if (!texture || (!G3_SURFACE_GET(address) && G3_SURFACE_COUNT>=96)) return NO;
+    if (!texture) return NO;
     // Fresh storage is prepared privately. Neither the render lookup nor
     // its derived records change until the physical index accepts the owner.
     G3TextureContent *content=upgradeable ? [G3TextureContent new] : nil;
@@ -316,9 +316,10 @@ static id<MTLTexture> g3SurfaceReject(G3SurfaceFailure *failure,G3IndexedStage s
         if (draw->depth_samples) _stencilAddresses[@(draw->address)] = @(draw->stencil_address);
         return target;
     }
-    BOOL occupied=prior!=nil;
+    // Both surface and physical range maps grow on insertion. A guest
+    // address count says nothing about available Metal storage. Allocate
+    // through newRenderTexture and keep existing targets for later loads.
     if (![_device supportsTextureSampleCount:samples]) return g3SurfaceReject(failure,G3IxSurfaceUnsupportedSamples);
-    if (!occupied && G3_SURFACE_COUNT>=96) return g3SurfaceReject(failure,G3IxSurfaceCapacity);
     G3PlayExtent logical={draw->width,draw->height},size=logical;
 #if G3_PLAY_ASPECT
     size=g3SceneTarget(_guestSize,_scene,logical);

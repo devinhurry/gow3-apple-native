@@ -17,6 +17,7 @@
 #include <string.h>
 #include <time.h>
 
+enum { SmallTargets=0x10000, SceneTarget=0x40000 };
 static uintptr_t remap=0x100;
 static uintptr_t aliasShift;
 static uint64_t generation=2;
@@ -44,9 +45,14 @@ uint64_t runtime_memory_metal_generation(void) { return generation; }
 int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physical,uint64_t *capacity) {
     if (movingMapping) generation+=2;
     if (finishMappingOnRead && !--finishMappingOnRead) ++generation;
-    if (failMapping || !bytes || address<0x1000 || address>0x3000) return -1;
+    if (failMapping || !bytes) return -1;
+    *capacity=1<<24;
+    if (address>=SmallTargets && address<=SceneTarget) {
+        *physical=address;
+        return 0;
+    }
+    if (address<0x1000 || address>0x3000) return -1;
     *physical=address<0x2000 ? remap+address-0x1000 : remap+aliasShift+address-0x2000;
-    *capacity=1<<20;
     return 0;
 }
 
@@ -93,6 +99,8 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     id<MTLDevice> _device;
     G3MetalReplay *_replay;
     G3SurfaceMap _surfaceMap;
+    G3PlayExtent _guestSize, _scene;
+    BOOL _traceRejectedColor;
     G3TextureUsageMode _textureUsageMode;
     BOOL _textureApple5,_textureUsageTrace,_traceFetch,_singleSample,_strictWaits,_pendingDepth;
     uint64_t _textureAllocated,_textureMinimal,_textureReused,_textureUpgrades,_textureUpgradeBytes,_textureUpgradeAliases,_textureUpgradeRejected;
@@ -111,6 +119,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
 @implementation OwnerFixture
 - (void)dealloc { g3SurfaceMapDestroy(&_surfaceMap); }
 - (BOOL)landClear:(NSError **)error { (void)error; abort(); }
+- (BOOL)updateScanout:(unsigned)slot error:(NSError **)error { (void)slot; (void)error; abort(); }
 #include "OwnerFinish.inc"
 #include "TextureOwnership.inc"
 
@@ -175,7 +184,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
         CHECK(![self newTiledDualColor:&dual target:target bytes:DualBytes-1 physical:0 failure:&failure]);
         CHECK(failure==G3DualLayout && dualReads==2);
     }
-    _pass=[G3Pass new];
+    _pass=[G3Pass new]; _pass->videoSlot=16;
     _pass.base=old;
     _pass->logicalColor=(G3PlayExtent){16,12};
     CHECK(g3PassSize(_pass,old).width==16 && g3PassSize(_pass,old).height==12);
@@ -253,7 +262,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     pass.colorAttachments[0].loadAction=MTLLoadActionClear;
     pass.colorAttachments[0].storeAction=MTLStoreActionStore;
     pass.colorAttachments[0].clearColor=MTLClearColorMake(1,0,1,1);
-    _pass=[G3Pass new]; _pass.base=old; _pass->colorAddress=0x1000;
+    _pass=[G3Pass new]; _pass->videoSlot=16; _pass.base=old; _pass->colorAddress=0x1000;
     _pass.encoder=[_replay.commands renderCommandEncoderWithDescriptor:pass];
     _pass.objects=[NSMutableArray arrayWithObject:old];
     CHECK(_pass.encoder);
@@ -355,7 +364,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
         desc.colorAttachments[0].storeAction=MTLStoreActionStore;
         desc.colorAttachments[0].clearColor=MTLClearColorMake(0.5,1,0.25,1);
     }
-    _pass=[G3Pass new];
+    _pass=[G3Pass new]; _pass->videoSlot=16;
     if (depth) {
         _depthResolve=(G3DepthResolve){texture,YES};
         _pass.depth=texture;
@@ -583,14 +592,59 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
         if (which!=4) CHECK([self surface:&unrelated policy:G3SurfacePreserve]==untouched);
         printf("PASS: independent %s invalidates overlap mode=%u recording=%d\n",cases[which],mode,recording);
     }
-    // Fill only the lookup table. A new key must fail before an allocation or registration.
-    for (unsigned n=0;n<96 && G3_SURFACE_COUNT<96;n++)
-        G3_SURFACE_PUT(0x10000+n*256,watched);
-    CHECK(G3_SURFACE_COUNT==96);
-    G3Draw fresh={.address=0x2900,.width=8,.height=8,.color_samples=1};
+    // Cross both the old 96-target stop and the next map growth with
+    // distinct registered textures. Preserve a real load across each rehash.
+    _singleSample=YES;
+    _guestSize=(G3PlayExtent){1564,720};
+    _scene=(G3PlayExtent){1172,540};
+    G3Draw small={.address=SmallTargets,.width=8,.height=8,.color_samples=1};
+    id<MTLTexture> first=[self surface:&small policy:G3SurfacePreserve];
+    CHECK(first && [self clearTexture:first address:small.address depth:NO mappingChange:0 error:&error]);
+    G3Draw item=small;
+    while (G3_SURFACE_COUNT<96) {
+        item.address+=256;
+        CHECK(item.address<SceneTarget && [self surface:&item policy:G3SurfacePreserve]);
+    }
+    G3Draw scene={.address=SceneTarget,.width=1564,.height=720,.color_samples=2,.format=0x28e28};
     G3SurfaceFailure failure={0};
-    CHECK(![self surface:&fresh policy:G3SurfacePreserve failure:&failure]);
-    CHECK(failure.stage==G3IxSurfaceCapacity && failure.count==96 && !failure.samples);
+    id<MTLTexture> full=[self surface:&scene policy:G3SurfacePreserve failure:&failure];
+    CHECK(full && !failure.stage && G3_SURFACE_COUNT==97);
+    CHECK(full.width==1172 && full.height==540 && full.sampleCount==1 && g3Matches(full,1564,720));
+    CHECK([_twoSampleSurfaces containsObject:@(SceneTarget)]);
+    CHECK([self clearTexture:full address:scene.address depth:NO mappingChange:0 error:&error]);
+    while (G3_SURFACE_COUNT<193) {
+        item.address+=256;
+        CHECK(item.address<SceneTarget && [self surface:&item policy:G3SurfacePreserve]);
+    }
+    CHECK([self surface:&small policy:G3SurfacePreserve]==first);
+    CHECK([self surface:&scene policy:G3SurfacePreserve]==full);
+    CHECK(G3_SURFACE_COUNT==193);
+    // A genuine failed registration must not publish a new slot or evict a live one.
+    item.address+=256;
+    failMapping=YES;
+    CHECK(![self surface:&item policy:G3SurfacePreserve failure:&failure]);
+    failMapping=NO;
+    CHECK(failure.stage==G3IxSurfaceRegistration && !G3_SURFACE_GET(item.address) && G3_SURFACE_COUNT==193);
+    CHECK([self validColorSource:first address:small.address] && [self validColorSource:full address:scene.address]);
+    CHECK([_replay begin:&error]);
+    id<MTLBuffer> pixels=[device newBufferWithLength:512 options:MTLResourceStorageModeShared];
+    CHECK(pixels);
+    memset(pixels.contents,0,512);
+    [_replay.residency addAllocation:pixels];
+    [_replay.residency addAllocation:first];
+    [_replay.residency addAllocation:full];
+    id<MTL4ComputeCommandEncoder> copy=[_replay.commands computeCommandEncoder];
+    CHECK(copy);
+    for (unsigned i=0;i<2;i++)
+        [copy copyFromTexture:i ? full : first sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                   sourceSize:MTLSizeMake(1,1,1) toBuffer:pixels destinationOffset:i*256
+        destinationBytesPerRow:256 destinationBytesPerImage:256];
+    [copy endEncoding];
+    [_replay encoded:@[first,full,pixels]];
+    CHECK([_replay submit:YES error:&error]);
+    const uint8_t *pixel=pixels.contents;
+    CHECK(pixel[1]==255 && pixel[3]==255 && pixel[257]==255 && pixel[259]==255);
+    printf("PASS: 193 surfaces and scaled readback mode=%u recording=%d\n",mode,recording);
     return YES;
 }
 @end

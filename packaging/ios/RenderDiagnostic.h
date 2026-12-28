@@ -46,7 +46,7 @@ typedef enum {
     G3IxVideoExtent, G3IxTargetUnmapped, G3IxDrawCallback, G3IxReplaySubmit,
     G3IxReplayBegin, G3IxVertexLayout, G3IxFragmentLayout, G3IxClipConversion,
     G3IxExposureState, G3IxColorMask, G3IxColorFormat, G3IxVideoTarget,
-    G3IxBlendTarget, G3IxSurfaceOwner, G3IxSurfaceUnsupportedSamples, G3IxSurfaceCapacity,
+    G3IxBlendTarget, G3IxSurfaceOwner, G3IxSurfaceUnsupportedSamples,
     G3IxSurfaceSize, G3IxSurfaceAllocation, G3IxSurfaceRegistration, G3IxSurfaceSamples,
     G3IxSurfaceExtent, G3IxExposureFormat, G3IxPrimaryView, G3IxSecondaryMissing,
     G3IxSecondaryExtent, G3IxSecondarySamples, G3IxSecondaryFormat, G3IxSecondaryView,

@@ -90,7 +90,6 @@ const char *g3_indexed_stage_name(G3IndexedStage stage) {
         [G3IxBlendTarget]="blend-target",
         [G3IxSurfaceOwner]="surface-owner",
         [G3IxSurfaceUnsupportedSamples]="surface-unsupported-samples",
-        [G3IxSurfaceCapacity]="surface-capacity",
         [G3IxSurfaceSize]="surface-size",
         [G3IxSurfaceAllocation]="surface-allocation",
         [G3IxSurfaceRegistration]="surface-registration",

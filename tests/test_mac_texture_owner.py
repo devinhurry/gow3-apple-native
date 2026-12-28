@@ -37,7 +37,7 @@ class MacTextureOwner(unittest.TestCase):
                             "-mmacosx-version-min=26.0", "-std=c++17", "-c", IOS / "TileLayout.mm",
                             "-o", temp / "tile.o"], check=True, timeout=60)
             cmd = ["xcrun","--sdk","macosx","clang","-arch","arm64","-mmacosx-version-min=26.0",
-                   "-fobjc-arc","-fblocks","-I",IOS,"-I",temp,"-I",ROOT, FIXTURE,
+                   "-fobjc-arc","-fblocks","-DG3_PLAY_ASPECT=1","-I",IOS,"-I",temp,"-I",ROOT, FIXTURE,
                    *(IOS / name for name in ("MetalReplay.m","Timeline.m","MobileLifecycle.c","MobileLog.c")),
                    temp/"tile.o","-lc++","-framework","Foundation","-framework","Metal","-o",binary]
             run = subprocess.run(cmd,text=True,capture_output=True,timeout=60)
@@ -67,6 +67,7 @@ class MacTextureOwner(unittest.TestCase):
                     with self.subTest(mode=name, recording=recording):
                         output = execute(["ownership", name, str(recording)], recording)
                         suffix = f"mode={mode} recording={recording}"
+                        self.assertIn(f"PASS: 193 surfaces and scaled readback {suffix}", output)
                         self.assertIn(f"PASS: label invalidates overlap {suffix}", output)
                         self.assertIn(f"PASS: remapped label follows publication {suffix}", output)
                         self.assertIn(f"PASS: same root and disjoint hits {suffix}", output)
