@@ -19,6 +19,8 @@
 #endif
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
+#import "CrashDiagnostic.h"
+#import <MetricKit/MetricKit.h>
 #include "MobileAudioSession.inc"
 #include "MobileGameAlert.h"
 #include "RenderDiagnostic.h"
@@ -166,6 +168,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     G3QuickMenu *_quickMenu;
     BOOL _playRequested;
     unsigned _playOutputHeight;
+    CGSize _launchPixels;
 #endif
     NSURL *_selectedGraphicsURL, *_readyGraphicsURL;
     NSDictionary<NSString *,NSURL *> *_discoveredGames;
@@ -367,6 +370,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 }
 - (void)selectMetalFX:(G3UpscaleMode)mode {
     [NSUserDefaults.standardUserDefaults setInteger:mode forKey:G3MetalFXKey];
+    g3_mobile_log("play-metalfx from=%u to=%u",_screen.upscaleMode,mode);
     _screen.upscaleMode=mode;
     [self refreshGraphicsMenu];
     if (_screen.showVideo) [self requestGamePresentation:YES];
@@ -992,6 +996,8 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     int metalFX=0;
 #if G3_PLAY_ASPECT
     _screen.playViewport=[self pictureViewport];
+    CGRect video=g3PictureFrame(self.view.bounds,self.view.safeAreaInsets,[self pictureAspect]);
+    _launchPixels=g3OutputPixels(video.size,_playOutputHeight,self.view.traitCollection.displayScale);
     if (_launcher) {
         _screen.playQuality=g3MobileQuality(NSUserDefaults.standardUserDefaults);
         _screen.upscaleMode=[self selectedUpscale];
@@ -1162,6 +1168,13 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #endif
     BOOL prepared=[_screen prepare:assets error:&error];
     _screen.shaderPreparation=nil;
+#if G3_PLAY_ASPECT && defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
+    if (prepared && !preview && ![_screen prepareTemporalForOutput:_launchPixels error:&error] &&
+        _screen.upscaleMode>=G3UpscaleTemporal) {
+        [self error:error.localizedDescription retry:YES];
+        return;
+    }
+#endif
     if (!prepared) {
         const BOOL ringError=[error.domain isEqualToString:G3PresentRingErrorDomain];
         g3_mobile_log("metal-prepare-failed stage=%s code=%ld",ringError ? "videoout-ring" : "metal-assets",(long)error.code);
@@ -1375,8 +1388,20 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 - (void)sceneDidBecomeActive:(UIScene *)scene { [self updateActive:YES]; }
 - (void)sceneDidDisconnect:(UIScene *)scene { [self updateActive:NO]; }
 @end
-@interface G3App : UIResponder <UIApplicationDelegate> @end
+@interface G3App : UIResponder <UIApplicationDelegate,MXMetricManagerSubscriber> @end
 @implementation G3App
+- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+    [MXMetricManager.sharedManager addSubscriber:self];
+    return YES;
+}
+- (void)didReceiveDiagnosticPayloads:(NSArray<MXDiagnosticPayload *> *)payloads {
+    for (MXDiagnosticPayload *payload in payloads) for (MXCrashDiagnostic *crash in payload.crashDiagnostics) {
+        g3_mobile_log("crash-metrickit build=%ld windowEnd=%.0f signal=%d exception=%d",
+            (long)crash.metaData.applicationBuildVersion.integerValue,payload.timeStampEnd.timeIntervalSince1970,
+            crash.signal ? crash.signal.intValue : -1,crash.exceptionType ? crash.exceptionType.intValue : -1);
+        g3LogCrashFrames(crash.dictionaryRepresentation[@"callStackTree"]);
+    }
+}
 - (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow *)window {
     (void)application;
     return g3SceneOrientations(window.windowScene);
@@ -1416,6 +1441,7 @@ int main(int argc, char **argv) {
             g3_mobile_log("launch app=%s version=%s build=%s platform=iOS console=%s",
                           NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "unknown",version.UTF8String ?: "unknown",
                           build.UTF8String ?: "unknown",consoleReady ? "host-stdio" : "structured-only");
+            if (!g3_mobile_log_install_signals()) g3_mobile_log("fatal-signal-coverage incomplete");
 #if !defined(GOW3_IOS_PLAY) || defined(G3_IOS_FIRST_BATTLE)
             if (statsSource!=G3EnvNone)
                 g3_mobile_log("Metal 4 replay diagnostics enabled (%s)",

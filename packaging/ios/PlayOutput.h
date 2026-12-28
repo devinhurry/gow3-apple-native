@@ -13,6 +13,12 @@ static inline NSString *g3OutputLabel(unsigned height) {
     return height ? [NSString stringWithFormat:@"%up",height] : @"原生";
 }
 
+static inline CGSize g3OutputPixels(CGSize rect,unsigned height,CGFloat scale) {
+    if (rect.width<=0 || rect.height<=0) return CGSizeZero;
+    if (!height) return CGSizeMake(round(rect.width*scale),round(rect.height*scale));
+    return CGSizeMake(round(height*rect.width/rect.height),height);
+}
+
 static inline void g3ApplyOutput(MTKView *view,unsigned height) {
     if (!height) {
         if (view.autoResizeDrawable) return;
@@ -22,7 +28,7 @@ static inline void g3ApplyOutput(MTKView *view,unsigned height) {
         // has an explicit drawable. Use the screen scale, not the scaled layer.
         CGSize rect=view.bounds.size;
         CGFloat scale=view.traitCollection.displayScale;
-        view.drawableSize=CGSizeMake(round(rect.width*scale),round(rect.height*scale));
+        view.drawableSize=g3OutputPixels(rect,0,scale);
 #else
         view.drawableSize=view.preferredDrawableSize;
 #endif
@@ -32,6 +38,6 @@ static inline void g3ApplyOutput(MTKView *view,unsigned height) {
     if (view.autoResizeDrawable) view.autoResizeDrawable=NO;
     CGSize rect=view.bounds.size;
     if (rect.width<=0 || rect.height<=0) return;
-    CGSize pixels=CGSizeMake(round(height*rect.width/rect.height),height);
+    CGSize pixels=g3OutputPixels(rect,height,1);
     if (!CGSizeEqualToSize(view.drawableSize,pixels)) view.drawableSize=pixels;
 }

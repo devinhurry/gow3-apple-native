@@ -203,7 +203,7 @@ def link(sdk, resources, profile, work, touchnx, jobs):
     native = runtime(resources, work, sdk, touchnx, jobs)
     aot = build_objects(profile, resources, work, sdk, jobs)
     frameworks = ("Foundation", "UIKit", "Metal", "MetalKit", "GameController", "AudioToolbox", "UniformTypeIdentifiers",
-                  "QuartzCore", "CoreGraphics", "AVFAudio")
+                  "QuartzCore", "CoreGraphics", "AVFAudio", "MetricKit")
     binary = work / sdk / "linked"
     flags = ["-O2", "-fobjc-arc", "-fblocks", "-I" + str(touchnx / "core/resources")]
     objects = renderer_objects(sdk, work/sdk/"linked-renderer", flags, [HERE/"App.m", *renderer_sources()])

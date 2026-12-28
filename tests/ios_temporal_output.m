@@ -3,11 +3,16 @@
 #import "SpatialOutput.h"
 #include <assert.h>
 
-static void exercise(id<MTLDevice> device,id<MTL4Compiler> compiler,id<MTLLibrary> lib,G3UpscaleMode mode,unsigned width) {
-    G3PlayExtent input={320,192}, target={width,width*3/5};
+static void exercise(id<MTLDevice> device,id<MTL4Compiler> compiler,id<MTLLibrary> lib,G3UpscaleMode mode,
+                     G3PlayExtent input,G3PlayExtent target) {
+    unsigned width=target.width;
     G3UpscalePlan plan=g3UpscalePlan(mode,input.width,input.height,target.width,target.height);
     NSError *error=nil;
-    G3TemporalOutput *t=g3NewTemporal(device,compiler,lib,input,plan.temporal,&error);
+    id<MTL4FXTemporalScaler> scaler=g3TemporalScaler(device,compiler,input,plan.temporal,&error);
+    assert(g3TemporalMatches(scaler,input,plan.temporal));
+    assert(!g3TemporalMatches(scaler,(G3PlayExtent){input.width-1,input.height},plan.temporal));
+    assert(!g3TemporalMatches(scaler,input,(G3PlayExtent){plan.temporal.width+1,plan.temporal.height}));
+    G3TemporalOutput *t=g3NewTemporal(device,compiler,lib,scaler,&error);
     if (!t) NSLog(@"%@",error);
     assert(t && !t->flow->picked && !t->flow->history[0]);
     id<MTLTexture> out=g3FXTexture(device,MTLPixelFormatBGRA8Unorm,plan.temporal,t->scaler.outputTextureUsage);
@@ -30,26 +35,35 @@ static void exercise(id<MTLDevice> device,id<MTL4Compiler> compiler,id<MTLLibrar
     if (spatial) [set addAllocation:spatial.outputTexture];
     [set addAllocation:pixels];
     [set commit];
-    uint32_t color[192][320];
-    float depth[192][320];
+    size_t pitch=input.width*sizeof(uint32_t);
+    NSMutableData *rgba=[NSMutableData dataWithLength:input.height*pitch];
+    NSMutableData *plane=[NSMutableData dataWithLength:input.height*pitch];
+    uint32_t *color=rgba.mutableBytes;
+    float *depth=plane.mutableBytes;
     G3TemporalSource *scene=[G3TemporalSource new];
     for (unsigned i=1;i<=6;i++) {
+        if (i==4) { // Leave temporal mode and re-enter at the same size.
+            [t detachTextures];
+            assert(!scaler.colorTexture && !scaler.depthTexture && !scaler.motionTexture && !scaler.outputTexture);
+            t=g3NewTemporal(device,compiler,lib,scaler,&error);
+            assert(t && t->scaler==scaler && !t->lastFrame);
+        }
         scene->frame=i+(i>=5);
         scene->depth=i==6 ? nil : z;
-        for (unsigned y=0;y<192;y++) for (unsigned x=0;x<320;x++) {
-            BOOL left=x<130+6*i;
-            color[y][x]=left ? 0xff282828 : 0xffc8c8c8;
-            depth[y][x]=left ? .25f : .95f;
+        for (unsigned y=0;y<input.height;y++) for (unsigned x=0;x<input.width;x++) {
+            BOOL left=x<input.width/2-30+6*i;
+            color[y*input.width+x]=left ? 0xff282828 : 0xffc8c8c8;
+            depth[y*input.width+x]=left ? .25f : .95f;
         }
-        MTLRegion r=MTLRegionMake2D(0,0,320,192);
-        [image replaceRegion:r mipmapLevel:0 withBytes:color bytesPerRow:1280];
-        [z replaceRegion:r mipmapLevel:0 withBytes:depth bytesPerRow:1280];
+        MTLRegion r=MTLRegionMake2D(0,0,input.width,input.height);
+        [image replaceRegion:r mipmapLevel:0 withBytes:color bytesPerRow:pitch];
+        [z replaceRegion:r mipmapLevel:0 withBytes:depth bytesPerRow:pitch];
         [allocator reset];
         [cb beginCommandBufferWithAllocator:allocator];
         [cb useResidencySet:set];
         assert(g3TemporalEncode(t,cb,scene,image,out,1,i/60.,&error));
         const float *params=t->parameters.contents;
-        assert(params[64]==(i>=2 && i<=4)); // New history after a gap or 2D transition.
+        assert(params[64]==(i>=2 && i<=3)); // New history after a gap or 2D transition.
         if (spatial) {
             id<MTL4ComputeCommandEncoder> order=[cb computeCommandEncoder];
             orderedCompute(order);
@@ -99,8 +113,12 @@ int main(int argc,char **argv) { @autoreleasepool {
     id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
     id<MTLLibrary> lib=[device newLibraryWithURL:[NSURL fileURLWithPath:@(argv[1])] error:&error];
     assert(compiler && lib);
-    exercise(device,compiler,lib,G3UpscaleHybrid,480);
-    exercise(device,compiler,lib,G3UpscaleHybrid,640);
-    exercise(device,compiler,lib,G3UpscaleHybrid,800);
-    exercise(device,compiler,lib,G3UpscaleTemporal,800);
+    // The 1080p iPhone Air drawable has an odd width. Spatial's rounded
+    // intermediate width (2346) must never be the temporal cache key.
+    G3PlayExtent air={1564,720},output={2345,1080};
+    exercise(device,compiler,lib,G3UpscaleTemporal,air,output);
+    G3PlayExtent small={320,192};
+    for (unsigned width=480;width<=800;width+=160)
+        exercise(device,compiler,lib,G3UpscaleHybrid,small,(G3PlayExtent){width,width*3/5});
+    exercise(device,compiler,lib,G3UpscaleTemporal,small,(G3PlayExtent){800,480});
 }}

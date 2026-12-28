@@ -47,8 +47,15 @@ static inline id<MTLTexture> g3FXTexture(id<MTLDevice> device,MTLPixelFormat for
     float jitterX,jitterY;
     BOOL hadDepth, reversed;
 }
+- (void)detachTextures;
 @end
 @implementation G3TemporalOutput
+- (void)detachTextures {
+    scaler.colorTexture=nil;
+    scaler.depthTexture=nil;
+    scaler.motionTexture=nil;
+    scaler.outputTexture=nil;
+}
 @end
 
 static inline id<MTLComputePipelineState> g3TemporalPipeline(id<MTL4Compiler> compiler,id<MTLLibrary> library,
@@ -61,9 +68,13 @@ static inline id<MTLComputePipelineState> g3TemporalPipeline(id<MTL4Compiler> co
     return [compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
 }
 
-static inline G3TemporalOutput *g3NewTemporal(id<MTLDevice> device,id<MTL4Compiler> compiler,id<MTLLibrary> library,
-                                            G3PlayExtent inSize,G3PlayExtent outSize,NSError **error) {
-    G3TemporalOutput *t=[G3TemporalOutput new];
+static inline BOOL g3TemporalMatches(id<MTL4FXTemporalScaler> s,G3PlayExtent input,G3PlayExtent output) {
+    return s && s.inputWidth==input.width && s.inputHeight==input.height &&
+        s.outputWidth==output.width && s.outputHeight==output.height;
+}
+
+static inline id<MTL4FXTemporalScaler> g3TemporalScaler(id<MTLDevice> device,id<MTL4Compiler> compiler,
+                                                       G3PlayExtent inSize,G3PlayExtent outSize,NSError **error) {
     MTLFXTemporalScalerDescriptor *desc=[MTLFXTemporalScalerDescriptor new];
     desc.inputWidth=inSize.width; desc.inputHeight=inSize.height;
     desc.outputWidth=outSize.width; desc.outputHeight=outSize.height;
@@ -72,18 +83,28 @@ static inline G3TemporalOutput *g3NewTemporal(id<MTLDevice> device,id<MTL4Compil
     desc.depthTextureFormat=MTLPixelFormatR32Float;
     desc.motionTextureFormat=MTLPixelFormatRG16Float;
     desc.autoExposureEnabled=NO;
-    t->scaler=[desc newTemporalScalerWithDevice:device compiler:compiler];
-    if (!t->scaler) {
+    desc.requiresSynchronousInitialization=YES;
+    id<MTL4FXTemporalScaler> s=[desc newTemporalScalerWithDevice:device compiler:compiler];
+    if (!s) {
         if (error) *error=[NSError errorWithDomain:@"GOW3.MetalFX" code:2 userInfo:@{
             NSLocalizedDescriptionKey:[NSString stringWithFormat:@"MetalFX temporal setup failed for %u×%u → %u×%u",
                 inSize.width,inSize.height,outSize.width,outSize.height]}];
         return nil;
     }
-    id<MTL4FXTemporalScaler> s=t->scaler;
+    return s;
+}
+
+// Keep only the compiled scaler while inactive. Each activation gets fresh
+// motion history, and resets MetalFX on the first frame.
+static inline G3TemporalOutput *g3NewTemporal(id<MTLDevice> device,id<MTL4Compiler> compiler,id<MTLLibrary> library,
+                                            id<MTL4FXTemporalScaler> s,NSError **error) {
+    G3PlayExtent inSize={(unsigned)s.inputWidth,(unsigned)s.inputHeight};
+    G3TemporalOutput *t=[G3TemporalOutput new];
+    t->scaler=s;
     s.fence=[device newFence];
-    t->color=g3FXTexture(device,desc.colorTextureFormat,inSize,s.colorTextureUsage);
-    t->depth=g3FXTexture(device,desc.depthTextureFormat,inSize,s.depthTextureUsage);
-    t->motion=g3FXTexture(device,desc.motionTextureFormat,inSize,s.motionTextureUsage);
+    t->color=g3FXTexture(device,s.colorTextureFormat,inSize,s.colorTextureUsage);
+    t->depth=g3FXTexture(device,s.depthTextureFormat,inSize,s.depthTextureUsage);
+    t->motion=g3FXTexture(device,s.motionTextureFormat,inSize,s.motionTextureUsage);
     t->parameters=[device newBufferWithLength:512 options:MTLResourceStorageModeShared];
     if (!s.fence || !t->color || !t->depth || !t->motion || !t->parameters) return nil;
     id<MTLLibrary> matcher=g3FlowLibrary(device,error);

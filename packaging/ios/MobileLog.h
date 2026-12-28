@@ -7,6 +7,7 @@
 // Log only fixed diagnostic text, states and numeric status codes, not
 // guest messages, paths, NSError userInfo, inputs or raw GPU trace data.
 bool g3_mobile_log_start(const char *documents);
+bool g3_mobile_log_install_signals(void);
 bool g3_mobile_log_capture_stdio(void);
 void g3_mobile_log_flush(void);
 // Best effort only, called for uncaught Objective-C exceptions, not from signals.

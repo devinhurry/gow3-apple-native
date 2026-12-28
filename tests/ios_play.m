@@ -927,9 +927,15 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     [host.window makeFirstResponder:host.view];
     if (!benchmark) [app activate];
     puts("Mac controls: WASD left stick; arrows D-pad; I/J/K/L triangle/square/cross/circle; Q/E L1/R1; U/O L2/R2; Z/X L3/R3; Return or Escape Options; Tab touchpad; keypad 8/2/4/6 right stick; F toggles FPS HUD; Cmd-R changes scene size; Cmd-W closes.");
+#if G3_PLAY_ASPECT
+    CGSize launchPixels=g3OutputPixels(host.view.bounds.size,G3OutputDefaultHeight,1);
+#endif
     __block int exitCode=5;
     NSThread *guest=[[NSThread alloc] initWithBlock:^{
         @autoreleasepool {
+#if G3_PLAY_ASPECT
+            if (!benchmark) [screen prepareTemporalForOutput:launchPixels error:NULL];
+#endif
             waitForPipelines(screen,host);
             G3BootReport report={0};
             int ok=1;

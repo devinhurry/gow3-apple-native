@@ -4,6 +4,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -12,12 +14,12 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { LIMIT = 256*1024, SUMMARY_LIMIT=1023 };
+enum { LIMIT = 256*1024, SUMMARY_LIMIT=1023, FATAL_RESERVE=64 };
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int folder=-1, logfd=-1;
 static size_t size;
 // Darwin public stdio streams. Install once from main before UIKit starts.
-// fd 1/2 and the OS crash handlers remain untouched.
+// fd 1/2 remain untouched.
 typedef struct {
     char partial[768];
     unsigned used;
@@ -28,6 +30,71 @@ static G3MobileStream output={.name="stdout"}, errors={.name="stderr"};
 static FILE *captured_stdout,*captured_stderr;
 static unsigned categoryCounts[12];
 
+// Only write a fixed line in signal context. Keep this descriptor open for
+// the lifetime of the process, even when the normal logger rotates or fails.
+static int fatalFD=-1;
+static atomic_flag fatalWritten=ATOMIC_FLAG_INIT;
+static const struct { int number; size_t length; char line[FATAL_RESERVE]; } fatalSignals[]={
+#define G3_FATAL(sig) {sig,sizeof("\nfatal-signal " #sig "\n")-1,"\nfatal-signal " #sig "\n"}
+    G3_FATAL(SIGABRT), G3_FATAL(SIGSEGV), G3_FATAL(SIGBUS),
+    G3_FATAL(SIGILL), G3_FATAL(SIGFPE), G3_FATAL(SIGTRAP)
+#undef G3_FATAL
+};
+
+static void fatalSignal(int sig,siginfo_t *info,void *context) {
+    (void)context;
+    struct sigaction reset={.sa_handler=SIG_DFL};
+    sigaction(sig,&reset,NULL);
+    if (!atomic_flag_test_and_set(&fatalWritten)) {
+        for (unsigned i=0;i<sizeof(fatalSignals)/sizeof(*fatalSignals);++i) {
+            if (sig!=fatalSignals[i].number) continue;
+            (void)write(fatalFD,fatalSignals[i].line,fatalSignals[i].length);
+            break;
+        }
+    }
+    // Synchronous faults repeat at the original instruction. A software
+    // signal must be delivered again on this thread with default handling.
+    if (sig==SIGABRT || info->si_code==SI_USER || !info->si_code) raise(sig);
+}
+
+// Documents is user-editable. Only import known tokens, never raw prior
+// console text. The share sheet exports the new log after a restart.
+static void notePreviousSignal(void) {
+    int fd=openat(folder,"log.prev.txt",O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+    if (fd<0) return;
+    struct stat st;
+    char tail[4097];
+    ssize_t n=0;
+    if (!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_nlink==1 && st.st_size<=LIMIT)
+        n=pread(fd,tail,sizeof(tail)-1,st.st_size>4096 ? st.st_size-4096 : 0);
+    close(fd);
+    if (n<=0) return;
+    tail[n]=0;
+    for (unsigned i=0;i<sizeof(fatalSignals)/sizeof(*fatalSignals);++i) {
+        const char *line=fatalSignals[i].line;
+        if (strstr(tail,line)) {
+            g3_mobile_log("previous-%.*s see-log.prev.txt",(int)strlen(line)-2,line+1);
+            break;
+        }
+    }
+}
+
+// Called once during startup. Never replace another component's handler.
+bool g3_mobile_log_install_signals(void) {
+    if (logfd<0 || fatalFD>=0) return false;
+    notePreviousSignal();
+    fatalFD=fcntl(logfd,F_DUPFD_CLOEXEC,3);
+    if (fatalFD<0) return false;
+    struct sigaction action={.sa_sigaction=fatalSignal,.sa_flags=SA_SIGINFO|SA_ONSTACK};
+    bool ok=true;
+    for (unsigned i=0;i<sizeof(fatalSignals)/sizeof(*fatalSignals);++i) {
+        const int sig=fatalSignals[i].number;
+        struct sigaction prior;
+        if (sigaction(sig,NULL,&prior) || prior.sa_handler!=SIG_DFL || sigaction(sig,&action,NULL)) ok=false;
+    }
+    return ok;
+}
+
 static bool rotate(void) {
     if (logfd>=0) close(logfd);
     logfd=-1;
@@ -36,7 +103,11 @@ static bool rotate(void) {
         if (!S_ISREG(st.st_mode) || st.st_nlink!=1) return false;
         if (renameat(folder,"log.txt",folder,"log.prev.txt")) return false;
     } else if (errno!=ENOENT) return false;
-    logfd=openat(folder,"log.txt",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+    logfd=openat(folder,"log.txt",O_WRONLY|O_APPEND|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+    if (logfd>=0 && fatalFD>=0 && dup2(logfd,fatalFD)<0) {
+        close(logfd);
+        logfd=-1;
+    }
     size=0;
     return logfd>=0;
 }
@@ -61,7 +132,7 @@ static void writeMessage(const char *message) {
     if (!strftime(date,sizeof(date),"%Y-%m-%dT%H:%M:%SZ",&utc)) return;
     int n=snprintf(line,sizeof(line),"%s %s\n",date,message);
     if (n<=0 || (size_t)n>=sizeof(line)) return;
-    if (logfd>=0 && (size+n<=LIMIT || rotate())) {
+    if (logfd>=0 && (size+n<=LIMIT-FATAL_RESERVE || rotate())) {
         size_t sent=0;
         while (sent<(size_t)n) {
             ssize_t r=write(logfd,line+sent,(size_t)n-sent);

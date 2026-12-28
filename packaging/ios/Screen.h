@@ -13,6 +13,7 @@
 @property(nonatomic) G3PlayQuality playQuality;
 @property(atomic) G3UpscaleMode upscaleMode;
 @property(atomic) CGSize playViewport;
+- (BOOL)prepareTemporalForOutput:(CGSize)pixels error:(NSError **)error;
 - (BOOL)requestViewport:(CGSize)viewport scene:(G3PlayExtent)size adaptive:(BOOL)adaptive;
 @property(nonatomic, readonly) G3PlayExtent requestedSceneSize;
 @property(nonatomic, readonly) G3PlayExtent currentSceneSize;

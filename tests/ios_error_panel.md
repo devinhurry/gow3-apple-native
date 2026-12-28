@@ -27,9 +27,8 @@ Like nxnative's iOS entry point, GOW3 keeps Documents/log.txt and
 Documents/log.prev.txt (previous launch or size rollover). GOW3 forwards
 known stdout/stderr categories, not raw text. An uncaught Objective-C
 exception adds a fixed, best-effort marker if the logger is available and
-not busy; exception messages and Apple stack traces stay out of the app
-log. The app chains any prior exception handler. It installs no POSIX
-signal handler and does not catch or suppress native crashes. An AGX C
-assert/SIGABRT, jetsam, SIGKILL, or abrupt shutdown may leave only the
-last successfully written breadcrumb. In that case use the Apple .ips
-crash/termination report alongside log.txt (log.prev.txt after next launch).
+not busy. The app chains the prior exception handler. Native faults can
+add a fixed signal marker before normal system crash handling. The next
+launch carries the previous signal into the shareable log. MetricKit can
+later add a filtered, image-relative stack from the crashing thread. See
+[device log coverage and limitations](../docs/ios-device-log.md#native-crashes-and-metalfx).

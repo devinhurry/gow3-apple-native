@@ -1,4 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// MetalFX creates ANE compiler workers synchronously. Do this on the boot
+// thread before the guest starts, even when the initial mode is spatial.
+- (BOOL)prepareTemporalForOutput:(CGSize)pixels error:(NSError **)error {
+    if (!_displayRing || !g3SupportsUpscale(_device,G3UpscaleTemporal)) return YES;
+    G3PlayExtent input=initialScene(atomic_load(&_requestedScene));
+    G3UpscaleMode mode=self.upscaleMode==G3UpscaleHybrid ? G3UpscaleHybrid : G3UpscaleTemporal;
+    G3PlayExtent size=g3UpscalePlan(mode,input.width,input.height,pixels.width,pixels.height).temporal;
+    if (!size.width) return YES;
+    g3RenderLog("metalfx-temporal prepare %ux%u -> %ux%u",input.width,input.height,size.width,size.height);
+    _temporalScaler=g3TemporalScaler(_device,_compiler,input,size,error);
+    g3RenderLog("metalfx-temporal prepared=%d",_temporalScaler!=nil);
+    return _temporalScaler!=nil;
+}
+
 // The PM4 producer owns the scene, including the full-resolution depth
 // buffer. Capture Z here before any following frame can clear or alias it.
 - (void)beginTemporalScene {
@@ -65,23 +79,27 @@
     G3UpscalePlan plan=g3UpscalePlan(self.upscaleMode,color.width,color.height,output.width,output.height);
     G3PlayExtent size=plan.temporal;
     if (!size.width) {
+        [_temporal detachTextures];
         _temporal=nil;
         picture->enhanced=nil;
         picture->spatialAfterTemporal=NO;
         return YES;
     }
-    id<MTL4FXTemporalScaler> s=_temporal ? _temporal->scaler : nil;
-    if (!s || s.inputWidth!=color.width || s.inputHeight!=color.height ||
-        s.outputWidth!=size.width || s.outputHeight!=size.height) {
-        G3PlayExtent input={(unsigned)color.width,(unsigned)color.height};
-        _temporal=g3NewTemporal(_device,_compiler,_temporalLibrary,input,size,error);
+    G3PlayExtent input={(unsigned)color.width,(unsigned)color.height};
+    if (!g3TemporalMatches(_temporalScaler,input,size)) {
+        g3RenderLog("metalfx-temporal resize %ux%u -> %ux%u",input.width,input.height,size.width,size.height);
+        _temporal=nil;
+        _temporalScaler=g3TemporalScaler(_device,_compiler,input,size,error);
+        if (!_temporalScaler) return NO;
+    }
+    if (!_temporal) {
+        _temporal=g3NewTemporal(_device,_compiler,_temporalLibrary,_temporalScaler,error);
         if (!_temporal) return NO;
-        s=_temporal->scaler;
         g3RenderLog("Metal 4 MetalFX temporal %ux%u -> %ux%u spatial=%d target=%ux%u depth=%d",
             input.width,input.height,size.width,size.height,plan.spatial,output.width,output.height,scene->depth!=nil);
     }
     if (!picture->enhanced || picture->enhanced.width!=size.width || picture->enhanced.height!=size.height)
-        picture->enhanced=g3FXTexture(_device,s.outputTextureFormat,size,s.outputTextureUsage);
+        picture->enhanced=g3FXTexture(_device,_temporalScaler.outputTextureFormat,size,_temporalScaler.outputTextureUsage);
     picture->spatialAfterTemporal=plan.spatial;
     *view=g3BGR(color,MTLPixelFormatBGRA8Unorm);
     return g3TemporalEncode(_temporal,cb,scene,*view,picture->enhanced,gamma,CACurrentMediaTime(),error);

@@ -22,6 +22,9 @@ typedef struct { G3PlayExtent picture; uint16_t width,height; bool adaptive; } G
 static G3PlayExtent sceneLimit(G3SceneRequest request) {
     return (G3PlayExtent){request.width,request.height};
 }
+static G3PlayExtent initialScene(G3SceneRequest request) {
+    return request.adaptive ? g3AdaptiveExtent(432,sceneLimit(request)) : sceneLimit(request);
+}
 #import "SpatialOutput.h"
 #import <mach-o/getsect.h>
 #import <mach-o/ldsyms.h>
@@ -355,6 +358,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 #if G3_PLAY_ASPECT
     id<MTL4FXSpatialScaler> _spatialScaler;
     id<MTLLibrary> _temporalLibrary;
+    id<MTL4FXTemporalScaler> _temporalScaler;
     G3TemporalOutput *_temporal;
     _Atomic(uint64_t) _outputPixels;
     // PM4 thread only. Latch the viewport offset once for the entire scene.
@@ -721,7 +725,7 @@ static void g3PacingReport(uint64_t scene,uint64_t picture,G3PaceWindowStats w,d
     // The boot loader published the registered size. A viewport request
     // received during startup still needs to reach the first frame boundary.
     _picture=_guestSize;
-    _scene=request.adaptive ? g3AdaptiveExtent(432,sceneLimit(request)) : sceneLimit(request);
+    _scene=initialScene(request);
     if (!_scene.width) _scene=_guestSize;
     atomic_store(&_publishedScene,g3PackScene(_scene));
 #endif

@@ -97,7 +97,7 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     aot = build_objects(profile, resources, work, sdk, jobs, play=True, internal_proof=internal_proof,aspect_base=aspect_base)
     frameworks = ["Foundation", "Metal", "MetalKit", "MetalFX", "GameController", "CoreHaptics", "AudioToolbox",
                   "QuartzCore", "CoreGraphics", "IOSurface", "CoreVideo", "CoreFoundation", "CoreMedia"]
-    frameworks += ["UIKit", "UniformTypeIdentifiers", "AVFAudio"] if device else ["AppKit", "IOKit"]
+    frameworks += ["UIKit", "UniformTypeIdentifiers", "AVFAudio", "MetricKit"] if device else ["AppKit", "IOKit"]
     binary = work / sdk / ("play-linked" if device else "play-test")
     link_map = binary.with_suffix(".map")
     sources = [*renderer_sources(), *([HERE / "App.m", HERE / "TouchPad.m"] if device else [REPO / "tests/ios_play.m"])]

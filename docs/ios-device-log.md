@@ -76,15 +76,36 @@ logging on, `present` in `Metal 4 result waits` includes this wait. The
 dependency ends at the job boundary. The setting for display FPS has no
 effect on this ordering.
 
-Complete lines are written synchronously to the file before returning,
-so a later blocked thread or abrupt app stop does not depend on flushing
-an asynchronous collector. The explicit lifecycle and native uncaught
-Objective-C exception checkpoints flush partial recognized diagnostics.
-The operating system retains its own exception reporting and file
-descriptors; low-level writes to fd 1/2, framework system logs, CPU signals,
-and failures before startup are not universal crash coverage. No promise
-is made that an interrupted file write or a power loss persists the last
-line. There is no per-frame disk sync.
+## Native crashes and MetalFX
+
+The logger writes complete lines synchronously. An uncaught Objective-C
+exception adds a best-effort marker. For SIGABRT, SIGSEGV, SIGBUS, SIGILL,
+SIGFPE and SIGTRAP with default disposition, the signal handler appends a
+fixed `fatal-signal` line without locking, formatting, or walking the stack.
+It restores default handling so iOS can record the crash. After relaunch,
+the new `log.txt` repeats the previous segment's signal once as
+`previous-fatal-signal`. The preceding events remain in `log.prev.txt`.
+Early crashes, stack exhaustion, SIGKILL, jetsam and interrupted writes
+can leave no marker.
+
+When iOS delivers a MetricKit crash diagnostic, `crash-metrickit` records its
+build, reporting window end (Unix seconds), signal and Mach exception type.
+The following `crash-frame` lines identify up to 64 frames on the attributed
+thread by image name, UUID and relative text offset. Use the matching build
+for symbolication. Delivery can be delayed or absent. Keep the Apple
+`.ips` report for the complete system stack and other threads.
+See [Apple's crash reporting guidance](https://developer.apple.com/forums/thread/113742)
+and [MetricKit stack fields](https://developer.apple.com/documentation/metrickit/mxcallstacktree/jsonrepresentation%28%29).
+
+The iPhone Air build 28 report traced SIGABRT to ANECompiler growing its
+LLVM thread pool inside MetalFX's temporal scaler constructor on VideoOut.
+Play now [prepares the scaler](https://developer.apple.com/videos/play/wwdc2022/10103/?time=556)
+on the boot thread before guest execution. The cache key uses the initial
+scene and drawable dimensions, including odd widths. `metalfx-temporal prepare`
+and `prepared` bracket initialization. `play-metalfx` records mode changes
+(0 off, 1 spatial, 2 temporal, 3 hybrid). Re-enabling the same size reuses
+the compiled scaler with fresh history. A changed input or reconstruction
+size requires a new scaler and logs `metalfx-temporal resize` before creation.
 
 ## Local validation
 

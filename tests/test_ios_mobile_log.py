@@ -127,6 +127,20 @@ int main(void) {
                             source, ios/"RenderDiagnostic.c", "-o", binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
 
+    def test_crash_frames_only_include_attributed_image_offsets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ios = TESTS.parent / "packaging/ios"
+            binary = Path(tmp) / "crash"
+            subprocess.run(["cc", "-DG3_MOBILE_TEST", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
+                            "-I", ios, TESTS / "ios_crash_diagnostic.m", ios / "MobileLog.c",
+                            "-framework", "Foundation", "-o", binary], check=True)
+            subprocess.run([binary, tmp], check=True)
+            frames = (Path(tmp) / "log.txt").read_text().splitlines()
+            self.assertEqual([line.split(" ", 1)[1] for line in frames], [
+                "crash-frame index=0 image=MetalFX offset=0x10 uuid=-",
+                "crash-frame index=2 image=GOW3 offset=0x2a uuid=12345678-1111-2222-3333-1234567890AB",
+            ])
+
     def test_console_order_privacy_hang_fatal_and_rotation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -138,6 +152,13 @@ int main(void) {
             docs.mkdir()
             active = docs / "log.txt"
             previous = docs / "log.prev.txt"
+            def read_during_launch():
+                # Rotation renames the old segment before opening the new one.
+                try:
+                    return active.read_text()
+                except FileNotFoundError:
+                    return ""
+
             active.write_text("old session\n")
             started = subprocess.run([binary, docs, "startup"], capture_output=True, timeout=10)
             self.assertEqual(started.returncode, 0, started.stderr)
@@ -160,7 +181,7 @@ int main(void) {
             with subprocess.Popen([binary, docs, "blocked"]) as blocked:
                 try:
                     expiry = time.monotonic() + 3
-                    while time.monotonic() < expiry and "gpu-drain waiting" not in active.read_text():
+                    while time.monotonic() < expiry and "gpu-drain waiting" not in read_during_launch():
                         time.sleep(0.01)
                     live = active.read_text()
                     self.assertIn("gnm-worker-stop reason=GNM WAIT_REG_MEM", live)
@@ -179,7 +200,7 @@ int main(void) {
                         "location=Geometry.inc:404 stage=fragment vs=3ea8243d8634f5c0 ps=3ea8243dc299f63d",
                     ]
                     while time.monotonic() < expiry:
-                        alert_log = active.read_text()
+                        alert_log = read_during_launch()
                         rows = [line for line in alert_log.splitlines() if "game-alert " in line]
                         if rows:
                             break
@@ -199,7 +220,7 @@ int main(void) {
                     detail = "indexed-depth: reason=color-depth-samples draw=960x540"
                     depth_alert_log = ""
                     while time.monotonic() < deadline:
-                        depth_alert_log = active.read_text()
+                        depth_alert_log = read_during_launch()
                         if detail in depth_alert_log:
                             break
                         time.sleep(0.01)
@@ -227,3 +248,15 @@ int main(void) {
             self.assertIn("gnm-worker-stop reason=GNM SET_PREDICATION", last)
             self.assertIn("host-fatal fixture", last)
             self.assertNotIn("eebbee", last)
+            self.assertEqual(last.count("fatal-signal SIGABRT"), 1)
+            subprocess.run([binary, docs, "startup"], check=True, capture_output=True, timeout=10)
+            self.assertEqual(previous.read_text(), last)
+            self.assertIn("previous-fatal-signal SIGABRT", active.read_text())
+            subprocess.run([binary, docs, "startup"], check=True, capture_output=True, timeout=10)
+            self.assertNotIn("previous-fatal-signal", active.read_text())
+            worker = subprocess.run([binary, docs, "worker-fault"], capture_output=True, timeout=10)
+            self.assertIn(worker.returncode, (-signal.SIGTRAP, -signal.SIGILL))
+            self.assertIn("rotate-before-worker-fault", previous.read_text())
+            self.assertNotIn("fatal-signal", previous.read_text())
+            self.assertIn("fatal-signal " + signal.Signals(-worker.returncode).name, active.read_text())
+            self.assertLessEqual(active.stat().st_size, 256*1024)

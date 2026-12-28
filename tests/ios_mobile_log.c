@@ -4,13 +4,20 @@
 #include "RenderDiagnostic.h"
 #include <assert.h>
 #include <stdio.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
+static void *workerFault(void *unused) {
+    (void)unused;
+    __builtin_trap();
+}
+
 int main(int argc,char **argv) {
     assert(argc==3 && g3_mobile_log_start(argv[1]));
+    assert(g3_mobile_log_install_signals());
     g3_mobile_log_uncaught_objc();
     char report[512], tiny[2];
     g3_render_shader_reset();
@@ -104,6 +111,13 @@ int main(int argc,char **argv) {
         g3_mobile_log("gpu-drain waiting");
         // Parent reads both lines from the live process then terminates it.
         for (;;) pause();
+    }
+    if (!strcmp(argv[2],"worker-fault")) {
+        for (int i=0;i<6000;i++) g3_mobile_log("rotate-before-worker-fault %d",i);
+        pthread_t worker;
+        assert(!pthread_create(&worker,NULL,workerFault,NULL));
+        pthread_join(worker,NULL);
+        return 1;
     }
     assert(!strcmp(argv[2],"fatal"));
     struct rlimit no_core={0,0};
