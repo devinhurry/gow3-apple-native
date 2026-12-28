@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #import <UIKit/UIKit.h>
+#import "PadSkin.h"
 
 static NSString *const G3PadGlobalOpacity=@"globalOpacity";
 
@@ -9,6 +10,7 @@ static NSString *const G3PadGlobalOpacity=@"globalOpacity";
 @property(nonatomic,copy) void (^change)(NSString *key, NSNumber *value);
 @property(nonatomic,copy) void (^restore)(BOOL all);
 @property(nonatomic,copy) void (^finish)(BOOL save);
+@property(nonatomic,readonly) UIButton *skinPicker;
 - (void)showKey:(NSString *)name menu:(UIMenu *)menu values:(NSDictionary *)values
     globalOpacity:(CGFloat)opacity floating:(BOOL)floating;
 - (void)placeIn:(CGSize)area;
@@ -97,15 +99,14 @@ static UIStackView *g3EditorRow(NSArray<UIView *> *items, CGFloat height) {
         [UIAction actionWithTitle:@"还原此按键" image:nil identifier:nil handler:^(UIAction *a){ owner.restore(NO); }],
         [UIAction actionWithTitle:@"还原当前布局" image:nil identifier:nil handler:^(UIAction *a){ owner.restore(YES); }]
     ]];
-    UILabel *hint=[UILabel new];
-    hint.text=@"拖动按键调整位置";
-    hint.textColor=[UIColor colorWithWhite:1 alpha:.75];
-    hint.font=[UIFont systemFontOfSize:12];
-    hint.textAlignment=NSTextAlignmentCenter;
+    _skinPicker=g3EditorButton(nil,@"paintpalette",nil);
+    _skinPicker.titleLabel.adjustsFontSizeToFitWidth=YES;
+    _skinPicker.tintColor=save.tintColor;
+    _skinPicker.accessibilityHint=@"切换皮肤，保存布局后生效";
     [restore.widthAnchor constraintEqualToConstant:48].active=YES;
     UIView *space=[UIView new];
     [space.widthAnchor constraintEqualToConstant:48].active=YES;
-    [_rows addArrangedSubview:g3EditorRow(@[restore,hint,space],34)];
+    [_rows addArrangedSubview:g3EditorRow(@[restore,_skinPicker,space],34)];
     _collapse=g3EditorButton(nil,@"chevron.up",^{ [owner togglePanel]; });
     _collapse.accessibilityLabel=@"收起编辑面板";
     [self addSubview:_collapse];

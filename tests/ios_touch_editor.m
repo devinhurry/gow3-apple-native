@@ -88,6 +88,16 @@ static void checkGear(G3TouchPad *pad) {
     UIViewController *owner=[UIViewController new];
     owner.view.frame=CGRectMake(0,0,800,360);
     G3QuickMenu *gear=[[G3QuickMenu alloc] initWithOwner:owner pad:pad];
+    G3QuickPanel *panel=[G3QuickPanel new];
+    [panel loadViewIfNeeded];
+    [gear setValue:panel forKey:@"panel"];
+    [gear reload];
+    BOOL foundControls=NO;
+    for (UIButton *row in panel.rows.arrangedSubviews) {
+        if (![row.accessibilityLabel isEqual:@"操控设置"]) continue;
+        foundControls=[[row actionsForTarget:gear forControlEvent:UIControlEventTouchUpInside] containsObject:@"controlSettings"];
+    }
+    assert(foundControls);
     TestDrag *drag=[TestDrag new];
     drag.phase=UIGestureRecognizerStateBegan;
     [gear drag:drag];
@@ -131,6 +141,63 @@ static int padAlpha(G3TouchPad *pad, CGPoint point) {
     UIGraphicsPopContext();
     CGContextRelease(ctx);
     return rgba[3];
+}
+
+// A right-side press is deferred while swipe detection runs. Wait for the
+// actual event even if simulator startup stalls the first run-loop turn.
+static void pressCross(G3TouchPad *pad, NSSet *touches) {
+    assert(!buttons);
+    [pad touchesBegan:touches withEvent:nil];
+    NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:2];
+    while (!buttons && deadline.timeIntervalSinceNow>0)
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    assert(buttons==BTN_CROSS);
+}
+
+static void checkSkins(NSUserDefaults *prefs, CGRect landscape, CGPoint cross) {
+    [prefs removeObjectForKey:layoutKey];
+    [prefs removeObjectForKey:@"G3PadHidden"];
+    [prefs removeObjectForKey:G3PadSkinKey];
+    G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:landscape];
+    [pad setNeedsLayout]; [pad layoutIfNeeded];
+    for (NSUInteger i=1;i<g3PadSkinCount;i++) {
+        [pad editLayoutWithCompletion:^{}];
+        G3PadEditor *editor=[pad valueForKey:@"editor"];
+        UIButton *picker=editor.skinPicker;
+        assert(picker.menu.children.count==g3PadSkinCount);
+        [picker sendAction:(UIAction *)picker.menu.children[i]];
+        assert([picker.accessibilityValue isEqual:g3PadSkins[i].name]);
+        assert(g3SavedSkin()==&g3PadSkins[0]);
+        assert(padAlpha(pad,cross)>0);
+        pad.frame=CGRectMake(0,0,390,800);
+        [pad layoutIfNeeded];
+        assert(padAlpha(pad,CGPointZero)>0);
+        pad.frame=landscape;
+        [pad layoutIfNeeded];
+        editor.finish(NO);
+        assert(g3SavedSkin()==&g3PadSkins[0]);
+        assert([pad buttonAt:cross]==BTN_CROSS);
+        [pad editLayoutWithCompletion:^{}];
+        editor=[pad valueForKey:@"editor"];
+        [editor.skinPicker sendAction:(UIAction *)editor.skinPicker.menu.children[i]];
+        editor.finish(YES);
+        assert(g3SavedSkin()==&g3PadSkins[i]);
+        assert(![prefs dictionaryForKey:layoutKey].count);
+        pad=[[G3TouchPad alloc] initWithFrame:landscape];
+        [pad setNeedsLayout]; [pad layoutIfNeeded];
+        CGPoint fill=CGPointMake(cross.x+19,cross.y);
+        int alpha=padAlpha(pad,fill);
+        assert([pad buttonAt:cross]==BTN_CROSS);
+        TestFinger *finger=[TestFinger new];
+        finger.point=cross;
+        NSSet *touches=[NSSet setWithObject:finger];
+        pressCross(pad,touches);
+        assert(padAlpha(pad,fill)>alpha);
+        [pad touchesEnded:touches withEvent:nil];
+        assert(!buttons && padAlpha(pad,fill)==alpha);
+        g3SaveSkin(&g3PadSkins[0]);
+        assert(padAlpha(pad,fill)>alpha);
+    }
 }
 
 static void checkGlobalOpacity(NSUserDefaults *prefs, CGRect landscape, CGPoint cross) {
@@ -192,9 +259,7 @@ static void checkGlobalOpacity(NSUserDefaults *prefs, CGRect landscape, CGPoint 
         editor.finish(YES);
         assert([pad hitTest:cross withEvent:nil]==pad);
         if (!opacity.floatValue) assert(padAlpha(pad,fill)==0);
-        [pad touchesBegan:touches withEvent:nil];
-        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
-        assert(buttons==BTN_CROSS);
+        pressCross(pad,touches);
         [pad touchesEnded:touches withEvent:nil];
         assert(!buttons);
     }
@@ -244,9 +309,7 @@ int main(void) { @autoreleasepool {
     editor.finish(YES);
     NSDictionary *stored=[prefs dictionaryForKey:layoutKey];
     assert([stored[@"portrait"][controlID((Key){.button=BTN_TRIANGLE},4)][@"opacity"] doubleValue]==.75);
-    [pad touchesBegan:touches withEvent:nil];
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
-    assert(buttons==BTN_CROSS);
+    pressCross(pad,touches);
     [pad touchesEnded:touches withEvent:nil];
     assert(!buttons);
     pad=[[G3TouchPad alloc] initWithFrame:landscape];
@@ -268,6 +331,7 @@ int main(void) { @autoreleasepool {
     finger.point=cross;
     [pad touchesBegan:touches withEvent:nil];
     assert(!buttons);
+    checkSkins(prefs,landscape,cross);
     checkGlobalOpacity(prefs,landscape,cross);
     puts("Touch layout and quick menu tests passed");
     return 0;

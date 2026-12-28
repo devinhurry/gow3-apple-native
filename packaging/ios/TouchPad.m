@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "TouchPad.h"
 #import "PadEditor.h"
+#import "PadArtwork.h"
 #include "TouchStick.h"
 #include "PadSwipe.h"
 #include "StickDrawing.h"
@@ -36,6 +37,9 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
 
 @implementation G3TouchPad {
     Key keys[20];
+    const G3PadSkin *skin;
+    // One entry per control and press state. Resizing replaces that entry.
+    UIImage *keyArt[20][2];
     NSUInteger count;
     NSMutableSet<UITouch *> *contacts;
     __weak UITouch *sticks[2];
@@ -77,6 +81,8 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
         rightButtonOrigins=[NSMapTable strongToStrongObjectsMapTable];
         feedback=[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
         NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
+        skin=g3SavedSkin();
+        [center addObserver:self selector:@selector(skinChanged:) name:G3PadSkinChanged object:nil];
         [center addObserver:self selector:@selector(controllerChanged:) name:@"G3PhysicalPadActive" object:nil];
         [center addObserver:self selector:@selector(physicalStickActive:) name:@"G3PhysicalStickActive" object:nil];
         [center addObserver:self selector:@selector(controllerChanged:) name:GCControllerDidDisconnectNotification object:nil];
@@ -128,6 +134,23 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
 }
 
 - (BOOL)editingLayout { return editor!=nil; }
+- (void)skinChanged:(NSNotification *)notification {
+    if (!editor) [self displaySkin:g3SavedSkin()];
+}
+- (void)displaySkin:(const G3PadSkin *)choice {
+    if (skin!=choice) {
+        skin=choice;
+        [self clearKeyArt];
+        [self setNeedsDisplay];
+    }
+    if (editor) {
+        __weak G3TouchPad *owner=self;
+        g3SkinPicker(editor.skinPicker,skin,^(const G3PadSkin *option){ [owner displaySkin:option]; });
+    }
+}
+- (void)clearKeyArt {
+    for (NSUInteger i=0;i<sizeof(keyArt)/sizeof(*keyArt);i++) keyArt[i][0]=keyArt[i][1]=nil;
+}
 - (NSString *)layoutName { return landscape ? @"landscape" : @"portrait"; }
 - (CGFloat)globalOpacity {
     NSNumber *value=layouts[self.layoutName][G3PadGlobalOpacity];
@@ -147,6 +170,7 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
     editor.change=^(NSString *key, NSNumber *value){ [owner changeSelection:@{key:value}]; };
     editor.restore=^(BOOL all){ [owner restoreSelection:all]; };
     [self addSubview:editor];
+    [self displaySkin:skin];
     [self refreshEditor];
     [self setNeedsLayout];
 }
@@ -155,6 +179,8 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
     else layouts=[NSMutableDictionary dictionaryWithDictionary:[NSUserDefaults.standardUserDefaults dictionaryForKey:layoutKey]];
     [editor removeFromSuperview];
     editor=nil;
+    if (save) g3SaveSkin(skin);
+    else [self displaySkin:g3SavedSkin()];
     [self reset];
     [self setNeedsLayout];
     [self layoutIfNeeded];
@@ -263,6 +289,7 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     BOOL portrait=h>w;
     BOOL wasLandscape=landscape;
     landscape=!portrait;
+    if (landscape!=wasLandscape) [self clearKeyArt]; // L3/R3 share a slot in landscape.
     // Use the view compositor during play. At very low opacity UIKit stops
     // hit-testing the view, and in the editor the inspector must stay visible.
     CGFloat opacity=self.globalOpacity;
@@ -673,8 +700,21 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
         CGContextSetAlpha(context,k.opacity);
         CGPoint p=k.center;
         CGFloat r=k.radius;
-        UIBezierPath *circle=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(p.x-r,p.y-r,r*2,r*2)];
         BOOL down=k.button && (pressed & k.button)==k.button;
+        CGRect bounds=CGRectMake(p.x-r,p.y-r,r*2,r*2);
+        if (i>=2 && skin->frame!=G3Classic) {
+            CGFloat scale=self.contentScaleFactor;
+            CGFloat diameter=ceil(2*r*scale)/scale;
+            UIImage *art=keyArt[i][down];
+            if (!art || art.size.width!=diameter || art.scale!=scale) {
+                art=g3PadImage(skin,k.button,k.title,diameter,scale,down);
+                keyArt[i][down]=art;
+            }
+            [art drawInRect:bounds];
+            CGContextRestoreGState(context);
+            continue;
+        }
+        UIBezierPath *circle=[UIBezierPath bezierPathWithOvalInRect:bounds];
         [(down ? [UIColor colorWithRed:0.80 green:0.32 blue:0.13 alpha:0.8] :
                    [UIColor colorWithWhite:0.02 alpha:0.32]) setFill];
         [circle fill];

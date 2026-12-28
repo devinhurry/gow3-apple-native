@@ -235,7 +235,8 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         _quickMenu=[[G3QuickMenu alloc] initWithOwner:self pad:_pad];
         __weak G3Controller *owner=self;
         _quickMenu.frameGeneration=_launcher.frameGen;
-        _quickMenu.openSettings=^{ [owner showGameSettings]; };
+        _quickMenu.openSettings=^{ [owner showGameSettingsForControls:NO]; };
+        _quickMenu.openControlSettings=^{ [owner showGameSettingsForControls:YES]; };
         _quickMenu.updateHUD=^{
             [owner syncFPSHUD];
             [owner refreshGraphicsMenu];
@@ -451,7 +452,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     return [UIMenu menuWithTitle:title children:items];
 }
 #endif
-- (void)showGameSettings {
+- (void)showGameSettingsForControls:(BOOL)controls {
     if (!_screen.showVideo || _launcher.returnToGame) return;
     [_pad reset];
     _pad.hidden=YES;
@@ -461,7 +462,8 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _launcher.frame=self.view.bounds;
     __weak G3Controller *owner=self;
     _launcher.returnToGame=^{ [owner resumeFromSettings]; };
-    [_launcher openSettings];
+    if (controls) [_launcher openControlSettings];
+    else [_launcher openSettings];
     _launcher.hidden=NO;
 }
 - (void)resumeFromSettings {

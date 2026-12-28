@@ -36,11 +36,17 @@ static G3Launcher *openControls(CGRect frame) {
     [controls layoutIfNeeded];
     assert(!CGRectIsEmpty(controls.bounds));
     assert(tab.selected && ![[launcher valueForKey:@"controls"] isHidden]);
+    UIButton *skin=[controls valueForKey:@"skin"];
+    UISlider *opacity=[controls valueForKey:@"opacity"];
+    assert(CGRectContainsRect(controls.bounds,skin.frame));
+    assert(!CGRectIntersectsRect(skin.frame,opacity.frame));
+    assert(skin.menu.children.count==g3PadSkinCount);
     return launcher;
 }
 
 static void checkPictureAspect(NSUserDefaults *prefs) {
     [prefs removeObjectForKey:G3PictureAspectKey];
+    [prefs removeObjectForKey:@"G3ScenePreset"];
     assert(g3MobileAspect(prefs)==G3PictureFill);
     [prefs setInteger:G3Picture4x3 forKey:G3PictureAspectKey];
     UIMenu *menu=g3MobileAspectMenu(g3MobileAspect(prefs),^(G3PictureAspect aspect) {});
@@ -123,8 +129,14 @@ int main(void) { @autoreleasepool {
     [prefs removeObjectForKey:@"G3QuickOpacity"];
     [prefs removeObjectForKey:G3RumbleEnabledKey];
     [prefs removeObjectForKey:G3RumbleStrengthKey];
+    [prefs removeObjectForKey:G3PadSkinKey];
     [prefs setInteger:540 forKey:@"G3ScenePreset"];
     G3Launcher *launcher=openControls(CGRectMake(0,0,320,568));
+    UIButton *skin=[launcher valueForKeyPath:@"controls.skin"];
+    assert([skin.accessibilityValue isEqual:@"经典键位"]);
+    [skin sendAction:(UIAction *)skin.menu.children[2]];
+    assert([[prefs stringForKey:G3PadSkinKey] isEqual:@"bronze"]);
+    assert([skin.accessibilityValue isEqual:@"斯巴达铜盾"]);
     UISwitch *toggle=[launcher valueForKeyPath:@"controls.rumble"];
     UISlider *slider=[launcher valueForKeyPath:@"controls.slider"];
     assert(toggle.on && slider.enabled && slider.value==100 && strength==100);
@@ -143,6 +155,12 @@ int main(void) { @autoreleasepool {
     assert(!slider.enabled && strength==0);
 
     launcher=openControls(CGRectMake(0,0,844,390));
+    assert([[launcher valueForKeyPath:@"controls.skin.accessibilityValue"] isEqual:@"斯巴达铜盾"]);
+    g3SaveSkin(&g3PadSkins[3]);
+    [launcher openSettings];
+    [launcher openControlSettings];
+    assert(![[launcher valueForKey:@"controls"] isHidden]);
+    assert([[launcher valueForKeyPath:@"controls.skin.accessibilityValue"] isEqual:@"墨迹彩标"]);
     toggle=[launcher valueForKeyPath:@"controls.rumble"];
     slider=[launcher valueForKeyPath:@"controls.slider"];
     assert(!toggle.on && !slider.enabled && slider.value==37 && strength==0);
@@ -159,6 +177,7 @@ int main(void) { @autoreleasepool {
     toggle.on=NO;
     fire(toggle,UIControlEventValueChanged);
     [launcher reset];
+    assert(g3SavedSkin()==&g3PadSkins[0]);
     assert(toggle.on && slider.enabled && slider.value==100 && strength==100);
     assert([prefs integerForKey:@"G3ScenePreset"]==540);
     assert([prefs floatForKey:@"G3QuickOpacity"]==.75);

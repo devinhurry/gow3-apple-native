@@ -48,6 +48,7 @@ typedef NS_ENUM(NSInteger, G3QuickPage) {
 @property(nonatomic,weak) UISwitch *frameGeneration;
 @property(nonatomic,copy) NSString *resolution;
 @property(nonatomic,copy) void (^openSettings)(void);
+@property(nonatomic,copy) void (^openControlSettings)(void);
 - (void)reload;
 @property(nonatomic,copy) void (^updateHUD)(void);
 - (instancetype)initWithOwner:(UIViewController *)owner pad:(G3TouchPad *)pad;
@@ -255,6 +256,7 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
             else
                 [self addRow:@"虚拟手柄" icon:@"gamecontroller" value:_pad.controlsHidden ? @"关闭" : @"开启"
                         page:G3QuickRoot action:@selector(togglePad)];
+            [self addRow:@"操控设置" icon:@"slider.horizontal.3" value:nil page:G3QuickRoot action:@selector(controlSettings)];
             [self addRow:@"性能浮窗" icon:@"chart.bar" value:modes[mode] page:G3QuickOverlay action:NULL];
             if (_graphics) [self addRow:@"分辨率" icon:@"arrow.up.left.and.arrow.down.right"
                                  value:_resolution page:G3QuickResolution action:NULL];
@@ -424,6 +426,9 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
 - (void)refreshHUD { self.updateHUD(); }
 - (void)allSettings {
     [_panel dismissViewControllerAnimated:YES completion:self.openSettings];
+}
+- (void)controlSettings {
+    [_panel dismissViewControllerAnimated:YES completion:self.openControlSettings];
 }
 - (void)hideGear {
     [_panel dismissViewControllerAnimated:YES completion:^{

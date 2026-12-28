@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "PadRumble.h"
+#import "PadSkin.h"
 #include <math.h>
 
 static NSString *const G3RumbleEnabledKey=@"G3GameRumbleEnabled";
@@ -8,6 +9,7 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
 
 @interface G3LauncherControls : UIView
 - (void)reset;
+- (void)reloadSkin;
 @end
 
 @implementation G3LauncherControls {
@@ -17,6 +19,8 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     UILabel *_strength, *_percent;
     UISlider *_slider, *_opacity;
     UILabel *_opacityLabel, *_opacityPercent;
+    UILabel *_skinLabel;
+    UIButton *_skin;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
@@ -57,6 +61,10 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     _opacity.accessibilityLabel=_opacityLabel.text;
     [_opacity addTarget:self action:@selector(changeOpacity) forControlEvents:UIControlEventValueChanged];
     [self addSubview:_opacity];
+    _skinLabel=g3Text(self,@"虚拟按键皮肤");
+    _skinLabel.textAlignment=NSTextAlignmentLeft;
+    _skin=g3Button(self,nil,nil,NULL);
+    _skin.contentHorizontalAlignment=UIControlContentHorizontalAlignmentRight;
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"G3QuickOpacity":@.75,
         G3RumbleEnabledKey:@YES, G3RumbleStrengthKey:@(G3RumbleFullStrength)}];
     [self reload];
@@ -70,7 +78,15 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     _strength.alpha=_percent.alpha=_rumble.on ? 1 : .5;
     g3_pad_set_vibration_percent(_rumble.on ? percent : 0);
 }
+- (void)reloadSkin {
+    __weak G3LauncherControls *owner=self;
+    g3SkinPicker(_skin,g3SavedSkin(),^(const G3PadSkin *skin){
+        g3SaveSkin(skin);
+        [owner reloadSkin];
+    });
+}
 - (void)reload {
+    [self reloadSkin];
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     _opacity.value=[defaults floatForKey:@"G3QuickOpacity"];
     _opacityPercent.text=[NSString stringWithFormat:@"%.0f%%",_opacity.value*100];
@@ -100,6 +116,7 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     [defaults removeObjectForKey:@"G3QuickOpacity"];
     [defaults removeObjectForKey:G3RumbleEnabledKey];
     [defaults removeObjectForKey:G3RumbleStrengthKey];
+    g3SaveSkin(&g3PadSkins[0]);
     [self reload];
 }
 - (void)layoutSubviews {
@@ -108,14 +125,15 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     CGFloat size=MIN(23,MAX(14,row*.28)),sw=_rumble.bounds.size.width;
     _label.titleLabel.font=_strength.font=[UIFont systemFontOfSize:size weight:UIFontWeightMedium];
     _percent.font=[UIFont monospacedDigitSystemFontOfSize:size weight:UIFontWeightMedium];
-    _label.frame=CGRectMake(0,0,MAX(0,width-sw-9),row);
-    _rumble.center=CGPointMake(width-sw/2-4,row/2);
-    _rule.frame=CGRectMake(0,row,width,.5);
     CGFloat valueWidth=size*3.25,labelWidth=size*4.5;
     _opacityLabel.font=_strength.font;
     _opacityPercent.font=_percent.font;
     CGFloat labelSpace=MIN(width*.5,size*8.5), offset=labelSpace+8;
     BOOL narrow=width-offset-valueWidth<115;
+    if (narrow) row=self.bounds.size.height/5;
+    _label.frame=CGRectMake(0,0,MAX(0,width-sw-9),row);
+    _rumble.center=CGPointMake(width-sw/2-4,row/2);
+    _rule.frame=CGRectMake(0,row,width,.5);
     _strength.frame=CGRectMake(0,row,labelWidth,narrow ? row*.6 : row);
     _percent.frame=CGRectMake(width-valueWidth,row,valueWidth,_strength.frame.size.height);
     _slider.frame=narrow ? CGRectMake(0,row*1.6,width,row*.8) : CGRectMake(offset,row,width-offset-valueWidth-12,row);
@@ -123,5 +141,10 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     _opacityLabel.frame=CGRectMake(0,bottom,narrow ? width-valueWidth : labelSpace,_strength.frame.size.height);
     _opacityPercent.frame=CGRectMake(width-valueWidth,bottom,valueWidth,_strength.frame.size.height);
     _opacity.frame=CGRectOffset(_slider.frame,0,bottom-row);
+    _skinLabel.font=_skin.titleLabel.font=_strength.font;
+    CGFloat skinTop=ceil(self.bounds.size.height-row),split=floor(width*.48);
+    CGFloat skinHeight=floor(self.bounds.size.height)-skinTop;
+    _skinLabel.frame=CGRectMake(0,skinTop,split,skinHeight);
+    _skin.frame=CGRectMake(split,skinTop,floor(width)-split,skinHeight);
 }
 @end

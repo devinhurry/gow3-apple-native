@@ -74,6 +74,15 @@ to preview the opacity of all buttons and sticks together. **单键不透明度*
 adjusts just the selected control. At 0% overall opacity the controls still
 respond to touch. Landscape and portrait save separately.
 
+Choose **虚拟按键皮肤** in **设置 → 操控** or **悬浮齿轮 → 操控设置**.
+Both orientations use the same skin. The palette in **编辑当前按键布局**
+previews the skin until you save or cancel. Changing the artwork preserves
+button positions, touch targets and opacity. Classic labels remain the default.
+To add a skin, register a unique preference ID, menu name, frame, glyphs and
+colors in `PadSkin.h`. Both menus use that catalog. New artwork goes in
+`PadArtwork.h` as native paths on a 100-unit grid. Images are cached only
+in memory at the current control size and display scale.
+
 In **设置 → 操控**, **游戏震动** turns game rumble on or off and **震动强度**
 sets its strength from 0 to 100%. Rumble starts enabled at 100%. Turning it off
 preserves the selected strength. Game rumble follows the active gamepad,
@@ -341,6 +350,8 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 ### 游戏内快捷菜单和按键编辑
 
 - 点悬浮齿轮打开快捷菜单。拖动齿轮可调整位置，重启后保留。未接手柄时，点「虚拟手柄」直接切换显示。接入手柄后，在「操控方式」里选择手柄或虚拟手柄。隐藏齿轮后，三指双击屏幕可重新显示。
+- 在「设置 → 操控」或「悬浮齿轮 → 操控设置」里点「虚拟按键皮肤」，可选经典键位（默认）、白线圆键、斯巴达铜盾、墨迹彩标。横竖屏共用皮肤，换肤保留原来的布局、触控范围和不透明度。
+- 在「编辑当前按键布局」面板底部点调色盘可预览皮肤。点「保存」同时保存皮肤和布局，点「取消」恢复编辑前的样式和布局。
 - 「性能浮窗」有关闭、FPS 和性能三档。FPS 只显示实际上屏的帧率数字，性能模式还显示温度、慢帧比例、分辨率、CPU、GPU、内存和补帧耗时。「Metal 性能信息」可单独开关。
 - 在「分辨率」里切换画面比例、选择渲染分辨率、开关动态分辨率，或调整输出分辨率和 MetalFX 超分模式。「帧率」里可以即时调整原始帧率和开关补帧。开启补帧或更换档位后，会先显示原帧，等帧间隔稳定后再插入中间帧。
 - 点「完整设置」进入启动器设置页，点「返回游戏」继续当前游戏。齿轮不透明度在「操控」页调整。

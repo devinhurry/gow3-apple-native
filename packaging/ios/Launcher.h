@@ -181,6 +181,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 @property(nonatomic,copy) void (^resetPage)(BOOL diagnostics);
 @property(nonatomic,copy) void (^returnToGame)(void);
 - (void)openSettings;
+- (void)openControlSettings;
 - (void)goBack;
 - (void)summary:(NSString *)scene outputHeight:(unsigned)height cap:(unsigned)cap;
 - (void)discovery:(NSString *)status;
@@ -294,9 +295,11 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     return self;
 }
 - (void)importFile { [_choose sendActionsForControlEvents:UIControlEventTouchUpInside]; }
-- (void)openSettings {
+- (void)openSettings { [self openSettingsTab:_graphics]; }
+- (void)openControlSettings { [self openSettingsTab:_input]; }
+- (void)openSettingsTab:(UIButton *)tab {
     [_back setTitle:self.returnToGame ? @"‹ 返回游戏" : @"‹  返回" forState:UIControlStateNormal];
-    [self showTab:_graphics];
+    [self showTab:tab];
     _settings.hidden=NO; _home.hidden=YES;
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,_heading);
 }
@@ -315,6 +318,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _display.hidden=sender!=_graphics;
     _quality.hidden=sender!=_effects;
     _controls.hidden=sender!=_input;
+    if (sender==_input) [_controls reloadSkin];
     _logs.hidden=sender!=_diagnostics;
     for (UIButton *button in _tabs) {
         button.selected=button==sender;
