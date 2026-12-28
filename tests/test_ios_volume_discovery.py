@@ -44,11 +44,24 @@ class LauncherWiring(unittest.TestCase):
             alias=graphics_filename_alias(image,pins)
             self.assertEqual(alias.name,"shaders-2c5209.img")
             self.assertTrue(alias.samefile(image))
-            fresh=d/"new"; fresh.write_bytes(b"new")
+            self.assertEqual(graphics_filename_alias(image,pins),alias)
+            fresh=d/"new"; fresh.write_bytes(b"old")
             fresh.replace(image)
-            self.assertIsNone(graphics_filename_alias(image,pins))
+            pins["shader_image_sha256"]=hashlib.sha256(b"old").digest()
+            self.assertEqual(graphics_filename_alias(image,pins),alias)
+            self.assertFalse(alias.samefile(image))
+            fresh.write_bytes(b"new")
+            fresh.replace(image)
+            pins["shader_image_sha256"]=hashlib.sha256(b"new").digest()
+            with self.assertRaisesRegex(FileExistsError, "Different graphics"):
+                graphics_filename_alias(image,pins)
             self.assertEqual(alias.read_bytes(),b"old")
             self.assertEqual(image.read_bytes(),b"new")
+            alias.unlink()
+            alias.symlink_to(image)
+            with self.assertRaises(FileExistsError):
+                graphics_filename_alias(image,pins)
+            self.assertTrue(alias.is_symlink())
 
 
 @unittest.skipUnless(os.environ.get("GOW3_TOUCHNX") and shutil.which("xcrun"),"requires TouchNX image builder and Xcode")

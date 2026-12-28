@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from shader_image import has_legacy_seed, image_pins, pack, resources as image_resources
+from shader_image import graphics_filename, has_legacy_seed, image_pins, pack, resources as image_resources
 from supplement import compile_extra
 from play_deps import shader_libraries
 
@@ -53,20 +53,21 @@ def prepare_shaders(work, touchnx, jobs, source, output, *, prebuilt=False):
 
 
 def graphics_filename_alias(image, pins):
-    """Offer one conventional label without re-copying the gigabyte volume."""
-    label=pins.get("seed_fingerprint","")
-    if not isinstance(label,str) or len(label)!=64 or any(c not in "0123456789abcdef" for c in label):
-        raise ValueError("Missing canonical graphics fingerprint")
-    alias=image.with_name("shaders-"+label[:6]+".img")
+    """Require a numbered Play image without duplicating its storage."""
+    alias = image.with_name(graphics_filename(pins.get("seed_fingerprint")))
+    if image.is_symlink() or not image.is_file():
+        raise ValueError(f"Missing or unsafe graphics image: {image}")
     try:
-        os.link(image,alias,follow_symlinks=False)
-    except OSError:
-        if not alias.is_symlink() and alias.exists() and os.path.samefile(image,alias):
-            return alias
-        # Do not touch existing copies, even with a reused portable fingerprint.
-        print(f"Graphics copy name suggestion: {alias.name}; existing files left unchanged")
-        return None
-    print(f"Graphics package: {alias.name} (same bytes and storage as {image.name})")
+        os.link(image, alias, follow_symlinks=False)
+    except FileExistsError:
+        # Older packages can share the short label. Never replace one.
+        if alias.is_symlink() or not alias.is_file():
+            raise
+        if not alias.samefile(image):
+            with alias.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").digest() != pins["shader_image_sha256"]:
+                    raise FileExistsError(f"Different graphics image at {alias}. Use a new output directory.")
+    print(f"Graphics package: {alias}", flush=True)
     return alias
 
 

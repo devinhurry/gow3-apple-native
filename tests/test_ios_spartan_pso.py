@@ -177,15 +177,20 @@ class SpartanPSO(unittest.TestCase):
             base = pso_seed.encode(rows[:1], sp.TARGET)
             data = pso_seed.encode(rows[1:], sid)
             merged = pso_seed.encode(rows, sid)
-            report = dict(shader_id=sid, bundled_sha256=hashlib.sha256(merged).hexdigest(),
+            report = dict(shader_id=sid, fingerprint="cecd1c" + "0"*58,
+                          bundled_sha256=hashlib.sha256(merged).hexdigest(),
                           prediction_sha256=hashlib.sha256(data).hexdigest(),
                           image_sha256=hashlib.sha256(b"test").hexdigest())
             with patch.object(sp.shader_image, "repository_seed", return_value=base), \
                     patch.object(sp.shader_image, "bundled_seed", return_value=merged):
                 with self.assertRaisesRegex(ValueError, "seed changed"):
                     sp.publish(args, root, merged, report)
+                with self.assertRaisesRegex(ValueError, "fingerprint"):
+                    sp.publish(args, root, data, dict(report, fingerprint="cecd1c"))
                 self.assertFalse(args.out.exists())
                 sp.publish(args, root, data, report)
+            self.assertEqual([p.name for p in args.out.glob("*.img")], ["shaders-cecd1c.img"])
+            self.assertEqual((args.out/"shaders-cecd1c.img").read_bytes(), b"test")
             self.assertEqual((args.out/"spartan.tsv").read_bytes(), data)
             self.assertEqual((args.out/(sid+".tsv")).read_bytes(), merged)
 

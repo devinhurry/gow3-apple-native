@@ -466,6 +466,7 @@ def finish(rows, counts, skipped, results, banks, observations=(), shader_id=TAR
 
 def publish(a, work, data, report):
     sid = report["shader_id"]
+    filename = shader_image.graphics_filename(report["fingerprint"])
     base = pso_seed.iter_rows(shader_image.repository_seed(TARGET), pso_seed.SEED_MAGIC, TARGET)
     predictions = pso_seed.iter_rows(data, pso_seed.SEED_MAGIC, sid)
     bundle = pso_seed.encode(pso_seed.merge_rows([base, predictions]), sid)
@@ -475,7 +476,7 @@ def publish(a, work, data, report):
     with tempfile.TemporaryDirectory(dir=a.out.parent) as d:
         stage = Path(d) / "result"
         stage.mkdir()
-        image = stage / "shaders.img"
+        image = stage / filename
         shutil.copyfile(work / "shaders.img", image)
         with image.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != report["image_sha256"]:
@@ -486,6 +487,7 @@ def publish(a, work, data, report):
             raise ValueError("Packaged PSO seed does not match the conversion")
         (stage / "conversion.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
         stage.rename(a.out)
+    print(f"Graphics package: {a.out / filename}", flush=True)
 
 
 def main():

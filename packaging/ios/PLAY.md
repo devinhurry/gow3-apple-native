@@ -28,9 +28,10 @@ select files, or copy both into the app’s Files folder.
 When several game volumes are present, select one from the menu. Restart the
 app to switch packs. Use local files for random access during play.
 
-Use the graphics image beside the IPA. Its suggested name is
-`shaders-<six digit fingerprint>.img`; `shaders.img` remains available for
-existing tools. The name is optional. In the Files app, any top-level
+Use the numbered graphics image beside the IPA, `shaders-<first six fingerprint characters>.img`.
+Play keeps `shaders.img` for build tools. If a different image already uses the
+same number, build in a separate output directory. The app identifies files by
+content even after a rename. In the Files app, any top-level
 `.img` in the game's Documents folder can be discovered by content.
 The picker also accepts a valid graphics package with another extension.
 An explicitly selected, compatible package takes priority; otherwise a
@@ -585,7 +586,9 @@ python3.12 -B packaging/ios/spartan_pso.py \
   `spartan.tsv` 只含转换得到的预测，按完整编号命名的清单还包含原包的实采记录。
   可重复传入 `--capture /path/to/pso_seed_capture.tsv` 比较旧包的固定库描述，
   这些记录不会加入转换结果。设备本地的动态函数需要另用原始变体记录检查。
-- 保持输出的 `shaders.img` 和 `<完整 shader_id>.tsv` 在同一目录，用该镜像作为
+- Spartan 转换器导出的图形包名为 `shaders-<指纹前六位>.img`，例如 `shaders-cecd1c.img`。
+  编号取自 `conversion.json` 的 `fingerprint`，与 Play 选包界面一致。
+  保持该镜像和 `<完整 shader_id>.tsv` 在同一目录，用该镜像作为
   `--play-shaders` 重建 Mac 和 iPhone Play。打包器检查清单身份、库和阶段，
   缺少配套清单会报错。签名后的 App 内含清单，设备只需配套的外置图形包。
   原始采集、生成的库、新清单和设备缓存均留在本机。旧版离线顶点编译中间文件

@@ -93,6 +93,14 @@ def image_pins(touchnx, image):
     return _inspect(touchnx, image)[1]
 
 
+def graphics_filename(fingerprint):
+    """Use the same six characters that Play displays in the image picker."""
+    if not isinstance(fingerprint, str) or len(fingerprint) != 64 or any(
+            c not in "0123456789abcdef" for c in fingerprint):
+        raise ValueError("Missing canonical graphics fingerprint")
+    return f"shaders-{fingerprint[:6]}.img"
+
+
 def read_native(touchnx, image, pins):
     raw, expected = _inspect(touchnx, image)
     for name, value in expected.items():
