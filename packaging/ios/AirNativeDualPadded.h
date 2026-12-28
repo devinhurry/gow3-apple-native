@@ -21,6 +21,7 @@ static inline size_t g3AirDualPaddedCandidate(unsigned width,unsigned height,
 
 #if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
 #include "PlayAspect.h"
+#include "DualColorLayout.h"
 
 static inline size_t g3PlayPaddedSource(unsigned width,unsigned height,unsigned pitch) {
 #if G3_PLAY_ASPECT
@@ -42,5 +43,5 @@ static inline bool g3PlayDualAttachments(const uint32_t *c,unsigned pitch,size_t
            c[0x31a]==slice && c[0x329]==slice && c[0x31d]==0x1ca && c[0x32c]==0x1ce;
 }
 
-bool g3PlayDualLease(uintptr_t,uintptr_t,uintptr_t,size_t,void *);
+bool g3PlayDualLease(uintptr_t,uintptr_t,uintptr_t,size_t,G3DualPixel *);
 #endif

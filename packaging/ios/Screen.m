@@ -2321,6 +2321,20 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #include "Compute.inc"
 #endif
 
+- (BOOL)rejectPost:(const G3Draw *)draw stage:(G3DualStage)stage {
+    if (draw->second) {
+        G3DepthOwnerState owner=G3DepthOwnerUnchecked;
+        id<MTLTexture> source=G3_SURFACE_GET(draw->color_source);
+        [_replay valid:@(draw->color_source) depthOwner:&owner];
+        const char *name=g3_render_dual_failure(stage,draw->width,draw->height,draw->tex_pitch,
+                                                (unsigned)source.sampleCount,owner);
+        g3RenderLog("metal-dual-failed stage=%s draw=%ux%u pitch=%u source=%lux%lu/%lux owner=%s surfaces=%u single=%d",
+                    name,draw->width,draw->height,draw->tex_pitch,(unsigned long)source.width,(unsigned long)source.height,
+                    (unsigned long)source.sampleCount,g3_depth_owner_reason(owner),(unsigned)G3_SURFACE_COUNT,_singleSample);
+    }
+    return NO;
+}
+
 - (BOOL)drawGuest:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const BOOL continueCompute=_ps4ComputeEncoder && !_pass && !_pendingDepth && !_replay.shouldSubmit &&
         (draw->compute_path==G3CSAmbient || draw->compute_path==G3CSVolume);
@@ -2332,11 +2346,11 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             g3Matches(_pass.depth,draw->width,draw->height) &&
             _pass.depth.sampleCount==hostSamples(draw->depth_samples,_singleSample) && [_replay valid:@(draw->address)])
             _pass->discardDepth=YES;
-        if (![self finishGeometry:reason error:error]) return NO;
+        if (![self finishGeometry:reason error:error]) return [self rejectPost:draw stage:G3DualFinish];
     }
     if (!_pass && !_pendingDepth && _replay.shouldSubmit &&
-        ![_replay submit:NO reason:G3Capacity error:error]) return NO;
-    if (![_replay begin:error]) return NO;
+        ![_replay submit:NO reason:G3Capacity error:error]) return [self rejectPost:draw stage:G3DualSubmit];
+    if (![_replay begin:error]) return [self rejectPost:draw stage:G3DualBegin];
     if (_textureUsageMode!=G3TextureAdaptive || draw->cs)
         [self invalidateColorResolveAt:draw->address];
     if (draw->depth_sync) {
@@ -2375,7 +2389,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     const BOOL priorValid=prior && [_replay valid:@(draw->address)];
     id<MTLTexture> target=slot<16 ? _targets[slot] : mask
         ? [self surface:draw policy:G3SurfaceReplace] : [self surface:draw];
-    if (!target || (!draw->depth_samples && target.sampleCount != hostSamples(draw->color_samples,_singleSample))) return NO;
+    if (!target || (!draw->depth_samples && target.sampleCount != hostSamples(draw->color_samples,_singleSample))) return [self rejectPost:draw stage:G3DualPrimary];
     if (draw->depth_samples) {
         if (slot!=16) return NO;
         g3DepthWritten(&_depthResolve,target,NO);
@@ -2385,18 +2399,18 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         return YES;
     }
     if (target.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB && target.pixelFormat != MTLPixelFormatBGRA8Unorm &&
-        target.pixelFormat!=MTLPixelFormatRG16Float && !(draw->input_z && target.pixelFormat==MTLPixelFormatR32Float)) return NO;
+        target.pixelFormat!=MTLPixelFormatRG16Float && !(draw->input_z && target.pixelFormat==MTLPixelFormatR32Float)) return [self rejectPost:draw stage:G3DualFormat];
     id<MTLRenderPipelineState> pipeline = [self pipeline:draw format:target.pixelFormat error:error];
-    if (!pipeline) return NO;
+    if (!pipeline) return [self rejectPost:draw stage:G3DualPipeline];
     // Leave the translated 16384x16384 viewport in normalized coordinates.
     // The Metal viewport below maps the full viewport into this VideoOut slot.
     G3PostData data = {.aux.viewport={8192,8192,8192,8192}};
     if (draw->fragment_bytes>sizeof(draw->fragment_params) ||
-        draw->vertex_bytes>sizeof(draw->vertex_params)) return NO;
+        draw->vertex_bytes>sizeof(draw->vertex_params)) return [self rejectPost:draw stage:G3DualParams];
     // Dual-output resolve reads one source texel at the raster position.
     // Both attachments and the resolved input have identical physical sizes.
     if (draw->second) {
-        if (!g3GuestScene(&data.aux,target.width,target.height)) return NO;
+        if (!g3GuestScene(&data.aux,target.width,target.height)) return [self rejectPost:draw stage:G3DualScene];
     } else if (!g3GuestDimensions(&data.aux,target.width,target.height,draw->width,draw->height)) return NO;
     memcpy(data.color,draw->color,sizeof(draw->color));
     data.sizes[1] = sizeof(draw->color);
@@ -2428,16 +2442,25 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         G3Draw attachment = *draw;
         attachment.address = draw->second;
         second = [self surface:&attachment policy:G3SurfaceDiscardStale]; // DontCare on this second attachment
-        if (!second || second==target) return NO;
+        if (!second) return [self rejectPost:draw stage:G3DualSecond];
+        if (second==target) return [self rejectPost:draw stage:G3DualAlias];
         id<MTLTexture> ms=G3_SURFACE_GET(draw->color_source);
         if (ms) {
-            if (_singleSample && ms.sampleCount==1 && [_twoSampleSurfaces containsObject:@(draw->color_source)])
+            BOOL collapsed=_singleSample && ms.sampleCount==1 && [_twoSampleSurfaces containsObject:@(draw->color_source)];
+            if (collapsed)
                 image=[self colorView:ms address:draw->color_source format:target.pixelFormat swizzle:YES];
-            else image=g3BGR([self resolveColor:ms address:draw->color_source format:target.pixelFormat], target.pixelFormat);
-        } else {
-            // During initial loading the guest binds a uniform tiled MSAA
-            // image before the first scene pass. Prove uniformity over the
-            // entire allocation, including padding and both samples.
+            else if (ms.sampleCount>1)
+                image=g3BGR([self resolveColor:ms address:draw->color_source format:target.pixelFormat], target.pixelFormat);
+            if (!image) {
+                G3DepthOwnerState owner;
+                if ([_replay valid:@(draw->color_source) depthOwner:&owner])
+                    return [self rejectPost:draw stage:collapsed ? G3DualView : ms.sampleCount>1 ? G3DualResolve : G3DualSamples];
+                if (owner!=G3DepthOwnerRemapped) return [self rejectPost:draw stage:G3DualOwner];
+            }
+        }
+        if (!image) {
+            // A new allocation may contain a uniform tiled MSAA clear before
+            // the first scene pass. Check every word, including padding.
 #if G3_INTERNAL_540_LOCAL_PROOF
             const BOOL local540=YES;
 #else
@@ -2448,33 +2471,24 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             const size_t padded=g3PlayPaddedSource(draw->width,draw->height,draw->tex_pitch);
             if (padded) length=padded;
 #endif
-            if(!length) return NO;
-            NSMutableData *bytes=[NSMutableData dataWithLength:length];
-            if (!bytes) return NO;
+            if (!length) return [self rejectPost:draw stage:G3DualLayout];
+            uint64_t epoch=ms ? [_replay remappedColorBacking:draw->color_source bytes:length] : 0;
+            if (ms && !epoch) return [self rejectPost:draw stage:G3DualOwner];
+            G3DualPixel clear;
+            const BOOL copied=
 #if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
-            const BOOL copied=padded ? g3PlayDualLease(draw->address,draw->second,draw->color_source,length,bytes.mutableBytes)
-                                     : g3Read(draw->color_source,bytes.mutableBytes,length);
-#else
-            const BOOL copied=g3Read(draw->color_source,bytes.mutableBytes,length);
+                padded ? g3PlayDualLease(draw->address,draw->second,draw->color_source,length,&clear) :
 #endif
-            if (!copied || memcmp(bytes.bytes,(const uint8_t *)bytes.bytes+4,length-4)) return NO;
-            MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:target.pixelFormat
-                                                            width:target.width height:target.height mipmapped:NO];
-            desc.storageMode=MTLStorageModeShared;
-            desc.usage=MTLTextureUsageShaderRead;
-            image=[_device newTextureWithDescriptor:desc];
-            // The uniform source was proved over guest storage. A larger
-            // physical surface needs its own complete upload.
-            if (target.width*target.height*4>length) {
-                uint32_t pixel;
-                memcpy(&pixel,bytes.bytes,4);
-                bytes.length=target.width*target.height*4;
-                memset_pattern4(bytes.mutableBytes,&pixel,bytes.length);
-            }
-            [image replaceRegion:MTLRegionMake2D(0,0,target.width,target.height) mipmapLevel:0
-                       withBytes:bytes.bytes bytesPerRow:target.width*4];
+                g3ReadDualPixel(draw->color_source,length,&clear);
+            if (!copied || (ms && runtime_memory_metal_generation()!=epoch))
+                return [self rejectPost:draw stage:G3DualRead];
+            if (!clear.uniform) return [self rejectPost:draw stage:G3DualNonuniform];
+            image=[self newUniformColor:clear.pixel target:target];
+            if (!image) return [self rejectPost:draw stage:G3DualUpload];
         }
-        if (!image || image.width!=target.width || image.height!=target.height) return NO;
+        if (image.width!=target.width || image.height!=target.height ||
+            second.width!=target.width || second.height!=target.height)
+            return [self rejectPost:draw stage:G3DualExtent];
     } else if (draw->vertex_count) {
         unsigned input=gow3_ios_slot(draw->color_source);
         id<MTLTexture> previous = input<16 ? _targets[input] : G3_SURFACE_GET(draw->color_source);
@@ -2527,7 +2541,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     // only after it has selected the final submission and its residency set.
     id<MTLResidencySet> resources = _replay.residency;
     id<MTL4CommandBuffer> commands = _replay.commands;
-    if (!resources || !commands) return NO;
+    if (!resources || !commands) return [self rejectPost:draw stage:G3DualCommands];
     if (textures>12 || samplers>12) return NO;
     id<MTL4ArgumentTable> table=_replay.fragment;
 #if G3_PLAY_ASPECT
@@ -2536,11 +2550,11 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     if (draw->second || draw->vertex_count==4) {
         G3PlayExtent logical=draw->second ? (G3PlayExtent){draw->width,draw->height}
                                           : (G3PlayExtent){draw->tex_width,draw->tex_height};
-        if (!logical.width || !logical.height) return NO;
+        if (!logical.width || !logical.height) return [self rejectPost:draw stage:G3DualScene];
         g3ScalePixelUV(data.vertices,draw->second ? 3 : 4,logical,(G3PlayExtent){image.width,image.height});
     }
 #endif
-    if (!g3PostUpload(_replay,table,&data,image!=nil)) return NO;
+    if (!g3PostUpload(_replay,table,&data,image!=nil)) return [self rejectPost:draw stage:G3DualFragment];
     if (separateVertex) {
         memcpy(data.color,draw->vertex_params,sizeof(draw->vertex_params));
 #if G3_PLAY_ASPECT
@@ -2551,7 +2565,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #endif
         data.sizes[1] = draw->vertex_bytes ?: 16;
         vertexTable=_replay.vertex;
-        if (!g3PostUpload(_replay,vertexTable,&data,YES)) return NO;
+        if (!g3PostUpload(_replay,vertexTable,&data,YES)) return [self rejectPost:draw stage:G3DualVertex];
     }
     if (image) {
         // The depth-mask shader reads its indirect T# and sampler before
@@ -2619,7 +2633,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     }
 #endif
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
-    if (!encoder) return NO;
+    if (!encoder) return [self rejectPost:draw stage:G3DualEncoder];
     g3OrderDraw(encoder,NO);
     g3ProfileStart(encoder,'R',pass);
     g3ProfileProgram(encoder,"fullscreen",draw->ps,draw->width,draw->height,1);

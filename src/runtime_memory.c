@@ -1367,6 +1367,36 @@ int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size) {
     return valid;
 }
 
+#include "../packaging/ios/DualColorLayout.h"
+// Check both samples and all padding under one mapping lock. Compare each
+// block to the first pixel as well as checking uniformity within the block.
+static bool dual_pixel_locked(uintptr_t address,size_t bytes,G3DualPixel *result) {
+    uint32_t words[1024];
+    const uint64_t generation=metal_read_generation();
+    uint32_t pixel=0;
+    for (size_t offset=0;offset<bytes;) {
+        size_t length=bytes-offset;
+        if (length>sizeof(words)) length=sizeof(words);
+        if (!metal_snapshot_locked(address+offset,words,length,generation)) return false;
+        if (!offset) pixel=words[0];
+        if (pixel!=words[0] || memcmp(words,words+1,length-sizeof(pixel))) {
+            *result=(G3DualPixel){0,false};
+            return true;
+        }
+        offset+=length;
+    }
+    *result=(G3DualPixel){pixel,true};
+    return true;
+}
+
+bool g3ReadDualPixel(uintptr_t address,size_t bytes,G3DualPixel *result) {
+    if (!address || !result || !bytes || bytes%8 || bytes>64u*1024*1024 || bytes>UINTPTR_MAX-address) return false;
+    read_lock();
+    bool ok=dual_pixel_locked(address,bytes,result);
+    read_unlock();
+    return ok;
+}
+
 // A stage's descriptors and attributes share one mapping generation. Keep
 // reads in compiler order and never touch gaps, even within a single VMA.
 unsigned runtime_memory_metal_stage(const G3StageRead *reads,unsigned count) {
@@ -1533,7 +1563,7 @@ done:
 #include "../packaging/ios/AirNativeDualPadded.h"
 // Both color attachments and the multisample source have the same padded
 // geometry. Validate their ownership under the same lock as the readback.
-bool g3PlayDualLease(uintptr_t cb0,uintptr_t cb1,uintptr_t src,size_t sourceBytes,void *readPixels) {
+bool g3PlayDualLease(uintptr_t cb0,uintptr_t cb1,uintptr_t src,size_t sourceBytes,G3DualPixel *result) {
     if (!sourceBytes || sourceBytes%8) return false;
     const uintptr_t bases[]={cb0,cb1,src};
     const uint64_t spans[]={sourceBytes/2,sourceBytes/2,sourceBytes};
@@ -1561,8 +1591,7 @@ bool g3PlayDualLease(uintptr_t cb0,uintptr_t cb1,uintptr_t src,size_t sourceByte
         for (unsigned j=0;j<k;++j)
             if (physical[k]<physical[j]+spans[j] && physical[j]<physical[k]+spans[k]) goto done;
     }
-    if (readPixels) read_backing_locked(src,readPixels,sourceBytes);
-    ok=true;
+    ok=!result || dual_pixel_locked(src,sourceBytes,result);
 done:
     read_unlock();
     return ok;

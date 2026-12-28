@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Exercise the real Metal-window resolver with controlled VMA changes. */
 #undef NDEBUG
+#define G3_AIR_NATIVE_DUAL_PADDED_PROOF 1
 #include "../src/runtime_memory.c"
 #include <assert.h>
 #include <sched.h>
@@ -142,13 +143,27 @@ static void real_mapping(void) {
     /* Mac Play must work without the mobile temporary directory. */
     assert(!unsetenv("TMPDIR"));
     int64_t physical=-1;
-    assert(!direct_allocate(0,(int64_t)POOL_SIZE,8*PAGE,PAGE,0,&physical));
+    assert(!direct_allocate(0,(int64_t)POOL_SIZE,8*PAGE,PAGE,3,&physical));
     assert(fcntl(pool_fd,F_GETFD)==FD_CLOEXEC);
     void *p=NULL,*a=NULL;
     assert(!direct_map(&p,4*PAGE,3,0,physical,0));
     assert(!direct_map(&a,2*PAGE,3,0,physical,0));
     assert(resolve((uintptr_t)p+32,128,(uint64_t)physical+32)==pool_fd);
     assert(resolve((uintptr_t)a+32,128,(uint64_t)physical+32)==pool_fd);
+    uintptr_t src=(uintptr_t)p, cb0=src+2*PAGE, cb1=src+3*PAGE;
+    G3DualPixel clear;
+    const uint32_t solid=0x98765432;
+    memset_pattern4(p,&solid,2*PAGE);
+    assert(g3PlayDualLease(cb0,cb1,src,2*PAGE,NULL));
+    assert(g3PlayDualLease(cb0,cb1,src,2*PAGE,&clear) && clear.uniform && clear.pixel==solid);
+    assert(g3ReadDualPixel(src,2*PAGE,&clear) && clear.uniform && clear.pixel==solid);
+    assert(!g3PlayDualLease(cb0,(uintptr_t)a,src,2*PAGE,&clear));
+    assert(!g3ReadDualPixel(src,7,&clear) && !g3ReadDualPixel(UINTPTR_MAX-3,8,&clear));
+    ((uint8_t *)p)[2*PAGE-1]^=1;
+    assert(g3PlayDualLease(cb0,cb1,src,2*PAGE,&clear) && !clear.uniform);
+    memset((uint8_t *)p+4096,0,2*PAGE-4096);
+    assert(g3ReadDualPixel(src,2*PAGE,&clear) && !clear.uniform);
+    memset(p,0,2*PAGE);
     ((uint8_t *)p)[32]=0x45;
     assert(((uint8_t *)a)[32]==0x45);
     uint8_t out[128];

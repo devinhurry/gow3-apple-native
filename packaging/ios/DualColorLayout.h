@@ -2,6 +2,11 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+
+typedef struct { uint32_t pixel; bool uniform; } G3DualPixel;
+bool g3ReadDualPixel(uintptr_t address,size_t bytes,G3DualPixel *result);
+
 // The ADR's admitted descriptor is base-console tile mode 14, BGRA8, 2x.
 // Its existing proof assumes 128x64 macro tiles. A local 540p candidate
 // permits only the verified single padding case, not arbitrary pitches.

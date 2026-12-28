@@ -15,7 +15,7 @@
                                                             width:source.width height:source.height mipmapped:NO];
     desc.storageMode=MTLStorageModePrivate;
     desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
-    resolved=[_device newTextureWithDescriptor:desc];
+    resolved=[self newRenderTexture:desc];
     NSError *error=nil;
     id<MTLResidencySet> set=_replay.residency;
     id<MTL4CommandBuffer> commands=_replay.commands;

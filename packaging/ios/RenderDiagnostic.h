@@ -25,6 +25,15 @@ typedef enum {
     G3DepthOwnerInvalidated, G3DepthOwnerPendingWrite, G3DepthOwnerMappingUnstable,
     G3DepthOwnerRemapped
 } G3DepthOwnerState;
+typedef enum {
+    G3DualFinish, G3DualSubmit, G3DualBegin, G3DualPrimary, G3DualFormat, G3DualPipeline,
+    G3DualParams, G3DualScene, G3DualSecond, G3DualAlias, G3DualOwner, G3DualSamples,
+    G3DualView, G3DualResolve, G3DualLayout, G3DualRead, G3DualNonuniform, G3DualUpload,
+    G3DualExtent, G3DualCommands, G3DualFragment, G3DualVertex, G3DualEncoder
+} G3DualStage;
+const char *g3_render_dual_failure(G3DualStage stage,unsigned width,unsigned height,unsigned pitch,
+                                   unsigned samples,G3DepthOwnerState owner);
+void g3_render_dual_report(char *out,unsigned capacity);
 const char *g3_depth_owner_reason(G3DepthOwnerState owner);
 typedef enum {
     G3DepthBasesUncaptured, G3DepthBasesSame, G3DepthBasesDifferent,

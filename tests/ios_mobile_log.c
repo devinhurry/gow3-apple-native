@@ -76,8 +76,14 @@ int main(int argc,char **argv) {
         assert(!strcmp(alert.reason,"Metal 4 fullscreen pass"));
         assert(strstr(alert.shader,"reflection-layout-rejected"));
         g3_render_shader_reset();
+        g3_render_dual_failure(G3DualOwner,1564,720,1664,1,G3DepthOwnerInvalidated);
+        g3_render_dual_failure(G3DualUpload,1,2,3,4,G3DepthOwnerValid);
+        alert=g3_mobile_log_game_alert("Metal 4 dual color pass",NULL,false,0);
+        assert(!strcmp(alert.shader,"\ndual-color: stage=source-owner draw=1564x720 pitch=1664 sourceSamples=1 owner=invalidated"));
         alert=g3_mobile_log_game_alert("/private/missing","/private/secret",false,0);
         assert(!strcmp(alert.reason,"unclassified") && !alert.shader[0]);
+        g3_render_shader_reset();
+        g3_render_dual_report(report,sizeof(report)); assert(!report[0]);
         return 0;
     }
     g3_render_shader_reset();

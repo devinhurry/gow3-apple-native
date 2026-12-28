@@ -175,6 +175,46 @@
                                                          MTLTextureSwizzleZero,MTLTextureSwizzleOne)];
 }
 
+// Reclaim only idle mappings and sampled images past their last GPU reader.
+// Never recycle a render target, change its format or reduce its sample count.
+- (id<MTLTexture>)newRenderTexture:(MTLTextureDescriptor *)desc {
+    id<MTLTexture> texture=[_device newTextureWithDescriptor:desc];
+    if (texture) return texture;
+    long long available=g3ProcessHeadroom();
+    int64_t windows=[_replay reclaimIdleWindows];
+    if (windows<0) {
+        g3RenderLog("gnm-render-window-index-failed");
+        return nil;
+    }
+    uint64_t reclaimed=[_replay reclaimSampledTextures];
+    if (windows || reclaimed) texture=[_device newTextureWithDescriptor:desc];
+    g3RenderLog("gnm-render-allocation size=%lux%lu format=%lu samples=%lu storage=%lu windowBytes=%lld evictedBytes=%llu availableBytes=%lld recovered=%d",
+                (unsigned long)desc.width,(unsigned long)desc.height,(unsigned long)desc.pixelFormat,
+                (unsigned long)desc.sampleCount,(unsigned long)desc.storageMode,(long long)windows,
+                (unsigned long long)reclaimed,available,texture!=nil);
+    return texture;
+}
+
+- (id<MTLTexture>)newUniformColor:(uint32_t)pixel target:(id<MTLTexture>)target {
+    // Upload the physical scene extent, which may exceed the guest extent.
+    if (!target.width || target.width>16384 || !target.height || !g3BGRAColor(target.pixelFormat)) return nil;
+    MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:target.pixelFormat
+                                                    width:target.width height:target.height mipmapped:NO];
+    desc.storageMode=MTLStorageModeShared;
+    desc.usage=MTLTextureUsageShaderRead;
+    id<MTLTexture> image=[self newRenderTexture:desc];
+    if (!image) return nil;
+    NSUInteger row=target.width*4, rows=MIN(target.height,65536/row);
+    void *stripe=malloc(rows*row);
+    if (!stripe) return nil;
+    memset_pattern4(stripe,&pixel,rows*row);
+    for (NSUInteger y=0;y<target.height;y+=rows)
+        [image replaceRegion:MTLRegionMake2D(0,y,target.width,MIN(rows,target.height-y)) mipmapLevel:0
+                   withBytes:stripe bytesPerRow:row];
+    free(stripe);
+    return image;
+}
+
 - (id<MTLTexture>)surface:(const G3Draw *)draw policy:(unsigned)policy {
     MTLPixelFormat format = draw->depth_samples ? MTLPixelFormatDepth32Float_Stencil8 :
         draw->format == 0x61714 ? MTLPixelFormatRG16Float :
@@ -216,7 +256,7 @@
     NSUInteger extent;
     if (!g3TextureSurfaceBytes(draw->width,draw->height,guest,&extent)) return nil;
     desc.usage=g3TextureUsageForSurface(_textureUsageMode,_textureApple5,desc,draw->depth_samples!=0);
-    target = [_device newTextureWithDescriptor:desc];
+    target = [self newRenderTexture:desc];
     if (target) {
         g3TagScene(target,logical);
         BOOL minimal=!(target.usage&MTLTextureUsagePixelFormatView);

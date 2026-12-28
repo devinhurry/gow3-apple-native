@@ -57,6 +57,19 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
 #define G3_SURFACE_COUNT (_surfaceMap.n)
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"owner invariant line %d: %s\n",__LINE__,#x); return NO; } } while (0)
 
+#define g3ProcessHeadroom() (-1LL)
+#define g3RenderLog(...) do { fprintf(stderr,__VA_ARGS__); fputc('\n',stderr); } while (0)
+
+@interface RenderProbe : NSObject
+@property(nonatomic) id<MTLDevice> device;
+@property(nonatomic) unsigned attempts;
+@end
+@implementation RenderProbe
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc {
+    return ++_attempts==1 ? nil : [_device newTextureWithDescriptor:desc];
+}
+@end
+
 @interface OwnerFixture : NSObject {
     id<MTLDevice> _device;
     G3MetalReplay *_replay;
@@ -102,6 +115,20 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     id<MTLTexture> old=[device newTextureWithDescriptor:d], replacement=[device newTextureWithDescriptor:d];
     CHECK(old && replacement);
     CHECK([self installAdaptiveSurface:old address:0x1000 bytes:256 upgradeable:YES]);
+    // The original allocation is still live. A partial remap and a live
+    // GPU owner at the new VA must both prevent the uniform clear path.
+    CHECK(![_replay remappedColorBacking:0x1000 bytes:512]);
+    remap+=128; generation+=2;
+    CHECK(![_replay remappedColorBacking:0x1000 bytes:512]);
+    remap+=1024; generation+=2;
+    CHECK([_replay remappedColorBacking:0x1000 bytes:512]==generation);
+    CHECK([_replay registerTextureTarget:0x2000 bytes:256 owner:nil]);
+    CHECK(![_replay remappedColorBacking:0x1000 bytes:512]);
+    [_replay forget:@0x2000];
+    movingMapping=YES;
+    CHECK(![_replay remappedColorBacking:0x1000 bytes:512]);
+    movingMapping=NO; remap=0x100; generation+=2;
+    CHECK([self validColorSource:old address:0x1000]);
     _pass=[G3Pass new];
     _pass.base=old;
     _pass->logicalColor=(G3PlayExtent){16,12};
@@ -318,6 +345,34 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     _resolved=[NSMutableDictionary new]; _resolvedEpochs=[NSMutableDictionary new];
     _resolvedSources=[NSMapTable strongToWeakObjectsMapTable];
     _twoSampleSurfaces=[NSMutableSet new]; _stencilAddresses=[NSMutableDictionary new];
+
+    // Force a failed allocation before and after the cache reader retires.
+    MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB
+                                                     width:1564 height:23 mipmapped:NO];
+    desc.storageMode=MTLStorageModePrivate;
+    desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+    CHECK([_replay begin:&error]);
+    NSData *key=[@"sample" dataUsingEncoding:NSUTF8StringEncoding];
+    CHECK([_replay cacheSampled:[device newTextureWithDescriptor:desc] key:key address:0x1000 bytes:256 generation:generation]);
+    RenderProbe *probe=[RenderProbe new]; probe.device=device; _device=(id)probe;
+    CHECK(![self newRenderTexture:desc] && probe.attempts==1);
+    CHECK([_replay sampled:key]!=nil);
+    [_replay encoded:@[]];
+    CHECK([_replay submit:YES error:&error] && [_replay begin:&error]);
+    probe.attempts=0;
+    id<MTLTexture> target=[self newRenderTexture:desc];
+    CHECK(target && probe.attempts==2 && ![_replay sampled:key]);
+    CHECK(target.storageMode==desc.storageMode && target.pixelFormat==desc.pixelFormat && target.usage==desc.usage);
+    _device=device;
+    const uint32_t color=0x8dfeed19;
+    id<MTLTexture> image=[self newUniformColor:color target:target];
+    CHECK(image.width==1564 && image.height==23 && image.pixelFormat==target.pixelFormat);
+    uint32_t row[1564];
+    for (unsigned y=0;y<23;y++) {
+        [image getBytes:row bytesPerRow:sizeof(row) fromRegion:MTLRegionMake2D(0,y,1564,1) mipmapLevel:0];
+        for (unsigned x=0;x<1564;x++) CHECK(row[x]==color);
+    }
+    CHECK([_replay submit:YES error:&error]);
 
     G3Draw base={.address=0x1000,.width=8,.height=8,.color_samples=1};
     G3Draw unrelated={.address=0x1400,.width=8,.height=8,.color_samples=1};

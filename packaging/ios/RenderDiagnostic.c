@@ -15,6 +15,29 @@ typedef struct {
     unsigned line;
     G3DepthAttachmentInfo info;
 } G3DepthFailure;
+static char dualFailure[160];
+const char *g3_render_dual_failure(G3DualStage stage,unsigned width,unsigned height,unsigned pitch,
+                                   unsigned samples,G3DepthOwnerState owner) {
+    static const char *const stages[]={
+        "finish","submit","begin","primary","format","pipeline","params","scene","second","alias",
+        "source-owner","source-samples","source-view","source-resolve","source-layout","source-read",
+        "source-nonuniform","source-upload","extent","commands","fragment-upload","vertex-upload","encoder"
+    };
+    _Static_assert(sizeof(stages)/sizeof(*stages)==G3DualEncoder+1,"dual stage labels");
+    const char *name=(unsigned)stage<=G3DualEncoder ? stages[stage] : "unclassified";
+    pthread_mutex_lock(&shaderLock);
+    if (!dualFailure[0])
+        snprintf(dualFailure,sizeof(dualFailure),"\ndual-color: stage=%s draw=%ux%u pitch=%u sourceSamples=%u owner=%s",
+                 name,width,height,pitch,samples,g3_depth_owner_reason(owner));
+    pthread_mutex_unlock(&shaderLock);
+    return name;
+}
+void g3_render_dual_report(char *out,unsigned capacity) {
+    if (!out || !capacity) return;
+    pthread_mutex_lock(&shaderLock);
+    snprintf(out,capacity,"%s",dualFailure);
+    pthread_mutex_unlock(&shaderLock);
+}
 static _Thread_local G3DepthFailure depthPending;
 static _Thread_local uint64_t depthPendingJob,depthPendingBoot;
 static _Atomic uint64_t depthBoot;
@@ -71,7 +94,9 @@ void g3_render_indexed_resource_failure(bool fragment,unsigned long long vs,unsi
     pthread_mutex_unlock(&shaderLock);
 }
 void g3_render_shader_reset(void) {
-    pthread_mutex_lock(&shaderLock); memset(shaderStage,0,sizeof(shaderStage)); memset(&indexedFailure,0,sizeof(indexedFailure)); memset(&depthWinner,0,sizeof(depthWinner)); atomic_fetch_add_explicit(&depthBoot,1,memory_order_release); pthread_mutex_unlock(&shaderLock);
+    pthread_mutex_lock(&shaderLock);
+    dualFailure[0]=0;
+    memset(shaderStage,0,sizeof(shaderStage)); memset(&indexedFailure,0,sizeof(indexedFailure)); memset(&depthWinner,0,sizeof(depthWinner)); atomic_fetch_add_explicit(&depthBoot,1,memory_order_release); pthread_mutex_unlock(&shaderLock);
 }
 void g3_render_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail) {
     static const char *const reasons[]={"missing-program","missing-layout","layout-rejected","translation-failed","metal-compile-failed",NULL};
