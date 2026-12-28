@@ -798,6 +798,15 @@ static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
     return NO;
 }
 
+static BOOL g3RejectIndexedColor(const G3Draw *draw,unsigned line,BOOL secondary,G3ColorStatus status) {
+    g3_render_color_attachment_failure(secondary,status,draw->vs,draw->ps,line,draw->width,draw->height,draw->color_samples);
+    const uint32_t *cb=draw->context+(secondary ? 0x327 : 0x318);
+    g3RenderLog("gnm-indexed-color-rejected target=%s owner=%s cause=%s pitch=%u tile=%u",
+                secondary ? "secondary" : "primary",g3_depth_owner_reason(status.owner),
+                g3_color_invalidation_reason(status.cause),((cb[1]&2047u)+1)*8u,cb[5]&31u);
+    return g3DrawError(draw,line);
+}
+
 static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL recipe) {
     if (!indexed && !anyFunction) return "missing-program";
     if (!recipe) return "missing-layout";
@@ -1046,10 +1055,9 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         format=incompleteExposure ? MTLPixelFormatRG16Float :
             draw->format==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
         exposureInitialized=incompleteExposure && base==exposurePrior;
-        if (![self validColorSource:base address:draw->address]) {
-            NSLog(@"Metal 4 rejected a stale primary color attachment");
-            return g3DrawError(draw,__LINE__);
-        }
+        G3ColorStatus colorStatus;
+        if (![self validColorSource:base address:draw->address status:&colorStatus])
+            return g3RejectIndexedColor(draw,__LINE__,NO,colorStatus);
         // Incomplete exposure binds the exact RG16F target, never a BGRA
         // reinterpretation. The usual BGRA layout pair cannot need an upgrade.
         if (incompleteExposure && base.pixelFormat!=format) return g3DrawError(draw,__LINE__);
@@ -1066,10 +1074,9 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         if (!other || other.width!=target.width || other.height!=target.height || other.sampleCount!=target.sampleCount ||
             (c[0x32b]!=0x28828 && c[0x32b]!=0x28e28)) return g3DrawError(draw,__LINE__);
         MTLPixelFormat pf=c[0x32b]==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
-        if (![self validColorSource:other address:address]) {
-            NSLog(@"Metal 4 rejected a stale secondary color attachment");
-            return g3DrawError(draw,__LINE__);
-        }
+        G3ColorStatus colorStatus;
+        if (![self validColorSource:other address:address status:&colorStatus])
+            return g3RejectIndexedColor(draw,__LINE__,YES,colorStatus);
         second=pf==other.pixelFormat ? other : (_pass.secondary==other && _pass.format2==pf
             ? _pass.secondView : [self colorView:other address:address format:pf swizzle:NO]);
         if (!second) return g3DrawError(draw,__LINE__);

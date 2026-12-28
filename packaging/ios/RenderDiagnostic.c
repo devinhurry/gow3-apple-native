@@ -14,7 +14,9 @@ typedef struct {
     unsigned long long vs,ps;
     unsigned line;
     G3DepthAttachmentInfo info;
-} G3DepthFailure;
+    unsigned colorSlot; // 1 or 2 for indexed color, 0 for depth
+    G3ColorStatus colorStatus;
+} G3AttachmentFailure;
 static char dualFailure[160];
 const char *g3_render_dual_failure(G3DualStage stage,unsigned width,unsigned height,unsigned pitch,
                                    unsigned samples,G3DepthOwnerState owner) {
@@ -38,11 +40,11 @@ void g3_render_dual_report(char *out,unsigned capacity) {
     snprintf(out,capacity,"%s",dualFailure);
     pthread_mutex_unlock(&shaderLock);
 }
-static _Thread_local G3DepthFailure depthPending;
+static _Thread_local G3AttachmentFailure depthPending;
 static _Thread_local uint64_t depthPendingJob,depthPendingBoot;
 static _Atomic uint64_t depthBoot;
 static struct {
-    G3DepthFailure failure;
+    G3AttachmentFailure failure;
     uint64_t receipt,job;
     G3GnmStop packet;
 } depthWinner;
@@ -61,19 +63,33 @@ const char *g3_depth_bases_text(G3DepthBaseRelation relation) {
     static const char *const names[]={"not-captured","same","different","read-unset","write-unset","both-unset"};
     return (unsigned)relation<sizeof(names)/sizeof(names[0]) ? names[relation] : "not-captured";
 }
+const char *g3_color_invalidation_reason(G3ColorInvalidation cause) {
+    static const char *const names[]={"none","target-store","writeback","label","dma",
+                                      "exposure","fragmented","owner-mismatch"};
+    return (unsigned)cause<sizeof(names)/sizeof(names[0]) ? names[cause] : "unclassified";
+}
+// Use the same job and winning-packet receipt for either attachment.
+void g3_render_color_attachment_failure(bool secondary,G3ColorStatus status,unsigned long long vs,
+                                        unsigned long long ps,unsigned line,unsigned width,unsigned height,unsigned samples) {
+    if (!depthPendingJob || depthPending.reason || depthPending.colorSlot) return;
+    depthPending=(G3AttachmentFailure){.vs=vs,.ps=ps,.line=line,.colorSlot=secondary ? 2u : 1u,
+        .colorStatus=status,.info={.drawWidth=width,.drawHeight=height,.color={.samples=samples}}};
+}
 void g3_render_depth_attachment_failure(G3DepthAttachmentRejection reason,unsigned long long vs,unsigned long long ps,
                                         unsigned line,const G3DepthAttachmentInfo *info) {
     if(!reason || !info) return;
-    if(depthPendingJob && !depthPending.reason) depthPending=(G3DepthFailure){reason,vs,ps,line,*info};
+    if(depthPendingJob && !depthPending.reason && !depthPending.colorSlot)
+        depthPending=(G3AttachmentFailure){.reason=reason,.vs=vs,.ps=ps,.line=line,.info=*info};
 }
 void g3_render_depth_begin_job(uint64_t job) {
     depthPendingJob=job;
     depthPendingBoot=atomic_load_explicit(&depthBoot,memory_order_acquire);
     depthPending.reason=G3DepthAttachmentOK;
+    depthPending.colorSlot=0;
 }
 uint64_t g3_render_depth_commit_stop(const char *reason,uint64_t job,const G3GnmStop *packet) {
     if(!reason || strcmp(reason,"Metal 4 indexed triangles") || !job || job!=depthPendingJob ||
-       !depthPending.reason || !packet || packet->site!=G3_GNM_PACKET || !packet->hasPacket ||
+       (!depthPending.reason && !depthPending.colorSlot) || !packet || packet->site!=G3_GNM_PACKET || !packet->hasPacket ||
        packet->opcode<0 || packet->depth>G3_GNM_MAX_IB_DEPTH) return 0;
     pthread_mutex_lock(&shaderLock);
     uint64_t receipt=0;
@@ -128,8 +144,15 @@ void g3_render_compute_rejection(unsigned long long program,G3ComputeRejection r
 void g3_render_stop_report(char *out,unsigned capacity,uint64_t depthReceipt) {
     if (!out || !capacity) return;
     pthread_mutex_lock(&shaderLock); out[0]=0;
-    if(depthReceipt && depthReceipt==depthWinner.receipt) {
-        const G3DepthFailure depthFailure=depthWinner.failure;
+    if(depthReceipt && depthReceipt==depthWinner.receipt && depthWinner.failure.colorSlot) {
+        const G3AttachmentFailure *f=&depthWinner.failure;
+        snprintf(out,capacity,"\nindexed-color: target=%s owner=%s cause=%s draw=%ux%u samples=%u"
+                 "\nvs=%016llx ps=%016llx location=Geometry.inc:%u",
+                 f->colorSlot==1 ? "primary" : "secondary",g3_depth_owner_reason(f->colorStatus.owner),
+                 g3_color_invalidation_reason(f->colorStatus.cause),f->info.drawWidth,f->info.drawHeight,
+                 f->info.color.samples,f->vs,f->ps,f->line);
+    } else if(depthReceipt && depthReceipt==depthWinner.receipt) {
+        const G3AttachmentFailure depthFailure=depthWinner.failure;
         const G3DepthAttachmentInfo *r=&depthFailure.info;
         size_t k=strlen(out);
         const char *owner=g3_depth_owner_reason(r->owner);

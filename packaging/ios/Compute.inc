@@ -175,7 +175,7 @@ typedef struct {
             return NO;
         }
         uint32_t runs[]={0,(uint32_t)view[i].bytes};
-        [_replay wroteRuns:runs count:1 base:view[i].address generation:generation];
+        [_replay wroteRuns:runs count:1 physical:&physical];
     }
     if (output) {
         NSMutableData *pixels=[NSMutableData dataWithLength:outputBytes];
@@ -188,7 +188,7 @@ typedef struct {
             return NO;
         }
         uint32_t runs[]={0,(uint32_t)outputBytes};
-        [_replay wroteRuns:runs count:1 base:outputAddress generation:generation];
+        [_replay wroteRuns:runs count:1 physical:&physical];
         [self invalidateColorResolveAt:outputAddress];
         G3_SURFACE_PUT(outputAddress,output);
         if (!_computeSyncedVolumes) _computeSyncedVolumes=[NSMutableDictionary dictionary];

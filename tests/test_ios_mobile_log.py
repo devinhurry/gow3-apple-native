@@ -240,6 +240,8 @@ int main(void) {
             self.assertIn("game-alert stage=game-runtime reason=unclassified recoverable=0", unknown_log)
             self.assertIn("reason=Metal 4 dual color pass recoverable=0 detail=dual-color: stage=source-owner "
                           "draw=1564x720 pitch=1664 sourceSamples=1 owner=invalidated", unknown_log)
+            self.assertIn("detail=indexed-color: target=primary owner=invalidated cause=writeback "
+                          "draw=1564x720 samples=1", unknown_log)
             self.assertNotIn("/private/", unknown_log)
             self.assertEqual(previous.read_text(), depth_alert_log)
             failed = subprocess.run([binary, docs, "fatal"], capture_output=True, timeout=10)

@@ -72,7 +72,7 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 // Shared physical ownership. The optional token identifies aliases of one
 // native allocation. Unrelated targets never alias merely because both lack it.
 - (BOOL)registerTextureTarget:(uintptr_t)address bytes:(NSUInteger)bytes owner:(id)owner;
-- (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner;
+- (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner status:(G3ColorStatus *)status;
 - (void)storedTextureTarget:(uintptr_t)address owner:(id)owner;
 - (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address;
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
@@ -105,7 +105,7 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
            generation:(uint64_t)expected;
 - (void)forget:(id)key;
 - (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes;
-- (void)wroteRuns:(const uint32_t *)runs count:(size_t)count base:(uintptr_t)base generation:(uint64_t)generation;
+- (void)wroteRuns:(const uint32_t *)runs count:(size_t)count physical:(const uint64_t *)physical;
 - (uint64_t)dualColorBacking:(uintptr_t)address bytes:(NSUInteger)bytes physical:(uint64_t *)physical;
 - (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes;

@@ -36,6 +36,14 @@ const char *g3_render_dual_failure(G3DualStage stage,unsigned width,unsigned hei
 void g3_render_dual_report(char *out,unsigned capacity);
 const char *g3_depth_owner_reason(G3DepthOwnerState owner);
 typedef enum {
+    G3ColorNoWrite, G3ColorTargetStore, G3ColorWriteback, G3ColorLabel, G3ColorDMA,
+    G3ColorExposure, G3ColorFragmented, G3ColorOwnerMismatch
+} G3ColorInvalidation;
+typedef struct { G3DepthOwnerState owner; G3ColorInvalidation cause; } G3ColorStatus;
+const char *g3_color_invalidation_reason(G3ColorInvalidation cause);
+void g3_render_color_attachment_failure(bool secondary,G3ColorStatus status,unsigned long long vs,
+                                        unsigned long long ps,unsigned line,unsigned width,unsigned height,unsigned samples);
+typedef enum {
     G3DepthBasesUncaptured, G3DepthBasesSame, G3DepthBasesDifferent,
     G3DepthBaseReadMissing, G3DepthBaseWriteMissing, G3DepthBasesMissing
 } G3DepthBaseRelation;

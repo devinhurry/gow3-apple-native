@@ -188,6 +188,7 @@ typedef struct { uint64_t lo,bytes; } G3PostedRange;
 @public
     _Atomic uint64_t head,tail;
     _Atomic bool overflow;
+    NSMutableData *extra;
     G3PostedRange ring[G3PostedCapacity];
 }
 @end
@@ -197,7 +198,15 @@ typedef struct { uint64_t lo,bytes; } G3PostedRange;
 static void postWrittenRange(G3PostedWrites *q,uint64_t lo,uint64_t bytes) {
     uint64_t head=atomic_load_explicit(&q->head,memory_order_relaxed);
     if (head-atomic_load_explicit(&q->tail,memory_order_acquire)==G3PostedCapacity) {
-        atomic_store_explicit(&q->overflow,true,memory_order_release);
+        // A burst of completion labels can outlive an entire ring before
+        // the next draw. Keep its exact ranges instead of dropping every
+        // render target. Only the overflow path needs synchronization.
+        @synchronized (q) {
+            if (!q->extra) q->extra=[NSMutableData new];
+            G3PostedRange range={lo,bytes};
+            [q->extra appendBytes:&range length:sizeof(range)];
+            atomic_store_explicit(&q->overflow,true,memory_order_release);
+        }
         return;
     }
     q->ring[head%G3PostedCapacity]=(G3PostedRange){lo,bytes};
@@ -605,6 +614,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
 - (BOOL)afterGPU:(G3LabelAction)action defer:(BOOL)defer reason:(G3Reason)reason
     write:(uintptr_t)address bytes:(NSUInteger)bytes error:(NSError **)error {
     G3PostedWrites *published=_postedWrites;
+    if (atomic_load_explicit(&published->overflow,memory_order_acquire)) [self consumePostedWrites];
     uint64_t gen=runtime_memory_metal_generation();
     G3PostAction publish=^BOOL {
         // The actual CPU store reports its physical destination while the
@@ -1109,6 +1119,11 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     [_regions removeObjectForKey:key];
 }
 
+static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_t changes) {
+    if (!span->version) span->invalidation=why;
+    span->version+=changes;
+}
+
 // Called before checking a cached generation and before installing a new
 // one. A completed label must not invalidate an allocation created afterwards.
 - (void)consumePostedWrites {
@@ -1117,14 +1132,27 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     uint64_t tail=atomic_load_explicit(&q->tail,memory_order_relaxed);
     uint64_t head=atomic_load_explicit(&q->head,memory_order_acquire);
     if (head==tail && !atomic_load_explicit(&q->overflow,memory_order_acquire)) return;
-    BOOL all=atomic_exchange_explicit(&q->overflow,false,memory_order_acq_rel);
+    BOOL all=NO;
     while (tail<head) {
         G3PostedRange range=q->ring[tail++%G3PostedCapacity];
         if (!range.bytes) all=YES;
-        if (!all) [self invalidatePhysical:range.lo bytes:range.bytes];
+        if (!all) [self invalidatePhysical:range.lo bytes:range.bytes cause:G3ColorLabel];
     }
-    if (all) for (G3Region *region in _regions.allValues) ++region->span.version;
     atomic_store_explicit(&q->tail,tail,memory_order_release);
+    if (atomic_load_explicit(&q->overflow,memory_order_acquire)) {
+        __attribute__((objc_precise_lifetime)) NSData *extra;
+        @synchronized (q) {
+            extra=q->extra;
+            q->extra=nil;
+            atomic_store_explicit(&q->overflow,false,memory_order_release);
+        }
+        const G3PostedRange *ranges=extra.bytes;
+        for (NSUInteger i=0;i<extra.length/sizeof(*ranges);i++) {
+            if (!ranges[i].bytes) all=YES;
+            if (!all) [self invalidatePhysical:ranges[i].lo bytes:ranges[i].bytes cause:G3ColorLabel];
+        }
+    }
+    if (all) for (G3Region *region in _regions.allValues) g3InvalidateSpan(&region->span,G3ColorFragmented,1);
 }
 
 // Stage the new physical registration before replacing a live owner.
@@ -1206,9 +1234,18 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     return YES;
 }
 
-- (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner {
+- (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner status:(G3ColorStatus *)status {
     G3Region *r=_regions[@(address)];
-    return r && r->span.kind==G3TargetRange && r->textureOwner==owner && [self validRegion:r depthOwner:NULL];
+    if (!r || r->span.kind!=G3TargetRange || r->textureOwner!=owner) {
+        if (status) *status=(G3ColorStatus){G3DepthOwnerUnregistered,r ? G3ColorOwnerMismatch : G3ColorNoWrite};
+        return NO;
+    }
+    BOOL valid=[self validRegion:r depthOwner:status ? &status->owner : NULL];
+    if (status) {
+        if (valid) status->owner=G3DepthOwnerValid;
+        status->cause=r->span.invalidation;
+    }
+    return valid;
 }
 
 - (void)storedTextureTarget:(uintptr_t)address owner:(id)owner {
@@ -1231,7 +1268,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
             }
         }
         s->lastWrite=sequence;
-        ++s->version;
+        g3InvalidateSpan(s,G3ColorTargetStore,1);
     });
 }
 
@@ -1424,57 +1461,51 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     uint64_t lo,capacity;
     if (runtime_memory_metal_window(address,bytes,&lo,&capacity)<0) {
         // Fragmented CPU mappings have no single physical interval.
-        for (G3Region *r in _regions.allValues) r->span.version++;
+        for (G3Region *r in _regions.allValues) g3InvalidateSpan(&r->span,G3ColorFragmented,1);
         return;
     }
-    [self invalidatePhysical:lo bytes:bytes];
+    [self invalidatePhysical:lo bytes:bytes cause:G3ColorDMA];
 }
-- (void)invalidatePhysical:(uint64_t)lo bytes:(uint64_t)bytes {
+- (void)invalidatePhysical:(uint64_t)lo bytes:(uint64_t)bytes cause:(G3ColorInvalidation)cause {
     uint64_t sequence=_issued+!!_active;
     g3IndexVisit(&_index,lo,bytes,^(G3Span *r) {
         if (r->kind==G3WritebackRange) return;
         r->lastWrite=sequence;
-        r->version++;
+        g3InvalidateSpan(r,cause,1);
     });
 }
 // Query the shared nxnative physical index once for a group of writes.
 // The covering span is only a broad-phase query. Each candidate must
 // intersect an actual run, including when the runs wrap between tiles.
-- (void)wroteRuns:(const uint32_t *)runs count:(size_t)count base:(uintptr_t)base generation:(uint64_t)generation {
+- (void)wroteRuns:(const uint32_t *)runs count:(size_t)count physical:(const uint64_t *)physical {
     if (!count) return;
-    if ((generation&1) || runtime_memory_metal_generation()!=generation) {
-        for (G3Region *region in _regions.allValues) region->span.version++;
-        return;
-    }
-    uint64_t first=UINT64_MAX,end=0,lo,capacity;
+    uint64_t lo=UINT64_MAX,end=0;
     for (size_t i=0;i<count;i++) {
-        first=MIN(first,(uint64_t)runs[2*i]);
-        end=MAX(end,(uint64_t)runs[2*i]+runs[2*i+1]);
+        const uint64_t at=physical[i],bytes=runs[i*2+1];
+        if (at==UINT64_MAX || bytes>UINT64_MAX-at) {
+            // A single store crossed non-contiguous physical mappings.
+            for (G3Region *region in _regions.allValues) g3InvalidateSpan(&region->span,G3ColorFragmented,1);
+            return;
+        }
+        lo=MIN(lo,at);
+        end=MAX(end,at+bytes);
     }
-    if (runtime_memory_metal_window(base+first,end-first,&lo,&capacity)<0) {
-        // Separate mappings can still have individually resolvable runs.
-        for (size_t i=0;i<count;i++) [self wrote:base+runs[2*i] bytes:runs[2*i+1]];
-    } else {
-        uint64_t sequence=_issued+!!_active;
-        g3IndexVisit(&_index,lo,end-first,^(G3Span *r) {
-            if (r->kind==G3WritebackRange) return;
-            if (r->lo<=lo && r->hi>=lo+(end-first)) {
+    const uint64_t sequence=_issued+!!_active;
+    g3IndexVisit(&_index,lo,end-lo,^(G3Span *r) {
+        if (r->kind==G3WritebackRange) return;
+        if (r->lo<=lo && r->hi>=end) {
+            r->lastWrite=sequence;
+            g3InvalidateSpan(r,G3ColorWriteback,count);
+            return;
+        }
+        for (size_t i=0;i<count;i++) {
+            uint64_t at=physical[i];
+            if (at<r->hi && at+runs[i*2+1]>r->lo) {
                 r->lastWrite=sequence;
-                r->version+=count;
-                return;
+                g3InvalidateSpan(r,G3ColorWriteback,1);
             }
-            for (size_t i=0;i<count;i++) {
-                uint64_t at=lo+(runs[i*2]-first);
-                if (at<r->hi && at+runs[i*2+1]>r->lo) {
-                    r->lastWrite=sequence;
-                    r->version++;
-                }
-            }
-        });
-    }
-    // A remap between the stores and the lookup can hide the old alias.
-    if ((generation&1) || runtime_memory_metal_generation()!=generation)
-        for (G3Region *r in _regions.allValues) r->span.version++;
+        }
+    });
 }
 - (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes {
     if (first==second) return YES;
@@ -1774,7 +1805,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         if (s->kind==G3WritebackRange) return;
         s->lastWrite=sequence;
         if (s->kind!=G3BufferRange && !(s->kind==G3TargetRange && s->guest==address &&
-                                      s->lo==offset && s->hi==offset+4)) ++s->version;
+                                      s->lo==offset && s->hi==offset+4)) g3InvalidateSpan(s,G3ColorExposure,1);
     });
     [self onCompletion:^BOOL{
         __atomic_store_n((uint32_t *)dst.contents,*(const uint32_t *)staged.contents,__ATOMIC_RELEASE);

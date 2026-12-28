@@ -443,8 +443,12 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
         [_resolvedSources setObject:previous forKey:@0x1800];
         _resolvedEpochs[@0x1800]=@1;
         uint32_t row[]={12,4};
-        [_replay wroteRuns:row count:1 base:reused.address generation:generation];
-        CHECK(![self validColorSource:previous address:reused.address]);
+        uint64_t at=remap+reused.address-0x1000+row[0];
+        generation+=2; // VM activity after the store, before publication
+        [_replay wroteRuns:row count:1 physical:&at];
+        G3ColorStatus status;
+        CHECK(![self validColorSource:previous address:reused.address status:&status]);
+        CHECK(status.owner==G3DepthOwnerInvalidated && status.cause==G3ColorWriteback);
         [self retireTransferredColor:reused.address];
         CHECK(!G3_SURFACE_GET(reused.address) && !_resolved[@0x1800]);
         CHECK(![_resolvedSources objectForKey:@0x1800] && !_resolvedEpochs[@0x1800]);
@@ -455,6 +459,28 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
         CHECK([self surface:&base policy:G3SurfacePreserve]==watched);
     }
     _singleSample=NO;
+
+    // Exceed the completion ring in one submission. The only overlapping
+    // label lands in the overflow batch. Both live color targets survive.
+    G3Draw labelTarget={.address=0x1800,.width=8,.height=8,.color_samples=1};
+    id<MTLTexture> labeled=[self surface:&labelTarget policy:G3SurfaceDiscardStale];
+    CHECK(labeled && [_replay begin:&error]);
+    for (unsigned i=0;i<300;i++) {
+        uintptr_t addr=i==299 ? 0x2800 : 0x2c00;
+        G3Release value={.address=addr,.value=i,.source=2};
+        CHECK([_replay afterGPU:^BOOL(uint64_t *physical) { return gow3_ios_publish(value,physical)!=0; }
+                         defer:YES reason:G3ReleaseLabel write:addr bytes:8 error:&error]);
+    }
+    CHECK([_replay submit:YES error:&error]);
+    G3ColorStatus state;
+    CHECK([self validColorSource:watched address:base.address status:&state]);
+    CHECK(state.owner==G3DepthOwnerValid && state.cause==G3ColorNoWrite);
+    CHECK([self validColorSource:untouched address:unrelated.address]);
+    CHECK(![self validColorSource:labeled address:labelTarget.address status:&state]);
+    CHECK(state.owner==G3DepthOwnerInvalidated && state.cause==G3ColorLabel);
+    [_replay wrote:labelTarget.address bytes:4];
+    CHECK(![self validColorSource:labeled address:labelTarget.address status:&state]);
+    CHECK(state.cause==G3ColorLabel); // Preserve the first invalidating write.
 
     // The label VA 0x2000 aliases the first 8 bytes at 0x1000. Gate the
     // queue so this is an actual deferred Metal completion, then exercise

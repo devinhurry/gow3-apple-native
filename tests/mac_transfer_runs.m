@@ -19,21 +19,21 @@ typedef struct {
     BOOL bad;
 } TestMemory;
 static TestMemory *current;
-static const uint64_t generationValue=0x123456788ULL;
+static const uint64_t physicalBase=0x123456788ULL;
 
 static int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
-                                             const void *packed,size_t packedBytes,size_t *completed,uint64_t *generation) {
+                                             const void *packed,size_t packedBytes,size_t *completed,uint64_t *physical) {
     TestMemory *m=current;
-    if (!completed || !generation || base!=m->base || !count || count>256) { m->bad=YES; return 0; }
+    if (!completed || !physical || base!=m->base || !count || count>256) { m->bad=YES; return 0; }
     m->calls++;
     *completed=0;
-    *generation=generationValue;
     size_t source=0;
     for (size_t i=0;i<count;i++) {
         uint32_t offset=runs[i*2],length=runs[i*2+1];
         if (!length || offset>m->size || length>m->size-offset ||
             source>packedBytes || length>packedBytes-source) { m->bad=YES; return 0; }
         if (m->attempts++==m->failAt) return 0;
+        physical[i]=physicalBase+offset;
         memcpy(m->dst+offset,(const uint8_t *)packed+source,length);
         source+=length;
         *completed=i+1;
@@ -43,12 +43,13 @@ static int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs
 }
 
 @interface TestReplay : NSObject
-- (void)wroteRuns:(const uint32_t *)runs count:(size_t)count base:(uintptr_t)base generation:(uint64_t)generation;
+- (void)wroteRuns:(const uint32_t *)runs count:(size_t)count physical:(const uint64_t *)physical;
 @end
 @implementation TestReplay
-- (void)wroteRuns:(const uint32_t *)runs count:(size_t)count base:(uintptr_t)base generation:(uint64_t)generation {
+- (void)wroteRuns:(const uint32_t *)runs count:(size_t)count physical:(const uint64_t *)physical {
     TestMemory *m=current;
-    if (base!=m->base || generation!=generationValue || m->eventCount+count>m->eventCapacity) {
+    for (size_t i=0;i<count;i++) if (physical[i]!=physicalBase+runs[2*i]) m->bad=YES;
+    if (m->eventCount+count>m->eventCapacity) {
         m->bad=YES; return;
     }
     memcpy(m->events+2*m->eventCount,runs,count*2*sizeof(*runs));

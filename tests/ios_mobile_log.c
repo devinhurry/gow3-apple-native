@@ -84,6 +84,19 @@ int main(int argc,char **argv) {
         assert(!strcmp(alert.reason,"unclassified") && !alert.shader[0]);
         g3_render_shader_reset();
         g3_render_dual_report(report,sizeof(report)); assert(!report[0]);
+        const G3GnmStop packet={.site=G3_GNM_PACKET,.packetWord=103391,.opcode=0x27,.hasPacket=true};
+        g3_render_depth_begin_job(2140);
+        G3ColorStatus status={G3DepthOwnerInvalidated,G3ColorWriteback};
+        g3_render_color_attachment_failure(false,status,1,2,1051,1564,720,1);
+        g3_render_color_attachment_failure(true,status,3,4,1071,1564,720,1);
+        uint64_t token=g3_render_depth_commit_stop("Metal 4 indexed triangles",2140,&packet);
+        assert(token);
+        g3_render_stop_report(report,sizeof(report),0); assert(!report[0]);
+        alert=g3_mobile_log_game_alert("Metal 4 indexed triangles",NULL,false,token);
+        assert(strstr(alert.shader,"indexed-color: target=primary owner=invalidated cause=writeback"));
+        assert(!strstr(alert.shader,"indexed-depth"));
+        g3_render_shader_reset();
+        g3_render_stop_report(report,sizeof(report),token); assert(!report[0]);
         return 0;
     }
     g3_render_shader_reset();

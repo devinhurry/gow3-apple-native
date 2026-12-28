@@ -22,7 +22,7 @@ enum { G3BufferRange=1, G3ImageRange, G3TargetRange, G3WritebackRange };
 typedef struct {
     uint64_t lo,hi,lastRead,lastWrite,version,visit,pendingLabel;
     uintptr_t guest;
-    unsigned kind;
+    unsigned kind,invalidation; // First writer that made this owner stale.
 } G3Span;
 typedef struct { vrange_tab table; uint64_t capacity,visit; } G3PhysicalIndex;
 

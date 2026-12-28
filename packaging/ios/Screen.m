@@ -106,7 +106,7 @@ extern uint64_t runtime_memory_metal_generation(void);
 extern int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physical,uint64_t *capacity);
 extern int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
                                              const void *packed,size_t packedBytes,size_t *completed,
-                                             uint64_t *generation);
+                                             uint64_t *physical);
 extern void runtime_memory_read_backing(uintptr_t address,void *data,uint64_t size);
 extern int runtime_memory_write_backing(uintptr_t address,const void *data,uint64_t size);
 #import <QuartzCore/CAMetalLayer.h>
@@ -1747,11 +1747,11 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
             count++;
         }
         size_t completed=0;
-        uint64_t generation=0;
+        uint64_t physical[256];
         int ok=runtime_memory_write_backing_runs(draw->address,runs,count,result+start*unit,
-                                                   (j-start)*unit,&completed,&generation);
+                                                   (j-start)*unit,&completed,physical);
         if (completed>count) return NO;
-        if (completed) [_replay wroteRuns:runs count:completed base:draw->address generation:generation];
+        if (completed) [_replay wroteRuns:runs count:completed physical:physical];
         if (!ok || completed!=count) return NO;
     }
     /* G3_TRANSFER_WRITEBACK_END */

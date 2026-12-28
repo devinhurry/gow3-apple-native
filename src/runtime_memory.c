@@ -1093,18 +1093,18 @@ int runtime_memory_write_backing_if_generation(uintptr_t address, const void *da
  * One VMA normally covers a whole tile. Never infer access to a gap. */
 int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
                                       const void *packed,size_t packedBytes,size_t *completed,
-                                      uint64_t *generation) {
-    if (!completed || !generation) return 0;
+                                      uint64_t *physical) {
+    if (!completed || !physical) return 0;
     *completed=0;
-    *generation=0;
     if (!count) return 1;
     if (!base || !runs || !packed || count>256 || packedBytes>UINTPTR_MAX-(uintptr_t)packed) return 0;
     size_t i=0,used=0;
     uintptr_t start=0,end=0;
+    uint64_t origin=0;
     read_lock();
-    // The receipt describes the mappings actually used for the stores, not
-    // an unrelated epoch seen before the writer obtained the VMA read lock.
-    *generation=__atomic_load_n(&table_generation,__ATOMIC_RELAXED);
+    // Record one physical destination per completed run under the same
+    // pin as its store. An unrelated VM edit after unlock must not discard
+    // every live Metal attachment. A fragmented run has no single address.
     for (;i<count;i++) {
         size_t offset=runs[2*i],size=runs[2*i+1];
         if (!size || offset>UINTPTR_MAX-base || size>packedBytes-used) break;
@@ -1117,9 +1117,12 @@ int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t
                 !(host_prot(vmas[j].prot)&PROT_WRITE)) break;
             start=vmas[j].start;
             end=vmas[j].end;
+            origin=vmas[j].phys;
         }
-        if (at+size<=end) runtime_store_once((void *)at,src,size);
-        else if (!write_backing_locked(at,src,size,NULL)) break;
+        if (at+size<=end) {
+            physical[i]=origin+(at-start);
+            runtime_store_once((void *)at,src,size);
+        } else if (!write_backing_locked(at,src,size,physical+i)) break;
         used+=size;
     }
     read_unlock();

@@ -45,17 +45,25 @@
     if (content) ++content->epoch;
     [_replay storedTextureTarget:address owner:content];
 }
-- (BOOL)validColorSource:(id<MTLTexture>)source address:(uintptr_t)address {
+- (BOOL)validColorSource:(id<MTLTexture>)source address:(uintptr_t)address status:(G3ColorStatus *)status {
+    if (status) *status=(G3ColorStatus){G3DepthOwnerUnregistered,G3ColorOwnerMismatch};
     if (!source) return NO;
     unsigned slot=gow3_ios_slot(address);
-    if (slot<16) return source==_targets[slot];
+    if (slot<16) {
+        if (source!=_targets[slot]) return NO;
+        if (status) *status=(G3ColorStatus){G3DepthOwnerValid,G3ColorNoWrite};
+        return YES;
+    }
     id<MTLTexture> entry=G3_SURFACE_GET(address);
     BOOL valid=entry && g3TextureRoot(entry)==g3TextureRoot(source) &&
-        [_replay validTextureTarget:address owner:g3TextureContent(source)];
+        [_replay validTextureTarget:address owner:g3TextureContent(source) status:status];
 #if G3_PLAY_ASPECT
     if (!valid) _traceRejectedColor=YES;
 #endif
     return valid;
+}
+- (BOOL)validColorSource:(id<MTLTexture>)source address:(uintptr_t)address {
+    return [self validColorSource:source address:address status:NULL];
 }
 - (BOOL)validColorResolve:(NSNumber *)key source:(id<MTLTexture>)source {
     if (_textureUsageMode!=G3TextureAdaptive || !g3TextureContent(source)) return YES;

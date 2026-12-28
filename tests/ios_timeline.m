@@ -64,7 +64,9 @@ void gow3_ios_post_stop(const char *reason) {
 }
 
 static BOOL makeBacking(void) {
-    char path[] = "/tmp/g3-timeline-memory-XXXXXX";
+    char path[PATH_MAX];
+    const char *tmp=getenv("TMPDIR");
+    CHECK(tmp && snprintf(path,sizeof(path),"%s/g3-timeline-memory-XXXXXX",tmp)<(int)sizeof(path));
     backingFD = mkstemp(path);
     CHECK(backingFD >= 0);
     CHECK(unlink(path) == 0);
@@ -416,7 +418,8 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     CHECK([r track:@"last-tile" kind:G3ImageRange address:a+160 bytes:16]);
     CHECK([r track:@"whole" kind:G3ImageRange address:a+128 bytes:48]);
     uint32_t runs[]={156,16,124,16};
-    [r wroteRuns:runs count:2 base:b generation:generation];
+    const uint64_t tiledAt[]={b-(uintptr_t)viewB+156,b-(uintptr_t)viewB+124};
+    [r wroteRuns:runs count:2 physical:tiledAt];
     CHECK(![r valid:@"first-tile"] && ![r valid:@"last-tile"]);
     CHECK([r valid:@"tile-gap"] && ![r valid:@"whole"] && [r valid:@"after"]);
     // Cache only a texture uploaded from the still-current mapping; a
@@ -485,10 +488,14 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     // switch that VA before reporting to Replay. An invalidation looked
     // up through viewB's new mapping alone would miss viewA's old alias.
     CHECK([r track:@"old-write-alias" kind:G3ImageRange address:(uintptr_t)viewA+8192 bytes:16]);
-    uint64_t completedAt=generation;
+    CHECK([r registerTextureTarget:(uintptr_t)viewA+65536 bytes:256 owner:nil]);
+    CHECK([r registerTextureTarget:(uintptr_t)viewA+4*MiB+8192 bytes:256 owner:nil]);
+    uint64_t completedAt=8192;
     uint32_t prefix[]={8192,16};
     CHECK(remapB(4 * MiB));
-    [r wroteRuns:prefix count:1 base:(uintptr_t)viewB generation:completedAt];
+    [r wroteRuns:prefix count:1 physical:&completedAt];
+    CHECK([r valid:@((uintptr_t)viewA+65536)]);
+    CHECK([r valid:@((uintptr_t)viewA+4*MiB+8192)]);
     CHECK(![r valid:@"old-write-alias"]);
     [r forget:@"old-write-alias"];
     CHECK(remapB(0));
