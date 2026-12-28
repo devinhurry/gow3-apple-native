@@ -547,42 +547,37 @@ seed 只是预热建议，实时绑定、着色器选择和归档校验照旧。
 的固定导出和配对 `prebake.bin` 内以 SHA-256 定位的库（bank 3）。每次都检查阶段。
 运行时生成的变体（bank 2）、代码、设备归档和缓存地址不能写入 seed。
 
-#### 重新生成 SpartanPort 战役管线和离线着色器
+#### 导入 SpartanPort 战役清单
 
-`9ff786` 图形包沿用仓库中按它的完整 `shader_id` 配对的 365 条实采记录和
-13,643 条 SpartanPort 预测。两者合并去重后，App 带 13,762 条预热描述。
-下面的流程会生成**新的图形包和配套清单**，不会替换这份旧包的清单。
+Git 已收录 `packaging/ios/pso_seeds/spartan/<完整 shader_id>.tsv` 中的 13,643 条
+Metal 描述。新工作区直接构建即可。打包时按完整 `shader_id` 配对，保留实采记录的
+顺序，再追加去重后的转换项。Mac 和 iPhone Play 共用 `Game/Pair.plist` 和
+`Game/pso_manifest.tsv`，各自在设备上编译管线。更新清单后需重新构建 App，
+外置图形包不变。
 
-使用支持 Metal 4 的 Apple Silicon Mac、iPhoneOS Metal 工具链和构建原包的 Play 依赖。
-输入为 [CUSA01623.spm 固定版本](https://github.com/FelipePrado0/SpartanPort/blob/e5a68b43f692023cdc3ad9fb59a5b39b2d480358/shaders/CUSA01623.spm)、
-CUSA01740 本地游戏目录、与原包 `prebake.bin` 一致的 `required.json`，
-以及 `9ff786` 的图形包和签名 App 内的 Pair。工具核对 SPSM 的版本、长度和 SHA-256，
-并逐个检查本地程序的字节和配对库的索引。工作目录和 iPhoneOS Metal 缓存会频繁读写小文件，
-宜放在已配置的本机 SSD 构建目录。`--out` 指向尚不存在的结果目录。
+仅在重新转换时，才需要在支持 Metal 4 的 Apple Silicon Mac 上使用
+[CUSA01623.spm 固定版本](https://github.com/FelipePrado0/SpartanPort/blob/e5a68b43f692023cdc3ad9fb59a5b39b2d480358/shaders/CUSA01623.spm)
+和 CUSA01740 的 `9ff786` 配对图形包。工具会验证输入文件的 SHA-256、完整
+`shader_id` 和 Pair。源端的二进制结构跟随构建变化，其他版本需要先核对结构和程序。
+使用构建该图形包的 Play 依赖目录，包含 macOS 的 `libgcn_recompiler.a`。
 
 ```sh
 python3.12 -B packaging/ios/spartan_pso.py \
   --spm /path/to/CUSA01623.spm --touchnx "$TN" --deps "$DEPS" \
   --image /path/to/shaders-9ff786.img --pair /path/to/Game/Pair.plist \
-  --dump "$DUMP" --requirements "$REQUIRED" \
-  --work "$WORK" --cache "$IOS_METAL_CACHE" --jobs 6 --out "$OUTPUT"
+  --work /path/to/existing/mac-build-directory \
+  --capture /path/to/pso_seed_capture.tsv --install
 ```
 
-- 片元程序使用录制时的采样器和纹理描述。转换器从本地 GCN 程序恢复着色器，
-  用配对库的寄存器布局和 SPSM 中的资源表重新生成变体，逐项核对展开结果和特化条件。
-  缺少的顶点变体使用本地程序头、录制的顶点格式和缓冲区步长。
-- 1× 下读取多重采样纹理的片元库保留客体 MSAA 描述，在索引里以类型 3 标记。
-  它只供 1× 绘制使用，Metal 导出仍是片元函数。原库保留，2× 绘制不会选到这类变体。
-  两端仍按实际代码、寄存器、取数方式和资源绑定检查兼容性。
-- 转换后核对新增 GCN 和 Metal 参数布局，用 Play 解码器和 Mac 原生 MTL4Compiler
-  验证每个唯一候选。`conversion.json` 分别记录源行数、去重数、跳过原因和编译结果。
-  可重复传入 `--capture /path/to/pso_seed_capture.tsv` 比较旧包的固定库描述，
-  这些记录不会加入转换结果。设备本地的动态函数需要另用原始变体记录检查。
-- 保持输出的 `shaders.img` 和 `<完整 shader_id>.tsv` 在同一目录，用该镜像作为
-  `--play-shaders` 重建 Mac 和 iPhone Play。打包器检查清单身份、库和阶段，
-  缺少配套清单会报错。签名后的 App 内含清单，设备只需配套的外置图形包。
-  原始采集、生成的库、新清单和设备缓存均留在本机。旧版离线顶点编译中间文件
-  `G3SB` 已从 v2 改为 v3，重新生成即可，旧图形包不受影响。
+`--capture` 可省略或重复，只用于比对完整描述。省略 `--install` 只统计。
+脚本读取源管线的采样数、颜色格式、写掩码、混合状态和顶点输入，从本机 Metal
+图形包选择函数。遇到多种可能的预编译库、缺少阶段或不支持的图元会分别计数。
+每个唯一候选都经过 Play 解码、重新编码和 Mac 原生 MTL4Compiler 编译。
+结果按源记录和不同的 Metal 描述分别统计，编译通过的数量不能预测真机命中率。
+
+`--install` 更新仓库中的转换清单。核对转换报告和差异后，连同
+`tests/test_ios_spartan_pso.py` 中的校验值和条数一起提交。原始 `.spm`、
+着色器库和设备缓存留在本机。
 
 需要收集时，Mac 启动环境或 iPhone 的 `Documents/env.txt` 设
 `G3_PSO_CAPTURE_SEED=1`。从运行所用的 `shader-cache` 取
