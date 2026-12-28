@@ -119,8 +119,8 @@ static UIImage *g3HUDTightSymbol(UIImage *symbol) {
         NSTextAttachment *attachment=[NSTextAttachment new];
         image=g3HUDTightSymbol(image);
         attachment.image=image;
-        // One edge pixel on either side keeps the solid ink at the font height.
-        CGFloat height=(_chinese ? _metrics.font.capHeight : _metrics.font.xHeight)+2/image.scale;
+        // Allow antialiased edges plus one pixel of optical size correction.
+        CGFloat height=(_chinese ? _metrics.font.capHeight : _metrics.font.xHeight)+3/image.scale;
         attachment.bounds=CGRectMake(0,0,height*image.size.width/image.size.height,height);
         _thermometer=[NSAttributedString attributedStringWithAttachment:attachment];
     }
