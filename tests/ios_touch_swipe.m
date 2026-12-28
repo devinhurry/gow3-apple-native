@@ -81,6 +81,14 @@ int main(void) { @autoreleasepool {
     assert(pad.traitCollection.userInterfaceIdiom==UIUserInterfaceIdiomPhone);
     Finger *r=[Finger new], *l=[Finger new], *button=[Finger new];
 
+    // Sliding off a button releases it without starting a dodge.
+    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
+    [pad touchesMoved:at(button,500,145) withEvent:nil];
+    assert(poll(128,128).buttons==BTN_CROSS);
+    assert(!poll(128,128).buttons);
+    [pad touchesEnded:at(button,500,145) withEvent:nil];
+    assert(!poll(128,128).buttons);
+
     // Use asymmetric insets so the screen midpoint differs from the pad's.
     // Include the first and last screen columns, bottom inset and buttons.
     UIView *host=[[UIView alloc] initWithFrame:CGRectMake(0,0,908,388)];
@@ -94,19 +102,23 @@ int main(void) { @autoreleasepool {
         assert([host hitTest:screen withEvent:nil]==pad);
         CGPoint p=[pad convertPoint:screen fromView:host];
         double x=p.x,y=p.y;
-        BOOL buttonStart=[pad buttonAt:p]!=0;
-        starts++;
-        buttons+=buttonStart;
+        uint32_t key=CGRectContainsPoint(pad.bounds,p) ? [pad buttonAt:p] : 0;
         [pad touchesBegan:at(r,x,y) withEvent:nil];
-        assert(!poll(128,128).buttons);
-        nowMS+=buttonStart ? 10 : 250;
+        assert(poll(128,128).buttons==key);
+        nowMS+=10;
         [pad touchesMoved:at(r,x-5,y) withEvent:nil];
-        assert(!poll(0,128).buttons);
+        if (key) {
+            buttons++;
+            assert(poll(128,128).buttons==[pad buttonAt:r.point]);
+        } else {
+            starts++;
+            assert(!poll(0,128).buttons);
+        }
         [pad touchesEnded:at(r,x-5,y) withEvent:nil];
-        assert(!poll(0,128).buttons);
+        assert(!poll(key ? 128 : 0,128).buttons);
     }
-    assert(buttons>0);
-    printf("Right half: %d swipe starts including %d on buttons\n",starts,buttons);
+    assert(starts>0 && buttons>0);
+    printf("Right half: %d swipe starts, %d button starts\n",starts,buttons);
     [pad reset];
     [pad touchesBegan:at(l,395,140) withEvent:nil];
     [pad touchesMoved:at(l,425,140) withEvent:nil];
@@ -276,8 +288,7 @@ int main(void) { @autoreleasepool {
     assert(poll(128,128).left_x==128);
     pad.hidden=NO;
 
-    // Tap and hold still work. A swipe can start inside a button, move
-    // only 5 pt within it and lift before the next game poll.
+    // A quick tap between reads registers once, with immediate feedback.
     ImpactProbe *probe=[ImpactProbe new];
     [pad setValue:probe forKey:@"feedback"];
     for (NSNumber *level in @[@0,@.25,@1]) {
@@ -298,46 +309,50 @@ int main(void) { @autoreleasepool {
     assert(!poll(128,128).buttons);
     [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
     [pad touchesEnded:at(button,cross.x,cross.y-5) withEvent:nil];
-    assert(!poll(128,0).buttons);
-    assert(probe.count==3);
+    assert(poll(128,128).buttons==BTN_CROSS);
+    assert(probe.count==4);
     [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
     [pad touchesCancelled:at(button,cross.x,cross.y) withEvent:nil];
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
-    assert(!poll(128,128).buttons);
-    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
-    assert(poll(128,128).buttons==BTN_CROSS);
-    [pad touchesMoved:at(button,cross.x-5,cross.y) withEvent:nil];
-    assert(!poll(0,128).buttons);
-    [pad touchesEnded:at(button,cross.x-5,cross.y) withEvent:nil];
-    [pad reset];
-    // A button released just before a late poll must still be sampled.
-    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
-    [pad touchesEnded:at(button,cross.x,cross.y) withEvent:nil];
-    assert(poll(128,128).buttons==BTN_CROSS);
     assert(!poll(128,128).buttons);
 
-    // Taking over a held button only withdraws that button's unread press.
+    // A held press can slide between buttons without moving the stick.
     CGPoint square=g3TestKey(pad,BTN_SQUARE)->center;
-    [pad touchesBegan:at(r,square.x,square.y) withEvent:nil];
-    [pad touchesEnded:at(r,square.x,square.y) withEvent:nil];
     [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
-    [pad touchesMoved:at(button,cross.x+5,cross.y) withEvent:nil];
-    assert(poll(255,128).buttons==BTN_SQUARE);
-    [pad touchesEnded:at(button,cross.x+5,cross.y) withEvent:nil];
-    [pad reset];
+    assert(poll(128,128).buttons==BTN_CROSS);
+    nowMS+=300;
+    [pad touchesMoved:at(button,cross.x-5,cross.y) withEvent:nil];
+    assert(poll(128,128).buttons==BTN_CROSS);
+    [pad touchesMoved:at(button,square.x,square.y) withEvent:nil];
+    assert(poll(128,128).buttons==BTN_SQUARE);
+    [pad touchesEnded:at(button,square.x,square.y) withEvent:nil];
+    assert(!poll(128,128).buttons);
 
-    // A coalesced peak over a button must not also fire a tap.
+    // A separate finger can start a swipe while the button finger moves.
     [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
-    at(peak,cross.x+5,cross.y);
+    [pad touchesMoved:at(button,cross.x+5,cross.y) withEvent:nil];
+    [pad touchesBegan:at(r,500,145) withEvent:nil];
+    [pad touchesMoved:at(r,500,155) withEvent:nil];
+    assert(poll(128,255).buttons==BTN_CROSS);
+    [pad touchesMoved:at(button,500,145) withEvent:nil];
+    assert(!poll(128,255).buttons);
+    [pad touchesEnded:at(r,500,155) withEvent:nil];
+    [pad touchesEnded:at(button,500,145) withEvent:nil];
+    assert(!poll(128,255).buttons);
+    // A new button press stops the previous flick even inside its 120 ms window.
+    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
+    assert(poll(128,128).buttons==BTN_CROSS);
+    [pad touchesEnded:at(button,cross.x,cross.y) withEvent:nil];
+    assert(!poll(128,128).buttons);
+
+    // Coalesced motion on a button is still a single button press.
+    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
+    at(peak,500,145);
     stroke.samples=@[peak,button];
     [pad touchesEnded:at(button,cross.x,cross.y) withEvent:stroke];
-    assert(!poll(255,128).buttons);
+    assert(poll(128,128).buttons==BTN_CROSS);
+    assert(!poll(128,128).buttons);
     [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
     pad.hidden=YES;
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
     assert(!poll(128,128).buttons);
     puts("iPhone swipe to guest pad tests passed");
     return 0;

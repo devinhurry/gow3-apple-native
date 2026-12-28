@@ -56,11 +56,11 @@ Metal library for the selected build.
 
 On CUSA01740, press ○ at brightness, New Game and difficulty. Press × to
 skip the opening. Move with the left stick, strike with □ and △. On iPhone
-in landscape, slide anywhere in the right half of the gameplay area to
-dodge, including over game buttons and outside the safe area. Moving more
-than 4 points gives full tilt. A right-side game button waits 24 ms for a
-swipe or registers a tap on earlier release. Sliding after a hold releases
-the button and moves the stick. The floating gear keeps its menu and drag
+in landscape, start a swipe in empty space on the right half of the screen
+to dodge. This includes the screen edges outside the safe area. Moving more
+than 4 points gives full tilt. Buttons respond immediately. A finger that
+starts on a button can slide off it or onto another button without activating
+the right stick. The floating gear keeps its menu and drag
 gestures. A short swipe stays active for up to 120 ms from the first tilt.
 Reversing, centering the stick or touching down again takes effect immediately.
 The left stick starts where your thumb lands. Its base stays put inside
@@ -366,7 +366,7 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 - 拖动「整体不透明度」可同时调整所有按键和摇杆，实时预览效果。竖屏整体不透明度仍默认 100%，调到 0% 仍可触控。「单键不透明度」只调整选中的按键或摇杆。
 - 原来的「－」触屏键对应 PS4 触摸板，原版用于[拍照模式](https://digitalchumps.com/2015/07/14/gowiiiremastered-rv/)。当前手机版未提供完整触摸板输入，已从触屏及布局编辑器移除；「☰」菜单键保留。
 - 横屏和竖屏分别保存。点「还原」可恢复单键或当前方向的默认布局，点「保存」应用修改，点「取消」放弃本次修改。编辑时触屏操作不会发送给游戏，游戏仍在运行，建议先在游戏内暂停。
-- iPhone 横屏时，右半屏的游戏按键和屏幕边缘都能起滑，超过 4 点就推满右摇杆。空白处起滑不用等。按键会留出 24 毫秒识别滑动，提前抬手算点按，长按后滑动会松开按键并转为右摇杆。悬浮齿轮仍可点击和拖动。
+- iPhone 横屏时，从右半屏空白处或屏幕右侧边缘起滑，超过 4 点就推满右摇杆。按键按下立即响应。从按键滑出会松开该键，滑到其他按键可以换键，整个过程都不会触发右摇杆。悬浮齿轮仍可点击和拖动。
 - iPhone 横屏时，左摇杆以手指落点为圆心。手指在外圈内移动时，即使推满，圆心也保持不动。滑出外圈后，圆心只移动超出的距离。被抓住时，拇指左右滑过圆心就能连续换向。
 - 横屏左摇杆可以调整静止位置、大小和不透明度，右摇杆没有固定位置。竖屏可分别调整两个摇杆。
 

@@ -225,14 +225,9 @@ static int padAlpha(G3TouchPad *pad, CGPoint point) {
     return rgba[3];
 }
 
-// A right-side press is deferred while swipe detection runs. Wait for the
-// actual event even if simulator startup stalls the first run-loop turn.
 static void pressCross(G3TouchPad *pad, NSSet *touches) {
     assert(!buttons);
     [pad touchesBegan:touches withEvent:nil];
-    NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:2];
-    while (!buttons && deadline.timeIntervalSinceNow>0)
-        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
     assert(buttons==BTN_CROSS);
 }
 
