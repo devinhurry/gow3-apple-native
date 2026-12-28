@@ -215,6 +215,66 @@
     return image;
 }
 
+// The admitted 0x24a / 0xe4e10f2e descriptor selects B,G,R,A from
+// guest bytes. Upload directly to BGRA sRGB, as for the uniform path.
+- (id<MTLTexture>)newTiledDualColor:(const G3Draw *)draw target:(id<MTLTexture>)target
+                              bytes:(size_t)length physical:(uint64_t)physical failure:(G3DualStage *)failure {
+    const unsigned w=draw->width,h=draw->height,pitch=draw->tex_pitch;
+    const NSUInteger width=target.width,height=target.height;
+    *failure=G3DualLayout;
+    if (!w || w>4096 || !h || h>4096 || pitch!=((w+127u)&~127u) ||
+        length!=(size_t)pitch*((h+63u)&~63u)*8 || length>UINTPTR_MAX-draw->color_source ||
+        !width || width>16384 || !height || height>16384 ||
+        target.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB) return nil;
+    *failure=G3DualUpload;
+    MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:target.pixelFormat
+                                                    width:width height:height mipmapped:NO];
+    desc.storageMode=MTLStorageModeShared;
+    desc.usage=MTLTextureUsageShaderRead;
+    id<MTLTexture> image=[self newRenderTexture:desc];
+    if (!image) return nil;
+    const unsigned bandBytes=pitch*64*8, bandPixels=w*64;
+    const BOOL scale=width!=w || height!=h;
+    unsigned *tiled=malloc(bandBytes+4*(bandPixels+(scale ? width : 0)));
+    if (!tiled) return nil;
+    unsigned *pixels=tiled+bandBytes/4, *row=pixels+bandPixels;
+    NSUInteger destY=0;
+    G3DualContent content={0};
+    for (unsigned y=0;y<h;y+=64) {
+        const size_t offset=(size_t)y*pitch*8;
+        if (!g3ReadDualBand(draw->color_source+offset,physical+offset,tiled,bandBytes)) {
+            *failure=G3DualRead;
+            free(tiled);
+            return nil;
+        }
+        if (!g3_dual_color_band(w,h,pitch,y,tiled,bandBytes,pixels,bandPixels,&content)) {
+            *failure=G3DualDetile;
+            free(tiled);
+            return nil;
+        }
+        const unsigned rows=MIN(64u,h-y);
+        if (!scale) {
+            [image replaceRegion:MTLRegionMake2D(0,y,w,rows) mipmapLevel:0 withBytes:pixels bytesPerRow:w*4];
+            continue;
+        }
+        // The dual fragment reads at integer raster coordinates. Map the
+        // center of each physical texel to the corresponding guest texel.
+        for (;destY<height;destY++) {
+            NSUInteger srcY=(2*destY+1)*h/(2*height);
+            if (srcY>=y+rows) break;
+            for (NSUInteger x=0;x<width;x++)
+                row[x]=pixels[(srcY-y)*w+(2*x+1)*w/(2*width)];
+            [image replaceRegion:MTLRegionMake2D(0,destY,width,1) mipmapLevel:0 withBytes:row bytesPerRow:width*4];
+        }
+    }
+    free(tiled);
+    static atomic_flag logged=ATOMIC_FLAG_INIT;
+    if (!atomic_flag_test_and_set(&logged))
+        g3RenderLog("metal-dual-upload draw=%ux%u pitch=%u varying=%u mixedSamples=%u",
+                    w,h,pitch,content.varying,content.mixedSamples);
+    return image;
+}
+
 - (id<MTLTexture>)surface:(const G3Draw *)draw policy:(unsigned)policy {
     MTLPixelFormat format = draw->depth_samples ? MTLPixelFormatDepth32Float_Stencil8 :
         draw->format == 0x61714 ? MTLPixelFormatRG16Float :

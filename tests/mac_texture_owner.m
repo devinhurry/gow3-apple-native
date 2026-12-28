@@ -3,6 +3,9 @@
 #import <objc/runtime.h>
 #import "MetalReplay.h"
 #import "SurfaceMap.h"
+#include "TileLayout.h"
+#include "DualColorLayout.h"
+#include <stdatomic.h>
 #import "TextureUsage.h"
 #import "TextureUpgrade.h"
 #import "DepthResolve.h"
@@ -20,6 +23,22 @@ static uint64_t generation=2;
 static BOOL failMapping, movingMapping;
 static unsigned finishMappingOnRead;
 static uint8_t physicalBytes[1u<<16];
+enum { DualWidth=1564,DualHeight=720,DualPitch=1664,DualBytes=DualPitch*768*8,DualBase=0x200000 };
+static unsigned dualReads,changeOnRead;
+bool g3ReadDualBand(uintptr_t address,uint64_t physical,void *out,size_t length) {
+    if (length!=DualPitch*64*8 || address<DualBase || address-DualBase>DualBytes-length) return 0;
+    generation+=2; // unrelated edits between bands are harmless
+    if (++dualReads==changeOnRead || physical!=address-DualBase) return false;
+    memset(out,0,length);
+    unsigned *words=out;
+    if (address==DualBase) {
+        words[0]=words[32768/4]=0xff990011;
+        words[806484/4]=0x12345678; // padding
+    } else if (address==DualBase+DualBytes-length) {
+        words[(10165180+32768)%length/4]=0xffffffff;
+    }
+    return 1;
+}
 unsigned gow3_ios_slot(uintptr_t address) { (void)address; return 16; }
 uint64_t runtime_memory_metal_generation(void) { return generation; }
 int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physical,uint64_t *capacity) {
@@ -115,20 +134,47 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     id<MTLTexture> old=[device newTextureWithDescriptor:d], replacement=[device newTextureWithDescriptor:d];
     CHECK(old && replacement);
     CHECK([self installAdaptiveSurface:old address:0x1000 bytes:256 upgradeable:YES]);
+    // Even an unregistered source must not shadow a valid physical alias.
+    CHECK(![_replay dualColorBacking:0x2000 bytes:512 physical:NULL]);
+    CHECK([_replay dualColorBacking:0x1400 bytes:512 physical:NULL]==generation);
     // The original allocation is still live. A partial remap and a live
     // GPU owner at the new VA must both prevent the uniform clear path.
-    CHECK(![_replay remappedColorBacking:0x1000 bytes:512]);
+    CHECK(![_replay dualColorBacking:0x1000 bytes:512 physical:NULL]);
     remap+=128; generation+=2;
-    CHECK(![_replay remappedColorBacking:0x1000 bytes:512]);
+    CHECK(![_replay dualColorBacking:0x1000 bytes:512 physical:NULL]);
     remap+=1024; generation+=2;
-    CHECK([_replay remappedColorBacking:0x1000 bytes:512]==generation);
+    CHECK([_replay dualColorBacking:0x1000 bytes:512 physical:NULL]==generation);
     CHECK([_replay registerTextureTarget:0x2000 bytes:256 owner:nil]);
-    CHECK(![_replay remappedColorBacking:0x1000 bytes:512]);
+    CHECK(![_replay dualColorBacking:0x1000 bytes:512 physical:NULL]);
     [_replay forget:@0x2000];
     movingMapping=YES;
-    CHECK(![_replay remappedColorBacking:0x1000 bytes:512]);
+    CHECK(![_replay dualColorBacking:0x1000 bytes:512 physical:NULL]);
     movingMapping=NO; remap=0x100; generation+=2;
     CHECK([self validColorSource:old address:0x1000]);
+    // Exercise the production upload on a real Metal texture at native
+    // resolution and with a larger physical scene. Check both end pixels.
+    G3Draw dual={.width=DualWidth,.height=DualHeight,.tex_pitch=DualPitch,.color_source=DualBase};
+    G3DualStage failure;
+    for (unsigned scale=1;scale<=2;scale++) {
+        MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB
+                                     width:DualWidth*scale height:DualHeight*scale mipmapped:NO];
+        id<MTLTexture> target=[device newTextureWithDescriptor:desc];
+        dualReads=changeOnRead=0;
+        id<MTLTexture> image=[self newTiledDualColor:&dual target:target bytes:DualBytes physical:0 failure:&failure];
+        CHECK(image && image.width==target.width && image.height==target.height && dualReads==12);
+        unsigned word=0;
+        [image getBytes:&word bytesPerRow:4 fromRegion:MTLRegionMake2D(scale-1,scale-1,1,1) mipmapLevel:0];
+        CHECK(word==0xff990011);
+        [image getBytes:&word bytesPerRow:4 fromRegion:MTLRegionMake2D(target.width-1,target.height-1,1,1) mipmapLevel:0];
+        CHECK(word==0x80bcbcbc);
+        [image getBytes:&word bytesPerRow:4 fromRegion:MTLRegionMake2D(target.width-1,0,1,1) mipmapLevel:0];
+        CHECK(!word);
+        dualReads=0; changeOnRead=2;
+        CHECK(![self newTiledDualColor:&dual target:target bytes:DualBytes physical:0 failure:&failure]);
+        CHECK(failure==G3DualRead && dualReads==2);
+        CHECK(![self newTiledDualColor:&dual target:target bytes:DualBytes-1 physical:0 failure:&failure]);
+        CHECK(failure==G3DualLayout && dualReads==2);
+    }
     _pass=[G3Pass new];
     _pass.base=old;
     _pass->logicalColor=(G3PlayExtent){16,12};

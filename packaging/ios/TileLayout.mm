@@ -5,6 +5,7 @@
 #include <dispatch/dispatch.h>
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
@@ -46,10 +47,10 @@ static bool prepare(unsigned mode, unsigned width, unsigned height, unsigned pit
     return true;
 }
 
-static bool separate(const void *a, const void *b, unsigned bytes) {
+static bool separate(const void *a, unsigned aBytes, const void *b, unsigned bBytes) {
     uintptr_t x = reinterpret_cast<uintptr_t>(a), y = reinterpret_cast<uintptr_t>(b);
-    if (!a || !b || x > UINTPTR_MAX - (bytes - 1) || y > UINTPTR_MAX - (bytes - 1)) return false;
-    return x < y ? y - x >= bytes : x - y >= bytes;
+    if (!a || !b || x > UINTPTR_MAX - (aBytes - 1) || y > UINTPTR_MAX - (bBytes - 1)) return false;
+    return x < y ? y - x >= aBytes : x - y >= bBytes;
 }
 } // namespace
 
@@ -72,7 +73,7 @@ extern "C" int g3_tile_copy(unsigned mode, unsigned width, unsigned height, unsi
     ps4gnm::SurfaceLayout layout;
     unsigned row;
     if (!prepare(mode, width, height, pitch, bpp, &desc, &layout, &row) || size < layout.total_size ||
-        !separate(linear, tiled, layout.total_size)) return 0;
+        !separate(linear, layout.total_size, tiled, layout.total_size)) return 0;
     uint8_t *l = static_cast<uint8_t *>(linear), *t = static_cast<uint8_t *>(tiled);
     if (to_tiled) return ps4gnm::TileSurface(desc, layout, l, layout.total_size, t, layout.total_size, 0, 1, false);
     return ps4gnm::DetileSurface(desc, layout, t, layout.total_size, l, layout.total_size, 0, 1, false);
@@ -146,5 +147,80 @@ extern "C" int g3_tile_offsets(unsigned mode, unsigned width, unsigned height, u
                 if (offset > layout.total_size || bpp / 8 > layout.total_size - offset) return 0;
                 if (pass) offsets[uint64_t(dy) * w + dx] = static_cast<unsigned>(offset);
             }
+    return 1;
+}
+
+// Match a resolve into an sRGB attachment. Average RGB in linear light,
+// alpha in UNORM. Equal samples (including clears) need no conversion.
+namespace {
+struct DualResolveTable {
+    uint8_t pair[256][256];
+    DualResolveTable() {
+        double linear[256];
+        for (unsigned i=0;i<256;i++) {
+            const double s=i/255.0;
+            linear[i]=s<=0.04045 ? s/12.92 : std::pow((s+0.055)/1.055,2.4);
+        }
+        for (unsigned i=0;i<256;i++) for (unsigned j=0;j<=i;j++) {
+            const double v=(linear[i]+linear[j])*0.5;
+            const double s=v<=0.0031308 ? v*12.92 : 1.055*std::pow(v,1.0/2.4)-0.055;
+            pair[i][j]=pair[j][i]=static_cast<uint8_t>(std::lround(s*255.0));
+        }
+    }
+};
+static uint32_t resolveDual(uint32_t a,uint32_t b) {
+    if (a==b) return a;
+    static const DualResolveTable table;
+    uint32_t color=(((a>>24)+(b>>24)+1)/2)<<24;
+    for (unsigned shift=0;shift<24;shift+=8)
+        color|=uint32_t(table.pair[(a>>shift)&255][(b>>shift)&255])<<shift;
+    return color;
+}
+}
+
+extern "C" int g3_dual_color_band(unsigned width,unsigned height,unsigned pitch,unsigned y,
+                                  const unsigned *tiled,unsigned tiledBytes,unsigned *pixels,unsigned pixelCount,
+                                  G3DualContent *content) {
+    if (!width || width>4096 || !height || height>4096 || pitch!=((width+127u)&~127u) ||
+        y>=height || y%64 || !content || !tiled || !pixels || tiledBytes!=pitch*64*8) return 0;
+    const unsigned rows=std::min(64u,height-y);
+    if (pixelCount<width*rows || !separate(tiled,tiledBytes,pixels,width*rows*4)) return 0;
+    ps4gnm::SurfaceDesc d{};
+    d.tile_mode=ps4gnm::TileMode::Thin2DThin;
+    d.width=width; d.height=height; d.pitch=pitch; d.bpp=32; d.num_samples=2;
+    ps4gnm::SurfaceLayout layout{};
+    ps4gnm::TileParams params;
+    if (!ps4gnm::ComputeSurfaceLayout(d,&layout) || layout.micro_tiled_mips ||
+        layout.mips[0].pitch!=pitch || layout.total_size!=pitch*((height+63u)&~63u)*8 ||
+        !ps4gnm::MakeTileParams(d,&params)) return 0;
+    ps4gnm::MacroGeom geom;
+    ps4gnm::MakeMacroGeom(params,pitch,layout.mips[0].height,&geom);
+    if (geom.split || geom.macro_tile_pitch!=128 || geom.macro_tile_height!=64 ||
+        geom.micro_tile_bytes!=512 || ps4gnm::kPipeInterleaveBits!=8) return 0;
+
+    // Color samples occupy separate 256-byte planes within an 8x8 tile.
+    // Insert pipe/bank bits AFTER selecting the plane. Absolute Y matters
+    // for the bank XOR even when the input is only one macro row.
+    unsigned lut[64];
+    for (unsigned i=0;i<64;i++)
+        lut[i]=ps4gnm::PixelIndexWithinMicroTile(params,i%8,i/8,0,1);
+    const uint64_t origin=uint64_t(y)*pitch*8;
+    for (unsigned ty=0;ty<rows;ty+=8) for (unsigned tx=0;tx<width;tx+=8) {
+        uint64_t base,pb;
+        ps4gnm::MacroTileBase(params,geom,tx,y+ty,0,0,&base,&pb);
+        const uint64_t a=ps4gnm::MacroCombine(geom,base,pb);
+        const uint64_t b=ps4gnm::MacroCombine(geom,base+256,pb);
+        if (a<origin || b<origin || a-origin>tiledBytes-256 || b-origin>tiledBytes-256) return 0;
+        const unsigned *first=tiled+(a-origin)/4, *second=tiled+(b-origin)/4;
+        for (unsigned dy=0;dy<std::min(8u,rows-ty);dy++)
+            for (unsigned dx=0;dx<std::min(8u,width-tx);dx++) {
+                unsigned i=lut[dy*8+dx];
+                const unsigned u=first[i],v=second[i];
+                if (!(y|ty|tx|dy|dx)) *content={u,0,0};
+                content->varying|=u!=content->first;
+                content->mixedSamples|=u!=v;
+                pixels[(ty+dy)*width+tx+dx]=resolveDual(u,v);
+            }
+    }
     return 1;
 }

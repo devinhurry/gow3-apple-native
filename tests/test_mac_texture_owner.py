@@ -33,10 +33,13 @@ class MacTextureOwner(unittest.TestCase):
             (temp / "OwnerPublish.inc").write_text(part(
                 submit, "static int publishStockRelease(G3Release event,uint64_t *physical,uint64_t exactEpoch) {", "static int finish_event("))
             binary = temp / "owner"
+            subprocess.run(["xcrun", "--sdk", "macosx", "clang++", "-arch", "arm64",
+                            "-mmacosx-version-min=26.0", "-std=c++17", "-c", IOS / "TileLayout.mm",
+                            "-o", temp / "tile.o"], check=True, timeout=60)
             cmd = ["xcrun","--sdk","macosx","clang","-arch","arm64","-mmacosx-version-min=26.0",
                    "-fobjc-arc","-fblocks","-I",IOS,"-I",temp,"-I",ROOT, FIXTURE,
                    *(IOS / name for name in ("MetalReplay.m","Timeline.m","MobileLifecycle.c","MobileLog.c")),
-                   "-framework","Foundation","-framework","Metal","-o",binary]
+                   temp/"tile.o","-lc++","-framework","Foundation","-framework","Metal","-o",binary]
             run = subprocess.run(cmd,text=True,capture_output=True,timeout=60)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             env = dict(os.environ, MTL_DEBUG_LAYER="1")

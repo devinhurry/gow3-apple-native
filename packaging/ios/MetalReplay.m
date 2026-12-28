@@ -1389,23 +1389,25 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     if (_profile) _evicted+=n;
     return freed;
 }
-// A private color surface can outlive its VA mapping. Only a disjoint
-// physical allocation with no live target or pending write can supply a
-// fresh clear. A partial write to the old backing is never such a proof.
-- (uint64_t)remappedColorBacking:(uintptr_t)address bytes:(NSUInteger)bytes {
+// A missing VA entry does not rule out a live physical alias or a
+// pending write. If an old surface outlived its mapping, require fully
+// disjoint storage before reading either a clear or actual guest pixels.
+- (uint64_t)dualColorBacking:(uintptr_t)address bytes:(NSUInteger)bytes physical:(uint64_t *)physical {
     [self consumePostedWrites];
     G3Region *old=_regions[@(address)];
     uint64_t lo,capacity,epoch;
-    if (!old || old->span.kind!=G3TargetRange ||
-        !g3StableResourceWindow(address,bytes,&lo,&capacity,&epoch) ||
-        (lo<old->span.hi && old->span.lo<lo+bytes)) return 0;
+    if (!g3StableResourceWindow(address,bytes,&lo,&capacity,&epoch)) return 0;
+    if (old && (old->span.kind!=G3TargetRange ||
+                (lo<old->span.hi && old->span.lo<lo+bytes))) return 0;
     uint64_t done=_timeline.done;
     __block BOOL busy=NO;
     g3IndexVisit(&_index,lo,bytes,^(G3Span *r) {
         if ((r->kind==G3TargetRange && !r->version) || r->pendingLabel>done ||
             (r->kind==G3WritebackRange && r->lastWrite>done)) busy=YES;
     });
-    return !busy && runtime_memory_metal_generation()==epoch ? epoch : 0;
+    if (busy || runtime_memory_metal_generation()!=epoch) return 0;
+    if (physical) *physical=lo;
+    return epoch;
 }
 
 - (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes {

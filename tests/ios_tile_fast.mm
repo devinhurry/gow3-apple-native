@@ -87,7 +87,35 @@ static bool compareTransfer(unsigned sourceMode,unsigned destMode,unsigned bpp,
     return true;
 }
 
+// Populate both planes using the scalar sample-zero address. Each 8x8
+// sample spans one 256-byte interleave across 8 pipes and 16 banks.
+static bool compareDual(unsigned w,unsigned h,unsigned pitch) {
+    reference::SurfaceDesc d{};
+    d.tile_mode=reference::TileMode::Thin2DThin;
+    d.width=w; d.height=h; d.pitch=pitch; d.bpp=32; d.num_samples=2;
+    reference::SurfaceLayout layout{};
+    CHECK(reference::ComputeSurfaceLayout(d,&layout));
+    const unsigned bytes=pitch*64*8;
+    std::vector<unsigned> tiled(bytes/4),pixels(w*64);
+    G3DualContent content{};
+    for (unsigned y=0;y<h;y+=64) {
+        std::fill(tiled.begin(),tiled.end(),0xdeadbeef);
+        const unsigned rows=std::min(h-y,64u);
+        for (unsigned dy=0;dy<rows;dy++) for (unsigned x=0;x<w;x++) {
+            uint64_t at=reference::TiledElementOffset(d,layout,0,x,y+dy,0)-uint64_t(y)*pitch*8;
+            CHECK(at<bytes-32768 && !(at%4));
+            tiled[at/4]=tiled[(at+32768)/4]=0xff000000u+((y+dy)*w+x);
+        }
+        CHECK(g3_dual_color_band(w,h,pitch,y,tiled.data(),bytes,pixels.data(),w*64,&content));
+        CHECK(content.varying && !content.mixedSamples);
+        for (unsigned i=0;i<w*rows;i++) CHECK(pixels[i]==0xff000000u+y*w+i);
+    }
+    return true;
+}
+
 static bool runTests() {
+    CHECK(compareDual(1564,720,1664));
+    CHECK(compareDual(1280,720,1280));
     const unsigned modes[]={10,14}, bits[]={8,16,32,64,128};
     uint32_t rng=0xa10203f9;
     for (unsigned mode:modes) for (unsigned bpp:bits) {

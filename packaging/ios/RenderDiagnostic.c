@@ -21,7 +21,7 @@ const char *g3_render_dual_failure(G3DualStage stage,unsigned width,unsigned hei
     static const char *const stages[]={
         "finish","submit","begin","primary","format","pipeline","params","scene","second","alias",
         "source-owner","source-samples","source-view","source-resolve","source-layout","source-read",
-        "source-nonuniform","source-upload","extent","commands","fragment-upload","vertex-upload","encoder"
+        "source-detile","source-upload","extent","commands","fragment-upload","vertex-upload","encoder"
     };
     _Static_assert(sizeof(stages)/sizeof(*stages)==G3DualEncoder+1,"dual stage labels");
     const char *name=(unsigned)stage<=G3DualEncoder ? stages[stage] : "unclassified";

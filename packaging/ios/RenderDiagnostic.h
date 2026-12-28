@@ -28,7 +28,7 @@ typedef enum {
 typedef enum {
     G3DualFinish, G3DualSubmit, G3DualBegin, G3DualPrimary, G3DualFormat, G3DualPipeline,
     G3DualParams, G3DualScene, G3DualSecond, G3DualAlias, G3DualOwner, G3DualSamples,
-    G3DualView, G3DualResolve, G3DualLayout, G3DualRead, G3DualNonuniform, G3DualUpload,
+    G3DualView, G3DualResolve, G3DualLayout, G3DualRead, G3DualDetile, G3DualUpload,
     G3DualExtent, G3DualCommands, G3DualFragment, G3DualVertex, G3DualEncoder
 } G3DualStage;
 const char *g3_render_dual_failure(G3DualStage stage,unsigned width,unsigned height,unsigned pitch,

@@ -28,6 +28,16 @@ int g3_tile_offsets(unsigned mode, unsigned width, unsigned height, unsigned pit
                     unsigned bpp, unsigned x, unsigned y, unsigned w, unsigned h,
                     unsigned *offsets);
 
+// One complete macro-tile row of a base PS4 mode 14, sRGB BGRA8, 2x
+// surface. y is an absolute guest row, aligned to 64. Read pitch*64*8
+// bytes and return width*min(height-y,64) visible, resolved BGRA words.
+// Accumulate across successive bands starting at y=0. Only the two flags
+// are for diagnostics; never log the pixel itself.
+typedef struct { unsigned first, varying, mixedSamples; } G3DualContent;
+int g3_dual_color_band(unsigned width, unsigned height, unsigned pitch, unsigned y,
+                       const unsigned *tiled, unsigned tiledBytes, unsigned *pixels, unsigned pixelCount,
+                       G3DualContent *content);
+
 #ifdef __cplusplus
 }
 #endif

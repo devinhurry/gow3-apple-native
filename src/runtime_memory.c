@@ -1368,6 +1368,27 @@ int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size) {
 }
 
 #include "../packaging/ios/DualColorLayout.h"
+// Verify each macro row against the same physical source under the VM
+// lock. Unrelated map edits between rows do not invalidate this image.
+bool g3ReadDualBand(uintptr_t address,uint64_t physical,void *out,size_t bytes) {
+    if (!address || !out || !bytes || bytes>UINTPTR_MAX-address || bytes>UINT64_MAX-physical) return false;
+    read_lock();
+    bool ok=true;
+    size_t i=vma_index(address);
+    for (uintptr_t at=address;at<address+bytes;i++) {
+        if (i>=vma_count || at<vmas[i].start || vmas[i].kind==KIND_RESERVED ||
+            !(host_prot(vmas[i].prot)&PROT_READ) || at-vmas[i].start>UINT64_MAX-vmas[i].phys ||
+            vmas[i].phys+(at-vmas[i].start)!=physical+(at-address)) {
+            ok=false;
+            break;
+        }
+        at=vmas[i].end;
+    }
+    if (ok) memcpy(out,(const void *)address,bytes);
+    read_unlock();
+    return ok;
+}
+
 // Check both samples and all padding under one mapping lock. Compare each
 // block to the first pixel as well as checking uniformity within the block.
 static bool dual_pixel_locked(uintptr_t address,size_t bytes,G3DualPixel *result) {

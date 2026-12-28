@@ -2459,8 +2459,8 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             }
         }
         if (!image) {
-            // A new allocation may contain a uniform tiled MSAA clear before
-            // the first scene pass. Check every word, including padding.
+            // A missing Metal source can be a clear or a populated guest
+            // image. Uniformity is only a fast path, never a layout proof.
 #if G3_INTERNAL_540_LOCAL_PROOF
             const BOOL local540=YES;
 #else
@@ -2472,19 +2472,21 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             if (padded) length=padded;
 #endif
             if (!length) return [self rejectPost:draw stage:G3DualLayout];
-            uint64_t epoch=ms ? [_replay remappedColorBacking:draw->color_source bytes:length] : 0;
-            if (ms && !epoch) return [self rejectPost:draw stage:G3DualOwner];
+            uint64_t physical=0;
+            uint64_t epoch=[_replay dualColorBacking:draw->color_source bytes:length physical:&physical];
+            if (!epoch) return [self rejectPost:draw stage:G3DualOwner];
             G3DualPixel clear;
             const BOOL copied=
 #if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
                 padded ? g3PlayDualLease(draw->address,draw->second,draw->color_source,length,&clear) :
 #endif
                 g3ReadDualPixel(draw->color_source,length,&clear);
-            if (!copied || (ms && runtime_memory_metal_generation()!=epoch))
+            if (!copied || runtime_memory_metal_generation()!=epoch)
                 return [self rejectPost:draw stage:G3DualRead];
-            if (!clear.uniform) return [self rejectPost:draw stage:G3DualNonuniform];
-            image=[self newUniformColor:clear.pixel target:target];
-            if (!image) return [self rejectPost:draw stage:G3DualUpload];
+            G3DualStage failure=G3DualUpload;
+            image=clear.uniform ? [self newUniformColor:clear.pixel target:target] :
+                [self newTiledDualColor:draw target:target bytes:length physical:physical failure:&failure];
+            if (!image) return [self rejectPost:draw stage:failure];
         }
         if (image.width!=target.width || image.height!=target.height ||
             second.width!=target.width || second.height!=target.height)

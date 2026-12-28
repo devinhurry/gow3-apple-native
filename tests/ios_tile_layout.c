@@ -150,8 +150,48 @@ static int real_rectangle(unsigned srcMode, unsigned dstMode) {
     return 1;
 }
 
+static int dual_color(void) {
+    enum { W=1564,H=720,P=1664,B=P*64*8,N=W*64 };
+    unsigned *src=calloc(1,B), *out=malloc((N+1)*4);
+    REQUIRE(src && out);
+    G3DualContent content={0};
+    // Independently pinned sample-zero offsets from the scalar PS4 tiler.
+    // One 256-byte plane crosses 8 pipes and 16 banks before sample one.
+    src[806484/4]=0x12345678; // (1663,0) outside visible width
+    REQUIRE(g3_dual_color_band(W,H,P,0,src,B,out,N,&content));
+    REQUIRE(!content.varying && !content.mixedSamples);
+    for (unsigned i=0;i<N;i++) REQUIRE(!out[i]);
+    src[32768/4]=0xffffffff;
+    src[84/4]=src[(84+32768)/4]=0xff123456;
+    src[69632/4]=src[(69632+32768)/4]=0xff654321;
+    src[803348/4]=src[(803348+32768)/4]=0xff102030;
+    REQUIRE(g3_dual_color_band(W,H,P,0,src,B,out,N,&content));
+    REQUIRE(content.varying && content.mixedSamples);
+    REQUIRE(out[0]==0x80bcbcbc && out[7]==0xff123456 && out[128]==0xff654321 && out[W-1]==0xff102030);
+    memset(src,0,B);
+    src[(1661460-B)/4]=src[(1661460-B+32768)/4]=0x98765432;
+    REQUIRE(g3_dual_color_band(W,H,P,64,src,B,out,N,&content));
+    REQUIRE(out[W-1]==0x98765432);
+    memset(src,0,B);
+    src[(10166780-11*B)/4]=0xdeadbeef; // (1663,767) bottom padding
+    src[(10165180-11*B)/4]=0xff0000ff;
+    src[(10165180-11*B+32768)/4]=0xff00ff00;
+    out[16*W]=0x11223344;
+    REQUIRE(g3_dual_color_band(W,H,P,704,src,B,out,N,&content));
+    for (unsigned i=0;i<16*W-1;i++) REQUIRE(!out[i]);
+    REQUIRE(out[16*W-1]==0xff00bcbc && out[16*W]==0x11223344);
+    REQUIRE(!g3_dual_color_band(W,H,P,1,src,B,out,N,&content));
+    REQUIRE(!g3_dual_color_band(W,H,P,768,src,B,out,N,&content));
+    REQUIRE(!g3_dual_color_band(W,H,P,0,src,B-1,out,N,&content));
+    REQUIRE(!g3_dual_color_band(W,H,P,0,src,B,out,N-1,&content));
+    REQUIRE(!g3_dual_color_band(W,H,W,0,src,B,out,N,&content));
+    REQUIRE(!g3_dual_color_band(W,H,P,0,src,B,src+B/4-1,N,&content));
+    free(src); free(out);
+    return 1;
+}
+
 static int run_tests(void) {
-    REQUIRE(known_sizes()); REQUIRE(invalid_input());
+    REQUIRE(known_sizes()); REQUIRE(invalid_input()); REQUIRE(dual_color());
     const unsigned bpps[] = {8, 16, 32, 64, 128};
     for (unsigned mode = 10; mode <= 14; mode += 4) {
         for (unsigned i = 0; i < sizeof(bpps) / sizeof(bpps[0]); i++) {
