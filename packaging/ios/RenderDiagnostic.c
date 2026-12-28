@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "RenderDiagnostic.h"
+#include "Bootstrap.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -14,8 +15,12 @@ typedef struct {
     unsigned long long vs,ps;
     unsigned line;
     G3DepthAttachmentInfo info;
-    unsigned colorSlot; // 1 or 2 for indexed color, 0 for depth
+    unsigned colorSlot; // 1 or 2 for indexed color
     G3ColorStatus colorStatus;
+    G3IndexedStage stage;
+    G3IndexedSite site;
+    unsigned indices;
+    G3SurfaceFailure surface;
 } G3AttachmentFailure;
 static char dualFailure[160];
 const char *g3_render_dual_failure(G3DualStage stage,unsigned width,unsigned height,unsigned pitch,
@@ -63,6 +68,96 @@ const char *g3_depth_bases_text(G3DepthBaseRelation relation) {
     static const char *const names[]={"not-captured","same","different","read-unset","write-unset","both-unset"};
     return (unsigned)relation<sizeof(names)/sizeof(names[0]) ? names[relation] : "not-captured";
 }
+const char *g3_indexed_stage_name(G3IndexedStage stage) {
+    static const char *const names[G3IxCount]={
+        [G3IxVideoInactive]="video-inactive",
+        [G3IxDrawCallbackMissing]="draw-callback-missing",
+        [G3IxTargetAddress]="target-address",
+        [G3IxTargetDimensions]="target-dimensions",
+        [G3IxVideoExtent]="video-extent",
+        [G3IxTargetUnmapped]="target-unmapped",
+        [G3IxDrawCallback]="draw-callback",
+        [G3IxReplaySubmit]="replay-submit",
+        [G3IxReplayBegin]="replay-begin",
+        [G3IxVertexLayout]="vertex-layout",
+        [G3IxFragmentLayout]="fragment-layout",
+        [G3IxClipConversion]="clip-conversion",
+        [G3IxExposureState]="exposure-state",
+        [G3IxColorMask]="color-mask",
+        [G3IxColorFormat]="color-format",
+        [G3IxVideoTarget]="video-target",
+        [G3IxBlendTarget]="blend-target",
+        [G3IxSurfaceOwner]="surface-owner",
+        [G3IxSurfaceUnsupportedSamples]="surface-unsupported-samples",
+        [G3IxSurfaceCapacity]="surface-capacity",
+        [G3IxSurfaceSize]="surface-size",
+        [G3IxSurfaceAllocation]="surface-allocation",
+        [G3IxSurfaceRegistration]="surface-registration",
+        [G3IxSurfaceSamples]="surface-samples",
+        [G3IxSurfaceExtent]="surface-extent",
+        [G3IxExposureFormat]="exposure-format",
+        [G3IxPrimaryView]="primary-view",
+        [G3IxSecondaryMissing]="secondary-missing",
+        [G3IxSecondaryExtent]="secondary-extent",
+        [G3IxSecondarySamples]="secondary-samples",
+        [G3IxSecondaryFormat]="secondary-format",
+        [G3IxSecondaryView]="secondary-view",
+        [G3IxDepthAttachment]="depth-attachment",
+        [G3IxStencilOperations]="stencil-operations",
+        [G3IxDepthState]="depth-state",
+        [G3IxNoAttachments]="no-attachments",
+        [G3IxExposureFeedback]="exposure-feedback",
+        [G3IxDepthClear]="depth-clear",
+        [G3IxFinishPass]="finish-pass",
+        [G3IxSplitPass]="split-pass",
+        [G3IxGlyphPass]="glyph-pass",
+        [G3IxUniformSnapshot]="uniform-snapshot",
+        [G3IxVertexTable]="vertex-table",
+        [G3IxFragmentTable]="fragment-table",
+        [G3IxResidency]="residency",
+        [G3IxTransformUpload]="transform-upload",
+        [G3IxIndexBuffer]="index-buffer",
+        [G3IxIndexBounds]="index-bounds",
+        [G3IxAttributeAddress]="attribute-address",
+        [G3IxAttributeStride]="attribute-stride",
+        [G3IxAttributeBounds]="attribute-bounds",
+        [G3IxAttributeFormat]="attribute-format",
+        [G3IxAttributeMode]="attribute-mode",
+        [G3IxVertexStream]="vertex-stream",
+        [G3IxOverlayUpload]="overlay-upload",
+        [G3IxPrimaryBlend]="primary-blend",
+        [G3IxSecondaryBlend]="secondary-blend",
+        [G3IxPipeline]="pipeline",
+        [G3IxAuxiliaryLayout]="auxiliary-layout",
+        [G3IxReflectionLayout]="reflection-layout",
+        [G3IxExposureVertex]="exposure-vertex",
+        [G3IxVertexBinding]="vertex-binding",
+        [G3IxFragmentBinding]="fragment-binding",
+        [G3IxCommandBuffer]="command-buffer",
+        [G3IxVisibilityBuffer]="visibility-buffer",
+        [G3IxPredicateSetup]="predicate-setup",
+        [G3IxRenderEncoder]="render-encoder",
+        [G3IxStencilReference]="stencil-reference",
+        [G3IxPredicateState]="predicate-state",
+        [G3IxPredicateArguments]="predicate-arguments",
+        [G3IxGlyphFinish]="glyph-finish",
+        [G3IxFeedbackFinish]="feedback-finish",
+    };
+    return (unsigned)stage<G3IxCount && names[stage] ? names[stage] : "unclassified";
+}
+static bool indexedPending(void) {
+    return depthPending.reason || depthPending.colorSlot || depthPending.stage;
+}
+void g3_render_indexed_failure(const G3Draw *draw,G3IndexedStage stage,G3IndexedSite site,
+                               unsigned line,const G3SurfaceFailure *surface) {
+    // Keep only bounded values from the synchronous callback, never guest
+    // pointers. A later wrapper error cannot replace a more specific check.
+    if (!draw || !draw->context || !depthPendingJob || indexedPending() || !stage) return;
+    depthPending=(G3AttachmentFailure){.vs=draw->vs,.ps=draw->ps,.line=line,.stage=stage,.site=site,
+        .indices=draw->index_count,.info={.drawWidth=draw->width,.drawHeight=draw->height,
+                                       .color={.samples=draw->color_samples}}};
+    if (surface) depthPending.surface=*surface;
+}
 const char *g3_color_invalidation_reason(G3ColorInvalidation cause) {
     static const char *const names[]={"none","target-store","writeback","label","dma",
                                       "exposure","fragmented","owner-mismatch"};
@@ -71,14 +166,14 @@ const char *g3_color_invalidation_reason(G3ColorInvalidation cause) {
 // Use the same job and winning-packet receipt for either attachment.
 void g3_render_color_attachment_failure(bool secondary,G3ColorStatus status,unsigned long long vs,
                                         unsigned long long ps,unsigned line,unsigned width,unsigned height,unsigned samples) {
-    if (!depthPendingJob || depthPending.reason || depthPending.colorSlot) return;
+    if (!depthPendingJob || indexedPending()) return;
     depthPending=(G3AttachmentFailure){.vs=vs,.ps=ps,.line=line,.colorSlot=secondary ? 2u : 1u,
         .colorStatus=status,.info={.drawWidth=width,.drawHeight=height,.color={.samples=samples}}};
 }
 void g3_render_depth_attachment_failure(G3DepthAttachmentRejection reason,unsigned long long vs,unsigned long long ps,
                                         unsigned line,const G3DepthAttachmentInfo *info) {
     if(!reason || !info) return;
-    if(depthPendingJob && !depthPending.reason && !depthPending.colorSlot)
+    if(depthPendingJob && !indexedPending())
         depthPending=(G3AttachmentFailure){.reason=reason,.vs=vs,.ps=ps,.line=line,.info=*info};
 }
 void g3_render_depth_begin_job(uint64_t job) {
@@ -86,10 +181,11 @@ void g3_render_depth_begin_job(uint64_t job) {
     depthPendingBoot=atomic_load_explicit(&depthBoot,memory_order_acquire);
     depthPending.reason=G3DepthAttachmentOK;
     depthPending.colorSlot=0;
+    depthPending.stage=G3IxNone;
 }
 uint64_t g3_render_depth_commit_stop(const char *reason,uint64_t job,const G3GnmStop *packet) {
     if(!reason || strcmp(reason,"Metal 4 indexed triangles") || !job || job!=depthPendingJob ||
-       (!depthPending.reason && !depthPending.colorSlot) || !packet || packet->site!=G3_GNM_PACKET || !packet->hasPacket ||
+       !indexedPending() || !packet || packet->site!=G3_GNM_PACKET || !packet->hasPacket ||
        packet->opcode<0 || packet->depth>G3_GNM_MAX_IB_DEPTH) return 0;
     pthread_mutex_lock(&shaderLock);
     uint64_t receipt=0;
@@ -116,7 +212,7 @@ void g3_render_shader_reset(void) {
 }
 void g3_render_shader_failure(bool fragment,unsigned long long program,const char *reason,const char *detail) {
     static const char *const reasons[]={"missing-program","missing-layout","layout-rejected","translation-failed","metal-compile-failed",NULL};
-    static const char *const details[]={"malformed-layout","descriptor-unmapped","attribute-unmapped","no-layout-to-decode","vertex-input-incompatible","clip-conversion-missing","reflection-layout-rejected",NULL};
+    static const char *const details[]={"malformed-layout","descriptor-unmapped","attribute-unmapped","no-layout-to-decode","vertex-input-incompatible","clip-conversion-missing","reflection-layout-rejected","aux-layout-mismatch","incomplete-list-vertex-access",NULL};
     const char *r="unclassified",*d=NULL;
     for(unsigned n=0;reasons[n];n++) if(reason && !strcmp(reason,reasons[n])) r=reasons[n];
     for(unsigned n=0;details[n];n++) if(detail && !strcmp(detail,details[n])) d=details[n];
@@ -144,7 +240,22 @@ void g3_render_compute_rejection(unsigned long long program,G3ComputeRejection r
 void g3_render_stop_report(char *out,unsigned capacity,uint64_t depthReceipt) {
     if (!out || !capacity) return;
     pthread_mutex_lock(&shaderLock); out[0]=0;
-    if(depthReceipt && depthReceipt==depthWinner.receipt && depthWinner.failure.colorSlot) {
+    if(depthReceipt && depthReceipt==depthWinner.receipt && depthWinner.failure.stage) {
+        const G3AttachmentFailure *f=&depthWinner.failure;
+        const char *file=f->site==G3IxBootstrap ? "Bootstrap.c" : f->site==G3IxScreen ? "Screen.m" : "Geometry.inc";
+        snprintf(out,capacity,"\nindexed: stage=%s location=%s:%u draw=%ux%u samples=%u indices=%u",
+                 g3_indexed_stage_name(f->stage),file,f->line,f->info.drawWidth,f->info.drawHeight,
+                 f->info.color.samples,f->indices);
+        const G3SurfaceFailure *s=&f->surface;
+        if (s->stage) {
+            size_t k=strlen(out);
+            snprintf(out+k,capacity-k,"\nsurfaces=%u hostSamples=%u target=%ux%u/%ux owner=%s cause=%s",
+                     s->count,s->hostSamples,s->width,s->height,s->samples,
+                     g3_depth_owner_reason(s->status.owner),g3_color_invalidation_reason(s->status.cause));
+        }
+        size_t k=strlen(out);
+        snprintf(out+k,capacity-k,"\nvs=%016llx ps=%016llx",f->vs,f->ps);
+    } else if(depthReceipt && depthReceipt==depthWinner.receipt && depthWinner.failure.colorSlot) {
         const G3AttachmentFailure *f=&depthWinner.failure;
         snprintf(out,capacity,"\nindexed-color: target=%s owner=%s cause=%s draw=%ux%u samples=%u"
                  "\nvs=%016llx ps=%016llx location=Geometry.inc:%u",
@@ -169,6 +280,11 @@ void g3_render_stop_report(char *out,unsigned capacity,uint64_t depthReceipt) {
                      g3_depth_bases_text(r->bases),g3_depth_access_text(r->depthTests,r->depthWrites),r->guestDepthSamples,
                      r->readSide.width,r->readSide.height,r->readSide.samples,r->readSide.format);
         }
+    }
+    if (depthReceipt && depthReceipt==depthWinner.receipt) {
+        size_t k=strlen(out);
+        snprintf(out+k,capacity-k,"\njob=%llu packetWord=%u opcode=0x%x",
+                 (unsigned long long)depthWinner.job,depthWinner.packet.packetWord,depthWinner.packet.opcode);
     }
     for(unsigned i=0;i<3;i++) if(shaderStage[i].set) {
         size_t k=strlen(out); const char *detail=shaderStage[i].detail;

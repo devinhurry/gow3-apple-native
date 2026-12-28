@@ -6,7 +6,7 @@
 
 typedef struct {
     const char *reason;
-    char shader[512];
+    char shader[768];
 } G3MobileGameAlert;
 // Write the same host-classified failure the app will present, immediately.
 // Do not pass UIKit/NSError text or log again on Copy or Share.
@@ -21,7 +21,7 @@ static inline G3MobileGameAlert g3_mobile_log_game_alert(const char *missing,con
     // The shader reporter generates only allowlisted labels and numeric
     // identifiers. Preserve its newlines for UIKit but fold them for the
     // existing one-line sink, with enough room for all compiled stage fields.
-    char line[768];
+    char line[1024];
     snprintf(line,sizeof(line),"game-alert stage=game-runtime reason=%s recoverable=%d%s%s",
              alert.reason,recoverable,alert.shader[0] ? " detail=" : "",alert.shader[0] ? alert.shader+1 : "");
     for (char *p=line;*p;++p) if (*p=='\n') *p=' ';

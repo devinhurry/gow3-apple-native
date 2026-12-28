@@ -40,6 +40,38 @@ typedef enum {
     G3ColorExposure, G3ColorFragmented, G3ColorOwnerMismatch
 } G3ColorInvalidation;
 typedef struct { G3DepthOwnerState owner; G3ColorInvalidation cause; } G3ColorStatus;
+typedef enum {
+    G3IxNone,
+    G3IxVideoInactive, G3IxDrawCallbackMissing, G3IxTargetAddress, G3IxTargetDimensions,
+    G3IxVideoExtent, G3IxTargetUnmapped, G3IxDrawCallback, G3IxReplaySubmit,
+    G3IxReplayBegin, G3IxVertexLayout, G3IxFragmentLayout, G3IxClipConversion,
+    G3IxExposureState, G3IxColorMask, G3IxColorFormat, G3IxVideoTarget,
+    G3IxBlendTarget, G3IxSurfaceOwner, G3IxSurfaceUnsupportedSamples, G3IxSurfaceCapacity,
+    G3IxSurfaceSize, G3IxSurfaceAllocation, G3IxSurfaceRegistration, G3IxSurfaceSamples,
+    G3IxSurfaceExtent, G3IxExposureFormat, G3IxPrimaryView, G3IxSecondaryMissing,
+    G3IxSecondaryExtent, G3IxSecondarySamples, G3IxSecondaryFormat, G3IxSecondaryView,
+    G3IxDepthAttachment, G3IxStencilOperations, G3IxDepthState, G3IxNoAttachments,
+    G3IxExposureFeedback, G3IxDepthClear, G3IxFinishPass, G3IxSplitPass,
+    G3IxGlyphPass, G3IxUniformSnapshot, G3IxVertexTable, G3IxFragmentTable,
+    G3IxResidency, G3IxTransformUpload, G3IxIndexBuffer, G3IxIndexBounds,
+    G3IxAttributeAddress, G3IxAttributeStride, G3IxAttributeBounds, G3IxAttributeFormat,
+    G3IxAttributeMode, G3IxVertexStream, G3IxOverlayUpload, G3IxPrimaryBlend,
+    G3IxSecondaryBlend, G3IxPipeline, G3IxAuxiliaryLayout, G3IxReflectionLayout,
+    G3IxExposureVertex, G3IxVertexBinding, G3IxFragmentBinding, G3IxCommandBuffer,
+    G3IxVisibilityBuffer, G3IxPredicateSetup, G3IxRenderEncoder, G3IxStencilReference,
+    G3IxPredicateState, G3IxPredicateArguments, G3IxGlyphFinish, G3IxFeedbackFinish,
+    G3IxCount
+} G3IndexedStage;
+typedef enum { G3IxBootstrap, G3IxScreen, G3IxGeometry } G3IndexedSite;
+typedef struct {
+    G3IndexedStage stage;
+    G3ColorStatus status;
+    unsigned count,hostSamples,width,height,samples;
+} G3SurfaceFailure;
+struct G3Draw;
+const char *g3_indexed_stage_name(G3IndexedStage stage);
+void g3_render_indexed_failure(const struct G3Draw *draw,G3IndexedStage stage,G3IndexedSite site,
+                               unsigned line,const G3SurfaceFailure *surface);
 const char *g3_color_invalidation_reason(G3ColorInvalidation cause);
 void g3_render_color_attachment_failure(bool secondary,G3ColorStatus status,unsigned long long vs,
                                         unsigned long long ps,unsigned line,unsigned width,unsigned height,unsigned samples);

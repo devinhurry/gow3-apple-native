@@ -644,8 +644,14 @@ int gow3_ios_checked_pair(uint64_t vs,uint64_t ps) {
     return 0;
 }
 
+static int rejectDraw(const G3Draw *draw,G3IndexedStage stage,unsigned line) {
+    g3_render_indexed_failure(draw,stage,G3IxBootstrap,line,NULL);
+    return 0;
+}
+
 int gow3_ios_draw(const G3Draw *draw) {
-    if (!gow3_ios_video_active() || !display.drawGuest) return 0;
+    if (!gow3_ios_video_active()) return rejectDraw(draw,G3IxVideoInactive,__LINE__);
+    if (!display.drawGuest) return rejectDraw(draw,G3IxDrawCallbackMissing,__LINE__);
     // Register-driven compute dispatches may have only buffer destinations.
     // They own no video slot. Compute.inc verifies each actual guest span.
     if (draw->cs && draw->compute_path==G3CSPrebaked) {
@@ -653,18 +659,22 @@ int gow3_ios_draw(const G3Draw *draw) {
             !draw->compute_groups[2]) return 0;
         return display.drawGuest(display.context,16,draw);
     }
-    if (!draw->address || !draw->width || !draw->height || draw->width>4096 || draw->height>4096) return 0;
+    if (!draw->address) return rejectDraw(draw,G3IxTargetAddress,__LINE__);
+    if (!draw->width || !draw->height || draw->width>4096 || draw->height>4096)
+        return rejectDraw(draw,G3IxTargetDimensions,__LINE__);
     for (unsigned i=0;i<16;i++) {
         if (buffers[i].address!=(void *)draw->address) continue;
-        if (draw->width!=buffers[i].attr.width || draw->height!=buffers[i].attr.height) return 0;
+        if (draw->width!=buffers[i].attr.width || draw->height!=buffers[i].attr.height)
+            return rejectDraw(draw,G3IxVideoExtent,__LINE__);
         int ok=display.drawGuest(display.context,i,draw);
         if (ok) atomic_fetch_add(&draw_count,1);
-        return ok;
+        return ok ? ok : rejectDraw(draw,G3IxDrawCallback,__LINE__);
     }
-    if (!runtime_memory_is_mapped(draw->address,4u*draw->width*draw->height)) return 0;
+    if (!runtime_memory_is_mapped(draw->address,4u*draw->width*draw->height))
+        return rejectDraw(draw,G3IxTargetUnmapped,__LINE__);
     int ok=display.drawGuest(display.context,16,draw);
     if (ok) atomic_fetch_add(&draw_count,1);
-    return ok;
+    return ok ? ok : rejectDraw(draw,G3IxDrawCallback,__LINE__);
 }
 
 typedef struct { int index; int64_t arg; uint64_t first;

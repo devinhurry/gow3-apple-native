@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "MobileLog.h"
+#include "Bootstrap.h"
 #include "MobileGameAlert.h"
 #include "RenderDiagnostic.h"
 #include <assert.h>
@@ -95,8 +96,38 @@ int main(int argc,char **argv) {
         alert=g3_mobile_log_game_alert("Metal 4 indexed triangles",NULL,false,token);
         assert(strstr(alert.shader,"indexed-color: target=primary owner=invalidated cause=writeback"));
         assert(!strstr(alert.shader,"indexed-depth"));
+        assert(strstr(alert.shader,"job=2140 packetWord=103391 opcode=0x27"));
         g3_render_shader_reset();
         g3_render_stop_report(report,sizeof(report),token); assert(!report[0]);
+
+        const G3GnmStop indexed={.site=G3_GNM_PACKET,.packetWord=214295,.opcode=0x27,.hasPacket=true};
+        G3Draw draw={.vs=0x8cc3878b10b611adULL,.ps=0x8cc3878b48737082ULL,.index_count=1200,
+                     .width=1564,.height=720,.color_samples=2};
+        G3SurfaceFailure failure={.stage=G3IxSurfaceOwner,.status=status,.count=42,.hostSamples=2,
+                                  .width=1280,.height=720,.samples=1};
+        g3_render_depth_begin_job(97842);
+        g3_render_indexed_failure(&draw,G3IxTargetAddress,G3IxBootstrap,650,NULL);
+        assert(!g3_render_depth_commit_stop("Metal 4 indexed triangles",97842,&indexed)); // not geometry
+        draw.context=draw.flat;
+        g3_render_indexed_failure(&draw,failure.stage,G3IxGeometry,1053,&failure);
+        g3_render_indexed_failure(&draw,G3IxDrawCallback,G3IxBootstrap,670,NULL);
+        assert(!g3_render_depth_commit_stop("Metal 4 indexed triangles",97841,&indexed));
+        token=g3_render_depth_commit_stop("Metal 4 indexed triangles",97842,&indexed);
+        assert(token);
+        alert=g3_mobile_log_game_alert("Metal 4 indexed triangles",NULL,false,token);
+        assert(strstr(alert.shader,"indexed: stage=surface-owner location=Geometry.inc:1053"));
+        assert(strstr(alert.shader,"target=1280x720/1x owner=invalidated cause=writeback"));
+        assert(!strstr(alert.shader,"draw-callback"));
+        g3_render_shader_reset();
+        g3_render_stop_report(report,sizeof(report),token); assert(!report[0]);
+        g3_render_depth_begin_job(97843);
+        assert(!g3_render_depth_commit_stop("Metal 4 indexed triangles",97843,&indexed));
+        g3_render_indexed_failure(&draw,G3IxReplayBegin,G3IxScreen,2359,NULL);
+        token=g3_render_depth_commit_stop("Metal 4 indexed triangles",97843,&indexed);
+        assert(token);
+        alert=g3_mobile_log_game_alert("Metal 4 indexed triangles",NULL,false,token);
+        assert(strstr(alert.shader,"indexed: stage=replay-begin location=Screen.m:2359"));
+        assert(!strstr(alert.shader,"surfaces="));
         return 0;
     }
     g3_render_shader_reset();

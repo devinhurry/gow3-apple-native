@@ -242,6 +242,12 @@ int main(void) {
                           "draw=1564x720 pitch=1664 sourceSamples=1 owner=invalidated", unknown_log)
             self.assertIn("detail=indexed-color: target=primary owner=invalidated cause=writeback "
                           "draw=1564x720 samples=1", unknown_log)
+            self.assertIn("detail=indexed: stage=surface-owner location=Geometry.inc:1053 "
+                          "draw=1564x720 samples=2 indices=1200 surfaces=42 hostSamples=2 "
+                          "target=1280x720/1x owner=invalidated cause=writeback "
+                          "vs=8cc3878b10b611ad ps=8cc3878b48737082 job=97842 packetWord=214295 opcode=0x27",
+                          unknown_log)
+            self.assertIn("detail=indexed: stage=replay-begin location=Screen.m:2359", unknown_log)
             self.assertNotIn("/private/", unknown_log)
             self.assertEqual(previous.read_text(), depth_alert_log)
             failed = subprocess.run([binary, docs, "fatal"], capture_output=True, timeout=10)

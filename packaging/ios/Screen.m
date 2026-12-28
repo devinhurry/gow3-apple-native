@@ -2349,8 +2349,14 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         if (![self finishGeometry:reason error:error]) return [self rejectPost:draw stage:G3DualFinish];
     }
     if (!_pass && !_pendingDepth && _replay.shouldSubmit &&
-        ![_replay submit:NO reason:G3Capacity error:error]) return [self rejectPost:draw stage:G3DualSubmit];
-    if (![_replay begin:error]) return [self rejectPost:draw stage:G3DualBegin];
+        ![_replay submit:NO reason:G3Capacity error:error]) {
+        g3_render_indexed_failure(draw,G3IxReplaySubmit,G3IxScreen,__LINE__,NULL);
+        return [self rejectPost:draw stage:G3DualSubmit];
+    }
+    if (![_replay begin:error]) {
+        g3_render_indexed_failure(draw,G3IxReplayBegin,G3IxScreen,__LINE__,NULL);
+        return [self rejectPost:draw stage:G3DualBegin];
+    }
     if (_textureUsageMode!=G3TextureAdaptive || draw->cs)
         [self invalidateColorResolveAt:draw->address];
     if (draw->depth_sync) {
@@ -2864,8 +2870,11 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,1);
         if (!ok) {
             if (screen->_ps4ComputeEncoder) [screen finishPS4Compute];
-            g3RenderLog("metal-draw-failed code=%ld vs=%016llx ps=%016llx cs=%016llx",
-                          (long)error.code,draw->vs,draw->ps,draw->cs);
+            // Host-side validation can reject a draw before Metal returns an NSError.
+            char code[32]="none";
+            if (error) snprintf(code,sizeof(code),"%ld",(long)error.code);
+            g3RenderLog("metal-draw-failed code=%s vs=%016llx ps=%016llx cs=%016llx",
+                        code,draw->vs,draw->ps,draw->cs);
             if (draw->cs && [error.domain isEqualToString:G3ComputeFunctionErrorDomain]) {
                 bool wrong=error.code==G3ComputeWrongFunctionStage;
                 g3_render_compute_failure(draw->cs,wrong);

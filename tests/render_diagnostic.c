@@ -11,6 +11,12 @@ static void *later(void *unused) {
 }
 
 int main(void) {
+    for (unsigned i=1;i<G3IxCount;i++) {
+        const char *name=g3_indexed_stage_name((G3IndexedStage)i);
+        assert(*name && strcmp(name,"unclassified"));
+        for (unsigned j=1;j<i;j++)
+            assert(strcmp(name,g3_indexed_stage_name((G3IndexedStage)j)));
+    }
     assert(!g3_render_readback_enabled(NULL));
     assert(!g3_render_readback_enabled("0"));
     assert(!g3_render_readback_enabled("true"));

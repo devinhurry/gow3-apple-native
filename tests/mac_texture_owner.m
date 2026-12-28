@@ -449,6 +449,12 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
         G3ColorStatus status;
         CHECK(![self validColorSource:previous address:reused.address status:&status]);
         CHECK(status.owner==G3DepthOwnerInvalidated && status.cause==G3ColorWriteback);
+        G3SurfaceFailure failure={0};
+        CHECK(![self surface:&reused policy:G3SurfacePreserve failure:&failure]);
+        CHECK(failure.stage==G3IxSurfaceOwner && failure.status.owner==status.owner &&
+              failure.status.cause==status.cause && failure.samples==previous.sampleCount &&
+              failure.hostSamples==(single ? 1 : samples) && failure.width==8 && failure.height==8);
+        CHECK(G3_SURFACE_GET(reused.address)==previous);
         [self retireTransferredColor:reused.address];
         CHECK(!G3_SURFACE_GET(reused.address) && !_resolved[@0x1800]);
         CHECK(![_resolvedSources objectForKey:@0x1800] && !_resolvedEpochs[@0x1800]);
@@ -577,6 +583,14 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
         if (which!=4) CHECK([self surface:&unrelated policy:G3SurfacePreserve]==untouched);
         printf("PASS: independent %s invalidates overlap mode=%u recording=%d\n",cases[which],mode,recording);
     }
+    // Fill only the lookup table. A new key must fail before an allocation or registration.
+    for (unsigned n=0;n<96 && G3_SURFACE_COUNT<96;n++)
+        G3_SURFACE_PUT(0x10000+n*256,watched);
+    CHECK(G3_SURFACE_COUNT==96);
+    G3Draw fresh={.address=0x2900,.width=8,.height=8,.color_samples=1};
+    G3SurfaceFailure failure={0};
+    CHECK(![self surface:&fresh policy:G3SurfacePreserve failure:&failure]);
+    CHECK(failure.stage==G3IxSurfaceCapacity && failure.count==96 && !failure.samples);
     return YES;
 }
 @end

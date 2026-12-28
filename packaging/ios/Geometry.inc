@@ -785,17 +785,21 @@ static void g3CaptureMissing(const G3Draw *draw) {
 // successful draws, raw guest buffers or a generic null NSError.
 #include "PassLookahead.h"
 
-static BOOL g3DrawError(const G3Draw *draw,unsigned line) {
+static BOOL g3DrawFailure(const G3Draw *draw,G3IndexedStage stage,unsigned line,const G3SurfaceFailure *surface) {
+    g3_render_indexed_failure(draw,stage,G3IxGeometry,line,surface);
+    if (surface)
+        g3RenderLog("gnm-indexed-surface surfaces=%u hostSamples=%u target=%ux%u/%ux owner=%s cause=%s",
+                    surface->count,surface->hostSamples,surface->width,surface->height,surface->samples,
+                    g3_depth_owner_reason(surface->status.owner),g3_color_invalidation_reason(surface->status.cause));
     const uint32_t *c=draw->context;
-    g3RenderLog("gnm-geometry-rejected line=%u vs=%016llx ps=%016llx indices=%u width=%u height=%u format=%x mask=%x control=%x samples=%u",
-           line,draw->vs,draw->ps,draw->index_count,draw->width,draw->height,draw->format,
+    g3RenderLog("gnm-geometry-rejected line=%u stage=%s vs=%016llx ps=%016llx indices=%u width=%u height=%u format=%x mask=%x control=%x samples=%u",
+           line,g3_indexed_stage_name(stage),draw->vs,draw->ps,draw->index_count,draw->width,draw->height,draw->format,
            c[0x8e]&c[0x8f],c[0x200],draw->color_samples);
-    fprintf(stderr,"GNM geometry check Geometry.inc:%u vs=%016llx ps=%016llx count=%u "
-            "extent=%ux%u format=%x mask=%x control=%x blend=%x,%x depth=%x color=%x second=%x "
-            "scissor=%x,%x samples=%u\n",line,draw->vs,draw->ps,draw->index_count,draw->width,
-            draw->height,draw->format,c[0x8e]&c[0x8f],c[0x200],c[0x1e0],c[0x1e1],c[0x14],
-            c[0x318],c[0x327],c[0xc],c[0xd],draw->color_samples);
     return NO;
+}
+
+static BOOL g3DrawError(const G3Draw *draw,G3IndexedStage stage,unsigned line) {
+    return g3DrawFailure(draw,stage,line,NULL);
 }
 
 static BOOL g3RejectIndexedColor(const G3Draw *draw,unsigned line,BOOL secondary,G3ColorStatus status) {
@@ -804,7 +808,7 @@ static BOOL g3RejectIndexedColor(const G3Draw *draw,unsigned line,BOOL secondary
     g3RenderLog("gnm-indexed-color-rejected target=%s owner=%s cause=%s pitch=%u tile=%u",
                 secondary ? "secondary" : "primary",g3_depth_owner_reason(status.owner),
                 g3_color_invalidation_reason(status.cause),((cb[1]&2047u)+1)*8u,cb[5]&31u);
-    return g3DrawError(draw,line);
+    return g3DrawError(draw,G3IxSurfaceOwner,line);
 }
 
 static const char *g3GeometryShaderReason(BOOL indexed,BOOL anyFunction,BOOL recipe) {
@@ -1000,7 +1004,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         g3CaptureMissing(draw);
 #endif
         NSLog(@"Missing geometry layout %016llx %016llx (%lu recipes)",draw->vs,draw->ps,(unsigned long)_recipes.count);
-        return g3DrawError(draw,__LINE__);
+        return g3DrawError(draw,vertexOK ? G3IxFragmentLayout : G3IxVertexLayout,__LINE__);
     }
 #if TARGET_OS_OSX
     if (_traceFetch && !liveVS && !vs->reported[variantIndex]) {
@@ -1022,7 +1026,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     if (!adjusted && (symmetric || vp[2]>0 || vp[0]<0)) {
         g3_render_shader_failure(false,draw->vs,"layout-rejected","clip-conversion-missing");
         NSLog(@"No clip-space conversion for %@",vs->name[variantIndex]);
-        return g3DrawError(draw,__LINE__);
+        return g3DrawError(draw,G3IxClipConversion,__LINE__);
     }
     unsigned mask=g3ColorWriteMask(c);
     unsigned control=c[0x200];
@@ -1030,9 +1034,9 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     BOOL incompleteExposure=draw->format==0x61714;
     if (incompleteExposure && (slot!=16 || mask!=15 || (control&7) ||
         draw->color_samples!=1 || draw->index_count!=1 || draw->index_address ||
-        draw->instances!=1 || draw->strip || draw->samples_passed)) return g3DrawError(draw,__LINE__);
+        draw->instances!=1 || draw->strip || draw->samples_passed)) return g3DrawError(draw,G3IxExposureState,__LINE__);
     if ((mask&~255u) || (!incompleteExposure && draw->format!=0x28828 && draw->format!=0x28e28))
-        return g3DrawError(draw,__LINE__);
+        return g3DrawError(draw,(mask&~255u) ? G3IxColorMask : G3IxColorFormat,__LINE__);
     id<MTLTexture> base=nil, target=nil;
     BOOL exposureInitialized=NO;
     MTLPixelFormat format=MTLPixelFormatInvalid;
@@ -1048,9 +1052,19 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             !g3Matches(base,draw->width,draw->height))) base=nil;
         G3PlayExtent extent=g3PassSize(_pass,base);
         if (!base || base.sampleCount!=samples || extent.width<draw->width || extent.height<draw->height) {
-            if (slot!=16 || (c[0x1e0]&(1u<<30))) return g3DrawError(draw,__LINE__);
-            base=[self surface:draw];
-            if (!base || base.sampleCount!=samples || !g3Contains(base,draw->width,draw->height)) return g3DrawError(draw,__LINE__);
+            if (slot!=16 || (c[0x1e0]&(1u<<30))) return g3DrawError(draw,slot!=16 ? G3IxVideoTarget : G3IxBlendTarget,__LINE__);
+            G3SurfaceFailure failure={0};
+            base=[self surface:draw policy:G3SurfacePreserve failure:&failure];
+            if (!base || base.sampleCount!=samples || !g3Contains(base,draw->width,draw->height)) {
+                if (base) {
+                    G3PlayExtent actual=g3LogicalSize(base);
+                    failure.width=actual.width;
+                    failure.height=actual.height;
+                    failure.samples=(unsigned)base.sampleCount;
+                    failure.stage=base.sampleCount!=samples ? G3IxSurfaceSamples : G3IxSurfaceExtent;
+                }
+                return g3DrawFailure(draw,failure.stage,__LINE__,&failure);
+            }
         }
         format=incompleteExposure ? MTLPixelFormatRG16Float :
             draw->format==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
@@ -1060,10 +1074,10 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             return g3RejectIndexedColor(draw,__LINE__,NO,colorStatus);
         // Incomplete exposure binds the exact RG16F target, never a BGRA
         // reinterpretation. The usual BGRA layout pair cannot need an upgrade.
-        if (incompleteExposure && base.pixelFormat!=format) return g3DrawError(draw,__LINE__);
+        if (incompleteExposure && base.pixelFormat!=format) return g3DrawError(draw,G3IxExposureFormat,__LINE__);
         target=base.pixelFormat==format ? base : (_pass.base==base && _pass.format==format
             ? _pass.targetView : [self colorView:base address:draw->address format:format swizzle:NO]);
-        if (!target) return g3DrawError(draw,__LINE__);
+        if (!target) return g3DrawError(draw,G3IxPrimaryView,__LINE__);
     }
     id<MTLTexture> second=nil;
     if (mask&0xf0) {
@@ -1071,15 +1085,17 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         if (_textureUsageMode!=G3TextureAdaptive)
             [self invalidateColorResolveAt:address];
         id<MTLTexture> other=G3_SURFACE_GET(address);
-        if (!other || other.width!=target.width || other.height!=target.height || other.sampleCount!=target.sampleCount ||
-            (c[0x32b]!=0x28828 && c[0x32b]!=0x28e28)) return g3DrawError(draw,__LINE__);
+        if (!other) return g3DrawError(draw,G3IxSecondaryMissing,__LINE__);
+        if (other.width!=target.width || other.height!=target.height) return g3DrawError(draw,G3IxSecondaryExtent,__LINE__);
+        if (other.sampleCount!=target.sampleCount) return g3DrawError(draw,G3IxSecondarySamples,__LINE__);
+        if (c[0x32b]!=0x28828 && c[0x32b]!=0x28e28) return g3DrawError(draw,G3IxSecondaryFormat,__LINE__);
         MTLPixelFormat pf=c[0x32b]==0x28828 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB;
         G3ColorStatus colorStatus;
         if (![self validColorSource:other address:address status:&colorStatus])
             return g3RejectIndexedColor(draw,__LINE__,YES,colorStatus);
         second=pf==other.pixelFormat ? other : (_pass.secondary==other && _pass.format2==pf
             ? _pass.secondView : [self colorView:other address:address format:pf swizzle:NO]);
-        if (!second) return g3DrawError(draw,__LINE__);
+        if (!second) return g3DrawError(draw,G3IxSecondaryView,__LINE__);
     }
     id<MTLTexture> depth=nil;
     id<MTLDepthStencilState> depthState=nil;
@@ -1118,7 +1134,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             g3RenderLog("gnm-indexed-depth-bases relation=%s z=%s guest-depth=%ux read-object=%ux%u/%ux format=%u",
                 g3_depth_bases_text(info.bases),g3_depth_access_text(info.depthTests,info.depthWrites),info.guestDepthSamples,
                 info.readSide.width,info.readSide.height,info.readSide.samples,info.readSide.format);
-            return g3DrawError(draw,__LINE__);
+            return g3DrawError(draw,G3IxDepthAttachment,__LINE__);
         }
         uint32_t bits[]={control,stencil ? c[0x10b] : 0,stencil ? c[0x10c] : 0,stencil ? c[0x10d] : 0};
         // nxnative dss_get (0c679a9) with the exact GNM state words as key.
@@ -1130,21 +1146,21 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             if (stencil) {
                 d.frontFaceStencil=g3Stencil(c[0x10b],(control>>8)&7,c[0x10c]);
                 d.backFaceStencil=control&128 ? g3Stencil(c[0x10b]>>12,(control>>20)&7,c[0x10d]) : d.frontFaceStencil;
-                if (!d.frontFaceStencil || !d.backFaceStencil) return g3DrawError(draw,__LINE__);
+                if (!d.frontFaceStencil || !d.backFaceStencil) return g3DrawError(draw,G3IxStencilOperations,__LINE__);
             }
             depthState=[_device newDepthStencilStateWithDescriptor:d];
-            if (!depthState) return g3DrawError(draw,__LINE__);
+            if (!depthState) return g3DrawError(draw,G3IxDepthState,__LINE__);
             if (_depthStates.n>=1024) nvn_hm_clear(&_depthStates,g3DropPipeline);
             nvn_hm_put(&_depthStates,bits,(__bridge_retained void *)depthState);
         }
     }
-    if (!color && !depth) return g3DrawError(draw,__LINE__);
+    if (!color && !depth) return g3DrawError(draw,G3IxNoAttachments,__LINE__);
     NSUInteger samples=color ? target.sampleCount : depth.sampleCount;
     id<MTLTexture> secondary=second.parentTexture ?: second;
     BOOL feedback=color && (g3ReadsOutput(&fragment,draw->address) || g3ReadsOutput(&vertex,draw->address));
     // The specialized exposure path already requires a distinct producer.
     // Its G/R view cannot use the generic BGRA attachment-feedback copy.
-    if (incompleteExposure && feedback) return g3DrawError(draw,__LINE__);
+    if (incompleteExposure && feedback) return g3DrawError(draw,G3IxExposureFeedback,__LINE__);
     if (_pendingDepth) {
         // An unrelated material does not consume a pending Z clear. Check
         // both guest planes here and the actual bound view in Material.inc.
@@ -1152,7 +1168,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         BOOL reads=g3ReadsOutput(&vertex,z) || g3ReadsOutput(&fragment,z) ||
                    (s && (g3ReadsOutput(&vertex,s) || g3ReadsOutput(&fragment,s)));
         if (!g3CanFoldDepth(_pendingDepth,depth,!target && !second,reads,draw->width,draw->height) &&
-            ![self landClear:error]) return g3DrawError(draw,__LINE__);
+            ![self landClear:error]) return g3DrawError(draw,G3IxDepthClear,__LINE__);
     }
 
     BOOL stencilOnly=stencil && color && g3StencilOnly(control,c[0],c[3],_boundsSupported,_pendingDepth!=nil);
@@ -1175,7 +1191,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                  ((G3PredicateDraws *)_pass->predicateArgs.contents)->used>=G3PredicateLimit)) reason=G3Query;
         else if (feedback || g3NeedsResolve(self,&vertex,_resolved,_twoSampleSurfaces) ||
                  g3NeedsResolve(self,&fragment,_resolved,_twoSampleSurfaces)) reason=G3Hazard;
-        if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,__LINE__);
+        if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,G3IxFinishPass,__LINE__);
     }
     unsigned splits=0;
     // nxnative pass_split_try: only store and reopen a live pass when the
@@ -1199,7 +1215,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             }
             else {
                 splits=_pass->splits+1;
-                if (![self finishGeometry:G3LongPass error:error]) return g3DrawError(draw,__LINE__);
+                if (![self finishGeometry:G3LongPass error:error]) return g3DrawError(draw,G3IxSplitPass,__LINE__);
             }
         }
     }
@@ -1210,14 +1226,14 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         (!_pass || (!_pass.depth && !_pass.secondary && !_pass.visibility))) {
         glyphTag=airGlyphProbeTake(draw,target);
         if (glyphTag && _pass && ![self finishGeometry:G3LongPass error:error])
-            return g3DrawError(draw,__LINE__);
+            return g3DrawError(draw,G3IxGlyphPass,__LINE__);
     }
 #endif
     G3Pass *batch=_pass;
     if (!batch) {
         batch=[G3Pass new];
         if (_useUniformSnapshots && !g3UniformBegin(&_uniform,_replay.uploadEpoch))
-            return g3DrawError(draw,__LINE__);
+            return g3DrawError(draw,G3IxUniformSnapshot,__LINE__);
         batch->splits=splits;
         batch.objects=[NSMutableArray array];
         batch.set=_replay.residency;
@@ -1241,7 +1257,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     id<MTLResidencySet> set=batch.set;
     id<MTL4ArgumentTable> v=_replay.vertex;
     id<MTL4ArgumentTable> f=_replay.fragment;
-    if (!v || !f || !set) return g3DrawError(draw,__LINE__);
+    if (!v || !f || !set) return g3DrawError(draw,!v ? G3IxVertexTable : !f ? G3IxFragmentTable : G3IxResidency,__LINE__);
     G3Range transform={0};
     if (adjusted) {
         float value[]={vp[0]<0 ? -1 : 1, vp[2]>0 ? -1 : 1, symmetric ? 0.5f : 1, symmetric ? 0.5f : 0};
@@ -1249,7 +1265,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         if (!transform.contents || memcmp(transform.contents,value,sizeof(value)))
         {
             transform=[self payload:sizeof(value) minimum:0];
-            if (!transform.contents) return g3DrawError(draw,__LINE__);
+            if (!transform.contents) return g3DrawError(draw,G3IxTransformUpload,__LINE__);
             memcpy(transform.contents,value,sizeof(value));
             batch->clipTransform=transform;
         }
@@ -1266,7 +1282,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             frozen=_ps4IndexMemo && length<=G3_INDEX_MEMO_BYTES;
         }
     }
-    if (draw->index_address && !ib.contents) return g3DrawError(draw,__LINE__);
+    if (draw->index_address && !ib.contents) return g3DrawError(draw,G3IxIndexBuffer,__LINE__);
     G3DrawOffsets offsets=g3DrawOffsets(c[0x102],draw->shader+0x4c,vertex.vertexSGPR,vertex.instanceSGPR);
     uint32_t maxIndex;
     int hit=0;
@@ -1287,7 +1303,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             g3IndexCalls=g3IndexHits=g3IndexScanned=g3IndexCPU=0;
         }
     }
-    if (!bounded) return g3DrawError(draw,__LINE__);
+    if (!bounded) return g3DrawError(draw,G3IxIndexBounds,__LINE__);
     unsigned fragmentVariant=0;
 #ifdef G3_IOS_FIRST_BATTLE
     if (!livePS && g3D2Eligible(_testOpeningD2,draw->vs,draw->ps,draw->width,draw->height,
@@ -1360,11 +1376,13 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             type=MTLVertexFormatFloat4;
             stride=16;
         } else if (!address || !stride || stride>2048 || a[2]<=maxIndex || !type || (a[1]>>31)) {
-            NSLog(@"Unsupported attribute %u (%x,%x,%x,%x)",i,a[0],a[1],a[2],a[3]);
-            return g3DrawError(draw,__LINE__);
+            G3IndexedStage stage=!address ? G3IxAttributeAddress : (!stride || stride>2048) ? G3IxAttributeStride :
+                a[2]<=maxIndex ? G3IxAttributeBounds : !type ? G3IxAttributeFormat : G3IxAttributeMode;
+            g3RenderLog("gnm-indexed-attribute index=%u stride=%u count=%u maxIndex=%u",i,stride,a[2],maxIndex);
+            return g3DrawError(draw,stage,__LINE__);
         }
         G3Range data=[self stream:address bytes:(maxIndex+1)*stride];
-        if (!data.contents) return g3DrawError(draw,__LINE__);
+        if (!data.contents) return g3DrawError(draw,G3IxVertexStream,__LINE__);
 #if G3_PLAY_ASPECT
         if (!i && stride==20 && type==MTLVertexFormatFloat3 && a[2]==4 && maxIndex==3 &&
             ib.contents && draw->index_count==6 && !draw->strip && draw->instances==1 &&
@@ -1379,7 +1397,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                 // The shared vertex stream can outlive a resize. Only change
                 // the private copy bound to this encoder.
                 G3Range scaled=[self payload:0 minimum:stride*3];
-                if (!scaled.contents) return g3DrawError(draw,__LINE__);
+                if (!scaled.contents) return g3DrawError(draw,G3IxOverlayUpload,__LINE__);
                 const float w=size.width,h=size.height;
                 const float uv[][2]={{0,-h},{2*w,h},{0,h}};
                 for (unsigned k=0;k<3;++k)
@@ -1471,10 +1489,10 @@ retryPipeline:
         state.inputPrimitiveTopology=MTLPrimitiveTopologyClassTriangle;
         state.rasterSampleCount=samples;
         state.colorAttachments[0].pixelFormat=format;
-        if (color && !g3Blend(state.colorAttachments[0],c[0x1e0],mask)) return g3DrawError(draw,__LINE__);
+        if (color && !g3Blend(state.colorAttachments[0],c[0x1e0],mask)) return g3DrawError(draw,G3IxPrimaryBlend,__LINE__);
         if (second) {
             state.colorAttachments[1].pixelFormat=second.pixelFormat;
-            if (!g3Blend(state.colorAttachments[1],c[0x1e1],mask>>4)) return g3DrawError(draw,__LINE__);
+            if (!g3Blend(state.colorAttachments[1],c[0x1e1],mask>>4)) return g3DrawError(draw,G3IxSecondaryBlend,__LINE__);
         }
         MTL4PipelineOptions *options=[MTL4PipelineOptions new];
         options.shaderReflection=MTL4ShaderReflectionBindingInfo |
@@ -1493,7 +1511,7 @@ retryPipeline:
 #endif
         if (!pipeline) {
             g3_render_indexed_resource_failure(false,draw->vs,draw->ps,key.variant,__LINE__,3,0,-1,-1);
-            return g3DrawError(draw,__LINE__);
+            return g3DrawError(draw,G3IxPipeline,__LINE__);
         }
 
         // Static catalogs are keyed by the final entry point, including
@@ -1505,7 +1523,7 @@ retryPipeline:
         if (vertexLayout==G3AuxInvalid || fragmentLayout==G3AuxInvalid) {
             BOOL frag=vertexLayout!=G3AuxInvalid;
             g3_render_shader_failure(frag,frag ? draw->ps : draw->vs,"layout-rejected","aux-layout-mismatch");
-            return g3DrawError(draw,__LINE__);
+            return g3DrawError(draw,G3IxAuxiliaryLayout,__LINE__);
         }
         // Publish only after both stages validate. The exact PSO key also
         // controls eviction and retirement of live shader specializations.
@@ -1514,7 +1532,7 @@ retryPipeline:
         if (!entry) {
             g3_render_shader_failure(frag,frag ? draw->ps : draw->vs,"layout-rejected","reflection-layout-rejected");
             g3_render_indexed_resource_failure(frag,draw->vs,draw->ps,frag ? fragmentVariant : variantIndex,__LINE__,4,0,-1,-1);
-            return g3DrawError(draw,__LINE__);
+            return g3DrawError(draw,G3IxReflectionLayout,__LINE__);
         }
         void *owner=(__bridge_retained void *)entry;
         if (g3PsoResidentPut(&_drawPipelines,&key,owner,g3DropPipeline,g3DrawPsoUnindex,
@@ -1538,7 +1556,7 @@ retryPipeline:
     }
     if (incompleteExposure && !g3IncompleteVertexReadOnly(pipeline.reflection)) {
         g3_render_shader_failure(false,draw->vs,"layout-rejected","incomplete-list-vertex-access");
-        return g3DrawError(draw,__LINE__);
+        return g3DrawError(draw,G3IxExposureVertex,__LINE__);
     }
     g3PrepareDraw(!batch.encoder,v,f);
     if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
@@ -1629,7 +1647,7 @@ retryPipeline:
         g3_render_indexed_resource_failure(vertexBound,draw->vs,draw->ps,activeVariant,
             g3IndexedDiagnostic.line,g3IndexedDiagnostic.op,g3IndexedDiagnostic.index,
             g3IndexedDiagnostic.expected,g3IndexedDiagnostic.actual);
-        return g3DrawError(draw,__LINE__);
+        return g3DrawError(draw,vertexBound ? G3IxFragmentBinding : G3IxVertexBinding,__LINE__);
     }
     // g3PrepareDraw invalidates both shadows for every new encoder.
     // Keep every changed binding alive even if the lookup maps are flushed.
@@ -1639,7 +1657,7 @@ retryPipeline:
         [objects addObject:v];
         [objects addObject:f];
         id<MTL4CommandBuffer> commands=_replay.commands;
-        if (!commands) return g3DrawError(draw,__LINE__);
+        if (!commands) return g3DrawError(draw,G3IxCommandBuffer,__LINE__);
         if (base) {
             [objects addObjectsFromArray:@[base,target]];
             [set addAllocation:base];
@@ -1647,7 +1665,7 @@ retryPipeline:
         MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
         if (draw->samples_passed) {
             id<MTLBuffer> visibility=[_replay visibilityBufferFrom:&batch->visibilityStart];
-            if (!visibility || visibility.length/8<=batch->visibilityStart) return g3DrawError(draw,__LINE__);
+            if (!visibility || visibility.length/8<=batch->visibilityStart) return g3DrawError(draw,G3IxVisibilityBuffer,__LINE__);
             batch.visibility=visibility;
             batch->visibilityCount=(unsigned)(visibility.length/8)-batch->visibilityStart;
             pass.visibilityResultBuffer=visibility;
@@ -1758,10 +1776,10 @@ retryPipeline:
         if (draw->gpu_predicate) {
             batch.predicateCounts=_predicateCounts;
             if (!g3BeginPredicateDraws(_replay,_device,_predicatePipeline,_predicateCounts,
-                                       &batch->predicateArgs,error)) return g3DrawError(draw,__LINE__);
+                                       &batch->predicateArgs,error)) return g3DrawError(draw,G3IxPredicateSetup,__LINE__);
         }
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
-        if (!encoder) return g3DrawError(draw,__LINE__);
+        if (!encoder) return g3DrawError(draw,G3IxRenderEncoder,__LINE__);
         g3OrderDraw(encoder,YES);
         g3ProfileStart(encoder,'R',pass);
         g3ProfileProgram(encoder,"first-ps",draw->ps,draw->width,draw->height,1);
@@ -1808,7 +1826,7 @@ retryPipeline:
                      base ? batch->logicalColor : batch->logicalDepth)) {
         g3RenderLog("gnm-unsupported-stencil-reference control=%x ops=%x front=%x back=%x",
                     c[0x200],c[0x10b],c[0x10c],c[0x10d]);
-        return g3DrawError(draw,__LINE__);
+        return g3DrawError(draw,G3IxStencilReference,__LINE__);
     }
 #if G3_PLAY_ASPECT
     if (jitter || overlay!=G3OverlayNone) g_ed.ok&=~ED_VP;
@@ -1850,10 +1868,10 @@ retryPipeline:
 #endif
     if (draw->gpu_predicate) {
         if (!ib.contents || !batch.predicateCounts || batch.predicateCounts!=_predicateCounts ||
-            _predicateSlot>=_predicateCounts.length/8) return g3DrawError(draw,__LINE__);
+            _predicateSlot>=_predicateCounts.length/8) return g3DrawError(draw,G3IxPredicateState,__LINE__);
         MTLGPUAddress args=g3AppendPredicate(batch->predicateArgs,_predicateSlot,draw->index_count,
                                             draw->instances,(int32_t)offsets.vertex,offsets.instance);
-        if (!args) return g3DrawError(draw,__LINE__);
+        if (!args) return g3DrawError(draw,G3IxPredicateArguments,__LINE__);
         [encoder drawIndexedPrimitives:primitive indexType:draw->index_size==2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
             indexBuffer:ib.gpuAddress indexBufferLength:length indirectBuffer:args];
         if (_traceFetch) ++_indirectDraws;
@@ -1892,9 +1910,9 @@ retryPipeline:
         if (pair) ++batch->airGlyphCandidates[pair-1];
     }
     if (batch.airGlyphSnapshot && ![self finishGeometry:G3LongPass error:error])
-        return g3DrawError(draw,__LINE__);
+        return g3DrawError(draw,G3IxGlyphFinish,__LINE__);
 #endif
-    if (feedback && ![self finishGeometry:G3Hazard error:error]) return g3DrawError(draw,__LINE__);
+    if (feedback && ![self finishGeometry:G3Hazard error:error]) return g3DrawError(draw,G3IxFeedbackFinish,__LINE__);
 #ifdef GOW3_IOS_PLAY
     G3LiveLibrarySlot *used[]={vsLiveSlot,psLiveSlot};
     for (unsigned i=0;i<2;i++) if (used[i] && used[i]->psoRecord && !used[i]->psoRecordAccepted) {

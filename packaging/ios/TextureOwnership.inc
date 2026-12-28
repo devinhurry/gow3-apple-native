@@ -283,7 +283,12 @@
     return image;
 }
 
-- (id<MTLTexture>)surface:(const G3Draw *)draw policy:(unsigned)policy {
+static id<MTLTexture> g3SurfaceReject(G3SurfaceFailure *failure,G3IndexedStage stage) {
+    if (failure) failure->stage=stage;
+    return nil;
+}
+
+- (id<MTLTexture>)surface:(const G3Draw *)draw policy:(unsigned)policy failure:(G3SurfaceFailure *)failure {
     MTLPixelFormat format = draw->depth_samples ? MTLPixelFormatDepth32Float_Stencil8 :
         draw->format == 0x61714 ? MTLPixelFormatRG16Float :
         draw->format == 0x60710 ? MTLPixelFormatR32Float :
@@ -291,10 +296,16 @@
     unsigned guest = draw->depth_samples ?: draw->color_samples;
     NSUInteger samples=hostSamples(guest,_singleSample);
     id<MTLTexture> prior=G3_SURFACE_GET(draw->address),target=prior;
+    if (failure) {
+        G3PlayExtent previous=g3LogicalSize(prior);
+        *failure=(G3SurfaceFailure){.count=(unsigned)G3_SURFACE_COUNT,.hostSamples=(unsigned)samples,
+            .width=previous.width,.height=previous.height,.samples=(unsigned)prior.sampleCount};
+    }
     // Registration and invalidation use the same physical index on both OSes.
     if (prior) {
-        BOOL valid=[self validColorSource:prior address:draw->address];
-        if (!valid && !(policy & (G3SurfaceDiscardStale|G3SurfaceReplace))) return nil;
+        BOOL valid=[self validColorSource:prior address:draw->address status:failure ? &failure->status : NULL];
+        if (!valid && !(policy & (G3SurfaceDiscardStale|G3SurfaceReplace)))
+            return g3SurfaceReject(failure,G3IxSurfaceOwner);
         if (!valid || (policy&G3SurfaceReplace)) target=nil;
     }
     if (_singleSample && [_twoSampleSurfaces containsObject:@(draw->address)]!=(guest==2)) target=nil;
@@ -305,7 +316,8 @@
         return target;
     }
     BOOL occupied=prior!=nil;
-    if (![_device supportsTextureSampleCount:samples] || (!occupied && G3_SURFACE_COUNT >= 96)) return nil;
+    if (![_device supportsTextureSampleCount:samples]) return g3SurfaceReject(failure,G3IxSurfaceUnsupportedSamples);
+    if (!occupied && G3_SURFACE_COUNT>=96) return g3SurfaceReject(failure,G3IxSurfaceCapacity);
     G3PlayExtent logical={draw->width,draw->height},size=logical;
 #if G3_PLAY_ASPECT
     size=g3SceneTarget(_guestSize,_scene,logical);
@@ -322,7 +334,7 @@
         desc.sampleCount = samples;
     }
     NSUInteger extent;
-    if (!g3TextureSurfaceBytes(draw->width,draw->height,guest,&extent)) return nil;
+    if (!g3TextureSurfaceBytes(draw->width,draw->height,guest,&extent)) return g3SurfaceReject(failure,G3IxSurfaceSize);
     desc.usage=g3TextureUsageForSurface(_textureUsageMode,_textureApple5,desc,draw->depth_samples!=0);
     target = [self newRenderTexture:desc];
     if (target) {
@@ -330,10 +342,10 @@
         BOOL minimal=!(target.usage&MTLTextureUsagePixelFormatView);
         if (_textureUsageMode==G3TextureAdaptive) {
             if (![self installAdaptiveSurface:target address:draw->address bytes:extent upgradeable:minimal])
-                return nil;
+                return g3SurfaceReject(failure,G3IxSurfaceRegistration);
         } else
         {
-            if (![_replay registerTextureTarget:draw->address bytes:extent owner:nil]) return nil;
+            if (![_replay registerTextureTarget:draw->address bytes:extent owner:nil]) return g3SurfaceReject(failure,G3IxSurfaceRegistration);
             G3_SURFACE_PUT(draw->address,target);
             [self invalidateColorResolveAt:draw->address];
         }
@@ -347,8 +359,12 @@
             else [_twoSampleSurfaces removeObject:@(draw->address)];
         }
         _stencilAddresses[@(draw->address)] = draw->depth_samples ? @(draw->stencil_address) : nil;
-    }
+    } else return g3SurfaceReject(failure,G3IxSurfaceAllocation);
     return target;
+}
+
+- (id<MTLTexture>)surface:(const G3Draw *)draw policy:(unsigned)policy {
+    return [self surface:draw policy:policy failure:NULL];
 }
 
 - (id<MTLTexture>)surface:(const G3Draw *)draw {

@@ -20,7 +20,7 @@ typedef struct {
 // Values are part of the linked compute dispatch table read by shader_package.py.
 enum { G3CSCopy=1, G3CSAmbient, G3CSVolume, G3CSPrebaked };
 
-typedef struct {
+typedef struct G3Draw {
     uintptr_t address;
     uint64_t vs, ps, cs;
     uint32_t flat[78], depth_sync, strip;
