@@ -35,8 +35,43 @@ void g3_set_pad(uint32_t mask,uint8_t lx,uint8_t ly,uint8_t rx,uint8_t ry) {
 - (CGPoint)translationInView:(UIView *)view { return _delta; }
 @end
 
+static void checkOverlayIcon(NSTextAttachment *icon,UIFont *font) {
+    UILabel *probe=[[UILabel alloc] initWithFrame:CGRectMake(0,0,80,24)];
+    NSMutableAttributedString *sample=[[NSAttributedString attributedStringWithAttachment:icon] mutableCopy];
+    [sample appendAttributedString:[[NSAttributedString alloc] initWithString:@" o"]];
+    [sample addAttributes:@{NSFontAttributeName:font,NSForegroundColorAttributeName:UIColor.whiteColor}
+                    range:NSMakeRange(0,sample.length)];
+    probe.attributedText=sample;
+    UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:probe.bounds.size];
+    UIImage *image=[renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [probe.layer renderInContext:context.CGContext];
+    }];
+    size_t width=CGImageGetWidth(image.CGImage),height=CGImageGetHeight(image.CGImage);
+    CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();
+    CGContextRef bitmap=CGBitmapContextCreate(NULL,width,height,8,width*4,color,
+        kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+    assert(bitmap);
+    CGContextDrawImage(bitmap,CGRectMake(0,0,width,height),image.CGImage);
+    const uint8_t *pixels=CGBitmapContextGetData(bitmap);
+    size_t top[]={height,height},bottom[]={0,0};
+    CGFloat space=[@" " sizeWithAttributes:@{NSFontAttributeName:font}].width;
+    CGFloat split=(icon.bounds.size.width+space/2)*image.scale;
+    for (size_t y=0;y<height;y++) for (size_t x=0;x<width;x++) {
+        if (pixels[(y*width+x)*4+3]<128) continue;
+        NSUInteger part=x<split ? 0 : 1;
+        top[part]=MIN(top[part],y); bottom[part]=MAX(bottom[part],y+1);
+    }
+    assert(bottom[0]>top[0] && bottom[1]>top[1]);
+    // Compare visible pixels, including baseline, rather than attachment boxes.
+    assert(labs((long)top[0]-(long)top[1])<=1);
+    assert(labs((long)bottom[0]-(long)bottom[1])<=1);
+    assert(bottom[0]-top[0]<=bottom[1]-top[1]+1);
+    CGContextRelease(bitmap); CGColorSpaceRelease(color);
+}
+
 static void checkOverlay(void) {
     G3PerformanceHUDView *view=[G3PerformanceHUDView new];
+    [view setValue:@NO forKey:@"chinese"];
     G3HUDFrame frame={.displayPrimary=true,.displayFPS=59.9,.originalFPS=30,.frameGen=true,
         .slowPercent=1.2,.gpu={56,15.25,3.5},
         .size=g3VideoOutSize(960,540),.drawableSize=g3VideoOutSize(1920,1080)};
@@ -50,7 +85,8 @@ static void checkOverlay(void) {
     assert(((UILabel *)[view valueForKey:@"metrics"]).numberOfLines==1);
     UILabel *metricsLabel=[view valueForKey:@"metrics"];
     NSTextAttachment *icon=[metricsLabel.attributedText attribute:NSAttachmentAttributeName atIndex:0 effectiveRange:NULL];
-    assert(icon && icon.bounds.size.height==metricsLabel.font.capHeight && icon.bounds.origin.y==0);
+    assert(icon && icon.bounds.origin.y==0);
+    checkOverlayIcon(icon,metricsLabel.font);
     assert([view sizeThatFits:CGSizeMake(700,100)].height<=30);
     G3HUDFrame partial=frame;
     partial.drawableSize=0;

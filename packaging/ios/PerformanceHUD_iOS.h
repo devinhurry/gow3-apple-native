@@ -58,6 +58,34 @@ static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     return [g3HUDFPSValue(frame) stringByAppendingString:@" FPS"];
 }
 
+// SF Symbols include transparent padding. Size the visible mark against the
+// adjacent lowercase thermal label, then place its bottom on the text baseline.
+static UIImage *g3HUDTightSymbol(UIImage *symbol) {
+    UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:symbol.size];
+    UIImage *raster=[renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        (void)context;
+        [symbol drawAtPoint:CGPointZero];
+    }];
+    size_t width=CGImageGetWidth(raster.CGImage),height=CGImageGetHeight(raster.CGImage);
+    CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();
+    CGContextRef bitmap=CGBitmapContextCreate(NULL,width,height,8,width*4,color,
+        kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+    NSCAssert(bitmap,@"Unable to rasterize HUD symbol");
+    CGContextDrawImage(bitmap,CGRectMake(0,0,width,height),raster.CGImage);
+    const uint8_t *pixels=CGBitmapContextGetData(bitmap);
+    size_t left=width,top=height,right=0,bottom=0;
+    for (size_t y=0;y<height;y++) for (size_t x=0;x<width;x++) {
+        if (!pixels[(y*width+x)*4+3]) continue;
+        left=MIN(left,x); top=MIN(top,y); right=MAX(right,x+1); bottom=MAX(bottom,y+1);
+    }
+    NSCAssert(right>left && bottom>top,@"HUD symbol has no visible pixels");
+    CGImageRef image=CGBitmapContextCreateImage(bitmap);
+    CGImageRef crop=CGImageCreateWithImageInRect(image,CGRectMake(left,top,right-left,bottom-top));
+    UIImage *result=[UIImage imageWithCGImage:crop scale:raster.scale orientation:UIImageOrientationUp];
+    CGImageRelease(crop); CGImageRelease(image); CGContextRelease(bitmap); CGColorSpaceRelease(color);
+    return result;
+}
+
 @interface G3PerformanceHUDView : UIView
 @property(nonatomic) BOOL fpsOnly;
 - (void)setFrameSample:(G3HUDFrame)frame system:(G3HUDSystemMetrics)metrics;
@@ -89,8 +117,10 @@ static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     image=[image imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
     if (image) {
         NSTextAttachment *attachment=[NSTextAttachment new];
+        image=g3HUDTightSymbol(image);
         attachment.image=image;
-        CGFloat height=_metrics.font.capHeight;
+        // One edge pixel on either side keeps the solid ink at the font height.
+        CGFloat height=(_chinese ? _metrics.font.capHeight : _metrics.font.xHeight)+2/image.scale;
         attachment.bounds=CGRectMake(0,0,height*image.size.width/image.size.height,height);
         _thermometer=[NSAttributedString attributedStringWithAttachment:attachment];
     }
