@@ -24,7 +24,16 @@ int64_t runtime_file_read(int fd, void *buffer, uint64_t size) {
 }
 int64_t runtime_file_close(int fd) { (void)fd; return 0; }
 static int choice_next=-1;
+#if defined(GOW3_IOS_PLAY) && defined(__APPLE__) && TARGET_OS_IOS
+int g3_save_choice_begin(uint32_t type,int32_t user,const char dirs[][32],int count,int has_new) {
+    assert(type==2 && user==1 && count==2 && has_new);
+    assert(!strcmp(dirs[0],"SAVE0001") && !strcmp(dirs[1],"SAVE0002"));
+    choice_next=-1;
+    return 1;
+}
+#else
 int gow3gpu_choice_begin(const char *title, const char *const *items, const char *const *images, int count, int focus) { (void)title; (void)items; (void)images; (void)focus; return count>0; }
+#endif
 int gow3gpu_choice_poll(void) { return choice_next; }
 #if G3_AIR_GAIA_HEADLESS
 static bool test_pin;

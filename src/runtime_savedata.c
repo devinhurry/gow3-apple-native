@@ -38,12 +38,7 @@
 typedef struct { char data[10]; char pad[6]; } TitleId;
 typedef struct { char data[32]; } DirName;
 typedef struct { char data[16]; } MountPoint;
-typedef struct {
-    char title[128], subtitle[128], detail[1024];
-    uint32_t user_param; int32_t pad;
-    int64_t mtime;
-    uint8_t reserved[32];
-} Param;
+typedef RuntimeSaveParam Param;
 typedef struct { int32_t user; int32_t pad; const TitleId *title; const DirName *dir; const void *fingerprint;
                  uint64_t blocks; uint32_t mode; uint8_t reserved[32]; } Mount1;
 typedef struct { int32_t user; int32_t pad; const DirName *dir; uint64_t blocks; uint32_t mode;

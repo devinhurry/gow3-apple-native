@@ -342,6 +342,7 @@ static struct {
     char dirs[32][32];
     int dir_count, has_new, choosing;
 } save_dialog;
+#if !(defined(GOW3_IOS_PLAY) && defined(__APPLE__) && TARGET_OS_IOS)
 static char save_labels[33][200], save_icons[33][720];
 static void save_label(char *out, size_t size, const char *dir) {
     unsigned char param[RUNTIME_SAVE_PARAM_SIZE];
@@ -358,6 +359,7 @@ static void save_label(char *out, size_t size, const char *dir) {
     /* Title, subtitle and date on their own lines, beside the save's picture. */
     snprintf(out,size,"%.60s\n%.60s%s%s",title[0] ? title : dir,subtitle,subtitle[0] ? "\n" : "",when);
 }
+#endif
 static ABI int32_t save_init(void) { return dialog_init(2); }
 static ABI int32_t save_open(const unsigned char *p) {
     if (!p) return DIALOG_ARG_NULL;
@@ -374,15 +376,19 @@ static ABI int32_t save_open(const unsigned char *p) {
         save_dialog.has_new=new_item!=NULL;
     }
     if (save_dialog.mode!=SAVE_MODE_LIST) return dialog_open_mode(2,p,52,5);
-    const char *labels[33], *icons[33]; int n=0;
-    if (save_dialog.has_new) { snprintf(save_labels[n],sizeof(save_labels[n]),"New save"); labels[n]=save_labels[n]; icons[n]=NULL; ++n; }
-    for (int i=0;i<save_dialog.dir_count;++i) {
-        save_label(save_labels[n],sizeof(save_labels[n]),save_dialog.dirs[i]); labels[n]=save_labels[n];
-        icons[n]=runtime_savedata_icon(USER_ID,save_dialog.dirs[i],save_icons[n],sizeof(save_icons[n])) ? NULL : save_icons[n];
-        ++n;
-    }
     uint32_t type; memcpy(&type,p+56,4);
     const char *title=type==1 ? "Save game" : type==2 ? "Load game" : "Delete save";
+    int n=save_dialog.dir_count+save_dialog.has_new;
+#if defined(GOW3_IOS_PLAY) && defined(__APPLE__) && TARGET_OS_IOS
+    int opened=n && g3_save_choice_begin(type,USER_ID,save_dialog.dirs,save_dialog.dir_count,save_dialog.has_new);
+#else
+    const char *labels[33], *icons[33];
+    if (save_dialog.has_new) { labels[0]="New save"; icons[0]=NULL; }
+    for (int i=0;i<save_dialog.dir_count;++i) {
+        int slot=i+save_dialog.has_new;
+        save_label(save_labels[slot],sizeof(save_labels[slot]),save_dialog.dirs[i]); labels[slot]=save_labels[slot];
+        icons[slot]=runtime_savedata_icon(USER_ID,save_dialog.dirs[i],save_icons[slot],sizeof(save_icons[slot])) ? NULL : save_icons[slot];
+    }
 #if G3_AIR_GAIA_HEADLESS
     const char *gaia=getenv("G3_AIR_GAIA_HEADLESS");
     if (gaia) {
@@ -404,7 +410,9 @@ static ABI int32_t save_open(const unsigned char *p) {
         return 0;
     }
 #endif
-    if (!n || !gow3gpu_choice_begin(title,labels,icons,n,0)) {
+    int opened=n && gow3gpu_choice_begin(title,labels,icons,n,0);
+#endif
+    if (!opened) {
         printf("Runtime: SaveDataDialog list (%s): %s\n",title,n ? "no window, cancelled" : "no saves, cancelled");
         save_dialog.result=SAVE_RESULT_CANCELED;
         dialogs[2].status=DIALOG_FINISHED; dialogs[2].button=0;

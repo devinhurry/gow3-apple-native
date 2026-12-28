@@ -1073,6 +1073,13 @@ int gow3gpu_text_input_poll(char *out,uint64_t size) {
     return result==-1 ? 0 : result<0 ? 2 : 1;
 }
 
+#if TARGET_OS_IOS
+int g3_save_choice_begin(uint32_t type,int32_t user,const char dirs[][32],int count,int has_new) {
+    atomic_store(&dialog_state,-1);
+    g3_show_save_dialog(type,user,dirs,count,has_new);
+    return 1;
+}
+#else
 int gow3gpu_choice_begin(const char *title,const char *const *items,const char *const *images,int count,int focus) {
     (void)images;
     if (!items || count<=0) return 0;
@@ -1080,6 +1087,7 @@ int gow3gpu_choice_begin(const char *title,const char *const *items,const char *
     g3_show_dialog(title ?: "",NULL,items,count,focus);
     return 1;
 }
+#endif
 
 int gow3gpu_choice_poll(void) { return atomic_load(&dialog_state); }
 int gow3gpu_overlay_captures_input(void) { return atomic_load(&dialog_state)==-1; }

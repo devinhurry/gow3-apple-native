@@ -44,20 +44,39 @@ static G3EnvSource g3LaunchStatsSource;
 #import "OverlaySettings.h"
 #import <GameController/GameController.h>
 
+#import "SaveDialog.h"
 static __weak UIViewController *dialogOwner;
 extern void g3_dialog_finish(int choice, const char *text);
+
+static UIViewController *g3DialogPresenter(void) {
+    UIViewController *owner=dialogOwner;
+#if !defined(G3_IOS_FIRST_BATTLE)
+    if ([owner.presentedViewController isKindOfClass:G3QuickPanel.class]) owner=owner.presentedViewController;
+#endif
+    return owner.viewIfLoaded.window && !owner.presentedViewController && !owner.isBeingDismissed ? owner : nil;
+}
+
+void g3_show_save_dialog(uint32_t type,int32_t user,const char dirs[][32],int count,int hasNew) {
+    @autoreleasepool {
+        NSArray *entries=g3SaveEntries(user,dirs,count,hasNew);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *owner=g3DialogPresenter();
+            if (!owner || !entries.count) { g3_dialog_finish(-2,NULL); return; }
+            G3SaveDialog *dialog=[[G3SaveDialog alloc] initWithType:type entries:entries
+                completion:^(int choice) { g3_dialog_finish(choice,NULL); }];
+            [owner presentViewController:dialog animated:!UIAccessibilityIsReduceMotionEnabled() completion:nil];
+        });
+    }
+}
+
 void g3_show_dialog(const char *title, const char *text, const char *const *items,
                     unsigned count, int focus) {
+    (void)items; (void)count; (void)focus; // iOS uses this shared host hook for text input only.
     NSString *heading = @(title);
     NSString *initial = text ? @(text) : nil;
-    NSMutableArray<NSString *> *choices = [NSMutableArray array];
-    for (unsigned i=0; i<count; ++i) [choices addObject:@(items[i])];
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIViewController *owner = dialogOwner;
-#if !defined(G3_IOS_FIRST_BATTLE)
-        if ([owner.presentedViewController isKindOfClass:G3QuickPanel.class]) owner=owner.presentedViewController;
-#endif
-        if (!owner || owner.presentedViewController) { g3_dialog_finish(-2,NULL); return; }
+        UIViewController *owner=g3DialogPresenter();
+        if (!owner) { g3_dialog_finish(-2,NULL); return; }
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:heading message:nil
                                                                preferredStyle:UIAlertControllerStyleAlert];
         if (initial) {
@@ -65,12 +84,6 @@ void g3_show_dialog(const char *title, const char *text, const char *const *item
             UITextField *field = alert.textFields.firstObject;
             [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault
                 handler:^(UIAlertAction *a) { g3_dialog_finish(0,field.text.UTF8String); }]];
-        }
-        for (unsigned i=0; i<count; ++i) {
-            UIAlertAction *action = [UIAlertAction actionWithTitle:choices[i] style:UIAlertActionStyleDefault
-                handler:^(UIAlertAction *a) { g3_dialog_finish(i,NULL); }];
-            [alert addAction:action];
-            if ((int)i==focus) alert.preferredAction=action;
         }
         [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
             handler:^(UIAlertAction *a) { g3_dialog_finish(-2,NULL); }]];
