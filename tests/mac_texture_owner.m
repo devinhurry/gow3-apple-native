@@ -327,14 +327,17 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     CHECK([self surface:&base policy:G3SurfacePreserve]==watched);
     CHECK([self surface:&unrelated policy:G3SurfacePreserve]==untouched);
 
-    // A subrectangle transfer invalidates a previous multisample target.
-    // Its resolve must not shadow the new single-sample guest image. This
-    // also applies when the host maps a two-sample guest to one sample.
-    G3Draw reused={.address=0x1800,.width=8,.height=8,.color_samples=2};
+    // A transfer replaces a single-sample, native MSAA or collapsed MSAA
+    // target. Keep the old target until a row actually invalidates it.
+    G3Draw reused={.address=0x1800,.width=8,.height=8};
+    for (unsigned samples=1;samples<=2;samples++)
     for (unsigned single=0;single<=1;single++) {
+        reused.color_samples=samples;
         _singleSample=single;
         id<MTLTexture> previous=[self surface:&reused policy:G3SurfaceDiscardStale];
-        CHECK(previous && previous.sampleCount==(single ? 1 : 2));
+        CHECK(previous && previous.sampleCount==(single ? 1 : samples));
+        [self retireTransferredColor:reused.address];
+        CHECK(G3_SURFACE_GET(reused.address)==previous);
         _resolved[@0x1800]=previous;
         [_resolvedSources setObject:previous forKey:@0x1800];
         _resolvedEpochs[@0x1800]=@1;

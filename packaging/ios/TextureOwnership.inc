@@ -8,13 +8,14 @@
     [_resolvedEpochs removeObjectForKey:key];
 }
 
-// A transfer can reuse a former MSAA allocation as a single-sample
-// tiled image. Once its rows are in guest memory, a resolve of the old
-// render target would hide them. Retire just that address and its views.
+// A completed tiled transfer can reuse either a 1x or an MSAA target.
+// A stale direct view shadows the new guest rows just like a stale resolve.
+// Keep live owners and pending writes even if the address matches.
 - (void)retireTransferredColor:(uintptr_t)address {
     id<MTLTexture> prior=G3_SURFACE_GET(address);
-    if (!prior || !g3BGRAColor(prior.pixelFormat) ||
-        (prior.sampleCount==1 && ![_twoSampleSurfaces containsObject:@(address)])) return;
+    if (!prior || !g3BGRAColor(prior.pixelFormat)) return;
+    G3DepthOwnerState state;
+    if ([_replay valid:@(address) depthOwner:&state] || state!=G3DepthOwnerInvalidated) return;
     [self invalidateColorResolveAt:address];
     [_twoSampleSurfaces removeObject:@(address)];
     G3_SURFACE_REMOVE(address);
