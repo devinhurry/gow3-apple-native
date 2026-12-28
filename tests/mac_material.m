@@ -18,6 +18,7 @@
 #define G3_SURFACE_GET(address) g3SurfaceMapGet(&_surfaceMap,(uintptr_t)(address))
 
 #define g3RenderLog(...) do { fprintf(stderr,__VA_ARGS__); fputc('\n',stderr); } while (0)
+#define g3ProcessHeadroom() (-1LL)
 enum { GuestAddress=0x200000, GuestBytes=6<<20 };
 static size_t maxRead;
 static uintptr_t rejectAt,remapAt;
@@ -221,6 +222,53 @@ static int checkMaterialArray(id<MTLDevice> device) {
     return 0;
 }
 
+static int checkBC3Pressure(id<MTLDevice> device) {
+    // Two different guest bindings with the exact 2048x2048, eleven-level
+    // descriptor from the allocation failure. Refuse all new textures.
+    MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+    NSError *error=nil;
+    CHECK([screen.replay begin:&error]);
+    uint32_t t[8]; fillDescriptor(t,37,13);
+    t[2]=2047|(2047u<<14);
+    t[3]|=10u<<16;
+    t[4]=2047u<<13;
+    memset(guestA,0x34,sizeof(guestA));
+    id<MTLTexture> original=[screen material:t];
+    CHECK(original && original.mipmapLevelCount==11);
+    NSData *oldKey=[NSData dataWithBytes:t length:sizeof(t)];
+    AllocationProbe *probe=[AllocationProbe new];
+    probe.device=device;
+    probe.failures=100;
+    [screen installProbe:probe];
+    t[0]+=1;
+    CHECK(![screen material:t]); // open submission still owns the old image
+    CHECK([screen.replay sampled:oldKey]==original);
+    [screen.replay encoded:@[original]];
+    CHECK([screen.replay submit:YES error:&error] && [screen.replay begin:&error]);
+    MTLTextureDescriptor *mismatch=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:original.pixelFormat
+        width:2048 height:2048 mipmapped:YES];
+    mismatch.mipmapLevelCount=11;
+    mismatch.storageMode=MTLStorageModeShared;
+    mismatch.usage=MTLTextureUsageShaderRead;
+    mismatch.swizzle=MTLTextureSwizzleChannelsMake(MTLTextureSwizzleBlue,MTLTextureSwizzleGreen,
+                                                  MTLTextureSwizzleRed,MTLTextureSwizzleAlpha);
+    CHECK(![screen.replay takeCompletedTexture:mismatch]);
+    memset(guestA,0x89,sizeof(guestA));
+    unsigned attempts=probe.attempts;
+    id<MTLTexture> reused=[screen material:t];
+    CHECK(reused==original && probe.attempts==attempts+1);
+    CHECK(![screen.replay sampled:oldKey] && [screen material:t]==reused);
+    for (unsigned level=0;level<11;level++) {
+        unsigned side=2048>>level;
+        uint8_t block[16];
+        [reused getBytes:block bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,MIN(side,4u),MIN(side,4u)) mipmapLevel:level];
+        for (unsigned i=0;i<16;i++) CHECK(block[i]==0x89);
+    }
+    CHECK([screen.replay submit:YES error:&error]);
+    puts("PASS: retired BC3 storage reloaded across all eleven mips without new allocation");
+    return 0;
+}
+
 static int checkLargeBC(id<MTLDevice> device,unsigned format) {
     unsigned bytes=format==35 ? 8 : 16;
     MTLPixelFormat expected=format==35 ? MTLPixelFormatBC1_RGBA : MTLPixelFormatBC3_RGBA;
@@ -296,6 +344,7 @@ int main(void) {
                 fprintf(stderr,"Metal 4 device unavailable\n"); return 77;
             }
             CHECK(checkMaterialArray(device)==0);
+            CHECK(checkBC3Pressure(device)==0);
             CHECK(checkLargeBC(device,35)==0);
             CHECK(checkLargeBC(device,37)==0);
             MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];

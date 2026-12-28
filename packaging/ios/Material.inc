@@ -245,14 +245,24 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     desc.swizzle=g3MaterialChannels(t[3]);
     image=[_device newTextureWithDescriptor:desc];
     if (!image) {
-        // Retry the exact descriptor once, only if we could release storage.
+        // Reuse a retired BC allocation in place if possible. Releasing
+        // other textures alone need not make a contiguous allocation fit.
+        NSUInteger before=_device.currentAllocatedSize;
+        long long available=g3ProcessHeadroom();
         NSUInteger scratchBytes=_materialScratch.length;
         _materialScratch=nil;
-        uint64_t reclaimed=[_replay reclaimSampledTextures];
-        if (reclaimed || scratchBytes) image=[_device newTextureWithDescriptor:desc];
-        g3RenderLog("gnm-material-allocation size=%ux%u format=%u mips=%u scratchBytes=%lu evictedBytes=%llu allocatedBytes=%llu recovered=%d",
-                    w,h,fmt,mips,(unsigned long)scratchBytes,(unsigned long long)reclaimed,
-                    (unsigned long long)_device.currentAllocatedSize,image!=nil);
+        int64_t windows=[_replay reclaimIdleWindows];
+        if (windows<0) {
+            g3RenderLog("gnm-material-window-index-failed");
+            return nil;
+        }
+        if (block==4) image=[_replay takeCompletedTexture:desc];
+        BOOL reused=image!=nil;
+        uint64_t reclaimed=reused ? 0 : [_replay reclaimSampledTextures];
+        if (!reused && (windows || reclaimed || scratchBytes)) image=[_device newTextureWithDescriptor:desc];
+        g3RenderLog("gnm-material-allocation size=%ux%u format=%u mips=%u scratchBytes=%lu evictedBytes=%llu windowBytes=%llu availableBytes=%lld beforeBytes=%lu allocatedBytes=%lu reused=%d recovered=%d",
+                    w,h,fmt,mips,(unsigned long)scratchBytes,(unsigned long long)reclaimed,(unsigned long long)windows,
+                    available,(unsigned long)before,(unsigned long)_device.currentAllocatedSize,reused,image!=nil);
         if (!image) return nil;
     }
     const unsigned tiles=(pitch+7)/8;

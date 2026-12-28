@@ -95,7 +95,9 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)cutAfterEncoder;
 - (unsigned)splitThreshold:(unsigned)draws splits:(unsigned)splits;
 - (BOOL)mirrorExposure:(id<MTLTexture>)source address:(uintptr_t)address;
-// Serial producer only. Drop completed, re-uploadable textures on allocation failure.
+// Serial producer only. Reuse or evict only after the final GPU reader.
+- (id<MTLTexture>)takeCompletedTexture:(MTLTextureDescriptor *)descriptor;
+- (int64_t)reclaimIdleWindows;
 - (uint64_t)reclaimSampledTextures;
 - (id<MTLTexture>)sampled:(NSData *)key;
 - (id<MTLTexture>)sampled:(NSData *)key wasTracked:(BOOL *)tracked;

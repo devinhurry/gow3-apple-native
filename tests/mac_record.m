@@ -538,6 +538,9 @@ static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipe
     CHECK(pread(queryFD,&word,8,16384+128)==8 && word==((1ull<<63)|26) && !posted);
     CHECK([r submit:YES error:&error] && posted==1);
     CHECK(!prefix.allocationCount && !successor.allocationCount);
+    // The next fixture uses a different backing file for the same physical
+    // offsets. Production keeps one pool file for the entire replay.
+    CHECK([r reclaimIdleWindows]==32768);
     queryFD=-1;
     fclose(file);
     return YES;
@@ -565,6 +568,7 @@ static BOOL checkMeshPredicate(G3RecordCase *c,id<MTLDevice> device,id<MTLRender
     CHECK([r begin:&error]);
     G3Range guest=[r guestRange:0x200000 bytes:1024];
     CHECK(guest.contents);
+    CHECK(![r reclaimIdleWindows]);
     unsigned slots[2]={0};
     id<MTLBuffer> snapshot=nil;
     for (unsigned consumer=0;consumer<2;consumer++) {
@@ -630,6 +634,11 @@ static BOOL checkMeshPredicate(G3RecordCase *c,id<MTLDevice> device,id<MTLRender
     // The producer is retired, but the CP may still reference its slots.
     unsigned base=0;
     CHECK([r begin:&error] && [r visibilityBufferFrom:&base]!=snapshot);
+    CHECK([r reclaimIdleWindows]==32768);
+    CHECK(![r reclaimIdleWindows]);
+    G3Range remapped=[r guestRange:0x200000 bytes:1024];
+    CHECK(remapped.contents && (*(uint64_t *)remapped.contents&(1ull<<63)));
+    CHECK(![r reclaimIdleWindows]);
     CHECK([r submit:YES error:&error]);
     [r advanceFrame];
     CHECK([r begin:&error] && [r visibilityBufferFrom:&base]==snapshot);

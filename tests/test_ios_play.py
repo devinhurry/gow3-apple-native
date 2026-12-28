@@ -75,6 +75,18 @@ class PlayBuild(unittest.TestCase):
         self.profile["Entitlements"]["application-identifier"] = "EXAMPLE." + bundle
         self.assertEqual(approved, entitlements(self.profile, self.identity, "test-device"))
 
+    def test_only_authorized_memory_capabilities_are_signed(self):
+        memory = "com.apple.developer.kernel.increased-memory-limit"
+        address = "com.apple.developer.kernel.extended-virtual-addressing"
+        allowed = self.profile["Entitlements"]
+        original = entitlements(self.profile, self.identity, "test-device")
+        self.assertNotIn(memory, original)
+        self.assertNotIn(address, original)
+        allowed.update({memory: True, address: False, "unrelated": True})
+        self.assertEqual(entitlements(self.profile, self.identity, "test-device"), original | {memory: True})
+        allowed.update({memory: "true", address: True})
+        self.assertEqual(entitlements(self.profile, self.identity, "test-device"), original | {address: True})
+
     def test_incompatible_profile(self):
         for identity, device in ((self.identity, "other-device"), ("bad", "test-device")):
             with self.assertRaises(ValueError):

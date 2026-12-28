@@ -85,8 +85,11 @@ G3PlayQuality g3ActiveQuality;
 #endif
 // Same fixed-format renderer diagnostics; only the destination is host-specific.
 #if TARGET_OS_IOS
+#include <os/proc.h>
+#define g3ProcessHeadroom() ((long long)os_proc_available_memory())
 #define g3RenderLog(...) g3_mobile_log(__VA_ARGS__)
 #else
+#define g3ProcessHeadroom() (-1LL)
 #define g3RenderLog(...) do { fprintf(stderr,__VA_ARGS__); fputc('\n',stderr); } while (0)
 #endif
 

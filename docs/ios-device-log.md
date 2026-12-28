@@ -116,9 +116,19 @@ It omits the address itself. A missing binding alone does not identify
 the cause.
 
 * `gnm-material-allocation` records a Metal allocation failure. The renderer
-  releases CPU scratch and cached sampled textures whose GPU reads have
-  completed. If anything was released it retries the original descriptor
-  once. `recovered=1` means the retry succeeded.
+  drops CPU scratch and idle guest buffer mappings. After the first failure,
+  it limits the mapping cache to 64 MiB instead of 192 MiB. Active flights
+  retain their buffers. `windowBytes` counts mappings removed from the cache.
+  For 2D BC images, `reused=1` means a matching allocation was detached from
+  the sampled texture cache after its last GPU reader completed. Every mip is
+  overwritten before use. Without a match the renderer evicts completed
+  sampled textures and retries the original descriptor once if it released
+  storage. `recovered=1` means storage was obtained. Check subsequent lines for
+  read or upload failures.
+* `beforeBytes` and `allocatedBytes` are the device's allocation counters
+  before and after recovery. `availableBytes` is the iOS process memory
+  estimate at the first refusal (−1 on Mac). It does not measure the largest
+  contiguous virtual address range.
 * `gnm-material-scratch-failed` records a failed temporary allocation.
   Large BC levels upload in tile-aligned bands. A 2048×2048 BC3 level
   needs 512 KiB of scratch, including input and output.
@@ -129,8 +139,9 @@ the cause.
 
 If iOS aborts while laying out the stop alert, the system report can show
 `liblangid`, `NSDataDetector` and `UIAlertController` on the main thread.
-Runtime alerts now use a short title and omit the message body. The full
-diagnostic remains in `game-alert` and the copy and export actions.
+The same stack occurred with a title-only alert. Runtime stops now display
+a panel in the game's existing view without presenting a system alert. The
+full diagnostic remains in `game-alert` and the copy and export actions.
 
 ## Local validation
 

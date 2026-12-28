@@ -287,7 +287,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     G3Region *_sampleSlots[G3SampleSlots];
     nvn_hmap _windows;  // physical base -> retained G3Window; only the PM4 worker mutates it
     G3BoundWindow _boundWindows[G3WindowSlots];
-    uint64_t _wired;
+    uint64_t _wired, _windowLimit;
     ps4_gpumem_policy _memoryPolicy;
     ps4_gpumem_budget_state _pressure;
     ps4_gpumem_purge_state _purge;
@@ -321,6 +321,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     _timeline=[[G3Timeline alloc] initWithDevice:device capacity:MAX(_flightCapacity,16u)];
     if (!_timeline) return nil;
     nvn_hm_init(&_windows,sizeof(uint64_t));
+    _windowLimit=192u<<20;
     _regions=[NSMutableDictionary dictionary];
     _postedWrites=[G3PostedWrites new];
     const G3RenderOptions options=g3ReadRenderOptions(budget);
@@ -1331,6 +1332,31 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         [self trimSampled:_texturePolicy purge:purge];
 }
 
+// A failed large allocation may leave usable storage in the cache even
+// when there is no room to create another texture. Detach it from both
+// indexes before the caller overwrites every mip. Never recycle targets.
+- (id<MTLTexture>)takeCompletedTexture:(MTLTextureDescriptor *)desc {
+    if (!_textureBytes || desc.textureType!=MTLTextureType2D) return nil;
+    uint64_t done=_timeline.done;
+    G3Region *oldest=nil;
+    MTLTextureSwizzleChannels wanted=desc.swizzle;
+    for (id key in _regions) {
+        G3Region *r=_regions[key];
+        if (!r->sampled || r->span.lastRead>done || (oldest && oldest->last_ns<=r->last_ns)) continue;
+        id<MTLTexture> t=r->sampled;
+        if (t.width!=desc.width || t.height!=desc.height || t.pixelFormat!=desc.pixelFormat ||
+            t.textureType!=desc.textureType || t.mipmapLevelCount!=desc.mipmapLevelCount ||
+            t.storageMode!=desc.storageMode || t.usage!=desc.usage || t.parentTexture) continue;
+        MTLTextureSwizzleChannels s=t.swizzle;
+        if (s.red==wanted.red && s.green==wanted.green && s.blue==wanted.blue && s.alpha==wanted.alpha)
+            oldest=r;
+    }
+    if (!oldest) return nil;
+    id<MTLTexture> texture=oldest->sampled;
+    [self forget:oldest->sampleKey];
+    return texture;
+}
+
 - (uint64_t)reclaimSampledTextures {
     // An actual allocation failed. Waive only the idle-time threshold,
     // never the last GPU reader's completion fence.
@@ -1440,6 +1466,32 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     if (bytes<1024) return (G3Range){0};
     return [self sharedWindow:address bytes:bytes physical:NULL];
 }
+- (BOOL)dropWindowAt:(uint64_t)base {
+    G3Window *old=(__bridge_transfer G3Window *)nvn_hm_del(&_windows,&base);
+    if (!old) return NO;
+    G3BoundWindow *bound=&_boundWindows[g3WindowSlot(base)];
+    if (bound->base==base) bound->range.length=0;
+    g3IndexUpdate(&_index,&old->span,0);
+    _wired-=old->range.length;
+    return YES;
+}
+
+- (int64_t)reclaimIdleWindows {
+    // Each retained no-copy buffer has its own mmap of the guest pages.
+    // Leave room for textures after the first allocation failure instead
+    // of immediately rebuilding the full 192 MiB mapping cache.
+    _windowLimit=64u<<20;
+    uint64_t before=_wired,done=_timeline.done;
+    // Deleting shifts entries in this open-addressed table. Recheck the
+    // slot that was just vacated. The table is owned by the PM4 worker.
+    for (uint32_t i=0;i<_windows.cap;) {
+        G3Window *window=(__bridge G3Window *)_windows.vals[i];
+        if (!window || window->span.lastRead>done) { ++i; continue; }
+        if (![self dropWindowAt:window->span.lo]) return -1;
+    }
+    return before-_wired;
+}
+
 - (G3Range)sharedWindow:(uintptr_t)address bytes:(NSUInteger)bytes physical:(uint64_t *)resolved {
     if (!_active || !address || (address&3) || !bytes || bytes>32u*1024*1024) return (G3Range){0};
     uint64_t physical,capacity;
@@ -1468,7 +1520,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         window->range=(G3Range){window->buffer.gpuAddress,window->buffer.contents,window->buffer.length};
         if (!_index.capacity && !g3IndexInit(&_index,capacity)) return (G3Range){0};
         // Drop only cache references. The flight owns live window objects.
-        while (nvn_hm_get(&_windows,&base) || (_windows.n && _wired+span>(192u<<20))) {
+        while (nvn_hm_get(&_windows,&base) || (_windows.n && _wired+span>_windowLimit)) {
             uint64_t key=base;
             if (!nvn_hm_get(&_windows,&key)) {
                 uint64_t oldest=UINT64_MAX;
@@ -1480,11 +1532,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
                     }
                 }
             }
-            G3Window *old=(__bridge_transfer G3Window *)nvn_hm_del(&_windows,&key);
-            if (!old) return (G3Range){0};
-            _boundWindows[g3WindowSlot(key)].range.length=0;
-            g3IndexUpdate(&_index,&old->span,0);
-            _wired-=old->range.length;
+            if (![self dropWindowAt:key]) return (G3Range){0};
         }
         window->span=(G3Span){.lo=base,.hi=base+span,.kind=G3BufferRange};
         if (!g3IndexUpdate(&_index,&window->span,1)) return (G3Range){0};

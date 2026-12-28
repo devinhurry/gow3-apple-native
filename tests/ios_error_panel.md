@@ -16,10 +16,11 @@ Air validation: App.m, Screen.m and MobileLog.c compiled for arm64 iOS 26.
 test_ios_mobile_log.py covers redaction, first failure per stage, reset and
 bounded buffer; test_ios_geometry_diagnostics.py covers classification.
 ios_error_panel_sim.m is a standalone UIKit app, not linked into the game.
-The native alert fixture asserts UIAlertController style and actions.
-It checks that runtime diagnostics never enter the alert message, including
-after copy feedback. It verifies the complete report on the pasteboard
-and in the temporary export file after simulating UIKit dismissal.
+The fixture checks that a runtime stop adds a panel to the existing
+view without presenting a system alert, including after copy feedback.
+It taps the copy and export buttons and verifies the complete report on
+the pasteboard and in the temporary export file. The share sheet opens
+only on request. Preflight failures still use a native alert.
 No changes to game saves, assets, cache or physical
 device were required. No physical game/IPA regression or FPS claim.
 

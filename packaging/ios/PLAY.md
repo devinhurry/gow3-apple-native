@@ -291,6 +291,10 @@ rejected; an existing valid wildcard profile may already cover the new ID.
 Set `PROFILE`, `IDENTITY` (the certificate fingerprint)
 and `UDID` to your local values. The signer checks the device and certificate,
 reopens the signed archive and verifies its signature and entitlements.
+It includes [Increased Memory Limit](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.kernel.increased-memory-limit)
+and [Extended Virtual Addressing](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.kernel.extended-virtual-addressing)
+independently when the selected profile explicitly authorizes each one.
+Device support and available memory still determine actual limits.
 
 ```sh
 python3.12 -B packaging/ios/sign_play.py --root "$OUT" \

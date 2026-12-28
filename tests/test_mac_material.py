@@ -56,6 +56,7 @@ class MacMaterialCache(unittest.TestCase):
                 self.skipTest(result.stderr.strip() or "Metal 4 unavailable")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertRegex(result.stderr, r"gnm-material-allocation size=2048x2048 .*evictedBytes=[1-9]\d* .*recovered=1")
+            self.assertRegex(result.stderr, r"gnm-material-allocation size=2048x2048 format=37 mips=11 .*reused=1 recovered=1")
             self.assertIn("gnm-material-read-failed level=0 layer=0 row=32 bytes=262144", result.stderr)
             self.assertIn("gnm-material-remapped level=0 layer=0 row=32", result.stderr)
             self.assertRegex(result.stderr, r"gnm-material-allocation size=2001x1027 .*recovered=0")

@@ -32,9 +32,16 @@ def entitlements(profile, identity, device, bundle_id=BUNDLE):
     pattern = allowed["application-identifier"]
     if pattern != identifier and not (pattern.endswith(".*") and identifier.startswith(pattern[:-1])):
         raise ValueError(f"The profile does not cover bundle ID {bundle_id}")
-    return {"application-identifier": identifier,
-            "com.apple.developer.team-identifier": allowed["com.apple.developer.team-identifier"],
-            "get-task-allow": bool(allowed.get("get-task-allow"))}
+    claims = {"application-identifier": identifier,
+              "com.apple.developer.team-identifier": allowed["com.apple.developer.team-identifier"],
+              "get-task-allow": bool(allowed.get("get-task-allow"))}
+    # Game mappings and Metal allocations compete for address space. A
+    # profile may authorize either memory capability independently.
+    for key in ("com.apple.developer.kernel.increased-memory-limit",
+                "com.apple.developer.kernel.extended-virtual-addressing"):
+        if allowed.get(key) is True:
+            claims[key] = True
+    return claims
 
 
 def inspect_play_ipa(archive, *, bundle_suffix=None, signed=False):
