@@ -81,7 +81,7 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     _opacity.accessibilityLabel=_opacityLabel.text;
     [_opacity addTarget:self action:@selector(changeOpacity) forControlEvents:UIControlEventValueChanged];
     [self addSubview:_opacity];
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"G3QuickOpacity":@.75,
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"G3QuickOpacity":@.4,
         G3RumbleEnabledKey:@YES, G3RumbleStrengthKey:@(G3RumbleFullStrength)}];
     [self reload];
     return self;

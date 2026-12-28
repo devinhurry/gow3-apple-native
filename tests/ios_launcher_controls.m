@@ -248,7 +248,7 @@ int main(void) { @autoreleasepool {
     assert(toggle.on && slider.enabled && slider.value==100 && strength==100);
     assert(CGRectContainsRect(slider.superview.bounds,slider.frame));
     UISlider *opacity=[launcher valueForKeyPath:@"controls.opacity"];
-    assert(opacity.value==.75 && CGRectContainsRect(opacity.superview.bounds,opacity.frame));
+    assert(opacity.value==.4f && CGRectContainsRect(opacity.superview.bounds,opacity.frame));
     assert(!CGRectIntersectsRect(opacity.frame,slider.frame));
     opacity.value=.5;
     fire(opacity,UIControlEventValueChanged);
@@ -305,7 +305,7 @@ int main(void) { @autoreleasepool {
     assert(g3SavedSkin()==&g3PadSkins[3]); // This page no longer owns the skin setting.
     assert(toggle.on && slider.enabled && slider.value==100 && strength==100);
     assert([prefs integerForKey:@"G3ScenePreset"]==540);
-    assert([prefs floatForKey:@"G3QuickOpacity"]==.75);
+    assert([prefs floatForKey:@"G3QuickOpacity"]==.4f);
     __block BOOL resumed=NO;
     launcher.returnToGame=^{ resumed=YES; };
     [launcher openSettings];

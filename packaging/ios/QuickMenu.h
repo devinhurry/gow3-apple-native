@@ -151,7 +151,7 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
                       MAX(0,parent.bounds.size.height-insets.top-insets.bottom-44));
 }
 - (void)place {
-    self.alpha=[NSUserDefaults.standardUserDefaults floatForKey:@"G3QuickOpacity"] ?: .75;
+    self.alpha=[NSUserDefaults.standardUserDefaults floatForKey:@"G3QuickOpacity"] ?: .4;
     CGRect travel=self.travel;
     self.center=CGPointMake(travel.origin.x+travel.size.width*_position.x,
                             travel.origin.y+travel.size.height*_position.y);
