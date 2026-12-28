@@ -4,7 +4,18 @@
 // xcrun simctl spawn booted /tmp/g3-controls-test
 #import "../packaging/ios/Launcher.h"
 #import "../packaging/ios/MobileOutputSettings.h"
+#import "../packaging/ios/OverlaySettings.h"
 #include <assert.h>
+
+@interface G3SettingsPresenter : UIViewController
+@property(nonatomic,strong) UIAlertController *confirmation;
+@end
+@implementation G3SettingsPresenter
+- (void)presentViewController:(UIViewController *)controller animated:(BOOL)animated completion:(void (^)(void))completion {
+    self.confirmation=(UIAlertController *)controller;
+    if (completion) completion();
+}
+@end
 
 static unsigned strength;
 void g3_pad_set_vibration_percent(unsigned percent) { strength=percent; }
@@ -37,6 +48,7 @@ static G3Launcher *openControls(CGRect frame) {
     assert(!CGRectIsEmpty(controls.bounds));
     assert(tab.selected && ![[launcher valueForKey:@"controls"] isHidden]);
     UIButton *skin=[controls valueForKey:@"skin"];
+    UIButton *edit=[controls valueForKey:@"edit"];
     UISlider *opacity=[controls valueForKey:@"opacity"];
     UISlider *feedback=[controls valueForKey:@"feedback"];
     UISlider *strengthSlider=[controls valueForKey:@"slider"];
@@ -45,6 +57,8 @@ static G3Launcher *openControls(CGRect frame) {
     assert(CGRectGetMaxY(feedback.frame)<=CGRectGetMinY(opacity.frame)+.01);
     assert(CGRectContainsRect(controls.bounds,skin.frame));
     assert(!CGRectIntersectsRect(skin.frame,opacity.frame));
+    assert(CGRectContainsRect(controls.bounds,edit.frame) && edit.bounds.size.height>=44);
+    assert(CGRectGetMaxY(edit.frame)<=CGRectGetMinY(strengthSlider.frame));
     assert(skin.menu.children.count==g3PadSkinCount);
     return launcher;
 }
@@ -96,6 +110,7 @@ static void checkPictureAspect(NSUserDefaults *prefs) {
     assert(CGRectGetMaxY(video)<=840-g3PortraitPadHeight(800));
 
     assert(g3MobileScenePreset(prefs)==G3SceneDefault);
+    assert(G3SceneDefault==540 && g3MobileOutput(prefs)==1080);
     NSArray *renderOrder=@[@360,@432,@540,@720,@1080,@(G3SceneNative)];
     assert([g3ScenePresets() isEqual:renderOrder]);
     [prefs setInteger:G3SceneNative forKey:@"G3ScenePreset"];
@@ -107,7 +122,8 @@ static void checkPictureAspect(NSUserDefaults *prefs) {
     assert(g3SameSize(g3ScenePresetSize(1080,g3PictureViewport(area,G3Picture16x9),3),(G3PlayExtent){1920,1080}));
     NSArray *outputOrder=@[@360,@432,@540,@720,@900,@1080,@0];
     G3Launcher *picker=[[G3Launcher alloc] initWithFrame:CGRectMake(0,0,844,390)];
-    assert(picker.scene.stopsAtEnds && picker.output.stopsAtEnds);
+    for (G3LauncherChoice *choice in @[picker.aspect,picker.scene,picker.output,picker.metalFX,picker.rate,picker.overlay])
+        assert(((UIButton *)[choice valueForKey:@"value"]).preferredMenuElementOrder==UIContextMenuConfigurationElementOrderFixed);
     for (NSUInteger i=0;i<outputOrder.count;i++) {
         unsigned height=[outputOrder[i] unsignedIntValue];
         [prefs setInteger:height forKey:G3OutputHeightKey];
@@ -145,17 +161,40 @@ static void checkPictureAspect(NSUserDefaults *prefs) {
         assert(!CGRectIntersectsRect(launcher.rate.frame,launcher.adaptive.frame));
         assert(!CGRectIntersectsRect(launcher.adaptive.frame,launcher.frameGen.frame));
         assert(!CGRectIntersectsRect(launcher.adaptive.frame,launcher.metalFX.frame));
-        assert(!CGRectIntersectsRect(launcher.frameGen.frame,launcher.hud.frame));
-        assert(CGRectGetMaxY(launcher.hud.frame)<=display.contentSize.height);
+        assert(!CGRectIntersectsRect(launcher.frameGen.frame,launcher.overlay.frame));
+        assert(CGRectGetMaxY(launcher.overlay.frame)<=display.contentSize.height);
         assert(CGRectGetMinY(launcher.metalFX.frame)>=CGRectGetMaxY(launcher.output.frame)-.01);
         assert(CGRectGetMinY(launcher.rate.frame)>=CGRectGetMaxY(launcher.metalFX.frame)-.01);
-        if (size.height>=390) assert(CGRectGetMaxY(launcher.hud.frame)<=display.bounds.size.height);
-        else assert(display.contentSize.height>display.bounds.size.height);
+        UIButton *reset=[launcher valueForKey:@"resetButton"],*start=[launcher valueForKey:@"start"];
+        assert([reset.currentTitle isEqual:@"恢复本页默认"]);
+        assert(reset.superview==display && CGRectGetMinY(reset.frame)>=CGRectGetMaxY(launcher.overlay.frame));
+        assert(CGRectGetMaxY(reset.frame)<=display.contentSize.height);
+        assert(CGRectGetMinY(reset.frame)>CGRectGetMaxY(start.frame)-display.frame.origin.y);
+        assert(display.contentSize.height>=display.bounds.size.height);
+        UIButton *general=[launcher valueForKey:@"general"];
+        fire(general,UIControlEventTouchUpInside);
+        [launcher layoutSettings:frame unit:3];
+        assert(reset.hidden && ![[launcher valueForKey:@"about"] isHidden]);
+        assert(launcher.rate.hidden && launcher.frameGen.hidden && launcher.overlay.hidden);
     }
 }
 
 int main(void) { @autoreleasepool {
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    [prefs removeObjectForKey:@"ShowGameFPS"];
+    [prefs removeObjectForKey:G3FPSOnlyKey];
+    assert(g3OverlayMode(prefs)==G3OverlayFPS);
+    for (G3OverlayMode mode=G3OverlayOff;mode<=G3OverlayPerformance;mode++) {
+        g3SelectOverlay(prefs,mode);
+        assert(g3OverlayMode(prefs)==mode);
+    }
+    [prefs removeObjectForKey:@"ShowGameFPS"];
+    [prefs removeObjectForKey:G3FPSOnlyKey];
+    assert([g3AboutCommit(@"123456abcdef") isEqual:@"123456"]);
+    assert([g3AboutCommit(@"123456abcdef+dirty") isEqual:@"123456+dirty"]);
+    assert([g3AboutBuildTime(nil) isEqual:@"—"]);
+    assert(![g3AboutBuildTime(@"2026-12-28T09:00:00Z") isEqual:@"—"]);
+    assert([g3AboutDevice() containsString:UIDevice.currentDevice.systemVersion]);
     checkPictureAspect(prefs);
     [prefs removeObjectForKey:@"G3QuickOpacity"];
     [prefs removeObjectForKey:G3RumbleEnabledKey];
@@ -221,7 +260,19 @@ int main(void) { @autoreleasepool {
     assert(toggle.on && slider.value==0 && strength==0);
     toggle.on=NO;
     fire(toggle,UIControlEventValueChanged);
+    __block BOOL editRequested=NO;
+    launcher.editLayout=^{ editRequested=YES; };
+    fire([launcher valueForKeyPath:@"controls.edit"],UIControlEventTouchUpInside);
+    assert(editRequested);
+    G3SettingsPresenter *presenter=[G3SettingsPresenter new];
+    presenter.view=launcher;
     [launcher reset];
+    UIAlertController *confirmation=presenter.confirmation;
+    assert([confirmation.title isEqual:@"恢复本页默认？"] && [confirmation.message containsString:@"操控"]);
+    assert(confirmation.actions.count==2 && confirmation.actions[0].style==UIAlertActionStyleCancel &&
+           confirmation.actions[1].style==UIAlertActionStyleDestructive);
+    assert(!toggle.on && feedback.value==0 && slider.value==0);
+    [launcher restorePage:[launcher valueForKey:@"input"]];
     assert(feedback.value==.416f && g3ButtonFeedbackIntensity()==.416);
     assert(g3SavedSkin()==&g3PadSkins[0]);
     assert(toggle.on && slider.enabled && slider.value==100 && strength==100);
@@ -230,7 +281,9 @@ int main(void) { @autoreleasepool {
     __block BOOL resumed=NO;
     launcher.returnToGame=^{ resumed=YES; };
     [launcher openSettings];
-    [launcher goBack];
+    UIButton *start=[launcher valueForKey:@"start"];
+    assert(start.enabled && start.currentImage && [start.currentTitle isEqual:@"继续游戏"]);
+    fire(start,UIControlEventTouchUpInside);
     assert(resumed && !launcher.returnToGame);
     [prefs removeObjectForKey:@"G3ScenePreset"];
     return 0;

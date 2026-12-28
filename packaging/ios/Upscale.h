@@ -6,6 +6,7 @@
 typedef NS_ENUM(unsigned,G3UpscaleMode) {
     G3UpscaleOff, G3UpscaleSpatial, G3UpscaleTemporal, G3UpscaleHybrid
 };
+static const G3UpscaleMode G3UpscaleDefault=G3UpscaleSpatial;
 
 static inline NSString *g3UpscaleLabel(G3UpscaleMode mode) {
     return @[@"关闭",@"空间超分",@"时域超分",@"混合超分"][mode];

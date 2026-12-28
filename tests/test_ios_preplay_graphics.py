@@ -272,7 +272,7 @@ int main(void) {
         self.assertIn("[weakSelf selectSourceFPS:rate frameGeneration:",app)
         self.assertIn("[owner selectSourceFPS:[owner mobileFPSCap] frameGeneration:",app)
         self.assertIn("[self selectSourceFPS:0 frameGeneration:NO]",app)
-        select=app.split("- (void)selectSourceFPS:",1)[1].split("- (void)selectOutput:",1)[0]
+        select=app.split("- (BOOL)selectSourceFPS:",1)[1].split("- (void)selectOutput:",1)[0]
         self.assertLess(select.index("g3CanGenerate(rate)"),select.index("[_screen applySourceFPS:"))
         self.assertLess(select.index("[_screen applySourceFPS:"),select.index("setInteger:rate"))
         self.assertIn("[self requestGamePresentation:YES]",select)

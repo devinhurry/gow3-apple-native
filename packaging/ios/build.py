@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a local CUSA01740 ARM64 app and pair it with two TouchNX volumes."""
 import argparse
-from datetime import date
+from datetime import date, datetime, timezone
 import os
 import hashlib
 import json
@@ -257,7 +257,8 @@ def stage_launcher(app, assets):
     for path in assets:
         shutil.copyfile(path, target / path.name)
     revision = subprocess.check_output(["git", "rev-parse", "--short=7", "HEAD"], cwd=REPO, text=True).strip()
-    metadata = {"revision": revision, "date": date.today().strftime("%Y.%m.%d")}
+    metadata = {"revision": revision, "date": date.today().strftime("%Y.%m.%d"),
+                "built": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}
     (target / "Build.plist").write_bytes(plistlib.dumps(metadata))
 
 

@@ -4,7 +4,7 @@
 #include "SceneSize.h"
 
 // The preset describes the limit when dynamic sizing is enabled.
-enum { G3SceneNative=-1, G3SceneDefault=720 };
+enum { G3SceneNative=-1, G3SceneDefault=540 };
 
 static inline NSArray<NSNumber *> *g3ScenePresets(void) {
     return @[@360,@432,@540,@720,@1080,@(G3SceneNative)];

@@ -9,7 +9,6 @@
 // Keep the same UIActions for menu selection and the adjacent step buttons.
 @interface G3LauncherChoice : UIView
 @property(nonatomic,readonly) UIMenu *menu;
-@property(nonatomic) BOOL stopsAtEnds;
 - (instancetype)initWithName:(NSString *)name;
 - (void)show:(NSString *)value menu:(UIMenu *)menu;
 @end
@@ -65,11 +64,11 @@ static UIView *g3Rule(UIView *parent) {
     _value.accessibilityLabel=name;
     _next.accessibilityLabel=[name stringByAppendingString:@"下一项"];
     _value.showsMenuAsPrimaryAction=YES;
+    _value.preferredMenuElementOrder=UIContextMenuConfigurationElementOrderFixed;
     return self;
 }
 - (UIMenu *)menu { return _value.menu; }
 - (void)show:(NSString *)value menu:(UIMenu *)menu {
-    if (_stopsAtEnds) _value.preferredMenuElementOrder=UIContextMenuConfigurationElementOrderFixed;
     _value.menu=menu;
     _value.accessibilityValue=value;
     [_value setTitle:value forState:UIControlStateNormal];
@@ -79,14 +78,15 @@ static UIView *g3Rule(UIView *parent) {
     NSUInteger selected=[items indexOfObjectPassingTest:^BOOL(UIAction *item,NSUInteger index,BOOL *stop) {
         return item.state==UIMenuElementStateOn;
     }];
+    NSParameterAssert(selected!=NSNotFound);
     if (_leftAction) [_previous removeAction:_leftAction forControlEvents:UIControlEventTouchUpInside];
     if (_rightAction) [_next removeAction:_rightAction forControlEvents:UIControlEventTouchUpInside];
-    _previous.enabled=!_stopsAtEnds || selected!=0;
-    _next.enabled=!_stopsAtEnds || selected!=count-1;
-    NSUInteger previous=selected==NSNotFound || selected==0 ? count-1 : selected-1;
-    NSUInteger next=selected==NSNotFound || selected==count-1 ? 0 : selected+1;
-    _leftAction=_previous.enabled ? items[previous] : nil;
-    _rightAction=_next.enabled ? items[next] : nil;
+    _leftAction=selected>0 ? items[selected-1] : nil;
+    _rightAction=selected+1<count ? items[selected+1] : nil;
+    _previous.enabled=_leftAction && !(_leftAction.attributes&UIMenuElementAttributesDisabled);
+    _next.enabled=_rightAction && !(_rightAction.attributes&UIMenuElementAttributesDisabled);
+    if (!_previous.enabled) _leftAction=nil;
+    if (!_next.enabled) _rightAction=nil;
     if (_leftAction) [_previous addAction:_leftAction forControlEvents:UIControlEventTouchUpInside];
     if (_rightAction) [_next addAction:_rightAction forControlEvents:UIControlEventTouchUpInside];
 }
@@ -179,13 +179,16 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 
 #import "LauncherQuality.h"
 #import "LauncherControls.h"
+#import "LauncherAbout.h"
 
 @interface G3Launcher : UIView
 @property(nonatomic,readonly) UIButton *play, *choose, *editions;
-@property(nonatomic,readonly) G3LauncherChoice *aspect, *scene, *output, *metalFX, *rate;
-@property(nonatomic,readonly) UISwitch *hud, *frameGen, *frameBuffer, *adaptive, *performance, *audio;
+@property(nonatomic,readonly) G3LauncherChoice *aspect, *scene, *output, *metalFX, *rate, *overlay;
+@property(nonatomic,readonly) UISwitch *frameGen, *frameBuffer, *adaptive, *performance, *audio;
 @property(nonatomic,copy) void (^resetPage)(BOOL diagnostics);
 @property(nonatomic,copy) void (^returnToGame)(void);
+@property(nonatomic,copy) void (^editLayout)(void);
+@property(nonatomic) BOOL sceneSettingsAvailable;
 - (void)openSettings;
 - (void)openControlSettings;
 - (void)goBack;
@@ -201,10 +204,11 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     UIScrollView *_display;
     UILabel *_credit, *_build, *_ornament, *_memory, *_message, *_heading, *_foot;
     G3ShaderWarning *_warning;
-    UIButton *_open, *_back, *_reset, *_graphics, *_effects, *_input, *_diagnostics, *_rom;
+    UIButton *_open, *_back, *_start, *_resetButton, *_graphics, *_effects, *_input, *_general, *_diagnostics, *_rom;
     NSArray<UIButton *> *_tabs;
     G3LauncherQuality *_quality;
     G3LauncherControls *_controls;
+    G3LauncherAbout *_about;
     NSArray<UILabel *> *_captions;
     NSArray<UIView *> *_displayRules;
     NSString *_resolution;
@@ -212,6 +216,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
+    _sceneSettingsAvailable=YES;
     self.backgroundColor=[UIColor colorWithRed:.08 green:.035 blue:.025 alpha:1];
     NSBundle *bundle=NSBundle.mainBundle;
     NSString *root=[bundle.resourcePath stringByAppendingPathComponent:@"Launcher"];
@@ -254,40 +259,50 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _settings.backgroundColor=[UIColor colorWithWhite:.025 alpha:.74];
     _heading=g3Text(_settings,@"设 置");
     _back=g3Button(_settings,@"‹  返回",self,@selector(goBack));
-    _reset=g3Button(_settings,@"恢复默认",self,@selector(reset));
+    _start=g3Button(_settings,@"开始游戏",self,@selector(startOrResume));
+    [_start setImage:[UIImage systemImageNamed:@"play.fill"] forState:UIControlStateNormal];
+    _start.accessibilityIdentifier=@"launcher.startOrResume";
     _graphics=g3Button(_settings,@" 画面显示",self,@selector(showTab:));
     _effects=g3Button(_settings,@" 画面特效",self,@selector(showTab:));
     _input=g3Button(_settings,@" 操控",self,@selector(showTab:));
     _input.accessibilityLabel=@"操控";
     _input.accessibilityIdentifier=@"launcher.controls";
+    _general=g3Button(_settings,@" 通用",self,@selector(showTab:));
+    _general.accessibilityIdentifier=@"launcher.general";
     _diagnostics=g3Button(_settings,@" 诊断日志",self,@selector(showTab:));
-    _tabs=@[_graphics,_effects,_input,_diagnostics];
+    _tabs=@[_graphics,_effects,_input,_general,_diagnostics];
     _top=g3Rule(_settings); _bottom=g3Rule(_settings); _divider=g3Rule(_settings);
     _display=[UIScrollView new];
     _display.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;
+    _display.indicatorStyle=UIScrollViewIndicatorStyleWhite;
     [_settings addSubview:_display];
-    _quality=[[G3LauncherQuality alloc] initWithFrame:CGRectZero]; [_settings addSubview:_quality];
-    _controls=[[G3LauncherControls alloc] initWithFrame:CGRectZero]; [_settings addSubview:_controls];
-    _logs=[UIView new]; [_settings addSubview:_logs];
+    _quality=[[G3LauncherQuality alloc] initWithFrame:CGRectZero]; [_display addSubview:_quality];
+    _controls=[[G3LauncherControls alloc] initWithFrame:CGRectZero]; [_display addSubview:_controls];
+    __weak G3Launcher *owner=self;
+    _controls.editLayout=^{ if (owner.editLayout) owner.editLayout(); };
+    _about=[[G3LauncherAbout alloc] initWithBuild:build]; [_display addSubview:_about];
+    _logs=[UIView new]; [_display addSubview:_logs];
+    _resetButton=g3Button(_display,@"恢复本页默认",self,@selector(reset));
+    _resetButton.accessibilityIdentifier=@"launcher.resetPage";
     _aspect=[[G3LauncherChoice alloc] initWithName:@"画面比例"];
     _scene=[[G3LauncherChoice alloc] initWithName:@"渲染分辨率"];
     _output=[[G3LauncherChoice alloc] initWithName:@"输出分辨率"];
-    _scene.stopsAtEnds=_output.stopsAtEnds=YES;
     _metalFX=[[G3LauncherChoice alloc] initWithName:@"MetalFX 超分"];
-    _rate=[[G3LauncherChoice alloc] initWithName:@"原始帧率"];
-    for (UIView *row in @[_aspect,_scene,_output,_metalFX,_rate]) [_display addSubview:row];
-    _frameGen=[UISwitch new]; _hud=[UISwitch new]; _performance=[UISwitch new]; _audio=[UISwitch new];
+    _rate=[[G3LauncherChoice alloc] initWithName:@"帧率"];
+    _overlay=[[G3LauncherChoice alloc] initWithName:@"性能浮窗"];
+    for (UIView *row in @[_aspect,_scene,_output,_metalFX,_rate,_overlay]) [_display addSubview:row];
+    _frameGen=[UISwitch new]; _performance=[UISwitch new]; _audio=[UISwitch new];
     _frameBuffer=[UISwitch new];
     _frameBuffer.accessibilityHint=@"最多延迟一帧，缓解画面卡顿";
     _adaptive=[UISwitch new];
     _adaptive.accessibilityHint=@"开启后以渲染分辨率为上限，按负载自动调整";
     _captions=@[g3Text(_display,@"动态分辨率"),g3Text(_display,@"补帧"),
-                g3Text(_display,@"性能浮窗"),g3Text(_display,@"帧缓冲"),
+                g3Text(_display,@"帧缓冲"),
                 g3Text(_logs,@"性能诊断"),g3Text(_logs,@"掉音诊断")];
-    _displayRules=@[g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display)];
+    _displayRules=@[g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display)];
     _logRule=g3Rule(_logs);
     NSUInteger i=0;
-    for (UISwitch *control in @[_adaptive,_frameGen,_hud,_frameBuffer,_performance,_audio]) {
+    for (UISwitch *control in @[_adaptive,_frameGen,_frameBuffer,_performance,_audio]) {
         UILabel *caption=_captions[i++];
         caption.textAlignment=NSTextAlignmentLeft;
         control.accessibilityLabel=caption.text;
@@ -305,10 +320,15 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 - (void)openSettings { [self openSettingsTab:_graphics]; }
 - (void)openControlSettings { [self openSettingsTab:_input]; }
 - (void)openSettingsTab:(UIButton *)tab {
-    [_back setTitle:self.returnToGame ? @"‹ 返回游戏" : @"‹  返回" forState:UIControlStateNormal];
+    [_start setTitle:self.returnToGame ? @"继续游戏" : @"开始游戏" forState:UIControlStateNormal];
+    _start.enabled=self.returnToGame!=nil || _play.enabled;
     [self showTab:tab];
     _settings.hidden=NO; _home.hidden=YES;
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,_heading);
+}
+- (void)startOrResume {
+    if (self.returnToGame) [self goBack];
+    else [_play sendActionsForControlEvents:UIControlEventTouchUpInside];
 }
 - (void)goBack {
     _settings.hidden=YES; _home.hidden=NO;
@@ -322,25 +342,48 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,_open);
 }
 - (void)showTab:(UIButton *)sender {
-    _display.hidden=sender!=_graphics;
     _quality.hidden=sender!=_effects;
     _controls.hidden=sender!=_input;
-    if (sender==_input) [_controls reloadSkin];
+    _about.hidden=sender!=_general;
+    if (sender==_input) [_controls reload];
     _logs.hidden=sender!=_diagnostics;
     for (UIButton *button in _tabs) {
         button.selected=button==sender;
         [button setBackgroundImage:button.selected ? _stroke : nil forState:UIControlStateNormal];
     }
     if (sender==_graphics && self.returnToGame) _foot.text=@"画面设置立即生效。补帧开启时使用独立缓冲。";
-    else if (sender==_input) _foot.text=@"触感反馈仅用于虚拟按键，设为 0% 可关闭。";
+    else if (sender==_input) _foot.text=@"触觉反馈仅用于虚拟按键，设为 0% 可关闭。";
+    else if (sender==_general) _foot.text=nil;
     else if (sender==_effects) _foot.text=@"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。";
     else if (sender==_diagnostics) _foot.text=@"下次启动游戏时记录到 log.txt";
     else _foot.text=@"选择 60 FPS 或以下的固定帧率即可开启补帧。";
+    _display.contentOffset=CGPointZero;
+    [self setNeedsLayout];
+}
+- (UIAlertController *)resetConfirmation {
+    UIButton *tab=nil;
+    for (UIButton *button in _tabs) if (button.selected) tab=button;
+    NSAssert(tab && tab!=_general,@"This page has no settings to reset");
+    NSString *page=[tab.currentTitle stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"恢复本页默认？"
+        message:[NSString stringWithFormat:@"将恢复「%@」的默认设置。",page] preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak G3Launcher *owner=self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"恢复" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [owner restorePage:tab];
+    }]];
+    return alert;
+}
+- (void)restorePage:(UIButton *)tab {
+    if (tab==_effects) [_quality reset];
+    else if (tab==_input) [_controls reset];
+    else self.resetPage(tab==_diagnostics);
 }
 - (void)reset {
-    if (!_quality.hidden) [_quality reset];
-    else if (!_controls.hidden) [_controls reset];
-    else self.resetPage(!_logs.hidden);
+    UIResponder *owner=self.nextResponder;
+    while (owner && ![owner isKindOfClass:UIViewController.class]) owner=owner.nextResponder;
+    NSAssert(owner,@"Settings must belong to a view controller");
+    [(UIViewController *)owner presentViewController:[self resetConfirmation] animated:YES completion:nil];
 }
 - (void)discovery:(NSString *)status {
     _warning.hidden=YES;
@@ -349,13 +392,13 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     [_choose setImage:nil forState:UIControlStateNormal];
     [_choose setTitle:@"着色器" forState:UIControlStateNormal];
     _choose.accessibilityValue=nil;
-    _play.enabled=_choose.enabled=_editions.enabled=_rom.enabled=NO;
+    _start.enabled=_play.enabled=_choose.enabled=_editions.enabled=_rom.enabled=NO;
     _open.enabled=NO;
 }
 - (void)game:(NSString *)rom shader:(G3ShaderStatus)status fingerprint:(NSString *)number issue:(NSString *)issue {
     BOOL found=status==G3ShaderReady, mismatch=status==G3ShaderMismatch;
     _open.enabled=_choose.enabled=_editions.enabled=_rom.enabled=YES;
-    _play.enabled=rom && found;
+    _start.enabled=_play.enabled=rom && found;
     _warning.hidden=!mismatch;
     if (mismatch) {
         _warning.number=number;
@@ -431,71 +474,88 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 }
 - (void)layoutSettings:(CGRect)safe unit:(CGFloat)u {
     CGFloat w=safe.size.width,h=safe.size.height;
-    CGFloat left=safe.origin.x+w*.045, top=safe.origin.y;
+    CGFloat left=safe.origin.x+w*.045,top=safe.origin.y;
     CGFloat right=CGRectGetMaxX(safe)-w*.045;
-    _heading.font=g3TitleFont(6*u);
-    CGFloat header=h*(h<420 ? .15 : .19),footer=h*(h<420 ? .11 : .15);
-    _heading.frame=CGRectMake(left,top,w*.91,header);
-    _back.frame=CGRectMake(left,top,90,header);
-    _reset.frame=CGRectMake(right-105,top,105,header);
-    _back.titleLabel.font=_reset.titleLabel.font=[UIFont systemFontOfSize:MAX(14,3.4*u)];
-    _top.frame=CGRectMake(left,top+header,w*.91,1);
-    _bottom.frame=CGRectMake(left,top+h-footer,w*.91,1);
-    _foot.frame=CGRectMake(left,CGRectGetMaxY(_bottom.frame),w*.91,footer-1);
-    _foot.font=[UIFont systemFontOfSize:MAX(12,3*u)];
-    CGFloat row=MIN(94,MAX(44,h*.135)),origin=top+.52*h-row*2;
-    CGFloat split=left+w*.28;
-    _divider.frame=CGRectMake(split,origin,1,row*4);
-    BOOL compact=w<560;
-    if (compact) {
-        // Stack the tabs above the settings on narrow screens.
-        row=MIN(78,h*.128);
-        origin=top+h*.52-row*1.5;
-        split=left-w*.045;
+    CGFloat header=MAX(44,MIN(76,h*.16)),footer=MAX(32,MIN(56,h*.1));
+    _heading.font=g3TitleFont(MAX(18,6*u));
+    _heading.frame=CGRectMake(left+74,top,MAX(0,right-left-194),header);
+    _back.frame=CGRectMake(left,top,74,header);
+    _start.frame=CGRectMake(right-120,top,120,header);
+    _back.titleLabel.font=_start.titleLabel.font=_resetButton.titleLabel.font=
+        [UIFont systemFontOfSize:MAX(14,MIN(20,3.4*u))];
+    _top.frame=CGRectMake(left,top+header,right-left,1);
+    _bottom.frame=CGRectMake(left,top+h-footer,right-left,1);
+    _foot.frame=CGRectMake(left,CGRectGetMaxY(_bottom.frame),right-left,footer-1);
+    _foot.font=[UIFont systemFontOfSize:MAX(12,MIN(17,3*u))];
+    BOOL compact=w<560 || h<320;
+    CGFloat bodyTop=CGRectGetMaxY(_top.frame)+8;
+    CGFloat tabWidth=compact ? (right-left)/_tabs.count : w*.235;
+    CGFloat inset=compact ? left : left+w*.32;
+    if (compact) bodyTop+=52;
+    CGFloat available=MAX(44,CGRectGetMinY(_bottom.frame)-bodyTop-8),span=right-inset;
+    CGFloat tabHeight=MIN(68,available/_tabs.count);
+    CGFloat tabTop=bodyTop+(available-tabHeight*_tabs.count)/2;
+    NSArray *symbols=@[@"display",@"sparkles",@"gamecontroller",@"gearshape",@"waveform.path.ecg"];
+    for (NSUInteger i=0;i<_tabs.count;i++) {
+        UIButton *tab=_tabs[i];
+        tab.frame=compact ? CGRectMake(left+i*tabWidth,CGRectGetMaxY(_top.frame)+8,tabWidth,44) :
+                            CGRectMake(left,tabTop+i*tabHeight,tabWidth,tabHeight);
+        tab.titleLabel.font=g3TitleFont(MAX(14,MIN(25,u*4.1)));
+        [tab setImage:compact ? nil : [UIImage systemImageNamed:symbols[i]] forState:UIControlStateNormal];
     }
     _divider.hidden=compact;
-    CGFloat tabWidth=compact ? (right-left)/_tabs.count : split-left-w*.02;
-    NSArray *symbols=@[@"display",@"sparkles",@"gamecontroller",@"waveform.path.ecg"];
-    for (NSUInteger i=0;i<_tabs.count;++i) {
-        UIButton *tab=_tabs[i];
-        tab.frame=compact ? CGRectMake(left+i*tabWidth,origin-row,tabWidth,row) :
-                            CGRectMake(left,origin+i*row,tabWidth,row);
-        tab.titleLabel.font=g3TitleFont(MAX(14,u*4.1));
-        // Keep all four titles readable in the portrait tab strip.
-        if (compact && tab.currentImage) [tab setImage:nil forState:UIControlStateNormal];
-        if (!compact && !tab.currentImage) [tab setImage:[UIImage systemImageNamed:symbols[i]] forState:UIControlStateNormal];
+    _divider.frame=CGRectMake(inset-w*.045,bodyTop,1,available);
+    _display.frame=CGRectMake(inset,bodyTop,span,available);
+    CGFloat row=MAX(44,MIN(68,available/6));
+    BOOL graphics=_graphics.selected,narrow=span<460;
+    NSArray<G3LauncherChoice *> *choices=self.sceneSettingsAvailable ?
+        @[_aspect,_scene,_output,_metalFX,_rate] : @[_output,_rate];
+    for (G3LauncherChoice *choice in @[_aspect,_scene,_output,_metalFX,_rate,_overlay]) choice.hidden=YES;
+    for (NSUInteger i=0;i<choices.count;i++) {
+        choices[i].hidden=!graphics;
+        choices[i].frame=CGRectMake(0,i*row,span,row);
     }
-    CGFloat inset=split+w*.045;
-    CGFloat span=right-inset;
-    _quality.frame=_logs.frame=CGRectMake(inset,origin,span,4*row);
+    CGFloat switchTop=choices.count*row;
+    NSArray<UISwitch *> *switches=@[_adaptive,_frameGen,_frameBuffer];
+    NSUInteger switchIndex=0;
+    for (NSUInteger i=0;i<switches.count;i++) {
+        UISwitch *control=switches[i];
+        UILabel *caption=_captions[i];
+        BOOL visible=graphics && (control!=_adaptive || self.sceneSettingsAvailable);
+        caption.hidden=control.hidden=!visible;
+        if (control==_adaptive && !self.sceneSettingsAvailable) continue;
+        CGFloat cell=narrow ? span : (span-24)/2;
+        CGFloat x=narrow ? 0 : (switchIndex%2)*(cell+24);
+        CGFloat y=switchTop+(narrow ? switchIndex : switchIndex/2)*row;
+        caption.font=[UIFont systemFontOfSize:MIN(23,MAX(14,row*.28)) weight:UIFontWeightMedium];
+        caption.frame=CGRectMake(x,y,MAX(0,cell-control.bounds.size.width-9),row);
+        control.center=CGPointMake(x+cell-control.bounds.size.width/2-4,y+row/2);
+        switchIndex++;
+    }
+    CGFloat displayRows=choices.count+(narrow ? switchIndex : (switchIndex+1)/2)+1;
+    _overlay.hidden=!graphics;
+    _overlay.frame=CGRectMake(0,(displayRows-1)*row,span,row);
+    for (NSUInteger i=0;i<_displayRules.count;i++) {
+        _displayRules[i].hidden=!graphics || i+1>=displayRows;
+        _displayRules[i].frame=CGRectMake(0,(i+1)*row,span,.5);
+    }
+    _quality.frame=CGRectMake(0,0,span,row*4);
+    _controls.frame=(CGRect){CGPointZero,[_controls sizeThatFits:CGSizeMake(span,available)]};
+    _about.frame=CGRectMake(0,0,span,MAX(58,row)*4);
+    _logs.frame=CGRectMake(0,0,span,row*2);
     _logRule.frame=CGRectMake(0,row,span,.5);
-    // Short windows can scroll
-    // without compressing the switches or their neighbouring touch targets.
-    NSArray<G3LauncherChoice *> *choices=_aspect.hidden ? @[_output,_rate] : @[_aspect,_scene,_output,_metalFX,_rate];
-    NSUInteger count=choices.count+2;
-    CGFloat available=CGRectGetMinY(_bottom.frame)-CGRectGetMaxY(_top.frame)-6;
-    CGFloat controlsHeight=compact ? 4*row : MIN(available,MAX(4*row,5*44));
-    _controls.frame=CGRectMake(inset,origin+(4*row-controlsHeight)/2,span,controlsHeight);
-    CGFloat displayHeight=compact ? 4*row : MIN(available,MAX(4*row,44*count));
-    CGFloat displayRow=MAX(38,displayHeight/count);
-    _display.frame=CGRectMake(inset,origin+(4*row-displayHeight)/2,span,displayHeight);
-    _display.contentSize=CGSizeMake(span,displayRow*count);
-    for (NSUInteger i=0;i<choices.count;++i) choices[i].frame=CGRectMake(0,i*displayRow,span,displayRow);
-    for (NSUInteger i=0;i<_displayRules.count;++i) {
-        _displayRules[i].hidden=i+1>=count;
-        _displayRules[i].frame=CGRectMake(0,displayRow*(i+1),span,.5);
+    for (NSUInteger i=0;i<2;i++) {
+        UISwitch *control=i ? _audio : _performance;
+        UILabel *caption=_captions[i+3];
+        caption.font=[UIFont systemFontOfSize:MIN(23,MAX(14,row*.28)) weight:UIFontWeightMedium];
+        caption.frame=CGRectMake(0,i*row,span-control.bounds.size.width-9,row);
+        control.center=CGPointMake(span-control.bounds.size.width/2-4,(i+.5)*row);
     }
-    NSUInteger i=0;
-    for (UISwitch *control in @[_adaptive,_frameGen,_hud,_frameBuffer,_performance,_audio]) {
-        CGFloat height=i<4 ? displayRow : row;
-        CGFloat center=(i<4 ? count-1.5+i/2 : i-3.5)*height;
-        CGFloat cell=i<4 ? span*.4625 : span;
-        CGFloat x=i<4 && (i&1) ? span-cell : 0;
-        UILabel *caption=_captions[i++];
-        if (control==_adaptive) caption.hidden=control.hidden=_scene.hidden;
-        caption.font=[UIFont systemFontOfSize:MIN(23,MAX(14,height*.28)) weight:UIFontWeightMedium];
-        caption.frame=CGRectMake(x,center-height/2,MAX(0,cell-control.bounds.size.width-9),height);
-        control.center=CGPointMake(x+cell-control.bounds.size.width/2-4,center);
-    }
+    CGFloat contentHeight=graphics ? displayRows*row : !_quality.hidden ? _quality.bounds.size.height :
+        !_controls.hidden ? _controls.bounds.size.height : !_about.hidden ? _about.bounds.size.height : _logs.bounds.size.height;
+    _resetButton.hidden=_general.selected;
+    _resetButton.frame=CGRectMake(0,MAX(contentHeight+16,available-52),span,44);
+    _display.contentSize=CGSizeMake(span,_resetButton.hidden ? MAX(available,contentHeight) : CGRectGetMaxY(_resetButton.frame)+8);
 }
+
 @end

@@ -55,6 +55,7 @@ class PlayBuild(unittest.TestCase):
             metadata = plistlib.loads((staged / "Build.plist").read_bytes())
             self.assertEqual(metadata["revision"], "bade123")
             datetime.strptime(metadata["date"], "%Y.%m.%d")
+            self.assertEqual(datetime.fromisoformat(metadata["built"]).utcoffset(), timedelta(0))
 
     def test_game_mode_is_available_in_play(self):
         for suffix in (None, "v2-perf"):

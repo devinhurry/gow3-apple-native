@@ -9,8 +9,9 @@ static NSString *const G3RumbleEnabledKey=@"G3GameRumbleEnabled";
 static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
 
 @interface G3LauncherControls : UIView
+@property(nonatomic,copy) void (^editLayout)(void);
 - (void)reset;
-- (void)reloadSkin;
+- (void)reload;
 @end
 
 @implementation G3LauncherControls {
@@ -23,9 +24,14 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     UILabel *_opacityLabel, *_opacityPercent;
     UILabel *_skinLabel;
     UIButton *_skin;
+    UIButton *_edit;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
+    _edit=g3Button(self,@"编辑布局  ›",self,@selector(openEditor));
+    _edit.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
+    _edit.accessibilityLabel=@"编辑布局";
+    _edit.accessibilityIdentifier=@"launcher.editLayout";
     _label=g3Button(self,@"游戏震动",self,@selector(toggle));
     _label.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
     [_label setTitleColor:g3Ivory() forState:UIControlStateNormal];
@@ -52,13 +58,13 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     _slider.accessibilityIdentifier=G3RumbleStrengthKey;
     [_slider addTarget:self action:@selector(changeStrength) forControlEvents:UIControlEventValueChanged];
     [self addSubview:_slider];
-    _feedbackLabel=g3Text(self,@"触感反馈强度");
+    _feedbackLabel=g3Text(self,@"触觉反馈强度");
     _feedbackLabel.textAlignment=NSTextAlignmentLeft;
     _feedbackPercent=g3Text(self,nil);
     _feedbackPercent.textColor=g3Gold();
     _feedbackLabel.isAccessibilityElement=_feedbackPercent.isAccessibilityElement=NO;
     _feedback=[UISlider new];
-    _feedback.accessibilityLabel=@"虚拟按键触感反馈强度";
+    _feedback.accessibilityLabel=@"虚拟按键触觉反馈强度";
     _feedback.accessibilityIdentifier=G3ButtonFeedbackKey;
     _feedback.minimumTrackTintColor=g3Gold();
     _feedback.maximumTrackTintColor=_slider.maximumTrackTintColor;
@@ -86,6 +92,7 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     [self reload];
     return self;
 }
+- (void)openEditor { if (self.editLayout) self.editLayout(); }
 - (void)apply {
     unsigned percent=(unsigned)_slider.value;
     _percent.text=[NSString stringWithFormat:@"%u%%",percent];
@@ -153,24 +160,32 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     g3SaveSkin(&g3PadSkins[0]);
     [self reload];
 }
+- (CGSize)sizeThatFits:(CGSize)size {
+    CGFloat row=MAX(44,MIN(68,size.height/6));
+    BOOL narrow=size.width<460;
+    return CGSizeMake(size.width,row*(narrow ? 7.5 : 6));
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat width=self.bounds.size.width,row=self.bounds.size.height/5;
+    CGFloat width=self.bounds.size.width;
+    // Use the same geometry as sizeThatFits; the launcher scrolls this page.
+    BOOL narrow=width<460;
+    CGFloat row=self.bounds.size.height/(narrow ? 7.5 : 6);
     CGFloat size=MIN(23,MAX(14,row*.28)),sw=_rumble.bounds.size.width;
     _label.titleLabel.font=_strength.font=[UIFont systemFontOfSize:size weight:UIFontWeightMedium];
     _percent.font=[UIFont monospacedDigitSystemFontOfSize:size weight:UIFontWeightMedium];
     CGFloat valueWidth=size*3.25;
     CGFloat labelSpace=MIN(width*.5,size*8.5), offset=labelSpace+8;
-    BOOL narrow=width-offset-valueWidth<115;
-    if (narrow) row=self.bounds.size.height/6.5;
-    _label.frame=CGRectMake(0,0,MAX(0,width-sw-9),row);
-    _rumble.center=CGPointMake(width-sw/2-4,row/2);
-    _rule.frame=CGRectMake(0,row,width,.5);
+    _edit.titleLabel.font=_strength.font;
+    _edit.frame=CGRectMake(0,0,width,row);
+    _label.frame=CGRectMake(0,row,MAX(0,width-sw-9),row);
+    _rumble.center=CGPointMake(width-sw/2-4,row*1.5);
+    _rule.frame=CGRectMake(0,2*row,width,.5);
     NSArray<UILabel *> *names=@[_strength,_feedbackLabel,_opacityLabel];
     NSArray<UILabel *> *values=@[_percent,_feedbackPercent,_opacityPercent];
     NSArray<UISlider *> *sliders=@[_slider,_feedback,_opacity];
     for (NSUInteger i=0;i<sliders.count;i++) {
-        CGFloat y=row+i*(narrow ? row*1.5 : row), height=narrow ? row*.6 : row;
+        CGFloat y=2*row+i*(narrow ? row*1.5 : row), height=narrow ? row*.6 : row;
         names[i].font=_strength.font;
         values[i].font=_percent.font;
         values[i].textAlignment=NSTextAlignmentRight;

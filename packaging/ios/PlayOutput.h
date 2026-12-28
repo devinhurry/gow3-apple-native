@@ -7,6 +7,7 @@
 // native pixel dimensions supplied by MetalKit for the current view.
 static const unsigned g3OutputHeights[]={360,432,540,720,900,1080,0};
 enum { G3OutputModeCount=sizeof(g3OutputHeights)/sizeof(g3OutputHeights[0]) };
+enum { G3OutputDefaultHeight=1080 };
 
 static inline NSString *g3OutputLabel(unsigned height) {
     return height ? [NSString stringWithFormat:@"%up",height] : @"原生";

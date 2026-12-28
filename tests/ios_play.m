@@ -89,6 +89,11 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
 #endif
 }
 #if G3_PLAY_ASPECT
+- (instancetype)initWithFrame:(CGRect)frame device:(id<MTLDevice>)device {
+    if (!(self=[super initWithFrame:frame device:device])) return nil;
+    _outputHeight=G3OutputDefaultHeight;
+    return self;
+}
 - (void)layout {
     [super layout];
     G3Screen *screen=readbackScreen;
@@ -1002,6 +1007,7 @@ int main(int argc, const char **argv) {
         airGaiaTiming("mount_verified");
         G3Screen *screen=[G3Screen new];
 #if G3_PLAY_ASPECT
+        if (interactive) screen.upscaleMode=g3SupportsUpscale(screen.device,G3UpscaleDefault) ? G3UpscaleDefault : G3UpscaleOff;
         int limit=g3MacFPSLimit(getenv("G3_MAC_FPS_LIMIT"));
         const char *fg=getenv("G3_FRAMEGEN");
         if (limit<0 || (fg && strcmp(fg,"1") && strcmp(fg,"0"))) {

@@ -60,7 +60,7 @@ static void checkOverlay(void) {
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
     [prefs registerDefaults:@{@"ShowGameFPS":@YES}];
     for (NSString *key in @[@"ShowGameFPS",G3FPSOnlyKey,G3MetalHUDKey]) [prefs removeObjectForKey:key];
-    assert(g3OverlayMode(prefs)==G3OverlayPerformance);
+    assert(g3OverlayMode(prefs)==G3OverlayFPS);
     [prefs setBool:YES forKey:G3MetalHUDKey];
     g3SelectOverlay(prefs,G3OverlayFPS);
     assert([prefs boolForKey:@"ShowGameFPS"] && g3OverlayMode(prefs)==G3OverlayFPS);

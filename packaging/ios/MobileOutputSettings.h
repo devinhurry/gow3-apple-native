@@ -62,6 +62,7 @@ static inline CGRect g3PictureFrame(CGRect bounds,UIEdgeInsets insets,G3PictureA
 
 static inline unsigned g3MobileOutput(NSUserDefaults *defaults) {
     id height=[defaults objectForKey:G3OutputHeightKey];
+    if (!height) return G3OutputDefaultHeight;
     for (unsigned i=0;i<G3OutputModeCount;++i)
         if ([@(g3OutputHeights[i]) isEqual:height]) return g3OutputHeights[i];
     return 0;
