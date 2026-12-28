@@ -26,6 +26,7 @@
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
 #import "PlaySaves.h"
 #import "MobilePerformanceSettings.h"
+#import "LogShare.h"
 #import "MobileOutputSettings.h"
 #import <MetalFX/MetalFX.h>
 #import "Launcher.h"
@@ -228,6 +229,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         }] forControlEvents:UIControlEventValueChanged];
         _launcher.resetPage=^(BOOL logs) { [owner resetSettings:logs]; };
         _launcher.editLayout=^{ [owner editLayoutFromSettings]; };
+        [_launcher.exportLogs addTarget:self action:@selector(exportLogs:) forControlEvents:UIControlEventTouchUpInside];
         [_launcher.performance addAction:g3PerformanceDiagnosticsAction(defaults,^{ [owner refreshGraphicsMenu]; })
                        forControlEvents:UIControlEventValueChanged];
         [_launcher.audio addAction:g3AudioDiagnosticsAction(defaults,^{ [owner refreshGraphicsMenu]; })
@@ -310,10 +312,14 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 
 #ifdef GOW3_IOS_PLAY
 #if !defined(G3_IOS_FIRST_BATTLE)
+- (void)exportLogs:(UIButton *)sender {
+    NSURL *log=[directory(NSDocumentDirectory) URLByAppendingPathComponent:@"log.txt"];
+    g3ShareLog(self,sender,log,directory(NSCachesDirectory));
+}
 - (unsigned)mobileFPSCap {
     id raw=[NSUserDefaults.standardUserDefaults objectForKey:@"G3PrePlayFPSCap"];
     return [raw isKindOfClass:NSNumber.class] && [raw isEqual:@([raw unsignedIntValue])] ?
-        g3PrePlayCap([raw unsignedIntValue]) : 0;
+        g3PrePlayCap([raw unsignedIntValue]) : G3DefaultFPSCap;
 }
 - (BOOL)selectSourceFPS:(unsigned)rate frameGeneration:(BOOL)generate {
     generate=generate && g3CanGenerate(rate);
@@ -331,8 +337,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     }
 #endif
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-    if (rate) [defaults setInteger:rate forKey:@"G3PrePlayFPSCap"];
-    else [defaults removeObjectForKey:@"G3PrePlayFPSCap"];
+    [defaults setInteger:rate forKey:@"G3PrePlayFPSCap"];
     if (generate) [defaults setBool:YES forKey:@"G3FrameGeneration"];
     else [defaults removeObjectForKey:@"G3FrameGeneration"];
     [self refreshGraphicsMenu];
@@ -486,7 +491,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
             if (![self applyViewport:viewport scene:scene adaptive:NO]) return;
         }
 #endif
-        if (![self selectSourceFPS:0 frameGeneration:NO]) return;
+        if (![self selectSourceFPS:G3DefaultFPSCap frameGeneration:NO]) return;
     }
     NSArray *keys=logs ? @[G3PerformanceDiagnosticsKey,G3AudioDiagnosticsKey] :
         @[G3OutputHeightKey,G3PictureAspectKey,G3MetalFXKey,
@@ -1169,7 +1174,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         present(total ? @"正在预热管线" : @"正在准备管线",done,total,failed);
     } archiveProgress:^(NSUInteger done,NSUInteger total,NSUInteger failed){
         NSString *phase=done<total ? @"正在编译管线归档" :
-            (failed ? @"部分管线未归档，使用时重试" : @"管线归档完成");
+            (failed ? @"部分管线未归档，使用时重试" : @"正在保存管线归档");
         present(phase,done,total,failed);
     }];
 #endif

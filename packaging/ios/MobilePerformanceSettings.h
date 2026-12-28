@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #import <UIKit/UIKit.h>
-#include "MobileEnv.h"
 
 static NSString *const G3PerformanceDiagnosticsKey=@"G3PrePlayPerformanceDiagnostics";
 
 static inline int g3PerformanceDiagnosticsChoice(NSUserDefaults *defaults) {
     id value=[defaults objectForKey:G3PerformanceDiagnosticsKey];
     return [value isKindOfClass:NSNumber.class] &&
-        CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID() ? [value boolValue] : -1;
+        CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID() ? [value boolValue] : 0;
 }
 
 static inline bool g3PerformanceDiagnosticsOn(NSUserDefaults *defaults) {
-    const int choice=g3PerformanceDiagnosticsChoice(defaults);
-    return choice<0 ? g3_mobile_env_flag("G3_METAL_STATS") : choice!=0;
+    return g3PerformanceDiagnosticsChoice(defaults)!=0;
 }
 
 static inline UIAction *g3PerformanceDiagnosticsAction(NSUserDefaults *defaults,void (^refresh)(void)) {
@@ -33,12 +31,11 @@ static NSString *const G3AudioDiagnosticsKey=@"G3PrePlayAudioDiagnostics";
 static inline int g3AudioDiagnosticsChoice(NSUserDefaults *defaults) {
     id value=[defaults objectForKey:G3AudioDiagnosticsKey];
     return [value isKindOfClass:NSNumber.class] &&
-        CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID() ? [value boolValue] : -1;
+        CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID() ? [value boolValue] : 0;
 }
 
 static inline bool g3AudioDiagnosticsOn(NSUserDefaults *defaults) {
-    int choice=g3AudioDiagnosticsChoice(defaults);
-    return choice<0 ? g3_mobile_env_flag("GOW3_AUDIO_STATS") : choice!=0;
+    return g3AudioDiagnosticsChoice(defaults)!=0;
 }
 static inline UIAction *g3AudioDiagnosticsAction(NSUserDefaults *defaults,void (^refresh)(void)) {
     UIAction *entry=[UIAction actionWithTitle:@"掉音诊断" image:nil identifier:@"gow3.audio-diagnostics"

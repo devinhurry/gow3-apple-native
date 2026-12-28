@@ -975,6 +975,9 @@ static int largeArchiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<
 @interface G3MetalArchive (WriterFixture)
 - (void)write:(G3ArchiveEpoch *)epoch;
 @end
+@interface G3MetalPipelines (ProgressFixture)
+- (void)advanceStartupDone:(NSUInteger)done failed:(NSUInteger)failed;
+@end
 @interface PausedArchiveWriter : G3MetalArchive
 @property(nonatomic,strong) dispatch_semaphore_t entered, resume;
 @end
@@ -1015,6 +1018,70 @@ static int testPausedWriter(NSURL *root,id<MTLDevice> device,id<MTLLibrary> libr
     CHECK(store.counts.saved==3);
     for (unsigned i=0;i<3;++i) CHECK([store render:makeDescriptor(library,16+4*i)]);
     [store waitUntilIdle];
+
+    // The player must see individual results before a whole batch is saved.
+    NSMutableDictionary *batch=[NSMutableDictionary dictionary];
+    for (unsigned i=0;i<16;i++) batch[[@(i) stringValue]]=makeDescriptor(library,32+4*i);
+    store.entered=dispatch_semaphore_create(0);
+    store.resume=dispatch_semaphore_create(0);
+    dispatch_semaphore_t complete=dispatch_semaphore_create(0);
+    __block atomic_uint progress,failed;
+    atomic_init(&progress,0); atomic_init(&failed,0);
+    __block NSUInteger built=0;
+    __block BOOL published=NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        published=[store prepareBatch:batch admit:^BOOL { return YES; } progress:^(BOOL ready) {
+            atomic_fetch_add(&progress,1);
+            if (!ready) atomic_fetch_add(&failed,1);
+        } built:&built];
+        dispatch_semaphore_signal(complete);
+    });
+    CHECK(WAIT(store.entered,5) && atomic_load(&progress)==16 && !atomic_load(&failed));
+    CHECK(dispatch_semaphore_wait(complete,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC))!=0);
+    dispatch_semaphore_signal(store.resume);
+    CHECK(WAIT(complete,5) && published && built==16);
+    for (NSString *key in batch) CHECK([store containsKey:key]);
+    puts("per-pipeline progress precedes verified batch publication");
+    return 0;
+}
+
+static int testStartupProgress(NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
+    id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
+    G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:compiler guest:library
+        supplement:nil guestData:bytes supplementData:nil manifestURL:nil
+        archiveDirectory:[root URLByAppendingPathComponent:@"archive"]];
+    [p waitUntilIdle];
+    // An isolated plan lets us drive sub-batch timing without GPU-speed assumptions.
+    [p setValue:@YES forKey:@"prewarmManifest"];
+    [p setValue:[root URLByAppendingPathComponent:@"fixture.tsv"] forKey:@"manifestURL"];
+    [p setValue:@YES forKey:@"startupPlanned"];
+    [p setValue:@12 forKey:@"startupTotal"];
+    NSCondition *condition=[p valueForKey:@"startup"];
+    dispatch_semaphore_t first=dispatch_semaphore_create(0),partial=dispatch_semaphore_create(0);
+    dispatch_semaphore_t all=dispatch_semaphore_create(0),exited=dispatch_semaphore_create(0);
+    __block NSUInteger updates=0,last=0,lastFailed=0;
+    __block BOOL valid=YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        [p observeStartupWarmup:^(NSUInteger done,NSUInteger total,NSUInteger failed) {
+            if (done<last || done>total || total!=12 || failed<lastFailed || failed>done) valid=NO;
+            updates++; last=done; lastFailed=failed;
+            if (!done) dispatch_semaphore_signal(first);
+            else if (done<total) dispatch_semaphore_signal(partial);
+            else dispatch_semaphore_signal(all);
+        }];
+        dispatch_semaphore_signal(exited);
+    });
+    CHECK(WAIT(first,2));
+    for (unsigned i=0;i<12;i++) { [p advanceStartupDone:1 failed:i==5]; usleep(10000); }
+    CHECK(WAIT(partial,2) && WAIT(all,2));
+    // 12/12 compiles is not permission to enter the game before disk publication.
+    CHECK(dispatch_semaphore_wait(exited,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC))!=0);
+    [condition lock];
+    [p setValue:@YES forKey:@"startupFinished"];
+    [condition broadcast];
+    [condition unlock];
+    CHECK(WAIT(exited,2) && valid && last==12 && lastFailed==1 && updates>=3 && updates<=6);
+    puts("startup progress refreshes within a batch, coalesces at 50 ms and waits for publication");
     return 0;
 }
 
@@ -1193,6 +1260,7 @@ int main(int argc, const char *argv[]) {
             if ([mode hasPrefix:@"seed-"]) return seedManifestRound(mode,root,device,library,bytes);
 #if defined(G3_TEST_STARTUP_WARMUP)
             if ([mode isEqual:@"paused-writer"]) return testPausedWriter(root,device,library);
+            if ([mode isEqual:@"startup-progress"]) return testStartupProgress(root,device,library,bytes);
             if ([mode isEqual:@"split-cancel"]) return splitArchiveWriterRace(root,device,library,bytes,YES);
             if ([mode isEqual:@"split-writer-race"]) return splitArchiveWriterRace(root,device,library,bytes,NO);
 #endif

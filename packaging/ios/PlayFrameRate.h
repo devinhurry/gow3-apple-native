@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <string.h>
 
+enum { G3DefaultFPSCap = 30 };
+
 static const unsigned g3SourceRates[]={24,30,40,48,60,80,120};
 static inline unsigned g3PrePlayCap(unsigned value) {
     for (unsigned i=0;i<sizeof g3SourceRates/sizeof *g3SourceRates;i++)
@@ -17,7 +19,8 @@ static inline unsigned g3PlayClockLimit(unsigned rate,bool mobile) {
     return !rate && mobile ? 60 : rate;
 }
 static inline int g3MacFPSLimit(const char *value) {
-    if (!value || !strcmp(value,"0")) return 0;
+    if (!value) return G3DefaultFPSCap;
+    if (!strcmp(value,"0")) return 0;
     unsigned rate=0;
     if (*value=='0') return -1;
     for (;*value;value++) {

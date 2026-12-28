@@ -6,8 +6,7 @@
 #include <sys/resource.h>
 #include "GameFPS.h"
 
-// TouchNX ca18ff15 ui/apple/ios/PerformanceOverlay.m (default NX layout):
-// metric rows, .45 black, radius 6, monospaced digits 11 Medium, 8/5 insets.
+// A single row at the top of the safe area, with monospaced metric digits.
 // Scene and drawable metrics in GOW3 come from the native Metal 4 pipeline.
 typedef struct {
     double cpu, memoryGiB;
@@ -66,6 +65,7 @@ static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
 @implementation G3PerformanceHUDView {
     UILabel *_metrics;
     NSAttributedString *_thermometer;
+    NSAttributedString *_fullText, *_compactText;
     BOOL _chinese;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -81,8 +81,8 @@ static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     _metrics.font=[UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
     _metrics.textAlignment=NSTextAlignmentLeft;
     _metrics.adjustsFontSizeToFitWidth=YES;
-    _metrics.minimumScaleFactor=.85;
-    _metrics.numberOfLines=0;
+    _metrics.minimumScaleFactor=.55;
+    _metrics.numberOfLines=1;
     [self addSubview:_metrics];
     UIImage *image=[UIImage systemImageNamed:@"thermometer.medium"
         withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightMedium]];
@@ -90,18 +90,23 @@ static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     if (image) {
         NSTextAttachment *attachment=[NSTextAttachment new];
         attachment.image=image;
-        attachment.bounds=CGRectMake(0,-2,image.size.width,image.size.height);
+        CGFloat height=_metrics.font.capHeight;
+        attachment.bounds=CGRectMake(0,0,height*image.size.width/image.size.height,height);
         _thermometer=[NSAttributedString attributedStringWithAttachment:attachment];
     }
     return self;
 }
 - (CGSize)sizeThatFits:(CGSize)size {
-    CGSize body=[_metrics sizeThatFits:CGSizeMake(MAX(1,size.width-16),CGFLOAT_MAX)];
-    return CGSizeMake(ceil(body.width)+16,ceil(body.height)+10);
+    CGSize body=[_metrics sizeThatFits:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX)];
+    return CGSizeMake(MIN(size.width,ceil(body.width)+16),ceil(_metrics.font.lineHeight)+8);
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _metrics.frame=CGRectInset(self.bounds,8,5);
+    _metrics.frame=CGRectInset(self.bounds,8,4);
+    if (!self.fpsOnly && _fullText) {
+        NSAttributedString *text=self.bounds.size.width<620 ? _compactText : _fullText;
+        if (![_metrics.attributedText isEqualToAttributedString:text]) _metrics.attributedText=text;
+    }
 }
 - (void)setFrameSample:(G3HUDFrame)frame system:(G3HUDSystemMetrics)metrics {
     if (self.fpsOnly) {
@@ -122,23 +127,41 @@ static inline NSString *g3HUDFPSText(G3HUDFrame frame) {
     NSString *flow=frame.gpu.flowMS>0 ? [NSString stringWithFormat:@"%.2f ms",frame.gpu.flowMS] : @"--";
     NSString *draw=frame.gpu.drawMS>0 ? [NSString stringWithFormat:@"%.2f ms",frame.gpu.drawMS] : @"--";
     NSString *thermalRow=[@" " stringByAppendingString:thermal];
-    NSMutableArray *rows=[NSMutableArray arrayWithObjects:thermalRow,fps,nil];
-    [rows addObject:[NSString stringWithFormat:@"%@ %@",_chinese ? @"慢帧" : @"Slow frames",slow]];
-    NSUInteger resolutionRow=rows.count;
-    [rows addObject:resolution];
+    NSMutableArray *rows=[NSMutableArray arrayWithObjects:thermalRow,fps,resolution,nil];
+    NSUInteger resolutionRow=2;
+    [rows addObject:[NSString stringWithFormat:@"%@ %@",_chinese ? @"慢帧" : @"Slow",slow]];
     [rows addObject:[NSString stringWithFormat:@"CPU %@  GPU %@",cpu,load]];
     [rows addObject:[NSString stringWithFormat:@"%@ %@",_chinese ? @"内存" : @"MEM",memory]];
-    [rows addObject:[NSString stringWithFormat:@"%@ %@",_chinese ? @"补帧" : @"Frame gen",flow]];
+    [rows addObject:[NSString stringWithFormat:@"%@ %@",_chinese ? @"补帧" : @"FG",flow]];
     [rows addObject:[@"GPU " stringByAppendingString:draw]];
     NSMutableAttributedString *text=[NSMutableAttributedString new];
     [text appendAttributedString:_thermometer ?: [[NSAttributedString alloc] initWithString:@""]];
     NSUInteger titleStart=text.length;
-    [text appendAttributedString:[[NSAttributedString alloc] initWithString:[rows componentsJoinedByString:@"\n"]]];
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:[rows componentsJoinedByString:@"  ·  "]]];
     if (state>=NSProcessInfoThermalStateFair) {
         UIColor *color=state>=NSProcessInfoThermalStateSerious ? UIColor.systemRedColor : UIColor.systemOrangeColor;
         [text addAttribute:NSForegroundColorAttributeName value:color range:NSMakeRange(titleStart,thermalRow.length)];
     }
-    _metrics.attributedText=text;
+    [text addAttribute:NSFontAttributeName value:_metrics.font range:NSMakeRange(0,text.length)];
+    _fullText=[text copy];
+    // Short labels keep every metric on one line on portrait phones too.
+    NSString *level=(_chinese ? @[@"常",@"热",@"烫",@"危"] : @[@"N",@"W",@"H",@"!"])[state];
+    NSString *compact=[NSString stringWithFormat:@" %@  %@FPS  %@  CPU%@  GPU%@/%@  %@  %@%@  FG%@",
+        level,g3HUDFPSValue(frame),resolution,cpu,load,[draw stringByReplacingOccurrencesOfString:@" " withString:@""],
+        [memory stringByReplacingOccurrencesOfString:@" " withString:@""],_chinese ? @"慢" : @"S",slow,
+        [flow stringByReplacingOccurrencesOfString:@" " withString:@""]];
+    NSMutableAttributedString *shortText=[NSMutableAttributedString new];
+    [shortText appendAttributedString:_thermometer ?: [[NSAttributedString alloc] initWithString:@""]];
+    NSUInteger levelStart=shortText.length;
+    [shortText appendAttributedString:[[NSAttributedString alloc] initWithString:compact]];
+    if (state>=NSProcessInfoThermalStateFair) {
+        UIColor *color=state>=NSProcessInfoThermalStateSerious ? UIColor.systemRedColor : UIColor.systemOrangeColor;
+        [shortText addAttribute:NSForegroundColorAttributeName value:color range:NSMakeRange(levelStart+1,level.length)];
+    }
+    [shortText addAttribute:NSFontAttributeName value:_metrics.font range:NSMakeRange(0,shortText.length)];
+    _compactText=[shortText copy];
+    _metrics.attributedText=self.bounds.size.width>0 && self.bounds.size.width<620 ? _compactText : _fullText;
+    [self setNeedsLayout];
     NSString *internal=frame.size ? [NSString stringWithFormat:@"%u×%u",(uint32_t)(frame.size>>32),(uint32_t)frame.size] : @"--";
     NSString *output=frame.drawableSize ? [NSString stringWithFormat:@"%u×%u",(uint32_t)(frame.drawableSize>>32),(uint32_t)frame.drawableSize] : @"--";
     rows[0]=thermal;

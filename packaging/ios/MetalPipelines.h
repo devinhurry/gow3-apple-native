@@ -132,6 +132,8 @@ typedef struct { unsigned prep, warm, demand, unkeyed, predicted; } G3PsoCompile
 
 // Wait for archive publication before Play, reporting progress off the
 // iOS main queue. Archive failures remain eligible for first-use compilation.
+// Counts advance per compiler result; even at done==total this method waits
+// for serialization and the durable index before returning.
 - (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress;
 - (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress
              archiveProgress:(void (^ _Nullable)(NSUInteger done, NSUInteger total, NSUInteger failed))archiveProgress;

@@ -36,9 +36,10 @@ enum { G3ArchiveBatchEntries = 256 };
 - (BOOL)containsKey:(NSString *)key;
 // Startup only. One isolated serializer per batch. Success requires a
 // verified and indexed publication, independent of runtime capture rotation.
+// Progress runs on compiler workers after each result, before publication.
 - (BOOL)hasUnindexedFiles;
 - (BOOL)prepareBatch:(NSDictionary<NSString *,id> *)descriptors
-               admit:(BOOL (^)(void))admit built:(NSUInteger *)built;
+               admit:(BOOL (^)(void))admit progress:(void (^)(BOOL ready))progress built:(NSUInteger *)built;
 - (BOOL)saveRecoveredIndex;
 // A compile joins one epoch from start until its synchronous result returns.
 - (G3ArchiveEpoch *)beginCapture;

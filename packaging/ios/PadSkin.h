@@ -32,7 +32,7 @@ static inline const G3PadSkin *g3SavedSkin(void) {
     NSString *name=[NSUserDefaults.standardUserDefaults stringForKey:G3PadSkinKey];
     for (NSUInteger i=0;i<g3PadSkinCount;i++)
         if ([name isEqualToString:g3PadSkins[i].identifier]) return &g3PadSkins[i];
-    return &g3PadSkins[0];
+    return &g3PadSkins[2]; // 斯巴达铜盾
 }
 static inline void g3SaveSkin(const G3PadSkin *skin) {
     [NSUserDefaults.standardUserDefaults setObject:skin->identifier forKey:G3PadSkinKey];

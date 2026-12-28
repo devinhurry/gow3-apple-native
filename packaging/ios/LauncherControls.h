@@ -22,8 +22,6 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     UISlider *_slider, *_feedback, *_opacity;
     UILabel *_feedbackLabel, *_feedbackPercent;
     UILabel *_opacityLabel, *_opacityPercent;
-    UILabel *_skinLabel;
-    UIButton *_skin;
     UIButton *_edit;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -83,10 +81,6 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     _opacity.accessibilityLabel=_opacityLabel.text;
     [_opacity addTarget:self action:@selector(changeOpacity) forControlEvents:UIControlEventValueChanged];
     [self addSubview:_opacity];
-    _skinLabel=g3Text(self,@"虚拟按键皮肤");
-    _skinLabel.textAlignment=NSTextAlignmentLeft;
-    _skin=g3Button(self,nil,nil,NULL);
-    _skin.contentHorizontalAlignment=UIControlContentHorizontalAlignmentRight;
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"G3QuickOpacity":@.75,
         G3RumbleEnabledKey:@YES, G3RumbleStrengthKey:@(G3RumbleFullStrength)}];
     [self reload];
@@ -101,15 +95,7 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     _strength.alpha=_percent.alpha=_rumble.on ? 1 : .5;
     g3_pad_set_vibration_percent(_rumble.on ? percent : 0);
 }
-- (void)reloadSkin {
-    __weak G3LauncherControls *owner=self;
-    g3SkinPicker(_skin,g3SavedSkin(),^(const G3PadSkin *skin){
-        g3SaveSkin(skin);
-        [owner reloadSkin];
-    });
-}
 - (void)reload {
-    [self reloadSkin];
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     _feedback.value=g3ButtonFeedbackIntensity();
     [self showFeedback];
@@ -157,20 +143,19 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     [defaults removeObjectForKey:G3RumbleEnabledKey];
     [defaults removeObjectForKey:G3RumbleStrengthKey];
     [defaults removeObjectForKey:G3ButtonFeedbackKey];
-    g3SaveSkin(&g3PadSkins[0]);
     [self reload];
 }
 - (CGSize)sizeThatFits:(CGSize)size {
-    CGFloat row=MAX(44,MIN(68,size.height/6));
+    CGFloat row=MAX(44,MIN(68,size.height/5));
     BOOL narrow=size.width<460;
-    return CGSizeMake(size.width,row*(narrow ? 7.5 : 6));
+    return CGSizeMake(size.width,row*(narrow ? 6.5 : 5));
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat width=self.bounds.size.width;
     // Use the same geometry as sizeThatFits; the launcher scrolls this page.
     BOOL narrow=width<460;
-    CGFloat row=self.bounds.size.height/(narrow ? 7.5 : 6);
+    CGFloat row=self.bounds.size.height/(narrow ? 6.5 : 5);
     CGFloat size=MIN(23,MAX(14,row*.28)),sw=_rumble.bounds.size.width;
     _label.titleLabel.font=_strength.font=[UIFont systemFontOfSize:size weight:UIFontWeightMedium];
     _percent.font=[UIFont monospacedDigitSystemFontOfSize:size weight:UIFontWeightMedium];
@@ -194,10 +179,5 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
         sliders[i].frame=narrow ? CGRectMake(0,y+height,width,row*.8) :
                                  CGRectMake(offset,y,width-offset-valueWidth-12,row);
     }
-    _skinLabel.font=_skin.titleLabel.font=_strength.font;
-    CGFloat skinTop=ceil(self.bounds.size.height-row),split=floor(width*.48);
-    CGFloat skinHeight=floor(self.bounds.size.height)-skinTop;
-    _skinLabel.frame=CGRectMake(0,skinTop,split,skinHeight);
-    _skin.frame=CGRectMake(split,skinTop,floor(width)-split,skinHeight);
 }
 @end

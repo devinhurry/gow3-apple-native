@@ -2,7 +2,7 @@
 #pragma once
 #include <sys/sysctl.h>
 
-// Match TouchNX's About section: hardware/OS, source revision and local build time.
+// Build details and author contacts match TouchNX's settings.
 static NSString *g3AboutDevice(void) {
     NSString *model=NSProcessInfo.processInfo.environment[@"SIMULATOR_MODEL_IDENTIFIER"];
     if (!model) {
@@ -43,10 +43,14 @@ static NSString *g3AboutBuildTime(NSString *timestamp) {
     _section=g3Text(self,@"关于");
     _section.textAlignment=NSTextAlignmentLeft;
     _section.textColor=g3Gold();
-    _names=@[g3Text(self,@"设备 / 系统"),g3Text(self,@"提交版本"),g3Text(self,@"构建时间")];
+    _names=@[g3Text(self,@"设备 / 系统"),g3Text(self,@"提交版本"),g3Text(self,@"构建时间"),
+             g3Text(self,@"作者"),g3Text(self,@"QQ 群"),g3Text(self,@"作者 QQ"),g3Text(self,@"哔哩哔哩")];
     _values=@[g3Text(self,g3AboutDevice()),g3Text(self,g3AboutCommit(build[@"revision"])),
-              g3Text(self,g3AboutBuildTime(build[@"built"]))];
-    _rules=@[g3Rule(self),g3Rule(self),g3Rule(self)];
+              g3Text(self,g3AboutBuildTime(build[@"built"])),g3Text(self,@"南方"),
+              g3Text(self,@"1132973525"),g3Text(self,@"313469214"),g3Text(self,@"可不能太乐")];
+    NSMutableArray *rules=[NSMutableArray array];
+    for (NSUInteger i=0;i<_names.count;i++) [rules addObject:g3Rule(self)];
+    _rules=rules;
     for (NSUInteger i=0;i<_names.count;i++) {
         _names[i].textAlignment=NSTextAlignmentLeft;
         _values[i].textAlignment=NSTextAlignmentRight;
@@ -58,9 +62,12 @@ static NSString *g3AboutBuildTime(NSString *timestamp) {
     _values[0].accessibilityIdentifier=@"launcher.about.device";
     return self;
 }
+- (CGSize)sizeThatFits:(CGSize)size {
+    return CGSizeMake(size.width,MAX(58,MIN(68,size.height/6))*(_names.count+1));
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat width=self.bounds.size.width,row=self.bounds.size.height/4;
+    CGFloat width=self.bounds.size.width,row=self.bounds.size.height/(_names.count+1);
     _section.frame=CGRectMake(0,0,width,row);
     _section.font=[UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
     for (NSUInteger i=0;i<_names.count;i++) {

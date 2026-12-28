@@ -136,6 +136,8 @@ class MetalPipelineCache(unittest.TestCase):
             self.assertEqual((cache/"split-cold.gpu").read_bytes(),(cache/"split-warm.gpu").read_bytes())
             self.assertEqual((cache/"split-cold.gpu").read_bytes(),(cache/"split-corrupt.gpu").read_bytes())
             self.run_command(str(app), str(lib), str(base / "paused"), "paused-writer", env=env)
+            result = self.run_command(str(app), str(lib), str(base / "progress"), "startup-progress", env=env)
+            self.assertIn("coalesces at 50 ms and waits for publication", result.stdout)
             large = base / "large-archive"
             generations = []
             for phase in ("large-cold", "large-warm", "large-warm"):

@@ -182,7 +182,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 #import "LauncherAbout.h"
 
 @interface G3Launcher : UIView
-@property(nonatomic,readonly) UIButton *play, *choose, *editions;
+@property(nonatomic,readonly) UIButton *play, *choose, *editions, *exportLogs;
 @property(nonatomic,readonly) G3LauncherChoice *aspect, *scene, *output, *metalFX, *rate, *overlay;
 @property(nonatomic,readonly) UISwitch *frameGen, *frameBuffer, *adaptive, *performance, *audio;
 @property(nonatomic,copy) void (^resetPage)(BOOL diagnostics);
@@ -200,7 +200,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
 @implementation G3Launcher {
     UIImageView *_background, *_title;
     UIImage *_stroke;
-    UIView *_home, *_settings, *_logs, *_top, *_bottom, *_divider, *_logRule;
+    UIView *_home, *_settings, *_logs, *_top, *_bottom, *_divider, *_logRule, *_exportRule;
     UIScrollView *_display;
     UILabel *_credit, *_build, *_ornament, *_memory, *_message, *_heading, *_foot;
     G3ShaderWarning *_warning;
@@ -260,7 +260,12 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _heading=g3Text(_settings,@"设 置");
     _back=g3Button(_settings,@"‹  返回",self,@selector(goBack));
     _start=g3Button(_settings,@"开始游戏",self,@selector(startOrResume));
-    [_start setImage:[UIImage systemImageNamed:@"play.fill"] forState:UIControlStateNormal];
+    UIButtonConfiguration *startStyle=[UIButtonConfiguration plainButtonConfiguration];
+    startStyle.image=[UIImage systemImageNamed:@"play.fill"];
+    startStyle.imagePadding=8;
+    startStyle.contentInsets=NSDirectionalEdgeInsetsZero;
+    startStyle.baseForegroundColor=g3Gold();
+    _start.configuration=startStyle;
     _start.accessibilityIdentifier=@"launcher.startOrResume";
     _graphics=g3Button(_settings,@" 画面显示",self,@selector(showTab:));
     _effects=g3Button(_settings,@" 画面特效",self,@selector(showTab:));
@@ -301,6 +306,10 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
                 g3Text(_logs,@"性能诊断"),g3Text(_logs,@"掉音诊断")];
     _displayRules=@[g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display),g3Rule(_display)];
     _logRule=g3Rule(_logs);
+    _exportRule=g3Rule(_logs);
+    _exportLogs=g3Button(_logs,@"导出日志",nil,NULL);
+    _exportLogs.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
+    _exportLogs.accessibilityIdentifier=@"launcher.exportLogs";
     NSUInteger i=0;
     for (UISwitch *control in @[_adaptive,_frameGen,_frameBuffer,_performance,_audio]) {
         UILabel *caption=_captions[i++];
@@ -481,8 +490,20 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _heading.frame=CGRectMake(left+74,top,MAX(0,right-left-194),header);
     _back.frame=CGRectMake(left,top,74,header);
     _start.frame=CGRectMake(right-120,top,120,header);
-    _back.titleLabel.font=_start.titleLabel.font=_resetButton.titleLabel.font=
-        [UIFont systemFontOfSize:MAX(14,MIN(20,3.4*u))];
+    UIFont *actionFont=[UIFont systemFontOfSize:MAX(14,MIN(20,3.4*u))];
+    _back.titleLabel.font=_resetButton.titleLabel.font=actionFont;
+    UIButtonConfiguration *startStyle=_start.configuration;
+    UIImage *symbol=[UIImage systemImageNamed:@"play.fill" withConfiguration:
+        [UIImageSymbolConfiguration configurationWithPointSize:actionFont.pointSize]];
+    CGFloat iconSize=actionFont.pointSize*actionFont.capHeight/symbol.size.height;
+    startStyle.image=[UIImage systemImageNamed:@"play.fill" withConfiguration:
+        [UIImageSymbolConfiguration configurationWithPointSize:iconSize]];
+    startStyle.titleTextAttributesTransformer=^NSDictionary *(NSDictionary *attributes) {
+        NSMutableDictionary *result=[attributes mutableCopy];
+        result[NSFontAttributeName]=actionFont;
+        return result;
+    };
+    _start.configuration=startStyle;
     _top.frame=CGRectMake(left,top+header,right-left,1);
     _bottom.frame=CGRectMake(left,top+h-footer,right-left,1);
     _foot.frame=CGRectMake(left,CGRectGetMaxY(_bottom.frame),right-left,footer-1);
@@ -541,8 +562,11 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     }
     _quality.frame=CGRectMake(0,0,span,row*4);
     _controls.frame=(CGRect){CGPointZero,[_controls sizeThatFits:CGSizeMake(span,available)]};
-    _about.frame=CGRectMake(0,0,span,MAX(58,row)*4);
-    _logs.frame=CGRectMake(0,0,span,row*2);
+    _about.frame=(CGRect){CGPointZero,[_about sizeThatFits:CGSizeMake(span,available)]};
+    _logs.frame=CGRectMake(0,0,span,row*3);
+    _exportRule.frame=CGRectMake(0,row*2,span,.5);
+    _exportLogs.frame=CGRectMake(0,row*2,span,row);
+    _exportLogs.titleLabel.font=[UIFont systemFontOfSize:MIN(23,MAX(14,row*.28)) weight:UIFontWeightMedium];
     _logRule.frame=CGRectMake(0,row,span,.5);
     for (NSUInteger i=0;i<2;i++) {
         UISwitch *control=i ? _audio : _performance;

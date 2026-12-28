@@ -299,7 +299,7 @@ static char g3PsoWarmQueueKey;
     dispatch_group_t _loaded, _warmJobs;
     dispatch_semaphore_t _warmSlots;
     NSCondition *_startup;
-    BOOL _startupPlanned, _startupCancelled;
+    BOOL _startupPlanned, _startupCancelled, _startupFinished;
     NSUInteger _startupDone, _startupTotal, _startupFailed;
     BOOL _writeScheduled, _batchWrites, _visible, _prewarmManifest, _cancelWarm;
     NSUInteger _runningDemand;
@@ -1068,34 +1068,53 @@ static NSArray *g3ReadRow(NSData *data,NSRange range) {
 #endif
     if (!_prewarmManifest || !_manifestURL || !progress) return;
     if (!_archive || !archiveProgress) archiveProgress=progress;
-    NSUInteger reported=NSUIntegerMax;
+    NSUInteger reported=NSUIntegerMax,reportedFailed=NSUIntegerMax;
     BOOL reportedPlan=NO;
+    NSDate *nextUpdate=nil;
     for (;;) {
         [_startup lock];
-        while (!_startupCancelled && reportedPlan==_startupPlanned && reported==_startupDone)
-            [_startup wait];
-        BOOL planned=_startupPlanned,cancelled=_startupCancelled;
+        for (;;) {
+            BOOL changed=reportedPlan!=_startupPlanned || reported!=_startupDone || reportedFailed!=_startupFailed;
+            if (_startupCancelled || _startupFinished || (changed && (!nextUpdate || nextUpdate.timeIntervalSinceNow<=0))) break;
+            // Like nxnative's preparation loop, publish at most every 50 ms.
+            // Compiler workers still record every result. Always deliver the
+            // changed final state immediately after archive publication.
+            if (changed) [_startup waitUntilDate:nextUpdate];
+            else [_startup wait];
+        }
+        BOOL planned=_startupPlanned,cancelled=_startupCancelled,finished=_startupFinished;
         NSUInteger done=_startupDone,total=_startupTotal,failed=_startupFailed;
         [_startup unlock];
         if (cancelled) return;
-        if (!planned) progress(0,0,0);
-        else if (total) archiveProgress(done,total,failed);
-        if (planned && done==total) return;
+        if (reportedPlan!=planned || reported!=done || reportedFailed!=failed) {
+            if (!planned) progress(0,0,0);
+            else if (total) archiveProgress(done,total,failed);
+        }
+        if (finished) return;
         reported=done;
+        reportedFailed=failed;
         reportedPlan=planned;
+        nextUpdate=[NSDate dateWithTimeIntervalSinceNow:.05];
     }
+}
+
+- (void)advanceStartupDone:(NSUInteger)done failed:(NSUInteger)failed {
+    [_startup lock];
+    if (!_startupCancelled) {
+        _startupDone+=done;
+        _startupFailed+=failed;
+        // Archive compilation may finish before serialization and indexing.
+        // Keep the startup observer waiting for that durable publication.
+        if (!_archive && _startupDone==_startupTotal) _startupFinished=YES;
+        [_startup broadcast];
+    }
+    [_startup unlock];
 }
 
 - (void)finishStartupRecipeReady:(BOOL)ready error:(NSError *)error {
     // A failed descriptor reconstruction or a compiler returning nil without
     // NSError is still a failure. A canceled plan isn't reported complete.
-    [_startup lock];
-    if (!_startupCancelled) {
-        if (!ready) ++_startupFailed;
-        ++_startupDone;
-        [_startup broadcast];
-    }
-    [_startup unlock];
+    [self advanceStartupDone:1 failed:!ready];
     if (!ready) g3StartupLog("pso-startup optional compile failed code=%ld",(long)error.code);
 }
 
@@ -1124,6 +1143,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             id descriptor=compute ? (id)[self decodeCompute:row[1]] : (id)[self decode:row[1]];
             if (!descriptor || (compute && !validComputeKernel(descriptor,NULL))) {
                 ++failed;
+                [self advanceStartupDone:1 failed:1];
                 continue;
             }
             // If the private routing index was lost, ask only verified
@@ -1131,12 +1151,15 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             if (recover && (compute ? [_archive compute:descriptor key:key admit:admit]!=nil :
                                       [_archive render:descriptor key:key admit:admit]!=nil)) {
                 ++recovered;
+                [self advanceStartupDone:1 failed:0];
                 continue;
             }
             batch[key]=descriptor;
         }
         NSUInteger built=0;
-        BOOL published=[_archive prepareBatch:batch admit:admit built:&built];
+        BOOL published=[_archive prepareBatch:batch admit:admit progress:^(BOOL ready) {
+            [self advanceStartupDone:1 failed:!ready];
+        } built:&built];
         atomic_fetch_add(&_prepBuilt,(unsigned)built);
         if (!admit()) return;
         if (published) {
@@ -1149,11 +1172,6 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             g3StartupLog("pso-archive-prep publication-failed at=%lu",(unsigned long)start);
         }
         if (end==pending.count || !published) break;
-        [_startup lock];
-        _startupDone+=end-start;
-        _startupFailed=failed;
-        [_startup broadcast];
-        [_startup unlock];
     }
     if (recovered && ![_archive saveRecoveredIndex]) g3StartupLog("pso-archive-prep index-recovery-failed");
     g3StartupLog("pso-archive-prep missing=%lu recovered=%lu compiled=%u verified=%lu failed=%lu",
@@ -1162,6 +1180,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
     [_startup lock];
     _startupDone=_startupTotal;
     _startupFailed=failed;
+    _startupFinished=YES;
     [_startup broadcast];
     [_startup unlock];
 }
@@ -1215,6 +1234,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
     _startupPlanned=YES;
     _startupTotal=indexed+pending.count;
     _startupDone=indexed;
+    _startupFinished=!_archive && !pending.count;
     [_startup broadcast];
     [_startup unlock];
     if (_archive) {

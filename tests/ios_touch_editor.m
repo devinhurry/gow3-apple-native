@@ -46,9 +46,12 @@ static void checkOverlay(void) {
     for (NSString *part in @[@"30➞60 FPS",@"1.2%",@"CPU 22%  GPU 56%",@"3.50 ms",@"GPU 15.25 ms"]) {
         assert([body containsString:part] && [view.accessibilityLabel containsString:part]);
     }
-    NSArray<NSString *> *lines=[body componentsSeparatedByString:@"\n"];
-    assert(lines.count==8 && [lines[1] isEqual:@"30➞60 FPS"] && [lines[2] hasSuffix:@"1.2%"]);
-    assert([lines[3] isEqual:@"540p➞1080p"] && [lines[6] hasSuffix:@"3.50 ms"]);
+    assert(![body containsString:@"\n"] && [body containsString:@"540p➞1080p"]);
+    assert(((UILabel *)[view valueForKey:@"metrics"]).numberOfLines==1);
+    UILabel *metricsLabel=[view valueForKey:@"metrics"];
+    NSTextAttachment *icon=[metricsLabel.attributedText attribute:NSAttachmentAttributeName atIndex:0 effectiveRange:NULL];
+    assert(icon && icon.bounds.size.height==metricsLabel.font.capHeight && icon.bounds.origin.y==0);
+    assert([view sizeThatFits:CGSizeMake(700,100)].height<=30);
     G3HUDFrame partial=frame;
     partial.drawableSize=0;
     assert([g3HUDResolutionText(partial) isEqual:@"--"]);
@@ -79,6 +82,23 @@ static void checkOverlay(void) {
     assert(![hud valueForKey:@"system"]);
     [hud setFPSOnly:NO];
     assert([hud valueForKey:@"system"]);
+    for (NSValue *value in @[[NSValue valueWithCGSize:CGSizeMake(320,568)],
+                             [NSValue valueWithCGSize:CGSizeMake(568,320)],
+                             [NSValue valueWithCGSize:CGSizeMake(844,390)],
+                             [NSValue valueWithCGSize:CGSizeMake(1024,768)]]) {
+        UIView *parent=[[UIView alloc] initWithFrame:(CGRect){CGPointZero,value.CGSizeValue}];
+        G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:parent.bounds];
+        [parent addSubview:pad]; [parent addSubview:hud.label];
+        [hud.label setFrameSample:frame system:metrics];
+        [hud layoutInPad:pad];
+        [hud.label layoutIfNeeded];
+        assert(CGRectContainsRect(parent.bounds,hud.label.frame));
+        assert(hud.label.frame.origin.y==4 && hud.label.frame.size.height<=30);
+        assert(hud.label.frame.size.width==parent.bounds.size.width-16);
+        UILabel *metricsLabel=[hud.label valueForKey:@"metrics"];
+        CGFloat natural=[metricsLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX)].width;
+        assert(natural*metricsLabel.minimumScaleFactor<=metricsLabel.bounds.size.width);
+    }
     [hud setVisible:NO];
     assert(hud.label.hidden && ![hud valueForKey:@"system"]);
     g3SelectOverlay(prefs,G3OverlayPerformance);
@@ -161,14 +181,16 @@ static void checkSkins(NSUserDefaults *prefs, CGRect landscape, CGPoint cross) {
     [prefs removeObjectForKey:G3PadSkinKey];
     G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:landscape];
     [pad setNeedsLayout]; [pad layoutIfNeeded];
+    assert(g3SavedSkin()==&g3PadSkins[2]);
     for (NSUInteger i=1;i<g3PadSkinCount;i++) {
+        g3SaveSkin(&g3PadSkins[2]);
         [pad editLayoutWithCompletion:^{}];
         G3PadEditor *editor=[pad valueForKey:@"editor"];
         UIButton *picker=editor.skinPicker;
         assert(picker.menu.children.count==g3PadSkinCount);
         [picker sendAction:(UIAction *)picker.menu.children[i]];
         assert([picker.accessibilityValue isEqual:g3PadSkins[i].name]);
-        assert(g3SavedSkin()==&g3PadSkins[0]);
+        assert(g3SavedSkin()==&g3PadSkins[2]);
         assert(padAlpha(pad,cross)>0);
         pad.frame=CGRectMake(0,0,390,800);
         [pad layoutIfNeeded];
@@ -176,7 +198,7 @@ static void checkSkins(NSUserDefaults *prefs, CGRect landscape, CGPoint cross) {
         pad.frame=landscape;
         [pad layoutIfNeeded];
         editor.finish(NO);
-        assert(g3SavedSkin()==&g3PadSkins[0]);
+        assert(g3SavedSkin()==&g3PadSkins[2]);
         assert([pad buttonAt:cross]==BTN_CROSS);
         [pad editLayoutWithCompletion:^{}];
         editor=[pad valueForKey:@"editor"];

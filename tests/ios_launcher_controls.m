@@ -5,6 +5,7 @@
 #import "../packaging/ios/Launcher.h"
 #import "../packaging/ios/MobileOutputSettings.h"
 #import "../packaging/ios/OverlaySettings.h"
+#import "../packaging/ios/MobilePerformanceSettings.h"
 #include <assert.h>
 
 @interface G3SettingsPresenter : UIViewController
@@ -47,7 +48,6 @@ static G3Launcher *openControls(CGRect frame) {
     [controls layoutIfNeeded];
     assert(!CGRectIsEmpty(controls.bounds));
     assert(tab.selected && ![[launcher valueForKey:@"controls"] isHidden]);
-    UIButton *skin=[controls valueForKey:@"skin"];
     UIButton *edit=[controls valueForKey:@"edit"];
     UISlider *opacity=[controls valueForKey:@"opacity"];
     UISlider *feedback=[controls valueForKey:@"feedback"];
@@ -55,11 +55,11 @@ static G3Launcher *openControls(CGRect frame) {
     assert(CGRectContainsRect(controls.bounds,feedback.frame));
     assert(CGRectGetMaxY(strengthSlider.frame)<=CGRectGetMinY(feedback.frame)+.01);
     assert(CGRectGetMaxY(feedback.frame)<=CGRectGetMinY(opacity.frame)+.01);
-    assert(CGRectContainsRect(controls.bounds,skin.frame));
-    assert(!CGRectIntersectsRect(skin.frame,opacity.frame));
+    assert(CGRectContainsRect(controls.bounds,opacity.frame));
+    for (UIView *view in controls.subviews)
+        assert(![view.accessibilityIdentifier isEqual:G3PadSkinKey]);
     assert(CGRectContainsRect(controls.bounds,edit.frame) && edit.bounds.size.height>=44);
     assert(CGRectGetMaxY(edit.frame)<=CGRectGetMinY(strengthSlider.frame));
-    assert(skin.menu.children.count==g3PadSkinCount);
     return launcher;
 }
 
@@ -171,11 +171,34 @@ static void checkPictureAspect(NSUserDefaults *prefs) {
         assert(CGRectGetMaxY(reset.frame)<=display.contentSize.height);
         assert(CGRectGetMinY(reset.frame)>CGRectGetMaxY(start.frame)-display.frame.origin.y);
         assert(display.contentSize.height>=display.bounds.size.height);
+        [start layoutIfNeeded];
+        assert(start.configuration.imagePadding==8);
+        assert(fabs(start.configuration.image.size.height-start.titleLabel.font.capHeight)<=1);
+        CGRect image=[start.imageView convertRect:start.imageView.bounds toView:start];
+        CGRect title=[start.titleLabel convertRect:start.titleLabel.bounds toView:start];
+        assert(CGRectGetMinX(title)-CGRectGetMaxX(image)>=7.9);
         UIButton *general=[launcher valueForKey:@"general"];
         fire(general,UIControlEventTouchUpInside);
         [launcher layoutSettings:frame unit:3];
         assert(reset.hidden && ![[launcher valueForKey:@"about"] isHidden]);
         assert(launcher.rate.hidden && launcher.frameGen.hidden && launcher.overlay.hidden);
+        UIView *about=[launcher valueForKey:@"about"];
+        [about layoutIfNeeded];
+        NSArray<UILabel *> *values=[about valueForKey:@"values"];
+        NSArray *contacts=@[@"南方",@"1132973525",@"313469214",@"可不能太乐"];
+        for (NSUInteger i=0;i<contacts.count;i++) {
+            assert([values[i+3].text isEqual:contacts[i]]);
+            assert(CGRectContainsRect(about.bounds,values[i+3].frame));
+        }
+        assert(CGRectGetMaxY(about.frame)<=display.contentSize.height);
+        fire([launcher valueForKey:@"diagnostics"],UIControlEventTouchUpInside);
+        [launcher layoutSettings:frame unit:3];
+        assert(!launcher.exportLogs.superview.hidden);
+        assert([launcher.exportLogs.currentTitle isEqual:@"导出日志"]);
+        assert(CGRectGetMinY(launcher.exportLogs.frame)>=CGRectGetMaxY(launcher.audio.frame));
+        assert(launcher.exportLogs.bounds.size.height>=44);
+        assert(CGRectContainsRect(launcher.exportLogs.superview.bounds,launcher.exportLogs.frame));
+        assert(CGRectGetMinY(reset.frame)>=CGRectGetMaxY(launcher.exportLogs.superview.frame));
     }
 }
 
@@ -195,6 +218,16 @@ int main(void) { @autoreleasepool {
     assert([g3AboutBuildTime(nil) isEqual:@"—"]);
     assert(![g3AboutBuildTime(@"2026-12-28T09:00:00Z") isEqual:@"—"]);
     assert([g3AboutDevice() containsString:UIDevice.currentDevice.systemVersion]);
+    for (NSString *key in @[G3PerformanceDiagnosticsKey,G3AudioDiagnosticsKey]) [prefs removeObjectForKey:key];
+    setenv("G3_METAL_STATS","1",1);
+    setenv("GOW3_AUDIO_STATS","1",1);
+    assert(g3PerformanceDiagnosticsChoice(prefs)==0 && !g3PerformanceDiagnosticsOn(prefs));
+    assert(g3AudioDiagnosticsChoice(prefs)==0 && !g3AudioDiagnosticsOn(prefs));
+    [prefs setBool:YES forKey:G3PerformanceDiagnosticsKey];
+    [prefs setBool:YES forKey:G3AudioDiagnosticsKey];
+    assert(g3PerformanceDiagnosticsOn(prefs) && g3AudioDiagnosticsOn(prefs));
+    for (NSString *key in @[G3PerformanceDiagnosticsKey,G3AudioDiagnosticsKey]) [prefs removeObjectForKey:key];
+    unsetenv("G3_METAL_STATS"); unsetenv("GOW3_AUDIO_STATS");
     checkPictureAspect(prefs);
     [prefs removeObjectForKey:@"G3QuickOpacity"];
     [prefs removeObjectForKey:G3RumbleEnabledKey];
@@ -204,11 +237,7 @@ int main(void) { @autoreleasepool {
     [prefs setInteger:540 forKey:@"G3ScenePreset"];
     openControls(CGRectMake(0,0,568,270));
     G3Launcher *launcher=openControls(CGRectMake(0,0,320,568));
-    UIButton *skin=[launcher valueForKeyPath:@"controls.skin"];
-    assert([skin.accessibilityValue isEqual:@"经典键位"]);
-    [skin sendAction:(UIAction *)skin.menu.children[2]];
-    assert([[prefs stringForKey:G3PadSkinKey] isEqual:@"bronze"]);
-    assert([skin.accessibilityValue isEqual:@"斯巴达铜盾"]);
+    assert(g3SavedSkin()==&g3PadSkins[2]);
     UISwitch *toggle=[launcher valueForKeyPath:@"controls.rumble"];
     UISlider *slider=[launcher valueForKeyPath:@"controls.slider"];
     UISlider *feedback=[launcher valueForKeyPath:@"controls.feedback"];
@@ -232,12 +261,11 @@ int main(void) { @autoreleasepool {
     assert(!slider.enabled && strength==0);
 
     launcher=openControls(CGRectMake(0,0,844,390));
-    assert([[launcher valueForKeyPath:@"controls.skin.accessibilityValue"] isEqual:@"斯巴达铜盾"]);
     g3SaveSkin(&g3PadSkins[3]);
     [launcher openSettings];
     [launcher openControlSettings];
     assert(![[launcher valueForKey:@"controls"] isHidden]);
-    assert([[launcher valueForKeyPath:@"controls.skin.accessibilityValue"] isEqual:@"墨迹彩标"]);
+    assert(g3SavedSkin()==&g3PadSkins[3]);
     toggle=[launcher valueForKeyPath:@"controls.rumble"];
     slider=[launcher valueForKeyPath:@"controls.slider"];
     assert(!toggle.on && !slider.enabled && slider.value==37 && strength==0);
@@ -274,7 +302,7 @@ int main(void) { @autoreleasepool {
     assert(!toggle.on && feedback.value==0 && slider.value==0);
     [launcher restorePage:[launcher valueForKey:@"input"]];
     assert(feedback.value==1 && g3ButtonFeedbackIntensity()==1);
-    assert(g3SavedSkin()==&g3PadSkins[0]);
+    assert(g3SavedSkin()==&g3PadSkins[3]); // This page no longer owns the skin setting.
     assert(toggle.on && slider.enabled && slider.value==100 && strength==100);
     assert([prefs integerForKey:@"G3ScenePreset"]==540);
     assert([prefs floatForKey:@"G3QuickOpacity"]==.75);
@@ -282,7 +310,7 @@ int main(void) { @autoreleasepool {
     launcher.returnToGame=^{ resumed=YES; };
     [launcher openSettings];
     UIButton *start=[launcher valueForKey:@"start"];
-    assert(start.enabled && start.currentImage && [start.currentTitle isEqual:@"继续游戏"]);
+    assert(start.enabled && start.configuration.image && [start.currentTitle isEqual:@"继续游戏"]);
     fire(start,UIControlEventTouchUpInside);
     assert(resumed && !launcher.returnToGame);
     [prefs removeObjectForKey:@"G3ScenePreset"];

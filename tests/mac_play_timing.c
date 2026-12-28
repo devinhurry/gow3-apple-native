@@ -24,7 +24,7 @@ int main(void) {
         previousUnlocked=unlocked;
     }
     assert(g3PlayClockLimit(0,false)==0);
-    assert(g3MacFPSLimit(NULL)==0 && g3MacFPSLimit("0")==0 && g3MacFPSLimit("60")==60);
+    assert(g3MacFPSLimit(NULL)==30 && g3MacFPSLimit("0")==0 && g3MacFPSLimit("60")==60);
     assert(g3MacFPSLimit("")<0 && g3MacFPSLimit("60fps")<0 && g3MacFPSLimit("70")<0);
     assert(g3MacFPSLimit("24")==24 && g3MacFPSLimit("30")==30 && g3MacFPSLimit("40")==40);
     assert(g3MacFPSLimit("48")==48 && g3MacFPSLimit("80")==80 && g3MacFPSLimit("120")==120);

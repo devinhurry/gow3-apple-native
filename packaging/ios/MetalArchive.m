@@ -881,7 +881,7 @@ static BOOL validIndexKey(id key) {
 // most one batch of descriptors alive and publish it before accepting more.
 // Compiling indexed keys again just to combine small files is unnecessary.
 - (BOOL)prepareBatch:(NSDictionary<NSString *,id> *)descriptors
-               admit:(BOOL (^)(void))admit built:(NSUInteger *)built {
+               admit:(BOOL (^)(void))admit progress:(void (^)(BOOL ready))progress built:(NSUInteger *)built {
     *built=0;
     if (!descriptors.count) return YES;
     if (!_usable || descriptors.count>G3ArchiveBatchEntries || ![self hasWriteSpace:MaxFile]) return NO;
@@ -900,6 +900,7 @@ static BOOL validIndexKey(id key) {
                 (id)[epoch.compiler newComputePipelineStateWithDescriptor:d compilerTaskOptions:nil error:nil] :
                 (id)[epoch.compiler newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:nil];
             if (pipeline) @synchronized(epoch) { successful[key]=d; }
+            if (progress) progress(pipeline!=nil);
         }
     });
     *built=successful.count;
