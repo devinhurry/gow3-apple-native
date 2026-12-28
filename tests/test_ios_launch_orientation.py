@@ -9,16 +9,17 @@ from build import info
 
 
 class LaunchOrientation(unittest.TestCase):
-    def test_play_and_preview_phone_preference_and_ipad_unchanged(self):
+    def test_play_and_preview_launch_landscape_only_on_iphone(self):
         for play in (False, True):
             with self.subTest(play=play):
                 metadata = info(play=play)
                 phone = metadata["UISupportedInterfaceOrientations"]
                 tablet = metadata["UISupportedInterfaceOrientations~ipad"]
-                self.assertEqual(phone[0], "UIInterfaceOrientationLandscapeRight")
-                self.assertEqual(tablet[0], "UIInterfaceOrientationPortrait")
-                self.assertEqual(set(phone), set(tablet))
-                self.assertEqual(len(phone), 3)
+                self.assertEqual(phone, ["UIInterfaceOrientationLandscapeRight",
+                                         "UIInterfaceOrientationLandscapeLeft"])
+                self.assertEqual(tablet, ["UIInterfaceOrientationPortrait",
+                                          "UIInterfaceOrientationLandscapeLeft",
+                                          "UIInterfaceOrientationLandscapeRight"])
 
     def test_landscape_policy_is_shared_by_root_app_scene_and_covers(self):
         app = (IOS / "App.m").read_text()

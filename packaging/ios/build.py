@@ -188,8 +188,10 @@ def info(part=False, *, play=False, bundle_suffix=None):
                 CFBundleIconFiles=["Icon.png"], UILaunchScreen={}, MinimumOSVersion="26.0",
                 UIDeviceFamily=[1, 2], LSRequiresIPhoneOS=True, UIRequiredDeviceCapabilities=["arm64", "metal"],
                 UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True,
-                UISupportedInterfaceOrientations=["UIInterfaceOrientation" + part for part in
-                                                   ("LandscapeRight", "LandscapeLeft", "Portrait")],
+                # SpringBoard chooses the initial scene before UIKit asks the delegates.
+                # As in TouchNX, leave portrait on regular phone windows to the runtime.
+                UISupportedInterfaceOrientations=["UIInterfaceOrientationLandscapeRight",
+                                                  "UIInterfaceOrientationLandscapeLeft"],
                 **{"UISupportedInterfaceOrientations~ipad": ["UIInterfaceOrientation" + part for part in
                     ("Portrait", "LandscapeLeft", "LandscapeRight")]},
                 UIApplicationSceneManifest={"UIApplicationSupportsMultipleScenes": False,
