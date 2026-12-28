@@ -478,34 +478,43 @@ Mac 回放和首战诊断仍使用各自的独立目录。
 归档关闭时使用原编译器，现存归档文件不删除。两平台设备目录和身份分开，不
 共用归档文件。参见 [共用 PSO 缓存](../../docs/metal4-shared-pso-cache.md)。
 
-游戏仍使用离线 Metal 着色器库；第一次遇到新管线才在设备上创建。
-在「文件 → 我的 iPhone → 战神 III → shader-cache」可见两部分（不纳入 iCloud 备份）：
+普通 Play 启动时检查整份随包清单和本机 `pso_user.tsv`，按完整 Metal 描述去重。
+`9ff786` 包共 13,762 条，包含已有的 96 条 2× 描述。即使本次选择 1×，也会准备
+清单已有的全部管线。不会从 1× 推导新的 2× 或 4× 组合。Mac 和 iPhone 各自编译。
 
-- `pso_user.tsv` 保存已用的 GOW3 render / compute 描述，最多 32,768 条、64 MiB。
-  此 TSV 不兼容 nxnative 的 NVN 格式。旧私有缓存保留原状，不自动迁移。
-- `pso_archive/*.mtl4a`：Metal 4 CaptureBinaries 保存的原生归档。按 GPU、
-  OS、着色器库和兼容版本分隔；直接用 Metal 4 archive 查找完整描述。
-  普通管线每批最多 64 条，最多 64 份归档、合计 96 MiB，单份最多 24 MiB。
-  App 私下保留校验记录，Metal 只打开通过校验的隔离副本；手动导入或修改的归档和
-  符号链接不会使用。
-  私有索引按完整描述定位文件，缺失时由 Metal 的实际命中重建。嵌入式绘制和
-  Compute 通过已验证的配对库摘要复用，恢复后仍检查反射。固定封面、gamma 和 depth resolve
-  启动管线仍走原路径。缺失、过期或不兼容就用同一个 Metal 4 编译器重新创建。
+- 首次启动只编译本机归档中缺少的描述，每批最多 256 条，最多四个编译任务并发。
+  每批写盘后用 Metal 按原描述回读、检查反射并发布收据和索引。重启时复用已完成
+  的批次。已索引的管线在实际使用时才加载到内存。
+- 游戏线程等到准备结束再运行。Mac 窗口和 iPhone 都显示进度。冷启动可能需要
+  几分钟，请留在前台。iPhone 显示准备页期间会保持亮屏。中断后再启动会接着补缺。
+  编译、存储或验证失败会记入日志，实际绘制时按原描述重试。
+- 只关闭 `G3_PSO_ARCHIVE` 时，预热受内存常驻上限 1,024 条约束。关闭
+  `G3_PSO_MANIFEST` 会跳过两份启动清单。仅实际请求成功才更新用户清单。
 
-iPhone 普通 Play 点开始后，在黑色准备页显示实际完成的着色器库数量，再显示
-经校验、去重后的 PSO 预热处理数量。清单扫描期间数量未知，使用活动指示器，
-不显示估算百分比。后台任务读取归档并预热，不阻塞 UIKit；游戏启动线程至多
-额外观察预热 20 秒，仍未完成的任务继续在后台队列处理。切换归档批次时，
-清单预热线程每次最多等 0.5 秒让出写入位置，实际绘制可立即接手排队中的管线。
-可选管线预热失败会计入失败数并保留错误码，实际请求时照原逻辑按需重试。
-没接受任何条目或关闭 G3_PSO_MANIFEST 时不显示管线计数。Mac 启动行为不变。
-写盘与编译分代隔开；退后台仍只请求异步写盘，不假定 iOS 一定给足够时间完成。可手动删除 shader-cache 重建；不会涉及游戏存档。可以从
-`Documents/log.txt` 区分 `pso-descriptor-prewarm` 和 `pso-archive-hit`，
-以及 `pso-archive-session` 累计命中/缺失。退后台记录的 `pso-compile-session`
-按成功编译的来源分别累计，`prep` 是启动归档准备，`warm` 是后台预热，
-`demand` 是按需编译，`unkeyed` 是没有可缓存描述的直接编译。
-`spWarm` 单列 `warm` 中来自 SpartanPort 预测清单的成功编译次数，归档命中不计入。
-归档缺失次数包含启动探测，定位战斗中现编要看对应时段的计数增量。
+在「文件 → 我的 iPhone → 战神 III → shader-cache」可见两类文件，不纳入 iCloud 备份。
+
+- `pso_user.tsv` 最多保存 32,768 条、64 MiB。本机记录与 nxnative 的 NVN 文件格式不同。
+- `pso_archive/*.mtl4a` 存放本机 Metal 4 原生归档。应用私下保留校验记录，Metal
+  只打开通过校验的隔离副本。索引丢失时按描述从已验证的归档恢复。运行时新增的
+  管线仍按最多 64 条一批异步保存。退后台只请求写盘，是否完成取决于系统调度。
+
+兼容的归档不再受 64 个文件或总计 96 MiB 的淘汰限制。单文件最多 256 MiB。
+启动编译前至少需要 512 MiB 可用空间，写盘后保留 256 MiB 余量。换系统、设备或
+着色器库后，只清理私有收据和文件摘要仍匹配的过期归档。保留无收据、改动过的
+文件和符号链接。清理缓存不会删除存档。
+
+正常启动会清理本应用上次遗留的 `com.apple.gpuarchiver/gpuarchiver-*` 工作目录。
+如需单独测试冷驱动缓存，在 Mac App 的进程环境或 iPhone 的 `Documents/env.txt`
+设置 `G3_RESET_GPU_CACHE=1` 后重新启动。此开关仅清理应用自己的 `com.apple.metal`
+函数和库缓存文件对，保留 PSO 归档和使用记录。测试后移除该行，否则每次启动都会重置。
+没有 Bundle ID 的 Mac 命令行程序不清理共享的 Metal 目录。
+
+在 iPhone 的 `Documents/log.txt` 或 Mac 日志中查看 `pso-archive-plan` 的随包、
+本机、去重、无效、已索引和待处理条数。`pso-archive-prep` 记录恢复、实际编译、
+回读验证及失败的条数。`pso-archive-session` 统计实际查询命中和缺失。
+`pso-compile-session` 中 `prep`、`warm`、`demand` 和 `unkeyed` 分别统计启动归档、
+后台预热、按需和没有可缓存描述的直接编译次数。`predicted` 统计本局接受的运行时
+预测数，包含从归档取到的条目。清单覆盖率和实际绘制命中率应分开看。
 同次退后台的 `shader-live-session` 把绘制着色器和管线分开统计。Mac 回放
 在等待测试归档完成时也输出这一行。`translatedVS` 和 `translatedPS` 是本次运行
 新翻译的顶点和片段程序次数。`libraryWarm`、`libraryDemand` 分别统计在预热
@@ -513,34 +522,22 @@ iPhone 普通 Play 点开始后，在黑色准备页显示实际完成的着色�
 启动时已有相同源码的次数。复用内存中的库、合并并发请求不会增加这些计数。
 重启后可用已保存的源码重新创建库，同时命中原有管线归档。
 `pso-archive-index` 记录实际查档次数 `probes`、索引指向但 Metal 拒绝的次数
-`rejected`、合并的旧文件数 `mergedFiles`、淘汰文件数 `evicted` 和合并时的后台
-编译次数 `rebuilds`。这部分后台编译单独计数。
-Metal 归档内容由系统管理，命中不
-代表已经识别档内是机器码还是 IR。Mac 普通 Play 使用独立本机归档，跑分默认不读写二进制。
+`rejected`。固定封面、gamma 和 depth resolve 启动管线仍走原路径。
 
 ### 随 App 发的 PSO seed（Mac / iPhone）
 
 打包与采集审核先查 `packaging/ios/pso_seeds/<完整 shader_id>.tsv`。该文件存在时，
 编号不匹配、清单为空或条目无效都会报错。`9ff786` 图形包要求 Git 中的实采清单和
-下方的 SpartanPort 预测清单都在，缺任一份就停止打包。其他图形包缺少实采清单时
+下方的 SpartanPort 转换清单都在，缺任一份就停止打包。其他图形包缺少实采清单时
 才检查 `packaging/ios/pso_manifest.tsv` 的完整编号。构建日志会显示通过验证的条数，
 缺少匹配清单时会显示警告。
 签名 App 将所选清单放在 `Game/pso_manifest.tsv`，所有内部渲染尺寸共用一份。
 同目录 `Pair.plist` 固定长度、SHA-256 和着色器 ID。
 新生成的外置 `shaders.img` 不含管线清单。迁移时，启动器也接受配对中明确列出的
 旧镜像（旧布局与成员逐项认证），但仍只使用 App 内的 seed；已有合格旧镜像
-无需重下，也不会为了清单变动重建本机 PSO 缓存。正常 Play 用同一后台队列先读
-本机 user TSV，再读 seed。两份各限 32,768 条、64 MiB，按完整描述去重，忽略调用标签。
-启动时最多取 768 行，优先取最近的本机记录，为随包实采清单预留最多 384 行。
-两边可以用对方剩下的名额。SpartanPort 的 `sp/` 行不填启动空位，玩家实际用过的
-描述仍可从本机记录预热。其余内置绘制描述只有在顶点函数、片元函数、采样数和
-首个颜色附件格式都与一次成功请求相同时才参与预测。每组最多追加 1 条，
-每局最多追加 16 条。常驻上限仍为 1,024 个 PSO，后台最多两项在途。
-1× 模式跳过 2× 管线预热。2× 模式仍需要 1× 和 2× 两种管线。
-前 128 条、本机历史末尾最多 32 条、现场和嵌入式管线、战斗材质预测项、
-缺少索引的条目进入预热队列。其余已有索引的
-静态管线首次使用时从归档加载，日志记为 `indexedDeferred`。只有实际请求
-成功才更新用户清单。`G3_PSO_MANIFEST=0` 同时跳过两份启动清单。
+无需重下，也不会为了清单变动重建本机 PSO 缓存。两份输入各限 32,768 条、64 MiB。
+运行时不按着色器组合猜测其他管线。仅当同一段 PM4 的下一次绘制只改混合或写掩码时，
+才允许提前准备该描述。每局最多接受 8 个，最多 2 个在途，实际绘制优先。
 seed 只是预热建议，实时绑定、着色器选择和归档校验照旧。它接受 guest、supplement
 的固定导出和配对 `prebake.bin` 内以 SHA-256 定位的库（bank 3）。每次都检查阶段。
 运行时生成的变体（bank 2）、代码、设备归档和缓存地址不能写入 seed。
@@ -549,7 +546,7 @@ seed 只是预热建议，实时绑定、着色器选择和归档校验照旧。
 
 Git 已收录 `packaging/ios/pso_seeds/spartan/<完整 shader_id>.tsv` 中的 13,643 条
 Metal 描述。新工作区直接构建即可。打包时按完整 `shader_id` 配对，保留实采记录的
-顺序，再追加去重后的预测项。Mac 和 iPhone Play 共用 `Game/Pair.plist` 和
+顺序，再追加去重后的转换项。Mac 和 iPhone Play 共用 `Game/Pair.plist` 和
 `Game/pso_manifest.tsv`，各自在设备上编译管线。更新清单后需重新构建 App，
 外置图形包不变。
 
@@ -573,7 +570,7 @@ python3.12 -B packaging/ios/spartan_pso.py \
 每个唯一候选都经过 Play 解码、重新编码和 Mac 原生 MTL4Compiler 编译。
 结果按源记录和不同的 Metal 描述分别统计，编译通过的数量不能预测真机命中率。
 
-`--install` 更新仓库中的预测清单。核对转换报告和差异后，连同
+`--install` 更新仓库中的转换清单。核对转换报告和差异后，连同
 `tests/test_ios_spartan_pso.py` 中的校验值和条数一起提交。原始 `.spm`、
 着色器库和设备缓存留在本机。
 
@@ -690,10 +687,10 @@ growing with time. No Apple model/OS-specific count or estimated Metal
 driver byte cost is assumed. The vendor hash table's behavior on bucket
 allocation failure is unchanged.
 
-Prewarm admits only validated immutable seed/user descriptor rows
-(including exact scoped live companions) with two speculative slots:
-one active utility job and one queued. Only the worker that claims
-a raw row realizes a live library. A distinct exact MSL request can
+At startup, disk batches contain only verified manifest rows. The resident
+cache stays empty until demand or PM4 lookahead. Runtime lookahead has
+two slots (one active, one queued) and admits at most eight jobs per run.
+A distinct exact MSL request can
 proceed while another is compiling; the same one joins a single publisher.
 The bank lock only guards ownership, not native compilation. Following
 nxnative 7385d9c7 `pso_pend_slot/start/take`, a draw takes an exact
@@ -711,19 +708,4 @@ the scan. The draw always resolves its own actual state.
 Fixtures cover 65,536 exact keys churning through the validated budget,
 hot-key residency, independent GPU-flight refs, repeated two-sided live
 token retirement, index bounds, demand priority, and byte-identical
-checked live output with warm archive plus bounded startup prewarm.
-
-The Metal preparation screen distinguishes two PSO operations after loading the
-shipped shader libraries. An optional **archive preparation** first checks the
-13 explicitly reviewed Build 25 expansion rows selected by exact content from
-the signed seed. It does not use a user TSV as expansion input or retain those
-temporary PSOs. Only misses are compiled for the current device archive; success
-requires publication through the existing archive trust path and an exact
-recipe lookup afterward. A warm or unavailable expansion needs no separate
-progress phase. Failure or a bounded persistence timeout falls through to the
-normal supported renderer, with no completion marker on disk claiming success.
-The ordinary **live PSO warmup** then uses the signed seed plus the device's own
-`pso_user.tsv`, loading archive hits into the resident cache and compiling
-remaining supported misses. Each phase shows its own measured completed/total
-count rather than guessing a global time percentage. The existing startup UI
-deadline still prevents a stalled native compiler from keeping the game closed.
+checked live output with a warm archive.

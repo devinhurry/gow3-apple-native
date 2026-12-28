@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import "Screen.h"
+#import "MetalArchive.h"
 #include "SceneSize.h"
 #if G3_PLAY_ASPECT
 #import "PlayOutput.h"
@@ -261,6 +262,7 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
 @interface G3HostWindow : NSObject <NSWindowDelegate,NSApplicationDelegate>
 @property(nonatomic,strong) NSWindow *window;
 @property(nonatomic,strong) G3HostView *view;
+@property(nonatomic,weak) G3Screen *preparing;
 - (void)requestStop;
 @end
 
@@ -268,6 +270,7 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
 - (void)requestStop {
     if (atomic_exchange(&windowClosed,true)) return;
     [_view releaseKeys];
+    [_preparing cancelPipelinePreparation];
     [_window orderOut:nil];
     gow3_ios_post_stop("Mac window closed");
 }
@@ -797,6 +800,47 @@ static BOOL configureScene(G3Screen *screen) {
 }
 #endif
 
+// The guest thread observes the same publication barrier as iPhone. Keep
+// AppKit responsive during a cold build, including close/cancel requests.
+static void waitForPipelines(G3Screen *screen,G3HostWindow *host) {
+    __block NSProgressIndicator *bar=nil;
+    __block NSString *original=nil;
+    [screen observeStartupWarmup:^(NSUInteger done,NSUInteger total,NSUInteger failed) {
+        if (total) fprintf(stderr,"g3-pso-startup %lu/%lu failed=%lu\n",
+            (unsigned long)done,(unsigned long)total,(unsigned long)failed);
+        if (!host || (total && done==total)) return;
+        dispatch_async(dispatch_get_main_queue(),^{
+            if (atomic_load(&windowClosed)) return;
+            if (!bar) {
+                original=host.window.title;
+                bar=[[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
+                bar.translatesAutoresizingMaskIntoConstraints=NO;
+                [host.view addSubview:bar];
+                [NSLayoutConstraint activateConstraints:@[
+                    [bar.centerXAnchor constraintEqualToAnchor:host.view.centerXAnchor],
+                    [bar.centerYAnchor constraintEqualToAnchor:host.view.centerYAnchor],
+                    [bar.widthAnchor constraintEqualToAnchor:host.view.widthAnchor multiplier:.5]]];
+            }
+            bar.indeterminate=!total;
+            if (total) {
+                [bar stopAnimation:nil];
+                bar.maxValue=total;
+                bar.doubleValue=done;
+                host.window.title=[NSString stringWithFormat:@"正在准备管线  %lu / %lu",
+                    (unsigned long)done,(unsigned long)total];
+            } else {
+                host.window.title=@"正在检查管线归档";
+                [bar startAnimation:nil];
+            }
+        });
+    }];
+    if (host) dispatch_async(dispatch_get_main_queue(),^{
+        host.preparing=nil;
+        [bar removeFromSuperview];
+        if (original) host.window.title=original;
+    });
+}
+
 // AppKit and MTKView stay on the main thread; the guest entry point must not
 // block that run loop. The callback is delivered on main after a VideoOut flip.
 static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
@@ -821,6 +865,7 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
 #if G3_AIR_CHECKPOINT_READ
     if(airGaiaManual)host.window.title=@"God of War III — Isolated Gaia Test";
 #endif
+    host.preparing=screen;
     host.window.delegate=host;
     host.window.contentView=host.view;
     host.window.releasedWhenClosed=NO;
@@ -880,9 +925,13 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     __block int exitCode=5;
     NSThread *guest=[[NSThread alloc] initWithBlock:^{
         @autoreleasepool {
+            waitForPipelines(screen,host);
             G3BootReport report={0};
-            int code=gow3_ios_boot(argv[4],argv[1],argv[5],screen.display,&report);
-            int ok=reportRun(code,report,pins);
+            int ok=1;
+            if (!atomic_load(&windowClosed)) {
+                int code=gow3_ios_boot(argv[4],argv[1],argv[5],screen.display,&report);
+                ok=reportRun(code,report,pins);
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
                 exitCode=ok ? 0 : 5;
 #if G3_PLAY_ASPECT
@@ -930,6 +979,7 @@ int main(int argc, const char **argv) {
         if (argc!=6) return 2;
         setvbuf(stdout,NULL,_IOLBF,0);
         airGaiaTiming("main_entry");
+        g3StartMetalCacheMaintenance();
         // Preserve the established Mini harness QoS as an explicit host setting.
         setenv("PS4_GNM_CP_QOS",G3_NATIVE_PLAY_CP_QOS,0);
         benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
@@ -1020,6 +1070,7 @@ int main(int argc, const char **argv) {
             _Exit(pixels?0:6);
         }
 #endif
+        if (!interactive) waitForPipelines(screen,nil);
         airGaiaTiming("screen_ready");
         NSLog(@"Mac Metal 4 ready on %@, split threshold %s",screen.device.name,
               getenv("DM_NVN_PASS_SPLIT") ?: "upstream");

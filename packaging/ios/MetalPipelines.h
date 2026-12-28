@@ -12,15 +12,15 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 // Successful Metal library builds from validated live draw records. A
 // source available at launch can be built on either path, even on a PSO hit.
 typedef struct { unsigned warm, demand, knownSource; } G3LiveLibraryCounts;
-// spWarm counts the SpartanPort subset of warm. Archive hits are excluded.
-typedef struct { unsigned prep, warm, demand, unkeyed, spWarm; } G3PsoCompileCounts;
+// prep counts successful startup archive builds. predicted counts
+// accepted runtime hints (including those satisfied by archive lookups).
+typedef struct { unsigned prep, warm, demand, unkeyed, predicted; } G3PsoCompileCounts;
 
 // Populate only from a verified paired image index before starting prewarm.
 // Recipes carry the payload digest, never a file offset or a process token.
 @interface G3PsoLibraries : NSObject
 - (instancetype)initWithFile:(NSFileHandle *)file;
-- (void)addHash:(const uint8_t *)digest offset:(uint64_t)offset size:(uint32_t)size stage:(unsigned)stage
-         program:(uint64_t)program;
+- (void)addHash:(const uint8_t *)digest offset:(uint64_t)offset size:(uint32_t)size stage:(unsigned)stage;
 @end
 
 // An exact Metal 4 pipeline cache. Native render and compute PSOs can use the
@@ -130,14 +130,11 @@ typedef struct { unsigned prep, warm, demand, unkeyed, spWarm; } G3PsoCompileCou
 // Abandon queued speculation without waiting for an active native compile.
 - (void)cancelSpeculation;
 
-#if TARGET_OS_IOS || defined(G3_TEST_STARTUP_WARMUP)
-// Report actual terminal attempts from the bounded startup list. Optional
-// failures are retried on demand. This never waits for disk writes and must
-// only be called by the launch worker, never the main queue.
+// Wait for archive publication before Play, reporting progress off the
+// iOS main queue. Archive failures remain eligible for first-use compilation.
 - (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress;
 - (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress
              archiveProgress:(void (^ _Nullable)(NSUInteger done, NSUInteger total, NSUInteger failed))archiveProgress;
-#endif
 
 // Wait for queued prewarm and manifest writes. Intended for tests/shutdown,
 // never call this on a pipeline callback or the cache's own queues.

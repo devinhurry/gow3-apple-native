@@ -284,7 +284,8 @@ static BOOL g3LayerLeased(CAMetalLayer *layer) {
 #ifdef GOW3_IOS_PLAY
 static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uint32_t size,unsigned stage,
                            uint64_t program) {
-    [(__bridge G3PsoLibraries *)context addHash:hash offset:offset size:size stage:stage program:program];
+    (void)program;
+    [(__bridge G3PsoLibraries *)context addHash:hash offset:offset size:size stage:stage];
 }
 #endif
 
@@ -464,8 +465,8 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     g3RenderLog("shader-live-session translatedVS=%u translatedPS=%u libraryWarm=%u libraryDemand=%u knownSource=%u",
                 atomic_load(&_translatedVS),atomic_load(&_translatedPS),built.warm,built.demand,built.knownSource);
     const G3PsoCompileCounts pso=cache.compileCounts;
-    g3RenderLog("pso-compile-session prep=%u warm=%u demand=%u unkeyed=%u spWarm=%u",
-                pso.prep,pso.warm,pso.demand,pso.unkeyed,pso.spWarm);
+    g3RenderLog("pso-compile-session prep=%u warm=%u demand=%u unkeyed=%u predicted=%u",
+                pso.prep,pso.warm,pso.demand,pso.unkeyed,pso.predicted);
 }
 #if TARGET_OS_IOS
 - (void)flushPipelineArchive {
@@ -3338,10 +3339,13 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     return self;
 }
 
-#if TARGET_OS_IOS
 - (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress {
     [_pipelineCache observeStartupWarmup:progress];
 }
+#if TARGET_OS_OSX
+- (void)cancelPipelinePreparation { [_pipelineCache cancelSpeculation]; }
+#endif
+#if TARGET_OS_IOS
 - (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress
              archiveProgress:(void (^)(NSUInteger, NSUInteger, NSUInteger))archiveProgress {
     [_pipelineCache observeStartupWarmup:progress archiveProgress:archiveProgress];

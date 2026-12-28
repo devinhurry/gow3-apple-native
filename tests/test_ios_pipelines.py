@@ -1,11 +1,10 @@
 """Compile and exercise the isolated native Metal 4 pipeline cache."""
 from pathlib import Path
 import fcntl
-import hashlib
-import re
 import json
 import os
 import platform
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -80,17 +79,6 @@ class MetalPipelineCache(unittest.TestCase):
                         self.assertEqual(self.run_command(str(app), env=selected).stdout.splitlines(), list(pair))
 
 
-    def test_archive_expansion_is_only_reviewed_signed_seed_members(self):
-        plan=(HEADER_DIR/"PsoArchivePlan.h").read_text()
-        seed=(HEADER_DIR/"pso_manifest.tsv").read_bytes().splitlines()
-        target=re.search(r'G3_ARCHIVE_PLAN_SHADER_ID "([0-9a-f]{64})"',plan).group(1).encode()
-        members=set(re.findall(r'^    "([0-9a-f]{64})",',plan,re.M))
-        self.assertEqual(seed[0],b"# GOW3-PSO-SEED-1\t"+target)
-        self.assertEqual(len(members),13)
-        samples=[json.loads(row[2:])[1][2][0] for row in seed if row.startswith(b"R\t")
-                 and hashlib.sha256(row).hexdigest() in members]
-        self.assertEqual(samples, [2]*13)
-
     @unittest.skipUnless(platform.machine() == "arm64", "requires native Apple Silicon")
     def test_macos_split_archive_cold_warm_corrupt(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -104,6 +92,34 @@ class MetalPipelineCache(unittest.TestCase):
                              "-DGOW3_IOS_PLAY=1","-DG3_TEST_STARTUP_WARMUP=1","-DG3_PLAY_ASPECT=1","-I",str(HEADER_DIR),
                              str(HARNESS),str(SOURCE),str(ARCHIVE),
                              "-framework","Foundation","-framework","Metal","-o",str(app))
+            # Only complete, app-scoped GPU compiler folders and verified
+            # driver pairs are disposable. No test touches a system cache.
+            gpu = base / "gpu"
+            scratch = gpu / "com.apple.gpuarchiver"
+            old, linked, shared = (scratch / ("gpuarchiver-" + name) for name in ("12ab34", "00ff00", "ffee00"))
+            external = base / "unrelated"
+            external.write_bytes(b"outside")
+            for directory in (old, linked, shared):
+                (directory / "descriptor").mkdir(parents=True)
+                for name in ("PersistentState", "PersistentState-lock", "descriptor/example.airp"):
+                    (directory / name).write_bytes(b"fixture")
+            (linked / "link").symlink_to(external)
+            (shared / "hard").hardlink_to(external)
+            (scratch / "gpuarchiver-000111").symlink_to(old, target_is_directory=True)
+            driver = gpu / "com.apple.metal"
+            for parent, label in ((driver, "functions"), (driver / "32024", "libraries"),
+                                  (driver / "16777235_402", "functions"), (driver / "unrelated", "functions")):
+                parent.mkdir()
+                for ext in ("data", "list"):
+                    (parent / (label + "." + ext)).write_bytes(b"fixture")
+            for expected in ("work=1 pairs=3", "work=0 pairs=0"):
+                result = self.run_command(str(app), str(lib), str(gpu), "maintenance")
+                self.assertEqual(result.stdout.strip(), expected)
+            self.assertFalse(old.exists())
+            self.assertTrue((linked / "PersistentState").is_file() and (shared / "PersistentState").is_file())
+            self.assertTrue((scratch / "gpuarchiver-000111").is_symlink())
+            self.assertEqual(external.read_bytes(), b"outside")
+            self.assertTrue((driver / "unrelated/functions.list").is_file())
             cache=base/"isolated"
             expected={"split-cold":"archived=2 persisted=1","split-warm":"archived=0 persisted=0",
                       "split-corrupt":"archived=2 persisted=1"}
@@ -127,28 +143,38 @@ class MetalPipelineCache(unittest.TestCase):
                                           env={**env, "G3_PSO_ARCHIVE": "1", "G3_PSO_MANIFEST": "1"})
                 print(result.stdout.strip())
                 generations.append(len(list(large.rglob("*.mtl4a"))))
-            self.assertGreater(generations[0], 24)
-            self.assertGreater(generations[0], generations[1])
+            self.assertGreater(generations[0], 96)
+            self.assertEqual(generations[0], generations[1])
             self.assertEqual(generations[1], generations[2])
-            env = {**env, "G3_PSO_ARCHIVE": "1", "G3_PSO_MANIFEST": "1", "G3_PSO_PRIORITY": "1"}
+            env = {**env, "G3_PSO_ARCHIVE": "1", "G3_PSO_MANIFEST": "1"}
             for phase in ("overflow-cold", "overflow-warm"):
                 result = self.run_command(str(app), str(lib), str(base / "overflow"), phase, env=env)
                 print(result.stdout.strip())
             campaign = base / "campaign"
             self.run_command(str(app), str(lib), str(base / "spartan"), "spartan",
-                             env={**env, "G3_PSO_ARCHIVE": "0"})
+                             env=env)
             self.run_command(str(app), str(lib), str(base / "samples"), "samples",
-                             env={**env, "G3_PSO_ARCHIVE": "0"})
+                             env=env)
             self.run_command(str(app), str(lib), str(campaign), "campaign",
-                             env={**env, "G3_PSO_CAPTURE_SEED": "1", "G3_PSO_ARCHIVE": "0"})
+                             env={**env, "G3_PSO_CAPTURE_SEED": "1"})
             for name in ("pso_user.tsv", "pso_seed_capture.tsv"):
                 manifest, = campaign.rglob(name)
                 rows = [json.loads(line[2:]) for line in manifest.read_text().splitlines()[1:]]
                 self.assertEqual(len(rows), 552)
-                self.assertEqual([r[0] for r in rows[:2]], ["real", "deferred"])
-                self.assertNotIn("campaign", [r[0] for r in rows])
-            # Losing private routing metadata cannot invalidate verified archives.
+                self.assertEqual([r[0] for r in rows[:2]], ["real", "tail"])
+                self.assertEqual(set(r[0] for r in rows), {"real", "tail"})
+            # Lose just the 44-key tail. All other verified batches must
+            # survive, including the 96 sparse captures from ordinary draws.
             index, = large.rglob("pipeline-index.plist")
+            original = plistlib.loads(index.read_bytes())
+            tail, = (name for name, row in original.items() if len(row["keys"]) == 44)
+            archive, = large.rglob(tail)
+            archive.unlink()
+            self.run_command(str(app), str(lib), str(large), "large-repair", env=env)
+            updated = plistlib.loads(index.read_bytes())
+            self.assertEqual(set(original) - set(updated), {tail})
+            self.assertEqual(len(set(updated) - set(original)), 1)
+            # Losing private routing metadata cannot invalidate verified archives.
             index.write_bytes(b"truncated directory")
             self.run_command(str(app), str(lib), str(large), "large-recover", env=env)
             self.run_command(str(app), str(lib), str(large), "large-warm", env=env)
@@ -170,10 +196,10 @@ class MetalPipelineCache(unittest.TestCase):
             self.assertEqual((embedded/"embedded-cold.gpu").read_bytes(), (embedded/"embedded-warm.gpu").read_bytes())
             root=base/"stalled-writer"
             root.mkdir()
-            stopped=self.run_command(str(app),str(lib),str(root),"split-deadline")
-            self.assertIn("admitted compile may finish",stopped.stdout)
-            race=self.run_command(str(app),str(lib),str(root),"split-writer-race")
-            self.assertIn("live writes before release, prior manifest preserved, stage-2 starts after release",
+            stopped=self.run_command(str(app),str(lib),str(root),"split-cancel")
+            self.assertIn("cancelled before capture without false completion",stopped.stdout)
+            race=self.run_command(str(app),str(lib),str(base/"independent"),"split-writer-race")
+            self.assertIn("live writes before release, prior manifest preserved, startup waited for archive",
                           race.stdout)
             print(race.stdout.strip())
 
@@ -234,8 +260,8 @@ class MetalPipelineCache(unittest.TestCase):
 
             for i in range(2):
                 proof = one("warm-prefetch", i)
-                self.assertRegex(proof, r"hit=[12] compiled=0")
-                self.assertRegex(proof, r"beforeDemand=[12]")
+                self.assertRegex(proof, r"hit=1 compiled=0")
+                self.assertRegex(proof, r"beforeDemand=0")
                 self.assertEqual((root / f"checked-cold-{i}.gpu").read_bytes(),
                                  (root / f"checked-warm-prefetch-{i}.gpu").read_bytes())
 
@@ -289,7 +315,7 @@ class MetalPipelineCache(unittest.TestCase):
                           seed_round(seed_root, "warm", seed_env))  # Dedupes seed/user.
             self.assertIn("startup done=2 total=2 failed=1",
                           seed_round(seed_root, "startup-fail", seed_env))
-            self.assertIn("claimed deadline 1/2, actual terminal failure 2/2",
+            self.assertIn("claimed owner waited for actual terminal failure 2/2",
                           seed_round(seed_root, "startup-claim", seed_env))
             self.assertIn("startup cancellation ends observation without false completion",
                           seed_round(seed_root, "startup-cancel", seed_env))
@@ -443,6 +469,8 @@ class MetalPipelineCache(unittest.TestCase):
             # Test both archive and its receipts, not merely a copied file
             # with no receipt. Re-tagged shader bytes must reject the key.
             self.assertEqual(mac_round(local, "shader-mismatch"), cold)
+            self.assertFalse({f.name for f in store.glob("*.mtl4a")} & set(archived_before))
+            self.assertEqual(len(list(store.glob("*.mtl4a"))), 1)
             with (scope / "integrity/lease").open("r+") as lease:
                 fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 self.assertEqual(mac_round(local, "busy"), cold)

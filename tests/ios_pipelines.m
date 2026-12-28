@@ -11,6 +11,7 @@
 #import <unistd.h>
 #import <time.h>
 #import "MetalPipelines.h"
+#import "MetalCacheMaintenance.h"
 #include "PreparationAttempt.h"
 #include "LiveRecord.h"
 #include "DrawPsoLiveIndex.h"
@@ -384,12 +385,9 @@ static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<
     [p waitUntilIdle];
     NSArray<NSData *> *restored=[p acceptedLiveVariantRecords];
     CHECK([restored containsObject:record]==warm);
-    // Startup can realize the authoritative live row only on an admitted
-    // worker. Exact demand below must then reuse its library and archived PSO.
+    // An indexed descriptor needs no PSO or library until demand.
     int before=atomic_load(&direct->libraryCount);
-    CHECK(!atomic_load(&direct->count));
-    if (predictive) CHECK(before>=1 && before<=2);
-    else CHECK(before==0);
+    CHECK(!atomic_load(&direct->count) && before==0);
     NSString *name=nil;
     id<MTLLibrary> live=[p liveVariantLibraryForRecord:record entryName:&name];
     CHECK(live && name && ![name isEqual:@"g3_live"] && [live.functionNames containsObject:name]);
@@ -414,11 +412,11 @@ static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<
     G3LiveLibraryCounts libraries=p.liveLibraryCounts;
     CHECK(libraries.warm==(unsigned)before);
     CHECK(libraries.warm+libraries.demand==(unsigned)atomic_load(&direct->libraryCount));
-    CHECK(libraries.knownSource==libraries.warm+(warm && !predictive));
+    CHECK(libraries.knownSource==(unsigned)warm);
     CHECK(!atomic_load(&direct->count));
     if (warm) {
-        CHECK(stats.renderHits>=1 && stats.renderHits<=(predictive ? 2u : 1u) && !stats.compiled && !stats.saved);
-        if (predictive) CHECK(atomic_load(&direct->libraryCount)==before);
+        CHECK(stats.renderHits==1 && !stats.compiled && !stats.saved);
+        CHECK(atomic_load(&direct->libraryCount)==1);
     } else if (!corrupt) CHECK(!stats.renderHits && stats.compiled==1 && stats.saved==1);
     printf("checked %s variant=%u hit=%llu compiled=%llu saved=%llu libraryBuilds=%d beforeDemand=%d entry=%s\n",
            phase.UTF8String,variant,(unsigned long long)stats.renderHits,(unsigned long long)stats.compiled,
@@ -427,9 +425,6 @@ static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<
 }
 
 #if defined(G3_TEST_STARTUP_WARMUP)
-@interface G3MetalPipelines (StartupDeadlineFixture)
-- (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress deadline:(uint64_t)deadline;
-@end
 static BOOL startupPlanQueued(G3MetalPipelines *cache) {
     // Observe admission under the existing owner lock; never read a mutable
     // cache table while another fixture thread inserts into it.
@@ -460,19 +455,16 @@ static int startupOwnerHandoff(G3MetalPipelines *cache,CountingCompiler *compile
         CHECK(WAIT(compiler->secondStarted,5)); // Exact queued token was stolen.
         dispatch_semaphore_signal(compiler->releaseFirst);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
-            uint64_t deadline=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+150*NSEC_PER_MSEC;
             [cache observeStartupWarmup:^(NSUInteger done,NSUInteger all,NSUInteger errors) {
                 last=done; total=all; failed=errors;
-            } deadline:deadline];
+            }];
             dispatch_semaphore_signal(observer);
         });
-        CHECK(WAIT(observer,2) && last==1 && total==2 && failed==0);
-        // The timed-out observer didn't call the still-running genuinely
-        // demanded entry a hit, and didn't cancel it when the UI budget ended.
+        CHECK(dispatch_semaphore_wait(observer,dispatch_time(DISPATCH_TIME_NOW,150*NSEC_PER_MSEC))!=0);
         dispatch_semaphore_signal(compiler->releaseSecond);
-        CHECK(WAIT(owner,5));
-        CHECK(!observedSeedStartup(cache,compiler,2,1,NO));
-        printf("claimed deadline 1/2, actual terminal failure 2/2\n");
+        CHECK(WAIT(owner,5) && WAIT(observer,5));
+        CHECK(last==2 && total==2 && failed==1);
+        printf("claimed owner waited for actual terminal failure 2/2\n");
     } else {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
             [cache observeStartupWarmup:^(NSUInteger done,NSUInteger all,NSUInteger errors) {
@@ -592,7 +584,7 @@ static int macArchiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<M
     unsigned startupR=(unsigned)atomic_load(&direct->count), startupC=(unsigned)atomic_load(&direct->computeCount);
     if (off || noPrewarm || binaryOnly) CHECK(!startupR && !startupC && !startup.renderHits && !startup.computeHits);
     if (manifestOnly) CHECK(startupR==1 && startupC==1 && !startup.renderHits && !startup.computeHits);
-    if ([phase isEqual:@"warm"]) CHECK(startup.renderHits==1 && startup.computeHits==1 && !startupR && !startupC);
+    if ([phase isEqual:@"warm"]) CHECK(!startup.renderHits && !startup.computeHits && !startupR && !startupC && !startup.compiled);
     MTL4ComputePipelineDescriptor *d=[MTL4ComputePipelineDescriptor new];
     d.computeFunctionDescriptor=function(library,@"g3_test_compute");
     id<MTLRenderPipelineState> render=[p pipelineForKey:@"real-first" descriptor:makeDescriptor(library,16) error:nil];
@@ -610,6 +602,7 @@ static int macArchiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<M
            phase.UTF8String,(unsigned long long)c.renderHits,(unsigned long long)c.computeHits,
            (unsigned long long)c.compiled,(unsigned long long)c.saved,directR,directC);
     if (warm) CHECK(c.renderHits==1 && c.computeHits==1 && !c.compiled && !c.saved && !directR && !directC);
+    else if ([phase isEqual:@"corrupt"]) CHECK(c.renderHits==1 && c.computeHits==1 && c.compiled==2 && c.saved==1);
     else if (off || blocked || busy || noPrewarm || manifestOnly)
         CHECK(!c.renderHits && !c.computeHits && !c.compiled && !c.saved && directR==1 && directC==1);
     else CHECK(!c.renderHits && !c.computeHits && c.compiled==2 && c.saved==1 && !directR && !directC);
@@ -681,8 +674,7 @@ static int archiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLi
 }
 
 @interface G3MetalPipelines (ArchivePreparationFixture)
-- (void)prepareOfflineArchiveRows:(NSArray *)rows;
-- (BOOL)admitOfflineArchiveUntil:(uint64_t)stop step:(unsigned)step;
+- (void)prepareArchive:(NSArray *)pending;
 - (NSArray *)encode:(MTL4RenderPipelineDescriptor *)descriptor;
 - (NSArray *)encodeCompute:(MTL4ComputePipelineDescriptor *)descriptor;
 @end
@@ -735,8 +727,7 @@ static int overflowRound(BOOL warm,NSURL *root,id<MTLDevice> device,id<MTLLibrar
         NSArray *recipe=[encoder encode:overflowDescriptor(library,i)];
         CHECK(recipe);
         NSData *json=[NSJSONSerialization dataWithJSONObject:@[@"fixture",recipe] options:0 error:nil];
-        // Outside both the first 128 tasks and the most recent 32. Only
-        // the exact overlap should be resident on a warm launch.
+        // The identical descriptor is present under two labels.
         if (i==491) {
             NSData *shared=[NSJSONSerialization dataWithJSONObject:@[@"other-label",recipe] options:0 error:nil];
             [seed appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:shared encoding:NSUTF8StringEncoding]];
@@ -755,27 +746,15 @@ static int overflowRound(BOOL warm,NSURL *root,id<MTLDevice> device,id<MTLLibrar
     CHECK(!stat(file.fileSystemRepresentation,&after) && before.st_ino==after.st_ino);
     CHECK([history isEqual:[NSData dataWithContentsOfURL:file]]);
     G3ArchiveCounts startup=p.archiveCounts;
-    const unsigned expected=TARGET_OS_OSX ? 161 : 129;
-    CHECK(warm ? startup.renderHits==expected && !startup.compiled : startup.compiled==525);
-#if TARGET_OS_OSX
-    if (warm) {
-        // The 32 newest local records, not the tail of the bundled seed.
-        for (unsigned i=493;i<525;i++)
-            CHECK([p pipelineForKey:@"recent" descriptor:overflowDescriptor(library,i) error:nil]);
-        CHECK([p pipelineForKey:@"overlap" descriptor:overflowDescriptor(library,491) error:nil]);
-        CHECK(p.archiveCounts.renderHits==expected);
-        CHECK([p pipelineForKey:@"older" descriptor:overflowDescriptor(library,492) error:nil]);
-        CHECK([p pipelineForKey:@"seed" descriptor:overflowDescriptor(library,284) error:nil]);
-        CHECK(p.archiveCounts.renderHits==expected+2);
-    }
-#endif
+    CHECK(!startup.renderHits && startup.compiled==(warm ? 0u : 525u));
+    CHECK(![[p valueForKey:@"entries"] count] && p.compileCounts.prep==startup.compiled);
     for (unsigned i=0;i<525;i++) @autoreleasepool {
         CHECK([p pipelineForKey:@"different-label" descriptor:overflowDescriptor(library,i) error:nil]);
     }
     [p waitUntilIdle];
     G3ArchiveCounts stats=p.archiveCounts;
     CHECK(!atomic_load(&direct->count) && stats.compiled==startup.compiled);
-    CHECK(!warm || (stats.renderHits==525 && stats.probes==525));
+    CHECK(stats.renderHits==525 && stats.probes==525);
     printf("union startup=%llu captured=%llu hits=%llu probes=%llu unchanged-history\n",
            startup.renderHits,stats.compiled,stats.renderHits,stats.probes);
     return 0;
@@ -784,6 +763,7 @@ static int overflowRound(BOOL warm,NSURL *root,id<MTLDevice> device,id<MTLLibrar
 static MTL4RenderPipelineDescriptor *campaignDescriptor(id<MTLLibrary> lib,unsigned i) {
     MTL4RenderPipelineDescriptor *d=makeDescriptor(lib,16+(i%400)*4);
     if (i>=400) d.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA8Unorm;
+    if (i>=800) d.rasterSampleCount=2;
     return d;
 }
 
@@ -794,35 +774,31 @@ static int campaignRound(NSURL *root,id<MTLDevice> device,id<MTLLibrary> lib,NSD
     NSMutableString *seed=[NSMutableString stringWithFormat:@"# GOW3-PSO-SEED-1\t%@\n",sid];
     [seed appendString:[@"#" stringByPaddingToLength:2<<20 withString:@"x" startingAtIndex:0]];
     [seed appendString:@"\n"];
-    for (unsigned i=0;i<778;i++) @autoreleasepool {
+    for (unsigned i=0;i<1050;i++) @autoreleasepool {
         if (i==768) {
-            // Already resident at launch. A duplicate must not consume the
-            // one prediction available for this shader pair and format.
+            // A duplicate spanning batch boundaries must never be recaptured.
             NSArray *hit=[encoder encode:campaignDescriptor(lib,400)];
             NSData *repeat=[NSJSONSerialization dataWithJSONObject:@[@"duplicate",hit] options:0 error:nil];
             [seed appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:repeat encoding:NSUTF8StringEncoding]];
         }
         NSArray *d=[encoder encode:campaignDescriptor(lib,i)];
         CHECK(d);
-        NSData *line=[NSJSONSerialization dataWithJSONObject:@[@"campaign",d] options:0 error:nil];
+        NSData *line=[NSJSONSerialization dataWithJSONObject:@[i<365 ? @"campaign" : @"sp/fixture",d] options:0 error:nil];
         [seed appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding]];
     }
     G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:lib
         supplement:nil guestData:bytes supplementData:nil caches:root documents:nil liveImageDigest:nil
         seedData:[seed dataUsingEncoding:NSUTF8StringEncoding] shaderID:sid prebaked:nil];
     [p waitUntilIdle];
-    CHECK(atomic_load(&direct->count)==768);
+    CHECK(!atomic_load(&direct->count) && p.compileCounts.prep==1050 && !p.compileCounts.warm);
+    CHECK([[p valueForKey:@"entries"] count]==0);
     CHECK([p pipelineForKey:@"real" descriptor:campaignDescriptor(lib,0) error:nil]);
-    [p waitUntilIdle];
-    CHECK(atomic_load(&direct->count)==768); // Different color format.
-    CHECK([p pipelineForKey:@"deferred" descriptor:campaignDescriptor(lib,773) error:nil]);
-    [p waitUntilIdle];
-    CHECK(atomic_load(&direct->count)==770); // One demand and one prediction.
+    CHECK([p pipelineForKey:@"tail" descriptor:campaignDescriptor(lib,1049) error:nil]);
     for (unsigned i=1;i<=550;i++) @autoreleasepool {
         CHECK([p pipelineForKey:@"real" descriptor:campaignDescriptor(lib,i) error:nil]);
     }
     [p waitUntilIdle];
-    CHECK(atomic_load(&direct->count)==770);
+    CHECK(!atomic_load(&direct->count) && p.archiveCounts.renderHits==552 && !p.compileCounts.predicted);
     return 0;
 }
 
@@ -839,13 +815,14 @@ static int sampleRound(NSURL *root,id<MTLDevice> device,id<MTLLibrary> lib,NSDat
                                                      options:0 error:nil];
         [seed appendFormat:@"R\t%@\n",[[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding]];
     }
-    for (unsigned single=0;single<2;single++) {
-        g3ActiveQuality.singleSample=single;
+    for (unsigned pass=0;pass<2;pass++) @autoreleasepool {
+        g3ActiveQuality.singleSample=!pass;
         G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:lib
             supplement:nil guestData:bytes supplementData:nil caches:root documents:nil liveImageDigest:nil
             seedData:[seed dataUsingEncoding:NSUTF8StringEncoding] shaderID:sid prebaked:nil];
         [p waitUntilIdle];
-        CHECK(atomic_load(&direct->count)==(single ? 3 : 2));
+        CHECK(!atomic_load(&direct->count) && p.compileCounts.prep==(pass ? 0u : 3u));
+        CHECK(!p.compileCounts.warm && !p.compileCounts.predicted);
     }
     return 0;
 }
@@ -876,25 +853,25 @@ static int spartanRound(NSURL *root,id<MTLDevice> device,id<MTLLibrary> lib,NSDa
         supplement:nil guestData:bytes supplementData:nil caches:root documents:nil liveImageDigest:nil
         seedData:[seed dataUsingEncoding:NSUTF8StringEncoding] shaderID:sid prebaked:nil];
     [p waitUntilIdle];
-    CHECK(!atomic_load(&direct->count));
-    MTL4RenderPipelineDescriptor *other=descriptor(0,16);
-    other.fragmentFunctionDescriptor=function(lib,@"g3_test_other");
-    CHECK([p pipelineForKey:@"other" descriptor:other error:nil]);
-    [p waitUntilIdle];
-    CHECK(atomic_load(&direct->count)==1);
+    CHECK(p.compileCounts.prep==54 && !atomic_load(&direct->count));
     for (unsigned i=0;i<18;++i) {
         CHECK([p pipelineForKey:@"real" descriptor:descriptor(i,16) error:nil]);
         [p waitUntilIdle];
-        CHECK(atomic_load(&direct->count)==(int)(2+i+MIN(i+1,16u)));
+        CHECK(p.archiveCounts.renderHits==i+1 && !p.compileCounts.predicted);
     }
-    CHECK([p pipelineForKey:@"predicted" descriptor:descriptor(0,20) error:nil]);
-    [p waitUntilIdle];
-    CHECK(atomic_load(&direct->count)==35);
+    for (unsigned i=0;i<18;++i) {
+        [p prewarmKey:@"resident" descriptor:descriptor(i,16)];
+        [p prewarmKey:@"lookahead" descriptor:descriptor(i,20)];
+        [p prewarmKey:@"duplicate" descriptor:descriptor(i,20)];
+        [p waitUntilIdle];
+    }
+    CHECK(p.compileCounts.predicted==8 && p.archiveCounts.renderHits==26);
+    CHECK([p pipelineForKey:@"admitted" descriptor:descriptor(0,20) error:nil]);
+    CHECK(p.archiveCounts.renderHits==26);
     CHECK([p pipelineForKey:@"beyond-budget" descriptor:descriptor(17,20) error:nil]);
-    CHECK(atomic_load(&direct->count)==36);
     [p waitUntilIdle];
     G3PsoCompileCounts built=p.compileCounts;
-    CHECK(built.warm==16 && built.spWarm==16 && built.demand==20 && !built.unkeyed);
+    CHECK(p.archiveCounts.renderHits==27 && !built.warm && !built.demand && !built.unkeyed);
     return 0;
 }
 
@@ -914,8 +891,8 @@ static int embeddedRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLL
     CHECK([packed writeToURL:payload atomically:YES]);
     G3PsoLibraries *bank=[[G3PsoLibraries alloc] initWithFile:[NSFileHandle fileHandleForReadingFromURL:payload error:nil]];
     uint8_t digest[32];
-    [bank addHash:CC_SHA256(bytes.bytes,(CC_LONG)bytes.length,digest) offset:0 size:(uint32_t)bytes.length stage:2 program:1];
-    [bank addHash:CC_SHA256(fragment.bytes,(CC_LONG)fragment.length,digest) offset:bytes.length size:(uint32_t)fragment.length stage:0 program:2];
+    [bank addHash:CC_SHA256(bytes.bytes,(CC_LONG)bytes.length,digest) offset:0 size:(uint32_t)bytes.length stage:2];
+    [bank addHash:CC_SHA256(fragment.bytes,(CC_LONG)fragment.length,digest) offset:bytes.length size:(uint32_t)fragment.length stage:0];
     CountingCompiler *direct=[CountingCompiler new];
     direct->fail=YES;
     G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:library
@@ -924,7 +901,7 @@ static int embeddedRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLL
         seedData:seed shaderID:sid prebaked:bank];
     [p waitUntilIdle];
     G3ArchiveCounts startup=p.archiveCounts;
-    CHECK(startup.computeHits==warm && startup.renderHits==warm && startup.compiled==(bundled ? 2u : 0u));
+    CHECK(!startup.computeHits && !startup.renderHits && startup.compiled==(bundled ? 2u : 0u));
     if (damaged) return 0;
     id<MTLLibrary> ps=[device newLibraryWithData:dispatch_data_create(fragment.bytes,fragment.length,nil,
                                           DISPATCH_DATA_DESTRUCTOR_DEFAULT) error:nil];
@@ -951,7 +928,7 @@ static int embeddedRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLL
 // Exceed the old 12 x 24 ceiling with distinct real Metal descriptors,
 // then add short gameplay batches that used to evict the start of the list.
 static int largeArchiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
-    enum { SeedRows=300, ShortBatches=24 };
+    enum { SeedRows=300, ShortBatches=96 };
     CountingCompiler *direct=[CountingCompiler new];
     direct->fail=YES;
     G3MetalPipelines *encoder=cache(device,direct,library,bytes,nil);
@@ -980,14 +957,17 @@ static int largeArchiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<
     printf("large archive hits=%llu misses=%llu captured=%llu writes=%llu direct=%d\n",
            stats.renderHits,stats.renderMisses,stats.compiled,stats.saved,atomic_load(&direct->count));
     CHECK(!atomic_load(&direct->count));
-    CHECK(stats.renderHits+stats.compiled==SeedRows+ShortBatches);
-    if (![mode isEqual:@"large-cold"]) {
-        CHECK(!stats.renderMisses && !stats.compiled);
-        if ([mode isEqual:@"large-recover"]) CHECK(stats.probes>stats.renderHits);
+    if ([mode isEqual:@"large-cold"]) {
+        CHECK(stats.renderHits==SeedRows && stats.compiled==SeedRows+ShortBatches && stats.saved>ShortBatches);
+    } else {
+        BOOL recover=[mode isEqual:@"large-recover"];
+        BOOL repair=[mode isEqual:@"large-repair"];
+        CHECK(stats.renderHits==(SeedRows+ShortBatches)*(recover ? 2u : 1u));
+        CHECK(!stats.renderMisses && stats.compiled==(repair ? SeedRows-G3ArchiveBatchEntries : 0u));
+        CHECK(stats.saved==(repair ? 1u : 0u));
+        if (recover) CHECK(stats.probes>stats.renderHits);
         else CHECK(stats.probes==stats.renderHits);
-        CHECK(stats.saved==(stats.compacted ? 1u : 0u));
     }
-    else CHECK(stats.compiled==SeedRows+ShortBatches && stats.saved>ShortBatches);
     return 0;
 }
 
@@ -1042,80 +1022,13 @@ static dispatch_semaphore_t archiveStalled,archiveRelease;
 @interface StalledArchivePipelines : G3MetalPipelines
 @end
 @implementation StalledArchivePipelines
-- (void)prepareOfflineArchiveRows:(NSArray *)rows {
-    (void)rows;
+- (void)prepareArchive:(NSArray *)rows {
     dispatch_semaphore_signal(archiveStalled);
     dispatch_semaphore_wait(archiveRelease,DISPATCH_TIME_FOREVER);
+    [super prepareArchive:rows];
 }
 @end
-@interface DeadlineArchivePipelines : G3MetalPipelines
-@end
-static unsigned gatePause;
-static BOOL gateAdmitted;
-@implementation DeadlineArchivePipelines
-- (BOOL)admitOfflineArchiveUntil:(uint64_t)stop step:(unsigned)step {
-    const BOOL pause=step==gatePause;
-    BOOL allow=gateAdmitted && pause ? [super admitOfflineArchiveUntil:stop step:step] : NO;
-    if (pause) {
-        gatePause=0;
-        dispatch_semaphore_signal(archiveStalled);
-        dispatch_semaphore_wait(archiveRelease,DISPATCH_TIME_FOREVER);
-        if (gateAdmitted) return allow;
-    }
-    return [super admitOfflineArchiveUntil:stop step:step];
-}
-@end
-static int splitArchiveDeadline(NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
-    NSURL *manifest=[root URLByAppendingPathComponent:@"pso_user.tsv"];
-    id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
-    CHECK(compiler);
-    // A cold probe can stop before admitting an import; a capture lease can
-    // exist before compile admission; only an admitted compile may finish.
-    const unsigned checkpoints[]={1,2,2,3};
-    const unsigned expected[]={0,0,1,1};
-    for (unsigned i=0;i<4;i++) {
-        NSURL *one=[root URLByAppendingPathComponent:[NSString stringWithFormat:@"deadline-%u",i] isDirectory:YES];
-        CHECK([NSFileManager.defaultManager createDirectoryAtURL:one withIntermediateDirectories:YES attributes:nil error:nil]);
-        NSURL *docs=[one URLByAppendingPathComponent:@"Documents" isDirectory:YES];
-        CHECK([NSFileManager.defaultManager createDirectoryAtURL:docs withIntermediateDirectories:YES attributes:nil error:nil]);
-        NSURL *cache=[docs URLByAppendingPathComponent:@"shader-cache" isDirectory:YES];
-        manifest=[cache URLByAppendingPathComponent:@"pso_user.tsv"];
-        DeadlineArchivePipelines *p=[[DeadlineArchivePipelines alloc]initWithDevice:device compiler:compiler
-            guest:library supplement:nil guestData:bytes supplementData:nil manifestURL:manifest
-            archiveDirectory:[cache URLByAppendingPathComponent:@"pso_archive"]
-            trustedDirectory:[one URLByAppendingPathComponent:@"private" isDirectory:YES]];
-        [p waitUntilIdle];
-        NSArray *recipe=[p encode:makeDescriptor(library,16)];
-        CHECK(recipe);
-        gatePause=checkpoints[i]; gateAdmitted=(i==2);
-        archiveStalled=dispatch_semaphore_create(0);
-        archiveRelease=dispatch_semaphore_create(0);
-        dispatch_semaphore_t finished=dispatch_semaphore_create(0);
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-            [p prepareOfflineArchiveRows:@[@[@"deadline-render",recipe]]];
-            dispatch_semaphore_signal(finished);
-        });
-        CHECK(WAIT(archiveStalled,5));
-        if (i&1) [p cancelSpeculation];
-        else {
-            dispatch_semaphore_t observer=dispatch_semaphore_create(0);
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-                [p observeStartupWarmup:^(NSUInteger a,NSUInteger b,NSUInteger c) {
-                    (void)a; (void)b; (void)c;
-                } deadline:clock_gettime_nsec_np(CLOCK_UPTIME_RAW)];
-                dispatch_semaphore_signal(observer);
-            });
-            CHECK(WAIT(observer,2));
-        }
-        dispatch_semaphore_signal(archiveRelease);
-        CHECK(WAIT(finished,5));
-        CHECK(p.archiveCounts.compiled==expected[i]);
-        CHECK(p.archiveCounts.renderHits==0);
-    }
-    puts("archive optional admissions stop before probe, compiler and reimport; admitted compile may finish");
-    return 0;
-}
-static int splitArchiveWriterRace(NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes) {
+static int splitArchiveWriterRace(NSURL *root,id<MTLDevice> device,id<MTLLibrary> library,NSData *bytes,BOOL cancel) {
     NSURL *manifest=[root URLByAppendingPathComponent:@"pso_user.tsv"];
     id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
     CHECK(compiler);
@@ -1129,18 +1042,28 @@ static int splitArchiveWriterRace(NSURL *root,id<MTLDevice> device,id<MTLLibrary
     CountingCompiler *direct=[CountingCompiler new];
     direct->realCompiler=compiler;
     G3MetalPipelines *p=[[StalledArchivePipelines alloc]initWithDevice:device compiler:(id)direct
-        guest:library supplement:nil guestData:bytes supplementData:nil manifestURL:manifest];
-    CHECK(WAIT(archiveStalled,5)); // deterministically before stage-2 admissions
-    dispatch_semaphore_t observed=dispatch_semaphore_create(0);
-    __block NSUInteger invoked=0;
+        guest:library supplement:nil guestData:bytes supplementData:nil manifestURL:manifest
+        archiveDirectory:[root URLByAppendingPathComponent:@"archive"]];
+    CHECK(WAIT(archiveStalled,5));
+    dispatch_semaphore_t observed=dispatch_semaphore_create(0),started=dispatch_semaphore_create(0);
+    __block NSUInteger complete=0;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-        uint64_t deadline=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+50*NSEC_PER_MSEC;
         [p observeStartupWarmup:^(NSUInteger done,NSUInteger total,NSUInteger failed) {
-            if (done || total || failed) ++invoked;
-        } deadline:deadline];
+            if (total && done==total && !failed) ++complete;
+            dispatch_semaphore_signal(started);
+        }];
         dispatch_semaphore_signal(observed);
     });
-    CHECK(WAIT(observed,2) && invoked==0 && atomic_load(&direct->count)==0);
+    CHECK(WAIT(started,2) && dispatch_semaphore_wait(observed,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC))!=0);
+    if (cancel) {
+        [p cancelSpeculation];
+        CHECK(WAIT(observed,2) && !complete);
+        dispatch_semaphore_signal(archiveRelease);
+        [p waitUntilIdle];
+        CHECK(!p.archiveCounts.compiled && !p.archiveCounts.saved);
+        puts("cancelled before capture without false completion");
+        return 0;
+    }
     CHECK([p pipelineForKey:@"demand-while-stalled" descriptor:makeDescriptor(library,32) error:nil]);
     BOOL found=NO;
     for (unsigned i=0;i<300;++i) {
@@ -1151,12 +1074,12 @@ static int splitArchiveWriterRace(NSURL *root,id<MTLDevice> device,id<MTLLibrary
         usleep(10000);
     }
     // Observe real atomic file contents while stage 1 is still blocked.
-    unsigned during=(unsigned)atomic_load(&direct->count);
-    CHECK(found && during==1);
+    CHECK(found && !atomic_load(&direct->count) && !p.compileCounts.prep);
     dispatch_semaphore_signal(archiveRelease);
+    CHECK(WAIT(observed,5) && complete==1 && p.archiveCounts.saved>=1);
     [p waitUntilIdle];
-    CHECK(atomic_load(&direct->count)==2); // retained prior row warmed after stage 1
-    printf("stalled archive: live writes before release, prior manifest preserved, stage-2 starts after release\n");
+    CHECK(!atomic_load(&direct->count) && p.compileCounts.prep==1 && p.archiveCounts.compiled==2);
+    printf("live writes before release, prior manifest preserved, startup waited for archive\n");
     return 0;
 }
 #endif
@@ -1168,33 +1091,42 @@ static int splitArchiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<
     CHECK([NSFileManager.defaultManager createDirectoryAtURL:documents withIntermediateDirectories:YES attributes:nil error:nil]);
     NSURL *cache=[documents URLByAppendingPathComponent:@"shader-cache" isDirectory:YES];
     NSURL *manifest=[cache URLByAppendingPathComponent:@"pso_user.tsv"];
+    G3MetalPipelines *encoder=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct guest:library
+        supplement:nil guestData:bytes supplementData:nil manifestURL:nil];
+    MTL4RenderPipelineDescriptor *r=makeDescriptor(library,16);
+    MTL4ComputePipelineDescriptor *c=[MTL4ComputePipelineDescriptor new];
+    c.computeFunctionDescriptor=function(library,@"g3_test_compute");
+    NSArray *rd=[encoder encode:r], *cd=[encoder encodeCompute:c];
+    CHECK(rd && cd);
+    CHECK([NSFileManager.defaultManager createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSMutableString *tsv=[NSMutableString stringWithFormat:@"# GOW3-PSO-1\t%@\n",[encoder valueForKey:@"identity"]];
+    for (NSArray *row in @[@[@"archive-render",rd],@[@"archive-compute",cd,@"C"]]) {
+        NSData *data=[NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
+        [tsv appendFormat:@"%@\t%@\n",row.count==3 ? @"C" : @"R",[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
+    }
+    CHECK([tsv writeToURL:manifest atomically:YES encoding:NSUTF8StringEncoding error:nil]);
     G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct
         guest:library supplement:nil guestData:bytes supplementData:nil manifestURL:manifest
         archiveDirectory:[cache URLByAppendingPathComponent:@"pso_archive"]
         trustedDirectory:[root URLByAppendingPathComponent:@"private" isDirectory:YES]];
-    [p waitUntilIdle];
-    MTL4RenderPipelineDescriptor *r=makeDescriptor(library,16);
-    MTL4ComputePipelineDescriptor *c=[MTL4ComputePipelineDescriptor new];
-    c.computeFunctionDescriptor=function(library,@"g3_test_compute");
-    NSArray *rd=[p encode:r], *cd=[p encodeCompute:c];
-    CHECK(rd && cd);
-    [p prepareOfflineArchiveRows:@[@[@"archive-render",rd],@[@"archive-compute",cd,@"C"]]];
+    __block NSUInteger ready=0;
+    [p observeStartupWarmup:^(NSUInteger done, NSUInteger total, NSUInteger failed) {
+        if (total==2 && !failed) ready=done;
+    }];
+    CHECK(ready==2);
     G3ArchiveCounts stage=p.archiveCounts;
     CHECK([[p valueForKey:@"entries"] count]==0);
-    CHECK(![NSFileManager.defaultManager fileExistsAtPath:manifest.path]);
-    CHECK(stage.renderHits==1 && stage.computeHits==1);
+    CHECK([tsv isEqual:[NSString stringWithContentsOfURL:manifest encoding:NSUTF8StringEncoding error:nil]]);
+    CHECK(!stage.renderHits && !stage.computeHits);
     const BOOL warm=[mode isEqual:@"split-warm"];
     CHECK(stage.compiled==(warm ? 0 : 2) && stage.saved==(warm ? 0 : 1));
     id<MTLRenderPipelineState> render=[p pipelineForKey:@"archive-render" descriptor:r error:nil];
     id<MTLComputePipelineState> kernel=[p computeForKey:@"archive-compute" descriptor:c error:nil];
     CHECK(render && kernel && atomic_load(&direct->count)==0 && atomic_load(&direct->computeCount)==0);
     CHECK([[p valueForKey:@"entries"] count]==2);
-    CHECK(p.archiveCounts.renderHits==2 && p.archiveCounts.computeHits==2);
+    CHECK(p.archiveCounts.renderHits==1 && p.archiveCounts.computeHits==1);
     CHECK(!execute(device,render,kernel,[root URLByAppendingPathComponent:[mode stringByAppendingPathExtension:@"gpu"]]));
     [p waitUntilIdle];
-    // Next process's archive-only stage must not start with a user warm list.
-    CHECK(![NSFileManager.defaultManager fileExistsAtPath:manifest.path] ||
-        [NSFileManager.defaultManager removeItemAtURL:manifest error:nil]);
     printf("split %s archived=%llu persisted=%llu exact-reimports=2 no-stage1-residency live-count=2\n",
            mode.UTF8String,stage.compiled,stage.saved);
     return 0;
@@ -1218,6 +1150,17 @@ int main(int argc, const char *argv[]) {
         CHECK(!verifyPreparationAttempt());
         CHECK(!testNextBlend());
         if (argc != 3 && argc != 4 && argc != 5) return 2;
+        if (argc==4 && !strcmp(argv[3],"maintenance")) {
+            int app=g3OpenMetalDirectory(AT_FDCWD,argv[2]);
+            CHECK(app>=0);
+            int folder=g3OpenMetalDirectory(app,"com.apple.gpuarchiver");
+            CHECK(folder>=0);
+            unsigned work=0;
+            for (NSString *name in g3MetalNames(folder)) work+=g3RemoveMetalWork(folder,name);
+            printf("work=%u pairs=%u\n",work,g3ResetDriverCache(app));
+            close(folder); close(app);
+            return 0;
+        }
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
             fprintf(stderr, "Metal 4 device unavailable\n");
@@ -1250,8 +1193,8 @@ int main(int argc, const char *argv[]) {
             if ([mode hasPrefix:@"seed-"]) return seedManifestRound(mode,root,device,library,bytes);
 #if defined(G3_TEST_STARTUP_WARMUP)
             if ([mode isEqual:@"paused-writer"]) return testPausedWriter(root,device,library);
-            if ([mode isEqual:@"split-deadline"]) return splitArchiveDeadline(root,device,library,bytes);
-            if ([mode isEqual:@"split-writer-race"]) return splitArchiveWriterRace(root,device,library,bytes);
+            if ([mode isEqual:@"split-cancel"]) return splitArchiveWriterRace(root,device,library,bytes,YES);
+            if ([mode isEqual:@"split-writer-race"]) return splitArchiveWriterRace(root,device,library,bytes,NO);
 #endif
             if ([mode hasPrefix:@"split-"]) return splitArchiveRound(mode,root,device,library,bytes);
             if ([mode hasPrefix:@"mac-"]) return macArchiveRound([mode substringFromIndex:4],root,device,library,bytes);

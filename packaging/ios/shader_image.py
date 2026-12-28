@@ -157,17 +157,17 @@ def spartan_seed_path():
 
 
 def bundled_seed(touchnx, image, shader_id):
-    """Sign demand captures first, followed by the paired SpartanPort predictions."""
+    """Sign demand captures first, followed by the paired SpartanPort captures."""
     from metal_exports import exports
     from prebake_index import pso_exports
     seed = repository_seed(shader_id)
-    predictions = None
+    spartan = None
     if shader_id == SPARTAN_SHADER_ID:
         path = spartan_seed_path()
         if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
             raise ValueError(f"Missing or unsafe required SpartanPort PSO seed: {path}")
-        predictions = pso_seed.read_bounded(path)
-    if predictions is None and not pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id):
+        spartan = pso_seed.read_bounded(path)
+    if spartan is None and not pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id):
         # Even the empty app resource is explicitly paired; no cross-bank seed.
         print(f"Warning: no bundled PSO warmup rows for shader_id {shader_id}", file=sys.stderr)
         return (pso_seed.SEED_MAGIC+"\t"+shader_id+"\n").encode("ascii")
@@ -181,9 +181,9 @@ def bundled_seed(touchnx, image, shader_id):
     banks = (exports(read_bank("guest.metallib")), exports(native_payload(read_bank("native.plist"))["library"]),
              pso_exports(entries))
     groups = [pso_seed.iter_rows(seed, pso_seed.SEED_MAGIC, shader_id, banks)]
-    if predictions is not None:
+    if spartan is not None:
         from itertools import chain
-        extra = pso_seed.iter_rows(predictions, pso_seed.SEED_MAGIC, shader_id, banks)
+        extra = pso_seed.iter_rows(spartan, pso_seed.SEED_MAGIC, shader_id, banks)
         first = next(extra, None)
         if first is None:
             raise ValueError("Empty SpartanPort PSO seed")

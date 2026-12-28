@@ -42,7 +42,9 @@
 @property(nonatomic,readonly) G3HUDFrame HUDFrame;
 - (void)setFPSHUDVisible:(BOOL)visible performance:(BOOL)performance refreshHz:(unsigned)hz;
 #endif
+- (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress;
 #if TARGET_OS_OSX
+- (void)cancelPipelinePreparation;
 // Host acceptance only, after guest execution has stopped.
 - (void)waitForTestPipelineArchive;
 #endif
@@ -51,7 +53,6 @@
 @property(nonatomic,copy) dispatch_block_t firstVideoPresented;
 - (void)flushPipelineArchive;
 @property(nonatomic,copy) void (^shaderPreparation)(NSUInteger done, NSUInteger total);
-- (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress;
 - (void)observeStartupWarmup:(void (^)(NSUInteger done, NSUInteger total, NSUInteger failed))progress
              archiveProgress:(void (^ _Nullable)(NSUInteger done, NSUInteger total, NSUInteger failed))archiveProgress;
 @property(nonatomic) BOOL mobilePlayUsesSharedCore;

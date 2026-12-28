@@ -9,6 +9,7 @@
 #include "SceneSize.h"
 #import "Volumes.h"
 #import "Screen.h"
+#import "MetalArchive.h"
 #import "PresentRingError.h"
 #include "FirstBattleReplay.h"
 #ifdef G3_IOS_FIRST_BATTLE
@@ -571,7 +572,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _pad.userInteractionEnabled=active;
     [self syncFPSHUD];
 #endif
-    UIApplication.sharedApplication.idleTimerDisabled=active && _screen.showVideo;
+    UIApplication.sharedApplication.idleTimerDisabled=active && (_screen.showVideo || _preparation);
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
     if (!active) [_screen stopMobileCappedPresentation];
 #endif
@@ -685,7 +686,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #endif
     [self syncFPSHUD];
     _art.layer.cornerRadius = _screen.showVideo ? 0 : 10;
-    UIApplication.sharedApplication.idleTimerDisabled = _screen.showVideo && g3_mobile_state().active;
+    UIApplication.sharedApplication.idleTimerDisabled = (_screen.showVideo || _preparation) && g3_mobile_state().active;
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
 #endif
@@ -980,11 +981,13 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _screen.firstVideoPresented=nil;
     [_preparation removeFromSuperview];
     _preparation=nil;
+    UIApplication.sharedApplication.idleTimerDisabled=_screen.showVideo && g3_mobile_state().active;
 }
 - (void)showPreparation:(NSString *)title done:(NSUInteger)done total:(NSUInteger)total
                  failed:(NSUInteger)failed attempt:(uint64_t)attempt {
     if (!g3PreparationMatches(_preparationAttempt,attempt)) return;
     if (!_preparation) {
+        UIApplication.sharedApplication.idleTimerDisabled=g3_mobile_state().active;
         _preparation=[[G3PreparationOverlay alloc] initWithFrame:self.view.bounds];
         _preparation.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
         [self.view addSubview:_preparation];
@@ -1101,7 +1104,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         present(total ? @"正在预热管线" : @"正在准备管线",done,total,failed);
     } archiveProgress:^(NSUInteger done,NSUInteger total,NSUInteger failed){
         NSString *phase=done<total ? @"正在编译管线归档" :
-            (failed ? @"部分管线未归档，预热时继续" : @"管线归档完成");
+            (failed ? @"部分管线未归档，使用时重试" : @"管线归档完成");
         present(phase,done,total,failed);
     }];
 #endif
@@ -1351,6 +1354,7 @@ int main(int argc, char **argv) {
         }
         else NSLog(@"GOW3: could not open Documents/log.txt (directory status %ld)",(long)directoryError.code);
 #ifdef GOW3_IOS_PLAY
+        g3StartMetalCacheMaintenance();
         const BOOL installed=g3InstallMobilePlayDefaults();
         const char *cpQoS=getenv("PS4_GNM_CP_QOS");
         g3_mobile_log("native Play request defaults installed=%d cp_qos_requested=%d",installed,

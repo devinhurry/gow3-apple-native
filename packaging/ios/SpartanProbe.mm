@@ -41,7 +41,7 @@ int main(int argc, char **argv) {
         auto bank = [[G3PsoLibraries alloc] initWithFile:file];
         for (const auto &o : index.objects) @autoreleasepool {
             [bank addHash:o.libraryHash.data() offset:index.start + o.libraryOffset
-                 size:o.libraryBytes stage:o.vertex program:o.owner];
+                 size:o.libraryBytes stage:o.vertex];
         }
         auto g = load(device, guest), s = load(device, supplement);
         if (!g || !s) return 5;
