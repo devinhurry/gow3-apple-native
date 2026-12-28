@@ -118,7 +118,7 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
     _owner=owner; _pad=pad;
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
     NSArray *point=[prefs arrayForKey:@"G3QuickPosition"];
-    // TouchNX defaults to the top centre. Here that would cover Options and the touchpad.
+    // TouchNX defaults to the top centre; keep this clear of the game controls.
     _position=point.count==2 ? CGPointMake([point[0] doubleValue],[point[1] doubleValue]) : CGPointMake(.68,.02);
     [self setImage:[UIImage systemImageNamed:@"gearshape.fill"] forState:UIControlStateNormal];
     self.tintColor=UIColor.whiteColor;

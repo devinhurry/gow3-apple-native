@@ -28,7 +28,6 @@ static NSString *controlID(Key key, NSUInteger index) {
 }
 static NSString *controlName(Key key, NSUInteger index) {
     if (index<2) return index ? @"右摇杆" : @"左摇杆";
-    if (key.button==BTN_TOUCHPAD) return @"触摸板";
     if (key.button==BTN_OPTIONS) return @"选项";
     return key.title;
 }
@@ -153,9 +152,18 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
     for (NSUInteger i=0;i<sizeof(keyArt)/sizeof(*keyArt);i++) keyArt[i][0]=keyArt[i][1]=nil;
 }
 - (NSString *)layoutName { return landscape ? @"landscape" : @"portrait"; }
+- (NSDictionary *)valuesForControl:(NSUInteger)index {
+    NSString *name=controlID(keys[index],index);
+    NSDictionary *preset=g3DefaultTouchLayout(landscape)[name];
+    NSDictionary *custom=layouts[self.layoutName][name];
+    if (!custom) return preset;
+    NSMutableDictionary *values=[NSMutableDictionary dictionaryWithDictionary:preset];
+    [values addEntriesFromDictionary:custom];
+    return values;
+}
 - (CGFloat)globalOpacity {
-    NSNumber *value=layouts[self.layoutName][G3PadGlobalOpacity];
-    return value ? value.doubleValue : (landscape ? .8 : 1);
+    NSNumber *value=layouts[self.layoutName][G3PadGlobalOpacity] ?: g3DefaultTouchLayout(landscape)[G3PadGlobalOpacity];
+    return value.doubleValue;
 }
 
 - (void)editLayoutWithCompletion:(void (^)(void))completion {
@@ -205,7 +213,7 @@ static CGFloat bounded(CGFloat value, CGFloat low, CGFloat high) {
         if (i==selection) item.state=UIMenuElementStateOn;
         [items addObject:item];
     }
-    NSDictionary *values=layouts[self.layoutName][controlID(keys[selection],selection)];
+    NSDictionary *values=[self valuesForControl:selection];
     [editor showKey:controlName(keys[selection],selection)
                menu:[UIMenu menuWithTitle:landscape ? @"横屏按键" : @"竖屏按键" children:items]
              values:values globalOpacity:self.globalOpacity floating:landscape && selection==0];
@@ -318,7 +326,6 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     KEY(side+56*s,top,BTN_L2,"L2");
     KEY(w-side,top,BTN_R1,"R1");
     KEY(w-side-56*s,top,BTN_R2,"R2");
-    KEY(w*0.5-27*s,top,BTN_TOUCHPAD,"▭");
     KEY(w*0.5+27*s,top,BTN_OPTIONS,"☰");
     // Leave room below L2 and between the equally sized direction buttons.
     KEY(left,top+56*s,BTN_UP,"↑");
@@ -333,10 +340,9 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     }
 #undef KEY
 #undef STICK
-    NSDictionary *layout=layouts[self.layoutName];
     for (NSUInteger i=0;i<count;i++) {
         Key *k=&keys[i];
-        NSDictionary *values=layout[controlID(*k,i)];
+        NSDictionary *values=[self valuesForControl:i];
         k->scale=[values[@"size"] ?: @1 doubleValue];
         k->opacity=[values[@"opacity"] ?: @1 doubleValue];
         k->hidden=[values[@"hidden"] boolValue];

@@ -3,6 +3,7 @@
 // xcrun -sdk iphonesimulator clang -target arm64-apple-ios26.0-simulator -fobjc-arc -fblocks tests/ios_touch_swipe.m -framework UIKit -framework CoreGraphics -framework QuartzCore -framework Foundation -framework GameController -framework CoreHaptics -framework AVFAudio -o /tmp/g3-swipe-test
 // xcrun simctl spawn booted /tmp/g3-swipe-test
 #import "../packaging/ios/TouchPad.m"
+#import "ios_touch_keys.h"
 #include <assert.h>
 
 // Drive UIKit timestamps and the guest poll clock independently of simulator load.
@@ -76,6 +77,7 @@ int main(void) { @autoreleasepool {
     [prefs removeObjectForKey:@"G3PadHidden"];
     G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:CGRectMake(0,0,800,360)];
     [pad setNeedsLayout]; [pad layoutIfNeeded];
+    CGPoint cross=g3TestKey(pad,BTN_CROSS)->center;
     assert(pad.traitCollection.userInterfaceIdiom==UIUserInterfaceIdiomPhone);
     Finger *r=[Finger new], *l=[Finger new], *button=[Finger new];
 
@@ -251,7 +253,7 @@ int main(void) { @autoreleasepool {
 
     // Keep the latest left stick and buttons even if the right flick ended.
     [pad touchesBegan:at(l,150,220) withEvent:nil];
-    [pad touchesBegan:at(button,691,307) withEvent:nil];
+    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
     [pad touchesBegan:at(r,500,145) withEvent:nil];
     nowMS+=12;
     [pad touchesMoved:at(r,480,145) withEvent:nil];
@@ -259,7 +261,7 @@ int main(void) { @autoreleasepool {
     [pad touchesMoved:at(l,220,220) withEvent:nil];
     PadData data=poll(0,128);
     assert(data.buttons==BTN_CROSS && data.left_x==255 && data.left_y==128);
-    [pad touchesEnded:at(button,691,307) withEvent:nil];
+    [pad touchesEnded:at(button,cross.x,cross.y) withEvent:nil];
     assert(!poll(0,128).buttons);
 
     // New swipes supersede old ones. Cancellation and hiding clear the pulse.
@@ -281,58 +283,59 @@ int main(void) { @autoreleasepool {
     for (NSNumber *level in @[@0,@.25,@1]) {
         [prefs setObject:level forKey:G3ButtonFeedbackKey];
         NSUInteger previous=probe.count;
-        [pad touchesBegan:at(button,691,307) withEvent:nil];
-        [pad touchesEnded:at(button,691,307) withEvent:nil];
+        [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
+        [pad touchesEnded:at(button,cross.x,cross.y) withEvent:nil];
         assert(poll(128,128).buttons==BTN_CROSS);
         assert(!poll(128,128).buttons);
         assert(probe.count==previous+(level.doubleValue>0));
         assert(probe.intensity==level.doubleValue);
     }
     [prefs removeObjectForKey:G3ButtonFeedbackKey];
-    [pad touchesBegan:at(button,691,307) withEvent:nil];
-    [pad touchesEnded:at(button,694,307) withEvent:nil];
-    assert(probe.count==3 && probe.intensity==.416);
+    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
+    [pad touchesEnded:at(button,cross.x+3,cross.y) withEvent:nil];
+    assert(probe.count==3 && probe.intensity==1);
     assert(poll(128,128).buttons==BTN_CROSS);
     assert(!poll(128,128).buttons);
-    [pad touchesBegan:at(button,691,307) withEvent:nil];
-    [pad touchesEnded:at(button,691,302) withEvent:nil];
+    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
+    [pad touchesEnded:at(button,cross.x,cross.y-5) withEvent:nil];
     assert(!poll(128,0).buttons);
     assert(probe.count==3);
-    [pad touchesBegan:at(button,691,307) withEvent:nil];
-    [pad touchesCancelled:at(button,691,307) withEvent:nil];
+    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
+    [pad touchesCancelled:at(button,cross.x,cross.y) withEvent:nil];
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
     assert(!poll(128,128).buttons);
-    [pad touchesBegan:at(button,691,307) withEvent:nil];
+    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
     assert(poll(128,128).buttons==BTN_CROSS);
-    [pad touchesMoved:at(button,686,307) withEvent:nil];
+    [pad touchesMoved:at(button,cross.x-5,cross.y) withEvent:nil];
     assert(!poll(0,128).buttons);
-    [pad touchesEnded:at(button,686,307) withEvent:nil];
+    [pad touchesEnded:at(button,cross.x-5,cross.y) withEvent:nil];
     [pad reset];
     // A button released just before a late poll must still be sampled.
-    [pad touchesBegan:at(button,691,307) withEvent:nil];
+    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
-    [pad touchesEnded:at(button,691,307) withEvent:nil];
+    [pad touchesEnded:at(button,cross.x,cross.y) withEvent:nil];
     assert(poll(128,128).buttons==BTN_CROSS);
     assert(!poll(128,128).buttons);
 
     // Taking over a held button only withdraws that button's unread press.
-    [pad touchesBegan:at(r,631,248) withEvent:nil];
-    [pad touchesEnded:at(r,631,248) withEvent:nil];
-    [pad touchesBegan:at(button,691,307) withEvent:nil];
+    CGPoint square=g3TestKey(pad,BTN_SQUARE)->center;
+    [pad touchesBegan:at(r,square.x,square.y) withEvent:nil];
+    [pad touchesEnded:at(r,square.x,square.y) withEvent:nil];
+    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
-    [pad touchesMoved:at(button,696,307) withEvent:nil];
+    [pad touchesMoved:at(button,cross.x+5,cross.y) withEvent:nil];
     assert(poll(255,128).buttons==BTN_SQUARE);
-    [pad touchesEnded:at(button,696,307) withEvent:nil];
+    [pad touchesEnded:at(button,cross.x+5,cross.y) withEvent:nil];
     [pad reset];
 
     // A coalesced peak over a button must not also fire a tap.
-    [pad touchesBegan:at(button,691,307) withEvent:nil];
-    at(peak,696,307);
+    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
+    at(peak,cross.x+5,cross.y);
     stroke.samples=@[peak,button];
-    [pad touchesEnded:at(button,691,307) withEvent:stroke];
+    [pad touchesEnded:at(button,cross.x,cross.y) withEvent:stroke];
     assert(!poll(255,128).buttons);
-    [pad touchesBegan:at(button,691,307) withEvent:nil];
+    [pad touchesBegan:at(button,cross.x,cross.y) withEvent:nil];
     pad.hidden=YES;
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
     assert(!poll(128,128).buttons);

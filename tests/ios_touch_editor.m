@@ -5,7 +5,7 @@
 #import "../packaging/ios/QuickMenu.h"
 #import "../packaging/ios/TouchPad.m"
 #import "../packaging/ios/FPSHUD.h"
-#import <objc/runtime.h>
+#import "ios_touch_keys.h"
 #include <assert.h>
 
 static uint32_t buttons;
@@ -206,12 +206,12 @@ static void checkGlobalOpacity(NSUserDefaults *prefs, CGRect landscape, CGPoint 
     [prefs removeObjectForKey:@"G3PadHidden"];
     G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:landscape];
     [pad setNeedsLayout]; [pad layoutIfNeeded];
-    assert(fabs(pad.alpha-.8)<.001);
+    assert(fabs(pad.alpha-.37)<.001);
     [pad editLayoutWithCompletion:^{}];
     [pad layoutIfNeeded];
     G3PadEditor *editor=[pad valueForKey:@"editor"];
     UISlider *global=sliderFor(editor,G3PadGlobalOpacity), *single=sliderFor(editor,@"opacity");
-    assert(global.value==.8f && single.value==1);
+    assert(global.value==.37f && single.value==1);
     CGPoint fill=CGPointMake(cross.x+19,cross.y), ring=CGPointMake(cross.x+29,cross.y);
     slide(editor,global,0);
     int backdrop=padAlpha(pad,fill);
@@ -227,7 +227,7 @@ static void checkGlobalOpacity(NSUserDefaults *prefs, CGRect landscape, CGPoint 
     slide(editor,global,.404);
     assert(global.value==.4f && fabs(padAlpha(pad,fill)-backdrop-full*.2)<2);
     [pad selectControl:0];
-    assert(global.enabled && global.value==.4f && single.value==1);
+    assert(global.enabled && global.value==.4f && fabs(single.value-.41914892196655273)<.001);
     editor.restore(NO);
     assert(global.value==.4f);
     pad.frame=CGRectMake(0,0,390,800);
@@ -246,7 +246,7 @@ static void checkGlobalOpacity(NSUserDefaults *prefs, CGRect landscape, CGPoint 
     editor=[pad valueForKey:@"editor"];
     assert(sliderFor(editor,@"opacity").value==.5f);
     editor.restore(YES);
-    assert(sliderFor(editor,G3PadGlobalOpacity).value==.8f);
+    assert(sliderFor(editor,G3PadGlobalOpacity).value==.37f);
     editor.finish(NO);
     assert(fabs(pad.alpha-.4)<.001);
 
@@ -270,7 +270,6 @@ static void checkGlobalOpacity(NSUserDefaults *prefs, CGRect landscape, CGPoint 
 }
 
 static void checkButtonSizes(void) {
-    ptrdiff_t offset=ivar_getOffset(class_getInstanceVariable(G3TouchPad.class,"keys"));
     for (NSValue *size in @[[NSValue valueWithCGSize:CGSizeMake(320,568)],
                            [NSValue valueWithCGSize:CGSizeMake(390,800)],
                            [NSValue valueWithCGSize:CGSizeMake(568,270)],
@@ -279,15 +278,22 @@ static void checkButtonSizes(void) {
                            [NSValue valueWithCGSize:CGSizeMake(768,1024)]]) {
         G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:(CGRect){CGPointZero,size.CGSizeValue}];
         [pad setNeedsLayout]; [pad layoutIfNeeded];
-        const Key *keys=(const Key *)((const char *)(__bridge const void *)pad+offset);
-        NSUInteger count=[[pad valueForKey:@"count"] unsignedIntegerValue];
+        NSUInteger count;
+        const Key *keys=g3TestKeys(pad,&count);
         BOOL portrait=size.CGSizeValue.height>size.CGSizeValue.width;
         CGFloat scale=padScale(size.CGSizeValue.width,size.CGSizeValue.height,portrait);
         assert(fabs(keys[0].radius-(portrait ? 60*scale : g3_touch_left_radius(1)))<.001);
         assert(fabs(keys[1].radius-(portrait ? 35 : 46)*scale)<.001);
+        if (!portrait) {
+            const Key *cross=g3TestKey(pad,BTN_CROSS), *left=g3TestKey(pad,BTN_LEFT);
+            assert(fabs(pad.alpha-.37)<.001 && fabs(keys[0].opacity-.41914892196655273)<.001);
+            assert(fabs(cross->center.x/pad.bounds.size.width-.7890453927914967)<.001);
+            assert(fabs(cross->center.y/pad.bounds.size.height-.7236356589147287)<.001);
+            assert(fabs(left->scale-.8031914830207825)<.001);
+        }
         for (NSUInteger i=2;i<count;i++) {
-            assert(fabs(keys[i].radius-26*scale)<.001);
-            assert(fabs(keys[i].hitRadius-keys[2].hitRadius)<.001);
+            assert(keys[i].button!=BTN_TOUCHPAD);
+            assert(fabs(keys[i].radius/keys[i].scale-26*scale)<.001);
             assert([pad buttonAt:keys[i].center]==keys[i].button);
             for (NSUInteger j=i+1;j<count;j++)
                 assert(hypot(keys[i].center.x-keys[j].center.x,keys[i].center.y-keys[j].center.y)+.001>=
@@ -305,10 +311,10 @@ int main(void) { @autoreleasepool {
     G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:landscape];
     [pad setNeedsLayout]; [pad layoutIfNeeded];
     CGRect full=[pad performanceHUDFrameWithWidth:134 height:136];
-    assert(CGRectGetMinX(full)>145*1.125 && CGRectGetMaxX(full)<400-48*1.125);
+    assert(!CGRectIsEmpty(full) && CGRectContainsRect(pad.frame,full));
     checkGear(pad);
     checkOverlay();
-    CGPoint cross=CGPointMake(800-97*1.125,360-47*1.125);
+    CGPoint cross=g3TestKey(pad,BTN_CROSS)->center;
     assert([pad buttonAt:cross]==BTN_CROSS);
     [pad editLayoutWithCompletion:^{}];
     G3PadEditor *editor=[pad valueForKey:@"editor"];

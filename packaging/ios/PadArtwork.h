@@ -210,12 +210,12 @@ static UIImage *g3PadImage(const G3PadSkin *skin,uint32_t button,NSString *title
             case BTN_LEFT: glyph=G3Whip; fontSize=30; break;
             case BTN_RIGHT: glyph=G3Claws; fontSize=30; break;
             case BTN_L3|BTN_R3: fontSize=18; break;
-            case BTN_L3: case BTN_R3: case BTN_OPTIONS: case BTN_TOUCHPAD:
+            case BTN_L3: case BTN_R3: case BTN_OPTIONS:
                 icon=NO; fontSize=36; break;
             default: NSCAssert(NO,@"Missing virtual key %u",button); return;
         }
         // Composite each silhouette once so overlapping strokes don't darken.
-        // With the 80% landscape master these yield 52% icons and 65% legends.
+        // The layout's master opacity is applied to the finished control group.
         CGContextSetShadowWithColor(c,CGSizeMake(0,.5),1.5,UIColor.blackColor.CGColor);
         if (icon) {
             CGContextSaveGState(c);

@@ -2,8 +2,7 @@
 #pragma once
 #import <UIKit/UIKit.h>
 #import "PadSkin.h"
-
-static NSString *const G3PadGlobalOpacity=@"globalOpacity";
+#import "PadLayoutDefaults.h"
 
 // Only the inspector consumes touches. The surrounding canvas is the live pad.
 @interface G3PadEditor : UIView <UIGestureRecognizerDelegate>

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <UIKit/UIKit.h>
 
-// Independent of the guest's rumble motors. Preserve the original light tap
-// until the player explicitly changes the slider, including an explicit zero.
+// Independent of the guest's rumble motors. Start at full tap strength;
+// an explicit zero still silences the touch controls.
 static NSString *const G3ButtonFeedbackKey=@"G3ButtonFeedbackIntensity";
 static inline CGFloat g3ButtonFeedbackIntensity(void) {
     NSNumber *value=[NSUserDefaults.standardUserDefaults objectForKey:G3ButtonFeedbackKey];
-    return value ? MIN(1,MAX(0,value.doubleValue)) : .416;
+    return value ? MIN(1,MAX(0,value.doubleValue)) : 1;
 }
 
 // Reserve the same space for controllers when fitting the portrait picture.

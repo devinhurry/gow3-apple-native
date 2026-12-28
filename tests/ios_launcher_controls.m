@@ -212,7 +212,7 @@ int main(void) { @autoreleasepool {
     UISwitch *toggle=[launcher valueForKeyPath:@"controls.rumble"];
     UISlider *slider=[launcher valueForKeyPath:@"controls.slider"];
     UISlider *feedback=[launcher valueForKeyPath:@"controls.feedback"];
-    assert(feedback.value==.416f && [feedback.accessibilityValue isEqual:@"42%"]);
+    assert(feedback.value==1 && [feedback.accessibilityValue isEqual:@"100%"]);
     feedback.value=.736f;
     fire(feedback,UIControlEventValueChanged);
     assert(fabs(g3ButtonFeedbackIntensity()-.74)<.0001 && [feedback.accessibilityValue isEqual:@"74%"]);
@@ -273,7 +273,7 @@ int main(void) { @autoreleasepool {
            confirmation.actions[1].style==UIAlertActionStyleDestructive);
     assert(!toggle.on && feedback.value==0 && slider.value==0);
     [launcher restorePage:[launcher valueForKey:@"input"]];
-    assert(feedback.value==.416f && g3ButtonFeedbackIntensity()==.416);
+    assert(feedback.value==1 && g3ButtonFeedbackIntensity()==1);
     assert(g3SavedSkin()==&g3PadSkins[0]);
     assert(toggle.on && slider.enabled && slider.value==100 && strength==100);
     assert([prefs integerForKey:@"G3ScenePreset"]==540);
