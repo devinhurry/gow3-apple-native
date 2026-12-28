@@ -14,7 +14,8 @@
 @end
 
 static void waitForPresentation(G3LogPresenter *owner) {
-    NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:3];
+    // Allow the cold simulator share service to start. Return as soon as presented.
+    NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:30];
     while (!owner.shared && deadline.timeIntervalSinceNow>0)
         [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
     assert(owner.shared);
@@ -35,7 +36,7 @@ int main(int argc,const char **argv) { @autoreleasepool {
     assert([[NSData dataWithContentsOfURL:first] isEqual:original]);
     UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
     button.frame=CGRectMake(0,0,200,44);
-    UIActivityViewController *sheet=g3LogShareSheet(first,button);
+    UIActivityViewController *sheet=g3LogShareSheet(first,button,nil);
     assert(sheet.popoverPresentationController.sourceView==button);
     assert(CGRectEqualToRect(sheet.popoverPresentationController.sourceRect,button.bounds));
     sheet.completionWithItemsHandler(nil,NO,nil,nil);

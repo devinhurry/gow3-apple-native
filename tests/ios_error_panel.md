@@ -6,8 +6,8 @@ A recoverable producer must own a paused operation and supply a valid resume
 callback. No recovery is inferred from a label. Choosing a new image after a
 preflight error remains a separate launcher action.
 
-Copy places only the report on the pasteboard. Export shares that same UTF-8
-text file using the native iOS share sheet (including Save to Files).
+Copy places only the report on the pasteboard. Export shares a snapshot of the current
+Documents/log.txt using the native iOS share sheet (including Save to Files).
 The app never sends automatically, and removes its temp copy after the share sheet closes. Report includes build, allowlisted host reason and, for
 rejected shader layouts, stage/program IDs and known cause. Unknown host
 strings do not become public error details.
@@ -19,8 +19,9 @@ ios_error_panel_sim.m is a standalone UIKit app, not linked into the game.
 The fixture checks that a runtime stop adds a panel to the existing
 view without presenting a system alert, including after copy feedback.
 It taps the copy and export buttons and verifies the complete report on
-the pasteboard and in the temporary export file. The share sheet opens
-only on request. Preflight failures still use a native alert.
+the pasteboard and the current log in the temporary export file. It checks
+snapshot isolation, cancellation, panel restoration and a missing log.
+The share sheet opens only on request. Preflight failures still use a native alert.
 No changes to game saves, assets, cache or physical
 device were required. No physical game/IPA regression or FPS claim.
 

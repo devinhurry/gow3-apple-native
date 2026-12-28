@@ -3,6 +3,7 @@
 #import "ErrorPanel.h"
 #define MUST(x) do { if(!(x)){ NSLog(@"FAIL line %d",__LINE__); abort(); } } while(0)
 static NSString *const reportFixture=@"GOW3 iOS · Build 13\n阶段：游戏运行\n原因：Metal 4 indexed triangles\nfragment: 3ea8243dc299f63d (layout-rejected)\nindexed-bind: variant=0 op=texture-type binding=4 expected=3 actual=2 location=Geometry.inc:404";
+static NSString *const logFixture=@"launch build=28\ngnm-stop site=packet job=2094\ngame-alert stage=game-runtime reason=Metal 4 indexed triangles\n";
 static void later(double dt,dispatch_block_t b){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(dt*NSEC_PER_SEC)),dispatch_get_main_queue(),b);}
 // A cold share service may take several seconds to attach its view.
 static void whenShareVisible(G3IssuePresenter *presenter, unsigned attempts, dispatch_block_t check) {
@@ -46,24 +47,46 @@ static void whenShareVisible(G3IssuePresenter *presenter, unsigned attempts, dis
             G3StopPanel *copy=[p valueForKey:@"stopPanel"];
             MUST(!panel.window && copy.window && !root.presentedViewController);
             MUST([copy.summary.text containsString:@"已复制错误"]);
+            MUST([copy.exportButton.currentTitle isEqual:@"导出日志"]);
+            NSURL *log=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+            log=[log URLByAppendingPathComponent:@"log.txt"];
+            MUST([logFixture writeToURL:log atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
             [copy.exportButton sendActionsForControlEvents:UIControlEventTouchUpInside];
             MUST(!copy.window);
             whenShareVisible(p,300,^{
                 UIActivityViewController *sheet=[p valueForKey:@"shareSheet"];
                 MUST([sheet isKindOfClass:UIActivityViewController.class] && sheet.viewIfLoaded.window);
-                NSArray *dirs=[NSFileManager.defaultManager contentsOfDirectoryAtURL:[NSURL fileURLWithPath:NSTemporaryDirectory()] includingPropertiesForKeys:nil options:0 error:nil];
-                NSURL *found=nil;
-                for(NSURL *dir in dirs) {
-                    NSURL *file=[dir URLByAppendingPathComponent:@"GOW3-error.txt"];
-                    if([[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] isEqual:issue.text]) found=file;
-                }
-                MUST(found);
-                // Exercise the public completion callback without choosing a share destination.
-                MUST(sheet.completionWithItemsHandler);
-                sheet.completionWithItemsHandler(nil,NO,nil,nil);
-                MUST(![NSFileManager.defaultManager fileExistsAtPath:found.path]);
-                NSString *path=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/ui-result.txt"];
-                MUST([@"PASS runtime panel" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+                NSFileManager *files=NSFileManager.defaultManager;
+                NSURL *cache=[files URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+                NSURL *exports=[cache URLByAppendingPathComponent:@"LogExports"];
+                NSArray<NSURL *> *dirs=[files contentsOfDirectoryAtURL:exports includingPropertiesForKeys:nil options:0 error:NULL];
+                MUST(dirs.count==1);
+                NSURL *found=[dirs.firstObject URLByAppendingPathComponent:@"log.txt"];
+                MUST([[NSString stringWithContentsOfURL:found encoding:NSUTF8StringEncoding error:NULL] isEqual:logFixture]);
+                MUST([@"new session" writeToURL:log atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+                MUST([[NSString stringWithContentsOfURL:found encoding:NSUTF8StringEncoding error:NULL] isEqual:logFixture]);
+                // Simulate cancellation without sending anything to a share destination.
+                UIActivityViewControllerCompletionWithItemsHandler finish=sheet.completionWithItemsHandler;
+                MUST(finish);
+                sheet.completionWithItemsHandler=nil;
+                [sheet dismissViewControllerAnimated:NO completion:^{
+                    finish(nil,NO,nil,nil);
+                    MUST(![files fileExistsAtPath:found.path]);
+                    MUST([[NSString stringWithContentsOfURL:log encoding:NSUTF8StringEncoding error:NULL] isEqual:@"new session"]);
+                    later(1,^{
+                        G3StopPanel *restored=[p valueForKey:@"stopPanel"];
+                        MUST(restored.window && [restored.summary.text isEqual:issue.runtimeTitle]);
+                        MUST([files removeItemAtURL:log error:NULL]);
+                        [restored.exportButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+                        later(1,^{
+                            G3StopPanel *missing=[p valueForKey:@"stopPanel"];
+                            MUST(missing.window && [missing.summary.text containsString:@"暂无日志可导出"]);
+                            MUST(!root.presentedViewController);
+                            NSString *path=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/ui-result.txt"];
+                            MUST([@"PASS runtime panel log share" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+                        });
+                    });
+                }];
             });
         });
     }];

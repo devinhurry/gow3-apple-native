@@ -28,7 +28,6 @@
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
 #import "PlaySaves.h"
 #import "MobilePerformanceSettings.h"
-#import "LogShare.h"
 #import "MobileOutputSettings.h"
 #import <MetalFX/MetalFX.h>
 #import "Launcher.h"
@@ -316,8 +315,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #ifdef GOW3_IOS_PLAY
 #if !defined(G3_IOS_FIRST_BATTLE)
 - (void)exportLogs:(UIButton *)sender {
-    NSURL *log=[directory(NSDocumentDirectory) URLByAppendingPathComponent:@"log.txt"];
-    g3ShareLog(self,sender,log,directory(NSCachesDirectory));
+    g3ShareLog(self,sender,g3CurrentLogURL(),directory(NSCachesDirectory));
 }
 - (unsigned)mobileFPSCap {
     id raw=[NSUserDefaults.standardUserDefaults objectForKey:@"G3PrePlayFPSCap"];
