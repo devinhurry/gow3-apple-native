@@ -332,7 +332,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
         [button setBackgroundImage:button.selected ? _stroke : nil forState:UIControlStateNormal];
     }
     if (sender==_graphics && self.returnToGame) _foot.text=@"画面设置立即生效。补帧开启时使用独立缓冲。";
-    else if (sender==_input) _foot.text=@"未连接手柄时手机震动，连接后只震动手柄。";
+    else if (sender==_input) _foot.text=@"触感反馈仅用于虚拟按键，设为 0% 可关闭。";
     else if (sender==_effects) _foot.text=@"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。";
     else if (sender==_diagnostics) _foot.text=@"下次启动游戏时记录到 log.txt";
     else _foot.text=@"选择 60 FPS 或以下的固定帧率即可开启补帧。";
@@ -467,13 +467,15 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     }
     CGFloat inset=split+w*.045;
     CGFloat span=right-inset;
-    _quality.frame=_controls.frame=_logs.frame=CGRectMake(inset,origin,span,4*row);
+    _quality.frame=_logs.frame=CGRectMake(inset,origin,span,4*row);
     _logRule.frame=CGRectMake(0,row,span,.5);
     // Short windows can scroll
     // without compressing the switches or their neighbouring touch targets.
     NSArray<G3LauncherChoice *> *choices=_aspect.hidden ? @[_output,_rate] : @[_aspect,_scene,_output,_metalFX,_rate];
     NSUInteger count=choices.count+2;
     CGFloat available=CGRectGetMinY(_bottom.frame)-CGRectGetMaxY(_top.frame)-6;
+    CGFloat controlsHeight=compact ? 4*row : MIN(available,MAX(4*row,5*44));
+    _controls.frame=CGRectMake(inset,origin+(4*row-controlsHeight)/2,span,controlsHeight);
     CGFloat displayHeight=compact ? 4*row : MIN(available,MAX(4*row,44*count));
     CGFloat displayRow=MAX(38,displayHeight/count);
     _display.frame=CGRectMake(inset,origin+(4*row-displayHeight)/2,span,displayHeight);

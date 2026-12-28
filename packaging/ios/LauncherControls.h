@@ -2,6 +2,7 @@
 #pragma once
 #include "PadRumble.h"
 #import "PadSkin.h"
+#import "TouchPad.h"
 #include <math.h>
 
 static NSString *const G3RumbleEnabledKey=@"G3GameRumbleEnabled";
@@ -17,7 +18,8 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     UISwitch *_rumble;
     UIView *_rule;
     UILabel *_strength, *_percent;
-    UISlider *_slider, *_opacity;
+    UISlider *_slider, *_feedback, *_opacity;
+    UILabel *_feedbackLabel, *_feedbackPercent;
     UILabel *_opacityLabel, *_opacityPercent;
     UILabel *_skinLabel;
     UIButton *_skin;
@@ -50,6 +52,20 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     _slider.accessibilityIdentifier=G3RumbleStrengthKey;
     [_slider addTarget:self action:@selector(changeStrength) forControlEvents:UIControlEventValueChanged];
     [self addSubview:_slider];
+    _feedbackLabel=g3Text(self,@"触感反馈强度");
+    _feedbackLabel.textAlignment=NSTextAlignmentLeft;
+    _feedbackPercent=g3Text(self,nil);
+    _feedbackPercent.textColor=g3Gold();
+    _feedbackLabel.isAccessibilityElement=_feedbackPercent.isAccessibilityElement=NO;
+    _feedback=[UISlider new];
+    _feedback.accessibilityLabel=@"虚拟按键触感反馈强度";
+    _feedback.accessibilityIdentifier=G3ButtonFeedbackKey;
+    _feedback.minimumTrackTintColor=g3Gold();
+    _feedback.maximumTrackTintColor=_slider.maximumTrackTintColor;
+    [_feedback addTarget:self action:@selector(changeFeedback) forControlEvents:UIControlEventValueChanged];
+    [_feedback addTarget:self action:@selector(previewFeedback)
+        forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside];
+    [self addSubview:_feedback];
     _opacityLabel=g3Text(self,@"悬浮按钮不透明度");
     _opacityLabel.textAlignment=NSTextAlignmentLeft;
     _opacityPercent=g3Text(self,nil);
@@ -88,11 +104,28 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
 - (void)reload {
     [self reloadSkin];
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    _feedback.value=g3ButtonFeedbackIntensity();
+    [self showFeedback];
     _opacity.value=[defaults floatForKey:@"G3QuickOpacity"];
     _opacityPercent.text=[NSString stringWithFormat:@"%.0f%%",_opacity.value*100];
     _rumble.on=[defaults boolForKey:G3RumbleEnabledKey];
     _slider.value=[defaults integerForKey:G3RumbleStrengthKey];
     [self apply];
+}
+- (void)showFeedback {
+    _feedbackPercent.text=[NSString stringWithFormat:@"%.0f%%",_feedback.value*100];
+    _feedback.accessibilityValue=_feedbackPercent.text;
+}
+- (void)changeFeedback {
+    _feedback.value=roundf(_feedback.value*100)/100;
+    [NSUserDefaults.standardUserDefaults setFloat:_feedback.value forKey:G3ButtonFeedbackKey];
+    [self showFeedback];
+}
+- (void)previewFeedback {
+    if (_feedback.value>0) {
+        UIImpactFeedbackGenerator *tap=[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [tap impactOccurredWithIntensity:_feedback.value];
+    }
 }
 - (void)changeOpacity {
     [NSUserDefaults.standardUserDefaults setFloat:_opacity.value forKey:@"G3QuickOpacity"];
@@ -116,31 +149,36 @@ static NSString *const G3RumbleStrengthKey=@"G3GameRumbleStrength";
     [defaults removeObjectForKey:@"G3QuickOpacity"];
     [defaults removeObjectForKey:G3RumbleEnabledKey];
     [defaults removeObjectForKey:G3RumbleStrengthKey];
+    [defaults removeObjectForKey:G3ButtonFeedbackKey];
     g3SaveSkin(&g3PadSkins[0]);
     [self reload];
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat width=self.bounds.size.width,row=self.bounds.size.height/4;
+    CGFloat width=self.bounds.size.width,row=self.bounds.size.height/5;
     CGFloat size=MIN(23,MAX(14,row*.28)),sw=_rumble.bounds.size.width;
     _label.titleLabel.font=_strength.font=[UIFont systemFontOfSize:size weight:UIFontWeightMedium];
     _percent.font=[UIFont monospacedDigitSystemFontOfSize:size weight:UIFontWeightMedium];
-    CGFloat valueWidth=size*3.25,labelWidth=size*4.5;
-    _opacityLabel.font=_strength.font;
-    _opacityPercent.font=_percent.font;
+    CGFloat valueWidth=size*3.25;
     CGFloat labelSpace=MIN(width*.5,size*8.5), offset=labelSpace+8;
     BOOL narrow=width-offset-valueWidth<115;
-    if (narrow) row=self.bounds.size.height/5;
+    if (narrow) row=self.bounds.size.height/6.5;
     _label.frame=CGRectMake(0,0,MAX(0,width-sw-9),row);
     _rumble.center=CGPointMake(width-sw/2-4,row/2);
     _rule.frame=CGRectMake(0,row,width,.5);
-    _strength.frame=CGRectMake(0,row,labelWidth,narrow ? row*.6 : row);
-    _percent.frame=CGRectMake(width-valueWidth,row,valueWidth,_strength.frame.size.height);
-    _slider.frame=narrow ? CGRectMake(0,row*1.6,width,row*.8) : CGRectMake(offset,row,width-offset-valueWidth-12,row);
-    CGFloat bottom=narrow ? row*2.5 : row*2;
-    _opacityLabel.frame=CGRectMake(0,bottom,narrow ? width-valueWidth : labelSpace,_strength.frame.size.height);
-    _opacityPercent.frame=CGRectMake(width-valueWidth,bottom,valueWidth,_strength.frame.size.height);
-    _opacity.frame=CGRectOffset(_slider.frame,0,bottom-row);
+    NSArray<UILabel *> *names=@[_strength,_feedbackLabel,_opacityLabel];
+    NSArray<UILabel *> *values=@[_percent,_feedbackPercent,_opacityPercent];
+    NSArray<UISlider *> *sliders=@[_slider,_feedback,_opacity];
+    for (NSUInteger i=0;i<sliders.count;i++) {
+        CGFloat y=row+i*(narrow ? row*1.5 : row), height=narrow ? row*.6 : row;
+        names[i].font=_strength.font;
+        values[i].font=_percent.font;
+        values[i].textAlignment=NSTextAlignmentRight;
+        names[i].frame=CGRectMake(0,y,narrow ? width-valueWidth : labelSpace,height);
+        values[i].frame=CGRectMake(width-valueWidth,y,valueWidth,height);
+        sliders[i].frame=narrow ? CGRectMake(0,y+height,width,row*.8) :
+                                 CGRectMake(offset,y,width-offset-valueWidth-12,row);
+    }
     _skinLabel.font=_skin.titleLabel.font=_strength.font;
     CGFloat skinTop=ceil(self.bounds.size.height-row),split=floor(width*.48);
     CGFloat skinHeight=floor(self.bounds.size.height)-skinTop;

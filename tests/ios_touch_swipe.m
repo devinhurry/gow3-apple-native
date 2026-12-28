@@ -23,6 +23,16 @@ G3MobileState g3_mobile_state(void) { return (G3MobileState){.active=true}; }
 - (NSTimeInterval)timestamp { return _time; }
 @end
 
+// Count requests to UIKit without depending on a physical haptic motor.
+@interface ImpactProbe : NSObject
+@property(nonatomic) NSUInteger count;
+@property(nonatomic) CGFloat intensity;
+@end
+@implementation ImpactProbe
+- (void)impactOccurredWithIntensity:(CGFloat)value { _count++; _intensity=value; }
+- (void)prepare {}
+@end
+
 @interface Stroke : UIEvent
 @property(nonatomic,copy) NSArray<UITouch *> *samples;
 @end
@@ -266,13 +276,28 @@ int main(void) { @autoreleasepool {
 
     // Tap and hold still work. A swipe can start inside a button, move
     // only 5 pt within it and lift before the next game poll.
+    ImpactProbe *probe=[ImpactProbe new];
+    [pad setValue:probe forKey:@"feedback"];
+    for (NSNumber *level in @[@0,@.25,@1]) {
+        [prefs setObject:level forKey:G3ButtonFeedbackKey];
+        NSUInteger previous=probe.count;
+        [pad touchesBegan:at(button,691,307) withEvent:nil];
+        [pad touchesEnded:at(button,691,307) withEvent:nil];
+        assert(poll(128,128).buttons==BTN_CROSS);
+        assert(!poll(128,128).buttons);
+        assert(probe.count==previous+(level.doubleValue>0));
+        assert(probe.intensity==level.doubleValue);
+    }
+    [prefs removeObjectForKey:G3ButtonFeedbackKey];
     [pad touchesBegan:at(button,691,307) withEvent:nil];
     [pad touchesEnded:at(button,694,307) withEvent:nil];
+    assert(probe.count==3 && probe.intensity==.416);
     assert(poll(128,128).buttons==BTN_CROSS);
     assert(!poll(128,128).buttons);
     [pad touchesBegan:at(button,691,307) withEvent:nil];
     [pad touchesEnded:at(button,691,302) withEvent:nil];
     assert(!poll(128,0).buttons);
+    assert(probe.count==3);
     [pad touchesBegan:at(button,691,307) withEvent:nil];
     [pad touchesCancelled:at(button,691,307) withEvent:nil];
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];

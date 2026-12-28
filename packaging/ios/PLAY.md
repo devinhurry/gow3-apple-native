@@ -90,7 +90,9 @@ even when you use the touch controls.
 With no gamepad connected, Play uses the iPhone's built-in haptics. A connected
 gamepad without vibration support stays silent. The Mac Play test and devices
 without built-in haptics need a compatible gamepad. Changing controllers or
-leaving the iPhone app stops the current effect. Touch button feedback is separate.
+leaving the iPhone app stops the current effect. **触感反馈强度** controls
+touch button taps independently. Release the slider to preview the intensity.
+The default displays as 42%. Set it to 0% to silence button taps.
 
 The supplied opening sample contains only the start of the campaign and
 parts of the cinematics. Full and compact layouts can be exercised with
@@ -319,6 +321,7 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 
 - 在「设置 → 操控」里开关「游戏震动」，拖动「震动强度」滑杆调节强度（0–100%）。默认开启，强度 100%。关闭后保留原来的强度，重启后仍会记住这两项设置。
 - 没连手柄时，支持触感反馈的 iPhone 会震动。连接后只让当前手柄震动，手柄不支持震动时手机也保持安静。切换手柄或退到后台会停止当前震动。触屏按键的轻触反馈独立生效。
+- 在「设置 → 操控」或「悬浮齿轮 → 操控设置」里拖动「触感反馈强度」，松手时可试振一次。默认显示 42%，调到 0% 可关闭虚拟按键的触感反馈，不影响游戏震动。
 
 ### 原始帧率、帧缓冲和补帧
 
