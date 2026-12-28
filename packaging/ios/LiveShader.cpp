@@ -366,6 +366,12 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
     check(gcn_stage_from_regs(regs.data(), regs.size(), hw, &d.code_addr, d.user_data) &&
           gcn_runtime_info_from_regs(regs.data(), regs.size(), hw, sw, &cache->profile, &rt),
           "invalid live shader registers");
+    // GCN decodes CB1 from CB_TARGET_MASK alone. A previous pass can leave
+    // it bound even when this shader has no second output. Match the empty
+    // offline CB1 before any cache lookup or first-use translation.
+    if (!vertex && !(g3ColorWriteMask(context) & 0xf0u) &&
+        !rt.fs.color_buffers[1].export_format && !rt.fs.dual_source_blending)
+        rt.fs.color_buffers[1] = {};
     // Keep the guest export swizzle. This renderer already swaps the
     // sampled view and VideoOut (g3BGR), unlike PS4Recomp's format mapping.
     d.hw_stage = hw;

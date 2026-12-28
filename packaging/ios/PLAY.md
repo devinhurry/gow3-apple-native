@@ -618,7 +618,10 @@ python3 packaging/ios/update_pso_manifest.py \
 按首次遇到顺序重复 `--capture`。合并时先保留原清单，再按完整管线描述去重，
 相同描述只保留首次出现的调用标签。同一着色器组合的采样数、混合状态或顶点布局
 不同，仍会分别收录。审核通过后用工具输出的 64 位 `shader_id` 命名文件，
-加 `--output packaging/ios/pso_seeds/<完整 shader_id>.tsv` 原子更新对应清单。
+对于 Spartan 转换生成的 1× 图形包，把镜像旁的 `<完整 shader_id>.tsv`
+同时传给 `--base` 和 `--output`，以保留全部预测并原子追加审核过的实采记录。
+保留这批记录以便同一编号的镜像重新转换后再次合并，`spartan.tsv` 只存预测。
+对于仓库管理的实采清单，加 `--output packaging/ios/pso_seeds/<完整 shader_id>.tsv`。
 不要用图形包文件名中的六位短编号。工具需要原配图形包和
 `Pair.plist`，核对整个图形镜像、`shader_id`、静态库导出及阶段，再检查
 描述字段；旧 `pso_user.tsv` 的设备标识不足以证明来源，不能直接转入。

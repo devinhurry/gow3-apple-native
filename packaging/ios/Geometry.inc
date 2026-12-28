@@ -1011,7 +1011,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         NSLog(@"No clip-space conversion for %@",vs->name[variantIndex]);
         return g3DrawError(draw,__LINE__);
     }
-    unsigned mask=c[0x8e]&c[0x8f];
+    unsigned mask=g3ColorWriteMask(c);
     unsigned control=c[0x200];
     BOOL color=(mask&15)!=0, stencil=(control&1)!=0;
     BOOL incompleteExposure=draw->format==0x61714;
@@ -1460,7 +1460,7 @@ retryPipeline:
         state.inputPrimitiveTopology=MTLPrimitiveTopologyClassTriangle;
         state.rasterSampleCount=samples;
         state.colorAttachments[0].pixelFormat=format;
-        if (color && !g3Blend(state.colorAttachments[0],c[0x1e0],c[0x8e]&c[0x8f])) return g3DrawError(draw,__LINE__);
+        if (color && !g3Blend(state.colorAttachments[0],c[0x1e0],mask)) return g3DrawError(draw,__LINE__);
         if (second) {
             state.colorAttachments[1].pixelFormat=second.pixelFormat;
             if (!g3Blend(state.colorAttachments[1],c[0x1e1],mask>>4)) return g3DrawError(draw,__LINE__);

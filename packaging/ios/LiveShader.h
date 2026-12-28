@@ -11,6 +11,11 @@ enum {
     G3LiveDescriptorWords = 12 * 4 + G3StageTextureLimit * (8 + 4),
 };
 
+// One nibble per color target, shared by the shader resolver and Metal pass.
+static inline uint32_t g3ColorWriteMask(const uint32_t *context) {
+    return context[0x8e] & context[0x8f]; // CB_TARGET_MASK & CB_SHADER_MASK
+}
+
 // Live and packaged programs feed the same argument-table encoder. Descriptors
 // belong to one synchronous replay call and are never retained in the cache.
 typedef struct {

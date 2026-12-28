@@ -147,7 +147,23 @@ int main(int argc, char **argv) { @autoreleasepool {
         int fd=open(argv[2],O_RDONLY); assert(fd>=0);
         off_t length=lseek(fd,0,SEEK_END); assert(length>0);
         assert(g3LivePrebake(cache,fd,0,length,nullptr)); close(fd);
+        // MRT0-only fragment. A previous pass left CB1 bound and enabled
+        // in CB_TARGET_MASK, but CB_SHADER_MASK still excludes it.
+        c[0x327]=0x7000;
+        c[0x32b]=0x28828;
+        c[0x8e]=0xff;
         assert(resolve(&first) && !first.translated && first.library && first.librarySize);
+        c[0x32b]=0x28e28;
+        assert(probe(&again) && again.token==first.token);
+        c[0x8f]=0x1f; // Even one writable CB1 component changes the specialization.
+        assert(!probe(&other));
+        c[0x8f]=15;
+        c[0x1c5]=0x99; // An explicit second export must also remain distinct.
+        assert(!probe(&other));
+        c[0x1c5]=9;
+        c[0x8e]=15;
+        c[0x327]=c[0x32b]=0;
+        assert(probe(&again) && again.token==first.token);
         id<MTLDevice> device=MTLCreateSystemDefaultDevice();
         NSError *error=nil;
         static_assert(G3StageTextureLimit==16 && G3LiveDescriptorWords >= 12*4 + 16*12);
