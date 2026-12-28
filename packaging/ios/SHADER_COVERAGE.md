@@ -336,6 +336,14 @@ its owner, stage, length, routes, resource classes and compute threadgroup
 dimensions with the independent inventory and real AIR. A missing compiler
 dependency or an unrelated serialization blocks signing.
 
+For single-sample fragment specializations, a guest MSAA texel read can
+leave a declared sampler unused. The host checker uses the pinned SPIRV-Cross
+core to match each separate sampler in descriptor set zero to its GCN
+binding and Metal slot. An absent AIR sampler counts under
+`counts.sampler_inactive_in_spirv` only if that exact variable is inactive
+in the sole fragment entry point. A missing active sampler, an ambiguous
+binding or an undeclared sampler blocks signing.
+
 To reuse an older WAD bank with newly recovered executable headers, pass
 `--previous-requirements` to the merger. It requires matching game version,
 executable, file sizes and hashes, technique records, ID sets and WAD ABIs.

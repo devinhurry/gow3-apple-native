@@ -245,6 +245,11 @@ def tool_identity(touchnx, deps):
     files += [("gcn-lib", deps / "shaders-macosx/gcn/libgcn_recompiler.a")]
     if not any(k.startswith("gcn-inc/") for k, _ in files):
         raise NeedFullAudit("Missing host audit compiler headers")
+    cross = deps / "spirv-cross"
+    if not (cross / "spirv_cross.hpp").is_file():
+        raise NeedFullAudit("Missing host SPIRV-Cross headers")
+    files += [("cross-inc/" + p.name, p) for p in sorted(cross.glob("*.h*")) if p.is_file()]
+    files += [("cross-core", deps / "shaders-macosx/cross/libspirv-cross-core.a")]
     xcode = subprocess.check_output(["xcodebuild", "-version"], text=True)
     metal = Path(subprocess.check_output(
         ["xcrun", "--sdk", "iphoneos", "--find", "metal-opt"], text=True).strip())

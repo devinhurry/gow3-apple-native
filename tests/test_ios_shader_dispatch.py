@@ -99,6 +99,11 @@ class DispatchTests(unittest.TestCase):
             gate.finalize({"programs":{key:p}},product,report)
             return report["status"]
         self.assertEqual(decision(copy.deepcopy(template)),"pass")
+        bad = copy.deepcopy(template)
+        bad["verified_specializations"].update(compiler_omitted_arguments={"sampler":1},
+                                               counts={"sampler_inactive_in_spirv":2})
+        with self.assertRaisesRegex(ValueError, "Unaccounted argument"):
+            decision(bad)
         for reason in ("unproven-unknown", "unproven-image-source", "unproven-fetch",
                        "unproven-supplement-input", "unproven-duplicate-metadata",
                        "missing-program", "binding-mismatch", "input-unknown-format"):

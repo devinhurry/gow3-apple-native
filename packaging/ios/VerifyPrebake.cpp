@@ -5,12 +5,14 @@
 #include "PrebakeIndex.h"
 #include "LiveShader.h"
 #include <gcn_recompiler.h>
+#include <spirv_cross.hpp>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -19,6 +21,35 @@ static std::string hex(const G3PrebakeIndex::Hash &h) {
     std::string r; r.reserve(64);
     for (uint8_t c:h) { r+=d[c>>4]; r+=d[c&15]; }
     return r;
+}
+
+// An MSAA texel read can leave an unused sampler in the guest layout.
+// Use the same set/binding -> Metal slot map as LiveShader.cpp. Textures
+// and samplers have independent slot numbers, including for mixed accesses.
+static uint32_t inactiveSamplers(const uint32_t *words, size_t count,
+                                 std::map<uint32_t, unsigned> slots) {
+    spirv_cross::Compiler cross(words, count);
+    auto points = cross.get_entry_points_and_stages();
+    if (points.size() != 1 || points.front().execution_model != spv::ExecutionModelFragment)
+        throw std::runtime_error("expected one fragment entry");
+    auto active = cross.get_active_interface_variables();
+    auto resources = cross.get_shader_resources();
+    if (!resources.sampled_images.empty())
+        throw std::runtime_error("unexpected combined sampler");
+    uint32_t inactive = 0;
+    for (const auto &s : resources.separate_samplers) {
+        if (!cross.has_decoration(s.id, spv::DecorationDescriptorSet) ||
+            cross.get_decoration(s.id, spv::DecorationDescriptorSet) != 0 ||
+            !cross.has_decoration(s.id, spv::DecorationBinding) ||
+            !cross.get_type(s.type_id).array.empty())
+            throw std::runtime_error("unsupported sampler declaration");
+        auto it = slots.find(cross.get_decoration(s.id, spv::DecorationBinding));
+        if (it == slots.end()) throw std::runtime_error("unknown or duplicate sampler binding");
+        if (!active.count(s.id)) inactive |= 1u << it->second;
+        slots.erase(it);
+    }
+    if (!slots.empty()) throw std::runtime_error("missing SPIR-V sampler declaration");
+    return inactive;
 }
 
 int main(int argc,char **argv) {
@@ -58,6 +89,7 @@ int main(int argc,char **argv) {
             fail("deserialize");
         std::unique_ptr<gcn_shader,decltype(&gcn_shader_destroy)> shader(raw,gcn_shader_destroy);
         gcn_shader_info info{};
+        uint32_t inactive = 0;
         std::string views="-",bufs="-";
         if (shader) {
             ++restored;
@@ -98,7 +130,20 @@ int main(int argc,char **argv) {
                 views+=std::to_string(b.view_type)+":"+std::to_string(b.is_depth)+":"+std::to_string(b.is_array)+":"+std::to_string(b.is_storage);
             }
             if (views.empty()) views="-";
-            for (unsigned i=0;i<info.num_samplers;i++) { gcn_sampler_binding b{}; if (!gcn_shader_get_sampler(shader.get(),i,&b)) fail("sampler"); }
+            std::map<uint32_t, unsigned> slots;
+            for (unsigned i=0;i<info.num_samplers;i++) {
+                gcn_sampler_binding b{};
+                if (!gcn_shader_get_sampler(shader.get(),i,&b) || !slots.emplace(b.spirv_binding,i).second)
+                    fail("sampler");
+            }
+            if (problem.empty() && o.vertex == G3PrebakeIndex::SingleFragment && !slots.empty()) {
+                try {
+                    inactive = inactiveSamplers(spirv, spirvWords, std::move(slots));
+                } catch (const std::exception &e) {
+                    fail("sampler-reflection");
+                    std::snprintf(error, sizeof(error), "%s", e.what());
+                }
+            }
             for (unsigned i=0;i<info.num_vertex_attribs;i++) {
                 gcn_vertex_attrib a{};
                 if (!gcn_shader_get_vertex_attrib(shader.get(),i,&a) || a.location!=i || a.step_rate || a.inst_offset || a.divisor)
@@ -106,13 +151,13 @@ int main(int argc,char **argv) {
             }
         }
         if (!problem.empty()) { ++failures; std::fprintf(stderr,"object %zu problem %s %s\n",j,problem.c_str(),error); }
-        std::printf("%zu\t%016llx\t%u\t%u\t%u\t%016llx\t%u\t%u\t%u\t%u\t%u\t%u\t%s\t%s\t%s\t%s\t%s\t%u\t%u\t%u\t%llu\t%u\t%s\n",
+        std::printf("%zu\t%016llx\t%u\t%u\t%u\t%016llx\t%u\t%u\t%u\t%u\t%u\t%u\t%s\t%s\t%s\t%s\t%s\t%u\t%u\t%u\t%llu\t%u\t%s\t%u\n",
                     j,(unsigned long long)o.owner,o.vertex,info.hw_stage,info.sw_stage,
                     (unsigned long long)info.pgm_hash,info.code_size,info.num_buffers,info.num_images,
                     info.num_samplers,info.num_vertex_attribs,info.flatbuf_size_dw,bufs.c_str(),views.c_str(),
                     blobhex.c_str(),hex(o.libraryHash).c_str(),hex(o.codeHash).c_str(),
                     info.workgroup_size[0],info.workgroup_size[1],info.workgroup_size[2],
-                    (unsigned long long)o.libraryOffset,o.libraryBytes,problem.empty()?"-":problem.c_str());
+                    (unsigned long long)o.libraryOffset,o.libraryBytes,problem.empty()?"-":problem.c_str(),inactive);
         if ((j+1)%5000==0) std::fprintf(stderr,"checked %zu restored %zu failures %zu\n",j+1,restored,failures);
     }
     std::fprintf(stderr,"completed objects=%zu restored=%zu libraries=%zu failures=%zu\n",index.objects.size(),restored,libraries.size(),failures);

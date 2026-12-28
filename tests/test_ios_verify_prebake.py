@@ -34,7 +34,7 @@ class VerifyPrebake(unittest.TestCase):
             parts = [str(n),ident,'2' if n else '0','6' if n else '0','5' if n else '0',ident,
                      '64','1','1','0' if n else '1','0','16','0:4:1' if n else '0:4:0',
                      '10:0:0:1' if n else '11:0:0:0',raw,lib,codehash,
-                     '8' if n else '0','8' if n else '0','1' if n else '0',str(100+n), '20','-']
+                     '8' if n else '0','8' if n else '0','1' if n else '0',str(100+n), '20','-','0']
             self.rows.append('\t'.join(parts)+'\n')
         self.access = {'buffer':{1:'read_write'},'texture':{0:'write'}}
 
@@ -68,6 +68,39 @@ class VerifyPrebake(unittest.TestCase):
         self.rows[0] = '\t'.join(fields)
         with self.assertRaisesRegex(ValueError, 'without a guest MSAA'):
             self.check()
+
+    def test_omitted_sampler_requires_the_exact_inactive_spirv_slot(self):
+        obj = self.bank['objects'][0]
+        obj['single_sample'] = True
+        binding = self.bank['bindings'][obj['library']]
+        binding['textures'] = {0:'texture2d', 1:'texture2d'}
+        fields = self.rows[0].strip().split('\t')
+        fields[2] = str(index.SINGLE_FRAGMENT)
+        fields[8:10] = ['2','2']
+        fields[13] = '14:0:0:0,9:0:0:0'
+        # Texture 0 is multisampled. Only sampler 1 is inactive.
+        fields[23] = '2'
+        self.rows[0] = '\t'.join(fields)
+        result = self.check()
+        self.assertEqual(result['counts']['sampler_inactive_in_spirv'], 1)
+        self.assertEqual(result['compiler_omitted_arguments'], {})
+        binding['samplers'] = [1]
+        self.assertEqual(self.check()['compiler_omitted_arguments'], {'sampler':1})
+        binding['samplers'] = []
+        self.assertEqual(self.check()['compiler_omitted_arguments'], {'sampler':1})
+        for mask in ('0','3'):
+            fields[23] = mask
+            self.rows[0] = '\t'.join(fields)
+            result = self.check()
+            self.assertEqual(result['compiler_omitted_arguments'], {'sampler':2} if mask == '0' else {})
+
+    def test_rejects_invalid_or_wrong_stage_inactive_masks(self):
+        fields = self.rows[0].strip().split('\t')
+        for mask in ('-1','1','2'):
+            fields[23] = mask
+            self.rows[0] = '\t'.join(fields)
+            with self.assertRaisesRegex(ValueError, 'invalid inactive sampler mask'):
+                self.check()
 
     def test_rejects_identity_stage_threads_and_binding_changes(self):
         for row_number, field, value in [(0,1,self.ids[1]), (0,3,'6'), (0,14,'0'*64),

@@ -101,7 +101,7 @@ def _verify_rows(rows, image, offset, length, requirements, bank):
     seen = routes = 0
     for seen, line in enumerate(rows, 1):
         fields = line.rstrip('\n').split('\t')
-        if len(fields) != 23 or int(fields[0]) != seen-1 or seen > len(objects):
+        if len(fields) != 24 or int(fields[0]) != seen-1 or seen > len(objects):
             _fail('malformed or incomplete host checker output')
         obj = objects[seen-1]
         owner, stage, hw, sw, actual_owner = fields[1], int(fields[2]), int(fields[3]), int(fields[4]), fields[5]
@@ -111,6 +111,10 @@ def _verify_rows(rows, image, offset, length, requirements, bank):
         raw, lib, codehash = fields[14:17]
         threads = list(map(int,fields[17:20]))
         location, size = map(int,fields[20:22])
+        inactive = int(fields[23])
+        if (not 0 <= ns <= 16 or not 0 <= inactive < (1 << ns) or
+                (inactive and stage != index.SINGLE_FRAGMENT)):
+            _fail(f'invalid inactive sampler mask at object {seen-1}')
         if (not 0 <= stage < len(_STAGES) or (hw, sw, obj['stage']) != _STAGES[stage] or
                 (stage == index.SINGLE_FRAGMENT) != obj.get('single_sample', False) or
                 fields[22] != '-' or owner != obj['owner'] or owner != actual_owner or
@@ -150,6 +154,8 @@ def _verify_rows(rows, image, offset, length, requirements, bank):
             for slot in expected-actual:
                 if kind == 'buffer' and stage == 1 and buffers[slot-1][0] == 6:
                     omitted['vertex_clip_plane_buffer'] += 1
+                elif kind == 'sampler' and inactive & (1 << slot):
+                    counts['sampler_inactive_in_spirv'] += 1
                 else:
                     omitted[kind] += 1
         single = stage == index.SINGLE_FRAGMENT
@@ -196,12 +202,16 @@ def _verify(deps, image, offset, length, requirements, bank):
     compiler = shutil.which('clang++')
     inc = deps/'ps4-native-mac/3rdparty/gcn-recompiler/include'
     library = deps/'shaders-macosx/gcn/libgcn_recompiler.a'
+    cross = deps/'spirv-cross'
+    core = deps/'shaders-macosx/cross/libspirv-cross-core.a'
     if not compiler or not (inc/'gcn_recompiler.h').is_file() or not library.is_file():
         _fail('the pinned host GCN compiler or headers are missing')
+    if not (cross/'spirv_cross.hpp').is_file() or not core.is_file():
+        _fail('the pinned host SPIRV-Cross core or headers are missing')
     with tempfile.TemporaryDirectory(prefix='g3-verify-prebake-') as d, tempfile.TemporaryFile(mode='w+t') as errors:
         exe = Path(d)/'verify-prebake'
-        cmd = [compiler,'-std=c++20','-O2','-I',str(HERE),'-I',str(inc),
-               str(HERE/'VerifyPrebake.cpp'),str(library),'-lz','-o',str(exe)]
+        cmd = [compiler,'-std=c++20','-O2','-I',str(HERE),'-I',str(inc),'-I',str(cross),
+               str(HERE/'VerifyPrebake.cpp'),str(library),str(core),'-lz','-o',str(exe)]
         build = subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         if build.returncode:
             _fail('cannot compile host checker: '+build.stderr[-2000:])
