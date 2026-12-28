@@ -839,7 +839,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     // Metal batches independently own their in-flight pipeline states.
     g3DrawPsoRetireToken(_drawLiveKeys,&_drawPipelines,slot->token,g3DropPipeline);
 #if G3_PLAY_ASPECT
-    if (_singleSample && live.librarySize) {
+    if (_singleSample && live.librarySize && !live.singleSampleLibrary) {
         for (unsigned i=0;i<stage->images;++i) {
             if (stage->descriptors[stage->imageAt[i]+3]>>28!=14) continue;
             if (!g3LiveReemitForSingleSample(_liveShaders,&live)) return nil;

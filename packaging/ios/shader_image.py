@@ -156,14 +156,23 @@ def spartan_seed_path():
     return SOURCE_SEED.parent / "pso_seeds" / "spartan" / (SPARTAN_SHADER_ID + ".tsv")
 
 
-def bundled_seed(touchnx, image, shader_id):
+def bundled_seed(touchnx, image, shader_id, *, source_dir=None):
     """Sign demand captures first, followed by the paired SpartanPort captures."""
     from metal_exports import exports
-    from prebake_index import pso_exports
+    import prebake_index as index
+    entries = resources(touchnx).dm_entries(image)
     seed = repository_seed(shader_id)
     spartan = None
     if shader_id == SPARTAN_SHADER_ID:
         path = spartan_seed_path()
+    elif index.MEMBER in entries and any(
+            obj[6] == index.SINGLE_FRAGMENT for obj in index.tables(entries[index.MEMBER])[1]):
+        # A converted image and its descriptor list travel together until
+        # signing. An absent or stale sidecar must not disable prewarming.
+        path = (source_dir or image.parent) / (shader_id + ".tsv")
+    else:
+        path = None
+    if path is not None:
         if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
             raise ValueError(f"Missing or unsafe required SpartanPort PSO seed: {path}")
         spartan = pso_seed.read_bounded(path)
@@ -171,7 +180,6 @@ def bundled_seed(touchnx, image, shader_id):
         # Even the empty app resource is explicitly paired; no cross-bank seed.
         print(f"Warning: no bundled PSO warmup rows for shader_id {shader_id}", file=sys.stderr)
         return (pso_seed.SEED_MAGIC+"\t"+shader_id+"\n").encode("ascii")
-    entries = resources(touchnx).dm_entries(image)
 
     def read_bank(name):
         entry = entries["graphics/" + name]
@@ -179,7 +187,7 @@ def bundled_seed(touchnx, image, shader_id):
             raise ValueError("Invalid bundled PSO seed Metal bank size")
         return b"".join(entry.chunks())
     banks = (exports(read_bank("guest.metallib")), exports(native_payload(read_bank("native.plist"))["library"]),
-             pso_exports(entries))
+             index.pso_exports(entries))
     groups = [pso_seed.iter_rows(seed, pso_seed.SEED_MAGIC, shader_id, banks)]
     if spartan is not None:
         from itertools import chain

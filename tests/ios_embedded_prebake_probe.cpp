@@ -59,7 +59,7 @@ int main(int argc, char **argv) try {
     std::vector<unsigned> images;
     unsigned count = 0;
     if (vertex) {
-        if (job.size() < 112 || std::memcmp(job.data(), "G3SB", 4)) throw std::runtime_error("VS job");
+        if (job.size() < 112 || std::memcmp(job.data(), "G3SB", 4) || u32(job,4)!=3) throw std::runtime_error("VS job");
         count = u32(job, 32);
         const auto fetchWords = u32(job, 36), ext = u32(job, 40), resources = u32(job, 44);
         if (count > 12 || fetchWords > 256 || resources > 64 || job.size() != 112 + 4*(fetchWords+resources))
@@ -74,10 +74,10 @@ int main(int argc, char **argv) try {
         if (count) { ud.at(u32(job,24)) = 0x1000000; ud.at(u32(job,28)) = 0x2000000; }
         if (ext != 255) ud.at(ext) = 0x3000000;
         for (unsigned i = 0; i < resources; ++i) {
-            const auto item = u32(job,112+4*i), reg = item & 255, kind = (item >> 8)&255, slot = (item >> 16)&255;
+            const auto item = u32(job,112+4*i), reg = item & 255, stride = item >> 24;
             uint32_t *dst = reg < 16 ? ud.data() + reg : memory.eud.data() + reg - 16;
-            const bool record = kind == 0 && slot <= 1;
-            const uint32_t stride = record ? (slot == 0 ? 48 : 64) : 16;
+            if (stride!=16 && stride!=48 && stride!=64) throw std::runtime_error("VS stride");
+            const bool record = stride != 16;
             dst[0] = 0x4000000; dst[1] = stride << 16; dst[2] = 4096/stride; dst[3] = record ? 0x27204 : 0x77fac;
         }
         hw[0x2c4a] = u32(job,16); hw[0x2c4b] = u32(job,20);
@@ -132,9 +132,19 @@ int main(int argc, char **argv) try {
     close(fd);
     auto hit = [&](uint64_t key, bool vert) {
         Translation t{}; t.id = key; t.vertex = vert;
-        return restore(bank, desc, t);
+        return restore(bank, desc, t, false);
     };
     if (!hit(id, vertex)) throw std::runtime_error("candidate not restored for matching fixture");
+    if (!vertex) {
+        // Exercise the routing tag independently of the AIR layout verifier.
+        auto &kind = bank.objects.at(0).vertex;
+        kind = G3PrebakeIndex::SingleFragment;
+        Translation single{};
+        single.id = id;
+        if (hit(id,false) || !restore(bank,desc,single,true) || !single.singleSampleLibrary)
+            throw std::runtime_error("single-sample Metal library crossed sample modes");
+        kind = G3PrebakeIndex::Fragment;
+    }
     code.back() ^= 1;
     if (hit(id, vertex)) throw std::runtime_error("mutated program accepted");
     code.back() ^= 1;

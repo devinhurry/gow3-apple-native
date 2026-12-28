@@ -14,7 +14,9 @@
 
 struct G3PrebakeIndex {
     // The field named vertex on disk originally stored a VS/PS flag.
-    enum : uint32_t { Fragment = 0, Vertex = 1, Compute = 2 };
+    // SingleFragment retains the guest MSAA specialization but its Metal
+    // function reads a single physical sample. Never offer it to a 2x draw.
+    enum : uint32_t { Fragment = 0, Vertex = 1, Compute = 2, SingleFragment = 3 };
     using Hash = std::array<uint8_t, 32>;
     struct Header { char magic[8]; Hash requirements; uint32_t routes, objects; };
     struct Route { uint64_t id; uint32_t index, reserved; };
@@ -22,6 +24,10 @@ struct G3PrebakeIndex {
         uint64_t owner, blobOffset, libraryOffset;
         uint32_t blobBytes, libraryBytes, codeBytes, vertex;
         Hash codeHash, blobHash, libraryHash;
+        uint32_t stage() const { return vertex == SingleFragment ? Fragment : vertex; }
+        bool acceptsDraw(bool vs, bool singleSample) const {
+            return stage() == (vs ? Vertex : Fragment) && (vertex != SingleFragment || singleSample);
+        }
     };
     static_assert(sizeof(Header)==48 && sizeof(Route)==16 && sizeof(Object)==136);
     std::vector<Route> routes;
@@ -76,7 +82,7 @@ struct G3PrebakeIndex {
             return n && n <= (16u<<20) && pos >= end && pos <= size && n <= size-pos;
         };
         for (const auto &o : objects) {
-            if (!o.owner || o.vertex > Compute || o.codeBytes < 8 || o.codeBytes > 65536 || o.codeBytes%4 ||
+            if (!o.owner || o.vertex > SingleFragment || o.codeBytes < 8 || o.codeBytes > 65536 || o.codeBytes%4 ||
                 !valid(o.blobOffset,o.blobBytes) || !valid(o.libraryOffset,o.libraryBytes)) return false;
         }
         return true;

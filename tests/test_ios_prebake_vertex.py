@@ -82,9 +82,10 @@ class PrebakeVertexTests(unittest.TestCase):
             self.assertEqual(args[1], "--prebake")
             params = Path(args[2]).read_bytes()
             head = struct.unpack_from("<4sIQ8I16I", params)
-            self.assertEqual(head[:11], (b"G3SB", 2, int(self.ident, 16), 0xc0041, 12,
+            self.assertEqual(head[:11], (b"G3SB", 3, int(self.ident, 16), 0xc0041, 12,
                                          0, 2, 1, 6, 6, 3))
-            self.assertEqual(struct.unpack_from("<3I", params, 112), (8, 12 | (1 << 16), 16 | (2 << 8)))
+            self.assertEqual(struct.unpack_from("<3I", params, 112),
+                             (8 | 48 << 24, 12 | 1 << 16 | 64 << 24, 16 | 2 << 8 | 16 << 24))
             self.assertEqual(Path(args[3]).read_bytes(), self.code)
             Path(args[4]).write_bytes(b"fake serialized shader")
             return SimpleNamespace(returncode=0, stderr="")
@@ -97,6 +98,26 @@ class PrebakeVertexTests(unittest.TestCase):
             (path / "scratch").mkdir()
             result = vertex.prebake(path / "compiler", self.job, path / "scratch")
         self.assertEqual(result, b"fake serialized shader")
+
+    def test_captured_fetch_order_and_buffer_stride(self):
+        flat = bytearray(80)
+        for slot, stride in [(8, 64), (12, 64), (16, 16)]:
+            struct.pack_into("<4I", flat, slot*4, 4, stride << 16, 10,
+                             0x20077fac if stride == 16 else 0x20027204)
+        self.assertEqual(vertex._resource_word(8, 0, 0, flat) >> 24, 64)
+        self.assertEqual(vertex._resource_word(8, 0, 0, None) >> 24, 48)
+        program = dict(self.job, length=len(self.code))
+        args = (None, None, self.ident, self.header, self.code, program)
+        with patch.object(vertex, "_serialize_vertex") as serialize:
+            vertex.prebake_captured(*args, [(1234, 20 << 16, 3, 0x2005f22c)], flat)
+            self.assertEqual(serialize.call_args.args[6], [0x5f22c] + [vertex._NULL_WORD]*15)
+            with self.assertRaisesRegex(ValueError, "count"):
+                vertex.prebake_captured(*args, [], flat)
+        with self.assertRaisesRegex(ValueError, "placement"):
+            vertex._resource_word(16, 2, 0, flat[:64])
+        flat[8*4] = 1
+        with self.assertRaisesRegex(ValueError, "format"):
+            vertex._resource_word(8, 0, 0, flat)
 
     def test_reject_mismatched_code_and_header_before_invoking_compiler(self):
         for change, message in (({"code_sha256": "0"*64}, "code_sha256"),

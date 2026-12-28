@@ -18,9 +18,10 @@ ROUTE = struct.Struct("<QII")
 OBJECT = struct.Struct("<QQQIIII32s32s32s")
 MAX_RECORDS = 1 << 20
 MAX_PAYLOAD = 16 << 20
-# Preserve the original graphics discriminants. A compute record can never
-# be selected by the boolean VS/PS lookup in LiveShader.cpp.
-STAGES = ("fragment", "vertex", "compute")
+# Single-sample variants keep the guest MSAA resource specialization and
+# export an ordinary Metal fragment function with a single-sample view.
+SINGLE_FRAGMENT = 3
+STAGES = ("fragment", "vertex", "compute", "fragment")
 
 
 def tables(span):
@@ -98,7 +99,9 @@ def write(path, requirements, objects):
             f.seek(len(objects) * OBJECT.size, 1)
             entries, libraries = [], {}
             for item in objects:
-                blob = item["blob"].read_bytes()
+                blob = item["blob"]
+                if not isinstance(blob, bytes):
+                    blob = blob.read_bytes()
                 lib = item["library"].read_bytes()
                 if (sha(blob) != item["blob_sha"] or sha(lib) != item["lib_sha"] or
                         item["id"] not in item["ids"] or max(len(blob), len(lib)) > MAX_PAYLOAD):
@@ -109,8 +112,13 @@ def write(path, requirements, objects):
                 if item["lib_sha"] not in libraries:
                     libraries[item["lib_sha"]] = f.tell()
                     f.write(lib)
+                kind = STAGES.index(item["stage"])
+                if item.get("single_sample"):
+                    if kind != 0:
+                        raise ValueError("Single-sample adaptation requires a fragment shader")
+                    kind = SINGLE_FRAGMENT
                 entries.append(OBJECT.pack(int(item["id"], 16), offset, libraries[item["lib_sha"]],
-                    len(blob), len(lib), item["length"], STAGES.index(item["stage"]),
+                    len(blob), len(lib), item["length"], kind,
                     bytes.fromhex(item["code_sha256"]), sha(blob), item["lib_sha"]))
             f.seek(table)
             f.writelines(entries)
@@ -169,6 +177,8 @@ def inspect(path, start=0, size=None, *, reflect=False, air_cache=None):
                 raise ValueError("Conflicting prebake library reference")
             objects.append(dict(owner=f"{owner:016x}", ids=ids[i], stage=stage, length=code,
                                 code_sha256=codehash.hex(), gcn=blobhash.hex(), library=libhash.hex()))
+            if vert == SINGLE_FRAGMENT:
+                objects[-1]["single_sample"] = True
         if cursor != size:
             raise ValueError("Unclaimed prebake data")
     result = dict(requirements_sha256=req.hex(), routes=count, libraries=len(libraries), objects=objects)

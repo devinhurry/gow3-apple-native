@@ -63,7 +63,7 @@ static bool readGuest(void *context, uint64_t address, void *out, uint64_t size)
 // the blob to exact original code and validate both before selecting it.
 static int prebake(const char *jobPath, const char *codePath, const char *outputPath) {
     const auto job = read(jobPath, 4096), input = read(codePath, 65536);
-    need(job.size() >= 112 && !std::memcmp(job.data(), "G3SB", 4) && word(job, 4) == 2,
+    need(job.size() >= 112 && !std::memcmp(job.data(), "G3SB", 4) && word(job, 4) == 3,
          "bad prebake job header");
     uint64_t id;
     std::memcpy(&id, job.data() + 8, sizeof(id));
@@ -123,8 +123,9 @@ static int prebake(const char *jobPath, const char *codePath, const char *output
     std::array<bool, 256> extUsed{};
     for (unsigned i = 0; i < resources; ++i) {
         const uint32_t item = word(job, 112 + 4*i);
-        const uint32_t reg = item & 255, kind = (item >> 8) & 255, slot = (item >> 16) & 255;
-        need(!(item >> 24) && (kind == 0 || kind == 2), "unsupported resource seed");
+        const uint32_t reg = item & 255, kind = (item >> 8) & 255, stride = item >> 24;
+        need((stride == 16 || stride == 48 || stride == 64) && (kind == 0 || kind == 2),
+             "unsupported resource seed");
         uint32_t *seed;
         if (reg < 16) {
             need(reg <= 12, "inline resource exceeds user data");
@@ -142,13 +143,8 @@ static int prebake(const char *jobPath, const char *codePath, const char *output
             }
             seed = memory.ext.data() + at;
         }
-        // OlympusPort tools/aot/aot_main.cpp ApplyContract identifies V#s by
-        // GNM usage kind and API slot: constant buffers have 16-byte rows,
-        // VS resource 0 has 48-byte rows, VS resource 1 has 64-byte rows.
-        // Others use the generic constant-style candidate. All are only
-        // candidates: gcn_shader_is_compatible must compare the live V#.
-        const bool record = kind == 0 && slot <= 1;
-        const uint32_t stride = record ? (slot == 0 ? 48 : 64) : 16;
+        // Both static and captured candidates require a live V# comparison.
+        const bool record = stride != 16;
         seed[0] = static_cast<uint32_t>(Memory::buffer);
         seed[1] = stride << 16;
         seed[2] = 4096 / stride;

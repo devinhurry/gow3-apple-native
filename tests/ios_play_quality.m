@@ -76,6 +76,16 @@ static void samples(void) {
     NSString *result=@"texture2d<float, access::read> fs_img4 [[texture(4)]]; "
         "v = fs_img4.read(uint2(p.x, p.y), 0u).bgra;";
     assert([g3SingleSampleMSL(input) isEqual:result]);
+    NSString *zero=[input stringByReplacingOccurrencesOfString:@"gl_SampleID" withString:@"0u"];
+    assert([g3SingleSampleMSL(zero) isEqual:result]);
+    for (NSString *index in @[@"1u", @"_205"]) {
+        NSString *loop=[input stringByReplacingOccurrencesOfString:@"gl_SampleID" withString:index];
+        loop=[loop stringByReplacingOccurrencesOfString:@"v = " withString:@"v = max(x, "];
+        NSString *expected=[result stringByReplacingOccurrencesOfString:@"v = " withString:@"v = max(x, "];
+        assert([g3SingleSampleMSL(loop) isEqual:expected]);
+    }
+    assert(!g3SingleSampleMSL([input stringByReplacingOccurrencesOfString:@"fs_img4.get" withString:@"fs_img3.get"]));
+    assert(!g3SingleSampleMSL([input stringByReplacingOccurrencesOfString:@"gl_SampleID" withString:@"2u"]));
     assert(g3SingleSampleMSL(result)==result);
     assert(!g3SingleSampleMSL([input stringByAppendingString:@" x = fs_img4.read(p, 1u);"]));
     assert(!g3SingleSampleMSL(@"texture2d_ms<int> fs_img0 [[texture(0)]];"));

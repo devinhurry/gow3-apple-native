@@ -355,7 +355,7 @@ def prebake(compiler: Path, job: dict, destination: Path) -> bytes:
         if (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected) or
                 hashlib.sha256(data).hexdigest() != expected):
             raise ValueError("Shader bytes disagree with required " + field)
-    fetch_reg, table_reg, attrs, fetch_code, extension, resources = _prebake_inputs(header, usage)
+    inputs = _prebake_inputs(header, usage)
     eboot, semantics = job.get("eboot"), job.get("semantics")
     if not isinstance(eboot, bytes) or not isinstance(semantics, dict):
         raise ValueError("Expected original executable bytes and the static semantics table")
@@ -367,16 +367,61 @@ def prebake(compiler: Path, job: dict, destination: Path) -> bytes:
         raise ValueError("Invalid static semantics table")
     formats = _prebake_formats(eboot, semantics_json)
     words = _prebake_vertex_words(technique, formats, job.get("vertex_mode", "full"))
+    return _serialize_vertex(compiler, destination, ident, header, code, inputs, words)
+
+
+def prebake_captured(compiler, destination, ident, header, code, program, descriptors, flat):
+    """Use vertex formats in fetch order, with the verified local program and fetch instructions."""
+    usage = _header(header, True)
+    if (program["stage"] != "vertex" or len(code) != program["length"] or
+            hashlib.sha256(code).hexdigest() != program["code_sha256"] or
+            hashlib.sha256(header[16:]).hexdigest() != program["abi_sha256"]):
+        raise ValueError("Captured vertex program differs from local requirements")
+    inputs = _prebake_inputs(header, usage)
+    attrs = inputs[2]
+    if len(descriptors) != len(attrs):
+        raise ValueError("Captured vertex count differs from the fetch shader")
+    words = [_NULL_WORD] * 16
+    slots = set()
+    for (slot, _, _, _), descriptor in zip(attrs, descriptors):
+        if slot in slots:
+            raise ValueError("Repeated vertex fetch slot")
+        slots.add(slot)
+        # Retain only the format and component selectors. The caller builds
+        # a separate Metal vertex layout with the capture's actual strides.
+        words[slot] = descriptor[3] & 0x7ffff
+    return _serialize_vertex(compiler, destination, ident, header, code, inputs, words, flat)
+
+
+def _resource_word(reg, kind, slot, flat):
+    if flat is None:
+        # ApplyContract candidates for WADs without an SPSM snapshot.
+        stride = (48, 64)[slot] if kind == 0 and slot < 2 else 16
+    else:
+        # Reviewed VS layouts use inline buffers and at most one extended
+        # buffer at register 16. Reject a different flattened table layout.
+        if reg > 16 or (reg+4)*4 > len(flat) or (reg == 16 and len(flat) != 80):
+            raise ValueError("Unsupported captured vertex buffer placement")
+        base, desc, _, fmt = struct.unpack_from("<4I", flat, reg*4)
+        stride = desc >> 16
+        if (base & 3 or stride not in (16, 48, 64) or
+                fmt != (0x20077fac if stride == 16 else 0x20027204)):
+            raise ValueError("Unsupported captured vertex buffer format")
+    return reg | kind << 8 | slot << 16 | stride << 24
+
+
+def _serialize_vertex(compiler, destination, ident, header, code, inputs, words, flat=None):
+    fetch_reg, table_reg, attrs, fetch_code, extension, resources = inputs
     destination = Path(destination)
     if not destination.is_dir() or any(destination.iterdir()):
         raise ValueError("Destination must be an empty existing directory")
     compiler = Path(compiler).resolve(strict=True)
     rsrc1, rsrc2 = struct.unpack_from("<II", header, 16)
-    params = struct.pack("<4sIQ8I16I", b"G3SB", 2, int(ident, 16), rsrc1, rsrc2,
+    params = struct.pack("<4sIQ8I16I", b"G3SB", 3, int(ident, 16), rsrc1, rsrc2,
                          fetch_reg, table_reg, len(attrs), len(fetch_code), extension,
                          len(resources), *words)
     params += struct.pack("<" + "I" * len(resources),
-                          *(reg | kind << 8 | slot << 16 for reg, kind, slot in resources))
+                          *(_resource_word(reg, kind, slot, flat) for reg, kind, slot in resources))
     params += struct.pack("<" + "I" * len(fetch_code), *fetch_code)
     (destination / "job.bin").write_bytes(params)
     (destination / "code.bin").write_bytes(code)

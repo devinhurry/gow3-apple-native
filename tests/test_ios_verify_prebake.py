@@ -48,6 +48,27 @@ class VerifyPrebake(unittest.TestCase):
         self.assertEqual(summary['stages'], {'fragment':1,'compute':1})
         self.assertEqual(summary['counts']['texture_gcn'], 2)
 
+    def test_only_marked_guest_msaa_can_use_single_sample_air(self):
+        obj = self.bank['objects'][0]
+        binding = self.bank['bindings'][obj['library']]['textures']
+        binding['0'] = 'texture2d'
+        fields = self.rows[0].split('\t')
+        fields[13] = '14:0:0:0'
+        self.rows[0] = '\t'.join(fields)
+        with self.assertRaisesRegex(ValueError, 'texture type'):
+            self.check()
+        fields[2] = str(index.SINGLE_FRAGMENT)
+        self.rows[0] = '\t'.join(fields)
+        obj['single_sample'] = True
+        self.assertEqual(self.check()['stages']['fragment'], 1)
+        binding['0'] = 'texture2d_ms'
+        with self.assertRaisesRegex(ValueError, 'texture type'):
+            self.check()
+        fields[13] = '9:0:0:0'
+        self.rows[0] = '\t'.join(fields)
+        with self.assertRaisesRegex(ValueError, 'without a guest MSAA'):
+            self.check()
+
     def test_rejects_identity_stage_threads_and_binding_changes(self):
         for row_number, field, value in [(0,1,self.ids[1]), (0,3,'6'), (0,14,'0'*64),
                                          (1,17,'4'), (0,22,'unsupported-info')]:

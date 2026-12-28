@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/ios"))
 import pso_seed
 import spartan_pso as sp
+import spartan_shaders as fragments
 
 
 def key(mask=15, blend=0, samples=1):
@@ -76,6 +77,78 @@ class SpartanPSO(unittest.TestCase):
         with self.assertRaisesRegex(sp.Unsupported, "ambiguous"):
             r.function(module, b"b")
 
+    def test_exact_flat_bindings_and_color_target_select_the_fragment(self):
+        a, b = (sp.Module(42, "fragment", 16, 0, 0, (), bytes([x])*64) for x in [1, 2])
+        r = sp.Resolver.__new__(sp.Resolver)
+        r.layouts = {}
+        r.fragments = {(a, (81, 0)): "a"*64, (a, (80, 0)): "b"*64, (b, (80, 0)): "c"*64,
+                       (a, (80, 80)): "d"*64}
+        self.assertEqual(r.function(a, color_format=(81, 0)), [3, "a"*64])
+        self.assertEqual(r.function(a, color_format=(80, 0)), [3, "b"*64])
+        self.assertEqual(r.function(b, color_format=(80, 0)), [3, "c"*64])
+        self.assertEqual(r.function(a, color_format=(80, 80)), [3, "d"*64])
+        with self.assertRaisesRegex(sp.Unsupported, "fragment-specialization"):
+            r.function(b, color_format=(81, 0))
+
+    def test_fixed_fragment_retry_keeps_the_primary_and_does_not_count_twice(self):
+        vs = sp.Module(1, "vertex", 16, 0, 0, ())
+        ps = sp.Module(2, "fragment", 16, 1, 0, (), bytes(64))
+        r = sp.Resolver.__new__(sp.Resolver)
+        r.static = lambda m, sig: [0, m.stage]
+        r.routes = {2: [0]}
+        r.banks = ({"vertex": "vertex", "fragment": "fragment"}, {}, {"a"*64: "fragment"})
+        pipes = [(key(), vs, ps)] * 2
+        requests, missing = sp.shader_requests(pipes, r)
+        self.assertEqual((requests, missing), ({(ps, (81, 0)): None}, {}))
+        r.fragments = {}
+        self.assertEqual(len(sp.candidates(r, pipes)[0]), 1)
+        r.fragments = {(ps, (81, 0)): "a"*64}
+        rows, counts, skipped = sp.candidates(r, pipes)
+        self.assertEqual(list(counts.values()), [2, 0])
+        self.assertEqual([(d[1], d[2][9]) for _, (_, d) in rows.values()],
+                         [([0, "fragment"], 1), ([3, "a"*64], 3)])
+        with patch.object(sp.shader_image, "repository_seed", return_value=pso_seed.encode([], sp.TARGET)):
+            _, report = sp.finish(rows, counts, skipped, ["ok", "ok"], r.banks)
+        self.assertEqual(report["additional_variants"], 1)
+        self.assertEqual(report["matched_source_rows"], 2)
+        self.assertEqual(report["duplicates"], 1)
+
+    def test_viewport_variant_requires_unadjusted_vertex_and_unique_signature(self):
+        vs = sp.Module(1, "vertex", 16, 0, 0, ())
+        ps = sp.Module(2, "fragment", 16, 1, 0, (), bytes(64))
+        r = sp.Resolver.__new__(sp.Resolver)
+        r.static = lambda m, sig: [0, m.stage]
+        r.fragments = {}
+        r.routes = {1: [0, 1]}
+        r.objects = [(0, 0, 0, 0, 0, 16, 1, bytes([n])*32) for n in (1, 2)]
+        r.vertex = {0: b"", 1: b"different"}
+        kind, rows = r.descriptors(key(), vs, ps)
+        self.assertEqual(kind, "R")
+        self.assertEqual([(d[0], d[2][9]) for d in rows], [([0, "vertex"], 1), ([3, "01"*32], 3)])
+        self.assertEqual(rows[0][3:], rows[1][3:])
+        r.static = lambda m, sig: [1, "clip_vertex"] if m == vs else [0, "fragment"]
+        self.assertEqual(len(r.descriptors(key(), vs, ps)[1]), 1)
+        r.static = lambda m, sig: [0, m.stage]
+        r.vertex[1] = b""
+        self.assertEqual(len(r.descriptors(key(), vs, ps)[1]), 1)
+
+    def test_local_code_identity_and_range(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            code = bytes(range(16))
+            (root/"file").write_bytes(b"pad"+code)
+            m = sp.Module(42, "fragment", len(code), 0, 0, (), bytes(64))
+            program = dict(stage="fragment", length=len(code), code_sha256=hashlib.sha256(code).hexdigest(),
+                           abi_sha256="c"*64, sites=[dict(file="file", offset=3)])
+            programs = {f"{m.program:016x}": program}
+            self.assertEqual(fragments.read_codes(root, programs, [m, m]), {42: code})
+            program["sites"][0]["offset"] = 2
+            with self.assertRaisesRegex(ValueError, "bytes differ"):
+                fragments.read_codes(root, programs, [m])
+            program["sites"][0]["file"] = str(Path(__file__).resolve())
+            with self.assertRaisesRegex(ValueError, "program source"):
+                fragments.read_codes(root, programs, [m])
+
     def test_source_weighted_rejections_and_descriptor_dedup(self):
         banks = ({"c": "compute", "d": "compute"}, {}, {})
         a, b = (["C", [0, name]] for name in ("c", "d"))
@@ -92,6 +165,29 @@ class SpartanPSO(unittest.TestCase):
         self.assertEqual(result["new"], 0)
         self.assertEqual((result["observed_exact"], result["observed_unique"]), (1, 2))
         self.assertEqual(len(pso_seed.parse(data, pso_seed.SEED_MAGIC, sp.TARGET, banks)), 1)
+
+    def test_publication_preserves_predictions_separately_from_recorded_prefix(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = SimpleNamespace(out=root/"out", touchnx=None)
+            (root/"shaders.img").write_bytes(b"test")
+            sid = "4"*64
+            rows = [pso_seed.canonical("C", [n, ["C", [0, n]], "C"]) for n in ("recorded", "predicted")]
+            base = pso_seed.encode(rows[:1], sp.TARGET)
+            data = pso_seed.encode(rows[1:], sid)
+            merged = pso_seed.encode(rows, sid)
+            report = dict(shader_id=sid, bundled_sha256=hashlib.sha256(merged).hexdigest(),
+                          prediction_sha256=hashlib.sha256(data).hexdigest(),
+                          image_sha256=hashlib.sha256(b"test").hexdigest())
+            with patch.object(sp.shader_image, "repository_seed", return_value=base), \
+                    patch.object(sp.shader_image, "bundled_seed", return_value=merged):
+                with self.assertRaisesRegex(ValueError, "seed changed"):
+                    sp.publish(args, root, merged, report)
+                self.assertFalse(args.out.exists())
+                sp.publish(args, root, data, report)
+            self.assertEqual((args.out/"spartan.tsv").read_bytes(), data)
+            self.assertEqual((args.out/(sid+".tsv")).read_bytes(), merged)
 
 
 if __name__ == "__main__":

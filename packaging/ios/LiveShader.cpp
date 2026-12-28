@@ -23,15 +23,16 @@ namespace {
 void check(bool success, const char *message) {
     if (!success) throw std::runtime_error(message);
 }
-using Shader = std::unique_ptr<gcn_shader, decltype(&gcn_shader_destroy)>;
+using G3ShaderPtr = std::unique_ptr<gcn_shader, decltype(&gcn_shader_destroy)>;
 using Record = std::shared_ptr<const std::vector<uint8_t>>;
 struct Translation {
     Record record;
     bool restoredFromDisk = false;
+    bool singleSampleLibrary = false;
     uint64_t id;
     bool vertex;
     std::vector<uint32_t> code;
-    Shader shader{nullptr, gcn_shader_destroy};
+    G3ShaderPtr shader{nullptr, gcn_shader_destroy};
     gcn_shader_info info{};
     std::string source;
     std::vector<uint8_t> library;
@@ -40,7 +41,8 @@ struct Translation {
     G3LiveResult result(bool translated) {
         return {token, source.empty() ? nullptr : source.c_str(), translated,
                 library.empty() ? nullptr : library.data(), library.size(), this, id, slot,
-                record ? record->data() : nullptr, record ? record->size() : 0, restoredFromDisk};
+                record ? record->data() : nullptr, record ? record->size() : 0, restoredFromDisk,
+                singleSampleLibrary};
     }
 };
 
@@ -206,6 +208,7 @@ struct G3LiveCache {
     Scratch scratch[2]{};
     std::unique_ptr<G3PrebakeIndex> offline;
     bool recordCaching = false;
+    bool singleSample = false;
     struct Saved { Record bytes; G3LiveRecordView view; };
     std::unordered_map<uint64_t,std::vector<Saved>> saved;
     size_t savedCount=0;
@@ -223,6 +226,10 @@ struct G3LiveCache {
 
 G3LiveCache *g3LiveCreate() try { return new G3LiveCache; } catch (...) { return nullptr; }
 void g3LiveDestroy(G3LiveCache *cache) { delete cache; }
+
+void g3LiveSingleSample(G3LiveCache *cache,bool enabled) {
+    if (cache) cache->singleSample=enabled;
+}
 
 void g3LiveRecordCaching(G3LiveCache *cache,bool enabled) {
     if (cache) cache->recordCaching=enabled;
@@ -311,7 +318,8 @@ bool g3LiveReemitForSingleSample(G3LiveCache *cache,G3LiveResult *live) {
 // PS4Recomp ps4_gnm_shader_cache.mm Lookup. A route narrows the search,
 // it never proves compatibility. ID aliases share a verified code family.
 // Both stages use the same resource resolver as a current-session compile.
-static bool restore(const G3PrebakeIndex &table, const gcn_compile_desc &d, Translation &entry) {
+static bool restore(const G3PrebakeIndex &table, const gcn_compile_desc &d, Translation &entry,
+                    bool singleSample) {
     auto it = std::lower_bound(table.routes.begin(), table.routes.end(), entry.id,
         [](const auto &route, uint64_t id) { return route.id < id; });
     if (it == table.routes.end() || it->id != entry.id) return false;
@@ -319,13 +327,13 @@ static bool restore(const G3PrebakeIndex &table, const gcn_compile_desc &d, Tran
     std::vector<uint8_t> blob;
     for (; it != table.routes.end() && it->id == entry.id; ++it) {
         const auto &o = table.objects[it->index];
-        if (o.vertex != entry.vertex || o.codeBytes != d.code_size || o.codeHash != hash ||
+        if (!o.acceptsDraw(entry.vertex,singleSample) || o.codeBytes != d.code_size || o.codeHash != hash ||
             !table.payload(o.blobOffset, o.blobBytes, o.blobHash, blob) ||
             !G3PrebakeIndex::unpack(blob)) continue;
         gcn_shader *raw = nullptr;
         if (gcn_shader_deserialize(blob.data(), blob.size(), d.code_addr, &raw, nullptr, 0) != GCN_OK || !raw)
             continue;
-        Shader candidate(raw, gcn_shader_destroy);
+        G3ShaderPtr candidate(raw, gcn_shader_destroy);
         gcn_shader_info info{};
         gcn_shader_get_info(raw, &info);
         if (info.pgm_hash != o.owner || info.hw_stage != d.hw_stage || info.sw_stage != d.sw_stage ||
@@ -337,6 +345,7 @@ static bool restore(const G3PrebakeIndex &table, const gcn_compile_desc &d, Tran
         entry.shader = std::move(candidate);
         entry.info = info;
         entry.library = std::move(library);
+        entry.singleSampleLibrary = o.vertex == G3PrebakeIndex::SingleFragment;
         return true;
     }
     return false;
@@ -426,7 +435,7 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
     Translation entry{};
     entry.vertex = vertex;
     entry.id = id;
-    const bool baked = cache->offline && restore(*cache->offline, d, entry);
+    const bool baked = cache->offline && restore(*cache->offline, d, entry, cache->singleSample);
     auto saved=cache->saved.find(id);
     if (!baked && cache->recordCaching && saved!=cache->saved.end()) {
         const auto hash=G3PrebakeIndex::digest(d.code,uint32_t(d.code_size));
@@ -439,7 +448,7 @@ bool g3LiveResolve(G3LiveCache *cache, G3LiveMode mode, bool vertex, uint64_t id
             try {
                 gcn_shader *raw=nullptr;
                 auto status=gcn_shader_deserialize(v.blob,v.blobBytes,d.code_addr,&raw,nullptr,0);
-                Shader candidate(raw,gcn_shader_destroy);
+                G3ShaderPtr candidate(raw,gcn_shader_destroy);
                 if (status!=GCN_OK || !raw) continue;
                 gcn_shader_info info{}; gcn_shader_get_info(raw,&info);
                 if (info.pgm_hash!=id || info.code_size!=d.code_size ||

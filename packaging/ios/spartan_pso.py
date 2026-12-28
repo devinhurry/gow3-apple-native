@@ -6,9 +6,9 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 import hashlib
 import json
-import os
 from pathlib import Path
 import plistlib
+import shutil
 import struct
 import subprocess
 import sys
@@ -57,6 +57,7 @@ class Module:
     group: int
     priority: int
     inputs: tuple
+    flat: bytes = b""
 
 
 def capture(path):
@@ -84,12 +85,15 @@ def capture(path):
         ref, _, priority = r.read("IIB")
         program, stage, length, group, digest = programs[ref]
         r.vector()   # specialization serialized for the source backend
-        r.vector(4)  # user data
-        r.vector(4)  # flat buffer
+        user = r.vector(4)
+        flat = r.vector(4)
+        if stage != "compute" and (len(user) != 64 or not 64 <= len(flat) <= 4096 or user != flat[:64]):
+            raise ValueError("Invalid SPSM draw binding snapshot")
         inputs = tuple(struct.iter_unpack("<4I", r.vector(16)))
         if r.read("IQ") != (length, digest) or priority > 1 or (inputs and stage != "vertex"):
             raise ValueError("Invalid module identity or inputs")
-        modules.append(Module(program, stage, length, group, priority, inputs))
+        modules.append(Module(program, stage, length, group, priority, inputs,
+                              bytes(flat) if stage != "compute" else b""))
 
     pipes = []
     for _ in range(r.read("Q")):
@@ -192,6 +196,10 @@ def attachments(key):
     return colors
 
 
+def target_formats(colors):
+    return colors[0][0], colors[1][0]
+
+
 class Resolver:
     def __init__(self, entries, native, pins, vertex_info):
         def read(name):
@@ -206,9 +214,16 @@ class Resolver:
             self.layouts.pop(n, None)
         self.fetch = {**native["fetches"], **table["fetches"]}
         self.alias = native["variants"]
-        routes, self.objects = index.tables(entries[index.MEMBER])
-        self.banks = (exports(read("guest.metallib")), exports(native["library"]),
-                      index.library_stages(self.objects))
+        self.fragments = {}
+        self.banks = (exports(read("guest.metallib")), exports(native["library"]), {})
+        self.load_prebakes(entries[index.MEMBER], vertex_info)
+
+    def load_prebakes(self, span, vertex_info):
+        routes, self.objects = index.tables(span)
+        libraries = index.library_stages(self.objects)
+        if not self.banks[2].items() <= libraries.items():
+            raise ValueError("Lost original prebake libraries")
+        self.banks = (*self.banks[:2], libraries)
         self.routes = defaultdict(list)
         for program, i, reserved in routes:
             if reserved or i >= len(self.objects):
@@ -249,31 +264,56 @@ class Resolver:
                 return [bank, name]
         return None
 
-    def function(self, module, signature=b""):
+    def function(self, module, signature=b"", *, color_format=None):
         fixed = self.static(module, signature)
         if fixed:
             return fixed
-        choices = set()
-        for i in self.routes[module.program]:
-            obj = self.objects[i]
-            if (index.STAGES[obj[6]] == module.stage and obj[5] == module.size and
-                    (module.stage != "vertex" or self.vertex[i] == signature)):
-                choices.add(obj[-1].hex())
+        if module.stage == "fragment":
+            library = self.fragments.get((module, color_format))
+            if not library:
+                raise Unsupported("fragment-specialization")
+            return [3, library]
+        choices = self.paired(module, signature)
         if len(choices) != 1:
             raise Unsupported(module.stage + ("-ambiguous" if choices else "-unmatched"))
         return [3, choices.pop()]
 
-    def descriptor(self, key, vs, ps):
+    def paired(self, module, signature):
+        choices = set()
+        for i in self.routes.get(module.program, ()):
+            obj = self.objects[i]
+            if (index.STAGES[obj[6]] == module.stage and obj[5] == module.size and
+                    (module.stage != "vertex" or self.vertex[i] == signature)):
+                choices.add(obj[-1].hex())
+        return choices
+
+    def descriptors(self, key, vs, ps):
         if vs.stage == "compute":
-            return "C", ["C", self.function(vs)]
+            return "C", [["C", self.function(vs)]]
         if not ps:
             raise Unsupported("missing-fragment")
         colors = attachments(key)
         sig, attrs, layouts = vertex_state(vs.inputs)
-        v, f = self.function(vs, sig), self.function(ps)
-        reflection = 3 if v[0] == 3 or f[0] == 3 else 1
-        return "R", [v, f, [key[320], 0, 0, 1, 1, 3, 0, 0, 1, reflection, 0, 1],
-                     colors, attrs, layouts]
+        fmt = target_formats(colors)
+        v, f = self.function(vs, sig), self.function(ps, color_format=fmt)
+        vertices, fragments = [v], [f]
+        # Viewport orientation is dynamic and absent from the SPSM key.
+        # Without clip exports Geometry.inc can select the adjusted VS.
+        if v[0] != 3 and not v[1].startswith("clip_"):
+            adjusted = self.paired(vs, sig)
+            if len(adjusted) == 1:
+                vertices.append([3, adjusted.pop()])
+        # Geometry.inc retries the fragment if the fixed texture view cannot
+        # bind. Include that path only for a recorded change in image type.
+        if f[0] != 3 and (alternate := self.fragments.get((ps, fmt))):
+            fragments.append([3, alternate])
+        variants = []
+        for vertex in vertices:
+            for fragment in fragments:
+                reflection = 3 if vertex[0] == 3 or fragment[0] == 3 else 1
+                settings = [key[320], 0, 0, 1, 1, 3, 0, 0, 1, reflection, 0, 1]
+                variants.append([vertex, fragment, settings, colors, attrs, layouts])
+        return "R", variants
 
 
 def candidates(resolver, pipes):
@@ -281,15 +321,18 @@ def candidates(resolver, pipes):
     for i, (key, first, second) in sorted(enumerate(pipes), key=lambda p: (
             max(p[1][1].priority, p[1][2].priority if p[1][2] else 0), p[0])):
         try:
-            kind, desc = resolver.descriptor(key, first, second)
+            kind, variants = resolver.descriptors(key, first, second)
         except Unsupported as e:
             skipped[str(e)] += 1
             continue
-        ident = pso_seed.canonical(kind, desc)
-        counts[ident] += 1
-        if ident not in rows:
+        # Only the primary descriptor contributes to the source row count.
+        for j, candidate in enumerate(variants):
+            ident = pso_seed.canonical(kind, candidate)
+            counts[ident] += int(j == 0)
+            if ident in rows:
+                continue
             group = (second or first).group
-            row = [f"sp/{group}/{i}", desc] + (["C"] if kind == "C" else [])
+            row = [f"sp/{group}/{i}", candidate] + (["C"] if kind == "C" else [])
             pso_seed.validate(kind, row, resolver.banks)
             rows[ident] = (kind, row)
     return rows, counts, skipped
@@ -300,6 +343,7 @@ def span_args(entries, *names):
 
 
 def build_tools(work, deps):
+    from play_deps import shader_libraries
     src = deps / "ps4-native-mac/3rdparty/gcn-recompiler"
     gcn = deps / "shaders-macosx/gcn"
     includes = [src/"include", src/"src", src, gcn]
@@ -307,41 +351,89 @@ def build_tools(work, deps):
         "fmt/include", "magic_enum/include", "boost", "sirit/include", "sirit/src",
         "sirit/externals/SPIRV-Headers/include", "sirit/externals/SPIRV-Headers/include/spirv/unified1"))
     cc = ["xcrun", "--sdk", "macosx", "clang++", "-O2", "-arch", "arm64", "-mmacosx-version-min=26.0"]
-    subprocess.run([*cc, "-std=c++23", "-DNDEBUG", "-DFMT_USE_NONTYPE_TEMPLATE_ARGS=0",
-                    "-Wno-invalid-offsetof", "-Wno-unknown-attributes", "-Wno-deprecated-declarations",
-                    "-Wno-ignored-attributes", *["-I"+str(d) for d in includes],
-                    HERE/"SpartanVertex.cpp", gcn/"libgcn_recompiler.a", "-lz", "-o", work/"vertex"], check=True)
+    gcn_flags = [*cc, "-std=c++23", "-DNDEBUG", "-DFMT_USE_NONTYPE_TEMPLATE_ARGS=0",
+                 "-Wno-invalid-offsetof", "-Wno-unknown-attributes", "-Wno-deprecated-declarations",
+                 "-Wno-ignored-attributes", *["-I"+str(d) for d in includes]]
+    subprocess.run([*gcn_flags, HERE/"SpartanVertex.cpp", gcn/"libgcn_recompiler.a",
+                    "-lz", "-o", work/"vertex"], check=True)
     objc = ["-fobjc-arc", "-fblocks"]
+    subprocess.run([*gcn_flags, *objc, "-I"+str(deps/"spirv-cross"), "-dynamiclib",
+                    HERE/"SpartanFragment.mm", *shader_libraries(deps, "macosx"), "-framework", "Metal",
+                    "-framework", "Foundation", "-lz", "-o", work/"fragment.dylib"], check=True)
     subprocess.run([*cc, *objc, "-std=c++20", "-c", HERE/"SpartanProbe.mm", "-o", work/"probe.o"], check=True)
     subprocess.run([*cc, *objc, HERE/"MetalPipelines.m", HERE/"MetalArchive.m", work/"probe.o",
                     "-framework", "Metal", "-framework", "Foundation", "-lz", "-o", work/"probe"], check=True)
 
 
+def shader_requests(pipes, resolver):
+    fragments, vertices = {}, {}
+    for key, vs, ps in pipes:
+        if not ps:
+            continue
+        try:
+            fmt = target_formats(attachments(key))
+            signature, _, _ = vertex_state(vs.inputs)
+        except Unsupported:
+            continue  # counted by candidates(), along with other unsupported states
+        if resolver.routes.get(ps.program):
+            fragments[ps, fmt] = None
+        try:
+            resolver.function(vs, signature)
+        except Unsupported as exc:
+            if str(exc) == "vertex-unmatched":
+                vertices.setdefault((vs.program, signature), vs)
+    return fragments, vertices
+
+
 def convert(a, work):
     from shader_package import graphics_pins_for_inspection
+    import shader_requirements
+    import spartan_shaders
     pipes = capture(a.spm)
     pins = graphics_pins_for_inspection(plistlib.loads(a.pair.read_bytes()), a.image)
     if not pins.get("play") or pins["shader_id"] != TARGET:
         raise ValueError("Expected the verified CUSA01740 Play Pair for this conversion")
     native = shader_image.native_payload(shader_image.read_native(a.touchnx, a.image, pins))
     entries = shader_image.resources(a.touchnx).dm_entries(a.image)
+    required = shader_requirements.load(a.requirements, shader_requirements.SCHEMA)
     build_tools(work, a.deps)
     vertex = subprocess.check_output([work/"vertex", a.image, *span_args(entries, index.MEMBER)], text=True)
     resolver = Resolver(entries, native, pins, vertex)
     observations = [pso_seed.parse(pso_seed.read_bounded(path), pso_seed.CAPTURE_MAGIC, TARGET, resolver.banks)
                     for path in a.capture]
+    combined, resolver.fragments, stats = spartan_shaders.generate(
+        work, a.deps, a.cache, a.jobs, a.dump, required, entries[index.MEMBER], resolver,
+        *shader_requests(pipes, resolver))
+    return probe(a, work, pipes, pins, native, resolver, observations, combined, stats)
+
+
+def probe(a, work, pipes, pins, native, resolver, observations, combined, stats):
+    image = work / "shaders.img"
+    new = shader_image.pack(a.touchnx, a.image, None, image, prebake=combined, requirements=a.requirements)
+    entries = shader_image.resources(a.touchnx).dm_entries(image)
+    # Only the specialization bank can change. The observed prefix and the
+    # static/vertex choices are valid only while all original routes survive.
+    extra = shader_image.native_payload(b"".join(entries[shader_image.NATIVE].chunks()))
+    if extra != native:
+        raise ValueError("Repacking changed the native library, layouts or checked routes")
+    vertex = subprocess.check_output([work/"vertex", image, *span_args(entries, index.MEMBER)], text=True)
+    resolver.load_prebakes(entries[index.MEMBER], vertex)
     rows, counts, skipped = candidates(resolver, pipes)
     print(f"Probing {len(rows)} unique pipelines. Skipped {dict(skipped)}", file=sys.stderr, flush=True)
-    results = subprocess.check_output([work/"probe", a.image, *span_args(
+    results = subprocess.check_output([work/"probe", image, *span_args(
         entries, "graphics/guest.metallib", shader_image.NATIVE, index.MEMBER)],
         text=True, input="".join(k[2:] + "\n" for k in rows)).splitlines()
-    with a.image.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").digest() != pins["shader_image_sha256"]:
-            raise ValueError("Paired shaders.img changed during Metal compilation")
-    return finish(rows, counts, skipped, results, resolver.banks, observations)
+    for path, pair in ((a.image, pins), (image, new)):
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").digest() != pair["shader_image_sha256"]:
+                raise ValueError("Paired shaders.img changed during conversion")
+    data, report = finish(rows, counts, skipped, results, resolver.banks, observations, new["shader_id"])
+    report.update(**stats, fingerprint=new["seed_fingerprint"], base_shader_id=TARGET,
+                  image_sha256=new["shader_image_sha256"].hex())
+    return data, report
 
 
-def finish(rows, counts, skipped, results, banks, observations=()):
+def finish(rows, counts, skipped, results, banks, observations=(), shader_id=TARGET):
     if len(results) != len(rows) or set(results) - {"ok", "rejected"}:
         raise ValueError("Incomplete native Metal results")
     base = pso_seed.parse(shader_image.repository_seed(TARGET), pso_seed.SEED_MAGIC, TARGET, banks)
@@ -352,13 +444,15 @@ def finish(rows, counts, skipped, results, banks, observations=()):
     matched = sum(counts[k] for k in accepted)
     rejected = sum(counts.values()) - matched
     merged = pso_seed.merge_rows([base, accepted.values()])
-    bundle = pso_seed.encode(merged, TARGET)
+    bundle = pso_seed.encode(merged, shader_id)
     # Keep all compiled predictions separate from observed demand. A future
     # review can change the captured prefix without re-running the converter.
-    data = pso_seed.encode(pso_seed.merge_rows([accepted.values()]), TARGET)
-    report = dict(shader_id=TARGET, source_sha256=SOURCE, source_rows=sum(counts.values())+sum(skipped.values()),
+    data = pso_seed.encode(pso_seed.merge_rows([accepted.values()]), shader_id)
+    primary = sum(counts[k] > 0 for k in accepted)
+    report = dict(shader_id=shader_id, source_sha256=SOURCE, source_rows=sum(counts.values())+sum(skipped.values()),
                   skipped=dict(skipped), matched_source_rows=matched, compile_rejected_source_rows=rejected,
-                  unique_tested=len(rows), unique_compiled=len(accepted), duplicates=matched-len(accepted),
+                  unique_tested=len(rows), unique_compiled=len(accepted), duplicates=matched-primary,
+                  additional_variants=len(accepted)-primary,
                   unique_by_kind=dict(Counter(k for k, _ in accepted.values())),
                   already_captured=len(known.intersection(accepted)), new=len(accepted.keys()-known),
                   bundled_rows=len(merged), bundled_bytes=len(bundle),
@@ -370,28 +464,46 @@ def finish(rows, counts, skipped, results, banks, observations=()):
     return data, report
 
 
+def publish(a, work, data, report):
+    sid = report["shader_id"]
+    base = pso_seed.iter_rows(shader_image.repository_seed(TARGET), pso_seed.SEED_MAGIC, TARGET)
+    predictions = pso_seed.iter_rows(data, pso_seed.SEED_MAGIC, sid)
+    bundle = pso_seed.encode(pso_seed.merge_rows([base, predictions]), sid)
+    if (hashlib.sha256(data).hexdigest() != report["prediction_sha256"] or
+            hashlib.sha256(bundle).hexdigest() != report["bundled_sha256"]):
+        raise ValueError("PSO seed changed during conversion")
+    with tempfile.TemporaryDirectory(dir=a.out.parent) as d:
+        stage = Path(d) / "result"
+        stage.mkdir()
+        image = stage / "shaders.img"
+        shutil.copyfile(work / "shaders.img", image)
+        with image.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != report["image_sha256"]:
+                raise ValueError("Changed shader image on publication")
+        (stage / (sid + ".tsv")).write_bytes(bundle)
+        (stage / "spartan.tsv").write_bytes(data)
+        if shader_image.bundled_seed(a.touchnx, image, sid) != bundle:
+            raise ValueError("Packaged PSO seed does not match the conversion")
+        (stage / "conversion.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        stage.rename(a.out)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("spm", "touchnx", "image", "pair", "deps", "work"):
+    for name in ("spm", "touchnx", "image", "pair", "deps", "work", "dump", "requirements", "cache", "out"):
         parser.add_argument("--"+name, type=Path, required=True)
+    parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--capture", type=Path, action="append", default=[],
-                        help="Compare exact descriptors with demand captures, without adding them to the predictions")
-    parser.add_argument("--install", action="store_true", help="Update the tracked SpartanPort seed for Mac and iPhone Play")
+                        help="Compare immutable demand descriptors without adding them to the predictions")
     a = parser.parse_args()
-    if not a.work.is_dir():
-        parser.error("--work must be an existing disposable Mac build directory")
+    if not a.work.is_dir() or not 1 <= a.jobs <= 32:
+        parser.error("Use an existing Mac work directory and 1 to 32 workers")
+    if a.out.exists() or a.out.is_symlink() or not a.out.parent.is_dir():
+        parser.error("--out must name a new result directory under an existing parent")
     with tempfile.TemporaryDirectory(dir=a.work) as tmp:
-        data, report = convert(a, Path(tmp))
-    if a.install:
-        dest = shader_image.spartan_seed_path()
-        if dest.is_symlink() or dest.parent.is_symlink():
-            raise ValueError("Unexpected SpartanPort PSO seed symlink")
-        dest.parent.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
-            new = Path(tmp) / "seed.tsv"
-            new.write_bytes(data)
-            os.replace(new, dest)
-        report["installed"] = str(dest)
+        work = Path(tmp)
+        data, report = convert(a, work)
+        publish(a, work, data, report)
     print(json.dumps(report, indent=2, sort_keys=True))
 
 

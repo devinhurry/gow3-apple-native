@@ -16,6 +16,7 @@ sys.path.insert(0, str(IOS))
 import play
 import prebake_index
 import prebake_metal
+import pso_seed
 import shader_image as image
 
 
@@ -43,6 +44,27 @@ class ShaderImage(unittest.TestCase):
         self.rf.pack(self.base, entries)
         self.native.write_bytes(plistlib.dumps(dict(library=b"MTLBsupplement", layouts={},
             fetches={}, variants={}, compiled=dict(version=1)), fmt=plistlib.FMT_BINARY))
+
+    def test_converted_image_requires_its_source_directory_seed(self):
+        sid = "4"*64
+        packed = self.rf.Span(self.base)
+        obj = (0, 0, 0, 0, 0, 0, prebake_index.SINGLE_FRAGMENT, b"a"*32)
+        entries = {prebake_index.MEMBER: packed, "graphics/guest.metallib": packed,
+                   image.NATIVE: self.rf.Span(self.native)}
+        row = pso_seed.canonical("C", ["test", ["C", [0, "known_compute"]], "C"])
+        seed = self.root/(sid+".tsv")
+        with patch.object(self.rf, "dm_entries", return_value=entries), \
+                patch.object(prebake_index, "tables", return_value=([], [obj])), \
+                patch("metal_exports.exports", return_value={"known_compute":"compute"}):
+            def bundle():
+                return image.bundled_seed(self.tn, self.output, sid, source_dir=self.root)
+            with self.assertRaisesRegex(ValueError, "required SpartanPort"):
+                bundle()
+            seed.write_bytes(pso_seed.encode([row], "5"*64))
+            with self.assertRaisesRegex(ValueError, "identity"):
+                bundle()
+            seed.write_bytes(pso_seed.encode([row], sid))
+            self.assertEqual(bundle(), seed.read_bytes())
 
     def test_touchnx_ids_and_repacking(self):
         previous = self.base.read_bytes()

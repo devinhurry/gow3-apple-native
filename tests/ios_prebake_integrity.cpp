@@ -14,6 +14,13 @@ int main() {
     std::memcpy(h.magic,"G3PREB01",8);h.routes=h.objects=1;
     G3PrebakeIndex::Route r{13,0,0};
     G3PrebakeIndex::Object o{};
+    o.vertex=G3PrebakeIndex::SingleFragment;
+    assert(o.stage()==G3PrebakeIndex::Fragment && o.acceptsDraw(false,true));
+    assert(!o.acceptsDraw(true,true) && !o.acceptsDraw(false,false));
+    o.vertex=G3PrebakeIndex::Compute;
+    assert(!o.acceptsDraw(true,true) && !o.acceptsDraw(false,true));
+    o.vertex=G3PrebakeIndex::Fragment;
+    assert(o.acceptsDraw(false,true) && o.acceptsDraw(false,false));
     unsigned char gcn[8]={'G','C','N','S',1},metal[8]={'M','T','L','B',1};
     const size_t prefix=sizeof h+sizeof r+sizeof o;
     o.owner=13;o.blobOffset=prefix;o.libraryOffset=prefix+8;o.blobBytes=o.libraryBytes=o.codeBytes=8;

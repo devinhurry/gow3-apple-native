@@ -58,9 +58,12 @@ typedef struct {
     const void *record; // borrowed; publish only after the corresponding draw is encoded
     size_t recordSize;
     bool restoredFromDisk;
+    bool singleSampleLibrary;
 } G3LiveResult;
 
 G3LiveCache *g3LiveCreate(void);
+// Set once, before resolving the first draw on the serial worker.
+void g3LiveSingleSample(G3LiveCache *,bool enabled);
 void g3LiveRecordCaching(G3LiveCache *,bool enabled);
 bool g3LiveAddRecord(G3LiveCache *,const void *,size_t);
 void g3LiveDestroy(G3LiveCache *);

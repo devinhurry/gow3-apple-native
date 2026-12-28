@@ -62,6 +62,21 @@ class PrebakeIndex(unittest.TestCase):
         embedded.write_bytes(b'prefix'+path.read_bytes()+b'suffix')
         self.assertEqual(index.inspect(embedded, 6, path.stat().st_size), report)
 
+    def test_single_sample_stage_keeps_fragment_export(self):
+        key = '0000000000000001'
+        path = self.root/'single.bin'
+        item = dict(self.item(key, [key]), single_sample=True, blob=self.blob.read_bytes())
+        index.write(path, 'a'*64, [item])
+        obj = index.inspect(path)['objects'][0]
+        self.assertTrue(obj['single_sample'])
+        self.assertEqual(obj['stage'], 'fragment')
+        record = index.OBJECT.unpack_from(path.read_bytes(), index.HEADER.size + index.ROUTE.size)
+        self.assertEqual(record[6], index.SINGLE_FRAGMENT)
+        self.assertEqual(index.library_stages([record]), {obj['library']: 'fragment'})
+        for stage in ('vertex', 'compute'):
+            with self.assertRaisesRegex(ValueError, 'fragment shader'):
+                index.write(path, 'a'*64, [dict(item, stage=stage)])
+
     def test_final_air_checks_the_sixteenth_texture_and_sampler(self):
         owner = "0000000000000001"
         compiler = prebake_metal.PrebakeMetal(self.root/'cache')

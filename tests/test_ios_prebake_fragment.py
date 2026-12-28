@@ -349,6 +349,53 @@ int main(int argc, char** argv) {
                 (base / (mode + '.gcns')).write_bytes(blob)
                 subprocess.run([checker, base / (mode + '.gcns'), mode], check=True)
 
+            # A captured sampler change must regenerate the same shader as
+            # compiling that specialization directly, even with one library.
+            import ctypes
+            import prebake_shaders
+            import spartan_pso
+            import spartan_shaders
+            spartan_pso.build_tools(base, deps)
+            bridge = base/'fragment.dylib'
+            source = prebake_shaders.source_reader(bridge)
+            specialize = spartan_shaders.compiler(bridge)
+            pid = int(j['id'], 16)
+            out = spartan_shaders.Output()
+
+            def convert(data, fmt, second=0):
+                return specialize(blob, len(blob), pid, pid, j['code'], len(j['code']),
+                                  data, len(data), fmt, second, ctypes.byref(out))
+
+            initial = (base/'srgb/job.bin').read_bytes()[16:80]
+            self.assertEqual(convert(initial, 80), 0)
+            self.assertEqual(convert(initial, 81), 1)
+            direct = base/'direct'
+            direct.mkdir()
+            j['fragment_mode'] = dict(color='srgb', sampler='degamma')
+            expected = fragment.prebake(compiler, j, direct)
+            captured = (direct/'job.bin').read_bytes()[16:80]
+            self.assertNotEqual(initial, captured)
+            self.assertEqual(convert(captured, 81), 2, out.error)
+            self.assertFalse(out.single)
+            self.assertFalse(out.changed_view)
+            self.assertEqual(source(expected, j), out.source)
+            self.assertEqual(source(ctypes.string_at(out.blob, out.size), j), out.source)
+            self.assertEqual(convert(captured[:60], 81), -1)
+
+            # A declared second export can be disabled by the pipeline.
+            # Check the resulting GCN runtime against the one-target registers.
+            dual = base/'dual'
+            dual.mkdir()
+            struct.pack_into('<I', ps, 28, 0x99)
+            j['ps_header'] = bytes(ps)
+            j['abi_sha256'] = hashlib.sha256(ps[16:]).hexdigest()
+            j['fragment_mode'] = 'srgb'
+            blob = fragment.prebake(compiler, j, dual)
+            self.assertEqual(convert(initial, 81, 81), 1, out.error)
+            self.assertEqual(convert(initial, 81), 2, out.error)
+            (base/'single.gcns').write_bytes(ctypes.string_at(out.blob, out.size))
+            subprocess.run([checker, base/'single.gcns', 'srgb'], check=True)
+
 
 if __name__ == '__main__':
     unittest.main()

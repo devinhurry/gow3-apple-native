@@ -3686,6 +3686,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #ifdef GOW3_IOS_PLAY
 #if G3_PLAY_ASPECT
     _singleSample=_playQuality.singleSample;
+    g3LiveSingleSample(_liveShaders,_singleSample);
     const bool *fx=_playQuality.enabled;
     g3RenderLog("G3 Play quality msaa=%u shadows=%d ssao=%d motion_blur=%d dof=%d bloom=%d soft_particles=%d",
                 _singleSample ? 1u : 2u,fx[G3Shadows],fx[G3SSAO],fx[G3MotionBlur],

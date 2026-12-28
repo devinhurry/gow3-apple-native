@@ -38,6 +38,10 @@ def bridge(deps, work):
                     "-I", deps/"ps4-native-mac/3rdparty/gcn-recompiler/include",
                     "-I", deps/"spirv-cross", HERE/"PrebakeTool.cpp", *shader_libraries(deps, "macosx"),
                     "-framework", "Foundation", "-framework", "Metal", "-lz", "-o", path], check=True)
+    return source_reader(path)
+
+
+def source_reader(path):
     fn = ctypes.CDLL(str(path)).g3PrebakeSource
     fn.restype = ctypes.c_char_p
     fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_bool, ctypes.c_uint64,

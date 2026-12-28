@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 _SHAPES = {8:'texture2d', 9:'texture2d', 10:'texture3d', 11:'texture2d_array',
            12:'texture2d_array', 13:'texture2d_array', 14:'texture2d_ms',
            15:'texture2d_ms_array'}
-_STAGES = ((0, 0, 'fragment'), (1, 3, 'vertex'), (6, 5, 'compute'))
+_STAGES = ((0, 0, 'fragment'), (1, 3, 'vertex'), (6, 5, 'compute'), (0, 0, 'fragment'))
 
 
 def _fail(message):
@@ -112,6 +112,7 @@ def _verify_rows(rows, image, offset, length, requirements, bank):
         threads = list(map(int,fields[17:20]))
         location, size = map(int,fields[20:22])
         if (not 0 <= stage < len(_STAGES) or (hw, sw, obj['stage']) != _STAGES[stage] or
+                (stage == index.SINGLE_FRAGMENT) != obj.get('single_sample', False) or
                 fields[22] != '-' or owner != obj['owner'] or owner != actual_owner or
                 code != obj['length'] or raw != obj['gcn'] or lib != obj['library'] or
                 codehash != obj['code_sha256'] or len(buffers) != nb or len(images) != ni):
@@ -151,8 +152,13 @@ def _verify_rows(rows, image, offset, length, requirements, bank):
                     omitted['vertex_clip_plane_buffer'] += 1
                 else:
                     omitted[kind] += 1
+        single = stage == index.SINGLE_FRAGMENT
+        if single and not any(image[0] == 14 for image in images):
+            _fail(f'single-sample library without a guest MSAA texture for {owner}')
         for slot, actual in textures.items():
-            if slot >= len(images) or _SHAPES.get(images[slot][0]) != actual:
+            shape = images[slot][0]
+            expected = 'texture2d' if single and shape == 14 else _SHAPES.get(shape)
+            if expected != actual:
                 _fail(f'AIR texture type differs from GCN at {owner} slot {slot}')
         if 28 in signature['buffers'] and stage != 1:
             _fail(f'nonvertex AIR contains a viewport buffer for {owner}')
