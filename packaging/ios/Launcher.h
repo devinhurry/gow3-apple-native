@@ -251,9 +251,8 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _choose=g3Button(_home,@"着色器",nil,NULL);
     _editions.hidden=YES;
     _memory=g3Text(_home,nil);
-    _build=g3Text(_home,[NSString stringWithFormat:@"v%@　·　构建 %@　·　%@　·　%@",
-        [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
-        [bundle objectForInfoDictionaryKey:@"CFBundleVersion"],build[@"revision"],build[@"date"]]);
+    _build=g3Text(_home,[NSString stringWithFormat:@"v%@　·　%@　·　%@",
+        [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],build[@"revision"],build[@"date"]]);
     _build.textColor=[g3Ivory() colorWithAlphaComponent:.75];
     _settings=[UIView new]; [self addSubview:_settings];
     _settings.backgroundColor=[UIColor colorWithWhite:.025 alpha:.74];
