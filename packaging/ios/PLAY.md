@@ -444,6 +444,7 @@ GPU、首帧，以及筛选后的 ARM64、GNM、Metal 与 VideoOut 实际诊断�
 在「文件 → 我的 iPhone → 战神 III」中，完整版和精简版使用 `save/`，
 开场版使用 `opening/save/`。自动存档在对应目录的 `AUTOSAVE/SAVEDATA`。
 退出游戏后再复制整个 `save` 文件夹，以保留各存档的元数据。
+要把自动档另存为独立的手动槽，参见[制作和导入练习存档](../../docs/checkpoint-zh.md)。
 
 更新后首次启动对应版本时，应用会把旧存档从私有的 Application Support
 移到上述目录。如果目标目录已存在，应用会提示先将其改名，避免覆盖。
