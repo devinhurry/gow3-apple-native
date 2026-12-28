@@ -217,7 +217,7 @@ int main(void) {
             with subprocess.Popen([binary, docs, "indexed-depth-alert"]) as blocked:
                 try:
                     deadline = time.monotonic() + 3
-                    detail = "indexed-depth: reason=color-depth-samples draw=960x540"
+                    detail = "indexed-depth: reason=color-depth-samples guestDraw=960x540"
                     depth_alert_log = ""
                     while time.monotonic() < deadline:
                         depth_alert_log = read_during_launch()
@@ -241,11 +241,11 @@ int main(void) {
             self.assertIn("reason=Metal 4 dual color pass recoverable=0 detail=dual-color: stage=source-owner "
                           "draw=1564x720 pitch=1664 sourceSamples=1 owner=invalidated", unknown_log)
             self.assertIn("detail=indexed-color: target=primary owner=invalidated cause=writeback "
-                          "draw=1564x720 samples=1", unknown_log)
+                          "guestDraw=1564x720 guestSamples=1", unknown_log)
             self.assertIn("detail=indexed: stage=surface-owner location=Geometry.inc:1053 "
-                          "draw=1564x720 samples=2 indices=1200 surfaces=42 hostSamples=2 "
-                          "target=1280x720/1x owner=invalidated cause=writeback "
-                          "vs=8cc3878b10b611ad ps=8cc3878b48737082 job=97842 packetWord=214295 opcode=0x27",
+                          "guestDraw=1564x720 guestSamples=2 indices=1200 surfaces=42 hostSamples=1 "
+                          "logicalTarget=1564x720 metalTexture=1172x540/1x owner=invalidated cause=writeback "
+                          "vs=8cc3878b10b611ad ps=8cc3878b48737082 scene=1172x540 msaa=1x job=97842 packetWord=214295 opcode=0x27",
                           unknown_log)
             self.assertIn("detail=indexed: stage=replay-begin location=Screen.m:2359", unknown_log)
             self.assertNotIn("/private/", unknown_log)

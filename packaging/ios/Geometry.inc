@@ -788,11 +788,12 @@ static void g3CaptureMissing(const G3Draw *draw) {
 static BOOL g3DrawFailure(const G3Draw *draw,G3IndexedStage stage,unsigned line,const G3SurfaceFailure *surface) {
     g3_render_indexed_failure(draw,stage,G3IxGeometry,line,surface);
     if (surface)
-        g3RenderLog("gnm-indexed-surface surfaces=%u hostSamples=%u target=%ux%u/%ux owner=%s cause=%s",
-                    surface->count,surface->hostSamples,surface->width,surface->height,surface->samples,
+        g3RenderLog("gnm-indexed-surface surfaces=%u hostSamples=%u logicalTarget=%ux%u metalTexture=%ux%u/%ux owner=%s cause=%s",
+                    surface->count,surface->hostSamples,surface->width,surface->height,
+                    surface->textureWidth,surface->textureHeight,surface->samples,
                     g3_depth_owner_reason(surface->status.owner),g3_color_invalidation_reason(surface->status.cause));
     const uint32_t *c=draw->context;
-    g3RenderLog("gnm-geometry-rejected line=%u stage=%s vs=%016llx ps=%016llx indices=%u width=%u height=%u format=%x mask=%x control=%x samples=%u",
+    g3RenderLog("gnm-geometry-rejected line=%u stage=%s vs=%016llx ps=%016llx indices=%u guestDraw=%ux%u format=%x mask=%x control=%x guestSamples=%u",
            line,g3_indexed_stage_name(stage),draw->vs,draw->ps,draw->index_count,draw->width,draw->height,draw->format,
            c[0x8e]&c[0x8f],c[0x200],draw->color_samples);
     return NO;
@@ -1060,6 +1061,8 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                     G3PlayExtent actual=g3LogicalSize(base);
                     failure.width=actual.width;
                     failure.height=actual.height;
+                    failure.textureWidth=(unsigned)base.width;
+                    failure.textureHeight=(unsigned)base.height;
                     failure.samples=(unsigned)base.sampleCount;
                     failure.stage=base.sampleCount!=samples ? G3IxSurfaceSamples : G3IxSurfaceExtent;
                 }
@@ -1127,7 +1130,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                 color && (info.depth.width!=info.color.width || info.depth.height!=info.color.height),
                 color && info.depth.samples!=info.color.samples);
             g3_render_depth_attachment_failure(why,draw->vs,draw->ps,__LINE__,&info);
-            g3RenderLog("gnm-indexed-depth-rejected reason=%s draw=%ux%u depth=%ux%u/%ux format=%u color=%ux%u/%ux format=%u owner=%s",
+            g3RenderLog("gnm-indexed-depth-rejected reason=%s guestDraw=%ux%u depth=%ux%u/%ux format=%u color=%ux%u/%ux format=%u owner=%s",
                 g3_depth_attachment_reason(why),info.drawWidth,info.drawHeight,info.depth.width,info.depth.height,
                 info.depth.samples,info.depth.format,info.color.width,info.color.height,info.color.samples,info.color.format,
                 g3_depth_owner_reason(info.owner));

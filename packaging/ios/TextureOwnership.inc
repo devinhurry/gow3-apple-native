@@ -299,7 +299,8 @@ static id<MTLTexture> g3SurfaceReject(G3SurfaceFailure *failure,G3IndexedStage s
     if (failure) {
         G3PlayExtent previous=g3LogicalSize(prior);
         *failure=(G3SurfaceFailure){.count=(unsigned)G3_SURFACE_COUNT,.hostSamples=(unsigned)samples,
-            .width=previous.width,.height=previous.height,.samples=(unsigned)prior.sampleCount};
+            .width=previous.width,.height=previous.height,
+            .textureWidth=(unsigned)prior.width,.textureHeight=(unsigned)prior.height,.samples=(unsigned)prior.sampleCount};
     }
     // Registration and invalidation use the same physical index on both OSes.
     if (prior) {

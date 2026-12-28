@@ -20,6 +20,7 @@ typedef struct {
     G3IndexedStage stage;
     G3IndexedSite site;
     unsigned indices;
+    unsigned sceneWidth,sceneHeight,msaa;
     G3SurfaceFailure surface;
 } G3AttachmentFailure;
 static char dualFailure[160];
@@ -148,6 +149,14 @@ const char *g3_indexed_stage_name(G3IndexedStage stage) {
 static bool indexedPending(void) {
     return depthPending.reason || depthPending.colorSlot || depthPending.stage;
 }
+// Capture the active scene on the submit thread, before another frame can
+// apply a resize. The guest packet retains its original extent and samples.
+void g3_render_indexed_scene(unsigned width,unsigned height,unsigned msaa) {
+    if (!depthPendingJob || !indexedPending() || depthPending.msaa) return;
+    depthPending.sceneWidth=width;
+    depthPending.sceneHeight=height;
+    depthPending.msaa=msaa;
+}
 void g3_render_indexed_failure(const G3Draw *draw,G3IndexedStage stage,G3IndexedSite site,
                                unsigned line,const G3SurfaceFailure *surface) {
     // Keep only bounded values from the synchronous callback, never guest
@@ -243,21 +252,21 @@ void g3_render_stop_report(char *out,unsigned capacity,uint64_t depthReceipt) {
     if(depthReceipt && depthReceipt==depthWinner.receipt && depthWinner.failure.stage) {
         const G3AttachmentFailure *f=&depthWinner.failure;
         const char *file=f->site==G3IxBootstrap ? "Bootstrap.c" : f->site==G3IxScreen ? "Screen.m" : "Geometry.inc";
-        snprintf(out,capacity,"\nindexed: stage=%s location=%s:%u draw=%ux%u samples=%u indices=%u",
+        snprintf(out,capacity,"\nindexed: stage=%s location=%s:%u guestDraw=%ux%u guestSamples=%u indices=%u",
                  g3_indexed_stage_name(f->stage),file,f->line,f->info.drawWidth,f->info.drawHeight,
                  f->info.color.samples,f->indices);
         const G3SurfaceFailure *s=&f->surface;
         if (s->stage) {
             size_t k=strlen(out);
-            snprintf(out+k,capacity-k,"\nsurfaces=%u hostSamples=%u target=%ux%u/%ux owner=%s cause=%s",
-                     s->count,s->hostSamples,s->width,s->height,s->samples,
+            snprintf(out+k,capacity-k,"\nsurfaces=%u hostSamples=%u logicalTarget=%ux%u metalTexture=%ux%u/%ux owner=%s cause=%s",
+                     s->count,s->hostSamples,s->width,s->height,s->textureWidth,s->textureHeight,s->samples,
                      g3_depth_owner_reason(s->status.owner),g3_color_invalidation_reason(s->status.cause));
         }
         size_t k=strlen(out);
         snprintf(out+k,capacity-k,"\nvs=%016llx ps=%016llx",f->vs,f->ps);
     } else if(depthReceipt && depthReceipt==depthWinner.receipt && depthWinner.failure.colorSlot) {
         const G3AttachmentFailure *f=&depthWinner.failure;
-        snprintf(out,capacity,"\nindexed-color: target=%s owner=%s cause=%s draw=%ux%u samples=%u"
+        snprintf(out,capacity,"\nindexed-color: target=%s owner=%s cause=%s guestDraw=%ux%u guestSamples=%u"
                  "\nvs=%016llx ps=%016llx location=Geometry.inc:%u",
                  f->colorSlot==1 ? "primary" : "secondary",g3_depth_owner_reason(f->colorStatus.owner),
                  g3_color_invalidation_reason(f->colorStatus.cause),f->info.drawWidth,f->info.drawHeight,
@@ -268,7 +277,7 @@ void g3_render_stop_report(char *out,unsigned capacity,uint64_t depthReceipt) {
         size_t k=strlen(out);
         const char *owner=g3_depth_owner_reason(r->owner);
         snprintf(out+k,capacity-k,
-                 "\nindexed-depth: reason=%s draw=%ux%u depth=%ux%u/%ux format=%u color=%ux%u/%ux format=%u owner=%s"
+                 "\nindexed-depth: reason=%s guestDraw=%ux%u depth=%ux%u/%ux format=%u color=%ux%u/%ux format=%u owner=%s"
                  "\nvs=%016llx ps=%016llx location=Geometry.inc:%u",
                  g3_depth_attachment_reason(depthFailure.reason),r->drawWidth,r->drawHeight,
                  r->depth.width,r->depth.height,r->depth.samples,r->depth.format,
@@ -283,6 +292,11 @@ void g3_render_stop_report(char *out,unsigned capacity,uint64_t depthReceipt) {
     }
     if (depthReceipt && depthReceipt==depthWinner.receipt) {
         size_t k=strlen(out);
+        const G3AttachmentFailure *f=&depthWinner.failure;
+        if (f->msaa) {
+            snprintf(out+k,capacity-k,"\nscene=%ux%u msaa=%ux",f->sceneWidth,f->sceneHeight,f->msaa);
+            k=strlen(out);
+        }
         snprintf(out+k,capacity-k,"\njob=%llu packetWord=%u opcode=0x%x",
                  (unsigned long long)depthWinner.job,depthWinner.packet.packetWord,depthWinner.packet.opcode);
     }

@@ -78,7 +78,7 @@ int main(void) {
     assert(receipt);
     g3_render_stop_report(report,sizeof(report),receipt+1); assert(!report[0]);
     g3_render_stop_report(report,sizeof(report),receipt);
-    assert(strstr(report,"indexed-depth: reason=color-depth-samples draw=960x540"));
+    assert(strstr(report,"indexed-depth: reason=color-depth-samples guestDraw=960x540"));
     assert(strstr(report,"depth=960x540/2x format=260 color=960x540/1x format=80 owner=valid"));
     assert(strstr(report,"vs=16e114da5547ec23 ps=16e114da9da4908f location=Geometry.inc:828"));
     assert(!strstr(report,"missing-depth"));

@@ -66,9 +66,10 @@ typedef enum { G3IxBootstrap, G3IxScreen, G3IxGeometry } G3IndexedSite;
 typedef struct {
     G3IndexedStage stage;
     G3ColorStatus status;
-    unsigned count,hostSamples,width,height,samples;
+    unsigned count,hostSamples,width,height,textureWidth,textureHeight,samples;
 } G3SurfaceFailure;
 struct G3Draw;
+void g3_render_indexed_scene(unsigned width,unsigned height,unsigned msaa);
 const char *g3_indexed_stage_name(G3IndexedStage stage);
 void g3_render_indexed_failure(const struct G3Draw *draw,G3IndexedStage stage,G3IndexedSite site,
                                unsigned line,const G3SurfaceFailure *surface);

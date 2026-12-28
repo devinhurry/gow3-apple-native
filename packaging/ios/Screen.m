@@ -2870,6 +2870,15 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,1);
         if (!ok) {
             if (screen->_ps4ComputeEncoder) [screen finishPS4Compute];
+#if G3_PLAY_ASPECT
+            if (draw->context) {
+                G3PlayExtent scene=screen->_scene;
+                unsigned msaa=screen->_singleSample ? 1u : 2u;
+                g3_render_indexed_scene(scene.width,scene.height,msaa);
+                g3RenderLog("gnm-indexed-scene scene=%ux%u msaa=%ux guestDraw=%ux%u guestSamples=%u",
+                            scene.width,scene.height,msaa,draw->width,draw->height,draw->color_samples);
+            }
+#endif
             // Host-side validation can reject a draw before Metal returns an NSError.
             char code[32]="none";
             if (error) snprintf(code,sizeof(code),"%ld",(long)error.code);
