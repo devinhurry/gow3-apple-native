@@ -1544,3 +1544,16 @@ M2 MacBook Air（Mac14,2），macOS 26.6.2 (25G83)，CUSA01740 01.00，9ff786 �
 各行生成帧均为零。1% low 取 719 或 659 个连续新绘制间隔中最慢 8 或 7 个的平均耗时折算。上屏按回调到达时的输出编号分组，使用正 presentedTime，可能包含重复画面。raw_720 包含战斗窗口之后的 3794 和 3795 两次慢帧，分别为 255.432 和 100.359 ms。Mac 走按需绘制，iPhone 固定 30 档由显示时钟取帧，真机效果待测。
 
 本机证据在 `~/Games/GOW3/_build/logs/snap-89524f4/` 的 combat.log、combat.json、intervals.txt、config 和 verify1/2.log。1×、2× MSAA 启动第 90 帧与第 50 版哈希相同。
+
+## 2026-12-28 · 第 52 版 M2 Air 首战复测
+
+北京时间 09:12:18，MacBook Air M2，macOS 26.6.2 (25G83)，接电，60 Hz 窗口。复用上节 main `be04926c47e198a6809d98d7bc3c48e5ffc3f14b` 的 ARM64 Metal 4 play-test，SHA-256 `c6dd1de8d1e9f03c7c67268ff4158835ec9a61025d81a04dc2fbcfe897c12729`。本次独立新进程、空存档、空 PSO 目录，manifest 和 archive 开启，系统缓存未清空。CUSA01740 1.00，9ff786，投影 1280×828，VideoOut 1280×832，2× MSAA，六项特效全开，帧缓冲开，补帧关，固定上限 30 FPS。
+
+运行一次 `tests/mac_battle.py run --window --credits-movie --fps-limit 30`，使用上节相同按键时序，锚点 2405，43 次输入，全程 3841 次 guest flip。两行来自同一轮，各 720 次新绘制、720 次 Metal 输出、720 次像素变化，生成 0 帧。1% low 由 719 个新绘制间隔中最慢 8 个的平均耗时折算。
+
+| 输出区间 | 新绘制平均 FPS | 1% low FPS | 最长间隔 ms |
+| --- | ---: | ---: | ---: |
+| 首战锚点 +661 至 +1380，3066–3785 | 29.821 | 19.398 | 177.700 |
+| 脚本 raw_720，3121–3840 | 30.000 | 29.825 | 33.545 |
+
+两次首战的最长间隔都在输出 3107，上轮 177.482 ms，本轮 177.700 ms。raw_720 从这次停顿之后开始。绘制采样完整，窗口校验未通过，完整分组内 660 次回调均无有效上屏时间戳，无法计算上屏 FPS。本机证据在 `~/Games/GOW3/_build/logs/air-be04926-0912/` 的 combat.log、combat.json、intervals.txt 和 config。
