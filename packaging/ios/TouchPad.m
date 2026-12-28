@@ -20,6 +20,7 @@ typedef struct {
     BOOL hidden;
 } Key;
 
+static const CGFloat G3PadButtonRadius=26;
 static NSString *const layoutKey=@"G3TouchLayouts";
 static NSString *controlID(Key key, NSUInteger index) {
     if (index<2) return index ? @"rightStick" : @"leftStick";
@@ -305,30 +306,33 @@ static CGFloat padScale(CGFloat width,CGFloat height,BOOL portrait) {
     CGFloat x=w-97*s, y=row-8*s, gap=53*s;
     CGFloat left=88*s;
     count=0;
-#define KEY(X,Y,R,M,T) keys[count++]=(Key){{(X),(Y)},(R)*s,M,@T}
-    KEY(left,row,60,0,"");
-    KEY(portrait ? w*0.5 : x-151*s,portrait ? h-42*s : h-65*s,portrait ? 35 : 46,0,"");
-    KEY(x+gap,y,26,BTN_CIRCLE,"○");
-    KEY(x-gap,y,26,BTN_SQUARE,"□");
-    KEY(x,y-gap,26,BTN_TRIANGLE,"△");
-    KEY(x,y+gap,26,BTN_CROSS,"×");
-    KEY(side,top,23,BTN_L1,"L1");
-    KEY(side+56*s,top,23,BTN_L2,"L2");
-    KEY(w-side,top,23,BTN_R1,"R1");
-    KEY(w-side-56*s,top,23,BTN_R2,"R2");
-    KEY(w*0.5-27*s,top,21,BTN_TOUCHPAD,"▭");
-    KEY(w*0.5+27*s,top,21,BTN_OPTIONS,"☰");
-    KEY(left,top+45*s,19,BTN_UP,"↑");
-    KEY(left,top+118*s,19,BTN_DOWN,"↓");
-    KEY(left-38*s,top+81*s,19,BTN_LEFT,"←");
-    KEY(left+38*s,top+81*s,19,BTN_RIGHT,"→");
+#define STICK(X,Y,R) keys[count++]=(Key){{(X),(Y)},(R)*s,0,@""}
+#define KEY(X,Y,M,T) keys[count++]=(Key){{(X),(Y)},G3PadButtonRadius*s,M,@T}
+    STICK(left,row,60);
+    STICK(portrait ? w*0.5 : x-151*s,portrait ? h-42*s : h-65*s,portrait ? 35 : 46);
+    KEY(x+gap,y,BTN_CIRCLE,"○");
+    KEY(x-gap,y,BTN_SQUARE,"□");
+    KEY(x,y-gap,BTN_TRIANGLE,"△");
+    KEY(x,y+gap,BTN_CROSS,"×");
+    KEY(side,top,BTN_L1,"L1");
+    KEY(side+56*s,top,BTN_L2,"L2");
+    KEY(w-side,top,BTN_R1,"R1");
+    KEY(w-side-56*s,top,BTN_R2,"R2");
+    KEY(w*0.5-27*s,top,BTN_TOUCHPAD,"▭");
+    KEY(w*0.5+27*s,top,BTN_OPTIONS,"☰");
+    // Leave room below L2 and between the equally sized direction buttons.
+    KEY(left,top+56*s,BTN_UP,"↑");
+    KEY(left,top+114*s,BTN_DOWN,"↓");
+    KEY(left-45*s,top+85*s,BTN_LEFT,"←");
+    KEY(left+45*s,top+85*s,BTN_RIGHT,"→");
     if (portrait) {
-        KEY(left+86*s,top+88*s,20,BTN_L3,"L3");
-        KEY(w-left-33*s,top+88*s,20,BTN_R3,"R3");
+        KEY(left+100*s,top+88*s,BTN_L3,"L3");
+        KEY(w-left-33*s,top+88*s,BTN_R3,"R3");
     } else {
-        KEY(w*0.5,h-42*s,28,BTN_L3|BTN_R3,"L3+R3");
+        KEY(w*0.5,h-42*s,BTN_L3|BTN_R3,"L3+R3");
     }
 #undef KEY
+#undef STICK
     NSDictionary *layout=layouts[self.layoutName];
     for (NSUInteger i=0;i<count;i++) {
         Key *k=&keys[i];

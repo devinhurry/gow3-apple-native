@@ -5,6 +5,7 @@
 #import "../packaging/ios/QuickMenu.h"
 #import "../packaging/ios/TouchPad.m"
 #import "../packaging/ios/FPSHUD.h"
+#import <objc/runtime.h>
 #include <assert.h>
 
 static uint32_t buttons;
@@ -268,10 +269,38 @@ static void checkGlobalOpacity(NSUserDefaults *prefs, CGRect landscape, CGPoint 
     assert(fabs(pad.alpha-.7)<.001);
 }
 
+static void checkButtonSizes(void) {
+    ptrdiff_t offset=ivar_getOffset(class_getInstanceVariable(G3TouchPad.class,"keys"));
+    for (NSValue *size in @[[NSValue valueWithCGSize:CGSizeMake(320,568)],
+                           [NSValue valueWithCGSize:CGSizeMake(390,800)],
+                           [NSValue valueWithCGSize:CGSizeMake(568,270)],
+                           [NSValue valueWithCGSize:CGSizeMake(800,360)],
+                           [NSValue valueWithCGSize:CGSizeMake(1024,768)],
+                           [NSValue valueWithCGSize:CGSizeMake(768,1024)]]) {
+        G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:(CGRect){CGPointZero,size.CGSizeValue}];
+        [pad setNeedsLayout]; [pad layoutIfNeeded];
+        const Key *keys=(const Key *)((const char *)(__bridge const void *)pad+offset);
+        NSUInteger count=[[pad valueForKey:@"count"] unsignedIntegerValue];
+        BOOL portrait=size.CGSizeValue.height>size.CGSizeValue.width;
+        CGFloat scale=padScale(size.CGSizeValue.width,size.CGSizeValue.height,portrait);
+        assert(fabs(keys[0].radius-(portrait ? 60*scale : g3_touch_left_radius(1)))<.001);
+        assert(fabs(keys[1].radius-(portrait ? 35 : 46)*scale)<.001);
+        for (NSUInteger i=2;i<count;i++) {
+            assert(fabs(keys[i].radius-26*scale)<.001);
+            assert(fabs(keys[i].hitRadius-keys[2].hitRadius)<.001);
+            assert([pad buttonAt:keys[i].center]==keys[i].button);
+            for (NSUInteger j=i+1;j<count;j++)
+                assert(hypot(keys[i].center.x-keys[j].center.x,keys[i].center.y-keys[j].center.y)+.001>=
+                       keys[i].radius+keys[j].radius);
+        }
+    }
+}
+
 int main(void) { @autoreleasepool {
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
     for (NSString *key in @[layoutKey,@"G3PadHidden",@"G3QuickPosition",@"G3QuickHidden"])
         [prefs removeObjectForKey:key];
+    checkButtonSizes();
     CGRect landscape=CGRectMake(0,0,800,360);
     G3TouchPad *pad=[[G3TouchPad alloc] initWithFrame:landscape];
     [pad setNeedsLayout]; [pad layoutIfNeeded];
