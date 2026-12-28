@@ -352,7 +352,7 @@ int main(void) {
         self.assertLess(switch.index("applyViewport:"),switch.index("setBool:adaptive"))
         self.assertNotIn("G3CustomSceneSize",switch)
         self.assertNotIn("G3ScenePreset",switch)
-        select=app.split("- (void)selectScene:",1)[1].split("- (void)editScene",1)[0]
+        select=app.split("- (void)selectScene:",1)[1].split("- (UIMenu *)sceneMenu",1)[0]
         self.assertNotIn('forKey:@"G3AdaptiveScene"',select)
         self.assertIn("adaptive:[self adaptiveSceneSelected]",select)
         self.assertIn("_launcher.adaptive.on=[self adaptiveSceneSelected]",app)
@@ -360,3 +360,14 @@ int main(void) {
         self.assertIn("[owner selectAdaptiveScene:",app)
         self.assertIn("scene:[self sceneChoice] adaptive:[self adaptiveSceneSelected]",app)
         self.assertIn("g3AdaptiveCeiling(limit)",(IOS/"SceneResize.inc").read_text())
+
+    def test_render_menu_only_offers_presets(self):
+        app=(IOS/"App.m").read_text()
+        menu=app.split("- (UIMenu *)sceneMenu",1)[1].split("#endif",1)[0]
+        self.assertIn("for (NSNumber *value in g3ScenePresets())",menu)
+        self.assertNotIn("editScene",app)
+        self.assertNotIn("自定义",menu)
+        self.assertNotIn('objectForKey:@"G3CustomSceneSize"',app)
+        host=(IOS.parents[1]/"tests/ios_play.m").read_text()
+        self.assertNotIn("NSComboBox",host)
+        self.assertIn(".preset=sizes.selectedItem.tag",host)

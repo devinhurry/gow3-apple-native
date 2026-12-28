@@ -297,6 +297,7 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
             for (UIMenuElement *element in _graphics.children) {
                 if ([element isKindOfClass:UIMenu.class]) {
                     UIButton *choice=g3QuickRow(element.title,nil,nil,YES);
+                    choice.preferredMenuElementOrder=UIContextMenuConfigurationElementOrderFixed;
                     choice.menu=(UIMenu *)element;
                     choice.showsMenuAsPrimaryAction=YES;
                     [rows addArrangedSubview:choice];

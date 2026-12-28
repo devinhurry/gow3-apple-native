@@ -3,17 +3,15 @@
 #import <Foundation/Foundation.h>
 #include "SceneSize.h"
 
-// The preset describes the limit when dynamic sizing is enabled. Keep
-// native and custom distinct even if their dimensions happen to match.
-enum { G3SceneNative=-1, G3SceneCustom=0, G3SceneDefault=720 };
+// The preset describes the limit when dynamic sizing is enabled.
+enum { G3SceneNative=-1, G3SceneDefault=720 };
 
 static inline NSArray<NSNumber *> *g3ScenePresets(void) {
-    return @[@(G3SceneNative),@1080,@720,@540,@432,@360];
+    return @[@360,@432,@540,@720,@1080,@(G3SceneNative)];
 }
 
-static inline NSString *g3SceneLabel(NSInteger preset,G3PlayExtent size) {
+static inline NSString *g3SceneLabel(NSInteger preset) {
     if (preset==G3SceneNative) return @"原生";
-    if (preset==G3SceneCustom) return [NSString stringWithFormat:@"%u×%u",size.width,size.height];
     return [NSString stringWithFormat:@"%ldp",(long)preset];
 }
 

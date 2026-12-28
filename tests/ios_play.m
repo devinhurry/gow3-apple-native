@@ -43,14 +43,14 @@ static uint64_t changed,previousChanged,compareNS;
 #if G3_PLAY_ASPECT
 typedef struct {
     NSInteger preset;
-    G3PlayExtent custom;
+    G3PlayExtent replaySize; // Exact pixels are only accepted by headless replay.
     BOOL adaptive;
 } G3HostScene;
 
 static G3HostScene hostScene={.preset=G3SceneDefault};
 
 static G3PlayExtent hostSceneSize(G3HostScene choice,CGSize view) {
-    if (choice.preset==G3SceneCustom) return choice.custom;
+    if (choice.replaySize.width) return choice.replaySize;
     CGFloat scale=interactive ? (interactiveWindow ? interactiveWindow.backingScaleFactor : NSScreen.mainScreen.backingScaleFactor) : 1;
     return g3ScenePresetSize(choice.preset,view,scale);
 }
@@ -62,15 +62,15 @@ static BOOL changeScene(G3Screen *screen,CGSize view,G3HostScene choice) {
 }
 
 static BOOL parseHostScene(const char *text,G3HostScene *choice) {
+    choice->replaySize=(G3PlayExtent){0};
     if (!strcmp(text,"native")) { choice->preset=G3SceneNative; return YES; }
     for (NSNumber *value in g3ScenePresets()) {
-        if (!strcmp(text,g3SceneLabel(value.integerValue,(G3PlayExtent){0}).UTF8String)) {
+        if (!strcmp(text,g3SceneLabel(value.integerValue).UTF8String)) {
             choice->preset=value.integerValue;
             return YES;
         }
     }
-    choice->preset=G3SceneCustom;
-    return g3ParseScene(text,&choice->custom);
+    return !interactive && g3ParseScene(text,&choice->replaySize);
 }
 #endif
 
@@ -214,14 +214,16 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
     if ((event.modifierFlags & NSEventModifierFlagCommand) && event.keyCode==kVK_ANSI_R) {
         if (event.isARepeat) return;
         G3Screen *screen=readbackScreen;
-        G3PlayExtent limit=hostSceneSize(hostScene,self.bounds.size);
         NSAlert *alert=[NSAlert new];
         alert.messageText=@"渲染分辨率";
-        alert.informativeText=@"选择档位或输入宽×高。开启动态分辨率时，所选尺寸为上限。";
+        alert.informativeText=@"开启动态分辨率时，所选档位为渲染上限。";
         NSView *options=[[NSView alloc] initWithFrame:NSMakeRect(0,0,260,60)];
-        NSComboBox *sizes=[[NSComboBox alloc] initWithFrame:NSMakeRect(0,34,260,26)];
-        for (NSNumber *value in g3ScenePresets()) [sizes addItemWithObjectValue:g3SceneLabel(value.integerValue,limit)];
-        sizes.stringValue=g3SceneLabel(hostScene.preset,limit);
+        NSPopUpButton *sizes=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,34,260,26) pullsDown:NO];
+        for (NSNumber *value in g3ScenePresets()) {
+            [sizes addItemWithTitle:g3SceneLabel(value.integerValue)];
+            sizes.lastItem.tag=value.integerValue;
+        }
+        [sizes selectItemWithTag:hostScene.preset];
         NSButton *dynamic=[NSButton checkboxWithTitle:@"动态分辨率" target:nil action:NULL];
         dynamic.state=hostScene.adaptive ? NSControlStateValueOn : NSControlStateValueOff;
         [dynamic sizeToFit];
@@ -233,10 +235,8 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
         [self releaseKeys];
         [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse choice) {
             if (choice!=NSAlertFirstButtonReturn) return;
-            G3HostScene next={.adaptive=dynamic.state==NSControlStateValueOn};
-            NSString *input=[sizes.stringValue.lowercaseString stringByReplacingOccurrencesOfString:@"×" withString:@"x"];
-            input=[input stringByReplacingOccurrencesOfString:@" " withString:@""];
-            if (!parseHostScene(input.UTF8String,&next) || !changeScene(screen,self.bounds.size,next)) NSBeep();
+            G3HostScene next={.preset=sizes.selectedItem.tag,.adaptive=dynamic.state==NSControlStateValueOn};
+            if (!changeScene(screen,self.bounds.size,next)) NSBeep();
         }];
         return;
     }

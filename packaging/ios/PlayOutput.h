@@ -5,7 +5,7 @@
 
 // Only the presentation drawable follows this setting. Zero uses the
 // native pixel dimensions supplied by MetalKit for the current view.
-static const unsigned g3OutputHeights[]={0,1080,900,720,540,432,360};
+static const unsigned g3OutputHeights[]={360,432,540,720,900,1080,0};
 enum { G3OutputModeCount=sizeof(g3OutputHeights)/sizeof(g3OutputHeights[0]) };
 
 static inline NSString *g3OutputLabel(unsigned height) {

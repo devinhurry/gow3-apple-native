@@ -62,13 +62,12 @@ static inline CGRect g3PictureFrame(CGRect bounds,UIEdgeInsets insets,G3PictureA
 
 static inline unsigned g3MobileOutput(NSUserDefaults *defaults) {
     id height=[defaults objectForKey:G3OutputHeightKey];
-    for (unsigned i=1;i<G3OutputModeCount;++i)
+    for (unsigned i=0;i<G3OutputModeCount;++i)
         if ([@(g3OutputHeights[i]) isEqual:height]) return g3OutputHeights[i];
     return 0;
 }
 
 static inline NSInteger g3MobileScenePreset(NSUserDefaults *defaults) {
-    if ([defaults objectForKey:@"G3CustomSceneSize"]) return G3SceneCustom;
     return [defaults integerForKey:@"G3ScenePreset"] ?: G3SceneDefault;
 }
 

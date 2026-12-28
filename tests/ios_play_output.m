@@ -12,14 +12,19 @@ static void checkModes(id<MTLDevice> device) {
     assert(native.width>0 && native.height>0);
     assert([g3OutputLabel(0) isEqual:@"原生"]);
     assert([g3OutputLabel(1080) isEqual:@"1080p"]);
-    for (unsigned i=1;i<G3OutputModeCount;++i) {
+    const unsigned ascending[]={360,432,540,720,900,1080,0};
+    assert(G3OutputModeCount==sizeof(ascending)/sizeof(*ascending));
+    for (unsigned i=0;i<G3OutputModeCount;++i) {
         unsigned h=g3OutputHeights[i];
+        assert(h==ascending[i]);
         g3ApplyOutput(view,h);
+        if (!h) {
+            assert(view.autoResizeDrawable && CGSizeEqualToSize(native,view.drawableSize));
+            continue;
+        }
         assert(!view.autoResizeDrawable);
         assert(view.drawableSize.height==h && view.drawableSize.width==round(912.0*h/420));
     }
-    g3ApplyOutput(view,0);
-    assert(view.autoResizeDrawable && CGSizeEqualToSize(native,view.drawableSize));
     assert(!g3SpatialExtent(1564,720,1172,540).width);
     assert(!g3SpatialExtent(1564,720,1564,720).width);
     G3PlayExtent full=g3SpatialExtent(1564,720,2345,1080);

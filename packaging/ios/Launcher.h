@@ -9,6 +9,7 @@
 // Keep the same UIActions for menu selection and the adjacent step buttons.
 @interface G3LauncherChoice : UIView
 @property(nonatomic,readonly) UIMenu *menu;
+@property(nonatomic) BOOL stopsAtEnds;
 - (instancetype)initWithName:(NSString *)name;
 - (void)show:(NSString *)value menu:(UIMenu *)menu;
 @end
@@ -68,6 +69,7 @@ static UIView *g3Rule(UIView *parent) {
 }
 - (UIMenu *)menu { return _value.menu; }
 - (void)show:(NSString *)value menu:(UIMenu *)menu {
+    if (_stopsAtEnds) _value.preferredMenuElementOrder=UIContextMenuConfigurationElementOrderFixed;
     _value.menu=menu;
     _value.accessibilityValue=value;
     [_value setTitle:value forState:UIControlStateNormal];
@@ -79,10 +81,14 @@ static UIView *g3Rule(UIView *parent) {
     }];
     if (_leftAction) [_previous removeAction:_leftAction forControlEvents:UIControlEventTouchUpInside];
     if (_rightAction) [_next removeAction:_rightAction forControlEvents:UIControlEventTouchUpInside];
-    _leftAction=items[selected==NSNotFound ? count-1 : (selected+count-1)%count];
-    _rightAction=items[selected==NSNotFound ? 0 : (selected+1)%count];
-    [_previous addAction:_leftAction forControlEvents:UIControlEventTouchUpInside];
-    [_next addAction:_rightAction forControlEvents:UIControlEventTouchUpInside];
+    _previous.enabled=!_stopsAtEnds || selected!=0;
+    _next.enabled=!_stopsAtEnds || selected!=count-1;
+    NSUInteger previous=selected==NSNotFound || selected==0 ? count-1 : selected-1;
+    NSUInteger next=selected==NSNotFound || selected==count-1 ? 0 : selected+1;
+    _leftAction=_previous.enabled ? items[previous] : nil;
+    _rightAction=_next.enabled ? items[next] : nil;
+    if (_leftAction) [_previous addAction:_leftAction forControlEvents:UIControlEventTouchUpInside];
+    if (_rightAction) [_next addAction:_rightAction forControlEvents:UIControlEventTouchUpInside];
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -266,6 +272,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     _aspect=[[G3LauncherChoice alloc] initWithName:@"画面比例"];
     _scene=[[G3LauncherChoice alloc] initWithName:@"渲染分辨率"];
     _output=[[G3LauncherChoice alloc] initWithName:@"输出分辨率"];
+    _scene.stopsAtEnds=_output.stopsAtEnds=YES;
     _metalFX=[[G3LauncherChoice alloc] initWithName:@"MetalFX 超分"];
     _rate=[[G3LauncherChoice alloc] initWithName:@"原始帧率"];
     for (UIView *row in @[_aspect,_scene,_output,_metalFX,_rate]) [_display addSubview:row];
