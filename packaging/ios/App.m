@@ -1081,6 +1081,10 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; [_issues pump]; }
 - (void)error:(NSString *)detail retry:(BOOL)retry {
+    [self error:detail retry:retry runtimeTitle:nil];
+}
+
+- (void)error:(NSString *)detail retry:(BOOL)retry runtimeTitle:(NSString *)runtimeTitle {
     logStage(@"failed", detail);
     dispatch_async(dispatch_get_main_queue(), ^{
         [self finishPreparation:self->_preparationAttempt.active];
@@ -1094,8 +1098,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 #else
         self->_status.text = @"启动测试已停止";
 #endif
-        [self->_issues offer:[G3Issue stopped:[NSString stringWithFormat:@"GOW3 iOS · Build %@\n%@",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?",detail]]];
-        self->_info.text = detail;
+        G3Issue *issue=[G3Issue stopped:[NSString stringWithFormat:@"GOW3 iOS · Build %@\n%@",
+            [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?",detail]];
+        issue.runtimeTitle=runtimeTitle;
+        [self->_issues offer:issue];
+        self->_info.text = runtimeTitle ?: detail;
         self->_choose.hidden = !retry;
         self->_busy = !retry;
 #if defined(GOW3_IOS_PLAY) && !defined(G3_IOS_FIRST_BATTLE)
@@ -1111,7 +1118,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
 - (void)reportGameStop:(const G3BootReport *)report {
     // Log the typed reason and shader/binding context before queuing UIKit.
     G3MobileGameAlert alert=g3_mobile_log_game_alert(report->missing,report->error,false,report->indexedDepthReceipt);
-    [self error:[NSString stringWithFormat:@"阶段：游戏运行\n原因：%s%s",alert.reason,alert.shader] retry:NO];
+    NSString *title=!strcmp(alert.reason,"Metal 4 indexed triangles") ? @"游戏已停止，绘制三角形失败" : @"游戏无法继续";
+    [self error:[NSString stringWithFormat:@"阶段：游戏运行\n原因：%s%s",alert.reason,alert.shader]
+           retry:NO runtimeTitle:title];
 }
 
 - (void)load:(NSURL *)rom shaders:(NSURL *)shaders attempt:(uint64_t)attempt {

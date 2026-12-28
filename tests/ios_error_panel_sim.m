@@ -7,6 +7,13 @@ static void later(double dt,dispatch_block_t b){dispatch_after(dispatch_time(DIS
 @interface G3IssuePresenter (Fixture)
 - (void)finish:(G3Issue *)issue action:(unsigned)action;
 @end
+// A cold share service may take several seconds to attach its view.
+static void whenShareVisible(G3IssuePresenter *presenter, unsigned attempts, dispatch_block_t check) {
+    UIActivityViewController *sheet=[presenter valueForKey:@"shareSheet"];
+    if (sheet.viewIfLoaded.window) { check(); return; }
+    MUST(attempts>0);
+    later(0.1,^{ whenShareVisible(presenter,attempts-1,check); });
+}
 static UIAlertAction *action(UIAlertController *alert, NSString *label) {
     for(UIAlertAction *a in alert.actions) if([a.title isEqual:label]) return a;
     return nil;
@@ -21,7 +28,9 @@ static UIAlertAction *action(UIAlertController *alert, NSString *label) {
     UIViewController *root=[UIViewController new]; self.window.rootViewController=root;
     self.presenter=[G3IssuePresenter new]; self.presenter.owner=root; [self.window makeKeyAndVisible];
     // Offered before the scene is active: no attempt to present yet.
-    [self.presenter offer:[G3Issue stopped:reportFixture]];
+    G3Issue *issue=[G3Issue stopped:reportFixture];
+    issue.runtimeTitle=@"游戏已停止，绘制三角形失败";
+    [self.presenter offer:issue];
     MUST(!root.presentedViewController);
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
@@ -37,16 +46,17 @@ static UIAlertAction *action(UIAlertController *alert, NSString *label) {
             MUST(!action(alert,@"继续") && action(alert,@"关闭").style==UIAlertActionStyleCancel);
             MUST(action(alert,@"复制错误") && action(alert,@"导出错误"));
             G3Issue *issue=[p valueForKey:@"shown"];
+            MUST(!alert.message && [alert.title isEqual:issue.runtimeTitle] && [issue.text isEqual:reportFixture]);
             [p offer:[G3Issue stopped:issue.text]]; MUST(root.presentedViewController==alert);
             [alert dismissViewControllerAnimated:NO completion:^{
                 [p finish:issue action:1];
                 MUST([UIPasteboard.generalPasteboard.string isEqual:issue.text]);
                 later(1,^{
                     UIAlertController *copy=(id)root.presentedViewController;
-                    MUST([copy.message containsString:@"已复制错误"]);
+                    MUST(!copy.message && [copy.title containsString:@"已复制错误"]);
                     [copy dismissViewControllerAnimated:NO completion:^{
                         [p finish:issue action:2];
-                        later(1,^{
+                        whenShareVisible(p,300,^{
                         UIActivityViewController *sheet=[p valueForKey:@"shareSheet"];
                         MUST([sheet isKindOfClass:UIActivityViewController.class] && sheet.viewIfLoaded.window);
                         NSArray *dirs=[NSFileManager.defaultManager contentsOfDirectoryAtURL:[NSURL fileURLWithPath:NSTemporaryDirectory()] includingPropertiesForKeys:nil options:0 error:nil];

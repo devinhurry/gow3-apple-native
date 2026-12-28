@@ -17,7 +17,9 @@ test_ios_mobile_log.py covers redaction, first failure per stage, reset and
 bounded buffer; test_ios_geometry_diagnostics.py covers classification.
 ios_error_panel_sim.m is a standalone UIKit app, not linked into the game.
 The native alert fixture asserts UIAlertController style and actions.
-It runs the copy/export dispatcher after simulating UIKit dismissal.
+It checks that runtime diagnostics never enter the alert message, including
+after copy feedback. It verifies the complete report on the pasteboard
+and in the temporary export file after simulating UIKit dismissal.
 No changes to game saves, assets, cache or physical
 device were required. No physical game/IPA regression or FPS claim.
 

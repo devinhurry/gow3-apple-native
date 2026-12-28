@@ -244,7 +244,17 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     desc.usage=MTLTextureUsageShaderRead;
     desc.swizzle=g3MaterialChannels(t[3]);
     image=[_device newTextureWithDescriptor:desc];
-    if (!image) return nil;
+    if (!image) {
+        // Retry the exact descriptor once, only if we could release storage.
+        NSUInteger scratchBytes=_materialScratch.length;
+        _materialScratch=nil;
+        uint64_t reclaimed=[_replay reclaimSampledTextures];
+        if (reclaimed || scratchBytes) image=[_device newTextureWithDescriptor:desc];
+        g3RenderLog("gnm-material-allocation size=%ux%u format=%u mips=%u scratchBytes=%lu evictedBytes=%llu allocatedBytes=%llu recovered=%d",
+                    w,h,fmt,mips,(unsigned long)scratchBytes,(unsigned long long)reclaimed,
+                    (unsigned long long)_device.currentAllocatedSize,image!=nil);
+        if (!image) return nil;
+    }
     const unsigned tiles=(pitch+7)/8;
     const NSUInteger gpuSize=(NSUInteger)tiles*((h+7)/8)*256;
     const BOOL gpuEligible=(_ps4DetileGPU || _ps4DetileStats) && tile==13 && fmt==10 && layers==1 && mips==1 && gpuSize>=256*1024 &&
@@ -283,30 +293,63 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
         unsigned tileColumns=(pitch+8*block-1)/(8*block);
         size_t size=(size_t)tileColumns*((rows+7)/8)*64*bytes;
         if (size>64u*1024*1024) return nil;
-        // The serial PM4 producer owns both halves until replaceRegion
-        // returns. Reuse only storage, never a previous guest snapshot.
-        const size_t linearSize=(size_t)cols*rows*bytes;
+        // Bound temporary storage for large BC images. Each band starts
+        // on a complete row of 8x8 Morton tiles. The last read includes tile
+        // padding, but replaceRegion must stop at the visible mip edge.
+        const size_t tileRow=(size_t)tileColumns*64*bytes;
+        const size_t rowBytes=(size_t)cols*bytes;
+        unsigned bandRows=rows;
+        if (block==4) {
+            unsigned tileRows=MAX(1u,(unsigned)((512u<<10)/(tileRow+8*rowBytes)));
+            bandRows=MIN(rows,8*tileRows);
+        }
+        const size_t sourceBytes=((bandRows+7)/8)*tileRow;
+        const size_t need=sourceBytes+bandRows*rowBytes;
         __attribute__((objc_precise_lifetime)) NSMutableData *scratch=_materialScratch;
-        if (scratch.length<size+linearSize) {
-            scratch=[[NSMutableData alloc] initWithLength:size+linearSize];
-            if (!scratch) return nil;
-            if (size+linearSize<=8u*1024*1024) _materialScratch=scratch;
+        if (scratch.length<need) {
+            scratch=[[NSMutableData alloc] initWithLength:need];
+            if (!scratch) {
+                g3RenderLog("gnm-material-scratch-failed level=%u bytes=%zu",level,need);
+                return nil;
+            }
+            if (need<=8u*1024*1024) _materialScratch=scratch;
         }
         uint8_t *src=scratch.mutableBytes;
-        uint8_t *dst=src+size;
+        uint8_t *dst=src+sourceBytes;
         for (unsigned layer=0;layer<layers;layer++) {
-            if (!g3Read(address,src,size)) return nil;
-            {
-                G3_PHASE_SCOPE(detileTiming,GTDetile);
-                if (!g3UnswizzleMaterial(dst,src,cols,rows,tileColumns,bytes)) return nil;
-            }
-            {
-                G3_PHASE_SCOPE(uploadTiming,GTUpload);
-                [image replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:level slice:layer
-                                 withBytes:dst bytesPerRow:cols*bytes bytesPerImage:linearSize];
+            // A split level takes several guest snapshots. Reject a remap
+            // of this backing even if each individual read still succeeds.
+            uint64_t epoch=bandRows<rows ? runtime_memory_metal_generation() : 0,physical=0,capacity;
+            int fd=bandRows<rows ? runtime_memory_metal_window(address,size,&physical,&capacity) : -1;
+            for (unsigned y=0;y<rows;y+=bandRows) {
+                unsigned count=MIN(rows-y,bandRows);
+                size_t span=((count+7)/8)*tileRow;
+                if (!g3Read(address+(y/8)*tileRow,src,span)) {
+                    g3RenderLog("gnm-material-read-failed level=%u layer=%u row=%u bytes=%zu",level,layer,y,span);
+                    return nil;
+                }
+                uint64_t observed=bandRows<rows ? runtime_memory_metal_generation() : 0;
+                if (epoch!=observed) {
+                    uint64_t current;
+                    if (fd<0 || fd!=runtime_memory_metal_window(address,size,&current,&capacity) || current!=physical) {
+                        g3RenderLog("gnm-material-remapped level=%u layer=%u row=%u",level,layer,y);
+                        return nil;
+                    }
+                    epoch=observed;
+                }
+                {
+                    G3_PHASE_SCOPE(detileTiming,GTDetile);
+                    if (!g3UnswizzleMaterial(dst,src,cols,count,tileColumns,bytes)) return nil;
+                }
+                {
+                    G3_PHASE_SCOPE(uploadTiming,GTUpload);
+                    unsigned height=MIN(count*block,h-y*block);
+                    [image replaceRegion:MTLRegionMake2D(0,y*block,w,height) mipmapLevel:level slice:layer
+                                     withBytes:dst bytesPerRow:rowBytes bytesPerImage:rowBytes*count];
+                }
             }
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
-            if (phaseMeasure) phasePayload+=linearSize;
+            if (phaseMeasure) phasePayload+=rowBytes*rows;
 #endif
             address+=size;
         }

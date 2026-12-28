@@ -459,9 +459,10 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
 #endif
             if (!texture || texture.textureType!=op->textureType) {
 #if G3_PLAY_ASPECT
-                g3RenderLog("gnm-stage-texture-source index=%lu size=%ux%u pitch=%u tile=%u rejected=%d",
+                g3RenderLog("gnm-stage-texture-source index=%lu size=%ux%u pitch=%u tile=%u rejected=%d num=%u baseMip=%u lastMip=%u bound=%d",
                     (unsigned long)index,(t[2]&16383)+1,((t[2]>>14)&16383)+1,((t[4]>>13)&16383)+1,
-                    (t[3]>>20)&31,(int)_traceRejectedColor);
+                    (t[3]>>20)&31,(int)_traceRejectedColor,(t[1]>>26)&15,(t[3]>>12)&15,(t[3]>>16)&15,
+                    t[0]!=0 || (t[1]&63)!=0);
                 if (atomic_load_explicit(&g3TraceActive,memory_order_relaxed)) {
                     uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
                     unsigned slot=gow3_ios_slot(address);

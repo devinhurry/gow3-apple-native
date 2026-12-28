@@ -1327,7 +1327,20 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     uint64_t charged=_device.currentAllocatedSize;
     ps4_gpumem_budget_update(&_pressure,&_memoryPolicy,charged);
     int purge=ps4_gpumem_purge_due(&_purge,_pressure.over,charged);
-    if (!ps4_texcache_evict_due(&_texturePolicy,_textureBytes,purge)) return;
+    if (ps4_texcache_evict_due(&_texturePolicy,_textureBytes,purge))
+        [self trimSampled:_texturePolicy purge:purge];
+}
+
+- (uint64_t)reclaimSampledTextures {
+    // An actual allocation failed. Waive only the idle-time threshold,
+    // never the last GPU reader's completion fence.
+    ps4_texcache_policy policy=_texturePolicy;
+    policy.press_ns=0;
+    return [self trimSampled:policy purge:YES];
+}
+
+- (uint64_t)trimSampled:(ps4_texcache_policy)policy purge:(int)purge {
+    if (!_textureBytes) return 0;
     _evictItems.length=_regions.count*sizeof(ps4_texcache_item);
     ps4_texcache_item *items=_evictItems.mutableBytes;
     uint64_t count=0,total=0,freed=0;
@@ -1339,7 +1352,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         ++count;
         total+=r->alloc_bytes;
     }
-    uint64_t n=ps4_texcache_select(items,count,total,&_texturePolicy,purge,_useTime,_timeline.done,&freed);
+    uint64_t n=ps4_texcache_select(items,count,total,&policy,purge,_useTime,_timeline.done,&freed);
     for (uint64_t i=0;i<n;++i) {
         [self forget:_evictKeys[items[i].id]];
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
@@ -1348,6 +1361,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     }
     [_evictKeys removeAllObjects];
     if (_profile) _evicted+=n;
+    return freed;
 }
 - (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes {
     [self consumePostedWrites];

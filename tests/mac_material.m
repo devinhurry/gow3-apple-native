@@ -17,7 +17,10 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
 #define G3_SURFACE_GET(address) g3SurfaceMapGet(&_surfaceMap,(uintptr_t)(address))
 
-enum { GuestAddress=0x200000, GuestBytes=4096 };
+#define g3RenderLog(...) do { fprintf(stderr,__VA_ARGS__); fputc('\n',stderr); } while (0)
+enum { GuestAddress=0x200000, GuestBytes=6<<20 };
+static size_t maxRead;
+static uintptr_t rejectAt,remapAt;
 static uint8_t guestA[GuestBytes],guestB[GuestBytes];
 static BOOL guestMapped=YES;
 static uint64_t generation=2,physical=0x1000;
@@ -26,7 +29,7 @@ static uint64_t generation=2,physical=0x1000;
 int runtime_memory_metal_window(uintptr_t address,uint64_t size,uint64_t *out,uint64_t *capacity) {
     if (!guestMapped || address<GuestAddress || size>GuestBytes || address-GuestAddress>GuestBytes-size) return -1;
     *out=physical+address-GuestAddress;
-    *capacity=1u<<20;
+    *capacity=8u<<20;
     return 3;
 }
 uint64_t runtime_memory_metal_generation(void) { return generation; }
@@ -34,11 +37,29 @@ void gow3_ios_post_stop(const char *reason) { fprintf(stderr,"Unexpected replay 
 unsigned gow3_ios_slot(uintptr_t address) { (void)address; return 16; }
 static BOOL g3Read(uintptr_t address,void *out,size_t size) {
     if (!guestMapped || address<GuestAddress || size>GuestBytes || address-GuestAddress>GuestBytes-size) return NO;
+    if (address==rejectAt) return NO;
+    if (address==remapAt) { physical=0x20000; generation+=2; }
+    maxRead=MAX(maxRead,size);
     memcpy(out,(physical==0x1000 ? guestA : guestB)+address-GuestAddress,size);
     return YES;
 }
 static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (void)format; return texture; }
 #include "GeometryPass.inc"
+
+// Only intercept the material allocation. Queues, residency, caches and
+// texture upload/readback still run on the real device.
+@interface AllocationProbe : NSObject
+@property(nonatomic) id<MTLDevice> device;
+@property(nonatomic) unsigned attempts, failures;
+@end
+@implementation AllocationProbe
+- (BOOL)supportsBCTextureCompression { return _device.supportsBCTextureCompression; }
+- (NSUInteger)currentAllocatedSize { return _device.currentAllocatedSize; }
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc {
+    if (++_attempts<=_failures) return nil;
+    return [_device newTextureWithDescriptor:desc];
+}
+@end
 
 @interface MaterialScreen : NSObject {
     id<MTLDevice> _device;
@@ -110,6 +131,8 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
     }
 }
 - (uint32_t)samplerCount { return _samplerStates.n; }
+- (NSUInteger)scratchBytes { return _materialScratch.length; }
+- (void)installProbe:(AllocationProbe *)probe { _device=(id<MTLDevice>)probe; }
 // The fixture exercises the CPU uploader. Fail if a GPU upload slips in.
 - (unsigned)g3UploadMaterial:(id<MTLTexture>)image address:(uintptr_t)address
     size:(NSUInteger)size width:(unsigned)w height:(unsigned)h tiles:(unsigned)tiles {
@@ -198,6 +221,72 @@ static int checkMaterialArray(id<MTLDevice> device) {
     return 0;
 }
 
+static int checkLargeBC(id<MTLDevice> device,unsigned format) {
+    unsigned bytes=format==35 ? 8 : 16;
+    MTLPixelFormat expected=format==35 ? MTLPixelFormatBC1_RGBA : MTLPixelFormatBC3_RGBA;
+    MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+    NSError *error=nil;
+    CHECK([screen.replay begin:&error]);
+    uint32_t old[8]; fillDescriptor(old,10,13);
+    CHECK([screen material:old]);
+    CHECK(![screen.replay reclaimSampledTextures]); // still on the open fence
+    [screen.replay encoded:@[]];
+    CHECK([screen.replay submit:YES error:&error]);
+    CHECK([screen.replay begin:&error]);
+    AllocationProbe *probe=[AllocationProbe new];
+    probe.device=device;
+    probe.failures=1;
+    [screen installProbe:probe];
+    for (size_t i=0;i<sizeof(guestA);++i) guestA[i]=(uint8_t)(i*7+(i>>10)*31+(i>>16)*13);
+    uint32_t t[8]; fillDescriptor(t,format,13);
+    t[2]=2047|(2047u<<14);
+    t[3]|=11u<<16;
+    t[4]=2047u<<13;
+    maxRead=0;
+    id<MTLTexture> tex=[screen material:t];
+    CHECK(tex && tex.pixelFormat==expected && tex.mipmapLevelCount==12);
+    CHECK(probe.attempts==2 && maxRead==(256u<<10) && screen.scratchBytes==(512u<<10));
+    CHECK(![screen.replay sampled:[NSData dataWithBytes:old length:sizeof(old)]]);
+    CHECK([screen material:t]==tex);
+    size_t offset=0;
+    NSMutableData *out=[NSMutableData dataWithLength:4u<<20];
+    for (unsigned level=0;level<12;level++) {
+        unsigned side=2048>>level,blocks=(side+3)/4,tiles=(blocks+7)/8;
+        uint8_t *data=out.mutableBytes;
+        [tex getBytes:data bytesPerRow:blocks*bytes fromRegion:MTLRegionMake2D(0,0,side,side) mipmapLevel:level];
+        for (unsigned y=0;y<blocks;y++) for (unsigned x=0;x<blocks;x++) {
+            unsigned idx=64*((y/8)*tiles+x/8)+g3_spread(x)+2*g3_spread(y);
+            CHECK(!memcmp(data+bytes*(y*blocks+x),guestA+offset+bytes*idx,bytes));
+        }
+        offset+=tiles*tiles*64*bytes;
+    }
+    [screen.replay wrote:GuestAddress+offset-1 bytes:1];
+    rejectAt=GuestAddress+(256u<<10);
+    CHECK(![screen material:t]); // no partial upload may become a cache hit
+    rejectAt=0;
+    CHECK(![screen.replay sampled:[NSData dataWithBytes:t length:sizeof(t)]]);
+    remapAt=GuestAddress+(256u<<10);
+    CHECK(![screen material:t]);
+    remapAt=0; physical=0x1000; generation+=2;
+    CHECK([screen material:t]);
+    // Padded pitch and a partial final row of compressed blocks.
+    t[2]=2000|(1026u<<14);
+    t[3]&=~(15u<<16);
+    probe.failures=probe.attempts+2;
+    CHECK(![screen material:t] && probe.attempts==probe.failures);
+    CHECK(!screen.scratchBytes);
+    tex=[screen material:t];
+    CHECK(tex);
+    [tex getBytes:out.mutableBytes bytesPerRow:501*bytes fromRegion:MTLRegionMake2D(0,0,2001,1027) mipmapLevel:0];
+    for (unsigned y=0;y<257;y++) for (unsigned x=0;x<501;x++) {
+        unsigned idx=64*((y/8)*64+x/8)+g3_spread(x)+2*g3_spread(y);
+        CHECK(!memcmp((uint8_t *)out.bytes+bytes*(y*501+x),guestA+bytes*idx,bytes));
+    }
+    CHECK([screen.replay submit:YES error:&error]);
+    printf("PASS: 2048 BC%u mip chain, bounded scratch, completed-only allocation retry and failed band\n",format-34);
+    return 0;
+}
+
 int main(void) {
     CHECK(checkMaterialRows()==0);
     @autoreleasepool {
@@ -207,6 +296,8 @@ int main(void) {
                 fprintf(stderr,"Metal 4 device unavailable\n"); return 77;
             }
             CHECK(checkMaterialArray(device)==0);
+            CHECK(checkLargeBC(device,35)==0);
+            CHECK(checkLargeBC(device,37)==0);
             MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
             CHECK(screen.replay);
             memset(guestA,0x11,sizeof(guestA)); memset(guestB,0x55,sizeof(guestB));

@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 @interface G3Issue : NSObject
 @property(nonatomic,copy) NSString *text;
+@property(nonatomic,copy) NSString *runtimeTitle;
 @property(nonatomic,copy) dispatch_block_t continuation;
 + (instancetype)stopped:(NSString *)text;
 + (instancetype)safeToSkip:(NSString *)text continuation:(dispatch_block_t)continuation;
@@ -95,14 +96,20 @@
     }
     if(_share) { G3Issue *issue=_share; _share=nil; [self shareIssue:issue from:owner]; return; }
     G3Issue *issue=_pending; _shown=issue; _pending=nil;
-    NSString *message=issue.text;
+    // UIAlertController scans its message with NSDataDetector. After a
+    // renderer stop, keep the diagnostic out of that path: the language
+    // model can abort during layout. Copy and export retain the full text.
+    NSString *title=issue.runtimeTitle ?: (issue.continuation ? @"游戏出错" : @"游戏无法继续");
+    NSString *message=issue.runtimeTitle ? nil : issue.text;
     if(message.length>250) {
         NSUInteger end=[message rangeOfComposedCharacterSequenceAtIndex:249].location;
         message=[[message substringToIndex:end] stringByAppendingString:@"…"];
     }
-    if(_feedback) message=[message stringByAppendingFormat:@"\n\n%@",_feedback];
-    _alert=[UIAlertController alertControllerWithTitle:issue.continuation ? @"游戏出错" : @"游戏无法继续"
-                                        message:message preferredStyle:UIAlertControllerStyleAlert];
+    if(_feedback) {
+        if (message) message=[message stringByAppendingFormat:@"\n\n%@",_feedback];
+        else title=[title stringByAppendingFormat:@"\n%@",_feedback];
+    }
+    _alert=[UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
     __weak G3IssuePresenter *weak=self;
     [_alert addAction:[UIAlertAction actionWithTitle:@"复制错误" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ [weak finish:issue action:1]; }]];
     [_alert addAction:[UIAlertAction actionWithTitle:@"导出错误" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ [weak finish:issue action:2]; }]];

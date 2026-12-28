@@ -55,8 +55,12 @@ class MacMaterialCache(unittest.TestCase):
             if result.returncode == 77:
                 self.skipTest(result.stderr.strip() or "Metal 4 unavailable")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertRegex(result.stderr, r"gnm-material-allocation size=2048x2048 .*evictedBytes=[1-9]\d* .*recovered=1")
+            self.assertIn("gnm-material-read-failed level=0 layer=0 row=32 bytes=262144", result.stderr)
+            self.assertIn("gnm-material-remapped level=0 layer=0 row=32", result.stderr)
+            self.assertRegex(result.stderr, r"gnm-material-allocation size=2001x1027 .*recovered=0")
             for marker in ("PASS: live surface lookup and replacement", "PASS: texture hits and invalidation",
-                           "PASS: dynamic guest snapshots",
+                           "PASS: dynamic guest snapshots", "PASS: 2048 BC1 mip chain", "PASS: 2048 BC3 mip chain",
                            "PASS: sampler identity and descriptor changes", "PASS: bounded ownership"):
                 self.assertIn(marker, result.stdout)
             print(result.stdout, end="")

@@ -107,11 +107,37 @@ and `prepared` bracket initialization. `play-metalfx` records mode changes
 the compiled scaler with fresh history. A changed input or reconstruction
 size requires a new scaler and logs `metalfx-temporal resize` before creation.
 
+## Texture upload failures
+
+If a draw stops at `gnm-stage-texture-error` with `missing=1`, check the
+preceding lines. `gnm-stage-texture-source` includes the numeric format,
+base and last mip, and whether the descriptor had a nonzero address.
+It omits the address itself. A missing binding alone does not identify
+the cause.
+
+* `gnm-material-allocation` records a Metal allocation failure. The renderer
+  releases CPU scratch and cached sampled textures whose GPU reads have
+  completed. If anything was released it retries the original descriptor
+  once. `recovered=1` means the retry succeeded.
+* `gnm-material-scratch-failed` records a failed temporary allocation.
+  Large BC levels upload in tile-aligned bands. A 2048×2048 BC3 level
+  needs 512 KiB of scratch, including input and output.
+* `gnm-material-read-failed` locates a failed guest read by mip, layer
+  and block row. `gnm-material-remapped` means the renderer could no
+  longer verify the same backing during a split upload. Neither failure
+  publishes a partial texture.
+
+If iOS aborts while laying out the stop alert, the system report can show
+`liblangid`, `NSDataDetector` and `UIAlertController` on the main thread.
+Runtime alerts now use a short title and omit the message body. The full
+diagnostic remains in `game-alert` and the copy and export actions.
+
 ## Local validation
 
 ```sh
 cd tests
 python3.12 -B -m unittest -v test_ios_mobile_log test_ios_gnm_stop_log test_ios_lifecycle test_ios_metal4
+MTL_DEBUG_LAYER=1 G3_MATERIAL_SANITIZE=1 python3.12 -B -m unittest -v test_mac_material
 ```
 
 The Darwin fixture injects console output into both streams, verifies the
