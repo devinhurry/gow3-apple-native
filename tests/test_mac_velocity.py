@@ -2,6 +2,7 @@
 """Exercise the full-game controls without a game, shader image or GPU."""
 import json
 from pathlib import Path
+import plistlib
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,55 @@ import mac_velocity as velocity
 
 
 class VelocityControls(unittest.TestCase):
+    def test_control_build_does_not_link_the_diagnostic(self):
+        import aot
+        import play
+        import play_effects
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            shader = Path(tmp) / "test.img"
+            shader.write_bytes(b"image")
+
+            def link(*args):
+                self.assertNotIn(velocity.VELOCITY, play_effects.GATES[velocity.UNIT])
+                dest = work / "macosx"
+                source = dest / "aot-O3" / "effects" / velocity.UNIT
+                source.parent.mkdir(parents=True)
+                source.write_text("control")
+                for name in ("play-test", "play-test.map", "shader-image.json"):
+                    (dest / name).write_bytes(b"test")
+                return dest / "play-test"
+
+            argv = ["mac_velocity", "build", "--control-only", "--work", str(work),
+                    "--resources", tmp, "--profile", tmp, "--touchnx", tmp, "--deps", tmp,
+                    "--shaders", str(shader)]
+            with patch.object(sys, "argv", argv), patch.object(aot, "configure"), \
+                    patch.object(play, "link", side_effect=link) as linker:
+                self.assertEqual(velocity.main(), 0)
+            linker.assert_called_once()
+            self.assertEqual(set(json.loads((work / "velocity.json").read_text())), {"A", "shaders"})
+
+    def test_capture_must_be_fresh_and_match_the_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "run"
+            output.mkdir()
+            path = root / "pso_seed_capture.tsv"
+            key = "1" * 64
+            (root / "Pair.plist").write_bytes(plistlib.dumps(dict(shader_id=key)))
+            with self.assertRaisesRegex(RuntimeError, "fresh"):
+                velocity.save_capture(path, None, root, output)
+            row = 'C\t["sample",["C",[0,"work"]],"C"]\n'
+            path.write_text("# GOW3-PSO-CAPTURE-1\t" + "2" * 64 + "\n" + row)
+            with self.assertRaises(ValueError):
+                velocity.save_capture(path, None, root, output)
+            path.write_text("# GOW3-PSO-CAPTURE-1\t" + key + "\n" + row)
+            with self.assertRaisesRegex(RuntimeError, "fresh"):
+                velocity.save_capture(path, velocity.capture_stamp(path), root, output)
+            velocity.save_capture(path, None, root, output)
+            self.assertEqual(path.read_bytes(), (output / path.name).read_bytes())
+
     def test_opening_cue_tracks_the_current_scene(self):
         def replay(passes, commits=3):
             return (f"Metal 4 replay at 3600 (60 outputs): GPU 1 ms, worker wait 1 ms, "
@@ -41,10 +91,22 @@ class VelocityControls(unittest.TestCase):
                 binary.write_text(arm)
                 records[arm] = {"binary": velocity.sha(binary)}
             (work / "velocity.json").write_text(json.dumps(records))
+            battle = velocity.battle
+            initial = list(battle.BATTLE)
+            window = (battle.WINDOW_START, battle.WINDOW_END)
 
             def capture(argv):
                 limit = int(argv[argv.index("--fps-limit") + 1])
                 env = velocity.battle.benchmark_environment(work, work, fps_limit=limit)
+                self.assertEqual(env.get("G3_PSO_CAPTURE_SEED"), "1" if "--capture-pso" in sys.argv else None)
+                self.assertEqual("--batch-query-post" in argv, "--batch-query-post" in sys.argv)
+                if "--late-combat" in sys.argv:
+                    self.assertEqual(battle.BATTLE, initial + [(n + 1440, *cmd) for n, *cmd in initial])
+                    self.assertEqual((battle.WINDOW_START, battle.WINDOW_END), (2100, 2820))
+                    self.assertEqual(min(battle.expected_frames(3551)), 5760)
+                else:
+                    self.assertEqual(battle.BATTLE, initial)
+                    self.assertEqual((battle.WINDOW_START, battle.WINDOW_END), window)
                 return (env["G3_SCENE_SIZE"], env["G3_SCENE_DYNAMIC"], env["G3_TEST_VIEWPORT"],
                         env["G3_MAC_FPS_LIMIT"], velocity.battle.Controller(work).scaled)
 
@@ -56,6 +118,8 @@ class VelocityControls(unittest.TestCase):
 
             for arm in ("A", "B"):
                 self.assertEqual(check(arm), ("1280x720", "0", "1280x720", "0", False))
+                self.assertEqual(check(arm, "--capture-pso"), check(arm))
+                self.assertEqual(check(arm, "--late-combat", "--batch-query-post"), check(arm))
             self.assertEqual(check("A", "--height", "432"), ("768x432", "0", "1280x720", "0", True))
             for rate in ("80", "120"):
                 self.assertEqual(check("A", "--adaptive-fps", rate), ("1280x720", "1", "1280x720", rate, True))

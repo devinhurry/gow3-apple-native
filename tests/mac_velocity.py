@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import sys
 from unittest.mock import patch
 
@@ -19,6 +20,9 @@ UNIT = "recomp_0000b.c"
 # Only the disabled motion-blur path is a candidate. Never patch Metal draws.
 VELOCITY = ("175100", "5282d3878109ce56b414767b26bcd4a59fd391c15e7d253075d2c0c92b89ba31",
             "G3MotionBlur", "175557")
+# Preserve the original input pass. At high rates its last frame can still
+# show the opening dialogue. Repeat the same inputs 24 reporting blocks later.
+LATE_OFFSET = 24 * 60
 
 
 def sha(path):
@@ -42,7 +46,10 @@ def build(args):
     aot.configure(work)
     records = {"shaders": sha(args.shaders)}
     gates = play_effects.GATES[UNIT]
-    for arm, extra in (("A", ()), ("B", (VELOCITY,))):
+    arms = [("A", ())]
+    if not args.control_only:
+        arms.append(("B", (VELOCITY,)))
+    for arm, extra in arms:
         with patch.dict(play_effects.GATES, {UNIT: gates + extra}):
             binary = play.link("macosx", args.resources, args.profile, work,
                                args.touchnx, args.jobs, args.deps, args.shaders)
@@ -55,7 +62,7 @@ def build(args):
         for path in (binary, binary.with_suffix(".map"), binary.parent / "shader-image.json"):
             path.rename(dest / path.name)
         records[arm] = {"binary": sha(dest / binary.name), "unit": sha(source)}
-    if records["A"]["binary"] == records["B"]["binary"]:
+    if "B" in records and records["A"]["binary"] == records["B"]["binary"]:
         raise RuntimeError("Expected distinct A/B executables")
     (work / "velocity.json").write_text(json.dumps(records, indent=2) + "\n")
     return 0
@@ -92,6 +99,26 @@ class FullGame(battle.Controller):
         return super().action()
 
 
+def capture_stamp(path):
+    if not path.exists():
+        return None
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+def save_capture(path, before, bundle, directory):
+    import pso_seed
+
+    if not path.is_file() or path.is_symlink() or capture_stamp(path) == before:
+        raise RuntimeError("Replay did not write a fresh pipeline capture")
+    sid = plistlib.loads((bundle / "Pair.plist").read_bytes())["shader_id"]
+    data = pso_seed.read_bounded(path)
+    if not pso_seed.parse(data, pso_seed.CAPTURE_MAGIC, sid):
+        raise RuntimeError("Empty pipeline capture")
+    with (directory / path.name).open("xb") as stream:
+        stream.write(data)
+
+
 def run(args):
     if args.arm != "A" and (args.height != 720 or args.adaptive_fps):
         raise ValueError("Velocity B requires fixed 720p with no source cap")
@@ -99,31 +126,54 @@ def run(args):
     note = "velocity " + args.arm
     if args.height != 720 or args.adaptive_fps:
         note = f"scene {size} " + (f"adaptive {args.adaptive_fps}" if args.adaptive_fps else "fixed")
+    capture = getattr(args, "capture_pso", False)
+    if capture:
+        note += " PSO capture"
+    offset = LATE_OFFSET if args.late_combat else 0
+    inputs = battle.BATTLE
+    if offset:
+        inputs = inputs + [(frame + offset, *cmd) for frame, *cmd in inputs]
+        note += f" repeat inputs +{offset}"
+    options = ["--batch-query-post"] if args.batch_query_post else []
     work = args.work
     records = json.loads((work / "velocity.json").read_text())
+    if args.arm not in records:
+        raise ValueError(f"Build arm {args.arm} before running it")
     binary = work / args.arm / "play-test"
     if sha(binary) != records[args.arm]["binary"] or sha(args.shaders) != records["shaders"]:
         raise ValueError("Binary or shader image changed")
     home = work / "home"
     home.mkdir(exist_ok=True)
+    if capture:
+        path = home / "Library/Caches/GOW3Metal4/mac-metal4-pso-v1/shader-cache/pso_seed_capture.tsv"
+        before = capture_stamp(path)
     original = battle.benchmark_environment
 
     def environment(*a, **kw):
-        return dict(original(*a, **kw), CFFIXED_USER_HOME=str(home), G3_SCENE_SIZE=size,
-                    G3_SCENE_DYNAMIC="1" if args.adaptive_fps else "0", G3_TEST_VIEWPORT="1280x720", G3_PSO_ARCHIVE="1",
-                    G3_PSO_MANIFEST="1")
+        env = dict(original(*a, **kw), CFFIXED_USER_HOME=str(home), G3_SCENE_SIZE=size,
+                   G3_SCENE_DYNAMIC="1" if args.adaptive_fps else "0", G3_TEST_VIEWPORT="1280x720",
+                   G3_PSO_ARCHIVE="1", G3_PSO_MANIFEST="1")
+        if capture:
+            env["G3_PSO_CAPTURE_SEED"] = "1"
+        return env
 
     intro = battle.INTRO.copy()
     intro[2] = (180, "2000", 6, 128, 128)
     controller = partial(FullGame, scaled=args.height != 720 or bool(args.adaptive_fps))
     with patch.object(battle, "Controller", controller), patch.object(battle, "INTRO", intro), \
+            patch.object(battle, "BATTLE", inputs), \
+            patch.object(battle, "WINDOW_START", battle.WINDOW_START + offset), \
+            patch.object(battle, "WINDOW_END", battle.WINDOW_END + offset), \
             patch.object(battle, "benchmark_environment", environment):
-        return battle.main(["run", "--binary", str(binary), "--rom", str(args.rom),
+        result = battle.main(["run", "--binary", str(binary), "--rom", str(args.rom),
                             "--shaders", str(args.shaders), "--pair", str(args.bundle / "Pair.plist"),
                             "--bundle", str(args.bundle), "--run-dir", str(args.run_dir),
                             "--credits-movie", "--fps-limit", str(args.adaptive_fps), "--single-sample",
                             "--frame-tolerance", "5", "--timeout", "600", "--capture-end",
-                            "--gpu-every", str(args.gpu_every), "--note", note])
+                            "--gpu-every", str(args.gpu_every), "--note", note, *options])
+    if capture and result == 0:
+        save_capture(path, before, args.bundle, args.run_dir)
+    return result
 
 
 def main():
@@ -137,9 +187,17 @@ def main():
             p.add_argument("--" + key, type=lambda x: Path(x).resolve(), required=True)
         if command is build:
             p.add_argument("--jobs", type=int, default=4)
+            p.add_argument("--control-only", action="store_true",
+                           help="Build only A, retaining all velocity draws")
         else:
             p.add_argument("--arm", choices=("A", "B"), required=True)
             p.add_argument("--gpu-every", type=int, default=0)
+            p.add_argument("--capture-pso", action="store_true",
+                           help="Save this run's portable pipeline requests in the run directory")
+            p.add_argument("--late-combat", action="store_true",
+                           help="Repeat inputs 1440 flips later and measure the second 720-output window")
+            p.add_argument("--batch-query-post", action="store_true",
+                           help="Publish consecutive visibility results in ordered batches")
             scene = p.add_mutually_exclusive_group()
             scene.add_argument("--height", type=int, choices=(360, 432, 540, 720), default=720,
                                help="A only: fixed 16:9 internal height, unlocked")

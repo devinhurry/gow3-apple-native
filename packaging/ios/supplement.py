@@ -228,6 +228,19 @@ def programs(cache, duplicates=None):
     return [selected[name] for name in sorted(selected)]
 
 
+def adapt_viewport(source, name):
+    # GNM can change clip space and either viewport sign between draws
+    # without changing the vertex program.
+    begin = (name + "(").encode()
+    if source.count(begin) != 1 or b"return out;" not in source or b"out.gl_Position" not in source:
+        raise ValueError(f"Unrecognized SPIRV-Cross output for {name}")
+    start = source.index(begin) + len(begin)
+    delimiter = b"" if source[start:].lstrip().startswith(b")") else b", "
+    source = source[:start] + b"constant float4& g3_view [[buffer(28)]]" + delimiter + source[start:]
+    return source.replace(b"return out;", b"out.gl_Position.xy *= g3_view.xy; "
+                          b"out.gl_Position.z = dot(out.gl_Position.zw, g3_view.zw); return out;")
+
+
 def compile_extra(work, sdk, jobs, cache=None, known=None):
     out = work / sdk / "metal"
     out.mkdir(parents=True, exist_ok=True)
@@ -319,16 +332,7 @@ def compile_extra(work, sdk, jobs, cache=None, known=None):
             source = final_msl(subprocess.run([cross, *args], input=source,
                                                 stdout=subprocess.PIPE, check=True).stdout)
             if adapt:
-                # GNM can change clip space and the sign of either viewport
-                # scale between draws without changing the vertex program.
-                begin = (name + "(").encode()
-                if source.count(begin) != 1 or b"return out;" not in source or b"out.gl_Position" not in source:
-                    raise ValueError(f"Unrecognized SPIRV-Cross output for {name}")
-                start = source.index(begin) + len(begin)
-                delimiter = b"" if source[start:].lstrip().startswith(b")") else b", "
-                source = source[:start] + b"constant float4& g3_view [[buffer(28)]]" + delimiter + source[start:]
-                source = source.replace(b"return out;", b"out.gl_Position.xy *= g3_view.xy; "
-                                        b"out.gl_Position.z = dot(out.gl_Position.zw, g3_view.zw); return out;")
+                source = adapt_viewport(source, name)
             source = shader_tuning.tune(source, name, build_recipe.get("tuning", ()))
         ms.write_bytes(source)
         subprocess.run([metal, *flags, ms, "-o", air], cwd=out, check=True)

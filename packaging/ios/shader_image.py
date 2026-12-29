@@ -166,7 +166,6 @@ def spartan_seed_path():
 
 def bundled_seed(touchnx, image, shader_id, *, source_dir=None):
     """Sign demand captures first, followed by the paired SpartanPort captures."""
-    from metal_exports import exports
     import prebake_index as index
     entries = resources(touchnx).dm_entries(image)
     seed = repository_seed(shader_id)
@@ -184,6 +183,14 @@ def bundled_seed(touchnx, image, shader_id, *, source_dir=None):
         if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
             raise ValueError(f"Missing or unsafe required SpartanPort PSO seed: {path}")
         spartan = pso_seed.read_bounded(path)
+    return verify_seed(entries, shader_id, seed, spartan)
+
+
+def verify_seed(entries, shader_id, seed, spartan=None):
+    """Validate warmup descriptors against the final immutable Metal exports."""
+    from metal_exports import exports
+    import prebake_index as index
+
     if spartan is None and not pso_seed.parse(seed, pso_seed.SEED_MAGIC, shader_id):
         # Even the empty app resource is explicitly paired; no cross-bank seed.
         print(f"Warning: no bundled PSO warmup rows for shader_id {shader_id}", file=sys.stderr)
