@@ -157,6 +157,7 @@ static void requestDraw(MTKView *view) {
 
 #include "GeometryPass.inc"
 #import "RenderGraphMetal.h"
+#include "RenderGraphEvents.h"
 #include "TextureOwnerState.h"
 
 // Index the immutable offline program library by its GCN id, using the
@@ -298,6 +299,16 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 }
 #endif
 
+// Completion blocks retain this receipt without retaining the replay or
+// the screen. The graph tables remain exclusive to the serial producer.
+@interface G3GraphCompletion : NSObject {
+@public
+    G3RGPublications queue;
+}
+@end
+@implementation G3GraphCompletion
+@end
+
 @implementation G3Screen {
 #if TARGET_OS_OSX
     int _refreshQueue;
@@ -316,6 +327,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 #endif
     G3Pass *_pass;
     G3RenderGraph _graph;
+    G3GraphCompletion *_graphCompletion;
     id<MTLTexture> _graphSnapshot;
     id<MTLComputePipelineState> _predicatePipeline;
     id<MTLBuffer> _predicateCounts;
@@ -3028,9 +3040,10 @@ static int finishGeometry(void *context,int wait) {
         else if (ok && wait!=G3_END_PASS) ok=[screen drainFor:reason error:&error];
         // Only a completed GNM job boundary starts a new allocator epoch.
         if (ok && (wait==G3_SEAL || wait==G3_QUERY)) {
-            if (screen->_graph.mode && screen->_graph.pendingClear) {
-                g3RenderLog("render-graph unconsumed depth clear at job boundary");
-                screen->_graph.failed=true;
+            uint64_t delivered=screen->_graphCompletion ? atomic_load(&screen->_graphCompletion->queue.published) : 0;
+            if (screen->_graph.mode && !g3RGJobComplete(&screen->_graph,delivered)) {
+                g3RenderLog("render-graph incomplete job ops=%llu owners=%llu delivered=%llu",
+                            screen->_graph.sequence,screen->_graph.owners,delivered);
                 return 0;
             }
             if (screen->_graph.mode && !(++screen->_graph.stats.jobs%60)) {
@@ -3040,14 +3053,16 @@ static int finishGeometry(void *context,int wait) {
                             "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
                             "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
                             "snapshot=%llu color_resolve=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu "
-                            "clears=%llu folded=%llu standalone=%llu depth_sync=%llu",
+                            "clears=%llu folded=%llu standalone=%llu depth_sync=%llu "
+                            "queries=%llu releases=%llu dma=%llu flushes=%llu delivered=%llu",
                             (unsigned)screen->_graph.mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
                             s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->filters,s->filtersNative,
                             s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
                             s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
                             s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],
                             s->kinds[G3RGColorResolve],s->kinds[G3RGDepthResolve],s->internalNative,s->preserved,s->reused,
-                            s->kinds[G3RGClear],s->clearLoads,s->clearPasses,s->kinds[G3RGDepthSync]);
+                            s->kinds[G3RGClear],s->clearLoads,s->clearPasses,s->kinds[G3RGDepthSync],
+                            s->kinds[G3RGQuery],s->kinds[G3RGRelease],s->kinds[G3RGDma],s->kinds[G3RGFlush],delivered);
             }
             screen->_predicateCounts=nil;
             screen->_depthResolve.source=nil;
@@ -3147,10 +3162,13 @@ static int releaseGuest(void *context,G3Release event) {
         // PS4 Native AfterGpuImpl / FenceNeeds: associate non-interrupt
         // labels with the open generation. An unresolved wait, IB fetch,
         // readback or the end of this CP job always seals pending work.
-        if (!g3RGEvent(&screen->_graph,G3RGRelease)) return 0;
-        BOOL timestamp=!event.interrupt && (event.source==3 || event.source==4);
+        G3RGReleaseAction action;
+        if (!g3RGReleasePolicy(event,screen->_strictWaits,&action) ||
+            !g3RGEvent(&screen->_graph,G3RGRelease)) return 0;
+        G3GraphCompletion *receipt=screen->_graphCompletion;
+        uint64_t ordinal=screen->_graph.stats.kinds[G3RGRelease];
         G3Reason reason=event.interrupt ? G3Present : G3ReleaseLabel;
-        if (!timestamp && ![screen finishGeometry:reason error:&error]) return 0;
+        if (action.closePass && ![screen finishGeometry:reason error:&error]) return 0;
         // Pending labels only order later PM4 work. The guest CPU sees
         // the actual write and interrupt from the ordered completion.
         g3_pending_label(event.address,event.value,event.source,1);
@@ -3216,6 +3234,10 @@ static int releaseGuest(void *context,G3Release event) {
         if (!pinnedSignal) return 0;
 #endif
         G3LabelAction publish=^BOOL(uint64_t *physical){
+            if (receipt && !g3RGClaimRelease(&receipt->queue,ordinal)) {
+                g3RenderLog("render-graph duplicate or out-of-order release %llu",ordinal);
+                return NO;
+            }
 #if G3_TRACK_GUEST_EOP
 #if defined(G3_HOST_EOP_PROBE)
             if (beforeCopy) {
@@ -3243,12 +3265,10 @@ static int releaseGuest(void *context,G3Release event) {
             if (g3EopTraceEnabled && event.interrupt) g3EopPublishingWriter((G3ObservedWriter){0});
 #endif
             g3_pending_label(event.address,event.value,event.source,0);
-            return ok;
+            return ok && (!receipt || g3RGPublishRelease(&receipt->queue,ordinal));
         };
-        BOOL deferred=timestamp;
-        if (!event.interrupt && !screen->_strictWaits) deferred=YES;
-        if ([replay afterGPU:publish defer:deferred reason:reason write:event.address
-              bytes:!event.source ? 0 : event.source==1 ? 4 : 8 error:&error]) return 1;
+        if ([replay afterGPU:publish defer:action.defer reason:reason write:event.address
+              bytes:action.bytes error:&error]) return 1;
         g3_pending_label(event.address,event.value,event.source,0);
         return 0;
     }
@@ -3676,6 +3696,10 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         !g3RGReuseOption(&_graph,getenv("G3_GRAPH_REUSE"))) {
         g3RenderLog("Invalid render graph mode");
         return NO;
+    }
+    if (_graph.mode) {
+        _graphCompletion=[G3GraphCompletion new];
+        if (!_graphCompletion) return NO;
     }
 #if TARGET_OS_IOS
     g3HitchEnable(_traceFetch);

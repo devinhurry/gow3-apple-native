@@ -1027,7 +1027,8 @@ def battle_graph_window(lines):
 def render_graph_receipt(lines, mode):
     fields = set("mode ops geometry eligible native changes post native_post joined filter native_filter "
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch "
-                 "snapshot color_resolve depth_resolve native_internal preserved reused clears folded standalone depth_sync".split())
+                 "snapshot color_resolve depth_resolve native_internal preserved reused clears folded standalone depth_sync "
+                 "queries releases dma flushes delivered".split())
     previous = None
     for line in lines:
         if not line.startswith("render-graph "):
@@ -1038,9 +1039,11 @@ def render_graph_receipt(lines, mode):
         dispatches = sum(row[key] for key in ("copy", "ambient", "volume", "embedded"))
         internal = sum(row[key] for key in ("snapshot", "color_resolve", "depth_resolve"))
         depth = row["clears"] + row["depth_sync"]
-        if (row["clears"] != row["folded"] + row["standalone"] or
+        events = sum(row[key] for key in ("queries", "releases", "dma", "flushes"))
+        if (row["delivered"] > row["releases"] or
+                row["clears"] != row["folded"] + row["standalone"] or
                 row["mode"] != {"mixed": 2, "observe": 1}[mode] or
-                not 0 <= row["native"] <= row["eligible"] <= row["geometry"]+row["post"] <= row["ops"]-dispatches-internal-depth or
+                not 0 <= row["native"] <= row["eligible"] <= row["geometry"]+row["post"] == row["ops"]-dispatches-internal-depth-events or
                 row["native_internal"] != (internal if mode == "mixed" else 0) or
                 row["reused"] > min(row["preserved"],row["native_internal"]) or
                 row["preserved"] > min(row["geometry"], row["snapshot"]+row["color_resolve"]) or

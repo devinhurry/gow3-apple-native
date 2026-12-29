@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include <stdatomic.h>
+#include "Bootstrap.h"
+#include "RenderGraph.h"
+
+// The serial PM4 producer never waits for this receipt. Only the existing
+// ordered completion callback may advance it. Claim before touching guest
+// memory to reject duplicate and out-of-order deliveries.
+typedef struct {
+    _Atomic uint64_t claimed, published;
+} G3RGPublications;
+
+static inline bool g3RGClaimRelease(G3RGPublications *queue,uint64_t ordinal) {
+    if (!ordinal || atomic_load(&queue->published)!=ordinal-1) return false;
+    uint64_t before=ordinal-1;
+    return atomic_compare_exchange_strong(&queue->claimed,&before,ordinal);
+}
+
+static inline bool g3RGPublishRelease(G3RGPublications *queue,uint64_t ordinal) {
+    if (!ordinal || atomic_load(&queue->claimed)!=ordinal) return false;
+    uint64_t before=ordinal-1;
+    return atomic_compare_exchange_strong(&queue->published,&before,ordinal);
+}
+
+typedef struct {
+    unsigned bytes;
+    bool closePass, defer;
+} G3RGReleaseAction;
+
+static inline bool g3RGReleasePolicy(G3Release event,bool strict,G3RGReleaseAction *action) {
+    if (event.source>4 || event.interrupt>2 || (event.interrupt==1 && event.source)) return false;
+    bool timestamp=!event.interrupt && (event.source==3 || event.source==4);
+    *action=(G3RGReleaseAction){
+        .bytes=!event.source ? 0 : event.source==1 ? 4 : 8,
+        .closePass=!timestamp,
+        .defer=timestamp || (!event.interrupt && !strict)
+    };
+    return true;
+}
+
+// Internal encoders may split a single callback. They never own a guest
+// operation or a completion. Check the cumulative counts at every job seal.
+static inline bool g3RGJobComplete(G3RenderGraph *graph,uint64_t delivered) {
+    const uint64_t *k=graph->stats.kinds;
+    uint64_t internal=k[G3RGSnapshot]+k[G3RGColorResolve]+k[G3RGDepthResolve];
+    uint64_t events=k[G3RGQuery]+k[G3RGRelease]+k[G3RGDma]+k[G3RGFlush];
+    uint64_t draws=k[G3RGGeometry]+k[G3RGPost];
+    uint64_t dispatches=k[G3RGCopy]+k[G3RGAmbient]+k[G3RGVolume]+k[G3RGEmbedded];
+    bool mixed=graph->mode==G3RGMixed;
+    if (graph->pendingClear || k[G3RGClear]!=graph->stats.clearLoads+graph->stats.clearPasses ||
+        graph->stats.total!=graph->sequence || graph->sequence!=graph->owners+internal ||
+        graph->owners!=events+draws+dispatches+k[G3RGClear]+k[G3RGDepthSync] ||
+        graph->stats.native!=(mixed ? graph->stats.planned : 0) ||
+        graph->stats.internalNative!=(mixed ? internal : 0) ||
+        graph->stats.dispatchNative!=(mixed ? dispatches : 0) || delivered>k[G3RGRelease])
+        graph->failed=true;
+    return !graph->failed;
+}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <assert.h>
-#include "RenderGraph.h"
+#include "RenderGraphEvents.h"
 
 static G3RGPlan draw(G3RenderGraph *g,G3RGAccess input) {
     G3RGPlan p;
@@ -12,6 +12,24 @@ static G3RGPlan draw(G3RenderGraph *g,G3RGAccess input) {
 }
 
 int main(void) {
+    G3RGPublications queue={0};
+    assert(!g3RGClaimRelease(&queue,0) && !g3RGClaimRelease(&queue,2));
+    assert(!g3RGPublishRelease(&queue,1));
+    assert(g3RGClaimRelease(&queue,1) && !g3RGClaimRelease(&queue,1));
+    assert(!g3RGClaimRelease(&queue,2) && g3RGPublishRelease(&queue,1));
+    assert(!g3RGPublishRelease(&queue,1) && g3RGClaimRelease(&queue,2));
+    assert(g3RGPublishRelease(&queue,2));
+    G3RGReleaseAction action;
+    for (unsigned strict=0;strict<2;strict++)
+        for (unsigned source=0;source<=5;source++) for (unsigned irq=0;irq<=3;irq++) {
+            G3Release event={.source=source,.interrupt=irq};
+            bool valid=g3RGReleasePolicy(event,strict,&action);
+            assert(valid==(source<=4 && irq<=2 && (irq!=1 || !source)));
+            if (!valid) continue;
+            assert(action.bytes==(source==0 ? 0 : source==1 ? 4 : 8));
+            assert(action.closePass==(irq || source<3));
+            assert(action.defer==(!irq && (source>=3 || !strict)));
+        }
     G3RenderGraph g={0};
     G3RGPlan p;
     assert(g3RGConfigure(&g,NULL,NULL) && !g.mode);
@@ -139,7 +157,12 @@ int main(void) {
     g3RGSeal(&g);
     assert(g3RGConsumeClear(&g,8,false));
     assert(g.stats.clearLoads==1 && g.stats.clearPasses==1 && !g.stats.planned);
+    assert(g3RGJobComplete(&g,0));
     assert(!g3RGConsumeClear(&g,8,false) && g.failed);
+    g=(G3RenderGraph){.mode=G3RGMixed};
+    assert(g3RGPlanOperation(&g,G3RGRelease,NULL,&p) && g3RGCommit(&g,&p,NULL));
+    assert(g3RGJobComplete(&g,0) && g3RGJobComplete(&g,1));
+    assert(!g3RGJobComplete(&g,2) && g.failed);
     g=(G3RenderGraph){.mode=G3RGMixed};
     assert(g3RGPlanOperation(&g,G3RGClear,&clear,&p) && g3RGCommit(&g,&p,&clear));
     assert(!g3RGConsumeClear(&g,9,true) && g.failed);
