@@ -126,6 +126,32 @@ static void directDepth(void) {
     assert(!g3RGCommit(&g,&p,&a) && g.failed);
 }
 
+static void composite(void) {
+    G3RenderGraph g={.mode=G3RGObserve};
+    G3RGAccess a={.reads={7,8,9},.readCount=3,.writes={10,11},.writeCount=2,.compositeDepth=true};
+    G3RGAccess depth={.writes={7},.writeCount=1};
+    G3RGPlan p;
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
+    g.mode=G3RGStrict;
+    assert(!g3RGPlanOperation(&g,G3RGPost,&a,&p));
+    a.readCount=2;
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
+    a.readCount=3;
+    a.writeCount=1;
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
+    a.writeCount=2;
+    a.feedback=true;
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
+    a.feedback=false;
+    uint64_t writer=draw(&g,depth).sequence;
+    p=draw(&g,a);
+    assert(p.native && p.compositeDepth && p.raw==writer && g.stats.compositeReads==1);
+    assert(draw(&g,depth).war==p.sequence);
+    assert(g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
+    a.compositeDepth=false;
+    assert(!g3RGCommit(&g,&p,&a) && g.failed);
+}
+
 static void gradeFetch(void) {
     uint64_t region[15]={[7]=1280,[8]=720,[9]=1};
     assert(g3FixedWholeCopy(region,1280,720));
@@ -162,6 +188,7 @@ static void gradeFetch(void) {
 }
 
 int main(void) {
+    composite();
     gradeFetch();
     directDepth();
     flow();

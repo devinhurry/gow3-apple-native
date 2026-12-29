@@ -272,6 +272,11 @@ def stage(n, main_colors):
                     all(mask[k] == z[k] for k in ("root", "samples", "mip", "layer", "width", "height"))):
                 return label + f"（{sample}直读深度和模板）"
         return label
+    if shader == "475a4146e3a74097" and len(n["draws"]) == 1 and len(colors) == 2:
+        inputs = {i["slot"]: i for i in n["draws"][0]["bindings"] if i["role"] == "ps"}
+        if (set(inputs) == {0, 1, 2} and inputs[0]["format"] == 260 and inputs[0]["samples"] == 2
+                and all(c["format"] == 81 for c in colors)):
+            return "双目标合成（双采样第 0 个样本，直读深度）"
     if shader == "a8c2265fd27a6203" and len(n["draws"]) == 1 and len(colors) == 1:
         bindings = n["draws"][0]["bindings"]
         if (colors[0]["load"] == 1 and colors[0]["format"] == 80 and len(bindings) == 1

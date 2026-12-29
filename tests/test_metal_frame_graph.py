@@ -37,6 +37,15 @@ def fixture(trace=TRACE, log=LOG):
 
 
 class FrameGraph(unittest.TestCase):
+    def test_composite_requires_msaa_depth_in_slot_zero(self):
+        z = dict(role="ps", slot=0, format=260, samples=2)
+        node = dict(kind="R", count=1, programs=[dict(shader="475a4146e3a74097")],
+                    images=[dict(role="color", format=81)] * 2,
+                    draws=[dict(bindings=[z, dict(role="ps", slot=1), dict(role="ps", slot=2)])])
+        self.assertEqual(graph.stage(node, set()), "双目标合成（双采样第 0 个样本，直读深度）")
+        z.update(format=55, samples=1)
+        self.assertEqual(graph.stage(node, set()), "双目标合成")
+
     def test_grade_attachment_load_and_lut(self):
         lut = dict(role="ps", slot=1, depth=32)
         node = dict(kind="R", count=1, programs=[dict(shader="a8c2265fd27a6203")],

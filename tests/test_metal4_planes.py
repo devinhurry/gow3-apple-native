@@ -17,6 +17,10 @@ vertex float4 vsDepth(uint id [[vertex_id]]) {
     float z=0.9375f-float(id/3)*0.003125f;
     return float4(corner==1?3.0f:-1.0f,corner==2?3.0f:-1.0f,z,1.0f);
 }
+struct CompositeVertex { float4 position [[position]]; float4 pixel [[user(locn0)]]; };
+vertex CompositeVertex compositeVertex(uint i [[vertex_id]]) {
+    return {float4(i==1?3.f:-1.f,i==2?3.f:-1.f,0.f,1.f),float4(3.5f,0.5f,3.5f,1.f)};
+}
 fragment float4 fs(){return float4(0.25);}
 struct SampleZero { float z [[depth(any)]]; uint mask [[sample_mask]]; };
 fragment SampleZero sampleZero(){return {0.25f,1u};}
@@ -72,7 +76,7 @@ class Metal4Planes(unittest.TestCase):
         result = run_probe("metal4_direct_depth.m", shader="DirectDepth.metal")
         for samples in (1, 2):
             self.assertIn(f"PASS: {samples}x 256 stencil values", result)
-
+        self.assertIn("composite sample zero", result)
 
     def test_grade_unorm_view_and_rgb_write_mask(self):
         self.assertIn("32768 colors", run_probe("metal4_grade.m", shader="GradeFetch.metal"))

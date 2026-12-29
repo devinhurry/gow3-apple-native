@@ -316,7 +316,7 @@ typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3Grade
      disableFocus:(BOOL)disableFocus reduceTextures:(BOOL)reduce
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base
-           cached:(G3Range *)block grade:(G3Grade *)grade
+           cached:(G3Range *)block grade:(G3Grade *)grade composite:(BOOL)composite
            probe:(G3TextureDrawProbe *)probe
 {
     G3_PHASE_SCOPE(bindTiming,GTBind);
@@ -444,11 +444,16 @@ typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3Grade
 #if G3_PLAY_ASPECT
             _traceRejectedColor=NO;
 #endif
-            if (group && group->keys[index] && op->textureType==MTLTextureType2D &&
+            BOOL directZ=composite && !index;
+            MTLTextureType expected=directZ ? MTLTextureType2DMultisample : op->textureType;
+            if (directZ && op->textureType!=MTLTextureType2D) return g3BindError(stage,__LINE__,index);
+            if (group && group->keys[index] && expected==MTLTextureType2D &&
                 (reduce || !g3ReducibleBC(t)))
                 texture=[self groupMaterial:group->keys[index] descriptor:t];
             if (texture) ++_materialGroups->reused;
-            else texture=[self material:t multisample:op->textureType==MTLTextureType2DMultisample reduce:reduce];
+            else texture=[self material:t multisample:expected==MTLTextureType2DMultisample reduce:reduce];
+            if (directZ && (texture.sampleCount!=2 || texture.pixelFormat!=MTLPixelFormatDepth32Float_Stencil8))
+                return g3BindError(stage,__LINE__,index);
             if (base && (texture.parentTexture ?: texture)==base) {
                 // Prove actual storage identity after material lookup. Only the
                 // single unorm view at mip zero can use the attachment value.
@@ -484,7 +489,7 @@ typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3Grade
                 }
             }
 #endif
-            if (!texture || texture.textureType!=op->textureType) {
+            if (!texture || texture.textureType!=expected) {
 #if G3_PLAY_ASPECT
                 g3RenderLog("gnm-stage-texture-source index=%lu size=%ux%u pitch=%u tile=%u rejected=%d num=%u baseMip=%u lastMip=%u bound=%d",
                     (unsigned long)index,(t[2]&16383)+1,((t[2]>>14)&16383)+1,((t[4]>>13)&16383)+1,
@@ -494,16 +499,16 @@ typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3Grade
                     uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
                     unsigned slot=gow3_ios_slot(address);
                     id<MTLTexture> surface=slot<16 ? _targets[slot] : G3_SURFACE_GET(address);
-                    g3TraceBindingFailure(t,stageMask==MTLRenderStageFragment,index,op->textureType,
+                    g3TraceBindingFailure(t,stageMask==MTLRenderStageFragment,index,expected,
                                           texture ? (NSInteger)texture.textureType : -1,surface,_traceRejectedColor);
                     _textureCapture=nil;
                 }
 #endif
                 stage->textureMismatch=texture!=nil;
-                g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,1,(unsigned)index,(int)op->textureType,
+                g3IndexedDiagnostic=(__typeof__(g3IndexedDiagnostic)){__LINE__,1,(unsigned)index,(int)expected,
                     texture ? (int)texture.textureType : -1};
                 g3RenderLog("gnm-stage-texture-error index=%lu expected=%lu actual=%ld guest_type=%u guest_format=%u missing=%u",
-                    (unsigned long)index,(unsigned long)op->textureType,texture ? (long)texture.textureType : -1L,
+                    (unsigned long)index,(unsigned long)expected,texture ? (long)texture.textureType : -1L,
                     t[3]>>28,(t[1]>>20)&63,texture==nil);
                 return NO;
             }
@@ -1657,6 +1662,16 @@ retryPipeline:
             entry->gradePipeline=[_pipelineCache compileDirectRenderDescriptor:alt error:error];
             if (!entry->gradePipeline) return g3DrawError(draw,G3IxPipeline,__LINE__);
         }
+        if (g3RGExecuting(_graph.mode) && !_singleSample && !liveVS && !livePS &&
+            draw->vs==0x475a41468b1a1fbcULL && draw->ps==0x475a4146e3a74097ULL &&
+            fragmentLayout==G3_AUX_SCENE && samples==1 && !depth && format==MTLPixelFormatBGRA8Unorm_sRGB &&
+            second.pixelFormat==MTLPixelFormatBGRA8Unorm_sRGB &&
+            [(psAlias ?: ps) isEqualToString:@"g3_475a4146e3a74097_0"]) {
+            MTL4RenderPipelineDescriptor *alt=[state copy];
+            alt.fragmentFunctionDescriptor=function(_temporalLibrary,@"g3_composite_from_msaa");
+            entry->compositePipeline=[_pipelineCache compileDirectRenderDescriptor:alt error:error];
+            if (!entry->compositePipeline) return g3DrawError(draw,G3IxPipeline,__LINE__);
+        }
         if (_playQuality.enabled[G3ReduceTextures] && fragment.images && fragment.samplers)
             entry->reduceTextures=g3FilteredFragment(draw->shader+8,draw->ps,g3Read);
 #endif
@@ -1748,7 +1763,7 @@ retryPipeline:
 #endif
     if (!entry->gradePipeline) grade=G3GradeOff;
     BOOL vertexBound=[self bindStage:&vertex plan:&entry->vertexPlan disableFocus:NO reduceTextures:NO table:v objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[0]
-        grade:&grade probe:probe
+        grade:&grade composite:NO probe:probe
     ];
 #if G3_AIR_GLYPH_ROI
     airGlyphMatrixArm=0;
@@ -1767,8 +1782,25 @@ retryPipeline:
 #if G3_PLAY_ASPECT
     disableFocus=draw->ps==0x1b4f84d1cc5f5f9eULL && !_playQuality.enabled[G3DepthOfField];
 #endif
+    BOOL composite=NO;
+#if G3_PLAY_ASPECT
+    if (entry->compositePipeline && !batch.encoder && !feedback && !probe && !_textureCapture && !_textureUsageTrace &&
+        !(_renderReadbackProbe && self.depthChecks<2) && !vertex.images && !fragmentVariant && !variantIndex &&
+        fragment.buffers==1 && fragment.images==3 && fragment.samplers==1 &&
+        g3GeometryCoverage(draw,vp,true)==G3CompositeColor) {
+        const uint32_t *z=fragment.descriptors+fragment.imageAt[0];
+        composite=(z[1]>>20&63)==4 && (z[1]>>26&15)==7 && z[3]>>28==14 && (z[3]>>16&15)==1;
+    }
+#endif
+#if defined(G3_HOST_EOP_PROBE)
+    BOOL compareComposite=g3FixedActive() && g3FixedCompareComposite() && draw->ps==0x475a4146e3a74097ULL;
+    if (compareComposite) {
+        RAY_CHECK(composite);
+        composite=NO;
+    }
+#endif
     BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:&entry->fragmentPlan disableFocus:disableFocus reduceTextures:entry->reduceTextures table:f objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[1]
-        grade:&grade probe:probe
+        grade:&grade composite:composite probe:probe
     ];
 #if G3_AIR_GLYPH_PS_ABI
     airTitleAuxRoute=0;
@@ -1797,8 +1829,11 @@ retryPipeline:
             g3IndexedDiagnostic.expected,g3IndexedDiagnostic.actual);
         return g3DrawError(draw,vertexBound ? G3IxFragmentBinding : G3IxVertexBinding,__LINE__);
     }
+    if (composite) pipeline=entry->compositePipeline;
     if (grade==G3GradeFetch) pipeline=entry->gradePipeline;
 #if defined(G3_HOST_EOP_PROBE)
+    if (compareComposite)
+        g3FixedComposite(_replay.commands,target,second,g3Tables[1].textureOwners[0],pipeline,entry->compositePipeline);
     if (grade==G3GradeCopy && g3FixedActive())
         g3FixedGrade(_replay.commands,target,g3Tables[1].textureOwners[0],pipeline,entry->gradePipeline);
 #endif
@@ -1813,7 +1848,7 @@ retryPipeline:
     }
     // The two depth consumers downstream of the dual-target effects
     // pass also read its color. Freeze only color, never the depth slot.
-    if (g3FixedActive() && (g3FixedCompareDepth() || g3FixedCompareGrade()) &&
+    if (g3FixedActive() && (g3FixedCompareDepth() || g3FixedCompareGrade() || g3FixedCompareComposite()) &&
         (draw->ps==0x94f82d5549b0d549ULL || draw->ps==0x1b4f84d1cc5f5f9eULL)) {
         BOOL low=draw->ps==0x94f82d5549b0d549ULL;
         RAY_CHECK(!batch.encoder && f==g_ft && (g3Tables[1].images&1) &&
@@ -1835,6 +1870,10 @@ retryPipeline:
     if (_graph.mode) {
         if (draw->index_address && !ib.gpuAddress) return g3DrawError(draw,G3IxIndexBuffer,__LINE__);
         access=g3RGGeometryAccess(draw,target,second,depth,feedback,batch->graphAttachments);
+        access.compositeDepth=composite;
+        if (composite && (g3Tables[0].drawImages || g3Tables[1].drawImages!=7 ||
+            access.reads[0]!=g3RGKey(g3Tables[1].textureOwners[0]) || pipeline!=entry->compositePipeline))
+            return g3DrawError(draw,G3IxFragmentBinding,__LINE__);
         access.gradeFetch=grade==G3GradeFetch;
         if (access.gradeFetch && (g3Tables[0].drawImages || g3Tables[1].drawImages!=2 ||
             access.writes[0]!=g3RGKey(target) || pipeline!=entry->gradePipeline))

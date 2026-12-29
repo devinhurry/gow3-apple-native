@@ -29,7 +29,7 @@ typedef struct {
     uint64_t sequence, boundary, raw, war, waw;
     G3RGKind kind;
     G3RGReason reason;
-    bool native, suppressBlend, suppressStencil, joinTables, visibility, indirect, gradeFetch;
+    bool native, suppressBlend, suppressStencil, joinTables, visibility, indirect, gradeFetch, compositeDepth;
     uint8_t directDepthSamples;
     uint64_t queryPredecessor, snapshot;
 } G3RGPlan;
@@ -37,7 +37,7 @@ typedef struct {
 typedef struct {
     uint64_t reads[G3RGInputs], writes[G3RGOutputs];
     unsigned readCount, writeCount, directDepthSamples;
-    bool feedback, predicate, visibility, stencil, blend, sharedTable, gradeFetch;
+    bool feedback, predicate, visibility, stencil, blend, sharedTable, gradeFetch, compositeDepth;
 } G3RGAccess;
 
 typedef struct {
@@ -64,7 +64,7 @@ typedef struct G3RenderGraph {
         uint64_t jobs, total, planned, native, changes, windows, filters, filtersNative;
         uint64_t raw, war, waw, noBlend, noStencil, joinedTables, postNative;
         uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved, reused;
-        uint64_t clearLoads, clearPasses, directDepth[2], gradeFetches;
+        uint64_t clearLoads, clearPasses, directDepth[2], gradeFetches, compositeReads;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
     } stats;
     bool lastNative, failed;
@@ -158,6 +158,10 @@ static inline bool g3RGPlanOperation(G3RenderGraph *graph,G3RGKind kind,
         (access->directDepthSamples==2 && !g3RGExecuting(graph->mode)) ||
         (access->readCount!=1 && (access->readCount!=2 || access->reads[0]!=access->reads[1])) ||
         access->writeCount!=2)) return false;
+    if (access->compositeDepth && (kind!=G3RGGeometry || !g3RGExecuting(graph->mode) ||
+        access->readCount!=3 || access->writeCount!=2 || access->feedback || access->predicate ||
+        access->visibility || access->blend || access->stencil)) return false;
+    plan->compositeDepth=access->compositeDepth;
     plan->directDepthSamples=access->directDepthSamples;
     if (access->readCount>G3RGInputs || access->writeCount>G3RGOutputs) return false;
     if (depth) {
@@ -259,6 +263,7 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
             graph->owners!=graph->packet.owners || plan->queryPredecessor!=graph->packet.predicate ||
             graph->boundary!=plan->boundary)) ||
         (plan->reason==G3RGOpaque)!=(access==NULL) ||
+        plan->compositeDepth!=(access && access->compositeDepth) ||
         plan->gradeFetch!=(access && access->gradeFetch) ||
         plan->directDepthSamples>2 || plan->directDepthSamples!=(access ? access->directDepthSamples : 0) ||
         (graph->mode==G3RGStrict && access && plan->kind!=G3RGClear && plan->kind!=G3RGDepthSync &&
@@ -327,6 +332,7 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
         plan->snapshot==graph->copy.sequence) graph->reusable=graph->copy.image;
     graph->stats.postNative+=plan->native && plan->kind==G3RGPost;
     graph->stats.joinedTables+=plan->joinTables;
+    graph->stats.compositeReads+=plan->compositeDepth;
     graph->stats.gradeFetches+=plan->gradeFetch;
     if (plan->directDepthSamples) ++graph->stats.directDepth[plan->directDepthSamples-1];
     graph->stats.noBlend+=plan->suppressBlend;

@@ -84,3 +84,54 @@ fragment DepthPost g3_linear_from_msaa(float4 position [[position]],
                                        depth2d_ms<float, access::read> depth [[texture(0)]]) {
     return linearPost(depth.read(uint2(position.xy), 0), c);
 }
+
+// This fragment has one depth/color pair per pixel. The sample count
+// controls accumulation, not the coordinates of the volume lookup.
+struct CompositeIn { float4 pixel [[user(locn0)]]; };
+struct CompositeOut {
+    float4 mapped [[color(0)]];
+    float4 radiance [[color(1)]];
+};
+struct CompositeScene {
+    uint prefix[20], offset, reserved[12], logicalImages[128];
+};
+
+static uint2 compositePixel(int2 p, uint logical, uint2 physical) {
+    if (!logical) return uint2(p);
+    float2 scale = float2(physical) / max(extent(logical), float2(1.f));
+    return uint2(int2(floor((float2(p) + 0.5f) * scale)));
+}
+
+fragment CompositeOut g3_composite_from_msaa(CompositeIn in [[stage_in]],
+        constant CompositeScene &scene [[buffer(0)]], constant float *params [[buffer(2)]],
+        constant uint *sizes [[buffer(25)]], depth2d_ms<float, access::read> depth [[texture(0)]],
+        texture2d<float, access::read> color [[texture(1)]], texture3d<float> volume [[texture(2)]],
+        sampler volumeSampler [[sampler(0)]]) {
+    const uint offset = (scene.offset & 255u) >> 2;
+    const uint limit = min(sizes[1] / 4u, 56u);
+    float c[22];
+    for (uint i = 0; i < 22; ++i) c[i] = offset + i < limit ? params[offset + i] : 0.f;
+
+    int2 p = int2(in.pixel.xy);
+    uint2 dz = compositePixel(p, scene.logicalImages[2], uint2(depth.get_width(), depth.get_height()));
+    uint2 xy = compositePixel(p, scene.logicalImages[3], uint2(color.get_width(), color.get_height()));
+    float z = depth.read(dz, 0);
+    float4 source = color.read(xy);
+    float slice = fast::clamp(c[19] + c[18] * (1.f / (2.f*z + c[3])), 0.f, 1.f);
+    float4 fog = volume.sample(volumeSampler, float3(float2(c[4], c[5]) * in.pixel.xy, slice));
+    float3 light = ((fog.rgb * c[17]) * c[20]) * fog.a;
+    float3 rgb = light + (source.rgb * fma(4.f, source.a, 1.f)) * (1.f - c[21]*fog.a);
+    float y = 0.001f + (rgb.b*0.06f + (rgb.r*0.27f + rgb.g*0.67f));
+    float v = (c[8]*y) * (c[14] * fast::clamp(c[12]*y + c[13], 0.f, 1.f) + c[15]);
+    float3 mapped = (rgb * (v * (c[9]*v + c[10]))) * (1.f / (y * (v*c[10] + c[10])));
+
+    // Retain rounding at each accumulation and at both final reciprocals.
+    uint count = uint(in.pixel.z);
+    float3 sum = 0.f, hdr = 0.f;
+    for (uint i = 0; i < count; ++i) {
+        sum += mapped;
+        hdr += rgb;
+    }
+    return {float4(sum.bgr * (1.f / float(count)), 1.f),
+            float4(hdr.bgr * (1.f / (8.f * float(count))), 1.f)};
+}

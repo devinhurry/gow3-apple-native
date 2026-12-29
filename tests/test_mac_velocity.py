@@ -90,6 +90,8 @@ class VelocityControls(unittest.TestCase):
             self.assertEqual((graph.render_graph, graph.graph_reuse, graph.fixed_control), ("strict", True, "graph"))
             grade = check("--late-combat", "--two-sample", "--render-graph", "strict", "--fixed-control", "grade")
             self.assertEqual((grade.two_sample, grade.single_sample, grade.fixed_control), (True, False, "grade"))
+            composite = check("--late-combat", "--two-sample", "--render-graph", "strict", "--fixed-control", "composite")
+            self.assertEqual((composite.fixed_control, composite.fixed_window), ("composite", [2115, 30, 24, 4]))
             explicit = check("--late-combat", "--fixed-control", "isolate",
                              "--fixed-window", "2130", "28", "24", "1")
             self.assertEqual(explicit.fixed_window, [2130, 28, 24, 1])

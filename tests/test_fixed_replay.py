@@ -70,6 +70,25 @@ class FixedReplay(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "grade")
 
+    def test_composite_requires_msaa_producer_and_two_outputs(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                lines.append(f"fixed composite={job} resolves=1 bytes=7372800 colorViews=3")
+            lines.append(line.replace("variants=5", "variants=1").replace("variants=0", "variants=1"))
+        window = [675, 30, 2, 2]
+        result = battle.fixed_receipt(lines, window, "composite", samples=2)
+        self.assertEqual(result["active"]["frames"], 2)
+        self.assertEqual(result["frames"][0]["attachment_bytes"], 7372800)
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(lines, window, "composite")
+        for old, new in (("resolves=1", "resolves=0"), ("bytes=7372800", "bytes=3686400"),
+                         ("dispatches=1", "dispatches=0"), ("colorViews=3", "colorViews=2"),
+                         ("sceneBindings=1", "sceneBindings=0"), ("variants=1", "variants=0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "composite", samples=2)
+
     def test_direct_depth_checks_resolve_and_both_posts(self):
         lines = []
         for line in recording():
