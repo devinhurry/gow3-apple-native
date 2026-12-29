@@ -43,26 +43,34 @@ int main(int argc,char **argv) { @autoreleasepool {
         [set addAllocation:t[i]];
         [args setTexture:t[i].gpuResourceID atIndex:i];
     }
-    // Asymmetric rows distinguish the two flips. Each block has one
-    // bright texel and 24 dark ones. Include subnormal block averages.
+    // The block pass flips Y. The final pass samples physical rows 0..8.
+    // Reversing the sum changes the stored half for this input. Each block
+    // has one bright texel and 24 dark ones, including subnormal averages.
     Pixel image[45][40]={0},expected[9][8],actual[9][8],result;
-    float sum=0,peak=0;
+    float rows[9],sum=0,reverse=0,peak=0;
     unsigned rounded=0;
     for (unsigned y=0;y<9;y++) {
         float group[2]={0};
         for (unsigned x=0;x<8;x++) {
             unsigned i=y*8+x;
-            _Float16 value=y==0 ? (i+1)*0x1p-20f : (i*31+7)*0x1p-12f;
+            _Float16 value=y==0 ? (i+1)*0x1p-20f : ((i*i+2514*i+7)%8192)*0x1p-13f;
             image[y*5+i%5][x*5+(i/5)%5]=(Pixel){value*2,value};
             float average=(float)value*(1.f/25.f);
             Pixel block={value*2,quantize(average)};
             rounded+=block.mean!=(_Float16)average;
             expected[8-y][x]=block;
-            group[x/4]+=(float)block.mean*(1.f/72.f);
+            // Round the product before adding, as in the precise Metal library.
+            volatile float weighted=(float)block.mean*(1.f/72.f);
+            group[x/4]+=weighted;
             if (peak<block.peak) peak=block.peak;
         }
-        sum+=group[0]+group[1];
+        rows[8-y]=group[0]+group[1];
     }
+    for (unsigned y=0;y<9;y++) {
+        sum+=rows[y];
+        reverse+=rows[8-y];
+    }
+    assert(quantize(sum)==0x1.174p-6f && quantize(reverse)==0x1.178p-6f);
     assert(rounded>10 && expected[8][0].mean==0 && expected[8][7].mean>0);
     [t[0] replaceRegion:MTLRegionMake2D(0,0,40,45) mipmapLevel:0 withBytes:image bytesPerRow:sizeof(image[0])];
     MTL4LibraryFunctionDescriptor *f=[MTL4LibraryFunctionDescriptor new];
