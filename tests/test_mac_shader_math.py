@@ -12,12 +12,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / "packaging/ios"
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(IOS))
-from bone_msl import bone_kernel, light_kernel
+from bone_msl import bone_kernel, light_kernel, light_range_kernel
 import shader_tuning
 import supplement  # noqa: E402
 
@@ -107,6 +108,12 @@ class MacShaderMath(unittest.TestCase):
         source = light_kernel().encode()
         optimized = shader_tuning.tune(source, "clip_g3_3ea8243d8634f5c0_0", ["lighting"])
         self.compare_libraries(source, optimized, "lights")
+
+    def test_bounded_light_ranges(self):
+        source = light_range_kernel()
+        with patch.object(shader_tuning, "FALLOFF_GRAPHS", {shader_tuning.falloff_graph(source)}):
+            optimized = shader_tuning.packed_lights(source, bounded=True)
+        self.compare_libraries(source.encode(), optimized.encode(), "ranges")
 
     def test_saturated_light_cosine(self):
         # Mix arbitrary bit patterns with a dense sweep across the clamp.

@@ -376,6 +376,16 @@ on a diagnostic build, set `G3_EOP_PROBE_BUILD=1` when running `part.py
 `G3_EOP_SNAPSHOT=1` for this probe. Remove the build flag and rebuild
 before release. The Play default uses the shared asynchronous writer.
 
+## Optional vertex lighting experiment
+
+Set `G3_OFFLINE_TUNE=alpha,lighting,offsets,skinning,bounded_lights` when
+rebuilding the graphics package and its paired Play build for Mac or iPhone.
+The list replaces the offline defaults. It has no effect at runtime.
+The [light loop experiment](../../docs/metal-light-bounds.md) checks the
+complete range once per loop on selected vertex programs. It stays off by
+default because the local improvement did not carry through consistently
+to frame completion.
+
 ## Audit shaders before signing
 
 Follow [the offline CUSA01740 audit](SHADER_COVERAGE.md) with the original

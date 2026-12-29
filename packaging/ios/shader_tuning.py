@@ -37,7 +37,7 @@ PASSES = {"focus": {"1b4f84d1cc5f5f9e"}, "volume": {"475a4146e3a74097"},
           "skinning": BONE_PROGRAMS, "offsets": BONE_PROGRAMS, "lighting": LIT_BONES,
           "rigid_depth": DEPTH_BONES,
           "falloff": LIGHT_PROGRAMS, "packed_lights": LIGHT_PROGRAMS,
-          "saturated_lights": LIGHT_PROGRAMS,
+          "saturated_lights": LIGHT_PROGRAMS, "bounded_lights": LIGHT_PROGRAMS,
           "matrix": MATRICES, "cse": MATRICES, "filter": {FILTER}, "alpha": PARTICLES}
 
 
@@ -54,7 +54,7 @@ def enabled():
         raise ValueError("Choose only one matrix load pass")
     if "rigid_depth" in result and not {"skinning", "offsets"} <= result:
         raise ValueError("rigid_depth requires skinning and offsets")
-    lights = result & {"falloff", "packed_lights"}
+    lights = result & {"falloff", "packed_lights", "bounded_lights"}
     if len(lights) > 1:
         raise ValueError("Choose only one light loop pass")
     if lights and not {"lighting", "offsets"} <= result:
@@ -495,7 +495,23 @@ def specialize_saturated_light(body):
             f"            else {{ {result} = {expr}; }}\n" + body[match.end():])
 
 
-def packed_lights(source, *, saturated=False):
+def bounded_light_loop(body, address, stop, loads):
+    # The audited loops test signed limits but address lights with uint.
+    # A complete unsigned range also proves every byte multiply fits and
+    # the signed termination test agrees. Negative starts must stay on
+    # the original path, even if the upper limit is small.
+    index = address[2]
+    limit, = re.findall(rf"^        if \(int\((_[0-9]+)\) <= int\({index}\)\)$", body, re.M)
+    end = body.index("\n    }\n", stop) + len("\n    }\n")
+    original = "    for (;;)\n" + body[:end]
+    fast = "    for (;;)\n" + body[:address.end()] + loads + body[stop:end]
+    guard = (f"buf3_dword_off == 0u && {index} <= {limit} && "
+             f"{limit} <= ssbo_4BufferSize / 48u")
+    return (f"    if ({guard})\n    {{\n" + textwrap.indent(fast, "    ") +
+            "    }\n    else\n    {\n" + textwrap.indent(original, "    ") + "    }\n" + body[end:])
+
+
+def packed_lights(source, *, saturated=False, bounded=False):
     if falloff_graph(source) not in FALLOFF_GRAPHS:
         raise ValueError("Unexpected vertex light loops")
     separator = "    for (;;)\n"
@@ -519,26 +535,29 @@ def packed_lights(source, *, saturated=False):
         for name in words:
             code += f"            uint {name};\n"
             old = old.replace(f"uint {name} =", f"{name} =").replace(f"            uint {name};\n", "")
-        code += f"""            if (buf3_dword_off == 0u && {index} < ssbo_4BufferSize / 48u)
-            {{
-                uint base = {address[1]} >> 2u;
-"""
+        direct = f"                uint base = {address[1]} >> 2u;\n"
         for offset in blocks:
             if offset == 11:
-                code += f"                {words.pop(0)} = ssbo_4.data[base + 11u];\n"
+                direct += f"                {words.pop(0)} = ssbo_4.data[base + 11u];\n"
                 continue
             lanes = 3 if offset == 4 else 4
-            code += (f"                uint{lanes} row{offset} = uint{lanes}("
+            direct += (f"                uint{lanes} row{offset} = uint{lanes}("
                      f"*reinterpret_cast<constant packed_uint{lanes}*>(&ssbo_4.data[base + {offset}u]));\n")
             for lane in "xyzw"[:lanes]:
-                code += f"                {words.pop(0)} = row{offset}.{lane};\n"
+                direct += f"                {words.pop(0)} = row{offset}.{lane};\n"
+        if bounded:
+            loads = code + textwrap.indent(textwrap.dedent(direct), "            ")
+            loops[j] = bounded_light_loop(body, address, stop, loads)
+            continue
+        code += f"            if (buf3_dword_off == 0u && {index} < ssbo_4BufferSize / 48u)\n            {{\n"
+        code += direct
         code += "            }\n            else\n            {\n"
         code += "".join("    " + line for line in old.splitlines(True)) + "            }\n"
         math = body[stop:]
         if saturated:
             math = specialize_saturated_light(math)
         loops[j] = body[:address.end()] + code + math
-    return separator.join([prefix, *loops])
+    return ("" if bounded else separator).join([prefix, *loops])
 
 
 def reuse_falloff(source):
@@ -695,6 +714,8 @@ def tune(code, name, options):
             code = rigid_depth(code.decode()).encode()
         if 'falloff' in options and m[1] in PASSES['falloff']:
             code = reuse_falloff(code.decode()).encode()
+        if 'bounded_lights' in options and m[1] in PASSES['bounded_lights']:
+            code = packed_lights(code.decode(), bounded=True).encode()
         if 'packed_lights' in options and m[1] in PASSES['packed_lights']:
             code = packed_lights(code.decode(), saturated='saturated_lights' in options).encode()
     if "ray_zero" in options and m[1] in RAY_PROGRAMS:

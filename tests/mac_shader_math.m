@@ -119,6 +119,16 @@ static BOOL synthetic(id<MTLDevice> device,id<MTLComputePipelineState> __strong 
         printf("PASS: falloff %u samples, %u saturated, bitwise identical\n",Samples,saturated);
         return YES;
     }
+    if (!strcmp(mode,"ranges")) {
+        unsigned nonzero[OutputWords]={0};
+        for (unsigned i=0;i<Samples*OutputWords;i++) {
+            CHECK(reference[i]==optimized[i]);
+            nonzero[i%OutputWords]+=reference[i]!=0;
+        }
+        for (unsigned i=0;i<OutputWords;i++) CHECK(nonzero[i] && nonzero[i]<Samples);
+        printf("PASS: ranges %u samples, five light walks, bitwise identical\n",Samples);
+        return YES;
+    }
     if (!strcmp(mode,"lights")) {
         for (uint32_t i=0;i<Samples;i++) {
             uint32_t row=i%8,scenario=i/2048,words=(i/8%256)/4;
@@ -251,7 +261,7 @@ int main(int argc,const char **argv) {
             }
             BOOL isVolume=strcmp(argv[1],"volume")==0;
             if (!isVolume && strcmp(argv[1],"bones") && strcmp(argv[1],"shadow") && strcmp(argv[1],"lights") &&
-                strcmp(argv[1],"falloff") && strcmp(argv[1],"synthetic")) return 2;
+                strcmp(argv[1],"ranges") && strcmp(argv[1],"falloff") && strcmp(argv[1],"synthetic")) return 2;
             NSString *name=isVolume ? @"g3_40e31a6e2c3526e4_0" : @"g3_test_math";
             id<MTLComputePipelineState> pipelines[2]={makePipeline(device,@(argv[2]),name),makePipeline(device,@(argv[3]),name)};
             if (!pipelines[0] || !pipelines[1]) return 1;

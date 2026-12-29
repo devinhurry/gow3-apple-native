@@ -92,3 +92,53 @@ kernel void g3_test_math(const device _7& ssbo_1 [[buffer(0)]],
 """
         source += "        output[i] = uint4(_40, _41, _42, _43);\n    }\n"
     return source + "}\n"
+
+
+def light_range_kernel():
+    """Five synthetic record walks using the vertex loops' distinct field orders."""
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct Records { uint data[96]; };
+kernel void g3_test_math(constant Records& ssbo_4 [[buffer(0)]], device uint *output [[buffer(1)]],
+                         uint i [[thread_position_in_grid]]) {
+    struct { float4 gl_Position; } out;
+    uint ssbo_4BufferSize = min(i & 511u, 384u);
+    uint mode = i >> 15u;
+    uint buf3_dword_off = mode < 5u ? 0u : (mode == 7u ? 0xfffffffeu : mode - 4u);
+    uint _2;
+    uint first = (i >> 9u) & 7u;
+    uint stop = (i >> 12u) & 7u;
+    if (mode == 3u) first = 0xffffffffu;
+    if (mode == 4u) stop = 0xffffffffu;
+"""
+    for i, fields in enumerate(("0123456b", "0123b", "012389ab456", "012389ab", "012389ab")):
+        source += f"""    uint _{10+i} = first;
+    uint _{30+i} = stop;
+    uint sum{i} = 0u;
+    for (;;)
+    {{
+        if (int(_{30+i}) <= int(_{10+i}))
+        {{
+            break;
+        }}
+        else
+        {{
+            uint _1 = _{10+i} * 48u;
+            _2 = _{10+i} + 1u;
+"""
+        for j, field in enumerate(fields):
+            source += f"""            uint addr{j} = (_1 >> 2u) + {int(field, 16)}u;
+            uint _{100+j} = 0u;
+            if (addr{j} + buf3_dword_off >= addr{j} && addr{j} + buf3_dword_off < ssbo_4BufferSize / 4u)
+                _{100+j} = ssbo_4.data[addr{j} + buf3_dword_off];
+"""
+        source += "            float weight = 33.0f;\n"
+        for j in range(len(fields)):
+            source += f"            sum{i} = (sum{i} * uint(weight)) ^ _{100+j};\n"
+        source += f"""            _{10+i} = _2;
+        }}
+    }}
+    output[5*i+{i}] = sum{i};
+"""
+    # End marker used by the offline vertex graph matcher.
+    return source + "    out.gl_Position.x = 0.0;\n}\n"
