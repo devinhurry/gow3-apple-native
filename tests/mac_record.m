@@ -287,6 +287,24 @@ static BOOL checkReplayTiming(void) {
     G3ReplayStats s=g3TakeReplayTiming(&t);
     CHECK(s.samples==6 && !s.invalid && !s.overflow && s.totalNS==10000000000ull);
     CHECK(s.covered==8 && s.gaps==5 && s.longestGap==3 && s.afterQuery==2);
+    CHECK(s.unknown==s.gaps);
+    // Bridge and reorder feedback. Preserve the left edge's timestamps and
+    // the right edge's seal. Clip already-overlapped work to the previous end.
+    g3ReplayCommit(&t,12,14,false,false,(G3ReplayStages){6,8,11});
+    g3ReplayCommit(&t,9,10,true,false,(G3ReplayStages){3,5,7});
+    g3ReplayCommit(&t,10,13,false,false,(G3ReplayStages){7,8,9});
+    g3ReplayCommit(&t,1,2,false,true,(G3ReplayStages){0});
+    g3ReplayCommit(&t,18,20,false,false,(G3ReplayStages){11,15,17});
+    s=g3TakeReplayTiming(&t);
+    CHECK(s.covered==8 && s.gaps==11 && s.afterPresent==7 && s.afterQuery==0);
+    CHECK(s.producer==1 && s.recorder==3 && s.preCommit==4 && s.queued==3 && s.unknown==0);
+    // An ambiguous start or a clock inversion cannot be attributed.
+    g3ReplayInterval(&t,1,2,false);
+    g3ReplayCommit(&t,6,7,false,false,(G3ReplayStages){3,4,5});
+    g3ReplayCommit(&t,6,8,false,false,(G3ReplayStages){3,4,5});
+    g3ReplayCommit(&t,9,10,false,false,(G3ReplayStages){6,7,11});
+    s=g3TakeReplayTiming(&t);
+    CHECK(s.unknown==5 && s.gaps==5 && s.producer==0 && s.queued==0);
     g3ReplayInterval(&t,1,2,false);
     g3ReplayInterval(&t,3,2,false);
     g3ReplayInterval(&t,0,1,false);

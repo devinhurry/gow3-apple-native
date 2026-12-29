@@ -723,7 +723,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     return atomic_load(&_sceneGPU);
 }
 
-- (void)recordGPUTime:(id<MTL4CommitFeedback>)feedback seal:(G3Reason)reason {
+- (void)recordGPUTime:(id<MTL4CommitFeedback>)feedback seal:(G3Reason)reason clock:(G3CommitClock *)clock {
     // The HUD and adaptive resolution can independently consume the same
     // monotonic feedback totals. Neither consumer resets the other's clock.
     const bool timing=atomic_load_explicit(&_sceneTiming,memory_order_relaxed) ||
@@ -733,9 +733,15 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     if (_profile) {
         // One feedback span per physical commit, including merged buffers.
         // The seal names the last boundary, not a shader or a single pass.
+        G3ReplayStages stages={0};
+        if (clock) {
+            stages.submit=atomic_load(&clock->submit)*1.e-9;
+            stages.encoded=atomic_load(&clock->encoded)*1.e-9;
+            stages.ready=clock->ready*1.e-9;
+        }
         os_unfair_lock_lock(&_timingLock);
         uint64_t before=_timing->stats.totalNS;
-        g3ReplayInterval(_timing,start,end,reason==G3Query);
+        g3ReplayCommit(_timing,start,end,reason==G3Query,reason==G3Present,stages);
         _gpuBySeal[reason]+=_timing->stats.totalNS-before;
         os_unfair_lock_unlock(&_timingLock);
     }
@@ -814,8 +820,9 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
 #if TARGET_OS_IOS
     const G3CommitInfo info={_allocatorFrame+1,f.fence,_cut.draws-_cut.start,f.encoders,G3Segment,_videoSlot,_movieJob};
 #endif
+    G3CommitClock *clock=_profile ? g3StartClock(opt) : nil;
     [opt addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
-        [self recordGPUTime:feedback seal:G3Segment];
+        [self recordGPUTime:feedback seal:G3Segment clock:clock];
         if (feedback.error) {
             [_timeline fail:feedback.error];
 #if TARGET_OS_IOS
@@ -828,7 +835,10 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         g3RecordSegment(_record,opt,forceCopy,next,f.allocator,f.residency,_arena.resident);
     } else {
         id<MTL4CommandBuffer> batch[]={f.commands};
-        if (!g3CommitMetal4(_queue,batch,1,opt,YES,NULL,nil,^{
+        if (clock) g3CommandEncoded(opt);
+        if (!g3CommitMetal4(_queue,batch,1,opt,YES,NULL,^{
+                if (clock) g3CommandSubmitting(opt);
+            },^{
                 [_queue signalEvent:_progress value:++_committed];
             })) {
             NSError *failure=[NSError errorWithDomain:@"G3Submit" code:1 userInfo:nil];
@@ -982,8 +992,9 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         const G3BattleC1Flight calibration=f->c1Flight;
 #endif
         // The callback owns only the immutable sequence, never the recyclable slot.
+        G3CommitClock *clock=_profile ? g3StartClock(options) : nil;
         [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
-            [self recordGPUTime:feedback seal:reason];
+            [self recordGPUTime:feedback seal:reason clock:clock];
             [timeline feedback:sequence error:feedback.error];
 #ifdef G3_IOS_FIRST_BATTLE
             if (!feedback.error) g3FirstBattleCalibrationMetal(calibration,sequence,true);
@@ -1027,7 +1038,10 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         } else {
             [f.commands endCommandBuffer];
             id<MTL4CommandBuffer> batch[]={f.commands};
-            if (!g3CommitMetal4(_queue,batch,1,options,YES,NULL,nil,^{
+            if (clock) g3CommandEncoded(options);
+            if (!g3CommitMetal4(_queue,batch,1,options,YES,NULL,^{
+                    if (clock) g3CommandSubmitting(options);
+                },^{
                     [_queue signalEvent:timeline.signal value:sequence];
                     [_queue signalEvent:_progress value:++_committed];
                 })) {
@@ -1952,6 +1966,10 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     if (gpu.covered>=0)
         n+=snprintf(line+n,sizeof(line)-n," covered_ms=%.3f gap_ms=%.3f max_gap_ms=%.3f after_query_ms=%.3f",
                     gpu.covered*1000/60,gpu.gaps*1000/60,gpu.longestGap*1000,gpu.afterQuery*1000/60);
+    if (gpu.covered>=0)
+        n+=snprintf(line+n,sizeof(line)-n," producer_ms=%.3f recorder_ms=%.3f precommit_ms=%.3f queued_ms=%.3f unknown_ms=%.3f after_present_ms=%.3f",
+                    gpu.producer*1000/60,gpu.recorder*1000/60,gpu.preCommit*1000/60,
+                    gpu.queued*1000/60,gpu.unknown*1000/60,gpu.afterPresent*1000/60);
     n+=snprintf(line+n,sizeof(line)-n," query_leads=%llu lead_draws=%llu",
                 atomic_exchange(&_queryLeads,0),atomic_exchange(&_queryLeadDraws,0));
     n+=snprintf(line+n,sizeof(line)-n," resizes=%llu merged_resizes=%llu",

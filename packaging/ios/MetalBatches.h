@@ -4,7 +4,35 @@
 // (ZPASS, EOP, readback, query or flip) may be carried into the next one.
 #pragma once
 #include <os/lock.h>
+#include <objc/runtime.h>
+#include <time.h>
 #include "third_party/nxnative/dm/gfx/nvn/rx_res_op.inc"
+
+// Profiling only. A physical batch keeps the last options object and its
+// feedback handler. No pointer into a recyclable flight crosses threads.
+@interface G3CommitClock : NSObject {
+@public
+    uint64_t ready;
+    _Atomic uint64_t encoded,submit;
+}
+@end
+@implementation G3CommitClock
+@end
+static char g3ClockKey;
+static G3CommitClock *g3StartClock(MTL4CommitOptions *options) {
+    G3CommitClock *clock=[G3CommitClock new];
+    objc_setAssociatedObject(options,&g3ClockKey,clock,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    clock->ready=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    return clock;
+}
+static void g3CommandEncoded(MTL4CommitOptions *options) {
+    G3CommitClock *clock=objc_getAssociatedObject(options,&g3ClockKey);
+    if (clock) atomic_store(&clock->encoded,clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+}
+static void g3CommandSubmitting(MTL4CommitOptions *options) {
+    G3CommitClock *clock=objc_getAssociatedObject(options,&g3ClockKey);
+    if (clock) atomic_store(&clock->submit,clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+}
 
 // One producer per set. As in res_q_put, keep additions alive without
 // mutating a set while the encode thread applies it in queue.commit.
@@ -155,6 +183,7 @@ static const uint64_t hold=0;
     if (!g3RecFailed) {
         if (!g3CommitMetal4(g_q4,buffers,(NSUInteger)cnt,options,YES,NULL,^{
                 os_unfair_lock_lock(&g_res_commit_mu);
+                if (g3RecStats) g3CommandSubmitting(options);
             },^{
                 rx_mark_locked();
                 if (g3RecStats) { g3Buffers+=cnt; ++g3Commits; g3Held+=n; }

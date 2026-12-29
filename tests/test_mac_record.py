@@ -103,7 +103,10 @@ class MacRecord(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f"PASS: Metal 4 record mode={mode} merge={merge}", result.stdout)
                 self.assertRegex(result.stdout, r"Metal 4 GPU spans at 60 samples=[1-9]\d* invalid=0 overflow=0 "
-                                                r"covered_ms=[\d.]+ gap_ms=[\d.]+ max_gap_ms=[\d.]+")
+                                                r"covered_ms=[\d.]+ gap_ms=[\d.]+ max_gap_ms=[\d.]+ "
+                                                r"after_query_ms=[\d.]+ producer_ms=[\d.]+ recorder_ms=[\d.]+ "
+                                                r"precommit_ms=[\d.]+ queued_ms=[\d.]+ unknown_ms=0\.000 "
+                                                r"after_present_ms=[\d.]+")
                 if mode == "1":
                     saved = "0[.]0" if policy == "bounded" else "[1-9][0-9]*[.][0-9]"
                     self.assertRegex(result.stdout, rf"Metal 4 handoff at 60: .* {saved} records saved")

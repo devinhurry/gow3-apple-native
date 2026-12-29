@@ -60,6 +60,16 @@ class VideoOut720(unittest.TestCase):
             "gap_ms_per_output": 1.5, "max_gap_ms": 15.5, "after_query_gap_ms_per_output": .75})
         self.assertEqual(receipt(spans[:-1]), {"complete": False, "missing": [4500]})
         self.assertEqual(receipt(spans + spans[:1]), {"complete": False, "duplicate": 3840})
+        split = [s.replace(" query_leads", " producer_ms=0.500 recorder_ms=0.250 precommit_ms=0.125"
+                           " queued_ms=0.625 unknown_ms=0.000 after_present_ms=0.250 query_leads")
+                 for s in spans]
+        timing = receipt(reversed(split))
+        self.assertEqual(timing["queued_gap_ms_per_output"], .625)
+        self.assertEqual(timing["after_present_gap_ms_per_output"], .25)
+        self.assertEqual(receipt([spans[0], *split[1:]]), {"complete": False, "missing_phases": [3840]})
+        for bad in ("", "producer_ms=0.550"):
+            self.assertEqual(receipt([split[0].replace("producer_ms=0.500", bad), *split[1:]]),
+                             {"complete": False, "invalid": 3840})
         for flag, replacement in (("invalid=0", "invalid=1"), ("overflow=0", "overflow=1"),
                                   ("samples=280", "samples=0"), ("gap_ms=1.500", "")):
             with self.subTest(flag=flag):

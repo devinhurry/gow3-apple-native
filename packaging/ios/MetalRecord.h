@@ -157,6 +157,7 @@ static void g3RecordClose(id proxy,MTL4CommitOptions *options,int mode,id<MTLRes
     rec_cb_block(proxy,^(id<MTL4CommandBuffer> cb) {
         if (!cb || g_rx_enc) g3RecFailed=true;
         if (!g_rx_enc) [cb endCommandBuffer];
+        if (g3RecStats) g3CommandEncoded(options);
         if (adds) {
             if (g3DirtyFlight && g3DirtyFlight!=flight->real) MDIE("merged different Metal flights");
             g3DirtyFlight=flight->real;

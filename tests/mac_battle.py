@@ -179,6 +179,8 @@ GPU_WINDOW = re.compile(r"^Metal 4 GPU spans at (\d+)\b")
 GPU_SPANS = re.compile(
     r" samples=([1-9]\d*) invalid=0 overflow=0 covered_ms=(\d+\.\d+) gap_ms=(\d+\.\d+)"
     r" max_gap_ms=(\d+\.\d+) after_query_ms=(\d+\.\d+)(?=\s|$)")
+GAP_STAGES = ("producer", "recorder", "precommit", "queued", "unknown", "after_present")
+GPU_GAPS = re.compile("".join(fr" {name}_ms=(\d+\.\d+)" for name in GAP_STAGES) + r"(?=\s|$)")
 
 
 def replay_coverage(lines, frames):
@@ -188,6 +190,7 @@ def replay_coverage(lines, frames):
     describe that queue only. The maximum is already in absolute ms.
     """
     spans = {}
+    phases = {}
     for line in lines:
         header = GPU_WINDOW.match(line)
         if not header or (frame := int(header[1])) not in frames:
@@ -198,13 +201,30 @@ def replay_coverage(lines, frames):
         if not record:
             return {"complete": False, "invalid": frame}
         spans[frame] = (int(record[1]), *map(float, record.groups()[1:]))
+        if any(f" {name}_ms=" in line for name in GAP_STAGES):
+            fields = GPU_GAPS.match(line, record.end())
+            if not fields:
+                return {"complete": False, "invalid": frame}
+            values = tuple(map(float, fields.groups()))
+            gap = spans[frame][2]
+            # Five rounded components and one rounded total, in ms. The
+            # present and query tags overlap those components.
+            if abs(sum(values[:-1]) - gap) > .003001 or values[-1] > gap + .001:
+                return {"complete": False, "invalid": frame}
+            phases[frame] = values
     missing = sorted(set(frames) - spans.keys())
     if missing or not frames:
         return {"complete": False, "missing": missing}
     samples, covered, gaps, longest, query = zip(*(spans[n] for n in frames))
-    return {"complete": True, "samples": sum(samples),
-            "covered_ms_per_output": mean(covered), "gap_ms_per_output": mean(gaps),
-            "max_gap_ms": max(longest), "after_query_gap_ms_per_output": mean(query)}
+    result = {"complete": True, "samples": sum(samples),
+              "covered_ms_per_output": mean(covered), "gap_ms_per_output": mean(gaps),
+              "max_gap_ms": max(longest), "after_query_gap_ms_per_output": mean(query)}
+    if phases:
+        if phases.keys() != spans.keys():
+            return {"complete": False, "missing_phases": sorted(spans.keys() - phases.keys())}
+        for name, samples in zip(GAP_STAGES, zip(*phases.values())):
+            result[name + "_gap_ms_per_output"] = mean(samples)
+    return result
 
 
 def raw_720_receipt(lines, anchor):
