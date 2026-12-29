@@ -25,6 +25,7 @@ typedef struct {
 extern _Atomic bool g3TraceActive;
 G3TraceState g3TraceState(void);
 bool g3TraceStart(void);
+bool g3TraceCaptureNow(void);
 bool g3TraceRequest(void);
 void g3TraceStop(void);
 bool g3TraceClaim(void);

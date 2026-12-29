@@ -334,8 +334,9 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
             notice.text=[NSString stringWithFormat:@"%@\n%@\n文件 → 我的 iPhone → 战神 III → TextureTrace.json",
                          g3TraceLabel(state),g3TraceHelp];
             [rows addArrangedSubview:notice];
+            if (state!=G3TraceRequested && state!=G3TraceCapturing)
+                [self addRow:@"抓取下一帧" icon:@"camera" value:@"保存 JSON" page:G3QuickRoot action:@selector(captureTextures)];
             if (state==G3TraceRecording) {
-                [self addRow:@"抓取下一帧" icon:@"camera" value:nil page:G3QuickRoot action:@selector(captureTextures)];
                 [self addRow:@"停止记录" icon:@"stop" value:nil page:G3QuickRoot action:@selector(stopTrace)];
             } else if (state!=G3TraceRequested && state!=G3TraceCapturing) {
                 [self addRow:@"开始记录" icon:@"record.circle" value:@"120 秒" page:G3QuickRoot action:@selector(startTrace)];
@@ -386,7 +387,7 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
     [self reload];
 }
 - (void)captureTextures {
-    if (g3TraceRequest()) [_panel dismissViewControllerAnimated:YES completion:nil];
+    if (g3TraceCaptureNow()) [_panel dismissViewControllerAnimated:YES completion:nil];
     else [self reload];
 }
 - (void)shareTrace:(UIButton *)sender {

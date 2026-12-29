@@ -15,13 +15,13 @@ NSURL *g3TraceReportURL(void);
 static inline NSString *g3TraceLabel(G3TraceState state) {
     switch (state) {
         case G3TraceOff: return @"关闭";
-        case G3TraceRecording: return @"记录中";
+        case G3TraceRecording: return @"记录中，待抓取";
         case G3TraceRequested: return @"等待下一帧";
         case G3TraceCapturing: return @"正在比对";
         case G3TraceSaved: return @"报告已保存";
-        case G3TraceEmpty: return @"没有可比对的材质";
+        case G3TraceEmpty: return @"已保存，无可比对材质";
         case G3TraceFailed: return @"导出失败";
         case G3TraceExpired: return @"记录已超时";
     }
 }
-static NSString *const g3TraceHelp=@"读档或进入场景前开始记录。两分钟内看到异常时抓取一帧，可能短暂停顿。绑定失败时自动记录出错的纹理槽。新报告会覆盖上一次。";
+static NSString *const g3TraceHelp=@"画面已异常时，点「抓取下一帧」保存 JSON。要追踪文件来源，请先点「开始记录」，再读档，120 秒内回来抓取。绑定失败时自动保存。新报告会覆盖上一次。";

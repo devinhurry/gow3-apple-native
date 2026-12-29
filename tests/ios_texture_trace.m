@@ -61,8 +61,8 @@ int main(int argc,char **argv) {
         }
         uint32_t t[8]={address>>8,35<<20,(width-1)|((height-1)<<14),(9u<<28)|(13<<20),(pitch-1)<<13};
         for (int pass=0;pass<3;pass++) {
-            assert(g3TraceStart() && !g3TraceCounts().tiles);
             if (pass!=2) {
+                assert(g3TraceStart() && !g3TraceCounts().tiles);
                 g3TraceRead(source,regs[2]-2,82,24);
                 g3TraceRead(source,regs[2]+80,80,106);
                 g3TraceTiler(regs);
@@ -70,7 +70,8 @@ int main(int argc,char **argv) {
                 o=g3TraceLookup(address,sizeof(raw));
                 assert(o.entry==source && o.writer==G3TraceDMA && o.offset==26 && !o.partial);
             }
-            assert(g3TraceRequest() && g3TraceClaim() && !g3TraceClaim());
+            assert(g3TraceCaptureNow() && !g3TraceCaptureNow());
+            assert(g3TraceClaim() && !g3TraceClaim() && !g3TraceCaptureNow());
             g3TraceStop();
             assert(g3TraceState()==G3TraceCapturing);
             if (pass==1) uploaded[1][8][0]^=1;
@@ -92,7 +93,8 @@ int main(int argc,char **argv) {
         g3TraceBindingFailure(t,YES,6,2,-1,image,YES);
         assert([readReport()[@"failure"][@"slot"] intValue]==6 && !readReport()[@"textures"]);
         assert([readReport()[@"failure"][@"rejectedColorSource"] boolValue]);
-        assert(g3TraceStart() && g3TraceRequest() && g3TraceClaim());
+        assert(g3TraceCaptureNow() && g3TraceClaim());
+        assert(!g3TraceCounts().reads && !g3TraceCounts().tiles);
         [[G3TextureCapture new] exportAfterDrain];
         assert(g3TraceState()==G3TraceEmpty && [readReport()[@"compared"] intValue]==0);
         puts("TextureTrace: BC1 Metal round trip, source ranges, overwrite, mismatch, failure and empty frame OK");

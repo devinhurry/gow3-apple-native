@@ -34,19 +34,25 @@ G3TraceState g3TraceState(void) {
     pthread_mutex_unlock(&lock);
     return result;
 }
-bool g3TraceStart(void) {
+static bool start(G3TraceState next) {
     pthread_mutex_lock(&lock);
     bool ok=!active();
     if (ok) {
         counts=(G3TraceCounts){0};
         serial=0;
         deadline=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)+120000000000ull;
-        state=G3TraceRecording;
+        state=next;
         atomic_store(&g3TraceActive,true);
+    } else if (state==G3TraceRecording && next==G3TraceRequested) {
+        // Keep the history accumulated before loading the scene.
+        state=next;
+        ok=true;
     }
     pthread_mutex_unlock(&lock);
     return ok;
 }
+bool g3TraceStart(void) { return start(G3TraceRecording); }
+bool g3TraceCaptureNow(void) { return start(G3TraceRequested); }
 static bool advance(G3TraceState before,G3TraceState after) {
     pthread_mutex_lock(&lock);
     bool ok=active() && state==before;

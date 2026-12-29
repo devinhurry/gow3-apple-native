@@ -199,14 +199,16 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
         alert.messageText=[@"纹理溯源 · " stringByAppendingString:g3TraceLabel(state)];
         alert.informativeText=[NSString stringWithFormat:@"%@\n%@",g3TraceHelp,traceReport.path];
         BOOL busy=state==G3TraceRequested || state==G3TraceCapturing;
-        if (!busy) [alert addButtonWithTitle:state==G3TraceRecording ? @"抓取下一帧" : @"开始记录"];
+        if (!busy) [alert addButtonWithTitle:@"抓取下一帧"];
         [alert addButtonWithTitle:@"返回"];
-        if (state==G3TraceRecording) [alert addButtonWithTitle:@"停止记录"];
+        if (!busy) [alert addButtonWithTitle:state==G3TraceRecording ? @"停止记录" : @"开始记录"];
         NSModalResponse choice=[alert runModal];
         if (!busy && choice==NSAlertFirstButtonReturn) {
-            if (state==G3TraceRecording) g3TraceRequest();
+            g3TraceCaptureNow();
+        } else if (choice==NSAlertThirdButtonReturn) {
+            if (state==G3TraceRecording) g3TraceStop();
             else g3TraceStart();
-        } else if (choice==NSAlertThirdButtonReturn) g3TraceStop();
+        }
         return;
     }
     if ((event.modifierFlags & NSEventModifierFlagCommand) && event.keyCode==kVK_ANSI_G) {
