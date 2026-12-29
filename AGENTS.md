@@ -39,6 +39,18 @@ and report unsupported work without substituting or skipping shaders.
 Do not publish a diagnostic build as playable. Use public installation with
 no installation password for requested Pgyer releases.
 
+## Public repository privacy
+
+- Never commit credentials, API keys, tokens, webhooks, signing keys,
+  certificates, provisioning profiles or private distribution links.
+- Keep personal email addresses out of commits. Use a noreply Git identity.
+- Never hardcode personal usernames, device IDs, private network addresses,
+  local volume names or machine-specific paths. Use environment variables,
+  external configuration or generic examples.
+- Apply these rules to source code, documentation, tests, logs and commit
+  messages. Check staged changes before committing.
+- Public social media accounts and QQ numbers are allowed.
+
 ## Storage and directory management
 
 Apply these rules to Mac and iPhone builds, worktrees, experiments, diagnostics
