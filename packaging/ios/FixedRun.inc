@@ -77,7 +77,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
 // The scene is still rendered in full. Only the composite samples a
 // snapshot, so no blit, CPU wait or extra encoder enters the timed range.
 static void fixedSceneBinding(uint64_t *value,unsigned slot,BOOL raw,unsigned *hits) {
-    if (*value!=fixedFrame->sceneID) return;
+    if (!fixedFrame->sceneID || *value!=fixedFrame->sceneID) return;
     FIXED_REQUIRE(slot==1 && ++*hits==1);
     if (!raw) *value=fixedFrame->referenceID;
 }
@@ -191,18 +191,24 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     [set commit];
     NSMutableArray *live=[NSMutableArray array];
     fixedCopy(live,NO,nil);
-    id<MTLTexture> root=f->scene.parentTexture ?: f->scene;
-    FIXED_REQUIRE(root && !root.parentTexture && root!=f->video && root.width==1280 && root.height==720);
-    NSUInteger index=[f->written indexOfObjectIdenticalTo:root];
-    FIXED_REQUIRE(index!=NSNotFound);
-    id<MTLTexture> snapshot=live[index];
-    f->sceneView=[snapshot newTextureViewWithPixelFormat:f->scene.pixelFormat textureType:MTLTextureType2D
-                                                levels:NSMakeRange(0,1) slices:NSMakeRange(0,1) swizzle:f->scene.swizzle];
-    FIXED_REQUIRE(f->sceneView);
-    f->referenceID=f->sceneView.gpuResourceID._impl;
-    FIXED_REQUIRE(f->referenceID && f->sceneID && f->referenceID!=f->sceneID);
-    [set addAllocation:snapshot];
-    [set commit];
+    // A movie or overlay-only job can write VideoOut without invoking
+    // the scene composite. Compare all its native bindings unmodified.
+    if (!f->scene) {
+        FIXED_REQUIRE(f->compareLoads && !f->sceneID && !f->loadCounts[G3CompositeColor]);
+    } else {
+        id<MTLTexture> root=f->scene.parentTexture ?: f->scene;
+        FIXED_REQUIRE(root && !root.parentTexture && root!=f->video && root.width==1280 && root.height==720);
+        NSUInteger index=[f->written indexOfObjectIdenticalTo:root];
+        FIXED_REQUIRE(index!=NSNotFound);
+        id<MTLTexture> snapshot=live[index];
+        f->sceneView=[snapshot newTextureViewWithPixelFormat:f->scene.pixelFormat textureType:MTLTextureType2D
+                                                    levels:NSMakeRange(0,1) slices:NSMakeRange(0,1) swizzle:f->scene.swizzle];
+        FIXED_REQUIRE(f->sceneView);
+        f->referenceID=f->sceneView.gpuResourceID._impl;
+        FIXED_REQUIRE(f->referenceID && f->sceneID && f->referenceID!=f->sceneID);
+        [set addAllocation:snapshot];
+        [set commit];
+    }
     NSUInteger bytes=5120*720;
     id<MTLBuffer> reference=[dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
     id<MTLBuffer> readback=[dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
@@ -211,7 +217,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     uint32_t *pixel=reference.contents;
     NSUInteger j=1;
     while (j<bytes/4 && pixel[j]==pixel[0]) ++j;
-    FIXED_REQUIRE(j<bytes/4);
+    FIXED_REQUIRE(j<bytes/4 || !f->scene);
     unsigned variants=0,binds=0;
     NSMutableArray *baseline=nil;
     NSUInteger checked=0;
@@ -245,7 +251,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
             }
         }
         if (!i) { variants=changed; binds=sceneBindings; }
-        FIXED_REQUIRE(variants==changed && binds==sceneBindings && binds==1);
+        FIXED_REQUIRE(variants==changed && binds==sceneBindings && binds==(f->scene ? 1u : 0u));
         fixedCopy(nil,NO,readback);
         uint32_t *other=readback.contents;
         if (raw) {

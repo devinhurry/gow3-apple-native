@@ -918,9 +918,12 @@ def fixed_receipt(lines, window, control=None):
             loads = dict(zip(keys, map(int, row.groups()[:-1]), strict=True))
             checked = int(row.groups()[-1])
             total = sum(loads.values())
-            if variants != {total} or not 0 < total <= passes or checked < total + loads["composite"]:
+            binds = int(take(rf"fixed end={job} sceneBindings=([01])")[1])
+            if (variants != {total} or total > passes or checked < total + loads["composite"]
+                    or loads["composite"] > binds or bool(total) != bool(checked) or (binds and not total)):
                 raise ValueError(f"inconsistent load action counts for job {job}")
-        take(rf"fixed end={job} sceneBindings=1")
+        else:
+            take(rf"fixed end={job} sceneBindings=1")
         if control in ("isolate", "verify"):
             if variants != {0}:
                 raise ValueError("unexpected ray pipeline during scene control")
@@ -936,7 +939,7 @@ def fixed_receipt(lines, window, control=None):
                            a_ms=statistics.mean(a for a, b in pairs), b_ms=statistics.mean(b for a, b in pairs),
                            paired_saved_ms=statistics.median(a-b for a, b in pairs)))
         if control == "loads":
-            frames[-1].update(loads=loads, attachment_pixels=checked)
+            frames[-1].update(loads=loads, attachment_pixels=checked, scene_bindings=binds)
     if next(stream, None) is not None:
         raise ValueError("unexpected extra fixed replay records")
 
@@ -945,6 +948,9 @@ def fixed_receipt(lines, window, control=None):
         return dict(anchor=anchor, order=order, frames=frames,
                     verified_pixels=order.count("A")*count*921600, raw_repeats=len(repeats),
                     changed_repeats=sum(bool(n) for n in repeats), changed_pixels=sum(repeats))
+
+    if control == "loads" and not any(frame["scene_bindings"] for frame in frames):
+        raise ValueError("no main scene in load comparison")
 
     def aggregate(rows):
         if not rows:

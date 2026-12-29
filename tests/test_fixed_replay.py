@@ -46,6 +46,17 @@ class FixedReplay(unittest.TestCase):
         result = battle.fixed_receipt(lines, window, "loads")
         self.assertEqual(result["active"]["frames"], 2)
         self.assertEqual(result["frames"][0]["loads"]["depth"], 1)
+        movie = [line.replace("variants=3", "variants=0").replace("sceneBindings=1", "sceneBindings=0")
+                 .replace("fill=1", "fill=0").replace("depth=1", "depth=0").replace("output=1", "output=0")
+                 .replace("checked=100", "checked=0") if "3705" in line else line for line in lines]
+        mixed = battle.fixed_receipt(movie, window, "loads")
+        self.assertEqual(mixed["frames"][1]["scene_bindings"], 0)
+        self.assertEqual(mixed["control"]["frames"], 1)
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt([line.replace("sceneBindings=1", "sceneBindings=0") for line in lines], window, "loads")
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt([line.replace("equal=921600", "equal=921599") if "3705" in line else line
+                                  for line in movie], window, "loads")
         for old, new in [("motion=0", "motion=1"), ("variants=3", "variants=2"), ("passes=3", "passes=2"),
                          ("checked=100", "checked=0"), ("output=1", "output=0"), ("loads=3675", "loads=3705")]:
             with self.subTest(old=old), self.assertRaises(ValueError):
