@@ -44,7 +44,7 @@ class Tuning(unittest.TestCase):
             tune.tune(src.encode(), name, ["focus"])
         self.assertEqual(tune.tune(src.encode(), name, []), src.encode())
         self.assertEqual(tune.tune(src.encode(), "g3_0000000000000000_0", ["focus"]), src.encode())
-        with patch.object(tune, "FOCUS_GRAPH", tune.focus_graph(src)):
+        with patch.object(tune, "FOCUS_GRAPH", tune.fragment_graph(src)):
             for shader in [src, src.replace("_82", "_333")]:
                 out = tune.tune(shader.encode(), name, ["focus"]).decode()
                 self.assertIn("(_44 | _45 | _46 | _47) == 0u", out)
@@ -57,6 +57,43 @@ class Tuning(unittest.TestCase):
                 self.assertEqual(out.count("return out;"), 2)
             with self.assertRaises(ValueError):
                 tune.sharp_composite(src.replace("fs_img3", "fs_img2"))
+
+    def test_volume_composite_preserves_accumulation(self):
+        name = "g3_475a4146e3a74097_1"
+        with patch.dict(os.environ, G3_OFFLINE_TUNE="volume"):
+            self.assertEqual(tune.enabled(), ["volume"])
+        # Synthetic Cross-style loop, with the accumulator on either side.
+        src = "    constant uint& ssbo_1BufferSize = sizes[1];\n"
+        src += "    uint _2 = inputs.z;\n"
+        src += "".join(f"    uint _{i} = 0u;\n" for i in range(10, 16))
+        src += """    bool _3;
+    for (;;)
+    {
+            uint2 _4 = uint2(inputs.xy);
+            _5 = _6 + 1u;
+            float _7 = texture.read(_4).x;
+"""
+        for i in range(10, 16):
+            acc = f"as_type<float>(_{i})"
+            operands = f"{acc}, _7" if i < 13 else f"_7, {acc}"
+            src += f"            _{i+10} = as_type<uint>(fma(1.0, {operands}));\n"
+        src += "            if (true) { continue; }\n    }\n    float _40 = float(_2);\n"
+        self.assertEqual(tune.tune(src.encode(), name, []), src.encode())
+        self.assertEqual(tune.tune(src.encode(), "g3_0000000000000000_0", ["volume"]), src.encode())
+        with self.assertRaisesRegex(ValueError, "volume composite graph"):
+            tune.tune(src.encode(), name, ["volume"])
+        with patch.object(tune, "VOLUME_GRAPH", tune.fragment_graph(src)):
+            for shader in (src, src.replace("_10", "_101")):
+                out = tune.tune(shader.encode(), name, ["volume"]).decode()
+                self.assertLess(out.index("if (_2)"), out.index("texture.read"))
+                self.assertLess(out.index("texture.read"), out.index("for (uint g3Step"))
+                self.assertIn("g3Step<_2", out)
+                self.assertEqual(out.count("fma("), 6)
+                self.assertIn("_11 = as_type<uint>(fma(1.0, as_type<float>(_11), _7))", out)
+                self.assertIn("_15 = as_type<uint>(fma(1.0, _7, as_type<float>(_15)))", out)
+                self.assertTrue(out.endswith("    float _40 = float(_2);\n"))
+            with self.assertRaisesRegex(ValueError, "volume composite graph"):
+                tune.volume_composite(src.replace("texture.read(_4)", "texture.read(_4 + _6)"))
 
     def test_particle_defaults(self):
         with patch.dict(os.environ, {}, clear=True):

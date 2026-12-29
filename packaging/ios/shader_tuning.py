@@ -29,7 +29,8 @@ LIT_BONES = {
     "f27debe4d56cfc0c", "f6a7b68d36b7546b", "fa174c1b36b7546b",
 }
 BONE_PROGRAMS = MOTION_BONES | DEPTH_BONES | LIT_BONES | SHADOW_BONES
-PASSES = {"focus": {"1b4f84d1cc5f5f9e"}, "skinning": BONE_PROGRAMS, "offsets": BONE_PROGRAMS, "lighting": LIT_BONES,
+PASSES = {"focus": {"1b4f84d1cc5f5f9e"}, "volume": {"475a4146e3a74097"},
+          "skinning": BONE_PROGRAMS, "offsets": BONE_PROGRAMS, "lighting": LIT_BONES,
           "matrix": MATRICES, "cse": MATRICES, "filter": {FILTER}, "alpha": PARTICLES}
 
 
@@ -385,13 +386,13 @@ def early_alpha(source):
     return ''.join(lines).replace(f"    if ({predicate})\n    {{\n        discard_fragment();\n    }}\n", "")
 
 
-# The DoF compositor still produces the sharp scene when blur is disabled.
-# Restrict the reduction to the audited arithmetic graph. Normalize Cross
+# Restrict each reduction to its audited arithmetic graph. Normalize Cross
 # temporaries, keeping every coefficient, sample site and channel selection.
 FOCUS_GRAPH = "f69ac0f7b8cdcb921078da87e095c05d91cd3d8c6538b04765d718f84b5722b4"
+VOLUME_GRAPH = "0d77ddaf885acc55b4efb7343c0fc365b23ef0dcac48a7381b5788abf384a1ca"
 
 
-def focus_graph(source):
+def fragment_graph(source):
     body = source[source.index("    constant uint& ssbo_1BufferSize"):].strip()
     ids = {}
     graph = re.sub(r'\b_\d+\b', lambda m: "_" + str(ids.setdefault(m[0], len(ids))), body)
@@ -399,7 +400,7 @@ def focus_graph(source):
 
 
 def sharp_composite(source):
-    if focus_graph(source) != FOCUS_GRAPH:
+    if fragment_graph(source) != FOCUS_GRAPH:
         raise ValueError("Unexpected focus composite graph")
 
     # Use the bounded loads already emitted for these constant-buffer words.
@@ -425,6 +426,34 @@ def sharp_composite(source):
     return source[:start] + block + branch + source[start:sharp] + source[end:]
 
 
+def volume_composite(source):
+    # The two integer fetches, volume sample and tone mapping use only
+    # draw constants and interpolants. The six sums are independent and
+    # must retain every rounded addition, including the first one to zero.
+    if fragment_graph(source) != VOLUME_GRAPH:
+        raise ValueError("Unexpected volume composite graph")
+
+    start = source.index("    bool _", source.index("    constant uint& ssbo_1BufferSize"))
+    body = source.index("            uint2 ", start)
+    end = source.index("    float ", source.index("            if (true)", body))
+    count, = re.findall(r" = float\((_\d+)\);", source[end:])
+    updates = list(re.finditer(r"^            (_\d+) = as_type<uint>\(fma\(.*;$",
+                               source[body:end], re.M))
+    if len(updates) != 6:
+        raise ValueError("Expected six volume accumulators")
+    invariant = source[body:body + updates[0].start()]
+    invariant, removed = re.subn(r"^            _\d+ = _\d+ \+ 1u;\n", "", invariant, flags=re.M)
+    if removed != 1:
+        raise ValueError("Unexpected volume loop counter")
+    loop = []
+    for update in updates:
+        target, = re.findall(r"as_type<float>\((_\d+)\)", update[0])
+        loop.append(update[0].replace(update[1] + " =", target + " =", 1) + "\n")
+    return (source[:start] + f"    if ({count}) {{\n" + invariant +
+            f"        for (uint g3Step=0; g3Step<{count}; ++g3Step) {{\n" +
+            "".join(loop) + "        }\n    }\n" + source[end:])
+
+
 def tune(code, name, options):
     m = re.fullmatch(r'(?:clip_)?g3_([0-9a-f]{16})_[0-9]+', name)
     if not m:
@@ -437,7 +466,7 @@ def tune(code, name, options):
         if 'offsets' in options and m[1] in PASSES['offsets']:
             code = snapshot_offsets(code.decode(), m[1]).encode()
     for option, operation in [('matrix', matrix), ('cse', cse), ('filter', schedule), ('alpha', early_alpha),
-                              ('focus', sharp_composite)]:
+                              ('focus', sharp_composite), ('volume', volume_composite)]:
         if option in options and m[1] in PASSES[option]:
             code = operation(code.decode()).encode()
     return code

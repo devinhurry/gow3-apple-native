@@ -467,6 +467,7 @@ int main(int argc,const char *argv[]) {
             reuseBinding=YES;
             CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:base]);
             CHECK(held==objects.count && registered==residency.allocations.count);
+            CHECK((const uint32_t *)bound[1][0]==aux);
             // A bound 4x4 image cannot override the screen-space coordinate
             // ratio, even with no preceding buffers and a warm table.
             MTLTextureDescriptor *target=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -486,6 +487,14 @@ int main(int argc,const char *argv[]) {
             const uint32_t *scaled=(const uint32_t *)bound[1][0];
             CHECK(scaled && scaled!=scene && scaled[31]==0x021c03c0 && scaled[32]==0x02d00500);
             CHECK(scaled[33]==0x00080008 && !scene[33]);
+            // Unbind the remap without changing either output extent.
+            fs.descriptors[fs.imageAt[0]+2]=0;
+            CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:output]);
+            const uint32_t *plain=(const uint32_t *)bound[1][0];
+            CHECK(plain!=scaled && plain[31]==scaled[31] && plain[32]==scaled[32] && !plain[33]);
+            fs.descriptors[fs.imageAt[0]+2]=7|(7<<14);
+            CHECK([screen bindStage:&fs plan:fragment table:(id)fragmentTable objects:objects set:(id)residency output:output]);
+            CHECK(((const uint32_t *)bound[1][0])[33]==0x00080008);
             // A multisampled guest source can be exposed through a resolved
             // 2D view. Its pixel coordinates must stay in physical space.
             fs.descriptors[fs.imageAt[0]+3]=14u<<28;
