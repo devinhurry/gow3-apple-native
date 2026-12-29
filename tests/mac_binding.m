@@ -147,9 +147,14 @@ static void dropDrawEntry(void *entry) { CFRelease(entry); }
 #include "BindingMethod.inc"
 #undef _replay
 - (void)newPass { g3UniformBegin(&_uniform,_uniform.epoch+1); memset(_cached,0,sizeof(_cached)); }
-- (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
+- (BOOL)bindStage:(G3Stage *)stage cachedPlan:(const G3CachedStage *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
     return [self bindStage:stage plan:plan disableFocus:NO reduceTextures:NO table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] probe:NULL];
+}
+- (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
+          objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
+    G3CachedStage cached=g3CacheStage(plan);
+    return [self bindStage:stage cachedPlan:&cached table:table objects:objects set:set output:base];
 }
 @end
 
@@ -257,8 +262,11 @@ int main(int argc,const char *argv[]) {
             CHECK(!g3MakeDrawPipeline(pipeline,G3_AUX_NONE,G3AuxInvalid,&failedFragment) && failedFragment);
             G3DrawPipeline *plans=g3MakeDrawPipeline(pipeline,G3_AUX_NONE,G3_AUX_SCENE,&failedFragment);
             CHECK(plans && plans->state==pipeline);
-            NSArray *vertex=plans->vertexPlan, *fragment=plans->fragmentPlan;
+            NSArray *vertex=plans->vertexPlan.storage, *fragment=plans->fragmentPlan.storage;
             CHECK(vertex && fragment);
+            CHECK(plans->vertexPlan.bindings==[vertex[0] bytes]);
+            CHECK(plans->fragmentPlan.bindings==[fragment[0] bytes]);
+            CHECK(plans->vertexPlan.bindings!=plans->fragmentPlan.bindings);
             const G3BindingOp *constant=findOp(vertex,@"constant_alias_3"), *ssbo=findOp(vertex,@"ssbo_5");
             const G3BindingOp *image=findOp(fragment,@"image"), *sampler=findOp(fragment,@"state");
             CHECK(constant && constant->used && constant->type==MTLBindingTypeBuffer &&
@@ -291,7 +299,7 @@ int main(int argc,const char *argv[]) {
             stage.base=3; stage.buffers=2; stage.bufferAt[0]=0; stage.bufferAt[1]=4;
             descriptor(stage.descriptors,0x1000); descriptor(stage.descriptors+4,0x2000);
             stage.descriptors[3]=0x20077fac;
-            CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK([screen bindStage:&stage cachedPlan:&plans->vertexPlan table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(bound[0][4] && bound[0][5]);
             CHECK(!memcmp((void *)bound[0][4],guestA,16) && !memcmp((void *)bound[0][5],guestB,16));
             stage.descriptors[0]=0x3000;
@@ -299,16 +307,16 @@ int main(int argc,const char *argv[]) {
             memset(bound,0,sizeof(bound));
             [screen newPass];
             [screen.snapshots removeAllObjects];
-            CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK([screen bindStage:&stage cachedPlan:&plans->vertexPlan table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(bound[0][4] && bound[0][5]);
             CHECK(!memcmp((void *)bound[0][4],guestC,16) && !memcmp((void *)bound[0][5],guestB,16));
             CHECK(((uint32_t *)bound[0][25])[5]==16);
             uint64_t firstBlock=bound[0][0];
             CHECK(firstBlock && bound[0][25]==firstBlock+768);
             guestB[0]^=1;
-            CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK([screen bindStage:&stage cachedPlan:&plans->vertexPlan table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(bound[0][0]==firstBlock && !memcmp((void *)bound[0][5],guestB,16));
-            CHECK([screen bindStage:&stage plan:vertex table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK([screen bindStage:&stage cachedPlan:&plans->vertexPlan table:g_vt objects:objects set:(id)residency output:base]);
             CHECK(bound[0][0]==firstBlock);
             NSArray *gcnVertex=g3BindingStagePlan(pipeline.reflection.vertexBindings,G3_AUX_GCN);
             CHECK([screen bindStage:&stage plan:gcnVertex table:g_vt objects:objects set:(id)residency output:base]);
@@ -377,7 +385,8 @@ int main(int argc,const char *argv[]) {
             const float *original=(const float *)bound[1][1];
             CHECK(original && !memcmp(original,focus,sizeof(focus)));
             G3Range auxBlock={0};
-            CHECK([screen bindStage:&composite plan:frozen disableFocus:YES reduceTextures:NO table:focusTable objects:objects
+            G3CachedStage frozenStage=g3CacheStage(frozen);
+            CHECK([screen bindStage:&composite plan:&frozenStage disableFocus:YES reduceTextures:NO table:focusTable objects:objects
                                set:(id)residency output:base cached:&auxBlock probe:NULL]);
             const float *neutral=(const float *)bound[1][1];
             CHECK(neutral && neutral!=original && neutral[0]==0 && neutral[4]==0 && neutral[8]==1);
@@ -531,7 +540,7 @@ int main(int argc,const char *argv[]) {
             int wideLayout=g3LiveAuxLayout(widePipeline.reflection.fragmentBindings,@"fragment",@"binding_wide");
             G3DrawPipeline *widePlans=g3MakeDrawPipeline(widePipeline,G3_AUX_NONE,wideLayout,&failedFragment);
             CHECK(widePlans && widePlans->state==widePipeline);
-            NSArray *wideFragment=widePlans->fragmentPlan;
+            NSArray *wideFragment=widePlans->fragmentPlan.storage;
             CHECK(((const G3StagePlan *)[wideFragment[0] bytes])->auxLayout==G3_AUX_GCN);
             const G3BindingOp *i12=findOp(wideFragment,@"image12"), *i15=findOp(wideFragment,@"image15");
             const G3BindingOp *s12=findOp(wideFragment,@"sampler12"), *s15=findOp(wideFragment,@"sampler15");
@@ -568,7 +577,8 @@ int main(int argc,const char *argv[]) {
             CHECK(other && other!=pipeline);
             G3DrawPipeline *otherPlans=g3MakeDrawPipeline(other,G3_AUX_NONE,G3_AUX_SCENE,&failedFragment);
             CHECK(otherPlans && otherPlans->state==other);
-            CHECK(findOp(otherPlans->vertexPlan,@"constant_alias_7") && !findOp(otherPlans->vertexPlan,@"constant_alias_3"));
+            CHECK(findOp(otherPlans->vertexPlan.storage,@"constant_alias_7") && !findOp(otherPlans->vertexPlan.storage,@"constant_alias_3"));
+            CHECK(otherPlans->vertexPlan.bindings!=plans->vertexPlan.bindings);
             G3PsoResident resident;
             g3PsoResidentInit(&resident,sizeof(G3PipelineKey),2);
             G3PipelineKey a={.vs=1},b={.vs=2},live={.vs=1,.livePS=1};
@@ -579,6 +589,7 @@ int main(int argc,const char *argv[]) {
             CHECK(!g3PsoResidentGet(&resident,&live));
             __weak PipelineSpy *weakKey=nil;
             __weak G3DrawPipeline *weakEntry=nil;
+            __weak NSData *weakData=nil;
             @autoreleasepool {
                 PipelineSpy *key=[PipelineSpy new];
                 key.reflection=[ReflectionSpy new];
@@ -587,15 +598,18 @@ int main(int argc,const char *argv[]) {
                 weakKey=key;
                 G3DrawPipeline *owned=g3MakeDrawPipeline((id)key,G3_AUX_NONE,G3_AUX_NONE,&failedFragment);
                 weakEntry=owned;
+                weakData=owned->vertexPlan.storage[0];
                 CHECK(owned && g3PsoResidentPut(&resident,&live,(__bridge_retained void *)owned,dropDrawEntry,NULL,NULL));
             }
             CHECK(!g3PsoResidentGet(&resident,&a) && g3PsoResidentGet(&resident,&b));
             @autoreleasepool {
                 G3DrawPipeline *hit=(__bridge id)g3PsoResidentGet(&resident,&live);
                 CHECK(hit && hit==weakEntry && hit->state==(id)weakKey);
+                CHECK(weakData && hit->vertexPlan.bindings==weakData.bytes);
+                CHECK(hit->vertexPlan.bindings->count==0 && hit->fragmentPlan.bindings->count==0);
             }
             g3PsoResidentDelete(&resident,&live,dropDrawEntry,NULL,NULL);
-            CHECK(!weakEntry && !weakKey);
+            CHECK(!weakEntry && !weakKey && !weakData);
             CHECK(g3PsoResidentPut(&resident,&a,(__bridge_retained void *)plans,dropDrawEntry,NULL,NULL));
             CHECK((__bridge G3DrawPipeline *)g3PsoResidentGet(&resident,&a)==plans);
             g3PsoResidentDestroy(&resident,dropDrawEntry);

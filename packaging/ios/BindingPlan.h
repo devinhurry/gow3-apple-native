@@ -19,7 +19,7 @@ typedef struct {
     uint8_t nameKind, used;
 } G3BindingOp;
 
-typedef struct {
+typedef struct G3StagePlan {
     NSUInteger count, firstConstant;
     uint32_t unsafeSlots, aliasSlots;
     int auxLayout;

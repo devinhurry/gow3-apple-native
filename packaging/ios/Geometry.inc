@@ -257,6 +257,10 @@ static BOOL g3BindError(G3Stage *stage,unsigned line,NSUInteger index) {
 }
 #include "BindingPlan.h"
 
+static G3CachedStage g3CacheStage(NSArray *plan) {
+    return (G3CachedStage){plan,[plan[0] bytes]};
+}
+
 static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
                                            int vertexLayout,int fragmentLayout,BOOL *failedFragment) {
     MTLRenderPipelineReflection *reflection=state.reflection;
@@ -268,8 +272,8 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
     }
     G3DrawPipeline *entry=[G3DrawPipeline new];
     entry->state=state;
-    entry->vertexPlan=vertex;
-    entry->fragmentPlan=fragment;
+    entry->vertexPlan=g3CacheStage(vertex);
+    entry->fragmentPlan=g3CacheStage(fragment);
     return entry;
 }
 
@@ -305,7 +309,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
     return view;
 }
 
-- (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan
+- (BOOL)bindStage:(G3Stage *)stage plan:(const G3CachedStage *)plan
      disableFocus:(BOOL)disableFocus reduceTextures:(BOOL)reduce
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base
@@ -314,8 +318,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
 {
     G3_PHASE_SCOPE(bindTiming,GTBind);
     G3_PHASE_COUNT(GPBind,1);
-    NSData *data=plan[0];
-    const G3StagePlan *bindings=data.bytes;
+    const G3StagePlan *bindings=plan->bindings;
     const G3BindingOp *ops=bindings->ops;
     NSUInteger count=bindings->count;
     const int layout=bindings->auxLayout;
@@ -418,7 +421,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
     // Sampler descriptors are dynamic even for a cached fragment PSO.
     if (reduce) reduce=g3NormalizedSamplers(stage);
     G3MaterialGroup *group=_materialGroups && !probe && stageMask==MTLRenderStageFragment ?
-        g3MaterialGroup(_materialGroups,data,stage) : NULL;
+        g3MaterialGroup(_materialGroups,plan->storage[0],stage) : NULL;
     for (NSUInteger k=0;k<count;k++) {
         const G3BindingOp *op=ops+k;
         if (!op->used) continue;
@@ -536,7 +539,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
             op->nameKind==G3BindSpvAlias) continue;
         if (op->type!=MTLBindingTypeBuffer || op->access!=MTLBindingAccessReadOnly) {
             NSLog(@"Unsupported geometry resource %@ (type=%ld access=%lu index=%lu)",
-                  plan[1][k],(long)op->type,(unsigned long)op->access,(unsigned long)index);
+                  plan->storage[1][k],(long)op->type,(unsigned long)op->access,(unsigned long)index);
             return g3BindError(stage,__LINE__,index);
         }
         if (index==0 || index==25 || index>=16) continue;
@@ -561,7 +564,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
             enc_r_args(nil,stageMask,buffers[i].gpuAddress,index);
             sizes[index]=byteCount[i];
         } else if (index>stage->buffers) {
-            NSLog(@"Missing binding %@ (%lu) with %u buffers",plan[1][k],index,stage->buffers);
+            NSLog(@"Missing binding %@ (%lu) with %u buffers",plan->storage[1][k],index,stage->buffers);
             return g3BindError(stage,__LINE__,index);
         }
     }
@@ -1481,7 +1484,8 @@ retryPipeline:
     key.livePS=psToken;
     key.variant=variantIndex|(fragmentVariant<<8);
     if (probe) probe->key=nvn_hm_hash(&key,sizeof(key));
-    G3DrawPipeline *entry=(__bridge id)g3PsoResidentGet(&_drawPipelines,&key);
+    // Both stages borrow the plans below, including the last use of entry.
+    __attribute__((objc_precise_lifetime)) G3DrawPipeline *entry=(__bridge id)g3PsoResidentGet(&_drawPipelines,&key);
     id<MTLRenderPipelineState> pipeline=entry ? entry->state : nil;
     if (pipeline) G3_PHASE_COUNT(GPPsoLocalHit,1);
     if (!pipeline) {
@@ -1576,8 +1580,7 @@ retryPipeline:
         }
 #endif
         if (psLiveSlot && psLiveSlot->token==psToken) {
-            const G3StagePlan *plan=[entry->fragmentPlan[0] bytes];
-            psLiveSlot->directFragmentImages=g3DirectFragmentImages(plan);
+            psLiveSlot->directFragmentImages=g3DirectFragmentImages(entry->fragmentPlan.bindings);
         }
         void *owner=(__bridge_retained void *)entry;
         if (g3PsoResidentPut(&_drawPipelines,&key,owner,g3DropPipeline,g3DrawPsoUnindex,
@@ -1644,7 +1647,7 @@ retryPipeline:
             (unsigned long)target.width,(unsigned long)target.height,c[0x1e0],mask,variantIndex,fragmentVariant,
             (unsigned)adjusted,vp[0],vp[1],vp[2],vp[3]);
 #endif
-    BOOL vertexBound=[self bindStage:&vertex plan:entry->vertexPlan disableFocus:NO reduceTextures:NO table:v objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[0]
+    BOOL vertexBound=[self bindStage:&vertex plan:&entry->vertexPlan disableFocus:NO reduceTextures:NO table:v objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[0]
         probe:probe
     ];
 #if G3_AIR_GLYPH_ROI
@@ -1664,7 +1667,7 @@ retryPipeline:
 #if G3_PLAY_ASPECT
     disableFocus=draw->ps==0x1b4f84d1cc5f5f9eULL && !_playQuality.enabled[G3DepthOfField];
 #endif
-    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:entry->fragmentPlan disableFocus:disableFocus reduceTextures:entry->reduceTextures table:f objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[1]
+    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:&entry->fragmentPlan disableFocus:disableFocus reduceTextures:entry->reduceTextures table:f objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[1]
         probe:probe
     ];
 #if G3_AIR_GLYPH_PS_ABI

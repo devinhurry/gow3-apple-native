@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "SceneTexture.h"
 
+// The first element of storage is immutable NSData. Keep its lifetime and
+// its byte pointer together, including when a pipeline cannot be cached.
+typedef struct {
+    NSArray *storage;
+    const struct G3StagePlan *bindings;
+} G3CachedStage;
+
 // One resident entry owns the exact pipeline and its immutable reflection
 // plans. Guest addresses, textures and constants still belong to the draw.
 @interface G3DrawPipeline : NSObject {
@@ -9,7 +16,7 @@
 #if defined(G3_HOST_EOP_PROBE)
     id<MTLRenderPipelineState> rayPipeline;
 #endif
-    NSArray *vertexPlan, *fragmentPlan;
+    G3CachedStage vertexPlan, fragmentPlan;
     BOOL reduceTextures;
 }
 @end
