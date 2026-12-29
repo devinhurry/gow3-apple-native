@@ -29,7 +29,13 @@
     id<MTLTexture> resolved=_resolved[key];
     if (![self validColorSource:source address:address]) return nil;
     if (resolved && ![self validColorResolve:key source:source]) resolved=nil;
-    if (resolved && resolved.pixelFormat==format) return resolved;
+    if (resolved && resolved.pixelFormat==format) {
+        if (_graph.tileResolve && resolved==_shadowResult) {
+            ++_graph.stats.shadowHits;
+            _shadowResult=nil;
+        }
+        return resolved;
+    }
     id<MTLTexture> view=[self colorView:source address:address format:format swizzle:NO];
     resolved=[self newColorResolve:source format:format];
     NSError *error=nil;

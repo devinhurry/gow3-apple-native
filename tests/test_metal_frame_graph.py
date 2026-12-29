@@ -43,6 +43,14 @@ class FrameGraph(unittest.TestCase):
         job = fixture(trace)
         target = job["nodes"][0]["images"][1]
         self.assertIn((0, 1, target["resource"], "color", "ps"), job["edges"])
+        self.assertEqual(graph.color_resolves(job), [
+            dict(writer=0, path="standalone", format=81, slot=0, end=None, readers=[1], across_segments=[1])])
+        # The same resource at a different writer is not a consumer of this version.
+        job["nodes"][0].update(count=3)
+        job["nodes"][0]["break"] = "longpass"
+        job["edges"] = [(1, 2, target["resource"], "color", "output")]
+        self.assertEqual(graph.color_resolves(job), [
+            dict(writer=0, path="store", format=81, slot=0, end="longpass", readers=[], across_segments=[])])
         for bad in (trace.replace("actions 0 0 2 3", "actions 0 0 2 1"),
                     trace.replace("resolve 0 r r", "resolve 0 a r"),
                     trace.replace("resolve 0 r r", "resolve 1 r r"),
@@ -50,6 +58,22 @@ class FrameGraph(unittest.TestCase):
                     trace.replace("image resolve 0 r r 0 0 8 4 1 1 81 1\n", "")):
             with self.assertRaises(ValueError):
                 fixture(bad)
+
+    def test_tile_output_has_distinct_storage_and_encoded_channels(self):
+        trace = TRACE.replace("8 4 1 1 80 1\nactions 0 0 2 1", "8 4 1 2 81 1\nactions 0 0 2 1\n"
+                              "image tile 0 r r 0 0 8 4 1 1 80 1").replace("ps 0 a b", "ps 0 r b")
+        trace = trace.replace("end 0 0", "draw 0000000000000001 0000000000000002 3 1 0 0\nend 0 1")
+        log = LOG.replace("draws 0", "draws 1").replace("[gnm-program] F50 1",
+            "[gnm-program] F50 0 first-ps 0000000000000002 8 4 1\n[gnm-program] F50 1")
+        job = fixture(trace, log)
+        target = job["nodes"][0]["images"][1]
+        self.assertIn((0, 1, target["resource"], "color", "ps"), job["edges"])
+        self.assertEqual(graph.color_resolves(job), [
+            dict(writer=0, path="tile", format=80, slot=0, end=None, readers=[1], across_segments=[1])])
+        for bad in (trace.replace("tile 0 r r", "tile 0 a r"), trace.replace("tile 0 r r", "tile 1 r r"),
+                    trace.replace("1 2 81 1", "1 2 80 1"), trace.replace("1 1 80 1", "1 1 81 1", 1)):
+            with self.assertRaises(ValueError):
+                fixture(bad, log)
 
     def test_composite_requires_msaa_depth_in_slot_zero(self):
         z = dict(role="ps", slot=0, format=260, samples=2)

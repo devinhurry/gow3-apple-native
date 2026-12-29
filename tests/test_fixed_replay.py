@@ -80,6 +80,12 @@ class FixedReplay(unittest.TestCase):
         window = [675, 30, 2, 2]
         result = battle.fixed_receipt(lines, window, "resolve", samples=2)
         self.assertEqual([f["across_commit"] for f in result["frames"]], [1, 0])
+        tile = [line.replace("fixed resolve=", "fixed shadow=") for line in lines]
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(tile, window, "shadow", samples=2)
+        tile = [line.replace("across=1", "across=0") for line in tile]
+        result = battle.fixed_receipt(tile, window, "shadow", samples=2)
+        self.assertEqual([f["attachment_bytes"] for f in result["frames"]], [3686400]*2)
         with self.assertRaises(ValueError):
             battle.fixed_receipt(lines, window, "resolve")
         for old, new in (("fused=1", "fused=0"), ("bytes=3686400", "bytes=0"),

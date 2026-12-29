@@ -58,7 +58,7 @@ typedef struct G3RenderGraph {
     // An encoder has to declare its resolve target before its first draw.
     // Store only program signatures here. Never reuse textures across jobs.
     uint64_t resolveHints[64];
-    bool reuseSnapshots;
+    bool reuseSnapshots, tileResolve;
     G3RGKind lastKind;
     uint16_t occupied[32];
     unsigned used;
@@ -68,7 +68,7 @@ typedef struct G3RenderGraph {
         uint64_t raw, war, waw, noBlend, noStencil, joinedTables, postNative;
         uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved, reused;
         uint64_t clearLoads, clearPasses, directDepth[2], gradeFetches, compositeReads;
-        uint64_t resolveStores, resolveHits;
+        uint64_t resolveStores, resolveHits, shadowStores, shadowHits;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
     } stats;
     bool lastNative, failed;
@@ -122,10 +122,10 @@ static inline bool g3RGConfigure(G3RenderGraph *graph,const char *observe,const 
     return true;
 }
 
-static inline bool g3RGReuseOption(G3RenderGraph *graph,const char *value) {
+static inline bool g3RGOption(const G3RenderGraph *graph,const char *value,bool *option) {
     if (value && strcmp(value,"0") && strcmp(value,"1")) return false;
     if (value && *value=='1' && !g3RGExecuting(graph->mode)) return false;
-    graph->reuseSnapshots=value && *value=='1';
+    *option=value && *value=='1';
     return true;
 }
 

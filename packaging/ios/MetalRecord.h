@@ -26,7 +26,7 @@ static _Atomic int g_rx_drain, g_rx_held;
 static _Atomic bool g3RecordClaimed;
 static bool g3RecFailed, g3RecStats;
 static unsigned g3AllocatedBlocks;
-enum { G3MaxBlocks=16, G3DispatchThreads=0x10000, G3CopyAll, G3OptimizeTexture, G3Bindings };
+enum { G3MaxBlocks=16, G3DispatchThreads=0x10000, G3CopyAll, G3OptimizeTexture, G3TileThreads, G3Bindings };
 enum { G3BindAddress, G3BindTextureID, G3BindSamplerID, G3BindingLimit=6 };
 _Static_assert(2+2*G3BindingLimit<=sizeof(((rec_t *)0)->a)/sizeof(uint64_t),"record payload");
 // Owned by rec_thread until the end of its current block.
@@ -57,6 +57,9 @@ static _Atomic uint64_t g3RecCPU, g3RecWait, g3RecCalls, g3RecDrains, g3RecStall
         break;
     case G3CopyAll:
         [(id<MTL4ComputeCommandEncoder>)e copyFromTexture:rec_id(a[0]) toTexture:rec_id(a[1])];
+        break;
+    case G3TileThreads:
+        [(id<MTL4RenderCommandEncoder>)e dispatchThreadsPerTile:MTLSizeMake(a[0],a[1],a[2])];
         break;
     case G3DispatchThreads:
         [(id<MTL4ComputeCommandEncoder>)e dispatchThreads:MTLSizeMake(a[0],a[1],a[2])
@@ -257,6 +260,10 @@ static BOOL g3RecordTerminal(id proxy,MTL4CommitOptions *options,id<MTLResidency
 - (void)copyFromTexture:(id)source toTexture:(id)destination {
     rec_t *r=rec_put(G3CopyAll,2);
     r->a[0]=rec_obj(source); r->a[1]=rec_obj(destination);
+}
+- (void)dispatchThreadsPerTile:(MTLSize)n {
+    rec_t *r=rec_put(G3TileThreads,0);
+    r->a[0]=n.width; r->a[1]=n.height; r->a[2]=n.depth;
 }
 - (void)dispatchThreads:(MTLSize)n threadsPerThreadgroup:(MTLSize)t {
     rec_t *r=rec_put(G3DispatchThreads,0);

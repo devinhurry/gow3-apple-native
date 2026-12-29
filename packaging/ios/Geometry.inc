@@ -710,15 +710,45 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     if (!batch) return YES;
     _pass=nil;
     unsigned totalDraws=batch.draws+batch->motionPrefix;
-    G3RGTextureWork store={0};
-    if (batch->storeResolve &&
-        !g3RGPlanTexture(&_graph,G3RGColorResolve,&store,batch.targetView,batch->storeResolve,nil)) return NO;
     // Cut thresholds count geometry as before, not the preceding post draw.
     [_replay breakPass:reason draws:batch.draws];
     if (batch.depth) {
         g3DepthWritten(&_depthResolve,batch.depth,batch->stencilOnly);
         g3EndDepth(batch.encoder,!batch->stencilOnly,batch.stencil || batch->cleared,batch->discardDepth);
     }
+    G3RGTextureWork store={0};
+    if (batch->shadowPipeline && reason==G3Target) {
+        // Lighting consumes the encoded bytes through a linear BGRA view.
+        // Store the original MSAA attachment too, for later guest accesses.
+        id<MTLTexture> source=batch.base;
+        if (G3_SURFACE_GET(batch->colorAddress)!=source ||
+            (batch.targetView.parentTexture ?: batch.targetView)!=source) return NO;
+        id<MTLTexture> raw=source.pixelFormat==MTLPixelFormatBGRA8Unorm ? source :
+            [source newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
+        MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+            width:source.width height:source.height mipmapped:NO];
+        desc.storageMode=MTLStorageModePrivate;
+        desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite|MTLTextureUsageRenderTarget;
+        id<MTLTexture> shadow=[self newRenderTexture:desc];
+        MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
+        layout.maxTextureBindCount=1;
+        id<MTL4ArgumentTable> table=[_device newArgumentTableWithDescriptor:layout error:error];
+        if (!table || !raw || !shadow || !g3RGPlanTexture(&_graph,G3RGColorResolve,&store,raw,shadow,nil)) return NO;
+        [batch.set addAllocation:shadow];
+        [batch.objects addObjectsFromArray:@[shadow,table,batch->shadowPipeline]];
+        [table setTexture:shadow.gpuResourceID atIndex:0];
+#if defined(G3_HOST_EOP_PROBE)
+        if (g3FixedActive()) g3FixedTile(batch.commands,raw,shadow);
+#endif
+        [batch.encoder setRenderPipelineState:batch->shadowPipeline];
+        [batch.encoder setArgumentTable:table atStages:MTLRenderStageTile];
+        [batch.encoder dispatchThreadsPerTile:MTLSizeMake(16,16,1)];
+        [batch.encoder barrierAfterStages:MTLStageTile beforeQueueStages:kAllStages visibilityOptions:kGuestVisibility];
+        G3_GRAPH(g3GraphImage("tile",0,shadow));
+        batch->storeResolve=shadow;
+        batch->resolveConsumer=YES;
+    } else if (batch->storeResolve &&
+               !g3RGPlanTexture(&_graph,G3RGColorResolve,&store,batch.targetView,batch->storeResolve,nil)) return NO;
     if (_textureUsageTrace)
         g3TextureProbeEnd(batch.encoder,reason,totalDraws,batch->discardDepth);
     G3_GRAPH(if (batch.visibility)
@@ -727,12 +757,11 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     G3_GRAPH(fprintf(g3GraphFile,"break %u %d\n",reason,batch->discardDepth));
     g3ProfileEnd(batch.encoder,totalDraws,'R');
     [batch.encoder endEncoding];
-    if (batch->resolveSignature) {
-        g3RGRecordResolve(&_graph,batch->resolveSignature,batch->resolveConsumer);
-        if (batch->storeResolve) {
-            if (!g3RGFinishTexture(&_graph,&store)) return NO;
-            ++_graph.stats.resolveStores;
-        }
+    if (batch->resolveSignature) g3RGRecordResolve(&_graph,batch->resolveSignature,batch->resolveConsumer);
+    if (batch->storeResolve) {
+        if (!g3RGFinishTexture(&_graph,&store)) return NO;
+        if (batch->shadowPipeline) ++_graph.stats.shadowStores;
+        else ++_graph.stats.resolveStores;
     }
 #if defined(G3_HOST_EOP_PROBE)
     if (rayOutput) rayCompare(_replay,batch);
@@ -774,11 +803,12 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
         [self noteColorWrite:batch.depth address:batch->depthAddress];
 
     // noteColorWrite expires all previous derivatives and advances the
-    // owner epoch. Only publish this store for the actual scene consumer.
+    // owner epoch. Publish the new derivative only after that transition.
     if (batch->storeResolve && batch->resolveConsumer) {
         if (G3_SURFACE_GET(batch->colorAddress)!=batch.base ||
             ![self validColorSource:batch.base address:batch->colorAddress]) return NO;
         [self publishColorResolve:batch->storeResolve source:batch.base key:@(batch->colorAddress)];
+        if (batch->shadowPipeline) _shadowResult=batch->storeResolve;
     }
 
     // A query can span multiple passes or submissions. Add only the tail
@@ -1993,8 +2023,24 @@ retryPipeline:
             batch->logicalColor.height==720 && !target.parentRelativeLevel && !target.parentRelativeSlice &&
             target.textureType==MTLTextureType2DMultisample &&
             target.storageMode!=MTLStorageModeMemoryless) {
-            batch->resolveSignature=g3RGWriterSignature(draw->vs,draw->ps,splits!=0,draw->samples_passed!=0);
-            BOOL attach=g3RGShouldResolve(&_graph,batch->resolveSignature);
+            BOOL attach=NO;
+            // Opt in only. The independent hardware resolve was faster on M2.
+            if (_graph.tileResolve && draw->vs==0xafac5e7a6e5c7684ULL && draw->ps==0xafac5e7ac6781266ULL) {
+                if (!_shadowTile) {
+                    MTL4TileRenderPipelineDescriptor *tile=[MTL4TileRenderPipelineDescriptor new];
+                    tile.tileFunctionDescriptor=function(_temporalLibrary,@"g3_shadow_resolve");
+                    tile.rasterSampleCount=2;
+                    tile.threadgroupSizeMatchesTileSize=YES;
+                    tile.colorAttachments[0].pixelFormat=target.pixelFormat;
+                    _shadowTile=[_compiler newRenderPipelineStateWithDescriptor:tile compilerTaskOptions:nil error:error];
+                    if (!_shadowTile) return g3DrawError(draw,G3IxRenderEncoder,__LINE__);
+                }
+                pass.tileWidth=pass.tileHeight=16;
+                batch->shadowPipeline=_shadowTile;
+            } else {
+                batch->resolveSignature=g3RGWriterSignature(draw->vs,draw->ps,splits!=0,draw->samples_passed!=0);
+                attach=g3RGShouldResolve(&_graph,batch->resolveSignature);
+            }
 #if defined(G3_HOST_EOP_PROBE)
             // The comparison must capture the original standalone encoder.
             if (attach && g3FixedCompareResolve()) attach=NO;
@@ -2004,6 +2050,12 @@ retryPipeline:
                 if (!resolved) return g3DrawError(draw,G3IxRenderEncoder,__LINE__);
                 [set addAllocation:resolved];
                 [objects addObject:resolved];
+                // A speculative queue split would store a partial scene
+                // and resolve it a second time. Keep all PM4 boundaries,
+                // including visibility prefixes that can unblock queries.
+                // Predicated draws only read existing counters. A change
+                // of counter storage still ends the pass at G3Query.
+                if (!draw->samples_passed) batch->skipSplit=YES;
                 batch->storeResolve=resolved;
                 pass.colorAttachments[0].resolveTexture=resolved;
                 pass.colorAttachments[0].storeAction=MTLStoreActionStoreAndMultisampleResolve;

@@ -26,7 +26,9 @@ enum { G3FixedState=0x20000 };
     // PM4 producer only, read after rec_drain.
     BOOL skippedDepthProducer;
     unsigned keptDepthComputes;
-    BOOL compareGrade,compareComposite,compositeBound,compareResolve;
+    BOOL compareGrade,compareComposite,compositeBound,compareResolve,compareShadow;
+    NSUInteger tileStart;
+    MTL4RenderPassDescriptor *shadowPass;
     NSUInteger resolveWriter,resolveBegin,resolveEnd;
     BOOL resolveAcrossCommit;
     MTL4RenderPassDescriptor *fusedWriter,*resolveRead;
@@ -249,7 +251,7 @@ static void fixedRecord(const rec_t *record) {
         case RO_R_DBND: case RO_R_SREF: case RO_R_BLEND: case RO_R_VIS: case RO_R_STORE_C:
         case RO_R_STORE_D: case RO_R_STORE_S: case RO_C_TABLE: case RO_C_PSO: case RO_C_TGMEM:
         case RO_T_ADDR: case RO_T_ADDR_STRIDE: case RO_T_TEX: case RO_T_SAMP: case RO_T_RESOURCE:
-        case RO_LABEL: case G3Bindings: case G3OptimizeTexture: break;
+        case RO_LABEL: case G3TileThreads: case G3Bindings: case G3OptimizeTexture: break;
         default: g3RecordFatal("unsupported fixed replay opcode %u",r.op);
     }
     for (unsigned i=0;i<r.nobj;i++) if (r.a[i]) [f->recordObjects addObject:rec_id(r.a[i])];

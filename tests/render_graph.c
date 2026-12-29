@@ -138,6 +138,7 @@ static void resolveStores(void) {
     t[3]^=1u<<16;
     assert(!g3RGSceneInput(t,address,1280,720));
     G3RenderGraph g={.mode=G3RGObserve};
+    assert(!g3RGOption(&g,"1",&g.tileResolve));
     uint64_t signature=g3RGWriterSignature(7,9,false,false);
     assert(!g3RGWriterSignature(0,9,false,false));
     g3RGRecordResolve(&g,signature,true);
@@ -159,6 +160,14 @@ static void resolveStores(void) {
     g.stats.resolveStores++;
     g.stats.resolveHits++;
     assert(g3RGJobComplete(&g,0));
+    G3RenderGraph tile=g;
+    tile.stats.resolveStores=tile.stats.resolveHits=0;
+    tile.stats.shadowStores=tile.stats.shadowHits=1;
+    assert(g3RGOption(&tile,NULL,&tile.tileResolve) && !g3RGJobComplete(&tile,0));
+    tile.failed=false;
+    assert(g3RGOption(&tile,"1",&tile.tileResolve) && g3RGJobComplete(&tile,0));
+    ++tile.stats.shadowHits;
+    assert(!g3RGJobComplete(&tile,0));
     assert(draw(&g,((G3RGAccess){.reads={4},.readCount=1,.writes={5},.writeCount=1})).raw==p.sequence);
     g.stats.resolveHits++;
     assert(!g3RGJobComplete(&g,0));
@@ -272,7 +281,7 @@ int main(void) {
     G3RenderGraph g={0};
     G3RGPlan p;
     assert(!g3RGConfigure(&g,"1","strict"));
-    assert(g3RGConfigure(&g,NULL,"strict") && g.mode==G3RGStrict && g3RGReuseOption(&g,"1"));
+    assert(g3RGConfigure(&g,NULL,"strict") && g.mode==G3RGStrict && g3RGOption(&g,"1",&g.reuseSnapshots));
     G3RGAccess strict={.writes={10},.writeCount=1};
     assert(draw(&g,strict).native && g3RGJobComplete(&g,0));
     strict.feedback=true;
@@ -372,7 +381,7 @@ int main(void) {
     assert(g3RGCommit(&g,&p,&dispatch) && !g.stats.dispatchNative);
     assert(!g3RGVerifyOwner(&g,1,G3RGEmbedded) && g.failed);
     g=(G3RenderGraph){.mode=G3RGMixed};
-    assert(!g3RGReuseOption(&g,"yes") && g3RGReuseOption(&g,"1"));
+    assert(!g3RGOption(&g,"yes",&g.reuseSnapshots) && g3RGOption(&g,"1",&g.reuseSnapshots));
     assert(!g3RGCanReuse(&g,6));
     G3RGAccess snapshot={.reads={5},.readCount=1,.writes={6},.writeCount=1};
     G3RGAccess feedback={.reads={6},.readCount=1,.writes={5},.writeCount=1,.feedback=true};
@@ -399,7 +408,7 @@ int main(void) {
     assert(g3RGPlanOperation(&g,G3RGColorResolve,&snapshot,&p) && g3RGCommit(&g,&p,&snapshot));
     assert(draw(&g,feedback).native && !g3RGCanReuse(&g,6));
     g=(G3RenderGraph){.mode=G3RGObserve};
-    assert(!g3RGReuseOption(&g,"1") && g3RGReuseOption(&g,"0"));
+    assert(!g3RGOption(&g,"1",&g.reuseSnapshots) && g3RGOption(&g,"0",&g.reuseSnapshots));
     g=(G3RenderGraph){.mode=G3RGMixed};
     G3RGAccess clear={.writes={8},.writeCount=1}, sync={.reads={8},.readCount=1};
     assert(!g3RGPlanOperation(&g,G3RGClear,NULL,&p));

@@ -52,7 +52,30 @@ BOOL g3FixedCompareComposite(void) {
 BOOL g3FixedCompareResolve(void) {
     if (fixedFrame) return fixedFrame->compareResolve;
     const char *mode=getenv("G3_FIXED_CONTROL");
-    return mode && !strcmp(mode,"resolve");
+    return mode && (!strcmp(mode,"resolve") || !strcmp(mode,"shadow"));
+}
+
+void g3FixedTile(id<MTL4CommandBuffer> commands,id<MTLTexture> source,id<MTLTexture> output) {
+    rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
+        (void)cb;
+        G3FixedFrame *f=fixedFrame;
+        FIXED_REQUIRE(f && g_rx_enc && output);
+        fixedWrite(output);
+        if (!f->compareShadow) return;
+        FIXED_REQUIRE(!f->shadowPass && source.sampleCount==2 && output.sampleCount==1 &&
+                      source.pixelFormat==MTLPixelFormatBGRA8Unorm && output.pixelFormat==source.pixelFormat &&
+                      source.width==1280 && source.height==720 && source.width==output.width && source.height==output.height);
+        f->tileStart=f->calls.length/sizeof(rec_t);
+        f->shadowPass=[MTL4RenderPassDescriptor new];
+        MTLRenderPassColorAttachmentDescriptor *color=f->shadowPass.colorAttachments[0];
+        color.texture=source;
+        color.resolveTexture=output;
+        color.loadAction=MTLLoadActionLoad;
+        color.storeAction=MTLStoreActionStoreAndMultisampleResolve;
+        f->resolveRead=[MTL4RenderPassDescriptor new];
+        f->resolveRead.colorAttachments[0].texture=output;
+        f->resolveRead.colorAttachments[0].storeAction=MTLStoreActionStore;
+    });
 }
 
 // Mark the actual attachment feedback encoder, including its barriers.
@@ -225,7 +248,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         FIXED_REQUIRE(start<=2820 && stride && count && count<=720 && groups && groups<=16);
         const char *mode=getenv("G3_FIXED_CONTROL");
         FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"graph") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
-                      !strcmp(mode,"grade") || !strcmp(mode,"composite") || !strcmp(mode,"resolve") || fixedDepthMode(mode));
+                      !strcmp(mode,"grade") || !strcmp(mode,"composite") || !strcmp(mode,"resolve") || !strcmp(mode,"shadow") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
         anchor=job;
@@ -237,7 +260,8 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     G3FixedFrame *f=[G3FixedFrame new];
     const char *control=getenv("G3_FIXED_CONTROL");
     f->isolate=control && !strcmp(control,"isolate");
-    f->compareResolve=control && !strcmp(control,"resolve");
+    f->compareShadow=control && !strcmp(control,"shadow");
+    f->compareResolve=f->compareShadow || (control && !strcmp(control,"resolve"));
     f->compareComposite=control && !strcmp(control,"composite");
     f->compareGrade=control && !strcmp(control,"grade");
     f->compareLoads=control && !strcmp(control,"loads");
@@ -487,6 +511,18 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
             r.a[1]=MTLRenderStageFragment;
             ++*split;
         }
+        if (f->shadowPass && i==f->tileStart) {
+            FIXED_REQUIRE(g_rx_enc && i+4<f->calls.length/sizeof(rec_t) && r.op==RO_R_PSO &&
+                          calls[i+1].op==RO_R_TABLE && calls[i+1].a[1]==MTLRenderStageTile &&
+                          calls[i+2].op==G3TileThreads && calls[i+2].a[0]==16 && calls[i+2].a[1]==16 &&
+                          calls[i+2].a[2]==1 && calls[i+3].op==RO_BAR_AFTER_STAGES &&
+                          calls[i+3].a[0]==MTLStageTile && calls[i+4].op==RO_END);
+            ++changed;
+            if (!variant) {
+                i+=4;
+                r=calls[i];
+            }
+        }
         if (f->fusedWriter && i==f->resolveWriter) {
             FIXED_REQUIRE(!g_rx_enc && r.op==RO_RE_BEGIN && !changed);
             if (variant) r.a[0]=(uintptr_t)(__bridge void *)f->fusedWriter;
@@ -612,6 +648,17 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
         if (*sceneBindings!=priorBindings)
             FIXED_REQUIRE(f->lastSceneWrite && f->lastSceneWrite<(renderBegin ?: i+1));
         rec_exec(&r);
+        if (f->shadowPass && i==f->tileStart+4 && (!variant || outputs)) {
+            // A resolves the stored bytes. B warm-up reads back both
+            // implementations on this exact pair of MSAA samples.
+            FIXED_REQUIRE(!g_rx_enc && r.op==RO_END);
+            if (variant) fixedPostRead(g_rx_cb,f->resolveRead,set,outputs);
+            id<MTL4RenderCommandEncoder> enc=[g_rx_cb renderCommandEncoderWithDescriptor:f->shadowPass];
+            FIXED_REQUIRE(enc);
+            orderedRender(enc);
+            [enc endEncoding];
+            if (variant) fixedPostRead(g_rx_cb,f->resolveRead,set,outputs);
+        }
         if (post && r.op==RO_R_DRAW) {
             FIXED_REQUIRE(depthPass && (bindings&4) && r.a[0]==MTLPrimitiveTypeTriangle && !r.a[1] && r.a[2]==3);
             // In the two untimed arms, inspect the fullscreen motion
@@ -685,7 +732,8 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         id<MTLTexture> root=f->scene.parentTexture ?: f->scene;
         FIXED_REQUIRE(root && !root.parentTexture && root!=f->video && root.width==1280 && root.height==720);
         f->lastSceneWrite=[[f->lastWrite objectForKey:root] unsignedIntegerValue];
-        if (f->compareResolve) fixedResolvePlan(f,root);
+        if (f->compareShadow) FIXED_REQUIRE(f->shadowPass);
+        else if (f->compareResolve) fixedResolvePlan(f,root);
         NSUInteger index=[f->written indexOfObjectIdenticalTo:root];
         FIXED_REQUIRE(index!=NSNotFound);
         id<MTLTexture> snapshot=live[index];
@@ -736,7 +784,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
                 id<MTLBuffer> fused=outputs[0],separate=outputs[1];
                 FIXED_REQUIRE(fused.length==bytes && separate.length==bytes);
                 if (memcmp(fused.contents,separate.contents,bytes))
-                    g3RecordFatal("fixed scene resolve mismatch job=%llu",f->job);
+                    g3RecordFatal("fixed %s resolve mismatch job=%llu",f->compareShadow ? "shadow" : "scene",f->job);
                 checked+=bytes;
                 [set removeAllocation:fused];
                 [set removeAllocation:separate];
@@ -793,8 +841,8 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     }
     if (f->compareResolve) {
         FIXED_REQUIRE(variants==binds && checked==variants*bytes);
-        fprintf(stderr,"fixed resolve=%llu fused=%u bytes=%lu colorViews=%u across=%u\n",
-                f->job,variants,checked,__builtin_popcount(f->postSeen),(unsigned)f->resolveAcrossCommit);
+        fprintf(stderr,"fixed %s=%llu fused=%u bytes=%lu colorViews=%u across=%u\n",
+                f->compareShadow ? "shadow" : "resolve",f->job,variants,checked,__builtin_popcount(f->postSeen),(unsigned)f->resolveAcrossCommit);
     }
     if (f->compareComposite) {
         FIXED_REQUIRE(variants==binds && variants==f->depthComputes.count && checked==2*variants*bytes);

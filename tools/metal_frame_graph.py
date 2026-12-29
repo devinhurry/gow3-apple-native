@@ -56,7 +56,7 @@ def read_trace(lines):
                 require(job["outputs"] and job["outputs"][-1]["slot"] == int(slot), error)
                 job["outputs"][-1]["image"] = im
             else:
-                require(node and role in ATTACH | {"sample", "write", "copy", "readback", "optimize", "resolve"}, error)
+                require(node and role in ATTACH | {"sample", "write", "copy", "readback", "optimize", "resolve", "tile"}, error)
                 node["images"].append(im)
         elif token == "actions":
             require(node and node["images"], error)
@@ -193,6 +193,17 @@ def dependencies(job):
         attachments = [im for im in n["images"] if im["role"] in ATTACH]
         require(all("load" in a and a["load"] in (0, 1, 2) and a["store"] in (0, 1, 2, 3)
                     for a in attachments), f"Unresolved attachment actions e{idx}")
+        tiles = [i for i in n["images"] if i["role"] == "tile"]
+        if tiles:
+            sources = [a for a in attachments if a["role"] == "color"]
+            require(len(tiles) == len(sources) == 1 and n["kind"] == "R" and n["count"], f"Orphan tile resolve e{idx}")
+            source, target = sources[0], tiles[0]
+            require(source["store"] == 1 and source["slot"] == target["slot"] == 0
+                    and source["samples"] == 2 and target["samples"] == 1
+                    and source["format"] == 81 and target["format"] == 80
+                    and source["root"] != target["root"]
+                    and all(source[k] == target[k] for k in ("width", "height")),
+                    f"Invalid tile resolve e{idx}")
         resolves = [i for i in n["images"] if i["role"] == "resolve"]
         for target in resolves:
             sources = [a for a in attachments if a["role"] == "color" and a["slot"] == target["slot"]]
@@ -214,7 +225,7 @@ def dependencies(job):
                 if im["load"] == 1:
                     read(im, role, "load", idx)
                 writes.append((im, role, im["store"] in (1, 3)))
-            elif role in ("write", "resolve"):
+            elif role in ("write", "resolve", "tile"):
                 writes.append((im, "color", True))
             else:
                 plane = {260: "depth", 261: "stencil", 252: "depth", 253: "stencil"}.get(im["format"], "color")
@@ -272,6 +283,8 @@ def stage(n, main_colors):
     depth = next((i for i in images if i["role"] == "depth"), None)
     if not n["count"]:
         return "多采样解析" if any(i["role"] == "resolve" for i in images) else "清屏"
+    if any(i["role"] == "tile" for i in images):
+        return "几何绘制与分块 UNORM 解析"
     if len(colors) == 1 and depth and colors[0]["store"] == 3 and any(
             i["role"] == "resolve" and i["resource"] in main_colors for i in images):
         return "主场景着色与颜色解析"
@@ -339,7 +352,24 @@ def ping_pong(job):
     return marked
 
 
+def color_resolves(job):
+    """List observed readers of this write in the current job, including EOP."""
+    rows = []
+    for node in job["nodes"]:
+        for image in node["images"]:
+            if image["role"] not in ("resolve", "tile"):
+                continue
+            path = "tile" if image["role"] == "tile" else "store" if node["count"] else "standalone"
+            readers = sorted({dst for src, dst, resource, plane, _ in job["edges"]
+                              if src == node["id"] and plane == "color" and resource == image["resource"]})
+            across = [i for i in readers if i < len(job["nodes"]) and job["nodes"][i]["segment"] != node["segment"]]
+            rows.append(dict(writer=node["id"], path=path, format=image["format"], slot=image["slot"],
+                             end=node.get("break"), readers=readers, across_segments=across))
+    return rows
+
+
 def annotate(job):
+    job["color_resolves"] = color_resolves(job)
     # Identify scene colour from the actual inputs to the volume/composite draw.
     consumers = {n["id"] for n in job["nodes"] if n["programs"] and
                  n["programs"][0]["shader"] == "475a4146e3a74097"}
@@ -404,7 +434,7 @@ def compare(capture):
         job = frame(capture, key)
         groups = {g["stage"]: g["us"] for g in job["groups"] if not g["missing"]}
         rows.append(dict(job=key, flip=job["flip"], draws=job["draws"], span_ms=job["span_ms"],
-                         encoder_us=job["encoder_us"], stages=groups))
+                         encoder_us=job["encoder_us"], stages=groups, color_resolves=job["color_resolves"]))
     common = set.intersection(*(set(r["stages"]) for r in rows))
     medians = {name: round(statistics.median(r["stages"][name] for r in rows), 2) for name in sorted(common)}
     return dict(frames=rows, median_us=medians)

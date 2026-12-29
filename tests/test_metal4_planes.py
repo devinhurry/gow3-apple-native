@@ -22,8 +22,8 @@ vertex CompositeVertex compositeVertex(uint i [[vertex_id]]) {
     return {float4(i==1?3.f:-1.f,i==2?3.f:-1.f,0.f,1.f),float4(3.5f,0.5f,3.5f,1.f)};
 }
 fragment float4 samplePair(float4 p [[position]], uint s [[sample_id]]) {
-    float x = s ? floor(p.x) : floor(p.y);
-    return float4(x, 255.f-x, s ? 255.f : 0.f, x) / 255.f;
+    uint x = s ? uint(p.x) : uint(p.y);
+    return unpack_unorm4x8_srgb_to_float(x | ((255u-x)<<8) | ((s ? 255u : 0u)<<16) | (x<<24));
 }
 fragment float4 fs(){return float4(0.25);}
 struct SampleZero { float z [[depth(any)]]; uint mask [[sample_mask]]; };
@@ -83,7 +83,7 @@ class Metal4Planes(unittest.TestCase):
         self.assertIn("composite sample zero", result)
 
     def test_split_store_and_resolve(self):
-        self.assertIn("65536 pairs", run_probe("metal4_store_resolve.m"))
+        self.assertIn("65536 pairs", run_probe("metal4_store_resolve.m", shader="ShadowResolve.metal"))
 
     def test_grade_unorm_view_and_rgb_write_mask(self):
         self.assertIn("32768 colors", run_probe("metal4_grade.m", shader="GradeFetch.metal"))

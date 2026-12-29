@@ -32,6 +32,7 @@ __attribute__((objc_direct_members))
     unsigned videoSlot;
     uint64_t resolveSignature;
     BOOL resolveConsumer;
+    id<MTLRenderPipelineState> shadowPipeline;
     id<MTLTexture> storeResolve;
     uint64_t graphAttachments[3]; // Stable root allocations for this pass.
     G3Range predicateArgs;

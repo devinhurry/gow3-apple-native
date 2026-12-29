@@ -109,6 +109,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     G3MetalReplay *_replay;
     G3SurfaceMap _surfaceMap;
     G3RenderGraph _graph;
+    __weak id<MTLTexture> _shadowResult;
     id _textureCapture;
     G3PlayExtent _guestSize, _scene;
     BOOL _traceRejectedColor;

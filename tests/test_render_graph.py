@@ -63,7 +63,7 @@ class RenderGraph(unittest.TestCase):
         log = ("render-graph mode=2 ops=5 geometry=4 post=1 native_post=0 joined=0 direct_z1=0 direct_z2=0 grade_fetch=0 composite_z2=0 reuse_enabled=0 eligible=3 native=3 changes=2 "
                "filter=2 native_filter=1 raw=2 war=2 waw=0 no_blend=3 no_stencil=0 visible=3 indirect=2 feedback=1 "
                "copy=0 ambient=0 volume=0 embedded=0 native_dispatch=0 "
-               "snapshot=0 color_resolve=0 resolve_stores=0 resolve_hits=0 depth_resolve=0 native_internal=0 preserved=0 reused=0 clears=0 folded=0 standalone=0 depth_sync=0 "
+               "snapshot=0 color_resolve=0 resolve_stores=0 resolve_hits=0 shadow_stores=0 shadow_hits=0 depth_resolve=0 native_internal=0 preserved=0 reused=0 clears=0 folded=0 standalone=0 depth_sync=0 "
                "queries=0 releases=0 dma=0 flushes=0 delivered=0 "
                "draw_packets=5 conditional=3 culled=0 passed=1 disabled=0 gpu_predicated=2 "
                "dispatch_packets=0 empty_dispatch=0 dma_packets=0 empty_dma=0 no_work=0 jobs=1 final=1")
@@ -80,7 +80,9 @@ class RenderGraph(unittest.TestCase):
                    .replace("resolve_stores=0", "resolve_stores=1").replace("resolve_hits=0", "resolve_hits=1")
                    .replace("native_internal=0", "native_internal=1"))
         self.assertEqual(render_graph_receipt([resolve], "mixed")["resolve_hits"], 1)
-        for invalid in (resolve.replace("resolve_hits=1", "resolve_hits=2"),
+        for invalid in (resolve.replace("shadow_hits=0", "shadow_hits=1"),
+                        resolve.replace("shadow_stores=0", "shadow_stores=1"),
+                        resolve.replace("resolve_hits=1", "resolve_hits=2"),
                         resolve.replace("resolve_stores=1", "resolve_stores=2")):
             with self.assertRaises(ValueError):
                 render_graph_receipt([invalid], "mixed")

@@ -330,6 +330,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 #endif
     G3Pass *_pass;
     G3RenderGraph _graph;
+    __weak id<MTLTexture> _shadowResult;
     G3VideoGraph _videoGraph;
     id<MTLBuffer> _fullCrop;
     G3PresentPool *_presentPool;
@@ -383,6 +384,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 #if G3_PLAY_ASPECT
     id<MTL4FXSpatialScaler> _spatialScaler;
     id<MTLLibrary> _temporalLibrary;
+    id<MTLRenderPipelineState> _shadowTile;
     id<MTL4FXTemporalScaler> _temporalScaler;
     G3TemporalOutput *_temporal;
     _Atomic(uint64_t) _outputPixels;
@@ -3190,7 +3192,7 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
                 "post=%llu native_post=%llu joined=%llu direct_z1=%llu direct_z2=%llu grade_fetch=%llu composite_z2=%llu reuse_enabled=%u filter=%llu native_filter=%llu "
                 "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
                 "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
-                "snapshot=%llu color_resolve=%llu resolve_stores=%llu resolve_hits=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu "
+                "snapshot=%llu color_resolve=%llu resolve_stores=%llu resolve_hits=%llu shadow_stores=%llu shadow_hits=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu "
                 "clears=%llu folded=%llu standalone=%llu depth_sync=%llu "
                 "queries=%llu releases=%llu dma=%llu flushes=%llu delivered=%llu "
                 "draw_packets=%llu conditional=%llu culled=%llu passed=%llu disabled=%llu gpu_predicated=%llu "
@@ -3201,7 +3203,7 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
                 s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
                 s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
                 s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],
-                s->kinds[G3RGColorResolve],s->resolveStores,s->resolveHits,s->kinds[G3RGDepthResolve],s->internalNative,s->preserved,s->reused,
+                s->kinds[G3RGColorResolve],s->resolveStores,s->resolveHits,s->shadowStores,s->shadowHits,s->kinds[G3RGDepthResolve],s->internalNative,s->preserved,s->reused,
                 s->kinds[G3RGClear],s->clearLoads,s->clearPasses,s->kinds[G3RGDepthSync],
                 s->kinds[G3RGQuery],s->kinds[G3RGRelease],s->kinds[G3RGDma],s->kinds[G3RGFlush],delivered,
                 p->draws,p->conditional,p->culled,p->passed,p->disabled,p->gpu,p->dispatches,
@@ -3896,7 +3898,8 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     if (_ps4ComputePair) puts("G3 PS4 compute pair enabled=1");
     _traceFetch=options.profile;
     if (!g3RGConfigure(&_graph,getenv("G3_GRAPH_OBSERVE"),getenv("G3_RENDER_GRAPH")) ||
-        !g3RGReuseOption(&_graph,getenv("G3_GRAPH_REUSE"))) {
+        !g3RGOption(&_graph,getenv("G3_GRAPH_REUSE"),&_graph.reuseSnapshots) ||
+        !g3RGOption(&_graph,getenv("G3_GRAPH_TILE_RESOLVE"),&_graph.tileResolve)) {
         g3RenderLog("Invalid render graph mode");
         return NO;
     }
@@ -4108,6 +4111,10 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         g3RenderLog("G3 single-sample request ignored by pinned 2x first-battle diagnostic");
 #endif
     if (_singleSample) _twoSampleSurfaces=[NSMutableSet set];
+    if (_graph.tileResolve && _singleSample) {
+        g3RenderLog("Tile resolve requires 2x MSAA");
+        return NO;
+    }
     g3RenderLog("G3 guest 2x surfaces use %u host samples",_singleSample ? 1u : 2u);
 #endif
     compute.computeFunctionDescriptor = _singleSample ? function(_supplement,@"g3_read_depth_single") :
