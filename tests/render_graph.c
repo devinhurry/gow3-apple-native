@@ -32,6 +32,24 @@ int main(void) {
         }
     G3RenderGraph g={0};
     G3RGPlan p;
+    assert(!g3RGConfigure(&g,"1","strict"));
+    assert(g3RGConfigure(&g,NULL,"strict") && g.mode==G3RGStrict && g3RGReuseOption(&g,"1"));
+    G3RGAccess strict={.writes={10},.writeCount=1};
+    assert(draw(&g,strict).native && g3RGJobComplete(&g,0));
+    strict.feedback=true;
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&strict,&p) && p.reason==G3RGFeedback);
+    assert(g.failed && g.sequence==1 && !g3RGJobComplete(&g,0));
+    strict.feedback=false;
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&strict,&p));
+    g=(G3RenderGraph){.mode=G3RGStrict};
+    assert(g3RGPlanOperation(&g,G3RGPost,&strict,&p) && p.native);
+    p.native=false;
+    assert(!g3RGCommit(&g,&p,&strict) && g.failed && !g.sequence);
+    g=(G3RenderGraph){.mode=G3RGStrict};
+    strict.writes[1]=10;
+    strict.writeCount=2;
+    assert(!g3RGPlanOperation(&g,G3RGPost,&strict,&p) && p.reason==G3RGUnsupported && g.failed);
+    g=(G3RenderGraph){0};
     assert(g3RGConfigure(&g,NULL,NULL) && !g.mode);
     assert(!g3RGConfigure(&g,"1","1"));
     assert(!g3RGConfigure(&g,NULL,"02"));

@@ -1064,6 +1064,9 @@ def battle_graph_window(lines):
     return anchor, first
 
 
+GRAPH_MODES = {"observe": 1, "mixed": 2, "strict": 3}
+
+
 def video_graph_receipt(lines, mode):
     keys = "mode published blank blit gamma native ring reused_commands rebound_sets".split()
     last = dict.fromkeys(keys, 0)
@@ -1076,13 +1079,13 @@ def video_graph_receipt(lines, mode):
             raise ValueError("invalid VideoOut graph receipt")
         row = dict(zip(keys, map(int, m.groups()), strict=True))
         n = row["published"]
-        if (row["mode"] != {"mixed": 2, "observe": 1}[mode]
+        if (row["mode"] != GRAPH_MODES[mode]
                 or n != last["published"] + 60
                 or n != row["blank"] + row["blit"] + row["gamma"]
                 or row["ring"] not in (0, n)
                 or (last["published"] and bool(row["ring"]) != bool(last["ring"]))
-                or row["native"] != (n if mode == "mixed" else 0)
-                or row["reused_commands"] != (n - 1 if mode == "mixed" and not row["ring"] else 0)
+                or row["native"] != (n if mode != "observe" else 0)
+                or row["reused_commands"] != (n - 1 if mode != "observe" and not row["ring"] else 0)
                 or row["rebound_sets"] > min(row["native"], max(0, row["gamma"] - 1))
                 or row["rebound_sets"] - last["rebound_sets"] > row["gamma"] - last["gamma"]
                 or any(v < last[k] for k, v in row.items())):
@@ -1111,13 +1114,16 @@ def render_graph_receipt(lines, mode):
         events = sum(row[key] for key in ("queries", "releases", "dma", "flushes"))
         if (row["delivered"] > row["releases"] or
                 row["clears"] != row["folded"] + row["standalone"] or
-                row["mode"] != {"mixed": 2, "observe": 1}[mode] or
+                row["mode"] != GRAPH_MODES[mode] or
+                (mode == "strict" and (row["native"] != row["geometry"] + row["post"]
+                                       or row["native_post"] != row["post"]
+                                       or row["native_filter"] != row["filter"])) or
                 not 0 <= row["native"] <= row["eligible"] <= row["geometry"]+row["post"] == row["ops"]-dispatches-internal-depth-events or
-                row["native_internal"] != (internal if mode == "mixed" else 0) or
+                row["native_internal"] != (internal if mode != "observe" else 0) or
                 row["reused"] > min(row["preserved"],row["native_internal"]) or
                 row["preserved"] > min(row["geometry"], row["snapshot"]+row["color_resolve"]) or
-                row["native_dispatch"] != (dispatches if mode == "mixed" else 0) or
-                row["native"] != (row["eligible"] if mode == "mixed" else 0) or
+                row["native_dispatch"] != (dispatches if mode != "observe" else 0) or
+                row["native"] != (row["eligible"] if mode != "observe" else 0) or
                 not 0 <= row["joined"] <= row["native_post"] <= min(row["post"], row["native"]) or
                 any(row[k] > row["geometry"] for k in ("filter", "visible", "indirect")) or
                 row["feedback"] > row["geometry"]+row["post"]-row["eligible"] or
@@ -1153,7 +1159,10 @@ def run(args):
     for name in getattr(args, "ps4_native_feature", ()):
         env[PS4_NATIVE_EXPERIMENT[name]] = "1"
     if args.render_graph:
-        env["G3_RENDER_GRAPH" if args.render_graph=="mixed" else "G3_GRAPH_OBSERVE"] = "1"
+        if args.render_graph == "observe":
+            env["G3_GRAPH_OBSERVE"] = "1"
+        else:
+            env["G3_RENDER_GRAPH"] = "strict" if args.render_graph == "strict" else "1"
     if args.graph_reuse:
         env["G3_GRAPH_REUSE"] = "1"
     if args.texture_usage is not None:
@@ -1421,7 +1430,7 @@ def main(argv=None):
     live.add_argument("--sub-merge", type=int, choices=(0, 1),
                       help="override nxnative submission merging for a same-binary comparison")
     live.add_argument("--graph-reuse", action="store_true", help="reuse consumed private feedback textures")
-    live.add_argument("--render-graph", choices=("observe","mixed"),
+    live.add_argument("--render-graph", choices=tuple(GRAPH_MODES),
                       help="enable the streaming render graph and check operation receipts")
     live.add_argument("--frame-graph", type=lambda v: v if v == "battle" else int(v), metavar="JOB|battle",
                       help="record six GNM jobs from JOB or 675 jobs after the first battle ingress anchor")
@@ -1482,10 +1491,10 @@ def main(argv=None):
                 return 0 if receipt["complete"] else 1
             print(json.dumps(summarize(f), ensure_ascii=False, indent=2))
         return 0
-    if args.graph_reuse and args.render_graph != "mixed":
-        parser.error("--graph-reuse requires --render-graph mixed")
-    if args.fixed_control == "graph" and args.render_graph != "mixed":
-        parser.error("graph state controls require --render-graph mixed")
+    if args.graph_reuse and args.render_graph not in ("mixed", "strict"):
+        parser.error("--graph-reuse requires --render-graph mixed or strict")
+    if args.fixed_control == "graph" and args.render_graph not in ("mixed", "strict"):
+        parser.error("graph state controls require --render-graph mixed or strict")
     if args.fixed_window and not (args.fixed_rays or args.fixed_control):
         parser.error("select --fixed-rays or --fixed-control")
     if args.fixed_rays or args.fixed_control:

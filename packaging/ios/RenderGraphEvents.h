@@ -47,13 +47,14 @@ static inline bool g3RGJobComplete(G3RenderGraph *graph,uint64_t delivered) {
     uint64_t events=k[G3RGQuery]+k[G3RGRelease]+k[G3RGDma]+k[G3RGFlush];
     uint64_t draws=k[G3RGGeometry]+k[G3RGPost];
     uint64_t dispatches=k[G3RGCopy]+k[G3RGAmbient]+k[G3RGVolume]+k[G3RGEmbedded];
-    bool mixed=graph->mode==G3RGMixed;
+    bool executing=g3RGExecuting(graph->mode);
     if (graph->pendingClear || k[G3RGClear]!=graph->stats.clearLoads+graph->stats.clearPasses ||
         graph->stats.total!=graph->sequence || graph->sequence!=graph->owners+internal ||
         graph->owners!=events+draws+dispatches+k[G3RGClear]+k[G3RGDepthSync] ||
-        graph->stats.native!=(mixed ? graph->stats.planned : 0) ||
-        graph->stats.internalNative!=(mixed ? internal : 0) ||
-        graph->stats.dispatchNative!=(mixed ? dispatches : 0) || delivered>k[G3RGRelease])
+        (graph->mode==G3RGStrict && graph->stats.native!=draws) ||
+        graph->stats.native!=(executing ? graph->stats.planned : 0) ||
+        graph->stats.internalNative!=(executing ? internal : 0) ||
+        graph->stats.dispatchNative!=(executing ? dispatches : 0) || delivered>k[G3RGRelease])
         graph->failed=true;
     return !graph->failed;
 }

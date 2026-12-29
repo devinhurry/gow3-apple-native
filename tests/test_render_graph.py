@@ -49,6 +49,7 @@ class RenderGraph(unittest.TestCase):
         single = ring.replace("ring=60", "ring=0").replace("commands=0", "commands=59")
         observe = ring.replace("mode=2", "mode=1").replace("native=60", "native=0").replace("sets=4", "sets=0")
         nxt = ring.replace("60", "120").replace("59", "119")
+        self.assertEqual(video_graph_receipt([ring.replace("mode=2", "mode=3")], "strict")["native"], 60)
         self.assertEqual(video_graph_receipt([ring, nxt], "mixed")["published"], 120)
         self.assertEqual(video_graph_receipt([single], "mixed")["reused_commands"], 59)
         self.assertFalse(video_graph_receipt([observe], "observe")["native"])
@@ -65,6 +66,13 @@ class RenderGraph(unittest.TestCase):
                "snapshot=0 color_resolve=0 depth_resolve=0 native_internal=0 preserved=0 reused=0 clears=0 folded=0 standalone=0 depth_sync=0 "
                "queries=0 releases=0 dma=0 flushes=0 delivered=0")
         self.assertEqual(render_graph_receipt([log], "mixed")["native_filter"], 1)
+        strict = log.replace("mode=2", "mode=3")
+        with self.assertRaises(ValueError):
+            render_graph_receipt([strict], "strict")
+        strict = (strict.replace("native=3", "native=5").replace("eligible=3", "eligible=5")
+                  .replace("native_post=0", "native_post=1").replace("native_filter=1", "native_filter=2")
+                  .replace("feedback=1", "feedback=0"))
+        self.assertEqual(render_graph_receipt([strict], "strict")["native"], 5)
         compute = log.replace("ops=5", "ops=6").replace("embedded=0", "embedded=1")
         complete = compute.replace("native_dispatch=0", "native_dispatch=1")
         self.assertEqual(render_graph_receipt([complete], "mixed")["embedded"], 1)

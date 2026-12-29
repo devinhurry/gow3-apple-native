@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 
-typedef enum { G3RGReference, G3RGObserve, G3RGMixed } G3RGMode;
+typedef enum { G3RGReference, G3RGObserve, G3RGMixed, G3RGStrict } G3RGMode;
 typedef enum {
     G3RGGeometry, G3RGPost, G3RGClear, G3RGDepthSync, G3RGCopy, G3RGAmbient, G3RGVolume, G3RGEmbedded,
     G3RGQuery, G3RGRelease, G3RGDma, G3RGFlush, G3RGSnapshot, G3RGColorResolve, G3RGDepthResolve, G3RGKindCount
@@ -59,18 +59,24 @@ typedef struct {
     bool lastNative, failed;
 } G3RenderGraph;
 
-static inline bool g3RGConfigure(G3RenderGraph *graph,const char *observe,const char *mixed) {
-    if ((observe && strcmp(observe,"0") && strcmp(observe,"1")) ||
-        (mixed && strcmp(mixed,"0") && strcmp(mixed,"1"))) return false;
-    bool active=observe && *observe=='1',run=mixed && *mixed=='1';
-    if (active && run) return false;
-    graph->mode=run ? G3RGMixed : active ? G3RGObserve : G3RGReference;
+static inline bool g3RGExecuting(G3RGMode mode) {
+    return mode==G3RGMixed || mode==G3RGStrict;
+}
+
+static inline bool g3RGConfigure(G3RenderGraph *graph,const char *observe,const char *run) {
+    if (observe && strcmp(observe,"0") && strcmp(observe,"1")) return false;
+    bool active=observe && *observe=='1';
+    if (!run || !strcmp(run,"0")) graph->mode=active ? G3RGObserve : G3RGReference;
+    else if (active) return false;
+    else if (!strcmp(run,"1")) graph->mode=G3RGMixed;
+    else if (!strcmp(run,"strict")) graph->mode=G3RGStrict;
+    else return false;
     return true;
 }
 
 static inline bool g3RGReuseOption(G3RenderGraph *graph,const char *value) {
     if (value && strcmp(value,"0") && strcmp(value,"1")) return false;
-    if (value && *value=='1' && graph->mode!=G3RGMixed) return false;
+    if (value && *value=='1' && !g3RGExecuting(graph->mode)) return false;
     graph->reuseSnapshots=value && *value=='1';
     return true;
 }
@@ -193,7 +199,13 @@ static inline bool g3RGPlanOperation(G3RenderGraph *graph,G3RGKind kind,
     }
     if (!depth && !internal && !dispatch && kind!=G3RGGeometry && kind!=G3RGPost) return false;
     // Depth clear and sync express attachment state, not a draw or dispatch.
-    plan->native=!depth && graph->mode==G3RGMixed && plan->reason==G3RGReady;
+    plan->native=!depth && g3RGExecuting(graph->mode) && plan->reason==G3RGReady;
+    // Reject before entering either encoder. A failed strict plan is
+    // terminal even if a caller attempts to resubmit a different draw.
+    if (graph->mode==G3RGStrict && !depth && !plan->native) {
+        graph->failed=true;
+        return false;
+    }
     plan->suppressBlend=plan->native && kind==G3RGGeometry && !access->blend;
     plan->suppressStencil=plan->native && kind==G3RGGeometry && !access->stencil;
     plan->joinTables=plan->native && kind==G3RGPost && access->sharedTable;
@@ -213,7 +225,9 @@ static inline bool g3RGCounter(unsigned first,unsigned count,unsigned used,unsig
 static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3RGAccess *access) {
     if (graph->failed || graph->sequence+1!=plan->sequence ||
         (unsigned)plan->kind>=G3RGKindCount || (unsigned)plan->reason>=G3RGReasonCount ||
-        (plan->reason==G3RGOpaque)!=(access==NULL)) {
+        (plan->reason==G3RGOpaque)!=(access==NULL) ||
+        (graph->mode==G3RGStrict && access && plan->kind!=G3RGClear && plan->kind!=G3RGDepthSync &&
+         (!plan->native || plan->reason!=G3RGReady))) {
         graph->failed=true;
         return false;
     }

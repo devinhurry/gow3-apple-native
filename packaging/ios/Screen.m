@@ -2786,7 +2786,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     if (_graph.mode) {
         postAccess=g3RGPostAccess(target,second,z,image,mask,draw->input_stencil ? _maskPlane : nil,!vertexTable);
         if (!g3RGPlanOperation(&_graph,G3RGPost,&postAccess,&postPlan)) {
-            g3RenderLog("render-graph invalid post at operation %llu",_graph.sequence+1);
+            g3RenderLog("render-graph invalid post at operation %llu reason=%u",_graph.sequence+1,(unsigned)postPlan.reason);
             return NO;
         }
     }
@@ -3758,7 +3758,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     if (_graph.mode) {
         _graphCompletion=[G3GraphCompletion new];
         if (!_graphCompletion) return NO;
-        if (_graph.mode==G3RGMixed) {
+        if (g3RGExecuting(_graph.mode)) {
             const float full[]={1,1};
             _fullCrop=[_device newBufferWithBytes:full length:sizeof(full) options:MTLResourceStorageModeShared];
             if (!_fullCrop) return NO;

@@ -29,7 +29,7 @@ static inline BOOL g3VideoPlan(G3VideoGraph *graph,G3VideoPlan *plan,G3RGMode mo
         g3RGKey(target)==g3RGKey(output) || !isfinite(gamma) || gamma<=0 ||
         (!pipeline && gamma!=1.0f))) return NO;
     *plan=(G3VideoPlan){.op=!target ? G3VideoBlank : pipeline ? G3VideoGamma : G3VideoBlit,
-        .size=MTLSizeMake(output.width,output.height,1),.native=mode==G3RGMixed,.ring=ring};
+        .size=MTLSizeMake(output.width,output.height,1),.native=g3RGExecuting(mode),.ring=ring};
     graph->pending=YES;
     return YES;
 }

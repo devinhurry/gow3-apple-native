@@ -1735,7 +1735,7 @@ retryPipeline:
         if (draw->index_address && !ib.gpuAddress) return g3DrawError(draw,G3IxIndexBuffer,__LINE__);
         access=g3RGGeometryAccess(draw,target,second,depth,feedback,batch->graphAttachments);
         if (!g3RGPlanOperation(&_graph,G3RGGeometry,&access,&plan)) {
-            g3RenderLog("render-graph invalid geometry at operation %llu",_graph.sequence+1);
+            g3RenderLog("render-graph invalid geometry at operation %llu reason=%u",_graph.sequence+1,(unsigned)plan.reason);
             return NO;
         }
     }
