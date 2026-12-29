@@ -64,23 +64,42 @@ class VelocityControls(unittest.TestCase):
             velocity.save_capture(path, None, root, output)
             self.assertEqual(path.read_bytes(), (output / path.name).read_bytes())
 
-    def test_opening_cue_tracks_the_current_scene(self):
-        def replay(passes, commits=3):
-            return (f"Metal 4 replay at 3600 (60 outputs): GPU 1 ms, worker wait 1 ms, "
-                    f"{passes} passes, {commits} commits")
+    def test_fixed_replay_follows_the_combat_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            shader = work / "shaders.img"
+            shader.write_bytes(b"fixture")
+            (work / "A").mkdir()
+            binary = work / "A/play-test"
+            binary.write_text("control")
+            records = {"shaders": velocity.sha(shader), "A": {"binary": velocity.sha(binary)}}
+            (work / "velocity.json").write_text(json.dumps(records))
+            battle = velocity.battle
+            original = battle.Controller
+            argv = ["mac_velocity", "run", "--work", tmp, "--rom", tmp, "--bundle", tmp,
+                    "--shaders", str(shader), "--run-dir", tmp, "--arm", "A"]
 
-        for scaled in False, True:
-            with self.subTest(scaled=scaled):
-                c = velocity.FullGame(Path("/unused"), scaled=scaled)
-                c.stage, c.skip, c.frame = 4, 2300, 3600
-                for line in (replay(24), replay(25, 2), replay(22), replay(23 if scaled else 25)):
-                    c.feed(line)
-                    self.assertIsNone(c.action())
-                size = "1280x720" if scaled else "960x540"
-                c.feed(f"Metal 4 scene {size} logical 1280x720 migrated=14")
-                c.feed(replay(23 if scaled else 25))
-                target, _, phase = c.action()
-                self.assertEqual((target, phase), (3603, "prelude"))
+            def check(*args):
+                with patch.object(sys, "argv", argv + list(args)), patch.object(battle, "run", lambda a: a):
+                    return velocity.main()
+
+            self.assertEqual(check("--fixed-control", "verify").fixed_window, [675, 30, 24, 4])
+            late = check("--late-combat", "--fixed-control", "depth-aa")
+            self.assertEqual((late.fixed_control, late.fixed_window), ("depth-aa", [2115, 30, 24, 4]))
+            graph = check("--late-combat", "--render-graph", "strict", "--graph-reuse", "--fixed-control", "graph")
+            self.assertEqual((graph.render_graph, graph.graph_reuse, graph.fixed_control), ("strict", True, "graph"))
+            grade = check("--late-combat", "--two-sample", "--render-graph", "strict", "--fixed-control", "grade")
+            self.assertEqual((grade.two_sample, grade.single_sample, grade.fixed_control), (True, False, "grade"))
+            explicit = check("--late-combat", "--fixed-control", "isolate",
+                             "--fixed-window", "2130", "28", "24", "1")
+            self.assertEqual(explicit.fixed_window, [2130, 28, 24, 1])
+            with self.assertRaisesRegex(ValueError, "requires --fixed-control"):
+                check("--fixed-window", "660", "1", "720", "1")
+            for scene in (("--height", "432"), ("--adaptive-fps", "120")):
+                with self.assertRaisesRegex(ValueError, "fixed 720p"):
+                    check("--fixed-control", "verify", *scene)
+            self.assertIs(battle.Controller, original)
+            self.assertEqual((battle.WINDOW_START, battle.WINDOW_END), (660, 1380))
 
     def test_unmodified_velocity_arms_and_separate_scene_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -110,8 +129,9 @@ class VelocityControls(unittest.TestCase):
                 else:
                     self.assertEqual(battle.BATTLE, initial)
                     self.assertEqual((battle.WINDOW_START, battle.WINDOW_END), window)
+                self.assertIs(battle.Controller, battle.FixedController)
                 return (env["G3_SCENE_SIZE"], env["G3_SCENE_DYNAMIC"], env["G3_TEST_VIEWPORT"],
-                        env["G3_MAC_FPS_LIMIT"], velocity.battle.Controller(work).scaled)
+                        env["G3_MAC_FPS_LIMIT"])
 
             def check(arm, *args):
                 argv = ["mac_velocity", "run", "--work", tmp, "--rom", tmp, "--bundle", tmp,
@@ -120,12 +140,12 @@ class VelocityControls(unittest.TestCase):
                     return velocity.main()
 
             for arm in ("A", "B"):
-                self.assertEqual(check(arm), ("1280x720", "0", "1280x720", "0", False))
+                self.assertEqual(check(arm), ("1280x720", "0", "1280x720", "0"))
                 self.assertEqual(check(arm, "--capture-pso"), check(arm))
                 self.assertEqual(check(arm, "--late-combat", "--batch-query-post"), check(arm))
-            self.assertEqual(check("A", "--height", "432"), ("768x432", "0", "1280x720", "0", True))
+            self.assertEqual(check("A", "--height", "432"), ("768x432", "0", "1280x720", "0"))
             for rate in ("80", "120"):
-                self.assertEqual(check("A", "--adaptive-fps", rate), ("1280x720", "1", "1280x720", rate, True))
+                self.assertEqual(check("A", "--adaptive-fps", rate), ("1280x720", "1", "1280x720", rate))
             for args in (("--height", "360"), ("--adaptive-fps", "120")):
                 with self.assertRaisesRegex(ValueError, "fixed 720p"):
                     check("B", *args)

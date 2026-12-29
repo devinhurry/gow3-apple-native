@@ -52,6 +52,24 @@ class FixedReplay(unittest.TestCase):
                             root / "tests/post_coverage.c", "-o", exe], check=True)
             subprocess.run([exe], check=True)
 
+    def test_grade_requires_matched_copy_pixels_and_scene(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                n = int(job == "3675")
+                lines.append(f"fixed grade={job} copies={n} bytes={n*3686400} colorViews=3")
+            lines.append(line.replace("variants=5", "variants=1"))
+        window = [675, 30, 2, 2]
+        result = battle.fixed_receipt(lines, window, "grade")
+        self.assertEqual(result["active"]["frames"], 1)
+        self.assertEqual(result["frames"][0]["attachment_bytes"], 3686400)
+        for old, new in (("copies=1", "copies=0"), ("bytes=3686400", "bytes=0"),
+                         ("colorViews=3", "colorViews=2"), ("variants=1", "variants=0"),
+                         ("sceneBindings=1", "sceneBindings=0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "grade")
+
     def test_direct_depth_checks_resolve_and_both_posts(self):
         lines = []
         for line in recording():

@@ -3184,7 +3184,7 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
     const __typeof__(graph->stats) *s=&graph->stats;
     const G3RGPacketCounts *p=&graph->packets;
     g3RenderLog("render-graph mode=%u ops=%llu geometry=%llu eligible=%llu native=%llu changes=%llu "
-                "post=%llu native_post=%llu joined=%llu direct_z1=%llu direct_z2=%llu filter=%llu native_filter=%llu "
+                "post=%llu native_post=%llu joined=%llu direct_z1=%llu direct_z2=%llu grade_fetch=%llu reuse_enabled=%u filter=%llu native_filter=%llu "
                 "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
                 "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
                 "snapshot=%llu color_resolve=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu "
@@ -3193,7 +3193,8 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
                 "draw_packets=%llu conditional=%llu culled=%llu passed=%llu disabled=%llu gpu_predicated=%llu "
                 "dispatch_packets=%llu empty_dispatch=%llu dma_packets=%llu empty_dma=%llu no_work=%llu jobs=%llu final=%u",
                 (unsigned)graph->mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
-                s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->directDepth[0],s->directDepth[1],s->filters,s->filtersNative,
+                s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->directDepth[0],s->directDepth[1],
+                s->gradeFetches,(unsigned)graph->reuseSnapshots,s->filters,s->filtersNative,
                 s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
                 s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
                 s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],

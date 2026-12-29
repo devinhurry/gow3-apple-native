@@ -37,6 +37,14 @@ def fixture(trace=TRACE, log=LOG):
 
 
 class FrameGraph(unittest.TestCase):
+    def test_grade_attachment_load_and_lut(self):
+        lut = dict(role="ps", slot=1, depth=32)
+        node = dict(kind="R", count=1, programs=[dict(shader="a8c2265fd27a6203")],
+                    images=[dict(role="color", format=80, load=1)], draws=[dict(bindings=[lut])])
+        self.assertEqual(graph.stage(node, set()), "颜色分级（片上读取）")
+        node["draws"][0]["bindings"].insert(0, dict(role="ps", slot=0, depth=1))
+        self.assertEqual(graph.stage(node, set()), "颜色分级（快照采样）")
+
     def test_flip_and_views(self):
         job = fixture()
         self.assertEqual((job["flip"], job["draws"], job["encoder_us"]), (43, 1, 4.0))

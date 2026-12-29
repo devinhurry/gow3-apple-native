@@ -15,6 +15,7 @@
 #include "TextureReduction.h"
 #include "BindingStage.inc"
 #include "VertexInput.h"
+#include "GradeFetch.h"
 #include "DrawPsoKey.h"
 #include "PsoResident.h"
 
@@ -149,7 +150,7 @@ static void dropDrawEntry(void *entry) { CFRelease(entry); }
 - (void)newPass { g3UniformBegin(&_uniform,_uniform.epoch+1); memset(_cached,0,sizeof(_cached)); }
 - (BOOL)bindStage:(G3Stage *)stage cachedPlan:(const G3CachedStage *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
-    return [self bindStage:stage plan:plan disableFocus:NO reduceTextures:NO table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] probe:NULL];
+    return [self bindStage:stage plan:plan disableFocus:NO reduceTextures:NO table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] grade:&(G3Grade){G3GradeOff} probe:NULL];
 }
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
@@ -387,7 +388,7 @@ int main(int argc,const char *argv[]) {
             G3Range auxBlock={0};
             G3CachedStage frozenStage=g3CacheStage(frozen);
             CHECK([screen bindStage:&composite plan:&frozenStage disableFocus:YES reduceTextures:NO table:focusTable objects:objects
-                               set:(id)residency output:base cached:&auxBlock probe:NULL]);
+                               set:(id)residency output:base cached:&auxBlock grade:&(G3Grade){G3GradeOff} probe:NULL]);
             const float *neutral=(const float *)bound[1][1];
             CHECK(neutral && neutral!=original && neutral[0]==0 && neutral[4]==0 && neutral[8]==1);
             CHECK(!memcmp(original,focus,sizeof(focus)) && !memcmp(guestWide,focus,sizeof(focus)));

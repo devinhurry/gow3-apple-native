@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Diagnostic Mac replay only. See docs/metal4-velocity-handoff.md."""
 import argparse
-from functools import partial
 import hashlib
 import json
 import os
@@ -75,37 +74,6 @@ def build(args):
     return 0
 
 
-class FullGame(battle.Controller):
-    """Wait for the full game's opening cue before the two inputs."""
-    def __init__(self, *args, scaled=False, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.ready = None
-        self.scaled = scaled
-
-    def feed(self, line):
-        if line.startswith("Metal 4 scene ") and " logical 1280x720 " in line:
-            self.scaled = not line.startswith("Metal 4 scene 1280x720 ")
-        if self.stage == 4 and not self.anchor and not self.ready:
-            m = battle.REPLAY.match(line)
-            # With a smaller internal scene the same cue takes two extra
-            # passes. Do not fire on the preceding 24-pass movie frames.
-            if m and self.scaled and 24.8 <= float(m[4]) <= 25.1 and float(m[5]) == 3:
-                self.ready = self.frame
-            elif m and not self.scaled and 22.8 <= float(m[4]) <= 23.1:
-                self.ready = self.frame
-        super().feed(line)
-
-    def action(self):
-        if self.stage == 3 and not self.opening and self.frame >= self.previous + 210:
-            self.stage = 2
-        if self.stage == 4 and not self.anchor and self.pre < 2:
-            if not self.ready:
-                return None
-            target, command, phase = super().action()
-            return max(target, self.ready + 3 + self.pre * 10), command, phase
-        return super().action()
-
-
 def capture_stamp(path):
     if not path.exists():
         return None
@@ -142,6 +110,18 @@ def run(args):
         inputs = inputs + [(frame + offset, *cmd) for frame, *cmd in inputs]
         note += f" repeat inputs +{offset}"
     options = ["--batch-query-post"] if args.batch_query_post else []
+    if getattr(args, "render_graph", None):
+        options += ["--render-graph", args.render_graph]
+    if getattr(args, "graph_reuse", False):
+        options.append("--graph-reuse")
+    if getattr(args, "fixed_control", None):
+        if args.height != 720 or args.adaptive_fps:
+            raise ValueError("Fixed replay requires a fixed 720p scene with no source cap")
+        options += ["--fixed-control", args.fixed_control]
+    if getattr(args, "fixed_window", None):
+        if not args.fixed_control:
+            raise ValueError("--fixed-window requires --fixed-control")
+        options += ["--fixed-window", *map(str, args.fixed_window)]
     work = args.work
     records = json.loads((work / "velocity.json").read_text())
     if args.arm not in records:
@@ -172,10 +152,8 @@ def run(args):
             env["LLVM_PROFILE_FILE"] = "guest.profraw"
         return env
 
-    intro = battle.INTRO.copy()
-    intro[2] = (180, "2000", 6, 128, 128)
-    controller = partial(FullGame, scaled=args.height != 720 or bool(args.adaptive_fps))
-    with patch.object(battle, "Controller", controller), patch.object(battle, "INTRO", intro), \
+    # Use the guest submission cue across resolutions and pass layouts.
+    with patch.object(battle, "Controller", battle.FixedController), \
             patch.object(battle, "BATTLE", inputs), \
             patch.object(battle, "WINDOW_START", battle.WINDOW_START + offset), \
             patch.object(battle, "WINDOW_END", battle.WINDOW_END + offset), \
@@ -183,7 +161,8 @@ def run(args):
         result = battle.main(["run", "--binary", str(binary), "--rom", str(args.rom),
                             "--shaders", str(args.shaders), "--pair", str(args.bundle / "Pair.plist"),
                             "--bundle", str(args.bundle), "--run-dir", str(args.run_dir),
-                            "--credits-movie", "--fps-limit", str(args.adaptive_fps), "--single-sample",
+                            "--credits-movie", "--fps-limit", str(args.adaptive_fps),
+                            "--two-sample" if getattr(args, "two_sample", False) else "--single-sample",
                             "--frame-tolerance", "5", "--timeout", "600", "--capture-end",
                             "--gpu-every", str(args.gpu_every), "--note", note, *options])
     if capture and result == 0:
@@ -216,6 +195,8 @@ def main():
                            help="Save this run's portable pipeline requests in the run directory")
             p.add_argument("--late-combat", action="store_true",
                            help="Repeat inputs 1440 flips later and measure the second 720-output window")
+            battle.add_fixed_controls(p)
+            p.add_argument("--two-sample", action="store_true", help="use two Metal samples for guest 2x surfaces")
             p.add_argument("--batch-query-post", action="store_true",
                            help="Publish consecutive visibility results in ordered batches")
             scene = p.add_mutually_exclusive_group()

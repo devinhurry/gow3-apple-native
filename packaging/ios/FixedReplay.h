@@ -4,6 +4,13 @@
 #include <stdint.h>
 void g3FixedBegin(uint64_t job, uint64_t bytes);
 
+// RO_C_COPY_TT includes both slices, levels and origins. A partial copy
+// cannot be removed by the fixed current-pixel grading comparison.
+static inline int g3FixedWholeCopy(const uint64_t a[15],uint64_t w,uint64_t h) {
+    return w && h && !(a[2]|a[3]|a[4]|a[5]|a[6]|a[10]|a[11]|a[12]|a[13]|a[14]) &&
+           a[7]==w && a[8]==h && a[9]==1;
+}
+
 typedef struct {
     unsigned pixels,first,channels[4],peak;
 } G3FixedDiff;
@@ -29,6 +36,9 @@ static inline G3FixedDiff g3FixedDiff(const uint32_t *live,const uint32_t *repla
 NSData *g3FixedLibrary(NSURL *url);
 BOOL g3FixedActive(void);
 BOOL g3FixedCompareDepth(void);
+BOOL g3FixedCompareGrade(void);
+void g3FixedGrade(id<MTL4CommandBuffer> commands,id<MTLTexture> target,id<MTLTexture> copy,
+                  id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> fetch);
 void g3FixedDepthAccess(id<MTL4CommandBuffer> commands,BOOL direct);
 void g3FixedDepthPost(id<MTL4CommandBuffer> commands,id<MTLRenderPipelineState> pipeline,
                       id<MTLTexture> source,id<MTLTexture> stencil,id<MTLTexture> plane,id<MTLTexture> mask);

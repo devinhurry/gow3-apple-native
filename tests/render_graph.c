@@ -126,7 +126,43 @@ static void directDepth(void) {
     assert(!g3RGCommit(&g,&p,&a) && g.failed);
 }
 
+static void gradeFetch(void) {
+    uint64_t region[15]={[7]=1280,[8]=720,[9]=1};
+    assert(g3FixedWholeCopy(region,1280,720));
+    for (unsigned i=2;i<15;i++) {
+        ++region[i];
+        assert(!g3FixedWholeCopy(region,1280,720));
+        --region[i];
+    }
+    G3RenderGraph g={.mode=G3RGStrict};
+    G3RGPlan p;
+    G3RGAccess color={.writes={9},.writeCount=1};
+    G3RGAccess a={.reads={7},.readCount=1,.writes={9},.writeCount=1,.feedback=true,.gradeFetch=true};
+    uint64_t writer=draw(&g,color).sequence;
+    p=draw(&g,a);
+    assert(p.native && p.gradeFetch && p.raw==writer && p.waw==writer && !p.snapshot);
+    assert(g.stats.gradeFetches==1 && !g.stats.preserved && !g.stats.feedback);
+    assert(draw(&g,color).waw==p.sequence);
+    a.feedback=false;
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
+    a.feedback=true;
+    a.blend=true;
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
+    a.blend=false;
+    a.reads[0]=9;
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
+    a.reads[0]=7;
+    a.writeCount=2;
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
+    a.writeCount=1;
+    assert(!g3RGPlanOperation(&g,G3RGPost,&a,&p));
+    assert(g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
+    a.gradeFetch=false;
+    assert(!g3RGCommit(&g,&p,&a) && g.failed);
+}
+
 int main(void) {
+    gradeFetch();
     directDepth();
     flow();
     packets();

@@ -19,6 +19,7 @@ static uint64_t g3Word(const uint8_t *p) {
 
 #include "LiveShader.h"
 #include "VertexInput.h"
+#include "GradeFetch.h"
 #include "TextureReduction.h"
 #if G3_PLAY_ASPECT
 #include "PlayOverlay.h"
@@ -309,11 +310,13 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
     return view;
 }
 
+typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3GradeFetch } G3Grade;
+
 - (BOOL)bindStage:(G3Stage *)stage plan:(const G3CachedStage *)plan
      disableFocus:(BOOL)disableFocus reduceTextures:(BOOL)reduce
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base
-           cached:(G3Range *)block
+           cached:(G3Range *)block grade:(G3Grade *)grade
            probe:(G3TextureDrawProbe *)probe
 {
     G3_PHASE_SCOPE(bindTiming,GTBind);
@@ -407,6 +410,8 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
             buffers[i]=[self snapshot:address bytes:size minimum:minLength[i]];
         }
         if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
+        if (*grade==G3GradeCandidate && stageMask==MTLRenderStageVertex && !i &&
+            g3GradeTransform(buffers[i].contents,size)) *grade=G3GradeMapped;
         if (focus) g3DisableFocus(buffers[i].contents,size);
         byteCount[i]=size;
         if (probe) {
@@ -445,6 +450,21 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
             if (texture) ++_materialGroups->reused;
             else texture=[self material:t multisample:op->textureType==MTLTextureType2DMultisample reduce:reduce];
             if (base && (texture.parentTexture ?: texture)==base) {
+                // Prove actual storage identity after material lookup. Only the
+                // single unorm view at mip zero can use the attachment value.
+                if (*grade==G3GradeMapped && !index && stageMask==MTLRenderStageFragment &&
+                    texture.pixelFormat==MTLPixelFormatBGRA8Unorm && texture.textureType==MTLTextureType2D &&
+                    texture.sampleCount==1 && !texture.parentRelativeLevel && !texture.parentRelativeSlice &&
+                    texture.width==1280 && texture.height==720) {
+#if defined(G3_HOST_EOP_PROBE)
+                    if (g3FixedCompareGrade()) *grade=G3GradeCopy;
+                    else
+#endif
+                    {
+                        *grade=G3GradeFetch;
+                        continue;
+                    }
+                }
                 texture=[self readableCopy:texture];
                 if ((t[3]&4095)==0xf2e) texture=g3BGR(texture,texture.pixelFormat);
             }
@@ -514,6 +534,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
             continue;
         }
         if (op->type==MTLBindingTypeSampler && index<stage->samplers) {
+            if (*grade==G3GradeFetch && !index) continue;
             if (probe) g3TextureProbeBytes(probe,stage->descriptors+stage->samplerAt[index],4*sizeof(uint32_t));
             id<MTLSamplerState> sampler=group ? group->states[index] : nil;
             if (!sampler) {
@@ -1394,6 +1415,20 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                       .format=(uint32_t)format,.second=(uint32_t)second.pixelFormat,.samples=(uint32_t)samples,
                       .blend=c[0x1e0],.blend2=c[0x1e1],.mask=mask};
     uint64_t streamAddress[12];
+    G3Grade grade=G3GradeOff;
+#if G3_PLAY_ASPECT
+    if (draw->ps==0xa8c2265fd27a6203ULL && feedback && !batch.encoder && !depth && !second &&
+        slot==16 && mask==7 && !_textureUsageTrace && !_textureCapture && !liveVS && !livePS && adjusted &&
+        !variantIndex && !fragmentVariant && !vertex.clipDisabled && !ib.contents && maxIndex==2 &&
+        !offsets.vertex && !offsets.instance && !vertex.images && vertex.buffers==1 && vertex.attributeCount==2 &&
+        !fragment.buffers && fragment.images==2 && fragment.samplers==2 &&
+        target.width==1280 && target.height==720 && target.sampleCount==1 &&
+        target.pixelFormat==MTLPixelFormatBGRA8Unorm && (target.parentTexture ?: target)==base &&
+        batch->logicalColor.width==1280 && batch->logicalColor.height==720 &&
+        g3GradeDraw(draw,vp,fragment.descriptors+fragment.imageAt[0],
+                    fragment.descriptors+fragment.samplerAt[0],fragment.descriptors+fragment.imageAt[1]))
+        grade=G3GradeCandidate;
+#endif
     G3PostCoverage coverage=G3PreserveColor;
     if (!batch.encoder && _commonColorLoad && color && !depth && !feedback &&
         samples==1 && !liveVS && !livePS && !variantIndex && !fragmentVariant &&
@@ -1453,7 +1488,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         // A guest-mapped stream could change between encoding and execution.
         if (!i && coverage && (!address || stride>32 || type!=(second ? MTLVertexFormatFloat3 : MTLVertexFormatFloat2)))
             coverage=G3PreserveColor;
-        G3Range data=!i && coverage ? [self snapshot:address bytes:3*stride minimum:0] :
+        G3Range data=((!i && coverage) || grade) ? [self snapshot:address bytes:3*stride minimum:0] :
                                       [self stream:address bytes:(maxIndex+1)*stride];
         if (!i && coverage && data.contents && !g3PostPositions(data.contents,stride,second!=nil,(c[0x205]&3)!=0))
             coverage=G3PreserveColor;
@@ -1481,6 +1516,8 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             }
         }
 #endif
+        if (grade && (type!=(i ? MTLVertexFormatFloat2 : MTLVertexFormatFloat3) ||
+                      !g3GradeStream(data.contents,stride,i))) grade=G3GradeOff;
         streamAddress[i]=data.gpuAddress;
 #if G3_AIR_GLYPH_ROI
         if (glyphStreamOccurrence && glyphStreamOccurrence<=3) {
@@ -1611,6 +1648,15 @@ retryPipeline:
             return g3DrawError(draw,G3IxReflectionLayout,__LINE__);
         }
 #if G3_PLAY_ASPECT
+        if (!liveVS && !livePS && draw->ps==0xa8c2265fd27a6203ULL && mask==7 && samples==1 &&
+            format==MTLPixelFormatBGRA8Unorm && !depth && !second &&
+            [vertexProgram isEqualToString:@"clip_g3_a8c2265f3167b1ca_0"] &&
+            [(psAlias ?: ps) isEqualToString:@"g3_a8c2265fd27a6203_0"]) {
+            MTL4RenderPipelineDescriptor *alt=[state copy];
+            alt.fragmentFunctionDescriptor=function(_temporalLibrary,@"g3_grade_fetch");
+            entry->gradePipeline=[_pipelineCache compileDirectRenderDescriptor:alt error:error];
+            if (!entry->gradePipeline) return g3DrawError(draw,G3IxPipeline,__LINE__);
+        }
         if (_playQuality.enabled[G3ReduceTextures] && fragment.images && fragment.samplers)
             entry->reduceTextures=g3FilteredFragment(draw->shader+8,draw->ps,g3Read);
 #endif
@@ -1700,8 +1746,9 @@ retryPipeline:
             (unsigned long)target.width,(unsigned long)target.height,c[0x1e0],mask,variantIndex,fragmentVariant,
             (unsigned)adjusted,vp[0],vp[1],vp[2],vp[3]);
 #endif
+    if (!entry->gradePipeline) grade=G3GradeOff;
     BOOL vertexBound=[self bindStage:&vertex plan:&entry->vertexPlan disableFocus:NO reduceTextures:NO table:v objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[0]
-        probe:probe
+        grade:&grade probe:probe
     ];
 #if G3_AIR_GLYPH_ROI
     airGlyphMatrixArm=0;
@@ -1721,7 +1768,7 @@ retryPipeline:
     disableFocus=draw->ps==0x1b4f84d1cc5f5f9eULL && !_playQuality.enabled[G3DepthOfField];
 #endif
     BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:&entry->fragmentPlan disableFocus:disableFocus reduceTextures:entry->reduceTextures table:f objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[1]
-        probe:probe
+        grade:&grade probe:probe
     ];
 #if G3_AIR_GLYPH_PS_ABI
     airTitleAuxRoute=0;
@@ -1750,6 +1797,11 @@ retryPipeline:
             g3IndexedDiagnostic.expected,g3IndexedDiagnostic.actual);
         return g3DrawError(draw,vertexBound ? G3IxFragmentBinding : G3IxVertexBinding,__LINE__);
     }
+    if (grade==G3GradeFetch) pipeline=entry->gradePipeline;
+#if defined(G3_HOST_EOP_PROBE)
+    if (grade==G3GradeCopy && g3FixedActive())
+        g3FixedGrade(_replay.commands,target,g3Tables[1].textureOwners[0],pipeline,entry->gradePipeline);
+#endif
     // g3PrepareDraw invalidates both shadows for every new encoder.
     // Keep every changed binding alive even if the lookup maps are flushed.
 #if defined(G3_HOST_EOP_PROBE)
@@ -1761,7 +1813,7 @@ retryPipeline:
     }
     // The two depth consumers downstream of the dual-target effects
     // pass also read its color. Freeze only color, never the depth slot.
-    if (g3FixedActive() && g3FixedCompareDepth() &&
+    if (g3FixedActive() && (g3FixedCompareDepth() || g3FixedCompareGrade()) &&
         (draw->ps==0x94f82d5549b0d549ULL || draw->ps==0x1b4f84d1cc5f5f9eULL)) {
         BOOL low=draw->ps==0x94f82d5549b0d549ULL;
         RAY_CHECK(!batch.encoder && f==g_ft && (g3Tables[1].images&1) &&
@@ -1783,6 +1835,10 @@ retryPipeline:
     if (_graph.mode) {
         if (draw->index_address && !ib.gpuAddress) return g3DrawError(draw,G3IxIndexBuffer,__LINE__);
         access=g3RGGeometryAccess(draw,target,second,depth,feedback,batch->graphAttachments);
+        access.gradeFetch=grade==G3GradeFetch;
+        if (access.gradeFetch && (g3Tables[0].drawImages || g3Tables[1].drawImages!=2 ||
+            access.writes[0]!=g3RGKey(target) || pipeline!=entry->gradePipeline))
+            return g3DrawError(draw,G3IxFragmentBinding,__LINE__);
         if (!g3RGPlanOperation(&_graph,G3RGGeometry,&access,&plan)) {
             g3RenderLog("render-graph invalid geometry at operation %llu reason=%u",_graph.sequence+1,(unsigned)plan.reason);
             return NO;
@@ -1944,6 +2000,9 @@ retryPipeline:
         }
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,G3IxRenderEncoder,__LINE__);
+        if (plan.gradeFetch && (pass.colorAttachments[0].loadAction!=MTLLoadActionLoad ||
+            pass.colorAttachments[0].storeAction!=MTLStoreActionStore))
+            return g3DrawError(draw,G3IxFragmentBinding,__LINE__);
         if (_graph.mode && batch->cleared && !g3RGConsumeClear(&_graph,g3RGKey(depth),true))
             return g3DrawError(draw,G3IxDepthClear,__LINE__);
         g3OrderDraw(encoder,YES);

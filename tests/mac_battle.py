@@ -951,6 +951,12 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
             if (views != 3*binds or variants != {total} or total > min(passes, draws) or resolves > min(total, dispatches)
                     or checked != (motion*640*360 + linear*1280*720)*9):
                 raise ValueError(f"inconsistent direct depth comparison for job {job}")
+        elif control == "grade":
+            row = take(rf"fixed grade={job} copies=([01]) bytes=(\d+) colorViews=(\d+)")
+            copies, checked, views = map(int, row.groups())
+            binds = int(take(rf"fixed end={job} sceneBindings=([01])")[1])
+            if views != 3*binds or variants != {copies} or checked != copies*1280*720*4:
+                raise ValueError(f"inconsistent color grading comparison for job {job}")
         elif control == "motion":
             row = take(rf"fixed motion={job} joins=(\d+) bytes=(\d+) inputs=(\d+),(\d+),(\d+)")
             joins, checked, *inputs = map(int, row.groups())
@@ -984,7 +990,7 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
             frames.append(dict(job=job, draws=draws, resolves=resolves, motion=motion, linear=linear, color_views=views, source_samples=source_samples, kept_depth=kept,
                                variants=total, attachment_bytes=checked, scene_bindings=binds))
             continue
-        if control not in ("loads", "motion", "depth") and (len(variants) != 1 or not variants <= {0, 5}):
+        if control not in ("loads", "motion", "depth", "grade") and (len(variants) != 1 or not variants <= {0, 5}):
             raise ValueError(f"inconsistent or incomplete ray pipeline sequence for job {job}")
         pairs = []
         for i in range(2, len(order), 4):
@@ -996,6 +1002,8 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
         if control == "depth":
             frames[-1].update(resolves=resolves, motion=motion, linear=linear, color_views=views, source_samples=source_samples, kept_depth=kept,
                               attachment_bytes=checked, scene_bindings=binds)
+        elif control == "grade":
+            frames[-1].update(color_views=views, attachment_bytes=checked, scene_bindings=binds)
         elif control == "motion":
             frames[-1].update(motion_inputs=inputs, attachment_bytes=checked, scene_bindings=binds)
         elif control == "loads":
@@ -1021,6 +1029,8 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
         raise ValueError("no depth resolve with both scene consumers")
     if control == "depth-aa":
         return dict(anchor=anchor, order=order, frames=frames, verified_pixels=len(order)*count*921600)
+    if control == "grade" and not any(f["variants"] and f["scene_bindings"] for f in frames):
+        raise ValueError("no color grading copy in a scene")
     if control == "motion" and not any(f["variants"] and f["scene_bindings"] for f in frames):
         raise ValueError("no joined motion pass in a scene")
     if control == "loads" and not any(frame["scene_bindings"] for frame in frames):
@@ -1155,7 +1165,7 @@ def video_graph_receipt(lines, mode):
 
 
 def render_graph_receipt(lines, mode):
-    fields = set("mode ops geometry eligible native changes post native_post joined direct_z1 direct_z2 filter native_filter "
+    fields = set("mode ops geometry eligible native changes post native_post joined direct_z1 direct_z2 grade_fetch reuse_enabled filter native_filter "
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch "
                  "snapshot color_resolve depth_resolve native_internal preserved reused clears folded standalone depth_sync "
                  "queries releases dma flushes delivered draw_packets conditional culled passed disabled gpu_predicated "
@@ -1189,7 +1199,11 @@ def render_graph_receipt(lines, mode):
                                        or row["native_filter"] != row["filter"])) or
                 not 0 <= row["native"] <= row["eligible"] <= row["geometry"]+row["post"] == row["ops"]-dispatches-internal-depth-events or
                 row["native_internal"] != (internal if mode != "observe" else 0) or
-                row["reused"] > min(row["preserved"],row["native_internal"]) or
+                row["reuse_enabled"] not in (0, 1) or (mode == "observe" and row["reuse_enabled"]) or
+                (previous and previous["reuse_enabled"] != row["reuse_enabled"]) or
+                (not row["reuse_enabled"] and row["reused"]) or
+                row["grade_fetch"] + row["preserved"] > row["geometry"] or
+                row["reused"] > min(row["preserved"], row["snapshot"]) or
                 row["preserved"] > min(row["geometry"], row["snapshot"]+row["color_resolve"]) or
                 row["native_dispatch"] != (dispatches if mode != "observe" else 0) or
                 row["native"] != (row["eligible"] if mode != "observe" else 0) or
@@ -1435,8 +1449,11 @@ def run(args):
                 result["render_graph"] = render_graph_receipt(stream, args.render_graph)
                 if result["render_graph"]["direct_z2" if result["host_samples"] == 1 else "direct_z1"]:
                     raise ValueError("direct depth pipeline disagrees with the Metal source sample count")
-                if bool(result["render_graph"]["reused"]) != args.graph_reuse:
+                graph = result["render_graph"]
+                if bool(graph["reuse_enabled"]) != args.graph_reuse:
                     raise ValueError("snapshot reuse did not match the requested mode")
+                if args.graph_reuse and graph["snapshot"] > 1 and not graph["reused"]:
+                    raise ValueError("multiple snapshots but no verified reuse")
     if args.fixed_window:
         packages = [pair, Path(args.fixed_rays[1])] if args.fixed_rays else [pair]
         result.update(diagnostic=True, fixed_window=args.fixed_window, fixed_control=args.fixed_control,
@@ -1485,6 +1502,19 @@ def run(args):
     return 0 if result["run_ok"] else 1
 
 
+def add_fixed_controls(parser, modes=None):
+    parser.add_argument("--graph-reuse", action="store_true", help="reuse consumed private feedback textures")
+    parser.add_argument("--render-graph", choices=tuple(GRAPH_MODES),
+                      help="enable the streaming render graph and check operation receipts")
+    if modes is None:
+        modes = parser
+    choices = ["isolate", "verify", "loads", "motion", "depth", "depth-aa", "grade", "graph"]
+    modes.add_argument("--fixed-control", choices=choices,
+                       help="isolate scene noise, verify fixed inputs, restore draw state, compare color loads, motion joins, color grading or direct depth (depth-aa repeats the original)")
+    parser.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
+                        help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="operation", required=True)
@@ -1504,9 +1534,6 @@ def main(argv=None):
                       help="override nxnative encoder worker for a same-binary comparison")
     live.add_argument("--sub-merge", type=int, choices=(0, 1),
                       help="override nxnative submission merging for a same-binary comparison")
-    live.add_argument("--graph-reuse", action="store_true", help="reuse consumed private feedback textures")
-    live.add_argument("--render-graph", choices=tuple(GRAPH_MODES),
-                      help="enable the streaming render graph and check operation receipts")
     live.add_argument("--frame-graph", type=lambda v: v if v == "battle" else int(v), metavar="JOB|battle",
                       help="record six GNM jobs from JOB or 675 jobs after the first battle ingress anchor")
     rays = live.add_mutually_exclusive_group()
@@ -1514,10 +1541,7 @@ def main(argv=None):
     rays.add_argument("--ray-compare", metavar="LIB", help="time the filter chain with alternating ABBA jobs")
     rays.add_argument("--fixed-rays", nargs=2, metavar=("GREY_IMAGE", "GREY_PAIR"),
                       help="replay identical complete Metal frames using the other package's ray filters")
-    rays.add_argument("--fixed-control", choices=["isolate", "verify", "graph", "loads", "motion", "depth", "depth-aa"],
-                      help="isolate scene noise, verify fixed inputs, restore draw state, compare color loads, motion joins or direct depth (depth-aa repeats the original)")
-    live.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
-                      help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
+    add_fixed_controls(live, rays)
     live.add_argument("--gpu-every", type=int, default=0,
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
     live.add_argument("--window", action="store_true",
@@ -1573,18 +1597,18 @@ def main(argv=None):
     if args.fixed_window and not (args.fixed_rays or args.fixed_control):
         parser.error("select --fixed-rays or --fixed-control")
     if args.fixed_rays or args.fixed_control:
-        args.fixed_window = args.fixed_window or [675, 30, 24, 4]
+        args.fixed_window = args.fixed_window or [WINDOW_START + 15, 30, 24, 4]
         offset, stride, count, groups = args.fixed_window
         if not (0 < offset and 0 < stride <= WINDOW_END and 1 <= count <= 720 and 1 <= groups <= 16
                 and offset + stride * (count - 1) < WINDOW_END):
             parser.error("invalid fixed window or outside first battle")
         if args.sub_merge or args.encode_thread == 0 or args.window:
             parser.error("fixed replay needs the dedicated recorder, no merging and no window")
-    msaa_depth = (args.two_sample and args.fixed_control in ("depth", "depth-aa")
+    msaa_fixed = (args.two_sample and args.fixed_control in ("depth", "depth-aa", "grade")
                   and args.render_graph in ("mixed", "strict") and not (args.ray_check or args.ray_compare))
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
-                                               args.trace_texture_usage or not (args.single_sample or msaa_depth)):
-        parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph depth trials with --two-sample")
+                                               args.trace_texture_usage or not (args.single_sample or msaa_fixed)):
+        parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph depth and grade trials with --two-sample")
     if args.frame_graph is not None and ((args.frame_graph != "battle" and args.frame_graph < 2) or args.gpu_every or args.trace_texture_usage):
         parser.error("--frame-graph needs JOB >= 2 and exclusive access to GPU profiling")
     if args.gpu_every < 0:
