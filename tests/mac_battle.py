@@ -1275,6 +1275,15 @@ def run(args):
     return 0 if result["run_ok"] else 1
 
 
+def add_fixed_controls(parser, modes=None):
+    if modes is None:
+        modes = parser
+    modes.add_argument("--fixed-control", choices=["isolate", "verify", "loads", "motion", "depth", "depth-aa"],
+                       help="isolate scene noise, verify fixed inputs, compare color loads, motion joins or direct depth (depth-aa repeats the original)")
+    parser.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
+                        help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="operation", required=True)
@@ -1299,10 +1308,7 @@ def main(argv=None):
     rays.add_argument("--ray-compare", metavar="LIB", help="time the filter chain with alternating ABBA jobs")
     rays.add_argument("--fixed-rays", nargs=2, metavar=("GREY_IMAGE", "GREY_PAIR"),
                       help="replay identical complete Metal frames using the other package's ray filters")
-    rays.add_argument("--fixed-control", choices=["isolate", "verify", "loads", "motion", "depth", "depth-aa"],
-                      help="isolate scene noise, verify fixed inputs, compare color loads, motion joins or direct depth (depth-aa repeats the original)")
-    live.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
-                      help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
+    add_fixed_controls(live, rays)
     live.add_argument("--gpu-every", type=int, default=0,
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
     live.add_argument("--window", action="store_true",
@@ -1353,7 +1359,7 @@ def main(argv=None):
     if args.fixed_window and not (args.fixed_rays or args.fixed_control):
         parser.error("select --fixed-rays or --fixed-control")
     if args.fixed_rays or args.fixed_control:
-        args.fixed_window = args.fixed_window or [675, 30, 24, 4]
+        args.fixed_window = args.fixed_window or [WINDOW_START + 15, 30, 24, 4]
         offset, stride, count, groups = args.fixed_window
         if not (0 < offset and 0 < stride <= WINDOW_END and 1 <= count <= 720 and 1 <= groups <= 16
                 and offset + stride * (count - 1) < WINDOW_END):

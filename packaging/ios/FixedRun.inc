@@ -114,7 +114,9 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         if (job<1900 || bytes<1000000) return;
         char extra;
         FIXED_REQUIRE(sscanf(config,"%u:%u:%u:%u%c",&start,&stride,&count,&groups,&extra)==4);
-        FIXED_REQUIRE(start<=1500 && stride && count && count<=720 && groups && groups<=16);
+        // mac_velocity --late-combat repeats the inputs 1,440 flips later.
+        // The host checks the final sample against the selected window.
+        FIXED_REQUIRE(start<=2820 && stride && count && count<=720 && groups && groups<=16);
         const char *mode=getenv("G3_FIXED_CONTROL");
         FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"loads") || !strcmp(mode,"motion") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
