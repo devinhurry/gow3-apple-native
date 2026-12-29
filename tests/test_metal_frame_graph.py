@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import metal_frame_graph as graph
+
+TRACE = """job 50
+begin 0 R 0
+image color 0 a a 0 0 8 4 1 1 80 1
+actions 0 0 2 1
+end 0 0
+image ps 0 a b 0 0 8 4 1 1 81 1
+begin 1 R 1
+image color 0 c c 0 0 8 4 1 1 80 1
+actions 0 0 1 1
+draw 0000000000000001 0000000000000002 3 1 0 0
+break 7 0
+end 1 1
+eop 58 2 31
+image output 2 c c 0 0 8 4 1 1 80 1
+seal 58"""
+LOG = """VideoOut guest-eop job=58 accepted=58 slot=2 writerSlot=2 storage=1 write=31 directMatch=1 retired=58 open=0
+[graph-flip] 43 58 2 31
+[gnm-program] F50 1 first-ps 0000000000000002 8 4 1
+[gpuprof] F50 0 1.0 us render pass 80 8x4 colors 1 depth 0 loads 0 draws 0 start +0.0 seg 0 load 0 KB store 0 KB fmt 80/0
+[gpuprof] F50 1 3.0 us render pass 81 8x4 colors 1 depth 0 loads 1 draws 1 start +2.0 seg 1 load 0 KB store 0 KB fmt 80/0
+[gpuprof] frame 50: render 0.00 ms, compute / copy 0.00 ms over 2 encoders (2 render passes, attachments load 0.0 MB store 0.0 MB), first start to last end 0.01 ms"""
+
+
+def fixture(trace=TRACE, log=LOG):
+    job = graph.read_trace(trace.splitlines())[50]
+    graph.join_job(job, graph.read_log(log.splitlines()))
+    graph.dependencies(job)
+    return job
+
+
+class FrameGraph(unittest.TestCase):
+    def test_flip_and_views(self):
+        job = fixture()
+        self.assertEqual((job["flip"], job["draws"], job["encoder_us"]), (43, 1, 4.0))
+        self.assertEqual(job["edges"], [(0, 1, "T001", "color", "ps"), (1, 2, "T002", "color", "output")])
+        self.assertEqual(job["inputs"], [(1, "T002", "color", "load", "external")])
+
+    def test_discard_breaks_version(self):
+        job = fixture(TRACE.replace("2 1\nend 0", "2 0\nend 0"))
+        self.assertEqual(len(job["edges"]), 1)
+        self.assertIn((1, "T001", "color", "ps", "discarded"), job["inputs"])
+
+    def test_clear_without_timestamp_keeps_ordinal(self):
+        log = "\n".join(line for line in LOG.splitlines() if "F50 0 " not in line)
+        job = fixture(log=log)
+        self.assertIsNone(job["nodes"][0]["us"])
+        self.assertEqual(job["nodes"][1]["us"], 3.0)
+
+    def test_query_counter_and_dispatch(self):
+        job = fixture()
+        producer, draw = job["nodes"]
+        producer["visibility"] = [7, 13, 5]
+        draw["id"] = 2
+        draw["draws"][0].update(predicate=1, counter=[7, 16])
+        job["nodes"].insert(1, dict(id=1, kind="C", programs=[dict(op="predicate")],
+                                    count=0, images=[], draws=[], us=1.1))
+        job["outputs"][0]["after"] = 3
+        graph.dependencies(job)
+        self.assertIn((0, 1, "Q7", "buffer", "visibility"), job["edges"])
+        self.assertIn((1, 2, "indirect", "buffer", "predicate"), job["edges"])
+
+    def test_six_separate_jobs_and_previous_flip(self):
+        jobs, logs = {}, ["[graph-flip] 42 57 1 19"]
+        for offset in range(6):
+            text = TRACE.replace("job 50", f"job {50+offset}").replace("58", str(58+offset))
+            text = text.replace("eop ", "commit 0 query\ncommit 1 present\neop ")
+            jobs.update(graph.read_trace(text.splitlines()))
+            line = LOG.replace("F50", f"F{50+offset}").replace("frame 50:", f"frame {50+offset}:")
+            logs.extend(line.replace("58", str(58+offset)).replace("] 43 ", f"] {43+offset} ").splitlines())
+        summary = dict(run_ok=True, anchor=40, pass_split_policy=dict(device="test"),
+                       reference_inputs_within_tolerance=True)
+        capture = jobs, graph.read_log(logs), summary
+        comparison = graph.compare(capture)
+        self.assertEqual(comparison["median_us"]["颜色绘制"], 3.0)
+        self.assertEqual([r["flip"] for r in comparison["frames"]], list(range(43, 49)))
+        with self.assertRaisesRegex(ValueError, "Previous flip"):
+            graph.frame((jobs, graph.read_log(logs[1:]), summary), 50)
+
+    def test_ping_pong_requires_binding_not_just_load(self):
+        nodes = [dict(id=i, images=[dict(role="color", resource=r, width=8, height=4,
+                                        samples=1, format=80)]) for i, r in enumerate("abab")]
+        edges = [(0, 1, "a", "color", "ps"), (1, 2, "b", "color", "ps"), (2, 3, "a", "color", "load")]
+        self.assertEqual(graph.ping_pong(dict(nodes=nodes, edges=edges)), {0, 1, 2})
+
+    def test_stale_or_partial(self):
+        for trace, log in [(TRACE[:-8], LOG), (TRACE, LOG.replace("directMatch=1", "directMatch=0")),
+                           (TRACE.replace("a b 0 0", "a b 1 0"), LOG), (TRACE, LOG.replace("2 31", "2 30")),
+                           (TRACE, LOG.replace("F50 0", "F50 1")), (TRACE, LOG.replace("F50 1 3.0", "bad")),
+                           (TRACE.replace("end 1 1", "end 1 2"), LOG),
+                           (TRACE.replace("output 2 c", "output 2 x"), LOG)]:
+            with self.subTest(trace=trace, log=log), self.assertRaises(ValueError):
+                fixture(trace, log)

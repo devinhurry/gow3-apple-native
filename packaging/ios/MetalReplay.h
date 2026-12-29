@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <Metal/Metal.h>
+#import "FrameGraph.h"
 #import "PhysicalIndex.h"
 #import "Timeline.h"
 #include "RenderDiagnostic.h"

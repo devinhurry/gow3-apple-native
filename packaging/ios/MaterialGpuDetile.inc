@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#import "FrameGraph.h"
 // Inspired by PS4 Native's guarded upload lane (40062a1, Draw.mm 6602–6633).
 // The kernel below implements this project's existing Thin1D RGBA8 Morton
 // formula, on the same immutable CPU snapshot as the fallback.
@@ -34,17 +35,21 @@
     [set addAllocation:params];
     [set addAllocation:image];
     orderedCompute(e);
+    G3_GRAPH(g3ProfileStart(e,'C',nil); g3ProfileProgram(e,"detile",0,w,h,1));
     [e setComputePipelineState:pipeline];
     [e setArgumentTable:table];
     [e dispatchThreadgroups:MTLSizeMake((w+7)/8,(h+7)/8,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    G3_GRAPH(g3ProfileEnd(e,0,'C'));
     [e endEncoding];
     [_replay encoded:@[commands,set,src,dst,params,table,pipeline,image]];
     e=[commands computeCommandEncoder];
     if (!e) return 5;
     orderedCompute(e);
+    G3_GRAPH(g3ProfileStart(e,'B',nil); g3GraphImage("write",0,image));
     [e copyFromBuffer:dst sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:0
         sourceSize:MTLSizeMake(w,h,1) toTexture:image destinationSlice:0 destinationLevel:0
         destinationOrigin:MTLOriginMake(0,0,0)];
+    G3_GRAPH(g3ProfileEnd(e,0,'B'));
     [e endEncoding];
     [_replay encoded:@[commands,set,dst,image]];
     return 0;

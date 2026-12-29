@@ -260,6 +260,8 @@ Mac 运行时源版本为 `cda590f`，包内程序签名后的 SHA-256 为 `a015
 <a id="mac-local-test"></a>
 ## Mac 本地测试包与复测
 
+需要逐通道追踪时，见[首战渲染依赖图](metal-frame-graph.md)。用 `--frame-graph` 关联绘制、附件、GPU 计时和 VideoOut 完成记录。
+
 下列命令在仓库根目录运行，适用于已有 ARM64 构建缓存、离线着色器与测试镜像的工作目录。工具链清单中的 preparation_recipe 决定了当前的 AOT 配置目录。使用 `macosx` SDK。只有构建脚本的历史目录名含有 ios。
 
 先设置 `WORK` 为包含 toolchain、profiles 和 play-checks 的目录，`TN` 为 touchnx 检出，`DEP` 为包含 ff-macosx 的依赖目录，`IN` 为本地镜像目录。将已有的着色器缓存路径用冒号连接到 `GOW3_IOS_SHADER_CACHE` 并导出这些变量。输出应用和测试报告都放在仓库外。

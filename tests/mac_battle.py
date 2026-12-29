@@ -902,6 +902,11 @@ def run(args):
         env['G3_CAPTURE_MISSING'] = '1'
     if args.gpu_every:
         env["DM_NVN_GPUPROF"] = f"every:{args.gpu_every}"
+    if args.frame_graph:
+        if b"frame-graph.trace" not in binary.read_bytes():
+            raise ValueError("--frame-graph requires G3_EOP_PROBE_BUILD=1")
+        env.update(G3_FRAME_GRAPH="1", G3_EOP_TRACE="1",
+                   DM_NVN_GPUPROF=f"{args.frame_graph}-{args.frame_graph+5}")
     command = [str(binary), str(rom), str(shaders), str(pair), str(bundle), str(user)]
     control = Controller(directory, args.frame_tolerance, credits_movie=args.credits_movie)
     started = time.monotonic()
@@ -1023,6 +1028,11 @@ def run(args):
     result["expected_profile_windows"] = len(expected_frames(control.anchor)) if control.anchor is not None else 0
     result["measurement_complete"] = measurement_is_complete(result, control.anchor)
     result["fps_limit_ok"] = args.fps_limit is None or result.get("fps_limit") == args.fps_limit
+    if args.frame_graph:
+        result["frame_graph_first_job"] = args.frame_graph
+        result["diagnostic"] = True
+        if not (directory / "frame-graph.trace").is_file():
+            raise ValueError("frame graph window was not reached")
     result["run_ok"] = bool(result["fps_limit_ok"] and usage_ok and end_requested and proc.returncode == 0 and not reason and
                             result["measurement_complete"] and result.get("mobile_result") and
                             len(captures) == (1 if args.capture_end else 0) and
@@ -1069,6 +1079,8 @@ def main(argv=None):
                       help="override nxnative encoder worker for a same-binary comparison")
     live.add_argument("--sub-merge", type=int, choices=(0, 1),
                       help="override nxnative submission merging for a same-binary comparison")
+    live.add_argument("--frame-graph", type=int, metavar="JOB",
+                      help="record six consecutive GNM jobs starting at JOB (Mac EOP diagnostic build)")
     live.add_argument("--gpu-every", type=int, default=0,
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
     live.add_argument("--window", action="store_true",
@@ -1116,6 +1128,8 @@ def main(argv=None):
                 return 0 if receipt["complete"] else 1
             print(json.dumps(summarize(f), ensure_ascii=False, indent=2))
         return 0
+    if args.frame_graph is not None and (args.frame_graph < 2 or args.gpu_every or args.trace_texture_usage):
+        parser.error("--frame-graph needs JOB >= 2 and exclusive access to GPU profiling")
     if args.gpu_every < 0:
         parser.error("--gpu-every must be non-negative")
     if args.pass_split is not None and args.pass_split != 0 and not 64 <= args.pass_split <= 8192:

@@ -32,9 +32,11 @@ static inline BOOL g3BeginPredicateDraws(G3MetalReplay *replay,id<MTLDevice> dev
     id<MTL4ComputeCommandEncoder> encoder=[replay.commands computeCommandEncoder];
     if (!encoder) return NO;
     orderedCompute(encoder);
+    G3_GRAPH(g3ProfileStart(encoder,'C',nil); g3ProfileProgram(encoder,"predicate",0,1,1,1));
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:args];
     [encoder dispatchThreadgroups:MTLSizeMake(G3PredicateLimit/32,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+    G3_GRAPH(g3ProfileEnd(encoder,0,'C'));
     [encoder endEncoding];
     [replay encoded:@[counts,args,pipeline]];
     return YES;

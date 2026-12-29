@@ -769,6 +769,11 @@ static void scanout_frame(void *opaque) {
     --latest.pending;
     if (frame!=G3_FLIP_FAILED) {
         ++latest.count;
+#if defined(G3_HOST_EOP_PROBE)
+        if (eopVideoVerbose && getenv("G3_FRAME_GRAPH"))
+            fprintf(stderr,"[graph-flip] %llu %llu %d %llu\n",latest.count,
+                    (unsigned long long)request.observed.job,request.index,(unsigned long long)request.observed.write);
+#endif
 #if G3_NX_AGGREGATES
         completed=latest.count;
 #endif

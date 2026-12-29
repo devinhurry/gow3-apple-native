@@ -1478,6 +1478,12 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     if (!encoder) return NO;
     orderedCompute(encoder);
     g3ProfileStart(encoder,'C',nil);
+    G3_GRAPH(g3GraphImage("sample",0,source);
+             g3GraphImage("write",needsMask ? 2 : 1,_depthPlane);
+             if (needsMask) {
+                 g3GraphImage("sample",1,stencil);
+                 g3GraphImage("write",3,_maskPlane);
+             });
     g3ProfileProgram(encoder,needsMask ? "depth-stencil" : "depth-only",0,draw->tex_width,draw->tex_height,_singleSample ? 1 : 2);
     [encoder setComputePipelineState:needsMask ? _resolve : _resolveDepthOnly];
     [encoder setArgumentTable:table];
@@ -1523,6 +1529,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     if (!copy) return NO;
     orderedCompute(copy);
     g3ProfileStart(copy,'B',nil);
+    G3_GRAPH(g3GraphImage("copy",0,source));
     g3CopyDisplayFirst(copy,source,region,bytes,row);
     if (_ps4CopyChain) {
         g3PS4CopyChainBarrier(copy);
@@ -1537,6 +1544,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
         orderedCompute(copy);
         g3ProfileStart(copy,'B',nil);
     }
+    G3_GRAPH(g3GraphImage("write",0,image));
     g3CopyDisplaySecond(copy,bytes,row,region,image);
     g3ProfileEnd(copy,0,'B');
     [copy endEncoding];
@@ -1685,6 +1693,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
                 [set addAllocation:buffer];
                 [objects addObject:buffer];
                 [objects addObject:view];
+                G3_GRAPH(g3GraphImage("transfer",i,view));
                 [table setTexture:view.gpuResourceID atIndex:i];
                 continue;
             }
@@ -1721,6 +1730,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         }
         [set addAllocation:image];
         [objects addObject:image];
+        G3_GRAPH(g3GraphImage("transfer",i,image));
         [table setTexture:image.gpuResourceID atIndex:i];
         if (i) output=image;
     }
@@ -1897,6 +1907,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     }
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:table];
+    G3_GRAPH(g3GraphImage("write",0,faces));
     g3ProfileProgram(encoder,"ambient-groups",draw->cs,volume ? 8 : 1,volume ? 4 : 1,volume ? 1 : 6);
     [encoder dispatchThreadgroups:(volume ? MTLSizeMake(8,4,1) : MTLSizeMake(1,1,6)) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     NSArray *references=@[commands,set,table,data,faces,cube,pipeline];
@@ -2658,6 +2669,9 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     if (!encoder) return [self rejectPost:draw stage:G3DualEncoder];
     g3OrderDraw(encoder,NO);
     g3ProfileStart(encoder,'R',pass);
+    G3_GRAPH(g3GraphImage("sample",mask ? 1 : 0,image);
+             g3GraphImage("sample",0,mask);
+             if (draw->input_stencil) g3GraphImage("sample",1,_maskPlane));
     g3ProfileProgram(encoder,"fullscreen",draw->ps,draw->width,draw->height,1);
     [encoder setRenderPipelineState:pipeline];
     [encoder setArgumentTable:vertexTable ?: table atStages:MTLRenderStageVertex];
@@ -3050,6 +3064,10 @@ static int releaseGuest(void *context,G3Release event) {
         g3_pending_label(event.address,event.value,event.source,1);
 #if G3_TRACK_GUEST_EOP
         G3ObservedWriter origin=g3EopTraceEnabled && event.interrupt ? g3CaptureObserved(g3WorkerIngressJob()) : (G3ObservedWriter){0};
+        G3_GRAPH(if (event.interrupt && origin.job && origin.slot<16) {
+            fprintf(g3GraphFile,"eop %llu %u %llu\n",(unsigned long long)origin.job,origin.slot,(unsigned long long)origin.write);
+            g3GraphImage("output",origin.slot,[screen scanout:origin.slot]);
+        });
         G3EopSnapshots *pool=screen->_eopSnapshots;
         G3EopSnapshot *snap=nil;
 #if defined(G3_HOST_EOP_PROBE)

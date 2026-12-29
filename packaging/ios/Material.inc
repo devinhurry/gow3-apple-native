@@ -62,6 +62,7 @@
     if (!encoder) return nil;
     orderedCompute(encoder);
     g3ProfileStart(encoder,'B',nil);
+    G3_GRAPH(g3GraphImage("copy",0,source); g3GraphImage("write",0,copy));
     [encoder copyFromTexture:source toTexture:copy];
     g3ProfileEnd(encoder,0,'B');
     [encoder endEncoding];

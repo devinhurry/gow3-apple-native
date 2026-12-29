@@ -116,6 +116,7 @@
     if (!enc) return NO;
     g3OrderDraw(enc,NO);
     g3ProfileStart(enc,'R',pass);
+    G3_GRAPH(g3GraphImage("sample",0,src));
     g3ProfileProgram(enc,"resize",0,src.width,src.height,1);
     [enc setRenderPipelineState:pipe];
     if (depth) [enc setDepthStencilState:_resizeDepth];

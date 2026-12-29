@@ -2,6 +2,7 @@
 #pragma once
 #import "TextureUsage.h"
 #import "QueueOrder.h"
+#import "FrameGraph.h"
 
 // Adapted from nxnative tex_upgrade and own_upgrade, 0c679a98.
 // The GNM producer is serial. Allocate all replacement views before copying,
@@ -97,6 +98,7 @@ static inline BOOL g3TextureCopyUsageUpgrade(id<MTL4CommandBuffer> cmds,id<MTLRe
     id<MTL4ComputeCommandEncoder> b=[cmds computeCommandEncoder];
     if (!b) return NO;
     orderedCompute(b);
+    G3_GRAPH(g3ProfileStart(b,'B',nil); g3GraphImage("copy",0,old); g3GraphImage("write",0,next));
     // nxnative tex_upgrade's slice×mip order. Only complete private 2D/2D-array
     // single-sample contents are admitted; no resolve, 3D, sparse or backing copy.
     for (NSUInteger l=0;l<old.mipmapLevelCount;++l)
@@ -104,6 +106,7 @@ static inline BOOL g3TextureCopyUsageUpgrade(id<MTL4CommandBuffer> cmds,id<MTLRe
             [b copyFromTexture:old sourceSlice:s sourceLevel:l sourceOrigin:MTLOriginMake(0,0,0)
                     sourceSize:MTLSizeMake(MAX(old.width>>l,1u),MAX(old.height>>l,1u),1)
                      toTexture:next destinationSlice:s destinationLevel:l destinationOrigin:MTLOriginMake(0,0,0)];
+    G3_GRAPH(g3ProfileEnd(b,0,'B'));
     [b endEncoding];
     return YES;
 }

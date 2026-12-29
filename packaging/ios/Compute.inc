@@ -159,6 +159,7 @@ typedef struct {
     if (!encoder) return NO;
     orderedCompute(encoder);g3ProfileStart(encoder,'C',nil);
     [encoder setComputePipelineState:pipeline];[encoder setArgumentTable:table];
+    G3_GRAPH(g3GraphImage("write",0,output));
     g3ProfileProgram(encoder,"embedded-compute",draw->cs,draw->compute_groups[0],draw->compute_groups[1],draw->compute_groups[2]);
     [encoder dispatchThreadgroups:MTLSizeMake(draw->compute_groups[0],draw->compute_groups[1],draw->compute_groups[2])
            threadsPerThreadgroup:MTLSizeMake(stage.threads[0],stage.threads[1],stage.threads[2])];

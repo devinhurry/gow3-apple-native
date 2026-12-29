@@ -503,6 +503,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
                texture.height==256 && texture.sampleCount==1 && texture.mipmapLevelCount==1 &&
                !texture.parentTexture) airGlyphBoundAtlas=texture;
 #endif
+            G3_GRAPH(g3GraphImage(stageMask==MTLRenderStageVertex ? "vs" : "ps",(unsigned)index,texture));
             if (g3TableImage(table,index,texture.gpuResourceID,NO,texture)) {
                 [objects addObject:texture];
                 [set addAllocation:texture.parentTexture ?: texture];
@@ -686,6 +687,10 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     }
     if (_textureUsageTrace)
         g3TextureProbeEnd(batch.encoder,reason,batch.draws,batch->discardDepth);
+    G3_GRAPH(if (batch.visibility)
+                 fprintf(g3GraphFile,"visibility %u %u %u\n",g3GraphBuffer(batch.visibility),
+                         batch->visibilityStart,batch->visibilityUsed));
+    G3_GRAPH(fprintf(g3GraphFile,"break %u %d\n",reason,batch->discardDepth));
     g3ProfileEnd(batch.encoder,batch.draws,'R');
     [batch.encoder endEncoding];
     [self noteColorWrite:batch.base address:batch->colorAddress];
@@ -1926,6 +1931,12 @@ retryPipeline:
 #ifdef G3_IOS_FIRST_BATTLE
     if (fragmentVariant==2) [_replay markBattleCalibrationDraw:YES];
 #endif
+    G3_GRAPH(if (draw->gpu_predicate)
+                 fprintf(g3GraphFile,"predicate %u %u\n",g3GraphBuffer(batch.predicateCounts),_predicateSlot));
+    G3_GRAPH(fprintf(g3GraphFile,"draw %016llx %016llx %u %u %u %u\n",
+                     (unsigned long long)draw->vs,(unsigned long long)draw->ps,
+                     (unsigned)draw->index_count,(unsigned)draw->instances,
+                     (unsigned)draw->samples_passed,(unsigned)draw->gpu_predicate));
     batch.draws++;
 #if G3_AIR_GLYPH_ROI
     if (batch.airGlyphNaturalPass) {

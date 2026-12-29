@@ -15,6 +15,7 @@ static int g_seg_work;
 #undef mtl_gpu_ms
 #undef MLOG
 #undef g_dev
+#include "FrameGraph.inc"
 
 // Start on the next whole GNM job after a real 720p/2x color+depth PSO
 // was observed. No timestamp in the live encoder that triggered the probe.
@@ -101,6 +102,7 @@ void g3ProfileStart(id encoder, char kind, MTL4RenderPassDescriptor *desc) {
     if (!g3ProfileDevice) return;
     if (kind=='R') ++g_stat_pass;
     gp_begin(encoder,kind,desc);
+    G3_GRAPH(g3GraphStart(kind,desc));
     id<MTLTexture> texture=desc.colorAttachments[0].texture;
     if (kind=='R' && g3TextureProbeWindow() && g_gp_cur>=0 &&
         texture.width==1280 && texture.height==720 && texture.sampleCount==2 &&
@@ -122,6 +124,7 @@ void g3ProfileProgram(id encoder,const char *op,uint64_t program,unsigned w,unsi
 }
 void g3ProfileEnd(id encoder,unsigned draws,char kind) {
     if (!g3ProfileDevice) return;
+    G3_GRAPH(fprintf(g3GraphFile,"end %d %u\n",g_gp_cur,draws));
     g_stat_draw+=draws;
     g_gp_disp+=kind=='C';
     g_gp_copies+=kind=='B';
@@ -132,6 +135,9 @@ static void g3ProfileSeal(uint64_t fence) {
     if (!g3ProfileDevice) return;
     g_fence=fence;
     ++g_cur_frame;
+#if defined(G3_HOST_EOP_PROBE)
+    g3GraphBoundary(atomic_load(&g_cur_frame));
+#endif
     // The original default range mode uses an NVN frame callback.
     // At a GNM job boundary use the same event path as periodic mode.
     long every=g_gp_every;

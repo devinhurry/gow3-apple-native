@@ -876,6 +876,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     if (transferLead && _profile) ++_transferLeads;
     if (lead || transferLead) _ledBatch=YES;
     _cut.start=_cut.draws;
+    G3_GRAPH(fprintf(g3GraphFile,"commit %u segment\n",g_seg));
     if (g3ProfileDevice) ++g_seg;
     if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[G3Segment]; }
     f.encoders=0;
@@ -974,6 +975,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
             g3ProfileStart(e,'B',nil);
             for (id<MTLTexture> t in _newMaterials) {
                 [f.residency addAllocation:t];
+                G3_GRAPH(g3GraphImage("optimize",0,t));
                 [e optimizeContentsForGPUAccess:t];
             }
             g3ProfileEnd(e,0,'B');
@@ -1072,6 +1074,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
             g3FirstBattleCalibrationMetal(calibration,sequence,false);
 #endif
         }
+        G3_GRAPH(fprintf(g3GraphFile,"commit %u %s\n",g_seg,labels[reason]));
         if (g3ProfileDevice) ++g_seg;
         ++_issued;
         if (_useTime-_lastSweep>=100000000ull && ![self sweepCaches]) return NO;
@@ -1909,6 +1912,7 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     if (!copy) { mrbuf_put(staged); return NO; }
     orderedCompute(copy);
     g3ProfileStart(copy,'B',nil);
+    G3_GRAPH(g3GraphImage("readback",0,source));
     enc_b_copy_texture_buffer(copy,source,0,0,MTLOriginMake(0,0,0),MTLSizeMake(1,1,1),staged,0,4,4);
     g3ProfileEnd(copy,0,'B');
     [copy endEncoding];
