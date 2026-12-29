@@ -334,6 +334,10 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     G3PhysicalIndex _index;
     NSMutableDictionary<id,G3Region *> *_regions;
     G3Region *_sampleSlots[G3SampleSlots];
+    // Consecutive PM4 draws usually bind the same pair. Cache only the
+    // lookup. Every draw still checks the live span, writes and mapping.
+    G3Region *_boundColorRegion, *_boundDepthRegion;
+    uintptr_t _boundColorKey, _boundDepthKey;
     nvn_hmap _windows;  // physical base -> retained G3Window; only the PM4 worker mutates it
     G3BoundWindow _boundWindows[G3WindowSlots];
     uint64_t _wired;
@@ -1262,6 +1266,8 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         _textureBytes-=r->alloc_bytes;
     }
     g3IndexUpdate(&_index,&r->span,0);
+    if (r==_boundColorRegion) _boundColorRegion=nil;
+    if (r==_boundDepthRegion) _boundDepthRegion=nil;
     [_regions removeObjectForKey:key];
 }
 
@@ -1334,6 +1340,13 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     }
     return NO;
 }
+- (BOOL)validDepthAt:(uintptr_t)address owner:(G3DepthOwnerState *)owner {
+    if (!_boundDepthRegion || _boundDepthKey!=address) {
+        _boundDepthRegion=_regions[@(address)];
+        _boundDepthKey=address;
+    }
+    return [self validRegion:_boundDepthRegion depthOwner:owner];
+}
 - (BOOL)valid:(id)key { return [self validRegion:_regions[key] depthOwner:NULL]; }
 - (BOOL)valid:(id)key depthOwner:(G3DepthOwnerState *)owner {
     return [self validRegion:_regions[key] depthOwner:owner];
@@ -1381,7 +1394,11 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
 }
 
 - (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner status:(G3ColorStatus *)status {
-    G3Region *r=_regions[@(address)];
+    if (!_boundColorRegion || _boundColorKey!=address) {
+        _boundColorRegion=_regions[@(address)];
+        _boundColorKey=address;
+    }
+    G3Region *r=_boundColorRegion;
     if (!r || r->span.kind!=G3TargetRange || r->textureOwner!=owner) {
         if (status) *status=(G3ColorStatus){G3DepthOwnerUnregistered,r ? G3ColorOwnerMismatch : G3ColorNoWrite};
         return NO;

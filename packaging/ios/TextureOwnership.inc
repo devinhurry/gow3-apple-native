@@ -55,7 +55,7 @@
         return YES;
     }
     id<MTLTexture> entry=G3_SURFACE_GET(address);
-    BOOL valid=entry && g3TextureRoot(entry)==g3TextureRoot(source) &&
+    BOOL valid=entry && (entry==source || g3TextureRoot(entry)==g3TextureRoot(source)) &&
         [_replay validTextureTarget:address owner:g3TextureContent(source) status:status];
 #if G3_PLAY_ASPECT
     if (!valid) _traceRejectedColor=YES;
