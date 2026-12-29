@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <assert.h>
 #include "RenderGraphEvents.h"
+#include "RenderGraphFlow.h"
 #define G3_HOST_EOP_PROBE 1
 #include "FixedReplay.h"
 
@@ -64,7 +65,32 @@ static void packets(void) {
     }
 }
 
+static void flow(void) {
+    G3FlowLayout observe=g3FlowLayout(G3RGObserve,64,38,false);
+    assert(!observe.native && observe.slots==3 && observe.top==0 && observe.levels==5);
+    G3FlowLayout fg=g3FlowLayout(G3RGMixed,322,194,false);
+    assert(fg.native && fg.slots==2 && fg.top==2 && fg.levels==3);
+    uint64_t history[3]={2,1,0};
+    G3FlowPlan p=g3FlowPlan(fg,history,3,2,false,true);
+    assert(p.match && p.older==p.current && p.previous!=p.current);
+    assert(p.dispatches==11 && p.copies==2);
+    assert(!g3FlowPlan(fg,history,3,2,true,true).match);
+    assert(!g3FlowPlan(fg,history,3,2,false,false).match);
+    assert(!g3FlowPlan(fg,history,3,1,false,true).match);
+    assert(!g3FlowPlan(fg,history,5,4,false,true).match);
+    history[1]=0;
+    p=g3FlowPlan(fg,history,3,2,false,true);
+    assert(p.match && p.older==p.previous);
+    G3FlowLayout vectors=g3FlowLayout(G3RGStrict,1280,720,true);
+    assert(vectors.native && vectors.top==4 && vectors.levels==5);
+    p=g3FlowPlan(vectors,history,3,2,false,false);
+    assert(p.match && p.dispatches==13 && p.copies==1);
+    p=g3FlowPlan(vectors,history,1,0,false,false);
+    assert(!p.match && p.dispatches==5 && !p.copies);
+}
+
 int main(void) {
+    flow();
     packets();
     uint32_t live[]={0,0x01020304u,0x01020304u},replay[]={0,0x01020305u,0x00020500u};
     G3FixedDiff diff=g3FixedDiff(live,replay,3);

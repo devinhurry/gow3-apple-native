@@ -66,6 +66,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     int screenRate;
     unsigned sourceRate;
     BOOL spatial,temporal;
+    G3RGMode graphMode;
     id<MTL4FXSpatialScaler> scaler;
     NSUInteger width, height;
 #if TARGET_OS_OSX
@@ -138,7 +139,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     _flowQueue=[device newMTL4CommandQueue];
     _presentQueue=[device newMTL4CommandQueue];
     if (!_flowQueue || !_presentQueue || !library) return NO;
-    _flow=fg_flow_new(device,compiler,library,width,height,error);
+    _flow=fg_flow_new(device,compiler,library,width,height,graphMode,error);
     if (!_flow) return NO;
     _jobs=[NSMutableArray arrayWithCapacity:G3FGSlots];
     for (unsigned i=0;i<G3FGSlots;i++) {

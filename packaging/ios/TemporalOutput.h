@@ -42,10 +42,12 @@ static inline id<MTLTexture> g3FXTexture(id<MTLDevice> device,MTLPixelFormat for
     id<MTLBuffer> parameters;
     id<MTLTexture> color,depth,motion;
     id<MTLResidencySet> resident;
-    uint64_t lastFrame,projection;
-    double lastTime;
-    float jitterX,jitterY;
-    BOOL hadDepth, reversed;
+    struct {
+        uint64_t frame,projection;
+        double time;
+        float jitterX,jitterY;
+        BOOL hadDepth,reversed,reset;
+    } completed,pending;
 }
 - (void)detachTextures;
 @end
@@ -97,7 +99,7 @@ static inline id<MTL4FXTemporalScaler> g3TemporalScaler(id<MTLDevice> device,id<
 // Keep only the compiled scaler while inactive. Each activation gets fresh
 // motion history, and resets MetalFX on the first frame.
 static inline G3TemporalOutput *g3NewTemporal(id<MTLDevice> device,id<MTL4Compiler> compiler,id<MTLLibrary> library,
-                                            id<MTL4FXTemporalScaler> s,NSError **error) {
+                                            id<MTL4FXTemporalScaler> s,G3RGMode mode,NSError **error) {
     G3PlayExtent inSize={(unsigned)s.inputWidth,(unsigned)s.inputHeight};
     G3TemporalOutput *t=[G3TemporalOutput new];
     t->scaler=s;
@@ -109,8 +111,17 @@ static inline G3TemporalOutput *g3NewTemporal(id<MTLDevice> device,id<MTL4Compil
     if (!s.fence || !t->color || !t->depth || !t->motion || !t->parameters) return nil;
     id<MTLLibrary> matcher=g3FlowLibrary(device,error);
     if (!matcher) return nil;
-    t->flow=fg_flow_create(device,compiler,matcher,inSize.width,inSize.height,YES,error);
+    t->flow=fg_flow_create(device,compiler,matcher,inSize.width,inSize.height,YES,mode,error);
     if (!t->flow) return nil;
+    if (t->flow->layout.native) {
+        // These never change for the lifetime of a scaler. Only the two
+        // external inputs and the output ring slot need per-frame residency.
+        for (id<MTLAllocation> a in @[t->parameters,t->color,t->depth,t->motion])
+            [t->flow->resident addAllocation:a];
+        [t->flow->resident commit];
+        t->resident=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+        if (!t->resident) return nil;
+    }
     t->inputs=g3TemporalPipeline(compiler,library,@"g3_temporal_inputs",error);
     t->vectors=g3TemporalPipeline(compiler,library,@"g3_temporal_vectors",error);
     if (!t->inputs || !t->vectors) return nil;
@@ -129,48 +140,69 @@ static inline G3TemporalOutput *g3NewTemporal(id<MTLDevice> device,id<MTL4Compil
     return t;
 }
 
-static inline BOOL g3TemporalDispatch(id<MTL4CommandBuffer> cb,id<MTLComputePipelineState> pipeline,
+static inline BOOL g3TemporalDispatch(G3FlowPass *pass,id<MTLComputePipelineState> pipeline,
                                       id<MTL4ArgumentTable> args,id<MTLTexture> color,BOOL beforeScaler) {
-    id<MTL4ComputeCommandEncoder> enc=[cb computeCommandEncoder];
+    id<MTL4ComputeCommandEncoder> enc=fg_flow_step(pass,MTLStageDispatch);
     if (!enc) return NO;
-    orderedCompute(enc);
     [enc setComputePipelineState:pipeline];
     [enc setArgumentTable:args];
     [enc dispatchThreads:MTLSizeMake(color.width,color.height,1) threadsPerThreadgroup:MTLSizeMake(16,8,1)];
     if (beforeScaler) [enc barrierAfterStages:MTLStageDispatch beforeQueueStages:MTLStageAll
                           visibilityOptions:MTL4VisibilityOptionDevice];
-    [enc endEncoding];
     return YES;
 }
 
 static inline BOOL g3TemporalEncode(G3TemporalOutput *t,id<MTL4CommandBuffer> cb,G3TemporalSource *scene,
                                     id<MTLTexture> view,id<MTLTexture> output,float gamma,double now,NSError **error) {
+    if (!t || !cb || !scene || !scene->frame || t->pending.frame || !isfinite(now) ||
+        !isfinite(gamma) || gamma<=0) return NO;
     id<MTL4FXTemporalScaler> s=t->scaler;
+    FgFlow *flow=t->flow;
+    const __typeof__(t->completed) last=t->completed;
     BOOL hasDepth=scene->depth!=nil;
-    BOOL reset=!t->lastFrame || scene->frame!=t->lastFrame+1 || t->projection!=scene->projection ||
-        hasDepth!=t->hadDepth || scene->reversed!=t->reversed || now-t->lastTime>.2;
+    BOOL reset=!last.frame || scene->frame!=last.frame+1 || last.projection!=scene->projection ||
+        hasDepth!=last.hadDepth || scene->reversed!=last.reversed || now<=last.time || now-last.time>.2;
     id<MTLTexture> plane=scene->depth ?: view;
     if (!view || !output || view.width!=s.inputWidth || view.height!=s.inputHeight ||
+        view.device!=flow->resident.device || plane.device!=view.device || output.device!=view.device ||
+        view.textureType!=MTLTextureType2D || plane.textureType!=MTLTextureType2D ||
+        view.pixelFormat!=s.colorTextureFormat || (hasDepth && plane.pixelFormat!=s.depthTextureFormat) ||
+        !fg_flow_image(t->color,flow) || output.textureType!=MTLTextureType2D ||
+        output.pixelFormat!=s.outputTextureFormat || output.width!=s.outputWidth || output.height!=s.outputHeight ||
         plane.width!=view.width || plane.height!=view.height) return NO;
-    t->resident=[view.device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
-    if (!t->resident) return NO;
-    for (id<MTLAllocation> allocation in @[view.parentTexture ?: view,plane.parentTexture ?: plane,output,
-                                           t->parameters,t->color,t->depth,t->motion])
-        [t->resident addAllocation:allocation];
+    if (flow->layout.native) {
+        [t->resident removeAllAllocations];
+    } else {
+        t->resident=[view.device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+        if (!t->resident) return NO;
+        for (id<MTLAllocation> a in @[t->parameters,t->color,t->depth,t->motion])
+            [t->resident addAllocation:a];
+    }
+    [t->resident addAllocation:view.parentTexture ?: view];
+    if (hasDepth) [t->resident addAllocation:plane.parentTexture ?: plane];
+    [t->resident addAllocation:output];
     [t->resident commit];
     [cb useResidencySet:t->resident];
     [t->inputArgs setTexture:view.gpuResourceID atIndex:0];
     [t->inputArgs setTexture:plane.gpuResourceID atIndex:1];
     float *params=t->parameters.contents;
     params[0]=gamma; params[1]=hasDepth;
-    if (!g3TemporalDispatch(cb,t->inputs,t->inputArgs,t->color,NO)) return NO;
-    int found=fg_flow_encode(cb,t->flow,t->color,nil,scene->frame,t->lastFrame,reset);
-    if (found<0) return NO;
-    params[64]=found;
-    params[65]=t->jitterX-scene->jitterX;
-    params[66]=t->jitterY-scene->jitterY;
-    if (!g3TemporalDispatch(cb,t->vectors,t->motionArgs,t->color,YES)) return NO;
+    // The input conversion, flow pyramid, vector conversion and their
+    // inter-stage barriers all precede MetalFX in this command buffer.
+    G3FlowPlan plan=g3FlowPlan(flow->layout,flow->seq,scene->frame,last.frame,reset,false);
+    plan.dispatches+=2;
+    params[64]=plan.match;
+    params[65]=last.jitterX-scene->jitterX;
+    params[66]=last.jitterY-scene->jitterY;
+    [cb useResidencySet:flow->resident];
+    G3FlowPass pass={.cb=cb,.native=flow->layout.native};
+    BOOL ok=g3TemporalDispatch(&pass,t->inputs,t->inputArgs,t->color,NO) &&
+        fg_flow_match(&pass,flow,plan,t->color,nil) &&
+        g3TemporalDispatch(&pass,t->vectors,t->motionArgs,t->color,YES);
+    if (!fg_flow_finish(&pass,flow,plan,ok)) return NO;
     s.colorTexture=t->color;
+    s.inputContentWidth=t->color.width;
+    s.inputContentHeight=t->color.height;
     s.depthTexture=t->depth;
     s.motionTexture=t->motion;
     s.outputTexture=output;
@@ -179,10 +211,19 @@ static inline BOOL g3TemporalEncode(G3TemporalOutput *t,id<MTL4CommandBuffer> cb
     s.jitterOffsetY=scene->jitterY;
     s.depthReversed=scene->reversed;
     s.preExposure=1;
-    s.reset=reset || !found;
+    s.reset=reset || !plan.match;
     [s encodeToCommandBuffer:cb];
-    t->lastFrame=scene->frame; t->lastTime=now; t->projection=scene->projection;
-    t->jitterX=scene->jitterX; t->jitterY=scene->jitterY;
-    t->hadDepth=hasDepth; t->reversed=scene->reversed;
+    t->pending=(__typeof__(t->pending)){.frame=scene->frame,.time=now,.projection=scene->projection,
+        .jitterX=scene->jitterX,.jitterY=scene->jitterY,.hadDepth=hasDepth,.reversed=scene->reversed,.reset=reset};
+    return YES;
+}
+
+// The serial VideoOut producer calls this only after successful GPU feedback.
+// A failed or unsubmitted copy keeps the pending slot unavailable.
+static inline BOOL g3TemporalComplete(G3TemporalOutput *t,uint64_t frame,id<MTLTexture> output) {
+    if (!t || !frame || t->pending.frame!=frame || !output || t->scaler.outputTexture!=output) return NO;
+    fg_flow_advance(t->flow,frame,t->pending.reset);
+    t->completed=t->pending;
+    t->pending=(__typeof__(t->pending)){0};
     return YES;
 }

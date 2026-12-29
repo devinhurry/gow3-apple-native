@@ -105,6 +105,7 @@
         if (!_fgCadence.stable++) { _fgCadence.stable_since=time; return NO; }
         if (_fgCadence.stable<8 || time-_fgCadence.stable_since<.5) return NO;
         G3FrameGeneration *session=[G3FrameGeneration new];
+        session->graphMode=_graph.mode;
         session->layer=layer; session->generation=scene; session->screenRate=screenRate;
         session->width=width; session->height=height; session->spatial=spatial; session->temporal=enhanced;
 #if TARGET_OS_OSX

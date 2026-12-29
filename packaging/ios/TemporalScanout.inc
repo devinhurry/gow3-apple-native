@@ -93,7 +93,7 @@
         if (!_temporalScaler) return NO;
     }
     if (!_temporal) {
-        _temporal=g3NewTemporal(_device,_compiler,_temporalLibrary,_temporalScaler,error);
+        _temporal=g3NewTemporal(_device,_compiler,_temporalLibrary,_temporalScaler,_graph.mode,error);
         if (!_temporal) return NO;
         g3RenderLog("Metal 4 MetalFX temporal %ux%u -> %ux%u spatial=%d target=%ux%u depth=%d",
             input.width,input.height,size.width,size.height,plan.spatial,output.width,output.height,scene->depth!=nil);

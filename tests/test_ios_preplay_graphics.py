@@ -262,7 +262,9 @@ int main(void) {
                             "-Werror", "-I", IOS, pathlib.Path(__file__).with_name("ios_temporal_output.m"),
                             f"-Wl,-sectcreate,__TEXT,__g3flow,{flow}", "-framework", "Foundation",
                             "-framework", "Metal", "-framework", "MetalFX", "-o", binary], check=True)
-            subprocess.run([binary, depth], env=dict(os.environ, MTL_DEBUG_LAYER="1"), check=True)
+            layer = os.environ.get("G3_TEST_TEMPORAL_DEBUG_LAYER", "1")
+            self.assertIn(layer, ("0", "1"))
+            subprocess.run([binary, depth], env=dict(os.environ, MTL_DEBUG_LAYER=layer), check=True)
 
     def test_live_rate_and_flow_switch(self):
         app=(IOS/"App.m").read_text()

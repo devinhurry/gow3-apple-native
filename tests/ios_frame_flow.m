@@ -10,6 +10,94 @@ static uint32_t pixels[H][W];
 static int image(int x,int y) {
     return 120+50*sin(.22*x)+38*cos(.18*y+.12*x)+28*sin(.15*y-.08*x);
 }
+// Keep all inputs immutable and all results distinct. Queue the entire
+// sequence behind a GPU gate, including multiple wraps of both histories.
+static void compare(id<MTLDevice> device,id<MTL4Compiler> compiler,id<MTLLibrary> lib,
+                    NSUInteger width,NSUInteger height) {
+    const unsigned sequence[]={1,2,3,4,6,7,8,9,10,11,12,13};
+    enum { Count=sizeof(sequence)/sizeof(*sequence) };
+    NSError *error=nil;
+    FgFlow *flows[]={fg_flow_new(device,compiler,lib,width,height,G3RGReference,&error),
+                     fg_flow_new(device,compiler,lib,width,height,G3RGStrict,&error)};
+    assert(flows[0] && flows[1] && !error);
+    assert(flows[0]->history[2] && !flows[1]->history[2] && !flows[1]->pyramid[2][0]);
+    assert(flows[0]->layout.top==flows[1]->layout.top);
+    uint64_t bytes[2]={0};
+    for (int arm=0;arm<2;arm++)
+        for (id<MTLAllocation> a in flows[arm]->resident.allAllocations) bytes[arm]+=a.allocatedSize;
+    assert(bytes[0]>bytes[1] && bytes[0]-bytes[1]>=width*height*4);
+    id<MTLTexture> inputs[Count],outputs[2][Count];
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+    id<MTLResidencySet> set=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                         width:width height:height mipmapped:NO];
+    d.storageMode=MTLStorageModeShared;
+    d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    NSMutableData *pixels=[NSMutableData dataWithLength:width*height*4],*other=[pixels mutableCopy];
+    MTLRegion region=MTLRegionMake2D(0,0,width,height);
+    for (unsigned i=0;i<Count;i++) {
+        inputs[i]=[device newTextureWithDescriptor:d];
+        for (unsigned y=0;y<height;y++) for (unsigned x=0;x<width;x++) {
+            unsigned u=x+3*sequence[i],v=y+i;
+            ((uint32_t *)pixels.mutableBytes)[y*width+x]=0xff000000u | ((u*37u^v*73u)*0x010307u & 0xffffffu);
+        }
+        [inputs[i] replaceRegion:region mipmapLevel:0 withBytes:pixels.bytes bytesPerRow:width*4];
+        [set addAllocation:inputs[i]];
+        if (sequence[i]!=10) for (int arm=0;arm<2;arm++) {
+            outputs[arm][i]=[device newTextureWithDescriptor:d];
+            [set addAllocation:outputs[arm][i]];
+        }
+    }
+    [set commit];
+    dispatch_group_t group=dispatch_group_create();
+    [queue waitForEvent:gate value:1];
+    unsigned encoders[2]={0},previous=0,matches=0;
+    for (unsigned i=0;i<Count;i++) {
+        unsigned seq=sequence[i];
+        BOOL expected=previous && previous+1==seq && seq!=8 && seq!=10;
+        for (unsigned arm=0;arm<2;arm++) {
+            FgFlow *flow=flows[arm];
+            id<MTL4CommandAllocator> allocator=[device newCommandAllocator];
+            id<MTL4CommandBuffer> commands=[device newCommandBuffer];
+            [commands beginCommandBufferWithAllocator:allocator];
+            [commands useResidencySet:set];
+            if (!i) {
+                assert(fg_flow_encode(commands,flow,inputs[i],inputs[i],seq,previous,0)<0);
+                assert(fg_flow_encode(commands,flow,inputs[i],flow->history[0],seq,previous,0)<0);
+                assert(!flow->lastEncoders && !flow->seq[0] && !flow->seq[1]);
+            }
+            assert(fg_flow_encode(commands,flow,inputs[i],outputs[arm][i],seq,previous,seq==8)==expected);
+            [commands endCommandBuffer];
+            assert(flow->lastPlan.match==expected && flow->lastPlan.copies==1u+expected);
+            if (arm) assert(flow->lastEncoders==1);
+            else assert(flow->lastEncoders==(expected ? 13u+flow->layout.top : 6u));
+            encoders[arm]+=flow->lastEncoders;
+            dispatch_group_enter(group);
+            MTL4CommitOptions *options=[MTL4CommitOptions new];
+            [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+                (void)allocator; (void)commands; (void)set;
+                assert(!feedback.error);
+                dispatch_group_leave(group);
+            }];
+            assert(g3CommitMetal4(queue,&commands,1,options,NO,NULL,nil,nil));
+        }
+        previous=seq;
+    }
+    gate.signaledValue=1;
+    assert(!dispatch_group_wait(group,dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC)));
+    for (unsigned i=0;i<Count;i++) {
+        if (!i || sequence[i-1]+1!=sequence[i] || sequence[i]==8 || sequence[i]==10) continue;
+        [outputs[0][i] getBytes:pixels.mutableBytes bytesPerRow:4*width fromRegion:region mipmapLevel:0];
+        [outputs[1][i] getBytes:other.mutableBytes bytesPerRow:4*width fromRegion:region mipmapLevel:0];
+        assert([pixels isEqualToData:other]);
+        ++matches;
+    }
+    assert(matches==8);
+    fprintf(stderr,"flow paired %lux%lu matches=%u encoders=%u/%u allocations=%llu/%llu\n",
+            (unsigned long)width,(unsigned long)height,matches,encoders[0],encoders[1],bytes[0],bytes[1]);
+}
+
 int main(void) {
     @autoreleasepool {
         id<MTLDevice> device=MTLCreateSystemDefaultDevice();
@@ -18,7 +106,10 @@ int main(void) {
         id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
         id<MTLLibrary> lib=g3FlowLibrary(device,&error);
         assert(lib && compiler && queue && !error);
-        FgFlow *flow=fg_flow_new(device,compiler,lib,W,H,&error);
+        @autoreleasepool { compare(device,compiler,lib,64,38); }
+        @autoreleasepool { compare(device,compiler,lib,322,194); }
+        @autoreleasepool { compare(device,compiler,lib,1280,720); }
+        FgFlow *flow=fg_flow_new(device,compiler,lib,W,H,G3RGStrict,&error);
         assert(flow && !error);
         MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
             width:W height:H mipmapped:NO];

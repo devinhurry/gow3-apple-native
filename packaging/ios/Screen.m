@@ -1288,6 +1288,9 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     }
 #endif
     // submit: has already waited for this copy's successful feedback.
+#if G3_PLAY_ASPECT
+    if (sceneView && !g3TemporalComplete(_temporal,scene->frame,picture->enhanced)) return G3_FLIP_FAILED;
+#endif
     if (_displayRing) [_displayRing publishCompleted];
     if (_graph.mode) {
         G3VideoGraph *v=&_videoGraph;
