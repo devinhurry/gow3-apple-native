@@ -104,13 +104,39 @@ int main(int argc,char **argv) { @autoreleasepool {
     orderedRender(first);
     g3EndDepth(first,YES,YES,YES);
     [first endEncoding];
-    pass=[MTL4RenderPassDescriptor new];
-    g3LoadDepth(pass,depth,YES,g3ClearValues(.618f,0x12));
-    id<MTL4RenderCommandEncoder> encoder=[cmd renderCommandEncoderWithDescriptor:pass];
-    orderedRender(encoder);
-    [encoder setRenderPipelineState:mask_pipeline];[encoder setDepthStencilState:mask_state];
-    [encoder setStencilReferenceValue:0x34];[encoder setScissorRect:(MTLScissorRect){0,0,w/2,h}];
-    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[encoder endEncoding];
+    // Compare a standalone clear before an unrelated color fill with a
+    // clear folded into the masked draw after the fill. Keep the two
+    // results alive to compare every depth and stencil texel.
+    id<MTL4RenderCommandEncoder> encoder;
+    for (unsigned folded=0;folded<2;++folded) {
+        id<MTLTexture> z=folded ? depth : other;
+        G3Clear clear=g3ClearValues(.618f,0x12);
+        if (!folded) {
+            pass=[MTL4RenderPassDescriptor new];
+            g3LoadDepth(pass,z,YES,clear);
+            encoder=[cmd renderCommandEncoderWithDescriptor:pass];
+            orderedRender(encoder);
+            [encoder endEncoding];
+        }
+        pass=[MTL4RenderPassDescriptor new];
+        pass.colorAttachments[0].texture=make_texture(MTLPixelFormatRGBA8Unorm);
+        pass.colorAttachments[0].loadAction=MTLLoadActionClear;
+        pass.colorAttachments[0].clearColor=MTLClearColorMake(.3,.4,.5,.6);
+        pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+        encoder=[cmd renderCommandEncoderWithDescriptor:pass];
+        orderedRender(encoder);
+        [encoder endEncoding];
+        pass=[MTL4RenderPassDescriptor new];
+        g3LoadDepth(pass,z,YES,folded ? clear : (G3Clear){0});
+        encoder=[cmd renderCommandEncoderWithDescriptor:pass];
+        orderedRender(encoder);
+        [encoder setRenderPipelineState:mask_pipeline];
+        [encoder setDepthStencilState:mask_state];
+        [encoder setStencilReferenceValue:0x34];
+        [encoder setScissorRect:(MTLScissorRect){0,0,w/2,h}];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [encoder endEncoding];
+    }
     id<MTLBuffer> colors[2];
     for(unsigned i=0;i<2;++i) {
         id<MTLTexture> color=make_texture(MTLPixelFormatRGBA8Unorm);colors[i]=[device newBufferWithLength:row*h options:MTLResourceStorageModeShared];
@@ -140,6 +166,19 @@ int main(int argc,char **argv) { @autoreleasepool {
     [blit copyFromTexture:depth sourceSlice:0 sourceLevel:0 sourceOrigin:(MTLOrigin){0,0,0} sourceSize:(MTLSize){w,h,1} toBuffer:depths destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row*h options:MTLBlitOptionDepthFromDepthStencil];
     [blit copyFromTexture:depth sourceSlice:0 sourceLevel:0 sourceOrigin:(MTLOrigin){0,0,0} sourceSize:(MTLSize){w,h,1} toBuffer:stencils destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row*h options:MTLBlitOptionStencilFromDepthStencil];[blit endEncoding];
 
+    id<MTLBuffer> originalDepth=[device newBufferWithLength:row*h options:MTLResourceStorageModeShared];
+    id<MTLBuffer> originalStencil=[device newBufferWithLength:row*h options:MTLResourceStorageModeShared];
+    blit=[cmd computeCommandEncoder];
+    orderedCompute(blit);
+    [blit copyFromTexture:other sourceSlice:0 sourceLevel:0 sourceOrigin:(MTLOrigin){0,0,0}
+               sourceSize:(MTLSize){w,h,1} toBuffer:originalDepth destinationOffset:0
+   destinationBytesPerRow:row destinationBytesPerImage:row*h options:MTLBlitOptionDepthFromDepthStencil];
+    [blit copyFromTexture:other sourceSlice:0 sourceLevel:0 sourceOrigin:(MTLOrigin){0,0,0}
+               sourceSize:(MTLSize){w,h,1} toBuffer:originalStencil destinationOffset:0
+   destinationBytesPerRow:row destinationBytesPerImage:row*h options:MTLBlitOptionStencilFromDepthStencil];
+    [blit endEncoding];
+    [set addAllocation:originalDepth];
+    [set addAllocation:originalStencil];
     [set addAllocation:depths];
     [set addAllocation:stencils];
     [set commit];
@@ -154,6 +193,9 @@ int main(int argc,char **argv) { @autoreleasepool {
     [queue commit:batch count:1 options:opt];
     assert(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))==0);
     assert(!memcmp(colors[0].contents,colors[1].contents,row*h));
+    assert(!memcmp(depths.contents,originalDepth.contents,row*h));
+    for (NSUInteger y=0;y<h;++y)
+        assert(!memcmp((char *)stencils.contents+y*row,(char *)originalStencil.contents+y*row,w));
     for(NSUInteger y=0;y<h;++y) for(NSUInteger x=0;x<w;++x) {
         const unsigned char *rgba=(const unsigned char*)colors[1].contents+y*row+x*4;
         assert(abs((int)(rgba[0])-204)<=1 && abs((int)(rgba[1])-153)<=1 && abs((int)(rgba[3])-51)<=1);

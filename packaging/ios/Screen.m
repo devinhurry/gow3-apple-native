@@ -2374,6 +2374,23 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     return NO;
 }
 
+// A procedural fill has no sampled inputs. Keep a pending full Z/S clear
+// for the next depth encoder only if this fill reuses a separate offscreen
+// surface without a resize, a new owner, a capacity cut or a readback.
+- (BOOL)canDelayClearAcrossFill:(const G3Draw *)draw {
+    if (_pass || _replay.shouldSubmit || draw->cs || draw->depth_sync || draw->color_samples!=1 ||
+        (draw->format!=0x28e28 && draw->format!=0x28828) || g3PostCoverage(draw)!=G3FillColor)
+        return NO;
+    id<MTLTexture> color=G3_SURFACE_GET(draw->address);
+    MTLPixelFormat format=draw->format==0x28e28 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
+    if (!color || color.pixelFormat!=format || color.sampleCount!=1 || !g3Matches(color,draw->width,draw->height) ||
+        (_singleSample && [_twoSampleSurfaces containsObject:@(draw->address)]) ||
+        G3_SURFACE_GET(_pendingDepthAddress)!=_pendingDepth || g3TextureRoot(color)==g3TextureRoot(_pendingDepth))
+        return NO;
+    uintptr_t stencil=[_stencilAddresses[@(_pendingDepthAddress)] unsignedLongLongValue];
+    return [_replay independentFill:draw->address depth:_pendingDepthAddress stencil:stencil];
+}
+
 - (BOOL)drawGuest:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const BOOL continueCompute=_ps4ComputeEncoder && !_pass && !_pendingDepth && !_replay.shouldSubmit &&
         (draw->compute_path==G3CSAmbient || draw->compute_path==G3CSVolume);
@@ -2385,7 +2402,8 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             g3Matches(_pass.depth,draw->width,draw->height) &&
             _pass.depth.sampleCount==hostSamples(draw->depth_samples,_singleSample) && [_replay valid:@(draw->address)])
             _pass->discardDepth=YES;
-        if (![self finishGeometry:reason error:error]) return [self rejectPost:draw stage:G3DualFinish];
+        BOOL deferClear=_pendingDepth && slot==16 && [self canDelayClearAcrossFill:draw];
+        if (!deferClear && ![self finishGeometry:reason error:error]) return [self rejectPost:draw stage:G3DualFinish];
     }
     if (!_pass && !_pendingDepth && _replay.shouldSubmit &&
         ![_replay submit:NO reason:G3Capacity error:error]) {

@@ -1420,6 +1420,19 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     return YES;
 }
 
+- (BOOL)independentFill:(uintptr_t)color depth:(uintptr_t)depth stencil:(uintptr_t)stencil {
+    if (!color || !depth || !stencil || color==depth || color==stencil) return NO;
+    [self consumePostedWrites];
+    G3TextureTargetStamp a,z;
+    if (![self snapshotTextureTarget:&a address:color] || ![self snapshotTextureTarget:&z address:depth] ||
+        a.map!=z.map || (a.lo<z.hi && z.lo<a.hi)) return NO;
+    // GNM D32 has a separate one-byte stencil plane per depth sample.
+    // Only the depth range is in the target registry.
+    uint64_t lo,capacity,epoch,bytes=(z.hi-z.lo)/4;
+    return !((z.hi-z.lo)%4) && g3StableResourceWindow(stencil,bytes,&lo,&capacity,&epoch) &&
+           epoch==a.map && (a.hi<=lo || lo+bytes<=a.lo);
+}
+
 
 // The GNM encoder owns both indexes. The slot saves only the map lookup.
 // All hits must still check posted writes, aliases and the current VA mapping.
