@@ -49,7 +49,7 @@ typedef struct G3Draw {
     unsigned tex_format;
     const uint8_t *texture;
     // Optional previous draw, owned by this synchronous PM4 walk.
-    const struct G3Draw *outputFill;
+    const struct G3Draw *postPrefix;
 } G3Draw;
 
 typedef struct {

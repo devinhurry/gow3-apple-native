@@ -10,6 +10,10 @@ BOOL g3FixedActive(void);
 BOOL g3FixedCompareDepth(void);
 BOOL g3FixedCompareGrade(void);
 BOOL g3FixedCompareOutput(void);
+BOOL g3FixedCompareExposure(void);
+BOOL g3FixedUsesPostColor(void);
+void g3FixedExposure(id<MTL4CommandBuffer> commands,id<MTLComputePipelineState> pipeline,
+                     id<MTLTexture> src,id<MTLTexture> blocks,id<MTLTexture> result);
 void g3FixedOutput(id<MTL4CommandBuffer> commands,id<MTLTexture> target);
 void g3FixedGrade(id<MTL4CommandBuffer> commands,id<MTLTexture> target,id<MTLTexture> copy,
                   id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> fetch);

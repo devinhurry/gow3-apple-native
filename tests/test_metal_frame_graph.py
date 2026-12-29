@@ -60,6 +60,15 @@ class FrameGraph(unittest.TestCase):
         with self.assertRaises(ValueError):
             fixture(trace, log.replace("2bde139bde4ef56e", "6d2dc8a47f6d9c23"))
 
+    def test_exposure_tail_tracks_both_outputs(self):
+        images = [dict(role=role, slot=i, width=w, height=h, samples=1, root=str(i), format=65)
+                  for i, (role, w, h) in enumerate([("sample", 40, 45), ("write", 8, 9), ("write", 1, 1)])]
+        node = dict(kind="C", count=0, images=images, programs=[dict(op="exposure-tail", shader="7c0bee17cbe29a81")])
+        self.assertEqual(graph.stage(node, set()), "曝光缩减（线程组）")
+        images[-1]["root"] = images[0]["root"]
+        with self.assertRaises(ValueError):
+            graph.stage(node, set())
+
     def test_resize_labels_follow_attachment(self):
         for role, label in (("color", "颜色缩放"), ("depth", "深度缩放")):
             node = dict(kind="R", count=1, images=[dict(role=role)], programs=[dict(op="resize")])

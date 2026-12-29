@@ -72,6 +72,9 @@ class Metal4Planes(unittest.TestCase):
     def test_grade_unorm_view_and_rgb_write_mask(self):
         self.assertIn("32768 colors", run_probe("metal4_grade.m", shader="GradeFetch.metal"))
 
+    def test_exposure_two_reductions(self):
+        self.assertIn("73 exposure texels", run_probe("metal4_exposure.m", shader="Exposure.metal"))
+
     def test_stencil_projection(self):
         self.assertIn("4096 identical", run_probe("metal4_planes.m"))
 

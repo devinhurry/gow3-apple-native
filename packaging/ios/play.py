@@ -151,7 +151,7 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     if adaptive:
         flow = build_host_library(sdk, work / sdk, HERE / "third_party/nxnative/dm/gfx/msl/fgwarp.metal")
         depth = build_host_library(sdk, work / sdk, HERE / "DepthOnly.metal",
-                                   precise=(HERE / "DirectDepth.metal", HERE / "GradeFetch.metal"))
+                                   precise=(HERE / "DirectDepth.metal", HERE / "GradeFetch.metal", HERE / "Exposure.metal"))
         for section, lib in (("__g3flow", flow), ("__g3depth", depth)):
             command += ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", section,
                         "-Xlinker", lib]

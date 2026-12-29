@@ -63,6 +63,7 @@ G3PlayQuality g3ActiveQuality;
 #import "QueueOrder.h"
 #import "CommonColorLoad.h"
 #include "OutputPass.h"
+#include "Exposure.h"
 #import "GPUTextureStorage.h"
 #import "PassPlanner.h"
 #import "PresentRing.h"
@@ -421,6 +422,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     id<MTLTexture> _images[2];
     id<MTLSamplerState> _sampler, _pointSampler;
     id<MTLComputePipelineState> _resolve, _resolveDepthOnly;
+    id<MTLComputePipelineState> _exposureTail;
     id<MTLDepthStencilState> _writeDepth, _writeDepthOnly;
     id<MTLTexture> _depthPlane, _maskPlane;
     G3DepthResolve _depthResolve;
@@ -2420,8 +2422,80 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     return [_replay independentFill:draw->address depth:_pendingDepthAddress stencil:stencil];
 }
 
+- (BOOL)publishExposure:(id<MTLTexture>)target address:(uintptr_t)address error:(NSError **)error {
+    // Land the result before the following ordered EOP becomes visible.
+    if (!_strictWaits && [_replay mirrorExposure:target address:address]) return YES;
+    if (![self drainFor:G3Exposure error:error]) return NO;
+    uint32_t pixel;
+    return [self readTexture:target region:MTLRegionMake2D(0,0,1,1) bytes:&pixel row:4] &&
+           runtime_memory_write_backing(address,&pixel,4);
+}
+
+#if G3_PLAY_ASPECT
+- (BOOL)reduceExposure:(const G3Draw *)draw error:(NSError **)error {
+    const G3Draw *first=draw->postPrefix;
+    if (!_exposureTail || !g3ExposurePair(first,draw)) return NO;
+    id<MTLTexture> src=G3_SURFACE_GET(first->color_source);
+    id<MTLTexture> blocks=[self surface:first];
+    id<MTLTexture> result=[self surface:draw];
+    if (!src || !blocks || !result || src.parentTexture || src.textureType!=MTLTextureType2D ||
+        src.pixelFormat!=MTLPixelFormatRG16Float || src.width!=40 || src.height!=45 || src.sampleCount!=1 ||
+        !g3Matches(src,40,45) || ![self validColorSource:src address:first->color_source] ||
+        blocks.width!=8 || blocks.height!=9 || result.width!=1 || result.height!=1 ||
+        !(blocks.usage & result.usage & MTLTextureUsageShaderWrite)) return NO;
+    id<MTL4CommandBuffer> commands=_replay.commands;
+    id<MTLResidencySet> resources=_replay.residency;
+    id<MTL4ArgumentTable> args=_replay.fragment;
+    if (!commands || !resources || !args) return NO;
+    [resources addAllocation:src];
+    [resources addAllocation:blocks];
+    [resources addAllocation:result];
+    [args setTexture:src.gpuResourceID atIndex:0];
+    [args setTexture:blocks.gpuResourceID atIndex:1];
+    [args setTexture:result.gpuResourceID atIndex:2];
+    id<MTL4ComputeCommandEncoder> e=[commands computeCommandEncoder];
+    if (!e) return NO;
+    orderedCompute(e);
+    g3ProfileStart(e,'C',nil);
+    G3_GRAPH(g3GraphImage("sample",0,src);
+             g3GraphImage("write",1,blocks);
+             g3GraphImage("write",2,result));
+    g3ProfileProgram(e,"exposure-tail",draw->ps,8,9,1);
+    [e setComputePipelineState:_exposureTail];
+    [e setArgumentTable:args];
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3FixedActive()) g3FixedCompute(commands,@[blocks,result],NULL,0);
+#endif
+    [e dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(8,9,1)];
+    g3ProfileEnd(e,0,'C');
+    [e endEncoding];
+    [_replay encoded:@[src,blocks,result,args,_exposureTail]];
+    [self noteColorWrite:blocks address:first->address];
+    [self noteColorWrite:result address:draw->address];
+    return [self publishExposure:result address:draw->address error:error];
+}
+#endif
+
 - (BOOL)drawGuest:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
-    const G3Draw *fill=draw->outputFill;
+    const G3Draw *fill=draw->postPrefix;
+#if G3_PLAY_ASPECT
+    BOOL exposure=fill && fill->format==0x61714;
+#if defined(G3_HOST_EOP_PROBE)
+    BOOL compareExposure=exposure && g3FixedCompareExposure();
+#endif
+    if (exposure) {
+        if (slot!=16) return NO;
+        BOOL separate=_textureCapture!=nil;
+#if defined(G3_HOST_EOP_PROBE)
+        separate|=compareExposure;
+#endif
+        if (separate) {
+            if (![self drawGuest:fill slot:slot error:error]) return NO;
+            exposure=NO;
+        }
+        fill=NULL;
+    }
+#endif
 #if defined(G3_HOST_EOP_PROBE)
     BOOL compareOutput=NO;
 #endif
@@ -2464,6 +2538,9 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         g3_render_indexed_failure(draw,G3IxReplayBegin,G3IxScreen,__LINE__,NULL);
         return [self rejectPost:draw stage:G3DualBegin];
     }
+#if G3_PLAY_ASPECT
+    if (exposure) return [self reduceExposure:draw error:error];
+#endif
     if (_textureUsageMode!=G3TextureAdaptive || draw->cs)
         [self invalidateColorResolveAt:draw->address];
     if (draw->depth_sync) {
@@ -2933,17 +3010,12 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         else airHorLineageDraw(_replay,draw,"fullscreen",target,nil,(unsigned)pass.colorAttachments[0].loadAction);
     }
 #endif
-    if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
-        // Land the result before the following ordered EOP becomes visible.
-        BOOL staged=NO;
-        staged=!_strictWaits && [_replay mirrorExposure:target address:draw->address];
-        if (!staged) {
-            if (![self drainFor:G3Exposure error:error]) return NO;
-            uint32_t pixel;
-            if (![self readTexture:target region:MTLRegionMake2D(0,0,1,1) bytes:&pixel row:4]) return NO;
-            if (!runtime_memory_write_backing(draw->address,&pixel,4)) return NO;
-        }
-    }
+#if G3_PLAY_ASPECT && defined(G3_HOST_EOP_PROBE)
+    if (compareExposure && g3FixedActive())
+        g3FixedExposure(commands,_exposureTail,G3_SURFACE_GET(draw->postPrefix->color_source),g3TextureRoot(image),target);
+#endif
+    if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3)
+        return [self publishExposure:target address:draw->address error:error];
     // An explicitly requested validation read must wait for the writer on
     // either host. Normal Play never drains for these startup probes.
     BOOL probeImage=_renderReadbackProbe && slot<16 && draw->texture &&
@@ -3089,7 +3161,7 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
             atomic_compare_exchange_strong_explicit(&pacing->slotWriter[slot],&writing,writing&~1ull,
                                                     memory_order_release,memory_order_relaxed);
 #endif
-        if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,draw->outputFill ? 2 : 1);
+        if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,draw->postPrefix ? 2 : 1);
         if (!ok) {
             if (screen->_ps4ComputeEncoder) [screen finishPS4Compute];
 #if G3_PLAY_ASPECT
@@ -3987,6 +4059,11 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     compute.computeFunctionDescriptor=function(depthLibrary,_singleSample ? @"g3_depth_only_single" : @"g3_depth_only_msaa");
     _resolveDepthOnly=[compiler newComputePipelineStateWithDescriptor:compute compilerTaskOptions:nil error:error];
     if (!_resolveDepthOnly) return NO;
+    if (g3RenderSwitch("G3_EXPOSURE_TAIL",true)) {
+        compute.computeFunctionDescriptor=function(depthLibrary,@"g3_exposure_tail");
+        _exposureTail=[compiler newComputePipelineStateWithDescriptor:compute compilerTaskOptions:nil error:error];
+        if (!_exposureTail || _exposureTail.maxTotalThreadsPerThreadgroup<72) return NO;
+    }
     if (!_strictWaits && g3RenderSwitch("G3_GPU_PREDICATES",true)) {
         compute.computeFunctionDescriptor=function(depthLibrary,@"g3_predicate_indexed");
         _predicatePipeline=[compiler newComputePipelineStateWithDescriptor:compute compilerTaskOptions:nil error:error];

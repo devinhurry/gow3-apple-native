@@ -19,7 +19,10 @@
 @public
     uint64_t job,reuseThrough;
     id<MTLTexture> pendingLoad;
-    BOOL compareLoads,compareGrade,compareOutput;
+    BOOL compareLoads,compareGrade,compareOutput,compareExposure;
+    NSUInteger exposureStart[2],exposureEnd[2];
+    id<MTLComputePipelineState> exposurePipeline;
+    id<MTL4ArgumentTable> exposureTable;
     NSUInteger fillEnd,outputBegin;
     id<MTLTexture> outputTarget;
     NSUInteger gradeBegin,gradeEnd;

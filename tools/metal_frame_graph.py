@@ -265,6 +265,13 @@ def stage(n, main_colors):
     if n["kind"] == "B":
         return "曝光回读" if any(i["role"] == "readback" for i in images) else "纹理复制"
     if n["kind"] == "C":
+        if program["op"] == "exposure-tail":
+            require(len(n["programs"]) == 1 and program["shader"] == "7c0bee17cbe29a81" and
+                    len({i["root"] for i in images}) == 3 and all(i["format"] == 65 and i["samples"] == 1 for i in images) and
+                    [(i["role"], i["slot"], i["width"], i["height"]) for i in images] ==
+                    [("sample", 0, 40, 45), ("write", 1, 8, 9), ("write", 2, 1, 1)],
+                    "Invalid exposure tail bindings")
+            return "曝光缩减（线程组）"
         return {"ambient-groups": "环境光计算", "depth-stencil": "深度与模板提取",
                 "depth-only": "深度提取", "predicate": "绘制条件计算"}.get(program["op"], "计算")
     colors = [i for i in images if i["role"] == "color"]

@@ -4,6 +4,7 @@
 #include <TargetConditionals.h>
 #include <time.h>
 #include "Bootstrap.h"
+#include "Exposure.h"
 #include "MobileLifecycle.h"
 #include "MobileLog.h"
 #include "RenderDiagnostic.h"
@@ -664,17 +665,23 @@ int gow3_ios_draw(const G3Draw *draw) {
         return rejectDraw(draw,G3IxTargetDimensions,__LINE__);
     for (unsigned i=0;i<16;i++) {
         if (buffers[i].address!=(void *)draw->address) continue;
+        if (draw->postPrefix && draw->postPrefix->format!=0x28e28) return rejectDraw(draw,G3IxVideoExtent,__LINE__);
         if (draw->width!=buffers[i].attr.width || draw->height!=buffers[i].attr.height)
             return rejectDraw(draw,G3IxVideoExtent,__LINE__);
         int ok=display.drawGuest(display.context,i,draw);
-        if (ok) atomic_fetch_add(&draw_count,draw->outputFill ? 2 : 1);
+        if (ok) atomic_fetch_add(&draw_count,draw->postPrefix ? 2 : 1);
         return ok ? ok : rejectDraw(draw,G3IxDrawCallback,__LINE__);
     }
-    if (draw->outputFill) return rejectDraw(draw,G3IxVideoExtent,__LINE__);
+    if (draw->postPrefix) {
+        const G3Draw *blocks=draw->postPrefix;
+        if (!g3ExposurePair(blocks,draw) || gow3_ios_slot(blocks->address)!=16 ||
+            !runtime_memory_is_mapped(blocks->address,4u*blocks->width*blocks->height))
+            return rejectDraw(draw,G3IxTargetUnmapped,__LINE__);
+    }
     if (!runtime_memory_is_mapped(draw->address,4u*draw->width*draw->height))
         return rejectDraw(draw,G3IxTargetUnmapped,__LINE__);
     int ok=display.drawGuest(display.context,16,draw);
-    if (ok) atomic_fetch_add(&draw_count,1);
+    if (ok) atomic_fetch_add(&draw_count,draw->postPrefix ? 2 : 1);
     return ok ? ok : rejectDraw(draw,G3IxDrawCallback,__LINE__);
 }
 

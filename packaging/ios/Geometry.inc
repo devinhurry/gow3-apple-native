@@ -1813,7 +1813,7 @@ retryPipeline:
     }
     // The two depth consumers downstream of the dual-target effects
     // pass also read its color. Freeze only color, never the depth slot.
-    if (g3FixedActive() && (g3FixedCompareDepth() || g3FixedCompareGrade() || g3FixedCompareOutput()) &&
+    if (g3FixedUsesPostColor() &&
         (draw->ps==0x94f82d5549b0d549ULL || draw->ps==0x1b4f84d1cc5f5f9eULL)) {
         BOOL low=draw->ps==0x94f82d5549b0d549ULL;
         RAY_CHECK(!batch.encoder && f==g_ft && (g3Tables[1].images&1) &&

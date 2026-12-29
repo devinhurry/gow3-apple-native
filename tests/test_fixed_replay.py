@@ -67,6 +67,21 @@ class FixedReplay(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "grade")
 
+    def test_exposure_requires_both_reductions_and_all_73_texels(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                n = int(job == "3675")
+                lines.append(f"fixed exposure={job} joins={n} bytes={n*292} colorViews=3")
+            lines.append(line.replace("variants=5", "variants=1"))
+        window = [675, 30, 2, 2]
+        self.assertEqual(battle.fixed_receipt(lines, window, "exposure")["active"]["frames"], 1)
+        for old, new in (("passes=3", "passes=1"), ("draws=5", "draws=1"),
+                         ("joins=1", "joins=0"), ("bytes=292", "bytes=288"), ("colorViews=3", "colorViews=1")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "exposure")
+
     def test_joined_output_requires_two_real_submissions(self):
         lines = []
         for line in recording():

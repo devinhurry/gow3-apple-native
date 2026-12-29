@@ -342,6 +342,13 @@ static id<MTLTexture> g3SurfaceReject(G3SurfaceFailure *failure,G3IndexedStage s
     desc.storageMode = MTLStorageModePrivate;
     desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
     desc.usage |= MTLTextureUsagePixelFormatView;
+#if G3_PLAY_ASPECT
+    // The last two exposure targets can be produced by a single dispatch.
+    // Incomplete draws can still use them as ordinary render attachments.
+    if (format==MTLPixelFormatRG16Float && samples==1 &&
+        ((size.width==8 && size.height==9) || (size.width==1 && size.height==1)))
+        desc.usage|=MTLTextureUsageShaderWrite;
+#endif
     if (format==MTLPixelFormatRG16Float && draw->width==1 && draw->height==1)
         desc.storageMode=MTLStorageModeShared;
     if (samples>1) {
