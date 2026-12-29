@@ -186,10 +186,12 @@ def compile_variant(args, work, output, old, raw):
     return image, sid, number, dict(options=tools[3]["tuning"], guest=base_report, supplement=extra_report)
 
 
-def captured_seed(entries, sid, seed, captures):
+def captured_seed(entries, sid, seed, captures, previous=None):
     # Require first-use captures for this exact output. Never relabel the
     # old seed or import a device's pso_user.tsv as a portable manifest.
     groups = [pso_seed.iter_rows(seed, pso_seed.SEED_MAGIC, sid)]
+    if previous is not None:
+        groups.append(pso_seed.iter_rows(previous, pso_seed.SEED_MAGIC, sid))
     for path in captures:
         rows = pso_seed.parse(pso_seed.read_bounded(path), pso_seed.CAPTURE_MAGIC, sid)
         if not rows:
@@ -204,7 +206,8 @@ def repack(args, work, output):
     old = plistlib.loads((args.bundle / "Pair.plist").read_bytes())
     if old.get("play") is not True:
         raise ValueError("Expected a paired Play bundle")
-    pso_seed.authenticate(pso_seed.read_bounded(args.bundle / "pso_manifest.tsv"), old)
+    previous = pso_seed.read_bounded(args.bundle / "pso_manifest.tsv")
+    pso_seed.authenticate(previous, old)
     raw = shader_image.read_native(args.touchnx, args.image, old)
     if args.pair_only:
         image, sid, number = args.image, old["shader_id"], old["seed_fingerprint"]
@@ -214,9 +217,11 @@ def repack(args, work, output):
     pins, seed = build.bundled_play_pins(args.touchnx, args.profile, image, binding_cache=args.cache)
     if pins["shader_id"] != sid or pins["seed_fingerprint"] != number:
         raise ValueError("Repacked image does not match the verified program set")
-    if args.capture:
+    if args.capture or args.pair_only:
         entries = shader_image.resources(args.touchnx).dm_entries(image)
-        seed = captured_seed(entries, sid, seed, args.capture)
+        # Re-pairing keeps prior observations of this exact image, including
+        # ones that weren't triggered a second time. Retuning starts fresh.
+        seed = captured_seed(entries, sid, seed, args.capture, previous if args.pair_only else None)
         pins["bundled_pso"] = dict(version=1, bytes=len(seed), sha256=hashlib.sha256(seed).digest())
     pipelines = pso_seed.bundled_bytes(seed, pins)["rows"]
     pins["internal_profiles"] = paired_profiles.MANIFEST

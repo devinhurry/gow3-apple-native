@@ -2,6 +2,16 @@
 
 2026-12-30 · `main` · CUSA01740 01.00 · Mac 原生 ARM64 回放
 
+**M2 mini 固定 720p 后段实战仍未达到 120 FPS。** 离线重编保留了原来的绘制、纹理和读回。合并 235 条实采预热记录后，独立缓存首轮 96.797 FPS，复用后 97.222 FPS，1% low 为 21.554 和 47.405 FPS。另一组高绘制量对照中新旧包均约 83 FPS。未切换发行版图形包。
+
+下一轮先用同包热缓存记录 PM4 录制结束、实际提交和 GPU 起止时间。97.222 FPS 这一轮 GPU 覆盖 8.116 ms，队列空档 2.163 ms。若大部分空档期间下一笔工作已经提交，优先查队列依赖。若提交晚，按同一提交号查录制和提交前等待。保留高绘制量的反序复测，单独核对超过 8⅓ ms 的间隔数。
+
+**不要用旧窗口判定首战达到 120 FPS。** 固定 720p、1×、保留运动矢量的短窗口曾得到 138.655 和 132.018 FPS，但两次末帧都在开场对白。按帧号发出的输入得到了确认，游戏进度仍有差异。现在用 `--late-combat` 在原锚点 +2100 开始取完整 720 次输出，单独核对末帧、工作量和最慢区间。参见[重编与实测](metal4-battle-ab.md#retune-m2-20261230)和[主线账本](main-fps-ledger.md#retune-m2-20261230)。
+
+**运动矢量 B 继续只用于诊断。** 两轮 A 对 A 固定步长对照的最后 720 张输出没有任何相同的完整摘要，绘制序列也不同。继续验证 B 需要同一帧的输入快照。不能把相同的手柄记录当成相同的 GPU 输入。
+
+## 前一轮运动矢量实验
+
 **换机 A/B 已完成。下一步用相同的绘制序列核验画面和读回。** M2 mini 的两轮独立进程对照及两轮交替实验确认，动态模糊关闭时从源头进入空列表出口，可以消除两种运动矢量绘制。配对测得 GPU 完成间隔平均缩短 0.499 ms，实验组仍为 8.742 ms，超过 120 FPS 的 8.333 ms。B 只用于诊断。参见[实验与验证缺口](metal4-battle-ab.md#velocity-m2-20261230)和[主线成绩](main-fps-ledger.md#velocity-m2-20261230)。
 
 1. 固定同一帧的实际命令、绑定、初始附件内容和可见性状态，先在两次独立运行中验证 A 对 A 可重复。避免在同一提交里反复编码整帧。无法对齐输入或复现对照时，停止等价性判断。
@@ -60,6 +70,51 @@ cat "$W/velocity.json"
 ```
 
 本次 A / B 的 `unit` 摘要前缀为 `b4bbd9dd2295` / `a42edcb8f125`。不同主线可能影响源码。遇到未校验的函数、配置或图形包直接检查输入，不要放宽摘要校验。
+
+## 固定 720p 重编与后段复测
+
+按上面的准备步骤核验本机外置卷和输入。另设 `CACHE` 为自己的 SPIR-V 目录，`BUNDLE` 必须包含当前 Play 生成并与原图形包配对的预热清单。使用新的实验目录，下面的构建不需要先编译 B。工作目录与 profile 要在同一卷，三份启动文件用硬链接。保持原始文件只读。图形包、采集和测试存档只留在本机。
+
+```zsh
+set -eu
+umask 077
+EXP="$GAME/_build/experiments/retune-$(date +%Y%m%d-%H%M%S)"
+mkdir "$EXP" "$EXP/tmp" "$EXP/home"
+mkdir -p "$EXP/home/Library/Caches"
+export TMPDIR="$EXP/tmp" PYTHONDONTWRITEBYTECODE=1
+unset G3_AOT_SURFACE_CACHE G3_AOT_HALF_PARTICLES G3_AOT_WAD_BUDGET G3_IOS_FIRST_BATTLE_BUILD
+{ date; git rev-parse HEAD; stat -f '%d:%i %N' "$EXP"; echo "pid=$$ retune 1x running, clean on success, interrupted 48h"; } > "$EXP/status"
+
+W="$EXP/_ios-arm64-build"
+R="$EXP/variant"
+HOME="$EXP/home" G3_OFFLINE_TUNE=alpha,focus,lighting,offsets,packed_lights,rigid_depth,skinning,volume \
+  python3.12 -B tests/mac_retune.py --image "$SHADERS" --bundle "$BUNDLE" \
+  --cache "${CACHE:?}" --profile "$PROFILE" --touchnx "$TN" --out "$R"
+python3.12 -B tests/mac_velocity.py build --control-only --work "$W" \
+  --resources "$RES" --profile "$PROFILE" --touchnx "$TN" --deps "$DEPS" \
+  --shaders "$R/shaders.img" --jobs 4 > "$EXP/build.log" 2>&1
+```
+
+先看 `variant/tuning.json`。本机按 SPIR-V 内容摘要匹配后，基础库改动 5 项，补充库改动 62 项，缺失 6 项保留原程序。已改动程序的原始编译、链接结果必须能复现旧 AIR。所有其他程序要核验最终指令。工具只归一化编译器版本和匿名类型编号。改写后的程序仍需实测画面和读回。不要把此图形包作为正式版发布。
+
+```zsh
+run_late_case() {
+  local folder="$1" run="$2"
+  shift 2
+  python3.12 -B tests/mac_velocity.py run --work "$W" --arm A --rom "$ROM" \
+    --shaders "$R/shaders.img" --bundle "$folder" --run-dir "$EXP/$run" \
+    --late-combat "$@" > "$EXP/$run.out" 2>&1
+}
+run_late_case "$R/Game" first --capture-pso
+HOME="$EXP/home" python3.12 -B tests/mac_retune.py --pair-only \
+  --image "$R/shaders.img" --bundle "$R/Game" --cache "$CACHE" \
+  --profile "$PROFILE" --touchnx "$TN" --out "$EXP/paired" \
+  --capture "$EXP/first/pso_seed_capture.tsv"
+run_late_case "$EXP/paired/Game" repeat
+run_late_case "$EXP/paired/Game" batch --batch-query-post
+```
+
+只接受本轮新写入且完整图形包编号匹配的采集。可重复给出 `--capture` 合并多次同包实采。同一图形包用 `--pair-only` 时会保留通过配对校验的旧清单行，合并后再核对导出和阶段。重编图形包时重新采集。第二阶段重新生成 Game 目录，复用原图形包。上面三轮共用缓存，后两轮不能说明全新缓存的预热效果。每轮分别看 `run_ok`、`raw_720`、76 次相对输入确认及末帧。报告真实新绘制、像素变化、Metal 输出与 1% low，禁止用开场或插帧数代替实战成绩。
 
 ## 对照顺序
 

@@ -72,3 +72,9 @@ class Retune(unittest.TestCase):
                 result = rt.captured_seed({}, sid, seed, [path, path])
                 verify.assert_called_once_with({}, sid, result)
                 self.assertEqual(result.decode().count(row), 1)
+                other = 'C\t["second",["C",[0,"extra"]],"C"]\n'
+                previous = seed + other.encode()
+                combined = rt.captured_seed({}, sid, seed, [path], previous)
+                self.assertEqual(combined.decode().splitlines()[2:], [other.strip(), row.strip()])
+                with self.assertRaisesRegex(ValueError, "identity"):
+                    rt.captured_seed({}, sid, seed, [path], previous.replace(sid.encode(), b"2" * 64))
