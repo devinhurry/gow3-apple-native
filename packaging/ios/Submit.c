@@ -77,7 +77,7 @@ extern bool g3AirNativeVertPlusWorldAuthorized(void);
 #include <unistd.h>
 #include <time.h>
 
-#include <pthread/qos.h>
+#include "PM4Worker.h"
 #include "third_party/ps4-native-mac/submit_qos.inc"
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
 #include <mach/mach.h>
@@ -1026,6 +1026,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
  * particular WAIT_REG_MEM can depend on the submitting CPU thread consuming
  * the preceding flip. A synchronous implementation deadlocks there. */
 typedef struct {
+    G3PM4Item work;
     uint32_t total;
 #if G3_AIR_WIDE_NEXT_BOUNDARY
     uint64_t airRank;
@@ -1040,6 +1041,7 @@ typedef struct {
 } Submission;
 
 static dispatch_queue_t ring;
+static bool dedicatedPM4;
 static pthread_once_t once=PTHREAD_ONCE_INIT;
 static atomic_int failed;
 void g3_submit_failed(void) { atomic_store(&failed,1); }
@@ -1056,7 +1058,7 @@ static void gnmReportProvenance(void) {
     int rel=0,queueRel=0;
     qos_class_t qos=QOS_CLASS_UNSPECIFIED;
     int qosError=pthread_get_qos_class_np(pthread_self(), &qos, &rel);
-    unsigned queueQos=(unsigned)dispatch_queue_get_qos_class(ring,&queueRel);
+    unsigned queueQos=dedicatedPM4 ? 0 : (unsigned)dispatch_queue_get_qos_class(ring,&queueRel);
     thread_extended_info_data_t extended;
     mach_msg_type_number_t count=THREAD_EXTENDED_INFO_COUNT;
     thread_t thread=mach_thread_self();
@@ -1184,7 +1186,16 @@ static void make_ring(void) {
     initiatedQueue=provenance && g3_mobile_env_flag("G3_GNM_QOS_USER_INITIATED");
     if (initiatedQueue) attr=dispatch_queue_attr_make_with_qos_class(attr,QOS_CLASS_USER_INITIATED,0);
 #endif
-    ring=dispatch_queue_create("org.gow3pc.ios.gnm",attr);
+    dedicatedPM4=g3RenderFlag("G3_PM4_THREAD");
+    if (dedicatedPM4) {
+        qos_class_t qos=elevatedSubmitQoS ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_DEFAULT;
+#if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
+        if (initiatedQueue) qos=QOS_CLASS_USER_INITIATED;
+#endif
+        g3PM4Start(qos);
+    } else {
+        ring=dispatch_queue_create("org.gow3pc.ios.gnm",attr);
+    }
 }
 
 #if G3_TRACK_GUEST_EOP
@@ -1344,7 +1355,10 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
     }
     pthread_once(&once,make_ring);
     if (elevatedSubmitQoS) gnm_raise_submit_thread_qos();
-    if (atomic_exchange(&boundary,0)) dispatch_sync_f(ring,NULL,drained);
+    if (atomic_exchange(&boundary,0)) {
+        if (dedicatedPM4) g3PM4Post(NULL,NULL,drained);
+        else dispatch_sync_f(ring,NULL,drained);
+    }
     if (atomic_load(&failed) || gow3_ios_stopping()) return (int32_t)0x80d11000;
     if (!count) return 0;
     size_t bytes=0;
@@ -1393,7 +1407,8 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
         airObserveLater(r);
     }
 #endif
-    dispatch_async_f(ring,job,process);
+    if (dedicatedPM4) g3PM4Post(&job->work,job,process);
+    else dispatch_async_f(ring,job,process);
 #if G3_AIR_WIDE_NEXT_BOUNDARY
     pthread_mutex_unlock(&airIngressLock);
 #endif

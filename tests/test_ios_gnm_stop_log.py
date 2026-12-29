@@ -1,5 +1,6 @@
 """Exercise the real serial PM4 stop path and rotating Darwin log on ARM64."""
 from pathlib import Path
+from itertools import product
 import os
 import platform
 import re
@@ -26,6 +27,16 @@ class GnmStopLog(unittest.TestCase):
         required = set(re.findall(r'"((?:GNM|Metal(?: 4)?) [^"\n]+)"', originals))
         required = {name for name in required if not re.search(r"[%=]", name)}
         self.assertEqual(required, labels)
+
+    @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64",
+                         "requires Darwin pthread QoS")
+    def test_pm4_worker_order_and_synchronous_boundaries(self):
+        with tempfile.TemporaryDirectory(prefix="g3-pm4-") as tmp:
+            binary = Path(tmp) / "test"
+            subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-std=gnu11",
+                            "-Wall", "-Wextra", "-Werror", "-O2", "-I", IOS, TESTS / "pm4_worker.c",
+                            "-o", binary], check=True, timeout=30)
+            subprocess.run([binary], check=True, timeout=10)
 
     @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64",
                          "requires Apple Silicon and Darwin stdio")
@@ -61,11 +72,12 @@ class GnmStopLog(unittest.TestCase):
                 objects.append(obj)
             binary = root / "test"
             subprocess.run([*compiler, "clang++", *objects, "-o", binary], check=True, timeout=30)
-            for case, expected in cases.items():
-                with self.subTest(case=case):
-                    docs = root / case
+            for dedicated, (case, expected) in product(("0", "1"), cases.items()):
+                with self.subTest(case=case, dedicated=dedicated):
+                    docs = root / f"{case}-{dedicated}"
                     docs.mkdir()
-                    child = subprocess.Popen([binary, docs, case], env={**os.environ, "G3_METAL_STATS": "0"})
+                    env = {**os.environ, "G3_METAL_STATS": "0", "G3_PM4_THREAD": dedicated}
+                    child = subprocess.Popen([binary, docs, case], env=env)
                     try:
                         deadline = time.monotonic() + 3
                         text = ""

@@ -261,6 +261,16 @@ The old `org.gow3pc.ios.play` app is a different iOS app: a new official build
 will not update it in place or automatically inherit its files, saves or
 settings. Keep the old app and back up its data before switching.
 
+## Optional PM4 worker
+
+Set `G3_PM4_THREAD=1` before launching Play or Mac replay to run PM4
+translation and binding on a dedicated pthread. The default serial dispatch
+queue and the dedicated worker both feed the existing Metal 4 encoder
+thread. Leave `DM_NVN_ENC_THREAD` unset for that path. The PM4 worker reads
+its setting when the first submission initializes the ring. Restart to
+change modes. Commands stay in submission order and the next frame waits
+at the same boundary in both modes.
+
 ## Optional GPU completion diagnostics
 
 Ordinary iPhone and Mac builds omit the EOP writer tracker and snapshot
