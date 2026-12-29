@@ -130,7 +130,7 @@ static void flow(void) {
     assert(fg.native && fg.slots==2 && fg.top==2 && fg.levels==3);
     uint64_t history[3]={2,1,0};
     G3FlowPlan p=g3FlowPlan(fg,history,3,2,false,true);
-    assert(p.match && p.older==p.current && p.previous!=p.current);
+    assert(p.match && p.older==p.current && p.previous!=p.current && p.historyFrame==1);
     assert(p.dispatches==11 && p.copies==2);
     assert(!g3FlowPlan(fg,history,3,2,true,true).match);
     assert(!g3FlowPlan(fg,history,3,2,false,false).match);
@@ -138,11 +138,11 @@ static void flow(void) {
     assert(!g3FlowPlan(fg,history,5,4,false,true).match);
     history[1]=0;
     p=g3FlowPlan(fg,history,3,2,false,true);
-    assert(p.match && p.older==p.previous);
+    assert(p.match && p.older==p.previous && p.historyFrame==2);
     G3FlowLayout vectors=g3FlowLayout(G3RGStrict,1280,720,true);
     assert(vectors.native && vectors.top==4 && vectors.levels==5);
     p=g3FlowPlan(vectors,history,3,2,false,false);
-    assert(p.match && p.dispatches==13 && p.copies==1);
+    assert(p.match && !p.historyFrame && p.dispatches==13 && p.copies==1);
     p=g3FlowPlan(vectors,history,1,0,false,false);
     assert(!p.match && p.dispatches==5 && !p.copies);
 }

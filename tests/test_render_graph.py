@@ -59,6 +59,47 @@ class RenderGraph(unittest.TestCase):
             with self.assertRaises(ValueError):
                 video_graph_receipt(rows, "mixed")
 
+    def test_display_graph_follows_both_inputs_and_positive_callbacks(self):
+        from mac_battle import display_graph_receipt, presentation_statistics
+        lines = []
+        for n in range(1, 61):
+            lines += [f"[graph-source] {n} {n+80} 2 {n+3} 1 {int(n==1)} 1",
+                      f"[graph-flip] {n} {n+100} 2 {n}",
+                      f"VideoOut guest-eop job={n+100} slot=2 writerSlot=2 write={n} directMatch=1"]
+        lines += ["Mac presentation at 55: 2.010 picture=133 previous=132 history=131 spatial=1",
+                  "Mac presentation at 55: 2.000 picture=132 previous=0 history=0 spatial=1",
+                  "Mac presentation at 56: 0.000 picture=133 previous=0 history=0 spatial=1",
+                  "Mac presentation at 57: 2.030 picture=133 previous=0 history=0 spatial=1"]
+        receipt = display_graph_receipt(lines, {60}, "hybrid", True)
+        self.assertEqual((receipt["direct_pairs"], receipt["direct_originals"], receipt["unconfirmed"]), (1, 2, 1))
+        self.assertEqual((receipt["continued_history"], receipt["depth"], receipt["hybrid"]), (2, 2, 2))
+        self.assertEqual((receipt["direct_history"], receipt["older"], receipt["spatial"]), (1, 1, 3))
+        self.assertEqual(presentation_statistics(lines, {60})["confirmed"], 3)
+        for i, value in [(-4, "Mac presentation at 55: 2.010 picture=133 previous=131 history=130 spatial=1"),
+                         (-4, "Mac presentation at 55: 2.010 picture=133 previous=0 history=0 spatial=1"),
+                         (-4, "Mac presentation at 55: 0.000 picture=133 previous=132 history=131 spatial=1"),
+                         (-3, "Mac presentation at 55: 2.000 picture=999 previous=0 history=0 spatial=1"),
+                         (-3, "Mac presentation at 55: 2.000"),
+                         (0, "[graph-source] 1 81 2 4 1 0 1"),
+                         (3, "[graph-source] 2 82 2 6 1 0 1"),
+                         (4, "[graph-flip] 2 102 1 2"),
+                         (-4, lines[-4].replace("history=131", "history=130")),
+                         (-4, lines[-4].replace("spatial=1", "spatial=0")),
+                         (-3, lines[-3].replace("history=0", "history=131")),
+                         (152, lines[152].replace("directMatch=1", "directMatch=0")),
+                         (3, lines[0]), (-3, lines[-4])]:
+            bad = lines.copy()
+            bad[i] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                display_graph_receipt(bad, {60}, "hybrid", True)
+        # A second, valid presentation cannot hide a missing writer.
+        with self.assertRaises(ValueError):
+            display_graph_receipt(lines + ["Mac presentation at 58: 2.050 picture=134 previous=0 history=0 spatial=1"]
+                                  + [lines[161]], {60}, "hybrid", True)
+        for mode, generate in (("temporal", True), ("spatial", True), ("hybrid", False)):
+            with self.assertRaises(ValueError):
+                display_graph_receipt(lines, {60}, mode, generate)
+
     def test_battle_graph_scene_selection(self):
         from mac_battle import battle_graph_environment
         for height in (360, 432, 540, 720, 1080, None):
@@ -70,7 +111,7 @@ class RenderGraph(unittest.TestCase):
         log = ("render-graph mode=2 ops=5 geometry=4 post=1 native_post=0 joined=0 output_pairs=0 exposure_pairs=0 direct_z1=0 direct_z2=0 grade_fetch=0 composite_z2=0 reuse_enabled=0 eligible=3 native=3 changes=2 "
                "filter=2 native_filter=1 raw=2 war=2 waw=0 no_blend=3 no_stencil=0 visible=3 indirect=2 feedback=1 "
                "copy=0 ambient=0 volume=0 embedded=0 native_dispatch=0 "
-               "snapshot=0 color_resolve=0 resolve_stores=0 resolve_hits=0 shadow_stores=0 shadow_hits=0 depth_resolve=0 scanout=0 scanout_hits=0 migrate=0 native_internal=0 preserved=0 reused=0 clears=0 folded=0 standalone=0 depth_sync=0 "
+               "snapshot=0 color_resolve=0 resolve_stores=0 resolve_hits=0 shadow_stores=0 shadow_hits=0 depth_resolve=0 scanout=0 scanout_hits=0 migrate=0 temporal_depth=0 temporal_hits=0 native_internal=0 preserved=0 reused=0 clears=0 folded=0 standalone=0 depth_sync=0 "
                "queries=0 releases=0 dma=0 flushes=0 delivered=0 "
                "draw_packets=5 conditional=3 culled=0 passed=1 disabled=0 gpu_predicated=2 "
                "dispatch_packets=0 empty_dispatch=0 dma_packets=0 empty_dma=0 no_work=0 jobs=1 final=1")
@@ -101,6 +142,13 @@ class RenderGraph(unittest.TestCase):
         for invalid in (scaled.replace("scanout_hits=1", "scanout_hits=2"),
                         scaled.replace("migrate=1", "migrate=0"),
                         scaled.replace("native_internal=3", "native_internal=2")):
+            with self.assertRaises(ValueError):
+                render_graph_receipt([invalid], "mixed")
+        temporal = (log.replace("ops=5", "ops=7").replace("temporal_depth=0", "temporal_depth=2")
+                    .replace("temporal_hits=0", "temporal_hits=1").replace("native_internal=0", "native_internal=2"))
+        self.assertEqual(render_graph_receipt([temporal], "mixed")["temporal_hits"], 1)
+        for invalid in (temporal.replace("temporal_hits=1", "temporal_hits=2"),
+                        temporal.replace("native_internal=2", "native_internal=1")):
             with self.assertRaises(ValueError):
                 render_graph_receipt([invalid], "mixed")
         resolve = (log.replace("ops=5", "ops=6").replace("color_resolve=0", "color_resolve=1")

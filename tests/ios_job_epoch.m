@@ -26,7 +26,9 @@
 
 void g3_host_video_closed(void) {}
 void g3_host_frame(id<MTLTexture> image,int rendered) { (void)image; (void)rendered; }
-void g3_host_presented(double time) { (void)time; }
+void g3_host_presented(double time,uint64_t picture,uint64_t previous,uint64_t history,int spatial) {
+    (void)history; (void)spatial; (void)time; (void)picture; (void)previous;
+}
 
 static id currentAllocator(G3MetalReplay *replay) {
     Ivar field=class_getInstanceVariable(G3MetalReplay.class, "_active");

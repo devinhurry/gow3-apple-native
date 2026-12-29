@@ -227,7 +227,9 @@ int main(void) {
                             "-Werror", "-I", IOS, pathlib.Path(__file__).with_name("ios_play_output.m"),
                             "-framework", "Foundation", "-framework", "AppKit", "-framework", "MetalKit",
                             "-framework", "Metal", "-framework", "MetalFX", "-o", out], check=True)
-            subprocess.run([out], env=dict(os.environ, MTL_DEBUG_LAYER="1"), check=True)
+            layer = os.environ.get("G3_TEST_SPATIAL_DEBUG_LAYER", "1")
+            self.assertIn(layer, ("0", "1"))
+            subprocess.run([out], env=dict(os.environ, MTL_DEBUG_LAYER=layer), check=True)
 
     @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64" and
                          int(platform.mac_ver()[0].split(".")[0]) >= 26, "requires macOS 26 and Apple Silicon")

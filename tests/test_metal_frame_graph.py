@@ -107,6 +107,21 @@ class FrameGraph(unittest.TestCase):
         with self.assertRaises(ValueError):
             fixture(trace, log.replace("2bde139bde4ef56e", "6d2dc8a47f6d9c23"))
 
+    def test_temporal_depth_checks_the_actual_sampled_image_and_output(self):
+        source = dict(role="sample", slot=0, format=260, width=8, height=4, samples=2, root="z")
+        target = dict(role="write", slot=1, format=55, width=8, height=4, samples=1, root="r")
+        node = dict(kind="C", count=0, images=[source, target],
+                    programs=[dict(op="temporal-depth", size=[8, 4, 2])])
+        self.assertEqual(graph.stage(node, set()), "时域深度提取")
+        for change in (dict(root="z"), dict(slot=0), dict(format=260), dict(samples=2), dict(width=4)):
+            with self.assertRaises(ValueError):
+                graph.stage(dict(node, images=[source, dict(target, **change)]), set())
+        source.update(samples=1)
+        with self.assertRaises(ValueError):
+            graph.stage(node, set())
+        node["programs"][0]["size"][2] = 1
+        self.assertEqual(graph.stage(node, set()), "时域深度提取")
+
     def test_exposure_tail_tracks_both_outputs(self):
         images = [dict(role=role, slot=i, width=w, height=h, samples=1, root=str(i), format=65)
                   for i, (role, w, h) in enumerate([("sample", 40, 45), ("write", 8, 9), ("write", 1, 1)])]
@@ -219,6 +234,20 @@ class FrameGraph(unittest.TestCase):
         self.assertEqual([r["flip"] for r in comparison["frames"]], list(range(43, 49)))
         with self.assertRaisesRegex(ValueError, "Previous flip"):
             graph.frame((jobs, graph.read_log(logs[1:]), summary), 50)
+
+    def test_display_includes_delayed_interpolation_reads(self):
+        log = LOG + """
+[graph-source] 43 31 2 140 1 0 1
+Mac presentation at 44: 1.050 picture=31 previous=30 history=29 spatial=1
+Mac presentation at 45: 0.000 picture=31 previous=0 history=0 spatial=1
+Mac presentation at 45: 1.100 picture=32 previous=31 history=30 spatial=1
+Mac presentation at 46: 1.150 picture=33 previous=32 history=31 spatial=1"""
+        self.assertEqual(fixture(log=log)["display"]["confirmed"],
+                         dict(original=0, endpoint=1, previous=1, history=1, spatial=1))
+        for bad in (log.replace("43 31 2", "43 31 1"), log.replace("history=31", "history=30"),
+                    log.replace("history=29 spatial=1", "history=29 spatial=0")):
+            with self.assertRaises(ValueError):
+                fixture(log=bad)
 
     def test_ping_pong_requires_binding_not_just_load(self):
         nodes = [dict(id=i, images=[dict(role="color", resource=r, width=8, height=4,

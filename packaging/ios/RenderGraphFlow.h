@@ -12,6 +12,9 @@ typedef struct {
 
 typedef struct {
     unsigned current,previous,older;
+    // Warp also reads an older color for its stationary-pixel test. Keep
+    // the actual version before the two-slot plan overwrites that slot.
+    uint64_t historyFrame;
     unsigned dispatches,copies;
     bool match;
 } G3FlowPlan;
@@ -38,6 +41,7 @@ static inline G3FlowPlan g3FlowPlan(G3FlowLayout layout,const uint64_t history[3
                last==frame-1 && history[p]==last;
     if (!match || frame<3 || history[older]!=frame-2) older=p;
     return (G3FlowPlan){.current=k,.previous=p,.older=older,.match=match,
+        .historyFrame=match && !layout.vectorsOnly ? history[older] : 0,
         .copies=(layout.vectorsOnly ? 0u : 1u)+match,
         .dispatches=layout.levels+(match ? layout.top+1+3+(layout.vectorsOnly ? 0 : 2) : 0)};
 }

@@ -10,7 +10,7 @@ typedef enum { G3RGReference, G3RGObserve, G3RGMixed, G3RGStrict } G3RGMode;
 typedef enum {
     G3RGGeometry, G3RGPost, G3RGClear, G3RGDepthSync, G3RGCopy, G3RGAmbient, G3RGVolume, G3RGEmbedded,
     G3RGQuery, G3RGRelease, G3RGDma, G3RGFlush, G3RGSnapshot, G3RGColorResolve, G3RGDepthResolve,
-    G3RGScanout, G3RGMigrate, G3RGNoWork, G3RGKindCount
+    G3RGScanout, G3RGMigrate, G3RGTemporalDepth, G3RGNoWork, G3RGKindCount
 } G3RGKind;
 
 typedef enum {
@@ -70,7 +70,7 @@ typedef struct G3RenderGraph {
         uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved, reused;
         uint64_t clearLoads, clearPasses, directDepth[2], gradeFetches, compositeReads;
         uint64_t resolveStores, resolveHits, shadowStores, shadowHits;
-        uint64_t exposurePairs,outputPairs,scanoutTableHits;
+        uint64_t exposurePairs,outputPairs,scanoutTableHits,temporalDepthHits;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
     } stats;
     bool lastNative, failed;
@@ -175,7 +175,7 @@ static inline bool g3RGDispatchKind(G3RGKind kind) {
 
 static inline bool g3RGInternal(G3RGKind kind) {
     return kind==G3RGSnapshot || kind==G3RGColorResolve || kind==G3RGDepthResolve ||
-           kind==G3RGScanout || kind==G3RGMigrate;
+           kind==G3RGScanout || kind==G3RGMigrate || kind==G3RGTemporalDepth;
 }
 
 // Use the latest predecessor of each hazard class. Earlier readers are

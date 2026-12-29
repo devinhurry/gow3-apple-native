@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter, defaultdict
 import json
+import math
 from pathlib import Path
 import runpy
 import statistics
@@ -109,6 +110,7 @@ def read_trace(lines):
 def read_log(lines):
     labels, flips = defaultdict(list), defaultdict(list)
     matches = Counter()
+    publications, uses = {}, defaultdict(Counter)
     timing = []
     for line in lines:
         if "[gpuprof]" in line:
@@ -123,8 +125,28 @@ def read_log(lines):
         elif line.startswith("[graph-flip] "):
             flip, ingress, slot, write = map(int, line.split()[1:])
             flips[ingress, slot, write].append(flip)
+        elif line.startswith("[graph-source] "):
+            flip, picture, slot, scene, depth, reset, hybrid = map(int, line.split()[1:])
+            require(flip not in publications, f"Duplicate publication for flip {flip}")
+            publications[flip] = dict(picture=picture, slot=slot, scene=scene, depth=depth, reset=reset, hybrid=hybrid)
+        elif line.startswith("Mac presentation at ") and " picture=" in line:
+            _, _, _, _, timestamp, *fields = line.split()
+            when = float(timestamp)
+            require(math.isfinite(when) and when >= 0, "Invalid drawable time")
+            if not when:
+                continue
+            values = {k: int(v) for k, v in (field.split("=") for field in fields)}
+            current, previous, older = values["picture"], values["previous"], values["history"]
+            require(current > 0 and ((not previous and not older) or
+                    (previous == current-1 and 0 < older <= previous and previous-older <= 1)),
+                    "Invalid drawable history")
+            uses[current]["endpoint" if previous else "original"] += 1
+            uses[current]["spatial"] += values["spatial"]
+            if previous:
+                uses[previous]["previous"] += 1
+                uses[older]["history"] += 1
     counters, totals = PROF["parse"](timing)
-    return counters, totals, labels, flips, matches
+    return counters, totals, labels, flips, matches, publications, uses
 
 
 def joined_output(node):
@@ -138,7 +160,7 @@ def joined_output(node):
 
 
 def join_job(job, evidence):
-    counters, totals, labels, flips, matches = evidence
+    counters, totals, labels, flips, matches, publications, uses = evidence
     key, nodes = job["job"], job["nodes"]
     measured = counters.get(key, [])
     require(key in totals and len(nodes) == totals[key]["encoders"] and nodes, f"Missing counters F{key}")
@@ -175,6 +197,17 @@ def join_job(job, evidence):
     require(out["ingress"] == job["ingress"] and out["write"] and "image" in out and len(receipt) == 1,
             f"F{key} has no unique matching VideoOut completion")
     job.update(flip=receipt[0], span_ms=totals[key]["span_ms"])
+    if publications:
+        pub = publications.get(job["flip"])
+        require(pub and pub["slot"] == out["slot"], f"F{key} has no matching ring publication")
+        # Include delayed feedback outside the FPS window. A source may be
+        # skipped for display yet still contribute to subsequent interpolation.
+        counts = uses[pub["picture"]]
+        if pub["scene"]:
+            require(counts["spatial"] == pub["hybrid"] * (counts["original"] + counts["endpoint"]),
+                    f"F{key} has inconsistent spatial scaling")
+        job["display"] = dict(pub, confirmed={k: counts[k] for k in
+                               ("original", "endpoint", "previous", "history", "spatial")})
 
 
 def dependencies(job):
@@ -306,6 +339,16 @@ def stage(n, main_colors):
     images = n["images"]
     program = n["programs"][0] if n["programs"] else {}
     shader = program.get("shader")
+    if any(p.get("op") == "temporal-depth" for p in n["programs"]):
+        require(n["kind"] == "C" and len(n["programs"]) == 1 and
+                [(i["role"], i["slot"], i["format"]) for i in images] ==
+                [("sample", 0, 260), ("write", 1, 55)], "Invalid temporal depth bindings")
+        source, target = images
+        require(source["root"] != target["root"] and source["samples"] in (1, 2) and target["samples"] == 1
+                and all(source[k] == target[k] for k in ("width", "height"))
+                and program["size"] == [source["width"], source["height"], source["samples"]],
+                "Invalid temporal depth extent or sample count")
+        return "时域深度提取"
     if n["kind"] == "B":
         return "曝光回读" if any(i["role"] == "readback" for i in images) else "纹理复制"
     if n["kind"] == "C":
@@ -462,6 +505,16 @@ def frame(capture, key):
     job.update(anchor=summary["anchor"], device=summary["pass_split_policy"]["device"],
                within_tolerance=summary["reference_inputs_within_tolerance"])
     dependencies(job)
+    if summary.get("display_graph"):
+        require("display" in job, f"Missing display provenance F{key}")
+        extracts = [n for n in job["nodes"] if n["programs"] and n["programs"][0]["op"] == "temporal-depth"]
+        if job["display"]["depth"]:
+            require(len(extracts) == 1, f"Missing or ambiguous temporal depth write F{key}")
+            dst = extracts[0]["id"]
+            producers = [src for src, target, _, plane, role in job["edges"]
+                         if target == dst and plane == "depth" and role == "sample"]
+            require(len(producers) == 1, f"Missing or ambiguous depth producer F{key}")
+            job["display"].update(depth_writer=producers[0], extraction=dst)
     annotate(job)
     return job
 
@@ -478,6 +531,8 @@ def compare(capture):
         groups = {g["stage"]: g["us"] for g in job["groups"] if not g["missing"]}
         rows.append(dict(job=key, flip=job["flip"], draws=job["draws"], span_ms=job["span_ms"],
                          encoder_us=job["encoder_us"], stages=groups, color_resolves=job["color_resolves"]))
+        if "display" in job:
+            rows[-1]["display"] = job["display"]
     common = set.intersection(*(set(r["stages"]) for r in rows))
     medians = {name: round(statistics.median(r["stages"][name] for r in rows), 2) for name in sorted(common)}
     return dict(frames=rows, median_us=medians)

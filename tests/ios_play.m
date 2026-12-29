@@ -31,7 +31,7 @@ static __weak G3Screen *readbackScreen;
 static _Atomic unsigned currentOutput;
 static _Atomic uint64_t hostDraws, hostVideoOutSize;
 static BOOL benchmark;
-static BOOL interactive;
+static BOOL interactive,graphDisplay;
 #if G3_AIR_CHECKPOINT_READ
 extern bool g3AirCheckpointPayloadRead(void);
 static BOOL airGaiaManual;
@@ -420,10 +420,13 @@ static void snapshot(id<MTLTexture> image) {
 
 // The callback's arrival window and the drawable's presentation time are
 // distinct. A zero time is deliberately not counted as a displayed frame.
-void g3_host_presented(double when) {
+void g3_host_presented(double when,uint64_t picture,uint64_t previous,uint64_t history,int spatial) {
     if (!interactive) return;
     if (benchmark) {
-        printf("Mac presentation at %u: %.9f\n",atomic_load(&currentOutput),when);
+        if (graphDisplay)
+            printf("Mac presentation at %u: %.9f picture=%llu previous=%llu history=%llu spatial=%d\n",
+                   atomic_load(&currentOutput),when,picture,previous,history,spatial);
+        else printf("Mac presentation at %u: %.9f\n",atomic_load(&currentOutput),when);
         return;
     }
     if (!(when>0) || !isfinite(when)) return;
@@ -944,13 +947,18 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     __block int exitCode=5;
     NSThread *guest=[[NSThread alloc] initWithBlock:^{
         @autoreleasepool {
+            int ok=1;
 #if G3_PLAY_ASPECT
             if (!benchmark) [screen prepareTemporalForOutput:launchPixels error:NULL];
+            else if (graphDisplay && screen.upscaleMode>=G3UpscaleTemporal &&
+                     ![screen prepareTemporalForOutput:launchPixels error:NULL]) {
+                fprintf(stderr,"Metal 4 temporal preparation failed\n");
+                ok=0;
+            }
 #endif
-            waitForPipelines(screen,host);
+            if (ok) waitForPipelines(screen,host);
             G3BootReport report={0};
-            int ok=1;
-            if (!atomic_load(&windowClosed)) {
+            if (ok && !atomic_load(&windowClosed)) {
                 int code=gow3_ios_boot(argv[4],argv[1],argv[5],screen.display,&report);
                 ok=reportRun(code,report,pins);
             }
@@ -1025,6 +1033,21 @@ int main(int argc, const char **argv) {
         G3Screen *screen=[G3Screen new];
 #if G3_PLAY_ASPECT
         if (interactive) screen.upscaleMode=g3SupportsUpscale(screen.device,G3UpscaleDefault) ? G3UpscaleDefault : G3UpscaleOff;
+        const char *upscale=getenv("G3_TEST_UPSCALE");
+        if (upscale) {
+            if (!interactive || !benchmark || !getenv("G3_GRAPH_DISPLAY")) return 2;
+            graphDisplay=YES;
+            G3UpscaleMode mode;
+            if (!strcmp(upscale,"spatial")) mode=G3UpscaleSpatial;
+            else if (!strcmp(upscale,"temporal")) mode=G3UpscaleTemporal;
+            else if (!strcmp(upscale,"hybrid")) mode=G3UpscaleHybrid;
+            else return 2;
+            if (!g3SupportsUpscale(screen.device,mode)) {
+                fprintf(stderr,"Metal 4 upscaler unsupported: %s\n",upscale);
+                return 2;
+            }
+            screen.upscaleMode=mode;
+        }
         int limit=g3MacFPSLimit(getenv("G3_MAC_FPS_LIMIT"));
         const char *fg=getenv("G3_FRAMEGEN");
         if (limit<0 || (fg && strcmp(fg,"1") && strcmp(fg,"0"))) {

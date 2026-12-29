@@ -325,7 +325,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     uint64_t _auditSlotDrain, _auditSlotSubmit;
 #endif
 #if defined(G3_HOST_EOP_PROBE)
-    BOOL _auditSnapshotPixels, _auditScanoutLive;
+    BOOL _auditSnapshotPixels, _auditScanoutLive, _graphDisplay;
 #endif
     G3EopSnapshot *_readingEop; // only serial VideoOut consumes this slot
 #endif
@@ -1315,6 +1315,17 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     if (_graph.mode) {
         G3VideoGraph *v=&_videoGraph;
         g3VideoPublish(v,&video);
+#if defined(G3_HOST_EOP_PROBE) && G3_PLAY_ASPECT
+        if (_graphDisplay && picture) {
+            // Ring and flip ordinals are different namespaces. Record both
+            // after GPU feedback, including repeats and temporal resets.
+            uint64_t ticket;
+            @synchronized(_displayRing) { ticket=_displayRing->picture; }
+            fprintf(stderr,"[graph-source] %llu %llu %d %llu %u %u %u\n",v->published,ticket,index,
+                    sceneView ? scene->frame : 0ull,sceneView && scene->depth!=nil,
+                    sceneView && _temporal->completed.reset,sceneView && picture->spatialAfterTemporal);
+        }
+#endif
         if (!(v->published%60))
             g3RenderLog("video-graph mode=%u published=%llu blank=%llu blit=%llu gamma=%llu native=%llu ring=%llu reused_commands=%llu rebound_sets=%llu",
                         (unsigned)_graph.mode,v->published,v->counts[G3VideoBlank],v->counts[G3VideoBlit],
@@ -3330,7 +3341,7 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
                 "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
                 "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
                 "snapshot=%llu color_resolve=%llu resolve_stores=%llu resolve_hits=%llu shadow_stores=%llu shadow_hits=%llu depth_resolve=%llu "
-                "scanout=%llu scanout_hits=%llu migrate=%llu native_internal=%llu preserved=%llu reused=%llu "
+                "scanout=%llu scanout_hits=%llu migrate=%llu temporal_depth=%llu temporal_hits=%llu native_internal=%llu preserved=%llu reused=%llu "
                 "clears=%llu folded=%llu standalone=%llu depth_sync=%llu "
                 "queries=%llu releases=%llu dma=%llu flushes=%llu delivered=%llu "
                 "draw_packets=%llu conditional=%llu culled=%llu passed=%llu disabled=%llu gpu_predicated=%llu "
@@ -3342,7 +3353,8 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
                 s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
                 s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],
                 s->kinds[G3RGColorResolve],s->resolveStores,s->resolveHits,s->shadowStores,s->shadowHits,s->kinds[G3RGDepthResolve],
-                s->kinds[G3RGScanout],s->scanoutTableHits,s->kinds[G3RGMigrate],s->internalNative,s->preserved,s->reused,
+                s->kinds[G3RGScanout],s->scanoutTableHits,s->kinds[G3RGMigrate],s->kinds[G3RGTemporalDepth],s->temporalDepthHits,
+                s->internalNative,s->preserved,s->reused,
                 s->kinds[G3RGClear],s->clearLoads,s->clearPasses,s->kinds[G3RGDepthSync],
                 s->kinds[G3RGQuery],s->kinds[G3RGRelease],s->kinds[G3RGDma],s->kinds[G3RGFlush],delivered,
                 p->draws,p->conditional,p->culled,p->passed,p->disabled,p->gpu,p->dispatches,
@@ -4041,6 +4053,9 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     _ps4ComputePair=g3RenderFlag("G3_PS4_COMPUTE_PAIR");
     if (_ps4ComputePair) puts("G3 PS4 compute pair enabled=1");
     _traceFetch=options.profile;
+#if defined(G3_HOST_EOP_PROBE)
+    _graphDisplay=g3RenderFlag("G3_GRAPH_DISPLAY");
+#endif
     if (!g3RGConfigure(&_graph,getenv("G3_GRAPH_OBSERVE"),getenv("G3_RENDER_GRAPH")) ||
         !g3RGOption(&_graph,getenv("G3_GRAPH_REUSE"),&_graph.reuseSnapshots) ||
         !g3RGOption(&_graph,getenv("G3_GRAPH_TILE_RESOLVE"),&_graph.tileResolve)) {
@@ -4304,10 +4319,11 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 // The callback reports a real display time, not a GPU completion or a flip.
 // Serialize updates because Metal may deliver presentation callbacks on
 // different threads. A zero time is not a confirmed presentation.
-- (void)recordPresentedTime:(CFTimeInterval)time {
+- (void)recordPresentedTime:(CFTimeInterval)time picture:(uint64_t)picture previous:(uint64_t)previous
+                    history:(uint64_t)history spatial:(BOOL)spatial {
 #if TARGET_OS_OSX && defined(GOW3_IOS_PLAY)
-    extern void g3_host_presented(double);
-    g3_host_presented(time);
+    extern void g3_host_presented(double,uint64_t,uint64_t,uint64_t,int);
+    g3_host_presented(time,picture,previous,history,spatial);
 #endif
     @synchronized (self) {
         ++_presentCallbacks;
@@ -4365,12 +4381,15 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         if (source!=[_displayRing textureForPicture:ticket]) return NO;
     }
     double presentAt=0;
-    uint64_t sourcePicture=0;
+    uint64_t sourcePicture=0,displayPicture=ticket,previousPicture=0,historyPicture=0;
     void (^shownCallback)(double)=nil;
 #if G3_PLAY_ASPECT
     if (plan) {
         presentAt=plan.at;
-        sourcePicture=plan.picture;
+        displayPicture=plan.picture;
+        previousPicture=plan.previous;
+        historyPicture=plan.history;
+        sourcePicture=previousPicture ? 0 : displayPicture;
         shownCallback=plan.shown;
     }
 #endif
@@ -4588,7 +4607,8 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
                         if (owner) atomic_fetch_add(&owner->_generatedPresented,1);
                     }
 #endif
-                    if (report) [weakSelf recordPresentedTime:shown.presentedTime];
+                    if (report) [weakSelf recordPresentedTime:shown.presentedTime picture:displayPicture previous:previousPicture
+                                                          history:historyPicture spatial:spatialPass];
                 }];
             }
             if (presentAt>0) [drawable presentAtTime:presentAt];

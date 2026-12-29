@@ -37,7 +37,7 @@ enum { G3FGSlots=3 };
 @interface G3FGJob : NSObject {
 @public
     G3FGSlot *slot;
-    uint64_t ticket;
+    uint64_t ticket, previous, history;
     double time, interval, originalAt;
     BOOL interpolate, processing, generated;
 }
@@ -50,7 +50,9 @@ enum { G3FGSlots=3 };
 @interface G3FGPresent : NSObject
 @property(nonatomic,strong) G3FrameGeneration *owner;
 @property(nonatomic) double deadline, at;
-@property(nonatomic) uint64_t picture;
+// The endpoint and history tickets survive until drawable feedback. Zero previous
+// means an original. Capture-only submissions do not present a drawable.
+@property(nonatomic) uint64_t picture, previous, history;
 @property(nonatomic,copy) void (^shown)(double);
 @property(nonatomic,copy) void (^completed)(NSError *);
 @property(nonatomic,strong) id<MTL4CommandQueue> queue;
@@ -242,6 +244,10 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
                               job->ticket,_previous,reset);
     [cb endCommandBuffer];
     if (result<0) { [self fail:@"flow encoding failed"]; return; }
+    if (result>0) {
+        job->previous=_previous;
+        job->history=_flow->lastPlan.historyFrame;
+    }
     _previous=job->ticket; _previousTime=job->time;
     job->processing=YES;
     job->generated=result>0;
@@ -292,7 +298,15 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     G3FGPresent *p=[G3FGPresent new];
     p.owner=self;
     p.queue=_presentQueue;
-    p.picture=ticket; p.at=at; p.deadline=deadline;
+    if (!original && (!job->previous || job->previous!=_lastTicket || job->ticket!=job->previous+1 ||
+                      !job->history || (job->history!=job->previous && job->history!=job->previous-1))) {
+        [self fail:@"interpolation input changed before presentation"];
+        return 0;
+    }
+    p.picture=job->ticket;
+    p.previous=original ? 0 : job->previous;
+    p.history=original ? 0 : job->history;
+    p.at=at; p.deadline=deadline;
     __weak G3FrameGeneration *weak=self;
     p.shown=^(double time) {
         G3FrameGeneration *owner=weak;

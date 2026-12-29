@@ -45,22 +45,41 @@
         if (!plane || plane.width!=z.width || plane.height!=z.height)
             plane=g3FXTexture(_device,MTLPixelFormatR32Float,_scene,0);
         if (!plane || ![_replay begin:error]) return NO;
-        MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
-        layout.maxTextureBindCount=2;
-        id<MTL4ArgumentTable> args=[_device newArgumentTableWithDescriptor:layout error:error];
-        if (!args) return NO;
-        [args setTexture:z.gpuResourceID atIndex:0];
-        [args setTexture:plane.gpuResourceID atIndex:1];
+        G3RGTextureWork work={0};
+        if (!g3RGPlanTexture(&_graph,G3RGTemporalDepth,&work,z,plane,nil) ||
+            (work.plan.native && z.sampleCount!=(_singleSample ? 1u : 2u))) return NO;
+        id<MTL4ArgumentTable> args=work.plan.native && old && old->depth==plane && old->depthSource==z
+            ? old->depthArgs : nil;
+        BOOL hit=args!=nil;
+        if (!args) {
+            MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
+            layout.maxTextureBindCount=2;
+            args=[_device newArgumentTableWithDescriptor:layout error:error];
+            if (!args) return NO;
+            [args setTexture:z.gpuResourceID atIndex:0];
+            [args setTexture:plane.gpuResourceID atIndex:1];
+        }
+        if (work.plan.native) {
+            scene->depthSource=z;
+            scene->depthArgs=args;
+        }
         [_replay.residency addAllocation:z];
         [_replay.residency addAllocation:plane];
         id<MTL4ComputeCommandEncoder> enc=[_replay.commands computeCommandEncoder];
         if (!enc) return NO;
         orderedCompute(enc);
+        g3ProfileStart(enc,'C',nil);
+        G3_GRAPH(g3GraphImage("sample",0,z); g3GraphImage("write",1,plane));
+        g3ProfileProgram(enc,"temporal-depth",0,z.width,z.height,z.sampleCount);
         [enc setComputePipelineState:_resolveDepthOnly];
         [enc setArgumentTable:args];
-        [enc dispatchThreads:MTLSizeMake(z.width,z.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+        MTLSize grid=work.plan.native ? work.size : MTLSizeMake(z.width,z.height,1);
+        [enc dispatchThreads:grid threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+        g3ProfileEnd(enc,0,'C');
         [enc endEncoding];
         [_replay encoded:@[z,plane,args,_resolveDepthOnly]];
+        if (!g3RGFinishTexture(&_graph,&work)) return NO;
+        if (hit) ++_graph.stats.temporalDepthHits;
         scene->depth=plane;
         scene->reversed=_temporalReversed;
         scene->jitterX=_jitterX;

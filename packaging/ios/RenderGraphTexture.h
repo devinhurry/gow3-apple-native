@@ -34,6 +34,10 @@ static inline bool g3RGPlanTexture(G3RenderGraph *graph,G3RGKind kind,G3RGTextur
             return false;
     } else if (target.sampleCount!=1 || source.width!=target.width || source.height!=target.height ||
                (mask && (mask.width!=target.width || mask.height!=target.height || mask.sampleCount!=1))) return false;
+    if (kind==G3RGTemporalDepth && (mask || source.pixelFormat!=MTLPixelFormatDepth32Float_Stencil8 ||
+        target.pixelFormat!=MTLPixelFormatR32Float || target.textureType!=MTLTextureType2D ||
+        (source.sampleCount!=1 && source.sampleCount!=2) ||
+        source.textureType!=(source.sampleCount==1 ? MTLTextureType2D : MTLTextureType2DMultisample))) return false;
     if (kind==G3RGSnapshot && (source.sampleCount!=1 || source.pixelFormat!=target.pixelFormat)) return false;
     if (kind==G3RGColorResolve && (source.sampleCount<=1 || source.pixelFormat!=target.pixelFormat)) return false;
     work->size=MTLSizeMake(target.width,target.height,1);

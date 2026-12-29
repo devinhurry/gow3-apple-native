@@ -10,6 +10,8 @@
 #include <stdatomic.h>
 #import "TextureUsage.h"
 #import "RenderGraphTexture.h"
+#import "TemporalOutput.h"
+#import "PresentRing.h"
 #import "FrameGraph.h"
 #import "DepthResolve.h"
 #import "TextureOwnerState.h"
@@ -113,6 +115,12 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     id<MTLLibrary> _resizeLibrary;
     NSMutableDictionary<NSNumber *,id<MTLRenderPipelineState>> *_resizePipelines;
     id<MTLDepthStencilState> _resizeDepth;
+    BOOL _temporalActive, _temporalReversed;
+    G3PlayExtent _picture;
+    uint64_t _sceneFrame;
+    float _jitterX, _jitterY;
+    id<MTLTexture> _temporalZ;
+    id<MTLComputePipelineState> _resolveDepthOnly;
     __weak id<MTLTexture> _shadowResult;
     id _textureCapture;
     G3PlayExtent _guestSize, _scene;
@@ -144,6 +152,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
 #include "OwnerResolve.inc"
 #include "OwnerCopy.inc"
 #include "OwnerResize.inc"
+#include "OwnerTemporal.inc"
 
 // Encode a different exact depth and stencil at every pixel and sample.
 // Triple the dimensions so all sample locations map to one unambiguous
@@ -234,6 +243,53 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
         CHECK(!memcmp(data,&expected,sizeof(expected)) && data[1]==100+n);
         data+=2;
     }
+    // Temporal capture must take sample zero before the next frame.
+    // Repeat one immutable binding, then replace Z at unchanged dimensions.
+    NSURL *url=[NSURL fileURLWithPath:@(getenv("G3_OWNER_DEPTH"))];
+    id<MTLLibrary> depth=[_device newLibraryWithURL:url error:&error];
+    CHECK(depth);
+    _resolveDepthOnly=g3TemporalPipeline(_compiler,depth,samples==1 ? @"g3_depth_only_single" : @"g3_depth_only_msaa",&error);
+    _singleSample=samples==1;
+    _temporalActive=YES;
+    _picture=_scene=(G3PlayExtent){9,6};
+    id<MTLTexture> logical=g3FXTexture(_device,MTLPixelFormatBGRA8Unorm,_scene,0);
+    id<MTLTexture> other=[_device newTextureWithDescriptor:d];
+    G3ScanoutWrites *writes=[G3ScanoutWrites track:logical];
+    id<MTLBuffer> buf=[_device newBufferWithLength:256*6 options:MTLResourceStorageModeShared];
+    CHECK(_resolveDepthOnly && logical && other && writes && buf);
+    uint64_t hits=_graph.stats.temporalDepthHits, before=_graph.stats.kinds[G3RGTemporalDepth];
+    for (unsigned k=0;k<3;k++) {
+        CHECK([_replay begin:&error]);
+        _temporalZ=k==2 ? other : dst;
+        if (k==2) {
+            [_replay.residency addAllocation:other];
+            pass.depthAttachment.texture=pass.stencilAttachment.texture=other;
+            pass.depthAttachment.clearDepth=0.75;
+            enc=[_replay.commands renderCommandEncoderWithDescriptor:pass];
+            CHECK(enc);
+            [enc endEncoding];
+            [_replay encoded:@[other]];
+        }
+        ++_sceneFrame;
+        for (unsigned i=0;i<2;i++) CHECK([self recordTemporalSource:logical logical:logical writes:writes error:&error]);
+        G3TemporalSource *image=writes.temporal;
+        CHECK(image && image->depth && image->depthSource==_temporalZ && image->frame==_sceneFrame);
+        CHECK(_graph.stats.kinds[G3RGTemporalDepth]==before+k+1 && _graph.stats.temporalDepthHits==hits+(k!=0));
+        [_replay.residency addAllocation:buf];
+        check=[_replay.commands computeCommandEncoder];
+        CHECK(check);
+        orderedCompute(check);
+        [check copyFromTexture:image->depth sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+            sourceSize:MTLSizeMake(9,6,1) toBuffer:buf destinationOffset:0 destinationBytesPerRow:256 destinationBytesPerImage:256*6];
+        [check endEncoding];
+        [_replay encoded:@[image,buf]];
+        CHECK([_replay submit:YES error:&error]);
+        const float *z=buf.contents;
+        for (unsigned y=0;y<6;y++) for (unsigned x=0;x<9;x++)
+            CHECK(z[64*y+x]==(k==2 ? .75f : (1+x/3+3*(y/3))/16.f));
+    }
+    _temporalActive=NO;
+    CHECK([self recordTemporalSource:logical logical:logical writes:writes error:&error] && !writes.temporal);
     return YES;
 }
 
@@ -282,7 +338,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
           _graph.stats.internalNative==8 && !_graph.owners);
     _replay.encodeScanout=nil;
     CHECK([self checkDepthMigration:1] && [self checkDepthMigration:2]);
-    CHECK(_graph.stats.kinds[G3RGMigrate]==6 && _graph.stats.internalNative==10);
+    CHECK(_graph.stats.kinds[G3RGMigrate]==6 && _graph.stats.internalNative==16 && _graph.stats.temporalDepthHits==2);
     printf("PASS: resize and scanout binding lifetime recording=%d\n",recording);
     return YES;
 }

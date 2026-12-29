@@ -43,12 +43,13 @@ static inline bool g3RGReleasePolicy(G3Release event,bool strict,G3RGReleaseActi
 // operation or a completion. Check the cumulative counts at every job seal.
 static inline bool g3RGJobComplete(G3RenderGraph *graph,uint64_t delivered) {
     const uint64_t *k=graph->stats.kinds;
-    uint64_t internal=k[G3RGSnapshot]+k[G3RGColorResolve]+k[G3RGDepthResolve]+k[G3RGScanout]+k[G3RGMigrate];
+    uint64_t internal=k[G3RGSnapshot]+k[G3RGColorResolve]+k[G3RGDepthResolve]+k[G3RGScanout]+k[G3RGMigrate]+k[G3RGTemporalDepth];
     uint64_t events=k[G3RGQuery]+k[G3RGRelease]+k[G3RGDma]+k[G3RGFlush]+k[G3RGNoWork];
     uint64_t draws=k[G3RGGeometry]+k[G3RGPost];
     uint64_t dispatches=k[G3RGCopy]+k[G3RGAmbient]+k[G3RGVolume]+k[G3RGEmbedded];
     bool executing=g3RGExecuting(graph->mode);
     if (graph->stats.outputPairs+graph->stats.exposurePairs>k[G3RGPost]/2 ||
+        (graph->stats.temporalDepthHits && (!executing || graph->stats.temporalDepthHits>=k[G3RGTemporalDepth])) ||
         (graph->stats.scanoutTableHits && (!executing || graph->stats.scanoutTableHits>=k[G3RGScanout])) ||
         graph->stats.resolveHits>graph->stats.resolveStores ||
         graph->stats.shadowHits>graph->stats.shadowStores || (!graph->tileResolve && graph->stats.shadowStores) ||

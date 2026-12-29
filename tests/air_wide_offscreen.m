@@ -6,7 +6,10 @@
 #if !G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_WIDTH!=1560
 #error This executable serves only the sealed Air 1560 probe
 #endif
-void g3_host_presented(double t) {(void)t;gow3_ios_stop("unexpected Air presentation");}
+void g3_host_presented(double t,uint64_t picture,uint64_t previous,uint64_t history,int spatial) {
+    (void)t; (void)picture; (void)previous; (void)history; (void)spatial;
+    gow3_ios_stop("unexpected Air presentation");
+}
 void g3_host_video_closed(void) {gow3_ios_stop("unexpected Air video close");}
 void g3_host_frame(id<MTLTexture> image,int n) {(void)image;(void)n;gow3_ios_stop("unexpected Air produced frame");}
 int main(int argc,char **argv) {

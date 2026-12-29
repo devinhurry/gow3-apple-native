@@ -79,7 +79,7 @@ HOST = re.compile(r"^Host frame (\d+): rendered ([\d.]+) FPS, Metal output ([\d.
 CORE_SPLIT = re.compile(r"^G3 core policy .*?\bsplit=(\d+)\b")
 HOST_SPLIT = re.compile(r"Mac Metal 4 ready on (.+?), split threshold (\d+|upstream)\s*$")
 FPS_LIMIT = re.compile(r"^Mac Play variable step: fps_limit=(0|24|30|40|48|60|80|120)\s*$")
-PRESENTED = re.compile(r"^Mac presentation at (\d+): (\d+\.\d+)$")
+PRESENTED = re.compile(r"^Mac presentation at (\d+): (\d+\.\d+)(?: picture=(\d+) previous=(\d+) history=(\d+) spatial=([01]))?$")
 PIXEL = re.compile(r"^Mac pixel check at (\d+): (\d+) different, (\d+) outputs, ([\d.]+) FPS distinct, ([\d.]+) ms readback per output")
 REPLAY = re.compile(r"^Metal 4 replay at (\d+) \(60 outputs\): GPU ([\d.]+) ms, worker wait ([\d.]+) ms, ([\d.]+) passes, ([\d.]+) commits")
 GEOMETRY = re.compile(r"^Metal 4 geometry ([\d.]+) draws, [\d.]+ folded clears, waits slot=([\d.]+) result=([\d.]+), missing GPU samples=(\d+)")
@@ -394,6 +394,94 @@ def presentation_statistics(lines, expected):
     return {"callbacks": len(values), "confirmed": len(shown), "unconfirmed": len(values)-len(shown),
             "presented_per_second": round((len(shown)-1)/span, 3) if span else None,
             "note": "Drawable callbacks delivered during the sampled outputs. Display events may repeat images."}
+
+
+def display_graph_receipt(lines, expected, upscale, generate):
+    """Join confirmed drawable inputs to completed ring copies and observed guest flips."""
+    if not expected:
+        raise ValueError("empty display graph window")
+    first, last = min(expected)-59, max(expected)
+    sources, flips, matches, callbacks = {}, {}, Counter(), []
+    for line in lines:
+        if line.startswith("[graph-source] "):
+            flip, picture, slot, scene, depth, reset, spatial = map(int, line.split()[1:])
+            if (flip != len(sources)+1 or picture <= 0 or picture in sources or scene < 0 or
+                    any(x not in (0, 1) for x in (depth, reset, spatial)) or
+                    (not scene and (depth or reset or spatial))):
+                raise ValueError("invalid or repeated ring publication")
+            if scene and not reset:
+                prior = sources.get(picture-1)
+                if not prior or prior[2] != scene-1 or not prior[2] or depth != prior[3]:
+                    raise ValueError("temporal history crossed a discontinuity")
+            sources[picture] = (flip, slot, scene, depth, reset, spatial)
+        elif line.startswith("[graph-flip] "):
+            flip, job, slot, write = map(int, line.split()[1:])
+            if flip in flips:
+                raise ValueError("duplicate guest flip")
+            flips[flip] = (job, slot, write)
+        elif line.startswith("VideoOut guest-eop "):
+            fields = dict(pair.split("=") for pair in line.split()[2:])
+            if fields["directMatch"] == "1" and fields["slot"] == fields["writerSlot"]:
+                matches[int(fields["job"]), int(fields["slot"]), int(fields["write"])] += 1
+        elif line.startswith("Mac presentation at "):
+            m = PRESENTED.fullmatch(line.strip())
+            if not m or m[3] is None or not math.isfinite(float(m[2])):
+                raise ValueError("missing drawable input tickets")
+            if first <= int(m[1]) <= last:
+                callbacks.append((float(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6])))
+    if len(sources) < last or len(flips) != len(sources):
+        raise ValueError("incomplete display graph")
+    direct = set()
+    for picture, (flip, slot, *_) in sources.items():
+        if flip not in flips or flips[flip][1] != slot:
+            raise ValueError("ring publication does not match guest flip")
+        job, _, write = flips[flip]
+        if job and write and matches[flips[flip]] == 1:
+            direct.add(picture)
+    originals, pairs, shown = set(), set(), []
+    counts = Counter()
+    for when, picture, previous, history, spatial in callbacks:
+        if picture not in sources or (previous and (not generate or previous+1 != picture or previous not in sources)):
+            raise ValueError("invalid generated or original drawable inputs")
+        if (previous and (history not in sources or history not in (previous, previous-1))) or (not previous and history):
+            raise ValueError("invalid interpolation history")
+        if sources[picture][2] and spatial != sources[picture][5]:
+            raise ValueError("spatial pass does not match temporal output")
+        if not when:
+            continue
+        counts["spatial"] += spatial
+        shown.append(when)
+        if previous:
+            if (previous, picture) in pairs:
+                raise ValueError("duplicate interpolated presentation")
+            pairs.add((previous, picture))
+            counts["direct_pairs"] += previous in direct and picture in direct
+            counts["direct_history"] += previous in direct and picture in direct and history in direct
+            counts["older"] += history != previous
+        else:
+            originals.add(picture)
+            counts["direct_originals"] += picture in direct
+            _, _, scene, depth, reset, spatial = sources[picture]
+            counts["temporal"] += bool(scene)
+            counts["depth"] += depth
+            counts["history"] += bool(scene and not reset)
+            counts["hybrid"] += spatial
+    if (not originals or (generate and not pairs) or counts["direct_originals"] != len(shown)-len(pairs)
+            or counts["direct_history"] != len(pairs)):
+        raise ValueError("missing confirmed drawable or unmatched guest input")
+    if upscale == "spatial" and (counts["temporal"] or not counts["spatial"]):
+        raise ValueError("missing spatial pass or unexpected temporal history")
+    if upscale != "spatial" and not (counts["history"] and counts["depth"]):
+        raise ValueError("missing temporal history or depth")
+    if (upscale == "hybrid") != bool(counts["hybrid"]):
+        raise ValueError("hybrid second stage did not match the requested run")
+    return dict(upscale=upscale, frame_generation=generate, first=first, last=last,
+                callbacks=len(callbacks), unconfirmed=len(callbacks)-len(shown),
+                originals=len(shown)-len(pairs), distinct_originals=len(originals),
+                generated=len(pairs), direct_originals=counts["direct_originals"],
+                direct_pairs=counts["direct_pairs"], temporal=counts["temporal"], depth=counts["depth"],
+                direct_history=counts["direct_history"], older=counts["older"], spatial=counts["spatial"],
+                continued_history=counts["history"], hybrid=counts["hybrid"])
 
 
 def render_pass_costs(lines, jobs, window):
@@ -1205,7 +1293,7 @@ def video_graph_receipt(lines, mode):
 def render_graph_receipt(lines, mode, *, control=None, readback=False):
     fields = set("mode ops geometry eligible native changes post native_post joined output_pairs exposure_pairs direct_z1 direct_z2 grade_fetch composite_z2 reuse_enabled filter native_filter "
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch "
-                 "snapshot color_resolve resolve_stores resolve_hits shadow_stores shadow_hits depth_resolve scanout scanout_hits migrate native_internal preserved reused clears folded standalone depth_sync "
+                 "snapshot color_resolve resolve_stores resolve_hits shadow_stores shadow_hits depth_resolve scanout scanout_hits migrate temporal_depth temporal_hits native_internal preserved reused clears folded standalone depth_sync "
                  "queries releases dma flushes delivered draw_packets conditional culled passed disabled gpu_predicated "
                  "dispatch_packets empty_dispatch dma_packets empty_dma no_work jobs final".split())
     previous = None
@@ -1216,7 +1304,7 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
         if len(line.split()) != len(fields)+1 or row.keys() != fields or min(row.values()) < 0:
             raise ValueError("invalid render graph fields")
         dispatches = sum(row[key] for key in ("copy", "ambient", "volume", "embedded"))
-        internal = sum(row[key] for key in ("snapshot", "color_resolve", "depth_resolve", "scanout", "migrate"))
+        internal = sum(row[key] for key in ("snapshot", "color_resolve", "depth_resolve", "scanout", "migrate", "temporal_depth"))
         depth = row["clears"] + row["depth_sync"]
         events = sum(row[key] for key in ("queries", "releases", "dma", "flushes", "no_work"))
         delta = row["jobs"] - (previous["jobs"] if previous else 0)
@@ -1237,6 +1325,8 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
                                        or row["native_filter"] != row["filter"])) or
                 not 0 <= row["native"] <= row["eligible"] <= row["geometry"]+row["post"] == row["ops"]-dispatches-internal-depth-events or
                 row["native_internal"] != (internal if mode != "observe" else 0) or
+                row["temporal_hits"] > (max(0, row["temporal_depth"]-1) if mode != "observe" else 0) or
+                (previous and row["temporal_hits"]-previous["temporal_hits"] > row["temporal_depth"]-previous["temporal_depth"]) or
                 row["scanout_hits"] > (max(0, row["scanout"]-1) if mode != "observe" else 0) or
                 (previous and row["scanout_hits"]-previous["scanout_hits"] > row["scanout"]-previous["scanout"]) or
                 row["reuse_enabled"] not in (0, 1) or (mode == "observe" and row["reuse_enabled"]) or
@@ -1308,6 +1398,11 @@ def run(args):
         env["G3_TEXTURE_USAGE_TRACE"] = "1"
     if args.window:
         env['G3_MAC_WINDOW'] = '1'
+        if args.graph_upscale:
+            if b"[graph-source]" not in binary.read_bytes():
+                raise ValueError("display graph requires the Mac EOP probe build")
+            env.update(G3_GRAPH_DISPLAY="1", G3_TEST_UPSCALE=args.graph_upscale,
+                       G3_FRAMEGEN="1" if args.frame_generation else "0")
     if args.batch_query_post:
         env['G3_BATCH_QUERY_POST'] = '1'
     if args.optimize_materials:
@@ -1527,6 +1622,17 @@ def run(args):
             result["frame_graph_first_job"] = first
             if not (directory / "frame-graph.trace").is_file():
                 raise ValueError("frame graph window was not reached")
+    if args.graph_upscale and proc.returncode == 0 and not reason:
+        with (directory / "play.log").open(encoding="utf-8", errors="replace") as stream:
+            receipt = display_graph_receipt(stream, expected_frames(control.anchor), args.graph_upscale,
+                                            args.frame_generation)
+        if (receipt["callbacks"] != result["display"]["callbacks"] or
+                receipt["originals"] + receipt["generated"] != result["display"]["confirmed"] or
+                bool(receipt["depth"]) != bool(result["render_graph"]["temporal_depth"])):
+            raise ValueError("display and render graph receipts disagree")
+        result["display_graph"] = receipt
+        result["raw_720"]["note"] = ("VideoOut source before interpolation. "
+                                     "See display_graph for original and interpolated presentations.")
     result["run_ok"] = bool(result["fps_limit_ok"] and usage_ok and end_requested and proc.returncode == 0 and not reason and
                             result["measurement_complete"] and result.get("mobile_result") and
                             len(captures) == (1 if args.capture_end else 0) and
@@ -1603,6 +1709,10 @@ def main(argv=None):
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
     live.add_argument("--window", action="store_true",
                       help="drive the Mac MTKView and require real drawable presentation times in the battle")
+    live.add_argument("--graph-upscale", choices=("spatial", "temporal", "hybrid"),
+                      help="trace window presentation from the completed source tickets in a battle graph")
+    live.add_argument("--frame-generation", action="store_true",
+                      help="require confirmed interpolated drawables in the traced battle window")
     live.add_argument("--cut-busy", type=int, choices=range(9),
                       help="diagnostic override for nxnative's segment commit limit, 0 permits every cut")
     live.add_argument("--pass-split", type=int, metavar="N",
@@ -1672,6 +1782,11 @@ def main(argv=None):
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not (args.single_sample or msaa_fixed)):
         parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph depth, composite, resolve, shadow, grade, exposure and output trials with --two-sample")
+    if args.frame_generation and (not args.graph_upscale or args.fps_limit not in (24, 30, 40, 48, 60)):
+        parser.error("--frame-generation needs --graph-upscale and a 24/30/40/48/60 FPS source")
+    if args.graph_upscale and (not args.window or args.render_graph not in ("mixed", "strict") or
+                               args.frame_graph != "battle" or not args.credits_movie):
+        parser.error("--graph-upscale needs --window --render-graph mixed/strict --frame-graph battle --credits-movie")
     if args.graph_height and (args.frame_graph != "battle" or not args.credits_movie):
         parser.error("--graph-height needs --frame-graph battle and --credits-movie")
     if args.frame_graph is not None and ((args.frame_graph != "battle" and args.frame_graph < 2) or args.gpu_every or args.trace_texture_usage):

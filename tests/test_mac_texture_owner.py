@@ -34,6 +34,12 @@ class MacTextureOwner(unittest.TestCase):
                      "static inline void g3RGResolveAttachment(") +
                 part((IOS / "SceneResize.inc").read_text(), "- (id<MTLRenderPipelineState>)resizePipeline:",
                      "// Some passes attach VideoOut"))
+            (temp / "OwnerTemporal.inc").write_text(part(
+                (IOS / "TemporalScanout.inc").read_text(), "- (BOOL)recordTemporalSource:",
+                "// Advance history on the original"))
+            depth = temp / "depth.metallib"
+            subprocess.run(["xcrun", "--sdk", "macosx", "metal", "-target", "air64-apple-macos26.0",
+                            "-std=metal4.0", IOS / "DepthOnly.metal", "-o", depth], check=True, timeout=60)
             (temp / "OwnerFinish.inc").write_text(part(
                 geo, "- (BOOL)finishGeometry:(G3Reason)", "// Start a new encoder"))
             material = (IOS / "Material.inc").read_text()
@@ -51,10 +57,10 @@ class MacTextureOwner(unittest.TestCase):
             cmd = ["xcrun","--sdk","macosx","clang","-arch","arm64","-mmacosx-version-min=26.0",
                    "-fobjc-arc","-fblocks","-DG3_PLAY_ASPECT=1","-I",IOS,"-I",temp,"-I",ROOT, FIXTURE,
                    *(IOS / name for name in ("MetalReplay.m","Timeline.m","MobileLifecycle.c","MobileLog.c")),
-                   temp/"tile.o","-lc++","-framework","Foundation","-framework","Metal","-o",binary]
+                   temp/"tile.o","-lc++","-framework","Foundation","-framework","Metal","-framework","MetalFX","-o",binary]
             run = subprocess.run(cmd,text=True,capture_output=True,timeout=60)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
-            env = dict(os.environ, MTL_DEBUG_LAYER="1")
+            env = dict(os.environ, MTL_DEBUG_LAYER="1", G3_OWNER_DEPTH=str(depth))
             # Each ownership case gets a fresh process because recording mode
             # and the Metal thread claim are cached process-wide.
             for key in ("DM_NVN_SUB_MERGE", "DM_NVN_GPUPROF", "G3_TEXTURE_USAGE_TRACE"):

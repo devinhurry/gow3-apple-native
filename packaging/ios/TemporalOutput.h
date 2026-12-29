@@ -9,6 +9,10 @@
 @interface G3TemporalSource : NSObject {
 @public
     id<MTLTexture> color, depth;
+    // Reuse only for the same pair of allocations. Never extend the
+    // lifetime of a discarded full scene depth attachment.
+    __weak id<MTLTexture> depthSource;
+    id<MTL4ArgumentTable> depthArgs;
     uint64_t frame, projection;
     float jitterX,jitterY;
     BOOL reversed;
