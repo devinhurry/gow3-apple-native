@@ -1677,3 +1677,17 @@ a1、a2 均为同一个二进制的热启动，绘制数和执行时间明显不
 | 14:51:15 a0 | 冷 | 3372 | 45 | 4081–4800 | 4801 | 35.874 | 10.317 | 2175.167 | 17.413 | 10.417 | da1a5400ce78 |
 
 帧间隔 P50 为 25.701 ms，P95 为 45.008 ms，719/719 个间隔超过 120 FPS 预算。按每块 GPU 反馈取并集，平均每输出覆盖 17.413 ms，查询后空档 1.415 ms。本机证据在 `_build/bone1x-1229-1497/` 的 status、bench.py、a0-play.log、a0-summary.json、metrics.json 和 budgets.json。见[固定序列和交叉测试](metal4-battle-ab.md#bone1x-20261229)。
+
+<a id="jobs1x-20261229"></a>
+
+## 2026-12-29 · 首战 1× AOT 表面布局缓存
+
+主线 `6a92a3fc847e55dd4417e70087eee10782cba3ae` 加上本记录同提交的 `aot.py`、`surface_layout.py`、`SurfaceLayout.inc`，运行代码原样合入。MacBook Air M2 16 GB，macOS 26.6.2，SDK 27.3，ARM64 Metal 4 Mac replay。CUSA01740 01.00，盖亚首战。程序 SHA-256 `ab7a83e4ff997d0c453c6eeb40618fe1ae6b017c7a0b7ba4ce2b6b71ca512724`，原图形包 `45c22d661ddd58e98fbd97d46c712852fcd6f4556d40d97a9b75c30942fe6542`。AOT -O3，构建时 `G3_AOT_SURFACE_CACHE=1`，其余按 Play 默认，系统 PM4 队列。固定 1280×720、1×、阴影与 SSAO 开，动态模糊、景深、泛光和软粒子关，完整纹理、精确颜色、读回开，不限帧、无窗口。
+
+x8 是未配对的热启动冒烟测试。按[布局实验](metal4-battle-ab.md#jobs1x-20261229)的输入，flip 1900 后首笔至少 1 MB DCB 为锚点，+660 后首个完整块起取 12×60。720 次新绘制、720 次像素变化、720 次 Metal 输出、0 生成，无物理显示反馈。1% low 取最慢 8 个间隔。交叉诊断构建单列于实验记录。
+
+| 北京时间 / 轮次 | PSO | 锚点 | 输入次数 | 输出窗口 | 总 flip | 新绘制 FPS | 1% low | 绘制/帧 | GPU ms | 空档 ms | 日志 SHA-256 前缀 |
+|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---|
+| 16:53:51 x8 | 热 | 3372 | 45 | 4081–4800 | 4801 | 34.761 | 19.497 | 2487.925 | 18.163 | 10.582 | 5dfef2d88025 |
+
+本机证据在 `_build/jobs1x-1229-6a92/` 的 status、build-final.log、x8-play.log、x8-summary.json、x8.out 和 metrics.json。

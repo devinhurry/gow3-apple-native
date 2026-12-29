@@ -74,6 +74,10 @@ def aot_options(play, env=os.environ):
         if setting not in ("0", "1"):
             raise ValueError(f"{key} must be 0 or 1")
         experiments[key] = setting == "1"
+    layout = env.get("G3_AOT_SURFACE_CACHE", "0")
+    if layout not in ("0", "verify", "1") or (layout != "0" and not play):
+        raise ValueError("G3_AOT_SURFACE_CACHE must be 0, verify or 1 and requires Play")
+    experiments["G3_AOT_SURFACE_CACHE"] = layout
     return experiments
 
 
@@ -175,6 +179,11 @@ def compile_units(src,resources,work,sdk,jobs,play,*,mac_clock=False,play_option
         half.parent.mkdir(exist_ok=True)
         half.write_bytes(particle_mode.enable_half_resolution(src/half.name))
         sources = [half if p.name == half.name else p for p in sources]
+
+    if experiments["G3_AOT_SURFACE_CACHE"] != "0":
+        import surface_layout
+        sources = surface_layout.bind_sources(sources, destination / "surface-layout",
+                                              experiments["G3_AOT_SURFACE_CACHE"])
 
     if play_options:
         import play_cheats

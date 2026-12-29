@@ -215,6 +215,7 @@ class Tuning(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(tune.enabled(), ["alpha", "lighting", "offsets", "skinning"])
         self.assertEqual(aot_options(True, {}), {"G3_AOT_HALF_PARTICLES": True,
+                                                "G3_AOT_SURFACE_CACHE": "0",
                                                 "G3_AOT_WAD_BUDGET": False})
         self.assertFalse(aot_options(False, {})["G3_AOT_HALF_PARTICLES"])
         self.assertFalse(aot_options(True, {"G3_AOT_HALF_PARTICLES": "0"})["G3_AOT_HALF_PARTICLES"])

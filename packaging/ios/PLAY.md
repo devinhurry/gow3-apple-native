@@ -261,6 +261,22 @@ The old `org.gow3pc.ios.play` app is a different iOS app: a new official build
 will not update it in place or automatically inherit its files, saves or
 settings. Keep the old app and back up its data before switching.
 
+## Experimental AOT surface layout cache
+
+Set `G3_AOT_SURFACE_CACHE` **at build time** for iPhone Play or Mac replay.
+The default `0` leaves the guest calculation unchanged. Use `verify` to run
+the original on every call and stop on any mismatch with a cache hit. Use
+`1` to reuse qualified layouts. Rebuild the executable to change modes.
+The selected mode appears in the target's `aot-policy.json`.
+
+This experiment is pinned to two generated translation units. A changed
+input fails the build. The cache holds layout metadata per thread. It does
+not retain texture contents or replace any shader. Only a specific success
+path is eligible. Hits reproduce the caller-visible register state and
+result fields, leaving the caller's padding alone. They omit temporary
+writes below the returned guest stack pointer. Qualification currently
+covers Mac first-battle tests. Keep it disabled for releases.
+
 ## Optional PM4 worker
 
 Set `G3_PM4_THREAD=1` before launching Play or Mac replay to run PM4
