@@ -71,6 +71,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 // Stable over encoder/segment cuts. Zero outside an active submission.
 @property(nonatomic,readonly) uint64_t uploadEpoch;
 - (G3Range)allocate:(NSUInteger)bytes;
+// Full-surface attachment feedback only. Never published as a guest surface.
+- (id<MTLTexture>)feedbackTextureFor:(id<MTLTexture>)source logicalSize:(uint64_t)size;
 - (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)valid:(id)key;

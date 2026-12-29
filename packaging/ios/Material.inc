@@ -47,11 +47,8 @@
 }
 
 - (id<MTLTexture>)readableCopy:(id<MTLTexture>)source {
-    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:source.pixelFormat
-                                                          width:source.width height:source.height mipmapped:NO];
-    d.usage=MTLTextureUsageShaderRead;
-    d.storageMode=MTLStorageModePrivate;
-    id<MTLTexture> copy=[_device newTextureWithDescriptor:d];
+    G3PlayExtent logical=g3LogicalSize(source.parentTexture ?: source);
+    id<MTLTexture> copy=[_replay feedbackTextureFor:source logicalSize:g3PackScene(logical)];
     id<MTL4CommandBuffer> commands=_replay.commands;
     NSError *err=nil;
     id<MTLResidencySet> set=_replay.residency;
@@ -67,7 +64,7 @@
     g3ProfileEnd(encoder,0,'B');
     [encoder endEncoding];
     [_replay encoded:@[source,copy,commands,set]];
-    g3TagScene(copy,g3LogicalSize(source.parentTexture ?: source));
+    g3TagScene(copy,logical);
     return copy;
 }
 
