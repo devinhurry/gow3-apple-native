@@ -4,6 +4,7 @@
 #import "MetalReplay.h"
 #import "SurfaceMap.h"
 #import "LiveShader.h"
+#include "TextureReduction.h"
 #include "TileLayout.h"
 #include "DualColorLayout.h"
 #include <stdatomic.h>
@@ -199,6 +200,17 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     CHECK([_replay registerTextureTarget:0x2000 bytes:256 owner:nil]);
     CHECK([_replay registerTextureTarget:0x1200 bytes:256 owner:nil]);
     CHECK([_replay independentFill:0x1200 depth:0x2000 stencil:0x1100]);
+    // 0x2xxx aliases 0x1xxx. Test exact boundaries and a one-byte
+    // intrusion of the final mip into each plane of the pending pass.
+    CHECK([_replay motionMaterial:0x2140 bytes:192 color:0x1200 depth:0x2000 stencil:0x1100]);
+    CHECK(![_replay motionMaterial:0x2140 bytes:193 color:0x1200 depth:0x2000 stencil:0x1100]);
+    CHECK(![_replay motionMaterial:0x213f bytes:1 color:0x1200 depth:0x2000 stencil:0x1100]);
+    CHECK(![_replay motionMaterial:0x10ff bytes:1 color:0x1200 depth:0x2000 stencil:0x1100]);
+    CHECK(![_replay motionMaterial:0x2140 bytes:192 color:0x1200 depth:0x2000 stencil:0]);
+    CHECK(![_replay motionMaterial:0x3500 bytes:192 color:0x1200 depth:0x2000 stencil:0x1100]);
+    movingMapping=YES;
+    CHECK(![_replay motionMaterial:0x2140 bytes:192 color:0x1200 depth:0x2000 stencil:0x1100]);
+    movingMapping=NO;
     CHECK(![_replay independentFill:0x1200 depth:0x2000 stencil:0x11ff]);
     CHECK(![_replay independentFill:0x1200 depth:0x2000 stencil:0x2200]);
     CHECK(![_replay independentFill:0x1200 depth:0x2000 stencil:0]);

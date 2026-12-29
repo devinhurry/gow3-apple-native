@@ -85,6 +85,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner status:(G3ColorStatus *)status;
 - (void)storedTextureTarget:(uintptr_t)address owner:(id)owner;
 // A color fill may pass a pending D32S8 clear only on independent physical storage.
+- (BOOL)motionMaterial:(uintptr_t)address bytes:(NSUInteger)bytes
+                 color:(uintptr_t)color depth:(uintptr_t)depth stencil:(uintptr_t)stencil;
 - (BOOL)independentFill:(uintptr_t)color depth:(uintptr_t)depth stencil:(uintptr_t)stencil;
 - (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address;
 #if G3_AIR_NATIVE_HORPLUS_SPOTS

@@ -12,6 +12,8 @@ enum { G3FixedState=0x20000 };
     uint64_t job,reuseThrough;
     id<MTLTexture> pendingLoad;
     BOOL compareLoads,isolate;
+    NSMutableIndexSet *motionPasses;
+    unsigned motionInputs[3];
     unsigned loadCounts[G3CoverageCount];
     unsigned groups,draws,passes,dispatches,buffers,registered;
     BOOL graphControl;

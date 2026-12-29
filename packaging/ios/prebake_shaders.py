@@ -122,6 +122,19 @@ def modes(job, ids, mesh):
                 yield static_fragment.COMBAT_SRGB
 
 
+def combat_groups(jobs, required, selected):
+    """Only share translations within one explicitly requested material."""
+    by_id = defaultdict(dict)
+    for slot, job in jobs.items():
+        ident = job["id"]
+        if job["stage"] == "fragment" and static_fragment.COMBAT_SRGB in modes(job, [ident], {}):
+            by_id[ident][slot] = job
+    missing = set(selected) - by_id.keys()
+    if missing:
+        raise ValueError("No verified sRGB combat technique for " + ", ".join(sorted(missing)))
+    return [group for ident in selected for group in groups(by_id[ident], required)]
+
+
 def run(args):
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -130,9 +143,21 @@ def run(args):
     if (batch.digest(eboot) != required["eboot_sha256"] or
             batch.requirements.semantics(eboot) != required["semantics"]):
         raise ValueError("Wrong executable or semantics")
-    selected = sorted(k for k, p in required["programs"].items()
-                      if args.stage == "all" or p["stage"] == args.stage)
+    overlay = getattr(args, "combat_fragment", None)
+    if overlay:
+        if args.stage == "vertex" or args.limit is not None:
+            raise ValueError("--combat-fragment cannot be combined with --stage vertex or --limit")
+        selected = sorted(set(overlay))
+        for ident in selected:
+            if required["programs"].get(ident, {}).get("stage") != "fragment":
+                raise ValueError("Unknown fragment program " + ident)
+        if (args.out / "prebake.bin").exists():
+            raise ValueError("Use a separate output directory for a combat overlay")
+    else:
+        selected = sorted(k for k, p in required["programs"].items()
+                          if args.stage == "all" or p["stage"] == args.stage)
     print(f"Checking {len(selected)} candidates against original files", flush=True)
+    requested_stage = "fragment" if overlay else args.stage
     mesh, mesh_issues = defaultdict(set), {}
 
     def collect_mesh(data, info):
@@ -145,9 +170,12 @@ def run(args):
             mesh_issues[info["path"]] = str(exc)
 
     jobs, failures, declarations = batch.prepare(required, selected, batch.available_sources(args),
-        all_linked=True, on_verified=collect_mesh if args.stage != "fragment" else None)
+        all_linked=True, on_verified=collect_mesh if requested_stage != "fragment" else None)
     del declarations
-    todo = groups(jobs, required)
+    if overlay and failures:
+        raise ValueError("Cannot verify combat material " +
+                         ", ".join(f"{key} ({why})" for key, why in sorted(failures.items())))
+    todo = combat_groups(jobs, required, selected) if overlay else groups(jobs, required)
     del jobs
     if args.limit:
         for _, (_, ids) in todo[args.limit:]:
@@ -156,7 +184,8 @@ def run(args):
     print("Static groups", Counter(job["stage"] for _, (job, _) in todo), flush=True)
     if not todo:
         raise ValueError("No verified linked techniques")
-    tasks = [(sig, job, ids, mode) for sig, (job, ids) in todo for mode in modes(job, ids, mesh)]
+    tasks = [(sig, job, ids, mode) for sig, (job, ids) in todo for mode in modes(job, ids, mesh)
+             if not overlay or mode == static_fragment.COMBAT_SRGB]
     del mesh
     successes, failed, errors = [], {}, Counter(failures.values())
     metal = PrebakeMetal(args.out/"metal")
@@ -215,9 +244,12 @@ def run(args):
                   requirements_sha256=required["sha256"], selected=len(selected),
                   groups=len(todo), candidates=len(tasks), objects=len(successes), ids=dict(count),
                   modes=dict(Counter(o["mode"] for o in successes)), unresolved=len(failures),
-                  stage=args.stage, limit=args.limit, mesh_issues=mesh_issues,
+                  stage=requested_stage, limit=args.limit, mesh_issues=mesh_issues,
                   libraries=len({x["lib_sha"] for x in successes}))
-    if successes:
+    if overlay:
+        report["combat_fragments"] = selected
+    publish = bool(successes) and (not overlay or report["status"] == "batch-complete")
+    if publish:
         index.write(args.out/"prebake.bin", required["sha256"], successes)
         with (args.out/"prebake.bin").open("rb") as f:
             report["sha256"] = hashlib.file_digest(f, "sha256").hexdigest()
@@ -225,7 +257,7 @@ def run(args):
     report["failures"] = failures
     report["partial_modes"] = {k: v for k, v in failed.items() if k in covered}
     (args.out/"prebake.json").write_text(json.dumps(report, sort_keys=True, indent=2)+"\n")
-    return 0 if successes else 1
+    return 0 if publish else 1
 
 
 if __name__ == "__main__":
@@ -237,6 +269,8 @@ if __name__ == "__main__":
     for name in ("requirements", "eboot", "deps", "out"):
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--stage", choices=("all", "vertex", "fragment"), default="all")
+    parser.add_argument("--combat-fragment", action="append", metavar="ID",
+                        help="Only add the verified combat sRGB variant for this fragment ID (repeatable)")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--limit", type=int)
     opts = parser.parse_args()

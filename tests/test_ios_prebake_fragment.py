@@ -185,6 +185,109 @@ class PrebakeFragmentTests(unittest.TestCase):
             j['ps_header'] = j['ps_header'][:28] + bytes(4) + j['ps_header'][32:]
             self.assertEqual(list(modes(j, [], {})), ['unorm'])
 
+    def test_combat_overlay_checks_each_link_before_grouping(self):
+        with mock.patch.object(sys, 'path', [str(Path(fragment.__file__).parent), *sys.path]):
+            from prebake_shaders import combat_groups
+        original = '15734c2a1f9c9782'
+        alias = 'c62487b01f9c9782'
+        program = dict(inputs_sha256='c' * 64, usage=[])
+        required = dict(programs={original: program, alias: program})
+
+        def linked(ident, vertex):
+            j = job()
+            j['id'] = j['technique']['fragment'] = ident
+            j['technique']['vertex'] = vertex
+            return j
+
+        good = linked(original, '15734c2a8634f5c0')
+        other = linked(alias, 'c62487b08634f5c0')
+        jobs = {original: good, alias: other}
+        result = combat_groups(jobs, required, [original])
+        self.assertEqual([row for _, row in result], [(good, [original])])
+        result = combat_groups(jobs, required, [original, alias])
+        self.assertEqual([row for _, row in result], [(good, [original]), (other, [alias])])
+        other['technique']['vertex'] = good['technique']['vertex']
+        with self.assertRaisesRegex(ValueError, alias):
+            combat_groups(jobs, required, [original, alias])
+        good['ps_header'] = good['ps_header'][:28] + bytes(4) + good['ps_header'][32:]
+        with self.assertRaisesRegex(ValueError, original):
+            combat_groups(jobs, required, [original])
+
+    def test_combat_overlay_only_writes_a_complete_new_bank(self):
+        with mock.patch.object(sys, 'path', [str(Path(fragment.__file__).parent), *sys.path]):
+            import prebake_shaders as pb
+        from contextlib import ExitStack, redirect_stdout
+        import io
+        import json
+
+        ident = '15734c2a1f9c9782'
+        j = job()
+        j['id'] = j['technique']['fragment'] = ident
+        j['technique']['vertex'] = '15734c2a8634f5c0'
+        required = dict(sha256='a' * 64, semantics={}, eboot_sha256=pb.batch.digest(b'boot'),
+                        programs={ident: dict(stage='fragment', inputs_sha256='b' * 64, usage=[])})
+        alias = 'c62487b01f9c9782'
+        other = dict(j, id=alias, technique=dict(j['technique'], vertex='c62487b08634f5c0', fragment=alias))
+        required['programs'][alias] = required['programs'][ident]
+        with tempfile.TemporaryDirectory() as td, ExitStack() as stack:
+            base = Path(td)
+            args = types.SimpleNamespace(out=base / 'out', eboot=base / 'boot', deps=base,
+                                         requirements=base / 'required.json', stage='all', limit=None,
+                                         jobs=1, combat_fragment=[ident, ident])
+            args.eboot.write_bytes(b'boot')
+            stack.enter_context(redirect_stdout(io.StringIO()))
+
+            def patch(target, name, **options):
+                return stack.enter_context(mock.patch.object(target, name, **options))
+
+            patch(pb.batch.requirements, 'load', return_value=required)
+            patch(pb.batch.requirements, 'semantics', return_value={})
+            prepare = patch(pb.batch, 'prepare', return_value=({ident: j}, {}, {}))
+            patch(pb.batch, 'available_sources', return_value={})
+            patch(pb, 'bridge', return_value=lambda *_: b'metal')
+            patch(pb.static_fragment, 'build')
+            for path in (base / 'shaders-macosx/gcn/libgcn_recompiler.a', base / 'lib'):
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_bytes(b'data')
+            compile_metal = patch(pb, 'PrebakeMetal').return_value.compile
+            compile_metal.return_value = base / 'lib'
+            translate = patch(pb, 'translated', return_value=(base / 'blob', b'code'))
+            write = patch(pb.index, 'write', side_effect=lambda p, *_: p.write_bytes(b'bank'))
+
+            args.limit = 1
+            with self.assertRaisesRegex(ValueError, 'limit'):
+                pb.run(args)
+            args.limit = None
+            args.combat_fragment = ['not-in-manifest']
+            with self.assertRaisesRegex(ValueError, 'Unknown fragment'):
+                pb.run(args)
+            prepare.assert_not_called()
+            args.combat_fragment = [ident, alias]
+            prepare.return_value = ({ident: j}, {alias: 'Source digest mismatch'}, {})
+            with self.assertRaisesRegex(ValueError, alias + ' .*Source digest mismatch'):
+                pb.run(args)
+            compile_metal.assert_not_called()
+            write.assert_not_called()
+            prepare.return_value = ({ident: j, alias: other}, {}, {})
+            compile_metal.side_effect = [base / 'lib', ValueError('compiler failure')]
+            self.assertEqual(pb.run(args), 1)
+            write.assert_not_called()
+            self.assertFalse((args.out / 'prebake.bin').exists())
+            self.assertIn('compiler failure', (args.out / 'prebake.json').read_text())
+            args.combat_fragment = [ident, ident]
+            prepare.return_value = ({ident: j}, {}, {})
+            compile_metal.side_effect = None
+            self.assertEqual(pb.run(args), 0)
+            self.assertEqual(prepare.call_args.args[1], [ident])
+            self.assertIsNone(prepare.call_args.kwargs['on_verified'])
+            self.assertEqual(translate.call_args.args[2]['fragment_mode'], fragment.COMBAT_SRGB)
+            self.assertEqual(write.call_count, 1)
+            report = json.loads((args.out / 'prebake.json').read_text())
+            self.assertEqual(report['modes'], {fragment.COMBAT_SRGB: 1})
+            self.assertEqual(report['combat_fragments'], [ident])
+            with self.assertRaisesRegex(ValueError, 'separate output'):
+                pb.run(args)
+
     def test_reject_unsafe_or_ambiguous_resource_layout(self):
         bad = [
             [(0x1b, 1, 2, 0), (0, 2, 4, 3), (1, 3, 8, 0)],

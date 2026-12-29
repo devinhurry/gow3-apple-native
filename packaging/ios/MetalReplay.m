@@ -1481,6 +1481,23 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     return YES;
 }
 
+- (BOOL)motionMaterial:(uintptr_t)address bytes:(NSUInteger)bytes
+                 color:(uintptr_t)color depth:(uintptr_t)depth stencil:(uintptr_t)stencil {
+    // The tile pass already published the two attachment writes. Require
+    // disjoint physical memory for the full BC chain including skipped mips.
+    if (!address || !bytes || !color || !depth || !stencil) return NO;
+    [self consumePostedWrites];
+    G3TextureTargetStamp c,z;
+    if (![self snapshotTextureTarget:&c address:color] || ![self snapshotTextureTarget:&z address:depth] ||
+        c.map!=z.map || (z.hi-z.lo)%4) return NO;
+    uint64_t lo,cap,map,s,stencilBytes=(z.hi-z.lo)/4;
+    if (!g3StableResourceWindow(address,bytes,&lo,&cap,&map) || map!=c.map ||
+        !g3StableResourceWindow(stencil,stencilBytes,&s,&cap,&map) || map!=c.map)
+        return NO;
+    uint64_t hi=lo+bytes;
+    return (hi<=c.lo || lo>=c.hi) && (hi<=z.lo || lo>=z.hi) && (hi<=s || lo>=s+stencilBytes);
+}
+
 - (BOOL)independentFill:(uintptr_t)color depth:(uintptr_t)depth stencil:(uintptr_t)stencil {
     if (!color || !depth || !stencil || color==depth || color==stencil) return NO;
     [self consumePostedWrites];

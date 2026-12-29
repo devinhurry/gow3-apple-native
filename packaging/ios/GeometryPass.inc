@@ -34,6 +34,7 @@ __attribute__((objc_direct_members))
     G3Range predicateArgs;
     uintptr_t colorAddress, secondAddress, depthAddress;
     BOOL skipSplit;
+    BOOL motionPrefix; // draws counts indexed work only, for split scheduling
     BOOL vertexImagesOrdered;
     id<MTLTexture> bgrSource[4], bgrView[4];
     MTLPixelFormat bgrFormat[4];

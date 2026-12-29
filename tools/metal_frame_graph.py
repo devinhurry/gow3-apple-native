@@ -260,6 +260,8 @@ def stage(n, main_colors):
     depth = next((i for i in images if i["role"] == "depth"), None)
     if not n["count"]:
         return "多采样解析" if any(i["role"] == "resolve" for i in images) else "清屏"
+    if shader == "29966d1be34790b4" and n["count"] > 1:
+        return "运动矢量准备与绘制"
     if shader in STAGES:
         return STAGES[shader]
     if not colors:
