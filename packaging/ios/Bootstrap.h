@@ -110,7 +110,9 @@ int gow3_ios_checked_pair(uint64_t vs,uint64_t ps);
 float gow3_ios_gamma(void);
 int gow3_ios_draw(const G3Draw *draw);
 unsigned gow3_ios_slot(uintptr_t address);
-enum { G3_END_PASS, G3_READBACK, G3_SEAL, G3_QUERY, G3_PREDICATE, G3_WAIT_LABEL, G3_DMA_WAIT, G3_END_COMPUTE, G3_FRAME_START };
+enum { G3_END_PASS, G3_READBACK, G3_SEAL, G3_QUERY, G3_PREDICATE, G3_WAIT_LABEL, G3_DMA_WAIT, G3_END_COMPUTE, G3_FRAME_START, G3_GRAPH_DRAIN };
+// Bounded replay only, after stopping guest submissions.
+int g3_finish_render_graph(void);
 int gow3_ios_flush(int wait);
 void gow3_ios_eop(void);
 void gow3_ios_flip_event(int64_t arg);

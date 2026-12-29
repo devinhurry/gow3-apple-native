@@ -789,6 +789,11 @@ static int reportRun(int code,G3BootReport report,NSDictionary *pins) {
     printf("New game frames=%llu last non-flat sample=%u\n",gameFrames,lastVisible);
     if (interactive && atomic_load(&windowClosed) &&
         (!strcmp(report.missing,"Mac window closed") || !strcmp(report.error,"Mac window closed"))) return 1;
+    if (finished && !strcmp(report.missing,"End of bounded run") &&
+        gow3_ios_render_graph() && !g3_finish_render_graph()) {
+        fprintf(stderr,"Mac replay failed to retire the render graph\n");
+        return 0;
+    }
     return finished && report.modules==2 && report.functions==[pins[@"functions"] unsignedLongLongValue] &&
            report.flips && !strcmp(report.missing,"End of bounded run") &&
            (interactive || frames<1000 || (gameFrames*10>=frames*9 && (benchmark ? changed>0 : lastVisible>=700)));

@@ -66,7 +66,7 @@ class RenderGraph(unittest.TestCase):
                "snapshot=0 color_resolve=0 depth_resolve=0 native_internal=0 preserved=0 reused=0 clears=0 folded=0 standalone=0 depth_sync=0 "
                "queries=0 releases=0 dma=0 flushes=0 delivered=0 "
                "draw_packets=5 conditional=3 culled=0 passed=1 disabled=0 gpu_predicated=2 "
-               "dispatch_packets=0 empty_dispatch=0 dma_packets=0 empty_dma=0 no_work=0")
+               "dispatch_packets=0 empty_dispatch=0 dma_packets=0 empty_dma=0 no_work=0 jobs=1 final=1")
         self.assertEqual(render_graph_receipt([log], "mixed")["native_filter"], 1)
         strict = log.replace("mode=2", "mode=3")
         with self.assertRaises(ValueError):
@@ -80,7 +80,13 @@ class RenderGraph(unittest.TestCase):
                    .replace("dispatch_packets=0", "dispatch_packets=1").replace("empty_dispatch=0", "empty_dispatch=1")
                    .replace("dma_packets=0", "dma_packets=1").replace("empty_dma=0", "empty_dma=1")
                    .replace("no_work=0", "no_work=3"))
-        self.assertEqual(render_graph_receipt([strict, skipped], "strict")["no_work"], 3)
+        periodic = strict.replace("jobs=1 final=1", "jobs=60 final=0")
+        terminal = skipped.replace("jobs=1", "jobs=61")
+        self.assertEqual(render_graph_receipt([periodic, terminal], "strict")["no_work"], 3)
+        for rows in ([periodic], [periodic, periodic, terminal], [terminal], [strict, strict],
+                     [periodic, terminal.replace("jobs=61", "jobs=120")], [strict.replace("final=1", "final=2")]):
+            with self.assertRaises(ValueError):
+                render_graph_receipt(rows, "strict")
         for field in ("conditional", "culled", "passed", "gpu_predicated", "draw_packets", "dispatch_packets",
                       "dma_packets", "empty_dispatch", "empty_dma", "no_work"):
             with self.subTest(field=field), self.assertRaises(ValueError):
@@ -93,7 +99,11 @@ class RenderGraph(unittest.TestCase):
         ready = aux.replace("native_internal=0", "native_internal=1").replace("preserved=0", "preserved=1")
         self.assertEqual(render_graph_receipt([ready], "mixed")["preserved"], 1)
         release = log.replace("ops=5", "ops=6").replace("releases=0", "releases=1")
-        self.assertEqual(render_graph_receipt([release], "mixed")["delivered"], 0)
+        pending = release.replace("jobs=1 final=1", "jobs=60 final=0")
+        done = pending.replace("delivered=0", "delivered=1").replace("final=0", "final=1")
+        self.assertEqual(render_graph_receipt([pending, done], "mixed")["delivered"], 1)
+        with self.assertRaises(ValueError):
+            render_graph_receipt([release], "mixed")
         for sample in ([], [release.replace("delivered=0", "delivered=2")], [log.replace("ops=5", "ops=6")],
                        [compute], [aux], [log.replace("folded=0", "folded=1")], [ready.replace("reused=0", "reused=2")], [ready.replace("preserved=1", "preserved=2")], [complete.replace("ops=6", "ops=5")], [log.replace("mode=2", "mode=1")], [log.replace("native=3", "native=2")],
                        [log.replace("visible=3", "visible=5")], [log + " raw=0"], [log.replace(" raw=2", "")], [log.replace("raw=2", "raw=-1")],

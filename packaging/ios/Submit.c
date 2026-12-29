@@ -1331,6 +1331,9 @@ static void process(void *opaque) {
 #if G3_TRACK_GUEST_EOP
         retiredOK=!err;
 #endif
+        // A stopped WAIT_REG_MEM can leave an unsealed prefix of a job.
+        // It cannot certify a complete bounded replay.
+        if (err==waitCancelled && state.graph) state.graph->failed=true;
         if (err && err!=waitCancelled) {
             atomic_store(&failed,1);
 #if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
@@ -1360,9 +1363,27 @@ static void drained(void *unused) {
 #if G3_PLAY_ASPECT
     // Ordered after every PM4 submission of the previous frame and before
     // any of the next. Scanout runs independently on the fixed VideoOut.
-    if (!atomic_load(&failed) && !gow3_ios_flush(G3_FRAME_START))
+    if (!atomic_load(&failed) && !gow3_ios_stopping() && !gow3_ios_flush(G3_FRAME_START))
         gow3_ios_post_stop("Metal 4 scene resize failed");
 #endif
+}
+
+// Runs on the PM4 producer after every job that entered execution. Late
+// queued jobs see the stop flag and free their snapshots without executing.
+static void finish_graph(void *result) {
+    static bool requested;
+    if (requested || atomic_load(&failed)) return;
+    requested=true;
+    *(int *)result=gow3_ios_flush(G3_GRAPH_DRAIN);
+}
+
+int g3_finish_render_graph(void) {
+    if (!gow3_ios_stopping() || !gow3_ios_render_graph()) return 0;
+    pthread_once(&once,make_ring);
+    int ok=0;
+    if (dedicatedPM4) g3PM4Post(NULL,&ok,finish_graph);
+    else dispatch_sync_f(ring,&ok,finish_graph);
+    return ok;
 }
 
 int32_t g3_submit_done(void) {

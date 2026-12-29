@@ -58,3 +58,13 @@ static inline bool g3RGJobComplete(G3RenderGraph *graph,uint64_t delivered) {
         graph->failed=true;
     return !graph->failed;
 }
+
+// Called only after the producer has stopped and the last timeline fence
+// has completed its ordered post actions. Periodic reports may lag.
+static inline bool g3RGDrained(G3RenderGraph *graph,G3RGPublications *queue) {
+    uint64_t delivered=atomic_load(&queue->published);
+    if (!graph->stats.jobs || delivered!=graph->stats.kinds[G3RGRelease] ||
+        atomic_load(&queue->claimed)!=delivered || !g3RGPacketsComplete(graph) ||
+        !g3RGJobComplete(graph,delivered)) graph->failed=true;
+    return !graph->failed;
+}

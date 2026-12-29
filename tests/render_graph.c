@@ -71,6 +71,16 @@ int main(void) {
     assert(!g3RGClaimRelease(&queue,2) && g3RGPublishRelease(&queue,1));
     assert(!g3RGPublishRelease(&queue,1) && g3RGClaimRelease(&queue,2));
     assert(g3RGPublishRelease(&queue,2));
+    G3RenderGraph stopped={.mode=G3RGStrict,.stats.jobs=1};
+    G3RGPlan release;
+    assert(g3RGPlanOperation(&stopped,G3RGRelease,NULL,&release) && g3RGCommit(&stopped,&release,NULL));
+    G3RGPublications receipts={0};
+    G3RenderGraph incomplete=stopped;
+    assert(g3RGJobComplete(&incomplete,0) && !g3RGDrained(&incomplete,&receipts));
+    incomplete=stopped;
+    assert(g3RGClaimRelease(&receipts,1) && !g3RGDrained(&incomplete,&receipts));
+    assert(g3RGPublishRelease(&receipts,1) && g3RGDrained(&stopped,&receipts));
+    assert(g3RGClaimRelease(&receipts,2) && !g3RGDrained(&stopped,&receipts));
     G3RGReleaseAction action;
     for (unsigned strict=0;strict<2;strict++)
         for (unsigned source=0;source<=5;source++) for (unsigned irq=0;irq<=3;irq++) {

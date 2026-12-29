@@ -1117,7 +1117,7 @@ def render_graph_receipt(lines, mode):
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch "
                  "snapshot color_resolve depth_resolve native_internal preserved reused clears folded standalone depth_sync "
                  "queries releases dma flushes delivered draw_packets conditional culled passed disabled gpu_predicated "
-                 "dispatch_packets empty_dispatch dma_packets empty_dma no_work".split())
+                 "dispatch_packets empty_dispatch dma_packets empty_dma no_work jobs final".split())
     previous = None
     for line in lines:
         if not line.startswith("render-graph "):
@@ -1129,7 +1129,11 @@ def render_graph_receipt(lines, mode):
         internal = sum(row[key] for key in ("snapshot", "color_resolve", "depth_resolve"))
         depth = row["clears"] + row["depth_sync"]
         events = sum(row[key] for key in ("queries", "releases", "dma", "flushes", "no_work"))
-        if (row["draw_packets"] != row["geometry"] + row["post"] + depth + row["culled"] or
+        delta = row["jobs"] - (previous["jobs"] if previous else 0)
+        if ((previous and previous["final"]) or not row["jobs"] or row["final"] not in (0, 1) or
+                (not row["final"] and delta != 60) or
+                (row["final"] and (not 0 <= delta < 60 or row["delivered"] != row["releases"])) or
+                row["draw_packets"] != row["geometry"] + row["post"] + depth + row["culled"] or
                 row["conditional"] != sum(row[k] for k in ("culled", "passed", "disabled", "gpu_predicated")) or
                 row["conditional"] > row["draw_packets"] or row["gpu_predicated"] != row["indirect"] or
                 row["dispatch_packets"] != dispatches + row["empty_dispatch"] or
@@ -1157,7 +1161,9 @@ def render_graph_receipt(lines, mode):
                 (previous and any(v < previous[k] for k, v in row.items()))):
             raise ValueError("inconsistent render graph receipt")
         previous = row
-    if not previous or not previous["eligible"]:
+    if not previous or not previous["final"]:
+        raise ValueError("missing terminal render graph receipt")
+    if not previous["eligible"]:
         raise ValueError("no eligible render graph operation")
     return previous
 

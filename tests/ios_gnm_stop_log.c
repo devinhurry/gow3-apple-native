@@ -33,7 +33,11 @@ uint32_t g3FlipProgress(void) { abort(); }
 int g3WaitForFlipProgress(uint32_t observed) { (void)observed; abort(); }
 _Noreturn void gow3_ios_stop(const char *reason) { (void)reason; abort(); }
 _Noreturn void gow3_ios_missing(const char *reason) { (void)reason; abort(); }
-int gow3_ios_flush(int mode) { return !rejectSeal || mode!=G3_SEAL; }
+static unsigned drains;
+int gow3_ios_flush(int mode) {
+    if (mode==G3_GRAPH_DRAIN) ++drains;
+    return !rejectSeal || mode!=G3_SEAL;
+}
 int gow3_ios_draw(const G3Draw *draw) {
     if (graph.mode) {
         assert(draw->depth_sync && !draw->gpu_predicate);
@@ -201,6 +205,12 @@ int main(int argc,char **argv) {
     }
     if (expected) assert(atomic_load(&posted) && !strcmp(atomic_load(&posted),expected));
     else assert(!atomic_load(&posted));
+    if (graph.mode) {
+        assert(!g3_finish_render_graph() && !drains);
+        gow3_ios_post_stop("End of bounded run");
+        assert(g3_finish_render_graph() && drains==1);
+        assert(!g3_finish_render_graph() && drains==1);
+    }
     g3_mobile_log("fixture stop observed");
     // Test the live log before exit/implicit stdio cleanup.
     for (;;) pause();

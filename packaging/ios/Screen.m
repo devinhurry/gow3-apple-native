@@ -3065,10 +3065,46 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
     }
 }
 
+static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool final) {
+    const __typeof__(graph->stats) *s=&graph->stats;
+    const G3RGPacketCounts *p=&graph->packets;
+    g3RenderLog("render-graph mode=%u ops=%llu geometry=%llu eligible=%llu native=%llu changes=%llu "
+                "post=%llu native_post=%llu joined=%llu filter=%llu native_filter=%llu "
+                "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
+                "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
+                "snapshot=%llu color_resolve=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu "
+                "clears=%llu folded=%llu standalone=%llu depth_sync=%llu "
+                "queries=%llu releases=%llu dma=%llu flushes=%llu delivered=%llu "
+                "draw_packets=%llu conditional=%llu culled=%llu passed=%llu disabled=%llu gpu_predicated=%llu "
+                "dispatch_packets=%llu empty_dispatch=%llu dma_packets=%llu empty_dma=%llu no_work=%llu jobs=%llu final=%u",
+                (unsigned)graph->mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
+                s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->filters,s->filtersNative,
+                s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
+                s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
+                s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],
+                s->kinds[G3RGColorResolve],s->kinds[G3RGDepthResolve],s->internalNative,s->preserved,s->reused,
+                s->kinds[G3RGClear],s->clearLoads,s->clearPasses,s->kinds[G3RGDepthSync],
+                s->kinds[G3RGQuery],s->kinds[G3RGRelease],s->kinds[G3RGDma],s->kinds[G3RGFlush],delivered,
+                p->draws,p->conditional,p->culled,p->passed,p->disabled,p->gpu,p->dispatches,
+                p->emptyDispatch,p->dma,p->emptyDma,s->kinds[G3RGNoWork],s->jobs,(unsigned)final);
+}
+
 static int finishGeometry(void *context,int wait) {
     @autoreleasepool {
         G3Screen *screen=(__bridge G3Screen *)context;
         NSError *error=nil;
+        if (wait==G3_GRAPH_DRAIN) {
+            G3GraphCompletion *receipt=screen->_graphCompletion;
+            if (!receipt || screen->_graph.failed || !gow3_ios_stopping() ||
+                ![screen drainFor:G3Readback error:&error] || !g3RGDrained(&screen->_graph,&receipt->queue)) {
+                g3RenderLog("render-graph drain failed releases=%llu claimed=%llu delivered=%llu",
+                            screen->_graph.stats.kinds[G3RGRelease],receipt ? atomic_load(&receipt->queue.claimed) : 0,
+                            receipt ? atomic_load(&receipt->queue.published) : 0);
+                return 0;
+            }
+            logRenderGraph(&screen->_graph,atomic_load(&receipt->queue.published),true);
+            return 1;
+        }
 #if G3_PLAY_ASPECT
         if (wait==G3_FRAME_START) {
             if (!g3RGEvent(&screen->_graph,G3RGFlush)) return 0;
@@ -3109,29 +3145,8 @@ static int finishGeometry(void *context,int wait) {
                             screen->_graph.packet.chunk,screen->_graph.packet.word,screen->_graph.packet.op);
                 return 0;
             }
-            if (screen->_graph.mode && !(++screen->_graph.stats.jobs%60)) {
-                const __typeof__(screen->_graph.stats) *s=&screen->_graph.stats;
-                const G3RGPacketCounts *p=&screen->_graph.packets;
-                g3RenderLog("render-graph mode=%u ops=%llu geometry=%llu eligible=%llu native=%llu changes=%llu "
-                            "post=%llu native_post=%llu joined=%llu filter=%llu native_filter=%llu "
-                            "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
-                            "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
-                            "snapshot=%llu color_resolve=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu "
-                            "clears=%llu folded=%llu standalone=%llu depth_sync=%llu "
-                            "queries=%llu releases=%llu dma=%llu flushes=%llu delivered=%llu "
-                            "draw_packets=%llu conditional=%llu culled=%llu passed=%llu disabled=%llu gpu_predicated=%llu "
-                            "dispatch_packets=%llu empty_dispatch=%llu dma_packets=%llu empty_dma=%llu no_work=%llu",
-                            (unsigned)screen->_graph.mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
-                            s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->filters,s->filtersNative,
-                            s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
-                            s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
-                            s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],
-                            s->kinds[G3RGColorResolve],s->kinds[G3RGDepthResolve],s->internalNative,s->preserved,s->reused,
-                            s->kinds[G3RGClear],s->clearLoads,s->clearPasses,s->kinds[G3RGDepthSync],
-                            s->kinds[G3RGQuery],s->kinds[G3RGRelease],s->kinds[G3RGDma],s->kinds[G3RGFlush],delivered,
-                            p->draws,p->conditional,p->culled,p->passed,p->disabled,p->gpu,p->dispatches,
-                            p->emptyDispatch,p->dma,p->emptyDma,s->kinds[G3RGNoWork]);
-            }
+            if (screen->_graph.mode && !(++screen->_graph.stats.jobs%60))
+                logRenderGraph(&screen->_graph,delivered,false);
             screen->_predicateCounts=nil;
             screen->_depthResolve.source=nil;
             [screen->_replay advanceFrame];
