@@ -1,5 +1,7 @@
 # Play 首战渲染依赖图
 
+从诊断图迁移到运行时调度，见 [Render Graph 与原生 Metal 4 渲染器重构计划](render-graph-native-metal.md)。
+
 用 Mac 原生 ARM64 Play 回放 CUSA01740 v01.00，记录一帧 GNM 主队列的全部 Metal 4 编码器。图的终点是 VideoOut 已完成的游戏输出。系统合成、显示器刷新和插帧不在图内。
 
 ## 复测
