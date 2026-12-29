@@ -97,6 +97,24 @@ int main(void) {
     assert(g3RGCommit(&g,&p,&dispatch) && !g.stats.dispatchNative);
     assert(!g3RGVerifyOwner(&g,1,G3RGEmbedded) && g.failed);
     g=(G3RenderGraph){.mode=G3RGMixed};
+    G3RGAccess snapshot={.reads={5},.readCount=1,.writes={6},.writeCount=1};
+    G3RGAccess feedback={.reads={6},.readCount=1,.writes={5},.writeCount=1,.feedback=true};
+    assert(!draw(&g,feedback).native);
+    assert(g3RGPlanOperation(&g,G3RGSnapshot,&snapshot,&p) && p.native && p.raw==1);
+    assert(g3RGCommit(&g,&p,&snapshot) && g.owners==1 && g.stats.internalNative==1);
+    p=draw(&g,feedback);
+    assert(p.snapshot==2 && p.raw==2 && p.war==2 && p.native && g.stats.preserved==1);
+    assert(g3RGVerifyOwner(&g,1,G3RGGeometry));
+    assert(!draw(&g,feedback).native); // The draw rewrote the source.
+    assert(g3RGPlanOperation(&g,G3RGColorResolve,&snapshot,&p) && g3RGCommit(&g,&p,&snapshot));
+    assert(g3RGPlanOperation(&g,G3RGFlush,NULL,&p) && g3RGCommit(&g,&p,NULL));
+    assert(!draw(&g,feedback).native);
+    snapshot.writes[1]=7;
+    snapshot.writeCount=2;
+    assert(!g3RGPlanOperation(&g,G3RGSnapshot,&snapshot,&p));
+    assert(g3RGPlanOperation(&g,G3RGDepthResolve,&snapshot,&p) && g3RGCommit(&g,&p,&snapshot));
+    assert(!g3RGPlanOperation(&g,G3RGDepthResolve,NULL,&p));
+    g=(G3RenderGraph){.mode=G3RGMixed};
     // Clear the last sparse entry, the first dense entry and hash
     // collisions. No previous-window reader/writer may survive a boundary.
     for (unsigned count=31;count<=33;count++) {

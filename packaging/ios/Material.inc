@@ -23,10 +23,15 @@
     [set addAllocation:source];
     [set addAllocation:resolved];
     MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
-    pass.colorAttachments[0].texture=view;
-    pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
-    pass.colorAttachments[0].storeAction=MTLStoreActionStoreAndMultisampleResolve;
-    pass.colorAttachments[0].resolveTexture=resolved;
+    G3RGTextureWork work={0};
+    if (!g3RGPlanTexture(&_graph,G3RGColorResolve,&work,view,resolved,nil)) return nil;
+    if (work.plan.native) g3RGResolveAttachment(pass,view,resolved);
+    else {
+        pass.colorAttachments[0].texture=view;
+        pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
+        pass.colorAttachments[0].storeAction=MTLStoreActionStoreAndMultisampleResolve;
+        pass.colorAttachments[0].resolveTexture=resolved;
+    }
     id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return nil;
     orderedRender(encoder);
@@ -34,6 +39,7 @@
     g3ProfileEnd(encoder,0,'R');
     [encoder endEncoding];
     [_replay encoded:@[commands,set,source,view,resolved]];
+    if (!g3RGFinishTexture(&_graph,&work)) return nil;
     g3TagScene(resolved,g3LogicalSize(source));
     _resolved[key]=resolved;
     if (_textureUsageMode==G3TextureAdaptive) {
@@ -58,15 +64,22 @@
     if (!copy || !commands || !set || source.sampleCount!=1) return nil;
     [set addAllocation:source.parentTexture ?: source];
     [set addAllocation:copy];
+    G3RGTextureWork work={0};
+    if (!g3RGPlanTexture(&_graph,G3RGSnapshot,&work,source,copy,nil)) return nil;
     id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
     if (!encoder) return nil;
     orderedCompute(encoder);
     g3ProfileStart(encoder,'B',nil);
     G3_GRAPH(g3GraphImage("copy",0,source); g3GraphImage("write",0,copy));
-    [encoder copyFromTexture:source toTexture:copy];
+    if (work.plan.native) {
+        [encoder copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                     sourceSize:work.size toTexture:copy destinationSlice:0 destinationLevel:0
+              destinationOrigin:MTLOriginMake(0,0,0)];
+    } else [encoder copyFromTexture:source toTexture:copy];
     g3ProfileEnd(encoder,0,'B');
     [encoder endEncoding];
     [_replay encoded:@[source,copy,commands,set]];
+    if (!g3RGFinishTexture(&_graph,&work)) return nil;
     g3TagScene(copy,g3LogicalSize(source.parentTexture ?: source));
     return copy;
 }

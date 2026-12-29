@@ -1478,6 +1478,8 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     }
     [set addAllocation:source];
     [set addAllocation:_depthPlane];
+    G3RGTextureWork work={0};
+    if (!g3RGPlanTexture(&_graph,G3RGDepthResolve,&work,source,_depthPlane,needsMask ? _maskPlane : nil)) return NO;
     id<MTL4ComputeCommandEncoder> encoder = [commands computeCommandEncoder];
     if (!encoder) return NO;
     orderedCompute(encoder);
@@ -1494,12 +1496,14 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
 #if defined(G3_HOST_EOP_PROBE)
     if (g3FixedActive()) g3FixedCompute(commands,needsMask ? @[_depthPlane,_maskPlane] : @[_depthPlane],NULL,0);
 #endif
-    [encoder dispatchThreads:MTLSizeMake(source.width,source.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    if (work.plan.native) [encoder dispatchThreads:work.size threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    else [encoder dispatchThreads:MTLSizeMake(source.width,source.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
     NSArray *inFlight = needsMask ? @[source,stencil,_depthPlane,_maskPlane,table,set,commands,_resolve]
                                   : @[source,_depthPlane,table,set,commands,_resolveDepthOnly];
     [_replay encoded:inFlight];
+    if (!g3RGFinishTexture(&_graph,&work)) return NO;
     if (_traceFetch) ++_depthPasses;
     if (!probe) _depthResolve=(G3DepthResolve){source,needsMask};
     // At most two diagnostic reads; never gate true guest CPU consumers.
@@ -2936,7 +2940,7 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
             g3AirUiTraceDraw(draw,"stock_draw_requested",slot,slot<16 ? screen->_targets[slot] : nil,nil,NULL,0);
 #endif
         G3RenderGraph *graph=&screen->_graph;
-        uint64_t before=graph->sequence;
+        uint64_t before=graph->owners;
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
         if (graph->mode) {
             G3RGKind kind=g3RGGuestKind(draw);
@@ -2944,7 +2948,7 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
             if (!ok) graph->failed=true;
             else if (!g3RGVerifyOwner(graph,before,kind)) {
                 g3RenderLog("render-graph ownership failure expected=%u actual=%u before=%llu after=%llu",
-                            (unsigned)kind,(unsigned)graph->lastKind,before,graph->sequence);
+                            (unsigned)kind,(unsigned)graph->lastKind,before,graph->owners);
                 ok=NO;
             }
         }
@@ -3027,12 +3031,14 @@ static int finishGeometry(void *context,int wait) {
                 g3RenderLog("render-graph mode=%u ops=%llu geometry=%llu eligible=%llu native=%llu changes=%llu "
                             "post=%llu native_post=%llu joined=%llu filter=%llu native_filter=%llu "
                             "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
-                            "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu",
+                            "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
+                            "snapshot=%llu color_resolve=%llu depth_resolve=%llu native_internal=%llu preserved=%llu",
                             (unsigned)screen->_graph.mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
                             s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->filters,s->filtersNative,
                             s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
                             s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
-                            s->kinds[G3RGEmbedded],s->dispatchNative);
+                            s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],
+                            s->kinds[G3RGColorResolve],s->kinds[G3RGDepthResolve],s->internalNative,s->preserved);
             }
             screen->_predicateCounts=nil;
             screen->_depthResolve.source=nil;

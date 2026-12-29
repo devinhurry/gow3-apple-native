@@ -9,7 +9,7 @@
 typedef enum { G3RGReference, G3RGObserve, G3RGMixed } G3RGMode;
 typedef enum {
     G3RGGeometry, G3RGPost, G3RGClear, G3RGDepthSync, G3RGCopy, G3RGAmbient, G3RGVolume, G3RGEmbedded,
-    G3RGQuery, G3RGRelease, G3RGDma, G3RGFlush, G3RGKindCount
+    G3RGQuery, G3RGRelease, G3RGDma, G3RGFlush, G3RGSnapshot, G3RGColorResolve, G3RGDepthResolve, G3RGKindCount
 } G3RGKind;
 
 typedef enum {
@@ -30,7 +30,7 @@ typedef struct {
     G3RGKind kind;
     G3RGReason reason;
     bool native, suppressBlend, suppressStencil, joinTables, visibility, indirect;
-    uint64_t queryPredecessor;
+    uint64_t queryPredecessor, snapshot;
 } G3RGPlan;
 
 typedef struct {
@@ -41,7 +41,8 @@ typedef struct {
 
 typedef struct {
     G3RGVersion resources[G3RGSlots];
-    uint64_t sequence, boundary, lastQuery;
+    uint64_t sequence, boundary, lastQuery, owners;
+    struct { uint64_t source, image, sequence; } copy;
     G3RGKind lastKind;
     uint16_t occupied[32];
     unsigned used;
@@ -49,7 +50,7 @@ typedef struct {
     struct {
         uint64_t jobs, total, planned, native, changes, windows, filters, filtersNative;
         uint64_t raw, war, waw, noBlend, noStencil, joinedTables, postNative;
-        uint64_t visible, indirect, feedback, dispatchNative;
+        uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
     } stats;
     bool lastNative, failed;
@@ -78,6 +79,7 @@ static inline void g3RGSeal(G3RenderGraph *graph) {
         graph->stats.windows++;
     }
     graph->boundary=graph->sequence;
+    graph->copy.sequence=0;
 }
 
 static inline G3RGVersion *g3RGSlot(G3RenderGraph *graph,uint64_t key) {
@@ -98,6 +100,10 @@ static inline bool g3RGDispatchKind(G3RGKind kind) {
     return kind==G3RGCopy || kind==G3RGAmbient || kind==G3RGVolume || kind==G3RGEmbedded;
 }
 
+static inline bool g3RGInternal(G3RGKind kind) {
+    return kind==G3RGSnapshot || kind==G3RGColorResolve || kind==G3RGDepthResolve;
+}
+
 // Use the latest predecessor of each hazard class. Earlier readers are
 // ordered transitively on this single stream. Planning never publishes a
 // version. A failed encoder cannot be retried against the same attachments.
@@ -107,9 +113,13 @@ static inline bool g3RGPlanOperation(G3RenderGraph *graph,G3RGKind kind,
         graph->sequence==UINT64_MAX) return false;
     *plan=(G3RGPlan){.sequence=graph->sequence+1,.boundary=graph->boundary,.kind=kind,.reason=G3RGOpaque};
     const bool dispatch=g3RGDispatchKind(kind);
-    if (!access) return !dispatch && kind!=G3RGGeometry && kind!=G3RGPost;
+    const bool internal=g3RGInternal(kind);
+    if (!access) return !internal && !dispatch && kind!=G3RGGeometry && kind!=G3RGPost;
     if (access->readCount>G3RGInputs || access->writeCount>G3RGOutputs) return false;
-    if (dispatch) {
+    if (internal) {
+        if (access->readCount!=1 || !access->writeCount || access->feedback ||
+            access->writeCount>(kind==G3RGDepthResolve ? 2u : 1u)) return false;
+    } else if (dispatch) {
         if (access->writeCount>1 || access->feedback) return false;
         if (kind==G3RGCopy && access->readCount!=access->writeCount) return false;
         if ((kind==G3RGAmbient || kind==G3RGVolume) && access->writeCount!=1) return false;
@@ -122,7 +132,22 @@ static inline bool g3RGPlanOperation(G3RenderGraph *graph,G3RGKind kind,
     plan->visibility=access->visibility;
     plan->indirect=access->predicate;
     if (plan->visibility || plan->indirect) plan->queryPredecessor=graph->lastQuery;
-    plan->reason=access->feedback ? G3RGFeedback : G3RGReady;
+    plan->reason=G3RGReady;
+    // Feedback draws may use a private snapshot only if the input and
+    // attachment still have exactly the versions preserved by that copy.
+    if (access->feedback) {
+        if (kind!=G3RGGeometry) return false;
+        plan->reason=G3RGFeedback;
+        if (graph->copy.sequence && graph->copy.source==access->writes[0] &&
+            plan->boundary<graph->copy.sequence &&
+            g3RGSlot(graph,graph->copy.source)->writer<graph->copy.sequence &&
+            g3RGSlot(graph,graph->copy.image)->writer==graph->copy.sequence) {
+            for (unsigned i=0;i<access->readCount;i++) if (access->reads[i]==graph->copy.image) {
+                plan->snapshot=graph->copy.sequence;
+                plan->reason=G3RGReady;
+            }
+        }
+    }
     for (unsigned i=0;i<access->readCount;i++) {
         uint64_t key=access->reads[i];
         if (!key) return false;
@@ -144,7 +169,7 @@ static inline bool g3RGPlanOperation(G3RenderGraph *graph,G3RGKind kind,
             g3RGMax(&plan->waw,v->writer);
         }
     }
-    if (!dispatch && kind!=G3RGGeometry && kind!=G3RGPost) plan->reason=G3RGUnsupported;
+    if (!internal && !dispatch && kind!=G3RGGeometry && kind!=G3RGPost) plan->reason=G3RGUnsupported;
     plan->native=graph->mode==G3RGMixed && plan->reason==G3RGReady;
     plan->suppressBlend=plan->native && kind==G3RGGeometry && !access->blend;
     plan->suppressStencil=plan->native && kind==G3RGGeometry && !access->stencil;
@@ -190,9 +215,19 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
     graph->stats.total++;
     graph->stats.kinds[plan->kind]++;
     graph->stats.reasons[plan->reason]++;
-    graph->lastKind=plan->kind;
+    if (g3RGInternal(plan->kind)) {
+        graph->stats.internalNative+=plan->native;
+        if (plan->kind==G3RGSnapshot || plan->kind==G3RGColorResolve) {
+            graph->copy.source=access->reads[0];
+            graph->copy.image=access->writes[0];
+            graph->copy.sequence=plan->sequence;
+        }
+    } else {
+        graph->owners++;
+        graph->lastKind=plan->kind;
+    }
     if (g3RGDispatchKind(plan->kind)) graph->stats.dispatchNative+=plan->native;
-    else {
+    else if (!g3RGInternal(plan->kind)) {
         graph->stats.native+=plan->native;
         graph->stats.planned+=plan->reason==G3RGReady;
     }
@@ -203,6 +238,7 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
     graph->stats.visible+=plan->visibility;
     graph->stats.indirect+=plan->indirect;
     graph->stats.feedback+=plan->reason==G3RGFeedback;
+    graph->stats.preserved+=plan->snapshot && plan->reason==G3RGReady;
     graph->stats.postNative+=plan->native && plan->kind==G3RGPost;
     graph->stats.joinedTables+=plan->joinTables;
     graph->stats.noBlend+=plan->suppressBlend;
@@ -217,6 +253,6 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
 // One successful synchronous guest draw callback owns exactly one graph
 // operation, even when a dispatch produces no guest-visible writes.
 static inline bool g3RGVerifyOwner(G3RenderGraph *graph,uint64_t before,G3RGKind kind) {
-    if (graph->failed || graph->sequence!=before+1 || graph->lastKind!=kind) graph->failed=true;
+    if (graph->failed || graph->owners!=before+1 || graph->lastKind!=kind) graph->failed=true;
     return !graph->failed;
 }
