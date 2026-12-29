@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 #import "MetalReplay.h"
 #import "SurfaceMap.h"
+#import "LiveShader.h"
 #include "TileLayout.h"
 #include "DualColorLayout.h"
 #include <stdatomic.h>
@@ -122,6 +123,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
 - (BOOL)updateScanout:(unsigned)slot error:(NSError **)error { (void)slot; (void)error; abort(); }
 #include "OwnerFinish.inc"
 #include "TextureOwnership.inc"
+#include "OwnerResolve.inc"
 
 - (BOOL)exercise:(id<MTLDevice>)device recording:(BOOL)recording {
     NSError *error=nil;
@@ -140,6 +142,37 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
          width:8 height:8 mipmapped:NO];
     d.storageMode=MTLStorageModePrivate; d.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+    // A direct fetch is safe only for the reflected slot, current shape
+    // and a source distinct from every live attachment (including views).
+    MTLTextureDescriptor *ms=[d copy];
+    ms.pixelFormat=MTLPixelFormatBGRA8Unorm;
+    ms.textureType=MTLTextureType2DMultisample;
+    ms.sampleCount=2;
+    ms.usage|=MTLTextureUsagePixelFormatView;
+    id<MTLTexture> source=[device newTextureWithDescriptor:ms];
+    CHECK(source);
+    G3_SURFACE_PUT(0x3000,source);
+    G3Stage stage={.images=1};
+    uint32_t *t=stage.descriptors;
+    t[0]=0x30; t[1]=10u<<20; t[2]=7|(7<<14); t[3]=(14u<<28)|(1<<16);
+    _pass=[G3Pass new];
+    CHECK(![self needsResolve:&stage direct:1]);
+    CHECK([self needsResolve:&stage direct:2]);
+    _pass.base=source;
+    CHECK([self needsResolve:&stage direct:1]);
+    _pass.base=nil;
+    _pass.secondary=[source newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB];
+    CHECK(_pass.secondary && [self needsResolve:&stage direct:1]);
+    _pass.secondary=nil;
+    t[2]++;
+    CHECK([self needsResolve:&stage direct:1]);
+    t[2]--;
+    t[3]+=1<<16;
+    CHECK([self needsResolve:&stage direct:1]);
+    t[3]-=1<<16;
+    G3_SURFACE_REMOVE(0x3000);
+    CHECK([self needsResolve:&stage direct:1]);
+    _pass=nil;
     id<MTLTexture> old=[device newTextureWithDescriptor:d], replacement=[device newTextureWithDescriptor:d];
     CHECK(old && replacement);
     CHECK([self installAdaptiveSurface:old address:0x1000 bytes:256 upgradeable:YES]);

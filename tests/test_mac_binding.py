@@ -39,6 +39,10 @@ fragment float4 binding_fragment(constant SceneData &scene [[buffer(0)]],
                                  sampler state [[sampler(0)]]) {
     return image.sample(state, float2(0.5)) + float(scene.scene_size);
 }
+fragment float4 binding_ms(texture2d_ms<float> samples [[texture(4)]],
+                           texture2d<float, access::read> plane [[texture(2)]]) {
+    return samples.read(uint2(0), 1) + plane.read(uint2(0));
+}
 fragment float4 binding_wide(constant AuxData &push_data [[buffer(0)]],
                              texture2d<float> image12 [[texture(12)]],
                              texture2d<float> image15 [[texture(15)]],

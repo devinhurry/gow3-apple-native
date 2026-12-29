@@ -15,6 +15,7 @@ typedef struct {
     __strong NSData *psoRecord;
     __strong NSString *psoEntry;
     uint32_t token;
+    uint16_t directFragmentImages;
     BOOL psoRecordAccepted,psoRestored,computeHasPush,prebaked;
 } G3LiveLibrarySlot;
 

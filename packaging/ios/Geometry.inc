@@ -740,19 +740,26 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
 
 // Start a new encoder if binding the next draw will first require a
 // multisample resolve. The resolve cannot be nested in a render encoder.
-static BOOL g3NeedsResolve(G3Screen *screen,G3Stage *stage,NSDictionary<NSNumber *,id<MTLTexture>> *resolved,
-                           NSSet<NSNumber *> *singleSurfaces) {
+- (BOOL)needsResolve:(G3Stage *)stage direct:(uint32_t)direct {
     for (unsigned i=0;i<stage->images;i++) {
         const uint32_t *t=stage->descriptors+stage->imageAt[i];
         if ((t[3]>>28)!=14) continue;
         if (((t[1]>>20)&63)!=10) return YES;
         uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
-        // No resolve encoder for a single-sample view. Feedback on the
-        // current attachment is handled independently by g3ReadsOutput.
-        if (singleSurfaces && [singleSurfaces containsObject:@(address)]) continue;
+        if (_twoSampleSurfaces && [_twoSampleSurfaces containsObject:@(address)]) continue;
+        // A reflected texture2d_ms fetch reads the original samples. Match
+        // Material.inc and keep feedback or any attachment alias separate.
+        if ((direct & (1u<<i)) && ((t[3]>>16)&15)==1 && gow3_ios_slot(address)==16) {
+            id<MTLTexture> source=G3_SURFACE_GET(address);
+            id<MTLTexture> root=g3TextureRoot(source);
+            if (source.textureType==MTLTextureType2DMultisample && source.sampleCount==2 &&
+                root!=g3TextureRoot(_pass.base) && root!=g3TextureRoot(_pass.secondary) &&
+                root!=g3TextureRoot(_pass.depth) && g3Matches(source,(t[2]&16383)+1,((t[2]>>14)&16383)+1))
+                continue;
+        }
         MTLPixelFormat format=((t[1]>>26)&15)==9 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
-        if (resolved[@(address)].pixelFormat!=format) return YES;
-        if (![screen resolvedInputValid:address]) return YES;
+        if (_resolved[@(address)].pixelFormat!=format) return YES;
+        if (![self resolvedInputValid:address]) return YES;
     }
     return NO;
 }
@@ -852,6 +859,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     if (!live.token || live.slot>=G3LiveCacheLimit) return nil;
     G3LiveLibrarySlot *slot=_liveLibraries+live.slot;
     if (slot->token==live.token) return slot->library;
+    slot->directFragmentImages=0;
     // A token is never reused. After its translator slot retires, no new
     // draw can reach an old exact key, whether on vertex or fragment side.
     // Metal batches independently own their in-flight pipeline states.
@@ -1192,8 +1200,8 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         else if (!!draw->samples_passed!=!!_pass.visibility) reason=G3Query;
         else if (draw->gpu_predicate && (!_pass->predicateArgs.contents || _pass.predicateCounts!=_predicateCounts ||
                  ((G3PredicateDraws *)_pass->predicateArgs.contents)->used>=G3PredicateLimit)) reason=G3Query;
-        else if (feedback || g3NeedsResolve(self,&vertex,_resolved,_twoSampleSurfaces) ||
-                 g3NeedsResolve(self,&fragment,_resolved,_twoSampleSurfaces)) reason=G3Hazard;
+        else if (feedback || [self needsResolve:&vertex direct:0] ||
+                 [self needsResolve:&fragment direct:(psLiveSlot && psLiveSlot->token==psToken ? psLiveSlot->directFragmentImages : 0)]) reason=G3Hazard;
         if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,G3IxFinishPass,__LINE__);
     }
     unsigned splits=0;
@@ -1536,6 +1544,10 @@ retryPipeline:
             g3_render_shader_failure(frag,frag ? draw->ps : draw->vs,"layout-rejected","reflection-layout-rejected");
             g3_render_indexed_resource_failure(frag,draw->vs,draw->ps,frag ? fragmentVariant : variantIndex,__LINE__,4,0,-1,-1);
             return g3DrawError(draw,G3IxReflectionLayout,__LINE__);
+        }
+        if (psLiveSlot && psLiveSlot->token==psToken) {
+            const G3StagePlan *plan=[entry->fragmentPlan[0] bytes];
+            psLiveSlot->directFragmentImages=g3DirectFragmentImages(plan);
         }
         void *owner=(__bridge_retained void *)entry;
         if (g3PsoResidentPut(&_drawPipelines,&key,owner,g3DropPipeline,g3DrawPsoUnindex,

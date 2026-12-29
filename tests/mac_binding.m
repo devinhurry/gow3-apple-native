@@ -506,6 +506,14 @@ int main(int argc,const char *argv[]) {
             CHECK(screen.copies==1 && [objects containsObject:first] && [residency.allocations containsObject:first]);
             puts("PASS: texture and sampler registration");
 
+            // Only a true multisample input can bypass a color resolve.
+            CHECK(!g3DirectFragmentImages([fragment[0] bytes]));
+            d.fragmentFunctionDescriptor=function(library,@"binding_ms");
+            id<MTLRenderPipelineState> msPipeline=[compiler newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:&error];
+            CHECK(msPipeline && msPipeline.reflection);
+            NSArray *msPlan=g3BindingStagePlan(msPipeline.reflection.fragmentBindings,G3_AUX_NONE);
+            CHECK(msPlan && g3DirectFragmentImages([msPlan[0] bytes])==(1u<<4));
+
             // Real reflected fragment bindings on both sides of the old 12-slot limit.
             d.fragmentFunctionDescriptor=function(library,@"binding_wide");
             id<MTLRenderPipelineState> widePipeline=[compiler newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:&error];

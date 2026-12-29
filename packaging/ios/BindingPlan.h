@@ -26,6 +26,19 @@ typedef struct {
     G3BindingOp ops[];
 } G3StagePlan;
 
+// Texture types are fixed for the lifetime of one live Metal function.
+// Do not infer direct sampling from a guest multisample descriptor alone.
+static inline uint16_t g3DirectFragmentImages(const G3StagePlan *plan) {
+    uint16_t mask=0;
+    for (NSUInteger k=0;k<plan->count;k++) {
+        const G3BindingOp *op=plan->ops+k;
+        if (op->used && op->type==MTLBindingTypeTexture && op->textureType==MTLTextureType2DMultisample &&
+            op->access==MTLBindingAccessReadOnly && op->index<16)
+            mask|=1u<<op->index;
+    }
+    return mask;
+}
+
 // Metal can elide vertex invocations that cannot assemble a primitive.
 // An incomplete list can only take that route when the selected Metal
 // shader cannot write any bound guest resource. Do not infer constness
