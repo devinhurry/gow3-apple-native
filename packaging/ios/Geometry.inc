@@ -1180,7 +1180,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         // predicate and retain bounded attachment fields for copy/export.
         const BOOL depthTypeOK=depth && depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8;
         G3DepthOwnerState owner=G3DepthOwnerUnchecked;
-        const BOOL depthOwnerOK=depthTypeOK && [_replay valid:@(depthAddress) depthOwner:&owner];
+        const BOOL depthOwnerOK=depthTypeOK && [_replay validDepthAt:depthAddress owner:&owner];
         if(depthOwnerOK) owner=G3DepthOwnerValid;
         G3PlayExtent extent=depthOwnerOK ? g3PassSize(_pass,depth) : (G3PlayExtent){0};
         if (!depthOwnerOK || extent.width<draw->width || extent.height<draw->height ||
