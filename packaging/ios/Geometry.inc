@@ -1360,6 +1360,14 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                       .format=(uint32_t)format,.second=(uint32_t)second.pixelFormat,.samples=(uint32_t)samples,
                       .blend=c[0x1e0],.blend2=c[0x1e1],.mask=mask};
     uint64_t streamAddress[12];
+    G3PostCoverage coverage=G3PreserveColor;
+    if (!batch.encoder && _commonColorLoad && color && !depth && !feedback &&
+        samples==1 && !liveVS && !livePS && !variantIndex && !fragmentVariant &&
+        !vertex.clipDisabled && !ib.contents && maxIndex==2 && !offsets.vertex &&
+        vertex.attributeCount==(second ? 2 : 1) && batch->logicalColor.width==draw->width &&
+        batch->logicalColor.height==draw->height && target.width==draw->width && target.height==draw->height &&
+        (!second || (second.width==target.width && second.height==target.height)))
+        coverage=g3GeometryCoverage(draw,vp,second!=nil);
 #if G3_PLAY_ASPECT
     G3PlayOverlay overlay=G3OverlayNone;
 #endif
@@ -1407,7 +1415,14 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             g3RenderLog("gnm-indexed-attribute index=%u stride=%u count=%u maxIndex=%u",i,stride,a[2],maxIndex);
             return g3DrawError(draw,stage,__LINE__);
         }
-        G3Range data=[self stream:address bytes:(maxIndex+1)*stride];
+        // Use the same immutable positions for the coverage proof and the GPU.
+        // A guest-mapped stream could change between encoding and execution.
+        if (!i && coverage && (!address || stride>32 || type!=(second ? MTLVertexFormatFloat3 : MTLVertexFormatFloat2)))
+            coverage=G3PreserveColor;
+        G3Range data=!i && coverage ? [self snapshot:address bytes:3*stride minimum:0] :
+                                      [self stream:address bytes:(maxIndex+1)*stride];
+        if (!i && coverage && data.contents && !g3PostPositions(data.contents,stride,second!=nil,(c[0x205]&3)!=0))
+            coverage=G3PreserveColor;
         if (!data.contents) return g3DrawError(draw,G3IxVertexStream,__LINE__);
 #if G3_PLAY_ASPECT
         if (!i && stride==20 && type==MTLVertexFormatFloat3 && a[2]==4 && maxIndex==3 &&
@@ -1851,6 +1866,15 @@ retryPipeline:
                       depthState,vp,symmetric,offsets);
         }
 #endif
+        if (coverage && pass.colorAttachments[0].loadAction==MTLLoadActionLoad) {
+#if defined(G3_HOST_EOP_PROBE)
+            if (!g3FixedPostLoad(commands,target,coverage))
+#endif
+            {
+                pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+                if (second) pass.colorAttachments[1].loadAction=MTLLoadActionDontCare;
+            }
+        }
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,G3IxRenderEncoder,__LINE__);
         g3OrderDraw(encoder,YES);

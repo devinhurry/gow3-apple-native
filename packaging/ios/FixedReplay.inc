@@ -2,10 +2,14 @@
 // Mac diagnostic only. rec_drain transfers exclusive ownership of the tape
 // between the PM4 producer and the Metal recorder at both job boundaries.
 #import "FixedReplay.h"
+#include "PostCoverage.h"
 
 @interface G3FixedFrame : NSObject {
 @public
     uint64_t job,reuseThrough;
+    id<MTLTexture> pendingLoad;
+    BOOL compareLoads;
+    unsigned loadCounts[G3CoverageCount];
     unsigned groups,draws,passes,dispatches,buffers,registered;
     NSMutableData *calls;
     // The producer and recorder can append concurrently. Keep their
@@ -151,6 +155,20 @@ static void fixedRecord(const rec_t *record) {
             break;
         case RO_RE_BEGIN: {
             MTL4RenderPassDescriptor *p=rec_id(r.a[0]);
+            if (f->pendingLoad) {
+                FIXED_REQUIRE(p.colorAttachments[0].texture==f->pendingLoad &&
+                              p.colorAttachments[0].loadAction==MTLLoadActionLoad);
+                MTL4RenderPassDescriptor *alt=[p copy];
+                alt.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+                if (p.colorAttachments[1].texture) {
+                    FIXED_REQUIRE(p.colorAttachments[1].loadAction==MTLLoadActionLoad);
+                    alt.colorAttachments[1].loadAction=MTLLoadActionDontCare;
+                    FIXED_REQUIRE(p.colorAttachments[1].loadAction==MTLLoadActionLoad);
+                }
+                FIXED_REQUIRE(alt && p.colorAttachments[0].loadAction==MTLLoadActionLoad);
+                objc_setAssociatedObject(p,&fixedVariantKey,alt,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                f->pendingLoad=nil;
+            }
             for (unsigned i=0;i<8;++i) {
                 fixedWrite(p.colorAttachments[i].texture);
                 fixedWrite(p.colorAttachments[i].resolveTexture);

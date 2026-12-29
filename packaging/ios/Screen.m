@@ -62,6 +62,7 @@ G3PlayQuality g3ActiveQuality;
 #include "ComputeShader.h"
 #import "QueueOrder.h"
 #import "CommonColorLoad.h"
+#include "PostCoverage.h"
 #import "GPUTextureStorage.h"
 #import "PassPlanner.h"
 #import "PresentRing.h"
@@ -2654,6 +2655,19 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         pass.depthAttachment.storeAction = pass.stencilAttachment.storeAction = MTLStoreActionStore;
     }
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    if (_commonColorLoad && pass.colorAttachments[0].loadAction==MTLLoadActionLoad &&
+#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
+        !_airWideStrictLoad &&
+#endif
+        target.sampleCount==1 && (!z || (z.width==target.width && z.height==target.height))) {
+        G3PostCoverage coverage=g3PostCoverage(draw);
+        if (coverage!=G3PreserveColor) {
+#if defined(G3_HOST_EOP_PROBE)
+            if (!g3FixedPostLoad(commands,target,coverage))
+#endif
+                pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+        }
+    }
 #if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
     if (_airWideStrictLoad && (slot!=0 || target!=_targets[0] || second || z ||
                               pass.colorAttachments[0].loadAction!=MTLLoadActionLoad)) return NO;

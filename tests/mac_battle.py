@@ -885,7 +885,7 @@ def fixed_receipt(lines, window, control=None):
 
     anchor = int(take(rf"fixed anchor=(\d+) start={start} stride={stride} count={count} groups={groups}")[1])
     order = "AB" + "".join("BAAB" if i % 2 else "ABBA" for i in range(groups))
-    if control:
+    if control in ("isolate", "verify"):
         order = ("RA" if control == "isolate" else "AA") * (1 + 2*groups)
     frames = []
     for k in range(count):
@@ -912,13 +912,21 @@ def fixed_receipt(lines, window, control=None):
             if not 0 < ms < 1000:
                 raise ValueError("invalid GPU feedback")
             timings.append(ms)
+        if control == "loads":
+            keys = ("fill", "motion", "depth", "output", "composite", "rays", "filters")
+            row = take(rf"fixed loads={job}" + "".join(rf" {key}=(\d+)" for key in keys) + r" checked=(\d+)")
+            loads = dict(zip(keys, map(int, row.groups()[:-1]), strict=True))
+            checked = int(row.groups()[-1])
+            total = sum(loads.values())
+            if variants != {total} or not 0 < total <= passes or checked < total + loads["composite"]:
+                raise ValueError(f"inconsistent load action counts for job {job}")
         take(rf"fixed end={job} sceneBindings=1")
-        if control:
+        if control in ("isolate", "verify"):
             if variants != {0}:
                 raise ValueError("unexpected ray pipeline during scene control")
             frames.append(dict(job=job, draws=draws, raw=raw))
             continue
-        if len(variants) != 1 or not variants <= {0, 5}:
+        if control != "loads" and (len(variants) != 1 or not variants <= {0, 5}):
             raise ValueError(f"inconsistent or incomplete ray pipeline sequence for job {job}")
         pairs = []
         for i in range(2, len(order), 4):
@@ -927,10 +935,12 @@ def fixed_receipt(lines, window, control=None):
                            dispatches=dispatches, writes=writes, variants=variants.pop(), times_ms=timings,
                            a_ms=statistics.mean(a for a, b in pairs), b_ms=statistics.mean(b for a, b in pairs),
                            paired_saved_ms=statistics.median(a-b for a, b in pairs)))
+        if control == "loads":
+            frames[-1].update(loads=loads, attachment_pixels=checked)
     if next(stream, None) is not None:
         raise ValueError("unexpected extra fixed replay records")
 
-    if control:
+    if control in ("isolate", "verify"):
         repeats = [row["repeat"] for f in frames for row in f["raw"][1:]]
         return dict(anchor=anchor, order=order, frames=frames,
                     verified_pixels=order.count("A")*count*921600, raw_repeats=len(repeats),
@@ -1245,8 +1255,8 @@ def main(argv=None):
     rays.add_argument("--ray-compare", metavar="LIB", help="time the filter chain with alternating ABBA jobs")
     rays.add_argument("--fixed-rays", nargs=2, metavar=("GREY_IMAGE", "GREY_PAIR"),
                       help="replay identical complete Metal frames using the other package's ray filters")
-    rays.add_argument("--fixed-control", choices=["isolate", "verify"],
-                      help="original rays only, alternating raw and fixed scene inputs or repeating fixed inputs")
+    rays.add_argument("--fixed-control", choices=["isolate", "verify", "loads"],
+                      help="isolate scene noise, verify fixed inputs or compare full-coverage attachment loads")
     live.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
                       help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
     live.add_argument("--gpu-every", type=int, default=0,
