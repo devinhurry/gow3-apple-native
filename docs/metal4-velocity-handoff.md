@@ -2,14 +2,16 @@
 
 2026-12-30 · `main` · CUSA01740 01.00 · Mac 原生 ARM64 回放
 
-**M2 mini 固定 720p 后段战斗尚未达到 120 FPS。** 已在 `db46590` 和 `b5e4072` 重新核验包含 HDR 顶点格式重置的 AOT 产物。后者使用新光照包 S1 热跑两次，实际新绘制为 106.883 和 108.735 FPS，1% low 为 55.202 和 58.899 FPS。无插帧，保留全部绘制、查询及读回。见[程序与图形包摘要、各轮帧率和空档](main-fps-ledger.md#saturated-m2-20261230)。
+**M2 mini 固定 720p 首战还没稳定达到 120 FPS。** `37cd11f` 用 S1 加来宾 AOT 性能引导优化，两次热跑分别为 115.122 和 108.741 FPS，1% low 为 64.437 和 66.909 FPS。按总时长合计 111.841 FPS。前半段 120.075，后半段 104.663。保留全部绘制、纹理、查询和读回，0 插帧。四轮独立程序实测和图形设置见[主线账本](main-fps-ledger.md#guest-profile-m2-20261230)。
 
-**采用可选的 `saturated_lights`。** 对达到上限的灯光，给原余弦公式传入确切的上限常量。只开这一项对照 T1，主场景顶点阶段从 1.843 降到 1.537 ms，41/42 组更快。整笔作业完成间隔只有 23/42 组更短，独立进程的整帧收益也不稳定。保留 T1 作为对照，发行默认设置不变。见[阶段测量和正确性验证](metal4-battle-ab.md#saturated-m2-20261230)。iPhoneOS 仅验证编译。
+**用 H 作为下一轮对照。** 使用 [S1 图形包](#固定-720p-重编与后段复测)、[训练记录](#训练并复测来宾-cpu-优化)及 `--late-combat`，普通分批门槛 64。编译记录和 S1 都是可选项。H 与未优化的 N 各自独立运行时工作量不同。在直接链接 H 函数的[交替测量 Z](metal4-battle-ab.md#producer-m2-20261230)里，平均提交线程 CPU 少 0.613 ms，完成间隔少 0.380 ms，38 组里 34 组缩短。后半最慢 8 笔完成间隔的均值从 15.915 降至 13.806 ms。Mac 与 iPhone Play 共享编译选项，iPhone 未实测。
 
-**下一步查后 360 帧的提交空档。** 在 `b5e4072` 的两次 S1 热跑中，前半平均 8.532 ms/帧，后半 10.021 ms/帧。GPU 覆盖增加 0.500 ms，空档增加 0.984 ms，其中 0.516 ms 在录制交接之前。保留 `--late-combat`、普通提交门槛 64 和每个通道只执行一遍。上次直接调大提交门槛没有稳定收益，见[分批对照](metal4-battle-ab.md#gap-m2-20261230)。
+**下一步把后半段每帧再缩短约 1.22 ms。** H 后半段平均 GPU 覆盖 7.705 ms，空档 1.846 ms。交接前占 0.620 ms，提交至 GPU 开始占 0.824 ms。Z 的优化侧后半段 216 笔作业中，107 笔提交线程 CPU 单独超过 8⅓ ms，38 笔 GPU 覆盖单独超出。CPU 和 GPU 可以重叠。继续按作业编号配对，逐项开关。
 
-- 在 `Submit.c` 的作业取出与首笔编码处、`MetalReplay.m` 的录制交接处按相同作业号与提交序号标时。把 `producer_ms` 拆成等待下一份 GNM 输入和作业内准备，核对慢帧是否集中在其中一项。若主要空档在作业内部，提前取得下一份输入不会解决它。
-- 若交接前空档已很小，按 `queued_ms` 配对提交时刻、上笔 GPU 结束和本笔开始，区分晚提交与已提交后仍在等待。呈现和查询之后的空档属于这些时段的子集。用同一程序和包做交替对照，要求后半完成间隔及最慢 8 个间隔一起改善。
+1. 优先在 H 上用[帧依赖工具](metal-frame-graph.md)定位后段的 640×360 交替读写通道。先确认格式、实际采样区域、写掩码、混合和裁剪。旧帧图的 E36–41 只供定位，不能假设序号恒定。仅对能证明完整覆盖且不读旧值的通道比较 Load 与 DontCare。仍执行全部绘制，核对中间纹理、合成及读回。发现任何读取旧值、像素差异或没有端到端收益就放弃。
+2. CPU 方向先看 H 的任务等待和表面布局。上一轮只测过未启用 PGO 的[布局复用](metal4-battle-ab.md#jobs1x-20261229)。改动来宾源码会使 H 的训练记录失效。用同一带开关的程序训练两条路径，验证模式确认命中结果，再交替测提交线程、GPU 空档、后半完成间隔与最慢 8 笔。直接增大普通分批门槛已测过，见[分批对照](metal4-battle-ab.md#gap-m2-20261230)。
+
+此前独立的 [S1 饱和灯光优化](metal4-battle-ab.md#saturated-m2-20261230)减少了目标阶段的 GPU 时间，保持发行默认设置不变。
 
 **不要用旧窗口判定首战达到 120 FPS。** 固定 720p、1×、保留运动矢量的短窗口曾得到 138.655 和 132.018 FPS，但两次末帧都在开场对白。按帧号发出的输入得到了确认，游戏进度仍有差异。现在用 `--late-combat` 在原锚点 +2100 开始取完整 720 次输出，单独核对末帧、工作量和最慢区间。参见[重编与实测](metal4-battle-ab.md#retune-m2-20261230)和[主线账本](main-fps-ledger.md#retune-m2-20261230)。
 
@@ -65,7 +67,7 @@ shasum -a 256 "${SHADERS:?}" "$BUNDLE/Pair.plist"
 EXP="$GAME/_build/experiments/velocity-$(date +%Y%m%d-%H%M%S)"
 mkdir "$EXP" "$EXP/tmp"
 export TMPDIR="$EXP/tmp" PYTHONDONTWRITEBYTECODE=1
-unset G3_AOT_SURFACE_CACHE G3_AOT_HALF_PARTICLES G3_AOT_WAD_BUDGET G3_IOS_FIRST_BATTLE_BUILD
+unset G3_AOT_PROFILE G3_AOT_SURFACE_CACHE G3_AOT_HALF_PARTICLES G3_AOT_WAD_BUDGET G3_IOS_FIRST_BATTLE_BUILD
 { date; git rev-parse HEAD; stat -f '%d:%i %N' "$EXP"; echo "pid=$$ velocity AB running, remove scratch on success, interrupted 48h"; } > "$EXP/status"
 W="$EXP/_ios-arm64-build"
 python3.12 -B tests/mac_velocity.py build --work "$W" --resources "${RES:?}" \
@@ -87,7 +89,7 @@ EXP="$GAME/_build/experiments/retune-$(date +%Y%m%d-%H%M%S)"
 mkdir "$EXP" "$EXP/tmp" "$EXP/home"
 mkdir -p "$EXP/home/Library/Caches"
 export TMPDIR="$EXP/tmp" PYTHONDONTWRITEBYTECODE=1
-unset G3_AOT_SURFACE_CACHE G3_AOT_HALF_PARTICLES G3_AOT_WAD_BUDGET G3_IOS_FIRST_BATTLE_BUILD
+unset G3_AOT_PROFILE G3_AOT_SURFACE_CACHE G3_AOT_HALF_PARTICLES G3_AOT_WAD_BUDGET G3_IOS_FIRST_BATTLE_BUILD
 { date; git rev-parse HEAD; stat -f '%d:%i %N' "$EXP"; echo "pid=$$ retune 1x running, clean on success, interrupted 48h"; } > "$EXP/status"
 
 W="$EXP/_ios-arm64-build"
@@ -122,6 +124,41 @@ run_late_case "$EXP/paired/Game" batch --batch-query-post
 ```
 
 只接受本轮新写入且完整图形包编号匹配的采集。可重复给出 `--capture` 合并多次同包实采。同一图形包用 `--pair-only` 时会保留通过配对校验的旧清单行，合并后再核对导出和阶段。重编图形包时重新采集。第二阶段重新生成 Game 目录，复用原图形包。上面三轮共用缓存，后两轮不能说明全新缓存的预热效果。每轮分别看 `run_ok`、`raw_720`、76 次相对输入确认及末帧。报告真实新绘制、像素变化、Metal 输出与 1% low，禁止用开场或插帧数代替实战成绩。
+
+## 训练并复测来宾 CPU 优化
+
+从上节已配对的 S1 继续，沿用已核验的同卷实验目录和 `run_late_case`。训练只在 Mac 跑，优化版可在两端编译。下面两次构建各用新的工作目录，共享同一份游戏和图形包。它们的项目管线缓存各自独立，分别统计冷跑和热跑。用同一路径重建时仍需记录实际程序摘要。
+
+```zsh
+(
+  unset G3_AOT_PROFILE
+  W="$EXP/train/_ios-arm64-build"
+  mkdir "$EXP/train" "$EXP/pgo"
+  python3.12 -B tests/mac_velocity.py build --train-aot --control-only --work "$W" \
+    --resources "$RES" --profile "$PROFILE" --touchnx "$TN" --deps "$DEPS" \
+    --shaders "$R/shaders.img" --jobs 4 > "$EXP/train/build.log" 2>&1
+  run_late_case "$EXP/paired/Game" counters
+)
+```
+
+检查 `counters/summary.json` 的输入确认、绘制量和末帧。收集计数会明显减慢游戏。若训练结束时已进入死亡菜单，可用同一训练程序在新目录去掉 `--late-combat` 重采。实测这次短训练仍在交战。下例第二段使用原目录，重采时把 `counters` 换成实际选中的目录。最终优化版和对照版测速都保留 `--late-combat`。
+
+```zsh
+(
+  export G3_AOT_PROFILE="$EXP/counters/guest.profdata"
+  test -s "$G3_AOT_PROFILE"
+  test -s "${G3_AOT_PROFILE}.json"
+  W="$EXP/pgo/_ios-arm64-build"
+  python3.12 -B tests/mac_velocity.py build --control-only --work "$W" \
+    --resources "$RES" --profile "$PROFILE" --touchnx "$TN" --deps "$DEPS" \
+    --shaders "$R/shaders.img" --jobs 4 > "$EXP/pgo/build.log" 2>&1
+  unset G3_AOT_PROFILE
+  run_late_case "$EXP/paired/Game" pgo-cold
+  run_late_case "$EXP/paired/Game" pgo-warm
+)
+```
+
+只把 `pgo-cold` 和 `pgo-warm` 用于独立优化版验证。训练轮开销很高。保留 `guest.profdata` 和同目录的 `guest.profdata.json` 供后续本机构建，详情见 [Play 的编译设置](../packaging/ios/PLAY.md#optional-guest-cpu-profile)。下面的运动矢量对照另用最初包含 A 和 B 的工作目录。
 
 ## 对照顺序
 
