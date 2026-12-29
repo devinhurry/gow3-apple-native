@@ -658,6 +658,9 @@ static BOOL hostSceneRequest(const char *path) {
 #endif
 
 void g3_host_frame(id<MTLTexture> image,int rendered) {
+    // Later flips can release the PM4 producer while its stop is queued.
+    // Keep those outputs outside the completed measurement window.
+    if (atomic_load(&finished)) return;
     // Volatile benchmark evidence only. Emit after the bounded run, not
     // during timing. The ring covers the whole selected 720-output window.
     // Keep the whole five-minute 60 Hz combat window, plus the opening.
@@ -777,7 +780,8 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
             }
         }
         finished=true;
-        gow3_ios_post_stop("End of bounded run");
+        if (!gow3_ios_render_graph()) gow3_ios_post_stop("End of bounded run");
+        else if (!g3_request_render_graph_stop()) gow3_ios_post_stop("Render graph stop request failed");
     }
 }
 

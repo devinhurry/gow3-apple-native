@@ -1368,6 +1368,24 @@ static void drained(void *unused) {
 #endif
 }
 
+// VideoOut can be holding the flip that releases a WAIT_REG_MEM. Never
+// block its callback on the producer or cancel the current job to stop a
+// successful bounded test. The stop becomes visible between submissions.
+static void stop_after_submissions(void *unused) {
+    (void)unused;
+    gow3_ios_post_stop("End of bounded run");
+}
+
+int g3_request_render_graph_stop(void) {
+    static atomic_flag queued=ATOMIC_FLAG_INIT;
+    static G3PM4Item stopItem;
+    if (!gow3_ios_render_graph() || gow3_ios_stopping() || atomic_flag_test_and_set(&queued)) return 0;
+    pthread_once(&once,make_ring);
+    if (dedicatedPM4) g3PM4Post(&stopItem,NULL,stop_after_submissions);
+    else dispatch_async_f(ring,NULL,stop_after_submissions);
+    return 1;
+}
+
 // Runs on the PM4 producer after every job that entered execution. Late
 // queued jobs see the stop flag and free their snapshots without executing.
 static void finish_graph(void *result) {

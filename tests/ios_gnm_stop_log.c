@@ -34,8 +34,13 @@ int g3WaitForFlipProgress(uint32_t observed) { (void)observed; abort(); }
 _Noreturn void gow3_ios_stop(const char *reason) { (void)reason; abort(); }
 _Noreturn void gow3_ios_missing(const char *reason) { (void)reason; abort(); }
 static unsigned drains;
+static atomic_bool holdSeal,insideSeal;
 int gow3_ios_flush(int mode) {
     if (mode==G3_GRAPH_DRAIN) ++drains;
+    if (mode==G3_SEAL && atomic_load(&holdSeal)) {
+        atomic_store(&insideSeal,true);
+        while (atomic_load(&holdSeal)) usleep(100);
+    }
     return !rejectSeal || mode!=G3_SEAL;
 }
 int gow3_ios_draw(const G3Draw *draw) {
@@ -207,7 +212,16 @@ int main(int argc,char **argv) {
     else assert(!atomic_load(&posted));
     if (graph.mode) {
         assert(!g3_finish_render_graph() && !drains);
-        gow3_ios_post_stop("End of bounded run");
+        const uint32_t *words=good;
+        uint32_t bytes=sizeof(good);
+        atomic_store(&holdSeal,true);
+        assert(!g3_submit(1,&words,&bytes,NULL,NULL));
+        while (!atomic_load(&insideSeal)) usleep(100);
+        assert(g3_request_render_graph_stop() && !g3_request_render_graph_stop());
+        assert(!gow3_ios_stopping() && !drains);
+        atomic_store(&holdSeal,false);
+        while (!gow3_ios_stopping()) usleep(100);
+        assert(!strcmp(atomic_load(&posted),"End of bounded run"));
         assert(g3_finish_render_graph() && drains==1);
         assert(!g3_finish_render_graph() && drains==1);
     }
