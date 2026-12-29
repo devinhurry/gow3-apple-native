@@ -43,6 +43,7 @@ typedef struct {
     G3RGVersion resources[G3RGSlots];
     uint64_t sequence, boundary, lastQuery;
     G3RGKind lastKind;
+    uint16_t occupied[32];
     unsigned used;
     G3RGMode mode;
     struct {
@@ -67,7 +68,12 @@ static inline bool g3RGConfigure(G3RenderGraph *graph,const char *observe,const 
 // inherits an ordered external predecessor even when no resource is known.
 static inline void g3RGSeal(G3RenderGraph *graph) {
     if (graph->used) {
-        memset(graph->resources,0,sizeof(graph->resources));
+        // Frequent predicate events usually close tiny windows. Touch only
+        // their live entries. A dense window uses one contiguous clear.
+        if (graph->used<=sizeof(graph->occupied)/sizeof(graph->occupied[0])) {
+            for (unsigned i=0;i<graph->used;i++)
+                graph->resources[graph->occupied[i]]=(G3RGVersion){0};
+        } else memset(graph->resources,0,sizeof(graph->resources));
         graph->used=0;
         graph->stats.windows++;
     }
@@ -170,7 +176,12 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
         bool read=i<access->readCount;
         uint64_t key=read ? access->reads[i] : access->writes[i-access->readCount];
         G3RGVersion *v=g3RGSlot(graph,key);
-        if (!v->key) { v->key=key; graph->used++; }
+        if (!v->key) {
+            if (graph->used<sizeof(graph->occupied)/sizeof(graph->occupied[0]))
+                graph->occupied[graph->used]=(uint16_t)(v-graph->resources);
+            v->key=key;
+            graph->used++;
+        }
         if (read) v->reader=plan->sequence;
         else { v->writer=plan->sequence; v->reader=0; }
     }

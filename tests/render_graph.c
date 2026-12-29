@@ -97,6 +97,18 @@ int main(void) {
     assert(g3RGCommit(&g,&p,&dispatch) && !g.stats.dispatchNative);
     assert(!g3RGVerifyOwner(&g,1,G3RGEmbedded) && g.failed);
     g=(G3RenderGraph){.mode=G3RGMixed};
+    // Clear the last sparse entry, the first dense entry and hash
+    // collisions. No previous-window reader/writer may survive a boundary.
+    for (unsigned count=31;count<=33;count++) {
+        for (unsigned i=1;i<=count;i++) {
+            G3RGAccess out={.writes={i},.writeCount=1};
+            assert(!draw(&g,out).waw);
+        }
+        assert(g.used==count);
+        assert(g3RGPlanOperation(&g,G3RGQuery,NULL,&p) && g3RGCommit(&g,&p,NULL));
+        for (unsigned i=0;i<G3RGSlots;i++) assert(!g.resources[i].key);
+    }
+    g=(G3RenderGraph){.mode=G3RGMixed};
     // Exercise colliding keys, wrap the window, then read a prior window.
     for (uint64_t i=1;i<4000;i++) {
         a.writes[0]=i*512;
