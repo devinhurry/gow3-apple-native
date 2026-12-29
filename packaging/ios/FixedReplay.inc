@@ -9,6 +9,7 @@
     uint64_t job,reuseThrough;
     id<MTLTexture> pendingLoad;
     BOOL compareLoads;
+    NSMutableIndexSet *motionPasses;
     unsigned loadCounts[G3CoverageCount];
     unsigned groups,draws,passes,dispatches,buffers,registered;
     NSMutableData *calls;

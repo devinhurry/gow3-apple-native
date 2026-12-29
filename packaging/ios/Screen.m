@@ -2673,6 +2673,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         pass.depthAttachment.storeAction = pass.stencilAttachment.storeAction = MTLStoreActionStore;
     }
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    BOOL motionPrefix=NO;
     if (_commonColorLoad && pass.colorAttachments[0].loadAction==MTLLoadActionLoad &&
 #if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
         !_airWideStrictLoad &&
@@ -2683,7 +2684,13 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #if defined(G3_HOST_EOP_PROBE)
             if (!g3FixedPostLoad(commands,target,coverage))
 #endif
+            {
                 pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+                motionPrefix=coverage==G3MotionColor && slot==16 && z && z.sampleCount==1 &&
+                    z.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 &&
+                    target.pixelFormat==MTLPixelFormatBGRA8Unorm && target==prior &&
+                    !target.parentTexture && !z.parentTexture && !_replay.shouldSubmit;
+            }
         }
     }
 #if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
@@ -2710,14 +2717,18 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         }
     }
 #endif
+    if (motionPrefix) {
+        pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=MTLStoreActionUnknown;
+        if (_useUniformSnapshots && !g3UniformBegin(&_uniform,_replay.uploadEpoch)) return NO;
+    }
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return [self rejectPost:draw stage:G3DualEncoder];
-    g3OrderDraw(encoder,NO);
+    g3OrderDraw(encoder,motionPrefix);
     g3ProfileStart(encoder,'R',pass);
     G3_GRAPH(g3GraphImage("sample",mask ? 1 : 0,image);
              g3GraphImage("sample",0,mask);
              if (draw->input_stencil) g3GraphImage("sample",1,_maskPlane));
-    g3ProfileProgram(encoder,"fullscreen",draw->ps,draw->width,draw->height,1);
+    g3ProfileProgram(encoder,motionPrefix ? "first-ps" : "fullscreen",draw->ps,draw->width,draw->height,1);
     [encoder setRenderPipelineState:pipeline];
     [encoder setArgumentTable:vertexTable ?: table atStages:MTLRenderStageVertex];
     [encoder setArgumentTable:table atStages:MTLRenderStageFragment];
@@ -2762,6 +2773,35 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     }
     if ((image || separateVertex) && draw->vertex_count!=4) [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:draw->vertex_count ?: 3];
     else [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    NSArray *inFlight = @[commands,table,resources,target,pipeline,(id)sampler ?: pipeline,image ?: target,z ?: target,
+                          mask ?: _maskPlane ?: target,second ?: target,vertexTable ?: table];
+    if (motionPrefix) {
+        // Keep the original depth/stencil conversion draw, then hand this
+        // live encoder to the same barrier and attachment checks as geometry.
+        G3Pass *batch=[G3Pass new];
+        batch.commands=commands;
+        batch.encoder=encoder;
+        batch.objects=[inFlight mutableCopy];
+        batch.set=resources;
+        batch.base=batch.targetView=target;
+        batch.format=target.pixelFormat;
+        batch.depth=z;
+        batch.stencil=YES;
+        batch->motionPrefix=YES;
+        batch->videoSlot=slot;
+        batch->colorAddress=draw->address;
+        batch->depthAddress=draw->output_z;
+        batch->logicalColor=g3LogicalSize(target);
+        batch->logicalDepth=g3LogicalSize(z);
+        _pass=batch;
+        // The guest-visible writes still invalidate physical aliases before
+        // the next draw resolves its inputs, even without a Metal store.
+        [self noteColorWrite:target address:draw->address];
+        [self noteColorWrite:z address:draw->output_z];
+        G3_GRAPH(fprintf(g3GraphFile,"draw %016llx %016llx 3 1 0 0\n",
+                         (unsigned long long)draw->vs,(unsigned long long)draw->ps));
+        return YES;
+    }
     g3ProfileEnd(encoder,1,'R');
     [encoder endEncoding];
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
@@ -2769,8 +2809,6 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         [_replay encoded:@[spotSamples,image,target]];
     else spotSamples=nil;
 #endif
-    NSArray *inFlight = @[commands,table,resources,target,pipeline,(id)sampler ?: pipeline,image ?: target,z ?: target,
-                          mask ?: _maskPlane ?: target,second ?: target,vertexTable ?: table];
     [_replay encoded:inFlight];
     if (slot==16) [self noteColorWrite:target address:draw->address];
     else if (_commonColorLoad) atomic_fetch_or(&_initializedVideoColor,1u<<slot);

@@ -683,23 +683,27 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     G3Pass *batch=_pass;
     if (!batch) return YES;
     _pass=nil;
+    unsigned totalDraws=batch.draws+batch->motionPrefix;
+    // Cut thresholds count geometry as before, not the preceding post draw.
     [_replay breakPass:reason draws:batch.draws];
     if (batch.depth) {
         g3DepthWritten(&_depthResolve,batch.depth,batch->stencilOnly);
         g3EndDepth(batch.encoder,!batch->stencilOnly,batch.stencil || batch->cleared,batch->discardDepth);
     }
     if (_textureUsageTrace)
-        g3TextureProbeEnd(batch.encoder,reason,batch.draws,batch->discardDepth);
+        g3TextureProbeEnd(batch.encoder,reason,totalDraws,batch->discardDepth);
     G3_GRAPH(if (batch.visibility)
                  fprintf(g3GraphFile,"visibility %u %u %u\n",g3GraphBuffer(batch.visibility),
                          batch->visibilityStart,batch->visibilityUsed));
     G3_GRAPH(fprintf(g3GraphFile,"break %u %d\n",reason,batch->discardDepth));
-    g3ProfileEnd(batch.encoder,batch.draws,'R');
+    g3ProfileEnd(batch.encoder,totalDraws,'R');
     [batch.encoder endEncoding];
 #if defined(G3_HOST_EOP_PROBE)
     if (rayOutput) rayCompare(_replay,batch);
 #endif
-    [self noteColorWrite:batch.base address:batch->colorAddress];
+    // An unjoined prefix already published both writes at draw time.
+    BOOL publish=!batch->motionPrefix || batch.draws;
+    if (publish) [self noteColorWrite:batch.base address:batch->colorAddress];
 #if G3_AIR_GLYPH_ROI
     if (batch.airGlyphSnapshot && batch.draws==1)
         airGlyphFinish(_replay,batch.targetView,batch.airGlyphSnapshot,batch->airGlyphTag);
@@ -730,7 +734,7 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
                 batch->airUpSerial,NO,"geometry-batch-first",batch->airUpFirstVS,batch->airUpFirstPS,batch->airUpLoad);
 #endif
     [self noteColorWrite:batch.secondary address:batch->secondAddress];
-    if (!batch->discardDepth && !batch->stencilOnly)
+    if (publish && !batch->discardDepth && !batch->stencilOnly)
         [self noteColorWrite:batch.depth address:batch->depthAddress];
 
     // A query can span multiple passes or submissions. Add only the tail
@@ -1215,6 +1219,13 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         else if (!!draw->samples_passed!=!!_pass.visibility) reason=G3Query;
         else if (draw->gpu_predicate && (!_pass->predicateArgs.contents || _pass.predicateCounts!=_predicateCounts ||
                  ((G3PredicateDraws *)_pass->predicateArgs.contents)->used>=G3PredicateLimit)) reason=G3Query;
+        // The first indexed draw inherits only the attachments. Do not
+        // bridge a change of guest owner or a texture dependency here.
+        else if (_pass->motionPrefix && !_pass.draws &&
+                 (slot!=16 || _pass->colorAddress!=draw->address ||
+                  _pass->depthAddress!=((uintptr_t)c[0x14]<<8) ||
+                  vertex.images || fragment.images || _replay.shouldSubmit))
+            reason=G3Hazard;
         else if (feedback || [self needsResolve:&vertex direct:0] ||
                  [self needsResolve:&fragment direct:(psLiveSlot && psLiveSlot->token==psToken ? psLiveSlot->directFragmentImages : 0)]) reason=G3Hazard;
         if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,G3IxFinishPass,__LINE__);
@@ -1225,7 +1236,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     // The PM4 scanner cannot look through as-yet-unfetched indirect chunks.
     // Never introduce a new partial-output interval on a live VideoOut
     // slot until the independent flip queue has an exact producer ticket.
-    if (slot==16 && _pass && !_pass->skipSplit && (!_pass.visibility || !_strictWaits) && !_pendingDepth) {
+    if (slot==16 && _pass && _pass.draws && !_pass->skipSplit && (!_pass.visibility || !_strictWaits) && !_pendingDepth) {
         unsigned n=[_replay splitThreshold:_pass.draws splits:_pass->splits];
         unsigned tail=n ? g3SplitTail(n,_pass.draws,samples,_pass.visibility!=nil) : 0;
         if (tail) {
@@ -1622,7 +1633,10 @@ retryPipeline:
         g3_render_shader_failure(false,draw->vs,"layout-rejected","incomplete-list-vertex-access");
         return g3DrawError(draw,G3IxExposureVertex,__LINE__);
     }
-    g3PrepareDraw(!batch.encoder,v,f);
+    // The fullscreen prefix used a different table layout and dynamic
+    // state. Rebind as for a fresh encoder even when the table IDs match.
+    BOOL afterMotion=batch->motionPrefix && !batch.draws;
+    g3PrepareDraw(!batch.encoder || afterMotion,v,f);
     if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
     for (unsigned i=0;i<vertex.attributeCount;i++) enc_r_vbuf_vb(nil,g3VertexSlot(i),streamAddress[i]);
 #if G3_AIR_NATIVE_UI_BINDINGS
@@ -1731,7 +1745,15 @@ retryPipeline:
 #endif
     if (pipeline!=g_enc_pso) [objects addObject:pipeline];
     if (depthState && depthState!=g_enc_dss) [objects addObject:depthState];
-    if (!batch.encoder) {
+    if (afterMotion) {
+#if defined(G3_HOST_EOP_PROBE)
+        g3FixedMotionJoin(batch.commands);
+#endif
+        [objects addObject:v];
+        [objects addObject:f];
+        [batch.encoder setArgumentTable:v atStages:MTLRenderStageVertex];
+        [batch.encoder setArgumentTable:f atStages:MTLRenderStageFragment];
+    } else if (!batch.encoder) {
         [objects addObject:v];
         [objects addObject:f];
         id<MTL4CommandBuffer> commands=_replay.commands;

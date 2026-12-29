@@ -43,6 +43,18 @@ class FrameGraph(unittest.TestCase):
         self.assertEqual(job["edges"], [(0, 1, "T001", "color", "ps"), (1, 2, "T002", "color", "output")])
         self.assertEqual(job["inputs"], [(1, "T002", "color", "load", "external")])
 
+    def test_joined_motion_prefix_preserves_draw_order(self):
+        prefix = "29966d1be34790b4"
+        trace = TRACE.replace("0000000000000002", prefix)
+        log = LOG.replace("0000000000000002", prefix)
+        self.assertEqual(graph.stage(fixture(trace, log)["nodes"][1], set()), "运动矢量准备")
+        trace = trace.replace("break 7", "draw d0b03eeba10c6e6b d0b03eebc03ffde3 120 1 0 0\nbreak 7")
+        combined = fixture(trace.replace("end 1 1", "end 1 2"), log.replace("draws 1", "draws 2"))
+        node = combined["nodes"][1]
+        self.assertEqual(graph.stage(node, set()), "运动矢量准备与绘制")
+        self.assertEqual([d["indices"] for d in node["draws"]], [3, 120])
+        self.assertEqual(combined["draws"], 2)
+
     def test_discard_breaks_version(self):
         job = fixture(TRACE.replace("2 1\nend 0", "2 0\nend 0"))
         self.assertEqual(len(job["edges"]), 1)
