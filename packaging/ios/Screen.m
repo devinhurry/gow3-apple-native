@@ -332,7 +332,6 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3VideoGraph _videoGraph;
     id<MTLBuffer> _fullCrop;
     G3GraphCompletion *_graphCompletion;
-    id<MTLTexture> _graphSnapshot;
     id<MTLComputePipelineState> _predicatePipeline;
     id<MTLBuffer> _predicateCounts;
     unsigned _predicateSlot;

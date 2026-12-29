@@ -329,6 +329,10 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     G3Flight *_slots[G3PostCount], *_active;
     id<MTLTexture> _idleFeedback;
     uint64_t _idleFeedbackSize;
+    // The graph may issue another ordered copy before the prior reader
+    // retires. Never return this allocation to the retired flight pool.
+    id<MTLTexture> _orderedFeedback;
+    uint64_t _orderedFeedbackSize,_orderedFeedbackFence;
     _Atomic unsigned _feedbackHits,_feedbackAllocations;
     NSUInteger _flightCapacity;
     G3PhysicalIndex _index;
@@ -629,12 +633,25 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     return YES;
 }
 
-- (id<MTLTexture>)feedbackTextureFor:(id<MTLTexture>)source logicalSize:(uint64_t)size {
-    if (!_active || !source || source.sampleCount!=1 || !size || source.device!=_device) return nil;
-    id<MTLTexture> copy=_idleFeedback;
-    _idleFeedback=nil;
-    if (copy && copy!=source && copy!=source.parentTexture && _idleFeedbackSize==size &&
+- (id<MTLTexture>)feedbackTextureFor:(id<MTLTexture>)source logicalSize:(uint64_t)size
+                              graph:(const G3RenderGraph *)graph capture:(BOOL)capture recycled:(BOOL *)recycled {
+    if (!_active || !source || source.sampleCount!=1 || !size || source.device!=_device || !graph || !recycled)
+        return nil;
+    *recycled=NO;
+    BOOL ordered=graph->reuseSnapshots && !capture;
+    id<MTLTexture> copy=nil;
+    if (ordered) {
+        // Both pools contain only standalone private Metal allocations.
+        if (_orderedFeedbackSize==size && g3RGCanReuse(graph,(uintptr_t)(__bridge void *)_orderedFeedback))
+            copy=_orderedFeedback;
+        _orderedFeedback=nil;
+    } else if (!capture) {
+        if (_idleFeedbackSize==size) copy=_idleFeedback;
+        _idleFeedback=nil;
+    }
+    if (copy && copy!=source && copy!=source.parentTexture &&
         copy.pixelFormat==source.pixelFormat && copy.width==source.width && copy.height==source.height) {
+        *recycled=ordered;
         if (_profile) ++_feedbackHits;
     } else {
         copy=nil;
@@ -646,7 +663,12 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
         if (!copy) return nil;
         if (_profile) ++_feedbackAllocations;
     }
-    if (!_active->feedback) {
+    // Captures can outlive GPU retirement. They own a private copy.
+    if (ordered) {
+        _orderedFeedback=copy;
+        _orderedFeedbackSize=size;
+        _orderedFeedbackFence=_active.fence;
+    } else if (!capture && !_active->feedback) {
         _active->feedback=copy;
         _active->feedbackSize=size;
     }
@@ -1528,7 +1550,10 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     const G3MemoryLevel level=atomic_load_explicit(&g3MemoryLevel,memory_order_relaxed);
     uint64_t target=g3CacheSweep(&_cachePressure,_useTime,available,level,charged,_memoryPolicy.budget);
     uint64_t bytes=_textureBytes;
-    if (purge || target || level!=G3MemoryNormal || available<G3HeadroomLow) _idleFeedback=nil;
+    if (purge || target || level!=G3MemoryNormal || available<G3HeadroomLow) {
+        _idleFeedback=nil;
+        _orderedFeedback=nil;
+    }
     if (!purge && target && bytes) {
         // nxnative-style proactive trim. Reuse the same age and completion
         // checks as budget eviction. Never lower the configured cache budget.
@@ -1574,6 +1599,10 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     ps4_texcache_policy policy=_texturePolicy;
     policy.press_ns=0;
     uint64_t feedbackBytes=_idleFeedback.allocatedSize;
+    // Active flights keep independent pins. Dropping the graph reference
+    // must not count a live snapshot as available for an allocation retry.
+    if (_orderedFeedbackFence<=_retired) feedbackBytes+=_orderedFeedback.allocatedSize;
+    _orderedFeedback=nil;
     _idleFeedback=nil;
     return [self trimSampled:policy purge:YES limit:UINT64_MAX]+feedbackBytes;
 }

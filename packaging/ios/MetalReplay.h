@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <Metal/Metal.h>
 #import "FrameGraph.h"
+#import "RenderGraph.h"
 #if defined(G3_HOST_EOP_PROBE)
 #import "FixedReplay.h"
 #endif
@@ -72,7 +73,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 @property(nonatomic,readonly) uint64_t uploadEpoch;
 - (G3Range)allocate:(NSUInteger)bytes;
 // Full-surface attachment feedback only. Never published as a guest surface.
-- (id<MTLTexture>)feedbackTextureFor:(id<MTLTexture>)source logicalSize:(uint64_t)size;
+- (id<MTLTexture>)feedbackTextureFor:(id<MTLTexture>)source logicalSize:(uint64_t)size
+                              graph:(const G3RenderGraph *)graph capture:(BOOL)capture recycled:(BOOL *)recycled;
 - (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)valid:(id)key;

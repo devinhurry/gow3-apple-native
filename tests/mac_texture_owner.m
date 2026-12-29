@@ -108,8 +108,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     G3MetalReplay *_replay;
     G3SurfaceMap _surfaceMap;
     G3RenderGraph _graph;
-    id<MTLTexture> _graphSnapshot;
-    BOOL _textureCapture;
+    id _textureCapture;
     G3PlayExtent _guestSize, _scene;
     BOOL _traceRejectedColor;
     G3TextureUsageMode _textureUsageMode;
@@ -773,6 +772,51 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     id<MTLTexture> fresh=[self readableCopy:input];
     CHECK(fresh && fresh!=previous);
     CHECK([_replay submit:YES error:&error]);
+    // Exercise the ordered pool with the same producer and real copy
+    // encoders. A read is required before lending the allocation again.
+    CHECK([_replay begin:&error]);
+    CHECK([_replay reclaimSampledTextures]>=fresh.allocatedSize);
+    _graph.mode=G3RGMixed;
+    _graph.reuseSnapshots=true;
+    id<MTLTexture> firstOrdered=[self readableCopy:input];
+    CHECK(firstOrdered && firstOrdered!=fresh);
+    id<MTLTexture> ordered=[self readableCopy:input];
+    CHECK(ordered && ordered!=firstOrdered);
+    [_replay.residency addAllocation:pixels];
+    copy=[_replay.commands computeCommandEncoder];
+    CHECK(copy);
+    orderedCompute(copy);
+    [copy copyFromTexture:ordered sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+               sourceSize:MTLSizeMake(64,2,1) toBuffer:pixels destinationOffset:0
+     destinationBytesPerRow:256 destinationBytesPerImage:512];
+    [copy endEncoding];
+    [_replay encoded:@[pixels,ordered]];
+    G3RGAccess read={.reads={g3RGKey(ordered)},.readCount=1,
+                     .writes={g3RGKey(input)},.writeCount=1,.feedback=true};
+    G3RGPlan plan;
+    CHECK(g3RGPlanOperation(&_graph,G3RGGeometry,&read,&plan) && plan.snapshot && plan.native);
+    CHECK(g3RGCommit(&_graph,&plan,&read));
+    CHECK([self readableCopy:input]==ordered && _graph.stats.reused==1);
+    CHECK(![_replay reclaimSampledTextures]); // live flight still pins this allocation
+    CHECK(g3RGPlanOperation(&_graph,G3RGGeometry,&read,&plan) && plan.native);
+    CHECK(g3RGCommit(&_graph,&plan,&read));
+    id<MTLTexture> afterPressure=[self readableCopy:input];
+    CHECK(afterPressure && afterPressure!=ordered && _graph.stats.reused==1);
+    CHECK([_replay submit:YES error:&error]);
+    const uint32_t *words=pixels.contents;
+    for (unsigned j=0;j<128;++j) CHECK(words[j]==4*65536+j);
+    CHECK([_replay begin:&error]);
+    CHECK([_replay reclaimSampledTextures]==afterPressure.allocatedSize);
+    _textureCapture=[NSObject new];
+    id<MTLTexture> held=[self readableCopy:input];
+    CHECK(held && held!=afterPressure);
+    CHECK([_replay submit:YES error:&error]);
+    CHECK([_replay begin:&error]);
+    CHECK(![_replay reclaimSampledTextures]); // capture never entered either pool
+    id<MTLTexture> other=[self readableCopy:input];
+    CHECK(other && other!=held);
+    CHECK([_replay submit:YES error:&error]);
+    printf("PASS: ordered feedback, capture and pressure mode=%u recording=%d\n",mode,recording);
     printf("PASS: 193 surfaces and scaled readback mode=%u recording=%d\n",mode,recording);
     return YES;
 }

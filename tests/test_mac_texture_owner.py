@@ -71,6 +71,7 @@ class MacTextureOwner(unittest.TestCase):
                     with self.subTest(mode=name, recording=recording):
                         output = execute(["ownership", name, str(recording)], recording)
                         suffix = f"mode={mode} recording={recording}"
+                        self.assertIn(f"PASS: ordered feedback, capture and pressure {suffix}", output)
                         self.assertIn(f"PASS: 193 surfaces and scaled readback {suffix}", output)
                         self.assertIn(f"PASS: label invalidates overlap {suffix}", output)
                         self.assertIn(f"PASS: remapped label follows publication {suffix}", output)
