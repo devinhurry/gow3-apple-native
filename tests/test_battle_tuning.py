@@ -44,7 +44,7 @@ class Tuning(unittest.TestCase):
             tune.tune(src.encode(), name, ["focus"])
         self.assertEqual(tune.tune(src.encode(), name, []), src.encode())
         self.assertEqual(tune.tune(src.encode(), "g3_0000000000000000_0", ["focus"]), src.encode())
-        with patch.object(tune, "FOCUS_GRAPH", tune.fragment_graph(src)):
+        with patch.object(tune, "FOCUS_GRAPH", tune.arithmetic_graph(src)):
             for shader in [src, src.replace("_82", "_333")]:
                 out = tune.tune(shader.encode(), name, ["focus"]).decode()
                 self.assertIn("(_44 | _45 | _46 | _47) == 0u", out)
@@ -82,7 +82,7 @@ class Tuning(unittest.TestCase):
         self.assertEqual(tune.tune(src.encode(), "g3_0000000000000000_0", ["volume"]), src.encode())
         with self.assertRaisesRegex(ValueError, "volume composite graph"):
             tune.tune(src.encode(), name, ["volume"])
-        with patch.object(tune, "VOLUME_GRAPH", tune.fragment_graph(src)):
+        with patch.object(tune, "VOLUME_GRAPH", tune.arithmetic_graph(src)):
             for shader in (src, src.replace("_10", "_101")):
                 out = tune.tune(shader.encode(), name, ["volume"]).decode()
                 self.assertLess(out.index("if (_2)"), out.index("texture.read"))
@@ -94,6 +94,47 @@ class Tuning(unittest.TestCase):
                 self.assertTrue(out.endswith("    float _40 = float(_2);\n"))
             with self.assertRaisesRegex(ValueError, "volume composite graph"):
                 tune.volume_composite(src.replace("texture.read(_4)", "texture.read(_4 + _6)"))
+
+    def test_rigid_depth_keeps_dynamic_selection(self):
+        src = """    constant uint& ssbo_1BufferSize = sizes[1];
+    uint _1 = _0 * 16u;
+    float4 _2 = bones[_1];
+    uint _3 = 28u + buf1_dword_off;
+    uint _4 = 32u + buf1_dword_off;
+    uint _5 = _4;
+    uint _6;
+    if (_5 < count)
+    {
+        _6 = constants[_5];
+    }
+    else
+    {
+        _6 = 0u;
+    }
+    bool _7 = _6 != 0u;
+"""
+        src += "".join(f"    float _{n} = _7 ? fma(_2.x, w, 0.0) : as_type<float>(_3);\n"
+                       for n in range(8, 20))
+        with patch.dict(os.environ, G3_OFFLINE_TUNE="rigid_depth,skinning,offsets"):
+            self.assertIn("rigid_depth", tune.enabled())
+            for option in ("rigid_depth", "rigid_depth,skinning", "rigid_depth,offsets"):
+                os.environ["G3_OFFLINE_TUNE"] = option
+                with self.assertRaises(ValueError):
+                    tune.enabled()
+        with patch.object(tune, "DEPTH_GRAPHS", {tune.arithmetic_graph(src)}):
+            for code in (src, src.replace("_7", "_777")):
+                out = tune.rigid_depth(code)
+                self.assertLess(out.index("_6 = 0u"), out.index("    if (_7"))
+                self.assertLess(out.index("    if (_7"), out.index("bones[_1]"))
+                self.assertLess(out.index("g3Mix11 = fma"), out.index("28u + buf1"))
+                self.assertEqual(out.count("fma("), 12)
+                self.assertEqual(out.count(" : as_type<float>(_3)"), 12)
+            other = src.replace("32u", "33u")
+            self.assertEqual(tune.rigid_depth(other), other)
+        incomplete = src.rsplit("    float _19", 1)[0]
+        with patch.object(tune, "DEPTH_GRAPHS", {tune.arithmetic_graph(incomplete)}):
+            with self.assertRaisesRegex(ValueError, "twelve"):
+                tune.rigid_depth(incomplete)
 
     def test_particle_defaults(self):
         with patch.dict(os.environ, {}, clear=True):

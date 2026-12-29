@@ -83,6 +83,32 @@ class ScanoutStatistics(unittest.TestCase):
 
 
 class EncoderTimestamps(unittest.TestCase):
+    def test_pass_ranking_uses_all_sampled_jobs_and_physical_sizes(self):
+        def render(job, idx, us, width=1280):
+            return (f"[gpuprof] F{job} {idx} {us}.0 us render pass 1 {width}x720 colors 0 "
+                    "depth 1 loads 0 draws 10 start +1.0 seg 0 fmt 0/260")
+
+        def label(job, idx):
+            return f"[gnm-program] F{job} {idx} first-ps 123456789abcdef0 512 512 1"
+
+        lines = ["GNM flip 61 index=0 arg=0", "GNM submit 70 dcb=4 bytes=100",
+                 "GNM submit 71 dcb=4 bytes=100", "GNM flip 121 index=0 arg=0",
+                 "GNM submit 72 dcb=4 bytes=100", label(70, 0), label(70, 1), label(70, 2),
+                 label(71, 1), label(71, 1), label(72, 1), render(70, 0, 200),
+                 render(70, 1, 150), render(70, 2, 300, 640), render(71, 0, 500),
+                 render(71, 1, 800), render(72, 1, 900)]
+        result = battle.segment_statistics(lines, [120])["render_pass_costs"]
+        self.assertEqual(result["sampled_jobs"], 2)
+        self.assertEqual(result["unmatched_render_passes"], 2)
+        a, b = result["by_program"]
+        self.assertEqual((a["width"], a["jobs_with_pass"], a["passes"]), (1280, 1, 2))
+        self.assertEqual((a["draws_per_job"], a["us_per_job"]), (10, 175))
+        self.assertEqual((b["width"], b["us_per_job"]), (640, 150))
+        self.assertEqual(result["by_target"][0]["us_per_job"], 825)
+        dup = battle.segment_statistics(lines + [render(70, 0, 200)], [120])["render_pass_costs"]
+        self.assertEqual(dup["excluded_ambiguous_render_records"], 2)
+        self.assertEqual(dup["by_program"][0]["width"], 640)
+
     def test_timestamp_pairs_use_submit_window_and_segment_adjacency(self):
         def sample(job, next_index=7):
             return [

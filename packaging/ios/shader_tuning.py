@@ -4,6 +4,7 @@ from collections import defaultdict
 import hashlib
 import os
 import re
+import textwrap
 
 MATRICES = {"d0b03eeba10c6e6b", "d5294e7831e9cdf7"}
 PARTICLES = {"6641f8bcef756550", "c0fc9fb7dde36e11", "6bb8b90042c89056"}
@@ -31,6 +32,7 @@ LIT_BONES = {
 BONE_PROGRAMS = MOTION_BONES | DEPTH_BONES | LIT_BONES | SHADOW_BONES
 PASSES = {"focus": {"1b4f84d1cc5f5f9e"}, "volume": {"475a4146e3a74097"},
           "skinning": BONE_PROGRAMS, "offsets": BONE_PROGRAMS, "lighting": LIT_BONES,
+          "rigid_depth": DEPTH_BONES,
           "matrix": MATRICES, "cse": MATRICES, "filter": {FILTER}, "alpha": PARTICLES}
 
 
@@ -43,6 +45,8 @@ def enabled():
         raise ValueError("Unknown or repeated G3_OFFLINE_TUNE pass")
     if {"skinning", "matrix"} <= result:
         raise ValueError("Choose only one matrix load pass")
+    if "rigid_depth" in result and not {"skinning", "offsets"} <= result:
+        raise ValueError("rigid_depth requires skinning and offsets")
     return sorted(result)
 
 
@@ -392,15 +396,61 @@ FOCUS_GRAPH = "f69ac0f7b8cdcb921078da87e095c05d91cd3d8c6538b04765d718f84b5722b4"
 VOLUME_GRAPH = "0d77ddaf885acc55b4efb7343c0fc365b23ef0dcac48a7381b5788abf384a1ca"
 
 
-def fragment_graph(source):
-    body = source[source.index("    constant uint& ssbo_1BufferSize"):].strip()
+def arithmetic_graph(source):
+    body = source[source.index("    constant uint& ssbo_"):].strip()
     ids = {}
-    graph = re.sub(r'\b_\d+\b', lambda m: "_" + str(ids.setdefault(m[0], len(ids))), body)
+    graph = re.sub(r'\b(?:g3_count)?_\d+\b',
+                   lambda m: "_" + str(ids.setdefault(m[0], len(ids))), body)
     return hashlib.sha256(graph.encode()).hexdigest()
 
 
+# The first two depth graphs use constant_alias_2, the last two use
+# constant_alias_1. Each has a rigid and a weighted vertex input layout.
+DEPTH_GRAPHS = {
+    "a8940607405bff8ce1a370ed3e733399f54591dc6218d5a08cd292953eef0dd8",
+    "58300fc406518062e61e9cbd4f239106ca1c08b35c094c0870ed3d4f046c0fc5",
+    "1b3b1c89e0e29d0926fbe890c8dd5b0b14a2c0bda615f1c29c6c46b328b2a0fd",
+    "979804986395f0d2d33dc6e03584847e59161cc19a5bc7513cadf9e5fef81b8a",
+}
+
+
+def rigid_depth(source):
+    # Move the draw-wide skinning flag, including its bounded read, ahead
+    # of the joint loads. Keep all per-component FMAs in their original order.
+    # A single guest program also has unrelated vertex input layouts.
+    # Only optimize the four audited graphs, regardless of cache numbering.
+    if arithmetic_graph(source) not in DEPTH_GRAPHS:
+        return source
+    first = re.search(r"^    uint _\d+ = _\d+ \* 16u;", source, re.M).start()
+    static_row = re.compile(r"^    uint _\d+ = 28u \+ buf[12]_dword_off;", re.M)
+    constants = static_row.search(source, first).start()
+    flag, = re.finditer(r"^    bool (_\d+) = (_\d+) != 0u;\n", source, re.M)
+    pred, word = flag.groups()
+    decl = source.index(f"    uint {word};\n", constants)
+    # Cross emits a word offset and a saturating addition before the guard.
+    index = source.rindex("    uint ", constants, decl)
+    load = source.rindex("    uint ", constants, index)
+    stop = source.index("    }\n", source.index("    else\n", decl)) + len("    }\n")
+    selector = source[load:stop] + flag[0]
+    body = source[constants:load] + source[stop:flag.start()] + source[flag.end():]
+    terms = []
+
+    def extract(match):
+        name = f"g3Mix{len(terms)}"
+        terms.append(f"    {name} = {match[1]};\n")
+        return f"({pred} ? {name} : {match[2]})"
+
+    body = re.sub(pred + r" \? (fma\(.*?\)) : (as_type<float>\(_\d+\))", extract, body)
+    if len(terms) != 12:
+        raise ValueError("Expected twelve weighted depth components")
+    temps = "".join(f"    float g3Mix{i} = 0.0;\n" for i in range(12))
+    branch = source[first:constants] + "".join(terms)
+    return (source[:first] + selector + temps + f"    if ({pred}) {{\n" +
+            textwrap.indent(branch, "    ") + "    }\n" + body)
+
+
 def sharp_composite(source):
-    if fragment_graph(source) != FOCUS_GRAPH:
+    if arithmetic_graph(source) != FOCUS_GRAPH:
         raise ValueError("Unexpected focus composite graph")
 
     # Use the bounded loads already emitted for these constant-buffer words.
@@ -430,7 +480,7 @@ def volume_composite(source):
     # The two integer fetches, volume sample and tone mapping use only
     # draw constants and interpolants. The six sums are independent and
     # must retain every rounded addition, including the first one to zero.
-    if fragment_graph(source) != VOLUME_GRAPH:
+    if arithmetic_graph(source) != VOLUME_GRAPH:
         raise ValueError("Unexpected volume composite graph")
 
     start = source.index("    bool _", source.index("    constant uint& ssbo_1BufferSize"))
@@ -465,6 +515,8 @@ def tune(code, name, options):
             code = lighting(code.decode()).encode()
         if 'offsets' in options and m[1] in PASSES['offsets']:
             code = snapshot_offsets(code.decode(), m[1]).encode()
+        if 'rigid_depth' in options and m[1] in PASSES['rigid_depth']:
+            code = rigid_depth(code.decode()).encode()
     for option, operation in [('matrix', matrix), ('cse', cse), ('filter', schedule), ('alpha', early_alpha),
                               ('focus', sharp_composite), ('volume', volume_composite)]:
         if option in options and m[1] in PASSES[option]:

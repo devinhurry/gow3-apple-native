@@ -24,6 +24,7 @@ metric proves unique game states or physical presentations.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import math
@@ -353,6 +354,60 @@ def presentation_statistics(lines, expected):
             "note": "Drawable callbacks delivered during the sampled outputs. Display events may repeat images."}
 
 
+def render_pass_costs(lines, jobs, window):
+    """Rank whole passes by cumulative time per sampled job, including jobs without a hit."""
+    marker = re.compile(r"^\[gnm-program\] F(\d+) (\d+) (\S+) ([0-9a-f]{16}) ")
+    labels = {}
+    for line in lines:
+        if match := marker.match(line):
+            key = int(match[1]), int(match[2])
+            if key[0] in window:
+                labels[key] = (match[3], match[4]) if key not in labels else None
+
+    sampled = window.intersection(jobs)
+    if not sampled:
+        return None
+    by_program, by_target = {}, {}
+    unmatched = ambiguous = 0
+    for job in sorted(sampled):
+        # A missing counter can leave a hole. Never assign an encoder's
+        # label to the following timestamp, or count an ambiguous slot twice.
+        counts = Counter(enc.idx for enc in jobs[job])
+        for enc in jobs[job]:
+            if enc.kind != "R":
+                continue
+            if counts[enc.idx] != 1:
+                ambiguous += 1
+                continue
+            target = (enc.w, enc.h, enc.colors, enc.cfmt if enc.colors else 0,
+                      enc.dfmt if enc.depth else 0)
+            by_target.setdefault(target, []).append(enc)
+            label = labels.get((job, enc.idx))
+            if not label:
+                unmatched += 1
+                continue
+            by_program.setdefault((*target, *label), []).append(enc)
+
+    def rank(groups):
+        rows = []
+        for (width, height, colors, color, depth, *label), passes in groups.items():
+            row = dict(width=width, height=height, colors=colors, color_format=color,
+                       depth_format=depth, passes=len(passes),
+                       jobs_with_pass=len({p.frame for p in passes}),
+                       draws_per_job=round(sum(p.draws for p in passes)/len(sampled), 3),
+                       us_per_job=round(sum(p.us for p in passes)/len(sampled), 3))
+            if label:
+                row.update(marker=label[0], program=label[1])
+            rows.append(row)
+        return sorted(rows, key=lambda row: -row["us_per_job"])
+
+    return {"sampled_jobs": len(sampled), "unmatched_render_passes": unmatched,
+            "excluded_ambiguous_render_records": ambiguous,
+            "by_target": rank(by_target), "by_program": rank(by_program),
+            "note": "First-PS labels identify whole passes, which may use multiple programs. "
+                    "Relaxed timestamp ranges may overlap."}
+
+
 def segment_statistics(lines, expected):
     """Align counter samples to submission notices, never to late callback arrival."""
     if not expected or not any("[gpuprof] F" in line for line in lines):
@@ -390,7 +445,8 @@ def segment_statistics(lines, expected):
     def pack(values):
         return {"samples": len(values), "median_ms": round(statistics.median(values), 3) if values else None}
 
-    return {"after_initial_depth": pack(after_depth), "later_boundaries": pack(later)}
+    return {"after_initial_depth": pack(after_depth), "later_boundaries": pack(later),
+            "render_pass_costs": render_pass_costs(lines, jobs, window)}
 
 
 RECORD = re.compile(r"^Metal 4 record at (\d+): ([\d.]+) calls, ([\d.]+) ms encode CPU, "
