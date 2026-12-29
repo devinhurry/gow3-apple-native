@@ -31,7 +31,9 @@ LIT_BONES = {
 }
 BONE_PROGRAMS = MOTION_BONES | DEPTH_BONES | LIT_BONES | SHADOW_BONES
 LIGHT_PROGRAMS = LIT_BONES - {"a43ce4308634f5c0"}
+RAY_PROGRAMS = {"f69be37a6077859a", "6bd6064f26080ea8"}
 PASSES = {"focus": {"1b4f84d1cc5f5f9e"}, "volume": {"475a4146e3a74097"},
+          "rays": RAY_PROGRAMS, "ray_zero": RAY_PROGRAMS,
           "skinning": BONE_PROGRAMS, "offsets": BONE_PROGRAMS, "lighting": LIT_BONES,
           "rigid_depth": DEPTH_BONES,
           "falloff": LIGHT_PROGRAMS, "packed_lights": LIGHT_PROGRAMS,
@@ -46,6 +48,8 @@ def enabled():
     result = set(value.split(",")) if value else set()
     if result - PASSES.keys() or (value and len(result) != len(value.split(','))):
         raise ValueError("Unknown or repeated G3_OFFLINE_TUNE pass")
+    if {"rays", "ray_zero"} <= result:
+        raise ValueError("Choose only one ray mask pass")
     if {"skinning", "matrix"} <= result:
         raise ValueError("Choose only one matrix load pass")
     if "rigid_depth" in result and not {"skinning", "offsets"} <= result:
@@ -569,6 +573,58 @@ def reuse_falloff(source):
     return separator.join([prefix, *loops])
 
 
+RAY_GRAPHS = {
+    "cecb5b4decbd8c74020a192e6e3efe5d35833ff63a988251204c3a4b1f34a815": (3, 9),
+    "6b3f534754bf96be8a757914582184df8ba59425a431901d8c9b399c3cd54250": (6, 0),
+}
+
+
+def ray_mask(source, *, zero=False):
+    """Separate the three independent filter chains after all implicit-LOD samples."""
+    shape = RAY_GRAPHS.get(arithmetic_graph(source))
+    if not shape:
+        raise ValueError("Unexpected ray mask graph")
+    taps = re.findall(r"^    float4 (_\d+) = fs_img0\.sample\(", source, re.M)
+    if len(taps) != 9:
+        raise ValueError("Expected nine ray mask samples")
+    start = source.index("    float4 " + taps[-1] + " =")
+    end = source.index("    out.frag_color0.w", start)
+    lines = source[start:end].splitlines(keepends=True)
+    math = [x for x in lines if x.startswith("    float _") and " = fma(" in x]
+    weights = [x.split()[1] for x in lines if " = as_type<float>" in x]
+    outputs = [x for x in lines if x.startswith("    out.frag_color0.")]
+    if (len(math), len(weights)) != shape or len(outputs) != 3:
+        raise ValueError("Unexpected ray mask reduction")
+
+    body = "".join(x for x in lines if x not in math and x not in outputs)
+    if zero:
+        # Exact +0 after filtering decodes to zero. Nonfinite guest weights
+        # still need the original multiply-adds. Keep the alpha path intact.
+        bits = " | ".join(f"as_type<uint3>({tap}.xyz)" for tap in taps)
+        body += f"\n    uint3 present = {bits};\n"
+        if weights:
+            finite = " && ".join(f"isfinite({weight})" for weight in weights)
+            body += f"    if (!({finite})) present = uint3(1u);\n"
+        for i, lane in enumerate("xyz"):
+            output = "zyx"[i]
+            body += f"    if (present.{lane} != 0u) {{\n"
+            body += "".join("    " + x for x in math[i::3])
+            body += "    " + outputs[2-i]
+            body += f"    }} else out.frag_color0.{output} = 0.0f;\n"
+    else:
+        # On this chain the three sRGB reductions are independent with identical
+        # coefficients. Compare all nine taps *after* texture filtering. Only skip
+        # work if both other lanes are bitwise identical to the first at every tap.
+        # The RGB paths reverse BGR on export. Alpha has its own expression.
+        bits = " | ".join(f"(as_type<uint2>({t}.yz) ^ as_type<uint2>({t}.xx))" for t in taps)
+        body += f"    uint2 different = {bits};\n"
+        body += "".join(math[::3]) + outputs[2]
+        body += "    if (any(different != uint2(0u))) {\n"
+        body += textwrap.indent("".join(math[1::3] + math[2::3] + outputs[:2]), "    ")
+        body += "    } else out.frag_color0.xy = out.frag_color0.zz;\n"
+    return source[:start] + body + source[end:]
+
+
 def sharp_composite(source):
     if arithmetic_graph(source) != FOCUS_GRAPH:
         raise ValueError("Unexpected focus composite graph")
@@ -641,8 +697,10 @@ def tune(code, name, options):
             code = reuse_falloff(code.decode()).encode()
         if 'packed_lights' in options and m[1] in PASSES['packed_lights']:
             code = packed_lights(code.decode(), saturated='saturated_lights' in options).encode()
+    if "ray_zero" in options and m[1] in RAY_PROGRAMS:
+        code = ray_mask(code.decode(), zero=True).encode()
     for option, operation in [('matrix', matrix), ('cse', cse), ('filter', schedule), ('alpha', early_alpha),
-                              ('focus', sharp_composite), ('volume', volume_composite)]:
+                              ('focus', sharp_composite), ('volume', volume_composite), ('rays', ray_mask)]:
         if option in options and m[1] in PASSES[option]:
             code = operation(code.decode()).encode()
     return code

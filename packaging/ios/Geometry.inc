@@ -693,6 +693,9 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     G3_GRAPH(fprintf(g3GraphFile,"break %u %d\n",reason,batch->discardDepth));
     g3ProfileEnd(batch.encoder,batch.draws,'R');
     [batch.encoder endEncoding];
+#if defined(G3_HOST_EOP_PROBE)
+    if (rayOutput) rayCompare(_replay,batch);
+#endif
     [self noteColorWrite:batch.base address:batch->colorAddress];
 #if G3_AIR_GLYPH_ROI
     if (batch.airGlyphSnapshot && batch.draws==1)
@@ -1558,6 +1561,20 @@ retryPipeline:
         if (_playQuality.enabled[G3ReduceTextures] && fragment.images && fragment.samplers)
             entry->reduceTextures=g3FilteredFragment(draw->shader+8,draw->ps,g3Read);
 #endif
+#if defined(G3_HOST_EOP_PROBE)
+        if ((draw->ps==rayFilter || draw->ps==rayRadial) && getenv("G3_RAY_LIBRARY")) {
+            RAY_CHECK(!livePS && !liveVS && g3EopTraceEnabled);
+            if (!rayLibrary) {
+                NSURL *url=[NSURL fileURLWithPath:@(getenv("G3_RAY_LIBRARY"))];
+                rayLibrary=[_device newLibraryWithURL:url error:error];
+                RAY_CHECK(rayLibrary);
+            }
+            MTL4RenderPipelineDescriptor *alt=[state copy];
+            alt.fragmentFunctionDescriptor=function(rayLibrary,psAlias ?: ps);
+            entry->rayPipeline=[_pipelineCache compileDirectRenderDescriptor:alt error:error];
+            RAY_CHECK(entry->rayPipeline);
+        }
+#endif
         if (psLiveSlot && psLiveSlot->token==psToken) {
             const G3StagePlan *plan=[entry->fragmentPlan[0] bytes];
             psLiveSlot->directFragmentImages=g3DirectFragmentImages(plan);
@@ -1679,6 +1696,12 @@ retryPipeline:
     }
     // g3PrepareDraw invalidates both shadows for every new encoder.
     // Keep every changed binding alive even if the lookup maps are flushed.
+#if defined(G3_HOST_EOP_PROBE)
+    if (entry->rayPipeline && !getenv("G3_RAY_CHECK")) {
+        unsigned phase=g3WorkerIngressJob()%4;
+        if (phase==1 || phase==2) pipeline=entry->rayPipeline;
+    }
+#endif
     if (pipeline!=g_enc_pso) [objects addObject:pipeline];
     if (depthState && depthState!=g_enc_dss) [objects addObject:depthState];
     if (!batch.encoder) {
@@ -1806,6 +1829,16 @@ retryPipeline:
             if (!g3BeginPredicateDraws(_replay,_device,_predicatePipeline,_predicateCounts,
                                        &batch->predicateArgs,error)) return g3DrawError(draw,G3IxPredicateSetup,__LINE__);
         }
+#if defined(G3_HOST_EOP_PROBE)
+        if (rayValidate() && (entry->rayPipeline || (rayPrevious && draw->ps==rayComposite))) {
+            batch.commands=commands;
+            RAY_CHECK(!second && !depth && !feedback && !draw->gpu_predicate && !draw->samples_passed &&
+                      !vertex.images && fragment.images==1 && !ib.contents &&
+                      pass.colorAttachments[0].loadAction==MTLLoadActionLoad);
+            rayMirror(batch,draw,draw->ps==rayComposite ? pipeline : entry->rayPipeline,
+                      depthState,vp,symmetric,offsets);
+        }
+#endif
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,G3IxRenderEncoder,__LINE__);
         g3OrderDraw(encoder,YES);
@@ -1813,6 +1846,10 @@ retryPipeline:
         g3ProfileProgram(encoder,"first-ps",draw->ps,draw->width,draw->height,1);
         [encoder setArgumentTable:v atStages:MTLRenderStageVertex];
         [encoder setArgumentTable:f atStages:MTLRenderStageFragment];
+#if defined(G3_HOST_EOP_PROBE)
+        if (entry->rayPipeline)
+            g3ProfileProgram(encoder,pipeline==entry->rayPipeline ? "ray-B" : "ray-A",draw->ps,draw->width,draw->height,1);
+#endif
         batch.commands=commands;
         batch.encoder=encoder;
         _pass=batch;
