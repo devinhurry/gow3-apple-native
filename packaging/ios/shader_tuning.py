@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Optional, structural SPIRV-Cross passes. No digest-specific IR IDs."""
 from collections import defaultdict
+import hashlib
 import os
 import re
 
@@ -28,13 +29,13 @@ LIT_BONES = {
     "f27debe4d56cfc0c", "f6a7b68d36b7546b", "fa174c1b36b7546b",
 }
 BONE_PROGRAMS = MOTION_BONES | DEPTH_BONES | LIT_BONES | SHADOW_BONES
-PASSES = {"skinning": BONE_PROGRAMS, "offsets": BONE_PROGRAMS, "lighting": LIT_BONES,
+PASSES = {"focus": {"1b4f84d1cc5f5f9e"}, "skinning": BONE_PROGRAMS, "offsets": BONE_PROGRAMS, "lighting": LIT_BONES,
           "matrix": MATRICES, "cse": MATRICES, "filter": {FILTER}, "alpha": PARTICLES}
 
 
 def enabled():
     # A supplied list replaces the default. An empty list disables all passes.
-    value = os.environ.get("G3_OFFLINE_TUNE", "alpha,lighting,offsets,skinning")
+    value = os.environ.get("G3_OFFLINE_TUNE", "alpha,focus,lighting,offsets,skinning")
     result = set(value.split(",")) if value else set()
     if result - PASSES.keys() or (value and len(result) != len(value.split(','))):
         raise ValueError("Unknown or repeated G3_OFFLINE_TUNE pass")
@@ -383,6 +384,46 @@ def early_alpha(source):
     return ''.join(lines).replace(f"    if ({predicate})\n    {{\n        discard_fragment();\n    }}\n", "")
 
 
+# The DoF compositor still produces the sharp scene when blur is disabled.
+# Restrict the reduction to the audited arithmetic graph. Normalize Cross
+# temporaries, keeping every coefficient, sample site and channel selection.
+FOCUS_GRAPH = "f69ac0f7b8cdcb921078da87e095c05d91cd3d8c6538b04765d718f84b5722b4"
+
+
+def focus_graph(source):
+    body = source[source.index("    constant uint& ssbo_1BufferSize"):].strip()
+    ids = {}
+    graph = re.sub(r'\b_\d+\b', lambda m: "_" + str(ids.setdefault(m[0], len(ids))), body)
+    return hashlib.sha256(graph.encode()).hexdigest()
+
+
+def sharp_composite(source):
+    if focus_graph(source) != FOCUS_GRAPH:
+        raise ValueError("Unexpected focus composite graph")
+
+    # Use the bounded loads already emitted for these constant-buffer words.
+    words = dict(re.findall(r'    uint _\d+ = (\d+)u \+ buf0_dword_off;\n'
+                            r'    uint [^\n]+\n    uint (_\d+);', source))
+    slopes = " | ".join(words[str(i)] for i in range(4, 8))
+    # With zero slopes, ramps 0 and 1 saturated high and ramp 3 low,
+    # min(r1,1-r0), min(r2,1-r1) and r3 all vanish. The exact output
+    # is then the existing sharp sample's decoded BGR and zero alpha.
+    # Branch uniformly before sampling the blur textures. Keep the full
+    # expression for every other set of constants, including enabled DoF.
+    start = source.rindex("    float4 ", 0, source.index("fs_img1.sample("))
+    sharp = source.rindex("    float4 ", 0, source.index("fs_img3.sample("))
+    end = source.rindex("    float4 ", 0, source.index("fs_img4.sample("))
+    block = source[sharp:end]
+    r, g, b = re.findall(r'    float (_\d+) = .*? \? fma\(', block)
+    branch = f"""
+    if (({slopes}) == 0u && as_type<float>({words['8']}) >= 1.0 && as_type<float>({words['9']}) >= 1.0 && as_type<float>({words['11']}) <= 0.0) {{
+        out.frag_color0 = float4({b}, {g}, {r}, 0.0);
+        return out;
+    }}
+"""
+    return source[:start] + block + branch + source[start:sharp] + source[end:]
+
+
 def tune(code, name, options):
     m = re.fullmatch(r'(?:clip_)?g3_([0-9a-f]{16})_[0-9]+', name)
     if not m:
@@ -394,7 +435,8 @@ def tune(code, name, options):
             code = lighting(code.decode()).encode()
         if 'offsets' in options and m[1] in PASSES['offsets']:
             code = snapshot_offsets(code.decode(), m[1]).encode()
-    for option, operation in [('matrix', matrix), ('cse', cse), ('filter', schedule), ('alpha', early_alpha)]:
+    for option, operation in [('matrix', matrix), ('cse', cse), ('filter', schedule), ('alpha', early_alpha),
+                              ('focus', sharp_composite)]:
         if option in options and m[1] in PASSES[option]:
             code = operation(code.decode()).encode()
     return code

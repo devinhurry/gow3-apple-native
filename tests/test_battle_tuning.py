@@ -23,9 +23,42 @@ from metal4_battle_ab import PAD, read_desktop, read_run
 
 
 class Tuning(unittest.TestCase):
+    def test_focus_composite(self):
+        # Synthetic stand-in. Independent of guest code and Cross ID numbering.
+        src = "    constant uint& ssbo_1BufferSize = sizes[1];\n"
+        for i in range(4, 12):
+            src += (f"    uint _{i} = {i}u + buf0_dword_off;\n"
+                    f"    uint _{i+20} = 0;\n    uint _{i+40};\n")
+        src += """    float4 _75 = fs_img1.sample(s, uv);
+    float4 _80 = fs_img3.sample(s, uv);
+    float _82 = test ? fma(x,y,z) : x;
+    float _83 = test ? fma(x,y,z) : y;
+    float _84 = test ? fma(x,y,z) : z;
+    float4 _93 = fs_img4.sample(s, uv);
+    return out;
+"""
+        name = "g3_1b4f84d1cc5f5f9e_0"
+        with self.assertRaisesRegex(ValueError, "focus composite graph"):
+            tune.tune(src.encode(), name, ["focus"])
+        self.assertEqual(tune.tune(src.encode(), name, []), src.encode())
+        self.assertEqual(tune.tune(src.encode(), "g3_0000000000000000_0", ["focus"]), src.encode())
+        with patch.object(tune, "FOCUS_GRAPH", tune.focus_graph(src)):
+            for shader in [src, src.replace("_82", "_333")]:
+                out = tune.tune(shader.encode(), name, ["focus"]).decode()
+                self.assertIn("(_44 | _45 | _46 | _47) == 0u", out)
+                for condition in ["(_48) >= 1.0", "(_49) >= 1.0", "(_51) <= 0.0"]:
+                    self.assertIn(condition, out)
+                self.assertIn("float4(_84, _83, " + ("_82" if shader == src else "_333") + ", 0.0)", out)
+                self.assertEqual(out.count("fs_img3.sample"), 1)
+                self.assertLess(out.index("fs_img3.sample"), out.index("return out"))
+                self.assertLess(out.index("return out"), out.index("fs_img1.sample"))
+                self.assertEqual(out.count("return out;"), 2)
+            with self.assertRaises(ValueError):
+                tune.sharp_composite(src.replace("fs_img3", "fs_img2"))
+
     def test_particle_defaults(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(tune.enabled(), ["alpha", "lighting", "offsets", "skinning"])
+            self.assertEqual(tune.enabled(), ["alpha", "focus", "lighting", "offsets", "skinning"])
         self.assertEqual(aot_options(True, {}), {"G3_AOT_HALF_PARTICLES": True,
                                                 "G3_AOT_WAD_BUDGET": False})
         self.assertFalse(aot_options(False, {})["G3_AOT_HALF_PARTICLES"])
