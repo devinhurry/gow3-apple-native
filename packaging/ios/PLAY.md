@@ -583,6 +583,7 @@ Mac 回放和首战诊断仍使用各自的独立目录。
   否则清成洋红以标出没画到的像素。
 - `G3_MAC_WRITER_EXPERIMENT=0`（历史命名）让两端注册目标的全屏写入改为同步等待。
 - `G3_OUTPUT_PASS=0` 关闭[全屏填充与输出转换的合并](../../docs/metal-output-pass.md)，恢复分开提交和缩放。默认仅合并同一显示槽上相邻且完全覆盖的指定绘制。
+- `G3_EXPOSURE_TAIL=0` 关闭[曝光末两级的线程组缩减](../../docs/metal-exposure.md)。默认在两笔绘制和缓存同步序列均匹配时使用一次 Metal 4 调度，仍写出 8×9 与 1×1 纹理并回读曝光值。
 - `GOW3_NO_MSAA=1` 将客体 2× 表面改为宿主 1×。iPhone 启动器里手动选过的采样数优先，恢复默认后重新读取环境设置。首战诊断包仍固定使用 2×。
 - Mac Play 可用环境变量 `G3_DYNAMIC_SHADOWS`、`G3_SSAO`、`G3_MOTION_BLUR`、`G3_DEPTH_OF_FIELD`、`G3_BLOOM`、`G3_SOFT_PARTICLES` 分别控制上述六项特效，`0` 关闭，`1` 开启。用 `G3_REDUCE_TEXTURES=0` 关闭降低纹理。iPhone 请使用「画面特效」页。
 
