@@ -55,6 +55,8 @@ TouchNX revision, upstream compiler tools, [launcher artwork](docs/ios-launcher-
 and local game and shader inputs. Use `--play` for gameplay builds. Add
 `--host` to both build commands to include the Mac test target.
 
+For an unsigned iPhone and iPad build, see the [IPA-only GitHub Actions guide](packaging/ios/PLAY.md#github-actions-for-ipa-builds).
+
 **Desktop launcher** builds use a separate toolchain. Follow the
 [ARM64 compiler guide](packaging/macos/aot/README.md), [runtime and renderer
 build](packaging/macos/native/README.md#dependencies-and-builds) and

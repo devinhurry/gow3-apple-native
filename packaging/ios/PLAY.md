@@ -245,6 +245,59 @@ exit prints `pending=End of bounded run`. Inspect the frames as well as the
 exit status. The log separates new game frames from Metal outputs and
 generated frames. None of these counters measure an iPhone display.
 
+## GitHub Actions for IPA builds
+
+[Build iOS Play IPA](../../.github/workflows/ios-ipa.yml) runs on a fresh
+GitHub-hosted Apple Silicon Mac. It builds the unsigned CUSA01740 Play IPA
+and reuses your combined graphics image. Keep that image for installation.
+The workflow skips Mac replay, desktop packaging, device signing and releases.
+
+### Prepare the private inputs
+
+Use the same files as a [local Play build](#build-locally). In a private
+directory **outside the checkout**, put the playable opening volume under
+the name `rom-part.img`, the combined graphics package under `shaders.img`
+and the [three exported artwork files](../../docs/ios-launcher-preview/README.md)
+in `Launcher/`. A logo-only demo cannot build Play. If your graphics conversion
+needs a `<shader_id>.tsv` sidecar, include it next to `shaders.img`. You can
+also include the matching [binding cache](#guest-resource-maps) in `bindings/`.
+
+Set `TN` to your TouchNX checkout. Run these commands in Bash in that private directory
+to include the pinned source files without Git metadata. Use a fresh directory
+with regular files, without symlinks.
+
+```sh
+set -euo pipefail
+rev=a8f59d4e36ab41aa421d13a3e6d03f93455bfdcf
+mkdir touchnx
+git -C "$TN" archive "$rev" tools core/resources licenses/nxnative.txt | tar -xf - -C touchnx
+files=(rom-part.img shaders.img Launcher/Backdrop.jpg Launcher/Title.png Launcher/Stroke.png touchnx)
+for extra in *.tsv bindings; do
+  if [[ -e "$extra" ]]; then files+=("$extra"); fi
+done
+COPYFILE_DISABLE=1 tar -cf inputs.tar "${files[@]}"
+shasum -a 256 inputs.tar
+```
+
+### Run the workflow
+
+Upload `inputs.tar` to private storage. Under **Settings → Secrets and variables
+→ Actions**, set three repository secrets. Use direct HTTPS URLs that do not
+redirect. Allow enough time for the queue and the three-hour build timeout.
+
+| Secret | Value |
+| --- | --- |
+| `GOW3_INPUT_URL` | Signed GET URL for your trusted input archive |
+| `GOW3_INPUT_SHA256` | The 64 lowercase hex characters printed by `shasum` |
+| `GOW3_IPA_PUT_URL` | Signed PUT URL for one new private object named `GOW3-CUSA01740.ipa` |
+
+Choose **Actions → Build iOS Play IPA → Run workflow** on `main`. The build
+verifies the device binary, bundle and paired Metal libraries before uploading
+only the IPA. Download it from your storage, compare its SHA-256 with the run
+summary and [sign it locally](#sign-locally). Use a new output URL per build
+to keep earlier packages. The IPA contains game-derived code, so this workflow
+does not post it to public Actions artifacts or store private inputs in a cache.
+
 ## Bundle identifiers and test packages
 
 The default iOS play package uses `org.gow3apple.ios` (no `.play`).

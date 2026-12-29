@@ -1,0 +1,120 @@
+name: Build iOS Play IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-play-ipa
+  cancel-in-progress: false
+
+jobs:
+  ipa:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check private transfer configuration
+        env:
+          INPUT_URL: ${{ secrets.GOW3_INPUT_URL }}
+          INPUT_SHA256: ${{ secrets.GOW3_INPUT_SHA256 }}
+          OUTPUT_URL: ${{ secrets.GOW3_IPA_PUT_URL }}
+        run: |
+          if [[ "$INPUT_URL" != https://* || "$OUTPUT_URL" != https://* || ! "$INPUT_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Configure GOW3_INPUT_URL, GOW3_INPUT_SHA256 and GOW3_IPA_PUT_URL. See packaging/ios/PLAY.md."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: arm64
+
+      - name: Check Apple Silicon, iPhoneOS SDK and Metal 4 tools
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          test "${sdk%%.*}" -ge 26
+          if ! xcrun --sdk iphoneos metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun --sdk iphoneos metal --version
+          fi
+          xcrun --sdk iphoneos --find metal-objdump
+          xcrun --sdk iphoneos --find metal-opt
+          cmake --version
+          ninja --version
+          if ! command -v spirv-cross >/dev/null; then brew install spirv-cross; fi
+
+      - name: Extract pinned upstream AOT sources and licenses
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --proto '=https' --retry 3 -o compiler.zip \
+            https://github.com/xPXavierx/gow3-macos-arm64/releases/download/v0.4.22/God-of-War-III-0.4.22-ARM64.zip
+          echo 'f03259e580c04ca6994b006c3e29683bd7a2bbc885889c00c46e39084dd27447  compiler.zip' | shasum -a 256 -c -
+          resources='God of War III.app/Contents/Resources'
+          unzip -q compiler.zip "$resources/build-manifest.json" "$resources/Licenses/*" \
+            "$resources/Recompiler/Source/*" "$resources/Recompiler/ZydisSource/*" "$resources/Recompiler/include/*"
+          rm compiler.zip
+
+      - name: Verify and unpack private Play inputs
+        working-directory: ${{ runner.temp }}
+        env:
+          INPUT_URL: ${{ secrets.GOW3_INPUT_URL }}
+          INPUT_SHA256: ${{ secrets.GOW3_INPUT_SHA256 }}
+        run: |
+          curl -fsS --proto '=https' --retry 3 -o inputs.tar "$INPUT_URL"
+          echo "$INPUT_SHA256  inputs.tar" | shasum -a 256 -c -
+          python - <<'PY'
+          import tarfile
+          from pathlib import Path
+
+          with tarfile.open("inputs.tar") as archive:
+              for member in archive:
+                  if not (member.isfile() or member.isdir()):
+                      raise SystemExit("Use regular files and directories in the input archive")
+                  archive.extract(member, "inputs", filter="data")
+          for item in ("rom-part.img", "shaders.img", "touchnx/tools/resource_files.py",
+                       "touchnx/licenses/nxnative.txt", "Launcher/Backdrop.jpg",
+                       "Launcher/Title.png", "Launcher/Stroke.png"):
+              path = Path("inputs") / item
+              if not path.is_file() or not path.stat().st_size:
+                  raise SystemExit(f"Missing or empty {item}")
+          PY
+          rm inputs.tar
+
+      - name: Build iPhoneOS dependencies
+        run: python -B packaging/ios/play_deps.py --deps "$RUNNER_TEMP/deps" --jobs 3
+
+      - name: Build and verify unsigned Play IPA
+        env:
+          GOW3_LAUNCHER_ART: ${{ runner.temp }}/inputs/Launcher
+        run: |
+          src="$RUNNER_TEMP/inputs"
+          if [[ -d "$src/bindings" ]]; then export GOW3_IOS_BINDING_CACHE="$src/bindings"; fi
+          python -B packaging/ios/part.py --jobs 3 \
+            --input "$src" --rom "$src/rom-part.img" --shaders "$src/shaders.img" \
+            --touchnx "$src/touchnx" --app "$RUNNER_TEMP/God of War III.app" \
+            --root "$RUNNER_TEMP/build" --play "$RUNNER_TEMP/deps"
+
+      # Public Actions artifacts would expose game-derived code.
+      - name: Deliver only the verified IPA to private storage
+        env:
+          OUTPUT_URL: ${{ secrets.GOW3_IPA_PUT_URL }}
+        run: |
+          ipa="$RUNNER_TEMP/build/iOS-Play/GOW3-CUSA01740.ipa"
+          test -s "$ipa"
+          status=$(curl -fsS --proto '=https' --retry 2 --upload-file "$ipa" \
+            --output /dev/null --write-out '%{http_code}' "$OUTPUT_URL")
+          [[ "$status" == 2?? ]] || { echo "::error::IPA upload returned HTTP $status"; exit 1; }
+          shasum -a 256 "$ipa" >> "$GITHUB_STEP_SUMMARY"
