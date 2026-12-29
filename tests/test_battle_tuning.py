@@ -24,6 +24,8 @@ from metal4_battle_ab import PAD, read_desktop, read_run
 
 class Tuning(unittest.TestCase):
     def test_focus_composite(self):
+        with patch.dict(os.environ, G3_OFFLINE_TUNE="alpha,focus,lighting,offsets,skinning"):
+            self.assertIn("focus", tune.enabled())
         # Synthetic stand-in. Independent of guest code and Cross ID numbering.
         src = "    constant uint& ssbo_1BufferSize = sizes[1];\n"
         for i in range(4, 12):
@@ -58,7 +60,7 @@ class Tuning(unittest.TestCase):
 
     def test_particle_defaults(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(tune.enabled(), ["alpha", "focus", "lighting", "offsets", "skinning"])
+            self.assertEqual(tune.enabled(), ["alpha", "lighting", "offsets", "skinning"])
         self.assertEqual(aot_options(True, {}), {"G3_AOT_HALF_PARTICLES": True,
                                                 "G3_AOT_WAD_BUDGET": False})
         self.assertFalse(aot_options(False, {})["G3_AOT_HALF_PARTICLES"])

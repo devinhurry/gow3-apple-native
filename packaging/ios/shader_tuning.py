@@ -35,7 +35,8 @@ PASSES = {"focus": {"1b4f84d1cc5f5f9e"}, "skinning": BONE_PROGRAMS, "offsets": B
 
 def enabled():
     # A supplied list replaces the default. An empty list disables all passes.
-    value = os.environ.get("G3_OFFLINE_TUNE", "alpha,focus,lighting,offsets,skinning")
+    # The focus pass improved isolated GPU time but not first-battle frame time.
+    value = os.environ.get("G3_OFFLINE_TUNE", "alpha,lighting,offsets,skinning")
     result = set(value.split(",")) if value else set()
     if result - PASSES.keys() or (value and len(result) != len(value.split(','))):
         raise ValueError("Unknown or repeated G3_OFFLINE_TUNE pass")
