@@ -6,7 +6,7 @@ import struct
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/ios"))
 import pso_seed
@@ -24,6 +24,49 @@ def key(mask=15, blend=0, samples=1):
 
 
 class SpartanPSO(unittest.TestCase):
+    def test_uniform_alpha_retains_discard_and_earlier_branch(self):
+        earlier = b"    if (!_2)\n    {\n        v = uv;\n    }\n"
+        samples = b"    {\n        value = tex.sample(s, v);\n    }\n"
+        discard = b"    if (_8)\n    {\n        discard_fragment();\n    }\n    return value;\n"
+        source = (earlier + b"    if (!_8)\n" + samples +
+                  b"    else\n    {\n        value = 0;\n    }\n" + discard)
+        with patch.object(fragments, "ALPHA_SOURCE", hashlib.sha256(source).digest()):
+            self.assertEqual(fragments.uniform_alpha_sampling(source), earlier + samples + discard)
+            with self.assertRaisesRegex(ValueError, "alpha shader"):
+                fragments.uniform_alpha_sampling(source.replace(b"v = uv", b"v = pos"))
+
+    def test_uniform_alpha_selects_the_compiled_library(self):
+        module = Mock(program=fragments.ALPHA_FRAGMENT)
+        request = (module, (0, 1))
+        resolver = Mock(routes={module.program: [0]})
+        header = fragments.index.HEADER.pack(fragments.index.MAGIC, bytes(32), 1, 1)
+        span = Mock()
+        span.chunks.return_value = [header]
+        requirements = dict(sha256=bytes(32).hex(), programs={})
+        candidates = {fragments.index.sha(b"blob"): (b"blob", b"original", True)}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(fragments, "compiler"),
+            patch.object(fragments, "read_codes", return_value={module.program: b"code"}),
+            patch.object(fragments, "specialize", return_value=(set(), candidates, True)),
+            patch.object(fragments, "uniform_alpha_sampling", return_value=b"revised"),
+            patch.object(fragments, "PrebakeMetal") as metal,
+            patch.object(fragments.index, "write", side_effect=lambda path, *_: path.touch()),
+            patch.object(fragments.index, "inspect", return_value={"objects": []}),
+            patch("verify_prebake.verify", return_value={}),
+            patch.object(fragments, "vertices", return_value=[]),
+            patch("merge_prebakes.join"),
+        ):
+            root = Path(tmp)
+            library = root / "fragment.metallib"
+            library.write_bytes(b"compiled")
+            metal.return_value.compile.return_value = library
+            _, selected, stats = fragments.generate(
+                root, root, root, 1, root, requirements, span, resolver, [request], [], uniform_alpha=True)
+            metal.return_value.compile.assert_called_once_with(b"revised", "fragment")
+            self.assertEqual(selected[request], hashlib.sha256(b"compiled").hexdigest())
+            self.assertEqual(stats["fragments"]["uniform_alpha"], 1)
+
     def test_checked_in_spartan_predictions(self):
         data = pso_seed.read_bounded(sp.shader_image.spartan_seed_path())
         self.assertEqual(hashlib.sha256(data).hexdigest(),

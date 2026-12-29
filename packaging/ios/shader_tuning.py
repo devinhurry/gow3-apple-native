@@ -33,6 +33,7 @@ BONE_PROGRAMS = MOTION_BONES | DEPTH_BONES | LIT_BONES | SHADOW_BONES
 PASSES = {"focus": {"1b4f84d1cc5f5f9e"}, "volume": {"475a4146e3a74097"},
           "skinning": BONE_PROGRAMS, "offsets": BONE_PROGRAMS, "lighting": LIT_BONES,
           "rigid_depth": DEPTH_BONES,
+          "falloff": LIT_BONES - {"a43ce4308634f5c0"},
           "matrix": MATRICES, "cse": MATRICES, "filter": {FILTER}, "alpha": PARTICLES}
 
 
@@ -47,6 +48,8 @@ def enabled():
         raise ValueError("Choose only one matrix load pass")
     if "rigid_depth" in result and not {"skinning", "offsets"} <= result:
         raise ValueError("rigid_depth requires skinning and offsets")
+    if "falloff" in result and not {"lighting", "offsets"} <= result:
+        raise ValueError("falloff requires lighting and offsets")
     return sorted(result)
 
 
@@ -449,6 +452,53 @@ def rigid_depth(source):
             textwrap.indent(branch, "    ") + "    }\n" + body)
 
 
+FALLOFF_GRAPHS = {
+    "cfbfffd1d0676a44424fd631adfb20b1db9c16d64c2ecbfc15deb9eae236def1",
+    "9db053593930e0706f08722fadd6ed6fbd4f23b90a26b218cd3effd95a9a3e00",
+}
+
+
+def falloff_graph(source):
+    start = source.index("    for (;;)\n")
+    end = source.index("    out.gl_Position.", start)
+    ids = {}
+    graph = re.sub(r"\b(?:g3_vec|g3_len)?_\d+\b",
+                   lambda m: "_" + str(ids.setdefault(m[0], len(ids))), source[start:end])
+    return hashlib.sha256(graph.encode()).hexdigest()
+
+
+def reuse_falloff(source):
+    # In both graphs the first two loops visit [0,a) and [a,b).
+    # The next two visit exactly the same lights and repeat the same
+    # distance, clamp and cosine. The final loop handles different lights.
+    if falloff_graph(source) not in FALLOFF_GRAPHS:
+        raise ValueError("Unexpected vertex light loops")
+    separator = "    for (;;)\n"
+    prefix, *loops = source.split(separator)
+    prefix += "    float4 g3Falloff = float4(0.0);\n"
+    for i, loop in enumerate(loops[:4]):
+        counter, = re.findall(r"if \(int\(_\d+\) <= int\((_\d+)\)\)", loop)
+        cosine, = re.finditer(r"^            float (_\d+) = fma\(1\.0, 1\.0, precise::cos\(.*?;\n",
+                              loop, re.M)
+        term = cosine[1]
+        if i < 2:
+            write = f"            if ({counter} < 4u) g3Falloff[{counter}] = {term};\n"
+            loops[i] = loop[:cosine.end()] + write + loop[cosine.end():]
+            continue
+        # The third loop uses xyz deltas only for falloff. The fourth
+        # still needs the distance and deltas for its normal dot product.
+        start = cosine.start()
+        for _ in range(4 if i == 2 else 1):
+            start = loop.rindex("            float ", 0, start)
+        original = loop[start:cosine.end()].replace(f"float {term} =", f"{term} =", 1)
+        loops[i] = (loop[:start] + f"            float {term};\n"
+                    f"            if ({counter} < 4u)\n            {{\n"
+                    f"                {term} = g3Falloff[{counter}];\n"
+                    "            }\n            else\n            {\n" +
+                    textwrap.indent(original, "    ") + "            }\n" + loop[cosine.end():])
+    return separator.join([prefix, *loops])
+
+
 def sharp_composite(source):
     if arithmetic_graph(source) != FOCUS_GRAPH:
         raise ValueError("Unexpected focus composite graph")
@@ -517,6 +567,8 @@ def tune(code, name, options):
             code = snapshot_offsets(code.decode(), m[1]).encode()
         if 'rigid_depth' in options and m[1] in PASSES['rigid_depth']:
             code = rigid_depth(code.decode()).encode()
+        if 'falloff' in options and m[1] in PASSES['falloff']:
+            code = reuse_falloff(code.decode()).encode()
     for option, operation in [('matrix', matrix), ('cse', cse), ('filter', schedule), ('alpha', early_alpha),
                               ('focus', sharp_composite), ('volume', volume_composite)]:
         if option in options and m[1] in PASSES[option]:

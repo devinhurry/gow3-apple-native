@@ -3,6 +3,7 @@
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import ctypes as ct
+import re
 import sys
 import tempfile
 
@@ -78,7 +79,27 @@ def specialize(fn, bank, objects, routes, module, fmt, code):
     return existing, generated, changed_view
 
 
-def generate(work, deps, cache, jobs, dump, requirements, span, resolver, requests, missing_vs):
+ALPHA_FRAGMENT = 0xa43ce4305d4f73fb
+ALPHA_SOURCE = bytes.fromhex("4ad8b50adf9edb8650612519bb74dbce2f201bf7472e520eef8adcc73f5e4cc0")
+
+
+def uniform_alpha_sampling(source):
+    """Keep implicit-LOD samples outside divergent control flow in the audited 1× material."""
+    if index.sha(source) != ALPHA_SOURCE:
+        raise ValueError("Unexpected single-sample alpha shader")
+    # The rejected lanes only assigned dummy outputs before discarding.
+    # Evaluate the read-only shading block for the whole quad, keeping the
+    # original discard predicate, sample coordinates and output conversion.
+    kill, = re.finditer(rb"^    if \((_[0-9]+)\)\n    \{\n        discard_fragment\(\);", source, re.M)
+    guard = b"    if (!" + kill[1] + b")\n"
+    begin = source.index(guard, 0, kill.start())
+    body = begin + len(guard)
+    otherwise = source.index(b"    else\n", body, kill.start())
+    return source[:begin] + source[body:otherwise] + source[kill.start():]
+
+
+def generate(work, deps, cache, jobs, dump, requirements, span, resolver, requests, missing_vs,
+             *, uniform_alpha=False):
     """Prepend exact specializations. Keep the generic routes for all other draws."""
     import merge_prebakes
     import verify_prebake
@@ -94,6 +115,7 @@ def generate(work, deps, cache, jobs, dump, requirements, span, resolver, reques
     fn = compiler(work / "fragment.dylib")
     metal = PrebakeMetal(cache)
     compiled, objects, selected = {}, {}, {}
+    changed_alpha = set()
     print(f"Specializing {len(requests)} fragment requests from {len(codes)} local programs",
           file=sys.stderr, flush=True)
     with base.open("rb") as bank, ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -109,6 +131,9 @@ def generate(work, deps, cache, jobs, dump, requirements, span, resolver, reques
                 selected[m, fmt] = existing.pop()
                 continue
             for sha, (blob, src, single) in generated.items():
+                if uniform_alpha and single and m.program == ALPHA_FRAGMENT:
+                    src = uniform_alpha_sampling(src)
+                    changed_alpha.add(sha)
                 digest = index.sha(src)
                 if digest not in compiled:
                     compiled[digest] = pool.submit(metal.compile, src, "fragment")
@@ -116,8 +141,11 @@ def generate(work, deps, cache, jobs, dump, requirements, span, resolver, reques
                 objects[sha] = dict(id=key, ids=[key], key=sha, blob=blob, blob_sha=sha, stage="fragment",
                                     code_sha256=index.sha(code).hex(), length=len(code),
                                     single_sample=single, source=digest)
-            selected[m, fmt] = {index.sha(src) for _, src, _ in generated.values()}
+            # Pipeline selection must use the same post-rewrite digest as the compiler.
+            selected[m, fmt] = {objects[sha]["source"] for sha in generated}
         print(f"Compiling {len(compiled)} distinct iPhoneOS Metal 4 libraries", file=sys.stderr, flush=True)
+        if uniform_alpha and not changed_alpha:
+            raise ValueError("No matching 1× alpha specialization was generated")
         libraries = {}
         for i, (digest, future) in enumerate(compiled.items(), 1):
             path = future.result()
@@ -138,6 +166,8 @@ def generate(work, deps, cache, jobs, dump, requirements, span, resolver, reques
     report.update(single_sample=sum(bool(o.get("single_sample")) for o in inspection["objects"]),
                   requests=len(requests), programs=len(codes), fixed_only=len(requests)-len(selected),
                   unresolved=sum(v is None for v in selected.values()))
+    if uniform_alpha:
+        report["uniform_alpha"] = len(changed_alpha)
     vertex_objects = vertices(work, deps, work/"fragment.dylib", metal, dump, requirements, missing_vs)
     banks = [extra, base]
     stats = dict(fragments=report)

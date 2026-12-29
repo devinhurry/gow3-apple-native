@@ -136,6 +136,46 @@ class Tuning(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "twelve"):
                 tune.rigid_depth(incomplete)
 
+    def test_reuse_first_four_light_falloffs(self):
+        loops = []
+        for i in range(5):
+            loops.append(f"""    for (;;)
+    {{
+        if (int(_{10+i}) <= int(_{20+i})) break;
+        else
+        {{
+            float dx = x;
+            float dy = y;
+            float dz = z;
+            float distance = length(float3(dx, dy, dz));
+            float angle = scale * distance;
+            float _{30+i} = fma(1.0, 1.0, precise::cos(angle));
+            accum += _{30+i};
+        }}
+    }}
+""")
+        source = "".join(loops) + "    out.gl_Position.x = accum;\n"
+        with patch.dict(os.environ, G3_OFFLINE_TUNE="falloff,lighting,offsets"):
+            self.assertIn("falloff", tune.enabled())
+            for invalid in ("falloff", "falloff,lighting", "falloff,offsets"):
+                os.environ["G3_OFFLINE_TUNE"] = invalid
+                with self.assertRaisesRegex(ValueError, "falloff"):
+                    tune.enabled()
+        with patch.object(tune, "FALLOFF_GRAPHS", {tune.falloff_graph(source)}):
+            name = "clip_g3_53949bccdadafb01_1"
+            for text in (source, source.replace("_30", "_300")):
+                result = tune.tune(text.encode(), name, ["falloff"]).decode()
+                self.assertIn("if (_20 < 4u) g3Falloff[_20] =", result)
+                self.assertIn("if (_21 < 4u) g3Falloff[_21] = _31;", result)
+                self.assertIn("_32 = g3Falloff[_22];", result)
+                self.assertIn("_33 = g3Falloff[_23];", result)
+                self.assertEqual(result.count("precise::cos"), 5)
+                self.assertIn(loops[-1], result)
+            with self.assertRaisesRegex(ValueError, "light loops"):
+                tune.reuse_falloff(source.replace("cos(angle)", "cos(-angle)", 1))
+            for excluded in ("clip_g3_a43ce4308634f5c0_0", name[5:]):
+                self.assertEqual(tune.tune(source.encode(), excluded, ["falloff"]), source.encode())
+
     def test_particle_defaults(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(tune.enabled(), ["alpha", "lighting", "offsets", "skinning"])
