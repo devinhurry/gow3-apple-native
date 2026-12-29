@@ -241,7 +241,7 @@ STAGES = {
     "29966d1be34790b4": "运动矢量准备", "782d705bc1c01219": "全分辨率深度转换",
     "3af97853811d0c07": "阴影投影", "475a4146e3a74097": "双目标合成",
     "5ef487a5facae08f": "半分辨率合成", "1b4f84d1cc5f5f9e": "全分辨率后处理",
-    "a8c2265fd27a6203": "快照反馈", "b39d16879bf216de": "末段叠加",
+    "a8c2265fd27a6203": "颜色分级（快照采样）", "b39d16879bf216de": "末段叠加",
     "6d2dc8a47f6d9c23": "输出转换", "2bde139bde4ef56e": "全屏填充",
 }
 MOTION = {"d0b03eebc03ffde3", "d5294e78f998dd83"}
@@ -271,6 +271,11 @@ def stage(n, main_colors):
                     and mask["root"] == z["root"] and mask["samples"] == 1):
                 return label + "（直读深度和模板）"
         return label
+    if shader == "a8c2265fd27a6203" and len(n["draws"]) == 1 and len(colors) == 1:
+        bindings = n["draws"][0]["bindings"]
+        if (colors[0]["load"] == 1 and colors[0]["format"] == 80 and len(bindings) == 1
+                and bindings[0]["role"] == "ps" and bindings[0]["slot"] == 1 and bindings[0]["depth"] == 32):
+            return "颜色分级（片上读取）"
     if shader in STAGES:
         return STAGES[shader]
     if not colors:

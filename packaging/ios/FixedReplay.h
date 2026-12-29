@@ -8,6 +8,9 @@ void g3FixedBegin(uint64_t job, uint64_t bytes);
 NSData *g3FixedLibrary(NSURL *url);
 BOOL g3FixedActive(void);
 BOOL g3FixedCompareDepth(void);
+BOOL g3FixedCompareGrade(void);
+void g3FixedGrade(id<MTL4CommandBuffer> commands,id<MTLTexture> target,id<MTLTexture> copy,
+                  id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> fetch);
 void g3FixedDepthCompute(id<MTL4CommandBuffer> commands);
 void g3FixedDepthPost(id<MTL4CommandBuffer> commands,id<MTLRenderPipelineState> pipeline,
                       id<MTLTexture> source,id<MTLTexture> stencil,id<MTLTexture> plane,id<MTLTexture> mask);

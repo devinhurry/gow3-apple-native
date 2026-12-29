@@ -1,9 +1,44 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "PostCoverage.h"
+#include "GradeFetch.h"
 #include <assert.h>
 #include <math.h>
 
+static void grade(void) {
+    uint32_t context[0x200]={0};
+    G3Draw d={.vs=0xa8c2265f3167b1ca,.ps=0xa8c2265fd27a6203,.width=1280,.height=720,
+              .index_count=3,.instances=1,.context=context,.address=0x123400};
+    float vp[]={640,640,-360,360};
+    uint32_t scene[]={0x1234,0xa00000,0xb3c4ff,0x94a00f2e,0x9fe000,0,0,0};
+    uint32_t lut[]={0,0xa00000,0x7c01f,0xa4800fac,0x3e01f};
+    uint32_t sampler[]={0x12,0,0x2500000,0};
+    assert(g3GradeDraw(&d,vp,scene,sampler,lut));
+    for (unsigned i=0;i<8;++i) {
+        scene[i]^=1;
+        assert(!g3GradeDraw(&d,vp,scene,sampler,lut));
+        scene[i]^=1;
+    }
+    sampler[2]^=1<<20;
+    assert(!g3GradeDraw(&d,vp,scene,sampler,lut));
+    sampler[2]^=1<<20;
+    vp[3]+=0.5f;
+    assert(!g3GradeDraw(&d,vp,scene,sampler,lut));
+    vp[3]-=0.5f;
+    d.instances=2;
+    assert(!g3GradeDraw(&d,vp,scene,sampler,lut));
+    float v[3][5]={{-1,3,1,0,-1},{3,-1,1,2,1},{-1,-1,1,0,1}};
+    assert(g3GradeStream(v,20,0) && g3GradeStream(&v[0][3],20,1));
+    v[1][3]+=1.f/1280;
+    v[0][2]=0;
+    assert(!g3GradeStream(v,20,0) && !g3GradeStream(&v[0][3],20,1));
+    float m[]={1,0,0,0, 0,1,0,0, 0,0,1,1, 0,0,0,0};
+    assert(g3GradeTransform(m,sizeof(m)) && !g3GradeTransform(m,sizeof(m)-4));
+    m[12]=0.001f;
+    assert(!g3GradeTransform(m,sizeof(m)));
+}
+
 int main(void) {
+    grade();
     G3Draw d={.width=1280,.height=720,.vs=0x2bde139b2d7fe5be,.ps=0x2bde139bde4ef56e};
     assert(g3PostCoverage(&d)==G3FillColor);
 #define REJECT(field, value) do { G3Draw x=d; x.field=value; assert(!g3PostCoverage(&x)); } while (0)

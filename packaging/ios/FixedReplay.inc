@@ -19,7 +19,10 @@
 @public
     uint64_t job,reuseThrough;
     id<MTLTexture> pendingLoad;
-    BOOL compareLoads;
+    BOOL compareLoads,compareGrade;
+    NSUInteger gradeBegin,gradeEnd;
+    id<MTLTexture> gradeTarget;
+    id<MTLRenderPipelineState> gradeOriginal,gradeFetch;
     NSMutableIndexSet *motionPasses,*depthComputes;
     NSMutableArray<G3FixedDepth *> *depthPosts;
     unsigned motionInputs[3];

@@ -71,20 +71,23 @@ def graphics_filename_alias(image, pins):
     return alias
 
 
-def build_host_library(sdk, out, source, *, precise=None):
+def build_host_library(sdk, out, source, *, precise=()):
     # Host presentation code travels with the app, independent of shaders.img.
     from shader_recipe import TRIPLES
     library = out / (source.stem + ".metallib")
     metal = ["xcrun", "--sdk", sdk, "metal", "-target", TRIPLES[sdk], "-std=metal4.0"]
-    if precise is None:
+    if not precise:
         subprocess.run([*metal, source, "-o", library], check=True)
     else:
-        # Keep fast math on existing compute kernels. The two post shaders
+        # Keep fast math on existing compute kernels. The post shaders
         # need the original rounding at every multiply and add.
-        kernels, post = (out / (file.stem + ".air") for file in (source, precise))
+        kernels = out / (source.stem + ".air")
         subprocess.run([*metal, "-c", source, "-o", kernels], check=True)
-        subprocess.run([*metal, "-fno-fast-math", "-ffp-contract=off", "-c", precise, "-o", post], check=True)
-        subprocess.run(["xcrun", "--sdk", sdk, "metallib", kernels, post, "-o", library], check=True)
+        post = []
+        for shader in precise:
+            post.append(out / (shader.stem + ".air"))
+            subprocess.run([*metal, "-fno-fast-math", "-ffp-contract=off", "-c", shader, "-o", post[-1]], check=True)
+        subprocess.run(["xcrun", "--sdk", sdk, "metallib", kernels, *post, "-o", library], check=True)
     return library
 
 
@@ -147,7 +150,8 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
         command.append("-fprofile-generate")
     if adaptive:
         flow = build_host_library(sdk, work / sdk, HERE / "third_party/nxnative/dm/gfx/msl/fgwarp.metal")
-        depth = build_host_library(sdk, work / sdk, HERE / "DepthOnly.metal", precise=HERE / "DirectDepth.metal")
+        depth = build_host_library(sdk, work / sdk, HERE / "DepthOnly.metal",
+                                   precise=(HERE / "DirectDepth.metal", HERE / "GradeFetch.metal"))
         for section, lib in (("__g3flow", flow), ("__g3depth", depth)):
             command += ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", section,
                         "-Xlinker", lib]
