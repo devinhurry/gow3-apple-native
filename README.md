@@ -1,139 +1,70 @@
-# God of War III Remastered — macOS Apple Silicon
-
-[![Support my work on Ko-fi](.github/assets/kofi-button.svg)](https://ko-fi.com/pxavier)
+# God of War III Remastered on Apple Silicon
 
 [Português brasileiro](README.pt-BR.md) · [Español](README.es.md)
 
-Native ARM64 port maintained by [xPXavierx](https://github.com/xPXavierx), based on
-[FelipePrado0/gow3_pc](https://github.com/FelipePrado0/gow3_pc), bbport and shadPS4.
-This repository contains the macOS application and the source needed to build it.
+**Forked from [xPXavierx/gow3-macos-arm64](https://github.com/xPXavierx/gow3-macos-arm64).**
+This fork develops **Play**, a native ARM64 port for iPhone, iPad and Mac.
+Play compiles the game’s CPU code ahead of time and translates PS4 graphics
+commands directly to Metal 4. The Mac test app shares the renderer with iOS
+so developers can reproduce scenes and compare results across devices.
 
-For local CUSA01740 builds on iPhone and iPad, see the
-[iOS 26 Metal 4 play guide](packaging/ios/PLAY.md). One IPA accepts full,
-compact and opening DMROMFS1 images, including renamed and repacked game data.
-Keep each Play build with the matching `shaders.img` beside its IPA. The
-six-character graphics number identifies the combined external libraries.
-The iOS renderer and its Mac test encode GNM/PM4 directly into Metal 4.
-The Vulkan and MoltenVK sections below describe the separate desktop application.
+This is an experimental source repository. Bring your own compatible game
+dump. Full campaign compatibility remains unverified.
 
-## Support my work
+## Choose a target
 
-If you enjoy this port and would like to support my work on the macOS Apple Silicon
-version, you can contribute through **[Ko-fi](https://ko-fi.com/pxavier)**.
-Your support helps me dedicate time to development, fixes and improvements.
-Contributions are entirely optional, and the project remains free for everyone. Thank you!
+| Target | Game version and graphics | Start here |
+| --- | --- | --- |
+| iPhone and iPad · Play | CUSA01740 v01.00 · Metal 4 | [Device setup and controls](packaging/ios/PLAY.md#run-on-a-registered-device) |
+| Apple Silicon Mac · Play | CUSA01740 v01.00 · Metal 4 | [Mac test builds and first-battle replay](docs/ios-metal4-migration.md#mac-本地测试包与复测) (Chinese) |
+| Apple Silicon Mac · desktop launcher | CUSA01623 v1.02 or a matching CUSA01740 dump · Vulkan via MoltenVK | [Launcher setup and supported dumps](packaging/macos/launcher/COMMUNITY.md) |
 
-## Download and play
+The [upstream releases](https://github.com/xPXavierx/gow3-macos-arm64/releases)
+provide the original Mac desktop app. For this fork’s Metal 4 changes, build
+from `main` using the instructions below.
 
-1. Download the ARM64 application from [Releases](https://github.com/xPXavierx/gow3-macos-arm64/releases).
-2. Open it and select your own compatible **extracted game dump**.
-3. Click Play. The app compiles the selected game profile to ARM64 on first use
-   and reuses it afterward. Keep the dump available at its selected location.
+## Run Play on iPhone or iPad
 
-**Requirements** include Apple Silicon, macOS 26 or later and at least 3 GB
-of free space for initial preparation. The upstream 0.4.22 download targets
-CUSA01623 v1.02. **This source tree also supports the matching CUSA01740
-dump** in a rebuilt launcher. Both dumps report APP_VER 01.00. The launcher
-checks the title ID and SHA-256 of the executable and both modules.
-Only CUSA01623 offers **Continue anyway** for an unrecognized executable.
-On CUSA01740, press **Left Shift** for the Circle (○) prompt at the brightness
-screen and in the main menu. **Space** maps to Cross (×).
-On first use, the game follows the device's preferred languages where the
-regional game files support them. On CUSA01740, both Chinese script preferences
-select Traditional Chinese text, and subtitles default to on. Saved in-game
-choices take priority. The launcher has its own language setting.
-See the [matching builds and portable storage guide](packaging/macos/launcher/COMMUNITY.md).
-Full campaign compatibility remains unverified.
+1. Use a device running iOS or iPadOS 26 or later with Metal 4 and BC texture
+   support. [Sign the Play IPA](packaging/ios/PLAY.md#sign-locally) for your
+   device and install it.
+2. Copy your game image and the **matching graphics image** to local storage.
+   Keep both files outside the IPA. Play accepts full, compact and opening
+   DMROMFS1 game images.
+3. Select both files in Play. If the graphics package fails verification,
+   use the `shaders-<fingerprint>.img` produced with that IPA. Play checks
+   the complete hashes even when two packages share the same six-character
+   filename suffix.
 
-The downloadable app includes its offline compiler, Python and native libraries.
-Players do not need Xcode, Homebrew, Terminal, Rosetta or a preparation-time
-internet connection. The app is ad-hoc signed and is not Apple-notarized; see the
-[installation and compatibility guide](packaging/macos/launcher/COMMUNITY.md).
-
-## Community shaders
-
-The updated launcher has a **Community shaders** panel with two separate actions:
-
-- **Download and prepare:** click Play for the daily automatic update check, or
-  **Update official catalogue** to check now. Downloads require no GitHub account.
-  Updating only downloads/verifies; compatible shaders and pipelines are prepared
-  from your own dump when you start the game, then cached on your Mac.
-- **Share discoveries:** play, return to the launcher and choose **Contribute on
-  GitHub**. Finder selects the generated text file; sign in, drag it into the
-  official form and submit. Opening the browser alone does not send it.
-
-Contributions are validated and reviewed before entering the signed official
-catalogue. No dumps, saves, logs or another player's compiled GPU cache are shared.
-Coverage grows across campaign areas; it does not yet guarantee zero stutter.
-
-**Available since release 0.4.20.** Download the updated application from Releases.
-The official catalogue service is online.
-See the [player guide](docs/community-shaders.md) for every step and the difference
-between updating, compiling and clearing the cache.
-
-## Implemented in this port
-
-- ARM64 CPU functions compiled ahead of execution; no Rosetta or CPU JIT/interpreter
-  fallback. Unsupported instructions stop with a specific diagnostic.
-- Native launcher in English, Brazilian Portuguese and Spanish. English on first
-  use; the selected dump, language and display preferences persist.
-- 720p, 1080p, 1440p and 4K output; native rendering or spatial MetalFX Quality,
-  Balanced and Performance. When enabled, the HUD shows render dimensions and MetalFX. The launcher HUD
-  switch hides both diagnostic overlays when off.
-- Known graphics pipelines are prepared before play. First use waits for missing
-  shaders instead of omitting draws; unseen variants can still cause a pause.
-- Clear shader cache from the launcher while preserving saves, settings and ARM64
-  preparation. The action is blocked during game sessions.
-- 60 FPS or Unlimited, V-Sync, Retina fullscreen and automatic Game Mode eligibility.
-  With the 60 FPS cap, the launcher temporarily selects
-  60 Hz without changing resolution or Retina scale, then restores the previous
-  display configuration. Unlimited does not request 60 Hz.
-- SDL3 input, FFmpeg/ATRAC9 audio and video, save backup and original texture
-  readback policies. Graphics use the shadPS4-derived Vulkan backend and MoltenVK.
-
-CPU AOT and graphics preparation are separate. The graphics backend converts
-PS4 shaders to SPIR-V and MoltenVK/Metal at runtime. Known pipelines are warmed
-before play; this is not a complete offline Metal shader catalog, and first-use
-GPU compilation can still cause stutter.
-
-The M3 Max has reached approximately 60 FPS in bounded native 4K combat tests.
-This is not a campaign-wide guarantee. Frame generation is excluded from the current build and launcher. Spatial MetalFX
-upscaling remains available. See [presentation pacing](packaging/macos/native/FRAME_PACING.md).
-
-The higher-resolution texture experiment was discontinued. No replacement pack
-is distributed. Windows/Linux launchers, packaging and unsupported ultrawide
-instructions are not part of this port.
-
-## Upstream updates
-
-This fork incorporates selected SpartanPort fixes while retaining the native ARM64 runtime and macOS launcher. Release 0.4.21 includes the memory, mutex, texture-alias, readback, shader-input, registry and fence-publication corrections validated locally. These are adapted backports: GitHub's “commits behind” count tracks ancestry and does not decrease simply because equivalent fixes were ported.
-
-See the [integration status and remaining work](docs/upstream-status.md), including the two newer upstream commits reviewed on 1 November 2026.
+For CUSA01740, press **○** to confirm the brightness, New Game and difficulty
+prompts. Press **×** to skip the opening.
 
 ## Build and contribute
 
+Clone this repository using **Code** on GitHub. From the checkout root, run
+
 ```sh
-git clone --recursive --branch macos-arm64 https://github.com/xPXavierx/gow3-macos-arm64.git
-cd gow3-macos-arm64
+git switch main
+git submodule update --init --recursive
 ```
 
-Maintainer guides:
+**Play** requires an Apple Silicon Mac running macOS 26 or later, full Xcode
+with the Metal toolchain, ARM64 Python 3.12, CMake, Ninja and SPIRV-Cross.
+The [local build guide](packaging/ios/PLAY.md#build-locally) lists the pinned
+TouchNX revision, upstream compiler tools, [launcher artwork](docs/ios-launcher-preview/README.md)
+and local game and shader inputs. Use `--play` for gameplay builds. Add
+`--host` to both build commands to include the Mac test target.
 
-1. [Pinned ARM64 AOT tools](packaging/macos/aot/README.md).
-2. [Runtime, renderer and dependencies](packaging/macos/native/README.md#dependencies-and-builds).
-3. [Patched MoltenVK](packaging/macos/native/FRAME_PACING.md).
-4. [Community application packaging](packaging/macos/launcher/COMMUNITY.md#packaging-from-source-maintainers-only).
+**Desktop launcher** builds use a separate toolchain. Follow the
+[ARM64 compiler guide](packaging/macos/aot/README.md), [runtime and renderer
+build](packaging/macos/native/README.md#dependencies-and-builds) and
+[app packaging instructions](packaging/macos/launcher/COMMUNITY.md#packaging-from-source-maintainers-only).
 
-`./build.sh --help` lists native build targets. The shared runtime and graphics
-sources retain upstream code required by these targets; their internal platform
-branches are not a promise of support for another platform. Original upstream
-source remains available in Git history and at its credited repositories.
-
-[Report issues here](https://github.com/xPXavierx/gow3-macos-arm64/issues), including
-Mac/chip, macOS and app version, selected resolution/MetalFX/frame cap, reproduction
-steps and the session log available through the launcher's **Open logs** button.
-Do not upload game dumps, saves, extracted textures, generated game C/libraries or
-memory captures. Logs can contain local paths; review them before sharing.
+For graphics issues, check [shader coverage](packaging/ios/SHADER_COVERAGE.md)
+and the [performance measurements on main](docs/main-fps-ledger.md) (Chinese).
+When reporting a problem, include the target, commit, device, OS, game revision
+and steps to reproduce. Remove personal paths and device identifiers from logs.
+Keep game files, saves, generated game code and memory captures private.
 
 ## Credits and license
 
