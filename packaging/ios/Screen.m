@@ -316,6 +316,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 #endif
     G3Pass *_pass;
     G3RenderGraph _graph;
+    id<MTLTexture> _graphSnapshot;
     id<MTLComputePipelineState> _predicatePipeline;
     id<MTLBuffer> _predicateCounts;
     unsigned _predicateSlot;
@@ -3032,13 +3033,13 @@ static int finishGeometry(void *context,int wait) {
                             "post=%llu native_post=%llu joined=%llu filter=%llu native_filter=%llu "
                             "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
                             "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
-                            "snapshot=%llu color_resolve=%llu depth_resolve=%llu native_internal=%llu preserved=%llu",
+                            "snapshot=%llu color_resolve=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu",
                             (unsigned)screen->_graph.mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
                             s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->filters,s->filtersNative,
                             s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
                             s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
                             s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],
-                            s->kinds[G3RGColorResolve],s->kinds[G3RGDepthResolve],s->internalNative,s->preserved);
+                            s->kinds[G3RGColorResolve],s->kinds[G3RGDepthResolve],s->internalNative,s->preserved,s->reused);
             }
             screen->_predicateCounts=nil;
             screen->_depthResolve.source=nil;
@@ -3663,7 +3664,8 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     _ps4ComputePair=g3RenderFlag("G3_PS4_COMPUTE_PAIR");
     if (_ps4ComputePair) puts("G3 PS4 compute pair enabled=1");
     _traceFetch=options.profile;
-    if (!g3RGConfigure(&_graph,getenv("G3_GRAPH_OBSERVE"),getenv("G3_RENDER_GRAPH"))) {
+    if (!g3RGConfigure(&_graph,getenv("G3_GRAPH_OBSERVE"),getenv("G3_RENDER_GRAPH")) ||
+        !g3RGReuseOption(&_graph,getenv("G3_GRAPH_REUSE"))) {
         g3RenderLog("Invalid render graph mode");
         return NO;
     }

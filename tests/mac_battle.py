@@ -1005,6 +1005,14 @@ PS4_NATIVE_EXPERIMENT = {
 }
 
 
+def graph_samples(lines, expected):
+    pattern = re.compile(r"G3 guest 2x surfaces use ([12]) host samples")
+    samples = [int(hit[1]) for line in lines if (hit := pattern.fullmatch(line.strip()))]
+    if len(samples) != 1 or (expected and expected != samples[0]):
+        raise ValueError("missing or inconsistent Metal sample count")
+    return samples[0]
+
+
 def battle_graph_window(lines):
     rows = [line.strip() for line in lines if line.startswith("battle graph ")]
     hit = re.fullmatch(r"battle graph anchor=(\d+) first=(\d+) last=(\d+)", rows[0]) if len(rows)==1 else None
@@ -1019,7 +1027,7 @@ def battle_graph_window(lines):
 def render_graph_receipt(lines, mode):
     fields = set("mode ops geometry eligible native changes post native_post joined filter native_filter "
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch "
-                 "snapshot color_resolve depth_resolve native_internal preserved".split())
+                 "snapshot color_resolve depth_resolve native_internal preserved reused".split())
     previous = None
     for line in lines:
         if not line.startswith("render-graph "):
@@ -1032,6 +1040,7 @@ def render_graph_receipt(lines, mode):
         if (row["mode"] != {"mixed": 2, "observe": 1}[mode] or
                 not 0 <= row["native"] <= row["eligible"] <= row["geometry"]+row["post"] <= row["ops"]-dispatches-internal or
                 row["native_internal"] != (internal if mode == "mixed" else 0) or
+                row["reused"] > min(row["preserved"],row["native_internal"]) or
                 row["preserved"] > min(row["geometry"], row["snapshot"]+row["color_resolve"]) or
                 row["native_dispatch"] != (dispatches if mode == "mixed" else 0) or
                 row["native"] != (row["eligible"] if mode == "mixed" else 0) or
@@ -1071,6 +1080,8 @@ def run(args):
         env[PS4_NATIVE_EXPERIMENT[name]] = "1"
     if args.render_graph:
         env["G3_RENDER_GRAPH" if args.render_graph=="mixed" else "G3_GRAPH_OBSERVE"] = "1"
+    if args.graph_reuse:
+        env["G3_GRAPH_REUSE"] = "1"
     if args.texture_usage is not None:
         env["G3_TEXTURE_USAGE"] = args.texture_usage
     if args.trace_texture_usage:
@@ -1095,8 +1106,8 @@ def run(args):
         env['DM_NVN_PASS_SPLIT'] = str(args.pass_split)
     if args.texture_readback:
         env["G3_BENCH_TEXTURE_READBACK"] = "1"
-    if args.single_sample:
-        env['GOW3_NO_MSAA'] = '1'
+    if args.single_sample or args.two_sample:
+        env['GOW3_NO_MSAA'] = '1' if args.single_sample else '0'
     if args.capture_missing:
         env['G3_CAPTURE_MISSING'] = '1'
     if args.gpu_every:
@@ -1249,11 +1260,16 @@ def run(args):
     if args.ray_check or args.ray_compare:
         result.update(diagnostic=True, ray_mode="check" if args.ray_check else "compare",
                       ray_library_sha256=file_sha256(lib))
+    if (args.render_graph or args.two_sample) and proc.returncode == 0 and not reason:
+        with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
+            result["host_samples"] = graph_samples(log, 1 if args.single_sample else 2 if args.two_sample else None)
     if args.render_graph:
         result["diagnostic"] = True
         if proc.returncode == 0 and not reason:
             with (directory / "play.log").open(encoding="utf-8", errors="replace") as stream:
                 result["render_graph"] = render_graph_receipt(stream, args.render_graph)
+                if bool(result["render_graph"]["reused"]) != args.graph_reuse:
+                    raise ValueError("snapshot reuse did not match the requested mode")
     if args.fixed_window:
         packages = [pair, Path(args.fixed_rays[1])] if args.fixed_rays else [pair]
         result.update(diagnostic=True, fixed_window=args.fixed_window, fixed_control=args.fixed_control,
@@ -1319,6 +1335,7 @@ def main(argv=None):
                       help="override nxnative encoder worker for a same-binary comparison")
     live.add_argument("--sub-merge", type=int, choices=(0, 1),
                       help="override nxnative submission merging for a same-binary comparison")
+    live.add_argument("--graph-reuse", action="store_true", help="reuse consumed private feedback textures")
     live.add_argument("--render-graph", choices=("observe","mixed"),
                       help="enable the streaming render graph and check operation receipts")
     live.add_argument("--frame-graph", type=lambda v: v if v == "battle" else int(v), metavar="JOB|battle",
@@ -1356,8 +1373,9 @@ def main(argv=None):
     texture_usage.add_argument("--exact-color-views", action="store_const", dest="texture_usage", const="exact-color",
                                help="legacy spelling of --texture-usage exact-color")
     live.add_argument("--trace-texture-usage", action="store_true", help="bounded allocation/view diagnostics, not used for timing")
-    live.add_argument("--single-sample", action="store_true",
-                      help="use the optional 1x compatibility mode for guest 2x MSAA images on Mac")
+    samples = live.add_mutually_exclusive_group()
+    samples.add_argument("--single-sample", action="store_true", help="use one host sample for guest 2x images")
+    samples.add_argument("--two-sample", action="store_true", help="require two host samples for guest 2x images")
     live.add_argument("--capture-missing", action="store_true",
                       help="save registers for the first unhandled shader in the local run directory")
     live.add_argument("--capture-end", action="store_true", help="request one final evidence image")
@@ -1379,6 +1397,8 @@ def main(argv=None):
                 return 0 if receipt["complete"] else 1
             print(json.dumps(summarize(f), ensure_ascii=False, indent=2))
         return 0
+    if args.graph_reuse and args.render_graph != "mixed":
+        parser.error("--graph-reuse requires --render-graph mixed")
     if args.fixed_control == "graph" and args.render_graph != "mixed":
         parser.error("graph state controls require --render-graph mixed")
     if args.fixed_window and not (args.fixed_rays or args.fixed_control):

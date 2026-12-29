@@ -53,11 +53,27 @@
 }
 
 - (id<MTLTexture>)readableCopy:(id<MTLTexture>)source {
-    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:source.pixelFormat
-                                                          width:source.width height:source.height mipmapped:NO];
-    d.usage=MTLTextureUsageShaderRead;
-    d.storageMode=MTLStorageModePrivate;
-    id<MTLTexture> copy=[_device newTextureWithDescriptor:d];
+    BOOL keep=_graph.reuseSnapshots;
+#if G3_PLAY_ASPECT
+    // Captures may retain a view for a later readback.
+    if (_textureCapture) keep=NO;
+#endif
+    G3PlayExtent logical=g3LogicalSize(source.parentTexture ?: source);
+    id<MTLTexture> copy=nil;
+    if (keep && _graphSnapshot && g3RGCanReuse(&_graph,g3RGKey(_graphSnapshot))) {
+        G3PlayExtent prior=g3LogicalSize(_graphSnapshot);
+        if (logical.width==prior.width && logical.height==prior.height &&
+            source.width==_graphSnapshot.width && source.height==_graphSnapshot.height &&
+            source.pixelFormat==_graphSnapshot.pixelFormat) copy=_graphSnapshot;
+    }
+    BOOL recycled=copy!=nil;
+    if (!copy) {
+        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:source.pixelFormat
+                                                              width:source.width height:source.height mipmapped:NO];
+        d.usage=MTLTextureUsageShaderRead;
+        d.storageMode=MTLStorageModePrivate;
+        copy=[_device newTextureWithDescriptor:d];
+    }
     id<MTL4CommandBuffer> commands=_replay.commands;
     NSError *err=nil;
     id<MTLResidencySet> set=_replay.residency;
@@ -80,7 +96,9 @@
     [encoder endEncoding];
     [_replay encoded:@[source,copy,commands,set]];
     if (!g3RGFinishTexture(&_graph,&work)) return nil;
-    g3TagScene(copy,g3LogicalSize(source.parentTexture ?: source));
+    if (recycled) ++_graph.stats.reused;
+    else g3TagScene(copy,logical);
+    if (keep) _graphSnapshot=copy;
     return copy;
 }
 

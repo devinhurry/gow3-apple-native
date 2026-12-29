@@ -97,14 +97,18 @@ int main(void) {
     assert(g3RGCommit(&g,&p,&dispatch) && !g.stats.dispatchNative);
     assert(!g3RGVerifyOwner(&g,1,G3RGEmbedded) && g.failed);
     g=(G3RenderGraph){.mode=G3RGMixed};
+    assert(!g3RGReuseOption(&g,"yes") && g3RGReuseOption(&g,"1"));
+    assert(!g3RGCanReuse(&g,6));
     G3RGAccess snapshot={.reads={5},.readCount=1,.writes={6},.writeCount=1};
     G3RGAccess feedback={.reads={6},.readCount=1,.writes={5},.writeCount=1,.feedback=true};
     assert(!draw(&g,feedback).native);
     assert(g3RGPlanOperation(&g,G3RGSnapshot,&snapshot,&p) && p.native && p.raw==1);
     assert(g3RGCommit(&g,&p,&snapshot) && g.owners==1 && g.stats.internalNative==1);
+    assert(!g3RGCanReuse(&g,6));
     p=draw(&g,feedback);
     assert(p.snapshot==2 && p.raw==2 && p.war==2 && p.native && g.stats.preserved==1);
     assert(g3RGVerifyOwner(&g,1,G3RGGeometry));
+    assert(g3RGCanReuse(&g,6) && !g3RGCanReuse(&g,5));
     assert(!draw(&g,feedback).native); // The draw rewrote the source.
     assert(g3RGPlanOperation(&g,G3RGColorResolve,&snapshot,&p) && g3RGCommit(&g,&p,&snapshot));
     assert(g3RGPlanOperation(&g,G3RGFlush,NULL,&p) && g3RGCommit(&g,&p,NULL));
@@ -114,6 +118,13 @@ int main(void) {
     assert(!g3RGPlanOperation(&g,G3RGSnapshot,&snapshot,&p));
     assert(g3RGPlanOperation(&g,G3RGDepthResolve,&snapshot,&p) && g3RGCommit(&g,&p,&snapshot));
     assert(!g3RGPlanOperation(&g,G3RGDepthResolve,NULL,&p));
+    snapshot.writeCount=1;
+    assert(g3RGPlanOperation(&g,G3RGSnapshot,&snapshot,&p) && g3RGCommit(&g,&p,&snapshot));
+    assert(!g3RGCanReuse(&g,6));
+    assert(g3RGPlanOperation(&g,G3RGColorResolve,&snapshot,&p) && g3RGCommit(&g,&p,&snapshot));
+    assert(draw(&g,feedback).native && !g3RGCanReuse(&g,6));
+    g=(G3RenderGraph){.mode=G3RGObserve};
+    assert(!g3RGReuseOption(&g,"1") && g3RGReuseOption(&g,"0"));
     g=(G3RenderGraph){.mode=G3RGMixed};
     // Clear the last sparse entry, the first dense entry and hash
     // collisions. No previous-window reader/writer may survive a boundary.

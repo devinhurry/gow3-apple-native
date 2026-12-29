@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from mac_battle import battle_graph_window, render_graph_receipt
+from mac_battle import battle_graph_window, graph_samples, render_graph_receipt
 
 TESTS = Path(__file__).resolve().parent
 
@@ -18,6 +18,13 @@ class RenderGraph(unittest.TestCase):
                             "-o", binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
 
+    def test_host_samples_are_confirmed(self):
+        line = "G3 guest 2x surfaces use 2 host samples"
+        self.assertEqual(graph_samples([line], 2), 2)
+        for rows in ([], [line, line], [line.replace("use 2", "use 1")]):
+            with self.assertRaises(ValueError):
+                graph_samples(rows, 2)
+
     def test_battle_trigger(self):
         line = "battle graph anchor=2210 first=2885 last=2890"
         self.assertEqual(battle_graph_window(["unrelated", line]), (2210, 2885))
@@ -30,7 +37,7 @@ class RenderGraph(unittest.TestCase):
         log = ("render-graph mode=2 ops=5 geometry=4 post=1 native_post=0 joined=0 eligible=3 native=3 changes=2 "
                "filter=2 native_filter=1 raw=2 war=2 waw=0 no_blend=3 no_stencil=0 visible=3 indirect=2 feedback=1 "
                "copy=0 ambient=0 volume=0 embedded=0 native_dispatch=0 "
-               "snapshot=0 color_resolve=0 depth_resolve=0 native_internal=0 preserved=0")
+               "snapshot=0 color_resolve=0 depth_resolve=0 native_internal=0 preserved=0 reused=0")
         self.assertEqual(render_graph_receipt([log], "mixed")["native_filter"], 1)
         compute = log.replace("ops=5", "ops=6").replace("embedded=0", "embedded=1")
         complete = compute.replace("native_dispatch=0", "native_dispatch=1")
@@ -38,7 +45,7 @@ class RenderGraph(unittest.TestCase):
         aux = log.replace("ops=5", "ops=6").replace("snapshot=0", "snapshot=1")
         ready = aux.replace("native_internal=0", "native_internal=1").replace("preserved=0", "preserved=1")
         self.assertEqual(render_graph_receipt([ready], "mixed")["preserved"], 1)
-        for sample in ([], [compute], [aux], [ready.replace("preserved=1", "preserved=2")], [complete.replace("ops=6", "ops=5")], [log.replace("mode=2", "mode=1")], [log.replace("native=3", "native=2")],
+        for sample in ([], [compute], [aux], [ready.replace("reused=0", "reused=2")], [ready.replace("preserved=1", "preserved=2")], [complete.replace("ops=6", "ops=5")], [log.replace("mode=2", "mode=1")], [log.replace("native=3", "native=2")],
                        [log.replace("visible=3", "visible=5")], [log + " raw=0"], [log.replace(" raw=2", "")], [log.replace("raw=2", "raw=-1")],
                        [log.replace("post=1", "post=2")], [log.replace("filter=2", "filter=6")],
                        [log, log.replace("changes=2", "changes=1")],

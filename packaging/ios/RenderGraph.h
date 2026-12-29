@@ -42,7 +42,9 @@ typedef struct {
 typedef struct {
     G3RGVersion resources[G3RGSlots];
     uint64_t sequence, boundary, lastQuery, owners;
-    struct { uint64_t source, image, sequence; } copy;
+    struct { uint64_t source, image, sequence; bool transient; } copy;
+    uint64_t reusable;
+    bool reuseSnapshots;
     G3RGKind lastKind;
     uint16_t occupied[32];
     unsigned used;
@@ -50,7 +52,7 @@ typedef struct {
     struct {
         uint64_t jobs, total, planned, native, changes, windows, filters, filtersNative;
         uint64_t raw, war, waw, noBlend, noStencil, joinedTables, postNative;
-        uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved;
+        uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved, reused;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
     } stats;
     bool lastNative, failed;
@@ -63,6 +65,20 @@ static inline bool g3RGConfigure(G3RenderGraph *graph,const char *observe,const 
     if (active && run) return false;
     graph->mode=run ? G3RGMixed : active ? G3RGObserve : G3RGReference;
     return true;
+}
+
+static inline bool g3RGReuseOption(G3RenderGraph *graph,const char *value) {
+    if (value && strcmp(value,"0") && strcmp(value,"1")) return false;
+    if (value && *value=='1' && graph->mode!=G3RGMixed) return false;
+    graph->reuseSnapshots=value && *value=='1';
+    return true;
+}
+
+// Only one private texture can be available. A second binding in the same
+// draw cannot reuse the first binding's storage. Queue barriers must still
+// order the previous vertex and fragment reads before the next blit.
+static inline bool g3RGCanReuse(const G3RenderGraph *graph,uint64_t key) {
+    return graph->reuseSnapshots && !graph->failed && key && key==graph->reusable;
 }
 
 // End the dependency window, not the Metal command buffer. The next node
@@ -221,6 +237,8 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
             graph->copy.source=access->reads[0];
             graph->copy.image=access->writes[0];
             graph->copy.sequence=plan->sequence;
+            graph->copy.transient=plan->kind==G3RGSnapshot;
+            if (graph->copy.transient) graph->reusable=0;
         }
     } else {
         graph->owners++;
@@ -239,6 +257,8 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
     graph->stats.indirect+=plan->indirect;
     graph->stats.feedback+=plan->reason==G3RGFeedback;
     graph->stats.preserved+=plan->snapshot && plan->reason==G3RGReady;
+    if (graph->reuseSnapshots && plan->native && plan->snapshot && graph->copy.transient &&
+        plan->snapshot==graph->copy.sequence) graph->reusable=graph->copy.image;
     graph->stats.postNative+=plan->native && plan->kind==G3RGPost;
     graph->stats.joinedTables+=plan->joinTables;
     graph->stats.noBlend+=plan->suppressBlend;
