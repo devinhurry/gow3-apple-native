@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 IOS = pathlib.Path(__file__).resolve().parents[1] / "packaging/ios"
 sys.path.insert(0, str(IOS))
@@ -12,6 +13,46 @@ import play_effects
 
 
 class PlayQuality(unittest.TestCase):
+    def test_exposure_resets_only_vertex_formats_before_binding(self):
+        position = "r[6] = (uint32_t)(0x0ull);\nr[2] = (uint32_t)(0x14ull);"
+        body = "void f_1642d0(BbCpu *c) {\nuint64_t *r = c->r;\n" + position + "\nbind(r);\n}"
+        with patch.object(play_effects, "EXPOSURE_SHA256", hashlib.sha256(body.encode()).hexdigest()):
+            for invalid in ("", body + body, body.replace("bind(r)", "changed(r)")):
+                with self.assertRaises(ValueError):
+                    play_effects.bind_exposure(invalid)
+            bound = play_effects.bind_exposure(body)
+        fixture = r"""
+#include <assert.h>
+#include <stdint.h>
+typedef struct { uint64_t r[8]; } BbCpu;
+static uint32_t attrs[16][4];
+#define rc_ld(a,n) (*(uint32_t *)(a))
+#define rc_st(a,n,v) (*(uint32_t *)(a) = (v))
+static void bind(uint64_t *r) {
+    assert(r[6] == 0 && r[2] == 20);
+    for (unsigned i = 0; i < 16; i++) {
+        assert(attrs[i][3] == 0xfff87fffu);
+        assert(attrs[i][0] == i && !attrs[i][1] && !attrs[i][2]);
+    }
+}
+@producer@
+int main(void) {
+    BbCpu c = {0};
+    c.r[7] = (uintptr_t)attrs - 0x428;
+    for (unsigned i = 0; i < 16; i++) {
+        attrs[i][0] = i;
+        attrs[i][3] = UINT32_MAX;
+    }
+    f_1642d0(&c);
+    f_1642d0(&c);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = pathlib.Path(tmp) / "exposure"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-x", "c", "-", "-o", binary],
+                           input=fixture.replace("@producer@", bound), text=True, check=True)
+            subprocess.run([binary], check=True)
+
     @unittest.skipUnless(sys.platform == "darwin", "requires Apple Foundation")
     def test_preferences_focus_and_msaa(self):
         with tempfile.TemporaryDirectory() as tmp:

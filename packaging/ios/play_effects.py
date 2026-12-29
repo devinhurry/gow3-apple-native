@@ -4,6 +4,8 @@ import hashlib
 from pathlib import Path
 import re
 
+EXPOSURE_SHA256 = "561f92536a889507af8a706c6ab3fca2a7b85010694311c48a356fdce990a7a1"
+
 # The gate for each effect is in its guest producer, before PM4 is built.
 # Pin the entire function, including the local exit, not just its address.
 # These are CUSA01740 offsets, independent of the Android patch addresses.
@@ -29,15 +31,41 @@ GATES = {
 }
 
 
-def bind_gate(source, entry, digest, effect, target):
+def qualified_body(source, entry, digest, effect):
     marker = f"void f_{entry}(BbCpu *c) {{"
     if source.count(marker) != 1:
         raise ValueError(f"Missing or duplicate {effect} entry")
     start = source.index(marker)
     end = source.index("\n}", start) + 2
     body = source[start:end]
+    if hashlib.sha256(body.encode()).hexdigest() != digest:
+        raise ValueError(f"Unqualified {effect} translation")
+    return start, end, body
+
+
+def bind_exposure(source):
+    # HDRLuminance sets position (0) and UV (2) once for all five passes.
+    # The immediate draw helper sums every enabled attribute to get stride.
+    # A stale float2 makes its 60-byte triangle yield only 60 / 28 = 2 vertices,
+    # leaving the death screen's 1x1 luminance in place after a retry.
+    start, end, body = qualified_body(source, "1642d0", EXPOSURE_SHA256, "HDRLuminance")
+    position = "r[6] = (uint32_t)(0x0ull);\nr[2] = (uint32_t)(0x14ull);"
+    if body.count(position) != 1:
+        raise ValueError("Missing HDRLuminance position binding")
+    # Match the guest vertex reset: clear only DATA_FORMAT in descriptor word 3.
+    reset = """for (unsigned slot = 0; slot < 16; ++slot) {
+    const uint64_t word = r[7] + 0x434ull + 16 * slot;
+    const uint32_t value = rc_ld(word, 4);
+    if (value & 0x78000u) rc_st(word, 4, value & ~0x78000u);
+}
+"""
+    return source[:start] + body.replace(position, reset + position) + source[end:]
+
+
+def bind_gate(source, entry, digest, effect, target):
+    start, end, body = qualified_body(source, entry, digest, effect)
     label = f"L_{target}"
-    if hashlib.sha256(body.encode()).hexdigest() != digest or body.count(label + ":") != 1:
+    if body.count(label + ":") != 1:
         raise ValueError(f"Unqualified {effect} translation")
 
     disabled = f"!g3ActiveQuality.enabled[{effect}]"
@@ -69,6 +97,8 @@ def bind_sources(sources, destination):
     for path in sources:
         if path.name in GATES:
             source = path.read_text()
+            if path.name == "recomp_0000b.c":
+                source = bind_exposure(source)
             for gate in GATES[path.name]:
                 source = bind_gate(source, *gate)
             path = destination / path.name
