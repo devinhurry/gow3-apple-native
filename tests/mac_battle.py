@@ -885,6 +885,7 @@ def fixed_receipt(lines, window, control=None):
 
     anchor = int(take(rf"fixed anchor=(\d+) start={start} stride={stride} count={count} groups={groups}")[1])
     order = "AB" + "".join("BAAB" if i % 2 else "ABBA" for i in range(groups))
+    graph_order = order if control == "graph" else None
     if control:
         order = ("RA" if control == "isolate" else "AA") * (1 + 2*groups)
     frames = []
@@ -897,6 +898,7 @@ def fixed_receipt(lines, window, control=None):
             raise ValueError(f"missing complete frame or unique direct output for job {job}")
         timings = []
         variants = set()
+        restored = set()
         raw = []
         for i, arm in enumerate(order):
             if arm == "R":
@@ -906,6 +908,15 @@ def fixed_receipt(lines, window, control=None):
                     raise ValueError("invalid original pixel counts")
                 raw.append(dict(repeat=repeat, live=live))
                 continue
+            if graph_order:
+                state = take(rf"fixed graph={job} index={i} state=(\d+) tables=(\d+)")
+                counts = tuple(map(int, state.groups()))
+                if graph_order[i] == "B":
+                    if not 0 < counts[0] <= 2*draws or counts[1] > commands:
+                        raise ValueError("missing or invalid graph state control")
+                    restored.add(counts)
+                elif counts != (0, 0):
+                    raise ValueError("state restored on unmodified graph arm")
             row = take(rf"fixed sample={job} index={i} arm={arm} variants=(\d+) ms=(\d+\.\d+) equal=921600")
             variants.add(int(row[1]))
             ms = float(row[2])
@@ -917,6 +928,11 @@ def fixed_receipt(lines, window, control=None):
             if variants != {0}:
                 raise ValueError("unexpected ray pipeline during scene control")
             frames.append(dict(job=job, draws=draws, raw=raw))
+            if graph_order:
+                if len(restored) != 1:
+                    raise ValueError("inconsistent graph control across repetitions")
+                state, tables = restored.pop()
+                frames[-1].update(restored_state=state, split_tables=tables)
             continue
         if len(variants) != 1 or not variants <= {0, 5}:
             raise ValueError(f"inconsistent or incomplete ray pipeline sequence for job {job}")
@@ -932,7 +948,7 @@ def fixed_receipt(lines, window, control=None):
 
     if control:
         repeats = [row["repeat"] for f in frames for row in f["raw"][1:]]
-        return dict(anchor=anchor, order=order, frames=frames,
+        return dict(anchor=anchor, order=graph_order or order, frames=frames,
                     verified_pixels=order.count("A")*count*921600, raw_repeats=len(repeats),
                     changed_repeats=sum(bool(n) for n in repeats), changed_pixels=sum(repeats))
 
@@ -990,15 +1006,22 @@ PS4_NATIVE_EXPERIMENT = {
 
 
 def render_graph_receipt(lines, mode):
+    fields = set("mode ops geometry eligible native changes post native_post joined filter native_filter "
+                 "raw war waw no_blend no_stencil".split())
     previous = None
     for line in lines:
-        if not line.startswith("render-graph mode="):
+        if not line.startswith("render-graph "):
             continue
         row = dict((k, int(v)) for k, v in (item.split("=") for item in line.split()[1:]))
+        if len(line.split()) != len(fields)+1 or row.keys() != fields or min(row.values()) < 0:
+            raise ValueError("invalid render graph fields")
         if (row["mode"] != {"mixed": 2, "observe": 1}[mode] or
-                not 0 <= row["native"] <= row["eligible"] <= row["geometry"] <= row["ops"] or
+                not 0 <= row["native"] <= row["eligible"] <= row["geometry"]+row["post"] <= row["ops"] or
                 row["native"] != (row["eligible"] if mode == "mixed" else 0) or
-                not 0 <= row["native_filter"] <= min(row["filter"], row["native"]) or
+                not 0 <= row["joined"] <= row["native_post"] <= min(row["post"], row["native"]) or
+                row["filter"] > row["geometry"] or row["native"]-row["native_post"] > row["geometry"] or
+                any(row[k] > row["ops"] for k in ("changes", "raw", "war", "waw")) or
+                not 0 <= row["native_filter"] <= min(row["filter"], row["native"]-row["native_post"]) or
                 any(not 0 <= row[k] <= row["native"] for k in ("no_blend", "no_stencil")) or
                 (previous and any(v < previous[k] for k, v in row.items()))):
             raise ValueError("inconsistent render graph receipt")
@@ -1201,9 +1224,10 @@ def run(args):
         result.update(diagnostic=True, ray_mode="check" if args.ray_check else "compare",
                       ray_library_sha256=file_sha256(lib))
     if args.render_graph:
-        with (directory / "play.log").open(encoding="utf-8", errors="replace") as stream:
-            result["render_graph"]=render_graph_receipt(stream,args.render_graph)
-        result["diagnostic"]=True
+        result["diagnostic"] = True
+        if proc.returncode == 0 and not reason:
+            with (directory / "play.log").open(encoding="utf-8", errors="replace") as stream:
+                result["render_graph"] = render_graph_receipt(stream, args.render_graph)
     if args.fixed_window:
         packages = [pair, Path(args.fixed_rays[1])] if args.fixed_rays else [pair]
         result.update(diagnostic=True, fixed_window=args.fixed_window, fixed_control=args.fixed_control,
@@ -1272,8 +1296,8 @@ def main(argv=None):
     rays.add_argument("--ray-compare", metavar="LIB", help="time the filter chain with alternating ABBA jobs")
     rays.add_argument("--fixed-rays", nargs=2, metavar=("GREY_IMAGE", "GREY_PAIR"),
                       help="replay identical complete Metal frames using the other package's ray filters")
-    rays.add_argument("--fixed-control", choices=["isolate", "verify"],
-                      help="original rays only, alternating raw and fixed scene inputs or repeating fixed inputs")
+    rays.add_argument("--fixed-control", choices=["isolate", "verify", "graph"],
+                      help="original rays, verify raw or fixed inputs or restore omitted render graph state")
     live.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
                       help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
     live.add_argument("--gpu-every", type=int, default=0,
@@ -1323,6 +1347,8 @@ def main(argv=None):
                 return 0 if receipt["complete"] else 1
             print(json.dumps(summarize(f), ensure_ascii=False, indent=2))
         return 0
+    if args.fixed_control == "graph" and args.render_graph != "mixed":
+        parser.error("graph state controls require --render-graph mixed")
     if args.fixed_window and not (args.fixed_rays or args.fixed_control):
         parser.error("select --fixed-rays or --fixed-control")
     if args.fixed_rays or args.fixed_control:

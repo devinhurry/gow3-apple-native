@@ -50,6 +50,14 @@ int main(void) {
     assert(!g3RGPlanDraw(&g,G3RGGeometry,&a,&p));
 
     g=(G3RenderGraph){.mode=G3RGMixed};
+    G3RGAccess post={.writes={1},.writeCount=1,.sharedTable=true};
+    assert(g3RGPlanDraw(&g,G3RGPost,&post,&p));
+    assert(p.native && p.joinTables && !p.suppressStencil && !p.suppressBlend);
+    assert(g3RGCommit(&g,&p,&post));
+    post.sharedTable=false;
+    assert(g3RGPlanDraw(&g,G3RGPost,&post,&p) && !p.joinTables);
+    assert(g3RGCommit(&g,&p,&post) && g.stats.joinedTables==1 && g.stats.postNative==2);
+    g=(G3RenderGraph){.mode=G3RGMixed};
     // Exercise colliding keys, wrap the window, then read a prior window.
     for (uint64_t i=1;i<4000;i++) {
         a.writes[0]=i*512;

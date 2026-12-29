@@ -90,7 +90,9 @@ G3PlayQuality g3ActiveQuality;
 #define g3RenderLog(...) g3_mobile_log(__VA_ARGS__)
 #else
 #define g3ProcessHeadroom() (-1LL)
-#define g3RenderLog(...) do { fprintf(stderr,__VA_ARGS__); fputc('\n',stderr); } while (0)
+// Emit the delimiter in the same stdio operation as the payload. Flip
+// feedback and graph receipts can arrive concurrently on different threads.
+#define g3RenderLog(format,...) fprintf(stderr,format "\n",##__VA_ARGS__)
 #endif
 
 
@@ -2680,6 +2682,15 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         }
     }
 #endif
+    G3RGPlan postPlan={0};
+    G3RGAccess postAccess;
+    if (_graph.mode) {
+        postAccess=g3RGPostAccess(target,second,z,image,mask,draw->input_stencil ? _maskPlane : nil,!vertexTable);
+        if (!g3RGPlanDraw(&_graph,G3RGPost,&postAccess,&postPlan)) {
+            g3RenderLog("render-graph invalid post at operation %llu",_graph.sequence+1);
+            return NO;
+        }
+    }
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return [self rejectPost:draw stage:G3DualEncoder];
     g3OrderDraw(encoder,NO);
@@ -2689,8 +2700,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
              if (draw->input_stencil) g3GraphImage("sample",1,_maskPlane));
     g3ProfileProgram(encoder,"fullscreen",draw->ps,draw->width,draw->height,1);
     [encoder setRenderPipelineState:pipeline];
-    [encoder setArgumentTable:vertexTable ?: table atStages:MTLRenderStageVertex];
-    [encoder setArgumentTable:table atStages:MTLRenderStageFragment];
+    g3RGPostTables(encoder,vertexTable,table,&postPlan);
 #if G3_INTERNAL_RASTER_METRICS
     g3RasterMetrics("fullscreen",target,z,slot,draw->width,draw->height,NULL,0,0);
 #endif
@@ -2872,7 +2882,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         _verifiedClear[slot] = YES;
         g3RenderLog("Metal 4 guest readback: slot=%u pixels=%lu BGRA=0",slot,(unsigned long)count);
     }
-    return YES;
+    return !_graph.mode || g3RGCommit(&_graph,&postPlan,&postAccess);
 }
 
 static void logComputeRequest(const G3Draw *draw,unsigned variant) {
@@ -2905,9 +2915,9 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
         if (screen->_graph.mode) {
             if (!ok) screen->_graph.failed=true;
-            else if (!draw->context) {
+            else if (draw->cs || draw->depth_sync || draw->depth_samples) {
                 G3RGKind kind=draw->depth_sync ? G3RGDepthSync : draw->depth_samples ? G3RGClear :
-                    draw->compute_path==G3CSCopy ? G3RGCopy : draw->cs ? G3RGCompute : G3RGPost;
+                    draw->compute_path==G3CSCopy ? G3RGCopy : G3RGCompute;
                 ok=g3RGEvent(&screen->_graph,kind);
             }
         }
@@ -2988,9 +2998,11 @@ static int finishGeometry(void *context,int wait) {
             if (screen->_graph.mode && !(++screen->_graph.stats.jobs%60)) {
                 const __typeof__(screen->_graph.stats) *s=&screen->_graph.stats;
                 g3RenderLog("render-graph mode=%u ops=%llu geometry=%llu eligible=%llu native=%llu changes=%llu "
-                            "filter=%llu native_filter=%llu raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu",
+                            "post=%llu native_post=%llu joined=%llu filter=%llu native_filter=%llu "
+                            "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu",
                             (unsigned)screen->_graph.mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
-                            s->changes,s->filters,s->filtersNative,s->raw,s->war,s->waw,s->noBlend,s->noStencil);
+                            s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->filters,s->filtersNative,
+                            s->raw,s->war,s->waw,s->noBlend,s->noStencil);
             }
             screen->_predicateCounts=nil;
             screen->_depthResolve.source=nil;

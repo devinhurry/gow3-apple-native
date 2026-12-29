@@ -52,6 +52,30 @@ static inline void g3RGEncodeGeometry(id<MTL4RenderCommandEncoder> encoder,const
     }
 }
 
+static inline G3RGAccess g3RGPostAccess(id<MTLTexture> target,id<MTLTexture> second,
+                                        id<MTLTexture> depth,id<MTLTexture> image,
+                                        id<MTLTexture> mask,id<MTLTexture> stencil,bool shared) {
+    G3RGAccess access={.writes={g3RGKey(target)},.writeCount=1,.sharedTable=shared};
+    if (second) access.writes[access.writeCount++]=g3RGKey(second);
+    if (depth) access.writes[access.writeCount++]=g3RGKey(depth);
+    if (image) access.reads[access.readCount++]=g3RGKey(image);
+    if (mask) access.reads[access.readCount++]=g3RGKey(mask);
+    if (stencil) access.reads[access.readCount++]=g3RGKey(stencil);
+    return access;
+}
+
+// Only the single-table fullscreen programs share all vertex/fragment
+// resource slots. Separate vertex payloads keep both original tables.
+static inline void g3RGPostTables(id<MTL4RenderCommandEncoder> encoder,id<MTL4ArgumentTable> vertex,
+                                  id<MTL4ArgumentTable> fragment,const G3RGPlan *plan) {
+    if (plan->joinTables) {
+        [encoder setArgumentTable:fragment atStages:MTLRenderStageVertex|MTLRenderStageFragment];
+    } else {
+        [encoder setArgumentTable:vertex ?: fragment atStages:MTLRenderStageVertex];
+        [encoder setArgumentTable:fragment atStages:MTLRenderStageFragment];
+    }
+}
+
 static inline bool g3RGEvent(G3RenderGraph *graph,G3RGKind kind) {
     if (!graph->mode) return true;
     G3RGPlan plan;

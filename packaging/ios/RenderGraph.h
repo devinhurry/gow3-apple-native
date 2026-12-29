@@ -29,13 +29,13 @@ typedef struct {
     uint64_t sequence, boundary, raw, war, waw;
     G3RGKind kind;
     G3RGReason reason;
-    bool native, suppressBlend, suppressStencil;
+    bool native, suppressBlend, suppressStencil, joinTables;
 } G3RGPlan;
 
 typedef struct {
     uint64_t reads[G3RGInputs], writes[G3RGOutputs];
     unsigned readCount, writeCount;
-    bool feedback, predicate, visibility, stencil, blend;
+    bool feedback, predicate, visibility, stencil, blend, sharedTable;
 } G3RGAccess;
 
 typedef struct {
@@ -45,7 +45,7 @@ typedef struct {
     G3RGMode mode;
     struct {
         uint64_t jobs, total, planned, native, changes, windows, filters, filtersNative;
-        uint64_t raw, war, waw, noBlend, noStencil;
+        uint64_t raw, war, waw, noBlend, noStencil, joinedTables, postNative;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
     } stats;
     bool lastNative, failed;
@@ -72,7 +72,8 @@ static inline void g3RGSeal(G3RenderGraph *graph) {
 }
 
 static inline G3RGVersion *g3RGSlot(G3RenderGraph *graph,uint64_t key) {
-    unsigned slot=(unsigned)((key*UINT64_C(11400714819323198485))>>55);
+    _Static_assert(G3RGSlots==(1u<<9),"update the slot hash");
+    unsigned slot=(unsigned)((key*UINT64_C(11400714819323198485))>>(64-9));
     for (unsigned i=0;i<G3RGSlots;i++) {
         G3RGVersion *v=&graph->resources[(slot+i)&(G3RGSlots-1)];
         if (!v->key || v->key==key) return v;
@@ -117,10 +118,11 @@ static inline bool g3RGPlanDraw(G3RenderGraph *graph,G3RGKind kind,
             g3RGMax(&plan->waw,v->writer);
         }
     }
-    if (kind!=G3RGGeometry) plan->reason=G3RGUnsupported;
+    if (kind!=G3RGGeometry && kind!=G3RGPost) plan->reason=G3RGUnsupported;
     plan->native=graph->mode==G3RGMixed && plan->reason==G3RGReady;
-    plan->suppressBlend=plan->native && !access->blend;
-    plan->suppressStencil=plan->native && !access->stencil;
+    plan->suppressBlend=plan->native && kind==G3RGGeometry && !access->blend;
+    plan->suppressStencil=plan->native && kind==G3RGGeometry && !access->stencil;
+    plan->joinTables=plan->native && kind==G3RGPost && access->sharedTable;
     return true;
 }
 
@@ -152,6 +154,8 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
     graph->stats.raw+=plan->raw!=0;
     graph->stats.war+=plan->war!=0;
     graph->stats.waw+=plan->waw!=0;
+    graph->stats.postNative+=plan->native && plan->kind==G3RGPost;
+    graph->stats.joinedTables+=plan->joinTables;
     graph->stats.noBlend+=plan->suppressBlend;
     graph->stats.noStencil+=plan->suppressStencil;
     return true;

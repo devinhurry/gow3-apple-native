@@ -8,6 +8,7 @@ void g3FixedBegin(uint64_t job, uint64_t bytes);
 NSData *g3FixedLibrary(NSURL *url);
 BOOL g3FixedActive(void);
 void g3FixedVariant(id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> grey);
+void g3FixedDrawState(BOOL blend,BOOL stencil,const uint32_t *color);
 void g3FixedScene(id<MTLTexture> texture);
 void g3FixedVideo(id<MTLTexture> target);
 void g3FixedCompute(id<MTL4CommandBuffer> commands,NSArray *outputs,void *arguments,size_t length);

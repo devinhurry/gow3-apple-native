@@ -1918,6 +1918,10 @@ retryPipeline:
 #if G3_PLAY_ASPECT
     if (jitter || overlay!=G3OverlayNone) g_ed.ok&=~ED_VP;
 #endif
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3FixedActive() && (plan.suppressBlend || plan.suppressStencil))
+        g3FixedDrawState(plan.suppressBlend,plan.suppressStencil,c+0x105);
+#endif
     if (_traceFetch) {
         G3Scissor r=g3DrawScissor(c,draw->width,draw->height);
         if (r.left!=(c[0xc]&0x7fff) || r.top!=((c[0xc]>>16)&0x7fff) ||

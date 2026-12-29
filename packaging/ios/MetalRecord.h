@@ -70,6 +70,10 @@ static _Atomic uint64_t g3RecCPU, g3RecWait, g3RecCalls, g3RecDrains, g3RecStall
 static inline void g3ExecuteRecorded(const rec_t *r) {
 #if defined(G3_HOST_EOP_PROBE)
     if (fixedFrame) fixedRecord(r);
+    if (r->op==G3FixedState) {
+        if (!fixedFrame) g3RecordFatal("graph control escaped its replay window");
+        return;
+    }
 #endif
     rec_exec(r);
     if ((r->op==RO_RE_BEGIN || r->op==RO_CE_BEGIN) && !g_rx_enc) g3RecFailed=true;

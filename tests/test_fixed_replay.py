@@ -14,10 +14,13 @@ def recording(mode=None):
     for job, variants in [(3675, 5), (3705, 0)]:
         yield f"VideoOut guest-eop job={job} accepted={job} slot=1 writerSlot=1 directMatch=1"
         yield f"fixed frame={job} commands=12 buffers=2 passes=3 draws=5 dispatches=1 writes=4"
-        order = {"verify": "AA"*5, "isolate": "RA"*5, None: "ABABBABAAB"}[mode]
+        order = {"graph": "AA"*5, "verify": "AA"*5, "isolate": "RA"*5, None: "ABABBABAAB"}[mode]
         if mode:
             variants = 0
         for i, arm in enumerate(order):
+            if mode == "graph":
+                restore = "ABABBABAAB"[i] == "B"
+                yield f"fixed graph={job} index={i} state={7 if restore else 0} tables={int(restore)}"
             if arm == "R":
                 yield f"fixed raw={job} index={i} repeat={int(i > 0)} live=3"
                 continue
@@ -36,6 +39,22 @@ class FixedReplay(unittest.TestCase):
         self.assertEqual(r["control"]["saved_ms"], 0)
         self.assertEqual(r["all_frames"]["saved_ms"], 0.5)
         self.assertEqual(r["all_frames"]["faster_frames"], 1)
+
+    def test_graph_requires_ordered_and_reproducible_controls(self):
+        window = [675, 30, 2, 2]
+        rows = list(recording("graph"))
+        result = battle.fixed_receipt(rows, window, "graph")
+        self.assertEqual(result["order"], "ABABBABAAB")
+        self.assertEqual(result["verified_pixels"], 20 * 921600)
+        self.assertEqual([f["restored_state"] for f in result["frames"]], [7, 7])
+        self.assertEqual([f["split_tables"] for f in result["frames"]], [1, 1])
+        for old, new in [("state=7", "state=0"), ("state=7", "state=6"), ("state=7", "state=11"),
+                         ("tables=1", "tables=13"), ("tables=0", "tables=1"),
+                         ("graph=3675 index=2", "graph=3675 index=1"), ("graph=3675", "graph=3705")]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(rows).replace(old, new, 1).splitlines(), window, "graph")
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(recording("verify"), window, "graph")
 
     def test_only_raw_repeats_can_differ(self):
         window = [675, 30, 2, 2]

@@ -3,10 +3,14 @@
 // between the PM4 producer and the Metal recorder at both job boundaries.
 #import "FixedReplay.h"
 
+// Recorded only on the diagnostic tape. A replay can restore the unused
+// state without inserting calls into the live Metal command stream.
+enum { G3FixedState=0x20000 };
 @interface G3FixedFrame : NSObject {
 @public
     uint64_t job,reuseThrough;
     unsigned groups,draws,passes,dispatches,buffers,registered;
+    BOOL graphControl;
     NSMutableData *calls;
     // The producer and recorder can append concurrently. Keep their
     // lifetimes separate until rec_drain has joined the two streams.
@@ -140,6 +144,9 @@ static void fixedRecord(const rec_t *record) {
     G3FixedFrame *f=fixedFrame;
     rec_t r=*record;
     switch (r.op) {
+        case G3FixedState:
+            FIXED_REQUIRE(f->graphControl && g_rx_enc && !r.nobj && (r.a[0] || r.a[1]));
+            break;
         case RO_CB_BLOCK: case RO_NOTE: return; // allocator/residency and timeline plumbing
         case RO_COMMIT:
             FIXED_REQUIRE(!g_rx_enc && !g_rx_npend && !g3MergeEnabled);

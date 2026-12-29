@@ -18,6 +18,14 @@ void g3FixedCompute(id<MTL4CommandBuffer> commands,NSArray *outputs,void *argume
     });
 }
 
+void g3FixedDrawState(BOOL blend,BOOL stencil,const uint32_t *color) {
+    if (!fixedFrame->graphControl) return;
+    rec_t *r=rec_put(G3FixedState,0);
+    r->a[0]=blend;
+    r->a[1]=stencil;
+    for (unsigned i=0;i<4;i++) r->a[i+2]=color[i];
+}
+
 void g3FixedBegin(uint64_t job,uint64_t bytes) {
     static uint64_t anchor;
     static unsigned start,stride,count,groups;
@@ -30,7 +38,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         FIXED_REQUIRE(sscanf(config,"%u:%u:%u:%u%c",&start,&stride,&count,&groups,&extra)==4);
         FIXED_REQUIRE(start<=1500 && stride && count && count<=720 && groups && groups<=16);
         const char *mode=getenv("G3_FIXED_CONTROL");
-        FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify"));
+        FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"graph"));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
         anchor=job;
@@ -41,6 +49,8 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     FIXED_REQUIRE(g3RecordClaimed && !g3MergeEnabled && !g_rx_enc && !g_rx_npend && !g3RecFailed);
     G3FixedFrame *f=[G3FixedFrame new];
     f->job=job;
+    const char *control=getenv("G3_FIXED_CONTROL");
+    f->graphControl=control && !strcmp(control,"graph");
     f->reuseThrough=UINT64_MAX;
     f->groups=groups;
     f->calls=[NSMutableData data];
@@ -63,7 +73,8 @@ static void fixedSceneBinding(uint64_t *value,unsigned slot,BOOL raw,unsigned *h
     if (!raw) *value=fixedFrame->referenceID;
 }
 
-static double fixedPlay(BOOL grey,BOOL raw,id<MTLResidencySet> set,unsigned *variants,unsigned *sceneBindings) {
+static double fixedPlay(BOOL grey,BOOL raw,BOOL restoreState,id<MTLResidencySet> set,
+                        unsigned *variants,unsigned *sceneBindings,unsigned *restored,unsigned *split) {
     G3FixedFrame *f=fixedFrame;
     id<MTLDevice> dev=g_q4.device;
     __attribute__((objc_precise_lifetime)) id<MTL4CommandAllocator> allocator=[dev newCommandAllocator];
@@ -89,6 +100,30 @@ static double fixedPlay(BOOL grey,BOOL raw,id<MTLResidencySet> set,unsigned *var
             buffers[n++]=g_rx_cb;
             g_rx_cb=nil;
             continue;
+        }
+        if (r.op==G3FixedState) {
+            FIXED_REQUIRE(f->graphControl && g_rx_enc);
+            if (restoreState) {
+                if (r.a[0]) {
+                    rec_t color={.op=RO_R_BLEND,.a={r.a[2],r.a[3],r.a[4],r.a[5]}};
+                    rec_exec(&color);
+                }
+                if (r.a[1]) {
+                    // The original dynamic references are both zero when
+                    // DB_STENCIL_CONTROL is disabled.
+                    rec_t stencil={.op=RO_R_SREF};
+                    rec_exec(&stencil);
+                }
+                *restored+=r.a[0]+r.a[1];
+            }
+            continue;
+        }
+        if (restoreState && r.op==RO_R_TABLE && r.a[1]==(MTLRenderStageVertex|MTLRenderStageFragment)) {
+            rec_t vertex=r;
+            vertex.a[1]=MTLRenderStageVertex;
+            rec_exec(&vertex);
+            r.a[1]=MTLRenderStageFragment;
+            ++*split;
         }
         if (r.op==RO_R_PSO) {
             id alt=objc_getAssociatedObject(rec_id(r.a[0]),&fixedVariantKey);
@@ -166,7 +201,13 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         BOOL raw=isolate && !(i&1);
         BOOL grey=!mode && (i<2 ? i==1 : ((step%4==1 || step%4==2) ^ ((step/4)&1)));
         unsigned changed=0,sceneBindings=0;
-        double ms=fixedPlay(grey,raw,set,&changed,&sceneBindings);
+        BOOL restore=f->graphControl && (i<2 ? i==1 : ((step%4==1 || step%4==2) ^ ((step/4)&1)));
+        unsigned restored=0,split=0;
+        double ms=fixedPlay(grey,raw,restore,set,&changed,&sceneBindings,&restored,&split);
+        if (f->graphControl) {
+            FIXED_REQUIRE(restore ? restored>0 : !restored && !split);
+            fprintf(stderr,"fixed graph=%llu index=%u state=%u tables=%u\n",f->job,i,restored,split);
+        }
         if (!i) { variants=changed; binds=sceneBindings; }
         FIXED_REQUIRE(variants==changed && binds==sceneBindings && binds==1);
         fixedCopy(nil,NO,readback);
