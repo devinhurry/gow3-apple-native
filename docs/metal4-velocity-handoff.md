@@ -1,0 +1,83 @@
+# Metal 4 首战 1× 换机交接
+
+2026-12-29 · `main` · CUSA01740 01.00 · Mac 原生 ARM64 回放
+
+**下一步先验证关闭动态模糊后，能否从源头少生成一批运动矢量绘制。** 目标是减少 GPU 实际工作，120 FPS 需要把每帧压到 8.33 ms。先看 [本轮测量](metal4-battle-ab.md#frag1x-20261229)，再跑 [Mac 诊断脚本](../tests/mac_velocity.py)。游戏正式路径没有开启这个实验。
+
+## 目前进度
+
+- 实测源码基线 `3ff689eb4f9fc1d3880e10f8434a44362683e1a2`。M2 Air 上 720p 主场景带深度的 sRGB 通道平均累计 4.515 ms。运动矢量材质开头的通道约 400 次绘制，累计 1.300 ms/作业。通道时间可重叠。
+- 关闭动态模糊时仍产生运动矢量。追踪颜色、深度以及子视图后，72 个采样窗口里未发现这两张 640×360 纹理被采样。跨帧复用、CPU 读回和别名还没排除。
+- A 是当前主线。B 在 AOT 阶段校验 `f_175100` 整个函数的摘要，在原来的列表数量判断处，动态模糊关闭时进入已有的空列表出口 `L_175557`。保留清理逻辑。不要在 Metal 层按着色器 ID 丢弃绘制。B 只用于测试，不能发布。
+- 本机的 B 版在外置盘断开时中断。恢复后同进程切换实验在首战前停止。**还没有运动矢量改动的 A/B 结果。** 换机脚本改用两份独立进程，避免依赖本机私有插桩和缓存。两份源码已经用真实输入核验，B 版对应翻译单元通过 iPhoneOS ARM64 编译。新脚本的链接和运行接口做过模拟测试，尚未在另一台机器端到端运行。
+- CPU 表面布局复用另测得进程 CPU 能耗每作业下降 3.75%，默认关闭。先不要在这轮 A/B 打开。旧片元法线实验曾两次 GPU 挂起，勿复用它的多次编码方案。
+
+## 本机准备
+
+在新的 Apple Silicon Mac 上拉取 `main`，记录实际提交。按 [Play 构建说明](../packaging/ios/PLAY.md) 准备 Xcode、Python 3.12、Host 依赖与自己的配对资源。请在仓库外的本机配置中设好以下绝对路径。克隆仓库不会带上游戏、图形包、用户数据或预热缓存。
+
+| 变量 | 内容 |
+|---|---|
+| `GAME` | 已挂载、核验过卷 UUID、可写且有足够余量的游戏根目录 |
+| `RES` | Mac 应用的 Contents/Resources，含 build-manifest.json 和 Recompiler |
+| `PROFILE` | 与 RES 配套的 1280x720-60 profile，含 boot-linked.bin、analysis.json、profile.json |
+| `TN`、`DEPS` | TouchNX 源码根目录和已用 play_deps.py --host 准备好的依赖根目录 |
+| `ROM` | 完整 romfs.img，本机 49,497,814,400 字节 |
+| `SHADERS` | 配套 shaders.img，本机 SHA-256 为 `45c22d661ddd58e98fbd97d46c712852fcd6f4556d40d97a9b75c30942fe6542` |
+| `BUNDLE` | 同版 Play 包的 Game 目录，含 Pair.plist、pso_manifest.tsv、boot-linked.bin、content.bin、patches.bin |
+
+使用自己的同版配对包时记录不同的摘要，分别建立 A/B 对照。以下命令在仓库根目录的同一个 zsh 会话按段执行。先核验挂载点，不能自动创建缺失的挂载点。使用新实验目录，两个程序共享构建输入和 PSO 缓存。构建脚本会将各自的 play-test、链接图和图形收据移入同卷 A、B 子目录。
+
+```zsh
+set -eu
+umask 077
+git status -sb
+git rev-parse HEAD
+diskutil info "$(df -P "${GAME:?}" | tail -1 | awk '{print $1}')" | grep 'Volume UUID'
+df -h "$GAME"
+test -w "$GAME/_build/experiments"
+test -f "${BUNDLE:?}/Pair.plist"
+cmp "${PROFILE:?}/boot-linked.bin" "$BUNDLE/boot-linked.bin"
+stat -f '%z' "${ROM:?}"
+shasum -a 256 "${SHADERS:?}" "$BUNDLE/Pair.plist"
+```
+
+```zsh
+EXP="$GAME/_build/experiments/velocity-$(date +%Y%m%d-%H%M%S)"
+mkdir "$EXP" "$EXP/tmp"
+export TMPDIR="$EXP/tmp" PYTHONDONTWRITEBYTECODE=1
+unset G3_AOT_SURFACE_CACHE G3_AOT_HALF_PARTICLES G3_AOT_WAD_BUDGET G3_IOS_FIRST_BATTLE_BUILD
+{ date; git rev-parse HEAD; stat -f '%d:%i %N' "$EXP"; echo "pid=$$ velocity AB running, remove scratch on success, interrupted 48h"; } > "$EXP/status"
+W="$EXP/_ios-arm64-build"
+python3.12 -B tests/mac_velocity.py build --work "$W" --resources "${RES:?}" \
+  --profile "$PROFILE" --touchnx "${TN:?}" --deps "${DEPS:?}" --shaders "$SHADERS" \
+  --jobs 4 > "$EXP/build.log" 2>&1
+cat "$W/velocity.json"
+```
+
+本次 A / B 的 `unit` 摘要前缀为 `b4bbd9dd2295` / `a42edcb8f125`。不同主线可能影响源码。遇到未校验的函数、配置或图形包直接检查输入，不要放宽摘要校验。
+
+## 对照顺序
+
+```zsh
+run_velocity_case() {
+  python3.12 -B tests/mac_velocity.py run --work "$W" --arm "$1" \
+    --rom "$ROM" --bundle "$BUNDLE" --shaders "$SHADERS" \
+    --run-dir "$EXP/$2" --gpu-every "$3" > "$EXP/$2.out" 2>&1
+}
+run_velocity_case A probeA 13
+run_velocity_case B probeB 13
+```
+
+先查两组的 `play.log`、`summary.json` 和末帧截图。确认 `msaa=1`、`motion_blur=0`、1280×720 固定、无插帧、读回正常。核对 `[gnm-program]` 中的 `d0b03eebc03ffde3`、`d5294e78f998dd83`，检查实测总绘制数和通道耗时，不能只看通道首个程序。若两组都没有这类工作，先查版本、场景和生产函数命中。若有画面、查询、读回错误，停止性能对照，保留失败日志。
+
+```zsh
+run_velocity_case A a1 0
+run_velocity_case B b1 0
+run_velocity_case B b2 0
+run_velocity_case A a2 0
+```
+
+- 对每轮单独检查 `run_ok`、锚点、手柄确认、`raw_720`。窗口需有 720 次新绘制、720 次像素变化、720 次 Metal 输出、0 生成。对比 GPU 覆盖、GPU 空档、每帧绘制数、实际新绘制 FPS 与 1% low，保留冷、热和反序复测。脚本检测菜单后发输入，若菜单信号缺失应检查录像和日志。
+- 这是实战输入对照，时序和镜头会变化。**仍需固定相同的绘制序列验证画面**。检查相机快速移动、翻滚、透明物体、过场、暂停和重新开启动态模糊。核对相同输入的颜色、深度、模板、查询与外部可见读回。不要用不同进度的末帧截图证明逐像素等价。
+- 把结果和复现元数据写入 [实验记录](metal4-battle-ab.md)。实际测到主线 A 的 FPS 时另记 [主线账本](main-fps-ledger.md)。核验后把日志与简要结果保存到实验目录之外，按 AGENTS.md 清理本次临时输出。只提交不含游戏数据的代码和结论。
