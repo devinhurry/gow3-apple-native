@@ -782,6 +782,26 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     }
     return NO;
 }
+// The textured velocity program reads two ordinary BC1 material chains.
+// Both must go through the upload path, never a surface view or resolve.
+- (BOOL)motionInputs:(const G3Draw *)draw fragment:(const G3Stage *)stage {
+    if (!stage->images) return YES;
+    if (stage->images!=2 || draw->vs!=UINT64_C(0xd5294e7831e9cdf7) ||
+        draw->ps!=UINT64_C(0xd5294e78f998dd83)) return NO;
+    uintptr_t z=_pass->depthAddress,s=[_stencilAddresses[@(z)] unsignedLongLongValue];
+    for (unsigned i=0;i<2;++i) {
+        const uint32_t *t=stage->descriptors+stage->imageAt[i];
+        uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
+        unsigned w=(t[2]&16383)+1,h=((t[2]>>14)&16383)+1,pitch=((t[4]>>13)&16383)+1;
+        unsigned levels=1+((t[3]>>16)&15);
+        if (!g3ReducibleBC(t) || ((t[1]>>20)&63)!=35 || pitch<w || pitch>8192 || h>8192 ||
+            levels>32-__builtin_clz(w|h) || gow3_ios_slot(address)!=16 || G3_SURFACE_GET(address) ||
+            ![_replay motionMaterial:address bytes:g3BCChainBytes(pitch,h,8,levels,1)
+                               color:_pass->colorAddress depth:z stencil:s]) return NO;
+    }
+    return YES;
+}
+
 static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
     for (unsigned i=0;i<stage->images;i++) {
         const uint32_t *t=stage->descriptors+stage->imageAt[i];
@@ -1224,7 +1244,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         else if (_pass->motionPrefix && !_pass.draws &&
                  (slot!=16 || _pass->colorAddress!=draw->address ||
                   _pass->depthAddress!=((uintptr_t)c[0x14]<<8) ||
-                  vertex.images || fragment.images || _replay.shouldSubmit))
+                  vertex.images || _replay.shouldSubmit || ![self motionInputs:draw fragment:&fragment]))
             reason=G3Hazard;
         else if (feedback || [self needsResolve:&vertex direct:0] ||
                  [self needsResolve:&fragment direct:(psLiveSlot && psLiveSlot->token==psToken ? psLiveSlot->directFragmentImages : 0)]) reason=G3Hazard;
