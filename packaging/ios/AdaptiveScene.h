@@ -5,7 +5,7 @@
 typedef struct {
     uint64_t start, last, renders, gpu, invalid;
     uint64_t shortStart, shortRenders, shortGPU;
-    unsigned pressure, slow, fast, preset;
+    unsigned pressure, slow, fast, preset, target;
 } G3AdaptiveScene;
 
 // Express the selected pixel limit in the same 16:9 base heights as the
@@ -41,19 +41,27 @@ static inline unsigned g3AdaptiveLevel(unsigned preset,unsigned ceiling,bool up)
     return up || ceiling<360 ? ceiling : previous;
 }
 
+// Compare both time measurements with the same fraction of a source frame.
+// Only scale the thresholds, never the timeouts or the guest clock.
+static inline uint64_t g3AdaptiveBudget(uint64_t nsAt60,unsigned target) {
+    return nsAt60*60/target;
+}
+
 // Sample completed game draws, independent of HUD, repeat flips and display
 // rate. GPU feedback can straddle a window, so require sustained pressure.
 // A switch drains outstanding work. Ignore its cost and long loading gaps.
 static inline unsigned g3AdaptiveStep(G3AdaptiveScene *s,unsigned ceiling,uint64_t now,uint64_t renders,
-                                      uint64_t gpu,uint64_t invalid,bool fastTopStep) {
+                                      uint64_t gpu,uint64_t invalid,bool fastTopStep,unsigned sourceFPS) {
+    // Fixed-step movies, low caps and unlocked replay retain the 60 Hz policy.
+    const unsigned target=sourceFPS==120 || sourceFPS==80 ? sourceFPS : 60;
     // Do not stay below the usual floor after leaving a small custom limit.
     unsigned preset=s->preset<360 ? 432 : s->preset;
     if (preset>ceiling) preset=ceiling;
-    if (preset!=s->preset) s->start=0;
+    if (preset!=s->preset || target!=s->target) s->start=0;
     if (!s->start || now<=s->last || now-s->last>250000000 || renders<s->shortRenders ||
         invalid!=s->invalid || gpu<s->shortGPU) {
         *s=(G3AdaptiveScene){.start=now,.last=now,.renders=renders,.gpu=gpu,.invalid=invalid,.preset=preset,
-                             .shortStart=now,.shortRenders=renders,.shortGPU=gpu};
+                             .shortStart=now,.shortRenders=renders,.shortGPU=gpu,.target=target};
         return preset;
     }
     s->last=now;
@@ -65,9 +73,11 @@ static inline unsigned g3AdaptiveStep(G3AdaptiveScene *s,unsigned ceiling,uint64
         // A light menu can promote the Mac to 540p or above. The first
         // battle can consume most of the GPU budget while missing the
         // 22 ms trigger. Recover one step without rushing to 360p.
-        const bool topHeavy=fastTopStep && preset>=540 && wallNs>=19000000 && gpuNs>=14000000;
-        const unsigned pressure=wallNs>=33000000 && gpuNs>=25000000 ? 2 :
-                                (topHeavy || (wallNs>=22000000 && gpuNs>=17000000)) ? 1 : 0;
+        const bool topHeavy=fastTopStep && preset>=540 &&
+            wallNs>=g3AdaptiveBudget(19000000,target) && gpuNs>=g3AdaptiveBudget(14000000,target);
+        const bool severe=wallNs>=g3AdaptiveBudget(33000000,target) && gpuNs>=g3AdaptiveBudget(25000000,target);
+        const bool heavy=wallNs>=g3AdaptiveBudget(22000000,target) && gpuNs>=g3AdaptiveBudget(17000000,target);
+        const unsigned pressure=severe ? 2 : (topHeavy || heavy) ? 1 : 0;
         if (pressure && s->pressure && preset>360) {
             // Skip a second drain and texture migration under severe load.
             unsigned next=g3AdaptiveLevel(preset,ceiling,false);
@@ -87,9 +97,11 @@ static inline unsigned g3AdaptiveStep(G3AdaptiveScene *s,unsigned ceiling,uint64
     if (count>=12) {
         const uint64_t wallNs=(now-s->start)/count, gpuNs=(gpu-s->gpu)/count;
         // Don't sacrifice resolution for a CPU stall or a paced cutscene.
-        s->slow=wallNs>17500000 && gpuNs>14000000 ? (s->slow<2 ? s->slow+1 : 2) : 0;
+        s->slow=wallNs>g3AdaptiveBudget(17500000,target) && gpuNs>g3AdaptiveBudget(14000000,target)
+            ? (s->slow<2 ? s->slow+1 : 2) : 0;
         // Moving up costs up to 1.78x the pixels. Reserve that headroom.
-        s->fast=wallNs<17000000 && gpuNs && gpuNs<9500000 ? (s->fast<8 ? s->fast+1 : 8) : 0;
+        s->fast=wallNs<g3AdaptiveBudget(17000000,target) && gpuNs && gpuNs<g3AdaptiveBudget(9500000,target)
+            ? (s->fast<8 ? s->fast+1 : 8) : 0;
         if (s->slow>=2 && preset>360) next=g3AdaptiveLevel(preset,ceiling,false);
         if (s->fast>=8 && preset<ceiling) next=g3AdaptiveLevel(preset,ceiling,true);
     } else {

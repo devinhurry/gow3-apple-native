@@ -79,6 +79,27 @@ class VideoOut720(unittest.TestCase):
         self.assertEqual(r["new_draws_per_second"],50)
         self.assertEqual(r["slowest_60_output_new_draws_per_second"],50)
 
+    def test_twelve_blocks_for_every_anchor_alignment(self):
+        for anchor in range(3062, 3122):
+            with self.subTest(anchor=anchor):
+                r = raw_720_receipt(self.lines(), anchor)
+                self.assertTrue(r["complete"])
+                self.assertEqual(r["frames"], list(range(3840, 4501, 60)))
+                self.assertFalse(raw_720_receipt(list(self.lines())[:-2], anchor)["complete"])
+
+    def test_geometry_uses_the_same_twelve_blocks_as_fps(self):
+        lines = list(self.lines())
+        for frame in range(3780, 4501, 60):
+            draws = 999 if frame == 3780 else 220 if frame == 4500 else 100
+            lines.append(f"Metal 4 replay at {frame} (60 outputs): GPU 10 ms, worker wait 2 ms, 3 passes, 4 commits")
+            lines.append(f"Metal 4 geometry {draws} draws, 0 folded clears, waits slot=0 result=0, missing GPU samples=0")
+        self.assertEqual(raw_720_receipt(lines, 3101)["draws_per_output"], 110)
+        for bad in (lines[:-1], lines + lines[-1:], lines + lines[-2:-1],
+                    lines[:-1] + [lines[-1][:-1] + "1"],
+                    lines[:-1] + ["Metal 4 replay at 4560 (invalid)", lines[-1]]):
+            self.assertNotIn("draws_per_output", raw_720_receipt(bad, 3101))
+        self.assertNotIn("draws_per_output", raw_720_receipt(lines, None))
+
     def test_missing_duplicate_or_generated_rejected(self):
         rows=list(self.lines())
         self.assertFalse(raw_720_receipt(rows[1:],3101)["complete"])

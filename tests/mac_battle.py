@@ -209,11 +209,32 @@ def replay_coverage(lines, frames):
 
 def raw_720_receipt(lines, anchor):
     """Separate exact rendered increments from changed pixels or drawable callbacks."""
-    historical = sorted(expected_frames(anchor)) if anchor is not None else []
-    frames = [*historical, historical[-1] + 60] if len(historical) == 11 else []
+    frames = sorted(expected_frames(anchor)) if anchor is not None else []
+    # The inclusive battle range already holds twelve full blocks when
+    # anchor % 60 is 0 or 1. Otherwise include the final reporting block.
+    if len(frames) == 11:
+        frames.append(frames[-1] + 60)
     lines = list(lines)
     result = output_receipt(lines, frames)
     result["replay_coverage"] = replay_coverage(lines, frames)
+    # Geometry has no frame number of its own. Pair it only with the
+    # preceding replay record, including the last block used for FPS.
+    draws, seen = {}, set()
+    frame = None
+    for line in lines:
+        if line.startswith("Metal 4 replay at "):
+            replay = REPLAY.match(line)
+            frame = int(replay[1]) if replay else None
+            if frame in frames:
+                if frame in seen:
+                    return result
+                seen.add(frame)
+        elif frame in frames and (geometry := GEOMETRY.match(line)):
+            if frame in draws or int(geometry[4]):
+                return result
+            draws[frame] = float(geometry[1])
+    if frames and len(draws) == len(frames):
+        result["draws_per_output"] = mean(draws.values())
     return result
 
 

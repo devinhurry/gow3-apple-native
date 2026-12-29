@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Diagnostic Mac replay only. See docs/metal4-velocity-handoff.md."""
 import argparse
+from functools import partial
 import hashlib
 import json
 import os
@@ -61,13 +62,22 @@ def build(args):
 
 
 class FullGame(battle.Controller):
-    """Wait for the full game's menu before the two opening inputs."""
-    ready = None
+    """Wait for the full game's opening cue before the two inputs."""
+    def __init__(self, *args, scaled=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ready = None
+        self.scaled = scaled
 
     def feed(self, line):
+        if line.startswith("Metal 4 scene ") and " logical 1280x720 " in line:
+            self.scaled = not line.startswith("Metal 4 scene 1280x720 ")
         if self.stage == 4 and not self.anchor and not self.ready:
             m = battle.REPLAY.match(line)
-            if m and 22.8 <= float(m[4]) <= 23.1:
+            # With a smaller internal scene the same cue takes two extra
+            # passes. Do not fire on the preceding 24-pass movie frames.
+            if m and self.scaled and 24.8 <= float(m[4]) <= 25.1 and float(m[5]) == 3:
+                self.ready = self.frame
+            elif m and not self.scaled and 22.8 <= float(m[4]) <= 23.1:
                 self.ready = self.frame
         super().feed(line)
 
@@ -83,6 +93,12 @@ class FullGame(battle.Controller):
 
 
 def run(args):
+    if args.arm != "A" and (args.height != 720 or args.adaptive_fps):
+        raise ValueError("Velocity B requires fixed 720p with no source cap")
+    size = f"{args.height * 16 // 9}x{args.height}"
+    note = "velocity " + args.arm
+    if args.height != 720 or args.adaptive_fps:
+        note = f"scene {size} " + (f"adaptive {args.adaptive_fps}" if args.adaptive_fps else "fixed")
     work = args.work
     records = json.loads((work / "velocity.json").read_text())
     binary = work / args.arm / "play-test"
@@ -93,20 +109,21 @@ def run(args):
     original = battle.benchmark_environment
 
     def environment(*a, **kw):
-        return dict(original(*a, **kw), CFFIXED_USER_HOME=str(home), G3_SCENE_SIZE="1280x720",
-                    G3_SCENE_DYNAMIC="0", G3_TEST_VIEWPORT="1280x720", G3_PSO_ARCHIVE="1",
+        return dict(original(*a, **kw), CFFIXED_USER_HOME=str(home), G3_SCENE_SIZE=size,
+                    G3_SCENE_DYNAMIC="1" if args.adaptive_fps else "0", G3_TEST_VIEWPORT="1280x720", G3_PSO_ARCHIVE="1",
                     G3_PSO_MANIFEST="1")
 
     intro = battle.INTRO.copy()
     intro[2] = (180, "2000", 6, 128, 128)
-    with patch.object(battle, "Controller", FullGame), patch.object(battle, "INTRO", intro), \
+    controller = partial(FullGame, scaled=args.height != 720 or bool(args.adaptive_fps))
+    with patch.object(battle, "Controller", controller), patch.object(battle, "INTRO", intro), \
             patch.object(battle, "benchmark_environment", environment):
         return battle.main(["run", "--binary", str(binary), "--rom", str(args.rom),
                             "--shaders", str(args.shaders), "--pair", str(args.bundle / "Pair.plist"),
                             "--bundle", str(args.bundle), "--run-dir", str(args.run_dir),
-                            "--credits-movie", "--fps-limit", "0", "--single-sample",
+                            "--credits-movie", "--fps-limit", str(args.adaptive_fps), "--single-sample",
                             "--frame-tolerance", "5", "--timeout", "600", "--capture-end",
-                            "--gpu-every", str(args.gpu_every), "--note", "velocity " + args.arm])
+                            "--gpu-every", str(args.gpu_every), "--note", note])
 
 
 def main():
@@ -123,6 +140,11 @@ def main():
         else:
             p.add_argument("--arm", choices=("A", "B"), required=True)
             p.add_argument("--gpu-every", type=int, default=0)
+            scene = p.add_mutually_exclusive_group()
+            scene.add_argument("--height", type=int, choices=(360, 432, 540, 720), default=720,
+                               help="A only: fixed 16:9 internal height, unlocked")
+            scene.add_argument("--adaptive-fps", type=int, choices=(80, 120), default=0,
+                               help="A only: adaptive scene up to 720p at this source cap")
     args = parser.parse_args()
     return args.command(args)
 

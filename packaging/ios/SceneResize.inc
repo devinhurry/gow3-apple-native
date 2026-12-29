@@ -174,7 +174,7 @@
         uint64_t invalid;
         const uint64_t gpu=[_replay sceneGPUTimeWithInvalidCount:&invalid];
         unsigned level=g3AdaptiveStep(&_adaptiveScene,g3AdaptiveCeiling(limit),clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
-                                      atomic_load(&_renderedFrames),gpu,invalid,TARGET_OS_OSX);
+                                      atomic_load(&_renderedFrames),gpu,invalid,TARGET_OS_OSX,gow3_ios_hud_target());
         next=g3AdaptiveExtent(level,limit);
     } else {
         if (_adaptiveScene.preset) {
