@@ -20,7 +20,7 @@
 | `../OlympusPort` | `e172f799ac63163af442ec03f430dc88ade1d879062053bb6f10552e824b9dbc` | 仅参考本游戏的目标与纹理语义，不移植其图形后端。 |
 | `../god-of-war-3-ios` | `74c2a4b1abd0449b9b316290623d8413d361f419` | 仅参考本游戏的稀疏内存拷贝与写回语义，不移植其图形后端。 |
 
-公开克隆位于 `/Volumes/Example/Builds/GOW3-CUSA01740/native-ref/nxnative-public`，无工作树文件。从 `0c679a9` 的 Git 对象读取 `dm/gfx/nvn/nvn_mtl.m`，blob 为 `f19bfd6843d5bbd4a2c655b294b784edf5336772`。相邻检出的同名文件 blob 为 `d4362a9fb78cae16dff89f7b99f9c7df9dfa6d87`。其中 `texture_buffer.inc`、`cut_policy.inc`、`cut_impl.inc`、`gpuprof.inc` 来自公开版，`mirror_buffers.inc`、`arena_types.inc`、`arena.inc` 来自相邻检出，不能混淆来源。公开版包含分区索引 `vrange_tab`、命令关联驻留集 `res_name` 和可选显示队列 `g_pq4`。这不表示本项目照搬了后者。
+公开克隆位于 `$GOW3_BATTLE_ROOT/native-ref/nxnative-public`，无工作树文件。从 `0c679a9` 的 Git 对象读取 `dm/gfx/nvn/nvn_mtl.m`，blob 为 `f19bfd6843d5bbd4a2c655b294b784edf5336772`。相邻检出的同名文件 blob 为 `d4362a9fb78cae16dff89f7b99f9c7df9dfa6d87`。其中 `texture_buffer.inc`、`cut_policy.inc`、`cut_impl.inc`、`gpuprof.inc` 来自公开版，`mirror_buffers.inc`、`arena_types.inc`、`arena.inc` 来自相邻检出，不能混淆来源。公开版包含分区索引 `vrange_tab`、命令关联驻留集 `res_name` 和可选显示队列 `g_pq4`。这不表示本项目照搬了后者。
 
 Apple 的 [Metal 4 核心 API](https://developer.apple.com/documentation/metal/understanding-the-metal-4-core-api)、[资源同步](https://developer.apple.com/documentation/metal/resource-synchronization) 和 [驻留集](https://developer.apple.com/documentation/Metal/simplifying-gpu-resource-management-with-residency-sets) 说明了资源可见性和生命周期。GPU 有访问冲突时需要同步。使用中的 allocator 不能提前 reset。资源须对相应命令可见。[ResourceAlias 可见性选项](https://developer.apple.com/documentation/metal/mtl4visibilityoptions/resourcealias)专门处理别名虚拟地址的一致性。是否能缩小屏障范围需靠目标设备的正确性与性能证据决定。
 
@@ -115,11 +115,11 @@ Apple 的 [Metal 4 核心 API](https://developer.apple.com/documentation/metal/u
 
 `G3_METAL_STATS=1` 记录每 60 次输出的提交、编码通道、等待、清除折叠、数据量和 GPU 时间。CPU 时间按 60 次提交单独汇总。每个编码器开始时保留 Device 与 ResourceAlias 可见性。参考项目的 `ps4_gnm_draw.mm::ComputeBarrierImpl` 在 compute encoder 开启时插入屏障。本项目每次 dispatch 都结束该 encoder，但默认不会为 `ACQUIRE_MEM` 和部分 `EVENT_WRITE` 强制结束已有 pass。设置 `G3_STRICT_BARRIERS=1` 可复测旧的强制切分方式。两种策略在依赖和画面上的等价性仍需验证。
 
-`G3_GNM_TRACE=1` 记录提交编号、DCB 数、完成和 flip。旧 `g3_submit` 会拒绝超过 64 个 DCB 的调用。现有测试构造了 71、72 和 128 项校验输入。任务提供的旧记录中，`399f86b` 的 Mac 首战曾在 18 次命中后停止推进。采用 `ps4_gnmdriver.c` 的逐项长度检查后，一次 Mac 回放日志 `/Volumes/Example/Builds/GOW3-CUSA01740/logs/replay10.log` 记录了 `GNM submit 2599 dcb=75` 及对应 `GNM done 2599 ... ok`，之后继续到 `Host frame 3033`，期间有后续 `GNM done ... ok`。该次最终在 3097 次输出后报告 `Metal 4 indexed triangles` 停止。日志证明这次提交及后续回放有进展，单靠这些计数不能证明与旧 18 次命中位置完全相同或旧停帧的原因已解决。
+`G3_GNM_TRACE=1` 记录提交编号、DCB 数、完成和 flip。旧 `g3_submit` 会拒绝超过 64 个 DCB 的调用。现有测试构造了 71、72 和 128 项校验输入。任务提供的旧记录中，`399f86b` 的 Mac 首战曾在 18 次命中后停止推进。采用 `ps4_gnmdriver.c` 的逐项长度检查后，一次 Mac 回放日志 `$GOW3_BATTLE_ROOT/logs/replay10.log` 记录了 `GNM submit 2599 dcb=75` 及对应 `GNM done 2599 ... ok`，之后继续到 `Host frame 3033`，期间有后续 `GNM done ... ok`。该次最终在 3097 次输出后报告 `Metal 4 indexed triangles` 停止。日志证明这次提交及后续回放有进展，单靠这些计数不能证明与旧 18 次命中位置完全相同或旧停帧的原因已解决。
 
 ## Mac 首战已有测量
 
-下表摘自本机 `/Volumes/Example/Builds/GOW3-CUSA01740/battle*/summary.json`，保留原批次结果供追溯。窗口按每次大 DCB 锚点后的相对位置选取，统计完整的 60 输出区间。关闭了窗口内自动截图，但仍逐输出回读并比较像素。表中两种速率是带绘制标记的 Metal 输出和像素变化输出的每秒速率，各批次恰好相同，合并列示。它们不等于游戏逻辑帧或物理显示帧。GPU 为反馈时间之和按输出归一，worker 等待按输出归一，CPU 按 PM4 job 计。三者会重叠，不能相加。
+下表摘自本机 `$GOW3_BATTLE_ROOT/battle*/summary.json`，保留原批次结果供追溯。窗口按每次大 DCB 锚点后的相对位置选取，统计完整的 60 输出区间。关闭了窗口内自动截图，但仍逐输出回读并比较像素。表中两种速率是带绘制标记的 Metal 输出和像素变化输出的每秒速率，各批次恰好相同，合并列示。它们不等于游戏逻辑帧或物理显示帧。GPU 为反馈时间之和按输出归一，worker 等待按输出归一，CPU 按 PM4 job 计。三者会重叠，不能相加。
 
 | 批次 | 状态 | 输出／像素变化（次/秒） | GPU 反馈（毫秒/输出） | worker 等待（毫秒/输出） | CPU（毫秒/job） |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -246,7 +246,7 @@ nxnative 对照 `0c679a982d70d043a5d824ca625557f18e237d4c` 的 `dm/gfx/nvn/nvn_m
 
 批次 66 在末尾截图之后记录了 `GNM worker stopped: GNM WAIT_REG_MEM`。日志没有超时地址。等待函数在客体要求退出、输入不合法或映射丢失时也会返回失败。该次保留原始失败状态，不能从退出码 0 推导出测试已通过。71 在 3840–4440 的 11 组日志中平均每个 job 复用 1,228 份小缓冲快照，避免约 0.46 MiB 的复制。这些命中尚未带来可确认的平均帧率改善。
 
-使用 `tests/mac_battle.py run` 复测完整本体时须加 `--credits-movie`。脚本把各批次结果写到外部 `battle*/summary.json`，更新 `mac-battle-ledger.md`。独立刷新可执行 `python3.12 -B tools/mac_battle_ledger.py`。速览保留失败与诊断轮次，自动差值只选条件、统计窗口和实际输入一致的普通完整记录。旧数据缺失的条件不可追补。
+使用 `tests/mac_battle.py run` 复测完整本体时须加 `--credits-movie`。脚本把各批次结果写到外部 `battle*/summary.json`，更新 `mac-battle-ledger.md`。独立刷新可执行 `python3.12 -B tools/mac_battle_ledger.py --root "$GOW3_BATTLE_ROOT"`。速览保留失败与诊断轮次，自动差值只选条件、统计窗口和实际输入一致的普通完整记录。旧数据缺失的条件不可追补。
 
 ### 完整本体本地签名包验证
 
@@ -302,7 +302,7 @@ python3.12 -B tests/mac_battle.py run \
 
 ### 完整本体 battle75–82 补充记录
 
-以下仍为 Mac Apple M2、1280×720、完整本体片头和单采样的独立诊断运行，`cut-busy=2`。每次首战锚点都是 3101，统计窗口为 3761–4481，其中 11 个完整的 60 输出区间以 3840、3900、…、4440 结束。数据来自本机 `/Volumes/Example/Builds/GOW3-CUSA01740/battle75/` 至 `battle82/` 的 `summary.json` 和 `play.log`，不将日志或游戏数据加入版本库。各次都有 660/660 次相邻全画面像素比较发生变化。这只表示相邻输出不同，不能证明每张都不同于所有更早的画面，也不等于游戏绘制帧率。显示数按实际非零 `presentedTime` 统计，可重复显示同一画面。每轮确认 659–661 次，未确认均为 0。回读与比较开销包含在运行中。
+以下仍为 Mac Apple M2、1280×720、完整本体片头和单采样的独立诊断运行，`cut-busy=2`。每次首战锚点都是 3101，统计窗口为 3761–4481，其中 11 个完整的 60 输出区间以 3840、3900、…、4440 结束。数据来自本机 `$GOW3_BATTLE_ROOT/battle75/` 至 `battle82/` 的 `summary.json` 和 `play.log`，不将日志或游戏数据加入版本库。各次都有 660/660 次相邻全画面像素比较发生变化。这只表示相邻输出不同，不能证明每张都不同于所有更早的画面，也不等于游戏绘制帧率。显示数按实际非零 `presentedTime` 统计，可重复显示同一画面。每轮确认 659–661 次，未确认均为 0。回读与比较开销包含在运行中。
 
 | 批次 | 程序 SHA-256 前 12 位与条件 | 平均相邻变化画面/秒 | 实际显示/秒 | 最慢 60 输出/秒 | GPU ms/输出 | 等待 ms/输出 | 观测 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -331,7 +331,7 @@ python3.12 -B tests/mac_battle.py run \
 
 ### 完整本体 battle83–88 补充记录
 
-沿用上一节的 Mac M2、1280×720、单采样与 11 个完整区间口径。83、85–88 的首战锚点为 3101，84 为 3111。11 个区间均以 3840、3900、…、4440 结束。原始记录在本机 `/Volumes/Example/Builds/GOW3-CUSA01740/battle83/` 至 `battle88/` 的 `summary.json`、`play.log`。每次均为 660/660 次相邻画面变化，实际显示确认 659–660 次、未确认 0 次。这是单次诊断，不保证相同负载或最终验收。
+沿用上一节的 Mac M2、1280×720、单采样与 11 个完整区间口径。83、85–88 的首战锚点为 3101，84 为 3111。11 个区间均以 3840、3900、…、4440 结束。原始记录在本机 `$GOW3_BATTLE_ROOT/battle83/` 至 `battle88/` 的 `summary.json`、`play.log`。每次均为 660/660 次相邻画面变化，实际显示确认 659–660 次、未确认 0 次。这是单次诊断，不保证相同负载或最终验收。
 
 | 批次 | 程序 SHA-256 前 12 位及变更 | 相邻变化画面/秒 | 实际显示/秒 | 最慢 60 输出/秒 | GPU ms/输出 | 等待 ms/输出 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |

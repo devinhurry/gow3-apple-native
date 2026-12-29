@@ -11,9 +11,9 @@
 仓库 `https://github.com/devinhurry/gow3-macos-arm64`，分支 `ios/metal4-opening`。从当前分支继续，先查本地改动和远端进度。基线号供对照，保留后续提交。以下命令在同一个 zsh 会话中分段运行。
 
 ```zsh
-cd /path/to/repo
+cd "$(git rev-parse --show-toplevel)"
 export PATH="/opt/homebrew/bin:$PATH"
-export BASE=/Volumes/Example/Builds/GOW3-CUSA01740
+export BASE="${GOW3_BATTLE_ROOT:?Set GOW3_BATTLE_ROOT to your local benchmark directory}"
 export FULL="$BASE/mac-full"
 export RES="$FULL/GOW3-Metal4.app/Contents/Resources"
 export PLAY="$FULL/GOW3-Metal4-Submit.app/Contents/MacOS/play-test"
@@ -25,7 +25,7 @@ stat -f '%z %N' "$RES/rom.img"
 
 - `Submit` 签名版的程序 SHA-256 为 `20114dddf0e73f10be96b74636ed2442b745296616c25b71e31cb0fcd45ad2a3`。手动玩用 `$FULL/GOW3-Metal4-Submit-SingleSample.command`，或双击 `GOW3-Metal4-Submit.app` 测默认 2×。按键见 `$FULL/README.md`。
 - 保留同目录的 `GOW3-Metal4.app`，其中有 49,497,814,400 字节的完整 ROM、着色器、配对清单和游戏资源。薄包依赖它。旧版 `Parallel`、`Optimized` 可直接对照。手动存档在 `~/Library/Application Support/GOW3-Metal4/User`，脚本有独立存档。
-- 原始本体在 `/path/to/dump`。NAS 的 `Handoff/交接说明.md` 和 `rom-part.img` 用于早期开场测试。当前性能对照统一用上面的完整镜像。换机只克隆仓库无法复现本机的游戏资源和构建缓存。
+- 原始本体在 `$GOW3_DUMP`。NAS 的 `Handoff/交接说明.md` 和 `rom-part.img` 用于早期开场测试。当前性能对照统一用上面的完整镜像。换机只克隆仓库无法复现本机的游戏资源和构建缓存。
 
 ## 2. 先读证据，再改代码
 
@@ -109,7 +109,7 @@ gow3_mac_battle() {
 以下是本机现有缓存上的增量构建。先完成第 1 节。命令会更新工作缓存里的 `play-test`，已签名的 Submit 基线保持原样。只用 `macosx`。
 
 ```zsh
-export WORK="$BASE/ready/_ios-arm64-build" IN=/path/to/handoff
+export WORK="$BASE/ready/_ios-arm64-build" IN="${GOW3_HANDOFF:?Set GOW3_HANDOFF to your input directory}"
 export TN="$BASE/touchnx" DEP="$BASE/repro"
 export CAPTURE_CACHE="$BASE/host/User/cache/CUSA01740:$BASE/final-session/User/cache/CUSA01740"
 export CACHE="$CAPTURE_CACHE:$BASE/gcn-outputs"

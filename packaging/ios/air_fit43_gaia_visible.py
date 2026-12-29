@@ -11,7 +11,7 @@ import time
 
 from air_fit43_run import GRAPHICS, PAIR, ROM_INDEX
 from air_wide_probe_link import sha
-from air_gaia_checkpoint import SOURCE, stage
+from air_gaia_checkpoint import stage, game_root
 
 HOST_TIMING=re.compile(rb"^AIR_GAIA_TIMING stage=(main_entry|mount_begin|mount_verified|screen_prepare_begin|screen_ready|window_dispatch) ns=([0-9]+)$")
 MILESTONES={
@@ -87,14 +87,14 @@ def main():
         f.seek(off)
         if hashlib.sha256(f.read(count)).hexdigest()!=ROM_INDEX:raise ValueError("ROM index mismatch")
     timing["assets_verified"]=time.monotonic_ns()
-    stage(SOURCE,a.out)
+    stage(a.out)
     timing["isolated_copy_staged"]=time.monotonic_ns()
     home=a.out/"home";tmp=a.out/"tmp";user=a.out/"User"
     home.mkdir(mode=0o700);tmp.mkdir(mode=0o700)
     saved=user/"savedata/1/CUSA01740/AUTOSAVE/SAVEDATA"
     env=dict(PATH="/usr/bin:/bin",HOME=str(home),CFFIXED_USER_HOME=str(home),TMPDIR=str(tmp),
         GOW3_GPU_USER_DIR=str(user),G3_AIR_GAIA_VISIBLE="explicit-isolated-owner-menu",
-        G3_AIR_CHECKPOINT_EXPECTED=str(saved),G3_MAC_WINDOW="1",G3_HOST_FRAMES="13500",
+        GOW3_GAME_ROOT=str(game_root()),G3_AIR_CHECKPOINT_EXPECTED=str(saved),G3_MAC_WINDOW="1",G3_HOST_FRAMES="13500",
         G3_PSO_ARCHIVE="0",G3_PSO_MANIFEST="0",DM_NVN_PROF="0")
     log=a.out/"play.log"
     host_timing={}; observed_timing={}; ended=threading.Event()

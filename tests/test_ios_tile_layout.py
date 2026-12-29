@@ -12,10 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / "packaging/ios"
 VENDOR = IOS / "third_party/ps4-native-mac"
-REF = Path(os.environ.get(
-    "GOW3_PS4_NATIVE_REF",
-    "/Volumes/Example/Builds/GOW3-CUSA01740/native-ref/ps4-native-mac",
-)) / "pkg/runtime/modules/libSceGnmDriver"
+REF = os.environ.get("GOW3_PS4_NATIVE_REF")
 EXTRACTS = (
     ("ps4_gnm_tile_types.inc", "ps4_gnm_resources.h", ((1, 23), (211, 347)),
      "d4b0c0d55faec2d39c1e222d29501f24068a29213dd7936746bfeb5eca1009f2"),
@@ -31,8 +28,8 @@ class UpstreamExtracts(unittest.TestCase):
                 data = (VENDOR / name).read_bytes()
                 self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
                 self.assertIn(b"shadPS4 Emulator Project", data)
-                path = REF / original
-                if path.is_file():
+                if REF:
+                    path = Path(REF) / "pkg/runtime/modules/libSceGnmDriver" / original
                     lines = path.read_bytes().splitlines(keepends=True)
                     expected = b"".join(b"".join(lines[start - 1:end]) for start, end in ranges)
                     self.assertEqual(data, expected)

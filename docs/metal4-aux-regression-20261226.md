@@ -36,7 +36,7 @@ Metal 4 无窗口宿主，保留纹理和游戏读回，默认 2× MSAA。关闭
 来自重构前的修复版本。此次未做 iPhone 实测。
 
 日志、截图和脚本只保留在本地
-`/Volumes/Example/GOW3/_build/exp-aux-b61686e-regression/evidence/`。
+`$GOW3_GAME_ROOT/_build/exp-aux-b61686e-regression/evidence/`。
 原始记录按 `ctl540`、`ctl720`、`run720`、`run540`、`rep540`、`rep720`、
 `ctl2-720`、`ctl2-540`、`clean540` 分开存放。每组截图止于 D2 计数 238，
 日志另记 260 至 520 之间的新渲染帧，未测屏幕呈现或逐像素变化。生成帧为零。

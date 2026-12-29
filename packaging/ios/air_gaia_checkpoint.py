@@ -14,15 +14,26 @@ PINS = {
  "USERDATA.sce_sys/param.bin":"8997416ab9e34ef8f5c60d78abd404b7dd929c061978d93679ae266f9fa3ee7b",
  "USERDATA.sce_sys/icon0.png":"adec66e7f5a9cde05bc674a08937cb46191bd1af7f020d7e213b4e0e22a0917f",
 }
-SOURCE=Path("/Volumes/Example/ReferenceRun/User/savedata/1/CUSA01740")
-STAGE=Path("/Volumes/Example/GOW3/_wide-air-recovery")
-BUILD_STAGE=Path("/Volumes/Example/GOW3/_build")
 SOURCE_HOST="70d8450fa50e9ecd3a47a89eb7e807b1a4a04db7d9ecc1dce6500b2cbf2bfdda"
 def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
-def stage(source,out):
-    if source!=SOURCE or source.resolve()!=source or out.parent.resolve() not in (STAGE,BUILD_STAGE) or out.exists() or out.is_symlink():
+def game_root():
+    root = Path(os.environ["GOW3_GAME_ROOT"])
+    if (root.parts[:2] != ("/", "Volumes") or len(root.parts) < 4 or
+            not Path(*root.parts[:3]).is_mount() or not root.is_dir() or root.resolve() != root):
+        raise ValueError("GOW3_GAME_ROOT must be a canonical directory on a mounted external volume")
+    return root
+
+def stage_dirs():
+    root = game_root()
+    return root / "_wide-air-recovery", root / "_build"
+
+def stage(out):
+    source = Path(os.environ["GOW3_AIR_CHECKPOINT"])
+    if (source.parts[-4:] != ("User", "savedata", "1", "CUSA01740") or
+            source.resolve(strict=True) != source or out.parent.resolve(strict=True) not in stage_dirs() or
+            out.resolve() != out or out.exists() or out.is_symlink()):
         raise ValueError("fixed test source and fresh external sandbox only")
     summaries=source.parents[3]
     run=json.loads((summaries/"summary.json").read_text())
@@ -50,4 +61,4 @@ def stage(source,out):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--out",required=True,type=Path)
-    a=p.parse_args();print(json.dumps(stage(SOURCE,a.out)))
+    a=p.parse_args();print(json.dumps(stage(a.out)))

@@ -6,7 +6,7 @@ Mac 使用 iPhone 配套的 `21c732` 图形包，540p 和 720p 均看到了随�
 
 ## 真机复测
 
-本地已签名实验包在 `/Volumes/Example/GOW3/iOS/6b61574-exp-shadow-build28-21c732/`
+本地已签名实验包在 `$GOW3_GAME_ROOT/iOS/6b61574-exp-shadow-build28-21c732/`
 下，文件名为 `GOW3-CUSA01740-exp-shadow-6b61574-Device.ipa`。版本仍为
 0.3.0 Build 28，与旧版共用 `org.gow3apple.ios`。按文件名区分，覆盖安装即可。
 SHA-256 为 `1ab8d3a63e4d80ad700fe7178c8740602c0a5c0cad6b449801ae5aae21e86dec`。
@@ -73,7 +73,7 @@ Metal 4，2× MSAA，关闭插帧、PSO 归档和清单。使用同一份隔离�
 Mac 宿主使用本地 AOT 对象与当前渲染代码，保留截图和日志探针。
 这些回放用于看画面，不能作为手机性能数据。
 
-本地目录为 `/Volumes/Example/GOW3/_build/`，下表各目录统一加前缀
+本地目录为 `$GOW3_GAME_ROOT/_build/`，下表各目录统一加前缀
 `capture43-gaia-headless-native-dec26-`。每目录内有 `play.log` 和
 `gaia-observe-01.png` 至 `gaia-observe-08.png`。
 

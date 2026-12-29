@@ -10,7 +10,7 @@ import subprocess
 import time
 
 from air_fit43_run import GRAPHICS,PAIR,ROM_INDEX
-from air_gaia_checkpoint import SOURCE,STAGE,stage
+from air_gaia_checkpoint import stage, stage_dirs
 from air_wide_probe_link import sha
 
 HOST="d4dee2bef5a257f73635eaa48be03d48475fdaa2963c1800478682d8db7485c0"
@@ -113,7 +113,7 @@ def run(a):
     rect43=a.authorize_native43_rect_event
     after=a.authorize_after_rect or rect43 or stock_signal
     native43=a.authorize_native43 or rect43 or signal43
-    if sum((a.authorize,first_rect,a.authorize_after_rect,a.authorize_native43,rect43,a.authorize_stock_signal,registered_flip,signal43))!=1 or a.out.parent.resolve()!=STAGE or not (
+    if sum((a.authorize,first_rect,a.authorize_after_rect,a.authorize_native43,rect43,a.authorize_stock_signal,registered_flip,signal43))!=1 or a.out.parent.resolve()!=stage_dirs()[0] or not (
         a.out.name.startswith("native1280x960-stock-pm4-") if native43 else a.out.name.startswith("wide1680-stock-pm4-")):
         raise ValueError("explicit short 1680 metadata authorization required")
     seal=json.loads((a.link/"link.json").read_text())
@@ -140,7 +140,7 @@ def run(a):
         if hashlib.sha256(f.read(count)).hexdigest()!=ROM_INDEX:raise ValueError("ROM index mismatch")
     # Identical clean local save staging as Gaia session. This observer
     # deliberately never attempts menu, input or claims loading the save.
-    stage(SOURCE,a.out)
+    stage(a.out)
     home=a.out/"home";tmp=a.out/"tmp";user=a.out/"User"
     home.mkdir(mode=0o700);tmp.mkdir(mode=0o700)
     env=dict(PATH="/usr/bin:/bin",HOME=str(home),CFFIXED_USER_HOME=str(home),TMPDIR=str(tmp),

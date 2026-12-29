@@ -15,6 +15,21 @@ the scene preset. Each camera function samples aspect and focal scale together.
 The final display pass samples the complete surface, including when a custom
 scene keeps its original pixel dimensions.
 
+## Local diagnostic paths
+
+Set these environment variables outside Git before running the relevant tools.
+Use canonical absolute paths. The Gaia tools require a mounted external volume.
+
+- `GOW3_GAME_ROOT` points to the game directory containing `_build` and
+  `_wide-air-recovery`. Only isolated test directories are accepted.
+- `GOW3_AIR_CHECKPOINT` points to the pinned test run's
+  `User/savedata/1/CUSA01740` directory. Its run receipt and file hashes
+  must match. Never use a player's live save.
+- `GOW3_BATTLE_ROOT` points to the Mac reference logs and `battle*` directories.
+  The ledger also accepts an explicit `--root`.
+- `GOW3_PS4_NATIVE_REF` optionally selects the reference source checkout for
+  verifying the vendored tiler extracts.
+
 ## Historical diagnostics
 
 The isolated Mac targets retain their fixed profiles and checkpoint gates.
@@ -38,7 +53,7 @@ source `ee358e4`, ran once; it prepared Metal 4 and allocated three 1560×720
 VideoOut targets (pitch 1664), without modifying any input. It stopped at
 `scePadInit` (libScePad import 220) before any accepted draw or flip.
 No pixel result and no scene progression were recorded. The raw receipt and
-link command are retained alongside private local test output on Example.
+link command are retained alongside private local test output on the external test volume.
 The local ROM header contains 3928 index entries; its exact index SHA checks are
 unchanged. A first preflight rejected an incorrect expected count without
 launching the executable; the one guest run took 1.494 s.

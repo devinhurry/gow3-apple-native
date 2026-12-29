@@ -130,7 +130,7 @@ git grep -nE 'macosx|iphoneos|G3_MAC_|GOW3_MAC' af7384b -- 'packaging/ios/*.py'
 在本机项目根目录使用 zsh。下面两个资产变量仅供本机现有测试使用。计算测试要求**优化前**的 MSL，当生成器统一后需从原始离线输入另存测试样本，避免使用已去掉属性的产物。不要把这些文件提交进仓库。
 
 ```zsh
-export BASE=/Volumes/Example/Builds/GOW3-CUSA01740
+export BASE="${GOW3_BATTLE_ROOT:?Set GOW3_BATTLE_ROOT to your local benchmark directory}"
 export GOW3_VERTEX_TEST_CACHE="$BASE/host/User/cache/CUSA01740:$BASE/final-session/User/cache/CUSA01740:$BASE/gcn-outputs"
 export G3_SHADER_MATH_REAL_MSL="$BASE/ready/_ios-arm64-build/iphoneos/metal/g3_40e31a6e2c3526e4_0.metal"
 (
@@ -148,7 +148,7 @@ export G3_SHADER_MATH_REAL_MSL="$BASE/ready/_ios-arm64-build/iphoneos/metal/g3_4
 本机 2026-12-24 在 `af7384b` 运行上列 48 项，**47 通过、1 个 iPhone SDK 编译错误、0 跳过**。错误是第 2 节的 `test_ios_timeline.IosTimeline.test_iphone_sdk_syntax`。另用下列命令确认两个 SDK 各自能编译检查当前五个生产文件。这里未链接整包或运行手机。
 
 ```zsh
-export BASE=/Volumes/Example/Builds/GOW3-CUSA01740
+export BASE="${GOW3_BATTLE_ROOT:?Set GOW3_BATTLE_ROOT to your local benchmark directory}"
 for sdk in macosx iphoneos; do
   minimum=-mmacosx-version-min=26.0
   if [ "$sdk" = iphoneos ]; then minimum=-miphoneos-version-min=26.0; fi

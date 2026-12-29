@@ -12,7 +12,7 @@ import re
 import tempfile
 
 
-DEFAULT_ROOT = Path("/Volumes/Example/Builds/GOW3-CUSA01740")
+DEFAULT_ROOT = os.environ.get("GOW3_BATTLE_ROOT")
 MARKER = "<!-- GOW3_MAC_BATTLE_LEDGER_V1 -->"
 DOC = Path(__file__).resolve().parents[1] / "docs/ios-metal4-migration.md"
 
@@ -548,13 +548,13 @@ def write_ledger(output, text):
 
 def refresh(root):
     output = root / "mac-battle-ledger.md"
-    if root == DEFAULT_ROOT or output.is_file():
+    if output.is_file() or (DEFAULT_ROOT and root == Path(DEFAULT_ROOT).expanduser().resolve()):
         write_ledger(output, render(root, scan(root)))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="directory containing battle*/summary.json")
+    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, required=not DEFAULT_ROOT, help="directory containing battle*/summary.json")
     parser.add_argument("--output", type=Path, help="Markdown path (default: ROOT/mac-battle-ledger.md)")
     args = parser.parse_args(argv)
     root = args.root.expanduser().resolve()

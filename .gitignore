@@ -43,3 +43,19 @@ shaders.img
 *.img.part
 *.img.inputs.json
 _ios-arm64-build/
+
+# Local credentials and Apple signing material
+.env
+.env.*
+!.env.example
+!.env.sample
+*.p8
+*.p12
+*.pfx
+*.pem
+*.key
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db

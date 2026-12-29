@@ -10,7 +10,7 @@ import subprocess
 import time
 
 from air_fit43_run import GRAPHICS,PAIR,ROM_INDEX
-from air_gaia_checkpoint import SOURCE,STAGE,stage
+from air_gaia_checkpoint import stage, stage_dirs, game_root
 from air_wide_probe_link import sha
 
 IDENTIFIER="org.gow3pc.air.gaia-headless-test"
@@ -18,7 +18,7 @@ UNSIGNED="3ad265cf3dcadcbb63ffcfb82791a0f80de15b7638b787c03bf782a3c7492c9a"
 SIGNED="11bd051b36b0b58b3016ac0523401f42354e26813e3f1dc15b5f6104e53e31f4"
 
 def run(a):
-    if not a.authorize or a.out.parent.resolve()!=STAGE or not a.out.name.startswith("capture43-gaia-headless-"):
+    if not a.authorize or a.out.parent.resolve()!=stage_dirs()[0] or not a.out.name.startswith("capture43-gaia-headless-"):
         raise ValueError("explicit isolated headless authorization required")
     seal=json.loads((a.link/"link.json").read_text())
     if (not seal.get("gaia_headless") or not seal["checkpoint_reader"] or not seal["no_audio_device"] or
@@ -36,13 +36,13 @@ def run(a):
             raise ValueError("unqualified ROM index")
         f.seek(off)
         if hashlib.sha256(f.read(count)).hexdigest()!=ROM_INDEX:raise ValueError("ROM index mismatch")
-    stage(SOURCE,a.out)
+    stage(a.out)
     home=a.out/"home";tmp=a.out/"tmp";user=a.out/"User"
     home.mkdir(mode=0o700);tmp.mkdir(mode=0o700)
     saved=user/"savedata/1/CUSA01740/AUTOSAVE/SAVEDATA"
     env=dict(PATH="/usr/bin:/bin",HOME=str(home),CFFIXED_USER_HOME=str(home),TMPDIR=str(tmp),
         GOW3_GPU_USER_DIR=str(user),G3_AIR_GAIA_HEADLESS="exact-isolated-autosave-dialog-once",
-        G3_BENCH_NO_AUTO_CAPTURE="1",G3_AIR_CHECKPOINT_EXPECTED=str(saved),G3_HOST_FRAMES="13500",
+        G3_BENCH_NO_AUTO_CAPTURE="1",GOW3_GAME_ROOT=str(game_root()),G3_AIR_CHECKPOINT_EXPECTED=str(saved),G3_HOST_FRAMES="13500",
         G3_PSO_ARCHIVE="0",G3_PSO_MANIFEST="0",DM_NVN_PROF="0")
     (a.out/"headless-control-ready.json").write_text(json.dumps(dict(binary=SIGNED,cap_seconds=240))+"\n")
     started=time.monotonic()

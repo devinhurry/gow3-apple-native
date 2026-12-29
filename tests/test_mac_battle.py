@@ -3,6 +3,7 @@ import contextlib
 import copy
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -99,9 +100,16 @@ class EncoderTimestamps(unittest.TestCase):
         self.assertIsNone(battle.segment_statistics(lines, []))
 
 
+def reference_path(name):
+    root = os.environ.get("GOW3_BATTLE_ROOT")
+    if not root:
+        raise unittest.SkipTest("set GOW3_BATTLE_ROOT to run local trace checks")
+    return Path(root).expanduser() / name
+
+
 class Reference(unittest.TestCase):
     def test_real_reference_includes_inputs_before_anchor(self):
-        log = Path("/Volumes/Example/Builds/GOW3-CUSA01740/logs/replay13.log")
+        log = reference_path("logs/replay13.log")
         if not log.is_file():
             self.skipTest("local replay13 reference not installed")
         lines = log.read_text(errors="replace").splitlines()
@@ -134,7 +142,7 @@ class Reference(unittest.TestCase):
         self.assertEqual(control.issued[-1]["actual"], 4281)
 
     def test_battle19_first_complete_interval_and_missing_gpu_feedback(self):
-        log = Path("/Volumes/Example/Builds/GOW3-CUSA01740/battle19/play.log")
+        log = reference_path("battle19/play.log")
         if not log.is_file():
             self.skipTest("local battle19 trace not installed")
         result = battle.summarize(log.read_text(errors="replace").splitlines())
@@ -159,7 +167,7 @@ class Reference(unittest.TestCase):
         self.assertFalse(battle.measurement_is_complete(explicit, 2701))
 
     def test_battle18d_missing_wait_line_is_not_zero(self):
-        log = Path("/Volumes/Example/Builds/GOW3-CUSA01740/battle18d/play.log")
+        log = reference_path("battle18d/play.log")
         if not log.is_file():
             self.skipTest("local battle18d trace not installed")
         lines = log.read_text(errors="replace").splitlines()
@@ -413,7 +421,7 @@ class Inputs(unittest.TestCase):
             self.assertEqual(control.issued[-1]["reference_offset"], 5)
 
     def test_battle18_early_load_keeps_original_battle_anchor(self):
-        log = Path("/Volumes/Example/Builds/GOW3-CUSA01740/battle18/play.log")
+        log = reference_path("battle18/play.log")
         if not log.is_file():
             self.skipTest("local battle18 trace not installed")
         with tempfile.TemporaryDirectory() as tmp:
@@ -444,7 +452,7 @@ class Inputs(unittest.TestCase):
             self.assertFalse((root / "run").exists())
 
     def test_complete_controller_with_fake_process_and_real_trace(self):
-        reference = Path("/Volumes/Example/Builds/GOW3-CUSA01740/logs/replay13.log")
+        reference = reference_path("logs/replay13.log")
         if not reference.is_file():
             self.skipTest("local replay13 reference not installed")
         lines = reference.read_text(errors="replace").splitlines(keepends=True)

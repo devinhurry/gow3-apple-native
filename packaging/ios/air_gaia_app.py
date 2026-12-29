@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 from air_wide_probe_link import sha
+from air_gaia_checkpoint import game_root
 
 ID="org.gow3pc.air.gaia-isolated-test"
 TITLE="God of War III — Isolated Gaia Test"
@@ -30,7 +31,7 @@ def stage(link,bundle):
     source_sha=seal["host"]
     if source_sha not in SEALED_HOSTS or not seal["checkpoint_reader"] or not seal["no_audio_device"] or seal["game_run"] or sha(binary)!=source_sha:
         raise ValueError("not the sealed input")
-    if bundle.suffix!=".app" or bundle.exists() or bundle.is_symlink() or not str(bundle.parent.resolve()).startswith("/Volumes/Example/"):
+    if bundle.suffix!=".app" or bundle.exists() or bundle.is_symlink() or not bundle.parent.resolve(strict=True).is_relative_to(game_root()):
         raise ValueError("require a fresh external bundle")
     receipt_path=bundle.parent/"gaia-app-signing-receipt.json"
     if receipt_path.exists() or receipt_path.is_symlink():

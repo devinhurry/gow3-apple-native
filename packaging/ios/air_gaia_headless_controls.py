@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from air_gaia_checkpoint import BUILD_STAGE,STAGE
+from air_gaia_checkpoint import stage_dirs
 
 PREVIEW=re.compile(r"^AIR_GAIA_PREVIEW id=(\d+) frame=(\d+) diagnostic_only=1$",re.M)
 CHECKPOINT="AIR_GAIA_CHECKPOINT source=existing-exact-inode positive_read_bytes=278528 complete=1"
@@ -22,7 +22,7 @@ def atomic_new(path,data):
         os.unlink(temp)
 
 def issue(out,action,preview=None):
-    if out.resolve()!=out or out.parent not in (STAGE,BUILD_STAGE) or not out.name.startswith("capture43-gaia-headless-"):
+    if out.resolve()!=out or out.parent not in stage_dirs() or not out.name.startswith("capture43-gaia-headless-"):
         raise ValueError("outside dedicated headless sandbox")
     if (out/"receipt.json").exists() or not (out/"headless-control-ready.json").is_file():
         raise ValueError("not an admitted live QA directory")

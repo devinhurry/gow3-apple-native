@@ -19,7 +19,7 @@ class HeadlessControls(unittest.TestCase):
             def picture(i):
                 with log.open("a") as f:f.write(f"AIR_GAIA_PREVIEW id={i} frame={i*100} diagnostic_only=1\n")
                 (out/f"gaia-observe-{i:02}.png").touch()
-            with mock.patch.object(qa,"STAGE",root):
+            with mock.patch.object(qa,"stage_dirs",return_value=(root,root/"_build")):
                 qa.issue(out,"preview")
                 with self.assertRaises(FileExistsError):qa.issue(out,"preview")
                 with self.assertRaises(ValueError):qa.issue(out,"skip-credits",1)

@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 import subprocess
 
-BASE = Path("/Volumes/Example/GOW3/_wide-air-recovery/capture43-gaia-headless-v2-first")
+from air_gaia_checkpoint import stage_dirs
 REFERENCE = {
     "new-game": ("gaia-observe-02.png", "fe4b66589a1128c1af4ec58a135a01faea9dee80c571966d26543f0cb2b4d05c"),
     "load": ("gaia-observe-03.png", "ad14643c011f81e508feca52640318a696e7e499c1e0195d30147733aa269440"),
@@ -41,11 +41,12 @@ def mask(data,width,box,kind):
     return out
 
 def verify(path,width):
+    base=stage_dirs()[0]/"capture43-gaia-headless-v2-first"
     live=rgb(path,width)
     admissible=[]
     details={}
     for state,(name,pin) in REFERENCE.items():
-        ref=BASE/name
+        ref=base/name
         if ref.is_symlink() or hashlib.sha256(ref.read_bytes()).hexdigest()!=pin:
             raise ValueError("stock focus reference changed")
         ref_pixels=rgb(ref,1280)

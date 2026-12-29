@@ -12,7 +12,7 @@ import subprocess
 import time
 
 from air_fit43_run import GRAPHICS,PAIR,ROM_INDEX
-from air_gaia_checkpoint import BUILD_STAGE,SOURCE,STAGE,stage
+from air_gaia_checkpoint import stage, stage_dirs, game_root
 from air_gaia_headless_controls import CHECKPOINT
 from air_wide_probe_link import sha
 from air_horplus_lineage import join as join_hor_lineage
@@ -85,8 +85,9 @@ def bounded_host(argv,env,out,split,menu_trace=False):
     return code,round(time.monotonic()-start,3),None if ready is None else round(ready-start,3)
 
 def run(a):
+    lab,build=stage_dirs()
     out=a.out
-    if out.resolve()!=out or out.parent not in (STAGE,BUILD_STAGE) or not out.name.startswith("capture43-gaia-headless-native-"):
+    if out.resolve()!=out or out.parent not in (lab,build) or not out.name.startswith("capture43-gaia-headless-native-"):
         raise ValueError("outside dedicated isolated headless sandbox")
     seal=json.loads((a.link/"link.json").read_text())
     w,h,row=(1680,720,6912) if a.aspect=="horplus" else (1280,720,5120) if a.aspect=="stock16" else (1280,960,5120)
@@ -116,10 +117,10 @@ def run(a):
         raise ValueError("no exact stock native Gaia host authorized")
     if a.same_byte_stage is not None:
         st=binary.lstat()
-        project_stage=out.parent==BUILD_STAGE
+        project_stage=out.parent==build
         if project_stage and not a.glyph_roi:
             raise ValueError("fresh external scratch is confined to the isolated glyph audit")
-        tmp=BUILD_STAGE if project_stage else Path("/private/var/tmp")
+        tmp=build if project_stage else Path("/private/var/tmp")
         if (binary!=binary.resolve() or binary.name!="native-gaia" or
             binary.parent.parent!=tmp or not binary.parent.name.startswith("gow3-native-gaia-") or
             not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or
@@ -140,13 +141,13 @@ def run(a):
             raise ValueError("unqualified ROM index")
         f.seek(off)
         if hashlib.sha256(f.read(count)).hexdigest()!=ROM_INDEX:raise ValueError("ROM index mismatch")
-    stage(SOURCE,out)
+    stage(out)
     home=out/"home";tmp=out/"tmp";user=out/"User"
     home.mkdir(mode=0o700);tmp.mkdir(mode=0o700)
     saved=user/"savedata/1/CUSA01740/AUTOSAVE/SAVEDATA"
     env=dict(PATH="/usr/bin:/bin",HOME=str(home),CFFIXED_USER_HOME=str(home),TMPDIR=str(tmp),
              GOW3_GPU_USER_DIR=str(user),G3_AIR_GAIA_HEADLESS="exact-isolated-autosave-dialog-once",
-             G3_BENCH_NO_AUTO_CAPTURE="1",G3_AIR_CHECKPOINT_EXPECTED=str(saved),G3_HOST_FRAMES="13500",
+             G3_BENCH_NO_AUTO_CAPTURE="1",GOW3_GAME_ROOT=str(game_root()),G3_AIR_CHECKPOINT_EXPECTED=str(saved),G3_HOST_FRAMES="13500",
              G3_PSO_ARCHIVE="0",G3_PSO_MANIFEST="0",DM_NVN_PROF="0")
     split=a.split_ready_budget
     (out/"headless-control-ready.json").write_text(json.dumps(dict(binary=pin,cap_seconds=450 if split else 240,

@@ -355,7 +355,7 @@ static bool checkpoint_fd(int h) {
 #if G3_AIR_GAIA_HEADLESS
 bool g3AirCheckpointPinnedNow(void) {
     const char *path=getenv("G3_AIR_CHECKPOINT_EXPECTED");
-    if(!g3AirCheckpointIsolatedPath(path) || !checkpoint_pinned)return false;
+    if(!g3AirCheckpointIsolatedPath(getenv("GOW3_GAME_ROOT"),path) || !checkpoint_pinned)return false;
     /* A full canonical pathname equality check excludes parent aliases in the
      * test tree. The read-only nofollow open and identity check also reject
      * any different leaf or a replacement between validation and opening. */

@@ -16,7 +16,7 @@
 
 建议让同一链接产物支持 `--texture-usage legacy|exact-color|adaptive`，默认 `legacy`。这是待实现的测试接口。保留实验版 `--exact-color-views` 到 B 的映射以便复测，冲突参数明确报错。`tests/mac_battle.py` 会清理继承的环境变量，须由它显式设置开关，写入 `summary.json` 和台账。程序启动日志回显请求值、实际值及回退原因。开关在资源创建前确定，运行中不切换。
 
-- 本机项目位于 `/path/to/repo`。审查基线为 `main@9e35026`。以实施时的最新主线为起点，先读 `AGENTS.md`、`docs/mac-metal4-handoff.md` 和 `docs/mac-metal4-query-material-ab.md`。保留其他人的改动，必要时单独建工作树。
+- 本机项目位于 `<repo>`。审查基线为 `main@9e35026`。以实施时的最新主线为起点，先读 `AGENTS.md`、`docs/mac-metal4-handoff.md` 和 `docs/mac-metal4-query-material-ab.md`。保留其他人的改动，必要时单独建工作树。
 - 对照 `git show aeb0f2d -- packaging/ios/Screen.m tests/mac_battle.py tests/mac_exact_color.m tests/test_mac_exact_color.py`。归档分支 `exp/mac-metal4-submit-latency` 的记录在 `0182bd1`。只取相关改动和测试，别把那一轮的 HUD、计时、谓词诊断或其他试验一起合入。若本机提交缺失，先查原工作机的归档分支，不假设远端已有实验。
 - 全程走 GNM/PM4、原生 Metal 4 队列、编码器、参数表和驻留。保留离线着色器。禁止 Vulkan、MoltenVK 和 Metal 3 回退。固定采样、分辨率与浮点语义。不要同时改合批、屏障、Early-Z、查询、帧率限制或显示模式。
 
@@ -31,7 +31,7 @@
 以公开版 `seedds/nxnative@0c679a982d70d043a5d824ca625557f18e237d4c` 为移植基准。本机 `../nxnative@ae275e9e` 是另一个版本，供交叉核对。下面命令可在原仓库根目录运行。公开克隆无需 checkout。
 
 ```zsh
-export BASE=/Volumes/Example/Builds/GOW3-CUSA01740
+export BASE="${GOW3_BATTLE_ROOT:?Set GOW3_BATTLE_ROOT to your local benchmark directory}"
 export NX="$BASE/native-ref/nxnative-public"
 export REV=0c679a982d70d043a5d824ca625557f18e237d4c
 git -C "$NX" rev-parse "${REV}:dm/gfx/nvn/nvn_mtl.m" "${REV}:dm/gfx/nvn/nvn_owner.m"

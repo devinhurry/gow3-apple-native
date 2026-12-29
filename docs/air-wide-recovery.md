@@ -58,7 +58,7 @@ exact previous 1560 boot and patch SHA-256 (2bcf375d… and 612eaf68…).
 The reversible local preflight then regenerated 37 private source units
 for each size with the four verified translated camera instruction
 boundaries. Both derivations used the existing ARM64 recompiler and
-known local original CUSA01740, isolated on Example. 1440 is a
+known local original CUSA01740, isolated on the external test volume. 1440 is a
 newly-derived candidate (boot 07fc61b4…), not externally matched to the
 old Mini boot without its earlier exact receipt. No generated file,
 local asset, AOT object or game archive is in Git. No game/Metal execution.
