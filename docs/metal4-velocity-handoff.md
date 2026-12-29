@@ -2,16 +2,14 @@
 
 2026-12-30 · `main` · CUSA01740 01.00 · Mac 原生 ARM64 回放
 
-**M2 mini 固定 720p 后段实战仍未达到 120 FPS。** 离线重编保留了原来的绘制、纹理和读回。合并 235 条实采预热记录后，独立缓存首轮 96.797 FPS，复用后 97.222 FPS，1% low 为 21.554 和 47.405 FPS。另一组高绘制量对照中新旧包均约 83 FPS。未切换发行版图形包。
+**M2 mini 固定 720p 后段战斗尚未达到 120 FPS。** 已在 `db46590` 和 `b5e4072` 重新核验包含 HDR 顶点格式重置的 AOT 产物。后者使用新光照包 S1 热跑两次，实际新绘制为 106.883 和 108.735 FPS，1% low 为 55.202 和 58.899 FPS。无插帧，保留全部绘制、查询及读回。见[程序与图形包摘要、各轮帧率和空档](main-fps-ledger.md#saturated-m2-20261230)。
 
-**队列分段计时已完成。** 同一份 T1 和 235 条预热清单，启用计时后独立缓存首跑 94.241 FPS，复用后 100.306 FPS。后一轮 GPU 覆盖 7.981 ms，空档 1.983 ms。相对上一版，场景工作量也变了，不能按两次帧率相减算收益。详见[分段记录](main-fps-ledger.md#gap-m2-20261230)和[提交门槛交叉实验](metal4-battle-ab.md#gap-m2-20261230)。
+**采用可选的 `saturated_lights`。** 对达到上限的灯光，给原余弦公式传入确切的上限常量。只开这一项对照 T1，主场景顶点阶段从 1.843 降到 1.537 ms，41/42 组更快。整笔作业完成间隔只有 23/42 组更短，独立进程的整帧收益也不稳定。保留 T1 作为对照，发行默认设置不变。见[阶段测量和正确性验证](metal4-battle-ab.md#saturated-m2-20261230)。iPhoneOS 仅验证编译。
 
-- 查看 `raw_720.replay_coverage`。交接前、录制、编码结束至提交、提交调用开始至 GPU 开始分别为 0.685、0.377、0.063、0.858 ms。上笔呈现或查询结束后的空档已经包含在其中。
-- 保持普通提交门槛 64。只改为 128 没有稳定收益。改为 320 后，24 组都少交了批次，平均空档反而增加了 0.169 ms。
+**下一步查后 360 帧的提交空档。** 在 `b5e4072` 的两次 S1 热跑中，前半平均 8.532 ms/帧，后半 10.021 ms/帧。GPU 覆盖增加 0.500 ms，空档增加 0.984 ms，其中 0.516 ms 在录制交接之前。保留 `--late-combat`、普通提交门槛 64 和每个通道只执行一遍。上次直接调大提交门槛没有稳定收益，见[分批对照](metal4-battle-ab.md#gap-m2-20261230)。
 
-计时版对应 `4a47dbe`。后续 `2b9e79b` 更改了亮度通道生成的顶点格式重置，涉及同一个 AOT 源文件。新建包先记录新的 `unit` 和程序摘要，沿用同一图形包重新取对照。上面的帧率未覆盖该变化。
-
-**下一步优先查主场景通道。** 用 `--late-combat --gpu-every 13` 采样的 56 份作业中，1280×720 单颜色 81、深度 260 的通道平均累计 2.753 ms。按相近绘制和索引量比较顶点、片元阶段与完成间隔。首个片元程序不能代表整段开销。若通道缩短但完成间隔不变，按作业核对提交迟到和通道重叠。保持每次只录制一遍，保留查询、谓词和读回。
+- 在 `Submit.c` 的作业取出与首笔编码处、`MetalReplay.m` 的录制交接处按相同作业号与提交序号标时。把 `producer_ms` 拆成等待下一份 GNM 输入和作业内准备，核对慢帧是否集中在其中一项。若主要空档在作业内部，提前取得下一份输入不会解决它。
+- 若交接前空档已很小，按 `queued_ms` 配对提交时刻、上笔 GPU 结束和本笔开始，区分晚提交与已提交后仍在等待。呈现和查询之后的空档属于这些时段的子集。用同一程序和包做交替对照，要求后半完成间隔及最慢 8 个间隔一起改善。
 
 **不要用旧窗口判定首战达到 120 FPS。** 固定 720p、1×、保留运动矢量的短窗口曾得到 138.655 和 132.018 FPS，但两次末帧都在开场对白。按帧号发出的输入得到了确认，游戏进度仍有差异。现在用 `--late-combat` 在原锚点 +2100 开始取完整 720 次输出，单独核对末帧、工作量和最慢区间。参见[重编与实测](metal4-battle-ab.md#retune-m2-20261230)和[主线账本](main-fps-ledger.md#retune-m2-20261230)。
 
@@ -94,13 +92,15 @@ unset G3_AOT_SURFACE_CACHE G3_AOT_HALF_PARTICLES G3_AOT_WAD_BUDGET G3_IOS_FIRST_
 
 W="$EXP/_ios-arm64-build"
 R="$EXP/variant"
-HOME="$EXP/home" G3_OFFLINE_TUNE=alpha,focus,lighting,offsets,packed_lights,rigid_depth,skinning,volume \
+HOME="$EXP/home" G3_OFFLINE_TUNE=alpha,focus,lighting,offsets,packed_lights,rigid_depth,saturated_lights,skinning,volume \
   python3.12 -B tests/mac_retune.py --image "$SHADERS" --bundle "$BUNDLE" \
   --cache "${CACHE:?}" --profile "$PROFILE" --touchnx "$TN" --out "$R"
 python3.12 -B tests/mac_velocity.py build --control-only --work "$W" \
   --resources "$RES" --profile "$PROFILE" --touchnx "$TN" --deps "$DEPS" \
   --shaders "$R/shaders.img" --jobs 4 > "$EXP/build.log" 2>&1
 ```
+
+上面命令构建 S1。复现 T1 时仅去掉 `saturated_lights`，从同一原配对包开始，输出到新的实验目录。两包各自采集和配对，不能互换清单。
 
 先看 `variant/tuning.json`。本机按 SPIR-V 内容摘要匹配后，基础库改动 5 项，补充库改动 62 项，缺失 6 项保留原程序。已改动程序的原始编译、链接结果必须能复现旧 AIR。所有其他程序要核验最终指令。工具只归一化编译器版本和匿名类型编号。改写后的程序仍需实测画面和读回。不要把此图形包作为正式版发布。
 

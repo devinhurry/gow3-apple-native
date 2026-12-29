@@ -30,11 +30,12 @@ LIT_BONES = {
     "f27debe4d56cfc0c", "f6a7b68d36b7546b", "fa174c1b36b7546b",
 }
 BONE_PROGRAMS = MOTION_BONES | DEPTH_BONES | LIT_BONES | SHADOW_BONES
+LIGHT_PROGRAMS = LIT_BONES - {"a43ce4308634f5c0"}
 PASSES = {"focus": {"1b4f84d1cc5f5f9e"}, "volume": {"475a4146e3a74097"},
           "skinning": BONE_PROGRAMS, "offsets": BONE_PROGRAMS, "lighting": LIT_BONES,
           "rigid_depth": DEPTH_BONES,
-          "falloff": LIT_BONES - {"a43ce4308634f5c0"},
-          "packed_lights": LIT_BONES - {"a43ce4308634f5c0"},
+          "falloff": LIGHT_PROGRAMS, "packed_lights": LIGHT_PROGRAMS,
+          "saturated_lights": LIGHT_PROGRAMS,
           "matrix": MATRICES, "cse": MATRICES, "filter": {FILTER}, "alpha": PARTICLES}
 
 
@@ -54,6 +55,8 @@ def enabled():
         raise ValueError("Choose only one light loop pass")
     if lights and not {"lighting", "offsets"} <= result:
         raise ValueError(f"{next(iter(lights))} requires lighting and offsets")
+    if "saturated_lights" in result and "packed_lights" not in result:
+        raise ValueError("saturated_lights requires packed_lights")
     return sorted(result)
 
 
@@ -471,7 +474,24 @@ def falloff_graph(source):
     return hashlib.sha256(graph.encode()).hexdigest()
 
 
-def packed_lights(source):
+def specialize_saturated_light(body):
+    # Once the angle reaches the exact positive scale from the clamp, the
+    # entire cosine expression has a constant input. Let Metal fold that
+    # expression, including the guest's angle conversion. Do not assume
+    # cos(pi) is exactly -1 or change the following accumulation.
+    match, = re.finditer(
+        r"^            float (_\d+) = fma\((\d+\.\d+), fast::clamp\(.*?, 0\.0, 1\.0\), 0\.0\);\n"
+        r"            float (_\d+) = (fma\(1\.0, 1\.0, precise::cos\(.*?\)\));\n", body, re.M)
+    angle, limit, result, expr = match.groups()
+    constant, count = re.subn(rf"\b{angle}\b", limit, expr)
+    if not count:
+        raise ValueError("Missing clamped angle in light falloff")
+    return (body[:match.start(3)] + result + ";\n" +
+            f"            if ({angle} == {limit}) {{ {result} = {constant}; }}\n"
+            f"            else {{ {result} = {expr}; }}\n" + body[match.end():])
+
+
+def packed_lights(source, *, saturated=False):
     if falloff_graph(source) not in FALLOFF_GRAPHS:
         raise ValueError("Unexpected vertex light loops")
     separator = "    for (;;)\n"
@@ -510,7 +530,10 @@ def packed_lights(source):
                 code += f"                {words.pop(0)} = row{offset}.{lane};\n"
         code += "            }\n            else\n            {\n"
         code += "".join("    " + line for line in old.splitlines(True)) + "            }\n"
-        loops[j] = body[:address.end()] + code + body[stop:]
+        math = body[stop:]
+        if saturated:
+            math = specialize_saturated_light(math)
+        loops[j] = body[:address.end()] + code + math
     return separator.join([prefix, *loops])
 
 
@@ -617,7 +640,7 @@ def tune(code, name, options):
         if 'falloff' in options and m[1] in PASSES['falloff']:
             code = reuse_falloff(code.decode()).encode()
         if 'packed_lights' in options and m[1] in PASSES['packed_lights']:
-            code = packed_lights(code.decode()).encode()
+            code = packed_lights(code.decode(), saturated='saturated_lights' in options).encode()
     for option, operation in [('matrix', matrix), ('cse', cse), ('filter', schedule), ('alpha', early_alpha),
                               ('focus', sharp_composite), ('volume', volume_composite)]:
         if option in options and m[1] in PASSES[option]:

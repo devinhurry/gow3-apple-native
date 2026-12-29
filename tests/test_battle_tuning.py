@@ -151,7 +151,12 @@ class Tuning(unittest.TestCase):
             loads = "".join(f"            uint _{10+i} = ssbo_4.data[{int(field, 16)}];\n"
                             for i, field in enumerate(fields))
             loops.append("    for (;;)\n    {\n            uint _1 = _2 * 48u;\n" +
-                         loads + "            _3 = _2 + 1u;\n            float x = 0.0;\n    }\n")
+                         loads + """            _3 = _2 + 1u;
+            float _30 = fma(2.75, fast::clamp(x, 0.0, 1.0), 0.0);
+            float _31 = fma(1.0, 1.0, precise::cos(_30 * abs(_30)));
+            float _300 = fma(scale, _31, sum);
+    }
+""")
         source = "".join(loops) + "    out.gl_Position.x = 0.0;\n"
         name = "clip_g3_53949bccdadafb01_1"
         with patch.object(tune, "FALLOFF_GRAPHS", {tune.falloff_graph(source)}):
@@ -166,10 +171,31 @@ class Tuning(unittest.TestCase):
             self.assertIn("_18 = row4.x;", result)
             self.assertIn("_20 = row4.z;", result)
             self.assertIn("_20 = ssbo_4.data[6];", result)
+            options = ["packed_lights", "saturated_lights"]
+            self.assertNotIn("if (_30 == 2.75)", result)
+            folded = tune.tune(source.encode(), name, options).decode()
+            self.assertEqual(folded.count("if (_30 == 2.75) { _31 = fma(1.0, 1.0, precise::cos(2.75 * abs(2.75))); }"), 5)
+            self.assertEqual(folded.count("else { _31 = fma(1.0, 1.0, precise::cos(_30 * abs(_30))); }"), 5)
+            self.assertEqual(folded.count("float _300 = fma(scale, _31, sum);"), 5)
+            self.assertEqual(folded.count("packed_uint4"), 8)
+            renumbered = source.replace("_30", "_91")
+            self.assertEqual(tune.tune(renumbered.encode(), name, options).decode(), folded.replace("_30", "_91"))
             with self.assertRaisesRegex(ValueError, "light loops"):
                 tune.packed_lights(source.replace("data[6]", "data[7]", 1))
+            with self.assertRaisesRegex(ValueError, "light loops"):
+                tune.tune(source.replace("2.75", "2.5", 1).encode(), name, options)
             for excluded in ("clip_g3_a43ce4308634f5c0_0", name[5:]):
-                self.assertEqual(tune.tune(source.encode(), excluded, ["packed_lights"]), source.encode())
+                self.assertEqual(tune.tune(source.encode(), excluded, options), source.encode())
+
+    def test_saturated_lights_is_explicit_and_requires_packed_reads(self):
+        with patch.dict(os.environ, G3_OFFLINE_TUNE="lighting,offsets,packed_lights,saturated_lights"):
+            self.assertIn("saturated_lights", tune.enabled())
+            for invalid in ("lighting,offsets", "lighting,offsets,falloff", "packed_lights"):
+                os.environ["G3_OFFLINE_TUNE"] = invalid + ",saturated_lights"
+                with self.assertRaises(ValueError):
+                    tune.enabled()
+            del os.environ["G3_OFFLINE_TUNE"]
+            self.assertNotIn("saturated_lights", tune.enabled())
 
     def test_reuse_first_four_light_falloffs(self):
         loops = []

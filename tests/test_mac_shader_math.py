@@ -108,6 +108,27 @@ class MacShaderMath(unittest.TestCase):
         optimized = shader_tuning.tune(source, "clip_g3_3ea8243d8634f5c0_0", ["lighting"])
         self.compare_libraries(source, optimized, "lights")
 
+    def test_saturated_light_cosine(self):
+        # Mix arbitrary bit patterns with a dense sweep across the clamp.
+        # The second scale has a nonzero endpoint to catch a hardcoded zero.
+        source = """#include <metal_stdlib>
+using namespace metal;
+kernel void g3_test_math(const device uint4* input [[buffer(0)]],
+                         device uint4* output [[buffer(1)]],
+                         uint i [[thread_position_in_grid]]) {
+    float x = (i & 1u) ? as_type<float>(input[i].x) : as_type<float>(0x3f7f0000u + (i >> 1));
+            float _1 = fma(3.1415925, fast::clamp(x, 0.0, 1.0), 0.0);
+            float _2 = fma(1.0, 1.0, precise::cos(6.2831855 * fract(abs(fma(_1, 0.15915494, 0.0)))));
+    output[i] = uint4(as_type<uint>(_1), as_type<uint>(_2),
+                      as_type<uint>(fma(_2, _2, x)), uint(x >= 1.0));
+}
+"""
+        for scale in ("3.1415925", "2.75"):
+            with self.subTest(scale=scale):
+                original = source.replace("3.1415925", scale)
+                optimized = shader_tuning.specialize_saturated_light(original)
+                self.compare_libraries(original.encode(), optimized.encode(), "falloff")
+
     def test_local_compute_shader(self):
         path = os.environ.get("G3_SHADER_MATH_REAL_MSL")
         if not path:
