@@ -155,7 +155,7 @@ publishScheduledWritesOnce(op, result)
 
 ## 5. 启用、回退与诊断
 
-当前实现通过 [RenderGraph.h](../packaging/ios/RenderGraph.h) 解析观察和混合开关。下表为最终设计，严格模式与逐项开关仍待实现。后续拟由 [RenderOptions.h](../packaging/ios/RenderOptions.h) 在启动时统一解析，iPhone 诊断入口同步更新 [MobileEnv.c](../packaging/ios/MobileEnv.c)。首版只在诊断构建提供选择，未知值和冲突配置直接报错。Mac 与 iPhone 使用同一份默认策略和阶段清单。
+当前实现通过 [RenderGraph.h](../packaging/ios/RenderGraph.h) 解析观察、混合及严格模式。`--render-graph strict` 只对已接入图的编码分支强制执行，范围见[验证记录](render-graph-validation.md)。下表为最终设计，全流程严格检查和逐项开关仍待完成。后续拟由 [RenderOptions.h](../packaging/ios/RenderOptions.h) 在启动时统一解析，iPhone 诊断入口同步更新 [MobileEnv.c](../packaging/ios/MobileEnv.c)。首版只在诊断构建提供选择，未知值和冲突配置直接报错。Mac 与 iPhone 使用同一份默认策略和阶段清单。
 
 | 模式 | 行为 |
 | --- | --- |
