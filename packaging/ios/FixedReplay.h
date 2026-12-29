@@ -7,6 +7,7 @@ void g3FixedBegin(uint64_t job, uint64_t bytes);
 #import <Metal/Metal.h>
 NSData *g3FixedLibrary(NSURL *url);
 BOOL g3FixedActive(void);
+BOOL g3FixedPostLoad(id<MTL4CommandBuffer> commands,id<MTLTexture> target,unsigned kind);
 void g3FixedVariant(id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> grey);
 void g3FixedDrawState(BOOL blend,BOOL stencil,const uint32_t *color);
 void g3FixedScene(id<MTLTexture> texture);

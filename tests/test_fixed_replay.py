@@ -3,6 +3,7 @@
 import hashlib
 from pathlib import Path
 import plistlib
+import subprocess
 import tempfile
 import unittest
 
@@ -30,6 +31,40 @@ def recording(mode=None):
 
 
 class FixedReplay(unittest.TestCase):
+    def test_post_coverage(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / "coverage"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-I", root / "packaging/ios",
+                            root / "tests/post_coverage.c", "-o", exe], check=True)
+            subprocess.run([exe], check=True)
+
+    def test_load_change_receipts(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                lines.append(line.split()[1].replace("end=", "fixed loads=") + " fill=1 motion=0 depth=1 output=1 composite=0 rays=0 filters=0 checked=100")
+            lines.append(line.replace("variants=5", "variants=3").replace("variants=0", "variants=3"))
+        window = [675, 30, 2, 2]
+        result = battle.fixed_receipt(lines, window, "loads")
+        self.assertEqual(result["active"]["frames"], 2)
+        self.assertEqual(result["frames"][0]["loads"]["depth"], 1)
+        movie = [line.replace("variants=3", "variants=0").replace("sceneBindings=1", "sceneBindings=0")
+                 .replace("fill=1", "fill=0").replace("depth=1", "depth=0").replace("output=1", "output=0")
+                 .replace("checked=100", "checked=0") if "3705" in line else line for line in lines]
+        mixed = battle.fixed_receipt(movie, window, "loads")
+        self.assertEqual(mixed["frames"][1]["scene_bindings"], 0)
+        self.assertEqual(mixed["control"]["frames"], 1)
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt([line.replace("sceneBindings=1", "sceneBindings=0") for line in lines], window, "loads")
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt([line.replace("equal=921600", "equal=921599") if "3705" in line else line
+                                  for line in movie], window, "loads")
+        for old, new in [("motion=0", "motion=1"), ("variants=3", "variants=2"), ("passes=3", "passes=2"),
+                         ("checked=100", "checked=0"), ("output=1", "output=0"), ("loads=3675", "loads=3705")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "loads")
+
     def test_order_controls_and_excluded_warmups(self):
         r = battle.fixed_receipt(recording(), [675, 30, 2, 2])
         self.assertEqual(r["verified_pixels"], 20 * 921600)

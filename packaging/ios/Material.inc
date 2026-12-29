@@ -59,15 +59,16 @@
     if (_textureCapture) keep=NO;
 #endif
     G3PlayExtent logical=g3LogicalSize(source.parentTexture ?: source);
-    id<MTLTexture> copy=nil;
+    // Only retired flight textures may enter the replay pool.
+    id<MTLTexture> copy=keep ? nil : [_replay feedbackTextureFor:source logicalSize:g3PackScene(logical)];
     if (keep && _graphSnapshot && g3RGCanReuse(&_graph,g3RGKey(_graphSnapshot))) {
         G3PlayExtent prior=g3LogicalSize(_graphSnapshot);
         if (logical.width==prior.width && logical.height==prior.height &&
             source.width==_graphSnapshot.width && source.height==_graphSnapshot.height &&
             source.pixelFormat==_graphSnapshot.pixelFormat) copy=_graphSnapshot;
     }
-    BOOL recycled=copy!=nil;
-    if (!copy) {
+    BOOL recycled=keep && copy!=nil;
+    if (keep && !copy) {
         MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:source.pixelFormat
                                                               width:source.width height:source.height mipmapped:NO];
         d.usage=MTLTextureUsageShaderRead;

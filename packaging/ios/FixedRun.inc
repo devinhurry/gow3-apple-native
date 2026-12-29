@@ -26,6 +26,23 @@ void g3FixedDrawState(BOOL blend,BOOL stencil,const uint32_t *color) {
     for (unsigned i=0;i<4;i++) r->a[i+2]=color[i];
 }
 
+// Keep the live reference and arm A on the original Load action. The
+// recorder copies descriptors, so associate the variant after that copy.
+BOOL g3FixedPostLoad(id<MTL4CommandBuffer> commands,id<MTLTexture> target,unsigned kind) {
+    if (!fixedFrame) {
+        const char *mode=getenv("G3_FIXED_CONTROL");
+        return mode && !strcmp(mode,"loads");
+    }
+    if (!fixedFrame->compareLoads) return NO;
+    rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
+        (void)cb;
+        FIXED_REQUIRE(!fixedFrame->pendingLoad && kind && kind<G3CoverageCount);
+        fixedFrame->pendingLoad=target;
+        ++fixedFrame->loadCounts[kind];
+    });
+    return YES;
+}
+
 void g3FixedBegin(uint64_t job,uint64_t bytes) {
     static uint64_t anchor;
     static unsigned start,stride,count,groups;
@@ -38,7 +55,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         FIXED_REQUIRE(sscanf(config,"%u:%u:%u:%u%c",&start,&stride,&count,&groups,&extra)==4);
         FIXED_REQUIRE(start<=1500 && stride && count && count<=720 && groups && groups<=16);
         const char *mode=getenv("G3_FIXED_CONTROL");
-        FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"graph"));
+        FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"graph") || !strcmp(mode,"loads"));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
         anchor=job;
@@ -48,8 +65,9 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     rec_drain();
     FIXED_REQUIRE(g3RecordClaimed && !g3MergeEnabled && !g_rx_enc && !g_rx_npend && !g3RecFailed);
     G3FixedFrame *f=[G3FixedFrame new];
-    f->job=job;
     const char *control=getenv("G3_FIXED_CONTROL");
+    f->compareLoads=control && !strcmp(control,"loads");
+    f->job=job;
     f->graphControl=control && !strcmp(control,"graph");
     f->reuseThrough=UINT64_MAX;
     f->groups=groups;
@@ -68,13 +86,41 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
 // The scene is still rendered in full. Only the composite samples a
 // snapshot, so no blit, CPU wait or extra encoder enters the timed range.
 static void fixedSceneBinding(uint64_t *value,unsigned slot,BOOL raw,unsigned *hits) {
-    if (*value!=fixedFrame->sceneID) return;
+    if (!fixedFrame->sceneID || *value!=fixedFrame->sceneID) return;
     FIXED_REQUIRE(slot==1 && ++*hits==1);
     if (!raw) *value=fixedFrame->referenceID;
 }
 
-static double fixedPlay(BOOL grey,BOOL raw,BOOL restoreState,id<MTLResidencySet> set,
-                        unsigned *variants,unsigned *sceneBindings,unsigned *restored,unsigned *split) {
+// On the two untimed warm-ups, inspect the products before any later
+// encoder can cover them up (or the fixed scene view can mask a change).
+static void fixedPostRead(id<MTL4CommandBuffer> cb,MTL4RenderPassDescriptor *pass,
+                          id<MTLResidencySet> set,NSMutableArray *outputs) {
+    id<MTL4ComputeCommandEncoder> copy=[cb computeCommandEncoder];
+    FIXED_REQUIRE(copy);
+    orderedCompute(copy);
+    for (unsigned i=0;i<2;++i) {
+        MTLRenderPassColorAttachmentDescriptor *a=pass.colorAttachments[i];
+        id<MTLTexture> t=a.texture;
+        if (!t) continue;
+        FIXED_REQUIRE(a.storeAction==MTLStoreActionStore && !a.slice && !a.level &&
+                      t.textureType==MTLTextureType2D && t.sampleCount==1 &&
+                      (t.pixelFormat==MTLPixelFormatBGRA8Unorm || t.pixelFormat==MTLPixelFormatBGRA8Unorm_sRGB ||
+                       t.pixelFormat==MTLPixelFormatR32Float));
+        NSUInteger row=t.width*4;
+        id<MTLBuffer> b=[t.device newBufferWithLength:row*t.height options:MTLResourceStorageModeShared];
+        FIXED_REQUIRE(b);
+        [outputs addObject:b];
+        [set addAllocation:b];
+        [copy copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                   sourceSize:MTLSizeMake(t.width,t.height,1) toBuffer:b destinationOffset:0
+           destinationBytesPerRow:row destinationBytesPerImage:b.length];
+    }
+    [copy endEncoding];
+}
+
+static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencySet> set,
+                        unsigned *variants,unsigned *sceneBindings,unsigned *restored,unsigned *split,
+                        NSMutableArray *outputs) {
     G3FixedFrame *f=fixedFrame;
     id<MTLDevice> dev=g_q4.device;
     __attribute__((objc_precise_lifetime)) id<MTL4CommandAllocator> allocator=[dev newCommandAllocator];
@@ -82,6 +128,7 @@ static double fixedPlay(BOOL grey,BOOL raw,BOOL restoreState,id<MTLResidencySet>
     FIXED_REQUIRE(allocator && f->buffers && f->buffers<=128 && !g_rx_enc && !g_rx_npend);
     const rec_t *calls=f->calls.bytes;
     unsigned n=0,changed=0;
+    MTL4RenderPassDescriptor *inspect=nil;
     id previous=g_rx_cb;
     g_rx_cb=nil;
     for (NSUInteger i=0;i<f->calls.length/sizeof(rec_t);++i) {
@@ -125,11 +172,15 @@ static double fixedPlay(BOOL grey,BOOL raw,BOOL restoreState,id<MTLResidencySet>
             r.a[1]=MTLRenderStageFragment;
             ++*split;
         }
-        if (r.op==RO_R_PSO) {
+        if (r.op==(f->compareLoads ? RO_RE_BEGIN : RO_R_PSO)) {
             id alt=objc_getAssociatedObject(rec_id(r.a[0]),&fixedVariantKey);
             if (alt) {
                 ++changed;
-                if (grey) r.a[0]=(uintptr_t)(__bridge void *)alt;
+                if (variant) r.a[0]=(uintptr_t)(__bridge void *)alt;
+                if (outputs) {
+                    FIXED_REQUIRE(!inspect && r.op==RO_RE_BEGIN);
+                    inspect=rec_id(r.a[0]);
+                }
             }
         }
         if (r.op==RO_T_TEX) fixedSceneBinding(&r.a[1],(unsigned)r.a[2],raw,sceneBindings);
@@ -140,9 +191,14 @@ static double fixedPlay(BOOL grey,BOOL raw,BOOL restoreState,id<MTLResidencySet>
             }
         }
         rec_exec(&r);
+        if (inspect && r.op==RO_END) {
+            fixedPostRead(g_rx_cb,inspect,set,outputs);
+            inspect=nil;
+        }
         if (r.op==RO_RE_BEGIN || r.op==RO_CE_BEGIN) FIXED_REQUIRE(g_rx_enc);
     }
-    FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n==f->buffers);
+    FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n==f->buffers && !inspect);
+    if (outputs) [set commit];
     g_rx_cb=previous;
     *variants=changed;
     // Keep the logical Metal command buffer boundaries. One physical
@@ -169,18 +225,24 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     [set commit];
     NSMutableArray *live=[NSMutableArray array];
     fixedCopy(live,NO,nil);
-    id<MTLTexture> root=f->scene.parentTexture ?: f->scene;
-    FIXED_REQUIRE(root && !root.parentTexture && root!=f->video && root.width==1280 && root.height==720);
-    NSUInteger index=[f->written indexOfObjectIdenticalTo:root];
-    FIXED_REQUIRE(index!=NSNotFound);
-    id<MTLTexture> snapshot=live[index];
-    f->sceneView=[snapshot newTextureViewWithPixelFormat:f->scene.pixelFormat textureType:MTLTextureType2D
-                                                levels:NSMakeRange(0,1) slices:NSMakeRange(0,1) swizzle:f->scene.swizzle];
-    FIXED_REQUIRE(f->sceneView);
-    f->referenceID=f->sceneView.gpuResourceID._impl;
-    FIXED_REQUIRE(f->referenceID && f->sceneID && f->referenceID!=f->sceneID);
-    [set addAllocation:snapshot];
-    [set commit];
+    // A movie or overlay-only job can write VideoOut without invoking
+    // the scene composite. Compare all its native bindings unmodified.
+    if (!f->scene) {
+        FIXED_REQUIRE(f->compareLoads && !f->sceneID && !f->loadCounts[G3CompositeColor]);
+    } else {
+        id<MTLTexture> root=f->scene.parentTexture ?: f->scene;
+        FIXED_REQUIRE(root && !root.parentTexture && root!=f->video && root.width==1280 && root.height==720);
+        NSUInteger index=[f->written indexOfObjectIdenticalTo:root];
+        FIXED_REQUIRE(index!=NSNotFound);
+        id<MTLTexture> snapshot=live[index];
+        f->sceneView=[snapshot newTextureViewWithPixelFormat:f->scene.pixelFormat textureType:MTLTextureType2D
+                                                    levels:NSMakeRange(0,1) slices:NSMakeRange(0,1) swizzle:f->scene.swizzle];
+        FIXED_REQUIRE(f->sceneView);
+        f->referenceID=f->sceneView.gpuResourceID._impl;
+        FIXED_REQUIRE(f->referenceID && f->sceneID && f->referenceID!=f->sceneID);
+        [set addAllocation:snapshot];
+        [set commit];
+    }
     NSUInteger bytes=5120*720;
     id<MTLBuffer> reference=[dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
     id<MTLBuffer> readback=[dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
@@ -189,8 +251,10 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     uint32_t *pixel=reference.contents;
     NSUInteger j=1;
     while (j<bytes/4 && pixel[j]==pixel[0]) ++j;
-    FIXED_REQUIRE(j<bytes/4);
+    FIXED_REQUIRE(j<bytes/4 || !f->scene);
     unsigned variants=0,binds=0;
+    NSMutableArray *baseline=nil;
+    NSUInteger checked=0;
     const char *mode=getenv("G3_FIXED_CONTROL");
     BOOL isolate=mode && !strcmp(mode,"isolate");
     NSMutableData *first=isolate ? [NSMutableData dataWithLength:bytes] : nil;
@@ -199,17 +263,36 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     for (unsigned i=0;i<2+4*f->groups;++i) @autoreleasepool {
         unsigned step=i-2;
         BOOL raw=isolate && !(i&1);
-        BOOL grey=!mode && (i<2 ? i==1 : ((step%4==1 || step%4==2) ^ ((step/4)&1)));
+        BOOL armB=(i<2 ? i==1 : ((step%4==1 || step%4==2) ^ ((step/4)&1)));
+        BOOL variant=(!mode || f->compareLoads) && armB;
         unsigned changed=0,sceneBindings=0;
-        BOOL restore=f->graphControl && (i<2 ? i==1 : ((step%4==1 || step%4==2) ^ ((step/4)&1)));
+        NSMutableArray *outputs=f->compareLoads && i<2 ? [NSMutableArray array] : nil;
+        BOOL restore=f->graphControl && armB;
         unsigned restored=0,split=0;
-        double ms=fixedPlay(grey,raw,restore,set,&changed,&sceneBindings,&restored,&split);
+        double ms=fixedPlay(variant,raw,restore,set,&changed,&sceneBindings,&restored,&split,outputs);
         if (f->graphControl) {
             FIXED_REQUIRE(restore ? restored>0 : !restored && !split);
             fprintf(stderr,"fixed graph=%llu index=%u state=%u tables=%u\n",f->job,i,restored,split);
         }
+        if (outputs) {
+            FIXED_REQUIRE(outputs.count==changed+f->loadCounts[G3CompositeColor]);
+            if (!i) baseline=outputs;
+            else {
+                FIXED_REQUIRE(baseline.count==outputs.count);
+                for (NSUInteger k=0;k<outputs.count;++k) {
+                    id<MTLBuffer> a=baseline[k],b=outputs[k];
+                    if (a.length!=b.length || memcmp(a.contents,b.contents,a.length))
+                        g3RecordFatal("fixed attachment mismatch job=%llu index=%lu",f->job,k);
+                    checked+=a.length/4;
+                    [set removeAllocation:a];
+                    [set removeAllocation:b];
+                }
+                [set commit];
+                baseline=nil;
+            }
+        }
         if (!i) { variants=changed; binds=sceneBindings; }
-        FIXED_REQUIRE(variants==changed && binds==sceneBindings && binds==1);
+        FIXED_REQUIRE(variants==changed && binds==sceneBindings && binds==(f->scene ? 1u : 0u));
         fixedCopy(nil,NO,readback);
         uint32_t *other=readback.contents;
         if (raw) {
@@ -229,7 +312,16 @@ static void fixedFinish(id<MTLResidencySet> arena) {
             g3RecordFatal("fixed mismatch job=%llu index=%u live=%u variants=%u sceneBindings=%u",f->job,i,diff,changed,sceneBindings);
         }
         fprintf(stderr,"fixed sample=%llu index=%u arm=%c variants=%u ms=%.6f equal=921600\n",
-                f->job,i,grey ? 'B' : 'A',variants,ms);
+                f->job,i,variant ? 'B' : 'A',variants,ms);
+    }
+    if (f->compareLoads) {
+        unsigned *c=f->loadCounts;
+        unsigned total=0;
+        for (unsigned k=1;k<G3CoverageCount;++k) total+=c[k];
+        FIXED_REQUIRE(!f->pendingLoad && variants==total);
+        fprintf(stderr,"fixed loads=%llu fill=%u motion=%u depth=%u output=%u composite=%u rays=%u filters=%u checked=%lu\n",f->job,
+                c[G3FillColor],c[G3MotionColor],c[G3DepthColor],c[G3OutputColor],
+                c[G3CompositeColor],c[G3RayColor],c[G3FilterColor],checked);
     }
     fixedCopy(live,YES,nil);
     fprintf(stderr,"fixed end=%llu sceneBindings=%u\n",f->job,binds);

@@ -71,6 +71,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 // Stable over encoder/segment cuts. Zero outside an active submission.
 @property(nonatomic,readonly) uint64_t uploadEpoch;
 - (G3Range)allocate:(NSUInteger)bytes;
+// Full-surface attachment feedback only. Never published as a guest surface.
+- (id<MTLTexture>)feedbackTextureFor:(id<MTLTexture>)source logicalSize:(uint64_t)size;
 - (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)track:(id)key kind:(unsigned)kind address:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)valid:(id)key;
@@ -80,6 +82,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)registerTextureTarget:(uintptr_t)address bytes:(NSUInteger)bytes owner:(id)owner;
 - (BOOL)validTextureTarget:(uintptr_t)address owner:(id)owner status:(G3ColorStatus *)status;
 - (void)storedTextureTarget:(uintptr_t)address owner:(id)owner;
+// A color fill may pass a pending D32S8 clear only on independent physical storage.
+- (BOOL)independentFill:(uintptr_t)color depth:(uintptr_t)depth stencil:(uintptr_t)stencil;
 - (BOOL)textureTargetStamp:(G3TextureTargetStamp *)stamp address:(uintptr_t)address;
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
 // Read only: never consumes pending EOP publications.

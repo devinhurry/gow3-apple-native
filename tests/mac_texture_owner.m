@@ -8,11 +8,13 @@
 #include "DualColorLayout.h"
 #include <stdatomic.h>
 #import "TextureUsage.h"
-#import "TextureUpgrade.h"
+#import "RenderGraphTexture.h"
+#import "FrameGraph.h"
 #import "DepthResolve.h"
 #import "TextureOwnerState.h"
 #import "Bootstrap.h"
 #import "PassPlanner.h"
+#import "QueueOrder.h"
 #import "OwnerHelpers.inc"
 #include "GeometryPass.inc"
 #include <string.h>
@@ -105,6 +107,9 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     id<MTLDevice> _device;
     G3MetalReplay *_replay;
     G3SurfaceMap _surfaceMap;
+    G3RenderGraph _graph;
+    id<MTLTexture> _graphSnapshot;
+    BOOL _textureCapture;
     G3PlayExtent _guestSize, _scene;
     BOOL _traceRejectedColor;
     G3TextureUsageMode _textureUsageMode;
@@ -129,6 +134,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
 #include "OwnerFinish.inc"
 #include "TextureOwnership.inc"
 #include "OwnerResolve.inc"
+#include "OwnerCopy.inc"
 
 - (BOOL)exercise:(id<MTLDevice>)device recording:(BOOL)recording {
     NSError *error=nil;
@@ -192,6 +198,20 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     remap+=1024; generation+=2;
     CHECK([_replay dualColorBacking:0x1000 bytes:512 physical:NULL]==generation);
     CHECK([_replay registerTextureTarget:0x2000 bytes:256 owner:nil]);
+    CHECK([_replay registerTextureTarget:0x1200 bytes:256 owner:nil]);
+    CHECK([_replay independentFill:0x1200 depth:0x2000 stencil:0x1100]);
+    CHECK(![_replay independentFill:0x1200 depth:0x2000 stencil:0x11ff]);
+    CHECK(![_replay independentFill:0x1200 depth:0x2000 stencil:0x2200]);
+    CHECK(![_replay independentFill:0x1200 depth:0x2000 stencil:0]);
+    CHECK(![_replay independentFill:0x1200 depth:0x1200 stencil:0x1100]);
+    CHECK(![_replay independentFill:0x1200 depth:0x1800 stencil:0x1100]);
+    CHECK([_replay registerTextureTarget:0x2080 bytes:512 owner:nil]);
+    CHECK(![_replay independentFill:0x1200 depth:0x2080 stencil:0x1800]);
+    movingMapping=YES;
+    CHECK(![_replay independentFill:0x1200 depth:0x2000 stencil:0x1100]);
+    movingMapping=NO;
+    [_replay forget:@0x2080];
+    [_replay forget:@0x1200];
     CHECK(![_replay dualColorBacking:0x1000 bytes:512 physical:NULL]);
     [_replay forget:@0x2000];
     movingMapping=YES;
@@ -706,6 +726,53 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     CHECK([_replay submit:YES error:&error]);
     const uint8_t *pixel=pixels.contents;
     CHECK(pixel[1]==255 && pixel[3]==255 && pixel[257]==255 && pixel[259]==255);
+    // Attachment feedback cannot recycle a live copy. After retirement,
+    // verify the same physical texture receives all new pixels. A logical
+    // resize must not inherit scene metadata from a previous borrower.
+    MTLTextureDescriptor *spec=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                 width:64 height:2 mipmapped:NO];
+    spec.storageMode=MTLStorageModeShared;
+    spec.usage=MTLTextureUsageShaderRead;
+    id<MTLTexture> input=[device newTextureWithDescriptor:spec], previous=nil;
+    CHECK(input);
+    for (unsigned k=0;k<4;++k) {
+        uint32_t pattern[128];
+        for (unsigned i=0;i<128;++i) pattern[i]=(k+1)*65536+i;
+        if (k==2) g3TagScene(input,(G3PlayExtent){128,4});
+        if (k==3) {
+            spec.pixelFormat=MTLPixelFormatRGBA8Unorm;
+            input=[device newTextureWithDescriptor:spec];
+            CHECK(input);
+            g3TagScene(input,(G3PlayExtent){128,4});
+        }
+        [input replaceRegion:MTLRegionMake2D(0,0,64,2) mipmapLevel:0 withBytes:pattern bytesPerRow:256];
+        CHECK([_replay begin:&error]);
+        id<MTLTexture> snapshot=[self readableCopy:input];
+        CHECK(snapshot && snapshot.pixelFormat==input.pixelFormat && snapshot.storageMode==MTLStorageModePrivate);
+        CHECK((snapshot==previous)==(k==1));
+        CHECK(g3SameSize(g3LogicalSize(input),g3LogicalSize(snapshot)));
+        if (!k) {
+            id<MTLTexture> secondCopy=[self readableCopy:input];
+            CHECK(secondCopy && secondCopy!=snapshot);
+        }
+        [_replay.residency addAllocation:pixels];
+        copy=[_replay.commands computeCommandEncoder];
+        CHECK(copy);
+        orderedCompute(copy);
+        [copy copyFromTexture:snapshot sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                   sourceSize:MTLSizeMake(64,2,1) toBuffer:pixels destinationOffset:0
+         destinationBytesPerRow:256 destinationBytesPerImage:512];
+        [copy endEncoding];
+        [_replay encoded:@[pixels,snapshot]];
+        CHECK([_replay submit:YES error:&error]);
+        CHECK(!memcmp(pixels.contents,pattern,sizeof(pattern)));
+        previous=snapshot;
+    }
+    CHECK([_replay begin:&error]);
+    CHECK([_replay reclaimSampledTextures]>=previous.allocatedSize && previous.allocatedSize);
+    id<MTLTexture> fresh=[self readableCopy:input];
+    CHECK(fresh && fresh!=previous);
+    CHECK([_replay submit:YES error:&error]);
     printf("PASS: 193 surfaces and scaled readback mode=%u recording=%d\n",mode,recording);
     return YES;
 }

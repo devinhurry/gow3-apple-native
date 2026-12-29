@@ -108,6 +108,8 @@ enum { G3QueryBatchMax=64 };
     G3VisibilitySpans querySpans;
     G3QueryBatch *pendingQueries;
     G3MeshQueries *mesh;
+    id<MTLTexture> feedback;
+    uint64_t feedbackSize;
     G3Span writes[32];
     unsigned writeCount;
     uint64_t mapping;
@@ -325,6 +327,9 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     id<MTL4CommandQueue> _queue;
     G3Timeline *_timeline;
     G3Flight *_slots[G3PostCount], *_active;
+    id<MTLTexture> _idleFeedback;
+    uint64_t _idleFeedbackSize;
+    _Atomic unsigned _feedbackHits,_feedbackAllocations;
     NSUInteger _flightCapacity;
     G3PhysicalIndex _index;
     NSMutableDictionary<id,G3Region *> *_regions;
@@ -513,6 +518,16 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     // A later submission can share this allocator. Only the allocator
     // selector may reset it after the *last* borrower has completed.
     for (unsigned i=0;i<f->writeCount;i++) g3IndexUpdate(&_index,&f->writes[i],0);
+    // Return at most one snapshot, after the last GPU reader and all
+    // completion work for this flight. A second copy in a flight is private.
+    if (f->feedback) {
+        if (!_idleFeedback && !_pressure.over &&
+            atomic_load_explicit(&g3MemoryLevel,memory_order_relaxed)==G3MemoryNormal) {
+            _idleFeedback=f->feedback;
+            _idleFeedbackSize=f->feedbackSize;
+        }
+        f->feedback=nil;
+    }
     f->mesh=nil;
     f->writeCount=0;
     f->mapping=0;
@@ -612,6 +627,30 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
         if (_recording) g_rx_cb=_active.commands;
     }
     return YES;
+}
+
+- (id<MTLTexture>)feedbackTextureFor:(id<MTLTexture>)source logicalSize:(uint64_t)size {
+    if (!_active || !source || source.sampleCount!=1 || !size || source.device!=_device) return nil;
+    id<MTLTexture> copy=_idleFeedback;
+    _idleFeedback=nil;
+    if (copy && copy!=source && copy!=source.parentTexture && _idleFeedbackSize==size &&
+        copy.pixelFormat==source.pixelFormat && copy.width==source.width && copy.height==source.height) {
+        if (_profile) ++_feedbackHits;
+    } else {
+        copy=nil;
+        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:source.pixelFormat
+                                                                                 width:source.width height:source.height mipmapped:NO];
+        d.usage=MTLTextureUsageShaderRead;
+        d.storageMode=MTLStorageModePrivate;
+        copy=[_device newTextureWithDescriptor:d];
+        if (!copy) return nil;
+        if (_profile) ++_feedbackAllocations;
+    }
+    if (!_active->feedback) {
+        _active->feedback=copy;
+        _active->feedbackSize=size;
+    }
+    return copy;
 }
 
 - (void)encoded:(NSArray *)objects {
@@ -1420,6 +1459,19 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     return YES;
 }
 
+- (BOOL)independentFill:(uintptr_t)color depth:(uintptr_t)depth stencil:(uintptr_t)stencil {
+    if (!color || !depth || !stencil || color==depth || color==stencil) return NO;
+    [self consumePostedWrites];
+    G3TextureTargetStamp a,z;
+    if (![self snapshotTextureTarget:&a address:color] || ![self snapshotTextureTarget:&z address:depth] ||
+        a.map!=z.map || (a.lo<z.hi && z.lo<a.hi)) return NO;
+    // GNM D32 has a separate one-byte stencil plane per depth sample.
+    // Only the depth range is in the target registry.
+    uint64_t lo,capacity,epoch,bytes=(z.hi-z.lo)/4;
+    return !((z.hi-z.lo)%4) && g3StableResourceWindow(stencil,bytes,&lo,&capacity,&epoch) &&
+           epoch==a.map && (a.hi<=lo || lo+bytes<=a.lo);
+}
+
 
 // The GNM encoder owns both indexes. The slot saves only the map lookup.
 // All hits must still check posted writes, aliases and the current VA mapping.
@@ -1476,6 +1528,7 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     const G3MemoryLevel level=atomic_load_explicit(&g3MemoryLevel,memory_order_relaxed);
     uint64_t target=g3CacheSweep(&_cachePressure,_useTime,available,level,charged,_memoryPolicy.budget);
     uint64_t bytes=_textureBytes;
+    if (purge || target || level!=G3MemoryNormal || available<G3HeadroomLow) _idleFeedback=nil;
     if (!purge && target && bytes) {
         // nxnative-style proactive trim. Reuse the same age and completion
         // checks as budget eviction. Never lower the configured cache budget.
@@ -1520,7 +1573,9 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     // never the last GPU reader's completion fence.
     ps4_texcache_policy policy=_texturePolicy;
     policy.press_ns=0;
-    return [self trimSampled:policy purge:YES limit:UINT64_MAX];
+    uint64_t feedbackBytes=_idleFeedback.allocatedSize;
+    _idleFeedback=nil;
+    return [self trimSampled:policy purge:YES limit:UINT64_MAX]+feedbackBytes;
 }
 
 - (uint64_t)trimSampled:(ps4_texcache_policy)policy purge:(int)purge limit:(uint64_t)limit {
@@ -2018,6 +2073,9 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     uint64_t nullInputs=atomic_exchange(&_zeroBinds,0);
     if (nullInputs) printf("Metal 4 null vertex inputs at %u: %.1f bindings, %.3f MiB reused per output\n",
          _frames,nullInputs/60.,atomic_exchange(&_zeroBytes,0)/(60.*1048576.));
+    if (_feedbackHits || _feedbackAllocations) {
+        printf("Metal 4 feedback snapshots cumulative: reuse=%u allocations=%u\n",_feedbackHits,_feedbackAllocations);
+    }
     printf("Metal 4 sampled textures at %u: %.1f hits, %.1f uploads (%.2f MiB), %.1f stale, %.1f untracked, %.1f evictions per output, %.1f MiB cached\n",
         _frames,atomic_exchange(&_hits,0)/60.,atomic_exchange(&_misses,0)/60.,
         atomic_exchange(&_uploads,0)/(60.*1048576.),atomic_exchange(&_stale,0)/60.,
