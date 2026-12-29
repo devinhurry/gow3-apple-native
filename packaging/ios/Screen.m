@@ -159,6 +159,7 @@ static void requestDraw(MTKView *view) {
 #include "GeometryPass.inc"
 #import "RenderGraphMetal.h"
 #import "RenderGraphVideo.h"
+#include "RenderGraphPresent.inc"
 #include "RenderGraphEvents.h"
 #include "TextureOwnerState.h"
 
@@ -331,6 +332,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3RenderGraph _graph;
     G3VideoGraph _videoGraph;
     id<MTLBuffer> _fullCrop;
+    G3PresentPool *_presentPool;
     G3GraphCompletion *_graphCompletion;
     id<MTLComputePipelineState> _predicatePipeline;
     id<MTLBuffer> _predicateCounts;
@@ -3770,7 +3772,8 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         if (g3RGExecuting(_graph.mode)) {
             const float full[]={1,1};
             _fullCrop=[_device newBufferWithBytes:full length:sizeof(full) options:MTLResourceStorageModeShared];
-            if (!_fullCrop) return NO;
+            _presentPool=[G3PresentPool new];
+            if (!_fullCrop || !_presentPool) return NO;
         }
     }
 #if TARGET_OS_IOS
@@ -4096,12 +4099,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     float crop[] = {fminf(1,aspect), fminf(1,1/aspect)};
     id<MTLBuffer> uv = _fullCrop && aspect==1 ? _fullCrop : [_device newBufferWithBytes:crop length:sizeof(crop) options:MTLResourceStorageModeShared];
     if (!uv) return NO;
-    MTL4ArgumentTableDescriptor *layout = [MTL4ArgumentTableDescriptor new];
-    layout.maxBufferBindCount = 1;
-    layout.maxTextureBindCount = 1;
-    id<MTL4ArgumentTable> table = [_device newArgumentTableWithDescriptor:layout error:error];
-    if (!table) return NO;
-    [table setAddress:uv.gpuAddress atIndex:0];
+    BOOL spatialPass=NO;
     id<MTLTexture> sampled=source;
 #if G3_PLAY_ASPECT
     id<MTL4FXSpatialScaler> fx=nil;
@@ -4127,6 +4125,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
                 g3RenderLog("Metal 4 MetalFX spatial %lux%lu -> %ux%u",(unsigned long)source.width,
                             (unsigned long)source.height,size.width,size.height);
             sampled=fx.outputTexture;
+            spatialPass=YES;
         } else if (cached) {
             g3RenderLog("Metal 4 output linear %lux%lu -> %lux%lu",(unsigned long)source.width,
                 (unsigned long)source.height,(unsigned long)target.width,(unsigned long)target.height);
@@ -4135,19 +4134,46 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         else _spatialScaler=fx;
     }
 #endif
+    G3PresentPool *pool=_presentPool;
+    if (_graph.mode && !g3RGPresentValid(_device,source,sampled,target,spatialPass)) return NO;
+    if (drawable && !drawable.layer.residencySet) return NO;
+    G3PresentBatch *storage=[pool take];
+    id<MTL4CommandAllocator> allocator;
+    id<MTL4CommandBuffer> commands;
+    id<MTL4ArgumentTable> table;
+    id<MTLResidencySet> resources;
+    if (storage) {
+        allocator=storage->allocator;
+        commands=storage->commands;
+        table=storage->table;
+        resources=storage->resources;
+    } else {
+        MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
+        layout.maxBufferBindCount=1;
+        layout.maxTextureBindCount=1;
+        table=[_device newArgumentTableWithDescriptor:layout error:error];
+        if (!table) return NO;
+        resources=[_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+        if (!resources) return NO;
+        allocator=[_device newCommandAllocator];
+        commands=[_device newCommandBuffer];
+        if (!allocator || !commands) return NO;
+        if (pool) {
+            storage=[G3PresentBatch new];
+            if (!storage) return NO;
+            storage->allocator=allocator;
+            storage->commands=commands;
+            storage->table=table;
+            storage->resources=resources;
+        }
+    }
+    [table setAddress:uv.gpuAddress atIndex:0];
     [table setTexture:sampled.gpuResourceID atIndex:0];
-
-    id<MTLResidencySet> resources = [_device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new]
-                                                                    error:error];
-    if (!resources) return NO;
     [resources addAllocation:uv];
     [resources addAllocation:source];
     if (sampled!=source) [resources addAllocation:sampled];
     if (!drawable) [resources addAllocation:target];
     [resources commit];
-    id<MTL4CommandAllocator> allocator = [_device newCommandAllocator];
-    id<MTL4CommandBuffer> commands = [_device newCommandBuffer];
-    if (!allocator || !commands || (drawable && !drawable.layer.residencySet)) return NO;
     [commands beginCommandBufferWithAllocator:allocator];
     [commands useResidencySet:resources];
     if (drawable) [commands useResidencySet:drawable.layer.residencySet];
@@ -4194,6 +4220,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #endif
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         (void)inFlight;
+        if (pool && !feedback.error) [pool recycle:storage];
         if (retire) retire(); // even if a scene transition suppresses the app completion below
 #if G3_NX_AGGREGATES
         if (gamePresent && !feedback.error && feedback.GPUStartTime>0)
