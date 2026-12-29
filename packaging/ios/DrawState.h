@@ -31,12 +31,15 @@ typedef struct {
     MTLResourceID textures[G3StageTextureLimit], samplers[G3StageTextureLimit];
     // batch.objects owns them until encoded; only compare identity in this pass.
     __unsafe_unretained id textureOwners[G3StageTextureLimit], samplerOwners[G3StageTextureLimit];
-    uint32_t images, states;
+    uint32_t images, states, drawImages;
 } G3TableShadow;
 _Static_assert(G3StageTextureLimit <= 32,"texture and sampler validity masks must fit");
 static G3TableShadow g3Tables[2];
 static uint64_t g3Generation;
 static void g3PrepareDraw(BOOL newEncoder,id<MTL4ArgumentTable> v,id<MTL4ArgumentTable> f) {
+    // Valid slot masks span the encoder. A graph node sees only the slots
+    // visited by this binding attempt, including hits in the shadow table.
+    g3Tables[0].drawImages=g3Tables[1].drawImages=0;
     uint64_t generation=runtime_memory_metal_generation();
     if (newEncoder) {
         g_ed.ok=0;
@@ -61,6 +64,7 @@ static BOOL g3TableImage(id<MTL4ArgumentTable> table,NSUInteger i,MTLResourceID 
     uint32_t *valid=sampler ? &state->states : &state->images;
     __unsafe_unretained id *owners=sampler ? state->samplerOwners : state->textureOwners;
     uint32_t bit=1u<<i;
+    if (!sampler) state->drawImages|=bit;
     if ((*valid&bit) && !memcmp(&last[i],&resource,sizeof(resource))) {
         if (owners[i]==owner) return NO;
         // Different Objective-C wrapper for the same ID must be retained (and
@@ -134,7 +138,7 @@ static void g3ApplyDepthBias(id<MTL4RenderCommandEncoder> en,const uint32_t *c) 
 
 static BOOL g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineState> ps,
                         id<MTLDepthStencilState> cur_ds,const G3Draw *draw,const float *vp,BOOL symmetric,
-                        id<MTLTexture> surface,G3PlayExtent logical) {
+                        id<MTLTexture> surface,G3PlayExtent logical,unsigned unused) {
     const uint32_t *c=draw->context;
     struct { uint32_t st_ref[2]; float blend_color[4]; } S;
     if (!g3StencilReferences(c,S.st_ref)) return NO;
@@ -168,8 +172,12 @@ static BOOL g3ApplyDraw(id<MTL4RenderCommandEncoder> en,id<MTLRenderPipelineStat
     int cu=c[0x205]&1 ? MTLCullModeFront : c[0x205]&2 ? MTLCullModeBack : MTLCullModeNone;
     int cl=!(c[0x204]&(3u<<26));
     // The reference also depends on the opcodes and the back-face enable.
-    g_ed_dirty=draw->dirty|ED_SREF;
+    // Skip dynamic constants which the selected pipeline cannot consume.
+    // Force revalidation next time, even if the guest dirty bit has cleared.
+    g_ed.ok|=unused;
+    g_ed_dirty=(draw->dirty|ED_SREF)&~unused;
 #include "third_party/nxnative/dm/gfx/nvn/apply.inc"
+    g_ed.ok&=~unused;
     g3ApplyDepthBias(en,c);
     return YES;
 }

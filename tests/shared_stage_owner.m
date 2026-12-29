@@ -9,10 +9,16 @@
 static uint64_t gen=2;
 uint64_t runtime_memory_metal_generation(void) { return gen; }
 @interface Spy:NSObject
-@property NSUInteger writes,width,height;
+@property NSUInteger writes,width,height,blend,stencil;
 @property float units,slope,clamp;
 @end
 @implementation Spy
+- (void)setBlendColorRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha {
+    (void)red; (void)green; (void)blue; (void)alpha; _blend++;
+}
+- (void)setStencilFrontReferenceValue:(uint32_t)front backReferenceValue:(uint32_t)back {
+    (void)front; (void)back; _stencil++;
+}
 - (void)setAddress:(MTLGPUAddress)address atIndex:(NSUInteger)index { (void)address; (void)index; _writes++; }
 - (void)setTexture:(MTLResourceID)value atIndex:(NSUInteger)index { (void)value; (void)index; _writes++; }
 - (void)setSamplerState:(MTLResourceID)value atIndex:(NSUInteger)index { [self setTexture:value atIndex:index]; }
@@ -20,6 +26,26 @@ uint64_t runtime_memory_metal_generation(void) { return gen; }
     _units=units; _slope=slope; _clamp=clamp; _writes++;
 }
 @end
+
+static void testStateHandoff(void) {
+    Spy *en=[Spy new];
+    uint32_t c[1024]={0};
+    G3Draw d={.context=c,.width=4,.height=4};
+    float vp[6]={2,2,2,2,1,0};
+    g3PrepareDraw(YES,nil,nil);
+    g_ed.ok=ED_ALL_DYN;
+    g_ed.cull=MTLCullModeNone;
+    g_ed.wind=MTLWindingCounterClockwise;
+    g_ed.clip=1;
+    G3PlayExtent extent={4,4};
+    assert(g3ApplyDraw((id)en,nil,nil,&d,vp,NO,nil,extent,ED_BLEND|ED_SREF));
+    assert(!en.blend && !en.stencil && !(g_ed.ok&(ED_BLEND|ED_SREF)));
+    // No guest dirty bit: the reference path still has to restore both slots.
+    assert(g3ApplyDraw((id)en,nil,nil,&d,vp,NO,nil,extent,0));
+    assert(en.blend==1 && en.stencil==1);
+    assert(g3ApplyDraw((id)en,nil,nil,&d,vp,NO,nil,extent,0));
+    assert(en.blend==1 && en.stencil==1);
+}
 
 static void testStencil(void) {
     uint32_t c[1024]={0},refs[2];
@@ -72,6 +98,7 @@ static void testDepthBias(void) {
 
 int main(void) { @autoreleasepool {
     testStencil();
+    testStateHandoff();
     testDepthBias();
     Spy *v=[Spy new],*f=[Spy new],*a=[Spy new],*b=[Spy new];
     id<MTL4ArgumentTable> vt=(id)v,ft=(id)f;
@@ -80,7 +107,9 @@ int main(void) { @autoreleasepool {
     assert(g3TableImage(vt,1,rid,NO,a) && !g3TableImage(vt,1,rid,NO,a));
     g_enc_pso=(id)a;
     g3PrepareDraw(NO,vt,ft);
+    assert(!g3Tables[0].drawImages && !g3Tables[1].drawImages);
     assert(!g3TableImage(vt,1,rid,NO,a) && v.writes==1);
+    assert(g3Tables[0].drawImages==2 && !g3Tables[1].drawImages);
     assert(g3TableImage(vt,1,rid,NO,b) && v.writes==1);
     assert(g3TableImage(ft,1,rid,NO,a) && f.writes==1);
     assert(g3TableImage(vt,1,rid,YES,a) && v.writes==2);

@@ -81,7 +81,7 @@ static void rayMirror(G3Pass *batch,const G3Draw *draw,id<MTLRenderPipelineState
     [en setArgumentTable:f atStages:MTLRenderStageFragment];
     RAY_CHECK(alt);
     [objects addObject:alt];
-    RAY_CHECK(g3ApplyDraw(en,alt,depthState,draw,vp,symmetric,batch.base,batch->logicalColor));
+    RAY_CHECK(g3ApplyDraw(en,alt,depthState,draw,vp,symmetric,batch.base,batch->logicalColor,0));
     MTLPrimitiveType prim=draw->strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;
     [en drawPrimitives:prim vertexStart:offsets.vertex vertexCount:draw->index_count
          instanceCount:1 baseInstance:offsets.instance];

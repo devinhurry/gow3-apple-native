@@ -154,6 +154,7 @@ static void requestDraw(MTKView *view) {
 }
 
 #include "GeometryPass.inc"
+#import "RenderGraphMetal.h"
 #include "TextureOwnerState.h"
 
 // Index the immutable offline program library by its GCN id, using the
@@ -312,6 +313,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3EopSnapshot *_readingEop; // only serial VideoOut consumes this slot
 #endif
     G3Pass *_pass;
+    G3RenderGraph _graph;
     id<MTLComputePipelineState> _predicatePipeline;
     id<MTLBuffer> _predicateCounts;
     unsigned _predicateSlot;
@@ -2888,6 +2890,14 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
             g3AirUiTraceDraw(draw,"stock_draw_requested",slot,slot<16 ? screen->_targets[slot] : nil,nil,NULL,0);
 #endif
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
+        if (screen->_graph.mode) {
+            if (!ok) screen->_graph.failed=true;
+            else if (!draw->context) {
+                G3RGKind kind=draw->depth_sync ? G3RGDepthSync : draw->depth_samples ? G3RGClear :
+                    draw->compute_path==G3CSCopy ? G3RGCopy : draw->cs ? G3RGCompute : G3RGPost;
+                ok=g3RGEvent(&screen->_graph,kind);
+            }
+        }
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
         // A registered writer has published its enqueue note by now.
         // Geometry can still be buffered; invalidate rather than infer it.
@@ -2932,6 +2942,7 @@ static int finishGeometry(void *context,int wait) {
         NSError *error=nil;
 #if G3_PLAY_ASPECT
         if (wait==G3_FRAME_START) {
+            if (!g3RGEvent(&screen->_graph,G3RGFlush)) return 0;
             if (screen->_textureCapture) {
                 if (![screen drainFor:G3Readback error:&error]) {
                     screen->_textureCapture=nil;
@@ -2951,6 +2962,7 @@ static int finishGeometry(void *context,int wait) {
         }
 #endif
         if (screen->_ps4ComputeEncoder) [screen finishPS4Compute];
+        if (!g3RGEvent(&screen->_graph,G3RGFlush)) return 0;
         if (wait==G3_END_COMPUTE) return 1;
         G3Reason reason=wait==G3_END_PASS ? G3Barrier : wait==G3_SEAL ? G3Submit :
                         wait==G3_QUERY ? G3Query : wait==G3_PREDICATE ? G3Predicate :
@@ -2960,6 +2972,13 @@ static int finishGeometry(void *context,int wait) {
         else if (ok && wait!=G3_END_PASS) ok=[screen drainFor:reason error:&error];
         // Only a completed GNM job boundary starts a new allocator epoch.
         if (ok && (wait==G3_SEAL || wait==G3_QUERY)) {
+            if (screen->_graph.mode && !(++screen->_graph.stats.jobs%60)) {
+                const __typeof__(screen->_graph.stats) *s=&screen->_graph.stats;
+                g3RenderLog("render-graph mode=%u ops=%llu geometry=%llu eligible=%llu native=%llu changes=%llu "
+                            "filter=%llu native_filter=%llu raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu",
+                            (unsigned)screen->_graph.mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
+                            s->changes,s->filters,s->filtersNative,s->raw,s->war,s->waw,s->noBlend,s->noStencil);
+            }
             screen->_predicateCounts=nil;
             screen->_depthResolve.source=nil;
             [screen->_replay advanceFrame];
@@ -3016,6 +3035,7 @@ static int queryGuest(void *context,uintptr_t address,int operation) {
         G3Screen *screen=(__bridge G3Screen *)context;
         G3MetalReplay *replay=screen->_replay;
         NSError *error=nil;
+        if (!g3RGEvent(&screen->_graph,G3RGQuery)) return operation==G3_TRY_GPU_PREDICATE ? -1 : 0;
         if (operation==G3_WAIT_WORD) {
             // Issue all prior stores, but only block the CP for a producer
             // of this word. The interrupt still follows the entire GPU queue.
@@ -3057,6 +3077,7 @@ static int releaseGuest(void *context,G3Release event) {
         // PS4 Native AfterGpuImpl / FenceNeeds: associate non-interrupt
         // labels with the open generation. An unresolved wait, IB fetch,
         // readback or the end of this CP job always seals pending work.
+        if (!g3RGEvent(&screen->_graph,G3RGRelease)) return 0;
         BOOL timestamp=!event.interrupt && (event.source==3 || event.source==4);
         G3Reason reason=event.interrupt ? G3Present : G3ReleaseLabel;
         if (!timestamp && ![screen finishGeometry:reason error:&error]) return 0;
@@ -3168,6 +3189,7 @@ static int dmaGuest(void *context,G3Dma transfer) {
     @autoreleasepool {
         G3Screen *screen=(__bridge G3Screen *)context;
         G3MetalReplay *replay=screen->_replay;
+        if (!g3RGEvent(&screen->_graph,G3RGDma)) return 0;
         // PM4 drained before entering. Memory-only DMA cannot source or
         // partially overwrite CPU-stale private attachments.
         if ((!transfer.fill && ![replay backingCurrent:transfer.source bytes:transfer.size]) ||
@@ -3580,6 +3602,10 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     _ps4ComputePair=g3RenderFlag("G3_PS4_COMPUTE_PAIR");
     if (_ps4ComputePair) puts("G3 PS4 compute pair enabled=1");
     _traceFetch=options.profile;
+    if (!g3RGConfigure(&_graph,getenv("G3_GRAPH_OBSERVE"),getenv("G3_RENDER_GRAPH"))) {
+        g3RenderLog("Invalid render graph mode");
+        return NO;
+    }
 #if TARGET_OS_IOS
     g3HitchEnable(_traceFetch);
 #endif

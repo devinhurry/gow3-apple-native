@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <assert.h>
+#include "RenderGraph.h"
+
+static G3RGPlan draw(G3RenderGraph *g,G3RGAccess input) {
+    G3RGPlan p;
+    uint64_t serial=g->sequence;
+    assert(g3RGPlanDraw(g,G3RGGeometry,&input,&p));
+    assert(g->sequence==serial);
+    assert(g3RGCommit(g,&p,&input));
+    return p;
+}
+
+int main(void) {
+    G3RenderGraph g={0};
+    G3RGPlan p;
+    assert(g3RGConfigure(&g,NULL,NULL) && !g.mode);
+    assert(!g3RGConfigure(&g,"1","1"));
+    assert(!g3RGConfigure(&g,NULL,"02"));
+    assert(g3RGConfigure(&g,"1","0"));
+    G3RGAccess a={.writes={12},.writeCount=1};
+    assert(!draw(&g,a).native && g.stats.planned==1);
+    assert(g3RGConfigure(&g,"0","1"));
+    G3RGAccess b={.writes={22},.writeCount=1,.reads={12},.readCount=1};
+    p=draw(&g,b);
+    assert(p.native && p.raw==1 && !p.war && !p.waw && p.suppressBlend && p.suppressStencil);
+    a.reads[0]=22;
+    a.readCount=1;
+    a.visibility=true;
+    p=draw(&g,a);
+    assert(!p.native && p.reason==G3RGVisibility && p.raw==2 && p.war==2 && p.waw==1);
+    b.blend=b.stencil=true;
+    p=draw(&g,b);
+    assert(p.native && !p.suppressBlend && !p.suppressStencil && p.raw==3 && p.war==3 && p.waw==2);
+    b.predicate=true;
+    assert(draw(&g,b).reason==G3RGConditional);
+    b.predicate=false;
+    b.reads[0]=22;
+    assert(draw(&g,b).reason==G3RGFeedback);
+    b.reads[0]=12;
+    b.writes[1]=22;
+    b.writeCount=2;
+    assert(draw(&g,b).reason==G3RGUnsupported);
+    assert(g3RGPlanDraw(&g,G3RGDma,NULL,&p) && g3RGCommit(&g,&p,NULL));
+    assert(!g.used && g.boundary==g.sequence);
+    a.visibility=false;
+    p=draw(&g,a);
+    assert(!p.raw && !p.war && !p.waw && p.boundary==8 && g.stats.changes==5);
+    assert(!g3RGCommit(&g,&p,&a) && g.failed);
+    assert(!g3RGPlanDraw(&g,G3RGGeometry,&a,&p));
+
+    g=(G3RenderGraph){.mode=G3RGMixed};
+    // Exercise colliding keys, wrap the window, then read a prior window.
+    for (uint64_t i=1;i<4000;i++) {
+        a.writes[0]=i*512;
+        p=draw(&g,a);
+        assert(!p.raw && !p.waw && g.used<=G3RGSlots/2);
+    }
+    assert(g.stats.windows>1 && g.stats.total==3999 && g.stats.native==3999);
+    a.reads[0]=512;
+    assert(!draw(&g,a).raw);
+    a.readCount=G3RGInputs+1;
+    assert(!g3RGPlanDraw(&g,G3RGGeometry,&a,&p));
+    a.readCount=0;
+    a.writes[0]=0;
+    assert(!g3RGPlanDraw(&g,G3RGGeometry,&a,&p));
+    return 0;
+}

@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Streaming graph for the serial PM4 producer. One node owns exactly one
+// synchronous operation. Never retain guest pointers or wait for a whole frame.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef enum { G3RGReference, G3RGObserve, G3RGMixed } G3RGMode;
+typedef enum {
+    G3RGGeometry, G3RGPost, G3RGClear, G3RGDepthSync, G3RGCopy, G3RGCompute,
+    G3RGQuery, G3RGRelease, G3RGDma, G3RGFlush, G3RGKindCount
+} G3RGKind;
+
+typedef enum {
+    G3RGReady, G3RGOpaque, G3RGFeedback, G3RGConditional, G3RGVisibility,
+    G3RGUnsupported, G3RGReasonCount
+} G3RGReason;
+
+// A node consumes whole root allocations. Preserve the serial order for
+// physical aliases, dynamic buffers and external consumers. Resource edges
+// are *additional* dependencies, never authority to drop queue barriers.
+enum { G3RGSlots=512, G3RGInputs=32, G3RGOutputs=3 };
+typedef struct {
+    uint64_t key, writer, reader;
+} G3RGVersion;
+
+typedef struct {
+    uint64_t sequence, boundary, raw, war, waw;
+    G3RGKind kind;
+    G3RGReason reason;
+    bool native, suppressBlend, suppressStencil;
+} G3RGPlan;
+
+typedef struct {
+    uint64_t reads[G3RGInputs], writes[G3RGOutputs];
+    unsigned readCount, writeCount;
+    bool feedback, predicate, visibility, stencil, blend;
+} G3RGAccess;
+
+typedef struct {
+    G3RGVersion resources[G3RGSlots];
+    uint64_t sequence, boundary;
+    unsigned used;
+    G3RGMode mode;
+    struct {
+        uint64_t jobs, total, planned, native, changes, windows, filters, filtersNative;
+        uint64_t raw, war, waw, noBlend, noStencil;
+        uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
+    } stats;
+    bool lastNative, failed;
+} G3RenderGraph;
+
+static inline bool g3RGConfigure(G3RenderGraph *graph,const char *observe,const char *mixed) {
+    if ((observe && strcmp(observe,"0") && strcmp(observe,"1")) ||
+        (mixed && strcmp(mixed,"0") && strcmp(mixed,"1"))) return false;
+    bool active=observe && *observe=='1',run=mixed && *mixed=='1';
+    if (active && run) return false;
+    graph->mode=run ? G3RGMixed : active ? G3RGObserve : G3RGReference;
+    return true;
+}
+
+// End the dependency window, not the Metal command buffer. The next node
+// inherits an ordered external predecessor even when no resource is known.
+static inline void g3RGSeal(G3RenderGraph *graph) {
+    if (graph->used) {
+        memset(graph->resources,0,sizeof(graph->resources));
+        graph->used=0;
+        graph->stats.windows++;
+    }
+    graph->boundary=graph->sequence;
+}
+
+static inline G3RGVersion *g3RGSlot(G3RenderGraph *graph,uint64_t key) {
+    unsigned slot=(unsigned)((key*UINT64_C(11400714819323198485))>>55);
+    for (unsigned i=0;i<G3RGSlots;i++) {
+        G3RGVersion *v=&graph->resources[(slot+i)&(G3RGSlots-1)];
+        if (!v->key || v->key==key) return v;
+    }
+    return NULL;
+}
+
+static inline void g3RGMax(uint64_t *dest,uint64_t value) {
+    if (*dest<value) *dest=value;
+}
+
+// Use the latest predecessor of each hazard class. Earlier readers are
+// ordered transitively on this single stream. Planning never publishes a
+// version. A failed encoder cannot be retried against the same attachments.
+static inline bool g3RGPlanDraw(G3RenderGraph *graph,G3RGKind kind,
+                                const G3RGAccess *access,G3RGPlan *plan) {
+    if (graph->failed || graph->mode==G3RGReference || (unsigned)kind>=G3RGKindCount ||
+        graph->sequence==UINT64_MAX) return false;
+    *plan=(G3RGPlan){.sequence=graph->sequence+1,.boundary=graph->boundary,.kind=kind,.reason=G3RGOpaque};
+    if (!access) return true;
+    if (access->readCount>G3RGInputs || !access->writeCount || access->writeCount>G3RGOutputs) return false;
+    if (graph->used+access->readCount+access->writeCount>G3RGSlots/2)
+        plan->boundary=graph->sequence;
+    plan->reason=access->predicate ? G3RGConditional : access->visibility ? G3RGVisibility :
+        access->feedback ? G3RGFeedback : G3RGReady;
+    for (unsigned i=0;i<access->readCount;i++) {
+        uint64_t key=access->reads[i];
+        if (!key) return false;
+        if (plan->boundary!=graph->sequence)
+            g3RGMax(&plan->raw,g3RGSlot(graph,key)->writer);
+    }
+    for (unsigned i=0;i<access->writeCount;i++) {
+        uint64_t key=access->writes[i];
+        if (!key) return false;
+        for (unsigned j=0;j<access->readCount;j++)
+            if (access->reads[j]==key) plan->reason=G3RGFeedback;
+        for (unsigned j=0;j<i;j++)
+            if (access->writes[j]==key) plan->reason=G3RGUnsupported;
+        if (plan->boundary!=graph->sequence) {
+            G3RGVersion *v=g3RGSlot(graph,key);
+            g3RGMax(&plan->war,v->reader);
+            g3RGMax(&plan->waw,v->writer);
+        }
+    }
+    if (kind!=G3RGGeometry) plan->reason=G3RGUnsupported;
+    plan->native=graph->mode==G3RGMixed && plan->reason==G3RGReady;
+    plan->suppressBlend=plan->native && !access->blend;
+    plan->suppressStencil=plan->native && !access->stencil;
+    return true;
+}
+
+static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3RGAccess *access) {
+    if (graph->failed || graph->sequence+1!=plan->sequence ||
+        (unsigned)plan->kind>=G3RGKindCount || (unsigned)plan->reason>=G3RGReasonCount ||
+        (plan->reason==G3RGOpaque)!=(access==NULL)) {
+        graph->failed=true;
+        return false;
+    }
+    if (graph->boundary!=plan->boundary) g3RGSeal(graph);
+    graph->sequence=plan->sequence;
+    if (!access) g3RGSeal(graph);
+    else for (unsigned i=0;i<access->readCount+access->writeCount;i++) {
+        bool read=i<access->readCount;
+        uint64_t key=read ? access->reads[i] : access->writes[i-access->readCount];
+        G3RGVersion *v=g3RGSlot(graph,key);
+        if (!v->key) { v->key=key; graph->used++; }
+        if (read) v->reader=plan->sequence;
+        else { v->writer=plan->sequence; v->reader=0; }
+    }
+    if (graph->stats.total && graph->lastNative!=plan->native) graph->stats.changes++;
+    graph->lastNative=plan->native;
+    graph->stats.total++;
+    graph->stats.kinds[plan->kind]++;
+    graph->stats.reasons[plan->reason]++;
+    graph->stats.native+=plan->native;
+    graph->stats.planned+=plan->reason==G3RGReady;
+    graph->stats.raw+=plan->raw!=0;
+    graph->stats.war+=plan->war!=0;
+    graph->stats.waw+=plan->waw!=0;
+    graph->stats.noBlend+=plan->suppressBlend;
+    graph->stats.noStencil+=plan->suppressStencil;
+    return true;
+}

@@ -1705,6 +1705,15 @@ retryPipeline:
         if (phase==1 || phase==2) pipeline=entry->rayPipeline;
     }
 #endif
+    G3RGPlan plan={0};
+    G3RGAccess access;
+    if (_graph.mode) {
+        access=g3RGGeometryAccess(draw,target,second,depth,feedback);
+        if (!g3RGPlanDraw(&_graph,G3RGGeometry,&access,&plan)) {
+            g3RenderLog("render-graph invalid geometry at operation %llu",_graph.sequence+1);
+            return NO;
+        }
+    }
     if (pipeline!=g_enc_pso) [objects addObject:pipeline];
     if (depthState && depthState!=g_enc_dss) [objects addObject:depthState];
     if (!batch.encoder) {
@@ -1891,7 +1900,8 @@ retryPipeline:
     if (jitter || overlay!=G3OverlayNone) g_ed.ok&=~ED_VP;
 #endif
     if (!g3ApplyDraw(encoder,pipeline,depthState,draw,vp,symmetric,base ?: depth,
-                     base ? batch->logicalColor : batch->logicalDepth)) {
+                     base ? batch->logicalColor : batch->logicalDepth,
+                     (plan.suppressBlend ? ED_BLEND : 0) | (plan.suppressStencil ? ED_SREF : 0))) {
         g3RenderLog("gnm-unsupported-stencil-reference control=%x ops=%x front=%x back=%x",
                     c[0x200],c[0x10b],c[0x10c],c[0x10d]);
         return g3DrawError(draw,G3IxStencilReference,__LINE__);
@@ -1934,7 +1944,9 @@ retryPipeline:
         enc_r_visibility(encoder,MTLVisibilityResultModeCounting,k*sizeof(uint64_t));
     }
 #endif
-    if (draw->gpu_predicate) {
+    if (plan.native) {
+        g3RGEncodeGeometry(encoder,draw,offsets,ib.contents ? ib.gpuAddress : 0,length);
+    } else if (draw->gpu_predicate) {
         if (!ib.contents || !batch.predicateCounts || batch.predicateCounts!=_predicateCounts ||
             _predicateSlot>=_predicateCounts.length/8) return g3DrawError(draw,G3IxPredicateState,__LINE__);
         MTLGPUAddress args=g3AppendPredicate(batch->predicateArgs,_predicateSlot,draw->index_count,
@@ -2007,6 +2019,13 @@ retryPipeline:
         else
 #endif
         _renderedSlots|=1u<<slot;
+    }
+    if (_graph.mode) {
+        if (!g3RGCommit(&_graph,&plan,&access)) return NO;
+        if (draw->ps==0xf69be37a6077859aULL) {
+            _graph.stats.filters++;
+            _graph.stats.filtersNative+=plan.native;
+        }
     }
     return YES;
 }

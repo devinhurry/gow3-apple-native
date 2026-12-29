@@ -853,6 +853,25 @@ PS4_NATIVE_EXPERIMENT = {
 }
 
 
+def render_graph_receipt(lines, mode):
+    previous = None
+    for line in lines:
+        if not line.startswith("render-graph mode="):
+            continue
+        row = dict((k, int(v)) for k, v in (item.split("=") for item in line.split()[1:]))
+        if (row["mode"] != {"mixed": 2, "observe": 1}[mode] or
+                not 0 <= row["native"] <= row["eligible"] <= row["geometry"] <= row["ops"] or
+                row["native"] != (row["eligible"] if mode == "mixed" else 0) or
+                not 0 <= row["native_filter"] <= min(row["filter"], row["native"]) or
+                any(not 0 <= row[k] <= row["native"] for k in ("no_blend", "no_stencil")) or
+                (previous and any(v < previous[k] for k, v in row.items()))):
+            raise ValueError("inconsistent render graph receipt")
+        previous = row
+    if not previous or not previous["eligible"]:
+        raise ValueError("no eligible render graph operation")
+    return previous
+
+
 def run(args):
     binary, rom, shaders, pair, bundle = [Path(x).resolve() for x in
                                          (args.binary, args.rom, args.shaders, args.pair, args.bundle)]
@@ -872,6 +891,8 @@ def run(args):
     env = benchmark_environment(user, directory, fps_limit=args.fps_limit)
     for name in getattr(args, "ps4_native_feature", ()):
         env[PS4_NATIVE_EXPERIMENT[name]] = "1"
+    if args.render_graph:
+        env["G3_RENDER_GRAPH" if args.render_graph=="mixed" else "G3_GRAPH_OBSERVE"] = "1"
     if args.texture_usage is not None:
         env["G3_TEXTURE_USAGE"] = args.texture_usage
     if args.trace_texture_usage:
@@ -1038,6 +1059,10 @@ def run(args):
     if args.ray_check or args.ray_compare:
         result.update(diagnostic=True, ray_mode="check" if args.ray_check else "compare",
                       ray_library_sha256=file_sha256(lib))
+    if args.render_graph:
+        with (directory / "play.log").open(encoding="utf-8", errors="replace") as stream:
+            result["render_graph"]=render_graph_receipt(stream,args.render_graph)
+        result["diagnostic"]=True
     if args.frame_graph:
         result["frame_graph_first_job"] = args.frame_graph
         result["diagnostic"] = True
@@ -1089,6 +1114,8 @@ def main(argv=None):
                       help="override nxnative encoder worker for a same-binary comparison")
     live.add_argument("--sub-merge", type=int, choices=(0, 1),
                       help="override nxnative submission merging for a same-binary comparison")
+    live.add_argument("--render-graph", choices=("observe","mixed"),
+                      help="enable the streaming render graph and check operation receipts")
     live.add_argument("--frame-graph", type=int, metavar="JOB",
                       help="record six consecutive GNM jobs starting at JOB (Mac EOP diagnostic build)")
     rays = live.add_mutually_exclusive_group()
