@@ -504,6 +504,8 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 - 同一行的 `resizes` 和 `merged_resizes` 分别统计本组实际编码的 VideoOut 缩放次数和省下的重复次数。只有同一批命令中源、目标纹理都相同的连续更新才能合并。读回、拍快照、换纹理或提交前先完成缩放。游戏绘制仍使用原场景纹理。
 - Mac 和 iPhone 共用同一规则。若一个 GNM 作业等待已提交的遮挡查询至少 4 ms，下一个作业可以在另一个尚未完成的查询后提前提交一批绘制。阈值取上次等待前的绘制数减 224，最低为 224。只用已结束的通道，此后队列忙时不再提前提交。查询写回和完成通知顺序不变。`query_leads` 和 `lead_draws` 分别统计本组提前提交的批次和绘制总数。
 - `Metal 4 scanout` 每 60 次 VideoOut 复制报告提交到 GPU 开始的时间、GPU 执行时间、完成到线程唤醒的时间及走独立队列的次数。看 `Metal 4 result waits` 时，注意提交线程等查询结果的时间会与 GPU 绘制重叠。
+- 原来合计为 `compute` 的等待和提交现在分成 `transfer`（图像拷贝读回）、`csinputs`（嵌入计算程序读取输入前）和 `csoutputs`（结果写回前）。`Metal 4 transfer` 每 60 次输出报告提前提交次数 `early_segments`、提交后计算目标平铺地址表的次数 `tiled_maps` 及每次输出均摊的地址计算耗时 `map_ms_per_output`。这部分时间可与 GPU 执行重叠，`result waits` 只计准备后剩余的等待。
+- 默认录制模式下，如果含至少 64 次绘制的图像拷贝提交仍等了至少 4 ms，下个 GNM 作业到达同一提交序号时，可以在已有通道结束处从 32 次绘制开始提前提交一次。仅允许前面至多一批正在执行且录制队列没有待提交批次。普通通道阈值、查询写回、显示和作业结束信号保持原样。
 - 性能诊断开启时，`pso-hitch` 也会记录现场着色器在管线创建前超过 2 ms 的阶段。`live-ps-resolve` 包含片元程序匹配、翻译和绑定，`live-ps-library` 包含创建或等待 Metal 库。顶点程序用 `live-vs-` 前缀。
 - `present-actual-intervals` 的 `last_render` 是报告时最近一次已记录的新绘制尺寸（未知时为 0x0），`host_samples` 是客体 2× 表面对应的宿主采样数。窗口内可能发生过切换。
 - 看卡顿时读 `present-actual-intervals` 的 `p99_ms`、`max_ms` 和 `low1_fps`。在同一前台会话中，按有效上屏时间去重、排序，保留跨窗口的间隔。`intervals` 是间隔总数，`low1_count` 是最慢 1% 的数量（向上取整），`low1_fps` 是这些间隔平均秒数的倒数。窗口小于等于 100 个间隔时只看最慢一次。`valid=0` 时不读这些数值。这些数据只反映该窗口的上屏节奏，可能包含重复画面。

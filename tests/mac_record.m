@@ -337,6 +337,66 @@ static BOOL drawBatch(G3RecordCase *c,id<MTLRenderPipelineState> render,unsigned
     return YES;
 }
 
+static BOOL checkTransferOverlap(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipelineState> render,
+                                 id<MTLComputePipelineState> compute,BOOL ahead) {
+    G3MetalReplay *r=c.replay;
+    NSError *error=nil;
+    id<MTLSharedEvent> gate=[device newSharedEvent];
+    CHECK(gate);
+    __block _Atomic unsigned posted=0;
+    uint32_t expected[4];
+    memcpy(expected,c.output.contents,sizeof(expected));
+    for (unsigned attempt=1;attempt<=2;attempt++) {
+        [r advanceFrame];
+        CHECK([r begin:&error] && drawBatch(c,render,2) && [r submit:YES error:&error]);
+        [c.queue waitForEvent:gate value:attempt];
+        CHECK([r begin:&error] && drawBatch(c,render,96));
+        [r.residency addAllocation:c.duplicate];
+        [r.residency addAllocation:c.output];
+        memset(c.output.contents,0,sizeof(expected));
+        id<MTL4ComputeCommandEncoder> encoder=[r.commands computeCommandEncoder];
+        CHECK(prepareCompute(c,encoder,compute));
+        oneDispatch(c,encoder,0);
+        [encoder endEncoding];
+        [r encoded:@[c.inputs,c.output,c.duplicate,compute]];
+        [r onCompletion:^BOOL{ ++posted; return YES; }];
+        __block BOOL prepared=NO;
+        // Only CPU preparation can open the gate. Even a rejected layout
+        // must wait for the GPU writer before allowing scratch reuse.
+        BOOL ok=[r submitTransferPreparing:^BOOL{
+            prepared=!r.commands && posted==attempt-1 && gate.signaledValue==attempt-1;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC),
+                           dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+                gate.signaledValue=attempt;
+            });
+            return attempt==1;
+        } error:&error];
+        CHECK(prepared && ok==(attempt==1) && !error && posted==attempt);
+        CHECK(!memcmp(expected,c.output.contents,sizeof(expected)));
+        [r advanceFrame];
+        // Only the second terminal in the job was a slow transfer. Hold
+        // the first on the GPU to exercise the one-in-flight admission.
+        id<MTLSharedEvent> busy=[device newSharedEvent];
+        CHECK(busy);
+        [c.queue waitForEvent:busy value:1];
+        CHECK([r begin:&error] && drawBatch(c,render,32));
+        id<MTL4CommandBuffer> before=r.commands;
+        CHECK([r cutAfterEncoder] && r.commands==before && [r submit:NO error:&error]);
+        CHECK([r begin:&error] && drawBatch(c,render,32));
+        before=r.commands;
+        uint64_t epoch=r.uploadEpoch;
+        CHECK([r cutAfterEncoder] && (r.commands!=before)==(ahead && ok) && r.uploadEpoch==epoch);
+        busy.signaledValue=1;
+        CHECK(drawBatch(c,render,8) && [r submit:YES error:&error]);
+        // Without a fresh slow readback the prediction must expire.
+        [r advanceFrame];
+        CHECK([r begin:&error] && drawBatch(c,render,32));
+        before=r.commands;
+        CHECK([r cutAfterEncoder] && r.commands==before && [r submit:YES error:&error]);
+    }
+    return YES;
+}
+
 static BOOL checkScanoutWrites(G3RecordCase *c,id<MTLRenderPipelineState> render) {
     G3MetalReplay *r=c.replay;
     NSError *error=nil;
@@ -886,6 +946,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     CHECK(checkCachedMaterial(a,device,snapshot) && checkCachedMaterial(b,device,snapshot));
     for (unsigned i=0;i<60;++i) [a.replay profileFrame];
     if (recording) CHECK(g3TestLargestChunk()==768);
+    if (large && recording && !merge) CHECK(checkTransferOverlap(a,device,render,compute,ahead));
     if (large && recording && !merge) CHECK(checkQueryLead(a,device,render,ahead));
     if (ahead && recording && !merge) CHECK(checkVideoHandoff(a,device,render));
     CHECK(checkMovieWriters(a,device,render));

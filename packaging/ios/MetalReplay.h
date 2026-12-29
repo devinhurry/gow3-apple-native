@@ -15,7 +15,7 @@ typedef struct {
 typedef NS_ENUM(unsigned,G3Reason) {
     G3Target,G3Compute,G3Upload,G3Hazard,G3Readback,G3Query,G3Submit,G3Present,
     G3Barrier,G3Capacity,G3PostProcess,G3ReleaseLabel,G3Predicate,G3WaitMemory,G3DmaWait,G3Exposure,G3DispatchReadback,G3Segment,G3LongPass,
-    G3PassCount
+    G3DispatchInputs,G3DispatchOutputs,G3PassCount
 };
 
 typedef struct { uint64_t lo,hi,map,content,lastWrite; } G3TextureTargetStamp;
@@ -53,6 +53,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
     write:(uintptr_t)address bytes:(NSUInteger)bytes error:(NSError **)error;
 - (BOOL)submit:(BOOL)wait error:(NSError **)error;
 - (BOOL)submit:(BOOL)wait reason:(G3Reason)reason error:(NSError **)error;
+// Only CPU-local layout work is allowed between submission and the result fence.
+- (BOOL)submitTransferPreparing:(BOOL (NS_NOESCAPE ^)(void))prepare error:(NSError **)error;
 - (void)markMovie;
 - (BOOL)submitVideoSlot:(unsigned)slot error:(NSError **)error;
 // Nonblocking diagnostic for the presentation thread, not a GPU fence.

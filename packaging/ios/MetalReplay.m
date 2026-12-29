@@ -254,7 +254,8 @@ static void g3ReplaySummary(const char *line) {
 }
 
 static const char *const labels[]={"target","dispatch","upload","hazard","readback","query","submit","present",
-                                   "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","compute","segment","longpass"};
+                                   "barrier","capacity","fullscreen","label","predicate","memory","dma","exposure","transfer","segment","longpass",
+                                   "csinputs","csoutputs"};
 _Static_assert(sizeof(labels)/sizeof(labels[0])==G3PassCount,"profile labels");
 
 #if TARGET_OS_IOS
@@ -303,8 +304,10 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     _Atomic uint64_t _queuedQueries, _queuedVideos, _earlyPasses;
     BOOL _passPublished;
     uint64_t _visibilityFence, _leadFrame, _leadThreshold;
-    BOOL _ledQuery;
+    BOOL _ledBatch;
     _Atomic uint64_t _queryLeads, _queryLeadDraws;
+    uint64_t _jobStartFence, _slowTransferOrdinal, _transferLeadFence;
+    _Atomic uint64_t _transferLeads, _transferMaps, _transferMapNS;
     BOOL _strictWaits, _recording, _recordRequested, _mergeRequested, _merge, _exactQueries, _traceQueries, _optimizeMaterials, _batchQueries;
     NSMutableArray<id<MTLTexture>> *_newMaterials;
     _Atomic uint64_t _optimizedMaterials,_queryEvents,_queryGroups;
@@ -523,6 +526,10 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
 
 - (void)advanceFrame {
     g3VisReleaseReaders(&_visibilityPool,_issued+!!_active);
+    // Relearn each job. Segments do not advance the terminal fence ordinal.
+    _transferLeadFence=_slowTransferOrdinal ? _issued+_slowTransferOrdinal : 0;
+    _slowTransferOrdinal=0;
+    _jobStartFence=_issued;
     if (_movieJob) {
         memset(_movieWriters,0,sizeof(_movieWriters));
         _movieJob=NO;
@@ -581,7 +588,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     g3Arena=NULL;
     _cut=(G3Cut){.open=1};
     _videoSlot=-1;
-    _ledQuery=NO;
+    _ledBatch=NO;
     _useTime=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     _active.encoders=0;
     _passPublished=NO;
@@ -773,19 +780,29 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     G3Cut future=_cut;
     future.draws+=draws;
     if (!g3CutReady(&future)) return 0;
-    BOOL ready=_recording ? !rx_work_pending() || (!_ledQuery && g3CanQueueAhead(_aheadDraws,future.draws-future.start))
+    BOOL ready=_recording ? !rx_work_pending() || (!_ledBatch && g3CanQueueAhead(_aheadDraws,future.draws-future.start))
                           : _progress.signaledValue>=_committed;
     return ready ? (unsigned)n : 0;
 }
 - (BOOL)cutAfterEncoder {
-    if (!_active || !g3CutReady(&_cut)) return YES;
+    if (!_active) return YES;
+    // A slow transfer drained this batch in the previous job. At an existing
+    // pass boundary let one smaller prefix run while PM4 prepares the tail.
+    // Never reopen a pass or add a second queued segment for this prediction.
+    BOOL transferLead=_transferLeadFence && _transferLeadFence==_active.fence &&
+        !_cut.start && !_movieJob && !_active.queryHi && _active.encoders &&
+        _cut.open && !_cut.pending && !_cut.copy && g3CanQueueAhead(32,_cut.draws);
+    BOOL normalCut=g3CutReady(&_cut);
+    if (!normalCut && !transferLead) return YES;
     int limit=cut_busy_limit();
     BOOL lead=NO;
     if (!_merge && !_cut.copy && limit>0) {
         uint64_t pending=_recording ? atomic_load_explicit(&g_rx_queued,memory_order_acquire)+rx_inflight()
                                     : _committed-_progress.signaledValue;
-        if (pending>=(unsigned)limit &&
-            !(_recording && !_ledQuery && pending==1 && g3CanQueueAhead(_aheadDraws,_cut.draws-_cut.start))) {
+        BOOL busy=pending>=(unsigned)limit &&
+            !(_recording && !_ledBatch && pending==1 && g3CanQueueAhead(_aheadDraws,_cut.draws-_cut.start));
+        if (normalCut && !busy) transferLead=NO;
+        if (busy && !transferLead) {
             // The last job blocked on an already submitted ZPASS. Queue
             // one closed, independent batch immediately behind this job's
             // query, even if older commits are still executing. Never
@@ -854,9 +871,10 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     // waiting. Keep the threshold reached until a real cut hands them off.
     if (lead) {
         _leadFrame=0;
-        _ledQuery=YES;
         if (_profile) { ++_queryLeads; _queryLeadDraws+=_cut.draws; }
     }
+    if (transferLead && _profile) ++_transferLeads;
+    if (lead || transferLead) _ledBatch=YES;
     _cut.start=_cut.draws;
     if (g3ProfileDevice) ++g_seg;
     if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[G3Segment]; }
@@ -1064,15 +1082,33 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     // stall to the consumer independently of which packet caused a commit.
     return !wait || [self waitResult:_issued reason:reason error:error];
 }
+- (BOOL)submitTransferPreparing:(BOOL (NS_NOESCAPE ^)(void))prepare error:(NSError **)error {
+    if (!_active || ![self submit:NO reason:G3DispatchReadback error:error]) return NO;
+    uint64_t fence=_issued;
+    uint64_t start=_profile ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+    BOOL ok=prepare();
+    if (_profile) {
+        ++_transferMaps;
+        _transferMapNS+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
+    }
+    // Even a failed map must retire the transfer before scratch can be reused.
+    if (!ok) {
+        [self waitFor:fence error:error];
+        return NO;
+    }
+    return [self waitResult:fence reason:G3DispatchReadback error:error];
+}
 - (BOOL)waitResult:(uint64_t)fence reason:(G3Reason)reason error:(NSError **)error {
     if (_retired<fence) {
         const BOOL trailingQuery=reason==G3Predicate && _recording && _aheadDraws &&
             _active && fence==_issued && fence==_visibilityFence;
+        const BOOL transfer=reason==G3DispatchReadback && _recording && _aheadDraws &&
+            !_strictWaits && !_movieJob && _cut.draws>=64 && fence>_jobStartFence;
         const BOOL measure=
 #if G3_NX_AGGREGATES
             YES;
 #else
-            _profile || trailingQuery;
+            _profile || trailingQuery || transfer;
 #endif
         uint64_t start=measure && _timeline.done<fence ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
         if (reason==G3Predicate && !_strictWaits) {
@@ -1082,6 +1118,8 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         } else if (![self waitFor:fence error:error]) return NO;
         if (start) {
             uint64_t elapsed=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
+            if (transfer && elapsed>=4*NSEC_PER_MSEC && !_slowTransferOrdinal)
+                _slowTransferOrdinal=fence-_jobStartFence;
             // Expire at the next job boundary. Fast queries, strict waits
             // and explicit segmentation policies keep normal queue depth.
             if (trailingQuery && elapsed>=4*NSEC_PER_MSEC) {
@@ -1944,6 +1982,11 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
                  atomic_exchange(&_earlyPasses,0)/60.,atomic_exchange(&_queuedVideos,0)/60.);
         g3ReplaySummary(record);
     }
+    char transfer[192];
+    snprintf(transfer,sizeof(transfer),"Metal 4 transfer at %u early_segments=%llu tiled_maps=%llu map_ms_per_output=%.3f",
+             _frames,atomic_exchange(&_transferLeads,0),atomic_exchange(&_transferMaps,0),
+             atomic_exchange(&_transferMapNS,0)/6e7);
+    g3ReplaySummary(transfer);
     uint64_t nullInputs=atomic_exchange(&_zeroBinds,0);
     if (nullInputs) printf("Metal 4 null vertex inputs at %u: %.1f bindings, %.3f MiB reused per output\n",
          _frames,nullInputs/60.,atomic_exchange(&_zeroBytes,0)/(60.*1048576.));

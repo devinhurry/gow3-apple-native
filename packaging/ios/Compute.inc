@@ -13,7 +13,7 @@ typedef struct {
 - (BOOL)embeddedCompute:(const G3Draw *)draw error:(NSError **)error {
     if (!draw->shader || !_computeShaders) return NO;
     // CPU-side resource tables must observe all preceding GPU writes.
-    if (![self drainFor:G3DispatchReadback error:error] || ![_replay begin:error]) return NO;
+    if (![self drainFor:G3DispatchInputs error:error] || ![_replay begin:error]) return NO;
     G3ComputeStage stage={0};G3LiveResult live={0};char why[512]={0};
     if (!g3ComputeResolve(_computeShaders,draw->cs,draw->shader,g3LiveRead,NULL,&stage,&live,why,sizeof why)) {
         g3_render_compute_rejection(draw->cs,!strcmp(why,"no compatible offline compute specialization")
@@ -163,7 +163,7 @@ typedef struct {
     [encoder dispatchThreadgroups:MTLSizeMake(draw->compute_groups[0],draw->compute_groups[1],draw->compute_groups[2])
            threadsPerThreadgroup:MTLSizeMake(stage.threads[0],stage.threads[1],stage.threads[2])];
     g3ProfileEnd(encoder,0,'C');[encoder endEncoding];[_replay encoded:objects];
-    if (![self drainFor:G3DispatchReadback error:error] || runtime_memory_metal_generation()!=generation) return NO;
+    if (![self drainFor:G3DispatchOutputs error:error] || runtime_memory_metal_generation()!=generation) return NO;
     for (unsigned i=0;i<stage.buffers;i++) {
         if (!(stage.writtenBuffers&(1u<<i)) || !view[i].bytes) continue;
         G3ComputeAllocation *a=&allocation[g3ComputeRoot(view,i)];

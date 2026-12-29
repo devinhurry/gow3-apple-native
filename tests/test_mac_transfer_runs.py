@@ -48,7 +48,7 @@ kernel void transfer(texture2d<uint, access::read> a [[texture(0)]],
     def test_production_loop_byte_ranges_and_failure_prefix(self):
         source = (IOS / 'Screen.m').read_text()
         transfer = source.index('- (BOOL)transfer:')
-        marker = source.index('    if (![self drainFor:G3DispatchReadback error:error]) return NO;', transfer)
+        marker = source.index('submitTransferPreparing:prepareDestination', transfer)
         begin_marker = '    /* G3_TRANSFER_WRITEBACK_BEGIN */\n'
         start = source.index(begin_marker, marker) + len(begin_marker)
         end = source.index('    /* G3_TRANSFER_WRITEBACK_END */\n', start)

@@ -1611,6 +1611,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     const uint8_t *result=NULL;
     __attribute__((objc_precise_lifetime)) NSMutableData *pixels=_transferScratch;
     NSMutableData *offsets=nil;
+    BOOL (^prepareDestination)(void)=nil;
     unsigned stride=0, texel=0, row=0;
     unsigned width=MIN(params[4],draw->flat[32]*8u), height=MIN(params[5],draw->flat[33]*8u);
     MTLRegion region=MTLRegionMake2D(params[0],params[1],width,height);
@@ -1636,6 +1637,8 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         if (params[offset]>w || params[offset+1]>h || params[4]>w-params[offset] || params[5]>h-params[offset+1])
             return NO;
         unsigned mode=(t[3]>>20)&31, x=params[offset], y=params[offset+1];
+        unsigned slot=gow3_ios_slot(address);
+        BOOL displaySource=!i && mode==10 && slot<16;
         unsigned bytes;
         texel=bytesPerPixel;
         row=width*texel;
@@ -1646,13 +1649,23 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
             offsets=nil;
         } else {
             if (!g3_tile_layout(mode,w,h,pitch,texel*8,&stride,&bytes) || bytes>64u*1024*1024) return NO;
-            offsets=[NSMutableData dataWithLength:(size_t)width*height*sizeof(unsigned)];
-            if (row && height && !g3_tile_offsets(mode,w,h,pitch,texel*8,x,y,width,height,offsets.mutableBytes)) return NO;
+            // A live scanout is copied by Metal and never indexed on the CPU.
+            // Only a backing source needs its map before dispatch. The target
+            // map depends solely on the validated layout, never on GPU bytes.
+            if (!displaySource && row && height) {
+                offsets=[NSMutableData dataWithLength:(size_t)width*height*sizeof(unsigned)];
+                if (!offsets) return NO;
+                if (i) {
+                    prepareDestination=^BOOL{
+                        return g3_tile_offsets(mode,w,h,pitch,bytesPerPixel*8,x,y,width,height,offsets.mutableBytes);
+                    };
+                } else if (!g3_tile_offsets(mode,w,h,pitch,texel*8,x,y,width,height,offsets.mutableBytes)) return NO;
+            }
         }
         if (!runtime_memory_is_mapped(address,bytes)) return NO;
         if (mode!=8 && getenv("G3_GNM_TRACE")) fprintf(stderr,
             "GNM image %u tile=%u %ux%u rect=%u,%u %ux%u live=%d slot=%u\n",
-            i,mode,w,h,x,y,width,height,!!G3_SURFACE_GET(address),gow3_ios_slot(address));
+            i,mode,w,h,x,y,width,height,!!G3_SURFACE_GET(address),slot);
         MTLTextureDescriptor *tDesc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                             width:w height:h mipmapped:NO];
         tDesc.storageMode=MTLStorageModeShared;
@@ -1685,8 +1698,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
             if (!pixels) return NO;
             if (packed<=4u*1024*1024) _transferScratch=pixels;
         }
-        unsigned slot=gow3_ios_slot(address);
-        if (!i && row && height && mode==10 && slot<16) {
+        if (displaySource && row && height) {
             if (![_replay flushScanout:error]) return NO;
             if (![self copyDisplay:[self scanout:slot] region:MTLRegionMake2D(x,y,width,height)
                            into:image objects:objects]) return NO;
@@ -1724,7 +1736,9 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     [encoder endEncoding];
     [_replay encoded:objects];
     if (unbound || !row || !height) return YES;
-    if (![self drainFor:G3DispatchReadback error:error]) return NO;
+    if (prepareDestination) {
+        if (![_replay submitTransferPreparing:prepareDestination error:error]) return NO;
+    } else if (![self drainFor:G3DispatchReadback error:error]) return NO;
     if (!result) {
         [output getBytes:pixels.mutableBytes bytesPerRow:row fromRegion:region mipmapLevel:0];
         result=pixels.bytes;
