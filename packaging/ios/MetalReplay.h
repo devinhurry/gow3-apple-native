@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <Metal/Metal.h>
 #import "FrameGraph.h"
+#if defined(G3_HOST_EOP_PROBE)
+#import "FixedReplay.h"
+#endif
 #import "PhysicalIndex.h"
 #import "Timeline.h"
 #include "RenderDiagnostic.h"

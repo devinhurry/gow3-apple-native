@@ -1487,6 +1487,9 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     g3ProfileProgram(encoder,needsMask ? "depth-stencil" : "depth-only",0,draw->tex_width,draw->tex_height,_singleSample ? 1 : 2);
     [encoder setComputePipelineState:needsMask ? _resolve : _resolveDepthOnly];
     [encoder setArgumentTable:table];
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3FixedActive()) g3FixedCompute(commands,needsMask ? @[_depthPlane,_maskPlane] : @[_depthPlane],NULL,0);
+#endif
     [encoder dispatchThreads:MTLSizeMake(source.width,source.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
@@ -1684,6 +1687,9 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         if (mode==8 && width==w && height==h && row==stride &&
             format==MTLPixelFormatRGBA32Uint && packed<=16u*1024*1024) {
             NSUInteger align=[_device minimumLinearTextureAlignmentForPixelFormat:format];
+#if defined(G3_HOST_EOP_PROBE)
+            if (g3FixedActive()) align=0; // The transfer buffer would be overwritten before replay.
+#endif
             if (align && row%align==0) {
                 id<MTLTexture> view=g3TransferView(_device,tDesc,&_transferBuffers[i],row);
                 if (!view) return NO;
@@ -1741,6 +1747,9 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:table];
     g3ProfileProgram(encoder,"transfer-groups",draw->cs,draw->flat[32],draw->flat[33],1);
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3FixedActive()) g3FixedCompute(commands,unbound ? @[] : @[output],NULL,0);
+#endif
     [encoder dispatchThreadgroups:MTLSizeMake(draw->flat[32],draw->flat[33],1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
@@ -1909,6 +1918,9 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     [encoder setArgumentTable:table];
     G3_GRAPH(g3GraphImage("write",0,faces));
     g3ProfileProgram(encoder,"ambient-groups",draw->cs,volume ? 8 : 1,volume ? 4 : 1,volume ? 1 : 6);
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3FixedActive()) g3FixedCompute(commands,@[faces],NULL,0);
+#endif
     [encoder dispatchThreadgroups:(volume ? MTLSizeMake(8,4,1) : MTLSizeMake(1,1,6)) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     NSArray *references=@[commands,set,table,data,faces,cube,pipeline];
     if (pair) {
@@ -2777,6 +2789,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             char kinds[256]; g3EopTailKinds(draw->following,draw->remaining,kinds);
             fprintf(stderr,"G3 EOP tail job=%llu slot=%u kinds=%s\n",(unsigned long long)g3WorkerIngressJob(),slot,kinds);
         }
+        g3FixedVideo(target);
 #endif
         BOOL readback=probeImage || probeClear || _forceWriterDrain;
 #if G3_AIR_NATIVE_HORPLUS_SPOTS

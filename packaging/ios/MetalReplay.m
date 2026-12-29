@@ -581,6 +581,14 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
 #endif
     _active->querySpans=(G3VisibilitySpans){0};
     _arena.done=_timeline.done;
+#if defined(G3_HOST_EOP_PROBE)
+    if (fixedFrame) {
+        // Reuse completed pages from older jobs, never recycle this job's
+        // own uploads before its last replay, even after a query wait.
+        if (fixedFrame->reuseThrough==UINT64_MAX) fixedFrame->reuseThrough=_issued;
+        _arena.done=MIN(_arena.done,fixedFrame->reuseThrough);
+    }
+#endif
     _arena.fence=_active.fence;
     g3Arena=&_arena;
     g3ArenaBegin();
@@ -989,6 +997,9 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         uint64_t sequence=f.fence;
         G3Timeline *timeline=_timeline;
         NSMutableArray *objects=f.objects;
+#if defined(G3_HOST_EOP_PROBE)
+        if (fixedFrame) [fixedFrame->flightObjects addObjectsFromArray:objects];
+#endif
         id<MTLResidencySet> residency=f.residency;
         if (![timeline registerFence:sequence actions:f.post retirement:^{
             [residency removeAllAllocations];
@@ -1081,6 +1092,13 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[reason]; }
     }
     if (reason==G3Submit) g3ProfileSeal(_issued);
+#if defined(G3_HOST_EOP_PROBE)
+    if (fixedFrame && reason==G3Submit) {
+        rec_drain();
+        if (![self waitFor:_issued error:error]) return NO;
+        fixedFinish(g3RealSet(_arena.resident));
+    }
+#endif
     // A WAIT_REG_MEM can follow an already sealed EOP. Attribute the
     // stall to the consumer independently of which packet caused a commit.
     return !wait || [self waitResult:_issued reason:reason error:error];
@@ -1623,6 +1641,9 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
            a<b+bytes && b<a+bytes;
 }
 - (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes {
+#if defined(G3_HOST_EOP_PROBE)
+    if (fixedFrame) return (G3Range){0}; // Force the existing stream/index snapshots.
+#endif
     if (bytes<1024) return (G3Range){0};
     return [self sharedWindow:address bytes:bytes physical:NULL];
 }
@@ -1822,6 +1843,9 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
 - (id<MTLBuffer>)visibilityBufferFrom:(unsigned *)first {
     if (!_active || !first) return nil;
     _visibilityPool.done=_timeline.done;
+#if defined(G3_HOST_EOP_PROBE)
+    if (fixedFrame) _visibilityPool.done=MIN(_visibilityPool.done,fixedFrame->reuseThrough);
+#endif
     return g3VisBuffer(&_visibilityPool,first,_active.residency,_active.objects);
 }
 - (BOOL)consumeVisibility:(unsigned)slots {

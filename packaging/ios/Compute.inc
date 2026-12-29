@@ -161,6 +161,15 @@ typedef struct {
     [encoder setComputePipelineState:pipeline];[encoder setArgumentTable:table];
     G3_GRAPH(g3GraphImage("write",0,output));
     g3ProfileProgram(encoder,"embedded-compute",draw->cs,draw->compute_groups[0],draw->compute_groups[1],draw->compute_groups[2]);
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3FixedActive()) {
+        NSMutableArray *writes=[NSMutableArray array];
+        if (output) [writes addObject:output];
+        for (unsigned i=0;i<stage.buffers;i++) if ((stage.writtenBuffers&(1u<<i)) && view[i].bytes)
+            [writes addObject:allocation[g3ComputeRoot(view,i)].data];
+        g3FixedCompute(commands,writes,NULL,0);
+    }
+#endif
     [encoder dispatchThreadgroups:MTLSizeMake(draw->compute_groups[0],draw->compute_groups[1],draw->compute_groups[2])
            threadsPerThreadgroup:MTLSizeMake(stage.threads[0],stage.threads[1],stage.threads[2])];
     g3ProfileEnd(encoder,0,'C');[encoder endEncoding];[_replay encoded:objects];

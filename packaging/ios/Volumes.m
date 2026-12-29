@@ -425,3 +425,17 @@ NSDictionary *G3ReadVolumesWithBundle(NSURL *game, NSURL *graphics, NSDictionary
 NSDictionary *G3ReadVolumes(NSURL *game,NSURL *graphics,NSDictionary *pins,NSString **problem) {
     return G3ReadVolumesWithBundle(game,graphics,pins,nil,problem);
 }
+
+#if defined(G3_HOST_EOP_PROBE)
+#import "FixedReplay.h"
+NSData *g3FixedLibrary(NSURL *url) {
+    const char *path=getenv("G3_FIXED_PAIR");
+    if (!path) return nil;
+    NSDictionary *pair=[NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:@(path)] error:NULL];
+    romfs_img *image=mountImage(url,pair[@"shaders"],NO);
+    if (!image) return nil;
+    NSData *lib=readEntry(image,"graphics/guest.metallib",256<<20);
+    romfs_image_close(image);
+    return [digest(lib) isEqual:pair[@"library"]] ? lib : nil;
+}
+#endif

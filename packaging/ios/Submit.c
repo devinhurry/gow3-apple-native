@@ -3,6 +3,9 @@
  * Read the physical backing, including for guest pages with GPU protection.
  * Never acknowledge a draw, wait or fence that hasn't actually completed. */
 #include "EopReceipt.h"
+#if defined(G3_HOST_EOP_PROBE)
+#include "FixedReplay.h"
+#endif
 #if G3_AIR_WIDE_REGISTRATION && !defined(G3_AIR_WIDE_HEIGHT)
 #define G3_AIR_WIDE_HEIGHT 720
 #endif
@@ -1250,6 +1253,9 @@ static void process(void *opaque) {
 #endif
 #if TARGET_OS_IOS
         g3_render_depth_begin_job(replaySequence);
+#endif
+#if defined(G3_HOST_EOP_PROBE)
+        g3FixedBegin(currentIngress,(uint64_t)job->total*4);
 #endif
         const char *err=g3_walk(&state,job->words,job->total,execute,stop);
 #if G3_TRACK_GUEST_EOP
