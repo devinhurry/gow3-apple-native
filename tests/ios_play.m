@@ -22,6 +22,7 @@ NSURL *g3TraceReportURL(void) { return traceReport; }
 #import "Volumes.h"
 #import "PixelCompare.h"
 #include "../src/runtime_pad_types.h"
+#include "BenchPad.h"
 #include <stdatomic.h>
 #include <time.h>
 #include <unistd.h>
@@ -30,7 +31,7 @@ static uint64_t gameFrames;
 static __weak G3Screen *readbackScreen;
 static _Atomic unsigned currentOutput;
 static _Atomic uint64_t hostDraws, hostVideoOutSize;
-static BOOL benchmark;
+static BOOL benchmark,benchPadSocket;
 static BOOL interactive;
 #if G3_AIR_CHECKPOINT_READ
 extern bool g3AirCheckpointPayloadRead(void);
@@ -711,16 +712,28 @@ void g3_host_frame(id<MTLTexture> image,int rendered) {
         }
         atomic_store(&hostDraws,gameFrames);
     }
-    FILE *f = interactive && !benchmark ? NULL : fopen("pad.txt","r");
-    if (f) {
-        unsigned buttons=0, lx=128, ly=128, rx=128, ry=128, hold=1;
-        int fields = fscanf(f,"%x %u %u %u %u %u",&buttons,&hold,&lx,&ly,&rx,&ry);
-        fclose(f);
-        unlink("pad.txt");
-        if (fields>=1 && lx<256 && ly<256 && rx<256 && ry<256) {
-            duration=MAX(1,hold);
-            printf("Pad at frame %u: buttons=%x left=%u,%u hold=%u\n",frames,buttons,lx,ly,duration);
-            g3_set_pad(buttons,lx,ly,rx,ry);
+    G3BenchPad pad={0,1,128,128,128,128};
+    int fields=0;
+    if (benchPadSocket) {
+        fields=g3ReadBenchPad(STDIN_FILENO,&pad);
+        if (fields<0) {
+            perror("benchmark pad input");
+            exit(2);
+        }
+    } else if (!interactive || benchmark) {
+        FILE *f=fopen("pad.txt","r");
+        if (f) {
+            fields=fscanf(f,"%x %u %u %u %u %u",&pad.buttons,&pad.hold,&pad.lx,&pad.ly,&pad.rx,&pad.ry);
+            fclose(f);
+            unlink("pad.txt");
+            if (fields<1) fields=-1;
+        }
+    }
+    if (fields) {
+        if (fields>0 && pad.lx<256 && pad.ly<256 && pad.rx<256 && pad.ry<256) {
+            duration=MAX(1,pad.hold);
+            printf("Pad at frame %u: buttons=%x left=%u,%u hold=%u\n",frames,pad.buttons,pad.lx,pad.ly,duration);
+            g3_set_pad(pad.buttons,pad.lx,pad.ly,pad.rx,pad.ry);
         }
     } else if (duration && !--duration) g3_set_pad(0,128,128,128,128);
     uint64_t changedBefore=changed;
@@ -996,6 +1009,7 @@ int main(int argc, const char **argv) {
         // Preserve the established Mini harness QoS as an explicit host setting.
         setenv("PS4_GNM_CP_QOS",G3_NATIVE_PLAY_CP_QOS,0);
         benchmark=getenv("G3_BENCH_NO_AUTO_CAPTURE")!=NULL;
+        benchPadSocket=benchmark && getenv("G3_BENCH_PAD_SOCKET")!=NULL;
         const char *window=getenv("G3_MAC_WINDOW");
         interactive=window && !strcmp(window,"1");
 #if G3_PLAY_ASPECT
