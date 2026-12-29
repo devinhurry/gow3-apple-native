@@ -1570,7 +1570,8 @@ retryPipeline:
             RAY_CHECK(!livePS && !liveVS && g3EopTraceEnabled);
             if (!rayLibrary) {
                 NSURL *url=[NSURL fileURLWithPath:@(getenv("G3_RAY_LIBRARY"))];
-                rayLibrary=[_device newLibraryWithURL:url error:error];
+                rayLibrary=getenv("G3_FIXED_REPLAY") ? library(_device,g3FixedLibrary(url),error)
+                                                    : [_device newLibraryWithURL:url error:error];
                 RAY_CHECK(rayLibrary);
             }
             MTL4RenderPipelineDescriptor *alt=[state copy];
@@ -1700,7 +1701,15 @@ retryPipeline:
     // g3PrepareDraw invalidates both shadows for every new encoder.
     // Keep every changed binding alive even if the lookup maps are flushed.
 #if defined(G3_HOST_EOP_PROBE)
-    if (entry->rayPipeline && !getenv("G3_RAY_CHECK")) {
+    // First full-resolution composite. Inspect the actual bound image,
+    // including the cached view and its channel mapping.
+    if (g3FixedActive() && draw->ps==0x475a4146e3a74097ULL) {
+        RAY_CHECK(f==g_ft && (g3Tables[1].images&2));
+        g3FixedScene(g3Tables[1].textureOwners[1]);
+    }
+    if (entry->rayPipeline && getenv("G3_FIXED_REPLAY")) {
+        g3FixedVariant(pipeline,entry->rayPipeline);
+    } else if (entry->rayPipeline && !getenv("G3_RAY_CHECK")) {
         unsigned phase=g3WorkerIngressJob()%4;
         if (phase==1 || phase==2) pipeline=entry->rayPipeline;
     }
@@ -2012,6 +2021,9 @@ retryPipeline:
     }
 #endif
     if (color && slot<16) {
+#if defined(G3_HOST_EOP_PROBE)
+        g3FixedVideo(base);
+#endif
         if (_commonColorLoad) atomic_fetch_or(&_initializedVideoColor,1u<<slot);
         _texturedSlots|=1u<<slot;
 #if G3_TRACK_GUEST_EOP

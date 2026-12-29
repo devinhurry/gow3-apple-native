@@ -35,6 +35,9 @@ static inline BOOL g3BeginPredicateDraws(G3MetalReplay *replay,id<MTLDevice> dev
     G3_GRAPH(g3ProfileStart(encoder,'C',nil); g3ProfileProgram(encoder,"predicate",0,1,1,1));
     [encoder setComputePipelineState:pipeline];
     [encoder setArgumentTable:args];
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3FixedActive()) g3FixedCompute(replay.commands,@[],range->contents,sizeof(G3PredicateDraws));
+#endif
     [encoder dispatchThreadgroups:MTLSizeMake(G3PredicateLimit/32,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
     G3_GRAPH(g3ProfileEnd(encoder,0,'C'));
     [encoder endEncoding];

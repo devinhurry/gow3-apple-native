@@ -29,6 +29,7 @@ import hashlib
 import json
 import math
 import os
+import plistlib
 from pathlib import Path
 import queue
 import re
@@ -838,6 +839,141 @@ def texture_usage_records(lines):
             "selection_records":len(mode), "allocation_diagnostics":diagnostic_count}
 
 
+class FixedController(Controller):
+    """Wait for the full movie menu and its first loaded combat prelude."""
+    ready = None
+
+    def action(self):
+        if self.stage == 3 and not self.opening and self.frame >= self.previous + 210:
+            self.stage = 2
+        if self.stage == 2:
+            return self.previous + 180, ["2000", 6, 128, 128], "intro"
+        if self.stage == 4 and not self.anchor and self.pre < len(PRELUDE):
+            if self.ready is None:
+                return None
+            target, command, phase = super().action()
+            return max(target, self.ready + 3 + self.pre * 10), command, phase
+        return super().action()
+
+    def feed(self, line):
+        if self.stage == 4 and not self.anchor and self.frame > self.skip + 12000:
+            self.error = "first battle DCB did not follow opening skip"
+            return
+        if self.stage == 4 and not self.anchor and self.ready is None:
+            if (m := REPLAY.match(line)) and 22.8 <= float(m[4]) <= 23.1:
+                self.ready = self.frame
+        super().feed(line)
+
+
+def fixed_receipt(lines, window, control=None):
+    """Accept every requested job, including the no-ray A/A controls, or fail."""
+    start, stride, count, groups = window
+    events = []
+    direct = Counter()
+    for line in lines:
+        if line.startswith("fixed "):
+            events.append(line.strip())
+        if m := re.match(r"VideoOut guest-eop job=(\d+) .*?directMatch=(\d+)\b", line):
+            direct[int(m[1])] += 1 if m[2] == "1" else 2
+    stream = iter(events)
+
+    def take(pattern):
+        text = next(stream, "")
+        if not (match := re.fullmatch(pattern, text)):
+            raise ValueError(f"incomplete or invalid fixed replay at {text!r}, expected {pattern}")
+        return match
+
+    anchor = int(take(rf"fixed anchor=(\d+) start={start} stride={stride} count={count} groups={groups}")[1])
+    order = "AB" + "".join("BAAB" if i % 2 else "ABBA" for i in range(groups))
+    if control:
+        order = ("RA" if control == "isolate" else "AA") * (1 + 2*groups)
+    frames = []
+    for k in range(count):
+        job = anchor + start + k * stride
+        header = take(rf"fixed frame={job} commands=(\d+) buffers=(\d+) passes=(\d+) draws=(\d+) "
+                      r"dispatches=(\d+) writes=(\d+)")
+        commands, buffers, passes, draws, dispatches, writes = map(int, header.groups())
+        if direct[job] != 1 or not all((buffers, passes, draws, writes)) or commands < draws + passes + dispatches:
+            raise ValueError(f"missing complete frame or unique direct output for job {job}")
+        timings = []
+        variants = set()
+        raw = []
+        for i, arm in enumerate(order):
+            if arm == "R":
+                row = take(rf"fixed raw={job} index={i} repeat=(\d+) live=(\d+)")
+                repeat, live = map(int, row.groups())
+                if max(repeat, live) > 921600 or (not i and repeat):
+                    raise ValueError("invalid original pixel counts")
+                raw.append(dict(repeat=repeat, live=live))
+                continue
+            row = take(rf"fixed sample={job} index={i} arm={arm} variants=(\d+) ms=(\d+\.\d+) equal=921600")
+            variants.add(int(row[1]))
+            ms = float(row[2])
+            if not 0 < ms < 1000:
+                raise ValueError("invalid GPU feedback")
+            timings.append(ms)
+        take(rf"fixed end={job} sceneBindings=1")
+        if control:
+            if variants != {0}:
+                raise ValueError("unexpected ray pipeline during scene control")
+            frames.append(dict(job=job, draws=draws, raw=raw))
+            continue
+        if len(variants) != 1 or not variants <= {0, 5}:
+            raise ValueError(f"inconsistent or incomplete ray pipeline sequence for job {job}")
+        pairs = []
+        for i in range(2, len(order), 4):
+            pairs.append([statistics.mean(timings[j] for j in range(i, i+4) if order[j] == arm) for arm in "AB"])
+        frames.append(dict(job=job, commands=commands, buffers=buffers, passes=passes, draws=draws,
+                           dispatches=dispatches, writes=writes, variants=variants.pop(), times_ms=timings,
+                           a_ms=statistics.mean(a for a, b in pairs), b_ms=statistics.mean(b for a, b in pairs),
+                           paired_saved_ms=statistics.median(a-b for a, b in pairs)))
+    if next(stream, None) is not None:
+        raise ValueError("unexpected extra fixed replay records")
+
+    if control:
+        repeats = [row["repeat"] for f in frames for row in f["raw"][1:]]
+        return dict(anchor=anchor, order=order, frames=frames,
+                    verified_pixels=order.count("A")*count*921600, raw_repeats=len(repeats),
+                    changed_repeats=sum(bool(n) for n in repeats), changed_pixels=sum(repeats))
+
+    def aggregate(rows):
+        if not rows:
+            return None
+        a = statistics.mean(f["a_ms"] for f in rows)
+        b = statistics.mean(f["b_ms"] for f in rows)
+        return dict(frames=len(rows), timed_per_arm=len(rows)*groups*2, a_ms=a, b_ms=b, saved_ms=a-b,
+                    time_reduction_pct=100*(a-b)/a, gpu_rate_delta_pct=100*(a/b-1),
+                    median_paired_saved_ms=statistics.median(f["paired_saved_ms"] for f in rows),
+                    faster_frames=sum(f["b_ms"] < f["a_ms"] for f in rows))
+
+    return dict(anchor=anchor, order=order, warmup_per_frame=2, verified_pixels=len(order)*count*921600,
+                all_frames=aggregate(frames), active=aggregate([f for f in frames if f["variants"]]),
+                control=aggregate([f for f in frames if not f["variants"]]), frames=frames)
+
+
+def fixed_environment(binary, shaders, pair, variant, config):
+    if b"G3_FIXED_REPLAY" not in binary.read_bytes():
+        raise ValueError("fixed replay requires G3_EOP_PROBE_BUILD=1")
+    env = dict(G3_EOP_TRACE="1", G3_FIXED_REPLAY=":".join(map(str, config)), DM_NVN_SUB_MERGE="0",
+               G3_SCENE_SIZE="1280x720", G3_SCENE_DYNAMIC="0", G3_TEST_VIEWPORT="1280x720")
+    original = plistlib.loads(pair.read_bytes())
+    images = [(shaders, original)]
+    if variant:
+        image, other_pair = (Path(name).resolve(strict=True) for name in variant)
+        grey = plistlib.loads(other_pair.read_bytes())
+        for key in ("programs", "display", "native", "functions"):
+            if original[key] != grey[key]:
+                raise ValueError(f"fixed replay package mismatch in {key}")
+        if original["library"] == grey["library"]:
+            raise ValueError("fixed replay needs a different guest library")
+        images.append((image, grey))
+        env.update(G3_RAY_LIBRARY=str(image), G3_FIXED_PAIR=str(other_pair))
+    for path, pins in images:
+        if file_sha256(path) != pins["shader_image_sha256"].hex():
+            raise ValueError(f"fixed replay package hash mismatch: {path}")
+    return env
+
+
 def file_sha256(path):
     digest = hashlib.sha256()
     with path.open("rb") as f:
@@ -930,13 +1066,18 @@ def run(args):
         env.update(G3_EOP_TRACE="1", G3_RAY_LIBRARY=str(lib), DM_NVN_GPUPROF="3800-5200")
         if args.ray_check:
             env["G3_RAY_CHECK"] = "1"
+    if args.fixed_window:
+        if args.fixed_control:
+            env["G3_FIXED_CONTROL"] = args.fixed_control
+        env.update(fixed_environment(binary, shaders, pair, args.fixed_rays, args.fixed_window))
     if args.frame_graph:
         if b"frame-graph.trace" not in binary.read_bytes():
             raise ValueError("--frame-graph requires G3_EOP_PROBE_BUILD=1")
         env.update(G3_FRAME_GRAPH="1", G3_EOP_TRACE="1",
                    DM_NVN_GPUPROF=f"{args.frame_graph}-{args.frame_graph+5}")
     command = [str(binary), str(rom), str(shaders), str(pair), str(bundle), str(user)]
-    control = Controller(directory, args.frame_tolerance, credits_movie=args.credits_movie)
+    controller = FixedController if args.fixed_window and args.credits_movie else Controller
+    control = controller(directory, args.frame_tolerance, credits_movie=args.credits_movie)
     started = time.monotonic()
     messages = queue.Queue()
     end_requested = False
@@ -1063,6 +1204,14 @@ def run(args):
         with (directory / "play.log").open(encoding="utf-8", errors="replace") as stream:
             result["render_graph"]=render_graph_receipt(stream,args.render_graph)
         result["diagnostic"]=True
+    if args.fixed_window:
+        packages = [pair, Path(args.fixed_rays[1])] if args.fixed_rays else [pair]
+        result.update(diagnostic=True, fixed_window=args.fixed_window, fixed_control=args.fixed_control,
+                      fixed_sha256=[plistlib.loads(path.read_bytes())["shader_image_sha256"].hex()
+                                    for path in packages])
+        if proc.returncode == 0 and not reason:
+            with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
+                result["fixed_replay"] = fixed_receipt(log, args.fixed_window, args.fixed_control)
     if args.frame_graph:
         result["frame_graph_first_job"] = args.frame_graph
         result["diagnostic"] = True
@@ -1121,6 +1270,12 @@ def main(argv=None):
     rays = live.add_mutually_exclusive_group()
     rays.add_argument("--ray-check", metavar="LIB", help="compare the filter chain and composite on the same inputs")
     rays.add_argument("--ray-compare", metavar="LIB", help="time the filter chain with alternating ABBA jobs")
+    rays.add_argument("--fixed-rays", nargs=2, metavar=("GREY_IMAGE", "GREY_PAIR"),
+                      help="replay identical complete Metal frames using the other package's ray filters")
+    rays.add_argument("--fixed-control", choices=["isolate", "verify"],
+                      help="original rays only, alternating raw and fixed scene inputs or repeating fixed inputs")
+    live.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
+                      help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
     live.add_argument("--gpu-every", type=int, default=0,
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
     live.add_argument("--window", action="store_true",
@@ -1168,7 +1323,17 @@ def main(argv=None):
                 return 0 if receipt["complete"] else 1
             print(json.dumps(summarize(f), ensure_ascii=False, indent=2))
         return 0
-    if (args.ray_check or args.ray_compare) and (args.frame_graph is not None or args.gpu_every or
+    if args.fixed_window and not (args.fixed_rays or args.fixed_control):
+        parser.error("select --fixed-rays or --fixed-control")
+    if args.fixed_rays or args.fixed_control:
+        args.fixed_window = args.fixed_window or [675, 30, 24, 4]
+        offset, stride, count, groups = args.fixed_window
+        if not (0 < offset and 0 < stride <= WINDOW_END and 1 <= count <= 720 and 1 <= groups <= 16
+                and offset + stride * (count - 1) < WINDOW_END):
+            parser.error("invalid fixed window or outside first battle")
+        if args.sub_merge or args.encode_thread == 0 or args.window:
+            parser.error("fixed replay needs the dedicated recorder, no merging and no window")
+    if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not args.single_sample):
         parser.error("ray experiments require --single-sample and exclusive GPU profiling")
     if args.frame_graph is not None and (args.frame_graph < 2 or args.gpu_every or args.trace_texture_usage):

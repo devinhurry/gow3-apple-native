@@ -38,6 +38,9 @@
     G3_GRAPH(g3ProfileStart(e,'C',nil); g3ProfileProgram(e,"detile",0,w,h,1));
     [e setComputePipelineState:pipeline];
     [e setArgumentTable:table];
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3FixedActive()) g3FixedCompute(commands,@[dst],NULL,0);
+#endif
     [e dispatchThreadgroups:MTLSizeMake((w+7)/8,(h+7)/8,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     G3_GRAPH(g3ProfileEnd(e,0,'C'));
     [e endEncoding];

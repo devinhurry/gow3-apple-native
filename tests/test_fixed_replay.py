@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Small synthetic receipts. No game assets or Metal device needed."""
+import hashlib
+from pathlib import Path
+import plistlib
+import tempfile
+import unittest
+
+import mac_battle as battle
+
+
+def recording(mode=None):
+    yield "fixed anchor=3000 start=675 stride=30 count=2 groups=2"
+    for job, variants in [(3675, 5), (3705, 0)]:
+        yield f"VideoOut guest-eop job={job} accepted={job} slot=1 writerSlot=1 directMatch=1"
+        yield f"fixed frame={job} commands=12 buffers=2 passes=3 draws=5 dispatches=1 writes=4"
+        order = {"verify": "AA"*5, "isolate": "RA"*5, None: "ABABBABAAB"}[mode]
+        if mode:
+            variants = 0
+        for i, arm in enumerate(order):
+            if arm == "R":
+                yield f"fixed raw={job} index={i} repeat={int(i > 0)} live=3"
+                continue
+            time = 77 if i < 2 else (9 if variants and arm == "B" else 10)
+            yield f"fixed sample={job} index={i} arm={arm} variants={variants} ms={time}.000000 equal=921600"
+        yield f"fixed end={job} sceneBindings=1"
+
+
+class FixedReplay(unittest.TestCase):
+    def test_order_controls_and_excluded_warmups(self):
+        r = battle.fixed_receipt(recording(), [675, 30, 2, 2])
+        self.assertEqual(r["verified_pixels"], 20 * 921600)
+        self.assertEqual(r["active"]["timed_per_arm"], 4)
+        self.assertEqual(r["active"]["time_reduction_pct"], 10)
+        self.assertAlmostEqual(r["active"]["gpu_rate_delta_pct"], 100/9)
+        self.assertEqual(r["control"]["saved_ms"], 0)
+        self.assertEqual(r["all_frames"]["saved_ms"], 0.5)
+        self.assertEqual(r["all_frames"]["faster_frames"], 1)
+
+    def test_only_raw_repeats_can_differ(self):
+        window = [675, 30, 2, 2]
+        r = battle.fixed_receipt(recording("isolate"), window, "isolate")
+        self.assertEqual(r["verified_pixels"], 10 * 921600)
+        self.assertEqual((r["raw_repeats"], r["changed_repeats"], r["changed_pixels"]), (8, 8, 8))
+        a = battle.fixed_receipt(recording("verify"), window, "verify")
+        self.assertEqual(a["verified_pixels"], 20 * 921600)
+        for old, new in [("sceneBindings=1", "sceneBindings=0"), ("repeat=0", "repeat=1"), ("variants=0", "variants=5"),
+                         ("live=3", "live=921601"), ("equal=921600", "equal=921599")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                lines = "\n".join(recording("isolate")).replace(old, new, 1)
+                battle.fixed_receipt(lines.splitlines(), window, "isolate")
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(recording("isolate"), window)
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(recording(), window, "verify")
+
+    def test_reject_partial_frames_instead_of_cherry_picking(self):
+        rows = list(recording())
+        bad = [rows[:-1], rows + rows[-1:], rows[1:], rows[:2] + rows[1:],
+               rows[:6] + rows[7:], rows + ["fixed mismatch"]]
+        for old, new in [("directMatch=1", "directMatch=0"), ("variants=5", "variants=4"),
+                         ("equal=921600", "equal=921599"), ("arm=B", "arm=A"),
+                         ("ms=10.", "ms=0."), ("buffers=2", "buffers=0"),
+                         ("index=7", "index=8"), ("frame=3675", "frame=3674")]:
+            bad.append("\n".join(rows).replace(old, new, 1).splitlines())
+        for i, lines in enumerate(bad):
+            with self.subTest(case=i), self.assertRaises(ValueError):
+                battle.fixed_receipt(lines, [675, 30, 2, 2])
+
+    def test_pair_identity_and_isolation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            binary = root / "test"
+            binary.write_bytes(b"G3_FIXED_REPLAY")
+            a, b = root/"a", root/"b"
+            for f in a, b:
+                f.write_bytes(f.name.encode())
+                pins = dict(native=b"n", programs=b"p", functions=123, display=b"d", library=f.name,
+                            shader_image_sha256=hashlib.sha256(f.read_bytes()).digest())
+                f.with_suffix(".plist").write_bytes(plistlib.dumps(pins))
+            args = (binary, a, a.with_suffix(".plist"), [b, b.with_suffix(".plist")], [675, 30, 2, 2])
+            env = battle.fixed_environment(*args)
+            self.assertEqual(env["G3_FIXED_REPLAY"], "675:30:2:2")
+            self.assertEqual(env["DM_NVN_SUB_MERGE"], "0")
+            self.assertNotIn("DM_NVN_GPUPROF", env)
+            b.write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                battle.fixed_environment(*args)
+            pins["native"] = b"different"
+            b.with_suffix(".plist").write_bytes(plistlib.dumps(pins))
+            with self.assertRaisesRegex(ValueError, "native"):
+                battle.fixed_environment(*args)

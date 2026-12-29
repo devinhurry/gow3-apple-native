@@ -63,8 +63,14 @@ static _Atomic uint64_t g3RecCPU, g3RecWait, g3RecCalls, g3RecDrains, g3RecStall
             threadsPerThreadgroup:MTLSizeMake(a[3],a[4],a[5])];
         break;
 #include "third_party/nxnative/dm/gfx/nvn/rec_calls.inc"
+#if defined(G3_HOST_EOP_PROBE)
+#include "FixedReplay.inc"
+#endif
 
 static inline void g3ExecuteRecorded(const rec_t *r) {
+#if defined(G3_HOST_EOP_PROBE)
+    if (fixedFrame) fixedRecord(r);
+#endif
     rec_exec(r);
     if ((r->op==RO_RE_BEGIN || r->op==RO_CE_BEGIN) && !g_rx_enc) g3RecFailed=true;
 }
@@ -111,6 +117,9 @@ unsigned g3TestLargestChunk(void) { return atomic_load(&g3LargestChunk); }
 #undef ws_t0
 #undef ws_on
 #include "third_party/nxnative/dm/gfx/nvn/rec_proxy.inc"
+#if defined(G3_HOST_EOP_PROBE)
+#include "FixedRun.inc"
+#endif
 // Pack only consecutive writes to one table in the producer-owned tail.
 // Every draw, barrier, table change or publication ends the run. Repeated
 // slots are replayed in order. Like DmRecTable, borrow the replay's table
@@ -162,6 +171,12 @@ static void g3RecordClose(id proxy,MTL4CommitOptions *options,int mode,id<MTLRes
             if (g3DirtyFlight && g3DirtyFlight!=flight->real) MDIE("merged different Metal flights");
             g3DirtyFlight=flight->real;
             NSUInteger count=adds.length/sizeof(id);
+#if defined(G3_HOST_EOP_PROBE)
+            if (fixedFrame) {
+                const __unsafe_unretained id *items=(const __unsafe_unretained id *)adds.bytes;
+                for (NSUInteger i=0;i<count;++i) [fixedFrame->resources addObject:items[i]];
+            }
+#endif
             os_unfair_lock_lock(&g_res_commit_mu);
             [g3DirtyFlight addAllocations:(const __unsafe_unretained id<MTLAllocation> *)adds.bytes count:count];
             if (g3RecStats) g3ResAdds+=count;
