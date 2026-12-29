@@ -350,6 +350,34 @@ executable, file sizes and hashes, technique records, ID sets and WAD ABIs.
 Only detached executable header information can be added. Preserve the
 original input banks and manifests for reproducibility.
 
+### Add combat materials to an older bank
+
+A full batch already enumerates the known combat sampler variants. If a
+verified older bank has only the ordinary unorm and sRGB candidates, use
+`--combat-fragment` once per missing program. This example targets the
+material observed in the [720p battle](../../docs/metal4-battle-ab.md#combat-s2-m2-20261230).
+Use the original requirements and matching executable, and a separate
+output directory. `BASE_BANK` is the original combined `prebake.bin`.
+
+```sh
+python3.12 -B packaging/ios/prebake_shaders.py \
+  --requirements "$OUT/required.json" --game "$GAME" --eboot "$GAME/eboot.bin" \
+  --deps "$DEPS" --out "$OUT/combat" --combat-fragment 15734c2a1f9c9782
+python3.12 -B packaging/ios/merge_prebakes.py \
+  --requirements "$OUT/required.json" --bank "$BASE_BANK" \
+  --bank "$OUT/combat/prebake.bin" --output "$OUT/expanded/prebake.bin"
+```
+
+Each requested ID needs a verified linked technique and a recognized
+sampler layout. The tool emits only the combat sRGB candidates. A missing
+program, unrecognized pair or failed translation prevents publication of
+the overlay. The merger rejects repeated specializations. Repack with
+`shader_image.py` as above using the expanded bank, rebuild the matching
+pair and collect pipeline descriptors for that exact image. Rerun the
+coverage checks before signing. At 1×, materials that read a guest MSAA
+texture can still require runtime adaptation. Check the registered Metal
+library and pipeline instead of relying solely on first-use log counts.
+
 ## What the signing decision covers
 
 `shader_coverage.py` runs the same checks for the product audit and both
