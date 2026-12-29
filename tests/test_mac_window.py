@@ -54,6 +54,7 @@ class MacMetalWindow(unittest.TestCase):
                 else:
                     self.assertIn(" U _mkstemp\n", nm)
                     self.assertNotIn(" U _shm_open\n", nm)
+                self.assertIn(" T _g3ReadMappedBand\n", nm)
                 for name in ("window", "snapshot", "stage", "matches", "generation"):
                     self.assertIn(" T _runtime_memory_metal_" + name + "\n", nm)
                 for name in ("get", "put"):

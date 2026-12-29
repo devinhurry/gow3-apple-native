@@ -1042,7 +1042,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
         }
         if (g3ProfileDevice) ++g_seg;
         ++_issued;
-        if (_useTime-_lastSweep>=100000000ull) [self evictSampled];
+        if (_useTime-_lastSweep>=100000000ull && ![self sweepCaches]) return NO;
         if (_profile) { _passes+=f.encoders; ++_commits; ++_seals[reason]; }
     }
     if (reason==G3Submit) g3ProfileSeal(_issued);
@@ -1351,9 +1351,9 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
 // The GNM encoder owns both indexes. The slot saves only the map lookup.
 // All hits must still check posted writes, aliases and the current VA mapping.
 - (id<MTLTexture>)sampled:(NSData *)key {
-    return [self sampled:key wasTracked:NULL];
+    return [self sampled:key requiredWidth:0 wasTracked:NULL];
 }
-- (id<MTLTexture>)sampled:(NSData *)key wasTracked:(BOOL *)tracked {
+- (id<MTLTexture>)sampled:(NSData *)key requiredWidth:(NSUInteger)width wasTracked:(BOOL *)tracked {
     NSUInteger slot=g3SampleSlot(key);
     G3Region *r=_sampleSlots[slot];
     if (!r || r->sampleKey!=key) {
@@ -1361,7 +1361,7 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
         if (r && r->sampleKey==key) _sampleSlots[slot]=r;
     }
     if (tracked) *tracked=r && r->sampled!=nil;
-    if (r && r->sampled && [self validRegion:r depthOwner:NULL]) {
+    if (r && r->sampled && (!width || r->sampled.width==width) && [self validRegion:r depthOwner:NULL]) {
         r->last_ns=_useTime;
         if (_profile) ++_hits;
         return r->sampled;
@@ -1394,7 +1394,7 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
 // PS4 Native TextureCache::EvictSampled, adapted to the existing ObjC
 // resource index. Keep GPU-owned surfaces separate. Flight resources
 // hold independent strong references until their own command retires.
-- (void)evictSampled {
+- (BOOL)sweepCaches {
     _lastSweep=_useTime;
     uint64_t charged=_device.currentAllocatedSize;
     ps4_gpumem_budget_update(&_pressure,&_memoryPolicy,charged);
@@ -1403,9 +1403,7 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     const G3MemoryLevel level=atomic_load_explicit(&g3MemoryLevel,memory_order_relaxed);
     uint64_t target=g3CacheSweep(&_cachePressure,_useTime,available,level,charged,_memoryPolicy.budget);
     uint64_t bytes=_textureBytes;
-    if (ps4_texcache_evict_due(&_texturePolicy,bytes,purge)) {
-        [self trimSampled:_texturePolicy purge:purge limit:UINT64_MAX];
-    } else if (target && bytes) {
+    if (!purge && target && bytes) {
         // nxnative-style proactive trim. Reuse the same age and completion
         // checks as budget eviction. Never lower the configured cache budget.
         ps4_texcache_policy policy=_texturePolicy;
@@ -1413,7 +1411,10 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
         if (level==G3MemoryCritical || available<G3HeadroomCritical)
             policy.keep_ns=policy.press_ns;
         [self trimSampled:policy purge:NO limit:G3PressureTrimLimit];
+    } else if (ps4_texcache_evict_due(&_texturePolicy,bytes,purge)) {
+        [self trimSampled:_texturePolicy purge:purge limit:UINT64_MAX];
     }
+    return [self trimWindowsTo:_cachePressure.windowLimit];
 }
 
 // A failed large allocation may leave usable storage in the cache even
@@ -1580,6 +1581,25 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     return YES;
 }
 
+// A flight retains every mapping it uses. Evicting its index entry would
+// allocate another mmap and Metal buffer on the next access, while the
+// first is still wired. Trim any excess once those flights have completed.
+- (BOOL)trimWindowsTo:(uint64_t)limit {
+    if (_wired<=limit) return YES;
+    const uint64_t done=_timeline.done;
+    while (_wired>limit) {
+        G3Window *oldest=nil;
+        for (uint32_t i=0;i<_windows.cap;i++) {
+            G3Window *w=(__bridge G3Window *)_windows.vals[i];
+            if (w && w->span.lastRead<=done && (!oldest || w->span.lastRead<oldest->span.lastRead))
+                oldest=w;
+        }
+        if (!oldest) break;
+        if (![self dropWindowAt:oldest->span.lo]) return NO;
+    }
+    return YES;
+}
+
 - (int64_t)reclaimIdleWindows {
     // Each retained no-copy buffer has its own mmap of the guest pages.
     // Leave room for textures after the first allocation failure instead
@@ -1623,21 +1643,11 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
         if (!window->buffer) { munmap(p,span); return (G3Range){0}; }
         window->range=(G3Range){window->buffer.gpuAddress,window->buffer.contents,window->buffer.length};
         if (!_index.capacity && !g3IndexInit(&_index,capacity)) return (G3Range){0};
-        // Drop only cache references. The flight owns live window objects.
-        while (nvn_hm_get(&_windows,&base) || (_windows.n && _wired+span>_cachePressure.windowLimit)) {
-            uint64_t key=base;
-            if (!nvn_hm_get(&_windows,&key)) {
-                uint64_t oldest=UINT64_MAX;
-                for (uint32_t i=0;i<_windows.cap;i++) {
-                    G3Window *candidate=(__bridge G3Window *)_windows.vals[i];
-                    if (candidate && candidate->span.lastRead<oldest) {
-                        oldest=candidate->span.lastRead;
-                        key=candidate->span.lo;
-                    }
-                }
-            }
-            if (![self dropWindowAt:key]) return (G3Range){0};
-        }
+        // A larger same-base mapping supersedes a shorter one. Its
+        // original buffer stays owned by any flight already using it.
+        if (nvn_hm_get(&_windows,&base) && ![self dropWindowAt:base]) return (G3Range){0};
+        uint64_t limit=_cachePressure.windowLimit;
+        if (![self trimWindowsTo:limit>span ? limit-span : 0]) return (G3Range){0};
         window->span=(G3Span){.lo=base,.hi=base+span,.kind=G3BufferRange};
         if (!g3IndexUpdate(&_index,&window->span,1)) return (G3Range){0};
         _wired+=span;

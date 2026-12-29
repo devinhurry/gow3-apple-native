@@ -8,6 +8,7 @@
 #include "PerfPhases.h"
 #import "MaterialCache.h"
 #import "TextureReduction.h"
+#import "DualColorLayout.h"
 #import "CachePressure.h"
 #import "third_party/ps4-native-mac/ps4_gnm_membudget.h"
 #import "TextureUpgrade.h"
@@ -24,7 +25,7 @@
 #define g3ProcessHeadroom() (-1LL)
 enum { GuestAddress=0x200000, GuestBytes=6<<20 };
 static size_t maxRead;
-static uintptr_t rejectAt,remapAt;
+static uintptr_t rejectAt,remapAt,unrelatedAt;
 static uint8_t guestA[GuestBytes],guestB[GuestBytes];
 static BOOL guestMapped=YES;
 static uint64_t generation=2,physical=0x1000;
@@ -42,10 +43,14 @@ unsigned gow3_ios_slot(uintptr_t address) { (void)address; return 16; }
 static BOOL g3Read(uintptr_t address,void *out,size_t size) {
     if (!guestMapped || address<GuestAddress || size>GuestBytes || address-GuestAddress>GuestBytes-size) return NO;
     if (address==rejectAt) return NO;
+    if (address==unrelatedAt) generation+=2;
     if (address==remapAt) { physical=0x20000; generation+=2; }
     maxRead=MAX(maxRead,size);
     memcpy(out,(physical==0x1000 ? guestA : guestB)+address-GuestAddress,size);
     return YES;
+}
+bool g3ReadMappedBand(uintptr_t address,uint64_t expected,void *out,size_t size) {
+    return g3Read(address,out,size) && physical+address-GuestAddress==expected;
 }
 static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (void)format; return texture; }
 #include "GeometryPass.inc"
@@ -411,6 +416,13 @@ static int checkFilteredBC(id<MTLDevice> device) {
         for (unsigned j=0;j<16;j++) CHECK(block[j]==(level ? 0x33 : 0x22));
     }
     CHECK(![screen material:t]); // exact read cannot reuse a reduced image
+    CHECK(![screen.replay reclaimSampledTextures]); // still in flight
+    [screen.replay encoded:@[low]];
+    CHECK([screen.replay submit:YES error:&error] && [screen.replay begin:&error]);
+    // A rejected cache hit must not manufacture a new GPU reader.
+    CHECK(![screen material:t]);
+    CHECK([screen.replay reclaimSampledTextures]==low.allocatedSize);
+    CHECK([screen material:t multisample:NO reduce:YES].width==256);
     rejectAt=0;
     id<MTLTexture> full=[screen material:t];
     CHECK(full && full.width==512 && full.mipmapLevelCount==3 && full!=low);
@@ -421,6 +433,15 @@ static int checkFilteredBC(id<MTLDevice> device) {
     rejectAt=GuestAddress+skip;
     CHECK(![screen material:t multisample:NO reduce:YES]);
     rejectAt=0;
+    CHECK([screen.replay submit:YES error:&error]);
+    CHECK([screen.replay begin:&error]);
+    remapAt=GuestAddress+skip+next;
+    CHECK(![screen material:t multisample:NO reduce:YES]);
+    CHECK(![screen.replay sampled:[NSData dataWithBytes:t length:sizeof t]]);
+    unrelatedAt=remapAt;
+    remapAt=0; physical=0x1000; generation+=2;
+    CHECK([screen material:t multisample:NO reduce:YES].width==256);
+    unrelatedAt=0;
     CHECK([screen.replay submit:YES error:&error]);
     puts("PASS: filtered BC mips, padded pitch, promotion and whole-range invalidation");
     return 0;

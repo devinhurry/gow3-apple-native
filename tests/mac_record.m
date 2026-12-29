@@ -22,6 +22,7 @@ extern unsigned g3TestLargestChunk(void);
 
 @interface G3MetalReplay (RecordFixture)
 - (id<MTLResidencySet>)testRealResidency;
+- (BOOL)trimWindowsTo:(uint64_t)limit;
 - (void)testEncoderBlock:(dispatch_block_t)block;
 @end
 
@@ -31,9 +32,15 @@ static _Atomic unsigned gStops, gTimedOut, gCompleted[2];
 static id<MTLSharedEvent> gGate, gTailGate;
 static dispatch_source_t gWatchdog;
 static int queryFD=-1;
+enum { WindowBase=0x10000000, WindowSize=4<<20, WindowCount=17 };
 
 // A single synthetic page for the immutable texture cache; no game memory.
 int runtime_memory_metal_window(uintptr_t address,uint64_t size,uint64_t *physical,uint64_t *capacity) {
+    if (address>=WindowBase && address<WindowBase+WindowCount*WindowSize && size==1024) {
+        *physical=address-WindowBase;
+        *capacity=WindowCount*WindowSize;
+        return queryFD;
+    }
     if (address==0x100000 && size==4096) { *physical=4096; *capacity=32768; return 0; }
     if ((address==0x200000 || address==0x200080 || address==0x200008 || address==0x200088) && (size==120 || size==128 || size==1024)) {
         *physical=16384+address-0x200000; *capacity=32768;
@@ -546,6 +553,31 @@ static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipe
     return YES;
 }
 
+// A 68 MiB working set crosses the 64 MiB pressure limit. Dropping
+// a live mapping cannot free its memory and creates duplicates on reuse.
+static BOOL checkWindowPressure(id<MTLDevice> device) {
+    FILE *file=tmpfile();
+    CHECK(file && !ftruncate(fileno(file),WindowCount*WindowSize));
+    queryFD=fileno(file);
+    NSError *error=nil;
+    G3MetalReplay *r=[[G3MetalReplay alloc] initWithDevice:device queue:[device newMTL4CommandQueue] error:&error];
+    CHECK(r && ![r reclaimIdleWindows] && [r begin:&error]);
+    G3Range first[WindowCount];
+    for (unsigned pass=0;pass<3;pass++) for (unsigned i=0;i<WindowCount;i++) {
+        G3Range v=[r guestRange:WindowBase+i*WindowSize bytes:1024];
+        CHECK(v.contents);
+        if (!pass) first[i]=v;
+        else CHECK(v.contents==first[i].contents && v.gpuAddress==first[i].gpuAddress);
+    }
+    CHECK(![r reclaimIdleWindows]);
+    CHECK([r submit:YES error:&error]);
+    CHECK([r trimWindowsTo:64u<<20]);
+    CHECK([r reclaimIdleWindows]==(64u<<20));
+    queryFD=-1;
+    fclose(file);
+    return YES;
+}
+
 // Keep the producer blocked until *after* submitting the consumer. Both
 // visibility slots and both indexed draws run on the actual Metal queue.
 static BOOL checkMeshPredicate(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipelineState> render,
@@ -841,6 +873,7 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
     CHECK(checkMovieWriters(a,device,render));
     CHECK(checkScanoutWrites(a,render));
     CHECK(checkMeshPredicate(a,device,render,predicate));
+    CHECK(checkWindowPressure(device));
     CHECK([snapshot writeToFile:outputPath atomically:YES]);
     releaseGate();
     printf("PASS: Metal 4 record mode=%d merge=%d, 2 replays, %u draws and %u dispatches each, %lu bytes\n",

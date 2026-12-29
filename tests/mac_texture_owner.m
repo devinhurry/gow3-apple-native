@@ -28,7 +28,7 @@ static uint8_t physicalBytes[1u<<16];
 enum { DualWidth=1564,DualHeight=720,DualPitch=1664,DualBytes=DualPitch*768*8,DualBase=0x200000 };
 static unsigned dualReads,changeOnRead;
 static BOOL dualPattern;
-bool g3ReadDualBand(uintptr_t address,uint64_t physical,void *out,size_t length) {
+bool g3ReadMappedBand(uintptr_t address,uint64_t physical,void *out,size_t length) {
     if (length!=DualPitch*64*8 || address<DualBase || address-DualBase>DualBytes-length) return 0;
     generation+=2; // unrelated edits between bands are harmless
     if (++dualReads==changeOnRead || physical!=address-DualBase) return false;

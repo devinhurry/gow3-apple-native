@@ -38,6 +38,8 @@ static void test_cache_pressure() {
     check(!tick() && s.windowLimit==G3WindowNormal, "abundant headroom leaves defaults alone");
     check(tick(511)==(257ull<<20) && s.windowLimit==G3WindowTight, "trim toward goal");
     check(!tick(450), "no repeated scan while low");
+    check(tick(0)==G3HeadroomGoal, "headroom collapse bypasses the normal trim cooldown");
+    check(!tick(0), "no repeated scans at zero headroom");
     check(tick(4096,G3MemoryCritical)==(512ull<<20), "system escalation with large entitlement");
     check(!tick(4096,G3MemoryCritical), "do not repeat a single pressure event");
     for (unsigned i=0;i<9;i++) tick();

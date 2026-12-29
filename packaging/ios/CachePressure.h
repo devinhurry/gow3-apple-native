@@ -13,6 +13,7 @@ typedef struct {
     uint64_t windowLimit, nextTrim;
     unsigned healthy;
     G3MemoryLevel previous;
+    bool criticalHeadroom;
 } G3CachePressure;
 
 static inline void g3ConstrainWindows(G3CachePressure *state) {
@@ -25,7 +26,9 @@ static inline void g3ConstrainWindows(G3CachePressure *state) {
 // cannot grant a full cache, and raising a limit never allocates a buffer.
 static inline uint64_t g3CacheSweep(G3CachePressure *state,uint64_t now,uint64_t available,
                                     G3MemoryLevel level,uint64_t charged,uint64_t budget) {
-    const bool escalated=level>state->previous;
+    const bool critical=available<G3HeadroomCritical;
+    const bool escalated=level>state->previous || (critical && !state->criticalHeadroom);
+    state->criticalHeadroom=critical;
     state->previous=level;
     if (level!=G3MemoryNormal || available<G3HeadroomLow) {
         g3ConstrainWindows(state);

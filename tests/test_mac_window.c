@@ -294,8 +294,8 @@ static void real_mapping(void) {
     // The remapped source must fail without modifying the destination.
     // The unaffected alias still reads from the original physical page.
     memset(out,0xac,sizeof(out));
-    assert(!g3ReadDualBand(va,physical+32,out,sizeof(out)) && out[0]==0xac);
-    assert(g3ReadDualBand((uintptr_t)a+32,physical+32,out,sizeof(out)) && out[0]==0x45);
+    assert(!g3ReadMappedBand(va,physical+32,out,sizeof(out)) && out[0]==0xac);
+    assert(g3ReadMappedBand((uintptr_t)a+32,physical+32,out,sizeof(out)) && out[0]==0x45);
     /* A GPU write resolved before remapping must not hit the new mapping.
      * The receipt also stays invalid on failure and reports the actual
      * backing when a current generation permits a store. */

@@ -256,7 +256,7 @@
     G3DualContent content={0};
     for (unsigned y=0;y<h;y+=64) {
         const size_t offset=(size_t)y*pitch*8;
-        if (!g3ReadDualBand(draw->color_source+offset,physical+offset,tiled,bandBytes)) {
+        if (!g3ReadMappedBand(draw->color_source+offset,physical+offset,tiled,bandBytes)) {
             *failure=G3DualRead;
             free(tiled);
             return nil;

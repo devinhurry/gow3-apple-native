@@ -73,7 +73,7 @@
 - (id<MTLTexture>)groupMaterial:(NSData *)key descriptor:(const uint32_t *)t {
     uintptr_t address=((uintptr_t)t[0] | ((uintptr_t)(t[1]&63)<<32))<<8;
     if (gow3_ios_slot(address)<16 || G3_SURFACE_GET(address)) return nil;
-    return [_replay sampled:key wasTracked:NULL];
+    return [_replay sampled:key];
 }
 
 - (id<MTLTexture>)material:(const uint32_t *)t {
@@ -193,10 +193,10 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     if (!key) return nil;
     BOOL hadObject=NO;
     const BOOL reduced=reduce && !multisample && slot==16 && !surface && g3ReducibleBC(t);
-    id<MTLTexture> image=[_replay sampled:key wasTracked:&hadObject];
-    // One key per guest descriptor. Upgrade on the first exact-coordinate
-    // use. A full-size hit remains valid for subsequent filtered samples.
-    if (image && !reduced && g3ReducibleBC(t) && image.width!=w) image=nil;
+    // Reject a smaller mip chain before recording a GPU read. A completed
+    // reduced allocation must remain reclaimable during promotion.
+    NSUInteger requiredWidth=!reduced && g3ReducibleBC(t) ? w : 0;
+    id<MTLTexture> image=[_replay sampled:key requiredWidth:requiredWidth wasTracked:&hadObject];
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     BOOL phaseMeasure=g3PhaseActive();
     if (phaseMeasure) g3PhaseMaterialMiss(t,runtime_memory_metal_generation(),hadObject,image!=nil);
@@ -239,7 +239,7 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     if (reduced) {
         // Advance by the complete padded BC mip, keeping the original
         // address for physical alias tracking and invalidation.
-        size_t skip=(size_t)((pitch+31)/32)*((h+31)/32)*64*bytes;
+        size_t skip=g3BCMipBytes(pitch,h,bytes);
         if (skip>64u*1024*1024 || skip>UINTPTR_MAX-address) return nil;
         address+=skip;
         w>>=1; h>>=1; pitch=MAX(w,pitch>>1);
@@ -287,6 +287,12 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
         result=[self g3UploadMaterial:image address:address size:gpuSize width:w height:h tiles:tiles];
     uint64_t cpuStart=_ps4DetileStats && result ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
     const uintptr_t payloadStart=address;
+    // A BC image can span many snapshots, even when each mip fits one
+    // band. Check the same physical chain under the VM lock on every read.
+    const size_t chain=block==4 ? g3BCChainBytes(pitch,h,bytes,mips,layers) : 0;
+    uint64_t physical=0,capacity;
+    const BOOL mapped=chain && runtime_memory_metal_window(address,chain,&physical,&capacity)>=0;
+    const uint64_t chainEpoch=chain && !mapped ? runtime_memory_metal_generation() : 0;
     if (gpuEligible && _ps4DetileStats) { eligible++; reasons[result]++; }
     if (!result) {
         address+=gpuSize;
@@ -340,25 +346,20 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
         uint8_t *src=scratch.mutableBytes;
         uint8_t *dst=src+sourceBytes;
         for (unsigned layer=0;layer<layers;layer++) {
-            // A split level takes several guest snapshots. Reject a remap
-            // of this backing even if each individual read still succeeds.
-            uint64_t epoch=bandRows<rows ? runtime_memory_metal_generation() : 0,physical=0,capacity;
-            int fd=bandRows<rows ? runtime_memory_metal_window(address,size,&physical,&capacity) : -1;
             for (unsigned y=0;y<rows;y+=bandRows) {
                 unsigned count=MIN(rows-y,bandRows);
                 size_t span=((count+7)/8)*tileRow;
-                if (!g3Read(address+(y/8)*tileRow,src,span)) {
-                    g3RenderLog("gnm-material-read-failed level=%u layer=%u row=%u bytes=%zu",level,layer,y,span);
-                    return nil;
-                }
-                uint64_t observed=bandRows<rows ? runtime_memory_metal_generation() : 0;
-                if (epoch!=observed) {
-                    uint64_t current;
-                    if (fd<0 || fd!=runtime_memory_metal_window(address,size,&current,&capacity) || current!=physical) {
+                const uintptr_t at=address+(y/8)*tileRow;
+                BOOL ok=mapped ? g3ReadMappedBand(at,physical+(at-payloadStart),src,span) : g3Read(at,src,span);
+                // A fragmented chain has no single physical base. Its
+                // snapshots must all belong to one stable mapping epoch.
+                if (!ok || (chain && !mapped && (mips>1 || layers>1 || bandRows<rows) &&
+                            ((chainEpoch&1) || chainEpoch!=runtime_memory_metal_generation()))) {
+                    if (chain && readEpoch!=runtime_memory_metal_generation())
                         g3RenderLog("gnm-material-remapped level=%u layer=%u row=%u",level,layer,y);
-                        return nil;
-                    }
-                    epoch=observed;
+                    else
+                        g3RenderLog("gnm-material-read-failed level=%u layer=%u row=%u bytes=%zu",level,layer,y,span);
+                    return nil;
                 }
                 {
                     G3_PHASE_SCOPE(detileTiming,GTDetile);
@@ -377,6 +378,10 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
             address+=size;
         }
         w=MAX(1,w>>1); h=MAX(1,h>>1); pitch=MAX(w,pitch>>1);
+    }
+    if (chain && address-payloadStart!=chain) {
+        g3RenderLog("gnm-material-span-mismatch expected=%zu actual=%zu",chain,(size_t)(address-payloadStart));
+        return nil;
     }
     if (_ps4DetileStats) {
         if (result) { cpuNS+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-cpuStart; cpuBytes+=address-payloadStart; }

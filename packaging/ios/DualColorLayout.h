@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 typedef struct { uint32_t pixel; bool uniform; } G3DualPixel;
-bool g3ReadDualBand(uintptr_t address,uint64_t physical,void *out,size_t bytes);
+bool g3ReadMappedBand(uintptr_t address,uint64_t physical,void *out,size_t bytes);
 bool g3ReadDualPixel(uintptr_t address,size_t bytes,G3DualPixel *result);
 
 // The ADR's admitted descriptor is base-console tile mode 14, BGRA8, 2x.

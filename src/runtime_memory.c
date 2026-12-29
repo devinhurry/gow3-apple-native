@@ -1371,9 +1371,9 @@ int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size) {
 }
 
 #include "../packaging/ios/DualColorLayout.h"
-// Verify each macro row against the same physical source under the VM
+// Verify each dual-color or material band against its physical source under the VM
 // lock. Unrelated map edits between rows do not invalidate this image.
-bool g3ReadDualBand(uintptr_t address,uint64_t physical,void *out,size_t bytes) {
+bool g3ReadMappedBand(uintptr_t address,uint64_t physical,void *out,size_t bytes) {
     if (!address || !out || !bytes || bytes>UINTPTR_MAX-address || bytes>UINT64_MAX-physical) return false;
     read_lock();
     bool ok=true;

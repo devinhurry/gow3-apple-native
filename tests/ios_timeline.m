@@ -431,27 +431,27 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     CHECK(uploaded);
     CHECK([r cacheSampled:uploaded key:cacheKey address:a+128 bytes:16 generation:generation]);
     BOOL tracked=NO;
-    CHECK([r sampled:cacheKey wasTracked:&tracked]==uploaded && tracked);
+    CHECK([r sampled:cacheKey requiredWidth:0 wasTracked:&tracked]==uploaded && tracked);
     CHECK(![r cacheSampled:uploaded key:cacheKey address:a+128 bytes:16 generation:generation+2]);
     CHECK([r sampled:cacheKey]==uploaded);
     [r wrote:b+128 bytes:4]; // another VA, same physical sample backing
-    CHECK(![r sampled:cacheKey wasTracked:&tracked] && tracked);
+    CHECK(![r sampled:cacheKey requiredWidth:0 wasTracked:&tracked] && tracked);
     // The descriptor table can be rebuilt while its texture is still live.
     // Replace and forget through a different object with identical bytes.
     NSMutableData *equalKey=[cacheKey mutableCopy];
     id<MTLTexture> replacement=[device newTextureWithDescriptor:d];
     CHECK(replacement && replacement!=uploaded);
     CHECK([r cacheSampled:replacement key:equalKey address:a+128 bytes:16 generation:generation]);
-    CHECK([r sampled:cacheKey wasTracked:&tracked]==replacement && tracked);
+    CHECK([r sampled:cacheKey requiredWidth:0 wasTracked:&tracked]==replacement && tracked);
     CHECK([r sampled:equalKey]==replacement);
     ((uint8_t *)equalKey.mutableBytes)[0]^=1;
-    CHECK(![r sampled:equalKey wasTracked:&tracked] && !tracked);
+    CHECK(![r sampled:equalKey requiredWidth:0 wasTracked:&tracked] && !tracked);
     CHECK([r sampled:cacheKey]==replacement);
     CHECK([r cacheSampled:uploaded key:cacheKey address:a+128 bytes:16 generation:generation]);
     CHECK([r sampled:cacheKey]==uploaded);
     CHECK([r sampled:cacheKey]==uploaded);
     [r forget:[cacheKey mutableCopy]];
-    CHECK(![r sampled:cacheKey wasTracked:&tracked] && !tracked);
+    CHECK(![r sampled:cacheKey requiredWidth:0 wasTracked:&tracked] && !tracked);
     [r forget:@"first-tile"]; [r forget:@"last-tile"]; [r forget:@"whole"];
     [r forget:@"tile-gap"];
     CHECK(*(uint32_t *)(a+4)==p[1] && *(uint32_t *)(a+8)==p[1]);

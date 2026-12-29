@@ -4,6 +4,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Each 8x8 tile of BC blocks covers 32x32 texels. Include every layer
+// and its padding when verifying the physical span of an upload.
+static inline size_t g3BCMipBytes(unsigned pitch,unsigned height,unsigned bytes) {
+    return (size_t)((pitch+31)/32)*((height+31)/32)*64*bytes;
+}
+
+static inline size_t g3BCChainBytes(unsigned pitch,unsigned height,unsigned bytes,unsigned levels,unsigned layers) {
+    size_t size=0;
+    for (unsigned i=0;i<levels;i++) {
+        size+=g3BCMipBytes(pitch,height,bytes);
+        pitch=pitch>1 ? pitch>>1 : 1;
+        height=height>1 ? height>>1 : 1;
+    }
+    return size*layers;
+}
+
 // Restrict reduced uploads to immutable, tiled, mipmapped 2D BC materials.
 // Base mip zero and both dimensions >= 512 match the guest layout we can skip.
 static inline bool g3ReducibleBC(const uint32_t *t) {
