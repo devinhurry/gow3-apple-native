@@ -4,12 +4,24 @@
 #import "FixedReplay.h"
 #include "PostCoverage.h"
 
+@interface G3FixedDepth : NSObject {
+@public
+    NSUInteger start;
+    id<MTLRenderPipelineState> pipeline;
+    id<MTLTexture> source,stencil;
+    uint64_t planes[2];
+}
+@end
+@implementation G3FixedDepth
+@end
+
 @interface G3FixedFrame : NSObject {
 @public
     uint64_t job,reuseThrough;
     id<MTLTexture> pendingLoad;
     BOOL compareLoads;
-    NSMutableIndexSet *motionPasses;
+    NSMutableIndexSet *motionPasses,*depthComputes;
+    NSMutableArray<G3FixedDepth *> *depthPosts;
     unsigned motionInputs[3];
     unsigned loadCounts[G3CoverageCount];
     unsigned groups,draws,passes,dispatches,buffers,registered;

@@ -55,6 +55,13 @@ static inline G3PostCoverage g3PostCoverage(const G3Draw *d) {
     return G3PreserveColor;
 }
 
+// Only collapsed single-sample inputs can use the two native depth2d
+// fragments. Preserve a snapshot for in-place writes and startup readback.
+static inline bool g3DirectDepth(const G3Draw *draw,bool singleSample,bool readback) {
+    if (!singleSample || readback || !draw->input_z || draw->input_z==draw->output_z) return false;
+    G3PostCoverage kind=g3PostCoverage(draw);
+    return kind==G3MotionColor || kind==G3DepthColor;
+}
 
 // Packaged vertex programs take XY directly from attribute zero. The
 // composite also passes through Z. None of these fragment programs

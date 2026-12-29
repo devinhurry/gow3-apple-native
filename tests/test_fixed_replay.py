@@ -36,6 +36,34 @@ class FixedReplay(unittest.TestCase):
                             root / "tests/post_coverage.c", "-o", exe], check=True)
             subprocess.run([exe], check=True)
 
+    def test_direct_depth_checks_resolve_and_both_posts(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                n = int(job == "3675")
+                lines.append(f"fixed depth={job} resolves={n} motion={n} linear={n} bytes={n*10368000}")
+            lines.append(line.replace("variants=5", "variants=2"))
+        window = [675, 30, 2, 2]
+        result = battle.fixed_receipt(lines, window, "depth")
+        self.assertEqual(result["active"]["frames"], 1)
+        self.assertEqual(result["frames"][0]["attachment_bytes"], 10368000)
+        self.assertEqual(result["frames"][1]["resolves"], 0)
+        control = [line.replace("arm=B", "arm=A") for line in lines]
+        aa = battle.fixed_receipt(control, window, "depth-aa")
+        self.assertEqual(aa["verified_pixels"], 20*921600)
+        self.assertNotIn("all_frames", aa)
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(lines, window, "depth-aa")
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(control, window, "depth")
+        for old, new in [("depth=3675", "depth=3705"), ("variants=2", "variants=1"),
+                         ("resolves=1", "resolves=0"), ("resolves=1", "resolves=2"),
+                         ("bytes=10368000", "bytes=2073600"), ("motion=1", "motion=0"),
+                         ("linear=1", "linear=0"), ("sceneBindings=1", "sceneBindings=0")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "depth")
+
     def test_motion_checks_all_three_planes(self):
         lines = []
         for line in recording():

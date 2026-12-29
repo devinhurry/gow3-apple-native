@@ -868,6 +868,7 @@ class FixedController(Controller):
 def fixed_receipt(lines, window, control=None):
     """Accept every requested job, including the no-ray A/A controls, or fail."""
     start, stride, count, groups = window
+    depth = control in ("depth", "depth-aa")
     events = []
     direct = Counter()
     for line in lines:
@@ -885,7 +886,7 @@ def fixed_receipt(lines, window, control=None):
 
     anchor = int(take(rf"fixed anchor=(\d+) start={start} stride={stride} count={count} groups={groups}")[1])
     order = "AB" + "".join("BAAB" if i % 2 else "ABBA" for i in range(groups))
-    if control in ("isolate", "verify"):
+    if control in ("isolate", "verify", "depth-aa"):
         order = ("RA" if control == "isolate" else "AA") * (1 + 2*groups)
     frames = []
     for k in range(count):
@@ -912,7 +913,15 @@ def fixed_receipt(lines, window, control=None):
             if not 0 < ms < 1000:
                 raise ValueError("invalid GPU feedback")
             timings.append(ms)
-        if control == "motion":
+        if depth:
+            row = take(rf"fixed depth={job} resolves=(\d+) motion=(\d+) linear=(\d+) bytes=(\d+)")
+            resolves, motion, linear, checked = map(int, row.groups())
+            binds = int(take(rf"fixed end={job} sceneBindings=([01])")[1])
+            total = motion + linear
+            if (variants != {total} or total > min(passes, draws) or resolves > min(total, dispatches)
+                    or checked != (motion*640*360 + linear*1280*720)*9):
+                raise ValueError(f"inconsistent direct depth comparison for job {job}")
+        elif control == "motion":
             row = take(rf"fixed motion={job} joins=(\d+) bytes=(\d+) inputs=(\d+),(\d+),(\d+)")
             joins, checked, *inputs = map(int, row.groups())
             binds = int(take(rf"fixed end={job} sceneBindings=([01])")[1])
@@ -936,7 +945,11 @@ def fixed_receipt(lines, window, control=None):
                 raise ValueError("unexpected ray pipeline during scene control")
             frames.append(dict(job=job, draws=draws, raw=raw))
             continue
-        if control not in ("loads", "motion") and (len(variants) != 1 or not variants <= {0, 5}):
+        if control == "depth-aa":
+            frames.append(dict(job=job, draws=draws, resolves=resolves, motion=motion, linear=linear,
+                               variants=total, attachment_bytes=checked, scene_bindings=binds))
+            continue
+        if control not in ("loads", "motion", "depth") and (len(variants) != 1 or not variants <= {0, 5}):
             raise ValueError(f"inconsistent or incomplete ray pipeline sequence for job {job}")
         pairs = []
         for i in range(2, len(order), 4):
@@ -945,7 +958,10 @@ def fixed_receipt(lines, window, control=None):
                            dispatches=dispatches, writes=writes, variants=variants.pop(), times_ms=timings,
                            a_ms=statistics.mean(a for a, b in pairs), b_ms=statistics.mean(b for a, b in pairs),
                            paired_saved_ms=statistics.median(a-b for a, b in pairs)))
-        if control == "motion":
+        if control == "depth":
+            frames[-1].update(resolves=resolves, motion=motion, linear=linear,
+                              attachment_bytes=checked, scene_bindings=binds)
+        elif control == "motion":
             frames[-1].update(motion_inputs=inputs, attachment_bytes=checked, scene_bindings=binds)
         elif control == "loads":
             frames[-1].update(loads=loads, attachment_pixels=checked, scene_bindings=binds)
@@ -958,6 +974,10 @@ def fixed_receipt(lines, window, control=None):
                     verified_pixels=order.count("A")*count*921600, raw_repeats=len(repeats),
                     changed_repeats=sum(bool(n) for n in repeats), changed_pixels=sum(repeats))
 
+    if depth and not any(f["resolves"] and f["motion"] and f["linear"] and f["scene_bindings"] for f in frames):
+        raise ValueError("no depth resolve with both scene consumers")
+    if control == "depth-aa":
+        return dict(anchor=anchor, order=order, frames=frames, verified_pixels=len(order)*count*921600)
     if control == "motion" and not any(f["variants"] and f["scene_bindings"] for f in frames):
         raise ValueError("no joined motion pass in a scene")
     if control == "loads" and not any(frame["scene_bindings"] for frame in frames):
@@ -1272,8 +1292,8 @@ def main(argv=None):
     rays.add_argument("--ray-compare", metavar="LIB", help="time the filter chain with alternating ABBA jobs")
     rays.add_argument("--fixed-rays", nargs=2, metavar=("GREY_IMAGE", "GREY_PAIR"),
                       help="replay identical complete Metal frames using the other package's ray filters")
-    rays.add_argument("--fixed-control", choices=["isolate", "verify", "loads", "motion"],
-                      help="isolate scene noise, verify fixed inputs, compare color loads or split vs joined motion")
+    rays.add_argument("--fixed-control", choices=["isolate", "verify", "loads", "motion", "depth", "depth-aa"],
+                      help="isolate scene noise, verify fixed inputs, compare color loads, motion joins or direct depth (depth-aa repeats the original)")
     live.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
                       help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
     live.add_argument("--gpu-every", type=int, default=0,

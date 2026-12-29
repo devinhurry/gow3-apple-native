@@ -7,6 +7,10 @@ void g3FixedBegin(uint64_t job, uint64_t bytes);
 #import <Metal/Metal.h>
 NSData *g3FixedLibrary(NSURL *url);
 BOOL g3FixedActive(void);
+BOOL g3FixedCompareDepth(void);
+void g3FixedDepthCompute(id<MTL4CommandBuffer> commands);
+void g3FixedDepthPost(id<MTL4CommandBuffer> commands,id<MTLRenderPipelineState> pipeline,
+                      id<MTLTexture> source,id<MTLTexture> stencil,id<MTLTexture> plane,id<MTLTexture> mask);
 void g3FixedMotionJoin(id<MTL4CommandBuffer> commands,unsigned images);
 BOOL g3FixedPostLoad(id<MTL4CommandBuffer> commands,id<MTLTexture> target,unsigned kind);
 void g3FixedVariant(id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> grey);

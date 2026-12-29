@@ -18,6 +18,56 @@ void g3FixedCompute(id<MTL4CommandBuffer> commands,NSArray *outputs,void *argume
     });
 }
 
+// Capture the original resolve and both consumers. Only variant B drops
+// the marked compute encoders and uses the new PSOs and texture IDs.
+static BOOL fixedDepthMode(const char *mode) {
+    return mode && (!strcmp(mode,"depth") || !strcmp(mode,"depth-aa"));
+}
+
+BOOL g3FixedCompareDepth(void) {
+    if (fixedFrame) return fixedFrame->depthPosts!=nil;
+    return fixedDepthMode(getenv("G3_FIXED_CONTROL"));
+}
+
+void g3FixedDepthCompute(id<MTL4CommandBuffer> commands) {
+    if (!fixedFrame) return;
+    rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
+        (void)cb;
+        const rec_t *calls=fixedFrame->calls.bytes;
+        NSUInteger i=fixedFrame->calls.length/sizeof(rec_t);
+        while (i && calls[i-1].op!=RO_CE_BEGIN) {
+            FIXED_REQUIRE(calls[i-1].op!=RO_END && calls[i-1].op!=RO_COMMIT);
+            --i;
+        }
+        FIXED_REQUIRE(i && ![fixedFrame->depthComputes containsIndex:i-1]);
+        [fixedFrame->depthComputes addIndex:i-1];
+    });
+}
+
+void g3FixedDepthPost(id<MTL4CommandBuffer> commands,id<MTLRenderPipelineState> pipeline,
+                      id<MTLTexture> source,id<MTLTexture> stencil,id<MTLTexture> plane,id<MTLTexture> mask) {
+    if (!fixedFrame) return;
+    rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
+        (void)cb;
+        FIXED_REQUIRE(source && plane && !!stencil==!!mask && source.width==1280 && source.height==720);
+        G3FixedDepth *post=[G3FixedDepth new];
+        post->start=fixedFrame->calls.length/sizeof(rec_t);
+        post->source=source;
+        post->stencil=stencil;
+        post->planes[0]=plane.gpuResourceID._impl;
+        post->planes[1]=mask.gpuResourceID._impl;
+        post->pipeline=pipeline;
+        [fixedFrame->depthPosts addObject:post];
+    });
+}
+
+static void fixedDepthTexture(G3FixedDepth *post,unsigned slot,uint64_t *binding,BOOL variant,unsigned *seen) {
+    FIXED_REQUIRE(slot<(post->stencil ? 2 : 1) && !(*seen & (1u<<slot)) && *binding==post->planes[slot]);
+    *seen|=1u<<slot;
+    id<MTLTexture> input=slot ? post->stencil : post->source;
+    if (variant) *binding=input.gpuResourceID._impl;
+}
+
 // Keep the live reference and arm A on the original Load action. The
 // recorder copies descriptors, so associate the variant after that copy.
 BOOL g3FixedPostLoad(id<MTL4CommandBuffer> commands,id<MTLTexture> target,unsigned kind) {
@@ -66,7 +116,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         FIXED_REQUIRE(sscanf(config,"%u:%u:%u:%u%c",&start,&stride,&count,&groups,&extra)==4);
         FIXED_REQUIRE(start<=1500 && stride && count && count<=720 && groups && groups<=16);
         const char *mode=getenv("G3_FIXED_CONTROL");
-        FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"loads") || !strcmp(mode,"motion"));
+        FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"loads") || !strcmp(mode,"motion") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
         anchor=job;
@@ -79,6 +129,10 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     const char *control=getenv("G3_FIXED_CONTROL");
     f->compareLoads=control && !strcmp(control,"loads");
     if (control && !strcmp(control,"motion")) f->motionPasses=[NSMutableIndexSet indexSet];
+    if (fixedDepthMode(control)) {
+        f->depthPosts=[NSMutableArray array];
+        f->depthComputes=[NSMutableIndexSet indexSet];
+    }
     f->job=job;
     f->reuseThrough=UINT64_MAX;
     f->groups=groups;
@@ -109,7 +163,7 @@ static void fixedPostRead(id<MTL4CommandBuffer> cb,MTL4RenderPassDescriptor *pas
     id<MTL4ComputeCommandEncoder> copy=[cb computeCommandEncoder];
     FIXED_REQUIRE(copy);
     orderedCompute(copy);
-    BOOL motion=fixedFrame->motionPasses!=nil;
+    BOOL motion=fixedFrame->motionPasses || fixedFrame->depthPosts;
     for (unsigned i=0;i<(motion ? 3 : 2);++i) {
         MTLRenderPassAttachmentDescriptor *a;
         if (!motion || !i) a=pass.colorAttachments[i];
@@ -137,13 +191,14 @@ static void fixedPostRead(id<MTL4CommandBuffer> cb,MTL4RenderPassDescriptor *pas
     [copy endEncoding];
 }
 
-static void fixedSplitMotion(MTL4RenderPassDescriptor *motion) {
-    // A closes the fullscreen draw and reloads the same
-    // three planes before replaying all geometry state.
+static void fixedSplitMotion(MTL4RenderPassDescriptor *motion,id<MTLResidencySet> set,NSMutableArray *outputs) {
+    // Reload all three planes before replaying geometry. The motion
+    // comparison splits A only. The depth check splits both warm-ups.
     id<MTL4RenderCommandEncoder> enc=g_rx_enc;
     [enc setDepthStoreAction:MTLStoreActionStore];
     [enc setStencilStoreAction:MTLStoreActionStore];
     [enc endEncoding];
+    if (outputs) fixedPostRead(g_rx_cb,motion,set,outputs);
     MTL4RenderPassDescriptor *next=[motion copy];
     next.colorAttachments[0].loadAction=MTLLoadActionLoad;
     next.depthAttachment.loadAction=next.stencilAttachment.loadAction=MTLLoadActionLoad;
@@ -166,6 +221,9 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
     unsigned n=0,changed=0;
     MTL4RenderPassDescriptor *inspect=nil,*motion=nil;
     unsigned motionDraws=0,stores=0;
+    G3FixedDepth *post=nil,*nextPost=f->depthPosts.firstObject;
+    unsigned bindings=0;
+    MTL4RenderPassDescriptor *depthPass=nil;
     id previous=g_rx_cb;
     g_rx_cb=nil;
     for (NSUInteger i=0;i<f->calls.length/sizeof(rec_t);++i) {
@@ -185,6 +243,38 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
             g_rx_cb=nil;
             continue;
         }
+        if (variant && r.op==RO_CE_BEGIN && [f->depthComputes containsIndex:i]) {
+            unsigned dispatches=0;
+            while (++i<f->calls.length/sizeof(rec_t) && calls[i].op!=RO_END) {
+                unsigned op=calls[i].op;
+                FIXED_REQUIRE(op!=RO_COMMIT && op!=RO_RE_BEGIN && op!=RO_CE_BEGIN);
+                dispatches+=op==G3DispatchThreads;
+            }
+            FIXED_REQUIRE(i<f->calls.length/sizeof(rec_t) && dispatches==1);
+            continue;
+        }
+        if (nextPost && nextPost->start==i) {
+            FIXED_REQUIRE(!post && !g_rx_enc && !inspect);
+            post=nextPost;
+            bindings=0;
+        }
+        if (post) {
+            FIXED_REQUIRE(r.op!=RO_END && r.op!=RO_CE_BEGIN);
+            if (r.op==RO_T_TEX) fixedDepthTexture(post,r.a[2],&r.a[1],variant,&bindings);
+            if (r.op==G3Bindings) for (unsigned k=0;k<r.a[1];++k) {
+                uint64_t key=r.a[2+2*k];
+                if ((key&3)==G3BindTextureID) fixedDepthTexture(post,key>>2,&r.a[3+2*k],variant,&bindings);
+            }
+            if (r.op==RO_RE_BEGIN) {
+                FIXED_REQUIRE(!depthPass);
+                depthPass=rec_id(r.a[0]);
+            }
+            if (r.op==RO_R_PSO) {
+                FIXED_REQUIRE(depthPass && bindings==(post->stencil ? 3 : 1));
+                bindings|=4;
+                if (variant) r.a[0]=(uintptr_t)(__bridge void *)post->pipeline;
+            }
+        }
         if (r.op==RO_RE_BEGIN && [f->motionPasses containsIndex:i]) {
             FIXED_REQUIRE(!motion && !inspect);
             motion=rec_id(r.a[0]);
@@ -202,7 +292,7 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
             FIXED_REQUIRE(r.a[0]==(MTLStageDispatch|MTLStageBlit));
             if (!variant) continue;
         }
-        if (!f->motionPasses && r.op==(f->compareLoads ? RO_RE_BEGIN : RO_R_PSO)) {
+        if (!f->motionPasses && !f->depthPosts && r.op==(f->compareLoads ? RO_RE_BEGIN : RO_R_PSO)) {
             id alt=objc_getAssociatedObject(rec_id(r.a[0]),&fixedVariantKey);
             if (alt) {
                 ++changed;
@@ -221,12 +311,25 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
             }
         }
         rec_exec(&r);
+        if (post && r.op==RO_R_DRAW) {
+            FIXED_REQUIRE(depthPass && (bindings&4) && r.a[0]==MTLPrimitiveTypeTriangle && !r.a[1] && r.a[2]==3);
+            // In the two untimed arms, inspect the fullscreen motion
+            // result before indexed geometry can overwrite any pixels.
+            if (outputs && depthPass.depthAttachment.storeAction==MTLStoreActionUnknown) {
+                FIXED_REQUIRE(post->stencil);
+                fixedSplitMotion(depthPass,set,outputs);
+            } else if (outputs) inspect=depthPass;
+            ++changed;
+            nextPost=changed<f->depthPosts.count ? f->depthPosts[changed] : nil;
+            post=nil;
+            depthPass=nil;
+        }
         if (motion) {
             if (r.op==RO_R_DRAW || r.op==RO_R_DRAW_IDX || r.op==RO_R_DRAW_INST ||
                 r.op==RO_R_DRAW_IND || r.op==RO_R_DRAW_IDX_IND) {
                 if (!motionDraws++) {
                     FIXED_REQUIRE(r.op==RO_R_DRAW && r.a[0]==MTLPrimitiveTypeTriangle && !r.a[1] && r.a[2]==3);
-                    if (!variant) fixedSplitMotion(motion);
+                    if (!variant) fixedSplitMotion(motion,nil,nil);
                 }
             } else if (r.op==RO_R_STORE_D || r.op==RO_R_STORE_S) {
                 FIXED_REQUIRE(r.a[0]==MTLStoreActionStore);
@@ -242,7 +345,7 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
         }
         if (r.op==RO_RE_BEGIN || r.op==RO_CE_BEGIN) FIXED_REQUIRE(g_rx_enc);
     }
-    FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n==f->buffers && !inspect && !motion);
+    FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n==f->buffers && !inspect && !motion && !post && !nextPost);
     if (outputs) [set commit];
     g_rx_cb=previous;
     *variants=changed;
@@ -273,7 +376,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     // A movie or overlay-only job can write VideoOut without invoking
     // the scene composite. Compare all its native bindings unmodified.
     if (!f->scene) {
-        FIXED_REQUIRE((f->compareLoads || f->motionPasses) && !f->sceneID && !f->loadCounts[G3CompositeColor]);
+        FIXED_REQUIRE((f->compareLoads || f->motionPasses || f->depthPosts) && !f->sceneID && !f->loadCounts[G3CompositeColor]);
     } else {
         id<MTLTexture> root=f->scene.parentTexture ?: f->scene;
         FIXED_REQUIRE(root && !root.parentTexture && root!=f->video && root.width==1280 && root.height==720);
@@ -302,18 +405,21 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     NSUInteger checked=0;
     const char *mode=getenv("G3_FIXED_CONTROL");
     BOOL isolate=mode && !strcmp(mode,"isolate");
+    BOOL checkPlanes=f->motionPasses || f->depthPosts;
+    BOOL compare=f->compareLoads || checkPlanes;
+    BOOL alternate=(!mode || compare) && !(mode && !strcmp(mode,"depth-aa"));
     NSMutableData *first=isolate ? [NSMutableData dataWithLength:bytes] : nil;
     fprintf(stderr,"fixed frame=%llu commands=%lu buffers=%u passes=%u draws=%u dispatches=%u writes=%lu\n",
             f->job,f->calls.length/sizeof(rec_t),f->buffers,f->passes,f->draws,f->dispatches,f->written.count);
     for (unsigned i=0;i<2+4*f->groups;++i) @autoreleasepool {
         unsigned step=i-2;
         BOOL raw=isolate && !(i&1);
-        BOOL variant=(!mode || f->compareLoads || f->motionPasses) && (i<2 ? i==1 : ((step%4==1 || step%4==2) ^ ((step/4)&1)));
+        BOOL variant=alternate && (i<2 ? i==1 : ((step%4==1 || step%4==2) ^ ((step/4)&1)));
         unsigned changed=0,sceneBindings=0;
-        NSMutableArray *outputs=(f->compareLoads || f->motionPasses) && i<2 ? [NSMutableArray array] : nil;
+        NSMutableArray *outputs=compare && i<2 ? [NSMutableArray array] : nil;
         double ms=fixedPlay(variant,raw,set,&changed,&sceneBindings,outputs);
         if (outputs) {
-            FIXED_REQUIRE(outputs.count==(f->motionPasses ? 3*changed : changed+f->loadCounts[G3CompositeColor]));
+            FIXED_REQUIRE(outputs.count==(checkPlanes ? 3*changed : changed+f->loadCounts[G3CompositeColor]));
             if (!i) baseline=outputs;
             else {
                 FIXED_REQUIRE(baseline.count==outputs.count);
@@ -321,7 +427,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
                     id<MTLBuffer> a=baseline[k],b=outputs[k];
                     if (a.length!=b.length || memcmp(a.contents,b.contents,a.length))
                         g3RecordFatal("fixed attachment mismatch job=%llu index=%lu",f->job,k);
-                    checked+=f->motionPasses ? a.length : a.length/4;
+                    checked+=checkPlanes ? a.length : a.length/4;
                     [set removeAllocation:a];
                     [set removeAllocation:b];
                 }
@@ -367,6 +473,13 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         FIXED_REQUIRE(variants==inputs[0]+inputs[1]+inputs[2]);
         fprintf(stderr,"fixed motion=%llu joins=%u bytes=%lu inputs=%u,%u,%u\n",f->job,variants,checked,
                 inputs[0],inputs[1],inputs[2]);
+    }
+    if (f->depthPosts) {
+        unsigned motion=0;
+        for (G3FixedDepth *post in f->depthPosts) motion+=post->stencil!=nil;
+        FIXED_REQUIRE(variants==f->depthPosts.count && checked==(motion*640ul*360+(variants-motion)*1280ul*720)*9);
+        fprintf(stderr,"fixed depth=%llu resolves=%lu motion=%u linear=%u bytes=%lu\n",f->job,
+                f->depthComputes.count,motion,variants-motion,checked);
     }
     fixedCopy(live,YES,nil);
     fprintf(stderr,"fixed end=%llu sceneBindings=%u\n",f->job,binds);
