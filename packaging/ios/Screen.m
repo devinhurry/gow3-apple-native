@@ -2740,7 +2740,8 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         [encoder setDepthStencilState:draw->input_stencil ? _writeDepth : _writeDepthOnly];
         [encoder setStencilReferenceValue:draw->stencil];
     }
-    if ((image || separateVertex) && draw->vertex_count!=4) [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:draw->vertex_count ?: 3];
+    if (postPlan.native) g3RGEncodePost(encoder,image || separateVertex,draw->vertex_count);
+    else if ((image || separateVertex) && draw->vertex_count!=4) [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:draw->vertex_count ?: 3];
     else [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     g3ProfileEnd(encoder,1,'R');
     [encoder endEncoding];
@@ -2999,10 +3000,10 @@ static int finishGeometry(void *context,int wait) {
                 const __typeof__(screen->_graph.stats) *s=&screen->_graph.stats;
                 g3RenderLog("render-graph mode=%u ops=%llu geometry=%llu eligible=%llu native=%llu changes=%llu "
                             "post=%llu native_post=%llu joined=%llu filter=%llu native_filter=%llu "
-                            "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu",
+                            "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu",
                             (unsigned)screen->_graph.mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
                             s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->filters,s->filtersNative,
-                            s->raw,s->war,s->waw,s->noBlend,s->noStencil);
+                            s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback);
             }
             screen->_predicateCounts=nil;
             screen->_depthResolve.source=nil;

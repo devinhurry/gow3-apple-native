@@ -13,7 +13,7 @@ typedef enum {
 } G3RGKind;
 
 typedef enum {
-    G3RGReady, G3RGOpaque, G3RGFeedback, G3RGConditional, G3RGVisibility,
+    G3RGReady, G3RGOpaque, G3RGFeedback,
     G3RGUnsupported, G3RGReasonCount
 } G3RGReason;
 
@@ -29,7 +29,8 @@ typedef struct {
     uint64_t sequence, boundary, raw, war, waw;
     G3RGKind kind;
     G3RGReason reason;
-    bool native, suppressBlend, suppressStencil, joinTables;
+    bool native, suppressBlend, suppressStencil, joinTables, visibility, indirect;
+    uint64_t queryPredecessor;
 } G3RGPlan;
 
 typedef struct {
@@ -40,12 +41,13 @@ typedef struct {
 
 typedef struct {
     G3RGVersion resources[G3RGSlots];
-    uint64_t sequence, boundary;
+    uint64_t sequence, boundary, lastQuery;
     unsigned used;
     G3RGMode mode;
     struct {
         uint64_t jobs, total, planned, native, changes, windows, filters, filtersNative;
         uint64_t raw, war, waw, noBlend, noStencil, joinedTables, postNative;
+        uint64_t visible, indirect, feedback;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
     } stats;
     bool lastNative, failed;
@@ -97,8 +99,13 @@ static inline bool g3RGPlanDraw(G3RenderGraph *graph,G3RGKind kind,
     if (access->readCount>G3RGInputs || !access->writeCount || access->writeCount>G3RGOutputs) return false;
     if (graph->used+access->readCount+access->writeCount>G3RGSlots/2)
         plan->boundary=graph->sequence;
-    plan->reason=access->predicate ? G3RGConditional : access->visibility ? G3RGVisibility :
-        access->feedback ? G3RGFeedback : G3RGReady;
+    // A query snapshot can close an interval without closing its encoder.
+    // Keep an explicit side-effect edge across resource window rolls.
+    if ((access->predicate || access->visibility) && kind!=G3RGGeometry) return false;
+    plan->visibility=access->visibility;
+    plan->indirect=access->predicate;
+    if (plan->visibility || plan->indirect) plan->queryPredecessor=graph->lastQuery;
+    plan->reason=access->feedback ? G3RGFeedback : G3RGReady;
     for (unsigned i=0;i<access->readCount;i++) {
         uint64_t key=access->reads[i];
         if (!key) return false;
@@ -123,6 +130,16 @@ static inline bool g3RGPlanDraw(G3RenderGraph *graph,G3RGKind kind,
     plan->suppressBlend=plan->native && kind==G3RGGeometry && !access->blend;
     plan->suppressStencil=plan->native && kind==G3RGGeometry && !access->stencil;
     plan->joinTables=plan->native && kind==G3RGPost && access->sharedTable;
+    return true;
+}
+
+// A snapshot consumes all draws since the previous report. Allocate exactly
+// one counter for the following interval, preserving accumulation across PSOs.
+static inline bool g3RGCounter(unsigned first,unsigned count,unsigned used,unsigned reported,
+                               uint64_t *byteOffset,bool *begin) {
+    if (reported>used || used>count || (reported==used && used==count)) return false;
+    *begin=reported==used;
+    *byteOffset=((uint64_t)first+used-!*begin)*sizeof(uint64_t);
     return true;
 }
 
@@ -154,6 +171,10 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
     graph->stats.raw+=plan->raw!=0;
     graph->stats.war+=plan->war!=0;
     graph->stats.waw+=plan->waw!=0;
+    if (plan->visibility || plan->indirect || plan->kind==G3RGQuery) graph->lastQuery=plan->sequence;
+    graph->stats.visible+=plan->visibility;
+    graph->stats.indirect+=plan->indirect;
+    graph->stats.feedback+=plan->reason==G3RGFeedback;
     graph->stats.postNative+=plan->native && plan->kind==G3RGPost;
     graph->stats.joinedTables+=plan->joinTables;
     graph->stats.noBlend+=plan->suppressBlend;

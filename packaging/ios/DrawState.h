@@ -32,6 +32,7 @@ typedef struct {
     // batch.objects owns them until encoded; only compare identity in this pass.
     __unsafe_unretained id textureOwners[G3StageTextureLimit], samplerOwners[G3StageTextureLimit];
     uint32_t images, states, drawImages;
+    uint64_t graphKeys[G3StageTextureLimit];
 } G3TableShadow;
 _Static_assert(G3StageTextureLimit <= 32,"texture and sampler validity masks must fit");
 static G3TableShadow g3Tables[2];
@@ -69,11 +70,15 @@ static BOOL g3TableImage(id<MTL4ArgumentTable> table,NSUInteger i,MTLResourceID 
         if (owners[i]==owner) return NO;
         // Different Objective-C wrapper for the same ID must be retained (and
         // its parent made resident); the table address itself is unchanged.
+        if (!sampler) state->graphKeys[i]=0;
         owners[i]=owner;
         return YES;
     }
     if (sampler) [table setSamplerState:resource atIndex:i];
-    else [table setTexture:resource atIndex:i];
+    else {
+        [table setTexture:resource atIndex:i];
+        state->graphKeys[i]=0;
+    }
     last[i]=resource;
     owners[i]=owner;
     *valid|=bit;

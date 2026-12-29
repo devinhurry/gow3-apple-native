@@ -18,30 +18,39 @@ static inline uint64_t g3RGKey(id<MTLTexture> image) {
 
 static inline G3RGAccess g3RGGeometryAccess(const G3Draw *draw,id<MTLTexture> color,
                                             id<MTLTexture> second,id<MTLTexture> depth,
-                                            bool feedback) {
+                                            bool feedback,uint64_t attachments[3]) {
     const uint32_t *c=draw->context;
     G3RGAccess access={
         .feedback=feedback,.predicate=draw->gpu_predicate,.visibility=draw->samples_passed,
         .stencil=(c[0x200]&1)!=0,
         .blend=(color && (c[0x1e0]&(1u<<30))) || (second && (c[0x1e1]&(1u<<30)))
     };
-    if (color) access.writes[access.writeCount++]=g3RGKey(color);
-    if (second) access.writes[access.writeCount++]=g3RGKey(second);
-    if (depth) access.writes[access.writeCount++]=g3RGKey(depth);
+    __unsafe_unretained id<MTLTexture> outputs[]={color,second,depth};
+    for (unsigned i=0;i<3;i++) if (outputs[i]) {
+        if (!attachments[i]) attachments[i]=g3RGKey(outputs[i]);
+        access.writes[access.writeCount++]=attachments[i];
+    }
     for (unsigned stage=0;stage<2;stage++) {
-        const G3TableShadow *table=&g3Tables[stage];
-        for (uint32_t bits=table->drawImages;bits;bits&=bits-1)
-            access.reads[access.readCount++]=g3RGKey(table->textureOwners[__builtin_ctz(bits)]);
+        G3TableShadow *table=&g3Tables[stage];
+        for (uint32_t bits=table->drawImages;bits;bits&=bits-1) {
+            unsigned slot=__builtin_ctz(bits);
+            if (!table->graphKeys[slot]) table->graphKeys[slot]=g3RGKey(table->textureOwners[slot]);
+            access.reads[access.readCount++]=table->graphKeys[slot];
+        }
     }
     return access;
 }
 
-// Predicated draws use the original indirect argument producer. This direct
-// path preserves strips, instance start, signed indexed offsets and byte bounds.
+// Predicate arguments are populated by the same ordered GPU producer.
+// Never read the predicate back or replace the conditional draw on the CPU.
 static inline void g3RGEncodeGeometry(id<MTL4RenderCommandEncoder> encoder,const G3Draw *draw,
-                                       G3DrawOffsets offsets,MTLGPUAddress indices,NSUInteger bytes) {
+                                       G3DrawOffsets offsets,MTLGPUAddress indices,NSUInteger bytes,
+                                       MTLGPUAddress indirect) {
     MTLPrimitiveType primitive=draw->strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;
-    if (indices) {
+    if (indirect) {
+        [encoder drawIndexedPrimitives:primitive indexType:draw->index_size==2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
+            indexBuffer:indices indexBufferLength:bytes indirectBuffer:indirect];
+    } else if (draw->index_address) {
         [encoder drawIndexedPrimitives:primitive indexCount:draw->index_count
             indexType:draw->index_size==2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
             indexBuffer:indices indexBufferLength:bytes instanceCount:draw->instances
@@ -74,6 +83,12 @@ static inline void g3RGPostTables(id<MTL4RenderCommandEncoder> encoder,id<MTL4Ar
         [encoder setArgumentTable:vertex ?: fragment atStages:MTLRenderStageVertex];
         [encoder setArgumentTable:fragment atStages:MTLRenderStageFragment];
     }
+}
+
+static inline void g3RGEncodePost(id<MTL4RenderCommandEncoder> encoder,BOOL explicitVertices,unsigned count) {
+    BOOL strip=!explicitVertices || count==4;
+    [encoder drawPrimitives:strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle
+                vertexStart:0 vertexCount:strip ? 4 : (count ?: 3)];
 }
 
 static inline bool g3RGEvent(G3RenderGraph *graph,G3RGKind kind) {

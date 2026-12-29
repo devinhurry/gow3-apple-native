@@ -1717,7 +1717,8 @@ retryPipeline:
     G3RGPlan plan={0};
     G3RGAccess access;
     if (_graph.mode) {
-        access=g3RGGeometryAccess(draw,target,second,depth,feedback);
+        if (draw->index_address && !ib.gpuAddress) return g3DrawError(draw,G3IxIndexBuffer,__LINE__);
+        access=g3RGGeometryAccess(draw,target,second,depth,feedback,batch->graphAttachments);
         if (!g3RGPlanDraw(&_graph,G3RGGeometry,&access,&plan)) {
             g3RenderLog("render-graph invalid geometry at operation %llu",_graph.sequence+1);
             return NO;
@@ -1929,7 +1930,17 @@ retryPipeline:
     }
     // Metal accumulates all consecutive draws at this offset. Only a ZPASS
     // snapshot or a new encoder needs a fresh counter, never a PSO change.
-    if (draw->samples_passed && batch->visibilityUsed==batch->visibilityReported) {
+    if (plan.native && plan.visibility) {
+        uint64_t offset;
+        bool begin;
+        if (!g3RGCounter(batch->visibilityStart,batch->visibilityCount,batch->visibilityUsed,
+                         batch->visibilityReported,&offset,&begin) || offset>=batch.visibility.length)
+            return g3DrawError(draw,G3IxVisibilityBuffer,__LINE__);
+        if (begin) {
+            enc_r_visibility(encoder,MTLVisibilityResultModeCounting,offset);
+            batch->visibilityUsed++;
+        }
+    } else if (draw->samples_passed && batch->visibilityUsed==batch->visibilityReported) {
         unsigned slot=batch->visibilityStart+batch->visibilityUsed++;
         enc_r_visibility(encoder,MTLVisibilityResultModeCounting,slot*sizeof(uint64_t));
     }
@@ -1957,17 +1968,20 @@ retryPipeline:
         enc_r_visibility(encoder,MTLVisibilityResultModeCounting,k*sizeof(uint64_t));
     }
 #endif
-    if (plan.native) {
-        g3RGEncodeGeometry(encoder,draw,offsets,ib.contents ? ib.gpuAddress : 0,length);
-    } else if (draw->gpu_predicate) {
+    MTLGPUAddress args=0;
+    if (draw->gpu_predicate) {
         if (!ib.contents || !batch.predicateCounts || batch.predicateCounts!=_predicateCounts ||
             _predicateSlot>=_predicateCounts.length/8) return g3DrawError(draw,G3IxPredicateState,__LINE__);
-        MTLGPUAddress args=g3AppendPredicate(batch->predicateArgs,_predicateSlot,draw->index_count,
+        args=g3AppendPredicate(batch->predicateArgs,_predicateSlot,draw->index_count,
                                             draw->instances,(int32_t)offsets.vertex,offsets.instance);
         if (!args) return g3DrawError(draw,G3IxPredicateArguments,__LINE__);
+        if (_traceFetch) ++_indirectDraws;
+    }
+    if (plan.native) {
+        g3RGEncodeGeometry(encoder,draw,offsets,ib.gpuAddress,length,args);
+    } else if (args) {
         [encoder drawIndexedPrimitives:primitive indexType:draw->index_size==2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
             indexBuffer:ib.gpuAddress indexBufferLength:length indirectBuffer:args];
-        if (_traceFetch) ++_indirectDraws;
     } else if (ib.contents) [encoder drawIndexedPrimitives:primitive indexCount:draw->index_count
             indexType:draw->index_size==2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
             indexBuffer:ib.gpuAddress indexBufferLength:length instanceCount:draw->instances

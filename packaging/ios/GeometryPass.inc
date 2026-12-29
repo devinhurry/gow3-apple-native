@@ -30,6 +30,7 @@ __attribute__((objc_direct_members))
 @public
     unsigned splits,visibilityStart,visibilityCount,visibilityUsed,visibilityReported;
     unsigned videoSlot;
+    uint64_t graphAttachments[3]; // Stable root allocations for this pass.
     G3Range predicateArgs;
     uintptr_t colorAddress, secondAddress, depthAddress;
     BOOL skipSplit;

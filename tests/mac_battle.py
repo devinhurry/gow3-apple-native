@@ -1007,7 +1007,7 @@ PS4_NATIVE_EXPERIMENT = {
 
 def render_graph_receipt(lines, mode):
     fields = set("mode ops geometry eligible native changes post native_post joined filter native_filter "
-                 "raw war waw no_blend no_stencil".split())
+                 "raw war waw no_blend no_stencil visible indirect feedback".split())
     previous = None
     for line in lines:
         if not line.startswith("render-graph "):
@@ -1019,7 +1019,9 @@ def render_graph_receipt(lines, mode):
                 not 0 <= row["native"] <= row["eligible"] <= row["geometry"]+row["post"] <= row["ops"] or
                 row["native"] != (row["eligible"] if mode == "mixed" else 0) or
                 not 0 <= row["joined"] <= row["native_post"] <= min(row["post"], row["native"]) or
-                row["filter"] > row["geometry"] or row["native"]-row["native_post"] > row["geometry"] or
+                any(row[k] > row["geometry"] for k in ("filter", "visible", "indirect")) or
+                row["feedback"] > row["geometry"]+row["post"]-row["eligible"] or
+                row["native"]-row["native_post"] > row["geometry"] or
                 any(row[k] > row["ops"] for k in ("changes", "raw", "war", "waw")) or
                 not 0 <= row["native_filter"] <= min(row["filter"], row["native"]-row["native_post"]) or
                 any(not 0 <= row[k] <= row["native"] for k in ("no_blend", "no_stencil")) or
