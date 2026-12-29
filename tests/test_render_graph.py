@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from mac_battle import battle_graph_window, graph_samples, render_graph_receipt
+from mac_battle import battle_graph_window, graph_readbacks, graph_samples, render_graph_receipt
 
 TESTS = Path(__file__).resolve().parent
 
@@ -17,6 +17,16 @@ class RenderGraph(unittest.TestCase):
                             "-I", TESTS.parent / "packaging/ios", TESTS / "render_graph.c",
                             "-o", binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
+
+    def test_readback_requires_all_three_kinds(self):
+        rows = ["Metal 4 guest readback: slot=0 pixels=921600 BGRA=0",
+                "Metal 4 texture readback: slot=1 pixels=921600 red range 12..249",
+                "Metal 4 MSAA readback depth=1 stencil=255", "Metal 4 MSAA readback depth=1 stencil=255"]
+        self.assertEqual(graph_readbacks(rows)["depth_checks"], 2)
+        for lines in (rows[1:], rows[:1]+rows[2:], rows[:-1], rows+rows[:1], rows+rows[1:2],
+                      [rows[0], rows[1].replace("249", "24"), *rows[2:]], rows[:-1]+[rows[-1].replace("255", "0")]):
+            with self.assertRaises(ValueError):
+                graph_readbacks(lines)
 
     def test_host_samples_are_confirmed(self):
         line = "G3 guest 2x surfaces use 2 host samples"

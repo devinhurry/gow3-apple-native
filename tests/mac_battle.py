@@ -1005,6 +1005,30 @@ PS4_NATIVE_EXPERIMENT = {
 }
 
 
+def graph_readbacks(lines):
+    clears = {}
+    images = []
+    depth = 0
+    for line in lines:
+        if line.startswith("Metal 4 guest readback:"):
+            row = re.fullmatch(r"Metal 4 guest readback: slot=(\d+) pixels=(\d+) BGRA=0", line.strip())
+            if not row or int(row[1]) >= 16 or not int(row[2]) or int(row[1]) in clears:
+                raise ValueError("invalid clear readback")
+            clears[int(row[1])] = int(row[2])
+        elif line.startswith("Metal 4 texture readback:"):
+            row = re.fullmatch(r"Metal 4 texture readback: slot=(\d+) pixels=(\d+) red range (\d+)\.\.(\d+)", line.strip())
+            if not row or int(row[1]) >= 16 or not int(row[2]) or not int(row[3])+20 < int(row[4]) <= 255:
+                raise ValueError("invalid texture readback")
+            images.append(dict(slot=int(row[1]), pixels=int(row[2]), low=int(row[3]), high=int(row[4])))
+        elif line.startswith("Metal 4 MSAA readback"):
+            if line.strip() != "Metal 4 MSAA readback depth=1 stencil=255":
+                raise ValueError("incorrect depth or stencil readback")
+            depth += 1
+    if not clears or len(images) != 1 or depth != 2:
+        raise ValueError("incomplete GPU readback probes")
+    return dict(clear_pixels=clears, texture=images[0], depth_checks=depth)
+
+
 def graph_samples(lines, expected):
     pattern = re.compile(r"G3 guest 2x surfaces use ([12]) host samples")
     samples = [int(hit[1]) for line in lines if (hit := pattern.fullmatch(line.strip()))]
@@ -1109,6 +1133,8 @@ def run(args):
         env['DM_NVN_CUT_BUSY'] = str(args.cut_busy)
     if args.pass_split is not None:
         env['DM_NVN_PASS_SPLIT'] = str(args.pass_split)
+    if args.render_readback:
+        env["G3_RENDER_READBACK_PROBE"] = "1"
     if args.texture_readback:
         env["G3_BENCH_TEXTURE_READBACK"] = "1"
     if args.single_sample or args.two_sample:
@@ -1265,6 +1291,11 @@ def run(args):
     if args.ray_check or args.ray_compare:
         result.update(diagnostic=True, ray_mode="check" if args.ray_check else "compare",
                       ray_library_sha256=file_sha256(lib))
+    if args.render_readback:
+        result["diagnostic"] = True
+        if proc.returncode == 0 and not reason:
+            with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
+                result["render_readbacks"] = graph_readbacks(log)
     if (args.render_graph or args.two_sample) and proc.returncode == 0 and not reason:
         with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
             result["host_samples"] = graph_samples(log, 1 if args.single_sample else 2 if args.two_sample else None)
@@ -1329,6 +1360,8 @@ def main(argv=None):
     live = sub.add_parser("run", help="run an already built Mac play-test")
     for name in ("binary", "rom", "shaders", "pair", "bundle", "run-dir"):
         live.add_argument("--" + name, required=True)
+    live.add_argument("--render-readback", action="store_true",
+                      help="require cleared and textured VideoOut pixels and both depth/stencil probes")
     live.add_argument("--texture-readback", action="store_true",
                       help="use ordinary VideoOut textures and getBytes for a verification control run")
     live.add_argument("--credits-movie", action="store_true",

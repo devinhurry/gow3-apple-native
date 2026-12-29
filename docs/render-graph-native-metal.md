@@ -1,6 +1,6 @@
 # Play Render Graph 与原生 Metal 4 渲染器重构计划
 
-**状态**　设计提案，基于 `main` 的 `f981b2b7`。适用 CUSA01740 v01.00 的 Mac Play、Mac 回放和 iPhone/iPad Play。本文定义后续开发与验收，尚未引入运行时开关或改变默认画面。独立的 Mac 桌面启动器有自己的后端，见[目标列表](../README.md#choose-a-target)。
+**状态**　分阶段开发中，原始设计基于 `main` 的 `f981b2b7`。适用 CUSA01740 v01.00 的 Mac Play、Mac 回放和 iPhone/iPad Play。当前默认仍是原有 Play 路径，实际进度见[验证记录](render-graph-validation.md)。独立的 Mac 桌面启动器有自己的后端，见[目标列表](../README.md#choose-a-target)。
 
 **目标**　让游戏每一笔渲染、计算、复制和输出工作都由可验证的资源依赖图和原生 Metal 4 执行器负责。迁移时按操作或一段连续操作选择实现。同一帧内，已验证的阶段走新路径，其他阶段继续走现有路径。最终在发布构建中移除旧的逐笔执行入口，保留游戏需要的指令语义、同步和诊断能力。
 
@@ -155,7 +155,7 @@ publishScheduledWritesOnce(op, result)
 
 ## 5. 启用、回退与诊断
 
-以下模式拟由 [RenderOptions.h](../packaging/ios/RenderOptions.h) 在启动时统一解析，iPhone 诊断入口同步更新 [MobileEnv.c](../packaging/ios/MobileEnv.c)。首版只在诊断构建提供选择，未知值和冲突配置直接报错。Mac 与 iPhone 使用同一份默认策略和阶段清单。
+当前实现通过 [RenderGraph.h](../packaging/ios/RenderGraph.h) 解析观察和混合开关。下表为最终设计，严格模式与逐项开关仍待实现。后续拟由 [RenderOptions.h](../packaging/ios/RenderOptions.h) 在启动时统一解析，iPhone 诊断入口同步更新 [MobileEnv.c](../packaging/ios/MobileEnv.c)。首版只在诊断构建提供选择，未知值和冲突配置直接报错。Mac 与 iPhone 使用同一份默认策略和阶段清单。
 
 | 模式 | 行为 |
 | --- | --- |
@@ -172,9 +172,11 @@ publishScheduledWritesOnce(op, result)
 
 ### 可立即复用的基线
 
-在仓库根目录运行以下两组现有的离线测试。它们检查诊断图和光束实验工具，后续的运行时调度需要新增测试。
+在仓库根目录运行以下测试，分别覆盖运行时图、固定帧对照、诊断图与光束实验工具。
 
 ```sh
+python3.12 -B -m unittest discover -s tests -p 'test_render_graph.py'
+python3.12 -B -m unittest discover -s tests -p 'test_fixed_replay.py'
 python3.12 -B -m unittest discover -s tests -p 'test_metal_frame_graph.py'
 python3.12 -B -m unittest discover -s tests -p 'test_metal_ray_probe.py'
 ```
