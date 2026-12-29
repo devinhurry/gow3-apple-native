@@ -16,6 +16,8 @@ typedef struct {
     NSUInteger length;
 } G3Range;
 
+enum { G3ExposureTargets=4 }; // private sizes only, excludes the shared 1x1
+
 typedef NS_ENUM(unsigned,G3Reason) {
     G3Target,G3Compute,G3Upload,G3Hazard,G3Readback,G3Query,G3Submit,G3Present,
     G3Barrier,G3Capacity,G3PostProcess,G3ReleaseLabel,G3Predicate,G3WaitMemory,G3DmaWait,G3Exposure,G3DispatchReadback,G3Segment,G3LongPass,
@@ -71,6 +73,10 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 // Stable over encoder/segment cuts. Zero outside an active submission.
 @property(nonatomic,readonly) uint64_t uploadEpoch;
 - (G3Range)allocate:(NSUInteger)bytes;
+// Only park unmapped root textures. An issued reader can outlive the mapping.
+@property(nonatomic,readonly) BOOL reuseExposure;
+- (id<MTLTexture>)takeExposure:(unsigned)stage width:(NSUInteger)width height:(NSUInteger)height;
+- (void)retireExposure:(id<MTLTexture>)texture stage:(unsigned)stage;
 // Full-surface attachment feedback only. Never published as a guest surface.
 - (id<MTLTexture>)feedbackTextureFor:(id<MTLTexture>)source logicalSize:(uint64_t)size;
 - (G3Range)guestRange:(uintptr_t)address bytes:(NSUInteger)bytes;

@@ -280,6 +280,7 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
 }
 #endif
 
+enum { G3ExposureCopies=2 };
 @implementation G3MetalReplay {
     G3PostedWrites *_postedWrites;
     uint64_t _lastLabelFence;
@@ -327,6 +328,11 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     id<MTL4CommandQueue> _queue;
     G3Timeline *_timeline;
     G3Flight *_slots[G3PostCount], *_active;
+    // Private RG16F targets detached from the surface map. Each row
+    // corresponds to one logical size, including when scene scaling is on.
+    id<MTLTexture> _exposureStorage[G3ExposureTargets][G3ExposureCopies];
+    uint64_t _exposureFence[G3ExposureTargets][G3ExposureCopies];
+    _Atomic unsigned _exposureHits,_exposureMisses;
     id<MTLTexture> _idleFeedback;
     uint64_t _idleFeedbackSize;
     _Atomic unsigned _feedbackHits,_feedbackAllocations;
@@ -382,6 +388,9 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     const G3RenderOptions options=g3ReadRenderOptions(budget);
     _strictWaits=options.strictWaits;
     _profile=options.profile;
+#if G3_PLAY_ASPECT
+    _reuseExposure=g3RenderSwitch("G3_EXPOSURE_REUSE",true);
+#endif
     if (_profile) {
         _timingLock=(os_unfair_lock)OS_UNFAIR_LOCK_INIT;
         _timing=calloc(1,sizeof(*_timing));
@@ -631,6 +640,55 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
         if (_recording) g_rx_cb=_active.commands;
     }
     return YES;
+}
+
+// All operations run on the serial PM4 producer. Detachment can follow
+// a sample encoded in the current flight, even if the texture was written
+// much earlier. Use the detaching flight, never the last writer, as fence.
+- (void)retireExposure:(id<MTLTexture>)texture stage:(unsigned)stage {
+    if (!_reuseExposure || !_active || stage>=G3ExposureTargets || _pressure.over ||
+        atomic_load_explicit(&g3MemoryLevel,memory_order_relaxed)!=G3MemoryNormal) return;
+    unsigned slot=G3ExposureCopies;
+    for (unsigned i=0;i<G3ExposureCopies;++i) {
+        if (_exposureStorage[stage][i]==texture) {
+            _exposureFence[stage][i]=_active.fence;
+            return;
+        }
+        if (!_exposureStorage[stage][i]) slot=i;
+    }
+    if (slot==G3ExposureCopies) return;
+    _exposureStorage[stage][slot]=texture;
+    _exposureFence[stage][slot]=_active.fence;
+}
+
+- (id<MTLTexture>)takeExposure:(unsigned)stage width:(NSUInteger)width height:(NSUInteger)height {
+    if (!_reuseExposure || !_active || stage>=G3ExposureTargets) return nil;
+    // begin: snapshots completion and caps it at job entry during fixed replay.
+    for (unsigned i=0;i<G3ExposureCopies;++i) {
+        if (_exposureFence[stage][i]>_arena.done) continue;
+        id<MTLTexture> t=_exposureStorage[stage][i];
+        if (!t) continue;
+        _exposureStorage[stage][i]=nil;
+        if (t.width!=width || t.height!=height) continue;
+        if (_profile) ++_exposureHits;
+        return t;
+    }
+    if (_profile) ++_exposureMisses;
+    return nil;
+}
+
+- (uint64_t)releaseExposureStorage {
+    uint64_t bytes=0;
+    const uint64_t done=_timeline.done;
+    for (unsigned stage=0;stage<G3ExposureTargets;++stage) {
+        for (unsigned i=0;i<G3ExposureCopies;++i) {
+            id<MTLTexture> t=_exposureStorage[stage][i];
+            if (!t) continue;
+            if (_exposureFence[stage][i]<=done) bytes+=t.allocatedSize;
+            _exposureStorage[stage][i]=nil;
+        }
+    }
+    return bytes;
 }
 
 - (id<MTLTexture>)feedbackTextureFor:(id<MTLTexture>)source logicalSize:(uint64_t)size {
@@ -1562,7 +1620,10 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     const G3MemoryLevel level=atomic_load_explicit(&g3MemoryLevel,memory_order_relaxed);
     uint64_t target=g3CacheSweep(&_cachePressure,_useTime,available,level,charged,_memoryPolicy.budget);
     uint64_t bytes=_textureBytes;
-    if (purge || target || level!=G3MemoryNormal || available<G3HeadroomLow) _idleFeedback=nil;
+    if (purge || target || level!=G3MemoryNormal || available<G3HeadroomLow) {
+        _idleFeedback=nil;
+        [self releaseExposureStorage];
+    }
     if (!purge && target && bytes) {
         // nxnative-style proactive trim. Reuse the same age and completion
         // checks as budget eviction. Never lower the configured cache budget.
@@ -1607,7 +1668,7 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     // never the last GPU reader's completion fence.
     ps4_texcache_policy policy=_texturePolicy;
     policy.press_ns=0;
-    uint64_t feedbackBytes=_idleFeedback.allocatedSize;
+    uint64_t feedbackBytes=_idleFeedback.allocatedSize+[self releaseExposureStorage];
     _idleFeedback=nil;
     return [self trimSampled:policy purge:YES limit:UINT64_MAX]+feedbackBytes;
 }
@@ -2107,6 +2168,8 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     uint64_t nullInputs=atomic_exchange(&_zeroBinds,0);
     if (nullInputs) printf("Metal 4 null vertex inputs at %u: %.1f bindings, %.3f MiB reused per output\n",
          _frames,nullInputs/60.,atomic_exchange(&_zeroBytes,0)/(60.*1048576.));
+    if (_exposureHits || _exposureMisses)
+        printf("Metal 4 exposure storage cumulative: reuse=%u misses=%u\n",_exposureHits,_exposureMisses);
     if (_feedbackHits || _feedbackAllocations) {
         printf("Metal 4 feedback snapshots cumulative: reuse=%u allocations=%u\n",_feedbackHits,_feedbackAllocations);
     }
