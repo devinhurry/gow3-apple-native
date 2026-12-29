@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise the full-game controls without a game, shader image or GPU."""
 import json
+import os
 from pathlib import Path
 import plistlib
 import sys
@@ -12,6 +13,7 @@ import mac_velocity as velocity
 
 
 class VelocityControls(unittest.TestCase):
+    @patch.dict(os.environ, clear=True)
     def test_control_build_does_not_link_the_diagnostic(self):
         import aot
         import play
