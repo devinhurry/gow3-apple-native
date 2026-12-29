@@ -357,7 +357,8 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3TwoSampleSet _twoSampleSurfaces;
     id<MTLTexture> _pendingDepth;
     uintptr_t _pendingDepthAddress;
-    G3Clear _clear;
+    G3RGDepthClear _clear;
+    MTL4RenderPassDescriptor *_standaloneClear;
     G3MetalReplay *_replay;
     G3MetalPipelines *_pipelineCache;
     G3Uniforms _uniform;
@@ -1463,8 +1464,12 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     id<MTL4CommandBuffer> commands = _replay.commands;
     if (!set || !commands) return NO;
     [set addAllocation:target];
-    MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
-    g3LoadDepth(pass,target,YES,_clear);
+    // The recorder copies the descriptor at encoder creation. Only reuse
+    // this dedicated descriptor on the serial producer, never a geometry pass.
+    BOOL native=g3RGExecuting(_graph.mode);
+    BOOL reused=native && _standaloneClear!=nil;
+    MTL4RenderPassDescriptor *pass=reused ? _standaloneClear : [MTL4RenderPassDescriptor new];
+    if (!g3RGAttachClear(&_graph,&_clear,pass,target,false)) return NO;
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return NO;
     orderedRender(encoder);
@@ -1472,7 +1477,12 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     g3ProfileEnd(encoder,0,'R');
     [encoder endEncoding];
     [_replay encoded:@[commands,set,target]];
-    if (_graph.mode && !g3RGConsumeClear(&_graph,g3RGKey(target),false)) return NO;
+    if (_graph.mode && !g3RGConsumeClear(&_graph,g3RGKey(target),_clear.sequence,false)) return NO;
+    if (native) {
+        pass.depthAttachment.texture=pass.stencilAttachment.texture=nil;
+        _standaloneClear=pass;
+        _graph.stats.clearReuse+=reused;
+    }
     [self noteColorWrite:target address:_pendingDepthAddress];
     _pendingDepth=nil;
     return YES;
@@ -2655,8 +2665,8 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         [self invalidateColorResolveAt:draw->address];
     if (draw->depth_sync) {
         id<MTLTexture> z=G3_SURFACE_GET(draw->address);
-        return z.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && [_replay valid:@(draw->address)] &&
-            g3Contains(z,draw->width,draw->height) && g3RGDepthOperation(&_graph,G3RGDepthSync,z);
+        return g3RGSyncDepth(&_graph,z,draw->width,draw->height,!_pass && !_pendingDepth && !_ps4ComputeEncoder,
+                             z && [_replay valid:@(draw->address)]);
     }
     if (draw->compute_path==G3CSCopy) return [self transfer:draw error:error];
     if (draw->compute_path==G3CSPrebaked) {
@@ -2696,8 +2706,8 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         g3DepthWritten(&_depthResolve,target,NO);
         _pendingDepth=target;
         _pendingDepthAddress=draw->address;
-        _clear=g3ClearValues(draw->depth,draw->stencil);
-        return g3RGDepthOperation(&_graph,G3RGClear,target);
+        return g3RGStageClear(&_graph,&_clear,target,draw->width,draw->height,
+                              hostSamples(draw->depth_samples,_singleSample),draw->depth,draw->stencil);
     }
     if (target.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB && target.pixelFormat != MTLPixelFormatBGRA8Unorm &&
         target.pixelFormat!=MTLPixelFormatRG16Float && !(draw->input_z && target.pixelFormat==MTLPixelFormatR32Float)) return [self rejectPost:draw stage:G3DualFormat];
@@ -3343,7 +3353,7 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
                 "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
                 "snapshot=%llu color_resolve=%llu resolve_stores=%llu resolve_hits=%llu shadow_stores=%llu shadow_hits=%llu depth_resolve=%llu "
                 "scanout=%llu scanout_hits=%llu migrate=%llu temporal_depth=%llu temporal_hits=%llu native_internal=%llu preserved=%llu reused=%llu "
-                "clears=%llu folded=%llu standalone=%llu depth_sync=%llu "
+                "clears=%llu folded=%llu standalone=%llu depth_sync=%llu native_clear=%llu native_sync=%llu clear_reuse=%llu "
                 "queries=%llu releases=%llu dma=%llu flushes=%llu delivered=%llu "
                 "draw_packets=%llu conditional=%llu culled=%llu passed=%llu disabled=%llu gpu_predicated=%llu "
                 "dispatch_packets=%llu empty_dispatch=%llu dma_packets=%llu empty_dma=%llu no_work=%llu jobs=%llu final=%u",
@@ -3357,6 +3367,7 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
                 s->kinds[G3RGScanout],s->scanoutTableHits,s->kinds[G3RGMigrate],s->kinds[G3RGTemporalDepth],s->temporalDepthHits,
                 s->internalNative,s->preserved,s->reused,
                 s->kinds[G3RGClear],s->clearLoads,s->clearPasses,s->kinds[G3RGDepthSync],
+                s->nativeClears,s->nativeSyncs,s->clearReuse,
                 s->kinds[G3RGQuery],s->kinds[G3RGRelease],s->kinds[G3RGDma],s->kinds[G3RGFlush],delivered,
                 p->draws,p->conditional,p->culled,p->passed,p->disabled,p->gpu,p->dispatches,
                 p->emptyDispatch,p->dma,p->emptyDma,s->kinds[G3RGNoWork],s->jobs,(unsigned)final);

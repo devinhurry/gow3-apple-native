@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Adapted from tests/test_stencil_plane.mm to exercise the actual Metal 4 pass planner.
 #import <Foundation/Foundation.h>
-#import "PassPlanner.h"
+#import "RenderGraphDepth.h"
 #import "QueueOrder.h"
 #include <assert.h>
 #include <stdio.h>
@@ -108,12 +108,15 @@ int main(int argc,char **argv) { @autoreleasepool {
     // clear folded into the masked draw after the fill. Keep the two
     // results alive to compare every depth and stencil texel.
     id<MTL4RenderCommandEncoder> encoder;
+    G3RenderGraph graph={.mode=G3RGStrict};
+    G3RGDepthClear state={0};
     for (unsigned folded=0;folded<2;++folded) {
         id<MTLTexture> z=folded ? depth : other;
-        G3Clear clear=g3ClearValues(.618f,0x12);
-        if (!folded) {
+        if (folded) {
+            assert(g3RGStageClear(&graph,&state,z,128,96,1,.618f,0x12));
+        } else {
             pass=[MTL4RenderPassDescriptor new];
-            g3LoadDepth(pass,z,YES,clear);
+            g3LoadDepth(pass,z,YES,g3ClearValues(.618f,0x12));
             encoder=[cmd renderCommandEncoderWithDescriptor:pass];
             orderedRender(encoder);
             [encoder endEncoding];
@@ -127,16 +130,24 @@ int main(int argc,char **argv) { @autoreleasepool {
         orderedRender(encoder);
         [encoder endEncoding];
         pass=[MTL4RenderPassDescriptor new];
-        g3LoadDepth(pass,z,YES,folded ? clear : (G3Clear){0});
+        if (folded) {
+            assert(g3RGAttachClear(&graph,&state,pass,z,true));
+            assert(pass.depthAttachment.storeAction==MTLStoreActionUnknown &&
+                   pass.stencilAttachment.storeAction==MTLStoreActionUnknown);
+        } else g3LoadDepth(pass,z,YES,(G3Clear){0});
         encoder=[cmd renderCommandEncoderWithDescriptor:pass];
+        assert(encoder);
+        if (folded) assert(g3RGConsumeClear(&graph,g3RGKey(z),state.sequence,true));
         orderedRender(encoder);
         [encoder setRenderPipelineState:mask_pipeline];
         [encoder setDepthStencilState:mask_state];
         [encoder setStencilReferenceValue:0x34];
         [encoder setScissorRect:(MTLScissorRect){0,0,w/2,h}];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        if (folded) g3EndDepth(encoder,YES,YES,NO);
         [encoder endEncoding];
     }
+    assert(graph.stats.nativeClears==1 && graph.stats.clearLoads==1 && !graph.pendingClear);
     id<MTLBuffer> colors[2];
     for(unsigned i=0;i<2;++i) {
         id<MTLTexture> color=make_texture(MTLPixelFormatRGBA8Unorm);colors[i]=[device newBufferWithLength:row*h options:MTLResourceStorageModeShared];

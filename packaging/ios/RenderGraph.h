@@ -45,6 +45,8 @@ typedef struct {
     uint64_t draws,conditional,culled,passed,disabled,gpu,dispatches,emptyDispatch,dma,emptyDma;
 } G3RGPacketCounts;
 
+typedef enum { G3RGUnbound, G3RGLoadClear, G3RGStandaloneClear } G3RGClearAction;
+
 typedef struct G3RenderGraph {
     G3RGPacketCounts packets;
     struct {
@@ -55,12 +57,13 @@ typedef struct G3RenderGraph {
     G3RGVersion resources[G3RGSlots];
     uint64_t sequence, boundary, lastQuery, owners;
     struct { uint64_t source, image, sequence; bool transient; } copy;
-    uint64_t reusable, pendingClear;
+    uint64_t reusable, pendingClear, clearSequence;
     // An encoder has to declare its resolve target before its first draw.
     // Store only program signatures here. Never reuse textures across jobs.
     uint64_t resolveHints[64];
     bool reuseSnapshots, tileResolve;
     G3RGKind lastKind;
+    G3RGClearAction clearAction;
     uint16_t occupied[32];
     unsigned used;
     G3RGMode mode;
@@ -68,7 +71,7 @@ typedef struct G3RenderGraph {
         uint64_t jobs, total, planned, native, changes, windows, filters, filtersNative;
         uint64_t raw, war, waw, noBlend, noStencil, joinedTables, postNative;
         uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved, reused;
-        uint64_t clearLoads, clearPasses, directDepth[2], gradeFetches, compositeReads;
+        uint64_t clearLoads, clearPasses, nativeClears, nativeSyncs, clearReuse, directDepth[2], gradeFetches, compositeReads;
         uint64_t resolveStores, resolveHits, shadowStores, shadowHits;
         uint64_t exposurePairs,outputPairs,scanoutTableHits,temporalDepthHits;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
@@ -272,11 +275,10 @@ static inline bool g3RGPlanOperation(G3RenderGraph *graph,G3RGKind kind,
         }
     }
     if (!depth && !internal && !dispatch && kind!=G3RGGeometry && kind!=G3RGPost) return false;
-    // Depth clear and sync express attachment state, not a draw or dispatch.
-    plan->native=!depth && g3RGExecuting(graph->mode) && plan->reason==G3RGReady;
+    plan->native=g3RGExecuting(graph->mode) && plan->reason==G3RGReady;
     // Reject before entering either encoder. A failed strict plan is
     // terminal even if a caller attempts to resubmit a different draw.
-    if (graph->mode==G3RGStrict && !depth && !plan->native) {
+    if (graph->mode==G3RGStrict && !plan->native) {
         graph->failed=true;
         return false;
     }
@@ -306,8 +308,9 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
         plan->compositeDepth!=(access && access->compositeDepth) ||
         plan->gradeFetch!=(access && access->gradeFetch) ||
         plan->directDepthSamples>2 || plan->directDepthSamples!=(access ? access->directDepthSamples : 0) ||
-        (graph->mode==G3RGStrict && access && plan->kind!=G3RGClear && plan->kind!=G3RGDepthSync &&
-         (!plan->native || plan->reason!=G3RGReady))) {
+        ((plan->kind==G3RGClear || plan->kind==G3RGDepthSync) &&
+         (!access || graph->pendingClear || plan->native!=g3RGExecuting(graph->mode) || plan->reason!=G3RGReady)) ||
+        (graph->mode==G3RGStrict && access && (!plan->native || plan->reason!=G3RGReady))) {
         graph->failed=true;
         return false;
     }
@@ -379,7 +382,11 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
     graph->stats.noStencil+=plan->suppressStencil;
     // The CPU can immediately observe the transferred bytes. Do not infer
     // guest memory dependencies from transient Metal staging addresses.
-    if (plan->kind==G3RGClear) graph->pendingClear=access->writes[0];
+    if (plan->kind==G3RGClear) {
+        graph->pendingClear=access->writes[0];
+        graph->clearSequence=plan->sequence;
+    }
+    if (plan->kind==G3RGDepthSync) graph->stats.nativeSyncs+=plan->native;
     if (plan->kind==G3RGCopy || plan->kind==G3RGEmbedded || plan->kind==G3RGDepthSync) g3RGSeal(graph);
     return true;
 }
@@ -387,12 +394,22 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
 
 // The graph owns a pending full clear until exactly one physical pass
 // consumes it. A resource window roll cannot cancel an attachment load.
-static inline bool g3RGConsumeClear(G3RenderGraph *graph,uint64_t target,bool folded) {
-    if (graph->failed || !target || graph->pendingClear!=target) {
+static inline bool g3RGBindClear(G3RenderGraph *graph,uint64_t target,uint64_t sequence,bool folded) {
+    if (graph->failed || !target || graph->pendingClear!=target || !sequence ||
+        graph->clearSequence!=sequence || graph->clearAction!=G3RGUnbound) return false;
+    graph->clearAction=folded ? G3RGLoadClear : G3RGStandaloneClear;
+    return true;
+}
+
+static inline bool g3RGConsumeClear(G3RenderGraph *graph,uint64_t target,uint64_t sequence,bool folded) {
+    if (graph->failed || !target || graph->pendingClear!=target || !sequence || graph->clearSequence!=sequence ||
+        graph->clearAction!=(folded ? G3RGLoadClear : G3RGStandaloneClear)) {
         graph->failed=true;
         return false;
     }
-    graph->pendingClear=0;
+    graph->pendingClear=graph->clearSequence=0;
+    graph->clearAction=G3RGUnbound;
+    graph->stats.nativeClears+=g3RGExecuting(graph->mode);
     if (folded) graph->stats.clearLoads++;
     else graph->stats.clearPasses++;
     return true;

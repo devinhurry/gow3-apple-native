@@ -55,7 +55,11 @@ static inline bool g3RGJobComplete(G3RenderGraph *graph,uint64_t delivered) {
         graph->stats.shadowHits>graph->stats.shadowStores || (!graph->tileResolve && graph->stats.shadowStores) ||
         graph->stats.resolveStores+graph->stats.shadowStores>k[G3RGColorResolve] ||
         (!executing && (graph->stats.resolveStores || graph->stats.shadowStores)) ||
-        graph->pendingClear || k[G3RGClear]!=graph->stats.clearLoads+graph->stats.clearPasses ||
+        graph->stats.nativeClears!=(executing ? k[G3RGClear] : 0) ||
+        graph->stats.nativeSyncs!=(executing ? k[G3RGDepthSync] : 0) ||
+        (graph->stats.clearReuse && (!executing || graph->stats.clearReuse>=graph->stats.clearPasses)) ||
+        graph->pendingClear || graph->clearSequence || graph->clearAction!=G3RGUnbound ||
+        k[G3RGClear]!=graph->stats.clearLoads+graph->stats.clearPasses ||
         graph->stats.total!=graph->sequence || graph->sequence!=graph->owners+internal ||
         graph->owners!=events+draws+dispatches+k[G3RGClear]+k[G3RGDepthSync] ||
         (graph->mode==G3RGStrict && graph->stats.native!=draws) ||

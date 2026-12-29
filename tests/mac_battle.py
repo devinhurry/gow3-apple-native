@@ -1297,7 +1297,7 @@ def video_graph_receipt(lines, mode):
 def render_graph_receipt(lines, mode, *, control=None, readback=False):
     fields = set("mode ops geometry eligible native changes post native_post joined output_pairs exposure_pairs direct_z1 direct_z2 grade_fetch composite_z2 reuse_enabled filter native_filter "
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch "
-                 "snapshot color_resolve resolve_stores resolve_hits shadow_stores shadow_hits depth_resolve scanout scanout_hits migrate temporal_depth temporal_hits native_internal preserved reused clears folded standalone depth_sync "
+                 "snapshot color_resolve resolve_stores resolve_hits shadow_stores shadow_hits depth_resolve scanout scanout_hits migrate temporal_depth temporal_hits native_internal preserved reused clears folded standalone depth_sync native_clear native_sync clear_reuse "
                  "queries releases dma flushes delivered draw_packets conditional culled passed disabled gpu_predicated "
                  "dispatch_packets empty_dispatch dma_packets empty_dma no_work jobs final".split())
     previous = None
@@ -1323,6 +1323,9 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
                 row["no_work"] != row["culled"] + row["empty_dispatch"] + row["empty_dma"] or
                 row["delivered"] > row["releases"] or
                 row["clears"] != row["folded"] + row["standalone"] or
+                row["native_clear"] != (row["clears"] if mode != "observe" else 0) or
+                row["native_sync"] != (row["depth_sync"] if mode != "observe" else 0) or
+                row["clear_reuse"] != (max(0, row["standalone"]-1) if mode != "observe" else 0) or
                 row["mode"] != GRAPH_MODES[mode] or
                 (mode == "strict" and (row["native"] != row["geometry"] + row["post"]
                                        or row["native_post"] != row["post"]

@@ -95,7 +95,8 @@ static void packets(void) {
     assert(g3RGPacketBegin(&g,2,6,0x2d,true,G3RGPredicateCull,1,false));
     assert(g3RGPlanOperation(&g,G3RGNoWork,NULL,&p) && p.queryPredecessor==1 && g3RGPacketEnd(&g));
     assert(g.lastQuery==3 && g.pendingClear==11 && copy && g.copy.sequence==copy && g.boundary==boundary);
-    assert(g3RGSlot(&g,10)->writer==4 && g3RGConsumeClear(&g,11,true));
+    assert(g3RGBindClear(&g,11,5,true));
+    assert(g3RGSlot(&g,10)->writer==4 && g3RGConsumeClear(&g,11,5,true));
     assert(g3RGPacketsComplete(&g) && !g3RGPacketEnd(&g) && g.failed);
     for (unsigned fault=0;fault<7;fault++) {
         g=(G3RenderGraph){.mode=G3RGStrict};
@@ -475,22 +476,56 @@ int main(void) {
     assert(g3RGPlanOperation(&g,G3RGClear,&clear,&p) && g3RGCommit(&g,&p,&clear));
     assert(!g3RGPlanOperation(&g,G3RGDepthSync,&sync,&p));
     assert(!g3RGPlanOperation(&g,G3RGClear,&clear,&p));
-    assert(g3RGConsumeClear(&g,8,true));
+    assert(g3RGBindClear(&g,8,1,true) && !g3RGBindClear(&g,8,1,true));
+    assert(g3RGConsumeClear(&g,8,1,true));
     assert(g3RGPlanOperation(&g,G3RGDepthSync,&sync,&p) && p.raw==1);
     assert(g3RGCommit(&g,&p,&sync) && g.boundary==2);
     assert(g3RGPlanOperation(&g,G3RGClear,&clear,&p) && g3RGCommit(&g,&p,&clear));
     g3RGSeal(&g);
-    assert(g3RGConsumeClear(&g,8,false));
+    assert(!g3RGBindClear(&g,8,1,false) && g3RGBindClear(&g,8,3,false));
+    assert(g3RGConsumeClear(&g,8,3,false));
     assert(g.stats.clearLoads==1 && g.stats.clearPasses==1 && !g.stats.planned);
+    assert(g.stats.nativeClears==2 && g.stats.nativeSyncs==1);
     assert(g3RGJobComplete(&g,0));
-    assert(!g3RGConsumeClear(&g,8,false) && g.failed);
+    assert(!g3RGConsumeClear(&g,8,3,false) && g.failed);
     g=(G3RenderGraph){.mode=G3RGMixed};
     assert(g3RGPlanOperation(&g,G3RGRelease,NULL,&p) && g3RGCommit(&g,&p,NULL));
     assert(g3RGJobComplete(&g,0) && g3RGJobComplete(&g,1));
     assert(!g3RGJobComplete(&g,2) && g.failed);
     g=(G3RenderGraph){.mode=G3RGMixed};
     assert(g3RGPlanOperation(&g,G3RGClear,&clear,&p) && g3RGCommit(&g,&p,&clear));
-    assert(!g3RGConsumeClear(&g,9,true) && g.failed);
+    assert(!g3RGConsumeClear(&g,9,1,true) && g.failed);
+    for (unsigned fault=0;fault<7;fault++) {
+        g=(G3RenderGraph){.mode=G3RGStrict};
+        assert(g3RGPlanOperation(&g,G3RGClear,&clear,&p) && p.native);
+        if (!fault) {
+            p.native=false;
+            assert(!g3RGCommit(&g,&p,&clear) && g.failed);
+            continue;
+        }
+        assert(g3RGCommit(&g,&p,&clear));
+        if (fault==5 || fault==6) {
+            if (fault==6) assert(g3RGBindClear(&g,8,1,false));
+            assert(!g3RGConsumeClear(&g,8,1,true) && g.failed);
+            continue;
+        }
+        assert(g3RGBindClear(&g,8,1,true) && g3RGConsumeClear(&g,8,1,true));
+        if (fault==1) {
+            assert(g3RGPlanOperation(&g,G3RGClear,&clear,&p) && g3RGCommit(&g,&p,&clear));
+            assert(!g3RGConsumeClear(&g,8,1,false) && g.failed); // same texture, stale clear
+            continue;
+        }
+        assert(g3RGPlanOperation(&g,G3RGDepthSync,&sync,&p) && p.native);
+        if (fault==2) {
+            p.native=false;
+            assert(!g3RGCommit(&g,&p,&sync) && g.failed);
+            continue;
+        }
+        assert(g3RGCommit(&g,&p,&sync) && g3RGJobComplete(&g,0));
+        if (fault==3) g.stats.nativeSyncs=0;
+        else g.stats.nativeClears=0;
+        assert(!g3RGJobComplete(&g,0) && g.failed);
+    }
     g=(G3RenderGraph){.mode=G3RGMixed};
     // Clear the last sparse entry, the first dense entry and hash
     // collisions. No previous-window reader/writer may survive a boundary.

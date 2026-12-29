@@ -2073,13 +2073,14 @@ retryPipeline:
             [objects addObject:depth];
             [set addAllocation:depth];
             batch->cleared=!!_pendingDepth;
-            g3LoadPlanes(pass,depth,!stencilOnly,stencil || batch->cleared,batch->cleared ? _clear : (G3Clear){0});
-            // The next operation determines whether these planes must survive.
-            if (!stencilOnly) pass.depthAttachment.storeAction=MTLStoreActionUnknown;
-            if (stencil || batch->cleared) pass.stencilAttachment.storeAction=MTLStoreActionUnknown;
             if (batch->cleared) {
-                [_replay foldedClear];
-                _pendingDepth=nil;
+                if (!g3RGAttachClear(&_graph,&_clear,pass,depth,true))
+                    return g3DrawError(draw,G3IxDepthClear,__LINE__);
+            } else {
+                g3LoadPlanes(pass,depth,!stencilOnly,stencil,(G3Clear){0});
+                // The next operation determines whether these planes must survive.
+                if (!stencilOnly) pass.depthAttachment.storeAction=MTLStoreActionUnknown;
+                if (stencil) pass.stencilAttachment.storeAction=MTLStoreActionUnknown;
             }
         }
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
@@ -2154,8 +2155,12 @@ retryPipeline:
         if (plan.gradeFetch && (pass.colorAttachments[0].loadAction!=MTLLoadActionLoad ||
             pass.colorAttachments[0].storeAction!=MTLStoreActionStore))
             return g3DrawError(draw,G3IxFragmentBinding,__LINE__);
-        if (_graph.mode && batch->cleared && !g3RGConsumeClear(&_graph,g3RGKey(depth),true))
-            return g3DrawError(draw,G3IxDepthClear,__LINE__);
+        if (batch->cleared) {
+            if (_graph.mode && !g3RGConsumeClear(&_graph,g3RGKey(depth),_clear.sequence,true))
+                return g3DrawError(draw,G3IxDepthClear,__LINE__);
+            [_replay foldedClear];
+            _pendingDepth=nil;
+        }
         g3OrderDraw(encoder,YES);
         g3ProfileStart(encoder,'R',pass);
         g3ProfileProgram(encoder,"first-ps",draw->ps,draw->width,draw->height,1);

@@ -9,7 +9,7 @@
 #include "DualColorLayout.h"
 #include <stdatomic.h>
 #import "TextureUsage.h"
-#import "RenderGraphTexture.h"
+#import "RenderGraphDepth.h"
 #import "TemporalOutput.h"
 #import "PresentRing.h"
 #import "FrameGraph.h"
@@ -290,6 +290,67 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     }
     _temporalActive=NO;
     CHECK([self recordTemporalSource:logical logical:logical writes:writes error:&error] && !writes.temporal);
+
+    // Rebind the standalone descriptor before submission. Recorded commands
+    // must retain their own clear values and attachments in both encoders.
+    G3RenderGraph graph={.mode=G3RGStrict};
+    G3RGDepthClear clear={0};
+    CHECK(!g3RGStageClear(&graph,&clear,dst,8,6,samples,.125f,1));
+    CHECK(!g3RGStageClear(&graph,&clear,dst,9,6,3-samples,.125f,1));
+    CHECK(!g3RGStageClear(&graph,&clear,mask,9,6,samples,.125f,1));
+    CHECK(!g3RGStageClear(&graph,&clear,dst,9,6,samples,.125f,256));
+    CHECK(!graph.sequence && [_replay begin:&error]);
+    pass=[MTL4RenderPassDescriptor new];
+    id<MTLTexture> otherMask=[other newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
+    id<MTLBuffer> both=[_device newBufferWithLength:2048 options:MTLResourceStorageModeShared];
+    CHECK(otherMask && both);
+    for (id<MTLAllocation> a in @[dst,other,both]) [_replay.residency addAllocation:a];
+    for (unsigned j=0;j<2;j++) {
+        id<MTLTexture> z=j ? other : dst;
+        CHECK(g3RGStageClear(&graph,&clear,z,9,6,samples,j ? .875f : .125f,17+j));
+        CHECK(!g3RGAttachClear(&graph,&clear,pass,j ? dst : other,false));
+        CHECK(!g3RGSyncDepth(&graph,z,9,6,true,true));
+        CHECK(g3RGAttachClear(&graph,&clear,pass,z,false));
+        CHECK(!g3RGAttachClear(&graph,&clear,pass,z,false));
+        enc=[_replay.commands renderCommandEncoderWithDescriptor:pass];
+        CHECK(enc);
+        orderedRender(enc);
+        [enc endEncoding];
+        [_replay encoded:@[z]];
+        CHECK(g3RGConsumeClear(&graph,g3RGKey(z),clear.sequence,false));
+        pass.depthAttachment.texture=pass.stencilAttachment.texture=nil;
+        CHECK(!g3RGAttachClear(&graph,&clear,pass,z,false));
+        CHECK(!g3RGSyncDepth(&graph,z,9,6,false,true));
+        CHECK(!g3RGSyncDepth(&graph,z,9,6,true,false));
+        CHECK(!g3RGSyncDepth(&graph,z,9,7,true,true));
+        CHECK(g3RGSyncDepth(&graph,z,9,6,true,true));
+    }
+    CHECK(graph.stats.nativeClears==2 && graph.stats.nativeSyncs==2 && graph.sequence==4);
+    for (unsigned j=0;j<2;j++) {
+        // The recorder retains real tables by reference. Each inspection
+        // needs its own immutable bindings until both have executed.
+        args=[_device newArgumentTableWithDescriptor:layout error:&error];
+        CHECK(args);
+        [args setTexture:(j ? other : dst).gpuResourceID atIndex:0];
+        [args setTexture:(j ? otherMask : mask).gpuResourceID atIndex:1];
+        [args setAddress:both.gpuAddress+j*1024 atIndex:0];
+        check=[_replay.commands computeCommandEncoder];
+        CHECK(check);
+        orderedCompute(check);
+        [check setComputePipelineState:inspect];
+        [check setArgumentTable:args];
+        [check dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(9,6,1)];
+        [check endEncoding];
+        [_replay encoded:@[inspect,dst,other,mask,otherMask,both,args]];
+    }
+    CHECK([_replay submit:YES error:&error]);
+    for (unsigned j=0;j<2;j++) {
+        const uint32_t *values=(const uint32_t *)both.contents+j*256;
+        float expected=j ? .875f : .125f;
+        for (unsigned i=0;i<54*samples;i++)
+            CHECK(!memcmp(values+2*i,&expected,4) && values[2*i+1]==17+j);
+    }
+    printf("PASS: standalone descriptor and depth sync %ux\n",samples);
     return YES;
 }
 

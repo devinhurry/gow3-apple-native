@@ -5,7 +5,7 @@
 #import "RenderGraphDispatch.h"
 #import "VertexInput.h"
 #import "DrawState.h"
-#import "RenderGraphTexture.h"
+#import "RenderGraphDepth.h"
 
 _Static_assert(2*G3StageTextureLimit<=G3RGInputs,"stage image capacity");
 static inline G3RGAccess g3RGGeometryAccess(const G3Draw *draw,id<MTLTexture> color,
@@ -91,16 +91,6 @@ static inline void g3RGResolveAttachment(MTL4RenderPassDescriptor *pass,id<MTLTe
     color.resolveTexture=target;
     color.loadAction=MTLLoadActionLoad;
     color.storeAction=MTLStoreActionStoreAndMultisampleResolve;
-}
-
-static inline bool g3RGDepthOperation(G3RenderGraph *graph,G3RGKind kind,id<MTLTexture> depth) {
-    if (!graph->mode) return true;
-    G3RGAccess access={0};
-    G3RGPlan plan;
-    if (kind==G3RGClear) access.writes[access.writeCount++]=g3RGKey(depth);
-    else if (kind==G3RGDepthSync) access.reads[access.readCount++]=g3RGKey(depth);
-    else return false;
-    return g3RGPlanOperation(graph,kind,&access,&plan) && g3RGCommit(graph,&plan,&access);
 }
 
 static inline bool g3RGEvent(G3RenderGraph *graph,G3RGKind kind) {
