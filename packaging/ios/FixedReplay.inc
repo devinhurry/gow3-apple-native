@@ -7,12 +7,24 @@
 // Recorded only on the diagnostic tape. A replay can restore the unused
 // state without inserting calls into the live Metal command stream.
 enum { G3FixedState=0x20000 };
+@interface G3FixedDepth : NSObject {
+@public
+    NSUInteger start;
+    id<MTLRenderPipelineState> pipeline;
+    id<MTLTexture> source,stencil;
+    uint64_t planes[2];
+}
+@end
+@implementation G3FixedDepth
+@end
+
 @interface G3FixedFrame : NSObject {
 @public
     uint64_t job,reuseThrough;
     id<MTLTexture> pendingLoad;
     BOOL compareLoads,isolate;
-    NSMutableIndexSet *motionPasses;
+    NSMutableIndexSet *motionPasses,*depthComputes;
+    NSMutableArray<G3FixedDepth *> *depthPosts;
     unsigned motionInputs[3];
     unsigned loadCounts[G3CoverageCount];
     unsigned groups,draws,passes,dispatches,buffers,registered;
@@ -27,6 +39,9 @@ enum { G3FixedState=0x20000 };
     NSUInteger lastSceneWrite;
     id<MTLTexture> video,scene,sceneView;
     uint64_t sceneID,referenceID;
+    id<MTLTexture> postRoot,postSnapshot,postViews[4];
+    uint64_t postIDs[4];
+    unsigned postSeen;
 }
 @end
 @implementation G3FixedFrame

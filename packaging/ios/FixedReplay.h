@@ -28,10 +28,15 @@ static inline G3FixedDiff g3FixedDiff(const uint32_t *live,const uint32_t *repla
 #import <Metal/Metal.h>
 NSData *g3FixedLibrary(NSURL *url);
 BOOL g3FixedActive(void);
+BOOL g3FixedCompareDepth(void);
+void g3FixedDepthCompute(id<MTL4CommandBuffer> commands);
+void g3FixedDepthPost(id<MTL4CommandBuffer> commands,id<MTLRenderPipelineState> pipeline,
+                      id<MTLTexture> source,id<MTLTexture> stencil,id<MTLTexture> plane,id<MTLTexture> mask);
 void g3FixedMotionJoin(id<MTL4CommandBuffer> commands,unsigned images);
 BOOL g3FixedPostLoad(id<MTL4CommandBuffer> commands,id<MTLTexture> target,unsigned kind);
 void g3FixedVariant(id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> grey);
 void g3FixedDrawState(BOOL blend,BOOL stencil,const uint32_t *color);
+void g3FixedPostColor(id<MTL4CommandBuffer> commands,id<MTLResidencySet> set,unsigned slot,id<MTLTexture> t);
 void g3FixedScene(id<MTLTexture> texture);
 void g3FixedVideo(id<MTLTexture> target);
 void g3FixedCompute(id<MTL4CommandBuffer> commands,NSArray *outputs,void *arguments,size_t length);

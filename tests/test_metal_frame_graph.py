@@ -55,6 +55,25 @@ class FrameGraph(unittest.TestCase):
         self.assertEqual([d["indices"] for d in node["draws"]], [3, 120])
         self.assertEqual(combined["draws"], 2)
 
+    def test_depth_and_stencil_views_remain_separate_dependencies(self):
+        trace = TRACE.replace("image color 0 a a 0 0 8 4 1 1 80 1",
+                              "image depth 0 a a 0 0 8 4 1 1 260 1\nactions 0 0 2 1\n"
+                              "image stencil 0 a a 0 0 8 4 1 1 260 1")
+        trace = trace.replace("image ps 0 a b 0 0 8 4 1 1 81 1\nbegin 1 R 1",
+                              "begin 1 R 1\nimage sample 0 a a 0 0 8 4 1 1 260 1\n"
+                              "image sample 1 a b 0 0 8 4 1 1 261 1")
+        shader = "29966d1be34790b4"
+        job = fixture(trace.replace("0000000000000002", shader), LOG.replace("0000000000000002", shader))
+        node = job["nodes"][1]
+        for plane in ("depth", "stencil"):
+            self.assertIn((0, 1, "T001", plane, "sample"), job["edges"])
+        self.assertEqual(graph.stage(node, set()), "运动矢量准备（直读深度和模板）")
+        node["images"][1]["root"] = "another"
+        self.assertEqual(graph.stage(node, set()), "运动矢量准备")
+        node["images"].pop(1)
+        node["programs"][0]["shader"] = "782d705bc1c01219"
+        self.assertEqual(graph.stage(node, set()), "全分辨率深度转换（直读深度）")
+
     def test_discard_breaks_version(self):
         job = fixture(TRACE.replace("2 1\nend 0", "2 0\nend 0"))
         self.assertEqual(len(job["edges"]), 1)

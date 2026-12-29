@@ -839,7 +839,7 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
 // The bootstrap rectangle is generated entirely from vertex_id. Its fragment
 // constant has an SSBO size binding and a uniform alias after SPIRV-Cross.
 // Reject pipelines that need additional inputs before assigning GPU addresses.
-static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned textures, BOOL vertexConstants, BOOL fullscreen) {
+static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned textures, BOOL vertexConstants, BOOL fullscreen, BOOL directDepth) {
     unsigned mask = 0, texture = 0, sampler = 0;
     for (id<MTLBinding> binding in bindings) {
         if (!binding.isUsed) continue;
@@ -853,18 +853,22 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         if (((id<MTLBufferBinding>)binding).bufferDataSize > capacity) return NO;
         mask |= 1u << binding.index;
     }
+    if (directDepth && fragment) {
+        if (textures==2) return mask==5 && texture==3 && sampler==3;
+        return textures==1 && mask==4 && texture==1 && !sampler;
+    }
     if (fullscreen && fragment && (mask == 0 || mask == 1)) return texture == 1 && sampler == 1;
     if (vertexConstants) return (mask & ~10u) == ((1u << 25) | 5u);
     if (!fragment) return textures ? (mask == 0 || mask == 8) : (mask == 1);
     return (mask & ~(1u << 1)) == ((1u << 25) | 5u) && texture == ((1u << textures)-1) && (sampler == texture || !sampler);
 }
 
-- (id<MTLRenderPipelineState>)pipeline:(const G3Draw *)draw format:(MTLPixelFormat)format
+- (id<MTLRenderPipelineState>)pipeline:(const G3Draw *)draw format:(MTLPixelFormat)format directDepth:(BOOL)direct
     error:(NSError **)error {
     unsigned textured = draw->vertex_count ? 1 : draw->post_inputs ?: (draw->input_stencil ? 2 : (draw->input_z || draw->texture || draw->second));
     unsigned samples=hostSamples(draw->color_samples,_singleSample);
     G3PostKey post={draw->vs,draw->ps,(uint32_t)format,textured,samples,!!draw->second,
-                    draw->vertex_count,draw->post_blend,!!draw->vertex_bytes,!!draw->texture};
+                    draw->vertex_count,draw->post_blend,!!draw->vertex_bytes,!!draw->texture,direct};
     id<MTLRenderPipelineState> cached=(__bridge id)g3PsoResidentGet(&_postPipelines,&post);
     if (cached) return cached;
     NSString *vs = [NSString stringWithFormat:@"g3_%016llx_0",draw->vs];
@@ -879,7 +883,13 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         return nil;
     }
     desc.vertexFunctionDescriptor = function([_supplementNames containsObject:vs] ? _supplement : _guest,vs);
-    desc.fragmentFunctionDescriptor = function([_supplementNames containsObject:ps] ? _supplement : _guest,ps);
+#if G3_PLAY_ASPECT
+    if (direct) {
+        NSString *name=draw->input_stencil ? @"g3_motion_from_depth" : @"g3_linear_from_depth";
+        desc.fragmentFunctionDescriptor=function(_temporalLibrary,name);
+    } else
+#endif
+        desc.fragmentFunctionDescriptor = function([_supplementNames containsObject:ps] ? _supplement : _guest,ps);
     desc.colorAttachments[0].pixelFormat = format;
     desc.rasterSampleCount = samples;
     desc.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
@@ -916,7 +926,10 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 #if G3_NX_AGGREGATES
     uint64_t lookupStart=g3NxNow();
 #endif
-    id<MTLRenderPipelineState> pipeline = [_pipelineCache pipelineForKey:key descriptor:desc error:error];
+    // Embedded host functions are outside the guest shader package and
+    // its persistent PSO manifest. Cache these only on this screen.
+    id<MTLRenderPipelineState> pipeline = direct ? [_pipelineCache compileDirectRenderDescriptor:desc error:error]
+                                                  : [_pipelineCache pipelineForKey:key descriptor:desc error:error];
 #if G3_NX_AGGREGATES
     g3NxAdd(NxSubmitPsoNs,g3NxNow()-lookupStart);
 #endif
@@ -925,7 +938,8 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     // argument table may still contain the previous pass's sampler ID.
     if (draw->second) for (id<MTLBinding> binding in pipeline.reflection.fragmentBindings)
         if (binding.isUsed && binding.type==MTLBindingTypeSampler) return nil;
-    if (!matches(pipeline.reflection.vertexBindings,NO,textured,draw->second || draw->vertex_bytes,NO) || !matches(pipeline.reflection.fragmentBindings,YES,textured,NO,draw->vertex_count!=0)) {
+    if (!matches(pipeline.reflection.vertexBindings,NO,textured,draw->second || draw->vertex_bytes,NO,NO) ||
+        !matches(pipeline.reflection.fragmentBindings,YES,textured,NO,draw->vertex_count!=0,direct)) {
         NSLog(@"Incompatible Metal 4 bindings for %@",key);
         return nil;
     }
@@ -1454,16 +1468,47 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     return [_device newTextureWithDescriptor:desc];
 }
 
-- (BOOL)resolveDepth:(const G3Draw *)draw error:(NSError **)error {
+- (id<MTLTexture>)postDepthSource:(const G3Draw *)draw {
     id<MTLTexture> source = G3_SURFACE_GET(draw->input_z);
     if (!source || ![_replay valid:@(draw->input_z)] || source.sampleCount != hostSamples(2,_singleSample) ||
         (_singleSample && ![_twoSampleSurfaces containsObject:@(draw->input_z)]) || !g3Matches(source,draw->tex_width,draw->tex_height) || source.pixelFormat != MTLPixelFormatDepth32Float_Stencil8 ||
-        (draw->input_stencil && ![_stencilAddresses[@(draw->input_z)] isEqual:@(draw->input_stencil)])) return NO;
+        (draw->input_stencil && ![_stencilAddresses[@(draw->input_z)] isEqual:@(draw->input_stencil)])) return nil;
+    return source;
+}
+
+- (BOOL)prepareDepthState {
+    if (!_pointSampler) {
+        MTLSamplerDescriptor *point = [MTLSamplerDescriptor new];
+        point.minFilter = point.magFilter = MTLSamplerMinMagFilterNearest;
+        point.supportArgumentBuffers = YES;
+        _pointSampler = [_device newSamplerStateWithDescriptor:point];
+    }
+    if (!_writeDepth) {
+        MTLDepthStencilDescriptor *depth = [MTLDepthStencilDescriptor new];
+        depth.depthCompareFunction = MTLCompareFunctionAlways;
+        depth.depthWriteEnabled = YES;
+        _writeDepthOnly = [_device newDepthStencilStateWithDescriptor:depth];
+        MTLStencilDescriptor *replace = [MTLStencilDescriptor new];
+        replace.depthStencilPassOperation = MTLStencilOperationReplace;
+        depth.frontFaceStencil = depth.backFaceStencil = replace;
+        _writeDepth = [_device newDepthStencilStateWithDescriptor:depth];
+    }
+    return _pointSampler && _writeDepthOnly && _writeDepth;
+}
+
+- (BOOL)resolveDepth:(const G3Draw *)draw error:(NSError **)error {
+    id<MTLTexture> source=[self postDepthSource:draw];
+    if (!source || ![self prepareDepthState]) return NO;
     const BOOL probe = _renderReadbackProbe && self.depthChecks<2;
 #if G3_PLAY_ASPECT
     const BOOL needsMask = draw->input_stencil || probe;
 #else
     const BOOL needsMask = YES;
+#endif
+#if defined(G3_HOST_EOP_PROBE)
+    // Even cached resolves need a matching replacement consumer on the
+    // depth tape. Reject an unexpected material read before encoding.
+    if (g3FixedActive() && g3FixedCompareDepth() && !g3DirectDepth(draw,_singleSample,probe)) return NO;
 #endif
     // The source validation above still runs for every fetch. The consuming
     // render pass binds the planes and orders its reads after compute.
@@ -1492,23 +1537,6 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
             g3TagScene(_maskPlane,g3LogicalSize(source));
         }
     }
-    if (!_pointSampler) {
-        MTLSamplerDescriptor *point = [MTLSamplerDescriptor new];
-        point.minFilter = point.magFilter = MTLSamplerMinMagFilterNearest;
-        point.supportArgumentBuffers = YES;
-        _pointSampler = [_device newSamplerStateWithDescriptor:point];
-    }
-    if (!_writeDepth) {
-        MTLDepthStencilDescriptor *depth = [MTLDepthStencilDescriptor new];
-        depth.depthCompareFunction = MTLCompareFunctionAlways;
-        depth.depthWriteEnabled = YES;
-        _writeDepthOnly = [_device newDepthStencilStateWithDescriptor:depth];
-        MTLStencilDescriptor *replace = [MTLStencilDescriptor new];
-        replace.depthStencilPassOperation = MTLStencilOperationReplace;
-        depth.frontFaceStencil = depth.backFaceStencil = replace;
-        _writeDepth = [_device newDepthStencilStateWithDescriptor:depth];
-    }
-    if (!_pointSampler || !_writeDepthOnly || !_writeDepth) return NO;
     MTL4ArgumentTableDescriptor *layout = [MTL4ArgumentTableDescriptor new];
     layout.maxTextureBindCount = needsMask ? 4 : 2;
     id<MTL4ArgumentTable> table = [_device newArgumentTableWithDescriptor:layout error:error];
@@ -1540,6 +1568,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     [encoder setComputePipelineState:needsMask ? _resolve : _resolveDepthOnly];
     [encoder setArgumentTable:table];
 #if defined(G3_HOST_EOP_PROBE)
+    if (g3FixedActive() && g3FixedCompareDepth()) g3FixedDepthCompute(commands);
     if (g3FixedActive()) g3FixedCompute(commands,needsMask ? @[_depthPlane,_maskPlane] : @[_depthPlane],NULL,0);
 #endif
     if (work.plan.native) [encoder dispatchThreads:work.size threadsPerThreadgroup:MTLSizeMake(8,8,1)];
@@ -2539,8 +2568,6 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     }
     if (target.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB && target.pixelFormat != MTLPixelFormatBGRA8Unorm &&
         target.pixelFormat!=MTLPixelFormatRG16Float && !(draw->input_z && target.pixelFormat==MTLPixelFormatR32Float)) return [self rejectPost:draw stage:G3DualFormat];
-    id<MTLRenderPipelineState> pipeline = [self pipeline:draw format:target.pixelFormat error:error];
-    if (!pipeline) return [self rejectPost:draw stage:G3DualPipeline];
     // Leave the translated 16384x16384 viewport in normalized coordinates.
     // The Metal viewport below maps the full viewport into this VideoOut slot.
     G3PostData data = {.aux.viewport={8192,8192,8192,8192}};
@@ -2571,7 +2598,11 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     }
     memcpy(data.vertices,draw->vertices,sizeof(draw->vertices));
     BOOL separateVertex=draw->second || draw->vertex_bytes;
-    id<MTLTexture> image = nil, z = nil, second = nil;
+    id<MTLTexture> image = nil, z = nil, second = nil, stencilInput = nil;
+    BOOL direct=NO;
+#if defined(G3_HOST_EOP_PROBE)
+    id<MTLTexture> compareSource=nil, compareStencil=nil;
+#endif
     id<MTL4ArgumentTable> vertexTable = nil;
     id<MTLSamplerState> sampler = nil;
     unsigned textures=0,samplers=0;
@@ -2668,16 +2699,41 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         sampler = _sampler;
         textures=samplers=1;
     } else if (draw->input_z) {
-        if (![self resolveDepth:draw error:error]) return NO;
-        image = _depthPlane;
+#if G3_PLAY_ASPECT
+        if (g3DirectDepth(draw,_singleSample,_renderReadbackProbe && self.depthChecks<2)) {
+            image=[self postDepthSource:draw];
+            if (!image || ![self prepareDepthState]) return NO;
+            if (draw->input_stencil) {
+                stencilInput=[image newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
+                if (!stencilInput) return NO;
+            }
+            direct=YES;
+#if defined(G3_HOST_EOP_PROBE)
+            if (g3FixedCompareDepth()) {
+                if (g3FixedActive()) {
+                    compareSource=image;
+                    compareStencil=stencilInput;
+                }
+                direct=NO;
+            }
+#endif
+        }
+#endif
+        if (!direct) {
+            if (![self resolveDepth:draw error:error]) return NO;
+            image=_depthPlane;
+            if (draw->input_stencil) stencilInput=_maskPlane;
+        }
         if (!g3PostDepthCoordinates(&data.aux,draw->input_stencil!=0,image.width,image.height)) return NO;
         sampler = _pointSampler;
         textures=samplers=draw->input_stencil ? 2 : 1;
         G3Draw attachment = {.address=draw->output_z, .width=draw->width, .height=draw->height,
                              .depth_samples=1, .stencil_address=draw->stencil_address};
         z = [self surface:&attachment];
-        if (!z) return NO;
+        if (!z || (direct && g3TextureRoot(z)==g3TextureRoot(image))) return NO;
     }
+    id<MTLRenderPipelineState> pipeline=[self pipeline:draw format:target.pixelFormat directDepth:direct error:error];
+    if (!pipeline) return [self rejectPost:draw stage:G3DualPipeline];
     // Resolve can drain and reopen replay. Allocate both immutable blocks
     // only after it has selected the final submission and its residency set.
     id<MTLResidencySet> resources = _replay.residency;
@@ -2693,6 +2749,14 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
                                           : (G3PlayExtent){draw->tex_width,draw->tex_height};
         if (!logical.width || !logical.height) return [self rejectPost:draw stage:G3DualScene];
         g3ScalePixelUV(data.vertices,draw->second ? 3 : 4,logical,(G3PlayExtent){image.width,image.height});
+    }
+#endif
+#if defined(G3_HOST_EOP_PROBE)
+    if (compareSource) {
+        id<MTLRenderPipelineState> alt=[self pipeline:draw format:target.pixelFormat directDepth:YES error:error];
+        if (!alt || g3TextureRoot(z)==g3TextureRoot(compareSource)) return NO;
+        [resources addAllocation:compareSource];
+        g3FixedDepthPost(commands,alt,compareSource,compareStencil,image,stencilInput);
     }
 #endif
     if (!g3PostUpload(_replay,table,&data,image!=nil)) return [self rejectPost:draw stage:G3DualFragment];
@@ -2721,9 +2785,9 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 
         if (second) [resources addAllocation:second];
         if (draw->input_stencil) {
-            [table setTexture:_maskPlane.gpuResourceID atIndex:1];
+            [table setTexture:stencilInput.gpuResourceID atIndex:1];
             [table setSamplerState:sampler.gpuResourceID atIndex:1];
-            [resources addAllocation:_maskPlane];
+            [resources addAllocation:stencilInput.parentTexture ?: stencilInput];
         }
         if (z) [resources addAllocation:z];
         [resources addAllocation:image.parentTexture ?: image];
@@ -2796,7 +2860,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     G3RGPlan postPlan={0};
     G3RGAccess postAccess;
     if (_graph.mode) {
-        postAccess=g3RGPostAccess(target,second,z,image,mask,draw->input_stencil ? _maskPlane : nil,!vertexTable);
+        postAccess=g3RGPostAccess(target,second,z,image,mask,stencilInput,!vertexTable);
         if (!g3RGPlanOperation(&_graph,G3RGPost,&postAccess,&postPlan)) {
             g3RenderLog("render-graph invalid post at operation %llu reason=%u",_graph.sequence+1,(unsigned)postPlan.reason);
             return NO;
@@ -2812,7 +2876,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     g3ProfileStart(encoder,'R',pass);
     G3_GRAPH(g3GraphImage("sample",mask ? 1 : 0,image);
              g3GraphImage("sample",0,mask);
-             if (draw->input_stencil) g3GraphImage("sample",1,_maskPlane));
+             if (draw->input_stencil) g3GraphImage("sample",1,stencilInput));
     g3ProfileProgram(encoder,motionPrefix ? "first-ps" : "fullscreen",draw->ps,draw->width,draw->height,1);
     [encoder setRenderPipelineState:pipeline];
     g3RGPostTables(encoder,vertexTable,table,&postPlan);
@@ -2859,7 +2923,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     else if ((image || separateVertex) && draw->vertex_count!=4) [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:draw->vertex_count ?: 3];
     else [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     NSArray *inFlight = @[commands,table,resources,target,pipeline,(id)sampler ?: pipeline,image ?: target,z ?: target,
-                          mask ?: _maskPlane ?: target,second ?: target,vertexTable ?: table];
+                          mask ?: stencilInput ?: target,second ?: target,vertexTable ?: table];
     if (motionPrefix) {
         // Keep the original depth/stencil conversion draw, then hand this
         // live encoder to the same barrier and attachment checks as geometry.

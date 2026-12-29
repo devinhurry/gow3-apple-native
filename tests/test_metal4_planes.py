@@ -21,13 +21,18 @@ fragment float4 fs(){return float4(0.25);}
 """
 
 
-def run_probe(source, *, validate=True):
+def run_probe(source, *, validate=True, direct=False):
     with tempfile.TemporaryDirectory(prefix="g3-planes-") as folder:
         tmp = Path(folder)
         (tmp / "planes.metal").write_text(SHADER)
+        extra = []
+        if direct:
+            extra.append(["metal", "-std=metal4.0", "-fno-fast-math", "-ffp-contract=off", "-c",
+                          ROOT / "packaging/ios/DirectDepth.metal", "-o", "direct.air"])
         for command in [
             ["metal", "-std=metal4.0", "-c", "planes.metal", "-o", "planes.air"],
-            ["metallib", "planes.air", "-o", "planes.metallib"],
+            *extra,
+            ["metallib", "planes.air", *(["direct.air"] if direct else []), "-o", "planes.metallib"],
             ["clang", "-mmacosx-version-min=26.0", "-fobjc-arc", "-fblocks",
              "-DG3_PLAY_ASPECT=1", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "packaging/ios",
              ROOT / "tests" / source, "-framework", "Metal",
@@ -61,6 +66,9 @@ def depth_samples(*, validate):
 @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64",
                      "native Apple Silicon required")
 class Metal4Planes(unittest.TestCase):
+    def test_direct_depth_stencil_threshold_and_scaled_coordinates(self):
+        self.assertIn("256 stencil values", run_probe("metal4_direct_depth.m", direct=True))
+
     def test_stencil_projection(self):
         self.assertIn("4096 identical", run_probe("metal4_planes.m"))
 
