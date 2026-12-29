@@ -34,6 +34,7 @@ PASSES = {"focus": {"1b4f84d1cc5f5f9e"}, "volume": {"475a4146e3a74097"},
           "skinning": BONE_PROGRAMS, "offsets": BONE_PROGRAMS, "lighting": LIT_BONES,
           "rigid_depth": DEPTH_BONES,
           "falloff": LIT_BONES - {"a43ce4308634f5c0"},
+          "packed_lights": LIT_BONES - {"a43ce4308634f5c0"},
           "matrix": MATRICES, "cse": MATRICES, "filter": {FILTER}, "alpha": PARTICLES}
 
 
@@ -48,8 +49,11 @@ def enabled():
         raise ValueError("Choose only one matrix load pass")
     if "rigid_depth" in result and not {"skinning", "offsets"} <= result:
         raise ValueError("rigid_depth requires skinning and offsets")
-    if "falloff" in result and not {"lighting", "offsets"} <= result:
-        raise ValueError("falloff requires lighting and offsets")
+    lights = result & {"falloff", "packed_lights"}
+    if len(lights) > 1:
+        raise ValueError("Choose only one light loop pass")
+    if lights and not {"lighting", "offsets"} <= result:
+        raise ValueError(f"{next(iter(lights))} requires lighting and offsets")
     return sorted(result)
 
 
@@ -467,6 +471,49 @@ def falloff_graph(source):
     return hashlib.sha256(graph.encode()).hexdigest()
 
 
+def packed_lights(source):
+    if falloff_graph(source) not in FALLOFF_GRAPHS:
+        raise ValueError("Unexpected vertex light loops")
+    separator = "    for (;;)\n"
+    prefix, *loops = source.split(separator)
+    # Each record contains 12 words. The five loops consume different
+    # subsets in different orders. Only load a complete record directly
+    # when the byte multiply cannot wrap and no base offset is applied.
+    # Keep the original guarded loads for partial and overflowing ranges.
+    rows = ((0, 4, 11), (0, 11), (0, 8, 4), (0, 8), (0, 8))
+    for j, (body, blocks) in enumerate(zip(loops, rows, strict=True)):
+        address, = re.finditer(r"^            uint (_\d+) = (_\d+) \* 48u;\n", body, re.M)
+        stop = body.index("            float ", address.end())
+        old = body[address.end():stop]
+        index = address[2]
+        inc, = re.findall(rf"^            _\d+ = {index} \+ 1u;\n", old, re.M)
+        old = old.replace(inc, "")
+        words = re.findall(r"^ +(?:uint )?(_\d+) = (?:g3_vec_\d+\.|ssbo_4\.data\[)", old, re.M)
+        if len(words) != sum({0: 4, 4: 3, 8: 4, 11: 1}[b] for b in blocks):
+            raise ValueError("Unexpected light components")
+        code = inc
+        for name in words:
+            code += f"            uint {name};\n"
+            old = old.replace(f"uint {name} =", f"{name} =").replace(f"            uint {name};\n", "")
+        code += f"""            if (buf3_dword_off == 0u && {index} < ssbo_4BufferSize / 48u)
+            {{
+                uint base = {address[1]} >> 2u;
+"""
+        for offset in blocks:
+            if offset == 11:
+                code += f"                {words.pop(0)} = ssbo_4.data[base + 11u];\n"
+                continue
+            lanes = 3 if offset == 4 else 4
+            code += (f"                uint{lanes} row{offset} = uint{lanes}("
+                     f"*reinterpret_cast<constant packed_uint{lanes}*>(&ssbo_4.data[base + {offset}u]));\n")
+            for lane in "xyzw"[:lanes]:
+                code += f"                {words.pop(0)} = row{offset}.{lane};\n"
+        code += "            }\n            else\n            {\n"
+        code += "".join("    " + line for line in old.splitlines(True)) + "            }\n"
+        loops[j] = body[:address.end()] + code + body[stop:]
+    return separator.join([prefix, *loops])
+
+
 def reuse_falloff(source):
     # In both graphs the first two loops visit [0,a) and [a,b).
     # The next two visit exactly the same lights and repeat the same
@@ -569,6 +616,8 @@ def tune(code, name, options):
             code = rigid_depth(code.decode()).encode()
         if 'falloff' in options and m[1] in PASSES['falloff']:
             code = reuse_falloff(code.decode()).encode()
+        if 'packed_lights' in options and m[1] in PASSES['packed_lights']:
+            code = packed_lights(code.decode()).encode()
     for option, operation in [('matrix', matrix), ('cse', cse), ('filter', schedule), ('alpha', early_alpha),
                               ('focus', sharp_composite), ('volume', volume_composite)]:
         if option in options and m[1] in PASSES[option]:

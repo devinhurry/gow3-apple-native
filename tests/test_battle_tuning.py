@@ -136,6 +136,41 @@ class Tuning(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "twelve"):
                 tune.rigid_depth(incomplete)
 
+    def test_packed_light_bounds_and_row_order(self):
+        with patch.dict(os.environ, G3_OFFLINE_TUNE="packed_lights,lighting,offsets"):
+            self.assertIn("packed_lights", tune.enabled())
+            for invalid in ("packed_lights,offsets", "packed_lights,lighting",
+                            "packed_lights,lighting,offsets,falloff"):
+                os.environ["G3_OFFLINE_TUNE"] = invalid
+                with self.assertRaises(ValueError):
+                    tune.enabled()
+
+        # Output positions follow the order of the reads, not the offsets.
+        loops = []
+        for fields in ("0123456b", "0123b", "012389ab456", "012389ab", "012389ab"):
+            loads = "".join(f"            uint _{10+i} = ssbo_4.data[{int(field, 16)}];\n"
+                            for i, field in enumerate(fields))
+            loops.append("    for (;;)\n    {\n            uint _1 = _2 * 48u;\n" +
+                         loads + "            _3 = _2 + 1u;\n            float x = 0.0;\n    }\n")
+        source = "".join(loops) + "    out.gl_Position.x = 0.0;\n"
+        name = "clip_g3_53949bccdadafb01_1"
+        with patch.object(tune, "FALLOFF_GRAPHS", {tune.falloff_graph(source)}):
+            result = tune.tune(source.encode(), name, ["packed_lights"]).decode()
+            self.assertEqual(result.count("buf3_dword_off == 0u && _2 < ssbo_4BufferSize / 48u"), 5)
+            self.assertEqual(result.count("_3 = _2 + 1u;"), 5)
+            self.assertEqual(result.count("packed_uint4"), 8)
+            self.assertEqual(result.count("packed_uint3"), 2)
+            self.assertEqual(result.count("_17 = ssbo_4.data[base + 11u];"), 1)
+            self.assertEqual(result.count("_14 = ssbo_4.data[base + 11u];"), 1)
+            self.assertIn("_17 = row8.w;", result)
+            self.assertIn("_18 = row4.x;", result)
+            self.assertIn("_20 = row4.z;", result)
+            self.assertIn("_20 = ssbo_4.data[6];", result)
+            with self.assertRaisesRegex(ValueError, "light loops"):
+                tune.packed_lights(source.replace("data[6]", "data[7]", 1))
+            for excluded in ("clip_g3_a43ce4308634f5c0_0", name[5:]):
+                self.assertEqual(tune.tune(source.encode(), excluded, ["packed_lights"]), source.encode())
+
     def test_reuse_first_four_light_falloffs(self):
         loops = []
         for i in range(5):
