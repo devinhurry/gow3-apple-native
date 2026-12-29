@@ -839,7 +839,7 @@ static int registerTargets(void *context, unsigned first, unsigned count, const 
 // The bootstrap rectangle is generated entirely from vertex_id. Its fragment
 // constant has an SSBO size binding and a uniform alias after SPIRV-Cross.
 // Reject pipelines that need additional inputs before assigning GPU addresses.
-static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned textures, BOOL vertexConstants, BOOL fullscreen, BOOL directDepth) {
+static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned textures, BOOL vertexConstants, BOOL fullscreen, unsigned directDepth) {
     unsigned mask = 0, texture = 0, sampler = 0;
     for (id<MTLBinding> binding in bindings) {
         if (!binding.isUsed) continue;
@@ -854,7 +854,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
         mask |= 1u << binding.index;
     }
     if (directDepth && fragment) {
-        if (textures==2) return mask==5 && texture==3 && sampler==3;
+        if (textures==2) return mask==5 && texture==3 && sampler==(directDepth==1 ? 3u : 0u);
         return textures==1 && mask==4 && texture==1 && !sampler;
     }
     if (fullscreen && fragment && (mask == 0 || mask == 1)) return texture == 1 && sampler == 1;
@@ -863,7 +863,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     return (mask & ~(1u << 1)) == ((1u << 25) | 5u) && texture == ((1u << textures)-1) && (sampler == texture || !sampler);
 }
 
-- (id<MTLRenderPipelineState>)pipeline:(const G3Draw *)draw format:(MTLPixelFormat)format directDepth:(BOOL)direct
+- (id<MTLRenderPipelineState>)pipeline:(const G3Draw *)draw format:(MTLPixelFormat)format directDepth:(unsigned)direct
     error:(NSError **)error {
     unsigned textured = draw->vertex_count ? 1 : draw->post_inputs ?: (draw->input_stencil ? 2 : (draw->input_z || draw->texture || draw->second));
     unsigned samples=hostSamples(draw->color_samples,_singleSample);
@@ -885,7 +885,8 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     desc.vertexFunctionDescriptor = function([_supplementNames containsObject:vs] ? _supplement : _guest,vs);
 #if G3_PLAY_ASPECT
     if (direct) {
-        NSString *name=draw->input_stencil ? @"g3_motion_from_depth" : @"g3_linear_from_depth";
+        NSString *name=direct==2 ? (draw->input_stencil ? @"g3_motion_from_msaa" : @"g3_linear_from_msaa")
+                                 : (draw->input_stencil ? @"g3_motion_from_depth" : @"g3_linear_from_depth");
         desc.fragmentFunctionDescriptor=function(_temporalLibrary,name);
     } else
 #endif
@@ -1506,13 +1507,18 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     const BOOL needsMask = YES;
 #endif
 #if defined(G3_HOST_EOP_PROBE)
-    // Even cached resolves need a matching replacement consumer on the
-    // depth tape. Reject an unexpected material read before encoding.
-    if (g3FixedActive() && g3FixedCompareDepth() && !g3DirectDepth(draw,_singleSample,probe)) return NO;
+    // MSAA materials may require a later depth-only extraction after the
+    // source changes. Keep that producer in both arms of the fixed replay.
+    BOOL compareDepth=g3FixedActive() && g3FixedCompareDepth();
+    BOOL directPost=compareDepth && g3DirectDepthSamples(draw,_singleSample,g3RGExecuting(_graph.mode),probe);
+    if (compareDepth && !directPost && (_singleSample || needsMask || draw->output_z)) return NO;
 #endif
     // The source validation above still runs for every fetch. The consuming
     // render pass binds the planes and orders its reads after compute.
     if (!probe && g3DepthResolved(&_depthResolve,source,needsMask)) {
+#if defined(G3_HOST_EOP_PROBE)
+        if (compareDepth) g3FixedDepthAccess(nil,directPost);
+#endif
         if (_traceFetch) {
             ++_depthHits;
             // Logical R32Float and optional R8Unorm writes, not DRAM traffic.
@@ -1568,7 +1574,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     [encoder setComputePipelineState:needsMask ? _resolve : _resolveDepthOnly];
     [encoder setArgumentTable:table];
 #if defined(G3_HOST_EOP_PROBE)
-    if (g3FixedActive() && g3FixedCompareDepth()) g3FixedDepthCompute(commands);
+    if (compareDepth) g3FixedDepthAccess(commands,directPost);
     if (g3FixedActive()) g3FixedCompute(commands,needsMask ? @[_depthPlane,_maskPlane] : @[_depthPlane],NULL,0);
 #endif
     if (work.plan.native) [encoder dispatchThreads:work.size threadsPerThreadgroup:MTLSizeMake(8,8,1)];
@@ -2599,7 +2605,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     memcpy(data.vertices,draw->vertices,sizeof(draw->vertices));
     BOOL separateVertex=draw->second || draw->vertex_bytes;
     id<MTLTexture> image = nil, z = nil, second = nil, stencilInput = nil;
-    BOOL direct=NO;
+    unsigned direct=0;
 #if defined(G3_HOST_EOP_PROBE)
     id<MTLTexture> compareSource=nil, compareStencil=nil;
 #endif
@@ -2700,21 +2706,21 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         textures=samplers=1;
     } else if (draw->input_z) {
 #if G3_PLAY_ASPECT
-        if (g3DirectDepth(draw,_singleSample,_renderReadbackProbe && self.depthChecks<2)) {
+        direct=g3DirectDepthSamples(draw,_singleSample,g3RGExecuting(_graph.mode),_renderReadbackProbe && self.depthChecks<2);
+        if (direct) {
             image=[self postDepthSource:draw];
-            if (!image || ![self prepareDepthState]) return NO;
+            if (!image || image.sampleCount!=direct || ![self prepareDepthState]) return NO;
             if (draw->input_stencil) {
                 stencilInput=[image newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
                 if (!stencilInput) return NO;
             }
-            direct=YES;
 #if defined(G3_HOST_EOP_PROBE)
             if (g3FixedCompareDepth()) {
                 if (g3FixedActive()) {
                     compareSource=image;
                     compareStencil=stencilInput;
                 }
-                direct=NO;
+                direct=0;
             }
 #endif
         }
@@ -2725,8 +2731,9 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             if (draw->input_stencil) stencilInput=_maskPlane;
         }
         if (!g3PostDepthCoordinates(&data.aux,draw->input_stencil!=0,image.width,image.height)) return NO;
-        sampler = _pointSampler;
-        textures=samplers=draw->input_stencil ? 2 : 1;
+        if (!direct || (direct==1 && draw->input_stencil)) sampler=_pointSampler;
+        textures=draw->input_stencil ? 2 : 1;
+        samplers=sampler ? textures : 0;
         G3Draw attachment = {.address=draw->output_z, .width=draw->width, .height=draw->height,
                              .depth_samples=1, .stencil_address=draw->stencil_address};
         z = [self surface:&attachment];
@@ -2753,7 +2760,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #endif
 #if defined(G3_HOST_EOP_PROBE)
     if (compareSource) {
-        id<MTLRenderPipelineState> alt=[self pipeline:draw format:target.pixelFormat directDepth:YES error:error];
+        id<MTLRenderPipelineState> alt=[self pipeline:draw format:target.pixelFormat directDepth:(unsigned)compareSource.sampleCount error:error];
         if (!alt || g3TextureRoot(z)==g3TextureRoot(compareSource)) return NO;
         [resources addAllocation:compareSource];
         g3FixedDepthPost(commands,alt,compareSource,compareStencil,image,stencilInput);
@@ -2786,7 +2793,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         if (second) [resources addAllocation:second];
         if (draw->input_stencil) {
             [table setTexture:stencilInput.gpuResourceID atIndex:1];
-            [table setSamplerState:sampler.gpuResourceID atIndex:1];
+            if (sampler) [table setSamplerState:sampler.gpuResourceID atIndex:1];
             [resources addAllocation:stencilInput.parentTexture ?: stencilInput];
         }
         if (z) [resources addAllocation:z];
@@ -2861,6 +2868,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     G3RGAccess postAccess;
     if (_graph.mode) {
         postAccess=g3RGPostAccess(target,second,z,image,mask,stencilInput,!vertexTable);
+        postAccess.directDepthSamples=direct;
         if (!g3RGPlanOperation(&_graph,G3RGPost,&postAccess,&postPlan)) {
             g3RenderLog("render-graph invalid post at operation %llu reason=%u",_graph.sequence+1,(unsigned)postPlan.reason);
             return NO;
@@ -3176,7 +3184,7 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
     const __typeof__(graph->stats) *s=&graph->stats;
     const G3RGPacketCounts *p=&graph->packets;
     g3RenderLog("render-graph mode=%u ops=%llu geometry=%llu eligible=%llu native=%llu changes=%llu "
-                "post=%llu native_post=%llu joined=%llu filter=%llu native_filter=%llu "
+                "post=%llu native_post=%llu joined=%llu direct_z1=%llu direct_z2=%llu filter=%llu native_filter=%llu "
                 "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
                 "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
                 "snapshot=%llu color_resolve=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu "
@@ -3185,7 +3193,7 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
                 "draw_packets=%llu conditional=%llu culled=%llu passed=%llu disabled=%llu gpu_predicated=%llu "
                 "dispatch_packets=%llu empty_dispatch=%llu dma_packets=%llu empty_dma=%llu no_work=%llu jobs=%llu final=%u",
                 (unsigned)graph->mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
-                s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->filters,s->filtersNative,
+                s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->directDepth[0],s->directDepth[1],s->filters,s->filtersNative,
                 s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
                 s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
                 s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],

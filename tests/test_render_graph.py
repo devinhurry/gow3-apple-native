@@ -60,7 +60,7 @@ class RenderGraph(unittest.TestCase):
                 video_graph_receipt(rows, "mixed")
 
     def test_mode_and_coverage(self):
-        log = ("render-graph mode=2 ops=5 geometry=4 post=1 native_post=0 joined=0 eligible=3 native=3 changes=2 "
+        log = ("render-graph mode=2 ops=5 geometry=4 post=1 native_post=0 joined=0 direct_z1=0 direct_z2=0 eligible=3 native=3 changes=2 "
                "filter=2 native_filter=1 raw=2 war=2 waw=0 no_blend=3 no_stencil=0 visible=3 indirect=2 feedback=1 "
                "copy=0 ambient=0 volume=0 embedded=0 native_dispatch=0 "
                "snapshot=0 color_resolve=0 depth_resolve=0 native_internal=0 preserved=0 reused=0 clears=0 folded=0 standalone=0 depth_sync=0 "
@@ -68,6 +68,8 @@ class RenderGraph(unittest.TestCase):
                "draw_packets=5 conditional=3 culled=0 passed=1 disabled=0 gpu_predicated=2 "
                "dispatch_packets=0 empty_dispatch=0 dma_packets=0 empty_dma=0 no_work=0 jobs=1 final=1")
         self.assertEqual(render_graph_receipt([log], "mixed")["native_filter"], 1)
+        with self.assertRaises(ValueError):
+            render_graph_receipt([log.replace("direct_z2=0", "direct_z2=1")], "mixed")
         strict = log.replace("mode=2", "mode=3")
         with self.assertRaises(ValueError):
             render_graph_receipt([strict], "strict")

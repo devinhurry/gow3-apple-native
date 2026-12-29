@@ -264,12 +264,13 @@ def stage(n, main_colors):
         label = "运动矢量准备与绘制" if shader == "29966d1be34790b4" and n["count"] > 1 else STAGES[shader]
         taps = {im["slot"]: im for im in images if im["role"] == "sample"}
         z, mask = taps.get(0), taps.get(1)
-        if z and z["format"] == 260 and z["samples"] == 1:
+        if z and z["format"] == 260 and z["samples"] in (1, 2):
+            sample = "双采样第 0 个样本，" if z["samples"] == 2 else ""
             if shader == "782d705bc1c01219" and not mask:
-                return label + "（直读深度）"
-            if (shader == "29966d1be34790b4" and mask and mask["format"] == 261
-                    and mask["root"] == z["root"] and mask["samples"] == 1):
-                return label + "（直读深度和模板）"
+                return label + f"（{sample}直读深度）"
+            if (shader == "29966d1be34790b4" and mask and mask["format"] == 261 and
+                    all(mask[k] == z[k] for k in ("root", "samples", "mip", "layer", "width", "height"))):
+                return label + f"（{sample}直读深度和模板）"
         return label
     if shader in STAGES:
         return STAGES[shader]

@@ -37,8 +37,19 @@ BOOL g3FixedCompareDepth(void) {
     return fixedDepthMode(getenv("G3_FIXED_CONTROL"));
 }
 
-void g3FixedDepthCompute(id<MTL4CommandBuffer> commands) {
-    if (!fixedFrame) return;
+// A nil command buffer is a cache hit. A material must never see a
+// cached plane whose only producer was removed from the B tape.
+void g3FixedDepthAccess(id<MTL4CommandBuffer> commands,BOOL direct) {
+    FIXED_REQUIRE(fixedFrame && fixedFrame->depthPosts);
+    if (!commands) {
+        FIXED_REQUIRE(direct || !fixedFrame->skippedDepthProducer);
+        return;
+    }
+    fixedFrame->skippedDepthProducer=direct;
+    if (!direct) {
+        ++fixedFrame->keptDepthComputes;
+        return;
+    }
     rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
         (void)cb;
         const rec_t *calls=fixedFrame->calls.bytes;
@@ -584,10 +595,15 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     }
     if (f->depthPosts) {
         unsigned motion=0;
-        for (G3FixedDepth *post in f->depthPosts) motion+=post->stencil!=nil;
+        unsigned samples=0;
+        for (G3FixedDepth *post in f->depthPosts) {
+            if (!samples) samples=(unsigned)post->source.sampleCount;
+            FIXED_REQUIRE(post->source.sampleCount==samples && (!post->stencil || post->stencil.sampleCount==samples));
+            motion+=post->stencil!=nil;
+        }
         FIXED_REQUIRE(variants==f->depthPosts.count && checked==(motion*640ul*360+(variants-motion)*1280ul*720)*9);
-        fprintf(stderr,"fixed depth=%llu resolves=%lu motion=%u linear=%u bytes=%lu colorViews=%u\n",f->job,
-                f->depthComputes.count,motion,variants-motion,checked,__builtin_popcount(f->postSeen));
+        fprintf(stderr,"fixed depth=%llu resolves=%lu motion=%u linear=%u bytes=%lu colorViews=%u samples=%u kept=%u\n",f->job,
+                f->depthComputes.count,motion,variants-motion,checked,__builtin_popcount(f->postSeen),samples,f->keptDepthComputes);
     }
     fixedCopy(live,YES,nil);
     fprintf(stderr,"fixed end=%llu sceneBindings=%u\n",f->job,binds);

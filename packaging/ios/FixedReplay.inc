@@ -23,6 +23,9 @@ enum { G3FixedState=0x20000 };
     uint64_t job,reuseThrough;
     id<MTLTexture> pendingLoad;
     BOOL compareLoads,isolate;
+    // PM4 producer only, read after rec_drain.
+    BOOL skippedDepthProducer;
+    unsigned keptDepthComputes;
     NSMutableIndexSet *motionPasses,*depthComputes;
     NSMutableArray<G3FixedDepth *> *depthPosts;
     unsigned motionInputs[3];
@@ -108,10 +111,15 @@ static id fixedShadow(id r,BOOL live) {
         return [b.device newBufferWithLength:b.length options:MTLResourceStorageModePrivate];
     }
     id<MTLTexture> t=r;
-    FIXED_REQUIRE(t.sampleCount==1 && t.storageMode!=MTLStorageModeMemoryless && !t.framebufferOnly);
+    FIXED_REQUIRE(t.storageMode!=MTLStorageModeMemoryless && !t.framebufferOnly);
+    FIXED_REQUIRE(t.sampleCount==1 || (fixedFrame->depthPosts && t.sampleCount==2 &&
+                  t.textureType==MTLTextureType2DMultisample));
     MTLTextureDescriptor *d=[MTLTextureDescriptor new];
     d.pixelFormat=t.pixelFormat;
     d.textureType=t.textureType;
+    // The replay restores the original samples, never a resolved image.
+    d.sampleCount=t.sampleCount;
+    if (t.sampleCount>1) d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
     d.width=t.width;
     d.height=t.height;
     d.depth=t.depth;

@@ -20,22 +20,29 @@ int main(void) {
     d=(G3Draw){.width=640,.height=360,.vs=0x29966d1b47a9adb1,.ps=0x29966d1be34790b4,
                .input_z=1,.output_z=2,.input_stencil=3,.vertices={-1,1,-1,-3,3,1}};
     assert(g3PostCoverage(&d)==G3MotionColor);
-    assert(g3DirectDepth(&d,true,false));
-    assert(!g3DirectDepth(&d,false,false));
-    assert(!g3DirectDepth(&d,true,true));
+    assert(g3DirectDepthSamples(&d,true,false,false)==1);
+    assert(g3DirectDepthSamples(&d,true,true,false)==1);
+    assert(g3DirectDepthSamples(&d,false,true,false)==2);
+    assert(!g3DirectDepthSamples(&d,false,true,true));
+    assert(!g3DirectDepthSamples(&d,false,false,false));
+    assert(!g3DirectDepthSamples(&d,true,false,true));
     G3Draw alias=d;
     alias.output_z=d.input_z;
-    assert(!g3DirectDepth(&alias,true,false));
+    assert(!g3DirectDepthSamples(&alias,true,false,false));
+    assert(!g3DirectDepthSamples(&alias,false,true,false));
     REJECT(input_stencil,0);
     REJECT(vertices[3],-2.99f);
     REJECT(vertices[5],NAN);
     d=(G3Draw){.width=1280,.height=720,.vs=0x782d705b3a537165,.ps=0x782d705bc1c01219,
                .input_z=1,.output_z=2,.vertices={-3,-1,1,3,1,-1}};
     assert(g3PostCoverage(&d)==G3DepthColor);
-    assert(g3DirectDepth(&d,true,false));
+    assert(g3DirectDepthSamples(&d,true,false,false)==1);
+    assert(g3DirectDepthSamples(&d,true,true,false)==1);
+    assert(g3DirectDepthSamples(&d,false,true,false)==2);
+    assert(!g3DirectDepthSamples(&d,false,true,true));
     G3Draw unknown=d;
     unknown.ps^=1;
-    assert(!g3DirectDepth(&unknown,true,false));
+    assert(!g3DirectDepthSamples(&unknown,true,false,false));
     REJECT(input_stencil,1);
     REJECT(output_z,0);
     REJECT(vertices[1],0);

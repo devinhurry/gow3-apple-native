@@ -55,12 +55,13 @@ static inline G3PostCoverage g3PostCoverage(const G3Draw *d) {
     return G3PreserveColor;
 }
 
-// Only collapsed single-sample inputs can use the two native depth2d
-// fragments. Preserve a snapshot for in-place writes and startup readback.
-static inline bool g3DirectDepth(const G3Draw *draw,bool singleSample,bool readback) {
-    if (!singleSample || readback || !draw->input_z || draw->input_z==draw->output_z) return false;
+// Match the source type before selecting the fragment and its bindings.
+// Multisample reads are enabled by the executing graph only.
+static inline unsigned g3DirectDepthSamples(const G3Draw *draw,bool singleSample,bool graph,bool readback) {
+    if ((!singleSample && !graph) || readback || !draw->input_z || draw->input_z==draw->output_z) return 0;
     G3PostCoverage kind=g3PostCoverage(draw);
-    return kind==G3MotionColor || kind==G3DepthColor;
+    if (kind!=G3MotionColor && kind!=G3DepthColor) return 0;
+    return singleSample ? 1 : 2;
 }
 
 // Packaged vertex programs take XY directly from attribute zero. The

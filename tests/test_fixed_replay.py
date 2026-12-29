@@ -58,11 +58,22 @@ class FixedReplay(unittest.TestCase):
             if line.startswith("fixed end="):
                 job = line.split()[1].split("=")[1]
                 n = int(job == "3675")
-                lines.append(f"fixed depth={job} resolves={n} motion={n} linear={n} bytes={n*10368000} colorViews=3")
+                lines.append(f"fixed depth={job} resolves={n} motion={n} linear={n} bytes={n*10368000} colorViews=3 samples={n} kept=0")
             lines.append(line.replace("variants=5", "variants=2"))
         window = [675, 30, 2, 2]
         result = battle.fixed_receipt(lines, window, "depth")
         self.assertEqual(result["active"]["frames"], 1)
+        msaa = [line.replace("samples=1", "samples=2") for line in lines]
+        self.assertEqual(battle.fixed_receipt(msaa, window, "depth", samples=2)["frames"][0]["source_samples"], 2)
+        shared = [line.replace("kept=0", "kept=1") for line in msaa]
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(shared, window, "depth", samples=2)
+        shared = [line.replace("dispatches=1", "dispatches=2") for line in shared]
+        self.assertEqual(battle.fixed_receipt(shared, window, "depth", samples=2)["frames"][0]["kept_depth"], 1)
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(lines, window, "depth", samples=2)
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(msaa, window, "depth")
         self.assertEqual(result["frames"][0]["attachment_bytes"], 10368000)
         self.assertEqual(result["frames"][1]["resolves"], 0)
         control = [line.replace("arm=B", "arm=A") for line in lines]

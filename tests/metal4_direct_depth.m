@@ -5,10 +5,9 @@
 #include <assert.h>
 #include <stdio.h>
 
-int main(int argc,char **argv) { @autoreleasepool {
-    assert(argc==2);
+static void exercise(const char *path,unsigned samples) { @autoreleasepool {
     id<MTLDevice> dev=MTLCreateSystemDefaultDevice();
-    NSURL *url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]];
+    NSURL *url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
     id<MTLLibrary> lib=[dev newLibraryWithURL:url error:NULL];
     id<MTL4Compiler> compiler=[dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:NULL];
     id<MTLResidencySet> set=[dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:NULL];
@@ -18,9 +17,13 @@ int main(int argc,char **argv) { @autoreleasepool {
     [cmd beginCommandBufferWithAllocator:allocator];
     [cmd useResidencySet:set];
     enum { W=256, Row=4*W };
-    id<MTLTexture> (^texture)(MTLPixelFormat)=^id<MTLTexture>(MTLPixelFormat format) {
+    id<MTLTexture> (^texture)(MTLPixelFormat,unsigned)=^id<MTLTexture>(MTLPixelFormat format,unsigned count) {
         MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                            width:W height:1 mipmapped:NO];
+        if (count==2) {
+            d.textureType=MTLTextureType2DMultisample;
+            d.sampleCount=2;
+        }
         d.storageMode=MTLStorageModePrivate;
         d.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget|MTLTextureUsagePixelFormatView;
         id<MTLTexture> t=[dev newTextureWithDescriptor:d];
@@ -28,9 +31,9 @@ int main(int argc,char **argv) { @autoreleasepool {
         [set addAllocation:t];
         return t;
     };
-    id<MTLTexture> src=texture(MTLPixelFormatDepth32Float_Stencil8);
+    id<MTLTexture> src=texture(MTLPixelFormatDepth32Float_Stencil8,samples);
     id<MTLTexture> mask=[src newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
-    id<MTLTexture> z=texture(MTLPixelFormatDepth32Float_Stencil8);
+    id<MTLTexture> z=texture(MTLPixelFormatDepth32Float_Stencil8,1);
     id<MTLBuffer> data=[dev newBufferWithLength:8*Row options:MTLResourceStorageModeShared];
     [set addAllocation:data];
     uint8_t *bytes=data.contents;
@@ -43,17 +46,69 @@ int main(int argc,char **argv) { @autoreleasepool {
     const float linear[4]={0,0,1.5f,3};
     memcpy(bytes+Row,motion,sizeof motion);
     memcpy(bytes+Row+256,linear,sizeof linear);
-    for (unsigned x=0;x<W;++x) {
-        ((float *)(bytes+2*Row))[x]=.25f;
-        bytes[3*Row+x]=x;
+    __attribute__((objc_precise_lifetime)) NSMutableArray *keep=[NSMutableArray arrayWithObjects:mask,allocator,nil];
+    if (samples==1) {
+        for (unsigned x=0;x<W;++x) {
+            ((float *)(bytes+2*Row))[x]=.25f;
+            bytes[3*Row+x]=x;
+        }
+        id<MTL4ComputeCommandEncoder> upload=[cmd computeCommandEncoder];
+        for (unsigned i=0;i<2;++i)
+            [upload copyFromBuffer:data sourceOffset:(2+i)*Row sourceBytesPerRow:Row sourceBytesPerImage:Row
+                  sourceSize:MTLSizeMake(W,1,1) toTexture:src destinationSlice:0 destinationLevel:0
+                  destinationOrigin:MTLOriginMake(0,0,0)
+                  options:i ? MTLBlitOptionStencilFromDepthStencil : MTLBlitOptionDepthFromDepthStencil];
+        [upload endEncoding];
+    } else {
+        // Only sample 0 receives the per-pixel stencil and depth. Sample 1
+        // keeps the clear values so a resolve, average or wrong index fails.
+        MTL4LibraryFunctionDescriptor *vs=[MTL4LibraryFunctionDescriptor new],*fs=[MTL4LibraryFunctionDescriptor new];
+        vs.library=fs.library=lib;
+        vs.name=@"vs";
+        fs.name=@"sampleZero";
+        MTL4RenderPipelineDescriptor *p=[MTL4RenderPipelineDescriptor new];
+        p.vertexFunctionDescriptor=vs;
+        p.fragmentFunctionDescriptor=fs;
+        p.rasterSampleCount=2;
+        p.inputPrimitiveTopology=MTLPrimitiveTopologyClassTriangle;
+        id<MTLRenderPipelineState> init=[compiler newRenderPipelineStateWithDescriptor:p compilerTaskOptions:nil error:NULL];
+        MTLDepthStencilDescriptor *ds=[MTLDepthStencilDescriptor new];
+        ds.depthWriteEnabled=YES;
+        ds.depthCompareFunction=MTLCompareFunctionAlways;
+        MTLStencilDescriptor *st=[MTLStencilDescriptor new];
+        st.stencilCompareFunction=MTLCompareFunctionAlways;
+        st.depthStencilPassOperation=MTLStencilOperationReplace;
+        ds.frontFaceStencil=ds.backFaceStencil=st;
+        id<MTLDepthStencilState> state=[dev newDepthStencilStateWithDescriptor:ds];
+        assert(state && init);
+        [keep addObject:init];
+        [keep addObject:state];
+        MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
+        pass.depthAttachment.texture=pass.stencilAttachment.texture=src;
+        pass.depthAttachment.loadAction=pass.stencilAttachment.loadAction=MTLLoadActionClear;
+        pass.depthAttachment.clearDepth=.75;
+        pass.stencilAttachment.clearStencil=0;
+        pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=MTLStoreActionStore;
+        id<MTL4RenderCommandEncoder> enc=[cmd renderCommandEncoderWithDescriptor:pass];
+        g3OrderDraw(enc,NO);
+        [enc setRenderPipelineState:init];
+        [enc setDepthStencilState:state];
+        for (unsigned x=0;x<W;++x) {
+            [enc setScissorRect:(MTLScissorRect){x,0,1,1}];
+            [enc setStencilReferenceValue:x];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
+        [enc endEncoding];
+        // Copy both planes the same way as a fixed replay snapshot.
+        id<MTLTexture> saved=texture(MTLPixelFormatDepth32Float_Stencil8,2);
+        id<MTL4ComputeCommandEncoder> blit=[cmd computeCommandEncoder];
+        orderedCompute(blit);
+        [blit copyFromTexture:src toTexture:saved];
+        [blit endEncoding];
+        src=saved;
+        mask=[src newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
+        [keep addObject:mask];
     }
-    id<MTL4ComputeCommandEncoder> upload=[cmd computeCommandEncoder];
-    for (unsigned i=0;i<2;++i)
-        [upload copyFromBuffer:data sourceOffset:(2+i)*Row sourceBytesPerRow:Row sourceBytesPerImage:Row
-              sourceSize:MTLSizeMake(W,1,1) toTexture:src destinationSlice:0 destinationLevel:0
-              destinationOrigin:MTLOriginMake(0,0,0)
-              options:i ? MTLBlitOptionStencilFromDepthStencil : MTLBlitOptionDepthFromDepthStencil];
-    [upload endEncoding];
     MTLSamplerDescriptor *sd=[MTLSamplerDescriptor new];
     sd.supportArgumentBuffers=YES;
     sd.minFilter=sd.magFilter=MTLSamplerMinMagFilterNearest;
@@ -62,13 +117,13 @@ int main(int argc,char **argv) { @autoreleasepool {
     ds.depthWriteEnabled=YES;
     ds.depthCompareFunction=MTLCompareFunctionAlways;
     __attribute__((objc_precise_lifetime)) id<MTLDepthStencilState> write=[dev newDepthStencilStateWithDescriptor:ds];
-    __attribute__((objc_precise_lifetime)) NSMutableArray *keep=[NSMutableArray arrayWithObjects:mask,allocator,nil];
     for (unsigned i=0;i<2;++i) {
-        id<MTLTexture> color=texture(i ? MTLPixelFormatR32Float : MTLPixelFormatBGRA8Unorm);
+        id<MTLTexture> color=texture(i ? MTLPixelFormatR32Float : MTLPixelFormatBGRA8Unorm,1);
         MTL4LibraryFunctionDescriptor *vs=[MTL4LibraryFunctionDescriptor new],*fs=[MTL4LibraryFunctionDescriptor new];
         vs.library=fs.library=lib;
         vs.name=@"vs";
-        fs.name=i ? @"g3_linear_from_depth" : @"g3_motion_from_depth";
+        fs.name=samples==2 ? (i ? @"g3_linear_from_msaa" : @"g3_motion_from_msaa")
+                           : (i ? @"g3_linear_from_depth" : @"g3_motion_from_depth");
         MTL4RenderPipelineDescriptor *p=[MTL4RenderPipelineDescriptor new];
         p.vertexFunctionDescriptor=vs;
         p.fragmentFunctionDescriptor=fs;
@@ -124,5 +179,11 @@ int main(int argc,char **argv) { @autoreleasepool {
         assert(((float *)(bytes+6*Row))[x]==1.5f);
         assert(((float *)(bytes+7*Row))[x]==.25f);
     }
-    puts("PASS: 256 stencil values, motion, scaled UVs and linear depth");
+    printf("PASS: %ux 256 stencil values, motion, scaled UVs and linear depth\n",samples);
 } }
+
+int main(int argc,char **argv) {
+    assert(argc==2);
+    exercise(argv[1],1);
+    exercise(argv[1],2);
+}

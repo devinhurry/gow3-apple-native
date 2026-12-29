@@ -89,7 +89,45 @@ static void flow(void) {
     assert(!p.match && p.dispatches==5 && !p.copies);
 }
 
+static void directDepth(void) {
+    G3RenderGraph g={.mode=G3RGStrict};
+    G3RGPlan p;
+    G3RGAccess src={.writes={8},.writeCount=1};
+    uint64_t writer=draw(&g,src).sequence;
+    // Stencil and depth are two views of one resource. Both consumers
+    // depend on the source draw even though no extraction node exists.
+    G3RGAccess a={.reads={8,8},.readCount=2,.writes={9,10},.writeCount=2,.directDepthSamples=2};
+    assert(g3RGPlanOperation(&g,G3RGPost,&a,&p) && p.raw==writer && p.native);
+    assert(g3RGCommit(&g,&p,&a));
+    a.readCount=1;
+    a.writes[0]=11; a.writes[1]=12;
+    assert(g3RGPlanOperation(&g,G3RGPost,&a,&p) && p.raw==writer && p.native);
+    assert(g3RGCommit(&g,&p,&a));
+    assert(draw(&g,src).war==p.sequence);
+    assert(g.stats.directDepth[1]==2 && !g.stats.kinds[G3RGDepthResolve]);
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
+    a.readCount=2;
+    a.reads[1]=13;
+    assert(!g3RGPlanOperation(&g,G3RGPost,&a,&p));
+    a.readCount=1;
+    a.writeCount=1;
+    assert(!g3RGPlanOperation(&g,G3RGPost,&a,&p));
+    a.writeCount=2;
+    a.directDepthSamples=4;
+    assert(!g3RGPlanOperation(&g,G3RGPost,&a,&p));
+    g=(G3RenderGraph){.mode=G3RGObserve};
+    a.directDepthSamples=2;
+    assert(!g3RGPlanOperation(&g,G3RGPost,&a,&p));
+    a.directDepthSamples=1;
+    assert(g3RGPlanOperation(&g,G3RGPost,&a,&p) && !p.native && g3RGCommit(&g,&p,&a));
+    assert(g.stats.directDepth[0]==1 && !g.stats.directDepth[1]);
+    assert(g3RGPlanOperation(&g,G3RGPost,&a,&p));
+    a.directDepthSamples=2;
+    assert(!g3RGCommit(&g,&p,&a) && g.failed);
+}
+
 int main(void) {
+    directDepth();
     flow();
     packets();
     uint32_t live[]={0,0x01020304u,0x01020304u},replay[]={0,0x01020305u,0x00020500u};

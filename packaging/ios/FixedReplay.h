@@ -29,7 +29,7 @@ static inline G3FixedDiff g3FixedDiff(const uint32_t *live,const uint32_t *repla
 NSData *g3FixedLibrary(NSURL *url);
 BOOL g3FixedActive(void);
 BOOL g3FixedCompareDepth(void);
-void g3FixedDepthCompute(id<MTL4CommandBuffer> commands);
+void g3FixedDepthAccess(id<MTL4CommandBuffer> commands,BOOL direct);
 void g3FixedDepthPost(id<MTL4CommandBuffer> commands,id<MTLRenderPipelineState> pipeline,
                       id<MTLTexture> source,id<MTLTexture> stencil,id<MTLTexture> plane,id<MTLTexture> mask);
 void g3FixedMotionJoin(id<MTL4CommandBuffer> commands,unsigned images);

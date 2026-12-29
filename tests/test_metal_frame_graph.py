@@ -68,10 +68,16 @@ class FrameGraph(unittest.TestCase):
         for plane in ("depth", "stencil"):
             self.assertIn((0, 1, "T001", plane, "sample"), job["edges"])
         self.assertEqual(graph.stage(node, set()), "运动矢量准备（直读深度和模板）")
+        node["images"][0]["samples"] = 2
+        self.assertEqual(graph.stage(node, set()), "运动矢量准备")
+        node["images"][1]["samples"] = 2
+        self.assertEqual(graph.stage(node, set()), "运动矢量准备（双采样第 0 个样本，直读深度和模板）")
         node["images"][1]["root"] = "another"
         self.assertEqual(graph.stage(node, set()), "运动矢量准备")
         node["images"].pop(1)
         node["programs"][0]["shader"] = "782d705bc1c01219"
+        self.assertEqual(graph.stage(node, set()), "全分辨率深度转换（双采样第 0 个样本，直读深度）")
+        node["images"][0]["samples"] = 1
         self.assertEqual(graph.stage(node, set()), "全分辨率深度转换（直读深度）")
 
     def test_discard_breaks_version(self):

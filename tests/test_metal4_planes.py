@@ -18,6 +18,8 @@ vertex float4 vsDepth(uint id [[vertex_id]]) {
     return float4(corner==1?3.0f:-1.0f,corner==2?3.0f:-1.0f,z,1.0f);
 }
 fragment float4 fs(){return float4(0.25);}
+struct SampleZero { float z [[depth(any)]]; uint mask [[sample_mask]]; };
+fragment SampleZero sampleZero(){return {0.25f,1u};}
 """
 
 
@@ -67,7 +69,9 @@ def depth_samples(*, validate):
                      "native Apple Silicon required")
 class Metal4Planes(unittest.TestCase):
     def test_direct_depth_stencil_threshold_and_scaled_coordinates(self):
-        self.assertIn("256 stencil values", run_probe("metal4_direct_depth.m", direct=True))
+        result = run_probe("metal4_direct_depth.m", direct=True)
+        for samples in (1, 2):
+            self.assertIn(f"PASS: {samples}x 256 stencil values", result)
 
     def test_stencil_projection(self):
         self.assertIn("4096 identical", run_probe("metal4_planes.m"))
