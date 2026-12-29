@@ -2,7 +2,7 @@
 #pragma once
 #include <stdatomic.h>
 #include "Bootstrap.h"
-#include "RenderGraph.h"
+#include "RenderGraphPackets.h"
 
 // The serial PM4 producer never waits for this receipt. Only the existing
 // ordered completion callback may advance it. Claim before touching guest
@@ -44,7 +44,7 @@ static inline bool g3RGReleasePolicy(G3Release event,bool strict,G3RGReleaseActi
 static inline bool g3RGJobComplete(G3RenderGraph *graph,uint64_t delivered) {
     const uint64_t *k=graph->stats.kinds;
     uint64_t internal=k[G3RGSnapshot]+k[G3RGColorResolve]+k[G3RGDepthResolve];
-    uint64_t events=k[G3RGQuery]+k[G3RGRelease]+k[G3RGDma]+k[G3RGFlush];
+    uint64_t events=k[G3RGQuery]+k[G3RGRelease]+k[G3RGDma]+k[G3RGFlush]+k[G3RGNoWork];
     uint64_t draws=k[G3RGGeometry]+k[G3RGPost];
     uint64_t dispatches=k[G3RGCopy]+k[G3RGAmbient]+k[G3RGVolume]+k[G3RGEmbedded];
     bool executing=g3RGExecuting(graph->mode);

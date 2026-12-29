@@ -69,6 +69,7 @@ extern bool g3AirNativeVertPlusWorldAuthorized(void);
 #include "GnmRegisters.h"
 #include "DrawScissor.h"
 #include "MeshPredicate.h"
+#include "RenderGraphPackets.h"
 #include "GnmStop.h"
 #include "FirstBattleReplay.h"
 #include "GnmProvenance.h"
@@ -107,8 +108,8 @@ typedef struct {
     uint32_t context[0x400], sh[0x400], uconfig[0x400];
     uint32_t instances, index_type;
     uintptr_t query;
-    int culled;
-    bool gpuPredicate;
+    G3RGPredicate predicate;
+    uint64_t predicateSource;
 } Registers;
 
 static uint64_t program(const uint32_t *regs) {
@@ -321,7 +322,7 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         ((r->uconfig[0x242]==4 || r->uconfig[0x242]==6) && gow3_ios_checked_pair(d.vs,d.ps))) {
         // PS4 Native OcclBeforeDraw: DB_COUNT_CONTROL.ZPASS_INCREMENT_DISABLE.
         d.samples_passed=r->query!=0 && !(c[1]&1);
-        d.gpu_predicate=conditional && r->gpuPredicate;
+        d.gpu_predicate=conditional && r->predicate==G3RGPredicateGPU;
         d.following=next;
         d.remaining=left;
         d.strip=r->uconfig[0x242]==6;
@@ -790,8 +791,7 @@ static int zpass(Registers *r,uintptr_t address) {
 }
 
 static int predicate(Registers *r,const uint32_t *p,const uint32_t *next,unsigned left) {
-    r->gpuPredicate=false;
-    if (!p[0] && !p[1]) { r->culled=0; return 1; }
+    if (!p[0] && !p[1]) { r->predicate=G3RGPredicateOff; return 1; }
     if ((p[1]&~0xffu)!=0x10100) return 0;
     uintptr_t address=p[0]|((uintptr_t)(p[1]&255)<<32);
     uint64_t counters[16],visible=0;
@@ -800,8 +800,7 @@ static int predicate(Registers *r,const uint32_t *p,const uint32_t *next,unsigne
         int hit=gow3_ios_query(address,G3_TRY_GPU_PREDICATE);
         if (hit<0) return 0;
         if (hit) {
-            r->gpuPredicate=true;
-            r->culled=0;
+            r->predicate=G3RGPredicateGPU;
             return 1;
         }
     }
@@ -811,12 +810,14 @@ static int predicate(Registers *r,const uint32_t *p,const uint32_t *next,unsigne
         if (!(counters[i]&counters[i+1]&(1ull<<63))) return 0;
         visible|=counters[i+1]-counters[i];
     }
-    r->culled=!visible;
+    r->predicate=visible ? G3RGPredicatePass : G3RGPredicateCull;
     return 1;
 }
 
 typedef struct {
     Registers registers;
+    G3RenderGraph *graph;
+    uint64_t chunk;
     const uint32_t *jobEnd;
     int queries;
 #if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
@@ -857,6 +858,8 @@ extern _Thread_local bool g3PS4ComputeEncoderOpen;
 static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
     Replay *state=opaque;
     Registers *r=&state->registers;
+    G3RenderGraph *graph=state->graph;
+    uint64_t chunk=++state->chunk;
     for (uint32_t at=0;at<total;) {
         uint32_t header=words[at];
         if (header>>30==2) { ++at; continue; }
@@ -930,9 +933,15 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
             }
             case 0x20:
                 if (length!=3 || !predicate(r,p,words+at+length,total-at-length)) G3_PACKET_STOP("GNM SET_PREDICATION",op);
+                if (graph) r->predicateSource=r->predicate==G3RGPredicateOff ? 0 : graph->lastQuery;
                 break;
             case 0x27: case 0x2d: {
-                if ((header&1) && r->culled) break;
+                if (graph && !g3RGPacketBegin(graph,chunk,at,op,header&1,r->predicate,r->predicateSource,false))
+                    G3_PACKET_STOP("Metal 4 packet ownership",op);
+                if ((header&1) && r->predicate==G3RGPredicateCull) {
+                    if (graph && !g3RGPacketEnd(graph)) G3_PACKET_STOP("Metal 4 packet ownership",op);
+                    break;
+                }
                 int indexed=op==0x27;
                 if (indexed) {
                     if (length!=6 || !pointer(p+1) || p[3]>p[0] || p[4]!=0) G3_PACKET_STOP("GNM DRAW_INDEX_2",op);
@@ -940,6 +949,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                 const char *err=draw(r,indexed ? p[3] : p[0],indexed ? pointer(p+1) : 0,
                                      words+at+length,total-at-length,(header&1)!=0);
                 if (err) G3_PACKET_STOP(err,op);
+                if (graph && !g3RGPacketEnd(graph)) G3_PACKET_STOP("Metal 4 packet ownership",op);
                 break;
             }
             case 0x46: /* Cache boundary or ZPASS completion. */
@@ -959,14 +969,20 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
             }
             case 0x15: {
                 if (length!=5 || (header&1)) G3_PACKET_STOP("GNM DISPATCH_DIRECT",op);
+                if (graph && !g3RGPacketBegin(graph,chunk,at,op,false,G3RGPredicateOff,0,!p[0] || !p[1] || !p[2]))
+                    G3_PACKET_STOP("Metal 4 packet ownership",op);
                 const char *err=dispatch_direct(r,p);
                 if (err) G3_PACKET_STOP(err,op);
+                if (graph && !g3RGPacketEnd(graph)) G3_PACKET_STOP("Metal 4 packet ownership",op);
                 break;
             }
             case 0x50: {
                 G3Dma transfer;
-                if (!g3DecodeDma(p,length-1,&transfer) || (transfer.size && !gow3_ios_dma(transfer)))
-                    G3_PACKET_STOP("GNM DMA_DATA",op);
+                if (!g3DecodeDma(p,length-1,&transfer)) G3_PACKET_STOP("GNM DMA_DATA",op);
+                if (graph && !g3RGPacketBegin(graph,chunk,at,op,false,G3RGPredicateOff,0,!transfer.size))
+                    G3_PACKET_STOP("Metal 4 packet ownership",op);
+                if (transfer.size && !gow3_ios_dma(transfer)) G3_PACKET_STOP("GNM DMA_DATA",op);
+                if (graph && !g3RGPacketEnd(graph)) G3_PACKET_STOP("Metal 4 packet ownership",op);
                 break;
             }
             case 0x48:
@@ -1241,7 +1257,7 @@ static void process(void *opaque) {
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
         g3PhaseStartJob();
 #endif
-        Replay state={.registers.instances=1,.jobEnd=job->words+job->total};
+        Replay state={.registers.instances=1,.graph=gow3_ios_render_graph(),.jobEnd=job->words+job->total};
         g3ResetDrawScissors(state.registers.context);
 #if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
         // This worker is serial. Count only jobs that enter the real executor,

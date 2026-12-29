@@ -49,6 +49,7 @@ class GnmStopLog(unittest.TestCase):
             "submit": "gnm-stop site=submit code=METAL_4_SUBMISSION_COMPLETION job=2",
             "writeback": "gnm-stop site=writeback code=GNM_COMPLETION_WRITEBACK",
             "privacy": "gnm-stop site=packet code=UNKNOWN job=77",
+            "conditions": None,
             "exposure": None,
             **{f"exposure-{name}": ("gnm-stop site=packet code=GNM_PRIMITIVE_COUNT job=2 ibDepth=0 "
                                     f"packetWord={40 if name=='query' else 36} opcode=0x2d")

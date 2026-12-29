@@ -1116,7 +1116,8 @@ def render_graph_receipt(lines, mode):
     fields = set("mode ops geometry eligible native changes post native_post joined filter native_filter "
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch "
                  "snapshot color_resolve depth_resolve native_internal preserved reused clears folded standalone depth_sync "
-                 "queries releases dma flushes delivered".split())
+                 "queries releases dma flushes delivered draw_packets conditional culled passed disabled gpu_predicated "
+                 "dispatch_packets empty_dispatch dma_packets empty_dma no_work".split())
     previous = None
     for line in lines:
         if not line.startswith("render-graph "):
@@ -1127,8 +1128,14 @@ def render_graph_receipt(lines, mode):
         dispatches = sum(row[key] for key in ("copy", "ambient", "volume", "embedded"))
         internal = sum(row[key] for key in ("snapshot", "color_resolve", "depth_resolve"))
         depth = row["clears"] + row["depth_sync"]
-        events = sum(row[key] for key in ("queries", "releases", "dma", "flushes"))
-        if (row["delivered"] > row["releases"] or
+        events = sum(row[key] for key in ("queries", "releases", "dma", "flushes", "no_work"))
+        if (row["draw_packets"] != row["geometry"] + row["post"] + depth + row["culled"] or
+                row["conditional"] != sum(row[k] for k in ("culled", "passed", "disabled", "gpu_predicated")) or
+                row["conditional"] > row["draw_packets"] or row["gpu_predicated"] != row["indirect"] or
+                row["dispatch_packets"] != dispatches + row["empty_dispatch"] or
+                row["dma_packets"] != row["dma"] + row["empty_dma"] or
+                row["no_work"] != row["culled"] + row["empty_dispatch"] + row["empty_dma"] or
+                row["delivered"] > row["releases"] or
                 row["clears"] != row["folded"] + row["standalone"] or
                 row["mode"] != GRAPH_MODES[mode] or
                 (mode == "strict" and (row["native"] != row["geometry"] + row["post"]

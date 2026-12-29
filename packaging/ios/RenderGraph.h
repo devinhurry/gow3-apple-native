@@ -9,7 +9,7 @@
 typedef enum { G3RGReference, G3RGObserve, G3RGMixed, G3RGStrict } G3RGMode;
 typedef enum {
     G3RGGeometry, G3RGPost, G3RGClear, G3RGDepthSync, G3RGCopy, G3RGAmbient, G3RGVolume, G3RGEmbedded,
-    G3RGQuery, G3RGRelease, G3RGDma, G3RGFlush, G3RGSnapshot, G3RGColorResolve, G3RGDepthResolve, G3RGKindCount
+    G3RGQuery, G3RGRelease, G3RGDma, G3RGFlush, G3RGSnapshot, G3RGColorResolve, G3RGDepthResolve, G3RGNoWork, G3RGKindCount
 } G3RGKind;
 
 typedef enum {
@@ -40,6 +40,16 @@ typedef struct {
 } G3RGAccess;
 
 typedef struct {
+    uint64_t draws,conditional,culled,passed,disabled,gpu,dispatches,emptyDispatch,dma,emptyDma;
+} G3RGPacketCounts;
+
+typedef struct G3RenderGraph {
+    G3RGPacketCounts packets;
+    struct {
+        uint64_t chunk,predicate,owners,indirect;
+        unsigned word,op;
+        bool open,empty;
+    } packet;
     G3RGVersion resources[G3RGSlots];
     uint64_t sequence, boundary, lastQuery, owners;
     struct { uint64_t source, image, sequence; bool transient; } copy;
@@ -137,6 +147,10 @@ static inline bool g3RGPlanOperation(G3RenderGraph *graph,G3RGKind kind,
     *plan=(G3RGPlan){.sequence=graph->sequence+1,.boundary=graph->boundary,.kind=kind,.reason=G3RGOpaque};
     const bool dispatch=g3RGDispatchKind(kind);
     const bool internal=g3RGInternal(kind);
+    if (kind==G3RGNoWork) {
+        plan->queryPredecessor=graph->packet.predicate;
+        return !access && graph->packet.open && graph->packet.empty;
+    }
     if (!access) return kind==G3RGQuery || kind==G3RGRelease || kind==G3RGDma || kind==G3RGFlush;
     const bool depth=kind==G3RGClear || kind==G3RGDepthSync;
     if (access->readCount>G3RGInputs || access->writeCount>G3RGOutputs) return false;
@@ -160,6 +174,7 @@ static inline bool g3RGPlanOperation(G3RenderGraph *graph,G3RGKind kind,
     plan->visibility=access->visibility;
     plan->indirect=access->predicate;
     if (plan->visibility || plan->indirect) plan->queryPredecessor=graph->lastQuery;
+    else if (!internal && graph->packet.open) plan->queryPredecessor=graph->packet.predicate;
     plan->reason=G3RGReady;
     // Feedback draws may use a private snapshot only if the input and
     // attachment still have exactly the versions preserved by that copy.
@@ -225,6 +240,9 @@ static inline bool g3RGCounter(unsigned first,unsigned count,unsigned used,unsig
 static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3RGAccess *access) {
     if (graph->failed || graph->sequence+1!=plan->sequence ||
         (unsigned)plan->kind>=G3RGKindCount || (unsigned)plan->reason>=G3RGReasonCount ||
+        (plan->kind==G3RGNoWork && (!graph->packet.open || !graph->packet.empty ||
+            graph->owners!=graph->packet.owners || plan->queryPredecessor!=graph->packet.predicate ||
+            graph->boundary!=plan->boundary)) ||
         (plan->reason==G3RGOpaque)!=(access==NULL) ||
         (graph->mode==G3RGStrict && access && plan->kind!=G3RGClear && plan->kind!=G3RGDepthSync &&
          (!plan->native || plan->reason!=G3RGReady))) {
@@ -233,6 +251,16 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
     }
     if (graph->boundary!=plan->boundary) g3RGSeal(graph);
     graph->sequence=plan->sequence;
+    if (plan->kind==G3RGNoWork) {
+        // Leave the dependency window, query producer and last native mode
+        // unchanged. This decision has no corresponding GPU instruction.
+        ++graph->stats.total;
+        ++graph->stats.kinds[G3RGNoWork];
+        ++graph->stats.reasons[G3RGOpaque];
+        ++graph->owners;
+        graph->lastKind=G3RGNoWork;
+        return true;
+    }
     if (!access) g3RGSeal(graph);
     else for (unsigned i=0;i<access->readCount+access->writeCount;i++) {
         bool read=i<access->readCount;

@@ -11,7 +11,59 @@ static G3RGPlan draw(G3RenderGraph *g,G3RGAccess input) {
     return p;
 }
 
+static void packets(void) {
+    G3RenderGraph g={.mode=G3RGStrict};
+    G3RGPlan p;
+    G3RGAccess a={.writes={10},.writeCount=1};
+    assert(g3RGPlanOperation(&g,G3RGQuery,NULL,&p) && g3RGCommit(&g,&p,NULL));
+    assert(g3RGPacketBegin(&g,1,10,0x27,true,G3RGPredicatePass,1,false));
+    assert(draw(&g,a).queryPredecessor==1 && g3RGPacketEnd(&g));
+    assert(g3RGPacketBegin(&g,1,16,0x27,true,G3RGPredicateGPU,1,false));
+    a.predicate=true;
+    assert(draw(&g,a).indirect && g3RGPacketEnd(&g));
+    a.predicate=false;
+    assert(g3RGPacketBegin(&g,2,0,0x2d,false,G3RGPredicateCull,1,false));
+    assert(!draw(&g,a).queryPredecessor && g3RGPacketEnd(&g));
+    assert(g3RGPacketBegin(&g,2,3,0x2d,false,G3RGPredicateOff,0,false));
+    a.writes[0]=11;
+    assert(g3RGPlanOperation(&g,G3RGClear,&a,&p) && g3RGCommit(&g,&p,&a) && g3RGPacketEnd(&g));
+    G3RGAccess snapshot={.reads={10},.readCount=1,.writes={20},.writeCount=1};
+    assert(g3RGPlanOperation(&g,G3RGSnapshot,&snapshot,&p) && g3RGCommit(&g,&p,&snapshot));
+    uint64_t boundary=g.boundary,copy=g.copy.sequence;
+    assert(!g3RGPlanOperation(&g,G3RGNoWork,NULL,&p));
+    assert(g3RGPacketBegin(&g,2,6,0x2d,true,G3RGPredicateCull,1,false));
+    assert(g3RGPlanOperation(&g,G3RGNoWork,NULL,&p) && p.queryPredecessor==1 && g3RGPacketEnd(&g));
+    assert(g.lastQuery==3 && g.pendingClear==11 && copy && g.copy.sequence==copy && g.boundary==boundary);
+    assert(g3RGSlot(&g,10)->writer==4 && g3RGConsumeClear(&g,11,true));
+    assert(g3RGPacketsComplete(&g) && !g3RGPacketEnd(&g) && g.failed);
+    for (unsigned fault=0;fault<7;fault++) {
+        g=(G3RenderGraph){.mode=G3RGStrict};
+        assert(g3RGPacketBegin(&g,1,0,0x27,false,G3RGPredicateOff,0,false));
+        switch (fault) {
+            case 0: assert(!g3RGPacketBegin(&g,1,6,0x27,false,G3RGPredicateOff,0,false)); break;
+            case 1: assert(!g3RGPacketsComplete(&g)); break;
+            case 2: assert(!g3RGPacketEnd(&g)); break;
+            case 3: draw(&g,a); draw(&g,a); assert(!g3RGPacketEnd(&g)); break;
+            case 4:
+                assert(g3RGPlanOperation(&g,G3RGDma,NULL,&p) && g3RGCommit(&g,&p,NULL));
+                assert(!g3RGPacketEnd(&g));
+                break;
+            case 5:
+                a.predicate=true;
+                draw(&g,a);
+                assert(!g3RGPacketEnd(&g));
+                break;
+            case 6:
+                g=(G3RenderGraph){.mode=G3RGStrict};
+                assert(!g3RGPacketBegin(&g,1,0,0x27,true,G3RGPredicatePass,0,false));
+                break;
+        }
+        assert(g.failed);
+    }
+}
+
 int main(void) {
+    packets();
     G3RGPublications queue={0};
     assert(!g3RGClaimRelease(&queue,0) && !g3RGClaimRelease(&queue,2));
     assert(!g3RGPublishRelease(&queue,1));

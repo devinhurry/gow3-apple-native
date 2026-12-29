@@ -71,6 +71,9 @@ typedef enum { G3_FLIP_FAILED, G3_FLIP_CLEAR, G3_FLIP_TEXTURE } G3FlipResult;
 enum { G3_VIDEO_RESIZED=1, G3_VIDEO_RING_TEXTURE_FAILED=-1, G3_VIDEO_RING_ALLOCATOR_FAILED=-2 };
 
 typedef struct { uint64_t vs,ps; } G3EmbeddedPair;
+// Borrowed from the current display by the serial PM4 worker only.
+struct G3RenderGraph;
+struct G3RenderGraph *gow3_ios_render_graph(void);
 
 typedef struct {
     void *context;
@@ -90,6 +93,7 @@ typedef struct {
     const void *checkedPairs;  // Raw plist data has no alignment guarantee.
     unsigned checkedPairCount;
     unsigned sourceFPS;
+    struct G3RenderGraph *graph;
 } G3Display;
 
 /* The native runtime owns a process-wide guest registry. Start once on a

@@ -610,6 +610,8 @@ unsigned gow3_ios_slot(uintptr_t address) {
     return 16;
 }
 
+struct G3RenderGraph *gow3_ios_render_graph(void) { return display.graph; }
+
 int gow3_ios_query(uintptr_t address,int operation) {
     return display.query ? display.query(display.context,address,operation) : 0;
 }

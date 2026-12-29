@@ -11,6 +11,10 @@ static int test_sleep(useconds_t us) { assert(us==1000); ++sleeps; return 0; }
 #include "packaging/ios/Submit.c"
 #undef usleep
 _Atomic bool g3EopTraceEnabled;
+// The isolated PM4 worker links neither recorder. Both receive the job
+// before any packet executes, including the cancelled and failed waits.
+void g3GraphProbeBegin(uint64_t job,uint64_t bytes) { assert(!job && bytes==48); }
+void g3FixedBegin(uint64_t job,uint64_t bytes) { assert(!job && bytes==48); }
 _Thread_local bool g3PS4ComputeEncoderOpen; /* Screen.m host state in the isolated worker test. */
 
 
@@ -25,6 +29,7 @@ int g3WaitForFlipProgress(uint32_t observed) {
     return 1;
 }
 static const char *reason;
+struct G3RenderGraph *gow3_ios_render_graph(void) { return NULL; }
 int gow3_ios_stopping(void) { return stopping; }
 void gow3_ios_post_stop(const char *msg) { ++stops; reason=msg; stopping=1; }
 int runtime_memory_is_mapped(uintptr_t addr,uint64_t size) {

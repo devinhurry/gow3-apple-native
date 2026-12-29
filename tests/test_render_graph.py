@@ -64,7 +64,9 @@ class RenderGraph(unittest.TestCase):
                "filter=2 native_filter=1 raw=2 war=2 waw=0 no_blend=3 no_stencil=0 visible=3 indirect=2 feedback=1 "
                "copy=0 ambient=0 volume=0 embedded=0 native_dispatch=0 "
                "snapshot=0 color_resolve=0 depth_resolve=0 native_internal=0 preserved=0 reused=0 clears=0 folded=0 standalone=0 depth_sync=0 "
-               "queries=0 releases=0 dma=0 flushes=0 delivered=0")
+               "queries=0 releases=0 dma=0 flushes=0 delivered=0 "
+               "draw_packets=5 conditional=3 culled=0 passed=1 disabled=0 gpu_predicated=2 "
+               "dispatch_packets=0 empty_dispatch=0 dma_packets=0 empty_dma=0 no_work=0")
         self.assertEqual(render_graph_receipt([log], "mixed")["native_filter"], 1)
         strict = log.replace("mode=2", "mode=3")
         with self.assertRaises(ValueError):
@@ -73,7 +75,18 @@ class RenderGraph(unittest.TestCase):
                   .replace("native_post=0", "native_post=1").replace("native_filter=1", "native_filter=2")
                   .replace("feedback=1", "feedback=0"))
         self.assertEqual(render_graph_receipt([strict], "strict")["native"], 5)
-        compute = log.replace("ops=5", "ops=6").replace("embedded=0", "embedded=1")
+        skipped = (strict.replace("ops=5", "ops=8").replace("draw_packets=5", "draw_packets=6")
+                   .replace("conditional=3", "conditional=4").replace("culled=0", "culled=1")
+                   .replace("dispatch_packets=0", "dispatch_packets=1").replace("empty_dispatch=0", "empty_dispatch=1")
+                   .replace("dma_packets=0", "dma_packets=1").replace("empty_dma=0", "empty_dma=1")
+                   .replace("no_work=0", "no_work=3"))
+        self.assertEqual(render_graph_receipt([strict, skipped], "strict")["no_work"], 3)
+        for field in ("conditional", "culled", "passed", "gpu_predicated", "draw_packets", "dispatch_packets",
+                      "dma_packets", "empty_dispatch", "empty_dma", "no_work"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                render_graph_receipt([skipped.replace(field+"=", field+"=9")], "strict")
+        compute = (log.replace("ops=5", "ops=6").replace("embedded=0", "embedded=1")
+                   .replace("dispatch_packets=0", "dispatch_packets=1"))
         complete = compute.replace("native_dispatch=0", "native_dispatch=1")
         self.assertEqual(render_graph_receipt([complete], "mixed")["embedded"], 1)
         aux = log.replace("ops=5", "ops=6").replace("snapshot=0", "snapshot=1")

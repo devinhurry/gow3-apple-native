@@ -3019,8 +3019,9 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
             G3RGKind kind=g3RGGuestKind(draw);
             if (!ok) graph->failed=true;
             else if (!g3RGVerifyOwner(graph,before,kind)) {
-                g3RenderLog("render-graph ownership failure expected=%u actual=%u before=%llu after=%llu",
-                            (unsigned)kind,(unsigned)graph->lastKind,before,graph->owners);
+                g3RenderLog("render-graph ownership failure expected=%u actual=%u before=%llu after=%llu chunk=%llu word=%u op=%#x",
+                            (unsigned)kind,(unsigned)graph->lastKind,before,graph->owners,
+                            graph->packet.chunk,graph->packet.word,graph->packet.op);
                 ok=NO;
             }
         }
@@ -3099,20 +3100,25 @@ static int finishGeometry(void *context,int wait) {
         // Only a completed GNM job boundary starts a new allocator epoch.
         if (ok && (wait==G3_SEAL || wait==G3_QUERY)) {
             uint64_t delivered=screen->_graphCompletion ? atomic_load(&screen->_graphCompletion->queue.published) : 0;
-            if (screen->_graph.mode && !g3RGJobComplete(&screen->_graph,delivered)) {
-                g3RenderLog("render-graph incomplete job ops=%llu owners=%llu delivered=%llu",
-                            screen->_graph.sequence,screen->_graph.owners,delivered);
+            if (screen->_graph.mode && (!g3RGPacketsComplete(&screen->_graph) ||
+                                        !g3RGJobComplete(&screen->_graph,delivered))) {
+                g3RenderLog("render-graph incomplete job ops=%llu owners=%llu delivered=%llu chunk=%llu word=%u op=%#x",
+                            screen->_graph.sequence,screen->_graph.owners,delivered,
+                            screen->_graph.packet.chunk,screen->_graph.packet.word,screen->_graph.packet.op);
                 return 0;
             }
             if (screen->_graph.mode && !(++screen->_graph.stats.jobs%60)) {
                 const __typeof__(screen->_graph.stats) *s=&screen->_graph.stats;
+                const G3RGPacketCounts *p=&screen->_graph.packets;
                 g3RenderLog("render-graph mode=%u ops=%llu geometry=%llu eligible=%llu native=%llu changes=%llu "
                             "post=%llu native_post=%llu joined=%llu filter=%llu native_filter=%llu "
                             "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
                             "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
                             "snapshot=%llu color_resolve=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu "
                             "clears=%llu folded=%llu standalone=%llu depth_sync=%llu "
-                            "queries=%llu releases=%llu dma=%llu flushes=%llu delivered=%llu",
+                            "queries=%llu releases=%llu dma=%llu flushes=%llu delivered=%llu "
+                            "draw_packets=%llu conditional=%llu culled=%llu passed=%llu disabled=%llu gpu_predicated=%llu "
+                            "dispatch_packets=%llu empty_dispatch=%llu dma_packets=%llu empty_dma=%llu no_work=%llu",
                             (unsigned)screen->_graph.mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
                             s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->filters,s->filtersNative,
                             s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
@@ -3120,7 +3126,9 @@ static int finishGeometry(void *context,int wait) {
                             s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],
                             s->kinds[G3RGColorResolve],s->kinds[G3RGDepthResolve],s->internalNative,s->preserved,s->reused,
                             s->kinds[G3RGClear],s->clearLoads,s->clearPasses,s->kinds[G3RGDepthSync],
-                            s->kinds[G3RGQuery],s->kinds[G3RGRelease],s->kinds[G3RGDma],s->kinds[G3RGFlush],delivered);
+                            s->kinds[G3RGQuery],s->kinds[G3RGRelease],s->kinds[G3RGDma],s->kinds[G3RGFlush],delivered,
+                            p->draws,p->conditional,p->culled,p->passed,p->disabled,p->gpu,p->dispatches,
+                            p->emptyDispatch,p->dma,p->emptyDma,s->kinds[G3RGNoWork]);
             }
             screen->_predicateCounts=nil;
             screen->_depthResolve.source=nil;
@@ -3544,6 +3552,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #endif
         .resize=resizeOutput,.targets=registerTargets,.drawGuest=drawGuest,.flip=flip,
         .flush=finishGeometry,.release=releaseGuest,.dma=dmaGuest,.query=queryGuest};
+    result.graph=_graph.mode ? &_graph : NULL;
     result.delayedCopyPublication=_displayRing!=nil;
     result.sourceFPS=self.mobilePresentationFPSCap;
     result.checkedPairs=_checkedPairs.bytes;
