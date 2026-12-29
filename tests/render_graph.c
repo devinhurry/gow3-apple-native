@@ -126,6 +126,47 @@ static void directDepth(void) {
     assert(!g3RGCommit(&g,&p,&a) && g.failed);
 }
 
+static void resolveStores(void) {
+    const uintptr_t address=UINT64_C(0x10000000100);
+    uint32_t t[]={1,(9u<<26)|(10u<<20)|1u,1279|(719u<<14),(14u<<28)|(1u<<16)};
+    assert(g3RGSceneInput(t,address,1280,720));
+    assert(!g3RGSceneInput(t,address+256,1280,720));
+    assert(!g3RGSceneInput(t,address,640,720));
+    t[1]^=9u<<26;
+    assert(!g3RGSceneInput(t,address,1280,720));
+    t[1]^=9u<<26;
+    t[3]^=1u<<16;
+    assert(!g3RGSceneInput(t,address,1280,720));
+    G3RenderGraph g={.mode=G3RGObserve};
+    uint64_t signature=g3RGWriterSignature(7,9,false,false);
+    assert(!g3RGWriterSignature(0,9,false,false));
+    g3RGRecordResolve(&g,signature,true);
+    assert(!g3RGShouldResolve(&g,signature));
+    g.mode=G3RGStrict;
+    assert(!g3RGShouldResolve(&g,signature));
+    g3RGRecordResolve(&g,signature,true);
+    assert(g3RGShouldResolve(&g,signature));
+    assert(!g3RGShouldResolve(&g,g3RGWriterSignature(7,9,true,false)));
+    assert(!g3RGShouldResolve(&g,g3RGWriterSignature(7,9,false,true)));
+    g3RGRecordResolve(&g,signature,false);
+    assert(!g3RGShouldResolve(&g,signature));
+    G3RGAccess producer={.writes={2,3},.writeCount=2};
+    uint64_t writer=draw(&g,producer).sequence;
+    G3RGAccess a={.reads={2},.readCount=1,.writes={4},.writeCount=1};
+    G3RGPlan p;
+    assert(g3RGPlanOperation(&g,G3RGColorResolve,&a,&p) && p.raw==writer && p.native);
+    assert(g3RGCommit(&g,&p,&a) && g.owners==1);
+    g.stats.resolveStores++;
+    g.stats.resolveHits++;
+    assert(g3RGJobComplete(&g,0));
+    assert(draw(&g,((G3RGAccess){.reads={4},.readCount=1,.writes={5},.writeCount=1})).raw==p.sequence);
+    g.stats.resolveHits++;
+    assert(!g3RGJobComplete(&g,0));
+    g.failed=false;
+    g.stats.resolveStores++;
+    assert(!g3RGJobComplete(&g,0));
+}
+
 static void composite(void) {
     G3RenderGraph g={.mode=G3RGObserve};
     G3RGAccess a={.reads={7,8,9},.readCount=3,.writes={10,11},.writeCount=2,.compositeDepth=true};
@@ -188,6 +229,7 @@ static void gradeFetch(void) {
 }
 
 int main(void) {
+    resolveStores();
     composite();
     gradeFetch();
     directDepth();

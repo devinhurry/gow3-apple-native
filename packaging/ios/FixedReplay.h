@@ -38,6 +38,7 @@ BOOL g3FixedActive(void);
 BOOL g3FixedCompareDepth(void);
 BOOL g3FixedCompareGrade(void);
 BOOL g3FixedCompareComposite(void);
+BOOL g3FixedCompareResolve(void);
 void g3FixedCompositeDepth(id<MTL4CommandBuffer> commands,id<MTLTexture> source,id<MTLTexture> plane,BOOL extra);
 void g3FixedComposite(id<MTL4CommandBuffer> commands,id<MTLTexture> first,id<MTLTexture> second,
                       id<MTLTexture> plane,id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> direct);

@@ -70,6 +70,24 @@ class FixedReplay(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "grade")
 
+    def test_resolve_requires_two_passes_and_exactly_one_scene_image(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                lines.append(f"fixed resolve={job} fused=1 bytes=3686400 colorViews=3 across={int(job=='3675')}")
+            lines.append(line.replace("variants=5", "variants=1").replace("variants=0", "variants=1"))
+        window = [675, 30, 2, 2]
+        result = battle.fixed_receipt(lines, window, "resolve", samples=2)
+        self.assertEqual([f["across_commit"] for f in result["frames"]], [1, 0])
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(lines, window, "resolve")
+        for old, new in (("fused=1", "fused=0"), ("bytes=3686400", "bytes=0"),
+                         ("passes=3", "passes=1"), ("buffers=2", "buffers=1"),
+                         ("sceneBindings=1", "sceneBindings=0"), ("variants=1", "variants=0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "resolve", samples=2)
+
     def test_composite_requires_msaa_producer_and_two_outputs(self):
         lines = []
         for line in recording():

@@ -21,6 +21,10 @@ struct CompositeVertex { float4 position [[position]]; float4 pixel [[user(locn0
 vertex CompositeVertex compositeVertex(uint i [[vertex_id]]) {
     return {float4(i==1?3.f:-1.f,i==2?3.f:-1.f,0.f,1.f),float4(3.5f,0.5f,3.5f,1.f)};
 }
+fragment float4 samplePair(float4 p [[position]], uint s [[sample_id]]) {
+    float x = s ? floor(p.x) : floor(p.y);
+    return float4(x, 255.f-x, s ? 255.f : 0.f, x) / 255.f;
+}
 fragment float4 fs(){return float4(0.25);}
 struct SampleZero { float z [[depth(any)]]; uint mask [[sample_mask]]; };
 fragment SampleZero sampleZero(){return {0.25f,1u};}
@@ -77,6 +81,9 @@ class Metal4Planes(unittest.TestCase):
         for samples in (1, 2):
             self.assertIn(f"PASS: {samples}x 256 stencil values", result)
         self.assertIn("composite sample zero", result)
+
+    def test_split_store_and_resolve(self):
+        self.assertIn("65536 pairs", run_probe("metal4_store_resolve.m"))
 
     def test_grade_unorm_view_and_rgb_write_mask(self):
         self.assertIn("32768 colors", run_probe("metal4_grade.m", shader="GradeFetch.metal"))

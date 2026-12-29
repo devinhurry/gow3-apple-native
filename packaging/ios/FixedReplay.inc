@@ -26,7 +26,10 @@ enum { G3FixedState=0x20000 };
     // PM4 producer only, read after rec_drain.
     BOOL skippedDepthProducer;
     unsigned keptDepthComputes;
-    BOOL compareGrade,compareComposite,compositeBound;
+    BOOL compareGrade,compareComposite,compositeBound,compareResolve;
+    NSUInteger resolveWriter,resolveBegin,resolveEnd;
+    BOOL resolveAcrossCommit;
+    MTL4RenderPassDescriptor *fusedWriter,*resolveRead;
     NSUInteger compositeStart;
     id<MTLTexture> compositeSource,compositePlane,compositeFirst,compositeSecond;
     id<MTLRenderPipelineState> compositeOriginal,compositeDirect;
@@ -119,7 +122,7 @@ static id fixedShadow(id r,BOOL live) {
     }
     id<MTLTexture> t=r;
     FIXED_REQUIRE(t.storageMode!=MTLStorageModeMemoryless && !t.framebufferOnly);
-    FIXED_REQUIRE(t.sampleCount==1 || ((fixedFrame->depthPosts || fixedFrame->compareGrade || fixedFrame->compareComposite) && t.sampleCount==2 &&
+    FIXED_REQUIRE(t.sampleCount==1 || ((fixedFrame->depthPosts || fixedFrame->compareGrade || fixedFrame->compareComposite || fixedFrame->compareResolve) && t.sampleCount==2 &&
                   t.textureType==MTLTextureType2DMultisample));
     MTLTextureDescriptor *d=[MTLTextureDescriptor new];
     d.pixelFormat=t.pixelFormat;

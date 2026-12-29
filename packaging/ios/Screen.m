@@ -3190,7 +3190,7 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
                 "post=%llu native_post=%llu joined=%llu direct_z1=%llu direct_z2=%llu grade_fetch=%llu composite_z2=%llu reuse_enabled=%u filter=%llu native_filter=%llu "
                 "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
                 "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
-                "snapshot=%llu color_resolve=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu "
+                "snapshot=%llu color_resolve=%llu resolve_stores=%llu resolve_hits=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu "
                 "clears=%llu folded=%llu standalone=%llu depth_sync=%llu "
                 "queries=%llu releases=%llu dma=%llu flushes=%llu delivered=%llu "
                 "draw_packets=%llu conditional=%llu culled=%llu passed=%llu disabled=%llu gpu_predicated=%llu "
@@ -3201,7 +3201,7 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
                 s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
                 s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
                 s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],
-                s->kinds[G3RGColorResolve],s->kinds[G3RGDepthResolve],s->internalNative,s->preserved,s->reused,
+                s->kinds[G3RGColorResolve],s->resolveStores,s->resolveHits,s->kinds[G3RGDepthResolve],s->internalNative,s->preserved,s->reused,
                 s->kinds[G3RGClear],s->clearLoads,s->clearPasses,s->kinds[G3RGDepthSync],
                 s->kinds[G3RGQuery],s->kinds[G3RGRelease],s->kinds[G3RGDma],s->kinds[G3RGFlush],delivered,
                 p->draws,p->conditional,p->culled,p->passed,p->disabled,p->gpu,p->dispatches,

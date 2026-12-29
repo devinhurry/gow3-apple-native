@@ -55,6 +55,9 @@ typedef struct G3RenderGraph {
     uint64_t sequence, boundary, lastQuery, owners;
     struct { uint64_t source, image, sequence; bool transient; } copy;
     uint64_t reusable, pendingClear;
+    // An encoder has to declare its resolve target before its first draw.
+    // Store only program signatures here. Never reuse textures across jobs.
+    uint64_t resolveHints[64];
     bool reuseSnapshots;
     G3RGKind lastKind;
     uint16_t occupied[32];
@@ -65,6 +68,7 @@ typedef struct G3RenderGraph {
         uint64_t raw, war, waw, noBlend, noStencil, joinedTables, postNative;
         uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved, reused;
         uint64_t clearLoads, clearPasses, directDepth[2], gradeFetches, compositeReads;
+        uint64_t resolveStores, resolveHits;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
     } stats;
     bool lastNative, failed;
@@ -72,6 +76,39 @@ typedef struct G3RenderGraph {
 
 static inline bool g3RGExecuting(G3RGMode mode) {
     return mode==G3RGMixed || mode==G3RGStrict;
+}
+
+// Hints select where to pay for an extra single-sample store, never
+// whether an existing image is valid. A later split or target mismatch
+// costs one unused store and removes the hint. Collisions only lose hits.
+static inline uint64_t g3RGWriterSignature(uint64_t vs,uint64_t ps,bool split,bool query) {
+    if (!vs || !ps) return 0;
+    uint64_t x=vs^(ps*UINT64_C(0x9e3779b97f4a7c15));
+    x^=x>>29;
+    return ((x<<2) | (split ? 2u : 0u) | query);
+}
+
+static inline uint64_t *g3RGResolveHint(G3RenderGraph *graph,uint64_t signature) {
+    return &graph->resolveHints[(signature*UINT64_C(0x9e3779b97f4a7c15))>>58];
+}
+
+static inline bool g3RGShouldResolve(G3RenderGraph *graph,uint64_t signature) {
+    return signature && g3RGExecuting(graph->mode) && *g3RGResolveHint(graph,signature)==signature;
+}
+
+static inline void g3RGRecordResolve(G3RenderGraph *graph,uint64_t signature,bool consumed) {
+    if (!signature || !g3RGExecuting(graph->mode)) return;
+    uint64_t *hint=g3RGResolveHint(graph,signature);
+    if (consumed) *hint=signature;
+    else if (*hint==signature) *hint=0;
+}
+
+// Only the sRGB scene input can use the sRGB store. The shadow texture
+// has the same storage layout but resolves through a linear UNORM view.
+static inline bool g3RGSceneInput(const uint32_t *t,uintptr_t address,unsigned width,unsigned height) {
+    return address && (((uintptr_t)t[0] | ((uintptr_t)(t[1]&63)<<32))<<8)==address &&
+        ((t[1]>>20)&63)==10 && ((t[1]>>26)&15)==9 && (t[3]>>28)==14 &&
+        ((t[3]>>12)&255)==16 && (t[2]&16383)+1==width && ((t[2]>>14)&16383)+1==height;
 }
 
 static inline bool g3RGConfigure(G3RenderGraph *graph,const char *observe,const char *run) {

@@ -37,6 +37,20 @@ def fixture(trace=TRACE, log=LOG):
 
 
 class FrameGraph(unittest.TestCase):
+    def test_resolve_store_produces_a_distinct_single_sample_image(self):
+        trace = TRACE.replace("8 4 1 1 80 1\nactions 0 0 2 1", "8 4 1 2 81 1\nactions 0 0 2 3\n"
+                              "image resolve 0 r r 0 0 8 4 1 1 81 1").replace("ps 0 a b", "ps 0 r b")
+        job = fixture(trace)
+        target = job["nodes"][0]["images"][1]
+        self.assertIn((0, 1, target["resource"], "color", "ps"), job["edges"])
+        for bad in (trace.replace("actions 0 0 2 3", "actions 0 0 2 1"),
+                    trace.replace("resolve 0 r r", "resolve 0 a r"),
+                    trace.replace("resolve 0 r r", "resolve 1 r r"),
+                    trace.replace("1 1 81 1", "1 1 80 1", 1),
+                    trace.replace("image resolve 0 r r 0 0 8 4 1 1 81 1\n", "")):
+            with self.assertRaises(ValueError):
+                fixture(bad)
+
     def test_composite_requires_msaa_depth_in_slot_zero(self):
         z = dict(role="ps", slot=0, format=260, samples=2)
         node = dict(kind="R", count=1, programs=[dict(shader="475a4146e3a74097")],

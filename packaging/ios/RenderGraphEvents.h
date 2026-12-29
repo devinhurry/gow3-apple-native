@@ -48,7 +48,9 @@ static inline bool g3RGJobComplete(G3RenderGraph *graph,uint64_t delivered) {
     uint64_t draws=k[G3RGGeometry]+k[G3RGPost];
     uint64_t dispatches=k[G3RGCopy]+k[G3RGAmbient]+k[G3RGVolume]+k[G3RGEmbedded];
     bool executing=g3RGExecuting(graph->mode);
-    if (graph->pendingClear || k[G3RGClear]!=graph->stats.clearLoads+graph->stats.clearPasses ||
+    if (graph->stats.resolveHits>graph->stats.resolveStores ||
+        graph->stats.resolveStores>k[G3RGColorResolve] || (!executing && graph->stats.resolveStores) ||
+        graph->pendingClear || k[G3RGClear]!=graph->stats.clearLoads+graph->stats.clearPasses ||
         graph->stats.total!=graph->sequence || graph->sequence!=graph->owners+internal ||
         graph->owners!=events+draws+dispatches+k[G3RGClear]+k[G3RGDepthSync] ||
         (graph->mode==G3RGStrict && graph->stats.native!=draws) ||

@@ -49,6 +49,12 @@ BOOL g3FixedCompareComposite(void) {
     return mode && !strcmp(mode,"composite");
 }
 
+BOOL g3FixedCompareResolve(void) {
+    if (fixedFrame) return fixedFrame->compareResolve;
+    const char *mode=getenv("G3_FIXED_CONTROL");
+    return mode && !strcmp(mode,"resolve");
+}
+
 // Mark the actual attachment feedback encoder, including its barriers.
 // Only accept a single whole-surface copy with no other work in the pass.
 void g3FixedGrade(id<MTL4CommandBuffer> commands,id<MTLTexture> target,id<MTLTexture> copy,
@@ -219,7 +225,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         FIXED_REQUIRE(start<=2820 && stride && count && count<=720 && groups && groups<=16);
         const char *mode=getenv("G3_FIXED_CONTROL");
         FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"graph") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
-                      !strcmp(mode,"grade") || !strcmp(mode,"composite") || fixedDepthMode(mode));
+                      !strcmp(mode,"grade") || !strcmp(mode,"composite") || !strcmp(mode,"resolve") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
         anchor=job;
@@ -231,6 +237,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     G3FixedFrame *f=[G3FixedFrame new];
     const char *control=getenv("G3_FIXED_CONTROL");
     f->isolate=control && !strcmp(control,"isolate");
+    f->compareResolve=control && !strcmp(control,"resolve");
     f->compareComposite=control && !strcmp(control,"composite");
     f->compareGrade=control && !strcmp(control,"grade");
     f->compareLoads=control && !strcmp(control,"loads");
@@ -262,7 +269,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
 void g3FixedPostColor(id<MTL4CommandBuffer> commands,id<MTLResidencySet> set,unsigned slot,id<MTLTexture> t) {
     G3FixedFrame *f=fixedFrame;
     id<MTLTexture> root=t.parentTexture ?: t;
-    FIXED_REQUIRE(f && (f->depthPosts || f->compareGrade || f->compareComposite) && commands && set && slot>=1 && slot<=3 && !f->postIDs[slot]);
+    FIXED_REQUIRE(f && (f->depthPosts || f->compareGrade || f->compareComposite || f->compareResolve) && commands && set && slot>=1 && slot<=3 && !f->postIDs[slot]);
     FIXED_REQUIRE(!root.parentTexture && t.width==1280 && t.height==720 && !t.parentRelativeLevel &&
                   !t.parentRelativeSlice && t.sampleCount==1 && t.textureType==MTLTextureType2D &&
                   root.width==t.width && root.height==t.height && t.pixelFormat==MTLPixelFormatBGRA8Unorm);
@@ -368,6 +375,56 @@ static void fixedSplitMotion(MTL4RenderPassDescriptor *motion,id<MTLResidencySet
     g3OrderDraw(g_rx_enc,YES);
 }
 
+// Match the last writer of the exact view read by the scene composite.
+// Keep every queue boundary. Only the empty load/resolve encoder goes away.
+static void fixedResolvePlan(G3FixedFrame *f,id<MTLTexture> scene) {
+    const rec_t *calls=f->calls.bytes;
+    NSUInteger count=f->calls.length/sizeof(rec_t);
+    FIXED_REQUIRE(f->lastSceneWrite && f->lastSceneWrite<=count);
+    NSUInteger begin=f->lastSceneWrite-1;
+    FIXED_REQUIRE(calls[begin].op==RO_RE_BEGIN);
+    MTL4RenderPassDescriptor *resolve=rec_id(calls[begin].a[0]);
+    MTLRenderPassColorAttachmentDescriptor *color=resolve.colorAttachments[0];
+    id<MTLTexture> source=color.texture;
+    FIXED_REQUIRE(source.sampleCount==2 && source.pixelFormat==MTLPixelFormatBGRA8Unorm_sRGB &&
+                  source.width==scene.width && source.height==scene.height && scene.sampleCount==1 &&
+                  color.resolveTexture==scene && color.loadAction==MTLLoadActionLoad &&
+                  color.storeAction==MTLStoreActionStoreAndMultisampleResolve &&
+                  !color.level && !color.slice && !color.resolveLevel && !color.resolveSlice &&
+                  !resolve.visibilityResultBuffer && !resolve.depthAttachment.texture && !resolve.stencilAttachment.texture);
+    for (unsigned k=1;k<8;++k) FIXED_REQUIRE(!resolve.colorAttachments[k].texture);
+    NSUInteger end=begin+1;
+    for (;end<count && calls[end].op!=RO_END;++end)
+        FIXED_REQUIRE(calls[end].op==RO_BAR_QUEUE || calls[end].op==RO_BAR_AFTER_STAGES || calls[end].op==RO_BAR_ENCODER);
+    FIXED_REQUIRE(end<count);
+    NSUInteger writer=begin;
+    unsigned endings=0;
+    while (writer && calls[--writer].op!=RO_RE_BEGIN) {
+        unsigned op=calls[writer].op;
+        FIXED_REQUIRE(op!=RO_CE_BEGIN && op!=RO_R_STORE_C);
+        if (op==RO_END) ++endings;
+        if (op==RO_COMMIT) f->resolveAcrossCommit=YES;
+    }
+    FIXED_REQUIRE(endings==1 && calls[writer].op==RO_RE_BEGIN);
+    MTL4RenderPassDescriptor *pass=rec_id(calls[writer].a[0]);
+    MTLRenderPassColorAttachmentDescriptor *out=pass.colorAttachments[0];
+    id<MTLTexture> target=out.texture;
+    FIXED_REQUIRE((target.parentTexture ?: target)==(source.parentTexture ?: source) &&
+                  target.pixelFormat==source.pixelFormat && target.sampleCount==2 &&
+                  !out.level && !out.slice && out.storeAction==MTLStoreActionStore && !out.resolveTexture &&
+                  !pass.colorAttachments[1].texture && pass.depthAttachment.texture);
+    f->fusedWriter=[pass copy];
+    f->fusedWriter.colorAttachments[0].resolveTexture=scene;
+    f->fusedWriter.colorAttachments[0].storeAction=MTLStoreActionStoreAndMultisampleResolve;
+    FIXED_REQUIRE(!out.resolveTexture && out.storeAction==MTLStoreActionStore);
+    f->resolveWriter=writer;
+    f->resolveBegin=begin;
+    f->resolveEnd=end;
+    f->resolveRead=[MTL4RenderPassDescriptor new];
+    f->resolveRead.colorAttachments[0].texture=scene;
+    f->resolveRead.colorAttachments[0].storeAction=MTLStoreActionStore;
+}
+
 static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencySet> set,
                         unsigned *variants,unsigned *sceneBindings,unsigned *restored,unsigned *split,
                         NSMutableArray *outputs) {
@@ -429,6 +486,22 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
             rec_exec(&vertex);
             r.a[1]=MTLRenderStageFragment;
             ++*split;
+        }
+        if (f->fusedWriter && i==f->resolveWriter) {
+            FIXED_REQUIRE(!g_rx_enc && r.op==RO_RE_BEGIN && !changed);
+            if (variant) r.a[0]=(uintptr_t)(__bridge void *)f->fusedWriter;
+            ++changed;
+        }
+        if (variant && f->fusedWriter && i==f->resolveBegin) {
+            FIXED_REQUIRE(!g_rx_enc && changed==1 && r.op==RO_RE_BEGIN);
+            if (!outputs) {
+                i=f->resolveEnd;
+                continue;
+            }
+            // During B warm-up only, compare both resolves from the same
+            // samples. The scene itself can vary between independent runs.
+            fixedPostRead(g_rx_cb,f->resolveRead,set,outputs);
+            inspect=f->resolveRead;
         }
         if (f->compositeFirst && i==f->compositeStart) awaitingComposite=YES;
         if (awaitingComposite && r.op==RO_RE_BEGIN) {
@@ -513,7 +586,7 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
             FIXED_REQUIRE(r.a[0]==(MTLStageDispatch|MTLStageBlit));
             if (!variant) continue;
         }
-        if (!f->compareGrade && !f->compareComposite && !f->motionPasses && !f->depthPosts && r.op==(f->compareLoads ? RO_RE_BEGIN : RO_R_PSO)) {
+        if (!f->compareGrade && !f->compareComposite && !f->compareResolve && !f->motionPasses && !f->depthPosts && r.op==(f->compareLoads ? RO_RE_BEGIN : RO_R_PSO)) {
             id alt=objc_getAssociatedObject(rec_id(r.a[0]),&fixedVariantKey);
             if (alt) {
                 ++changed;
@@ -574,7 +647,7 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
         if (r.op==RO_RE_BEGIN || r.op==RO_CE_BEGIN) FIXED_REQUIRE(g_rx_enc);
     }
     FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n==f->buffers && !inspect && !motion && !post && !nextPost);
-    if (f->depthPosts || f->compareGrade || f->compareComposite) FIXED_REQUIRE(f->postSeen==(f->scene ? 14 : 0));
+    if (f->depthPosts || f->compareGrade || f->compareComposite || f->compareResolve) FIXED_REQUIRE(f->postSeen==(f->scene ? 14 : 0));
     if (outputs) [set commit];
     g_rx_cb=previous;
     *variants=changed;
@@ -607,11 +680,12 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     // A movie or overlay-only job can write VideoOut without invoking
     // the scene composite. Compare all its native bindings unmodified.
     if (!f->scene) {
-        FIXED_REQUIRE((f->compareLoads || f->motionPasses || f->depthPosts || f->compareGrade || f->compareComposite) && !f->sceneID && !f->loadCounts[G3CompositeColor]);
+        FIXED_REQUIRE((f->compareLoads || f->motionPasses || f->depthPosts || f->compareGrade || f->compareComposite || f->compareResolve) && !f->sceneID && !f->loadCounts[G3CompositeColor]);
     } else {
         id<MTLTexture> root=f->scene.parentTexture ?: f->scene;
         FIXED_REQUIRE(root && !root.parentTexture && root!=f->video && root.width==1280 && root.height==720);
         f->lastSceneWrite=[[f->lastWrite objectForKey:root] unsignedIntegerValue];
+        if (f->compareResolve) fixedResolvePlan(f,root);
         NSUInteger index=[f->written indexOfObjectIdenticalTo:root];
         FIXED_REQUIRE(index!=NSNotFound);
         id<MTLTexture> snapshot=live[index];
@@ -637,7 +711,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     NSUInteger checked=0;
     const char *mode=getenv("G3_FIXED_CONTROL");
     BOOL checkPlanes=f->motionPasses || f->depthPosts;
-    BOOL compare=f->compareLoads || checkPlanes || f->compareGrade || f->compareComposite;
+    BOOL compare=f->compareLoads || checkPlanes || f->compareGrade || f->compareComposite || f->compareResolve;
     BOOL alternate=(!mode || compare) && !(mode && !strcmp(mode,"depth-aa"));
     NSMutableData *first=f->isolate ? [NSMutableData dataWithLength:readBytes] : nil;
     fprintf(stderr,"fixed frame=%llu commands=%lu buffers=%u passes=%u draws=%u dispatches=%u writes=%lu\n",
@@ -656,7 +730,19 @@ static void fixedFinish(id<MTLResidencySet> arena) {
             FIXED_REQUIRE(restore ? restored>0 : !restored && !split);
             fprintf(stderr,"fixed graph=%llu index=%u state=%u tables=%u\n",f->job,i,restored,split);
         }
-        if (outputs) {
+        if (outputs && f->compareResolve) {
+            FIXED_REQUIRE(outputs.count==(variant ? 2*changed : 0));
+            if (outputs.count) {
+                id<MTLBuffer> fused=outputs[0],separate=outputs[1];
+                FIXED_REQUIRE(fused.length==bytes && separate.length==bytes);
+                if (memcmp(fused.contents,separate.contents,bytes))
+                    g3RecordFatal("fixed scene resolve mismatch job=%llu",f->job);
+                checked+=bytes;
+                [set removeAllocation:fused];
+                [set removeAllocation:separate];
+                [set commit];
+            }
+        } else if (outputs) {
             FIXED_REQUIRE(outputs.count==(checkPlanes ? 3*changed : f->compareComposite ? 2*changed : changed+f->loadCounts[G3CompositeColor]));
             if (!i) baseline=outputs;
             else {
@@ -704,6 +790,11 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         }
         fprintf(stderr,"fixed sample=%llu index=%u arm=%c variants=%u ms=%.6f equal=921600\n",
                 f->job,i,variant ? 'B' : 'A',variants,ms);
+    }
+    if (f->compareResolve) {
+        FIXED_REQUIRE(variants==binds && checked==variants*bytes);
+        fprintf(stderr,"fixed resolve=%llu fused=%u bytes=%lu colorViews=%u across=%u\n",
+                f->job,variants,checked,__builtin_popcount(f->postSeen),(unsigned)f->resolveAcrossCommit);
     }
     if (f->compareComposite) {
         FIXED_REQUIRE(variants==binds && variants==f->depthComputes.count && checked==2*variants*bytes);

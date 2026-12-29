@@ -3,6 +3,26 @@
 // descriptor. Framebuffer views stay live in the surface table instead.
 #include "MaterialCache.h"
 #include "MaterialGpuDetile.inc"
+- (id<MTLTexture>)newColorResolve:(id<MTLTexture>)source format:(MTLPixelFormat)format {
+    MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                            width:source.width height:source.height mipmapped:NO];
+    desc.storageMode=MTLStorageModePrivate;
+    desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+    return [self newRenderTexture:desc];
+}
+
+- (void)publishColorResolve:(id<MTLTexture>)resolved source:(id<MTLTexture>)source key:(NSNumber *)key {
+    g3TagScene(resolved,g3LogicalSize(source));
+    _resolved[key]=resolved;
+    if (_textureUsageMode==G3TextureAdaptive) {
+        G3TextureContent *content=g3TextureContent(source);
+        if (content) {
+            [_resolvedSources setObject:source forKey:key];
+            _resolvedEpochs[key]=@(content->epoch);
+        }
+    }
+}
+
 - (id<MTLTexture>)resolveColor:(id<MTLTexture>)source address:(uintptr_t)address format:(MTLPixelFormat)format {
     if (source.sampleCount<=1) return nil;
     NSNumber *key=@(address);
@@ -11,11 +31,7 @@
     if (resolved && ![self validColorResolve:key source:source]) resolved=nil;
     if (resolved && resolved.pixelFormat==format) return resolved;
     id<MTLTexture> view=[self colorView:source address:address format:format swizzle:NO];
-    MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
-                                                            width:source.width height:source.height mipmapped:NO];
-    desc.storageMode=MTLStorageModePrivate;
-    desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
-    resolved=[self newRenderTexture:desc];
+    resolved=[self newColorResolve:source format:format];
     NSError *error=nil;
     id<MTLResidencySet> set=_replay.residency;
     id<MTL4CommandBuffer> commands=_replay.commands;
@@ -40,15 +56,7 @@
     [encoder endEncoding];
     [_replay encoded:@[commands,set,source,view,resolved]];
     if (!g3RGFinishTexture(&_graph,&work)) return nil;
-    g3TagScene(resolved,g3LogicalSize(source));
-    _resolved[key]=resolved;
-    if (_textureUsageMode==G3TextureAdaptive) {
-        G3TextureContent *content=g3TextureContent(source);
-        if (content) {
-            [_resolvedSources setObject:source forKey:key];
-            _resolvedEpochs[key]=@(content->epoch);
-        }
-    }
+    [self publishColorResolve:resolved source:source key:key];
     return resolved;
 }
 

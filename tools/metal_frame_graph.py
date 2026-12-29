@@ -193,6 +193,18 @@ def dependencies(job):
         attachments = [im for im in n["images"] if im["role"] in ATTACH]
         require(all("load" in a and a["load"] in (0, 1, 2) and a["store"] in (0, 1, 2, 3)
                     for a in attachments), f"Unresolved attachment actions e{idx}")
+        resolves = [i for i in n["images"] if i["role"] == "resolve"]
+        for target in resolves:
+            sources = [a for a in attachments if a["role"] == "color" and a["slot"] == target["slot"]]
+            require(len(sources) == 1, f"Orphan resolve e{idx}")
+            source = sources[0]
+            require(source["store"] in (2, 3) and source["samples"] > 1 and target["samples"] == 1
+                    and source["root"] != target["root"]
+                    and all(source[k] == target[k] for k in ("width", "height", "format")),
+                    f"Invalid color resolve e{idx}")
+        require(sorted(i["slot"] for i in resolves) == sorted(
+            i["slot"] for i in attachments if i["role"] == "color" and i["store"] in (2, 3)),
+            f"Unmatched resolve store e{idx}")
         writes = []
         for im in n["images"] + [b for d in n["draws"] for b in d["bindings"]]:
             require(im["mip"] == im["layer"] == 0, "Non-base subresource requires a range-aware trace")
@@ -260,6 +272,9 @@ def stage(n, main_colors):
     depth = next((i for i in images if i["role"] == "depth"), None)
     if not n["count"]:
         return "多采样解析" if any(i["role"] == "resolve" for i in images) else "清屏"
+    if len(colors) == 1 and depth and colors[0]["store"] == 3 and any(
+            i["role"] == "resolve" and i["resource"] in main_colors for i in images):
+        return "主场景着色与颜色解析"
     if shader in ("29966d1be34790b4", "782d705bc1c01219"):
         label = "运动矢量准备与绘制" if shader == "29966d1be34790b4" and n["count"] > 1 else STAGES[shader]
         taps = {im["slot"]: im for im in images if im["role"] == "sample"}

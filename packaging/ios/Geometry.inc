@@ -710,6 +710,9 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     if (!batch) return YES;
     _pass=nil;
     unsigned totalDraws=batch.draws+batch->motionPrefix;
+    G3RGTextureWork store={0};
+    if (batch->storeResolve &&
+        !g3RGPlanTexture(&_graph,G3RGColorResolve,&store,batch.targetView,batch->storeResolve,nil)) return NO;
     // Cut thresholds count geometry as before, not the preceding post draw.
     [_replay breakPass:reason draws:batch.draws];
     if (batch.depth) {
@@ -724,6 +727,13 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     G3_GRAPH(fprintf(g3GraphFile,"break %u %d\n",reason,batch->discardDepth));
     g3ProfileEnd(batch.encoder,totalDraws,'R');
     [batch.encoder endEncoding];
+    if (batch->resolveSignature) {
+        g3RGRecordResolve(&_graph,batch->resolveSignature,batch->resolveConsumer);
+        if (batch->storeResolve) {
+            if (!g3RGFinishTexture(&_graph,&store)) return NO;
+            ++_graph.stats.resolveStores;
+        }
+    }
 #if defined(G3_HOST_EOP_PROBE)
     if (rayOutput) rayCompare(_replay,batch);
 #endif
@@ -762,6 +772,14 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     [self noteColorWrite:batch.secondary address:batch->secondAddress];
     if (publish && !batch->discardDepth && !batch->stencilOnly)
         [self noteColorWrite:batch.depth address:batch->depthAddress];
+
+    // noteColorWrite expires all previous derivatives and advances the
+    // owner epoch. Only publish this store for the actual scene consumer.
+    if (batch->storeResolve && batch->resolveConsumer) {
+        if (G3_SURFACE_GET(batch->colorAddress)!=batch.base ||
+            ![self validColorSource:batch.base address:batch->colorAddress]) return NO;
+        [self publishColorResolve:batch->storeResolve source:batch.base key:@(batch->colorAddress)];
+    }
 
     // A query can span multiple passes or submissions. Add only the tail
     // not already attached to a ZPASS event in this encoder.
@@ -1250,6 +1268,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             ![self landClear:error]) return g3DrawError(draw,G3IxDepthClear,__LINE__);
     }
 
+    id<MTLTexture> sceneStore=nil;
     BOOL stencilOnly=stencil && color && g3StencilOnly(control,c[0],c[3],_boundsSupported,_pendingDepth!=nil);
     if (_pass) {
         G3Reason reason=G3PassCount;
@@ -1277,6 +1296,15 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             reason=G3Hazard;
         else if (feedback || [self needsResolve:&vertex direct:0] ||
                  [self needsResolve:&fragment direct:(psLiveSlot && psLiveSlot->token==psToken ? psLiveSlot->directFragmentImages : 0)]) reason=G3Hazard;
+        if (reason==G3Target && _pass->resolveSignature && !livePS && !liveVS && !feedback &&
+            !depth && second && !vertex.images && fragment.images==3 &&
+            draw->ps==0x475a4146e3a74097ULL && draw->vs==0x475a41468b1a1fbcULL &&
+            g3RGSceneInput(fragment.descriptors+fragment.imageAt[1],_pass->colorAddress,
+                           _pass->logicalColor.width,_pass->logicalColor.height) &&
+            _pass.base==G3_SURFACE_GET(_pass->colorAddress) && _pass.base!=base && _pass.base!=secondary) {
+            _pass->resolveConsumer=YES;
+            sceneStore=_pass->storeResolve;
+        }
         if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,G3IxFinishPass,__LINE__);
     }
     unsigned splits=0;
@@ -1829,6 +1857,13 @@ retryPipeline:
             g3IndexedDiagnostic.expected,g3IndexedDiagnostic.actual);
         return g3DrawError(draw,vertexBound ? G3IxFragmentBinding : G3IxVertexBinding,__LINE__);
     }
+    if (sceneStore) {
+        // Binding still walks the guest descriptor and validates the
+        // current owner. Count an eliminated pass only after this check.
+        if (!(g3Tables[1].drawImages&2) || g3TextureRoot(g3Tables[1].textureOwners[1])!=sceneStore)
+            return g3DrawError(draw,G3IxFragmentBinding,__LINE__);
+        ++_graph.stats.resolveHits;
+    }
     if (composite) pipeline=entry->compositePipeline;
     if (grade==G3GradeFetch) pipeline=entry->gradePipeline;
 #if defined(G3_HOST_EOP_PROBE)
@@ -1848,7 +1883,7 @@ retryPipeline:
     }
     // The two depth consumers downstream of the dual-target effects
     // pass also read its color. Freeze only color, never the depth slot.
-    if (g3FixedActive() && (g3FixedCompareDepth() || g3FixedCompareGrade() || g3FixedCompareComposite()) &&
+    if (g3FixedActive() && (g3FixedCompareDepth() || g3FixedCompareGrade() || g3FixedCompareComposite() || g3FixedCompareResolve()) &&
         (draw->ps==0x94f82d5549b0d549ULL || draw->ps==0x1b4f84d1cc5f5f9eULL)) {
         BOOL low=draw->ps==0x94f82d5549b0d549ULL;
         RAY_CHECK(!batch.encoder && f==g_ft && (g3Tables[1].images&1) &&
@@ -1950,6 +1985,31 @@ retryPipeline:
         }
 #endif
         pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+#if G3_PLAY_ASPECT
+        if (g3RGExecuting(_graph.mode) && slot==16 && samples==2 && depth && !second && !feedback &&
+            !liveVS && !livePS && !stencilOnly && !_textureCapture && !_textureUsageTrace &&
+            target.pixelFormat==MTLPixelFormatBGRA8Unorm_sRGB && target.sampleCount==2 &&
+            target.width==1280 && target.height==720 && batch->logicalColor.width==1280 &&
+            batch->logicalColor.height==720 && !target.parentRelativeLevel && !target.parentRelativeSlice &&
+            target.textureType==MTLTextureType2DMultisample &&
+            target.storageMode!=MTLStorageModeMemoryless) {
+            batch->resolveSignature=g3RGWriterSignature(draw->vs,draw->ps,splits!=0,draw->samples_passed!=0);
+            BOOL attach=g3RGShouldResolve(&_graph,batch->resolveSignature);
+#if defined(G3_HOST_EOP_PROBE)
+            // The comparison must capture the original standalone encoder.
+            if (attach && g3FixedCompareResolve()) attach=NO;
+#endif
+            if (attach) {
+                id<MTLTexture> resolved=[self newColorResolve:target format:target.pixelFormat];
+                if (!resolved) return g3DrawError(draw,G3IxRenderEncoder,__LINE__);
+                [set addAllocation:resolved];
+                [objects addObject:resolved];
+                batch->storeResolve=resolved;
+                pass.colorAttachments[0].resolveTexture=resolved;
+                pass.colorAttachments[0].storeAction=MTLStoreActionStoreAndMultisampleResolve;
+            }
+        }
+#endif
         if (second) {
             [objects addObject:second];
             [set addAllocation:second.parentTexture ?: second];
