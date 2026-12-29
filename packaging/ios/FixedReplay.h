@@ -3,6 +3,27 @@
 #if defined(G3_HOST_EOP_PROBE)
 #include <stdint.h>
 void g3FixedBegin(uint64_t job, uint64_t bytes);
+
+typedef struct {
+    unsigned pixels,first,channels[4],peak;
+} G3FixedDiff;
+
+static inline G3FixedDiff g3FixedDiff(const uint32_t *live,const uint32_t *replayed,unsigned count) {
+    G3FixedDiff diff={.first=count};
+    for (unsigned k=0;k<count;k++) {
+        if (live[k]==replayed[k]) continue;
+        if (!diff.pixels) diff.first=k;
+        ++diff.pixels;
+        for (unsigned c=0;c<4;c++) {
+            unsigned a=(live[k]>>(8*c))&255,b=(replayed[k]>>(8*c))&255;
+            unsigned delta=a>b ? a-b : b-a;
+            if (delta) ++diff.channels[c];
+            if (diff.peak<delta) diff.peak=delta;
+        }
+    }
+    return diff;
+}
+
 #ifdef __OBJC__
 #import <Metal/Metal.h>
 NSData *g3FixedLibrary(NSURL *url);

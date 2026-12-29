@@ -101,7 +101,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     f->pendingArgs=[NSMutableArray array];
     f->restoreArgs=[NSMutableArray array];
     f->seen=[NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
-    if (f->isolate) f->lastWrite=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality
+    f->lastWrite=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality
                                                       valueOptions:NSPointerFunctionsStrongMemory];
     fixedFrame=f;
 }
@@ -251,8 +251,8 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
                 }
             }
         }
-        if (raw && r.op==RO_RE_BEGIN) renderBegin=i+1;
-        if (raw && r.op==RO_END) renderBegin=0;
+        if (r.op==RO_RE_BEGIN) renderBegin=i+1;
+        if (r.op==RO_END) renderBegin=0;
         unsigned priorBindings=*sceneBindings;
         if (r.op==RO_T_TEX) fixedSceneBinding(&r.a[1],(unsigned)r.a[2],raw,sceneBindings);
         if (r.op==G3Bindings) {
@@ -263,7 +263,7 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
         }
         // The end-of-job readback represents the actual composite input
         // only if no declared writer can change it during or after this pass.
-        if (raw && *sceneBindings!=priorBindings)
+        if (*sceneBindings!=priorBindings)
             FIXED_REQUIRE(f->lastSceneWrite && f->lastSceneWrite<(renderBegin ?: i+1));
         rec_exec(&r);
         if (motion) {
@@ -322,7 +322,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     } else {
         id<MTLTexture> root=f->scene.parentTexture ?: f->scene;
         FIXED_REQUIRE(root && !root.parentTexture && root!=f->video && root.width==1280 && root.height==720);
-        if (f->isolate) f->lastSceneWrite=[[f->lastWrite objectForKey:root] unsignedIntegerValue];
+        f->lastSceneWrite=[[f->lastWrite objectForKey:root] unsignedIntegerValue];
         NSUInteger index=[f->written indexOfObjectIdenticalTo:root];
         FIXED_REQUIRE(index!=NSNotFound);
         id<MTLTexture> snapshot=live[index];
@@ -401,9 +401,14 @@ static void fixedFinish(id<MTLResidencySet> arena) {
             continue;
         }
         if (memcmp(pixel,other,bytes)) {
-            unsigned diff=0;
-            for (unsigned k=0;k<bytes/4;k++) diff+=pixel[k]!=other[k];
-            g3RecordFatal("fixed mismatch job=%llu index=%u live=%u variants=%u sceneBindings=%u",f->job,i,diff,changed,sceneBindings);
+            // Keep zero tolerance. Report the position, changed BGRA channels
+            // and largest byte delta without exporting any source pixels.
+            G3FixedDiff diff=g3FixedDiff(pixel,other,bytes/4);
+            g3RecordFatal("fixed mismatch job=%llu index=%u live=%u variants=%u sceneBindings=%u "
+                          "first=%u,%u bgra=%u,%u,%u,%u peak=%u lastSceneWrite=%lu",
+                          f->job,i,diff.pixels,changed,sceneBindings,diff.first%1280,diff.first/1280,
+                          diff.channels[0],diff.channels[1],diff.channels[2],diff.channels[3],
+                          diff.peak,(unsigned long)f->lastSceneWrite);
         }
         fprintf(stderr,"fixed sample=%llu index=%u arm=%c variants=%u ms=%.6f equal=921600\n",
                 f->job,i,variant ? 'B' : 'A',variants,ms);

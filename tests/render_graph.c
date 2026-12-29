@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <assert.h>
 #include "RenderGraphEvents.h"
+#define G3_HOST_EOP_PROBE 1
+#include "FixedReplay.h"
 
 static G3RGPlan draw(G3RenderGraph *g,G3RGAccess input) {
     G3RGPlan p;
@@ -64,6 +66,12 @@ static void packets(void) {
 
 int main(void) {
     packets();
+    uint32_t live[]={0,0x01020304u,0x01020304u},replay[]={0,0x01020305u,0x00020500u};
+    G3FixedDiff diff=g3FixedDiff(live,replay,3);
+    assert(diff.pixels==2 && diff.first==1 && diff.peak==4);
+    assert(diff.channels[0]==2 && diff.channels[1]==1 && !diff.channels[2] && diff.channels[3]==1);
+    diff=g3FixedDiff(live,live,3);
+    assert(!diff.pixels && diff.first==3 && !diff.peak);
     G3RGPublications queue={0};
     assert(!g3RGClaimRelease(&queue,0) && !g3RGClaimRelease(&queue,2));
     assert(!g3RGPublishRelease(&queue,1));

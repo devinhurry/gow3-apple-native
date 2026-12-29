@@ -66,8 +66,7 @@ static void fixedWrite(id resource) {
         while (t.parentTexture) t=t.parentTexture;
         resource=t.buffer ?: (id)t;
     }
-    if (fixedFrame->isolate)
-        [fixedFrame->lastWrite setObject:@(fixedFrame->calls.length/sizeof(rec_t)+1) forKey:resource];
+    [fixedFrame->lastWrite setObject:@(fixedFrame->calls.length/sizeof(rec_t)+1) forKey:resource];
     if (![fixedFrame->seen containsObject:resource]) {
         [fixedFrame->seen addObject:resource];
         [fixedFrame->written addObject:resource];
