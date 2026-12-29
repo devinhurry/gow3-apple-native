@@ -48,7 +48,7 @@ typedef struct G3RenderGraph {
     G3RGPacketCounts packets;
     struct {
         uint64_t chunk,predicate,owners,indirect;
-        unsigned word,op;
+        unsigned word,op,nextWord;
         bool open,empty;
     } packet;
     G3RGVersion resources[G3RGSlots];
@@ -69,6 +69,7 @@ typedef struct G3RenderGraph {
         uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved, reused;
         uint64_t clearLoads, clearPasses, directDepth[2], gradeFetches, compositeReads;
         uint64_t resolveStores, resolveHits, shadowStores, shadowHits;
+        uint64_t exposurePairs,outputPairs;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
     } stats;
     bool lastNative, failed;
@@ -395,8 +396,8 @@ static inline bool g3RGConsumeClear(G3RenderGraph *graph,uint64_t target,bool fo
     return true;
 }
 
-// One successful synchronous guest draw callback owns exactly one graph
-// operation, even when a dispatch produces no guest-visible writes.
+// Each guest command owns one operation. A callback carrying a post
+// prefix verifies its first owner separately when advancing the packet.
 static inline bool g3RGVerifyOwner(G3RenderGraph *graph,uint64_t before,G3RGKind kind) {
     if (graph->failed || graph->owners!=before+1 || graph->lastKind!=kind) graph->failed=true;
     return !graph->failed;

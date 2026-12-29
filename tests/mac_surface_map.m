@@ -129,9 +129,37 @@ static BOOL metalTexture(void) {
     return YES;
 }
 
+static BOOL guestSamples(void) {
+    G3TwoSampleSet set={0};
+    g3TwoSampleReset(&set);
+    // Same low 32 bits, distinct guest addresses. Grow and delete through
+    // probe clusters, then reuse the same names with a new sample count.
+    const uintptr_t base=0x1800, step=(uintptr_t)1<<32;
+    for (unsigned i=0;i<193;i++) {
+        uintptr_t address=base+step*i;
+        CHECK(!g3HasTwoSamples(&set,address));
+        g3SetTwoSamples(&set,address,true);
+        g3SetTwoSamples(&set,address,true);
+    }
+    for (unsigned i=0;i<193;i+=2) g3SetTwoSamples(&set,base+step*i,false);
+    for (unsigned i=0;i<193;i++) {
+        uintptr_t address=base+step*i;
+        CHECK(g3HasTwoSamples(&set,address)==(i%2!=0));
+        g3SetTwoSamples(&set,address,i%2==0);
+    }
+    for (unsigned i=0;i<193;i++) CHECK(g3HasTwoSamples(&set,base+step*i)==(i%2==0));
+    g3TwoSampleReset(&set);
+    CHECK(!g3HasTwoSamples(&set,base));
+    g3SetTwoSamples(&set,base,false);
+    g3SetTwoSamples(&set,base,true);
+    CHECK(g3HasTwoSamples(&set,base));
+    g3TwoSampleReset(&set);
+    return YES;
+}
+
 int main(void) {
     @autoreleasepool {
-        if (!surfaceOwnership() || !surfaceChurn() || !preflightedRenameAtCapacity() || !metalTexture()) return 1;
+        if (!guestSamples() || !surfaceOwnership() || !surfaceChurn() || !preflightedRenameAtCapacity() || !metalTexture()) return 1;
         puts("PASS: Mac surface map ownership, replacement, removal and misses");
         return 0;
     }

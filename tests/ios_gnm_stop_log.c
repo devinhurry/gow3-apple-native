@@ -43,6 +43,7 @@ int gow3_ios_flush(int mode) {
     }
     return !rejectSeal || mode!=G3_SEAL;
 }
+unsigned gow3_ios_slot(uintptr_t address) { (void)address; return 16; }
 int gow3_ios_draw(const G3Draw *draw) {
     if (graph.mode) {
         assert(draw->depth_sync && !draw->gpu_predicate);

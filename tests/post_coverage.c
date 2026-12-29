@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "PostCoverage.h"
+#include "OutputPass.h"
 #include "GradeFetch.h"
+#include "Exposure.h"
 #include <assert.h>
 #include <math.h>
 
@@ -37,7 +38,99 @@ static void grade(void) {
     assert(!g3GradeTransform(m,sizeof(m)));
 }
 
+static void output_pass(void) {
+    uint32_t words[]={0x80000000,0xc0001000,0,0xc0016900,0x318,0,0xc0012d00,4,2};
+    assert(g3OutputStripAhead(words,9));
+    for (unsigned n=0;n<9;++n) assert(!g3OutputStripAhead(words,n));
+    for (unsigned op=0;op<256;++op) {
+        words[3]=0xc0010000|(op<<8);
+        assert(g3OutputStripAhead(words,9)==(op==0x10 || op==0x69 || op==0x76 || op==0x79));
+    }
+    words[3]=0xc0016901;
+    assert(!g3OutputStripAhead(words,9));
+    words[3]&=~1u;
+    words[4]=0x400;
+    assert(!g3OutputStripAhead(words,9));
+    words[4]=0;
+    words[6]|=1;
+    assert(!g3OutputStripAhead(words,9));
+    words[6]&=~1u;
+    words[7]=3;
+    assert(!g3OutputStripAhead(words,9));
+    G3Draw fill={.address=256,.width=1280,.height=720,.color_samples=1,.format=0x28e28,
+                 .vs=0x2bde139b2d7fe5be,.ps=0x2bde139bde4ef56e};
+    G3Draw strip=fill;
+    strip.vs=0x6d2dc8a4d84593a1;
+    strip.ps=0x6d2dc8a47f6d9c23;
+    strip.vertex_count=4;
+    strip.color_source=512;
+    for (unsigned i=0;i<4;++i) {
+        strip.vertices[5*i]=i>=2 ? 1 : -1;
+        strip.vertices[5*i+1]=i&1 ? 1 : -1;
+    }
+    assert(g3OutputPair(&fill,&strip));
+    strip.color_source=256;
+    assert(!g3OutputPair(&fill,&strip));
+    strip.color_source=512;
+    strip.address=768;
+    assert(!g3OutputPair(&fill,&strip));
+    strip.address=256;
+    strip.vertices[1]=-.75f;
+    assert(!g3OutputPair(&fill,&strip));
+}
+
+static void exposure(void) {
+    uint32_t words[]={0xc0001000,0,0xc0004600,0x716,0xc0055800,0x86c47fc0,0,0,0,0,0,
+                      0xc0017600,0x10,0,0xc0002f00,1,0xc0012d00,3,2};
+    const unsigned length=sizeof(words)/sizeof(*words);
+    assert(g3ExposureAhead(words,length));
+    for (unsigned i=0;i<length;i++) assert(!g3ExposureAhead(words,i));
+    for (unsigned i=0;i<256;++i) {
+        words[0]=0xc0000000u|(i<<8);
+        assert(g3ExposureAhead(words,length)==(i==0x10));
+    }
+    words[0]=0xc0001000;
+    for (unsigned i=0;i<length;i++) {
+        if (i==1 || (i>=6 && i<=10) || i==12 || i==13) continue;
+        words[i]^=1;
+        assert(!g3ExposureAhead(words,length));
+        words[i]^=1;
+    }
+    words[3]=0x139;
+    assert(!g3ExposureAhead(words,length));
+    G3Draw first={.format=0x61714,.address=0x2000,.color_source=0x1000,.tex_format=0x1c5,
+        .color_samples=1,.width=8,.height=9,.tex_width=40,.tex_height=45,.point_sample=1,
+        .vertex_count=3,.vertex_bytes=64,.vertices={-1,3,1,0,2, 3,-1,1,2,0, -1,-1,1,0,0},
+        .vs=0xd0e33fa65087a0e7,.ps=0xd0e33fa6e9381f8f};
+    for (unsigned i=0;i<4;i++) first.vertex_params[5*i]=0x3f800000;
+    G3Draw last=first;
+    last.width=last.height=1;
+    last.tex_width=8;
+    last.tex_height=9;
+    last.address=0x3000;
+    last.color_source=first.address;
+    last.vs=0x7c0bee175087a0e7;
+    last.ps=0x7c0bee17cbe29a81;
+    assert(g3ExposurePair(&first,&last));
+    G3Draw bad=last;
+    bad.vertex_count=2;
+    assert(!g3ExposurePair(&first,&bad));
+    bad=last;
+    bad.address=first.color_source;
+    assert(!g3ExposurePair(&first,&bad));
+    bad=last;
+    bad.vertex_params[0]^=1;
+    assert(!g3ExposurePair(&first,&bad));
+    bad=last;
+    bad.point_sample=0;
+    assert(!g3ExposurePair(&first,&bad));
+    first.vertices[4]=1;
+    assert(!g3ExposurePair(&first,&last));
+}
+
 int main(void) {
+    exposure();
+    output_pass();
     grade();
     G3Draw d={.width=1280,.height=720,.vs=0x2bde139b2d7fe5be,.ps=0x2bde139bde4ef56e};
     assert(g3PostCoverage(&d)==G3FillColor);

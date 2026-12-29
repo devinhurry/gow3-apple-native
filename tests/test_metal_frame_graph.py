@@ -92,6 +92,35 @@ class FrameGraph(unittest.TestCase):
         node["draws"][0]["bindings"].insert(0, dict(role="ps", slot=0, depth=1))
         self.assertEqual(graph.stage(node, set()), "颜色分级（快照采样）")
 
+    def test_joined_output_requires_ordered_programs_and_distinct_input(self):
+        trace = TRACE.replace("image ps 0 a b 0 0 8 4 1 1 81 1\n", "")
+        trace = trace.replace("draw 0000000000000001 0000000000000002 3 1 0 0\nbreak 7 0\nend 1 1",
+                              "image sample 0 a b 0 0 8 4 1 1 80 1\nend 1 2")
+        log = LOG.replace("draws 1", "draws 2").replace(
+            "first-ps 0000000000000002 8 4 1",
+            "fullscreen 2bde139bde4ef56e 8 4 1\n[gnm-program] F50 1 fullscreen 6d2dc8a47f6d9c23 8 4 1")
+        job = fixture(trace, log)
+        self.assertEqual(job["draws"], 2)
+        self.assertEqual(graph.stage(job["nodes"][1], set()), "全屏填充与输出转换")
+        with self.assertRaises(ValueError):
+            fixture(trace.replace("sample 0 a", "sample 0 c"), log)
+        with self.assertRaises(ValueError):
+            fixture(trace, log.replace("2bde139bde4ef56e", "6d2dc8a47f6d9c23"))
+
+    def test_exposure_tail_tracks_both_outputs(self):
+        images = [dict(role=role, slot=i, width=w, height=h, samples=1, root=str(i), format=65)
+                  for i, (role, w, h) in enumerate([("sample", 40, 45), ("write", 8, 9), ("write", 1, 1)])]
+        node = dict(kind="C", count=0, images=images, programs=[dict(op="exposure-tail", shader="7c0bee17cbe29a81")])
+        self.assertEqual(graph.stage(node, set()), "曝光缩减（线程组）")
+        images[-1]["root"] = images[0]["root"]
+        with self.assertRaises(ValueError):
+            graph.stage(node, set())
+
+    def test_resize_labels_follow_attachment(self):
+        for role, label in (("color", "颜色缩放"), ("depth", "深度缩放")):
+            node = dict(kind="R", count=1, images=[dict(role=role)], programs=[dict(op="resize")])
+            self.assertEqual(graph.stage(node, set()), label)
+
     def test_flip_and_views(self):
         job = fixture()
         self.assertEqual((job["flip"], job["draws"], job["encoder_us"]), (43, 1, 4.0))

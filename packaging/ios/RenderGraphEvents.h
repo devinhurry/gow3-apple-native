@@ -48,7 +48,8 @@ static inline bool g3RGJobComplete(G3RenderGraph *graph,uint64_t delivered) {
     uint64_t draws=k[G3RGGeometry]+k[G3RGPost];
     uint64_t dispatches=k[G3RGCopy]+k[G3RGAmbient]+k[G3RGVolume]+k[G3RGEmbedded];
     bool executing=g3RGExecuting(graph->mode);
-    if (graph->stats.resolveHits>graph->stats.resolveStores ||
+    if (graph->stats.outputPairs+graph->stats.exposurePairs>k[G3RGPost]/2 ||
+        graph->stats.resolveHits>graph->stats.resolveStores ||
         graph->stats.shadowHits>graph->stats.shadowStores || (!graph->tileResolve && graph->stats.shadowStores) ||
         graph->stats.resolveStores+graph->stats.shadowStores>k[G3RGColorResolve] ||
         (!executing && (graph->stats.resolveStores || graph->stats.shadowStores)) ||

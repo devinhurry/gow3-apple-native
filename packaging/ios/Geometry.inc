@@ -839,7 +839,7 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
         if ((t[3]>>28)!=14) continue;
         if (((t[1]>>20)&63)!=10) return YES;
         uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
-        if (_twoSampleSurfaces && [_twoSampleSurfaces containsObject:@(address)]) continue;
+        if (g3HasTwoSamples(&_twoSampleSurfaces,address)) continue;
         // A reflected texture2d_ms fetch reads the original samples. Match
         // Material.inc and keep feedback or any attachment alias separate.
         if ((direct & (1u<<i)) && ((t[3]>>16)&15)==1 && gow3_ios_slot(address)==16) {
@@ -1171,7 +1171,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             c[0x31e]==(draw->width|(draw->height<<16)) && !(c[0x1e0]&(1u<<30)) &&
             (!g3Matches(base,draw->width,draw->height))) base=nil;
         unsigned samples=hostSamples(draw->color_samples,_singleSample);
-        if (_singleSample && slot==16 && [_twoSampleSurfaces containsObject:@(draw->address)]!=(draw->color_samples==2)) base=nil;
+        if (_singleSample && slot==16 && g3HasTwoSamples(&_twoSampleSurfaces,draw->address)!=(draw->color_samples==2)) base=nil;
         id<MTLTexture> exposurePrior=incompleteExposure ? base : nil;
         if (incompleteExposure && base && (base.pixelFormat!=MTLPixelFormatRG16Float ||
             !g3Matches(base,draw->width,draw->height))) base=nil;
@@ -1233,7 +1233,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         // predicate and retain bounded attachment fields for copy/export.
         const BOOL depthTypeOK=depth && depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8;
         G3DepthOwnerState owner=G3DepthOwnerUnchecked;
-        const BOOL depthOwnerOK=depthTypeOK && [_replay valid:@(depthAddress) depthOwner:&owner];
+        const BOOL depthOwnerOK=depthTypeOK && [_replay validDepthAt:depthAddress owner:&owner];
         if(depthOwnerOK) owner=G3DepthOwnerValid;
         G3PlayExtent extent=depthOwnerOK ? g3PassSize(_pass,depth) : (G3PlayExtent){0};
         if (!depthOwnerOK || extent.width<draw->width || extent.height<draw->height ||
@@ -1913,7 +1913,7 @@ retryPipeline:
     }
     // The two depth consumers downstream of the dual-target effects
     // pass also read its color. Freeze only color, never the depth slot.
-    if (g3FixedActive() && (g3FixedCompareDepth() || g3FixedCompareGrade() || g3FixedCompareComposite() || g3FixedCompareResolve()) &&
+    if (g3FixedUsesPostColor() &&
         (draw->ps==0x94f82d5549b0d549ULL || draw->ps==0x1b4f84d1cc5f5f9eULL)) {
         BOOL low=draw->ps==0x94f82d5549b0d549ULL;
         RAY_CHECK(!batch.encoder && f==g_ft && (g3Tables[1].images&1) &&

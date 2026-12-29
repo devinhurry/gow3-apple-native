@@ -127,6 +127,16 @@ def read_log(lines):
     return counters, totals, labels, flips, matches
 
 
+def joined_output(node):
+    programs = node["programs"]
+    return (node["kind"] == "R" and node["count"] == 2 and not node["draws"] and
+            [(p["op"], p["shader"]) for p in programs] ==
+            [("fullscreen", "2bde139bde4ef56e"), ("fullscreen", "6d2dc8a47f6d9c23")] and
+            programs[0]["size"] == programs[1]["size"] and
+            [(i["role"], i["slot"]) for i in node["images"]] == [("color", 0), ("sample", 0)] and
+            node["images"][0]["root"] != node["images"][1]["root"])
+
+
 def join_job(job, evidence):
     counters, totals, labels, flips, matches = evidence
     key, nodes = job["job"], job["nodes"]
@@ -152,7 +162,8 @@ def join_job(job, evidence):
             require(len(programs) == 1 and programs[0]["op"] == "first-ps" and
                     programs[0]["shader"] == node["draws"][0]["ps"], f"Draw mismatch F{key} e{idx}")
         elif stamp.draws:
-            require(stamp.draws == 1 and len(programs) == 1 and programs[0]["op"] in {"fullscreen", "resize"},
+            require(joined_output(node) or (stamp.draws == 1 and len(programs) == 1 and
+                                            programs[0]["op"] in {"fullscreen", "resize"}),
                     f"Unaccounted draws F{key} e{idx}")
         elif node["kind"] == "C":
             require(programs, f"Missing dispatch label F{key} e{idx}")
@@ -277,6 +288,13 @@ def stage(n, main_colors):
     if n["kind"] == "B":
         return "曝光回读" if any(i["role"] == "readback" for i in images) else "纹理复制"
     if n["kind"] == "C":
+        if program["op"] == "exposure-tail":
+            require(len(n["programs"]) == 1 and program["shader"] == "7c0bee17cbe29a81" and
+                    len({i["root"] for i in images}) == 3 and all(i["format"] == 65 and i["samples"] == 1 for i in images) and
+                    [(i["role"], i["slot"], i["width"], i["height"]) for i in images] ==
+                    [("sample", 0, 40, 45), ("write", 1, 8, 9), ("write", 2, 1, 1)],
+                    "Invalid exposure tail bindings")
+            return "曝光缩减（线程组）"
         return {"ambient-groups": "环境光计算", "depth-stencil": "深度与模板提取",
                 "depth-only": "深度提取", "predicate": "绘制条件计算"}.get(program["op"], "计算")
     colors = [i for i in images if i["role"] == "color"]
@@ -288,6 +306,8 @@ def stage(n, main_colors):
     if len(colors) == 1 and depth and colors[0]["store"] == 3 and any(
             i["role"] == "resolve" and i["resource"] in main_colors for i in images):
         return "主场景着色与颜色解析"
+    if program.get("op") == "resize":
+        return "深度缩放" if depth else "颜色缩放"
     if shader in ("29966d1be34790b4", "782d705bc1c01219"):
         label = "运动矢量准备与绘制" if shader == "29966d1be34790b4" and n["count"] > 1 else STAGES[shader]
         taps = {im["slot"]: im for im in images if im["role"] == "sample"}
@@ -310,6 +330,8 @@ def stage(n, main_colors):
         if (colors[0]["load"] == 1 and colors[0]["format"] == 80 and len(bindings) == 1
                 and bindings[0]["role"] == "ps" and bindings[0]["slot"] == 1 and bindings[0]["depth"] == 32):
             return "颜色分级（片上读取）"
+    if shader == "2bde139bde4ef56e" and joined_output(n):
+        return "全屏填充与输出转换"
     if shader in STAGES:
         return STAGES[shader]
     if not colors:

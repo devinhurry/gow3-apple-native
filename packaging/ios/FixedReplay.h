@@ -43,6 +43,12 @@ void g3FixedTile(id<MTL4CommandBuffer> commands,id<MTLTexture> source,id<MTLText
 void g3FixedCompositeDepth(id<MTL4CommandBuffer> commands,id<MTLTexture> source,id<MTLTexture> plane,BOOL extra);
 void g3FixedComposite(id<MTL4CommandBuffer> commands,id<MTLTexture> first,id<MTLTexture> second,
                       id<MTLTexture> plane,id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> direct);
+BOOL g3FixedCompareOutput(void);
+BOOL g3FixedCompareExposure(void);
+BOOL g3FixedUsesPostColor(void);
+void g3FixedExposure(id<MTL4CommandBuffer> commands,id<MTLComputePipelineState> pipeline,
+                     id<MTLTexture> src,id<MTLTexture> blocks,id<MTLTexture> result);
+void g3FixedOutput(id<MTL4CommandBuffer> commands,id<MTLTexture> target);
 void g3FixedGrade(id<MTL4CommandBuffer> commands,id<MTLTexture> target,id<MTLTexture> copy,
                   id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> fetch);
 void g3FixedDepthAccess(id<MTL4CommandBuffer> commands,BOOL direct);

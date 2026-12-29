@@ -57,7 +57,7 @@ static inline bool g3RGPacketBegin(G3RenderGraph *g,uint64_t chunk,
 }
 
 static inline bool g3RGPacketEnd(G3RenderGraph *g) {
-    if (g->failed || !g->packet.open || g->stats.indirect!=g->packet.indirect) return g3RGPacketFail(g);
+    if (g->failed || !g->packet.open || g->packet.nextWord || g->stats.indirect!=g->packet.indirect) return g3RGPacketFail(g);
     if (g->packet.empty) {
         G3RGPlan skip;
         if (!g3RGPlanOperation(g,G3RGNoWork,NULL,&skip) || !g3RGCommit(g,&skip,NULL)) return g3RGPacketFail(g);
@@ -69,6 +69,54 @@ static inline bool g3RGPacketEnd(G3RenderGraph *g) {
         if (!valid || g->owners!=g->packet.owners+1) return g3RGPacketFail(g);
     }
     g->packet.open=false;
+    return true;
+}
+
+// The PM4 walker retains at most one unconditional fullscreen draw. Keep
+// its packet open until the first post actually commits, even if the second
+// draw turns out to require a separate encoder.
+static inline bool g3RGPostSuccessor(G3RenderGraph *g,uint64_t chunk,unsigned word,unsigned op,bool conditional) {
+    if (g->failed || !g->packet.open || g->packet.op!=0x2d || op!=0x2d || conditional ||
+        g->packet.empty || g->packet.predicate || g->packet.nextWord || g->packet.chunk!=chunk ||
+        word<=g->packet.word || g->packet.owners!=g->owners) return g3RGPacketFail(g);
+    g->packet.nextWord=word;
+    return true;
+}
+
+static inline bool g3RGCommitPost(G3RenderGraph *g,const G3RGPlan *plan,const G3RGAccess *access) {
+    if (plan->kind!=G3RGPost || !g3RGCommit(g,plan,access)) return g3RGPacketFail(g);
+    unsigned word=g->packet.nextWord;
+    if (!word) return true;
+    g->packet.nextWord=0;
+    return g3RGPacketEnd(g) && g3RGPacketBegin(g,g->packet.chunk,word,0x2d,false,G3RGPredicateOff,0,false);
+}
+
+// Both guest results remain visible. Exposure reads the first write,
+// whereas output overwrites the fill without sampling the attachment.
+// Preflight both operations before encoding, then re-plan the second
+// against the actual resource versions published by the first.
+static inline bool g3RGPlanPostPair(G3RenderGraph *g,bool exposure,
+        const G3RGAccess *first,const G3RGAccess *last,G3RGPlan *head,G3RGPlan *tail) {
+    if (!g->packet.nextWord || first->writeCount!=1 || last->writeCount!=1 ||
+        first->readCount!=(unsigned)exposure || last->readCount!=1 ||
+        (exposure ? (first->writes[0]!=last->reads[0] || first->reads[0]==last->writes[0]) :
+                    (first->writes[0]!=last->writes[0]))) return g3RGPacketFail(g);
+    if (g->used+4>G3RGSlots/2) g3RGSeal(g);
+    if (!g3RGPlanOperation(g,G3RGPost,first,head) || head->reason!=G3RGReady ||
+        !g3RGPlanOperation(g,G3RGPost,last,tail) || tail->reason!=G3RGReady) return g3RGPacketFail(g);
+    return true;
+}
+
+static inline bool g3RGCommitPostPair(G3RenderGraph *g,bool exposure,
+        const G3RGAccess *first,const G3RGAccess *last,const G3RGPlan *head,const G3RGPlan *tail) {
+    G3RGPlan actual;
+    if (!g->packet.nextWord || !g3RGCommitPost(g,head,first) ||
+        !g3RGPlanOperation(g,G3RGPost,last,&actual) || actual.reason!=G3RGReady ||
+        actual.joinTables!=tail->joinTables || actual.native!=tail->native ||
+        (exposure ? actual.raw : actual.waw)!=head->sequence ||
+        !g3RGCommitPost(g,&actual,last)) return g3RGPacketFail(g);
+    if (exposure) ++g->stats.exposurePairs;
+    else ++g->stats.outputPairs;
     return true;
 }
 

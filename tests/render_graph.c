@@ -14,6 +14,47 @@ static G3RGPlan draw(G3RenderGraph *g,G3RGAccess input) {
     return p;
 }
 
+static void postPairs(void) {
+    for (unsigned kind=0;kind<2;kind++) for (unsigned mode=G3RGObserve;mode<=G3RGStrict;mode++) {
+        bool exposure=kind!=0;
+        G3RenderGraph g={.mode=mode};
+        G3RGPlan head,tail;
+        G3RGAccess first={.reads={1},.readCount=exposure,.writes={2},.writeCount=1,.sharedTable=!exposure};
+        G3RGAccess last={.reads={exposure ? 2u : 1u},.readCount=1,.writes={exposure ? 3u : 2u},.writeCount=1};
+        assert(g3RGPacketBegin(&g,5,0,0x2d,false,G3RGPredicateOff,0,false));
+        for (unsigned error=0;error<4;error++) {
+            G3RenderGraph bad=g;
+            assert(!g3RGPostSuccessor(&bad,error==0 ? 6 : 5,error==1 ? 0 : 3,error==2 ? 0x27 : 0x2d,error==3));
+            assert(bad.failed);
+        }
+        assert(g3RGPostSuccessor(&g,5,33,0x2d,false));
+        G3RenderGraph bad=g;
+        assert(!g3RGPacketEnd(&bad));
+        bad=g;
+        assert(!g3RGPostSuccessor(&bad,5,40,0x2d,false));
+        bad=g;
+        G3RGAccess wrong=last;
+        wrong.reads[0]=wrong.writes[0];
+        assert(!g3RGPlanPostPair(&bad,exposure,&first,&wrong,&head,&tail) && bad.failed);
+        // A texture probe or diagnostic may execute the two draws separately.
+        G3RenderGraph split=g;
+        assert(g3RGPlanOperation(&split,G3RGPost,&first,&head) && g3RGCommitPost(&split,&head,&first));
+        assert(split.packet.word==33 && !split.packet.nextWord && split.packet.open);
+        assert(g3RGPlanOperation(&split,G3RGPost,&last,&tail) && g3RGCommitPost(&split,&tail,&last));
+        assert(g3RGPacketEnd(&split) && g3RGPacketsComplete(&split) && g3RGJobComplete(&split,0));
+        assert(!split.stats.exposurePairs && !split.stats.outputPairs);
+        assert(g3RGPlanPostPair(&g,exposure,&first,&last,&head,&tail) && !g.owners && !g.sequence);
+        assert(g3RGCommitPostPair(&g,exposure,&first,&last,&head,&tail));
+        assert(g3RGPacketEnd(&g) && g3RGPacketsComplete(&g) && g3RGJobComplete(&g,0));
+        assert(g.owners==2 && g.packets.draws==2 && g.stats.kinds[G3RGPost]==2);
+        assert(g.stats.exposurePairs==exposure && g.stats.outputPairs==!exposure);
+        assert(g.stats.raw==exposure && g.stats.waw==!exposure);
+        assert(g.stats.native==(mode==G3RGObserve ? 0 : 2));
+        assert(!memcmp(g.resources,split.resources,sizeof(g.resources)));
+        assert(!g3RGCommitPostPair(&g,exposure,&first,&last,&head,&tail));
+    }
+}
+
 static void packets(void) {
     G3RenderGraph g={.mode=G3RGStrict};
     G3RGPlan p;
@@ -244,6 +285,7 @@ int main(void) {
     directDepth();
     flow();
     packets();
+    postPairs();
     uint32_t live[]={0,0x01020304u,0x01020304u},replay[]={0,0x01020305u,0x00020500u};
     G3FixedDiff diff=g3FixedDiff(live,replay,3);
     assert(diff.pixels==2 && diff.first==1 && diff.peak==4);

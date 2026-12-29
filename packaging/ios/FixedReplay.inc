@@ -35,6 +35,12 @@ enum { G3FixedState=0x20000 };
     NSUInteger compositeStart;
     id<MTLTexture> compositeSource,compositePlane,compositeFirst,compositeSecond;
     id<MTLRenderPipelineState> compositeOriginal,compositeDirect;
+    BOOL compareOutput,compareExposure;
+    NSUInteger exposureStart[2],exposureEnd[2];
+    id<MTLComputePipelineState> exposurePipeline;
+    id<MTL4ArgumentTable> exposureTable;
+    NSUInteger fillEnd,outputBegin;
+    id<MTLTexture> outputTarget;
     NSUInteger gradeBegin,gradeEnd;
     id<MTLTexture> gradeTarget;
     id<MTLRenderPipelineState> gradeOriginal,gradeFetch;
@@ -124,7 +130,7 @@ static id fixedShadow(id r,BOOL live) {
     }
     id<MTLTexture> t=r;
     FIXED_REQUIRE(t.storageMode!=MTLStorageModeMemoryless && !t.framebufferOnly);
-    FIXED_REQUIRE(t.sampleCount==1 || ((fixedFrame->depthPosts || fixedFrame->compareGrade || fixedFrame->compareComposite || fixedFrame->compareResolve) && t.sampleCount==2 &&
+    FIXED_REQUIRE(t.sampleCount==1 || (g3FixedUsesPostColor() && t.sampleCount==2 &&
                   t.textureType==MTLTextureType2DMultisample));
     MTLTextureDescriptor *d=[MTLTextureDescriptor new];
     d.pixelFormat=t.pixelFormat;
