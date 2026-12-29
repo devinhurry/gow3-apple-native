@@ -786,7 +786,7 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
         if ((t[3]>>28)!=14) continue;
         if (((t[1]>>20)&63)!=10) return YES;
         uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
-        if (_twoSampleSurfaces && [_twoSampleSurfaces containsObject:@(address)]) continue;
+        if (g3HasTwoSamples(&_twoSampleSurfaces,address)) continue;
         // A reflected texture2d_ms fetch reads the original samples. Match
         // Material.inc and keep feedback or any attachment alias separate.
         if ((direct & (1u<<i)) && ((t[3]>>16)&15)==1 && gow3_ios_slot(address)==16) {
@@ -1118,7 +1118,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             c[0x31e]==(draw->width|(draw->height<<16)) && !(c[0x1e0]&(1u<<30)) &&
             (!g3Matches(base,draw->width,draw->height))) base=nil;
         unsigned samples=hostSamples(draw->color_samples,_singleSample);
-        if (_singleSample && slot==16 && [_twoSampleSurfaces containsObject:@(draw->address)]!=(draw->color_samples==2)) base=nil;
+        if (_singleSample && slot==16 && g3HasTwoSamples(&_twoSampleSurfaces,draw->address)!=(draw->color_samples==2)) base=nil;
         id<MTLTexture> exposurePrior=incompleteExposure ? base : nil;
         if (incompleteExposure && base && (base.pixelFormat!=MTLPixelFormatRG16Float ||
             !g3Matches(base,draw->width,draw->height))) base=nil;

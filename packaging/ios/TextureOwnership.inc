@@ -17,7 +17,7 @@
     G3DepthOwnerState state;
     if ([_replay valid:@(address) depthOwner:&state] || state!=G3DepthOwnerInvalidated) return;
     [self invalidateColorResolveAt:address];
-    [_twoSampleSurfaces removeObject:@(address)];
+    g3SetTwoSamples(&_twoSampleSurfaces,address,false);
     G3_SURFACE_REMOVE(address);
     [_replay forget:@(address)];
 }
@@ -322,7 +322,7 @@ static id<MTLTexture> g3SurfaceReject(G3SurfaceFailure *failure,G3IndexedStage s
             return g3SurfaceReject(failure,G3IxSurfaceOwner);
         if (!valid || (policy&G3SurfaceReplace)) target=nil;
     }
-    if (_singleSample && [_twoSampleSurfaces containsObject:@(draw->address)]!=(guest==2)) target=nil;
+    if (_singleSample && g3HasTwoSamples(&_twoSampleSurfaces,draw->address)!=(guest==2)) target=nil;
     if (target && g3Matches(target,draw->width,draw->height) &&
         target.pixelFormat == format && target.sampleCount == samples) {
         if (_traceFetch) ++_textureReused;
@@ -376,10 +376,7 @@ static id<MTLTexture> g3SurfaceReject(G3SurfaceFailure *failure,G3IndexedStage s
             printf("G3 texuse alloc %lux%lu format=%lu usage=%lu storage=%lu samples=%lu parent=%d minimal=%d\n",
                    target.width,target.height,(NSUInteger)target.pixelFormat,(NSUInteger)target.usage,
                    (NSUInteger)target.storageMode,target.sampleCount,target.parentTexture!=nil,minimal);
-        if (_singleSample) {
-            if (guest==2) [_twoSampleSurfaces addObject:@(draw->address)];
-            else [_twoSampleSurfaces removeObject:@(draw->address)];
-        }
+        if (_singleSample) g3SetTwoSamples(&_twoSampleSurfaces,draw->address,guest==2);
         _stencilAddresses[@(draw->address)] = draw->depth_samples ? @(draw->stencil_address) : nil;
     } else return g3SurfaceReject(failure,G3IxSurfaceAllocation);
     return target;

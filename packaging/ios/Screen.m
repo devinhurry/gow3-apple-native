@@ -332,7 +332,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 #endif
     unsigned _copyOutputs, _copyTimed, _copyIndependent;
     double _copyAhead, _copyRun, _copyLate;
-    NSMutableSet<NSNumber *> *_twoSampleSurfaces;
+    G3TwoSampleSet _twoSampleSurfaces;
     id<MTLTexture> _pendingDepth;
     uintptr_t _pendingDepthAddress;
     G3Clear _clear;
@@ -519,6 +519,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     g3ComputeDestroy(_computeShaders);
 #endif
     g3SurfaceMapDestroy(&_surfaceMap);
+    g3TwoSampleReset(&_twoSampleSurfaces);
     if (_materialGroups) {
         for (unsigned i=0;i<G3GroupCount;i++) _materialGroups->slots[i]=(G3MaterialGroup){0};
         free(_materialGroups);
@@ -1424,7 +1425,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
 - (id<MTLTexture>)postDepthSource:(const G3Draw *)draw {
     id<MTLTexture> source = G3_SURFACE_GET(draw->input_z);
     if (!source || ![_replay valid:@(draw->input_z)] || source.sampleCount != hostSamples(2,_singleSample) ||
-        (_singleSample && ![_twoSampleSurfaces containsObject:@(draw->input_z)]) || !g3Matches(source,draw->tex_width,draw->tex_height) || source.pixelFormat != MTLPixelFormatDepth32Float_Stencil8 ||
+        (_singleSample && !g3HasTwoSamples(&_twoSampleSurfaces,draw->input_z)) || !g3Matches(source,draw->tex_width,draw->tex_height) || source.pixelFormat != MTLPixelFormatDepth32Float_Stencil8 ||
         (draw->input_stencil && ![_stencilAddresses[@(draw->input_z)] isEqual:@(draw->input_stencil)])) return nil;
     return source;
 }
@@ -1873,7 +1874,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
             cube=[_device newTextureWithDescriptor:t];
             if (!cube) return NO;
             G3_SURFACE_PUT(draw->address,cube);
-            if (_singleSample) [_twoSampleSurfaces removeObject:@(draw->address)];
+            if (_singleSample) g3SetTwoSamples(&_twoSampleSurfaces,draw->address,false);
         }
         faces=cube;
     } else {
@@ -1885,7 +1886,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
             cube=[_device newTextureWithDescriptor:t];
             if (!cube) return NO;
             G3_SURFACE_PUT(draw->address,cube);
-            if (_singleSample) [_twoSampleSurfaces removeObject:@(draw->address)];
+            if (_singleSample) g3SetTwoSamples(&_twoSampleSurfaces,draw->address,false);
         }
         faces=[cube newTextureViewWithPixelFormat:cube.pixelFormat textureType:MTLTextureType2DArray
                                                          levels:NSMakeRange(0,1) slices:NSMakeRange(0,6)];
@@ -2415,7 +2416,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     id<MTLTexture> color=G3_SURFACE_GET(draw->address);
     MTLPixelFormat format=draw->format==0x28e28 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
     if (!color || color.pixelFormat!=format || color.sampleCount!=1 || !g3Matches(color,draw->width,draw->height) ||
-        (_singleSample && [_twoSampleSurfaces containsObject:@(draw->address)]) ||
+        (_singleSample && g3HasTwoSamples(&_twoSampleSurfaces,draw->address)) ||
         G3_SURFACE_GET(_pendingDepthAddress)!=_pendingDepth || g3TextureRoot(color)==g3TextureRoot(_pendingDepth))
         return NO;
     uintptr_t stencil=[_stencilAddresses[@(_pendingDepthAddress)] unsignedLongLongValue];
@@ -2638,7 +2639,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         if (second==target) return [self rejectPost:draw stage:G3DualAlias];
         id<MTLTexture> ms=G3_SURFACE_GET(draw->color_source);
         if (ms) {
-            BOOL collapsed=_singleSample && ms.sampleCount==1 && [_twoSampleSurfaces containsObject:@(draw->color_source)];
+            BOOL collapsed=_singleSample && ms.sampleCount==1 && g3HasTwoSamples(&_twoSampleSurfaces,draw->color_source);
             if (collapsed)
                 image=[self colorView:ms address:draw->color_source format:target.pixelFormat swizzle:YES];
             else if (ms.sampleCount>1)
@@ -4015,6 +4016,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     g3PsoResidentInit(&_drawPipelines,sizeof(G3PipelineKey),G3PsoResidentLimit);
     _drawLiveKeys=[NSMutableDictionary dictionary];
     g3SurfaceMapReset(&_surfaceMap);
+    g3TwoSampleReset(&_twoSampleSurfaces);
     _resolved = [NSMutableDictionary dictionary];
     if (_textureUsageMode==G3TextureAdaptive) {
         _resolvedSources=[NSMapTable strongToWeakObjectsMapTable];
@@ -4042,7 +4044,6 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     if (pinnedTwoSample && g3SwitchValue(single)==1)
         g3RenderLog("G3 single-sample request ignored by pinned 2x first-battle diagnostic");
 #endif
-    if (_singleSample) _twoSampleSurfaces=[NSMutableSet set];
     g3RenderLog("G3 guest 2x surfaces use %u host samples",_singleSample ? 1u : 2u);
 #endif
     compute.computeFunctionDescriptor = _singleSample ? function(_supplement,@"g3_read_depth_single") :

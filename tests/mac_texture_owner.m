@@ -116,7 +116,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     NSMapTable *_resolvedSources;
     NSMutableDictionary<NSNumber *,NSNumber *> *_resolvedEpochs,*_stencilAddresses;
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *_resolved;
-    NSMutableSet *_twoSampleSurfaces;
+    G3TwoSampleSet _twoSampleSurfaces;
     G3Pass *_pass;
     G3DepthResolve _depthResolve;
 }
@@ -125,7 +125,10 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
 @end
 
 @implementation OwnerFixture
-- (void)dealloc { g3SurfaceMapDestroy(&_surfaceMap); }
+- (void)dealloc {
+    g3SurfaceMapDestroy(&_surfaceMap);
+    g3TwoSampleReset(&_twoSampleSurfaces);
+}
 - (BOOL)landClear:(NSError **)error { (void)error; abort(); }
 - (BOOL)updateScanout:(unsigned)slot error:(NSError **)error { (void)slot; (void)error; abort(); }
 #include "OwnerFinish.inc"
@@ -141,11 +144,12 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     _replay=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
     CHECK(_replay && (!recording || [_replay enableRecording]));
     g3SurfaceMapReset(&_surfaceMap);
+    g3TwoSampleReset(&_twoSampleSurfaces);
     _textureUsageMode=G3TextureAdaptive;
     _textureApple5=YES;
     _resolved=[NSMutableDictionary new]; _resolvedEpochs=[NSMutableDictionary new];
     _resolvedSources=[NSMapTable strongToWeakObjectsMapTable];
-    _twoSampleSurfaces=[NSMutableSet new]; _stencilAddresses=[NSMutableDictionary new];
+    _stencilAddresses=[NSMutableDictionary new];
 
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
          width:8 height:8 mipmapped:NO];
@@ -514,10 +518,11 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     _replay=[[G3MetalReplay alloc] initWithDevice:device queue:queue error:&error];
     CHECK(_replay && (!recording || [_replay enableRecording]));
     g3SurfaceMapReset(&_surfaceMap);
+    g3TwoSampleReset(&_twoSampleSurfaces);
     _textureUsageMode=mode; _textureApple5=YES;
     _resolved=[NSMutableDictionary new]; _resolvedEpochs=[NSMutableDictionary new];
     _resolvedSources=[NSMapTable strongToWeakObjectsMapTable];
-    _twoSampleSurfaces=[NSMutableSet new]; _stencilAddresses=[NSMutableDictionary new];
+    _stencilAddresses=[NSMutableDictionary new];
 
     // Force a failed allocation before and after the cache reader retires.
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB
@@ -585,7 +590,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
         [self retireTransferredColor:reused.address];
         CHECK(!G3_SURFACE_GET(reused.address) && !_resolved[@0x1800]);
         CHECK(![_resolvedSources objectForKey:@0x1800] && !_resolvedEpochs[@0x1800]);
-        CHECK(![_twoSampleSurfaces containsObject:@0x1800]);
+        CHECK(!g3HasTwoSamples(&_twoSampleSurfaces,0x1800));
         CHECK([_replay backingCurrent:reused.address bytes:256]);
         [self retireTransferredColor:unrelated.address];
         CHECK([self surface:&unrelated policy:G3SurfacePreserve]==untouched);
@@ -728,7 +733,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     id<MTLTexture> full=[self surface:&scene policy:G3SurfacePreserve failure:&failure];
     CHECK(full && !failure.stage && G3_SURFACE_COUNT==97);
     CHECK(full.width==1172 && full.height==540 && full.sampleCount==1 && g3Matches(full,1564,720));
-    CHECK([_twoSampleSurfaces containsObject:@(SceneTarget)]);
+    CHECK(g3HasTwoSamples(&_twoSampleSurfaces,SceneTarget));
     CHECK([self clearTexture:full address:scene.address depth:NO mappingChange:0 error:&error]);
     while (G3_SURFACE_COUNT<193) {
         item.address+=256;

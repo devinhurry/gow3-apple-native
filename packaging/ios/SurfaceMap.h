@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Mac surface lookup: nxnative's unmodified pointer-key map owns one strong
+// Play surface lookup: nxnative's unmodified pointer-key map owns one strong
 // reference per address. The serial replay producer is the only accessor.
 #pragma once
 #import <Metal/Metal.h>
@@ -36,4 +36,25 @@ static inline void g3SurfaceMapReplaceSlot(G3SurfaceMap *map,uint32_t index,id<M
     void *old=map->vals[index];
     map->vals[index]=(__bridge_retained void *)replacement;
     CFRelease(old);
+}
+
+// In 1x mode a host texture can represent either one or two guest samples.
+// Track that distinction by full guest address across view changes and
+// resizes. This set shares the surface map's serial producer and lifetime.
+typedef struct { nvn_hmap addresses; } G3TwoSampleSet;
+
+static inline void g3TwoSampleReset(G3TwoSampleSet *set) {
+    free(set->addresses.keys);
+    free(set->addresses.vals);
+    nvn_hm_init(&set->addresses,sizeof(uintptr_t));
+}
+
+static inline bool g3HasTwoSamples(const G3TwoSampleSet *set,uintptr_t address) {
+    return nvn_hm_get(&set->addresses,&address)!=NULL;
+}
+
+static inline void g3SetTwoSamples(G3TwoSampleSet *set,uintptr_t address,bool enabled) {
+    // A non-null marker denotes membership. No texture or token is retained.
+    if (enabled) nvn_hm_put(&set->addresses,&address,set);
+    else nvn_hm_del(&set->addresses,&address);
 }
