@@ -63,7 +63,7 @@ class RenderGraph(unittest.TestCase):
         from mac_battle import display_graph_receipt, presentation_statistics
         lines = []
         for n in range(1, 61):
-            lines += [f"[graph-source] {n} {n+80} 2 {n+3} 1 {int(n==1)} 1",
+            lines += [f"[graph-source] {n} {n+80} 2 {n+3} 1 {int(n==1)} 1 {1+n%2}",
                       f"[graph-flip] {n} {n+100} 2 {n}",
                       f"VideoOut guest-eop job={n+100} slot=2 writerSlot=2 write={n} directMatch=1"]
         lines += ["Mac presentation at 55: 2.010 picture=133 previous=132 history=131 spatial=1",
@@ -74,14 +74,18 @@ class RenderGraph(unittest.TestCase):
         self.assertEqual((receipt["direct_pairs"], receipt["direct_originals"], receipt["unconfirmed"]), (1, 2, 1))
         self.assertEqual((receipt["continued_history"], receipt["depth"], receipt["hybrid"]), (2, 2, 2))
         self.assertEqual((receipt["direct_history"], receipt["older"], receipt["spatial"]), (1, 1, 3))
+        self.assertEqual((receipt["depth_bound"], receipt["color_bound"]), (2, 1))
+        self.assertEqual((receipt["published_depth_bound"], receipt["published_color_bound"]), (60, 30))
         self.assertEqual(presentation_statistics(lines, {60})["confirmed"], 3)
         for i, value in [(-4, "Mac presentation at 55: 2.010 picture=133 previous=131 history=130 spatial=1"),
                          (-4, "Mac presentation at 55: 2.010 picture=133 previous=0 history=0 spatial=1"),
                          (-4, "Mac presentation at 55: 0.000 picture=133 previous=132 history=131 spatial=1"),
                          (-3, "Mac presentation at 55: 2.000 picture=999 previous=0 history=0 spatial=1"),
                          (-3, "Mac presentation at 55: 2.000"),
-                         (0, "[graph-source] 1 81 2 4 1 0 1"),
-                         (3, "[graph-source] 2 82 2 6 1 0 1"),
+                         (0, "[graph-source] 1 81 2 4 1 0 1 1"),
+                         (3, "[graph-source] 2 82 2 6 1 0 1 1"),
+                         (0, "[graph-source] 1 81 2 4 0 1 1 1"),
+                         (0, "[graph-source] 1 81 2 4 1 1 1 3"),
                          (4, "[graph-flip] 2 102 1 2"),
                          (-4, lines[-4].replace("history=131", "history=130")),
                          (-4, lines[-4].replace("spatial=1", "spatial=0")),

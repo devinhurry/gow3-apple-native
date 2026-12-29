@@ -37,7 +37,9 @@ kernel void g3_temporal_inputs(texture2d<float,access::read> scene [[texture(0)]
                                constant float4 &params [[buffer(0)]],uint2 p [[thread_position_in_grid]]) {
     float4 v=scene.read(p);
     color.write(float4(pow(max(v.rgb,0.f),float3(params.x)),v.a),p);
-    depth.write(params.y ? plane.read(p) : float4(1),p);
+    // A private capture is already in MetalFX's R32Float format. When
+    // gamma still needs conversion, leave that depth allocation untouched.
+    if (!params.z) depth.write(params.y ? plane.read(p) : float4(1),p);
 }
 
 // The matcher measures current-to-previous displacement in quarter-size

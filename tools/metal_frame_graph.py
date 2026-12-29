@@ -126,9 +126,11 @@ def read_log(lines):
             flip, ingress, slot, write = map(int, line.split()[1:])
             flips[ingress, slot, write].append(flip)
         elif line.startswith("[graph-source] "):
-            flip, picture, slot, scene, depth, reset, hybrid = map(int, line.split()[1:])
+            flip, picture, slot, scene, depth, reset, hybrid, path = map(int, line.split()[1:])
             require(flip not in publications, f"Duplicate publication for flip {flip}")
-            publications[flip] = dict(picture=picture, slot=slot, scene=scene, depth=depth, reset=reset, hybrid=hybrid)
+            require(path in (0, 1, 2) and (not path or (scene and depth)), f"Invalid temporal path for flip {flip}")
+            publications[flip] = dict(picture=picture, slot=slot, scene=scene, depth=depth, reset=reset,
+                                      hybrid=hybrid, depth_bound=bool(path), color_bound=path == 2)
         elif line.startswith("Mac presentation at ") and " picture=" in line:
             _, _, _, _, timestamp, *fields = line.split()
             when = float(timestamp)

@@ -404,16 +404,17 @@ def display_graph_receipt(lines, expected, upscale, generate):
     sources, flips, matches, callbacks = {}, {}, Counter(), []
     for line in lines:
         if line.startswith("[graph-source] "):
-            flip, picture, slot, scene, depth, reset, spatial = map(int, line.split()[1:])
+            flip, picture, slot, scene, depth, reset, spatial, path = map(int, line.split()[1:])
             if (flip != len(sources)+1 or picture <= 0 or picture in sources or scene < 0 or
                     any(x not in (0, 1) for x in (depth, reset, spatial)) or
+                    path not in (0, 1, 2) or (path and not depth) or
                     (not scene and (depth or reset or spatial))):
                 raise ValueError("invalid or repeated ring publication")
             if scene and not reset:
                 prior = sources.get(picture-1)
                 if not prior or prior[2] != scene-1 or not prior[2] or depth != prior[3]:
                     raise ValueError("temporal history crossed a discontinuity")
-            sources[picture] = (flip, slot, scene, depth, reset, spatial)
+            sources[picture] = (flip, slot, scene, depth, reset, spatial, path)
         elif line.startswith("[graph-flip] "):
             flip, job, slot, write = map(int, line.split()[1:])
             if flip in flips:
@@ -461,11 +462,13 @@ def display_graph_receipt(lines, expected, upscale, generate):
         else:
             originals.add(picture)
             counts["direct_originals"] += picture in direct
-            _, _, scene, depth, reset, spatial = sources[picture]
+            _, _, scene, depth, reset, spatial, path = sources[picture]
             counts["temporal"] += bool(scene)
             counts["depth"] += depth
             counts["history"] += bool(scene and not reset)
             counts["hybrid"] += spatial
+            counts["depth_bound"] += path != 0
+            counts["color_bound"] += path == 2
     if (not originals or (generate and not pairs) or counts["direct_originals"] != len(shown)-len(pairs)
             or counts["direct_history"] != len(pairs)):
         raise ValueError("missing confirmed drawable or unmatched guest input")
@@ -481,7 +484,10 @@ def display_graph_receipt(lines, expected, upscale, generate):
                 generated=len(pairs), direct_originals=counts["direct_originals"],
                 direct_pairs=counts["direct_pairs"], temporal=counts["temporal"], depth=counts["depth"],
                 direct_history=counts["direct_history"], older=counts["older"], spatial=counts["spatial"],
-                continued_history=counts["history"], hybrid=counts["hybrid"])
+                continued_history=counts["history"], hybrid=counts["hybrid"],
+                depth_bound=counts["depth_bound"], color_bound=counts["color_bound"],
+                published_depth_bound=sum(s[6] != 0 for s in sources.values()),
+                published_color_bound=sum(s[6] == 2 for s in sources.values()))
 
 
 def render_pass_costs(lines, jobs, window):

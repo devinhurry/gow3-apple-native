@@ -35,6 +35,20 @@ static inline id<MTLTexture> g3FXTexture(id<MTLDevice> device,MTLPixelFormat for
     return [device newTextureWithDescriptor:d];
 }
 
+// The temporal scaler samples these views until VideoOut feedback. Resolve
+// allocation identity before choosing a path so a view cannot alias output.
+typedef enum { G3TemporalConvert, G3TemporalDirectDepth, G3TemporalDirectBoth } G3TemporalPath;
+
+static inline id<MTLTexture> g3TemporalRoot(id<MTLTexture> image) {
+    while (image.parentTexture) image=image.parentTexture;
+    return image;
+}
+
+static inline BOOL g3TemporalReadable(id<MTLTexture> image,MTLTextureUsage required) {
+    return image.storageMode==MTLStorageModePrivate && !image.buffer && !image.isFramebufferOnly &&
+           (image.usage&(required|MTLTextureUsageShaderRead))==(required|MTLTextureUsageShaderRead);
+}
+
 // Only the serial VideoOut producer calls this object. The existing synchronous
 // copy feedback retires all per-frame bindings before their next CPU update.
 @interface G3TemporalOutput : NSObject {
@@ -51,6 +65,7 @@ static inline id<MTLTexture> g3FXTexture(id<MTLDevice> device,MTLPixelFormat for
         double time;
         float jitterX,jitterY;
         BOOL hadDepth,reversed,reset;
+        G3TemporalPath path;
     } completed,pending;
 }
 - (void)detachTextures;
@@ -173,7 +188,15 @@ static inline BOOL g3TemporalEncode(G3TemporalOutput *t,id<MTL4CommandBuffer> cb
         view.pixelFormat!=s.colorTextureFormat || (hasDepth && plane.pixelFormat!=s.depthTextureFormat) ||
         !fg_flow_image(t->color,flow) || output.textureType!=MTLTextureType2D ||
         output.pixelFormat!=s.outputTextureFormat || output.width!=s.outputWidth || output.height!=s.outputHeight ||
-        plane.width!=view.width || plane.height!=view.height) return NO;
+        plane.width!=view.width || plane.height!=view.height || output.parentTexture || output.buffer ||
+        g3TemporalRoot(view)==output || g3TemporalRoot(plane)==output) return NO;
+    G3TemporalPath path=G3TemporalConvert;
+    if (flow->layout.native && hasDepth && !plane.parentTexture && g3TemporalReadable(plane,s.depthTextureUsage)) {
+        path=G3TemporalDirectDepth;
+        if (gamma==1.f && g3TemporalReadable(view,s.colorTextureUsage)) path=G3TemporalDirectBoth;
+    }
+    id<MTLTexture> color=path==G3TemporalDirectBoth ? view : t->color;
+    id<MTLTexture> depth=path==G3TemporalConvert ? t->depth : plane;
     if (flow->layout.native) {
         [t->resident removeAllAllocations];
     } else {
@@ -182,32 +205,34 @@ static inline BOOL g3TemporalEncode(G3TemporalOutput *t,id<MTL4CommandBuffer> cb
         for (id<MTLAllocation> a in @[t->parameters,t->color,t->depth,t->motion])
             [t->resident addAllocation:a];
     }
-    [t->resident addAllocation:view.parentTexture ?: view];
-    if (hasDepth) [t->resident addAllocation:plane.parentTexture ?: plane];
+    [t->resident addAllocation:g3TemporalRoot(view)];
+    if (hasDepth) [t->resident addAllocation:g3TemporalRoot(plane)];
     [t->resident addAllocation:output];
     [t->resident commit];
     [cb useResidencySet:t->resident];
-    [t->inputArgs setTexture:view.gpuResourceID atIndex:0];
-    [t->inputArgs setTexture:plane.gpuResourceID atIndex:1];
+    if (path!=G3TemporalDirectBoth) {
+        [t->inputArgs setTexture:view.gpuResourceID atIndex:0];
+        [t->inputArgs setTexture:plane.gpuResourceID atIndex:1];
+    }
     float *params=t->parameters.contents;
-    params[0]=gamma; params[1]=hasDepth;
+    params[0]=gamma; params[1]=hasDepth; params[2]=path==G3TemporalDirectDepth;
     // The input conversion, flow pyramid, vector conversion and their
     // inter-stage barriers all precede MetalFX in this command buffer.
     G3FlowPlan plan=g3FlowPlan(flow->layout,flow->seq,scene->frame,last.frame,reset,false);
-    plan.dispatches+=2;
+    plan.dispatches+=path==G3TemporalDirectBoth ? 1 : 2;
     params[64]=plan.match;
     params[65]=last.jitterX-scene->jitterX;
     params[66]=last.jitterY-scene->jitterY;
     [cb useResidencySet:flow->resident];
     G3FlowPass pass={.cb=cb,.native=flow->layout.native};
-    BOOL ok=g3TemporalDispatch(&pass,t->inputs,t->inputArgs,t->color,NO) &&
-        fg_flow_match(&pass,flow,plan,t->color,nil) &&
-        g3TemporalDispatch(&pass,t->vectors,t->motionArgs,t->color,YES);
+    BOOL ok=(path==G3TemporalDirectBoth || g3TemporalDispatch(&pass,t->inputs,t->inputArgs,color,NO)) &&
+        fg_flow_match(&pass,flow,plan,color,nil) &&
+        g3TemporalDispatch(&pass,t->vectors,t->motionArgs,color,YES);
     if (!fg_flow_finish(&pass,flow,plan,ok)) return NO;
-    s.colorTexture=t->color;
-    s.inputContentWidth=t->color.width;
-    s.inputContentHeight=t->color.height;
-    s.depthTexture=t->depth;
+    s.colorTexture=color;
+    s.inputContentWidth=color.width;
+    s.inputContentHeight=color.height;
+    s.depthTexture=depth;
     s.motionTexture=t->motion;
     s.outputTexture=output;
     s.motionVectorScaleX=s.motionVectorScaleY=1;
@@ -218,7 +243,7 @@ static inline BOOL g3TemporalEncode(G3TemporalOutput *t,id<MTL4CommandBuffer> cb
     s.reset=reset || !plan.match;
     [s encodeToCommandBuffer:cb];
     t->pending=(__typeof__(t->pending)){.frame=scene->frame,.time=now,.projection=scene->projection,
-        .jitterX=scene->jitterX,.jitterY=scene->jitterY,.hadDepth=hasDepth,.reversed=scene->reversed,.reset=reset};
+        .jitterX=scene->jitterX,.jitterY=scene->jitterY,.hadDepth=hasDepth,.reversed=scene->reversed,.reset=reset || !plan.match,.path=path};
     return YES;
 }
 
@@ -227,6 +252,8 @@ static inline BOOL g3TemporalEncode(G3TemporalOutput *t,id<MTL4CommandBuffer> cb
 static inline BOOL g3TemporalComplete(G3TemporalOutput *t,uint64_t frame,id<MTLTexture> output) {
     if (!t || !frame || t->pending.frame!=frame || !output || t->scaler.outputTexture!=output) return NO;
     fg_flow_advance(t->flow,frame,t->pending.reset);
+    if (t->pending.path!=G3TemporalConvert) t->scaler.depthTexture=nil;
+    if (t->pending.path==G3TemporalDirectBoth) t->scaler.colorTexture=nil;
     t->completed=t->pending;
     t->pending=(__typeof__(t->pending)){0};
     return YES;

@@ -237,7 +237,7 @@ class FrameGraph(unittest.TestCase):
 
     def test_display_includes_delayed_interpolation_reads(self):
         log = LOG + """
-[graph-source] 43 31 2 140 1 0 1
+[graph-source] 43 31 2 140 1 0 1 2
 Mac presentation at 44: 1.050 picture=31 previous=30 history=29 spatial=1
 Mac presentation at 45: 0.000 picture=31 previous=0 history=0 spatial=1
 Mac presentation at 45: 1.100 picture=32 previous=31 history=30 spatial=1

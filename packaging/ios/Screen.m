@@ -1321,9 +1321,10 @@ static _Atomic unsigned airUiScanoutTraceBudget;
             // after GPU feedback, including repeats and temporal resets.
             uint64_t ticket;
             @synchronized(_displayRing) { ticket=_displayRing->picture; }
-            fprintf(stderr,"[graph-source] %llu %llu %d %llu %u %u %u\n",v->published,ticket,index,
+            fprintf(stderr,"[graph-source] %llu %llu %d %llu %u %u %u %u\n",v->published,ticket,index,
                     sceneView ? scene->frame : 0ull,sceneView && scene->depth!=nil,
-                    sceneView && _temporal->completed.reset,sceneView && picture->spatialAfterTemporal);
+                    sceneView && _temporal->completed.reset,sceneView && picture->spatialAfterTemporal,
+                    sceneView ? (unsigned)_temporal->completed.path : 0u);
         }
 #endif
         if (!(v->published%60))
