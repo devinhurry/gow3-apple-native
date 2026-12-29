@@ -75,15 +75,26 @@
     return state;
 }
 
-- (BOOL)resizeTexture:(id<MTLTexture>)src into:(id<MTLTexture>)dst error:(NSError **)error {
+- (BOOL)resizeTexture:(id<MTLTexture>)src into:(id<MTLTexture>)dst kind:(G3RGKind)kind error:(NSError **)error {
+    G3RGTextureWork work={0};
+    if (!g3RGPlanTexture(&_graph,kind,&work,src,dst,nil)) return NO;
     id<MTLRenderPipelineState> pipe=[self resizePipeline:src error:error];
     if (!pipe || ![_replay begin:error]) return NO;
     MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
-    MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
-    layout.maxTextureBindCount=2;
-    id<MTL4ArgumentTable> args=[_device newArgumentTableWithDescriptor:layout error:error];
-    if (!args) return NO;
-    [args setTexture:src.gpuResourceID atIndex:0];
+    // Only physical VideoOut colors recur. Cache one immutable binding on
+    // the exact source, never on a slot that may change size or ownership.
+    static char scanoutTableKey;
+    BOOL cache=work.plan.native && kind==G3RGScanout;
+    id<MTL4ArgumentTable> args=cache ? objc_getAssociatedObject(src,&scanoutTableKey) : nil;
+    BOOL hit=args!=nil;
+    if (!args) {
+        MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
+        layout.maxTextureBindCount=cache ? 1 : 2;
+        args=[_device newArgumentTableWithDescriptor:layout error:error];
+        if (!args) return NO;
+        [args setTexture:src.gpuResourceID atIndex:0];
+        if (cache) objc_setAssociatedObject(src,&scanoutTableKey,args,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     NSMutableArray *pins=[NSMutableArray arrayWithObjects:src,dst,args,pipe,nil];
     BOOL depth=src.pixelFormat==MTLPixelFormatDepth32Float_Stencil8;
     if (depth) {
@@ -121,11 +132,18 @@
     [enc setRenderPipelineState:pipe];
     if (depth) [enc setDepthStencilState:_resizeDepth];
     [enc setArgumentTable:args atStages:MTLRenderStageFragment];
-    [enc setViewport:(MTLViewport){0,0,dst.width,dst.height,0,1}];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    if (work.plan.native) {
+        [enc setViewport:(MTLViewport){0,0,work.size.width,work.size.height,0,1}];
+        g3RGEncodePost(enc,YES,3);
+    } else {
+        [enc setViewport:(MTLViewport){0,0,dst.width,dst.height,0,1}];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
     g3ProfileEnd(enc,1,'R');
     [enc endEncoding];
     [_replay encoded:pins];
+    if (!g3RGFinishTexture(&_graph,&work)) return NO;
+    if (hit) ++_graph.stats.scanoutTableHits;
     return YES;
 }
 
@@ -152,7 +170,7 @@
     desc.height=size.height;
     desc.usage=old.usage;
     id<MTLTexture> replacement=[_device newTextureWithDescriptor:desc];
-    if (!replacement || ![self resizeTexture:old into:replacement error:error]) return nil;
+    if (!replacement || ![self resizeTexture:old into:replacement kind:G3RGMigrate error:error]) return nil;
     g3TagScene(replacement,g3LogicalSize(old));
     G3TextureContent *owner=g3TextureContent(old);
     if (owner) objc_setAssociatedObject(replacement,&g3TextureContentTag,owner,OBJC_ASSOCIATION_RETAIN_NONATOMIC);

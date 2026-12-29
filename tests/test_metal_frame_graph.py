@@ -116,6 +116,21 @@ class FrameGraph(unittest.TestCase):
         with self.assertRaises(ValueError):
             graph.stage(node, set())
 
+    def test_final_resize_follows_the_sampled_color_version(self):
+        trace = TRACE.replace("image ps 0 a b 0 0 8 4 1 1 81 1\n", "").replace(
+            "actions 0 0 1 1\ndraw 0000000000000001 0000000000000002 3 1 0 0",
+            "actions 0 0 0 1\nimage sample 0 a a 0 0 4 2 1 1 80 1").replace("break 7 0\n", "").replace("8 4", "4 2", 1)
+        log = LOG.replace("first-ps 0000000000000002 8 4", "resize 0000000000000000 4 2")
+        self.assertEqual(fixture(trace, log)["scaled_output"],
+                         dict(encoder=1, writer=0, source=[4, 2], output=[8, 4]))
+        for bad in (trace.replace("sample 0 a a", "sample 0 c c"),
+                    trace.replace("0 0 2 1", "0 0 2 0"),
+                    trace.replace("output 2 c c 0 0 8", "output 2 c c 0 0 9"),
+                    trace.replace("4 2 1 1 80", "4 2 1 2 80"),
+                    trace.replace("sample 0 a a 0 0 4", "sample 0 a a 0 0 5")):
+            with self.assertRaises(ValueError):
+                fixture(bad, log)
+
     def test_resize_labels_follow_attachment(self):
         for role, label in (("color", "颜色缩放"), ("depth", "深度缩放")):
             node = dict(kind="R", count=1, images=[dict(role=role)], programs=[dict(op="resize")])

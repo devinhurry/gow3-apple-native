@@ -109,6 +109,10 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     G3MetalReplay *_replay;
     G3SurfaceMap _surfaceMap;
     G3RenderGraph _graph;
+    id<MTL4Compiler> _compiler;
+    id<MTLLibrary> _resizeLibrary;
+    NSMutableDictionary<NSNumber *,id<MTLRenderPipelineState>> *_resizePipelines;
+    id<MTLDepthStencilState> _resizeDepth;
     __weak id<MTLTexture> _shadowResult;
     id _textureCapture;
     G3PlayExtent _guestSize, _scene;
@@ -139,6 +143,149 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
 #include "TextureOwnership.inc"
 #include "OwnerResolve.inc"
 #include "OwnerCopy.inc"
+#include "OwnerResize.inc"
+
+// Encode a different exact depth and stencil at every pixel and sample.
+// Triple the dimensions so all sample locations map to one unambiguous
+// source pixel, then inspect the actual migrated storage with a compute pass.
+- (BOOL)checkDepthMigration:(unsigned)samples {
+    NSError *error=nil;
+    MTL4LibraryDescriptor *lib=[MTL4LibraryDescriptor new];
+    lib.options=[MTLCompileOptions new];
+    lib.options.languageVersion=MTLLanguageVersion4_0;
+    lib.source=@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct Z { float z [[depth(any)]]; uint s [[stencil]]; };\n"
+        "fragment Z seed(float4 p [[position]], uint i [[sample_id]]) {\n"
+        " uint n=1+uint(p.x)+uint(p.y)*3+i*8; return {float(n)/16,100+n}; }\n"
+        "kernel void inspect1(depth2d<float,access::read> z [[texture(0)]],\n"
+        " texture2d<uint,access::read> s [[texture(1)]], device uint2 *out [[buffer(0)]],\n"
+        " uint2 p [[thread_position_in_grid]]) { out[p.x+p.y*9]=uint2(as_type<uint>(z.read(p)),s.read(p).x); }\n"
+        "kernel void inspect2(depth2d_ms<float,access::read> z [[texture(0)]],\n"
+        " texture2d_ms<uint,access::read> s [[texture(1)]], device uint2 *out [[buffer(0)]],\n"
+        " uint2 p [[thread_position_in_grid]]) { for (uint i=0;i<2;i++)\n"
+        " out[2*(p.x+p.y*9)+i]=uint2(as_type<uint>(z.read(p,i)),s.read(p,i).x); }\n";
+    id<MTLLibrary> code=[_compiler newLibraryWithDescriptor:lib error:&error];
+    CHECK(code);
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
+                                                                             width:3 height:2 mipmapped:NO];
+    d.storageMode=MTLStorageModePrivate;
+    d.textureType=samples==2 ? MTLTextureType2DMultisample : MTLTextureType2D;
+    d.sampleCount=samples;
+    d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead|MTLTextureUsagePixelFormatView;
+    id<MTLTexture> src=[_device newTextureWithDescriptor:d];
+    d.width=9; d.height=6;
+    id<MTLTexture> dst=[_device newTextureWithDescriptor:d];
+    id<MTLTexture> mask=[dst newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
+    id<MTLBuffer> result=[_device newBufferWithLength:samples*9*6*8 options:MTLResourceStorageModeShared];
+    CHECK(src && dst && mask && result);
+    G3RGTextureWork work;
+    CHECK(!g3RGPlanTexture(&_graph,G3RGScanout,&work,src,dst,nil));
+    MTL4RenderPipelineDescriptor *r=[MTL4RenderPipelineDescriptor new];
+    r.vertexFunctionDescriptor=function(_resizeLibrary,@"sceneVertex");
+    r.fragmentFunctionDescriptor=function(code,@"seed");
+    r.rasterSampleCount=samples;
+    r.inputPrimitiveTopology=MTLPrimitiveTopologyClassTriangle;
+    id<MTLRenderPipelineState> seed=[_compiler newRenderPipelineStateWithDescriptor:r compilerTaskOptions:nil error:&error];
+    MTL4ComputePipelineDescriptor *c=[MTL4ComputePipelineDescriptor new];
+    c.computeFunctionDescriptor=function(code,samples==2 ? @"inspect2" : @"inspect1");
+    id<MTLComputePipelineState> inspect=[_compiler newComputePipelineStateWithDescriptor:c compilerTaskOptions:nil error:&error];
+    MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
+    layout.maxTextureBindCount=2;
+    layout.maxBufferBindCount=1;
+    id<MTL4ArgumentTable> args=[_device newArgumentTableWithDescriptor:layout error:&error];
+    CHECK(seed && inspect && args && [_replay begin:&error]);
+    [args setTexture:dst.gpuResourceID atIndex:0];
+    [args setTexture:mask.gpuResourceID atIndex:1];
+    [args setAddress:result.gpuAddress atIndex:0];
+    [_replay.residency addAllocation:src];
+    [_replay.residency addAllocation:result];
+    MTLDepthStencilDescriptor *ds=[MTLDepthStencilDescriptor new];
+    ds.depthCompareFunction=MTLCompareFunctionAlways;
+    ds.depthWriteEnabled=YES;
+    MTLStencilDescriptor *s=[MTLStencilDescriptor new];
+    s.depthStencilPassOperation=MTLStencilOperationReplace;
+    ds.frontFaceStencil=ds.backFaceStencil=s;
+    id<MTLDepthStencilState> state=[_device newDepthStencilStateWithDescriptor:ds];
+    MTL4RenderPassDescriptor *pass=[MTL4RenderPassDescriptor new];
+    pass.depthAttachment.texture=pass.stencilAttachment.texture=src;
+    pass.depthAttachment.loadAction=pass.stencilAttachment.loadAction=MTLLoadActionClear;
+    pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=MTLStoreActionStore;
+    id<MTL4RenderCommandEncoder> enc=[_replay.commands renderCommandEncoderWithDescriptor:pass];
+    CHECK(enc && state);
+    [enc setRenderPipelineState:seed];
+    [enc setDepthStencilState:state];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+    [_replay encoded:@[seed,src,state]];
+    CHECK([self resizeTexture:src into:dst kind:G3RGMigrate error:&error]);
+    id<MTL4ComputeCommandEncoder> check=[_replay.commands computeCommandEncoder];
+    CHECK(check);
+    orderedCompute(check);
+    [check setComputePipelineState:inspect];
+    [check setArgumentTable:args];
+    [check dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(9,6,1)];
+    [check endEncoding];
+    [_replay encoded:@[inspect,dst,mask,result,args]];
+    CHECK([_replay submit:YES error:&error]);
+    const uint32_t *data=result.contents;
+    for (unsigned y=0;y<6;y++) for (unsigned x=0;x<9;x++) for (unsigned i=0;i<samples;i++) {
+        unsigned n=1+x/3+3*(y/3)+8*i;
+        float expected=n/16.f;
+        CHECK(!memcmp(data,&expected,sizeof(expected)) && data[1]==100+n);
+        data+=2;
+    }
+    return YES;
+}
+
+- (BOOL)checkScanout:(BOOL)recording {
+    NSError *error=nil;
+    _compiler=[_device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
+    CHECK(_compiler);
+    _graph=(G3RenderGraph){.mode=G3RGStrict};
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                             width:7 height:5 mipmapped:NO];
+    d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+    d.storageMode=MTLStorageModeShared;
+    id<MTLTexture> a=[_device newTextureWithDescriptor:d], b=[_device newTextureWithDescriptor:d];
+    d.width=13; d.height=9;
+    id<MTLTexture> out=[_device newTextureWithDescriptor:d], reference=[_device newTextureWithDescriptor:d];
+    CHECK(a && b && out && reference);
+    G3RGTextureWork work;
+    CHECK(!g3RGPlanTexture(&_graph,G3RGScanout,&work,a,b,nil));
+    CHECK(!g3RGPlanTexture(&_graph,G3RGMigrate,&work,a,out,b));
+    d.pixelFormat=MTLPixelFormatRGBA8Unorm;
+    id<MTLTexture> other=[_device newTextureWithDescriptor:d];
+    CHECK(other && !g3RGPlanTexture(&_graph,G3RGScanout,&work,a,other,nil));
+    __weak OwnerFixture *owner=self;
+    _replay.encodeScanout=^BOOL(id<MTLTexture> src,id<MTLTexture> dst,NSError **failure) {
+        return [owner resizeTexture:src into:dst kind:G3RGScanout error:failure];
+    };
+    // Rebind the same logical output to a new allocation, then return to
+    // the original source with changed pixels. Each repeat coalesces to a
+    // single resize. Compare all pixels to a fresh table for each input.
+    for (unsigned i=0;i<4;i++) {
+        id<MTLTexture> src=i%2 ? b : a;
+        uint32_t pixels[35],expected[117],actual[117];
+        for (unsigned j=0;j<35;j++) pixels[j]=(i*35+j)*2654435761u;
+        [src replaceRegion:MTLRegionMake2D(0,0,7,5) mipmapLevel:0 withBytes:pixels bytesPerRow:28];
+        CHECK([_replay begin:&error]);
+        CHECK([self resizeTexture:src into:reference kind:G3RGMigrate error:&error]);
+        CHECK([_replay deferScanoutFrom:src into:out error:&error]);
+        CHECK([_replay deferScanoutFrom:src into:out error:&error]);
+        CHECK([_replay submit:YES error:&error]);
+        [reference getBytes:expected bytesPerRow:52 fromRegion:MTLRegionMake2D(0,0,13,9) mipmapLevel:0];
+        [out getBytes:actual bytesPerRow:52 fromRegion:MTLRegionMake2D(0,0,13,9) mipmapLevel:0];
+        CHECK(expected[0]==pixels[0] && expected[116]==pixels[34] && !memcmp(expected,actual,sizeof(actual)));
+        CHECK(_graph.stats.scanoutTableHits==(i<2 ? 0 : i-1));
+    }
+    CHECK(_graph.stats.kinds[G3RGScanout]==4 && _graph.stats.kinds[G3RGMigrate]==4 &&
+          _graph.stats.internalNative==8 && !_graph.owners);
+    _replay.encodeScanout=nil;
+    CHECK([self checkDepthMigration:1] && [self checkDepthMigration:2]);
+    CHECK(_graph.stats.kinds[G3RGMigrate]==6 && _graph.stats.internalNative==10);
+    printf("PASS: resize and scanout binding lifetime recording=%d\n",recording);
+    return YES;
+}
 
 - (BOOL)exercise:(id<MTLDevice>)device recording:(BOOL)recording {
     NSError *error=nil;
@@ -461,6 +608,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     id<MTLTexture> fresh=[self surface:&draw policy:G3SurfaceDiscardStale];
     CHECK(fresh && fresh!=mapped);
     CHECK([_replay valid:@0x1000]);
+    CHECK([self checkScanout:recording]);
     printf("PASS: actual texture owner and in-flight readbacks recording=%d\n",recording);
     return YES;
 }

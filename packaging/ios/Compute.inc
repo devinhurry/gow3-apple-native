@@ -190,6 +190,7 @@ typedef struct {
            threadsPerThreadgroup:MTLSizeMake(stage.threads[0],stage.threads[1],stage.threads[2])];
     }
     g3ProfileEnd(encoder,0,'C');[encoder endEncoding];[_replay encoded:objects];
+    if (_graph.mode && !g3RGCommit(&_graph,&work.plan,&work.access)) return NO;
     if (![self drainFor:G3DispatchOutputs error:error] || runtime_memory_metal_generation()!=generation) return NO;
     for (unsigned i=0;i<stage.buffers;i++) {
         if (!(stage.writtenBuffers&(1u<<i)) || !view[i].bytes) continue;
@@ -221,6 +222,5 @@ typedef struct {
         if (!_computeSyncedVolumes) _computeSyncedVolumes=[NSMutableDictionary dictionary];
         _computeSyncedVolumes[@(outputAddress)]=output;
     }
-    return runtime_memory_metal_generation()==generation &&
-           (!_graph.mode || g3RGCommit(&_graph,&work.plan,&work.access));
+    return runtime_memory_metal_generation()==generation;
 }

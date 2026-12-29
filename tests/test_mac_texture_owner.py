@@ -28,6 +28,12 @@ class MacTextureOwner(unittest.TestCase):
             submit = (IOS / "Submit.c").read_text()
             (temp / "OwnerHelpers.inc").write_text(
                 part(screen, "static id<MTLTexture> g3BGR(", "static void requestDraw("))
+            (temp / "OwnerResize.inc").write_text(
+                part(screen, "static MTL4LibraryFunctionDescriptor *function(", "// The guest color export") +
+                part((IOS / "RenderGraphMetal.h").read_text(), "static inline void g3RGEncodePost(",
+                     "static inline void g3RGResolveAttachment(") +
+                part((IOS / "SceneResize.inc").read_text(), "- (id<MTLRenderPipelineState>)resizePipeline:",
+                     "// Some passes attach VideoOut"))
             (temp / "OwnerFinish.inc").write_text(part(
                 geo, "- (BOOL)finishGeometry:(G3Reason)", "// Start a new encoder"))
             material = (IOS / "Material.inc").read_text()
@@ -66,6 +72,7 @@ class MacTextureOwner(unittest.TestCase):
 
             baseline = execute([], 1)
             for recording in (0, 1):
+                self.assertIn(f"PASS: resize and scanout binding lifetime recording={recording}", baseline)
                 self.assertIn(f"PASS: actual texture owner and in-flight readbacks recording={recording}",
                               baseline)
             for mode, name in enumerate(("legacy", "exact-color", "adaptive")):

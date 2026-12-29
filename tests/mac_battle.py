@@ -1150,6 +1150,15 @@ def graph_samples(lines, expected):
     return samples[0]
 
 
+def battle_graph_environment(height, window):
+    # The window accepts Play presets only. Headless replay can also set
+    # the exact size. Anchor to guest submissions when the pass count changes.
+    height = height or 720
+    return dict(G3_FRAME_GRAPH="battle", G3_EOP_TRACE="1", DM_NVN_GPUPROF="0",
+                G3_SCENE_SIZE=f"{height}p" if window else f"{height*16//9}x{height}",
+                G3_SCENE_DYNAMIC="0", G3_TEST_VIEWPORT="1280x720")
+
+
 def battle_graph_window(lines):
     rows = [line.strip() for line in lines if line.startswith("battle graph ")]
     hit = re.fullmatch(r"battle graph anchor=(\d+) first=(\d+) last=(\d+)", rows[0]) if len(rows)==1 else None
@@ -1196,7 +1205,7 @@ def video_graph_receipt(lines, mode):
 def render_graph_receipt(lines, mode, *, control=None, readback=False):
     fields = set("mode ops geometry eligible native changes post native_post joined output_pairs exposure_pairs direct_z1 direct_z2 grade_fetch composite_z2 reuse_enabled filter native_filter "
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch "
-                 "snapshot color_resolve resolve_stores resolve_hits shadow_stores shadow_hits depth_resolve native_internal preserved reused clears folded standalone depth_sync "
+                 "snapshot color_resolve resolve_stores resolve_hits shadow_stores shadow_hits depth_resolve scanout scanout_hits migrate native_internal preserved reused clears folded standalone depth_sync "
                  "queries releases dma flushes delivered draw_packets conditional culled passed disabled gpu_predicated "
                  "dispatch_packets empty_dispatch dma_packets empty_dma no_work jobs final".split())
     previous = None
@@ -1207,7 +1216,7 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
         if len(line.split()) != len(fields)+1 or row.keys() != fields or min(row.values()) < 0:
             raise ValueError("invalid render graph fields")
         dispatches = sum(row[key] for key in ("copy", "ambient", "volume", "embedded"))
-        internal = sum(row[key] for key in ("snapshot", "color_resolve", "depth_resolve"))
+        internal = sum(row[key] for key in ("snapshot", "color_resolve", "depth_resolve", "scanout", "migrate"))
         depth = row["clears"] + row["depth_sync"]
         events = sum(row[key] for key in ("queries", "releases", "dma", "flushes", "no_work"))
         delta = row["jobs"] - (previous["jobs"] if previous else 0)
@@ -1228,6 +1237,8 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
                                        or row["native_filter"] != row["filter"])) or
                 not 0 <= row["native"] <= row["eligible"] <= row["geometry"]+row["post"] == row["ops"]-dispatches-internal-depth-events or
                 row["native_internal"] != (internal if mode != "observe" else 0) or
+                row["scanout_hits"] > (max(0, row["scanout"]-1) if mode != "observe" else 0) or
+                (previous and row["scanout_hits"]-previous["scanout_hits"] > row["scanout"]-previous["scanout"]) or
                 row["reuse_enabled"] not in (0, 1) or (mode == "observe" and row["reuse_enabled"]) or
                 (previous and previous["reuse_enabled"] != row["reuse_enabled"]) or
                 (not row["reuse_enabled"] and row["reused"]) or
@@ -1340,9 +1351,7 @@ def run(args):
         if args.frame_graph == "battle":
             if b"battle graph anchor=" not in binary.read_bytes():
                 raise ValueError("binary lacks the battle graph trigger")
-            # The controller identifies the unscaled first battle by its pass count.
-            env.update(G3_FRAME_GRAPH="battle", G3_EOP_TRACE="1", DM_NVN_GPUPROF="0",
-                       G3_SCENE_SIZE="1280x720", G3_SCENE_DYNAMIC="0", G3_TEST_VIEWPORT="1280x720")
+            env.update(battle_graph_environment(args.graph_height, args.window))
         else:
             env.update(G3_FRAME_GRAPH="1", G3_EOP_TRACE="1",
                        DM_NVN_GPUPROF=f"{args.frame_graph}-{args.frame_graph+5}")
@@ -1512,6 +1521,7 @@ def run(args):
             if args.frame_graph == "battle":
                 with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
                     result["frame_graph_anchor_job"], first = battle_graph_window(log)
+                result["requested_graph_scene"] = env["G3_SCENE_SIZE"]
             else:
                 first = args.frame_graph
             result["frame_graph_first_job"] = first
@@ -1581,6 +1591,8 @@ def main(argv=None):
                       help="override nxnative submission merging for a same-binary comparison")
     live.add_argument("--frame-graph", type=lambda v: v if v == "battle" else int(v), metavar="JOB|battle",
                       help="record six GNM jobs from JOB or 675 jobs after the first battle ingress anchor")
+    live.add_argument("--graph-height", type=int, choices=(360, 432, 540, 720, 1080),
+                      help="scene preset for --frame-graph battle with --credits-movie (default 720)")
     rays = live.add_mutually_exclusive_group()
     rays.add_argument("--ray-check", metavar="LIB", help="compare the filter chain and composite on the same inputs")
     rays.add_argument("--ray-compare", metavar="LIB", help="time the filter chain with alternating ABBA jobs")
@@ -1660,6 +1672,8 @@ def main(argv=None):
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not (args.single_sample or msaa_fixed)):
         parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph depth, composite, resolve, shadow, grade, exposure and output trials with --two-sample")
+    if args.graph_height and (args.frame_graph != "battle" or not args.credits_movie):
+        parser.error("--graph-height needs --frame-graph battle and --credits-movie")
     if args.frame_graph is not None and ((args.frame_graph != "battle" and args.frame_graph < 2) or args.gpu_every or args.trace_texture_usage):
         parser.error("--frame-graph needs JOB >= 2 and exclusive access to GPU profiling")
     if args.gpu_every < 0:

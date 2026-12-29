@@ -51,6 +51,23 @@ static void postPairs(void) {
         assert(g.stats.raw==exposure && g.stats.waw==!exposure);
         assert(g.stats.native==(mode==G3RGObserve ? 0 : 2));
         assert(!memcmp(g.resources,split.resources,sizeof(g.resources)));
+        if (!exposure) {
+            G3RGAccess scale={.reads={2},.readCount=1,.writes={3},.writeCount=1};
+            G3RGAccess migrate={.reads={3},.readCount=1,.writes={4},.writeCount=1};
+            G3RGPlan p;
+            assert(g3RGPlanOperation(&g,G3RGScanout,&scale,&p) && p.raw==2 && p.native==tail.native);
+            assert(g3RGCommit(&g,&p,&scale));
+            assert(g3RGPlanOperation(&g,G3RGMigrate,&migrate,&p) && p.raw==3);
+            assert(g3RGCommit(&g,&p,&migrate));
+            assert(g.owners==2 && g.sequence==4 && g.lastKind==G3RGPost);
+            assert(g3RGPacketsComplete(&g) && g3RGJobComplete(&g,0));
+            G3RenderGraph invalid=g;
+            invalid.stats.scanoutTableHits=1;
+            assert(!g3RGJobComplete(&invalid,0));
+            invalid=g;
+            scale.writes[0]=scale.reads[0];
+            if (mode==G3RGStrict) assert(!g3RGPlanOperation(&invalid,G3RGScanout,&scale,&p) && invalid.failed);
+        }
         assert(!g3RGCommitPostPair(&g,exposure,&first,&last,&head,&tail));
     }
 }

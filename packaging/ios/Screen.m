@@ -1864,7 +1864,10 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
     [_replay encoded:objects];
-    if (unbound || !row || !height) return !_graph.mode || g3RGCommit(&_graph,&work.plan,&work.access);
+    // A transfer drain can encode another pending operation. The graph
+    // owns the dispatch now. Failed CPU writeback still fails the packet.
+    if (_graph.mode && !g3RGCommit(&_graph,&work.plan,&work.access)) return NO;
+    if (unbound || !row || !height) return YES;
     if (prepareDestination) {
         if (![_replay submitTransferPreparing:prepareDestination error:error]) return NO;
     } else if (![self drainFor:G3DispatchReadback error:error]) return NO;
@@ -1903,7 +1906,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
 #ifdef G3_IOS_FIRST_BATTLE
     g3FirstBattleCalibrationTransfer();
 #endif
-    return !_graph.mode || g3RGCommit(&_graph,&work.plan,&work.access);
+    return YES;
 }
 
 - (void)finishPS4Compute {
@@ -3125,8 +3128,11 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     if (compareExposure && g3FixedActive())
         g3FixedExposure(commands,_exposureTail,G3_SURFACE_GET(draw->postPrefix->color_source),g3TextureRoot(image),target);
 #endif
+    // A slot change or readback may immediately encode a pending scanout.
+    // Publish the writer before that internal operation advances the graph.
+    if (_graph.mode && !(fill ? g3RGCommitPostPair(&_graph,false,&fillAccess,&postAccess,&fillPlan,&postPlan)
+                              : g3RGCommitPost(&_graph,&postPlan,&postAccess))) return NO;
     if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
-        if (_graph.mode && !g3RGCommitPost(&_graph,&postPlan,&postAccess)) return NO;
         return [self publishExposure:target address:draw->address error:error];
     }
     // An explicitly requested validation read must wait for the writer on
@@ -3235,8 +3241,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         _verifiedClear[slot] = YES;
         g3RenderLog("Metal 4 guest readback: slot=%u pixels=%lu BGRA=0",slot,(unsigned long)count);
     }
-    if (_graph.mode && fill) return g3RGCommitPostPair(&_graph,false,&fillAccess,&postAccess,&fillPlan,&postPlan);
-    return !_graph.mode || g3RGCommitPost(&_graph,&postPlan,&postAccess);
+    return YES;
 }
 
 static void logComputeRequest(const G3Draw *draw,unsigned variant) {
@@ -3324,7 +3329,8 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
                 "post=%llu native_post=%llu joined=%llu output_pairs=%llu exposure_pairs=%llu direct_z1=%llu direct_z2=%llu grade_fetch=%llu composite_z2=%llu reuse_enabled=%u filter=%llu native_filter=%llu "
                 "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
                 "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
-                "snapshot=%llu color_resolve=%llu resolve_stores=%llu resolve_hits=%llu shadow_stores=%llu shadow_hits=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu "
+                "snapshot=%llu color_resolve=%llu resolve_stores=%llu resolve_hits=%llu shadow_stores=%llu shadow_hits=%llu depth_resolve=%llu "
+                "scanout=%llu scanout_hits=%llu migrate=%llu native_internal=%llu preserved=%llu reused=%llu "
                 "clears=%llu folded=%llu standalone=%llu depth_sync=%llu "
                 "queries=%llu releases=%llu dma=%llu flushes=%llu delivered=%llu "
                 "draw_packets=%llu conditional=%llu culled=%llu passed=%llu disabled=%llu gpu_predicated=%llu "
@@ -3335,7 +3341,8 @@ static void logRenderGraph(const G3RenderGraph *graph,uint64_t delivered,bool fi
                 s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
                 s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
                 s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],
-                s->kinds[G3RGColorResolve],s->resolveStores,s->resolveHits,s->shadowStores,s->shadowHits,s->kinds[G3RGDepthResolve],s->internalNative,s->preserved,s->reused,
+                s->kinds[G3RGColorResolve],s->resolveStores,s->resolveHits,s->shadowStores,s->shadowHits,s->kinds[G3RGDepthResolve],
+                s->kinds[G3RGScanout],s->scanoutTableHits,s->kinds[G3RGMigrate],s->internalNative,s->preserved,s->reused,
                 s->kinds[G3RGClear],s->clearLoads,s->clearPasses,s->kinds[G3RGDepthSync],
                 s->kinds[G3RGQuery],s->kinds[G3RGRelease],s->kinds[G3RGDma],s->kinds[G3RGFlush],delivered,
                 p->draws,p->conditional,p->culled,p->passed,p->disabled,p->gpu,p->dispatches,
@@ -3499,12 +3506,17 @@ static int releaseGuest(void *context,G3Release event) {
         // labels with the open generation. An unresolved wait, IB fetch,
         // readback or the end of this CP job always seals pending work.
         G3RGReleaseAction action;
-        if (!g3RGReleasePolicy(event,screen->_strictWaits,&action) ||
-            !g3RGEvent(&screen->_graph,G3RGRelease)) return 0;
-        G3GraphCompletion *receipt=screen->_graphCompletion;
-        uint64_t ordinal=screen->_graph.stats.kinds[G3RGRelease];
+        if (!g3RGReleasePolicy(event,screen->_strictWaits,&action)) return 0;
         G3Reason reason=event.interrupt ? G3Present : G3ReleaseLabel;
         if (action.closePass && ![screen finishGeometry:reason error:&error]) return 0;
+#if G3_PLAY_ASPECT
+        // EOP observes the logical VideoOut, including a deferred scale
+        // from the last geometry batch. Do not force unrelated label cuts.
+        if (screen->_graph.mode && event.interrupt && ![replay flushScanout:&error]) return 0;
+#endif
+        if (!g3RGEvent(&screen->_graph,G3RGRelease)) return 0;
+        G3GraphCompletion *receipt=screen->_graphCompletion;
+        uint64_t ordinal=screen->_graph.stats.kinds[G3RGRelease];
         // Pending labels only order later PM4 work. The guest CPU sees
         // the actual write and interrupt from the ordered completion.
         g3_pending_label(event.address,event.value,event.source,1);
@@ -3994,7 +4006,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #if G3_PLAY_ASPECT
     __weak G3Screen *resizeOwner=self;
     _replay.encodeScanout=^BOOL(id<MTLTexture> source,id<MTLTexture> output,NSError **failure) {
-        return [resizeOwner resizeTexture:source into:output error:failure];
+        return [resizeOwner resizeTexture:source into:output kind:G3RGScanout error:failure];
     };
 #endif
 #if defined(GOW3_IOS_PLAY)

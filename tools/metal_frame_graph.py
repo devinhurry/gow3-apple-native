@@ -265,6 +265,27 @@ def dependencies(job):
     src = writers.get((resource, "color"))
     require(src is not None and src < out["after"], "No final writer before EOP")
     edges.add((src, len(job["nodes"]), resource, "color", "output"))
+    writer = job["nodes"][src]
+    if writer.get("programs") and writer["programs"][0]["op"] == "resize":
+        # An earlier cut can also scale this slot. Only the last stored
+        # version reaches EOP. Follow its sampled version, not draw order.
+        images = writer["images"]
+        require([(i["role"], i["slot"]) for i in images] == [("color", 0), ("sample", 0)],
+                f"Missing scanout bindings e{src}")
+        target, source = images
+        size = [source["width"], source["height"]]
+        extent = [target["width"], target["height"]]
+        require(target["load"] == 0 and target["store"] == 1 and source["root"] != target["root"]
+                and size != extent and writer["programs"][0]["size"] == size + [1]
+                and source["format"] == target["format"] and source["samples"] == target["samples"] == 1
+                and all(out["image"][k] == target[k] for k in ("width", "height", "samples", "format", "mip", "layer")),
+                f"Invalid scanout extent or storage e{src}")
+        key = source["resource"]
+        producers = [a for a, b, r, p, role in edges if (b, r, p, role) == (src, key, "color", "sample")]
+        require(len(producers) == 1 or (src, key, "color", "sample", "external") in inputs,
+                f"Missing scanout source e{src}")
+        job["scaled_output"] = dict(encoder=src, writer=producers[0] if producers else None,
+                                    source=size, output=extent)
     job.update(resources=len(resources), edges=sorted(edges), inputs=sorted(inputs),
                encoder_us=round(sum(n["us"] for n in job["nodes"] if n["us"] is not None), 1),
                draws=sum(n["count"] for n in job["nodes"]))

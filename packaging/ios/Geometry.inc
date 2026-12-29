@@ -2310,6 +2310,15 @@ retryPipeline:
                      (unsigned)draw->index_count,(unsigned)draw->instances,
                      (unsigned)draw->samples_passed,(unsigned)draw->gpu_predicate));
     batch.draws++;
+    // Closing feedback can cut the command buffer, encoding a deferred
+    // scanout. Commit this draw before the cut can consume its sequence.
+    if (_graph.mode) {
+        if (!g3RGCommit(&_graph,&plan,&access)) return NO;
+        if (draw->ps==0xf69be37a6077859aULL) {
+            _graph.stats.filters++;
+            _graph.stats.filtersNative+=plan.native;
+        }
+    }
 #if G3_AIR_GLYPH_ROI
     if (batch.airGlyphNaturalPass) {
         const unsigned pair=g3AirUiGlyphPair(draw);
@@ -2342,13 +2351,6 @@ retryPipeline:
         else
 #endif
         _renderedSlots|=1u<<slot;
-    }
-    if (_graph.mode) {
-        if (!g3RGCommit(&_graph,&plan,&access)) return NO;
-        if (draw->ps==0xf69be37a6077859aULL) {
-            _graph.stats.filters++;
-            _graph.stats.filtersNative+=plan.native;
-        }
     }
     return YES;
 }
