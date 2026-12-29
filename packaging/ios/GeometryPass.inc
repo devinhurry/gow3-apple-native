@@ -6,6 +6,9 @@
 @interface G3DrawPipeline : NSObject {
 @public
     id<MTLRenderPipelineState> state;
+#if defined(G3_HOST_EOP_PROBE)
+    id<MTLRenderPipelineState> rayPipeline;
+#endif
     NSArray *vertexPlan, *fragmentPlan;
     BOOL reduceTextures;
 }

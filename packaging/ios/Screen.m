@@ -2341,6 +2341,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     return true;
 }
 #endif
+#include "RayProbe.inc"
 #include "Geometry.inc"
 #ifdef GOW3_IOS_PLAY
 #include "Compute.inc"

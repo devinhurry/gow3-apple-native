@@ -1369,7 +1369,7 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     return [self snapshotTextureTarget:stamp address:address];
 }
 
-#if G3_AIR_NATIVE_HORPLUS_SPOTS || G3_AIR_GLYPH_ROI
+#if G3_AIR_NATIVE_HORPLUS_SPOTS || G3_AIR_GLYPH_ROI || defined(G3_HOST_EOP_PROBE)
 // These actions do not publish guest state or change query coalescing.
 - (void)onHorReadback:(void (^)(void))readback {
     [_active.post addObject:[^BOOL{ readback(); return YES; } copy]];

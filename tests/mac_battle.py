@@ -902,6 +902,13 @@ def run(args):
         env['G3_CAPTURE_MISSING'] = '1'
     if args.gpu_every:
         env["DM_NVN_GPUPROF"] = f"every:{args.gpu_every}"
+    if args.ray_check or args.ray_compare:
+        lib = Path(args.ray_check or args.ray_compare).resolve(strict=True)
+        if not lib.is_file() or b"G3_RAY_LIBRARY" not in binary.read_bytes():
+            raise ValueError("ray experiments need a local metallib and G3_EOP_PROBE_BUILD=1")
+        env.update(G3_EOP_TRACE="1", G3_RAY_LIBRARY=str(lib), DM_NVN_GPUPROF="3800-5200")
+        if args.ray_check:
+            env["G3_RAY_CHECK"] = "1"
     if args.frame_graph:
         if b"frame-graph.trace" not in binary.read_bytes():
             raise ValueError("--frame-graph requires G3_EOP_PROBE_BUILD=1")
@@ -1028,6 +1035,9 @@ def run(args):
     result["expected_profile_windows"] = len(expected_frames(control.anchor)) if control.anchor is not None else 0
     result["measurement_complete"] = measurement_is_complete(result, control.anchor)
     result["fps_limit_ok"] = args.fps_limit is None or result.get("fps_limit") == args.fps_limit
+    if args.ray_check or args.ray_compare:
+        result.update(diagnostic=True, ray_mode="check" if args.ray_check else "compare",
+                      ray_library_sha256=file_sha256(lib))
     if args.frame_graph:
         result["frame_graph_first_job"] = args.frame_graph
         result["diagnostic"] = True
@@ -1081,6 +1091,9 @@ def main(argv=None):
                       help="override nxnative submission merging for a same-binary comparison")
     live.add_argument("--frame-graph", type=int, metavar="JOB",
                       help="record six consecutive GNM jobs starting at JOB (Mac EOP diagnostic build)")
+    rays = live.add_mutually_exclusive_group()
+    rays.add_argument("--ray-check", metavar="LIB", help="compare the filter chain and composite on the same inputs")
+    rays.add_argument("--ray-compare", metavar="LIB", help="time the filter chain with alternating ABBA jobs")
     live.add_argument("--gpu-every", type=int, default=0,
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
     live.add_argument("--window", action="store_true",
@@ -1128,6 +1141,9 @@ def main(argv=None):
                 return 0 if receipt["complete"] else 1
             print(json.dumps(summarize(f), ensure_ascii=False, indent=2))
         return 0
+    if (args.ray_check or args.ray_compare) and (args.frame_graph is not None or args.gpu_every or
+                                               args.trace_texture_usage or not args.single_sample):
+        parser.error("ray experiments require --single-sample and exclusive GPU profiling")
     if args.frame_graph is not None and (args.frame_graph < 2 or args.gpu_every or args.trace_texture_usage):
         parser.error("--frame-graph needs JOB >= 2 and exclusive access to GPU profiling")
     if args.gpu_every < 0:
