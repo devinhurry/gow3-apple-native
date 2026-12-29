@@ -126,6 +126,24 @@ int main(void) {
     g=(G3RenderGraph){.mode=G3RGObserve};
     assert(!g3RGReuseOption(&g,"1") && g3RGReuseOption(&g,"0"));
     g=(G3RenderGraph){.mode=G3RGMixed};
+    G3RGAccess clear={.writes={8},.writeCount=1}, sync={.reads={8},.readCount=1};
+    assert(!g3RGPlanOperation(&g,G3RGClear,NULL,&p));
+    assert(!g3RGPlanOperation(&g,G3RGDepthSync,&clear,&p));
+    assert(g3RGPlanOperation(&g,G3RGClear,&clear,&p) && g3RGCommit(&g,&p,&clear));
+    assert(!g3RGPlanOperation(&g,G3RGDepthSync,&sync,&p));
+    assert(!g3RGPlanOperation(&g,G3RGClear,&clear,&p));
+    assert(g3RGConsumeClear(&g,8,true));
+    assert(g3RGPlanOperation(&g,G3RGDepthSync,&sync,&p) && p.raw==1);
+    assert(g3RGCommit(&g,&p,&sync) && g.boundary==2);
+    assert(g3RGPlanOperation(&g,G3RGClear,&clear,&p) && g3RGCommit(&g,&p,&clear));
+    g3RGSeal(&g);
+    assert(g3RGConsumeClear(&g,8,false));
+    assert(g.stats.clearLoads==1 && g.stats.clearPasses==1 && !g.stats.planned);
+    assert(!g3RGConsumeClear(&g,8,false) && g.failed);
+    g=(G3RenderGraph){.mode=G3RGMixed};
+    assert(g3RGPlanOperation(&g,G3RGClear,&clear,&p) && g3RGCommit(&g,&p,&clear));
+    assert(!g3RGConsumeClear(&g,9,true) && g.failed);
+    g=(G3RenderGraph){.mode=G3RGMixed};
     // Clear the last sparse entry, the first dense entry and hash
     // collisions. No previous-window reader/writer may survive a boundary.
     for (unsigned count=31;count<=33;count++) {

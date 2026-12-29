@@ -43,7 +43,7 @@ typedef struct {
     G3RGVersion resources[G3RGSlots];
     uint64_t sequence, boundary, lastQuery, owners;
     struct { uint64_t source, image, sequence; bool transient; } copy;
-    uint64_t reusable;
+    uint64_t reusable, pendingClear;
     bool reuseSnapshots;
     G3RGKind lastKind;
     uint16_t occupied[32];
@@ -53,6 +53,7 @@ typedef struct {
         uint64_t jobs, total, planned, native, changes, windows, filters, filtersNative;
         uint64_t raw, war, waw, noBlend, noStencil, joinedTables, postNative;
         uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved, reused;
+        uint64_t clearLoads, clearPasses;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
     } stats;
     bool lastNative, failed;
@@ -130,9 +131,14 @@ static inline bool g3RGPlanOperation(G3RenderGraph *graph,G3RGKind kind,
     *plan=(G3RGPlan){.sequence=graph->sequence+1,.boundary=graph->boundary,.kind=kind,.reason=G3RGOpaque};
     const bool dispatch=g3RGDispatchKind(kind);
     const bool internal=g3RGInternal(kind);
-    if (!access) return !internal && !dispatch && kind!=G3RGGeometry && kind!=G3RGPost;
+    if (!access) return kind==G3RGQuery || kind==G3RGRelease || kind==G3RGDma || kind==G3RGFlush;
+    const bool depth=kind==G3RGClear || kind==G3RGDepthSync;
     if (access->readCount>G3RGInputs || access->writeCount>G3RGOutputs) return false;
-    if (internal) {
+    if (depth) {
+        if (graph->pendingClear || access->feedback) return false;
+        if (kind==G3RGClear && (access->readCount || access->writeCount!=1)) return false;
+        if (kind==G3RGDepthSync && (access->writeCount || access->readCount!=1)) return false;
+    } else if (internal) {
         if (access->readCount!=1 || !access->writeCount || access->feedback ||
             access->writeCount>(kind==G3RGDepthResolve ? 2u : 1u)) return false;
     } else if (dispatch) {
@@ -185,8 +191,9 @@ static inline bool g3RGPlanOperation(G3RenderGraph *graph,G3RGKind kind,
             g3RGMax(&plan->waw,v->writer);
         }
     }
-    if (!internal && !dispatch && kind!=G3RGGeometry && kind!=G3RGPost) plan->reason=G3RGUnsupported;
-    plan->native=graph->mode==G3RGMixed && plan->reason==G3RGReady;
+    if (!depth && !internal && !dispatch && kind!=G3RGGeometry && kind!=G3RGPost) return false;
+    // Depth clear and sync express attachment state, not a draw or dispatch.
+    plan->native=!depth && graph->mode==G3RGMixed && plan->reason==G3RGReady;
     plan->suppressBlend=plan->native && kind==G3RGGeometry && !access->blend;
     plan->suppressStencil=plan->native && kind==G3RGGeometry && !access->stencil;
     plan->joinTables=plan->native && kind==G3RGPost && access->sharedTable;
@@ -245,7 +252,7 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
         graph->lastKind=plan->kind;
     }
     if (g3RGDispatchKind(plan->kind)) graph->stats.dispatchNative+=plan->native;
-    else if (!g3RGInternal(plan->kind)) {
+    else if (plan->kind==G3RGGeometry || plan->kind==G3RGPost) {
         graph->stats.native+=plan->native;
         graph->stats.planned+=plan->reason==G3RGReady;
     }
@@ -265,10 +272,24 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
     graph->stats.noStencil+=plan->suppressStencil;
     // The CPU can immediately observe the transferred bytes. Do not infer
     // guest memory dependencies from transient Metal staging addresses.
-    if (plan->kind==G3RGCopy || plan->kind==G3RGEmbedded) g3RGSeal(graph);
+    if (plan->kind==G3RGClear) graph->pendingClear=access->writes[0];
+    if (plan->kind==G3RGCopy || plan->kind==G3RGEmbedded || plan->kind==G3RGDepthSync) g3RGSeal(graph);
     return true;
 }
 
+
+// The graph owns a pending full clear until exactly one physical pass
+// consumes it. A resource window roll cannot cancel an attachment load.
+static inline bool g3RGConsumeClear(G3RenderGraph *graph,uint64_t target,bool folded) {
+    if (graph->failed || !target || graph->pendingClear!=target) {
+        graph->failed=true;
+        return false;
+    }
+    graph->pendingClear=0;
+    if (folded) graph->stats.clearLoads++;
+    else graph->stats.clearPasses++;
+    return true;
+}
 
 // One successful synchronous guest draw callback owns exactly one graph
 // operation, even when a dispatch produces no guest-visible writes.

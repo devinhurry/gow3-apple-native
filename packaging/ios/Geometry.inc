@@ -1863,6 +1863,8 @@ retryPipeline:
 #endif
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,G3IxRenderEncoder,__LINE__);
+        if (_graph.mode && batch->cleared && !g3RGConsumeClear(&_graph,g3RGKey(depth),true))
+            return g3DrawError(draw,G3IxDepthClear,__LINE__);
         g3OrderDraw(encoder,YES);
         g3ProfileStart(encoder,'R',pass);
         g3ProfileProgram(encoder,"first-ps",draw->ps,draw->width,draw->height,1);

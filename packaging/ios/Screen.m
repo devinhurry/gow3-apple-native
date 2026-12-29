@@ -1396,6 +1396,7 @@ int g3BorrowEopForCopy(const G3Display *sink,int slot) {
     g3ProfileEnd(encoder,0,'R');
     [encoder endEncoding];
     [_replay encoded:@[commands,set,target]];
+    if (_graph.mode && !g3RGConsumeClear(&_graph,g3RGKey(target),false)) return NO;
     [self noteColorWrite:target address:_pendingDepthAddress];
     _pendingDepth=nil;
     return YES;
@@ -2430,7 +2431,8 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         [self invalidateColorResolveAt:draw->address];
     if (draw->depth_sync) {
         id<MTLTexture> z=G3_SURFACE_GET(draw->address);
-        return z.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && [_replay valid:@(draw->address)] && g3Contains(z,draw->width,draw->height);
+        return z.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && [_replay valid:@(draw->address)] &&
+            g3Contains(z,draw->width,draw->height) && g3RGDepthOperation(&_graph,G3RGDepthSync,z);
     }
     if (draw->compute_path==G3CSCopy) return [self transfer:draw error:error];
     if (draw->compute_path==G3CSPrebaked) {
@@ -2471,7 +2473,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         _pendingDepth=target;
         _pendingDepthAddress=draw->address;
         _clear=g3ClearValues(draw->depth,draw->stencil);
-        return YES;
+        return g3RGDepthOperation(&_graph,G3RGClear,target);
     }
     if (target.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB && target.pixelFormat != MTLPixelFormatBGRA8Unorm &&
         target.pixelFormat!=MTLPixelFormatRG16Float && !(draw->input_z && target.pixelFormat==MTLPixelFormatR32Float)) return [self rejectPost:draw stage:G3DualFormat];
@@ -2945,7 +2947,6 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
         if (graph->mode) {
             G3RGKind kind=g3RGGuestKind(draw);
-            if (ok && (kind==G3RGClear || kind==G3RGDepthSync)) ok=g3RGEvent(graph,kind);
             if (!ok) graph->failed=true;
             else if (!g3RGVerifyOwner(graph,before,kind)) {
                 g3RenderLog("render-graph ownership failure expected=%u actual=%u before=%llu after=%llu",
@@ -3027,19 +3028,26 @@ static int finishGeometry(void *context,int wait) {
         else if (ok && wait!=G3_END_PASS) ok=[screen drainFor:reason error:&error];
         // Only a completed GNM job boundary starts a new allocator epoch.
         if (ok && (wait==G3_SEAL || wait==G3_QUERY)) {
+            if (screen->_graph.mode && screen->_graph.pendingClear) {
+                g3RenderLog("render-graph unconsumed depth clear at job boundary");
+                screen->_graph.failed=true;
+                return 0;
+            }
             if (screen->_graph.mode && !(++screen->_graph.stats.jobs%60)) {
                 const __typeof__(screen->_graph.stats) *s=&screen->_graph.stats;
                 g3RenderLog("render-graph mode=%u ops=%llu geometry=%llu eligible=%llu native=%llu changes=%llu "
                             "post=%llu native_post=%llu joined=%llu filter=%llu native_filter=%llu "
                             "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
                             "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
-                            "snapshot=%llu color_resolve=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu",
+                            "snapshot=%llu color_resolve=%llu depth_resolve=%llu native_internal=%llu preserved=%llu reused=%llu "
+                            "clears=%llu folded=%llu standalone=%llu depth_sync=%llu",
                             (unsigned)screen->_graph.mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
                             s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->filters,s->filtersNative,
                             s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
                             s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
                             s->kinds[G3RGEmbedded],s->dispatchNative,s->kinds[G3RGSnapshot],
-                            s->kinds[G3RGColorResolve],s->kinds[G3RGDepthResolve],s->internalNative,s->preserved,s->reused);
+                            s->kinds[G3RGColorResolve],s->kinds[G3RGDepthResolve],s->internalNative,s->preserved,s->reused,
+                            s->kinds[G3RGClear],s->clearLoads,s->clearPasses,s->kinds[G3RGDepthSync]);
             }
             screen->_predicateCounts=nil;
             screen->_depthResolve.source=nil;
