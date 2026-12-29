@@ -1622,6 +1622,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     [table setAddress:data.gpuAddress+offsetof(TransferData,params) atIndex:1];
     [table setAddress:data.gpuAddress+offsetof(TransferData,sizes) atIndex:25];
     NSMutableArray *objects=[NSMutableArray arrayWithObjects:table,set,commands,pipeline,nil];
+    G3RGDispatch work={0};
     id<MTLTexture> output=nil;
     const uint8_t *result=NULL;
     __attribute__((objc_precise_lifetime)) NSMutableData *pixels=_transferScratch;
@@ -1703,6 +1704,10 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
                 [set addAllocation:buffer];
                 [objects addObject:buffer];
                 [objects addObject:view];
+                if (_graph.mode) {
+                    if (i) work.access.writes[work.access.writeCount++]=g3RGKey(view);
+                    else work.access.reads[work.access.readCount++]=g3RGKey(view);
+                }
                 G3_GRAPH(g3GraphImage("transfer",i,view));
                 [table setTexture:view.gpuResourceID atIndex:i];
                 continue;
@@ -1740,25 +1745,33 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         }
         [set addAllocation:image];
         [objects addObject:image];
+        if (_graph.mode) {
+            if (i) work.access.writes[work.access.writeCount++]=g3RGKey(image);
+            else work.access.reads[work.access.readCount++]=g3RGKey(image);
+        }
         G3_GRAPH(g3GraphImage("transfer",i,image));
         [table setTexture:image.gpuResourceID atIndex:i];
         if (i) output=image;
     }
+    if (_graph.mode && !g3RGPlanDispatch(&_graph,draw,&work,NULL)) return NO;
     id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
     if (!encoder) return NO;
     orderedCompute(encoder);
     g3ProfileStart(encoder,'C',nil);
-    [encoder setComputePipelineState:pipeline];
-    [encoder setArgumentTable:table];
     g3ProfileProgram(encoder,"transfer-groups",draw->cs,draw->flat[32],draw->flat[33],1);
 #if defined(G3_HOST_EOP_PROBE)
     if (g3FixedActive()) g3FixedCompute(commands,unbound ? @[] : @[output],NULL,0);
 #endif
-    [encoder dispatchThreadgroups:MTLSizeMake(draw->flat[32],draw->flat[33],1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    if (work.plan.native) g3RGEncodeDispatch(encoder,pipeline,table,&work);
+    else {
+        [encoder setComputePipelineState:pipeline];
+        [encoder setArgumentTable:table];
+        [encoder dispatchThreadgroups:MTLSizeMake(draw->flat[32],draw->flat[33],1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    }
     g3ProfileEnd(encoder,0,'C');
     [encoder endEncoding];
     [_replay encoded:objects];
-    if (unbound || !row || !height) return YES;
+    if (unbound || !row || !height) return !_graph.mode || g3RGCommit(&_graph,&work.plan,&work.access);
     if (prepareDestination) {
         if (![_replay submitTransferPreparing:prepareDestination error:error]) return NO;
     } else if (![self drainFor:G3DispatchReadback error:error]) return NO;
@@ -1797,7 +1810,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
 #ifdef G3_IOS_FIRST_BATTLE
     g3FirstBattleCalibrationTransfer();
 #endif
-    return YES;
+    return !_graph.mode || g3RGCommit(&_graph,&work.plan,&work.access);
 }
 
 - (void)finishPS4Compute {
@@ -1906,6 +1919,12 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
             span=(G3ComputePairSpan){lo,lo+length,epoch,rid,fd};
         }
     }
+    G3RGDispatch work={0};
+    if (_graph.mode) {
+        work.access.reads[work.access.readCount++]=(uintptr_t)(__bridge void *)data;
+        work.access.writes[work.access.writeCount++]=g3RGKey(faces);
+        if (!g3RGPlanDispatch(&_graph,draw,&work,NULL)) return NO;
+    }
     BOOL pair=_ps4ComputeEncoder && commands==_ps4ComputeCommands &&
               g3PS4ComputeSeparate(_ps4ComputeSpan,span) && runtime_memory_metal_generation()==span.epoch;
     if (_ps4ComputeEncoder && !pair) { ++_ps4ComputeRejected; [self finishPS4Compute]; }
@@ -1918,14 +1937,17 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         orderedCompute(encoder);
         g3ProfileStart(encoder,'C',nil);
     }
-    [encoder setComputePipelineState:pipeline];
-    [encoder setArgumentTable:table];
     G3_GRAPH(g3GraphImage("write",0,faces));
     g3ProfileProgram(encoder,"ambient-groups",draw->cs,volume ? 8 : 1,volume ? 4 : 1,volume ? 1 : 6);
 #if defined(G3_HOST_EOP_PROBE)
     if (g3FixedActive()) g3FixedCompute(commands,@[faces],NULL,0);
 #endif
-    [encoder dispatchThreadgroups:(volume ? MTLSizeMake(8,4,1) : MTLSizeMake(1,1,6)) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    if (work.plan.native) g3RGEncodeDispatch(encoder,pipeline,table,&work);
+    else {
+        [encoder setComputePipelineState:pipeline];
+        [encoder setArgumentTable:table];
+        [encoder dispatchThreadgroups:(volume ? MTLSizeMake(8,4,1) : MTLSizeMake(1,1,6)) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    }
     NSArray *references=@[commands,set,table,data,faces,cube,pipeline];
     if (pair) {
         ++_ps4ComputePairs;
@@ -1946,7 +1968,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
 #ifdef G3_IOS_FIRST_BATTLE
     if (volume) [_replay markBattleCalibrationDraw:NO];
 #endif
-    return YES;
+    return !_graph.mode || g3RGCommit(&_graph,&work.plan,&work.access);
 }
 
 
@@ -2686,7 +2708,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     G3RGAccess postAccess;
     if (_graph.mode) {
         postAccess=g3RGPostAccess(target,second,z,image,mask,draw->input_stencil ? _maskPlane : nil,!vertexTable);
-        if (!g3RGPlanDraw(&_graph,G3RGPost,&postAccess,&postPlan)) {
+        if (!g3RGPlanOperation(&_graph,G3RGPost,&postAccess,&postPlan)) {
             g3RenderLog("render-graph invalid post at operation %llu",_graph.sequence+1);
             return NO;
         }
@@ -2913,13 +2935,17 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
         if (!draw->cs && !draw->depth_sync)
             g3AirUiTraceDraw(draw,"stock_draw_requested",slot,slot<16 ? screen->_targets[slot] : nil,nil,NULL,0);
 #endif
+        G3RenderGraph *graph=&screen->_graph;
+        uint64_t before=graph->sequence;
         BOOL ok = [screen drawGuest:draw slot:slot error:&error];
-        if (screen->_graph.mode) {
-            if (!ok) screen->_graph.failed=true;
-            else if (draw->cs || draw->depth_sync || draw->depth_samples) {
-                G3RGKind kind=draw->depth_sync ? G3RGDepthSync : draw->depth_samples ? G3RGClear :
-                    draw->compute_path==G3CSCopy ? G3RGCopy : G3RGCompute;
-                ok=g3RGEvent(&screen->_graph,kind);
+        if (graph->mode) {
+            G3RGKind kind=g3RGGuestKind(draw);
+            if (ok && (kind==G3RGClear || kind==G3RGDepthSync)) ok=g3RGEvent(graph,kind);
+            if (!ok) graph->failed=true;
+            else if (!g3RGVerifyOwner(graph,before,kind)) {
+                g3RenderLog("render-graph ownership failure expected=%u actual=%u before=%llu after=%llu",
+                            (unsigned)kind,(unsigned)graph->lastKind,before,graph->sequence);
+                ok=NO;
             }
         }
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
@@ -3000,10 +3026,13 @@ static int finishGeometry(void *context,int wait) {
                 const __typeof__(screen->_graph.stats) *s=&screen->_graph.stats;
                 g3RenderLog("render-graph mode=%u ops=%llu geometry=%llu eligible=%llu native=%llu changes=%llu "
                             "post=%llu native_post=%llu joined=%llu filter=%llu native_filter=%llu "
-                            "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu",
+                            "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
+                            "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu",
                             (unsigned)screen->_graph.mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
                             s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->filters,s->filtersNative,
-                            s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback);
+                            s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
+                            s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],
+                            s->kinds[G3RGEmbedded],s->dispatchNative);
             }
             screen->_predicateCounts=nil;
             screen->_depthResolve.source=nil;

@@ -2,7 +2,7 @@
 // Called after validated live bindings and before issuing the draw. The live
 // batch retains all objects. The graph stores only numeric dependency keys.
 #pragma once
-#import "RenderGraph.h"
+#import "RenderGraphDispatch.h"
 #import "VertexInput.h"
 #import "DrawState.h"
 #import "TextureUpgrade.h"
@@ -94,5 +94,5 @@ static inline void g3RGEncodePost(id<MTL4RenderCommandEncoder> encoder,BOOL expl
 static inline bool g3RGEvent(G3RenderGraph *graph,G3RGKind kind) {
     if (!graph->mode) return true;
     G3RGPlan plan;
-    return g3RGPlanDraw(graph,kind,NULL,&plan) && g3RGCommit(graph,&plan,NULL);
+    return g3RGPlanOperation(graph,kind,NULL,&plan) && g3RGCommit(graph,&plan,NULL);
 }

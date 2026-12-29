@@ -1719,7 +1719,7 @@ retryPipeline:
     if (_graph.mode) {
         if (draw->index_address && !ib.gpuAddress) return g3DrawError(draw,G3IxIndexBuffer,__LINE__);
         access=g3RGGeometryAccess(draw,target,second,depth,feedback,batch->graphAttachments);
-        if (!g3RGPlanDraw(&_graph,G3RGGeometry,&access,&plan)) {
+        if (!g3RGPlanOperation(&_graph,G3RGGeometry,&access,&plan)) {
             g3RenderLog("render-graph invalid geometry at operation %llu",_graph.sequence+1);
             return NO;
         }

@@ -1007,7 +1007,7 @@ PS4_NATIVE_EXPERIMENT = {
 
 def render_graph_receipt(lines, mode):
     fields = set("mode ops geometry eligible native changes post native_post joined filter native_filter "
-                 "raw war waw no_blend no_stencil visible indirect feedback".split())
+                 "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch".split())
     previous = None
     for line in lines:
         if not line.startswith("render-graph "):
@@ -1015,8 +1015,10 @@ def render_graph_receipt(lines, mode):
         row = dict((k, int(v)) for k, v in (item.split("=") for item in line.split()[1:]))
         if len(line.split()) != len(fields)+1 or row.keys() != fields or min(row.values()) < 0:
             raise ValueError("invalid render graph fields")
+        dispatches = sum(row[key] for key in ("copy", "ambient", "volume", "embedded"))
         if (row["mode"] != {"mixed": 2, "observe": 1}[mode] or
-                not 0 <= row["native"] <= row["eligible"] <= row["geometry"]+row["post"] <= row["ops"] or
+                not 0 <= row["native"] <= row["eligible"] <= row["geometry"]+row["post"] <= row["ops"]-dispatches or
+                row["native_dispatch"] != (dispatches if mode == "mixed" else 0) or
                 row["native"] != (row["eligible"] if mode == "mixed" else 0) or
                 not 0 <= row["joined"] <= row["native_post"] <= min(row["post"], row["native"]) or
                 any(row[k] > row["geometry"] for k in ("filter", "visible", "indirect")) or

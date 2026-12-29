@@ -56,7 +56,7 @@ typedef struct {
         (stage.writtenBuffers && stage.writtenImages)) return NO;
 
     uint64_t generation=runtime_memory_metal_generation();
-    if (generation&1) return NO;
+    if ((generation&1) || stage.buffers>12) return NO;
     G3ComputeView view[12]={0};G3ComputeSpan spans[12]={0};G3ComputeAllocation allocation[12]={0};
     for (unsigned i=0;i<stage.buffers;i++) {
         if (stage.flatSlots&(1u<<i)) continue;
@@ -155,10 +155,22 @@ typedef struct {
         [objects addObject:output];
     } else if (stage.writtenImages) return NO;
     if (runtime_memory_metal_generation()!=generation) return NO;
+    G3RGDispatch work={0};
+    if (_graph.mode) {
+        // Root allocations join guest views whose physical spans overlap.
+        // All inputs were populated from this generation before dispatch.
+        for (unsigned i=0;i<stage.buffers;i++) if (view[i].bytes) {
+            id<MTLBuffer> resource=allocation[g3ComputeRoot(view,i)].data;
+            uint64_t key=(uintptr_t)(__bridge void *)resource;
+            work.access.reads[work.access.readCount++]=key;
+            if (stage.writtenBuffers&(1u<<i)) work.access.writes[work.access.writeCount++]=key;
+        }
+        if (output) work.access.writes[work.access.writeCount++]=g3RGKey(output);
+        if (!g3RGPlanDispatch(&_graph,draw,&work,stage.threads)) return NO;
+    }
     id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
     if (!encoder) return NO;
     orderedCompute(encoder);g3ProfileStart(encoder,'C',nil);
-    [encoder setComputePipelineState:pipeline];[encoder setArgumentTable:table];
     G3_GRAPH(g3GraphImage("write",0,output));
     g3ProfileProgram(encoder,"embedded-compute",draw->cs,draw->compute_groups[0],draw->compute_groups[1],draw->compute_groups[2]);
 #if defined(G3_HOST_EOP_PROBE)
@@ -170,8 +182,13 @@ typedef struct {
         g3FixedCompute(commands,writes,NULL,0);
     }
 #endif
-    [encoder dispatchThreadgroups:MTLSizeMake(draw->compute_groups[0],draw->compute_groups[1],draw->compute_groups[2])
+    if (work.plan.native) g3RGEncodeDispatch(encoder,pipeline,table,&work);
+    else {
+        [encoder setComputePipelineState:pipeline];
+        [encoder setArgumentTable:table];
+        [encoder dispatchThreadgroups:MTLSizeMake(draw->compute_groups[0],draw->compute_groups[1],draw->compute_groups[2])
            threadsPerThreadgroup:MTLSizeMake(stage.threads[0],stage.threads[1],stage.threads[2])];
+    }
     g3ProfileEnd(encoder,0,'C');[encoder endEncoding];[_replay encoded:objects];
     if (![self drainFor:G3DispatchOutputs error:error] || runtime_memory_metal_generation()!=generation) return NO;
     for (unsigned i=0;i<stage.buffers;i++) {
@@ -204,5 +221,6 @@ typedef struct {
         if (!_computeSyncedVolumes) _computeSyncedVolumes=[NSMutableDictionary dictionary];
         _computeSyncedVolumes[@(outputAddress)]=output;
     }
-    return runtime_memory_metal_generation()==generation;
+    return runtime_memory_metal_generation()==generation &&
+           (!_graph.mode || g3RGCommit(&_graph,&work.plan,&work.access));
 }

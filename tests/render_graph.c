@@ -5,7 +5,7 @@
 static G3RGPlan draw(G3RenderGraph *g,G3RGAccess input) {
     G3RGPlan p;
     uint64_t serial=g->sequence;
-    assert(g3RGPlanDraw(g,G3RGGeometry,&input,&p));
+    assert(g3RGPlanOperation(g,G3RGGeometry,&input,&p));
     assert(g->sequence==serial);
     assert(g3RGCommit(g,&p,&input));
     return p;
@@ -42,13 +42,13 @@ int main(void) {
     b.writes[1]=22;
     b.writeCount=2;
     assert(draw(&g,b).reason==G3RGUnsupported);
-    assert(g3RGPlanDraw(&g,G3RGDma,NULL,&p) && g3RGCommit(&g,&p,NULL));
+    assert(g3RGPlanOperation(&g,G3RGDma,NULL,&p) && g3RGCommit(&g,&p,NULL));
     assert(!g.used && g.boundary==g.sequence);
     a.visibility=false;
     p=draw(&g,a);
     assert(!p.raw && !p.war && !p.waw && p.boundary==8 && g.stats.changes==3);
     assert(!g3RGCommit(&g,&p,&a) && g.failed);
-    assert(!g3RGPlanDraw(&g,G3RGGeometry,&a,&p));
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
 
     g=(G3RenderGraph){.mode=G3RGMixed};
     uint64_t offset;
@@ -60,19 +60,42 @@ int main(void) {
     assert(!g3RGCounter(9,2,2,2,&offset,&begin));
     assert(!g3RGCounter(9,2,0,1,&offset,&begin));
     assert(!g3RGCounter(9,2,3,1,&offset,&begin));
-    assert(g3RGPlanDraw(&g,G3RGQuery,NULL,&p) && g3RGCommit(&g,&p,NULL));
+    assert(g3RGPlanOperation(&g,G3RGQuery,NULL,&p) && g3RGCommit(&g,&p,NULL));
     a.visibility=a.predicate=true;
     p=draw(&g,a);
     assert(p.native && p.queryPredecessor==1 && g.stats.indirect==1 && g.stats.visible==1);
-    assert(!g3RGPlanDraw(&g,G3RGPost,&a,&p));
+    assert(!g3RGPlanOperation(&g,G3RGPost,&a,&p));
     a.visibility=a.predicate=false;
     G3RGAccess post={.writes={1},.writeCount=1,.sharedTable=true};
-    assert(g3RGPlanDraw(&g,G3RGPost,&post,&p));
+    assert(g3RGPlanOperation(&g,G3RGPost,&post,&p));
     assert(p.native && p.joinTables && !p.suppressStencil && !p.suppressBlend);
     assert(g3RGCommit(&g,&p,&post));
     post.sharedTable=false;
-    assert(g3RGPlanDraw(&g,G3RGPost,&post,&p) && !p.joinTables);
+    assert(g3RGPlanOperation(&g,G3RGPost,&post,&p) && !p.joinTables);
     assert(g3RGCommit(&g,&p,&post) && g.stats.joinedTables==1 && g.stats.postNative==2);
+    g=(G3RenderGraph){.mode=G3RGMixed};
+    G3RGAccess dispatch={.reads={7},.readCount=1,.writes={7},.writeCount=1};
+    assert(g3RGPlanOperation(&g,G3RGEmbedded,&dispatch,&p) && p.native);
+    assert(g3RGCommit(&g,&p,&dispatch) && !g.used && g.boundary==1);
+    assert(g3RGVerifyOwner(&g,0,G3RGEmbedded));
+    assert(!g3RGPlanOperation(&g,G3RGCopy,NULL,&p));
+    dispatch=(G3RGAccess){0};
+    assert(!g3RGPlanOperation(&g,G3RGVolume,&dispatch,&p));
+    assert(g3RGPlanOperation(&g,G3RGCopy,&dispatch,&p) && p.native);
+    assert(g3RGCommit(&g,&p,&dispatch));
+    dispatch.writeCount=1;
+    dispatch.writes[0]=12;
+    assert(!g3RGPlanOperation(&g,G3RGCopy,&dispatch,&p));
+    assert(g3RGPlanOperation(&g,G3RGAmbient,&dispatch,&p) && p.native);
+    assert(g3RGCommit(&g,&p,&dispatch));
+    assert(g3RGPlanOperation(&g,G3RGVolume,&dispatch,&p) && p.waw==3);
+    assert(g3RGCommit(&g,&p,&dispatch));
+    assert(g.stats.dispatchNative==4 && !g.stats.native && g.stats.total==4);
+    assert(!g3RGVerifyOwner(&g,3,G3RGCopy) && g.failed);
+    g=(G3RenderGraph){.mode=G3RGObserve};
+    assert(g3RGPlanOperation(&g,G3RGEmbedded,&dispatch,&p) && !p.native);
+    assert(g3RGCommit(&g,&p,&dispatch) && !g.stats.dispatchNative);
+    assert(!g3RGVerifyOwner(&g,1,G3RGEmbedded) && g.failed);
     g=(G3RenderGraph){.mode=G3RGMixed};
     // Exercise colliding keys, wrap the window, then read a prior window.
     for (uint64_t i=1;i<4000;i++) {
@@ -84,9 +107,9 @@ int main(void) {
     a.reads[0]=512;
     assert(!draw(&g,a).raw);
     a.readCount=G3RGInputs+1;
-    assert(!g3RGPlanDraw(&g,G3RGGeometry,&a,&p));
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
     a.readCount=0;
     a.writes[0]=0;
-    assert(!g3RGPlanDraw(&g,G3RGGeometry,&a,&p));
+    assert(!g3RGPlanOperation(&g,G3RGGeometry,&a,&p));
     return 0;
 }
