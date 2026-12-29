@@ -169,16 +169,51 @@ def exact_draw_intervals(lines, first, last, raw, *, require_previous=False, blo
             "new_draw_low1_fps":round(low_count*1e9/sum(order[-low_count:]),3) if low_count else None,
             "longest_new_draw_ms":round(max(order)/1e6,3) if order else None,
             **{f"fraction_above_{hz}fps_budget":round(sum(n*hz>1_000_000_000 for n in order)/len(order),5)
-               if order else None for hz in (60,70,90)},
+               if order else None for hz in (60,70,90,120)},
             "worst_sliding_60_output_new_draws_per_second":round(min(sum(x[1] for x in w)*1e9/sum(x[0] for x in w) for w in windows),3),
             "note":"new-draw intervals on the existing VideoOut producer, not physical presented frames"}
+
+
+GPU_WINDOW = re.compile(r"^Metal 4 GPU spans at (\d+)\b")
+GPU_SPANS = re.compile(
+    r" samples=([1-9]\d*) invalid=0 overflow=0 covered_ms=(\d+\.\d+) gap_ms=(\d+\.\d+)"
+    r" max_gap_ms=(\d+\.\d+) after_query_ms=(\d+\.\d+)(?=\s|$)")
+
+
+def replay_coverage(lines, frames):
+    """Use only complete feedback windows aligned with the VideoOut sample.
+
+    Spans are merged within each 60-output window by ReplayTiming.h. Gaps
+    describe that queue only. The maximum is already in absolute ms.
+    """
+    spans = {}
+    for line in lines:
+        header = GPU_WINDOW.match(line)
+        if not header or (frame := int(header[1])) not in frames:
+            continue
+        if frame in spans:
+            return {"complete": False, "duplicate": frame}
+        record = GPU_SPANS.match(line, header.end())
+        if not record:
+            return {"complete": False, "invalid": frame}
+        spans[frame] = (int(record[1]), *map(float, record.groups()[1:]))
+    missing = sorted(set(frames) - spans.keys())
+    if missing or not frames:
+        return {"complete": False, "missing": missing}
+    samples, covered, gaps, longest, query = zip(*(spans[n] for n in frames))
+    return {"complete": True, "samples": sum(samples),
+            "covered_ms_per_output": mean(covered), "gap_ms_per_output": mean(gaps),
+            "max_gap_ms": max(longest), "after_query_gap_ms_per_output": mean(query)}
 
 
 def raw_720_receipt(lines, anchor):
     """Separate exact rendered increments from changed pixels or drawable callbacks."""
     historical = sorted(expected_frames(anchor)) if anchor is not None else []
     frames = [*historical, historical[-1] + 60] if len(historical) == 11 else []
-    return output_receipt(lines, frames)
+    lines = list(lines)
+    result = output_receipt(lines, frames)
+    result["replay_coverage"] = replay_coverage(lines, frames)
+    return result
 
 
 def output_receipt(lines, frames, *, require_previous=False):

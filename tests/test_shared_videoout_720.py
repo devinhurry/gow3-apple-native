@@ -35,6 +35,36 @@ class VideoOut720(unittest.TestCase):
         self.assertEqual(sample["fraction_above_60fps_budget"], .25)
         self.assertEqual(sample["fraction_above_70fps_budget"], .50)
         self.assertEqual(sample["fraction_above_90fps_budget"], .75)
+        self.assertEqual(sample["fraction_above_120fps_budget"], 1)
+
+    def test_120fps_budget_uses_unrounded_nanoseconds(self):
+        times = [1] + [8333333, 8333334] * 30
+        lines = [f"Mac exact output {i}: {t} ns, drawn=1, changed=1, generated=0"
+                 for i, t in enumerate(times, 1)]
+        sample = exact_draw_intervals(lines, 1, len(times), [sum(times), 61, 61])
+        self.assertEqual(sample["fraction_above_120fps_budget"], .5)
+
+    def test_queue_feedback_covers_the_same_twelve_blocks(self):
+        spans = [f"Metal 4 GPU spans at {frame} samples=280 invalid=0 overflow=0 "
+                 f"covered_ms={6+i}.000 gap_ms=1.500 max_gap_ms={4+i}.500 "
+                 "after_query_ms=0.750 query_leads=0"
+                 for i, frame in enumerate(range(3840, 4501, 60))]
+        def receipt(records):
+            lines = [*self.lines(), "Metal 4 GPU spans at 3780 samples=0", *records]
+            result = raw_720_receipt(iter(lines), 3101)
+            self.assertTrue(result["complete"])
+            return result["replay_coverage"]
+
+        self.assertEqual(receipt(reversed(spans)), {
+            "complete": True, "samples": 3360, "covered_ms_per_output": 11.5,
+            "gap_ms_per_output": 1.5, "max_gap_ms": 15.5, "after_query_gap_ms_per_output": .75})
+        self.assertEqual(receipt(spans[:-1]), {"complete": False, "missing": [4500]})
+        self.assertEqual(receipt(spans + spans[:1]), {"complete": False, "duplicate": 3840})
+        for flag, replacement in (("invalid=0", "invalid=1"), ("overflow=0", "overflow=1"),
+                                  ("samples=280", "samples=0"), ("gap_ms=1.500", "")):
+            with self.subTest(flag=flag):
+                bad = spans[0].replace(flag, replacement)
+                self.assertEqual(receipt([bad, *spans[1:]]), {"complete": False, "invalid": 3840})
 
     def lines(self):
         for frame in range(3840,4501,60):
