@@ -1759,6 +1759,18 @@ retryPipeline:
         RAY_CHECK(f==g_ft && (g3Tables[1].images&2));
         g3FixedScene(g3Tables[1].textureOwners[1]);
     }
+    // The two depth consumers downstream of the dual-target effects
+    // pass also read its color. Freeze only color, never the depth slot.
+    if (g3FixedActive() && g3FixedCompareDepth() &&
+        (draw->ps==0x94f82d5549b0d549ULL || draw->ps==0x1b4f84d1cc5f5f9eULL)) {
+        BOOL low=draw->ps==0x94f82d5549b0d549ULL;
+        RAY_CHECK(!batch.encoder && f==g_ft && (g3Tables[1].images&1) &&
+                  ((id<MTLTexture>)g3Tables[1].textureOwners[0]).pixelFormat==MTLPixelFormatR32Float);
+        for (unsigned slot=low ? 1 : 2;slot<=(low ? 1 : 3);++slot) {
+            RAY_CHECK(g3Tables[1].images&(1u<<slot));
+            g3FixedPostColor(_replay.commands,set,slot,g3Tables[1].textureOwners[slot]);
+        }
+    }
     if (entry->rayPipeline && getenv("G3_FIXED_REPLAY")) {
         g3FixedVariant(pipeline,entry->rayPipeline);
     } else if (entry->rayPipeline && !getenv("G3_RAY_CHECK")) {

@@ -33,6 +33,9 @@
     NSHashTable *seen;
     id<MTLTexture> video,scene,sceneView;
     uint64_t sceneID,referenceID;
+    id<MTLTexture> postRoot,postSnapshot,postViews[4];
+    uint64_t postIDs[4];
+    unsigned postSeen;
 }
 @end
 @implementation G3FixedFrame

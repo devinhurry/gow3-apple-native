@@ -842,6 +842,7 @@ def texture_usage_records(lines):
 class FixedController(Controller):
     """Wait for the full movie menu and its first loaded combat prelude."""
     ready = None
+    intro_stream = False
 
     def action(self):
         if self.stage == 3 and not self.opening and self.frame >= self.previous + 210:
@@ -860,8 +861,14 @@ class FixedController(Controller):
             self.error = "first battle DCB did not follow opening skip"
             return
         if self.stage == 4 and not self.anchor and self.ready is None:
-            if (m := REPLAY.match(line)) and 22.8 <= float(m[4]) <= 23.1:
-                self.ready = self.frame
+            # The original prelude moves from 22 to 23 host passes, but
+            # direct depth removes one from both. Anchor to the two guest
+            # seven-DCB sequences instead. The alternating buffer sizes
+            # precede the first battle by the same interval on either path.
+            if re.match(r"^GNM submit \d+ dcb=7 bytes=(31688|31824)\b", line):
+                self.intro_stream = True
+            elif self.intro_stream and re.match(r"^GNM submit \d+ dcb=7 bytes=(40244|40380)\b", line):
+                self.ready = self.frame + 85
         super().feed(line)
 
 
@@ -914,11 +921,11 @@ def fixed_receipt(lines, window, control=None):
                 raise ValueError("invalid GPU feedback")
             timings.append(ms)
         if depth:
-            row = take(rf"fixed depth={job} resolves=(\d+) motion=(\d+) linear=(\d+) bytes=(\d+)")
-            resolves, motion, linear, checked = map(int, row.groups())
+            row = take(rf"fixed depth={job} resolves=(\d+) motion=(\d+) linear=(\d+) bytes=(\d+) colorViews=(\d+)")
+            resolves, motion, linear, checked, views = map(int, row.groups())
             binds = int(take(rf"fixed end={job} sceneBindings=([01])")[1])
             total = motion + linear
-            if (variants != {total} or total > min(passes, draws) or resolves > min(total, dispatches)
+            if (views != 3*binds or variants != {total} or total > min(passes, draws) or resolves > min(total, dispatches)
                     or checked != (motion*640*360 + linear*1280*720)*9):
                 raise ValueError(f"inconsistent direct depth comparison for job {job}")
         elif control == "motion":
@@ -946,7 +953,7 @@ def fixed_receipt(lines, window, control=None):
             frames.append(dict(job=job, draws=draws, raw=raw))
             continue
         if control == "depth-aa":
-            frames.append(dict(job=job, draws=draws, resolves=resolves, motion=motion, linear=linear,
+            frames.append(dict(job=job, draws=draws, resolves=resolves, motion=motion, linear=linear, color_views=views,
                                variants=total, attachment_bytes=checked, scene_bindings=binds))
             continue
         if control not in ("loads", "motion", "depth") and (len(variants) != 1 or not variants <= {0, 5}):
@@ -959,7 +966,7 @@ def fixed_receipt(lines, window, control=None):
                            a_ms=statistics.mean(a for a, b in pairs), b_ms=statistics.mean(b for a, b in pairs),
                            paired_saved_ms=statistics.median(a-b for a, b in pairs)))
         if control == "depth":
-            frames[-1].update(resolves=resolves, motion=motion, linear=linear,
+            frames[-1].update(resolves=resolves, motion=motion, linear=linear, color_views=views,
                               attachment_bytes=checked, scene_bindings=binds)
         elif control == "motion":
             frames[-1].update(motion_inputs=inputs, attachment_bytes=checked, scene_bindings=binds)

@@ -148,9 +148,53 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     fixedFrame=f;
 }
 
-// The scene is still rendered in full. Only the composite samples a
-// snapshot, so no blit, CPU wait or extra encoder enters the timed range.
+// The multi-draw effects pass can vary in its mip-filtered color even
+// with the primary scene pinned. Its destination is later overwritten by
+// VideoOut, so take the snapshot at first use, before the first post draw.
+// A recorder callback runs only on the live submission, outside GPU timing.
+void g3FixedPostColor(id<MTL4CommandBuffer> commands,id<MTLResidencySet> set,unsigned slot,id<MTLTexture> t) {
+    G3FixedFrame *f=fixedFrame;
+    id<MTLTexture> root=t.parentTexture ?: t;
+    FIXED_REQUIRE(f && f->depthPosts && commands && set && slot>=1 && slot<=3 && !f->postIDs[slot]);
+    FIXED_REQUIRE(!root.parentTexture && t.width==1280 && t.height==720 && !t.parentRelativeLevel &&
+                  !t.parentRelativeSlice && t.sampleCount==1 && t.textureType==MTLTextureType2D &&
+                  root.width==t.width && root.height==t.height && t.pixelFormat==MTLPixelFormatBGRA8Unorm);
+    if (slot==1) {
+        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:root.pixelFormat
+                                                           width:t.width height:t.height mipmapped:NO];
+        d.storageMode=MTLStorageModePrivate;
+        d.usage=MTLTextureUsagePixelFormatView|MTLTextureUsageShaderRead;
+        id<MTLTexture> snapshot=[t.device newTextureWithDescriptor:d];
+        FIXED_REQUIRE(snapshot);
+        f->postRoot=root;
+        f->postSnapshot=snapshot;
+        [set addAllocation:snapshot];
+        rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
+            id<MTL4ComputeCommandEncoder> copy=[cb computeCommandEncoder];
+            FIXED_REQUIRE(copy);
+            orderedCompute(copy);
+            [copy copyFromTexture:root sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                      sourceSize:MTLSizeMake(1280,720,1) toTexture:snapshot destinationSlice:0
+                destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+            [copy endEncoding];
+        });
+    }
+    FIXED_REQUIRE(f->postRoot==root);
+    f->postIDs[slot]=t.gpuResourceID._impl;
+    f->postViews[slot]=[f->postSnapshot newTextureViewWithPixelFormat:t.pixelFormat textureType:t.textureType
+                                   levels:NSMakeRange(0,1) slices:NSMakeRange(0,1) swizzle:t.swizzle];
+    FIXED_REQUIRE(f->postIDs[slot] && f->postViews[slot]);
+}
+
+// The scene is still rendered in full. Substitute sampled colors by
+// slot and view ID, without adding any copies to the timed replay.
 static void fixedSceneBinding(uint64_t *value,unsigned slot,BOOL raw,unsigned *hits) {
+    if (slot && slot<=3 && fixedFrame->postIDs[slot] && *value==fixedFrame->postIDs[slot]) {
+        FIXED_REQUIRE(!(fixedFrame->postSeen & (1u<<slot)));
+        fixedFrame->postSeen|=1u<<slot;
+        *value=fixedFrame->postViews[slot].gpuResourceID._impl;
+        return;
+    }
     if (!fixedFrame->sceneID || *value!=fixedFrame->sceneID) return;
     FIXED_REQUIRE(slot==1 && ++*hits==1);
     if (!raw) *value=fixedFrame->referenceID;
@@ -217,6 +261,7 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
     __attribute__((objc_precise_lifetime)) id<MTL4CommandAllocator> allocator=[dev newCommandAllocator];
     id<MTL4CommandBuffer> buffers[128];
     FIXED_REQUIRE(allocator && f->buffers && f->buffers<=128 && !g_rx_enc && !g_rx_npend);
+    f->postSeen=0;
     const rec_t *calls=f->calls.bytes;
     unsigned n=0,changed=0;
     MTL4RenderPassDescriptor *inspect=nil,*motion=nil;
@@ -346,6 +391,7 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
         if (r.op==RO_RE_BEGIN || r.op==RO_CE_BEGIN) FIXED_REQUIRE(g_rx_enc);
     }
     FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n==f->buffers && !inspect && !motion && !post && !nextPost);
+    if (f->depthPosts) FIXED_REQUIRE(f->postSeen==(f->scene ? 14 : 0));
     if (outputs) [set commit];
     g_rx_cb=previous;
     *variants=changed;
@@ -367,6 +413,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     id<MTLDevice> dev=g_q4.device;
     __attribute__((objc_precise_lifetime)) id<MTLResidencySet> set=[dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:NULL];
     FIXED_REQUIRE(set);
+    if (f->postSnapshot) [set addAllocation:f->postSnapshot];
     for (id r in f->resources) [set addAllocation:r];
     for (id r in arena.allAllocations) [set addAllocation:r];
     for (id r in f->written) [set addAllocation:r];
@@ -478,8 +525,8 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         unsigned motion=0;
         for (G3FixedDepth *post in f->depthPosts) motion+=post->stencil!=nil;
         FIXED_REQUIRE(variants==f->depthPosts.count && checked==(motion*640ul*360+(variants-motion)*1280ul*720)*9);
-        fprintf(stderr,"fixed depth=%llu resolves=%lu motion=%u linear=%u bytes=%lu\n",f->job,
-                f->depthComputes.count,motion,variants-motion,checked);
+        fprintf(stderr,"fixed depth=%llu resolves=%lu motion=%u linear=%u bytes=%lu colorViews=%u\n",f->job,
+                f->depthComputes.count,motion,variants-motion,checked,__builtin_popcount(f->postSeen));
     }
     fixedCopy(live,YES,nil);
     fprintf(stderr,"fixed end=%llu sceneBindings=%u\n",f->job,binds);

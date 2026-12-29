@@ -28,6 +28,19 @@ def recording(mode=None):
 
 
 class FixedReplay(unittest.TestCase):
+    def test_prelude_uses_guest_commands_even_when_host_pass_count_changes(self):
+        for low, high in ((31688, 40380), (31824, 40244)):
+            control = battle.FixedController(None)
+            control.stage, control.skip, control.frame = 4, 2200, 3100
+            control.feed(f"GNM submit 3101 dcb=7 bytes={high}")
+            control.feed("Metal 4 replay at 3120 (60 outputs): GPU 4.1 ms, worker wait 1.2 ms, 23.0 passes, 3.0 commits")
+            self.assertIsNone(control.action())
+            control.feed(f"GNM submit 3102 dcb=7 bytes={low}")
+            self.assertIsNone(control.action())
+            control.frame = 3498
+            control.feed(f"GNM submit 3500 dcb=7 bytes={high}")
+            self.assertEqual(control.action(), (3586, ["8000", 3, 128, 128], "prelude"))
+
     def test_post_coverage(self):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as directory:
@@ -42,7 +55,7 @@ class FixedReplay(unittest.TestCase):
             if line.startswith("fixed end="):
                 job = line.split()[1].split("=")[1]
                 n = int(job == "3675")
-                lines.append(f"fixed depth={job} resolves={n} motion={n} linear={n} bytes={n*10368000}")
+                lines.append(f"fixed depth={job} resolves={n} motion={n} linear={n} bytes={n*10368000} colorViews=3")
             lines.append(line.replace("variants=5", "variants=2"))
         window = [675, 30, 2, 2]
         result = battle.fixed_receipt(lines, window, "depth")
@@ -58,6 +71,7 @@ class FixedReplay(unittest.TestCase):
         with self.assertRaises(ValueError):
             battle.fixed_receipt(control, window, "depth")
         for old, new in [("depth=3675", "depth=3705"), ("variants=2", "variants=1"),
+                         ("colorViews=3", "colorViews=2"),
                          ("resolves=1", "resolves=0"), ("resolves=1", "resolves=2"),
                          ("bytes=10368000", "bytes=2073600"), ("motion=1", "motion=0"),
                          ("linear=1", "linear=0"), ("sceneBindings=1", "sceneBindings=0")]:

@@ -14,6 +14,7 @@ void g3FixedDepthPost(id<MTL4CommandBuffer> commands,id<MTLRenderPipelineState> 
 void g3FixedMotionJoin(id<MTL4CommandBuffer> commands,unsigned images);
 BOOL g3FixedPostLoad(id<MTL4CommandBuffer> commands,id<MTLTexture> target,unsigned kind);
 void g3FixedVariant(id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> grey);
+void g3FixedPostColor(id<MTL4CommandBuffer> commands,id<MTLResidencySet> set,unsigned slot,id<MTLTexture> t);
 void g3FixedScene(id<MTLTexture> texture);
 void g3FixedVideo(id<MTLTexture> target);
 void g3FixedCompute(id<MTL4CommandBuffer> commands,NSArray *outputs,void *arguments,size_t length);
