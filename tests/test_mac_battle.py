@@ -1,10 +1,12 @@
-"""Offline tests only: no build, game launch, screenshots or external inputs."""
+"""Offline benchmark tests without a game or player inputs."""
 import contextlib
 import copy
 import io
 import json
 import os
 from pathlib import Path
+import socket
+import subprocess
 import tempfile
 import time
 import unittest
@@ -34,8 +36,8 @@ class PassSplitPolicy(unittest.TestCase):
 
 class FullIntro(unittest.TestCase):
     def test_extra_movie_confirmation_does_not_consume_menu_or_battle_inputs(self):
-        c = battle.Controller(Path("/unused"), credits_movie=True)
-        with mock.patch.object(battle, "write_pad", return_value=True):
+        c = battle.Controller(None, credits_movie=True)
+        with mock.patch.object(battle, "write_pad"):
             for frame, phase in ((1082, "intro"), (1285, "credits"), (1488, "intro"), (1608, "intro")):
                 c.feed(f"GNM flip {frame} index=1 arg=0")
                 self.assertEqual(c.pending[2], phase)
@@ -156,8 +158,8 @@ class Reference(unittest.TestCase):
         self.assertIsNone(result["sampled_texture_cache"])  # old log predates these counters
         self.assertIsNone(result["result_waits"]["reasons"])  # missing logs are not zero waits
         self.assertTrue(any("indexed triangles" in x["message"] for x in result["failures_entire_log"]))
-        control = battle.Controller(Path("/unused"))
-        with mock.patch.object(battle, "write_pad", return_value=True):
+        control = battle.Controller(None)
+        with mock.patch.object(battle, "write_pad"):
             for line in lines:
                 control.feed(line)
                 self.assertIsNone(control.error)
@@ -411,29 +413,47 @@ class Inputs(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
                 run.assert_not_called()
 
-    def test_pad_published_whole_and_never_overwrites_pending(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp)
-            self.assertTrue(battle.write_pad(path, "8000 3 128 128 128 128"))
-            self.assertFalse(battle.write_pad(path, "1000 4 128 128 128 128"))
-            self.assertEqual((path / "pad.txt").read_text(), "8000 3 128 128 128 128\n")
-            self.assertEqual(sorted(p.name for p in path.iterdir()), ["pad.txt"])
+    def test_pad_waits_for_acknowledgement(self):
+        sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
+        with sender, receiver:
+            controller = battle.Controller(sender)
+            controller.feed("GNM flip 1081 index=0 arg=0")
+            controller.feed("GNM flip 1082 index=1 arg=0")
+            packet = receiver.recv(32, socket.MSG_DONTWAIT)
+            self.assertEqual(battle.PAD_PACKET.unpack(packet), (0x2000, 6, 128, 128, 128, 128))
+            controller.feed("GNM flip 1083 index=2 arg=0")
+            with self.assertRaises(BlockingIOError):
+                receiver.recv(32, socket.MSG_DONTWAIT)
+            self.assertTrue(controller.pending)
+
+    def test_native_pad_reader(self):
+        sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
+        with sender, receiver, tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "pad"
+            source = Path(__file__).with_name("bench_pad.c")
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", source, "-o", exe], check=True)
+            battle.write_pad(sender, "8000", 5, 250, 120)
+            packet = battle.PAD_PACKET
+            for malformed in (b"short", bytes(80), packet.pack(0, 0, 128, 128, 128, 128),
+                              packet.pack(0, 1, 128, 128, 128, 256)):
+                sender.send(malformed)
+            subprocess.run([exe], stdin=receiver, check=True, timeout=5)
 
     def test_drift_recorded_and_early_anchor_preserves_battle_inputs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            control = battle.Controller(Path(tmp))
+        sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
+        with sender, receiver:
+            control = battle.Controller(sender)
             control.feed("GNM flip 1081 index=0 arg=0")
-            self.assertEqual((Path(tmp) / "pad.txt").read_text(), "2000 6 128 128 128 128\n")
-            (Path(tmp) / "pad.txt").unlink()
+            self.assertEqual(len(receiver.recv(32, socket.MSG_DONTWAIT)), battle.PAD_PACKET.size)
             control.feed("Pad at frame 1083: buttons=2000 left=128,128 hold=6")
             self.assertIsNone(control.error)
             self.assertEqual(control.issued[-1]["deviation_from_reference"], 1)
-            control = battle.Controller(Path(tmp))
+            control = battle.Controller(sender)
             control.feed("GNM flip 1081 index=0 arg=0")
-            (Path(tmp) / "pad.txt").unlink()
+            self.assertEqual(len(receiver.recv(32, socket.MSG_DONTWAIT)), battle.PAD_PACKET.size)
             control.feed("Pad at frame 1082: buttons=1000 left=128,128 hold=6")
             self.assertIn("pad mismatch", control.error)
-            control = battle.Controller(Path(tmp))
+            control = battle.Controller(sender)
             control.stage = 4
             control.skip = 1957
             control.feed("GNM flip 2000 index=0 arg=0")
@@ -441,7 +461,7 @@ class Inputs(unittest.TestCase):
             self.assertIsNone(control.error)
             self.assertEqual([x["reference_frame"] for x in control.skipped], [1984, 1994])
             control.feed("GNM flip 2004 index=0 arg=0")
-            (Path(tmp) / "pad.txt").unlink()
+            self.assertEqual(len(receiver.recv(32, socket.MSG_DONTWAIT)), battle.PAD_PACKET.size)
             control.feed("Pad at frame 2005: buttons=1000 left=128,128 hold=3")
             self.assertIsNone(control.error)
             self.assertEqual(control.issued[-1]["reference_offset"], 5)
@@ -450,19 +470,29 @@ class Inputs(unittest.TestCase):
         log = reference_path("battle18/play.log")
         if not log.is_file():
             self.skipTest("local battle18 trace not installed")
-        with tempfile.TemporaryDirectory() as tmp:
-            control = battle.Controller(Path(tmp), tolerance=1)
-            with mock.patch.object(battle, "write_pad", return_value=True):
-                for line in log.read_text(errors="replace").splitlines():
-                    control.feed(line)
-                    self.assertIsNone(control.error)
-                self.assertEqual(control.anchor, 2626)
-                self.assertEqual([x["reference_frame"] for x in control.skipped], [2610, 2620])
-                control.feed("GNM flip 2630 index=0 arg=0")
-                control.feed("Pad at frame 2631: buttons=1000 left=128,128 hold=3")
+        control = battle.Controller(None, tolerance=1)
+        with mock.patch.object(battle, "write_pad"):
+            for line in log.read_text(errors="replace").splitlines():
+                control.feed(line)
                 self.assertIsNone(control.error)
-                self.assertEqual(control.issued[-1]["reference_offset"], 5)
-                self.assertEqual(control.issued[-1]["actual"], 2631)
+            self.assertEqual(control.anchor, 2626)
+            self.assertEqual([x["reference_frame"] for x in control.skipped], [2610, 2620])
+            control.feed("GNM flip 2630 index=0 arg=0")
+            control.feed("Pad at frame 2631: buttons=1000 left=128,128 hold=3")
+            self.assertIsNone(control.error)
+            self.assertEqual(control.issued[-1]["reference_offset"], 5)
+            self.assertEqual(control.issued[-1]["actual"], 2631)
+
+    def test_binary_requires_socket_and_capture_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "binary"
+            for flag, missing in ((b"G3_BENCH_NO_AUTO_CAPTURE", "G3_BENCH_PAD_SOCKET"),
+                                  (b"G3_BENCH_PAD_SOCKET", "G3_BENCH_NO_AUTO_CAPTURE")):
+                binary.write_bytes(flag)
+                with self.assertRaisesRegex(ValueError, missing):
+                    battle.check_benchmark_binary(binary)
+            binary.write_bytes(b"x" * (1024 * 1024 - 8) + b"G3_BENCH_PAD_SOCKET G3_BENCH_NO_AUTO_CAPTURE")
+            battle.check_benchmark_binary(binary)
 
     def test_legacy_binary_is_rejected_before_launch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -485,10 +515,11 @@ class Inputs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ("binary", "rom", "shaders", "pair"):
-                (root / name).write_bytes(b"G3_BENCH_NO_AUTO_CAPTURE")
+                (root / name).write_bytes(b"G3_BENCH_NO_AUTO_CAPTURE G3_BENCH_PAD_SOCKET")
 
             class FakePlay:
-                def __init__(self, cwd, mode):
+                def __init__(self, cwd, mode, receiver):
+                    self.receiver = receiver
                     self.directory = Path(cwd)
                     self.mode = mode
                     self.returncode = None
@@ -502,14 +533,11 @@ class Inputs(unittest.TestCase):
                         if pad_event and int(pad_event.group(1)) > 4281:
                             continue  # later inputs in the source trace are outside this plan
                         if pad_event:
-                            deadline = time.monotonic() + 5
-                            pad = self.directory / "pad.txt"
-                            while not pad.exists() and self.returncode is None and time.monotonic() < deadline:
-                                time.sleep(0.001)
-                            if not pad.exists():
+                            self.receiver.settimeout(5)
+                            data = self.receiver.recv(32)
+                            if len(data) != battle.PAD_PACKET.size:
                                 self.returncode = 1
                                 return
-                            pad.unlink()
                         match = battle.REPLAY.match(line)
                         if match:
                             n = int(match.group(1))
@@ -564,7 +592,7 @@ class Inputs(unittest.TestCase):
                     worker = {"no_pixel": 0, "missing_pixel": 1}.get(mode)
                     merge = {"merge_on": 1, "merge_off": 0, "merge_on_missing": 1, "merge_off_observed": 0}.get(mode)
                     run_dir = root / ("run-" + mode)
-                    with mock.patch.dict(battle.os.environ, {"DM_NVN_PASS_SPLIT": "777", "DM_NVN_SUB_MERGE": "1"}), mock.patch.object(battle.subprocess, "Popen", side_effect=lambda *a, **kw: FakePlay(kw["cwd"], mode)) as popen:
+                    with mock.patch.dict(battle.os.environ, {"DM_NVN_PASS_SPLIT": "777", "DM_NVN_SUB_MERGE": "1"}), mock.patch.object(battle.subprocess, "Popen", side_effect=lambda *a, **kw: FakePlay(kw["cwd"], mode, kw["stdin"])) as popen:
                         with contextlib.redirect_stdout(io.StringIO()):
                             rc = battle.main(["run", "--binary", str(root / "binary"), "--rom", str(root / "rom"),
                                               "--shaders", str(root / "shaders"), "--pair", str(root / "pair"),
@@ -582,6 +610,8 @@ class Inputs(unittest.TestCase):
                     self.assertTrue(report["reference_inputs_exact"])
                     self.assertEqual(report["inputs_skipped"], [])
                     self.assertEqual(popen.call_args.kwargs["env"]["G3_BENCH_NO_AUTO_CAPTURE"], "1")
+                    self.assertEqual(popen.call_args.kwargs["env"]["G3_BENCH_PAD_SOCKET"], "1")
+                    self.assertEqual(report["pad_transport"], "unix-dgram")
                     self.assertEqual(popen.call_args.kwargs["env"].get("G3_CAPTURE_MISSING"), "1" if capture else None)
                     self.assertEqual(report["diagnostic"], capture or split is not None or worker is not None or merge is not None)
                     self.assertEqual(report["encode_thread"], worker)

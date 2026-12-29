@@ -66,8 +66,8 @@ class MacTextureOwner(unittest.TestCase):
             for key in ("DM_NVN_SUB_MERGE", "DM_NVN_GPUPROF", "G3_TEXTURE_USAGE_TRACE"):
                 env.pop(key, None)
 
-            def execute(args, recording):
-                case_env = dict(env, DM_NVN_ENC_THREAD=str(recording))
+            def execute(args, recording, reuse=1):
+                case_env = dict(env, DM_NVN_ENC_THREAD=str(recording), G3_EXPOSURE_REUSE=str(reuse))
                 run = subprocess.run([binary, *args], text=True, capture_output=True,
                                      timeout=30, env=case_env)
                 if run.returncode == 77:
@@ -93,3 +93,4 @@ class MacTextureOwner(unittest.TestCase):
                         self.assertIn(f"PASS: same root and disjoint hits {suffix}", output)
                         for kind in ("bgra", "rg16", "depth", "remap", "mapping"):
                             self.assertIn(f"PASS: independent {kind} invalidates overlap {suffix}", output)
+            self.assertIn("PASS: exposure reuse disabled", execute(["ownership", "adaptive", "1"], 1, reuse=0))

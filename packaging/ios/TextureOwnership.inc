@@ -301,6 +301,33 @@ static id<MTLTexture> g3SurfaceReject(G3SurfaceFailure *failure,G3IndexedStage s
     return nil;
 }
 
+// Only these four private intermediate sizes participate. The final
+// shared 1x1 stays live for ordered CPU readback.
+static unsigned g3ExposureSlot(G3PlayExtent size) {
+    if (size.width==640 && size.height==360) return 0;
+    if (size.width==320 && size.height==270) return 1;
+    if (size.width==40 && size.height==45) return 2;
+    if (size.width==8 && size.height==9) return 3;
+    return G3ExposureTargets;
+}
+
+- (void)detachExposure:(id<MTLTexture>)old {
+    if (old.pixelFormat!=MTLPixelFormatRG16Float || old.parentTexture || old.buffer || old.heap ||
+        old.storageMode!=MTLStorageModePrivate || old.textureType!=MTLTextureType2D ||
+        old.sampleCount!=1 || old.mipmapLevelCount!=1 || g3TextureContent(old)) return;
+    unsigned stage=g3ExposureSlot(g3LogicalSize(old));
+    if (stage>=G3ExposureTargets || (stage==3 && (old.width!=8 || old.height!=9))) return;
+    MTLTextureUsage usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget|MTLTextureUsagePixelFormatView;
+    if (stage==3) usage|=MTLTextureUsageShaderWrite;
+    if (old.usage!=usage) return;
+    // A second guest name or any mapped view still owns this allocation.
+    for (uint32_t i=0;i<_surfaceMap.cap;++i) {
+        id<MTLTexture> t=(__bridge id)_surfaceMap.vals[i];
+        if (t && g3TextureRoot(t)==old) return;
+    }
+    [_replay retireExposure:old stage:stage];
+}
+
 - (id<MTLTexture>)surface:(const G3Draw *)draw policy:(unsigned)policy failure:(G3SurfaceFailure *)failure {
     MTLPixelFormat format = draw->depth_samples ? MTLPixelFormatDepth32Float_Stencil8 :
         draw->format == 0x61714 ? MTLPixelFormatRG16Float :
@@ -330,37 +357,47 @@ static id<MTLTexture> g3SurfaceReject(G3SurfaceFailure *failure,G3IndexedStage s
         return target;
     }
     // Both surface and physical range maps grow on insertion. A guest
-    // address count says nothing about available Metal storage. Allocate
-    // through newRenderTexture and keep existing targets for later loads.
+    // address count says nothing about available Metal storage. Preserve
+    // the prior mapping until registration succeeds, even on a pool hit.
     if (![_device supportsTextureSampleCount:samples]) return g3SurfaceReject(failure,G3IxSurfaceUnsupportedSamples);
     G3PlayExtent logical={draw->width,draw->height},size=logical;
 #if G3_PLAY_ASPECT
     size=g3SceneTarget(_guestSize,_scene,logical);
 #endif
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
-                                                        width:size.width height:size.height mipmapped:NO];
-    desc.storageMode = MTLStorageModePrivate;
-    desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-    desc.usage |= MTLTextureUsagePixelFormatView;
-#if G3_PLAY_ASPECT
-    // The last two exposure targets can be produced by a single dispatch.
-    // Incomplete draws can still use them as ordinary render attachments.
-    if (format==MTLPixelFormatRG16Float && samples==1 &&
-        ((size.width==8 && size.height==9) || (size.width==1 && size.height==1)))
-        desc.usage|=MTLTextureUsageShaderWrite;
-#endif
-    if (format==MTLPixelFormatRG16Float && draw->width==1 && draw->height==1)
-        desc.storageMode=MTLStorageModeShared;
-    if (samples>1) {
-        desc.textureType = MTLTextureType2DMultisample;
-        desc.sampleCount = samples;
-    }
     NSUInteger extent;
     if (!g3TextureSurfaceBytes(draw->width,draw->height,guest,&extent)) return g3SurfaceReject(failure,G3IxSurfaceSize);
-    desc.usage=g3TextureUsageForSurface(_textureUsageMode,_textureApple5,desc,draw->depth_samples!=0);
-    target = [self newRenderTexture:desc];
+    unsigned stage=G3ExposureTargets;
+#if G3_PLAY_ASPECT
+    if (format==MTLPixelFormatRG16Float && policy==G3SurfaceDiscardStale && guest==1 &&
+        !draw->context && draw->vertex_count==3 && !draw->post_blend && !draw->texture && _replay.reuseExposure)
+        stage=g3ExposureSlot(logical);
+#endif
+    target=stage<G3ExposureTargets ? [_replay takeExposure:stage width:size.width height:size.height] : nil;
+    BOOL reused=target!=nil;
+    if (!target) {
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                            width:size.width height:size.height mipmapped:NO];
+        desc.storageMode = MTLStorageModePrivate;
+        desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        desc.usage |= MTLTextureUsagePixelFormatView;
+#if G3_PLAY_ASPECT
+        // The last two exposure targets can be produced by a single dispatch.
+        // Incomplete draws can still use them as ordinary render attachments.
+        if (format==MTLPixelFormatRG16Float && samples==1 &&
+            ((size.width==8 && size.height==9) || (size.width==1 && size.height==1)))
+            desc.usage|=MTLTextureUsageShaderWrite;
+#endif
+        if (format==MTLPixelFormatRG16Float && draw->width==1 && draw->height==1)
+            desc.storageMode=MTLStorageModeShared;
+        if (samples>1) {
+            desc.textureType = MTLTextureType2DMultisample;
+            desc.sampleCount = samples;
+        }
+        desc.usage=g3TextureUsageForSurface(_textureUsageMode,_textureApple5,desc,draw->depth_samples!=0);
+        target = [self newRenderTexture:desc];
+    }
     if (target) {
-        g3TagScene(target,logical);
+        if (!reused) g3TagScene(target,logical);
         BOOL minimal=!(target.usage&MTLTextureUsagePixelFormatView);
         if (_textureUsageMode==G3TextureAdaptive) {
             if (![self installAdaptiveSurface:target address:draw->address bytes:extent upgradeable:minimal])
@@ -371,8 +408,11 @@ static id<MTLTexture> g3SurfaceReject(G3SurfaceFailure *failure,G3IndexedStage s
             G3_SURFACE_PUT(draw->address,target);
             [self invalidateColorResolveAt:draw->address];
         }
-        if (_traceFetch || _textureUsageTrace) { ++_textureAllocated; _textureMinimal+=minimal; }
-        if (_textureUsageTrace && _textureAllocated<=192)
+        if (stage<G3ExposureTargets && prior) [self detachExposure:prior];
+        if (reused) {
+            if (_traceFetch) ++_textureReused;
+        } else if (_traceFetch || _textureUsageTrace) { ++_textureAllocated; _textureMinimal+=minimal; }
+        if (!reused && _textureUsageTrace && _textureAllocated<=192)
             printf("G3 texuse alloc %lux%lu format=%lu usage=%lu storage=%lu samples=%lu parent=%d minimal=%d\n",
                    target.width,target.height,(NSUInteger)target.pixelFormat,(NSUInteger)target.usage,
                    (NSUInteger)target.storageMode,target.sampleCount,target.parentTexture!=nil,minimal);

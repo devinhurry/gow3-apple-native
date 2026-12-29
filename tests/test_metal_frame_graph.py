@@ -122,6 +122,33 @@ class FrameGraph(unittest.TestCase):
         node["programs"][0]["size"][2] = 1
         self.assertEqual(graph.stage(node, set()), "时域深度提取")
 
+    def test_scene_color_follows_only_the_resolved_slot_and_loaded_versions(self):
+        def color(name, slot=0, samples=2, store=1):
+            return dict(resource=name, role="color", slot=slot, samples=samples, store=store)
+
+        def render(*images):
+            return dict(kind="R", programs=[], images=list(images))
+
+        nodes = [render(color("scene")), render(color("scene")), render(color("scene")),
+                 render(color("scene", store=3), color("other", 1, store=3),
+                        dict(resource="flat", role="resolve", slot=0),
+                        dict(resource="unused", role="resolve", slot=1)),
+                 dict(kind="R", id=4, programs=[dict(shader="475a4146e3a74097")])]
+        # Reusing the same storage after a clear must not classify the old pass.
+        edges = [(1, 2, "scene", "color", "load"), (2, 3, "scene", "color", "load"),
+                 (3, 4, "flat", "color", "ps")]
+        job = dict(nodes=nodes, edges=edges)
+        self.assertEqual(graph.scene_color_writers(job), {1: {"scene"}, 2: {"scene"}, 3: {"scene"}})
+        nodes[3]["images"][0]["store"] = 1
+        self.assertEqual(graph.scene_color_writers(job), {})
+        nodes[3]["images"][2]["role"] = "tile"
+        self.assertEqual(graph.scene_color_writers(job), {1: {"scene"}, 2: {"scene"}, 3: {"scene"}})
+        nodes[3]["images"][0]["store"] = 3
+        self.assertEqual(graph.scene_color_writers(job), {})
+        # A direct single-sample writer needs no resolve.
+        nodes[3] = render(color("flat", samples=1))
+        self.assertEqual(graph.scene_color_writers(job), {3: {"flat"}})
+
     def test_exposure_tail_tracks_both_outputs(self):
         images = [dict(role=role, slot=i, width=w, height=h, samples=1, root=str(i), format=65)
                   for i, (role, w, h) in enumerate([("sample", 40, 45), ("write", 8, 9), ("write", 1, 1)])]

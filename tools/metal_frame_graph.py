@@ -456,17 +456,54 @@ def color_resolves(job):
     return rows
 
 
-def annotate(job):
-    job["color_resolves"] = color_resolves(job)
-    # Identify scene colour from the actual inputs to the volume/composite draw.
+def scene_color_writers(job):
+    """Trace the composite's sampled versions through resolves and attachment loads."""
     consumers = {n["id"] for n in job["nodes"] if n["programs"] and
                  n["programs"][0]["shader"] == "475a4146e3a74097"}
-    main = {r for src, dst, r, plane, role in job["edges"] if dst in consumers and
-            role == "ps" and plane == "color" and job["nodes"][src]["kind"] == "R"}
+    pending, loads = [], {}
+    for src, dst, resource, plane, role in job["edges"]:
+        if plane != "color":
+            continue
+        if role == "ps" and dst in consumers:
+            pending.append((src, resource))
+        elif role == "load":
+            loads[dst, resource] = src
+
+    writers = defaultdict(set)
+    while pending:
+        src, resource = pending.pop()
+        node = job["nodes"][src]
+        if node["kind"] != "R":
+            continue
+        # A resolve writes a different allocation. Match its own attachment
+        # slot, then follow only the version actually loaded by this pass.
+        images = node["images"]
+        stores = {i["slot"]: ((1,) if i["role"] == "tile" else (2, 3)) for i in images
+                  if i["role"] in ("resolve", "tile") and i["resource"] == resource}
+        for target in images:
+            if target["role"] != "color":
+                continue
+            root = target["resource"]
+            if stores:
+                if target["samples"] <= 1 or target["store"] not in stores.get(target["slot"], ()):
+                    continue
+            elif root != resource:
+                continue
+            if root in writers[src]:
+                continue
+            writers[src].add(root)
+            if (src, root) in loads:
+                pending.append((loads[src, root], root))
+    return writers
+
+
+def annotate(job):
+    job["color_resolves"] = color_resolves(job)
+    main = scene_color_writers(job)
     groups = {}
     alternating = ping_pong(job)
     for n in job["nodes"]:
-        title = stage(n, main)
+        title = stage(n, main[n["id"]])
         if n["id"] in alternating:
             color = next(i for i in n["images"] if i["role"] == "color")
             title = f'{color["width"]}×{color["height"]} 交替读写'

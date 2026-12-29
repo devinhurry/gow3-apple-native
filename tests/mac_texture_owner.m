@@ -1067,6 +1067,76 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     CHECK(other && other!=held);
     CHECK([_replay submit:YES error:&error]);
     printf("PASS: ordered feedback, capture and pressure mode=%u recording=%d\n",mode,recording);
+    _textureCapture=nil;
+    _graph=(G3RenderGraph){0};
+
+    // Exposure ping-pongs two guest addresses through four private sizes.
+    // A reader in a later flight must delay recycling even after the writer retired.
+    G3Draw exposure={.address=0x30000,.width=40,.height=45,.format=0x61714,.color_samples=1,.vertex_count=3};
+    G3Draw block=exposure;
+    block.width=8; block.height=9;
+    id<MTLTexture> original=[self surface:&exposure];
+    CHECK(original && [self clearTexture:original address:exposure.address depth:NO mappingChange:0 error:&error]);
+    CHECK([_replay begin:&error]);
+    [_replay.residency addAllocation:pixels];
+    [_replay.residency addAllocation:original];
+    copy=[_replay.commands computeCommandEncoder];
+    CHECK(copy);
+    orderedCompute(copy);
+    [copy copyFromTexture:original sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+               sourceSize:MTLSizeMake(1,1,1) toBuffer:pixels destinationOffset:0
+     destinationBytesPerRow:256 destinationBytesPerImage:256];
+    [copy endEncoding];
+    [_replay encoded:@[pixels,original]];
+    failMapping=YES;
+    CHECK(![self surface:&block] && G3_SURFACE_GET(exposure.address)==original);
+    failMapping=NO;
+    id<MTLTexture> tiny=[self surface:&block];
+    CHECK(tiny && (tiny.usage&MTLTextureUsageShaderWrite));
+    G3Draw second=exposure;
+    second.address=0x32000;
+    id<MTLTexture> busy=[self surface:&second];
+    CHECK(busy && busy!=original);
+    CHECK([_replay submit:YES error:&error] && *(uint32_t *)pixels.contents==0x3c003800);
+    CHECK([_replay begin:&error]);
+    id<MTLTexture> nextExposure=[self surface:&exposure];
+    CHECK(nextExposure && (nextExposure==original)==_replay.reuseExposure);
+    if (!_replay.reuseExposure) {
+        CHECK([_replay submit:YES error:&error]);
+        puts("PASS: exposure reuse disabled");
+        return YES;
+    }
+    CHECK([self validColorSource:original address:exposure.address] && ![self validColorSource:tiny address:exposure.address]);
+    // A view at another address keeps its parent live beyond the next fence.
+    id<MTLTexture> aliasView=[original newTextureViewWithPixelFormat:original.pixelFormat];
+    CHECK(aliasView && aliasView.parentTexture==original);
+    G3_SURFACE_PUT(0x34000,aliasView);
+    CHECK([self surface:&block] && [self readableCopy:input]);
+    CHECK([_replay submit:YES error:&error] && [_replay begin:&error]);
+    id<MTLTexture> separate=[self surface:&exposure];
+    CHECK(separate && separate!=original && G3_SURFACE_GET(0x34000)==aliasView);
+    G3_SURFACE_REMOVE(0x34000);
+    G3Draw last=block;
+    last.width=last.height=1;
+    id<MTLTexture> readback=[self surface:&last];
+    CHECK(readback && readback.storageMode==MTLStorageModeShared);
+    _guestSize=(G3PlayExtent){1280,720};
+    _scene=(G3PlayExtent){960,540};
+    G3Draw halfSize=exposure;
+    halfSize.width=640; halfSize.height=360;
+    id<MTLTexture> scaled=[self surface:&halfSize];
+    CHECK(scaled.width==480 && scaled.height==270);
+    CHECK([self surface:&block] && [self readableCopy:input]);
+    CHECK([_replay submit:YES error:&error] && [_replay begin:&error]);
+    _scene=_guestSize;
+    id<MTLTexture> native=[self surface:&halfSize];
+    CHECK(native!=scaled && native.width==640 && native.height==360);
+    CHECK([self surface:&block] && [self readableCopy:input]);
+    CHECK([_replay submit:YES error:&error] && [_replay begin:&error]);
+    CHECK([_replay reclaimSampledTextures]>=native.allocatedSize);
+    id<MTLTexture> afterExposurePressure=[self surface:&halfSize];
+    CHECK(afterExposurePressure && afterExposurePressure!=native);
+    CHECK([_replay submit:YES error:&error]);
     printf("PASS: 193 surfaces and scaled readback mode=%u recording=%d\n",mode,recording);
     return YES;
 }

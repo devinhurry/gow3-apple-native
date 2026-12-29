@@ -43,7 +43,9 @@ kernel void g3_exposure_tail(texture2d<float,access::read> image [[texture(0)]],
     // the second reduction consumes it directly from threadgroup memory.
     half2 pixel=half2(peak,narrow(mean));
     blocks.write(half4(pixel,0,1),pos);
-    values[8-pos.y][pos.x]=pixel;
+    // The 1x1 draw samples at v=0.5 with offsets -4/9 through +4/9.
+    // Accumulate in physical block order. The source flip is already in base.
+    values[pos.y][pos.x]=pixel;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (pos.x==0) {
         float4 a,b;

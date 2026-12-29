@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'packaging/ios'))
 sys.path.insert(0, str(ROOT / 'tools'))
 from aot import aot_options
-from bone_msl import bone_kernel, light_kernel, scalar_row
+from bone_msl import bone_kernel, light_kernel, light_range_kernel, scalar_row
 import particle_mode
 import shader_tuning as tune
 import wad_budget
@@ -186,6 +186,35 @@ class Tuning(unittest.TestCase):
                 tune.tune(source.replace("2.75", "2.5", 1).encode(), name, options)
             for excluded in ("clip_g3_a43ce4308634f5c0_0", name[5:]):
                 self.assertEqual(tune.tune(source.encode(), excluded, options), source.encode())
+
+    def test_bounded_lights_check_each_range_before_the_loop(self):
+        with patch.dict(os.environ, G3_OFFLINE_TUNE="bounded_lights,lighting,offsets"):
+            self.assertIn("bounded_lights", tune.enabled())
+            for invalid in ("bounded_lights,lighting", "bounded_lights,offsets",
+                            "bounded_lights,lighting,offsets,falloff", "bounded_lights,lighting,offsets,packed_lights",
+                            "bounded_lights,lighting,offsets,saturated_lights"):
+                os.environ["G3_OFFLINE_TUNE"] = invalid
+                with self.assertRaises(ValueError):
+                    tune.enabled()
+
+        source = light_range_kernel()
+        name = "clip_g3_53949bccdadafb01_1"
+        with patch.object(tune, "FALLOFF_GRAPHS", {tune.falloff_graph(source)}):
+            out = tune.tune(source.encode(), name, ["bounded_lights"]).decode()
+            self.assertEqual(out.count("for (;;)"), 10)
+            self.assertEqual(out.count("float weight = 33.0f;"), 10)
+            self.assertEqual(out.count("packed_uint4"), 8)
+            self.assertEqual(out.count("packed_uint3"), 2)
+            for i in range(5):
+                guard = f"buf3_dword_off == 0u && _{10+i} <= _{30+i} && _{30+i} <= ssbo_4BufferSize / 48u"
+                part = out.split(guard)[1].split(f"    output[5*i+{i}]")[0]
+                fast, slow = part.split("\n    else\n")
+                self.assertIn("packed_uint4", fast)
+                self.assertNotIn("packed_uint4", slow)
+                self.assertIn("ssbo_4.data[addr0 + buf3_dword_off]", slow)
+                self.assertEqual(part.count(f"_{10+i} + 1u;"), 2)
+            with self.assertRaisesRegex(ValueError, "light loops"):
+                tune.tune(source.replace("48u", "44u", 1).encode(), name, ["bounded_lights"])
 
     def test_saturated_lights_is_explicit_and_requires_packed_reads(self):
         with patch.dict(os.environ, G3_OFFLINE_TUNE="lighting,offsets,packed_lights,saturated_lights"):

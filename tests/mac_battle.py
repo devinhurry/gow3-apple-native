@@ -13,7 +13,7 @@ relative to the acknowledged OPENINGINT skip. If loading finishes earlier,
 past presses are recorded as missed and later battle inputs still follow the
 large-DCB anchor. Input acknowledgements and frame deviations are recorded.
 GNM flip lines are submission notices, not display callbacks; they are only
-used to arm the pad file and find the anchor.
+used to send pad commands and find the anchor.
 
 Host drawn/output rates do not use image differences. Separately, benchmark
 mode reports pixel-changing outputs and the cost of comparing them. Neither
@@ -33,10 +33,11 @@ import plistlib
 from pathlib import Path
 import queue
 import re
+import socket
 import statistics
+import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
@@ -768,27 +769,22 @@ def summarize(lines, anchor=None):
             "valid_window": bool(profile_frame >= end and replay and host_seconds)}
 
 
-def write_pad(directory, command):
-    """Publish one whole pad.txt without overwriting an unconsumed command."""
-    pad = directory / "pad.txt"
-    fd, temporary = tempfile.mkstemp(prefix=".pad-", dir=directory)
-    try:
-        with os.fdopen(fd, "w", encoding="ascii") as f:
-            f.write(command + "\n")
-        try:
-            os.link(temporary, pad)  # atomic and fails if the previous pad is pending
-            return True
-        except FileExistsError:
-            return False
-    finally:
-        os.unlink(temporary)
+# One native-endian local datagram. The child polls it from the output
+# callback without touching storage. See BenchPad.h.
+PAD_PACKET = struct.Struct("=6I")
+
+
+def write_pad(channel, buttons, hold, x, y):
+    packet = PAD_PACKET.pack(int(buttons, 16), hold, x, y, 128, 128)
+    if channel.send(packet) != len(packet):
+        raise OSError("incomplete benchmark pad message")
 
 
 class Controller:
-    def __init__(self, directory, tolerance=0, *, credits_movie=False):
+    def __init__(self, channel, tolerance=0, *, credits_movie=False):
         self.credits_movie = credits_movie
         self.credits_skipped = False
-        self.directory, self.tolerance = directory, tolerance
+        self.channel, self.tolerance = channel, tolerance
         self.frame = 0
         self.credits = self.opening = False
         self.stage = 0
@@ -887,20 +883,22 @@ class Controller:
         action = self.action()
         if action and not self.pending and self.frame >= action[0] - 1:
             target, (buttons, hold, x, y), phase = action
-            if write_pad(self.directory, f"{buttons} {hold} {x} {y} 128 128"):
-                self.pending = action
+            write_pad(self.channel, buttons, hold, x, y)
+            self.pending = action
 
 
-def binary_supports_no_auto_capture(binary):
-    # The legacy harness always captures frame 1, even with interval=0. Newer
-    # harnesses advertise the explicit no-automatic-capture environment key.
+def check_benchmark_binary(binary):
+    required = {b"G3_BENCH_NO_AUTO_CAPTURE", b"G3_BENCH_PAD_SOCKET"}
     with open(binary, "rb") as f:
         tail = b""
         while chunk := f.read(1024 * 1024):
-            if b"G3_BENCH_NO_AUTO_CAPTURE" in tail + chunk:
-                return True
-            tail = chunk[-64:]
-    return False
+            data = tail + chunk
+            required = {key for key in required if key not in data}
+            if not required:
+                return
+            tail = data[-64:]
+    missing = ", ".join(sorted(key.decode() for key in required))
+    raise ValueError(f"rebuild play-test for the battle benchmark, missing {missing}")
 
 
 def benchmark_environment(user, directory, *, fps_limit=None):
@@ -1371,6 +1369,12 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
 
 
 def run(args):
+    sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
+    with sender, receiver:
+        return run_connected(args, sender, receiver)
+
+
+def run_connected(args, sender, receiver):
     binary, rom, shaders, pair, bundle = [Path(x).resolve() for x in
                                          (args.binary, args.rom, args.shaders, args.pair, args.bundle)]
     for p in (binary, rom, shaders, pair):
@@ -1378,8 +1382,7 @@ def run(args):
             raise ValueError(f"missing file: {p}")
     if not bundle.is_dir():
         raise ValueError(f"missing bundle directory: {bundle}")
-    if not binary_supports_no_auto_capture(binary):
-        raise ValueError("play-test always takes an initial screenshot; use a binary with G3_BENCH_NO_AUTO_CAPTURE support")
+    check_benchmark_binary(binary)
     directory = Path(args.run_dir).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     if any(directory.iterdir()):
@@ -1457,13 +1460,14 @@ def run(args):
             env.update(G3_FRAME_GRAPH="1", G3_EOP_TRACE="1",
                        DM_NVN_GPUPROF=f"{args.frame_graph}-{args.frame_graph+5}")
     command = [str(binary), str(rom), str(shaders), str(pair), str(bundle), str(user)]
+    env["G3_BENCH_PAD_SOCKET"] = "1"
     controller = FixedController if (args.fixed_window or args.frame_graph == "battle") and args.credits_movie else Controller
-    control = controller(directory, args.frame_tolerance, credits_movie=args.credits_movie)
+    control = controller(sender, args.frame_tolerance, credits_movie=args.credits_movie)
     started = time.monotonic()
     messages = queue.Queue()
     end_requested = False
     reason = None
-    proc = subprocess.Popen(command, cwd=directory, env=env, stdout=subprocess.PIPE,
+    proc = subprocess.Popen(command, cwd=directory, env=env, stdin=receiver, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
 
     def read_output():
@@ -1510,7 +1514,6 @@ def run(args):
                         reason = "battle input sequence incomplete at end of window"
                         break
                     # The helper already understands these local control files.
-                    # Only pad.txt carries gameplay input.
                     if args.capture_end:
                         (directory / "snapshot").touch()
                     (directory / "finish").touch()
@@ -1544,7 +1547,8 @@ def run(args):
     usage_selection=texture_stats["selection"] or {}
     usage_ok=args.texture_usage is None or (usage_selection.get("requested")==args.texture_usage and
         usage_selection.get("actual")==args.texture_usage and usage_selection.get("reason")=="none")
-    result.update({"credits_movie": args.credits_movie, "rom_bytes": rom.stat().st_size, "run_note": args.note,
+    result.update({"pad_transport": "unix-dgram", "credits_movie": args.credits_movie,
+                   "rom_bytes": rom.stat().st_size, "run_note": args.note,
                    "texture_usage_requested": args.texture_usage,
                    "texture_usage_actual": usage_selection.get("actual"),
                    "texture_usage_ok": usage_ok, "texture_usage_stats":texture_stats,
