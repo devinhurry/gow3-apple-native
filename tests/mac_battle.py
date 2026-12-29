@@ -1005,6 +1005,17 @@ PS4_NATIVE_EXPERIMENT = {
 }
 
 
+def battle_graph_window(lines):
+    rows = [line.strip() for line in lines if line.startswith("battle graph ")]
+    hit = re.fullmatch(r"battle graph anchor=(\d+) first=(\d+) last=(\d+)", rows[0]) if len(rows)==1 else None
+    if not hit:
+        raise ValueError("missing or duplicate battle graph trigger")
+    anchor, first, last = map(int, hit.groups())
+    if anchor < 1900 or first != anchor + 675 or last != first + 5:
+        raise ValueError("inconsistent battle graph trigger")
+    return anchor, first
+
+
 def render_graph_receipt(lines, mode):
     fields = set("mode ops geometry eligible native changes post native_post joined filter native_filter "
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch".split())
@@ -1100,10 +1111,17 @@ def run(args):
     if args.frame_graph:
         if b"frame-graph.trace" not in binary.read_bytes():
             raise ValueError("--frame-graph requires G3_EOP_PROBE_BUILD=1")
-        env.update(G3_FRAME_GRAPH="1", G3_EOP_TRACE="1",
-                   DM_NVN_GPUPROF=f"{args.frame_graph}-{args.frame_graph+5}")
+        if args.frame_graph == "battle":
+            if b"battle graph anchor=" not in binary.read_bytes():
+                raise ValueError("binary lacks the battle graph trigger")
+            # The controller identifies the unscaled first battle by its pass count.
+            env.update(G3_FRAME_GRAPH="battle", G3_EOP_TRACE="1", DM_NVN_GPUPROF="0",
+                       G3_SCENE_SIZE="1280x720", G3_SCENE_DYNAMIC="0", G3_TEST_VIEWPORT="1280x720")
+        else:
+            env.update(G3_FRAME_GRAPH="1", G3_EOP_TRACE="1",
+                       DM_NVN_GPUPROF=f"{args.frame_graph}-{args.frame_graph+5}")
     command = [str(binary), str(rom), str(shaders), str(pair), str(bundle), str(user)]
-    controller = FixedController if args.fixed_window and args.credits_movie else Controller
+    controller = FixedController if (args.fixed_window or args.frame_graph == "battle") and args.credits_movie else Controller
     control = controller(directory, args.frame_tolerance, credits_movie=args.credits_movie)
     started = time.monotonic()
     messages = queue.Queue()
@@ -1241,10 +1259,16 @@ def run(args):
             with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
                 result["fixed_replay"] = fixed_receipt(log, args.fixed_window, args.fixed_control)
     if args.frame_graph:
-        result["frame_graph_first_job"] = args.frame_graph
         result["diagnostic"] = True
-        if not (directory / "frame-graph.trace").is_file():
-            raise ValueError("frame graph window was not reached")
+        if proc.returncode == 0 and not reason:
+            if args.frame_graph == "battle":
+                with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
+                    result["frame_graph_anchor_job"], first = battle_graph_window(log)
+            else:
+                first = args.frame_graph
+            result["frame_graph_first_job"] = first
+            if not (directory / "frame-graph.trace").is_file():
+                raise ValueError("frame graph window was not reached")
     result["run_ok"] = bool(result["fps_limit_ok"] and usage_ok and end_requested and proc.returncode == 0 and not reason and
                             result["measurement_complete"] and result.get("mobile_result") and
                             len(captures) == (1 if args.capture_end else 0) and
@@ -1293,8 +1317,8 @@ def main(argv=None):
                       help="override nxnative submission merging for a same-binary comparison")
     live.add_argument("--render-graph", choices=("observe","mixed"),
                       help="enable the streaming render graph and check operation receipts")
-    live.add_argument("--frame-graph", type=int, metavar="JOB",
-                      help="record six consecutive GNM jobs starting at JOB (Mac EOP diagnostic build)")
+    live.add_argument("--frame-graph", type=lambda v: v if v == "battle" else int(v), metavar="JOB|battle",
+                      help="record six GNM jobs from JOB or 675 jobs after the first battle ingress anchor")
     rays = live.add_mutually_exclusive_group()
     rays.add_argument("--ray-check", metavar="LIB", help="compare the filter chain and composite on the same inputs")
     rays.add_argument("--ray-compare", metavar="LIB", help="time the filter chain with alternating ABBA jobs")
@@ -1366,7 +1390,7 @@ def main(argv=None):
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not args.single_sample):
         parser.error("ray experiments require --single-sample and exclusive GPU profiling")
-    if args.frame_graph is not None and (args.frame_graph < 2 or args.gpu_every or args.trace_texture_usage):
+    if args.frame_graph is not None and ((args.frame_graph != "battle" and args.frame_graph < 2) or args.gpu_every or args.trace_texture_usage):
         parser.error("--frame-graph needs JOB >= 2 and exclusive access to GPU profiling")
     if args.gpu_every < 0:
         parser.error("--gpu-every must be non-negative")

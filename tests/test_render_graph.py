@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from mac_battle import render_graph_receipt
+from mac_battle import battle_graph_window, render_graph_receipt
 
 TESTS = Path(__file__).resolve().parent
 
@@ -17,6 +17,14 @@ class RenderGraph(unittest.TestCase):
                             "-I", TESTS.parent / "packaging/ios", TESTS / "render_graph.c",
                             "-o", binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
+
+    def test_battle_trigger(self):
+        line = "battle graph anchor=2210 first=2885 last=2890"
+        self.assertEqual(battle_graph_window(["unrelated", line]), (2210, 2885))
+        for lines in ([], [line, line], [line[:-1]], [line.replace("2885", "2884")],
+                      ["battle graph anchor=1899 first=2574 last=2579"]):
+            with self.assertRaises(ValueError):
+                battle_graph_window(lines)
 
     def test_mode_and_coverage(self):
         log = ("render-graph mode=2 ops=5 geometry=4 post=1 native_post=0 joined=0 eligible=3 native=3 changes=2 "

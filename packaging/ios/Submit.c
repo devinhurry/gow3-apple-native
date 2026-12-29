@@ -5,6 +5,7 @@
 #include "EopReceipt.h"
 #if defined(G3_HOST_EOP_PROBE)
 #include "FixedReplay.h"
+#include "FrameGraph.h"
 #endif
 #if G3_AIR_WIDE_REGISTRATION && !defined(G3_AIR_WIDE_HEIGHT)
 #define G3_AIR_WIDE_HEIGHT 720
@@ -1255,6 +1256,7 @@ static void process(void *opaque) {
         g3_render_depth_begin_job(replaySequence);
 #endif
 #if defined(G3_HOST_EOP_PROBE)
+        g3GraphProbeBegin(currentIngress,(uint64_t)job->total*4);
         g3FixedBegin(currentIngress,(uint64_t)job->total*4);
 #endif
         const char *err=g3_walk(&state,job->words,job->total,execute,stop);

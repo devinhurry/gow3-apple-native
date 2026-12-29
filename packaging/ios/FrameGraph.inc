@@ -14,6 +14,24 @@ unsigned g3GraphBuffer(id<MTLBuffer> buffer) {
     return number.unsignedIntValue;
 }
 
+// Use the same ingress anchor as fixed replay. Set the finite profiler
+// range before any encoder in the selected jobs can acquire a heap.
+void g3GraphProbeBegin(uint64_t job,uint64_t bytes) {
+    static bool armed;
+    if (armed || !g3ProfileDevice || job<1900 || bytes<1000000) return;
+    const char *mode=getenv("G3_FRAME_GRAPH");
+    if (!mode || strcmp(mode,"battle")) return;
+    if (atomic_load(&g_cur_frame)!=job || g_gp_every || g_gp_f0!=0 || g_gp_f1!=0 ||
+        job>INT64_MAX-680 || !g3EopTraceEnabled) {
+        fprintf(stderr,"battle graph cannot arm job=%llu profile=%llu\n",job,atomic_load(&g_cur_frame));
+        abort();
+    }
+    armed=true;
+    g_gp_f0=(long)job+675;
+    g_gp_f1=g_gp_f0+5;
+    fprintf(stderr,"battle graph anchor=%llu first=%ld last=%ld\n",job,g_gp_f0,g_gp_f1);
+}
+
 // Use the profiler's finite range only. Never start halfway through a job.
 static void g3GraphBoundary(uint64_t next) {
     if (g3GraphFile) {
