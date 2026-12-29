@@ -37,7 +37,7 @@ BOOL g3FixedPostLoad(id<MTL4CommandBuffer> commands,id<MTLTexture> target,unsign
 
 // Only mark a prefix once the first indexed draw has passed every hazard
 // check. The callback sees the recorder's own tape up to that draw.
-void g3FixedMotionJoin(id<MTL4CommandBuffer> commands) {
+void g3FixedMotionJoin(id<MTL4CommandBuffer> commands,unsigned images) {
     if (!fixedFrame || !fixedFrame->motionPasses) return;
     rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
         (void)cb;
@@ -48,6 +48,8 @@ void g3FixedMotionJoin(id<MTL4CommandBuffer> commands) {
             --i;
         }
         FIXED_REQUIRE(i && ![fixedFrame->motionPasses containsIndex:i-1]);
+        FIXED_REQUIRE(images<3);
+        ++fixedFrame->motionInputs[images];
         [fixedFrame->motionPasses addIndex:i-1];
     });
 }
@@ -361,7 +363,10 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     }
     if (f->motionPasses) {
         FIXED_REQUIRE(variants==f->motionPasses.count && checked==variants*640ul*360*9);
-        fprintf(stderr,"fixed motion=%llu joins=%u bytes=%lu\n",f->job,variants,checked);
+        unsigned *inputs=f->motionInputs;
+        FIXED_REQUIRE(variants==inputs[0]+inputs[1]+inputs[2]);
+        fprintf(stderr,"fixed motion=%llu joins=%u bytes=%lu inputs=%u,%u,%u\n",f->job,variants,checked,
+                inputs[0],inputs[1],inputs[2]);
     }
     fixedCopy(live,YES,nil);
     fprintf(stderr,"fixed end=%llu sceneBindings=%u\n",f->job,binds);

@@ -913,10 +913,11 @@ def fixed_receipt(lines, window, control=None):
                 raise ValueError("invalid GPU feedback")
             timings.append(ms)
         if control == "motion":
-            row = take(rf"fixed motion={job} joins=(\d+) bytes=(\d+)")
-            joins, checked = map(int, row.groups())
+            row = take(rf"fixed motion={job} joins=(\d+) bytes=(\d+) inputs=(\d+),(\d+),(\d+)")
+            joins, checked, *inputs = map(int, row.groups())
             binds = int(take(rf"fixed end={job} sceneBindings=([01])")[1])
-            if variants != {joins} or joins > passes or 2*joins > draws or checked != joins*640*360*9:
+            if (variants != {joins} or joins != sum(inputs) or joins > passes
+                    or 2*joins > draws or checked != joins*640*360*9):
                 raise ValueError(f"inconsistent motion attachment checks for job {job}")
         elif control == "loads":
             keys = ("fill", "motion", "depth", "output", "composite", "rays", "filters")
@@ -945,7 +946,7 @@ def fixed_receipt(lines, window, control=None):
                            a_ms=statistics.mean(a for a, b in pairs), b_ms=statistics.mean(b for a, b in pairs),
                            paired_saved_ms=statistics.median(a-b for a, b in pairs)))
         if control == "motion":
-            frames[-1].update(attachment_bytes=checked, scene_bindings=binds)
+            frames[-1].update(motion_inputs=inputs, attachment_bytes=checked, scene_bindings=binds)
         elif control == "loads":
             frames[-1].update(loads=loads, attachment_pixels=checked, scene_bindings=binds)
     if next(stream, None) is not None:

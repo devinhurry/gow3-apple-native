@@ -42,15 +42,17 @@ class FixedReplay(unittest.TestCase):
             if line.startswith("fixed end="):
                 job = line.split()[1].split("=")[1]
                 joins = int(job == "3675")
-                lines.append(f"fixed motion={job} joins={joins} bytes={joins*640*360*9}")
+                lines.append(f"fixed motion={job} joins={joins} bytes={joins*640*360*9} inputs=0,{joins},0")
             lines.append(line.replace("variants=5", "variants=1"))
         window = [675, 30, 2, 2]
         result = battle.fixed_receipt(lines, window, "motion")
         self.assertEqual(result["active"]["frames"], 1)
         self.assertEqual(result["frames"][0]["attachment_bytes"], 2073600)
+        self.assertEqual(result["frames"][0]["motion_inputs"], [0, 1, 0])
         self.assertEqual(result["control"]["frames"], 1)
         for old, new in [("motion=3675", "motion=3705"), ("variants=1", "variants=0"),
                          ("joins=1", "joins=0"), ("bytes=2073600", "bytes=1843200"),
+                         ("inputs=0,1,0", "inputs=1,1,0"),
                          ("sceneBindings=1", "sceneBindings=0"), ("draws=5", "draws=1")]:
             with self.subTest(old=old), self.assertRaises(ValueError):
                 battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "motion")

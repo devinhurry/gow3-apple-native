@@ -782,14 +782,17 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     }
     return NO;
 }
-// The textured velocity program reads two ordinary BC1 material chains.
-// Both must go through the upload path, never a surface view or resolve.
+// Each textured velocity input must be a disjoint BC1 upload, never a
+// surface view or resolve. Keep the stage's original sampling and mip levels.
 - (BOOL)motionInputs:(const G3Draw *)draw fragment:(const G3Stage *)stage {
     if (!stage->images) return YES;
-    if (stage->images!=2 || draw->vs!=UINT64_C(0xd5294e7831e9cdf7) ||
-        draw->ps!=UINT64_C(0xd5294e78f998dd83)) return NO;
+    BOOL single=stage->images==1 && draw->vs==UINT64_C(0x51415aedfbdd4a71) &&
+                draw->ps==UINT64_C(0x51415aed69b01d95);
+    BOOL dual=stage->images==2 && draw->vs==UINT64_C(0xd5294e7831e9cdf7) &&
+              draw->ps==UINT64_C(0xd5294e78f998dd83);
+    if (!single && !dual) return NO;
     uintptr_t z=_pass->depthAddress,s=[_stencilAddresses[@(z)] unsignedLongLongValue];
-    for (unsigned i=0;i<2;++i) {
+    for (unsigned i=0;i<stage->images;++i) {
         const uint32_t *t=stage->descriptors+stage->imageAt[i];
         uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
         unsigned w=(t[2]&16383)+1,h=((t[2]>>14)&16383)+1,pitch=((t[4]>>13)&16383)+1;
@@ -1767,7 +1770,7 @@ retryPipeline:
     if (depthState && depthState!=g_enc_dss) [objects addObject:depthState];
     if (afterMotion) {
 #if defined(G3_HOST_EOP_PROBE)
-        g3FixedMotionJoin(batch.commands);
+        g3FixedMotionJoin(batch.commands,fragment.images);
 #endif
         [objects addObject:v];
         [objects addObject:f];
