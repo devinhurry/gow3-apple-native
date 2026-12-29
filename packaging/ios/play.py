@@ -80,7 +80,8 @@ def build_host_library(sdk, out, source):
     return library
 
 
-def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, internal_proof=False, raster_metrics=False):
+def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, internal_proof=False,
+         raster_metrics=False, train_aot=False):
     device = sdk == "iphoneos"
     ff = deps / ("ff-" + sdk) / "dist"
     if not (ff / "lib/libavcodec.a").is_file():
@@ -94,7 +95,8 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     aspect_base = profile if adaptive else None
     native = runtime(resources, work, sdk, touchnx, jobs, playback=ff,internal_proof=internal_proof,
                      adaptive=adaptive)
-    aot = build_objects(profile, resources, work, sdk, jobs, play=True, internal_proof=internal_proof,aspect_base=aspect_base)
+    aot = build_objects(profile, resources, work, sdk, jobs, play=True, internal_proof=internal_proof,
+                        aspect_base=aspect_base, train_aot=train_aot)
     frameworks = ["Foundation", "Metal", "MetalKit", "MetalFX", "GameController", "CoreHaptics", "AudioToolbox",
                   "QuartzCore", "CoreGraphics", "IOSurface", "CoreVideo", "CoreFoundation", "CoreMedia"]
     frameworks += ["UIKit", "UniformTypeIdentifiers", "AVFAudio", "MetricKit"] if device else ["AppKit", "IOKit"]
@@ -106,6 +108,8 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
     if adaptive:
         flags.append("-DG3_PLAY_ASPECT=1")
         sources.append(HERE / "TextureCapture.m")
+    if train_aot:
+        flags.append("-DG3_TRAIN_AOT=1")
     if internal_proof:
         flags.append("-DG3_INTERNAL_540_LOCAL_PROOF=1")
     if raster_metrics:
@@ -131,6 +135,8 @@ def link(sdk, resources, profile, work, touchnx, jobs, deps, shaders=None, *, in
                                                 for n in ("avcodec", "swscale", "avutil")),
                     *(arg for name in frameworks for arg in ("-framework", name)),
                     "-lc++", "-lcompression", "-lz", "-Wl,-dead_strip", "-Xlinker", "-map", "-Xlinker", link_map, "-o", binary]
+    if train_aot:
+        command.append("-fprofile-generate")
     if adaptive:
         flow = build_host_library(sdk, work / sdk, HERE / "third_party/nxnative/dm/gfx/msl/fgwarp.metal")
         depth = build_host_library(sdk, work / sdk, HERE / "DepthOnly.metal")

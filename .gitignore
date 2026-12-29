@@ -4,6 +4,9 @@ user/
 *.mp4
 gow3.ini
 pgo/
+*.profraw
+*.profdata
+*.profdata.json
 *.png
 last_run.log
 dist/

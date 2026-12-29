@@ -314,6 +314,32 @@ The old `org.gow3pc.ios.play` app is a different iOS app: a new official build
 will not update it in place or automatically inherit its files, saves or
 settings. Keep the old app and back up its data before switching.
 
+## Optional guest CPU profile
+
+Both Mac replay and iPhone Play can use the same local Clang IR profile for
+the adaptive ARM64 guest translation at `-O3`. This is off by default. It
+affects the guest CPU functions only. Keep your existing paired Metal 4
+image, quality settings, queries and readback. The first battle does not
+exercise every scene, so check other scenes before selecting a release build.
+
+Use the [full game replay inputs](../../docs/metal4-velocity-handoff.md)
+and a new experiment directory on the verified build volume. With
+`G3_AOT_PROFILE` unset, run the normal `tests/mac_velocity.py build` command
+with `--control-only --train-aot`. Run arm A with `--late-combat` in an empty
+run directory. This bounded Mac diagnostic writes counters before exit.
+The runner merges them using `xcrun llvm-profdata` after a successful run.
+Never use training FPS as a performance result or distribute the training
+executable. Keep the raw counters, merged profile and receipt outside Git.
+
+For a fresh build, set `G3_AOT_PROFILE` to the **absolute** path of that
+run's `guest.profdata`. Keep `guest.profdata.json` next to it. For Mac
+replay use `--control-only` and a new work directory. For iPhone use the
+same variable during the normal Play build. The profile file is only needed
+at build time. A different translation, header set, Clang version or
+profile digest requires new training. Check `profile_sha256` in
+`aot-O3/aot-policy.json`. Unset the variable and rebuild for the control.
+Each SDK keeps separate ordinary, training and profile-guided objects.
+
 ## Experimental AOT surface layout cache
 
 Set `G3_AOT_SURFACE_CACHE` **at build time** for iPhone Play or Mac replay.

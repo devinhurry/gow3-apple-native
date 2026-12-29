@@ -123,7 +123,8 @@ def adaptive_sources(boot, base, recompiler, work):
     return cache
 
 
-def build_objects(profile, resources, work, sdk, jobs, *, play=False, internal_proof=False, aspect_base=None):
+def build_objects(profile, resources, work, sdk, jobs, *, play=False, internal_proof=False,
+                  aspect_base=None, train_aot=False):
     checked_profile(profile, resources, internal_proof=internal_proof)
     if aspect_base is not None:
         from paired_profiles import verify_profile
@@ -131,11 +132,11 @@ def build_objects(profile, resources, work, sdk, jobs, *, play=False, internal_p
         src = adaptive_sources((profile/"boot-linked.bin").read_bytes(), aspect_base,
                                (resources/"Recompiler/bin/gow3-aot-recomp").resolve(), work)
         return compile_units(src, resources, work, sdk, jobs, play, play_options=play,
-                             mac_clock=play)
-    return compile_units(profile/"aot",resources,work,sdk,jobs,play)
+                             mac_clock=play, train_aot=train_aot)
+    return compile_units(profile/"aot",resources,work,sdk,jobs,play,train_aot=train_aot)
 
 
-def compile_units(src,resources,work,sdk,jobs,play,*,mac_clock=False,play_options=False):
+def compile_units(src,resources,work,sdk,jobs,play,*,mac_clock=False,play_options=False,train_aot=False):
     sources = sorted(src.glob("recomp*.c"))
     if len(sources) < 2 or sources[0].name != "recomp.c":
         raise ValueError("Missing local guest C sources in " + str(src))
@@ -150,14 +151,11 @@ def compile_units(src,resources,work,sdk,jobs,play,*,mac_clock=False,play_option
              "-fno-strict-aliasing", "-ffp-contract=off", "-fvisibility=hidden",
              "-I" + str(include / "src"), "-I" + str(include / "decoder")]
     experiments = aot_options(play)
-    (destination / "aot-policy.json").write_text(json.dumps({
-        "sdk": sdk, "target": SDKS[sdk], "level": level, "selection": selection,
-        "experiments": experiments, "compiler_flags": flags, "compiler_version": subprocess.check_output(
-            [flags[0], "--version"], text=True).splitlines()[0]}, indent=2) + "\n")
-    inputs = hashlib.sha256(json.dumps(flags).encode())
-    inputs.update(subprocess.check_output([flags[0], "--version"]))
-    for header in sorted(include.rglob("*.h")):
-        inputs.update(str(header.relative_to(include)).encode() + b"\0" + header.read_bytes())
+    profile = os.getenv("G3_AOT_PROFILE")
+    if train_aot and (sdk != "macosx" or profile is not None):
+        raise ValueError("Train AOT only in Mac replay with G3_AOT_PROFILE unset")
+    if (train_aot or profile is not None) and not (play and play_options and mac_clock and level == "3"):
+        raise ValueError("AOT profiles require the shared adaptive Play translation at -O3")
 
     if play:
         options = destination / "options" / SUBTITLE_UNIT
@@ -201,17 +199,50 @@ def compile_units(src,resources,work,sdk,jobs,play,*,mac_clock=False,play_option
         clock.write_text(mac_play_timing.bind_clock(unit.read_text()))
         sources = [clock if p == unit else p for p in sources]
 
+    version = subprocess.check_output([flags[0], "--version"])
+    policy = {"sdk": sdk, "target": SDKS[sdk], "level": level, "selection": selection,
+              "experiments": experiments, "compiler_flags": flags,
+              "compiler_version": version.decode().splitlines()[0]}
+    objects = destination
+    if train_aot:
+        flags.append("-fprofile-generate")
+        objects = destination / "train"
+    elif profile is not None:
+        flags += ["-fprofile-use=" + profile, "-Werror=profile-instr-out-of-date"]
+        objects = destination / "profiled"
+    inputs = hashlib.sha256(json.dumps(flags).encode())
+    inputs.update(version)
+    headers = hashlib.sha256()
+    for header in sorted(include.rglob("*.h")):
+        entry = str(header.relative_to(include)).encode() + b"\0" + header.read_bytes()
+        inputs.update(entry)
+        headers.update(entry)
+    if train_aot or profile is not None:
+        import aot_profile
+        identity = aot_profile.identity(sources, headers.hexdigest(), policy["compiler_version"])
+        if train_aot:
+            policy["training"] = identity
+        else:
+            value = aot_profile.verify(Path(profile), identity)
+            inputs.update(value.encode())
+            policy["profile_sha256"] = value
+        objects.mkdir(exist_ok=True)
+    (destination / "aot-policy.json").write_text(json.dumps(policy, indent=2) + "\n")
+
     def compile_source(source):
+        extra = aot_profile.counter_flags(source) if train_aot else []
         signature = inputs.copy()
+        if extra:
+            signature.update(json.dumps(extra).encode())
         signature.update(source.read_bytes())
-        target = destination / (source.stem + ".o")
+        target = objects / (source.stem + ".o")
         receipt = target.with_suffix(".json")
         if receipt.is_file() and target.is_file():
             saved = json.loads(receipt.read_text())
             if saved["key"] == signature.hexdigest() and saved["object"] == digest(target):
                 return "reused"
         temp = target.with_suffix(".tmp")
-        subprocess.run([*flags, "-c", source, "-o", temp], check=True)
+        subprocess.run([*flags, *extra, "-c", source, "-o", temp], check=True)
         temp.replace(target)
         receipt.write_text(json.dumps({"key": signature.hexdigest(), "object": digest(target)}))
         return "built"
@@ -220,7 +251,9 @@ def compile_units(src,resources,work,sdk,jobs,play,*,mac_clock=False,play_option
         tasks = {pool.submit(compile_source, src): src for src in sources}
         for i, task in enumerate(as_completed(tasks), 1):
             print(sdk, i, "/", len(tasks), task.result(), tasks[task].name, flush=True)
-    return [destination / (source.stem + ".o") for source in sources]
+    if profile is not None and aot_profile.sha(Path(profile)) != value:
+        raise ValueError("Guest CPU profile changed during compilation")
+    return [objects / (source.stem + ".o") for source in sources]
 
 
 def configure(work):

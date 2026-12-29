@@ -22,7 +22,8 @@ class VelocityControls(unittest.TestCase):
             shader = Path(tmp) / "test.img"
             shader.write_bytes(b"image")
 
-            def link(*args):
+            def link(*args, train_aot):
+                self.assertFalse(train_aot)
                 self.assertNotIn(velocity.VELOCITY, play_effects.GATES[velocity.UNIT])
                 dest = work / "macosx"
                 source = dest / "aot-O3" / "effects" / velocity.UNIT
@@ -126,3 +127,23 @@ class VelocityControls(unittest.TestCase):
             for args in (("--height", "360"), ("--adaptive-fps", "120")):
                 with self.assertRaisesRegex(ValueError, "fixed 720p"):
                     check("B", *args)
+
+            import aot_profile
+            records["A"]["training"] = {"format": 1}
+            (work / "velocity.json").write_text(json.dumps(records))
+            argv = ["mac_velocity", "run", "--work", tmp, "--rom", tmp, "--bundle", tmp,
+                    "--shaders", str(shader), "--run-dir", tmp, "--arm", "A"]
+
+            def train(args):
+                env = battle.benchmark_environment(work, work)
+                self.assertEqual(env["LLVM_PROFILE_FILE"], "guest.profraw")
+                self.assertIn("training", args[args.index("--note") + 1])
+                return 0
+
+            with patch.object(sys, "argv", argv), patch.object(aot_profile, "finish_training") as finish:
+                with patch.object(battle, "main", return_value=1):
+                    self.assertEqual(velocity.main(), 1)
+                finish.assert_not_called()
+                with patch.object(battle, "main", train):
+                    self.assertEqual(velocity.main(), 0)
+                finish.assert_called_once_with(work.resolve(), records["A"]["training"])

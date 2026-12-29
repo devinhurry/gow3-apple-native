@@ -41,6 +41,8 @@ def build(args):
         raise ValueError("Expected the Play -O3 compiler setting")
     if aot.aot_options(True) != aot.aot_options(True, {}):
         raise ValueError("Disable other AOT experiments for the velocity comparison")
+    if (args.train_aot or "G3_AOT_PROFILE" in os.environ) and not args.control_only:
+        raise ValueError("Use --control-only to retain every draw with AOT profiles")
     work = args.work
     work.mkdir()
     aot.configure(work)
@@ -52,7 +54,8 @@ def build(args):
     for arm, extra in arms:
         with patch.dict(play_effects.GATES, {UNIT: gates + extra}):
             binary = play.link("macosx", args.resources, args.profile, work,
-                               args.touchnx, args.jobs, args.deps, args.shaders)
+                               args.touchnx, args.jobs, args.deps, args.shaders,
+                               train_aot=args.train_aot)
         source = binary.parent / "aot-O3" / "effects" / UNIT
         count = source.read_text().count("if (!g3ActiveQuality.enabled[G3MotionBlur]) goto L_175557;")
         if count != int(arm == "B"):
@@ -62,6 +65,10 @@ def build(args):
         for path in (binary, binary.with_suffix(".map"), binary.parent / "shader-image.json"):
             path.rename(dest / path.name)
         records[arm] = {"binary": sha(dest / binary.name), "unit": sha(source)}
+        if args.train_aot or "G3_AOT_PROFILE" in os.environ:
+            policy = json.loads((source.parents[1] / "aot-policy.json").read_bytes())
+            key = "training" if args.train_aot else "profile_sha256"
+            records[arm][key] = policy[key]
     if "B" in records and records["A"]["binary"] == records["B"]["binary"]:
         raise RuntimeError("Expected distinct A/B executables")
     (work / "velocity.json").write_text(json.dumps(records, indent=2) + "\n")
@@ -142,6 +149,11 @@ def run(args):
     binary = work / args.arm / "play-test"
     if sha(binary) != records[args.arm]["binary"] or sha(args.shaders) != records["shaders"]:
         raise ValueError("Binary or shader image changed")
+    training = records[args.arm].get("training")
+    if training:
+        note += " guest CPU training with counters"
+    if "profile_sha256" in records[args.arm]:
+        note += " guest CPU profile " + records[args.arm]["profile_sha256"]
     home = work / "home"
     home.mkdir(exist_ok=True)
     if capture:
@@ -155,6 +167,9 @@ def run(args):
                    G3_PSO_ARCHIVE="1", G3_PSO_MANIFEST="1")
         if capture:
             env["G3_PSO_CAPTURE_SEED"] = "1"
+        if training:
+            # mac_battle starts the child in its own empty run directory.
+            env["LLVM_PROFILE_FILE"] = "guest.profraw"
         return env
 
     intro = battle.INTRO.copy()
@@ -173,6 +188,9 @@ def run(args):
                             "--gpu-every", str(args.gpu_every), "--note", note, *options])
     if capture and result == 0:
         save_capture(path, before, args.bundle, args.run_dir)
+    if training and result == 0:
+        import aot_profile
+        aot_profile.finish_training(args.run_dir, training)
     return result
 
 
@@ -189,6 +207,8 @@ def main():
             p.add_argument("--jobs", type=int, default=4)
             p.add_argument("--control-only", action="store_true",
                            help="Build only A, retaining all velocity draws")
+            p.add_argument("--train-aot", action="store_true",
+                           help="With --control-only, collect Clang IR counters during replay")
         else:
             p.add_argument("--arm", choices=("A", "B"), required=True)
             p.add_argument("--gpu-every", type=int, default=0)

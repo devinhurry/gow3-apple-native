@@ -1099,6 +1099,14 @@ int main(int argc, const char **argv) {
         int code=gow3_ios_boot(argv[4],argv[1],argv[5],screen.display,&report);
         int ok=reportRun(code,report,pins);
         if (getenv("G3_LIVE_PSO_TRACE")) [screen waitForTestPipelineArchive];
+#if G3_TRAIN_AOT
+        // The bounded replay uses _Exit, which bypasses LLVM's atexit hook.
+        extern int __llvm_profile_write_file(void);
+        if (ok && __llvm_profile_write_file()) {
+            fprintf(stderr,"Could not write guest AOT counters\n");
+            ok=0;
+        }
+#endif
         fflush(NULL);
         _Exit(ok ? 0 : 5); // No teardown of live guest threads.
     }
