@@ -1064,6 +1064,35 @@ def battle_graph_window(lines):
     return anchor, first
 
 
+def video_graph_receipt(lines, mode):
+    keys = "mode published blank blit gamma native ring reused_commands rebound_sets".split()
+    last = dict.fromkeys(keys, 0)
+    pattern = re.compile("video-graph" + "".join(rf" {key}=(\d+)" for key in keys))
+    for line in lines:
+        if not line.startswith("video-graph "):
+            continue
+        m = pattern.fullmatch(line.rstrip())
+        if not m:
+            raise ValueError("invalid VideoOut graph receipt")
+        row = dict(zip(keys, map(int, m.groups()), strict=True))
+        n = row["published"]
+        if (row["mode"] != {"mixed": 2, "observe": 1}[mode]
+                or n != last["published"] + 60
+                or n != row["blank"] + row["blit"] + row["gamma"]
+                or row["ring"] not in (0, n)
+                or (last["published"] and bool(row["ring"]) != bool(last["ring"]))
+                or row["native"] != (n if mode == "mixed" else 0)
+                or row["reused_commands"] != (n - 1 if mode == "mixed" and not row["ring"] else 0)
+                or row["rebound_sets"] > min(row["native"], max(0, row["gamma"] - 1))
+                or row["rebound_sets"] - last["rebound_sets"] > row["gamma"] - last["gamma"]
+                or any(v < last[k] for k, v in row.items())):
+            raise ValueError("inconsistent VideoOut graph receipt")
+        last = row
+    if not last["gamma"]:
+        raise ValueError("missing VideoOut gamma path")
+    return last
+
+
 def render_graph_receipt(lines, mode):
     fields = set("mode ops geometry eligible native changes post native_post joined filter native_filter "
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch "
@@ -1319,6 +1348,8 @@ def run(args):
         result["diagnostic"] = True
         if proc.returncode == 0 and not reason:
             with (directory / "play.log").open(encoding="utf-8", errors="replace") as stream:
+                result["video_graph"] = video_graph_receipt(stream, args.render_graph)
+                stream.seek(0)
                 result["render_graph"] = render_graph_receipt(stream, args.render_graph)
                 if bool(result["render_graph"]["reused"]) != args.graph_reuse:
                     raise ValueError("snapshot reuse did not match the requested mode")

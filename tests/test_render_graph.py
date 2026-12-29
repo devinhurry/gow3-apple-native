@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from mac_battle import battle_graph_window, graph_readbacks, graph_samples, render_graph_receipt
+from mac_battle import battle_graph_window, graph_readbacks, graph_samples, render_graph_receipt, video_graph_receipt
 
 TESTS = Path(__file__).resolve().parent
 
@@ -42,6 +42,21 @@ class RenderGraph(unittest.TestCase):
                       ["battle graph anchor=1899 first=2574 last=2579"]):
             with self.assertRaises(ValueError):
                 battle_graph_window(lines)
+
+    def test_video_publication_and_feedback(self):
+        ring = ("video-graph mode=2 published=60 blank=1 blit=0 gamma=59 native=60 ring=60 "
+                "reused_commands=0 rebound_sets=4")
+        single = ring.replace("ring=60", "ring=0").replace("commands=0", "commands=59")
+        observe = ring.replace("mode=2", "mode=1").replace("native=60", "native=0").replace("sets=4", "sets=0")
+        nxt = ring.replace("60", "120").replace("59", "119")
+        self.assertEqual(video_graph_receipt([ring, nxt], "mixed")["published"], 120)
+        self.assertEqual(video_graph_receipt([single], "mixed")["reused_commands"], 59)
+        self.assertFalse(video_graph_receipt([observe], "observe")["native"])
+        for rows in ([], [observe], [nxt], [ring, ring], [single, nxt], [ring+" extra=0"],
+                     [ring.replace("blank=1", "blank=0")], [ring.replace("sets=4", "sets=59")],
+                     [single.replace("commands=59", "commands=60")], [ring, nxt.replace("sets=4", "sets=3")]):
+            with self.assertRaises(ValueError):
+                video_graph_receipt(rows, "mixed")
 
     def test_mode_and_coverage(self):
         log = ("render-graph mode=2 ops=5 geometry=4 post=1 native_post=0 joined=0 eligible=3 native=3 changes=2 "

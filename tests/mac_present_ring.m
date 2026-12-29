@@ -220,17 +220,17 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK(isFilled(outputs[0],values[0]) && isFilled(outputs[1],values[0]));
     CHECK(isFilled(first->tex,values[3]) && isFilled(second->tex,values[1]) &&
           isFilled(third->tex,values[2]));
-    CHECK(g3PictureBindings(first,sources[0],1.0f,&error));
+    CHECK(g3PictureBindings(first,sources[0],1.0f,NO,&error));
     id<MTL4ArgumentTable> args=first->args;
     id<MTLResidencySet> set=first->resident;
     id<MTLBuffer> exponent=first->exponent;
     CHECK(args && set && exponent && first->view==sources[0]);
-    CHECK(g3PictureBindings(first,sources[0],0.75f,&error));
+    CHECK(g3PictureBindings(first,sources[0],0.75f,NO,&error));
     CHECK(args==first->args && first->resident==set && first->exponent==exponent);
     CHECK(*(float *)exponent.contents==0.75f);
-    CHECK(g3PictureBindings(second,sources[1],1.25f,&error));
+    CHECK(g3PictureBindings(second,sources[1],1.25f,NO,&error));
     CHECK(second->args!=args && second->exponent!=exponent && *(float *)exponent.contents==0.75f);
-    CHECK(g3PictureBindings(first,sources[2],1.0f,&error));
+    CHECK(g3PictureBindings(first,sources[2],1.0f,NO,&error));
     CHECK(first->view==sources[2] && first->resident!=set && first->args==args);
     // Reuse the exact same mutable guest render target. Queue red->live,
     // live->ring, and green->live without CPU waits between the three.
@@ -379,11 +379,11 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK([ring nextPicture:YES]==9);
     id<MTLTexture> previous=tenth->tex;
     CHECK([ring resize:nil device:device] && [ring current]==previous);
-    CHECK(!first->view && !first->resident && !g3PictureBindings(first,sources[0],1.0f,&error));
+    CHECK(!first->view && !first->resident && !g3PictureBindings(first,sources[0],1.0f,NO,&error));
     CHECK([ring resize:desc device:device] && [ring current]==previous);
     CHECK([ring nextPicture:YES]==10 && [ring textureForPicture:10]==previous);
     CHECK([ring current]!=first->tex && isFilled([ring current],values[3]));
-    CHECK(g3PictureBindings(first,sources[0],1.5f,&error));
+    CHECK(g3PictureBindings(first,sources[0],1.5f,NO,&error));
     CHECK(first->resident!=set && first->view==sources[0] && *(float *)first->exponent.contents==1.5f);
     // Enhanced snapshots participate in FIFO selection. Readback still
     // binds the raw texture of the newest picture, including across resize.

@@ -158,6 +158,7 @@ static void requestDraw(MTKView *view) {
 
 #include "GeometryPass.inc"
 #import "RenderGraphMetal.h"
+#import "RenderGraphVideo.h"
 #include "RenderGraphEvents.h"
 #include "TextureOwnerState.h"
 
@@ -328,6 +329,8 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 #endif
     G3Pass *_pass;
     G3RenderGraph _graph;
+    G3VideoGraph _videoGraph;
+    id<MTLBuffer> _fullCrop;
     G3GraphCompletion *_graphCompletion;
     id<MTLTexture> _graphSnapshot;
     id<MTLComputePipelineState> _predicatePipeline;
@@ -1078,6 +1081,7 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     }
 #endif
     id<MTLTexture> output = _video;
+    if (_videoGraph.pending) return G3_FLIP_FAILED;
     G3Picture *picture=_displayRing ? [_displayRing reserveWrite] : NULL;
     if (_displayRing && !picture) return G3_FLIP_FAILED;
     if (picture) output=picture->tex;
@@ -1088,20 +1092,30 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     id<MTLResidencySet> set=nil;
     id<MTL4CommandAllocator> allocator=nil;
     id<MTL4CommandBuffer> commands=nil;
-    if (picture) { allocator=picture->allocator; commands=picture->cb; }
-    if (!allocator) allocator=[_device newCommandAllocator];
-    if (!commands) commands=[_device newCommandBuffer];
-    if (!allocator || !commands) return G3_FLIP_FAILED;
     float gamma=gow3_ios_gamma();
+    G3VideoPlan video={0};
+    G3Picture *slot=picture;
+    if (_graph.mode) {
+        if (!g3VideoPlan(&_videoGraph,&video,_graph.mode,target,output,picture!=NULL,_gamma!=nil,gamma))
+            return G3_FLIP_FAILED;
+        if (video.native) {
+            slot=g3VideoSlot(&_videoGraph,&video,picture,output);
+            if (!slot) return G3_FLIP_FAILED;
+        }
+    }
+    allocator=slot ? slot->allocator : [_device newCommandAllocator];
+    commands=slot ? slot->cb : [_device newCommandBuffer];
+    if (!allocator || !commands) return G3_FLIP_FAILED;
     id<MTLBuffer> exponent=nil;
     id<MTL4ArgumentTable> args=nil;
-    if (picture && target && _gamma) {
-        source=picture->view;
+    if (slot && target && _gamma) {
+        source=slot->view;
         if (!source || source.parentTexture!=target) source=g3BGR(target,MTLPixelFormatBGRA8Unorm);
-        if (!g3PictureBindings(picture,source,gamma,error)) return G3_FLIP_FAILED;
-        set=picture->resident;
-        args=picture->args;
-        exponent=picture->exponent;
+        video.reuseSet=video.native && slot->resident && source!=slot->view;
+        if (!g3PictureBindings(slot,source,gamma,video.native,error)) return G3_FLIP_FAILED;
+        set=slot->resident;
+        args=slot->args;
+        exponent=slot->exponent;
     } else {
         source=_gamma ? g3BGR(target, MTLPixelFormatBGRA8Unorm) : [target newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
         if (index >= 0 && !source) return G3_FLIP_FAILED;
@@ -1157,10 +1171,15 @@ static _Atomic unsigned airUiScanoutTraceBudget;
         id<MTL4ComputeCommandEncoder> copy = [commands computeCommandEncoder];
         if (!copy) { [commands endCommandBuffer]; return G3_FLIP_FAILED; }
         orderedCompute(copy);
-        if (args) {
+        if (video.native ? video.op==G3VideoGamma : args!=nil) {
             [copy setComputePipelineState:_gamma];
             [copy setArgumentTable:args];
-            [copy dispatchThreads:MTLSizeMake(output.width,output.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+            MTLSize size=video.native ? video.size : MTLSizeMake(output.width,output.height,1);
+            [copy dispatchThreads:size threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+        } else if (video.native) {
+            [copy copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                       sourceSize:video.size toTexture:output destinationSlice:0 destinationLevel:0
+                destinationOrigin:MTLOriginMake(0,0,0)];
         } else [copy copyFromTexture:source toTexture:output];
         [copy endEncoding];
     } else {
@@ -1269,6 +1288,14 @@ static _Atomic unsigned airUiScanoutTraceBudget;
 #endif
     // submit: has already waited for this copy's successful feedback.
     if (_displayRing) [_displayRing publishCompleted];
+    if (_graph.mode) {
+        G3VideoGraph *v=&_videoGraph;
+        g3VideoPublish(v,&video);
+        if (!(v->published%60))
+            g3RenderLog("video-graph mode=%u published=%llu blank=%llu blit=%llu gamma=%llu native=%llu ring=%llu reused_commands=%llu rebound_sets=%llu",
+                        (unsigned)_graph.mode,v->published,v->counts[G3VideoBlank],v->counts[G3VideoBlit],
+                        v->counts[G3VideoGamma],v->native,v->ring,v->reusedCommands,v->reusedSets);
+    }
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     if (pacingReport) g3PacingReport(pacingScene,upcoming,pacingWindow,pacingSpan,"copies",
                                      atomic_load(&_videoOutSize),_singleSample ? 1 : 2);
@@ -3732,6 +3759,11 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     if (_graph.mode) {
         _graphCompletion=[G3GraphCompletion new];
         if (!_graphCompletion) return NO;
+        if (_graph.mode==G3RGMixed) {
+            const float full[]={1,1};
+            _fullCrop=[_device newBufferWithBytes:full length:sizeof(full) options:MTLResourceStorageModeShared];
+            if (!_fullCrop) return NO;
+        }
     }
 #if TARGET_OS_IOS
     g3HitchEnable(_traceFetch);
@@ -4054,7 +4086,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     if (self.showVideo || plan || !drawable) aspect=1;
 #endif
     float crop[] = {fminf(1,aspect), fminf(1,1/aspect)};
-    id<MTLBuffer> uv = [_device newBufferWithBytes:crop length:sizeof(crop) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> uv = _fullCrop && aspect==1 ? _fullCrop : [_device newBufferWithBytes:crop length:sizeof(crop) options:MTLResourceStorageModeShared];
     if (!uv) return NO;
     MTL4ArgumentTableDescriptor *layout = [MTL4ArgumentTableDescriptor new];
     layout.maxBufferBindCount = 1;

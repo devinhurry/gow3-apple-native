@@ -79,9 +79,9 @@ typedef struct {
 
 // nxnative present_copy (0c679a9:39329–39345). GNM applies a channel
 // swizzle and gamma on the way into the slot, so cache the input view.
-// Replace the residency set when the source changes. The previous copy
-// has completed before reserveWrite returns its allocator and arguments.
-static inline BOOL g3PictureBindings(G3Picture *slot,id<MTLTexture> view,float gamma,NSError **error) {
+// After successful feedback the graph can edit the copy-only residency
+// set in place. Independent display reads never reference that set.
+static inline BOOL g3PictureBindings(G3Picture *slot,id<MTLTexture> view,float gamma,BOOL reuseSet,NSError **error) {
     id<MTLDevice> device=slot->tex.device;
     if (!view || !device) return NO;
     if (!slot->args) {
@@ -93,10 +93,16 @@ static inline BOOL g3PictureBindings(G3Picture *slot,id<MTLTexture> view,float g
     if (!slot->exponent) slot->exponent=[device newBufferWithLength:sizeof(float) options:MTLResourceStorageModeShared];
     if (!slot->args || !slot->exponent.contents) return NO;
     if (view!=slot->view || !slot->resident) {
-        id<MTLResidencySet> set=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
-        if (!set) return NO;
-        [set addAllocation:slot->exponent];
-        [set addAllocation:slot->tex];
+        id<MTLResidencySet> set=reuseSet ? slot->resident : nil;
+        if (set) {
+            if (!slot->view) return NO;
+            [set removeAllocation:slot->view.parentTexture ?: slot->view];
+        } else {
+            set=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
+            if (!set) return NO;
+            [set addAllocation:slot->exponent];
+            [set addAllocation:slot->tex];
+        }
         [set addAllocation:view.parentTexture ?: view];
         [set commit];
         [slot->args setTexture:view.gpuResourceID atIndex:0];
