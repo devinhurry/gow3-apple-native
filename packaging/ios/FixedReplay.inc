@@ -11,7 +11,7 @@ enum { G3FixedState=0x20000 };
 @public
     uint64_t job,reuseThrough;
     id<MTLTexture> pendingLoad;
-    BOOL compareLoads;
+    BOOL compareLoads,isolate;
     unsigned loadCounts[G3CoverageCount];
     unsigned groups,draws,passes,dispatches,buffers,registered;
     BOOL graphControl;
@@ -21,6 +21,8 @@ enum { G3FixedState=0x20000 };
     NSMutableArray *flightObjects;
     NSMutableArray *recordObjects,*resources,*written,*initial,*restoreArgs,*pendingArgs;
     NSHashTable *seen;
+    NSMapTable *lastWrite;
+    NSUInteger lastSceneWrite;
     id<MTLTexture> video,scene,sceneView;
     uint64_t sceneID,referenceID;
 }
@@ -62,6 +64,8 @@ static void fixedWrite(id resource) {
         while (t.parentTexture) t=t.parentTexture;
         resource=t.buffer ?: (id)t;
     }
+    if (fixedFrame->isolate)
+        [fixedFrame->lastWrite setObject:@(fixedFrame->calls.length/sizeof(rec_t)+1) forKey:resource];
     if (![fixedFrame->seen containsObject:resource]) {
         [fixedFrame->seen addObject:resource];
         [fixedFrame->written addObject:resource];
@@ -121,11 +125,22 @@ static void fixedCopy(NSMutableArray *shadows,BOOL restore,id<MTLBuffer> pixels)
     FIXED_REQUIRE(copy);
     orderedCompute(copy);
     if (pixels) {
-        [set addAllocation:f->video];
+        // Read the retained scene allocation beside the final image, after
+        // GPU completion. Never insert a probe into the replayed passes.
+        const NSUInteger bytes=5120*720;
+        unsigned count=f->isolate ? 2 : 1;
+        FIXED_REQUIRE(pixels.length==bytes*count);
         [set addAllocation:pixels];
-        [copy copyFromTexture:f->video sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                   sourceSize:MTLSizeMake(1280,720,1) toBuffer:pixels destinationOffset:0
-           destinationBytesPerRow:5120 destinationBytesPerImage:5120*720];
+        for (unsigned i=0;i<count;++i) {
+            id<MTLTexture> source=i ? (f->scene.parentTexture ?: f->scene) : f->video;
+            FIXED_REQUIRE(source && source.width==1280 && source.height==720 &&
+                          (source.pixelFormat==MTLPixelFormatBGRA8Unorm_sRGB ||
+                           source.pixelFormat==MTLPixelFormatBGRA8Unorm));
+            [set addAllocation:source];
+            [copy copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                       sourceSize:MTLSizeMake(1280,720,1) toBuffer:pixels destinationOffset:i*bytes
+               destinationBytesPerRow:5120 destinationBytesPerImage:bytes];
+        }
     } else for (NSUInteger i=first;i<f->written.count;++i) {
         id r=f->written[i];
         if (!restore) [shadows addObject:fixedShadow(r,shadows!=f->initial)];

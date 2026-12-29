@@ -23,7 +23,7 @@ def recording(mode=None):
                 restore = "ABABBABAAB"[i] == "B"
                 yield f"fixed graph={job} index={i} state={7 if restore else 0} tables={int(restore)}"
             if arm == "R":
-                yield f"fixed raw={job} index={i} repeat={int(i > 0)} live=3"
+                yield f"fixed raw={job} index={i} repeat={int(i > 0)} live=3 sceneRepeat={2 if i > 0 else 0} sceneLive=4"
                 continue
             time = 77 if i < 2 else (9 if variants and arm == "B" else 10)
             yield f"fixed sample={job} index={i} arm={arm} variants={variants} ms={time}.000000 equal=921600"
@@ -96,10 +96,18 @@ class FixedReplay(unittest.TestCase):
         r = battle.fixed_receipt(recording("isolate"), window, "isolate")
         self.assertEqual(r["verified_pixels"], 10 * 921600)
         self.assertEqual((r["raw_repeats"], r["changed_repeats"], r["changed_pixels"]), (8, 8, 8))
+        self.assertEqual((r["scene_changed_repeats"], r["scene_changed_pixels"]), (8, 16))
+        self.assertEqual((r["live_pixels_different"], r["scene_live_pixels_different"]), (30, 40))
+        output_only = battle.fixed_receipt((line.replace("sceneRepeat=2", "sceneRepeat=0")
+                                            .replace("sceneLive=4", "sceneLive=0")
+                                            for line in recording("isolate")), window, "isolate")
+        self.assertEqual((output_only["output_only_live"], output_only["output_only_repeats"]), (10, 8))
         a = battle.fixed_receipt(recording("verify"), window, "verify")
         self.assertEqual(a["verified_pixels"], 20 * 921600)
         for old, new in [("sceneBindings=1", "sceneBindings=0"), ("repeat=0", "repeat=1"), ("variants=0", "variants=5"),
-                         ("live=3", "live=921601"), ("equal=921600", "equal=921599")]:
+                         ("sceneRepeat=2", "sceneRepeat=9"), ("repeat=1", "repeat=7"),
+                         ("sceneRepeat=0", "sceneRepeat=1"), ("sceneLive=4", "sceneLive=921601"),
+                         ("sceneLive=4", ""), ("live=3", "live=921601"), ("equal=921600", "equal=921599")]:
             with self.subTest(old=old), self.assertRaises(ValueError):
                 lines = "\n".join(recording("isolate")).replace(old, new, 1)
                 battle.fixed_receipt(lines.splitlines(), window, "isolate")

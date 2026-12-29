@@ -66,6 +66,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     FIXED_REQUIRE(g3RecordClaimed && !g3MergeEnabled && !g_rx_enc && !g_rx_npend && !g3RecFailed);
     G3FixedFrame *f=[G3FixedFrame new];
     const char *control=getenv("G3_FIXED_CONTROL");
+    f->isolate=control && !strcmp(control,"isolate");
     f->compareLoads=control && !strcmp(control,"loads");
     f->job=job;
     f->graphControl=control && !strcmp(control,"graph");
@@ -80,6 +81,8 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     f->pendingArgs=[NSMutableArray array];
     f->restoreArgs=[NSMutableArray array];
     f->seen=[NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
+    if (f->isolate) f->lastWrite=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality
+                                                      valueOptions:NSPointerFunctionsStrongMemory];
     fixedFrame=f;
 }
 
@@ -128,6 +131,7 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
     FIXED_REQUIRE(allocator && f->buffers && f->buffers<=128 && !g_rx_enc && !g_rx_npend);
     const rec_t *calls=f->calls.bytes;
     unsigned n=0,changed=0;
+    NSUInteger renderBegin=0;
     MTL4RenderPassDescriptor *inspect=nil;
     id previous=g_rx_cb;
     g_rx_cb=nil;
@@ -183,6 +187,9 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
                 }
             }
         }
+        if (raw && r.op==RO_RE_BEGIN) renderBegin=i+1;
+        if (raw && r.op==RO_END) renderBegin=0;
+        unsigned priorBindings=*sceneBindings;
         if (r.op==RO_T_TEX) fixedSceneBinding(&r.a[1],(unsigned)r.a[2],raw,sceneBindings);
         if (r.op==G3Bindings) {
             for (unsigned k=0;k<r.a[1];++k) {
@@ -190,6 +197,10 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
                 if ((key&3)==G3BindTextureID) fixedSceneBinding(&r.a[3+2*k],(unsigned)(key>>2),raw,sceneBindings);
             }
         }
+        // The end-of-job readback represents the actual composite input
+        // only if no declared writer can change it during or after this pass.
+        if (raw && *sceneBindings!=priorBindings)
+            FIXED_REQUIRE(f->lastSceneWrite && f->lastSceneWrite<(renderBegin ?: i+1));
         rec_exec(&r);
         if (inspect && r.op==RO_END) {
             fixedPostRead(g_rx_cb,inspect,set,outputs);
@@ -232,6 +243,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     } else {
         id<MTLTexture> root=f->scene.parentTexture ?: f->scene;
         FIXED_REQUIRE(root && !root.parentTexture && root!=f->video && root.width==1280 && root.height==720);
+        if (f->isolate) f->lastSceneWrite=[[f->lastWrite objectForKey:root] unsignedIntegerValue];
         NSUInteger index=[f->written indexOfObjectIdenticalTo:root];
         FIXED_REQUIRE(index!=NSNotFound);
         id<MTLTexture> snapshot=live[index];
@@ -243,9 +255,9 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         [set addAllocation:snapshot];
         [set commit];
     }
-    NSUInteger bytes=5120*720;
-    id<MTLBuffer> reference=[dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-    id<MTLBuffer> readback=[dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    NSUInteger bytes=5120*720,readBytes=f->isolate ? 2*bytes : bytes;
+    id<MTLBuffer> reference=[dev newBufferWithLength:readBytes options:MTLResourceStorageModeShared];
+    id<MTLBuffer> readback=[dev newBufferWithLength:readBytes options:MTLResourceStorageModeShared];
     FIXED_REQUIRE(reference && readback);
     fixedCopy(nil,NO,reference);
     uint32_t *pixel=reference.contents;
@@ -256,13 +268,12 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     NSMutableArray *baseline=nil;
     NSUInteger checked=0;
     const char *mode=getenv("G3_FIXED_CONTROL");
-    BOOL isolate=mode && !strcmp(mode,"isolate");
-    NSMutableData *first=isolate ? [NSMutableData dataWithLength:bytes] : nil;
+    NSMutableData *first=f->isolate ? [NSMutableData dataWithLength:readBytes] : nil;
     fprintf(stderr,"fixed frame=%llu commands=%lu buffers=%u passes=%u draws=%u dispatches=%u writes=%lu\n",
             f->job,f->calls.length/sizeof(rec_t),f->buffers,f->passes,f->draws,f->dispatches,f->written.count);
     for (unsigned i=0;i<2+4*f->groups;++i) @autoreleasepool {
         unsigned step=i-2;
-        BOOL raw=isolate && !(i&1);
+        BOOL raw=f->isolate && !(i&1);
         BOOL armB=(i<2 ? i==1 : ((step%4==1 || step%4==2) ^ ((step/4)&1)));
         BOOL variant=(!mode || f->compareLoads) && armB;
         unsigned changed=0,sceneBindings=0;
@@ -296,14 +307,18 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         fixedCopy(nil,NO,readback);
         uint32_t *other=readback.contents;
         if (raw) {
-            if (!i) memcpy(first.mutableBytes,other,bytes);
+            if (!i) memcpy(first.mutableBytes,other,readBytes);
             const uint32_t *base=first.bytes;
-            unsigned diff=0,liveDiff=0;
+            unsigned diff=0,liveDiff=0,sceneDiff=0,sceneLive=0;
             for (unsigned k=0;k<bytes/4;k++) {
                 diff+=base[k]!=other[k];
                 liveDiff+=pixel[k]!=other[k];
+                unsigned scene=k+bytes/4;
+                sceneDiff+=base[scene]!=other[scene];
+                sceneLive+=pixel[scene]!=other[scene];
             }
-            fprintf(stderr,"fixed raw=%llu index=%u repeat=%u live=%u\n",f->job,i,diff,liveDiff);
+            fprintf(stderr,"fixed raw=%llu index=%u repeat=%u live=%u sceneRepeat=%u sceneLive=%u\n",
+                    f->job,i,diff,liveDiff,sceneDiff,sceneLive);
             continue;
         }
         if (memcmp(pixel,other,bytes)) {

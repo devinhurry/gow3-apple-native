@@ -902,11 +902,19 @@ def fixed_receipt(lines, window, control=None):
         raw = []
         for i, arm in enumerate(order):
             if arm == "R":
-                row = take(rf"fixed raw={job} index={i} repeat=(\d+) live=(\d+)")
-                repeat, live = map(int, row.groups())
-                if max(repeat, live) > 921600 or (not i and repeat):
+                row = take(rf"fixed raw={job} index={i} repeat=(\d+) live=(\d+) sceneRepeat=(\d+) sceneLive=(\d+)")
+                repeat, live, scene_repeat, scene_live = map(int, row.groups())
+                if max(repeat, live, scene_repeat, scene_live) > 921600 or (not i and (repeat or scene_repeat)):
                     raise ValueError("invalid original pixel counts")
-                raw.append(dict(repeat=repeat, live=live))
+                # The first replay, current replay and live frame share
+                # the same pixel positions. Enforce the triangle bounds
+                # separately for scene storage and the postprocessed image.
+                if raw:
+                    for current, first, delta in ((live, raw[0]["live"], repeat),
+                                                  (scene_live, raw[0]["scene_live"], scene_repeat)):
+                        if not abs(first-current) <= delta <= first+current:
+                            raise ValueError("inconsistent original pixel distances")
+                raw.append(dict(repeat=repeat, live=live, scene_repeat=scene_repeat, scene_live=scene_live))
                 continue
             if graph_order:
                 state = take(rf"fixed graph={job} index={i} state=(\d+) tables=(\d+)")
@@ -960,10 +968,18 @@ def fixed_receipt(lines, window, control=None):
         raise ValueError("unexpected extra fixed replay records")
 
     if control in ("isolate", "verify", "graph"):
-        repeats = [row["repeat"] for f in frames for row in f["raw"][1:]]
+        repeats = [r for f in frames for r in f["raw"][1:]]
+        raw = [r for f in frames for r in f["raw"]]
         return dict(anchor=anchor, order=graph_order or order, frames=frames,
                     verified_pixels=order.count("A")*count*921600, raw_repeats=len(repeats),
-                    changed_repeats=sum(bool(n) for n in repeats), changed_pixels=sum(repeats))
+                    changed_repeats=sum(bool(r["repeat"]) for r in repeats),
+                    changed_pixels=sum(r["repeat"] for r in repeats),
+                    scene_changed_repeats=sum(bool(r["scene_repeat"]) for r in repeats),
+                    scene_changed_pixels=sum(r["scene_repeat"] for r in repeats),
+                    live_pixels_different=sum(r["live"] for r in raw),
+                    scene_live_pixels_different=sum(r["scene_live"] for r in raw),
+                    output_only_live=sum(bool(r["live"] and not r["scene_live"]) for r in raw),
+                    output_only_repeats=sum(bool(r["repeat"] and not r["scene_repeat"]) for r in repeats))
 
     if control == "loads" and not any(frame["scene_bindings"] for frame in frames):
         raise ValueError("no main scene in load comparison")
