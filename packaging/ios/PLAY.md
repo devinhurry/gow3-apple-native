@@ -353,6 +353,7 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 ### 抗锯齿和画面特效
 
 - 在「设置 → 画面特效」里选择 **1×**（默认，关闭多重采样）或 **2× MSAA**。1× 可以减轻 GPU 负担，轮廓锯齿会更明显。切换后首次遇到多采样纹理时可能需要编译对应的着色器，无需更换着色器包。
+- **降低纹理**默认开启。宽高都至少为 512 像素、带多级纹理的二维 BC 材质，在确认着色器只用归一化坐标采样时，从第二级开始上传。这样能减少内存占用，近看可能稍模糊。需要原始像素坐标或查询纹理尺寸时使用完整纹理。关闭后恢复原始精度。此选项独立于渲染分辨率、MSAA 和大内存权限。
 - 动态阴影和环境光遮蔽默认开启；动态模糊、景深、泛光和软粒子默认关闭。iPhone 和 Mac Play 共用这些默认值。「恢复本页默认」确认后恢复这组设置。关闭泛光时保留主菜单、暂停和升级界面的合成效果。关闭软粒子时仍会绘制粒子，粒子和物体相交处的边缘会更明显。
 - iPhone 会记住选择，下一次点「启动游戏」时生效。日志中的 `G3 Play quality` 记录本次采样数和各项开关。
 
@@ -474,7 +475,7 @@ Mac 回放和首战诊断仍使用各自的独立目录。
   否则清成洋红以标出没画到的像素。
 - `G3_MAC_WRITER_EXPERIMENT=0`（历史命名）让两端注册目标的全屏写入改为同步等待。
 - `GOW3_NO_MSAA=1` 将客体 2× 表面改为宿主 1×。iPhone 启动器里手动选过的采样数优先，恢复默认后重新读取环境设置。首战诊断包仍固定使用 2×。
-- Mac Play 可用环境变量 `G3_DYNAMIC_SHADOWS`、`G3_SSAO`、`G3_MOTION_BLUR`、`G3_DEPTH_OF_FIELD`、`G3_BLOOM`、`G3_SOFT_PARTICLES` 分别控制上述六项特效，`0` 关闭，`1` 开启。iPhone 请使用「画面特效」页。
+- Mac Play 可用环境变量 `G3_DYNAMIC_SHADOWS`、`G3_SSAO`、`G3_MOTION_BLUR`、`G3_DEPTH_OF_FIELD`、`G3_BLOOM`、`G3_SOFT_PARTICLES` 分别控制上述六项特效，`0` 关闭，`1` 开启。用 `G3_REDUCE_TEXTURES=0` 关闭降低纹理。iPhone 请使用「画面特效」页。
 
 ### 启动像素校验（Mac / iPhone）
 

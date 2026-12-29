@@ -26,6 +26,38 @@
 #include "VisibilityPool.h"
 #include "GPUProfile.h"
 #include "MetalRecord.h"
+#include "CachePressure.h"
+#if TARGET_OS_IOS
+#include <os/proc.h>
+#endif
+
+static uint64_t g3AppHeadroom(void) {
+#if TARGET_OS_IOS
+    return os_proc_available_memory();
+#else
+    // macOS uses system pressure notifications and the Metal budget.
+    return UINT64_MAX;
+#endif
+}
+
+// One process-wide signal. Only the replay worker touches cache objects.
+static _Atomic G3MemoryLevel g3MemoryLevel;
+static void g3ObserveMemoryPressure(void) {
+    static dispatch_once_t once;
+    static dispatch_source_t source;
+    dispatch_once(&once,^{
+        source=dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE,0,
+            DISPATCH_MEMORYPRESSURE_NORMAL|DISPATCH_MEMORYPRESSURE_WARN|DISPATCH_MEMORYPRESSURE_CRITICAL,
+            dispatch_get_global_queue(QOS_CLASS_DEFAULT,0));
+        dispatch_source_set_event_handler(source,^{
+            unsigned long flags=dispatch_source_get_data(source);
+            G3MemoryLevel level=(flags&DISPATCH_MEMORYPRESSURE_CRITICAL) ? G3MemoryCritical :
+                                (flags&DISPATCH_MEMORYPRESSURE_WARN) ? G3MemoryWarning : G3MemoryNormal;
+            atomic_store_explicit(&g3MemoryLevel,level,memory_order_relaxed);
+        });
+        dispatch_activate(source);
+    });
+}
 
 // nxnative mirror_readback / mirror_rb_land. The pool keeps the shared
 // pages resident across submissions. A second GPU uses the synchronous
@@ -296,7 +328,8 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     G3Region *_sampleSlots[G3SampleSlots];
     nvn_hmap _windows;  // physical base -> retained G3Window; only the PM4 worker mutates it
     G3BoundWindow _boundWindows[G3WindowSlots];
-    uint64_t _wired, _windowLimit;
+    uint64_t _wired;
+    G3CachePressure _cachePressure;
     ps4_gpumem_policy _memoryPolicy;
     ps4_gpumem_budget_state _pressure;
     ps4_gpumem_purge_state _purge;
@@ -330,7 +363,8 @@ static void logCommitFailure(G3CommitInfo info,NSError *error) {
     _timeline=[[G3Timeline alloc] initWithDevice:device capacity:MAX(_flightCapacity,16u)];
     if (!_timeline) return nil;
     nvn_hm_init(&_windows,sizeof(uint64_t));
-    _windowLimit=192u<<20;
+    _cachePressure.windowLimit=G3WindowNormal;
+    g3ObserveMemoryPressure();
     _regions=[NSMutableDictionary dictionary];
     _postedWrites=[G3PostedWrites new];
     const G3RenderOptions options=g3ReadRenderOptions(budget);
@@ -1365,8 +1399,21 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     uint64_t charged=_device.currentAllocatedSize;
     ps4_gpumem_budget_update(&_pressure,&_memoryPolicy,charged);
     int purge=ps4_gpumem_purge_due(&_purge,_pressure.over,charged);
-    if (ps4_texcache_evict_due(&_texturePolicy,_textureBytes,purge))
-        [self trimSampled:_texturePolicy purge:purge];
+    const uint64_t available=g3AppHeadroom();
+    const G3MemoryLevel level=atomic_load_explicit(&g3MemoryLevel,memory_order_relaxed);
+    uint64_t target=g3CacheSweep(&_cachePressure,_useTime,available,level,charged,_memoryPolicy.budget);
+    uint64_t bytes=_textureBytes;
+    if (ps4_texcache_evict_due(&_texturePolicy,bytes,purge)) {
+        [self trimSampled:_texturePolicy purge:purge limit:UINT64_MAX];
+    } else if (target && bytes) {
+        // nxnative-style proactive trim. Reuse the same age and completion
+        // checks as budget eviction. Never lower the configured cache budget.
+        ps4_texcache_policy policy=_texturePolicy;
+        policy.budget=policy.low_water=bytes>target ? bytes-target : 0;
+        if (level==G3MemoryCritical || available<G3HeadroomCritical)
+            policy.keep_ns=policy.press_ns;
+        [self trimSampled:policy purge:NO limit:G3PressureTrimLimit];
+    }
 }
 
 // A failed large allocation may leave usable storage in the cache even
@@ -1399,10 +1446,10 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     // never the last GPU reader's completion fence.
     ps4_texcache_policy policy=_texturePolicy;
     policy.press_ns=0;
-    return [self trimSampled:policy purge:YES];
+    return [self trimSampled:policy purge:YES limit:UINT64_MAX];
 }
 
-- (uint64_t)trimSampled:(ps4_texcache_policy)policy purge:(int)purge {
+- (uint64_t)trimSampled:(ps4_texcache_policy)policy purge:(int)purge limit:(uint64_t)limit {
     if (!_textureBytes) return 0;
     _evictItems.length=_regions.count*sizeof(ps4_texcache_item);
     ps4_texcache_item *items=_evictItems.mutableBytes;
@@ -1416,6 +1463,11 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
         total+=r->alloc_bytes;
     }
     uint64_t n=ps4_texcache_select(items,count,total,&policy,purge,_useTime,_timeline.done,&freed);
+    if (n>limit) {
+        n=limit;
+        freed=0;
+        for (uint64_t i=0;i<n;++i) freed+=items[i].bytes;
+    }
     for (uint64_t i=0;i<n;++i) {
         [self forget:_evictKeys[items[i].id]];
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
@@ -1532,7 +1584,7 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     // Each retained no-copy buffer has its own mmap of the guest pages.
     // Leave room for textures after the first allocation failure instead
     // of immediately rebuilding the full 192 MiB mapping cache.
-    _windowLimit=64u<<20;
+    g3ConstrainWindows(&_cachePressure);
     uint64_t before=_wired,done=_timeline.done;
     // Deleting shifts entries in this open-addressed table. Recheck the
     // slot that was just vacated. The table is owned by the PM4 worker.
@@ -1572,7 +1624,7 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
         window->range=(G3Range){window->buffer.gpuAddress,window->buffer.contents,window->buffer.length};
         if (!_index.capacity && !g3IndexInit(&_index,capacity)) return (G3Range){0};
         // Drop only cache references. The flight owns live window objects.
-        while (nvn_hm_get(&_windows,&base) || (_windows.n && _wired+span>_windowLimit)) {
+        while (nvn_hm_get(&_windows,&base) || (_windows.n && _wired+span>_cachePressure.windowLimit)) {
             uint64_t key=base;
             if (!nvn_hm_get(&_windows,&key)) {
                 uint64_t oldest=UINT64_MAX;

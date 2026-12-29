@@ -8,13 +8,14 @@
 static const char *const g3EffectKeys[G3EffectCount]={
     [G3Shadows]="G3_DYNAMIC_SHADOWS", [G3SSAO]="G3_SSAO",
     [G3MotionBlur]="G3_MOTION_BLUR", [G3DepthOfField]="G3_DEPTH_OF_FIELD",
-    [G3Bloom]="G3_BLOOM", [G3SoftParticles]="G3_SOFT_PARTICLES"
+    [G3Bloom]="G3_BLOOM", [G3SoftParticles]="G3_SOFT_PARTICLES",
+    [G3ReduceTextures]="G3_REDUCE_TEXTURES"
 };
 
 static inline G3PlayQuality g3LaunchQuality(void) {
     G3PlayQuality quality={.singleSample=g3RenderSwitch("GOW3_NO_MSAA",true)};
     for (unsigned i=0;i<G3EffectCount;++i)
-        quality.enabled[i]=g3RenderSwitch(g3EffectKeys[i],i==G3Shadows || i==G3SSAO);
+        quality.enabled[i]=g3RenderSwitch(g3EffectKeys[i],i==G3Shadows || i==G3SSAO || i==G3ReduceTextures);
     return quality;
 }
 

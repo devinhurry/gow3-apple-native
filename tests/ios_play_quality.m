@@ -12,7 +12,7 @@ static void settings(void) {
     [defaults setInteger:540 forKey:@"G3ScenePreset"];
     for (unsigned i=0;i<G3EffectCount;++i) {
         NSString *key=@(g3EffectKeys[i]);
-        bool enabled=i==G3Shadows || i==G3SSAO;
+        bool enabled=i==G3Shadows || i==G3SSAO || i==G3ReduceTextures;
         assert(g3LaunchQuality().enabled[i]==enabled && g3MobileQuality(defaults).enabled[i]==enabled);
         setenv(g3EffectKeys[i],"0",1);
         assert(!g3MobileQuality(defaults).enabled[i]);
@@ -23,7 +23,7 @@ static void settings(void) {
         [defaults setBool:NO forKey:key];
         G3PlayQuality q=g3MobileQuality(defaults);
         for (unsigned j=0;j<G3EffectCount;++j)
-            assert(q.enabled[j]==(j!=i && (j==G3Shadows || j==G3SSAO)));
+            assert(q.enabled[j]==(j!=i && (j==G3Shadows || j==G3SSAO || j==G3ReduceTextures)));
         // Defaults may coalesce an equal @NO and @0 on successive writes.
         [defaults removeObjectForKey:key];
         [defaults setObject:@0 forKey:key];
@@ -45,12 +45,13 @@ static void settings(void) {
     [defaults setInteger:2 forKey:G3SamplesKey];
     assert(!g3MobileQuality(defaults).singleSample);
     [defaults setBool:NO forKey:@(g3EffectKeys[G3Shadows])];
+    [defaults setBool:NO forKey:@(g3EffectKeys[G3ReduceTextures])];
     g3ResetMobileQuality(defaults);
     assert(g3MobileQuality(defaults).singleSample);
     unsetenv("GOW3_NO_MSAA");
     assert(g3LaunchQuality().singleSample && g3MobileQuality(defaults).singleSample);
     for (unsigned i=0;i<G3EffectCount;++i)
-        assert(g3MobileQuality(defaults).enabled[i]==(i==G3Shadows || i==G3SSAO));
+        assert(g3MobileQuality(defaults).enabled[i]==(i==G3Shadows || i==G3SSAO || i==G3ReduceTextures));
     assert([defaults integerForKey:@"G3ScenePreset"]==540);
     [defaults removePersistentDomainForName:suite];
 }

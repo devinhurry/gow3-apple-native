@@ -7,6 +7,7 @@
 @public
     id<MTLRenderPipelineState> state;
     NSArray *vertexPlan, *fragmentPlan;
+    BOOL reduceTextures;
 }
 @end
 @implementation G3DrawPipeline

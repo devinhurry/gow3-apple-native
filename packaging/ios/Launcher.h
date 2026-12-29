@@ -559,7 +559,7 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
         _displayRules[i].hidden=!graphics || i+1>=displayRows;
         _displayRules[i].frame=CGRectMake(0,(i+1)*row,span,.5);
     }
-    _quality.frame=CGRectMake(0,0,span,row*4);
+    _quality.frame=CGRectMake(0,0,span,row*G3QualityRows);
     _controls.frame=(CGRect){CGPointZero,[_controls sizeThatFits:CGSizeMake(span,available)]};
     _about.frame=(CGRect){CGPointZero,[_about sizeThatFits:CGSizeMake(span,available)]};
     _logs.frame=CGRectMake(0,0,span,row*3);

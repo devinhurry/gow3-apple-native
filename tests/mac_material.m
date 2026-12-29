@@ -7,6 +7,9 @@
 #import "MetalReplay.h"
 #include "PerfPhases.h"
 #import "MaterialCache.h"
+#import "TextureReduction.h"
+#import "CachePressure.h"
+#import "third_party/ps4-native-mac/ps4_gnm_membudget.h"
 #import "TextureUpgrade.h"
 #import "SurfaceMap.h"
 #import "Texture.h"
@@ -335,6 +338,94 @@ static int checkLargeBC(id<MTLDevice> device,unsigned format) {
     return 0;
 }
 
+@interface G3MetalReplay (TestTrim)
+- (uint64_t)trimSampled:(ps4_texcache_policy)policy purge:(int)purge limit:(uint64_t)limit;
+@end
+
+static int checkPressureTrim(id<MTLDevice> device) {
+    MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+    G3MetalReplay *r=screen.replay;
+    NSError *error=nil;
+    CHECK([r begin:&error]);
+    uint32_t t[8]; fillDescriptor(t,10,13);
+    uint64_t bytes=0;
+    for (unsigned i=0;i<G3PressureTrimLimit+2;i++) {
+        t[0]=(GuestAddress>>8)+i;
+        id<MTLTexture> image=[screen material:t];
+        CHECK(image && image.allocatedSize);
+        bytes=image.allocatedSize;
+        [r encoded:@[image]];
+    }
+    ps4_texcache_policy policy={0};
+    CHECK(![r trimSampled:policy purge:NO limit:G3PressureTrimLimit]);
+    CHECK([r submit:YES error:&error] && [r begin:&error]);
+    NSData *active=[NSData dataWithBytes:t length:sizeof t];
+    CHECK([r sampled:active]);
+    CHECK([r trimSampled:policy purge:NO limit:G3PressureTrimLimit]==bytes*G3PressureTrimLimit);
+    CHECK([r reclaimSampledTextures]==bytes && [r sampled:active]);
+    CHECK([r submit:YES error:&error]);
+    puts("PASS: bounded idle trim preserves outstanding GPU reads");
+    return 0;
+}
+
+static int checkFilteredBC(id<MTLDevice> device) {
+    const uint32_t regs[]={GuestAddress>>8,0};
+    uint32_t code[]={0xbeeb03ff,2,0xf0000000u|(32u<<18),0,0xf0000000u|(37u<<18),0,
+                     0,0,24u<<8,0,123,0};
+    memcpy(code+6,"OrbShdr\7",8);
+    memcpy(guestA,code,sizeof code);
+    CHECK(g3FilteredFragment(regs,123,g3Read));
+    CHECK(!g3FilteredFragment(regs,124,g3Read));
+    uint32_t reject[]={0xf0000000u,0xf0000000u|(14u<<18),0xf0000000u|(36u<<18),
+                       0xf0000000u|(32u<<18)|(1u<<12)};
+    for (unsigned i=0;i<sizeof reject/sizeof reject[0];++i) {
+        memcpy(guestA+16,&reject[i],4);
+        CHECK(!g3FilteredFragment(regs,123,g3Read));
+    }
+    G3Stage stage={.samplers=2,.samplerAt={0,4}};
+    CHECK(g3NormalizedSamplers(&stage));
+    stage.descriptors[4]=1u<<15;
+    CHECK(!g3NormalizedSamplers(&stage));
+
+    MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+    NSError *error=nil;
+    CHECK([screen.replay begin:&error]);
+    uint32_t t[8]; fillDescriptor(t,37,13);
+    t[2]=511|(511u<<14);
+    t[4]=543u<<13; // 544 padded texels
+    CHECK(!g3ReducibleBC(t));
+    t[3]|=2u<<16;
+    CHECK(g3ReducibleBC(t));
+    --t[2]; CHECK(!g3ReducibleBC(t)); ++t[2];
+    const unsigned skip=17*16*1024,next=9*8*1024;
+    memset(guestA,0x11,skip);
+    memset(guestA+skip,0x22,next);
+    memset(guestA+skip+next,0x33,5*4*1024);
+    rejectAt=GuestAddress; // prove the largest mip is never read
+    id<MTLTexture> low=[screen material:t multisample:NO reduce:YES];
+    CHECK(low && low.width==256 && low.height==256 && low.mipmapLevelCount==2);
+    CHECK([screen material:t multisample:NO reduce:YES]==low);
+    for (unsigned level=0;level<2;level++) {
+        uint8_t block[16];
+        [low getBytes:block bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,4,4) mipmapLevel:level];
+        for (unsigned j=0;j<16;j++) CHECK(block[j]==(level ? 0x33 : 0x22));
+    }
+    CHECK(![screen material:t]); // exact read cannot reuse a reduced image
+    rejectAt=0;
+    id<MTLTexture> full=[screen material:t];
+    CHECK(full && full.width==512 && full.mipmapLevelCount==3 && full!=low);
+    CHECK([screen material:t multisample:NO reduce:YES]==full);
+    [screen.replay wrote:GuestAddress+skip bytes:4];
+    CHECK([screen material:t multisample:NO reduce:YES].width==256);
+    [screen.replay wrote:GuestAddress bytes:4];
+    rejectAt=GuestAddress+skip;
+    CHECK(![screen material:t multisample:NO reduce:YES]);
+    rejectAt=0;
+    CHECK([screen.replay submit:YES error:&error]);
+    puts("PASS: filtered BC mips, padded pitch, promotion and whole-range invalidation");
+    return 0;
+}
+
 int main(void) {
     CHECK(checkMaterialRows()==0);
     @autoreleasepool {
@@ -345,6 +436,8 @@ int main(void) {
             }
             CHECK(checkMaterialArray(device)==0);
             CHECK(checkBC3Pressure(device)==0);
+            CHECK(checkFilteredBC(device)==0);
+            CHECK(checkPressureTrim(device)==0);
             CHECK(checkLargeBC(device,35)==0);
             CHECK(checkLargeBC(device,37)==0);
             MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
@@ -367,8 +460,8 @@ int main(void) {
             [screen setSurface:ms at:GuestAddress];
             uint32_t desc[8]; fillDescriptor(desc,10,4);
             desc[3]=(14u<<28)|(4u<<20)|(1u<<16)|0xfac;
-            CHECK([screen material:desc multisample:YES]==ms);
-            CHECK([screen material:desc multisample:NO]==nil); // resolveColor is stubbed
+            CHECK([screen material:desc multisample:YES reduce:NO]==ms);
+            CHECK([screen material:desc multisample:NO reduce:NO]==nil); // resolveColor is stubbed
             [screen setSurface:liveA at:GuestAddress];
             CHECK([screen material:live]==liveA);
             [screen setSurface:liveB at:GuestAddress];

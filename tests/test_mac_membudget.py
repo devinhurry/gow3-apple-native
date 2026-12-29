@@ -25,6 +25,40 @@ HARNESS = r"""
 #include <string.h>
 #include "ps4_gnm_membudget.h"
 #include "tex_evict_policy_test.inc"
+#include "CachePressure.h"
+
+static void test_cache_pressure() {
+    G3CachePressure s{};
+    s.windowLimit=G3WindowNormal;
+    uint64_t now=0;
+    auto tick=[&](uint64_t available=4096,G3MemoryLevel level=G3MemoryNormal,uint64_t charged=512) {
+        now+=100*MS;
+        return g3CacheSweep(&s,now,available<<20,level,charged<<20,1024ull<<20);
+    };
+    check(!tick() && s.windowLimit==G3WindowNormal, "abundant headroom leaves defaults alone");
+    check(tick(511)==(257ull<<20) && s.windowLimit==G3WindowTight, "trim toward goal");
+    check(!tick(450), "no repeated scan while low");
+    check(tick(4096,G3MemoryCritical)==(512ull<<20), "system escalation with large entitlement");
+    check(!tick(4096,G3MemoryCritical), "do not repeat a single pressure event");
+    for (unsigned i=0;i<9;i++) tick();
+    check(s.windowLimit==G3WindowTight, "short recovery does not grow");
+    tick(767);
+    for (unsigned i=0;i<9;i++) tick();
+    tick(4096,G3MemoryNormal,930);
+    now+=60000*MS;
+    tick();
+    check(s.windowLimit==G3WindowTight && s.healthy==1, "GPU high water and suspension reset recovery");
+    for (unsigned i=0;i<9;i++) tick();
+    check(s.windowLimit==G3WindowTight+G3WindowStep, "grow one step");
+    g3ConstrainWindows(&s);
+    for (unsigned i=0;i<9;i++) tick();
+    g3ConstrainWindows(&s);
+    tick();
+    check(s.windowLimit==G3WindowTight && s.healthy==1, "repeated allocation failure restarts recovery");
+    for (unsigned i=0;i<49;i++) tick(768);
+    check(s.windowLimit==G3WindowNormal, "sustained recovery restores but never exceeds normal limit");
+    check(tick(0)==G3HeadroomGoal && s.windowLimit==G3WindowTight, "zero iOS headroom is real pressure");
+}
 
 static void test_boundaries() {
     const ps4_texcache_policy p = small_policy(100);
@@ -78,6 +112,7 @@ int main() {
     test_policy_init();
     test_select();
     test_boundaries();
+    test_cache_pressure();
     puts(g_fail ? "mac_membudget: FAIL" : "mac_membudget: PASS");
     return g_fail;
 }
@@ -105,7 +140,7 @@ class MacMemoryBudget(unittest.TestCase):
             harness = temp / "policy_test.cpp"
             harness.write_text(HARNESS)
             flags = ("-Wall", "-Wextra", "-Werror", "-O1", "-g", "-fsanitize=address,undefined",
-                     "-fno-omit-frame-pointer", "-I", str(VENDOR))
+                     "-fno-omit-frame-pointer", "-I", str(VENDOR), "-I", str(VENDOR.parent.parent))
             run("xcrun", "--sdk", "macosx", "clang", "-std=c11", *flags,
                 "-c", str(VENDOR / "ps4_gnm_membudget.c"), "-o", str(temp / "policy.o"))
             run("xcrun", "--sdk", "macosx", "clang++", "-std=c++17", *flags,

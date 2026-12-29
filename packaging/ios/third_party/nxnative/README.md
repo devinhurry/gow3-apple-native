@@ -273,6 +273,22 @@ transfer, explicit shader writes and unsupported shapes retain their original
 usage. True MSAA copying is not attempted; the supported 2× BGRA views are
 same-layout only. No texture asset conversion is performed.
 
+## Material memory
+
+The Play renderer adapts the policies from nxnative (MIT) revisions
+`0543748d7`, `2e9590289` and `df2eafb69` in `dm/gfx/nvn/nvn_mtl.m`.
+`CachePressure.h` uses the 256/512/768 MiB thresholds and bounds the
+additional trim to 64 completed idle images per sweep. A failed allocation
+still triggers immediate reclamation. iOS reports process headroom. Both
+hosts observe system pressure and Metal usage. Ten healthy sweeps allow a
+32 MiB increase in the mapping cache cap, up to its original 192 MiB.
+
+`TextureReduction.h` and `Material.inc` apply first-upload mip selection
+to sampled GNM 2D BC textures. Guest GCN image operations and dynamic
+samplers gate the optimization. An exact-coordinate use promotes the
+cached image to its full mip chain. The original physical span continues
+to drive invalidation. Guest memory, attachments and readback stay intact.
+
 ## Optical-flow presentation
 
 Source revision `198b0b1154266e245a800e6afc4fd4ebd415c59c` of the local

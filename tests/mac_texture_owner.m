@@ -27,12 +27,17 @@ static unsigned finishMappingOnRead;
 static uint8_t physicalBytes[1u<<16];
 enum { DualWidth=1564,DualHeight=720,DualPitch=1664,DualBytes=DualPitch*768*8,DualBase=0x200000 };
 static unsigned dualReads,changeOnRead;
+static BOOL dualPattern;
 bool g3ReadDualBand(uintptr_t address,uint64_t physical,void *out,size_t length) {
     if (length!=DualPitch*64*8 || address<DualBase || address-DualBase>DualBytes-length) return 0;
     generation+=2; // unrelated edits between bands are harmless
     if (++dualReads==changeOnRead || physical!=address-DualBase) return false;
-    memset(out,0,length);
     unsigned *words=out;
+    if (dualPattern) {
+        for (unsigned i=0;i<length/4;i++) words[i]=(unsigned)(physical/4+i)*2654435761u;
+        return true;
+    }
+    memset(out,0,length);
     if (address==DualBase) {
         words[0]=words[32768/4]=0xff990011;
         words[806484/4]=0x12345678; // padding
@@ -217,6 +222,30 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
         CHECK(![self newTiledDualColor:&dual target:target bytes:DualBytes-1 physical:0 failure:&failure]);
         CHECK(failure==G3DualLayout && dualReads==2);
     }
+    // Use the native upload as the oracle for every scaled pixel, including
+    // mixed samples, skipped bands, multiple flushes and the partial tail.
+    dualPattern=YES;
+    changeOnRead=0;
+    const unsigned sizes[][2]={{DualWidth,DualHeight},{1172,540},{1601,777},{313,7},{1564,1440}};
+    NSMutableData *native=[NSMutableData dataWithLength:DualWidth*DualHeight*4];
+    for (unsigned i=0;i<sizeof sizes/sizeof sizes[0];i++) @autoreleasepool {
+        unsigned width=sizes[i][0],height=sizes[i][1];
+        MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB
+                                                   width:width height:height mipmapped:NO];
+        dualReads=0;
+        id<MTLTexture> image=[self newTiledDualColor:&dual target:[device newTextureWithDescriptor:d]
+                                              bytes:DualBytes physical:0 failure:&failure];
+        CHECK(image && dualReads==12);
+        NSMutableData *out=i ? [NSMutableData dataWithLength:width*height*4] : native;
+        [image getBytes:out.mutableBytes bytesPerRow:width*4 fromRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0];
+        const unsigned *src=native.bytes,*dst=out.bytes;
+        for (unsigned y=0;y<height;y++) {
+            unsigned row=(2*y+1)*DualHeight/(2*height);
+            for (unsigned x=0;x<width;x++)
+                CHECK(dst[y*width+x]==src[row*DualWidth+(2*x+1)*DualWidth/(2*width)]);
+        }
+    }
+    dualPattern=NO;
     _pass=[G3Pass new]; _pass->videoSlot=16;
     _pass.base=old;
     _pass->logicalColor=(G3PlayExtent){16,12};

@@ -2,6 +2,8 @@
 #pragma once
 #import "MobileQualitySettings.h"
 
+enum { G3QualityRows=1+(G3EffectCount+1)/2 };
+
 @interface G3LauncherQuality : UIView
 - (void)reset;
 @end
@@ -10,7 +12,7 @@
     G3LauncherChoice *_samples;
     UISwitch *_switches[G3EffectCount];
     UIButton *_labels[G3EffectCount];
-    UIView *_rules[3];
+    UIView *_rules[G3QualityRows-1];
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
@@ -19,7 +21,7 @@
     NSString *const names[G3EffectCount]={
         [G3Shadows]=@"动态阴影", [G3SSAO]=@"环境光遮蔽",
         [G3MotionBlur]=@"动态模糊", [G3DepthOfField]=@"景深",
-        [G3Bloom]=@"泛光", [G3SoftParticles]=@"软粒子"
+        [G3Bloom]=@"泛光", [G3SoftParticles]=@"软粒子", [G3ReduceTextures]=@"降低纹理"
     };
     for (unsigned i=0;i<G3EffectCount;++i) {
         UIButton *label=g3Button(self,names[i],self,@selector(toggle:));
@@ -38,7 +40,7 @@
         [control sizeToFit];
         [self addSubview:control];
     }
-    for (unsigned i=0;i<3;++i) _rules[i]=g3Rule(self);
+    for (unsigned i=0;i<G3QualityRows-1;++i) _rules[i]=g3Rule(self);
     [self reload];
     return self;
 }
@@ -74,10 +76,10 @@
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat width=self.bounds.size.width,row=self.bounds.size.height/4;
+    CGFloat width=self.bounds.size.width,row=self.bounds.size.height/G3QualityRows;
     _samples.frame=CGRectMake(0,0,width,row);
     CGFloat gap=width*.075,cell=(width-gap)/2;
-    for (unsigned i=0;i<3;++i) _rules[i].frame=CGRectMake(0,(i+1)*row,width,.5);
+    for (unsigned i=0;i<G3QualityRows-1;++i) _rules[i].frame=CGRectMake(0,(i+1)*row,width,.5);
     for (unsigned i=0;i<G3EffectCount;++i) {
         CGFloat x=(i%2)*(cell+gap),y=(1+i/2)*row;
         CGFloat sw=_switches[i].bounds.size.width;

@@ -245,7 +245,13 @@
     const BOOL scale=width!=w || height!=h;
     unsigned *tiled=malloc(bandBytes+4*(bandPixels+(scale ? width : 0)));
     if (!tiled) return nil;
-    unsigned *pixels=tiled+bandBytes/4, *row=pixels+bandPixels;
+    unsigned *pixels=tiled+bandBytes/4, *columns=pixels+bandPixels;
+    // Once decoded, the tiled input can hold a scaled upload. Even the
+    // minimum pitch (128) holds one row at the maximum width (16384).
+    const NSUInteger batchRows=MIN(64u,bandBytes/(width*sizeof(*tiled)));
+    if (scale) {
+        for (NSUInteger x=0;x<width;x++) columns[x]=(2*x+1)*w/(2*width);
+    }
     NSUInteger destY=0;
     G3DualContent content={0};
     for (unsigned y=0;y<h;y+=64) {
@@ -267,12 +273,19 @@
         }
         // The dual fragment reads at integer raster coordinates. Map the
         // center of each physical texel to the corresponding guest texel.
-        for (;destY<height;destY++) {
-            NSUInteger srcY=(2*destY+1)*h/(2*height);
-            if (srcY>=y+rows) break;
-            for (NSUInteger x=0;x<width;x++)
-                row[x]=pixels[(srcY-y)*w+(2*x+1)*w/(2*width)];
-            [image replaceRegion:MTLRegionMake2D(0,destY,width,1) mipmapLevel:0 withBytes:row bytesPerRow:width*4];
+        while (destY<height) {
+            const NSUInteger start=destY;
+            while (destY<height && destY-start<batchRows) {
+                const NSUInteger srcY=(2*destY+1)*h/(2*height);
+                if (srcY>=y+rows) break;
+                const unsigned *src=pixels+(srcY-y)*w;
+                unsigned *dst=tiled+(destY-start)*width;
+                for (NSUInteger x=0;x<width;x++) dst[x]=src[columns[x]];
+                ++destY;
+            }
+            if (destY==start) break;
+            [image replaceRegion:MTLRegionMake2D(0,start,width,destY-start)
+                     mipmapLevel:0 withBytes:tiled bytesPerRow:width*4];
         }
     }
     free(tiled);

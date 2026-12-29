@@ -19,6 +19,7 @@ static uint64_t g3Word(const uint8_t *p) {
 
 #include "LiveShader.h"
 #include "VertexInput.h"
+#include "TextureReduction.h"
 #if G3_PLAY_ASPECT
 #include "PlayOverlay.h"
 #endif
@@ -305,7 +306,7 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
 }
 
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan
-     disableFocus:(BOOL)disableFocus
+     disableFocus:(BOOL)disableFocus reduceTextures:(BOOL)reduce
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base
            cached:(G3Range *)block
@@ -414,6 +415,8 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
             return g3BindError(stage,__LINE__,i);
         if (!(aliasSlots&(1u<<i))) enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
     }
+    // Sampler descriptors are dynamic even for a cached fragment PSO.
+    if (reduce) reduce=g3NormalizedSamplers(stage);
     G3MaterialGroup *group=_materialGroups && !probe && stageMask==MTLRenderStageFragment ?
         g3MaterialGroup(_materialGroups,data,stage) : NULL;
     for (NSUInteger k=0;k<count;k++) {
@@ -433,10 +436,11 @@ static G3DrawPipeline *g3MakeDrawPipeline(id<MTLRenderPipelineState> state,
 #if G3_PLAY_ASPECT
             _traceRejectedColor=NO;
 #endif
-            if (group && group->keys[index] && op->textureType==MTLTextureType2D)
+            if (group && group->keys[index] && op->textureType==MTLTextureType2D &&
+                (reduce || !g3ReducibleBC(t)))
                 texture=[self groupMaterial:group->keys[index] descriptor:t];
             if (texture) ++_materialGroups->reused;
-            else texture=[self material:t multisample:op->textureType==MTLTextureType2DMultisample];
+            else texture=[self material:t multisample:op->textureType==MTLTextureType2DMultisample reduce:reduce];
             if (base && (texture.parentTexture ?: texture)==base) {
                 texture=[self readableCopy:texture];
                 if ((t[3]&4095)==0xf2e) texture=g3BGR(texture,texture.pixelFormat);
@@ -1545,6 +1549,10 @@ retryPipeline:
             g3_render_indexed_resource_failure(frag,draw->vs,draw->ps,frag ? fragmentVariant : variantIndex,__LINE__,4,0,-1,-1);
             return g3DrawError(draw,G3IxReflectionLayout,__LINE__);
         }
+#if G3_PLAY_ASPECT
+        if (_playQuality.enabled[G3ReduceTextures] && fragment.images && fragment.samplers)
+            entry->reduceTextures=g3FilteredFragment(draw->shader+8,draw->ps,g3Read);
+#endif
         if (psLiveSlot && psLiveSlot->token==psToken) {
             const G3StagePlan *plan=[entry->fragmentPlan[0] bytes];
             psLiveSlot->directFragmentImages=g3DirectFragmentImages(plan);
@@ -1614,7 +1622,7 @@ retryPipeline:
             (unsigned long)target.width,(unsigned long)target.height,c[0x1e0],mask,variantIndex,fragmentVariant,
             (unsigned)adjusted,vp[0],vp[1],vp[2],vp[3]);
 #endif
-    BOOL vertexBound=[self bindStage:&vertex plan:entry->vertexPlan disableFocus:NO table:v objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[0]
+    BOOL vertexBound=[self bindStage:&vertex plan:entry->vertexPlan disableFocus:NO reduceTextures:NO table:v objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[0]
         probe:probe
     ];
 #if G3_AIR_GLYPH_ROI
@@ -1634,7 +1642,7 @@ retryPipeline:
 #if G3_PLAY_ASPECT
     disableFocus=draw->ps==0x1b4f84d1cc5f5f9eULL && !_playQuality.enabled[G3DepthOfField];
 #endif
-    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:entry->fragmentPlan disableFocus:disableFocus table:f objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[1]
+    BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:entry->fragmentPlan disableFocus:disableFocus reduceTextures:entry->reduceTextures table:f objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[1]
         probe:probe
     ];
 #if G3_AIR_GLYPH_PS_ABI

@@ -77,7 +77,7 @@
 }
 
 - (id<MTLTexture>)material:(const uint32_t *)t {
-    return [self material:t multisample:NO];
+    return [self material:t multisample:NO reduce:NO];
 }
 
 static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
@@ -88,7 +88,7 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
                                          channels[(word>>6)&7],channels[(word>>9)&7]);
 }
 
-- (id<MTLTexture>)material:(const uint32_t *)t multisample:(BOOL)multisample {
+- (id<MTLTexture>)material:(const uint32_t *)t multisample:(BOOL)multisample reduce:(BOOL)reduce {
     uintptr_t address=((uintptr_t)t[0] | ((uintptr_t)(t[1]&63)<<32))<<8;
     unsigned w=(t[2]&16383)+1,h=((t[2]>>14)&16383)+1,pitch=((t[4]>>13)&16383)+1;
     unsigned fmt=(t[1]>>20)&63,num=(t[1]>>26)&15,tile=(t[3]>>20)&31;
@@ -192,7 +192,11 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     NSData *key=g3MaterialKey(&_materialKeys,t);
     if (!key) return nil;
     BOOL hadObject=NO;
+    const BOOL reduced=reduce && !multisample && slot==16 && !surface && g3ReducibleBC(t);
     id<MTLTexture> image=[_replay sampled:key wasTracked:&hadObject];
+    // One key per guest descriptor. Upgrade on the first exact-coordinate
+    // use. A full-size hit remains valid for subsequent filtered samples.
+    if (image && !reduced && g3ReducibleBC(t) && image.width!=w) image=nil;
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     BOOL phaseMeasure=g3PhaseActive();
     if (phaseMeasure) g3PhaseMaterialMiss(t,runtime_memory_metal_generation(),hadObject,image!=nil);
@@ -232,6 +236,15 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     if (block==4 && !_device.supportsBCTextureCompression) return nil;
     unsigned mips=1+((t[3]>>16)&15);
     if (mips>32-__builtin_clz(w|h)) return nil;
+    if (reduced) {
+        // Advance by the complete padded BC mip, keeping the original
+        // address for physical alias tracking and invalidation.
+        size_t skip=(size_t)((pitch+31)/32)*((h+31)/32)*64*bytes;
+        if (skip>64u*1024*1024 || skip>UINTPTR_MAX-address) return nil;
+        address+=skip;
+        w>>=1; h>>=1; pitch=MAX(w,pitch>>1);
+        --mips;
+    }
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:mips>1];
     unsigned layers=t[3]>>28==11 ? 6 : t[3]>>28==13 ? 1+(t[4]&8191) : 1;
     if (layers>64) return nil;

@@ -12,6 +12,7 @@
 #include "LiveShader.h"
 #include <string.h>
 #include "PerfPhases.h"
+#include "TextureReduction.h"
 #include "BindingStage.inc"
 #include "VertexInput.h"
 #include "DrawPsoKey.h"
@@ -114,7 +115,7 @@ void g3TraceBindingFailure(const uint32_t *t,BOOL fragment,NSUInteger slot,NSInt
 @property(nonatomic,strong) id<MTLTexture> image, feedbackCopy;
 @property(nonatomic,strong) id<MTLSamplerState> sampler;
 @property(nonatomic) unsigned copies;
-- (id<MTLTexture>)material:(const uint32_t *)descriptor multisample:(BOOL)multisample;
+- (id<MTLTexture>)material:(const uint32_t *)descriptor multisample:(BOOL)multisample reduce:(BOOL)reduce;
 - (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor;
 - (id<MTLTexture>)readableCopy:(id<MTLTexture>)texture;
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
@@ -139,7 +140,7 @@ static void dropDrawEntry(void *entry) { CFRelease(entry); }
     [_snapshots addObject:v];
     return (G3Range){(uintptr_t)v.mutableBytes,v.mutableBytes,aligned};
 }
-- (id<MTLTexture>)material:(const uint32_t *)descriptor multisample:(BOOL)multisample { (void)descriptor; (void)multisample; return _image; }
+- (id<MTLTexture>)material:(const uint32_t *)descriptor multisample:(BOOL)multisample reduce:(BOOL)reduce { (void)descriptor; (void)multisample; (void)reduce; return _image; }
 - (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor { (void)descriptor; return _sampler; }
 - (id<MTLTexture>)readableCopy:(id<MTLTexture>)texture { (void)texture; _copies++; return _feedbackCopy; }
 #define _replay self
@@ -148,7 +149,7 @@ static void dropDrawEntry(void *entry) { CFRelease(entry); }
 - (void)newPass { g3UniformBegin(&_uniform,_uniform.epoch+1); memset(_cached,0,sizeof(_cached)); }
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
-    return [self bindStage:stage plan:plan disableFocus:NO table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] probe:NULL];
+    return [self bindStage:stage plan:plan disableFocus:NO reduceTextures:NO table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] probe:NULL];
 }
 @end
 
@@ -376,7 +377,7 @@ int main(int argc,const char *argv[]) {
             const float *original=(const float *)bound[1][1];
             CHECK(original && !memcmp(original,focus,sizeof(focus)));
             G3Range auxBlock={0};
-            CHECK([screen bindStage:&composite plan:frozen disableFocus:YES table:focusTable objects:objects
+            CHECK([screen bindStage:&composite plan:frozen disableFocus:YES reduceTextures:NO table:focusTable objects:objects
                                set:(id)residency output:base cached:&auxBlock probe:NULL]);
             const float *neutral=(const float *)bound[1][1];
             CHECK(neutral && neutral!=original && neutral[0]==0 && neutral[4]==0 && neutral[8]==1);
