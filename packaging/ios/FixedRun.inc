@@ -29,6 +29,50 @@ BOOL g3FixedCompareDepth(void) {
     return fixedDepthMode(getenv("G3_FIXED_CONTROL"));
 }
 
+BOOL g3FixedCompareOutput(void) {
+    if (fixedFrame) return fixedFrame->compareOutput;
+    const char *mode=getenv("G3_FIXED_CONTROL");
+    return mode && !strcmp(mode,"output");
+}
+
+static BOOL fixedOutputBarrier(rec_t call) {
+    return call.op==RO_BAR_QUEUE && call.a[0]==kAllStages && call.a[1]==MTLStageFragment &&
+           call.a[2]==kGuestVisibility;
+}
+
+// A is recorded with two real submissions. B removes only the boundary
+// between their strips, retaining all commands that set up the second draw.
+void g3FixedOutput(id<MTL4CommandBuffer> commands,id<MTLTexture> target) {
+    rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
+        (void)cb;
+        G3FixedFrame *f=fixedFrame;
+        FIXED_REQUIRE(f && f->compareOutput && !f->outputTarget && target && target==f->video);
+        const rec_t *calls=f->calls.bytes;
+        NSUInteger i=f->calls.length/sizeof(rec_t);
+        f->outputBegin=i;
+        while (i && calls[i-1].op!=RO_COMMIT) {
+            unsigned op=calls[--i].op;
+            FIXED_REQUIRE(op==G3Bindings || op==RO_T_TEX || op==RO_T_SAMP || op==RO_T_ADDR ||
+                          op==RO_T_ADDR_STRIDE || op==RO_T_RESOURCE);
+        }
+        FIXED_REQUIRE(i>=3 && calls[i-2].op==RO_END && calls[i-3].op==RO_R_DRAW);
+        f->fillEnd=i-2;
+        i-=2;
+        unsigned draws=0;
+        while (i && calls[i-1].op!=RO_RE_BEGIN) {
+            rec_t r=calls[--i];
+            FIXED_REQUIRE(r.op!=RO_END && r.op!=RO_COMMIT && r.op!=RO_CE_BEGIN);
+            if (r.op==RO_R_DRAW)
+                FIXED_REQUIRE(r.a[0]==MTLPrimitiveTypeTriangleStrip && !r.a[1] && r.a[2]==4 && ++draws==1);
+        }
+        FIXED_REQUIRE(i && draws==1 && fixedOutputBarrier(calls[i]));
+        MTL4RenderPassDescriptor *pass=rec_id(calls[i-1].a[0]);
+        FIXED_REQUIRE(pass.colorAttachments[0].texture==target && !pass.colorAttachments[1].texture &&
+                      !pass.depthAttachment.texture && pass.colorAttachments[0].storeAction==MTLStoreActionStore);
+        f->outputTarget=target;
+    });
+}
+
 BOOL g3FixedCompareGrade(void) {
     if (fixedFrame) return fixedFrame->compareGrade;
     const char *mode=getenv("G3_FIXED_CONTROL");
@@ -161,7 +205,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         FIXED_REQUIRE(start<=2820 && stride && count && count<=720 && groups && groups<=16);
         const char *mode=getenv("G3_FIXED_CONTROL");
         FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
-                      !strcmp(mode,"grade") || fixedDepthMode(mode));
+                      !strcmp(mode,"grade") || !strcmp(mode,"output") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
         anchor=job;
@@ -172,6 +216,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     FIXED_REQUIRE(g3RecordClaimed && !g3MergeEnabled && !g_rx_enc && !g_rx_npend && !g3RecFailed);
     G3FixedFrame *f=[G3FixedFrame new];
     const char *control=getenv("G3_FIXED_CONTROL");
+    f->compareOutput=control && !strcmp(control,"output");
     f->compareGrade=control && !strcmp(control,"grade");
     f->compareLoads=control && !strcmp(control,"loads");
     if (control && !strcmp(control,"motion")) f->motionPasses=[NSMutableIndexSet indexSet];
@@ -201,7 +246,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
 void g3FixedPostColor(id<MTL4CommandBuffer> commands,id<MTLResidencySet> set,unsigned slot,id<MTLTexture> t) {
     G3FixedFrame *f=fixedFrame;
     id<MTLTexture> root=t.parentTexture ?: t;
-    FIXED_REQUIRE(f && (f->depthPosts || f->compareGrade) && commands && set && slot>=1 && slot<=3 && !f->postIDs[slot]);
+    FIXED_REQUIRE(f && (f->depthPosts || f->compareGrade || f->compareOutput) && commands && set && slot>=1 && slot<=3 && !f->postIDs[slot]);
     FIXED_REQUIRE(!root.parentTexture && t.width==1280 && t.height==720 && !t.parentRelativeLevel &&
                   !t.parentRelativeSlice && t.sampleCount==1 && t.textureType==MTLTextureType2D &&
                   root.width==t.width && root.height==t.height && t.pixelFormat==MTLPixelFormatBGRA8Unorm);
@@ -328,6 +373,27 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
             [cb useResidencySet:set];
             g_rx_cb=cb;
         }
+        if (f->outputTarget && i==f->fillEnd && variant) {
+            FIXED_REQUIRE(g_rx_enc && r.op==RO_END && calls[i+1].op==RO_COMMIT);
+            ++i;
+            continue;
+        }
+        if (f->outputTarget && i==f->outputBegin) {
+            FIXED_REQUIRE(r.op==RO_RE_BEGIN && !changed && !inspect);
+            MTL4RenderPassDescriptor *pass=rec_id(r.a[0]);
+            FIXED_REQUIRE(pass.colorAttachments[0].texture==f->outputTarget &&
+                          pass.colorAttachments[0].loadAction==MTLLoadActionDontCare &&
+                          pass.colorAttachments[0].storeAction==MTLStoreActionStore &&
+                          !pass.colorAttachments[1].texture && !pass.depthAttachment.texture);
+            if (outputs) inspect=pass;
+            ++changed;
+            if (variant) {
+                FIXED_REQUIRE(g_rx_enc && i+1<f->calls.length/sizeof(rec_t) &&
+                              fixedOutputBarrier(calls[i+1]));
+                ++i; // The first fullscreen pass has the identical queue barrier.
+                continue;
+            }
+        }
         if (r.op==RO_COMMIT) {
             FIXED_REQUIRE(!g_rx_enc);
             [(id<MTL4CommandBuffer>)g_rx_cb endCommandBuffer];
@@ -405,7 +471,7 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
             FIXED_REQUIRE(r.a[0]==(MTLStageDispatch|MTLStageBlit));
             if (!variant) continue;
         }
-        if (!f->compareGrade && !f->motionPasses && !f->depthPosts && r.op==(f->compareLoads ? RO_RE_BEGIN : RO_R_PSO)) {
+        if (!f->compareOutput && !f->compareGrade && !f->motionPasses && !f->depthPosts && r.op==(f->compareLoads ? RO_RE_BEGIN : RO_R_PSO)) {
             id alt=objc_getAssociatedObject(rec_id(r.a[0]),&fixedVariantKey);
             if (alt) {
                 ++changed;
@@ -458,8 +524,8 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
         }
         if (r.op==RO_RE_BEGIN || r.op==RO_CE_BEGIN) FIXED_REQUIRE(g_rx_enc);
     }
-    FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n==f->buffers && !inspect && !motion && !post && !nextPost);
-    if (f->depthPosts || f->compareGrade) FIXED_REQUIRE(f->postSeen==(f->scene ? 14 : 0));
+    FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n+(variant && f->outputTarget)==f->buffers && !inspect && !motion && !post && !nextPost);
+    if (f->depthPosts || f->compareGrade || f->compareOutput) FIXED_REQUIRE(f->postSeen==(f->scene ? 14 : 0));
     if (outputs) [set commit];
     g_rx_cb=previous;
     *variants=changed;
@@ -491,7 +557,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     // A movie or overlay-only job can write VideoOut without invoking
     // the scene composite. Compare all its native bindings unmodified.
     if (!f->scene) {
-        FIXED_REQUIRE((f->compareLoads || f->motionPasses || f->depthPosts || f->compareGrade) && !f->sceneID && !f->loadCounts[G3CompositeColor]);
+        FIXED_REQUIRE((f->compareLoads || f->motionPasses || f->depthPosts || f->compareGrade || f->compareOutput) && !f->sceneID && !f->loadCounts[G3CompositeColor]);
     } else {
         id<MTLTexture> root=f->scene.parentTexture ?: f->scene;
         FIXED_REQUIRE(root && !root.parentTexture && root!=f->video && root.width==1280 && root.height==720);
@@ -521,7 +587,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     const char *mode=getenv("G3_FIXED_CONTROL");
     BOOL isolate=mode && !strcmp(mode,"isolate");
     BOOL checkPlanes=f->motionPasses || f->depthPosts;
-    BOOL compare=f->compareLoads || checkPlanes || f->compareGrade;
+    BOOL compare=f->compareLoads || checkPlanes || f->compareGrade || f->compareOutput;
     BOOL alternate=(!mode || compare) && !(mode && !strcmp(mode,"depth-aa"));
     NSMutableData *first=isolate ? [NSMutableData dataWithLength:bytes] : nil;
     fprintf(stderr,"fixed frame=%llu commands=%lu buffers=%u passes=%u draws=%u dispatches=%u writes=%lu\n",
@@ -542,7 +608,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
                     id<MTLBuffer> a=baseline[k],b=outputs[k];
                     if (a.length!=b.length || memcmp(a.contents,b.contents,a.length))
                         g3RecordFatal("fixed attachment mismatch job=%llu index=%lu",f->job,k);
-                    checked+=(checkPlanes || f->compareGrade) ? a.length : a.length/4;
+                    checked+=(checkPlanes || f->compareGrade || f->compareOutput) ? a.length : a.length/4;
                     [set removeAllocation:a];
                     [set removeAllocation:b];
                 }
@@ -572,6 +638,11 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         }
         fprintf(stderr,"fixed sample=%llu index=%u arm=%c variants=%u ms=%.6f equal=921600\n",
                 f->job,i,variant ? 'B' : 'A',variants,ms);
+    }
+    if (f->compareOutput) {
+        FIXED_REQUIRE(variants==(f->outputTarget ? 1u : 0u) && checked==variants*bytes);
+        fprintf(stderr,"fixed output=%llu joins=%u bytes=%lu colorViews=%u\n",f->job,
+                variants,checked,__builtin_popcount(f->postSeen));
     }
     if (f->compareGrade) {
         FIXED_REQUIRE(variants==(f->gradeTarget ? 1u : 0u) && checked==variants*bytes);

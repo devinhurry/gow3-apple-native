@@ -667,9 +667,10 @@ int gow3_ios_draw(const G3Draw *draw) {
         if (draw->width!=buffers[i].attr.width || draw->height!=buffers[i].attr.height)
             return rejectDraw(draw,G3IxVideoExtent,__LINE__);
         int ok=display.drawGuest(display.context,i,draw);
-        if (ok) atomic_fetch_add(&draw_count,1);
+        if (ok) atomic_fetch_add(&draw_count,draw->outputFill ? 2 : 1);
         return ok ? ok : rejectDraw(draw,G3IxDrawCallback,__LINE__);
     }
+    if (draw->outputFill) return rejectDraw(draw,G3IxVideoExtent,__LINE__);
     if (!runtime_memory_is_mapped(draw->address,4u*draw->width*draw->height))
         return rejectDraw(draw,G3IxTargetUnmapped,__LINE__);
     int ok=display.drawGuest(display.context,16,draw);

@@ -62,7 +62,7 @@ G3PlayQuality g3ActiveQuality;
 #include "ComputeShader.h"
 #import "QueueOrder.h"
 #import "CommonColorLoad.h"
-#include "PostCoverage.h"
+#include "OutputPass.h"
 #import "GPUTextureStorage.h"
 #import "PassPlanner.h"
 #import "PresentRing.h"
@@ -2421,6 +2421,27 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 }
 
 - (BOOL)drawGuest:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
+    const G3Draw *fill=draw->outputFill;
+#if defined(G3_HOST_EOP_PROBE)
+    BOOL compareOutput=NO;
+#endif
+    if (fill) {
+        if (slot>=16 || !g3OutputPair(fill,draw)) return NO;
+        BOOL separate=!_commonColorLoad || _renderReadbackProbe || _forceWriterDrain || _strictWaits;
+#if G3_PLAY_ASPECT
+        // Preserve early history capture. For ordinary scaling only the
+        // final color needs to be resized into the logical scanout.
+        separate|=_temporalActive || _textureCapture!=nil;
+#endif
+#if defined(G3_HOST_EOP_PROBE)
+        compareOutput=!separate && g3FixedCompareOutput();
+        separate|=compareOutput;
+#endif
+        if (separate) {
+            if (![self drawGuest:fill slot:slot error:error]) return NO;
+            fill=NULL;
+        }
+    }
     const BOOL continueCompute=_ps4ComputeEncoder && !_pass && !_pendingDepth && !_replay.shouldSubmit &&
         (draw->compute_path==G3CSAmbient || draw->compute_path==G3CSVolume);
     if (_ps4ComputeEncoder && !continueCompute) [self finishPS4Compute];
@@ -2683,6 +2704,19 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         g3FixedDepthPost(commands,alt,compareSource,compareStencil,image,stencilInput);
     }
 #endif
+    id<MTLRenderPipelineState> fillPipeline=nil;
+    id<MTL4ArgumentTable> fillTable=nil;
+    if (fill) {
+        // The output strip uses one table for both stages. Use the other
+        // table for the procedural strip, preserving its own constant data.
+        if (!image || separateVertex || target.sampleCount!=1 || target==g3TextureRoot(image)) return NO;
+        fillPipeline=[self pipeline:fill format:target.pixelFormat directDepth:NO error:error];
+        fillTable=_replay.vertex;
+        G3PostData prefix={.aux=data.aux};
+        memcpy(prefix.color,fill->color,sizeof(fill->color));
+        prefix.sizes[1]=sizeof(fill->color);
+        if (!fillPipeline || !fillTable || fillTable==table || !g3PostUpload(_replay,fillTable,&prefix,NO)) return NO;
+    }
     if (!g3PostUpload(_replay,table,&data,image!=nil)) return [self rejectPost:draw stage:G3DualFragment];
     if (separateVertex) {
         memcpy(data.color,draw->vertex_params,sizeof(draw->vertex_params));
@@ -2785,10 +2819,21 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=MTLStoreActionUnknown;
         if (_useUniformSnapshots && !g3UniformBegin(&_uniform,_replay.uploadEpoch)) return NO;
     }
+#if defined(G3_HOST_EOP_PROBE)
+    if (compareOutput && g3FixedActive()) g3FixedOutput(commands,target);
+#endif
     id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return [self rejectPost:draw stage:G3DualEncoder];
     g3OrderDraw(encoder,motionPrefix);
     g3ProfileStart(encoder,'R',pass);
+    if (fill) {
+        g3ProfileProgram(encoder,"fullscreen",fill->ps,fill->width,fill->height,1);
+        [encoder setRenderPipelineState:fillPipeline];
+        [encoder setArgumentTable:fillTable atStages:MTLRenderStageVertex];
+        [encoder setArgumentTable:fillTable atStages:MTLRenderStageFragment];
+        [encoder setViewport:(MTLViewport){0,0,target.width,target.height,0,1}];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    }
     G3_GRAPH(g3GraphImage("sample",mask ? 1 : 0,image);
              g3GraphImage("sample",0,mask);
              if (draw->input_stencil) g3GraphImage("sample",1,stencilInput));
@@ -2866,7 +2911,8 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
                          (unsigned long long)draw->vs,(unsigned long long)draw->ps));
         return YES;
     }
-    g3ProfileEnd(encoder,1,'R');
+    if (fill) inFlight=[inFlight arrayByAddingObjectsFromArray:@[fillPipeline,fillTable]];
+    g3ProfileEnd(encoder,fill ? 2 : 1,'R');
     [encoder endEncoding];
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
     if (spotSamples && airHorSpotCopy(commands,target,spotSamples,2))
@@ -3043,7 +3089,7 @@ static int drawGuest(void *context, unsigned slot, const G3Draw *draw) {
             atomic_compare_exchange_strong_explicit(&pacing->slotWriter[slot],&writing,writing&~1ull,
                                                     memory_order_release,memory_order_relaxed);
 #endif
-        if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,1);
+        if (ok && !draw->cs) G3_PHASE_COUNT(GPDraws,draw->outputFill ? 2 : 1);
         if (!ok) {
             if (screen->_ps4ComputeEncoder) [screen finishPS4Compute];
 #if G3_PLAY_ASPECT

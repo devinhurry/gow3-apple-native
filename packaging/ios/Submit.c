@@ -67,6 +67,7 @@ extern bool g3AirNativeVertPlusWorldAuthorized(void);
 #include "GnmLabels.h"
 #include "GnmRegisters.h"
 #include "DrawScissor.h"
+#include "OutputPass.h"
 #include "MeshPredicate.h"
 #include "GnmStop.h"
 #include "FirstBattleReplay.h"
@@ -188,13 +189,35 @@ static const char *airWideReportBoundary(G3WideBoundary b) {
 }
 #endif
 
-static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const uint32_t *next,uint32_t left,bool conditional) {
+static bool joinOutput;
+
+static int outputStrip(G3Draw *strip,G3Draw *fill) {
+    if (fill->address) {
+        if (g3OutputPair(fill,strip) && gow3_ios_slot(strip->color_source)==16)
+            strip->outputFill=fill;
+        else if (!gow3_ios_draw(fill)) return 0;
+    }
+    int ok=gow3_ios_draw(strip);
+    fill->address=0;
+    return ok;
+}
+
+static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const uint32_t *next,uint32_t left,
+                        bool conditional,G3Draw *fill) {
     const uint32_t *c=r->context, *s=r->sh;
     G3Draw d={.vs=program(s+0x48),.ps=program(s+8),.address=(uintptr_t)c[0x318]<<8,
               .width=c[0xd]&0x7fff,.height=(c[0xd]>>16)&0x7fff};
 #if G3_TRACK_GUEST_EOP
     if (g3EopTraceEnabled) { d.following=next; d.remaining=left; }
 #endif
+    // An ordinary four-vertex draw can also be indexed geometry, a movie
+    // or a different output. Emit the original fill before such work.
+    if (fill->address && (d.vs!=0x6d2dc8a4d84593a1ULL || d.ps!=0x6d2dc8a47f6d9c23ULL ||
+        d.address!=fill->address || indices || conditional || vertices!=4 || r->uconfig[0x242]!=6 ||
+        r->query || r->instances!=1 || c[0x8e]!=15 || c[0x31c]!=0x28e28 || gow3_ios_checked_pair(d.vs,d.ps))) {
+        if (!gow3_ios_draw(fill)) return "Metal 4 output fill";
+        fill->address=0;
+    }
     uint32_t depth_control=c[0x200]&0xff;
     // Some reset packets omit the scissor. The color target descriptor
     // carries the display dimensions in the GNM extent hint.
@@ -487,7 +510,7 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
                 d.width,d.height,d.tex_width,d.tex_height,d.vertex_count,gow3_ios_slot(d.address),
                 d.format,d.tex_format,d.vs,d.ps,world
             },d.vertices)) {
-            const int drawn=gow3_ios_draw(&d); // Stock Metal input bindings and encoder unchanged.
+            const int drawn=outputStrip(&d,fill);
 #if G3_AIR_NATIVE_VERTPLUS_COMPOSITE
             static atomic_flag logged=ATOMIC_FLAG_INIT;
             if (!atomic_flag_test_and_set(&logged))
@@ -497,13 +520,19 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
             return drawn ? NULL : "Metal 4 fullscreen pass";
         }
 #endif
-        return gow3_ios_draw(&d) ? NULL : "Metal 4 fullscreen pass";
+        return outputStrip(&d,fill) ? NULL : "Metal 4 fullscreen pass";
     }
     if (c[0xc] || c[0x8e]!=15 || c[0x8f]!=15 ||
         (d.format!=0x28828 && d.format!=0x28e28 && d.format!=0x60710) ||
         !d.width || !d.height || !d.vs || !d.ps) return "GNM render state";
     if (r->uconfig[0x242]==0x11) {
         if (c[0x1e0]&0x40000000 || !read_buffer(s+0x10,16,1,d.color)) return "GNM PS bindings";
+        if (joinOutput && !conditional && !r->query && d.format==0x28e28 && d.color_samples==1 &&
+            g3PostCoverage(&d)==G3FillColor && d.address && gow3_ios_slot(d.address)<16 &&
+            g3OutputStripAhead(next,left)) {
+            *fill=d; // Includes the original fragment constants, not a guest pointer.
+            return NULL;
+        }
         return gow3_ios_draw(&d) ? NULL : "Metal 4 rectangle";
     }
     if (r->uconfig[0x242]!=4) return "GNM triangle topology";
@@ -856,6 +885,8 @@ extern _Thread_local bool g3PS4ComputeEncoderOpen;
 static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
     Replay *state=opaque;
     Registers *r=&state->registers;
+    G3Draw fill;
+    fill.address=0;
     for (uint32_t at=0;at<total;) {
         uint32_t header=words[at];
         if (header>>30==2) { ++at; continue; }
@@ -936,9 +967,11 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                 if (indexed) {
                     if (length!=6 || !pointer(p+1) || p[3]>p[0] || p[4]!=0) G3_PACKET_STOP("GNM DRAW_INDEX_2",op);
                 } else if (length!=3 || p[1]!=2) G3_PACKET_STOP("GNM DRAW_INDEX_AUTO",op);
+                const bool hadFill=fill.address!=0;
                 const char *err=draw(r,indexed ? p[3] : p[0],indexed ? pointer(p+1) : 0,
-                                     words+at+length,total-at-length,(header&1)!=0);
+                                     words+at+length,total-at-length,(header&1)!=0,&fill);
                 if (err) G3_PACKET_STOP(err,op);
+                if (hadFill && fill.address) G3_PACKET_STOP("Metal 4 unmatched output strip",op);
                 break;
             }
             case 0x46: /* Cache boundary or ZPASS completion. */
@@ -1021,7 +1054,7 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
         }
         at+=length;
     }
-    return NULL;
+    return fill.address ? "Metal 4 missing output strip" : NULL;
 }
 #undef G3_PACKET_STOP
 
@@ -1175,6 +1208,12 @@ static void make_ring(void) {
     ps4ComputePair=g3RenderFlag("G3_PS4_COMPUTE_PAIR");
     strictWaits=g3RenderFlag("G3_STRICT_WAITS");
     strictBarriers=g3RenderFlag("G3_STRICT_BARRIERS");
+#if G3_PLAY_ASPECT
+    joinOutput=g3RenderSwitch("G3_OUTPUT_PASS",true) && !strictWaits && !strictBarriers &&
+        !g3_render_readback_enabled(getenv("G3_RENDER_READBACK_PROBE")) &&
+        g3SwitchValue(getenv("G3_MAC_WRITER_EXPERIMENT"))!=0 && !g3RenderFlag("G3_EOP_MOBILE_CONTROL") &&
+        !g3RenderFlag("G3_EOP_SNAPSHOT") && g3SwitchValue(getenv("G3_COMMON_COLOR_LOAD"))!=0;
+#endif
     fprintf(stderr,"G3 strict barriers=%s\n",strictBarriers ? "on" : "off");
     profile=g3RenderFlag("G3_METAL_STATS");
     dispatch_queue_attr_t attr=DISPATCH_QUEUE_SERIAL;

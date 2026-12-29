@@ -19,7 +19,9 @@
 @public
     uint64_t job,reuseThrough;
     id<MTLTexture> pendingLoad;
-    BOOL compareLoads,compareGrade;
+    BOOL compareLoads,compareGrade,compareOutput;
+    NSUInteger fillEnd,outputBegin;
+    id<MTLTexture> outputTarget;
     NSUInteger gradeBegin,gradeEnd;
     id<MTLTexture> gradeTarget;
     id<MTLRenderPipelineState> gradeOriginal,gradeFetch;

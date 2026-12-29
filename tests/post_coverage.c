@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "PostCoverage.h"
+#include "OutputPass.h"
 #include "GradeFetch.h"
 #include <assert.h>
 #include <math.h>
@@ -37,7 +37,49 @@ static void grade(void) {
     assert(!g3GradeTransform(m,sizeof(m)));
 }
 
+static void output_pass(void) {
+    uint32_t words[]={0x80000000,0xc0001000,0,0xc0016900,0x318,0,0xc0012d00,4,2};
+    assert(g3OutputStripAhead(words,9));
+    for (unsigned n=0;n<9;++n) assert(!g3OutputStripAhead(words,n));
+    for (unsigned op=0;op<256;++op) {
+        words[3]=0xc0010000|(op<<8);
+        assert(g3OutputStripAhead(words,9)==(op==0x10 || op==0x69 || op==0x76 || op==0x79));
+    }
+    words[3]=0xc0016901;
+    assert(!g3OutputStripAhead(words,9));
+    words[3]&=~1u;
+    words[4]=0x400;
+    assert(!g3OutputStripAhead(words,9));
+    words[4]=0;
+    words[6]|=1;
+    assert(!g3OutputStripAhead(words,9));
+    words[6]&=~1u;
+    words[7]=3;
+    assert(!g3OutputStripAhead(words,9));
+    G3Draw fill={.address=256,.width=1280,.height=720,.color_samples=1,.format=0x28e28,
+                 .vs=0x2bde139b2d7fe5be,.ps=0x2bde139bde4ef56e};
+    G3Draw strip=fill;
+    strip.vs=0x6d2dc8a4d84593a1;
+    strip.ps=0x6d2dc8a47f6d9c23;
+    strip.vertex_count=4;
+    strip.color_source=512;
+    for (unsigned i=0;i<4;++i) {
+        strip.vertices[5*i]=i>=2 ? 1 : -1;
+        strip.vertices[5*i+1]=i&1 ? 1 : -1;
+    }
+    assert(g3OutputPair(&fill,&strip));
+    strip.color_source=256;
+    assert(!g3OutputPair(&fill,&strip));
+    strip.color_source=512;
+    strip.address=768;
+    assert(!g3OutputPair(&fill,&strip));
+    strip.address=256;
+    strip.vertices[1]=-.75f;
+    assert(!g3OutputPair(&fill,&strip));
+}
+
 int main(void) {
+    output_pass();
     grade();
     G3Draw d={.width=1280,.height=720,.vs=0x2bde139b2d7fe5be,.ps=0x2bde139bde4ef56e};
     assert(g3PostCoverage(&d)==G3FillColor);

@@ -9,6 +9,8 @@ NSData *g3FixedLibrary(NSURL *url);
 BOOL g3FixedActive(void);
 BOOL g3FixedCompareDepth(void);
 BOOL g3FixedCompareGrade(void);
+BOOL g3FixedCompareOutput(void);
+void g3FixedOutput(id<MTL4CommandBuffer> commands,id<MTLTexture> target);
 void g3FixedGrade(id<MTL4CommandBuffer> commands,id<MTLTexture> target,id<MTLTexture> copy,
                   id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> fetch);
 void g3FixedDepthCompute(id<MTL4CommandBuffer> commands);
