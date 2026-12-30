@@ -403,7 +403,8 @@ def convert(a, work):
                     for path in a.capture]
     combined, resolver.fragments, stats = spartan_shaders.generate(
         work, a.deps, a.cache, a.jobs, a.dump, required, entries[index.MEMBER], resolver,
-        *shader_requests(pipes, resolver), uniform_alpha=a.uniform_alpha, gradient_alpha=a.gradient_alpha)
+        *shader_requests(pipes, resolver), uniform_alpha=a.uniform_alpha,
+        gradient_alpha=a.gradient_alpha, hoist_alpha=a.hoist_alpha)
     return probe(a, work, pipes, pins, native, resolver, observations, combined, stats)
 
 
@@ -496,6 +497,8 @@ def main():
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=6)
     alpha = parser.add_mutually_exclusive_group()
+    alpha.add_argument("--hoist-alpha", action="store_true",
+                       help="Move the verified 1× implicit samples before the alpha branch")
     alpha.add_argument("--gradient-alpha", action="store_true",
                        help="Compute array texture gradients before the verified 1× alpha branch")
     alpha.add_argument("--uniform-alpha", action="store_true",

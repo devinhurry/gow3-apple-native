@@ -1006,13 +1006,17 @@ def clear_failure(lines):
     return result or None
 
 
+ALPHA_ARMS = "OGUH"
+ALPHA_PAIRS = ("OG", "OU", "OH", "GU", "GH", "UH")
+
+
 def alpha_frame(take, job, groups, commands):
-    samples = {arm: [] for arm in "OGU"}
+    samples = {arm: [] for arm in ALPHA_ARMS}
     pairs = {}
     variants = set()
-    order = ("OGU", "UGO", "GUO", "OUG", "UOG", "GOU")
+    order = ("OGHU", "GUOH", "UHGO", "HOUG")
     for i in range(1 + 2 * groups):
-        for arm in order[i % len(order)]:
+        for arm in (order[(i-1) % len(order)] if i else ALPHA_ARMS):
             row = take(rf"fixed alpha={job} round={i} arm={arm} variants=(\d+) ms=(\d+\.\d+) "
                        r"scene=(\d+) output=(\d+) sceneLive=(\d+) outputLive=(\d+)")
             variants.add(int(row[1]))
@@ -1030,20 +1034,26 @@ def alpha_frame(take, job, groups, commands):
             samples[arm].append(sample)
     if len(variants) != 1 or max(variants) > commands:
         raise ValueError("Alpha variant count changed")
-    for pair in ("OG", "OU", "GU"):
-        row = take(rf"fixed alphaPair={job} pair={pair} scene=(\d+) scenePeak=(\d+) output=(\d+) outputPeak=(\d+)")
-        item = dict(zip(("scene", "scene_peak", "output", "output_peak"), map(int, row.groups())))
+    for pair in ALPHA_PAIRS:
+        row = take(rf"fixed alphaPair={job} pair={pair} scene=(\d+) scenePeak=(\d+) output=(\d+) outputPeak=(\d+)"
+                   r" stableScene=(\d+) stableOutput=(\d+)")
+        item = dict(zip(("scene", "scene_peak", "output", "output_peak", "stable_scene", "stable_output"),
+                        map(int, row.groups())))
         for plane in ("scene", "output"):
             a, b = (samples[arm][0][plane + "_live"] for arm in pair)
             peak = item[plane + "_peak"]
-            if (not abs(a-b) <= item[plane] <= min(a+b, 921600)
+            stable = item["stable_" + plane]
+            moving = sum(s[plane] for arm in pair for s in samples[arm])
+            if (not 0 <= item[plane] - stable <= moving
+                    or not abs(a-b) <= item[plane] <= min(a+b, 921600)
                     or peak > 255 or bool(peak) != bool(item[plane])):
                 raise ValueError("Inconsistent alpha arm distances")
         pairs[pair] = item
-    for key in pairs["OG"]:
-        distances = [p[key] for p in pairs.values()]
-        if 2*max(distances) > sum(distances):
-            raise ValueError("Inconsistent alpha triangle")
+    for triangle in (("OG", "OU", "GU"), ("OG", "OH", "GH"), ("OU", "OH", "UH"), ("GU", "GH", "UH")):
+        for key in ("scene", "output", "scene_peak", "output_peak"):
+            distances = [pairs[p][key] for p in triangle]
+            if 2*max(distances) > sum(distances):
+                raise ValueError("Inconsistent alpha triangle")
     take(rf"fixed end={job} sceneBindings=1")
     return dict(variants=variants.pop(), samples=samples, pairs=pairs)
 
@@ -1053,14 +1063,14 @@ def alpha_receipt(anchor, frames):
     if not covered:
         raise ValueError("No paired alpha pipeline in the requested window")
     summary = {}
-    for arm in "OGU":
+    for arm in ALPHA_ARMS:
         repeats = [s for f in covered for s in f["samples"][arm][1:]]
         summary[arm] = dict(repeats=len(repeats),
                             varying=sum(bool(s["scene"]) for s in repeats),
                             scene=sum(s["scene"] for s in repeats),
                             output=sum(s["output"] for s in repeats))
     distances = {}
-    for pair in ("OG", "OU", "GU"):
+    for pair in ALPHA_PAIRS:
         rows = [f["pairs"][pair] for f in covered]
         distances[pair] = {key: (max if key.endswith("_peak") else sum)(s[key] for s in rows)
                            for key in rows[0]}
@@ -1649,12 +1659,12 @@ def run_connected(args, sender, receiver, *, clear_library=None):
             if b"G3_FIXED_ALPHA" not in binary.read_bytes() or trial.stat().st_size > 32 << 20:
                 raise ValueError("Invalid alpha trial or missing Mac probe")
             bundle_data = plistlib.loads(trial.read_bytes())
-            for name in ("gradient", "uniform"):
+            for name in ("gradient", "uniform", "hoist"):
                 if hashlib.sha256(bundle_data[name]).digest() != bundle_data[name + "Digest"]:
                     raise ValueError("Alpha trial library digest mismatch")
-            receipts = {k: bundle_data[k].hex() for k in ("original", "gradientDigest", "uniformDigest")}
-            if len(set(receipts.values())) != 3 or any(len(v) != 64 for v in receipts.values()):
-                raise ValueError("Expected three distinct alpha libraries")
+            receipts = {k: bundle_data[k].hex() for k in ("original", "gradientDigest", "uniformDigest", "hoistDigest")}
+            if len(set(receipts.values())) != 4 or any(len(v) != 64 for v in receipts.values()):
+                raise ValueError("Expected four distinct alpha libraries")
             env["G3_FIXED_ALPHA"] = str(trial)
         env.update(fixed_environment(binary, shaders, pair, args.fixed_rays, args.fixed_window))
     if args.frame_graph:

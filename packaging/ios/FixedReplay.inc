@@ -76,7 +76,7 @@ static char fixedVariantKey;
 
 static char fixedAlphaKey;
 void g3FixedAlphaVariants(id<MTLRenderPipelineState> pipeline,NSArray *variants) {
-    FIXED_REQUIRE(pipeline && variants.count==2 && variants[0]!=variants[1] && ![variants containsObject:pipeline]);
+    FIXED_REQUIRE(pipeline && variants.count==3 && [NSSet setWithArray:variants].count==3 && ![variants containsObject:pipeline]);
     objc_setAssociatedObject(pipeline,&fixedAlphaKey,variants,OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 

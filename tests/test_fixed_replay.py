@@ -60,15 +60,15 @@ class FixedReplay(unittest.TestCase):
             if line.startswith("fixed end="):
                 job = line.split()[1].split("=")[1]
                 variants = int(job == "3675")
-                for i, order in enumerate(("OGU", "UGO", "GUO", "OUG", "UOG")):
+                for i, order in enumerate(("OGUH", "OGHU", "GUOH", "UHGO", "HOUG")):
                     for arm in order:
                         diff = int(i > 0 and arm == "O")
                         rows.append(f"fixed alpha={job} round={i} arm={arm} variants={variants} ms=1.000000 "
                                     f"scene={diff} output=0 sceneLive=2 outputLive=1")
-                for pair in ("OG", "OU", "GU"):
-                    split = int(pair != "GU")
+                for pair in ("OG", "OU", "OH", "GU", "GH", "UH"):
+                    split = int(pair.startswith("O"))
                     rows.append(f"fixed alphaPair={job} pair={pair} scene={split} scenePeak={split} "
-                                "output=0 outputPeak=0")
+                                f"output=0 outputPeak=0 stableScene={split} stableOutput=0")
             rows.append(line)
         window = [675, 30, 2, 2]
         result = battle.fixed_receipt(rows, window, "alpha")
@@ -76,7 +76,7 @@ class FixedReplay(unittest.TestCase):
         self.assertEqual(result["repeat_summary"]["O"]["scene"], 4)
         self.assertEqual(result["repeat_summary"]["G"]["scene"], 0)
         self.assertEqual(result["distances"]["GU"]["scene"], 0)
-        for old, new in [("variants=1", "variants=0"), ("round=1 arm=U", "round=1 arm=O"),
+        for old, new in [("variants=1", "variants=0"), ("round=1 arm=U", "round=1 arm=O"), ("stableScene=1", "stableScene=2"),
                          ("scene=1 output=0", "scene=5 output=0"), ("scenePeak=1", "scenePeak=256"),
                          ("scenePeak=1", "scenePeak=0"), ("scene=0 scenePeak=0", "scene=3 scenePeak=1"),
                          ("round=2 arm=G variants=1", "round=2 arm=G variants=2")]:

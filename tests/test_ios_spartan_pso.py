@@ -61,6 +61,56 @@ class SpartanPSO(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "alpha shader"):
                 fragments.uniform_alpha_sampling(source.replace(b"v = uv", b"v = pos"))
 
+    def test_hoisted_samples_keep_implicit_lod_and_leave_the_depth_read_guarded(self):
+        source = (b"    float _1 = input.x;\n    if (!_4)\n    {\n"
+                  b"        float _2 = fs_img4.read(pos, 0u).x;\n"
+                  b"        float4 _3 = fs_img5.sample(fs_samp4, float2(_1));\n"
+                  b"        float3 _5 = float3(_1, _1, _1);\n"
+                  b"        float4 _6 = fs_img6.sample(fs_samp5, _5.xy, uint(rint(_5.z)));\n"
+                  b"        float _7 = exp2(2.0 * fs_img3.sample(fs_samp3, float2(_1)).x);\n"
+                  b"    }\n    else\n    {\n        other();\n    }\n"
+                  b"    if (_4)\n    {\n        discard_fragment();\n    }\n")
+        with patch.object(fragments, "ALPHA_SOURCE", hashlib.sha256(source).digest()):
+            head, tail = fragments.hoisted_alpha_sampling(source).split(b"    if (!_4)\n")
+        self.assertEqual(head.count(b".sample("), 3)
+        self.assertIn(b"fs_img6.sample(fs_samp5, _5.xy, uint(rint(_5.z)));", head)
+        self.assertNotIn(b".sample(", tail)
+        self.assertNotIn(b".read(", head)
+        self.assertIn(b"fs_img4.read(pos, 0u)", tail)
+        self.assertIn(b"exp2(2.0 * g3_alpha_3.x);", tail)
+        self.assertEqual(tail.count(b"discard_fragment()"), 1)
+        self.assertNotIn(b"gradient2d", head + tail)
+        changed = source.replace(b"fs_samp3", b"fs_samp9")
+        with patch.object(fragments, "ALPHA_SOURCE", hashlib.sha256(changed).digest()):
+            with self.assertRaisesRegex(ValueError, "sample count"):
+                fragments.hoisted_alpha_sampling(changed)
+
+    def test_alpha_trial_requires_exact_library_and_equal_resource_layouts(self):
+        import alpha_trial as trial
+
+        src = b"base"
+        compiler = Mock()
+        compiler.compile.side_effect = lambda data, stage: Mock(read_bytes=lambda: data + b"Lib")
+        with (
+            patch.object(trial, "restore", return_value=[(src, b"baseLib")]) as restore,
+            patch.object(trial, "inspect_library", return_value={"layout": 1}) as inspect,
+            patch.object(trial, "gradient_alpha_sampling", return_value=b"gradient"),
+            patch.object(trial, "uniform_alpha_sampling", return_value=b"uniform"),
+            patch.object(trial, "hoisted_alpha_sampling", return_value=b"hoist") as hoist,
+        ):
+            receipt = trial.build(None, None, compiler)
+            self.assertEqual(receipt["original"], hashlib.sha256(b"baseLib").digest())
+            self.assertEqual(receipt["hoist"], b"hoistLib")
+            hoist.return_value = b"uniform"
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                trial.build(None, None, compiler)
+            inspect.side_effect = [{"layout": 1}, {"layout": 2}]
+            with self.assertRaisesRegex(ValueError, "bindings"):
+                trial.build(None, None, compiler)
+            restore.return_value = [(src, b"wrong")]
+            with self.assertRaisesRegex(ValueError, "paired library"):
+                trial.build(None, None, compiler)
+
     def test_uniform_alpha_selects_the_compiled_library(self):
         module = Mock(program=fragments.ALPHA_FRAGMENT)
         request = (module, (0, 1))
@@ -92,6 +142,16 @@ class SpartanPSO(unittest.TestCase):
             metal.return_value.compile.assert_called_once_with(b"revised", "fragment")
             self.assertEqual(selected[request], hashlib.sha256(b"compiled").hexdigest())
             self.assertEqual(stats["fragments"]["uniform_alpha"], 1)
+            for option, function in (("gradient_alpha", "gradient_alpha_sampling"), ("hoist_alpha", "hoisted_alpha_sampling")):
+                with self.subTest(option=option), patch.object(fragments, function, return_value=b"selected"):
+                    _, chosen, report = fragments.generate(
+                        root, root, root, 1, root, requirements, span, resolver, [request], [], **{option: True})
+                    metal.return_value.compile.assert_called_with(b"selected", "fragment")
+                    self.assertEqual(chosen, selected)
+                    self.assertEqual(report["fragments"][option], 1)
+            with self.assertRaisesRegex(ValueError, "Choose one"):
+                fragments.generate(root, root, root, 1, root, requirements, span, resolver, [request], [],
+                                   gradient_alpha=True, hoist_alpha=True)
 
     def test_checked_in_spartan_predictions(self):
         data = pso_seed.read_bounded(sp.shader_image.spartan_seed_path())

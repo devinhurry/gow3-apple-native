@@ -434,12 +434,12 @@ NSArray<NSData *> *g3FixedAlphaData(const void *base,NSUInteger length) {
     NSDictionary *pair=[NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:@(path)] error:NULL];
     NSData *original=[NSData dataWithBytesNoCopy:(void *)base length:length freeWhenDone:NO];
     if (![digest(original) isEqual:pair[@"original"]]) return nil;
-    for (NSString *key in @[@"gradient",@"uniform"]) {
+    for (NSString *key in @[@"gradient",@"uniform",@"hoist"]) {
         NSData *lib=pair[key];
         if (![lib isKindOfClass:NSData.class] || !lib.length ||
             ![digest(lib) isEqual:pair[[key stringByAppendingString:@"Digest"]]]) return nil;
     }
-    return @[pair[@"gradient"],pair[@"uniform"]];
+    return @[pair[@"gradient"],pair[@"uniform"],pair[@"hoist"]];
 }
 
 NSData *g3FixedLibrary(NSURL *url) {

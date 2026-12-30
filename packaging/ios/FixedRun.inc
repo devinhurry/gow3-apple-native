@@ -820,7 +820,7 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
         if (f->alpha && r.op==RO_R_PSO) {
             NSArray *choices=objc_getAssociatedObject(rec_id(r.a[0]),&fixedAlphaKey);
             if (choices) {
-                FIXED_REQUIRE(raw && !variant && f->alphaArm<=2);
+                FIXED_REQUIRE(raw && !variant && f->alphaArm<=3);
                 ++changed;
                 if (f->alphaArm) r.a[0]=(uintptr_t)(__bridge void *)choices[f->alphaArm-1];
             }

@@ -98,8 +98,7 @@ def uniform_alpha_sampling(source):
     return source[:begin] + source[body:otherwise] + source[kill.start():]
 
 
-def gradient_alpha_sampling(source):
-    """Keep the alpha branch. Compute only the array UV gradients before it."""
+def _alpha_coordinates(source):
     if index.sha(source) != ALPHA_SOURCE:
         raise ValueError("Unexpected single-sample alpha shader")
     kill, = re.finditer(rb"^    if \((_\d+)\)\n    \{\n        discard_fragment\(\);", source, re.M)
@@ -127,20 +126,54 @@ def gradient_alpha_sampling(source):
     if not moved or any(not re.search(rb"\b" + n + rb"\b", source[:begin]) for n in needed):
         raise ValueError("Unresolved array coordinate dependency")
     uv = sample[1] + b".xy"
+    head = source[:begin] + b"".join(reversed(moved))
+    tail = guard + b"".join(reversed(kept)) + source[sample.start():]
+    return head, tail, sample[0], uv
+
+
+def gradient_alpha_sampling(source):
+    """Keep the alpha branch. Compute only the array UV gradients before it."""
+    head, tail, sample, uv = _alpha_coordinates(source)
     gradients = (b"    float2 g3_dx = dfdx(" + uv + b");\n"
                  b"    float2 g3_dy = dfdy(" + uv + b");\n")
-    return (source[:begin] + b"".join(reversed(moved)) + gradients + guard +
-            b"".join(reversed(kept)) + sample[0][:-1] + b", gradient2d(g3_dx, g3_dy))" +
-            source[sample.end():])
+    return head + gradients + tail.replace(sample, sample[:-1] + b", gradient2d(g3_dx, g3_dy))")
+
+
+def hoisted_alpha_sampling(source):
+    """Keep implicit LOD and move only the samples and their UV dependencies."""
+    head, tail, _, _ = _alpha_coordinates(source)
+    # Match complete sample calls, leaving swizzles and math on their results
+    # in the branch. Only the three reads in this audited source are eligible.
+    for slot, sampler in ((5, 4), (6, 5), (3, 3)):
+        prefix = f"fs_img{slot}.sample(fs_samp{sampler}, ".encode()
+        if tail.count(prefix) != 1:
+            raise ValueError("Unexpected alpha sample count")
+        start = tail.index(prefix)
+        depth = 1
+        end = start + len(prefix)
+        while depth and end < len(tail):
+            char = tail[end:end+1]
+            depth += (char == b"(") - (char == b")")
+            end += 1
+        if depth or b"\n" in tail[start:end]:
+            raise ValueError("Missing sample terminator")
+        name = f"g3_alpha_{slot}".encode()
+        head += b"    float4 " + name + b" = " + tail[start:end] + b";\n"
+        tail = tail[:start] + name + tail[end:]
+    return head + tail
 
 
 def generate(work, deps, cache, jobs, dump, requirements, span, resolver, requests, missing_vs,
-             *, uniform_alpha=False, gradient_alpha=False):
+             *, uniform_alpha=False, gradient_alpha=False, hoist_alpha=False):
     """Prepend exact specializations. Keep the generic routes for all other draws."""
     import merge_prebakes
     import verify_prebake
 
-    if gradient_alpha and uniform_alpha:
+    modes = [(name, fn) for name, fn, enabled in (
+        ("uniform_alpha", uniform_alpha_sampling, uniform_alpha),
+        ("gradient_alpha", gradient_alpha_sampling, gradient_alpha),
+        ("hoist_alpha", hoisted_alpha_sampling, hoist_alpha)) if enabled]
+    if len(modes) > 1:
         raise ValueError("Choose one alpha sampling experiment")
     base = work / "original.bin"
     with base.open("wb") as stream:
@@ -169,8 +202,8 @@ def generate(work, deps, cache, jobs, dump, requirements, span, resolver, reques
                 selected[m, fmt] = existing.pop()
                 continue
             for sha, (blob, src, single) in generated.items():
-                if (gradient_alpha or uniform_alpha) and single and m.program == ALPHA_FRAGMENT:
-                    src = gradient_alpha_sampling(src) if gradient_alpha else uniform_alpha_sampling(src)
+                if modes and single and m.program == ALPHA_FRAGMENT:
+                    src = modes[0][1](src)
                     changed_alpha.add(sha)
                 digest = index.sha(src)
                 if digest not in compiled:
@@ -182,7 +215,7 @@ def generate(work, deps, cache, jobs, dump, requirements, span, resolver, reques
             # Pipeline selection must use the same post-rewrite digest as the compiler.
             selected[m, fmt] = {objects[sha]["source"] for sha in generated}
         print(f"Compiling {len(compiled)} distinct iPhoneOS Metal 4 libraries", file=sys.stderr, flush=True)
-        if (gradient_alpha or uniform_alpha) and not changed_alpha:
+        if modes and not changed_alpha:
             raise ValueError("No matching 1× alpha specialization was generated")
         libraries = {}
         for i, (digest, future) in enumerate(compiled.items(), 1):
@@ -204,8 +237,8 @@ def generate(work, deps, cache, jobs, dump, requirements, span, resolver, reques
     report.update(single_sample=sum(bool(o.get("single_sample")) for o in inspection["objects"]),
                   requests=len(requests), programs=len(codes), fixed_only=len(requests)-len(selected),
                   unresolved=sum(v is None for v in selected.values()))
-    if uniform_alpha or gradient_alpha:
-        report["gradient_alpha" if gradient_alpha else "uniform_alpha"] = len(changed_alpha)
+    if modes:
+        report[modes[0][0]] = len(changed_alpha)
     vertex_objects = vertices(work, deps, work/"fragment.dylib", metal, dump, requirements, missing_vs)
     banks = [extra, base]
     stats = dict(fragments=report)

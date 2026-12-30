@@ -10,7 +10,8 @@ import prebake_index as index
 from prebake_metal import PrebakeMetal
 from prebake_shaders import host_reader
 import shader_image
-from spartan_shaders import ALPHA_FRAGMENT, ALPHA_SOURCE, gradient_alpha_sampling, uniform_alpha_sampling
+from spartan_shaders import (ALPHA_FRAGMENT, ALPHA_SOURCE, gradient_alpha_sampling,
+                             hoisted_alpha_sampling, uniform_alpha_sampling)
 
 
 def restore(span, reader):
@@ -53,7 +54,8 @@ def build(span, reader, metal):
         raise ValueError("Rebuilt original does not match a paired library")
     layout = inspect_library(original, with_access=True)
     receipt = dict(original=index.sha(original), source=index.sha(source))
-    for name, rewrite in (("gradient", gradient_alpha_sampling), ("uniform", uniform_alpha_sampling)):
+    for name, rewrite in (("gradient", gradient_alpha_sampling), ("uniform", uniform_alpha_sampling),
+                          ("hoist", hoisted_alpha_sampling)):
         variant = rewrite(source)
         data = metal.compile(variant, "fragment").read_bytes()
         if inspect_library(data, with_access=True) != layout:
@@ -61,8 +63,8 @@ def build(span, reader, metal):
         receipt[name] = data
         receipt[name + "Digest"] = index.sha(data)
         receipt[name + "Source"] = index.sha(variant)
-    if len({receipt[k] for k in ("original", "uniformDigest", "gradientDigest")}) != 3:
-        raise ValueError("Expected three distinct alpha variants")
+    if len({receipt[k] for k in ("original", "uniformDigest", "gradientDigest", "hoistDigest")}) != 4:
+        raise ValueError("Expected four distinct alpha variants")
     return receipt
 
 
