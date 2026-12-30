@@ -28,7 +28,7 @@ device were required. No physical game/IPA regression or FPS claim.
 ## App log and the native crash report
 
 Like nxnative's iOS entry point, GOW3 keeps Documents/log.txt and
-Documents/log.prev.txt (previous launch or size rollover). GOW3 forwards
+Documents/log.prev.txt (previous launch). GOW3 forwards
 known stdout/stderr categories, not raw text. An uncaught Objective-C
 exception adds a fixed, best-effort marker if the logger is available and
 not busy. The app chains the prior exception handler. Native faults can

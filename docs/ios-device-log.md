@@ -1,11 +1,13 @@
 # Diagnostic log from the iPhone Files app
 
 On iOS, after a crash, hang, missing import, or blank screen, open Files →
-On My iPhone → GOW3 → `log.txt`. The previous launch or prior bounded
-segment is in `log.prev.txt`. Export both immediately after reproducing
-if possible. Each is at most 256 KiB; a new launch replaces the previous
-history. Logs stay local. The Mac runner and its console behavior are
-unchanged.
+On My iPhone → GOW3 → `log.txt`. One app launch writes one file, including
+pauses, resumes and long performance captures. Sharing takes a snapshot
+of that file. The next cold launch moves the complete file to
+`log.prev.txt` and starts a new `log.txt`. After a crash and restart, export
+`log.prev.txt` from Files before launching again. File size grows with
+session length and diagnostic verbosity. Logs stay local. Mac console
+behavior is unchanged.
 
 ## What was migrated
 
@@ -15,12 +17,13 @@ the line-buffered standard error stream before game startup. This port
 uses the same early ordering in `packaging/ios/App.m::main` (before
 `UIApplicationMain`, guest entry, or Metal). It adapts both Darwin C
 standard streams (`fprintf(stderr, …)`, `printf`, related C stdio) to a
-synchronous bounded sink. Unlike the upstream raw `freopen`, the sink
+synchronous per-launch log. Unlike the upstream raw `freopen`, the sink
 recognizes known host record formats and reconstructs useful numeric
 fields; it never persists arbitrary console text. There is no background
 pipe worker, backlog, or broad x86/guest stdout capture.
 
-The resulting UTC log includes launch version/build, expected volumes,
+The resulting UTC log includes app version, build number, launcher
+source revision (or `unknown` when unavailable), expected volumes,
 ARM64 guest entry and module/init progress, numeric unresolved-import
 slots, original grammar-valid GNM worker stops, packet opcode/offset,
 wait/register-command mask, memory failures, VideoOut dimensions and
@@ -37,8 +40,7 @@ line before UIKit presents it, even with diagnostics off and without Copy
 or Share. It contains the known stop reason, recoverability, and the same
 classified shader stage, program, and indexed binding details as the alert
 (e.g. `Metal 4 indexed triangles`). Unknown raw error text is not written.
-Recognized stdio categories have a per-session rate cap in addition to file
-rotation.
+Recognized stdio categories have a per-session rate cap.
 
 The GNM worker writes a separate `gnm-stop` line before forwarding a fatal
 error to the guest, even when `G3_METAL_STATS=0`. It uses a fixed host code,
@@ -83,7 +85,7 @@ exception adds a best-effort marker. For SIGABRT, SIGSEGV, SIGBUS, SIGILL,
 SIGFPE and SIGTRAP with default disposition, the signal handler appends a
 fixed `fatal-signal` line without locking, formatting, or walking the stack.
 It restores default handling so iOS can record the crash. After relaunch,
-the new `log.txt` repeats the previous segment's signal once as
+the new `log.txt` repeats the previous launch's signal once as
 `previous-fatal-signal`. The preceding events remain in `log.prev.txt`.
 Early crashes, stack exhaustion, SIGKILL, jetsam and interrupted writes
 can leave no marker.
@@ -154,8 +156,8 @@ MTL_DEBUG_LAYER=1 G3_MATERIAL_SANITIZE=1 python3.12 -B -m unittest -v test_mac_m
 The Darwin fixture injects console output into both streams, verifies the
 relative order, privacy and flood bounds, checks a visibly blocked
 process before termination, then aborts another process after the last
-line and confirms previous/current rollover. Lifecycle tests retain the
-previous pause/resume and cap assertions. iPhone arm64 SDK syntax and
+line. The lifecycle test checks ordered records beyond 512 KiB, repeated
+initialization and pause/resume. Only a new process advances the history. iPhone arm64 SDK syntax and
 linked package checks are separate; this evidence is not an on-device
 launch or Files-share test.
 
@@ -163,7 +165,7 @@ launch or Files-share test.
 
 On-device destination and launch order remain the ones above. At this pin,
 nxnative's rotate-and-route entry is `dm/ios/Sources/main.m:143–146`.
-GOW3 retains its bounded, private host log instead of redirecting raw,
+GOW3 retains its private per-launch host log instead of redirecting raw,
 unsanitized guest output through upstream's `freopen`. The imported
 `LOG`/`MLOG` messages keep the original `[dm] [nvn]`/`[dm] [nvn-mtl]`
 prefix and pass numeric fields directly to that sink. This does not add
@@ -226,8 +228,8 @@ diagnostics; leave them unset for a baseline. There is no bundled
 override file. This is a bounded regular-file read (up to 4 KiB; no symlinks,
 hard links, pipes, embedded NUL or partial oversized load), performed once
 before UIKit and all guest/Metal workers. No contents or attempted values
-are echoed into the log. Raw guest stdout/stderr remain filtered, and
-rotation bounds are unchanged. A normal launch without the three keys
+are echoed into the log. Raw guest stdout/stderr remain filtered, with
+per-category rate limits. A normal launch without the three keys
 keeps all three flags off. macOS logging and environment behavior are
 unchanged.
 
@@ -272,7 +274,7 @@ Low-copy-supply and fixed-cap shortfall labels are descriptive: use repeated
 same-scene comparable windows before investigating scheduling causality.
 PSO overlap unions demand/warm intervals inside the accepted guest Flip gap,
 even if lines arrive out of order. Time overlap alone does not prove a stall's
-cause; limits, sub-threshold durations, and log rotation can hide work.
+cause; limits and sub-threshold durations can hide work.
 
 ### B27 foreground audio diagnostics (Air recovery)
 With existing GOW3_AUDIO_STATS=1, source-window separates real and filled

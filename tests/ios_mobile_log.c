@@ -166,7 +166,8 @@ int main(int argc,char **argv) {
         for (;;) pause();
     }
     if (!strcmp(argv[2],"worker-fault")) {
-        for (int i=0;i<6000;i++) g3_mobile_log("rotate-before-worker-fault %d",i);
+        g3_mobile_log("launch fixture version=1.2.3 build=42 revision=abcdef0");
+        for (int i=0;i<6000;i++) g3_mobile_log("sample-before-worker-fault %d",i);
         pthread_t worker;
         assert(!pthread_create(&worker,NULL,workerFault,NULL));
         pthread_join(worker,NULL);

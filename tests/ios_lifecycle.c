@@ -89,8 +89,9 @@ int main(int argc,char **argv) {
     assert(!admit_and_enqueue(false,NULL));
     g3_mobile_log("sanitized %s","line\nline\rline\tline");
     char message[380]; memset(message,'x',sizeof(message)-1); message[sizeof(message)-1]=0;
-    if (strstr(argv[1],"rollover")) {
-        for (int i=0;i<1800;++i) g3_mobile_log("bounded %s",message);
+    if (strstr(argv[1],"long-session")) {
+        for (int i=0;i<1800;++i) g3_mobile_log("sample %d %s",i,message);
+        assert(g3_mobile_log_start(argv[1]));
         g3_mobile_log("last-entry");
     }
     return 0;

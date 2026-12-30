@@ -14,10 +14,9 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { LIMIT = 256*1024, SUMMARY_LIMIT=1023, FATAL_RESERVE=64 };
+enum { SUMMARY_LIMIT=1023, FATAL_LINE=64 };
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int folder=-1, logfd=-1;
-static size_t size;
 // Darwin public stdio streams. Install once from main before UIKit starts.
 // fd 1/2 remain untouched.
 typedef struct {
@@ -31,10 +30,10 @@ static FILE *captured_stdout,*captured_stderr;
 static unsigned categoryCounts[12];
 
 // Only write a fixed line in signal context. Keep this descriptor open for
-// the lifetime of the process, even when the normal logger rotates or fails.
+// the lifetime of the process, even when the normal logger fails.
 static int fatalFD=-1;
 static atomic_flag fatalWritten=ATOMIC_FLAG_INIT;
-static const struct { int number; size_t length; char line[FATAL_RESERVE]; } fatalSignals[]={
+static const struct { int number; size_t length; char line[FATAL_LINE]; } fatalSignals[]={
 #define G3_FATAL(sig) {sig,sizeof("\nfatal-signal " #sig "\n")-1,"\nfatal-signal " #sig "\n"}
     G3_FATAL(SIGABRT), G3_FATAL(SIGSEGV), G3_FATAL(SIGBUS),
     G3_FATAL(SIGILL), G3_FATAL(SIGFPE), G3_FATAL(SIGTRAP)
@@ -65,7 +64,7 @@ static void notePreviousSignal(void) {
     struct stat st;
     char tail[4097];
     ssize_t n=0;
-    if (!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_nlink==1 && st.st_size<=LIMIT)
+    if (!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_nlink==1)
         n=pread(fd,tail,sizeof(tail)-1,st.st_size>4096 ? st.st_size-4096 : 0);
     close(fd);
     if (n<=0) return;
@@ -95,20 +94,15 @@ bool g3_mobile_log_install_signals(void) {
     return ok;
 }
 
-static bool rotate(void) {
-    if (logfd>=0) close(logfd);
-    logfd=-1;
+// Only a new process advances log.prev.txt. Keep the same append target
+// through pauses, long diagnostic sessions and fatal signal delivery.
+static bool openLaunchLog(void) {
     struct stat st;
     if (fstatat(folder,"log.txt",&st,AT_SYMLINK_NOFOLLOW)==0) {
         if (!S_ISREG(st.st_mode) || st.st_nlink!=1) return false;
         if (renameat(folder,"log.txt",folder,"log.prev.txt")) return false;
     } else if (errno!=ENOENT) return false;
     logfd=openat(folder,"log.txt",O_WRONLY|O_APPEND|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
-    if (logfd>=0 && fatalFD>=0 && dup2(logfd,fatalFD)<0) {
-        close(logfd);
-        logfd=-1;
-    }
-    size=0;
     return logfd>=0;
 }
 
@@ -116,7 +110,7 @@ bool g3_mobile_log_start(const char *documents) {
     pthread_mutex_lock(&lock);
     if (folder<0 && documents) {
         folder=open(documents,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-        if (folder>=0 && !rotate()) { close(folder); folder=-1; }
+        if (folder>=0 && !openLaunchLog()) { close(folder); folder=-1; }
     }
     bool ok=logfd>=0;
     pthread_mutex_unlock(&lock);
@@ -132,7 +126,7 @@ static void writeMessage(const char *message) {
     if (!strftime(date,sizeof(date),"%Y-%m-%dT%H:%M:%SZ",&utc)) return;
     int n=snprintf(line,sizeof(line),"%s %s\n",date,message);
     if (n<=0 || (size_t)n>=sizeof(line)) return;
-    if (logfd>=0 && (size+n<=LIMIT-FATAL_RESERVE || rotate())) {
+    if (logfd>=0) {
         size_t sent=0;
         while (sent<(size_t)n) {
             ssize_t r=write(logfd,line+sent,(size_t)n-sent);
@@ -140,7 +134,6 @@ static void writeMessage(const char *message) {
             if (r<=0) break;
             sent+=(size_t)r;
         }
-        size+=sent;
     }
 }
 

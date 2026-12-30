@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <UIKit/UIKit.h>
+#include <string.h>
 #import "LaunchOrientation.h"
 #import "PreparationOverlay.h"
 #include "PreparationAttempt.h"
@@ -1445,9 +1446,14 @@ int main(int argc, char **argv) {
             NSSetUncaughtExceptionHandler(g3UncaughtException);
             BOOL consoleReady=g3_mobile_log_capture_stdio();
             NSString *build=NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"];
-            g3_mobile_log("launch app=%s version=%s build=%s platform=iOS console=%s",
+            NSURL *metadata=[NSBundle.mainBundle URLForResource:@"Build" withExtension:@"plist" subdirectory:@"Launcher"];
+            NSDictionary *stamp=metadata ? [NSDictionary dictionaryWithContentsOfURL:metadata error:NULL] : nil;
+            NSString *revision=stamp[@"revision"];
+            if (![revision isKindOfClass:NSString.class] || revision.length<7 || revision.length>64 ||
+                strspn(revision.UTF8String,"0123456789abcdef")!=revision.length) revision=@"unknown";
+            g3_mobile_log("launch app=%s version=%s build=%s platform=iOS console=%s revision=%s",
                           NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "unknown",version.UTF8String ?: "unknown",
-                          build.UTF8String ?: "unknown",consoleReady ? "host-stdio" : "structured-only");
+                          build.UTF8String ?: "unknown",consoleReady ? "host-stdio" : "structured-only",revision.UTF8String);
             if (!g3_mobile_log_install_signals()) g3_mobile_log("fatal-signal-coverage incomplete");
 #if !defined(GOW3_IOS_PLAY) || defined(G3_IOS_FIRST_BATTLE)
             if (statsSource!=G3EnvNone)

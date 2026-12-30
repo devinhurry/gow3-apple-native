@@ -32,12 +32,19 @@ class MobileLifecycle(unittest.TestCase):
             self.assertIn("sanitized line line line line\n", entries)
             subprocess.run([executable, doc], check=True, timeout=10)
             self.assertEqual((doc / "log.prev.txt").read_text(), entries)
-            rollover = work / "rollover"
-            rollover.mkdir()
-            subprocess.run([executable, rollover], check=True, timeout=10)
-            files = [rollover / n for n in ("log.txt", "log.prev.txt")]
-            self.assertTrue(all(0 < p.stat().st_size <= 256 * 1024 for p in files))
-            self.assertIn("last-entry", files[0].read_text())
+            session = work / "long-session"
+            session.mkdir()
+            current, previous = session / "log.txt", session / "log.prev.txt"
+            subprocess.run([executable, session], check=True, timeout=10)
+            self.assertFalse(previous.exists())
+            full = current.read_text()
+            self.assertGreater(len(full), 2 * 256 * 1024)
+            self.assertEqual(full.count("first-presented-frame"), 2)
+            self.assertEqual([int(s.split()[2]) for s in full.splitlines() if " sample " in s], list(range(1800)))
+            self.assertTrue(full.endswith("last-entry\n"))
+            subprocess.run([executable, session], check=True, timeout=10)
+            self.assertEqual(previous.read_text(), full)
+            self.assertEqual(current.read_text().count("last-entry"), 1)
 
     @unittest.skipUnless(platform.machine() == "arm64", "native Apple Silicon required")
     def test_one_physical_metal4_batch_and_pause(self):
