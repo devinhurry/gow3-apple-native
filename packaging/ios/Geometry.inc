@@ -1385,6 +1385,8 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     unsigned splits=0;
     BOOL packedQuad=quad && !offsets.vertex && !offsets.instance;
     BOOL keepRun=_pass && packedQuad && g3KeepQuadRun(_pass.draws,_pass.visibility!=nil,_replay.shouldSubmit);
+    BOOL shadowRun=_pass && _pass->shadowDepth && !draw->gpu_predicate &&
+        g3KeepShadowRun(_pass.draws,_pass.visibility!=nil,_replay.shouldSubmit);
     BOOL compareCut=NO;
     // nxnative pass_split_try: only store and reopen a live pass when the
     // queue has capacity and enough draws remain to cover the store/load.
@@ -1392,7 +1394,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     // Never introduce a new partial-output interval on a live VideoOut
     // slot until the independent flip queue has an exact producer ticket.
     if (slot==16 && _pass && _pass.draws && !_pass->skipSplit && (!_pass.visibility || !_strictWaits) &&
-        !_pendingDepth && !(keepRun && _pass->quadDeferred)) {
+        !_pendingDepth && !((keepRun || shadowRun) && _pass->deferredCut)) {
         unsigned n=[_replay splitThreshold:_pass.draws splits:_pass->splits];
         unsigned tail=n ? g3SplitTail(n,_pass.draws,samples,_pass.visibility!=nil) : 0;
         if (tail) {
@@ -1405,12 +1407,12 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                         fprintf(stderr,"Metal 4 pass split skipped: %ux%u after %u draws, %u subsequent, stop=%02x reg=%03x remaining=%u\n",
                                 draw->width,draw->height,_pass.draws,stop.draws,stop.op,stop.reg,draw->remaining);
                 }
-            } else if (keepRun) {
-                _pass->quadDeferred=YES;
+            } else if (keepRun || shadowRun) {
+                _pass->deferredCut=YES;
 #if defined(G3_HOST_EOP_PROBE)
-                compareCut=g3FixedCompareQuadCuts();
+                compareCut=g3FixedCompareCut(shadowRun);
 #endif
-                G3_GRAPH(fprintf(g3GraphFile,"quad-hold %u\n",(unsigned)_pass.draws));
+                G3_GRAPH(fprintf(g3GraphFile,"%s-hold %u\n",shadowRun ? "shadow" : "quad",(unsigned)_pass.draws));
             } else {
                 splits=_pass->splits+1;
                 if (![self finishGeometry:G3LongPass error:error]) return g3DrawError(draw,G3IxSplitPass,__LINE__);
@@ -2034,7 +2036,7 @@ retryPipeline:
         if (overlayStep) batch->overlaySingle=!second;
         if (particleStep && second) batch->particleDual=YES;
 #if defined(G3_HOST_EOP_PROBE)
-        if (compareCut) g3FixedQuadCut(batch.commands);
+        if (compareCut) g3FixedPassCut(batch.commands);
         else if (afterMotion) g3FixedMotionJoin(batch.commands,fragment.images);
         else if (overlayStep || prefixStep) {
             if (batch->prefixJoined || !g3FixedComparePrefix()) g3FixedOverlayStep(batch.commands,second!=nil);
@@ -2113,6 +2115,11 @@ retryPipeline:
             [objects addObject:depth];
             [set addAllocation:depth];
             batch->cleared=!!_pendingDepth;
+            batch->shadowDepth=batch->cleared && !color && !second && !stencil && slot==16 &&
+                !draw->samples_passed && !draw->gpu_predicate && samples==1 &&
+                depth.width==2048 && depth.height==2048 && depth.sampleCount==1 &&
+                depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 &&
+                draw->vs==0xa80c854a2e2637eaULL && draw->ps==0xa80c854a850abe7dULL;
             g3LoadPlanes(pass,depth,!stencilOnly,stencil || batch->cleared,batch->cleared ? _clear : (G3Clear){0});
             // The next operation determines whether these planes must survive.
             if (!stencilOnly) pass.depthAttachment.storeAction=MTLStoreActionUnknown;

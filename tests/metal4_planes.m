@@ -86,6 +86,10 @@ int main(int argc,char **argv) { @autoreleasepool {
     assert(g3SealQueryPrefix(0,64,64));
     assert(!g3SealQueryPrefix(0,63,63) && !g3SealQueryPrefix(0,65,64));
     assert(!g3SealQueryPrefix(1,128,128));
+    assert(g3KeepShadowRun(511,NO,NO));
+    assert(!g3KeepShadowRun(512,NO,NO));
+    assert(!g3KeepShadowRun(73,YES,NO));
+    assert(!g3KeepShadowRun(73,NO,YES));
     assert(g3KeepQuadRun(255,NO,NO));
     assert(!g3KeepQuadRun(256,NO,NO));
     assert(!g3KeepQuadRun(64,YES,NO));

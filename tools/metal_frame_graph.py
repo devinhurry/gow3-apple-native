@@ -70,6 +70,10 @@ def read_trace(lines):
         elif token == "predicate":
             require(node and "pending" not in node, error)
             node["pending"] = list(map(int, args))
+        elif token == "shadow-hold":
+            require(node and node["kind"] == "R" and len(args) == 1 and "shadow_hold" not in node and
+                    0 < int(args[0]) == len(node["draws"]) < 512, error)
+            node["shadow_hold"] = int(args[0])
         elif token == "quad-hold":
             require(node and node["kind"] == "R" and len(args) == 1 and "quad_hold" not in node and
                     0 < int(args[0]) == len(node["draws"]) < 256, error)
@@ -106,6 +110,13 @@ def read_trace(lines):
             require(node and node["id"] == int(args[0]) and "pending" not in node and "packed" not in node, error)
             node["count"] = int(args[1])
             require(not node["draws"] or len(node["draws"]) == node["count"], error)
+            if "shadow_hold" in node:
+                index = node["shadow_hold"]
+                first = node["draws"][0]
+                require(index < len(node["draws"]) and not node["draws"][index]["predicate"] and
+                        (first["vs"], first["ps"]) == ("a80c854a2e2637ea", "a80c854a850abe7d") and
+                        node["images"] and shadow_depth(node, node["images"][0]["root"], 2) and
+                        not any(d["query"] for d in node["draws"]), error)
             if "quad_hold" in node:
                 index = node["quad_hold"]
                 require(index < len(node["draws"]) and node["draws"][index].get("interleaved"), error)
@@ -283,7 +294,7 @@ def dependencies(job):
 # First-battle hints only. Exact program IDs are labels, never resource evidence.
 STAGES = {
     "29966d1be34790b4": "运动矢量准备", "782d705bc1c01219": "全分辨率深度转换",
-    "3af97853811d0c07": "阴影投影", "475a4146e3a74097": "双目标合成",
+    "475a4146e3a74097": "双目标合成",
     "5ef487a5facae08f": "半分辨率合成", "1b4f84d1cc5f5f9e": "全分辨率后处理",
     "a8c2265fd27a6203": "颜色分级（快照采样）", "b39d16879bf216de": "末段叠加",
     "6d2dc8a47f6d9c23": "输出转换", "2bde139bde4ef56e": "全屏填充",
@@ -375,8 +386,6 @@ def stage(n, main_colors):
     if shader in STAGES:
         return STAGES[shader]
     if not colors:
-        if depth and depth["width"] == 2048 and shader == "a80c854a850abe7d":
-            return "阴影深度"
         return "深度绘制"
     color = colors[0]
     if color["resource"] in main_colors and len(colors) == 1 and depth:
@@ -472,12 +481,66 @@ def overlay_prefix_ranges(node):
     return runs
 
 
+SHADOW_PROGRAMS = {
+    ("3af97853d381d0b6", "3af97853811d0c07"),
+    ("78458896d381d0b6", "78458896aae103da"),
+    ("3edcadc3d381d0b6", "3edcadc394cfdbf7"),
+}
+
+
+def shadow_depth(node, root, load):
+    roles = ["depth", "stencil"] if load == 2 else ["depth"]
+    return (node["kind"] == "R" and bool(node["draws"]) and
+            [a["role"] for a in node["images"]] == roles and
+            all((a["root"], a["width"], a["height"], a["samples"], a["format"], a["load"], a["store"]) ==
+                (root, 2048, 2048, 1, 260, load, 1) for a in node["images"]))
+
+
+def shadow_chains(job):
+    """Follow the sampled version back through depth loads, stopping at its own clear."""
+    sources = {(dst, resource, kind): src for src, dst, resource, plane, kind in job["edges"] if plane == "depth"}
+    for n in job["nodes"]:
+        if n["kind"] != "R" or len(n["draws"]) != 1:
+            continue
+        d = n["draws"][0]
+        if ((d["vs"], d["ps"]) not in SHADOW_PROGRAMS or
+                (d["indices"], d["instances"], d["query"], d["predicate"]) != (4, 1, 0, 0)):
+            continue
+        if [(t["role"], t["slot"], t["width"], t["height"], t["samples"], t["format"])
+                for t in d["bindings"]] != [("ps", 0, 1280, 720, 1, 55), ("ps", 1, 2048, 2048, 1, 260)]:
+            continue
+        if [(a["role"], a["slot"], a["width"], a["height"], a["format"], a["load"], a["store"])
+                for a in n["images"]] != [("color", 0, 1280, 720, 80, 1, 1), ("stencil", 0, 1280, 720, 260, 1, 1)]:
+            continue
+        color, stencil = n["images"]
+        if color["samples"] not in (1, 2) or color["samples"] != stencil["samples"]:
+            continue
+        shadow = d["bindings"][1]
+        writers = []
+        dst, kind = n["id"], "ps"
+        while (src := sources.get((dst, shadow["resource"], kind))) is not None:
+            writer = job["nodes"][src]
+            if src+1 != dst or writer.get("break") != ("barrier" if kind == "ps" else "longpass"):
+                break
+            writers.append(src)
+            if shadow_depth(writer, shadow["root"], 2):
+                yield dict(depth=writers[::-1], projection=n["id"], resource=shadow["resource"])
+                break
+            if not shadow_depth(writer, shadow["root"], 1):
+                break
+            dst, kind = src, "load"
+
+
 def annotate(job):
     main = scene_color_writers(job)
     groups = {}
     alternating = ping_pong(job)
+    job["shadow_chains"] = list(shadow_chains(job))
+    shadows = {i: "阴影深度" for chain in job["shadow_chains"] for i in chain["depth"]}
+    shadows.update({chain["projection"]: "阴影投影" for chain in job["shadow_chains"]})
     for n in job["nodes"]:
         title = stage(n, main[n["id"]])
+        title = shadows.get(n["id"], title)
         if n.get("overlay"):
             n["overlay_prefix"] = overlay_prefix_ranges(n)
         if n["id"] in alternating:
@@ -538,6 +601,9 @@ def compare(capture):
                          prefix_draws=sum(b-a+1 for n in job["nodes"] for a,b in n.get("overlay_prefix", [])),
                          quad_draws=sum(n.get("quads", 0) for n in job["nodes"]),
                          deferred_cuts=sum("quad_hold" in n for n in job["nodes"]),
+                         projections=len(job["shadow_chains"]),
+                         shadow_cuts=sum(len(c["depth"])-1 for c in job["shadow_chains"]),
+                         shadow_holds=sum("shadow_hold" in n for n in job["nodes"]),
                          encoder_us=job["encoder_us"], stages=groups))
     common = set.intersection(*(set(r["stages"]) for r in rows))
     medians = {name: round(statistics.median(r["stages"][name] for r in rows), 2) for name in sorted(common)}

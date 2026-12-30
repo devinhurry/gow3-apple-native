@@ -32,7 +32,7 @@ __attribute__((objc_direct_members))
     unsigned videoSlot;
     G3Range predicateArgs;
     uintptr_t colorAddress, secondAddress, depthAddress;
-    BOOL skipSplit,quadDeferred;
+    BOOL skipSplit,deferredCut,shadowDepth;
     BOOL motionPrefix; // draws counts indexed work only, for split scheduling
     BOOL particlePrefix,particleDual,depthPrefix;
     BOOL overlayPair,overlaySingle;

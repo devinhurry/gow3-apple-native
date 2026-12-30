@@ -54,16 +54,16 @@ void g3FixedParticleStep(id<MTL4CommandBuffer> commands,BOOL dual) {
     });
 }
 
-BOOL g3FixedCompareQuadCuts(void) {
-    return fixedFrame && fixedFrame->quadCuts!=nil;
+BOOL g3FixedCompareCut(BOOL shadow) {
+    return fixedFrame && fixedFrame->passCuts && fixedFrame->shadowCuts==shadow;
 }
 
-void g3FixedQuadCut(id<MTL4CommandBuffer> commands) {
-    FIXED_REQUIRE(g3FixedCompareQuadCuts());
+void g3FixedPassCut(id<MTL4CommandBuffer> commands) {
+    FIXED_REQUIRE(fixedFrame && fixedFrame->passCuts);
     rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
         (void)cb;
         G3FixedFrame *f=fixedFrame;
-        [f->quadCuts addIndex:f->calls.length/sizeof(rec_t)];
+        [f->passCuts addIndex:f->calls.length/sizeof(rec_t)];
     });
 }
 
@@ -130,7 +130,7 @@ static BOOL fixedOutputBarrier(rec_t call) {
 BOOL g3FixedUsesPostColor(void) {
     G3FixedFrame *f=fixedFrame;
     return f && (f->depthPosts || f->compareGrade || f->compareOutput || f->compareExposure ||
-                 f->compareFills || f->compareParticles || f->compareParticleDepth || f->overlaySingle || f->quadStreams || f->quadCuts);
+                 f->compareFills || f->compareParticles || f->compareParticleDepth || f->overlaySingle || f->quadStreams || f->passCuts);
 }
 
 BOOL g3FixedCompareExposure(void) {
@@ -351,7 +351,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
                       !strcmp(mode,"grade") || !strcmp(mode,"output") || !strcmp(mode,"exposure") || !strcmp(mode,"fills") ||
                       !strcmp(mode,"particles") || !strcmp(mode,"particle-depth") || g3FixedCompareOverlay() ||
-                      !strcmp(mode,"quads") || !strcmp(mode,"quad-pass") || fixedDepthMode(mode));
+                      !strcmp(mode,"quads") || !strcmp(mode,"quad-pass") || !strcmp(mode,"shadow-pass") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
         anchor=job;
@@ -365,7 +365,8 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     f->compareExposure=control && !strcmp(control,"exposure");
     f->compareParticleDepth=control && !strcmp(control,"particle-depth");
     f->compareParticles=control && !strcmp(control,"particles");
-    if (control && !strcmp(control,"quad-pass")) f->quadCuts=[NSMutableIndexSet indexSet];
+    f->shadowCuts=control && !strcmp(control,"shadow-pass");
+    if (f->shadowCuts || (control && !strcmp(control,"quad-pass"))) f->passCuts=[NSMutableIndexSet indexSet];
     if (control && !strcmp(control,"quads")) {
         f->quadPipelines=[NSMapTable strongToStrongObjectsMapTable];
         f->quadStreams=[NSMutableData data];
@@ -463,7 +464,10 @@ static void fixedPostRead(id<MTL4CommandBuffer> cb,MTL4RenderPassDescriptor *pas
     BOOL particles=fixedFrame->compareParticles || fixedFrame->compareParticleDepth || fixedFrame->overlaySingle;
     unsigned colors=motion ? 1 : 2;
     unsigned planes=(fixedFrame->compareParticleDepth || fixedFrame->overlaySingle) ? 4 : (motion || particles ? 3 : 2);
-    if (fixedFrame->quadStreams || fixedFrame->quadCuts) {
+    if (fixedFrame->shadowCuts) {
+        colors=0;
+        planes=2;
+    } else if (fixedFrame->quadStreams || fixedFrame->passCuts) {
         colors=pass.colorAttachments[1].texture ? 2 : 1;
         planes=2*colors;
     }
@@ -539,6 +543,7 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
     MTL4RenderPassDescriptor *quadPass=nil;
     id<MTL4ArgumentTable> quadTable=nil;
     BOOL quadBound=NO,quadSeen=NO;
+    unsigned shadowStores=0;
     unsigned quadDual=0;
     NSUInteger quadAt=0;
     unsigned depthDraws=0,particleStores=0;
@@ -561,9 +566,9 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
             [cb useResidencySet:set];
             g_rx_cb=cb;
         }
-        if (f->quadCuts) {
+        if (f->passCuts) {
             if (r.op==RO_RE_BEGIN) quadPass=rec_id(r.a[0]);
-            if ([f->quadCuts containsIndex:i]) {
+            if ([f->passCuts containsIndex:i]) {
                 // Both arms rebind all draw state. A pays the extra encoder
                 // store/load in this command buffer, with identical planes.
                 BOOL dual=quadPass.colorAttachments[1].texture!=nil;
@@ -571,18 +576,32 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
                               r.op==RO_R_TABLE && r.a[1]==MTLRenderStageVertex &&
                               i+1<f->calls.length/sizeof(rec_t) && calls[i+1].op==RO_R_TABLE &&
                               calls[i+1].a[1]==MTLRenderStageFragment &&
-                              quadPass.colorAttachments[0].texture && quadPass.depthAttachment.texture &&
-                              dual==!!quadPass.stencilAttachment.texture);
+                              !!quadPass.colorAttachments[0].texture==!f->shadowCuts && quadPass.depthAttachment.texture &&
+                              (dual || f->shadowCuts)==!!quadPass.stencilAttachment.texture);
+                if (f->shadowCuts) {
+                    id<MTLTexture> depth=quadPass.depthAttachment.texture;
+                    FIXED_REQUIRE(!dual && !shadowStores && depth==quadPass.stencilAttachment.texture &&
+                                  depth.width==2048 && depth.height==2048 && depth.sampleCount==1 &&
+                                  quadPass.depthAttachment.loadAction==MTLLoadActionClear &&
+                                  quadPass.stencilAttachment.loadAction==MTLLoadActionClear);
+                    shadowStores=3;
+                }
                 ++changed;
                 quadDual+=dual;
                 if (outputs) inspect=quadPass;
                 if (!variant) {
                     id<MTL4RenderCommandEncoder> e=g_rx_enc;
                     [e setDepthStoreAction:MTLStoreActionStore];
-                    if (dual) [e setStencilStoreAction:MTLStoreActionStore];
+                    if (dual || f->shadowCuts) [e setStencilStoreAction:MTLStoreActionStore];
                     [e endEncoding];
                     MTL4RenderPassDescriptor *next=[quadPass copy];
-                    next.colorAttachments[0].loadAction=MTLLoadActionLoad;
+                    if (f->shadowCuts) {
+                        // Only the initial clear binds stencil. The original
+                        // continuation has depth testing and no stencil use.
+                        next.stencilAttachment.texture=nil;
+                        next.stencilAttachment.loadAction=MTLLoadActionDontCare;
+                        next.stencilAttachment.storeAction=MTLStoreActionDontCare;
+                    } else next.colorAttachments[0].loadAction=MTLLoadActionLoad;
                     next.depthAttachment.loadAction=MTLLoadActionLoad;
                     if (dual) {
                         next.colorAttachments[1].loadAction=MTLLoadActionLoad;
@@ -594,7 +613,16 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
                 }
                 quadPass=nil;
             }
-            if (r.op==RO_END) quadPass=nil;
+            if (shadowStores && (r.op==RO_R_STORE_S || r.op==RO_R_STORE_D)) {
+                unsigned bit=r.op==RO_R_STORE_D ? 1 : 2;
+                FIXED_REQUIRE((shadowStores&bit) && r.a[0]==MTLStoreActionStore);
+                shadowStores&=~bit;
+                if (!variant && r.op==RO_R_STORE_S) continue;
+            }
+            if (r.op==RO_END) {
+                FIXED_REQUIRE(!shadowStores);
+                quadPass=nil;
+            }
         }
         if (f->quadStreams) {
             if (r.op==RO_RE_BEGIN) {
@@ -1021,9 +1049,9 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
     FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n+(variant && f->outputTarget)==f->buffers && !inspect && !motion && !fills && !particles && !particleDepth && !post && !nextPost);
     if (g3FixedUsesPostColor()) FIXED_REQUIRE(f->postSeen==(f->scene ? 14 : 0));
     if (f->overlaySingle) FIXED_REQUIRE(overlaySteps==f->overlaySingle.count+f->overlayDual.count);
-    if (f->quadStreams || f->quadCuts) {
+    if (f->quadStreams || f->passCuts) {
         FIXED_REQUIRE(quadAt*sizeof(uint64_t)==f->quadStreams.length);
-        if (f->quadCuts) FIXED_REQUIRE(changed==f->quadCuts.count);
+        if (f->passCuts) FIXED_REQUIRE(changed==f->passCuts.count);
         if (outputs && !variant) f->quadDual=quadDual;
         FIXED_REQUIRE(quadDual==f->quadDual);
     }
@@ -1102,7 +1130,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         NSMutableArray *outputs=compare && i<2 ? [NSMutableArray array] : nil;
         double ms=fixedPlay(variant,raw,set,&changed,&sceneBindings,outputs);
         if (outputs) {
-            NSUInteger expected=(f->quadStreams || f->quadCuts) ? 2*(changed+f->quadDual) :
+            NSUInteger expected=(f->quadStreams || f->passCuts) ? 2*(changed+f->quadDual) :
                                 (f->compareParticleDepth || f->overlaySingle) ? 4*changed :
                                 (checkPlanes || f->compareParticles) ? 3*changed : (f->compareExposure || f->compareFills) ? 2*changed :
                                 changed+f->loadCounts[G3CompositeColor];
@@ -1145,7 +1173,11 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         fprintf(stderr,"fixed sample=%llu index=%u arm=%c variants=%u ms=%.6f equal=921600\n",
                 f->job,i,variant ? 'B' : 'A',variants,ms);
     }
-    if (f->quadCuts) {
+    if (f->shadowCuts) {
+        FIXED_REQUIRE(checked==5ull*variants*2048*2048);
+        fprintf(stderr,"fixed shadow-pass=%llu joins=%u bytes=%lu colorViews=%u\n",
+                f->job,variants,checked,__builtin_popcount(f->postSeen));
+    } else if (f->passCuts) {
         FIXED_REQUIRE(checked==(8ull*variants+5ull*f->quadDual)*1280*720);
         fprintf(stderr,"fixed quad-pass=%llu joins=%u bytes=%lu colorViews=%u dual=%u\n",
                 f->job,variants,checked,__builtin_popcount(f->postSeen),f->quadDual);

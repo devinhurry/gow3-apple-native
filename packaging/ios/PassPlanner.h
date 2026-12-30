@@ -58,6 +58,13 @@ static inline BOOL g3KeepQuadRun(unsigned draws,BOOL query,BOOL submit) {
     return draws<256 && !query && !submit;
 }
 
+// A cleared 2048-square shadow map is sampled as soon as its casters
+// finish. Give a single encoder room for the observed 345-draw group.
+// This bound only delays optional scheduling, never a visibility fence.
+static inline BOOL g3KeepShadowRun(unsigned draws,BOOL query,BOOL submit) {
+    return draws<512 && !query && !submit;
+}
+
 // Splitting a multisampled pass spills every sample. Avoid paying for a
 // short prefix (earlier passes in the segment also count toward the cut)
 // or a short tail. Keep visibility and single-sample scheduling unchanged.

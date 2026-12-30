@@ -2,6 +2,8 @@
 
 用 Mac 原生 ARM64 Play 回放 CUSA01740 v01.00，记录一帧 GNM 主队列的全部 Metal 4 编码器。图的终点是 VideoOut 已完成的游戏输出。系统合成、显示器刷新和插帧不在图内。
 
+点选阴影深度或阴影投影，可沿着本轮清除、后续加载和投影跳转。六帧对比同时列出投影次数、实际切段次数和推迟切段次数。识别条件与测试见[首战阴影图](metal-shadow-pass.md)。
+
 ## 复测
 
 按 [Mac 回放构建说明](ios-metal4-migration.md#mac-local-test) 使用匹配的 AOT 输入、图形包和隔离的存档目录。构建时设置 `G3_EOP_PROBE_BUILD=1`。该功能只在 Mac 的 EOP 诊断构建内启用，普通 Play 包无采集逻辑。iOS 与 Mac 的渲染路径保持一致。

@@ -36,7 +36,83 @@ def fixture(trace=TRACE, log=LOG):
     return job
 
 
+SHADOW = """job 50
+begin 0 R 0
+image depth 0 a a 0 0 2048 2048 1 1 260 1
+actions 0 0 2 1
+image stencil 0 a a 0 0 2048 2048 1 1 260 1
+actions 0 0 2 1
+draw a80c854a2e2637ea a80c854a850abe7d 3 1 0 0
+break 18 0
+end 0 1
+begin 1 R 1
+image depth 0 a a 0 0 2048 2048 1 1 260 1
+actions 0 0 1 1
+draw 1 2 3 1 0 0
+break 8 0
+end 1 1
+image ps 0 b b 0 0 1280 720 1 1 55 1
+image ps 1 a d 0 0 2048 2048 1 1 260 1
+begin 2 R 1
+image color 0 c c 0 0 1280 720 1 2 80 1
+actions 0 0 1 1
+image stencil 0 e e 0 0 1280 720 1 2 260 1
+actions 0 0 1 1
+draw 78458896d381d0b6 78458896aae103da 4 1 0 0
+break 0 0
+end 2 1
+eop 58 2 31
+image output 2 c c 0 0 1280 720 1 2 80 1
+seal 58"""
+
+
+def shadow_job(trace):
+    job = graph.read_trace(trace.splitlines())[50]
+    for n in job["nodes"]:
+        n.update(us=1, programs=[dict(shader=n["draws"][0]["ps"])])
+    graph.dependencies(job)
+    graph.annotate(job)
+    return job
+
+
 class FrameGraph(unittest.TestCase):
+    def test_projection_follows_depth_load_to_its_clear(self):
+        for vs, ps in graph.SHADOW_PROGRAMS:
+            for samples in (1, 2):
+                trace = SHADOW.replace("78458896d381d0b6 78458896aae103da", vs+" "+ps)
+                job = shadow_job(trace.replace("1280 720 1 2", f"1280 720 1 {samples}"))
+                self.assertEqual(job["shadow_chains"], [dict(depth=[0, 1], projection=2, resource="T001")])
+                self.assertEqual([n["stage"] for n in job["nodes"]], ["阴影深度", "阴影深度", "阴影投影"])
+
+    def test_reusing_one_shadow_texture_starts_a_new_version(self):
+        body, end = SHADOW.split("eop ")
+        second = body[body.index("begin "):]
+        for index in range(3):
+            for marker in ("begin", "end"):
+                second = second.replace(f"{marker} {index} ", f"{marker} {index+3} ")
+        job = shadow_job(body + second + "eop " + end)
+        self.assertEqual([(c["depth"], c["projection"]) for c in job["shadow_chains"]],
+                         [([0, 1], 2), ([3, 4], 5)])
+        self.assertEqual({c["resource"] for c in job["shadow_chains"]}, {"T001"})
+
+    def test_projection_rejects_wrong_plane_or_missing_producer(self):
+        for old, new in [("ps 1 a", "ps 1 f"), ("ps 1 a", "ps 2 a"), ("break 18 0", "break 18 1"),
+                         ("break 8 0", "break 0 0"), ("2048 2048", "1024 1024"), ("4 1 0 0", "3 1 0 0"),
+                         ("78458896d381d0b6", "1"), ("1 2 80", "1 2 81")]:
+            with self.subTest(old=old):
+                self.assertEqual(shadow_job(SHADOW.replace(old, new))["shadow_chains"], [])
+
+    def test_shadow_hold_is_inside_the_cleared_encoder(self):
+        trace = SHADOW[:SHADOW.index("break 18")] + "shadow-hold 1\n" + SHADOW[SHADOW.index("draw 1 2"):]
+        trace = trace.replace("end 1 1", "end 0 2").replace("begin 2 R", "begin 1 R").replace("end 2 1", "end 1 1")
+        job = shadow_job(trace)
+        self.assertEqual(job["nodes"][0]["shadow_hold"], 1)
+        self.assertEqual(job["shadow_chains"][0]["depth"], [0])
+        for old, new in [("shadow-hold 1", "shadow-hold 2"), ("2048", "512"), ("2 3 1 0 0", "2 3 1 1 0"),
+                         ("shadow-hold 1", "shadow-hold 1\nshadow-hold 1")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                graph.read_trace(trace.replace(old, new).splitlines())
+
     def test_quad_hold_is_at_a_real_boundary_before_a_packed_draw(self):
         draw = "draw 558438755163cc2e 55843875f540132a 6 1 0 0"
         trace = TRACE.replace("break 7 0", f"quad-hold 1\nquad\n{draw}\nbreak 7 0").replace("end 1 1", "end 1 2")

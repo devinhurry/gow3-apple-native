@@ -30,7 +30,8 @@
     NSMapTable<id<MTLRenderPipelineState>,id<MTLRenderPipelineState>> *overlayPipelines;
     NSMapTable<id<MTLRenderPipelineState>,id<MTLRenderPipelineState>> *quadPipelines;
     NSMutableData *quadStreams;
-    NSMutableIndexSet *quadCuts;
+    NSMutableIndexSet *passCuts;
+    BOOL shadowCuts;
     unsigned quadDual;
     id<MTLRenderPipelineState> splitFill;
     NSUInteger exposureStart[2],exposureEnd[2];

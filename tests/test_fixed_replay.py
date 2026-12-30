@@ -84,6 +84,22 @@ class FixedReplay(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "quads")
 
+    def test_shadow_pass_compares_each_depth_and_stencil_before_reuse(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                n = 2 if job == "3675" else 0
+                lines.append(f"fixed shadow-pass={job} joins={n} bytes={n*2048*2048*5} colorViews=3")
+            lines.append(line.replace("variants=5", "variants=2"))
+        window = [675, 30, 2, 2]
+        receipt = battle.fixed_receipt(lines, window, "shadow-pass")
+        self.assertEqual(receipt["frames"][0]["attachment_bytes"], 41943040)
+        for old, new in (("41943040", "33554432"), ("joins=2", "joins=1"), ("passes=3", "passes=1"),
+                         ("draws=5", "draws=3"), ("colorViews=3", "colorViews=2")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "shadow-pass")
+
     def test_quad_pass_needs_a_real_split_and_all_planes(self):
         lines = []
         for line in recording():

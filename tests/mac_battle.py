@@ -909,6 +909,7 @@ FIXED_POST_BYTES = {
     "overlay-prefix": 1280*720*13,
     "quads": 1280*720*8,
     "quad-pass": 1280*720*8,
+    "shadow-pass": 2048*2048*5,
 }
 
 
@@ -971,7 +972,7 @@ def fixed_receipt(lines, window, control=None):
         elif control in FIXED_POST_BYTES:
             name = "copies" if control == "grade" else "joins"
             suffix = r" indexed=([01]) dual=([01])" if control == "particles" else ""
-            count_pattern = r"(\d+)" if control in ("overlay", "overlay-prefix", "quads", "quad-pass") else "([01])"
+            count_pattern = r"(\d+)" if control in ("overlay", "overlay-prefix", "quads", "quad-pass", "shadow-pass") else "([01])"
             if control in ("overlay", "overlay-prefix"):
                 suffix = r" single=(\d+) dual=(\d+)"
             elif control == "quads":
@@ -986,6 +987,9 @@ def fixed_receipt(lines, window, control=None):
                 if bool(changes) != bool(quads) or not dual <= changes <= min(quads, passes) or quads > draws:
                     raise ValueError(f"invalid interleaved quad counts for job {job}")
                 expected_bytes += dual*1280*720*5
+            elif control == "shadow-pass":
+                if changes > min(passes, draws//2):
+                    raise ValueError(f"invalid shadow scheduling cuts for job {job}")
             elif control == "quad-pass":
                 dual, = steps
                 if not dual <= changes <= min(passes, draws//2):
