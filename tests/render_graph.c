@@ -310,6 +310,12 @@ int main(void) {
     assert(diff.channels[0]==2 && diff.channels[1]==1 && !diff.channels[2] && diff.channels[3]==1);
     diff=g3FixedDiff(live,live,3);
     assert(!diff.pixels && diff.first==3 && !diff.peak);
+    uint32_t liveAB[]={0,0,0,0,0,0},failedAB[]={0,1,1,0,1,1};
+    uint32_t armA[]={0,1,0,1,0,1},armB[]={0,1,1,0,1,0};
+    uint8_t moving[]={0,0,0,1,2,3};
+    G3FixedVariation v=g3FixedVariation(liveAB,failedAB,armA,armB,moving,6);
+    assert(v.movingA==2 && v.movingB==2 && v.stableSplit==1 && v.stableVsLive==1);
+    assert(v.initialMismatch==4 && v.movingMismatch==2);
     G3RGPublications queue={0};
     assert(!g3RGClaimRelease(&queue,0) && !g3RGClaimRelease(&queue,2));
     assert(!g3RGPublishRelease(&queue,1));

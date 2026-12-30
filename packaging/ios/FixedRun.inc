@@ -316,6 +316,18 @@ BOOL g3FixedPostLoad(id<MTL4CommandBuffer> commands,id<MTLTexture> target,unsign
     return YES;
 }
 
+// The marker precedes the descriptor copy on the recorder thread. No
+// inference from Clear load actions, which also occur in unrelated passes.
+void g3FixedFoldedClear(id<MTL4CommandBuffer> commands) {
+    if (!fixedFrame->foldedClears) return;
+    rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
+        (void)cb;
+        NSUInteger index=fixedFrame->calls.length/sizeof(rec_t);
+        FIXED_REQUIRE(!g_rx_enc && ![fixedFrame->foldedClears containsIndex:index]);
+        [fixedFrame->foldedClears addIndex:index];
+    });
+}
+
 // Only mark a prefix once the first indexed draw has passed every hazard
 // check. The callback sees the recorder's own tape up to that draw.
 void g3FixedMotionJoin(id<MTL4CommandBuffer> commands,unsigned images) {
@@ -349,7 +361,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         // The host checks the final sample against the selected window.
         FIXED_REQUIRE(start<=2820 && stride && count && count<=720 && groups && groups<=16);
         const char *mode=getenv("G3_FIXED_CONTROL");
-        FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"graph") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
+        FIXED_REQUIRE(!mode || !strcmp(mode,"clear") || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"graph") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
                       !strcmp(mode,"grade") || !strcmp(mode,"composite") || !strcmp(mode,"resolve") || !strcmp(mode,"shadow") || !strcmp(mode,"output") || !strcmp(mode,"exposure") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
@@ -361,6 +373,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     FIXED_REQUIRE(g3RecordClaimed && !g3MergeEnabled && !g_rx_enc && !g_rx_npend && !g3RecFailed);
     G3FixedFrame *f=[G3FixedFrame new];
     const char *control=getenv("G3_FIXED_CONTROL");
+    if (control && !strcmp(control,"clear")) f->foldedClears=[NSMutableIndexSet indexSet];
     f->isolate=control && !strcmp(control,"isolate");
     f->compareShadow=control && !strcmp(control,"shadow");
     f->compareResolve=f->compareShadow || (control && !strcmp(control,"resolve"));
@@ -554,6 +567,8 @@ static void fixedResolvePlan(G3FixedFrame *f,id<MTLTexture> scene) {
     f->resolveRead.colorAttachments[0].storeAction=MTLStoreActionStore;
 }
 
+#include "FixedClear.inc"
+
 static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencySet> set,
                         unsigned *variants,unsigned *sceneBindings,unsigned *restored,unsigned *split,
                         NSMutableArray *outputs) {
@@ -565,9 +580,11 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
     f->postSeen=0;
     f->compositeBound=NO;
     const rec_t *calls=f->calls.bytes;
-    unsigned n=0,changed=0;
+    unsigned n=0,changed=0,doubleClears=0;
     NSUInteger renderBegin=0;
     MTL4RenderPassDescriptor *inspect=nil,*motion=nil;
+    id<MTLTexture> clearTarget=nil;
+    unsigned clearStores=0;
     unsigned motionDraws=0,stores=0;
     BOOL awaitingGrade=NO,awaitingComposite=NO;
     G3FixedDepth *post=nil,*nextPost=f->depthPosts.firstObject;
@@ -584,6 +601,35 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
             [cb beginCommandBufferWithAllocator:allocator];
             [cb useResidencySet:set];
             g_rx_cb=cb;
+        }
+        if ([f->foldedClears containsIndex:i]) {
+            FIXED_REQUIRE(r.op==RO_RE_BEGIN && !g_rx_enc);
+            MTL4RenderPassDescriptor *pass=rec_id(r.a[0]);
+            NSUInteger samples=pass.depthAttachment.texture.sampleCount;
+            FIXED_REQUIRE(samples==1 || samples==2);
+            ++changed;
+            doubleClears+=samples==2;
+            if (outputs) {
+                FIXED_REQUIRE(!clearTarget && !clearStores);
+                clearTarget=pass.depthAttachment.texture;
+            }
+            if (!variant) {
+                // rec_exec consumes the descriptor synchronously.
+                __attribute__((objc_precise_lifetime)) MTL4RenderPassDescriptor *reload=fixedSeparateClear(pass);
+                rec_t begin=r;
+                begin.a[0]=(uintptr_t)(__bridge void *)reload;
+                rec_exec(&begin);
+                FIXED_REQUIRE(g_rx_enc);
+                renderBegin=i+1;
+                continue;
+            }
+        }
+        if (clearTarget && (r.op==RO_R_STORE_D || r.op==RO_R_STORE_S)) {
+            unsigned plane=r.op==RO_R_STORE_D ? 1 : 2;
+            FIXED_REQUIRE(!(clearStores&plane) && (r.a[0]==MTLStoreActionStore || r.a[0]==MTLStoreActionDontCare));
+            clearStores|=plane;
+            // Only the two attachment probes retain discarded planes.
+            r.a[0]=MTLStoreActionStore;
         }
         if (f->exposurePipeline && (i==f->exposureStart[0] || i==f->exposureStart[1])) {
             unsigned j=i==f->exposureStart[1];
@@ -833,6 +879,12 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
                 motion=nil;
             }
         }
+        if (clearTarget && r.op==RO_END) {
+            FIXED_REQUIRE(clearStores==3 && !g_rx_enc);
+            fixedReadClear(clearTarget,set,outputs);
+            clearTarget=nil;
+            clearStores=0;
+        }
         if (inspect && r.op==RO_END) {
             fixedPostRead(g_rx_cb,inspect,set,outputs);
             inspect=nil;
@@ -843,6 +895,10 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
     if (g3FixedUsesPostColor()) FIXED_REQUIRE(f->postSeen==(f->scene ? 14 : 0));
     if (outputs) [set commit];
     g_rx_cb=previous;
+    if (f->foldedClears) {
+        FIXED_REQUIRE(!clearTarget && !clearStores && changed==f->foldedClears.count);
+        f->doubleClears=doubleClears;
+    }
     *variants=changed;
     // Keep the logical Metal command buffer boundaries. One physical
     // commit gives a single GPUStartTime..GPUEndTime for the entire frame.
@@ -851,6 +907,73 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
     double ms=fixedSubmit(buffers,n);
     FIXED_REQUIRE(ms>0 && ms<1000);
     return ms;
+}
+
+static NSUInteger fixedCheckClears(id<MTLResidencySet> set) {
+    NSMutableArray *buffers[2]={[NSMutableArray array],[NSMutableArray array]};
+    for (unsigned i=0;i<2;i++) {
+        unsigned changed=0,bindings=0,restored=0,split=0;
+        fixedPlay(i,YES,NO,set,&changed,&bindings,&restored,&split,buffers[i]);
+        FIXED_REQUIRE(changed==buffers[i].count && bindings==1 && !restored && !split);
+    }
+    FIXED_REQUIRE(buffers[0].count==buffers[1].count);
+    NSUInteger samples=0;
+    for (NSUInteger i=0;i<buffers[0].count;i++) {
+        id<MTLBuffer> a=buffers[0][i],b=buffers[1][i];
+        FIXED_REQUIRE(a.length && a.length==b.length && a.length%8==0);
+        const uint32_t *x=a.contents,*y=b.contents;
+        for (NSUInteger k=0;k<a.length/8;k++) {
+            if (x[2*k]!=y[2*k] || x[2*k+1]!=y[2*k+1] || (x[2*k+1]>>8)!=1)
+                g3RecordFatal("fixed clear attachment mismatch job=%llu pass=%lu sample=%lu depth=%u stencil=%u",
+                              fixedFrame->job,i,k,x[2*k]!=y[2*k],x[2*k+1]!=y[2*k+1]);
+        }
+        samples+=a.length/8;
+        [set removeAllocation:a];
+        [set removeAllocation:b];
+    }
+    [set commit];
+    fprintf(stderr,"fixed planes=%llu passes=%lu samples=%lu\n",fixedFrame->job,buffers[0].count,samples);
+    return samples;
+}
+
+// Re-run the failing tape before releasing its inputs. This evidence
+// never enters the timing samples or converts a failure into a pass.
+static void fixedClearFailure(id<MTLResidencySet> set,id<MTLBuffer> live,id<MTLBuffer> failed,
+                              unsigned index,BOOL variant,unsigned expected) {
+    const NSUInteger bytes=live.length;
+    FIXED_REQUIRE(bytes==2*5120*720 && failed.length==bytes);
+    uint32_t *original=live.contents,*bad=failed.contents;
+    const unsigned count=(unsigned)(bytes/sizeof(uint32_t)),plane=count/2;
+    NSMutableData *first=[NSMutableData dataWithLength:bytes*2];
+    NSMutableData *flags=[NSMutableData dataWithLength:count];
+    id<MTLBuffer> next=[g_q4.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    FIXED_REQUIRE(first && flags && next);
+    uint32_t *base=first.mutableBytes;
+    uint8_t *moving=flags.mutableBytes;
+    // ABBA then BAAB twice. Each arm compares against its own first
+    // run. Keep the failed image and original live result independent.
+    for (unsigned j=0;j<16;j++) @autoreleasepool {
+        unsigned arm=((j%4==1 || j%4==2) ^ ((j/4)&1));
+        unsigned changed=0,bindings=0,restored=0,split=0;
+        fixedPlay(arm,YES,NO,set,&changed,&bindings,&restored,&split,nil);
+        FIXED_REQUIRE(changed==expected && bindings==1 && !restored && !split);
+        fixedCopy(nil,NO,next);
+        const uint32_t *pixels=next.contents;
+        uint32_t *ref=base+arm*count;
+        if (j<2) memcpy(ref,pixels,bytes);
+        else for (unsigned k=0;k<count;k++) if (pixels[k]!=ref[k]) moving[k]|=1u<<arm;
+    }
+    for (unsigned i=0;i<2;i++) {
+        unsigned offset=i*plane;
+        G3FixedVariation v=g3FixedVariation(original+offset,bad+offset,base+offset,base+count+offset,
+                                             moving+offset,plane);
+        G3FixedDiff d=g3FixedDiff(original+offset,bad+offset,plane);
+        fprintf(stderr,"fixed clear failure job=%llu index=%u arm=%c plane=%s mismatch=%u peak=%u "
+                "perArm=8 movingA=%u movingB=%u movingMismatch=%u stableSplit=%u stableVsLive=%u\n",
+                fixedFrame->job,index,variant ? 'B' : 'A',i ? "scene" : "output",v.initialMismatch,d.peak,
+                v.movingA,v.movingB,v.movingMismatch,v.stableSplit,v.stableVsLive);
+    }
+    g3RecordFatal("fixed clear comparison failed job=%llu index=%u",fixedFrame->job,index);
 }
 
 static void fixedFinish(id<MTLResidencySet> arena) {
@@ -891,7 +1014,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         [set addAllocation:snapshot];
         [set commit];
     }
-    NSUInteger bytes=5120*720,readBytes=f->isolate ? 2*bytes : bytes;
+    NSUInteger bytes=5120*720,readBytes=(f->isolate || f->foldedClears) ? 2*bytes : bytes;
     id<MTLBuffer> reference=[dev newBufferWithLength:readBytes options:MTLResourceStorageModeShared];
     id<MTLBuffer> readback=[dev newBufferWithLength:readBytes options:MTLResourceStorageModeShared];
     FIXED_REQUIRE(reference && readback);
@@ -907,10 +1030,14 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     BOOL checkPlanes=f->motionPasses || f->depthPosts;
     BOOL compareBytes=f->motionPasses || g3FixedUsesPostColor();
     BOOL compare=f->compareLoads || compareBytes;
-    BOOL alternate=(!mode || compare) && !(mode && !strcmp(mode,"depth-aa"));
+    BOOL alternate=(!mode || compare || f->foldedClears) && !(mode && !strcmp(mode,"depth-aa"));
     NSMutableData *first=f->isolate ? [NSMutableData dataWithLength:readBytes] : nil;
     fprintf(stderr,"fixed frame=%llu commands=%lu buffers=%u passes=%u draws=%u dispatches=%u writes=%lu\n",
             f->job,f->calls.length/sizeof(rec_t),f->buffers,f->passes,f->draws,f->dispatches,f->written.count);
+    if (f->foldedClears) @autoreleasepool {
+        NSUInteger samples=fixedCheckClears(set);
+        FIXED_REQUIRE(!!samples==!!f->foldedClears.count);
+    }
     for (unsigned i=0;i<2+4*f->groups;++i) @autoreleasepool {
         unsigned step=i-2;
         BOOL raw=f->isolate && !(i&1);
@@ -920,7 +1047,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         NSMutableArray *outputs=compare && i<2 ? [NSMutableArray array] : nil;
         BOOL restore=f->graphControl && armB;
         unsigned restored=0,split=0;
-        double ms=fixedPlay(variant,raw,restore,set,&changed,&sceneBindings,&restored,&split,outputs);
+        double ms=fixedPlay(variant,raw || f->foldedClears,restore,set,&changed,&sceneBindings,&restored,&split,outputs);
         if (f->graphControl) {
             FIXED_REQUIRE(restore ? restored>0 : !restored && !split);
             fprintf(stderr,"fixed graph=%llu index=%u state=%u tables=%u\n",f->job,i,restored,split);
@@ -973,6 +1100,8 @@ static void fixedFinish(id<MTLResidencySet> arena) {
                     f->job,i,diff,liveDiff,sceneDiff,sceneLive);
             continue;
         }
+        if (f->foldedClears && memcmp(pixel,other,readBytes))
+            fixedClearFailure(set,reference,readback,i,variant,variants);
         if (memcmp(pixel,other,bytes)) {
             // Keep zero tolerance. Report the position, changed BGRA channels
             // and largest byte delta without exporting any source pixels.
@@ -985,6 +1114,11 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         }
         fprintf(stderr,"fixed sample=%llu index=%u arm=%c variants=%u ms=%.6f equal=921600\n",
                 f->job,i,variant ? 'B' : 'A',variants,ms);
+    }
+    if (f->foldedClears) {
+        FIXED_REQUIRE(binds==1 && variants==f->foldedClears.count);
+        fprintf(stderr,"fixed clear=%llu single=%u double=%u rawScene=%lu\n",f->job,
+                variants-f->doubleClears,f->doubleClears,(2+4*f->groups)*(bytes/4));
     }
     if (f->compareResolve) {
         FIXED_REQUIRE(variants==binds && checked==variants*bytes);

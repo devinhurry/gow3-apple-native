@@ -2150,6 +2150,9 @@ retryPipeline:
                 if (second) pass.colorAttachments[1].loadAction=MTLLoadActionDontCare;
             }
         }
+#if defined(G3_HOST_EOP_PROBE)
+        if (batch->cleared && g3FixedActive()) g3FixedFoldedClear(commands);
+#endif
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,G3IxRenderEncoder,__LINE__);
         if (plan.gradeFetch && (pass.colorAttachments[0].loadAction!=MTLLoadActionLoad ||

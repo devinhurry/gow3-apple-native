@@ -52,6 +52,45 @@ class FixedReplay(unittest.TestCase):
                             root / "tests/post_coverage.c", "-o", exe], check=True)
             subprocess.run([exe], check=True)
 
+    def test_clear_failure_does_not_count_as_success(self):
+        lines = [f"fixed clear failure job=3675 index=1 arm=B plane={plane} mismatch=2 peak=14 "
+                 "perArm=8 movingA=0 movingB=2 movingMismatch=1 stableSplit=0 stableVsLive=0"
+                 for plane in ("output", "scene")]
+        self.assertEqual(battle.clear_failure(lines)["scene"]["moving_mismatch"], 1)
+        self.assertIsNone(battle.clear_failure(["fixed frame=1"]))
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(lines, [675, 30, 2, 2], "clear")
+        for broken in [lines[:1], lines+lines, [lines[0], lines[1].replace("arm=B", "arm=A")],
+                       [s.replace("movingMismatch=1", "movingMismatch=3") for s in lines]]:
+            with self.assertRaises(ValueError):
+                battle.clear_failure(broken)
+
+    def test_clear_requires_native_samples_and_unpinned_scene(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed frame="):
+                job = line.split()[1].split("=")[1]
+                n = int(job == "3675")
+                lines.extend((line, f"fixed planes={job} passes={2*n} samples={3*n}"))
+                continue
+            if line.startswith("fixed end="):
+                lines.append(f"fixed clear={job} single={n} double={n} rawScene=9216000")
+            lines.append(line.replace("variants=5", "variants=2"))
+        window = [675, 30, 2, 2]
+        result = battle.fixed_receipt(lines, window, "clear", samples=2)
+        self.assertEqual(result["active"]["frames"], 1)
+        self.assertEqual(sum(f["raw_scene_pixels"] for f in result["frames"]), result["verified_pixels"])
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(lines, window, "clear", samples=1)
+        for src, dst in [("double=1", "double=2"), ("single=1 double=1", "single=2 double=0"),
+                         ("rawScene=9216000", "rawScene=9215999"), ("sceneBindings=1", "sceneBindings=0"),
+                         ("variants=2", "variants=1"), ("passes=3", "passes=1"),
+                         ("passes=2", "passes=1"), ("samples=3", "samples=2"), ("samples=0", "samples=1")]:
+            with self.subTest(field=src), self.assertRaises(ValueError):
+                battle.fixed_receipt([s.replace(src, dst) for s in lines], window, "clear", samples=2)
+        single = [s.replace("single=1 double=1", "single=2 double=0") for s in lines]
+        self.assertEqual(battle.fixed_receipt(single, window, "clear")["active"]["frames"], 1)
+
     def test_grade_requires_matched_copy_pixels_and_scene(self):
         lines = []
         for line in recording():

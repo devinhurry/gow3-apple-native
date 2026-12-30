@@ -44,7 +44,8 @@ enum { G3FixedState=0x20000 };
     NSUInteger gradeBegin,gradeEnd;
     id<MTLTexture> gradeTarget;
     id<MTLRenderPipelineState> gradeOriginal,gradeFetch;
-    NSMutableIndexSet *motionPasses,*depthComputes;
+    NSMutableIndexSet *motionPasses,*depthComputes,*foldedClears;
+    unsigned doubleClears;
     NSMutableArray<G3FixedDepth *> *depthPosts;
     unsigned motionInputs[3];
     unsigned loadCounts[G3CoverageCount];
@@ -130,7 +131,7 @@ static id fixedShadow(id r,BOOL live) {
     }
     id<MTLTexture> t=r;
     FIXED_REQUIRE(t.storageMode!=MTLStorageModeMemoryless && !t.framebufferOnly);
-    FIXED_REQUIRE(t.sampleCount==1 || (g3FixedUsesPostColor() && t.sampleCount==2 &&
+    FIXED_REQUIRE(t.sampleCount==1 || ((g3FixedUsesPostColor() || fixedFrame->foldedClears) && t.sampleCount==2 &&
                   t.textureType==MTLTextureType2DMultisample));
     MTLTextureDescriptor *d=[MTLTextureDescriptor new];
     d.pixelFormat=t.pixelFormat;
@@ -170,7 +171,7 @@ static void fixedCopy(NSMutableArray *shadows,BOOL restore,id<MTLBuffer> pixels)
         // Read the retained scene allocation beside the final image, after
         // GPU completion. Never insert a probe into the replayed passes.
         const NSUInteger bytes=5120*720;
-        unsigned count=f->isolate ? 2 : 1;
+        unsigned count=(f->isolate || f->foldedClears) ? 2 : 1;
         FIXED_REQUIRE(pixels.length==bytes*count);
         [set addAllocation:pixels];
         for (unsigned i=0;i<count;++i) {

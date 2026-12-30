@@ -39,6 +39,7 @@ import struct
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 
 # replay13: intro acknowledgements at 1082, 1285, 1405, 1957; attacks at
@@ -964,6 +965,36 @@ class FixedController(Controller):
         super().feed(line)
 
 
+def clear_failure(lines):
+    """Recover repeat diagnostics only. This is never a successful replay receipt."""
+    result = {}
+    for line in lines:
+        if not line.startswith("fixed clear failure "):
+            continue
+        match = re.fullmatch(
+            r"fixed clear failure job=(\d+) index=(\d+) arm=([AB]) plane=(output|scene) "
+            r"mismatch=(\d+) peak=(\d+) perArm=8 movingA=(\d+) movingB=(\d+) "
+            r"movingMismatch=(\d+) stableSplit=(\d+) stableVsLive=(\d+)", line.strip())
+        if not match:
+            raise ValueError("malformed clear failure probe")
+        job, index, arm, plane, *values = match.groups()
+        key = int(job), int(index), arm
+        if not result:
+            result.update(job=key[0], index=key[1], arm=arm, repeats_per_arm=8)
+        if key != (result["job"], result["index"], result["arm"]) or plane in result:
+            raise ValueError("mismatched clear failure probes")
+        mismatch, peak, a, b, overlap, split, live = map(int, values)
+        if (not key[0] or peak > 255 or bool(mismatch) != bool(peak) or mismatch > 921600
+                or max(a, b) + split + live > 921600 or overlap > min(a+b, mismatch)):
+            raise ValueError("inconsistent clear failure counts")
+        result[plane] = dict(mismatch=mismatch, peak=peak, moving_a=a, moving_b=b,
+                             moving_mismatch=overlap, stable_split=split, stable_vs_live=live)
+    if result and ("output" not in result or "scene" not in result or
+                   not (result["output"]["mismatch"] or result["scene"]["mismatch"])):
+        raise ValueError("incomplete clear failure comparison")
+    return result or None
+
+
 def fixed_receipt(lines, window, control=None, *, samples=1):
     """Accept every requested job, including the no-ray A/A controls, or fail."""
     start, stride, count, groups = window
@@ -1000,6 +1031,9 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
         variants = set()
         restored = set()
         raw = []
+        if control == "clear":
+            planes = take(rf"fixed planes={job} passes=(\d+) samples=(\d+)")
+            probed, plane_samples = map(int, planes.groups())
         for i, arm in enumerate(order):
             if arm == "R":
                 row = take(rf"fixed raw={job} index={i} repeat=(\d+) live=(\d+) sceneRepeat=(\d+) sceneLive=(\d+)")
@@ -1031,7 +1065,16 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
             if not 0 < ms < 1000:
                 raise ValueError("invalid GPU feedback")
             timings.append(ms)
-        if depth:
+        if control == "clear":
+            row = take(rf"fixed clear={job} single=(\d+) double=(\d+) rawScene=(\d+)")
+            single, double, checked = map(int, row.groups())
+            take(rf"fixed end={job} sceneBindings=1")
+            if (samples not in (1, 2) or (samples == 1 and double) or variants != {single+double}
+                    or probed != single+double or probed > min(passes, draws)
+                    or bool(probed) != bool(plane_samples) or plane_samples < single+2*double
+                    or checked != len(order)*921600):
+                raise ValueError(f"inconsistent folded clear comparison for job {job}")
+        elif depth:
             row = take(rf"fixed depth={job} resolves=(\d+) motion=(\d+) linear=(\d+) bytes=(\d+) colorViews=(\d+) samples=(\d+) kept=(\d+)")
             resolves, motion, linear, checked, views, source_samples, kept = map(int, row.groups())
             binds = int(take(rf"fixed end={job} sceneBindings=([01])")[1])
@@ -1102,7 +1145,7 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
             frames.append(dict(job=job, draws=draws, resolves=resolves, motion=motion, linear=linear, color_views=views, source_samples=source_samples, kept_depth=kept,
                                variants=total, attachment_bytes=checked, scene_bindings=binds))
             continue
-        if control not in ("loads", "motion", "depth", "grade", "exposure", "output", "composite", "resolve", "shadow") and (len(variants) != 1 or not variants <= {0, 5}):
+        if control not in ("clear", "loads", "motion", "depth", "grade", "exposure", "output", "composite", "resolve", "shadow") and (len(variants) != 1 or not variants <= {0, 5}):
             raise ValueError(f"inconsistent or incomplete ray pipeline sequence for job {job}")
         pairs = []
         for i in range(2, len(order), 4):
@@ -1111,7 +1154,9 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
                            dispatches=dispatches, writes=writes, variants=variants.pop(), times_ms=timings,
                            a_ms=statistics.mean(a for a, b in pairs), b_ms=statistics.mean(b for a, b in pairs),
                            paired_saved_ms=statistics.median(a-b for a, b in pairs)))
-        if control == "depth":
+        if control == "clear":
+            frames[-1].update(single_clears=single, double_clears=double, plane_samples=plane_samples, raw_scene_pixels=checked)
+        elif control == "depth":
             frames[-1].update(resolves=resolves, motion=motion, linear=linear, color_views=views, source_samples=source_samples, kept_depth=kept,
                               attachment_bytes=checked, scene_bindings=binds)
         elif control in ("resolve", "shadow"):
@@ -1142,6 +1187,8 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
                     output_only_live=sum(bool(r["live"] and not r["scene_live"]) for r in raw),
                     output_only_repeats=sum(bool(r["repeat"] and not r["scene_repeat"]) for r in repeats))
 
+    if control == "clear" and not any(f["double_clears" if samples == 2 else "single_clears"] for f in frames):
+        raise ValueError("no folded clear at requested sample count")
     if depth and not any(f["resolves"] and f["motion"] and f["linear"] and f["scene_bindings"] for f in frames):
         raise ValueError("no depth resolve with both scene consumers")
     if control == "depth-aa":
@@ -1376,10 +1423,17 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
 def run(args):
     sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
     with sender, receiver:
+        if args.fixed_control == "clear":
+            with tempfile.TemporaryDirectory(prefix="fixed-clear-") as temp:
+                library = Path(temp) / "clear.metallib"
+                subprocess.run(["xcrun", "--sdk", "macosx", "metal", "-std=metal4.0", "-fno-fast-math",
+                                Path(__file__).with_name("fixed_clear.metal").resolve(), "-o", library],
+                               cwd=temp, check=True, timeout=60)
+                return run_connected(args, sender, receiver, clear_library=library)
         return run_connected(args, sender, receiver)
 
 
-def run_connected(args, sender, receiver):
+def run_connected(args, sender, receiver, *, clear_library=None):
     binary, rom, shaders, pair, bundle = [Path(x).resolve() for x in
                                          (args.binary, args.rom, args.shaders, args.pair, args.bundle)]
     for p in (binary, rom, shaders, pair):
@@ -1451,6 +1505,8 @@ def run_connected(args, sender, receiver):
         if args.ray_check:
             env["G3_RAY_CHECK"] = "1"
     if args.fixed_window:
+        if clear_library:
+            env["G3_FIXED_CLEAR_LIBRARY"] = str(clear_library)
         if args.fixed_control:
             env["G3_FIXED_CONTROL"] = args.fixed_control
         env.update(fixed_environment(binary, shaders, pair, args.fixed_rays, args.fixed_window))
@@ -1625,6 +1681,9 @@ def run_connected(args, sender, receiver):
         if proc.returncode == 0 and not reason:
             with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
                 result["fixed_replay"] = fixed_receipt(log, args.fixed_window, args.fixed_control, samples=2 if args.two_sample else 1)
+        elif args.fixed_control == "clear":
+            with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
+                result["clear_failure"] = clear_failure(log)
     if args.frame_graph:
         result["diagnostic"] = True
         if proc.returncode == 0 and not reason:
@@ -1684,9 +1743,9 @@ def add_fixed_controls(parser, modes=None):
                       help="enable the streaming render graph and check operation receipts")
     if modes is None:
         modes = parser
-    choices = ["isolate", "verify", "loads", "motion", "depth", "depth-aa", "grade", "exposure", "output", "composite", "resolve", "shadow", "graph"]
+    choices = ["isolate", "verify", "clear", "loads", "motion", "depth", "depth-aa", "grade", "exposure", "output", "composite", "resolve", "shadow", "graph"]
     modes.add_argument("--fixed-control", choices=choices,
-                       help="isolate scene noise, verify fixed inputs, restore draw state, compare color loads, motion, output or exposure joins, color grading, scene resolve, shadow tile resolve, composite or direct depth (depth-aa repeats the original)")
+                       help="isolate scene noise, verify fixed inputs, restore draw state, compare folded depth clears, color loads, motion, output or exposure joins, color grading, scene resolve, shadow tile resolve, composite or direct depth (depth-aa repeats the original)")
     parser.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
                         help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
 
@@ -1778,8 +1837,8 @@ def main(argv=None):
         parser.error("--graph-reuse requires --render-graph mixed or strict")
     if args.render_readback and args.fixed_control in ("exposure", "output"):
         parser.error("--render-readback disables the post pair required by this fixed control")
-    if args.fixed_control == "graph" and args.render_graph not in ("mixed", "strict"):
-        parser.error("graph state controls require --render-graph mixed or strict")
+    if args.fixed_control in ("graph", "clear") and args.render_graph not in ("mixed", "strict"):
+        parser.error("graph and clear controls require --render-graph mixed or strict")
     if args.fixed_window and not (args.fixed_rays or args.fixed_control):
         parser.error("select --fixed-rays or --fixed-control")
     if args.fixed_rays or args.fixed_control:
@@ -1790,13 +1849,13 @@ def main(argv=None):
             parser.error("invalid fixed window or outside first battle")
         if args.sub_merge or args.encode_thread == 0 or args.window:
             parser.error("fixed replay needs the dedicated recorder, no merging and no window")
-    msaa_fixed = (args.two_sample and args.fixed_control in ("depth", "depth-aa", "grade", "composite", "resolve", "shadow", "exposure", "output")
+    msaa_fixed = (args.two_sample and args.fixed_control in ("clear", "depth", "depth-aa", "grade", "composite", "resolve", "shadow", "exposure", "output")
                   and args.render_graph in ("mixed", "strict") and not (args.ray_check or args.ray_compare))
     if args.fixed_control in ("composite", "resolve", "shadow") and not msaa_fixed:
         parser.error(f"{args.fixed_control} replay needs --two-sample and --render-graph mixed or strict")
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not (args.single_sample or msaa_fixed)):
-        parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph depth, composite, resolve, shadow, grade, exposure and output trials with --two-sample")
+        parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph clear, depth, composite, resolve, shadow, grade, exposure and output trials with --two-sample")
     if args.frame_generation and (not args.graph_upscale or args.fps_limit not in (24, 30, 40, 48, 60)):
         parser.error("--frame-generation needs --graph-upscale and a 24/30/40/48/60 FPS source")
     if args.graph_upscale and (not args.window or args.render_graph not in ("mixed", "strict") or

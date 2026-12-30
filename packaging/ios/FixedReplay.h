@@ -31,6 +31,28 @@ static inline G3FixedDiff g3FixedDiff(const uint32_t *live,const uint32_t *repla
     return diff;
 }
 
+// Classify only after a failed comparison. A moving pixel is never
+// discounted from the original failure, even if it moves on both arms.
+typedef struct {
+    unsigned movingA,movingB,stableSplit,stableVsLive,initialMismatch,movingMismatch;
+} G3FixedVariation;
+
+static inline G3FixedVariation g3FixedVariation(const uint32_t *live,const uint32_t *failed,
+        const uint32_t *a,const uint32_t *b,const uint8_t *moving,unsigned count) {
+    G3FixedVariation v={0};
+    for (unsigned i=0;i<count;i++) {
+        v.movingA+=!!(moving[i]&1);
+        v.movingB+=!!(moving[i]&2);
+        v.stableSplit+=!moving[i] && a[i]!=b[i];
+        v.stableVsLive+=!moving[i] && a[i]==b[i] && live[i]!=a[i];
+        if (live[i]!=failed[i]) {
+            v.initialMismatch++;
+            v.movingMismatch+=!!moving[i];
+        }
+    }
+    return v;
+}
+
 #ifdef __OBJC__
 #import <Metal/Metal.h>
 NSData *g3FixedLibrary(NSURL *url);
@@ -54,6 +76,7 @@ void g3FixedGrade(id<MTL4CommandBuffer> commands,id<MTLTexture> target,id<MTLTex
 void g3FixedDepthAccess(id<MTL4CommandBuffer> commands,BOOL direct);
 void g3FixedDepthPost(id<MTL4CommandBuffer> commands,id<MTLRenderPipelineState> pipeline,
                       id<MTLTexture> source,id<MTLTexture> stencil,id<MTLTexture> plane,id<MTLTexture> mask);
+void g3FixedFoldedClear(id<MTL4CommandBuffer> commands);
 void g3FixedMotionJoin(id<MTL4CommandBuffer> commands,unsigned images);
 BOOL g3FixedPostLoad(id<MTL4CommandBuffer> commands,id<MTLTexture> target,unsigned kind);
 void g3FixedVariant(id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> grey);
