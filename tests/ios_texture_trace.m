@@ -6,10 +6,16 @@
 
 enum { width=36, height=8, pitch=64, columns=9, rows=2, bytes=8 };
 static uint8_t source[rows][columns+1][bytes],raw[1024],uploaded[rows][columns][bytes];
+static uint8_t padded[4096];
 static const uintptr_t address=0x10000;
 static NSURL *report;
 NSURL *g3TraceReportURL(void) { return report; }
 int runtime_memory_metal_snapshot(uintptr_t at,void *dest,uint64_t size) {
+    if (at==address+4096) {
+        assert(size==sizeof(padded));
+        memcpy(dest,padded,size);
+        return 1;
+    }
     assert(at==address && size==sizeof(raw));
     memcpy(dest,raw,size);
     return 1;
@@ -89,6 +95,20 @@ int main(int argc,char **argv) {
             assert([m[@"guestVsMetal"] boolValue]==(pass==0));
             if (pass) assert(([m[@"firstDifferentBlockXY"] isEqual:@[@8,@1]]));
         }
+        // Three visible tile columns with a fourth reserved by POW2PAD.
+        // A distinct block in the second tile row exposes a wrong pitch.
+        assert(g3TraceCaptureNow() && g3TraceClaim());
+        desc.width=68; desc.height=36;
+        id<MTLTexture> wide=[device newTextureWithDescriptor:desc];
+        uint8_t linear[9][17][8]={0};
+        linear[8][0][0]=padded[2048]=0x55;
+        [wide replaceRegion:MTLRegionMake2D(0,0,68,36) mipmapLevel:0 withBytes:linear bytesPerRow:17*8];
+        uint32_t wideDesc[8]={(address+4096)>>8,35<<20,67|(35<<14),(9u<<28)|(13<<20)|(1u<<25),95<<13};
+        G3TextureCapture *wideCapture=[G3TextureCapture new];
+        [wideCapture observe:wide descriptor:wideDesc fragment:YES slot:2];
+        [wideCapture exportAfterDrain];
+        NSDictionary *item=readReport()[@"textures"][0];
+        assert([item[@"tileColumns"] intValue]==4 && [item[@"guestVsMetal"] boolValue]);
         assert(g3TraceStart());
         g3TraceBindingFailure(t,YES,6,2,-1,image,YES);
         assert([readReport()[@"failure"][@"slot"] intValue]==6 && !readReport()[@"textures"]);

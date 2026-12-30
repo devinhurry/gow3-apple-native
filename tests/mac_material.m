@@ -290,50 +290,156 @@ static int checkMaterialArray(id<MTLDevice> device) {
 }
 
 static int checkCubeMips(id<MTLDevice> device) {
-    for (unsigned padded=0;padded<2;padded++) {
+    for (unsigned cubes=1;cubes<=2;cubes++) for (unsigned padded=0;padded<2;padded++) {
         MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
         uint32_t t[8]; fillDescriptor(t,37,13);
         t[2]=127|(127u<<14);
         t[3]=(11u<<28)|(padded<<25)|(13u<<20)|(6u<<16)|0xfac;
-        t[4]=127u<<13;
-        t[5]=5u<<13;
-        const unsigned slices=padded ? 8 : 6;
+        unsigned faces=6*cubes;
+        t[4]=(127u<<13)|(cubes-1);
+        t[5]=(faces-1)<<13;
+        const unsigned slices=padded ? 8*cubes : faces;
         const unsigned sizes[]={16384,4096,1024,1024,1024,1024,1024};
         unsigned offset=0;
         for (unsigned level=0;level<7;level++) {
             for (unsigned face=0;face<slices;face++) {
-                memset(guestA+offset,face<6 ? 1+6*level+face : 0xee,sizes[level]);
+                memset(guestA+offset,face<faces ? 1+faces*level+face : 0xee,sizes[level]);
                 offset+=sizes[level];
             }
         }
-        // The guest reserves two extra slices per padded level. No read
-        // should touch them, and Metal must only expose the six real faces.
-        if (padded) rejectAt=GuestAddress+6*sizes[0];
+        // Metal should only see real faces. Deny access to the first padding slot.
+        if (padded) rejectAt=GuestAddress+faces*sizes[0];
         id<MTLTexture> image=[screen material:t];
         rejectAt=0;
-        CHECK(image.arrayLength==6 && image.mipmapLevelCount==7);
+        CHECK(image.arrayLength==faces && image.mipmapLevelCount==7);
         CHECK(g3OverlayMaterialBytes(t)==offset);
         for (unsigned level=0;level<7;level++) {
             unsigned edge=MIN(4u,128u>>level);
-            for (unsigned face=0;face<6;face++) {
+            for (unsigned face=0;face<faces;face++) {
                 uint8_t block[16];
                 [image getBytes:block bytesPerRow:16 bytesPerImage:16
                      fromRegion:MTLRegionMake2D(0,0,edge,edge) mipmapLevel:level slice:face];
-                for (unsigned i=0;i<16;i++) CHECK(block[i]==1+6*level+face);
+                for (unsigned i=0;i<16;i++) CHECK(block[i]==1+faces*level+face);
             }
         }
         CHECK([screen material:t]==image);
-        unsigned lastFace=offset-(slices-5)*sizes[6];
+        unsigned lastFace=offset-(slices-faces+1)*sizes[6];
         guestA[lastFace]=0x7f;
         [screen.replay wrote:GuestAddress+lastFace bytes:16];
         id<MTLTexture> refreshed=[screen material:t];
         CHECK(refreshed && refreshed!=image);
         uint8_t tail[16];
         [refreshed getBytes:tail bytesPerRow:16 bytesPerImage:16
-                 fromRegion:MTLRegionMake2D(0,0,2,2) mipmapLevel:6 slice:5];
+                 fromRegion:MTLRegionMake2D(0,0,2,2) mipmapLevel:6 slice:faces-1];
         CHECK(tail[0]==0x7f);
     }
     puts("PASS: BC3 cube mip strides and last-face invalidation with and without POW2PAD");
+    return 0;
+}
+
+// Keep expected offsets independent of the production layout calculator.
+static int checkThinLayout(id<MTLDevice> device) {
+    // Thin R8/RG8 slices are aligned to 256 bytes by extending the pitch.
+    // Three visible array slices occupy four slots per mip with POW2PAD.
+    for (unsigned bytes=1;bytes<=2;bytes++) {
+        MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+        uint32_t t[8]; fillDescriptor(t,bytes==1 ? 1 : 3,13);
+        t[2]=7|(15u<<14);
+        t[3]=(13u<<28)|(1u<<25)|(13u<<20)|(1u<<16)|0xfac;
+        t[4]=(7u<<13)|2;
+        t[5]=2u<<13;
+        memset(guestA,0xee,2048);
+        for (unsigned i=0;i<7;i++) {
+            if (i==3) continue;
+            memset(guestA+i*256,10+i,64*bytes);
+            if (i<3) memset(guestA+i*256+128,20+i,64*bytes);
+        }
+        id<MTLTexture> image=[screen material:t];
+        CHECK(image.arrayLength==3 && image.mipmapLevelCount==2);
+        for (unsigned face=0;face<3;face++) {
+            uint8_t pixel[2];
+            [image getBytes:pixel bytesPerRow:bytes bytesPerImage:bytes
+                 fromRegion:MTLRegionMake2D(0,8,1,1) mipmapLevel:0 slice:face];
+            CHECK(pixel[bytes-1]==20+face);
+            [image getBytes:pixel bytesPerRow:bytes bytesPerImage:bytes
+                 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:1 slice:face];
+            CHECK(pixel[bytes-1]==14+face);
+        }
+        [screen.replay wrote:GuestAddress+6*256 bytes:1];
+        remapAt=GuestAddress+6*256;
+        CHECK(![screen material:t]);
+        remapAt=0; physical=0x1000; generation+=2;
+    }
+    // A 544 x 576 BC3 surface occupies 1024 x 1024 texels. Both
+    // row stride and the start of the reduced chain depend on POW2PAD.
+    MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+    uint32_t t[8]; fillDescriptor(t,37,13);
+    t[2]=543|(575u<<14);
+    t[3]|=(1u<<25)|(2u<<16);
+    t[4]=543u<<13;
+    memset(guestA,0xee,1344*1024);
+    memset(guestA+32*1024,0x11,1024);
+    memset(guestA+1024*1024,0x22,1024);
+    memset(guestA+1280*1024,0x33,1024);
+    rejectAt=GuestAddress;
+    id<MTLTexture> low=[screen material:t multisample:NO reduce:YES];
+    rejectAt=0;
+    CHECK(low.width==272 && low.height==288 && low.mipmapLevelCount==2);
+    uint8_t block[16];
+    for (unsigned i=0;i<2;i++) {
+        [low getBytes:block bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,4,4) mipmapLevel:i];
+        CHECK(block[0]==(i ? 0x33 : 0x22));
+    }
+    CHECK(g3OverlayMaterialBytes(t)==1344*1024);
+    id<MTLTexture> full=[screen material:t];
+    CHECK(full.width==544 && full.height==576);
+    [full getBytes:block bytesPerRow:16 fromRegion:MTLRegionMake2D(0,32,4,4) mipmapLevel:0];
+    CHECK(block[0]==0x11);
+    puts("PASS: thin R8/RG8 array alignment and non-power-of-two BC3 reduction");
+    return 0;
+}
+
+static int checkPaddedSurfaces(id<MTLDevice> device) {
+    // Macro-tiled source with a larger physical pitch and height.
+    for (unsigned mode=10;mode<=14;mode+=4) {
+        MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+        uint32_t t[8]; fillDescriptor(t,10,mode);
+        t[2]=299|(144u<<14);
+        t[3]|=1u<<25;
+        t[4]=383u<<13;
+        unsigned row,size;
+        CHECK(g3_tile_layout(mode,300,256,512,32,&row,&size) && size<=GuestBytes);
+        NSMutableData *source=[NSMutableData dataWithLength:size];
+        uint8_t *src=source.mutableBytes;
+        for (unsigned i=0;i<size;i++) src[i]=(uint8_t)(i*37+i/127);
+        CHECK(g3_tile_copy(mode,300,256,512,32,src,guestA,size,1));
+        id<MTLTexture> tex=[screen material:t];
+        CHECK(tex.width==300 && tex.height==145);
+        NSMutableData *out=[NSMutableData dataWithLength:row*145];
+        [tex getBytes:out.mutableBytes bytesPerRow:row fromRegion:MTLRegionMake2D(0,0,300,145) mipmapLevel:0];
+        for (unsigned y=0;y<145;y++) CHECK(!memcmp(src+y*row,(const uint8_t *)out.bytes+y*row,1200));
+    }
+    MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+    uint32_t t[8]; fillDescriptor(t,10,8);
+    t[2]=32|(4u<<14);
+    t[3]|=1u<<25;
+    t[4]=47u<<13;
+    memset(guestA,0xee,4096);
+    guestA[64*4]=0x18;
+    guestA[64*8*4]=0x45;
+    id<MTLTexture> plane=[screen material:t];
+    CHECK(plane.width==33 && plane.height==5);
+    uint8_t pixel[4];
+    [plane getBytes:pixel bytesPerRow:4 fromRegion:MTLRegionMake2D(0,1,1,1) mipmapLevel:0];
+    CHECK(pixel[0]==0x18);
+    t[3]=(10u<<28)|(1u<<25)|(8u<<20)|0xfac;
+    t[4]|=1;
+    id<MTLTexture> volume=[screen material:t];
+    CHECK(volume.width==33 && volume.height==5 && volume.depth==2);
+    [volume getBytes:pixel bytesPerRow:4 bytesPerImage:4
+          fromRegion:MTLRegionMake3D(0,0,1,1,1,1) mipmapLevel:0 slice:0];
+    CHECK(pixel[0]==0x45);
+    puts("PASS: padded macro-tiled surfaces, linear rows and volume slices");
     return 0;
 }
 
@@ -600,6 +706,8 @@ int main(void) {
             CHECK(checkTiledRefresh(device)==0);
             CHECK(checkMaterialArray(device)==0);
             CHECK(checkCubeMips(device)==0);
+            CHECK(checkThinLayout(device)==0);
+            CHECK(checkPaddedSurfaces(device)==0);
             CHECK(checkBC3Pressure(device)==0);
             CHECK(checkFilteredBC(device)==0);
             CHECK(checkPressureTrim(device)==0);

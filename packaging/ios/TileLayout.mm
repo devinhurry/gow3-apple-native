@@ -54,6 +54,32 @@ static bool separate(const void *a, unsigned aBytes, const void *b, unsigned bBy
 }
 } // namespace
 
+extern "C" unsigned g3_thin_layout(unsigned pitch, unsigned height, unsigned bytes, int bc,
+                                   unsigned levels, int pow2pad, G3ThinLayout *levelsOut) {
+    // Bound dimensions before entering the upstream 32-bit layout code.
+    // Count layers separately, including any padded faces of each mip.
+    if (!pitch || pitch>8192 || !height || height>8192 ||
+        (bc ? (bytes!=8 && bytes!=16) : (bytes!=1 && bytes!=2 && bytes!=4))) return 0;
+    ps4gnm::SurfaceDesc d{};
+    d.tile_mode=ps4gnm::TileMode::Thin1DThin;
+    d.width=d.pitch=pitch;
+    d.height=height;
+    d.bpp=bytes*8;
+    d.levels=levels;
+    d.is_block=bc;
+    d.is_pow2=pow2pad;
+    ps4gnm::SurfaceLayout layout{};
+    if (!ps4gnm::ComputeSurfaceLayout(d,&layout)) return 0;
+    if (levelsOut) {
+        static_assert(ps4gnm::kMaxMips==sizeof(levelsOut->level)/sizeof(levelsOut->level[0]));
+        for (unsigned i=0;i<levels;i++) {
+            const auto &mip=layout.mips[i];
+            levelsOut->level[i]={mip.pitch/8,mip.size};
+        }
+    }
+    return layout.total_size;
+}
+
 extern "C" int g3_tile_layout(unsigned mode, unsigned width, unsigned height, unsigned pitch,
                               unsigned bpp, unsigned *stride, unsigned *size) {
     if (!stride || !size || stride == size) return 0;

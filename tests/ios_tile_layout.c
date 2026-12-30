@@ -207,8 +207,44 @@ static int run_tests(void) {
     return 1;
 }
 
+// Independent integer reference for Thin1DThin material footprints.
+// The 256-byte boundary extends the row pitch, not just the slice tail.
+static int thin_layouts(void) {
+    const unsigned edges[]={1,3,7,8,9,17,31,32,33,64,95,129,544,1025,2048,8192};
+    const unsigned n=sizeof(edges)/sizeof(edges[0]);
+    for (unsigned i=0;i<n;i++) for (unsigned j=0;j<n;j++)
+    for (unsigned bytes=1;bytes<=16;bytes*=2) for (unsigned pad=0;pad<=1;pad++) {
+        unsigned pitch=edges[i],height=edges[j],block=bytes>=8 ? 4 : 1;
+        unsigned levels=32-__builtin_clz(pitch|height);
+        G3ThinLayout layout;
+        unsigned total=g3_thin_layout(pitch,height,bytes,block==4,levels,pad,&layout);
+        REQUIRE(total && total==g3_thin_layout(pitch,height,bytes,block==4,levels,pad,NULL));
+        unsigned sum=0;
+        for (unsigned m=0;m<levels;m++) {
+            unsigned x=1,y=1,edge=block*8;
+            while (x*edge<(pitch>>m)) x=pad ? 2*x : x+1;
+            while (y*edge<(height>>m)) y=pad ? 2*y : y+1;
+            if (bytes*y%4) {
+                unsigned align=(bytes*y%2) ? 4 : 2;
+                x=(x+align-1)/align*align;
+            }
+            REQUIRE(layout.level[m].tileColumns==x);
+            REQUIRE(layout.level[m].sliceBytes==x*y*64*bytes);
+            sum+=x*y*64*bytes;
+        }
+        REQUIRE(sum==total);
+    }
+    REQUIRE(!g3_thin_layout(0,64,4,0,1,0,NULL));
+    REQUIRE(!g3_thin_layout(64,8193,4,0,1,0,NULL));
+    REQUIRE(!g3_thin_layout(64,64,4,1,1,0,NULL));
+    REQUIRE(!g3_thin_layout(64,64,8,0,1,0,NULL));
+    REQUIRE(!g3_thin_layout(64,64,4,0,0,0,NULL));
+    REQUIRE(!g3_thin_layout(64,64,4,0,17,0,NULL));
+    return 1;
+}
+
 int main(void) {
-    if (!run_tests()) return 1;
+    if (!thin_layouts() || !run_tests()) return 1;
     puts("PS4 native tile layout, offsets and bounds passed");
     return 0;
 }

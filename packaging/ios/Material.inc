@@ -94,7 +94,9 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
         // Linear volume texture used by the scene color grading pass.
         unsigned depth=(t[4]&8191)+1;
         if (pitch<w || pitch>512 || h>512 || depth>512) return nil;
-        size_t size=(size_t)pitch*h*depth*4;
+        unsigned row=g3_padded_extent(pitch,t[3])*4;
+        unsigned slice=row*g3_padded_extent(h,t[3]);
+        size_t size=(size_t)slice*depth;
         if (size>64u*1024*1024) return nil;
         NSMutableData *lut=[NSMutableData dataWithLength:size];
         if (!g3Read(address,lut.mutableBytes,size)) return nil;
@@ -106,7 +108,7 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
         d.usage=MTLTextureUsageShaderRead;
         id<MTLTexture> volume=[_device newTextureWithDescriptor:d];
         [volume replaceRegion:MTLRegionMake3D(0,0,0,w,h,depth) mipmapLevel:0 slice:0
-                    withBytes:lut.bytes bytesPerRow:pitch*4 bytesPerImage:pitch*h*4];
+                    withBytes:lut.bytes bytesPerRow:row bytesPerImage:slice];
         return volume;
     }
     if ((t[3]>>28)==10 && fmt==12 && num==7 && (t[3]&4095)==0x977) {
@@ -166,7 +168,8 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
         // Linear decoder planes and single-level RGBA8 images can be
         // rewritten in place. Read the current rows, including guest pitch.
         unsigned channels=fmt==10 ? 4 : fmt==3 ? 2 : 1;
-        NSUInteger length=(NSUInteger)pitch*channels*h;
+        unsigned row=g3_padded_extent(pitch,t[3])*channels;
+        NSUInteger length=(NSUInteger)row*h;
         if (length>32u*1024*1024) return nil;
         if (fmt==10 && ![_replay backingCurrent:address bytes:length]) return nil;
         NSMutableData *bytes=[NSMutableData dataWithLength:length];
@@ -180,7 +183,7 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
                                                                  MTLTextureSwizzleRed, MTLTextureSwizzleRed);
         if (channels==4) d.swizzle=g3MaterialChannels(t[3]);
         id<MTLTexture> plane=[_device newTextureWithDescriptor:d];
-        [plane replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:bytes.bytes bytesPerRow:pitch*channels];
+        [plane replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:bytes.bytes bytesPerRow:row];
         return plane;
     }
     BOOL tiled2D=(tile==10 || tile==14) && (t[3]>>28)==9 && fmt==10 && !(t[3]&0xff000);
@@ -237,19 +240,28 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     if (block==4 && !_device.supportsBCTextureCompression) return nil;
     unsigned mips=1+((t[3]>>16)&15);
     if (mips>32-__builtin_clz(w|h)) return nil;
+    // Use one guest layout for full and reduced uploads, including the
+    // original POW2PAD dimensions and the 256-byte alignment of thin slices.
+    G3ThinLayout layout;
+    size_t perLayer=0;
+    if (tile==13) {
+        perLayer=g3_thin_layout(pitch,h,bytes,block==4,mips,(t[3]>>25)&1,&layout);
+        if (!perLayer) return nil;
+    }
     if (reduced) {
         // Advance by the complete padded BC mip, keeping the original
         // address for physical alias tracking and invalidation.
-        size_t skip=g3BCMipBytes(pitch,h,bytes);
+        size_t skip=layout.level[0].sliceBytes;
         if (skip>64u*1024*1024 || skip>UINTPTR_MAX-address) return nil;
         address+=skip;
-        w>>=1; h>>=1; pitch=MAX(w,pitch>>1);
+        perLayer-=skip;
+        w>>=1; h>>=1;
         --mips;
     }
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:mips>1];
-    unsigned layers=t[3]>>28==11 ? 6 : t[3]>>28==13 ? 1+(t[4]&8191) : 1;
+    unsigned layers=g3MaterialLayers(t);
     if (layers>64) return nil;
-    const unsigned storedLayers=g3StoredLayers(t,layers);
+    const unsigned storedLayers=g3_padded_extent(layers,t[3]);
     if (layers>1) {
         desc.textureType=MTLTextureType2DArray;
         desc.arrayLength=layers;
@@ -280,8 +292,8 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
                     available,(unsigned long)before,(unsigned long)_device.currentAllocatedSize,reused,image!=nil);
         if (!image) return nil;
     }
-    const unsigned tiles=(pitch+7)/8;
-    const NSUInteger gpuSize=(NSUInteger)tiles*((h+7)/8)*256;
+    const unsigned tiles=tile==13 ? layout.level[0].tileColumns : 0;
+    const NSUInteger gpuSize=tile==13 ? layout.level[0].sliceBytes : 0;
     const BOOL gpuEligible=(_ps4DetileGPU || _ps4DetileStats) && tile==13 && fmt==10 && layers==1 && mips==1 && gpuSize>=256*1024 &&
         gpuSize<=8*1024*1024 && !surface && !(readEpoch&1);
     unsigned result=6;
@@ -289,12 +301,13 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
         result=[self g3UploadMaterial:image address:address size:gpuSize width:w height:h tiles:tiles];
     uint64_t cpuStart=_ps4DetileStats && result ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
     const uintptr_t payloadStart=address;
-    // A BC image can span many snapshots, even when each mip fits one
-    // band. Check the same physical chain under the VM lock on every read.
-    const size_t chain=block==4 ? g3BCChainBytes(pitch,h,bytes,mips,storedLayers) : 0;
+    // All mips, slices and bands must come from the same mapping. A
+    // single uncompressed snapshot is already atomic under the VM lock.
+    const size_t chain=perLayer*storedLayers;
     uint64_t physical=0,capacity;
-    const BOOL mapped=chain && runtime_memory_metal_window(address,chain,&physical,&capacity)>=0;
-    const uint64_t chainEpoch=chain && !mapped ? runtime_memory_metal_generation() : 0;
+    const BOOL multiRead=chain && (block==4 || mips>1 || layers>1);
+    const BOOL mapped=multiRead && runtime_memory_metal_window(address,chain,&physical,&capacity)>=0;
+    const uint64_t chainEpoch=multiRead && !mapped ? runtime_memory_metal_generation() : 0;
     if (gpuEligible && _ps4DetileStats) { eligible++; reasons[result]++; }
     if (!result) {
         address+=gpuSize;
@@ -303,14 +316,16 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
         // A transfer can cover just the visible part of the last row.
         // The subsequent shader sees the whole padded allocation.
         unsigned row,size;
-        if (!g3_tile_layout(tile,w,h,pitch,32,&row,&size) || size>64u*1024*1024) return nil;
+        unsigned storagePitch=g3_padded_extent(pitch,t[3]);
+        unsigned storageHeight=g3_padded_extent(h,t[3]);
+        if (!g3_tile_layout(tile,w,storageHeight,storagePitch,32,&row,&size) || size>64u*1024*1024) return nil;
         NSMutableData *tiled=[NSMutableData dataWithLength:size];
         NSMutableData *linear=[NSMutableData dataWithLength:size];
         if (!g3Read(address,tiled.mutableBytes,size)) return nil;
         if (tiledColor && hadObject) snapshot=tiled;
         {
             G3_PHASE_SCOPE(detileTiming,GTDetile);
-            if (!g3_tile_copy(tile,w,h,pitch,32,linear.mutableBytes,tiled.mutableBytes,size,0)) return nil;
+            if (!g3_tile_copy(tile,w,storageHeight,storagePitch,32,linear.mutableBytes,tiled.mutableBytes,size,0)) return nil;
         }
         {
             G3_PHASE_SCOPE(uploadTiming,GTUpload);
@@ -322,8 +337,9 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
         address+=size;
     } else for (unsigned level=0;level<mips;level++) {
         unsigned cols=(w+block-1)/block,rows=(h+block-1)/block;
-        unsigned tileColumns=(pitch+8*block-1)/(8*block);
-        size_t size=(size_t)tileColumns*((rows+7)/8)*64*bytes;
+        const G3ThinLevel mip=layout.level[level+reduced];
+        const unsigned tileColumns=mip.tileColumns;
+        const size_t size=mip.sliceBytes;
         if (size>64u*1024*1024) return nil;
         // Bound temporary storage for large BC images. Each band starts
         // on a complete row of 8x8 Morton tiles. The last read includes tile
@@ -356,7 +372,7 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
                 BOOL ok=mapped ? g3ReadMappedBand(at,physical+(at-payloadStart),src,span) : g3Read(at,src,span);
                 // A fragmented chain has no single physical base. Its
                 // snapshots must all belong to one stable mapping epoch.
-                if (!ok || (chain && !mapped && (mips>1 || layers>1 || bandRows<rows) &&
+                if (!ok || (multiRead && !mapped && (mips>1 || layers>1 || bandRows<rows) &&
                             ((chainEpoch&1) || chainEpoch!=runtime_memory_metal_generation()))) {
                     if (chain && readEpoch!=runtime_memory_metal_generation())
                         g3RenderLog("gnm-material-remapped level=%u layer=%u row=%u",level,layer,y);
@@ -381,7 +397,7 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
             address+=size;
         }
         address+=(storedLayers-layers)*size;
-        w=MAX(1,w>>1); h=MAX(1,h>>1); pitch=MAX(w,pitch>>1);
+        w=MAX(1,w>>1); h=MAX(1,h>>1);
     }
     if (chain && address-payloadStart!=chain) {
         g3RenderLog("gnm-material-span-mismatch expected=%zu actual=%zu",chain,(size_t)(address-payloadStart));

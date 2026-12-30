@@ -1740,13 +1740,16 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         unsigned bytes;
         texel=bytesPerPixel;
         row=width*texel;
-        if (w>pitch || (uint64_t)pitch*h*texel>64u*1024*1024) return NO;
+        if (w>pitch) return NO;
+        pitch=g3_padded_extent(pitch,t[3]);
         if (mode==8) {
+            if ((uint64_t)pitch*h*texel>64u*1024*1024) return NO;
             stride=pitch*texel;
             bytes=stride*h;
             offsets=nil;
         } else {
-            if (!g3_tile_layout(mode,w,h,pitch,texel*8,&stride,&bytes) || bytes>64u*1024*1024) return NO;
+            unsigned storageHeight=g3_padded_extent(h,t[3]);
+            if (!g3_tile_layout(mode,w,storageHeight,pitch,texel*8,&stride,&bytes) || bytes>64u*1024*1024) return NO;
             // A live scanout is copied by Metal and never indexed on the CPU.
             // Only a backing source needs its map before dispatch. The target
             // map depends solely on the validated layout, never on GPU bytes.
@@ -1754,11 +1757,11 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
                 G3TransferMap *cache=&_transferMaps[i];
                 if (i) {
                     prepareDestination=^BOOL{
-                        offsets=g3TransferOffsets(cache,mode,w,h,pitch,bytesPerPixel*8,x,y,width,height);
+                        offsets=g3TransferOffsets(cache,mode,w,storageHeight,pitch,bytesPerPixel*8,x,y,width,height);
                         return offsets!=nil;
                     };
                 } else {
-                    offsets=g3TransferOffsets(cache,mode,w,h,pitch,texel*8,x,y,width,height);
+                    offsets=g3TransferOffsets(cache,mode,w,storageHeight,pitch,texel*8,x,y,width,height);
                     if (!offsets) return NO;
                 }
             }

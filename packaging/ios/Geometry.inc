@@ -839,11 +839,9 @@ static BOOL g3LandParticleDepth(G3Pass *batch,id<MTLTexture> first,id<MTLTexture
     for (unsigned i=0;i<stage->images;++i) {
         const uint32_t *t=stage->descriptors+stage->imageAt[i];
         uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
-        unsigned w=(t[2]&16383)+1,h=((t[2]>>14)&16383)+1,pitch=((t[4]>>13)&16383)+1;
-        unsigned levels=1+((t[3]>>16)&15);
-        if (!g3ReducibleBC(t) || ((t[1]>>20)&63)!=35 || pitch<w || pitch>8192 || h>8192 ||
-            levels>32-__builtin_clz(w|h) || gow3_ios_slot(address)!=16 || G3_SURFACE_GET(address) ||
-            ![_replay motionMaterial:address bytes:g3BCChainBytes(pitch,h,8,levels,1)
+        if (!g3ReducibleBC(t) || ((t[1]>>20)&63)!=35 ||
+            gow3_ios_slot(address)!=16 || G3_SURFACE_GET(address) ||
+            ![_replay motionMaterial:address bytes:g3OverlayMaterialBytes(t)
                                color:_pass->colorAddress depth:z stencil:s]) return NO;
     }
     return YES;

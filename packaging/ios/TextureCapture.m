@@ -2,6 +2,7 @@
 #import "TextureCapture.h"
 #import "TextureTraceUI.h"
 #include <zlib.h>
+#include "TileLayout.h"
 
 extern int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size);
 
@@ -73,7 +74,7 @@ static unsigned blockSize(unsigned fmt,MTLPixelFormat pixel) {
 @implementation G3TextureSample
 - (void)compare {
     const unsigned cols=(_image.width+3)/4,rows=(_image.height+3)/4;
-    unsigned tiles=([_info[@"pitch"] unsignedIntValue]+31)/32;
+    unsigned tiles=[_info[@"tileColumns"] unsignedIntValue];
     size_t rowBytes=cols*_bytes,length=rowBytes*rows;
     NSMutableData *guest=[NSMutableData dataWithLength:length],*metal=[NSMutableData dataWithLength:length];
     // Scalar reference independent of the optimized upload path.
@@ -143,7 +144,9 @@ static unsigned blockSize(unsigned fmt,MTLPixelFormat pixel) {
     uintptr_t addr=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
     NSArray *key=@[@((uintptr_t)(__bridge void *)image),@(addr),@(pitch)];
     if ([_seen containsObject:key]) return;
-    size_t size=(size_t)((pitch+31)/32)*((height+31)/32)*64*bytes;
+    G3ThinLayout layout;
+    size_t size=g3_thin_layout(pitch,height,bytes,1,1,(t[3]>>25)&1,&layout);
+    if (!size) { ++_unsupported; return; }
     if (_seen.count>=256 || size>8*1024*1024 || size+_size>24*1024*1024) { ++_limited; return; }
     [_seen addObject:key];
     NSMutableData *raw=[NSMutableData dataWithLength:size];
@@ -151,6 +154,7 @@ static unsigned blockSize(unsigned fmt,MTLPixelFormat pixel) {
     G3TextureSample *s=[G3TextureSample new];
     s.image=image;
     s.info=describe(t,fragment,slot);
+    s.info[@"tileColumns"]=@(layout.level[0].tileColumns);
     s.origin=g3TraceLookup(addr,size);
     s.bytes=bytes;
     s.raw=raw;

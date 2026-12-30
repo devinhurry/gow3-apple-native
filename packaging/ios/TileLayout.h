@@ -6,12 +6,28 @@
 extern "C" {
 #endif
 
+// Physical extent of a bounded GNM descriptor field (at most 16384).
+// Only the storage is padded. The visible Metal dimensions stay unchanged.
+static inline unsigned g3_padded_extent(unsigned value, unsigned word3) {
+    if (value<=1 || !(word3&(1u<<25))) return value;
+    return 1u<<(32-__builtin_clz(value-1));
+}
+
+// Thin1DThin materials. Each level is stored as consecutive slices, then
+// the next level starts. Return the sum of the single-slice sizes, or zero
+// on failure. Pass NULL for levelsOut when only the footprint is needed.
+// pitch and height are in texels. bytes is per texel or per 4x4 BC block.
+typedef struct { unsigned tileColumns, sliceBytes; } G3ThinLevel;
+typedef struct { G3ThinLevel level[16]; } G3ThinLayout;
+unsigned g3_thin_layout(unsigned pitch, unsigned height, unsigned bytes, int bc,
+                        unsigned levels, int pow2pad, G3ThinLayout *levelsOut);
+
 // Single-layer, single-sample base-PS4 2D surfaces. mode is 10 (Display2DThin)
 // or 14 (Thin2DThin), pitch is in pixels and bpp is bits per pixel. Supported
 // bpp values are 8, 16, 32, 64 and 128. width must not exceed pitch.
 // stride is the padded linear row length in bytes and size is the number of
 // bytes required for EACH of the linear and tiled buffers, including padding.
-// All functions return 1 on success and 0 for unsupported or invalid input.
+// The following functions return 1 on success and 0 for unsupported or invalid input.
 int g3_tile_layout(unsigned mode, unsigned width, unsigned height, unsigned pitch,
                    unsigned bpp, unsigned *stride, unsigned *size);
 

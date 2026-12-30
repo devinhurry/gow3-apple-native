@@ -31,9 +31,12 @@ class TextureTrace(unittest.TestCase):
     def test_reference_and_report(self):
         with tempfile.TemporaryDirectory() as work:
             binary = Path(work) / "texture-trace"
+            tile = Path(work) / "tile.o"
+            subprocess.run(["xcrun", "-sdk", "macosx", "clang++", "-std=c++17", "-c",
+                            IOS / "TileLayout.mm", "-o", tile], check=True)
             subprocess.run([
                 "xcrun", "-sdk", "macosx", "clang", "-fobjc-arc", "-fblocks", "-Wall", "-Werror", "-I", IOS,
                 Path(__file__).with_name("ios_texture_trace.m"), IOS / "TextureCapture.m", IOS / "TextureTrace.c",
-                "-framework", "Foundation", "-framework", "Metal", "-lz", "-o", binary,
+                tile, "-lc++", "-framework", "Foundation", "-framework", "Metal", "-lz", "-o", binary,
             ], check=True)
             subprocess.run([binary, Path(work) / "trace.json"], check=True, timeout=30)

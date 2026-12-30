@@ -1,30 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "LiveShader.h"
+#include "TileLayout.h"
 #include <stdlib.h>
 #include <string.h>
 
-// Each 8x8 tile of BC blocks covers 32x32 texels. Include every layer
-// and its padding when verifying the physical span of an upload.
-static inline size_t g3BCMipBytes(unsigned pitch,unsigned height,unsigned bytes) {
-    return (size_t)((pitch+31)/32)*((height+31)/32)*64*bytes;
-}
-
-static inline size_t g3BCChainBytes(unsigned pitch,unsigned height,unsigned bytes,unsigned levels,unsigned layers) {
-    size_t size=0;
-    for (unsigned i=0;i<levels;i++) {
-        size+=g3BCMipBytes(pitch,height,bytes);
-        pitch=pitch>1 ? pitch>>1 : 1;
-        height=height>1 ? height>>1 : 1;
-    }
-    return size*layers;
-}
-
-// GNM POW2PAD rounds the slice count at each mip up to a power of two.
-// A padded cube has six sampleable faces but occupies eight slices per mip.
-static inline unsigned g3StoredLayers(const uint32_t *t,unsigned layers) {
-    if (layers<=1 || !(t[3]&(1u<<25))) return layers;
-    return 1u<<(32-__builtin_clz(layers-1));
+// DEPTH counts cubes for a cube array and individual slices for a 2D array.
+// The converted cube shaders index all six faces of each cube as 2D slices.
+static inline unsigned g3MaterialLayers(const uint32_t *t) {
+    unsigned type=t[3]>>28, count=1+(t[4]&8191);
+    return type==11 ? 6*count : type==13 ? count : 1;
 }
 
 // Full guest footprint, including skipped levels and slice padding.
@@ -36,7 +21,10 @@ static inline size_t g3OverlayMaterialBytes(const uint32_t *t) {
     if ((type!=9 && type!=11) || (type==11 && w!=h) || ((t[3]>>20)&31)!=13 ||
         (t[3]&0xf000) || (fmt!=35 && fmt!=37) || pitch<w || pitch>8192 || h>8192 ||
         levels>32u-__builtin_clz(w|h)) return 0;
-    return g3BCChainBytes(pitch,h,fmt==35 ? 8 : 16,levels,g3StoredLayers(t,type==11 ? 6 : 1));
+    unsigned layers=g3MaterialLayers(t);
+    if (layers>64) return 0;
+    size_t bytes=g3_thin_layout(pitch,h,fmt==35 ? 8 : 16,1,levels,(t[3]>>25)&1,NULL);
+    return bytes*g3_padded_extent(layers,t[3]);
 }
 
 // The late quad program uses two uncompressed 8x8-tiled planes and
