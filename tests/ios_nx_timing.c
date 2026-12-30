@@ -9,7 +9,15 @@ int main(int argc,char **argv) {
     if ((argc!=2 && argc!=3) || !g3_mobile_log_start(argv[1])) return 1;
 #ifdef G3_NX_TIMING_TEST
     assert(!g3HitchStart());
-    if (argc==3) g3HitchEnable(true);
+    if (argc==3) {
+        g3HitchEnable(true);
+        for (int warm=0;warm<2;warm++) {
+            for (int i=0;i<(warm ? 20 : 40);i++)
+                g3HitchStage(g3HitchStart()-4000000,"archive",warm,true);
+            for (int i=0;i<15;i++)
+                g3HitchStage(g3HitchStart()-50000000,"live-ps-library",warm,true);
+        }
+    }
 #endif
     uint64_t t=1000000000;
     g3NxAdd(NxSubmitPsoNs,4000000); g3NxAdd(NxHit,3); g3NxAdd(NxMiss,2);

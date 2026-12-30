@@ -129,6 +129,49 @@ int main(void) {
     assert(admitted>=718 && admitted<=722);
     assert(!g3Link30Observe(&variable,NAN,0) && !g3Link30Observe(&variable,-1,0));
     assert(!g3Link30Observe(&variable,t-.01,1./30));
+    // CAMetalDisplayLink reports targets, without an explicit interval.
+    // Missing tick 2 can delay the first slot to 3, but not the next to 6.
+    for (unsigned r=0;r<3;r++) {
+        double dt=1./(r==0 ? 59.98 : r==1 ? 60. : 60.02);
+        G3Link30Phase lost={0};
+        for (unsigned i=0;i<=9;i++) {
+            if (i==2) continue;
+            double target=1000+i*dt;
+            assert(g3Link30Observe(&lost,target,0));
+            assert(lost.bridged==(i==3));
+            bool due=i==0 || (i>=3 && i%2);
+            assert(g3Link30Due(lost,target)==due);
+            if (due) g3Link30Admit(&lost,i+1,target);
+        }
+        // An explicit fallback period wins immediately, and a sustained
+        // change to 30 Hz also converges without losing a presentation.
+        G3Link30Phase fallback=lost;
+        assert(g3Link30Observe(&fallback,1000+11*dt,1./30));
+        assert(!fallback.bridged && fallback.callbackInterval==1./30);
+        for (unsigned i=11;i<=19;i+=2) {
+            double target=1000+i*dt;
+            assert(g3Link30Observe(&lost,target,0));
+            assert(g3Link30Due(lost,target));
+            assert(lost.bridged==(i==11));
+            if (i>=13) assert(lost.callbackInterval>.032);
+            g3Link30Admit(&lost,i+1,target);
+        }
+    }
+    // A repeating lost tick must not lock a 30 FPS producer to 20 FPS.
+    G3Link30Phase periodic={0};
+    unsigned submissions=0,previous=0;
+    for (unsigned i=0;i<1200;i++) {
+        if (i%6==2) continue;
+        double target=1000+i/59.98;
+        uint64_t picture=1+i/2;
+        assert(g3Link30Observe(&periodic,target,0));
+        if (!g3Link30Pending(periodic,picture) || !g3Link30Due(periodic,target)) continue;
+        assert(!submissions || i-previous>=2);
+        previous=i;
+        g3Link30Admit(&periodic,picture,target);
+        ++submissions;
+    }
+    assert(submissions==600);
     // At 60 Hz preserve every 20–28 FPS source with 2 or 3 ticks per
     // picture. A steadier cadence at the same rate must not cause flapping.
     for (unsigned fps=20;fps<=28;fps++) {

@@ -9,7 +9,7 @@
 enum { G3Link30MaxInFlight = 2 };
 typedef struct {
     uint64_t picture;
-    bool retained;
+    bool retained,bridged;
     double lastTarget,nextTarget,lastCallback,callbackInterval;
 } G3Link30Phase;
 static inline bool g3Link30Pending(G3Link30Phase state,uint64_t picture) {
@@ -19,10 +19,18 @@ static inline bool g3Link30Pending(G3Link30Phase state,uint64_t picture) {
 // missed must not stretch the nearest-tick window to cover multiple ticks.
 static inline bool g3Link30Observe(G3Link30Phase *state,double target,double interval) {
     if (!isfinite(target) || target<=0 || target<=state->lastCallback) return false;
-    if (isfinite(interval) && interval>0 && interval<=1.0/30.0)
+    const double gap=target-state->lastCallback;
+    const bool explicitPeriod=isfinite(interval) && interval>0 && interval<=1.0/30.0;
+    // Metal supplies targets only. One missing 60 Hz callback looks like a
+    // 30 Hz period. Doubling the tolerance would skip a second slot in
+    // Admit (ticks 0,3,6 instead of 0,3,5). Trust a second long interval
+    // for a real rate change, or the fallback link's explicit period.
+    state->bridged=!explicitPeriod && !state->bridged && state->lastCallback>0 &&
+                   fabs(state->callbackInterval-1.0/60.0)<.001 && fabs(gap-1.0/30.0)<.002;
+    if (explicitPeriod)
         state->callbackInterval=interval;
-    else if (state->lastCallback>0 && target-state->lastCallback<=1.0/30.0+.002)
-        state->callbackInterval=fmin(target-state->lastCallback,1.0/30.0);
+    else if (!state->bridged && state->lastCallback>0 && gap<=1.0/30.0+.002)
+        state->callbackInterval=fmin(gap,1.0/30.0);
     state->lastCallback=target;
     return true;
 }
@@ -104,7 +112,7 @@ static inline unsigned g3Link30Request(G3Link30Cadence *s,double gap,uint64_t co
 }
 
 // Diagnostics only: request cadence and real presented cadence are separate.
-typedef struct { double first,last,maxGap; unsigned count; } G3Link30Targets;
+typedef struct { double first,last,maxGap; unsigned count,bridged; } G3Link30Targets;
 static inline bool g3Link30TargetNote(G3Link30Targets *w,double target) {
     if (!isfinite(target) || target<=0 || target<=w->last) return false;
     if (!w->count) w->first=target;

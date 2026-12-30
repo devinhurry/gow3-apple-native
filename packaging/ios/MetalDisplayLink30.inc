@@ -97,19 +97,20 @@
         return;
     }
     const CGSize size=view.drawableSize;
+    if (driver.metal && drawable && drawable.texture.width==(NSUInteger)size.width &&
+        drawable.texture.height==(NSUInteger)size.height && isfinite(target) && target>0) driver.lastUsable=g3NxNow();
+    if (!g3Link30Observe(&_host30Phase,target,interval)) return;
     if (_pacing) {
         G3Link30Targets sampled=driver.targets;
+        if (_host30Phase.bridged) ++sampled.bridged;
         if (g3Link30TargetNote(&sampled,target)) {
-            g3_mobile_log("present-driver-targets scene=%llu mode=%s callbacks=%u rate=%.2f max_gap_ms=%.2f",
+            g3_mobile_log("present-driver-targets scene=%llu mode=%s callbacks=%u rate=%.2f max_gap_ms=%.2f bridged=%u",
                           (unsigned long long)scene.generation,driver.metal ? "metal-display-link" : "display-link-fallback",
-                          sampled.count,(sampled.count-1)/(sampled.last-sampled.first),sampled.maxGap*1000.0);
+                          sampled.count,(sampled.count-1)/(sampled.last-sampled.first),sampled.maxGap*1000.0,sampled.bridged);
             sampled=(G3Link30Targets){0};
         }
         driver.targets=sampled;
     }
-    if (driver.metal && drawable && drawable.texture.width==(NSUInteger)size.width &&
-        drawable.texture.height==(NSUInteger)size.height && isfinite(target) && target>0) driver.lastUsable=g3NxNow();
-    if (!g3Link30Observe(&_host30Phase,target,interval)) return;
     if (![self host30Pending]) { driver.fallbackDrawable=nil; return; }
     if (!drawable) [self prefetchHost30:driver];
     if (!_host30Phase.lastTarget) {

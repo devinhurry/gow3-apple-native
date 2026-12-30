@@ -38,3 +38,8 @@ class NxTiming(unittest.TestCase):
                     self.assertEqual(logged.count("guest-flip-gap scene=1"),12)
                     self.assertEqual(logged.count("guest-flip-gap-limit"),1)
                     self.assertNotIn("guest-flip-gap scene=2",logged)
+                    for owner,normal,reserve in (("demand",40,12),("warm",20,6)):
+                        self.assertEqual(logged.count(f"pso-hitch kind=archive owner={owner}"),normal)
+                        self.assertEqual(logged.count(f"pso-hitch kind=live-ps-library owner={owner}"),reserve)
+                        self.assertEqual(logged.count(f"pso-hitch-limit owner={owner}\n"),1)
+                        self.assertEqual(logged.count(f"pso-hitch-limit owner={owner} reserve=long"),1)

@@ -113,7 +113,7 @@ static void power_line(uint64_t frame,uint64_t generation) {
 }
 #if TARGET_OS_IOS || defined(G3_NX_TIMING_TEST)
 static atomic_bool hitchEnabled;
-static atomic_uint hitchUsed[2], gapUsed;
+static atomic_uint hitchUsed[2], longHitchUsed[2], gapUsed;
 void g3HitchEnable(bool enabled) { atomic_store_explicit(&hitchEnabled,enabled,memory_order_relaxed); }
 uint64_t g3HitchStart(void) {
     return atomic_load_explicit(&hitchEnabled,memory_order_relaxed) ? g3NxNow() : 0;
@@ -133,6 +133,12 @@ void g3HitchStage(uint64_t start,const char *stage,bool warm,bool ok) {
     const char *owner=warm ? "warm" : "demand";
     unsigned a=hitchAdmit(&hitchUsed[warm],warm ? 20 : 40);
     if (a==2) g3_mobile_log("pso-hitch-limit owner=%s",owner);
+    // Short startup lookups can exhaust the normal trace before gameplay.
+    // Keep a bounded reserve for later stages costing a whole 30 FPS frame.
+    if (a!=1 && end-start>=33333334) {
+        a=hitchAdmit(&longHitchUsed[warm],warm ? 6 : 12);
+        if (a==2) g3_mobile_log("pso-hitch-limit owner=%s reserve=long",owner);
+    }
     if (a==1) g3_mobile_log("pso-hitch kind=%s owner=%s ok=%d start_ns=%llu end_ns=%llu key=none",
                stage,owner,ok,(unsigned long long)start,(unsigned long long)end);
 }
