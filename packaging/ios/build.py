@@ -130,6 +130,12 @@ def bundled_play_pins(touchnx, profile, image, legacy_image=None, *, binding_cac
     pins["resource_bindings"] = binding_plans(entries, pins, extra, binding_cache)
     pins["graphics_integrity"]=runtime_pins(entries)
     seed=bundled_seed(touchnx,image,pins["shader_id"],source_dir=source_dir)
+    import prebake_index
+    if prebake_index.MEMBER in entries:
+        from pso_rewrites import expand
+        seed, predictions = expand(seed, image, entries, pins)
+        total = seed.count(b"\nR\t") + seed.count(b"\nC\t")
+        print(f"Play PSO rewrites {predictions}, final seed {total} rows", file=sys.stderr)
     pins["bundled_pso"]={"version":1,"bytes":len(seed),"sha256":hashlib.sha256(seed).digest()}
     if legacy_image is not None:
         old=resources(touchnx).dm_entries(legacy_image)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Review actual Play capture TSVs and optionally write a portable PSO seed."""
+"""Review Play captures or probe Metal rewrite predictions for a portable PSO seed."""
 import argparse
 from collections import Counter
 from copy import deepcopy
@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import subprocess
 import tempfile
 
 from metal_exports import exports
@@ -19,7 +20,7 @@ import prebake_index
 
 
 def descriptor_changes(kind, desc):
-    """Yield comparison keys only. Never put synthesized states in a seed."""
+    """Yield comparison keys only. Forward predictions use a separate Metal probe."""
     if kind != "R":
         return
     _, _, state, colors, attrs, layouts = desc
@@ -118,9 +119,9 @@ def write_pair(directory, pins, seed):
         raise
 
 
-def update(touchnx, image, pair, base, captures, output=None, *, paired_output=None):
-    if not captures:
-        raise ValueError("expected at least one pipeline capture")
+def update(touchnx, image, pair, base, captures, output=None, *, paired_output=None, predict_rewrites=False):
+    if not captures and not predict_rewrites:
+        raise ValueError("expected at least one pipeline capture or --predict-rewrites")
     if pair.stat().st_size > 1 << 20:
         raise ValueError("unexpected size of paired build receipt")
     pins = plistlib.loads(pair.read_bytes())
@@ -162,6 +163,10 @@ def update(touchnx, image, pair, base, captures, output=None, *, paired_output=N
     changes = attribution(groups)
     rows = pso_seed.merge_rows(groups)
     result = pso_seed.encode(rows, sid)
+    predictions = {}
+    if predict_rewrites:
+        from pso_rewrites import expand
+        result, predictions = expand(result, image, entries, pins)
     if paired_output is not None:
         write_pair(paired_output, original, result)
     if output is not None:
@@ -183,7 +188,8 @@ def update(touchnx, image, pair, base, captures, output=None, *, paired_output=N
             finally:
                 temporary.unlink(missing_ok=True)
     destination = paired_output or output
-    return {"shader_id": sid, "counts": {k: sum(r.startswith(k+"\t") for r in rows) for k in ("R", "C")},
+    return {"shader_id": sid, "counts": {k: result.count(f"\n{k}\t".encode()) for k in ("R", "C")},
+            "predictions": predictions,
             "base_sha256": digests[0], "capture_sha256": digests[1:], "attribution": changes,
             "coverage": audit, "sha256": hashlib.sha256(result).hexdigest(),
             "duplicates": sum(map(len, groups))-len(rows), "output": str(destination) if destination else None}
@@ -195,15 +201,18 @@ def main():
     p.add_argument("--image", required=True, type=Path, help="matching full paired shaders.img")
     p.add_argument("--pair", required=True, type=Path, help="matching Game/Pair.plist build receipt")
     p.add_argument("--base", type=Path, help="Override the paired app seed (repository seed for legacy images)")
-    p.add_argument("--capture", required=True, action="append", type=Path, help="manual or diagnostic capture TSV, repeat in encounter order")
+    p.add_argument("--capture", default=[], action="append", type=Path, help="manual or diagnostic capture TSV, repeat in encounter order")
+    p.add_argument("--predict-rewrites", action="store_true",
+                   help="probe new descriptor variants on Mac Metal 4 after merging any captures")
     dest = p.add_mutually_exclusive_group()
     dest.add_argument("--output", type=Path, help="seed destination; omit both outputs to check only")
     dest.add_argument("--paired-output", type=Path, help="new directory for updated Pair.plist and seed, "
                       "using the authenticated pso_manifest.tsv next to --pair")
     a = p.parse_args()
     try:
-        report = update(a.touchnx, a.image, a.pair, a.base, a.capture, a.output, paired_output=a.paired_output)
-    except (ValueError, OSError, KeyError) as e:
+        report = update(a.touchnx, a.image, a.pair, a.base, a.capture, a.output,
+                        paired_output=a.paired_output, predict_rewrites=a.predict_rewrites)
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as e:
         p.error(str(e))
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
 

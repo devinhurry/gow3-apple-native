@@ -21,6 +21,7 @@ import pso_seed
 import resource_bindings
 import shader_image
 
+HOST_CC = ["xcrun", "--sdk", "macosx", "clang++", "-O2", "-arch", "arm64", "-mmacosx-version-min=26.0"]
 HERE = Path(__file__).resolve().parent
 # SpartanPort e5a68b43, CUSA01623.spm. Raw key ABI and serialized structures
 # are build-dependent. This pair was checked against the local CUSA01740
@@ -350,7 +351,7 @@ def build_tools(work, deps):
     includes.extend(src/"externals"/d for d in (
         "fmt/include", "magic_enum/include", "boost", "sirit/include", "sirit/src",
         "sirit/externals/SPIRV-Headers/include", "sirit/externals/SPIRV-Headers/include/spirv/unified1"))
-    cc = ["xcrun", "--sdk", "macosx", "clang++", "-O2", "-arch", "arm64", "-mmacosx-version-min=26.0"]
+    cc = HOST_CC
     gcn_flags = [*cc, "-std=c++23", "-DNDEBUG", "-DFMT_USE_NONTYPE_TEMPLATE_ARGS=0",
                  "-Wno-invalid-offsetof", "-Wno-unknown-attributes", "-Wno-deprecated-declarations",
                  "-Wno-ignored-attributes", *["-I"+str(d) for d in includes]]
@@ -360,9 +361,21 @@ def build_tools(work, deps):
     subprocess.run([*gcn_flags, *objc, "-I"+str(deps/"spirv-cross"), "-dynamiclib",
                     HERE/"SpartanFragment.mm", *shader_libraries(deps, "macosx"), "-framework", "Metal",
                     "-framework", "Foundation", "-lz", "-o", work/"fragment.dylib"], check=True)
+    build_probe(work)
+
+
+def build_probe(work):
+    cc = HOST_CC
+    objc = ["-fobjc-arc", "-fblocks"]
     subprocess.run([*cc, *objc, "-std=c++20", "-c", HERE/"SpartanProbe.mm", "-o", work/"probe.o"], check=True)
     subprocess.run([*cc, *objc, HERE/"MetalPipelines.m", HERE/"MetalArchive.m", work/"probe.o",
                     "-framework", "Metal", "-framework", "Foundation", "-lz", "-o", work/"probe"], check=True)
+
+
+def probe_descriptors(work, image, entries, rows):
+    return subprocess.check_output([work/"probe", image, *span_args(
+        entries, "graphics/guest.metallib", shader_image.NATIVE, index.MEMBER)],
+        text=True, input="".join(k[2:] + "\n" for k in rows)).splitlines()
 
 
 def shader_requests(pipes, resolver):
@@ -420,9 +433,7 @@ def probe(a, work, pipes, pins, native, resolver, observations, combined, stats)
     resolver.load_prebakes(entries[index.MEMBER], vertex)
     rows, counts, skipped = candidates(resolver, pipes)
     print(f"Probing {len(rows)} unique pipelines. Skipped {dict(skipped)}", file=sys.stderr, flush=True)
-    results = subprocess.check_output([work/"probe", image, *span_args(
-        entries, "graphics/guest.metallib", shader_image.NATIVE, index.MEMBER)],
-        text=True, input="".join(k[2:] + "\n" for k in rows)).splitlines()
+    results = probe_descriptors(work, image, entries, rows)
     for path, pair in ((a.image, pins), (image, new)):
         with path.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").digest() != pair["shader_image_sha256"]:

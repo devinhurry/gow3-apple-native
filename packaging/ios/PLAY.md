@@ -685,6 +685,25 @@ Mac 回放和首战诊断仍使用各自的独立目录。
 签名 App 将所选清单放在 `Game/pso_manifest.tsv`，所有内部渲染尺寸共用一份。
 同目录 `Pair.plist` 固定长度、SHA-256 和着色器 ID。
 
+对带预编译索引的图形包，Mac 和 iPhone 共用的打包步骤会在签名前
+[推导渲染改写后的管线](../../docs/metal-pso-audit.md#forward-pso)。
+构建日志先显示输入条数，再显示 `Play PSO rewrites` 的分类和最终条数。
+只对缺项运行 Mac Metal 4 编译验证，已有完整清单时无需运行探针。
+没有可用 Metal 4 设备的构建机应使用已经补全的配套清单。
+打包不会写回输入。要单独生成或复核，可用原 App 的 Game 目录和配套图形包执行
+
+```sh
+python3.12 -B packaging/ios/update_pso_manifest.py --touchnx "$TN" \
+  --image "$IMAGE" --pair "$GAME/Pair.plist" --predict-rewrites \
+  --paired-output "$RUN/derived" > "$RUN/derived.json"
+```
+
+可同时传入 `--capture`。先合并实采，后推导并去重。`coverage` 和 `attribution`
+只基于输入清单和实采，`predictions` 单列新增预测和编译拒绝数。
+不传 `--predict-rewrites` 时更新脚本仍仅追加实采。
+要复用结果，可将 `derived/pso_manifest.tsv` 作为转换镜像旁的
+`<完整 shader_id>.tsv`。仓库实采表保持独立。
+
 审计已有发行包时，先从同一份本地 App 取出完整 Game 目录。在 Mac 上使用
 `G3_EOP_PROBE_BUILD=1` 的原生 Play 测试程序。以下命令从空应用缓存开始，保留系统
 驱动缓存。两轮使用不同的新目录。每个目录预留足够的归档空间，首战后检查
