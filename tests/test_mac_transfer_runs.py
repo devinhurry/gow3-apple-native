@@ -59,6 +59,8 @@ kernel void transfer(texture2d<uint, access::read> a [[texture(0)]],
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             (tmp / 'RunBody.inc').write_text(body)
+            cache = source.index('enum { G3TransferCacheLimit=')
+            (tmp / 'TransferMap.inc').write_text(source[cache:source.index('@implementation G3Screen {', cache)])
             common = ['-arch', 'arm64', '-mmacosx-version-min=26.0', '-O1', '-g',
                       '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-omit-frame-pointer']
             def run(*args):

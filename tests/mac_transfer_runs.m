@@ -138,7 +138,26 @@ static BOOL linearRun(unsigned texel,unsigned padding,size_t failAt) {
     return YES;
 }
 
+#include "TransferMap.inc"
+
+static BOOL transferMaps(void) {
+    G3TransferMap cache={0};
+    NSData *first=g3TransferOffsets(&cache,14,1664,720,1664,32,0,0,1564,720);
+    CHECK(first && first==g3TransferOffsets(&cache,14,1664,720,1664,32,0,0,1564,720));
+    NSData *clipped=g3TransferOffsets(&cache,14,1664,720,1664,32,1,0,1564,720);
+    CHECK(clipped && clipped!=first && ![first isEqualToData:clipped]);
+    CHECK(!g3TransferOffsets(&cache,14,1664,720,1664,32,101,0,1564,720));
+    CHECK(!cache.offsets);
+    NSData *source=g3TransferOffsets(&cache,10,1664,720,1664,32,0,0,1564,720);
+    CHECK(source && ![source isEqualToData:first]);
+    NSData *target=g3TransferOffsets(&cache,14,1664,720,1664,32,0,0,1564,720);
+    CHECK([target isEqualToData:first]);
+    CHECK(g3TransferOffsets(&cache,14,2048,720,2048,32,0,0,2048,720) && !cache.offsets);
+    return YES;
+}
+
 int main(void) { @autoreleasepool {
+    if (!transferMaps()) return 1;
     const unsigned modes[]={10,14},bits[]={8,16,32,64,128};
     const size_t failures[]={SIZE_MAX,0,1,254,255,256,257,512};
     for (unsigned b=0;b<5;b++) for (unsigned f=0;f<sizeof(failures)/sizeof(failures[0]);f++)

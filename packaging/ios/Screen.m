@@ -299,6 +299,31 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 }
 #endif
 
+// Serial PM4 worker only. Keep one layout per side, never the guest pixels
+// or a translation of the guest address. A changed rectangle is a miss.
+enum { G3TransferCacheLimit=5u*1024*1024 };
+typedef struct {
+    unsigned key[9];
+    NSData *__strong offsets;
+} G3TransferMap;
+
+static NSData *g3TransferOffsets(G3TransferMap *cache,unsigned mode,unsigned w,unsigned h,
+                                 unsigned pitch,unsigned bits,unsigned x,unsigned y,
+                                 unsigned width,unsigned height) {
+    const unsigned key[]={mode,w,h,pitch,bits,x,y,width,height};
+    if (cache->offsets && !memcmp(cache->key,key,sizeof(key))) return cache->offsets;
+    cache->offsets=nil;
+    // Descriptor dimensions and range have already been validated by transfer:.
+    const size_t size=(size_t)width*height*sizeof(unsigned);
+    NSMutableData *data=[[NSMutableData alloc] initWithLength:size];
+    if (!data || !g3_tile_offsets(mode,w,h,pitch,bits,x,y,width,height,data.mutableBytes)) return nil;
+    if (size<=G3TransferCacheLimit) {
+        memcpy(cache->key,key,sizeof(key));
+        cache->offsets=data;
+    }
+    return data;
+}
+
 @implementation G3Screen {
 #if TARGET_OS_OSX
     int _refreshQueue;
@@ -400,6 +425,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     BOOL _traceRejectedColor;
 #endif
     NSMutableData *_materialScratch, *_transferScratch;
+    G3TransferMap _transferMaps[2];
     id<MTLBuffer> _transferBuffers[2];
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
@@ -1661,7 +1687,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     id<MTLTexture> output=nil;
     const uint8_t *result=NULL;
     __attribute__((objc_precise_lifetime)) NSMutableData *pixels=_transferScratch;
-    NSMutableData *offsets=nil;
+    __block NSData *offsets=nil;
     BOOL (^prepareDestination)(void)=nil;
     unsigned stride=0, texel=0, row=0;
     unsigned width=MIN(params[4],draw->flat[32]*8u), height=MIN(params[5],draw->flat[33]*8u);
@@ -1704,13 +1730,16 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
             // Only a backing source needs its map before dispatch. The target
             // map depends solely on the validated layout, never on GPU bytes.
             if (!displaySource && row && height) {
-                offsets=[NSMutableData dataWithLength:(size_t)width*height*sizeof(unsigned)];
-                if (!offsets) return NO;
+                G3TransferMap *cache=&_transferMaps[i];
                 if (i) {
                     prepareDestination=^BOOL{
-                        return g3_tile_offsets(mode,w,h,pitch,bytesPerPixel*8,x,y,width,height,offsets.mutableBytes);
+                        offsets=g3TransferOffsets(cache,mode,w,h,pitch,bytesPerPixel*8,x,y,width,height);
+                        return offsets!=nil;
                     };
-                } else if (!g3_tile_offsets(mode,w,h,pitch,texel*8,x,y,width,height,offsets.mutableBytes)) return NO;
+                } else {
+                    offsets=g3TransferOffsets(cache,mode,w,h,pitch,texel*8,x,y,width,height);
+                    if (!offsets) return NO;
+                }
             }
         }
         if (!runtime_memory_is_mapped(address,bytes)) return NO;
@@ -1751,7 +1780,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         if (pixels.length<packed) {
             pixels=[[NSMutableData alloc] initWithLength:packed];
             if (!pixels) return NO;
-            if (packed<=4u*1024*1024) _transferScratch=pixels;
+            if (packed<=G3TransferCacheLimit) _transferScratch=pixels;
         }
         if (displaySource && row && height) {
             if (![_replay flushScanout:error]) return NO;
