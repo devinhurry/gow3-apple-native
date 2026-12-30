@@ -79,6 +79,7 @@ G3PlayQuality g3ActiveQuality;
 #include "Texture.h"
 #include "GnmLabels.h"
 #include "TileLayout.h"
+#include "TransferPlane.h"
 #include <stdatomic.h>
 #if TARGET_OS_OSX
 #include <sys/event.h>
@@ -104,6 +105,7 @@ G3PlayQuality g3ActiveQuality;
 
 extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
 extern int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size);
+extern int runtime_memory_uniform32(uintptr_t address,size_t bytes,uint32_t *pixel,uint64_t *physical);
 extern uint64_t runtime_memory_metal_generation(void);
 extern int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physical,uint64_t *capacity);
 extern int runtime_memory_write_pixels32(uintptr_t base,const uint32_t *map,size_t count,
@@ -426,6 +428,8 @@ static NSData *g3TransferOffsets(G3TransferMap *cache,unsigned mode,unsigned w,u
 #endif
     NSMutableData *_materialScratch, *_transferScratch;
     G3TransferMap _transferMaps[2];
+    G3TransferPlane _transferPlane;
+    unsigned _planeTransfers, _planeMatches;
     id<MTLBuffer> _transferBuffers[2];
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
@@ -1691,6 +1695,15 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     BOOL (^prepareDestination)(void)=nil;
     unsigned stride=0, texel=0, row=0;
     unsigned width=MIN(params[4],draw->flat[32]*8u), height=MIN(params[5],draw->flat[33]*8u);
+    BOOL plane=!unbound && (size_t)width*height>=256*1024 &&
+        !(params[0]|params[1]|params[2]|params[3]) &&
+        ((src[3]>>20)&31)==10 && ((dst[3]>>20)&31)==14 &&
+        ((src[1]>>20)&1023)==0x10a && ((dst[1]>>20)&1023)==0x10a &&
+        src[2]==dst[2] && ((src[4]^dst[4])&(16383u<<13))==0;
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3FixedActive()) plane=NO;
+#endif
+    unsigned planeBytes=0;
     MTLRegion region=MTLRegionMake2D(params[0],params[1],width,height);
     for (unsigned i=0;!unbound && i<2;i++) {
         const uint32_t *t=i ? dst : src;
@@ -1746,6 +1759,23 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         if (mode!=8 && getenv("G3_GNM_TRACE")) fprintf(stderr,
             "GNM image %u tile=%u %ux%u rect=%u,%u %ux%u live=%d slot=%u\n",
             i,mode,w,h,x,y,width,height,!!G3_SURFACE_GET(address),slot);
+        if (plane && !i) {
+            uint32_t pixel;
+            plane=slot==16 && bytes<=G3TransferCacheLimit &&
+                runtime_memory_uniform32(address,bytes,&pixel,NULL) &&
+                g3TransferPlanePrepare(&_transferPlane,_device,w,h,pixel);
+        }
+        if (plane && i && slot!=16) plane=NO;
+        if (plane) {
+            id<MTLTexture> view=i ? _transferPlane.output : _transferPlane.input;
+            [set addAllocation:view.buffer];
+            [objects addObject:view.buffer];
+            [objects addObject:view];
+            [table setTexture:view.gpuResourceID atIndex:i];
+            G3_GRAPH(g3GraphImage("transfer",i,view));
+            if (i) { output=view; planeBytes=bytes; }
+            continue;
+        }
         MTLTextureDescriptor *tDesc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                             width:w height:h mipmapped:NO];
         tDesc.storageMode=MTLStorageModeShared;
@@ -1833,14 +1863,24 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         if (![_replay submitTransferPreparing:prepareDestination error:error]) return NO;
     } else if (![self drainFor:G3DispatchReadback error:error]) return NO;
     if (_traceFetch) start=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-    if (!result) {
+    const unsigned *map=offsets.bytes;
+    uint64_t base;
+    uint32_t pixel;
+    // The guest shader still ran. Only an exact match of its returned
+    // rectangle and the current writable backing needs no pixel conversion.
+    BOOL unchanged=plane && map && g3TransferPlaneMatches(&_transferPlane,width,height) &&
+        runtime_memory_uniform32(draw->address,planeBytes,&pixel,&base) && pixel==_transferPlane.pixel;
+    if (_traceFetch && plane) { ++_planeTransfers; _planeMatches+=unchanged; }
+    if (!result && !unchanged) {
+        if (pixels.length<(size_t)row*height) {
+            pixels=[[NSMutableData alloc] initWithLength:(size_t)row*height];
+            if (!pixels) return NO;
+        }
         [output getBytes:pixels.mutableBytes bytesPerRow:row fromRegion:region mipmapLevel:0];
         result=pixels.bytes;
     }
-    const unsigned *map=offsets.bytes;
-    uint64_t base;
     const size_t pixelCount=(size_t)width*height;
-    if (map && texel==4 && runtime_memory_write_pixels32(draw->address,map,pixelCount,result,&base)) {
+    if (unchanged || (map && texel==4 && runtime_memory_write_pixels32(draw->address,map,pixelCount,result,&base))) {
         [_replay wrotePixels32:map count:pixelCount physicalBase:base];
         if (_traceFetch) ++_pinnedTransfers;
     } else {
@@ -3456,9 +3496,10 @@ static int finishGeometry(void *context,int wait) {
                 screen->_tightScissors=0;
                 screen->_depthPasses=screen->_depthHits=screen->_depthBytesAvoided=0;
                 if (screen->_transferPixels) {
-                    g3RenderLog("Metal 4 transfer stages at %u jobs: %.0f pixels, %.3f ms setup, %.3f ms readback, %.2f pinned per job",
+                    g3RenderLog("Metal 4 transfer stages at %u jobs: %.0f pixels, %.3f ms setup, %.3f ms readback, %.2f pinned per job, native=%u unchanged=%u",
                         screen->_profileJobs,screen->_transferPixels/60.,screen->_transferSetupNS/6e7,
-                        screen->_transferWriteNS/6e7,screen->_pinnedTransfers/60.);
+                        screen->_transferWriteNS/6e7,screen->_pinnedTransfers/60.,screen->_planeTransfers,screen->_planeMatches);
+                    screen->_planeTransfers=screen->_planeMatches=0;
                     screen->_transferPixels=screen->_transferSetupNS=screen->_transferWriteNS=screen->_pinnedTransfers=0;
                 }
 #if TARGET_OS_OSX

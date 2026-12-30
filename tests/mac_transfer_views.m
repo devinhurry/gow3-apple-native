@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include "TransferView.inc"
+#include "../packaging/ios/TransferPlane.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x); return 1; } } while (0)
 
@@ -23,16 +24,30 @@ int main(int argc,const char **argv) { @autoreleasepool {
     MTL4ArgumentTableDescriptor *td=[MTL4ArgumentTableDescriptor new];
     td.maxTextureBindCount=2;
     id<MTLBuffer> buffers[2]={nil,nil};
-    const unsigned sizes[][2]={{16,8},{4096,248},{64,8},{4096,208},{4096,248}};
+    G3TransferPlane plane={0};
+    CHECK(!g3TransferPlanePrepare(&plane,d,2048,720,0));
+    const unsigned sizes[][2]={{16,8},{4096,248},{64,8},{4096,208},{4096,248},
+                               {1664,720},{1664,720},{1664,720},{1024,512}};
     for (unsigned k=0;k<sizeof(sizes)/sizeof(sizes[0]);++k) @autoreleasepool {
-        unsigned w=sizes[k][0],h=sizes[k][1],row=w*16;
+        BOOL flat=k>=5;
+        unsigned w=sizes[k][0],h=sizes[k][1],row=w*(flat ? 4 : 16);
         id<MTL4ArgumentTable> table=[d newArgumentTableWithDescriptor:td error:NULL];
         id<MTLResidencySet> set=[d newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:NULL];
         id<MTL4CommandBuffer> cb=[d newCommandBuffer];
         id<MTL4CommandAllocator> allocator=[d newCommandAllocator];
         CHECK(table && set && cb && allocator);
         __attribute__((objc_precise_lifetime)) id<MTLTexture> views[2]={nil,nil};
-        for (unsigned i=0;i<2;i++) {
+        if (flat) {
+            id<MTLTexture> prior=plane.input;
+            CHECK(g3TransferPlanePrepare(&plane,d,w,h,k==5 ? 0 : 0x12345678u));
+            if (k==6 || k==7) CHECK(plane.input==prior);
+            views[0]=plane.input; views[1]=plane.output;
+            for (unsigned i=0;i<2;i++) {
+                buffers[i]=views[i].buffer;
+                [set addAllocation:buffers[i]];
+                [table setTexture:views[i].gpuResourceID atIndex:i];
+            }
+        } else for (unsigned i=0;i<2;i++) {
             MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Uint
                 width:w height:h mipmapped:NO];
             desc.storageMode=MTLStorageModeShared;
@@ -47,7 +62,7 @@ int main(int argc,const char **argv) { @autoreleasepool {
         }
         CHECK(buffers[0]!=buffers[1]);
         uint32_t *src=buffers[0].contents,*dst=buffers[1].contents;
-        for (unsigned j=0;j<w*h*4;j++) src[j]=j*2654435761u+k;
+        if (!flat) for (unsigned j=0;j<w*h*4;j++) src[j]=j*2654435761u+k;
         memset(dst,0xcc,buffers[1].length);
         [set commit];
         [cb beginCommandBufferWithAllocator:allocator];
@@ -64,6 +79,16 @@ int main(int argc,const char **argv) { @autoreleasepool {
         [q signalEvent:done value:k+1];
         CHECK([done waitUntilSignaledValue:k+1 timeoutMS:5000]);
         CHECK(!memcmp(src,dst,row*h));
+        if (flat) {
+            CHECK(dst[0]==(k==5 ? 0 : 0x12345678u));
+            CHECK(g3TransferPlaneMatches(&plane,w,h));
+            dst[w*h-1]^=1;
+            CHECK(!g3TransferPlaneMatches(&plane,w,h));
+            CHECK(g3TransferPlaneMatches(&plane,w-100,h));
+            dst[w*(h-1)+w-101]^=1;
+            CHECK(!g3TransferPlaneMatches(&plane,w-100,h));
+            continue;
+        }
         for (NSUInteger j=w*h*4;j<buffers[1].length/4;j++) CHECK(dst[j]==0xccccccccu);
     }
     return 0;

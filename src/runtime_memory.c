@@ -1497,6 +1497,29 @@ static inline int metal_bytes_equal(const uint8_t *a,const uint8_t *b,size_t byt
     return !bytes || memcmp(a,b,bytes)==0;
 }
 
+/* A uniform 32-bit image is identical under every pixel permutation. Check
+ * the entire padded allocation, including any partial edge tiles. A physical
+ * result requests the stronger proof needed to publish an unchanged write. */
+int runtime_memory_uniform32(uintptr_t address,size_t bytes,uint32_t *pixel,uint64_t *physical) {
+    if (!address || !pixel || !bytes || ((address|bytes)&3) || bytes>UINTPTR_MAX-address) return 0;
+#if G3_PLAY_ASPECT
+    if (atomic_load_explicit(&g3TraceActive,memory_order_relaxed)) return 0;
+#endif
+    read_lock();
+    size_t i=vma_index(address);
+    const int access=PROT_READ | (physical ? PROT_WRITE : 0);
+    const uint8_t *p=(const uint8_t *)address;
+    int ok=i<vma_count && vmas[i].start<=address && vmas[i].end>=address+bytes &&
+           vmas[i].kind!=KIND_RESERVED && (host_prot(vmas[i].prot)&access)==access &&
+           metal_bytes_equal(p,p+4,bytes-4);
+    if (ok) {
+        memcpy(pixel,p,4);
+        if (physical) *physical=vmas[i].phys+(address-vmas[i].start);
+    }
+    read_unlock();
+    return ok;
+}
+
 /* Match only a known-readable guest range while its mapping is pinned. Unlike
  * snapshot, do not compare zero-filled protected pages: a miss simply makes
  * the caller take the existing snapshot path. expected is caller-owned memory

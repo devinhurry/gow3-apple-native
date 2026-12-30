@@ -154,12 +154,20 @@ static void real_mapping(void) {
     G3DualPixel clear;
     const uint32_t solid=0x98765432;
     memset_pattern4(p,&solid,2*PAGE);
+    uint32_t uniform=0;
+    uint64_t uniformPhysical=UINT64_MAX;
+    assert(runtime_memory_uniform32(src,2*PAGE,&uniform,&uniformPhysical));
+    assert(uniform==solid && uniformPhysical==(uint64_t)physical);
+    assert(!runtime_memory_uniform32(src,0,&uniform,NULL));
+    assert(!runtime_memory_uniform32(src+1,16,&uniform,NULL));
+    assert(!runtime_memory_uniform32(UINTPTR_MAX-3,8,&uniform,NULL));
     assert(g3PlayDualLease(cb0,cb1,src,2*PAGE,NULL));
     assert(g3PlayDualLease(cb0,cb1,src,2*PAGE,&clear) && clear.uniform && clear.pixel==solid);
     assert(g3ReadDualPixel(src,2*PAGE,&clear) && clear.uniform && clear.pixel==solid);
     assert(!g3PlayDualLease(cb0,(uintptr_t)a,src,2*PAGE,&clear));
     assert(!g3ReadDualPixel(src,7,&clear) && !g3ReadDualPixel(UINTPTR_MAX-3,8,&clear));
     ((uint8_t *)p)[2*PAGE-1]^=1;
+    assert(!runtime_memory_uniform32((uintptr_t)a,2*PAGE,&uniform,NULL));
     assert(g3PlayDualLease(cb0,cb1,src,2*PAGE,&clear) && !clear.uniform);
     memset((uint8_t *)p+4096,0,2*PAGE-4096);
     assert(g3ReadDualPixel(src,2*PAGE,&clear) && !clear.uniform);
@@ -265,6 +273,9 @@ static void real_mapping(void) {
 
     /* Real mprotect splits the VMA without changing physical continuity. */
     assert(!kernel_mprotect((uint8_t *)p+2*PAGE,2*PAGE,1));
+    assert(runtime_memory_uniform32(cb0,64,&uniform,NULL) && uniform==0x77777777u);
+    assert(!runtime_memory_uniform32(cb0,64,&uniform,&uniformPhysical));
+    assert(!runtime_memory_uniform32(cb0-64,128,&uniform,&uniformPhysical));
     // A run straddling a read-only page fails before modifying its prefix.
     uint32_t splitPixels[]={144,2*PAGE};
     assert(!runtime_memory_write_pixels32((uintptr_t)p,splitPixels,2,packed,&landed));
@@ -286,6 +297,7 @@ static void real_mapping(void) {
     assert(runtime_memory_metal_matches((uintptr_t)p+2*PAGE-1,out,1));
     runtime_disabled_optimizations&=~1;
     assert(!kernel_mprotect((uint8_t *)p+2*PAGE,PAGE,0));
+    assert(!runtime_memory_uniform32(cb0,64,&uniform,NULL));
     assert(runtime_memory_metal_snapshot((uintptr_t)p+2*PAGE-64,out,sizeof(out)));
     for (size_t i=0;i<128;i++) assert(out[i]==(i<64 ? 0x77 : 0));
     G3StageRead split[]={{(uintptr_t)p+2*PAGE-1,got,1},{(uintptr_t)p+2*PAGE,got+1,1}};
