@@ -33,6 +33,19 @@ static inline G3RGAccess g3RGGeometryAccess(const G3Draw *draw,id<MTLTexture> co
     return access;
 }
 
+// Only inspect slots used by this draw, after g3RGGeometryAccess populated
+// the root keys. A cached but currently unused binding is not a read.
+static inline id<MTLTexture> g3RGTextureReader(uint64_t key) {
+    for (unsigned stage=0;stage<2;stage++) {
+        G3TableShadow *table=&g3Tables[stage];
+        for (uint32_t bits=table->drawImages;bits;bits&=bits-1) {
+            unsigned slot=__builtin_ctz(bits);
+            if (table->graphKeys[slot]==key) return g3TextureRoot(table->textureOwners[slot]);
+        }
+    }
+    return nil;
+}
+
 // Predicate arguments are populated by the same ordered GPU producer.
 // Never read the predicate back or replace the conditional draw on the CPU.
 static inline void g3RGEncodeGeometry(id<MTL4RenderCommandEncoder> encoder,const G3Draw *draw,

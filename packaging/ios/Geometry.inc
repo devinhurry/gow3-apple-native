@@ -329,6 +329,10 @@ typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3Grade
     NSUInteger count=bindings->count;
     const int layout=bindings->auxLayout;
     MTLRenderStages stageMask=table==g_vt ? MTLRenderStageVertex : MTLRenderStageFragment;
+    // Depth-only draws can have a real fragment function with no arguments.
+    // Leave the previous table and auxiliary snapshot intact for the next PSO.
+    if (stageMask==MTLRenderStageFragment && !count && layout==G3_AUX_NONE &&
+        !stage->buffers && !stage->images && !stage->samplers && !stage->flat) return YES;
     // nxnative encode_args: reuse the immutable block for the same pass
     // and stage. GNM has no NVN binding generation: compare the generated
     // bytes, never skip a guest descriptor, uniform or resource read.
@@ -354,7 +358,12 @@ typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3Grade
     const uint32_t unsafeSlots=bindings->unsafeSlots;
     // Only skip provisional table writes. Always read and validate each
     // resource. Live GCN binds slot i+1 directly, even for alias names.
-    const uint32_t aliasSlots=stage->flat ? 0 : bindings->aliasSlots;
+    uint32_t directSlots=stage->flat ? UINT32_MAX : ~bindings->aliasSlots;
+    // A static vertex shader can read a descriptor solely through its
+    // translated alias. Only publish its default address to an active reader.
+    // Fragment replacements can have a different reflection from this plan.
+    if (stageMask==MTLRenderStageVertex && !stage->flat && bindings->aliasSlots)
+        directSlots&=bindings->activeSlots;
 #if G3_AIR_GLYPH_ROI
     unsigned glyphAlias=UINT_MAX;
     bool glyphAliasAmbiguous=false;
@@ -377,7 +386,7 @@ typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3Grade
             if (layout==G3_AUX_GCN && !g3GcnBufferSize(&args.gcn,i,size))
                 return g3BindError(stage,__LINE__,i);
             byteCount[i]=sizes[1+i]=(uint32_t)size;
-            if (!(aliasSlots&(1u<<i))) enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
+            if (directSlots&(1u<<i)) enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
             continue;
         }
         const uint32_t *d=stage->descriptors+stage->bufferAt[i];
@@ -390,7 +399,7 @@ typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3Grade
         if (!address || !size) {
             buffers[i]=[self payload:0 minimum:MAX(minLength[i],256ul)];
             if (!buffers[i].contents) return g3BindError(stage,__LINE__,i);
-            if (!(aliasSlots&(1u<<i))) enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
+            if (directSlots&(1u<<i)) enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
             continue;
         }
         if (d[1]>>31) return g3BindError(stage,__LINE__,i);
@@ -424,7 +433,7 @@ typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3Grade
         sizes[1+i]=size;
         if (layout==G3_AUX_GCN && !g3GcnBufferSize(&args.gcn,i,limit))
             return g3BindError(stage,__LINE__,i);
-        if (!(aliasSlots&(1u<<i))) enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
+        if (directSlots&(1u<<i)) enc_r_args(nil,stageMask,buffers[i].gpuAddress,i+1);
     }
     // Sampler descriptors are dynamic even for a cached fragment PSO.
     if (reduce) reduce=g3NormalizedSamplers(stage);
@@ -1416,7 +1425,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                 // Keep the original clear and every draw. A later target
                 // change, query or texture dependency still closes the pass.
 #if defined(G3_HOST_EOP_PROBE)
-                if (g3FixedActive()) g3FixedProjectionSplit(_pass.commands,_pass.draws);
+                if (g3FixedActive()) g3FixedProjectionSplit(_pass.commands,_pass.draws,_pass->graphAttachments[2]);
 #endif
                 _pass->skipSplit=YES;
                 ++_graph.stats.projectionJoins;
@@ -2482,9 +2491,12 @@ retryPipeline:
                      (unsigned)draw->index_count,(unsigned)draw->instances,
                      (unsigned)draw->samples_passed,(unsigned)draw->gpu_predicate));
 #if defined(G3_HOST_EOP_PROBE)
-    if (g3FixedActive() && draw->vs==UINT64_C(0x3af97853d381d0b6) &&
-        draw->ps==UINT64_C(0x3af97853811d0c07) && (g3Tables[1].drawImages&2))
-        g3FixedProjectionUse(batch.commands,g3TextureRoot(g3Tables[1].textureOwners[1]),target);
+    // Match the actual dependency even if the reader changes program or slot.
+    uint64_t projectionKey=_graph.keepProjection ? g3FixedProjectionKey() : 0;
+    if (projectionKey) {
+        id<MTLTexture> reader=g3RGTextureReader(projectionKey);
+        if (reader) g3FixedProjectionUse(batch.commands,reader,target);
+    }
 #endif
     batch.draws++;
     // Closing feedback can cut the command buffer, encoding a deferred

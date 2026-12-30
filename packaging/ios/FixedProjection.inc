@@ -2,8 +2,14 @@
 // The marker is emitted only where the live queue asked for a long-pass
 // split and the graph kept a single depth-only encoder. Snapshot the
 // encoder state indices on the recorder thread, before the next draw.
-void g3FixedProjectionSplit(id<MTL4CommandBuffer> commands,unsigned draws) {
+uint64_t g3FixedProjectionKey(void) {
+    return fixedFrame ? fixedFrame->projectionKey : 0;
+}
+
+void g3FixedProjectionSplit(id<MTL4CommandBuffer> commands,unsigned draws,uint64_t key) {
     if (!fixedFrame->projectionSplits) return;
+    FIXED_REQUIRE(key && !fixedFrame->projectionKey);
+    fixedFrame->projectionKey=key;
     rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
         G3FixedFrame *f=fixedFrame;
         const rec_t *calls=f->calls.bytes;
@@ -43,7 +49,7 @@ void g3FixedProjectionSplit(id<MTL4CommandBuffer> commands,unsigned draws) {
         f->projectionState[@(n)]=restore;
         [f->projectionSplits addIndex:n];
         FIXED_REQUIRE(!f->projectionPending);
-        FIXED_REQUIRE(!z.parentTexture && !z.buffer && [[f->lastWrite objectForKey:z] unsignedIntegerValue]==begin);
+        FIXED_REQUIRE((uintptr_t)(__bridge void *)z==key && !z.parentTexture && !z.buffer && [[f->lastWrite objectForKey:z] unsignedIntegerValue]==begin);
         f->projectionPending=z;
         f->projectionWriter=begin;
         f->projectionPrefix+=draws;
@@ -77,10 +83,10 @@ static void fixedSplitProjection(MTL4RenderPassDescriptor *pass,NSData *state) {
 // Record the first real reader and its color owner. Both are still
 // live here. A missing or overwritten projection is not a comparison.
 void g3FixedProjectionUse(id<MTL4CommandBuffer> commands,id<MTLTexture> depth,id<MTLTexture> color) {
-    if (!fixedFrame->projectionSplits) return;
+    FIXED_REQUIRE(depth && (uintptr_t)(__bridge void *)depth==fixedFrame->projectionKey);
+    fixedFrame->projectionKey=0;
     rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
         G3FixedFrame *f=fixedFrame;
-        if (!f->projectionPending) return;
         FIXED_REQUIRE(cb==g_rx_cb && g_rx_enc && depth==f->projectionPending &&
                       [[f->lastWrite objectForKey:depth] unsignedIntegerValue]==f->projectionWriter);
         const rec_t *calls=f->calls.bytes;

@@ -1262,7 +1262,9 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     id<MTLDevice> dev=g_q4.device;
     __attribute__((objc_precise_lifetime)) id<MTLResidencySet> set=[dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:NULL];
     FIXED_REQUIRE(set);
-    FIXED_REQUIRE(!f->projectionPending && !f->projectionWriter && f->projectionUses.count==f->projectionSplits.count);
+    FIXED_REQUIRE(!f->projectionKey);
+    FIXED_REQUIRE(!f->projectionPending && !f->projectionWriter);
+    FIXED_REQUIRE(f->projectionUses.count==f->projectionSplits.count);
     if (f->compositeSource) [set addAllocation:f->compositeSource];
     if (f->postSnapshot) [set addAllocation:f->postSnapshot];
     for (id r in f->resources) [set addAllocation:r];

@@ -39,6 +39,7 @@ fragment float4 binding_fragment(constant SceneData &scene [[buffer(0)]],
                                  sampler state [[sampler(0)]]) {
     return image.sample(state, float2(0.5)) + float(scene.scene_size);
 }
+fragment float4 binding_solid() { return float4(0.5); }
 fragment float4 binding_ms(texture2d_ms<float> samples [[texture(4)]],
                            texture2d<float, access::read> plane [[texture(2)]]) {
     return samples.read(uint2(0), 1) + plane.read(uint2(0));
@@ -145,6 +146,7 @@ class MacBindingPlan(unittest.TestCase):
                            "PASS: per-pass Metal argument block lifetime", "PASS: versioned uniform snapshots",
                            "PASS: texture and sampler registration", "PASS: pipeline plan cache",
                            "PASS: inactive alias metadata", "PASS: mapped buffer alias",
+                           "PASS: direct and empty stage bindings",
                            "PASS: invalid resources rejected", "PASS: native wide texture and sampler slots"):
                 self.assertIn(marker, result.stdout)
             print(result.stdout, end="")

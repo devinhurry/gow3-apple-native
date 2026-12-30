@@ -56,6 +56,7 @@ enum { G3FixedState=0x20000 };
     NSMutableIndexSet *projectionSplits,*projectionUses;
     id<MTLTexture> projectionPending;
     NSUInteger projectionWriter;
+    uint64_t projectionKey; // PM4 worker only, independent of the recorder's pending writer.
     unsigned projectionSamples;
     BOOL projectionPost;
     NSMutableDictionary<NSNumber *,NSData *> *projectionState;

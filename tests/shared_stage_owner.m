@@ -2,6 +2,7 @@
 // Test actual draw table shadow with spy Objective-C selectors, no GPU.
 #import <Foundation/Foundation.h>
 #import "DrawState.h"
+#import "RenderGraphMetal.h"
 #import "PassPlanner.h"
 #import "PostArguments.h"
 #import "BindingPlan.h"
@@ -11,8 +12,10 @@ uint64_t runtime_memory_metal_generation(void) { return gen; }
 @interface Spy:NSObject
 @property NSUInteger writes,width,height,blend,stencil;
 @property float units,slope,clamp;
+@property(strong) id<MTLTexture> parentTexture;
 @end
 @implementation Spy
+- (id<MTLBuffer>)buffer { return nil; }
 - (void)setBlendColorRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha {
     (void)red; (void)green; (void)blue; (void)alpha; _blend++;
 }
@@ -112,6 +115,31 @@ int main(void) { @autoreleasepool {
     assert(g3Tables[0].drawImages==2 && !g3Tables[1].drawImages);
     assert(g3TableImage(vt,1,rid,NO,b) && v.writes==1);
     assert(g3TableImage(ft,1,rid,NO,a) && f.writes==1);
+    uint32_t context[1024]={0};
+    G3Draw draw={.context=context};
+    uint64_t attachments[3]={0},key=g3RGKey((id)a);
+    G3RGAccess access=g3RGGeometryAccess(&draw,nil,nil,nil,false,attachments);
+    assert(access.readCount==2 && access.reads[1]==key);
+    assert(g3RGTextureReader(key)==(id)a && g3RGTextureReader(access.reads[0])==(id)b);
+    // Empty fragment reflection skips the bind entirely. The texture
+    // stays cached but cannot consume a pending projection on this draw.
+    g3PrepareDraw(NO,vt,ft);
+    access=g3RGGeometryAccess(&draw,nil,nil,nil,false,attachments);
+    assert(!access.readCount && !g3RGTextureReader(key) && g3Tables[1].graphKeys[1]==key);
+    g3PrepareDraw(NO,vt,ft);
+    assert(!g3TableImage(ft,1,rid,NO,a) && f.writes==1);
+    access=g3RGGeometryAccess(&draw,nil,nil,nil,false,attachments);
+    assert(access.readCount==1 && access.reads[0]==key && g3RGTextureReader(key)==(id)a);
+    g3PrepareDraw(NO,vt,ft);
+    assert(g3TableImage(ft,1,rid,NO,b) && f.writes==1 && !g3Tables[1].graphKeys[1]);
+    access=g3RGGeometryAccess(&draw,nil,nil,nil,false,attachments);
+    assert(access.readCount==1 && access.reads[0]==g3RGKey((id)b) && !g3RGTextureReader(key));
+    Spy *view=[Spy new];
+    view.parentTexture=(id)a;
+    g3PrepareDraw(NO,vt,ft);
+    assert(g3TableImage(ft,3,rid,NO,view));
+    access=g3RGGeometryAccess(&draw,nil,nil,nil,false,attachments);
+    assert(access.readCount==1 && access.reads[0]==key && g3RGTextureReader(key)==(id)a);
     assert(g3TableImage(vt,1,rid,YES,a) && v.writes==2);
     gen+=2; g3PrepareDraw(NO,vt,ft);
     assert(g3TableImage(vt,1,rid,NO,b) && v.writes==3);
@@ -123,9 +151,9 @@ int main(void) { @autoreleasepool {
     g3PrepareDraw(NO,vt,ft);
     enc_r_args(nil,MTLRenderStageVertex,0x3000,2);
     enc_r_args(nil,MTLRenderStageFragment,0x4000,2);
-    assert(v.writes==5 && f.writes==2);
+    assert(v.writes==5 && f.writes==3);
     enc_r_args(nil,MTLRenderStageFragment,0x5000,2);
-    assert(f.writes==3);
+    assert(f.writes==4);
     g3PrepareDraw(NO,(id)a,ft);
     enc_r_args(nil,MTLRenderStageVertex,0x3000,2);
     assert(a.writes==1);
