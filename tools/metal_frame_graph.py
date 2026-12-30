@@ -70,6 +70,10 @@ def read_trace(lines):
         elif token == "predicate":
             require(node and "pending" not in node, error)
             node["pending"] = list(map(int, args))
+        elif token == "quad-hold":
+            require(node and node["kind"] == "R" and len(args) == 1 and "quad_hold" not in node and
+                    0 < int(args[0]) == len(node["draws"]) < 256, error)
+            node["quad_hold"] = int(args[0])
         elif token == "quad":
             require(node and node["kind"] == "R" and not args and "packed" not in node, error)
             node["packed"] = True
@@ -102,6 +106,9 @@ def read_trace(lines):
             require(node and node["id"] == int(args[0]) and "pending" not in node and "packed" not in node, error)
             node["count"] = int(args[1])
             require(not node["draws"] or len(node["draws"]) == node["count"], error)
+            if "quad_hold" in node:
+                index = node["quad_hold"]
+                require(index < len(node["draws"]) and node["draws"][index].get("interleaved"), error)
             node = None
         elif token == "commit":
             seg, reason = args
@@ -447,12 +454,32 @@ def scene_color_writers(job):
     return writers
 
 
+def overlay_prefix_ranges(node):
+    """One-based runs of the nine-input program with RT1 attached but masked."""
+    runs = []
+    for i, (start, outputs) in enumerate(node["overlay"]):
+        if outputs != 1:
+            continue
+        end = node["overlay"][i+1][0] if i+1 < len(node["overlay"]) else len(node["draws"])
+        for j in range(start, end):
+            draw = node["draws"][j]
+            if (draw["vs"], draw["ps"]) != ("45ba1f549ca1c413", "45ba1f5416e28ec2"):
+                continue
+            if runs and runs[-1][1] == j:
+                runs[-1][1] += 1
+            else:
+                runs.append([j+1, j+1])
+    return runs
+
+
 def annotate(job):
     main = scene_color_writers(job)
     groups = {}
     alternating = ping_pong(job)
     for n in job["nodes"]:
         title = stage(n, main[n["id"]])
+        if n.get("overlay"):
+            n["overlay_prefix"] = overlay_prefix_ranges(n)
         if n["id"] in alternating:
             color = next(i for i in n["images"] if i["role"] == "color")
             title = f'{color["width"]}×{color["height"]} 交替读写'
@@ -508,6 +535,9 @@ def compare(capture):
         job = frame(capture, key)
         groups = {g["stage"]: g["us"] for g in job["groups"] if not g["missing"]}
         rows.append(dict(job=key, flip=job["flip"], draws=job["draws"], span_ms=job["span_ms"],
+                         prefix_draws=sum(b-a+1 for n in job["nodes"] for a,b in n.get("overlay_prefix", [])),
+                         quad_draws=sum(n.get("quads", 0) for n in job["nodes"]),
+                         deferred_cuts=sum("quad_hold" in n for n in job["nodes"]),
                          encoder_us=job["encoder_us"], stages=groups))
     common = set.intersection(*(set(r["stages"]) for r in rows))
     medians = {name: round(statistics.median(r["stages"][name] for r in rows), 2) for name in sorted(common)}

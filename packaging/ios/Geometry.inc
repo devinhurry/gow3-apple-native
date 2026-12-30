@@ -1323,12 +1323,20 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
             ![self landClear:error]) return g3DrawError(draw,G3IxDepthClear,__LINE__);
     }
 
+    G3DrawOffsets offsets=g3DrawOffsets(c[0x102],draw->shader+0x4c,vertex.vertexSGPR,vertex.instanceSGPR);
     BOOL quad=draw->vs==0x558438755163cc2eULL && draw->ps==0x55843875f540132aULL &&
         !liveVS && !livePS && !variantIndex && !draw->strip && !draw->index_address &&
         draw->index_count==G3QuadVertices && draw->instances==1 && !draw->gpu_predicate &&
         !draw->samples_passed && !feedback && !second && mask==15 && depth && slot==16 &&
         (control==0x700732 || control==0x400432) && format==MTLPixelFormatBGRA8Unorm &&
         target.width==1280 && target.height==720 && samples==1 && g3InterleavedQuad(&vertex);
+    // Same three material footprints as the packed quads, but nine
+    // vertex inputs. Keep the original vertex descriptor and bindings.
+    BOOL prefix=draw->vs==0x45ba1f549ca1c413ULL && draw->ps==0x45ba1f5416e28ec2ULL &&
+        !liveVS && !livePS && !variantIndex && !draw->strip && vertex.attributeCount==9 &&
+        draw->index_count==6 && draw->instances==1 && !feedback && !second &&
+        control==0x700732 && depth && format==MTLPixelFormatBGRA8Unorm &&
+        target.width==1280 && target.height==720 && samples==1;
     BOOL stencilOnly=stencil && color && g3StencilOnly(control,c[0],c[3],_boundsSupported,_pendingDepth!=nil);
     if (_pass) {
         G3Reason reason=G3PassCount;
@@ -1355,10 +1363,10 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         else if (_pass->overlayPair && (slot!=16 || _pass->colorAddress!=draw->address ||
                  _pass->depthAddress!=((uintptr_t)c[0x14]<<8) ||
                  (second && _pass->secondAddress!=((uintptr_t)c[0x327]<<8)) ||
-                 (!quad && control!=0x36 && control!=0x32) || mask!=(second ? 255 : 15) ||
+                 (!quad && !prefix && control!=0x36 && control!=0x32) || mask!=(second ? 255 : 15) ||
                  vertex.images || draw->gpu_predicate || draw->samples_passed ||
                  (_pass->overlaySingle!=(second==nil) && _replay.shouldSubmit) ||
-                 ![self overlayInputs:&fragment quad:quad])) reason=G3Hazard;
+                 ![self overlayInputs:&fragment quad:quad || prefix])) reason=G3Hazard;
         else if (particles && (slot!=16 || _pass->colorAddress!=draw->address ||
                  _pass->depthAddress!=((uintptr_t)c[0x14]<<8) ||
                  (second && _pass->secondAddress!=((uintptr_t)c[0x327]<<8)) ||
@@ -1375,12 +1383,16 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         if (reason!=G3PassCount && ![self finishGeometry:reason error:error]) return g3DrawError(draw,G3IxFinishPass,__LINE__);
     }
     unsigned splits=0;
+    BOOL packedQuad=quad && !offsets.vertex && !offsets.instance;
+    BOOL keepRun=_pass && packedQuad && g3KeepQuadRun(_pass.draws,_pass.visibility!=nil,_replay.shouldSubmit);
+    BOOL compareCut=NO;
     // nxnative pass_split_try: only store and reopen a live pass when the
     // queue has capacity and enough draws remain to cover the store/load.
     // The PM4 scanner cannot look through as-yet-unfetched indirect chunks.
     // Never introduce a new partial-output interval on a live VideoOut
     // slot until the independent flip queue has an exact producer ticket.
-    if (slot==16 && _pass && _pass.draws && !_pass->skipSplit && (!_pass.visibility || !_strictWaits) && !_pendingDepth) {
+    if (slot==16 && _pass && _pass.draws && !_pass->skipSplit && (!_pass.visibility || !_strictWaits) &&
+        !_pendingDepth && !(keepRun && _pass->quadDeferred)) {
         unsigned n=[_replay splitThreshold:_pass.draws splits:_pass->splits];
         unsigned tail=n ? g3SplitTail(n,_pass.draws,samples,_pass.visibility!=nil) : 0;
         if (tail) {
@@ -1393,8 +1405,13 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                         fprintf(stderr,"Metal 4 pass split skipped: %ux%u after %u draws, %u subsequent, stop=%02x reg=%03x remaining=%u\n",
                                 draw->width,draw->height,_pass.draws,stop.draws,stop.op,stop.reg,draw->remaining);
                 }
-            }
-            else {
+            } else if (keepRun) {
+                _pass->quadDeferred=YES;
+#if defined(G3_HOST_EOP_PROBE)
+                compareCut=g3FixedCompareQuadCuts();
+#endif
+                G3_GRAPH(fprintf(g3GraphFile,"quad-hold %u\n",(unsigned)_pass.draws));
+            } else {
                 splits=_pass->splits+1;
                 if (![self finishGeometry:G3LongPass error:error]) return g3DrawError(draw,G3IxSplitPass,__LINE__);
             }
@@ -1473,7 +1490,6 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         }
     }
     if (draw->index_address && !ib.contents) return g3DrawError(draw,G3IxIndexBuffer,__LINE__);
-    G3DrawOffsets offsets=g3DrawOffsets(c[0x102],draw->shader+0x4c,vertex.vertexSGPR,vertex.instanceSGPR);
     uint32_t maxIndex;
     int hit=0;
     // Sample on the serial encoder, separately from the live submission clock.
@@ -1524,7 +1540,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     G3PipelineKey key={.vs=draw->vs,.ps=draw->ps,.variant=variantIndex|(fragmentVariant<<8),.clip=adjusted,
                       .format=(uint32_t)format,.second=(uint32_t)(preserveSecond ? batch.format2 : second.pixelFormat),.samples=(uint32_t)samples,
                       .blend=c[0x1e0],.blend2=c[0x1e1],.mask=mask};
-    key.interleavedQuad=quad && !offsets.vertex && !offsets.instance;
+    key.interleavedQuad=packedQuad;
     uint64_t streamAddress[12];
     G3Range interleaved={0};
 #if defined(G3_HOST_EOP_PROBE)
@@ -1869,7 +1885,14 @@ retryPipeline:
     BOOL afterMotion=batch->motionPrefix && !batch.draws;
     BOOL particleStep=batch->particlePrefix && !batch->particleDual && (!batch.draws || second);
     BOOL overlayStep=batch->overlayPair && batch->overlaySingle!=(second==nil);
-    g3PrepareDraw(!batch.encoder || afterMotion || particleStep || overlayStep,v,f);
+    BOOL rebind=afterMotion || particleStep || overlayStep || compareCut;
+#if defined(G3_HOST_EOP_PROBE)
+    // Rebuild draw state at the old boundary in both diagnostic arms.
+    BOOL prefixStep=prefix && preserveSecond && !batch->prefixJoined && g3FixedComparePrefix();
+    if (prefixStep) batch->prefixJoined=YES;
+    rebind|=prefixStep;
+#endif
+    g3PrepareDraw(!batch.encoder || rebind,v,f);
     if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
     unsigned streams=key.interleavedQuad ? 1 : vertex.attributeCount;
     for (unsigned i=0;i<streams;i++) enc_r_vbuf_vb(nil,g3VertexSlot(i),streamAddress[i]);
@@ -2007,12 +2030,15 @@ retryPipeline:
 #endif
     if (pipeline!=g_enc_pso) [objects addObject:pipeline];
     if (depthState && depthState!=g_enc_dss) [objects addObject:depthState];
-    if (afterMotion || particleStep || overlayStep) {
+    if (rebind) {
         if (overlayStep) batch->overlaySingle=!second;
         if (particleStep && second) batch->particleDual=YES;
 #if defined(G3_HOST_EOP_PROBE)
-        if (afterMotion) g3FixedMotionJoin(batch.commands,fragment.images);
-        else if (overlayStep) g3FixedOverlayStep(batch.commands,second!=nil);
+        if (compareCut) g3FixedQuadCut(batch.commands);
+        else if (afterMotion) g3FixedMotionJoin(batch.commands,fragment.images);
+        else if (overlayStep || prefixStep) {
+            if (batch->prefixJoined || !g3FixedComparePrefix()) g3FixedOverlayStep(batch.commands,second!=nil);
+        }
         else g3FixedParticleStep(batch.commands,second!=nil);
 #endif
         [objects addObject:v];

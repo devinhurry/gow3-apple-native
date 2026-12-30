@@ -37,6 +37,14 @@ def fixture(trace=TRACE, log=LOG):
 
 
 class FrameGraph(unittest.TestCase):
+    def test_quad_hold_is_at_a_real_boundary_before_a_packed_draw(self):
+        draw = "draw 558438755163cc2e 55843875f540132a 6 1 0 0"
+        trace = TRACE.replace("break 7 0", f"quad-hold 1\nquad\n{draw}\nbreak 7 0").replace("end 1 1", "end 1 2")
+        self.assertEqual(graph.read_trace(trace.splitlines())[50]["nodes"][1]["quad_hold"], 1)
+        for invalid in ("quad-hold 2\nquad", "quad-hold 1", "quad-hold 1\nquad-hold 1\nquad"):
+            with self.assertRaises(ValueError):
+                graph.read_trace(trace.replace("quad-hold 1\nquad", invalid).splitlines())
+
     def test_quad_stream_marker_requires_exact_draw_and_attachments(self):
         draw = "draw 558438755163cc2e 55843875f540132a 6 1 0 0"
         trace = TRACE.replace("draw 0000000000000001 0000000000000002 3 1 0 0",
@@ -52,6 +60,13 @@ class FrameGraph(unittest.TestCase):
         for invalid in (draw.replace("6 1", "3 1"), draw.replace("5584", "5583"), "quad\n" + draw):
             with self.assertRaises(ValueError):
                 graph.read_trace(trace.replace(draw, invalid).splitlines())
+
+    def test_nine_input_prefix_counts_only_masked_intervals(self):
+        lead = dict(vs="45ba1f549ca1c413", ps="45ba1f5416e28ec2")
+        other = dict(vs="558438755163cc2e", ps="55843875f540132a")
+        node = dict(overlay=[(1, 1), (5, 2), (6, 1)],
+                    draws=[lead, lead, lead, other, lead, lead, lead])
+        self.assertEqual(graph.overlay_prefix_ranges(node), [[2, 3], [5, 5], [7, 7]])
 
     def test_overlay_switches_keep_two_distinct_colors(self):
         draw = "draw 423cbad4798c023d 423cbad4a8ceedf0 3 1 0 0"
@@ -257,6 +272,8 @@ class FrameGraph(unittest.TestCase):
         comparison = graph.compare(capture)
         self.assertEqual(comparison["median_us"]["颜色绘制"], 3.0)
         self.assertEqual([r["flip"] for r in comparison["frames"]], list(range(43, 49)))
+        self.assertTrue(all(r["prefix_draws"] == r["quad_draws"] == r["deferred_cuts"] == 0
+                            for r in comparison["frames"]))
         with self.assertRaisesRegex(ValueError, "Previous flip"):
             graph.frame((jobs, graph.read_log(logs[1:]), summary), 50)
 

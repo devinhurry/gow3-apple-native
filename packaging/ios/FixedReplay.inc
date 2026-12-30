@@ -26,9 +26,11 @@
     id<MTLTexture> particleSrgb;
     NSUInteger particleFirst,particleDual;
     NSMutableIndexSet *overlaySingle,*overlayDual;
+    BOOL comparePrefix;
     NSMapTable<id<MTLRenderPipelineState>,id<MTLRenderPipelineState>> *overlayPipelines;
     NSMapTable<id<MTLRenderPipelineState>,id<MTLRenderPipelineState>> *quadPipelines;
     NSMutableData *quadStreams;
+    NSMutableIndexSet *quadCuts;
     unsigned quadDual;
     id<MTLRenderPipelineState> splitFill;
     NSUInteger exposureStart[2],exposureEnd[2];

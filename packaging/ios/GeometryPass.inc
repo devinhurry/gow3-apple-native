@@ -32,10 +32,13 @@ __attribute__((objc_direct_members))
     unsigned videoSlot;
     G3Range predicateArgs;
     uintptr_t colorAddress, secondAddress, depthAddress;
-    BOOL skipSplit;
+    BOOL skipSplit,quadDeferred;
     BOOL motionPrefix; // draws counts indexed work only, for split scheduling
     BOOL particlePrefix,particleDual,depthPrefix;
     BOOL overlayPair,overlaySingle;
+#if defined(G3_HOST_EOP_PROBE)
+    BOOL prefixJoined;
+#endif
     uintptr_t quadMaterials[3],quadStencil;
     uint64_t quadGeneration;
     uintptr_t particleSource;

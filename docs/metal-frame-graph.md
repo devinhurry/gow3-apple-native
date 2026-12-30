@@ -83,3 +83,5 @@ flowchart TD
 [末段叠加](metal-overlay-pass.md)保留两张颜色图。选中对应通道后，可按绘制序号查看哪些绘制只写 RT0，哪些同时写 RT0 和 RT1。
 
 [末段四边形](metal-overlay-quads.md)用一个交错顶点缓冲提供七个属性。详情栏显示每个通道实际走这一路径的绘制数，原始绘制记录包含 `interleaved` 标记。
+
+[九属性绘制与四边形切段](metal-overlay-scheduling.md)区分了附件保留和调度器主动切段。`--compare` 的六帧表分别列出在 RT1 禁写期间执行的九属性绘制数、交错顶点绘制数和推迟切段次数。点击通道可以查看具体绘制范围和推迟位置。

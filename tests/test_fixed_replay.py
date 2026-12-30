@@ -84,6 +84,21 @@ class FixedReplay(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "quads")
 
+    def test_quad_pass_needs_a_real_split_and_all_planes(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                n = int(job == "3675")
+                lines.append(f"fixed quad-pass={job} joins={2*n} bytes={n*19353600} colorViews=3 dual={n}")
+            lines.append(line.replace("variants=5", "variants=2"))
+        window = [675, 30, 2, 2]
+        receipt = battle.fixed_receipt(lines, window, "quad-pass")
+        self.assertEqual(receipt["frames"][0]["dual"], 1)
+        for old, new in (("dual=1", "dual=3"), ("19353600", "14745600"), ("joins=2", "joins=0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "quad-pass")
+
     def test_overlay_counts_whole_passes_and_ordered_switches(self):
         lines = []
         for line in recording():
@@ -95,6 +110,10 @@ class FixedReplay(unittest.TestCase):
         window = [675, 30, 2, 2]
         text = "\n".join(lines)
         receipt = battle.fixed_receipt(lines, window, "overlay")
+        prefix = text.replace("fixed overlay=", "fixed overlay-prefix=").splitlines()
+        self.assertEqual(receipt["frames"], battle.fixed_receipt(prefix, window, "overlay-prefix")["frames"])
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(lines, window, "overlay-prefix")
         self.assertEqual(receipt["active"]["frames"], 1)
         self.assertEqual(receipt["frames"][0]["single"], 2)
         self.assertEqual(receipt["frames"][0]["dual"], 1)

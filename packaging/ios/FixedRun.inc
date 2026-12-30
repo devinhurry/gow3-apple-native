@@ -54,6 +54,19 @@ void g3FixedParticleStep(id<MTL4CommandBuffer> commands,BOOL dual) {
     });
 }
 
+BOOL g3FixedCompareQuadCuts(void) {
+    return fixedFrame && fixedFrame->quadCuts!=nil;
+}
+
+void g3FixedQuadCut(id<MTL4CommandBuffer> commands) {
+    FIXED_REQUIRE(g3FixedCompareQuadCuts());
+    rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
+        (void)cb;
+        G3FixedFrame *f=fixedFrame;
+        [f->quadCuts addIndex:f->calls.length/sizeof(rec_t)];
+    });
+}
+
 BOOL g3FixedCompareQuads(void) {
     if (fixedFrame) return fixedFrame->quadStreams!=nil;
     const char *mode=getenv("G3_FIXED_CONTROL");
@@ -69,7 +82,11 @@ void g3FixedQuad(id<MTLRenderPipelineState> packed,id<MTLRenderPipelineState> se
 
 BOOL g3FixedCompareOverlay(void) {
     const char *mode=getenv("G3_FIXED_CONTROL");
-    return mode && !strcmp(mode,"overlay");
+    return mode && (!strcmp(mode,"overlay") || !strcmp(mode,"overlay-prefix"));
+}
+
+BOOL g3FixedComparePrefix(void) {
+    return fixedFrame && fixedFrame->comparePrefix;
 }
 
 void g3FixedOverlayPipeline(id<MTLRenderPipelineState> merged,id<MTLRenderPipelineState> split) {
@@ -113,7 +130,7 @@ static BOOL fixedOutputBarrier(rec_t call) {
 BOOL g3FixedUsesPostColor(void) {
     G3FixedFrame *f=fixedFrame;
     return f && (f->depthPosts || f->compareGrade || f->compareOutput || f->compareExposure ||
-                 f->compareFills || f->compareParticles || f->compareParticleDepth || f->overlaySingle || f->quadStreams);
+                 f->compareFills || f->compareParticles || f->compareParticleDepth || f->overlaySingle || f->quadStreams || f->quadCuts);
 }
 
 BOOL g3FixedCompareExposure(void) {
@@ -333,8 +350,8 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         const char *mode=getenv("G3_FIXED_CONTROL");
         FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
                       !strcmp(mode,"grade") || !strcmp(mode,"output") || !strcmp(mode,"exposure") || !strcmp(mode,"fills") ||
-                      !strcmp(mode,"particles") || !strcmp(mode,"particle-depth") || !strcmp(mode,"overlay") ||
-                      !strcmp(mode,"quads") || fixedDepthMode(mode));
+                      !strcmp(mode,"particles") || !strcmp(mode,"particle-depth") || g3FixedCompareOverlay() ||
+                      !strcmp(mode,"quads") || !strcmp(mode,"quad-pass") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
         anchor=job;
@@ -348,11 +365,13 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     f->compareExposure=control && !strcmp(control,"exposure");
     f->compareParticleDepth=control && !strcmp(control,"particle-depth");
     f->compareParticles=control && !strcmp(control,"particles");
+    if (control && !strcmp(control,"quad-pass")) f->quadCuts=[NSMutableIndexSet indexSet];
     if (control && !strcmp(control,"quads")) {
         f->quadPipelines=[NSMapTable strongToStrongObjectsMapTable];
         f->quadStreams=[NSMutableData data];
     }
-    if (control && !strcmp(control,"overlay")) {
+    if (g3FixedCompareOverlay()) {
+        f->comparePrefix=!strcmp(control,"overlay-prefix");
         f->overlaySingle=[NSMutableIndexSet indexSet];
         f->overlayDual=[NSMutableIndexSet indexSet];
         f->overlayPipelines=[NSMapTable strongToStrongObjectsMapTable];
@@ -444,7 +463,7 @@ static void fixedPostRead(id<MTL4CommandBuffer> cb,MTL4RenderPassDescriptor *pas
     BOOL particles=fixedFrame->compareParticles || fixedFrame->compareParticleDepth || fixedFrame->overlaySingle;
     unsigned colors=motion ? 1 : 2;
     unsigned planes=(fixedFrame->compareParticleDepth || fixedFrame->overlaySingle) ? 4 : (motion || particles ? 3 : 2);
-    if (fixedFrame->quadStreams) {
+    if (fixedFrame->quadStreams || fixedFrame->quadCuts) {
         colors=pass.colorAttachments[1].texture ? 2 : 1;
         planes=2*colors;
     }
@@ -541,6 +560,41 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
             [cb beginCommandBufferWithAllocator:allocator];
             [cb useResidencySet:set];
             g_rx_cb=cb;
+        }
+        if (f->quadCuts) {
+            if (r.op==RO_RE_BEGIN) quadPass=rec_id(r.a[0]);
+            if ([f->quadCuts containsIndex:i]) {
+                // Both arms rebind all draw state. A pays the extra encoder
+                // store/load in this command buffer, with identical planes.
+                BOOL dual=quadPass.colorAttachments[1].texture!=nil;
+                FIXED_REQUIRE(quadPass && g_rx_enc && !quadPass.visibilityResultBuffer &&
+                              r.op==RO_R_TABLE && r.a[1]==MTLRenderStageVertex &&
+                              i+1<f->calls.length/sizeof(rec_t) && calls[i+1].op==RO_R_TABLE &&
+                              calls[i+1].a[1]==MTLRenderStageFragment &&
+                              quadPass.colorAttachments[0].texture && quadPass.depthAttachment.texture &&
+                              dual==!!quadPass.stencilAttachment.texture);
+                ++changed;
+                quadDual+=dual;
+                if (outputs) inspect=quadPass;
+                if (!variant) {
+                    id<MTL4RenderCommandEncoder> e=g_rx_enc;
+                    [e setDepthStoreAction:MTLStoreActionStore];
+                    if (dual) [e setStencilStoreAction:MTLStoreActionStore];
+                    [e endEncoding];
+                    MTL4RenderPassDescriptor *next=[quadPass copy];
+                    next.colorAttachments[0].loadAction=MTLLoadActionLoad;
+                    next.depthAttachment.loadAction=MTLLoadActionLoad;
+                    if (dual) {
+                        next.colorAttachments[1].loadAction=MTLLoadActionLoad;
+                        next.stencilAttachment.loadAction=MTLLoadActionLoad;
+                    }
+                    g_rx_enc=[(id<MTL4CommandBuffer>)g_rx_cb renderCommandEncoderWithDescriptor:next];
+                    FIXED_REQUIRE(g_rx_enc);
+                    g3OrderDraw(g_rx_enc,YES);
+                }
+                quadPass=nil;
+            }
+            if (r.op==RO_END) quadPass=nil;
         }
         if (f->quadStreams) {
             if (r.op==RO_RE_BEGIN) {
@@ -967,8 +1021,9 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
     FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n+(variant && f->outputTarget)==f->buffers && !inspect && !motion && !fills && !particles && !particleDepth && !post && !nextPost);
     if (g3FixedUsesPostColor()) FIXED_REQUIRE(f->postSeen==(f->scene ? 14 : 0));
     if (f->overlaySingle) FIXED_REQUIRE(overlaySteps==f->overlaySingle.count+f->overlayDual.count);
-    if (f->quadStreams) {
+    if (f->quadStreams || f->quadCuts) {
         FIXED_REQUIRE(quadAt*sizeof(uint64_t)==f->quadStreams.length);
+        if (f->quadCuts) FIXED_REQUIRE(changed==f->quadCuts.count);
         if (outputs && !variant) f->quadDual=quadDual;
         FIXED_REQUIRE(quadDual==f->quadDual);
     }
@@ -1047,7 +1102,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         NSMutableArray *outputs=compare && i<2 ? [NSMutableArray array] : nil;
         double ms=fixedPlay(variant,raw,set,&changed,&sceneBindings,outputs);
         if (outputs) {
-            NSUInteger expected=f->quadStreams ? 2*(changed+f->quadDual) :
+            NSUInteger expected=(f->quadStreams || f->quadCuts) ? 2*(changed+f->quadDual) :
                                 (f->compareParticleDepth || f->overlaySingle) ? 4*changed :
                                 (checkPlanes || f->compareParticles) ? 3*changed : (f->compareExposure || f->compareFills) ? 2*changed :
                                 changed+f->loadCounts[G3CompositeColor];
@@ -1090,6 +1145,11 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         fprintf(stderr,"fixed sample=%llu index=%u arm=%c variants=%u ms=%.6f equal=921600\n",
                 f->job,i,variant ? 'B' : 'A',variants,ms);
     }
+    if (f->quadCuts) {
+        FIXED_REQUIRE(checked==(8ull*variants+5ull*f->quadDual)*1280*720);
+        fprintf(stderr,"fixed quad-pass=%llu joins=%u bytes=%lu colorViews=%u dual=%u\n",
+                f->job,variants,checked,__builtin_popcount(f->postSeen),f->quadDual);
+    }
     if (f->quadStreams) {
         FIXED_REQUIRE(checked==(8ull*variants+5ull*f->quadDual)*1280*720);
         fprintf(stderr,"fixed quads=%llu joins=%u bytes=%lu colorViews=%u draws=%lu dual=%u\n",
@@ -1098,8 +1158,9 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     }
     if (f->overlaySingle) {
         FIXED_REQUIRE(checked==variants*13ull*1280*720);
-        fprintf(stderr,"fixed overlay=%llu joins=%u bytes=%lu colorViews=%u single=%lu dual=%lu\n",
-                f->job,variants,checked,__builtin_popcount(f->postSeen),f->overlaySingle.count,f->overlayDual.count);
+        fprintf(stderr,"fixed %s=%llu joins=%u bytes=%lu colorViews=%u single=%lu dual=%lu\n",
+                f->comparePrefix ? "overlay-prefix" : "overlay",f->job,variants,checked,
+                __builtin_popcount(f->postSeen),f->overlaySingle.count,f->overlayDual.count);
     }
     if (f->compareParticleDepth) {
         FIXED_REQUIRE(variants<=1 && checked==variants*13u*640*360);

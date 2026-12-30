@@ -51,6 +51,13 @@ static inline void g3LoadDepth(MTL4RenderPassDescriptor *pd,id<MTLTexture> t,BOO
     g3LoadPlanes(pd,t,YES,stencil,R);
 }
 
+// The late interleaved quad run is short in GPU work despite its draw
+// count. Delay only the optional scheduling cut, never an attachment,
+// visibility or ownership transition. Revisit the cut at 256 total draws.
+static inline BOOL g3KeepQuadRun(unsigned draws,BOOL query,BOOL submit) {
+    return draws<256 && !query && !submit;
+}
+
 // Splitting a multisampled pass spills every sample. Avoid paying for a
 // short prefix (earlier passes in the segment also count toward the cut)
 // or a short tail. Keep visibility and single-sample scheduling unchanged.

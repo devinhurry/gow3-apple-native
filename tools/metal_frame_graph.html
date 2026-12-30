@@ -34,6 +34,9 @@ svg{position:absolute;left:72%;width:28%;top:0;overflow:visible;pointer-events:n
 .rank{display:flex;justify-content:space-between;width:100%;padding:5px 0}
 .rank b,.hot{color:#f1bc76}
 .help{margin:0 0 14px}
+#runs table{width:100%;text-align:right;font-variant-numeric:tabular-nums}
+#runs th{color:#9bb0b8;font-size:12px;font-weight:400}
+#runs tr.selected{color:#8fe6db}
 #clear{color:#90e0d5;padding:5px 9px;border:1px solid #40645f;border-radius:5px}
 #detail{margin:15px 0;border-block:1px solid #34454d;padding:14px 0}
 #detail code{display:block;overflow-wrap:anywhere}
@@ -51,6 +54,7 @@ details{margin:8px 0}summary{cursor:pointer}
 <div id="list"></div>
 </div></section>
 <aside><h2>阶段耗时 <small>µs</small></h2><small id="compare"></small><div id="ranking"></div>
+<div id="runs"></div>
 <div id="detail"></div>
 <p class="muted" id="notes"></p></aside></div>
 </main>
@@ -72,6 +76,11 @@ $('list').innerHTML=rows.map(n=>{
  return '<button class="row" data-id="'+n.id+'"><span>'+human(n.id)+'</span><span>'+esc(n.stage)+'</span><span>'+(t?t.width+'×'+t.height:'')+'</span><span>'+(n.count??'')+'</span><span>'+fmt(n.us)+'</span><i style="width:'+(peak?100*n.us/peak:0)+'%"></i></button>'
 }).join('')+'<svg id="paths" height="'+rows.length*39+'"></svg>';
 const medians=data.comparison?.median_us;
+const runRows=data.comparison?.frames;
+if(runRows?.some(r=>r.quad_draws||r.prefix_draws)){
+ $('runs').innerHTML='<details open><summary>末段绘制与切段</summary><table><thead><tr><th>作业</th><th>九属性复用</th><th>交错输入</th><th>推迟切段</th></tr></thead><tbody>'+
+   runRows.map(r=>'<tr class="'+(r.job===data.job?'selected':'')+'"><td>'+r.job+'</td><td>'+r.prefix_draws+'</td><td>'+r.quad_draws+'</td><td>'+r.deferred_cuts+'</td></tr>').join('')+'</tbody></table></details>';
+}
 $('compare').textContent=medians?'选中帧 / 连续 6 帧中位数':'选中帧';
 $('ranking').innerHTML=data.groups.slice(0,7).map(g=>'<button class="rank" data-id="'+g.ids.reduce((a,b)=>nodes[a].us>=nodes[b].us?a:b)+'"><span>'+esc(g.stage)+' · '+g.ids.length+' 通道</span><b>'+fmt(g.us)+(medians?' / '+(medians[g.stage]?.toFixed(1)??'—'):'')+'</b></button>').join('');
 function paint(selected){
@@ -105,6 +114,9 @@ function select(i,scroll){
  const siblings=group?.ids.map(id=>'<button style="padding:3px 8px" data-id="'+id+'">'+human(id)+'</button>').join('')||'';
  $('detail').innerHTML='<h2>'+human(i)+'　'+esc(n.stage)+'</h2>'+(i===end?'': '<div class="muted">分段 '+n.segment+' · '+esc(data.commits[n.segment])+'　结束原因 '+esc(n.break||'—')+'<br>开始 '+fmt(n.start)+' µs　时长 '+fmt(n.us)+' µs</div>')+(group?.ids.length>1?'<h3>同阶段通道</h3>'+siblings:'')+'<h3>帧内依赖</h3>'+(links||'未观察到')+'<h3>附件和显式纹理</h3>'+images+
  (n.quads?'<h3>交错顶点</h3><code>'+n.quads+' 笔 · 每笔 6 个顶点，7 个属性共用 1 个缓冲</code>':'')+
+ (n.quad_hold?'<code>第 '+n.quad_hold+' 笔后推迟切段，继续绘制四边形</code>':'')+
+ (n.overlay_prefix?.length?'<h3>九属性绘制</h3>'+n.overlay_prefix.map(([a,b])=>
+   '<code>第 '+(a===b?a:a+'–'+b)+' 笔　保留 RT1，禁止写入</code>').join(''):'')+
  (n.overlay?'<h3>颜色写入范围</h3>'+[[0,2],...n.overlay].map(([start,count],j)=>{
     const last=n.overlay[j]?.[0]??n.count;
     const range=last===start+1?last:(start+1)+'–'+last;
