@@ -293,6 +293,14 @@ class Metrics(unittest.TestCase):
 
 
 class Inputs(unittest.TestCase):
+    def test_last_pipeline_warmup_report(self):
+        lines = ["g3-pso-startup 92/251 failed=0\n", "g3-pso-startup 251/251 failed=1\n"]
+        self.assertEqual(battle.summarize(lines, 3101)["pso_startup"],
+                         dict(done=251, total=251, failed=1))
+        self.assertEqual(battle.summarize(lines[:1])["pso_startup"],
+                         dict(done=92, total=251, failed=0))
+        self.assertIsNone(battle.summarize([], 3101)["pso_startup"])
+
     def test_mac_clock_control_and_log(self):
         with mock.patch.dict(battle.os.environ, {"G3_MAC_FPS_LIMIT": "60"}):
             for limit in (None, 0, 24, 30, 40, 48, 60, 80, 120):

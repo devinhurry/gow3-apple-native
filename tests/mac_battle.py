@@ -81,6 +81,7 @@ HOST = re.compile(r"^Host frame (\d+): rendered ([\d.]+) FPS, Metal output ([\d.
 CORE_SPLIT = re.compile(r"^G3 core policy .*?\bsplit=(\d+)\b")
 HOST_SPLIT = re.compile(r"Mac Metal 4 ready on (.+?), split threshold (\d+|upstream)\s*$")
 FPS_LIMIT = re.compile(r"^Mac Play variable step: fps_limit=(0|24|30|40|48|60|80|120)\s*$")
+PSO_STARTUP = re.compile(r"^g3-pso-startup (\d+)/(\d+) failed=(\d+)\s*$")
 PRESENTED = re.compile(r"^Mac presentation at (\d+): (\d+\.\d+)(?: picture=(\d+) previous=(\d+) history=(\d+) spatial=([01]))?$")
 PIXEL = re.compile(r"^Mac pixel check at (\d+): (\d+) different, (\d+) outputs, ([\d.]+) FPS distinct, ([\d.]+) ms readback per output")
 REPLAY = re.compile(r"^Metal 4 replay at (\d+) \(60 outputs\): GPU ([\d.]+) ms, worker wait ([\d.]+) ms, ([\d.]+) passes, ([\d.]+) commits")
@@ -607,10 +608,19 @@ def pass_split_policy(lines):
 def summarize(lines, anchor=None):
     """Analyze complete intervals inside the selected battle; keep failure scope explicit."""
     lines = list(lines)
+    # Progress reports are cumulative. Keep the last observation even when
+    # startup stopped before the game reached the battle.
+    warmup = None
+    for line in reversed(lines):
+        if match := PSO_STARTUP.match(line):
+            done, total, failed = map(int, match.groups())
+            warmup = dict(done=done, total=total, failed=failed)
+            break
     if anchor is None:
         anchor = anchor_from_lines(lines)
     if anchor is None:
-        return {"anchor": None, "failures": ["battle anchor not observed"], "valid_window": False}
+        return {"anchor": None, "failures": ["battle anchor not observed"], "valid_window": False,
+                "pso_startup": warmup}
     start, end = anchor + WINDOW_START, anchor + WINDOW_END
     expected = expected_frames(anchor)
     replay, geometry, textures, cpu = [], [], [], []
@@ -729,6 +739,7 @@ def summarize(lines, anchor=None):
                    "evictions_per_output": mean(x[5] for x in textures),
                    "cached_mib": mean(x[6] for x in textures), "windows": len(textures), "frames": texture_frames}
     return {"anchor": anchor, "pass_split_policy": policy, "fps_limit": fps_limit,
+            "pso_startup": warmup,
             "window": {"first_output": start, "last_output": end,
             "complete": profile_frame >= end},
             "rates": {"host_rendered_slot_flag_fps": round(host_drawn / host_seconds, 3) if host_seconds else None,
@@ -1616,6 +1627,8 @@ def run_connected(args, sender, receiver, *, clear_library=None):
                    "trace_texture_usage":args.trace_texture_usage,
                    "gpu_encoder_sample_period": args.gpu_every, "encode_thread": args.encode_thread,
                    "sub_merge": args.sub_merge, "fps_limit_requested": args.fps_limit,
+                   "pso_manifest_requested": env.get("G3_PSO_MANIFEST") == "1",
+                   "pso_archive_requested": env.get("G3_PSO_ARCHIVE") == "1",
                    "diagnostic": bool(args.trace_texture_usage or args.gpu_every or args.capture_missing or args.cut_busy is not None
                                       or args.pass_split is not None or args.encode_thread is not None
                                       or args.sub_merge is not None or args.fps_limit is not None),

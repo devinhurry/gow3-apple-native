@@ -677,7 +677,41 @@ static int archiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<MTLLi
 - (void)prepareArchive:(NSArray *)pending;
 - (NSArray *)encode:(MTL4RenderPipelineDescriptor *)descriptor;
 - (NSArray *)encodeCompute:(MTL4ComputePipelineDescriptor *)descriptor;
+- (NSData *)descriptorKey:(NSString *)key description:(NSArray *)description;
 @end
+
+static int verifyRenderKeys(G3MetalPipelines *cache, id<MTLLibrary> library) {
+    MTL4RenderPipelineDescriptor *d=makeDescriptor(library,16);
+    d.colorAttachments[7].pixelFormat=MTLPixelFormatRGBA16Float;
+    NSMutableArray *recipe=[[cache encode:d] mutableCopy];
+    CHECK(recipe && [recipe[5] count]==31);
+    NSMutableArray *layouts=[recipe[5] mutableCopy];
+    recipe[5]=layouts;
+    for (NSNumber *rate in @[@0,@9,@10,@99,@100,@999,@1000,@9999,@10000,@65535]) {
+        layouts[30]=@[@2048,@2,rate];
+        NSData *expected=[NSJSONSerialization dataWithJSONObject:recipe options:0 error:nil];
+        CHECK([[cache descriptorKey:@"draw" description:recipe] isEqual:expected]);
+        CHECK([[cache descriptorKey:@"warm" description:recipe] isEqual:expected]);
+    }
+    layouts[30]=@[@2048,@2,@65536];
+    CHECK(![cache descriptorKey:@"draw" description:recipe]);
+    layouts[30]=@[@0,@1];
+    CHECK(![cache descriptorKey:@"draw" description:recipe]);
+    layouts[30]=@[@0,@1,@1];
+    [layouts addObject:layouts[30]];
+    CHECK(![cache descriptorKey:@"draw" description:recipe]);
+
+    // The Metal getter can materialize an empty vertex descriptor. Exercise
+    // the persisted no-descriptor form directly.
+    NSMutableArray *misc=[recipe[2] mutableCopy];
+    misc[11]=@0;
+    recipe[2]=misc;
+    recipe[4]=@[];
+    recipe[5]=@[];
+    NSData *expected=[NSJSONSerialization dataWithJSONObject:recipe options:0 error:nil];
+    CHECK([[cache descriptorKey:@"draw" description:recipe] isEqual:expected]);
+    return 0;
+}
 
 static int testNextBlend(void) {
     uint32_t c[1024]={[0x8e]=15,[0x8f]=15},sh[1024]={0};
@@ -1281,6 +1315,7 @@ int main(int argc, const char *argv[]) {
         CountingCompiler *realCounting = [CountingCompiler new];
         realCounting->realCompiler = compiler;
         G3MetalPipelines *real = cache(device, (id)realCounting, library, bytes, realURL);
+        CHECK(!verifyRenderKeys(real,library));
         id<MTLRenderPipelineState> p = [real pipelineForKey:@"real" descriptor:a error:&error];
         if (!p) fprintf(stderr, "Metal pipeline: %s\n", error.localizedDescription.UTF8String);
         CHECK(p != nil && p.reflection != nil);
