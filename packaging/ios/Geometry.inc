@@ -699,14 +699,25 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     return st;
 }
 
+// Bindings were resolved while the original draw was live. Open the
+// encoder before any table can change, even on an unexpected pass break.
+static BOOL g3LandParticleDepth(G3Pass *batch,id<MTLTexture> first,id<MTLTexture> second) {
+    if (!batch || !batch->openDepth) return YES;
+    BOOL ok=batch->openDepth(batch,first,second);
+    batch->openDepth=nil;
+    return ok;
+}
+
 - (BOOL)finishGeometry:(G3Reason)reason error:(NSError **)error {
     if (_pendingDepth && ![self landClear:error]) return NO;
     G3Pass *batch=_pass;
     if (!batch) return YES;
+    if (!g3LandParticleDepth(batch,nil,nil)) return NO;
     _pass=nil;
-    unsigned totalDraws=batch.draws+batch->motionPrefix+2*batch->particlePrefix;
-    // Cut thresholds count geometry as before, not the preceding post draw.
-    [_replay breakPass:reason draws:batch.draws];
+    unsigned totalDraws=batch.draws+batch->motionPrefix+2*batch->particlePrefix+batch->depthPrefix;
+    // Count the depth triangle once, at the actual encoder break. The
+    // fullscreen strips still do not contribute to geometry thresholds.
+    [_replay breakPass:reason draws:batch.draws+batch->depthPrefix];
     if (batch.depth) {
         g3DepthWritten(&_depthResolve,batch.depth,batch->stencilOnly);
         g3EndDepth(batch.encoder,!batch->stencilOnly,batch.stencil || batch->cleared,batch->discardDepth);
@@ -2016,6 +2027,53 @@ retryPipeline:
                 pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
                 if (second) pass.colorAttachments[1].loadAction=MTLLoadActionDontCare;
             }
+        }
+        // All argument tables, addresses and PSOs are ready. Delay only
+        // creation of the render encoder. The two following strips supply
+        // the real color owners. No borrowed draw or PM4 pointer escapes.
+        if (_particleDepth && batch->cleared && !color && !stencil && !second && !liveVS && !livePS &&
+            slot==16 && !batch.draws && !draw->samples_passed && !draw->gpu_predicate &&
+            !vertex.images && fragment.images==1 && !ib.contents && !draw->strip &&
+            draw->index_count==3 && draw->instances==1 && draw->width==640 && draw->height==360 &&
+            depth.width==640 && depth.height==360 && samples==1 && !probe &&
+            draw->vs==UINT64_C(0xcf6a05f1c69e5b08) && draw->ps==UINT64_C(0xcf6a05f19eaf8a09) &&
+            (control==0x16 || control==0x700716 || control==0x400416) &&
+            g3ParticleFillsAhead(draw->following,draw->remaining)) {
+            const uint32_t *t=fragment.descriptors+fragment.imageAt[0];
+            batch->particleSource=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
+            NSData *registers=[NSData dataWithBytes:c length:0x400*sizeof(uint32_t)];
+            NSData *viewport=[NSData dataWithBytes:vp length:6*sizeof(float)];
+            batch.commands=commands;
+            batch->openDepth=^BOOL(G3Pass *b,id<MTLTexture> first,id<MTLTexture> secondView) {
+                if (first) {
+                    pass.supportColorAttachmentMapping=YES;
+                    for (unsigned i=0;i<2;i++) {
+                        pass.colorAttachments[i].texture=i ? secondView : first;
+                        pass.colorAttachments[i].loadAction=MTLLoadActionDontCare;
+                        pass.colorAttachments[i].storeAction=MTLStoreActionStore;
+                    }
+                    [set addAllocation:first];
+                    [set addAllocation:secondView.parentTexture];
+                }
+                id<MTL4RenderCommandEncoder> enc=[commands renderCommandEncoderWithDescriptor:pass];
+                if (!enc) return NO;
+                g3OrderDraw(enc,YES);
+                g3ProfileStart(enc,'R',pass);
+                g3ProfileProgram(enc,"first-ps",UINT64_C(0xcf6a05f19eaf8a09),640,360,1);
+                [enc setArgumentTable:v atStages:MTLRenderStageVertex];
+                [enc setArgumentTable:f atStages:MTLRenderStageFragment];
+                G3Draw state={.context=registers.bytes,.width=640,.height=360,.dirty=UINT32_MAX};
+                if (!g3ApplyDraw(enc,pipeline,depthState,&state,viewport.bytes,symmetric,b.depth,b->logicalDepth))
+                    return NO;
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:offsets.vertex vertexCount:3
+                      instanceCount:1 baseInstance:offsets.instance];
+                G3_GRAPH(fprintf(g3GraphFile,"draw cf6a05f1c69e5b08 cf6a05f19eaf8a09 3 1 0 0\n"));
+                b.encoder=enc;
+                b.draws=1;
+                return YES;
+            };
+            _pass=batch;
+            return YES;
         }
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,G3IxRenderEncoder,__LINE__);

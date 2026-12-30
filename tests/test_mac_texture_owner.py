@@ -29,7 +29,7 @@ class MacTextureOwner(unittest.TestCase):
             (temp / "OwnerHelpers.inc").write_text(
                 part(screen, "static id<MTLTexture> g3BGR(", "static void requestDraw("))
             (temp / "OwnerFinish.inc").write_text(part(
-                geo, "- (BOOL)finishGeometry:(G3Reason)", "// Start a new encoder"))
+                geo, "static BOOL g3LandParticleDepth(", "// Start a new encoder"))
             (temp / "OwnerCopy.inc").write_text(part(
                 (IOS / "Material.inc").read_text(), "- (id<MTLTexture>)readableCopy:", "- (id<MTLTexture>)groupMaterial:"))
             (temp / "OwnerResolve.inc").write_text(part(

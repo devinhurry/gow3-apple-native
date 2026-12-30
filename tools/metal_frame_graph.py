@@ -308,12 +308,23 @@ def stage(n, main_colors):
         if (colors[0]["load"] == 1 and colors[0]["format"] == 80 and len(bindings) == 1
                 and bindings[0]["role"] == "ps" and bindings[0]["slot"] == 1 and bindings[0]["depth"] == 32):
             return "颜色分级（片上读取）"
-    if shader == "2bde139bde4ef56e" and n["draws"]:
-        require(len(n["draws"]) >= 2 and len(colors) == 2 and depth and depth["load"] == 1 and
+    particle_depth = shader == "cf6a05f19eaf8a09" and bool(colors)
+    if particle_depth or (shader == "2bde139bde4ef56e" and n["draws"]):
+        offset = int(particle_depth)
+        require(len(n["draws"]) >= 2+offset and len(colors) == 2 and depth and depth["load"] == 1+offset and
                 all(i["load"] == 0 and i["format"] == 80 for i in colors) and
                 len({i["root"] for i in colors + [depth]}) == 3 and
-                all(d["ps"] == shader and d["indices"] == 4 and not d["bindings"] for d in n["draws"][:2]),
-                "Invalid particle pass prefix")
+                all(d["ps"] == "2bde139bde4ef56e" and d["indices"] == 4 and not d["bindings"]
+                    for d in n["draws"][offset:offset+2]), "Invalid particle pass prefix")
+        if particle_depth:
+            stencil = next((i for i in images if i["role"] == "stencil"), None)
+            first = n["draws"][0]
+            require(stencil and stencil["root"] == depth["root"] and stencil["load"] == 2 and
+                    first["indices"] == 3 and len(first["bindings"]) == 1 and
+                    first["bindings"][0]["role"] == "ps" and first["bindings"][0]["format"] == 260 and
+                    first["bindings"][0]["root"] not in {i["root"] for i in images},
+                    "Invalid particle depth input")
+            return "深度生成、双目标填充与粒子绘制" if n["count"] > 3 else "深度生成与双目标填充"
         return "双目标填充与粒子绘制" if n["count"] > 2 else "双目标填充（未接入粒子）"
     if shader == "2bde139bde4ef56e" and joined_output(n):
         return "全屏填充与输出转换"

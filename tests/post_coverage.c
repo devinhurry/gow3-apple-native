@@ -73,6 +73,22 @@ static void output_pass(void) {
     words[6]&=~1u;
     words[3]=0xc0014600;
     assert(!g3PostDrawAhead(words,9,3));
+    uint32_t two[]={0xc0017900,0x242,0x11,0xc0012d00,3,2,0xc0016900,0x31c,0x28e28,0xc0012d00,3,2};
+    assert(g3ParticleFillsAhead(two,12));
+    for (unsigned n=0;n<12;n++) assert(!g3ParticleFillsAhead(two,n));
+    for (unsigned i=0;i<12;i+=3) {
+        two[i]|=1;
+        assert(!g3ParticleFillsAhead(two,12));
+        two[i]&=~1u;
+    }
+    two[4]=4;
+    assert(!g3ParticleFillsAhead(two,12));
+    two[4]=3;
+    two[8]=0x28828;
+    assert(!g3ParticleFillsAhead(two,12));
+    two[8]=0x28e28;
+    two[0]=0xc0014600;
+    assert(!g3ParticleFillsAhead(two,12));
     G3Draw first=fill;
     first.format=0x28828;
     assert(!g3FillPair(&first,&fill));

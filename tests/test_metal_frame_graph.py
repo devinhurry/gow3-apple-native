@@ -37,6 +37,25 @@ def fixture(trace=TRACE, log=LOG):
 
 
 class FrameGraph(unittest.TestCase):
+    def test_particle_depth_requires_distinct_input_and_stencil_clear(self):
+        source = dict(role="ps", format=260, root=4)
+        node = dict(kind="R", count=3, programs=[dict(op="first-ps", shader="cf6a05f19eaf8a09")],
+                    images=[dict(role="color", format=80, load=0, root=i) for i in (1, 2)] +
+                           [dict(role=r, load=2, root=3) for r in ("depth", "stencil")],
+                    draws=[dict(ps="cf6a05f19eaf8a09", indices=3, bindings=[source])] +
+                          [dict(ps="2bde139bde4ef56e", indices=4, bindings=[]) for _ in range(2)])
+        self.assertEqual(graph.stage(node, set()), "深度生成与双目标填充")
+        node["count"] += 1
+        node["draws"].append(dict(ps="30e354c9fa8dbe71"))
+        self.assertEqual(graph.stage(node, set()), "深度生成、双目标填充与粒子绘制")
+        source["root"] = 1
+        with self.assertRaises(ValueError):
+            graph.stage(node, set())
+        source["root"] = 4
+        node["images"][-1]["load"] = 1
+        with self.assertRaises(ValueError):
+            graph.stage(node, set())
+
     def test_particle_prefix_requires_two_full_strips_and_depth(self):
         node = dict(kind="R", count=3, programs=[dict(op="first-ps", shader="2bde139bde4ef56e")],
                     images=[dict(role="color", format=80, load=0, root=i) for i in (1, 2)] +

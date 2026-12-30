@@ -67,6 +67,22 @@ class FixedReplay(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "grade")
 
+    def test_particle_depth_includes_stencil_and_requires_three_draws(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                n = int(job == "3675")
+                lines.append(f"fixed particle-depth={job} joins={n} bytes={n*2995200} colorViews=3")
+            lines.append(line.replace("variants=5", "variants=1"))
+        window = [675, 30, 2, 2]
+        r = battle.fixed_receipt(lines, window, "particle-depth")
+        self.assertEqual(r["active"]["frames"], 1)
+        for old, new in (("bytes=2995200", "bytes=2764800"), ("draws=5", "draws=2"),
+                         ("joins=1", "joins=0"), ("colorViews=3", "colorViews=2")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "particle-depth")
+
     def test_particles_require_draws_and_both_colors_and_depth(self):
         lines = []
         for line in recording():
