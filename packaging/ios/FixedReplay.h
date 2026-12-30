@@ -56,6 +56,8 @@ static inline G3FixedVariation g3FixedVariation(const uint32_t *live,const uint3
 #ifdef __OBJC__
 #import <Metal/Metal.h>
 NSData *g3FixedLibrary(NSURL *url);
+NSArray<NSData *> *g3FixedAlphaData(const void *base,NSUInteger length);
+void g3FixedAlphaVariants(id<MTLRenderPipelineState> pipeline,NSArray *variants);
 BOOL g3FixedActive(void);
 BOOL g3FixedCompareDepth(void);
 BOOL g3FixedCompareGrade(void);

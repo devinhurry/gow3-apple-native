@@ -52,6 +52,39 @@ class FixedReplay(unittest.TestCase):
                             root / "tests/post_coverage.c", "-o", exe], check=True)
             subprocess.run([exe], check=True)
 
+    def test_alpha_trials_compare_both_raw_planes_and_distinguish_uncovered_jobs(self):
+        rows = []
+        for line in recording("verify"):
+            if line.startswith("fixed sample="):
+                continue
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                variants = int(job == "3675")
+                for i, order in enumerate(("OGU", "UGO", "GUO", "OUG", "UOG")):
+                    for arm in order:
+                        diff = int(i > 0 and arm == "O")
+                        rows.append(f"fixed alpha={job} round={i} arm={arm} variants={variants} ms=1.000000 "
+                                    f"scene={diff} output=0 sceneLive=2 outputLive=1")
+                for pair in ("OG", "OU", "GU"):
+                    split = int(pair != "GU")
+                    rows.append(f"fixed alphaPair={job} pair={pair} scene={split} scenePeak={split} "
+                                "output=0 outputPeak=0")
+            rows.append(line)
+        window = [675, 30, 2, 2]
+        result = battle.fixed_receipt(rows, window, "alpha")
+        self.assertEqual(result["covered"], 1)
+        self.assertEqual(result["repeat_summary"]["O"]["scene"], 4)
+        self.assertEqual(result["repeat_summary"]["G"]["scene"], 0)
+        self.assertEqual(result["distances"]["GU"]["scene"], 0)
+        for old, new in [("variants=1", "variants=0"), ("round=1 arm=U", "round=1 arm=O"),
+                         ("scene=1 output=0", "scene=5 output=0"), ("scenePeak=1", "scenePeak=256"),
+                         ("scenePeak=1", "scenePeak=0"), ("scene=0 scenePeak=0", "scene=3 scenePeak=1"),
+                         ("round=2 arm=G variants=1", "round=2 arm=G variants=2")]:
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                battle.fixed_receipt([s.replace(old, new) for s in rows], window, "alpha")
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(rows[:-1], window, "alpha")
+
     def test_origin_distinguishes_prefix_evidence_from_an_unstable_pass(self):
         rows = []
         for line in recording("isolate"):

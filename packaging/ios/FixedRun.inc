@@ -361,7 +361,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         // The host checks the final sample against the selected window.
         FIXED_REQUIRE(start<=2820 && stride && count && count<=720 && groups && groups<=16);
         const char *mode=getenv("G3_FIXED_CONTROL");
-        FIXED_REQUIRE(!mode || !strcmp(mode,"origin") || !strcmp(mode,"clear") || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"graph") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
+        FIXED_REQUIRE(!mode || !strcmp(mode,"alpha") || !strcmp(mode,"origin") || !strcmp(mode,"clear") || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"graph") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
                       !strcmp(mode,"grade") || !strcmp(mode,"composite") || !strcmp(mode,"resolve") || !strcmp(mode,"shadow") || !strcmp(mode,"output") || !strcmp(mode,"exposure") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
@@ -375,7 +375,9 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     const char *control=getenv("G3_FIXED_CONTROL");
     if (control && !strcmp(control,"clear")) f->foldedClears=[NSMutableIndexSet indexSet];
     if (control && !strcmp(control,"origin")) f->originDraws=[NSMutableData data];
-    f->isolate=f->originDraws || (control && !strcmp(control,"isolate"));
+    f->alpha=control && !strcmp(control,"alpha");
+    FIXED_REQUIRE(f->alpha==!!getenv("G3_FIXED_ALPHA"));
+    f->isolate=f->alpha || f->originDraws || (control && !strcmp(control,"isolate"));
     f->compareShadow=control && !strcmp(control,"shadow");
     f->compareResolve=f->compareShadow || (control && !strcmp(control,"resolve"));
     f->compareComposite=control && !strcmp(control,"composite");
@@ -815,7 +817,14 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
             FIXED_REQUIRE(r.a[0]==(MTLStageDispatch|MTLStageBlit));
             if (!variant) continue;
         }
-        if (!f->motionPasses && !g3FixedUsesPostColor() && r.op==(f->compareLoads ? RO_RE_BEGIN : RO_R_PSO)) {
+        if (f->alpha && r.op==RO_R_PSO) {
+            NSArray *choices=objc_getAssociatedObject(rec_id(r.a[0]),&fixedAlphaKey);
+            if (choices) {
+                FIXED_REQUIRE(raw && !variant && f->alphaArm<=2);
+                ++changed;
+                if (f->alphaArm) r.a[0]=(uintptr_t)(__bridge void *)choices[f->alphaArm-1];
+            }
+        } else if (!f->motionPasses && !g3FixedUsesPostColor() && r.op==(f->compareLoads ? RO_RE_BEGIN : RO_R_PSO)) {
             id alt=objc_getAssociatedObject(rec_id(r.a[0]),&fixedVariantKey);
             if (alt) {
                 ++changed;
@@ -978,6 +987,7 @@ static void fixedClearFailure(id<MTLResidencySet> set,id<MTLBuffer> live,id<MTLB
 }
 
 #include "FixedOrigin.inc"
+#include "FixedAlpha.inc"
 
 static void fixedFinish(id<MTLResidencySet> arena) {
     G3FixedFrame *f=fixedFrame;
@@ -1026,6 +1036,15 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     NSUInteger j=1;
     while (j<bytes/4 && pixel[j]==pixel[0]) ++j;
     FIXED_REQUIRE(j<bytes/4 || !f->scene);
+    fprintf(stderr,"fixed frame=%llu commands=%lu buffers=%u passes=%u draws=%u dispatches=%u writes=%lu\n",
+            f->job,f->calls.length/sizeof(rec_t),f->buffers,f->passes,f->draws,f->dispatches,f->written.count);
+    if (f->alpha) {
+        fixedAlphaTrial(set,reference,readback);
+        fixedCopy(live,YES,nil);
+        fprintf(stderr,"fixed end=%llu sceneBindings=1\n",f->job);
+        fixedFrame=nil;
+        return;
+    }
     unsigned variants=0,binds=0;
     NSMutableArray *baseline=nil;
     NSUInteger checked=0;
@@ -1037,8 +1056,6 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     __attribute__((objc_precise_lifetime)) NSMutableData *sceneMask=f->originDraws ? [NSMutableData dataWithLength:bytes/4] : nil;
     uint8_t *rawPixels=sceneMask.mutableBytes;
     NSMutableData *first=f->isolate ? [NSMutableData dataWithLength:readBytes] : nil;
-    fprintf(stderr,"fixed frame=%llu commands=%lu buffers=%u passes=%u draws=%u dispatches=%u writes=%lu\n",
-            f->job,f->calls.length/sizeof(rec_t),f->buffers,f->passes,f->draws,f->dispatches,f->written.count);
     if (f->foldedClears) @autoreleasepool {
         NSUInteger samples=fixedCheckClears(set);
         FIXED_REQUIRE(!!samples==!!f->foldedClears.count);

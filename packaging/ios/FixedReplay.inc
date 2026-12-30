@@ -22,7 +22,8 @@ enum { G3FixedState=0x20000 };
 @public
     uint64_t job,reuseThrough;
     id<MTLTexture> pendingLoad;
-    BOOL compareLoads,isolate;
+    BOOL compareLoads,isolate,alpha;
+    unsigned alphaArm;
     // PM4 producer only, read after rec_drain.
     BOOL skippedDepthProducer;
     unsigned keptDepthComputes;
@@ -72,6 +73,12 @@ enum { G3FixedState=0x20000 };
 static G3FixedFrame *fixedFrame;
 static char fixedVariantKey;
 #define FIXED_REQUIRE(x) do { if (!(x)) g3RecordFatal("fixed replay failed at %s:%d: %s",__FILE__,__LINE__,#x); } while (0)
+
+static char fixedAlphaKey;
+void g3FixedAlphaVariants(id<MTLRenderPipelineState> pipeline,NSArray *variants) {
+    FIXED_REQUIRE(pipeline && variants.count==2 && variants[0]!=variants[1] && ![variants containsObject:pipeline]);
+    objc_setAssociatedObject(pipeline,&fixedAlphaKey,variants,OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
 
 BOOL g3FixedActive(void) { return fixedFrame!=nil; }
 

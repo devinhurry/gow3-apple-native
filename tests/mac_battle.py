@@ -1006,6 +1006,67 @@ def clear_failure(lines):
     return result or None
 
 
+def alpha_frame(take, job, groups, commands):
+    samples = {arm: [] for arm in "OGU"}
+    pairs = {}
+    variants = set()
+    order = ("OGU", "UGO", "GUO", "OUG", "UOG", "GOU")
+    for i in range(1 + 2 * groups):
+        for arm in order[i % len(order)]:
+            row = take(rf"fixed alpha={job} round={i} arm={arm} variants=(\d+) ms=(\d+\.\d+) "
+                       r"scene=(\d+) output=(\d+) sceneLive=(\d+) outputLive=(\d+)")
+            variants.add(int(row[1]))
+            ms = float(row[2])
+            counts = list(map(int, row.groups()[2:]))
+            if max(counts) > 921600 or not 0 < ms < 1000 or (not i and any(counts[:2])):
+                raise ValueError("Invalid alpha replay sample")
+            sample = dict(zip(("scene", "output", "scene_live", "output_live"), counts), ms=ms)
+            if i:
+                for plane in ("scene", "output"):
+                    key = plane + "_live"
+                    a, b = samples[arm][0][key], sample[key]
+                    if not abs(a-b) <= sample[plane] <= a+b:
+                        raise ValueError("Inconsistent alpha repeat distances")
+            samples[arm].append(sample)
+    if len(variants) != 1 or max(variants) > commands:
+        raise ValueError("Alpha variant count changed")
+    for pair in ("OG", "OU", "GU"):
+        row = take(rf"fixed alphaPair={job} pair={pair} scene=(\d+) scenePeak=(\d+) output=(\d+) outputPeak=(\d+)")
+        item = dict(zip(("scene", "scene_peak", "output", "output_peak"), map(int, row.groups())))
+        for plane in ("scene", "output"):
+            a, b = (samples[arm][0][plane + "_live"] for arm in pair)
+            peak = item[plane + "_peak"]
+            if (not abs(a-b) <= item[plane] <= min(a+b, 921600)
+                    or peak > 255 or bool(peak) != bool(item[plane])):
+                raise ValueError("Inconsistent alpha arm distances")
+        pairs[pair] = item
+    for key in pairs["OG"]:
+        distances = [p[key] for p in pairs.values()]
+        if 2*max(distances) > sum(distances):
+            raise ValueError("Inconsistent alpha triangle")
+    take(rf"fixed end={job} sceneBindings=1")
+    return dict(variants=variants.pop(), samples=samples, pairs=pairs)
+
+
+def alpha_receipt(anchor, frames):
+    covered = [f for f in frames if f["variants"]]
+    if not covered:
+        raise ValueError("No paired alpha pipeline in the requested window")
+    summary = {}
+    for arm in "OGU":
+        repeats = [s for f in covered for s in f["samples"][arm][1:]]
+        summary[arm] = dict(repeats=len(repeats),
+                            varying=sum(bool(s["scene"]) for s in repeats),
+                            scene=sum(s["scene"] for s in repeats),
+                            output=sum(s["output"] for s in repeats))
+    distances = {}
+    for pair in ("OG", "OU", "GU"):
+        rows = [f["pairs"][pair] for f in covered]
+        distances[pair] = {key: (max if key.endswith("_peak") else sum)(s[key] for s in rows)
+                           for key in rows[0]}
+    return dict(anchor=anchor, frames=frames, covered=len(covered), repeat_summary=summary, distances=distances)
+
+
 def fixed_receipt(lines, window, control=None, *, samples=1):
     """Accept every requested job, including the no-ray A/A controls, or fail."""
     start, stride, count, groups = window
@@ -1038,6 +1099,9 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
         commands, buffers, passes, draws, dispatches, writes = map(int, header.groups())
         if direct[job] != 1 or not all((buffers, passes, draws, writes)) or commands < draws + passes + dispatches:
             raise ValueError(f"missing complete frame or unique direct output for job {job}")
+        if control == "alpha":
+            frames.append(dict(job=job, draws=draws, **alpha_frame(take, job, groups, commands)))
+            continue
         timings = []
         variants = set()
         restored = set()
@@ -1230,6 +1294,8 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
             frames[-1].update(loads=loads, attachment_pixels=checked, scene_bindings=binds)
     if stream:
         raise ValueError("unexpected extra fixed replay records")
+    if control == "alpha":
+        return alpha_receipt(anchor, frames)
 
     if control in ("isolate", "origin", "verify", "graph"):
         repeats = [r for f in frames for r in f["raw"][1:]]
@@ -1578,6 +1644,18 @@ def run_connected(args, sender, receiver, *, clear_library=None):
             env["G3_FIXED_CLEAR_LIBRARY"] = str(clear_library)
         if args.fixed_control:
             env["G3_FIXED_CONTROL"] = args.fixed_control
+        if args.fixed_control == "alpha":
+            trial = args.fixed_alpha.resolve(strict=True)
+            if b"G3_FIXED_ALPHA" not in binary.read_bytes() or trial.stat().st_size > 32 << 20:
+                raise ValueError("Invalid alpha trial or missing Mac probe")
+            bundle_data = plistlib.loads(trial.read_bytes())
+            for name in ("gradient", "uniform"):
+                if hashlib.sha256(bundle_data[name]).digest() != bundle_data[name + "Digest"]:
+                    raise ValueError("Alpha trial library digest mismatch")
+            receipts = {k: bundle_data[k].hex() for k in ("original", "gradientDigest", "uniformDigest")}
+            if len(set(receipts.values())) != 3 or any(len(v) != 64 for v in receipts.values()):
+                raise ValueError("Expected three distinct alpha libraries")
+            env["G3_FIXED_ALPHA"] = str(trial)
         env.update(fixed_environment(binary, shaders, pair, args.fixed_rays, args.fixed_window))
     if args.frame_graph:
         if b"frame-graph.trace" not in binary.read_bytes():
@@ -1745,6 +1823,8 @@ def run_connected(args, sender, receiver, *, clear_library=None):
                 if args.graph_reuse and graph["snapshot"] > 1 and not graph["reused"]:
                     raise ValueError("multiple snapshots but no verified reuse")
     if args.fixed_window:
+        if args.fixed_control == "alpha":
+            result["alpha_libraries"] = receipts
         packages = [pair, Path(args.fixed_rays[1])] if args.fixed_rays else [pair]
         result.update(diagnostic=True, fixed_window=args.fixed_window, fixed_control=args.fixed_control,
                       fixed_sha256=[plistlib.loads(path.read_bytes())["shader_image_sha256"].hex()
@@ -1849,6 +1929,7 @@ def main(argv=None):
     rays.add_argument("--ray-compare", metavar="LIB", help="time the filter chain with alternating ABBA jobs")
     rays.add_argument("--fixed-rays", nargs=2, metavar=("GREY_IMAGE", "GREY_PAIR"),
                       help="replay identical complete Metal frames using the other package's ray filters")
+    rays.add_argument("--fixed-alpha", type=Path, help="compare paired array gradients and whole-quad shading from alpha_trial.py")
     add_fixed_controls(live, rays)
     live.add_argument("--gpu-every", type=int, default=0,
                       help="diagnostic run with encoder GPU timestamps every N PM4 jobs")
@@ -1902,6 +1983,8 @@ def main(argv=None):
                 return 0 if receipt["complete"] else 1
             print(json.dumps(summarize(f), ensure_ascii=False, indent=2))
         return 0
+    if args.fixed_alpha:
+        args.fixed_control = "alpha"
     if args.tile_resolve and (not args.two_sample or args.render_graph not in ("mixed", "strict")):
         parser.error("--tile-resolve requires --two-sample and --render-graph mixed or strict")
     if args.graph_reuse and args.render_graph not in ("mixed", "strict"):

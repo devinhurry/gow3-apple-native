@@ -33,6 +33,10 @@ def bridge(deps, work):
     target = deps / "shaders-iphoneos/gcn/gcn_build_id.h"
     if host.read_bytes() != target.read_bytes():
         raise ValueError("Different host and iPhone GCN cache IDs")
+    return host_reader(deps, work)
+
+
+def host_reader(deps, work):
     path = work / "prebake.dylib"
     subprocess.run(["xcrun", "-sdk", "macosx", "clang++", "-std=c++23", "-O2", "-dynamiclib",
                     "-I", deps/"ps4-native-mac/3rdparty/gcn-recompiler/include",

@@ -403,7 +403,7 @@ def convert(a, work):
                     for path in a.capture]
     combined, resolver.fragments, stats = spartan_shaders.generate(
         work, a.deps, a.cache, a.jobs, a.dump, required, entries[index.MEMBER], resolver,
-        *shader_requests(pipes, resolver), uniform_alpha=a.uniform_alpha)
+        *shader_requests(pipes, resolver), uniform_alpha=a.uniform_alpha, gradient_alpha=a.gradient_alpha)
     return probe(a, work, pipes, pins, native, resolver, observations, combined, stats)
 
 
@@ -495,7 +495,10 @@ def main():
     for name in ("spm", "touchnx", "image", "pair", "deps", "work", "dump", "requirements", "cache", "out"):
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=6)
-    parser.add_argument("--uniform-alpha", action="store_true",
+    alpha = parser.add_mutually_exclusive_group()
+    alpha.add_argument("--gradient-alpha", action="store_true",
+                       help="Compute array texture gradients before the verified 1× alpha branch")
+    alpha.add_argument("--uniform-alpha", action="store_true",
                         help="Experimentally shade whole quads before discard in the verified 1× material")
     parser.add_argument("--capture", type=Path, action="append", default=[],
                         help="Compare immutable demand descriptors without adding them to the predictions")

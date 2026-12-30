@@ -98,12 +98,50 @@ def uniform_alpha_sampling(source):
     return source[:begin] + source[body:otherwise] + source[kill.start():]
 
 
+def gradient_alpha_sampling(source):
+    """Keep the alpha branch. Compute only the array UV gradients before it."""
+    if index.sha(source) != ALPHA_SOURCE:
+        raise ValueError("Unexpected single-sample alpha shader")
+    kill, = re.finditer(rb"^    if \((_\d+)\)\n    \{\n        discard_fragment\(\);", source, re.M)
+    guard = b"    if (!" + kill[1] + b")\n    {\n"
+    begin = source.index(guard, 0, kill.start())
+    body = begin + len(guard)
+    sample, = re.finditer(rb"fs_img6\.sample\(fs_samp5, (_\d+)\.xy, uint\(rint\(\1\.z\)\)\)", source)
+    if not body < sample.start() < source.index(b"    else\n", body, kill.start()):
+        raise ValueError("Array lookup is outside the audited alpha branch")
+
+    # Walk the generated single-assignment expressions backwards. Leave the
+    # depth read and all other texture operations under their original guard.
+    needed = {sample[1]}
+    moved, kept = [], []
+    for line in reversed(source[body:sample.start()].splitlines(keepends=True)):
+        declaration = re.fullmatch(rb"        (?:float[234]?|uint) (_\d+) = (.+);\n", line)
+        if not declaration or declaration[1] not in needed:
+            kept.append(line)
+            continue
+        if re.search(rb"fs_img|\.read\(|\.sample\(|ssbo_|push_data", declaration[2]):
+            raise ValueError("Unexpected resource dependency in array coordinates")
+        needed.remove(declaration[1])
+        needed.update(re.findall(rb"\b_\d+\b", declaration[2]))
+        moved.append(line[4:])
+    if not moved or any(not re.search(rb"\b" + n + rb"\b", source[:begin]) for n in needed):
+        raise ValueError("Unresolved array coordinate dependency")
+    uv = sample[1] + b".xy"
+    gradients = (b"    float2 g3_dx = dfdx(" + uv + b");\n"
+                 b"    float2 g3_dy = dfdy(" + uv + b");\n")
+    return (source[:begin] + b"".join(reversed(moved)) + gradients + guard +
+            b"".join(reversed(kept)) + sample[0][:-1] + b", gradient2d(g3_dx, g3_dy))" +
+            source[sample.end():])
+
+
 def generate(work, deps, cache, jobs, dump, requirements, span, resolver, requests, missing_vs,
-             *, uniform_alpha=False):
+             *, uniform_alpha=False, gradient_alpha=False):
     """Prepend exact specializations. Keep the generic routes for all other draws."""
     import merge_prebakes
     import verify_prebake
 
+    if gradient_alpha and uniform_alpha:
+        raise ValueError("Choose one alpha sampling experiment")
     base = work / "original.bin"
     with base.open("wb") as stream:
         for block in span.chunks():
@@ -131,8 +169,8 @@ def generate(work, deps, cache, jobs, dump, requirements, span, resolver, reques
                 selected[m, fmt] = existing.pop()
                 continue
             for sha, (blob, src, single) in generated.items():
-                if uniform_alpha and single and m.program == ALPHA_FRAGMENT:
-                    src = uniform_alpha_sampling(src)
+                if (gradient_alpha or uniform_alpha) and single and m.program == ALPHA_FRAGMENT:
+                    src = gradient_alpha_sampling(src) if gradient_alpha else uniform_alpha_sampling(src)
                     changed_alpha.add(sha)
                 digest = index.sha(src)
                 if digest not in compiled:
@@ -144,7 +182,7 @@ def generate(work, deps, cache, jobs, dump, requirements, span, resolver, reques
             # Pipeline selection must use the same post-rewrite digest as the compiler.
             selected[m, fmt] = {objects[sha]["source"] for sha in generated}
         print(f"Compiling {len(compiled)} distinct iPhoneOS Metal 4 libraries", file=sys.stderr, flush=True)
-        if uniform_alpha and not changed_alpha:
+        if (gradient_alpha or uniform_alpha) and not changed_alpha:
             raise ValueError("No matching 1× alpha specialization was generated")
         libraries = {}
         for i, (digest, future) in enumerate(compiled.items(), 1):
@@ -166,8 +204,8 @@ def generate(work, deps, cache, jobs, dump, requirements, span, resolver, reques
     report.update(single_sample=sum(bool(o.get("single_sample")) for o in inspection["objects"]),
                   requests=len(requests), programs=len(codes), fixed_only=len(requests)-len(selected),
                   unresolved=sum(v is None for v in selected.values()))
-    if uniform_alpha:
-        report["uniform_alpha"] = len(changed_alpha)
+    if uniform_alpha or gradient_alpha:
+        report["gradient_alpha" if gradient_alpha else "uniform_alpha"] = len(changed_alpha)
     vertex_objects = vertices(work, deps, work/"fragment.dylib", metal, dump, requirements, missing_vs)
     banks = [extra, base]
     stats = dict(fragments=report)

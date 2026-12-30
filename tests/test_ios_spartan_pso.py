@@ -24,6 +24,32 @@ def key(mask=15, blend=0, samples=1):
 
 
 class SpartanPSO(unittest.TestCase):
+    def test_gradient_moves_only_coordinate_math_and_keeps_reads_guarded(self):
+        header = b"    float _1 = input.x;\n    if (!_4)\n    {\n"
+        depth = b"        float _2 = fs_img4.read(pos, 0u).x;\n"
+        body = (b"        float _3 = _1 * 2.0;\n" + depth +
+                b"        float3 _5 = float3(_3, _1, _3);\n")
+        sample = b"        float4 _6 = fs_img6.sample(fs_samp5, _5.xy, uint(rint(_5.z)));\n"
+        tail = (b"    }\n    else\n    {\n        other();\n    }\n"
+                b"    if (_4)\n    {\n        discard_fragment();\n    }\n")
+        source = header + body + sample + tail
+        with patch.object(fragments, "ALPHA_SOURCE", hashlib.sha256(source).digest()):
+            result = fragments.gradient_alpha_sampling(source)
+            with self.assertRaisesRegex(ValueError, "alpha shader"):
+                fragments.gradient_alpha_sampling(source + b" ")
+        before, after = result.split(b"    if (!_4)\n")
+        self.assertIn(b"_3 = _1 * 2.0;", before)
+        self.assertIn(b"_5 = float3(_3, _1, _3);", before)
+        self.assertIn(b"dfdx(_5.xy)", before)
+        self.assertIn(b"dfdy(_5.xy)", before)
+        self.assertNotIn(b"fs_img", before)
+        self.assertEqual(after, b"    {\n" + depth +
+                         sample.replace(b"));\n", b"), gradient2d(g3_dx, g3_dy));\n") + tail)
+        for changed in (source.replace(b"_3, _1,", b"_3, _2,"), source.replace(b"_3, _1,", b"_3, _9,")):
+            with patch.object(fragments, "ALPHA_SOURCE", hashlib.sha256(changed).digest()):
+                with self.assertRaisesRegex(ValueError, "dependency"):
+                    fragments.gradient_alpha_sampling(changed)
+
     def test_uniform_alpha_retains_discard_and_earlier_branch(self):
         earlier = b"    if (!_2)\n    {\n        v = uv;\n    }\n"
         samples = b"    {\n        value = tex.sample(s, v);\n    }\n"
