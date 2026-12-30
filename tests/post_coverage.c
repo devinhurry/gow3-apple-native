@@ -40,25 +40,58 @@ static void grade(void) {
 
 static void output_pass(void) {
     uint32_t words[]={0x80000000,0xc0001000,0,0xc0016900,0x318,0,0xc0012d00,4,2};
-    assert(g3OutputStripAhead(words,9));
-    for (unsigned n=0;n<9;++n) assert(!g3OutputStripAhead(words,n));
+    assert(g3PostDrawAhead(words,9,4));
+    for (unsigned n=0;n<9;++n) assert(!g3PostDrawAhead(words,n,4));
     for (unsigned op=0;op<256;++op) {
         words[3]=0xc0010000|(op<<8);
-        assert(g3OutputStripAhead(words,9)==(op==0x10 || op==0x69 || op==0x76 || op==0x79));
+        assert(g3PostDrawAhead(words,9,4)==(op==0x10 || op==0x69 || op==0x76 || op==0x79));
     }
     words[3]=0xc0016901;
-    assert(!g3OutputStripAhead(words,9));
+    assert(!g3PostDrawAhead(words,9,4));
     words[3]&=~1u;
     words[4]=0x400;
-    assert(!g3OutputStripAhead(words,9));
+    assert(!g3PostDrawAhead(words,9,4));
     words[4]=0;
     words[6]|=1;
-    assert(!g3OutputStripAhead(words,9));
+    assert(!g3PostDrawAhead(words,9,4));
     words[6]&=~1u;
     words[7]=3;
-    assert(!g3OutputStripAhead(words,9));
+    assert(!g3PostDrawAhead(words,9,4));
     G3Draw fill={.address=256,.width=1280,.height=720,.color_samples=1,.format=0x28e28,
                  .vs=0x2bde139b2d7fe5be,.ps=0x2bde139bde4ef56e};
+    assert(!g3PostDrawAhead(words,9,3));
+    words[4]=0x31c;
+    words[5]=0x28e28;
+    assert(g3PostDrawAhead(words,9,3));
+    uint32_t edits[]={0xc0026900,0x31b,0,0x28e28,0xc0016900,0x31c,0x28828,0xc0012d00,3,2};
+    assert(!g3PostDrawAhead(edits,10,3));
+    edits[5]=0x31d;
+    assert(g3PostDrawAhead(edits,10,3));
+    for (unsigned n=0;n<9;++n) assert(!g3PostDrawAhead(words,n,3));
+    words[6]|=1;
+    assert(!g3PostDrawAhead(words,9,3));
+    words[6]&=~1u;
+    words[3]=0xc0014600;
+    assert(!g3PostDrawAhead(words,9,3));
+    G3Draw first=fill;
+    first.format=0x28828;
+    assert(!g3FillPair(&first,&fill));
+    first.address=512;
+    assert(g3FillPair(&first,&fill));
+    assert(!g3FillPair(&fill,&first));
+    G3Draw bad=fill;
+    bad.height++;
+    assert(!g3FillPair(&first,&bad));
+    bad=fill; bad.color_samples=2;
+    assert(!g3FillPair(&first,&bad));
+    bad=fill; bad.color_source=first.address;
+    assert(!g3FillPair(&first,&bad));
+    bad=fill; bad.gpu_predicate=1;
+    assert(!g3FillPair(&first,&bad));
+    bad=fill; bad.post_blend=1;
+    assert(!g3FillPair(&first,&bad));
+    bad=fill; bad.ps++;
+    assert(!g3FillPair(&first,&bad));
     G3Draw strip=fill;
     strip.vs=0x6d2dc8a4d84593a1;
     strip.ps=0x6d2dc8a47f6d9c23;

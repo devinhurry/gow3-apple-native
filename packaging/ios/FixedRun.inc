@@ -29,6 +29,15 @@ BOOL g3FixedCompareDepth(void) {
     return fixedDepthMode(getenv("G3_FIXED_CONTROL"));
 }
 
+BOOL g3FixedCompareFills(void) {
+    return fixedFrame && fixedFrame->compareFills;
+}
+
+void g3FixedSplitFill(id<MTLRenderPipelineState> original) {
+    FIXED_REQUIRE(g3FixedCompareFills() && original && !fixedFrame->splitFill);
+    fixedFrame->splitFill=original;
+}
+
 BOOL g3FixedCompareOutput(void) {
     if (fixedFrame) return fixedFrame->compareOutput;
     const char *mode=getenv("G3_FIXED_CONTROL");
@@ -43,7 +52,7 @@ static BOOL fixedOutputBarrier(rec_t call) {
 // All post-transform comparisons pin the same three live color views.
 BOOL g3FixedUsesPostColor(void) {
     G3FixedFrame *f=fixedFrame;
-    return f && (f->depthPosts || f->compareGrade || f->compareOutput || f->compareExposure);
+    return f && (f->depthPosts || f->compareGrade || f->compareOutput || f->compareExposure || f->compareFills);
 }
 
 BOOL g3FixedCompareExposure(void) {
@@ -262,7 +271,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         FIXED_REQUIRE(start<=2820 && stride && count && count<=720 && groups && groups<=16);
         const char *mode=getenv("G3_FIXED_CONTROL");
         FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
-                      !strcmp(mode,"grade") || !strcmp(mode,"output") || !strcmp(mode,"exposure") || fixedDepthMode(mode));
+                      !strcmp(mode,"grade") || !strcmp(mode,"output") || !strcmp(mode,"exposure") || !strcmp(mode,"fills") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
         anchor=job;
@@ -274,6 +283,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     G3FixedFrame *f=[G3FixedFrame new];
     const char *control=getenv("G3_FIXED_CONTROL");
     f->compareExposure=control && !strcmp(control,"exposure");
+    f->compareFills=control && !strcmp(control,"fills");
     f->compareOutput=control && !strcmp(control,"output");
     f->compareGrade=control && !strcmp(control,"grade");
     f->compareLoads=control && !strcmp(control,"loads");
@@ -404,6 +414,15 @@ static void fixedSplitMotion(MTL4RenderPassDescriptor *motion,id<MTLResidencySet
     g3OrderDraw(g_rx_enc,YES);
 }
 
+static void fixedBeginFill(id<MTLTexture> target) {
+    MTL4RenderPassDescriptor *p=[MTL4RenderPassDescriptor new];
+    p.colorAttachments[0].texture=target;
+    p.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+    p.colorAttachments[0].storeAction=MTLStoreActionStore;
+    g_rx_enc=[(id<MTL4CommandBuffer>)g_rx_cb renderCommandEncoderWithDescriptor:p];
+    FIXED_REQUIRE(g_rx_enc);
+}
+
 static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *variants,unsigned *sceneBindings,
                         NSMutableArray *outputs) {
     G3FixedFrame *f=fixedFrame;
@@ -415,6 +434,9 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
     const rec_t *calls=f->calls.bytes;
     unsigned n=0,changed=0;
     MTL4RenderPassDescriptor *inspect=nil,*motion=nil;
+    MTL4RenderPassDescriptor *fills=nil;
+    unsigned fillDraws=0;
+    BOOL remapped=NO;
     unsigned motionDraws=0,stores=0;
     BOOL awaitingGrade=NO;
     G3FixedDepth *post=nil,*nextPost=f->depthPosts.firstObject;
@@ -431,6 +453,52 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
             [cb beginCommandBufferWithAllocator:allocator];
             [cb useResidencySet:set];
             g_rx_cb=cb;
+        }
+        // Recreate the original two encoders at the exact remap command.
+        // Both versions use the same argument tables and both full strips.
+        if (f->compareFills && r.op==RO_RE_BEGIN) {
+            MTL4RenderPassDescriptor *p=rec_id(r.a[0]);
+            if (p.supportColorAttachmentMapping) {
+                FIXED_REQUIRE(f->splitFill && !changed && !fills && !inspect && !g_rx_enc &&
+                              i+1<f->calls.length/sizeof(rec_t) && fixedOutputBarrier(calls[i+1]) &&
+                              p.colorAttachments[0].texture.pixelFormat==MTLPixelFormatBGRA8Unorm &&
+                              p.colorAttachments[1].texture.pixelFormat==MTLPixelFormatBGRA8Unorm_sRGB);
+                for (unsigned j=0;j<2;++j) {
+                    MTLRenderPassColorAttachmentDescriptor *a=p.colorAttachments[j];
+                    FIXED_REQUIRE(a.loadAction==MTLLoadActionDontCare && a.storeAction==MTLStoreActionStore &&
+                                  a.texture.width==640 && a.texture.height==360);
+                }
+                fills=p;
+                if (outputs) inspect=p;
+                ++changed;
+                if (!variant) {
+                    fixedBeginFill(p.colorAttachments[0].texture);
+                    continue;
+                }
+            }
+        }
+        if (fills) {
+            if (r.op==RO_R_CMAP) {
+                MTLLogicalToPhysicalColorAttachmentMap *map=rec_id(r.a[0]);
+                FIXED_REQUIRE(fillDraws==1 && !remapped && g_rx_enc &&
+                              [map getPhysicalIndexForLogicalIndex:0]==1);
+                remapped=YES;
+                if (!variant) {
+                    [(id<MTL4RenderCommandEncoder>)g_rx_enc endEncoding];
+                    fixedBeginFill(fills.colorAttachments[1].texture);
+                    g3OrderDraw(g_rx_enc,NO);
+                    continue;
+                }
+            } else if (r.op==RO_R_PSO && remapped && !variant) {
+                r.a[0]=(uintptr_t)(__bridge void *)f->splitFill;
+            } else if (r.op==RO_R_DRAW) {
+                FIXED_REQUIRE(fillDraws==(unsigned)remapped && r.a[0]==MTLPrimitiveTypeTriangleStrip &&
+                              !r.a[1] && r.a[2]==4);
+                ++fillDraws;
+            } else if (r.op==RO_END) {
+                FIXED_REQUIRE(fillDraws==2);
+                fills=nil;
+            }
         }
         if (f->exposurePipeline && (i==f->exposureStart[0] || i==f->exposureStart[1])) {
             unsigned j=i==f->exposureStart[1];
@@ -603,7 +671,7 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
         }
         if (r.op==RO_RE_BEGIN || r.op==RO_CE_BEGIN) FIXED_REQUIRE(g_rx_enc);
     }
-    FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n+(variant && f->outputTarget)==f->buffers && !inspect && !motion && !post && !nextPost);
+    FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n+(variant && f->outputTarget)==f->buffers && !inspect && !motion && !fills && !post && !nextPost);
     if (g3FixedUsesPostColor()) FIXED_REQUIRE(f->postSeen==(f->scene ? 14 : 0));
     if (outputs) [set commit];
     g_rx_cb=previous;
@@ -680,7 +748,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         NSMutableArray *outputs=compare && i<2 ? [NSMutableArray array] : nil;
         double ms=fixedPlay(variant,raw,set,&changed,&sceneBindings,outputs);
         if (outputs) {
-            NSUInteger expected=checkPlanes ? 3*changed : f->compareExposure ? 2*changed :
+            NSUInteger expected=checkPlanes ? 3*changed : (f->compareExposure || f->compareFills) ? 2*changed :
                                 changed+f->loadCounts[G3CompositeColor];
             FIXED_REQUIRE(outputs.count==expected);
             if (!i) baseline=outputs;
@@ -720,6 +788,11 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         }
         fprintf(stderr,"fixed sample=%llu index=%u arm=%c variants=%u ms=%.6f equal=921600\n",
                 f->job,i,variant ? 'B' : 'A',variants,ms);
+    }
+    if (f->compareFills) {
+        FIXED_REQUIRE(variants==(f->splitFill ? 1u : 0u) && checked==variants*2u*640*360*4);
+        fprintf(stderr,"fixed fills=%llu joins=%u bytes=%lu colorViews=%u\n",f->job,
+                variants,checked,__builtin_popcount(f->postSeen));
     }
     if (f->compareExposure) {
         FIXED_REQUIRE(variants==(f->exposurePipeline ? 1u : 0u) && checked==variants*73u*4);

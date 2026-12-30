@@ -2,23 +2,28 @@
 #pragma once
 #include "PostCoverage.h"
 
-// A fill can wait only for one unconditional four-vertex strip in this
+// A fill can wait only for one unconditional auto draw in this
 // immutable PM4 chunk. Cross register edits and padding, never even a
 // cache event, a predicate, a label, an IB or an unrelated draw.
-static inline bool g3OutputStripAhead(const uint32_t *p,uint32_t count) {
+static inline bool g3PostDrawAhead(const uint32_t *p,uint32_t count,unsigned vertices) {
+    // The offscreen pair switches CB_COLOR0_INFO from UNorm to sRGB.
+    // Do not delay an unrelated rectangle before a three-vertex draw.
+    bool srgb=vertices==4;
     while (p && count) {
         uint32_t header=*p;
         if ((header>>30)==2) { ++p; --count; continue; }
         unsigned n=2+((header>>16)&0x3fff);
         if ((header>>30)!=3 || n>count || (header&1)) return false;
         switch ((header>>8)&255) {
-            case 0x2d: return n==3 && p[1]==4 && p[2]==2;
+            case 0x2d: return srgb && n==3 && p[1]==vertices && p[2]==2;
             case 0x10: break;
             case 0x28: case 0x2a: case 0x2f:
                 if (n!=2) return false;
                 break;
             case 0x69: case 0x76: case 0x79:
                 if (n<3 || p[1]>=0x400 || n-2>0x400-p[1]) return false;
+                if (((header>>8)&255)==0x69 && p[1]<=0x31c && 0x31c-p[1]<n-2)
+                    srgb=p[2+0x31c-p[1]]==0x28e28;
                 break;
             default: return false;
         }
@@ -26,6 +31,16 @@ static inline bool g3OutputStripAhead(const uint32_t *p,uint32_t count) {
         count-=n;
     }
     return false;
+}
+
+// Two procedural strips with distinct offscreen destinations. Recheck
+// physical ownership and allocation sizes on the Metal side before joining.
+static inline bool g3FillPair(const G3Draw *first,const G3Draw *next) {
+    return first->address && next->address && first->address!=next->address &&
+        first->format==0x28828 && next->format==0x28e28 &&
+        first->color_samples==1 && next->color_samples==1 &&
+        first->width==next->width && first->height==next->height &&
+        g3PostCoverage(first)==G3FillColor && g3PostCoverage(next)==G3FillColor;
 }
 
 static inline bool g3OutputPair(const G3Draw *fill,const G3Draw *strip) {

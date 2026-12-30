@@ -137,6 +137,18 @@ def joined_output(node):
             node["images"][0]["root"] != node["images"][1]["root"])
 
 
+def joined_fills(node):
+    programs, images = node["programs"], node["images"]
+    return (node["kind"] == "R" and node["count"] == 2 and not node["draws"] and
+            [(p["op"], p["shader"]) for p in programs] == [("fullscreen", "2bde139bde4ef56e")]*2 and
+            programs[0]["size"] == programs[1]["size"] and
+            [(i["role"], i["slot"], i["format"]) for i in images] ==
+            [("color", 0, 80), ("color", 1, 81)] and
+            images[0]["root"] != images[1]["root"] and
+            len({(i["width"], i["height"]) for i in images}) == 1 and
+            all(i["samples"] == 1 and i.get("load") == 0 and i.get("store") == 1 for i in images))
+
+
 def join_job(job, evidence):
     counters, totals, labels, flips, matches = evidence
     key, nodes = job["job"], job["nodes"]
@@ -162,8 +174,8 @@ def join_job(job, evidence):
             require(len(programs) == 1 and programs[0]["op"] == "first-ps" and
                     programs[0]["shader"] == node["draws"][0]["ps"], f"Draw mismatch F{key} e{idx}")
         elif stamp.draws:
-            require(joined_output(node) or (stamp.draws == 1 and len(programs) == 1 and
-                                            programs[0]["op"] in {"fullscreen", "resize"}),
+            require(joined_output(node) or joined_fills(node) or
+                    (stamp.draws == 1 and len(programs) == 1 and programs[0]["op"] in {"fullscreen", "resize"}),
                     f"Unaccounted draws F{key} e{idx}")
         elif node["kind"] == "C":
             require(programs, f"Missing dispatch label F{key} e{idx}")
@@ -298,6 +310,8 @@ def stage(n, main_colors):
             return "颜色分级（片上读取）"
     if shader == "2bde139bde4ef56e" and joined_output(n):
         return "全屏填充与输出转换"
+    if shader == "2bde139bde4ef56e" and joined_fills(n):
+        return "双目标填充"
     if shader in STAGES:
         return STAGES[shader]
     if not colors:

@@ -20,6 +20,8 @@
     uint64_t job,reuseThrough;
     id<MTLTexture> pendingLoad;
     BOOL compareLoads,compareGrade,compareOutput,compareExposure;
+    BOOL compareFills;
+    id<MTLRenderPipelineState> splitFill;
     NSUInteger exposureStart[2],exposureEnd[2];
     id<MTLComputePipelineState> exposurePipeline;
     id<MTL4ArgumentTable> exposureTable;
@@ -213,7 +215,7 @@ static void fixedRecord(const rec_t *record) {
         case RO_C_COPY_TB_OPT: case RO_C_COPY_TT: case G3CopyAll: fixedWrite(rec_id(r.a[1])); break;
         case RO_C_FILL: fixedWrite(rec_id(r.a[0])); break;
         case RO_CE_BEGIN: case RO_END: case RO_BAR_QUEUE: case RO_BAR_AFTER_STAGES: case RO_BAR_ENCODER:
-        case RO_R_TABLE: case RO_R_PSO: case RO_R_DSS: case RO_R_VIEWPORT: case RO_R_SCISSOR:
+        case RO_R_CMAP: case RO_R_TABLE: case RO_R_PSO: case RO_R_DSS: case RO_R_VIEWPORT: case RO_R_SCISSOR:
         case RO_R_CULL: case RO_R_WINDING: case RO_R_FILL: case RO_R_BIAS: case RO_R_CLIP:
         case RO_R_DBND: case RO_R_SREF: case RO_R_BLEND: case RO_R_VIS: case RO_R_STORE_C:
         case RO_R_STORE_D: case RO_R_STORE_S: case RO_C_TABLE: case RO_C_PSO: case RO_C_TGMEM:

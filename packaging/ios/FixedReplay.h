@@ -10,6 +10,8 @@ BOOL g3FixedActive(void);
 BOOL g3FixedCompareDepth(void);
 BOOL g3FixedCompareGrade(void);
 BOOL g3FixedCompareOutput(void);
+BOOL g3FixedCompareFills(void);
+void g3FixedSplitFill(id<MTLRenderPipelineState> original);
 BOOL g3FixedCompareExposure(void);
 BOOL g3FixedUsesPostColor(void);
 void g3FixedExposure(id<MTL4CommandBuffer> commands,id<MTLComputePipelineState> pipeline,

@@ -37,6 +37,23 @@ def fixture(trace=TRACE, log=LOG):
 
 
 class FrameGraph(unittest.TestCase):
+    def test_mapped_fills_keep_two_writers(self):
+        trace = TRACE.replace("actions 0 0 2 1\nend 0 0",
+                              "actions 0 0 0 1\nimage color 1 d d 0 0 8 4 1 1 81 1\nactions 0 0 0 1\nend 0 2")
+        trace = trace.replace("begin 1 R", "image ps 1 d d 0 0 8 4 1 1 80 1\nbegin 1 R")
+        label = "[gnm-program] F50 0 fullscreen 2bde139bde4ef56e 8 4 1\n"
+        log = label*2 + LOG.replace("colors 1 depth 0 loads 0 draws 0", "colors 2 depth 0 loads 0 draws 2")
+        job = fixture(trace, log)
+        self.assertEqual(graph.stage(job["nodes"][0], set()), "双目标填充")
+        self.assertEqual(len({edge[2] for edge in job["edges"] if edge[:2] == (0, 1)}), 2)
+        for bad in (trace.replace("color 1 d d", "color 1 a a"),
+                    trace.replace("actions 0 0 0 1", "actions 0 0 1 1"),
+                    trace.replace("1 1 81 1", "1 1 80 1")):
+            with self.assertRaises(ValueError):
+                fixture(bad, log)
+        with self.assertRaises(ValueError):
+            fixture(trace, log[len(label):])
+
     def test_grade_attachment_load_and_lut(self):
         lut = dict(role="ps", slot=1, depth=32)
         node = dict(kind="R", count=1, programs=[dict(shader="a8c2265fd27a6203")],

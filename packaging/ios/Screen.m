@@ -386,6 +386,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3LiveLibrarySlot _computeLibraries[G3LiveCacheLimit];
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *_computeSyncedVolumes;
     G3PsoResident _drawPipelines, _postPipelines;
+    MTLLogicalToPhysicalColorAttachmentMap *_fillMap;
     G3DrawPsoLiveIndex *_drawLiveKeys;
     nvn_hmap _programs;
     struct G3LayoutPlan *_layoutPlans;
@@ -846,11 +847,11 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 }
 
 - (id<MTLRenderPipelineState>)pipeline:(const G3Draw *)draw format:(MTLPixelFormat)format directDepth:(BOOL)direct
-    error:(NSError **)error {
+    mapped:(BOOL)mapped error:(NSError **)error {
     unsigned textured = draw->vertex_count ? 1 : draw->post_inputs ?: (draw->input_stencil ? 2 : (draw->input_z || draw->texture || draw->second));
     unsigned samples=hostSamples(draw->color_samples,_singleSample);
     G3PostKey post={draw->vs,draw->ps,(uint32_t)format,textured,samples,!!draw->second,
-                    draw->vertex_count,draw->post_blend,!!draw->vertex_bytes,!!draw->texture,direct};
+                    draw->vertex_count,draw->post_blend,!!draw->vertex_bytes,!!draw->texture,direct,mapped};
     id<MTLRenderPipelineState> cached=(__bridge id)g3PsoResidentGet(&_postPipelines,&post);
     if (cached) return cached;
     NSString *vs = [NSString stringWithFormat:@"g3_%016llx_0",draw->vs];
@@ -872,6 +873,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     } else
 #endif
         desc.fragmentFunctionDescriptor = function([_supplementNames containsObject:ps] ? _supplement : _guest,ps);
+    if (mapped) desc.colorAttachmentMappingState=MTL4LogicalToPhysicalColorAttachmentMappingStateInherited;
     desc.colorAttachments[0].pixelFormat = format;
     desc.rasterSampleCount = samples;
     desc.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
@@ -2477,6 +2479,34 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 }
 #endif
 
+// Both surfaces must already be independent, current owners. Never merge
+// across a replacement, alias, outstanding writeback or sample-count change.
+- (id<MTLTexture>)firstFillTarget:(const G3Draw *)first next:(const G3Draw *)next {
+    if (!_commonColorLoad || _strictWaits || _renderReadbackProbe || _forceWriterDrain ||
+        _pendingDepth || _replay.shouldSubmit) return nil;
+#if G3_PLAY_ASPECT
+    if (_textureCapture) return nil;
+#endif
+#if defined(G3_HOST_EOP_PROBE)
+    const char *mode=getenv("G3_FIXED_CONTROL");
+    if (mode && !strcmp(mode,"loads")) return nil;
+#endif
+    id<MTLTexture> a=G3_SURFACE_GET(first->address), b=G3_SURFACE_GET(next->address);
+    if (!a || !b || a==b || a.parentTexture || b.parentTexture ||
+        a.pixelFormat!=MTLPixelFormatBGRA8Unorm || b.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB ||
+        a.sampleCount!=1 || b.sampleCount!=1 || a.width!=b.width || a.height!=b.height ||
+        !g3Matches(a,first->width,first->height) || !g3Matches(b,next->width,next->height) ||
+        (_singleSample && (g3HasTwoSamples(&_twoSampleSurfaces,first->address) ||
+                           g3HasTwoSamples(&_twoSampleSurfaces,next->address)))) return nil;
+    G3TextureTargetStamp x,y;
+    if (![_replay validTextureTarget:first->address owner:g3TextureContent(a) status:NULL] ||
+        ![_replay validTextureTarget:next->address owner:g3TextureContent(b) status:NULL] ||
+        ![_replay textureTargetStamp:&x address:first->address] ||
+        ![_replay textureTargetStamp:&y address:next->address] ||
+        x.map!=y.map || (x.lo<y.hi && y.lo<x.hi)) return nil;
+    return a;
+}
+
 - (BOOL)drawGuest:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const G3Draw *fill=draw->postPrefix;
 #if G3_PLAY_ASPECT
@@ -2500,7 +2530,10 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #if defined(G3_HOST_EOP_PROBE)
     BOOL compareOutput=NO;
 #endif
-    if (fill) {
+    const BOOL fills=fill && fill->format==0x28828;
+    if (fills) {
+        if (slot!=16 || !g3FillPair(fill,draw)) return NO;
+    } else if (fill) {
         if (slot>=16 || !g3OutputPair(fill,draw)) return NO;
         BOOL separate=!_commonColorLoad || _renderReadbackProbe || _forceWriterDrain || _strictWaits;
 #if G3_PLAY_ASPECT
@@ -2527,8 +2560,16 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             g3Matches(_pass.depth,draw->width,draw->height) &&
             _pass.depth.sampleCount==hostSamples(draw->depth_samples,_singleSample) && [_replay valid:@(draw->address)])
             _pass->discardDepth=YES;
-        BOOL deferClear=_pendingDepth && slot==16 && [self canDelayClearAcrossFill:draw];
+        BOOL deferClear=_pendingDepth && !fills && slot==16 && [self canDelayClearAcrossFill:draw];
         if (!deferClear && ![self finishGeometry:reason error:error]) return [self rejectPost:draw stage:G3DualFinish];
+    }
+    id<MTLTexture> fillTarget=nil;
+    if (fills) {
+        fillTarget=[self firstFillTarget:fill next:draw];
+        if (!fillTarget) {
+            if (![self drawGuest:fill slot:slot error:error]) return NO;
+            fill=NULL;
+        }
     }
     if (!_pass && !_pendingDepth && _replay.shouldSubmit &&
         ![_replay submit:NO reason:G3Capacity error:error]) {
@@ -2542,6 +2583,10 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #if G3_PLAY_ASPECT
     if (exposure) return [self reduceExposure:draw error:error];
 #endif
+    if (fillTarget) {
+        if (_textureUsageMode!=G3TextureAdaptive) [self invalidateColorResolveAt:fill->address];
+        if ([self surface:fill]!=fillTarget) return NO;
+    }
     if (_textureUsageMode!=G3TextureAdaptive || draw->cs)
         [self invalidateColorResolveAt:draw->address];
     if (draw->depth_sync) {
@@ -2755,7 +2800,8 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         z = [self surface:&attachment];
         if (!z || (direct && g3TextureRoot(z)==g3TextureRoot(image))) return NO;
     }
-    id<MTLRenderPipelineState> pipeline=[self pipeline:draw format:target.pixelFormat directDepth:direct error:error];
+    id<MTLRenderPipelineState> pipeline=[self pipeline:draw format:target.pixelFormat directDepth:direct
+                                                  mapped:fillTarget!=nil error:error];
     if (!pipeline) return [self rejectPost:draw stage:G3DualPipeline];
     // Resolve can drain and reopen replay. Allocate both immutable blocks
     // only after it has selected the final submission and its residency set.
@@ -2776,7 +2822,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #endif
 #if defined(G3_HOST_EOP_PROBE)
     if (compareSource) {
-        id<MTLRenderPipelineState> alt=[self pipeline:draw format:target.pixelFormat directDepth:YES error:error];
+        id<MTLRenderPipelineState> alt=[self pipeline:draw format:target.pixelFormat directDepth:YES mapped:NO error:error];
         if (!alt || g3TextureRoot(z)==g3TextureRoot(compareSource)) return NO;
         [resources addAllocation:compareSource];
         g3FixedDepthPost(commands,alt,compareSource,compareStencil,image,stencilInput);
@@ -2785,10 +2831,22 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     id<MTLRenderPipelineState> fillPipeline=nil;
     id<MTL4ArgumentTable> fillTable=nil;
     if (fill) {
-        // The output strip uses one table for both stages. Use the other
+        // The second strip uses one table for both stages. Use the other
         // table for the procedural strip, preserving its own constant data.
-        if (!image || separateVertex || target.sampleCount!=1 || target==g3TextureRoot(image)) return NO;
-        fillPipeline=[self pipeline:fill format:target.pixelFormat directDepth:NO error:error];
+        if (separateVertex || target.sampleCount!=1) return NO;
+        if (fillTarget) {
+            if (image || target!=prior || target==fillTarget ||
+                target.width!=fillTarget.width || target.height!=fillTarget.height) return NO;
+            if (!_fillMap) {
+                // The recorder stores a non-owning pointer. Keep this map
+                // immutable and alive for the lifetime of the screen.
+                _fillMap=[MTLLogicalToPhysicalColorAttachmentMap new];
+                if (!_fillMap) return NO;
+                [_fillMap setPhysicalIndex:1 forLogicalIndex:0];
+                [_fillMap setPhysicalIndex:0 forLogicalIndex:1];
+            }
+        } else if (!image || target==g3TextureRoot(image)) return NO;
+        fillPipeline=[self pipeline:fill format:(fillTarget ?: target).pixelFormat directDepth:NO mapped:NO error:error];
         fillTable=_replay.vertex;
         G3PostData prefix={.aux=data.aux};
         memcpy(prefix.color,fill->color,sizeof(fill->color));
@@ -2893,6 +2951,19 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         }
     }
 #endif
+    if (fillTarget) {
+        [resources addAllocation:fillTarget];
+#if defined(G3_HOST_EOP_PROBE)
+        if (g3FixedCompareFills())
+            g3FixedSplitFill([self pipeline:draw format:target.pixelFormat directDepth:NO mapped:NO error:error]);
+#endif
+        pass.supportColorAttachmentMapping=YES;
+        pass.colorAttachments[0].texture=fillTarget;
+        pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+        pass.colorAttachments[1].texture=target;
+        pass.colorAttachments[1].loadAction=MTLLoadActionDontCare;
+        pass.colorAttachments[1].storeAction=MTLStoreActionStore;
+    }
     if (motionPrefix) {
         pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=MTLStoreActionUnknown;
         if (_useUniformSnapshots && !g3UniformBegin(&_uniform,_replay.uploadEpoch)) return NO;
@@ -2911,6 +2982,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         [encoder setArgumentTable:fillTable atStages:MTLRenderStageFragment];
         [encoder setViewport:(MTLViewport){0,0,target.width,target.height,0,1}];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        if (fillTarget) [encoder setColorAttachmentMap:_fillMap];
     }
     G3_GRAPH(g3GraphImage("sample",mask ? 1 : 0,image);
              g3GraphImage("sample",0,mask);
@@ -2989,7 +3061,8 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
                          (unsigned long long)draw->vs,(unsigned long long)draw->ps));
         return YES;
     }
-    if (fill) inFlight=[inFlight arrayByAddingObjectsFromArray:@[fillPipeline,fillTable]];
+    if (fill) inFlight=[inFlight arrayByAddingObjectsFromArray:fillTarget
+        ? @[fillPipeline,fillTable,fillTarget,_fillMap] : @[fillPipeline,fillTable]];
     g3ProfileEnd(encoder,fill ? 2 : 1,'R');
     [encoder endEncoding];
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
@@ -2998,6 +3071,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     else spotSamples=nil;
 #endif
     [_replay encoded:inFlight];
+    if (fillTarget) [self noteColorWrite:fillTarget address:fill->address];
     if (slot==16) [self noteColorWrite:target address:draw->address];
     else if (_commonColorLoad) atomic_fetch_or(&_initializedVideoColor,1u<<slot);
     [self noteColorWrite:second address:draw->second];

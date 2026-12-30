@@ -121,6 +121,9 @@ int main(void) {
         const G3PostKey p={.vs=1,.ps=2,.format=80,.vertices=i};
         Receipt *r=nvn_hm_get(&map,&p);
         assert(r && r->id==i);
+        G3PostKey remapped=p;
+        remapped.mapped=1;
+        assert(!nvn_hm_get(&map,&remapped));
     }
     nvn_hm_clear(&map,drop);
     assert(destroyed==2*entries);
