@@ -910,6 +910,7 @@ FIXED_POST_BYTES = {
     "quads": 1280*720*8,
     "quad-pass": 1280*720*8,
     "shadow-pass": 2048*2048*5,
+    "mesh": 0, "mesh-lod0": 0,  # Variable planes and counting slots per encoder.
 }
 
 
@@ -917,6 +918,7 @@ def fixed_receipt(lines, window, control=None):
     """Accept every requested job, including the no-ray A/A controls, or fail."""
     start, stride, count, groups = window
     depth = control in ("depth", "depth-aa")
+    mesh = control in ("mesh", "mesh-lod0")
     events = []
     direct = Counter()
     for line in lines:
@@ -970,13 +972,15 @@ def fixed_receipt(lines, window, control=None):
                     or checked != (motion*640*360 + linear*1280*720)*9):
                 raise ValueError(f"inconsistent direct depth comparison for job {job}")
         elif control in FIXED_POST_BYTES:
-            name = "copies" if control == "grade" else "joins"
+            name = "passes" if mesh else "copies" if control == "grade" else "joins"
             suffix = r" indexed=([01]) dual=([01])" if control == "particles" else ""
-            count_pattern = r"(\d+)" if control in ("overlay", "overlay-prefix", "quads", "quad-pass", "shadow-pass") else "([01])"
+            count_pattern = r"(\d+)" if mesh or control in ("overlay", "overlay-prefix", "quads", "quad-pass", "shadow-pass") else "([01])"
             if control in ("overlay", "overlay-prefix"):
                 suffix = r" single=(\d+) dual=(\d+)"
             elif control == "quads":
                 suffix = r" draws=(\d+) dual=(\d+)"
+            elif mesh:
+                suffix = r" draws=(\d+) fields=(\d+) depth=(\d+) color=(\d+) stencil=(\d+) queries=(\d+)"
             elif control == "quad-pass":
                 suffix = r" dual=(\d+)"
             row = take(rf"fixed {control}={job} {name}={count_pattern} bytes=(\d+) colorViews=(\d+)" + suffix)
@@ -987,6 +991,14 @@ def fixed_receipt(lines, window, control=None):
                 if bool(changes) != bool(quads) or not dual <= changes <= min(quads, passes) or quads > draws:
                     raise ValueError(f"invalid interleaved quad counts for job {job}")
                 expected_bytes += dual*1280*720*5
+            elif mesh:
+                mesh_draws, fields, z_pixels, color_pixels, stencil_pixels, queries = steps
+                if (not changes <= min(passes, mesh_draws) or not mesh_draws <= draws or
+                        not mesh_draws <= fields <= 11*mesh_draws or queries > draws or
+                        bool(changes) != bool(mesh_draws) or bool(changes) != bool(z_pixels) or
+                        z_pixels < max(changes, color_pixels, stencil_pixels) or (not changes and queries)):
+                    raise ValueError(f"invalid mesh inputs for job {job}")
+                expected_bytes = 4*(z_pixels+color_pixels)+stencil_pixels+8*queries
             elif control == "shadow-pass":
                 if changes > min(passes, draws//2):
                     raise ValueError(f"invalid shadow scheduling cuts for job {job}")
@@ -1062,6 +1074,9 @@ def fixed_receipt(lines, window, control=None):
                 frames[-1].update(single=single, dual=dual)
             elif control == "quads":
                 frames[-1].update(quads=quads, dual=dual)
+            elif mesh:
+                frames[-1].update(mesh_draws=mesh_draws, fields=fields, depth_pixels=z_pixels,
+                                  color_pixels=color_pixels, stencil_pixels=stencil_pixels, queries=queries)
             elif control == "quad-pass":
                 frames[-1].update(dual=dual)
             elif steps:
@@ -1085,6 +1100,8 @@ def fixed_receipt(lines, window, control=None):
         return dict(anchor=anchor, order=order, frames=frames, verified_pixels=len(order)*count*921600)
     if control in FIXED_POST_BYTES and not any(f["variants"] and f["scene_bindings"] for f in frames):
         raise ValueError(f"no eligible {control} pass in a scene")
+    if control == "mesh-lod0" and not any(f["color_pixels"] and f["scene_bindings"] for f in frames):
+        raise ValueError("no mesh color pass in the level-zero diagnostic")
     if control == "particles" and not any(f["indexed"] and f["scene_bindings"] for f in frames):
         raise ValueError("no joined particle draws in a scene")
     if control == "motion" and not any(f["variants"] and f["scene_bindings"] for f in frames):
@@ -1148,7 +1165,7 @@ def file_sha256(path):
 PS4_NATIVE_EXPERIMENT = {
     "index-range": "G3_INDEX_RANGE_MEMO", "index-stats": "G3_INDEX_RANGE_STATS",
     "gpu-detile": "G3_MATERIAL_GPU_DETILE", "detile-stats": "G3_MATERIAL_DETILE_STATS",
-    "shadow-pass": "G3_SHADOW_PASS",
+    "shadow-pass": "G3_SHADOW_PASS", "mesh-color": "G3_MESH_COLOR",
     "copy-chain": "G3_PS4_COPY_CHAIN", "compute-pair": "G3_PS4_COMPUTE_PAIR",
 }
 
@@ -1407,7 +1424,8 @@ def add_fixed_controls(parser, modes=None):
     if modes is None:
         modes = parser
     modes.add_argument("--fixed-control", choices=["isolate", "verify", "loads", "motion", "depth", "depth-aa", *FIXED_POST_BYTES],
-                       help="isolate scene noise, verify fixed inputs, compare color loads, motion, output, fill, particle, particle depth, overlay and prefix, quad inputs, quad pass splits or exposure joins, color grading or direct depth (depth-aa repeats the original)")
+                       help="compare fixed replays (depth-aa repeats the original, mesh compares vertex layouts, "
+                            "mesh-lod0 adds color meshes and forces material LOD 0 for diagnosis only)")
     parser.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
                         help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
 

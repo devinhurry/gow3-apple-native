@@ -81,6 +81,10 @@ if(runRows?.some(r=>r.quad_draws||r.prefix_draws)){
  $('runs').innerHTML='<details open><summary>末段绘制与切段</summary><table><thead><tr><th>作业</th><th>九属性复用</th><th>交错输入</th><th>推迟切段</th></tr></thead><tbody>'+
    runRows.map(r=>'<tr class="'+(r.job===data.job?'selected':'')+'"><td>'+r.job+'</td><td>'+r.prefix_draws+'</td><td>'+r.quad_draws+'</td><td>'+r.deferred_cuts+'</td></tr>').join('')+'</tbody></table></details>';
 }
+if(runRows?.some(r=>r.mesh_draws)){
+ $('runs').innerHTML+='<details open><summary>索引网格的顶点输入</summary><table><thead><tr><th>作业</th><th>绘制数</th><th>共用字段数</th></tr></thead><tbody>'+
+   runRows.map(r=>'<tr class="'+(r.job===data.job?'selected':'')+'"><td>'+r.job+'</td><td>'+r.mesh_draws+'</td><td>'+r.mesh_fields+'</td></tr>').join('')+'</tbody></table></details>';
+}
 if(runRows?.some(r=>r.projections||r.shadow_holds)){
  $('runs').innerHTML+='<details open><summary>2048² 阴影图</summary><table><thead><tr><th>作业</th><th>投影</th><th>中途切段</th><th>推迟切段</th></tr></thead><tbody>'+
    runRows.map(r=>'<tr class="'+(r.job===data.job?'selected':'')+'"><td>'+r.job+'</td><td>'+r.projections+'</td><td>'+r.shadow_cuts+'</td><td>'+r.shadow_holds+'</td></tr>').join('')+'</tbody></table></details>';
@@ -113,6 +117,12 @@ function select(i,scroll){
  const actions=['丢弃','加载','清除'],stores=['丢弃','存储','解析','存储并解析'];
  const images=n.images.map(t=>'<code>'+esc([t.resource,t.role,t.width+'×'+t.height,'PF'+t.format,t.samples+'×',t.load===undefined?'':actions[t.load]+' / '+stores[t.store]].join(' '))+'</code>').join('');
  const shaders=Object.entries(n.shaders||{}).sort((a,b)=>b[1]-a[1]).map(([s,c])=>'<code>'+esc(s)+' × '+c+'</code>').join('');
+ const layouts=new Map();
+ for(const {mesh} of n.draws||[])if(mesh){
+   const fields=Array.from({length:mesh.attributes},(_,k)=>k).filter(k=>mesh.shared_mask&(1<<k));
+   const label=mesh.stride+' 字节 · 属性 '+fields.join('、')+' 共用位置缓冲区';
+   layouts.set(label,(layouts.get(label)||0)+1);
+ }
  const chain=data.shadow_chains.find(c=>c.projection===i||c.depth.includes(i));
  const shadow=chain?'<h3>阴影图 '+esc(chain.resource)+' · 清除到投影</h3>'+[...chain.depth,chain.projection].map(id=>
    '<button data-id="'+id+'">'+human(id)+(id===chain.projection?' 投影':' · '+nodes[id].count+' 笔')+'</button>').join(' → '):'';
@@ -121,6 +131,7 @@ function select(i,scroll){
  const siblings=group?.ids.map(id=>'<button style="padding:3px 8px" data-id="'+id+'">'+human(id)+'</button>').join('')||'';
  $('detail').innerHTML='<h2>'+human(i)+'　'+esc(n.stage)+'</h2>'+(i===end?'': '<div class="muted">分段 '+n.segment+' · '+esc(data.commits[n.segment])+'　结束原因 '+esc(n.break||'—')+'<br>开始 '+fmt(n.start)+' µs　时长 '+fmt(n.us)+' µs</div>')+(group?.ids.length>1?'<h3>同阶段通道</h3>'+siblings:'')+'<h3>帧内依赖</h3>'+(links||'未观察到')+'<h3>附件和显式纹理</h3>'+images+
  shadow+(n.shadow_hold?'<code>第 '+n.shadow_hold+' 笔后推迟切段，继续绘制阴影深度</code>':'')+
+ (n.mesh_draws?'<h3>网格顶点输入 · '+n.mesh_draws+' 笔</h3>'+Array.from(layouts,([layout,count])=>'<code>'+layout+' × '+count+'</code>').join(''):'')+
  (n.quads?'<h3>交错顶点</h3><code>'+n.quads+' 笔 · 每笔 6 个顶点，7 个属性共用 1 个缓冲</code>':'')+
  (n.quad_hold?'<code>第 '+n.quad_hold+' 笔后推迟切段，继续绘制四边形</code>':'')+
  (n.overlay_prefix?.length?'<h3>九属性绘制</h3>'+n.overlay_prefix.map(([a,b])=>

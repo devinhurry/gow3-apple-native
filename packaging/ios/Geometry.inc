@@ -20,6 +20,7 @@ static uint64_t g3Word(const uint8_t *p) {
 #include "LiveShader.h"
 #include "VertexInput.h"
 #include "QuadInput.h"
+#include "MeshInput.h"
 #include "GradeFetch.h"
 #include "TextureReduction.h"
 #if G3_PLAY_ASPECT
@@ -1543,9 +1544,16 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                       .format=(uint32_t)format,.second=(uint32_t)(preserveSecond ? batch.format2 : second.pixelFormat),.samples=(uint32_t)samples,
                       .blend=c[0x1e0],.blend2=c[0x1e1],.mask=mask};
     key.interleavedQuad=packedQuad;
+    // Only ordinary indexed geometry. The screen-space strip, overlay,
+    // coverage proofs and texture tracer consume separate CPU ranges.
+    BOOL mesh=ib.contents && (!color || _meshColor) && depth && !stencilOnly && !second && !preserveSecond &&
+        !liveVS && !livePS && !feedback && slot==16 && vertex.attributeCount>=3 &&
+        !_textureUsageTrace && !_textureCapture;
+    unsigned meshMask=0;
     uint64_t streamAddress[12];
     G3Range interleaved={0};
 #if defined(G3_HOST_EOP_PROBE)
+    BOOL compareMesh=mesh && g3FixedActive() && g3FixedCompareMeshes();
     BOOL compareQuad=key.interleavedQuad && g3FixedActive() && g3FixedCompareQuads();
     uint64_t separate[G3QuadAttributes];
 #endif
@@ -1623,6 +1631,33 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         if (!i && coverage && (!address || stride>32 || type!=(second ? MTLVertexFormatFloat3 : MTLVertexFormatFloat2)))
             coverage=G3PreserveColor;
         G3Range data;
+        if (mesh && i && key.type[0]==MTLVertexFormatFloat3) {
+            const uint32_t *position=vertex.attributes[0];
+            unsigned field=g3MeshField(g3Address(position),key.stride[0],position[2],
+                                       address,stride,a[2],type);
+            if (field) {
+                key.type[i]=type;
+                key.stride[i]=stride;
+                key.meshField[i]=field;
+                meshMask|=1u<<i;
+#if defined(G3_HOST_EOP_PROBE)
+                // Keep independent inputs for A. Check every accessible
+                // field, including vertices below an indexed base offset.
+                if (compareMesh) {
+                    G3Range original=[self stream:address bytes:(maxIndex+1)*stride];
+                    unsigned width=type==MTLVertexFormatFloat4 ? 16 :
+                                   type==MTLVertexFormatUChar4Normalized ? 4 : 8;
+                    if (!original.contents) return g3DrawError(draw,G3IxVertexStream,__LINE__);
+                    for (unsigned j=0;j<=maxIndex;j++)
+                        if (memcmp((uint8_t *)interleaved.contents+j*stride+field-1,
+                                   (uint8_t *)original.contents+j*stride,width))
+                            return g3DrawError(draw,G3IxVertexStream,__LINE__);
+                    streamAddress[i]=original.gpuAddress;
+                }
+#endif
+                continue;
+            }
+        }
         if (key.interleavedQuad) {
             if (!i) {
                 interleaved=[self snapshot:address bytes:G3QuadVertices*G3QuadStride minimum:0];
@@ -1674,6 +1709,9 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         if (grade && (type!=(i ? MTLVertexFormatFloat2 : MTLVertexFormatFloat3) ||
                       !g3GradeStream(data.contents,stride,i))) grade=G3GradeOff;
         streamAddress[i]=data.gpuAddress;
+#if defined(G3_HOST_EOP_PROBE)
+        if (!i && compareMesh) interleaved=data;
+#endif
 #if G3_AIR_GLYPH_ROI
         if (glyphStreamOccurrence && glyphStreamOccurrence<=3) {
             const unsigned components=type==MTLVertexFormatFloat ? 1 : type==MTLVertexFormatFloat2 ? 2 :
@@ -1733,9 +1771,10 @@ retryPipeline:
         MTLVertexDescriptor *desc=[MTLVertexDescriptor new];
         for (unsigned i=0;i<vertex.attributeCount;i++) {
             desc.attributes[i].format=key.type[i];
-            unsigned slot=g3VertexSlot(key.interleavedQuad ? 0 : i);
+            unsigned slot=g3VertexSlot(key.interleavedQuad || key.meshField[i] ? 0 : i);
             desc.attributes[i].bufferIndex=slot;
-            desc.attributes[i].offset=key.interleavedQuad ? g3QuadOffsets[i] : 0;
+            desc.attributes[i].offset=key.interleavedQuad ? g3QuadOffsets[i] :
+                key.meshField[i] ? key.meshField[i]-1 : 0;
             desc.layouts[slot].stride=key.stride[i];
         }
         MTL4RenderPipelineDescriptor *state=[MTL4RenderPipelineDescriptor new];
@@ -1823,6 +1862,18 @@ retryPipeline:
             entry->reduceTextures=g3FilteredFragment(draw->shader+8,draw->ps,g3Read);
 #endif
 #if defined(G3_HOST_EOP_PROBE)
+        if (meshMask && g3FixedCompareMeshes()) {
+            MTL4RenderPipelineDescriptor *alt=[state copy];
+            MTLVertexDescriptor *split=[desc copy];
+            for (unsigned i=1;i<vertex.attributeCount;++i) if (meshMask&(1u<<i)) {
+                split.attributes[i].offset=0;
+                split.attributes[i].bufferIndex=g3VertexSlot(i);
+                split.layouts[g3VertexSlot(i)].stride=key.stride[i];
+            }
+            alt.vertexDescriptor=split;
+            entry->separateMeshPipeline=[_pipelineCache compileDirectRenderDescriptor:alt error:error];
+            if (!entry->separateMeshPipeline) return g3DrawError(draw,G3IxPipeline,__LINE__);
+        }
         if (key.interleavedQuad && g3FixedCompareQuads()) {
             MTL4RenderPipelineDescriptor *alt=[state copy];
             MTLVertexDescriptor *split=[desc copy];
@@ -1897,7 +1948,13 @@ retryPipeline:
     g3PrepareDraw(!batch.encoder || rebind,v,f);
     if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
     unsigned streams=key.interleavedQuad ? 1 : vertex.attributeCount;
-    for (unsigned i=0;i<streams;i++) enc_r_vbuf_vb(nil,g3VertexSlot(i),streamAddress[i]);
+    unsigned skip=meshMask;
+#if defined(G3_HOST_EOP_PROBE)
+    // The fixed tape supplies both layouts. Only the pipeline changes.
+    if (compareMesh) skip=0;
+#endif
+    for (unsigned i=0;i<streams;i++) if (!(skip&(1u<<i)))
+        enc_r_vbuf_vb(nil,g3VertexSlot(i),streamAddress[i]);
 #if defined(G3_HOST_EOP_PROBE)
     if (compareQuad) {
         // The control writes all seven slots. Force later ordinary draws
@@ -2336,6 +2393,8 @@ retryPipeline:
     }
 #endif
 #if defined(G3_HOST_EOP_PROBE)
+    if (compareMesh && meshMask)
+        g3FixedMesh(pipeline,entry->separateMeshPipeline,__builtin_popcount(meshMask));
     if (compareQuad) g3FixedQuad(pipeline,entry->separateQuadPipeline,separate);
 #endif
     if (draw->gpu_predicate) {
@@ -2380,6 +2439,7 @@ retryPipeline:
 #if defined(G3_HOST_EOP_PROBE)
     if (g3GraphAfterPS && draw->ps==g3GraphAfterPS) g3GraphMatch();
 #endif
+    G3_GRAPH(if (meshMask) fprintf(g3GraphFile,"mesh %u %u %u\n",vertex.attributeCount,key.stride[0],meshMask));
     G3_GRAPH(if (key.interleavedQuad) fprintf(g3GraphFile,"quad\n"));
     G3_GRAPH(if (overlayStep) fprintf(g3GraphFile,"overlay %u\n",second ? 2u : 1u));
     G3_GRAPH(fprintf(g3GraphFile,"draw %016llx %016llx %u %u %u %u\n",

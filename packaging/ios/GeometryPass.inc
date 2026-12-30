@@ -14,7 +14,7 @@ typedef struct {
 @public
     id<MTLRenderPipelineState> state,gradePipeline;
 #if defined(G3_HOST_EOP_PROBE)
-    id<MTLRenderPipelineState> rayPipeline,splitOverlayPipeline,separateQuadPipeline;
+    id<MTLRenderPipelineState> rayPipeline,splitOverlayPipeline,separateQuadPipeline,separateMeshPipeline;
 #endif
     G3CachedStage vertexPlan, fragmentPlan;
     BOOL reduceTextures;

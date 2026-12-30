@@ -16,6 +16,7 @@
 #include "BindingStage.inc"
 #include "VertexInput.h"
 #include "QuadInput.h"
+#include "MeshInput.h"
 #include "GradeFetch.h"
 #include "DrawPsoKey.h"
 #include "PsoResident.h"
@@ -207,6 +208,18 @@ static void descriptor(uint32_t *d,uint32_t address) {
 int main(int argc,const char *argv[]) {
     @autoreleasepool {
         if (argc!=2) return 2;
+        CHECK(g3MeshField(4096,40,16,4124,40,16,MTLVertexFormatUChar4Normalized)==29);
+        CHECK(g3MeshField(4096,32,16,4120,32,16,MTLVertexFormatShort4)==25);
+        CHECK(g3MeshField(4096,28,16,4116,28,16,MTLVertexFormatShort4Normalized)==21);
+        CHECK(g3MeshField(4096,20,16,4108,20,16,MTLVertexFormatShort4Normalized)==13);
+        CHECK(g3MeshField(4096,28,16,4096,28,16,MTLVertexFormatFloat4)==1);
+        CHECK(!g3MeshField(4096,20,16,4116,20,16,MTLVertexFormatShort4Normalized));
+        CHECK(!g3MeshField(4096,40,16,4124,40,15,MTLVertexFormatUChar4Normalized));
+        CHECK(!g3MeshField(4096,40,16,4124,32,16,MTLVertexFormatUChar4Normalized));
+        CHECK(!g3MeshField(4096,40,16,4124,40,16,MTLVertexFormatFloat4));
+        CHECK(!g3MeshField(4096,40,16,4092,40,16,MTLVertexFormatFloat4));
+        CHECK(!g3MeshField(0,28,16,0,28,16,MTLVertexFormatFloat4));
+        CHECK(!g3MeshField(4098,28,16,4098,28,16,MTLVertexFormatFloat4));
         G3Stage quad={.attributeCount=7};
         const unsigned fields[]={0,8,20,28,36,0,0}, formats[]={11,13,11,11,13,14,14};
         for (unsigned i=0;i<7;++i) {
@@ -635,6 +648,11 @@ int main(int argc,const char *argv[]) {
             CHECK((__bridge G3DrawPipeline *)g3PsoResidentGet(&resident,&a)==plans);
             CHECK((__bridge G3DrawPipeline *)g3PsoResidentGet(&resident,&b)==otherPlans);
             CHECK(!g3PsoResidentGet(&resident,&live));
+            G3PipelineKey mesh=a;
+            mesh.meshField[2]=1;
+            CHECK(!g3PsoResidentGet(&resident,&mesh));
+            mesh.meshField[2]=33;
+            CHECK(!g3PsoResidentGet(&resident,&mesh));
             __weak PipelineSpy *weakKey=nil;
             __weak G3DrawPipeline *weakEntry=nil;
             __weak NSData *weakData=nil;

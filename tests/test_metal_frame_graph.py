@@ -76,6 +76,20 @@ def shadow_job(trace):
 
 
 class FrameGraph(unittest.TestCase):
+    def test_mesh_fields_require_a_real_depth_draw(self):
+        trace = SHADOW.replace("draw 1 2", "mesh 3 40 6\ndraw 1 2")
+        n = shadow_job(trace)["nodes"][1]
+        self.assertEqual((n["mesh_draws"], n["mesh_fields"]), (1, 2))
+        self.assertEqual(n["draws"][0]["mesh"], dict(attributes=3, stride=40, shared_mask=6))
+        for marker in ("mesh 3 40 0", "mesh 3 40 7", "mesh 3 40 8", "mesh 3 48 6",
+                       "mesh 13 40 6", "mesh 3 40 6\nmesh 3 40 6", "mesh 3 40 6\nquad"):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                graph.read_trace(trace.replace("mesh 3 40 6", marker).splitlines())
+        with self.assertRaises(ValueError):
+            graph.read_trace(SHADOW.replace("break 8", "mesh 3 40 6\nbreak 8").splitlines())
+        with self.assertRaises(ValueError):
+            graph.read_trace(TRACE.replace("draw ", "mesh 3 40 6\ndraw ").splitlines())
+
     def test_projection_follows_depth_load_to_its_clear(self):
         for vs, ps in graph.SHADOW_PROGRAMS:
             for samples in (1, 2):

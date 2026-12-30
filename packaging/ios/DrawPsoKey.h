@@ -10,7 +10,8 @@ typedef struct {
     uint16_t clip,interleavedQuad;
     uint32_t format,second,samples,blend,blend2,mask;
     uint32_t liveVS,livePS; // zero for an offline function, unique per screen otherwise
-    uint32_t type[12],stride[12];
+    uint32_t type[12];
+    uint16_t stride[12],meshField[12]; // byte offset + 1 in stream zero, or independent
 } G3PipelineKey;
 _Static_assert(sizeof(G3PipelineKey)==152,"pipeline key must have no padding");
 

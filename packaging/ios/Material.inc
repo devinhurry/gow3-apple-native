@@ -417,6 +417,15 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     d.mipFilter=MIN(2,(s[2]>>26)&3);
     d.lodMinClamp=(s[1]&0xfff)/256.0f;
     d.lodMaxClamp=((s[1]>>12)&0xfff)/256.0f;
+#if defined(G3_HOST_EOP_PROBE)
+    // Diagnostic only. Use the same deterministic material level for the
+    // original and grouped descriptors, including sampler cache warm-up.
+    const char *mode=getenv("G3_FIXED_CONTROL");
+    if (mode && !strcmp(mode,"mesh-lod0")) {
+        d.mipFilter=MTLSamplerMipFilterNotMipmapped;
+        d.lodMinClamp=d.lodMaxClamp=0;
+    }
+#endif
     d.supportArgumentBuffers=YES;
     sampler=[_device newSamplerStateWithDescriptor:d];
     g3MaterialKeepSampler(&_samplerStates,s,sampler);

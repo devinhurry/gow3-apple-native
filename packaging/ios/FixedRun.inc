@@ -67,6 +67,20 @@ void g3FixedPassCut(id<MTL4CommandBuffer> commands) {
     });
 }
 
+BOOL g3FixedCompareMeshes(void) {
+    if (fixedFrame) return fixedFrame->meshPipelines!=nil;
+    const char *mode=getenv("G3_FIXED_CONTROL");
+    return mode && (!strcmp(mode,"mesh") || !strcmp(mode,"mesh-lod0"));
+}
+
+void g3FixedMesh(id<MTLRenderPipelineState> packed,id<MTLRenderPipelineState> separate,unsigned fields) {
+    G3FixedFrame *f=fixedFrame;
+    FIXED_REQUIRE(f && f->meshPipelines && packed && separate && packed!=separate && fields);
+    [f->meshPipelines setObject:separate forKey:packed];
+    ++f->meshDraws;
+    f->meshFields+=fields;
+}
+
 BOOL g3FixedCompareQuads(void) {
     if (fixedFrame) return fixedFrame->quadStreams!=nil;
     const char *mode=getenv("G3_FIXED_CONTROL");
@@ -130,7 +144,7 @@ static BOOL fixedOutputBarrier(rec_t call) {
 BOOL g3FixedUsesPostColor(void) {
     G3FixedFrame *f=fixedFrame;
     return f && (f->depthPosts || f->compareGrade || f->compareOutput || f->compareExposure ||
-                 f->compareFills || f->compareParticles || f->compareParticleDepth || f->overlaySingle || f->quadStreams || f->passCuts);
+                 f->compareFills || f->compareParticles || f->compareParticleDepth || f->overlaySingle || f->meshPipelines || f->quadStreams || f->passCuts);
 }
 
 BOOL g3FixedCompareExposure(void) {
@@ -351,7 +365,8 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
                       !strcmp(mode,"grade") || !strcmp(mode,"output") || !strcmp(mode,"exposure") || !strcmp(mode,"fills") ||
                       !strcmp(mode,"particles") || !strcmp(mode,"particle-depth") || g3FixedCompareOverlay() ||
-                      !strcmp(mode,"quads") || !strcmp(mode,"quad-pass") || !strcmp(mode,"shadow-pass") || fixedDepthMode(mode));
+                      !strcmp(mode,"quads") || !strcmp(mode,"quad-pass") || !strcmp(mode,"shadow-pass") ||
+                      !strcmp(mode,"mesh") || !strcmp(mode,"mesh-lod0") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
         anchor=job;
@@ -367,6 +382,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     f->compareParticles=control && !strcmp(control,"particles");
     f->shadowCuts=control && !strcmp(control,"shadow-pass");
     if (f->shadowCuts || (control && !strcmp(control,"quad-pass"))) f->passCuts=[NSMutableIndexSet indexSet];
+    if (control && (!strcmp(control,"mesh") || !strcmp(control,"mesh-lod0"))) f->meshPipelines=[NSMapTable strongToStrongObjectsMapTable];
     if (control && !strcmp(control,"quads")) {
         f->quadPipelines=[NSMapTable strongToStrongObjectsMapTable];
         f->quadStreams=[NSMutableData data];
@@ -464,7 +480,10 @@ static void fixedPostRead(id<MTL4CommandBuffer> cb,MTL4RenderPassDescriptor *pas
     BOOL particles=fixedFrame->compareParticles || fixedFrame->compareParticleDepth || fixedFrame->overlaySingle;
     unsigned colors=motion ? 1 : 2;
     unsigned planes=(fixedFrame->compareParticleDepth || fixedFrame->overlaySingle) ? 4 : (motion || particles ? 3 : 2);
-    if (fixedFrame->shadowCuts) {
+    if (fixedFrame->meshPipelines) {
+        colors=pass.colorAttachments[0].texture ? 1 : 0;
+        planes=colors+1+(pass.stencilAttachment.texture!=nil);
+    } else if (fixedFrame->shadowCuts) {
         colors=0;
         planes=2;
     } else if (fixedFrame->quadStreams || fixedFrame->passCuts) {
@@ -525,6 +544,41 @@ static void fixedBeginFill(id<MTLTexture> target) {
     FIXED_REQUIRE(g_rx_enc);
 }
 
+// Visibility results can be consumed by a later predicate. Copy exactly
+// the consecutive 64-bit counting slots recorded in this encoder.
+static void fixedMeshRead(id<MTL4CommandBuffer> cb,MTL4RenderPassDescriptor *pass,
+                          id<MTLResidencySet> set,NSMutableArray *outputs,G3MeshOutputs *stats,
+                          NSUInteger first,unsigned slots) {
+    id<MTLTexture> z=pass.depthAttachment.texture,c=pass.colorAttachments[0].texture;
+    FIXED_REQUIRE(z && !pass.colorAttachments[1].texture && !!pass.visibilityResultBuffer==!!slots);
+    stats->depthPixels+=z.width*z.height;
+    if (c) {
+        ++stats->colors;
+        stats->colorPixels+=c.width*c.height;
+    }
+    if (pass.stencilAttachment.texture) {
+        ++stats->stencils;
+        stats->stencilPixels+=z.width*z.height;
+    }
+    fixedPostRead(cb,pass,set,outputs);
+    if (slots) {
+        id<MTLBuffer> source=pass.visibilityResultBuffer;
+        NSUInteger bytes=slots*sizeof(uint64_t);
+        FIXED_REQUIRE(first<=source.length && bytes<=source.length-first);
+        id<MTLBuffer> result=[source.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        FIXED_REQUIRE(result);
+        [set addAllocation:result];
+        [outputs addObject:result];
+        id<MTL4ComputeCommandEncoder> copy=[cb computeCommandEncoder];
+        FIXED_REQUIRE(copy);
+        orderedCompute(copy);
+        [copy copyFromBuffer:source sourceOffset:first toBuffer:result destinationOffset:0 size:bytes];
+        [copy endEncoding];
+        ++stats->visibility;
+        stats->slots+=slots;
+    }
+}
+
 static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *variants,unsigned *sceneBindings,
                         NSMutableArray *outputs) {
     G3FixedFrame *f=fixedFrame;
@@ -543,6 +597,11 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
     MTL4RenderPassDescriptor *quadPass=nil;
     id<MTL4ArgumentTable> quadTable=nil;
     BOOL quadBound=NO,quadSeen=NO;
+    BOOL meshBound=NO,meshSeen=NO;
+    unsigned meshDraws=0,meshSlots=0,meshStores=0;
+    NSUInteger meshFirst=0;
+    G3MeshOutputs mesh={0};
+    MTL4RenderPassDescriptor *meshPass=nil;
     unsigned shadowStores=0;
     unsigned quadDual=0;
     NSUInteger quadAt=0;
@@ -622,6 +681,34 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
             if (r.op==RO_END) {
                 FIXED_REQUIRE(!shadowStores);
                 quadPass=nil;
+            }
+        }
+        if (f->meshPipelines) {
+            if (r.op==RO_RE_BEGIN) {
+                meshPass=rec_id(r.a[0]);
+                meshBound=meshSeen=NO;
+                meshSlots=meshStores=0;
+            } else if (r.op==RO_R_PSO) {
+                id<MTLRenderPipelineState> split=[f->meshPipelines objectForKey:rec_id(r.a[0])];
+                meshBound=split!=nil;
+                if (split && !variant) r.a[0]=(uintptr_t)(__bridge void *)split;
+            } else if (r.op==RO_R_VIS && r.a[0]==MTLVisibilityResultModeCounting) {
+                if (!meshSlots) meshFirst=r.a[1];
+                FIXED_REQUIRE(r.a[1]==meshFirst+8ull*meshSlots);
+                ++meshSlots;
+            } else if (meshBound && (r.op==RO_R_DRAW_IDX || r.op==RO_R_DRAW_IDX_IND)) {
+                FIXED_REQUIRE(meshPass);
+                ++meshDraws;
+                if (!meshSeen) ++changed;
+                meshSeen=YES;
+            } else if (meshSeen && (r.op==RO_R_STORE_D || r.op==RO_R_STORE_S)) {
+                FIXED_REQUIRE(r.a[0]==MTLStoreActionStore);
+                meshStores|=r.op==RO_R_STORE_D ? 1 : 2;
+            } else if (r.op==RO_END && meshSeen) {
+                FIXED_REQUIRE(meshStores==(meshPass.stencilAttachment.texture ? 3 : 1));
+                if (outputs) inspect=meshPass;
+                meshBound=meshSeen=NO;
+                meshPass=nil;
             }
         }
         if (f->quadStreams) {
@@ -1041,7 +1128,8 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
             }
         }
         if (inspect && r.op==RO_END) {
-            fixedPostRead(g_rx_cb,inspect,set,outputs);
+            if (f->meshPipelines) fixedMeshRead(g_rx_cb,inspect,set,outputs,&mesh,meshFirst,meshSlots);
+            else fixedPostRead(g_rx_cb,inspect,set,outputs);
             inspect=nil;
         }
         if (r.op==RO_RE_BEGIN || r.op==RO_CE_BEGIN) FIXED_REQUIRE(g_rx_enc);
@@ -1049,6 +1137,11 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
     FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n+(variant && f->outputTarget)==f->buffers && !inspect && !motion && !fills && !particles && !particleDepth && !post && !nextPost);
     if (g3FixedUsesPostColor()) FIXED_REQUIRE(f->postSeen==(f->scene ? 14 : 0));
     if (f->overlaySingle) FIXED_REQUIRE(overlaySteps==f->overlaySingle.count+f->overlayDual.count);
+    if (f->meshPipelines) {
+        FIXED_REQUIRE(meshDraws==f->meshDraws && !meshSeen);
+        if (outputs && !variant) f->meshOutputs=mesh;
+        if (outputs) FIXED_REQUIRE(!memcmp(&mesh,&f->meshOutputs,sizeof(mesh)));
+    }
     if (f->quadStreams || f->passCuts) {
         FIXED_REQUIRE(quadAt*sizeof(uint64_t)==f->quadStreams.length);
         if (f->passCuts) FIXED_REQUIRE(changed==f->passCuts.count);
@@ -1130,7 +1223,8 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         NSMutableArray *outputs=compare && i<2 ? [NSMutableArray array] : nil;
         double ms=fixedPlay(variant,raw,set,&changed,&sceneBindings,outputs);
         if (outputs) {
-            NSUInteger expected=(f->quadStreams || f->passCuts) ? 2*(changed+f->quadDual) :
+            NSUInteger expected=f->meshPipelines ? changed+f->meshOutputs.colors+f->meshOutputs.stencils+f->meshOutputs.visibility :
+                                (f->quadStreams || f->passCuts) ? 2*(changed+f->quadDual) :
                                 (f->compareParticleDepth || f->overlaySingle) ? 4*changed :
                                 (checkPlanes || f->compareParticles) ? 3*changed : (f->compareExposure || f->compareFills) ? 2*changed :
                                 changed+f->loadCounts[G3CompositeColor];
@@ -1172,6 +1266,13 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         }
         fprintf(stderr,"fixed sample=%llu index=%u arm=%c variants=%u ms=%.6f equal=921600\n",
                 f->job,i,variant ? 'B' : 'A',variants,ms);
+    }
+    if (f->meshPipelines) {
+        G3MeshOutputs m=f->meshOutputs;
+        FIXED_REQUIRE(checked==4*(m.depthPixels+m.colorPixels)+m.stencilPixels+8ull*m.slots);
+        fprintf(stderr,"fixed %s=%llu passes=%u bytes=%lu colorViews=%u draws=%u fields=%u depth=%llu color=%llu stencil=%llu queries=%u\n",
+                mode,f->job,variants,checked,__builtin_popcount(f->postSeen),f->meshDraws,f->meshFields,
+                m.depthPixels,m.colorPixels,m.stencilPixels,m.slots);
     }
     if (f->shadowCuts) {
         FIXED_REQUIRE(checked==5ull*variants*2048*2048);

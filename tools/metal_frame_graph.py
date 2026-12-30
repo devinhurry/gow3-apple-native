@@ -78,6 +78,12 @@ def read_trace(lines):
             require(node and node["kind"] == "R" and len(args) == 1 and "quad_hold" not in node and
                     0 < int(args[0]) == len(node["draws"]) < 256, error)
             node["quad_hold"] = int(args[0])
+        elif token == "mesh":
+            require(node and node["kind"] == "R" and len(args) == 3 and "mesh" not in node, error)
+            fields, stride, mask = map(int, args)
+            require(3 <= fields <= 12 and stride in (20, 28, 32, 40) and
+                    0 < mask < (1 << fields) and not mask & 1, error)
+            node["mesh"] = dict(attributes=fields, stride=stride, shared_mask=mask)
         elif token == "quad":
             require(node and node["kind"] == "R" and not args and "packed" not in node, error)
             node["packed"] = True
@@ -94,6 +100,11 @@ def read_trace(lines):
             require(bool(counter) == bool(int(predicate)), error)
             node["draws"].append(dict(counter=counter, vs=vs, ps=ps, indices=int(indices), instances=int(instances),
                                       query=int(query), predicate=int(predicate), bindings=bindings))
+            if mesh := node.pop("mesh", None):
+                require("packed" not in node and any(t["role"] == "depth" for t in node["images"]), error)
+                node["draws"][-1]["mesh"] = mesh
+                node["mesh_draws"] = node.get("mesh_draws", 0) + 1
+                node["mesh_fields"] = node.get("mesh_fields", 0) + mesh["shared_mask"].bit_count()
             if node.pop("packed", False):
                 require((vs, ps) == ("558438755163cc2e", "55843875f540132a") and
                         (indices, instances, query, predicate) == ("6", "1", "0", "0"), error)
@@ -107,7 +118,8 @@ def read_trace(lines):
                 if im["role"] in ("depth", "stencil"):
                     im["store"] = 0 if int(args[1]) else 1
         elif token == "end":
-            require(node and node["id"] == int(args[0]) and "pending" not in node and "packed" not in node, error)
+            require(node and node["id"] == int(args[0]) and "pending" not in node and
+                    "packed" not in node and "mesh" not in node, error)
             node["count"] = int(args[1])
             require(not node["draws"] or len(node["draws"]) == node["count"], error)
             if "shadow_hold" in node:
@@ -601,6 +613,8 @@ def compare(capture):
                          prefix_draws=sum(b-a+1 for n in job["nodes"] for a,b in n.get("overlay_prefix", [])),
                          quad_draws=sum(n.get("quads", 0) for n in job["nodes"]),
                          deferred_cuts=sum("quad_hold" in n for n in job["nodes"]),
+                         mesh_draws=sum(n.get("mesh_draws", 0) for n in job["nodes"]),
+                         mesh_fields=sum(n.get("mesh_fields", 0) for n in job["nodes"]),
                          projections=len(job["shadow_chains"]),
                          shadow_cuts=sum(len(c["depth"])-1 for c in job["shadow_chains"]),
                          shadow_holds=sum("shadow_hold" in n for n in job["nodes"]),

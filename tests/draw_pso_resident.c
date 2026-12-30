@@ -50,6 +50,12 @@ static int releasePressure(void) {
     G3PipelineKey packed=keep;
     packed.interleavedQuad=1;
     assert(!g3PsoResidentGet(&resident,&packed));
+    packed=keep;
+    packed.meshField[1]=1; // An alias at byte zero still changes the buffer slot.
+    assert(!g3PsoResidentGet(&resident,&packed));
+    packed=keep;
+    packed.meshField[11]=33;
+    assert(!g3PsoResidentGet(&resident,&packed));
     Receipt *hold=g3PsoResidentGet(&resident,&keep);
     ++hold->refs;
     for(unsigned i=hot;i<churn;i++) {

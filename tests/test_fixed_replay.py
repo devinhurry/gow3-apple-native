@@ -84,6 +84,30 @@ class FixedReplay(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "quads")
 
+    def test_mesh_checks_all_stored_planes_and_visibility_counts(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                n = int(job == "3675")
+                lines.append(f"fixed mesh={job} passes={n*2} bytes={n*240} colorViews=3 draws={n*4} "
+                             f"fields={n*8} depth={n*32} color={n*16} stencil={n*32} queries={n*2}")
+            lines.append(line.replace("variants=5", "variants=2"))
+        window = [675, 30, 2, 2]
+        result = battle.fixed_receipt(lines, window, "mesh")
+        self.assertEqual(result["frames"][0]["queries"], 2)
+        self.assertEqual(result["frames"][0]["fields"], 8)
+        diagnostic = "\n".join(lines).replace("fixed mesh=", "fixed mesh-lod0=")
+        self.assertEqual(battle.fixed_receipt(diagnostic.splitlines(), window, "mesh-lod0"), result)
+        depth_only = diagnostic.replace("color=16", "color=0").replace("bytes=240", "bytes=176")
+        with self.assertRaisesRegex(ValueError, "no mesh color"):
+            battle.fixed_receipt(depth_only.splitlines(), window, "mesh-lod0")
+        for old, new in (("queries=2", "queries=1"), ("stencil=32", "stencil=0"), ("bytes=240", "bytes=224"),
+                         ("draws=4", "draws=1"), ("fields=8", "fields=3"), ("fields=8", "fields=45"),
+                         ("depth=32", "depth=31"), ("color=16", "color=0"), ("fields=0", "fields=1")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "mesh")
+
     def test_shadow_pass_compares_each_depth_and_stencil_before_reuse(self):
         lines = []
         for line in recording():

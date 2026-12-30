@@ -17,6 +17,11 @@
 @implementation G3FixedDepth
 @end
 
+typedef struct {
+    unsigned colors,stencils,visibility,slots;
+    uint64_t colorPixels,depthPixels,stencilPixels;
+} G3MeshOutputs;
+
 @interface G3FixedFrame : NSObject {
 @public
     uint64_t job,reuseThrough;
@@ -29,6 +34,9 @@
     BOOL comparePrefix;
     NSMapTable<id<MTLRenderPipelineState>,id<MTLRenderPipelineState>> *overlayPipelines;
     NSMapTable<id<MTLRenderPipelineState>,id<MTLRenderPipelineState>> *quadPipelines;
+    NSMapTable<id<MTLRenderPipelineState>,id<MTLRenderPipelineState>> *meshPipelines;
+    unsigned meshDraws,meshFields;
+    G3MeshOutputs meshOutputs;
     NSMutableData *quadStreams;
     NSMutableIndexSet *passCuts;
     BOOL shadowCuts;

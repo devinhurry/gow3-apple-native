@@ -16,6 +16,8 @@ void g3FixedParticles(id<MTLTexture> srgb,id<MTLRenderPipelineState> pipeline);
 void g3FixedParticleStep(id<MTL4CommandBuffer> commands,BOOL dual);
 BOOL g3FixedCompareOverlay(void);
 BOOL g3FixedComparePrefix(void);
+BOOL g3FixedCompareMeshes(void);
+void g3FixedMesh(id<MTLRenderPipelineState> packed,id<MTLRenderPipelineState> separate,unsigned fields);
 BOOL g3FixedCompareQuads(void);
 BOOL g3FixedCompareCut(BOOL shadow);
 void g3FixedPassCut(id<MTL4CommandBuffer> commands);
