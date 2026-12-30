@@ -340,6 +340,8 @@ enum { G3ExposureCopies=2 };
     G3PhysicalIndex _index;
     NSMutableDictionary<id,G3Region *> *_regions;
     G3Region *_sampleSlots[G3SampleSlots];
+    G3Region *_tiledSample;
+    NSData *_tiledBytes;
     // Consecutive PM4 draws usually bind the same pair. Cache only the
     // lookup. Every draw still checks the live span, writes and mapping.
     G3Region *_boundColorRegion, *_boundDepthRegion;
@@ -1318,6 +1320,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     G3Region *r=_regions[key];
     if (!r) return;
     if (r->sampled) {
+        if (r==_tiledSample) { _tiledSample=nil; _tiledBytes=nil; }
         // Eviction and replacement can arrive through an equal key.
         NSUInteger slot=g3SampleSlot(r->sampleKey);
         if (_sampleSlots[slot]==r) _sampleSlots[slot]=nil;
@@ -1571,6 +1574,10 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     return [self sampled:key requiredWidth:0 wasTracked:NULL];
 }
 - (id<MTLTexture>)sampled:(NSData *)key requiredWidth:(NSUInteger)width wasTracked:(BOOL *)tracked {
+    return [self sampled:key requiredWidth:width wasTracked:tracked matchTiled:NULL];
+}
+- (id<MTLTexture>)sampled:(NSData *)key requiredWidth:(NSUInteger)width wasTracked:(BOOL *)tracked
+              matchTiled:(int (*)(uintptr_t,const void *,uint64_t))matches {
     NSUInteger slot=g3SampleSlot(key);
     G3Region *r=_sampleSlots[slot];
     if (!r || r->sampleKey!=key) {
@@ -1583,6 +1590,23 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
         if (_profile) ++_hits;
         return r->sampled;
     }
+    // A tiled transfer can invalidate an image without changing any
+    // bytes. Compare the entire padded backing under the VM lock. Keep the
+    // old texture immutable, even when previous draws are still in flight.
+    if (matches && r && r==_tiledSample && r->span.version && !width) {
+        NSData *bytes=_tiledBytes;
+        uint64_t epoch=runtime_memory_metal_generation();
+        // Renew the physical index and pending label dependencies as for
+        // a fresh upload. A remap during comparison invalidates the match.
+        if (!(epoch&1) && r->generation==epoch &&
+            matches(r->span.guest,bytes.bytes,bytes.length) &&
+            [self registerSampled:r->sampled key:key address:r->span.guest
+                            bytes:bytes.length generation:epoch upload:NO]) {
+            [self rememberTiledBytes:bytes forKey:key];
+            if (_profile) ++_hits;
+            return r->sampled;
+        }
+    }
     if (_profile) {
         ++_misses;
         if (r) ++_stale;
@@ -1591,7 +1615,11 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
 }
 - (BOOL)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes
            generation:(uint64_t)expected {
-    if (_profile) _uploads+=bytes;
+    return [self registerSampled:image key:key address:address bytes:bytes generation:expected upload:YES];
+}
+- (BOOL)registerSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address
+                  bytes:(NSUInteger)bytes generation:(uint64_t)expected upload:(BOOL)upload {
+    if (_profile && upload) _uploads+=bytes;
     if (!image || (expected&1) || ![self track:key kind:G3ImageRange address:address bytes:bytes expectedEpoch:expected]) {
         if (_profile) ++_untracked;
         return NO;
@@ -1600,7 +1628,7 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     r->last_ns=_useTime;
     r->sampleKey=[key copy];
     r->sampled=image;
-    if (_optimizeMaterials && _active && image.storageMode==MTLStorageModeShared &&
+    if (upload && _optimizeMaterials && _active && image.storageMode==MTLStorageModeShared &&
         image.usage==MTLTextureUsageShaderRead && image.allowGPUOptimizedContents)
         [_newMaterials addObject:image];
     r->alloc_bytes=image.allocatedSize;
@@ -1608,6 +1636,15 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     return YES;
 }
 
+// Keep only the last repeatedly uploaded tiled image. The caller transfers
+// its private snapshot and never mutates it after registration.
+- (void)rememberTiledBytes:(NSData *)bytes forKey:(NSData *)key {
+    G3Region *r=_regions[key];
+    if (!r || !r->sampled || bytes.length!=r->span.hi-r->span.lo ||
+        bytes.length>8u*1024*1024 || _cachePressure.windowLimit==G3WindowTight) return;
+    _tiledSample=r;
+    _tiledBytes=bytes;
+}
 // PS4 Native TextureCache::EvictSampled, adapted to the existing ObjC
 // resource index. Keep GPU-owned surfaces separate. Flight resources
 // hold independent strong references until their own command retires.
@@ -1621,6 +1658,8 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     uint64_t target=g3CacheSweep(&_cachePressure,_useTime,available,level,charged,_memoryPolicy.budget);
     uint64_t bytes=_textureBytes;
     if (purge || target || level!=G3MemoryNormal || available<G3HeadroomLow) {
+        _tiledSample=nil;
+        _tiledBytes=nil;
         _idleFeedback=nil;
         [self releaseExposureStorage];
     }
@@ -1669,6 +1708,8 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     ps4_texcache_policy policy=_texturePolicy;
     policy.press_ns=0;
     uint64_t feedbackBytes=_idleFeedback.allocatedSize+[self releaseExposureStorage];
+    _tiledSample=nil;
+    _tiledBytes=nil;
     _idleFeedback=nil;
     return [self trimSampled:policy purge:YES limit:UINT64_MAX]+feedbackBytes;
 }

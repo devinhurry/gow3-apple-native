@@ -120,6 +120,9 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (uint64_t)reclaimSampledTextures;
 - (id<MTLTexture>)sampled:(NSData *)key;
 - (id<MTLTexture>)sampled:(NSData *)key requiredWidth:(NSUInteger)width wasTracked:(BOOL *)tracked;
+- (void)rememberTiledBytes:(NSData *)bytes forKey:(NSData *)key;
+- (id<MTLTexture>)sampled:(NSData *)key requiredWidth:(NSUInteger)width wasTracked:(BOOL *)tracked
+              matchTiled:(int (*)(uintptr_t,const void *,uint64_t))matches;
 - (BOOL)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes
            generation:(uint64_t)expected;
 - (void)forget:(id)key;

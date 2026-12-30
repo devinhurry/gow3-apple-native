@@ -49,6 +49,11 @@ static BOOL g3Read(uintptr_t address,void *out,size_t size) {
     memcpy(out,(physical==0x1000 ? guestA : guestB)+address-GuestAddress,size);
     return YES;
 }
+static int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t size) {
+    if (address!=GuestAddress || size>GuestBytes || !guestMapped) return 0;
+    if (address==remapAt) generation+=2;
+    return !memcmp(physical==0x1000 ? guestA : guestB,expected,size);
+}
 bool g3ReadMappedBand(uintptr_t address,uint64_t expected,void *out,size_t size) {
     return g3Read(address,out,size) && physical+address-GuestAddress==expected;
 }
@@ -200,6 +205,60 @@ static int checkMaterialRows(void) {
     }
     CHECK(!g3UnswizzleMaterial(dst,src,1,1,1,3));
     puts("PASS: exact material rows with padded tiles and partial mips");
+    return 0;
+}
+
+static int checkTiledRefresh(id<MTLDevice> device) {
+    MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+    NSError *error=nil;
+    CHECK([screen.replay begin:&error]);
+    enum { W=1640,H=720,P=1664 };
+    uint32_t t[8]; fillDescriptor(t,10,14);
+    t[2]=(W-1)|((H-1)<<14);
+    t[4]=(P-1)<<13;
+    unsigned row,size;
+    CHECK(g3_tile_layout(14,W,H,P,32,&row,&size) && size<=GuestBytes);
+    NSMutableData *linear=[NSMutableData dataWithLength:size];
+    NSMutableData *readback=[NSMutableData dataWithLength:row*H];
+    uint8_t *src=linear.mutableBytes;
+    for (unsigned i=0;i<size;++i) src[i]=(uint8_t)(i*37+(i>>9)+i/127);
+    CHECK(g3_tile_copy(14,W,H,P,32,src,guestA,size,1));
+    id<MTLTexture> first=[screen material:t];
+    CHECK(first && [screen material:t]==first);
+    // Invalidate one unaligned rectangle, then verify the entire texture
+    // including untouched pixels and the old image retained by the caller.
+    unsigned offsets[13*11];
+    CHECK(g3_tile_offsets(14,W,H,P,32,715,45,13,11,offsets));
+    for (unsigned i=0;i<13*11;i++) guestA[offsets[i]]^=0xff;
+    [screen.replay wrote:GuestAddress+offsets[0] bytes:1];
+    id<MTLTexture> second=[screen material:t];
+    CHECK(second && second!=first && [screen material:t]==second);
+    for (id<MTLTexture> image in @[first,second]) {
+        if (image==second)
+            for (unsigned i=0;i<13*11;i++) src[(45+i/13)*row+4*(715+i%13)]^=0xff;
+        [image getBytes:readback.mutableBytes bytesPerRow:row
+             fromRegion:MTLRegionMake2D(0,0,W,H) mipmapLevel:0];
+        for (unsigned y=0;y<H;y++)
+            CHECK(!memcmp(src+y*row,(const uint8_t *)readback.bytes+y*row,W*4));
+    }
+    // An unchanged writeback reuses the immutable image even while a
+    // reader is in flight. A single changed byte anywhere forces a miss.
+    [screen.replay wrote:GuestAddress bytes:4];
+    CHECK([screen material:t]==second);
+    guestA[size-1]^=1; // Padded tail, outside the invalidating write.
+    [screen.replay wrote:GuestAddress bytes:4];
+    id<MTLTexture> changed=[screen material:t];
+    CHECK(changed && changed!=second);
+    [screen.replay wrote:GuestAddress bytes:4];
+    CHECK([screen material:t]==changed);
+    // Changing the mapping during the comparison must not renew the entry.
+    [screen.replay wrote:GuestAddress bytes:4];
+    remapAt=GuestAddress;
+    id<MTLTexture> remapped=[screen material:t];
+    remapAt=0;
+    CHECK(remapped && remapped!=changed);
+    physical=0x1000; generation+=2;
+    CHECK([screen.replay submit:YES error:&error]);
     return 0;
 }
 
@@ -490,6 +549,7 @@ int main(void) {
             if (!device || ![device supportsFamily:MTLGPUFamilyMetal4]) {
                 fprintf(stderr,"Metal 4 device unavailable\n"); return 77;
             }
+            CHECK(checkTiledRefresh(device)==0);
             CHECK(checkMaterialArray(device)==0);
             CHECK(checkBC3Pressure(device)==0);
             CHECK(checkFilteredBC(device)==0);

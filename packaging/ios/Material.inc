@@ -194,7 +194,9 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     // Reject a smaller mip chain before recording a GPU read. A completed
     // reduced allocation must remain reclaimable during promotion.
     NSUInteger requiredWidth=!reduced && g3ReducibleBC(t) ? w : 0;
-    id<MTLTexture> image=[_replay sampled:key requiredWidth:requiredWidth wasTracked:&hadObject];
+    const BOOL tiledColor=tiled2D && tile==14;
+    id<MTLTexture> image=[_replay sampled:key requiredWidth:requiredWidth wasTracked:&hadObject
+                               matchTiled:tiledColor ? runtime_memory_metal_matches : NULL];
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     BOOL phaseMeasure=g3PhaseActive();
     if (phaseMeasure) g3PhaseMaterialMiss(t,runtime_memory_metal_generation(),hadObject,image!=nil);
@@ -215,6 +217,7 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     }
     if (image) return image;
     const uint64_t readEpoch=runtime_memory_metal_generation();
+    NSData *snapshot=nil;
     uintptr_t begin=address;
     BOOL srgb=num==9;
     unsigned bytes,block=1;
@@ -303,6 +306,7 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
         NSMutableData *tiled=[NSMutableData dataWithLength:size];
         NSMutableData *linear=[NSMutableData dataWithLength:size];
         if (!g3Read(address,tiled.mutableBytes,size)) return nil;
+        if (tiledColor && hadObject) snapshot=tiled;
         {
             G3_PHASE_SCOPE(detileTiming,GTDetile);
             if (!g3_tile_copy(tile,w,h,pitch,32,linear.mutableBytes,tiled.mutableBytes,size,0)) return nil;
@@ -389,6 +393,7 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     // assembled across a changing address map must not be a persistent hit.
     BOOL tracked=!(readEpoch&1) && readEpoch==runtime_memory_metal_generation() &&
         [_replay cacheSampled:image key:key address:begin bytes:address-begin generation:readEpoch];
+    if (tracked && snapshot) [_replay rememberTiledBytes:snapshot forKey:key];
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     if (phaseMeasure) {
         if (!result) phasePayload+=(uint64_t)w*h*4;
