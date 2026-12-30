@@ -24,6 +24,7 @@ static const uint32_t badRegister[]={0x80000000,0xc0016900,0x400,0x12345678};
 
 void gow3_ios_post_stop(const char *reason) { atomic_store(&posted,reason); }
 int gow3_ios_stopping(void) { return atomic_load(&posted)!=NULL; }
+unsigned gow3_ios_slot(uintptr_t address) { (void)address; return 16; }
 uint32_t g3FlipProgress(void) { abort(); }
 int g3WaitForFlipProgress(uint32_t observed) { (void)observed; abort(); }
 _Noreturn void gow3_ios_stop(const char *reason) { (void)reason; abort(); }

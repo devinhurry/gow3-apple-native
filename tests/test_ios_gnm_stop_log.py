@@ -1,4 +1,4 @@
-"""Exercise the real serial PM4 stop path and rotating Darwin log on ARM64."""
+"""Exercise the real serial PM4 stop path and per-launch Darwin log on ARM64."""
 from pathlib import Path
 from itertools import product
 import os
