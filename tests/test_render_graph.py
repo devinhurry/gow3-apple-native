@@ -119,12 +119,25 @@ class RenderGraph(unittest.TestCase):
                       f"Mac presentation at {p+5}: {i}.050 picture={p} previous=0 history=0 spatial=0",
                       f"Mac presentation at {p+4}: {i}.008 picture={p-1} previous={p-2} history={p-3} spatial=0",
                       f"Mac presentation at {p}: {i-1}.950 picture={p-2} previous=0 history=0 spatial=0",
+                      "framegen source=30 target=60 hz=60 mode=pairs flow=1672x1080",
+                      f"[graph-flow] {p} 0 0 1",
                       f"[graph-restart] {p} {i}.056",
                       f"[graph-phase] {p} {i}.022 {i}.021 {i}.040 0.016667 0.033333"]
         rows = scene_switch_timings(lines, changes)
         self.assertEqual([r["picture"] for r in rows], [20, 40])
         self.assertAlmostEqual(rows[0]["prior_present_gap_ms"], 42)
         self.assertAlmostEqual(rows[0]["deadline_lead_ms"], 18)
+        self.assertEqual(rows[0]["mode"], "pairs")
+        display = [s.replace("source=30 target=60 hz=60 mode=pairs", "source=60 target=120 hz=120 mode=display")
+                   for s in lines if not s.startswith(("[graph-phase]", "[graph-restart]"))]
+        linked = [dict(c, reseeded=False) for c in changes]
+        link_rows = scene_switch_timings(display, linked)
+        self.assertEqual(link_rows[1]["mode"], "display")
+        self.assertNotIn("deadline_lead_ms", link_rows[0])
+        with self.assertRaisesRegex(ValueError, "paired schedule"):
+            scene_switch_timings(display + lines[-1:], linked)
+        with self.assertRaisesRegex(ValueError, "missing reset session"):
+            scene_switch_timings(display[:-1], linked)
         self.assertAlmostEqual(rows[0]["target_advance_ms"], 16)
         with self.assertRaisesRegex(ValueError, "full-interval"):
             scene_switch_timings(lines[:-2]+lines[-1:], changes)

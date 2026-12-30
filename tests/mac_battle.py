@@ -402,7 +402,8 @@ def presentation_statistics(lines, expected):
 def scene_switch_timings(lines, transitions, delay_reset=False):
     """Measure each verified reset by scene and ticket, independently of callback arrival order."""
     migrations, scalers, copies, scenes, shown = [], {}, {}, {}, []
-    phases, injected, restarts = {}, {}, {}
+    phases, injected, restarts, modes = {}, {}, {}, {}
+    mode = None
     wanted = {row["picture"] for row in transitions}
 
     def insert(records, key, value):
@@ -411,7 +412,16 @@ def scene_switch_timings(lines, transitions, delay_reset=False):
         records[key] = value
 
     for line in lines:
-        if line.startswith("[graph-phase] "):
+        if line.startswith("framegen source="):
+            session = re.match(r"framegen source=(\d+) target=\d+ hz=\d+ mode=(pairs|display) ", line)
+            if not session or (int(session[1]) >= 60) != (session[2] == "display"):
+                raise ValueError("invalid frame generation session")
+            mode = session[2]
+        elif line.startswith("[graph-flow] "):
+            ticket = int(line.split()[1])
+            if ticket in wanted:
+                insert(modes, ticket, mode)
+        elif line.startswith("[graph-phase] "):
             _, pic, *values = line.split()
             insert(phases, int(pic), list(map(float, values)))
         elif line.startswith("[graph-restart] "):
@@ -466,30 +476,40 @@ def scene_switch_timings(lines, transitions, delay_reset=False):
                 raise ValueError("missing pre-switch presentation")
             return [1000*(right-left) for left, right in zip(stamps, stamps[1:]) if right >= queued]
 
-        if len(phases.get(pic, [])) != 5:
-            raise ValueError("missing reset schedule")
-        now, old, scheduled, refresh, interval = phases[pic]
-        if (not all(math.isfinite(t) and t > 0 for t in phases[pic])
-                or not feedback <= now <= present or scheduled > present
-                or (change["reseeded"] and not old <= now < scheduled)):
-            raise ValueError("invalid reset schedule")
-        full = restarts.get(pic)
-        if (change["reseeded"] != (full is not None)
-                or (full is not None and (not math.isfinite(full) or full < scheduled))):
-            raise ValueError("invalid full-interval target")
-        delay = 0
-        if delay_reset:
-            a, b = injected[pic]
-            if not feedback <= a < b <= published or b-a < .1499 or not change["reseeded"]:
-                raise ValueError("reset delay did not exercise a missed deadline")
-            delay = b-a
+        # A guest hold can change the active source rate. Use the session
+        # that processed this reset, not the requested FPS cap.
+        if not modes.get(pic):
+            raise ValueError("missing reset session")
+        timing = dict(mode=modes[pic])
+        if modes[pic] == "display":
+            if delay_reset or change["reseeded"] or pic in phases or pic in restarts:
+                raise ValueError("paired schedule on display link")
+        else:
+            if len(phases.get(pic, [])) != 5:
+                raise ValueError("missing reset schedule")
+            now, old, scheduled, refresh, interval = phases[pic]
+            if (not all(math.isfinite(t) and t > 0 for t in phases[pic])
+                    or not feedback <= now <= present or scheduled > present
+                    or (change["reseeded"] and not old <= now < scheduled)):
+                raise ValueError("invalid reset schedule")
+            full = restarts.get(pic)
+            if (change["reseeded"] != (full is not None)
+                    or (full is not None and (not math.isfinite(full) or full < scheduled))):
+                raise ValueError("invalid full-interval target")
+            delay = 0
+            if delay_reset:
+                a, b = injected[pic]
+                if not feedback <= a < b <= published or b-a < .1499 or not change["reseeded"]:
+                    raise ValueError("reset delay did not exercise a missed deadline")
+                delay = b-a
+            timing.update(injected_ms=1000*delay, deadline_lead_ms=1000*(scheduled-now),
+                          target_advance_ms=1000*(full-scheduled) if full is not None else None,
+                          decision_to_present_ms=1000*(present-now), refresh_ms=1000*refresh,
+                          input_interval_ms=1000*interval)
         displayed = intervals(False)
         originals = intervals(True)
         result.append(dict(picture=pic, prepare_to_migration_ms=1000*(start-queued),
-                           injected_ms=1000*delay, deadline_lead_ms=1000*(scheduled-now),
-                           target_advance_ms=1000*(full-scheduled) if full is not None else None,
-                           decision_to_present_ms=1000*(present-now), refresh_ms=1000*refresh,
-                           input_interval_ms=1000*interval,
+                           **timing,
                            peak_present_gap_ms=max(displayed), peak_original_gap_ms=max(originals),
                            intervening_originals=len(originals)-1,
                            prepare_to_present_ms=1000*(present-queued),
