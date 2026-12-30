@@ -54,3 +54,9 @@ static inline double g3PairTime(double ideal, int target, double seed, double re
     if (seed > 0) ideal = seed + round((ideal - seed) / refresh) * refresh;
     return ideal - refresh / 2;
 }
+
+// Rebuilding temporal history can outlast the old presentation deadline.
+// Keep a valid cadence, but don't submit the new seed with a stale timestamp.
+static inline int g3PairSeedExpired(double ideal,int target,double seed,double refresh,double now) {
+    return g3PairTime(ideal,target,seed,refresh)<=now;
+}

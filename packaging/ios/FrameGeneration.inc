@@ -110,6 +110,7 @@
         session->width=width; session->height=height; session->spatial=spatial; session->temporal=enhanced;
 #if TARGET_OS_OSX
         session->screen=view.window.screen;
+        session->traceFlow=g3RenderFlag("G3_GRAPH_DISPLAY");
 #endif
         session->failure=^(NSString *message) {
             g3RenderLog("framegen failed: %s",message.UTF8String);

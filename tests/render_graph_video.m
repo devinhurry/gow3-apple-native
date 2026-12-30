@@ -85,7 +85,7 @@ int main(int argc,const char **argv) {
             setting=i%3==0 ? 0.75f : 1;
             assert(scan(&baseline,G3RGObserve,NULL,queue,target,reference,p));
             assert(scan(&graph,G3RGMixed,picture,queue,target,out,p));
-            if (r) [ring publishCompleted];
+            if (r) [ring publishCompletedWithTemporalReset:NO];
             [reference getBytes:expected bytesPerRow:W*4 fromRegion:MTLRegionMake2D(0,0,W,H) mipmapLevel:0];
             [out getBytes:actual bytesPerRow:W*4 fromRegion:MTLRegionMake2D(0,0,W,H) mipmapLevel:0];
             assert(!memcmp(actual,expected,sizeof(actual)));

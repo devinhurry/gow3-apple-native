@@ -399,12 +399,14 @@ def presentation_statistics(lines, expected):
             "note": "Drawable callbacks delivered during the sampled outputs. Display events may repeat images."}
 
 
-def display_graph_receipt(lines, expected, upscale, generate):
+def display_graph_receipt(lines, expected, upscale, generate, switch=None):
     """Join confirmed drawable inputs to completed ring copies and observed guest flips."""
     if not expected:
         raise ValueError("empty display graph window")
     first, last = min(expected)-59, max(expected)
     sources, flips, matches, callbacks = {}, {}, Counter(), []
+    resets, flows, requests, migrations = {}, {}, [], []
+    registrations, reseeded = set(), set()
     for line in lines:
         if line.startswith("[graph-source] "):
             flip, picture, slot, scene, depth, reset, spatial, path = map(int, line.split()[1:])
@@ -418,6 +420,36 @@ def display_graph_receipt(lines, expected, upscale, generate):
                 if not prior or prior[2] != scene-1 or not prior[2] or depth != prior[3]:
                     raise ValueError("temporal history crossed a discontinuity")
             sources[picture] = (flip, slot, scene, depth, reset, spatial, path)
+        elif line.startswith("[graph-reset] "):
+            picture, iw, ih, ow, oh = map(int, line.split()[1:])
+            if picture in resets or min(iw, ih, ow, oh) <= 0:
+                raise ValueError("invalid MetalFX reset dimensions")
+            resets[picture] = ((iw, ih), (ow, oh))
+        elif line.startswith("[graph-flow] "):
+            picture, previous, history, reset = map(int, line.split()[1:])
+            if not generate or picture in flows or reset not in (0, 1) or (reset and previous):
+                raise ValueError("invalid frame generation operation")
+            flows[picture] = (previous, history, reset)
+        elif line.startswith("[graph-reseed] "):
+            picture = int(line.split(maxsplit=1)[1])
+            if picture in reseeded:
+                raise ValueError("repeated frame generation clock reset")
+            reseeded.add(picture)
+        elif switch and line.startswith("iOS VideoOut: ") and " render targets " in line:
+            m = re.match(r"iOS VideoOut: [1-9]\d* render targets (\d+)x(\d+),", line)
+            if not m or min(map(int, m.groups())) <= 0:
+                raise ValueError("invalid VideoOut registration")
+            registrations.add(tuple(map(int, m.groups())))
+        elif switch and line.startswith("Play scene-size="):
+            m = re.fullmatch(r"Play scene-size=(\d+)p limit=(\d+)x(\d+) dynamic=0", line.strip())
+            if not m:
+                raise ValueError("unexpected live scene request")
+            requests.append(tuple(map(int, m.groups())))
+        elif switch and line.startswith("Metal 4 scene "):
+            m = re.fullmatch(r"Metal 4 scene (\d+)x(\d+) logical (\d+)x(\d+) migrated=(\d+)", line.strip())
+            if not m:
+                raise ValueError("unexpected scene migration")
+            migrations.append(tuple(map(int, m.groups())))
         elif line.startswith("[graph-flip] "):
             flip, job, slot, write = map(int, line.split()[1:])
             if flip in flips:
@@ -431,8 +463,7 @@ def display_graph_receipt(lines, expected, upscale, generate):
             m = PRESENTED.fullmatch(line.strip())
             if not m or m[3] is None or not math.isfinite(float(m[2])):
                 raise ValueError("missing drawable input tickets")
-            if first <= int(m[1]) <= last:
-                callbacks.append((float(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6])))
+            callbacks.append((int(m[1]), float(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6])))
     if len(sources) < last or len(flips) != len(sources):
         raise ValueError("incomplete display graph")
     direct = set()
@@ -442,15 +473,38 @@ def display_graph_receipt(lines, expected, upscale, generate):
         job, _, write = flips[flip]
         if job and write and matches[flips[flip]] == 1:
             direct.add(picture)
+    if resets.keys() != {pic for pic, source in sources.items() if source[4]}:
+        raise ValueError("missing or unmatched MetalFX reset")
+
+    # Check every encoded pair, including skipped drawables and the opening.
+    # On the first pair after reset the older input must be the new seed.
+    for picture, (previous, history, reset) in flows.items():
+        if picture not in sources or ((picture in resets or picture-1 not in flows) and not reset):
+            raise ValueError("flow ignored temporal reset or capture gap")
+        if not previous:
+            if history:
+                raise ValueError("history without interpolation")
+            continue
+        if (previous+1 != picture or history not in (previous, previous-1) or
+                previous not in flows or history not in flows or
+                (history != previous and flows[previous][2]) or
+                len({bool(sources[p][2]) for p in (picture, previous, history)}) != 1):
+            raise ValueError("invalid interpolation history")
+
+    if any(pic not in resets or flows.get(pic) != (0, 0, 1) for pic in reseeded):
+        raise ValueError("clock restarted outside an encoded temporal reset")
     originals, pairs, shown = set(), set(), []
     counts = Counter()
-    for when, picture, previous, history, spatial in callbacks:
-        if picture not in sources or (previous and (not generate or previous+1 != picture or previous not in sources)):
+    for output, when, picture, previous, history, spatial in callbacks:
+        if picture not in sources or when < 0 or (not previous and history):
             raise ValueError("invalid generated or original drawable inputs")
-        if (previous and (history not in sources or history not in (previous, previous-1))) or (not previous and history):
-            raise ValueError("invalid interpolation history")
+        if previous and flows.get(picture) != (previous, history, 0):
+            raise ValueError("drawable does not match encoded flow")
         if sources[picture][2] and spatial != sources[picture][5]:
             raise ValueError("spatial pass does not match temporal output")
+        if not first <= output <= last:
+            continue
+        counts["callbacks"] += 1
         if not when:
             continue
         counts["spatial"] += spatial
@@ -481,8 +535,46 @@ def display_graph_receipt(lines, expected, upscale, generate):
         raise ValueError("missing temporal history or depth")
     if (upscale == "hybrid") != bool(counts["hybrid"]):
         raise ValueError("hybrid second stage did not match the requested run")
-    return dict(upscale=upscale, frame_generation=generate, first=first, last=last,
-                callbacks=len(callbacks), unconfirmed=len(callbacks)-len(shown),
+    # Never infer display coverage from a matching count: the callback
+    # clock can lag the source and repeat or omit individual originals.
+    begin, end = min(originals), max(originals)
+    published = {n for n in sources if begin <= n <= end}
+    if len(published) != end - begin + 1:
+        raise ValueError("missing ring publication between confirmed originals")
+    gaps = published - originals
+    transitions = []
+    if switch:
+        initial, other = switch
+        if (len(registrations) != 1 or [r[0] for r in requests] != [other, initial] or len(migrations) != 2 or
+                any(r[1:] != m[:2] or m[2:4] not in registrations or m[4] <= 0
+                    for r, m in zip(requests, migrations))):
+            raise ValueError("missing requested scene migrations")
+        # Picture ordinals and callback arrival ordinals are separate clocks.
+        changed = []
+        for pic, dims in sorted(resets.items()):
+            if pic > end:
+                break
+            if pic <= begin:
+                changed = [(pic, dims)]
+            elif not changed or dims != changed[-1][1]:
+                changed.append((pic, dims))
+        if (len(changed) != 3 or [d[0] for _, d in changed] != [requests[1][1:], requests[0][1:], requests[1][1:]]
+                or len({d[1] for _, d in changed}) != 1):
+            raise ValueError("expected two input switches at fixed MetalFX output size")
+        for pic, (src, dst) in changed[1:]:
+            if (pic not in originals or flows.get(pic) != (0, 0, 1) or
+                    flows.get(pic+1) != (pic, pic, 0) or (pic, pic+1) not in pairs or
+                    not any(b < pic for _, b in pairs)):
+                raise ValueError("unverified reset or post-switch interpolation")
+            transitions.append(dict(picture=pic, source=list(src), target=list(dst),
+                                    logical=list(next(iter(registrations))), reseeded=pic in reseeded))
+    return dict(upscale=upscale, frame_generation=generate, first=first, last=last, transitions=transitions,
+                callbacks=counts["callbacks"], unconfirmed=counts["callbacks"]-len(shown),
+                all_resets=len(resets), all_flows=len(flows), all_flow_resets=sum(v[2] for v in flows.values()),
+                all_shared_resets=len(resets.keys() & flows.keys()), all_reseeded=len(reseeded),
+                all_encoded_pairs=sum(bool(v[0]) for v in flows.values()),
+                original_first=begin, original_last=end, original_gaps=len(gaps),
+                gaps_with_flow=len(gaps & flows.keys()),
                 originals=len(shown)-len(pairs), distinct_originals=len(originals),
                 generated=len(pairs), direct_originals=counts["direct_originals"],
                 direct_pairs=counts["direct_pairs"], temporal=counts["temporal"], depth=counts["depth"],
@@ -1696,8 +1788,16 @@ def run_connected(args, sender, receiver, *, probe_library=None):
     if args.window:
         env['G3_MAC_WINDOW'] = '1'
         if args.graph_upscale:
-            if b"[graph-source]" not in binary.read_bytes():
-                raise ValueError("display graph requires the Mac EOP probe build")
+            markers = [b"[graph-source]", b"[graph-reset]"]
+            if args.frame_generation:
+                markers.extend((b"[graph-flow]", b"[graph-reseed]"))
+            if args.graph_switch_height:
+                markers.append(b"G3_TEST_SCENE_SWITCH")
+                env["G3_TEST_SCENE_SWITCH"] = "1"
+            image = binary.read_bytes()
+            if not all(marker in image for marker in markers):
+                raise ValueError("display graph requires a current Mac EOP probe build")
+            del image
             env.update(G3_GRAPH_DISPLAY="1", G3_TEST_UPSCALE=args.graph_upscale,
                        G3_FRAMEGEN="1" if args.frame_generation else "0")
     if args.batch_query_post:
@@ -1768,6 +1868,7 @@ def run_connected(args, sender, receiver, *, probe_library=None):
     env["G3_BENCH_PAD_SOCKET"] = "1"
     controller = FixedController if (args.fixed_window or args.frame_graph == "battle") and args.credits_movie else Controller
     control = controller(sender, args.frame_tolerance, credits_movie=args.credits_movie)
+    switches = deque([(840, args.graph_switch_height), (1080, args.graph_height)] if args.graph_switch_height else [])
     started = time.monotonic()
     messages = queue.Queue()
     end_requested = False
@@ -1806,6 +1907,16 @@ def run_connected(args, sender, receiver, *, probe_library=None):
                 if control.error:
                     reason = control.error
                     break
+                if switches and control.anchor is not None and control.frame >= control.anchor + switches[0][0]:
+                    _, height = switches.popleft()
+                    target = directory / "scene-size"
+                    if target.exists():
+                        reason = "window did not consume the previous scene request"
+                        break
+                    pending = target.with_suffix(".new")
+                    with pending.open("x") as stream:
+                        stream.write(f"{height}p\n")
+                    pending.replace(target)
                 if FAIL.search(line):
                     reason = "play-test reported a failure"
                     break
@@ -1955,9 +2066,12 @@ def run_connected(args, sender, receiver, *, probe_library=None):
             if not (directory / "frame-graph.trace").is_file():
                 raise ValueError("frame graph window was not reached")
     if args.graph_upscale and proc.returncode == 0 and not reason:
+        if switches or (directory / "scene-size").exists():
+            raise ValueError("incomplete live scene switch requests")
         with (directory / "play.log").open(encoding="utf-8", errors="replace") as stream:
             receipt = display_graph_receipt(stream, expected_frames(control.anchor), args.graph_upscale,
-                                            args.frame_generation)
+                                            args.frame_generation,
+                                            (args.graph_height, args.graph_switch_height) if args.graph_switch_height else None)
         if (receipt["callbacks"] != result["display"]["callbacks"] or
                 receipt["originals"] + receipt["generated"] != result["display"]["confirmed"] or
                 bool(receipt["depth"]) != bool(result["render_graph"]["temporal_depth"])):
@@ -2045,6 +2159,8 @@ def main(argv=None):
                       help="drive the Mac MTKView and require real drawable presentation times in the battle")
     live.add_argument("--graph-upscale", choices=("spatial", "temporal", "hybrid"),
                       help="trace window presentation from the completed source tickets in a battle graph")
+    live.add_argument("--graph-switch-height", type=int, choices=(432, 540, 720),
+                      help="switch scene height at battle +840, restore the initial preset at +1080")
     live.add_argument("--frame-generation", action="store_true",
                       help="require confirmed interpolated drawables in the traced battle window")
     live.add_argument("--cut-busy", type=int, choices=range(9),
@@ -2120,6 +2236,10 @@ def main(argv=None):
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not (args.single_sample or msaa_fixed)):
         parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph alpha, clear, projection, depth, composite, resolve, shadow, and post trials with --two-sample")
+    if args.graph_switch_height and (not args.frame_generation or args.graph_upscale != "temporal" or
+                                     args.graph_height not in (432, 540, 720) or
+                                     args.graph_height == args.graph_switch_height):
+        parser.error("--graph-switch-height needs temporal frame generation and a different 432/540/720 --graph-height")
     if args.frame_generation and (not args.graph_upscale or args.fps_limit not in (24, 30, 40, 48, 60)):
         parser.error("--frame-generation needs --graph-upscale and a 24/30/40/48/60 FPS source")
     if args.graph_upscale and (not args.window or args.render_graph not in ("mixed", "strict") or

@@ -32,7 +32,7 @@ static __weak G3Screen *readbackScreen;
 static _Atomic unsigned currentOutput;
 static _Atomic uint64_t hostDraws, hostVideoOutSize;
 static BOOL benchmark,benchPadSocket;
-static BOOL interactive,graphDisplay;
+static BOOL interactive,graphDisplay,graphSceneSwitch;
 #if G3_AIR_CHECKPOINT_READ
 extern bool g3AirCheckpointPayloadRead(void);
 static BOOL airGaiaManual;
@@ -937,6 +937,12 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
         // Before the first flip there is no VideoOut texture to present.
         if (!view.delegate) view.delegate=display;
 #if G3_PLAY_ASPECT
+        // The controller publishes one complete preset file at a time.
+        // Use the same AppKit-thread viewport request as the Play menu.
+        if (graphSceneSwitch && !access("scene-size",F_OK) && !hostSceneRequest("scene-size")) {
+            gow3_ios_post_stop("Rejected window scene switch");
+            return;
+        }
         if (display.frameGeneration && [display requestFrameGeneration:view]) return;
 #endif
         [view setNeedsDisplay:YES];
@@ -1051,6 +1057,7 @@ int main(int argc, const char **argv) {
         if (upscale) {
             if (!interactive || !benchmark || !getenv("G3_GRAPH_DISPLAY")) return 2;
             graphDisplay=YES;
+            graphSceneSwitch=getenv("G3_TEST_SCENE_SWITCH")!=NULL;
             G3UpscaleMode mode;
             if (!strcmp(upscale,"spatial")) mode=G3UpscaleSpatial;
             else if (!strcmp(upscale,"temporal")) mode=G3UpscaleTemporal;

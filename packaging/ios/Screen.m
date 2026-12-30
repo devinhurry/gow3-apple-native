@@ -1311,10 +1311,14 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     }
 #endif
     // submit: has already waited for this copy's successful feedback.
+    BOOL temporalReset=NO;
 #if G3_PLAY_ASPECT
-    if (sceneView && !g3TemporalComplete(_temporal,scene->frame,picture->enhanced)) return G3_FLIP_FAILED;
+    if (sceneView) {
+        if (!g3TemporalComplete(_temporal,scene->frame,picture->enhanced)) return G3_FLIP_FAILED;
+        temporalReset=_temporal->completed.reset;
+    }
 #endif
-    if (_displayRing) [_displayRing publishCompleted];
+    if (_displayRing) [_displayRing publishCompletedWithTemporalReset:temporalReset];
     if (_graph.mode) {
         G3VideoGraph *v=&_videoGraph;
         g3VideoPublish(v,&video);
@@ -1326,8 +1330,12 @@ static _Atomic unsigned airUiScanoutTraceBudget;
             @synchronized(_displayRing) { ticket=_displayRing->picture; }
             fprintf(stderr,"[graph-source] %llu %llu %d %llu %u %u %u %u\n",v->published,ticket,index,
                     sceneView ? scene->frame : 0ull,sceneView && scene->depth!=nil,
-                    sceneView && _temporal->completed.reset,sceneView && picture->spatialAfterTemporal,
+                    temporalReset,sceneView && picture->spatialAfterTemporal,
                     sceneView ? (unsigned)_temporal->completed.path : 0u);
+            if (temporalReset)
+                fprintf(stderr,"[graph-reset] %llu %lu %lu %lu %lu\n",ticket,
+                        (unsigned long)sceneView.width,(unsigned long)sceneView.height,
+                        (unsigned long)picture->enhanced.width,(unsigned long)picture->enhanced.height);
         }
 #endif
         if (!(v->published%60))

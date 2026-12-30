@@ -39,7 +39,7 @@ enum { G3FGSlots=3 };
     G3FGSlot *slot;
     uint64_t ticket, previous, history;
     double time, interval, originalAt;
-    BOOL interpolate, processing, generated;
+    BOOL interpolate, processing, generated, temporalReset;
 }
 @end
 @implementation G3FGJob
@@ -67,7 +67,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     uint64_t generation;
     int screenRate;
     unsigned sourceRate;
-    BOOL spatial,temporal;
+    BOOL spatial,temporal,traceFlow;
     G3RGMode graphMode;
     id<MTL4FXSpatialScaler> scaler;
     NSUInteger width, height;
@@ -198,6 +198,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
 // published slot. Do not put the flow search or drawable waits on g_pq4.
 - (BOOL)capture:(G3PresentRing *)ring picture:(uint64_t)picture time:(double)time interpolate:(BOOL)interpolate {
     if (atomic_load(&_stopped)) return YES;
+    if (!picture || picture!=ring->picture || !ring.current) return NO;
     if (time-_lastCapture>1.) _lastUpdate=CACurrentMediaTime();
     _lastCapture=time;
     if (_useLink && CACurrentMediaTime()-_lastUpdate>1.) {
@@ -213,6 +214,9 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     G3FGJob *job=[G3FGJob new];
     job->slot=s; job->ticket=picture; job->time=time; job->interval=_interval;
     job->interpolate=interpolate;
+    // Capture the boundary with its image. The worker may run after the
+    // next publication, even when the MetalFX output size stays constant.
+    job->temporalReset=ring->publishedTemporalReset;
     G3FGPresent *plan=[G3FGPresent new];
     plan.owner=self;
     plan.queue=ring->g_pq4;
@@ -234,7 +238,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
         [self ready];
         return;
     }
-    BOOL reset=!_previous || job->ticket!=_previous+1 || !(job->time>_previousTime) ||
+    BOOL reset=job->temporalReset || !_previous || job->ticket!=_previous+1 || !(job->time>_previousTime) ||
                job->time-_previousTime>1./15;
     G3FGSlot *s=job->slot;
     [s->allocator reset];
@@ -248,6 +252,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
         job->previous=_previous;
         job->history=_flow->lastPlan.historyFrame;
     }
+    if (traceFlow) g3RenderLog("[graph-flow] %llu %llu %llu %u",job->ticket,job->previous,job->history,(unsigned)reset);
     _previous=job->ticket; _previousTime=job->time;
     job->processing=YES;
     job->generated=result>0;
@@ -334,15 +339,22 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     while (_jobs.count && _inFlight<G3FGSlots && !atomic_load(&_stopped)) { @autoreleasepool {
         G3FGJob *job=_jobs.firstObject;
         if (job->processing) return;
+        double refresh=atomic_load(&_refreshNS)*1e-9;
+        if (!refresh) refresh=1./screenRate;
         if (!job->originalAt) {
-            if (_lastOriginal>0 && job->ticket==_lastTicket+1) job->originalAt=_lastOriginal+job->interval;
+            double next=_lastOriginal+job->interval;
+            BOOL continuous=_lastOriginal>0 && job->ticket==_lastTicket+1;
+            if (continuous && job->temporalReset &&
+                g3PairSeedExpired(next,_rate,_refreshAt,refresh,CACurrentMediaTime())) {
+                continuous=NO;
+                if (traceFlow) g3RenderLog("[graph-reseed] %llu",job->ticket);
+            }
+            if (continuous) job->originalAt=next;
             else {
                 job->originalAt=CACurrentMediaTime()+job->interval;
                 _seed=job->ticket;
             }
         }
-        double refresh=atomic_load(&_refreshNS)*1e-9;
-        if (!refresh) refresh=1./screenRate;
         double original=g3PairTime(job->originalAt,_rate,_refreshAt,refresh);
         if (job->generated) {
             job->generated=NO;

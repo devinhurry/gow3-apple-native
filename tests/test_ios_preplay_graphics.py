@@ -60,6 +60,14 @@ int main(void) {
     assert(g3PairTime(10,48,1,dt)==10-.5/48);
     assert(g3PairTime(10,80,1,dt)==10-.5/80);
     assert(g3PairTime(10,60,1,dt)==10-dt/2);
+    for (unsigned i=0;i<3;i++) {
+        int target=(int[]){48,60,80}[i];
+        double deadline=g3PairTime(10,target,1,dt);
+        assert(!g3PairSeedExpired(10,target,1,dt,deadline-.001));
+        assert(g3PairSeedExpired(10,target,1,dt,deadline));
+        assert(g3PairSeedExpired(10,target,1,dt,10.42));
+        assert(!g3PairSeedExpired(10.42+1./30,target,1,dt,10.42));
+    }
 }
 ''', text=True, check=True)
             subprocess.run([out], check=True)

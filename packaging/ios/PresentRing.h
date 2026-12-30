@@ -164,7 +164,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     double publishedAt;
     // Keep the last confirmed frame available during VideoOut reconfiguration.
     id<MTLTexture> published, publishedRaw;
-    BOOL publishedSpatialAfterTemporal;
+    BOOL publishedSpatialAfterTemporal, publishedTemporalReset;
 }
 - (BOOL)open:(id<MTLDevice>)device;
 - (BOOL)open:(id<MTLDevice>)device error:(NSError **)error;
@@ -175,7 +175,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 - (BOOL)copyFrom:(id<MTLTexture>)source into:(G3Picture *)slot gameQueue:(id<MTL4CommandQueue>)game
        submitAndWait:(BOOL (^)(id<MTL4CommandQueue>))copy;
 - (void)publishOn:(id<MTL4CommandQueue>)queue;
-- (void)publishCompleted;
+- (void)publishCompletedWithTemporalReset:(BOOL)reset;
 - (id<MTLTexture>)current;
 - (uint64_t)nextPicture:(BOOL)buffered;
 - (id<MTLTexture>)textureForPicture:(uint64_t)ticket;
@@ -290,26 +290,27 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 }
 // Caller holds the ring monitor. The slot can be replaced at resize
 // while the last published pair is still the only displayable picture.
-- (void)recordPublication {
+- (void)recordPublicationWithTemporalReset:(BOOL)reset {
     G3Picture *slot=&g_pring[picture%3];
     publishedAt=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1e-9;
     publishedRaw=slot->tex;
     published=slot->enhanced ?: publishedRaw;
     publishedSpatialAfterTemporal=slot->enhanced && slot->spatialAfterTemporal;
+    publishedTemporalReset=slot->enhanced && reset;
 }
 - (void)publishOn:(id<MTL4CommandQueue>)queue {
     @synchronized(self) {
         [queue signalEvent:g_pring_ev value:++picture];
-        [self recordPublication];
+        [self recordPublicationWithTemporalReset:NO];
     }
 }
 // Only after successful GPU feedback for this copy. Signaling on the
 // game queue at the publication deadline would put this ready picture
 // behind unrelated work that was submitted while waiting for the beat.
-- (void)publishCompleted {
+- (void)publishCompletedWithTemporalReset:(BOOL)reset {
     @synchronized(self) {
         g_pring_ev.signaledValue=++picture;
-        [self recordPublication];
+        [self recordPublicationWithTemporalReset:reset];
     }
 }
 // The caller holds the ring monitor from source selection to finishRead.

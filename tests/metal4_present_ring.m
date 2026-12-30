@@ -306,7 +306,7 @@ static BOOL exercise(id<MTLDevice> device) {
     [game signalEvent:gate value:7];
     CHECK([gate waitUntilSignaledValue:5 timeoutMS:5000]);
     CHECK([ring current]==afterOverwrite->tex && ring->picture==6);
-    [ring publishCompleted];
+    [ring publishCompletedWithTemporalReset:NO];
     CHECK(ring->picture==7 && ring->g_pring_ev.signaledValue==7);
     [alloc1 reset];
     CHECK(readPicture(ring,read1,alloc1,residency,ready->tex,outputs[1]));
@@ -355,7 +355,7 @@ static BOOL exercise(id<MTLDevice> device) {
     }]);
     CHECK(!dispatch_semaphore_wait(entered,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC)));
     CHECK(gate.signaledValue==7 && ring.current==ready->tex && isFilled(next->tex,values[3]));
-    [ring publishCompleted];
+    [ring publishCompletedWithTemporalReset:NO];
     gate.signaledValue=8;
     CHECK([gate waitUntilSignaledValue:9 timeoutMS:5000]);
     CHECK([writes finishWrite] && [writes invalidate]);
@@ -395,14 +395,16 @@ static BOOL exercise(id<MTLDevice> device) {
     // binds the raw texture of the newest picture, including across resize.
     G3Picture *eleven=[ring reserveWrite];
     g3PictureSetEnhanced(eleven,sources[1],YES);
-    [ring publishCompleted];
+    [ring publishCompletedWithTemporalReset:YES];
+    CHECK(ring->publishedTemporalReset);
     CHECK(ring.current==sources[1] && ring->publishedRaw==eleven->tex);
     G3Picture *twelve=[ring reserveWrite];
     g3PictureSetEnhanced(twelve,sources[2],NO);
     fill(twelve->tex,values[0]);
-    [ring publishCompleted];
+    [ring publishCompletedWithTemporalReset:NO];
     CHECK([ring textureForPicture:[ring nextPicture:YES]]==sources[1]);
     CHECK(ring.current==sources[2] && ring->publishedRaw==twelve->tex);
+    CHECK(!ring->publishedTemporalReset);
     id<MTLTexture> raw=twelve->tex;
     G3RingRead older=[ring readForSource:sources[1]];
     CHECK(older.ticket==11 && older.enhanced && older.spatialAfterTemporal && !older.detached);

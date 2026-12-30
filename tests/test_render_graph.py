@@ -66,6 +66,8 @@ class RenderGraph(unittest.TestCase):
             lines += [f"[graph-source] {n} {n+80} 2 {n+3} 1 {int(n==1)} 1 {1+n%2}",
                       f"[graph-flip] {n} {n+100} 2 {n}",
                       f"VideoOut guest-eop job={n+100} slot=2 writerSlot=2 write={n} directMatch=1"]
+        lines += ["[graph-reset] 81 768 496 1536 992",
+                  "[graph-flow] 131 0 0 1", "[graph-flow] 132 0 0 0", "[graph-flow] 133 132 131 0"]
         lines += ["Mac presentation at 55: 2.010 picture=133 previous=132 history=131 spatial=1",
                   "Mac presentation at 55: 2.000 picture=132 previous=0 history=0 spatial=1",
                   "Mac presentation at 56: 0.000 picture=133 previous=0 history=0 spatial=1",
@@ -103,6 +105,65 @@ class RenderGraph(unittest.TestCase):
         for mode, generate in (("temporal", True), ("spatial", True), ("hybrid", False)):
             with self.assertRaises(ValueError):
                 display_graph_receipt(lines, {60}, mode, generate)
+
+    def test_switching_scene_cuts_both_flow_inputs_even_outside_the_window(self):
+        from mac_battle import display_graph_receipt
+        lines = ["iOS VideoOut: 3 render targets 1280x828, pitch 1280, format 0x80000000, tiling 0",
+                 "[graph-reseed] 21"]
+        for n in range(1, 61):
+            reset = int(n in (1, 21, 41))
+            w, h = (1280, 828) if 21 <= n < 41 else (960, 620)
+            if reset:
+                if n > 1:
+                    lines += [f"Play scene-size={720 if n == 21 else 540}p limit={w}x{h} dynamic=0",
+                              f"Metal 4 scene {w}x{h} logical 1280x828 migrated=17"]
+                lines.append(f"[graph-reset] {n} {w} {h} 1672 1080")
+            prev = n-1 if not reset else 0
+            history = prev if n in (2, 22, 42) or reset else n-2
+            lines += [f"[graph-source] {n} {n} 2 {n} 1 {reset} 0 1",
+                      f"[graph-flip] {n} {n+100} 2 {n}",
+                      f"VideoOut guest-eop job={n+100} slot=2 writerSlot=2 write={n} directMatch=1",
+                      f"[graph-flow] {n} {prev} {history} {reset}",
+                      f"Mac presentation at {n}: 2.030 picture={n} previous=0 history=0 spatial=0"]
+            if prev:
+                lines.append(f"Mac presentation at {n}: 2.010 picture={n} previous={prev} history={history} spatial=0")
+
+        def verify(rows):
+            return display_graph_receipt(rows, {60}, "temporal", True, (540, 720))
+        proof = verify(lines)
+        self.assertEqual([s["picture"] for s in proof["transitions"]], [21, 41])
+        self.assertEqual([s["reseeded"] for s in proof["transitions"]], [True, False])
+        self.assertEqual(proof["transitions"][0]["logical"], [1280, 828])
+        self.assertEqual(proof["original_gaps"], 0)
+        lost = [line for line in lines if not line.startswith("Mac presentation at 13:")]
+        gap = verify(lost)
+        self.assertEqual((gap["original_gaps"], gap["gaps_with_flow"]), (1, 1))
+        # A dropped capture requires a fresh seed, even without a MetalFX reset.
+        with self.assertRaisesRegex(ValueError, "capture gap"):
+            verify([line.replace("[graph-flow] 5 4 3 0", "[graph-flow] 5 0 0 0")
+                    for line in lines if not line.startswith("[graph-flow] 4 ")])
+        self.assertEqual((proof["all_resets"], proof["all_shared_resets"], proof["all_encoded_pairs"]), (3, 3, 57))
+        for old, new in ((lines[0], lines[0].replace("1280x828", "1280x720")),
+                         (lines[1], "[graph-reseed] 22"),
+                         ("Mac presentation at 21: 2.030 picture=21 previous=0 history=0 spatial=0",
+                          "Mac presentation at 21: 0.000 picture=21 previous=0 history=0 spatial=0"),
+                         ("[graph-flow] 21 0 0 1", "[graph-flow] 21 20 19 0"),
+                         ("[graph-flow] 21 0 0 1", "[graph-flow] 21 0 0 0"),
+                         ("[graph-flow] 22 21 21 0", "[graph-flow] 22 21 20 0"),
+                         ("[graph-reset] 21 1280 828 1672 1080", "[graph-reset] 21 1280 828 1536 992"),
+                         ("[graph-reset] 21 1280 828 1672 1080", ""),
+                         ("Metal 4 scene 1280x828 logical 1280x828 migrated=17", ""),
+                         ("Play scene-size=540p limit=960x620 dynamic=0", ""),
+                         ("Mac presentation at 22: 2.010 picture=22 previous=21 history=21 spatial=0", "")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                bad = lines.copy()
+                bad[bad.index(old)] = new
+                verify(bad)
+        for extra in ("Mac presentation at 65: 4.200 picture=21 previous=20 history=19 spatial=0",
+                      "Mac presentation at 65: 0.000 picture=22 previous=21 history=20 spatial=0",
+                      "[graph-flow] 21 0 0 1", "[graph-reset] 21 1280 828 1672 1080"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                verify(lines + [extra])
 
     def test_battle_graph_scene_selection(self):
         from mac_battle import battle_graph_environment
