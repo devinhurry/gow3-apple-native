@@ -189,9 +189,9 @@ class RenderGraph(unittest.TestCase):
                       f"[graph-flip] {n} {n+100} 2 {n}",
                       f"VideoOut guest-eop job={n+100} slot=2 writerSlot=2 write={n} directMatch=1",
                       f"[graph-flow] {n} {prev} {history} {reset}",
-                      f"Mac presentation at {n}: 2.030 picture={n} previous=0 history=0 spatial=0"]
+                      f"Mac presentation at {n}: {n}.030 picture={n} previous=0 history=0 spatial=0"]
             if prev:
-                lines.append(f"Mac presentation at {n}: 2.010 picture={n} previous={prev} history={history} spatial=0")
+                lines.append(f"Mac presentation at {n}: {n}.010 picture={n} previous={prev} history={history} spatial=0")
 
         def verify(rows):
             return display_graph_receipt(rows, {60}, "temporal", True, (540, 720))
@@ -199,28 +199,22 @@ class RenderGraph(unittest.TestCase):
         # Suppress eight notifications across a real history boundary.
         # Callbacks arrive out of order. Their display timestamps must still
         # bracket each intermediate frame with two different originals.
-        ordered = []
-        for line in lines:
-            if line.startswith("Mac presentation at "):
-                n = int(line.split()[3][:-1])
-                line = line.replace("2.030", f"{n}.030").replace("2.010", f"{n}.010")
-            ordered.append(line)
         notices = [f"[graph-defer] {n}" for n in range(18, 26)]
         inputs = [f"[graph-input] {n} {int(n==21)} {n}.001 {n}.002 {n}.003" for n in range(18, 27)]
 
         def published(traces):
-            return display_graph_receipt(ordered+traces, {60}, "temporal", True, (540, 720), 18, 8, True)
+            return display_graph_receipt(lines+traces, {60}, "temporal", True, (540, 720), 18, 8, True)
         def stall_test(traces):
-            return display_graph_receipt(ordered+traces, {60}, "temporal", True, (540, 720),
+            return display_graph_receipt(lines+traces, {60}, "temporal", True, (540, 720),
                                          publication=True, stall=(17, 360))
         pause = "[graph-stall] 17 26 17.99 26.04"
         receipt = stall_test(inputs+[pause])["main_stall"]
         self.assertEqual((receipt["captured"], receipt["originals_during"], receipt["pairs_during"]), (9, 9, 7))
         with self.assertRaisesRegex(ValueError, "duplicate or premature"):
-            stall_test(inputs+[pause, "Mac presentation at 21: 21.030 picture=21 previous=0 history=0 spatial=0"])
+            stall_test(inputs+[pause, "Mac presentation at 20: 20.030 picture=20 previous=0 history=0 spatial=0"])
         for a, b in (("19.010 picture=19", "19.040 picture=19"), ("19.030 picture=19", "21.030 picture=19")):
             with self.assertRaisesRegex(ValueError, "stalled"):
-                display_graph_receipt([s.replace(a, b) for s in ordered]+inputs+[pause], {60}, "temporal",
+                display_graph_receipt([s.replace(a, b) for s in lines]+inputs+[pause], {60}, "temporal",
                                       True, (540, 720), publication=True, stall=(17, 360))
         for bad in (inputs, inputs+[pause]*2, inputs[1:]+[pause], inputs+[pause.replace("17.99", "18.02")],
                     inputs+[pause.replace("26.04", "18.01")], inputs+[pause.replace("17.99", "nan")]):
@@ -231,7 +225,7 @@ class RenderGraph(unittest.TestCase):
         self.assertEqual(proof["publication_capture_us"], {"median": 1000, "p95": 1000, "maximum": 1000})
         self.assertEqual(proof["publication_without_flow"], 0)
         with self.assertRaisesRegex(ValueError, "no displayed originals"):
-            display_graph_receipt(ordered, {60}, "temporal", True, (540, 720), publication=True)
+            display_graph_receipt(lines, {60}, "temporal", True, (540, 720), publication=True)
         for bad in (notices[1:]+inputs, notices+inputs[1:], notices+inputs[:-1], notices+inputs*2,
                     notices+inputs[::-1], notices+inputs+["[graph-busy] 24"],
                     notices+[s.replace("21 1 ", "21 0 ") for s in inputs],
@@ -239,6 +233,11 @@ class RenderGraph(unittest.TestCase):
                     notices+[s.replace("21.003", "21.000") for s in inputs]):
             with self.assertRaises(ValueError):
                 published(bad)
+        for early_or_late in ("21.029", "21.030", "22.030", "22.031"):
+            with self.assertRaisesRegex(ValueError, "out-of-order post-switch"):
+                verify([s.replace("22.010 picture=22", early_or_late+" picture=22") for s in lines])
+        with self.assertRaisesRegex(ValueError, "duplicate reset"):
+            verify(lines+["Mac presentation at 21: 21.050 picture=21 previous=0 history=0 spatial=0"])
         proof = verify(lines)
         self.assertEqual([s["picture"] for s in proof["transitions"]], [21, 41])
         self.assertEqual([s["reseeded"] for s in proof["transitions"]], [True, False])
@@ -248,11 +247,11 @@ class RenderGraph(unittest.TestCase):
         recovered = "[graph-recover] 20 21 22 1 1.000 1.035"
 
         def replay(extra):
-            timed = [s.replace("2.030 picture=21 ", "2.000 picture=21 ") for s in lines]
-            return display_graph_receipt(timed+extra, {60}, "temporal", True, (540, 720), 21)
+            return display_graph_receipt(lines+extra, {60}, "temporal", True, (540, 720), 21)
         self.assertEqual(replay([defer, recovered])["recovered_originals"], 1)
         with self.assertRaisesRegex(ValueError, "out-of-order"):
-            display_graph_receipt(lines+[defer, recovered], {60}, "temporal", True, (540, 720), 21)
+            late = [s.replace("21.030 picture=21 ", "22.020 picture=21 ") for s in lines]
+            display_graph_receipt(late+[defer, recovered], {60}, "temporal", True, (540, 720), 21)
         with self.assertRaisesRegex(ValueError, "duplicate deferred"):
             replay([defer, recovered, "Mac presentation at 23: 2.000 picture=21 previous=0 history=0 spatial=0"])
         for extra in ([defer], [recovered], [defer, recovered, recovered],
@@ -284,7 +283,7 @@ class RenderGraph(unittest.TestCase):
         self.assertEqual((proof["all_resets"], proof["all_shared_resets"], proof["all_encoded_pairs"]), (3, 3, 57))
         for old, new in ((lines[0], lines[0].replace("1280x828", "1280x720")),
                          (lines[1], "[graph-reseed] 22"),
-                         ("Mac presentation at 21: 2.030 picture=21 previous=0 history=0 spatial=0",
+                         ("Mac presentation at 21: 21.030 picture=21 previous=0 history=0 spatial=0",
                           "Mac presentation at 21: 0.000 picture=21 previous=0 history=0 spatial=0"),
                          ("[graph-flow] 21 0 0 1", "[graph-flow] 21 20 19 0"),
                          ("[graph-flow] 21 0 0 1", "[graph-flow] 21 0 0 0"),
@@ -293,7 +292,7 @@ class RenderGraph(unittest.TestCase):
                          ("[graph-reset] 21 1280 828 1672 1080", ""),
                          ("Metal 4 scene 1280x828 logical 1280x828 migrated=17", ""),
                          ("Play scene-size=540p limit=960x620 dynamic=0", ""),
-                         ("Mac presentation at 22: 2.010 picture=22 previous=21 history=21 spatial=0", "")):
+                         ("Mac presentation at 22: 22.010 picture=22 previous=21 history=21 spatial=0", "")):
             with self.subTest(old=old, new=new), self.assertRaises(ValueError):
                 bad = lines.copy()
                 bad[bad.index(old)] = new

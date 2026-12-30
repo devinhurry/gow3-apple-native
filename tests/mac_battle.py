@@ -716,6 +716,14 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
     if len(published) != end - begin + 1:
         raise ValueError("missing ring publication between confirmed originals")
     gaps = published - originals
+
+    # A callback can arrive out of order. Compare its actual presentation
+    # timestamp, and reject repeated submissions of either original.
+    def presentation_time(picture, previous, reason="deferred"):
+        stamps = [t for _, t, p, prev, _, _ in callbacks if (p, prev) == (picture, previous)]
+        if len(stamps) != 1 or stamps[0] <= 0:
+            raise ValueError(f"missing or duplicate {reason} presentation")
+        return stamps[0]
     if defer is not None:
         # Require the entire suppressed range plus the first following input.
         # Paired sessions admit every source at publication. A display-link
@@ -728,14 +736,6 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
                 or any(flows[p][2] != sources[p][4] or (not flows[p][2] and flows[p][0] != p-1)
                        for p in required)):
             raise ValueError("deferred picture was not captured and displayed with correct history")
-        # A callback can arrive out of order. Compare its actual presentation
-        # timestamp, and reject repeated submissions of either original.
-        def presentation_time(picture, previous):
-            stamps = [t for _, t, p, prev, _, _ in callbacks if (p, prev) == (picture, previous)]
-            if len(stamps) != 1 or stamps[0] <= 0:
-                raise ValueError("missing or duplicate deferred presentation")
-            return stamps[0]
-
         left = presentation_time(defer, 0)
         for pic in deferred:
             right = presentation_time(pic+1, 0)
@@ -766,6 +766,10 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
                     flows.get(pic+1) != (pic, pic, 0) or (pic, pic+1) not in pairs or
                     not any(b < pic for _, b in pairs)):
                 raise ValueError("unverified reset or post-switch interpolation")
+            if (pic+1 not in originals or
+                    not presentation_time(pic, 0, "reset") < presentation_time(pic+1, pic, "reset")
+                    < presentation_time(pic+1, 0, "reset")):
+                raise ValueError("out-of-order post-switch presentation")
             transitions.append(dict(picture=pic, source=list(src), target=list(dst),
                                     logical=list(next(iter(registrations))), reseeded=pic in reseeded))
     if len(stalls) != int(stall is not None):
