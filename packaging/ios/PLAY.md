@@ -675,6 +675,34 @@ Mac 回放和首战诊断仍使用各自的独立目录。
 缺少匹配清单时会显示警告。
 签名 App 将所选清单放在 `Game/pso_manifest.tsv`，所有内部渲染尺寸共用一份。
 同目录 `Pair.plist` 固定长度、SHA-256 和着色器 ID。
+
+审计已有发行包时，先从同一份本地 App 取出完整 Game 目录。在 Mac 上使用
+`G3_EOP_PROBE_BUILD=1` 的原生 Play 测试程序。以下命令从空应用缓存开始，保留系统
+驱动缓存。两轮使用不同的新目录。每个目录预留足够的归档空间，首战后检查
+`summary.json` 的 `run_ok`、`pso_audit` 和 `raw_720`。
+
+```sh
+for samples in 1 2; do
+  set --
+  if [ "$samples" = 1 ]; then set -- --single-sample; fi
+  python3.12 -B tests/mac_battle.py run --binary "$PLAY_TEST" --rom "$ROM" \
+    --shaders "$IMAGE" --pair "$GAME/Pair.plist" --bundle "$GAME" \
+    --credits-movie --fps-limit 0 --timeout 1800 --pso-audit "$@" \
+    --run-dir "$RUN/cold-$samples" || exit 1
+done
+python3.12 -B packaging/ios/update_pso_manifest.py --touchnx "$TN" \
+  --image "$IMAGE" --pair "$GAME/Pair.plist" \
+  --capture "$RUN/cold-1/pso_seed_capture.tsv" --capture "$RUN/cold-2/pso_seed_capture.tsv" \
+  --paired-output "$RUN/patch" > "$RUN/audit.json"
+```
+
+`--paired-output` 自动核验与 Pair 同目录的原清单。新目录只包含更新的 Pair 和清单。
+复测时为其配回同版本的 boot-linked.bin、patches.bin、content.bin，在新的空目录重复
+上面的回放。检查首战入口 660 帧和计时窗口 720 帧，保留再次发现的缺项。转换包确认
+通过后，用合并的清单更新原构建输入的 `<完整 shader_id>.tsv`，核对重新打包选出的
+清单摘要。保留 `audit.json`，它按记录序号和描述摘要列出归因、原记录及采集顺序。
+不要编辑已签名的 App。详见[首战管线审计](../../docs/metal-pso-audit.md)。
+
 新生成的外置 `shaders.img` 不含管线清单。迁移时，启动器也接受配对中明确列出的
 旧镜像（旧布局与成员逐项认证），但仍只使用 App 内的 seed；已有合格旧镜像
 无需重下，也不会为了清单变动重建本机 PSO 缓存。两份输入各限 32,768 条、64 MiB。
