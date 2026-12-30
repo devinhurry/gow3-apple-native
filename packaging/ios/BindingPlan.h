@@ -21,7 +21,7 @@ typedef struct {
 
 typedef struct G3StagePlan {
     NSUInteger count, firstConstant;
-    uint32_t unsafeSlots, aliasSlots;
+    uint32_t unsafeSlots, aliasSlots, activeSlots;
     int auxLayout;
     G3BindingOp ops[];
 } G3StagePlan;
@@ -78,6 +78,10 @@ static NSArray *g3BindingStagePlan(NSArray<id<MTLBinding>> *bindings, int layout
         op->type=binding.type;
         op->access=binding.access;
         op->used=binding.isUsed;
+        // Only slots 1..12 receive provisional guest descriptor addresses.
+        // A texture or sampler can use the same index in a different namespace.
+        if (op->used && op->type==MTLBindingTypeBuffer && op->index && op->index<=12)
+            plan->activeSlots|=1u<<(op->index-1);
         if (op->used && op->type==MTLBindingTypeBuffer && !op->index) {
             NSUInteger expected=layout==G3_AUX_SCENE ? G3_AUX_SCENE_SIZE : G3_AUX_GCN_SIZE;
             NSUInteger size=((id<MTLBufferBinding>)binding).bufferDataSize;

@@ -301,6 +301,7 @@ int main(int argc,const char *argv[]) {
             descriptor(stage.descriptors,0x1000); descriptor(stage.descriptors+4,0x2000);
             stage.descriptors[3]=0x20077fac;
             CHECK([screen bindStage:&stage cachedPlan:&plans->vertexPlan table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(!addressWrites[1] && !addressWrites[2]);
             CHECK(bound[0][4] && bound[0][5]);
             CHECK(!memcmp((void *)bound[0][4],guestA,16) && !memcmp((void *)bound[0][5],guestB,16));
             stage.descriptors[0]=0x3000;
@@ -416,12 +417,37 @@ int main(int argc,const char *argv[]) {
             NSArray *remap=g3BindingStagePlan(@[(id)secondAlias],G3_AUX_NONE);
             memset(addressWrites,0,sizeof(addressWrites));
             CHECK([screen bindStage:&reordered plan:remap table:g_vt objects:objects set:(id)residency output:base]);
-            CHECK(addressWrites[1]==1 && bound[0][1]==bound[0][2] && !memcmp((void *)bound[0][1],guestB,16));
+            CHECK(addressWrites[1]==1 && !addressWrites[2] && !memcmp((void *)bound[0][1],guestB,16));
             uint32_t flatWords[16]={0};
             reordered.flat=flatWords;
             CHECK([screen bindStage:&reordered plan:remap table:g_vt objects:objects set:(id)residency output:base]);
-            CHECK(addressWrites[1]==2 && !memcmp((void *)bound[0][1],guestC,16));
+            CHECK(addressWrites[1]==2 && addressWrites[2]==1 && !memcmp((void *)bound[0][1],guestC,16));
             reordered.flat=NULL;
+            // A direct reader of the same descriptor still needs its own address.
+            FakeBinding *direct=[FakeBinding new];
+            direct.name=@"input"; direct.index=2; direct.type=MTLBindingTypeBuffer;
+            direct.used=YES; direct.access=MTLBindingAccessReadOnly;
+            NSArray *both=g3BindingStagePlan(@[(id)secondAlias,(id)direct],G3_AUX_NONE);
+            CHECK([screen bindStage:&reordered plan:both table:g_vt objects:objects set:(id)residency output:base]);
+            CHECK(addressWrites[2]==2 && bound[0][1]==bound[0][2]);
+            G3Stage missing=reordered;
+            missing.descriptors[0]=0x9999;
+            CHECK(![screen bindStage:&missing plan:remap table:g_vt objects:objects set:(id)residency output:base]);
+            // No shader inputs, no default AUX writes. A guest resource must
+            // still be read even when the Metal reflection has zero entries.
+            MTL4RenderPipelineDescriptor *solid=[d copy];
+            solid.fragmentFunctionDescriptor=function(library,@"binding_solid");
+            id<MTLRenderPipelineState> solidPSO=[compiler newRenderPipelineStateWithDescriptor:solid
+                compilerTaskOptions:nil error:&error];
+            NSArray *emptyPlan=g3BindingStagePlan(solidPSO.reflection.fragmentBindings,G3_AUX_NONE);
+            CHECK(emptyPlan && !((const G3StagePlan *)[emptyPlan[0] bytes])->count);
+            G3Stage empty={0};
+            memset(addressWrites,0,sizeof(addressWrites));
+            NSUInteger uploads=screen.snapshots.count;
+            CHECK([screen bindStage:&empty plan:emptyPlan table:focusTable objects:objects set:(id)residency output:base]);
+            CHECK(!addressWrites[0] && !addressWrites[25] && uploads==screen.snapshots.count);
+            CHECK(![screen bindStage:&missing plan:emptyPlan table:focusTable objects:objects set:(id)residency output:base]);
+            puts("PASS: direct and empty stage bindings");
             reordered.base=4; // the last alias now underflows the live base
             CHECK(![screen bindStage:&reordered plan:multiple table:g_vt objects:objects set:(id)residency output:base]);
             puts("PASS: inactive alias metadata");
