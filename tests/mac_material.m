@@ -289,6 +289,54 @@ static int checkMaterialArray(id<MTLDevice> device) {
     return 0;
 }
 
+static int checkCubeMips(id<MTLDevice> device) {
+    for (unsigned padded=0;padded<2;padded++) {
+        MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+        uint32_t t[8]; fillDescriptor(t,37,13);
+        t[2]=127|(127u<<14);
+        t[3]=(11u<<28)|(padded<<25)|(13u<<20)|(6u<<16)|0xfac;
+        t[4]=127u<<13;
+        t[5]=5u<<13;
+        const unsigned slices=padded ? 8 : 6;
+        const unsigned sizes[]={16384,4096,1024,1024,1024,1024,1024};
+        unsigned offset=0;
+        for (unsigned level=0;level<7;level++) {
+            for (unsigned face=0;face<slices;face++) {
+                memset(guestA+offset,face<6 ? 1+6*level+face : 0xee,sizes[level]);
+                offset+=sizes[level];
+            }
+        }
+        // The guest reserves two extra slices per padded level. No read
+        // should touch them, and Metal must only expose the six real faces.
+        if (padded) rejectAt=GuestAddress+6*sizes[0];
+        id<MTLTexture> image=[screen material:t];
+        rejectAt=0;
+        CHECK(image.arrayLength==6 && image.mipmapLevelCount==7);
+        CHECK(g3OverlayMaterialBytes(t)==offset);
+        for (unsigned level=0;level<7;level++) {
+            unsigned edge=MIN(4u,128u>>level);
+            for (unsigned face=0;face<6;face++) {
+                uint8_t block[16];
+                [image getBytes:block bytesPerRow:16 bytesPerImage:16
+                     fromRegion:MTLRegionMake2D(0,0,edge,edge) mipmapLevel:level slice:face];
+                for (unsigned i=0;i<16;i++) CHECK(block[i]==1+6*level+face);
+            }
+        }
+        CHECK([screen material:t]==image);
+        unsigned lastFace=offset-(slices-5)*sizes[6];
+        guestA[lastFace]=0x7f;
+        [screen.replay wrote:GuestAddress+lastFace bytes:16];
+        id<MTLTexture> refreshed=[screen material:t];
+        CHECK(refreshed && refreshed!=image);
+        uint8_t tail[16];
+        [refreshed getBytes:tail bytesPerRow:16 bytesPerImage:16
+                 fromRegion:MTLRegionMake2D(0,0,2,2) mipmapLevel:6 slice:5];
+        CHECK(tail[0]==0x7f);
+    }
+    puts("PASS: BC3 cube mip strides and last-face invalidation with and without POW2PAD");
+    return 0;
+}
+
 static int checkBC3Pressure(id<MTLDevice> device) {
     // Two different guest bindings with the exact 2048x2048, eleven-level
     // descriptor from the allocation failure. Refuse all new textures.
@@ -551,6 +599,7 @@ int main(void) {
             }
             CHECK(checkTiledRefresh(device)==0);
             CHECK(checkMaterialArray(device)==0);
+            CHECK(checkCubeMips(device)==0);
             CHECK(checkBC3Pressure(device)==0);
             CHECK(checkFilteredBC(device)==0);
             CHECK(checkPressureTrim(device)==0);

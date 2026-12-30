@@ -20,8 +20,15 @@ static inline size_t g3BCChainBytes(unsigned pitch,unsigned height,unsigned byte
     return size*layers;
 }
 
-// Full guest footprint, including levels that texture reduction might
-// skip and all six faces of a cube. Zero rejects an unknown layout.
+// GNM POW2PAD rounds the slice count at each mip up to a power of two.
+// A padded cube has six sampleable faces but occupies eight slices per mip.
+static inline unsigned g3StoredLayers(const uint32_t *t,unsigned layers) {
+    if (layers<=1 || !(t[3]&(1u<<25))) return layers;
+    return 1u<<(32-__builtin_clz(layers-1));
+}
+
+// Full guest footprint, including skipped levels and slice padding.
+// Zero rejects an unknown layout.
 static inline size_t g3OverlayMaterialBytes(const uint32_t *t) {
     unsigned type=t[3]>>28,fmt=(t[1]>>20)&63;
     unsigned w=(t[2]&16383)+1,h=((t[2]>>14)&16383)+1,pitch=((t[4]>>13)&16383)+1;
@@ -29,7 +36,7 @@ static inline size_t g3OverlayMaterialBytes(const uint32_t *t) {
     if ((type!=9 && type!=11) || (type==11 && w!=h) || ((t[3]>>20)&31)!=13 ||
         (t[3]&0xf000) || (fmt!=35 && fmt!=37) || pitch<w || pitch>8192 || h>8192 ||
         levels>32u-__builtin_clz(w|h)) return 0;
-    return g3BCChainBytes(pitch,h,fmt==35 ? 8 : 16,levels,type==11 ? 6 : 1);
+    return g3BCChainBytes(pitch,h,fmt==35 ? 8 : 16,levels,g3StoredLayers(t,type==11 ? 6 : 1));
 }
 
 // The late quad program uses two uncompressed 8x8-tiled planes and

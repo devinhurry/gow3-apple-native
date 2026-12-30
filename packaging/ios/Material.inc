@@ -249,6 +249,7 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:mips>1];
     unsigned layers=t[3]>>28==11 ? 6 : t[3]>>28==13 ? 1+(t[4]&8191) : 1;
     if (layers>64) return nil;
+    const unsigned storedLayers=g3StoredLayers(t,layers);
     if (layers>1) {
         desc.textureType=MTLTextureType2DArray;
         desc.arrayLength=layers;
@@ -290,7 +291,7 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     const uintptr_t payloadStart=address;
     // A BC image can span many snapshots, even when each mip fits one
     // band. Check the same physical chain under the VM lock on every read.
-    const size_t chain=block==4 ? g3BCChainBytes(pitch,h,bytes,mips,layers) : 0;
+    const size_t chain=block==4 ? g3BCChainBytes(pitch,h,bytes,mips,storedLayers) : 0;
     uint64_t physical=0,capacity;
     const BOOL mapped=chain && runtime_memory_metal_window(address,chain,&physical,&capacity)>=0;
     const uint64_t chainEpoch=chain && !mapped ? runtime_memory_metal_generation() : 0;
@@ -379,6 +380,7 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
 #endif
             address+=size;
         }
+        address+=(storedLayers-layers)*size;
         w=MAX(1,w>>1); h=MAX(1,h>>1); pitch=MAX(w,pitch>>1);
     }
     if (chain && address-payloadStart!=chain) {
