@@ -135,10 +135,92 @@ class PsoSeed(unittest.TestCase):
                 keyed.parent.mkdir()
                 keyed.write_bytes(before)
                 self.assertEqual(updater.update(*args)["duplicates"], 3)
+                shipped = d / "pso_manifest.tsv"
+                seed = pso_seed.encode([pso_seed.canonical("C", C)], SID)
+                shipped.write_bytes(seed)
+                pins = plistlib.loads(pair.read_bytes())
+                pins["bundled_pso"] = dict(version=1, bytes=len(seed), sha256=hashlib.sha256(seed).digest())
+                pair.write_bytes(plistlib.dumps(pins))
+                with patch("shader_package.graphics_pins_for_inspection", return_value=pins):
+                    report = updater.update(*args, paired_output=d / "patched")
+                    self.assertEqual(report["coverage"]["missing"], 1)
+                    self.assertEqual(report["base_sha256"], hashlib.sha256(seed).hexdigest())
+                    self.assertEqual((d / "patched/pso_manifest.tsv").read_bytes(), before)
+                    self.assertEqual(shipped.read_bytes(), seed)
+                    shipped.write_bytes(before)
+                    with self.assertRaisesRegex(ValueError, "metadata"):
+                        updater.update(*args, paired_output=d / "wrong")
+                    self.assertFalse((d / "wrong").exists())
+                del pins["bundled_pso"]
+                pair.write_bytes(plistlib.dumps(pins))
                 run2.write_bytes(capture(("R", R), sid="3"*64))
                 with self.assertRaises(ValueError):
                     updater.update(*args, output=out)
                 self.assertEqual(out.read_bytes(), before)
+
+    def test_coverage_counts_layouts_per_capture_and_unique_additions(self):
+        grouped = deepcopy(R)
+        grouped[1][3][0] = [80, 0, 1, 0, 0, 1, 0, 0, 15]
+        grouped[1][2][-1] = 1
+        grouped[1][4] = [[30, 0, 16], [9, 28, 16]] + [[0, 0, 0]] * 29
+        grouped[1][5] = [[0, 1, 1]] * 31
+        grouped[1][5][16] = [40, 1, 1]
+        split = deepcopy(grouped)
+        split[1][4][1] = [9, 0, 17]
+        split[1][5][17] = [40, 1, 1]
+        base = [("R", split)]
+        a = [("R", ["alias", split[1]]), ("R", grouped), ("R", grouped)]
+        b = [("R", grouped), ("C", C)]
+        audit = updater.coverage([base, a, b])
+        self.assertEqual(audit, dict(base=1, requested=3, covered=1, missing=2, added={"R": 1, "C": 1},
+            captures=[dict(requested=2, covered=1, missing=1, added=1),
+                      dict(requested=2, covered=0, missing=2, added=1)]))
+        self.assertEqual(updater.coverage([base + a + b, b, a])["missing"], 0)
+        with self.assertRaisesRegex(ValueError, "empty"):
+            updater.coverage([base, []])
+        depth = deepcopy([base, a, b])
+        for group in depth:
+            for kind, row in group:
+                if kind == "R":
+                    row[1][3][0][0] = 0
+        records = updater.attribution(depth)["records"]
+        self.assertEqual(records[0]["matches"], [dict(change="mesh-input", base_record=1)])
+        self.assertEqual(records[0]["record"], 2)
+        self.assertEqual(records[0]["captures"], [1, 2])
+        self.assertEqual(records[1]["label"], "unmatched")
+        self.assertEqual(updater.attribution([base, a])["counts"], {"unmatched": 1})
+
+    def test_attribution_requires_exact_descriptor_after_removing_one_change(self):
+        original = deepcopy(R)
+        original[1][1][1] = "g3_2bde139bde4ef56e_0"
+        original[1][3][0][0] = 80
+        original[1][3][1] = [0, 0, 1, 0, 0, 1, 0, 0, 15]
+        mapped, overlay, msaa, both = [deepcopy(original) for _ in range(4)]
+        mapped[1][2][6] = 1
+        overlay[1][3][1] = [80, 0, 1, 0, 0, 1, 0, 0, 0]
+        msaa[1][2][0] = 2
+        both[1][2][6] = 1
+        both[1][2][0] = 2
+        groups = [[("R", original)], [("R", r) for r in (mapped, overlay, msaa, both)]]
+        before = deepcopy(groups)
+        self.assertEqual([r["label"] for r in updater.attribution(groups)["records"]],
+                         ["fill-mapping", "overlay-rt1", "sample-count", "unmatched"])
+        self.assertEqual(groups, before)
+
+    def test_paired_patch_preserves_other_pins_and_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "Game"
+            pins = dict(shader_id=SID, play=True, functions=10, bundled_pso={})
+            data = pso_seed.encode(pso_seed.merge_rows([[("R", R)]]), SID)
+            updater.write_pair(dest, pins, data)
+            receipt = plistlib.loads((dest / "Pair.plist").read_bytes())
+            self.assertEqual(dict(receipt, bundled_pso={}), pins)
+            self.assertEqual(pso_seed.bundled_bytes((dest / "pso_manifest.tsv").read_bytes(), receipt)["rows"], 1)
+            with self.assertRaisesRegex(ValueError, "new directory"):
+                updater.write_pair(dest, pins, data)
+            with self.assertRaisesRegex(ValueError, "exact paired"):
+                updater.write_pair(dest / "bad", dict(pins, shader_id="2"*64), data)
+            self.assertFalse((dest / "bad").exists())
 
 
 if __name__ == "__main__":

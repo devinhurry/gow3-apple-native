@@ -1,5 +1,6 @@
 """Offline benchmark tests without a game or player inputs."""
 import contextlib
+import hashlib
 import copy
 import io
 import json
@@ -13,6 +14,39 @@ import unittest
 from unittest import mock
 
 import mac_battle as battle
+
+
+class PipelineAudit(unittest.TestCase):
+    def test_cold_archive_and_exact_output_evidence(self):
+        sid = "1"*64
+        row = 'C\t["k",["C",[0,"fn"]],"C"]\n'
+        seed = ("# GOW3-PSO-SEED-1\t" + sid + "\n" + row).encode()
+        capture = ("# GOW3-PSO-CAPTURE-1\t" + sid + "\n" + row).encode()
+        pins = dict(shader_id=sid, bundled_pso=dict(version=1, bytes=len(seed), sha256=hashlib.sha256(seed).digest()))
+        report = dict(anchor=0, raw_720=dict(frames=[1380], complete=True, precise_intervals=dict(complete=True)))
+        startup = dict(prep_s=5, first_flip_s=6)
+        lines = ["pso-archive-plan seed=1 user=0 unique=1 invalid=0 indexed=0 pending=1 archive=1",
+                 "pso-archive-prep missing=1 recovered=0 compiled=1 verified=1 failed=0",
+                 "shader-live-session translatedVS=1 translatedPS=0",
+                 "pso-compile-session prep=1 warm=0 demand=1 unkeyed=5"]
+        lines += ["GNM flip 660 index=0", "pso-audit-stage kind=archive warm=0 ok=1 ns=200000000"]
+        for i in range(1,1381):
+            dt = {660: 200000000, 661: 16666667, 662: 33333334, 663: 50000001}.get(i, 15000000)
+            lines.append(f"Mac exact output {i}: {dt} ns, drawn=1, changed=1, generated=0")
+        def read(log):
+            return battle.pso_audit_receipt(log, report, startup, seed, capture, pins)
+        result = read(lines)
+        self.assertEqual(result["coverage"]["missing"], 0)
+        self.assertEqual(result["sessions"]["pso-compile-session"]["demand"], 1)
+        self.assertEqual(result["slow_stages"][0]["last_logged_flip"], 660)
+        self.assertEqual(result["entry"]["longest_ms"], 200)
+        self.assertEqual([result["battle"][k] for k in ("over_60hz", "over_30hz", "over_50ms")], [3,2,1])
+        for old,new in [("user=0", "user=1"), ("verified=1", "verified=0"), ("failed=0", "failed=1"),
+                        ("generated=0","generated=1"), ("output 2:", "output 1:"), ("unkeyed=", "other=")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                read("\n".join(lines).replace(old,new,1).splitlines())
+        with self.assertRaises(ValueError):
+            read(lines[:-1])
 
 
 class FrameGraphTrigger(unittest.TestCase):

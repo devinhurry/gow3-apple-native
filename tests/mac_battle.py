@@ -1170,6 +1170,76 @@ PS4_NATIVE_EXPERIMENT = {
 }
 
 
+def pso_audit_receipt(lines, result, milestones, seed, capture, pins):
+    """Audit demand against the shipped seed, independent of archive hits."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/ios"))
+    try:
+        import pso_seed
+        from update_pso_manifest import coverage
+    finally:
+        sys.path.pop(0)
+    digest = pso_seed.authenticate(seed, pins)
+    sid = pins["shader_id"]
+    base = pso_seed.parse(seed, pso_seed.SEED_MAGIC, sid)
+    rows = pso_seed.parse(capture, pso_seed.CAPTURE_MAGIC, sid)
+    if not base or not rows:
+        raise ValueError("empty seed or portable pipeline capture")
+    records = {}
+    raw = result["raw_720"]
+    end = raw["frames"][-1]
+    anchor = result["anchor"]
+    times = {}
+    stages = []
+    flip = None
+    for line in lines:
+        if match := FLIP.match(line):
+            flip = int(match[1])
+        if line.startswith("pso-audit-stage "):
+            stage = re.fullmatch(r"pso-audit-stage kind=(\w+) warm=([01]) ok=([01]) ns=(\d+)", line.rstrip())
+            if not stage:
+                raise ValueError("malformed PSO stage timing")
+            stages.append(dict(last_logged_flip=flip, kind=stage[1], warm=bool(int(stage[2])),
+                               ok=bool(int(stage[3])), ns=int(stage[4])))
+        for key in ("pso-archive-plan", "pso-archive-prep", "pso-compile-session", "shader-live-session"):
+            if line.startswith(key + " "):
+                if key in records:
+                    raise ValueError(f"duplicate {key}")
+                records[key] = dict((k, int(v)) for k,v in re.findall(r"(\w+)=(\d+)", line))
+        if match := EXACT_OUTPUT.fullmatch(line.rstrip()):
+            frame, ns, drawn, changed, generated = map(int, match.groups())
+            if end-720 < frame <= end or anchor < frame <= anchor+660:
+                if frame in times or not ns or not drawn or generated:
+                    raise ValueError("invalid PSO audit output")
+                times[frame] = ns
+    def hitches(first, last):
+        ns = [times[i] for i in range(first, last+1) if i in times]
+        if len(ns) != last-first+1:
+            raise ValueError("incomplete PSO audit window")
+        return dict(first=first, last=last, longest_ms=round(max(ns)/1e6, 3),
+                    over_60hz=sum(t*60 > 10**9 for t in ns),
+                    over_30hz=sum(t*30 > 10**9 for t in ns),
+                    over_50ms=sum(t > 50_000_000 for t in ns))
+
+    if not raw["complete"] or not raw["precise_intervals"]["complete"]:
+        raise ValueError("incomplete PSO audit window")
+    plan = records.get("pso-archive-plan", {})
+    prep = records.get("pso-archive-prep", {})
+    if (plan.get("seed") != len(base) or plan.get("archive") != 1 or
+            any(plan.get(k) != 0 for k in ("invalid", "user", "indexed")) or
+            plan.get("pending") != plan.get("unique") or plan.get("pending") != len(base) or
+            prep.get("failed") != 0 or prep.get("verified") != plan["pending"] or
+            prep.get("compiled") != plan["pending"] or prep.get("recovered") != 0 or
+            records.get("pso-compile-session", {}).get("prep") != len(base) or
+            not {"warm", "demand", "unkeyed"} <= records["pso-compile-session"].keys() or
+            not {"translatedVS", "translatedPS"} <= records.get("shader-live-session", {}).keys()):
+        raise ValueError("missing session statistics or incomplete cold archive preparation")
+    if not 0 < milestones.get("prep_s", 0) <= milestones.get("first_flip_s", 0):
+        raise ValueError("missing PSO startup timing")
+    return dict(seed_sha256=digest, capture_sha256=hashlib.sha256(capture).hexdigest(),
+                coverage=coverage([base, rows]), startup=milestones, sessions=records,
+                entry=hitches(anchor+1, anchor+660), battle=hitches(end-719, end), slow_stages=stages)
+
+
 def run(args):
     sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
     with sender, receiver:
@@ -1192,6 +1262,14 @@ def run_connected(args, sender, receiver):
     user = directory / "User"
     user.mkdir()
     env = benchmark_environment(user, directory, fps_limit=args.fps_limit)
+    milestones = {}
+    if args.pso_audit:
+        home = directory / "PSOHome"
+        home.mkdir()
+        env.update(CFFIXED_USER_HOME=str(home), G3_PSO_MANIFEST="1", G3_PSO_ARCHIVE="1",
+                   G3_PSO_CAPTURE_SEED="1", G3_LIVE_PSO_TRACE="1",
+                   G3_SCENE_SIZE="1280x720", G3_SCENE_DYNAMIC="0", G3_TEST_VIEWPORT="1280x720",
+                   GOW3_NO_MSAA=str(int(args.single_sample)), DM_NVN_SUB_MERGE="0")
     for name in getattr(args, "ps4_native_feature", ()):
         env[PS4_NATIVE_EXPERIMENT[name]] = "1"
     if args.texture_usage is not None:
@@ -1249,7 +1327,7 @@ def run_connected(args, sender, receiver):
             env["DM_NVN_GPUPROF"] = f"{args.frame_graph}-{args.frame_graph+5}"
     command = [str(binary), str(rom), str(shaders), str(pair), str(bundle), str(user)]
     env["G3_BENCH_PAD_SOCKET"] = "1"
-    controller = FixedController if args.fixed_window and args.credits_movie else Controller
+    controller = FixedController if (args.fixed_window or args.pso_audit) and args.credits_movie else Controller
     control = controller(sender, args.frame_tolerance, credits_movie=args.credits_movie)
     started = time.monotonic()
     messages = queue.Queue()
@@ -1260,6 +1338,11 @@ def run_connected(args, sender, receiver):
 
     def read_output():
         for line in proc.stdout:
+            if args.pso_audit and "first_flip_s" not in milestones:
+                if line.startswith("pso-archive-prep "):
+                    milestones["prep_s"] = round(time.monotonic() - started, 5)
+                if line.startswith("GNM flip 1 "):
+                    milestones["first_flip_s"] = round(time.monotonic() - started, 5)
             messages.put(line)
         messages.put(None)
 
@@ -1396,6 +1479,16 @@ def run_connected(args, sender, receiver):
                             len(captures) == (1 if args.capture_end else 0) and
                             not result.get("failures_entire_log") and
                             (not args.window or (result.get("display") or {}).get("presented_per_second")))
+    if args.pso_audit and result["run_ok"]:
+        capture = home / "Library/Caches/GOW3Metal4/mac-metal4-pso-v1/shader-cache/pso_seed_capture.tsv"
+        if capture.is_symlink() or not capture.is_file() or not capture.resolve().is_relative_to(home):
+            raise ValueError("missing or unsafe PSO capture")
+        data = capture.read_bytes()
+        with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
+            result["pso_audit"] = pso_audit_receipt(log, result, milestones,
+                (bundle / "pso_manifest.tsv").read_bytes(), data, plistlib.loads(pair.read_bytes()))
+        result["diagnostic"] = True
+        (directory / capture.name).write_bytes(data)
     # Separate experimentally verified allocation from the existing general run/status flag.
     import importlib.util
     spec = importlib.util.spec_from_file_location("texture_usage_compare",
@@ -1441,6 +1534,8 @@ def main(argv=None):
     live.add_argument("--credits-movie", action="store_true",
                       help="dismiss OPENINGCREDITS.BSF before menu input on images containing the full movie")
     live.add_argument("--note", default="", help="describe this change in the local FPS ledger")
+    live.add_argument("--pso-audit", action="store_true",
+                      help="prepare an empty application cache, capture portable PSOs and audit the 720-output battle")
     live.add_argument("--fps-limit", type=int, choices=(0, 24, 30, 40, 48, 60, 80, 120),
                       help="set the Play source FPS ceiling, or 0 for unlocked gameplay")
     live.add_argument("--encode-thread", type=int, choices=(0, 1),
@@ -1504,6 +1599,10 @@ def main(argv=None):
                 return 0 if receipt["complete"] else 1
             print(json.dumps(summarize(f), ensure_ascii=False, indent=2))
         return 0
+    if args.pso_audit and (not args.credits_movie or args.fps_limit != 0 or args.frame_graph or
+                           args.fixed_window or args.fixed_rays or args.fixed_control or args.ray_check or
+                           args.ray_compare or args.sub_merge is not None):
+        parser.error("--pso-audit requires --credits-movie --fps-limit 0 and ordinary live battle playback")
     if args.fixed_window and not (args.fixed_rays or args.fixed_control):
         parser.error("select --fixed-rays or --fixed-control")
     if args.fixed_rays or args.fixed_control:

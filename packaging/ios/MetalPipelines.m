@@ -14,6 +14,17 @@
 #if TARGET_OS_IOS
 #define TRACE_START(v) uint64_t v=g3HitchStart()
 #define TRACE_END(v,k,w,ok) g3HitchStage(v,k,w,ok)
+#elif defined(G3_HOST_EOP_PROBE) && G3_NX_AGGREGATES
+// A cold archive hit can block longer than a compile. In an opt-in Mac
+// capture retain the stage and duration without emitting guest identifiers.
+static void g3AuditPipelineStage(uint64_t start,const char *stage,BOOL warm,BOOL ok) {
+    if (!start) return;
+    uint64_t elapsed=g3NxNow()-start;
+    if (elapsed>=2000000)
+        fprintf(stderr,"pso-audit-stage kind=%s warm=%d ok=%d ns=%llu\n",stage,warm,ok,elapsed);
+}
+#define TRACE_START(v) uint64_t v=_seedCapture ? g3NxNow() : 0
+#define TRACE_END(v,k,w,ok) g3AuditPipelineStage(v,k,w,ok)
 #else
 #define TRACE_START(v) ((void)0)
 #define TRACE_END(...) ((void)0)
@@ -1375,8 +1386,10 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     // Keep unregistered live/prebaked states off the shared/persistent cache
     // but give this exact synchronous compile the same scheduler priority.
     [self beginUnkeyedDemand];
+    TRACE_START(directStart);
     id<MTLRenderPipelineState> result=[_compiler newRenderPipelineStateWithDescriptor:descriptor
                                                                  compilerTaskOptions:nil error:error];
+    TRACE_END(directStart,"direct",NO,result!=nil);
     if (result) atomic_fetch_add_explicit(&_unkeyedBuilt,1,memory_order_relaxed);
     [self endUnkeyedDemand];
     return result;
@@ -1391,7 +1404,9 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
         G3_PHASE_COUNT(GPPsoMiss,1);
         if (compute && !validComputeKernel(snapshot,error)) return nil;
         [self beginUnkeyedDemand];
+        TRACE_START(unkeyedStart);
         id result=compile(_compiler,snapshot,compute,error);
+        TRACE_END(unkeyedStart,"unkeyed",NO,result!=nil);
         if (result) atomic_fetch_add_explicit(&_unkeyedBuilt,1,memory_order_relaxed);
         [self endUnkeyedDemand];
         return result;
