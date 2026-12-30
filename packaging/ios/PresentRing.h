@@ -161,7 +161,8 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     dispatch_queue_t _presentFeedback;
     id<MTL4CommandQueue> g_pq4;
     uint64_t picture, read, admitted;
-    double publishedAt;
+    double publishedAt, previousPublishedAt;
+    BOOL previousTemporalReset;
     // Keep the last confirmed frame available during VideoOut reconfiguration.
     id<MTLTexture> published, publishedRaw;
     BOOL publishedSpatialAfterTemporal, publishedTemporalReset;
@@ -179,6 +180,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 - (id<MTLTexture>)current;
 - (uint64_t)nextPicture:(BOOL)buffered;
 - (id<MTLTexture>)textureForPicture:(uint64_t)ticket;
+- (id<MTLTexture>)pendingBeforeCurrentAfter:(uint64_t)last;
 - (G3RingRead)readForSource:(id<MTLTexture>)source;
 - (void)beginRead:(G3RingRead)selection;
 - (void)finishRead:(G3RingRead)selection presenting:(BOOL)presenting;
@@ -292,6 +294,8 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 // while the last published pair is still the only displayable picture.
 - (void)recordPublicationWithTemporalReset:(BOOL)reset {
     G3Picture *slot=&g_pring[picture%3];
+    previousPublishedAt=publishedAt;
+    previousTemporalReset=publishedTemporalReset;
     publishedAt=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1e-9;
     publishedRaw=slot->tex;
     published=slot->enhanced ?: publishedRaw;
@@ -326,6 +330,19 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     if (ticket==picture) return published;
     if (!ticket || ticket!=[self nextPicture:YES]) return nil;
     return g_pring[ticket%3].enhanced ?: g_pring[ticket%3].tex;
+}
+// Only the preceding publication can still be sampled alongside the
+// latest one. Never read the producer slot or span a change of output path.
+// The caller holds the ring monitor through both snapshot submissions.
+- (id<MTLTexture>)pendingBeforeCurrentAfter:(uint64_t)last {
+    if (picture<2 || picture-1<=last || !last || [self nextPicture:YES]!=picture-1) return nil;
+    id<MTLTexture> older=[self textureForPicture:picture-1];
+    G3RingRead selection=[self readForSource:older];
+    if (selection.ticket!=picture-1 || selection.enhanced!=(published!=publishedRaw) ||
+        selection.spatialAfterTemporal!=publishedSpatialAfterTemporal ||
+        older.width!=published.width || older.height!=published.height ||
+        older.pixelFormat!=published.pixelFormat || !(previousPublishedAt>0 && previousPublishedAt<publishedAt)) return nil;
+    return older;
 }
 // Selection, queue wait, commit and retirement share the ring monitor.
 // Readback may select the latest raw image even when display uses MetalFX.

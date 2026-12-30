@@ -364,6 +364,10 @@ static BOOL exercise(id<MTLDevice> device) {
     // write 9 without blocking. Only 10 reuses the selected slot.
     CHECK([ring nextPicture:YES]==7 && [ring nextPicture:NO]==8);
     CHECK([ring textureForPicture:7]==ready->tex && ring.current==next->tex);
+    CHECK([ring pendingBeforeCurrentAfter:5]==ready->tex);
+    CHECK([ring pendingBeforeCurrentAfter:6]==ready->tex);
+    CHECK(![ring pendingBeforeCurrentAfter:0] && ![ring pendingBeforeCurrentAfter:7]);
+    CHECK(![ring pendingBeforeCurrentAfter:8]);
     [alloc0 reset];
     [ring->g_pq4 waitForEvent:gate value:10];
     G3RingRead buffered=[ring readForSource:ready->tex];
@@ -373,6 +377,7 @@ static BOOL exercise(id<MTLDevice> device) {
     [ring finishRead:buffered presenting:YES];
     CHECK(ready->rawRead==ring->read && next->rawRead<ring->read);
     CHECK([ring nextPicture:YES]==8);
+    CHECK(![ring pendingBeforeCurrentAfter:6]);
     G3Picture *ninth=NULL,*tenth=NULL;
     CHECK(publish(ring,game,residency,sources[1],&ninth));
     CHECK([ring->g_pring_ev waitUntilSignaledValue:9 timeoutMS:5000]);
@@ -397,6 +402,8 @@ static BOOL exercise(id<MTLDevice> device) {
     g3PictureSetEnhanced(eleven,sources[1],YES);
     [ring publishCompletedWithTemporalReset:YES];
     CHECK(ring->publishedTemporalReset);
+    double resetAt=ring->publishedAt;
+    CHECK(![ring pendingBeforeCurrentAfter:9]);
     CHECK(ring.current==sources[1] && ring->publishedRaw==eleven->tex);
     G3Picture *twelve=[ring reserveWrite];
     g3PictureSetEnhanced(twelve,sources[2],NO);
@@ -405,6 +412,8 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK([ring textureForPicture:[ring nextPicture:YES]]==sources[1]);
     CHECK(ring.current==sources[2] && ring->publishedRaw==twelve->tex);
     CHECK(!ring->publishedTemporalReset);
+    CHECK(ring->previousTemporalReset && ring->previousPublishedAt==resetAt);
+    CHECK(![ring pendingBeforeCurrentAfter:10]); // Different spatial stages.
     id<MTLTexture> raw=twelve->tex;
     G3RingRead older=[ring readForSource:sources[1]];
     CHECK(older.ticket==11 && older.enhanced && older.spatialAfterTemporal && !older.detached);
@@ -525,6 +534,20 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK(!memcmp(pattern,actual,sizeof(pattern)));
     [enhanced getBytes:actual bytesPerRow:8*Side fromRegion:region mipmapLevel:0];
     for (unsigned i=0;i<sizeof(actual);i++) CHECK(actual[i]==0x42);
+    uint64_t last=ring->picture;
+    G3Picture *left=[ring reserveWrite];
+    g3PictureSetEnhanced(left,sources[0],NO);
+    [ring publishCompletedWithTemporalReset:YES];
+    double leftTime=ring->publishedAt;
+    G3Picture *right=[ring reserveWrite];
+    g3PictureSetEnhanced(right,sources[1],NO);
+    [ring publishCompletedWithTemporalReset:NO];
+    CHECK(ring->previousPublishedAt==leftTime && ring->previousTemporalReset && !ring->publishedTemporalReset);
+    CHECK([ring pendingBeforeCurrentAfter:last]==sources[0] && ring.current==sources[1]);
+    CHECK([ring readForSource:sources[0]].ticket==last+1);
+    CHECK([ring readForSource:sources[1]].ticket==last+2);
+    CHECK([ring resize:nil device:device] && ![ring pendingBeforeCurrentAfter:last]);
+    puts("PASS: ordered capture metadata, incompatible stages and detached slots");
     puts("PASS: independent temporal and raw reads, retained hybrid display and resize under GPU load");
 #undef CHECK
     puts("PASS: Metal 4 presentation ring gated reuse, ordered live overwrite, mobile rejection and resume");

@@ -468,7 +468,7 @@ def scene_switch_timings(lines, transitions):
     return result
 
 
-def display_graph_receipt(lines, expected, upscale, generate, switch=None):
+def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer=None):
     """Join confirmed drawable inputs to completed ring copies and observed guest flips."""
     if not expected:
         raise ValueError("empty display graph window")
@@ -476,6 +476,7 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None):
     sources, flips, matches, callbacks = {}, {}, Counter(), []
     resets, flows, requests, migrations = {}, {}, [], []
     registrations, reseeded, busy = set(), set(), set()
+    recovered, deferred, missed = {}, [], {}
     for line in lines:
         if line.startswith("[graph-source] "):
             flip, picture, slot, scene, depth, reset, spatial, path = map(int, line.split()[1:])
@@ -499,6 +500,21 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None):
             if not generate or picture in flows or reset not in (0, 1) or (reset and previous):
                 raise ValueError("invalid frame generation operation")
             flows[picture] = (previous, history, reset)
+        elif line.startswith("[graph-defer] "):
+            deferred.append(int(line.split(maxsplit=1)[1]))
+        elif line.startswith("[graph-recover] "):
+            _, prior, prev, latest, reset, a, b = line.split()
+            prior, prev, latest, reset = map(int, (prior, prev, latest, reset))
+            if (not generate or not 0 < prior < prev or latest != prev+1 or prev in recovered or
+                    not 0 < float(a) < float(b) < math.inf):
+                raise ValueError("invalid capture recovery")
+            recovered[prev] = (prior, latest, reset)
+        elif line.startswith("[graph-gap] "):
+            prior, latest, compatible, free = map(int, line.split()[1:])
+            if (not generate or not 0 < prior < latest-1 or latest-1 in missed or compatible not in (0, 1)
+                    or not 0 <= free <= 3 or (compatible and free >= 2)):
+                raise ValueError("invalid capture gap")
+            missed[latest-1] = (prior, latest)
         elif line.startswith("[graph-busy] "):
             picture = int(line.split(maxsplit=1)[1])
             if not generate or picture in busy:
@@ -565,6 +581,15 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None):
                 len({bool(sources[p][2]) for p in (picture, previous, history)}) != 1):
             raise ValueError("invalid interpolation history")
 
+    if deferred != ([] if defer is None else [defer]):
+        raise ValueError("missing or unexpected deferred notification")
+    for pic, (prior, latest, reset) in recovered.items():
+        if (not {prior, pic, latest} <= sources.keys() or pic in missed or pic in busy or latest in busy
+                or reset != sources[pic][4] or sources[pic][5] != sources[latest][5]):
+            raise ValueError("recovery contradicts publication")
+    for pic, (prior, latest) in missed.items():
+        if not {prior, pic, latest} <= sources.keys() or pic in flows:
+            raise ValueError("capture gap contradicts publication")
     if any(pic not in sources or pic in flows for pic in busy):
         raise ValueError("occupied slots contradict flow capture")
     if any(pic not in resets or flows.get(pic) != (0, 0, 1) for pic in reseeded):
@@ -618,6 +643,26 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None):
     if len(published) != end - begin + 1:
         raise ValueError("missing ring publication between confirmed originals")
     gaps = published - originals
+    if defer is not None:
+        # The host suppresses one notification, never the publication. Require
+        # both real pictures on screen, with a continuous flow or a true reset.
+        if (defer not in recovered or recovered[defer][:2] != (defer-1, defer+1)
+                or not {defer, defer+1} <= originals or not {defer, defer+1} <= flows.keys()
+                or any(flows[p][2] != sources[p][4] or (not flows[p][2] and flows[p][0] != p-1)
+                       for p in (defer, defer+1))):
+            raise ValueError("deferred picture was not recovered and displayed with correct history")
+        # A callback can arrive out of order. Compare its actual presentation
+        # timestamp, and reject repeated submissions of either original.
+        def presentation_time(picture, previous):
+            stamps = [t for _, t, p, prev, _, _ in callbacks if (p, prev) == (picture, previous)]
+            if len(stamps) != 1 or stamps[0] <= 0:
+                raise ValueError("missing or duplicate deferred presentation")
+            return stamps[0]
+
+        left = presentation_time(defer, 0)
+        right = presentation_time(defer+1, 0)
+        if left >= right or ((defer, defer+1) in pairs and not left < presentation_time(defer+1, defer) < right):
+            raise ValueError("out-of-order deferred presentation")
     transitions = []
     if switch:
         initial, other = switch
@@ -650,6 +695,8 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None):
                 all_shared_resets=len(resets.keys() & flows.keys()), all_reseeded=len(reseeded),
                 all_encoded_pairs=sum(bool(v[0]) for v in flows.values()),
                 original_first=begin, original_last=end, original_gaps=len(gaps),
+                deferred_picture=defer, recovered=sorted(recovered), recovery_misses=sorted(missed),
+                recovered_originals=len(originals & recovered.keys()),
                 gaps_with_flow=len(gaps & flows.keys()), gaps_busy=len(gaps & busy), all_busy=len(busy),
                 originals=len(shown)-len(pairs), distinct_originals=len(originals),
                 generated=len(pairs), direct_originals=counts["direct_originals"],
@@ -1867,6 +1914,9 @@ def run_connected(args, sender, receiver, *, probe_library=None):
             markers = [b"[graph-source]", b"[graph-reset]"]
             if args.frame_generation:
                 markers.extend((b"[graph-flow]", b"[graph-reseed]", b"[graph-busy]"))
+            if args.graph_defer_picture:
+                markers.extend((b"G3_TEST_DEFER_PICTURE", b"[graph-recover]", b"[graph-defer]"))
+                env["G3_TEST_DEFER_PICTURE"] = str(args.graph_defer_picture)
             if args.graph_switch_height:
                 markers.extend((b"G3_TEST_SCENE_SWITCH", b"[graph-migrate]", b"[graph-scaler]", b"[graph-copy]"))
                 env["G3_TEST_SCENE_SWITCH"] = "1"
@@ -2147,7 +2197,8 @@ def run_connected(args, sender, receiver, *, probe_library=None):
         with (directory / "play.log").open(encoding="utf-8", errors="replace") as stream:
             receipt = display_graph_receipt(stream, expected_frames(control.anchor), args.graph_upscale,
                                             args.frame_generation,
-                                            (args.graph_height, args.graph_switch_height) if args.graph_switch_height else None)
+                                            (args.graph_height, args.graph_switch_height) if args.graph_switch_height else None,
+                                            args.graph_defer_picture)
             if args.graph_switch_height:
                 stream.seek(0)
                 result["scene_switch_timings"] = scene_switch_timings(stream, receipt["transitions"])
@@ -2238,6 +2289,8 @@ def main(argv=None):
                       help="drive the Mac MTKView and require real drawable presentation times in the battle")
     live.add_argument("--graph-upscale", choices=("spatial", "temporal", "hybrid"),
                       help="trace window presentation from the completed source tickets in a battle graph")
+    live.add_argument("--graph-defer-picture", type=int,
+                      help="delay one Mac capture notification and verify both original presentations")
     live.add_argument("--graph-switch-height", type=int, choices=(432, 540, 720),
                       help="switch scene height at battle +840, restore the initial preset at +1080")
     live.add_argument("--frame-generation", action="store_true",
@@ -2315,6 +2368,8 @@ def main(argv=None):
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not (args.single_sample or msaa_fixed)):
         parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph alpha, clear, projection, depth, composite, resolve, shadow, and post trials with --two-sample")
+    if args.graph_defer_picture is not None and (not args.frame_generation or not 1 < args.graph_defer_picture < 2**32):
+        parser.error("--graph-defer-picture requires frame generation and a positive picture after startup")
     if args.graph_switch_height and (not args.frame_generation or args.graph_upscale != "temporal" or
                                      args.graph_height not in (432, 540, 720) or
                                      args.graph_height == args.graph_switch_height):

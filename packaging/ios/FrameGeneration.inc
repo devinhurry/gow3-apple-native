@@ -98,6 +98,7 @@
         return YES;
     }
     if (_fgPicture==picture) return _fg!=nil;
+    uint64_t last=_fg ? _fgPicture : 0;
     _fgPicture=picture;
     fg_observe(&_fgCadence,time,screenRate,cap);
     if (!_fg) {
@@ -145,8 +146,11 @@
     @synchronized(_displayRing) {
         // Creation can overlap new VideoOut copies. A later notification
         // will capture the new ticket, never label it with an earlier time.
-        if (picture==_displayRing->picture &&
-            ![_fg capture:_displayRing picture:picture time:time interpolate:_fgCadence.mode==3]) {
+        if (picture!=_displayRing->picture) {
+            _fgPicture=last;
+            return YES;
+        }
+        if (![_fg capture:_displayRing after:last interpolate:_fgCadence.mode==3]) {
 #if TARGET_OS_IOS
             if (g3_mobile_state().generation!=scene) return YES;
 #endif

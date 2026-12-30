@@ -168,10 +168,33 @@ class RenderGraph(unittest.TestCase):
         self.assertEqual([s["reseeded"] for s in proof["transitions"]], [True, False])
         self.assertEqual(proof["transitions"][0]["logical"], [1280, 828])
         self.assertEqual(proof["original_gaps"], 0)
+        defer = "[graph-defer] 21"
+        recovered = "[graph-recover] 20 21 22 1 1.000 1.035"
+
+        def replay(extra):
+            timed = [s.replace("2.030 picture=21 ", "2.000 picture=21 ") for s in lines]
+            return display_graph_receipt(timed+extra, {60}, "temporal", True, (540, 720), 21)
+        self.assertEqual(replay([defer, recovered])["recovered_originals"], 1)
+        with self.assertRaisesRegex(ValueError, "out-of-order"):
+            display_graph_receipt(lines+[defer, recovered], {60}, "temporal", True, (540, 720), 21)
+        with self.assertRaisesRegex(ValueError, "duplicate deferred"):
+            replay([defer, recovered, "Mac presentation at 23: 2.000 picture=21 previous=0 history=0 spatial=0"])
+        for extra in ([defer], [recovered], [defer, recovered, recovered],
+                      [defer, recovered.replace("1.000", "nan")],
+                      [defer, recovered.replace("1.035", "0.99")],
+                      [defer, recovered.replace("22 1", "22 0")],
+                      [defer, recovered.replace("20 21", "19 21")],
+                      [defer, recovered.replace("21 22", "21 23")],
+                      [defer, recovered, "[graph-gap] 20 22 1 1"]):
+            with self.assertRaises(ValueError):
+                replay(extra)
         lost = [line for line in lines if not line.startswith("Mac presentation at 13:")]
         gap = verify(lost)
         self.assertEqual((gap["original_gaps"], gap["gaps_with_flow"]), (1, 1))
         crowded = [s for s in lines if not s.startswith(("[graph-flow] 20 ", "Mac presentation at 20:"))]
+        self.assertEqual(verify(crowded+["[graph-gap] 19 21 1 1"])["recovery_misses"], [20])
+        with self.assertRaisesRegex(ValueError, "invalid capture gap"):
+            verify(crowded+["[graph-gap] 19 21 1 2"])
         skipped = verify(crowded+["[graph-busy] 20"])
         self.assertEqual((skipped["original_gaps"], skipped["gaps_busy"], skipped["gaps_with_flow"]), (1, 1, 0))
         with self.assertRaisesRegex(ValueError, "occupied slots"):

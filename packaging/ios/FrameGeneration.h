@@ -80,7 +80,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
 }
 - (BOOL)start:(id<MTL4Compiler>)compiler library:(id<MTLLibrary>)library
         source:(unsigned)source target:(int)target error:(NSError **)error;
-- (BOOL)capture:(G3PresentRing *)ring picture:(uint64_t)picture time:(double)time interpolate:(BOOL)interpolate;
+- (BOOL)capture:(G3PresentRing *)ring after:(uint64_t)last interpolate:(BOOL)interpolate;
 - (void)fail:(NSString *)message;
 - (BOOL)stopped;
 - (void)stop;
@@ -196,9 +196,9 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
 
 // The caller holds the ring monitor. Only the short snapshot reads the
 // published slot. Do not put the flow search or drawable waits on g_pq4.
-- (BOOL)capture:(G3PresentRing *)ring picture:(uint64_t)picture time:(double)time interpolate:(BOOL)interpolate {
+- (BOOL)snapshot:(G3PresentRing *)ring source:(id<MTLTexture>)source picture:(uint64_t)picture
+            time:(double)time reset:(BOOL)reset interpolate:(BOOL)interpolate {
     if (atomic_load(&_stopped)) return YES;
-    if (!picture || picture!=ring->picture || !ring.current) return NO;
     if (time-_lastCapture>1.) _lastUpdate=CACurrentMediaTime();
     _lastCapture=time;
     if (_useLink && CACurrentMediaTime()-_lastUpdate>1.) {
@@ -221,7 +221,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     job->interpolate=interpolate;
     // Capture the boundary with its image. The worker may run after the
     // next publication, even when the MetalFX output size stays constant.
-    job->temporalReset=ring->publishedTemporalReset;
+    job->temporalReset=reset;
     G3FGPresent *plan=[G3FGPresent new];
     plan.owner=self;
     plan.queue=ring->g_pq4;
@@ -233,7 +233,29 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
             else [self captured:job];
         });
     };
-    return submit(ring.current,s->original,nil,plan);
+    return submit(source,s->original,nil,plan);
+}
+
+- (BOOL)capture:(G3PresentRing *)ring after:(uint64_t)last interpolate:(BOOL)interpolate {
+    uint64_t picture=ring->picture;
+    if (!picture || !ring.current) return NO;
+    if (g3RGExecuting(graphMode) && last && picture-1>last) {
+        id<MTLTexture> older=[ring pendingBeforeCurrentAfter:last];
+        // Only main acquires slots. The worker can release them but cannot
+        // take the one reserved here for the newest publication.
+        unsigned available=0;
+        for (unsigned i=0;i<G3FGSlots;i++) available+=!atomic_load(&_slots[i]->busy);
+        if (older && available>=2) {
+            if (![self snapshot:ring source:older picture:picture-1 time:ring->previousPublishedAt
+                           reset:ring->previousTemporalReset interpolate:interpolate]) return NO;
+            if (traceFlow) g3RenderLog("[graph-recover] %llu %llu %llu %u %.9f %.9f",last,picture-1,
+                picture,ring->previousTemporalReset,ring->previousPublishedAt,ring->publishedAt);
+        } else if (traceFlow) {
+            g3RenderLog("[graph-gap] %llu %llu %u %u",last,picture,older!=nil,available);
+        }
+    }
+    return [self snapshot:ring source:ring.current picture:picture time:ring->publishedAt
+                    reset:ring->publishedTemporalReset interpolate:interpolate];
 }
 
 - (void)captured:(G3FGJob *)job {
