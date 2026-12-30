@@ -818,6 +818,21 @@ def check_benchmark_binary(binary):
     raise ValueError(f"rebuild play-test for the battle benchmark, missing {missing}")
 
 
+def graph_trigger_job(directory, minimum, program):
+    pattern = re.compile(r"^\[graph-trigger\] ps=([0-9a-f]{16}) job=(\d+)$")
+    with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
+        markers = [m.groups() for line in log if (m := pattern.fullmatch(line.rstrip()))]
+    if len(markers) != 1 or markers[0][0] != program or int(markers[0][1]) < minimum:
+        raise ValueError("missing, mismatched or repeated frame graph shader trigger")
+    first = int(markers[0][1])+1
+    with (directory / "frame-graph.trace").open(encoding="utf-8") as trace:
+        boundaries = [line.rstrip() if line.startswith("job ") else "seal" for line in trace
+                      if line.startswith("job ") or re.fullmatch(r"seal \d+\n?", line)]
+    if boundaries != [tag for job in range(first, first+6) for tag in (f"job {job}", "seal")]:
+        raise ValueError("expected six complete jobs after the matching shader")
+    return first
+
+
 def benchmark_environment(user, directory, *, fps_limit=None):
     # In particular, inherited pad replay/record or shader capture settings
     # would add input or write artifacts outside the requested directory.
@@ -1188,10 +1203,17 @@ def run_connected(args, sender, receiver):
             env["G3_FIXED_CONTROL"] = args.fixed_control
         env.update(fixed_environment(binary, shaders, pair, args.fixed_rays, args.fixed_window))
     if args.frame_graph:
-        if b"frame-graph.trace" not in binary.read_bytes():
+        image = binary.read_bytes()
+        if b"frame-graph.trace" not in image:
             raise ValueError("--frame-graph requires G3_EOP_PROBE_BUILD=1")
-        env.update(G3_FRAME_GRAPH="1", G3_EOP_TRACE="1",
-                   DM_NVN_GPUPROF=f"{args.frame_graph}-{args.frame_graph+5}")
+        env.update(G3_FRAME_GRAPH="1", G3_EOP_TRACE="1")
+        if args.frame_graph_after_ps:
+            if b"[graph-trigger]" not in image:
+                raise ValueError("rebuild the diagnostic binary with frame graph shader triggers")
+            env.update(G3_FRAME_GRAPH_AFTER_PS=f"{args.frame_graph}:{args.frame_graph_after_ps}",
+                       DM_NVN_GPUPROF="0-0")
+        else:
+            env["DM_NVN_GPUPROF"] = f"{args.frame_graph}-{args.frame_graph+5}"
     command = [str(binary), str(rom), str(shaders), str(pair), str(bundle), str(user)]
     env["G3_BENCH_PAD_SOCKET"] = "1"
     controller = FixedController if args.fixed_window and args.credits_movie else Controller
@@ -1333,6 +1355,9 @@ def run_connected(args, sender, receiver):
         result["diagnostic"] = True
         if not (directory / "frame-graph.trace").is_file():
             raise ValueError("frame graph window was not reached")
+        if args.frame_graph_after_ps:
+            result["frame_graph_after_ps"] = args.frame_graph_after_ps
+            result["frame_graph_first_job"] = graph_trigger_job(directory, args.frame_graph, args.frame_graph_after_ps)
     result["run_ok"] = bool(result["fps_limit_ok"] and usage_ok and end_requested and proc.returncode == 0 and not reason and
                             result["measurement_complete"] and result.get("mobile_result") and
                             len(captures) == (1 if args.capture_end else 0) and
@@ -1390,6 +1415,8 @@ def main(argv=None):
                       help="override nxnative submission merging for a same-binary comparison")
     live.add_argument("--frame-graph", type=int, metavar="JOB",
                       help="record six consecutive GNM jobs starting at JOB (Mac EOP diagnostic build)")
+    live.add_argument("--frame-graph-after-ps", type=str.lower, metavar="HASH",
+                      help="start on the job after a geometry draw using this fragment program at or after JOB")
     rays = live.add_mutually_exclusive_group()
     rays.add_argument("--ray-check", metavar="LIB", help="compare the filter chain and composite on the same inputs")
     rays.add_argument("--ray-compare", metavar="LIB", help="time the filter chain with alternating ABBA jobs")
@@ -1458,6 +1485,9 @@ def main(argv=None):
         parser.error("ray experiments require --single-sample and exclusive GPU profiling")
     if args.frame_graph is not None and (args.frame_graph < 2 or args.gpu_every or args.trace_texture_usage):
         parser.error("--frame-graph needs JOB >= 2 and exclusive access to GPU profiling")
+    if args.frame_graph_after_ps is not None and (not args.frame_graph or
+            not re.fullmatch("[0-9a-f]{16}", args.frame_graph_after_ps) or not int(args.frame_graph_after_ps, 16)):
+        parser.error("--frame-graph-after-ps needs --frame-graph JOB and a nonzero 16-digit hex program")
     if args.gpu_every < 0:
         parser.error("--gpu-every must be non-negative")
     if args.pass_split is not None and args.pass_split != 0 and not 64 <= args.pass_split <= 8192:

@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #if defined(G3_HOST_EOP_PROBE)
+#include <limits.h>
 FILE *g3GraphFile;
+uint64_t g3GraphAfterPS;
+static uint64_t g3GraphMinimum;
+
+// On the serial GNM worker. Leave the current draw and its encoder
+// unprofiled. The next boundary opens both timestamps and the graph.
+void g3GraphMatch(void) {
+    uint64_t job=atomic_load(&g_cur_frame);
+    if (job<g3GraphMinimum) return;
+    if (!g3GraphAfterPS || g3GraphFile || g_gp_every || job>LONG_MAX-6) abort();
+    fprintf(stderr,"[graph-trigger] ps=%016llx job=%llu\n",g3GraphAfterPS,job);
+    g_gp_f0=(long)job+1;
+    g_gp_f1=(long)job+6;
+    g3GraphAfterPS=0;
+}
 static NSMapTable *g3GraphBuffers;
 static unsigned g3GraphSerial;
 
@@ -16,6 +31,15 @@ unsigned g3GraphBuffer(id<MTLBuffer> buffer) {
 
 // Use the profiler's finite range only. Never start halfway through a job.
 static void g3GraphBoundary(uint64_t next) {
+    if (next==2) {
+        const char *after=getenv("G3_FRAME_GRAPH_AFTER_PS");
+        if (after) {
+            char extra;
+            if (!getenv("G3_FRAME_GRAPH") || !g3EopTraceEnabled || g_gp_every ||
+                sscanf(after,"%llu:%16llx%c",&g3GraphMinimum,&g3GraphAfterPS,&extra)!=2 ||
+                g3GraphMinimum<2 || !g3GraphAfterPS) abort();
+        }
+    }
     if (g3GraphFile) {
         fprintf(g3GraphFile,"seal %llu\n",(unsigned long long)g3WorkerIngressJob());
         if (ferror(g3GraphFile) || fflush(g3GraphFile)) abort();

@@ -15,6 +15,25 @@ from unittest import mock
 import mac_battle as battle
 
 
+class FrameGraphTrigger(unittest.TestCase):
+    def test_only_take_complete_jobs_after_one_matching_draw(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            program = "55843875f540132a"
+            marker = f"[graph-trigger] ps={program} job=4200\n"
+            trace = "".join(f"job {i}\nseal {i+3}\n" for i in range(4201, 4207))
+            (folder/"play.log").write_text(marker)
+            (folder/"frame-graph.trace").write_text(trace)
+            self.assertEqual(battle.graph_trigger_job(folder, 4000, program), 4201)
+            for log, data in [("", trace), (marker*2, trace), (marker.replace("4200", "3100"), trace),
+                              (marker.replace("5584", "5583"), trace), (marker, trace.replace("4201", "4200")),
+                              (marker, trace.removesuffix("seal 4209\n"))]:
+                (folder/"play.log").write_text(log)
+                (folder/"frame-graph.trace").write_text(data)
+                with self.assertRaises(ValueError):
+                    battle.graph_trigger_job(folder, 4000, program)
+
+
 class PassSplitPolicy(unittest.TestCase):
     def test_replay_must_match_the_m2_host_setting(self):
         ready = "2026-12-24 play-test[5:6] Mac Metal 4 ready on Apple M2, split threshold "

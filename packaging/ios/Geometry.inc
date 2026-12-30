@@ -2344,6 +2344,9 @@ retryPipeline:
 #endif
     G3_GRAPH(if (draw->gpu_predicate)
                  fprintf(g3GraphFile,"predicate %u %u\n",g3GraphBuffer(batch.predicateCounts),_predicateSlot));
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3GraphAfterPS && draw->ps==g3GraphAfterPS) g3GraphMatch();
+#endif
     G3_GRAPH(if (key.interleavedQuad) fprintf(g3GraphFile,"quad\n"));
     G3_GRAPH(if (overlayStep) fprintf(g3GraphFile,"overlay %u\n",second ? 2u : 1u));
     G3_GRAPH(fprintf(g3GraphFile,"draw %016llx %016llx %u %u %u %u\n",

@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include "EopReceipt.h"
 extern FILE *g3GraphFile;
+extern uint64_t g3GraphAfterPS;
+void g3GraphMatch(void);
 unsigned g3GraphBuffer(id<MTLBuffer> buffer);
 void g3GraphImage(const char *role,unsigned slot,id<MTLTexture> view);
 #define G3_GRAPH(...) do { if (g3GraphFile) { __VA_ARGS__; } } while (0)

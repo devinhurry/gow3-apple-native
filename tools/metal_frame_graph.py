@@ -517,11 +517,13 @@ def compare(capture):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--job", type=int, required=True)
+    parser.add_argument("--job", type=int, help="job to display (default: first captured job)")
     parser.add_argument("--output", type=Path, required=True, help="new private report directory")
     parser.add_argument("--compare", action="store_true", help="also verify all six frames and report stage medians")
     args = parser.parse_args()
     capture = load_capture(args.run)
+    if args.job is None:
+        args.job = capture[2]["frame_graph_first_job"]
     require(args.job in capture[0], f"Requested job not captured. Available jobs {list(capture[0])}")
     if args.compare:
         comparison = compare(capture)
