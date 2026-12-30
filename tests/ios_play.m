@@ -33,7 +33,7 @@ static _Atomic unsigned currentOutput;
 static _Atomic uint64_t hostDraws, hostVideoOutSize;
 static BOOL benchmark,benchPadSocket;
 static BOOL interactive,graphDisplay,graphSceneSwitch;
-static unsigned graphDeferPicture;
+static unsigned graphDeferPicture,graphDeferCount;
 #if G3_AIR_CHECKPOINT_READ
 extern bool g3AirCheckpointPayloadRead(void);
 static BOOL airGaiaManual;
@@ -944,11 +944,11 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
             gow3_ios_post_stop("Rejected window scene switch");
             return;
         }
-        // Leave both publications intact and delay one capture request until
-        // the following notification. No sleeps or GPU timing assumptions.
+        // Leave VideoOut running and suppress only main-thread presentation
+        // requests. Match actual publications, not a wall-clock sleep.
         if (graphDeferPicture && atomic_load(&currentOutput)==graphDeferPicture) {
             fprintf(stderr,"[graph-defer] %u\n",graphDeferPicture);
-            graphDeferPicture=0;
+            graphDeferPicture=--graphDeferCount ? graphDeferPicture+1 : 0;
             return;
         }
         if (display.frameGeneration && [display requestFrameGeneration:view]) return;
@@ -1076,6 +1076,11 @@ int main(int argc, const char **argv) {
                 unsigned long n=strtoul(defer,&end,10);
                 if (!n || n>UINT_MAX || *end) return 2;
                 graphDeferPicture=(unsigned)n;
+                const char *count=getenv("G3_TEST_DEFER_COUNT");
+                if (!count) return 2;
+                unsigned long length=strtoul(count,&end,10);
+                if (!length || length>UINT_MAX-n || *end) return 2;
+                graphDeferCount=(unsigned)length;
             }
             G3UpscaleMode mode;
             if (!strcmp(upscale,"spatial")) mode=G3UpscaleSpatial;

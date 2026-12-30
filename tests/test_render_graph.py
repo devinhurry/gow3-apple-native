@@ -163,6 +163,34 @@ class RenderGraph(unittest.TestCase):
 
         def verify(rows):
             return display_graph_receipt(rows, {60}, "temporal", True, (540, 720))
+
+        # Suppress eight notifications across a real history boundary.
+        # Callbacks arrive out of order. Their display timestamps must still
+        # bracket each intermediate frame with two different originals.
+        ordered = []
+        for line in lines:
+            if line.startswith("Mac presentation at "):
+                n = int(line.split()[3][:-1])
+                line = line.replace("2.030", f"{n}.030").replace("2.010", f"{n}.010")
+            ordered.append(line)
+        notices = [f"[graph-defer] {n}" for n in range(18, 26)]
+        inputs = [f"[graph-input] {n} {int(n==21)} {n}.001 {n}.002 {n}.003" for n in range(18, 27)]
+
+        def published(traces):
+            return display_graph_receipt(ordered+traces, {60}, "temporal", True, (540, 720), 18, 8, True)
+        proof = published(notices+inputs)
+        self.assertEqual((proof["deferred_count"], proof["publication_originals"]), (8, 9))
+        self.assertEqual(proof["publication_capture_us"], {"median": 1000, "p95": 1000, "maximum": 1000})
+        self.assertEqual(proof["publication_without_flow"], 0)
+        with self.assertRaisesRegex(ValueError, "no displayed originals"):
+            display_graph_receipt(ordered, {60}, "temporal", True, (540, 720), publication=True)
+        for bad in (notices[1:]+inputs, notices+inputs[1:], notices+inputs[:-1], notices+inputs*2,
+                    notices+inputs[::-1], notices+inputs+["[graph-busy] 24"],
+                    notices+[s.replace("21 1 ", "21 0 ") for s in inputs],
+                    notices+[s.replace("21.001", "nan") for s in inputs],
+                    notices+[s.replace("21.003", "21.000") for s in inputs]):
+            with self.assertRaises(ValueError):
+                published(bad)
         proof = verify(lines)
         self.assertEqual([s["picture"] for s in proof["transitions"]], [21, 41])
         self.assertEqual([s["reseeded"] for s in proof["transitions"]], [True, False])

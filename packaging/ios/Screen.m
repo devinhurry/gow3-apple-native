@@ -399,6 +399,10 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     id<MTLTexture> _temporalZ;
     id<MTLLibrary> _flowLibrary;
     G3FrameGeneration *_fg;
+    // Main installs and detaches this session under the publication lock.
+    // While installed, VideoOut exclusively advances _fgCadence.
+    G3FrameGeneration *_publicationFG;
+    unsigned _publicationLimit;
     __weak MTKView *_fgView;
     BOOL _fgRetiring;
     G3FGCadence _fgCadence;
@@ -1082,6 +1086,42 @@ static _Atomic unsigned airUiScanoutTraceBudget;
 #if G3_PLAY_ASPECT
 #include "TemporalScanout.inc"
 #endif
+#if G3_PLAY_ASPECT
+// Paired presentation needs no drawable or UI state to take a snapshot.
+// Call only after successful VideoOut copy feedback and publication.
+- (BOOL)capturePublishedFrame {
+    @synchronized(_displayRing) {
+        G3FrameGeneration *session=_publicationFG;
+        if (!session || session.stopped || !self.showVideo || !session.activeGeneration) return YES;
+        uint64_t ticket=_displayRing->picture;
+        // Main may have submitted the first capture and installed this
+        // session between publication and acquisition of the monitor.
+        if (_displayRing->admitted==ticket) return YES;
+        id<MTLTexture> image=_displayRing.current;
+        G3RingRead input=[_displayRing readForSource:image];
+        if (!image || input.ticket!=ticket) return NO;
+        BOOL spatial=input.enhanced ? input.spatialAfterTemporal : self.upscaleMode==G3UpscaleSpatial;
+        NSUInteger w=image.width,h=image.height;
+        if (!input.enhanced) fg_extent(image.width,image.height,&w,&h);
+        unsigned rate=MIN(_publicationLimit,gow3_ios_video_rate());
+        // Only main may replace the session when a preset or movie changes.
+        if (session->temporal!=input.enhanced || session->spatial!=spatial ||
+            session->width!=w || session->height!=h || session->sourceRate!=rate) return YES;
+        fg_observe(&_fgCadence,_displayRing->publishedAt,session->screenRate,rate);
+        double start=session->traceFlow ? CACurrentMediaTime() : 0;
+        if (![session capture:_displayRing after:0 interpolate:_fgCadence.mode==3]) {
+            if (!session.activeGeneration) return YES;
+            [session fail:@"VideoOut snapshot"];
+            return NO;
+        }
+        if (start && _displayRing->admitted==ticket)
+            g3RenderLog("[graph-input] %llu %u %.9f %.9f %.9f",ticket,_displayRing->publishedTemporalReset,
+                        _displayRing->publishedAt,start,CACurrentMediaTime());
+        return YES;
+    }
+}
+#endif
+
 - (G3FlipResult)scanout:(int)index deadline:(uint64_t)deadline error:(NSError **)error {
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     G3ScreenPacing *pacing=atomic_load_explicit(&_pacing,memory_order_acquire);
@@ -1323,7 +1363,12 @@ static _Atomic unsigned airUiScanoutTraceBudget;
         temporalReset=_temporal->completed.reset;
     }
 #endif
-    if (_displayRing) [_displayRing publishCompletedWithTemporalReset:temporalReset];
+    if (_displayRing) {
+        [_displayRing publishCompletedWithTemporalReset:temporalReset];
+#if G3_PLAY_ASPECT
+        if (g3RGExecuting(_graph.mode) && ![self capturePublishedFrame]) return G3_FLIP_FAILED;
+#endif
+    }
     if (_graph.mode) {
         G3VideoGraph *v=&_videoGraph;
         g3VideoPublish(v,&video);

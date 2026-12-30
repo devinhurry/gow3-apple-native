@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // nxnative nvn_fg.inc, adapted to G3PresentRing and the Play lifecycle.
-// Only main owns the display links and admits captures. The serial worker
-// owns all job, phase and presentation state. No drawable waits on main.
+// Main owns the display links. Capture admission is serialized by the ring
+// monitor. Only the serial worker owns job, phase and presentation state.
 #pragma once
 #import <MetalFX/MetalFX.h>
 #import "FrameFlow.h"
@@ -81,6 +81,8 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
 - (BOOL)start:(id<MTL4Compiler>)compiler library:(id<MTLLibrary>)library
         source:(unsigned)source target:(int)target error:(NSError **)error;
 - (BOOL)capture:(G3PresentRing *)ring after:(uint64_t)last interpolate:(BOOL)interpolate;
+- (BOOL)usesPublicationClock;
+- (BOOL)activeGeneration;
 - (void)fail:(NSString *)message;
 - (BOOL)stopped;
 - (void)stop;
@@ -104,11 +106,12 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     id<CAMetalDrawable> _held;
     uint64_t _heldUpdate;
     double _heldTarget, _heldDeadline;
-    double _lastUpdate, _lastCapture; // main thread
+    double _lastUpdate, _lastCapture; // display link on main, paired capture under ring monitor
     unsigned _generated, _originals, _late, _shown, _generatedShown;
 }
 
 - (BOOL)stopped { return atomic_load(&_stopped); }
+- (BOOL)usesPublicationClock { return !_useLink && g3RGExecuting(graphMode); }
 - (void)stop { [self stopWithCompletion:nil]; }
 - (void)stopWithCompletion:(dispatch_block_t)completion {
     atomic_store(&_stopped,true);
@@ -121,11 +124,17 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     });
 }
 
-- (void)fail:(NSString *)message {
+- (BOOL)activeGeneration {
 #if TARGET_OS_IOS
-    if (g3_mobile_state().generation!=generation) return;
+    G3MobileState state=g3_mobile_state();
+    return state.active && state.generation==generation;
+#else
+    return YES;
 #endif
-    if (!atomic_exchange(&_stopped,true)) failure(message);
+}
+
+- (void)fail:(NSString *)message {
+    if (self.activeGeneration && !atomic_exchange(&_stopped,true)) failure(message);
 }
 
 - (void)tick:(CADisplayLink *)link {
@@ -199,11 +208,13 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
 - (BOOL)snapshot:(G3PresentRing *)ring source:(id<MTLTexture>)source picture:(uint64_t)picture
             time:(double)time reset:(BOOL)reset interpolate:(BOOL)interpolate {
     if (atomic_load(&_stopped)) return YES;
-    if (time-_lastCapture>1.) _lastUpdate=CACurrentMediaTime();
-    _lastCapture=time;
-    if (_useLink && CACurrentMediaTime()-_lastUpdate>1.) {
-        [self fail:@"Metal display link stopped supplying drawables"];
-        return YES;
+    if (_useLink) {
+        if (time-_lastCapture>1.) _lastUpdate=CACurrentMediaTime();
+        _lastCapture=time;
+        if (CACurrentMediaTime()-_lastUpdate>1.) {
+            [self fail:@"Metal display link stopped supplying drawables"];
+            return YES;
+        }
     }
     G3FGSlot *s=nil;
     for (unsigned i=0;i<G3FGSlots;i++) {
@@ -241,7 +252,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     if (!picture || !ring.current) return NO;
     if (g3RGExecuting(graphMode) && last && picture-1>last) {
         id<MTLTexture> older=[ring pendingBeforeCurrentAfter:last];
-        // Only main acquires slots. The worker can release them but cannot
+        // Only the admission thread acquires slots. The worker can release them but cannot
         // take the one reserved here for the newest publication.
         unsigned available=0;
         for (unsigned i=0;i<G3FGSlots;i++) available+=!atomic_load(&_slots[i]->busy);

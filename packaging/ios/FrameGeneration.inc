@@ -4,6 +4,9 @@
 - (uint64_t)generatedPresented { return atomic_load(&_generatedPresented); }
 - (void)stopFrameGeneration {
     if (_fg) {
+        // Stop new VideoOut submissions before invalidating the display
+        // links or releasing the worker's outstanding jobs.
+        @synchronized(_displayRing) { _publicationFG=nil; }
         // A paired present may still be inside nextDrawable on the serial
         // worker. Hand the layer back asynchronously before starting a link.
         _fgRetiring=YES;
@@ -97,6 +100,9 @@
         [self stopFrameGeneration];
         return YES;
     }
+    // Keep the lifecycle and configuration checks above on main, but never
+    // capture a second time or update cadence from a delayed notification.
+    if (_publicationFG) return YES;
     if (_fgPicture==picture) return _fg!=nil;
     uint64_t last=_fg ? _fgPicture : 0;
     _fgPicture=picture;
@@ -151,10 +157,10 @@
             return YES;
         }
         if (![_fg capture:_displayRing after:last interpolate:_fgCadence.mode==3]) {
-#if TARGET_OS_IOS
-            if (g3_mobile_state().generation!=scene) return YES;
-#endif
-            _fg->failure(@"capture");
+            [_fg fail:@"capture"];
+        } else if ([_fg usesPublicationClock] && _displayRing->admitted==picture) {
+            _publicationLimit=self.mobilePresentationFPSCap;
+            _publicationFG=_fg;
         }
     }
     return YES;

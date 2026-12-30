@@ -9,8 +9,9 @@ def block(start,end):
 
 class BlankParity(unittest.TestCase):
     def test_stock_encoder_exact(self):
-        b=block("static BOOL encodeVideoOutBlank(", "- (G3FlipResult)scanout:")
-        b=b.split("{",1)[1].rsplit("}",1)[0]
+        # End at the function's own closing brace. Unrelated presentation
+        # helpers can be defined before the next scanout method.
+        b=block("static BOOL encodeVideoOutBlank(", "\n}\n").split("{",1)[1]
         expected="""
             MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
             pass.colorAttachments[0].texture = output;
