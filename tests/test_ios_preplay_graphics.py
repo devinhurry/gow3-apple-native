@@ -13,7 +13,7 @@ IOS = pathlib.Path(__file__).resolve().parents[1] / "packaging/ios"
 
 class PrePlay(unittest.TestCase):
     def test_adaptive_scene_and_pacing(self):
-        for source in ("ios_adaptive_scene.c", "ios_actual_present_intervals.c", "ios_pacing_observation.c"):
+        for source in ("ios_adaptive_scene.c", "ios_actual_present_intervals.c", "ios_pacing_observation.c", "ios_frame_slots.c"):
             with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
                 out = pathlib.Path(tmp) / "test"
                 subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",

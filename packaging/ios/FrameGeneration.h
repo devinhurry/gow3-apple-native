@@ -20,10 +20,21 @@ static void fg_extent(NSUInteger w, NSUInteger h, NSUInteger *ow, NSUInteger *oh
     *oh = MAX(2u, (NSUInteger)(h * scale) & ~(NSUInteger)1);
 }
 
-enum { G3FGSlots=3 };
+#include "FrameSlots.h"
+
+@interface G3FGPool : NSObject {
+@public
+    G3FGAvailability available;
+    dispatch_block_t wake;
+}
+@end
+@implementation G3FGPool
+@end
+
 @interface G3FGSlot : NSObject {
 @public
-    _Atomic bool busy;
+    G3FGPool *pool;
+    unsigned index;
     id<MTLTexture> original, generated;
     id<MTL4CommandAllocator> allocator;
     id<MTL4CommandBuffer> buffer;
@@ -43,7 +54,9 @@ enum { G3FGSlots=3 };
 }
 @end
 @implementation G3FGJob
-- (void)dealloc { if (slot) atomic_store(&slot->busy,false); }
+- (void)dealloc {
+    if (slot && g3ReturnFGSlot(&slot->pool->available,slot->index)) slot->pool->wake();
+}
 @end
 
 @class G3FrameGeneration;
@@ -75,12 +88,14 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     NSScreen *screen;
 #endif
     G3FGSubmit submit;
+    void (^resumeInputs)(G3FrameGeneration *);
     void (^flowCompleted)(id<MTL4CommitFeedback>);
     void (^failure)(NSString *);
 }
 - (BOOL)start:(id<MTL4Compiler>)compiler library:(id<MTLLibrary>)library
         source:(unsigned)source target:(int)target error:(NSError **)error;
 - (BOOL)capture:(G3PresentRing *)ring after:(uint64_t)last interpolate:(BOOL)interpolate;
+- (BOOL)capturePublication:(G3PresentRing *)ring interpolate:(BOOL)interpolate retry:(BOOL)retry;
 - (BOOL)usesPublicationClock;
 - (BOOL)activeGeneration;
 - (void)fail:(NSString *)message;
@@ -94,6 +109,12 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     id<MTL4CommandQueue> _flowQueue, _presentQueue;
     FgFlow *_flow;
     G3FGSlot *_slots[G3FGSlots];
+    G3FGPool *_pool;
+    G3FGPending _pending; // ring monitor
+#if defined(G3_HOST_EOP_PROBE)
+    G3FGJob *_testHeld[G3FGSlots];
+    unsigned _testStart, _testCount;
+#endif
     NSMutableArray<G3FGJob *> *_jobs;
     CAMetalDisplayLink *_metal;
     CADisplayLink *_clock;
@@ -153,8 +174,27 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     _flow=fg_flow_new(device,compiler,library,width,height,graphMode,error);
     if (!_flow) return NO;
     _jobs=[NSMutableArray arrayWithCapacity:G3FGSlots];
+    _pool=[G3FGPool new];
+    atomic_init(&_pool->available.state,G3FGFree);
+    __weak G3FrameGeneration *weak=self;
+    _pool->wake=^{
+        G3FrameGeneration *owner=weak;
+        if (owner) dispatch_async(owner->_worker, ^{
+            if (!owner.stopped) owner->resumeInputs(owner);
+        });
+    };
+#if defined(G3_HOST_EOP_PROBE)
+    const char *hold=getenv("G3_TEST_SLOT_PRESSURE");
+    if (hold) {
+        char extra;
+        if (sscanf(hold,"%u,%u%c",&_testStart,&_testCount,&extra)!=2 ||
+            _testStart<=G3FGSlots || !_testCount || _testCount>3 || !traceFlow) return NO;
+    }
+#endif
     for (unsigned i=0;i<G3FGSlots;i++) {
         G3FGSlot *s=_slots[i]=[G3FGSlot new];
+        s->pool=_pool;
+        s->index=i;
         MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                 width:width height:height mipmapped:NO];
         desc.storageMode=MTLStorageModePrivate;
@@ -216,23 +256,29 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
             return YES;
         }
     }
-    G3FGSlot *s=nil;
-    for (unsigned i=0;i<G3FGSlots;i++) {
-        bool idle=false;
-        if (atomic_compare_exchange_strong(&_slots[i]->busy,&idle,true)) { s=_slots[i]; break; }
-    }
-    if (!s) {
+    int index=g3TakeFGSlot(&_pool->available,false);
+    if (index<0) {
         // Bounded shedding. Distinguish occupied slots from a publication
         // the display thread never saw. The ticket gap invalidates history.
         if (traceFlow) g3RenderLog("[graph-busy] %llu",picture);
         return YES;
     }
+    return [self submitSnapshot:ring source:source slot:_slots[index]
+                          input:(G3FGInput){picture,time,reset,interpolate}];
+}
+
+- (BOOL)submitSnapshot:(G3PresentRing *)ring source:(id<MTLTexture>)source
+                  slot:(G3FGSlot *)s input:(G3FGInput)input {
     G3FGJob *job=[G3FGJob new];
-    job->slot=s; job->ticket=picture; job->time=time; job->interval=_interval;
-    job->interpolate=interpolate;
+    job->slot=s; job->ticket=input.ticket; job->time=input.time; job->interval=_interval;
+    job->interpolate=input.interpolate;
     // Capture the boundary with its image. The worker may run after the
     // next publication, even when the MetalFX output size stays constant.
-    job->temporalReset=reset;
+    job->temporalReset=input.reset;
+#if defined(G3_HOST_EOP_PROBE)
+    if (_testStart && input.ticket<_testStart && input.ticket+G3FGSlots>=_testStart)
+        _testHeld[s->index]=job;
+#endif
     G3FGPresent *plan=[G3FGPresent new];
     plan.owner=self;
     plan.queue=ring->g_pq4;
@@ -254,8 +300,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
         id<MTLTexture> older=[ring pendingBeforeCurrentAfter:last];
         // Only the admission thread acquires slots. The worker can release them but cannot
         // take the one reserved here for the newest publication.
-        unsigned available=0;
-        for (unsigned i=0;i<G3FGSlots;i++) available+=!atomic_load(&_slots[i]->busy);
+        unsigned available=__builtin_popcount(atomic_load(&_pool->available.state)&G3FGFree);
         if (older && available>=2) {
             if (![self snapshot:ring source:older picture:picture-1 time:ring->previousPublishedAt
                            reset:ring->previousTemporalReset interpolate:interpolate]) return NO;
@@ -267,6 +312,59 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     }
     return [self snapshot:ring source:ring.current picture:picture time:ring->publishedAt
                     reset:ring->publishedTemporalReset interpolate:interpolate];
+}
+
+// The ring monitor protects both enqueue and retry. A late wake may race
+// a new publication, but only VideoOut observes cadence and enqueues it.
+- (BOOL)capturePublication:(G3PresentRing *)ring interpolate:(BOOL)interpolate retry:(BOOL)retry {
+    uint64_t current=ring->picture;
+    if (retry) {
+        if (!_pending.count || _pending.items[_pending.count-1].ticket!=current) return YES;
+    } else {
+        while (_pending.count && _pending.items[0].ticket<current-1) {
+            if (traceFlow) g3RenderLog("[graph-busy] %llu",_pending.items[0].ticket);
+            g3PopFGInput(&_pending);
+        }
+        if (_pending.count>=2 || (_pending.count && _pending.items[0].ticket>=current)) return NO;
+        _pending.items[_pending.count++]=(G3FGInput){current,ring->publishedAt,ring->publishedTemporalReset,interpolate};
+    }
+    while (_pending.count) {
+        G3FGInput input=_pending.items[0];
+        BOOL older=input.ticket!=current;
+        id<MTLTexture> source=older ? [ring pendingBeforeCurrentAfter:ring->admitted] : ring.current;
+        if (!source || input.ticket<=ring->admitted ||
+            input.time!=(older ? ring->previousPublishedAt : ring->publishedAt) ||
+            input.reset!=(older ? ring->previousTemporalReset : ring->publishedTemporalReset)) {
+            // A resize can detach the old picture. Do not sample its replacement.
+            if (!older) return NO;
+            if (traceFlow) g3RenderLog("[graph-busy] %llu",input.ticket);
+            g3PopFGInput(&_pending);
+            continue;
+        }
+        int index=g3TakeFGSlot(&_pool->available,true);
+        if (index<0) {
+            if (!retry && traceFlow) g3RenderLog("[graph-pending] %llu %u %.9f",current,
+                _pending.count,ring->publishedAt);
+#if defined(G3_HOST_EOP_PROBE)
+            if (!retry && _testStart && current==_testStart+_testCount-1) {
+                for (unsigned i=0;i<G3FGSlots;i++) if (!_testHeld[i]) return NO;
+                g3RenderLog("[graph-release-slots] %llu %u %u",current,_testCount,G3FGSlots);
+                for (unsigned i=0;i<G3FGSlots;i++) _testHeld[i]=nil;
+            }
+#endif
+            return YES;
+        }
+        double start=traceFlow ? CACurrentMediaTime() : 0;
+        if (![self submitSnapshot:ring source:source slot:_slots[index] input:input] ||
+            ring->admitted!=input.ticket) return NO;
+        if (traceFlow) {
+            g3RenderLog("[graph-input] %llu %u %.9f %.9f %.9f",input.ticket,(unsigned)input.reset,
+                        input.time,start,CACurrentMediaTime());
+            if (older || retry) g3RenderLog("[graph-resume] %llu %llu %u",input.ticket,current,(unsigned)retry);
+        }
+        g3PopFGInput(&_pending);
+    }
+    return YES;
 }
 
 - (void)captured:(G3FGJob *)job {

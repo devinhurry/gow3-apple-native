@@ -130,6 +130,9 @@
             [weak recordHUDFlow:feedback];
         };
 #endif
+        session->resumeInputs=^(G3FrameGeneration *owner) {
+            [weak capturePublishedFrame:owner];
+        };
         session->submit=^BOOL(id<MTLTexture> image,id<MTLTexture> output,id<CAMetalDrawable> drawable,G3FGPresent *plan) {
             NSError *error=nil;
             BOOL accepted=NO;

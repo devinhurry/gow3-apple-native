@@ -106,6 +106,61 @@ class RenderGraph(unittest.TestCase):
             with self.assertRaises(ValueError):
                 display_graph_receipt(lines, {60}, mode, generate)
 
+    def test_slots_resume_only_readable_originals_in_order(self):
+        from mac_battle import display_graph_receipt
+
+        def trace(count):
+            end = 19+count
+            rows = ["[graph-reset] 1 960 620 1672 1080"]
+            for n in range(1, 61):
+                rows += [f"[graph-source] {n} {n} 2 {n} 1 {int(n==1)} 0 1",
+                         f"[graph-flip] {n} {n+100} 2 {n}",
+                         f"VideoOut guest-eop job={n+100} slot=2 writerSlot=2 write={n} directMatch=1"]
+                if 20 <= n <= end:
+                    rows.append(f"[graph-pending] {n} {min(2, n-19)} {n}.001")
+                    if n < end:
+                        continue
+                    rows.append(f"[graph-release-slots] {end} {count} 3")
+                    if count == 3:
+                        rows.append("[graph-busy] 20")
+                for p in range(max(20, end-1) if n == end else n, n+1):
+                    earlier = p < n
+                    rows.append(f"[graph-input] {p} {int(p==1)} {p}.001 {n}.0{2 if earlier else 4} {n}.0{3 if earlier else 5}")
+                    if n == end:
+                        rows.append(f"[graph-resume] {p} {n} 1")
+                    reset = p == 1 or (p == 21 and count == 3)
+                    prev = 0 if reset else p-1
+                    rows.append(f"[graph-flow] {p} {prev} {prev} {int(reset)}")
+                    rows.append(f"Mac presentation at {n}: {n}.{3 if earlier else 7} picture={p} previous=0 history=0 spatial=0")
+                    if prev:
+                        rows.append(f"Mac presentation at {n}: {n}.{2 if earlier else 6} picture={p} previous={prev} history={prev} spatial=0")
+            return rows
+
+        def check(rows, count):
+            return display_graph_receipt(rows, {60}, "temporal", True, publication=True, pressure=(20, count))
+
+        for count in (1, 2, 3):
+            result = check(trace(count), count)
+            self.assertEqual((result["all_pending"], result["all_resumed"]), (count, min(count, 2)))
+            self.assertEqual(result["slot_pressure"]["evicted"], [20] if count == 3 else [])
+            self.assertEqual(result["original_gaps"], int(count == 3))
+        rows = trace(2)
+        release = rows.pop(rows.index("[graph-release-slots] 21 2 3"))
+        for bad in ([release]+rows, rows+[release]):
+            with self.assertRaisesRegex(ValueError, "slot release|before release"):
+                check(bad, 2)
+        for old, new in (("[graph-release-slots] 22 3 3", "[graph-release-slots] 22 3 2"),
+                         ("[graph-pending] 21 2", "[graph-pending] 21 1"),
+                         ("[graph-pending] 22 2 22.001", "[graph-pending] 22 2 22.011"),
+                         ("[graph-busy] 20", ""),
+                         ("[graph-flow] 21 0 0 1", "[graph-flow] 21 20 20 0"),
+                         ("[graph-resume] 21 22 1", "[graph-resume] 21 23 1"),
+                         ("[graph-resume] 22 22 1", ""),
+                         ("22.3 picture=21", "22.8 picture=21"),
+                         ("22.6 picture=22", "22.1 picture=22")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                check([s.replace(old, new) for s in trace(3)], 3)
+
     def test_scene_switch_timings_use_reset_picture_and_scene(self):
         from mac_battle import scene_switch_timings
         lines, changes = [], []

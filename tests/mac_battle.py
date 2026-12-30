@@ -521,7 +521,7 @@ def scene_switch_timings(lines, transitions, delay_reset=False):
     return result
 
 
-def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer=None, defer_count=1, publication=False, stall=None):
+def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer=None, defer_count=1, publication=False, stall=None, pressure=None):
     """Join confirmed drawable inputs to completed ring copies and observed guest flips."""
     if not expected:
         raise ValueError("empty display graph window")
@@ -531,6 +531,7 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
     registrations, reseeded, busy = set(), set(), set()
     recovered, deferred, missed, inputs = {}, [], {}, {}
     stalls = []
+    pending_slots, resumed, released = {}, {}, []
     for line in lines:
         if line.startswith("[graph-source] "):
             flip, picture, slot, scene, depth, reset, spatial, path = map(int, line.split()[1:])
@@ -561,11 +562,30 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
             if (not generate or pic <= 0 or pic in inputs or reset not in (0, 1)
                     or not 0 < published < math.inf or not 0 < start <= end < math.inf):
                 raise ValueError("invalid publication capture")
+            if pressure and pressure[0] <= pic < pressure[0]+pressure[1] and not released:
+                raise ValueError("slot reused before release")
             if inputs:
                 prev = next(reversed(inputs))
                 if pic <= prev or published <= inputs[prev][1] or start < inputs[prev][3]:
                     raise ValueError("out-of-order publication capture")
             inputs[pic] = (reset, published, start, end)
+        elif line.startswith("[graph-pending] "):
+            _, pic, depth, timestamp = line.split()
+            pic, depth, timestamp = int(pic), int(depth), float(timestamp)
+            if (not generate or pic in pending_slots or pic in inputs or depth not in (1, 2)
+                    or not 0 < timestamp < math.inf):
+                raise ValueError("invalid pending publication")
+            pending_slots[pic] = (depth, timestamp)
+        elif line.startswith("[graph-resume] "):
+            pic, current, retry = map(int, line.split()[1:])
+            if pic in resumed or pic not in pending_slots or pic not in inputs:
+                raise ValueError("duplicate or premature slot recovery")
+            resumed[pic] = (current, retry)
+        elif line.startswith("[graph-release-slots] "):
+            last_held, count, slots = map(int, line.split()[1:])
+            if last_held not in pending_slots:
+                raise ValueError("premature slot release")
+            released.append((last_held, count, slots))
         elif line.startswith("[graph-stall] "):
             _, left, right, a, b = line.split()
             stalls.append((int(left), int(right), float(a), float(b)))
@@ -772,6 +792,51 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
                 raise ValueError("out-of-order post-switch presentation")
             transitions.append(dict(picture=pic, source=list(src), target=list(dst),
                                     logical=list(next(iter(registrations))), reseeded=pic in reseeded))
+    if len(released) != int(pressure is not None):
+        raise ValueError("missing or unexpected slot release")
+    if not pending_slots.keys() <= sources.keys() or not resumed.keys() <= pending_slots.keys():
+        raise ValueError("unmatched pending publication")
+    for pic, (current, retry) in resumed.items():
+        if (not pic <= current <= pic+1 or current not in sources or retry not in (0, 1)
+                or pic not in inputs or inputs[pic][1] != pending_slots[pic][1]
+                or inputs[pic][2] < inputs[pic][1] or (not retry and pic == current)):
+            raise ValueError("invalid resumed publication")
+    if pending_slots.keys() & inputs.keys() != resumed.keys():
+        raise ValueError("missing resumed publication")
+    slot_receipt = None
+    if pressure:
+        start, count = pressure
+        last_held = start + count - 1
+        protected = range(start-3, start)
+        blocked = range(start, last_held+1)
+        kept = range(max(start, last_held-1), last_held+1)
+        evicted = set(blocked) - set(kept)
+        if (not publication or released != [(last_held, count, 3)] or not 1 <= count <= 3
+                or not set(protected) <= originals & inputs.keys()
+                or any(p not in pending_slots or pending_slots[p][0] != min(p-start+1, 2) for p in blocked)
+                or any(pending_slots[p][1] <= pending_slots[p-1][1] for p in blocked if p > start)
+                or busy.intersection(blocked) != evicted or not evicted <= gaps
+                or evicted.intersection(inputs.keys() | flows.keys() | resumed.keys())
+                or any(resumed.get(p) != (last_held, 1) or inputs[p][2] < pending_slots[last_held][1]
+                       for p in kept)):
+            raise ValueError("unverified slot saturation or recovery")
+        required = [*protected, *kept, last_held+1]
+        if not set(required) <= originals & flows.keys() & inputs.keys():
+            raise ValueError("missing original after slot pressure")
+        left = presentation_time(required[0], 0, "slot")
+        if left < inputs[required[0]][2]:
+            raise ValueError("premature slot presentation")
+        for prev, p in zip(required, required[1:]):
+            right = presentation_time(p, 0, "slot")
+            if (not left < right or right < inputs[p][2] or
+                    ((prev, p) in pairs and not left < presentation_time(p, prev, "slot") < right)):
+                raise ValueError("out-of-order slot recovery")
+            left = right
+        if evicted and flows[kept.start] != (0, 0, 1):
+            raise ValueError("missing history reset after slot eviction")
+        slot_receipt = dict(first=start, count=count, resumed=list(kept), evicted=sorted(evicted),
+                            publish_to_capture_ms=[1000*(inputs[p][2]-inputs[p][1]) for p in kept],
+                            publish_to_present_ms=[1000*(presentation_time(p, 0, "slot")-inputs[p][1]) for p in kept])
     if len(stalls) != int(stall is not None):
         raise ValueError("missing or unexpected main-thread stall")
     stall_receipt = None
@@ -816,6 +881,7 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
                           p95=round(durations[math.ceil(len(durations)*.95)-1], 3),
                           maximum=round(durations[-1], 3))
     return dict(upscale=upscale, frame_generation=generate, first=first, last=last, transitions=transitions,
+                slot_pressure=slot_receipt, all_pending=len(pending_slots), all_resumed=len(resumed),
                 main_stall=stall_receipt, publication_capture_us=capture_us, publication_without_flow=len(inputs.keys()-flows.keys()),
                 callbacks=counts["callbacks"], unconfirmed=counts["callbacks"]-len(shown),
                 all_resets=len(resets), all_flows=len(flows), all_flow_resets=sum(v[2] for v in flows.values()),
@@ -2043,6 +2109,9 @@ def run_connected(args, sender, receiver, *, probe_library=None):
             markers = [b"[graph-source]", b"[graph-reset]"]
             if args.frame_generation:
                 markers.extend((b"[graph-flow]", b"[graph-reseed]", b"[graph-busy]", b"[graph-input]"))
+            if args.graph_slot_pressure:
+                markers.extend((b"G3_TEST_SLOT_PRESSURE", b"[graph-pending]", b"[graph-resume]", b"[graph-release-slots]"))
+                env["G3_TEST_SLOT_PRESSURE"] = "%d,%d" % tuple(args.graph_slot_pressure)
             if args.graph_main_stall:
                 markers.extend((b"G3_TEST_MAIN_STALL", b"[graph-stall]"))
                 env["G3_TEST_MAIN_STALL"] = "%d,%d" % tuple(args.graph_main_stall)
@@ -2336,7 +2405,8 @@ def run_connected(args, sender, receiver, *, probe_library=None):
                                             args.frame_generation,
                                             (args.graph_height, args.graph_switch_height) if args.graph_switch_height else None,
                                             args.graph_defer_picture, args.graph_defer_count or 1,
-                                            publication=args.frame_generation and args.fps_limit < 60, stall=args.graph_main_stall)
+                                            publication=args.frame_generation and args.fps_limit < 60, stall=args.graph_main_stall,
+                                            pressure=args.graph_slot_pressure)
             if args.graph_switch_height:
                 stream.seek(0)
                 result["scene_switch_timings"] = scene_switch_timings(stream, receipt["transitions"], args.graph_delay_reset)
@@ -2427,6 +2497,8 @@ def main(argv=None):
                       help="drive the Mac MTKView and require real drawable presentation times in the battle")
     live.add_argument("--graph-upscale", choices=("spatial", "temporal", "hybrid"),
                       help="trace window presentation from the completed source tickets in a battle graph")
+    live.add_argument("--graph-slot-pressure", type=int, nargs=2, metavar=("PICTURE", "COUNT"),
+                      help="hold three real frame generation jobs for 1–3 paired publications")
     live.add_argument("--graph-main-stall", type=int, nargs=2, metavar=("PICTURE", "MS"),
                       help="block the Mac test main thread for 200–800 ms during paired presentation")
     live.add_argument("--graph-delay-reset", action="store_true",
@@ -2512,6 +2584,10 @@ def main(argv=None):
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not (args.single_sample or msaa_fixed)):
         parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph alpha, clear, projection, depth, composite, resolve, shadow, and post trials with --two-sample")
+    if args.graph_slot_pressure and (not args.frame_generation or args.fps_limit >= 60
+                                      or not 3 < args.graph_slot_pressure[0] < 2**32-3
+                                      or not 1 <= args.graph_slot_pressure[1] <= 3):
+        parser.error("--graph-slot-pressure needs paired presentation, PICTURE and 1–3 publications")
     if args.graph_main_stall and (not args.frame_generation or args.fps_limit >= 60 or args.graph_defer_picture
                                   or not 1 < args.graph_main_stall[0] < 2**32 or not 200 <= args.graph_main_stall[1] <= 800):
         parser.error("--graph-main-stall needs paired presentation, PICTURE and 200–800 ms, without deferral")

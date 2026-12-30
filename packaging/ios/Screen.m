@@ -1089,9 +1089,10 @@ static _Atomic unsigned airUiScanoutTraceBudget;
 #if G3_PLAY_ASPECT
 // Paired presentation needs no drawable or UI state to take a snapshot.
 // Call only after successful VideoOut copy feedback and publication.
-- (BOOL)capturePublishedFrame {
+- (BOOL)capturePublishedFrame:(G3FrameGeneration *)retry {
     @synchronized(_displayRing) {
         G3FrameGeneration *session=_publicationFG;
+        if (retry && session!=retry) return YES;
         if (!session || session.stopped || !self.showVideo || !session.activeGeneration) return YES;
         uint64_t ticket=_displayRing->picture;
         // Main may have submitted the first capture and installed this
@@ -1107,16 +1108,12 @@ static _Atomic unsigned airUiScanoutTraceBudget;
         // Only main may replace the session when a preset or movie changes.
         if (session->temporal!=input.enhanced || session->spatial!=spatial ||
             session->width!=w || session->height!=h || session->sourceRate!=rate) return YES;
-        fg_observe(&_fgCadence,_displayRing->publishedAt,session->screenRate,rate);
-        double start=session->traceFlow ? CACurrentMediaTime() : 0;
-        if (![session capture:_displayRing after:0 interpolate:_fgCadence.mode==3]) {
+        if (!retry) fg_observe(&_fgCadence,_displayRing->publishedAt,session->screenRate,rate);
+        if (![session capturePublication:_displayRing interpolate:_fgCadence.mode==3 retry:retry!=nil]) {
             if (!session.activeGeneration) return YES;
             [session fail:@"VideoOut snapshot"];
             return NO;
         }
-        if (start && _displayRing->admitted==ticket)
-            g3RenderLog("[graph-input] %llu %u %.9f %.9f %.9f",ticket,_displayRing->publishedTemporalReset,
-                        _displayRing->publishedAt,start,CACurrentMediaTime());
         return YES;
     }
 }
@@ -1378,7 +1375,7 @@ static _Atomic unsigned airUiScanoutTraceBudget;
 #endif
         [_displayRing publishCompletedWithTemporalReset:temporalReset];
 #if G3_PLAY_ASPECT
-        if (g3RGExecuting(_graph.mode) && ![self capturePublishedFrame]) return G3_FLIP_FAILED;
+        if (g3RGExecuting(_graph.mode) && ![self capturePublishedFrame:nil]) return G3_FLIP_FAILED;
 #endif
     }
     if (_graph.mode) {
