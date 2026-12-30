@@ -37,6 +37,20 @@ def fixture(trace=TRACE, log=LOG):
 
 
 class FrameGraph(unittest.TestCase):
+    def test_particle_prefix_requires_two_full_strips_and_depth(self):
+        node = dict(kind="R", count=3, programs=[dict(op="first-ps", shader="2bde139bde4ef56e")],
+                    images=[dict(role="color", format=80, load=0, root=i) for i in (1, 2)] +
+                           [dict(role="depth", load=1, root=3)],
+                    draws=[dict(ps="2bde139bde4ef56e", indices=4, bindings=[]) for _ in range(2)] +
+                          [dict(ps="30e354c9fa8dbe71")])
+        self.assertEqual(graph.stage(node, set()), "双目标填充与粒子绘制")
+        node["draws"].pop()
+        node["count"] = 2
+        self.assertEqual(graph.stage(node, set()), "双目标填充（未接入粒子）")
+        node["images"][1]["root"] = 3
+        with self.assertRaises(ValueError):
+            graph.stage(node, set())
+
     def test_mapped_fills_keep_two_writers(self):
         trace = TRACE.replace("actions 0 0 2 1\nend 0 0",
                               "actions 0 0 0 1\nimage color 1 d d 0 0 8 4 1 1 81 1\nactions 0 0 0 1\nend 0 2")

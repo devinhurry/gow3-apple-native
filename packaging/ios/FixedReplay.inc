@@ -20,7 +20,9 @@
     uint64_t job,reuseThrough;
     id<MTLTexture> pendingLoad;
     BOOL compareLoads,compareGrade,compareOutput,compareExposure;
-    BOOL compareFills;
+    BOOL compareFills,compareParticles;
+    id<MTLTexture> particleSrgb;
+    NSUInteger particleFirst,particleDual;
     id<MTLRenderPipelineState> splitFill;
     NSUInteger exposureStart[2],exposureEnd[2];
     id<MTLComputePipelineState> exposurePipeline;

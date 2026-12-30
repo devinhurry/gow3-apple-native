@@ -79,6 +79,16 @@ static void output_pass(void) {
     first.address=512;
     assert(g3FillPair(&first,&fill));
     assert(!g3FillPair(&fill,&first));
+    G3Draw black=fill;
+    black.width=640; black.height=360;
+    assert(g3ParticleFill(&black));
+    for (unsigned i=0;i<4;i++) {
+        black.color[i]=1;
+        assert(!g3ParticleFill(&black));
+        black.color[i]=0;
+    }
+    black.height++;
+    assert(!g3ParticleFill(&black));
     G3Draw bad=fill;
     bad.height++;
     assert(!g3FillPair(&first,&bad));

@@ -937,12 +937,17 @@ def fixed_receipt(lines, window, control=None):
             if (views != 3*binds or variants != {total} or total > min(passes, draws) or resolves > min(total, dispatches)
                     or checked != (motion*640*360 + linear*1280*720)*9):
                 raise ValueError(f"inconsistent direct depth comparison for job {job}")
-        elif control in ("grade", "output", "exposure", "fills"):
+        elif control in ("grade", "output", "exposure", "fills", "particles"):
             name = "copies" if control == "grade" else "joins"
-            row = take(rf"fixed {control}={job} {name}=([01]) bytes=(\d+) colorViews=(\d+)")
-            changes, checked, views = map(int, row.groups())
+            suffix = r" indexed=([01]) dual=([01])" if control == "particles" else ""
+            row = take(rf"fixed {control}={job} {name}=([01]) bytes=(\d+) colorViews=(\d+)" + suffix)
+            changes, checked, views, *steps = map(int, row.groups())
+            if steps:
+                indexed, dual = steps
+                if not dual <= indexed <= changes or draws < 2*changes + indexed:
+                    raise ValueError(f"invalid particle boundaries for job {job}")
             binds = int(take(rf"fixed end={job} sceneBindings=([01])")[1])
-            pixels = {"exposure": 73, "fills": 2*640*360}.get(control, 1280*720)
+            pixels = {"exposure": 73, "fills": 2*640*360, "particles": 3*640*360}.get(control, 1280*720)
             if control == "fills" and changes and draws < 2:
                 raise ValueError(f"missing fill strips for job {job}")
             if views != 3*binds or variants != {changes} or checked != changes*pixels*4:
@@ -979,7 +984,7 @@ def fixed_receipt(lines, window, control=None):
             frames.append(dict(job=job, draws=draws, resolves=resolves, motion=motion, linear=linear, color_views=views,
                                variants=total, attachment_bytes=checked, scene_bindings=binds))
             continue
-        if control not in ("loads", "motion", "depth", "grade", "output", "exposure", "fills") and (len(variants) != 1 or not variants <= {0, 5}):
+        if control not in ("loads", "motion", "depth", "grade", "output", "exposure", "fills", "particles") and (len(variants) != 1 or not variants <= {0, 5}):
             raise ValueError(f"inconsistent or incomplete ray pipeline sequence for job {job}")
         pairs = []
         for i in range(2, len(order), 4):
@@ -991,8 +996,10 @@ def fixed_receipt(lines, window, control=None):
         if control == "depth":
             frames[-1].update(resolves=resolves, motion=motion, linear=linear, color_views=views,
                               attachment_bytes=checked, scene_bindings=binds)
-        elif control in ("grade", "output", "exposure", "fills"):
+        elif control in ("grade", "output", "exposure", "fills", "particles"):
             frames[-1].update(color_views=views, attachment_bytes=checked, scene_bindings=binds)
+            if steps:
+                frames[-1].update(indexed=indexed, dual=dual)
         elif control == "motion":
             frames[-1].update(motion_inputs=inputs, attachment_bytes=checked, scene_bindings=binds)
         elif control == "loads":
@@ -1010,8 +1017,10 @@ def fixed_receipt(lines, window, control=None):
         raise ValueError("no depth resolve with both scene consumers")
     if control == "depth-aa":
         return dict(anchor=anchor, order=order, frames=frames, verified_pixels=len(order)*count*921600)
-    if control in ("grade", "output", "exposure", "fills") and not any(f["variants"] and f["scene_bindings"] for f in frames):
+    if control in ("grade", "output", "exposure", "fills", "particles") and not any(f["variants"] and f["scene_bindings"] for f in frames):
         raise ValueError(f"no eligible {control} pass in a scene")
+    if control == "particles" and not any(f["indexed"] and f["scene_bindings"] for f in frames):
+        raise ValueError("no joined particle draws in a scene")
     if control == "motion" and not any(f["variants"] and f["scene_bindings"] for f in frames):
         raise ValueError("no joined motion pass in a scene")
     if control == "loads" and not any(frame["scene_bindings"] for frame in frames):
@@ -1027,9 +1036,16 @@ def fixed_receipt(lines, window, control=None):
                     median_paired_saved_ms=statistics.median(f["paired_saved_ms"] for f in rows),
                     faster_frames=sum(f["b_ms"] < f["a_ms"] for f in rows))
 
-    return dict(anchor=anchor, order=order, warmup_per_frame=2, verified_pixels=len(order)*count*921600,
-                all_frames=aggregate(frames), active=aggregate([f for f in frames if f["variants"]]),
-                control=aggregate([f for f in frames if not f["variants"]]), frames=frames)
+    result = dict(anchor=anchor, order=order, warmup_per_frame=2, verified_pixels=len(order)*count*921600,
+                  all_frames=aggregate(frames), active=aggregate([f for f in frames if f["variants"]]),
+                  control=aggregate([f for f in frames if not f["variants"]]), frames=frames)
+    if control == "particles":
+        # Both colors and Z were inspected even when no indexed draw joined.
+        result["particle_passes"] = dict(
+            fills_only=aggregate([f for f in frames if f["variants"] and not f["indexed"]]),
+            single_only=aggregate([f for f in frames if f["indexed"] and not f["dual"]]),
+            dual=aggregate([f for f in frames if f["dual"]]))
+    return result
 
 
 def fixed_environment(binary, shaders, pair, variant, config):
@@ -1313,8 +1329,8 @@ def run_connected(args, sender, receiver):
 def add_fixed_controls(parser, modes=None):
     if modes is None:
         modes = parser
-    modes.add_argument("--fixed-control", choices=["isolate", "verify", "loads", "motion", "depth", "depth-aa", "grade", "output", "exposure", "fills"],
-                       help="isolate scene noise, verify fixed inputs, compare color loads, motion, output, fill or exposure joins, color grading or direct depth (depth-aa repeats the original)")
+    modes.add_argument("--fixed-control", choices=["isolate", "verify", "loads", "motion", "depth", "depth-aa", "grade", "output", "exposure", "fills", "particles"],
+                       help="isolate scene noise, verify fixed inputs, compare color loads, motion, output, fill, particle or exposure joins, color grading or direct depth (depth-aa repeats the original)")
     parser.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
                         help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
 

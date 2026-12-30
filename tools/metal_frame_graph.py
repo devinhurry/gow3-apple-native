@@ -308,6 +308,13 @@ def stage(n, main_colors):
         if (colors[0]["load"] == 1 and colors[0]["format"] == 80 and len(bindings) == 1
                 and bindings[0]["role"] == "ps" and bindings[0]["slot"] == 1 and bindings[0]["depth"] == 32):
             return "颜色分级（片上读取）"
+    if shader == "2bde139bde4ef56e" and n["draws"]:
+        require(len(n["draws"]) >= 2 and len(colors) == 2 and depth and depth["load"] == 1 and
+                all(i["load"] == 0 and i["format"] == 80 for i in colors) and
+                len({i["root"] for i in colors + [depth]}) == 3 and
+                all(d["ps"] == shader and d["indices"] == 4 and not d["bindings"] for d in n["draws"][:2]),
+                "Invalid particle pass prefix")
+        return "双目标填充与粒子绘制" if n["count"] > 2 else "双目标填充（未接入粒子）"
     if shader == "2bde139bde4ef56e" and joined_output(n):
         return "全屏填充与输出转换"
     if shader == "2bde139bde4ef56e" and joined_fills(n):

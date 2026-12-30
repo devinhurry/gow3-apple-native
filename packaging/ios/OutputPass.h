@@ -43,6 +43,13 @@ static inline bool g3FillPair(const G3Draw *first,const G3Draw *next) {
         g3PostCoverage(first)==G3FillColor && g3PostCoverage(next)==G3FillColor;
 }
 
+// g3FillPair already proved that the strip writes only its constant.
+// Zero encodes identically through the sRGB and linear views of RT1.
+static inline bool g3ParticleFill(const G3Draw *next) {
+    return next->width==640 && next->height==360 && !next->color[0] &&
+           !next->color[1] && !next->color[2] && !next->color[3];
+}
+
 static inline bool g3OutputPair(const G3Draw *fill,const G3Draw *strip) {
     return fill->address && fill->address==strip->address && fill->format==0x28e28 &&
         strip->format==fill->format && fill->color_samples==1 && strip->color_samples==1 &&

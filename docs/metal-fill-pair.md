@@ -10,6 +10,8 @@
 
 每次命中减少一个渲染编码器和一次重复的队列屏障。两次 Store 和后续 Load 仍然存在。严格等待或屏障、回读探针、纹理抓取、需要重新分配等情况下保持分开的绘制。映射方式参与管线缓存键。Mac 和 iPhone Play 共用实现。
 
+后续的[粒子合并](metal-particle-pass.md)把这两次填充继续接到单目标和双目标混合。复测本页的独立填充收益时，`--fixed-control fills` 自动关闭粒子合并。
+
 ## 复测方法
 
 沿用[首战回放环境](metal-battle-input.md)，用 `G3_EOP_PROBE_BUILD=1` 构建诊断程序。固定 1280×720、单采样，在 [Mac 回放](../tests/mac_battle.py) 中指定 `--credits-movie --fps-limit 0 --single-sample --fixed-control fills --fixed-window 660 1 720 2 --timeout 640`。
