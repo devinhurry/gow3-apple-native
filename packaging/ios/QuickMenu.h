@@ -5,6 +5,7 @@
 #import <GameController/GameController.h>
 #if G3_PLAY_ASPECT
 #import "PlayCheats.h"
+#import "MobileColorMenu.h"
 #import "TextureTraceUI.h"
 #endif
 
@@ -12,7 +13,7 @@
 typedef NS_ENUM(NSInteger, G3QuickPage) {
     G3QuickRoot, G3QuickOverlay, G3QuickResolution, G3QuickRate, G3QuickControls,
 #if G3_PLAY_ASPECT
-    G3QuickCheats, G3QuickTrace,
+    G3QuickEffects, G3QuickCheats, G3QuickTrace,
 #endif
 };
 
@@ -51,6 +52,9 @@ typedef NS_ENUM(NSInteger, G3QuickPage) {
 @property(nonatomic,copy) void (^openControlSettings)(void);
 - (void)reload;
 @property(nonatomic,copy) void (^updateHUD)(void);
+#if G3_PLAY_ASPECT
+@property(nonatomic,copy) void (^applyColor)(G3DisplaySettings settings);
+#endif
 - (instancetype)initWithOwner:(UIViewController *)owner pad:(G3TouchPad *)pad;
 - (void)place;
 @end
@@ -268,6 +272,8 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
                 [self addRow:@"帧率" icon:@"speedometer" value:rate page:G3QuickRate action:NULL];
             }
 #if G3_PLAY_ASPECT
+            if (_applyColor) [self addRow:@"明暗" icon:@"circle.lefthalf.filled" value:nil
+                                    page:G3QuickEffects action:NULL];
             int count=__builtin_popcount(atomic_load(&g3PlayCheats));
             [self addRow:@"金手指" icon:@"wand.and.stars"
                    value:count ? [NSString stringWithFormat:@"已开 %d 项",count] : @"关闭"
@@ -324,6 +330,24 @@ static UIButton *g3QuickOption(NSString *name, BOOL selected) {
             break;
         }
 #if G3_PLAY_ASPECT
+        case G3QuickEffects: {
+            [self addTitle:@"明暗"];
+            G3DisplaySettings display=g3MobileDisplay(prefs);
+            __weak G3QuickMenu *owner=self;
+            for (unsigned i=0;i<G3ColorCount;++i) {
+                unsigned value=display.value[i];
+                UIButton *row=g3QuickRow(g3ColorNames[i],nil,g3ColorLabel(i,value),YES);
+                row.preferredMenuElementOrder=UIContextMenuConfigurationElementOrderFixed;
+                row.menu=g3MobileColorMenu(i,value,^{
+                    G3QuickMenu *menu=owner;
+                    if (menu.applyColor) menu.applyColor(g3MobileDisplay(prefs));
+                    [menu reload];
+                });
+                row.showsMenuAsPrimaryAction=YES;
+                [rows addArrangedSubview:row];
+            }
+            break;
+        }
         case G3QuickTrace: {
             [self addTitle:@"纹理溯源"];
             G3TraceState state=g3TraceState();

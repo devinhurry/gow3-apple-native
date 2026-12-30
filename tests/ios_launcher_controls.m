@@ -177,6 +177,38 @@ static void checkPictureAspect(NSUserDefaults *prefs) {
         CGRect image=[start.imageView convertRect:start.imageView.bounds toView:start];
         CGRect title=[start.titleLabel convertRect:start.titleLabel.bounds toView:start];
         assert(CGRectGetMinX(title)-CGRectGetMaxX(image)>=7.9);
+        // Simulate changes from the floating gear while this page is hidden.
+        [prefs setInteger:2 forKey:@(g3ColorOptions[G3ShadowBoost].key)];
+        fire([launcher valueForKey:@"effects"],UIControlEventTouchUpInside);
+        [launcher layoutSettings:frame unit:3];
+        G3LauncherQuality *quality=launcher.quality;
+        [quality layoutIfNeeded];
+        UILabel *restart=[quality valueForKey:@"restart"],*brightness=[quality valueForKey:@"brightness"];
+        assert([restart.text isEqual:@"重启生效"] && [brightness.text isEqual:@"立即生效"]);
+        __block unsigned boost=99;
+        quality.applyColor=^(G3DisplaySettings settings) { boost=settings.value[G3ShadowBoost]; };
+        unsigned switches=0,colors=0;
+        for (UIView *item in quality.subviews) {
+            if ([item isKindOfClass:UISwitch.class]) {
+                assert(CGRectGetMaxY(item.frame)<=CGRectGetMinY(brightness.frame));
+                ++switches;
+            } else if ([item isKindOfClass:G3LauncherChoice.class] &&
+                       CGRectGetMinY(item.frame)>=CGRectGetMaxY(brightness.frame)-.01) {
+                assert(CGRectGetMaxY(item.frame)<=CGRectGetHeight(quality.bounds)+.01);
+                G3LauncherChoice *choice=(G3LauncherChoice *)item;
+                assert(colors<G3ColorCount && [choice.menu.title isEqual:g3ColorNames[colors]]);
+                if (!colors) {
+                    assert([[choice valueForKeyPath:@"value.accessibilityValue"] isEqual:@"中"]);
+                    [(UIAction *)choice.menu.children.lastObject performWithSender:choice target:nil];
+                    assert(boost==3);
+                }
+                ++colors;
+            }
+        }
+        assert(switches==G3EffectCount && colors==G3ColorCount);
+        assert(CGRectGetMaxY(quality.frame)<=CGRectGetMinY(reset.frame));
+        [quality reset];
+        assert(boost==1);
         UIButton *general=[launcher valueForKey:@"general"];
         fire(general,UIControlEventTouchUpInside);
         [launcher layoutSettings:frame unit:3];

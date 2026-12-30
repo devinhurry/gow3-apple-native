@@ -34,7 +34,35 @@ int main(void) {
         G3QuickPanel *panel=[G3QuickPanel new];
         [panel loadViewIfNeeded];
         [menu setValue:panel forKey:@"panel"];
+        NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+        for (unsigned i=0;i<G3ColorCount;++i) [prefs removeObjectForKey:@(g3ColorOptions[i].key)];
+        __block unsigned updates=0;
+        __block G3DisplaySettings latest;
+        menu.applyColor=^(G3DisplaySettings settings) { latest=settings; ++updates; };
         [menu reload];
+        trigger(findButton(panel,@"明暗"),UIControlEventTouchUpInside);
+        assert(panel.page==G3QuickEffects && panel.rows.arrangedSubviews.count==G3ColorCount+2);
+        assert([findButton(panel,@"暗部增强").accessibilityValue isEqual:@"低（默认）"]);
+        for (unsigned i=0;i<G3ColorCount;++i) {
+            UIButton *row=findButton(panel,g3ColorNames[i]);
+            assert(row.showsMenuAsPrimaryAction);
+            UIAction *item=(UIAction *)row.menu.children.lastObject;
+            [item performWithSender:row target:nil];
+            assert(updates==i+1 && latest.value[i]==g3ColorOptions[i].max);
+            assert(g3MobileDisplay(prefs).value[i]==latest.value[i]);
+            UIButton *updated=findButton(panel,g3ColorNames[i]);
+            assert([updated.accessibilityValue isEqual:item.title]);
+            assert(((UIAction *)updated.menu.children.lastObject).state==UIMenuElementStateOn);
+        }
+        trigger(findButton(panel,@"返回快捷菜单"),UIControlEventTouchUpInside);
+        trigger(findButton(panel,@"明暗"),UIControlEventTouchUpInside);
+        UIButton *boost=findButton(panel,@"暗部增强");
+        assert([boost.accessibilityValue isEqual:@"高"]);
+        [(UIAction *)boost.menu.children.firstObject performWithSender:boost target:nil];
+        assert(latest.value[G3ShadowBoost]==0 && latest.value[G3Gamma]==130);
+        trigger(findButton(panel,@"返回快捷菜单"),UIControlEventTouchUpInside);
+        for (unsigned i=0;i<G3ColorCount;++i) [prefs removeObjectForKey:@(g3ColorOptions[i].key)];
+        puts("Quick menu: live color updates, persistence and back OK");
         assert(atomic_load(&g3PlayCheats)==0);
         trigger(findButton(panel,@"金手指"),UIControlEventTouchUpInside);
         assert(panel.page==G3QuickCheats);

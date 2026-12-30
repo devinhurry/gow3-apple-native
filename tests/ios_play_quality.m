@@ -8,7 +8,7 @@
 static void settings(void) {
     NSString *suite=NSUUID.UUID.UUIDString;
     NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:suite];
-    const unsigned initial[]={2,100,100,100};
+    const unsigned initial[]={1,100,100,100};
     for (unsigned i=0;i<G3ColorCount;++i) {
         const char *key=g3ColorOptions[i].key;
         unsetenv(key);

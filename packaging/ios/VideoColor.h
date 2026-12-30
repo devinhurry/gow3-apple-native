@@ -12,7 +12,7 @@ typedef struct { unsigned value[G3ColorCount]; } G3DisplaySettings;
 
 // The mobile menus and Mac launch overrides share the same discrete values.
 static const struct { const char *key; unsigned min, max, step, initial; } g3ColorOptions[G3ColorCount]={
-    [G3ShadowBoost]={"G3_SHADOW_BOOST",0,3,1,2},
+    [G3ShadowBoost]={"G3_SHADOW_BOOST",0,3,1,1},
     [G3Gamma]={"G3_GAMMA_PERCENT",70,130,5,100},
     [G3Contrast]={"G3_CONTRAST_PERCENT",70,130,5,100},
     [G3Saturation]={"G3_SATURATION_PERCENT",0,150,10,100}

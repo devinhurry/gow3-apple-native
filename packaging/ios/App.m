@@ -253,6 +253,11 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
         _quickMenu=[[G3QuickMenu alloc] initWithOwner:self pad:_pad];
         __weak G3Controller *owner=self;
         _quickMenu.frameGeneration=_launcher.frameGen;
+#if G3_PLAY_ASPECT
+        __weak G3Screen *display=_screen;
+        _quickMenu.applyColor=^(G3DisplaySettings settings) { display.displaySettings=settings; };
+        _launcher.quality.applyColor=_quickMenu.applyColor;
+#endif
         _quickMenu.openSettings=^{ [owner showGameSettingsForControls:NO]; };
         _quickMenu.openControlSettings=^{ [owner showGameSettingsForControls:YES]; };
         _quickMenu.updateHUD=^{
@@ -452,9 +457,6 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _launcher.hidden=NO;
 }
 - (void)resumeFromSettings {
-#if G3_PLAY_ASPECT
-    _screen.displaySettings=g3MobileDisplay(NSUserDefaults.standardUserDefaults);
-#endif
     _launcher.hidden=_screen.showVideo;
     _pad.hidden=!_screen.showVideo;
     [_quickMenu place];
