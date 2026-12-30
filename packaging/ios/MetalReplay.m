@@ -1791,6 +1791,31 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
         g3InvalidateSpan(r,cause,1);
     });
 }
+// The pinned writer established a single physical translation. Invalidate
+// each overlapping owner once, testing partial aliases against actual words
+// so a hole between tiles (or a clipped edge) remains valid.
+- (void)wrotePixels32:(const uint32_t *)map count:(size_t)count physicalBase:(uint64_t)base {
+    if (!count) return;
+    uint32_t low=UINT32_MAX,high=0;
+    for (size_t i=0;i<count;i++) {
+        low=MIN(low,map[i]);
+        high=MAX(high,map[i]);
+    }
+    const uint64_t lo=base+low,end=base+high+4,sequence=_issued+!!_active;
+    g3IndexVisit(&_index,lo,end-lo,^(G3Span *r) {
+        if (r->kind==G3WritebackRange) return;
+        if (r->lo>lo || r->hi<end) {
+            size_t i=0;
+            for (;i<count;i++) {
+                uint64_t at=base+map[i];
+                if (at<r->hi && at+4>r->lo) break;
+            }
+            if (i==count) return;
+        }
+        r->lastWrite=sequence;
+        g3InvalidateSpan(r,G3ColorWriteback,1);
+    });
+}
 // Query the shared nxnative physical index once for a group of writes.
 // The covering span is only a broad-phase query. Each candidate must
 // intersect an actual run, including when the runs wrap between tiles.
@@ -2214,10 +2239,12 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     if (_feedbackHits || _feedbackAllocations) {
         printf("Metal 4 feedback snapshots cumulative: reuse=%u allocations=%u\n",_feedbackHits,_feedbackAllocations);
     }
-    printf("Metal 4 sampled textures at %u: %.1f hits, %.1f uploads (%.2f MiB), %.1f stale, %.1f untracked, %.1f evictions per output, %.1f MiB cached\n",
+    char textures[256];
+    snprintf(textures,sizeof(textures),"Metal 4 sampled textures at %u: %.1f hits, %.1f uploads (%.2f MiB), %.1f stale, %.1f untracked, %.1f evictions per output, %.1f MiB cached",
         _frames,atomic_exchange(&_hits,0)/60.,atomic_exchange(&_misses,0)/60.,
         atomic_exchange(&_uploads,0)/(60.*1048576.),atomic_exchange(&_stale,0)/60.,
         atomic_exchange(&_untracked,0)/60.,atomic_exchange(&_evicted,0)/60.,_textureBytes/1048576.);
+    g3ReplaySummary(textures);
     char line[1024];
     size_t n=snprintf(line,sizeof(line),
         "Metal 4 geometry %.1f draws, %.1f folded clears, waits slot=%.1f result=%.1f, missing GPU samples=%llu. Breaks/commits per output",

@@ -128,6 +128,7 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (void)forget:(id)key;
 - (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (void)wroteRuns:(const uint32_t *)runs count:(size_t)count physical:(const uint64_t *)physical;
+- (void)wrotePixels32:(const uint32_t *)map count:(size_t)count physicalBase:(uint64_t)base;
 - (uint64_t)dualColorBacking:(uintptr_t)address bytes:(NSUInteger)bytes physical:(uint64_t *)physical;
 - (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes;

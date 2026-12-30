@@ -1088,6 +1088,48 @@ int runtime_memory_write_backing_if_generation(uintptr_t address, const void *da
 }
 
 #if defined(GOW3_IOS)
+/* The common 32-bit tiled transfer has a private linear readback and an
+ * immutable, row-major offset table. Prove that every store can succeed
+ * before writing anything. Other mappings retain the run writer's exact
+ * failure prefix, and tracing retains its individual range notifications. */
+int runtime_memory_write_pixels32(uintptr_t base,const uint32_t *map,size_t count,
+                                  const uint8_t *packed,uint64_t *physical) {
+    if (!base || (base&3) || !map || !packed || !physical || !count ||
+        count>2u*1024*1024 || count*4>UINTPTR_MAX-(uintptr_t)packed ||
+        count*4>UINTPTR_MAX-(uintptr_t)map) return 0;
+#if G3_PLAY_ASPECT
+    if (atomic_load_explicit(&g3TraceActive,memory_order_relaxed)) return 0;
+#endif
+    uint32_t highest=0,bits=0;
+    for (size_t i=0;i<count;i++) {
+        if (map[i]>highest) highest=map[i];
+        bits|=map[i];
+    }
+    if ((bits&3) || (uint64_t)highest+4>UINTPTR_MAX-base) return 0;
+    read_lock();
+    size_t j=vma_index(base);
+    if (j>=vma_count || vmas[j].start>base || vmas[j].end<base+highest+4 ||
+        vmas[j].kind==KIND_RESERVED || !(host_prot(vmas[j].prot)&PROT_WRITE)) {
+        read_unlock();
+        return 0;
+    }
+    *physical=vmas[j].phys+(base-vmas[j].start);
+    // Keep the same aligned 64/32-bit release stores as runtime_store_once,
+    // including odd starting columns and the last pixel of a clipped row.
+    for (size_t i=0;i<count;) {
+        uintptr_t at=base+map[i];
+        if (!(at&7) && i+1<count && map[i+1]==map[i]+4u) {
+            runtime_store_once((void *)at,packed+4*i,8);
+            i+=2;
+        } else {
+            runtime_store_once((void *)at,packed+4*i,4);
+            i++;
+        }
+    }
+    read_unlock();
+    return 1;
+}
+
 /* A tiled readback can have thousands of tiny, disjoint runs. Pin a bounded
  * batch at once, retaining the existing prefix semantics and store ordering.
  * One VMA normally covers a whole tile. Never infer access to a gap. */

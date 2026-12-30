@@ -422,6 +422,13 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     [r wroteRuns:runs count:2 physical:tiledAt];
     CHECK(![r valid:@"first-tile"] && ![r valid:@"last-tile"]);
     CHECK([r valid:@"tile-gap"] && ![r valid:@"whole"] && [r valid:@"after"]);
+    CHECK([r track:@"clipped" kind:G3ImageRange address:a+132 bytes:12]);
+    CHECK([r track:@"partial" kind:G3ImageRange address:a+162 bytes:8]);
+    CHECK([r track:@"covered" kind:G3ImageRange address:a+128 bytes:48]);
+    const uint32_t pixels32[]={156,124,168};
+    [r wrotePixels32:pixels32 count:3 physicalBase:b-(uintptr_t)viewB];
+    CHECK([r valid:@"tile-gap"] && [r valid:@"clipped"] && [r valid:@"after"]);
+    CHECK(![r valid:@"partial"] && ![r valid:@"covered"]);
     // Cache only a texture uploaded from the still-current mapping; a
     // rejected replacement cannot roll the existing map ownership back.
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm

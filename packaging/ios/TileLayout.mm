@@ -109,6 +109,11 @@ extern "C" int g3_tile_offsets(unsigned mode, unsigned width, unsigned height, u
                     lut[iy * 8 + ix] = ps4gnm::MicroElementOffset(params,
                         ps4gnm::PixelIndexWithinMicroTile(params, ix, iy, 0, params.thickness));
             const uint64_t endX = uint64_t(x) + w, endY = uint64_t(y) + h;
+            // A 32-bit 8x8 tile occupies exactly one pipe interleave. The
+            // low eight bits are entirely local, so validate once per tile
+            // and expand the existing PS4 permutation a row at a time.
+            const bool whole = bpp == 32 && !geom.split && geom.micro_tile_bytes == 256 &&
+                               ps4gnm::kPipeInterleaveBits == 8;
             for (unsigned pass = 0; pass < 2; ++pass) {
                 for (uint64_t ty = y & ~7u; ty < endY; ty += 8) {
                     for (uint64_t tx = x & ~7u; tx < endX; tx += 8) {
@@ -118,6 +123,22 @@ extern "C" int g3_tile_offsets(unsigned mode, unsigned width, unsigned height, u
                                                   0, split, &bases[split], &pipes[split]);
                         const uint64_t y0 = std::max<uint64_t>(ty, y), y1 = std::min(ty + 8, endY);
                         const uint64_t x0 = std::max<uint64_t>(tx, x), x1 = std::min(tx + 8, endX);
+                        if (whole) {
+                            const uint64_t base = mip.offset + ps4gnm::MacroCombine(geom,bases[0],pipes[0]);
+                            if ((base & 255) || base + 256 > layout.total_size) return 0;
+                            if (!pass) continue;
+                            for (uint64_t py = y0; py < y1; ++py) {
+                                const uint32_t *line = lut + (py & 7u) * 8;
+                                unsigned *out = offsets + (py - y) * w + (x0 - x);
+                                if (x1 - x0 == 8) {
+                                    for (unsigned k = 0; k < 8; ++k) out[k] = unsigned(base) + line[k];
+                                } else {
+                                    for (uint64_t px = x0; px < x1; ++px)
+                                        out[px-x0] = unsigned(base) + line[px & 7u];
+                                }
+                            }
+                            continue;
+                        }
                         for (uint64_t py = y0; py < y1; ++py) {
                             const uint32_t *line = &lut[(py & 7u) * 8];
                             for (uint64_t px = x0; px < x1; ++px) {

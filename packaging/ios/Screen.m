@@ -106,6 +106,8 @@ extern int runtime_memory_is_mapped(uintptr_t address,uint64_t size);
 extern int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size);
 extern uint64_t runtime_memory_metal_generation(void);
 extern int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physical,uint64_t *capacity);
+extern int runtime_memory_write_pixels32(uintptr_t base,const uint32_t *map,size_t count,
+                                          const uint8_t *packed,uint64_t *physical);
 extern int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
                                              const void *packed,size_t packedBytes,size_t *completed,
                                              uint64_t *physical);
@@ -340,6 +342,8 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3MetalPipelines *_pipelineCache;
     G3Uniforms _uniform;
     unsigned _profileJobs;
+    uint64_t _transferPixels, _transferSetupNS, _transferWriteNS;
+    unsigned _pinnedTransfers;
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     BOOL _testUniformSnapshots;
     unsigned _testReadbackOutputs, _testReadbackCount[3];
@@ -1608,6 +1612,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
 // texel per invocation. Keep the original coordinates, dimensions and CS.
 // Transfer only that rectangle, preserving guest writes to all other bytes.
 - (BOOL)transfer:(const G3Draw *)draw error:(NSError **)error {
+    uint64_t start=_traceFetch ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
     const uint32_t *src=draw->flat+4, *dst=draw->flat+16;
     const uint32_t *params=draw->flat+24;
     // A null image descriptor selects the guest's texture-free variant.
@@ -1757,7 +1762,11 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
             if (offsets) {
                 const unsigned *map=offsets.bytes;
                 G3Range backing=[_replay guestRange:address bytes:bytes];
-                for (size_t j=0;j<(size_t)width*height;j++) {
+                if (backing.contents && texel==4) {
+                    // Allow fixed-width loads instead of a libc call per pixel.
+                    for (size_t j=0;j<(size_t)width*height;j++)
+                        memcpy(data+4*j,(const uint8_t *)backing.contents+map[j],4);
+                } else for (size_t j=0;j<(size_t)width*height;j++) {
                     if (backing.contents) memcpy(data+j*texel,(const uint8_t *)backing.contents+map[j],texel);
                     else runtime_memory_read_backing(address+map[j],data+j*texel,texel);
                 }
@@ -1790,39 +1799,52 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     [encoder endEncoding];
     [_replay encoded:objects];
     if (unbound || !row || !height) return YES;
+    if (_traceFetch) _transferSetupNS+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
     if (prepareDestination) {
         if (![_replay submitTransferPreparing:prepareDestination error:error]) return NO;
     } else if (![self drainFor:G3DispatchReadback error:error]) return NO;
+    if (_traceFetch) start=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     if (!result) {
         [output getBytes:pixels.mutableBytes bytesPerRow:row fromRegion:region mipmapLevel:0];
         result=pixels.bytes;
     }
     const unsigned *map=offsets.bytes;
+    uint64_t base;
+    const size_t pixelCount=(size_t)width*height;
+    if (map && texel==4 && runtime_memory_write_pixels32(draw->address,map,pixelCount,result,&base)) {
+        [_replay wrotePixels32:map count:pixelCount physicalBase:base];
+        if (_traceFetch) ++_pinnedTransfers;
+    } else {
     /* G3_TRANSFER_WRITEBACK_BEGIN */
-    // One logical run per linear row, or per consecutive set of tiled
-    // texels. Never write padding. Publish only the successfully stored
-    // prefix if a later row loses its mapping.
-    const size_t unit=map ? texel : row;
-    const size_t units=map ? (size_t)width*height : height;
-    for (size_t j=0;j<units;) {
-        uint32_t runs[256*2];
-        size_t count=0,start=j;
-        while (j<units && count<256) {
-            size_t first=j++;
-            if (map) while (j<units && map[j]==map[j-1]+texel) j++;
-            runs[count*2]=map ? map[first] : (params[1]+first)*stride+params[0]*texel;
-            runs[count*2+1]=(uint32_t)((j-first)*unit);
-            count++;
+        // One logical run per linear row, or per consecutive set of tiled
+        // texels. Never write padding. Publish only the successfully stored
+        // prefix if a later row loses its mapping.
+        const size_t unit=map ? texel : row;
+        const size_t units=map ? (size_t)width*height : height;
+        for (size_t j=0;j<units;) {
+            uint32_t runs[256*2];
+            size_t count=0,start=j;
+            while (j<units && count<256) {
+                size_t first=j++;
+                if (map) while (j<units && map[j]==map[j-1]+texel) j++;
+                runs[count*2]=map ? map[first] : (params[1]+first)*stride+params[0]*texel;
+                runs[count*2+1]=(uint32_t)((j-first)*unit);
+                count++;
+            }
+            size_t completed=0;
+            uint64_t physical[256];
+            int ok=runtime_memory_write_backing_runs(draw->address,runs,count,result+start*unit,
+                                                       (j-start)*unit,&completed,physical);
+            if (completed>count) return NO;
+            if (completed) [_replay wroteRuns:runs count:completed physical:physical];
+            if (!ok || completed!=count) return NO;
         }
-        size_t completed=0;
-        uint64_t physical[256];
-        int ok=runtime_memory_write_backing_runs(draw->address,runs,count,result+start*unit,
-                                                   (j-start)*unit,&completed,physical);
-        if (completed>count) return NO;
-        if (completed) [_replay wroteRuns:runs count:completed physical:physical];
-        if (!ok || completed!=count) return NO;
-    }
     /* G3_TRANSFER_WRITEBACK_END */
+    }
+    if (_traceFetch) {
+        _transferPixels+=pixelCount;
+        _transferWriteNS+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
+    }
     if (texel==4 && dst[3]>>28==9 && ((dst[3]>>20)&31)==14 && gow3_ios_slot(draw->address)==16)
         [self retireTransferredColor:draw->address];
 #ifdef G3_IOS_FIRST_BATTLE
@@ -3404,6 +3426,12 @@ static int finishGeometry(void *context,int wait) {
                     screen->_profileJobs,screen->_depthPasses/60.,screen->_depthHits/60.,screen->_depthBytesAvoided/62914560.,screen->_tightScissors/60.);
                 screen->_tightScissors=0;
                 screen->_depthPasses=screen->_depthHits=screen->_depthBytesAvoided=0;
+                if (screen->_transferPixels) {
+                    g3RenderLog("Metal 4 transfer stages at %u jobs: %.0f pixels, %.3f ms setup, %.3f ms readback, %.2f pinned per job",
+                        screen->_profileJobs,screen->_transferPixels/60.,screen->_transferSetupNS/6e7,
+                        screen->_transferWriteNS/6e7,screen->_pinnedTransfers/60.);
+                    screen->_transferPixels=screen->_transferSetupNS=screen->_transferWriteNS=screen->_pinnedTransfers=0;
+                }
 #if TARGET_OS_OSX
                 const NSUInteger allocation=screen->_device.currentAllocatedSize;
                 screen->_texturePeakAllocated=MAX(screen->_texturePeakAllocated,allocation);

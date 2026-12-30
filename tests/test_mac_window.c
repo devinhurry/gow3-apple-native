@@ -246,6 +246,18 @@ static void real_mapping(void) {
     assert(runtime_memory_write_backing_runs(0,NULL,0,NULL,0,&completed,destinations) && !completed);
     assert(!runtime_memory_write_backing_runs(UINTPTR_MAX-100,runs,3,packed,12,&completed,destinations) && !completed);
     assert(!runtime_memory_write_backing_runs((uintptr_t)p,runs,257,packed,12,&completed,destinations) && !completed);
+    // Unaligned input, an odd column and a non-monotone physical alias.
+    uint32_t pixels[]={324,320,328,332,308};
+    uint8_t source[21];
+    for (unsigned i=0;i<sizeof(source);i++) source[i]=(uint8_t)(i+5);
+    assert(runtime_memory_write_pixels32((uintptr_t)p,pixels,5,source+1,&landed));
+    assert(landed==(uint64_t)physical);
+    for (unsigned i=0;i<5;i++) assert(!memcmp((uint8_t *)a+pixels[i],source+1+4*i,4));
+    assert(!((uint8_t *)a)[307] && !((uint8_t *)a)[312] && !((uint8_t *)a)[336]);
+    uint32_t bad[]={384,385};
+    assert(!runtime_memory_write_pixels32((uintptr_t)p,bad,2,packed,&landed));
+    assert(!runtime_memory_write_pixels32(UINTPTR_MAX-3,pixels,5,source+1,&landed));
+    assert(!((uint8_t *)a)[384]);
     assert(!runtime_memory_metal_snapshot(va,out,0));
     assert(!runtime_memory_metal_snapshot(va,NULL,sizeof(out)));
     assert(!runtime_memory_metal_snapshot(UINTPTR_MAX-1,out,4));
@@ -254,6 +266,9 @@ static void real_mapping(void) {
     /* Real mprotect splits the VMA without changing physical continuity. */
     assert(!kernel_mprotect((uint8_t *)p+2*PAGE,2*PAGE,1));
     // A run straddling a read-only page fails before modifying its prefix.
+    uint32_t splitPixels[]={144,2*PAGE};
+    assert(!runtime_memory_write_pixels32((uintptr_t)p,splitPixels,2,packed,&landed));
+    assert(!((uint8_t *)a)[144]);
     uint32_t protected_runs[]={144,4,2*PAGE-2,4,160,4};
     assert(!runtime_memory_write_backing_runs((uintptr_t)p,protected_runs,3,packed,12,&completed,destinations));
     assert(destinations[0]==(uint64_t)physical+144);

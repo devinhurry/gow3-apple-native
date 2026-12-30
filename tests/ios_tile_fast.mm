@@ -139,6 +139,10 @@ static bool runTests() {
     }
     CHECK(compareTransfer(14,14,32,1280,719,1280,707,713,1920,719,1920,707,713,22,6));
     CHECK(compareTransfer(14,14,32,1920,719,1920,707,713,1280,719,1280,707,713,22,6));
+    // Exact indoor copies, including partial microtiles at all four edges.
+    CHECK(compareTransfer(10,14,32,1664,543,1664,601,176,1664,543,1664,601,176,367,367));
+    CHECK(compareTransfer(10,14,32,1280,600,1280,401,455,1280,600,1280,401,455,145,145));
+    CHECK(compareTransfer(10,14,32,1564,720,1664,0,0,1564,720,1664,0,0,1564,720));
     unsigned canary[4]={3,4,5,6};
     CHECK(!g3_tile_offsets(14,1920,719,1920,32,1919,718,2,1,canary));
     CHECK(canary[0]==3 && canary[1]==4 && canary[2]==5 && canary[3]==6);
