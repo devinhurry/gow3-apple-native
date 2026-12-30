@@ -104,6 +104,11 @@ function select(i,scroll){
  const group=data.groups.find(g=>g.stage===n.stage);
  const siblings=group?.ids.map(id=>'<button style="padding:3px 8px" data-id="'+id+'">'+human(id)+'</button>').join('')||'';
  $('detail').innerHTML='<h2>'+human(i)+'　'+esc(n.stage)+'</h2>'+(i===end?'': '<div class="muted">分段 '+n.segment+' · '+esc(data.commits[n.segment])+'　结束原因 '+esc(n.break||'—')+'<br>开始 '+fmt(n.start)+' µs　时长 '+fmt(n.us)+' µs</div>')+(group?.ids.length>1?'<h3>同阶段通道</h3>'+siblings:'')+'<h3>帧内依赖</h3>'+(links||'未观察到')+'<h3>附件和显式纹理</h3>'+images+
+ (n.overlay?'<h3>颜色写入范围</h3>'+[[0,2],...n.overlay].map(([start,count],j)=>{
+    const last=n.overlay[j]?.[0]??n.count;
+    const range=last===start+1?last:(start+1)+'–'+last;
+    return '<code>第 '+range+' 笔　'+(count===2?'RT0 + RT1':'仅 RT0')+'</code>';
+ }).join(''):'')+
  (shaders?'<details><summary>片元程序 · '+n.count+' 笔绘制</summary>'+shaders+'</details>':(n.programs||[]).map(p=>'<code>'+esc(p.op+' '+p.shader)+'</code>').join(''))+
  (ext.length?'<details><summary>帧内来源未确认 · '+ext.length+'</summary>'+ext.map(x=>'<code>'+esc(x.slice(1).join(' '))+'</code>').join('')+'</details>':'');
  $('detail').parentElement.scrollTop=0;

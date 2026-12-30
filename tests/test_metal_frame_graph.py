@@ -37,6 +37,25 @@ def fixture(trace=TRACE, log=LOG):
 
 
 class FrameGraph(unittest.TestCase):
+    def test_overlay_switches_keep_two_distinct_colors(self):
+        draw = "draw 423cbad4798c023d 423cbad4a8ceedf0 3 1 0 0"
+        trace = TRACE.replace("draw 0000000000000001 0000000000000002 3 1 0 0",
+                              "image color 1 d d 0 0 8 4 1 1 80 1\nactions 0 0 1 1\n"
+                              "image depth 0 e e 0 0 8 4 1 1 260 1\nactions 0 0 2 1\n"
+                              "image stencil 0 e e 0 0 8 4 1 1 260 1\nactions 0 0 2 1\n"
+                              f"{draw}\noverlay 1\n{draw}\noverlay 2\n{draw}")
+        trace = trace.replace("end 1 1", "end 1 3").replace("8 4", "1280 720")
+        node = graph.read_trace(trace.splitlines())[50]["nodes"][1]
+        node["programs"] = [dict(op="first-ps", shader="423cbad4a8ceedf0")]
+        self.assertEqual(node["overlay"], [(1, 1), (2, 2)])
+        self.assertEqual(graph.stage(node, set()), "末段叠加（保留双目标）")
+        node["draws"][1]["bindings"] = [dict(root="d")]
+        with self.assertRaises(ValueError):
+            graph.stage(node, set())
+        for invalid in ("overlay 2", "overlay 1\noverlay 2"):
+            with self.assertRaises(ValueError):
+                graph.read_trace(trace.replace("overlay 1", invalid).splitlines())
+
     def test_particle_depth_requires_distinct_input_and_stencil_clear(self):
         source = dict(role="ps", format=260, root=4)
         node = dict(kind="R", count=3, programs=[dict(op="first-ps", shader="cf6a05f19eaf8a09")],

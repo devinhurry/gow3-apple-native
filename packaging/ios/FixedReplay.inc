@@ -23,6 +23,8 @@
     BOOL compareFills,compareParticles,compareParticleDepth;
     id<MTLTexture> particleSrgb;
     NSUInteger particleFirst,particleDual;
+    NSMutableIndexSet *overlaySingle,*overlayDual;
+    NSMapTable<id<MTLRenderPipelineState>,id<MTLRenderPipelineState>> *overlayPipelines;
     id<MTLRenderPipelineState> splitFill;
     NSUInteger exposureStart[2],exposureEnd[2];
     id<MTLComputePipelineState> exposurePipeline;

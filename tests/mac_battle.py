@@ -890,6 +890,7 @@ FIXED_POST_BYTES = {
     "fills": 640*360*8,
     "particles": 640*360*12,
     "particle-depth": 640*360*13,
+    "overlay": 1280*720*13,
 }
 
 
@@ -952,9 +953,17 @@ def fixed_receipt(lines, window, control=None):
         elif control in FIXED_POST_BYTES:
             name = "copies" if control == "grade" else "joins"
             suffix = r" indexed=([01]) dual=([01])" if control == "particles" else ""
-            row = take(rf"fixed {control}={job} {name}=([01]) bytes=(\d+) colorViews=(\d+)" + suffix)
+            count_pattern = r"(\d+)" if control == "overlay" else "([01])"
+            if control == "overlay":
+                suffix = r" single=(\d+) dual=(\d+)"
+            row = take(rf"fixed {control}={job} {name}={count_pattern} bytes=(\d+) colorViews=(\d+)" + suffix)
             changes, checked, views, *steps = map(int, row.groups())
-            if steps:
+            if control == "overlay":
+                single, dual = steps
+                if (bool(changes) != bool(single) or not changes <= single <= changes+dual or dual > single
+                        or changes > passes or changes+single+dual > draws):
+                    raise ValueError(f"invalid overlay boundaries for job {job}")
+            elif steps:
                 indexed, dual = steps
                 if not dual <= indexed <= changes or draws < 2*changes + indexed:
                     raise ValueError(f"invalid particle boundaries for job {job}")
@@ -1012,7 +1021,9 @@ def fixed_receipt(lines, window, control=None):
                               attachment_bytes=checked, scene_bindings=binds)
         elif control in FIXED_POST_BYTES:
             frames[-1].update(color_views=views, attachment_bytes=checked, scene_bindings=binds)
-            if steps:
+            if control == "overlay":
+                frames[-1].update(single=single, dual=dual)
+            elif steps:
                 frames[-1].update(indexed=indexed, dual=dual)
         elif control == "motion":
             frames[-1].update(motion_inputs=inputs, attachment_bytes=checked, scene_bindings=binds)
@@ -1344,7 +1355,7 @@ def add_fixed_controls(parser, modes=None):
     if modes is None:
         modes = parser
     modes.add_argument("--fixed-control", choices=["isolate", "verify", "loads", "motion", "depth", "depth-aa", *FIXED_POST_BYTES],
-                       help="isolate scene noise, verify fixed inputs, compare color loads, motion, output, fill, particle, particle depth or exposure joins, color grading or direct depth (depth-aa repeats the original)")
+                       help="isolate scene noise, verify fixed inputs, compare color loads, motion, output, fill, particle, particle depth, overlay or exposure joins, color grading or direct depth (depth-aa repeats the original)")
     parser.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
                         help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
 

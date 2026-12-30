@@ -847,6 +847,23 @@ static BOOL g3LandParticleDepth(G3Pass *batch,id<MTLTexture> first,id<MTLTexture
     return YES;
 }
 
+// A single-output overlay PSO can leave RT1 attached only while its
+// inputs are independent of both colors and both depth/stencil planes.
+- (BOOL)overlayInputs:(const G3Stage *)stage {
+    G3Pass *p=_pass;
+    if (!stage->images || G3_SURFACE_GET(p->secondAddress)!=p.secondary) return NO;
+    uintptr_t z=p->depthAddress,s=[_stencilAddresses[@(z)] unsignedLongLongValue];
+    for (unsigned i=0;i<stage->images;i++) {
+        const uint32_t *t=stage->descriptors+stage->imageAt[i];
+        uintptr_t a=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
+        NSUInteger bytes=g3OverlayMaterialBytes(t);
+        if (!bytes || gow3_ios_slot(a)!=16 || G3_SURFACE_GET(a) ||
+            ![_replay motionMaterial:a bytes:bytes color:p->colorAddress depth:z stencil:s] ||
+            ![_replay motionMaterial:a bytes:bytes color:p->secondAddress depth:z stencil:s]) return NO;
+    }
+    return YES;
+}
+
 // RT1 is already attached during the single-output draws. Check both
 // destinations, including the whole guest BC chain before mip reduction.
 - (BOOL)particleInput:(const G3Draw *)draw fragment:(const G3Stage *)stage dual:(BOOL)dual {
@@ -856,12 +873,8 @@ static BOOL g3LandParticleDepth(G3Pass *batch,id<MTLTexture> first,id<MTLTexture
     } else if (draw->vs!=UINT64_C(0x30e354c9bbe4f109) || draw->ps!=UINT64_C(0x30e354c9fa8dbe71)) return NO;
     const uint32_t *t=stage->descriptors+stage->imageAt[0];
     uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
-    unsigned w=(t[2]&16383)+1,h=((t[2]>>14)&16383)+1,pitch=((t[4]>>13)&16383)+1;
-    unsigned levels=1+((t[3]>>16)&15),fmt=(t[1]>>20)&63;
-    if ((t[3]>>28)!=9 || ((t[3]>>20)&31)!=13 || (t[3]&0xf000) || (fmt!=35 && fmt!=37) ||
-        pitch<w || pitch>8192 || h>8192 || levels>32-__builtin_clz(w|h) ||
-        gow3_ios_slot(address)!=16 || G3_SURFACE_GET(address)) return NO;
-    NSUInteger bytes=g3BCChainBytes(pitch,h,fmt==35 ? 8 : 16,levels,1);
+    NSUInteger bytes=g3OverlayMaterialBytes(t);
+    if ((t[3]>>28)!=9 || !bytes || gow3_ios_slot(address)!=16 || G3_SURFACE_GET(address)) return NO;
     uintptr_t z=_pass->depthAddress,s=[_stencilAddresses[@(z)] unsignedLongLongValue];
     return [_replay motionMaterial:address bytes:bytes color:_pass->colorAddress depth:z stencil:s] &&
            [_replay motionMaterial:address bytes:bytes color:_pass->secondAddress depth:z stencil:s];
@@ -1290,7 +1303,7 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     if (_pass) {
         G3Reason reason=G3PassCount;
         BOOL particles=_pass->particlePrefix && !_pass->particleDual;
-        BOOL omitSecond=particles && !second;
+        BOOL omitSecond=(particles || _pass->overlayPair) && !second;
         if (_pass.base!=base || _pass.depth!=depth || _pass.format!=format ||
             (!omitSecond && (_pass.secondary!=secondary || _pass.format2!=second.pixelFormat)) ||
             _pass.stencil!=stencil ||
@@ -1309,6 +1322,13 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                  ((G3PredicateDraws *)_pass->predicateArgs.contents)->used>=G3PredicateLimit)) reason=G3Query;
         // The first indexed draw inherits only the attachments. Do not
         // bridge a change of guest owner or a texture dependency here.
+        else if (_pass->overlayPair && (slot!=16 || _pass->colorAddress!=draw->address ||
+                 _pass->depthAddress!=((uintptr_t)c[0x14]<<8) ||
+                 (second && _pass->secondAddress!=((uintptr_t)c[0x327]<<8)) ||
+                 (control!=0x36 && control!=0x32) || mask!=(second ? 255 : 15) ||
+                 vertex.images || draw->gpu_predicate || draw->samples_passed ||
+                 (_pass->overlaySingle!=(second==nil) && _replay.shouldSubmit) ||
+                 ![self overlayInputs:&fragment])) reason=G3Hazard;
         else if (particles && (slot!=16 || _pass->colorAddress!=draw->address ||
                  _pass->depthAddress!=((uintptr_t)c[0x14]<<8) ||
                  (second && _pass->secondAddress!=((uintptr_t)c[0x327]<<8)) ||
@@ -1383,6 +1403,15 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         batch.format2=second.pixelFormat;
         batch.stencil=stencil;
         batch->stencilOnly=stencilOnly;
+        // The late overlay starts with a full depth/stencil clear and a
+        // dual-output draw. Keep both color stores even if RT1 goes idle.
+        batch->overlayPair=second && _pendingDepth && depth && slot==16 && mask==255 &&
+            (control==0x36 || control==0x32) && !feedback && !vertex.images &&
+            !draw->gpu_predicate && !draw->samples_passed && !liveVS && !livePS &&
+            format==MTLPixelFormatBGRA8Unorm && batch.format2==format && samples==1 &&
+            base!=secondary && target.width==1280 && target.height==720 &&
+            ((draw->vs==0x423cbad4798c023dULL && draw->ps==0x423cbad4a8ceedf0ULL) ||
+             (draw->vs==0x6247c40c7100f5f3ULL && draw->ps==0x6247c40ce8256acdULL));
     }
     NSMutableArray *objects=batch.objects;
     id<MTLResidencySet> set=batch.set;
@@ -1461,8 +1490,9 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
         }
     }
 #endif
+    BOOL preserveSecond=batch->overlayPair && !second;
     G3PipelineKey key={.vs=draw->vs,.ps=draw->ps,.variant=variantIndex|(fragmentVariant<<8),.clip=adjusted,
-                      .format=(uint32_t)format,.second=(uint32_t)second.pixelFormat,.samples=(uint32_t)samples,
+                      .format=(uint32_t)format,.second=(uint32_t)(preserveSecond ? batch.format2 : second.pixelFormat),.samples=(uint32_t)samples,
                       .blend=c[0x1e0],.blend2=c[0x1e1],.mask=mask};
     uint64_t streamAddress[12];
     G3Grade grade=G3GradeOff;
@@ -1653,7 +1683,12 @@ retryPipeline:
         state.rasterSampleCount=samples;
         state.colorAttachments[0].pixelFormat=format;
         if (color && !g3Blend(state.colorAttachments[0],c[0x1e0],mask)) return g3DrawError(draw,G3IxPrimaryBlend,__LINE__);
-        if (second) {
+        if (preserveSecond) {
+            // A guest mask of 0x0f does not guarantee a single shader
+            // export. Explicitly disable writes to the retained plane.
+            state.colorAttachments[1].pixelFormat=batch.format2;
+            state.colorAttachments[1].writeMask=MTLColorWriteMaskNone;
+        } else if (second) {
             state.colorAttachments[1].pixelFormat=second.pixelFormat;
             if (!g3Blend(state.colorAttachments[1],c[0x1e1],mask>>4)) return g3DrawError(draw,G3IxSecondaryBlend,__LINE__);
         }
@@ -1711,6 +1746,12 @@ retryPipeline:
             entry->reduceTextures=g3FilteredFragment(draw->shader+8,draw->ps,g3Read);
 #endif
 #if defined(G3_HOST_EOP_PROBE)
+        if (preserveSecond && g3FixedCompareOverlay()) {
+            MTL4RenderPipelineDescriptor *alt=[state copy];
+            alt.colorAttachments[1]=[MTL4RenderPipelineColorAttachmentDescriptor new];
+            entry->splitOverlayPipeline=[_pipelineCache compileDirectRenderDescriptor:alt error:error];
+            if (!entry->splitOverlayPipeline) return g3DrawError(draw,G3IxPipeline,__LINE__);
+        }
         if ((draw->ps==rayFilter || draw->ps==rayRadial) && getenv("G3_RAY_LIBRARY")) {
             RAY_CHECK(!livePS && !liveVS && g3EopTraceEnabled);
             if (!rayLibrary) {
@@ -1756,7 +1797,8 @@ retryPipeline:
     // state. Rebind as for a fresh encoder even when the table IDs match.
     BOOL afterMotion=batch->motionPrefix && !batch.draws;
     BOOL particleStep=batch->particlePrefix && !batch->particleDual && (!batch.draws || second);
-    g3PrepareDraw(!batch.encoder || afterMotion || particleStep,v,f);
+    BOOL overlayStep=batch->overlayPair && batch->overlaySingle!=(second==nil);
+    g3PrepareDraw(!batch.encoder || afterMotion || particleStep || overlayStep,v,f);
     if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
     for (unsigned i=0;i<vertex.attributeCount;i++) enc_r_vbuf_vb(nil,g3VertexSlot(i),streamAddress[i]);
 #if G3_AIR_NATIVE_UI_BINDINGS
@@ -1881,12 +1923,17 @@ retryPipeline:
         if (phase==1 || phase==2) pipeline=entry->rayPipeline;
     }
 #endif
+#if defined(G3_HOST_EOP_PROBE)
+    if (preserveSecond && pipeline!=g_enc_pso) g3FixedOverlayPipeline(pipeline,entry->splitOverlayPipeline);
+#endif
     if (pipeline!=g_enc_pso) [objects addObject:pipeline];
     if (depthState && depthState!=g_enc_dss) [objects addObject:depthState];
-    if (afterMotion || particleStep) {
+    if (afterMotion || particleStep || overlayStep) {
+        if (overlayStep) batch->overlaySingle=!second;
         if (particleStep && second) batch->particleDual=YES;
 #if defined(G3_HOST_EOP_PROBE)
         if (afterMotion) g3FixedMotionJoin(batch.commands,fragment.images);
+        else if (overlayStep) g3FixedOverlayStep(batch.commands,second!=nil);
         else g3FixedParticleStep(batch.commands,second!=nil);
 #endif
         [objects addObject:v];
@@ -2215,6 +2262,7 @@ retryPipeline:
 #endif
     G3_GRAPH(if (draw->gpu_predicate)
                  fprintf(g3GraphFile,"predicate %u %u\n",g3GraphBuffer(batch.predicateCounts),_predicateSlot));
+    G3_GRAPH(if (overlayStep) fprintf(g3GraphFile,"overlay %u\n",second ? 2u : 1u));
     G3_GRAPH(fprintf(g3GraphFile,"draw %016llx %016llx %u %u %u %u\n",
                      (unsigned long long)draw->vs,(unsigned long long)draw->ps,
                      (unsigned)draw->index_count,(unsigned)draw->instances,

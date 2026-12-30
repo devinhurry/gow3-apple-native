@@ -54,6 +54,28 @@ void g3FixedParticleStep(id<MTL4CommandBuffer> commands,BOOL dual) {
     });
 }
 
+BOOL g3FixedCompareOverlay(void) {
+    const char *mode=getenv("G3_FIXED_CONTROL");
+    return mode && !strcmp(mode,"overlay");
+}
+
+void g3FixedOverlayPipeline(id<MTLRenderPipelineState> merged,id<MTLRenderPipelineState> split) {
+    if (!fixedFrame || !fixedFrame->overlaySingle) return;
+    FIXED_REQUIRE(merged && split);
+    [fixedFrame->overlayPipelines setObject:split forKey:merged];
+}
+
+// The next two commands rebind the vertex and fragment tables, just as
+// they would after the original change of render targets.
+void g3FixedOverlayStep(id<MTL4CommandBuffer> commands,BOOL dual) {
+    if (!fixedFrame || !fixedFrame->overlaySingle) return;
+    rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
+        (void)cb;
+        G3FixedFrame *f=fixedFrame;
+        [(dual ? f->overlayDual : f->overlaySingle) addIndex:f->calls.length/sizeof(rec_t)];
+    });
+}
+
 BOOL g3FixedCompareFills(void) {
     return fixedFrame && fixedFrame->compareFills;
 }
@@ -78,7 +100,7 @@ static BOOL fixedOutputBarrier(rec_t call) {
 BOOL g3FixedUsesPostColor(void) {
     G3FixedFrame *f=fixedFrame;
     return f && (f->depthPosts || f->compareGrade || f->compareOutput || f->compareExposure ||
-                 f->compareFills || f->compareParticles || f->compareParticleDepth);
+                 f->compareFills || f->compareParticles || f->compareParticleDepth || f->overlaySingle);
 }
 
 BOOL g3FixedCompareExposure(void) {
@@ -298,7 +320,8 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         const char *mode=getenv("G3_FIXED_CONTROL");
         FIXED_REQUIRE(!mode || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
                       !strcmp(mode,"grade") || !strcmp(mode,"output") || !strcmp(mode,"exposure") || !strcmp(mode,"fills") ||
-                      !strcmp(mode,"particles") || !strcmp(mode,"particle-depth") || fixedDepthMode(mode));
+                      !strcmp(mode,"particles") || !strcmp(mode,"particle-depth") || !strcmp(mode,"overlay") ||
+                      fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
         anchor=job;
@@ -312,6 +335,11 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     f->compareExposure=control && !strcmp(control,"exposure");
     f->compareParticleDepth=control && !strcmp(control,"particle-depth");
     f->compareParticles=control && !strcmp(control,"particles");
+    if (control && !strcmp(control,"overlay")) {
+        f->overlaySingle=[NSMutableIndexSet indexSet];
+        f->overlayDual=[NSMutableIndexSet indexSet];
+        f->overlayPipelines=[NSMapTable strongToStrongObjectsMapTable];
+    }
     f->compareFills=control && !strcmp(control,"fills");
     f->compareOutput=control && !strcmp(control,"output");
     f->compareGrade=control && !strcmp(control,"grade");
@@ -396,9 +424,9 @@ static void fixedPostRead(id<MTL4CommandBuffer> cb,MTL4RenderPassDescriptor *pas
     FIXED_REQUIRE(copy);
     orderedCompute(copy);
     BOOL motion=fixedFrame->motionPasses || fixedFrame->depthPosts;
-    BOOL particles=fixedFrame->compareParticles || fixedFrame->compareParticleDepth;
+    BOOL particles=fixedFrame->compareParticles || fixedFrame->compareParticleDepth || fixedFrame->overlaySingle;
     unsigned colors=motion ? 1 : 2;
-    unsigned planes=fixedFrame->compareParticleDepth ? 4 : (motion || particles ? 3 : 2);
+    unsigned planes=(fixedFrame->compareParticleDepth || fixedFrame->overlaySingle) ? 4 : (motion || particles ? 3 : 2);
     for (unsigned i=0;i<planes;++i) {
         MTLRenderPassAttachmentDescriptor *a=i<colors ? pass.colorAttachments[i] :
             i==colors ? pass.depthAttachment : pass.stencilAttachment;
@@ -465,6 +493,9 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
     unsigned n=0,changed=0;
     MTL4RenderPassDescriptor *inspect=nil,*motion=nil;
     MTL4RenderPassDescriptor *fills=nil,*particles=nil,*particleDepth=nil;
+    MTL4RenderPassDescriptor *overlay=nil;
+    BOOL splitOverlay=NO,singleOutput=NO;
+    NSUInteger overlaySteps=0;
     unsigned depthDraws=0,particleStores=0;
     unsigned fillDraws=0;
     BOOL remapped=NO;
@@ -484,6 +515,62 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
             [cb beginCommandBufferWithAllocator:allocator];
             [cb useResidencySet:set];
             g_rx_cb=cb;
+        }
+        if (f->overlaySingle) {
+            if (r.op==RO_RE_BEGIN) overlay=rec_id(r.a[0]);
+            BOOL single=[f->overlaySingle containsIndex:i];
+            if (single || [f->overlayDual containsIndex:i]) {
+                FIXED_REQUIRE(overlay && g_rx_enc && single!=singleOutput &&
+                              r.op==RO_R_TABLE && r.a[1]==MTLRenderStageVertex &&
+                              i+1<f->calls.length/sizeof(rec_t) && calls[i+1].op==RO_R_TABLE &&
+                              calls[i+1].a[1]==MTLRenderStageFragment &&
+                              !overlay.visibilityResultBuffer && overlay.depthAttachment.texture &&
+                              overlay.stencilAttachment.texture==overlay.depthAttachment.texture &&
+                              overlay.depthAttachment.loadAction==MTLLoadActionClear &&
+                              overlay.stencilAttachment.loadAction==MTLLoadActionClear &&
+                              overlay.colorAttachments[0].loadAction==MTLLoadActionLoad &&
+                              overlay.colorAttachments[1].loadAction==MTLLoadActionLoad &&
+                              overlay.colorAttachments[0].texture.pixelFormat==MTLPixelFormatBGRA8Unorm &&
+                              overlay.colorAttachments[1].texture.pixelFormat==MTLPixelFormatBGRA8Unorm);
+                if (!splitOverlay) {
+                    ++changed;
+                    if (outputs) inspect=overlay;
+                }
+                if (!variant) {
+                    // A closes the previous pass, including the
+                    // initial stencil clear. Later draws only use depth.
+                    id<MTL4RenderCommandEncoder> e=g_rx_enc;
+                    [e setDepthStoreAction:MTLStoreActionStore];
+                    if (!splitOverlay)
+                        [e setStencilStoreAction:MTLStoreActionStore];
+                    [e endEncoding];
+                    MTL4RenderPassDescriptor *next=[overlay copy];
+                    next.stencilAttachment.texture=nil;
+                    next.depthAttachment.loadAction=MTLLoadActionLoad;
+                    next.colorAttachments[0].loadAction=MTLLoadActionLoad;
+                    if (single) next.colorAttachments[1].texture=nil;
+                    else next.colorAttachments[1].loadAction=MTLLoadActionLoad;
+                    g_rx_enc=[(id<MTL4CommandBuffer>)g_rx_cb renderCommandEncoderWithDescriptor:next];
+                    FIXED_REQUIRE(g_rx_enc);
+                    g3OrderDraw(g_rx_enc,YES);
+                }
+                singleOutput=single;
+                splitOverlay=YES;
+                ++overlaySteps;
+            }
+            if (singleOutput && r.op==RO_R_PSO) {
+                id<MTLRenderPipelineState> split=[f->overlayPipelines objectForKey:rec_id(r.a[0])];
+                FIXED_REQUIRE(split);
+                if (!variant) r.a[0]=(uintptr_t)(__bridge void *)split;
+            }
+            if (splitOverlay && (r.op==RO_R_STORE_S || r.op==RO_R_STORE_D)) {
+                FIXED_REQUIRE(r.a[0]==MTLStoreActionStore);
+                if (!variant && r.op==RO_R_STORE_S) continue;
+            }
+            if (r.op==RO_END) {
+                overlay=nil;
+                splitOverlay=singleOutput=NO;
+            }
         }
         // A restores the original depth-only encoder and loads its result
         // into the mapped pair. Keep the stencil store on the first encoder.
@@ -821,6 +908,7 @@ static double fixedPlay(BOOL variant,BOOL raw,id<MTLResidencySet> set,unsigned *
     }
     FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n+(variant && f->outputTarget)==f->buffers && !inspect && !motion && !fills && !particles && !particleDepth && !post && !nextPost);
     if (g3FixedUsesPostColor()) FIXED_REQUIRE(f->postSeen==(f->scene ? 14 : 0));
+    if (f->overlaySingle) FIXED_REQUIRE(overlaySteps==f->overlaySingle.count+f->overlayDual.count);
     if (outputs) [set commit];
     g_rx_cb=previous;
     *variants=changed;
@@ -896,7 +984,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         NSMutableArray *outputs=compare && i<2 ? [NSMutableArray array] : nil;
         double ms=fixedPlay(variant,raw,set,&changed,&sceneBindings,outputs);
         if (outputs) {
-            NSUInteger expected=f->compareParticleDepth ? 4*changed :
+            NSUInteger expected=(f->compareParticleDepth || f->overlaySingle) ? 4*changed :
                                 (checkPlanes || f->compareParticles) ? 3*changed : (f->compareExposure || f->compareFills) ? 2*changed :
                                 changed+f->loadCounts[G3CompositeColor];
             FIXED_REQUIRE(outputs.count==expected);
@@ -937,6 +1025,11 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         }
         fprintf(stderr,"fixed sample=%llu index=%u arm=%c variants=%u ms=%.6f equal=921600\n",
                 f->job,i,variant ? 'B' : 'A',variants,ms);
+    }
+    if (f->overlaySingle) {
+        FIXED_REQUIRE(checked==variants*13ull*1280*720);
+        fprintf(stderr,"fixed overlay=%llu joins=%u bytes=%lu colorViews=%u single=%lu dual=%lu\n",
+                f->job,variants,checked,__builtin_popcount(f->postSeen),f->overlaySingle.count,f->overlayDual.count);
     }
     if (f->compareParticleDepth) {
         FIXED_REQUIRE(variants<=1 && checked==variants*13u*640*360);

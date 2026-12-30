@@ -70,6 +70,12 @@ def read_trace(lines):
         elif token == "predicate":
             require(node and "pending" not in node, error)
             node["pending"] = list(map(int, args))
+        elif token == "overlay":
+            require(node and node["kind"] == "R" and node["draws"] and len(args) == 1, error)
+            switches = node.setdefault("overlay", [])
+            index = len(node["draws"])
+            require(int(args[0]) == 1 + len(switches) % 2 and (not switches or switches[-1][0] < index), error)
+            switches.append((index, int(args[0])))
         elif token == "draw":
             require(node and node["kind"] == "R", error)
             vs, ps, indices, instances, query, predicate = args
@@ -288,6 +294,21 @@ def stage(n, main_colors):
                 "depth-only": "深度提取", "predicate": "绘制条件计算"}.get(program["op"], "计算")
     colors = [i for i in images if i["role"] == "color"]
     depth = next((i for i in images if i["role"] == "depth"), None)
+    if n.get("overlay"):
+        stencil = next((i for i in images if i["role"] == "stencil"), None)
+        roots = {i["root"] for i in colors}
+        require(n["draws"] and (n["draws"][0]["vs"], shader) in
+                {("423cbad4798c023d", "423cbad4a8ceedf0"), ("6247c40c7100f5f3", "6247c40ce8256acd")} and
+                n["overlay"][-1][0] < n["count"] and len(colors) == len(roots) == 2 and
+                {i["slot"] for i in colors} == {0, 1} and
+                all(i["format"] == 80 and i["load"] == i["store"] == 1 for i in colors) and
+                depth and stencil and depth["root"] == stencil["root"] and depth["root"] not in roots and
+                depth["load"] == stencil["load"] == 2 and depth["format"] == 260 and
+                all((i["width"], i["height"], i["samples"]) == (1280, 720, 1) for i in colors+[depth]) and
+                all(not d["predicate"] and not d["query"] and
+                    all(b["root"] not in roots and b["root"] != depth["root"] for b in d["bindings"])
+                    for d in n["draws"]), "Invalid overlay attachment transition")
+        return "末段叠加（保留双目标）"
     if not n["count"]:
         return "多采样解析" if any(i["role"] == "resolve" for i in images) else "清屏"
     if program.get("op") == "resize":

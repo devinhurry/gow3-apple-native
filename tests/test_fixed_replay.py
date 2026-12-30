@@ -67,6 +67,26 @@ class FixedReplay(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "grade")
 
+    def test_overlay_counts_whole_passes_and_ordered_switches(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                n = int(job == "3675")
+                lines.append(f"fixed overlay={job} joins={n} bytes={n*11980800} colorViews=3 single={2*n} dual={n}")
+            lines.append(line.replace("variants=5", "variants=1"))
+        window = [675, 30, 2, 2]
+        text = "\n".join(lines)
+        receipt = battle.fixed_receipt(lines, window, "overlay")
+        self.assertEqual(receipt["active"]["frames"], 1)
+        self.assertEqual(receipt["frames"][0]["single"], 2)
+        self.assertEqual(receipt["frames"][0]["dual"], 1)
+        for old, new in (("bytes=11980800", "bytes=11059200"), ("draws=5", "draws=3"),
+                         ("single=2", "single=0"), ("dual=1", "dual=0"), ("dual=1", "dual=3"),
+                         ("single=0 dual=0", "single=1 dual=1"), ("colorViews=3", "colorViews=2")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                battle.fixed_receipt(text.replace(old, new, 1).splitlines(), window, "overlay")
+
     def test_particle_depth_includes_stencil_and_requires_three_draws(self):
         lines = []
         for line in recording():
