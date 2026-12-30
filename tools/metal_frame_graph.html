@@ -104,6 +104,7 @@ function select(i,scroll){
  const group=data.groups.find(g=>g.stage===n.stage);
  const siblings=group?.ids.map(id=>'<button style="padding:3px 8px" data-id="'+id+'">'+human(id)+'</button>').join('')||'';
  $('detail').innerHTML='<h2>'+human(i)+'　'+esc(n.stage)+'</h2>'+(i===end?'': '<div class="muted">分段 '+n.segment+' · '+esc(data.commits[n.segment])+'　结束原因 '+esc(n.break||'—')+'<br>开始 '+fmt(n.start)+' µs　时长 '+fmt(n.us)+' µs</div>')+(group?.ids.length>1?'<h3>同阶段通道</h3>'+siblings:'')+'<h3>帧内依赖</h3>'+(links||'未观察到')+'<h3>附件和显式纹理</h3>'+images+
+ (n.quads?'<h3>交错顶点</h3><code>'+n.quads+' 笔 · 每笔 6 个顶点，7 个属性共用 1 个缓冲</code>':'')+
  (n.overlay?'<h3>颜色写入范围</h3>'+[[0,2],...n.overlay].map(([start,count],j)=>{
     const last=n.overlay[j]?.[0]??n.count;
     const range=last===start+1?last:(start+1)+'–'+last;

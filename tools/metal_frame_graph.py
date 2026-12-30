@@ -70,6 +70,9 @@ def read_trace(lines):
         elif token == "predicate":
             require(node and "pending" not in node, error)
             node["pending"] = list(map(int, args))
+        elif token == "quad":
+            require(node and node["kind"] == "R" and not args and "packed" not in node, error)
+            node["packed"] = True
         elif token == "overlay":
             require(node and node["kind"] == "R" and node["draws"] and len(args) == 1, error)
             switches = node.setdefault("overlay", [])
@@ -83,6 +86,11 @@ def read_trace(lines):
             require(bool(counter) == bool(int(predicate)), error)
             node["draws"].append(dict(counter=counter, vs=vs, ps=ps, indices=int(indices), instances=int(instances),
                                       query=int(query), predicate=int(predicate), bindings=bindings))
+            if node.pop("packed", False):
+                require((vs, ps) == ("558438755163cc2e", "55843875f540132a") and
+                        (indices, instances, query, predicate) == ("6", "1", "0", "0"), error)
+                node["draws"][-1]["interleaved"] = True
+                node["quads"] = node.get("quads", 0) + 1
             bindings = []
         elif token == "break":
             require(node and node["draws"] and 0 <= int(args[0]) < len(BREAKS), error)
@@ -91,7 +99,7 @@ def read_trace(lines):
                 if im["role"] in ("depth", "stencil"):
                     im["store"] = 0 if int(args[1]) else 1
         elif token == "end":
-            require(node and node["id"] == int(args[0]) and "pending" not in node, error)
+            require(node and node["id"] == int(args[0]) and "pending" not in node and "packed" not in node, error)
             node["count"] = int(args[1])
             require(not node["draws"] or len(node["draws"]) == node["count"], error)
             node = None
@@ -294,6 +302,10 @@ def stage(n, main_colors):
                 "depth-only": "深度提取", "predicate": "绘制条件计算"}.get(program["op"], "计算")
     colors = [i for i in images if i["role"] == "color"]
     depth = next((i for i in images if i["role"] == "depth"), None)
+    if n.get("quads"):
+        require(colors and depth and all((i["width"], i["height"], i["samples"]) == (1280, 720, 1)
+                                         for i in colors+[depth]) and depth["format"] == 260 and
+                all(i["format"] == 80 for i in colors), "Invalid quad attachment layout")
     if n.get("overlay"):
         stencil = next((i for i in images if i["role"] == "stencil"), None)
         roots = {i["root"] for i in colors}
@@ -309,6 +321,8 @@ def stage(n, main_colors):
                     all(b["root"] not in roots and b["root"] != depth["root"] for b in d["bindings"])
                     for d in n["draws"]), "Invalid overlay attachment transition")
         return "末段叠加（保留双目标）"
+    if n.get("quads") == n["count"]:
+        return "末段四边形（交错顶点）"
     if not n["count"]:
         return "多采样解析" if any(i["role"] == "resolve" for i in images) else "清屏"
     if program.get("op") == "resize":

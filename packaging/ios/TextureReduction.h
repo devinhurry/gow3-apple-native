@@ -32,6 +32,19 @@ static inline size_t g3OverlayMaterialBytes(const uint32_t *t) {
     return g3BCChainBytes(pitch,h,fmt==35 ? 8 : 16,levels,type==11 ? 6 : 1);
 }
 
+// The late quad program uses two uncompressed 8x8-tiled planes and
+// one BC1 chain. Match each slot before using its full guest footprint.
+static inline size_t g3OverlayQuadBytes(const uint32_t *t,unsigned slot) {
+    if (slot>=3 || (t[3]>>28)!=9 || ((t[3]>>20)&31)!=13 || (t[3]&0xf000)) return 0;
+    unsigned fmt=(t[1]>>20)&63,num=(t[1]>>26)&15;
+    unsigned edge=slot==0 ? 8 : slot==1 ? 32 : 256;
+    if ((num!=0 && num!=9) || fmt!=(slot==0 ? 10u : slot==1 ? 35u : 1u) ||
+        (t[2]&16383)+1!=edge || ((t[2]>>14)&16383)+1!=edge ||
+        ((t[4]>>13)&16383)+1!=edge || ((t[3]>>16)&15)!=(slot==1 ? 4u : 0u)) return 0;
+    if (slot==1) return g3OverlayMaterialBytes(t);
+    return edge*edge*(slot==0 ? 4 : 1);
+}
+
 // Restrict reduced uploads to immutable, tiled, mipmapped 2D BC materials.
 // Base mip zero and both dimensions >= 512 match the guest layout we can skip.
 static inline bool g3ReducibleBC(const uint32_t *t) {

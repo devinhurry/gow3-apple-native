@@ -47,6 +47,9 @@ static int releasePressure(void) {
         assert(g3PsoResidentPut(&resident,&k,add(i),drop,NULL,NULL));
     }
     const G3PipelineKey keep=key(0);
+    G3PipelineKey packed=keep;
+    packed.interleavedQuad=1;
+    assert(!g3PsoResidentGet(&resident,&packed));
     Receipt *hold=g3PsoResidentGet(&resident,&keep);
     ++hold->refs;
     for(unsigned i=hot;i<churn;i++) {

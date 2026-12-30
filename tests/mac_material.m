@@ -404,6 +404,26 @@ static int checkFilteredBC(id<MTLDevice> device) {
     --t[2]; CHECK(!g3ReducibleBC(t)); ++t[2];
     const unsigned skip=17*16*1024,next=9*8*1024;
     CHECK(g3OverlayMaterialBytes(t)==skip+next+5*4*1024);
+    for (unsigned i=0;i<3;++i) {
+        uint32_t plane[8];
+        fillDescriptor(plane,(unsigned[]){10,35,1}[i],13);
+        unsigned edge=(unsigned[]){8,32,256}[i];
+        plane[2]=(edge-1)|((edge-1)<<14);
+        plane[4]=(edge-1)<<13;
+        if (i==1) plane[3]|=4u<<16;
+        const size_t expected[]={256,5*512,65536};
+        CHECK(g3OverlayQuadBytes(plane,i)==expected[i]);
+        CHECK(!g3OverlayQuadBytes(plane,(i+1)%3));
+        CHECK(!g3OverlayQuadBytes(plane,3));
+        plane[4]+=1u<<13;
+        CHECK(!g3OverlayQuadBytes(plane,i));
+        plane[4]-=1u<<13;
+        plane[3]^=1u<<16;
+        CHECK(!g3OverlayQuadBytes(plane,i));
+        plane[3]^=1u<<16;
+        plane[3]|=1u<<12;
+        CHECK(!g3OverlayQuadBytes(plane,i));
+    }
     uint32_t cube[8];
     memcpy(cube,t,sizeof(cube));
     cube[3]=(cube[3]&0x0fffffff)|(11u<<28);

@@ -67,6 +67,23 @@ class FixedReplay(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "grade")
 
+    def test_interleaved_quad_draws_and_plane_counts(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                n = int(job == "3675")
+                lines.append(f"fixed quads={job} joins={2*n} bytes={n*19353600} colorViews=3 draws={4*n} dual={n}")
+            lines.append(line.replace("variants=5", "variants=2"))
+        window = [675, 30, 2, 2]
+        result = battle.fixed_receipt(lines, window, "quads")
+        self.assertEqual(result["frames"][0]["quads"], 4)
+        self.assertEqual(result["frames"][0]["dual"], 1)
+        for old, new in (("bytes=19353600", "bytes=14745600"), ("draws=4", "draws=1"),
+                         ("draws=4", "draws=6"), ("dual=1", "dual=0"), ("draws=0 dual=0", "draws=1 dual=0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "quads")
+
     def test_overlay_counts_whole_passes_and_ordered_switches(self):
         lines = []
         for line in recording():

@@ -891,6 +891,7 @@ FIXED_POST_BYTES = {
     "particles": 640*360*12,
     "particle-depth": 640*360*13,
     "overlay": 1280*720*13,
+    "quads": 1280*720*8,
 }
 
 
@@ -953,12 +954,20 @@ def fixed_receipt(lines, window, control=None):
         elif control in FIXED_POST_BYTES:
             name = "copies" if control == "grade" else "joins"
             suffix = r" indexed=([01]) dual=([01])" if control == "particles" else ""
-            count_pattern = r"(\d+)" if control == "overlay" else "([01])"
+            count_pattern = r"(\d+)" if control in ("overlay", "quads") else "([01])"
             if control == "overlay":
                 suffix = r" single=(\d+) dual=(\d+)"
+            elif control == "quads":
+                suffix = r" draws=(\d+) dual=(\d+)"
             row = take(rf"fixed {control}={job} {name}={count_pattern} bytes=(\d+) colorViews=(\d+)" + suffix)
             changes, checked, views, *steps = map(int, row.groups())
-            if control == "overlay":
+            expected_bytes = changes*FIXED_POST_BYTES[control]
+            if control == "quads":
+                quads, dual = steps
+                if bool(changes) != bool(quads) or not dual <= changes <= min(quads, passes) or quads > draws:
+                    raise ValueError(f"invalid interleaved quad counts for job {job}")
+                expected_bytes += dual*1280*720*5
+            elif control == "overlay":
                 single, dual = steps
                 if (bool(changes) != bool(single) or not changes <= single <= changes+dual or dual > single
                         or changes > passes or changes+single+dual > draws):
@@ -972,7 +981,7 @@ def fixed_receipt(lines, window, control=None):
                 raise ValueError(f"missing fill strips for job {job}")
             if control == "particle-depth" and changes and draws < 3:
                 raise ValueError(f"missing depth or color strips for job {job}")
-            if views != 3*binds or variants != {changes} or checked != changes*FIXED_POST_BYTES[control]:
+            if views != 3*binds or variants != {changes} or checked != expected_bytes:
                 raise ValueError(f"inconsistent {control} comparison for job {job}")
             if control == "exposure" and changes and min(passes, draws) < 2:
                 raise ValueError(f"missing exposure reductions for job {job}")
@@ -1023,6 +1032,8 @@ def fixed_receipt(lines, window, control=None):
             frames[-1].update(color_views=views, attachment_bytes=checked, scene_bindings=binds)
             if control == "overlay":
                 frames[-1].update(single=single, dual=dual)
+            elif control == "quads":
+                frames[-1].update(quads=quads, dual=dual)
             elif steps:
                 frames[-1].update(indexed=indexed, dual=dual)
         elif control == "motion":
@@ -1355,7 +1366,7 @@ def add_fixed_controls(parser, modes=None):
     if modes is None:
         modes = parser
     modes.add_argument("--fixed-control", choices=["isolate", "verify", "loads", "motion", "depth", "depth-aa", *FIXED_POST_BYTES],
-                       help="isolate scene noise, verify fixed inputs, compare color loads, motion, output, fill, particle, particle depth, overlay or exposure joins, color grading or direct depth (depth-aa repeats the original)")
+                       help="isolate scene noise, verify fixed inputs, compare color loads, motion, output, fill, particle, particle depth, overlay, quad inputs or exposure joins, color grading or direct depth (depth-aa repeats the original)")
     parser.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
                         help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
 

@@ -3,6 +3,8 @@
 // between the PM4 producer and the Metal recorder at both job boundaries.
 #import "FixedReplay.h"
 #include "PostCoverage.h"
+#include "QuadInput.h"
+#include "VertexInput.h"
 
 @interface G3FixedDepth : NSObject {
 @public
@@ -25,6 +27,9 @@
     NSUInteger particleFirst,particleDual;
     NSMutableIndexSet *overlaySingle,*overlayDual;
     NSMapTable<id<MTLRenderPipelineState>,id<MTLRenderPipelineState>> *overlayPipelines;
+    NSMapTable<id<MTLRenderPipelineState>,id<MTLRenderPipelineState>> *quadPipelines;
+    NSMutableData *quadStreams;
+    unsigned quadDual;
     id<MTLRenderPipelineState> splitFill;
     NSUInteger exposureStart[2],exposureEnd[2];
     id<MTLComputePipelineState> exposurePipeline;

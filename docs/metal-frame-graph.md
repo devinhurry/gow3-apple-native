@@ -80,3 +80,5 @@ flowchart TD
 [阴影绘制的参数绑定](metal-stage-bindings.md)将绘制记录与管线反射对照，区分同一常量的别名和直接读取，减少不被着色器使用的地址写入。
 
 [末段叠加](metal-overlay-pass.md)保留两张颜色图。选中对应通道后，可按绘制序号查看哪些绘制只写 RT0，哪些同时写 RT0 和 RT1。
+
+[末段四边形](metal-overlay-quads.md)用一个交错顶点缓冲提供七个属性。详情栏显示每个通道实际走这一路径的绘制数，原始绘制记录包含 `interleaved` 标记。

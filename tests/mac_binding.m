@@ -15,6 +15,7 @@
 #include "TextureReduction.h"
 #include "BindingStage.inc"
 #include "VertexInput.h"
+#include "QuadInput.h"
 #include "GradeFetch.h"
 #include "DrawPsoKey.h"
 #include "PsoResident.h"
@@ -206,6 +207,26 @@ static void descriptor(uint32_t *d,uint32_t address) {
 int main(int argc,const char *argv[]) {
     @autoreleasepool {
         if (argc!=2) return 2;
+        G3Stage quad={.attributeCount=7};
+        const unsigned fields[]={0,8,20,28,36,0,0}, formats[]={11,13,11,11,13,14,14};
+        for (unsigned i=0;i<7;++i) {
+            uint32_t *a=quad.attributes[i];
+            a[0]=0x1000+fields[i]; a[1]=48<<16; a[2]=6; a[3]=(formats[i]<<15)|(7<<12);
+        }
+        CHECK(g3InterleavedQuad(&quad));
+        for (unsigned i=0;i<7;++i) {
+            G3Stage altered=quad;
+            altered.attributes[i][0]+=4;
+            CHECK(!g3InterleavedQuad(&altered));
+            altered=quad; altered.attributes[i][1]=52<<16;
+            CHECK(!g3InterleavedQuad(&altered));
+            altered=quad; altered.attributes[i][2]=5;
+            CHECK(!g3InterleavedQuad(&altered));
+            altered=quad; altered.attributes[i][3]^=1<<12;
+            CHECK(!g3InterleavedQuad(&altered));
+        }
+        quad.attributeCount=6;
+        CHECK(!g3InterleavedQuad(&quad));
         uint8_t fetch[]={0,0,0,0,0,4,5,6,1};
         CHECK(g3InputMatches(fetch,(10u<<15)|0x3ac));
         CHECK(!g3InputMatches(fetch,(10u<<15)|0x000));

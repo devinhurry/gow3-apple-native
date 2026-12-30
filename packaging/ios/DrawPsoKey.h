@@ -6,7 +6,9 @@
 // descriptor inputs are here. Fully initialize the bytes used by nvn_hmap.
 typedef struct {
     uint64_t vs,ps;
-    uint32_t variant,clip,format,second,samples,blend,blend2,mask;
+    uint32_t variant;
+    uint16_t clip,interleavedQuad;
+    uint32_t format,second,samples,blend,blend2,mask;
     uint32_t liveVS,livePS; // zero for an offline function, unique per screen otherwise
     uint32_t type[12],stride[12];
 } G3PipelineKey;

@@ -14,7 +14,7 @@ typedef struct {
 @public
     id<MTLRenderPipelineState> state,gradePipeline;
 #if defined(G3_HOST_EOP_PROBE)
-    id<MTLRenderPipelineState> rayPipeline,splitOverlayPipeline;
+    id<MTLRenderPipelineState> rayPipeline,splitOverlayPipeline,separateQuadPipeline;
 #endif
     G3CachedStage vertexPlan, fragmentPlan;
     BOOL reduceTextures;
@@ -36,6 +36,8 @@ __attribute__((objc_direct_members))
     BOOL motionPrefix; // draws counts indexed work only, for split scheduling
     BOOL particlePrefix,particleDual,depthPrefix;
     BOOL overlayPair,overlaySingle;
+    uintptr_t quadMaterials[3],quadStencil;
+    uint64_t quadGeneration;
     uintptr_t particleSource;
     BOOL (^openDepth)(G3Pass *,id<MTLTexture>,id<MTLTexture>);
     BOOL vertexImagesOrdered;

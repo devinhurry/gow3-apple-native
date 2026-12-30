@@ -37,6 +37,22 @@ def fixture(trace=TRACE, log=LOG):
 
 
 class FrameGraph(unittest.TestCase):
+    def test_quad_stream_marker_requires_exact_draw_and_attachments(self):
+        draw = "draw 558438755163cc2e 55843875f540132a 6 1 0 0"
+        trace = TRACE.replace("draw 0000000000000001 0000000000000002 3 1 0 0",
+                              "image depth 0 d d 0 0 8 4 1 1 260 1\nactions 0 0 1 1\nquad\n" + draw)
+        trace = trace.replace("8 4", "1280 720")
+        n = graph.read_trace(trace.splitlines())[50]["nodes"][1]
+        n["programs"] = [dict(op="first-ps", shader="55843875f540132a")]
+        self.assertTrue(n["draws"][0]["interleaved"])
+        self.assertEqual(graph.stage(n, set()), "末段四边形（交错顶点）")
+        n["images"][0]["samples"] = 2
+        with self.assertRaises(ValueError):
+            graph.stage(n, set())
+        for invalid in (draw.replace("6 1", "3 1"), draw.replace("5584", "5583"), "quad\n" + draw):
+            with self.assertRaises(ValueError):
+                graph.read_trace(trace.replace(draw, invalid).splitlines())
+
     def test_overlay_switches_keep_two_distinct_colors(self):
         draw = "draw 423cbad4798c023d 423cbad4a8ceedf0 3 1 0 0"
         trace = TRACE.replace("draw 0000000000000001 0000000000000002 3 1 0 0",
