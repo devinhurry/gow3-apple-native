@@ -1028,8 +1028,8 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
     anchor = int(take(rf"fixed anchor=(\d+) start={start} stride={stride} count={count} groups={groups}")[1])
     order = "AB" + "".join("BAAB" if i % 2 else "ABBA" for i in range(groups))
     graph_order = order if control == "graph" else None
-    if control in ("isolate", "verify", "graph", "depth-aa"):
-        order = ("RA" if control == "isolate" else "AA") * (1 + 2*groups)
+    if control in ("isolate", "origin", "verify", "graph", "depth-aa"):
+        order = ("RA" if control in ("isolate", "origin") else "AA") * (1 + 2*groups)
     frames = []
     for k in range(count):
         job = anchor + start + k * stride
@@ -1140,12 +1140,42 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
             if (variants != {total} or total > passes or checked < total + loads["composite"]
                     or loads["composite"] > binds or bool(total) != bool(checked) or (binds and not total)):
                 raise ValueError(f"inconsistent load action counts for job {job}")
+        elif control == "origin":
+            keys = ("products", "pass", "slot", "width", "height", "format", "delta", "draws", "hit",
+                    "before", "after", "vs", "ps", "images", "mips", "bc", "scene", "unique", "common")
+            pattern = rf"fixed origin={job}" + "".join(
+                rf" {key}=([0-9a-f]{{16}})" if key in ("vs", "ps") else rf" {key}=(\d+)" for key in keys)
+            origin = {key: value if key in ("vs", "ps") else int(value)
+                      for key, value in zip(keys, take(pattern).groups())}
+            take(rf"fixed end={job} sceneBindings=1")
+            w, h, hit = origin["width"], origin["height"], origin["hit"]
+            varied = bool(origin["delta"])
+            distances = [s["scene_live"] for s in raw]
+            if (bool(origin["products"]) != any(distances)
+                    or not max(distances) <= origin["unique"] <= min(921600, sum(distances))
+                    or origin["scene"] not in (0, 1) or (origin["scene"] and (w, h) != (1280, 720))
+                    or origin["common"] > min(origin["unique"], 4*origin["after"])*origin["scene"]
+                    or (not varied and any((w, h, origin["slot"], origin["format"])))
+                    or origin["products"] > 8*passes or origin["pass"] > passes or origin["slot"] >= 8
+                    or varied != bool(origin["pass"]) or varied != bool(w and h and origin["format"])
+                    or (varied and not origin["products"])
+                    or max(origin[k] for k in ("before", "after", "delta")) > w*h
+                    or not hit <= origin["draws"] <= draws or (hit and not varied)
+                    or bool(hit) != bool(origin["draws"]) or origin["images"] >= 2**32
+                    or (origin["mips"] | origin["bc"]) & ~origin["images"]
+                    or (not hit and any(int(origin[k], 16) if k in ("vs", "ps") else origin[k]
+                                        for k in ("before", "after", "vs", "ps", "images")))):
+                raise ValueError(f"inconsistent origin probe for job {job}")
+            origin["adjacent_change"] = not origin["before"] and bool(origin["after"])
+            origin["matched_change"] = origin["adjacent_change"] and bool(origin["common"])
         else:
             take(rf"fixed end={job} sceneBindings=1")
-        if control in ("isolate", "verify", "graph"):
+        if control in ("isolate", "origin", "verify", "graph"):
             if variants != {0}:
                 raise ValueError("unexpected ray pipeline during scene control")
             frames.append(dict(job=job, draws=draws, raw=raw))
+            if control == "origin":
+                frames[-1]["origin"] = origin
             if graph_order:
                 if len(restored) != 1:
                     raise ValueError("inconsistent graph control across repetitions")
@@ -1184,10 +1214,21 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
     if next(stream, None) is not None:
         raise ValueError("unexpected extra fixed replay records")
 
-    if control in ("isolate", "verify", "graph"):
+    if control in ("isolate", "origin", "verify", "graph"):
         repeats = [r for f in frames for r in f["raw"][1:]]
         raw = [r for f in frames for r in f["raw"]]
-        return dict(anchor=anchor, order=graph_order or order, frames=frames,
+        diagnosis = {}
+        if control == "origin":
+            probes = [f["origin"] for f in frames]
+            diagnosis["origin_summary"] = dict(
+                stable_jobs=sum(not p["products"] for p in probes),
+                unreproduced_jobs=sum(bool(p["products"]) and not p["delta"] for p in probes),
+                varying_jobs=sum(bool(p["delta"]) for p in probes),
+                adjacent_jobs=sum(p["adjacent_change"] for p in probes),
+                matched_jobs=sum(p["matched_change"] for p in probes),
+                unique_pixels=sum(p["unique"] for p in probes),
+                matched_pixels=sum(p["common"] for p in probes if p["matched_change"]))
+        return dict(anchor=anchor, order=graph_order or order, frames=frames, **diagnosis,
                     verified_pixels=order.count("A")*count*921600, raw_repeats=len(repeats),
                     changed_repeats=sum(bool(r["repeat"]) for r in repeats),
                     changed_pixels=sum(r["repeat"] for r in repeats),
@@ -1756,9 +1797,9 @@ def add_fixed_controls(parser, modes=None):
                       help="enable the streaming render graph and check operation receipts")
     if modes is None:
         modes = parser
-    choices = ["isolate", "verify", "clear", "loads", "motion", "depth", "depth-aa", "grade", "exposure", "output", "composite", "resolve", "shadow", "graph"]
+    choices = ["isolate", "origin", "verify", "clear", "loads", "motion", "depth", "depth-aa", "grade", "exposure", "output", "composite", "resolve", "shadow", "graph"]
     modes.add_argument("--fixed-control", choices=choices,
-                       help="isolate scene noise, verify fixed inputs, restore draw state, compare folded depth clears, color loads, motion, output or exposure joins, color grading, scene resolve, shadow tile resolve, composite or direct depth (depth-aa repeats the original)")
+                       help="isolate scene noise, trace varying color passes and draw prefixes, verify fixed inputs, restore draw state, compare folded depth clears, color loads, motion, output or exposure joins, color grading, scene resolve, shadow tile resolve, composite or direct depth (depth-aa repeats the original)")
     parser.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
                         help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
 

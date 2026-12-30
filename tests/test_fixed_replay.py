@@ -52,6 +52,58 @@ class FixedReplay(unittest.TestCase):
                             root / "tests/post_coverage.c", "-o", exe], check=True)
             subprocess.run([exe], check=True)
 
+    def test_origin_distinguishes_prefix_evidence_from_an_unstable_pass(self):
+        rows = []
+        for line in recording("isolate"):
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                before = int(job == "3705")
+                rows.append(f"fixed origin={job} products=4 pass=2 slot=0 width=1280 height=720 format=81 "
+                            f"delta=3 draws=4 hit=3 before={before} after=2 vs=00000000000000ae "
+                            "ps=0000000000000012 images=3 mips=2 bc=3 scene=1 unique=6 common=1")
+            rows.append(line)
+        window = [675, 30, 2, 2]
+        result = battle.fixed_receipt(rows, window, "origin")
+        self.assertEqual([f["origin"]["adjacent_change"] for f in result["frames"]], [True, False])
+        self.assertEqual([f["origin"]["matched_change"] for f in result["frames"]], [True, False])
+        self.assertEqual(result["origin_summary"], dict(stable_jobs=0, unreproduced_jobs=0, varying_jobs=2,
+                                                        adjacent_jobs=1, matched_jobs=1, unique_pixels=12,
+                                                        matched_pixels=1))
+        apart = battle.fixed_receipt([s.replace("common=1", "common=0") for s in rows], window, "origin")
+        self.assertFalse(apart["frames"][0]["origin"]["matched_change"])
+        for old, new in [("scene=1", "scene=0"), ("unique=6", "unique=3"), ("unique=6", "unique=21"),
+                         ("common=1", "common=7"), ("mips=2", "mips=4"), ("products=4", "products=0"), ("hit=3", "hit=5"),
+                         ("pass=2", "pass=4"), ("slot=0", "slot=8"), ("delta=3", "delta=921601"),
+                         ("before=1", "before=921601"), ("bc=3", "bc=8")]:
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                battle.fixed_receipt([s.replace(old, new) for s in rows], window, "origin")
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(list(recording("isolate")), window, "origin")
+
+    def test_origin_separates_stable_jobs_from_unreproduced_changes(self):
+        rows = []
+        for line in recording("isolate"):
+            if line.startswith("fixed raw=3675"):
+                line = line.replace("sceneRepeat=2", "sceneRepeat=0").replace("sceneLive=4", "sceneLive=0")
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                count = 0 if job == "3675" else 6
+                rows.append(f"fixed origin={job} products={count} pass=0 slot=0 width=0 height=0 format=0 "
+                            "delta=0 draws=0 hit=0 before=0 after=0 vs=0000000000000000 "
+                            f"ps=0000000000000000 images=0 mips=0 bc=0 scene=0 unique={count} common=0")
+            rows.append(line)
+        window = [675, 30, 2, 2]
+        result = battle.fixed_receipt(rows, window, "origin")
+        self.assertEqual(result["origin_summary"], dict(stable_jobs=1, unreproduced_jobs=1, varying_jobs=0,
+                                                        adjacent_jobs=0, matched_jobs=0, unique_pixels=6,
+                                                        matched_pixels=0))
+        frames = result["frames"]
+        self.assertEqual([f["origin"]["products"] for f in frames], [0, 6])
+        self.assertFalse(any(f["origin"]["matched_change"] for f in frames))
+        for key in ("slot", "width", "format", "height", "draws", "after", "common", "images", "unique"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                battle.fixed_receipt([s.replace(f" {key}=0", f" {key}=1") for s in rows], window, "origin")
+
     def test_clear_failure_does_not_count_as_success(self):
         lines = [f"fixed clear failure job=3675 index=1 arm=B plane={plane} mismatch=2 peak=14 "
                  "perArm=8 movingA=0 movingB=2 movingMismatch=1 stableSplit=0 stableVsLive=0"

@@ -361,7 +361,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         // The host checks the final sample against the selected window.
         FIXED_REQUIRE(start<=2820 && stride && count && count<=720 && groups && groups<=16);
         const char *mode=getenv("G3_FIXED_CONTROL");
-        FIXED_REQUIRE(!mode || !strcmp(mode,"clear") || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"graph") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
+        FIXED_REQUIRE(!mode || !strcmp(mode,"origin") || !strcmp(mode,"clear") || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"graph") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
                       !strcmp(mode,"grade") || !strcmp(mode,"composite") || !strcmp(mode,"resolve") || !strcmp(mode,"shadow") || !strcmp(mode,"output") || !strcmp(mode,"exposure") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
@@ -374,7 +374,8 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     G3FixedFrame *f=[G3FixedFrame new];
     const char *control=getenv("G3_FIXED_CONTROL");
     if (control && !strcmp(control,"clear")) f->foldedClears=[NSMutableIndexSet indexSet];
-    f->isolate=control && !strcmp(control,"isolate");
+    if (control && !strcmp(control,"origin")) f->originDraws=[NSMutableData data];
+    f->isolate=f->originDraws || (control && !strcmp(control,"isolate"));
     f->compareShadow=control && !strcmp(control,"shadow");
     f->compareResolve=f->compareShadow || (control && !strcmp(control,"resolve"));
     f->compareComposite=control && !strcmp(control,"composite");
@@ -976,6 +977,8 @@ static void fixedClearFailure(id<MTLResidencySet> set,id<MTLBuffer> live,id<MTLB
     g3RecordFatal("fixed clear comparison failed job=%llu index=%u",fixedFrame->job,index);
 }
 
+#include "FixedOrigin.inc"
+
 static void fixedFinish(id<MTLResidencySet> arena) {
     G3FixedFrame *f=fixedFrame;
     FIXED_REQUIRE(f && f->buffers && !g3RecFailed && f->dispatches==f->registered && f->initial.count==f->written.count);
@@ -1031,6 +1034,8 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     BOOL compareBytes=f->motionPasses || g3FixedUsesPostColor();
     BOOL compare=f->compareLoads || compareBytes;
     BOOL alternate=(!mode || compare || f->foldedClears) && !(mode && !strcmp(mode,"depth-aa"));
+    __attribute__((objc_precise_lifetime)) NSMutableData *sceneMask=f->originDraws ? [NSMutableData dataWithLength:bytes/4] : nil;
+    uint8_t *rawPixels=sceneMask.mutableBytes;
     NSMutableData *first=f->isolate ? [NSMutableData dataWithLength:readBytes] : nil;
     fprintf(stderr,"fixed frame=%llu commands=%lu buffers=%u passes=%u draws=%u dispatches=%u writes=%lu\n",
             f->job,f->calls.length/sizeof(rec_t),f->buffers,f->passes,f->draws,f->dispatches,f->written.count);
@@ -1094,7 +1099,10 @@ static void fixedFinish(id<MTLResidencySet> arena) {
                 liveDiff+=pixel[k]!=other[k];
                 unsigned scene=k+bytes/4;
                 sceneDiff+=base[scene]!=other[scene];
-                sceneLive+=pixel[scene]!=other[scene];
+                if (pixel[scene]!=other[scene]) {
+                    ++sceneLive;
+                    if (rawPixels) rawPixels[k]=1;
+                }
             }
             fprintf(stderr,"fixed raw=%llu index=%u repeat=%u live=%u sceneRepeat=%u sceneLive=%u\n",
                     f->job,i,diff,liveDiff,sceneDiff,sceneLive);
@@ -1172,6 +1180,10 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         FIXED_REQUIRE(variants==f->depthPosts.count && checked==(motion*640ul*360+(variants-motion)*1280ul*720)*9);
         fprintf(stderr,"fixed depth=%llu resolves=%lu motion=%u linear=%u bytes=%lu colorViews=%u samples=%u kept=%u\n",f->job,
                 f->depthComputes.count,motion,variants-motion,checked,__builtin_popcount(f->postSeen),samples,f->keptDepthComputes);
+    }
+    if (f->originDraws) {
+        FIXED_REQUIRE(rawPixels);
+        fixedTraceOrigin(set,rawPixels);
     }
     fixedCopy(live,YES,nil);
     fprintf(stderr,"fixed end=%llu sceneBindings=%u\n",f->job,binds);

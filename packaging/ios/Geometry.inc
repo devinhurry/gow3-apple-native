@@ -2278,6 +2278,19 @@ retryPipeline:
         if (!args) return g3DrawError(draw,G3IxPredicateArguments,__LINE__);
         if (_traceFetch) ++_indirectDraws;
     }
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3FixedTracingOrigin()) {
+        uint32_t images=g3Tables[1].drawImages,mips=0,bc=0;
+        for (uint32_t bits=images;bits;bits&=bits-1) {
+            unsigned i=__builtin_ctz(bits);
+            id<MTLTexture> image=g3Tables[1].textureOwners[i];
+            if (image.mipmapLevelCount>1) mips|=1u<<i;
+            if (image.pixelFormat>=MTLPixelFormatBC1_RGBA && image.pixelFormat<=MTLPixelFormatBC7_RGBAUnorm_sRGB)
+                bc|=1u<<i;
+        }
+        g3FixedOriginDraw(_replay.commands,draw->vs,draw->ps,images,mips,bc);
+    }
+#endif
     if (plan.native) {
         g3RGEncodeGeometry(encoder,draw,offsets,ib.gpuAddress,length,args);
     } else if (args) {

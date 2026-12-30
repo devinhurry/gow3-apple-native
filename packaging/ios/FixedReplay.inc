@@ -51,6 +51,7 @@ enum { G3FixedState=0x20000 };
     unsigned loadCounts[G3CoverageCount];
     unsigned groups,draws,passes,dispatches,buffers,registered;
     BOOL graphControl;
+    NSMutableData *originDraws;
     NSMutableData *calls;
     // The producer and recorder can append concurrently. Keep their
     // lifetimes separate until rec_drain has joined the two streams.
