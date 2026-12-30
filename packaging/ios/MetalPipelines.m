@@ -847,9 +847,70 @@ static char g3PsoWarmQueueKey;
     return [[self encodeCompute:d] isEqual:value] ? d : nil;
 }
 
+// validDescription: bounds each vector to 12 nonnegative integers <= 65535.
+// Emit the same compact JSON as Foundation without asking it to traverse up
+// to 270 boxed numbers for every lookup, including resident pipeline hits.
+static char *g3PsoNumbers(char *out, NSArray<NSNumber *> *vector, NSUInteger width) {
+    if (vector.count!=width) return NULL;
+    *out++='[';
+    for (NSNumber *field in vector) {
+        NSUInteger value=field.unsignedIntegerValue;
+        if (value>UINT16_MAX) return NULL;
+        if (value<10) {
+            *out++=(char)('0'+value);
+        } else {
+            char digits[5], *end=digits+sizeof(digits), *p=end;
+            do {
+                *--p=(char)('0'+value%10);
+                value/=10;
+            } while (value);
+            while (p!=end) *out++=*p++;
+        }
+        *out++=',';
+    }
+    out[-1]=']';
+    return out;
+}
+
+static NSData *g3RenderKeyData(NSArray *description) {
+    // Preserve Foundation's escaping of function IDs in the archive key.
+    NSData *functions=[NSJSONSerialization dataWithJSONObject:@[description[0],description[1]] options:0 error:nil];
+    if (!functions.length) return nil;
+    // Allow five digits and a delimiter per number, two bytes per vector
+    // (including its comma), three per enclosing table and the final ']'.
+    enum { misc=12, color=9, vertex=3, tables=3,
+           fields=misc+G3ColorSlots*color+2*G3VertexSlots*vertex,
+           vectors=1+G3ColorSlots+2*G3VertexSlots };
+    const NSUInteger widths[]={color,vertex,vertex};
+    const NSUInteger limits[]={G3ColorSlots,G3VertexSlots,G3VertexSlots};
+    char bytes[6*fields+2*vectors+3*tables+1];
+    bytes[0]=',';
+    char *p=g3PsoNumbers(bytes+1,description[2],misc);
+    if (!p) return nil;
+    for (NSUInteger i=0;i<tables;i++) {
+        NSArray *table=description[i+3];
+        if (table.count>limits[i]) return nil;
+        *p++=',';
+        *p++='[';
+        for (NSArray *row in table) {
+            p=g3PsoNumbers(p,row,widths[i]);
+            if (!p) return nil;
+            *p++=',';
+        }
+        if (p[-1]==',') --p;
+        *p++=']';
+    }
+    *p++=']';
+    NSMutableData *key=[NSMutableData dataWithCapacity:functions.length+(p-bytes)];
+    [key appendBytes:functions.bytes length:functions.length-1];
+    [key appendBytes:bytes length:p-bytes];
+    return key;
+}
+
 - (NSData *)descriptorKey:(NSString *)key description:(NSArray *)description {
     if (!g3String(key, 256, NO) || !description) return nil;
     // Caller labels (including post draw counts) never change Metal state.
+    if (description.count==6) return g3RenderKeyData(description);
     return [NSJSONSerialization dataWithJSONObject:description options:0 error:nil];
 }
 
@@ -994,7 +1055,8 @@ static NSArray *g3ReadRow(NSData *data,NSRange range) {
         for (NSValue *range in g3RowRanges(prior,header)) @autoreleasepool {
             NSArray *row=g3ReadRow(prior,range.rangeValue);
             if (!row || !g3String(row[0],256,NO)) continue;
-            NSData *desc=[self descriptorKey:row[0] description:row[1]];
+            // History rows here have only passed the outer TSV shape check.
+            NSData *desc=[NSJSONSerialization dataWithJSONObject:row[1] options:0 error:nil];
             if (!desc) continue;
             NSString *key=g3Digest(@[desc]);
             [_historyOrder removeObject:key];
