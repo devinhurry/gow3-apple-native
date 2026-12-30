@@ -77,8 +77,9 @@ void g3FixedDepthAccess(id<MTL4CommandBuffer> commands,BOOL direct);
 void g3FixedDepthPost(id<MTL4CommandBuffer> commands,id<MTLRenderPipelineState> pipeline,
                       id<MTLTexture> source,id<MTLTexture> stencil,id<MTLTexture> plane,id<MTLTexture> mask);
 BOOL g3FixedTracingOrigin(void);
+void g3FixedOriginSampler(id<MTLSamplerState> state,MTLSamplerDescriptor *descriptor);
 void g3FixedOriginDraw(id<MTL4CommandBuffer> commands,uint64_t vs,uint64_t ps,uint32_t images,
-                       uint32_t mips,uint32_t compressed);
+                       uint32_t mips,uint32_t compressed,NSDictionary *samplers);
 void g3FixedFoldedClear(id<MTL4CommandBuffer> commands);
 void g3FixedMotionJoin(id<MTL4CommandBuffer> commands,unsigned images);
 BOOL g3FixedPostLoad(id<MTL4CommandBuffer> commands,id<MTLTexture> target,unsigned kind);

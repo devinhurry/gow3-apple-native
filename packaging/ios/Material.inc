@@ -452,6 +452,9 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     d.lodMaxClamp=((s[1]>>12)&0xfff)/256.0f;
     d.supportArgumentBuffers=YES;
     sampler=[_device newSamplerStateWithDescriptor:d];
+#if defined(G3_HOST_EOP_PROBE)
+    if (sampler) g3FixedOriginSampler(sampler,d);
+#endif
     g3MaterialKeepSampler(&_samplerStates,s,sampler);
     return sampler;
 }

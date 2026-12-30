@@ -32,6 +32,9 @@ typedef struct {
     // batch.objects owns them until encoded; only compare identity in this pass.
     __unsafe_unretained id textureOwners[G3StageTextureLimit], samplerOwners[G3StageTextureLimit];
     uint32_t images, states, drawImages;
+#if defined(G3_HOST_EOP_PROBE)
+    uint32_t drawSamplers;
+#endif
     uint64_t graphKeys[G3StageTextureLimit];
 } G3TableShadow;
 _Static_assert(G3StageTextureLimit <= 32,"texture and sampler validity masks must fit");
@@ -41,6 +44,9 @@ static void g3PrepareDraw(BOOL newEncoder,id<MTL4ArgumentTable> v,id<MTL4Argumen
     // Valid slot masks span the encoder. A graph node sees only the slots
     // visited by this binding attempt, including hits in the shadow table.
     g3Tables[0].drawImages=g3Tables[1].drawImages=0;
+#if defined(G3_HOST_EOP_PROBE)
+    g3Tables[0].drawSamplers=g3Tables[1].drawSamplers=0;
+#endif
     uint64_t generation=runtime_memory_metal_generation();
     if (newEncoder) {
         g_ed.ok=0;
@@ -66,6 +72,9 @@ static BOOL g3TableImage(id<MTL4ArgumentTable> table,NSUInteger i,MTLResourceID 
     __unsafe_unretained id *owners=sampler ? state->samplerOwners : state->textureOwners;
     uint32_t bit=1u<<i;
     if (!sampler) state->drawImages|=bit;
+#if defined(G3_HOST_EOP_PROBE)
+    else state->drawSamplers|=bit;
+#endif
     if ((*valid&bit) && !memcmp(&last[i],&resource,sizeof(resource))) {
         if (owners[i]==owner) return NO;
         // Different Objective-C wrapper for the same ID must be retained (and

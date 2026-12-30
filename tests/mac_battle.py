@@ -24,7 +24,7 @@ metric proves unique game states or physical presentations.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, deque
 import hashlib
 import json
 import math
@@ -1017,10 +1017,10 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
             events.append(line.strip())
         if m := re.match(r"VideoOut guest-eop job=(\d+) .*?directMatch=(\d+)\b", line):
             direct[int(m[1])] += 1 if m[2] == "1" else 2
-    stream = iter(events)
+    stream = deque(events)
 
     def take(pattern):
-        text = next(stream, "")
+        text = stream.popleft() if stream else ""
         if not (match := re.fullmatch(pattern, text)):
             raise ValueError(f"incomplete or invalid fixed replay at {text!r}, expected {pattern}")
         return match
@@ -1141,8 +1141,21 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
                     or loads["composite"] > binds or bool(total) != bool(checked) or (binds and not total)):
                 raise ValueError(f"inconsistent load action counts for job {job}")
         elif control == "origin":
+            samplers = []
+            tested = 0
+            while stream and stream[0].startswith("fixed sampler="):
+                row = take(rf"fixed sampler={job} slot=(\d+) original=(\d+) limited=(\d+) "
+                           r"originalCommon=(\d+) limitedCommon=(\d+) split=(\d+)")
+                slot, original, limited, common_a, common_b, split = map(int, row.groups())
+                if (slot >= 32 or (samplers and slot <= samplers[-1]["slot"])
+                        or max(original, limited) > 4 or split > 921600
+                        or (common_a and not original) or (common_b and not limited)):
+                    raise ValueError(f"inconsistent sampler control for job {job}")
+                tested |= 1 << slot
+                samplers.append(dict(slot=slot, original=original, limited=limited,
+                                     original_common=common_a, limited_common=common_b, split=split))
             keys = ("products", "pass", "slot", "width", "height", "format", "delta", "draws", "hit",
-                    "before", "after", "vs", "ps", "images", "mips", "bc", "scene", "unique", "common")
+                    "before", "after", "vs", "ps", "images", "mips", "bc", "scene", "unique", "common", "tested")
             pattern = rf"fixed origin={job}" + "".join(
                 rf" {key}=([0-9a-f]{{16}})" if key in ("vs", "ps") else rf" {key}=(\d+)" for key in keys)
             origin = {key: value if key in ("vs", "ps") else int(value)
@@ -1168,6 +1181,10 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
                 raise ValueError(f"inconsistent origin probe for job {job}")
             origin["adjacent_change"] = not origin["before"] and bool(origin["after"])
             origin["matched_change"] = origin["adjacent_change"] and bool(origin["common"])
+            if (tested != origin["tested"] or (tested and not origin["matched_change"])
+                    or any(max(s["original_common"], s["limited_common"]) > origin["common"] for s in samplers)):
+                raise ValueError(f"unmatched sampler probe for job {job}")
+            origin["samplers"] = samplers
         else:
             take(rf"fixed end={job} sceneBindings=1")
         if control in ("isolate", "origin", "verify", "graph"):
@@ -1211,7 +1228,7 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
             frames[-1].update(motion_inputs=inputs, attachment_bytes=checked, scene_bindings=binds)
         elif control == "loads":
             frames[-1].update(loads=loads, attachment_pixels=checked, scene_bindings=binds)
-    if next(stream, None) is not None:
+    if stream:
         raise ValueError("unexpected extra fixed replay records")
 
     if control in ("isolate", "origin", "verify", "graph"):

@@ -2288,7 +2288,14 @@ retryPipeline:
             if (image.pixelFormat>=MTLPixelFormatBC1_RGBA && image.pixelFormat<=MTLPixelFormatBC7_RGBAUnorm_sRGB)
                 bc|=1u<<i;
         }
-        g3FixedOriginDraw(_replay.commands,draw->vs,draw->ps,images,mips,bc);
+        NSMutableDictionary *samplers=[NSMutableDictionary dictionary];
+        for (uint32_t bits=g3Tables[1].drawSamplers;bits;bits&=bits-1) {
+            unsigned i=__builtin_ctz(bits);
+            id state=g3Tables[1].samplerOwners[i];
+            RAY_CHECK(state);
+            samplers[@(i)]=state;
+        }
+        g3FixedOriginDraw(_replay.commands,draw->vs,draw->ps,images,mips,bc,samplers);
     }
 #endif
     if (plan.native) {

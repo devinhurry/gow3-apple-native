@@ -60,7 +60,7 @@ class FixedReplay(unittest.TestCase):
                 before = int(job == "3705")
                 rows.append(f"fixed origin={job} products=4 pass=2 slot=0 width=1280 height=720 format=81 "
                             f"delta=3 draws=4 hit=3 before={before} after=2 vs=00000000000000ae "
-                            "ps=0000000000000012 images=3 mips=2 bc=3 scene=1 unique=6 common=1")
+                            "ps=0000000000000012 images=3 mips=2 bc=3 scene=1 unique=6 common=1 tested=0")
             rows.append(line)
         window = [675, 30, 2, 2]
         result = battle.fixed_receipt(rows, window, "origin")
@@ -71,6 +71,22 @@ class FixedReplay(unittest.TestCase):
                                                         matched_pixels=1))
         apart = battle.fixed_receipt([s.replace("common=1", "common=0") for s in rows], window, "origin")
         self.assertFalse(apart["frames"][0]["origin"]["matched_change"])
+        probe = "fixed sampler=3675 slot=2 original=4 limited=0 originalCommon=1 limitedCommon=0 split=41"
+        paired = []
+        for line in rows:
+            if line.startswith("fixed origin=3675"):
+                paired.append(probe)
+                line = line.replace("tested=0", "tested=4")
+            paired.append(line)
+        origin = battle.fixed_receipt(paired, window, "origin")["frames"][0]["origin"]
+        self.assertEqual(origin["samplers"][0]["split"], 41)
+        for old, new in [("tested=4", "tested=0"), ("slot=2", "slot=32"), ("limitedCommon=0", "limitedCommon=1"),
+                         ("original=4", "original=5"), ("originalCommon=1", "originalCommon=2"),
+                         ("split=41", "split=921601"), ("before=0", "before=1")]:
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                battle.fixed_receipt([s.replace(old, new) for s in paired], window, "origin")
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt([s for s in paired if s != probe], window, "origin")
         for old, new in [("scene=1", "scene=0"), ("unique=6", "unique=3"), ("unique=6", "unique=21"),
                          ("common=1", "common=7"), ("mips=2", "mips=4"), ("products=4", "products=0"), ("hit=3", "hit=5"),
                          ("pass=2", "pass=4"), ("slot=0", "slot=8"), ("delta=3", "delta=921601"),
@@ -90,7 +106,7 @@ class FixedReplay(unittest.TestCase):
                 count = 0 if job == "3675" else 6
                 rows.append(f"fixed origin={job} products={count} pass=0 slot=0 width=0 height=0 format=0 "
                             "delta=0 draws=0 hit=0 before=0 after=0 vs=0000000000000000 "
-                            f"ps=0000000000000000 images=0 mips=0 bc=0 scene=0 unique={count} common=0")
+                            f"ps=0000000000000000 images=0 mips=0 bc=0 scene=0 unique={count} common=0 tested=0")
             rows.append(line)
         window = [675, 30, 2, 2]
         result = battle.fixed_receipt(rows, window, "origin")
