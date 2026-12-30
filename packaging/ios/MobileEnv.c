@@ -11,7 +11,7 @@
 enum { EnvLimit=4096 };
 static const char *const keys[]={"G3_METAL_STATS","G3_RENDER_READBACK_PROBE","G3_STRICT_WAITS","G3_STRICT_BARRIERS","G3_EOP_TRACE","G3_EOP_SNAPSHOT",
                                  "DM_NVN_ENC_THREAD","G3_MAC_WRITER_EXPERIMENT","G3_MAC_RING_EXPERIMENT","G3_COMMON_COLOR_LOAD","G3_OUTPUT_PASS","G3_FILL_PAIR","G3_PARTICLE_PASS","G3_PARTICLE_DEPTH","G3_EXPOSURE_TAIL","G3_EXPOSURE_REUSE","G3_PRIVATE_GPU_SURFACES",
-                                 "G3_RENDER_GRAPH","G3_GRAPH_OBSERVE","G3_GRAPH_REUSE","G3_GRAPH_TILE_RESOLVE","G3_PACK_BINDINGS","G3_QUEUE_QUERIES","G3_GPU_PREDICATES","G3_HALF_PARTICLES","G3_MATERIAL_GROUPS","G3_RESET_GPU_CACHE","G3_UNIFORM_SNAPSHOTS",
+                                 "G3_RENDER_GRAPH","G3_GRAPH_OBSERVE","G3_GRAPH_REUSE","G3_GRAPH_TILE_RESOLVE","G3_GRAPH_PROJECTION","G3_PACK_BINDINGS","G3_QUEUE_QUERIES","G3_GPU_PREDICATES","G3_HALF_PARTICLES","G3_MATERIAL_GROUPS","G3_RESET_GPU_CACHE","G3_UNIFORM_SNAPSHOTS",
                                  "G3_PSO_ARCHIVE","G3_PSO_MANIFEST","G3_PSO_CAPTURE_SEED","GOW3_NO_MSAA","GOW3_AUDIO_STATS"};
 
 bool g3_mobile_env_flag(const char *name) {
@@ -64,7 +64,7 @@ G3EnvSource g3_mobile_env_load(const char *documents) {
                             if (!strcmp(line,"G3_RENDER_GRAPH")) {
                                 if (strcmp(value,"strict")) value="";
                             } else if (!strcmp(line,"G3_GRAPH_OBSERVE") || !strcmp(line,"G3_GRAPH_REUSE") ||
-                                       !strcmp(line,"G3_GRAPH_TILE_RESOLVE")) value="";
+                                       !strcmp(line,"G3_GRAPH_TILE_RESOLVE") || !strcmp(line,"G3_GRAPH_PROJECTION")) value="";
                             else continue;
                         }
                         for (unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++)

@@ -61,7 +61,7 @@ typedef struct G3RenderGraph {
     // An encoder has to declare its resolve target before its first draw.
     // Store only program signatures here. Never reuse textures across jobs.
     uint64_t resolveHints[64];
-    bool reuseSnapshots, tileResolve;
+    bool reuseSnapshots, tileResolve, keepProjection;
     G3RGKind lastKind;
     G3RGClearAction clearAction;
     uint16_t occupied[32];
@@ -72,6 +72,7 @@ typedef struct G3RenderGraph {
         uint64_t raw, war, waw, noBlend, noStencil, joinedTables, postNative;
         uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved, reused;
         uint64_t clearLoads, clearPasses, nativeClears, nativeSyncs, clearReuse, directDepth[2], gradeFetches, compositeReads;
+        uint64_t projectionJoins;
         uint64_t resolveStores, resolveHits, shadowStores, shadowHits;
         uint64_t exposurePairs,outputPairs,fillPairs,particlePasses,particleDepthPasses,scanoutTableHits,temporalDepthHits;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
@@ -166,6 +167,21 @@ static inline G3RGVersion *g3RGSlot(G3RenderGraph *graph,uint64_t key) {
         if (!v->key || v->key==key) return v;
     }
     return NULL;
+}
+
+// A projection can defer only a discretionary queue cut. The normal
+// owner, hazard, pass and query checks still apply to every later draw.
+static inline bool g3RGProjectionProgram(uint64_t vs,uint64_t ps) {
+    return (vs==UINT64_C(0xa80c854a2e2637ea) && ps==UINT64_C(0xa80c854a850abe7d)) ||
+           (vs==UINT64_C(0xabe928359486ad3d) && ps==UINT64_C(0xabe928354c3bfeaa));
+}
+
+static inline bool g3RGKeepProjection(G3RenderGraph *g,uint64_t depth,uint64_t vs,uint64_t ps) {
+    if (!g->keepProjection || !g3RGExecuting(g->mode) || g->failed || !depth ||
+        !g->sequence || !g->lastNative || g->lastKind!=G3RGGeometry || g->pendingClear ||
+        g->boundary==g->sequence || !g3RGProjectionProgram(vs,ps)) return false;
+    const G3RGVersion *last=g3RGSlot(g,depth);
+    return last && last->key==depth && last->writer==g->sequence && !last->reader;
 }
 
 static inline void g3RGMax(uint64_t *dest,uint64_t value) {

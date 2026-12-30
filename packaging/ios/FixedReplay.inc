@@ -53,6 +53,13 @@ enum { G3FixedState=0x20000 };
     NSUInteger gradeBegin,gradeEnd;
     id<MTLTexture> gradeTarget;
     id<MTLRenderPipelineState> gradeOriginal,gradeFetch;
+    NSMutableIndexSet *projectionSplits,*projectionUses;
+    id<MTLTexture> projectionPending;
+    NSUInteger projectionWriter;
+    unsigned projectionSamples;
+    BOOL projectionPost;
+    NSMutableDictionary<NSNumber *,NSData *> *projectionState;
+    unsigned projectionPrefix;
     NSMutableIndexSet *motionPasses,*depthComputes,*foldedClears;
     unsigned doubleClears;
     NSMutableArray<G3FixedDepth *> *depthPosts;
@@ -110,6 +117,37 @@ void g3FixedVideo(id<MTLTexture> target) {
     fixedFrame->video=target;
 }
 
+// Both projection and alpha trials inspect individual stored UNORM samples.
+static void fixedSampleProbe(G3FixedFrame *f,id<MTLTexture> source,const char *environment) {
+    static id<MTLComputePipelineState> pipeline;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        const char *path=getenv(environment);
+        FIXED_REQUIRE(path && *path);
+        NSURL *url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+        id<MTLLibrary> library=[g_q4.device newLibraryWithURL:url error:NULL];
+        id<MTL4Compiler> compiler=[g_q4.device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:NULL];
+        FIXED_REQUIRE(compiler && library);
+        MTL4LibraryFunctionDescriptor *fn=[MTL4LibraryFunctionDescriptor new];
+        fn.library=library;
+        fn.name=@"inspectAlpha";
+        MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
+        desc.computeFunctionDescriptor=fn;
+        pipeline=[compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:NULL];
+    });
+    if (f->alphaTable) {
+        [f->alphaTable setTexture:source.gpuResourceID atIndex:0];
+        return;
+    }
+    MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
+    layout.maxBufferBindCount=1;
+    layout.maxTextureBindCount=1;
+    f->alphaTable=[g_q4.device newArgumentTableWithDescriptor:layout error:NULL];
+    FIXED_REQUIRE(pipeline && source && f->alphaTable);
+    f->alphaProbe=pipeline;
+    [f->alphaTable setTexture:source.gpuResourceID atIndex:0];
+}
+
 // Only GPU operations live on this tape. Save initial storage once even for
 // views, preserve inactive channels, scissor borders, depth and query counts.
 static void fixedWrite(id resource) {
@@ -147,7 +185,7 @@ static id fixedShadow(id r,BOOL live) {
     }
     id<MTLTexture> t=r;
     FIXED_REQUIRE(t.storageMode!=MTLStorageModeMemoryless && !t.framebufferOnly);
-    FIXED_REQUIRE(t.sampleCount==1 || ((g3FixedUsesPostColor() || fixedFrame->foldedClears || fixedFrame->alphaMS) && t.sampleCount==2 &&
+    FIXED_REQUIRE(t.sampleCount==1 || ((g3FixedUsesPostColor() || fixedFrame->foldedClears || fixedFrame->projectionSplits || fixedFrame->alphaMS) && t.sampleCount==2 &&
                   t.textureType==MTLTextureType2DMultisample));
     MTLTextureDescriptor *d=[MTLTextureDescriptor new];
     d.pixelFormat=t.pixelFormat;

@@ -88,7 +88,7 @@ BOOL g3FixedUsesPostColor(void) {
     return f && (f->depthPosts || f->compareGrade || f->compareOutput || f->compareExposure ||
                  f->compareComposite || f->compareResolve ||
 
-                 f->compareFills || f->compareParticles || f->compareParticleDepth);
+                 f->projectionPost || f->compareFills || f->compareParticles || f->compareParticleDepth);
 }
 
 BOOL g3FixedCompareExposure(void) {
@@ -366,6 +366,8 @@ void g3FixedFoldedClear(id<MTL4CommandBuffer> commands) {
 
 // Only mark a prefix once the first indexed draw has passed every hazard
 // check. The callback sees the recorder's own tape up to that draw.
+#include "FixedProjection.inc"
+
 void g3FixedMotionJoin(id<MTL4CommandBuffer> commands,unsigned images) {
     if (!fixedFrame || !fixedFrame->motionPasses) return;
     rec_cb_block(commands,^(id<MTL4CommandBuffer> cb) {
@@ -399,7 +401,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
         const char *mode=getenv("G3_FIXED_CONTROL");
         FIXED_REQUIRE(!mode || !strcmp(mode,"alpha") || !strcmp(mode,"origin") || !strcmp(mode,"clear") || !strcmp(mode,"isolate") || !strcmp(mode,"verify") || !strcmp(mode,"graph") || !strcmp(mode,"loads") || !strcmp(mode,"motion") ||
                       !strcmp(mode,"grade") || !strcmp(mode,"composite") || !strcmp(mode,"resolve") || !strcmp(mode,"shadow") || !strcmp(mode,"output") || !strcmp(mode,"exposure") || !strcmp(mode,"fills") ||
-                     !strcmp(mode,"particles") || !strcmp(mode,"particle-depth") || fixedDepthMode(mode));
+                     !strcmp(mode,"projection") || !strcmp(mode,"projection-post") || !strcmp(mode,"particles") || !strcmp(mode,"particle-depth") || fixedDepthMode(mode));
         FIXED_REQUIRE(!!mode!=!!getenv("G3_RAY_LIBRARY"));
         FIXED_REQUIRE(!getenv("G3_RAY_CHECK") && !getenv("DM_NVN_GPUPROF"));
         anchor=job;
@@ -426,6 +428,13 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     f->compareOutput=control && !strcmp(control,"output");
     f->compareGrade=control && !strcmp(control,"grade");
     f->compareLoads=control && !strcmp(control,"loads");
+    f->projectionPost=control && !strcmp(control,"projection-post");
+    if (f->projectionPost || (control && !strcmp(control,"projection"))) {
+        f->projectionSamples=getenv("G3_FIXED_PROJECTION_LIBRARY") ? 2 : 1;
+        f->projectionUses=[NSMutableIndexSet indexSet];
+        f->projectionSplits=[NSMutableIndexSet indexSet];
+        f->projectionState=[NSMutableDictionary dictionary];
+    }
     if (control && !strcmp(control,"motion")) f->motionPasses=[NSMutableIndexSet indexSet];
     if (fixedDepthMode(control)) f->depthPosts=[NSMutableArray array];
     if (f->depthPosts || f->compareComposite) f->depthComputes=[NSMutableIndexSet indexSet];
@@ -515,13 +524,13 @@ static void fixedPostRead(id<MTL4CommandBuffer> cb,MTL4RenderPassDescriptor *pas
     orderedCompute(copy);
     BOOL motion=fixedFrame->motionPasses || fixedFrame->depthPosts;
     BOOL particles=fixedFrame->compareParticles || fixedFrame->compareParticleDepth;
-    unsigned colors=motion ? 1 : 2;
+    unsigned colors=fixedFrame->projectionSplits ? 0 : motion ? 1 : 2;
     unsigned planes=fixedFrame->compareParticleDepth ? 4 : (motion || particles ? 3 : 2);
     for (unsigned i=0;i<planes;++i) {
         MTLRenderPassAttachmentDescriptor *a=i<colors ? pass.colorAttachments[i] :
             i==colors ? pass.depthAttachment : pass.stencilAttachment;
         id<MTLTexture> t=a.texture;
-        if (!t && !motion && !particles) continue;
+        if (!t && !motion && !particles && !fixedFrame->projectionSplits) continue;
         FIXED_REQUIRE(t && !a.slice && !a.level && t.textureType==MTLTextureType2D && t.sampleCount==1);
         MTLBlitOption plane=MTLBlitOptionNone;
         if (i>=colors) {
@@ -644,6 +653,11 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
     unsigned fillDraws=0;
     BOOL remapped=NO;
     unsigned motionDraws=0,stores=0;
+    NSUInteger projectionIndex=f->projectionSplits ? f->projectionSplits.firstIndex : NSNotFound;
+    BOOL projection=NO;
+    id<MTLTexture> projected=nil;
+    NSUInteger projectedIndex=f->projectionUses ? f->projectionUses.firstIndex : NSNotFound;
+    unsigned projectionStores=0,projectionDraws=0;
     BOOL awaitingGrade=NO,awaitingComposite=NO;
     G3FixedDepth *post=nil,*nextPost=f->depthPosts.firstObject;
     unsigned bindings=0;
@@ -659,6 +673,33 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
             [cb beginCommandBufferWithAllocator:allocator];
             [cb useResidencySet:set];
             g_rx_cb=cb;
+        }
+        if (i==projectedIndex) {
+            FIXED_REQUIRE(r.op==RO_RE_BEGIN && !projected && !projection);
+            MTL4RenderPassDescriptor *p=rec_id(r.a[0]);
+            projected=p.colorAttachments[0].texture;
+            projectedIndex=[f->projectionUses indexGreaterThanIndex:i];
+        }
+        if (i==projectionIndex) {
+            FIXED_REQUIRE(!projection && renderBegin && !inspect && g_rx_enc);
+            MTL4RenderPassDescriptor *pass=rec_id(calls[renderBegin-1].a[0]);
+            if (!variant) fixedSplitProjection(pass,f->projectionState[@(i)]);
+            if (outputs) inspect=pass;
+            projection=YES;
+            projectionIndex=[f->projectionSplits indexGreaterThanIndex:i];
+            projectionStores=projectionDraws=0;
+            ++changed;
+        }
+        if (projection) {
+            if (r.op==RO_R_DRAW_IDX || r.op==RO_R_DRAW || r.op==RO_R_DRAW_INST) ++projectionDraws;
+            if (r.op==RO_R_STORE_D || r.op==RO_R_STORE_S) {
+                FIXED_REQUIRE(r.a[0]==MTLStoreActionStore);
+                projectionStores|=r.op==RO_R_STORE_D ? 1 : 2;
+                if (!variant && r.op==RO_R_STORE_S) continue;
+            } else if (r.op==RO_END) {
+                FIXED_REQUIRE(projectionStores==3 && projectionDraws);
+                projection=NO;
+            }
         }
         if ([f->foldedClears containsIndex:i]) {
             FIXED_REQUIRE(r.op==RO_RE_BEGIN && !g_rx_enc);
@@ -1113,6 +1154,10 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
             clearTarget=nil;
             clearStores=0;
         }
+        if (projected && r.op==RO_END) {
+            if (outputs) fixedProjectionRead(g_rx_cb,projected,set,outputs);
+            projected=nil;
+        }
         if (inspect && r.op==RO_END) {
             fixedPostRead(g_rx_cb,inspect,set,outputs);
             inspect=nil;
@@ -1120,6 +1165,7 @@ static double fixedPlay(BOOL variant,BOOL raw,BOOL restoreState,id<MTLResidencyS
         if (r.op==RO_RE_BEGIN || r.op==RO_CE_BEGIN) FIXED_REQUIRE(g_rx_enc);
     }
     FIXED_REQUIRE(!g_rx_cb && !g_rx_enc && n+(variant && f->outputTarget)==f->buffers && !inspect && !motion && !fills && !particles && !particleDepth && !post && !nextPost);
+    FIXED_REQUIRE(!projection && !projected && projectionIndex==NSNotFound && projectedIndex==NSNotFound);
     if (g3FixedUsesPostColor()) FIXED_REQUIRE(f->postSeen==(f->scene ? 14 : 0));
     if (outputs) [set commit];
     g_rx_cb=previous;
@@ -1216,6 +1262,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     id<MTLDevice> dev=g_q4.device;
     __attribute__((objc_precise_lifetime)) id<MTLResidencySet> set=[dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:NULL];
     FIXED_REQUIRE(set);
+    FIXED_REQUIRE(!f->projectionPending && !f->projectionWriter && f->projectionUses.count==f->projectionSplits.count);
     if (f->compositeSource) [set addAllocation:f->compositeSource];
     if (f->postSnapshot) [set addAllocation:f->postSnapshot];
     for (id r in f->resources) [set addAllocation:r];
@@ -1270,7 +1317,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
     NSUInteger checked=0;
     const char *mode=getenv("G3_FIXED_CONTROL");
     BOOL checkPlanes=f->motionPasses || f->depthPosts;
-    BOOL compareBytes=f->motionPasses || g3FixedUsesPostColor();
+    BOOL compareBytes=f->projectionSplits || f->motionPasses || g3FixedUsesPostColor();
     BOOL compare=f->compareLoads || compareBytes;
     BOOL alternate=(!mode || compare || f->foldedClears) && !(mode && !strcmp(mode,"depth-aa"));
     __attribute__((objc_precise_lifetime)) NSMutableData *sceneMask=f->originDraws ? [NSMutableData dataWithLength:bytes/4] : nil;
@@ -1307,7 +1354,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
                 [set commit];
             }
         } else if (outputs) {
-            NSUInteger expected=f->compareParticleDepth ? 4*changed :
+            NSUInteger expected=f->projectionSplits ? 3*changed : f->compareParticleDepth ? 4*changed :
                                 (checkPlanes || f->compareParticles) ? 3*changed : (f->compareComposite || f->compareExposure || f->compareFills) ? 2*changed :
                                 changed+f->loadCounts[G3CompositeColor];
             FIXED_REQUIRE(outputs.count==expected);
@@ -1318,7 +1365,12 @@ static void fixedFinish(id<MTLResidencySet> arena) {
                     id<MTLBuffer> a=baseline[k],b=outputs[k];
                     if (a.length!=b.length || memcmp(a.contents,b.contents,a.length))
                         g3RecordFatal("fixed attachment mismatch job=%llu index=%lu",f->job,k);
-                    checked+=compareBytes ? a.length : a.length/4;
+                    if (f->projectionSplits && k%3==2 && f->projectionSamples==2) {
+                        FIXED_REQUIRE(a.length==4*bytes);
+                        const uint32_t *tags=(const uint32_t *)a.contents+2*1280*720;
+                        for (unsigned j=0;j<2*1280*720;++j) FIXED_REQUIRE(tags[j]==j+1);
+                        checked+=2*bytes;
+                    } else checked+=compareBytes ? a.length : a.length/4;
                     [set removeAllocation:a];
                     [set removeAllocation:b];
                 }
@@ -1377,6 +1429,11 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         FIXED_REQUIRE(variants==binds && variants==f->depthComputes.count && checked==2*variants*bytes);
         fprintf(stderr,"fixed composite=%llu resolves=%u bytes=%lu colorViews=%u\n",f->job,
                 variants,checked,__builtin_popcount(f->postSeen));
+    }
+    if (f->projectionSplits) {
+        FIXED_REQUIRE(variants==f->projectionSplits.count && checked==(NSUInteger)variants*(2048*2048*5+f->projectionSamples*bytes));
+        fprintf(stderr,"fixed projection=%llu joins=%u prefix=%u samples=%u bytes=%lu colorViews=%u\n",
+                f->job,variants,f->projectionPrefix,f->projectionSamples,checked,__builtin_popcount(f->postSeen));
     }
     if (f->compareParticleDepth) {
         FIXED_REQUIRE(variants<=1 && checked==variants*13u*640*360);

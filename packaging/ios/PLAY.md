@@ -603,7 +603,7 @@ Mac 回放和首战诊断仍使用各自的独立目录。
 
 ### 启动像素校验（Mac / iPhone）
 
-原生渲染图诊断默认关闭。在 Mac 启动环境或 iPhone 的 `Documents/env.txt` 中设置 `G3_RENDER_GRAPH=strict` 可要求已接入渲染图的操作执行原生计划。可加 `G3_GRAPH_REUSE=1` 测试反馈纹理复用。单独使用 `G3_GRAPH_OBSERVE=1` 仅观察原路径。观察与执行互斥，复用要求执行模式。图设置有误会在创建渲染器时失败。启动环境优先于文件。
+原生渲染图诊断默认关闭。在 Mac 启动环境或 iPhone 的 `Documents/env.txt` 中设置 `G3_RENDER_GRAPH=strict` 可要求已接入渲染图的操作执行原生计划。可加 `G3_GRAPH_REUSE=1` 测试反馈纹理复用。执行模式下可用 `G3_GRAPH_PROJECTION=1` 测试减少 2048×2048 阴影深度通道的主动切段，默认关闭。用 [Mac 回放](../../tests/mac_battle.py) 的 `--keep-projection` 启用同一策略，固定对照及结果见[验证记录](../../docs/render-graph-validation.md)。单独使用 `G3_GRAPH_OBSERVE=1` 仅观察原路径。观察与执行互斥，复用要求执行模式。图设置有误会在创建渲染器时失败。启动环境优先于文件。
 
 手机日志中，`render-graph mode=3` 表示严格执行，每 60 个作业记录一次完整计数。日志保留大小有限，只有包含从首个区间到 `final=1` 的完整记录，才能对整段运行核账。强制结束或轮转丢掉前段的记录不能当作完整验收。
 

@@ -1109,6 +1109,9 @@ def alpha_receipt(anchor, frames):
     return dict(anchor=anchor, frames=frames, covered=len(covered), repeat_summary=summary, distances=distances)
 
 
+PROJECTION_CONTROLS = ("projection", "projection-post")
+
+
 def fixed_receipt(lines, window, control=None, *, samples=1):
     """Accept every requested job, including the no-ray A/A controls, or fail."""
     start, stride, count, groups = window
@@ -1238,6 +1241,15 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
                 raise ValueError(f"missing exposure reductions for job {job}")
             if control == "output" and changes and min(buffers, passes, draws) < 2:
                 raise ValueError(f"missing split output passes for job {job}")
+        elif control in PROJECTION_CONTROLS:
+            row = take(rf"fixed projection={job} joins=(\d+) prefix=(\d+) samples=([12]) bytes=(\d+) colorViews=(\d+)")
+            joins, prefix, planes, checked, views = map(int, row.groups())
+            binds = int(take(rf"fixed end={job} sceneBindings=([01])")[1])
+            if (variants != {joins} or joins > passes or prefix < joins or prefix + joins > draws
+                    or bool(joins) != bool(prefix) or planes != samples
+                    or views != (3*binds if control == "projection-post" else 0)
+                    or checked != joins*(2048*2048*5 + samples*1280*720*4)):
+                raise ValueError(f"inconsistent projection split for job {job}")
         elif control == "motion":
             row = take(rf"fixed motion={job} joins=(\d+) bytes=(\d+) inputs=(\d+),(\d+),(\d+)")
             joins, checked, *inputs = map(int, row.groups())
@@ -1318,7 +1330,7 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
             frames.append(dict(job=job, draws=draws, resolves=resolves, motion=motion, linear=linear, color_views=views, source_samples=source_samples, kept_depth=kept,
                                variants=total, attachment_bytes=checked, scene_bindings=binds))
             continue
-        if control not in ("clear", "composite", "resolve", "shadow", "loads", "motion", "depth", *FIXED_POST_BYTES) and (
+        if control not in ("clear", "composite", "resolve", "shadow", "loads", *PROJECTION_CONTROLS, "motion", "depth", *FIXED_POST_BYTES) and (
                 len(variants) != 1 or not variants <= {0, 5}):
             raise ValueError(f"inconsistent or incomplete ray pipeline sequence for job {job}")
         pairs = []
@@ -1342,6 +1354,8 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
             frames[-1].update(color_views=views, attachment_bytes=checked, scene_bindings=binds)
             if steps:
                 frames[-1].update(indexed=indexed, dual=dual)
+        elif control in PROJECTION_CONTROLS:
+            frames[-1].update(prefix_draws=prefix, color_views=views, attachment_bytes=checked, scene_bindings=binds)
         elif control == "motion":
             frames[-1].update(motion_inputs=inputs, attachment_bytes=checked, scene_bindings=binds)
         elif control == "loads":
@@ -1390,6 +1404,8 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
         raise ValueError(f"no eligible {control} pass in a scene")
     if control == "particles" and not any(f["indexed"] and f["scene_bindings"] for f in frames):
         raise ValueError("no joined particle draws in a scene")
+    if control in PROJECTION_CONTROLS and not any(f["variants"] and f["scene_bindings"] for f in frames):
+        raise ValueError("no projection split avoided in a scene")
     if control == "motion" and not any(f["variants"] and f["scene_bindings"] for f in frames):
         raise ValueError("no joined motion pass in a scene")
     if control == "loads" and not any(frame["scene_bindings"] for frame in frames):
@@ -1540,7 +1556,7 @@ def video_graph_receipt(lines, mode):
 
 
 def render_graph_receipt(lines, mode, *, control=None, readback=False):
-    fields = set("mode ops geometry eligible native changes post native_post joined output_pairs exposure_pairs fill_pairs particle_passes particle_depth_passes direct_z1 direct_z2 grade_fetch composite_z2 reuse_enabled filter native_filter "
+    fields = set("mode ops geometry eligible native changes post native_post joined output_pairs exposure_pairs fill_pairs particle_passes particle_depth_passes keep_projection projection_joins direct_z1 direct_z2 grade_fetch composite_z2 reuse_enabled filter native_filter "
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch "
                  "snapshot color_resolve resolve_stores resolve_hits shadow_stores shadow_hits depth_resolve scanout scanout_hits migrate temporal_depth temporal_hits native_internal preserved reused clears folded standalone depth_sync native_clear native_sync clear_reuse "
                  "queries releases dma flushes delivered draw_packets conditional culled passed disabled gpu_predicated "
@@ -1599,6 +1615,9 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
                 row["particle_depth_passes"] > min(row["fill_pairs"], row["folded"]) or
                 row["particle_depth_passes"] + row["particle_passes"] > row["geometry"] or
                 row["particle_passes"] > row["fill_pairs"] or
+                row["keep_projection"] not in (0, 1) or (mode=="observe" and row["keep_projection"]) or
+                (previous and previous["keep_projection"]!=row["keep_projection"]) or
+                row["projection_joins"] > (min(row["folded"], row["geometry"]//2) if row["keep_projection"] else 0) or
                 row["direct_z1"] + row["direct_z2"] > row["post"] or row["direct_z2"] > row["native_post"] or
                 (row["direct_z1"] and (row["direct_z2"] or row["composite_z2"])) or
                 not 0 <= row["joined"] <= row["native_post"] <= min(row["post"], row["native"]) or
@@ -1627,11 +1646,12 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
 def run(args):
     sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
     with sender, receiver:
-        if args.fixed_control == "clear" or (args.fixed_control == "alpha" and args.two_sample):
+        if args.fixed_control == "clear" or (args.fixed_control in ("alpha", *PROJECTION_CONTROLS) and args.two_sample):
+            shader = "clear" if args.fixed_control == "clear" else "alpha"
             with tempfile.TemporaryDirectory(prefix="fixed-probe-") as temp:
                 library = Path(temp) / "probe.metallib"
                 subprocess.run(["xcrun", "--sdk", "macosx", "metal", "-std=metal4.0", "-fno-fast-math",
-                                Path(__file__).with_name(f"fixed_{args.fixed_control}.metal").resolve(), "-o", library],
+                                Path(__file__).with_name(f"fixed_{shader}.metal").resolve(), "-o", library],
                                cwd=temp, check=True, timeout=60)
                 return run_connected(args, sender, receiver, probe_library=library)
         return run_connected(args, sender, receiver)
@@ -1660,6 +1680,8 @@ def run_connected(args, sender, receiver, *, probe_library=None):
             env["G3_GRAPH_OBSERVE"] = "1"
         else:
             env["G3_RENDER_GRAPH"] = "strict" if args.render_graph == "strict" else "1"
+    if args.keep_projection or args.fixed_control in PROJECTION_CONTROLS:
+        env["G3_GRAPH_PROJECTION"] = "1"
     if args.graph_reuse:
         env["G3_GRAPH_REUSE"] = "1"
     if args.tile_resolve or args.fixed_control == "shadow":
@@ -1710,7 +1732,8 @@ def run_connected(args, sender, receiver, *, probe_library=None):
             env["G3_RAY_CHECK"] = "1"
     if args.fixed_window:
         if probe_library:
-            env[f"G3_FIXED_{args.fixed_control.upper()}_LIBRARY"] = str(probe_library)
+            name = "PROJECTION" if args.fixed_control in PROJECTION_CONTROLS else args.fixed_control.upper()
+            env[f"G3_FIXED_{name}_LIBRARY"] = str(probe_library)
         if args.fixed_control:
             env["G3_FIXED_CONTROL"] = args.fixed_control
         if args.fixed_control == "alpha":
@@ -1889,6 +1912,8 @@ def run_connected(args, sender, receiver, *, probe_library=None):
                 graph = result["render_graph"]
                 if graph["shadow_stores"] and not (args.tile_resolve or args.fixed_control == "shadow"):
                     raise ValueError("unexpected tile resolve")
+                if bool(graph["keep_projection"]) != (args.keep_projection or args.fixed_control in PROJECTION_CONTROLS):
+                    raise ValueError("projection policy did not match the requested mode")
                 if bool(graph["reuse_enabled"]) != args.graph_reuse:
                     raise ValueError("snapshot reuse did not match the requested mode")
                 if args.graph_reuse and graph["snapshot"] > 1 and not graph["reused"]:
@@ -1903,6 +1928,8 @@ def run_connected(args, sender, receiver, *, probe_library=None):
         if proc.returncode == 0 and not reason:
             with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
                 result["fixed_replay"] = fixed_receipt(log, args.fixed_window, args.fixed_control, samples=2 if args.two_sample else 1)
+            if args.fixed_control in PROJECTION_CONTROLS and sum(f["variants"] for f in result["fixed_replay"]["frames"]) > graph["projection_joins"]:
+                raise ValueError("fixed projection split missing from the graph")
             if args.render_graph and args.fixed_control in ("fills", "particles", "particle-depth"):
                 frames = result["fixed_replay"]["frames"]
                 counter = "particle_depth_passes" if args.fixed_control == "particle-depth" else "fill_pairs"
@@ -1965,15 +1992,16 @@ def run_connected(args, sender, receiver, *, probe_library=None):
 
 
 def add_fixed_controls(parser, modes=None):
+    parser.add_argument("--keep-projection", action="store_true", help="avoid optional splits in verified depth projections")
     parser.add_argument("--tile-resolve", action="store_true", help="test custom BGRA8 UNORM tile resolve with 2x MSAA")
     parser.add_argument("--graph-reuse", action="store_true", help="reuse consumed private feedback textures")
     parser.add_argument("--render-graph", choices=tuple(GRAPH_MODES),
                       help="enable the streaming render graph and check operation receipts")
     if modes is None:
         modes = parser
-    choices = ["isolate", "origin", "verify", "clear", "loads", "motion", "depth", "depth-aa", *FIXED_POST_BYTES, "composite", "resolve", "shadow", "graph"]
+    choices = ["isolate", "origin", "verify", "clear", "loads", *PROJECTION_CONTROLS, "motion", "depth", "depth-aa", *FIXED_POST_BYTES, "composite", "resolve", "shadow", "graph"]
     modes.add_argument("--fixed-control", choices=choices,
-                       help="isolate scene noise, trace varying color passes and draw prefixes, verify fixed inputs, restore draw state, compare folded depth clears, color loads, motion, output, particle, fill or exposure joins, color grading, scene resolve, shadow tile resolve, composite or direct depth (depth-aa repeats the original)")
+                       help="isolate scene noise, trace varying color passes and draw prefixes, verify fixed inputs, restore draw state, compare folded depth clears, projection splits, color loads, motion, output, particle, fill or exposure joins, color grading, scene resolve, shadow tile resolve, composite or direct depth (depth-aa repeats the original)")
     parser.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
                         help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
 
@@ -2064,6 +2092,8 @@ def main(argv=None):
         args.fixed_control = "alpha"
     if args.tile_resolve and (not args.two_sample or args.render_graph not in ("mixed", "strict")):
         parser.error("--tile-resolve requires --two-sample and --render-graph mixed or strict")
+    if (args.keep_projection or args.fixed_control in PROJECTION_CONTROLS) and args.render_graph not in ("mixed", "strict"):
+        parser.error("projection needs --render-graph mixed or strict")
     if args.graph_reuse and args.render_graph not in ("mixed", "strict"):
         parser.error("--graph-reuse requires --render-graph mixed or strict")
     if args.render_readback and args.fixed_control in ("exposure", "output"):
@@ -2080,13 +2110,13 @@ def main(argv=None):
             parser.error("invalid fixed window or outside first battle")
         if args.sub_merge or args.encode_thread == 0 or args.window:
             parser.error("fixed replay needs the dedicated recorder, no merging and no window")
-    msaa_fixed = (args.two_sample and args.fixed_control in ("alpha", "clear", "depth", "depth-aa", "composite", "resolve", "shadow", *FIXED_POST_BYTES)
+    msaa_fixed = (args.two_sample and args.fixed_control in ("alpha", "clear", *PROJECTION_CONTROLS, "depth", "depth-aa", "composite", "resolve", "shadow", *FIXED_POST_BYTES)
                   and args.render_graph in ("mixed", "strict") and not (args.ray_check or args.ray_compare))
     if args.fixed_control in ("composite", "resolve", "shadow") and not msaa_fixed:
         parser.error(f"{args.fixed_control} replay needs --two-sample and --render-graph mixed or strict")
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not (args.single_sample or msaa_fixed)):
-        parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph alpha, clear, depth, composite, resolve, shadow, and post trials with --two-sample")
+        parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph alpha, clear, projection, depth, composite, resolve, shadow, and post trials with --two-sample")
     if args.frame_generation and (not args.graph_upscale or args.fps_limit not in (24, 30, 40, 48, 60)):
         parser.error("--frame-generation needs --graph-upscale and a 24/30/40/48/60 FPS source")
     if args.graph_upscale and (not args.window or args.render_graph not in ("mixed", "strict") or

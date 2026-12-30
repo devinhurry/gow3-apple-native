@@ -21,29 +21,7 @@ static void fixedAlphaPrepare(G3FixedFrame *f,id<MTLTexture> scene) {
                   color.storeAction==MTLStoreActionStoreAndMultisampleResolve &&
                   [[f->lastWrite objectForKey:root] unsignedIntegerValue]==f->lastSceneWrite);
     f->alphaSource=[t newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
-    static id<MTLComputePipelineState> pipeline;
-    static dispatch_once_t once;
-    dispatch_once(&once,^{
-        const char *path=getenv("G3_FIXED_ALPHA_LIBRARY");
-        FIXED_REQUIRE(path && *path);
-        NSURL *url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
-        id<MTLLibrary> library=[g_q4.device newLibraryWithURL:url error:NULL];
-        id<MTL4Compiler> compiler=[g_q4.device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:NULL];
-        FIXED_REQUIRE(compiler && library);
-        MTL4LibraryFunctionDescriptor *fn=[MTL4LibraryFunctionDescriptor new];
-        fn.library=library;
-        fn.name=@"inspectAlpha";
-        MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
-        desc.computeFunctionDescriptor=fn;
-        pipeline=[compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:NULL];
-    });
-    MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
-    layout.maxBufferBindCount=1;
-    layout.maxTextureBindCount=1;
-    f->alphaTable=[g_q4.device newArgumentTableWithDescriptor:layout error:NULL];
-    FIXED_REQUIRE(pipeline && f->alphaSource && f->alphaTable);
-    f->alphaProbe=pipeline;
-    [f->alphaTable setTexture:f->alphaSource.gpuResourceID atIndex:0];
+    fixedSampleProbe(f,f->alphaSource,"G3_FIXED_ALPHA_LIBRARY");
 }
 
 static void fixedAlphaTrial(id<MTLResidencySet> set,id<MTLBuffer> reference,id<MTLBuffer> readback) {

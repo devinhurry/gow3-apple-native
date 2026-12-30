@@ -88,6 +88,8 @@ void g3FixedOriginSampler(id<MTLSamplerState> state,MTLSamplerDescriptor *descri
 void g3FixedOriginDraw(id<MTL4CommandBuffer> commands,uint64_t vs,uint64_t ps,uint32_t images,
                        uint32_t mips,uint32_t compressed,NSDictionary *samplers);
 void g3FixedFoldedClear(id<MTL4CommandBuffer> commands);
+void g3FixedProjectionUse(id<MTL4CommandBuffer> commands,id<MTLTexture> depth,id<MTLTexture> color);
+void g3FixedProjectionSplit(id<MTL4CommandBuffer> commands,unsigned draws);
 void g3FixedMotionJoin(id<MTL4CommandBuffer> commands,unsigned images);
 BOOL g3FixedPostLoad(id<MTL4CommandBuffer> commands,id<MTLTexture> target,unsigned kind);
 void g3FixedVariant(id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> grey);

@@ -48,7 +48,11 @@ static inline bool g3RGJobComplete(G3RenderGraph *graph,uint64_t delivered) {
     uint64_t draws=k[G3RGGeometry]+k[G3RGPost];
     uint64_t dispatches=k[G3RGCopy]+k[G3RGAmbient]+k[G3RGVolume]+k[G3RGEmbedded];
     bool executing=g3RGExecuting(graph->mode);
-    if (graph->stats.outputPairs+graph->stats.exposurePairs+graph->stats.fillPairs>k[G3RGPost]/2 ||
+    if ((graph->keepProjection && !executing) ||
+        (!graph->keepProjection && graph->stats.projectionJoins) ||
+        graph->stats.projectionJoins>graph->stats.clearLoads ||
+        graph->stats.projectionJoins>k[G3RGGeometry]/2 ||
+        graph->stats.outputPairs+graph->stats.exposurePairs+graph->stats.fillPairs>k[G3RGPost]/2 ||
         graph->stats.particleDepthPasses>graph->stats.fillPairs ||
         graph->stats.particleDepthPasses>graph->stats.clearLoads ||
         graph->stats.particleDepthPasses+graph->stats.particlePasses>k[G3RGGeometry] ||

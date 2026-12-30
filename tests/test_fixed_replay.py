@@ -406,6 +406,31 @@ class FixedReplay(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "depth")
 
+    def test_projection_needs_two_complete_planes_and_a_draw_on_each_side(self):
+        window = [675, 30, 2, 2]
+        def tape(n, samples=1, views=0):
+            for line in recording():
+                if line.startswith("fixed end="):
+                    job = line.split()[1].split("=")[1]
+                    joins = n if job == "3675" else 0
+                    yield f"fixed projection={job} joins={joins} prefix={joins} samples={samples} bytes={joins*(2048*2048*5+samples*1280*720*4)} colorViews={views}"
+                yield line.replace("variants=5", f"variants={n}")
+        result = battle.fixed_receipt(tape(2, 2, 3), window, "projection-post", samples=2)
+        self.assertEqual(result["active"]["frames"], 1)
+        self.assertEqual(result["frames"][0]["attachment_bytes"], 56688640)
+        self.assertEqual(battle.fixed_receipt(tape(2), window, "projection")["active"]["frames"], 1)
+        for bad in (tape(2, 1, 3), tape(2, 2, 0)):
+            with self.assertRaises(ValueError):
+                battle.fixed_receipt(bad, window, "projection-post", samples=2)
+        self.assertEqual(result["control"]["frames"], 1)
+        with self.assertRaisesRegex(ValueError, "no projection"):
+            battle.fixed_receipt(tape(0), window, "projection")
+        for old, new in [("bytes=49315840", "bytes=41943040"), ("joins=2", "joins=1"),
+                         ("prefix=2", "prefix=1"), ("prefix=2", "prefix=4"),
+                         ("projection=3675", "projection=3705"), ("sceneBindings=1", "sceneBindings=0")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(tape(2)).replace(old, new, 1).splitlines(), window, "projection")
+
     def test_motion_checks_all_three_planes(self):
         lines = []
         for line in recording():

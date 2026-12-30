@@ -1409,7 +1409,18 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                                 draw->width,draw->height,_pass.draws,stop.draws,stop.op,stop.reg,draw->remaining);
                 }
             }
-            else {
+            else if (_pass->projection && _pass->cleared && !_pass->splits &&
+                     !draw->samples_passed && !draw->gpu_predicate && !vertex.images &&
+                     !liveVS && !livePS && _pass->depthAddress==((uintptr_t)c[0x14]<<8) &&
+                     g3RGKeepProjection(&_graph,_pass->graphAttachments[2],draw->vs,draw->ps)) {
+                // Keep the original clear and every draw. A later target
+                // change, query or texture dependency still closes the pass.
+#if defined(G3_HOST_EOP_PROBE)
+                if (g3FixedActive()) g3FixedProjectionSplit(_pass.commands,_pass.draws);
+#endif
+                _pass->skipSplit=YES;
+                ++_graph.stats.projectionJoins;
+            } else {
                 splits=_pass->splits+1;
                 if (![self finishGeometry:G3LongPass error:error]) return g3DrawError(draw,G3IxSplitPass,__LINE__);
             }
@@ -2016,6 +2027,14 @@ retryPipeline:
             return NO;
         }
     }
+    if (_graph.keepProjection && (!batch.draws || batch->projection)) {
+        batch->projection=slot==16 && !color && !second && !stencil && !feedback &&
+            !draw->samples_passed && !draw->gpu_predicate && !vertex.images && !liveVS && !livePS &&
+            !batch->motionPrefix && !batch->particlePrefix && !batch->splits &&
+            samples==1 && depth.width==2048 && depth.height==2048 &&
+            depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 &&
+            g3RGProjectionProgram(draw->vs,draw->ps);
+    }
     if (pipeline!=g_enc_pso) [objects addObject:pipeline];
     if (depthState && depthState!=g_enc_dss) [objects addObject:depthState];
     if (afterMotion || particleStep) {
@@ -2462,6 +2481,11 @@ retryPipeline:
                      (unsigned long long)draw->vs,(unsigned long long)draw->ps,
                      (unsigned)draw->index_count,(unsigned)draw->instances,
                      (unsigned)draw->samples_passed,(unsigned)draw->gpu_predicate));
+#if defined(G3_HOST_EOP_PROBE)
+    if (g3FixedActive() && draw->vs==UINT64_C(0x3af97853d381d0b6) &&
+        draw->ps==UINT64_C(0x3af97853811d0c07) && (g3Tables[1].drawImages&2))
+        g3FixedProjectionUse(batch.commands,g3TextureRoot(g3Tables[1].textureOwners[1]),target);
+#endif
     batch.draws++;
     // Closing feedback can cut the command buffer, encoding a deferred
     // scanout. Commit this draw before the cut can consume its sequence.

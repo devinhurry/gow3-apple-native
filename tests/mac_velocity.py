@@ -112,6 +112,8 @@ def run(args):
     options = ["--batch-query-post"] if args.batch_query_post else []
     if getattr(args, "render_graph", None):
         options += ["--render-graph", args.render_graph]
+    if getattr(args, "keep_projection", False):
+        options += ["--keep-projection"]
     if getattr(args, "tile_resolve", False):
         options.append("--tile-resolve")
     if getattr(args, "graph_reuse", False):

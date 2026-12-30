@@ -14,6 +14,34 @@ static G3RGPlan draw(G3RenderGraph *g,G3RGAccess input) {
     return p;
 }
 
+static void projections(void) {
+    const uint64_t vs=UINT64_C(0xa80c854a2e2637ea),ps=UINT64_C(0xa80c854a850abe7d);
+    G3RenderGraph g={.mode=G3RGStrict};
+    G3RGAccess z={.writes={11},.writeCount=1};
+    draw(&g,z);
+    assert(!g3RGKeepProjection(&g,11,vs,ps));
+    assert(g3RGOption(&g,"1",&g.keepProjection));
+    assert(g3RGKeepProjection(&g,11,vs,ps));
+    assert(!g3RGKeepProjection(&g,12,vs,ps) && !g3RGKeepProjection(&g,11,vs+1,ps));
+    const uint64_t alpha=UINT64_C(0xabe928359486ad3d),cutout=UINT64_C(0xabe928354c3bfeaa);
+    assert(!g3RGKeepProjection(&g,11,alpha,ps) && g3RGKeepProjection(&g,11,alpha,cutout));
+    G3RenderGraph copy=g;
+    copy.pendingClear=11;
+    assert(!g3RGKeepProjection(&copy,11,vs,ps));
+    copy=g;
+    copy.mode=G3RGObserve;
+    assert(!g3RGKeepProjection(&copy,11,vs,ps));
+    copy=g;
+    g3RGSeal(&copy);
+    assert(!g3RGKeepProjection(&copy,11,vs,ps));
+    G3RGAccess sample={.reads={11},.readCount=1,.writes={12},.writeCount=1};
+    assert(draw(&g,sample).raw==1 && !g3RGKeepProjection(&g,11,vs,ps));
+    assert(draw(&g,z).war==2 && g3RGKeepProjection(&g,11,vs,ps));
+    G3RGPlan query;
+    assert(g3RGPlanOperation(&g,G3RGQuery,NULL,&query) && g3RGCommit(&g,&query,NULL));
+    assert(!g3RGKeepProjection(&g,11,vs,ps));
+}
+
 static void postPairs(void) {
     for (unsigned kind=0;kind<2;kind++) for (unsigned mode=G3RGObserve;mode<=G3RGStrict;mode++) {
         const G3RGPair pair=kind ? G3RGExposurePair : G3RGOutputPair;
@@ -346,6 +374,7 @@ int main(void) {
     directDepth();
     flow();
     packets();
+    projections();
     postPairs();
     mappedFills();
     uint32_t live[]={0,0x01020304u,0x01020304u},replay[]={0,0x01020305u,0x00020500u};

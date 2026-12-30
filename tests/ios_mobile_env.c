@@ -20,7 +20,8 @@ int main(int argc,char **argv) {
     G3RenderGraph graph={0};
     bool valid=g3RGConfigure(&graph,getenv("G3_GRAPH_OBSERVE"),getenv("G3_RENDER_GRAPH")) &&
                g3RGOption(&graph,getenv("G3_GRAPH_REUSE"),&graph.reuseSnapshots) &&
-               g3RGOption(&graph,getenv("G3_GRAPH_TILE_RESOLVE"),&graph.tileResolve);
+               g3RGOption(&graph,getenv("G3_GRAPH_TILE_RESOLVE"),&graph.tileResolve) &&
+               g3RGOption(&graph,getenv("G3_GRAPH_PROJECTION"),&graph.keepProjection);
     bool stats=g3_mobile_env_flag("G3_METAL_STATS");
     bool originalAudio=g3_mobile_env_flag("GOW3_AUDIO_STATS");
     assert(g3_mobile_env_apply_audio_choice(-1));
@@ -29,7 +30,7 @@ int main(int argc,char **argv) {
     assert(g3_mobile_env_flag("GOW3_AUDIO_STATS") && g3_mobile_env_flag("G3_METAL_STATS")==stats);
     assert(g3_mobile_env_apply_audio_choice(0));
     assert(!g3_mobile_env_flag("GOW3_AUDIO_STATS") && g3_mobile_env_flag("G3_METAL_STATS")==stats);
-    fprintf(stdout,"source=%d stats=%d waits=%d barriers=%d trace=%d arbitrary=%d recorder=%d writer=%d snapshot=%d texture_storage=%s pso_archive=%d pso_manifest=%d readback_probe=%d color=%d output=%d fills=%d particles=%d particle_depth=%d exposure=%d reuse=%d single=%d uniform=%d tile=%d graph=%d\n",source,stats,
+    fprintf(stdout,"source=%d stats=%d waits=%d barriers=%d trace=%d arbitrary=%d recorder=%d writer=%d snapshot=%d texture_storage=%s pso_archive=%d pso_manifest=%d readback_probe=%d color=%d output=%d fills=%d particles=%d particle_depth=%d exposure=%d reuse=%d single=%d uniform=%d tile=%d projection=%d graph=%d\n",source,stats,
             g3_mobile_env_flag("G3_STRICT_WAITS"),g3_mobile_env_flag("G3_STRICT_BARRIERS"),
             getenv("G3_GNM_TRACE")!=NULL,getenv("G3_TEST_SECRET")!=NULL,g3ReadRenderOptions(0).recordRequested,
             getenv("G3_MAC_WRITER_EXPERIMENT") ? atoi(getenv("G3_MAC_WRITER_EXPERIMENT")) : -1,
@@ -39,7 +40,8 @@ int main(int argc,char **argv) {
             g3RenderSwitch("G3_PARTICLE_PASS",true),g3RenderSwitch("G3_PARTICLE_DEPTH",true),
             g3RenderSwitch("G3_EXPOSURE_TAIL",true),g3RenderSwitch("G3_EXPOSURE_REUSE",true),
             g3OneSampleRequested(getenv("GOW3_NO_MSAA"),false),
-            g3SwitchValue(getenv("G3_UNIFORM_SNAPSHOTS")),g3SwitchValue(getenv("G3_GRAPH_TILE_RESOLVE")),valid ? (int)graph.mode : -1);
+            g3SwitchValue(getenv("G3_UNIFORM_SNAPSHOTS")),g3SwitchValue(getenv("G3_GRAPH_TILE_RESOLVE")),
+            g3SwitchValue(getenv("G3_GRAPH_PROJECTION")),valid ? (int)graph.mode : -1);
     fflush(stdout);
     assert(g3_mobile_log_start(argv[1]) && g3_mobile_log_capture_stdio());
     if (valid && graph.mode==G3RGStrict) {

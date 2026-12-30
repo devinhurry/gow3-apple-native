@@ -37,7 +37,7 @@ __attribute__((objc_direct_members))
     uint64_t graphAttachments[3]; // Stable root allocations for this pass.
     G3Range predicateArgs;
     uintptr_t colorAddress, secondAddress, depthAddress;
-    BOOL skipSplit;
+    BOOL skipSplit,projection;
     BOOL motionPrefix; // draws counts indexed work only, for split scheduling
     BOOL particlePrefix,particleDual,depthPrefix;
     uintptr_t particleSource;

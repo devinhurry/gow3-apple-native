@@ -112,7 +112,7 @@ class RenderGraph(unittest.TestCase):
             self.assertEqual(battle_graph_environment(height, True)["G3_SCENE_SIZE"], f"{h}p")
 
     def test_mode_and_coverage(self):
-        log = ("render-graph mode=2 ops=5 geometry=4 post=1 native_post=0 joined=0 output_pairs=0 exposure_pairs=0 fill_pairs=0 particle_passes=0 particle_depth_passes=0 direct_z1=0 direct_z2=0 grade_fetch=0 composite_z2=0 reuse_enabled=0 eligible=3 native=3 changes=2 "
+        log = ("render-graph mode=2 ops=5 geometry=4 post=1 native_post=0 joined=0 output_pairs=0 exposure_pairs=0 fill_pairs=0 particle_passes=0 particle_depth_passes=0 keep_projection=0 projection_joins=0 direct_z1=0 direct_z2=0 grade_fetch=0 composite_z2=0 reuse_enabled=0 eligible=3 native=3 changes=2 "
                "filter=2 native_filter=1 raw=2 war=2 waw=0 no_blend=3 no_stencil=0 visible=3 indirect=2 feedback=1 "
                "copy=0 ambient=0 volume=0 embedded=0 native_dispatch=0 "
                "snapshot=0 color_resolve=0 resolve_stores=0 resolve_hits=0 shadow_stores=0 shadow_hits=0 depth_resolve=0 scanout=0 scanout_hits=0 migrate=0 temporal_depth=0 temporal_hits=0 native_internal=0 preserved=0 reused=0 clears=0 folded=0 standalone=0 depth_sync=0 native_clear=0 native_sync=0 clear_reuse=0 "
@@ -148,6 +148,12 @@ class RenderGraph(unittest.TestCase):
         self.assertEqual(render_graph_receipt([depth], "mixed", control="particle-depth")["particle_depth_passes"], 1)
         with self.assertRaisesRegex(ValueError, "separate encoders"):
             render_graph_receipt([depth], "mixed", control="particles")
+        projection = depth.replace("keep_projection=0 projection_joins=0", "keep_projection=1 projection_joins=1")
+        self.assertEqual(render_graph_receipt([projection], "mixed")["projection_joins"], 1)
+        for invalid in (projection.replace("keep_projection=1", "keep_projection=0"),
+                        projection.replace("projection_joins=1", "projection_joins=2")):
+            with self.assertRaises(ValueError):
+                render_graph_receipt([invalid], "mixed")
         composite = log.replace("composite_z2=0", "composite_z2=1")
         self.assertEqual(render_graph_receipt([composite], "mixed")["composite_z2"], 1)
         for invalid in (composite.replace("composite_z2=1", "composite_z2=4"),

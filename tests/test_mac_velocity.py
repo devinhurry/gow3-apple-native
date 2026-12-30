@@ -89,6 +89,11 @@ class VelocityControls(unittest.TestCase):
             graph = check("--late-combat", "--render-graph", "strict", "--graph-reuse", "--fixed-control", "graph")
             self.assertEqual((graph.render_graph, graph.graph_reuse, graph.fixed_control), ("strict", True, "graph"))
             self.assertFalse(graph.tile_resolve)
+            self.assertFalse(graph.keep_projection)
+            self.assertTrue(check("--render-graph", "strict", "--keep-projection").keep_projection)
+            for name in ("projection", "projection-post"):
+                trial = check("--late-combat", "--two-sample", "--render-graph", "strict", "--fixed-control", name)
+                self.assertEqual((trial.fixed_control, trial.fixed_window), (name, [2115, 30, 24, 4]))
             tile = check("--late-combat", "--two-sample", "--render-graph", "strict", "--tile-resolve")
             self.assertTrue(tile.tile_resolve)
             shadow = check("--two-sample", "--render-graph", "mixed", "--fixed-control", "shadow")

@@ -4216,7 +4216,8 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         g3RenderSwitch("G3_FILL_PAIR",true) && !g3RenderFlag("G3_STRICT_BARRIERS") &&
         !_forceWriterDrain && g3RenderSwitch("G3_PARTICLE_DEPTH",true);
 #if defined(G3_HOST_EOP_PROBE)
-    if (control && strcmp(control,"particle-depth")) _particleDepth=NO;
+    if (control && strcmp(control,"particle-depth") && strcmp(control,"projection") &&
+        strcmp(control,"projection-post")) _particleDepth=NO;
 #endif
     // Install switches once at startup, never via dispatch_once on the
     // indexed draw or material hit path when the experiments are disabled.
@@ -4234,6 +4235,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #endif
     if (!g3RGConfigure(&_graph,getenv("G3_GRAPH_OBSERVE"),getenv("G3_RENDER_GRAPH")) ||
         !g3RGOption(&_graph,getenv("G3_GRAPH_REUSE"),&_graph.reuseSnapshots) ||
+        !g3RGOption(&_graph,getenv("G3_GRAPH_PROJECTION"),&_graph.keepProjection) ||
         !g3RGOption(&_graph,getenv("G3_GRAPH_TILE_RESOLVE"),&_graph.tileResolve)) {
         g3RenderLog("Invalid render graph mode");
         return NO;
