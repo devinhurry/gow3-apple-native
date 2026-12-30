@@ -5,6 +5,7 @@
 #include "PlayQuality.h"
 #endif
 #include "PsoArchivePolicy.h"
+#include "RenderOptions.h"
 #include "GuestAux.h"
 #include "PsoResident.h"
 #include "PsoLimits.h"
@@ -292,11 +293,12 @@ static char g3PsoWarmQueueKey;
     NSURL *_manifestURL;
     NSData *_seedData;
     NSString *_seedShaderID;
+    NSString *_captureName;
     NSMutableOrderedSet<NSData *> *_seedCapture;
     G3MetalArchive *_archive;
     // Successful compiler results only. Archive probes, reimports and
     // joins do not count. A failed capture retried directly counts once.
-    atomic_uint _prepBuilt, _warmBuilt, _demandBuilt, _unkeyedBuilt, _predicted;
+    atomic_uint _prepBuilt, _warmBuilt, _fixedDemandBuilt, _livePsoDemandBuilt, _unkeyedBuilt, _predicted;
     atomic_uint _liveWarmBuilt, _liveDemandBuilt, _liveKnownBuilt;
     NSCondition *_lock;
     NSMutableDictionary<G3PsoExactKey *, G3PipelineEntry *> *_entries;
@@ -458,8 +460,16 @@ static char g3PsoWarmQueueKey;
         _identity=g3Digest(parts);
     }
     _manifestURL = _identity && manifestURL.isFileURL && [manifestURL.pathExtension isEqual:@"tsv"] ? manifestURL : nil;
-    if (_seedShaderID && _manifestURL && g3PsoRequested("G3_PSO_CAPTURE_SEED") && getenv("G3_PSO_CAPTURE_SEED"))
-        _seedCapture=[NSMutableOrderedSet orderedSet];
+    if (_seedShaderID && _manifestURL) {
+        // Keep a manual capture intact when diagnostics are enabled later.
+        // An explicit 0 opts out of both. Benchmarks still opt in explicitly.
+        if (getenv("G3_PSO_CAPTURE_SEED")) {
+            if (g3PsoRequested("G3_PSO_CAPTURE_SEED")) _captureName=@"pso_seed_capture.tsv";
+        } else if (g3PsoNormalPlay() && g3RenderFlag("G3_METAL_STATS")) {
+            _captureName=@"pso_diagnostic_capture.tsv";
+        }
+        if (_captureName) _seedCapture=[NSMutableOrderedSet orderedSet];
+    }
     if (_identity && archiveDirectory.isFileURL) {
         NSString *archiveIdentity=g3Digest(@[g3Text(@"GOW3-CUSA01740-Metal4-exact-archive-v1"),g3Text(_identity)]);
         _archive=[[G3MetalArchive alloc] initWithDevice:device root:archiveDirectory identity:archiveIdentity
@@ -1097,7 +1107,7 @@ static NSArray *g3ReadRow(NSData *data,NSRange range) {
     if (capture.count) {
         NSMutableData *out=[g3Text([NSString stringWithFormat:@"# GOW3-PSO-CAPTURE-1\t%@\n",_seedShaderID]) mutableCopy];
         for (NSData *line in capture) [out appendData:line];
-        if (out.length<=G3MaxManifest) g3WriteCacheData(folder,@"pso_seed_capture.tsv",out);
+        if (out.length<=G3MaxManifest) g3WriteCacheData(folder,_captureName,out);
     }
     close(lease);
     close(folder);
@@ -1273,7 +1283,7 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
     NSArray *seedRanges=g3RowRanges(_seedData,header), *userRanges=g3RowRanges(history,[self historyHeader]);
     NSMutableSet *seen=[NSMutableSet set];
     NSMutableArray *pending=[NSMutableArray array];
-    NSUInteger indexed=0,invalid=0;
+    NSUInteger indexed=0,invalidSeed=0,invalidUser=0;
     // The writable archive covers both full lists, across all packaged
     // sample counts. Labels and their source never affect a PSO's identity.
     for (NSArray *ranges in @[seedRanges,userRanges]) {
@@ -1286,7 +1296,8 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
             if (!row || !g3String(row[0],256,NO) ||
                 !(compute ? [self validComputeDescription:row[1]] : [self validDescription:row[1]]) ||
                 (bundled && ![self validBundledRecipe:row[1] compute:compute])) {
-                ++invalid;
+                if (bundled) ++invalidSeed;
+                else ++invalidUser;
                 continue;
             }
             NSString *key=[self cacheKey:row[0] description:row[1]];
@@ -1300,9 +1311,11 @@ static BOOL validComputeKernel(MTL4ComputePipelineDescriptor *pipe,NSError **err
         }
     }
     _seedData=nil;
-    g3StartupLog("pso-archive-plan seed=%lu user=%lu unique=%lu invalid=%lu indexed=%lu pending=%lu archive=%d",
+    g3StartupLog("pso-archive-plan seed=%lu user=%lu unique=%lu invalid=%lu indexed=%lu pending=%lu archive=%d"
+                 " invalidSeed=%lu invalidUser=%lu liveRecords=%lu",
         (unsigned long)seedRanges.count,(unsigned long)userRanges.count,(unsigned long)seen.count,
-        (unsigned long)invalid,(unsigned long)indexed,(unsigned long)pending.count,_archive!=nil);
+        (unsigned long)(invalidSeed+invalidUser),(unsigned long)indexed,(unsigned long)pending.count,_archive!=nil,
+        (unsigned long)invalidSeed,(unsigned long)invalidUser,(unsigned long)_liveInputs.count);
     [_startup lock];
     _startupPlanned=YES;
     _startupTotal=indexed+pending.count;
@@ -1506,7 +1519,8 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
             TRACE_END(retry,"fallback",worker!=nil,result!=nil);
         }
         if (result) {
-            atomic_fetch_add_explicit(worker ? &_warmBuilt : &_demandBuilt,1,memory_order_relaxed);
+            atomic_uint *counter=worker ? &_warmBuilt : runtime ? &_livePsoDemandBuilt : &_fixedDemandBuilt;
+            atomic_fetch_add_explicit(counter,1,memory_order_relaxed);
         }
     }
     if (result && runtime) {
@@ -1625,8 +1639,10 @@ static id compile(id<MTL4Compiler> compiler,id descriptor,BOOL compute,NSError *
     [_archive reportAndFlush];
 }
 - (G3PsoCompileCounts)compileCounts {
+    unsigned live=atomic_load(&_livePsoDemandBuilt);
     return (G3PsoCompileCounts){.prep=atomic_load(&_prepBuilt),.predicted=atomic_load(&_predicted),
-        .warm=atomic_load(&_warmBuilt),.demand=atomic_load(&_demandBuilt),.unkeyed=atomic_load(&_unkeyedBuilt)};
+        .warm=atomic_load(&_warmBuilt),.demand=atomic_load(&_fixedDemandBuilt)+live,.demandLive=live,
+        .unkeyed=atomic_load(&_unkeyedBuilt)};
 }
 - (G3ArchiveCounts)archiveCounts { return _archive ? _archive.counts : (G3ArchiveCounts){0}; }
 - (G3LiveLibraryCounts)liveLibraryCounts {

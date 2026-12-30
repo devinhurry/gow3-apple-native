@@ -410,6 +410,8 @@ static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<
     [p waitUntilIdle];
     G3ArchiveCounts stats=p.archiveCounts;
     G3LiveLibraryCounts libraries=p.liveLibraryCounts;
+    CHECK(p.compileCounts.demandLive==p.compileCounts.demand);
+    if (!corrupt) CHECK(p.compileCounts.demandLive==(warm ? 0u : 1u));
     CHECK(libraries.warm==(unsigned)before);
     CHECK(libraries.warm+libraries.demand==(unsigned)atomic_load(&direct->libraryCount));
     CHECK(libraries.knownSource==(unsigned)warm);
@@ -561,6 +563,7 @@ static int seedManifestRound(NSString *phase,NSURL *root,id<MTLDevice> device,id
     id<MTLComputePipelineState> kernel=[p computeForKey:@"seed-compute" descriptor:c error:nil];
     CHECK(render && kernel);
     CHECK(atomic_load(&compiler->count)==1 && atomic_load(&compiler->computeCount)==1);
+    CHECK(!p.compileCounts.demandLive && p.compileCounts.demand==(collect ? 2u : 0u));
     CHECK(!execute(device,render,kernel,[root URLByAppendingPathComponent:[phase stringByAppendingString:@".gpu"]]));
     [p waitUntilIdle];
     return 0;

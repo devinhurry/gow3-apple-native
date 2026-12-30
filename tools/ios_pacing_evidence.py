@@ -27,6 +27,7 @@ def analyze(lines):
     spans=[]
     gaps=[]
     limits=[]
+    pipeline={}
     for raw in lines:
         line=PREFIX.sub("",raw.strip())
         if not line:
@@ -34,9 +35,15 @@ def analyze(lines):
 
         code,*tokens=line.split()
         if code=="launch":
-            if launched or cap is not None or pending or spans or gaps or actual or targets or limits:
+            if launched or cap is not None or pending or spans or gaps or actual or targets or limits or pipeline:
                 raise ValueError("expected one process session")
             launched=True
+        # A background transition prints cumulative counters. Keep the latest
+        # snapshot of each kind, even when the slow-event trace is exhausted.
+        if code in ("pso-archive-plan","pso-archive-prep","pso-archive-index",
+                    "pso-archive-session","pso-compile-session","shader-live-session"):
+            if tokens and all(re.fullmatch(r"\w+=\d+",t) for t in tokens):
+                pipeline[code]={k:int(v) for k,v in (t.split("=") for t in tokens)}
         if code=="preplay-graphics":
             v=dict(t.split("=",1) for t in tokens)
             m=int(v["presentation-cap"])
@@ -54,7 +61,7 @@ def analyze(lines):
         if m:=PSO.fullmatch(line):
             a,b=map(int,m.groups()[2:])
             if 0<a<b:
-                spans.append((a,b,m[2]))
+                spans.append((a,b,m[2],m[1]))
         if m:=GAP.fullmatch(line):
             scene,prev,nxt,a,b=map(int,m.groups())
             if prev<nxt and 0<a<b:
@@ -87,12 +94,17 @@ def analyze(lines):
           actual_intervals=interval[0] if keys[key]==1 and len(interval)==1 else None))
     overlap=[]
     for scene,prev,nxt,a,b in sorted(gaps,key=lambda g:g[3]):
-        clipped=[(max(a,c),min(b,d),lane) for c,d,lane in spans if c<b and a<d]
-        covered=lambda own:union((c,d) for c,d,lane in clipped if own is None or own==lane)
+        clipped=[(max(a,c),min(b,d),lane,kind) for c,d,lane,kind in spans if c<b and a<d]
+        covered=lambda own:union((c,d) for c,d,lane,_ in clipped if own is None or own==lane)
+        demand=defaultdict(list)
+        for c,d,lane,kind in clipped:
+            if lane=="demand":
+                demand[kind].append((c,d))
         overlap.append(dict(scene=scene,prev=prev,next=nxt,span_ns=b-a,any_union_ns=covered(None),
-                            demand_union_ns=covered("demand"),warm_union_ns=covered("warm")))
+                            demand_union_ns=covered("demand"),warm_union_ns=covered("warm"),
+                            demand_by_stage_ns={k:union(v) for k,v in demand.items()}))
     return dict(windows=windows,classification_counts_by_scene=counts,driver_targets=targets,
-                guest_flip_overlap=overlap,trace_limits=limits)
+                guest_flip_overlap=overlap,trace_limits=limits,pipeline_snapshots=pipeline)
 
 
 if __name__=="__main__":

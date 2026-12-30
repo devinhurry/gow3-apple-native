@@ -42,6 +42,17 @@ class Evidence(unittest.TestCase):
         self.assertEqual(r["guest_flip_overlap"][0]["any_union_ns"],100)
         self.assertEqual(r["guest_flip_overlap"][0]["demand_union_ns"],50)
         self.assertEqual(r["guest_flip_overlap"][0]["warm_union_ns"],60)
+        self.assertEqual(r["guest_flip_overlap"][0]["demand_by_stage_ns"],{"join":50})
+
+    def test_pipeline_trace_limit_does_not_hide_cumulative_counters(self):
+        r=analyze(["pso-archive-plan seed=21 invalid=2 invalidSeed=0 invalidUser=2",
+                   "pso-hitch-limit owner=demand",
+                   "pso-compile-session demand=3 unkeyed=2",
+                   "pso-compile-session demand=5 unkeyed=2 demandLive=4"])
+        self.assertEqual(r["pipeline_snapshots"]["pso-archive-plan"]["invalidUser"],2)
+        self.assertEqual(r["pipeline_snapshots"]["pso-compile-session"],
+                         dict(demand=5,unkeyed=2,demandLive=4))
+        self.assertEqual(r["trace_limits"],["pso-hitch-limit owner=demand"])
 
     def test_repeated_picture_does_not_cross_join_intervals(self):
         actual="present-actual-intervals scene=1 picture=3925 timestamps=159 overflow=0 valid=1 p95_ms=34.20 max_ms=109.20"

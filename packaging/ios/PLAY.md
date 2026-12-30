@@ -657,11 +657,14 @@ Mac 回放和首战诊断仍使用各自的独立目录。
 没有 Bundle ID 的 Mac 命令行程序不清理共享的 Metal 目录。
 
 在 iPhone 的 `Documents/log.txt` 或 Mac 日志中查看 `pso-archive-plan` 的随包、
-本机、去重、无效、已索引和待处理条数。`pso-archive-prep` 记录恢复、实际编译、
+本机、去重、无效、已索引和待处理条数。`invalidSeed` 和 `invalidUser` 分别统计随包
+和本机的无效行，合计为 `invalid`。`liveRecords` 是启动读取的本机变体记录数。
+`pso-archive-prep` 记录恢复、实际编译、
 回读验证及失败的条数。`pso-archive-session` 统计实际查询命中和缺失。
 `pso-compile-session` 中 `prep`、`warm`、`demand` 和 `unkeyed` 分别统计启动归档、
 后台预热、按需和没有可缓存描述的直接编译次数。`predicted` 统计本局接受的运行时
-预测数，包含从归档取到的条目。清单覆盖率和实际绘制命中率应分开看。
+预测数，包含从归档取到的条目。`demandLive` 是 `demand` 中包含现场函数（bank 2）的次数。
+其余按需编译仍要和原清单比对，归档失效也能导致它们重编。清单覆盖率和实际绘制命中率应分开看。
 同次退后台的 `shader-live-session` 把绘制着色器和管线分开统计。Mac 回放
 在等待测试归档完成时也输出这一行。`translatedVS` 和 `translatedPS` 是本次运行
 新翻译的顶点和片段程序次数。`libraryWarm`、`libraryDemand` 分别统计在预热
@@ -763,28 +766,41 @@ python3.12 -B packaging/ios/spartan_pso.py \
   原始采集、生成的库、新清单和设备缓存均留在本机。旧版离线顶点编译中间文件
   `G3SB` 已从 v2 改为 v3，重新生成即可，旧图形包不受影响。
 
-需要收集时，Mac 启动环境或 iPhone 的 `Documents/env.txt` 设
-`G3_PSO_CAPTURE_SEED=1`。从运行所用的 `shader-cache` 取
-`pso_seed_capture.tsv`（iPhone 在“文件”可见；Mac 在既有私有缓存路径）。
+普通 Play 开启性能诊断（`G3_METAL_STATS=1`）后，从运行所用的 `shader-cache` 取
+`pso_diagnostic_capture.tsv`（iPhone 在“文件”可见，Mac 在既有私有缓存路径）。
+也可在 Mac 启动环境或 iPhone 的 `Documents/env.txt` 显式设置
+`G3_PSO_CAPTURE_SEED=1` 单独采集到 `pso_seed_capture.tsv`。显式设置优先，设为 0
+关闭两种采集。基准测试仍需显式启用。两份文件格式相同，各自只在有记录写入时更新。
 这是本次会话成功请求的固定库和预编译库 PSO，保留首次遇到顺序，不把后台预热、历史
 `pso_user.tsv` 和 live 描述混进来，也不声称每个请求都已绘制。每次采样后把捕获
-文件另存再跑下一轮；用文件修改时间和图形包身份核对来源。捕获默认关。
+文件另存再跑下一轮，用文件修改时间和图形包身份核对来源。
+
+用 `python3.12 -B tools/ios_pacing_evidence.py log.txt` 读取每类计数的最后一次快照，
+退后台多次时不要累加。按需慢调用和 guest flip 间隔的重叠按阶段列在
+`demand_by_stage_ns`。查看 `trace_limits` 确认记录有无截断。诊断日志另有
+`Metal 4 first use`（新翻译）和 `live-variant-draw`（已编码绘制首次接受该记录）。
+这些编号用于查找需要补的[离线变体](SHADER_COVERAGE.md#add-combat-materials-to-an-older-bank)。
+同一编号可有多套绑定，不能仅凭编号推导 Metal 描述，也不能把本机函数直接写入清单。
 
 先检查，不写文件：
 
 ```sh
 python3 packaging/ios/update_pso_manifest.py \
   --touchnx /path/to/touchnx --image /path/to/shaders.img \
-  --pair /path/to/Game/Pair.plist --capture /path/to/pso_seed_capture.tsv
+  --pair /path/to/Game/Pair.plist --capture /path/to/pso_diagnostic_capture.tsv
 ```
 
+Pair 含 `bundled_pso` 时，默认校验并比较同目录的 `pso_manifest.tsv`。缺少原清单
+或摘要不符时停止。旧格式 Pair 默认使用仓库清单。指定 `--base` 可单独审核另一份
+同图形包的清单。`--paired-output` 始终使用原 App 的清单。
 按首次遇到顺序重复 `--capture`。合并时先保留原清单，再按完整管线描述去重，
 相同描述只保留首次出现的调用标签。同一着色器组合的采样数、混合状态或顶点布局
 不同，仍会分别收录。审核通过后用工具输出的 64 位 `shader_id` 命名文件，
 对于 Spartan 转换生成的 1× 图形包，把镜像旁的 `<完整 shader_id>.tsv`
 同时传给 `--base` 和 `--output`，以保留全部预测并原子追加审核过的实采记录。
 保留这批记录以便同一编号的镜像重新转换后再次合并，`spartan.tsv` 只存预测。
-对于仓库管理的实采清单，加 `--output packaging/ios/pso_seeds/<完整 shader_id>.tsv`。
+对于仓库管理的实采清单，将 `packaging/ios/pso_seeds/<完整 shader_id>.tsv`
+同时传给 `--base` 和 `--output`，避免混入预测。
 不要用图形包文件名中的六位短编号。工具需要原配图形包和
 `Pair.plist`，核对整个图形镜像、`shader_id`、静态库导出及阶段，再检查
 描述字段；旧 `pso_user.tsv` 的设备标识不足以证明来源，不能直接转入。

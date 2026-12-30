@@ -313,6 +313,18 @@ class MetalPipelineCache(unittest.TestCase):
             self.assertEqual([line[:1] for line in actual.splitlines()[1:]], [b"R", b"C"])
             (seed_root / "captured.tsv").write_bytes(actual)
             seed_env.pop("G3_PSO_CAPTURE_SEED")
+            diagnostics = {**seed_env, "G3_METAL_STATS": "1"}
+            for name, extra in (("stats", {}), ("opt-out", {"G3_PSO_CAPTURE_SEED": "0"}),
+                                ("benchmark", {"G3_BENCH_NO_AUTO_CAPTURE": "1"})):
+                target = temp / name
+                seed_round(target, "capture", {**diagnostics, **extra})
+                cache = target / folder.relative_to(seed_root)
+                self.assertFalse((cache / "pso_seed_capture.tsv").exists())
+                capture = cache / "pso_diagnostic_capture.tsv"
+                if name == "stats":
+                    self.assertEqual(capture.read_bytes(), actual)
+                else:
+                    self.assertFalse(capture.exists())
             self.assertIn("startup done=2 total=2 failed=0",
                           seed_round(seed_root, "warm", seed_env))  # Dedupes seed/user.
             self.assertIn("startup done=2 total=2 failed=1",
@@ -336,7 +348,10 @@ class MetalPipelineCache(unittest.TestCase):
             fresh.mkdir()
             (fresh / "captured.tsv").write_bytes(actual)
             for mode in ("stale", "empty", "stage"):
-                seed_round(fresh, mode, seed_env)
+                run = self.run_command(str(temp / "pipelines"), str(temp / "fixture.metallib"),
+                                       str(fresh), "seed-" + mode, env=seed_env)
+                if mode == "stage":
+                    self.assertIn("invalidSeed=1 invalidUser=0", run.stderr)
             seed_round(fresh, "warm", seed_env)  # Works without a user TSV.
             self.assertEqual((seed_root / "seed-capture.gpu").read_bytes(), (fresh / "seed-warm.gpu").read_bytes())
             # The two seed hits were demanded by the fixture, so retain both.

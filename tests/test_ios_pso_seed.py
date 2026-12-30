@@ -142,12 +142,18 @@ class PsoSeed(unittest.TestCase):
                 pins["bundled_pso"] = dict(version=1, bytes=len(seed), sha256=hashlib.sha256(seed).digest())
                 pair.write_bytes(plistlib.dumps(pins))
                 with patch("shader_package.graphics_pins_for_inspection", return_value=pins):
+                    self.assertEqual(updater.update(*args)["coverage"]["missing"], 1)
+                    self.assertEqual(updater.update(d, image, pair, keyed, [run1])["coverage"]["missing"], 0)
+                    with self.assertRaisesRegex(ValueError, "cannot replace"):
+                        updater.update(*args, output=shipped)
                     report = updater.update(*args, paired_output=d / "patched")
                     self.assertEqual(report["coverage"]["missing"], 1)
                     self.assertEqual(report["base_sha256"], hashlib.sha256(seed).hexdigest())
                     self.assertEqual((d / "patched/pso_manifest.tsv").read_bytes(), before)
                     self.assertEqual(shipped.read_bytes(), seed)
                     shipped.write_bytes(before)
+                    with self.assertRaisesRegex(ValueError, "metadata"):
+                        updater.update(*args)
                     with self.assertRaisesRegex(ValueError, "metadata"):
                         updater.update(*args, paired_output=d / "wrong")
                     self.assertFalse((d / "wrong").exists())

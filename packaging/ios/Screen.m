@@ -510,8 +510,8 @@ static NSData *g3TransferOffsets(G3TransferMap *cache,unsigned mode,unsigned w,u
     g3RenderLog("shader-live-session translatedVS=%u translatedPS=%u libraryWarm=%u libraryDemand=%u knownSource=%u",
                 atomic_load(&_translatedVS),atomic_load(&_translatedPS),built.warm,built.demand,built.knownSource);
     const G3PsoCompileCounts pso=cache.compileCounts;
-    g3RenderLog("pso-compile-session prep=%u warm=%u demand=%u unkeyed=%u predicted=%u",
-                pso.prep,pso.warm,pso.demand,pso.unkeyed,pso.predicted);
+    g3RenderLog("pso-compile-session prep=%u warm=%u demand=%u unkeyed=%u predicted=%u demandLive=%u",
+                pso.prep,pso.warm,pso.demand,pso.unkeyed,pso.predicted,pso.demandLive);
 }
 #if TARGET_OS_IOS
 - (void)flushPipelineArchive {

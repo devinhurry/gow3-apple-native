@@ -127,10 +127,14 @@ def update(touchnx, image, pair, base, captures, output=None, *, paired_output=N
     if not isinstance(pins, dict) or pins.get("play") is not True:
         raise ValueError("use an actual Play Game/Pair.plist receipt")
     original = pins
-    if paired_output is not None:
-        if base is not None or output is not None:
-            raise ValueError("paired output takes its base from the supplied Game directory")
-        base = pair.with_name("pso_manifest.tsv")
+    if paired_output is not None and (base is not None or output is not None):
+        raise ValueError("paired output takes its base from the supplied Game directory")
+    # Converted images can have no repository seed at all. Compare against
+    # what actually shipped, including Spartan predictions and prior patches.
+    shipped = pair.with_name("pso_manifest.tsv")
+    use_bundle = paired_output is not None or (base is None and "bundled_pso" in pins)
+    if use_bundle:
+        base = shipped
     if "bundled_pso" in pins:
         from shader_package import graphics_pins_for_inspection
         pins=graphics_pins_for_inspection(pins,image)
@@ -148,7 +152,7 @@ def update(touchnx, image, pair, base, captures, output=None, *, paired_output=N
     for path, magic in [(base, pso_seed.SEED_MAGIC), *((p, pso_seed.CAPTURE_MAGIC) for p in captures)]:
         try:
             data = shader_image.repository_seed(sid) if path is None else pso_seed.read_bounded(path)
-            if paired_output is not None and magic == pso_seed.SEED_MAGIC:
+            if use_bundle and magic == pso_seed.SEED_MAGIC:
                 pso_seed.authenticate(data, original)
             groups.append(pso_seed.parse(data, magic, sid, banks))
             digests.append(hashlib.sha256(data).hexdigest())
@@ -161,7 +165,7 @@ def update(touchnx, image, pair, base, captures, output=None, *, paired_output=N
     if paired_output is not None:
         write_pair(paired_output, original, result)
     if output is not None:
-        if output.is_symlink() or output.resolve() in {p.resolve() for p in [image, pair, *captures]}:
+        if output.is_symlink() or output.resolve() in {p.resolve() for p in [image, pair, shipped, *captures]}:
             raise ValueError("output cannot replace a receipt, capture, shader image or symlink")
         output.parent.mkdir(parents=True, exist_ok=True)
         if not output.exists() or output.read_bytes() != result:
@@ -190,8 +194,8 @@ def main():
     p.add_argument("--touchnx", required=True, type=Path)
     p.add_argument("--image", required=True, type=Path, help="matching full paired shaders.img")
     p.add_argument("--pair", required=True, type=Path, help="matching Game/Pair.plist build receipt")
-    p.add_argument("--base", type=Path, help="Explicitly supplied base must match; unrelated repository default is omitted")
-    p.add_argument("--capture", required=True, action="append", type=Path, help="actual pso_seed_capture.tsv; repeat in encounter order")
+    p.add_argument("--base", type=Path, help="Override the paired app seed (repository seed for legacy images)")
+    p.add_argument("--capture", required=True, action="append", type=Path, help="manual or diagnostic capture TSV, repeat in encounter order")
     dest = p.add_mutually_exclusive_group()
     dest.add_argument("--output", type=Path, help="seed destination; omit both outputs to check only")
     dest.add_argument("--paired-output", type=Path, help="new directory for updated Pair.plist and seed, "

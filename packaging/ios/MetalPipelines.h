@@ -14,7 +14,8 @@ enum { G3ComputeMissingFunction=1, G3ComputeWrongFunctionStage=2 };
 typedef struct { unsigned warm, demand, knownSource; } G3LiveLibraryCounts;
 // prep counts successful startup archive builds. predicted counts
 // accepted runtime hints (including those satisfied by archive lookups).
-typedef struct { unsigned prep, warm, demand, unkeyed, predicted; } G3PsoCompileCounts;
+// demandLive is the subset of demand with at least one bank 2 stage.
+typedef struct { unsigned prep, warm, demand, unkeyed, predicted, demandLive; } G3PsoCompileCounts;
 
 // Populate only from a verified paired image index before starting prewarm.
 // Recipes carry the payload digest, never a file offset or a process token.

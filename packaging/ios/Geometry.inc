@@ -1074,8 +1074,15 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     }
     *token=live.token;
     *slot=_liveLibraries+live.slot;
-    if (live.translated) NSLog(@"Metal 4 first use %s %016llx token=%u",vertex ? "VS" : "PS",
-                               (unsigned long long)program,live.token);
+    if (live.translated) {
+        // Keep first-use evidence even when the variant cannot be persisted.
+        if (_traceFetch)
+            g3RenderLog("Metal 4 first use %s %016llx token=%u images=%u samplers=%u attributes=%u",
+                        vertex ? "VS" : "PS",(unsigned long long)program,live.token,
+                        stage->images,stage->samplers,stage->attributeCount);
+        else NSLog(@"Metal 4 first use %s %016llx token=%u",vertex ? "VS" : "PS",
+                   (unsigned long long)program,live.token);
+    }
     return library;
 }
 #endif
@@ -2461,7 +2468,7 @@ retryPipeline:
     for (unsigned i=0;i<2;i++) if (used[i] && used[i]->psoRecord && !used[i]->psoRecordAccepted) {
         used[i]->psoRecordAccepted=YES;
         [_pipelineCache rememberAcceptedLiveVariant:used[i]->psoRecord];
-        if (getenv("G3_LIVE_PSO_TRACE"))
+        if (_traceFetch || getenv("G3_LIVE_PSO_TRACE"))
             g3RenderLog("live-variant-draw stage=%s program=%016llx entry=%s restored=%u archive_hit=%u pso=%s",
                         i ? "ps" : "vs",i ? draw->ps : draw->vs,used[i]->psoEntry.UTF8String,
                         used[i]->psoRestored,[_pipelineCache liveArchiveProducedPipeline:pipeline],
