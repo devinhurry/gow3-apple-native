@@ -34,6 +34,7 @@ static _Atomic uint64_t hostDraws, hostVideoOutSize;
 static BOOL benchmark,benchPadSocket;
 static BOOL interactive,graphDisplay,graphSceneSwitch;
 static unsigned graphDeferPicture,graphDeferCount;
+static unsigned graphStallPicture,graphStallMS;
 #if G3_AIR_CHECKPOINT_READ
 extern bool g3AirCheckpointPayloadRead(void);
 static BOOL airGaiaManual;
@@ -944,6 +945,14 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
             gow3_ios_post_stop("Rejected window scene switch");
             return;
         }
+        if (graphStallPicture && atomic_load(&currentOutput)==graphStallPicture) {
+            if (!NSThread.isMainThread) abort();
+            double start=CACurrentMediaTime();
+            [NSThread sleepForTimeInterval:graphStallMS/1000.];
+            double end=CACurrentMediaTime();
+            fprintf(stderr,"[graph-stall] %u %u %.9f %.9f\n",graphStallPicture,atomic_load(&currentOutput),start,end);
+            graphStallPicture=0;
+        }
         // Leave VideoOut running and suppress only main-thread presentation
         // requests. Match actual publications, not a wall-clock sleep.
         if (graphDeferPicture && atomic_load(&currentOutput)==graphDeferPicture) {
@@ -1070,6 +1079,12 @@ int main(int argc, const char **argv) {
             if (!interactive || !benchmark || !getenv("G3_GRAPH_DISPLAY")) return 2;
             graphDisplay=YES;
             graphSceneSwitch=getenv("G3_TEST_SCENE_SWITCH")!=NULL;
+            const char *stall=getenv("G3_TEST_MAIN_STALL");
+            if (stall) {
+                char extra;
+                if (sscanf(stall,"%u,%u%c",&graphStallPicture,&graphStallMS,&extra)!=2 ||
+                    !graphStallPicture || graphStallMS<200 || graphStallMS>800) return 2;
+            }
             const char *defer=getenv("G3_TEST_DEFER_PICTURE");
             if (defer) {
                 char *end=NULL;

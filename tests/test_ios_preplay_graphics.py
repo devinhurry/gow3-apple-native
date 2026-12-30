@@ -68,6 +68,29 @@ int main(void) {
         assert(g3PairSeedExpired(10,target,1,dt,10.42));
         assert(!g3PairSeedExpired(10.42+1./30,target,1,dt,10.42));
     }
+    // Sweep every phase of common display rates, including fractional
+    // periods and exact rounding boundaries at large absolute timestamps.
+    const double hz[]={59.94,60,80,90,119.88,120};
+    for (unsigned i=0;i<6;i++) {
+        double refresh=1./hz[i];
+        for (unsigned j=0;j<4;j++) {
+            int target=(int[]){48,60,80,120}[j];
+            double interval=1./(double[]){24,30,40,48}[j];
+            for (unsigned k=0;k<=1024;k++) {
+                double seed=285615.632, now=seed+refresh*(7+k/1024.);
+                double restart=g3PairRestart(now,interval,target,seed,refresh);
+                double at=g3PairTime(restart,target,seed,refresh);
+                assert(at>now && at<=g3PairTime(now+interval,target,seed,refresh));
+                assert(restart<=now+interval && restart>=now+interval/2);
+                if (hz[i]>=target) {
+                    double mid=g3PairTime(restart+interval/2,target,seed,refresh);
+                    double next=g3PairTime(restart+interval,target,seed,refresh);
+                    assert(at<mid && mid<next);
+                }
+            }
+        }
+    }
+    assert(fabs(g3PairRestart(12,1./30,60,1,1./60)-(12+1./60))<1e-9);
 }
 ''', text=True, check=True)
             subprocess.run([out], check=True)

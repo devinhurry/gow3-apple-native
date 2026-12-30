@@ -381,17 +381,26 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
         if (!refresh) refresh=1./screenRate;
         if (!job->originalAt) {
             double next=_lastOriginal+job->interval;
+            double now=CACurrentMediaTime();
             BOOL continuous=_lastOriginal>0 && job->ticket==_lastTicket+1;
-            if (continuous && job->temporalReset &&
-                g3PairSeedExpired(next,_rate,_refreshAt,refresh,CACurrentMediaTime())) {
+            BOOL expired=continuous && job->temporalReset && g3PairSeedExpired(next,_rate,_refreshAt,refresh,now);
+            if (expired) {
                 continuous=NO;
                 if (traceFlow) g3RenderLog("[graph-reseed] %llu",job->ticket);
             }
             if (continuous) job->originalAt=next;
             else {
-                job->originalAt=CACurrentMediaTime()+job->interval;
+                job->originalAt=expired && g3RGExecuting(graphMode) ?
+                    g3PairRestart(now,job->interval,_rate,_refreshAt,refresh) : now+job->interval;
                 _seed=job->ticket;
             }
+            if (traceFlow && expired)
+                g3RenderLog("[graph-restart] %llu %.9f",job->ticket,
+                            g3PairTime(now+job->interval,_rate,_refreshAt,refresh));
+            if (traceFlow && job->temporalReset)
+                g3RenderLog("[graph-phase] %llu %.9f %.9f %.9f %.9f %.9f",job->ticket,now,
+                    g3PairTime(next,_rate,_refreshAt,refresh),g3PairTime(job->originalAt,_rate,_refreshAt,refresh),
+                    refresh,job->interval);
         }
         double original=g3PairTime(job->originalAt,_rate,_refreshAt,refresh);
         if (job->generated) {

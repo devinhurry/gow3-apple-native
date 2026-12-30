@@ -399,9 +399,10 @@ def presentation_statistics(lines, expected):
             "note": "Drawable callbacks delivered during the sampled outputs. Display events may repeat images."}
 
 
-def scene_switch_timings(lines, transitions):
+def scene_switch_timings(lines, transitions, delay_reset=False):
     """Measure each verified reset by scene and ticket, independently of callback arrival order."""
     migrations, scalers, copies, scenes, shown = [], {}, {}, {}, []
+    phases, injected, restarts = {}, {}, {}
     wanted = {row["picture"] for row in transitions}
 
     def insert(records, key, value):
@@ -410,7 +411,16 @@ def scene_switch_timings(lines, transitions):
         records[key] = value
 
     for line in lines:
-        if line.startswith("[graph-migrate] "):
+        if line.startswith("[graph-phase] "):
+            _, pic, *values = line.split()
+            insert(phases, int(pic), list(map(float, values)))
+        elif line.startswith("[graph-restart] "):
+            _, pic, full = line.split()
+            insert(restarts, int(pic), float(full))
+        elif line.startswith("[graph-delay-reset] "):
+            _, pic, a, b = line.split()
+            insert(injected, int(pic), (float(a), float(b)))
+        elif line.startswith("[graph-migrate] "):
             fields = line.split()[1:]
             migrations.append((list(map(int, fields[:2])), list(map(float, fields[2:]))))
         elif line.startswith("[graph-scaler] "):
@@ -429,6 +439,8 @@ def scene_switch_timings(lines, transitions):
                 shown.append((float(match[2]), int(match[3]), int(match[4])))
     if len(migrations) != 2 or len(wanted) != 2 or len(transitions) != 2:
         raise ValueError("missing scene switch timings")
+    if set(injected) != (wanted if delay_reset else set()):
+        raise ValueError("missing or unexpected reset delay")
     shown.sort()
     result = []
     for change, (source, migration) in zip(transitions, migrations):
@@ -454,9 +466,30 @@ def scene_switch_timings(lines, transitions):
                 raise ValueError("missing pre-switch presentation")
             return [1000*(right-left) for left, right in zip(stamps, stamps[1:]) if right >= queued]
 
+        if len(phases.get(pic, [])) != 5:
+            raise ValueError("missing reset schedule")
+        now, old, scheduled, refresh, interval = phases[pic]
+        if (not all(math.isfinite(t) and t > 0 for t in phases[pic])
+                or not feedback <= now <= present or scheduled > present
+                or (change["reseeded"] and not old <= now < scheduled)):
+            raise ValueError("invalid reset schedule")
+        full = restarts.get(pic)
+        if (change["reseeded"] != (full is not None)
+                or (full is not None and (not math.isfinite(full) or full < scheduled))):
+            raise ValueError("invalid full-interval target")
+        delay = 0
+        if delay_reset:
+            a, b = injected[pic]
+            if not feedback <= a < b <= published or b-a < .1499 or not change["reseeded"]:
+                raise ValueError("reset delay did not exercise a missed deadline")
+            delay = b-a
         displayed = intervals(False)
         originals = intervals(True)
         result.append(dict(picture=pic, prepare_to_migration_ms=1000*(start-queued),
+                           injected_ms=1000*delay, deadline_lead_ms=1000*(scheduled-now),
+                           target_advance_ms=1000*(full-scheduled) if full is not None else None,
+                           decision_to_present_ms=1000*(present-now), refresh_ms=1000*refresh,
+                           input_interval_ms=1000*interval,
                            peak_present_gap_ms=max(displayed), peak_original_gap_ms=max(originals),
                            intervening_originals=len(originals)-1,
                            prepare_to_present_ms=1000*(present-queued),
@@ -468,7 +501,7 @@ def scene_switch_timings(lines, transitions):
     return result
 
 
-def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer=None, defer_count=1, publication=False):
+def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer=None, defer_count=1, publication=False, stall=None):
     """Join confirmed drawable inputs to completed ring copies and observed guest flips."""
     if not expected:
         raise ValueError("empty display graph window")
@@ -477,6 +510,7 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
     resets, flows, requests, migrations = {}, {}, [], []
     registrations, reseeded, busy = set(), set(), set()
     recovered, deferred, missed, inputs = {}, [], {}, {}
+    stalls = []
     for line in lines:
         if line.startswith("[graph-source] "):
             flip, picture, slot, scene, depth, reset, spatial, path = map(int, line.split()[1:])
@@ -512,6 +546,9 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
                 if pic <= prev or published <= inputs[prev][1] or start < inputs[prev][3]:
                     raise ValueError("out-of-order publication capture")
             inputs[pic] = (reset, published, start, end)
+        elif line.startswith("[graph-stall] "):
+            _, left, right, a, b = line.split()
+            stalls.append((int(left), int(right), float(a), float(b)))
         elif line.startswith("[graph-defer] "):
             deferred.append(int(line.split(maxsplit=1)[1]))
         elif line.startswith("[graph-recover] "):
@@ -711,6 +748,39 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
                 raise ValueError("unverified reset or post-switch interpolation")
             transitions.append(dict(picture=pic, source=list(src), target=list(dst),
                                     logical=list(next(iter(registrations))), reseeded=pic in reseeded))
+    if len(stalls) != int(stall is not None):
+        raise ValueError("missing or unexpected main-thread stall")
+    stall_receipt = None
+    if stall:
+        left, right, a, b = stalls[0]
+        if (not publication or left != stall[0] or not 0 < a < b < math.inf or
+                (b-a)*1000 < stall[1]-.1 or right-left < 3 or right-left > len(sources)):
+            raise ValueError("invalid main-thread stall")
+        pending = set(range(left+1, right+1))
+        if (not pending <= inputs.keys() or not pending <= originals or not pending <= flows.keys()
+                or any(not a <= inputs[p][2] <= inputs[p][3] <= b for p in pending)):
+            raise ValueError("missing publication, flow or original during stall")
+        # Use the drawable's actual presentation time. The notification itself
+        # may be delivered only after the main run loop resumes.
+        confirmed = {}
+        for _, t, p, prev, _, _ in callbacks:
+            if p in pending and not prev:
+                if p in confirmed or t < inputs[p][2]:
+                    raise ValueError("duplicate or premature stalled original")
+                confirmed[p] = t
+        if any(confirmed[p] <= confirmed[p-1] for p in range(left+2, right+1)):
+            raise ValueError("out-of-order stalled originals")
+        real = {p for p, t in confirmed.items() if a <= t <= b}
+        generated = set()
+        for _, t, p, prev, _, _ in callbacks:
+            if prev in real and p in real:
+                if not confirmed[prev] < t < confirmed[p] or p in generated:
+                    raise ValueError("invalid stalled interpolation time")
+                generated.add(p)
+        if len(real) < 2 or not generated:
+            raise ValueError("no confirmed paired presentation during main-thread stall")
+        stall_receipt = dict(start_picture=left, end_picture=right, duration_ms=1000*(b-a),
+                             captured=len(pending), originals_during=len(real), pairs_during=len(generated))
     if publication and not originals.intersection(inputs):
         raise ValueError("no displayed originals captured at publication")
     # The timer brackets CPU encoding and commit only. It excludes GPU
@@ -722,7 +792,7 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
                           p95=round(durations[math.ceil(len(durations)*.95)-1], 3),
                           maximum=round(durations[-1], 3))
     return dict(upscale=upscale, frame_generation=generate, first=first, last=last, transitions=transitions,
-                publication_capture_us=capture_us, publication_without_flow=len(inputs.keys()-flows.keys()),
+                main_stall=stall_receipt, publication_capture_us=capture_us, publication_without_flow=len(inputs.keys()-flows.keys()),
                 callbacks=counts["callbacks"], unconfirmed=counts["callbacks"]-len(shown),
                 all_resets=len(resets), all_flows=len(flows), all_flow_resets=sum(v[2] for v in flows.values()),
                 all_shared_resets=len(resets.keys() & flows.keys()), all_reseeded=len(reseeded),
@@ -1949,13 +2019,19 @@ def run_connected(args, sender, receiver, *, probe_library=None):
             markers = [b"[graph-source]", b"[graph-reset]"]
             if args.frame_generation:
                 markers.extend((b"[graph-flow]", b"[graph-reseed]", b"[graph-busy]", b"[graph-input]"))
+            if args.graph_main_stall:
+                markers.extend((b"G3_TEST_MAIN_STALL", b"[graph-stall]"))
+                env["G3_TEST_MAIN_STALL"] = "%d,%d" % tuple(args.graph_main_stall)
+            if args.graph_delay_reset:
+                markers.append(b"G3_TEST_DELAY_RESET")
+                env["G3_TEST_DELAY_RESET"] = "1"
             if args.graph_defer_picture:
                 markers.extend((b"G3_TEST_DEFER_PICTURE", b"G3_TEST_DEFER_COUNT", b"[graph-recover]",
                                 b"[graph-defer]"))
                 env["G3_TEST_DEFER_COUNT"] = str(args.graph_defer_count or 1)
                 env["G3_TEST_DEFER_PICTURE"] = str(args.graph_defer_picture)
             if args.graph_switch_height:
-                markers.extend((b"G3_TEST_SCENE_SWITCH", b"[graph-migrate]", b"[graph-scaler]", b"[graph-copy]"))
+                markers.extend((b"G3_TEST_SCENE_SWITCH", b"[graph-phase]", b"[graph-restart]", b"[graph-migrate]", b"[graph-scaler]", b"[graph-copy]"))
                 env["G3_TEST_SCENE_SWITCH"] = "1"
             image = binary.read_bytes()
             if not all(marker in image for marker in markers):
@@ -2236,10 +2312,10 @@ def run_connected(args, sender, receiver, *, probe_library=None):
                                             args.frame_generation,
                                             (args.graph_height, args.graph_switch_height) if args.graph_switch_height else None,
                                             args.graph_defer_picture, args.graph_defer_count or 1,
-                                            publication=args.frame_generation and args.fps_limit < 60)
+                                            publication=args.frame_generation and args.fps_limit < 60, stall=args.graph_main_stall)
             if args.graph_switch_height:
                 stream.seek(0)
-                result["scene_switch_timings"] = scene_switch_timings(stream, receipt["transitions"])
+                result["scene_switch_timings"] = scene_switch_timings(stream, receipt["transitions"], args.graph_delay_reset)
         if (receipt["callbacks"] != result["display"]["callbacks"] or
                 receipt["originals"] + receipt["generated"] != result["display"]["confirmed"] or
                 bool(receipt["depth"]) != bool(result["render_graph"]["temporal_depth"])):
@@ -2327,6 +2403,10 @@ def main(argv=None):
                       help="drive the Mac MTKView and require real drawable presentation times in the battle")
     live.add_argument("--graph-upscale", choices=("spatial", "temporal", "hybrid"),
                       help="trace window presentation from the completed source tickets in a battle graph")
+    live.add_argument("--graph-main-stall", type=int, nargs=2, metavar=("PICTURE", "MS"),
+                      help="block the Mac test main thread for 200–800 ms during paired presentation")
+    live.add_argument("--graph-delay-reset", action="store_true",
+                      help="delay both prepared temporal switches by 150 ms to force expired pair deadlines")
     live.add_argument("--graph-defer-picture", type=int,
                       help="first Mac main-thread presentation request to suppress")
     live.add_argument("--graph-defer-count", type=int, choices=range(1, 33),
@@ -2408,6 +2488,11 @@ def main(argv=None):
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not (args.single_sample or msaa_fixed)):
         parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph alpha, clear, projection, depth, composite, resolve, shadow, and post trials with --two-sample")
+    if args.graph_main_stall and (not args.frame_generation or args.fps_limit >= 60 or args.graph_defer_picture
+                                  or not 1 < args.graph_main_stall[0] < 2**32 or not 200 <= args.graph_main_stall[1] <= 800):
+        parser.error("--graph-main-stall needs paired presentation, PICTURE and 200–800 ms, without deferral")
+    if args.graph_delay_reset and (not args.graph_switch_height or args.fps_limit >= 60):
+        parser.error("--graph-delay-reset needs scene switching and paired presentation")
     if args.graph_defer_picture is not None and (not args.frame_generation or not 1 < args.graph_defer_picture < 2**32):
         parser.error("--graph-defer-picture requires frame generation and a positive picture after startup")
     if args.graph_defer_count and (not args.graph_defer_picture or

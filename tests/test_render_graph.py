@@ -111,17 +111,36 @@ class RenderGraph(unittest.TestCase):
         lines, changes = [], []
         for i, w in enumerate((1280, 960), 1):
             p, scene = i*20, i*20+7
-            changes.append(dict(picture=p, source=[w, 640], target=[1672, 1080]))
+            changes.append(dict(picture=p, source=[w, 640], target=[1672, 1080], reseeded=True))
             lines += [f"[graph-migrate] {w} 640 {i}.000 {i}.001 {i}.003 {i}.004 {i}.005",
                       f"[graph-scaler] {scene} {w} 640 1672 1080 1 {i}.006 {i}.007 {i}.012 {i}.013",
                       f"[graph-source] {p} {p} 1 {scene} 1 1 0 1",
                       f"[graph-copy] {p} {i}.014 {i}.019 {i}.020",
                       f"Mac presentation at {p+5}: {i}.050 picture={p} previous=0 history=0 spatial=0",
                       f"Mac presentation at {p+4}: {i}.008 picture={p-1} previous={p-2} history={p-3} spatial=0",
-                      f"Mac presentation at {p}: {i-1}.950 picture={p-2} previous=0 history=0 spatial=0"]
+                      f"Mac presentation at {p}: {i-1}.950 picture={p-2} previous=0 history=0 spatial=0",
+                      f"[graph-restart] {p} {i}.056",
+                      f"[graph-phase] {p} {i}.022 {i}.021 {i}.040 0.016667 0.033333"]
         rows = scene_switch_timings(lines, changes)
         self.assertEqual([r["picture"] for r in rows], [20, 40])
         self.assertAlmostEqual(rows[0]["prior_present_gap_ms"], 42)
+        self.assertAlmostEqual(rows[0]["deadline_lead_ms"], 18)
+        self.assertAlmostEqual(rows[0]["target_advance_ms"], 16)
+        with self.assertRaisesRegex(ValueError, "full-interval"):
+            scene_switch_timings(lines[:-2]+lines[-1:], changes)
+        self.assertAlmostEqual(rows[0]["decision_to_present_ms"], 28)
+        with self.assertRaisesRegex(ValueError, "missing reset schedule"):
+            scene_switch_timings(lines[:-1], changes)
+        with self.assertRaisesRegex(ValueError, "invalid reset schedule"):
+            scene_switch_timings(lines[:-1]+[lines[-1].replace("2.040", "2.021")], changes)
+        with self.assertRaisesRegex(ValueError, "reset delay"):
+            scene_switch_timings(lines, changes, True)
+        delayed = [line.replace(".020", ".170").replace(".050", ".230").replace(".056", ".210")
+                   .replace(".022", ".172").replace(".040", ".190") for line in lines]
+        delayed += [f"[graph-delay-reset] {i*20} {i}.019 {i}.169" for i in (1,2)]
+        self.assertAlmostEqual(scene_switch_timings(delayed, changes, True)[0]["injected_ms"], 150)
+        with self.assertRaisesRegex(ValueError, "missed deadline"):
+            scene_switch_timings(delayed[:-1]+[delayed[-1].replace("2.169", "2.050")], changes, True)
         self.assertAlmostEqual(rows[0]["peak_present_gap_ms"], 58)
         self.assertAlmostEqual(rows[0]["peak_original_gap_ms"], 100)
         self.assertEqual(rows[0]["intervening_originals"], 0)
@@ -178,6 +197,22 @@ class RenderGraph(unittest.TestCase):
 
         def published(traces):
             return display_graph_receipt(ordered+traces, {60}, "temporal", True, (540, 720), 18, 8, True)
+        def stall_test(traces):
+            return display_graph_receipt(ordered+traces, {60}, "temporal", True, (540, 720),
+                                         publication=True, stall=(17, 360))
+        pause = "[graph-stall] 17 26 17.99 26.04"
+        receipt = stall_test(inputs+[pause])["main_stall"]
+        self.assertEqual((receipt["captured"], receipt["originals_during"], receipt["pairs_during"]), (9, 9, 7))
+        with self.assertRaisesRegex(ValueError, "duplicate or premature"):
+            stall_test(inputs+[pause, "Mac presentation at 21: 21.030 picture=21 previous=0 history=0 spatial=0"])
+        for a, b in (("19.010 picture=19", "19.040 picture=19"), ("19.030 picture=19", "21.030 picture=19")):
+            with self.assertRaisesRegex(ValueError, "stalled"):
+                display_graph_receipt([s.replace(a, b) for s in ordered]+inputs+[pause], {60}, "temporal",
+                                      True, (540, 720), publication=True, stall=(17, 360))
+        for bad in (inputs, inputs+[pause]*2, inputs[1:]+[pause], inputs+[pause.replace("17.99", "18.02")],
+                    inputs+[pause.replace("26.04", "18.01")], inputs+[pause.replace("17.99", "nan")]):
+            with self.assertRaises(ValueError):
+                stall_test(bad)
         proof = published(notices+inputs)
         self.assertEqual((proof["deferred_count"], proof["publication_originals"]), (8, 9))
         self.assertEqual(proof["publication_capture_us"], {"median": 1000, "p95": 1000, "maximum": 1000})

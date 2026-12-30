@@ -1296,6 +1296,7 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     }
 #if defined(G3_HOST_EOP_PROBE) && G3_PLAY_ASPECT
     const double copyDone=_graphDisplay && sceneView && _temporal->pending.reset ? CACurrentMediaTime() : 0;
+    const BOOL newScaler=copyDone && !_temporal->completed.frame && scene->prepared==_temporalScaler;
 #endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     const uint64_t sourceAfter=trackSource ?
@@ -1364,6 +1365,17 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     }
 #endif
     if (_displayRing) {
+#if defined(G3_HOST_EOP_PROBE) && G3_PLAY_ASPECT
+        // Deterministically miss the old presentation deadline on a prepared
+        // scene switch. Never hold the presentation monitor while sleeping.
+        if (newScaler && g3RenderFlag("G3_TEST_DELAY_RESET")) {
+            double start=CACurrentMediaTime();
+            [NSThread sleepForTimeInterval:.150];
+            uint64_t next;
+            @synchronized(_displayRing) { next=_displayRing->picture+1; }
+            fprintf(stderr,"[graph-delay-reset] %llu %.9f %.9f\n",next,start,CACurrentMediaTime());
+        }
+#endif
         [_displayRing publishCompletedWithTemporalReset:temporalReset];
 #if G3_PLAY_ASPECT
         if (g3RGExecuting(_graph.mode) && ![self capturePublishedFrame]) return G3_FLIP_FAILED;

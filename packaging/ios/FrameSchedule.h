@@ -55,6 +55,14 @@ static inline double g3PairTime(double ideal, int target, double seed, double re
     return ideal - refresh / 2;
 }
 
+// A late temporal reset has no midpoint to display before its new original.
+// Resume after one output step, never less than a display refresh or more
+// than the normal source interval. Check the deadline after phase rounding.
+static inline double g3PairRestart(double now,double interval,int target,double seed,double refresh) {
+    double first=now+fmin(interval,fmax(interval*.5,refresh));
+    return g3PairTime(first,target,seed,refresh)>now ? first : now+interval;
+}
+
 // Rebuilding temporal history can outlast the old presentation deadline.
 // Keep a valid cadence, but don't submit the new seed with a stale timestamp.
 static inline int g3PairSeedExpired(double ideal,int target,double seed,double refresh,double now) {
