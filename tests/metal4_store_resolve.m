@@ -136,4 +136,5 @@ int main(int argc,char **argv) { @autoreleasepool {
     if (errors) fprintf(stderr,"mismatches %u\n",errors);
     assert(!errors);
     puts("PASS: 65536 pairs, sRGB store and resolve and UNORM tile resolve after a pass split");
+    return 0;
 } }

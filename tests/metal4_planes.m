@@ -215,4 +215,5 @@ int main(int argc,char **argv) { @autoreleasepool {
         assert(((const float*)depths.contents)[y*w+x]==.618f);
     }
     puts("PASS: 4096 identical masked MIN pixels; depth and stencil preserved with depth plane omitted");
+    return 0;
 } }

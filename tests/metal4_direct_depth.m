@@ -283,4 +283,5 @@ int main(int argc,char **argv) {
     assert(argc==2);
     exercise(argv[1],1);
     exercise(argv[1],2);
+    return 0;
 }

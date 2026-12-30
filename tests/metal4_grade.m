@@ -90,4 +90,5 @@ int main(int argc,char **argv) { @autoreleasepool {
     for (unsigned i=0;i<N;++i)
         assert(!memcmp(pixels[i],table[i],3) && pixels[i][3]==(uint8_t)i);
     puts("PASS: 32768 colors, unorm attachment and preserved alpha");
+    return 0;
 } }

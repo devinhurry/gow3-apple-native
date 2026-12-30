@@ -102,4 +102,5 @@ int main(int argc,char **argv) { @autoreleasepool {
     assert(!memcmp(actual,expected,sizeof(actual)));
     assert(result.peak==peak && result.mean==quantize(sum));
     puts("PASS: 73 exposure texels including subnormal values");
+    return 0;
 } }
