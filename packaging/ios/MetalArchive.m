@@ -18,9 +18,11 @@
 
 // Never retire compatible binaries to fit a launch working set. Limit
 // simultaneously open Metal objects separately from persistent storage.
+// The 14,309-entry seed spans 56 batches. Leave room for runtime captures
+// so a draw needn't synchronously reopen a recently verified archive.
 // Metadata bounds allow both complete TSVs even with one key per file.
 enum { EpochEntries=64, EpochsPending=2, LiveEpochEntries=64, LiveIdleSeconds=20,
-       MaxFile=256*1024*1024, DiskReserve=256*1024*1024, OpenArchives=32,
+       MaxFile=256*1024*1024, DiskReserve=256*1024*1024, OpenArchives=64,
        MaxMetadataFiles=2*G3MaxRecords+1, MaxMetadataBytes=32*1024*1024 };
 static const char *archivePattern="^[a-f0-9]{64}\\.[0-9]{16}\\.[a-f0-9-]{36}(\\.live)?\\.mtl4a$";
 
