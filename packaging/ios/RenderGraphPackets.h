@@ -92,30 +92,38 @@ static inline bool g3RGCommitPost(G3RenderGraph *g,const G3RGPlan *plan,const G3
 }
 
 // Both guest results remain visible. Exposure reads the first write,
-// whereas output overwrites the fill without sampling the attachment.
+// output overwrites the fill, and mapped fills have independent targets.
+// The second mapped fill must retain its own prior readers and writer.
 // Preflight both operations before encoding, then re-plan the second
 // against the actual resource versions published by the first.
-static inline bool g3RGPlanPostPair(G3RenderGraph *g,bool exposure,
+typedef enum { G3RGOutputPair, G3RGExposurePair, G3RGFillPair } G3RGPair;
+
+static inline bool g3RGPlanPostPair(G3RenderGraph *g,G3RGPair pair,
         const G3RGAccess *first,const G3RGAccess *last,G3RGPlan *head,G3RGPlan *tail) {
     if (!g->packet.nextWord || first->writeCount!=1 || last->writeCount!=1 ||
-        first->readCount!=(unsigned)exposure || last->readCount!=1 ||
-        (exposure ? (first->writes[0]!=last->reads[0] || first->reads[0]==last->writes[0]) :
-                    (first->writes[0]!=last->writes[0]))) return g3RGPacketFail(g);
+        (unsigned)pair>G3RGFillPair || first->readCount!=(pair==G3RGExposurePair) ||
+        last->readCount!=(pair!=G3RGFillPair)) return g3RGPacketFail(g);
+    if (pair==G3RGExposurePair) {
+        if (first->writes[0]!=last->reads[0] || first->reads[0]==last->writes[0]) return g3RGPacketFail(g);
+    } else if ((first->writes[0]==last->writes[0])!=(pair==G3RGOutputPair)) return g3RGPacketFail(g);
     if (g->used+4>G3RGSlots/2) g3RGSeal(g);
     if (!g3RGPlanOperation(g,G3RGPost,first,head) || head->reason!=G3RGReady ||
         !g3RGPlanOperation(g,G3RGPost,last,tail) || tail->reason!=G3RGReady) return g3RGPacketFail(g);
     return true;
 }
 
-static inline bool g3RGCommitPostPair(G3RenderGraph *g,bool exposure,
+static inline bool g3RGCommitPostPair(G3RenderGraph *g,G3RGPair pair,
         const G3RGAccess *first,const G3RGAccess *last,const G3RGPlan *head,const G3RGPlan *tail) {
     G3RGPlan actual;
     if (!g->packet.nextWord || !g3RGCommitPost(g,head,first) ||
         !g3RGPlanOperation(g,G3RGPost,last,&actual) || actual.reason!=G3RGReady ||
         actual.joinTables!=tail->joinTables || actual.native!=tail->native ||
-        (exposure ? actual.raw : actual.waw)!=head->sequence ||
+        (pair==G3RGFillPair
+            ? (actual.raw!=tail->raw || actual.war!=tail->war || actual.waw!=tail->waw)
+            : (pair==G3RGExposurePair ? actual.raw : actual.waw)!=head->sequence) ||
         !g3RGCommitPost(g,&actual,last)) return g3RGPacketFail(g);
-    if (exposure) ++g->stats.exposurePairs;
+    if (pair==G3RGFillPair) ++g->stats.fillPairs;
+    else if (pair==G3RGExposurePair) ++g->stats.exposurePairs;
     else ++g->stats.outputPairs;
     return true;
 }

@@ -41,7 +41,7 @@ class MacTextureOwner(unittest.TestCase):
             subprocess.run(["xcrun", "--sdk", "macosx", "metal", "-target", "air64-apple-macos26.0",
                             "-std=metal4.0", IOS / "DepthOnly.metal", "-o", depth], check=True, timeout=60)
             (temp / "OwnerFinish.inc").write_text(part(
-                geo, "- (BOOL)finishGeometry:(G3Reason)", "// Start a new encoder"))
+                geo, "static BOOL g3LandParticleDepth(", "// Start a new encoder"))
             material = (IOS / "Material.inc").read_text()
             (temp / "OwnerCopy.inc").write_text(
                 part(material, "- (void)publishColorResolve:", "- (id<MTLTexture>)resolveColor:") +

@@ -39,6 +39,9 @@ __attribute__((objc_direct_members))
     uintptr_t colorAddress, secondAddress, depthAddress;
     BOOL skipSplit;
     BOOL motionPrefix; // draws counts indexed work only, for split scheduling
+    BOOL particlePrefix,particleDual,depthPrefix;
+    uintptr_t particleSource;
+    BOOL (^openDepth)(G3Pass *,id<MTLTexture>,id<MTLTexture>);
     BOOL vertexImagesOrdered;
     id<MTLTexture> bgrSource[4], bgrView[4];
     MTLPixelFormat bgrFormat[4];

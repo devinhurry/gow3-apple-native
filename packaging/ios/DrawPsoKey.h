@@ -15,6 +15,7 @@ _Static_assert(sizeof(G3PipelineKey)==152,"pipeline key must have no padding");
 typedef struct {
     uint64_t vs,ps;
     uint32_t format,textured,samples,second,vertices,blend,vertexData;
-    uint16_t texture,directDepth;
+    uint16_t texture;
+    uint8_t directDepth,mapped;
 } G3PostKey;
 _Static_assert(sizeof(G3PostKey)==48,"post-pipeline key must have no padding");

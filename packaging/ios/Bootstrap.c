@@ -5,6 +5,7 @@
 #include <time.h>
 #include "Bootstrap.h"
 #include "Exposure.h"
+#include "OutputPass.h"
 #include "MobileLifecycle.h"
 #include "MobileLog.h"
 #include "RenderDiagnostic.h"
@@ -675,9 +676,9 @@ int gow3_ios_draw(const G3Draw *draw) {
         return ok ? ok : rejectDraw(draw,G3IxDrawCallback,__LINE__);
     }
     if (draw->postPrefix) {
-        const G3Draw *blocks=draw->postPrefix;
-        if (!g3ExposurePair(blocks,draw) || gow3_ios_slot(blocks->address)!=16 ||
-            !runtime_memory_is_mapped(blocks->address,4u*blocks->width*blocks->height))
+        const G3Draw *first=draw->postPrefix;
+        if ((!g3ExposurePair(first,draw) && !g3FillPair(first,draw)) || gow3_ios_slot(first->address)!=16 ||
+            !runtime_memory_is_mapped(first->address,4u*first->width*first->height))
             return rejectDraw(draw,G3IxTargetUnmapped,__LINE__);
     }
     if (!runtime_memory_is_mapped(draw->address,4u*draw->width*draw->height))

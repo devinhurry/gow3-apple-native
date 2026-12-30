@@ -280,6 +280,62 @@ class FixedReplay(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "composite", samples=2)
 
+    def test_particle_depth_includes_stencil_and_requires_three_draws(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                n = int(job == "3675")
+                lines.append(f"fixed particle-depth={job} joins={n} bytes={n*2995200} colorViews=3")
+            lines.append(line.replace("variants=5", "variants=1"))
+        window = [675, 30, 2, 2]
+        r = battle.fixed_receipt(lines, window, "particle-depth")
+        self.assertEqual(r["active"]["frames"], 1)
+        for old, new in (("bytes=2995200", "bytes=2764800"), ("draws=5", "draws=2"),
+                         ("joins=1", "joins=0"), ("colorViews=3", "colorViews=2")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "particle-depth")
+
+    def test_particles_require_draws_and_both_colors_and_depth(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                n = int(job == "3675")
+                lines.append(f"fixed particles={job} joins={n} bytes={n*2764800} colorViews=3 indexed={n} dual={n}")
+            lines.append(line.replace("variants=5", "variants=1"))
+        window = [675, 30, 2, 2]
+        receipt = battle.fixed_receipt(lines, window, "particles")
+        self.assertEqual([f["dual"] for f in receipt["frames"]], [1, 0])
+        self.assertEqual(receipt["particle_passes"]["dual"]["frames"], 1)
+        self.assertIsNone(receipt["particle_passes"]["fills_only"])
+        both = "\n".join(lines).replace("dual=1", "dual=0").replace("variants=0", "variants=1")
+        both = both.replace("joins=0 bytes=0", "joins=1 bytes=2764800")
+        groups = battle.fixed_receipt(both.splitlines(), window, "particles")["particle_passes"]
+        self.assertEqual(groups["single_only"]["frames"], 1)
+        self.assertEqual(groups["fills_only"]["frames"], 1)
+        self.assertIsNone(groups["dual"])
+        for old, new in (("bytes=2764800", "bytes=1843200"), ("draws=5", "draws=2"),
+                         ("indexed=1", "indexed=0"), ("indexed=1 dual=1", "indexed=0 dual=0"),
+                         ("dual=0", "dual=1"), ("colorViews=3", "colorViews=2")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "particles")
+
+    def test_fills_compare_both_targets(self):
+        lines = []
+        for line in recording():
+            if line.startswith("fixed end="):
+                job = line.split()[1].split("=")[1]
+                n = int(job == "3675")
+                lines.append(f"fixed fills={job} joins={n} bytes={n*1843200} colorViews=3")
+            lines.append(line.replace("variants=5", "variants=1"))
+        window = [675, 30, 2, 2]
+        self.assertEqual(battle.fixed_receipt(lines, window, "fills")["active"]["frames"], 1)
+        for old, new in (("draws=5", "draws=1"),
+                         ("joins=1", "joins=0"), ("bytes=1843200", "bytes=921600"), ("colorViews=3", "colorViews=1")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                battle.fixed_receipt("\n".join(lines).replace(old, new, 1).splitlines(), window, "fills")
+
     def test_exposure_requires_both_reductions_and_all_73_texels(self):
         lines = []
         for line in recording():

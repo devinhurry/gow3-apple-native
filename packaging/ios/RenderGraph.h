@@ -73,7 +73,7 @@ typedef struct G3RenderGraph {
         uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved, reused;
         uint64_t clearLoads, clearPasses, nativeClears, nativeSyncs, clearReuse, directDepth[2], gradeFetches, compositeReads;
         uint64_t resolveStores, resolveHits, shadowStores, shadowHits;
-        uint64_t exposurePairs,outputPairs,scanoutTableHits,temporalDepthHits;
+        uint64_t exposurePairs,outputPairs,fillPairs,particlePasses,particleDepthPasses,scanoutTableHits,temporalDepthHits;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
     } stats;
     bool lastNative, failed;

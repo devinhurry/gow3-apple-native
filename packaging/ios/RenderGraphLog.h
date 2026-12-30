@@ -11,7 +11,7 @@ static inline bool g3RGReceipt(char *line,size_t capacity,const G3RenderGraph *g
     const __typeof__(graph->stats) *s=&graph->stats;
     const G3RGPacketCounts *p=&graph->packets;
     int n=snprintf(line,capacity,"render-graph mode=%u ops=%llu geometry=%llu eligible=%llu native=%llu changes=%llu "
-                "post=%llu native_post=%llu joined=%llu output_pairs=%llu exposure_pairs=%llu direct_z1=%llu direct_z2=%llu grade_fetch=%llu composite_z2=%llu reuse_enabled=%u filter=%llu native_filter=%llu "
+                "post=%llu native_post=%llu joined=%llu output_pairs=%llu exposure_pairs=%llu fill_pairs=%llu particle_passes=%llu particle_depth_passes=%llu direct_z1=%llu direct_z2=%llu grade_fetch=%llu composite_z2=%llu reuse_enabled=%u filter=%llu native_filter=%llu "
                 "raw=%llu war=%llu waw=%llu no_blend=%llu no_stencil=%llu visible=%llu indirect=%llu feedback=%llu "
                 "copy=%llu ambient=%llu volume=%llu embedded=%llu native_dispatch=%llu "
                 "snapshot=%llu color_resolve=%llu resolve_stores=%llu resolve_hits=%llu shadow_stores=%llu shadow_hits=%llu depth_resolve=%llu "
@@ -21,7 +21,8 @@ static inline bool g3RGReceipt(char *line,size_t capacity,const G3RenderGraph *g
                 "draw_packets=%llu conditional=%llu culled=%llu passed=%llu disabled=%llu gpu_predicated=%llu "
                 "dispatch_packets=%llu empty_dispatch=%llu dma_packets=%llu empty_dma=%llu no_work=%llu jobs=%llu final=%u",
                 (unsigned)graph->mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
-                s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->outputPairs,s->exposurePairs,s->directDepth[0],s->directDepth[1],
+                s->changes,s->kinds[G3RGPost],s->postNative,s->joinedTables,s->outputPairs,s->exposurePairs,
+                s->fillPairs,s->particlePasses,s->particleDepthPasses,s->directDepth[0],s->directDepth[1],
                 s->gradeFetches,s->compositeReads,(unsigned)graph->reuseSnapshots,s->filters,s->filtersNative,
                 s->raw,s->war,s->waw,s->noBlend,s->noStencil,s->visible,s->indirect,s->feedback,
                 s->kinds[G3RGCopy],s->kinds[G3RGAmbient],s->kinds[G3RGVolume],

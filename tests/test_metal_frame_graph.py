@@ -84,6 +84,56 @@ class FrameGraph(unittest.TestCase):
         z.update(format=55, samples=1)
         self.assertEqual(graph.stage(node, set()), "双目标合成")
 
+    def test_particle_depth_requires_distinct_input_and_stencil_clear(self):
+        source = dict(role="ps", format=260, root=4)
+        node = dict(kind="R", count=3, programs=[dict(op="first-ps", shader="cf6a05f19eaf8a09")],
+                    images=[dict(role="color", format=80, load=0, root=i) for i in (1, 2)] +
+                           [dict(role=r, load=2, root=3) for r in ("depth", "stencil")],
+                    draws=[dict(ps="cf6a05f19eaf8a09", indices=3, bindings=[source])] +
+                          [dict(ps="2bde139bde4ef56e", indices=4, bindings=[]) for _ in range(2)])
+        self.assertEqual(graph.stage(node, set()), "深度生成与双目标填充")
+        node["count"] += 1
+        node["draws"].append(dict(ps="30e354c9fa8dbe71"))
+        self.assertEqual(graph.stage(node, set()), "深度生成、双目标填充与粒子绘制")
+        source["root"] = 1
+        with self.assertRaises(ValueError):
+            graph.stage(node, set())
+        source["root"] = 4
+        node["images"][-1]["load"] = 1
+        with self.assertRaises(ValueError):
+            graph.stage(node, set())
+
+    def test_particle_prefix_requires_two_full_strips_and_depth(self):
+        node = dict(kind="R", count=3, programs=[dict(op="first-ps", shader="2bde139bde4ef56e")],
+                    images=[dict(role="color", format=80, load=0, root=i) for i in (1, 2)] +
+                           [dict(role="depth", load=1, root=3)],
+                    draws=[dict(ps="2bde139bde4ef56e", indices=4, bindings=[]) for _ in range(2)] +
+                          [dict(ps="30e354c9fa8dbe71")])
+        self.assertEqual(graph.stage(node, set()), "双目标填充与粒子绘制")
+        node["draws"].pop()
+        node["count"] = 2
+        self.assertEqual(graph.stage(node, set()), "双目标填充（未接入粒子）")
+        node["images"][1]["root"] = 3
+        with self.assertRaises(ValueError):
+            graph.stage(node, set())
+
+    def test_mapped_fills_keep_two_writers(self):
+        trace = TRACE.replace("actions 0 0 2 1\nend 0 0",
+                              "actions 0 0 0 1\nimage color 1 d d 0 0 8 4 1 1 81 1\nactions 0 0 0 1\nend 0 2")
+        trace = trace.replace("begin 1 R", "image ps 1 d d 0 0 8 4 1 1 80 1\nbegin 1 R")
+        label = "[gnm-program] F50 0 fullscreen 2bde139bde4ef56e 8 4 1\n"
+        log = label*2 + LOG.replace("colors 1 depth 0 loads 0 draws 0", "colors 2 depth 0 loads 0 draws 2")
+        job = fixture(trace, log)
+        self.assertEqual(graph.stage(job["nodes"][0], set()), "双目标填充")
+        self.assertEqual(len({edge[2] for edge in job["edges"] if edge[:2] == (0, 1)}), 2)
+        for bad in (trace.replace("color 1 d d", "color 1 a a"),
+                    trace.replace("actions 0 0 0 1", "actions 0 0 1 1"),
+                    trace.replace("1 1 81 1", "1 1 80 1")):
+            with self.assertRaises(ValueError):
+                fixture(bad, log)
+        with self.assertRaises(ValueError):
+            fixture(trace, log[len(label):])
+
     def test_grade_attachment_load_and_lut(self):
         lut = dict(role="ps", slot=1, depth=32)
         node = dict(kind="R", count=1, programs=[dict(shader="a8c2265fd27a6203")],

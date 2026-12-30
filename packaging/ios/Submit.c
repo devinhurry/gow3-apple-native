@@ -192,11 +192,12 @@ static const char *airWideReportBoundary(G3WideBoundary b) {
 }
 #endif
 
-static bool joinOutput,joinExposure;
+static bool joinOutput,joinExposure,joinFills;
 
 static int postDraw(G3Draw *d,G3Draw *pending) {
     if (pending->address) {
         if ((g3OutputPair(pending,d) && gow3_ios_slot(d->color_source)==16) ||
+            (g3FillPair(pending,d) && gow3_ios_slot(d->address)==16) ||
             (g3ExposurePair(pending,d) && gow3_ios_slot(d->address)==16))
             d->postPrefix=pending;
         else if (!gow3_ios_draw(pending)) return 0;
@@ -216,14 +217,20 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
 #endif
     // Flush before any path that could bypass the fullscreen decoder.
     if (pending->address) {
-        bool exposure=pending->format==0x61714;
-        bool partner=exposure
-            ? d.vs==0x7c0bee175087a0e7ULL && d.ps==0x7c0bee17cbe29a81ULL &&
-              vertices==3 && r->uconfig[0x242]==4 && c[0x31c]==0x61714
-            : d.vs==0x6d2dc8a4d84593a1ULL && d.ps==0x6d2dc8a47f6d9c23ULL &&
-              vertices==4 && r->uconfig[0x242]==6 && c[0x31c]==0x28e28 && d.address==pending->address;
+        const bool fills=pending->format==0x28828;
+        bool partner;
+        if (fills) {
+            partner=d.vs==pending->vs && d.ps==pending->ps && vertices==3 &&
+                    r->uconfig[0x242]==0x11 && c[0x31c]==0x28e28;
+        } else if (pending->format==0x61714) {
+            partner=d.vs==0x7c0bee175087a0e7ULL && d.ps==0x7c0bee17cbe29a81ULL &&
+                    vertices==3 && r->uconfig[0x242]==4 && c[0x31c]==0x61714;
+        } else {
+            partner=d.vs==0x6d2dc8a4d84593a1ULL && d.ps==0x6d2dc8a47f6d9c23ULL &&
+                    vertices==4 && r->uconfig[0x242]==6 && c[0x31c]==0x28e28 && d.address==pending->address;
+        }
         if (!partner || indices || conditional || r->query || r->instances!=1 || c[0x8e]!=15 ||
-            gow3_ios_checked_pair(d.vs,d.ps)) {
+            (!fills && gow3_ios_checked_pair(d.vs,d.ps))) {
             if (!gow3_ios_draw(pending)) return "Metal 4 post prefix";
             pending->address=0;
         }
@@ -543,9 +550,16 @@ static const char *draw(Registers *r,uint32_t vertices,uintptr_t indices,const u
         !d.width || !d.height || !d.vs || !d.ps) return "GNM render state";
     if (r->uconfig[0x242]==0x11) {
         if (c[0x1e0]&0x40000000 || !read_buffer(s+0x10,16,1,d.color)) return "GNM PS bindings";
+        if (pending->address) return postDraw(&d,pending) ? NULL : "Metal 4 fill pair";
+        if (joinFills && !conditional && !r->query && vertices==3 && r->instances==1 &&
+            d.format==0x28828 && d.color_samples==1 && d.address && gow3_ios_slot(d.address)==16 &&
+            g3PostCoverage(&d)==G3FillColor && g3PostDrawAhead(next,left,3)) {
+            *pending=d;
+            return NULL;
+        }
         if (joinOutput && !conditional && !r->query && d.format==0x28e28 && d.color_samples==1 &&
             g3PostCoverage(&d)==G3FillColor && d.address && gow3_ios_slot(d.address)<16 &&
-            g3OutputStripAhead(next,left)) {
+            g3PostDrawAhead(next,left,4)) {
             *pending=d; // Includes the original fragment constants, not a guest pointer.
             return NULL;
         }
@@ -1243,6 +1257,9 @@ static void make_ring(void) {
 #if G3_PLAY_ASPECT
     joinExposure=g3RenderSwitch("G3_EXPOSURE_TAIL",true) && !strictWaits && !strictBarriers &&
         !g3_render_readback_enabled(getenv("G3_RENDER_READBACK_PROBE"));
+    joinFills=g3RenderSwitch("G3_FILL_PAIR",true) && !strictWaits && !strictBarriers &&
+        !g3_render_readback_enabled(getenv("G3_RENDER_READBACK_PROBE")) &&
+        !g3RenderFlag("G3_EOP_SNAPSHOT") && !g3RenderFlag("G3_EOP_MOBILE_CONTROL");
     joinOutput=g3RenderSwitch("G3_OUTPUT_PASS",true) && !strictWaits && !strictBarriers &&
         !g3_render_readback_enabled(getenv("G3_RENDER_READBACK_PROBE")) &&
         g3SwitchValue(getenv("G3_MAC_WRITER_EXPERIMENT"))!=0 && !g3RenderFlag("G3_EOP_MOBILE_CONTROL") &&

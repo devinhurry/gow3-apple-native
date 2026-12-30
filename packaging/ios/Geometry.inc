@@ -707,14 +707,25 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     return st;
 }
 
+// Bindings were resolved while the original draw was live. Open the
+// encoder before any table can change, even on an unexpected pass break.
+static BOOL g3LandParticleDepth(G3Pass *batch,id<MTLTexture> first,id<MTLTexture> second) {
+    if (!batch || !batch->openDepth) return YES;
+    BOOL ok=batch->openDepth(batch,first,second);
+    batch->openDepth=nil;
+    return ok;
+}
+
 - (BOOL)finishGeometry:(G3Reason)reason error:(NSError **)error {
     if (_pendingDepth && ![self landClear:error]) return NO;
     G3Pass *batch=_pass;
     if (!batch) return YES;
+    if (!g3LandParticleDepth(batch,nil,nil)) return NO;
     _pass=nil;
-    unsigned totalDraws=batch.draws+batch->motionPrefix;
-    // Cut thresholds count geometry as before, not the preceding post draw.
-    [_replay breakPass:reason draws:batch.draws];
+    unsigned totalDraws=batch.draws+batch->motionPrefix+2*batch->particlePrefix+batch->depthPrefix;
+    // Count the depth triangle once, at the actual encoder break. The
+    // fullscreen strips still do not contribute to geometry thresholds.
+    [_replay breakPass:reason draws:batch.draws+batch->depthPrefix];
     if (batch.depth) {
         g3DepthWritten(&_depthResolve,batch.depth,batch->stencilOnly);
         g3EndDepth(batch.encoder,!batch->stencilOnly,batch.stencil || batch->cleared,batch->discardDepth);
@@ -770,7 +781,7 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     if (rayOutput) rayCompare(_replay,batch);
 #endif
     // An unjoined prefix already published both writes at draw time.
-    BOOL publish=!batch->motionPrefix || batch.draws;
+    BOOL publish=!(batch->motionPrefix || batch->particlePrefix) || batch.draws;
     if (publish) [self noteColorWrite:batch.base address:batch->colorAddress];
 #if G3_AIR_GLYPH_ROI
     if (batch.airGlyphSnapshot && batch.draws==1)
@@ -801,7 +812,8 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
     airHorUpEnd(_replay,batch.airUpSamples,batch.targetView ?: batch.base,batch->colorAddress,
                 batch->airUpSerial,NO,"geometry-batch-first",batch->airUpFirstVS,batch->airUpFirstPS,batch->airUpLoad);
 #endif
-    [self noteColorWrite:batch.secondary address:batch->secondAddress];
+    if (!batch->particlePrefix || batch->particleDual)
+        [self noteColorWrite:batch.secondary address:batch->secondAddress];
     if (publish && !batch->discardDepth && !batch->stencilOnly)
         [self noteColorWrite:batch.depth address:batch->depthAddress];
 
@@ -880,6 +892,26 @@ static MTLStencilDescriptor *g3Stencil(uint32_t bits,unsigned compare,uint32_t m
                                color:_pass->colorAddress depth:z stencil:s]) return NO;
     }
     return YES;
+}
+
+// RT1 is already attached during the single-output draws. Check both
+// destinations, including the whole guest BC chain before mip reduction.
+- (BOOL)particleInput:(const G3Draw *)draw fragment:(const G3Stage *)stage dual:(BOOL)dual {
+    if (stage->images!=1) return NO;
+    if (dual) {
+        if (draw->vs!=UINT64_C(0xc0fc9fb7bbe4f109) || draw->ps!=UINT64_C(0xc0fc9fb7dde36e11)) return NO;
+    } else if (draw->vs!=UINT64_C(0x30e354c9bbe4f109) || draw->ps!=UINT64_C(0x30e354c9fa8dbe71)) return NO;
+    const uint32_t *t=stage->descriptors+stage->imageAt[0];
+    uintptr_t address=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
+    unsigned w=(t[2]&16383)+1,h=((t[2]>>14)&16383)+1,pitch=((t[4]>>13)&16383)+1;
+    unsigned levels=1+((t[3]>>16)&15),fmt=(t[1]>>20)&63;
+    if ((t[3]>>28)!=9 || ((t[3]>>20)&31)!=13 || (t[3]&0xf000) || (fmt!=35 && fmt!=37) ||
+        pitch<w || pitch>8192 || h>8192 || levels>32-__builtin_clz(w|h) ||
+        gow3_ios_slot(address)!=16 || G3_SURFACE_GET(address)) return NO;
+    NSUInteger bytes=g3BCChainBytes(pitch,h,fmt==35 ? 8 : 16,levels,1);
+    uintptr_t z=_pass->depthAddress,s=[_stencilAddresses[@(z)] unsignedLongLongValue];
+    return [_replay motionMaterial:address bytes:bytes color:_pass->colorAddress depth:z stencil:s] &&
+           [_replay motionMaterial:address bytes:bytes color:_pass->secondAddress depth:z stencil:s];
 }
 
 static BOOL g3ReadsOutput(G3Stage *stage,uintptr_t output) {
@@ -1313,8 +1345,11 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     BOOL stencilOnly=stencil && color && g3StencilOnly(control,c[0],c[3],_boundsSupported,_pendingDepth!=nil);
     if (_pass) {
         G3Reason reason=G3PassCount;
-        if (_pass.base!=base || _pass.secondary!=secondary || _pass.depth!=depth ||
-            _pass.format!=format || _pass.format2!=second.pixelFormat || _pass.stencil!=stencil ||
+        BOOL particles=_pass->particlePrefix && !_pass->particleDual;
+        BOOL omitSecond=particles && !second;
+        if (_pass.base!=base || _pass.depth!=depth || _pass.format!=format ||
+            (!omitSecond && (_pass.secondary!=secondary || _pass.format2!=second.pixelFormat)) ||
+            _pass.stencil!=stencil ||
             _pass->stencilOnly!=stencilOnly) reason=G3Target;
 #if G3_PLAY_ASPECT
         // Start a pass for a potential movie so its color load can clear the
@@ -1330,6 +1365,12 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
                  ((G3PredicateDraws *)_pass->predicateArgs.contents)->used>=G3PredicateLimit)) reason=G3Query;
         // The first indexed draw inherits only the attachments. Do not
         // bridge a change of guest owner or a texture dependency here.
+        else if (particles && (slot!=16 || _pass->colorAddress!=draw->address ||
+                 _pass->depthAddress!=((uintptr_t)c[0x14]<<8) ||
+                 (second && _pass->secondAddress!=((uintptr_t)c[0x327]<<8)) ||
+                 control!=0x700732 || mask!=(second ? 255 : 15) || vertex.images ||
+                 _replay.shouldSubmit || ![self particleInput:draw fragment:&fragment dual:second!=nil]))
+            reason=G3Hazard;
         else if (_pass->motionPrefix && !_pass.draws &&
                  (slot!=16 || _pass->colorAddress!=draw->address ||
                   _pass->depthAddress!=((uintptr_t)c[0x14]<<8) ||
@@ -1804,7 +1845,8 @@ retryPipeline:
     // The fullscreen prefix used a different table layout and dynamic
     // state. Rebind as for a fresh encoder even when the table IDs match.
     BOOL afterMotion=batch->motionPrefix && !batch.draws;
-    g3PrepareDraw(!batch.encoder || afterMotion,v,f);
+    BOOL particleStep=batch->particlePrefix && !batch->particleDual && (!batch.draws || second);
+    g3PrepareDraw(!batch.encoder || afterMotion || particleStep,v,f);
     if (adjusted) enc_r_args(nil,MTLRenderStageVertex,transform.gpuAddress,28);
     for (unsigned i=0;i<vertex.attributeCount;i++) enc_r_vbuf_vb(nil,g3VertexSlot(i),streamAddress[i]);
 #if G3_AIR_NATIVE_UI_BINDINGS
@@ -1976,9 +2018,11 @@ retryPipeline:
     }
     if (pipeline!=g_enc_pso) [objects addObject:pipeline];
     if (depthState && depthState!=g_enc_dss) [objects addObject:depthState];
-    if (afterMotion) {
+    if (afterMotion || particleStep) {
+        if (particleStep && second) batch->particleDual=YES;
 #if defined(G3_HOST_EOP_PROBE)
-        g3FixedMotionJoin(batch.commands,fragment.images);
+        if (afterMotion) g3FixedMotionJoin(batch.commands,fragment.images);
+        else g3FixedParticleStep(batch.commands,second!=nil);
 #endif
         [objects addObject:v];
         [objects addObject:f];
@@ -2179,6 +2223,61 @@ retryPipeline:
 #if defined(G3_HOST_EOP_PROBE)
         if (batch->cleared && g3FixedActive()) g3FixedFoldedClear(commands);
 #endif
+        // All argument tables, addresses and PSOs are ready. Delay only
+        // creation of the render encoder. The two following strips supply
+        // the real color owners. No borrowed draw or PM4 pointer escapes.
+        if (_particleDepth && batch->cleared && !color && !stencil && !second && !liveVS && !livePS &&
+            slot==16 && !batch.draws && !draw->samples_passed && !draw->gpu_predicate &&
+            !feedback && !vertex.images && fragment.images==1 && !ib.contents && !draw->strip &&
+            draw->index_count==3 && draw->instances==1 && draw->width==640 && draw->height==360 &&
+            depth.width==640 && depth.height==360 && samples==1 && !probe &&
+            draw->vs==UINT64_C(0xcf6a05f1c69e5b08) && draw->ps==UINT64_C(0xcf6a05f19eaf8a09) &&
+            (control==0x16 || control==0x700716 || control==0x400416) &&
+            g3ParticleFillsAhead(draw->following,draw->remaining)) {
+            const uint32_t *t=fragment.descriptors+fragment.imageAt[0];
+            batch->particleSource=((uintptr_t)t[0]|((uintptr_t)(t[1]&63)<<32))<<8;
+            NSData *registers=[NSData dataWithBytes:c length:0x400*sizeof(uint32_t)];
+            NSData *viewport=[NSData dataWithBytes:vp length:6*sizeof(float)];
+            batch.commands=commands;
+            batch->openDepth=^BOOL(G3Pass *b,id<MTLTexture> first,id<MTLTexture> secondView) {
+                if (first) {
+                    pass.supportColorAttachmentMapping=YES;
+                    for (unsigned i=0;i<2;i++) {
+                        pass.colorAttachments[i].texture=i ? secondView : first;
+                        pass.colorAttachments[i].loadAction=MTLLoadActionDontCare;
+                        pass.colorAttachments[i].storeAction=MTLStoreActionStore;
+                    }
+                    [set addAllocation:first];
+                    [set addAllocation:secondView.parentTexture];
+                }
+                id<MTL4RenderCommandEncoder> enc=[commands renderCommandEncoderWithDescriptor:pass];
+                if (!enc) return NO;
+                g3OrderDraw(enc,YES);
+                g3ProfileStart(enc,'R',pass);
+                g3ProfileProgram(enc,"first-ps",UINT64_C(0xcf6a05f19eaf8a09),640,360,1);
+                [enc setArgumentTable:v atStages:MTLRenderStageVertex];
+                [enc setArgumentTable:f atStages:MTLRenderStageFragment];
+                G3Draw state={.index_count=3,.instances=1,.context=registers.bytes,.width=640,.height=360,.dirty=UINT32_MAX};
+                if (!g3ApplyDraw(enc,pipeline,depthState,&state,viewport.bytes,symmetric,b.depth,b->logicalDepth,
+                                 (plan.suppressBlend ? ED_BLEND : 0) | (plan.suppressStencil ? ED_SREF : 0)))
+                    return NO;
+                if (plan.native) g3RGEncodeGeometry(enc,&state,offsets,0,0,0);
+                else [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:offsets.vertex vertexCount:3
+                      instanceCount:1 baseInstance:offsets.instance];
+                G3_GRAPH(fprintf(g3GraphFile,"draw cf6a05f1c69e5b08 cf6a05f19eaf8a09 3 1 0 0\n"));
+                b.encoder=enc;
+                b.draws=1;
+                return YES;
+            };
+            // The retained closure owns the depth draw. Publish its clear
+            // and depth version in guest order before advancing the packet.
+            if (_graph.mode && (!g3RGConsumeClear(&_graph,g3RGKey(depth),_clear.sequence,true) ||
+                                !g3RGCommit(&_graph,&plan,&access))) return NO;
+            [_replay foldedClear];
+            _pendingDepth=nil;
+            _pass=batch;
+            return YES;
+        }
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,G3IxRenderEncoder,__LINE__);
         if (plan.gradeFetch && (pass.colorAttachments[0].loadAction!=MTLLoadActionLoad ||
@@ -2368,6 +2467,7 @@ retryPipeline:
     // scanout. Commit this draw before the cut can consume its sequence.
     if (_graph.mode) {
         if (!g3RGCommit(&_graph,&plan,&access)) return NO;
+        if (batch->particlePrefix && batch.draws==1) ++_graph.stats.particlePasses;
         if (draw->ps==0xf69be37a6077859aULL) {
             _graph.stats.filters++;
             _graph.stats.filtersNative+=plan.native;

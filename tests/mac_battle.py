@@ -976,6 +976,18 @@ class FixedController(Controller):
         super().feed(line)
 
 
+# Exact byte counts for the untimed plane comparisons. The two particle
+# controls check the same colors and D32. Only the depth join includes S8.
+FIXED_POST_BYTES = {
+    "grade": 1280*720*4,
+    "output": 1280*720*4,
+    "exposure": 73*4,
+    "fills": 640*360*8,
+    "particles": 640*360*12,
+    "particle-depth": 640*360*13,
+}
+
+
 def clear_failure(lines):
     """Recover repeat diagnostics only. This is never a successful replay receipt."""
     result = {}
@@ -1206,12 +1218,21 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
             if (samples != 2 or views != 3*binds or resolves != binds or variants != {resolves}
                     or resolves > min(dispatches, passes, draws) or checked != resolves*1280*720*8):
                 raise ValueError(f"inconsistent composite depth comparison for job {job}")
-        elif control in ("grade", "output", "exposure"):
+        elif control in FIXED_POST_BYTES:
             name = "copies" if control == "grade" else "joins"
-            row = take(rf"fixed {control}={job} {name}=([01]) bytes=(\d+) colorViews=(\d+)")
-            changes, checked, views = map(int, row.groups())
+            suffix = r" indexed=([01]) dual=([01])" if control == "particles" else ""
+            row = take(rf"fixed {control}={job} {name}=([01]) bytes=(\d+) colorViews=(\d+)" + suffix)
+            changes, checked, views, *steps = map(int, row.groups())
+            if steps:
+                indexed, dual = steps
+                if not dual <= indexed <= changes or draws < 2*changes + indexed:
+                    raise ValueError(f"invalid particle boundaries for job {job}")
             binds = int(take(rf"fixed end={job} sceneBindings=([01])")[1])
-            if views != 3*binds or variants != {changes} or checked != changes*(73 if control == "exposure" else 1280*720)*4:
+            if control == "fills" and changes and draws < 2:
+                raise ValueError(f"missing fill strips for job {job}")
+            if control == "particle-depth" and changes and draws < 3:
+                raise ValueError(f"missing depth or color strips for job {job}")
+            if views != 3*binds or variants != {changes} or checked != changes*FIXED_POST_BYTES[control]:
                 raise ValueError(f"inconsistent {control} comparison for job {job}")
             if control == "exposure" and changes and min(passes, draws) < 2:
                 raise ValueError(f"missing exposure reductions for job {job}")
@@ -1297,7 +1318,8 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
             frames.append(dict(job=job, draws=draws, resolves=resolves, motion=motion, linear=linear, color_views=views, source_samples=source_samples, kept_depth=kept,
                                variants=total, attachment_bytes=checked, scene_bindings=binds))
             continue
-        if control not in ("clear", "loads", "motion", "depth", "grade", "exposure", "output", "composite", "resolve", "shadow") and (len(variants) != 1 or not variants <= {0, 5}):
+        if control not in ("clear", "composite", "resolve", "shadow", "loads", "motion", "depth", *FIXED_POST_BYTES) and (
+                len(variants) != 1 or not variants <= {0, 5}):
             raise ValueError(f"inconsistent or incomplete ray pipeline sequence for job {job}")
         pairs = []
         for i in range(2, len(order), 4):
@@ -1316,8 +1338,10 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
                               attachment_bytes=checked, scene_bindings=binds)
         elif control == "composite":
             frames[-1].update(resolves=resolves, color_views=views, attachment_bytes=checked, scene_bindings=binds)
-        elif control in ("grade", "output", "exposure"):
+        elif control in FIXED_POST_BYTES:
             frames[-1].update(color_views=views, attachment_bytes=checked, scene_bindings=binds)
+            if steps:
+                frames[-1].update(indexed=indexed, dual=dual)
         elif control == "motion":
             frames[-1].update(motion_inputs=inputs, attachment_bytes=checked, scene_bindings=binds)
         elif control == "loads":
@@ -1362,8 +1386,10 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
         raise ValueError("no scene resolve to fuse")
     if control == "composite" and not any(f["resolves"] for f in frames):
         raise ValueError("no composite depth extraction in a scene")
-    if control in ("grade", "output", "exposure") and not any(f["variants"] and f["scene_bindings"] for f in frames):
+    if control in FIXED_POST_BYTES and not any(f["variants"] and f["scene_bindings"] for f in frames):
         raise ValueError(f"no eligible {control} pass in a scene")
+    if control == "particles" and not any(f["indexed"] and f["scene_bindings"] for f in frames):
+        raise ValueError("no joined particle draws in a scene")
     if control == "motion" and not any(f["variants"] and f["scene_bindings"] for f in frames):
         raise ValueError("no joined motion pass in a scene")
     if control == "loads" and not any(frame["scene_bindings"] for frame in frames):
@@ -1379,9 +1405,16 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
                     median_paired_saved_ms=statistics.median(f["paired_saved_ms"] for f in rows),
                     faster_frames=sum(f["b_ms"] < f["a_ms"] for f in rows))
 
-    return dict(anchor=anchor, order=order, warmup_per_frame=2, verified_pixels=len(order)*count*921600,
-                all_frames=aggregate(frames), active=aggregate([f for f in frames if f["variants"]]),
-                control=aggregate([f for f in frames if not f["variants"]]), frames=frames)
+    result = dict(anchor=anchor, order=order, warmup_per_frame=2, verified_pixels=len(order)*count*921600,
+                  all_frames=aggregate(frames), active=aggregate([f for f in frames if f["variants"]]),
+                  control=aggregate([f for f in frames if not f["variants"]]), frames=frames)
+    if control == "particles":
+        # Both colors and Z were inspected even when no indexed draw joined.
+        result["particle_passes"] = dict(
+            fills_only=aggregate([f for f in frames if f["variants"] and not f["indexed"]]),
+            single_only=aggregate([f for f in frames if f["indexed"] and not f["dual"]]),
+            dual=aggregate([f for f in frames if f["dual"]]))
+    return result
 
 
 def fixed_environment(binary, shaders, pair, variant, config):
@@ -1507,7 +1540,7 @@ def video_graph_receipt(lines, mode):
 
 
 def render_graph_receipt(lines, mode, *, control=None, readback=False):
-    fields = set("mode ops geometry eligible native changes post native_post joined output_pairs exposure_pairs direct_z1 direct_z2 grade_fetch composite_z2 reuse_enabled filter native_filter "
+    fields = set("mode ops geometry eligible native changes post native_post joined output_pairs exposure_pairs fill_pairs particle_passes particle_depth_passes direct_z1 direct_z2 grade_fetch composite_z2 reuse_enabled filter native_filter "
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch "
                  "snapshot color_resolve resolve_stores resolve_hits shadow_stores shadow_hits depth_resolve scanout scanout_hits migrate temporal_depth temporal_hits native_internal preserved reused clears folded standalone depth_sync native_clear native_sync clear_reuse "
                  "queries releases dma flushes delivered draw_packets conditional culled passed disabled gpu_predicated "
@@ -1562,7 +1595,10 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
                 row["preserved"] > min(row["geometry"], row["snapshot"]+row["color_resolve"]) or
                 row["native_dispatch"] != (dispatches if mode != "observe" else 0) or
                 row["native"] != (row["eligible"] if mode != "observe" else 0) or
-                2*(row["output_pairs"]+row["exposure_pairs"]) > row["post"] or
+                2*(row["output_pairs"]+row["exposure_pairs"]+row["fill_pairs"]) > row["post"] or
+                row["particle_depth_passes"] > min(row["fill_pairs"], row["folded"]) or
+                row["particle_depth_passes"] + row["particle_passes"] > row["geometry"] or
+                row["particle_passes"] > row["fill_pairs"] or
                 row["direct_z1"] + row["direct_z2"] > row["post"] or row["direct_z2"] > row["native_post"] or
                 (row["direct_z1"] and (row["direct_z2"] or row["composite_z2"])) or
                 not 0 <= row["joined"] <= row["native_post"] <= min(row["post"], row["native"]) or
@@ -1575,7 +1611,10 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
                 (previous and any(v < previous[k] for k, v in row.items()))):
             raise ValueError("inconsistent render graph receipt")
         if ((readback or control == "output") and row["output_pairs"] or
-                (readback or control == "exposure") and row["exposure_pairs"]):
+                (readback or control == "exposure") and row["exposure_pairs"] or
+                readback and row["fill_pairs"] or
+                control == "fills" and row["particle_passes"] or
+                control in ("fills", "particles") and row["particle_depth_passes"]):
             raise ValueError("merged post work on a path requiring separate encoders")
         previous = row
     if not previous or not previous["final"]:
@@ -1864,6 +1903,12 @@ def run_connected(args, sender, receiver, *, probe_library=None):
         if proc.returncode == 0 and not reason:
             with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
                 result["fixed_replay"] = fixed_receipt(log, args.fixed_window, args.fixed_control, samples=2 if args.two_sample else 1)
+            if args.render_graph and args.fixed_control in ("fills", "particles", "particle-depth"):
+                frames = result["fixed_replay"]["frames"]
+                counter = "particle_depth_passes" if args.fixed_control == "particle-depth" else "fill_pairs"
+                if (sum(f["variants"] for f in frames) > graph[counter] or
+                        sum(f.get("indexed", 0) for f in frames) > graph["particle_passes"]):
+                    raise ValueError("fixed particle work missing from the render graph")
         elif args.fixed_control == "clear":
             with (directory / "play.log").open(encoding="utf-8", errors="replace") as log:
                 result["clear_failure"] = clear_failure(log)
@@ -1926,9 +1971,9 @@ def add_fixed_controls(parser, modes=None):
                       help="enable the streaming render graph and check operation receipts")
     if modes is None:
         modes = parser
-    choices = ["isolate", "origin", "verify", "clear", "loads", "motion", "depth", "depth-aa", "grade", "exposure", "output", "composite", "resolve", "shadow", "graph"]
+    choices = ["isolate", "origin", "verify", "clear", "loads", "motion", "depth", "depth-aa", *FIXED_POST_BYTES, "composite", "resolve", "shadow", "graph"]
     modes.add_argument("--fixed-control", choices=choices,
-                       help="isolate scene noise, trace varying color passes and draw prefixes, verify fixed inputs, restore draw state, compare folded depth clears, color loads, motion, output or exposure joins, color grading, scene resolve, shadow tile resolve, composite or direct depth (depth-aa repeats the original)")
+                       help="isolate scene noise, trace varying color passes and draw prefixes, verify fixed inputs, restore draw state, compare folded depth clears, color loads, motion, output, particle, fill or exposure joins, color grading, scene resolve, shadow tile resolve, composite or direct depth (depth-aa repeats the original)")
     parser.add_argument("--fixed-window", nargs=4, type=int, metavar=("OFFSET", "STRIDE", "COUNT", "GROUPS"),
                         help="jobs relative to first battle DCB, spacing, frames and ABBA quartets per frame")
 
@@ -2035,13 +2080,13 @@ def main(argv=None):
             parser.error("invalid fixed window or outside first battle")
         if args.sub_merge or args.encode_thread == 0 or args.window:
             parser.error("fixed replay needs the dedicated recorder, no merging and no window")
-    msaa_fixed = (args.two_sample and args.fixed_control in ("alpha", "clear", "depth", "depth-aa", "grade", "composite", "resolve", "shadow", "exposure", "output")
+    msaa_fixed = (args.two_sample and args.fixed_control in ("alpha", "clear", "depth", "depth-aa", "composite", "resolve", "shadow", *FIXED_POST_BYTES)
                   and args.render_graph in ("mixed", "strict") and not (args.ray_check or args.ray_compare))
     if args.fixed_control in ("composite", "resolve", "shadow") and not msaa_fixed:
         parser.error(f"{args.fixed_control} replay needs --two-sample and --render-graph mixed or strict")
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not (args.single_sample or msaa_fixed)):
-        parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph alpha, clear, depth, composite, resolve, shadow, grade, exposure and output trials with --two-sample")
+        parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph alpha, clear, depth, composite, resolve, shadow, and post trials with --two-sample")
     if args.frame_generation and (not args.graph_upscale or args.fps_limit not in (24, 30, 40, 48, 60)):
         parser.error("--frame-generation needs --graph-upscale and a 24/30/40/48/60 FPS source")
     if args.graph_upscale and (not args.window or args.render_graph not in ("mixed", "strict") or

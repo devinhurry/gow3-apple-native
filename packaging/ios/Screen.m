@@ -410,6 +410,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3LiveLibrarySlot _computeLibraries[G3LiveCacheLimit];
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *_computeSyncedVolumes;
     G3PsoResident _drawPipelines, _postPipelines;
+    MTLLogicalToPhysicalColorAttachmentMap *_fillMap;
     G3DrawPsoLiveIndex *_drawLiveKeys;
     nvn_hmap _programs;
     struct G3LayoutPlan *_layoutPlans;
@@ -461,7 +462,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 #if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
     BOOL _airWideStrictLoad, _airWideSawStockPass;
 #endif
-    BOOL _commonColorLoad;
+    BOOL _commonColorLoad,_particlePass,_particleDepth;
     MTLStorageMode _gpuTextureStorage;
 #ifdef GOW3_IOS_PLAY
     _Atomic(uint64_t) _renderedFrames, _videoOutSize;
@@ -870,11 +871,11 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
 }
 
 - (id<MTLRenderPipelineState>)pipeline:(const G3Draw *)draw format:(MTLPixelFormat)format directDepth:(unsigned)direct
-    error:(NSError **)error {
+    mapped:(BOOL)mapped error:(NSError **)error {
     unsigned textured = draw->vertex_count ? 1 : draw->post_inputs ?: (draw->input_stencil ? 2 : (draw->input_z || draw->texture || draw->second));
     unsigned samples=hostSamples(draw->color_samples,_singleSample);
     G3PostKey post={draw->vs,draw->ps,(uint32_t)format,textured,samples,!!draw->second,
-                    draw->vertex_count,draw->post_blend,!!draw->vertex_bytes,!!draw->texture,direct};
+                    draw->vertex_count,draw->post_blend,!!draw->vertex_bytes,!!draw->texture,direct,mapped};
     id<MTLRenderPipelineState> cached=(__bridge id)g3PsoResidentGet(&_postPipelines,&post);
     if (cached) return cached;
     NSString *vs = [NSString stringWithFormat:@"g3_%016llx_0",draw->vs];
@@ -897,6 +898,7 @@ static BOOL matches(NSArray<id<MTLBinding>> *bindings, BOOL fragment, unsigned t
     } else
 #endif
         desc.fragmentFunctionDescriptor = function([_supplementNames containsObject:ps] ? _supplement : _guest,ps);
+    if (mapped) desc.colorAttachmentMappingState=MTL4LogicalToPhysicalColorAttachmentMappingStateInherited;
     desc.colorAttachments[0].pixelFormat = format;
     desc.rasterSampleCount = samples;
     desc.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
@@ -2560,7 +2562,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     if (_graph.mode) {
         blocksAccess=g3RGPostAccess(blocks,nil,nil,src,nil,nil,false);
         resultAccess=g3RGPostAccess(result,nil,nil,blocks,nil,nil,false);
-        if (!g3RGPlanPostPair(&_graph,true,&blocksAccess,&resultAccess,&blocksPlan,&resultPlan)) return NO;
+        if (!g3RGPlanPostPair(&_graph,G3RGExposurePair,&blocksAccess,&resultAccess,&blocksPlan,&resultPlan)) return NO;
     }
     id<MTL4CommandBuffer> commands=_replay.commands;
     id<MTLResidencySet> resources=_replay.residency;
@@ -2591,13 +2593,82 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     [_replay encoded:@[src,blocks,result,args,_exposureTail]];
     [self noteColorWrite:blocks address:first->address];
     [self noteColorWrite:result address:draw->address];
-    if (_graph.mode && !g3RGCommitPostPair(&_graph,true,&blocksAccess,&resultAccess,&blocksPlan,&resultPlan)) return NO;
+    if (_graph.mode && !g3RGCommitPostPair(&_graph,G3RGExposurePair,&blocksAccess,&resultAccess,&blocksPlan,&resultPlan)) return NO;
     return [self publishExposure:result address:draw->address error:error];
 }
 #endif
 
+// Both surfaces must already be independent, current owners. Never merge
+// across a replacement, alias, outstanding writeback or sample-count change.
+- (id<MTLTexture>)firstFillTarget:(const G3Draw *)first next:(const G3Draw *)next {
+    if (!_commonColorLoad || _strictWaits || _renderReadbackProbe || _forceWriterDrain ||
+        _pendingDepth || _replay.shouldSubmit) return nil;
+#if G3_PLAY_ASPECT
+    if (_textureCapture) return nil;
+#endif
+#if defined(G3_HOST_EOP_PROBE)
+    const char *mode=getenv("G3_FIXED_CONTROL");
+    if (mode && !strcmp(mode,"loads")) return nil;
+#endif
+    id<MTLTexture> a=G3_SURFACE_GET(first->address), b=G3_SURFACE_GET(next->address);
+    if (!a || !b || a==b || a.parentTexture || b.parentTexture ||
+        a.pixelFormat!=MTLPixelFormatBGRA8Unorm || b.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB ||
+        a.sampleCount!=1 || b.sampleCount!=1 || a.width!=b.width || a.height!=b.height ||
+        !g3Matches(a,first->width,first->height) || !g3Matches(b,next->width,next->height) ||
+        (_singleSample && (g3HasTwoSamples(&_twoSampleSurfaces,first->address) ||
+                           g3HasTwoSamples(&_twoSampleSurfaces,next->address)))) return nil;
+    G3TextureTargetStamp x,y;
+    if (![_replay validTextureTarget:first->address owner:g3TextureContent(a) status:NULL] ||
+        ![_replay validTextureTarget:next->address owner:g3TextureContent(b) status:NULL] ||
+        ![_replay textureTargetStamp:&x address:first->address] ||
+        ![_replay textureTargetStamp:&y address:next->address] ||
+        x.map!=y.map || (x.lo<y.hi && y.lo<x.hi)) return nil;
+    return a;
+}
+
+// The depth shader reads a full-size texture. Require a current, separate
+// physical owner for it as well as for both output planes and stencil.
+- (BOOL)particleDepthOwners:(const G3Draw *)first next:(const G3Draw *)next {
+    uintptr_t z=_pass->depthAddress,s=[_stencilAddresses[@(z)] unsignedLongLongValue];
+    uintptr_t source=_pass->particleSource;
+    G3TextureTargetStamp x,y,input;
+    id<MTLTexture> texture=G3_SURFACE_GET(source);
+    return texture && texture.width==1280 && texture.height==720 &&
+        texture.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 &&
+        [_replay validDepthAt:source owner:NULL] && [_replay validDepthAt:z owner:NULL] &&
+        [_replay independentFill:first->address depth:z stencil:s] &&
+        [_replay independentFill:next->address depth:z stencil:s] &&
+        [_replay independentFill:source depth:z stencil:s] &&
+        [_replay textureTargetStamp:&input address:source] &&
+        [_replay textureTargetStamp:&x address:first->address] &&
+        [_replay textureTargetStamp:&y address:next->address] &&
+        x.map==input.map && y.map==input.map &&
+        (input.hi<=x.lo || input.lo>=x.hi) && (input.hi<=y.lo || input.lo>=y.hi);
+}
+
 - (BOOL)drawGuest:(const G3Draw *)draw slot:(unsigned)slot error:(NSError **)error {
     const G3Draw *fill=draw->postPrefix;
+    G3Pass *joined=nil;
+    if (_pass && _pass->openDepth) {
+        id<MTLTexture> first=nil,view=nil;
+        if (slot==16 && fill && g3FillPair(fill,draw) && g3ParticleFill(draw)) {
+            first=[self firstFillTarget:fill next:draw];
+            if (first.width==640 && first.height==360 && [self particleDepthOwners:fill next:draw]) {
+                id<MTLTexture> root=G3_SURFACE_GET(draw->address);
+                view=[root newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
+                if (!view || view.parentTexture!=root) return NO;
+                joined=_pass;
+                joined.secondView=view;
+            }
+        }
+        if (!g3LandParticleDepth(_pass,joined ? first : nil,view)) return NO;
+        if (joined) {
+            joined.base=first;
+            joined->depthPrefix=YES;
+            g3DepthWritten(&_depthResolve,joined.depth,NO);
+            [self noteColorWrite:joined.depth address:joined->depthAddress];
+        }
+    }
 #if G3_PLAY_ASPECT
     BOOL exposure=fill && fill->format==0x61714;
 #if defined(G3_HOST_EOP_PROBE)
@@ -2619,7 +2690,15 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #if defined(G3_HOST_EOP_PROBE)
     BOOL compareOutput=NO;
 #endif
-    if (fill) {
+    const BOOL fills=fill && fill->format==0x28828;
+    // Remember only the guest key. finishGeometry may invalidate the owner.
+    uintptr_t particleZ=joined ? joined->depthAddress : 0;
+    if (!joined && fills && _particlePass && g3ParticleFill(draw) &&
+        _pass && _pass.draws==1 && !_pass.base && !_pass.secondary && !_pass.visibility &&
+        !_pass->discardDepth && !_pass.stencil) particleZ=_pass->depthAddress;
+    if (fills) {
+        if (slot!=16 || !g3FillPair(fill,draw)) return NO;
+    } else if (fill) {
         if (slot>=16 || !g3OutputPair(fill,draw)) return NO;
         BOOL separate=!_commonColorLoad || _renderReadbackProbe || _forceWriterDrain || _strictWaits;
 #if G3_PLAY_ASPECT
@@ -2639,15 +2718,23 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     const BOOL continueCompute=_ps4ComputeEncoder && !_pass && !_pendingDepth && !_replay.shouldSubmit &&
         (draw->compute_path==G3CSAmbient || draw->compute_path==G3CSVolume);
     if (_ps4ComputeEncoder && !continueCompute) [self finishPS4Compute];
-    if (!draw->context && !continueCompute) {
+    if (!draw->context && !continueCompute && !joined) {
         G3Reason reason=draw->cs ? G3Compute : draw->depth_sync ? G3Barrier :
                         draw->depth_samples ? G3Target : draw->texture ? G3Upload : G3PostProcess;
         if (_pass && draw->depth_samples && _pass.depth && _pass.depth==G3_SURFACE_GET(draw->address) &&
             g3Matches(_pass.depth,draw->width,draw->height) &&
             _pass.depth.sampleCount==hostSamples(draw->depth_samples,_singleSample) && [_replay valid:@(draw->address)])
             _pass->discardDepth=YES;
-        BOOL deferClear=_pendingDepth && slot==16 && [self canDelayClearAcrossFill:draw];
+        BOOL deferClear=_pendingDepth && !fills && slot==16 && [self canDelayClearAcrossFill:draw];
         if (!deferClear && ![self finishGeometry:reason error:error]) return [self rejectPost:draw stage:G3DualFinish];
+    }
+    id<MTLTexture> fillTarget=joined.base;
+    if (fills && !joined) {
+        fillTarget=[self firstFillTarget:fill next:draw];
+        if (!fillTarget) {
+            if (![self drawGuest:fill slot:slot error:error]) return NO;
+            fill=NULL;
+        }
     }
     if (!_pass && !_pendingDepth && _replay.shouldSubmit &&
         ![_replay submit:NO reason:G3Capacity error:error]) {
@@ -2661,6 +2748,10 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #if G3_PLAY_ASPECT
     if (exposure) return [self reduceExposure:draw error:error];
 #endif
+    if (fillTarget) {
+        if (_textureUsageMode!=G3TextureAdaptive) [self invalidateColorResolveAt:fill->address];
+        if ([self surface:fill]!=fillTarget) return NO;
+    }
     if (_textureUsageMode!=G3TextureAdaptive || draw->cs)
         [self invalidateColorResolveAt:draw->address];
     if (draw->depth_sync) {
@@ -2876,7 +2967,24 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         z = [self surface:&attachment];
         if (!z || (direct && g3TextureRoot(z)==g3TextureRoot(image))) return NO;
     }
-    id<MTLRenderPipelineState> pipeline=[self pipeline:draw format:target.pixelFormat directDepth:direct error:error];
+    id<MTLTexture> particleDepth=joined.depth,particleView=joined.secondView;
+    if (joined) {
+        if (target!=particleView.parentTexture) return NO;
+    } else if (fillTarget && particleZ && target.width==640 && target.height==360) {
+        id<MTLTexture> depth=G3_SURFACE_GET(particleZ);
+        uintptr_t stencil=[_stencilAddresses[@(particleZ)] unsignedLongLongValue];
+        if (depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 && depth.sampleCount==1 &&
+            depth.width==target.width && depth.height==target.height && g3Matches(depth,640,360) &&
+            [_replay validDepthAt:particleZ owner:NULL] &&
+            [_replay independentFill:fill->address depth:particleZ stencil:stencil] &&
+            [_replay independentFill:draw->address depth:particleZ stencil:stencil]) {
+            particleDepth=depth;
+            particleView=[target newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
+            if (!particleView) return NO;
+        }
+    }
+    id<MTLRenderPipelineState> pipeline=[self pipeline:draw format:(particleView ?: target).pixelFormat directDepth:direct
+                                                  mapped:fillTarget!=nil error:error];
     if (!pipeline) return [self rejectPost:draw stage:G3DualPipeline];
     // Resolve can drain and reopen replay. Allocate both immutable blocks
     // only after it has selected the final submission and its residency set.
@@ -2897,7 +3005,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #endif
 #if defined(G3_HOST_EOP_PROBE)
     if (compareSource) {
-        id<MTLRenderPipelineState> alt=[self pipeline:draw format:target.pixelFormat directDepth:(unsigned)compareSource.sampleCount error:error];
+        id<MTLRenderPipelineState> alt=[self pipeline:draw format:target.pixelFormat directDepth:(unsigned)compareSource.sampleCount mapped:NO error:error];
         if (!alt || g3TextureRoot(z)==g3TextureRoot(compareSource)) return NO;
         [resources addAllocation:compareSource];
         g3FixedDepthPost(commands,alt,compareSource,compareStencil,image,stencilInput);
@@ -2906,10 +3014,22 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     id<MTLRenderPipelineState> fillPipeline=nil;
     id<MTL4ArgumentTable> fillTable=nil;
     if (fill) {
-        // The output strip uses one table for both stages. Use the other
+        // The second strip uses one table for both stages. Use the other
         // table for the procedural strip, preserving its own constant data.
-        if (!image || separateVertex || target.sampleCount!=1 || target==g3TextureRoot(image)) return NO;
-        fillPipeline=[self pipeline:fill format:target.pixelFormat directDepth:NO error:error];
+        if (separateVertex || target.sampleCount!=1) return NO;
+        if (fillTarget) {
+            if (image || target!=prior || target==fillTarget ||
+                target.width!=fillTarget.width || target.height!=fillTarget.height) return NO;
+            if (!_fillMap) {
+                // The recorder stores a non-owning pointer. Keep this map
+                // immutable and alive for the lifetime of the screen.
+                _fillMap=[MTLLogicalToPhysicalColorAttachmentMap new];
+                if (!_fillMap) return NO;
+                [_fillMap setPhysicalIndex:1 forLogicalIndex:0];
+                [_fillMap setPhysicalIndex:0 forLogicalIndex:1];
+            }
+        } else if (!image || target==g3TextureRoot(image)) return NO;
+        fillPipeline=[self pipeline:fill format:(fillTarget ?: target).pixelFormat directDepth:NO mapped:NO error:error];
         fillTable=_replay.vertex;
         G3PostData prefix={.aux=data.aux};
         memcpy(prefix.color,fill->color,sizeof(fill->color));
@@ -2949,14 +3069,14 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         if (z) [resources addAllocation:z];
         [resources addAllocation:image.parentTexture ?: image];
     }
-    [resources addAllocation:target.parentTexture ?: target];
-    MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
+    if (!joined) [resources addAllocation:target.parentTexture ?: target];
+    MTL4RenderPassDescriptor *pass = joined ? nil : [MTL4RenderPassDescriptor new];
     pass.colorAttachments[0].texture = target;
-    if (_commonColorLoad) {
+    if (pass && _commonColorLoad) {
         const BOOL initialized=slot<16 ? (atomic_load(&_initializedVideoColor)&(1u<<slot))!=0 :
             priorValid && (prior==target || prior==target.parentTexture);
         g3CommonColorLoad(pass.colorAttachments[0],initialized);
-    } else g3LegacyColorLoad(pass.colorAttachments[0],draw->texture || draw->post_blend || draw->vertex_count==2);
+    } else if (pass) g3LegacyColorLoad(pass.colorAttachments[0],draw->texture || draw->post_blend || draw->vertex_count==2);
     if (second) {
         pass.colorAttachments[1].texture = second;
         pass.colorAttachments[1].loadAction = MTLLoadActionDontCare;
@@ -3020,35 +3140,65 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
         postAccess=g3RGPostAccess(target,second,z,image,mask,stencilInput,!vertexTable);
         postAccess.directDepthSamples=direct;
         if (fill) {
-            fillAccess=g3RGPostAccess(target,nil,nil,nil,nil,nil,true);
-            if (!g3RGPlanPostPair(&_graph,false,&fillAccess,&postAccess,&fillPlan,&postPlan)) return NO;
+            fillAccess=g3RGPostAccess(fillTarget ?: target,nil,nil,nil,nil,nil,true);
+            if (!g3RGPlanPostPair(&_graph,fillTarget ? G3RGFillPair : G3RGOutputPair,&fillAccess,&postAccess,&fillPlan,&postPlan)) return NO;
         } else if (!g3RGPlanOperation(&_graph,G3RGPost,&postAccess,&postPlan)) {
             g3RenderLog("render-graph invalid post at operation %llu reason=%u",_graph.sequence+1,(unsigned)postPlan.reason);
             return NO;
         }
     }
-    if (motionPrefix) {
-        pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=MTLStoreActionUnknown;
+    if (fillTarget && !joined) {
+        [resources addAllocation:fillTarget];
+#if defined(G3_HOST_EOP_PROBE)
+        if (particleDepth && g3FixedCompareParticles())
+            g3FixedParticles(target,[self pipeline:draw format:target.pixelFormat directDepth:NO mapped:YES error:error]);
+        if (g3FixedCompareFills())
+            g3FixedSplitFill([self pipeline:draw format:target.pixelFormat directDepth:NO mapped:NO error:error]);
+#endif
+        pass.supportColorAttachmentMapping=YES;
+        pass.colorAttachments[0].texture=fillTarget;
+        pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+        pass.colorAttachments[1].texture=particleView ?: target;
+        pass.colorAttachments[1].loadAction=MTLLoadActionDontCare;
+        pass.colorAttachments[1].storeAction=MTLStoreActionStore;
+    }
+    if (particleDepth && !joined) {
+        [resources addAllocation:particleDepth];
+        g3LoadDepth(pass,particleDepth,NO,(G3Clear){0});
+        pass.depthAttachment.storeAction=MTLStoreActionUnknown;
+    }
+    if ((motionPrefix || particleDepth) && !joined) {
+        if (motionPrefix) pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=MTLStoreActionUnknown;
         if (_useUniformSnapshots && !g3UniformBegin(&_uniform,_replay.uploadEpoch)) return NO;
     }
 #if defined(G3_HOST_EOP_PROBE)
     if (compareOutput && g3FixedActive()) g3FixedOutput(commands,target);
 #endif
-    id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+    id<MTL4RenderCommandEncoder> encoder = joined.encoder ?: [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return [self rejectPost:draw stage:G3DualEncoder];
-    g3OrderDraw(encoder,motionPrefix);
-    g3ProfileStart(encoder,'R',pass);
+    if (joined) {
+        if (joined.commands!=commands || joined.set!=resources) return NO;
+        // The two strips must see the state of a fresh encoder.
+        [encoder setDepthStencilState:nil];
+        [encoder setCullMode:MTLCullModeNone];
+        [encoder setScissorRect:(MTLScissorRect){0,0,target.width,target.height}];
+        [encoder setDepthBias:0 slopeScale:0 clamp:0];
+    } else {
+        g3OrderDraw(encoder,motionPrefix || particleDepth);
+        g3ProfileStart(encoder,'R',pass);
+    }
     if (fill) {
-        g3ProfileProgram(encoder,"fullscreen",fill->ps,fill->width,fill->height,1);
+        if (!joined) g3ProfileProgram(encoder,particleDepth ? "first-ps" : "fullscreen",fill->ps,fill->width,fill->height,1);
         [encoder setRenderPipelineState:fillPipeline];
         g3RGPostTables(encoder,nil,fillTable,&fillPlan);
         [encoder setViewport:(MTLViewport){0,0,target.width,target.height,0,1}];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        if (fillTarget) [encoder setColorAttachmentMap:_fillMap];
     }
     G3_GRAPH(g3GraphImage("sample",mask ? 1 : 0,image);
              g3GraphImage("sample",0,mask);
              if (draw->input_stencil) g3GraphImage("sample",1,stencilInput));
-    g3ProfileProgram(encoder,motionPrefix ? "first-ps" : "fullscreen",draw->ps,draw->width,draw->height,1);
+    if (!particleDepth) g3ProfileProgram(encoder,motionPrefix ? "first-ps" : "fullscreen",draw->ps,draw->width,draw->height,1);
     [encoder setRenderPipelineState:pipeline];
     g3RGPostTables(encoder,vertexTable,table,&postPlan);
 #if G3_INTERNAL_RASTER_METRICS
@@ -3095,36 +3245,55 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     else [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     NSArray *inFlight = @[commands,table,resources,target,pipeline,(id)sampler ?: pipeline,image ?: target,z ?: target,
                           mask ?: stencilInput ?: target,second ?: target,vertexTable ?: table];
-    if (motionPrefix) {
-        // Keep the original depth/stencil conversion draw, then hand this
-        // live encoder to the same barrier and attachment checks as geometry.
-        G3Pass *batch=[G3Pass new];
+    if (fill) inFlight=[inFlight arrayByAddingObjectsFromArray:fillTarget
+        ? @[fillPipeline,fillTable,fillTarget,_fillMap] : @[fillPipeline,fillTable]];
+    if (motionPrefix || particleDepth) {
+        // Keep the fullscreen draws, then hand the live encoder to the
+        // same barrier and attachment checks as ordinary geometry.
+        G3Pass *batch=joined ?: [G3Pass new];
         batch.commands=commands;
         batch.encoder=encoder;
-        batch.objects=[inFlight mutableCopy];
+        if (joined) {
+            [batch.objects addObjectsFromArray:inFlight];
+            batch.draws=0;
+        } else batch.objects=[inFlight mutableCopy];
         batch.set=resources;
-        batch.base=batch.targetView=target;
-        batch.format=target.pixelFormat;
-        batch.depth=z;
-        batch.stencil=YES;
-        batch->motionPrefix=YES;
+        batch.base=batch.targetView=fillTarget ?: target;
+        batch.format=batch.base.pixelFormat;
+        batch.depth=particleDepth ?: z;
+        batch.stencil=motionPrefix;
+        batch->motionPrefix=motionPrefix;
         batch->videoSlot=slot;
-        batch->colorAddress=draw->address;
-        batch->depthAddress=draw->output_z;
-        batch->logicalColor=g3LogicalSize(target);
-        batch->logicalDepth=g3LogicalSize(z);
+        batch->colorAddress=particleDepth ? fill->address : draw->address;
+        batch->depthAddress=particleDepth ? particleZ : draw->output_z;
+        batch->logicalColor=g3LogicalSize(batch.base);
+        batch->logicalDepth=g3LogicalSize(batch.depth);
         _pass=batch;
-        // The guest-visible writes still invalidate physical aliases before
-        // the next draw resolves its inputs, even without a Metal store.
+        // Publish exactly the prefix writes before resolving any later inputs.
+        if (particleDepth) {
+            [batch.objects addObjectsFromArray:@[particleDepth,particleView]];
+            batch->particlePrefix=YES;
+            batch.secondary=target;
+            batch.secondView=particleView;
+            batch.format2=particleView.pixelFormat;
+            batch->secondAddress=draw->address;
+            [self noteColorWrite:fillTarget address:fill->address];
+            G3_GRAPH(fprintf(g3GraphFile,"draw %016llx %016llx 4 1 0 0\n",
+                             (unsigned long long)fill->vs,(unsigned long long)fill->ps));
+        }
         [self noteColorWrite:target address:draw->address];
-        [self noteColorWrite:z address:draw->output_z];
-        G3_GRAPH(fprintf(g3GraphFile,"draw %016llx %016llx 3 1 0 0\n",
-                         (unsigned long long)draw->vs,(unsigned long long)draw->ps));
-        // The pass remains open, but the prefix has already produced the
-        // color and depth versions consumed by subsequent indexed draws.
-        return !_graph.mode || g3RGCommitPost(&_graph,&postPlan,&postAccess);
+        if (motionPrefix) [self noteColorWrite:z address:draw->output_z];
+        G3_GRAPH(fprintf(g3GraphFile,"draw %016llx %016llx %u 1 0 0\n",
+                         (unsigned long long)draw->vs,(unsigned long long)draw->ps,particleDepth ? 4 : 3));
+        // Both color versions are visible to the subsequent indexed draws.
+        if (!_graph.mode) return YES;
+        if (!particleDepth) return g3RGCommitPost(&_graph,&postPlan,&postAccess);
+        if (!g3RGCommitPostPair(&_graph,G3RGFillPair,&fillAccess,&postAccess,&fillPlan,&postPlan)) return NO;
+        // Some frames only fill both targets. Count the depth join even
+        // when no indexed particle draw follows.
+        if (joined) ++_graph.stats.particleDepthPasses;
+        return YES;
     }
-    if (fill) inFlight=[inFlight arrayByAddingObjectsFromArray:@[fillPipeline,fillTable]];
     g3ProfileEnd(encoder,fill ? 2 : 1,'R');
     [encoder endEncoding];
 #if G3_AIR_NATIVE_HORPLUS_SPOTS
@@ -3133,6 +3302,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
     else spotSamples=nil;
 #endif
     [_replay encoded:inFlight];
+    if (fillTarget) [self noteColorWrite:fillTarget address:fill->address];
     if (slot==16) [self noteColorWrite:target address:draw->address];
     else if (_commonColorLoad) atomic_fetch_or(&_initializedVideoColor,1u<<slot);
     [self noteColorWrite:second address:draw->second];
@@ -3152,7 +3322,7 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
 #endif
     // A slot change or readback may immediately encode a pending scanout.
     // Publish the writer before that internal operation advances the graph.
-    if (_graph.mode && !(fill ? g3RGCommitPostPair(&_graph,false,&fillAccess,&postAccess,&fillPlan,&postPlan)
+    if (_graph.mode && !(fill ? g3RGCommitPostPair(&_graph,fillTarget ? G3RGFillPair : G3RGOutputPair,&fillAccess,&postAccess,&fillPlan,&postPlan)
                               : g3RGCommitPost(&_graph,&postPlan,&postAccess))) return NO;
     if (target.pixelFormat==MTLPixelFormatRG16Float && target.width==1 && target.height==1 && draw->vertex_count==3) {
         return [self publishExposure:target address:draw->address error:error];
@@ -3912,6 +4082,11 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     colorDefault=self.mobilePlayUsesSharedCore;
 #endif
     _commonColorLoad=g3RenderSwitch("G3_COMMON_COLOR_LOAD",colorDefault);
+    _particlePass=g3RenderSwitch("G3_PARTICLE_PASS",true);
+#if defined(G3_HOST_EOP_PROBE)
+    const char *control=getenv("G3_FIXED_CONTROL");
+    if (control && !strcmp(control,"fills")) _particlePass=NO;
+#endif
     fprintf(stderr,"G3 color load policy %s\n",_commonColorLoad ? "common" : "legacy");
 #if TARGET_OS_IOS
     // Presentation owns its ring independently of optional EOP diagnostics.
@@ -4037,6 +4212,12 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     const uint64_t workingSet=_device.recommendedMaxWorkingSetSize;
     const G3RenderOptions options=g3ReadRenderOptions(workingSet);
     _strictWaits=options.strictWaits;
+    _particleDepth=_particlePass && _commonColorLoad && !_strictWaits && !_renderReadbackProbe &&
+        g3RenderSwitch("G3_FILL_PAIR",true) && !g3RenderFlag("G3_STRICT_BARRIERS") &&
+        !_forceWriterDrain && g3RenderSwitch("G3_PARTICLE_DEPTH",true);
+#if defined(G3_HOST_EOP_PROBE)
+    if (control && strcmp(control,"particle-depth")) _particleDepth=NO;
+#endif
     // Install switches once at startup, never via dispatch_once on the
     // indexed draw or material hit path when the experiments are disabled.
     _ps4IndexMemo=g3RenderFlag("G3_INDEX_RANGE_MEMO");

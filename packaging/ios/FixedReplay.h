@@ -68,6 +68,11 @@ void g3FixedCompositeDepth(id<MTL4CommandBuffer> commands,id<MTLTexture> source,
 void g3FixedComposite(id<MTL4CommandBuffer> commands,id<MTLTexture> first,id<MTLTexture> second,
                       id<MTLTexture> plane,id<MTLRenderPipelineState> original,id<MTLRenderPipelineState> direct);
 BOOL g3FixedCompareOutput(void);
+BOOL g3FixedCompareFills(void);
+BOOL g3FixedCompareParticles(void);
+void g3FixedParticles(id<MTLTexture> srgb,id<MTLRenderPipelineState> pipeline);
+void g3FixedParticleStep(id<MTL4CommandBuffer> commands,BOOL dual);
+void g3FixedSplitFill(id<MTLRenderPipelineState> original);
 BOOL g3FixedCompareExposure(void);
 BOOL g3FixedUsesPostColor(void);
 void g3FixedExposure(id<MTL4CommandBuffer> commands,id<MTLComputePipelineState> pipeline,

@@ -112,7 +112,7 @@ class RenderGraph(unittest.TestCase):
             self.assertEqual(battle_graph_environment(height, True)["G3_SCENE_SIZE"], f"{h}p")
 
     def test_mode_and_coverage(self):
-        log = ("render-graph mode=2 ops=5 geometry=4 post=1 native_post=0 joined=0 output_pairs=0 exposure_pairs=0 direct_z1=0 direct_z2=0 grade_fetch=0 composite_z2=0 reuse_enabled=0 eligible=3 native=3 changes=2 "
+        log = ("render-graph mode=2 ops=5 geometry=4 post=1 native_post=0 joined=0 output_pairs=0 exposure_pairs=0 fill_pairs=0 particle_passes=0 particle_depth_passes=0 direct_z1=0 direct_z2=0 grade_fetch=0 composite_z2=0 reuse_enabled=0 eligible=3 native=3 changes=2 "
                "filter=2 native_filter=1 raw=2 war=2 waw=0 no_blend=3 no_stencil=0 visible=3 indirect=2 feedback=1 "
                "copy=0 ambient=0 volume=0 embedded=0 native_dispatch=0 "
                "snapshot=0 color_resolve=0 resolve_stores=0 resolve_hits=0 shadow_stores=0 shadow_hits=0 depth_resolve=0 scanout=0 scanout_hits=0 migrate=0 temporal_depth=0 temporal_hits=0 native_internal=0 preserved=0 reused=0 clears=0 folded=0 standalone=0 depth_sync=0 native_clear=0 native_sync=0 clear_reuse=0 "
@@ -122,7 +122,7 @@ class RenderGraph(unittest.TestCase):
         self.assertEqual(render_graph_receipt([log], "mixed")["native_filter"], 1)
         with self.assertRaises(ValueError):
             render_graph_receipt([log.replace("direct_z2=0", "direct_z2=1")], "mixed")
-        for key in ("output_pairs", "exposure_pairs"):
+        for key in ("output_pairs", "exposure_pairs", "fill_pairs", "particle_passes", "particle_depth_passes"):
             with self.assertRaises(ValueError):
                 render_graph_receipt([log.replace(f"{key}=0", f"{key}=1")], "mixed")
         for control in ("output", "exposure"):
@@ -133,6 +133,21 @@ class RenderGraph(unittest.TestCase):
             for kwargs in [dict(control=control), dict(readback=True)]:
                 with self.assertRaisesRegex(ValueError, "separate encoders"):
                     render_graph_receipt([pair], "mixed", **kwargs)
+        fills = (log.replace("ops=5", "ops=6").replace("post=1 ", "post=2 ")
+                 .replace("draw_packets=5", "draw_packets=6").replace("fill_pairs=0", "fill_pairs=1"))
+        self.assertEqual(render_graph_receipt([fills], "mixed", control="fills")["fill_pairs"], 1)
+        particles = fills.replace("particle_passes=0", "particle_passes=1")
+        self.assertEqual(render_graph_receipt([particles], "mixed", control="particles")["particle_passes"], 1)
+        for kwargs in (dict(readback=True), dict(control="fills")):
+            with self.assertRaisesRegex(ValueError, "separate encoders"):
+                render_graph_receipt([particles], "mixed", **kwargs)
+        # The depth pass can precede two clears even without any indexed particles.
+        depth = (fills.replace("ops=6", "ops=7").replace("draw_packets=6", "draw_packets=7").replace("clears=0", "clears=1")
+                 .replace("native_clear=0", "native_clear=1").replace("folded=0", "folded=1")
+                 .replace("particle_depth_passes=0", "particle_depth_passes=1"))
+        self.assertEqual(render_graph_receipt([depth], "mixed", control="particle-depth")["particle_depth_passes"], 1)
+        with self.assertRaisesRegex(ValueError, "separate encoders"):
+            render_graph_receipt([depth], "mixed", control="particles")
         composite = log.replace("composite_z2=0", "composite_z2=1")
         self.assertEqual(render_graph_receipt([composite], "mixed")["composite_z2"], 1)
         for invalid in (composite.replace("composite_z2=1", "composite_z2=4"),

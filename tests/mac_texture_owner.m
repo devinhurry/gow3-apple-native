@@ -405,6 +405,15 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
 }
 
 - (BOOL)exercise:(id<MTLDevice>)device recording:(BOOL)recording {
+    // A boundary must land an unjoined depth draw once, with no colors.
+    G3Pass *pending=[G3Pass new];
+    __block unsigned starts=0;
+    pending->openDepth=^BOOL(G3Pass *batch,id<MTLTexture> first,id<MTLTexture> second) {
+        ++starts;
+        return batch && !first && !second;
+    };
+    CHECK(g3LandParticleDepth(pending,nil,nil));
+    CHECK(g3LandParticleDepth(pending,nil,nil) && starts==1 && !pending->openDepth);
     NSError *error=nil;
     remap=0x100; generation=2; failMapping=movingMapping=NO; finishMappingOnRead=0;
     _device=device;
