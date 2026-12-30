@@ -74,8 +74,24 @@ typedef struct {
     id<MTLBuffer> exponent;
     id<MTL4ArgumentTable> args;
     id<MTLResidencySet> resident;
-    uint64_t lastRead;
+    // Both reads signal one monotonically increasing event on g_pq4.
+    uint64_t rawRead, enhancedRead;
 } G3Picture;
+
+// Temporal outputs are independent device allocations. Replacing one
+// removes only its write hazard. A concurrent screenshot still owns tex.
+static inline void g3PictureSetEnhanced(G3Picture *slot,id<MTLTexture> output,BOOL spatial) {
+    if (slot->enhanced!=output) {
+        slot->enhanced=output;
+        slot->enhancedRead=0;
+    }
+    slot->spatialAfterTemporal=output && spatial;
+}
+
+typedef struct {
+    uint64_t ticket;
+    BOOL enhanced, spatialAfterTemporal, detached;
+} G3RingRead;
 
 // nxnative present_copy (0c679a9:39329–39345). GNM applies a channel
 // swizzle and gamma on the way into the slot, so cache the input view.
@@ -148,6 +164,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     double publishedAt;
     // Keep the last confirmed frame available during VideoOut reconfiguration.
     id<MTLTexture> published, publishedRaw;
+    BOOL publishedSpatialAfterTemporal;
 }
 - (BOOL)open:(id<MTLDevice>)device;
 - (BOOL)open:(id<MTLDevice>)device error:(NSError **)error;
@@ -162,8 +179,9 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 - (id<MTLTexture>)current;
 - (uint64_t)nextPicture:(BOOL)buffered;
 - (id<MTLTexture>)textureForPicture:(uint64_t)ticket;
-- (void)beginRead:(uint64_t)ticket;
-- (void)finishRead:(uint64_t)ticket presenting:(BOOL)presenting;
+- (G3RingRead)readForSource:(id<MTLTexture>)source;
+- (void)beginRead:(G3RingRead)selection;
+- (void)finishRead:(G3RingRead)selection presenting:(BOOL)presenting;
 @end
 
 @implementation G3PresentRing
@@ -230,7 +248,8 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
         for (unsigned i=0;i<3;i++) {
             G3Picture *p=&g_pring[i];
             p->tex=textures[i];
-            p->enhanced=nil;
+            p->rawRead=0;
+            g3PictureSetEnhanced(p,nil,NO);
             p->backing=buffers[i];
             if (descriptor) p->allocator=allocators[i];
             p->view=nil;
@@ -252,7 +271,8 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 // The next slot cannot acquire new readers until publication. Enqueue the
 // wait on the actual copy queue, never on an unrelated game submission.
 - (void)waitForReaders:(G3Picture *)slot on:(id<MTL4CommandQueue>)queue {
-    if (slot->lastRead) [queue waitForEvent:g_pres_ev value:slot->lastRead];
+    uint64_t latest=MAX(slot->rawRead,slot->enhancedRead);
+    if (latest) [queue waitForEvent:g_pres_ev value:latest];
 }
 - (BOOL)copyFrom:(id<MTLTexture>)source into:(G3Picture *)slot gameQueue:(id<MTL4CommandQueue>)game
        submitAndWait:(BOOL (^)(id<MTL4CommandQueue>))copy {
@@ -268,12 +288,19 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     [self waitForReaders:slot on:game];
     return copy(game);
 }
+// Caller holds the ring monitor. The slot can be replaced at resize
+// while the last published pair is still the only displayable picture.
+- (void)recordPublication {
+    G3Picture *slot=&g_pring[picture%3];
+    publishedAt=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1e-9;
+    publishedRaw=slot->tex;
+    published=slot->enhanced ?: publishedRaw;
+    publishedSpatialAfterTemporal=slot->enhanced && slot->spatialAfterTemporal;
+}
 - (void)publishOn:(id<MTL4CommandQueue>)queue {
     @synchronized(self) {
         [queue signalEvent:g_pring_ev value:++picture];
-        publishedAt=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1e-9;
-        publishedRaw=g_pring[picture%3].tex;
-        published=g_pring[picture%3].enhanced ?: publishedRaw;
+        [self recordPublication];
     }
 }
 // Only after successful GPU feedback for this copy. Signaling on the
@@ -282,9 +309,7 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
 - (void)publishCompleted {
     @synchronized(self) {
         g_pring_ev.signaledValue=++picture;
-        publishedAt=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1e-9;
-        publishedRaw=g_pring[picture%3].tex;
-        published=g_pring[picture%3].enhanced ?: publishedRaw;
+        [self recordPublication];
     }
 }
 // The caller holds the ring monitor from source selection to finishRead.
@@ -297,16 +322,36 @@ static BOOL g3BenchmarkPictures(MTLTextureDescriptor *d,id<MTLDevice> device,
     return buffered && picture-admitted>1 ? picture-1 : picture;
 }
 - (id<MTLTexture>)textureForPicture:(uint64_t)ticket {
-    return ticket==picture ? published : (g_pring[ticket%3].enhanced ?: g_pring[ticket%3].tex);
+    if (ticket==picture) return published;
+    if (!ticket || ticket!=[self nextPicture:YES]) return nil;
+    return g_pring[ticket%3].enhanced ?: g_pring[ticket%3].tex;
 }
-- (void)beginRead:(uint64_t)ticket {
-    if (ticket) [g_pq4 waitForEvent:g_pring_ev value:ticket];
+// Selection, queue wait, commit and retirement share the ring monitor.
+// Readback may select the latest raw image even when display uses MetalFX.
+- (G3RingRead)readForSource:(id<MTLTexture>)source {
+    if (!picture || !source) return (G3RingRead){0};
+    if (source==published || source==publishedRaw) {
+        BOOL enhanced=source!=publishedRaw;
+        return (G3RingRead){picture,enhanced,enhanced && publishedSpatialAfterTemporal,
+                            publishedRaw!=g_pring[picture%3].tex};
+    }
+    uint64_t older=[self nextPicture:YES];
+    if (older==picture || source!=[self textureForPicture:older]) return (G3RingRead){0};
+    G3Picture *slot=&g_pring[older%3];
+    BOOL enhanced=source==slot->enhanced;
+    return (G3RingRead){older,enhanced,enhanced && slot->spatialAfterTemporal,NO};
 }
-- (void)finishRead:(uint64_t)ticket presenting:(BOOL)presenting {
-    // Only a committed display submission consumes the snapshot. Readback
-    // always sees the newest image without draining the display FIFO.
-    if (presenting) admitted=ticket;
-    g_pring[ticket%3].lastRead=++read;
+- (void)beginRead:(G3RingRead)selection {
+    [g_pq4 waitForEvent:g_pring_ev value:selection.ticket];
+}
+- (void)finishRead:(G3RingRead)selection presenting:(BOOL)presenting {
+    if (presenting) admitted=selection.ticket;
+    // A detached picture is pinned by its display submission. No producer
+    // can overwrite it, and the replacement textures have no such readers.
+    if (selection.detached) return;
+    G3Picture *slot=&g_pring[selection.ticket%3];
+    if (selection.enhanced) slot->enhancedRead=++read;
+    else slot->rawRead=++read;
     [g_pq4 signalEvent:g_pres_ev value:read];
 }
 @end

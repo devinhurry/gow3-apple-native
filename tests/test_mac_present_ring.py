@@ -1,4 +1,5 @@
 """Test the real Metal 4 presentation ring with independent GPU queues."""
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -20,16 +21,18 @@ class MacPresentRing(unittest.TestCase):
                 "xcrun", "--sdk", "macosx", "clang", "-arch", "arm64",
                 "-mmacosx-version-min=26.0", "-fobjc-arc", "-fblocks",
                 "-Wall", "-Wextra", "-Werror", "-DG3_MOBILE_TEST", "-I", ROOT / "packaging/ios",
-                ROOT / "tests/mac_present_ring.m", ROOT / "packaging/ios/MobileLifecycle.c",
+                ROOT / "tests/metal4_present_ring.m", ROOT / "packaging/ios/MobileLifecycle.c",
                 ROOT / "packaging/ios/MobileLog.c", "-framework", "Foundation",
                 "-framework", "Metal", "-o", binary,
             ], check=True, timeout=60)
-            result = subprocess.run([binary], text=True, capture_output=True, timeout=30)
+            result = subprocess.run([binary], text=True, capture_output=True, timeout=30,
+                                    env=dict(os.environ, MTL_DEBUG_LAYER="1"))
             if result.returncode == 77:
                 self.skipTest(result.stderr.strip())
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS: Metal 4 presentation ring", result.stdout)
             self.assertIn("queue/command/event/allocator/texture failures are typed and atomic", result.stdout)
+            self.assertIn("PASS: independent temporal and raw reads", result.stdout)
             print(result.stdout, end="")
 
 

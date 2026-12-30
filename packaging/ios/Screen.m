@@ -4547,11 +4547,9 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     BOOL ringRead=(!plan || !drawable) && _displayRing && self.showVideo;
     // Selection and commit share the ring monitor. A drawable can sample
     // the previous snapshot while readback and interpolation use the latest.
-    uint64_t ticket=ringRead ? _displayRing->picture : 0;
-    if (ringRead && source!=_displayRing.current && source!=_displayRing->publishedRaw) {
-        ticket=[_displayRing nextPicture:YES];
-        if (source!=[_displayRing textureForPicture:ticket]) return NO;
-    }
+    G3RingRead selection=ringRead ? [_displayRing readForSource:source] : (G3RingRead){0};
+    uint64_t ticket=selection.ticket;
+    if (ringRead && !ticket) return NO;
     double presentAt=0;
     uint64_t sourcePicture=0,displayPicture=ticket,previousPicture=0,historyPicture=0;
     void (^shownCallback)(double)=nil;
@@ -4588,10 +4586,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         id<MTL4FXSpatialScaler> cached=plan ? plan.owner->scaler : _spatialScaler;
         BOOL hybrid=plan && plan.owner->spatial && plan.owner->temporal;
         BOOL spatial=plan ? plan.owner->spatial : self.upscaleMode==G3UpscaleSpatial;
-        if (!plan && _displayRing) {
-            G3Picture *slot=&_displayRing->g_pring[ticket%3];
-            if (slot->enhanced==source) hybrid=spatial=slot->spatialAfterTemporal;
-        }
+        if (!plan && selection.enhanced) hybrid=spatial=selection.spatialAfterTemporal;
         G3PlayExtent size=spatial ?
             g3SpatialExtent(source.width,source.height,target.width,target.height) : (G3PlayExtent){0};
         // Rounding or a custom scene aspect can make the second step
@@ -4729,13 +4724,13 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         queue=plan.queue;
     }
 #endif
-    if (!queue || !options) return NO;
+    if (!queue || !options || (ringRead && queue!=_displayRing->g_pq4)) return NO;
     const id<MTL4CommandBuffer> batch[]={commands};
     const BOOL committed=g3CommitMetal4(queue,batch,1,options,!drawable && !plan,&generation,^{
-        if (ringRead) [_displayRing beginRead:ticket];
+        if (ringRead) [_displayRing beginRead:selection];
         if (drawable) [queue waitForDrawable:drawable];
     },^{
-        if (ringRead) [_displayRing finishRead:ticket presenting:drawable!=nil || plan!=nil];
+        if (ringRead) [_displayRing finishRead:selection presenting:drawable!=nil || plan!=nil];
         if (drawable) {
             [queue signalDrawable:drawable];
             BOOL report=_traceFetch;

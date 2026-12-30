@@ -89,7 +89,7 @@ Apple 的 [Metal 4 核心 API](https://developer.apple.com/documentation/metal/u
 - `Material.inc` 读取 Thin1DThin 材质时，`Texture.h` 按每个元素 1、2、4、8 或 16 字节分别展开复制。8×8 微块内每行有四对相邻元素，右侧不足八个的部分逐个复制。BC 纹理以压缩块为单位。串行 PM4 线程在 `replaceRegion` 返回后复用临时空间，最多常驻 8 MiB，较大的单层只临时分配。每层仍通过原内存快照接口读取，保留映射代次和失效检查。`tests/mac_material.m` 对比逐元素 Morton 地址，并从 Metal 数组纹理读回各级 mip 核对。
 - `VertexInput.h` 从 GNM 状态和用户数据取有符号顶点基址，校验真实访问区间。Metal 槽 25、28 留给缓冲大小和裁剪，属性 9 改用槽 26。旧画面中的地表缺失和拉伸在批次 36 之后的首战截图中改善。该修复会改变实际渲染工作量。
 - `vertex_fetch.py`、`supplement.py` 从已有离线记录生成 `G3V1`。按 divisor、数值类型和四个分量选择器筛选顶点程序。检查过的缓存里有 9 个 VS 哈希共 11 对变体仅靠原属性布局和数值类型无法区分。保留旧布局表，新增 299 条读取记录。找不到匹配时停止，`6df50d9` 增加的 `--capture-missing` 允许离线采集寄存器。该参数不影响默认运行。
-- `PresentRing.h` 直接包含上游 `present_queue.inc`，在 Mac 上创建单独的 Metal 4 显示队列、反馈队列和三份命令缓冲。复用 GNM 的字节顺序和 gamma 变换。每次读分配独立序号，重复显示同一张图也须等最后一次读结束才能覆盖。重建输出期间保留上一张已发布画面。真实双队列测试见 `tests/mac_present_ring.m`。
+- `PresentRing.h` 参考上游 `present_queue.inc`，在 Mac 和 iOS 上创建单独的 Metal 4 显示队列、反馈队列和三份命令缓冲。复用 GNM 的字节顺序和 gamma 变换。原图和增强图分别记录读取序号，覆盖同一分配前须等最后一次读结束。重建输出期间保留上一张已发布画面和后续空间放大选择。新分配的纹理无需等待旧画面读完。双队列测试见 [metal4_present_ring.m](../tests/metal4_present_ring.m)。
 - Mac 的游戏队列使用专用串行反馈队列。VideoOut 先等本次复制成功，再等到目标刷新时刻，随后由 CPU 直接更新共享事件并发布纹理。这样，等候刷新期间提交的下一批游戏命令不会延迟显示队列读取这张图。仍在写入的纹理不能使用 `publishCompleted`。
 - `tests/ios_play.m` 的 Mac 窗口标题分别显示有绘制标志的输出频率和收到有效时间戳的显示频率。交互运行不连续回读像素。跑分时窗口与离屏共用三缓冲复制和发布时序，逐张比较相邻输出，计数不要求整段互不相同。可用 `--texture-readback` 固定普通纹理读回。只有窗口能收到实际显示时间戳，两种结果分列。
 - `--single-sample` 对应 `GOW3_NO_MSAA=1`，保留客体内存尺寸，调整 Metal 的采样和深度模板处理。会降低边缘抗锯齿质量，复测波动较大。默认仍使用客体指定的双采样。

@@ -13,7 +13,7 @@ import tempfile
 
 from test_metal4_planes import ROOT, SHADER
 
-CASES = ("planes", "direct_depth", "store_resolve", "grade", "exposure")
+CASES = ("planes", "direct_depth", "store_resolve", "grade", "exposure", "present_ring")
 SHADERS = ("DirectDepth", "ShadowResolve", "GradeFetch", "Exposure")
 NAME = "MetalProbe"
 IOS = ROOT / "packaging/ios"
@@ -39,11 +39,17 @@ def build(sdk, destination):
         target = "arm64-apple-" + ("ios26.0" if mobile else "macos26.0")
         flags = ["-target", target, "-fobjc-arc", "-fblocks", "-Wall", "-Wextra", "-Werror",
                  "-DG3_PLAY_ASPECT=1", "-I", IOS]
+        # Exercise the same commit gate as iOS, including inactive rejection.
+        if not mobile:
+            flags.append("-DG3_MOBILE_TEST")
         objects = []
         for case in CASES:
             objects.append(f"{case}.o")
             invoke("clang", *flags, f"-Dmain=probe_{case}", "-c",
                    ROOT/"tests"/f"metal4_{case}.m", "-o", objects[-1])
+        for module in ("MobileLifecycle", "MobileLog"):
+            objects.append(f"{module}.o")
+            invoke("clang", *flags, "-c", IOS/f"{module}.c", "-o", objects[-1])
         executable = destination/NAME
         invoke("clang", *flags, ROOT/"tests/metal4_probe_suite.m", *objects,
                "-framework", "Metal", "-framework", "Foundation", "-o", executable)

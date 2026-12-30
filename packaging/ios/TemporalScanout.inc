@@ -100,8 +100,7 @@
     if (!size.width) {
         [_temporal detachTextures];
         _temporal=nil;
-        picture->enhanced=nil;
-        picture->spatialAfterTemporal=NO;
+        g3PictureSetEnhanced(picture,nil,NO);
         return YES;
     }
     G3PlayExtent input={(unsigned)color.width,(unsigned)color.height};
@@ -117,9 +116,12 @@
         g3RenderLog("Metal 4 MetalFX temporal %ux%u -> %ux%u spatial=%d target=%ux%u depth=%d",
             input.width,input.height,size.width,size.height,plan.spatial,output.width,output.height,scene->depth!=nil);
     }
-    if (!picture->enhanced || picture->enhanced.width!=size.width || picture->enhanced.height!=size.height)
-        picture->enhanced=g3FXTexture(_device,_temporalScaler.outputTextureFormat,size,_temporalScaler.outputTextureUsage);
-    picture->spatialAfterTemporal=plan.spatial;
+    id<MTLTexture> enhanced=picture->enhanced;
+    if (!enhanced || enhanced.width!=size.width || enhanced.height!=size.height) {
+        enhanced=g3FXTexture(_device,_temporalScaler.outputTextureFormat,size,_temporalScaler.outputTextureUsage);
+        if (!enhanced) return NO;
+    }
+    g3PictureSetEnhanced(picture,enhanced,plan.spatial);
     *view=g3BGR(color,MTLPixelFormatBGRA8Unorm);
     return g3TemporalEncode(_temporal,cb,scene,*view,picture->enhanced,gamma,CACurrentMediaTime(),error);
 }

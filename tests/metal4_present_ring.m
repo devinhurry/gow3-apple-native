@@ -59,9 +59,11 @@ static BOOL readPicture(G3PresentRing *ring, id<MTL4CommandBuffer> commands,
     @synchronized(ring) {
         id<MTLTexture> current=[ring current];
         if (current!=expected) return NO;
-        [ring beginRead:ring->picture];
+        G3RingRead selection=[ring readForSource:current];
+        if (!selection.ticket) return NO;
+        [ring beginRead:selection];
         if (!copyOn(ring->g_pq4,commands,allocator,residency,current,output)) return NO;
-        [ring finishRead:ring->picture presenting:NO];
+        [ring finishRead:selection presenting:NO];
     }
     return YES;
 }
@@ -143,7 +145,7 @@ static BOOL exercise(id<MTLDevice> device) {
     id<MTLSharedEvent> gate=[device newSharedEvent];
 #define CHECK(expr) do { \
     if (!(expr)) { \
-        gate.signaledValue=MAX(gate.signaledValue,9); \
+        gate.signaledValue=MAX(gate.signaledValue,20); \
         fprintf(stderr,"FAIL %s:%d: %s\n",__func__,__LINE__,#expr); \
         return NO; \
     } \
@@ -191,7 +193,7 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK(readPicture(ring,read0,alloc0,residency,first->tex,outputs[0]));
     [ring->g_pq4 waitForEvent:gate value:2];
     CHECK(readPicture(ring,read1,alloc1,residency,first->tex,outputs[1]));
-    CHECK(first->lastRead==2 && ring->read==2 && ring->g_pres_ev.signaledValue==0);
+    CHECK(first->rawRead==2 && ring->read==2 && ring->g_pres_ev.signaledValue==0);
 
     CHECK(publish(ring,game,residency,sources[1],&second));
     CHECK(publish(ring,game,residency,sources[2],&third));
@@ -257,8 +259,10 @@ static BOOL exercise(id<MTLDevice> device) {
     [read0 beginCommandBufferWithAllocator:alloc0]; [read0 endCommandBuffer];
     id<MTL4CommandBuffer> denied[]={read0};
     uint64_t readBefore=ring->read;
+    G3RingRead view=[ring readForSource:saved->tex];
+    CHECK(view.ticket==5 && !view.detached && !view.enhanced);
     CHECK(!g3CommitMetal4(ring->g_pq4,denied,1,[MTL4CommitOptions new],NO,NULL,
-                          ^{ [ring beginRead:ring->picture]; },^{ [ring finishRead:ring->picture presenting:YES]; }));
+                          ^{ [ring beginRead:view]; },^{ [ring finishRead:view presenting:YES]; }));
     CHECK(ring->read==readBefore && !ring->admitted && g3_mobile_state().gpuPending==0);
     CHECK([ring nextPicture:YES]==4 && [ring nextPicture:NO]==5);
     CHECK(g3_mobile_set_active(true));
@@ -278,7 +282,7 @@ static BOOL exercise(id<MTLDevice> device) {
     }];
     @synchronized(ring) {
         CHECK(g3CommitMetal4(ring->g_pq4,denied,1,options,NO,NULL,
-                             ^{ [ring beginRead:ring->picture]; },^{ [ring finishRead:ring->picture presenting:YES]; }));
+                             ^{ [ring beginRead:view]; },^{ [ring finishRead:view presenting:YES]; }));
     }
     CHECK([ring->g_pres_ev waitUntilSignaledValue:readBefore+1 timeoutMS:5000]);
     CHECK(!dispatch_semaphore_wait(feedback,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)));
@@ -310,7 +314,7 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK(gate.signaledValue==5);
     gate.signaledValue=6;
     CHECK([gate waitUntilSignaledValue:7 timeoutMS:5000]);
-    CHECK(displayed && isFilled(outputs[1],values[2]) && ready->lastRead==readBefore+2);
+    CHECK(displayed && isFilled(outputs[1],values[2]) && ready->rawRead==readBefore+2);
     // Gate the game queue *before* the copy. Only the exact texture whose
     // last resolve has completed may overtake that unrelated submission.
     id<MTLTexture> resolved=sources[3];
@@ -362,10 +366,12 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK([ring textureForPicture:7]==ready->tex && ring.current==next->tex);
     [alloc0 reset];
     [ring->g_pq4 waitForEvent:gate value:10];
-    [ring beginRead:7];
+    G3RingRead buffered=[ring readForSource:ready->tex];
+    CHECK(buffered.ticket==7 && !buffered.detached && !buffered.enhanced);
+    [ring beginRead:buffered];
     CHECK(copyOn(ring->g_pq4,read0,alloc0,residency,ready->tex,outputs[0]));
-    [ring finishRead:7 presenting:YES];
-    CHECK(ready->lastRead==ring->read && next->lastRead<ring->read);
+    [ring finishRead:buffered presenting:YES];
+    CHECK(ready->rawRead==ring->read && next->rawRead<ring->read);
     CHECK([ring nextPicture:YES]==8);
     G3Picture *ninth=NULL,*tenth=NULL;
     CHECK(publish(ring,game,residency,sources[1],&ninth));
@@ -388,23 +394,144 @@ static BOOL exercise(id<MTLDevice> device) {
     // Enhanced snapshots participate in FIFO selection. Readback still
     // binds the raw texture of the newest picture, including across resize.
     G3Picture *eleven=[ring reserveWrite];
-    eleven->enhanced=sources[1];
+    g3PictureSetEnhanced(eleven,sources[1],YES);
     [ring publishCompleted];
     CHECK(ring.current==sources[1] && ring->publishedRaw==eleven->tex);
     G3Picture *twelve=[ring reserveWrite];
-    twelve->enhanced=sources[2];
+    g3PictureSetEnhanced(twelve,sources[2],NO);
+    fill(twelve->tex,values[0]);
     [ring publishCompleted];
     CHECK([ring textureForPicture:[ring nextPicture:YES]]==sources[1]);
     CHECK(ring.current==sources[2] && ring->publishedRaw==twelve->tex);
     id<MTLTexture> raw=twelve->tex;
-    CHECK([ring resize:nil device:device] && !eleven->enhanced && !twelve->enhanced);
-    CHECK(ring.current==sources[2] && ring->publishedRaw==raw);
+    G3RingRead older=[ring readForSource:sources[1]];
+    CHECK(older.ticket==11 && older.enhanced && older.spatialAfterTemporal && !older.detached);
+    CHECK(![ring textureForPicture:10] && ![ring textureForPicture:13]);
+    CHECK(![ring readForSource:previous].ticket && ![ring readForSource:eleven->tex].ticket);
+    CHECK(![ring readForSource:nil].ticket);
+    G3RingRead screenshot=[ring readForSource:raw], temporal=[ring readForSource:ring.current];
+    CHECK(screenshot.ticket==12 && !screenshot.enhanced && !screenshot.spatialAfterTemporal);
+    CHECK(temporal.ticket==12 && temporal.enhanced && !temporal.spatialAfterTemporal);
+    for (unsigned i=0;i<3;i++) [residency addAllocation:ring->g_pring[i].tex];
+    [residency commit];
+    // Delay the screenshot and the enhanced display independently. A new
+    // enhanced allocation must not discard the raw screenshot's dependency.
+    [alloc0 reset]; [alloc1 reset];
+    [ring->g_pq4 waitForEvent:gate value:11];
+    [ring beginRead:screenshot];
+    CHECK(copyOn(ring->g_pq4,read0,alloc0,residency,raw,outputs[0]));
+    [ring finishRead:screenshot presenting:NO];
+    CHECK(ring->admitted==10);
+    [ring->g_pq4 waitForEvent:gate value:12];
+    [ring beginRead:temporal];
+    CHECK(copyOn(ring->g_pq4,read1,alloc1,residency,sources[2],outputs[1]));
+    [ring finishRead:temporal presenting:YES];
+    CHECK(ring->admitted==12 && ![ring readForSource:sources[1]].ticket);
+    CHECK(twelve->rawRead+1==twelve->enhancedRead && twelve->enhancedRead==ring->read);
+    G3Picture *slot=NULL;
+    CHECK(publish(ring,game,residency,sources[1],&slot));
+    CHECK(publish(ring,game,residency,sources[3],&slot));
+    CHECK([ring->g_pring_ev waitUntilSignaledValue:14 timeoutMS:5000]);
+    g3PictureSetEnhanced(twelve,sources[2],YES);
+    CHECK(twelve->enhancedRead==ring->read);
+    g3PictureSetEnhanced(twelve,sources[1],YES);
+    CHECK(!twelve->enhancedRead && twelve->rawRead==ring->read-1);
+    CHECK(publish(ring,game,residency,sources[3],&slot) && slot==twelve);
+    CHECK(![ring->g_pring_ev waitUntilSignaledValue:15 timeoutMS:50]);
+    gate.signaledValue=11;
+    CHECK([ring->g_pring_ev waitUntilSignaledValue:15 timeoutMS:5000]);
+    CHECK(ring->g_pres_ev.signaledValue==ring->read-1);
+    CHECK(isFilled(outputs[0],values[0]) && isFilled(raw,values[3]));
+    gate.signaledValue=12;
+    CHECK([ring->g_pres_ev waitUntilSignaledValue:ring->read timeoutMS:5000]);
+    CHECK(isFilled(outputs[1],values[2]));
+
+    // Hold a display read across close/reopen. The old image remains
+    // displayable, but can't impose its waits on the new ring allocations.
+    [alloc0 reset]; [alloc1 reset];
+    [ring->g_pq4 waitForEvent:gate value:13];
+    CHECK(readPicture(ring,read0,alloc0,residency,sources[1],outputs[0]));
+    CHECK(slot->enhancedRead==ring->read);
+    uint64_t held=ring->read;
+    CHECK([ring resize:nil device:device]);
+    CHECK(!slot->rawRead && !slot->enhancedRead && !slot->enhanced);
+    CHECK(ring.current==sources[1] && ring->publishedRaw==raw);
+    G3RingRead retained=[ring readForSource:ring.current];
+    CHECK(retained.ticket==15 && retained.detached && retained.enhanced && retained.spatialAfterTemporal);
+    desc.width=2*Side;
+    CHECK([ring resize:desc device:device]);
+    G3RingRead detached=[ring readForSource:raw];
+    CHECK(detached.ticket==15 && detached.detached && !detached.enhanced);
+    CHECK([ring readForSource:ring.current].spatialAfterTemporal);
+    CHECK(![ring readForSource:slot->tex].ticket);
+    [ring beginRead:detached];
+    CHECK(copyOn(ring->g_pq4,read1,alloc1,residency,raw,outputs[1]));
+    [ring finishRead:detached presenting:NO];
+    CHECK(!slot->rawRead && !slot->enhancedRead && ring->read==held);
+    [ring->g_pq4 signalEvent:gate value:14];
+
+    id<MTLResidencySet> resized=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&error];
+    id<MTLTexture> wide=[device newTextureWithDescriptor:desc];
+    CHECK(resized && wide);
+    uint8_t pattern[2*PixelBytes], actual[2*PixelBytes];
+    for (unsigned i=0;i<sizeof(pattern);i++) pattern[i]=(uint8_t)(i*17+13);
+    MTLRegion region=MTLRegionMake2D(0,0,2*Side,Side);
+    [wide replaceRegion:region mipmapLevel:0 withBytes:pattern bytesPerRow:8*Side];
+    [resized addAllocation:wide];
+    for (unsigned i=0;i<3;i++) [resized addAllocation:ring->g_pring[i].tex];
+    [resized commit];
+    for (unsigned i=0;i<3;i++) CHECK(publish(ring,game,resized,wide,&slot));
+    CHECK([ring->g_pring_ev waitUntilSignaledValue:18 timeoutMS:5000]);
+    CHECK(gate.signaledValue==12 && slot==twelve && slot->tex==ring.current);
+    CHECK(![ring readForSource:raw].ticket && ![ring readForSource:sources[1]].ticket);
+    CHECK(![ring readForSource:ring.current].spatialAfterTemporal);
+    [slot->tex getBytes:actual bytesPerRow:8*Side fromRegion:region mipmapLevel:0];
+    CHECK(!memcmp(pattern,actual,sizeof(pattern)));
+    gate.signaledValue=13;
+    CHECK([gate waitUntilSignaledValue:14 timeoutMS:5000]);
+    CHECK(isFilled(outputs[0],values[1]) && isFilled(outputs[1],values[3]));
+    // Exercise the opposite decision too. The previous enhanced allocation
+    // is reused on the next rotation, so a real GPU write must wait.
+    id<MTLTexture> enhanced=[device newTextureWithDescriptor:desc];
+    id<MTLTexture> displayedWide=[device newTextureWithDescriptor:desc];
+    CHECK(enhanced && displayedWide);
+    [enhanced replaceRegion:region mipmapLevel:0 withBytes:pattern bytesPerRow:8*Side];
+    [resized addAllocation:enhanced]; [resized addAllocation:displayedWide]; [resized commit];
+    memset(actual,0x42,sizeof(actual));
+    [wide replaceRegion:region mipmapLevel:0 withBytes:actual bytesPerRow:8*Side];
+    G3Picture *nineteen=[ring reserveWrite];
+    CHECK(nineteen);
+    g3PictureSetEnhanced(nineteen,enhanced,YES);
+    CHECK(publish(ring,game,resized,wide,&slot) && slot==nineteen);
+    CHECK([ring->g_pring_ev waitUntilSignaledValue:19 timeoutMS:5000]);
+    [alloc0 reset];
+    [ring->g_pq4 waitForEvent:gate value:15];
+    CHECK(readPicture(ring,read0,alloc0,resized,enhanced,displayedWide));
+    CHECK(publish(ring,game,resized,wide,&slot));
+    CHECK(publish(ring,game,resized,wide,&slot));
+    CHECK([ring->g_pring_ev waitUntilSignaledValue:21 timeoutMS:5000]);
+    CHECK([ring reserveWrite]==nineteen);
+    g3PictureSetEnhanced(nineteen,enhanced,NO);
+    CHECK(nineteen->enhancedRead==ring->read && !nineteen->rawRead);
+    [ring waitForReaders:nineteen on:game];
+    CHECK(copyOn(game,nineteen->cb,nineteen->allocator,resized,wide,enhanced));
+    [game signalEvent:gate value:16];
+    CHECK(![gate waitUntilSignaledValue:16 timeoutMS:50]);
+    gate.signaledValue=15;
+    CHECK([gate waitUntilSignaledValue:16 timeoutMS:5000]);
+    [displayedWide getBytes:actual bytesPerRow:8*Side fromRegion:region mipmapLevel:0];
+    CHECK(!memcmp(pattern,actual,sizeof(pattern)));
+    [enhanced getBytes:actual bytesPerRow:8*Side fromRegion:region mipmapLevel:0];
+    for (unsigned i=0;i<sizeof(actual);i++) CHECK(actual[i]==0x42);
+    puts("PASS: independent temporal and raw reads, retained hybrid display and resize under GPU load");
 #undef CHECK
     puts("PASS: Metal 4 presentation ring gated reuse, ordered live overwrite, mobile rejection and resume");
     return YES;
 }
 
-int main(void) {
+int main(int argc,char **argv) {
+    (void)argc;
+    (void)argv;
     @autoreleasepool {
         unsetenv("G3_BENCH_NO_AUTO_CAPTURE");
         id<MTLDevice> device=MTLCreateSystemDefaultDevice();

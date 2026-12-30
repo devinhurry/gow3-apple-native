@@ -77,13 +77,13 @@
     BOOL enhanced,spatial;
     @synchronized(_displayRing) {
         source=_displayRing.current;
-        picture=_displayRing->picture;
+        G3RingRead selection=[_displayRing readForSource:source];
+        picture=selection.ticket;
         time=_displayRing->publishedAt;
-        G3Picture *slot=&_displayRing->g_pring[picture%3];
-        enhanced=slot->enhanced==source;
-        spatial=enhanced ? slot->spatialAfterTemporal : self.upscaleMode==G3UpscaleSpatial;
+        enhanced=selection.enhanced;
+        spatial=enhanced ? selection.spatialAfterTemporal : self.upscaleMode==G3UpscaleSpatial;
     }
-    if (!source) return NO;
+    if (!source || !picture) return NO;
     NSUInteger width,height;
     // Temporal history only sees real frames. Preserve the reconstructed
     // image through interpolation, then spatially scale both outputs alike.
