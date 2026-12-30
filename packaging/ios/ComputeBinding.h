@@ -44,3 +44,42 @@ static inline bool g3ComputePlan(G3ComputeView *views,unsigned count,G3ComputeSp
     for (unsigned i=0;i<count;i++) if (spans[i].hi-spans[i].lo>32u*1024*1024) return false;
     return true;
 }
+
+// Generate disjoint reads from the validated virtual views. Each connected
+// physical span is gap-free, but no individual virtual view need cover it.
+// At each step use the view that reaches farthest from the next unread byte.
+typedef struct {
+    uintptr_t address;
+    unsigned root;
+    uint32_t offset,bytes;
+} G3ComputeSlice;
+
+static inline bool g3ComputeSlices(const G3ComputeView *views,unsigned count,const G3ComputeSpan *spans,
+                                   G3ComputeSlice slices[12],unsigned *used) {
+    if (!views || !spans || !slices || !used || count>12) return false;
+    *used=0;
+    for (unsigned root=0;root<count;root++) {
+        G3ComputeSpan span=spans[root];
+        if (!span.hi) continue;
+        if (span.lo>=span.hi || span.hi-span.lo>32u*1024*1024) return false;
+        for (uint64_t at=span.lo;at<span.hi;) {
+            const G3ComputeView *best=NULL;
+            uint64_t end=at;
+            for (unsigned i=0;i<count;i++) {
+                const G3ComputeView *v=&views[i];
+                if (!v->bytes || v->fd!=span.fd || v->physical>at ||
+                    v->physical+v->bytes<=end || g3ComputeRoot(views,i)!=root) continue;
+                end=v->physical+v->bytes;
+                best=v;
+            }
+            if (!best || !best->address || best->bytes>UINTPTR_MAX-best->address ||
+                end>span.hi || *used>=count) return false;
+            slices[(*used)++]=(G3ComputeSlice){
+                .address=best->address+(at-best->physical),.root=root,
+                .offset=(uint32_t)(at-span.lo),.bytes=(uint32_t)(end-at)
+            };
+            at=end;
+        }
+    }
+    return true;
+}

@@ -1438,6 +1438,39 @@ unsigned runtime_memory_metal_stage(const G3StageRead *reads,unsigned count) {
     return i;
 }
 
+// A compute stage can have twelve large views. Batch the common small
+// reads under one VM lock. Bound each lock to one maximum-sized upload so
+// remaps are not held off for the whole 384 MiB worst case.
+int runtime_memory_metal_compute_stage(const G3StageRead *reads,unsigned count,uint64_t expected) {
+    if (!reads || !count || count>G3ComputeReadLimit || (expected&1)) return 0;
+    for (unsigned i=0;i<count;) {
+        read_lock();
+        if (__atomic_load_n(&table_generation,__ATOMIC_RELAXED)!=expected) {
+            read_unlock();
+            return 0;
+        }
+        uint64_t generation=metal_read_generation();
+        unsigned remaining=G3ComputeReadBytes;
+        do {
+            const G3StageRead *r=reads+i;
+            if (!r->address || !r->out || !r->bytes || r->bytes>G3ComputeReadBytes ||
+                r->bytes>UINTPTR_MAX-r->address) {
+                read_unlock();
+                return 0;
+            }
+            if (r->bytes>remaining) break;
+            if (!metal_snapshot_locked(r->address,r->out,r->bytes,generation)) {
+                read_unlock();
+                return 0;
+            }
+            remaining-=r->bytes;
+            ++i;
+        } while (i<count);
+        read_unlock();
+    }
+    return 1;
+}
+
 /* Repeated Metal constant buffers usually match. Only equality matters:
  * reduce four vectors to one mismatch test per 64 bytes, with no reads
  * past either end of an unaligned guest span. */

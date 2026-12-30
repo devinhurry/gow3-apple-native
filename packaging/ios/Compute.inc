@@ -2,13 +2,7 @@
 // Embedded compute dispatches. Each connected set of overlapping guest
 // buffer ranges gets one Metal allocation so the kernel sees real aliases.
 // A dispatch is made synchronous before its writes are copied to guest memory.
-#include "ComputeBinding.h"
-extern int runtime_memory_write_backing_if_generation(uintptr_t address,const void *data,uint64_t size,
-                                                      uint64_t expected,uint64_t *physical);
-typedef struct {
-    G3ComputeSpan span;
-    __strong id<MTLBuffer> data;
-} G3ComputeAllocation;
+#include "RenderGraphCompute.h"
 
 - (BOOL)embeddedCompute:(const G3Draw *)draw error:(NSError **)error {
     if (!draw->shader || !_computeShaders) return NO;
@@ -57,7 +51,7 @@ typedef struct {
 
     uint64_t generation=runtime_memory_metal_generation();
     if ((generation&1) || stage.buffers>12) return NO;
-    G3ComputeView view[12]={0};G3ComputeSpan spans[12]={0};G3ComputeAllocation allocation[12]={0};
+    G3ComputeView view[12]={0};G3ComputeSpan spans[12]={0};G3EmbeddedBindings bindings={0};
     for (unsigned i=0;i<stage.buffers;i++) {
         if (stage.flatSlots&(1u<<i)) continue;
         view[i].address=(uintptr_t)stage.bufferAddress[i];
@@ -70,58 +64,18 @@ typedef struct {
         view[i].fd=runtime_memory_metal_window(view[i].address,view[i].bytes,&view[i].physical,&capacity);
         if (view[i].fd<0 || view[i].physical>capacity || view[i].bytes>capacity-view[i].physical) return NO;
     }
-    if (!g3ComputePlan(view,stage.buffers,spans)) return NO;
-    for (unsigned i=0;i<stage.buffers;i++) allocation[i].span=spans[i];
     id<MTLResidencySet> residency=_replay.residency;
     id<MTL4CommandBuffer> commands=_replay.commands;
     if (!residency || !commands) return NO;
     NSMutableArray *objects=[NSMutableArray arrayWithObjects:commands,residency,pipeline,library,nil];
-    for (unsigned i=0;i<stage.buffers;i++) {
-        G3ComputeAllocation *a=&allocation[i];
-        if (!a->span.hi) continue;
-        a->data=[_device newBufferWithLength:(NSUInteger)(a->span.hi-a->span.lo) options:MTLResourceStorageModeShared];
-        if (!a->data.contents) return NO;
-        memset(a->data.contents,0,a->data.length);
-        [residency addAllocation:a->data];[objects addObject:a->data];
-    }
-    for (unsigned i=0;i<stage.buffers;i++) {
-        if (!view[i].bytes) continue;
-        G3ComputeAllocation *a=&allocation[g3ComputeRoot(view,i)];
-        if (!g3Read(view[i].address,(uint8_t *)a->data.contents+(view[i].physical-a->span.lo),view[i].bytes)) return NO;
-    }
-    enum { FlatStart=512, FlatCapacity=4096 };
-    _Static_assert(G3_AUX_GCN_SIZE<=FlatStart,"compute AUX overlaps flat buffer");
-    if (stage.flatWords>FlatCapacity/sizeof(uint32_t)) return NO;
-    id<MTLBuffer> aux=[_device newBufferWithLength:FlatStart+FlatCapacity options:MTLResourceStorageModeShared];
-    id<MTLBuffer> dummy=[_device newBufferWithLength:256 options:MTLResourceStorageModeShared];
-    MTL4ArgumentTableDescriptor *layout=[MTL4ArgumentTableDescriptor new];
-    layout.maxBufferBindCount=stage.buffers+1;
-    layout.maxTextureBindCount=stage.images;
-    id<MTL4ArgumentTable> table=[_device newArgumentTableWithDescriptor:layout error:error];
-    if (!aux.contents || aux.gpuAddress%G3_AUX_ALIGNMENT || !dummy.contents || !table) return NO;
-    memset(aux.contents,0,aux.length);memset(dummy.contents,0,dummy.length);
-    memcpy((uint8_t *)aux.contents+FlatStart,stage.flat,stage.flatWords*4);
-    [table setAddress:aux.gpuAddress atIndex:0];
-    G3GcnAux *push=aux.contents;
-    for (unsigned i=0;i<stage.buffers;i++) {
-        MTLGPUAddress address=dummy.gpuAddress;
-        if (stage.flatSlots&(1u<<i)) {
-            address=aux.gpuAddress+FlatStart;
-            if (slot->computeHasPush && !g3GcnBufferSize(push,i,stage.flatWords*4)) return NO;
-        } else if (view[i].bytes) {
-            G3ComputeAllocation *a=&allocation[g3ComputeRoot(view,i)];
-            address=a->data.gpuAddress+(view[i].physical-a->span.lo);
-            if (slot->computeHasPush && !g3GcnBufferSize(push,i,view[i].bytes)) return NO;
-        }
-        [table setAddress:address atIndex:i+1];
-    }
-    [residency addAllocation:aux];[residency addAllocation:dummy];
-    [objects addObjectsFromArray:@[aux,dummy,table]];
+    if (!g3StageEmbedded(_device,residency,objects,_graph.mode,generation,&stage,slot->computeHasPush,
+                         view,spans,&bindings,error)) return NO;
+    id<MTL4ArgumentTable> table=bindings.table;
 
     id<MTLTexture> output=nil;
     uintptr_t outputAddress=0;
     uint64_t outputPhysical=0,outputCapacity=0;
-    const size_t outputRow=64*8,outputImage=64*32*8,outputBytes=64*32*16*8;
+    NSMutableData *pixels=nil;
     if (stage.images) {
         if (draw->cs!=0x40e31a6e952b7ec1ULL || stage.images!=1 || stage.writtenImages!=1 ||
             stage.threads[0]!=8 || stage.threads[1]!=8 || stage.threads[2]!=1 ||
@@ -129,45 +83,27 @@ typedef struct {
         const uint32_t *t=stage.descriptors+stage.imageAt[0];
         if (((t[1]>>20)&1023)!=0x1cc || t[2]!=0x7c03f || t[3]!=0xa0800977 || t[4]!=0x7e00f) return NO;
         outputAddress=((uintptr_t)t[0] | ((uintptr_t)(t[1]&63)<<32))<<8;
-        int fd=runtime_memory_metal_window(outputAddress,outputBytes,&outputPhysical,&outputCapacity);
-        if (fd<0 || outputPhysical>outputCapacity || outputBytes>outputCapacity-outputPhysical ||
-            ![_replay backingCurrent:outputAddress bytes:outputBytes]) return NO;
+        int fd=runtime_memory_metal_window(outputAddress,G3EmbeddedBytes,&outputPhysical,&outputCapacity);
+        if (fd<0 || outputPhysical>outputCapacity || G3EmbeddedBytes>outputCapacity-outputPhysical ||
+            ![_replay backingCurrent:outputAddress bytes:G3EmbeddedBytes]) return NO;
         for (unsigned i=0;i<stage.buffers;i++)
             if (view[i].bytes && fd==view[i].fd &&
-                g3ComputeOverlap(outputPhysical,outputBytes,view[i].physical,view[i].bytes)) return NO;
+                g3ComputeOverlap(outputPhysical,G3EmbeddedBytes,view[i].physical,view[i].bytes)) return NO;
         // Earlier compute programs may own an unsynchronized GPU-only volume.
         // Do not guess its contents. Our own volumes were copied back after
         // their last dispatch, so the current guest bytes are authoritative.
         id<MTLTexture> old=G3_SURFACE_GET(outputAddress);
         if (old && old!=_computeSyncedVolumes[@(outputAddress)]) return NO;
-        NSMutableData *prior=[NSMutableData dataWithLength:outputBytes];
-        if (!g3Read(outputAddress,prior.mutableBytes,outputBytes)) return NO;
-        MTLTextureDescriptor *texture=[MTLTextureDescriptor new];
-        texture.textureType=MTLTextureType3D;texture.pixelFormat=MTLPixelFormatRGBA16Float;
-        texture.width=64;texture.height=32;texture.depth=16;
-        texture.storageMode=MTLStorageModeShared;
-        texture.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite|MTLTextureUsagePixelFormatView;
-        output=[_device newTextureWithDescriptor:texture];
+        pixels=[NSMutableData dataWithLength:G3EmbeddedBytes];
+        output=g3EmbeddedVolume(_device,outputAddress,pixels,generation);
         if (!output) return NO;
-        [output replaceRegion:MTLRegionMake3D(0,0,0,64,32,16) mipmapLevel:0 slice:0
-                    withBytes:prior.bytes bytesPerRow:outputRow bytesPerImage:outputImage];
         [residency addAllocation:output];[table setTexture:output.gpuResourceID atIndex:0];
         [objects addObject:output];
     } else if (stage.writtenImages) return NO;
     if (runtime_memory_metal_generation()!=generation) return NO;
     G3RGDispatch work={0};
-    if (_graph.mode) {
-        // Root allocations join guest views whose physical spans overlap.
-        // All inputs were populated from this generation before dispatch.
-        for (unsigned i=0;i<stage.buffers;i++) if (view[i].bytes) {
-            id<MTLBuffer> resource=allocation[g3ComputeRoot(view,i)].data;
-            uint64_t key=(uintptr_t)(__bridge void *)resource;
-            work.access.reads[work.access.readCount++]=key;
-            if (stage.writtenBuffers&(1u<<i)) work.access.writes[work.access.writeCount++]=key;
-        }
-        if (output) work.access.writes[work.access.writeCount++]=g3RGKey(output);
-        if (!g3RGPlanDispatch(&_graph,draw,&work,stage.threads)) return NO;
-    }
+    if (_graph.mode && !g3RGPlanEmbedded(&_graph,draw,&stage,view,&bindings,output ? g3RGKey(output) : 0,&work))
+        return NO;
     id<MTL4ComputeCommandEncoder> encoder=[commands computeCommandEncoder];
     if (!encoder) return NO;
     orderedCompute(encoder);g3ProfileStart(encoder,'C',nil);
@@ -178,7 +114,7 @@ typedef struct {
         NSMutableArray *writes=[NSMutableArray array];
         if (output) [writes addObject:output];
         for (unsigned i=0;i<stage.buffers;i++) if ((stage.writtenBuffers&(1u<<i)) && view[i].bytes)
-            [writes addObject:allocation[g3ComputeRoot(view,i)].data];
+            [writes addObject:bindings.buffers[g3ComputeRoot(view,i)]];
         g3FixedCompute(commands,writes,NULL,0);
     }
 #endif
@@ -194,11 +130,8 @@ typedef struct {
     if (![self drainFor:G3DispatchOutputs error:error] || runtime_memory_metal_generation()!=generation) return NO;
     for (unsigned i=0;i<stage.buffers;i++) {
         if (!(stage.writtenBuffers&(1u<<i)) || !view[i].bytes) continue;
-        G3ComputeAllocation *a=&allocation[g3ComputeRoot(view,i)];
-        const void *data=(const uint8_t *)a->data.contents+(view[i].physical-a->span.lo);
         uint64_t physical=UINT64_MAX;
-        if (!runtime_memory_write_backing_if_generation(view[i].address,data,view[i].bytes,generation,&physical) ||
-            physical!=view[i].physical) {
+        if (!g3EmbeddedWriteBuffer(&bindings,view,spans,i,generation,&physical)) {
             g3_render_compute_rejection(draw->cs,G3ComputeWriteback);
             return NO;
         }
@@ -206,16 +139,12 @@ typedef struct {
         [_replay wroteRuns:runs count:1 physical:&physical];
     }
     if (output) {
-        NSMutableData *pixels=[NSMutableData dataWithLength:outputBytes];
-        [output getBytes:pixels.mutableBytes bytesPerRow:outputRow bytesPerImage:outputImage
-              fromRegion:MTLRegionMake3D(0,0,0,64,32,16) mipmapLevel:0 slice:0];
         uint64_t physical=UINT64_MAX;
-        if (!runtime_memory_write_backing_if_generation(outputAddress,pixels.bytes,outputBytes,generation,&physical) ||
-            physical!=outputPhysical) {
+        if (!g3EmbeddedWriteVolume(output,pixels,outputAddress,outputPhysical,generation,&physical)) {
             g3_render_compute_rejection(draw->cs,G3ComputeWriteback);
             return NO;
         }
-        uint32_t runs[]={0,(uint32_t)outputBytes};
+        uint32_t runs[]={0,(uint32_t)G3EmbeddedBytes};
         [_replay wroteRuns:runs count:1 physical:&physical];
         [self invalidateColorResolveAt:outputAddress];
         G3_SURFACE_PUT(outputAddress,output);

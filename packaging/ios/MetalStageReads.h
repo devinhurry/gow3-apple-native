@@ -13,3 +13,8 @@ typedef struct {
 
 // Return the number of successful reads, stopping at the first bad span.
 unsigned runtime_memory_metal_stage(const G3StageRead *reads,unsigned count);
+
+// Embedded compute buffers are already validated as contiguous physical
+// windows. Copy disjoint ranges only while their mapping generation matches.
+enum { G3ComputeReadLimit=12, G3ComputeReadBytes=32*1024*1024 };
+int runtime_memory_metal_compute_stage(const G3StageRead *reads,unsigned count,uint64_t expected);
