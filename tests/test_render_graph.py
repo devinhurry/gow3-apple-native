@@ -179,6 +179,19 @@ class RenderGraph(unittest.TestCase):
                       f"[graph-restart] {p} {i}.056",
                       f"[graph-phase] {p} {i}.022 {i}.021 {i}.040 0.016667 0.033333"]
         rows = scene_switch_timings(lines, changes)
+        # Two startup publications can legitimately reuse the same scene
+        # number. Neither may consume the later switch's scaler timestamps.
+        opening = []
+        for p in (3, 5):
+            opening += [f"[graph-scaler] 27 960 620 1672 1080 0 0.{p}01 0.{p}02 0.{p}03 0.{p}04",
+                        f"[graph-source] {p} {p} 1 27 0 1 0 0",
+                        f"[graph-copy] {p} 0.{p}05 0.{p}06 0.{p}07"]
+        self.assertEqual(scene_switch_timings(opening+lines, changes), rows)
+        for bad in (opening[:1]+opening, opening[:-1], opening[:3]*2,
+                    [opening[0].replace("27 ", "26 ")]+opening[1:],
+                    [opening[0], opening[1].replace("0 1 0 0", "0 0 0 0")]+opening[2:]):
+            with self.assertRaises(ValueError):
+                scene_switch_timings(bad+lines, changes)
         self.assertEqual([r["picture"] for r in rows], [20, 40])
         self.assertAlmostEqual(rows[0]["prior_present_gap_ms"], 42)
         self.assertAlmostEqual(rows[0]["deadline_lead_ms"], 18)

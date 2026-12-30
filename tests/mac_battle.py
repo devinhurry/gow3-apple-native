@@ -401,7 +401,8 @@ def presentation_statistics(lines, expected):
 
 def scene_switch_timings(lines, transitions, delay_reset=False):
     """Measure each verified reset by scene and ticket, independently of callback arrival order."""
-    migrations, scalers, copies, scenes, shown = [], {}, {}, {}, []
+    migrations, scalers, copies, shown = [], {}, {}, []
+    pending_scaler = None
     phases, injected, restarts, modes = {}, {}, {}, {}
     mode = None
     wanted = {row["picture"] for row in transitions}
@@ -435,18 +436,28 @@ def scene_switch_timings(lines, transitions, delay_reset=False):
             migrations.append((list(map(int, fields[:2])), list(map(float, fields[2:]))))
         elif line.startswith("[graph-scaler] "):
             fields = line.split()[1:]
-            insert(scalers, int(fields[0]), (list(map(int, fields[1:6])), list(map(float, fields[6:]))))
+            if pending_scaler is not None or len(fields) != 10:
+                raise ValueError("duplicate or malformed scaler setup")
+            pending_scaler = int(fields[0]), list(map(int, fields[1:6])), list(map(float, fields[6:]))
         elif line.startswith("[graph-copy] "):
             fields = line.split()[1:]
             insert(copies, int(fields[0]), list(map(float, fields[1:])))
         elif line.startswith("[graph-source] "):
             _, picture, _, scene, _, reset, _, _ = map(int, line.split()[1:])
-            if picture in wanted and reset == 1:
-                insert(scenes, picture, scene)
+            # VideoOut can publish the same scene frame again after a raw
+            # picture. Match each setup to its own following publication.
+            if pending_scaler is not None:
+                frame, dims, times = pending_scaler
+                if frame != scene or reset != 1:
+                    raise ValueError("scaler does not match reset publication")
+                insert(scalers, picture, (dims, times))
+                pending_scaler = None
         elif line.startswith("Mac presentation at "):
             match = PRESENTED.fullmatch(line.strip())
             if match and match[3] and float(match[2]) > 0:
                 shown.append((float(match[2]), int(match[3]), int(match[4])))
+    if pending_scaler is not None or not scalers.keys() <= copies.keys():
+        raise ValueError("unmatched scaler setup")
     if len(migrations) != 2 or len(wanted) != 2 or len(transitions) != 2:
         raise ValueError("missing scene switch timings")
     if set(injected) != (wanted if delay_reset else set()):
@@ -455,7 +466,7 @@ def scene_switch_timings(lines, transitions, delay_reset=False):
     result = []
     for change, (source, migration) in zip(transitions, migrations):
         pic = change["picture"]
-        dims, scaler = scalers.get(scenes.get(pic), (None, []))
+        dims, scaler = scalers.get(pic, (None, []))
         copy = copies.get(pic, [])
         index = next((i for i, (_, p, prev) in enumerate(shown) if p == pic and not prev), None)
         if (source != change["source"] or dims != source + change["target"] + [1] or index is None
