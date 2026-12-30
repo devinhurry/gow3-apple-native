@@ -19,7 +19,15 @@ class AirWide1680Adapter(unittest.TestCase):
 
     def test_allocates_before_stock_publication(self):
         stock=SCREEN.split("static int registerTargets(",1)[1].split("// The bootstrap rectangle",1)[0]
-        self.assertLess(stock.index("if (!pending[i]) return 0"),stock.index("_targets[first+i] = pending[i]"))
+        compact=re.sub(r"\s+", "", stock)
+        assignments=re.findall(r"pending\[i\]=\[screen\.devicenewTextureWithDescriptor:(\w+)\];",compact)
+        self.assertEqual(assignments,["desc","physical"])
+        for name in assignments:
+            allocation=f"pending[i]=[screen.devicenewTextureWithDescriptor:{name}];"
+            self.assertIn(allocation+"if(!pending[i])return0;",compact)
+        publish=min(compact.index("screen->_targets[first+i]=pending[i];"),
+                    compact.index("screen->_scanoutTargets[first+i]=scanout[i];"))
+        self.assertLess(compact.rindex("return0;"),publish)
         self.assertNotIn("a->pitch",stock)
         proof=SCREEN.split("- (BOOL)airWide1680AllocationProof {",1)[1].split("#endif",1)[0]
         self.assertLess(proof.index("&invalid"),proof.index("&exact"))

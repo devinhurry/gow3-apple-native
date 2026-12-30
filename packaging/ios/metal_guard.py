@@ -10,7 +10,7 @@ def audit(symbols, dependencies, selectors):
         raise ValueError("Mobile graphics must not include a Vulkan implementation")
     linked = {line.split(maxsplit=2)[-1] for line in symbols.splitlines() if line.strip()}
     for symbol in ("_g3_submit", "_g3_set_vs", "_g3_set_ps", "_g3_walk", "_g3_tile_offsets",
-                   "_runtime_memory_dma", "-[G3Screen drawGuest:slot:error:]",
+                   "_runtime_memory_execute_dma", "-[G3Screen drawGuest:slot:error:]",
                    "-[G3MetalReplay submit:reason:error:]", "-[G3Timeline early:]",
                    "-[G3Timeline feedback:error:]", "-[G3MetalPipelines pipelineForKey:descriptor:error:]"):
         if symbol not in linked:

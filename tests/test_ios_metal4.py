@@ -14,7 +14,7 @@ from supplement import layout, programs
 class GraphicsPath(unittest.TestCase):
     symbols = "\n".join("0 T " + name for name in (
         "_g3_submit", "_g3_set_vs", "_g3_set_ps", "-[G3Screen drawGuest:slot:error:]",
-        "_g3_walk", "_g3_tile_offsets", "_runtime_memory_dma", "-[G3MetalReplay submit:reason:error:]",
+        "_g3_walk", "_g3_tile_offsets", "_runtime_memory_execute_dma", "-[G3MetalReplay submit:reason:error:]",
         "-[G3Timeline early:]", "-[G3Timeline feedback:error:]",
         "-[G3MetalPipelines pipelineForKey:descriptor:error:]"))
     selectors = (b"\0newMTL4CommandQueue\0setArgumentTable:atStages:\0useResidencySet:\0"

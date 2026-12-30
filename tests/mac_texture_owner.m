@@ -2,6 +2,7 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #import "MetalReplay.h"
+#import "metal_write_fixture.h"
 #import "SurfaceMap.h"
 #import "LiveShader.h"
 #include "TextureReduction.h"
@@ -715,7 +716,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
         [self invalidateColorResolveAt:address];
         CHECK(!_resolved.count && !_resolvedEpochs.count && !_resolvedSources.count);
     }
-    [_replay wrote:0x2000 bytes:16];
+    injectGuestWrite(_replay,0x2000,16);
     CHECK(![_replay valid:@0x1000]);
     CHECK([self installAdaptiveSurface:replacement address:0x1000 bytes:256 upgradeable:YES]);
     CHECK([_replay begin:&error]);
@@ -894,13 +895,13 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     CHECK([self validColorSource:untouched address:unrelated.address]);
     CHECK(![self validColorSource:labeled address:labelTarget.address status:&state]);
     CHECK(state.owner==G3DepthOwnerInvalidated && state.cause==G3ColorLabel);
-    [_replay wrote:labelTarget.address bytes:4];
+    injectGuestWrite(_replay,labelTarget.address,4);
     CHECK(![self validColorSource:labeled address:labelTarget.address status:&state]);
     CHECK(state.cause==G3ColorLabel); // Preserve the first invalidating write.
 
     // The label VA 0x2000 aliases the first 8 bytes at 0x1000. Gate the
     // queue so this is an actual deferred Metal completion, then exercise
-    // the real publisher. In particular there is no artificial wrote: call.
+    // the real publisher. In particular there is no injected write.
     id<MTLSharedEvent> gate=[device newSharedEvent];
     CHECK(gate && [_replay begin:&error]);
     [queue waitForEvent:gate value:1];

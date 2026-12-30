@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 #import "Bootstrap.h"
 #import "MetalReplay.h"
+#import "metal_write_fixture.h"
 #include "PerfPhases.h"
 #import "MaterialCache.h"
 #import "TextureReduction.h"
@@ -316,7 +317,7 @@ static int checkLargeBC(id<MTLDevice> device,unsigned format) {
         }
         offset+=tiles*tiles*64*bytes;
     }
-    [screen.replay wrote:GuestAddress+offset-1 bytes:1];
+    injectGuestWrite(screen.replay,GuestAddress+offset-1,1);
     rejectAt=GuestAddress+(256u<<10);
     CHECK(![screen material:t]); // no partial upload may become a cache hit
     rejectAt=0;
@@ -427,9 +428,9 @@ static int checkFilteredBC(id<MTLDevice> device) {
     id<MTLTexture> full=[screen material:t];
     CHECK(full && full.width==512 && full.mipmapLevelCount==3 && full!=low);
     CHECK([screen material:t multisample:NO reduce:YES]==full);
-    [screen.replay wrote:GuestAddress+skip bytes:4];
+    injectGuestWrite(screen.replay,GuestAddress+skip,4);
     CHECK([screen material:t multisample:NO reduce:YES].width==256);
-    [screen.replay wrote:GuestAddress bytes:4];
+    injectGuestWrite(screen.replay,GuestAddress,4);
     rejectAt=GuestAddress+skip;
     CHECK(![screen material:t multisample:NO reduce:YES]);
     rejectAt=0;
@@ -522,7 +523,7 @@ int main(void) {
             [screen rotateKeys]; // evict the interned NSData, not Replay's region
             CHECK([screen material:t]==first);
             memset(guestA,0x22,sizeof(guestA));
-            [screen.replay wrote:GuestAddress bytes:256];
+            injectGuestWrite(screen.replay,GuestAddress,256);
             CHECK(![screen groupMaterial:groupKey descriptor:t]);
             id<MTLTexture> changed=[screen material:t];
             CHECK(changed && changed!=first && pixelIs(changed,0x22,YES));

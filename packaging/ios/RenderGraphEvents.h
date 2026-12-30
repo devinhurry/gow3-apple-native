@@ -73,6 +73,9 @@ static inline bool g3RGJobComplete(G3RenderGraph *graph,uint64_t delivered) {
         (graph->mode==G3RGStrict && graph->stats.native!=draws) ||
         graph->stats.native!=(executing ? graph->stats.planned : 0) ||
         graph->stats.internalNative!=(executing ? internal : 0) ||
+        graph->stats.dmaNative!=(executing ? k[G3RGDma] : 0) ||
+        graph->stats.dmaFills+graph->stats.dmaDirect>k[G3RGDma] ||
+        graph->stats.dmaDirect>graph->stats.dmaNative || k[G3RGDma]>k[G3RGFlush] ||
         graph->stats.dispatchNative!=(executing ? dispatches : 0) || delivered>k[G3RGRelease])
         graph->failed=true;
     return !graph->failed;

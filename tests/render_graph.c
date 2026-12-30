@@ -178,7 +178,7 @@ static void packets(void) {
             case 2: assert(!g3RGPacketEnd(&g)); break;
             case 3: draw(&g,a); draw(&g,a); assert(!g3RGPacketEnd(&g)); break;
             case 4:
-                assert(g3RGPlanOperation(&g,G3RGDma,NULL,&p) && g3RGCommit(&g,&p,NULL));
+                assert(g3RGPlanOperation(&g,G3RGFlush,NULL,&p) && g3RGCommit(&g,&p,NULL));
                 assert(!g3RGPacketEnd(&g));
                 break;
             case 5:
@@ -367,7 +367,51 @@ static void gradeFetch(void) {
     assert(!g3RGCommit(&g,&p,&a) && g.failed);
 }
 
+static void dmaOwnership(void) {
+    G3DmaPlan copy={.transfer={0x10000,0x20000,1024,0,false},
+                    .generation=2,.sourcePhysical=0,.destinationPhysical=1024,.path=G3DmaDirect};
+    assert(g3DmaPath(copy.transfer,0,1024,true)==G3DmaDirect);
+    assert(g3DmaPath(copy.transfer,0,1023,true)==G3DmaSnapshot);
+    assert(g3DmaPath(copy.transfer,1023,0,true)==G3DmaSnapshot);
+    assert(g3DmaPath(copy.transfer,0,0,true)==G3DmaSnapshot);
+    assert(g3DmaPath(copy.transfer,0,UINT64_MAX-1,true)==G3DmaNone);
+    G3RenderGraph g={.mode=G3RGStrict};
+    G3RGPlan p;
+    assert(!g3RGPlanOperation(&g,G3RGDma,NULL,&p));
+    assert(g3RGPlanOperation(&g,G3RGFlush,NULL,&p) && g3RGCommit(&g,&p,NULL));
+    assert(g3RGPacketBegin(&g,1,1,0x50,false,G3RGPredicateOff,0,false));
+    assert(!g3RGPlanDma(&g,&copy,&p)); // a flush alone never proves a completed wait
+    g.dmaWait=g.sequence;
+    G3DmaPlan invalid=copy;
+    invalid.generation++;
+    assert(!g3RGPlanDma(&g,&invalid,&p));
+    invalid=copy;
+    invalid.destinationPhysical--;
+    assert(!g3RGPlanDma(&g,&invalid,&p));
+    assert(g3RGPlanDma(&g,&copy,&p) && p.native && !g.stats.dmaDirect);
+    G3RenderGraph wrong=g;
+    wrong.packet.op=0x15;
+    assert(!g3RGCommit(&wrong,&p,NULL) && wrong.failed && !wrong.stats.dmaDirect);
+    wrong=g;
+    G3RGPlan bypass=p;
+    bypass.native=false;
+    assert(!g3RGCommit(&wrong,&bypass,NULL) && wrong.failed);
+    assert(g3RGCommit(&g,&p,NULL) && g.boundary==g.sequence);
+    assert(g.stats.dmaDirect==1 && g.stats.dmaNative==1 && g3RGPacketEnd(&g));
+    assert(g3RGPacketsComplete(&g) && g3RGJobComplete(&g,0));
+    wrong=g;
+    wrong.stats.dmaFills++;
+    assert(!g3RGJobComplete(&wrong,0));
+    wrong=g;
+    wrong.stats.dmaNative=0;
+    assert(!g3RGJobComplete(&wrong,0));
+    assert(g3RGPacketBegin(&g,1,8,0x50,false,G3RGPredicateOff,0,false));
+    assert(!g3RGPlanDma(&g,&copy,&p)); // wait already consumed
+    assert(!g3RGCommit(&g,&p,NULL) && g.failed && g.stats.dmaDirect==1);
+}
+
 int main(void) {
+    dmaOwnership();
     resolveStores();
     composite();
     gradeFetch();
@@ -465,7 +509,7 @@ int main(void) {
     b.writes[1]=22;
     b.writeCount=2;
     assert(draw(&g,b).reason==G3RGUnsupported);
-    assert(g3RGPlanOperation(&g,G3RGDma,NULL,&p) && g3RGCommit(&g,&p,NULL));
+    assert(g3RGPlanOperation(&g,G3RGFlush,NULL,&p) && g3RGCommit(&g,&p,NULL));
     assert(!g.used && g.boundary==g.sequence);
     a.visibility=false;
     p=draw(&g,a);

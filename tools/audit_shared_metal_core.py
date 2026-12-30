@@ -28,7 +28,8 @@ COMMON = ("Screen.m", "MetalReplay.m", "Timeline.m", "MetalPipelines.m", "MetalA
 INCLUDES = {"LiveShader.cpp": ("LiveShader.h", "PrebakeIndex.h"),
             "ComputeShader.cpp": ("ComputeShader.h", "LiveShader.h", "PrebakeIndex.h"),
             "MetalReplay.m": ("LiveShader.h",),
-            "Screen.m": ("Geometry.inc", "Compute.inc", "ComputeShader.h", "ComputeBinding.h", "BindingPlan.h", "Material.inc", "LiveLibrary.h", "LiveShader.h",
+            "Screen.m": ("Geometry.inc", "Compute.inc", "RenderGraphCompute.h", "RenderGraphDma.h", "Dma.h",
+                        "ComputeShader.h", "ComputeBinding.h", "BindingPlan.h", "Material.inc", "LiveLibrary.h", "LiveShader.h",
                         "DrawState.h", "TextureOwnership.inc", "TextureUsage.h", "TextureUpgrade.h")}
 REPLAY = ("-[G3MetalReplay submit:reason:error:]", "-[G3MetalReplay enableRecording]",
           "-[G3MetalReplay visibilityBufferFrom:]", "-[G3MetalReplay waitPredicate:needsSeal:error:]",
@@ -41,12 +42,14 @@ BACKEND = ("-[G3Screen liveStage:vertex:draw:token:liveSlot:error:]", "_g3LiveRe
            "_gcn_compile", "_gcn_shader_is_compatible", "_g3LivePrebake", "_gcn_shader_deserialize",
            "-[G3Screen drawGuest:slot:error:]", "-[G3MetalPipelines pipelineForKey:descriptor:error:]",
            "-[G3MetalPipelines computeForKey:descriptor:error:]",
-           "_runtime_memory_dma", "_runtime_memory_metal_snapshot", "_runtime_memory_metal_matches", "_runtime_memory_metal_stage",
+           "_runtime_memory_execute_dma", "_runtime_memory_metal_snapshot", "_runtime_memory_metal_matches", "_runtime_memory_metal_stage",
+           "_runtime_memory_metal_compute_stage",
            "_runtime_memory_write_backing_runs", "_runtime_memory_write_backing_tracked")
 # Inline descriptor routines need not survive optimization as symbols.
 PREPROCESS = {"LiveShader.cpp": ("g3LiveResolve(", "gcn_shader_is_compatible(", "resolveResources("),
               "ComputeShader.cpp": ("g3ComputeResolve(", "gcn_shader_is_compatible(", "gcn_shader_deserialize("),
-              "Screen.m": ("g3BindingStagePlan(", "g3CompileLayout(", "g3LoadLayout("),
+              "Screen.m": ("g3BindingStagePlan(", "g3CompileLayout(", "g3LoadLayout(",
+                           "g3StageEmbedded(", "g3PerformDma("),
               "MetalReplay.m": ("enableRecording", "beginShared")}
 SOURCE_POLICY = ROOT / "tools/shared_metal_source_exceptions.json"
 MACRO = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif)\b\s*(.+)")

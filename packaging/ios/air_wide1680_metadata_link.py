@@ -159,7 +159,7 @@ def link(stock,registration,observer,out,typed_dual=False,first_stock_rect=False
             stop="extern int runtime_memory_dma"
             if screen.count(release)!=1 or current.count(release)!=1:raise ValueError("unknown stock release callback")
             i,j=screen.index(release),screen.index(stop,screen.index(release))
-            a,b=current.index(release),current.index(stop,current.index(release))
+            a,b=current.index(release),current.index('#include "RenderGraphDma.h"',current.index(release))
             screen=screen[:i]+current[a:b]+screen[j:]
         target.write_text(screen)
         c=next(shlex.split(x) for x in lines if str(stock/"packaging/ios/Screen.m") in shlex.split(x))

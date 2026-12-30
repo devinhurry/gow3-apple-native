@@ -1169,9 +1169,7 @@ void runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
     read_unlock();
 }
 #if defined(GOW3_IOS)
-// Only the GNM command processor calls this after pending GPU writes
-// complete. Pin both guest mappings across the copy. Two different VAs
-// can refer to overlapping bytes, which memmove cannot infer from VAs.
+#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
 static int dma_permits(uintptr_t at,uint64_t size,int access) {
     if (!at || !size || size>UINTPTR_MAX-at) return 0;
     uintptr_t end=at+size;
@@ -1183,7 +1181,6 @@ static int dma_permits(uintptr_t at,uint64_t size,int access) {
     return 1;
 }
 
-#if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
 bool g3AirWideFragment(uintptr_t addr,void *out) {
     read_lock();
     bool ok=dma_permits(addr,16,PROT_READ);
@@ -1193,17 +1190,40 @@ bool g3AirWideFragment(uintptr_t addr,void *out) {
 }
 #endif
 
-int runtime_memory_dma(uintptr_t dst, uintptr_t src, uint32_t size,void *opaque,
-                       void (*apply)(void *,uint8_t *,const uint8_t *)) {
-    if (!size || !apply) return 0;
+// Check the generation and the complete physical windows under the same
+// lock as the store. Invalidate the captured destination even if the VA is
+// remapped immediately after this function returns.
+static bool dma_window_locked(uintptr_t address,uint32_t bytes,uint64_t physical,int access) {
+    const uintptr_t end=address+bytes;
+    if (pool_fd<0 || physical>POOL_SIZE+FLEX_SPAN || bytes>POOL_SIZE+FLEX_SPAN-physical) return false;
+    for (size_t i=vma_index(address);address<end;++i) {
+        if (i>=vma_count || vmas[i].start>address || vmas[i].kind==KIND_RESERVED ||
+            !(host_prot(vmas[i].prot)&access) ||
+            vmas[i].phys>physical || address-vmas[i].start!=physical-vmas[i].phys) return false;
+        physical+=vmas[i].end-address;
+        address=vmas[i].end;
+    }
+    return true;
+}
+
+int runtime_memory_execute_dma(const G3DmaPlan *plan) {
+    if (!plan || (plan->generation&1) || plan->path==G3DmaNone) return 0;
+    const G3Dma *op=&plan->transfer;
+    if (plan->path!=g3DmaPath(*op,plan->sourcePhysical,plan->destinationPhysical,
+                             plan->path==G3DmaDirect)) return 0;
+    uintptr_t dst=op->destination,src=op->source;
+    uint32_t size=op->size;
     uint8_t local[256];
-    uint8_t *snapshot=src && size>sizeof(local) ? malloc(size) : local;
+    const bool copy=plan->path==G3DmaSnapshot;
+    uint8_t *snapshot=copy && size>sizeof(local) ? malloc(size) : local;
     if (!snapshot) return 0;
     read_lock();
-    int valid=dma_permits(dst,size,PROT_WRITE) && (!src || dma_permits(src,size,PROT_READ));
+    int valid=__atomic_load_n(&table_generation,__ATOMIC_RELAXED)==plan->generation &&
+        dma_window_locked(dst,size,plan->destinationPhysical,PROT_WRITE) &&
+        (!src || dma_window_locked(src,size,plan->sourcePhysical,PROT_READ));
     if (valid) {
-        if (src) memcpy(snapshot,(const void *)src,size);
-        apply(opaque,(uint8_t *)dst,snapshot);
+        if (copy) memcpy(snapshot,(const void *)src,size);
+        g3ApplyDma(op,(uint8_t *)dst,copy ? snapshot : (const uint8_t *)src);
     }
     read_unlock();
     if (snapshot!=local) free(snapshot);

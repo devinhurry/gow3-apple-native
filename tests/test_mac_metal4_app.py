@@ -28,7 +28,7 @@ FAKE = r'''
 #include <stdlib.h>
 #include <unistd.h>
 void g3_submit(void) {} void g3_set_vs(void) {} void g3_set_ps(void) {}
-void g3_walk(void) {} void g3_tile_offsets(void) {} void runtime_memory_dma(void) {}
+void g3_walk(void) {} void g3_tile_offsets(void) {} void runtime_memory_execute_dma(void) {}
 #ifdef BAD_RENDERER
 void vkCmdDraw(void) {}
 #endif

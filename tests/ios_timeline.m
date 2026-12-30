@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import "MetalReplay.h"
+#import "metal_write_fixture.h"
 #import "Timeline.h"
 @interface G3MetalReplay (RetirementTest)
 - (BOOL)waitFor:(uint64_t)fence error:(NSError **)error;
@@ -410,7 +411,7 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     G3Dma dma;
     CHECK(g3DecodeDma(p,6,&dma) && dma.fill && dma.destination==b && dma.size==8);
     g3ApplyDma(&dma,(void *)b,NULL);
-    [r wrote:b bytes:dma.size];
+    injectGuestWrite(r,b,dma.size);
     CHECK(![r valid:@"dma"] && [r valid:@"after"]);
     // Writes in tile order via one alias must leave gaps valid in another.
     CHECK([r track:@"first-tile" kind:G3ImageRange address:a+128 bytes:16]);
@@ -434,7 +435,7 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     CHECK([r sampled:cacheKey requiredWidth:0 wasTracked:&tracked]==uploaded && tracked);
     CHECK(![r cacheSampled:uploaded key:cacheKey address:a+128 bytes:16 generation:generation+2]);
     CHECK([r sampled:cacheKey]==uploaded);
-    [r wrote:b+128 bytes:4]; // another VA, same physical sample backing
+    injectGuestWrite(r,b+128,4); // another VA, same physical sample backing
     CHECK(![r sampled:cacheKey requiredWidth:0 wasTracked:&tracked] && tracked);
     // The descriptor table can be rebuilt while its texture is still live.
     // Replace and forget through a different object with identical bytes.
@@ -471,9 +472,9 @@ static BOOL replayAliases(id<MTLDevice> device, id<MTLComputePipelineState> pipe
     CHECK([r valid:@"image"]);
     CHECK([r overlap:(uintptr_t)viewA + 8192 with:(uintptr_t)viewB + 8192 bytes:4096]);
     CHECK(![r overlap:(uintptr_t)viewA + 8192 with:(uintptr_t)viewB + 12288 bytes:4096]);
-    [r wrote:(uintptr_t)viewB + 12288 bytes:1024];
+    injectGuestWrite(r,(uintptr_t)viewB + 12288,1024);
     CHECK([r valid:@"image"]);
-    [r wrote:(uintptr_t)viewB + 11264 bytes:1024];
+    injectGuestWrite(r,(uintptr_t)viewB + 11264,1024);
     CHECK(![r valid:@"image"]);
     CHECK([r track:@"image" kind:G3ImageRange address:(uintptr_t)viewB + 8192 bytes:4096]);
     generation += 2;

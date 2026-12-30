@@ -3572,6 +3572,8 @@ static int finishGeometry(void *context,int wait) {
         BOOL ok=[screen finishGeometry:reason error:&error];
         if (ok && wait==G3_SEAL) ok=[screen->_replay submit:NO error:&error];
         else if (ok && wait!=G3_END_PASS) ok=[screen drainFor:reason error:&error];
+        if (ok && wait==G3_DMA_WAIT && screen->_graph.mode)
+            screen->_graph.dmaWait=screen->_graph.sequence;
         // Only a completed GNM job boundary starts a new allocator epoch.
         if (ok && (wait==G3_SEAL || wait==G3_QUERY)) {
             uint64_t delivered=screen->_graphCompletion ? atomic_load(&screen->_graphCompletion->queue.published) : 0;
@@ -3799,19 +3801,11 @@ static int releaseGuest(void *context,G3Release event) {
     }
 }
 
-extern int runtime_memory_dma(uintptr_t,uintptr_t,uint32_t,void *,void (*)(void *,uint8_t *,const uint8_t *));
+#include "RenderGraphDma.h"
 static int dmaGuest(void *context,G3Dma transfer) {
     @autoreleasepool {
         G3Screen *screen=(__bridge G3Screen *)context;
-        G3MetalReplay *replay=screen->_replay;
-        if (!g3RGEvent(&screen->_graph,G3RGDma)) return 0;
-        // PM4 drained before entering. Memory-only DMA cannot source or
-        // partially overwrite CPU-stale private attachments.
-        if ((!transfer.fill && ![replay backingCurrent:transfer.source bytes:transfer.size]) ||
-            ![replay backingCurrent:transfer.destination bytes:transfer.size]) return 0;
-        if (!runtime_memory_dma(transfer.destination,transfer.source,transfer.size,&transfer,g3ApplyDma)) return 0;
-        [replay wrote:transfer.destination bytes:transfer.size];
-        return 1;
+        return g3PerformDma(&screen->_graph,screen->_replay,transfer);
     }
 }
 

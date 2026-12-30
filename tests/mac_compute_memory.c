@@ -35,6 +35,16 @@ void computeMemory(uint8_t **primary,uint8_t **alias) {
     mapPair(primary,alias,512*1024);
 }
 
+void dropDmaMapping(uintptr_t address) {
+    write_lock();
+    size_t index=vma_index(address);
+    assert(index<vma_count && vmas[index].start<=address && address<vmas[index].end);
+    Vma v=vmas[index];
+    assert(!munmap((void *)v.start,v.end-v.start));
+    vma_erase(index,1);
+    write_unlock();
+}
+
 void computeInvalidate(void) {
     write_lock();
     write_unlock();

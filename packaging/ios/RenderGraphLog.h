@@ -17,7 +17,7 @@ static inline bool g3RGReceipt(char *line,size_t capacity,const G3RenderGraph *g
                 "snapshot=%llu color_resolve=%llu resolve_stores=%llu resolve_hits=%llu shadow_stores=%llu shadow_hits=%llu depth_resolve=%llu "
                 "scanout=%llu scanout_hits=%llu migrate=%llu temporal_depth=%llu temporal_hits=%llu native_internal=%llu preserved=%llu reused=%llu "
                 "clears=%llu folded=%llu standalone=%llu depth_sync=%llu native_clear=%llu native_sync=%llu clear_reuse=%llu "
-                "queries=%llu releases=%llu dma=%llu flushes=%llu delivered=%llu "
+                "queries=%llu releases=%llu dma=%llu native_dma=%llu dma_direct=%llu dma_fills=%llu flushes=%llu delivered=%llu "
                 "draw_packets=%llu conditional=%llu culled=%llu passed=%llu disabled=%llu gpu_predicated=%llu "
                 "dispatch_packets=%llu empty_dispatch=%llu dma_packets=%llu empty_dma=%llu no_work=%llu jobs=%llu final=%u",
                 (unsigned)graph->mode,s->total,s->kinds[G3RGGeometry],s->planned,s->native,
@@ -33,7 +33,8 @@ static inline bool g3RGReceipt(char *line,size_t capacity,const G3RenderGraph *g
                 s->internalNative,s->preserved,s->reused,
                 s->kinds[G3RGClear],s->clearLoads,s->clearPasses,s->kinds[G3RGDepthSync],
                 s->nativeClears,s->nativeSyncs,s->clearReuse,
-                s->kinds[G3RGQuery],s->kinds[G3RGRelease],s->kinds[G3RGDma],s->kinds[G3RGFlush],delivered,
+                s->kinds[G3RGQuery],s->kinds[G3RGRelease],s->kinds[G3RGDma],s->dmaNative,s->dmaDirect,s->dmaFills,
+                s->kinds[G3RGFlush],delivered,
                 p->draws,p->conditional,p->culled,p->passed,p->disabled,p->gpu,p->dispatches,
                 p->emptyDispatch,p->dma,p->emptyDma,s->kinds[G3RGNoWork],s->jobs,(unsigned)final);
     return n>0 && (size_t)n<capacity;

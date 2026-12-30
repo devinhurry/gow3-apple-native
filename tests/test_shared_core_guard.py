@@ -120,9 +120,12 @@ class RealSDKReceipt(unittest.TestCase):
             (ios/"DrawState.h").write_text("enum { testStageTextureLimit = 16 };\n")
             (ios/"ComputeShader.h").write_text("int g3ComputeResolve(void);\n")
             (ios/"ComputeBinding.h").write_text("int g3ComputeView(void);\n")
-            (ios/"Compute.inc").write_text('#include "ComputeShader.h"\n#include "ComputeBinding.h"\n')
+            (ios/"RenderGraphCompute.h").write_text('#include "ComputeBinding.h"\nint g3StageEmbedded(void);\n')
+            (ios/"Dma.h").write_text("int dmaPath(void);\n")
+            (ios/"RenderGraphDma.h").write_text('#include "Dma.h"\nint g3PerformDma(void);\n')
+            (ios/"Compute.inc").write_text('#include "ComputeShader.h"\n#include "RenderGraphCompute.h"\n')
             screen.write_text('#include "LiveLibrary.h"\n#include "DrawState.h"\n#include "BindingPlan.h"\n#include "Geometry.inc"\n#include "Compute.inc"\n#include "Material.inc"\n'
-                              '#include "TextureOwnership.inc"\n#include "TextureUpgrade.h"\n')
+                              '#include "TextureOwnership.inc"\n#include "TextureUpgrade.h"\n#include "RenderGraphDma.h"\n')
             (ios/"BindingPlan.h").write_text("int g3BindingStagePlan(void) { return 3; }\n")
             (ios/"Geometry.inc").write_text("int g3CompileLayout(void) { return 4; }\n"
                                             "int g3LoadLayout(void) { return 5; }\n")
@@ -141,6 +144,12 @@ class RealSDKReceipt(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"target mismatch"):
                     guard.audit_object(root,wrong,obj,tracked)
             self.assertEqual(before["macosx"]["owned"],before["iphoneos"]["owned"])
+            (ios/"RenderGraphDma.h").write_text("int g3PerformDma(void);\n")
+            obj = root / "iphoneos" / "Screen.m.o"
+            compile_object([*compiler("iphoneos"), "-DGOW3_IOS_PLAY=1"],screen,obj)
+            with self.assertRaisesRegex(ValueError, "Missing compiler dependency: Screen.m: Dma.h"):
+                guard.audit_object(root,"iphoneos",obj,tracked)
+            (ios/"RenderGraphDma.h").write_text('#include "Dma.h"\nint g3PerformDma(void);\n')
             (ios/"TextureUpgrade.h").write_text("")
             obj = root / "iphoneos" / "Screen.m.o"
             compile_object([*compiler("iphoneos"), "-DGOW3_IOS_PLAY=1"],screen,obj)

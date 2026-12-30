@@ -1751,23 +1751,18 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
 }
 
 - (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes {
+    return [self backingCurrent:address bytes:bytes physical:NULL];
+}
+- (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes physical:(uint64_t *)physical {
     [self consumePostedWrites];
     uint64_t lo,capacity;
-    if (runtime_memory_metal_window(address,bytes,&lo,&capacity)<0) return NO;
+    if (runtime_memory_metal_window(address,bytes,&lo,&capacity)<0 || lo>capacity || bytes>capacity-lo) return NO;
+    if (physical) *physical=lo;
     __block BOOL current=YES;
     g3IndexVisit(&_index,lo,bytes,^(G3Span *r) {
         if (!r->version && r->kind==G3TargetRange) current=NO;
     });
     return current;
-}
-- (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes {
-    uint64_t lo,capacity;
-    if (runtime_memory_metal_window(address,bytes,&lo,&capacity)<0) {
-        // Fragmented CPU mappings have no single physical interval.
-        for (G3Region *r in _regions.allValues) g3InvalidateSpan(&r->span,G3ColorFragmented,1);
-        return;
-    }
-    [self invalidatePhysical:lo bytes:bytes cause:G3ColorDMA];
 }
 - (void)invalidatePhysical:(uint64_t)lo bytes:(uint64_t)bytes cause:(G3ColorInvalidation)cause {
     uint64_t sequence=_issued+!!_active;

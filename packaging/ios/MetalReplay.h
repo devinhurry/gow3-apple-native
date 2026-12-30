@@ -125,10 +125,11 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes
            generation:(uint64_t)expected;
 - (void)forget:(id)key;
-- (void)wrote:(uintptr_t)address bytes:(NSUInteger)bytes;
 - (void)wroteRuns:(const uint32_t *)runs count:(size_t)count physical:(const uint64_t *)physical;
 - (uint64_t)dualColorBacking:(uintptr_t)address bytes:(NSUInteger)bytes physical:(uint64_t *)physical;
 - (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes;
+- (BOOL)backingCurrent:(uintptr_t)address bytes:(NSUInteger)bytes physical:(uint64_t *)physical;
+- (void)invalidatePhysical:(uint64_t)lo bytes:(uint64_t)bytes cause:(G3ColorInvalidation)cause;
 - (BOOL)overlap:(uintptr_t)first with:(uintptr_t)second bytes:(NSUInteger)bytes;
 - (BOOL)visibility:(id<MTLBuffer>)slots from:(unsigned)first count:(unsigned)count event:(uintptr_t)address;
 - (BOOL)pendingVisibility:(uintptr_t)address;

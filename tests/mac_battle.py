@@ -1559,7 +1559,7 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
     fields = set("mode ops geometry eligible native changes post native_post joined output_pairs exposure_pairs fill_pairs particle_passes particle_depth_passes keep_projection projection_joins direct_z1 direct_z2 grade_fetch composite_z2 reuse_enabled filter native_filter "
                  "raw war waw no_blend no_stencil visible indirect feedback copy ambient volume embedded native_dispatch "
                  "snapshot color_resolve resolve_stores resolve_hits shadow_stores shadow_hits depth_resolve scanout scanout_hits migrate temporal_depth temporal_hits native_internal preserved reused clears folded standalone depth_sync native_clear native_sync clear_reuse "
-                 "queries releases dma flushes delivered draw_packets conditional culled passed disabled gpu_predicated "
+                 "queries releases dma native_dma dma_direct dma_fills flushes delivered draw_packets conditional culled passed disabled gpu_predicated "
                  "dispatch_packets empty_dispatch dma_packets empty_dma no_work jobs final".split())
     previous = None
     for line in lines:
@@ -1582,6 +1582,9 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
                 row["conditional"] != sum(row[k] for k in ("culled", "passed", "disabled", "gpu_predicated")) or
                 row["conditional"] > row["draw_packets"] or row["gpu_predicated"] != row["indirect"] or
                 row["dispatch_packets"] != dispatches + row["empty_dispatch"] or
+                row["native_dma"] != (row["dma"] if mode != "observe" else 0) or
+                row["dma_direct"] > row["native_dma"] or row["dma"] > row["flushes"] or
+                row["dma_direct"] + row["dma_fills"] > row["dma"] or
                 row["dma_packets"] != row["dma"] + row["empty_dma"] or
                 row["no_work"] != row["culled"] + row["empty_dispatch"] + row["empty_dma"] or
                 row["delivered"] > row["releases"] or

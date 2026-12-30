@@ -11,6 +11,28 @@ typedef struct {
     bool fill;
 } G3Dma;
 
+typedef enum { G3DmaNone, G3DmaFill, G3DmaDirect, G3DmaSnapshot } G3DmaPath;
+typedef struct {
+    G3Dma transfer;
+    uint64_t generation,sourcePhysical,destinationPhysical;
+    G3DmaPath path;
+} G3DmaPlan;
+
+#ifdef __cplusplus
+extern "C"
+#endif
+int runtime_memory_execute_dma(const G3DmaPlan *plan);
+
+// All Play CPU windows refer to the same physical pool. Virtual addresses
+// alone cannot establish whether the source needs a snapshot.
+static inline G3DmaPath g3DmaPath(G3Dma t,uint64_t src,uint64_t dst,bool direct) {
+    if (!t.size || t.size>0x1fffffu || !t.destination || t.size>UINTPTR_MAX-t.destination ||
+        t.size>UINT64_MAX-dst) return G3DmaNone;
+    if (t.fill) return !t.source && !(t.size&3) ? G3DmaFill : G3DmaNone;
+    if (!t.source || t.size>UINTPTR_MAX-t.source || t.size>UINT64_MAX-src) return G3DmaNone;
+    return direct && (src+t.size<=dst || dst+t.size<=src) ? G3DmaDirect : G3DmaSnapshot;
+}
+
 static inline bool g3DecodeDma(const uint32_t *p,unsigned count,G3Dma *result) {
     if (!p || count!=6 || !result) return false;
 #include "third_party/ps4-native-mac/dma_decode.inc"
@@ -23,10 +45,9 @@ static inline bool g3DecodeDma(const uint32_t *p,unsigned count,G3Dma *result) {
     return true;
 }
 
-// Called while the VM holds both mappings stable. sp is a snapshot, even
-// when two non-overlapping virtual ranges alias the same physical pages.
-static inline void g3ApplyDma(void *opaque,uint8_t *d,const uint8_t *sp) {
-    const G3Dma *op=(const G3Dma *)opaque;
+// Both mappings are pinned. sp is either a disjoint source or a complete
+// snapshot. Keep the original release stores for aligned labels.
+static inline void g3ApplyDma(const G3Dma *op,uint8_t *d,const uint8_t *sp) {
     uint32_t n=op->size;
     const bool dst_gds=false;
     if (op->fill) {

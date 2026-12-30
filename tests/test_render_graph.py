@@ -116,7 +116,7 @@ class RenderGraph(unittest.TestCase):
                "filter=2 native_filter=1 raw=2 war=2 waw=0 no_blend=3 no_stencil=0 visible=3 indirect=2 feedback=1 "
                "copy=0 ambient=0 volume=0 embedded=0 native_dispatch=0 "
                "snapshot=0 color_resolve=0 resolve_stores=0 resolve_hits=0 shadow_stores=0 shadow_hits=0 depth_resolve=0 scanout=0 scanout_hits=0 migrate=0 temporal_depth=0 temporal_hits=0 native_internal=0 preserved=0 reused=0 clears=0 folded=0 standalone=0 depth_sync=0 native_clear=0 native_sync=0 clear_reuse=0 "
-               "queries=0 releases=0 dma=0 flushes=0 delivered=0 "
+               "queries=0 releases=0 dma=0 native_dma=0 dma_direct=0 dma_fills=0 flushes=0 delivered=0 "
                "draw_packets=5 conditional=3 culled=0 passed=1 disabled=0 gpu_predicated=2 "
                "dispatch_packets=0 empty_dispatch=0 dma_packets=0 empty_dma=0 no_work=0 jobs=1 final=1")
         self.assertEqual(render_graph_receipt([log], "mixed")["native_filter"], 1)
@@ -222,6 +222,18 @@ class RenderGraph(unittest.TestCase):
                       "dma_packets", "empty_dispatch", "empty_dma", "no_work"):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 render_graph_receipt([skipped.replace(field+"=", field+"=9")], "strict")
+        dma = (log.replace("ops=5", "ops=11").replace("dma_packets=0", "dma_packets=3")
+               .replace(" dma=0 native_dma=0 dma_direct=0 dma_fills=0 flushes=0",
+                        " dma=3 native_dma=3 dma_direct=1 dma_fills=1 flushes=3"))
+        self.assertEqual(render_graph_receipt([dma], "mixed")["dma_direct"], 1)
+        for broken in (dma.replace("native_dma=3", "native_dma=2"),
+                       dma.replace("dma_fills=1", "dma_fills=3"),
+                       dma.replace("dma_direct=1", "dma_direct=3"),
+                       dma.replace("dma_packets=3", "dma_packets=4"),
+                       dma.replace("flushes=3", "flushes=2").replace("ops=11", "ops=10"),
+                       dma.replace(" dma_direct=1", "")):
+            with self.assertRaises(ValueError):
+                render_graph_receipt([broken], "mixed")
         compute = (log.replace("ops=5", "ops=6").replace("embedded=0", "embedded=1")
                    .replace("dispatch_packets=0", "dispatch_packets=1"))
         complete = compute.replace("native_dispatch=0", "native_dispatch=1")

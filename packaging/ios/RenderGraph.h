@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include "Dma.h"
 
 typedef enum { G3RGReference, G3RGObserve, G3RGMixed, G3RGStrict } G3RGMode;
 typedef enum {
@@ -31,7 +32,7 @@ typedef struct {
     G3RGKind kind;
     G3RGReason reason;
     bool native, suppressBlend, suppressStencil, joinTables, visibility, indirect, gradeFetch, compositeDepth;
-    uint8_t directDepthSamples;
+    uint8_t directDepthSamples,dmaPath;
     uint64_t queryPredecessor, snapshot;
 } G3RGPlan;
 
@@ -55,7 +56,7 @@ typedef struct G3RenderGraph {
         bool open,empty;
     } packet;
     G3RGVersion resources[G3RGSlots];
-    uint64_t sequence, boundary, lastQuery, owners;
+    uint64_t sequence, boundary, lastQuery, owners, dmaWait;
     struct { uint64_t source, image, sequence; bool transient; } copy;
     uint64_t reusable, pendingClear, clearSequence;
     // An encoder has to declare its resolve target before its first draw.
@@ -72,7 +73,7 @@ typedef struct G3RenderGraph {
         uint64_t raw, war, waw, noBlend, noStencil, joinedTables, postNative;
         uint64_t visible, indirect, feedback, dispatchNative, internalNative, preserved, reused;
         uint64_t clearLoads, clearPasses, nativeClears, nativeSyncs, clearReuse, directDepth[2], gradeFetches, compositeReads;
-        uint64_t projectionJoins;
+        uint64_t projectionJoins, dmaDirect, dmaFills, dmaNative;
         uint64_t resolveStores, resolveHits, shadowStores, shadowHits;
         uint64_t exposurePairs,outputPairs,fillPairs,particlePasses,particleDepthPasses,scanoutTableHits,temporalDepthHits;
         uint64_t kinds[G3RGKindCount], reasons[G3RGReasonCount];
@@ -211,7 +212,7 @@ static inline bool g3RGPlanOperation(G3RenderGraph *graph,G3RGKind kind,
         plan->queryPredecessor=graph->packet.predicate;
         return !access && graph->packet.open && graph->packet.empty;
     }
-    if (!access) return kind==G3RGQuery || kind==G3RGRelease || kind==G3RGDma || kind==G3RGFlush;
+    if (!access) return kind==G3RGQuery || kind==G3RGRelease || kind==G3RGFlush;
     const bool depth=kind==G3RGClear || kind==G3RGDepthSync;
     if (access->directDepthSamples && (kind!=G3RGPost || access->directDepthSamples>2 ||
         (access->directDepthSamples==2 && !g3RGExecuting(graph->mode)) ||
@@ -314,13 +315,34 @@ static inline bool g3RGCounter(unsigned first,unsigned count,unsigned used,unsig
     return true;
 }
 
+// A DMA consumes exactly one successful wait from this PM4 walk. No
+// command or earlier transfer may intervene between the wait and store.
+static inline bool g3RGDmaReady(const G3RenderGraph *g) {
+    return g->mode && !g->failed && g->sequence && g->sequence<UINT64_MAX &&
+        g->dmaWait==g->sequence && !g->pendingClear && g->lastKind==G3RGFlush &&
+        g->packet.open && g->packet.op==0x50 && !g->packet.empty && g->packet.owners==g->owners;
+}
+
+static inline bool g3RGPlanDma(const G3RenderGraph *g,const G3DmaPlan *memory,G3RGPlan *plan) {
+    if (!g3RGDmaReady(g) || (memory->generation&1) || !memory->path ||
+        memory->path!=g3DmaPath(memory->transfer,memory->sourcePhysical,memory->destinationPhysical,
+                                g3RGExecuting(g->mode))) return false;
+    *plan=(G3RGPlan){.sequence=g->sequence+1,.boundary=g->boundary,.kind=G3RGDma,.reason=G3RGReady,
+                     .native=g3RGExecuting(g->mode),.dmaPath=memory->path};
+    return true;
+}
+
 static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3RGAccess *access) {
     if (graph->failed || graph->sequence+1!=plan->sequence ||
         (unsigned)plan->kind>=G3RGKindCount || (unsigned)plan->reason>=G3RGReasonCount ||
         (plan->kind==G3RGNoWork && (!graph->packet.open || !graph->packet.empty ||
             graph->owners!=graph->packet.owners || plan->queryPredecessor!=graph->packet.predicate ||
             graph->boundary!=plan->boundary)) ||
-        (plan->reason==G3RGOpaque)!=(access==NULL) ||
+        (plan->reason==G3RGOpaque)!=(!access && plan->kind!=G3RGDma) ||
+        (plan->kind==G3RGDma && (access || !g3RGDmaReady(graph) || plan->reason!=G3RGReady ||
+            plan->boundary!=graph->boundary || plan->native!=g3RGExecuting(graph->mode) ||
+            plan->dmaPath<G3DmaFill || plan->dmaPath>G3DmaSnapshot ||
+            (!plan->native && plan->dmaPath==G3DmaDirect))) ||
         plan->compositeDepth!=(access && access->compositeDepth) ||
         plan->gradeFetch!=(access && access->gradeFetch) ||
         plan->directDepthSamples>2 || plan->directDepthSamples!=(access ? access->directDepthSamples : 0) ||
@@ -373,6 +395,11 @@ static inline bool g3RGCommit(G3RenderGraph *graph,const G3RGPlan *plan,const G3
     } else {
         graph->owners++;
         graph->lastKind=plan->kind;
+    }
+    if (plan->kind==G3RGDma) {
+        graph->stats.dmaFills+=plan->dmaPath==G3DmaFill;
+        graph->stats.dmaDirect+=plan->dmaPath==G3DmaDirect;
+        graph->stats.dmaNative+=plan->native;
     }
     if (g3RGDispatchKind(plan->kind)) graph->stats.dispatchNative+=plan->native;
     else if (plan->kind==G3RGGeometry || plan->kind==G3RGPost) {
