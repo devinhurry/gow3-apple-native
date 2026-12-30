@@ -83,10 +83,13 @@ ALPHA_FRAGMENT = 0xa43ce4305d4f73fb
 ALPHA_SOURCE = bytes.fromhex("4ad8b50adf9edb8650612519bb74dbce2f201bf7472e520eef8adcc73f5e4cc0")
 
 
+ALPHA_MS_SOURCE = bytes.fromhex("f240365ec8b1d447d524a7db4551318314deb47a67ed81ea28b65a9d43770ae8")
+
+
 def uniform_alpha_sampling(source):
-    """Keep implicit-LOD samples outside divergent control flow in the audited 1× material."""
-    if index.sha(source) != ALPHA_SOURCE:
-        raise ValueError("Unexpected single-sample alpha shader")
+    """Keep implicit-LOD samples outside divergent control flow in the audited material."""
+    if index.sha(source) not in (ALPHA_SOURCE, ALPHA_MS_SOURCE):
+        raise ValueError("Unexpected alpha shader")
     # The rejected lanes only assigned dummy outputs before discarding.
     # Evaluate the read-only shading block for the whole quad, keeping the
     # original discard predicate, sample coordinates and output conversion.
@@ -99,8 +102,8 @@ def uniform_alpha_sampling(source):
 
 
 def _alpha_coordinates(source):
-    if index.sha(source) != ALPHA_SOURCE:
-        raise ValueError("Unexpected single-sample alpha shader")
+    if index.sha(source) not in (ALPHA_SOURCE, ALPHA_MS_SOURCE):
+        raise ValueError("Unexpected alpha shader")
     kill, = re.finditer(rb"^    if \((_\d+)\)\n    \{\n        discard_fragment\(\);", source, re.M)
     guard = b"    if (!" + kill[1] + b")\n    {\n"
     begin = source.index(guard, 0, kill.start())

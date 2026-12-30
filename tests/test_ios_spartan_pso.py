@@ -85,6 +85,36 @@ class SpartanPSO(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "sample count"):
                 fragments.hoisted_alpha_sampling(changed)
 
+    def test_alpha_trial_uses_matching_sample_layout_and_object_owner(self):
+        import alpha_trial as trial
+        idx = trial.index
+        source = b"texture2d_ms<float> fs_img4; gl_SampleID % uint(fs_img4.get_num_samples())"
+        single = b"texture2d<float, access::read> fs_img4; 0u"
+        routes = [(trial.ALPHA_FRAGMENT, n, 0) for n in range(2)]
+        objects = [(n + 1, 0, 4 + n, 4, 1, 8, stage, 0, idx.sha(b"blob"), idx.sha(lib))
+                   for n, (stage, lib) in enumerate(((idx.SINGLE_FRAGMENT, b"S"), (idx.STAGES.index("fragment"), b"M")))]
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(idx, "tables", return_value=(routes, objects)),
+            patch.object(idx, "unpack_blob", side_effect=lambda b: b),
+            patch.object(trial, "ALPHA_MS_SOURCE", idx.sha(source)),
+            patch.object(trial, "ALPHA_SOURCE", idx.sha(single)),
+        ):
+            span = Mock(path=Path(tmp) / "bank", offset=1, size=6)
+            span.path.write_bytes(b"_blobSM")
+            reader = Mock(return_value=source)
+            for count, expected in ((1, (single, b"S")), (2, (source, b"M"))):
+                self.assertEqual(trial.restore(span, reader, count), [expected])
+                self.assertEqual(reader.call_args.args[1]["id"], f"{count:016x}")
+            span.path.write_bytes(b"_blobSX")
+            with self.assertRaisesRegex(ValueError, "payload changed"):
+                trial.restore(span, reader, 2)
+            reader.return_value = source + b" "
+            with self.assertRaisesRegex(ValueError, "Missing audited"):
+                trial.restore(span, reader, 1)
+            with self.assertRaisesRegex(ValueError, "one or two"):
+                trial.build(span, reader, None, 4)
+
     def test_alpha_trial_requires_exact_library_and_equal_resource_layouts(self):
         import alpha_trial as trial
 

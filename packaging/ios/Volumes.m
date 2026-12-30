@@ -428,12 +428,12 @@ NSDictionary *G3ReadVolumes(NSURL *game,NSURL *graphics,NSDictionary *pins,NSStr
 
 #if defined(G3_HOST_EOP_PROBE)
 #import "FixedReplay.h"
-NSArray<NSData *> *g3FixedAlphaData(const void *base,NSUInteger length) {
+NSArray<NSData *> *g3FixedAlphaData(const void *base,NSUInteger length,unsigned samples) {
     const char *path=getenv("G3_FIXED_ALPHA");
     if (!path || !base || !length) return nil;
     NSDictionary *pair=[NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:@(path)] error:NULL];
     NSData *original=[NSData dataWithBytesNoCopy:(void *)base length:length freeWhenDone:NO];
-    if (![digest(original) isEqual:pair[@"original"]]) return nil;
+    if (![pair[@"samples"] isEqual:@(samples)] || ![digest(original) isEqual:pair[@"original"]]) return nil;
     for (NSString *key in @[@"gradient",@"uniform",@"hoist"]) {
         NSData *lib=pair[key];
         if (![lib isKindOfClass:NSData.class] || !lib.length ||

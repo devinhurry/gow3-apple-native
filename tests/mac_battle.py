@@ -1010,7 +1010,10 @@ ALPHA_ARMS = "OGUH"
 ALPHA_PAIRS = ("OG", "OU", "OH", "GU", "GH", "UH")
 
 
-def alpha_frame(take, job, groups, commands):
+def alpha_frame(take, job, groups, commands, sample_count):
+    if sample_count not in (1, 2):
+        raise ValueError("Unexpected alpha sample count")
+    planes = ("scene", "output", "s0", "s1") if sample_count == 2 else ("scene", "output")
     samples = {arm: [] for arm in ALPHA_ARMS}
     pairs = {}
     variants = set()
@@ -1025,8 +1028,16 @@ def alpha_frame(take, job, groups, commands):
             if max(counts) > 921600 or not 0 < ms < 1000 or (not i and any(counts[:2])):
                 raise ValueError("Invalid alpha replay sample")
             sample = dict(zip(("scene", "output", "scene_live", "output_live"), counts), ms=ms)
+            if sample_count == 2:
+                ms_row = take(rf"fixed alphaMS={job} round={i} arm={arm} s0=(\d+) s1=(\d+) live0=(\d+) live1=(\d+)")
+                values = list(map(int, ms_row.groups()))
+                if max(values) > 921600 or (not i and any(values[:2])):
+                    raise ValueError("Invalid alpha MSAA sample")
+                sample.update(zip(("s0", "s1", "s0_live", "s1_live"), values))
+                if sample["scene"] > sample["s0"] + sample["s1"] or sample["scene_live"] > sum(values[2:]):
+                    raise ValueError("Alpha resolve changed outside sample differences")
             if i:
-                for plane in ("scene", "output"):
+                for plane in planes:
                     key = plane + "_live"
                     a, b = samples[arm][0][key], sample[key]
                     if not abs(a-b) <= sample[plane] <= a+b:
@@ -1039,18 +1050,23 @@ def alpha_frame(take, job, groups, commands):
                    r" stableScene=(\d+) stableOutput=(\d+)")
         item = dict(zip(("scene", "scene_peak", "output", "output_peak", "stable_scene", "stable_output"),
                         map(int, row.groups())))
-        for plane in ("scene", "output"):
+        if sample_count == 2:
+            ms_row = take(rf"fixed alphaMSPair={job} pair={pair} s0=(\d+) s1=(\d+) stable0=(\d+) stable1=(\d+)")
+            item.update(zip(("s0", "s1", "stable_s0", "stable_s1"), map(int, ms_row.groups())))
+            if item["scene"] > item["s0"] + item["s1"]:
+                raise ValueError("Alpha resolve split outside sample differences")
+        for plane in planes:
             a, b = (samples[arm][0][plane + "_live"] for arm in pair)
-            peak = item[plane + "_peak"]
+            peak = item.get(plane + "_peak")
             stable = item["stable_" + plane]
             moving = sum(s[plane] for arm in pair for s in samples[arm])
             if (not 0 <= item[plane] - stable <= moving
                     or not abs(a-b) <= item[plane] <= min(a+b, 921600)
-                    or peak > 255 or bool(peak) != bool(item[plane])):
+                    or (peak is not None and (peak > 255 or bool(peak) != bool(item[plane])))):
                 raise ValueError("Inconsistent alpha arm distances")
         pairs[pair] = item
     for triangle in (("OG", "OU", "GU"), ("OG", "OH", "GH"), ("OU", "OH", "UH"), ("GU", "GH", "UH")):
-        for key in ("scene", "output", "scene_peak", "output_peak"):
+        for key in (*planes, "scene_peak", "output_peak"):
             distances = [pairs[p][key] for p in triangle]
             if 2*max(distances) > sum(distances):
                 raise ValueError("Inconsistent alpha triangle")
@@ -1069,6 +1085,10 @@ def alpha_receipt(anchor, frames):
                             varying=sum(bool(s["scene"]) for s in repeats),
                             scene=sum(s["scene"] for s in repeats),
                             output=sum(s["output"] for s in repeats))
+        if "s0" in repeats[0]:
+            summary[arm].update(s0=sum(s["s0"] for s in repeats), s1=sum(s["s1"] for s in repeats),
+                                sample_changes=sum(bool(s["s0"] or s["s1"]) for s in repeats),
+                                hidden=sum(bool((s["s0"] or s["s1"]) and not s["scene"]) for s in repeats))
     distances = {}
     for pair in ALPHA_PAIRS:
         rows = [f["pairs"][pair] for f in covered]
@@ -1110,7 +1130,7 @@ def fixed_receipt(lines, window, control=None, *, samples=1):
         if direct[job] != 1 or not all((buffers, passes, draws, writes)) or commands < draws + passes + dispatches:
             raise ValueError(f"missing complete frame or unique direct output for job {job}")
         if control == "alpha":
-            frames.append(dict(job=job, draws=draws, **alpha_frame(take, job, groups, commands)))
+            frames.append(dict(job=job, draws=draws, **alpha_frame(take, job, groups, commands, samples)))
             continue
         timings = []
         variants = set()
@@ -1568,17 +1588,17 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
 def run(args):
     sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
     with sender, receiver:
-        if args.fixed_control == "clear":
-            with tempfile.TemporaryDirectory(prefix="fixed-clear-") as temp:
-                library = Path(temp) / "clear.metallib"
+        if args.fixed_control == "clear" or (args.fixed_control == "alpha" and args.two_sample):
+            with tempfile.TemporaryDirectory(prefix="fixed-probe-") as temp:
+                library = Path(temp) / "probe.metallib"
                 subprocess.run(["xcrun", "--sdk", "macosx", "metal", "-std=metal4.0", "-fno-fast-math",
-                                Path(__file__).with_name("fixed_clear.metal").resolve(), "-o", library],
+                                Path(__file__).with_name(f"fixed_{args.fixed_control}.metal").resolve(), "-o", library],
                                cwd=temp, check=True, timeout=60)
-                return run_connected(args, sender, receiver, clear_library=library)
+                return run_connected(args, sender, receiver, probe_library=library)
         return run_connected(args, sender, receiver)
 
 
-def run_connected(args, sender, receiver, *, clear_library=None):
+def run_connected(args, sender, receiver, *, probe_library=None):
     binary, rom, shaders, pair, bundle = [Path(x).resolve() for x in
                                          (args.binary, args.rom, args.shaders, args.pair, args.bundle)]
     for p in (binary, rom, shaders, pair):
@@ -1650,8 +1670,8 @@ def run_connected(args, sender, receiver, *, clear_library=None):
         if args.ray_check:
             env["G3_RAY_CHECK"] = "1"
     if args.fixed_window:
-        if clear_library:
-            env["G3_FIXED_CLEAR_LIBRARY"] = str(clear_library)
+        if probe_library:
+            env[f"G3_FIXED_{args.fixed_control.upper()}_LIBRARY"] = str(probe_library)
         if args.fixed_control:
             env["G3_FIXED_CONTROL"] = args.fixed_control
         if args.fixed_control == "alpha":
@@ -1659,6 +1679,8 @@ def run_connected(args, sender, receiver, *, clear_library=None):
             if b"G3_FIXED_ALPHA" not in binary.read_bytes() or trial.stat().st_size > 32 << 20:
                 raise ValueError("Invalid alpha trial or missing Mac probe")
             bundle_data = plistlib.loads(trial.read_bytes())
+            if bundle_data.get("samples") != (2 if args.two_sample else 1):
+                raise ValueError("Rebuild the alpha trial for this sample count")
             for name in ("gradient", "uniform", "hoist"):
                 if hashlib.sha256(bundle_data[name]).digest() != bundle_data[name + "Digest"]:
                     raise ValueError("Alpha trial library digest mismatch")
@@ -2013,13 +2035,13 @@ def main(argv=None):
             parser.error("invalid fixed window or outside first battle")
         if args.sub_merge or args.encode_thread == 0 or args.window:
             parser.error("fixed replay needs the dedicated recorder, no merging and no window")
-    msaa_fixed = (args.two_sample and args.fixed_control in ("clear", "depth", "depth-aa", "grade", "composite", "resolve", "shadow", "exposure", "output")
+    msaa_fixed = (args.two_sample and args.fixed_control in ("alpha", "clear", "depth", "depth-aa", "grade", "composite", "resolve", "shadow", "exposure", "output")
                   and args.render_graph in ("mixed", "strict") and not (args.ray_check or args.ray_compare))
     if args.fixed_control in ("composite", "resolve", "shadow") and not msaa_fixed:
         parser.error(f"{args.fixed_control} replay needs --two-sample and --render-graph mixed or strict")
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not (args.single_sample or msaa_fixed)):
-        parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph clear, depth, composite, resolve, shadow, grade, exposure and output trials with --two-sample")
+        parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph alpha, clear, depth, composite, resolve, shadow, grade, exposure and output trials with --two-sample")
     if args.frame_generation and (not args.graph_upscale or args.fps_limit not in (24, 30, 40, 48, 60)):
         parser.error("--frame-generation needs --graph-upscale and a 24/30/40/48/60 FPS source")
     if args.graph_upscale and (not args.window or args.render_graph not in ("mixed", "strict") or

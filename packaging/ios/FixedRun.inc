@@ -377,6 +377,7 @@ void g3FixedBegin(uint64_t job,uint64_t bytes) {
     if (control && !strcmp(control,"origin")) f->originDraws=[NSMutableData data];
     f->alpha=control && !strcmp(control,"alpha");
     FIXED_REQUIRE(f->alpha==!!getenv("G3_FIXED_ALPHA"));
+    f->alphaMS=f->alpha && getenv("G3_FIXED_ALPHA_LIBRARY");
     f->isolate=f->alpha || f->originDraws || (control && !strcmp(control,"isolate"));
     f->compareShadow=control && !strcmp(control,"shadow");
     f->compareResolve=f->compareShadow || (control && !strcmp(control,"resolve"));
@@ -1014,6 +1015,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         id<MTLTexture> root=f->scene.parentTexture ?: f->scene;
         FIXED_REQUIRE(root && !root.parentTexture && root!=f->video && root.width==1280 && root.height==720);
         f->lastSceneWrite=[[f->lastWrite objectForKey:root] unsignedIntegerValue];
+        fixedAlphaPrepare(f,root);
         if (f->compareShadow) FIXED_REQUIRE(f->shadowPass);
         else if (f->compareResolve) fixedResolvePlan(f,root);
         NSUInteger index=[f->written indexOfObjectIdenticalTo:root];
@@ -1028,6 +1030,7 @@ static void fixedFinish(id<MTLResidencySet> arena) {
         [set commit];
     }
     NSUInteger bytes=5120*720,readBytes=(f->isolate || f->foldedClears) ? 2*bytes : bytes;
+    if (f->alphaMS) readBytes+=4*bytes;
     id<MTLBuffer> reference=[dev newBufferWithLength:readBytes options:MTLResourceStorageModeShared];
     id<MTLBuffer> readback=[dev newBufferWithLength:readBytes options:MTLResourceStorageModeShared];
     FIXED_REQUIRE(reference && readback);

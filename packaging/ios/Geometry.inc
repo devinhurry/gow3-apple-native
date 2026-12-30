@@ -1010,8 +1010,8 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     id<MTLLibrary> lib=g3LiveLibrary(_compiler,_liveLibraries,live,error);
 #if defined(G3_HOST_EOP_PROBE)
     if (getenv("G3_FIXED_ALPHA") && live.program==0xa43ce4305d4f73fbULL) {
-        RAY_CHECK(_singleSample && lib && slot->prebaked);
-        NSArray *data=g3FixedAlphaData(live.library,live.librarySize);
+        RAY_CHECK(lib && slot->prebaked && live.singleSampleLibrary==!!_singleSample);
+        NSArray *data=g3FixedAlphaData(live.library,live.librarySize,_singleSample ? 1 : 2);
         RAY_CHECK(data.count==3);
         objc_setAssociatedObject(lib,&g3AlphaKey,data,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -1747,7 +1747,7 @@ retryPipeline:
 #if defined(G3_HOST_EOP_PROBE)
         if (getenv("G3_FIXED_ALPHA") && draw->ps==0xa43ce4305d4f73fbULL) {
             NSArray *data=objc_getAssociatedObject(livePS,&g3AlphaKey);
-            RAY_CHECK(data.count==3 && samples==1 && [ps isEqualToString:@"g3_live"]);
+            RAY_CHECK(data.count==3 && samples==(_singleSample ? 1 : 2) && [ps isEqualToString:@"g3_live"]);
             NSMutableArray *variants=[NSMutableArray array];
             for (NSData *bytes in data) {
                 id<MTLLibrary> alpha=library(_device,bytes,error);

@@ -85,6 +85,33 @@ class FixedReplay(unittest.TestCase):
         with self.assertRaises(ValueError):
             battle.fixed_receipt(rows[:-1], window, "alpha")
 
+        # Repeated changes confined to a raw sample may disappear on resolve.
+        ms = []
+        for row in rows:
+            ms.append(row)
+            if row.startswith("fixed alpha="):
+                _, job, round_, arm, *_ = row.split()
+                fields = f"{job.replace('alpha=', 'alphaMS=')} {round_} {arm}"
+                changed = int(round_ != "round=0")
+                ms.append(f"fixed {fields} s0={changed} s1=0 live0=3 live1=0")
+            elif row.startswith("fixed alphaPair="):
+                _, job, pair, *_ = row.split()
+                split = int(pair.startswith("pair=O"))
+                ms.append(f"fixed {job.replace('alphaPair=', 'alphaMSPair=')} {pair} "
+                          f"s0={split} s1=0 stable0={split} stable1=0")
+        report = battle.fixed_receipt(ms, window, "alpha", samples=2)
+        self.assertEqual(report["repeat_summary"]["G"]["hidden"], 4)
+        self.assertEqual(report["repeat_summary"]["O"]["hidden"], 0)
+        self.assertEqual(report["distances"]["OG"]["s0"], 1)
+        for old, new in [("s0=1", "s0=0"), ("s1=0", "s1=921601"), ("stable0=1", "stable0=2"),
+                         ("live0=3", "live0=0"), ("round=0 arm=H s0=0", "round=0 arm=H s0=1")]:
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                battle.fixed_receipt([s.replace(old, new) for s in ms], window, "alpha", samples=2)
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(rows, window, "alpha", samples=2)
+        with self.assertRaises(ValueError):
+            battle.fixed_receipt(ms, window, "alpha", samples=1)
+
     def test_origin_distinguishes_prefix_evidence_from_an_unstable_pass(self):
         rows = []
         for line in recording("isolate"):

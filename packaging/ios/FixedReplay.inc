@@ -24,6 +24,10 @@ enum { G3FixedState=0x20000 };
     id<MTLTexture> pendingLoad;
     BOOL compareLoads,isolate,alpha;
     unsigned alphaArm;
+    BOOL alphaMS;
+    id<MTLTexture> alphaSource;
+    id<MTLComputePipelineState> alphaProbe;
+    id<MTL4ArgumentTable> alphaTable;
     // PM4 producer only, read after rec_drain.
     BOOL skippedDepthProducer;
     unsigned keptDepthComputes;
@@ -139,7 +143,7 @@ static id fixedShadow(id r,BOOL live) {
     }
     id<MTLTexture> t=r;
     FIXED_REQUIRE(t.storageMode!=MTLStorageModeMemoryless && !t.framebufferOnly);
-    FIXED_REQUIRE(t.sampleCount==1 || ((g3FixedUsesPostColor() || fixedFrame->foldedClears) && t.sampleCount==2 &&
+    FIXED_REQUIRE(t.sampleCount==1 || ((g3FixedUsesPostColor() || fixedFrame->foldedClears || fixedFrame->alphaMS) && t.sampleCount==2 &&
                   t.textureType==MTLTextureType2DMultisample));
     MTLTextureDescriptor *d=[MTLTextureDescriptor new];
     d.pixelFormat=t.pixelFormat;
@@ -180,7 +184,7 @@ static void fixedCopy(NSMutableArray *shadows,BOOL restore,id<MTLBuffer> pixels)
         // GPU completion. Never insert a probe into the replayed passes.
         const NSUInteger bytes=5120*720;
         unsigned count=(f->isolate || f->foldedClears) ? 2 : 1;
-        FIXED_REQUIRE(pixels.length==bytes*count);
+        FIXED_REQUIRE(pixels.length==bytes*(count+(f->alphaMS ? 4 : 0)));
         [set addAllocation:pixels];
         for (unsigned i=0;i<count;++i) {
             id<MTLTexture> source=i ? (f->scene.parentTexture ?: f->scene) : f->video;
@@ -191,6 +195,17 @@ static void fixedCopy(NSMutableArray *shadows,BOOL restore,id<MTLBuffer> pixels)
             [copy copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
                        sourceSize:MTLSizeMake(1280,720,1) toBuffer:pixels destinationOffset:i*bytes
                destinationBytesPerRow:5120 destinationBytesPerImage:bytes];
+        }
+        if (f->alphaMS) {
+            FIXED_REQUIRE(count==2 && f->alphaSource && f->alphaProbe && f->alphaTable);
+            memset((uint8_t *)pixels.contents+4*bytes,0,2*bytes);
+            id<MTLTexture> t=f->alphaSource;
+            while (t.parentTexture) t=t.parentTexture;
+            [set addAllocation:t];
+            [f->alphaTable setAddress:pixels.gpuAddress+2*bytes atIndex:0];
+            [copy setComputePipelineState:f->alphaProbe];
+            [copy setArgumentTable:f->alphaTable];
+            [copy dispatchThreads:MTLSizeMake(1280,720,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
         }
     } else for (NSUInteger i=first;i<f->written.count;++i) {
         id r=f->written[i];
@@ -206,6 +221,10 @@ static void fixedCopy(NSMutableArray *shadows,BOOL restore,id<MTLBuffer> pixels)
     [set commit];
     [cb endCommandBuffer];
     fixedSubmit(&cb,1);
+    if (pixels && f->alphaMS) {
+        const uint32_t *tags=(const uint32_t *)pixels.contents+4*1280*720;
+        for (unsigned i=0;i<2*1280*720;i++) FIXED_REQUIRE(tags[i]==i+1);
+    }
 }
 
 // Called on rec_thread immediately before the real command. nobj=0 on
