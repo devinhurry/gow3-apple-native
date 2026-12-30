@@ -438,7 +438,7 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
 #if G3_AIR_WIDE_FIRST_RECT || G3_AIR_WIDE_1680_FIRST_DRAW || G3_AIR_NATIVE_43_FIRST_DRAW
     BOOL _airWideStrictLoad, _airWideSawStockPass;
 #endif
-    BOOL _commonColorLoad,_particlePass,_particleDepth;
+    BOOL _commonColorLoad,_particlePass,_particleDepth,_shadowPass;
     MTLStorageMode _gpuTextureStorage;
 #ifdef GOW3_IOS_PLAY
     _Atomic(uint64_t) _renderedFrames, _videoOutSize;
@@ -3876,9 +3876,13 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #endif
     _commonColorLoad=g3RenderSwitch("G3_COMMON_COLOR_LOAD",colorDefault);
     _particlePass=g3RenderSwitch("G3_PARTICLE_PASS",true);
+    // Delaying a split may cost more queue overlap than it saves in
+    // attachment traffic. Keep the experiment opt-in on both platforms.
+    _shadowPass=g3RenderSwitch("G3_SHADOW_PASS",false);
 #if defined(G3_HOST_EOP_PROBE)
     const char *control=getenv("G3_FIXED_CONTROL");
     if (control && !strcmp(control,"fills")) _particlePass=NO;
+    if (control && !strcmp(control,"shadow-pass")) _shadowPass=YES;
 #endif
     fprintf(stderr,"G3 color load policy %s\n",_commonColorLoad ? "common" : "legacy");
 #if TARGET_OS_IOS

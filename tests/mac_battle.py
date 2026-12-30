@@ -1148,6 +1148,7 @@ def file_sha256(path):
 PS4_NATIVE_EXPERIMENT = {
     "index-range": "G3_INDEX_RANGE_MEMO", "index-stats": "G3_INDEX_RANGE_STATS",
     "gpu-detile": "G3_MATERIAL_GPU_DETILE", "detile-stats": "G3_MATERIAL_DETILE_STATS",
+    "shadow-pass": "G3_SHADOW_PASS",
     "copy-chain": "G3_PS4_COPY_CHAIN", "compute-pair": "G3_PS4_COMPUTE_PAIR",
 }
 

@@ -2115,7 +2115,7 @@ retryPipeline:
             [objects addObject:depth];
             [set addAllocation:depth];
             batch->cleared=!!_pendingDepth;
-            batch->shadowDepth=batch->cleared && !color && !second && !stencil && slot==16 &&
+            batch->shadowDepth=_shadowPass && batch->cleared && !color && !second && !stencil && slot==16 &&
                 !draw->samples_passed && !draw->gpu_predicate && samples==1 &&
                 depth.width==2048 && depth.height==2048 && depth.sampleCount==1 &&
                 depth.pixelFormat==MTLPixelFormatDepth32Float_Stencil8 &&
